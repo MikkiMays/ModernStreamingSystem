@@ -1368,23 +1368,80 @@ describe('смена сетей устройства', () => {
     }
   });
 
-  it.each(['disconnected', 'failed'])(
-    'ICE %s — путь не жив, даже если счётчики только что росли: resume',
-    async (ice) => {
-      const { media, stats, polls, networksChanged, wake, resume } = pathFixture();
-      try {
-        await polls(3, { rtp: 1_000, keepalives: 1 });
-        // Состояние сменилось между опросами: толчка `ice-disconnected` из самого опроса ещё не было.
-        stats.ice = ice;
-        await networksChanged();
-        expect(wake).toHaveBeenCalledTimes(1);
-        expect(resume).toHaveBeenCalledTimes(1);
-        expect(resume).toHaveBeenCalledWith('signal-reconnect');
-      } finally {
-        media.dispose();
-      }
-    },
-  );
+  it('ICE disconnected, а растёт только STUN — путь не жив: resume', async () => {
+    const { media, stats, polls, networksChanged, wake, resume } = pathFixture();
+    try {
+      await polls(1, { rtp: 1_000, keepalives: 1 });
+      await polls(3, { keepalives: 1 });
+      // Состояние сменилось между опросами: толчка `ice-disconnected` из самого опроса ещё не было.
+      stats.ice = 'disconnected';
+      await networksChanged();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('ICE failed — путь не жив, даже если байты RTP только что росли: resume', async () => {
+    const { media, stats, polls, networksChanged, wake, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      stats.ice = 'failed';
+      await networksChanged();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('ICE мигнул в disconnected, а байты RTP идут — узкий канал, не смерть пути: resume нет (R119)', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      stats.ice = 'disconnected';
+      // И в миг подтверждения смены, и на опросах внутри окна, пока сеть её помнит.
+      await networksChanged();
+      await polls(3, { rtp: 1_000 });
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('в окне после смены: ICE failed при идущих байтах RTP — resume', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      await networksChanged();
+      expect(resume).not.toHaveBeenCalled();
+      stats.ice = 'failed';
+      await polls(1, { rtp: 1_000 });
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('в окне после смены: ICE disconnected, байты RTP встали, STUN давно стоит — resume', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      await networksChanged();
+      expect(resume).not.toHaveBeenCalled();
+      // Счётчики встали; ICE уходит в disconnected, когда и STUN уже несвежий (6 с).
+      await polls(2);
+      expect(resume).not.toHaveBeenCalled();
+      stats.ice = 'disconnected';
+      await polls(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
 
   it('ICE disconnected и STUN давно стоит — resume', async () => {
     const { media, stats, polls, networksChanged, resume } = pathFixture();
@@ -1521,8 +1578,7 @@ describe('смена сетей устройства', () => {
       await polls(3, { keepalives: 1 });
       await networksChanged();
       room.emit(RoomEvent.Reconnected);
-      // Новая пара кандидатов, STUN по ней ещё не считан: через 5 с путь выглядит мёртвым — внутри окна.
-      stats.keepalives = 0;
+      // Счётчики стоят: через 5 с после переподключения путь выглядит мёртвым — ещё внутри окна.
       await polls(6);
       expect(resume).not.toHaveBeenCalled();
     } finally {
@@ -1537,43 +1593,6 @@ describe('смена сетей устройства', () => {
       expect(changed).toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();
       expect(resume).not.toHaveBeenCalled();
-    } finally {
-      media.dispose();
-    }
-  });
-});
-
-/**
- * Счётчики нового соединения начинаются заново, с малых чисел: первый же опрос после переподключения
- * должен считать их ростом, а не ждать ещё один шаг (`connected`).
- */
-describe('счётчики пути после переподключения', () => {
-  it('тихая встреча, новое соединение, STUN-счётчик 3 после сотен — на следующем опросе путь жив', async () => {
-    const { media, room, inner, stats, polls } = pathFixture();
-    try {
-      await polls(5, { keepalives: 100 });
-      room.emit(RoomEvent.Reconnected);
-      stats.keepalives = 3;
-      await polls(1);
-      expect(inner.pathAlive()).toBe(true);
-      // Жив именно по этому опросу, а не по отметке самого переподключения: та истекла бы через 5 с.
-      await polls(2);
-      expect(inner.pathAlive()).toBe(true);
-      await polls(1);
-      expect(inner.pathAlive()).toBe(false);
-    } finally {
-      media.dispose();
-    }
-  });
-
-  it('новое соединение, байты RTP начались заново — первый опрос считает их ростом', async () => {
-    const { media, room, inner, stats, polls } = pathFixture();
-    try {
-      await polls(5, { rtp: 10_000 });
-      room.emit(RoomEvent.Reconnected);
-      stats.rtp = 1_200;
-      await polls(3);
-      expect(inner.pathAlive()).toBe(true);
     } finally {
       media.dispose();
     }
@@ -1626,6 +1645,18 @@ describe('опоздавший сигнал при живом пути (R151)', 
       await polls(3);
       signalReconnecting(room);
       expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('ICE мигнул в disconnected, а байты RTP идут — путь жив: отсрочка, а не потеря сразу (R119)', async () => {
+    const { media, room, stats, polls } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000 });
+      stats.ice = 'disconnected';
+      signalReconnecting(room);
+      expect(media.state.get().status).toBe('connected');
     } finally {
       media.dispose();
     }

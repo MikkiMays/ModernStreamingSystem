@@ -2249,20 +2249,27 @@ export class MediaSession {
     else if (failed) this.report(failed, 'microphone');
   }
   /**
-   * Путь жив: за последние пять секунд росли байты RTP или STUN-счётчик выбранной пары, и ICE не оборван.
-   * Свидетель — для опоздавшего сигнала (R151, `signalLost`) и для смены сетей (`watchNetworks`).
+   * Путь жив — свидетель для опоздавшего сигнала (R151, `signalLost`) и для смены сетей (`watchNetworks`):
+   *
+   * - байты RTP росли за последние пять секунд — жив, пока ICE не `failed` (в него `readIce` сводит и
+   *   `closed`). ICE `disconnected` тут не возражение (R119): в узком канале Chrome роняет его на 2–3 с от
+   *   одних задержек проверок связности и сам возвращает, а пакеты всё это время приходят;
+   * - иначе рос STUN-счётчик выбранной пары — жив, пока ICE не `disconnected` и не `failed`: без медиа
+   *   оборванному ICE возразить нечем;
+   * - иначе — не жив.
    *
    * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Раньше свидетелем были только байты RTP при ICE `connected`. Но в тихой
    * встрече RTP не идёт вовсе (`silence-watch.ts`), а Firefox состояние ICE не отдаёт (`unknown`) — и там, и
    * там живой путь считался мёртвым: опоздавший сигнал сразу становился «потерей». Теперь жизнь — ещё и
-   * STUN выбранной пары, а ICE мешает, только когда прямо говорит об обрыве: `disconnected` или `failed`
-   * (в него `readIce` сводит и `closed`). Браузер, который не отдаёт и STUN-счётчики, в тихой встрече
-   * остаётся без свидетеля — там всё как раньше.
+   * STUN выбранной пары, а ICE мешает, только когда прямо говорит об обрыве. Браузер, который не отдаёт и
+   * STUN-счётчики, в тихой встрече остаётся без свидетеля — там всё как раньше.
    */
   private pathAlive() {
     const ice = this.playout.link.ice;
-    if (ice === 'disconnected' || ice === 'failed') return false;
-    return Date.now() - Math.max(this.lastFlowAt, this.lastKeepaliveAt) < 5_000;
+    if (ice === 'failed') return false;
+    const now = Date.now();
+    if (now - this.lastFlowAt < 5_000) return true;
+    return ice !== 'disconnected' && now - this.lastKeepaliveAt < 5_000;
   }
   /**
    * Переподключается только сигнал (R151). На Wi-Fi под тяжёлым кинозалом сокет сигнала опаздывает, а
@@ -2328,9 +2335,6 @@ export class MediaSession {
     this.everConnected = true;
     // Молчание меряется от этого соединения (эпизод толчка снимает только увиденная жизнь пути).
     this.lastFlowAt = Date.now();
-    // Счётчики нового соединения идут с нуля: первый же их опрос — рост, а не шаг назад от прежних чисел.
-    this.lastInboundBytes = 0;
-    this.lastKeepalives = 0;
     // Путь построен заново, уже в новой сети: запомненная смена сетей к нему не относится.
     this.networkChangedAt = null;
     this.silence.reset(Date.now());
