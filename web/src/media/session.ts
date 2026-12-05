@@ -205,10 +205,14 @@ export interface OutboundVideo {
  */
 export const SIGNAL_HOLD_MAX_MS = 180_000;
 /**
- * Как часто SDK пробует вернуть сигнал, пока встреча держится на живом пути (`retryDelay`), ±10 %. Тот же
- * шаг, которым окно восстановления (`core/recovery.ts`) идёт после первых попыток.
+ * Паузы между попытками SDK вернуть сигнал, пока встреча держится на живом пути (`retryDelay`): по лестнице,
+ * дальше — {@link SIGNAL_RETRY_CAP_MS}, каждая — со случайным множителем от `1 - SIGNAL_RETRY_JITTER` до
+ * `1 + SIGNAL_RETRY_JITTER`. Ядро зависает у всех сразу: ровный шаг водил бы всех участников всех встреч к
+ * шлюзу узла в ногу, а так за три минуты удержания выходит около двадцати попыток, и вразнобой.
  */
-export const SIGNAL_RETRY_MS = 3_000;
+export const SIGNAL_RETRY_MS = [1_000, 2_000, 4_000, 8_000] as const;
+export const SIGNAL_RETRY_CAP_MS = 10_000;
+export const SIGNAL_RETRY_JITTER = 0.2;
 /**
  * Сколько помнится подтверждённая смена сетей (`watchNetworks`): путь умер за это время — resume. Восемь
  * секунд — это пять секунд, которые путь считается живым после последнего роста счётчиков (`pathAlive`),
@@ -749,6 +753,8 @@ export class MediaSession {
   private restartPending = false;
   /** С какого момента встреча держится на живом пути без сигнала (`signalLost`); `null` — не держится. */
   private signalHeldSince: number | null = null;
+  /** Сколько раз SDK спросил о следующей попытке за это удержание — ступень лестницы пауз (`retryDelay`). */
+  private signalRetries = 0;
   /** Голоса, чья переподписка ждёт паузы говорящего. */
   private pausing = new Set<string>();
   private resetting = new Set<string>();
@@ -775,6 +781,8 @@ export class MediaSession {
     private api: RoomApi,
     private onEnd: (reason: string) => void,
     private capture: CaptureAdapter = browserCapture,
+    /** Разброс пауз между попытками вернуть сигнал (`retryDelay`); в тестах — свой. */
+    private random: () => number = Math.random,
   ) {
     this.recovery = new RecoveryWindow((api.admission.recoverySeconds || 20) * 1000);
     // Начало музыки — сразу с полным запасом (R182, `receive-hold.ts`): перехват ставится до того, как
@@ -2325,6 +2333,7 @@ export class MediaSession {
     }
     console.info('[cord] signal is reconnecting, the media path is alive - the meeting goes on');
     this.signalHeldSince = Date.now();
+    this.signalRetries = 0;
     this.recovery.recovered();
     this.patch({ signalHeld: true });
   };
@@ -2350,12 +2359,17 @@ export class MediaSession {
    * Через сколько SDK пробовать снова (`reconnectPolicy`); `null` велит ему сдаться — он закрывает соединение
    * сам. Обычно это решает окно восстановления: оно начинается с первого вопроса и по истечении отвечает
    * `null`. Пока встреча держится на живом пути без сигнала (`signalLost`), окно не идёт, а сдаться значило бы
-   * закрыть живой путь через 20 с: SDK пробует вернуть сигнал раз в {@link SIGNAL_RETRY_MS}, пока удержание
-   * не кончится — тогда снова решает окно.
+   * закрыть живой путь через 20 с: SDK пробует вернуть сигнал с нарастающей паузой и разбросом
+   * ({@link SIGNAL_RETRY_MS}), пока удержание не кончится — тогда снова решает окно.
+   *
+   * Ступень лестницы — свой счёт вопросов от начала удержания, а не `retryCount` SDK: тот считает неудачные
+   * попытки всего эпизода, и первый вопрос внутри удержания приходит уже с единицей (нулевой задан до события
+   * `SignalReconnecting`, и на него отвечает окно).
    */
   private retryDelay(retry: number) {
     if (this.signalHeldSince === null) return this.recovery.delay(retry);
-    return Math.round(SIGNAL_RETRY_MS * (0.9 + Math.random() * 0.2));
+    const base = SIGNAL_RETRY_MS[this.signalRetries++] ?? SIGNAL_RETRY_CAP_MS;
+    return Math.round(base * (1 - SIGNAL_RETRY_JITTER + this.random() * 2 * SIGNAL_RETRY_JITTER));
   }
   private lost = () => {
     if (this.disposed) return;

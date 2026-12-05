@@ -17,6 +17,8 @@ import {
   NETWORK_CHANGE_WATCH_MS,
   SCREEN_GONE_GRACE_MS,
   SIGNAL_HOLD_MAX_MS,
+  SIGNAL_RETRY_CAP_MS,
+  SIGNAL_RETRY_JITTER,
   SIGNAL_RETRY_MS,
 } from './session';
 import type { RoomApi } from '../api/client';
@@ -62,7 +64,7 @@ vi.mock('livekit-client', async (importOriginal) => {
   return { ...sdk, Room: FakeRoom, createLocalAudioTrack: vi.fn() };
 });
 
-function fixture(capture?: CaptureAdapter) {
+function fixture(capture?: CaptureAdapter, random?: () => number) {
   const api = {
     admission: { participantId: 'self' },
     snapshot: vi.fn(async () => ({ participants: [{ id: 'self', generation: 1 }] })),
@@ -71,7 +73,7 @@ function fixture(capture?: CaptureAdapter) {
     screen: vi.fn(async () => ({})),
   } as unknown as RoomApi;
   const ended = vi.fn();
-  const media = new MediaSession(api, ended, capture);
+  const media = new MediaSession(api, ended, capture, random);
   return {
     api,
     media,
@@ -1258,9 +1260,9 @@ describe('знак сети', () => {
  * Жив ли путь (`pathAlive`): за последние 5 с росли байты RTP или STUN-счётчик выбранной пары, и ICE не
  * `disconnected`/`failed`. Стенд ведёт настоящий опрос статистики (раз в 2 с) с подменёнными отчётами.
  */
-function pathFixture() {
+function pathFixture(random?: () => number) {
   vi.useFakeTimers();
-  const f = fixture();
+  const f = fixture(undefined, random);
   const inner = f.media as unknown as {
     patch(value: object): void;
     localNetworks: { changed(now: number): Promise<boolean> };
@@ -1950,12 +1952,118 @@ describe('опоздавший сигнал при живом пути (R151)', 
       for (let retry = 1; retry <= 10; retry++) {
         await polls(2, { keepalives: 1 });
         const delay = policy.nextRetryDelayInMs({ retryCount: retry, elapsedMs: retry * 4_000 });
-        expect(delay).toBeGreaterThanOrEqual(SIGNAL_RETRY_MS * 0.9);
-        expect(delay).toBeLessThanOrEqual(SIGNAL_RETRY_MS * 1.1);
+        expect(delay).toBeGreaterThanOrEqual(SIGNAL_RETRY_MS[0] * (1 - SIGNAL_RETRY_JITTER));
+        expect(delay).toBeLessThanOrEqual(SIGNAL_RETRY_CAP_MS * (1 + SIGNAL_RETRY_JITTER));
       }
       reconnected(room);
       expect(ended).not.toHaveBeenCalled();
       expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    Паузы между попытками SDK вернуть сигнал при удержании. Ядро зависает у всех сразу — и ровный шаг водил бы
+    всех участников к шлюзу узла в ногу: пауза растёт (1, 2, 4, 8 с, дальше 10 с) и разбросана на ±20 %.
+    Номер попытки — свой, от начала удержания: первый вопрос SDK внутри удержания приходит уже с `retryCount` 1.
+  */
+  /** Столько вопросов SDK к политике подряд — как после стольких неудачных попыток resume. */
+  const ask = (room: { options: RoomOptions }, count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      room.options.reconnectPolicy!.nextRetryDelayInMs({ retryCount: index + 1, elapsedMs: 0 }),
+    );
+
+  it('паузы при удержании идут по лестнице: 1, 2, 4, 8 с и дальше по 10 с (разброс посередине)', async () => {
+    const { media, room, polls } = pathFixture(() => 0.5);
+    try {
+      await polls(5, { keepalives: 1 });
+      expect(room.options.reconnectPolicy!.nextRetryDelayInMs({ retryCount: 0, elapsedMs: 0 })).toBe(0);
+      signalReconnecting(room);
+      expect(ask(room, 8)).toEqual([1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 10_000]);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('разброс пауз — от 0,8 до 1,2 лестницы, и на потолке тоже', async () => {
+    const low = pathFixture(() => 0);
+    try {
+      await low.polls(5, { keepalives: 1 });
+      signalReconnecting(low.room);
+      expect(ask(low.room, 6)).toEqual([800, 1_600, 3_200, 6_400, 8_000, 8_000]);
+    } finally {
+      low.media.dispose();
+    }
+    const high = pathFixture(() => 1);
+    try {
+      await high.polls(5, { keepalives: 1 });
+      signalReconnecting(high.room);
+      expect(ask(high.room, 6)).toEqual([1_200, 2_400, 4_800, 9_600, 12_000, 12_000]);
+    } finally {
+      high.media.dispose();
+    }
+  });
+
+  it('новый эпизод удержания начинает лестницу пауз заново', async () => {
+    const { media, room, polls } = pathFixture(() => 0.5);
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      expect(ask(room, 6)).toEqual([1_000, 2_000, 4_000, 8_000, 10_000, 10_000]);
+      reconnected(room);
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      expect(ask(room, 3)).toEqual([1_000, 2_000, 4_000]);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('вне удержания политика — прежнее окно восстановления: его шаги, его разброс ±10 % и отказ по истечении', async () => {
+    // Свой источник случайности на нуле дал бы 0,8 от лестницы удержания; окно берёт свой и свои шаги.
+    const { media, room, polls } = pathFixture(() => 0);
+    const policy = room.options.reconnectPolicy!;
+    try {
+      await polls(3, { rtp: 1_000 });
+      const delays = [0, 1, 2, 3, 4].map((retryCount) =>
+        policy.nextRetryDelayInMs({ retryCount, elapsedMs: 0 }),
+      );
+      expect(delays[0]).toBe(0);
+      [500, 1_000, 2_000, 3_000].forEach((base, index) => {
+        expect(delays[index + 1]).toBeGreaterThanOrEqual(base * 0.9);
+        expect(delays[index + 1]).toBeLessThanOrEqual(base * 1.1);
+      });
+      (room as unknown as { state: string }).state = 'reconnecting';
+      room.emit(RoomEvent.Reconnecting);
+      await vi.advanceTimersByTimeAsync(18_000);
+      // До конца окна меньше шага: пробовать уже некогда.
+      expect(policy.nextRetryDelayInMs({ retryCount: 5, elapsedMs: 18_000 })).toBeNull();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('за три минуты удержания SDK спрашивает политику 21 раз, а не 60', async () => {
+    const { media, room, stats, polls } = pathFixture(() => 0.5);
+    const policy = room.options.reconnectPolicy!;
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      // SDK: попытка не удалась (здесь — мгновенно) → вопрос политике → пауза → следующая попытка.
+      let asked = 0;
+      let nextAt = 0;
+      for (let second = 0; second < SIGNAL_HOLD_MAX_MS / 1_000; second++) {
+        if (second * 1_000 >= nextAt) {
+          expect(media.state.get().signalHeld).toBe(true);
+          nextAt += policy.nextRetryDelayInMs({ retryCount: ++asked, elapsedMs: second * 1_000 })!;
+        }
+        stats.keepalives += 1;
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      // 0, 1, 3, 7, 15 с и дальше каждые 10 с до 175-й секунды.
+      expect(asked).toBe(21);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
     } finally {
       media.dispose();
     }
