@@ -14,6 +14,7 @@ import {
   HOLD_CAMERA_MS,
   MediaSession,
   MIC_UNMUTE_GRACE_MS,
+  NETWORK_CHANGE_WATCH_MS,
   SCREEN_GONE_GRACE_MS,
   SIGNAL_GRACE_MS,
 } from './session';
@@ -1262,9 +1263,10 @@ function pathFixture() {
   const inner = f.media as unknown as {
     patch(value: object): void;
     localNetworks: { changed(now: number): Promise<boolean> };
-    pathRetry: { wake(): void };
+    pathRetry: { wake(): void; observe(...args: unknown[]): boolean };
     playout: { tick(...args: unknown[]): Promise<unknown[]> };
     watchNetworks(): Promise<void>;
+    pathAlive(): boolean;
   };
   /** Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE. */
   const stats = { rtp: 0, keepalives: 0, ice: 'connected' };
@@ -1294,7 +1296,15 @@ function pathFixture() {
     changed.mockResolvedValueOnce(true);
     await inner.watchNetworks();
   };
-  return { ...f, stats, polls, networksChanged, changed, wake, resume };
+  /** Есть подписка на чужую дорожку: без неё сторож молчания (`silence-watch.ts`) не работает вовсе. */
+  const subscribe = () =>
+    f.room.remoteParticipants.set('peer', {
+      identity: 'peer',
+      trackPublications: new Map([['TR_peer', { trackSid: 'TR_peer', isSubscribed: true }]]),
+      audioTrackPublications: new Map(),
+      videoTrackPublications: new Map(),
+    });
+  return { ...f, inner, stats, polls, networksChanged, subscribe, changed, wake, resume };
 }
 
 /**
@@ -1390,6 +1400,136 @@ describe('смена сетей устройства', () => {
     }
   });
 
+  /*
+    Подтверждённая смена помнится NETWORK_CHANGE_WATCH_MS: отпечаток меняется, когда новая сеть уже поднята, а
+    счётчики ещё выглядят свежими. В Firefox (ICE неизвестен) больше некому заметить, что путь умер.
+  */
+  it('смена при живом пути, счётчики растут и дальше — resume нет ни сразу, ни потом', async () => {
+    const { media, polls, networksChanged, resume } = pathFixture();
+    try {
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      await polls(5, { keepalives: 1 });
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('Firefox: смена при живом пути, сразу после неё счётчики встали — один resume, не позже окна', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      stats.ice = 'unknown';
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      expect(resume).not.toHaveBeenCalled();
+      // Последний рост — на опросе перед сменой: 4 с путь ещё считается живым, на опросе в 6 с — уже нет.
+      await polls(2);
+      expect(resume).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_WATCH_MS - 4_000);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+      await polls(10);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('то же при ICE connected и живом стороже молчания — resume один: знаки не складываются', async () => {
+    const { media, polls, networksChanged, subscribe, resume } = pathFixture();
+    try {
+      subscribe();
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      await polls(2);
+      expect(resume).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_WATCH_MS - 4_000);
+      expect(resume).toHaveBeenCalledTimes(1);
+      await polls(10);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('после смены ICE ушёл в disconnected — на этом опросе resume один, а не два', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      stats.ice = 'disconnected';
+      await polls(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('окно прошло при живом пути, счётчики встали уже после — помнить нечего: resume не от смены сетей', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      // ICE неизвестен и подписок нет: кроме запомненной смены, просить resume здесь некому.
+      stats.ice = 'unknown';
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      await polls(NETWORK_CHANGE_WATCH_MS / 2_000, { keepalives: 1 });
+      await polls(10);
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('новая подтверждённая смена внутри окна начинает его заново', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      stats.ice = 'unknown';
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      await polls(3, { keepalives: 1 });
+      // 6 с от первой смены: вторая. Счётчики встают; путь мёртв на опросе в 12 с — первое окно уже кончилось.
+      await networksChanged();
+      await polls(2);
+      expect(resume).not.toHaveBeenCalled();
+      await polls(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('опрос, на котором сторож пути перезапускает ICE, запомненную смену тоже проверяет', async () => {
+    const { media, inner, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      stats.ice = 'unknown';
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      // С этого опроса сторож пути каждый раз просит перезапуск ICE: ветка `watchNetworks` не выполняется.
+      vi.spyOn(inner.pathRetry, 'observe').mockReturnValue(true);
+      await polls(3);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('связь переподключилась — запомненная смена забыта: новый путь построен уже в новой сети', async () => {
+    const { media, room, stats, polls, networksChanged, resume } = pathFixture();
+    try {
+      stats.ice = 'unknown';
+      await polls(3, { keepalives: 1 });
+      await networksChanged();
+      room.emit(RoomEvent.Reconnected);
+      // Новая пара кандидатов, STUN по ней ещё не считан: через 5 с путь выглядит мёртвым — внутри окна.
+      stats.keepalives = 0;
+      await polls(6);
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('сети те же — ни сторожа, ни resume', async () => {
     const { media, polls, changed, wake, resume } = pathFixture();
     try {
@@ -1397,6 +1537,43 @@ describe('смена сетей устройства', () => {
       expect(changed).toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();
       expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
+/**
+ * Счётчики нового соединения начинаются заново, с малых чисел: первый же опрос после переподключения
+ * должен считать их ростом, а не ждать ещё один шаг (`connected`).
+ */
+describe('счётчики пути после переподключения', () => {
+  it('тихая встреча, новое соединение, STUN-счётчик 3 после сотен — на следующем опросе путь жив', async () => {
+    const { media, room, inner, stats, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 100 });
+      room.emit(RoomEvent.Reconnected);
+      stats.keepalives = 3;
+      await polls(1);
+      expect(inner.pathAlive()).toBe(true);
+      // Жив именно по этому опросу, а не по отметке самого переподключения: та истекла бы через 5 с.
+      await polls(2);
+      expect(inner.pathAlive()).toBe(true);
+      await polls(1);
+      expect(inner.pathAlive()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('новое соединение, байты RTP начались заново — первый опрос считает их ростом', async () => {
+    const { media, room, inner, stats, polls } = pathFixture();
+    try {
+      await polls(5, { rtp: 10_000 });
+      room.emit(RoomEvent.Reconnected);
+      stats.rtp = 1_200;
+      await polls(3);
+      expect(inner.pathAlive()).toBe(true);
     } finally {
       media.dispose();
     }

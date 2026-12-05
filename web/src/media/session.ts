@@ -196,6 +196,12 @@ export interface OutboundVideo {
 
 /** Сколько ждать опоздавший сигнал, пока путь жив, прежде чем считать связь потерянной (R151). */
 export const SIGNAL_GRACE_MS = 8_000;
+/**
+ * Сколько помнится подтверждённая смена сетей (`watchNetworks`): путь умер за это время — resume. Восемь
+ * секунд — это пять секунд, которые путь считается живым после последнего роста счётчиков (`pathAlive`),
+ * две секунды шага опроса статистики и запас.
+ */
+export const NETWORK_CHANGE_WATCH_MS = 8_000;
 /** Фон снят за застывания конвейера (R189, И5): через сколько пробовать снова и сколько раз за встречу. */
 export const BACKGROUND_RETRY_MS = 60_000;
 export const BACKGROUND_RETRIES = 3;
@@ -719,6 +725,8 @@ export class MediaSession {
   private lastKeepalives = 0;
   /** Когда в последний раз рос STUN-счётчик: свидетель живого пути в тихой встрече, где байт RTP нет вовсе. */
   private lastKeepaliveAt = 0;
+  /** Когда отпечаток сетей подтвердил смену (`watchNetworks`); `null` — помнить нечего. */
+  private networkChangedAt: number | null = null;
   /** Молчание пути при живом соединении (`silence-watch.ts`): по STUN-счётчикам пары, не по RTP. */
   private silence = new SilenceWatch();
   /** Куда подключено текущее соединение SFU — чтобы переезд на тот же адрес ничего не рвал. */
@@ -1051,6 +1059,8 @@ export class MediaSession {
       if (keepalives > this.lastKeepalives) this.lastKeepaliveAt = Date.now();
       this.lastKeepalives = keepalives;
       if (this.playout.link.ice === 'disconnected') this.nudge('ice-disconnected', flowing);
+      // Здесь, а не в `watchNetworks`: тот не зовётся на опросе, где сторож пути перезапускает ICE.
+      this.followNetworkChange();
       const sending = this.outbound.get();
       const retry = this.pathRetry.observe(
         {
@@ -1904,17 +1914,35 @@ export class MediaSession {
    * resume закрывает живой сигнальный сокет: в тихой встрече сменившийся отпечаток показывал человеку
    * «Восстанавливаем связь» с отсчётом, хотя путь был цел, — толчок на живом пути хуже бездействия (R119).
    * Сторожа пути будим как раньше: перезапуск ICE идёт по живому сигналу и медиа не рвёт (`path-retry.ts`).
-   * Если старый путь после смены сетей всё же умрёт, это увидят знаки по самому пути: ICE в `disconnected`
-   * и молчание (`silence-watch.ts`).
+   *
+   * Смена при этом не забывается сразу, а помнится {@link NETWORK_CHANGE_WATCH_MS}. Отпечаток меняется, когда
+   * новая сеть уже поднята, — старый путь к этому мигу мёртв секунду-другую, а счётчики ещё выглядят свежими:
+   * «жив» означает «рос за последние 5 с». Умер путь за это время — resume (`followNetworkChange`, каждый
+   * опрос статистики); прожил всё окно — новая сеть ему не помешала, и помнить больше нечего. На другие
+   * знаки тут полагаться нельзя: в Firefox состояние ICE неизвестно, поэтому нет ни толчка
+   * `ice-disconnected`, ни сторожа молчания (`silence-watch.ts` требует ICE `connected`) — без этой памяти
+   * оставался бы только таймаут пинга SDK, от которого T50 и уводил.
    */
   private async watchNetworks() {
     if (!(await this.localNetworks.changed(Date.now())) || this.disposed) return;
     this.pathRetry.wake();
-    if (this.pathAlive()) {
-      console.info('[cord] у устройства сменились сети, путь жив — сигнал не трогаем, ищем путь лучше');
+    this.networkChangedAt = Date.now();
+    if (this.pathAlive()) console.info('[cord] у устройства сменились сети, путь жив — сигнал не трогаем');
+    this.followNetworkChange();
+  }
+  /**
+   * Что с путём после подтверждённой смены сетей: умер — один resume, и смена забыта; окно
+   * {@link NETWORK_CHANGE_WATCH_MS} прошло при живом пути — забыта без resume.
+   */
+  private followNetworkChange() {
+    if (this.networkChangedAt === null) return;
+    if (Date.now() - this.networkChangedAt >= NETWORK_CHANGE_WATCH_MS) {
+      this.networkChangedAt = null;
       return;
     }
-    console.info('[cord] у устройства сменились сети — ищем путь заново');
+    if (this.pathAlive()) return;
+    this.networkChangedAt = null;
+    console.info('[cord] у устройства сменились сети, путь не жив — ищем путь заново');
     this.nudge('online');
   }
   /**
@@ -2300,6 +2328,11 @@ export class MediaSession {
     this.everConnected = true;
     // Молчание меряется от этого соединения (эпизод толчка снимает только увиденная жизнь пути).
     this.lastFlowAt = Date.now();
+    // Счётчики нового соединения идут с нуля: первый же их опрос — рост, а не шаг назад от прежних чисел.
+    this.lastInboundBytes = 0;
+    this.lastKeepalives = 0;
+    // Путь построен заново, уже в новой сети: запомненная смена сетей к нему не относится.
+    this.networkChangedAt = null;
     this.silence.reset(Date.now());
     const cycle = ++this.connectionCycle;
     this.reportConnection(
@@ -3656,6 +3689,7 @@ export class MediaSession {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.networkChangedAt = null;
     clearTimeout(this.cameraWarmTimer);
     // Встреча кончилась — и её «звук встречи» с ней (R161): сигналы на главной и в следующей звучат.
     setMeetingDeafened(false);
