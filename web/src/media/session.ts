@@ -102,7 +102,12 @@ import { udpOpen, type IceServerLike } from './udp-probe';
 import { offersTls, readRelayOnly, relayOnlyConfig } from './turn-tls';
 import { profileFor, type PlayoutClass } from './playout';
 import { holdFor, installReceiveHold, releaseReceiveHold, setReceiveHold } from './receive-hold';
-import { PlayoutController, type PlayoutTrack, type TransportStats } from './playout-control';
+import {
+  PlayoutController,
+  type PlayoutReport,
+  type PlayoutTrack,
+  type TransportStats,
+} from './playout-control';
 import { CallQuality, codecOf, type CallReport } from './call-quality';
 import { RxQuality, type RxSummary } from './rx-quality';
 import { waitForPublishPermissions } from './publish-permissions';
@@ -204,6 +209,17 @@ export interface OutboundVideo {
  * восстановление: дольше — это уже не опоздавший сигнал, а встреча, в которой ничего нельзя сделать.
  */
 export const SIGNAL_HOLD_MAX_MS = 180_000;
+/**
+ * Сколько опрос статистики (раз в 2 с, `tunePlayout`) ждёт ответа. Не дождался — чтения на этом шаге нет:
+ * ни один счётчик не вырос, а следующий опрос идёт как обычно, и опоздавший ответ отбрасывается.
+ *
+ * ЗАЧЕМ (05.12.2026). Опросы не накладываются друг на друга, и один `getStats`, который не вернулся,
+ * останавливал их навсегда — а с ними и всё, что на них стоит: проверку пути при удержании без сигнала
+ * (`signalLost`), запас буфера, сторожей пути и молчания. Четыре секунды — два шага опроса: меньше окна, за
+ * которое путь считается живым ({@link RTP_ALIVE_MS}), так что зависшая статистика при удержании старит
+ * свидетеля сама, и плашка появляется через это окно и шаг опроса, а не через три минуты.
+ */
+export const STATS_TICK_TIMEOUT_MS = 4_000;
 /**
  * Паузы между попытками SDK вернуть сигнал, пока встреча держится на живом пути (`retryDelay`): по лестнице,
  * дальше — {@link SIGNAL_RETRY_CAP_MS}, каждая — со случайным множителем от `1 - SIGNAL_RETRY_JITTER` до
@@ -767,6 +783,8 @@ export class MediaSession {
   private restartPending = false;
   /** С какого момента встреча держится на живом пути без сигнала (`signalLost`); `null` — не держится. */
   private signalHeldSince: number | null = null;
+  /** Срок удержания ({@link SIGNAL_HOLD_MAX_MS}) — своим таймером: он не ждёт опроса статистики. */
+  private signalHoldTimer?: ReturnType<typeof setTimeout>;
   /** Сколько раз SDK спросил о следующей попытке за это удержание — ступень лестницы пауз (`retryDelay`). */
   private signalRetries = 0;
   /** Голоса, чья переподписка ждёт паузы говорящего. */
@@ -784,6 +802,10 @@ export class MediaSession {
   private previewImages = new PreviewImages();
   private playoutTimer?: ReturnType<typeof setInterval>;
   private playoutSampling = false;
+  /** Предел ожидания идущего опроса статистики ({@link STATS_TICK_TIMEOUT_MS}). */
+  private statsTimer?: ReturnType<typeof setTimeout>;
+  /** Прошлый опрос статистики не ответил: в журнал об этом — один раз, а не на каждом шаге. */
+  private statsStalled = false;
   /**
    * Кто в этой комнате не человек. Музыкальный бот публикует дорожку как обычный микрофон —
    * иначе комната не услышала бы стерео, — поэтому отличить его по источнику нельзя, и
@@ -1094,18 +1116,44 @@ export class MediaSession {
     this.lastTransportKeepalives = seen;
     return grew;
   }
+  /**
+   * Один опрос статистики, но не дольше {@link STATS_TICK_TIMEOUT_MS}: `null` — не дождались. Тогда контроллеру
+   * сказано бросить этот опрос (`abandon`): ответ, пришедший позже, не тронет ни путь, ни запас дорожек.
+   */
+  private readStats(): Promise<PlayoutReport[] | null> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.playout.abandon();
+        resolve(null);
+      }, STATS_TICK_TIMEOUT_MS);
+      this.statsTimer = timer;
+      this.playout
+        .tick(this.playoutTracks(), Date.now(), this.sendingStats, this.transportStats)
+        .then(resolve, reject)
+        .finally(() => clearTimeout(timer));
+    });
+  }
   private async tunePlayout() {
-    if (this.disposed || this.playoutSampling || this.state.get().status !== 'connected') return;
+    if (this.disposed || this.state.get().status !== 'connected') return;
+    if (this.playoutSampling) {
+      // Прошлый опрос ещё не ответил, нового чтения на этом шаге не будет — а удержание без сигнала
+      // (`signalLost`) ждать его не должно: свидетель стареет и без чтения.
+      this.signalHoldEnded();
+      return;
+    }
     this.playoutSampling = true;
     const cycle = this.connectionCycle;
     try {
-      const reports = await this.playout.tick(
-        this.playoutTracks(),
-        Date.now(),
-        this.sendingStats,
-        this.transportStats,
-      );
+      const reports = await this.readStats();
       if (this.disposed || cycle !== this.connectionCycle) return;
+      if (reports === null) {
+        // Не дождались: чтения нет, ни один счётчик не вырос. Опросы идут дальше — защиту снимет `finally`.
+        if (!this.statsStalled) console.warn('[cord] stats did not answer in time - the reading is skipped');
+        this.statsStalled = true;
+        this.signalHoldEnded();
+        return;
+      }
+      this.statsStalled = false;
       // Буфер звука раздуло пачкой далеко за потолок: NetEq выбрасывал бы звук секунды подряд.
       // Переподписка той же пары дорожек ставит всё на место за доли секунды (не чаще раза в 30 с).
       for (const report of reports)
@@ -2385,6 +2433,13 @@ export class MediaSession {
    * - SDK пошёл на полное переподключение (`Reconnecting`) или сдался (`Disconnected`) — потеря сразу, как и было;
    * - сигнал вернулся — удержание кончается молча.
    *
+   * Срок и опрос разведены (ревью того же дня). Срок {@link SIGNAL_HOLD_MAX_MS} — свой таймер, заведённый
+   * с удержанием и снятый с ним (`endSignalHold`): он не зависит от того, идут ли опросы. А опрос, который
+   * не ответил за {@link STATS_TICK_TIMEOUT_MS}, считается пустым и следующих не останавливает — раньше один
+   * зависший `getStats` останавливал их навсегда, политика тем временем отвечала SDK «пробуй дальше», и
+   * встреча «держалась» без конца. Зависла статистика при удержании — свидетель стареет, и потеря приходит
+   * через окно живого пути и шаг опроса.
+   *
    * Удержание — не восстановление, и окно в 20 с при нём не идёт. А начинает окно уже первый вопрос SDK
    * «когда пробовать снова» (`retryDelay`), и приходит он раньше события — поэтому здесь окно возвращается в
    * исходное: кончится удержание потерей — `lost` начнёт его целиком. Свой толчок (`nudge`) отдельного пути не
@@ -2403,26 +2458,36 @@ export class MediaSession {
     console.info('[cord] signal is reconnecting, the media path is alive - the meeting goes on');
     this.signalHeldSince = Date.now();
     this.signalRetries = 0;
+    clearTimeout(this.signalHoldTimer);
+    this.signalHoldTimer = setTimeout(() => this.signalHoldEnded(true), SIGNAL_HOLD_MAX_MS);
     this.recovery.recovered();
     this.patch({ signalHeld: true });
   };
   /**
-   * Опрос статистики при удержании без сигнала (`signalLost`): `true` — оно кончилось потерей, и опросу
+   * Проверка удержания без сигнала (`signalLost`): `true` — оно кончилось потерей, и опросу статистики
    * дальше делать нечего. Комната снова подключена, а события ещё не было — удержание снимается молча.
+   * Зовут её опрос статистики — с чтением, без чтения (не дождались) и пока прошлое чтение ещё идёт — и
+   * таймер срока (`expired`): тот кончает удержание, каким бы живым ни был путь.
    */
-  private signalHoldEnded() {
+  private signalHoldEnded(expired = false) {
     if (this.disposed || this.signalHeldSince === null) return false;
     if (this.room.state === ConnectionState.Connected) {
-      this.signalHeldSince = null;
+      this.endSignalHold();
       this.patch({ signalHeld: false });
       return false;
     }
     const heldMs = Date.now() - this.signalHeldSince;
     const alive = this.pathAlive();
-    if (alive && heldMs < SIGNAL_HOLD_MAX_MS) return false;
+    if (alive && !expired && heldMs < SIGNAL_HOLD_MAX_MS) return false;
     console.info('[cord] signal did not come back - recovering', { heldMs, pathAlive: alive });
     this.lost();
     return true;
+  }
+  /** Удержание кончилось — чем бы ни кончилось: срок больше не идёт, и его таймер снят. */
+  private endSignalHold() {
+    this.signalHeldSince = null;
+    clearTimeout(this.signalHoldTimer);
+    this.signalHoldTimer = undefined;
   }
   /**
    * Через сколько SDK пробовать снова (`reconnectPolicy`); `null` велит ему сдаться — он закрывает соединение
@@ -2443,7 +2508,7 @@ export class MediaSession {
   private lost = () => {
     if (this.disposed) return;
     this.rxQuality.noteReconnect();
-    this.signalHeldSince = null;
+    this.endSignalHold();
     this.liveHealth.clear();
     this.videoSilence.clear();
     // Застывшее у всех объясняет плашка восстановления, а не «слабая связь» на каждой плитке.
@@ -2475,7 +2540,7 @@ export class MediaSession {
   };
   private connected = () => {
     if (this.disposed) return;
-    this.signalHeldSince = null;
+    this.endSignalHold();
     // Вскоре после своего перезапуска ICE сторож это переподключение отбросит (`path-retry.ts`). Более позднее
     // лишь приближает очередную попытку, а серию заново не начинает никогда: это делают только внешние
     // пробуждения — смена сети и возвращение к экрану.
@@ -3875,8 +3940,9 @@ export class MediaSession {
     clearTimeout(this.backgroundRetryTimer);
     this.backgroundWatch?.();
     navigator.mediaDevices?.removeEventListener?.('devicechange', this.devicesChanged);
-    this.signalHeldSince = null;
+    this.endSignalHold();
     clearInterval(this.playoutTimer);
+    clearTimeout(this.statsTimer);
     clearInterval(this.deadlineTimer);
     clearTimeout(this.reconnectTimer);
     clearInterval(this.qualityTimer);

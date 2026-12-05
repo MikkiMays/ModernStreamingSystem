@@ -22,6 +22,7 @@ import {
   SIGNAL_RETRY_CAP_MS,
   SIGNAL_RETRY_JITTER,
   SIGNAL_RETRY_MS,
+  STATS_TICK_TIMEOUT_MS,
 } from './session';
 import type { RoomApi } from '../api/client';
 import type { CaptureAdapter, ScreenAudioEvent, ScreenAudioSource } from './capture';
@@ -1287,6 +1288,8 @@ function pathFixture(random?: () => number) {
     localNetworks: { changed(now: number): Promise<boolean> };
     pathRetry: { wake(): void; observe(...args: unknown[]): boolean };
     playout: { tick(...args: unknown[]): Promise<unknown[]> };
+    callQuality: { observe(...args: unknown[]): void };
+    tunePlayout(): Promise<void>;
     watchNetworks(): Promise<void>;
     pathAlive(): boolean;
   };
@@ -1939,6 +1942,154 @@ describe('опоздавший сигнал при живом пути (R151)', 
     } finally {
       media.dispose();
     }
+  });
+
+  /*
+    F2 (ревью 05.12.2026). И проверку пути, и срок удержания вёл один опрос статистики. Один `getStats`, который
+    не вернулся, останавливал опросы навсегда (их не пускает защита от наложения), а политика тем временем
+    отвечала SDK «пробуй дальше»: через десять минут встреча всё ещё «держалась». Теперь у опроса свой предел
+    ожидания, а у срока удержания — свой таймер.
+  */
+  it('статистика зависла посреди удержания (getStats не возвращается) — потеря за десять секунд, а не никогда', async () => {
+    const { media, room, api, inner, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      const tick = vi.spyOn(inner.playout, 'tick').mockReturnValue(new Promise(() => {}));
+      // Свидетель стареет сам: 7 с после последнего роста он ещё жив (`KEEPALIVE_ALIVE_MS`)…
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+      // …а дальше — потеря на ближайшем шаге опроса: окно живого пути и шаг, но не три минуты.
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+      // Опросы при этом не встали: первый не дождались — пошёл второй.
+      expect(tick.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('зависший опрос не останавливает следующие и считается пустым: его опоздавший ответ отброшен', async () => {
+    const { media, room, inner, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      const tick = inner.playout.tick as unknown as ReturnType<typeof vi.fn>;
+      const observed = vi.spyOn(inner.callQuality, 'observe');
+      let late!: (reports: unknown[]) => void;
+      tick.mockReturnValueOnce(new Promise<unknown[]>((resolve) => (late = resolve)));
+      const asked = tick.mock.calls.length;
+      // Опрос начат и не возвращается; пока его ждут, новые не начинаются — их не пускает защита.
+      await vi.advanceTimersByTimeAsync(2_000 + STATS_TICK_TIMEOUT_MS - 1);
+      expect(tick).toHaveBeenCalledTimes(asked + 1);
+      expect(observed).not.toHaveBeenCalled();
+      // Срок ожидания вышел — защита снята: опросы идут дальше, и путь по ним снова жив.
+      await polls(2, { keepalives: 1 });
+      expect(tick).toHaveBeenCalledTimes(asked + 3);
+      expect(observed).toHaveBeenCalledTimes(2);
+      late([{ id: 'TR_late', kind: 'conversation', resync: true }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(observed).toHaveBeenCalledTimes(2);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('один зависший опрос посреди удержания, следующий снова читается — встреча продолжается', async () => {
+    const { media, room, api, inner, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      const tick = inner.playout.tick as unknown as ReturnType<typeof vi.fn>;
+      const asked = tick.mock.calls.length;
+      tick.mockReturnValueOnce(new Promise(() => {}));
+      await polls(10, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+      // Держится не потому, что опросы встали: за 20 с — зависший и не меньше восьми обычных.
+      expect(tick.mock.calls.length).toBeGreaterThanOrEqual(asked + 9);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('опросов нет вовсе — срок удержания всё равно выходит через SIGNAL_HOLD_MAX_MS: у него свой таймер', async () => {
+    const { media, room, api, inner, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      vi.spyOn(inner, 'tunePlayout').mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(SIGNAL_HOLD_MAX_MS - 1);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('таймер срока снимается вместе с удержанием: срок прежнего эпизода новому не засчитывается', async () => {
+    const { media, room, inner, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      const idle = vi.getTimerCount();
+      vi.spyOn(inner, 'tunePlayout').mockResolvedValue(undefined);
+      signalReconnecting(room);
+      expect(vi.getTimerCount()).toBe(idle + 1);
+      await vi.advanceTimersByTimeAsync(100_000);
+      reconnected(room);
+      // Новый эпизод сразу следом: путь ещё считается живым по только что вставшему соединению.
+      await vi.advanceTimersByTimeAsync(1_000);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      // 180 с от первого эпизода: его таймера уже нет.
+      await vi.advanceTimersByTimeAsync(SIGNAL_HOLD_MAX_MS - 101_000);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      await vi.advanceTimersByTimeAsync(101_000 - 1);
+      expect(media.state.get().status).toBe('connected');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('таймер срока не переживает удержание, чем бы оно ни кончилось: опросом, потерей, концом встречи', async () => {
+    const silent = pathFixture();
+    try {
+      await silent.polls(5, { keepalives: 1 });
+      const idle = vi.getTimerCount();
+      signalReconnecting(silent.room);
+      expect(vi.getTimerCount()).toBe(idle + 1);
+      // Комната снова подключена, а события не было: удержание снимает опрос.
+      (silent.room as unknown as { state: string }).state = 'connected';
+      await silent.polls(1, { keepalives: 1 });
+      expect(silent.media.state.get().signalHeld).toBe(false);
+      expect(vi.getTimerCount()).toBe(idle);
+    } finally {
+      silent.media.dispose();
+    }
+    const lost = pathFixture();
+    await lost.polls(5, { keepalives: 1 });
+    signalReconnecting(lost.room);
+    (lost.room as unknown as { state: string }).state = 'reconnecting';
+    lost.room.emit(RoomEvent.Reconnecting);
+    lost.inner.tunePlayout = async () => {};
+    await vi.advanceTimersByTimeAsync(10_000);
+    const recovering = vi.getTimerCount();
+    lost.media.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(recovering).toBeGreaterThan(0);
+    const ended = pathFixture();
+    await ended.polls(5, { keepalives: 1 });
+    signalReconnecting(ended.room);
+    ended.media.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('сигнал не вернулся за SIGNAL_HOLD_MAX_MS при живом пути — честное восстановление', async () => {

@@ -10,6 +10,8 @@
  * отчётов принятых дорожек (`reports`), и у человека без единой подписки его не было вовсе: ведущий, который
  * ждёт один, на любой миг сигнала видел «Восстанавливаем связь». Отчёты соединений лежат отдельно от
  * отчётов дорожек: по `reports` считаются принятые байты и итог звонка, и задвоить их нельзя.
+ * И опрос теперь можно бросить (`abandon`): `getStats`, который не вернулся, останавливал у сессии все
+ * следующие опросы; она ждёт ответа ограниченное время, а ответ, пришедший после, здесь ничего не меняет.
  */
 
 import { LinkMonitor, unknownLink, type LinkState } from './link-quality';
@@ -79,6 +81,8 @@ export class PlayoutController {
   private linkState: LinkState = unknownLink;
   private lastReports: RTCStatsReport[] = [];
   private lastTransports: readonly TransportStats[] = [];
+  /** Номер эпохи опросов: растёт, когда идущий опрос бросили (`abandon`). */
+  private turn = 0;
   private lastSamples: { id: string; kind: PlayoutClass; sample: PlayoutSample; targetMs: number }[] = [];
 
   get link() {
@@ -114,6 +118,14 @@ export class PlayoutController {
     this.buffers.delete(id);
   }
 
+  /**
+   * Идущего опроса не дождались (`session.ts`, `STATS_TICK_TIMEOUT_MS`): его опоздавший ответ отбрасывается
+   * целиком — ни отчётов, ни пути, ни запаса дорожкам. Следующий опрос начнёт с того, что было до него.
+   */
+  abandon() {
+    this.turn++;
+  }
+
   /** Говорящий выключил или включил микрофон: ближайший опрос не судит о канале (R191). */
   muteChanged(id: string) {
     this.buffers.get(id)?.buffer.muteChanged();
@@ -140,6 +152,7 @@ export class PlayoutController {
     /** Отчёты подключённых соединений с узлом: по ним жив путь, с подписками и без (`transports`). */
     transports?: () => Promise<readonly TransportStats[]>,
   ): Promise<PlayoutReport[]> {
+    const turn = this.turn;
     const live = new Set(tracks.map((track) => track.id));
     for (const id of this.buffers.keys()) if (!live.has(id)) this.buffers.delete(id);
     // Спрашиваются сразу, вместе с дорожками, а не после них: опрос от этого не становится длиннее.
@@ -153,14 +166,17 @@ export class PlayoutController {
     const collected = reports.filter((value): value is { track: PlayoutTrack; report: RTCStatsReport } =>
       Boolean(value),
     );
+    const transportReports = await connections;
+    if (turn !== this.turn) return [];
     this.lastReports = collected.map((value) => value.report);
-    this.lastTransports = await connections;
+    this.lastTransports = transportReports;
     // Все подписки живут на одном соединении, поэтому путь и оборот берутся из любого
     // отчёта. Первый попавшийся — такой же, как любой другой, и стоит дешевле остальных.
     // Принимать нечего (один во встрече, у всех выключены камера и микрофон) — путь тот же,
     // и его называет отчёт своей отдачи: без него сторож пути был бы слеп.
     const previousOrdered = this.linkState.ordered;
     const linkReport = collected[0]?.report ?? (await sending?.().catch(() => undefined));
+    if (turn !== this.turn) return [];
     if (linkReport) this.linkState = this.monitor.observe(linkReport);
     if (this.linkState.ordered !== previousOrdered) this.retune();
 
