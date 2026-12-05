@@ -1891,11 +1891,23 @@ export class MediaSession {
    * Появилась или пропала сеть у устройства (`local-networks.ts`, раз в 10 с всю встречу, R195 §6.3): VPN
    * включили или выключили, Wi-Fi на iPhone. Путь мог стать другим — и лучше, и мёртвым: сторож ищет путь
    * заново, а SDK просим пройти resume сейчас, не дожидаясь таймаута пинга (`reconnect-plan.ts`).
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Resume просим, только если медиа не идёт. Раньше — всегда, а resume
+   * закрывает живой сигнальный сокет: сменившийся отпечаток показывал человеку «Восстанавливаем связь» с
+   * отсчётом, хотя путь был цел, — толчок на живом пути хуже бездействия (R119). Сторожа пути будим как
+   * раньше: перезапуск ICE идёт по живому сигналу и медиа не рвёт (`path-retry.ts`). Если старый путь после
+   * смены сетей всё же умрёт, это увидят знаки по самому пути: ICE в `disconnected` и молчание
+   * (`silence-watch.ts`). Там, где свидетеля нет — в тихой встрече байты RTP не идут вовсе, а Firefox не
+   * отдаёт состояние ICE, — resume идёт, как раньше, и от ложной тревоги бережёт только сам отпечаток.
    */
   private async watchNetworks() {
     if (!(await this.localNetworks.changed(Date.now())) || this.disposed) return;
-    console.info('[cord] у устройства сменились сети — ищем путь заново');
     this.pathRetry.wake();
+    if (this.mediaFlows()) {
+      console.info('[cord] у устройства сменились сети, медиа идёт — сигнал не трогаем, ищем путь лучше');
+      return;
+    }
+    console.info('[cord] у устройства сменились сети — ищем путь заново');
     this.nudge('online');
   }
   /**
@@ -2202,6 +2214,13 @@ export class MediaSession {
     else if (failed) this.report(failed, 'microphone');
   }
   /**
+   * Медиа идёт: байты приходили меньше пяти секунд назад и ICE жив. Свидетель живого пути — для опоздавшего
+   * сигнала (R151, `signalLost`) и для смены сетей (`watchNetworks`).
+   */
+  private mediaFlows() {
+    return Date.now() - this.lastFlowAt < 5_000 && this.playout.link?.ice === 'connected';
+  }
+  /**
    * Переподключается только сигнал (R151). На Wi-Fi под тяжёлым кинозалом сокет сигнала опаздывает, а
    * медиа идёт как шло — и раньше это сразу становилось «потерей»: плитка «Восстанавливаем связь» у всех,
    * пауза видео, ICE restart. Пока байты медиа идут и ICE жив, ждём сигнал {@link SIGNAL_GRACE_MS}: вернулся
@@ -2209,8 +2228,7 @@ export class MediaSession {
    */
   private signalLost = () => {
     if (this.disposed) return;
-    const flowing = Date.now() - this.lastFlowAt < 5_000 && this.playout.link?.ice === 'connected';
-    if (!flowing) {
+    if (!this.mediaFlows()) {
       this.lost();
       return;
     }

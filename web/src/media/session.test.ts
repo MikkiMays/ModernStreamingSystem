@@ -1250,6 +1250,75 @@ describe('знак сети', () => {
   });
 });
 
+/**
+ * У устройства сменились сети (`local-networks.ts`, R195). Сторож пути просыпается всегда, а resume —
+ * закрытие сигнального сокета — только если медиа не идёт: на живом пути толчок хуже бездействия (R119).
+ */
+describe('смена сетей устройства', () => {
+  function networksFixture(flow: { agoMs: number; ice: string }) {
+    const f = fixture();
+    const inner = f.media as unknown as {
+      localNetworks: { changed(now: number): Promise<boolean> };
+      pathRetry: { wake(): void };
+      playout: object;
+      lastFlowAt: number;
+      watchNetworks(): Promise<void>;
+    };
+    const changed = vi.spyOn(inner.localNetworks, 'changed').mockResolvedValue(true);
+    const wake = vi.spyOn(inner.pathRetry, 'wake');
+    Object.defineProperty(inner.playout, 'link', { get: () => ({ ice: flow.ice }) });
+    inner.lastFlowAt = Date.now() - flow.agoMs;
+    const resume = (f.room as unknown as { simulateScenario: ReturnType<typeof vi.fn> }).simulateScenario;
+    return { ...f, inner, changed, wake, resume };
+  }
+
+  it('медиа идёт (байты свежие, ICE connected) — живой сигнал не трогаем, сторож пути разбужен', async () => {
+    const { media, inner, wake, resume } = networksFixture({ agoMs: 0, ice: 'connected' });
+    try {
+      await inner.watchNetworks();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('медиа не идёт 5 с — resume сразу, не дожидаясь таймаута пинга (R195, T50)', async () => {
+    const { media, inner, wake, resume } = networksFixture({ agoMs: 5_000, ice: 'connected' });
+    try {
+      await inner.watchNetworks();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('байты свежие, но ICE не connected — путь не живой: resume', async () => {
+    const { media, inner, wake, resume } = networksFixture({ agoMs: 0, ice: 'disconnected' });
+    try {
+      await inner.watchNetworks();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сети те же — ни сторожа, ни resume', async () => {
+    const { media, inner, changed, wake, resume } = networksFixture({ agoMs: 60_000, ice: 'connected' });
+    try {
+      changed.mockResolvedValue(false);
+      await inner.watchNetworks();
+      expect(wake).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
 /** Телефон в кармане (E12): уход с экрана ничего не рвёт, возвращение из заморозки — сразу resume. */
 describe('разговор в фоне', () => {
   const setHidden = (hidden: boolean) => {

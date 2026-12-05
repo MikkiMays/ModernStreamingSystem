@@ -10,32 +10,49 @@
  * своих сетевых интерфейсов, в сеть не уходит ни пакета. Отпечаток — набор адресов; спрятанные за
  * mDNS (`….local`, новое имя на каждое соединение) сравниваются по числу. С R195 спрашивается всю встречу,
  * раз в 10 с: VPN, включённый посреди разговора, браузер событием не выдаёт, а новый адрес — выдаёт.
+ *
+ * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Отпечаток менялся и без смены сети, а любое отличие сразу закрывало живой
+ * сигнальный сокет (`session.ts`, `watchNetworks`): в тихой комнате человек видел «Восстанавливаем связь» с
+ * отсчётом, хотя ничего не ломалось. Опрос остался (R195), правил стало три:
+ *
+ * - сбор, оборванный таймером, — не отпечаток: неполный набор отличался бы от прошлого полного одним тем,
+ *   что браузер не успел. Теперь это `null` — «собрать не вышло»;
+ * - одно отличие — только кандидат (`pending`): проверка повторяется через 2 с, и сменой считается
+ *   отпечаток, который повторился. Вернулся прежний — кандидат отброшен; пришёл третий — кандидат уже он;
+ *   сбор не вышел — кандидат ждёт следующей проверки обычным шагом;
+ * - временные адреса IPv6 меняются сами, раз в часы: если IPv4 есть и до, и после, сравниваются только они.
+ *   VPN по-прежнему виден — туннель добавляет свой адрес IPv4. Без IPv4 хотя бы с одной стороны (сеть
+ *   только IPv6, адреса за mDNS, IPv4 пропал) сравнение, как раньше, по полному набору.
  */
 
 /** Раз в 10 с, всю встречу (R195, §6.3): ни пакета в сеть, а VPN без события виден по новому адресу. */
 export const NETWORK_CHECK_MS = 10_000;
-const GATHER_MS = 2000;
+/** Через сколько перепроверить отпечаток, который отличился: один замер — ещё не смена сети. */
+export const NETWORK_CONFIRM_MS = 2_000;
+/** Сколько ждать конца кандидатов; не дождались — отпечатка нет. */
+export const GATHER_MS = 2000;
 
 type Create = (config: RTCConfiguration) => RTCPeerConnection;
 const native: Create = (config) => new RTCPeerConnection(config);
 
-/** Отпечаток своих сетей; `null` — собрать не вышло. */
+/** Отпечаток своих сетей; `null` — собрать не вышло или сбор не кончился за {@link GATHER_MS}. */
 export async function localNetworks(create: Create = native): Promise<string | null> {
   let pc: RTCPeerConnection | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     pc = create({ iceServers: [] });
     const addresses = new Set<string>();
-    const gathered = new Promise<void>((resolve) => {
+    /** `true` — браузер сказал «кандидаты кончились»; `false` — сработал таймер, набор может быть неполным. */
+    const gathered = new Promise<boolean>((resolve) => {
       pc!.onicecandidate = ({ candidate }) => {
-        if (!candidate) return resolve();
+        if (!candidate) return resolve(true);
         if (candidate.type === 'host' && candidate.address) addresses.add(candidate.address);
       };
-      timer = setTimeout(resolve, GATHER_MS);
+      timer = setTimeout(() => resolve(false), GATHER_MS);
     });
     pc.createDataChannel('local-networks');
     await pc.setLocalDescription(await pc.createOffer());
-    await gathered;
+    if (!(await gathered)) return null;
     const named = [...addresses].filter((address) => !address.endsWith('.local')).sort();
     if (named.length) return named.join(' ');
     return addresses.size ? `mdns×${addresses.size}` : null;
@@ -47,26 +64,54 @@ export async function localNetworks(create: Create = native): Promise<string | n
   }
 }
 
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const ipv4 = (fingerprint: string) =>
+  fingerprint
+    .split(' ')
+    .filter((address) => IPV4.test(address))
+    .join(' ');
+
+/** Те же ли это сети: по IPv4, если они есть в обоих отпечатках, иначе — по полному набору. */
+function sameNetworks(before: string, after: string) {
+  const [a, b] = [ipv4(before), ipv4(after)];
+  return a && b ? a === b : before === after;
+}
+
 export class LocalNetworks {
+  /** Отпечаток, с которым сравниваем: первый собранный или последний подтверждённый. */
   private last: string | null = null;
+  /** Отпечаток, который отличился один раз и ждёт подтверждения следующей проверкой. */
+  private pending: string | null = null;
   private nextAt = 0;
 
   constructor(private create: Create = native) {}
 
-  /** @returns `true` — с прошлой проверки появилась или пропала сеть. */
+  /** @returns `true` — появилась или пропала сеть, и следующая проверка это подтвердила. */
   async changed(now: number): Promise<boolean> {
     if (now < this.nextAt) return false;
     this.nextAt = now + NETWORK_CHECK_MS;
     const current = await localNetworks(this.create);
+    // Собрать не вышло: кандидат не подтверждён и не отброшен.
     if (current === null) return false;
-    const previous = this.last;
-    this.last = current;
-    return previous !== null && previous !== current;
+    if (this.last === null || sameNetworks(this.last, current)) {
+      this.last = current;
+      this.pending = null;
+      return false;
+    }
+    if (this.pending !== null && sameNetworks(this.pending, current)) {
+      this.last = current;
+      this.pending = null;
+      return true;
+    }
+    this.pending = current;
+    this.nextAt = now + NETWORK_CONFIRM_MS;
+    return false;
   }
 
   /** Путь снова хороший: следующая слежка начнёт с нового отпечатка. */
   reset() {
     this.last = null;
+    this.pending = null;
     this.nextAt = 0;
   }
 }
