@@ -102,7 +102,7 @@ import { udpOpen, type IceServerLike } from './udp-probe';
 import { offersTls, readRelayOnly, relayOnlyConfig } from './turn-tls';
 import { profileFor, type PlayoutClass } from './playout';
 import { holdFor, installReceiveHold, releaseReceiveHold, setReceiveHold } from './receive-hold';
-import { PlayoutController, type PlayoutTrack } from './playout-control';
+import { PlayoutController, type PlayoutTrack, type TransportStats } from './playout-control';
 import { CallQuality, codecOf, type CallReport } from './call-quality';
 import { RxQuality, type RxSummary } from './rx-quality';
 import { waitForPublishPermissions } from './publish-permissions';
@@ -755,6 +755,8 @@ export class MediaSession {
   private lastKeepalives = 0;
   /** Когда в последний раз рос STUN-счётчик: свидетель живого пути в тихой встрече, где байт RTP нет вовсе. */
   private lastKeepaliveAt = 0;
+  /** STUN-счётчик выбранной пары каждого подключённого соединения с узлом на прошлом опросе (`transportStats`). */
+  private lastTransportKeepalives = new Map<string, number>();
   /** Когда отпечаток сетей подтвердил смену (`watchNetworks`); `null` — помнить нечего. */
   private networkChangedAt: number | null = null;
   /** Молчание пути при живом соединении (`silence-watch.ts`): по STUN-счётчикам пары, не по RTP. */
@@ -1048,12 +1050,61 @@ export class MediaSession {
     const transports = this.room.engine?.pcManager;
     return (await transports?.subscriber?.getStats()) ?? (await transports?.publisher.getStats());
   };
+  /**
+   * Отчёты подключённых соединений с узлом — свидетель пути, которому не нужны подписки (`pathAlive`).
+   *
+   * ЗАЧЕМ (05.12.2026). STUN выбранной пары читался только из отчётов принятых дорожек. У ведущего, который
+   * ждёт один, и в комнате, где никто ничего не публиковал, таких отчётов нет: путь считался мёртвым, и
+   * любой миг сигнала или подтверждённая смена отпечатка сетей давали плашку с отсчётом и `media.lost`, а
+   * при зависшем ядре — конец встречи через 20 с.
+   *
+   * Какие соединения бывают (livekit-client 2.22.4, `PCTransportManager.ts`, `RTCEngine.ts`). По умолчанию
+   * (`singlePeerConnection: true`) оно одно — `publisher` в режиме `publisher-only`: поднято с самого входа
+   * и несёт и приём, и отдачу, а `subscriber` нет вовсе. Если сервер не знает пути `/rtc/v1`, SDK уходит на
+   * два соединения (`subscriber-primary`): `subscriber` поднят с входа, а `publisher` остаётся `new`, пока
+   * человек ничего не публикует. Поэтому спрашиваются оба, и только те, что `connected`: счётчик
+   * неподнятого или оборванного соединения — не свидетель. Счёт у каждого соединения свой (`id`): в одном
+   * числе рост меньшего счётчика прятался бы за большим.
+   */
+  private transportStats = async (): Promise<TransportStats[]> => {
+    const manager = this.room.engine?.pcManager;
+    const read = await Promise.all(
+      (['subscriber', 'publisher'] as const).map(async (id): Promise<TransportStats | null> => {
+        const transport = manager?.[id];
+        if (transport?.getConnectionState() !== 'connected') return null;
+        const report = await Promise.resolve(transport.getStats()).catch(() => undefined);
+        return report ? { id, report } : null;
+      }),
+    );
+    return read.filter((value) => value !== null);
+  };
+  /**
+   * Рос ли с прошлого опроса STUN-счётчик выбранной пары хотя бы у одного подключённого соединения с узлом
+   * (`transportStats`). Зовётся на каждом опросе: заодно запоминает счётчики. Соединение, которого на прошлом
+   * опросе не было, считается с нуля — как и общий счётчик по отчётам дорожек.
+   */
+  private transportKeepalivesGrew() {
+    const seen = new Map<string, number>();
+    let grew = false;
+    for (const { id, report } of this.playout.transports) {
+      const count = transportKeepalives([report]);
+      if (count > (this.lastTransportKeepalives.get(id) ?? 0)) grew = true;
+      seen.set(id, count);
+    }
+    this.lastTransportKeepalives = seen;
+    return grew;
+  }
   private async tunePlayout() {
     if (this.disposed || this.playoutSampling || this.state.get().status !== 'connected') return;
     this.playoutSampling = true;
     const cycle = this.connectionCycle;
     try {
-      const reports = await this.playout.tick(this.playoutTracks(), Date.now(), this.sendingStats);
+      const reports = await this.playout.tick(
+        this.playoutTracks(),
+        Date.now(),
+        this.sendingStats,
+        this.transportStats,
+      );
       if (this.disposed || cycle !== this.connectionCycle) return;
       // Буфер звука раздуло пачкой далеко за потолок: NetEq выбрасывал бы звук секунды подряд.
       // Переподписка той же пары дорожек ставит всё на место за доли секунды (не чаще раза в 30 с).
@@ -1090,8 +1141,10 @@ export class MediaSession {
       this.lastInboundBytes = inbound;
       if (flowing) this.lastFlowAt = Date.now();
       // В тихой встрече RTP стоит законно, а STUN выбранной пары идёт, пока путь жив (`silence-watch.ts`).
+      // Без подписок отчётов дорожек нет вовсе — тогда свидетель один: само соединение (`transportStats`).
       const keepalives = transportKeepalives(this.playout.reports);
-      if (keepalives > this.lastKeepalives) this.lastKeepaliveAt = Date.now();
+      const connectionsAlive = this.transportKeepalivesGrew();
+      if (keepalives > this.lastKeepalives || connectionsAlive) this.lastKeepaliveAt = Date.now();
       this.lastKeepalives = keepalives;
       // Сигнал переподключается, встреча держится на живом пути (`signalLost`): жив ли он ещё.
       if (this.signalHoldEnded()) return;
@@ -2302,6 +2355,10 @@ export class MediaSession {
    * там живой путь считался мёртвым: опоздавший сигнал сразу становился «потерей». Теперь жизнь — ещё и
    * STUN выбранной пары, а ICE мешает, только когда прямо говорит об обрыве. Браузер, который не отдаёт и
    * STUN-счётчики, в тихой встрече остаётся без свидетеля — там всё как раньше.
+   *
+   * И свидетель не зависит от подписок: STUN читается не только из отчётов принятых дорожек, но и у каждого
+   * подключённого соединения с узлом (`transportStats`) — рост у любого из них и есть жизнь. Иначе у
+   * человека, который один во встрече, свидетеля не было вовсе.
    */
   private pathAlive() {
     const ice = this.playout.link.ice;

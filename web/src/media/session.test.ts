@@ -1258,6 +1258,22 @@ describe('знак сети', () => {
   });
 });
 
+/** SDK переподключает только сигнал: состояние комнаты и событие — как у него. */
+const signalReconnecting = (room: EventEmitter) => {
+  (room as unknown as { state: string }).state = 'signalReconnecting';
+  room.emit(RoomEvent.SignalReconnecting);
+};
+const reconnected = (room: EventEmitter) => {
+  (room as unknown as { state: string }).state = 'connected';
+  room.emit(RoomEvent.Reconnected);
+};
+/** Сколько раз ядру сказано `media.lost`; отчёт уходит цепочкой обещаний — даём ей дойти. */
+const lostSent = async (api: RoomApi) => {
+  await vi.advanceTimersByTimeAsync(0);
+  const calls = (api.command as unknown as ReturnType<typeof vi.fn>).mock.calls;
+  return calls.filter(([command]) => (command as { type: string }).type === 'media.lost').length;
+};
+
 /**
  * Жив ли путь (`pathAlive`): за последние 5 с росли байты RTP ({@link RTP_ALIVE_MS}) или за последние 7 с —
  * STUN-счётчик выбранной пары ({@link KEEPALIVE_ALIVE_MS}), и ICE не `disconnected`/`failed`. Стенд ведёт
@@ -1312,6 +1328,221 @@ function pathFixture(random?: () => number) {
     });
   return { ...f, inner, stats, polls, networksChanged, subscribe, changed, wake, resume };
 }
+
+/**
+ * Тот же опрос, но контроллер запаса настоящий (`PlayoutController`), а подменены соединения SDK с узлом
+ * (`room.engine.pcManager`). `pathFixture` подменяет сам опрос и его отчёты и потому не видит, из чего
+ * свидетель пути собирается на деле: у человека без единой подписки отчётов дорожек нет вовсе.
+ *
+ * Какие соединения есть у livekit-client 2.22.4 (`PCTransportManager.ts`, `RTCEngine.ts`):
+ * - `single` — режим по умолчанию (`singlePeerConnection: true`, `publisher-only`): соединение одно,
+ *   `publisher`, оно поднято с самого входа и несёт и приём, и отдачу; `subscriber` нет;
+ * - `dual` — сервер без пути `/rtc/v1` (`subscriber-primary`): `subscriber` поднят с входа, а `publisher`
+ *   остаётся `new`, пока человек ничего не публикует, и поднимается с первой публикацией.
+ */
+function transportFixture(mode: 'single' | 'dual') {
+  vi.useFakeTimers();
+  const f = fixture();
+  const inner = f.media as unknown as {
+    patch(value: object): void;
+    localNetworks: { changed(now: number): Promise<boolean> };
+    watchNetworks(): Promise<void>;
+  };
+  /** Состояние каждого соединения (`connectionState`), его ICE по отчёту и STUN-счётчик выбранной пары. */
+  const pcs = {
+    publisher: { state: mode === 'single' ? 'connected' : 'new', ice: 'connected', keepalives: 0 },
+    subscriber: { state: 'connected', ice: 'connected', keepalives: 0 },
+  };
+  const report = (pc: { state: string; ice: string; keepalives: number }) =>
+    new Map<string, object>(
+      pc.state === 'new'
+        ? [['PC', { type: 'peer-connection' }]]
+        : [
+            ['T', { type: 'transport', selectedCandidatePairId: 'P', iceState: pc.ice }],
+            [
+              'P',
+              {
+                type: 'candidate-pair',
+                id: 'P',
+                state: 'succeeded',
+                localCandidateId: 'L',
+                remoteCandidateId: 'R',
+                currentRoundTripTime: 0.03,
+                requestsReceived: 0,
+                responsesReceived: pc.keepalives,
+              },
+            ],
+            ['L', { type: 'local-candidate', candidateType: 'host', protocol: 'udp' }],
+            ['R', { type: 'remote-candidate', candidateType: 'host', protocol: 'udp' }],
+          ],
+    );
+  const transport = (pc: { state: string; ice: string; keepalives: number }) => ({
+    getConnectionState: () => pc.state,
+    getStats: vi.fn(async () => report(pc)),
+  });
+  const manager = {
+    publisher: transport(pcs.publisher),
+    ...(mode === 'dual' ? { subscriber: transport(pcs.subscriber) } : {}),
+    triggerIceRestart: vi.fn(async () => {}),
+  };
+  Object.assign(f.room, { engine: { pcManager: manager } });
+  const changed = vi.spyOn(inner.localNetworks, 'changed').mockResolvedValue(false);
+  const resume = (f.room as unknown as { simulateScenario: ReturnType<typeof vi.fn> }).simulateScenario;
+  inner.patch({ status: 'connected' });
+  /** Соединение, поднятое с самого входа. */
+  const primary = mode === 'single' ? pcs.publisher : pcs.subscriber;
+  /** Столько опросов статистики подряд; перед каждым STUN-счётчики названных соединений растут на шаг. */
+  const polls = async (count: number, ...growing: { keepalives: number }[]) => {
+    for (let i = 0; i < count; i++) {
+      for (const pc of growing) pc.keepalives += 1;
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+  };
+  /** Отпечаток сетей подтвердил смену — прямо сейчас, между опросами. */
+  const networksChanged = async () => {
+    changed.mockResolvedValueOnce(true);
+    await inner.watchNetworks();
+  };
+  /** Человек публикует микрофон: отдающее соединение поднято, у дорожки свой отчёт отправителя. */
+  const publish = () => {
+    pcs.publisher.state = 'connected';
+    f.media.room.localParticipant.trackPublications.set(Track.Source.Microphone, {
+      source: Track.Source.Microphone,
+      kind: Track.Kind.Audio,
+      trackSid: 'TR_mic',
+      isMuted: false,
+      track: {
+        source: Track.Source.Microphone,
+        kind: Track.Kind.Audio,
+        getRTCStatsReport: async () => report(pcs.publisher),
+      },
+    } as never);
+  };
+  return { ...f, pcs, primary, manager, polls, networksChanged, publish, resume };
+}
+
+/**
+ * F1 (ревью 05.12.2026). Свидетель пути по STUN читался только из отчётов принятых дорожек: у ведущего,
+ * который ждёт один, и в комнате, где никто ничего не публиковал, отчётов нет — путь считался мёртвым, и
+ * любой миг сигнала или сменившийся отпечаток сетей давал плашку с отсчётом, а при зависшем ядре — конец
+ * встречи через 20 с. Свидетель не должен зависеть от подписок: STUN выбранной пары читается у каждого
+ * подключённого соединения с узлом.
+ */
+describe.each([
+  ['одно соединение — режим SDK по умолчанию', 'single'],
+  ['два соединения, отдающее ещё не поднято', 'dual'],
+] as const)('свидетель пути без подписок: %s', (_name, mode) => {
+  it('один во встрече, никто не публикует: сигнал мигнул — встреча продолжается, ни плашки, ни media.lost', async () => {
+    const { media, room, api, ended, primary, polls, resume } = transportFixture(mode);
+    try {
+      await polls(5, primary);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      await polls(30, primary);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      reconnected(room);
+      await polls(5, primary);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
+      expect(await lostSent(api)).toBe(0);
+      expect(resume).not.toHaveBeenCalled();
+      expect(ended).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('один во встрече: отпечаток сетей подтвердил смену, путь жив — resume не просим ни сразу, ни потом', async () => {
+    const { media, primary, polls, networksChanged, resume } = transportFixture(mode);
+    try {
+      await polls(5, primary);
+      await networksChanged();
+      await polls(NETWORK_CHANGE_WATCH_MS / 2_000 + 2, primary);
+      expect(resume).not.toHaveBeenCalled();
+      expect(media.state.get().status).toBe('connected');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('свидетель настоящий: STUN встал — сигнал мигнул — потеря; встал посреди удержания — потеря на том же опросе', async () => {
+    const dead = transportFixture(mode);
+    try {
+      await dead.polls(5, dead.primary);
+      await dead.polls(4);
+      signalReconnecting(dead.room);
+      expect(dead.media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(dead.api)).toBe(1);
+    } finally {
+      dead.media.dispose();
+    }
+    const dying = transportFixture(mode);
+    try {
+      await dying.polls(5, dying.primary);
+      signalReconnecting(dying.room);
+      await dying.polls(3);
+      expect(dying.media.state.get().status).toBe('connected');
+      await dying.polls(1);
+      expect(dying.media.state.get().status).toBe('recovering');
+    } finally {
+      dying.media.dispose();
+    }
+  });
+
+  it('публикует, а принимать нечего: сигнал мигнул — встреча продолжается', async () => {
+    const { media, room, api, pcs, primary, polls, publish } = transportFixture(mode);
+    try {
+      publish();
+      await polls(5, primary, pcs.publisher);
+      signalReconnecting(room);
+      await polls(10, primary, pcs.publisher);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
+describe('свидетель пути без подписок: два соединения', () => {
+  it('растёт STUN хотя бы одного подключённого соединения — путь жив, даже если счётчик другого больше и стоит', async () => {
+    const { media, room, pcs, polls, publish } = transportFixture('dual');
+    try {
+      publish();
+      pcs.publisher.keepalives = 1_000;
+      await polls(5, pcs.subscriber);
+      signalReconnecting(room);
+      await polls(10, pcs.subscriber);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('соединение, которое не поднято, не опрашивается: свидетель — только подключённые', async () => {
+    const { media, manager, pcs, polls } = transportFixture('dual');
+    try {
+      await polls(5, pcs.subscriber);
+      expect(manager.subscriber!.getStats).toHaveBeenCalled();
+      expect(manager.publisher.getStats).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('счётчик соединения, которое не `connected`, — не свидетель: растёт только он — сигнал мигнул — потеря', async () => {
+    const { media, room, pcs, polls } = transportFixture('dual');
+    try {
+      await polls(5, pcs.subscriber);
+      // Соединение пересобирается (`connecting`), а счётчик прежней пары ещё растёт: считаться он не должен.
+      pcs.subscriber.state = 'connecting';
+      await polls(4, pcs.subscriber);
+      signalReconnecting(room);
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+});
 
 /**
  * У устройства сменились сети (`local-networks.ts`, R195). Сторож пути просыпается всегда, а resume —
@@ -1615,21 +1846,6 @@ describe('смена сетей устройства', () => {
  * нет {@link SIGNAL_HOLD_MAX_MS}.
  */
 describe('опоздавший сигнал при живом пути (R151)', () => {
-  const signalReconnecting = (room: EventEmitter) => {
-    (room as unknown as { state: string }).state = 'signalReconnecting';
-    room.emit(RoomEvent.SignalReconnecting);
-  };
-  const reconnected = (room: EventEmitter) => {
-    (room as unknown as { state: string }).state = 'connected';
-    room.emit(RoomEvent.Reconnected);
-  };
-  /** Сколько раз ядру сказано `media.lost`; отчёт уходит цепочкой обещаний — даём ей дойти. */
-  const lostSent = async (api: RoomApi) => {
-    await vi.advanceTimersByTimeAsync(0);
-    const calls = (api.command as unknown as ReturnType<typeof vi.fn>).mock.calls;
-    return calls.filter(([command]) => (command as { type: string }).type === 'media.lost').length;
-  };
-
   it('тихая встреча, STUN идёт — «восстанавливаем» не сразу; сигнала нет и дальше, а путь жив — встреча продолжается', async () => {
     const { media, room, api, ended, polls } = pathFixture();
     try {
