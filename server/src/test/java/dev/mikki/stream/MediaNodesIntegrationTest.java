@@ -83,11 +83,19 @@ class MediaNodesIntegrationTest {
 
   static volatile boolean watchMoves;
 
+  /** Переезд этой комнаты падает (сбой посреди переезда — транзакция откатывается). */
+  static volatile String failMove;
+
   @org.springframework.boot.test.context.TestConfiguration
   static class MoveWatch {
     @org.springframework.context.annotation.Bean
     dev.mikki.stream.room.RoomObserver moveWatch() {
       return new dev.mikki.stream.room.RoomObserver() {
+        @Override
+        public void moved(RoomState room, String from, String to, String reason, long now) {
+          if (room.id.equals(failMove)) throw new IllegalStateException("move failed on purpose");
+        }
+
         @Override
         public void changed(RoomState room, String event, long now) {
           if (watchMoves && "room.changed".equals(event))
@@ -444,17 +452,13 @@ class MediaNodesIntegrationTest {
     assertThat(moved.mediaMoves).isEqualTo(1);
   }
 
-  /**
-   * Узел умер, а встреча не помещается ни на один живой (05.12.2026): она остаётся, где была, —
-   * людей не гоняют переподключаться на узел, который их не вынесет; проход повторяется каждым
-   * опросом, и встреча уезжает, как только место нашлось. Журнал об этом — не на каждом проходе.
-   */
-  @Test
-  @org.junit.jupiter.api.extension.ExtendWith(
-      org.springframework.boot.test.system.OutputCaptureExtension.class)
-  void aMeetingThatFitsNoLiveNodeStaysOnTheDeadOneUntilOneDoes(
-      org.springframework.boot.test.system.CapturedOutput output) throws Exception {
-    // hel — 2 ядра: 30 мест.
+  /** Тело теста, которому можно бросать. */
+  interface Body {
+    void run() throws Exception;
+  }
+
+  /** hel на время теста — 2 ядра, 30 мест; реестр общий, поэтому после — как был. */
+  void withSmallHel(Body body) throws Exception {
     var original = Files.readString(REGISTRY);
     Files.writeString(
         REGISTRY,
@@ -465,48 +469,123 @@ class MediaNodesIntegrationTest {
     now.addAndGet(120_000);
     try {
       assertThat(nodes.resolve("hel").cores()).isEqualTo(2);
-      var host = rooms.create(create("fra"));
-      var invite = host.inviteUrl().split("invite=")[1];
-      var first = rooms.join(host.roomId(), new Join(UUID.randomUUID(), invite, "Первый"));
-      var second = rooms.join(host.roomId(), new Join(UUID.randomUUID(), invite, "Второй"));
-      media.observe(
-          host.roomId(),
-          Map.of(
-              host.participantId(),
-              "PA_1",
-              first.participantId(),
-              "PA_2",
-              second.participantId(),
-              "PA_3"),
-          now.incrementAndGet());
-      assertThat(rooms.read(host.roomId()).mediaNode).isEqualTo("fra");
-
-      // На hel уже 28 человек (ЦП спокоен — не горячий): трое не помещаются.
-      nodes.load("hel", new MediaNodes.Sample(2, 28, 0.2, 0, 10, 0.3, 0.3, 300));
-      assertThat(nodes.hot("hel")).isFalse();
-      nodes.down("fra", true);
-      media.evacuate("fra");
-      media.evacuate("fra");
-      var stayed = rooms.read(host.roomId());
-      assertThat(stayed.mediaNode).isEqualTo("fra");
-      assertThat(stayed.mediaMoves).isNull();
-      assertThat(stayed.members.values()).allMatch(m -> m.status == RoomState.Status.CONNECTED);
-      assertThat(output.getAll().split("stays on dead node fra: no node fits 3 people", -1))
-          .hasSize(2);
-
-      // Место освободилось — следующий проход её увозит.
-      nodes.load("hel", new MediaNodes.Sample(2, 27, 0.2, 0, 10, 0.3, 0.3, 300));
-      media.evacuate("fra");
-      var moved = rooms.read(host.roomId());
-      assertThat(moved.mediaNode).isEqualTo("hel");
-      assertThat(moved.mediaMoves).isEqualTo(1);
-      assertThat(moved.members.values()).allMatch(m -> m.status == RoomState.Status.RECOVERING);
+      body.run();
     } finally {
+      failMove = null;
       Files.writeString(REGISTRY, original);
       Files.setLastModifiedTime(REGISTRY, java.nio.file.attribute.FileTime.fromMillis(stamp + 1));
       now.addAndGet(120_000);
       assertThat(nodes.resolve("hel").cores()).isZero();
     }
+  }
+
+  /** Встреча на fra, в которой {@code people} человек на связи. */
+  String meeting(int people) {
+    var host = rooms.create(create("fra"));
+    var invite = host.inviteUrl().split("invite=")[1];
+    var present = new java.util.HashMap<String, String>();
+    present.put(host.participantId(), "PA_0");
+    for (int i = 1; i < people; i++)
+      present.put(
+          rooms
+              .join(host.roomId(), new Join(UUID.randomUUID(), invite, "Гость " + i))
+              .participantId(),
+          "PA_" + i);
+    media.observe(host.roomId(), present, now.incrementAndGet());
+    var room = rooms.read(host.roomId());
+    assertThat(room.mediaNode).isEqualTo("fra");
+    assertThat(room.members.values())
+        .filteredOn(m -> m.status == RoomState.Status.CONNECTED)
+        .hasSize(people);
+    return host.roomId();
+  }
+
+  /**
+   * Узел умер, а встреча не помещается ни на один живой (05.12.2026): она остаётся, где была, —
+   * людей не гоняют переподключаться на узел, который их не вынесет; проход повторяется каждым
+   * опросом, и встреча уезжает, как только место нашлось. Журнал об этом — не на каждом проходе.
+   */
+  @Test
+  @org.junit.jupiter.api.extension.ExtendWith(
+      org.springframework.boot.test.system.OutputCaptureExtension.class)
+  void aMeetingThatFitsNoLiveNodeStaysOnTheDeadOneUntilOneDoes(
+      org.springframework.boot.test.system.CapturedOutput output) throws Exception {
+    withSmallHel(
+        () -> {
+          var id = meeting(3);
+          // На hel уже 28 человек (ЦП спокоен — не горячий): трое не помещаются.
+          nodes.load("hel", new MediaNodes.Sample(2, 28, 0.2, 0, 10, 0.3, 0.3, 300));
+          assertThat(nodes.hot("hel")).isFalse();
+          nodes.down("fra", true);
+          media.evacuate("fra");
+          media.evacuate("fra");
+          var stayed = rooms.read(id);
+          assertThat(stayed.mediaNode).isEqualTo("fra");
+          assertThat(stayed.mediaMoves).isNull();
+          assertThat(stayed.members.values()).allMatch(m -> m.status == RoomState.Status.CONNECTED);
+          assertThat(output.getAll().split("stays on dead node fra: no node fits 3 people", -1))
+              .hasSize(2);
+
+          // Место освободилось — следующий проход её увозит.
+          nodes.load("hel", new MediaNodes.Sample(2, 27, 0.2, 0, 10, 0.3, 0.3, 300));
+          media.evacuate("fra");
+          var moved = rooms.read(id);
+          assertThat(moved.mediaNode).isEqualTo("hel");
+          assertThat(moved.mediaMoves).isEqualTo(1);
+          assertThat(moved.members.values()).allMatch(m -> m.status == RoomState.Status.RECOVERING);
+        });
+  }
+
+  /**
+   * Порядок переезда — от большей встречи к меньшей, а не как база отдала строки: на 30 мест
+   * уезжают 20 и 4, встреча на 12 ждёт (20 + 12 > 30). В каком порядке встречи создавались — всё
+   * равно.
+   */
+  @Test
+  void theLargestMeetingClaimsScarceSeatsFirstWhateverTheRowOrder() throws Exception {
+    withSmallHel(
+        () -> {
+          for (var sizes : List.of(List.of(4, 12, 20), List.of(20, 12, 4))) {
+            jdbc.sql("DELETE FROM rooms").update();
+            nodes.down("fra", false);
+            calm();
+            var ids = new java.util.HashMap<Integer, String>();
+            for (var size : sizes) ids.put(size, meeting(size));
+            nodes.down("fra", true);
+            media.evacuate("fra");
+            assertThat(rooms.read(ids.get(20)).mediaNode).as("20 of " + sizes).isEqualTo("hel");
+            assertThat(rooms.read(ids.get(4)).mediaNode).as("4 of " + sizes).isEqualTo("hel");
+            assertThat(rooms.read(ids.get(12)).mediaNode).as("12 of " + sizes).isEqualTo("fra");
+            assertThat(rooms.read(ids.get(12)).mediaMoves).isNull();
+          }
+        });
+  }
+
+  /**
+   * Переезд одной встречи упал — остальные всё равно переезжают, а места упавшей сразу
+   * освобождаются: её же резерв не держит их до следующего прохода.
+   */
+  @Test
+  void aMoveThatFailsReleasesItsSeatsAndTheOthersStillMove() throws Exception {
+    withSmallHel(
+        () -> {
+          var big = meeting(20);
+          var small = meeting(4);
+          nodes.down("fra", true);
+          failMove = big;
+          media.evacuate("fra");
+          assertThat(rooms.read(big).mediaNode).isEqualTo("fra");
+          assertThat(rooms.read(big).mediaMoves).isNull();
+          assertThat(rooms.read(small).mediaNode).isEqualTo("hel");
+          // Заняты только 4 места встречи, что уехала: 26 свободны.
+          assertThat(nodes.refuge("probe", "fra", 26)).map(n -> n.id()).contains("hel");
+          nodes.release("hel", "probe");
+          // Сбой прошёл — следующий проход увозит и её.
+          failMove = null;
+          media.evacuate("fra");
+          assertThat(rooms.read(big).mediaNode).isEqualTo("hel");
+          assertThat(rooms.read(big).mediaMoves).isEqualTo(1);
+        });
   }
 
   @Test

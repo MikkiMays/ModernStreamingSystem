@@ -218,16 +218,24 @@ public class MediaNodes {
     final AtomicInteger level = new AtomicInteger(1);
     long lowerSince = -1;
 
+    /** Когда на узел ставились встречи последние {@link #RESERVE_MS}. */
+    final Deque<Long> placed = new ArrayDeque<>();
+
     /**
-     * Встречи, поставленные на узел за последние {@link #RESERVE_MS}: когда и со сколькими людьми
-     * (новая встреча — 0, её люди ещё не пришли; переехавшая с умершего узла — все, кто был на
-     * связи).
+     * Места встреч, переехавших сюда с умершего узла ({@link #refuge}), — на окно восстановления:
+     * за него их люди либо пришли и видны в опросе, либо выпали из встречи.
      */
-    final Deque<Placed> placed = new ArrayDeque<>();
+    final Deque<Evacuees> evacuees = new ArrayDeque<>();
   }
 
-  /** Поставленная встреча в резерве узла: когда и сколько людей она приведёт. */
-  record Placed(long at, int people) {}
+  /**
+   * Места переехавшей встречи: комната, когда, сколько людей и сколько людей опрос показывал на
+   * узле в тот момент ({@code baseline}) — от него считается, сколько из резерва опрос уже видит.
+   */
+  record Evacuees(String room, long at, int people, int baseline) {}
+
+  /** Сколько живёт резерв мест переехавшей встречи: окно восстановления её людей. */
+  private final long recoveryMs;
 
   @Autowired
   public MediaNodes(StreamProperties config, Clock clock, MeterRegistry registry) {
@@ -239,6 +247,7 @@ public class MediaNodes {
     this.clock = clock;
     this.registry = registry;
     this.nodeId = config.nodeId();
+    this.recoveryMs = config.recoverySeconds() * 1000L;
     Gauge.builder("cord.node.registry.ignored", ignored, AtomicInteger::get)
         .description("Реестр узлов проигнорирован: его узел управления — не NODE_ID этого сервера")
         .register(registry);
@@ -308,7 +317,7 @@ public class MediaNodes {
    */
   public Choice choose(String preferred, List<Measure> measures, boolean manual) {
     var choice = decide(preferred, measures == null ? List.of() : measures);
-    reserve(choice.node().id(), 0);
+    reserve(choice.node().id());
     Counter.builder("cord.node.choice")
         .description("Выбор узла для новой встречи: узел и причина")
         .tags(
@@ -332,14 +341,14 @@ public class MediaNodes {
    * уезжала на маленький, и все её люди переподключались туда, где их не вынести.
    *
    * <p>Теперь убежище — живой, принимающий встречи, не горячий узел, кроме {@code from}, у которого
-   * есть места: люди по последнему опросу, плюс люди встреч, переехавших сюда за {@link
-   * #RESERVE_MS} (опрос их ещё не видит), плюс эти {@code people} — не больше {@code cores ×}
+   * есть места: занято ({@link #occupied}) плюс эти {@code people} — не больше {@code cores ×}
    * {@link #PEOPLE_PER_CORE}. Ядра не названы — мерить не по чему, узел подходит, как раньше. Из
-   * подходящих — наименее загруженный ({@link #leastLoaded}); его места сразу резервируются: за
-   * один проход уезжает несколько встреч, и каждая следующая судится уже с людьми предыдущих, а не
-   * по тому же устаревшему снимку. Не нашлось — пусто: встреча остаётся, проход повторится.
+   * подходящих — наименее загруженный ({@link #leastLoaded}); его места сразу резервируются за
+   * комнатой {@code room}: за один проход уезжает несколько встреч, и каждая следующая судится уже
+   * с людьми предыдущих, а не по тому же устаревшему снимку. Не нашлось — пусто: встреча остаётся,
+   * проход повторится. Резерв мест — не резерв новой встречи: {@link #choose} его не видит.
    */
-  public synchronized Optional<MediaNode> refuge(String from, int people) {
+  public synchronized Optional<MediaNode> refuge(String room, String from, int people) {
     var now = clock.millis();
     var fits =
         available().stream()
@@ -347,20 +356,52 @@ public class MediaNodes {
             .toList();
     if (fits.isEmpty()) return Optional.empty();
     var refuge = leastLoaded(fits, List.of(), now);
-    reserve(refuge.id(), people);
+    var load = loadOf(refuge);
+    synchronized (load) {
+      load.evacuees.addLast(new Evacuees(room, now, people, load.sample.participants()));
+    }
     return Optional.of(refuge);
   }
 
-  /** Сядут ли на узел ещё {@code people} человек (с резервом недавно переехавших встреч). */
+  public Optional<MediaNode> refuge(String from, int people) {
+    return refuge(null, from, people);
+  }
+
+  /**
+   * Снять резерв мест комнаты {@code room} на узле {@code node}: переезд не состоялся (комнату
+   * успели закрыть или перенести, или он упал), и её собственный резерв не должен мешать ей же на
+   * следующем проходе.
+   */
+  public void release(String node, String room) {
+    var load = loadOf(node);
+    synchronized (load) {
+      load.evacuees.removeIf(e -> e.room() != null && e.room().equals(room));
+    }
+  }
+
+  /** Сядут ли на узел ещё {@code people} человек. */
   private boolean seats(MediaNode node, long now, int people) {
     if (node.cores() <= 0) return true;
+    return occupied(node, now) + people <= node.cores() * PEOPLE_PER_CORE;
+  }
+
+  /**
+   * Сколько людей на узле для {@link #refuge}: по опросу — или, пока переехавшие ещё не дошли до
+   * опроса, люди на момент первого живого резерва плюс все зарезервированные. Пришедшие видны в
+   * опросе, и первое догоняет второе — дважды никто не считается; не пришедшие перестают считаться
+   * с концом окна восстановления.
+   */
+  int occupied(MediaNode node, long now) {
     var load = loadOf(node);
-    int reserved;
     synchronized (load) {
-      expire(load, now);
-      reserved = load.placed.stream().mapToInt(Placed::people).sum();
+      while (!load.evacuees.isEmpty()
+          && Math.abs(now - load.evacuees.peekFirst().at()) >= recoveryMs)
+        load.evacuees.pollFirst();
+      var polled = load.sample.participants();
+      if (load.evacuees.isEmpty()) return polled;
+      var reserved = load.evacuees.stream().mapToInt(Evacuees::people).sum();
+      return Math.max(polled, load.evacuees.peekFirst().baseline() + reserved);
     }
-    return load.sample.participants() + reserved + people <= node.cores() * PEOPLE_PER_CORE;
   }
 
   Choice decide(String preferred, List<Measure> measures) {
@@ -537,22 +578,17 @@ public class MediaNodes {
     var load = loadOf(node.id());
     int reserved;
     synchronized (load) {
-      expire(load, now);
+      while (!load.placed.isEmpty() && Math.abs(now - load.placed.peekFirst()) >= RESERVE_MS)
+        load.placed.pollFirst();
       reserved = load.placed.size();
     }
     return pressure(node, load.sample, reserved + extra);
   }
 
-  /** Убрать из резерва встречи старше {@link #RESERVE_MS}. Под замком {@code load}. */
-  private static void expire(Load load, long now) {
-    while (!load.placed.isEmpty() && Math.abs(now - load.placed.peekFirst().at()) >= RESERVE_MS)
-      load.placed.pollFirst();
-  }
-
-  private void reserve(String id, int people) {
+  private void reserve(String id) {
     var load = loadOf(id);
     synchronized (load) {
-      load.placed.addLast(new Placed(clock.millis(), people));
+      load.placed.addLast(clock.millis());
     }
   }
 

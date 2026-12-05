@@ -41,6 +41,7 @@ class MediaNodesTest {
     when(config.livekitUrl()).thenReturn("wss://one.example");
     when(config.livekitInternalUrl()).thenReturn("http://127.0.0.1:7880");
     when(config.publicUrl()).thenReturn("https://one.example");
+    when(config.recoverySeconds()).thenReturn(20);
     when(clock.millis()).thenAnswer(_ -> now.get());
     return config;
   }
@@ -402,7 +403,7 @@ class MediaNodesTest {
 
   // Убежище встречи с умершего узла: только узел, который её вместит (05.12.2026) ---------------
 
-  /** Узел без людей, с заданной долей ЦП: не горячий, пока ЦП ниже порога. */
+  /** Узел с {@code participants} людьми и заданной долей ЦП: не горячий, пока ЦП ниже порога. */
   static MediaNodes.Sample people(int participants, double cpu) {
     return new MediaNodes.Sample(1, participants, cpu, 0, 10, 0.3, 0.3, 300);
   }
@@ -440,8 +441,8 @@ class MediaNodesTest {
     assertThat(nodes.refuge("fra", 12)).map(MediaNode::id).contains("hel");
     assertThat(nodes.refuge("fra", 18)).map(MediaNode::id).contains("hel");
     assertThat(nodes.refuge("fra", 1)).isEmpty();
-    // Резерв живёт столько же, сколько резерв новых встреч; дальше — снимок узла.
-    now.addAndGet(MediaNodes.RESERVE_MS);
+    // Резерв живёт окно восстановления; дальше — снимок узла.
+    now.addAndGet(20_000);
     assertThat(nodes.refuge("fra", 1)).map(MediaNode::id).contains("hel");
   }
 
@@ -453,6 +454,68 @@ class MediaNodesTest {
     // У fra ядра не названы: мерить места не по чему — подходит, как раньше.
     nodes.load("fra", people(500, 0.2));
     assertThat(nodes.refuge("hel", 1000)).map(MediaNode::id).contains("fra");
+  }
+
+  @Test
+  void evacueesWhoReachedThePollAreNotCountedTwice() throws Exception {
+    // Умер большой узел с встречами на 8, 10 и 12 человек; на малом (30 мест) уже 5.
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(5, 0.05));
+    assertThat(nodes.refuge("r8", "fra", 8)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r10", "fra", 10)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r12", "fra", 12)).isEmpty();
+    // Через опрос переехавшие видны на узле: 23, а не 23 по опросу и ещё 18 по резерву.
+    now.addAndGet(2_000);
+    nodes.load("hel", people(23, 0.05));
+    assertThat(nodes.occupied(nodes.resolve("hel"), now.get())).isEqualTo(23);
+    assertThat(nodes.refuge("r8b", "fra", 8)).isEmpty();
+    assertThat(nodes.refuge("r7", "fra", 7)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void evacueesWhoNeverArriveFreeTheirSeatsAfterTheRecoveryWindow() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(5, 0.05));
+    assertThat(nodes.refuge("r20", "fra", 20)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r6", "fra", 6)).isEmpty();
+    // Окно восстановления (20 с) кончилось: кто не пришёл, тот выпал — места снова свободны.
+    now.addAndGet(19_999);
+    assertThat(nodes.occupied(nodes.resolve("hel"), now.get())).isEqualTo(25);
+    now.addAndGet(1);
+    assertThat(nodes.occupied(nodes.resolve("hel"), now.get())).isEqualTo(5);
+    assertThat(nodes.refuge("r25", "fra", 25)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void aFailedMoveReleasesItsSeatsAtOnce() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(0, 0.05));
+    assertThat(nodes.refuge("r1", "fra", 28)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r1", "fra", 28)).isEmpty();
+    // Переезд не состоялся: резерв снят, та же комната на следующем проходе садится сразу.
+    nodes.release("hel", "r1");
+    assertThat(nodes.refuge("r1", "fra", 28)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void seatsOfEvacueesDoNotChangeThePlacementOfNewMeetings() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(3, 0.2));
+    nodes.load("fra", cpu(0.2));
+    var hel = nodes.resolve("hel");
+    var before = nodes.predicted(hel, now.get(), 1);
+    var choice = nodes.decide("hel", List.of(hel12, fra41));
+    assertThat(nodes.refuge("r20", "fra", 20)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.predicted(hel, now.get(), 1)).isEqualTo(before);
+    assertThat(nodes.decide("hel", List.of(hel12, fra41))).isEqualTo(choice);
   }
 
   static final String THREE =

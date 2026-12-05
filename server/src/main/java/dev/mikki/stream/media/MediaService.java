@@ -134,6 +134,12 @@ public class MediaService {
    * переехавшей встречи узел резервирует сразу: следующая комната того же прохода судится уже с
    * ними. Журнал «остаётся» — не чаще раза в {@link #STAY_WARN_MS} на комнату, а не раз в 2 с.
    *
+   * <p>ПОРЯДОК — ПО РАЗМЕРУ. Комнаты узла собираются сначала и идут от большей к меньшей, при
+   * равенстве — по id: первой на редкие места претендует самая большая встреча, и исход не зависит
+   * от того, в каком порядке база отдала строки. Переезд не состоялся (комнату успели закрыть или
+   * перенести, или он упал) — резерв её мест снимается сразу, иначе он держал бы места от неё же на
+   * следующем проходе; падение одной комнаты не останавливает переезд остальных.
+   *
    * <p>Каждая комната — в своей транзакции через {@link #tx}: вызов {@link #moveRoom} изнутри бина
    * идёт мимо прокси, {@code @Transactional} там не сработал бы, и замок строки ({@code FOR
    * UPDATE}) отпускался бы сразу после чтения — вход или выход, пришедший во время переезда,
@@ -142,23 +148,47 @@ public class MediaService {
   public void evacuate(String nodeId) {
     long now = rooms.now();
     stayWarnedAt.values().removeIf(at -> now < at || now - at >= STAY_WARN_MS);
-    for (var candidate : repository.all()) {
-      if (candidate.closedAt != null || !nodes.resolve(candidate.mediaNode).id().equals(nodeId))
-        continue;
-      int people = people(candidate);
-      var target = nodes.refuge(nodeId, people);
+    record Stranded(String id, int people) {}
+    var stranded = new ArrayList<Stranded>();
+    for (var candidate : repository.all())
+      if (candidate.closedAt == null && nodes.resolve(candidate.mediaNode).id().equals(nodeId))
+        stranded.add(new Stranded(candidate.id, people(candidate)));
+    stranded.sort(Comparator.comparingInt(Stranded::people).reversed().thenComparing(Stranded::id));
+    for (var room : stranded) {
+      var target = nodes.refuge(room.id(), nodeId, room.people());
       if (target.isEmpty()) {
-        if (stayWarnedAt.putIfAbsent(candidate.id, now) == null)
-          log.warn(
-              "room {} stays on dead node {}: no node fits {} people",
-              candidate.id,
-              nodeId,
-              people);
+        warnOnce(
+            room.id(),
+            now,
+            "room {} stays on dead node {}: no node fits {} people",
+            room.id(),
+            nodeId,
+            room.people());
         continue;
       }
-      stayWarnedAt.remove(candidate.id);
-      tx.executeWithoutResult(status -> moveRoom(candidate.id, nodeId, target.get().id()));
+      var to = target.get().id();
+      boolean moved = false;
+      try {
+        moved = Boolean.TRUE.equals(tx.execute(status -> moveRoom(room.id(), nodeId, to)));
+      } catch (RuntimeException e) {
+        warnOnce(
+            room.id(),
+            now,
+            "room {} failed to move from dead node {} to {}: {}: {}",
+            room.id(),
+            nodeId,
+            to,
+            e.getClass().getSimpleName(),
+            e.getMessage());
+      }
+      if (moved) stayWarnedAt.remove(room.id());
+      else nodes.release(to, room.id());
     }
+  }
+
+  /** Журнал о комнате — не чаще раза в {@link #STAY_WARN_MS}: проход идёт раз в 2 с. */
+  private void warnOnce(String room, long now, String message, Object... args) {
+    if (stayWarnedAt.putIfAbsent(room, now) == null) log.warn(message, args);
   }
 
   /** Журнал «встреча остаётся на мёртвом узле» — не чаще раза в столько на комнату. */
@@ -218,11 +248,13 @@ public class MediaService {
     return new People(connected, recovering);
   }
 
+  /** {@code false} — комнату успели закрыть или перенести, переезда не было. */
   @Transactional
-  public void moveRoom(String roomId, String from, String to) {
+  public boolean moveRoom(String roomId, String from, String to) {
     var room = rooms.lock(roomId);
-    if (room.closedAt != null || !nodes.resolve(room.mediaNode).id().equals(from)) return;
+    if (room.closedAt != null || !nodes.resolve(room.mediaNode).id().equals(from)) return false;
     reassign(room, from, to, "dead");
+    return true;
   }
 
   /**
