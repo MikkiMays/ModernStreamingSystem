@@ -31,6 +31,8 @@
 # живого ядра лежит база), участник, у которого отозвали доступ, проходит к SFU, если жив его токен LiveKit, — SFU сам
 # проверяет подпись, срок и комнату, а токен живёт не больше 10 минут. Сверки узла (`X-Media-Node`) и предела
 # подключений по адресу в это окно нет. Вернувшись, ядро сверкой с SFU убирает тех, кому быть во встрече нельзя.
+# Пропуск — для ядра, которое не ответило (502, 504 этапа проверки), и никогда — для запроса, который шлюз не смог
+# переслать: неправдоподобный токен (не JWT, длиннее 4096) шлюз отвергает сам, 403, не спрашивая ни ядро, ни SFU.
 # Строка запроса ядру больше не уходит: токен — только в `X-Media-Token`. Проверка — `infra/caddy-node-test.sh`.
 http://:8091 {
 	bind 127.0.0.1
@@ -38,6 +40,12 @@ http://:8091 {
 	handle @signaling {
 		header >Access-Control-Allow-Origin {$PUBLIC_URL}
 		route {
+			# Токен ядру идёт заголовком X-Media-Token. Значение, которое нельзя переслать заголовком (перевод строки,
+			# NUL), рвало запрос к ядру ошибкой прокси — и та вела к SFU мимо здорового ядра. Поэтому неправдоподобный
+			# токен (не три части JWT или длиннее 4096) шлюз отвергает сам. Пустой или отсутствующий — решает ядро
+			# (у него запасной путь — Authorization). Повтор параметра Caddy склеивает через запятую — тоже отказ.
+			@malformed_token expression `{query.access_token} != "" && (size({query.access_token}) > 4096 || !{query.access_token}.matches(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$"))`
+			respond @malformed_token 403
 			# Этап «auth»: ошибка до ответа ядра (не дозвонились, оборвалось, молчит) — в handle_errors ниже.
 			vars cord_signaling auth
 			reverse_proxy {$CORE_AUTH_UPSTREAM} {
@@ -49,6 +57,9 @@ http://:8091 {
 				header_up X-Media-Token {query.access_token}
 				header_up X-Media-Node {$NODE_ID}
 				header_up X-Forwarded-Method {method}
+				# Свои копии этих заголовков клиент ядру не передаёт: адрес запроса ядру не нужен (как у forward_auth).
+				header_up -X-Forwarded-Uri
+				header_up -X-Cord-Auth
 				transport http {
 					dial_timeout 1s
 					response_header_timeout 2s
@@ -85,6 +96,8 @@ http://:8091 {
 		@unchecked_signaling {
 			path /rtc /rtc/*
 			vars cord_signaling auth
+			# Только «ядро не ответило»: не дозвонились или оборвалось (502), молчит дольше 2 с (504).
+			expression `{err.status_code} in [502, 504]`
 		}
 		handle @unchecked_signaling {
 			header >Access-Control-Allow-Origin {$PUBLIC_URL}

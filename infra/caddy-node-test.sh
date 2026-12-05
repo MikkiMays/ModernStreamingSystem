@@ -56,7 +56,10 @@ RTC_PATH = f"/rtc?access_token={TOKEN}&auto_subscribe=1"
 
 
 def read_head(conn):
-    buf = b""
+    return read_head_from(conn, b"")
+
+
+def read_head_from(conn, buf):
     while b"\r\n\r\n" not in buf:
         chunk = conn.recv(65536)
         if not chunk:
@@ -182,23 +185,36 @@ def sfu_handler(state, conn):
                  + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
 
 
-def request(path, req_host, ws=False, timeout=8.0):
-    """Запрос через шлюз с заголовком PROXY; для ws — рукопожатие и эхо одного кадра."""
+def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=None, chunked=False):
+    """Запрос через шлюз с заголовком PROXY; для ws — рукопожатие и эхо одного кадра.
+
+    extra — свои заголовки клиента; body — тело (с Content-Length, или кусками при chunked)."""
     t0 = time.monotonic()
     out = {"status": 0, "headers": [], "body": b"", "echo": None, "raw_head": "", "error": None}
     try:
         s = socket.create_connection(("127.0.0.1", gw_port), timeout=timeout)
         s.settimeout(timeout)
         s.sendall(f"PROXY TCP4 {CLIENT_IP} 127.0.0.1 40000 {gw_port}\r\n".encode())
-        lines = [f"GET {path} HTTP/1.1", f"Host: {req_host}", "User-Agent: cord-caddy-node-test", f"Origin: {PUBLIC_URL}"]
+        lines = [f"{method} {path} HTTP/1.1", f"Host: {req_host}", "User-Agent: cord-caddy-node-test", f"Origin: {PUBLIC_URL}"]
+        lines += list(extra)
         key = None
         if ws:
             key = base64.b64encode(os.urandom(16)).decode()
             lines += ["Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", f"Sec-WebSocket-Key: {key}"]
         else:
             lines += ["Connection: close"]
-        s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        payload = b""
+        if body is not None and chunked:
+            lines += ["Transfer-Encoding: chunked"]
+            payload = f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n"
+        elif body is not None:
+            lines += [f"Content-Length: {len(body)}"]
+            payload = body
+        s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + payload)
         first, headers, rest = read_head(s)
+        while first.startswith("HTTP/1.1 100 "):  # Expect: 100-continue — промежуточный ответ, ждём настоящий
+            s2 = rest
+            first, headers, rest = read_head_from(s, s2)
         out["raw_head"] = first + "\n" + "\n".join(f"{k}: {v}" for k, v in sorted(headers) if k.lower() != "date")
         out["status"] = int(first.split(" ")[1]) if first.startswith("HTTP/") else 0
         out["headers"] = headers
@@ -275,14 +291,14 @@ def listening(role, port, handler, on):
         role["server"] = None
 
 
-def case(name, core, sfu=True, path=None, ws=False, req_host=None, checks=()):
+def case(name, core, sfu=True, path=None, ws=False, req_host=None, checks=(), **req):
     """core: dict поведения ядра или None (выключено). checks: (описание, функция(r, core_reqs, sfu_reqs))."""
     CORE["mode"] = core or {}
     CORE["requests"], SFU["requests"] = [], []
     listening(CORE, core_port, core_handler, core is not None)
     listening(SFU, SFU_PORT, sfu_handler, sfu)
     time.sleep(0.05)
-    r = request(path or RTC_PATH, req_host or host, ws=ws)
+    r = request(path or RTC_PATH, req_host or host, ws=ws, **req)
     time.sleep(0.2)
     core_reqs, sfu_reqs = list(CORE["requests"]), list(SFU["requests"])
     captured[name] = (r, core_reqs, sfu_reqs)
@@ -436,6 +452,93 @@ else:
     case("имя RTC: ядро 403", {"status": 403}, req_host=rtc_host, checks=refused(403))
     case("имя RTC: не /rtc", None, path="/x", req_host=rtc_host, checks=[
         ("404 без тела", lambda r, c, s: r["status"] == 404 and r["body"] == b""), not_sfu])
+
+# Обход проверки самим запросом (05.12.2026, правка 1). Ядро здорово и отказывает всем (403): единственный верный исход
+# — отказ клиенту, SFU не тронут. Пропуск к SFU — только для ядра, которое не ответило, а не для запроса, который шлюз
+# не смог переслать (например, токен с переводом строки в заголовке X-Media-Token).
+REFUSE = {"status": 403}
+untouched = ("SFU не тронут", lambda r, c, s: len(s) == 0)
+no_pass = ("клиенту не 101 и не 2xx", lambda r, c, s: r["status"] == 0 or r["status"] >= 300)
+
+
+def gate_refused():
+    """Неправдоподобный токен: 403 от самого шлюза, ни ядро, ни SFU не спрошены."""
+    return [("403 от шлюза", lambda r, c, s: r["status"] == 403 and r["body"] != b"core-says-403"),
+            ("ядро не спрошено", lambda r, c, s: len(c) == 0), untouched]
+
+
+def core_refused(auth):
+    checks = [("403 от ядра", lambda r, c, s: r["status"] == 403 and r["body"] == b"core-says-403"),
+              ("ядро спрошено один раз", lambda r, c, s: len(c) == 1), untouched]
+    if auth:
+        checks.append(("Authorization дошёл до ядра как есть",
+                       lambda r, c, s: hget(c[0]["headers"], "Authorization") == "Bearer x.y.z"))
+    return checks
+
+
+tokens = [  # значение access_token в адресе (None — параметра нет), спросит ли шлюз ядро
+    ("%0a", False), ("%0d%0a", False), ("%00", False), ("abc%0adef", False), ("%09", False), ("%ff", False),
+    ("a." + "b" * 80 * 1024 + ".c", False), ("a." + "b" * 4092 + ".c", True), ("a." + "b" * 4093 + ".c", False),
+    ("", True), (None, True),
+    # Параметр дважды: Caddy склеивает значения через запятую — такой токен неправдоподобен, отказ на шлюзе.
+    ("x.y.z&access_token=%0a", False), ("%0a&access_token=x.y.z", False), ("x.y.z&access_token=a.b.c", False),
+]
+for tok, asked in tokens:
+    label = "нет" if tok is None else (f"длиной {len(tok)}" if len(tok) > 1000 else repr(tok))
+    path = "/rtc?auto_subscribe=1" if tok is None else f"/rtc?access_token={tok}&auto_subscribe=1"
+    for auth in (False, True):
+        for ws in (False, True):
+            name = f"обход: токен {label}{' + Bearer' if auth else ''}{', WS' if ws else ''}"
+            extra = ["Authorization: Bearer x.y.z"] if auth else []
+            case(name, REFUSE, path=path, ws=ws, extra=extra,
+                 checks=[no_pass] + (core_refused(auth) if asked else gate_refused()))
+
+
+def shaped_ok(r, c, s):
+    if len(c) != 1:
+        return False
+    hs = c[0]["headers"]
+    want = {"X-Media-Token": TOKEN, "X-Media-Node": node, "X-Internal-Secret": secret, "X-Real-IP": CLIENT_IP,
+            "X-Forwarded-For": CLIENT_IP, "X-Forwarded-Method": "GET"}
+    for name, value in want.items():
+        if hget(hs, name) != value:
+            raise AssertionError(f"{name}={hget(hs, name)!r}")
+    if hget(hs, "X-Forwarded-Uri") is not None or hget(hs, "X-Cord-Auth") is not None:
+        raise AssertionError("X-Forwarded-Uri/X-Cord-Auth клиента дошли до ядра")
+    if c[0]["target"] != "/internal/signaling-auth":
+        raise AssertionError(c[0]["target"])
+    return True
+
+
+forged = ["X-Media-Token: forged.forged.forged", "X-Media-Node: forged-node", "X-Internal-Secret: forged-secret",
+          "X-Real-IP: 198.51.100.9", "X-Forwarded-For: 198.51.100.9", "X-Forwarded-Uri: /forged?access_token=f.f.f",
+          "X-Forwarded-Method: DELETE", "X-Cord-Auth: skipped"]
+case("обход: заголовки клиента для ядра, ядро 200", {"status": 200}, extra=forged,
+     checks=[("ядро видит значения шлюза, не клиента", shaped_ok)] + reached_sfu(False))
+case("обход: заголовки клиента для ядра, ядро 200, WS", {"status": 200}, ws=True, extra=forged,
+     checks=[("ядро видит значения шлюза, не клиента", shaped_ok)] + ws_reached(False))
+case("обход: X-Media-Token клиента без токена в адресе", REFUSE, path="/rtc?auto_subscribe=1", extra=forged,
+     checks=[no_pass, ("ядро не видит токен клиента", lambda r, c, s: len(c) == 1
+                       and hget(c[0]["headers"], "X-Media-Token") in (None, ""))] + core_refused(False))
+case("обход: X-Cord-Auth клиента, ядро 403", REFUSE, extra=["X-Cord-Auth: skipped"], checks=refused(403))
+case("обход: X-Cord-Auth клиента, ядро 403, WS", REFUSE, ws=True, extra=["X-Cord-Auth: skipped"], checks=refused(403))
+
+for odd in ("/rtc/../rtc", "/rtc//", "/RTC", "/rtc/./", "/%72tc"):
+    for ws in (False, True):
+        case(f"обход: путь {odd}{', WS' if ws else ''}", REFUSE, path=f"{odd}?access_token=x.y.z", ws=ws,
+             checks=[no_pass, untouched])
+
+shaped = [
+    ("Expect: 100-continue", dict(extra=["Expect: 100-continue"], body=b"hello")),
+    ("тело у GET", dict(body=b"hello")),
+    ("chunked у GET", dict(body=b"hello", chunked=True)),
+    ("POST", dict(method="POST", body=b"hello")),
+    ("OPTIONS", dict(method="OPTIONS")),
+]
+for label, req in shaped:
+    for ws in (False, True):
+        case(f"обход: {label}{', WS' if ws else ''}", REFUSE, path="/rtc?access_token=x.y.z", ws=ws,
+             checks=[no_pass, untouched], **req)
 
 width = max(len(name) for name, _, _ in results)
 for name, failed, r in results:
