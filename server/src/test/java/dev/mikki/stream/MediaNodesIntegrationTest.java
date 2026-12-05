@@ -444,6 +444,71 @@ class MediaNodesIntegrationTest {
     assertThat(moved.mediaMoves).isEqualTo(1);
   }
 
+  /**
+   * Узел умер, а встреча не помещается ни на один живой (05.12.2026): она остаётся, где была, —
+   * людей не гоняют переподключаться на узел, который их не вынесет; проход повторяется каждым
+   * опросом, и встреча уезжает, как только место нашлось. Журнал об этом — не на каждом проходе.
+   */
+  @Test
+  @org.junit.jupiter.api.extension.ExtendWith(
+      org.springframework.boot.test.system.OutputCaptureExtension.class)
+  void aMeetingThatFitsNoLiveNodeStaysOnTheDeadOneUntilOneDoes(
+      org.springframework.boot.test.system.CapturedOutput output) throws Exception {
+    // hel — 2 ядра: 30 мест.
+    var original = Files.readString(REGISTRY);
+    Files.writeString(
+        REGISTRY,
+        original.replace(
+            "\"maxRooms\":2,\"enabled\":true}", "\"maxRooms\":2,\"enabled\":true,\"cores\":2}"));
+    var stamp = System.currentTimeMillis() + 1_000;
+    Files.setLastModifiedTime(REGISTRY, java.nio.file.attribute.FileTime.fromMillis(stamp));
+    now.addAndGet(120_000);
+    try {
+      assertThat(nodes.resolve("hel").cores()).isEqualTo(2);
+      var host = rooms.create(create("fra"));
+      var invite = host.inviteUrl().split("invite=")[1];
+      var first = rooms.join(host.roomId(), new Join(UUID.randomUUID(), invite, "Первый"));
+      var second = rooms.join(host.roomId(), new Join(UUID.randomUUID(), invite, "Второй"));
+      media.observe(
+          host.roomId(),
+          Map.of(
+              host.participantId(),
+              "PA_1",
+              first.participantId(),
+              "PA_2",
+              second.participantId(),
+              "PA_3"),
+          now.incrementAndGet());
+      assertThat(rooms.read(host.roomId()).mediaNode).isEqualTo("fra");
+
+      // На hel уже 28 человек (ЦП спокоен — не горячий): трое не помещаются.
+      nodes.load("hel", new MediaNodes.Sample(2, 28, 0.2, 0, 10, 0.3, 0.3, 300));
+      assertThat(nodes.hot("hel")).isFalse();
+      nodes.down("fra", true);
+      media.evacuate("fra");
+      media.evacuate("fra");
+      var stayed = rooms.read(host.roomId());
+      assertThat(stayed.mediaNode).isEqualTo("fra");
+      assertThat(stayed.mediaMoves).isNull();
+      assertThat(stayed.members.values()).allMatch(m -> m.status == RoomState.Status.CONNECTED);
+      assertThat(output.getAll().split("stays on dead node fra: no node fits 3 people", -1))
+          .hasSize(2);
+
+      // Место освободилось — следующий проход её увозит.
+      nodes.load("hel", new MediaNodes.Sample(2, 27, 0.2, 0, 10, 0.3, 0.3, 300));
+      media.evacuate("fra");
+      var moved = rooms.read(host.roomId());
+      assertThat(moved.mediaNode).isEqualTo("hel");
+      assertThat(moved.mediaMoves).isEqualTo(1);
+      assertThat(moved.members.values()).allMatch(m -> m.status == RoomState.Status.RECOVERING);
+    } finally {
+      Files.writeString(REGISTRY, original);
+      Files.setLastModifiedTime(REGISTRY, java.nio.file.attribute.FileTime.fromMillis(stamp + 1));
+      now.addAndGet(120_000);
+      assertThat(nodes.resolve("hel").cores()).isZero();
+    }
+  }
+
   @Test
   void capabilitiesListTheNodesPeopleCanMeasureControlFirst() {
     var caps = api.capabilities();

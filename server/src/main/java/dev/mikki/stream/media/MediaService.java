@@ -120,11 +120,19 @@ public class MediaService {
   }
 
   /**
-   * Узел умер (R195, {@code NodeHealth}): каждая открытая встреча этого узла переезжает на лучший
-   * живой. Люди на связи помечаются {@code RECOVERING} с обычным окном восстановления — их медиа
-   * пропало вместе с узлом, и клиенты в этом окне берут новый токен ({@code /token}) с адресом
-   * нового узла. Ссылка, чат, права — не меняются. Мёртвый узел уже исключён из выбора, поэтому
-   * {@code choose(null)} даст другой; если живых нет вовсе — комнаты остаются на месте.
+   * Узел умер (R195, {@code NodeHealth}): каждая открытая встреча этого узла переезжает на живой
+   * узел, который её вместит ({@link MediaNodes#refuge}). Люди на связи помечаются {@code
+   * RECOVERING} с обычным окном восстановления — их медиа пропало вместе с узлом, и клиенты в этом
+   * окне берут новый токен ({@code /token}) с адресом нового узла. Ссылка, чат, права — не
+   * меняются.
+   *
+   * <p>НЕ ВМЕЩАЕТ НИКТО — ВСТРЕЧА ОСТАЁТСЯ (05.12.2026). Раньше годился любой живой не горячий узел
+   * ({@code choose(null)}, выбор для новой встречи, без её размера), и встреча на 12 человек
+   * уезжала на узел в 2 vCPU: все переподключались туда, где их не вынести. Теперь — только узел с
+   * местами для всех её людей ({@link #people}); нет такого — комната стоит на месте, а проход
+   * повторяется каждым опросом, пока узел мёртв, и увезёт её, как только место найдётся. Места
+   * переехавшей встречи узел резервирует сразу: следующая комната того же прохода судится уже с
+   * ними. Журнал «остаётся» — не чаще раза в {@link #STAY_WARN_MS} на комнату, а не раз в 2 с.
    *
    * <p>Каждая комната — в своей транзакции через {@link #tx}: вызов {@link #moveRoom} изнутри бина
    * идёт мимо прокси, {@code @Transactional} там не сработал бы, и замок строки ({@code FOR
@@ -132,16 +140,44 @@ public class MediaService {
    * затирался бы сохранением переезда (или наоборот).
    */
   public void evacuate(String nodeId) {
+    long now = rooms.now();
+    stayWarnedAt.values().removeIf(at -> now < at || now - at >= STAY_WARN_MS);
     for (var candidate : repository.all()) {
       if (candidate.closedAt != null || !nodes.resolve(candidate.mediaNode).id().equals(nodeId))
         continue;
-      var target = nodes.choose(null).node();
-      if (target.id().equals(nodeId)) {
-        log.warn("room {} stays on dead node {}: no other node is alive", candidate.id, nodeId);
+      int people = people(candidate);
+      var target = nodes.refuge(nodeId, people);
+      if (target.isEmpty()) {
+        if (stayWarnedAt.putIfAbsent(candidate.id, now) == null)
+          log.warn(
+              "room {} stays on dead node {}: no node fits {} people",
+              candidate.id,
+              nodeId,
+              people);
         continue;
       }
-      tx.executeWithoutResult(status -> moveRoom(candidate.id, nodeId, target.id()));
+      stayWarnedAt.remove(candidate.id);
+      tx.executeWithoutResult(status -> moveRoom(candidate.id, nodeId, target.get().id()));
     }
+  }
+
+  /** Журнал «встреча остаётся на мёртвом узле» — не чаще раза в столько на комнату. */
+  public static final long STAY_WARN_MS = 60_000;
+
+  /** Когда о комнате последний раз сказано «остаётся на мёртвом узле». */
+  private final Map<String, Long> stayWarnedAt = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * Люди встречи на медиа: на связи и восстанавливающие связь — их медиа было на узле, и им туда же
+   * переподключаться. Музыкальный бот — тоже: SFU несёт его поток, как любой другой.
+   */
+  static int people(RoomState room) {
+    return (int) room.members.values().stream().filter(MediaService::onMedia).count();
+  }
+
+  /** Медиа участника на узле: на связи или восстанавливает связь. */
+  private static boolean onMedia(RoomState.Member member) {
+    return member.mediaAllowed() && (member.status == CONNECTED || member.status == RECOVERING);
   }
 
   /**
@@ -174,9 +210,9 @@ public class MediaService {
     for (var room : repository.all()) {
       if (room.closedAt != null || !nodes.resolve(room.mediaNode).id().equals(nodeId)) continue;
       for (var member : room.members.values()) {
-        if (!member.human()) continue;
+        if (!member.human() || !onMedia(member)) continue;
         if (member.status == CONNECTED) connected.add(member.id);
-        else if (member.status == RECOVERING) recovering.add(member.id);
+        else recovering.add(member.id);
       }
     }
     return new People(connected, recovering);

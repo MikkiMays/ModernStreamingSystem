@@ -17,6 +17,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,8 +57,9 @@ import org.springframework.stereotype.Component;
  * ближайший»); без замеров — узел управления или наименее загруженный. Запаса нет ни у кого —
  * встреча всё равно создаётся, на наименее загруженном узле (причина {@code *-saturated}, метрика
  * {@code cord.nodes.saturated}): отказа по нагрузке нет, SFU сам снижает слои (simulcast, dynacast,
- * adaptive stream). Идущие встречи ради нагрузки не переезжают (Р-102) — только при смерти узла.
- * Причина выбора — в метрике {@code cord.node.choice}.
+ * adaptive stream). Идущие встречи ради нагрузки не переезжают (Р-102) — только при смерти узла, и
+ * только туда, где для всех её людей есть места ({@link #refuge}). Причина выбора — в метрике
+ * {@code cord.node.choice}.
  *
  * <p>СТУПЕНЬ 1–4 на каждый узел — для палочек в «Настройки → Сервер»: по нагрузке трети порога,
  * горячий — 4 («full»), steal выше {@link #STEAL_BUSY} — не ниже 3; вверх сразу, вниз через {@link
@@ -216,9 +218,16 @@ public class MediaNodes {
     final AtomicInteger level = new AtomicInteger(1);
     long lowerSince = -1;
 
-    /** Когда на узел ставились встречи последние {@link #RESERVE_MS}. */
-    final Deque<Long> placed = new ArrayDeque<>();
+    /**
+     * Встречи, поставленные на узел за последние {@link #RESERVE_MS}: когда и со сколькими людьми
+     * (новая встреча — 0, её люди ещё не пришли; переехавшая с умершего узла — все, кто был на
+     * связи).
+     */
+    final Deque<Placed> placed = new ArrayDeque<>();
   }
+
+  /** Поставленная встреча в резерве узла: когда и сколько людей она приведёт. */
+  record Placed(long at, int people) {}
 
   @Autowired
   public MediaNodes(StreamProperties config, Clock clock, MeterRegistry registry) {
@@ -299,7 +308,7 @@ public class MediaNodes {
    */
   public Choice choose(String preferred, List<Measure> measures, boolean manual) {
     var choice = decide(preferred, measures == null ? List.of() : measures);
-    reserve(choice.node().id());
+    reserve(choice.node().id(), 0);
     Counter.builder("cord.node.choice")
         .description("Выбор узла для новой встречи: узел и причина")
         .tags(
@@ -312,6 +321,46 @@ public class MediaNodes {
         .register(registry)
         .increment();
     return choice;
+  }
+
+  /**
+   * Куда переселить встречу из {@code people} человек с умершего узла {@code from} (05.12.2026).
+   *
+   * <p>Раньше эвакуация брала {@link #choose} — выбор для новой встречи, без её размера: годился
+   * любой живой не горячий узел. Парк смешанный — сервер на 16 потоков и VPS на 2 vCPU, а 2 vCPU
+   * вывозят одну встречу человек на десять с камерами; встреча на 12 человек с большого узла
+   * уезжала на маленький, и все её люди переподключались туда, где их не вынести.
+   *
+   * <p>Теперь убежище — живой, принимающий встречи, не горячий узел, кроме {@code from}, у которого
+   * есть места: люди по последнему опросу, плюс люди встреч, переехавших сюда за {@link
+   * #RESERVE_MS} (опрос их ещё не видит), плюс эти {@code people} — не больше {@code cores ×}
+   * {@link #PEOPLE_PER_CORE}. Ядра не названы — мерить не по чему, узел подходит, как раньше. Из
+   * подходящих — наименее загруженный ({@link #leastLoaded}); его места сразу резервируются: за
+   * один проход уезжает несколько встреч, и каждая следующая судится уже с людьми предыдущих, а не
+   * по тому же устаревшему снимку. Не нашлось — пусто: встреча остаётся, проход повторится.
+   */
+  public synchronized Optional<MediaNode> refuge(String from, int people) {
+    var now = clock.millis();
+    var fits =
+        available().stream()
+            .filter(n -> !n.id().equals(from) && !hot(n.id()) && seats(n, now, people))
+            .toList();
+    if (fits.isEmpty()) return Optional.empty();
+    var refuge = leastLoaded(fits, List.of(), now);
+    reserve(refuge.id(), people);
+    return Optional.of(refuge);
+  }
+
+  /** Сядут ли на узел ещё {@code people} человек (с резервом недавно переехавших встреч). */
+  private boolean seats(MediaNode node, long now, int people) {
+    if (node.cores() <= 0) return true;
+    var load = loadOf(node);
+    int reserved;
+    synchronized (load) {
+      expire(load, now);
+      reserved = load.placed.stream().mapToInt(Placed::people).sum();
+    }
+    return load.sample.participants() + reserved + people <= node.cores() * PEOPLE_PER_CORE;
   }
 
   Choice decide(String preferred, List<Measure> measures) {
@@ -488,17 +537,22 @@ public class MediaNodes {
     var load = loadOf(node.id());
     int reserved;
     synchronized (load) {
-      while (!load.placed.isEmpty() && Math.abs(now - load.placed.peekFirst()) >= RESERVE_MS)
-        load.placed.pollFirst();
+      expire(load, now);
       reserved = load.placed.size();
     }
     return pressure(node, load.sample, reserved + extra);
   }
 
-  private void reserve(String id) {
+  /** Убрать из резерва встречи старше {@link #RESERVE_MS}. Под замком {@code load}. */
+  private static void expire(Load load, long now) {
+    while (!load.placed.isEmpty() && Math.abs(now - load.placed.peekFirst().at()) >= RESERVE_MS)
+      load.placed.pollFirst();
+  }
+
+  private void reserve(String id, int people) {
     var load = loadOf(id);
     synchronized (load) {
-      load.placed.addLast(clock.millis());
+      load.placed.addLast(new Placed(clock.millis(), people));
     }
   }
 
