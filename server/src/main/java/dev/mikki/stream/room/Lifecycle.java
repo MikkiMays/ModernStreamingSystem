@@ -214,6 +214,57 @@ public class Lifecycle {
     return gone;
   }
 
+  /**
+   * Простить простой ядра: сроки, которые шли, пока ядро стояло, начинаются заново (05.12.2026).
+   *
+   * <p>Сроки восстановления и пустой комнаты — по настенным часам. Ядро хост замораживал на 30 с –
+   * 3 мин, и первый же {@link #sweepRoom} после этого выводил из встречи всех, кто восстанавливал
+   * связь, а пустую комнату закрывал как давно пустую — хотя ни вернуть связь, ни вернуться в
+   * комнату, пока ядро стояло или перезапускалось, было нельзя. Людям на здоровых медиаузлах
+   * приходило «встреча завершена». Поэтому перед первым проходом после простоя (его узнаёт {@code
+   * MediaReconciler.deadlines}) у каждого, чей срок идёт, остаётся не меньше целого окна
+   * восстановления, а пустота комнаты считается от этого мига.
+   *
+   * <p>Срок, которому и так идти дольше окна (вход во встречу — {@code join-seconds}), остаётся
+   * своим: прощение сроков не укорачивает. И оно не навсегда — кто не вернулся и за новое окно,
+   * выходит обычным проходом.
+   *
+   * <p>Участникам об этом не говорится ({@code room.changed} не уходит): для них не изменилось
+   * ничего, кроме того, что их не вывели. Комната пишется, только если срок действительно сдвинулся
+   * — иначе каждый перезапуск ядра переписывал бы все комнаты разом.
+   *
+   * <p>Завершённая встреча не трогается: сроков восстановления в ней нет, а по её {@code
+   * emptySince} считается срок хранения ({@link RoomState#lastSeenAt}) — каждый перезапуск ядра
+   * начинал бы неделю тишины заново, и сохранённая встреча не уходила бы никогда.
+   *
+   * @return сдвинулся ли хоть один срок
+   */
+  @Transactional
+  public boolean forgive(String id) {
+    RoomState room;
+    try {
+      room = service.lock(id);
+    } catch (Problem missing) {
+      // Комнату убрали между чтением списка и этим проходом — прощать некому.
+      return false;
+    }
+    if (room.closedAt != null) return false;
+    long now = service.now();
+    long window = now + config.recoverySeconds() * 1000L;
+    boolean moved = false;
+    for (var m : room.members.values())
+      if (m.recoveryDeadline != null && m.recoveryDeadline < window) {
+        m.recoveryDeadline = window;
+        moved = true;
+      }
+    if (room.emptySince != null && room.emptySince != now) {
+      room.emptySince = now;
+      moved = true;
+    }
+    if (moved) rooms.save(room, now);
+    return moved;
+  }
+
   @Transactional
   public void sweepRoom(String id) {
     var room = service.lock(id);
