@@ -18,6 +18,7 @@ import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.media.MediaGateway;
 import dev.mikki.stream.media.MediaReconciler;
 import dev.mikki.stream.media.MediaService;
+import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.Contracts.Admission;
 import dev.mikki.stream.room.Contracts.Command;
 import dev.mikki.stream.room.Contracts.Create;
@@ -128,6 +129,7 @@ class RecoveryAfterStallTest {
   @Autowired Retention retention;
   @Autowired Pulse pulse;
   @Autowired JdbcClient jdbc;
+  @Autowired MediaNodes nodes;
   @MockitoSpyBean RoomRepository repository;
   @MockitoSpyBean Lifecycle lifecycle;
   @MockitoBean MediaGateway gateway;
@@ -148,7 +150,7 @@ class RecoveryAfterStallTest {
     pulse.resumedAt(now.get());
     core =
         new MediaReconciler(
-            repository, rooms, media, gateway, lifecycle, config, windows, retention, pulse);
+            repository, rooms, media, gateway, nodes, lifecycle, config, windows, retention, pulse);
   }
 
   /** Ядро идёт: время движется по обоим часам, пульс пишется раз в полсекунды. */

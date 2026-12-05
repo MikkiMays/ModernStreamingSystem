@@ -1,6 +1,7 @@
 package dev.mikki.stream.media;
 
 import dev.mikki.stream.config.StreamProperties;
+import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.*;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -22,6 +23,10 @@ public class MediaReconciler {
   private final RoomService rooms;
   private final MediaService media;
   private final MediaGateway gateway;
+
+  /** Кто из узлов молчит или мёртв — комнаты таких сверка обходит ({@link #reconcile}). */
+  private final MediaNodes nodes;
+
   private final Lifecycle lifecycle;
   private final MaintenanceWindows windows;
   private final Retention retention;
@@ -39,6 +44,7 @@ public class MediaReconciler {
       RoomService rooms,
       MediaService media,
       MediaGateway gateway,
+      MediaNodes nodes,
       Lifecycle lifecycle,
       StreamProperties config,
       MaintenanceWindows windows,
@@ -51,6 +57,7 @@ public class MediaReconciler {
     this.rooms = rooms;
     this.media = media;
     this.gateway = gateway;
+    this.nodes = nodes;
     this.lifecycle = lifecycle;
     this.grace = new ScreenGrace(config.media().quality().settle().toMillis());
   }
@@ -135,11 +142,23 @@ public class MediaReconciler {
     retention.sweep();
   }
 
+  /**
+   * Сверка с SFU: кто на самом деле в комнате.
+   *
+   * <p>МОЛЧАЩИЙ УЗЕЛ НЕ ЗАДЕРЖИВАЕТ ОСТАЛЬНЫЕ (05.12.2026, задача 4). Комнаты проходятся подряд, а
+   * запрос к SFU ждёт ответа до 3 с: узел молчит — каждая его комната стоила три секунды, и статусы
+   * встреч на здоровых узлах запаздывали на столько же (призраки в списке, позднее восстановление).
+   * Комнаты узла, который молчит по магистрали или объявлен мёртвым ({@link MediaNodes}), проход
+   * пропускает и их статусов не трогает, пока узел не ответит: их людей бережёт восстановление
+   * (задача 1), а не сверка.
+   */
   @Scheduled(fixedDelay = 2000)
   public void reconcile() {
     var pending = new HashSet<String>();
     for (var room : repository.all()) {
       if (room.closedAt != null && room.mediaDrained) continue;
+      var node = nodes.resolve(room.mediaNode).id();
+      if (nodes.isUnreachable(node) || nodes.isDown(node)) continue;
       try {
         long observedAt = rooms.now();
         var participants = gateway.participants(room);
