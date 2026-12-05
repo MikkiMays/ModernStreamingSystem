@@ -1347,7 +1347,7 @@ function pathFixture(random?: () => number) {
   const inner = f.media as unknown as {
     patch(value: object): void;
     localNetworks: { changed(now: number): Promise<boolean> };
-    pathRetry: { wake(): void; observe(...args: unknown[]): boolean };
+    pathRetry: { wake(...args: unknown[]): void; observe(...args: unknown[]): boolean };
     playout: { tick(...args: unknown[]): Promise<unknown[]> };
     callQuality: { observe(...args: unknown[]): void };
     tunePlayout(): Promise<void>;
@@ -1887,6 +1887,86 @@ describe('смена сетей устройства', () => {
       // Счётчики стоят: через 5 с после переподключения путь выглядит мёртвым — ещё внутри окна (10 с).
       await polls(6);
       expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    F5 (ревью 05.12.2026). После настоящей смены сети и восстановления слежка сравнивала с отпечатком прежней
+    сети: через 2–14 с он «подтверждал» смену уже на новом пути — второй resume. Теперь по `connected`
+    отпечаток берётся заново, и кандидат, ждавший подтверждения, отброшен.
+  */
+  it('смена сети, resume, связь вернулась — тот же новый адрес уже не «смена»: кандидат отброшен, второго resume нет', async () => {
+    const net = stubNetworks('192.168.1.5');
+    const { media, room, stats, polls, changed, wake, resume } = pathFixture();
+    changed.mockRestore();
+    try {
+      // Тихая комната в Firefox: после переподключения свидетеля пути нет, и любая «смена» кончилась бы resume.
+      stats.ice = 'unknown';
+      await polls(6, { keepalives: 1 });
+      // Сверка 12-й секунды уже закончилась (сбор — 5 мс); адрес меняется после неё.
+      await vi.advanceTimersByTimeAsync(100);
+      net.addresses = ['10.8.0.2'];
+      // 22-я секунда: слежка увидела новый адрес — пока только кандидат.
+      await polls(5);
+      expect(resume).not.toHaveBeenCalled();
+      // Раньше подтверждения о сети сказал браузер: resume, сигнал переподключается, путь мёртв — потеря.
+      window.dispatchEvent(new Event('online'));
+      expect(resume).toHaveBeenCalledTimes(1);
+      signalReconnecting(room);
+      expect(media.state.get().status).toBe('recovering');
+      await vi.advanceTimersByTimeAsync(3_000);
+      reconnected(room);
+      await polls(15);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(wake.mock.calls.filter(([source]) => source === 'network')).toHaveLength(1);
+      expect(media.state.get().status).toBe('connected');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('смена сети, которую слежка ещё не видела, resume, связь вернулась — новый адрес становится исходным', async () => {
+    const net = stubNetworks('192.168.1.5');
+    const { media, room, stats, polls, changed, wake, resume } = pathFixture();
+    changed.mockRestore();
+    try {
+      stats.ice = 'unknown';
+      await polls(6, { keepalives: 1 });
+      // Сверено на 12-й секунде, следующая проверка — на 22-й; адрес сменился между ними.
+      await vi.advanceTimersByTimeAsync(100);
+      net.addresses = ['10.8.0.2'];
+      await polls(4);
+      window.dispatchEvent(new Event('online'));
+      expect(resume).toHaveBeenCalledTimes(1);
+      signalReconnecting(room);
+      await vi.advanceTimersByTimeAsync(1_000);
+      reconnected(room);
+      await polls(15);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(wake.mock.calls.filter(([source]) => source === 'network')).toHaveLength(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('после восстановления слежка не слепнет: следующая смена сети замечена, как обычно', async () => {
+    const net = stubNetworks('192.168.1.5');
+    const { media, room, stats, polls, changed, resume } = pathFixture();
+    changed.mockRestore();
+    try {
+      stats.ice = 'unknown';
+      await polls(6, { keepalives: 1 });
+      signalReconnecting(room);
+      reconnected(room);
+      await polls(3, { keepalives: 1 });
+      await vi.advanceTimersByTimeAsync(100);
+      net.addresses = ['10.8.0.2'];
+      // Счётчики встали вместе со сменой: проверка, подтверждение, и путь к тому времени мёртв.
+      await polls(8);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
     } finally {
       media.dispose();
     }

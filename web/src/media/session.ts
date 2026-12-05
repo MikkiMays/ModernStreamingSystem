@@ -2597,6 +2597,10 @@ export class MediaSession {
     this.lastFlowAt = Date.now();
     // Путь построен заново, уже в новой сети: запомненная смена сетей к нему не относится.
     this.networkChangedAt = null;
+    // И отпечаток сетей берётся заново (05.12.2026): прежний — из сети до обрыва, и через 2–14 с он
+    // «подтверждал» смену уже на новом пути — второй resume сразу после восстановления. Кандидат, ждавший
+    // подтверждения, отброшен тоже; исходным станет ближайший замер.
+    this.localNetworks.reset();
     this.silence.reset(Date.now());
     const cycle = ++this.connectionCycle;
     this.reportConnection(
