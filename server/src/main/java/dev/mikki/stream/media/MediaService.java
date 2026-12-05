@@ -4,6 +4,7 @@ import static dev.mikki.stream.room.RoomState.Status.*;
 
 import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
+import com.auth0.jwt.exceptions.JWTVerificationException;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.nodes.LossReports;
 import dev.mikki.stream.nodes.MediaNodes;
@@ -92,31 +93,64 @@ public class MediaService {
    * {@code node} — узел, принявший сокет ({@code X-Media-Node} от его шлюза, R195): токен комнаты
    * открывает сигналинг только на узле этой комнаты. Пусто — шлюз старый или узел управления: тогда
    * проверяется, что комната и правда на узле управления.
+   *
+   * <p>ОТКАЗ — 403, СБОЙ — 503 (05.12.2026, задача 5). Раньше любое исключение здесь, включая отказ
+   * базы, становилось 403 «доступ отозван», а SDK клиента 401/403 считает окончательным и завершает
+   * встречу (5xx — повторяет): минута без базы выкидывала из звонка всех, кто в эту минуту
+   * переподключался. Теперь отказ доступа — {@link Problem} проверок (в том числе 410 {@code
+   * SESSION_ENDED} — наружу он и раньше шёл как 403, шлюз отдаёт ответ ядра клиенту как есть) и
+   * негодный токен — по-прежнему 403; всё прочее — {@link Problem#unavailable}. Строка журнала о
+   * сбое — не чаще раза в {@link #SIGNALING_WARN_MS}: при отказе базы переподключается весь сервер.
    */
   public void authorizeSignaling(String rawToken, String node) {
     try {
-      var jwt =
-          JWT.require(Algorithm.HMAC256(config.livekitSecret()))
-              .withIssuer(config.livekitKey())
-              .build()
-              .verify(rawToken);
-      var grants = jwt.getClaim("video").asMap();
-      if (grants == null || !Boolean.TRUE.equals(grants.get("roomJoin"))) throw Problem.forbidden();
-      var room = rooms.read((String) grants.get("room"));
-      var member = room.members.get(jwt.getSubject());
-      if (member == null) throw Problem.forbidden();
-      rooms.requireActive(room, member);
-      var expected = nodes.resolve(room.mediaNode).id();
-      var actual = node == null || node.isBlank() ? nodes.control().id() : node;
-      if (!expected.equals(actual)) throw Problem.forbidden();
-      var sources = grants.get("canPublishSources");
-      if (!(sources instanceof List<?> requested)
-          || !MediaGateway.sources(member.screen).containsAll(requested)) throw Problem.forbidden();
-      if (Boolean.TRUE.equals(grants.get("roomAdmin"))
-          || Boolean.TRUE.equals(grants.get("canPublishData"))) throw Problem.forbidden();
-    } catch (Exception e) {
+      checkSignaling(rawToken, node);
+    } catch (Problem | JWTVerificationException refused) {
       throw Problem.forbidden();
+    } catch (RuntimeException e) {
+      long now = System.currentTimeMillis();
+      if (now - signalingFailureWarnedAt >= SIGNALING_WARN_MS) {
+        signalingFailureWarnedAt = now;
+        log.warn(
+            "Signaling check failed, answering 503: {}: {}",
+            e.getClass().getSimpleName(),
+            e.getMessage());
+      }
+      throw Problem.unavailable();
     }
+  }
+
+  /** Не чаще раза в столько — строка журнала о сбое проверки сигналинга. */
+  private static final long SIGNALING_WARN_MS = 10_000;
+
+  private volatile long signalingFailureWarnedAt;
+
+  /**
+   * Сама проверка пропуска. Отказ доступа — {@link Problem} или ошибка разбора токена ({@link
+   * JWTVerificationException}); поля, которых нет или они не того вида, — тоже отказ, а не сбой.
+   */
+  private void checkSignaling(String rawToken, String node) {
+    var jwt =
+        JWT.require(Algorithm.HMAC256(config.livekitSecret()))
+            .withIssuer(config.livekitKey())
+            .build()
+            .verify(rawToken);
+    var grants = jwt.getClaim("video").asMap();
+    if (grants == null || !Boolean.TRUE.equals(grants.get("roomJoin"))) throw Problem.forbidden();
+    if (!(grants.get("room") instanceof String roomId) || jwt.getSubject() == null)
+      throw Problem.forbidden();
+    var room = rooms.read(roomId);
+    var member = room.members.get(jwt.getSubject());
+    if (member == null) throw Problem.forbidden();
+    rooms.requireActive(room, member);
+    var expected = nodes.resolve(room.mediaNode).id();
+    var actual = node == null || node.isBlank() ? nodes.control().id() : node;
+    if (!expected.equals(actual)) throw Problem.forbidden();
+    var sources = grants.get("canPublishSources");
+    if (!(sources instanceof List<?> requested)
+        || !MediaGateway.sources(member.screen).containsAll(requested)) throw Problem.forbidden();
+    if (Boolean.TRUE.equals(grants.get("roomAdmin"))
+        || Boolean.TRUE.equals(grants.get("canPublishData"))) throw Problem.forbidden();
   }
 
   /**

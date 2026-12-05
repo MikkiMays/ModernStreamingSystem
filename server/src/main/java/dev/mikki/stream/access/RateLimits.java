@@ -108,6 +108,22 @@ public class RateLimits {
     if (exceeded(key, rate)) throw tooOften().perAddress();
   }
 
+  /** Предел по адресу без автоблока ({@link #addressQuiet(String, Rate)}), столько в минуту. */
+  public void addressQuiet(String key, int limit) {
+    addressQuiet(key, Rate.perMinute(limit));
+  }
+
+  /**
+   * Предел по адресу, отказы которого автоблок не считает: тот же счётчик и тот же {@code 429
+   * RATE_LIMITED}, что у {@link #address}, но без пометки {@link Problem#perAddress}. Для
+   * подключений сигналинга (05.12.2026, задача 5): массовое переподключение офиса за одним NAT
+   * после перезапуска узла упирается в предел — и закрывало адрес на полчаса целиком. Предел
+   * по-прежнему держит поток мусорных токенов; закрывать адрес за него незачем.
+   */
+  public void addressQuiet(String key, Rate rate) {
+    if (exceeded(key, rate)) throw tooOften();
+  }
+
   /** Предел участника, пропуска или профиля, столько в минуту. */
   public void member(String key, int limit) {
     member(key, Rate.perMinute(limit));
