@@ -8,6 +8,17 @@ import { peerRules } from "./turn-guard.mjs";
  * есть ли Redis. С R195 узлы — независимые SFU (`docs/architecture/distributed-media.md`, поправка
  * 08.11.2026): у них Redis нет вовсе (`redis` не передаётся), а узел комнаты знает ядро.
  */
+/**
+ * Предел памяти контейнера SFU для `.env` узла (05.12.2026): `compose.node.yaml` берёт `mem_limit` из
+ * `SFU_MEMORY`, `GOMEMLIMIT` — из `SFU_GOMEMLIMIT`. До этого `--sfu-memory-mb` менял только оценку в реестре,
+ * а контейнер оставался с 1 ГБ (OOM 29.10.2026). Сборщику Go — 90 % предела: запас на память вне кучи, чтобы
+ * GC начинал работать раньше, чем придёт OOM-killer. Предел не задан — пусто, действуют умолчания compose.
+ */
+export function sfuMemoryEnv(mb) {
+  if (mb === undefined || mb === null) return {};
+  return { SFU_MEMORY: `${mb}m`, SFU_GOMEMLIMIT: `${Math.floor((mb * 9) / 10)}MiB` };
+}
+
 export function createLivekit({
   ip,
   turn,
