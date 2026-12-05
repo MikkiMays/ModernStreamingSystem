@@ -129,6 +129,15 @@ export class Meeting {
   private reported = false;
   private initialDevicesApplied = false;
   private syncTimer?: ReturnType<typeof setInterval>;
+  /**
+   * Снимок устарел: последний запрос упал не концом встречи (сеть, 5xx, таймаут), и свежего с тех
+   * пор не было. Таймер синхронизации перечитывает его и при медиа и сокете на связи (05.12.2026).
+   */
+  private stale = false;
+  /** Сколько неудач подряд у устаревшего снимка — по ним пауза: 1, 2, 4, затем 8 тиков (2–16 с). */
+  private staleFailures = 0;
+  /** Сколько тиков таймера ещё ждать до следующего повтора устаревшего снимка. */
+  private staleWait = 0;
   /** Сколько человек провёл за интеграциями — событиями аналитики (`insight-views.ts`). */
   private views?: IntegrationViews;
   private viewTimer?: ReturnType<typeof setInterval>;
@@ -177,9 +186,13 @@ export class Meeting {
     const avatar = readPreferences().avatar;
     if (avatar) void this.command('profile.avatar', avatar).catch(() => {});
     // Admission must also work when an intermediary stalls the events socket.
+    // 05.12.2026: и снимок, упавший не концом встречи, повторяется, даже когда медиа и сокет на связи, —
+    // иначе пропущенный переезд на другой узел, права и состав ждали бы следующего события, сколько бы
+    // его ни было. Повтор — с паузой 2, 4, 8, затем 16 с: ядро, которому плохо, не долбят каждые 2 с.
     this.syncTimer = setInterval(() => {
       if (this.media.state.get().status !== 'connected' || this.control.state.get() !== 'connected')
         void this.refresh();
+      else if (this.stale && --this.staleWait <= 0) void this.refresh();
     }, 2000);
     // Просмотр интеграций — аналитике (R239): замер раз в пять секунд, событие — раз в полминуты и при уходе.
     this.views = new IntegrationViews(this.admission.roomId);
@@ -324,6 +337,9 @@ export class Meeting {
   }
   private accept = (snapshot: Snapshot, roundTrip?: number) => {
     if (this.disposed) return;
+    // Ядро ответило снимком (запросом или сокетом) — устаревшего больше нет, пауза повторов с начала.
+    this.stale = false;
+    this.staleFailures = 0;
     this.tellTime(snapshot.serverTime, roundTrip);
     if (snapshot.sequence < this.snapshot.get().sequence) return;
     const previousMoves = this.snapshot.get().mediaMoves ?? 0;
@@ -486,6 +502,11 @@ export class Meeting {
           this.accept(snapshot, performance.now() - asked);
         } catch (error) {
           if (error instanceof ApiError && [403, 404, 410].includes(error.status)) this.end(error.message);
+          else {
+            // Не конец встречи — снимок устарел, его повторит таймер синхронизации (05.12.2026).
+            this.stale = true;
+            this.staleWait = 2 ** Math.min(3, this.staleFailures++);
+          }
         }
       } while (this.refreshAgain && !this.disposed && !this.ended.get());
     } finally {

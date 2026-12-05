@@ -889,3 +889,73 @@ describe('ход ждёт один снимок, а не два (R178)', () => {
     expect(snapshotCalls()).toBe(1);
   });
 });
+
+/*
+  Неудачный снимок (05.12.2026): ошибка, не означающая конец встречи, — сеть, 5xx, таймаут — помечает
+  снимок устаревшим, и таймер синхронизации повторяет запрос, даже когда медиа и сокет на связи. Иначе
+  пропущенный снимок (переезд на другой узел, права, состав) ждал бы следующего события.
+*/
+describe('неудачный снимок повторяется', () => {
+  const snapshotCalls = () =>
+    fetchMock.mock.calls.filter(([url, init]) => /\/rooms\/room$/.test(String(url)) && !init?.method).length;
+  const failing = (status: number) =>
+    fetchMock.mockImplementation(async () =>
+      status
+        ? new Response(JSON.stringify({ code: 'X' }), { status })
+        : Promise.reject(new TypeError('Failed to fetch')),
+    );
+  const working = () =>
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(snapshot), { status: 200 }));
+  beforeEach(async () => {
+    meeting.start();
+    meeting.media.state.set({ status: 'connected' } as never);
+    meeting.control.state.set('connected');
+    await vi.advanceTimersByTimeAsync(0);
+    fetchMock.mockClear();
+  });
+
+  it('сетевая ошибка при медиа и сокете на связи — через 2 с повтор; удался — повторов больше нет', async () => {
+    failing(0);
+    await meeting.refresh();
+    expect(snapshotCalls()).toBe(1);
+    expect(meeting.ended.get()).toBeNull();
+    working();
+    snapshot = { ...snapshot, sequence: 2 };
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshotCalls()).toBe(2);
+    expect(meeting.snapshot.get().sequence).toBe(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(snapshotCalls()).toBe(2);
+  });
+
+  it('ядро продолжает отказывать (503): повторы через 2, 4, 8, затем каждые 16 с; успех сбрасывает паузу', async () => {
+    failing(503);
+    await meeting.refresh();
+    const at: number[] = [];
+    let seen = snapshotCalls();
+    for (let second = 2; second <= 62; second += 2) {
+      await vi.advanceTimersByTimeAsync(2000);
+      if (snapshotCalls() > seen) at.push(second);
+      seen = snapshotCalls();
+    }
+    expect(at).toEqual([2, 6, 14, 30, 46, 62]);
+    expect(meeting.ended.get()).toBeNull();
+    // Удача сбрасывает паузу: следующая неудача снова повторяется через 2 с.
+    working();
+    await meeting.refresh();
+    failing(0);
+    await meeting.refresh();
+    seen = snapshotCalls();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshotCalls()).toBe(seen + 1);
+  });
+
+  it('ошибка 410 — встреча закончена, повторов нет (как раньше)', async () => {
+    failing(410);
+    await meeting.refresh();
+    expect(meeting.ended.get()).toBeTruthy();
+    const count = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(count);
+  });
+});
