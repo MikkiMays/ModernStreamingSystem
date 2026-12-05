@@ -967,11 +967,31 @@ public class RoomService {
    */
   public void requireActive(RoomState room, RoomState.Member member) {
     requireOpen(room);
-    if (!member.mediaAllowed()
-        || (member.recoveryDeadline != null
-            && now() >= member.recoveryDeadline
-            && !heartbeat.stalled()))
+    if (!member.mediaAllowed() || lapsed(room, member))
       throw new Problem(410, "SESSION_ENDED", "Вход во встречу закончился. Войдите снова");
+  }
+
+  /**
+   * Вышел ли срок участника — так, чтобы за это отказывать.
+   *
+   * <p>ОТКАЗ ПО СРОКУ — ТОЛЬКО ПО СВЕЖЕМУ СНИМКУ. Токен, сигналинг, продолжение событий, файлы
+   * доски читают комнату без замка, и снимок у них в руках может быть старше прощения: запрос
+   * прочитал комнату со старым сроком, проход сроков простил простой и отметил пульс, запрос дошёл
+   * до проверки — сторож уже не держит, срок в снимке вышел. В базе у человека при этом целое окно.
+   * Поэтому, прежде чем отказать, комната перечитывается: прощение фиксируется раньше отметки
+   * пульса, и обычное чтение его уже видит. Лишний запрос — только на пути отказа.
+   */
+  private boolean lapsed(RoomState room, RoomState.Member member) {
+    if (!lapsed(member)) return false;
+    var fresh = rooms.get(room.id, false).members.get(member.id);
+    return fresh == null || !fresh.mediaAllowed() || lapsed(fresh);
+  }
+
+  /** Сначала настенное время, потом сторож: заморозка между двумя чтениями тогда не во вред. */
+  private boolean lapsed(RoomState.Member member) {
+    return member.recoveryDeadline != null
+        && now() >= member.recoveryDeadline
+        && !heartbeat.stalled();
   }
 
   /**

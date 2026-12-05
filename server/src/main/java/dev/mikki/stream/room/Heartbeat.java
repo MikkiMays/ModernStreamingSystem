@@ -2,6 +2,8 @@ package dev.mikki.stream.room;
 
 import java.time.Clock;
 import java.util.function.LongSupplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -39,15 +41,38 @@ public class Heartbeat {
    */
   public static final long STALL_MS = 3_000;
 
-  /** Отметка по обоим часам: настенные — мс, монотонные — нс. */
-  private record Beat(long wall, long nanos) {}
+  /**
+   * Сколько сторож держит сроки после того, как простой замечен, а отметки пульса всё нет.
+   *
+   * <p>Без предела всё держалось бы на одном потоке: проход сроков встал (ждёт замок, не достаёт
+   * соединения, упал планировщик) — и по сроку не выходит никто и никогда: призраки в {@code
+   * RECOVERING} занимают места, пустые комнаты не закрываются, перевод встречи отвечает «занято».
+   * Минуты проходу хватает с запасом, чтобы простить простой и отметиться; не отметился — сроки
+   * снова считаются как до сторожа, без прощения.
+   *
+   * <p>Считается от мига, когда простой ЗАМЕЧЕН, а не от последней отметки: ядру, простоявшему три
+   * минуты, снисхождение нужно после того, как оно проснулось, — а от последней отметки к этому
+   * мигу прошло бы уже втрое больше предела.
+   */
+  public static final long LENIENCY_MAX_MS = 60_000;
+
+  private static final Logger log = LoggerFactory.getLogger(Heartbeat.class);
+
+  /** Миг по обоим часам: настенные — мс, монотонные — нс. */
+  public record Mark(long wall, long nanos) {}
 
   private final boolean watching;
   private final LongSupplier wall;
   private final LongSupplier monotonic;
 
-  /** Последняя отметка; {@code null} — с запуска их ещё не было. */
-  private volatile Beat last;
+  /** Последняя отметка пульса; {@code null} — с запуска их ещё не было. */
+  private Mark last;
+
+  /** Когда нынешний простой замечен, монотонные нс; {@code null} — простоя нет или не замечен. */
+  private Long noticed;
+
+  /** Предел снисхождения вышел, и об этом уже сказано в журнале — до следующей отметки. */
+  private boolean spent;
 
   @Autowired
   public Heartbeat(Clock clock, @Value("${stream.scheduling-enabled:true}") boolean scheduled) {
@@ -65,32 +90,65 @@ public class Heartbeat {
     this.monotonic = monotonic;
   }
 
+  /** Который сейчас миг по обоим часам. */
+  public Mark mark() {
+    return new Mark(wall.getAsLong(), monotonic.getAsLong());
+  }
+
+  /**
+   * Сколько прошло между двумя мигами, мс: большее из двух часов. Назад настенные часы уходят,
+   * монотонные — нет, поэтому перевод времени назад простоем не выглядит.
+   */
+  public static long between(Mark from, Mark to) {
+    return Math.max((to.nanos - from.nanos) / 1_000_000L, to.wall - from.wall);
+  }
+
+  /**
+   * Тишина от последней отметки пульса до мига {@code at}, мс; {@code null} — отметок с запуска не
+   * было. Это для самого прохода сроков: он решает, прощать ли, по тому, сколько молчал, а не по
+   * тому, держит ли ещё сторож ({@link #stalled}), — кого не вывели до его возвращения, тех он
+   * простит и после предела.
+   */
+  public synchronized Long silence(Mark at) {
+    return last == null ? null : between(last, at);
+  }
+
   /**
    * Ядро стояло, и это ещё не прощено: с запуска отметок не было или с последней прошло больше
-   * {@link #STALL_MS} по любым из двух часов. Кто собирается вывести человека по сроку — сначала
-   * читает настенное время, потом спрашивает здесь: заморозка между двумя чтениями тогда не во
-   * вред.
+   * {@link #STALL_MS} по любым из двух часов — и с мига, когда это замечено, прошло не больше
+   * {@link #LENIENCY_MAX_MS}. Замечает простой первый же такой вопрос.
+   *
+   * <p>Кто собирается вывести человека по сроку — сначала читает настенное время, потом спрашивает
+   * здесь: заморозка между двумя чтениями тогда не во вред.
    */
-  public boolean stalled() {
+  public synchronized boolean stalled() {
     if (!watching) return false;
-    var beat = last;
-    return beat == null || silence(beat) > STALL_MS;
+    var at = mark();
+    if (last != null && between(last, at) <= STALL_MS) return false;
+    if (noticed == null) noticed = at.nanos;
+    long lenient = (at.nanos - noticed) / 1_000_000L;
+    if (lenient <= LENIENCY_MAX_MS) return true;
+    if (!spent) {
+      spent = true;
+      log.error(
+          "Deadline pass has not completed for {} s — expiry resumes without forgiveness",
+          lenient / 1000);
+    }
+    return false;
   }
 
-  /** Проход сроков жив: зовёт только он, и после простоя — не раньше, чем простил его. */
+  /**
+   * Проход сроков жив: зовёт только он, и после простоя — не раньше, чем простил его. Миг отметки
+   * берётся ДО проверки, которую она подтверждает: заморозка между проверкой и отметкой тогда
+   * остаётся видна следующему, кто спросит.
+   */
+  public synchronized void beat(Mark at) {
+    last = at;
+    noticed = null;
+    spent = false;
+  }
+
   public void beat() {
-    last = new Beat(wall.getAsLong(), monotonic.getAsLong());
-  }
-
-  /** Сколько длится тишина, мс, — для журнала; {@code null} — с запуска отметок не было. */
-  public Long silentMs() {
-    var beat = last;
-    return beat == null ? null : silence(beat);
-  }
-
-  /** Большее из двух: назад настенные часы уходят, монотонные — нет, и меньше нуля не бывает. */
-  private long silence(Beat beat) {
-    return Math.max(
-        (monotonic.getAsLong() - beat.nanos) / 1_000_000L, wall.getAsLong() - beat.wall);
+    beat(mark());
   }
 }

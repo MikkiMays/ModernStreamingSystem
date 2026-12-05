@@ -3,8 +3,15 @@ package dev.mikki.stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import dev.mikki.stream.attachment.TusGateway;
@@ -82,18 +89,23 @@ class RecoveryAfterStallTest {
     }
 
     @Override
+    public Mark mark() {
+      return core.mark();
+    }
+
+    @Override
+    public Long silence(Mark at) {
+      return core.silence(at);
+    }
+
+    @Override
     public boolean stalled() {
       return core.stalled();
     }
 
     @Override
-    public void beat() {
-      core.beat();
-    }
-
-    @Override
-    public Long silentMs() {
-      return core.silentMs();
+    public void beat(Mark at) {
+      core.beat(at);
     }
   }
 
@@ -184,6 +196,14 @@ class RecoveryAfterStallTest {
 
   RoomState.Member member(Admission admission) {
     return rooms.read(admission.roomId()).members.get(admission.participantId());
+  }
+
+  /** Та из встреч, до которой проход доходит первой: что случится на ней, заденет остальные. */
+  Admission firstInPass(Admission... admissions) {
+    var order = repository.ids();
+    return java.util.Arrays.stream(admissions)
+        .min(java.util.Comparator.comparingInt(a -> order.indexOf(a.roomId())))
+        .orElseThrow();
   }
 
   /** SFU этого человека не видит — так сверка говорит об этом ядру. */
@@ -290,6 +310,198 @@ class RecoveryAfterStallTest {
     }
   }
 
+  // Заморозки подряд ------------------------------------------------------------------------
+
+  /**
+   * Ядро проснулось, простило одну комнату — и встало ещё на сорок секунд. Срок, только что
+   * выданный первой комнате, за это время вышел: прощение начинается заново, и окно у обеих — от
+   * мига после второй заморозки.
+   */
+  @Test
+  void aFreezeBetweenTwoForgivenRoomsStartsForgivenessOver() {
+    var first = recovering();
+    var second = recovering();
+    core.deadlines();
+    advance(180_000);
+    var forgiven = new AtomicInteger();
+    doAnswer(
+            forgive -> {
+              var moved = forgive.callRealMethod();
+              if (forgiven.incrementAndGet() == 1) advance(40_000);
+              return moved;
+            })
+        .when(lifecycle)
+        .forgive(anyString(), anyLong());
+    core.deadlines();
+    assertThat(forgiven.get()).isEqualTo(3);
+    for (var host : new Admission[] {first, second}) {
+      assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
+      assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
+    }
+  }
+
+  /**
+   * Машина, которая встаёт на каждом шаге, не держит проход вечно: прощение начинается заново не
+   * больше пяти раз, потом проход идёт дальше.
+   */
+  @Test
+  void aCoreFreezingOnEveryStepStillFinishesThePass() {
+    var host = recovering();
+    core.deadlines();
+    clearInvocations(lifecycle);
+    advance(180_000);
+    doAnswer(
+            forgive -> {
+              var moved = forgive.callRealMethod();
+              advance(40_000);
+              return moved;
+            })
+        .when(lifecycle)
+        .forgive(anyString(), anyLong());
+    core.deadlines();
+    verify(lifecycle, times(6)).forgive(eq(host.roomId()), anyLong());
+    verify(lifecycle).sweepRoom(host.roomId());
+  }
+
+  // Снимок старше прощения -------------------------------------------------------------------
+
+  /**
+   * Запрос прочитал комнату без замка, а проход сроков тем временем простил простой и отметился:
+   * отказывать по сроку из старого снимка нельзя — в базе у человека целое окно. Отказ остаётся,
+   * когда срок вышел и там.
+   */
+  @Test
+  void aSnapshotOlderThanForgivenessDoesNotRefuse() {
+    var host = recovering();
+    core.deadlines();
+    advance(180_000);
+    var stale = rooms.read(host.roomId());
+    core.deadlines();
+    assertThat(pulse.stalled()).isFalse();
+    assertThat(stale.members.get(host.participantId()).recoveryDeadline).isLessThan(now.get());
+    assertThatCode(() -> rooms.requireActive(stale, stale.members.get(host.participantId())))
+        .doesNotThrowAnyException();
+    run(window() - 1000);
+    advance(1000);
+    var current = rooms.read(host.roomId());
+    assertThat(current.members.get(host.participantId()).status)
+        .isEqualTo(RoomState.Status.RECOVERING);
+    for (var snapshot : new RoomState[] {stale, current})
+      assertThatThrownBy(
+              () -> rooms.requireActive(snapshot, snapshot.members.get(host.participantId())))
+          .isInstanceOfSatisfying(
+              Problem.class, refusal -> assertThat(refusal.code()).isEqualTo("SESSION_ENDED"));
+  }
+
+  // Одна больная комната ---------------------------------------------------------------------
+
+  /**
+   * Комнату не удаётся простить — ни в одном проходе. Остальные прощены и пройдены, пульс отмечен,
+   * и следующий проход — уже не «после простоя»: никого не прощает заново и не переписывает
+   * комнату, в которой ничего не изменилось.
+   */
+  @Test
+  void aRoomThatCannotBeForgivenDoesNotStopTheOthers() {
+    var one = recovering();
+    var two = recovering();
+    var empty = left();
+    core.deadlines();
+    var bad = firstInPass(one, two, empty);
+    var good = bad == one ? two : one;
+    advance(180_000);
+    clearInvocations(lifecycle);
+    doThrow(new IllegalStateException("снимок не читается"))
+        .when(lifecycle)
+        .forgive(eq(bad.roomId()), anyLong());
+    core.deadlines();
+    assertThat(member(good).status).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(member(good).recoveryDeadline).isEqualTo(now.get() + window());
+    verify(lifecycle).sweepRoom(good.roomId());
+    verify(lifecycle).sweepLedger();
+    assertThat(pulse.stalled()).isFalse();
+    var settled = bad == empty ? null : row(empty.roomId());
+    run(2000);
+    verify(lifecycle, times(1)).forgive(eq(good.roomId()), anyLong());
+    if (settled != null) assertThat(row(empty.roomId())).isEqualTo(settled);
+  }
+
+  /**
+   * Комнату не удаётся пройти — ни в одном проходе, и она в проходе первая. Остальные проходятся
+   * как всегда (не вернувшийся выходит в срок), общие таблицы убираются, пульс идёт.
+   */
+  @Test
+  void aRoomThatCannotBeSweptDoesNotStopTheOthers() {
+    var one = recovering();
+    var two = recovering();
+    core.deadlines();
+    var bad = firstInPass(one, two);
+    var good = bad == one ? two : one;
+    clearInvocations(lifecycle);
+    doThrow(new IllegalStateException("снимок не читается"))
+        .when(lifecycle)
+        .sweepRoom(bad.roomId());
+    run(window());
+    assertThat(member(good).status).isEqualTo(RoomState.Status.EXPIRED);
+    verify(lifecycle, times(config.recoverySeconds())).sweepLedger();
+    verify(lifecycle, never()).forgive(anyString(), anyLong());
+    assertThat(pulse.stalled()).isFalse();
+  }
+
+  // Предел снисхождения ----------------------------------------------------------------------
+
+  /**
+   * Простой замечен, а проход сроков так и не отметился: минуту сторож держит сроки, потом они
+   * считаются как до него — во всех трёх местах. Отметка возвращает сторожа на пост: следующий
+   * простой снова под защитой.
+   */
+  @Test
+  void leniencyEndsWhenThePassDoesNotComeBack() {
+    var swept = recovering();
+    var observed = recovering();
+    var asked = recovering();
+    var later = recovering();
+    core.deadlines();
+    advance(180_000);
+    assertThat(pulse.stalled()).isTrue();
+    advance(Heartbeat.LENIENCY_MAX_MS);
+    assertThat(pulse.stalled()).isTrue();
+    lifecycle.sweepRoom(swept.roomId());
+    assertThat(member(swept).status).isEqualTo(RoomState.Status.RECOVERING);
+    advance(1);
+    assertThat(pulse.stalled()).isFalse();
+    lifecycle.sweepRoom(swept.roomId());
+    assertThat(member(swept).status).isEqualTo(RoomState.Status.EXPIRED);
+    unseen(observed);
+    assertThat(member(observed).status).isEqualTo(RoomState.Status.EXPIRED);
+    assertThat(member(asked).status).isEqualTo(RoomState.Status.RECOVERING);
+    assertTokenRefused(asked);
+
+    pulse.beat();
+    assertThat(pulse.stalled()).isFalse();
+    advance(10_000);
+    assertThat(pulse.stalled()).isTrue();
+    lifecycle.sweepRoom(later.roomId());
+    assertThat(member(later).status).isEqualTo(RoomState.Status.RECOVERING);
+  }
+
+  /**
+   * Предел считается от мига, когда простой замечен, а не от последней отметки: ядро простояло
+   * втрое дольше предела — и, проснувшись, всё равно под защитой, пока проход не простит.
+   */
+  @Test
+  void aThreeMinuteFreezeStillGetsItsLeniency() {
+    var host = recovering();
+    core.deadlines();
+    advance(3 * Heartbeat.LENIENCY_MAX_MS);
+    assertThat(pulse.stalled()).isTrue();
+    lifecycle.sweepRoom(host.roomId());
+    unseen(host);
+    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
+    assertThatCode(() -> media.token(host.roomId(), host.credential())).doesNotThrowAnyException();
+    core.deadlines();
+    assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
+  }
+
   // Двое часов -------------------------------------------------------------------------------
 
   /**
@@ -320,11 +532,13 @@ class RecoveryAfterStallTest {
     long deadline = member(host).recoveryDeadline;
     long emptySince = rooms.read(empty.roomId()).emptySince;
     run(5000);
+    clearInvocations(lifecycle);
     now.addAndGet(-60_000);
     ticks.addAndGet(1_000_000_000);
+    assertThat(pulse.stalled()).isFalse();
     core.deadlines();
     run(3000);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
+    verify(lifecycle, never()).forgive(anyString(), anyLong());
     assertThat(member(host).recoveryDeadline).isEqualTo(deadline);
     assertThat(rooms.read(empty.roomId()).emptySince).isEqualTo(emptySince);
   }
@@ -479,8 +693,34 @@ class RecoveryAfterStallTest {
     var settled = row(host.roomId());
     advance(180_000);
     core.deadlines();
-    assertThat(lifecycle.forgive(host.roomId())).isFalse();
+    assertThat(lifecycle.forgive(host.roomId(), now.get())).isFalse();
     assertThat(row(host.roomId())).isEqualTo(settled);
+  }
+
+  /**
+   * Один простой прощается комнате один раз: повтор с тем же мигом конца простоя ничего не сдвигает
+   * и комнату не пишет, сколько бы секунд ни прошло. Раньше пустота считалась от «сейчас», и каждый
+   * повтор переписывал комнату.
+   */
+  @Test
+  void oneStallIsForgivenToARoomOnce() {
+    var host = recovering();
+    var empty = left();
+    core.deadlines();
+    advance(180_000);
+    long resumedAt = now.get();
+    assertThat(lifecycle.forgive(host.roomId(), resumedAt)).isTrue();
+    assertThat(lifecycle.forgive(empty.roomId(), resumedAt)).isTrue();
+    assertThat(rooms.read(empty.roomId()).emptySince).isEqualTo(resumedAt);
+    var settledHost = row(host.roomId());
+    var settledEmpty = row(empty.roomId());
+    for (int repeat = 0; repeat < 3; repeat++) {
+      advance(1000);
+      assertThat(lifecycle.forgive(host.roomId(), resumedAt)).isFalse();
+      assertThat(lifecycle.forgive(empty.roomId(), resumedAt)).isFalse();
+    }
+    assertThat(row(host.roomId())).isEqualTo(settledHost);
+    assertThat(row(empty.roomId())).isEqualTo(settledEmpty);
   }
 
   // Само прощение ----------------------------------------------------------------------------
@@ -495,20 +735,20 @@ class RecoveryAfterStallTest {
     var fresh = create();
     var joining = row(fresh.roomId());
     assertThat(member(fresh).recoveryDeadline).isGreaterThan(now.get() + window());
-    assertThat(lifecycle.forgive(fresh.roomId())).isFalse();
+    assertThat(lifecycle.forgive(fresh.roomId(), now.get())).isFalse();
     assertThat(row(fresh.roomId())).isEqualTo(joining);
     // На связи, сроков нет — прощать нечего.
     connected(fresh);
     var online = row(fresh.roomId());
     now.addAndGet(180_000);
-    assertThat(lifecycle.forgive(fresh.roomId())).isFalse();
+    assertThat(lifecycle.forgive(fresh.roomId(), now.get())).isFalse();
     assertThat(row(fresh.roomId())).isEqualTo(online);
 
     var host = recovering();
     long sequence = rooms.read(host.roomId()).sequence;
     long events = events(host.roomId());
     now.addAndGet(180_000);
-    assertThat(lifecycle.forgive(host.roomId())).isTrue();
+    assertThat(lifecycle.forgive(host.roomId(), now.get())).isTrue();
     var forgiven = rooms.read(host.roomId());
     assertThat(forgiven.members.get(host.participantId()).recoveryDeadline)
         .isEqualTo(now.get() + window());
@@ -516,9 +756,9 @@ class RecoveryAfterStallTest {
     assertThat(events(host.roomId())).isEqualTo(events);
     // Второй раз в тот же миг — уже нечего менять, и строка не переписывается.
     var settled = row(host.roomId());
-    assertThat(lifecycle.forgive(host.roomId())).isFalse();
+    assertThat(lifecycle.forgive(host.roomId(), now.get())).isFalse();
     assertThat(row(host.roomId())).isEqualTo(settled);
     // Комнаты уже нет — не ошибка: проход сроков идёт по списку, снятому мигом раньше.
-    assertThat(lifecycle.forgive("no-such-room")).isFalse();
+    assertThat(lifecycle.forgive("no-such-room", now.get())).isFalse();
   }
 }

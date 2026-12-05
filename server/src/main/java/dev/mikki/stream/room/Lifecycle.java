@@ -227,8 +227,8 @@ public class Lifecycle {
    * связь, а пустую комнату закрывал как давно пустую — хотя ни вернуть связь, ни вернуться в
    * комнату, пока ядро стояло или перезапускалось, было нельзя. Людям на здоровых медиаузлах
    * приходило «встреча завершена». Поэтому перед первым проходом после простоя (его узнаёт {@link
-   * Heartbeat}) у каждого, чей срок идёт, остаётся не меньше целого окна восстановления, а пустота
-   * комнаты считается от этого мига.
+   * Heartbeat}) у каждого, чей срок идёт, остаётся не меньше целого окна восстановления от мига,
+   * когда ядро снова пошло ({@code resumedAt}), а пустота комнаты считается от него же.
    *
    * <p>Срок, которому и так идти дольше окна (вход во встречу — {@code join-seconds}), остаётся
    * своим: прощение сроков не укорачивает. И оно не навсегда — кто не вернулся и за новое окно,
@@ -238,14 +238,19 @@ public class Lifecycle {
    * ничего, кроме того, что их не вывели. Комната пишется, только если срок действительно сдвинулся
    * — иначе каждый перезапуск ядра переписывал бы все комнаты разом.
    *
+   * <p>ОДИН ПРОСТОЙ — ОДНО ПРОЩЕНИЕ. Всё считается от {@code resumedAt}, а не от «сейчас»: повтор с
+   * тем же мигом ничего не сдвигает и комнату не пишет. Когда пустота считалась от «сейчас», каждый
+   * повторный вызов переписывал пустую комнату — раз в секунду, пока простой не отмечен.
+   *
    * <p>Завершённая встреча не трогается: сроков восстановления в ней нет, а по её {@code
    * emptySince} считается срок хранения ({@link RoomState#lastSeenAt}) — каждый перезапуск ядра
    * начинал бы неделю тишины заново, и сохранённая встреча не уходила бы никогда.
    *
+   * @param resumedAt когда ядро снова пошло, по настенным часам
    * @return сдвинулся ли хоть один срок
    */
   @Transactional
-  public boolean forgive(String id) {
+  public boolean forgive(String id, long resumedAt) {
     RoomState room;
     try {
       room = service.lock(id);
@@ -254,19 +259,18 @@ public class Lifecycle {
       return false;
     }
     if (room.closedAt != null) return false;
-    long now = service.now();
-    long window = now + config.recoverySeconds() * 1000L;
+    long window = resumedAt + config.recoverySeconds() * 1000L;
     boolean moved = false;
     for (var m : room.members.values())
       if (m.recoveryDeadline != null && m.recoveryDeadline < window) {
         m.recoveryDeadline = window;
         moved = true;
       }
-    if (room.emptySince != null && room.emptySince != now) {
-      room.emptySince = now;
+    if (room.emptySince != null && room.emptySince < resumedAt) {
+      room.emptySince = resumedAt;
       moved = true;
     }
-    if (moved) rooms.save(room, now);
+    if (moved) rooms.save(room, service.now());
     return moved;
   }
 
