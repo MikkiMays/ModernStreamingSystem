@@ -1128,8 +1128,10 @@ export class MediaSession {
         resolve(null);
       }, STATS_TICK_TIMEOUT_MS);
       this.statsTimer = timer;
-      this.playout
-        .tick(this.playoutTracks(), Date.now(), this.sendingStats, this.transportStats)
+      // Обёртка — чтобы и ошибка до первого `await` кончалась отказом, а таймер снимался всегда: сработав
+      // после своего опроса, он бросил бы уже следующий.
+      (async () =>
+        this.playout.tick(this.playoutTracks(), Date.now(), this.sendingStats, this.transportStats))()
         .then(resolve, reject)
         .finally(() => clearTimeout(timer));
     });
@@ -2093,11 +2095,14 @@ export class MediaSession {
    *
    * Смена при этом не забывается сразу, а помнится {@link NETWORK_CHANGE_WATCH_MS}. Отпечаток меняется, когда
    * новая сеть уже поднята, — старый путь к этому мигу мёртв секунду-другую, а счётчики ещё выглядят свежими:
-   * «жив» означает «рос за последние 5 с (RTP) или 7 с (STUN)». Умер путь за это время — resume (`followNetworkChange`, каждый
-   * опрос статистики); прожил всё окно — новая сеть ему не помешала, и помнить больше нечего. На другие
-   * знаки тут полагаться нельзя: в Firefox состояние ICE неизвестно, поэтому нет ни толчка
-   * `ice-disconnected`, ни сторожа молчания (`silence-watch.ts` требует ICE `connected`) — без этой памяти
-   * оставался бы только таймаут пинга SDK, от которого T50 и уводил.
+   * «жив» означает «рос за последние 5 с (RTP) или 7 с (STUN)». Умер путь за это время — resume
+   * (`followNetworkChange`, каждый опрос статистики); прожил всё окно — новая сеть ему не помешала, и помнить
+   * больше нечего. На другие знаки тут полагаться нельзя: в Firefox состояние ICE неизвестно, поэтому нет ни
+   * толчка `ice-disconnected`, ни сторожа молчания (`silence-watch.ts` требует ICE `connected`) — без этой
+   * памяти оставался бы только таймаут пинга SDK, от которого T50 и уводил.
+   *
+   * В тот же день, после ревью. Зовёт слежку не только опрос статистики, но и событие `navigator.connection`
+   * (`connectionChanged`) — раньше срока; а по `connected` отпечаток берётся заново (`LocalNetworks.reset`).
    */
   private async watchNetworks() {
     if (!(await this.localNetworks.changed(Date.now())) || this.disposed) return;
@@ -2427,9 +2432,9 @@ export class MediaSession {
   /**
    * Путь жив — свидетель для опоздавшего сигнала (R151, `signalLost`) и для смены сетей (`watchNetworks`):
    *
-   * - байты RTP росли за последние пять секунд ({@link RTP_ALIVE_MS}) — жив, пока ICE не `failed` (в него `readIce` сводит и
-   *   `closed`). ICE `disconnected` тут не возражение (R119): в узком канале Chrome роняет его на 2–3 с от
-   *   одних задержек проверок связности и сам возвращает, а пакеты всё это время приходят;
+   * - байты RTP росли за последние пять секунд ({@link RTP_ALIVE_MS}) — жив, пока ICE не `failed` (в него
+   *   `readIce` сводит и `closed`). ICE `disconnected` тут не возражение (R119): в узком канале Chrome роняет
+   *   его на 2–3 с от одних задержек проверок связности и сам возвращает, а пакеты всё это время приходят;
    * - иначе STUN-счётчик выбранной пары рос за последние семь секунд ({@link KEEPALIVE_ALIVE_MS}) — жив, пока
    *   ICE не `disconnected` и не `failed`: без медиа оборванному ICE возразить нечем;
    * - иначе — не жив.
