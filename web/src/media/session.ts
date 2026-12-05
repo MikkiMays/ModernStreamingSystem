@@ -1898,7 +1898,7 @@ export class MediaSession {
     }, delay);
   }
   private network = () => {
-    this.pathRetry.wake();
+    this.pathRetry.wake('network', Date.now());
     this.nudge('online');
   };
   /**
@@ -1925,7 +1925,7 @@ export class MediaSession {
    */
   private async watchNetworks() {
     if (!(await this.localNetworks.changed(Date.now())) || this.disposed) return;
-    this.pathRetry.wake();
+    this.pathRetry.wake('network', Date.now());
     this.networkChangedAt = Date.now();
     if (this.pathAlive()) console.info('[cord] у устройства сменились сети, путь жив — сигнал не трогаем');
     this.followNetworkChange();
@@ -2049,7 +2049,7 @@ export class MediaSession {
     this.recovery.hold(false);
     // На iPhone Wi-Fi включают в «Пункте управления» или «Настройках»: возврат на страницу — повод
     // снова поискать путь лучше, если нынешний плохой (`path-retry.ts`).
-    this.pathRetry.wake();
+    this.pathRetry.wake('visible', Date.now());
     this.nudge(info.frozen ? 'woke' : 'visible');
     if (info.frozen)
       console.info('[cord] page returned from a freeze', {
@@ -2320,7 +2320,8 @@ export class MediaSession {
   private connected = () => {
     if (this.disposed) return;
     clearTimeout(this.signalGrace);
-    this.pathRetry.wake();
+    // Вскоре после своего перезапуска ICE сторож это переподключение отбросит (`path-retry.ts`).
+    this.pathRetry.wake('reconnect', Date.now());
     if (this.recovery.active && this.recovery.remaining() <= 0) {
       this.dispose();
       this.onEnd(t(($) => $.media.end.recoveryExpired));
