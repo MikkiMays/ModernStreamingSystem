@@ -16,7 +16,8 @@ import {
   MIC_UNMUTE_GRACE_MS,
   NETWORK_CHANGE_WATCH_MS,
   SCREEN_GONE_GRACE_MS,
-  SIGNAL_GRACE_MS,
+  SIGNAL_HOLD_MAX_MS,
+  SIGNAL_RETRY_MS,
 } from './session';
 import type { RoomApi } from '../api/client';
 import type { CaptureAdapter, ScreenAudioEvent, ScreenAudioSource } from './capture';
@@ -1600,57 +1601,249 @@ describe('смена сетей устройства', () => {
 });
 
 /**
- * Переподключается только сигнал (R151): пока путь жив, это не потеря — ждём {@link SIGNAL_GRACE_MS}.
- * Тихая встреча — тоже живой путь: байт RTP нет, а STUN выбранной пары идёт.
+ * Переподключается только сигнал (R151): пока путь жив (`pathAlive`), это не потеря — встреча продолжается, и
+ * каждый опрос статистики перепроверяет путь. Тихая встреча — тоже живой путь: байт RTP нет, а STUN выбранной
+ * пары идёт. Потеря — путь перестал быть живым, SDK пошёл на полное переподключение или сдался, либо сигнала
+ * нет {@link SIGNAL_HOLD_MAX_MS}.
  */
 describe('опоздавший сигнал при живом пути (R151)', () => {
   const signalReconnecting = (room: EventEmitter) => {
-    (room as unknown as { state: string }).state = 'reconnecting';
+    (room as unknown as { state: string }).state = 'signalReconnecting';
     room.emit(RoomEvent.SignalReconnecting);
   };
+  const reconnected = (room: EventEmitter) => {
+    (room as unknown as { state: string }).state = 'connected';
+    room.emit(RoomEvent.Reconnected);
+  };
+  /** Сколько раз ядру сказано `media.lost`; отчёт уходит цепочкой обещаний — даём ей дойти. */
+  const lostSent = async (api: RoomApi) => {
+    await vi.advanceTimersByTimeAsync(0);
+    const calls = (api.command as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    return calls.filter(([command]) => (command as { type: string }).type === 'media.lost').length;
+  };
 
-  it('тихая встреча, STUN идёт — «восстанавливаем» не сразу; сигнал не вернулся за отсрочку — потеря', async () => {
-    const { media, room, polls } = pathFixture();
+  it('тихая встреча, STUN идёт — «восстанавливаем» не сразу; сигнала нет и дальше, а путь жив — встреча продолжается', async () => {
+    const { media, room, api, ended, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      expect(media.state.get().signalHeld).toBe(false);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      // Прежде через 8 с это становилось потерей, а ещё через 12 с встреча кончалась.
+      await polls(20, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+      expect(ended).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('путь умер сразу после начала удержания — потеря на первом же опросе, где путь не жив, а не по таймеру', async () => {
+    const { media, room, api, polls } = pathFixture();
     try {
       await polls(5, { keepalives: 1 });
       signalReconnecting(room);
+      // Счётчики стоят: 2 с и 4 с после последнего роста путь ещё считается живым, в 6 с — уже нет.
+      await polls(2);
       expect(media.state.get().status).toBe('connected');
-      await vi.advanceTimersByTimeAsync(SIGNAL_GRACE_MS - 1);
+      expect(await lostSent(api)).toBe(0);
+      await polls(1);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('путь умер посреди долгого удержания — потеря на первом же опросе, где путь не жив', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { rtp: 1_000 });
+      signalReconnecting(room);
+      await polls(30, { rtp: 1_000 });
       expect(media.state.get().status).toBe('connected');
-      await vi.advanceTimersByTimeAsync(1);
+      await polls(2);
+      expect(media.state.get().status).toBe('connected');
+      await polls(1);
       expect(media.state.get().status).toBe('recovering');
     } finally {
       media.dispose();
     }
   });
 
-  it('тихая встреча, STUN идёт, сигнал вернулся за отсрочку — ничего не было', async () => {
+  it('удержание: ICE failed при идущих байтах RTP — потеря на этом же опросе', async () => {
+    const { media, room, stats, polls } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000 });
+      signalReconnecting(room);
+      await polls(2, { rtp: 1_000 });
+      expect(media.state.get().status).toBe('connected');
+      stats.ice = 'failed';
+      await polls(1, { rtp: 1_000 });
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('удержание: ICE мигнул в disconnected, а байты RTP идут — путь жив, встреча продолжается (R119)', async () => {
+    const { media, room, stats, polls, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000 });
+      signalReconnecting(room);
+      stats.ice = 'disconnected';
+      await polls(5, { rtp: 1_000 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      // SDK и так переподключает сигнал: толкать его ещё раз незачем.
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('статистика перестала читаться посреди удержания — свидетеля нет: потеря, как только путь не жив', async () => {
+    const { media, room, inner, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      vi.spyOn(inner.playout, 'tick').mockRejectedValue(new Error('stats are gone'));
+      await polls(2, { keepalives: 1 });
+      expect(media.state.get().status).toBe('connected');
+      await polls(1, { keepalives: 1 });
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сигнал не вернулся за SIGNAL_HOLD_MAX_MS при живом пути — честное восстановление', async () => {
+    const { media, room, api, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await polls(SIGNAL_HOLD_MAX_MS / 2_000 - 1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+      await polls(1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('второй SignalReconnecting посреди удержания срок не начинает заново', async () => {
     const { media, room, polls } = pathFixture();
     try {
       await polls(5, { keepalives: 1 });
       signalReconnecting(room);
-      await vi.advanceTimersByTimeAsync(SIGNAL_GRACE_MS / 2);
-      (room as unknown as { state: string }).state = 'connected';
-      await vi.advanceTimersByTimeAsync(SIGNAL_GRACE_MS);
+      await polls(60, { keepalives: 1 });
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      await polls(SIGNAL_HOLD_MAX_MS / 2_000 - 61, { keepalives: 1 });
       expect(media.state.get().status).toBe('connected');
+      await polls(1, { keepalives: 1 });
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('SDK пошёл на полное переподключение посреди удержания — потеря сразу', async () => {
+    const { media, room, api, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await polls(3, { keepalives: 1 });
+      (room as unknown as { state: string }).state = 'reconnecting';
+      room.emit(RoomEvent.Reconnecting);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false, remaining: 20 });
+      expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('SDK сдался посреди удержания (Disconnected) — потеря сразу', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await polls(3, { keepalives: 1 });
+      (room as unknown as { state: string }).state = 'disconnected';
+      room.emit(RoomEvent.Disconnected);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сигнал вернулся (Reconnected) — удержание кончилось молча: ни плашки, ни media.lost, и срок больше не идёт', async () => {
+    const { media, room, api, ended, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await polls(30, { keepalives: 1 });
+      reconnected(room);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
+      // Срок прежнего удержания к встрече больше не относится.
+      await polls(SIGNAL_HOLD_MAX_MS / 2_000, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
+      expect(await lostSent(api)).toBe(0);
+      expect(ended).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('новый эпизод после вернувшегося сигнала держится свой полный срок', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await polls(60, { keepalives: 1 });
+      reconnected(room);
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await polls(SIGNAL_HOLD_MAX_MS / 2_000 - 1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      await polls(1, { keepalives: 1 });
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('тихая встреча, STUN идёт, сигнал вернулся, пока путь жив — ничего не было', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await vi.advanceTimersByTimeAsync(4_000);
+      // Комната снова подключена, а события ещё не было: удержание снимает ближайший опрос.
+      (room as unknown as { state: string }).state = 'connected';
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
     } finally {
       media.dispose();
     }
   });
 
   it('ни RTP, ни STUN 5 с — путь мёртв: потеря сразу', async () => {
-    const { media, room, polls } = pathFixture();
+    const { media, room, api, polls } = pathFixture();
     try {
       await polls(1, { rtp: 1_000, keepalives: 1 });
       await polls(3);
       signalReconnecting(room);
-      expect(media.state.get().status).toBe('recovering');
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
     } finally {
       media.dispose();
     }
   });
 
-  it('ICE мигнул в disconnected, а байты RTP идут — путь жив: отсрочка, а не потеря сразу (R119)', async () => {
+  it('ICE мигнул в disconnected, а байты RTP идут — путь жив: удержание, а не потеря сразу (R119)', async () => {
     const { media, room, stats, polls } = pathFixture();
     try {
       await polls(3, { rtp: 1_000 });
@@ -1672,6 +1865,152 @@ describe('опоздавший сигнал при живом пути (R151)', 
     } finally {
       media.dispose();
     }
+  });
+
+  it('встреча уже восстанавливается — сигнал при живом пути удержания не начинает', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000 });
+      (room as unknown as { state: string }).state = 'reconnecting';
+      room.emit(RoomEvent.Reconnecting);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    Свой толчок (`nudge`, T50): resume просим мы сами, и SDK отвечает на него тем же SignalReconnecting. Потерей
+    это делает не толчок, а путь: жив — встреча продолжается, не жив (по молчанию и толкали) — потеря сразу.
+  */
+  it('свой толчок в тихой встрече: байты RTP стоят, STUN идёт, ICE connected — ни плашки, ни media.lost', async () => {
+    const { media, room, api, polls, resume } = pathFixture();
+    try {
+      await polls(1, { rtp: 1_000, keepalives: 1 });
+      await polls(5, { keepalives: 1 });
+      window.dispatchEvent(new Event('online'));
+      expect(resume).toHaveBeenCalledTimes(1);
+      signalReconnecting(room);
+      await polls(3, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('тот же случай, SDK затем сообщает Reconnecting — потеря сразу', async () => {
+    const { media, room, api, polls, resume } = pathFixture();
+    try {
+      await polls(1, { rtp: 1_000, keepalives: 1 });
+      await polls(5, { keepalives: 1 });
+      window.dispatchEvent(new Event('online'));
+      expect(resume).toHaveBeenCalledTimes(1);
+      signalReconnecting(room);
+      await polls(1, { keepalives: 1 });
+      (room as unknown as { state: string }).state = 'reconnecting';
+      room.emit(RoomEvent.Reconnecting);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('свой толчок по молчанию пути: путь не жив — потеря сразу, как и раньше', async () => {
+    const { media, room, api, polls, subscribe, resume } = pathFixture();
+    try {
+      subscribe();
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      // Счётчики встали: сторож молчания (`silence-watch.ts`) просит resume сам.
+      await polls(6);
+      expect(resume).toHaveBeenCalledTimes(1);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    Окно восстановления начинает уже первый вопрос SDK «когда пробовать снова» — он приходит раньше события
+    SignalReconnecting, — а по истечении окна политика велит SDK сдаться, и тот закрывает соединение сам. Пока
+    встреча держится на живом пути, окно идти не должно: иначе через 20 с её закончил бы сам SDK.
+  */
+  it('пока встреча держится без сигнала, SDK не велят сдаться и окно восстановления не тратится', async () => {
+    const { media, room, ended, polls } = pathFixture();
+    const policy = room.options.reconnectPolicy!;
+    try {
+      await polls(5, { keepalives: 1 });
+      expect(policy.nextRetryDelayInMs({ retryCount: 0, elapsedMs: 0 })).toBe(0);
+      signalReconnecting(room);
+      // 40 с — два прежних окна; SDK всё это время спрашивает после каждой неудачной попытки.
+      for (let retry = 1; retry <= 10; retry++) {
+        await polls(2, { keepalives: 1 });
+        const delay = policy.nextRetryDelayInMs({ retryCount: retry, elapsedMs: retry * 4_000 });
+        expect(delay).toBeGreaterThanOrEqual(SIGNAL_RETRY_MS * 0.9);
+        expect(delay).toBeLessThanOrEqual(SIGNAL_RETRY_MS * 1.1);
+      }
+      reconnected(room);
+      expect(ended).not.toHaveBeenCalled();
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('удержание кончилось потерей — окно восстановления целиком идёт отсюда, и SDK снова подчинён ему', async () => {
+    const { media, room, ended, polls } = pathFixture();
+    const policy = room.options.reconnectPolicy!;
+    try {
+      await polls(5, { keepalives: 1 });
+      expect(policy.nextRetryDelayInMs({ retryCount: 0, elapsedMs: 0 })).toBe(0);
+      signalReconnecting(room);
+      await polls(20, { keepalives: 1 });
+      await polls(3);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', remaining: 20 });
+      expect(policy.nextRetryDelayInMs({ retryCount: 14, elapsedMs: 46_000 })).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(ended).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(ended).toHaveBeenCalledTimes(1);
+      expect(policy.nextRetryDelayInMs({ retryCount: 20, elapsedMs: 66_000 })).toBeNull();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('потеря без удержания — окно, как и прежде, идёт от первого вопроса SDK', async () => {
+    const { media, room, ended, polls } = pathFixture();
+    const policy = room.options.reconnectPolicy!;
+    try {
+      await polls(1, { rtp: 1_000, keepalives: 1 });
+      await polls(3);
+      expect(policy.nextRetryDelayInMs({ retryCount: 0, elapsedMs: 0 })).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', remaining: 19 });
+      await vi.advanceTimersByTimeAsync(19_100);
+      expect(ended).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('конец встречи посреди удержания ничего после себя не оставляет: ни флага, ни срока, ни опроса', async () => {
+    const { media, room, api, ended, polls } = pathFixture();
+    await polls(5, { keepalives: 1 });
+    signalReconnecting(room);
+    await polls(3, { keepalives: 1 });
+    media.dispose();
+    expect(media.state.get()).toMatchObject({ status: 'ended', signalHeld: false });
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(SIGNAL_HOLD_MAX_MS + 30_000);
+    expect(media.state.get()).toMatchObject({ status: 'ended', signalHeld: false });
+    expect(await lostSent(api)).toBe(0);
+    expect(ended).not.toHaveBeenCalled();
   });
 });
 

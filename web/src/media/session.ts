@@ -145,6 +145,11 @@ export interface MediaState {
    * он. Попытки идут дальше сами ({@link BLOCKED_RETRY_MS}); `null` — не тот случай.
    */
   blocked: { tls: boolean } | null;
+  /**
+   * Сигнал переподключается, а встреча держится на живом пути (`signalLost`): звук и видео идут, но команды
+   * (микрофон, камера, подписки) до узла не доходят. Ничего не блокирует — повод для тихой подсказки.
+   */
+  signalHeld: boolean;
 }
 export interface DeviceChoice {
   microphone?: string;
@@ -194,8 +199,16 @@ export interface OutboundVideo {
   settling: boolean;
 }
 
-/** Сколько ждать опоздавший сигнал, пока путь жив, прежде чем считать связь потерянной (R151). */
-export const SIGNAL_GRACE_MS = 8_000;
+/**
+ * Сколько встреча держится на живом пути без сигнала (R151, `signalLost`), прежде чем честно уйти в
+ * восстановление: дольше — это уже не опоздавший сигнал, а встреча, в которой ничего нельзя сделать.
+ */
+export const SIGNAL_HOLD_MAX_MS = 180_000;
+/**
+ * Как часто SDK пробует вернуть сигнал, пока встреча держится на живом пути (`retryDelay`), ±10 %. Тот же
+ * шаг, которым окно восстановления (`core/recovery.ts`) идёт после первых попыток.
+ */
+export const SIGNAL_RETRY_MS = 3_000;
 /**
  * Сколько помнится подтверждённая смена сетей (`watchNetworks`): путь умер за это время — resume. Восемь
  * секунд — это пять секунд, которые путь считается живым после последнего роста счётчиков (`pathAlive`),
@@ -374,6 +387,7 @@ export class MediaSession {
     error: null,
     quality: ConnectionQuality.Unknown,
     blocked: null,
+    signalHeld: false,
   });
   /**
    * Только TURN по TLS в этом браузере — рычаг поддержки (`turn-tls.ts`, `localStorage['cord:relay']`).
@@ -733,7 +747,8 @@ export class MediaSession {
   private connectedUrl: string | null = null;
   /** `relocate` пришёл, пока шёл `start`: `finally` того `start` запускает новый. */
   private restartPending = false;
-  private signalGrace?: ReturnType<typeof setTimeout>;
+  /** С какого момента встреча держится на живом пути без сигнала (`signalLost`); `null` — не держится. */
+  private signalHeldSince: number | null = null;
   /** Голоса, чья переподписка ждёт паузы говорящего. */
   private pausing = new Set<string>();
   private resetting = new Set<string>();
@@ -788,7 +803,7 @@ export class MediaSession {
       },
       audioOutput: { deviceId: this.preferences.get().devices.speaker || undefined },
       publishDefaults: cameraOptions(this.cameraProfile),
-      reconnectPolicy: { nextRetryDelayInMs: ({ retryCount }) => this.recovery.delay(retryCount) },
+      reconnectPolicy: { nextRetryDelayInMs: ({ retryCount }) => this.retryDelay(retryCount) },
     });
     this.room
       .on(RoomEvent.Reconnecting, this.lost)
@@ -1058,6 +1073,8 @@ export class MediaSession {
       const keepalives = transportKeepalives(this.playout.reports);
       if (keepalives > this.lastKeepalives) this.lastKeepaliveAt = Date.now();
       this.lastKeepalives = keepalives;
+      // Сигнал переподключается, встреча держится на живом пути (`signalLost`): жив ли он ещё.
+      if (this.signalHoldEnded()) return;
       if (this.playout.link.ice === 'disconnected') this.nudge('ice-disconnected', flowing);
       // Здесь, а не в `watchNetworks`: тот не зовётся на опросе, где сторож пути перезапускает ICE.
       this.followNetworkChange();
@@ -1100,6 +1117,8 @@ export class MediaSession {
       }
     } catch {
       // Статистика — не право на воспроизведение: её отсутствие ничего не должно остановить.
+      // Но удержание без сигнала (`signalLost`) стоит только на ней: не читается — свидетеля скоро не станет.
+      this.signalHoldEnded();
     } finally {
       this.playoutSampling = false;
     }
@@ -2274,24 +2293,74 @@ export class MediaSession {
   /**
    * Переподключается только сигнал (R151). На Wi-Fi под тяжёлым кинозалом сокет сигнала опаздывает, а
    * медиа идёт как шло — и раньше это сразу становилось «потерей»: плитка «Восстанавливаем связь» у всех,
-   * пауза видео, ICE restart. Пока путь жив (`pathAlive`), ждём сигнал {@link SIGNAL_GRACE_MS}: вернулся
-   * — ничего не было; не вернулся — это уже потеря.
+   * пауза видео, ICE restart. Пока путь жив (`pathAlive`), это не потеря: встреча продолжается, статус
+   * остаётся `connected`, ядру ничего не говорим — встреча «держится» (`signalHeld`).
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Раньше удержание было одним таймером на 8 с (`SIGNAL_GRACE_MS`, его больше
+   * нет): не вернулся сигнал — потеря, окно на 20 с и конец встречи, хотя звук и видео шли. Так выглядит
+   * зависшее ядро или шлюз узла: сигнал не открыть минутами, а медиа до узла ходит. И наоборот, путь, умерший
+   * через секунду после начала, ждал все 8 с: таймер его не перепроверял. Теперь удержание решает каждый опрос
+   * статистики (`signalHoldEnded`):
+   *
+   * - путь жив — встреча продолжается, сколько бы ни не было сигнала, но не дольше {@link SIGNAL_HOLD_MAX_MS}:
+   *   встреча, где три минуты нельзя ни включить микрофон, ни увидеть вошедшего, хуже честного восстановления;
+   * - путь перестал быть живым — потеря на этом же опросе (`lost`), а не в конце таймера;
+   * - SDK пошёл на полное переподключение (`Reconnecting`) или сдался (`Disconnected`) — потеря сразу, как и было;
+   * - сигнал вернулся — удержание кончается молча.
+   *
+   * Удержание — не восстановление, и окно в 20 с при нём не идёт. А начинает окно уже первый вопрос SDK
+   * «когда пробовать снова» (`retryDelay`), и приходит он раньше события — поэтому здесь окно возвращается в
+   * исходное: кончится удержание потерей — `lost` начнёт его целиком. Свой толчок (`nudge`) отдельного пути не
+   * получил: SDK отвечает на него тем же событием, и решает тот же свидетель — в тихой встрече путь жив по
+   * STUN, а если толкали как раз из-за молчания пути, то потеря и есть правда.
+   *
+   * Повторное событие того же эпизода срок не начинает заново. Встреча, которая уже восстанавливается,
+   * удержания не начинает: его ведёт опрос статистики, а он идёт только при статусе `connected`.
    */
   private signalLost = () => {
-    if (this.disposed) return;
-    if (!this.pathAlive()) {
+    if (this.disposed || this.signalHeldSince !== null) return;
+    if (this.state.get().status !== 'connected' || !this.pathAlive()) {
       this.lost();
       return;
     }
-    clearTimeout(this.signalGrace);
-    this.signalGrace = setTimeout(() => {
-      if (!this.disposed && this.room.state !== ConnectionState.Connected) this.lost();
-    }, SIGNAL_GRACE_MS);
+    console.info('[cord] signal is reconnecting, the media path is alive - the meeting goes on');
+    this.signalHeldSince = Date.now();
+    this.recovery.recovered();
+    this.patch({ signalHeld: true });
   };
+  /**
+   * Опрос статистики при удержании без сигнала (`signalLost`): `true` — оно кончилось потерей, и опросу
+   * дальше делать нечего. Комната снова подключена, а события ещё не было — удержание снимается молча.
+   */
+  private signalHoldEnded() {
+    if (this.disposed || this.signalHeldSince === null) return false;
+    if (this.room.state === ConnectionState.Connected) {
+      this.signalHeldSince = null;
+      this.patch({ signalHeld: false });
+      return false;
+    }
+    const heldMs = Date.now() - this.signalHeldSince;
+    const alive = this.pathAlive();
+    if (alive && heldMs < SIGNAL_HOLD_MAX_MS) return false;
+    console.info('[cord] signal did not come back - recovering', { heldMs, pathAlive: alive });
+    this.lost();
+    return true;
+  }
+  /**
+   * Через сколько SDK пробовать снова (`reconnectPolicy`); `null` велит ему сдаться — он закрывает соединение
+   * сам. Обычно это решает окно восстановления: оно начинается с первого вопроса и по истечении отвечает
+   * `null`. Пока встреча держится на живом пути без сигнала (`signalLost`), окно не идёт, а сдаться значило бы
+   * закрыть живой путь через 20 с: SDK пробует вернуть сигнал раз в {@link SIGNAL_RETRY_MS}, пока удержание
+   * не кончится — тогда снова решает окно.
+   */
+  private retryDelay(retry: number) {
+    if (this.signalHeldSince === null) return this.recovery.delay(retry);
+    return Math.round(SIGNAL_RETRY_MS * (0.9 + Math.random() * 0.2));
+  }
   private lost = () => {
     if (this.disposed) return;
     this.rxQuality.noteReconnect();
-    clearTimeout(this.signalGrace);
+    this.signalHeldSince = null;
     this.liveHealth.clear();
     this.videoSilence.clear();
     // Застывшее у всех объясняет плашка восстановления, а не «слабая связь» на каждой плитке.
@@ -2300,7 +2369,11 @@ export class MediaSession {
     this.rxQuality.reset();
     const fresh = this.deadlineTimer === undefined;
     const epoch = this.recovery.begin();
-    this.patch({ status: 'recovering', remaining: Math.ceil(this.recovery.remaining() / 1000) });
+    this.patch({
+      status: 'recovering',
+      remaining: Math.ceil(this.recovery.remaining() / 1000),
+      signalHeld: false,
+    });
     if (!fresh) return;
     this.connectionCycle++;
     this.reportConnection('media.lost', () => this.recovery.current(epoch));
@@ -2319,8 +2392,10 @@ export class MediaSession {
   };
   private connected = () => {
     if (this.disposed) return;
-    clearTimeout(this.signalGrace);
-    // Вскоре после своего перезапуска ICE сторож это переподключение отбросит (`path-retry.ts`).
+    this.signalHeldSince = null;
+    // Вскоре после своего перезапуска ICE сторож это переподключение отбросит (`path-retry.ts`). Более позднее
+    // лишь приближает очередную попытку, а серию заново не начинает никогда: это делают только внешние
+    // пробуждения — смена сети и возвращение к экрану.
     this.pathRetry.wake('reconnect', Date.now());
     if (this.recovery.active && this.recovery.remaining() <= 0) {
       this.dispose();
@@ -2352,6 +2427,7 @@ export class MediaSession {
       remaining: this.recovery.durationMs / 1000,
       error: null,
       blocked: null,
+      signalHeld: false,
     });
     this.restorePauses();
     this.startUpstreamMonitor();
@@ -3716,7 +3792,7 @@ export class MediaSession {
     clearTimeout(this.backgroundRetryTimer);
     this.backgroundWatch?.();
     navigator.mediaDevices?.removeEventListener?.('devicechange', this.devicesChanged);
-    clearTimeout(this.signalGrace);
+    this.signalHeldSince = null;
     clearInterval(this.playoutTimer);
     clearInterval(this.deadlineTimer);
     clearTimeout(this.reconnectTimer);
@@ -3753,6 +3829,6 @@ export class MediaSession {
     void this.audioContext?.close().catch(() => {});
     this.tracks.set([]);
     this.captured.set(false);
-    this.patch({ status: 'ended', screen: false, camera: false, microphone: false });
+    this.patch({ status: 'ended', screen: false, camera: false, microphone: false, signalHeld: false });
   }
 }
