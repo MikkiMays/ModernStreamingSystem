@@ -59,6 +59,9 @@ public class RoomService {
   /** Причина конца встречи, которую видят участники: её завершили технические работы (R194). */
   public static final String MAINTENANCE = "maintenance";
 
+  /** Стояло ли ядро: вышедший за простой срок — не отказ ({@link #requireActive}). */
+  private final Heartbeat heartbeat;
+
   public RoomService(
       RoomRepository rooms,
       StreamProperties config,
@@ -70,7 +73,9 @@ public class RoomService {
       List<RoomObserver> observers,
       Maintenance maintenance,
       dev.mikki.stream.nodes.MediaNodes nodes,
-      dev.mikki.stream.nodes.LossReports losses) {
+      dev.mikki.stream.nodes.LossReports losses,
+      Heartbeat heartbeat) {
+    this.heartbeat = heartbeat;
     this.nodes = nodes;
     this.losses = losses;
     this.rooms = rooms;
@@ -953,10 +958,19 @@ public class RoomService {
     return member;
   }
 
+  /**
+   * Участник ещё во встрече: ему можно на связь, и срок входа или восстановления не вышел.
+   *
+   * <p>Срок, вышедший, пока ядро стояло, — не отказ (05.12.2026): клиент после простоя приходит за
+   * токеном и на сигналинг раньше, чем проход сроков успевает простить простой ({@link Heartbeat}),
+   * и получал «вход закончился» на здоровой связи. Остальные причины отказа — как были.
+   */
   public void requireActive(RoomState room, RoomState.Member member) {
     requireOpen(room);
     if (!member.mediaAllowed()
-        || (member.recoveryDeadline != null && now() >= member.recoveryDeadline))
+        || (member.recoveryDeadline != null
+            && now() >= member.recoveryDeadline
+            && !heartbeat.stalled()))
       throw new Problem(410, "SESSION_ENDED", "Вход во встречу закончился. Войдите снова");
   }
 

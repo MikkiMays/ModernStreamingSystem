@@ -23,6 +23,10 @@ public class MediaService {
   private final MediaNodes nodes;
   private final LossReports losses;
   private final TransactionTemplate tx;
+
+  /** Стояло ли ядро: сверка идёт на своём потоке и после простоя не должна обогнать прощение. */
+  private final Heartbeat heartbeat;
+
   private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MediaService.class);
 
   public MediaService(
@@ -32,7 +36,9 @@ public class MediaService {
       StreamProperties config,
       MediaNodes nodes,
       LossReports losses,
-      TransactionTemplate tx) {
+      TransactionTemplate tx,
+      Heartbeat heartbeat) {
+    this.heartbeat = heartbeat;
     this.nodes = nodes;
     this.tx = tx;
     this.losses = losses;
@@ -316,7 +322,13 @@ public class MediaService {
       if (observedAt <= member.observedAt) continue;
       member.observedAt = observedAt;
       if (member.mediaAllowed()) {
-        if (member.recoveryDeadline != null && rooms.now() >= member.recoveryDeadline) {
+        // Срок, вышедший, пока ядро стояло, — не повод выводить (05.12.2026). Сверка успевала
+        // раньше прохода сроков, который простой прощает (`Heartbeat`), и выводила даже тех, кого
+        // SFU видит: эта проверка стоит первой. Не выведенный здесь идёт дальше обычным путём —
+        // виден узлу, значит, снова на связи.
+        if (member.recoveryDeadline != null
+            && rooms.now() >= member.recoveryDeadline
+            && !heartbeat.stalled()) {
           member.status = EXPIRED;
           member.screen = false;
           member.generation++;
