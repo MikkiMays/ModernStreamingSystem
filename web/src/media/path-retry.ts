@@ -42,7 +42,9 @@
  * оставлял бы цикл без конца. Внутри интервала после попытки переподключение отбрасывается вовсе; позже
  * (или если попыток ещё не было — после настоящего обрыва) оно лишь приближает очередную попытку той же
  * серии, и только пока предел не исчерпан. Без внешнего события — не больше `MAX_ATTEMPTS` перезапусков
- * на эпизод; эпизод, как и прежде, кончает минута хорошего пути.
+ * на эпизод; эпизод, как и прежде, кончает минута хорошего пути. И общее правило для обоих родов: попытка,
+ * приближенная любым пробуждением, — не раньше `WAKE_GAP_MS` после прошлой выданной, а любая выданная
+ * попытка гасит ждущее переподключение: смена сети и следом resume не дают двух перезапусков подряд.
  *
  * На хорошем пути планировщик не делает ничего: замер — два готовых признака из статистики, которую
  * сессия и так читает раз в две секунды.
@@ -133,13 +135,14 @@ export class PathRetry {
     this.badSince ??= now;
     if (this.woken) {
       // Пробуждение вскоре после попытки ждёт конца интервала и не обнуляет счётчик.
-      if (this.lastAttemptAt !== null && now - this.lastAttemptAt < WAKE_GAP_MS) return false;
+      if (this.tooSoon(now)) return false;
       this.woken = false;
       this.attempts = 0;
       return this.attempt(signals, now);
     }
     if (this.reconnected) {
       // Переподключение лишь приближает очередную попытку — в счёт той же серии, сверх предела ничего.
+      if (this.tooSoon(now)) return false;
       this.reconnected = false;
       if (this.attempts < MAX_ATTEMPTS) return this.attempt(signals, now);
     }
@@ -163,14 +166,21 @@ export class PathRetry {
       this.woken = true;
       return;
     }
-    if (this.lastAttemptAt !== null && now - this.lastAttemptAt < WAKE_GAP_MS) return;
+    if (this.tooSoon(now)) return;
     this.reconnected = true;
+  }
+
+  /** Попытка по пробуждению — не раньше `WAKE_GAP_MS` после прошлой, какой бы та ни была. */
+  private tooSoon(now: number) {
+    return this.lastAttemptAt !== null && now - this.lastAttemptAt < WAKE_GAP_MS;
   }
 
   private attempt(signals: PathSignals, now: number) {
     const wait = signals.ordered ? ORDERED_RETRY_MS : STARVED_RETRY_MS;
     this.attempts++;
     this.lastAttemptAt = now;
+    // Ждавшее переподключение этой попыткой и отвечено; внешнее событие ждёт своего (новая серия).
+    this.reconnected = false;
     this.nextAt = now + wait * 2 ** this.attempts;
     return true;
   }

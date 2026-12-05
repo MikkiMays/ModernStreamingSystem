@@ -7,6 +7,7 @@ import {
   STARVED_RETRY_MS,
   starvedUplink,
   WAKE_GAP_MS,
+  type WakeSource,
 } from './path-retry';
 
 const tcp = { connected: true, ordered: true, starved: false };
@@ -212,6 +213,59 @@ describe('возврат медиа на хороший путь', () => {
     expect(restarts(retry, always(tcp), 3600_000 + EPISODE_END_MS + 4000, 3600_000)).toHaveLength(
       MAX_ATTEMPTS,
     );
+  });
+  it('смена сети, затем переподключение за интервалом — одна попытка, а не две подряд', () => {
+    const retry = new PathRetry();
+    const L = ORDERED_RETRY_MS;
+    expect(restarts(retry, always(tcp), 0, L)).toEqual([L]);
+    retry.wake('network', L + 5000);
+    retry.wake('reconnect', L + 21_000);
+    expect(retry.observe(tcp, L + 22_000)).toBe(true);
+    expect(retry.observe(tcp, L + 24_000)).toBe(false);
+    // Новая серия: следующая — по расписанию, через 40 с после попытки по событию.
+    const next = L + 22_000 + 2 * ORDERED_RETRY_MS;
+    expect(restarts(retry, always(tcp), L + 26_000, next - (L + 26_000))).toEqual([next - (L + 26_000)]);
+  });
+
+  it('смена сети и переподключение до первой попытки — одна попытка, следующая не раньше интервала', () => {
+    const retry = new PathRetry();
+    expect(retry.observe(tcp, 0)).toBe(false);
+    retry.wake('network', 500);
+    retry.wake('reconnect', 1000);
+    expect(retry.observe(tcp, 2000)).toBe(true);
+    const [next] = restarts(retry, always(tcp), 4000, 3600_000);
+    expect(next! + 4000 - 2000).toBeGreaterThanOrEqual(WAKE_GAP_MS);
+  });
+
+  it('пробуждения вперемешку раз в 1–3 с: попытки не чаще WAKE_GAP_MS, без внешних — не больше четырёх', () => {
+    const patterns: { sources: WakeSource[]; spacing: number[] }[] = [
+      { sources: ['reconnect'], spacing: [1000, 2000, 3000] },
+      { sources: ['reconnect', 'reconnect', 'network'], spacing: [3000, 1000] },
+      { sources: ['network', 'reconnect', 'visible'], spacing: [1000, 2000, 3000] },
+      { sources: ['visible', 'reconnect'], spacing: [2000, 2000, 1000] },
+      { sources: ['network', 'network', 'reconnect', 'reconnect'], spacing: [1000, 3000] },
+    ];
+    for (const { sources, spacing } of patterns) {
+      const wakes = new Map<number, WakeSource>();
+      for (let t = 0, i = 0; t < 5 * 60_000; i++) {
+        t += spacing[i % spacing.length]!;
+        wakes.set(t, sources[i % sources.length]!);
+      }
+      const retry = new PathRetry();
+      const at: number[] = [];
+      for (let now = 0; now <= 5 * 60_000; now += 1000) {
+        const source = wakes.get(now);
+        if (source) retry.wake(source, now);
+        if (now % 2000 === 0 && retry.observe(tcp, now)) at.push(now);
+      }
+      const gaps = at.slice(1).map((value, index) => value - at[index]!);
+      expect(
+        gaps.every((gap) => gap >= WAKE_GAP_MS),
+        `${sources}: ${at}`,
+      ).toBe(true);
+      if (sources.every((source) => source === 'reconnect'))
+        expect(at.length).toBeLessThanOrEqual(MAX_ATTEMPTS);
+    }
   });
 });
 
