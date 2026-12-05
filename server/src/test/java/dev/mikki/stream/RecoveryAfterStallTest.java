@@ -592,6 +592,41 @@ class RecoveryAfterStallTest {
     assertThat(off.since(7, now.get())).isEqualTo(7);
   }
 
+  /**
+   * Браузер сказал «связь потерялась», а SFU человека видит; ядро тем временем стояло, и записанный
+   * срок вышел. Первую половину окна после возобновления верят браузеру — человек остаётся в
+   * восстановлении; дальше верят SFU — он снова на связи. Половина считается от действующего срока,
+   * а не от записанного: от записанного она вышла бы ещё в простое, и браузеру не верили бы вовсе.
+   */
+  @Test
+  void afterAStallTheClientsReportOfLossIsTrustedForHalfTheFreshWindow() {
+    var host = create();
+    connected(host);
+    advance(2000);
+    rooms.command(
+        host.roomId(),
+        host.credential(),
+        new Command(UUID.randomUUID(), "media.lost", null, null, member(host).generation));
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(member(host).clientReportedLoss).isTrue();
+    long deadline = member(host).recoveryDeadline;
+    run(2000);
+    freeze(180_000);
+    pulse.tick();
+    long resumed = now.get();
+    assertThat(resumed).isGreaterThan(deadline);
+    var present = Map.of(host.participantId(), "PA_first");
+    media.observe(host.roomId(), present, now.get());
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    advance(window() / 2);
+    media.observe(host.roomId(), present, now.get());
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    advance(500);
+    media.observe(host.roomId(), present, now.get());
+    assertThat(status(host)).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(member(host).clientReportedLoss).isFalse();
+  }
+
   // Срок пустой комнаты ----------------------------------------------------------------------
 
   /**
@@ -673,10 +708,62 @@ class RecoveryAfterStallTest {
     doCallRealMethod().when(repository).ids();
     run(1000);
     long resumed = now.get();
+    assertThat(pulse.deadline(member(host).recoveryDeadline, now.get()))
+        .isEqualTo(resumed + window());
     run(window() - 1000);
-    assertThat(now.get()).isEqualTo(resumed + window() - 1000);
     assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
     run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
+  }
+
+  /**
+   * База ушла, и запрос списка комнат тридцать секунд ждал соединения (по умолчанию столько ждёт
+   * пул), а потом отказал; следующий проход через секунду удачен. Простой — эти тридцать с лишним
+   * секунд, а не секунда после отказа: срок, вышедший, пока запрос ждал, не выводит, — и выводит
+   * через окно после возобновления, если человек так и не вернулся.
+   */
+  @Test
+  void aDatabaseOutageCountsFromTheStartOfTheFailedRequest() {
+    var host = recovering();
+    long deadline = member(host).recoveryDeadline;
+    run(window() - 12_000);
+    doAnswer(
+            list -> {
+              advance(30_000);
+              throw new DataAccessResourceFailureException("соединение не получено за 30 с");
+            })
+        .doCallRealMethod()
+        .when(repository)
+        .ids();
+    assertThatThrownBy(() -> core.deadlines())
+        .isInstanceOf(DataAccessResourceFailureException.class);
+    assertThat(now.get()).isGreaterThan(deadline);
+    run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(window() - 1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
+  }
+
+  /**
+   * Один отказ, вернувшийся сразу, и удачный проход через секунду — не простой: срок, вышедший за
+   * эту секунду, выводит как всегда.
+   */
+  @Test
+  void aSingleQuickDatabaseFailureIsNotAResume() {
+    var host = recovering();
+    long deadline = member(host).recoveryDeadline;
+    run(window() - 2000);
+    doThrow(new DataAccessResourceFailureException("соединение оборвано"))
+        .doCallRealMethod()
+        .when(repository)
+        .ids();
+    advance(1000);
+    assertThatThrownBy(() -> core.deadlines())
+        .isInstanceOf(DataAccessResourceFailureException.class);
+    run(1000);
+    assertThat(now.get()).isGreaterThanOrEqualTo(deadline);
     assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
   }
 

@@ -61,7 +61,10 @@ public class MediaReconciler {
   /** Когда о комнате, которую не удалось пройти, в последний раз писали в журнал. */
   private final Map<String, Long> skipWarnedAt = new HashMap<>();
 
-  /** С какого мига список комнат не читается из базы; {@code null} — читается. */
+  /**
+   * С какого мига список комнат не читается из базы — с начала первого отказавшего запроса; {@code
+   * null} — читается.
+   */
   private Long databaseDownSince;
 
   /**
@@ -84,10 +87,13 @@ public class MediaReconciler {
     // Окно технических работ — до комнат: они сверяются с ним в том же проходе.
     windows.tick();
     List<String> ids;
+    // Простой базы — с начала отказавшего запроса, а не с отказа (05.12.2026): пул ждёт соединения
+    // до 30 с, и отсчёт от отказа давал «секунду простоя», хотя сроки выходили все тридцать.
+    long attempt = rooms.now();
     try {
       ids = repository.ids();
     } catch (RuntimeException e) {
-      if (databaseDownSince == null) databaseDownSince = rooms.now();
+      if (databaseDownSince == null) databaseDownSince = attempt;
       throw e;
     }
     if (databaseDownSince != null) {
