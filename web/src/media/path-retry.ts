@@ -31,6 +31,13 @@
  * «Настройках» — Safari при этом уходит в фон), SDK переподключился. Тогда — новая серия, и первая
  * попытка сразу, если путь всё ещё плохой.
  *
+ * ПРОБУЖДЕНИЕ — НЕ ЧАЩЕ РАЗА В 20 С (05.12.2026). Каждое `wake` обнуляло счётчик и давало попытку
+ * сразу, а сессия зовёт `wake` после каждого (пере)подключения и на каждую подтверждённую смену сети:
+ * перезапуск ICE и resume подгоняли друг друга без конца, в обход `MAX_ATTEMPTS`. Теперь пробуждение
+ * раньше `WAKE_GAP_MS` после прошлой попытки (любой — по событию или по расписанию) попытку не даёт и
+ * счётчик не обнуляет; признак пробуждения ждёт, и первый плохой замер после интервала начинает новую
+ * серию. Первое пробуждение, как и прежде, — попытка сразу.
+ *
  * На хорошем пути планировщик не делает ничего: замер — два готовых признака из статистики, которую
  * сессия и так читает раз в две секунды.
  *
@@ -81,12 +88,16 @@ export const MAX_ATTEMPTS = 4;
  * замеру, и без этой минуты каждый просвет начинал бы серию заново — то есть попытки без конца.
  */
 export const EPISODE_END_MS = 60_000;
+/** Пробуждение даёт попытку не раньше, чем через столько после прошлой попытки. */
+export const WAKE_GAP_MS = 20_000;
 
 export class PathRetry {
   private badSince: number | null = null;
   private goodSince: number | null = null;
   private attempts = 0;
   private nextAt = 0;
+  /** Когда планировщик последний раз дал попытку (любую — по событию или по расписанию). */
+  private lastAttemptAt: number | null = null;
   /** Было событие, после которого путь мог стать другим: следующий плохой замер — сразу попытка. */
   private woken = false;
 
@@ -107,6 +118,8 @@ export class PathRetry {
     this.goodSince = null;
     this.badSince ??= now;
     if (this.woken) {
+      // Пробуждение вскоре после попытки ждёт конца интервала и не обнуляет счётчик.
+      if (this.lastAttemptAt !== null && now - this.lastAttemptAt < WAKE_GAP_MS) return false;
       this.woken = false;
       this.attempts = 0;
       return this.attempt(signals, now);
@@ -129,6 +142,7 @@ export class PathRetry {
   private attempt(signals: PathSignals, now: number) {
     const wait = signals.ordered ? ORDERED_RETRY_MS : STARVED_RETRY_MS;
     this.attempts++;
+    this.lastAttemptAt = now;
     this.nextAt = now + wait * 2 ** this.attempts;
     return true;
   }

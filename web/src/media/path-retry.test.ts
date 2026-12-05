@@ -6,6 +6,7 @@ import {
   PathRetry,
   STARVED_RETRY_MS,
   starvedUplink,
+  WAKE_GAP_MS,
 } from './path-retry';
 
 const tcp = { connected: true, ordered: true, starved: false };
@@ -55,6 +56,26 @@ describe('возврат медиа на хороший путь', () => {
     const at = restarts(retry, always(tcp), 3600_000 + 2000, 3600_000);
     expect(at[0]).toBe(0);
     expect(at).toHaveLength(MAX_ATTEMPTS);
+  });
+
+  it('два пробуждения подряд на плохом пути — одна попытка', () => {
+    const retry = new PathRetry();
+    const bad = { connected: true, ordered: true, starved: false };
+    retry.observe(bad, 0);
+    retry.wake();
+    expect(retry.observe(bad, 1_000)).toBe(true);
+    retry.wake();
+    expect(retry.observe(bad, 2_000)).toBe(false);
+    retry.wake();
+    expect(retry.observe(bad, 1_000 + WAKE_GAP_MS)).toBe(true);
+  });
+
+  it('первое пробуждение даёт попытку сразу, как раньше', () => {
+    const retry = new PathRetry();
+    const bad = { connected: true, ordered: false, starved: true };
+    retry.observe(bad, 0);
+    retry.wake();
+    expect(retry.observe(bad, 100)).toBe(true);
   });
 
   it('событие на хорошем пути ничего не запускает', () => {
