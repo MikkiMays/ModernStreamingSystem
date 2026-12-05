@@ -59,7 +59,7 @@ public class RoomService {
   /** Причина конца встречи, которую видят участники: её завершили технические работы (R194). */
   public static final String MAINTENANCE = "maintenance";
 
-  /** Стояло ли ядро: вышедший за простой срок — не отказ ({@link #requireActive}). */
+  /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
   private final Heartbeat heartbeat;
 
   public RoomService(
@@ -834,7 +834,12 @@ public class RoomService {
     if (!config.meeting().oneActivePerProfile() || profile == null) return;
     long at = now();
     var elsewhere =
-        rooms.all().stream().filter(r -> !r.id.equals(roomId) && r.engages(profile, at)).toList();
+        rooms.all().stream()
+            .filter(
+                r ->
+                    !r.id.equals(roomId)
+                        && r.engages(profile, at, stored -> heartbeat.deadline(stored, at)))
+            .toList();
     for (var other : elsewhere)
       if (!other.id.equals(entrant.leave()))
         throw new Problem(
@@ -961,37 +966,18 @@ public class RoomService {
   /**
    * Участник ещё во встрече: ему можно на связь, и срок входа или восстановления не вышел.
    *
-   * <p>Срок, вышедший, пока ядро стояло, — не отказ (05.12.2026): клиент после простоя приходит за
-   * токеном и на сигналинг раньше, чем проход сроков успевает простить простой ({@link Heartbeat}),
-   * и получал «вход закончился» на здоровой связи. Остальные причины отказа — как были.
+   * <p>Срок — как он действует сейчас ({@link Heartbeat#deadline}), а не как записан (05.12.2026):
+   * вышедший, пока ядро стояло, — не отказ. Клиент после простоя первым делом приходит за токеном и
+   * на сигналинг и получал «вход закончился» на здоровой связи. Остальные причины отказа — как
+   * были.
    */
   public void requireActive(RoomState room, RoomState.Member member) {
     requireOpen(room);
-    if (!member.mediaAllowed() || lapsed(room, member))
+    long now = now();
+    if (!member.mediaAllowed()
+        || (member.recoveryDeadline != null
+            && now >= heartbeat.deadline(member.recoveryDeadline, now)))
       throw new Problem(410, "SESSION_ENDED", "Вход во встречу закончился. Войдите снова");
-  }
-
-  /**
-   * Вышел ли срок участника — так, чтобы за это отказывать.
-   *
-   * <p>ОТКАЗ ПО СРОКУ — ТОЛЬКО ПО СВЕЖЕМУ СНИМКУ. Токен, сигналинг, продолжение событий, файлы
-   * доски читают комнату без замка, и снимок у них в руках может быть старше прощения: запрос
-   * прочитал комнату со старым сроком, проход сроков простил простой и отметил пульс, запрос дошёл
-   * до проверки — сторож уже не держит, срок в снимке вышел. В базе у человека при этом целое окно.
-   * Поэтому, прежде чем отказать, комната перечитывается: прощение фиксируется раньше отметки
-   * пульса, и обычное чтение его уже видит. Лишний запрос — только на пути отказа.
-   */
-  private boolean lapsed(RoomState room, RoomState.Member member) {
-    if (!lapsed(member)) return false;
-    var fresh = rooms.get(room.id, false).members.get(member.id);
-    return fresh == null || !fresh.mediaAllowed() || lapsed(fresh);
-  }
-
-  /** Сначала настенное время, потом сторож: заморозка между двумя чтениями тогда не во вред. */
-  private boolean lapsed(RoomState.Member member) {
-    return member.recoveryDeadline != null
-        && now() >= member.recoveryDeadline
-        && !heartbeat.stalled();
   }
 
   /**

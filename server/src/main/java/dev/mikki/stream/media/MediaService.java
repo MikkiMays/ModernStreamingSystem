@@ -24,7 +24,7 @@ public class MediaService {
   private final LossReports losses;
   private final TransactionTemplate tx;
 
-  /** Стояло ли ядро: сверка идёт на своём потоке и после простоя не должна обогнать прощение. */
+  /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
   private final Heartbeat heartbeat;
 
   private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MediaService.class);
@@ -257,7 +257,9 @@ public class MediaService {
     var room = rooms.lock(roomId);
     var member = room.members.get(participantId);
     if (member == null || !member.mediaAllowed() || occurredAt <= member.observedAt) return;
-    if (member.recoveryDeadline != null && rooms.now() >= member.recoveryDeadline) return;
+    // Срок — как он действует сейчас (`Heartbeat`): вернувшийся в окно, выданное после простоя
+    // ядра, должен быть услышан, хотя записанный срок уже вышел.
+    if (member.recoveryDeadline != null && lapsed(member.recoveryDeadline, rooms.now())) return;
     if (type.equals("participant_joined")) {
       if (member.clientReportedLoss) return;
       // Вошёл в SFU заново — здоров: отметка беды (Р-105) снимается, даже если `media.restored`
@@ -279,6 +281,11 @@ public class MediaService {
     member.observedAt = occurredAt;
     rooms.emit(room, "room.changed", Contracts.EventPayload.changed());
     repository.save(room, rooms.now());
+  }
+
+  /** Вышел ли срок — действующий, а не записанный: после простоя ядра он позже. */
+  private boolean lapsed(long stored, long now) {
+    return now >= heartbeat.deadline(stored, now);
   }
 
   /** Reconcile publications from clients that predate the explicit screen.started command. */
@@ -322,13 +329,11 @@ public class MediaService {
       if (observedAt <= member.observedAt) continue;
       member.observedAt = observedAt;
       if (member.mediaAllowed()) {
-        // Срок, вышедший, пока ядро стояло, — не повод выводить (05.12.2026). Сверка успевала
-        // раньше прохода сроков, который простой прощает (`Heartbeat`), и выводила даже тех, кого
-        // SFU видит: эта проверка стоит первой. Не выведенный здесь идёт дальше обычным путём —
-        // виден узлу, значит, снова на связи.
-        if (member.recoveryDeadline != null
-            && rooms.now() >= member.recoveryDeadline
-            && !heartbeat.stalled()) {
+        // Срок — как он действует сейчас, а не как записан (05.12.2026, `Heartbeat`). Сверка идёт
+        // на своём потоке и после простоя ядра успевала раньше прохода сроков: выводила по сроку,
+        // вышедшему, пока ядро стояло, — даже тех, кого SFU видит: эта проверка стоит первой.
+        long now = rooms.now();
+        if (member.recoveryDeadline != null && lapsed(member.recoveryDeadline, now)) {
           member.status = EXPIRED;
           member.screen = false;
           member.generation++;
@@ -351,7 +356,9 @@ public class MediaService {
           */
           boolean stale =
               member.recoveryDeadline != null
-                  && rooms.now() > member.recoveryDeadline - config.recoverySeconds() * 500L;
+                  && now
+                      > heartbeat.deadline(member.recoveryDeadline, now)
+                          - config.recoverySeconds() * 500L;
           if (member.status != CONNECTED && (!member.clientReportedLoss || stale)) {
             // Снова на связи по SFU — и для отказа узла (Р-105) он больше не в беде.
             losses.restored(member.id);

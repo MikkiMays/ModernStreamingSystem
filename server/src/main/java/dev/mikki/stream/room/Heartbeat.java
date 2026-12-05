@@ -1,6 +1,11 @@
 package dev.mikki.stream.room;
 
+import dev.mikki.stream.config.StreamProperties;
+import jakarta.annotation.PreDestroy;
 import java.time.Clock;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,146 +14,209 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * Пульс ядра: шёл ли проход сроков или ядро стояло (05.12.2026).
+ * Пульс ядра: когда оно в последний раз снова пошло после простоя (05.12.2026).
  *
  * <p>Сроки комнат — по настенным часам. Ядро хост замораживал на 30 с – 3 мин, и за это время срок
  * восстановления связи выходил сам собой, хотя вернуть связь, пока ядро стояло, было нельзя: людей
  * на здоровых медиаузлах выводило из встречи первое же место, которое после простоя смотрело на
- * срок. Таких мест несколько, и идут они на разных потоках: секундный проход ({@link
- * Lifecycle#sweepRoom}), сверка с медиаузлом ({@code MediaService.observe}), проверка участника при
- * выдаче токена и на сигналинге ({@link RoomService#requireActive}). Поэтому сторож один на всех:
- * проход сроков отмечает здесь, что он жив ({@link #beat}), а каждое из этих мест, прежде чем
- * вывести человека по сроку, спрашивает, не стояло ли ядро ({@link #stalled}). Пока простой не
- * прощён ({@link Lifecycle#forgive}), по сроку не выводят никого.
+ * срок. То же после перезапуска ядра.
  *
- * <p>ЧАСОВ ДВОЕ, И ХВАТАЕТ ЛЮБЫХ. Монотонные показывают, что стоял сам процесс. Но когда машину
- * ставит на паузу гипервизор, монотонные часы гостя могут не уйти вперёд вовсе, а настенные потом
- * одним шагом подводит синхронизация времени — и сроки, которые стоят по настенным, выходят так же
- * разом. Назад настенные тоже переводят; это не простой, и сроки от этого только отодвигаются.
+ * <p>КАК УЗНАЁТСЯ ПРОСТОЙ. Свой поток раз в полсекунды записывает показания двух часов и больше
+ * ничего не делает: ни базы, ни замков, ни сети. Между двумя записями прошло больше {@link
+ * #STALL_MS} — процесс стоял, и миг этой записи запоминается как миг возобновления. Часов двое, и
+ * хватает любых: монотонные показывают, что стоял сам процесс; но когда машину ставит на паузу
+ * гипервизор, монотонные часы гостя могут не уйти вперёд вовсе, а настенные потом одним шагом
+ * подводит синхронизация времени — и сроки, которые стоят по настенным, выходят так же разом.
+ * Перевод настенных часов назад — не простой.
  *
- * <p>С запуска до первой отметки ядро тоже «стояло»: сколько оно лежало до этого, неизвестно.
+ * <p>КАК ЭТО ДОХОДИТ ДО СРОКОВ. В комнатах ничего не переписывается. Срок считается там, где на
+ * него смотрят: не раньше, чем через окно восстановления после возобновления ({@link #deadline}), а
+ * пустота комнаты — не раньше самого возобновления ({@link #since}). Срок, назначенный после
+ * возобновления, и так не меньше, и для него ничего не меняется; срок, назначенный до простоя или
+ * вышедший за него, получает ровно одно целое окно — и дальше выходит как всегда. Счёт один и тот
+ * же на любом потоке и по любому снимку комнаты, поэтому местам, которые смотрят на срок (проход
+ * сроков, сверка с медиаузлом, проверка участника при выдаче токена и на сигналинге), не о чем
+ * договариваться между собой.
  *
- * <p>Без расписания ({@code stream.scheduling-enabled=false}: тесты и разовые запуски ядра) прохода
- * сроков нет, отмечать пульс некому — сторож выключен, и сроки считаются как всегда.
+ * <p>ПОЧЕМУ НЕ ИНАЧЕ. Сначала простой узнавался по разрыву между проходами сроков, а сроки после
+ * него переписывались в каждой комнате («прощение»). Проход сроков ходит в базу, и отличить
+ * замёрзший процесс от прохода, который ждёт замок строки или соединение, такая схема не могла:
+ * одна медленная комната — и каждый проход «прощал» всех, никто не выходил. А переписывание шло
+ * наперегонки с остальными местами, и каждая заплатка добавляла свою гонку: заморозка посреди
+ * прощения, снимок старше прощения, комната, до которой прощение не дошло.
+ *
+ * <p>Первый, кто спрашивает после простоя, может успеть раньше потока пульса — тот ещё не
+ * проснулся. Поэтому спрашивающий сам смотрит, не устарела ли последняя запись, и если да —
+ * возобновление считается от его «сейчас». Запись при этом он не трогает: её ведёт только поток
+ * пульса. Запуск ядра — тоже возобновление: от мига, когда о сроке спросили впервые.
+ *
+ * <p>Без расписания ({@code stream.scheduling-enabled=false}: тесты и разовые запуски ядра) пульса
+ * нет, и сроки считаются как записаны.
  */
 @Component
 public class Heartbeat {
   /**
-   * Тишина между отметками, после которой считается, что ядро стояло.
-   *
-   * <p>Проход сроков идёт раз в секунду и отмечается после каждой комнаты. Три секунды без отметки
-   * — уже не задержка планировщика.
+   * Тишина между двумя записями пульса, после которой считается, что ядро стояло. Пульс идёт раз в
+   * полсекунды; три секунды без записи — уже не задержка планировщика.
    */
   public static final long STALL_MS = 3_000;
 
   /**
-   * Сколько сторож держит сроки после того, как простой замечен, а отметки пульса всё нет.
+   * Сколько устаревшая запись пульса считается простоем, если новой так и нет.
    *
-   * <p>Без предела всё держалось бы на одном потоке: проход сроков встал (ждёт замок, не достаёт
-   * соединения, упал планировщик) — и по сроку не выходит никто и никогда: призраки в {@code
-   * RECOVERING} занимают места, пустые комнаты не закрываются, перевод встречи отвечает «занято».
-   * Минуты проходу хватает с запасом, чтобы простить простой и отметиться; не отметился — сроки
-   * снова считаются как до сторожа, без прощения.
-   *
-   * <p>Считается от мига, когда простой ЗАМЕЧЕН, а не от последней отметки: ядру, простоявшему три
-   * минуты, снисхождение нужно после того, как оно проснулось, — а от последней отметки к этому
-   * мигу прошло бы уже втрое больше предела.
+   * <p>Страховка от мёртвого потока пульса: без неё каждый, кто спрашивает, видел бы «ядро только
+   * что проснулось», и сроки отодвигались бы вечно — призраки в {@code RECOVERING} не уходят,
+   * пустые комнаты не закрываются. Считается от мига, когда устаревшую запись увидели впервые, а не
+   * от самой записи: ядру, простоявшему три минуты, окно нужно после того, как оно проснулось.
    */
   public static final long LENIENCY_MAX_MS = 60_000;
 
+  /** Как часто идёт пульс. */
+  static final long TICK_MS = 500;
+
   private static final Logger log = LoggerFactory.getLogger(Heartbeat.class);
 
-  /** Миг по обоим часам: настенные — мс, монотонные — нс. */
-  public record Mark(long wall, long nanos) {}
+  /** Показания обоих часов: настенные — мс, монотонные — нс. */
+  private record Mark(long wall, long nanos) {}
 
   private final boolean watching;
   private final LongSupplier wall;
   private final LongSupplier monotonic;
+  private final long windowMs;
+  private final ScheduledExecutorService ticker;
 
-  /** Последняя отметка пульса; {@code null} — с запуска их ещё не было. */
+  /** Последняя запись пульса. Пишет только {@link #tick}. */
   private Mark last;
 
-  /** Когда нынешний простой замечен, монотонные нс; {@code null} — простоя нет или не замечен. */
-  private Long noticed;
+  /** Когда ядро в последний раз снова пошло, по настенным часам. */
+  private long resumedAt;
 
-  /** Предел снисхождения вышел, и об этом уже сказано в журнале — до следующей отметки. */
-  private boolean spent;
+  /** О сроке ещё никто не спрашивал: первый вопрос после запуска и есть начало работы. */
+  private boolean fresh = true;
+
+  /** Когда устаревшую запись пульса увидели впервые, монотонные нс; {@code null} — она свежая. */
+  private Long staleSince;
+
+  /** Поток пульса признан мёртвым, и об этом уже сказано в журнале — до следующей записи. */
+  private boolean dead;
 
   @Autowired
-  public Heartbeat(Clock clock, @Value("${stream.scheduling-enabled:true}") boolean scheduled) {
-    this(scheduled, clock::millis, System::nanoTime);
+  public Heartbeat(
+      Clock clock,
+      StreamProperties config,
+      @Value("${stream.scheduling-enabled:true}") boolean scheduled) {
+    this(clock::millis, System::nanoTime, config.recoverySeconds() * 1000L, scheduled, scheduled);
   }
 
-  /** Со своими часами — для тестов простоя ядра. */
-  public Heartbeat(LongSupplier wall, LongSupplier monotonic) {
-    this(true, wall, monotonic);
+  /**
+   * Со своими часами и без своего потока — для тестов простоя: пульс там ведут руками ({@link
+   * #tick}).
+   */
+  public Heartbeat(LongSupplier wall, LongSupplier monotonic, long windowMs) {
+    this(wall, monotonic, windowMs, true, false);
   }
 
-  private Heartbeat(boolean watching, LongSupplier wall, LongSupplier monotonic) {
+  private Heartbeat(
+      LongSupplier wall, LongSupplier monotonic, long windowMs, boolean watching, boolean ticking) {
     this.watching = watching;
     this.wall = wall;
     this.monotonic = monotonic;
+    this.windowMs = windowMs;
+    this.last = new Mark(wall.getAsLong(), monotonic.getAsLong());
+    this.resumedAt = last.wall;
+    if (ticking) {
+      ticker =
+          Executors.newSingleThreadScheduledExecutor(
+              task -> {
+                var thread = new Thread(task, "heartbeat");
+                thread.setDaemon(true);
+                return thread;
+              });
+      ticker.scheduleWithFixedDelay(this::pulse, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS);
+    } else ticker = null;
   }
 
-  /** Который сейчас миг по обоим часам. */
-  public Mark mark() {
-    return new Mark(wall.getAsLong(), monotonic.getAsLong());
+  @PreDestroy
+  public void stop() {
+    if (ticker != null) ticker.shutdownNow();
   }
 
-  /**
-   * Сколько прошло между двумя мигами, мс: большее из двух часов. Назад настенные часы уходят,
-   * монотонные — нет, поэтому перевод времени назад простоем не выглядит.
-   */
-  public static long between(Mark from, Mark to) {
-    return Math.max((to.nanos - from.nanos) / 1_000_000L, to.wall - from.wall);
-  }
-
-  /**
-   * Тишина от последней отметки пульса до мига {@code at}, мс; {@code null} — отметок с запуска не
-   * было. Это для самого прохода сроков: он решает, прощать ли, по тому, сколько молчал, а не по
-   * тому, держит ли ещё сторож ({@link #stalled}), — кого не вывели до его возвращения, тех он
-   * простит и после предела.
-   */
-  public synchronized Long silence(Mark at) {
-    return last == null ? null : between(last, at);
-  }
-
-  /**
-   * Ядро стояло, и это ещё не прощено: с запуска отметок не было или с последней прошло больше
-   * {@link #STALL_MS} по любым из двух часов — и с мига, когда это замечено, прошло не больше
-   * {@link #LENIENCY_MAX_MS}. Замечает простой первый же такой вопрос.
-   *
-   * <p>Кто собирается вывести человека по сроку — сначала читает настенное время, потом спрашивает
-   * здесь: заморозка между двумя чтениями тогда не во вред.
-   */
-  public synchronized boolean stalled() {
-    if (!watching) return false;
-    var at = mark();
-    if (last != null && between(last, at) <= STALL_MS) return false;
-    if (noticed == null) noticed = at.nanos;
-    long lenient = (at.nanos - noticed) / 1_000_000L;
-    if (lenient <= LENIENCY_MAX_MS) return true;
-    if (!spent) {
-      spent = true;
-      log.error(
-          "Deadline pass has not completed for {} s — expiry resumes without forgiveness",
-          lenient / 1000);
+  /** Шаг потока пульса: что бы ни случилось, следующий шаг состоится. */
+  private void pulse() {
+    try {
+      tick();
+    } catch (Throwable e) {
+      log.error("Heartbeat tick failed", e);
     }
-    return false;
   }
 
   /**
-   * Проход сроков жив: зовёт только он, и после простоя — не раньше, чем простил его. Миг отметки
-   * берётся ДО проверки, которую она подтверждает: заморозка между проверкой и отметкой тогда
-   * остаётся видна следующему, кто спросит.
+   * Запись пульса. Между этой и прошлой прошло больше {@link #STALL_MS} по любым из двух часов —
+   * ядро стояло и сейчас возобновилось. Настенные часы ушли назад — возобновление не может быть
+   * позже «сейчас»: иначе сроки, назначенные после перевода, получали бы лишнее время.
    */
-  public synchronized void beat(Mark at) {
+  public synchronized void tick() {
+    var at = new Mark(wall.getAsLong(), monotonic.getAsLong());
+    if (gap(at.wall, at.nanos) > STALL_MS) resumedAt = Math.max(resumedAt, at.wall);
+    if (resumedAt > at.wall) resumedAt = at.wall;
     last = at;
-    noticed = null;
-    spent = false;
+    staleSince = null;
+    dead = false;
   }
 
-  public void beat() {
-    beat(mark());
+  /**
+   * Ядро возобновилось в миг {@code now} по причине, которую пульс не видит: база была недоступна,
+   * и вернуться во встречу всё это время было нельзя, хотя сам процесс шёл.
+   */
+  public synchronized void resume(long now) {
+    resumedAt = Math.max(resumedAt, now);
+  }
+
+  /**
+   * Когда ядро в последний раз снова пошло — для того, кто смотрит на срок в миг {@code now}.
+   *
+   * <p>Последняя запись пульса устарела — ядро только что проснулось, а поток пульса ещё нет:
+   * возобновление — это «сейчас» спрашивающего. Так длится не дольше {@link #LENIENCY_MAX_MS} от
+   * первого такого вопроса: дальше поток пульса считается мёртвым, и устаревшая запись больше
+   * ничего не значит, пока не появится новая.
+   */
+  public synchronized long resumedAt(long now) {
+    if (!watching) return Long.MIN_VALUE;
+    long nanos = monotonic.getAsLong();
+    if (fresh) {
+      fresh = false;
+      resumedAt = Math.max(resumedAt, now);
+    }
+    if (gap(now, nanos) > STALL_MS) {
+      if (staleSince == null) staleSince = nanos;
+      long stale = (nanos - staleSince) / 1_000_000L;
+      if (stale <= LENIENCY_MAX_MS) resumedAt = Math.max(resumedAt, now);
+      else if (!dead) {
+        dead = true;
+        log.error(
+            "Heartbeat has not ticked for {} s after a stall was seen — deadlines count as stored",
+            stale / 1000);
+      }
+    }
+    return Math.min(resumedAt, now);
+  }
+
+  /**
+   * Срок, как он действует в миг {@code now}: записанный, но не раньше, чем через окно
+   * восстановления после возобновления ядра.
+   */
+  public long deadline(long stored, long now) {
+    long resumed = resumedAt(now);
+    return resumed == Long.MIN_VALUE ? stored : Math.max(stored, resumed + windowMs);
+  }
+
+  /** С какого мига считать пустоту комнаты: с записанного, но не раньше возобновления ядра. */
+  public long since(long stored, long now) {
+    return Math.max(stored, resumedAt(now));
+  }
+
+  /** Сколько прошло с последней записи пульса, мс: большее из двух часов. */
+  private long gap(long wallNow, long nanosNow) {
+    return Math.max((nanosNow - last.nanos) / 1_000_000L, wallNow - last.wall);
   }
 }

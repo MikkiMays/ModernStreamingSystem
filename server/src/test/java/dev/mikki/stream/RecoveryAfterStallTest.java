@@ -3,13 +3,12 @@ package dev.mikki.stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -32,17 +31,21 @@ import dev.mikki.stream.room.RoomService;
 import dev.mikki.stream.room.RoomState;
 import dev.mikki.stream.shared.Problem;
 import java.time.Clock;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -53,13 +56,14 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
  *
  * <p>Сроки — по настенным часам, а ядро хост замораживал на 30 с – 3 мин: первое же место, которое
  * после этого смотрело на срок, выводило из встречи всех, кто восстанавливал связь, а пустые
- * комнаты закрывались как давно пустые — хотя вернуться, пока ядро стояло, было некуда. Таких мест
- * три (проход сроков, сверка с SFU, проверка участника при выдаче токена), и сторож у них один —
- * {@link Heartbeat}: пока простой не прощён, по сроку не выводит ни одно.
+ * комнаты закрывались как давно пустые — хотя вернуться, пока ядро стояло, было некуда. Теперь срок
+ * считается там, где на него смотрят, — не раньше, чем через окно после возобновления ядра ({@link
+ * Heartbeat}); в комнатах при этом ничего не переписывается.
  *
  * <p>Часов у ядра двое, и тест ведёт оба сам: настенные ({@link #now}) и монотонные ({@link
- * #ticks}). Расписание в тестах выключено, поэтому проход сроков собирается здесь же, а пульс
- * подменён своим: {@link Pulse#restart} — это ядро сразу после запуска.
+ * #ticks}). Пульс подменён своим, на часах теста и без своего потока: {@link #advance} — ядро идёт,
+ * пульс пишется раз в полсекунды; {@link #freeze} — часы ушли, а записи пульса не было. Расписание
+ * в тестах выключено, поэтому проход сроков собирается здесь же.
  */
 @SpringBootTest(
     properties = {
@@ -68,6 +72,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
       "stream.files-root=./.local/test-uploads"
     })
 @ActiveProfiles("local")
+@ExtendWith(OutputCaptureExtension.class)
 class RecoveryAfterStallTest {
   /** Настенные часы, мс: по ним стоят сроки. Одни на класс — их читает бин пульса. */
   static final AtomicLong now = new AtomicLong(System.currentTimeMillis());
@@ -75,37 +80,34 @@ class RecoveryAfterStallTest {
   /** Монотонные часы ядра, нс. */
   static final AtomicLong ticks = new AtomicLong(System.nanoTime());
 
-  /** Пульс на часах теста; сам пульс каждый раз новый — как после запуска ядра. */
+  /** Пульс на часах теста; {@link #restart} — ядро запущено заново. */
   static class Pulse extends Heartbeat {
+    private final long windowMs;
     private volatile Heartbeat core;
 
-    Pulse() {
-      super(now::get, ticks::get);
+    Pulse(long windowMs) {
+      super(now::get, ticks::get, windowMs);
+      this.windowMs = windowMs;
       restart();
     }
 
     void restart() {
-      core = new Heartbeat(now::get, ticks::get);
+      core = new Heartbeat(now::get, ticks::get, windowMs);
     }
 
     @Override
-    public Mark mark() {
-      return core.mark();
+    public void tick() {
+      core.tick();
     }
 
     @Override
-    public Long silence(Mark at) {
-      return core.silence(at);
+    public void resume(long at) {
+      core.resume(at);
     }
 
     @Override
-    public boolean stalled() {
-      return core.stalled();
-    }
-
-    @Override
-    public void beat(Mark at) {
-      core.beat(at);
+    public long resumedAt(long at) {
+      return core.resumedAt(at);
     }
   }
 
@@ -113,13 +115,12 @@ class RecoveryAfterStallTest {
   static class Clocks {
     @Bean
     @Primary
-    Pulse pulse() {
-      return new Pulse();
+    Pulse pulse(StreamProperties config) {
+      return new Pulse(config.recoverySeconds() * 1000L);
     }
   }
 
   @Autowired RoomService rooms;
-  @Autowired RoomRepository repository;
   @Autowired MediaService media;
   @Autowired FavoriteService favorites;
   @Autowired StreamProperties config;
@@ -127,6 +128,7 @@ class RecoveryAfterStallTest {
   @Autowired Retention retention;
   @Autowired Pulse pulse;
   @Autowired JdbcClient jdbc;
+  @MockitoSpyBean RoomRepository repository;
   @MockitoSpyBean Lifecycle lifecycle;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
@@ -135,6 +137,7 @@ class RecoveryAfterStallTest {
   /** Проход сроков этого ядра. */
   MediaReconciler core;
 
+  /** Ядро давно работает: запуск позади, о сроках уже спрашивали. */
   @BeforeEach
   void setUp() {
     jdbc.sql("DELETE FROM command_receipts").update();
@@ -142,18 +145,29 @@ class RecoveryAfterStallTest {
     when(clock.millis()).thenAnswer(_ -> now.get());
     when(tus.terminate(anyString())).thenReturn(true);
     pulse.restart();
+    pulse.resumedAt(now.get());
     core =
         new MediaReconciler(
             repository, rooms, media, gateway, lifecycle, config, windows, retention, pulse);
   }
 
-  /** Время идёт по обоим часам, а прохода сроков нет: между проходами или пока ядро стоит. */
+  /** Ядро идёт: время движется по обоим часам, пульс пишется раз в полсекунды. */
   void advance(long ms) {
+    for (long left = ms; left > 0; left -= 500) {
+      long step = Math.min(500, left);
+      now.addAndGet(step);
+      ticks.addAndGet(step * 1_000_000);
+      pulse.tick();
+    }
+  }
+
+  /** Часы ушли на {@code ms}, а пульс не записан: ядро стояло — или поток пульса мёртв. */
+  void freeze(long ms) {
     now.addAndGet(ms);
     ticks.addAndGet(ms * 1_000_000);
   }
 
-  /** Ядро идёт: проход сроков раз в секунду. */
+  /** Ядро идёт, и проход сроков — раз в секунду. */
   void run(long ms) {
     for (long passed = 0; passed < ms; passed += 1000) {
       advance(1000);
@@ -170,15 +184,16 @@ class RecoveryAfterStallTest {
   }
 
   void connected(Admission admission) {
-    media.observe(
-        admission.roomId(), Map.of(admission.participantId(), "PA_first"), now.addAndGet(2000));
+    advance(2000);
+    media.observe(admission.roomId(), Map.of(admission.participantId(), "PA_first"), now.get());
   }
 
   /** Человек был на связи, и SFU его потерял: восстановление, окно — от этого мига. */
   Admission recovering() {
     var host = create();
     connected(host);
-    media.observe(host.roomId(), Map.of(), now.addAndGet(2000));
+    advance(2000);
+    unseen(host);
     assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
     assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
     return host;
@@ -198,22 +213,23 @@ class RecoveryAfterStallTest {
     return rooms.read(admission.roomId()).members.get(admission.participantId());
   }
 
-  /** Та из встреч, до которой проход доходит первой: что случится на ней, заденет остальные. */
-  Admission firstInPass(Admission... admissions) {
-    var order = repository.ids();
-    return java.util.Arrays.stream(admissions)
-        .min(java.util.Comparator.comparingInt(a -> order.indexOf(a.roomId())))
-        .orElseThrow();
+  RoomState.Status status(Admission admission) {
+    return member(admission).status;
   }
 
-  /** SFU этого человека не видит — так сверка говорит об этом ядру. */
+  /** Сверка с SFU: узел этого человека не видит. */
   void unseen(Admission admission) {
     media.observe(admission.roomId(), Map.of(), now.get());
   }
 
-  /** Выдача токена — первое, что делает клиент, возвращаясь: срок вышел — отказ 410. */
+  /** Выдача токена — первое, что делает клиент, возвращаясь. */
+  void token(Admission admission) {
+    media.token(admission.roomId(), admission.credential());
+  }
+
+  /** Срок вышел — токена нет: отказ 410. */
   void assertTokenRefused(Admission admission) {
-    assertThatThrownBy(() -> media.token(admission.roomId(), admission.credential()))
+    assertThatThrownBy(() -> token(admission))
         .isInstanceOfSatisfying(
             Problem.class,
             refusal -> {
@@ -225,395 +241,224 @@ class RecoveryAfterStallTest {
   /** Что лежит в строке комнаты: снимок, когда он записан и когда в комнате был человек. */
   record Row(String state, long updatedAt, long lastSeenAt) {}
 
-  Row row(String roomId) {
+  Row row(Admission admission) {
     return jdbc.sql("SELECT state, updated_at, last_seen_at FROM rooms WHERE id=?")
-        .param(roomId)
+        .param(admission.roomId())
         .query((rs, n) -> new Row(rs.getString(1), rs.getLong(2), rs.getLong(3)))
         .single();
   }
 
-  long events(String roomId) {
-    return jdbc.sql("SELECT COUNT(*) FROM room_events WHERE room_id=?")
-        .param(roomId)
-        .query(Long.class)
-        .single();
-  }
-
-  // Проход сроков после простоя --------------------------------------------------------------
+  // После простоя по вышедшему сроку не выводит никто ----------------------------------------
 
   /**
-   * Ядро стояло три минуты, срок восстановления за это время вышел: человек остаётся во встрече, и
-   * окно у него целое — от мига, когда ядро снова пошло.
+   * Ядро стояло три минуты, срок восстановления за это время вышел. Ни проход сроков, ни сверка с
+   * SFU, ни выдача токена человека не выводят — и в комнате ничего не переписано: срок в строке
+   * прежний, записи не было.
    */
   @Test
-  void aStallDoesNotTakeTheRecoveryWindowAway() {
-    var host = recovering();
-    core.deadlines();
-    advance(180_000);
-    core.deadlines();
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-    assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
-  }
-
-  /** Перезапуск — тот же простой: первый проход нового ядра никого не выводит. */
-  @Test
-  void theFirstPassAfterStartIsAStall() {
-    var host = recovering();
-    core.deadlines();
-    advance(180_000);
-    pulse.restart();
-    core.deadlines();
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-    assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
-  }
-
-  /**
-   * Прощение — одно окно, а не навсегда: кто после перезапуска ядра так и не вернулся, выходит
-   * через окно восстановления.
-   */
-  @Test
-  void afterForgivenessOneMoreWindowWithoutReturnExpires() {
-    var host = recovering();
-    advance(180_000);
-    core.deadlines();
-    run(window() - 1000);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-    run(1000);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.EXPIRED);
-  }
-
-  /**
-   * Заморозка застала проход посередине: одну комнату он успел пройти до неё, другую — после.
-   * Прощены обе, и следующий проход тоже никого не выводит.
-   */
-  @Test
-  void aFreezeInTheMiddleOfAPassIsForgivenToo() {
-    var first = recovering();
-    var second = recovering();
-    core.deadlines();
-    var swept = new AtomicInteger();
-    doAnswer(
-            sweep -> {
-              sweep.callRealMethod();
-              if (swept.incrementAndGet() == 1) advance(180_000);
-              return null;
-            })
-        .when(lifecycle)
-        .sweepRoom(anyString());
-    run(1000);
-    assertThat(swept.get()).isEqualTo(2);
-    long forgivenAt = now.get();
-    run(1000);
-    for (var host : new Admission[] {first, second}) {
-      assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-      assertThat(member(host).recoveryDeadline).isEqualTo(forgivenAt + window());
-    }
-  }
-
-  // Заморозки подряд ------------------------------------------------------------------------
-
-  /**
-   * Ядро проснулось, простило одну комнату — и встало ещё на сорок секунд. Срок, только что
-   * выданный первой комнате, за это время вышел: прощение начинается заново, и окно у обеих — от
-   * мига после второй заморозки.
-   */
-  @Test
-  void aFreezeBetweenTwoForgivenRoomsStartsForgivenessOver() {
-    var first = recovering();
-    var second = recovering();
-    core.deadlines();
-    advance(180_000);
-    var forgiven = new AtomicInteger();
-    doAnswer(
-            forgive -> {
-              var moved = forgive.callRealMethod();
-              if (forgiven.incrementAndGet() == 1) advance(40_000);
-              return moved;
-            })
-        .when(lifecycle)
-        .forgive(anyString(), anyLong());
-    core.deadlines();
-    assertThat(forgiven.get()).isEqualTo(3);
-    for (var host : new Admission[] {first, second}) {
-      assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-      assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
-    }
-  }
-
-  /**
-   * Машина, которая встаёт на каждом шаге, не держит проход вечно: прощение начинается заново не
-   * больше пяти раз, потом проход идёт дальше.
-   */
-  @Test
-  void aCoreFreezingOnEveryStepStillFinishesThePass() {
-    var host = recovering();
-    core.deadlines();
-    clearInvocations(lifecycle);
-    advance(180_000);
-    doAnswer(
-            forgive -> {
-              var moved = forgive.callRealMethod();
-              advance(40_000);
-              return moved;
-            })
-        .when(lifecycle)
-        .forgive(anyString(), anyLong());
-    core.deadlines();
-    verify(lifecycle, times(6)).forgive(eq(host.roomId()), anyLong());
-    verify(lifecycle).sweepRoom(host.roomId());
-  }
-
-  // Снимок старше прощения -------------------------------------------------------------------
-
-  /**
-   * Запрос прочитал комнату без замка, а проход сроков тем временем простил простой и отметился:
-   * отказывать по сроку из старого снимка нельзя — в базе у человека целое окно. Отказ остаётся,
-   * когда срок вышел и там.
-   */
-  @Test
-  void aSnapshotOlderThanForgivenessDoesNotRefuse() {
-    var host = recovering();
-    core.deadlines();
-    advance(180_000);
-    var stale = rooms.read(host.roomId());
-    core.deadlines();
-    assertThat(pulse.stalled()).isFalse();
-    assertThat(stale.members.get(host.participantId()).recoveryDeadline).isLessThan(now.get());
-    assertThatCode(() -> rooms.requireActive(stale, stale.members.get(host.participantId())))
-        .doesNotThrowAnyException();
-    run(window() - 1000);
-    advance(1000);
-    var current = rooms.read(host.roomId());
-    assertThat(current.members.get(host.participantId()).status)
-        .isEqualTo(RoomState.Status.RECOVERING);
-    for (var snapshot : new RoomState[] {stale, current})
-      assertThatThrownBy(
-              () -> rooms.requireActive(snapshot, snapshot.members.get(host.participantId())))
-          .isInstanceOfSatisfying(
-              Problem.class, refusal -> assertThat(refusal.code()).isEqualTo("SESSION_ENDED"));
-  }
-
-  // Одна больная комната ---------------------------------------------------------------------
-
-  /**
-   * Комнату не удаётся простить — ни в одном проходе. Остальные прощены и пройдены, пульс отмечен,
-   * и следующий проход — уже не «после простоя»: никого не прощает заново и не переписывает
-   * комнату, в которой ничего не изменилось.
-   */
-  @Test
-  void aRoomThatCannotBeForgivenDoesNotStopTheOthers() {
-    var one = recovering();
-    var two = recovering();
-    var empty = left();
-    core.deadlines();
-    var bad = firstInPass(one, two, empty);
-    var good = bad == one ? two : one;
-    advance(180_000);
-    clearInvocations(lifecycle);
-    doThrow(new IllegalStateException("снимок не читается"))
-        .when(lifecycle)
-        .forgive(eq(bad.roomId()), anyLong());
-    core.deadlines();
-    assertThat(member(good).status).isEqualTo(RoomState.Status.RECOVERING);
-    assertThat(member(good).recoveryDeadline).isEqualTo(now.get() + window());
-    verify(lifecycle).sweepRoom(good.roomId());
-    verify(lifecycle).sweepLedger();
-    assertThat(pulse.stalled()).isFalse();
-    var settled = bad == empty ? null : row(empty.roomId());
-    run(2000);
-    verify(lifecycle, times(1)).forgive(eq(good.roomId()), anyLong());
-    if (settled != null) assertThat(row(empty.roomId())).isEqualTo(settled);
-  }
-
-  /**
-   * Комнату не удаётся пройти — ни в одном проходе, и она в проходе первая. Остальные проходятся
-   * как всегда (не вернувшийся выходит в срок), общие таблицы убираются, пульс идёт.
-   */
-  @Test
-  void aRoomThatCannotBeSweptDoesNotStopTheOthers() {
-    var one = recovering();
-    var two = recovering();
-    core.deadlines();
-    var bad = firstInPass(one, two);
-    var good = bad == one ? two : one;
-    clearInvocations(lifecycle);
-    doThrow(new IllegalStateException("снимок не читается"))
-        .when(lifecycle)
-        .sweepRoom(bad.roomId());
-    run(window());
-    assertThat(member(good).status).isEqualTo(RoomState.Status.EXPIRED);
-    verify(lifecycle, times(config.recoverySeconds())).sweepLedger();
-    verify(lifecycle, never()).forgive(anyString(), anyLong());
-    assertThat(pulse.stalled()).isFalse();
-  }
-
-  // Предел снисхождения ----------------------------------------------------------------------
-
-  /**
-   * Простой замечен, а проход сроков так и не отметился: минуту сторож держит сроки, потом они
-   * считаются как до него — во всех трёх местах. Отметка возвращает сторожа на пост: следующий
-   * простой снова под защитой.
-   */
-  @Test
-  void leniencyEndsWhenThePassDoesNotComeBack() {
+  void afterAStallNoSiteExpiresAndNothingIsWritten() {
     var swept = recovering();
     var observed = recovering();
     var asked = recovering();
-    var later = recovering();
-    core.deadlines();
-    advance(180_000);
-    assertThat(pulse.stalled()).isTrue();
-    advance(Heartbeat.LENIENCY_MAX_MS);
-    assertThat(pulse.stalled()).isTrue();
-    lifecycle.sweepRoom(swept.roomId());
-    assertThat(member(swept).status).isEqualTo(RoomState.Status.RECOVERING);
-    advance(1);
-    assertThat(pulse.stalled()).isFalse();
-    lifecycle.sweepRoom(swept.roomId());
-    assertThat(member(swept).status).isEqualTo(RoomState.Status.EXPIRED);
-    unseen(observed);
-    assertThat(member(observed).status).isEqualTo(RoomState.Status.EXPIRED);
-    assertThat(member(asked).status).isEqualTo(RoomState.Status.RECOVERING);
-    assertTokenRefused(asked);
-
-    pulse.beat();
-    assertThat(pulse.stalled()).isFalse();
-    advance(10_000);
-    assertThat(pulse.stalled()).isTrue();
-    lifecycle.sweepRoom(later.roomId());
-    assertThat(member(later).status).isEqualTo(RoomState.Status.RECOVERING);
-  }
-
-  /**
-   * Предел считается от мига, когда простой замечен, а не от последней отметки: ядро простояло
-   * втрое дольше предела — и, проснувшись, всё равно под защитой, пока проход не простит.
-   */
-  @Test
-  void aThreeMinuteFreezeStillGetsItsLeniency() {
-    var host = recovering();
-    core.deadlines();
-    advance(3 * Heartbeat.LENIENCY_MAX_MS);
-    assertThat(pulse.stalled()).isTrue();
-    lifecycle.sweepRoom(host.roomId());
-    unseen(host);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-    assertThatCode(() -> media.token(host.roomId(), host.credential())).doesNotThrowAnyException();
-    core.deadlines();
-    assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
-  }
-
-  // Двое часов -------------------------------------------------------------------------------
-
-  /**
-   * Гипервизор держал машину на паузе: монотонные часы гостя этого не заметили, а настенные
-   * синхронизация времени подвела одним шагом на минуту. Сроки стоят по настенным — это простой.
-   */
-  @Test
-  void aWallClockStepForwardIsAStall() {
-    var host = recovering();
-    core.deadlines();
     run(2000);
-    now.addAndGet(60_000);
-    ticks.addAndGet(1_000_000_000);
+    var rows = List.of(row(swept), row(observed), row(asked));
+    freeze(180_000);
+    pulse.tick();
+    lifecycle.sweepRoom(swept.roomId());
+    unseen(observed);
+    assertThatCode(() -> token(asked)).doesNotThrowAnyException();
     core.deadlines();
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-    assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
+    for (var host : List.of(swept, observed, asked)) {
+      assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+      assertThat(member(host).recoveryDeadline).isLessThan(now.get());
+    }
+    assertThat(List.of(row(swept), row(observed), row(asked))).isEqualTo(rows);
   }
 
   /**
-   * Настенные часы перевели на минуту назад — не простой: ничего не прощается (пустота комнаты
-   * считается от прежнего мига) и раньше срока никто не выходит.
+   * Окно после простоя — одно, а не навсегда: кто не вернулся и через окно после возобновления,
+   * выходит в каждом из трёх мест, как всегда.
    */
   @Test
-  void aWallClockStepBackIsNotAStall() {
-    var host = recovering();
-    var empty = left();
-    core.deadlines();
-    long deadline = member(host).recoveryDeadline;
-    long emptySince = rooms.read(empty.roomId()).emptySince;
-    run(5000);
-    clearInvocations(lifecycle);
-    now.addAndGet(-60_000);
-    ticks.addAndGet(1_000_000_000);
-    assertThat(pulse.stalled()).isFalse();
-    core.deadlines();
-    run(3000);
-    verify(lifecycle, never()).forgive(anyString(), anyLong());
-    assertThat(member(host).recoveryDeadline).isEqualTo(deadline);
-    assertThat(rooms.read(empty.roomId()).emptySince).isEqualTo(emptySince);
-  }
-
-  // Пока простой не прощён, по сроку не выводит никто ----------------------------------------
-
-  /**
-   * Сверка с SFU идёт на своём потоке и после простоя может успеть раньше прохода сроков: вышедший
-   * срок она не трогает. Дальше — как всегда: проход прощает, а кто не вернулся и за новое окно,
-   * того выводит та же сверка.
-   */
-  @Test
-  void afterAStallTheSfuCheckWaitsForForgiveness() {
-    var host = recovering();
-    core.deadlines();
-    advance(180_000);
-    unseen(host);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-    core.deadlines();
-    assertThat(member(host).recoveryDeadline).isEqualTo(now.get() + window());
-    run(window() - 1000);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
+  void oneWindowAfterTheResumeEverySiteExpires() {
+    var swept = recovering();
+    var observed = recovering();
+    var asked = recovering();
+    run(2000);
+    freeze(180_000);
+    pulse.tick();
+    advance(window() - 1000);
+    lifecycle.sweepRoom(swept.roomId());
+    unseen(observed);
+    assertThatCode(() -> token(asked)).doesNotThrowAnyException();
+    assertThat(status(swept)).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(status(observed)).isEqualTo(RoomState.Status.RECOVERING);
     advance(1000);
-    unseen(host);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.EXPIRED);
+    lifecycle.sweepRoom(swept.roomId());
+    unseen(observed);
+    assertThat(status(swept)).isEqualTo(RoomState.Status.EXPIRED);
+    assertThat(status(observed)).isEqualTo(RoomState.Status.EXPIRED);
+    assertThat(status(asked)).isEqualTo(RoomState.Status.RECOVERING);
+    assertTokenRefused(asked);
+  }
+
+  /**
+   * Ядро проснулось, а поток пульса ещё нет: первым о сроке спрашивает кто-то другой — сверка,
+   * запрос токена, проход. Он сам видит, что запись пульса устарела, и никого не выводит. Окно
+   * считается от этого мига.
+   */
+  @Test
+  void whoeverAsksFirstAfterTheWakeSeesTheStallHimself() {
+    var swept = recovering();
+    var observed = recovering();
+    var asked = recovering();
+    run(2000);
+    freeze(180_000);
+    unseen(observed);
+    assertThatCode(() -> token(asked)).doesNotThrowAnyException();
+    lifecycle.sweepRoom(swept.roomId());
+    for (var host : List.of(swept, observed, asked))
+      assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    // Теперь проснулся и поток пульса: возобновление — тот же миг, окно от него не удваивается.
+    pulse.tick();
+    advance(window() - 1000);
+    lifecycle.sweepRoom(swept.roomId());
+    assertThat(status(swept)).isEqualTo(RoomState.Status.RECOVERING);
+    advance(1000);
+    lifecycle.sweepRoom(swept.roomId());
+    assertThat(status(swept)).isEqualTo(RoomState.Status.EXPIRED);
   }
 
   /**
    * Тот, кого SFU всё это время видел, после простоя снова на связи — а не выведен по сроку,
-   * который вышел, пока ядро стояло: ради этих людей всё и делается.
+   * который вышел, пока ядро стояло: ради этих людей всё и делается. И тот, кто вернулся на узел
+   * уже после простоя, услышан: событие узла о входе не отбрасывается из-за записанного срока.
    */
   @Test
-  void afterAStallSomeoneTheSfuSeesIsBackOnline() {
-    var host = recovering();
-    core.deadlines();
-    advance(180_000);
-    media.observe(host.roomId(), Map.of(host.participantId(), "PA_first"), now.get());
-    assertThat(member(host).status).isEqualTo(RoomState.Status.CONNECTED);
-    assertThat(member(host).recoveryDeadline).isNull();
+  void afterAStallWhoeverIsOnTheNodeIsBackOnline() {
+    var seen = recovering();
+    var returned = recovering();
+    run(2000);
+    freeze(180_000);
+    media.observe(seen.roomId(), Map.of(seen.participantId(), "PA_first"), now.get());
+    media.webhook(
+        returned.roomId(), returned.participantId(), "PA_second", "participant_joined", now.get());
+    for (var host : List.of(seen, returned)) {
+      assertThat(status(host)).isEqualTo(RoomState.Status.CONNECTED);
+      assertThat(member(host).recoveryDeadline).isNull();
+    }
   }
 
   /**
-   * Клиент вернулся за токеном раньше, чем прошёл первый проход сроков: вышедший за простой срок —
-   * не отказ. Кто не вернулся и за новое окно, выходит проходом сроков, и тогда токена ему нет.
+   * Перезапуск — тот же простой, и считается он от мига, когда ядро заработало, а не когда процесс
+   * начал подниматься: запуск здесь дольше окна. Кто не вернулся и за окно после запуска — выходит.
    */
   @Test
-  void afterAStallTheTokenIsNotRefusedBeforeForgiveness() {
+  void startUpIsAResume() {
     var host = recovering();
-    core.deadlines();
-    advance(180_000);
-    assertThatCode(() -> media.token(host.roomId(), host.credential())).doesNotThrowAnyException();
-    core.deadlines();
-    run(window());
-    assertThat(member(host).status).isEqualTo(RoomState.Status.EXPIRED);
-    assertTokenRefused(host);
+    freeze(180_000);
+    pulse.restart();
+    advance(30_000);
+    lifecycle.sweepRoom(host.roomId());
+    unseen(host);
+    assertThatCode(() -> token(host)).doesNotThrowAnyException();
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(window() - 1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
   }
 
-  // Без простоя всё как раньше ---------------------------------------------------------------
+  /**
+   * Заморозки ходят пачками: ядро проснулось, и через миг встало ещё на семьдесят секунд — дольше и
+   * окна, и предела для мёртвого пульса. После второго пробуждения окно снова целое.
+   */
+  @Test
+  void twoStallsInARowEachGetAWindow() {
+    var host = recovering();
+    run(2000);
+    freeze(180_000);
+    pulse.tick();
+    lifecycle.sweepRoom(host.roomId());
+    freeze(70_000);
+    lifecycle.sweepRoom(host.roomId());
+    unseen(host);
+    assertThatCode(() -> token(host)).doesNotThrowAnyException();
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    pulse.tick();
+    run(window() - 1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
+  }
+
+  /**
+   * После заморозки первый запрос к базе часто падает на оборванном соединении. Комнате, на которой
+   * проход упал, ничего за это не бывает: окно ей никто не «выдавал» отдельно, оно считается, — и
+   * следующий удачный проход её не выводит.
+   */
+  @Test
+  void aRoomWhoseFirstSweepFailedAfterTheWakeKeepsItsWindow() {
+    var host = recovering();
+    run(2000);
+    freeze(180_000);
+    pulse.tick();
+    clearInvocations(lifecycle);
+    doThrow(new DataAccessResourceFailureException("соединение оборвано"))
+        .doCallRealMethod()
+        .when(lifecycle)
+        .sweepRoom(host.roomId());
+    core.deadlines();
+    run(window() - 1000);
+    verify(lifecycle, times(config.recoverySeconds())).sweepRoom(host.roomId());
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
+  }
+
+  // Что простоем не считается ----------------------------------------------------------------
+
+  /**
+   * Медленный проход — не простой. Проход пятнадцать секунд ждал замок строки, срок за это время
+   * вышел; процесс всё это время шёл, пульс писался — человек выходит как всегда. Когда простой
+   * узнавался по разрыву между проходами, такая комната отодвигала сроки всем и каждый проход.
+   */
+  @Test
+  void aSlowPassIsNotAStall() {
+    var slow = recovering();
+    var other = recovering();
+    run(window() - 6000);
+    doAnswer(
+            sweep -> {
+              advance(15_000);
+              return sweep.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(lifecycle)
+        .sweepRoom(slow.roomId());
+    run(1000);
+    assertThat(status(slow)).isEqualTo(RoomState.Status.EXPIRED);
+    run(1000);
+    assertThat(status(other)).isEqualTo(RoomState.Status.EXPIRED);
+  }
 
   /**
    * Ядро шло без разрыва, а человек за окно не вернулся — проход сроков выводит его в срок. Тишина
-   * ровно в порог — ещё не простой: срок не сдвинут.
+   * пульса ровно в порог — ещё не простой: срок действует как записан.
    */
   @Test
   void withoutAStallTheDeadlineExpiresAsBefore() {
     var host = recovering();
     long deadline = member(host).recoveryDeadline;
-    core.deadlines();
     run(window() - 1000 - Heartbeat.STALL_MS);
-    advance(Heartbeat.STALL_MS);
+    freeze(Heartbeat.STALL_MS);
+    assertThat(pulse.deadline(deadline, now.get())).isEqualTo(deadline);
+    pulse.tick();
     core.deadlines();
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
-    assertThat(member(host).recoveryDeadline).isEqualTo(deadline);
+    assertThat(pulse.deadline(deadline, now.get())).isEqualTo(deadline);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
     run(1000);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.EXPIRED);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
     assertThat(member(host).recoveryDeadline).isNull();
   }
 
@@ -623,142 +468,236 @@ class RecoveryAfterStallTest {
   @Test
   void withoutAStallTheSfuCheckExpiresAsBefore() {
     var host = recovering();
-    core.deadlines();
     run(window() - 1000);
     advance(1000);
     unseen(host);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.EXPIRED);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
   }
 
   /** То же — токен: срок вышел, проход до человека ещё не дошёл, а отказ уже есть. */
   @Test
   void withoutAStallAPassedDeadlineRefusesTheTokenAsBefore() {
     var host = recovering();
-    core.deadlines();
     run(window() - 1000);
     advance(1000);
-    assertThat(member(host).status).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
     assertTokenRefused(host);
   }
 
+  // Двое часов -------------------------------------------------------------------------------
+
   /**
-   * Без расписания проход сроков не идёт, пульс отмечать некому — сторож выключен: на этом стоят
-   * все остальные тесты ядра, которые зовут уборку сами и двигают часы на минуты. С расписанием
-   * ядро до первой отметки «стояло».
+   * Гипервизор держал машину на паузе: монотонные часы гостя этого не заметили, а настенные
+   * синхронизация времени подвела одним шагом на минуту. Сроки стоят по настенным — это простой.
    */
   @Test
-  void withoutSchedulingTheGuardIsOff() {
-    assertThat(new Heartbeat(clock, false).stalled()).isFalse();
-    var scheduled = new Heartbeat(clock, true);
-    assertThat(scheduled.stalled()).isTrue();
-    scheduled.beat();
-    assertThat(scheduled.stalled()).isFalse();
+  void aWallClockStepForwardIsAResume() {
+    var host = recovering();
+    run(2000);
+    now.addAndGet(60_000);
+    ticks.addAndGet(500_000_000);
+    pulse.tick();
+    run(window() - 1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
+  }
+
+  /**
+   * Настенные часы перевели на минуту назад — не простой. Раньше срока никто не выходит (записанный
+   * срок теперь просто дальше), и лишнего времени не получает никто: срок, назначенный после
+   * перевода, действует как записан и выходит секунда в секунду.
+   */
+  @Test
+  void aWallClockStepBackIsNotAResume() {
+    var early = recovering();
+    long deadline = member(early).recoveryDeadline;
+    run(5000);
+    now.addAndGet(-60_000);
+    ticks.addAndGet(500_000_000);
+    pulse.tick();
+    assertThat(pulse.deadline(deadline, now.get())).isEqualTo(deadline);
+    var late = recovering();
+    long stored = member(late).recoveryDeadline;
+    assertThat(pulse.deadline(stored, now.get())).isEqualTo(stored);
+    run(window() - 1000);
+    assertThat(status(late)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
+    assertThat(status(late)).isEqualTo(RoomState.Status.EXPIRED);
+    assertThat(status(early)).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(member(early).recoveryDeadline).isEqualTo(deadline);
+  }
+
+  // Поток пульса умер ------------------------------------------------------------------------
+
+  /**
+   * Запись пульса устарела, а новой всё нет: поток пульса мёртв. Минуту от первого, кто это увидел,
+   * устаревшая запись считается простоем, дальше — нет: сроки снова выходят, иначе не выходил бы
+   * никто и никогда. Новая запись возвращает всё на место: следующая тишина — снова простой.
+   */
+  @Test
+  void aDeadTickerDoesNotHoldDeadlinesForever(CapturedOutput output) {
+    var host = recovering();
+    var later = recovering();
+    run(2000);
+    freeze(4000);
+    lifecycle.sweepRoom(host.roomId());
+    freeze(Heartbeat.LENIENCY_MAX_MS);
+    lifecycle.sweepRoom(host.roomId());
+    assertThat(output).doesNotContain("Heartbeat has not ticked");
+    freeze(1);
+    lifecycle.sweepRoom(host.roomId());
+    assertThat(output).containsOnlyOnce("Heartbeat has not ticked");
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    freeze(window() - 1);
+    lifecycle.sweepRoom(host.roomId());
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
+    assertThat(output).containsOnlyOnce("Heartbeat has not ticked");
+
+    pulse.tick();
+    freeze(10_000);
+    lifecycle.sweepRoom(later.roomId());
+    freeze(15_000);
+    lifecycle.sweepRoom(later.roomId());
+    assertThat(status(later)).isEqualTo(RoomState.Status.RECOVERING);
+  }
+
+  /**
+   * Настоящий пульс идёт сам, на своём потоке и по настоящим часам: за три с половиной секунды
+   * работы ядра простоя не видно. Расписание в тестах выключено, и больше этот поток не проверяет
+   * никто. С запуска — возобновление: срок, вышедший до него, действует ещё окно.
+   */
+  @Test
+  void theRealTickerKeepsTheHeartbeatFresh() throws InterruptedException {
+    var real = new Heartbeat(Clock.systemUTC(), config, true);
+    try {
+      long started = System.currentTimeMillis();
+      assertThat(real.deadline(0, started)).isEqualTo(started + window());
+      Thread.sleep(Heartbeat.STALL_MS + 500);
+      assertThat(real.resumedAt(System.currentTimeMillis())).isEqualTo(started);
+    } finally {
+      real.stop();
+    }
+  }
+
+  /**
+   * Без расписания пульса нет, и сроки действуют как записаны: на этом стоят все остальные тесты
+   * ядра, которые зовут уборку сами и двигают часы на минуты.
+   */
+  @Test
+  void withoutSchedulingDeadlinesAreAsStored() {
+    var off = new Heartbeat(clock, config, false);
+    freeze(180_000);
+    assertThat(off.deadline(5, now.get())).isEqualTo(5);
+    assertThat(off.since(7, now.get())).isEqualTo(7);
   }
 
   // Срок пустой комнаты ----------------------------------------------------------------------
 
   /**
-   * Пустая комната простояла вместе с ядром дольше своего срока: она не закрыта ни до прощения, ни
-   * после, пустота считается от мига, когда ядро снова пошло, — и через свой срок без людей комната
-   * закрывается, как раньше.
+   * Пустая комната простояла вместе с ядром дольше своего срока: она не закрыта, пустота считается
+   * от возобновления, — и через свой срок без людей комната закрывается, как раньше. В строке при
+   * этом ничего не переписано: {@code emptySince} прежний, по нему же считается срок хранения.
    */
   @Test
   void aStallDoesNotCloseARoomAsLongEmpty() {
     var host = left();
+    run(2000);
+    long emptySince = rooms.read(host.roomId()).emptySince;
+    var settled = row(host);
+    freeze(config.emptyRoomSeconds() * 1000L + 120_000);
+    pulse.tick();
     core.deadlines();
-    assertThat(rooms.read(host.roomId()).emptySince).isEqualTo(now.get());
-    advance(config.emptyRoomSeconds() * 1000L + 120_000);
-    lifecycle.sweepRoom(host.roomId());
-    assertThat(rooms.read(host.roomId()).closedAt).isNull();
-    core.deadlines();
+    run(config.emptyRoomSeconds() * 1000L - 1000);
     var room = rooms.read(host.roomId());
     assertThat(room.closedAt).isNull();
-    assertThat(room.emptySince).isEqualTo(now.get());
+    assertThat(room.emptySince).isEqualTo(emptySince);
+    assertThat(row(host)).isEqualTo(settled);
+    run(1000);
+    assertThat(rooms.read(host.roomId()).closedAt).isNotNull();
+  }
+
+  /** Без простоя пустая комната закрывается через свой срок, как раньше. */
+  @Test
+  void withoutAStallAnEmptyRoomClosesAsBefore() {
+    var host = left();
+    run(1000);
     run(config.emptyRoomSeconds() * 1000L - 1000);
     assertThat(rooms.read(host.roomId()).closedAt).isNull();
     run(1000);
     assertThat(rooms.read(host.roomId()).closedAt).isNotNull();
   }
 
+  // Проход сроков ----------------------------------------------------------------------------
+
   /**
-   * Завершённую встречу прощение не трогает: по {@code emptySince} у неё считается срок хранения
-   * ({@link RoomState#lastSeenAt}), и каждый перезапуск ядра начинал бы неделю тишины заново.
+   * Комнату не удаётся пройти — ни в одном проходе, и в проходе она первая (порядок задан здесь же,
+   * от порядка строк в базе тест не зависит). Остальные проходятся как всегда: не вернувшийся
+   * выходит в срок, общие таблицы убираются. В журнале о больной комнате — строка раз в минуту, а
+   * не каждую секунду.
    */
   @Test
-  void aClosedMeetingIsLeftAsItIs() {
-    var host = left();
-    core.deadlines();
-    run(config.emptyRoomSeconds() * 1000L);
-    assertThat(rooms.read(host.roomId()).closedAt).isNotNull();
-    var settled = row(host.roomId());
-    advance(180_000);
-    core.deadlines();
-    assertThat(lifecycle.forgive(host.roomId(), now.get())).isFalse();
-    assertThat(row(host.roomId())).isEqualTo(settled);
+  void aRoomThatCannotBeSweptDoesNotStopTheOthers(CapturedOutput output) {
+    var bad = recovering();
+    var good = recovering();
+    doReturn(List.of(bad.roomId(), good.roomId())).when(repository).ids();
+    doThrow(new IllegalStateException("снимок не читается"))
+        .when(lifecycle)
+        .sweepRoom(bad.roomId());
+    clearInvocations(lifecycle);
+    run(window());
+    assertThat(status(good)).isEqualTo(RoomState.Status.EXPIRED);
+    verify(lifecycle, times(config.recoverySeconds())).sweepLedger();
+    String line = "Deadline pass skipped room " + bad.roomId();
+    assertThat(output).containsOnlyOnce(line);
+    run(MediaReconciler.SKIP_WARN_MS - window());
+    assertThat(output).containsOnlyOnce(line);
+    run(1000);
+    assertThat(output.toString().split(line, -1)).hasSize(3);
   }
 
   /**
-   * Один простой прощается комнате один раз: повтор с тем же мигом конца простоя ничего не сдвигает
-   * и комнату не пишет, сколько бы секунд ни прошло. Раньше пустота считалась от «сейчас», и каждый
-   * повтор переписывал комнату.
+   * База лежала десять секунд: процесс шёл, пульс писался, но вернуться во встречу было нельзя —
+   * это тоже простой, и окно считается от первого удачного прохода.
    */
   @Test
-  void oneStallIsForgivenToARoomOnce() {
+  void aDatabaseOutageIsAResume() {
     var host = recovering();
-    var empty = left();
-    core.deadlines();
-    advance(180_000);
-    long resumedAt = now.get();
-    assertThat(lifecycle.forgive(host.roomId(), resumedAt)).isTrue();
-    assertThat(lifecycle.forgive(empty.roomId(), resumedAt)).isTrue();
-    assertThat(rooms.read(empty.roomId()).emptySince).isEqualTo(resumedAt);
-    var settledHost = row(host.roomId());
-    var settledEmpty = row(empty.roomId());
-    for (int repeat = 0; repeat < 3; repeat++) {
+    run(window() - 12_000);
+    doThrow(new DataAccessResourceFailureException("база недоступна")).when(repository).ids();
+    for (int second = 0; second < 10; second++) {
       advance(1000);
-      assertThat(lifecycle.forgive(host.roomId(), resumedAt)).isFalse();
-      assertThat(lifecycle.forgive(empty.roomId(), resumedAt)).isFalse();
+      assertThatThrownBy(() -> core.deadlines())
+          .isInstanceOf(DataAccessResourceFailureException.class);
     }
-    assertThat(row(host.roomId())).isEqualTo(settledHost);
-    assertThat(row(empty.roomId())).isEqualTo(settledEmpty);
+    doCallRealMethod().when(repository).ids();
+    run(1000);
+    long resumed = now.get();
+    run(window() - 1000);
+    assertThat(now.get()).isEqualTo(resumed + window() - 1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
   }
 
-  // Само прощение ----------------------------------------------------------------------------
-
   /**
-   * Прощение — правка сроков, а не новость: событие участникам не уходит, комната пишется только
-   * когда срок действительно сдвинулся, а срок, которому ещё идти дольше окна, остаётся своим.
+   * Список комнат читался долго, но прочитался — не простой: срок, вышедший за это время, выводит
+   * человека как всегда. Простой — только отказ базы, иначе медленная база отодвигала бы сроки
+   * всем.
    */
   @Test
-  void forgivenessWritesOnlyWhatMovedAndTellsNoOne() {
-    // Только что созданная встреча: срок входа хозяина дальше окна восстановления — его не трогаем.
-    var fresh = create();
-    var joining = row(fresh.roomId());
-    assertThat(member(fresh).recoveryDeadline).isGreaterThan(now.get() + window());
-    assertThat(lifecycle.forgive(fresh.roomId(), now.get())).isFalse();
-    assertThat(row(fresh.roomId())).isEqualTo(joining);
-    // На связи, сроков нет — прощать нечего.
-    connected(fresh);
-    var online = row(fresh.roomId());
-    now.addAndGet(180_000);
-    assertThat(lifecycle.forgive(fresh.roomId(), now.get())).isFalse();
-    assertThat(row(fresh.roomId())).isEqualTo(online);
-
+  void aSlowListOfRoomsIsNotAResume() {
     var host = recovering();
-    long sequence = rooms.read(host.roomId()).sequence;
-    long events = events(host.roomId());
-    now.addAndGet(180_000);
-    assertThat(lifecycle.forgive(host.roomId(), now.get())).isTrue();
-    var forgiven = rooms.read(host.roomId());
-    assertThat(forgiven.members.get(host.participantId()).recoveryDeadline)
-        .isEqualTo(now.get() + window());
-    assertThat(forgiven.sequence).isEqualTo(sequence);
-    assertThat(events(host.roomId())).isEqualTo(events);
-    // Второй раз в тот же миг — уже нечего менять, и строка не переписывается.
-    var settled = row(host.roomId());
-    assertThat(lifecycle.forgive(host.roomId(), now.get())).isFalse();
-    assertThat(row(host.roomId())).isEqualTo(settled);
-    // Комнаты уже нет — не ошибка: проход сроков идёт по списку, снятому мигом раньше.
-    assertThat(lifecycle.forgive("no-such-room", now.get())).isFalse();
+    run(window() - 6000);
+    doAnswer(
+            list -> {
+              advance(15_000);
+              return list.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(repository)
+        .ids();
+    core.deadlines();
+    assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
   }
 }

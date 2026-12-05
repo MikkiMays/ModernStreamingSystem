@@ -22,7 +22,7 @@ public class Lifecycle {
   private final MaintenanceWindows windows;
   private final RetentionMeter retention;
 
-  /** Стояло ли ядро: пока простой не прощён, по сроку не выводим — почему, в самом классе. */
+  /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
   private final Heartbeat heartbeat;
 
   /**
@@ -219,76 +219,21 @@ public class Lifecycle {
     return gone;
   }
 
-  /**
-   * Простить простой ядра: сроки, которые шли, пока ядро стояло, начинаются заново (05.12.2026).
-   *
-   * <p>Сроки восстановления и пустой комнаты — по настенным часам. Ядро хост замораживал на 30 с –
-   * 3 мин, и первый же {@link #sweepRoom} после этого выводил из встречи всех, кто восстанавливал
-   * связь, а пустую комнату закрывал как давно пустую — хотя ни вернуть связь, ни вернуться в
-   * комнату, пока ядро стояло или перезапускалось, было нельзя. Людям на здоровых медиаузлах
-   * приходило «встреча завершена». Поэтому перед первым проходом после простоя (его узнаёт {@link
-   * Heartbeat}) у каждого, чей срок идёт, остаётся не меньше целого окна восстановления от мига,
-   * когда ядро снова пошло ({@code resumedAt}), а пустота комнаты считается от него же.
-   *
-   * <p>Срок, которому и так идти дольше окна (вход во встречу — {@code join-seconds}), остаётся
-   * своим: прощение сроков не укорачивает. И оно не навсегда — кто не вернулся и за новое окно,
-   * выходит обычным проходом.
-   *
-   * <p>Участникам об этом не говорится ({@code room.changed} не уходит): для них не изменилось
-   * ничего, кроме того, что их не вывели. Комната пишется, только если срок действительно сдвинулся
-   * — иначе каждый перезапуск ядра переписывал бы все комнаты разом.
-   *
-   * <p>ОДИН ПРОСТОЙ — ОДНО ПРОЩЕНИЕ. Всё считается от {@code resumedAt}, а не от «сейчас»: повтор с
-   * тем же мигом ничего не сдвигает и комнату не пишет. Когда пустота считалась от «сейчас», каждый
-   * повторный вызов переписывал пустую комнату — раз в секунду, пока простой не отмечен.
-   *
-   * <p>Завершённая встреча не трогается: сроков восстановления в ней нет, а по её {@code
-   * emptySince} считается срок хранения ({@link RoomState#lastSeenAt}) — каждый перезапуск ядра
-   * начинал бы неделю тишины заново, и сохранённая встреча не уходила бы никогда.
-   *
-   * @param resumedAt когда ядро снова пошло, по настенным часам
-   * @return сдвинулся ли хоть один срок
-   */
-  @Transactional
-  public boolean forgive(String id, long resumedAt) {
-    RoomState room;
-    try {
-      room = service.lock(id);
-    } catch (Problem missing) {
-      // Комнату убрали между чтением списка и этим проходом — прощать некому.
-      return false;
-    }
-    if (room.closedAt != null) return false;
-    long window = resumedAt + config.recoverySeconds() * 1000L;
-    boolean moved = false;
-    for (var m : room.members.values())
-      if (m.recoveryDeadline != null && m.recoveryDeadline < window) {
-        m.recoveryDeadline = window;
-        moved = true;
-      }
-    if (room.emptySince != null && room.emptySince < resumedAt) {
-      room.emptySince = resumedAt;
-      moved = true;
-    }
-    if (moved) rooms.save(room, service.now());
-    return moved;
-  }
-
   @Transactional
   public void sweepRoom(String id) {
     var room = service.lock(id);
     long now = service.now();
-    // Ядро стояло, и простой ещё не прощён (`Heartbeat`): срок восстановления и срок пустой комнаты
-    // вышли, пока вернуться было некуда, — по ним сейчас никого не выводим и комнату не закрываем.
-    // Спрашиваем после чтения времени: заморозка между двумя чтениями тогда не во вред.
-    boolean stalled = heartbeat.stalled();
     boolean changed = false;
     // Отдельно от `changed`: не всякая правка состояния — новость для участников. Истёкшее
     // приглашение видно только серверу, и рассылать ради него `room.changed` незачем — а вот
     // сохранить надо, иначе следующий проход вычистит его заново, и так каждую секунду.
     boolean dirty = false;
     for (var m : room.members.values()) {
-      if (!stalled && m.mediaAllowed() && m.recoveryDeadline != null && now >= m.recoveryDeadline) {
+      // Срок — как он действует сейчас (`Heartbeat`): вышедший, пока ядро стояло, даёт человеку
+      // целое окно от возобновления. В комнате при этом записан прежний, его не переписываем.
+      if (m.mediaAllowed()
+          && m.recoveryDeadline != null
+          && now >= heartbeat.deadline(m.recoveryDeadline, now)) {
         m.status = EXPIRED;
         m.generation++;
         m.recoveryDeadline = null;
@@ -497,11 +442,12 @@ public class Lifecycle {
       // нужны те же пять минут), пустая — как всегда, от создания.
       if ((!room.everConnected
               && now - (occupied ? opened : room.createdAt) >= config.unusedRoomSeconds() * 1000L)
-          || (!stalled
-              && !occupied
+          // Пустота — тоже не раньше возобновления ядра: пока оно стояло, вернуться было некуда.
+          || (!occupied
               && room.everConnected
               && room.emptySince != null
-              && now - room.emptySince >= config.emptyRoomSeconds() * 1000L)) {
+              && now - heartbeat.since(room.emptySince, now)
+                  >= config.emptyRoomSeconds() * 1000L)) {
         service.close(room, room.everConnected ? "empty" : "unused");
         changed = true;
       } else if (ceiling(room, opened, now)) changed = true;

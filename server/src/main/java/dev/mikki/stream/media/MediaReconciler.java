@@ -5,6 +5,7 @@ import dev.mikki.stream.room.*;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,7 +31,7 @@ public class MediaReconciler {
 
   private static final Logger log = LoggerFactory.getLogger(MediaReconciler.class);
 
-  /** Пульс прохода сроков: по нему видно, что ядро стояло, — почему, в самом классе. */
+  /** Пульс ядра: ему проход сроков говорит, что база лежала, — остальное пульс видит сам. */
   private final Heartbeat heartbeat;
 
   public MediaReconciler(
@@ -54,121 +55,68 @@ public class MediaReconciler {
     this.grace = new ScreenGrace(config.media().quality().settle().toMillis());
   }
 
-  /**
-   * Сколько раз прощение простоя начинается заново, если ядро встаёт снова, не дойдя до конца.
-   *
-   * <p>Заморозки ходят пачками. Машина, которая встаёт на каждом шаге, прощала бы вечно — после
-   * пятого раза проход идёт дальше: считать сроки с опозданием лучше, чем не считать вовсе.
-   */
-  static final int FORGIVE_RESTARTS = 5;
+  /** Не чаще раза в столько — строка журнала о комнате, которую не удаётся пройти. */
+  public static final long SKIP_WARN_MS = 60_000;
+
+  /** Когда о комнате, которую не удалось пройти, в последний раз писали в журнал. */
+  private final Map<String, Long> skipWarnedAt = new HashMap<>();
+
+  /** С какого мига список комнат не читается из базы; {@code null} — читается. */
+  private Long databaseDownSince;
 
   /**
-   * Секундный проход сроков — и он же пульс ядра ({@link Heartbeat}, 05.12.2026).
+   * Секундный проход сроков.
    *
-   * <p>Ядро стояло (или только что запущено) — сначала простой прощается всем комнатам ({@link
-   * Lifecycle#forgive}), и только потом сроки считаются. Отметка пульса — после каждой комнаты, а
-   * не раз за проход, по двум причинам. Заморозка застаёт проход и посередине: комнаты, пройденные
-   * до неё, в следующем проходе остались бы без прощения. А проход по многим комнатам сам длится
-   * секунды, и с отметкой раз за проход его хвост всегда выглядел бы «простоем».
-   *
-   * <p>ОДНА БОЛЬНАЯ КОМНАТА ПРОХОД НЕ ОСТАНАВЛИВАЕТ. Комната, которую не удалось простить или
+   * <p>ОДНА БОЛЬНАЯ КОМНАТА ПРОХОД НЕ ОСТАНАВЛИВАЕТ (05.12.2026). Комната, которую не удалось
    * пройти (снимок не читается, замок строки не дождались), — строка в журнале, и дальше следующая.
-   * Иначе на ней кончалось бы всё: остальные не проходятся, пульс не отмечается, сторож держит
-   * сроки во всём ядре — призраки в {@code RECOVERING} не уходят, пустые комнаты не закрываются.
+   * Раньше на ней кончался весь проход: комнаты после неё не проходились, пока она не починится.
+   * Строка — не чаще раза в минуту на комнату: больная надолго не должна писать в журнал каждую
+   * секунду.
+   *
+   * <p>БАЗА ЛЕЖАЛА — ЭТО ТОЖЕ ПРОСТОЙ. Процесс при этом шёл, и пульс ({@link Heartbeat}) простоя не
+   * видел, но вернуться во встречу было нельзя точно так же. Список комнат не читался дольше порога
+   * — с первого удачного чтения сроки считаются от возобновления. Только отказ чтения: медленный,
+   * но удачный проход — не простой, иначе одна комната, ждущая замок, отодвигала бы сроки всем и
+   * каждый раз.
    */
   @Scheduled(fixedDelay = 1000)
   public void deadlines() {
     // Окно технических работ — до комнат: они сверяются с ним в том же проходе.
     windows.tick();
-    var ids = repository.ids();
-    pulse(ids);
+    List<String> ids;
+    try {
+      ids = repository.ids();
+    } catch (RuntimeException e) {
+      if (databaseDownSince == null) databaseDownSince = rooms.now();
+      throw e;
+    }
+    if (databaseDownSince != null) {
+      long now = rooms.now();
+      long down = now - databaseDownSince;
+      databaseDownSince = null;
+      if (down > Heartbeat.STALL_MS) {
+        heartbeat.resume(now);
+        log.warn("Rooms could not be read for {} s: deadlines count from now", down / 1000);
+      }
+    }
     for (var id : ids) {
       try {
         lifecycle.sweepRoom(id);
       } catch (RuntimeException e) {
-        log.warn(
-            "Deadline pass skipped room {}: {}: {}",
-            id,
-            e.getClass().getSimpleName(),
-            e.getMessage());
+        skipped(id, e);
       }
-      pulse(ids);
     }
+    if (!skipWarnedAt.isEmpty()) skipWarnedAt.keySet().retainAll(new HashSet<>(ids));
     lifecycle.sweepLedger();
   }
 
-  /**
-   * Ядро шло — отметить пульс; стояло — сначала простить простой всем комнатам, потом отметить.
-   *
-   * <p>Прощать или нет, проход решает по самой тишине, а не по тому, держит ли ещё сторож ({@link
-   * Heartbeat#stalled}): проход, вернувшийся после предела снисхождения, всё равно прощает тех,
-   * кого до него не вывели. Отметка ставится мигом, взятым ДО проверки: заморозка между проверкой и
-   * отметкой иначе спряталась бы за свежей отметкой.
-   */
-  private void pulse(List<String> ids) {
-    var at = heartbeat.mark();
-    Long silent = heartbeat.silence(at);
-    if (silent == null || silent > Heartbeat.STALL_MS) at = forgive(ids, at, silent);
-    heartbeat.beat(at);
-  }
-
-  /**
-   * Простить простой всем комнатам.
-   *
-   * <p>ЗАМОРОЗКА ПОСРЕДИ ПРОЩЕНИЯ — НАЧАТЬ ЗАНОВО. Ядро проснулось, простило первую комнату (срок —
-   * через окно) и встало ещё на сорок секунд: срок первой комнаты снова вышел, а простой после
-   * последней комнаты был бы отмечен как прощённый — и проход вывел бы людей первой комнаты.
-   * Поэтому между шагами меряется тишина теми же двумя часами, и шаг длиннее порога — это новый
-   * простой: миг, от которого считаются сроки, берётся заново, и комнаты прощаются с первой.
-   *
-   * @return миг после последнего шага — им и отмечается пульс
-   */
-  private Heartbeat.Mark forgive(List<String> ids, Heartbeat.Mark step, Long silent) {
-    var forgiven = new HashSet<String>();
-    int restarts = 0;
-    boolean gaveUp = false;
-    boolean again;
-    do {
-      again = false;
-      long resumedAt = rooms.now();
-      for (var id : ids) {
-        try {
-          if (lifecycle.forgive(id, resumedAt)) forgiven.add(id);
-        } catch (RuntimeException e) {
-          log.warn(
-              "Deadlines of room {} were not restarted: {}: {}",
-              id,
-              e.getClass().getSimpleName(),
-              e.getMessage());
-        }
-        var next = heartbeat.mark();
-        boolean frozen = Heartbeat.between(step, next) > Heartbeat.STALL_MS;
-        step = next;
-        if (!frozen) continue;
-        if (restarts < FORGIVE_RESTARTS) {
-          restarts++;
-          again = true;
-          break;
-        }
-        gaveUp = true;
-      }
-    } while (again);
-    if (silent == null)
-      log.warn(
-          "First deadline pass after start: deadlines restarted in {} of {} rooms",
-          forgiven.size(),
-          ids.size());
-    else
-      log.warn(
-          "Core was stalled for {} s: deadlines restarted in {} of {} rooms",
-          silent / 1000,
-          forgiven.size(),
-          ids.size());
-    if (gaveUp)
-      log.warn(
-          "Core keeps stalling while deadlines are restarted: went on after {} restarts",
-          FORGIVE_RESTARTS);
-    return step;
+  private void skipped(String id, RuntimeException e) {
+    long now = rooms.now();
+    Long warned = skipWarnedAt.get(id);
+    if (warned != null && now >= warned && now - warned < SKIP_WARN_MS) return;
+    skipWarnedAt.put(id, now);
+    log.warn(
+        "Deadline pass skipped room {}: {}: {}", id, e.getClass().getSimpleName(), e.getMessage());
   }
 
   /**
