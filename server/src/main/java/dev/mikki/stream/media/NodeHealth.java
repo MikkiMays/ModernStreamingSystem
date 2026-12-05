@@ -96,10 +96,12 @@ public class NodeHealth {
   static final int MISSES_WITHOUT_PEOPLE = 4;
 
   /**
-   * «Недоступен» — не раньше чем через столько молчания от первого промаха: пауза магистрали на 2–3
-   * с — ещё не повод уводить новые встречи (05.12.2026).
+   * «Недоступен» — не раньше чем через столько молчания от первого промаха (05.12.2026). Это только
+   * «новые встречи — мимо»: решать надо быстро, и при настоящем шаге опроса молчащего узла (≈ 3 с:
+   * таймаут 1 с и пауза 2 с) узел недоступен уже на втором промахе. Защищает от двух промахов,
+   * догнавших друг друга за доли секунды, а не от коротких пауз — те стоят только новых встреч.
    */
-  public static final long UNREACHABLE_AFTER_MS = 4_000;
+  public static final long UNREACHABLE_AFTER_MS = 2_500;
 
   /**
    * Правило A — не раньше чем через столько молчания от первого промаха: кворум жалоб на полосу,
@@ -120,6 +122,11 @@ public class NodeHealth {
    * Правило A считает жалобы этой полосы промахов: пришедшие не раньше чем за столько до первого
    * промаха. Старые отметки (человек давно переподключается, возврат потерялся) с паузой магистрали
    * на 3–4 с — это «недоступен», а не мёртвый узел (§5.2).
+   *
+   * <p>«Первый промах» здесь — начало эпизода молчания ({@code State.episodeSince}), а не полосы,
+   * которую перезапускает возобновление ядра (05.12.2026): жалобу клиент шлёт раз на эпизод ({@code
+   * media.stall} ≈ 5 с, {@code media.lost} ≈ 9 с), и окно от перезапущенной полосы отбросило бы
+   * жалобы, пришедшие до простоя ядра, — правило A не сработало бы уже никогда.
    */
   static final long STREAK_SLACK_MS = 5000;
 
@@ -159,13 +166,25 @@ public class NodeHealth {
   /** Опрос узлов и оценка по жалобам — вне потока запроса и вне планировщика. */
   private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
+  /** Эпизода молчания нет. */
+  private static final long NONE = Long.MIN_VALUE;
+
   static final class State {
     final AtomicInteger up = new AtomicInteger(1);
     final AtomicInteger reachable = new AtomicInteger(1);
     final AtomicInteger rooms = new AtomicInteger();
     final AtomicInteger participants = new AtomicInteger();
     volatile int failures;
+
+    /** Первый промах полосы: от него — число промахов и пороги по времени. */
     volatile long since;
+
+    /**
+     * Первый промах эпизода молчания: от него — окно жалоб правила A. Снимается только ответом
+     * узла; возобновление ядра его не трогает (05.12.2026). {@code NONE} — узел отвечает.
+     */
+    volatile long episodeSince = NONE;
+
     volatile long peopleAt;
     NodeExporter.Sample sample;
     double cpu = Double.NaN;
@@ -292,6 +311,7 @@ public class NodeHealth {
     } else if (state.reachable.get() == 0)
       log.info("Media node {} answers again after {} s", node.id(), (now - state.since) / 1000);
     state.failures = 0;
+    state.episodeSince = NONE;
     state.up.set(1);
     if (state.reachable.compareAndSet(0, 1)) nodes.unreachable(node.id(), false);
     // Правило C: магистраль отвечает, а люди узла давно без медиа. Снимки комнат (все комнаты базы)
@@ -315,6 +335,7 @@ public class NodeHealth {
     // Вызов, начатый до простоя ядра, отказывает сразу после него — этот промах тоже не в счёт.
     if (outlived(node, state, now)) return;
     if (state.failures == 0) state.since = now;
+    if (state.episodeSince == NONE) state.episodeSince = now;
     state.failures++;
     if (state.failures >= MISSES_WITH_PEOPLE
         && now - state.since >= UNREACHABLE_AFTER_MS
@@ -336,6 +357,10 @@ public class NodeHealth {
    * новой полосе (05.12.2026). Пульс спрашивается на каждом промахе, а не только при идущей полосе:
    * первый вопрос после запуска ядра и есть его начало, и задать его должен первый промах, а не
    * второй. Мёртвый узел остаётся мёртвым, пока не ответит; «недоступен» тоже снимает только ответ.
+   *
+   * <p>Заново начинаются только число промахов и отсчёт порогов по времени. Начало эпизода ({@code
+   * episodeSince}) остаётся: жалобы людей, пришедшие до простоя ядра, говорят об узле, а не о ядре,
+   * и повторно клиент их не пришлёт ({@link #STREAK_SLACK_MS}).
    *
    * @return полоса начата заново
    */
@@ -379,7 +404,8 @@ public class NodeHealth {
     // (правило A), промахов стало ровно столько, сколько нужно правилу B, молчание впервые дошло
     // до порога правила B (последнее чтение было раньше него), или узел давно молчит и люди могли
     // разойтись (раз в RECHECK_MS). Длинный обрыв магистрали без жалоб не читает базу каждые 2 с.
-    long from = state.since - STREAK_SLACK_MS;
+    // Окно жалоб — от начала эпизода молчания, а не от перезапущенной полосы (STREAK_SLACK_MS).
+    long from = state.episodeSince - STREAK_SLACK_MS;
     long emptyAt = state.since + DEAD_EMPTY_AFTER_MS;
     boolean reports = losses.since(node.id(), null, from, now) > 0;
     boolean timeMet = now >= emptyAt && state.peopleAt < emptyAt;

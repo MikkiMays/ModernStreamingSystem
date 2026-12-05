@@ -732,7 +732,7 @@ class NodeHealthTest {
   }
 
   @Test
-  void unreachableNeedsTwoMissesAndFourSecondsOfSilence() {
+  void unreachableNeedsTwoMissesAndAStretchOfSilenceBetweenThem() {
     when(media.onNode("hel")).thenReturn(four);
     answer(0);
     miss(3000);
@@ -752,17 +752,19 @@ class NodeHealthTest {
     answer(0);
     for (long at = 3000; at <= 21000; at += 2000) miss(at);
     verify(nodes, never()).down("hel", true);
-    // Ядро стояло и пошло в 22 с; вызов, начатый до простоя, отказал сразу — полоса заново, и этот
-    // промах её не начинает. Без этого промах в 22 с дал бы 20 с молчания — узел «мёртв».
-    resumed.set(22000);
-    miss(22000);
+    // Ядро стояло и пошло в 23 с; вызов, начатый до простоя, отказал сразу — полоса заново, и этот
+    // промах её не начинает. Без этого промах в 23 с — двенадцатый и 20 с молчания от первого (3
+    // с):
+    // узел был бы «мёртв».
+    resumed.set(23000);
+    miss(23000);
     verify(nodes, never()).down("hel", true);
     assertThat(output).containsOnlyOnce("starts over");
-    // Новая полоса — с промаха в 24 с: 20 с ей исполнится только в 44 с.
-    for (long at = 24000; at <= 42000; at += 2000) miss(at);
+    // Новая полоса — с промаха в 25 с: 20 с ей исполнится только в 45 с.
+    for (long at = 25000; at <= 43000; at += 2000) miss(at);
     verify(nodes, never()).down("hel", true);
     assertThat(output).containsOnlyOnce("starts over");
-    miss(44000);
+    miss(45000);
     verify(nodes).down("hel", true);
   }
 
@@ -792,6 +794,86 @@ class NodeHealthTest {
     answer(0);
     for (long at = 3000; at <= 31000; at += 2000) miss(at);
     verify(media, atMost(3)).onNode("hel");
+    verify(nodes, never()).down("hel", true);
+  }
+
+  // ——— Окно жалоб — от начала эпизода молчания; шаг опроса молчащего узла ≈ 3 с (05.12.2026) ———
+
+  @Test
+  void complaintsSentBeforeACoreStallStillKillTheNodeAfterTheStreakRestarts() {
+    // Узел умер в 0 с. Опрос молчащего узла — раз в ≈ 3 с (таймаут 1 с и пауза 2 с): промахи в 3 и
+    // 6 с. Клиенты жалуются раз на эпизод: подсказка в 5 с, переподключение SDK в 8 с. Потом ядро
+    // стоит с 8,5 до 20 с; вызов, начатый в 8 с, отказывает при возобновлении — полоса заново.
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    miss(3000);
+    losses.stall("hel", "a", 5000);
+    losses.stall("hel", "b", 5000);
+    health.reassess(hel, 5000);
+    miss(6000);
+    losses.lost("hel", "a", 8000);
+    losses.lost("hel", "b", 8000);
+    health.reassess(hel, 8000);
+    verify(nodes, never()).down("hel", true);
+    resumed.set(20000);
+    miss(20000);
+    // Новая полоса — с 23 с; на 26 с ей 3 с — мало, на 29 с — 6 с и три промаха: жалобы этого
+    // эпизода (до простоя) решают.
+    miss(23000);
+    miss(26000);
+    verify(nodes, never()).down("hel", true);
+    miss(29000);
+    verify(nodes).down("hel", true);
+    verify(media).evacuate("hel");
+  }
+
+  @Test
+  void complaintsOlderThanTheEpisodeDoNotCountAfterTheStreakRestarts() {
+    // Те же простой ядра и перезапуск полосы, но «a» и «b» жаловались задолго до этого эпизода.
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    losses.lost("hel", "a", 1000);
+    losses.lost("hel", "b", 1500);
+    for (long at = 2000; at <= 10000; at += 2000) answer(at);
+    miss(13000);
+    miss(16000);
+    resumed.set(30000);
+    miss(30000);
+    for (long at = 33000; at <= 60000; at += 3000) miss(at);
+    verify(nodes, never()).down("hel", true);
+    verify(media, never()).evacuate("hel");
+  }
+
+  @Test
+  void anAnswerEndsTheEpisode_complaintsOfTheFirstSilenceDoNotCountForTheNext() {
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    miss(3000);
+    losses.lost("hel", "a", 5000);
+    losses.lost("hel", "b", 5000);
+    health.reassess(hel, 5000);
+    miss(6000);
+    // Узел ответил — эпизод кончился, хотя отметки «a» и «b» ещё живы.
+    answer(8000);
+    // Второе молчание с 14 с: окно жалоб с 9 с, отметки 5 с — старше.
+    for (long at = 14000; at <= 26000; at += 3000) miss(at);
+    verify(nodes, never()).down("hel", true);
+    verify(media, never()).evacuate("hel");
+  }
+
+  @Test
+  void unreachableAtTheSecondMissOfTheRealPollingCadence() {
+    when(media.onNode("hel")).thenReturn(four);
+    // Один промах — не «недоступен».
+    answer(0);
+    miss(3000);
+    answer(5000);
+    verify(nodes, never()).unreachable("hel", true);
+    // Второй промах через ≈ 3 с после первого — уже «недоступен»: новые встречи — мимо.
+    miss(8000);
+    verify(nodes, never()).unreachable("hel", true);
+    miss(11000);
+    verify(nodes).unreachable("hel", true);
     verify(nodes, never()).down("hel", true);
   }
 }
