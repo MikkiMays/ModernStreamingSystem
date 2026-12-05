@@ -119,16 +119,28 @@ class OneRefusalDoesNotStopTheQueue(unittest.TestCase):
         start = clock.now
         attempts = []
         # Шаг — минута, три с половиной часа: попытки только по истечении своей отсрочки.
-        for minute in range(0, 211):
-            clock.now = start + 60 * minute
-            before = len(sent)
-            with self.assertLogs("cord_services.support", "WARNING"):
+        with self.assertLogs("cord_services.support", "WARNING") as logs:
+            for minute in range(0, 211):
+                clock.now = start + 60 * minute
+                before = len(sent)
                 asyncio.run(relay.deliver())
-            if len(sent) > before:
-                attempts.append(minute)
+                if len(sent) > before:
+                    attempts.append(minute)
         gaps = [b - a for a, b in zip(attempts, attempts[1:])]
         self.assertEqual(gaps[:4], [5, 10, 20, 40])
         self.assertEqual(set(gaps[4:]), {60})
+        # Предупреждение — только на кругах с попыткой, а не на каждом из 211.
+        self.assertEqual(len(logs.output), len(attempts))
+
+    def test_the_backoff_counter_stops_growing_at_the_cap(self):
+        _, _, clock, relay = self.relay([ticket(1)], lambda data: True)
+        with self.assertLogs("cord_services.support", "WARNING"):
+            for _ in range(1000):
+                asyncio.run(relay.deliver())
+                clock.now += 3600
+        failures, retry_at = relay.backoff["1-id"]
+        self.assertLessEqual(failures, 5)
+        self.assertEqual(retry_at - (clock.now - 3600), 3600)
 
     def test_success_clears_the_backoff(self):
         refusing = {"on": True}
@@ -147,19 +159,30 @@ class OneRefusalDoesNotStopTheQueue(unittest.TestCase):
         self.assertEqual(set(relay.backoff), {"1-id", "2-id"})
         # Обращение ушло из очереди иначе (отметили на «Активности») — память о нём не нужна.
         core.outbox = [ticket(2)]
-        with self.assertLogs("cord_services.support", "WARNING"):
-            asyncio.run(relay.deliver())
+        asyncio.run(relay.deliver())
         self.assertEqual(set(relay.backoff), {"2-id"})
 
-    def test_the_waiting_ones_are_counted_in_the_same_warning(self):
-        _, _, clock, relay = self.relay([ticket(1), ticket(2)], lambda data: True)
+    def test_waiting_alone_is_silent_and_counted_when_a_new_refusal_comes(self):
+        core, _, clock, relay = self.relay([ticket(1)], lambda data: True)
         with self.assertLogs("cord_services.support", "WARNING"):
             asyncio.run(relay.deliver())
         clock.now += 60
+        with self.assertNoLogs("cord_services.support", "WARNING"):
+            self.assertEqual(asyncio.run(relay.deliver()), 0)
+        # Новое обращение не принято, первое ещё ждёт — одно предупреждение с обоими числами.
+        core.outbox = [ticket(1), ticket(2)]
         with self.assertLogs("cord_services.support", "WARNING") as logs:
             self.assertEqual(asyncio.run(relay.deliver()), 0)
         self.assertEqual(len(logs.output), 1)
-        self.assertIn("не донесены: 2 (из них ждут отсрочки: 2)", logs.output[0])
+        self.assertIn("не донесены: 2 (из них ждут отсрочки: 1)", logs.output[0])
+
+    def test_a_permanent_refusal_warns_once_in_ten_passes_within_its_backoff(self):
+        _, _, clock, relay = self.relay([ticket(1)], lambda data: True)
+        with self.assertLogs("cord_services.support", "WARNING") as logs:
+            for _ in range(10):
+                asyncio.run(relay.deliver())
+                clock.now += 20
+        self.assertEqual(len(logs.output), 1)
 
     def test_no_warning_when_everything_went(self):
         _, _, _, relay = self.relay([ticket(1)], lambda data: False)
@@ -178,6 +201,24 @@ class CoreFailures(unittest.TestCase):
 
         with self.assertRaises(HTTPException):
             asyncio.run(SupportRelay(send, DownCore()).deliver())
+
+    def test_a_failed_mark_still_reports_the_refusals_of_its_pass(self):
+        class MarkFails(FakeCore):
+            async def request(self, method, path, data=None, credential=None, headers=None):
+                if path.endswith("/sent"):
+                    raise HTTPException(503, "Сервер встречи временно недоступен")
+                return await super().request(method, path, data, credential, headers)
+
+        async def send(method, data):
+            if data["text"].endswith("1"):
+                raise HTTPException(503, "Telegram отклонил запрос")
+
+        relay = SupportRelay(send, MarkFails([ticket(1), ticket(2)]))
+        with self.assertLogs("cord_services.support", "WARNING") as logs:
+            with self.assertRaises(HTTPException):
+                asyncio.run(relay.deliver())
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("не донесены: 1 (из них ждут отсрочки: 0)", logs.output[0])
 
     def test_a_sent_but_unmarked_ticket_is_not_sent_twice(self):
         class MarkFails(FakeCore):

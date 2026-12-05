@@ -76,42 +76,48 @@ class SupportRelay:
         self.backoff = {k: v for k, v in self.backoff.items() if k in present}
         self.unmarked &= present
         done = failed = waiting = 0
-        for ticket in pending:
-            number = ticket["id"]
-            if number not in self.unmarked:
-                failures, retry_at = self.backoff.get(number, (0, 0.0))
-                if failures and self.clock() < retry_at:
-                    waiting += 1
-                    continue
-                try:
-                    await self.send(
-                        "sendMessage",
-                        {
-                            "chat_id": ticket["chat"],
-                            "text": ticket["text"],
-                            "disable_web_page_preview": True,
-                            "reply_markup": keyboard(number),
-                        },
-                    )
-                except Exception:
-                    # Отказ Telegram и обрыв связи с ним — одинаково дело этого обращения.
-                    failures += 1
-                    delay = min(BACKOFF * 2 ** (failures - 1), BACKOFF_MAX)
-                    self.backoff[number] = (failures, self.clock() + delay)
-                    failed += 1
-                    continue
-                self.backoff.pop(number, None)
-                self.unmarked.add(number)
-            await self.core.request("POST", f"/internal/support/{number}/sent")
-            self.unmarked.discard(number)
-            done += 1
-        if failed or waiting:
+        try:
+            for ticket in pending:
+                number = ticket["id"]
+                if number not in self.unmarked:
+                    failures, retry_at = self.backoff.get(number, (0, 0.0))
+                    if failures and self.clock() < retry_at:
+                        waiting += 1
+                        continue
+                    try:
+                        await self.send(
+                            "sendMessage",
+                            {
+                                "chat_id": ticket["chat"],
+                                "text": ticket["text"],
+                                "disable_web_page_preview": True,
+                                "reply_markup": keyboard(number),
+                            },
+                        )
+                    except Exception:
+                        # Отказ Telegram и обрыв связи с ним — одинаково дело этого обращения. Счётчик
+                        # растёт, пока отсрочка не дошла до часа: дальше расти ему незачем.
+                        if not failures or BACKOFF * 2 ** (failures - 1) < BACKOFF_MAX:
+                            failures += 1
+                        delay = min(BACKOFF * 2 ** (failures - 1), BACKOFF_MAX)
+                        self.backoff[number] = (failures, self.clock() + delay)
+                        failed += 1
+                        continue
+                    self.backoff.pop(number, None)
+                    self.unmarked.add(number)
+                await self.core.request("POST", f"/internal/support/{number}/sent")
+                self.unmarked.discard(number)
+                done += 1
+        finally:
+            # Только на круге с новой неудачей (05.12.2026): обращение, которое Telegram не примет никогда,
+            # иначе писало бы строку каждые 20 секунд. И даже если круг прервала отметка в ядре.
             # Ни текста отказа (в нём может оказаться адрес с токеном бота), ни текста обращения.
-            log.warning(
-                "Обращения в поддержку не донесены: %s (из них ждут отсрочки: %s)",
-                failed + waiting,
-                waiting,
-            )
+            if failed:
+                log.warning(
+                    "Обращения в поддержку не донесены: %s (из них ждут отсрочки: %s)",
+                    failed + waiting,
+                    waiting,
+                )
         return done
 
     async def run(self):
