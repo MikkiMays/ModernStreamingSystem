@@ -1,0 +1,505 @@
+#!/usr/bin/env bash
+# Шлюз сигналинга без ядра (05.12.2026): `/rtc` проходит к SFU, когда ядро не отвечает, и не проходит, когда ядро
+# отказало.
+#
+# Поднимает Caddy с настоящим `infra/Caddyfile.node` (шлюз-лайт медиаузла) и с `infra/Caddyfile` (шлюз узла
+# управления) — по очереди, каждый в своём контейнере без сети (`--network none`). Заглушки ядра и SFU и клиент —
+# одна программа на Python во втором контейнере, который делит с шлюзом сетевое пространство (`--network
+# container:…`): все адреса — 127.0.0.1 внутри него, наружу ничего не открыто, на портах этой машины ничего не
+# слушает. Клиент ходит через PROXY protocol, как edge (`scripts/smoke.mjs`): без заголовка PROXY шлюз соединение
+# не примет.
+#
+# Случаи для каждого шлюза: ядро 2xx — к SFU; 5xx, выключено, рвёт соединение, молчит дольше 2 с — тоже к SFU и с
+# `X-Cord-Auth: skipped`; остальные коды (3xx, 4xx), в том числе медленный 403, — клиенту как есть, SFU не
+# тронут; SFU выключен — клиенту 5xx без петли; запрос к ядру тот же, что слал `forward_auth` (токен — только в
+# `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде.
+#
+#   bash infra/caddy-node-test.sh
+#   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
+#   CONTROL_GATEWAY_IMAGE=modern-streaming-gateway bash infra/caddy-node-test.sh   # шлюз управления — образ compose
+#   CADDY_TEST_ONLY=node bash infra/caddy-node-test.sh                      # только один шлюз: node | control
+#   CADDY_TEST_VERBOSE=1 bash infra/caddy-node-test.sh                      # плюс запрос к ядру и ответы не-/rtc
+#
+# Выход 0 — все случаи сошлись. Секреты здесь выдуманные: настоящий `.env` не читается.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+image="${GATEWAY_IMAGE:-caddy:2.11.3-alpine}"
+control_image="${CONTROL_GATEWAY_IMAGE:-$image}"
+stub_image="${STUB_IMAGE:-python:3.12-alpine}"
+only="${CADDY_TEST_ONLY:-}"
+verbose="${CADDY_TEST_VERBOSE:-0}"
+work="$(mktemp -d)"
+tag="caddy-node-test-$$-$RANDOM"
+containers=()
+cleanup() {
+  for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
+chmod 755 "$work"
+
+# Заглушки и клиент. Ядро и SFU — сырые сокеты: так видно ровно то, что пришло по проводу, и ядро можно «выключить»
+# (порт закрыт — отказ в соединении), «оборвать» (принять и закрыть) или «заморозить» (принять и молчать).
+cat >"$work/driver.py" <<'PY'
+import base64, hashlib, os, socket, sys, threading, time
+
+kind, gw_port, core_port, host, rtc_host, secret, node = sys.argv[1:8]
+gw_port, core_port = int(gw_port), int(core_port)
+verbose = os.environ.get("VERBOSE") == "1"
+SFU_PORT = 7880
+CLIENT_IP = "203.0.113.7"
+TOKEN = "lk-token.CORDTESTTOKEN.sig"
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+PUBLIC_URL = "https://cord.test"
+RTC_PATH = f"/rtc?access_token={TOKEN}&auto_subscribe=1"
+
+
+def read_head(conn):
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    headers = []
+    for line in lines[1:]:
+        if ":" in line:
+            name, value = line.split(":", 1)
+            headers.append((name.strip(), value.strip()))
+    return lines[0], headers, rest
+
+
+def hget(headers, name):
+    values = [v for k, v in headers if k.lower() == name.lower()]
+    return ",".join(values) if values else None
+
+
+def recv_exact(conn, n, buf=b""):
+    while len(buf) < n:
+        chunk = conn.recv(65536)
+        if not chunk:
+            raise EOFError("closed")
+        buf += chunk
+    return buf
+
+
+def read_frame(conn, buf=b""):
+    buf = recv_exact(conn, 2, buf)
+    opcode, length, masked = buf[0] & 0x0F, buf[1] & 0x7F, buf[1] & 0x80
+    assert length < 126
+    need = 2 + (4 if masked else 0) + length
+    buf = recv_exact(conn, need, buf)
+    if masked:
+        mask, data = buf[2:6], buf[6:need]
+        data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+    else:
+        data = buf[2:need]
+    return opcode, data
+
+
+class Stub:
+    """Сервер на 127.0.0.1:port; handler(log, conn) обслуживает одно соединение.
+
+    Поведение и журнал — общие для всех экземпляров одной роли (state): поток accept прежнего экземпляра, если он
+    ещё не проснулся после закрытия, обслужит соединение так же, как новый, и случаи не перепутаются.
+    """
+
+    def __init__(self, port, handler, state):
+        self.handler, self.state = handler, state
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", port))
+        self.sock.listen(64)
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        try:
+            self.handler(self.state, conn)
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def stop(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
+
+def core_handler(state, conn):
+    mode = state["mode"]
+    if mode.get("reset"):  # принять и оборвать (RST), как магистраль без ядра за ней
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+        return
+    first, headers, _ = read_head(conn)
+    method, target, _ = first.split(" ", 2)
+    state["requests"].append({"method": method, "target": target, "headers": headers})
+    if mode.get("silent"):  # замёрзшее ядро: соединение принято, ответа нет
+        time.sleep(5)
+        return
+    time.sleep(mode.get("delay", 0))
+    status = mode["status"]
+    body = b"" if status in (204, 304) else f"core-says-{status}".encode()
+    head = f"HTTP/1.1 {status} Stub\r\nContent-Type: text/plain\r\nX-Core-Stub: {status}\r\nConnection: close\r\n"
+    if 300 <= status < 400:
+        head += "Location: https://elsewhere.test/\r\n"
+    if status not in (204, 304):
+        head += f"Content-Length: {len(body)}\r\n"
+    conn.sendall(head.encode() + b"\r\n" + body)
+
+
+def sfu_handler(state, conn):
+    first, headers, rest = read_head(conn)
+    method, target, _ = first.split(" ", 2)
+    state["requests"].append({"method": method, "target": target, "headers": headers})
+    if (hget(headers, "Upgrade") or "").lower() == "websocket":
+        key = hget(headers, "Sec-WebSocket-Key") or ""
+        accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
+        conn.sendall((f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Accept: {accept}\r\nX-Sfu: ws\r\n\r\n").encode())
+        opcode, data = read_frame(conn, rest)
+        conn.sendall(bytes([0x80 | opcode, len(data)]) + data)
+        time.sleep(0.3)
+        return
+    body = b"SFU-MARKER"
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Sfu: plain\r\nConnection: close\r\n"
+                 + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+
+
+def request(path, req_host, ws=False, timeout=8.0):
+    """Запрос через шлюз с заголовком PROXY; для ws — рукопожатие и эхо одного кадра."""
+    t0 = time.monotonic()
+    out = {"status": 0, "headers": [], "body": b"", "echo": None, "raw_head": "", "error": None}
+    try:
+        s = socket.create_connection(("127.0.0.1", gw_port), timeout=timeout)
+        s.settimeout(timeout)
+        s.sendall(f"PROXY TCP4 {CLIENT_IP} 127.0.0.1 40000 {gw_port}\r\n".encode())
+        lines = [f"GET {path} HTTP/1.1", f"Host: {req_host}", "User-Agent: cord-caddy-node-test", f"Origin: {PUBLIC_URL}"]
+        key = None
+        if ws:
+            key = base64.b64encode(os.urandom(16)).decode()
+            lines += ["Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", f"Sec-WebSocket-Key: {key}"]
+        else:
+            lines += ["Connection: close"]
+        s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        first, headers, rest = read_head(s)
+        out["raw_head"] = first + "\n" + "\n".join(f"{k}: {v}" for k, v in sorted(headers) if k.lower() != "date")
+        out["status"] = int(first.split(" ")[1]) if first.startswith("HTTP/") else 0
+        out["headers"] = headers
+        out["key"] = key
+        if out["status"] == 101:
+            want = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
+            out["accept_ok"] = hget(headers, "Sec-WebSocket-Accept") == want
+            payload = b"cord-echo"
+            mask = os.urandom(4)
+            s.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+            opcode, data = read_frame(s, rest)
+            out["echo"] = data
+        else:
+            length = hget(headers, "Content-Length")
+            if length is not None:
+                out["body"] = recv_exact(s, int(length), rest)[: int(length)]
+            elif "chunked" in (hget(headers, "Transfer-Encoding") or "").lower():
+                buf = rest
+                while not buf.endswith(b"0\r\n\r\n"):
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                body, data = b"", buf
+                while data:
+                    size_line, _, data = data.partition(b"\r\n")
+                    size = int(size_line, 16)
+                    if size == 0:
+                        break
+                    body, data = body + data[:size], data[size + 2:]
+                out["body"] = body
+            else:
+                buf = rest
+                try:
+                    while True:
+                        chunk = s.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                except socket.timeout:
+                    pass
+                out["body"] = buf
+        s.close()
+    except Exception as exc:  # noqa: BLE001 — любая поломка — это провал случая, а не скрипта
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    out["elapsed"] = time.monotonic() - t0
+    return out
+
+
+def wait_gateway():
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", gw_port), timeout=1).close()
+            return
+        except OSError:
+            time.sleep(0.1)
+    print("шлюз не поднялся", file=sys.stderr)
+    sys.exit(2)
+
+
+results = []
+captured = {}
+
+
+CORE = {"mode": {}, "requests": [], "server": None}
+SFU = {"requests": [], "server": None}
+
+
+def listening(role, port, handler, on):
+    if on and role["server"] is None:
+        role["server"] = Stub(port, handler, role)
+    elif not on and role["server"] is not None:
+        role["server"].stop()
+        role["server"] = None
+
+
+def case(name, core, sfu=True, path=None, ws=False, req_host=None, checks=()):
+    """core: dict поведения ядра или None (выключено). checks: (описание, функция(r, core_reqs, sfu_reqs))."""
+    CORE["mode"] = core or {}
+    CORE["requests"], SFU["requests"] = [], []
+    listening(CORE, core_port, core_handler, core is not None)
+    listening(SFU, SFU_PORT, sfu_handler, sfu)
+    time.sleep(0.05)
+    r = request(path or RTC_PATH, req_host or host, ws=ws)
+    time.sleep(0.2)
+    core_reqs, sfu_reqs = list(CORE["requests"]), list(SFU["requests"])
+    captured[name] = (r, core_reqs, sfu_reqs)
+    failed = []
+    if r["error"] and not any(desc == "ошибка клиента допустима" for desc, _ in checks):
+        failed.append(f"клиент: {r['error']}")
+    for desc, fn in checks:
+        try:
+            ok = fn(r, core_reqs, sfu_reqs)
+        except Exception as exc:  # noqa: BLE001
+            ok, desc = False, f"{desc} ({type(exc).__name__}: {exc})"
+        if not ok:
+            failed.append(desc)
+    results.append((name, failed, r))
+
+
+h = lambda r, n: hget(r["headers"], n)  # noqa: E731
+
+
+def reached_sfu(skipped):
+    checks = [
+        ("ответ SFU 200 SFU-MARKER", lambda r, c, s: r["status"] == 200 and r["body"] == b"SFU-MARKER"),
+        ("SFU получил запрос с токеном в адресе", lambda r, c, s: len(s) == 1 and s[0]["target"] == RTC_PATH),
+        ("Access-Control-Allow-Origin продукта", lambda r, c, s: h(r, "Access-Control-Allow-Origin") == PUBLIC_URL),
+    ]
+    if skipped:
+        checks.append(("X-Cord-Auth: skipped", lambda r, c, s: h(r, "X-Cord-Auth") == "skipped"))
+    else:
+        checks.append(("без X-Cord-Auth", lambda r, c, s: h(r, "X-Cord-Auth") is None))
+    return checks
+
+
+def ws_reached(skipped):
+    checks = [
+        ("101 и верный Sec-WebSocket-Accept", lambda r, c, s: r["status"] == 101 and r.get("accept_ok")),
+        ("эхо кадра от SFU", lambda r, c, s: r["echo"] == b"cord-echo"),
+        ("SFU получил рукопожатие с токеном в адресе", lambda r, c, s: len(s) == 1 and s[0]["target"] == RTC_PATH
+         and (hget(s[0]["headers"], "Upgrade") or "").lower() == "websocket"),
+        ("Access-Control-Allow-Origin продукта", lambda r, c, s: h(r, "Access-Control-Allow-Origin") == PUBLIC_URL),
+    ]
+    if skipped:
+        checks.append(("X-Cord-Auth: skipped", lambda r, c, s: h(r, "X-Cord-Auth") == "skipped"))
+    else:
+        checks.append(("без X-Cord-Auth", lambda r, c, s: h(r, "X-Cord-Auth") is None))
+    return checks
+
+
+def refused(status):
+    body = b"" if status in (204, 304) else f"core-says-{status}".encode()
+    return [
+        (f"клиенту {status}", lambda r, c, s: r["status"] == status),
+        ("тело ядра", lambda r, c, s: r["body"] == body),
+        ("SFU не тронут", lambda r, c, s: len(s) == 0),
+        ("без X-Cord-Auth", lambda r, c, s: h(r, "X-Cord-Auth") is None),
+    ]
+
+
+def within(sec):
+    return (f"ответ не позже {sec} с", lambda r, c, s: r["elapsed"] < sec)
+
+
+wait_gateway()
+
+for status in (200, 204):
+    case(f"ядро {status}", {"status": status}, checks=reached_sfu(False))
+for status in (302, 400, 401, 403, 404, 410, 429):
+    case(f"ядро {status}", {"status": status}, checks=refused(status)
+         + ([("Location ядра", lambda r, c, s: h(r, "Location") == "https://elsewhere.test/")] if status == 302 else []))
+for status in (500, 502, 503, 504):
+    case(f"ядро {status}", {"status": status}, checks=reached_sfu(True))
+case("ядро выключено", None, checks=reached_sfu(True) + [within(3)])
+case("ядро рвёт соединение", {"reset": True}, checks=reached_sfu(True) + [within(3)])
+case("ядро молчит 5 с", {"silent": True}, checks=reached_sfu(True) + [within(3)])
+case("ядро 403 через 1,5 с", {"status": 403, "delay": 1.5}, checks=refused(403))
+case("SFU выключен, ядро 200", {"status": 200}, sfu=False, checks=[
+    ("клиенту 5xx", lambda r, c, s: 500 <= r["status"] < 600),
+    ("ядро спрошено один раз", lambda r, c, s: len(c) == 1),
+    ("без X-Cord-Auth", lambda r, c, s: h(r, "X-Cord-Auth") is None),
+    within(3),
+])
+case("SFU и ядро выключены", None, sfu=False, checks=[
+    ("клиенту 5xx", lambda r, c, s: 500 <= r["status"] < 600),
+    within(3),
+])
+
+
+def core_request_ok(r, c, s):
+    if len(c) != 1:
+        return False
+    q = c[0]
+    hs = q["headers"]
+    want = {
+        "X-Internal-Secret": secret, "X-Real-IP": CLIENT_IP, "X-Media-Token": TOKEN, "X-Media-Node": node,
+        "X-Forwarded-Method": "GET", "Upgrade": "websocket", "Connection": "Upgrade",
+        "Sec-WebSocket-Key": r["key"],
+    }
+    for name, value in want.items():
+        if hget(hs, name) != value:
+            raise AssertionError(f"{name}={hget(hs, name)!r}")
+    if q["method"] != "GET" or q["target"] != "/internal/signaling-auth":
+        raise AssertionError(f"{q['method']} {q['target']}")
+    if hget(hs, "X-Forwarded-Uri") is not None:
+        raise AssertionError("X-Forwarded-Uri")
+    leaks = [k for k, v in hs if TOKEN in v and k.lower() != "x-media-token"]
+    if leaks or TOKEN in q["target"]:
+        raise AssertionError(f"токен в {leaks or 'адресе'}")
+    return True
+
+
+case("запрос к ядру как у forward_auth", {"status": 200}, ws=True, checks=[
+    ("метод, путь, заголовки; токен только в X-Media-Token", core_request_ok)] + ws_reached(False))
+case("WebSocket, ядро 200", {"status": 200}, ws=True, checks=ws_reached(False))
+case("WebSocket, ядро 403", {"status": 403}, ws=True, checks=refused(403))
+case("WebSocket, ядро 503", {"status": 503}, ws=True, checks=ws_reached(True))
+case("WebSocket, ядро выключено", None, ws=True, checks=ws_reached(True) + [within(3)])
+case("WebSocket, ядро молчит", {"silent": True}, ws=True, checks=ws_reached(True) + [within(3)])
+
+not_core = ("ядро не спрошено", lambda r, c, s: len(c) == 0)
+not_sfu = ("SFU не тронут", lambda r, c, s: len(s) == 0)
+if kind == "node":
+    case("не /rtc: /api/v1/ping", None, path="/api/v1/ping", checks=[
+        ("200 и узел в теле", lambda r, c, s: r["status"] == 200 and f'"node":"{node}"'.encode() in r["body"]),
+        ("Access-Control-Allow-Origin *", lambda r, c, s: h(r, "Access-Control-Allow-Origin") == "*"),
+        ("Cache-Control no-store", lambda r, c, s: h(r, "Cache-Control") == "no-store"),
+        not_sfu,
+    ])
+    case("не /rtc: редирект", {"status": 200}, path="/room/abc?x=1", checks=[
+        ("302 на адрес продукта", lambda r, c, s: r["status"] == 302 and h(r, "Location") == f"{PUBLIC_URL}/room/abc?x=1"),
+        not_core, not_sfu,
+    ])
+else:
+    case("не /rtc: /api при выключенном ядре", None, path="/api/v1/x", checks=[
+        ("502 без тела", lambda r, c, s: r["status"] == 502 and r["body"] == b""),
+        ("без X-Cord-Auth", lambda r, c, s: h(r, "X-Cord-Auth") is None),
+        not_sfu,
+    ])
+    case("не /rtc: /api, ядро 503", {"status": 503}, path="/api/v1/x", checks=[
+        ("503 и тело ядра", lambda r, c, s: r["status"] == 503 and r["body"] == b"core-says-503"),
+        not_sfu,
+    ])
+    case("не /rtc: /uploads при выключенном ядре", None, path="/uploads/x", checks=[
+        ("502 без тела", lambda r, c, s: r["status"] == 502 and r["body"] == b""),
+        not_sfu,
+    ])
+    case("не /rtc: /uploads, ядро 503", {"status": 503}, path="/uploads/x", checks=[
+        ("503 и тело ядра", lambda r, c, s: r["status"] == 503 and r["body"] == b"core-says-503"),
+        not_sfu,
+    ])
+    case("имя RTC: WebSocket, ядро 200", {"status": 200}, ws=True, req_host=rtc_host, checks=ws_reached(False))
+    case("имя RTC: WebSocket, ядро выключено", None, ws=True, req_host=rtc_host, checks=ws_reached(True))
+    case("имя RTC: ядро 403", {"status": 403}, req_host=rtc_host, checks=refused(403))
+    case("имя RTC: не /rtc", None, path="/x", req_host=rtc_host, checks=[
+        ("404 без тела", lambda r, c, s: r["status"] == 404 and r["body"] == b""), not_sfu])
+
+width = max(len(name) for name, _, _ in results)
+for name, failed, r in results:
+    mark = "PASS" if not failed else "FAIL"
+    detail = "" if not failed else "  — " + "; ".join(failed) + f" [статус {r['status']}, {r['elapsed']:.1f} с]"
+    print(f"  {mark}  {name.ljust(width)}{detail}")
+
+if verbose:
+    r, c, _ = captured["запрос к ядру как у forward_auth"]
+    print("--- запрос, который получило ядро (WebSocket, ядро 200):")
+    for q in c:
+        print(f"  {q['method']} {q['target']}")
+        for k, v in q["headers"]:
+            print(f"  {k}: {v}")
+    for name, (r, _, _) in captured.items():
+        if name.startswith("не /rtc") or name.startswith("имя RTC: не"):
+            print(f"--- {name}:\n  " + r["raw_head"].replace("\n", "\n  ") + f"\n  тело: {r['body'][:120]!r}")
+
+sys.exit(0 if all(not failed for _, failed, _ in results) else 1)
+PY
+
+fail=0
+summary=()
+# Один шлюз: Caddy в контейнере без сети, рядом — заглушки и клиент в том же сетевом пространстве.
+run() { # имя, образ, Caddyfile, порт шлюза, порт ядра, имя приложения, имя RTC, env...
+  local name="$1" img="$2" file="$3" gw_port="$4" core_port="$5" app_host="$6" rtc_host="$7"
+  shift 7
+  local gw="$tag-gw-$name" env=() status=0
+  for e in "$@"; do env+=(-e "$e"); done
+  echo "== $name: $file в $img"
+  containers+=("$gw")
+  docker run -d --name "$gw" --network none "${env[@]}" \
+    -v "$root/$file:/etc/caddy/Caddyfile:ro" \
+    "$img" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+  containers+=("$tag-drv-$name")
+  docker run --rm --name "$tag-drv-$name" --network "container:$gw" -e "VERBOSE=$verbose" \
+    -v "$work/driver.py:/driver.py:ro" "$stub_image" \
+    python -I /driver.py "$name" "$gw_port" "$core_port" "$app_host" "$rtc_host" \
+    caddy-node-test-secret node-test || status=$?
+  if [ "$status" != 0 ]; then
+    fail=1
+    summary+=("$name: FAIL")
+    echo "-- журнал шлюза $name (хвост):" >&2
+    docker logs "$gw" 2>&1 | tail -n 15 >&2 || true
+  else
+    summary+=("$name: PASS")
+  fi
+  docker rm -f "$gw" >/dev/null 2>&1 || true
+}
+
+common=(INTERNAL_SECRET=caddy-node-test-secret NODE_ID=node-test PUBLIC_URL=https://cord.test)
+if [ -z "$only" ] || [ "$only" = node ]; then
+  run node "$image" infra/Caddyfile.node 8091 18080 node-test.cord.test rtc-node-test.cord.test \
+    "${common[@]}" CORE_AUTH_UPSTREAM=127.0.0.1:18080
+fi
+if [ -z "$only" ] || [ "$only" = control ]; then
+  run control "$control_image" infra/Caddyfile 18091 8080 cord.test rtc.cord.test \
+    "${common[@]}" APP_HOST=cord.test RTC_HOST=rtc.cord.test GATEWAY_PORT=18091 HOOKS_PORT=18090 \
+    ADMIN_GATEWAY_PORT=18092
+fi
+
+printf '%s\n' "${summary[@]}"
+if [ "$fail" != 0 ]; then
+  echo "Шлюз сигналинга: есть расхождения (см. FAIL выше)" >&2
+  exit 1
+fi
+echo "Шлюз сигналинга без ядра — как задумано: ${summary[*]}"

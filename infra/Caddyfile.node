@@ -19,23 +19,54 @@
 # чтобы ни у кого не завёлся второй localStorage на имени узла.
 #
 # Сигналинг — тот же контракт, что на узле управления (infra/Caddyfile → `signaling`): каждый внешний
-# `/rtc` проходит forward_auth в ядро. Ядро — на другой машине, поэтому upstream — локальный порт
+# `/rtc` спрашивает пропуск у ядра. Ядро — на другой машине, поэтому upstream — локальный порт
 # магистрали (CORE_AUTH_UPSTREAM = 127.0.0.1:18080 → backbone → ядро A). `X-Media-Node` называет узел:
 # ядро сверяет его с узлом комнаты, и токен комнаты с другого узла здесь сокет не открывает.
+#
+# Без ядра сигналинг не ждёт (05.12.2026, задача 7). Раньше это был `forward_auth`: ядро замёрзло, перезапускается
+# или за оборванной магистралью — и никто на здоровом узле не восстанавливал сигналинг, хотя медиа шло. Теперь та же
+# проверка — развёрнутой формой `reverse_proxy`: 2xx — к SFU; 5xx (ядро само отвечает 503 MEDIA_UNAVAILABLE на свои
+# сбои), отказ соединения и молчание дольше 2 с — тоже к SFU, с `X-Cord-Auth: skipped` в ответе; любой другой код
+# (3xx, 4xx — ядро отказывает 403) уходит клиенту как есть, SFU его не видит. Граница: пока ядро не отвечает (и пока у
+# живого ядра лежит база), участник, у которого отозвали доступ, проходит к SFU, если жив его токен LiveKit, — SFU сам
+# проверяет подпись, срок и комнату, а токен живёт не больше 10 минут. Сверки узла (`X-Media-Node`) и предела
+# подключений по адресу в это окно нет. Вернувшись, ядро сверкой с SFU убирает тех, кому быть во встрече нельзя.
+# Строка запроса ядру больше не уходит: токен — только в `X-Media-Token`. Проверка — `infra/caddy-node-test.sh`.
 http://:8091 {
 	bind 127.0.0.1
 	@signaling path /rtc /rtc/*
 	handle @signaling {
 		header >Access-Control-Allow-Origin {$PUBLIC_URL}
-		forward_auth {$CORE_AUTH_UPSTREAM} {
-			uri /internal/signaling-auth
-			header_up X-Internal-Secret {$INTERNAL_SECRET}
-			header_up X-Real-IP {remote_host}
-			header_up X-Media-Token {query.access_token}
-			header_up X-Media-Node {$NODE_ID}
-			header_up -X-Forwarded-Uri
+		route {
+			# Этап «auth»: ошибка до ответа ядра (не дозвонились, оборвалось, молчит) — в handle_errors ниже.
+			vars cord_signaling auth
+			reverse_proxy {$CORE_AUTH_UPSTREAM} {
+				method GET
+				# `?` в конце — адрес без запроса: токен идёт ядру только в X-Media-Token, не в строке запроса.
+				rewrite /internal/signaling-auth?
+				header_up X-Internal-Secret {$INTERNAL_SECRET}
+				header_up X-Real-IP {remote_host}
+				header_up X-Media-Token {query.access_token}
+				header_up X-Media-Node {$NODE_ID}
+				header_up X-Forwarded-Method {method}
+				transport http {
+					dial_timeout 1s
+					response_header_timeout 2s
+				}
+				@allowed status 2xx
+				handle_response @allowed {
+					vars cord_signaling sfu
+				}
+				# Ядро само сказало, что не может проверить (503 MEDIA_UNAVAILABLE и любой 5xx), — к SFU, с меткой.
+				# Остальные коды (3xx, 4xx) ядро отдаёт отказом — они уходят клиенту как есть.
+				@unchecked status 5xx
+				handle_response @unchecked {
+					header X-Cord-Auth skipped
+					vars cord_signaling sfu
+				}
+			}
+			reverse_proxy 127.0.0.1:7880
 		}
-		reverse_proxy 127.0.0.1:7880
 	}
 	# Замер пути с устройства (`web/src/media/node-probe.ts`): три запроса, медиана. Отвечает сам узел, без
 	# ядра — измеряется путь именно до него. Открыто любому origin: ни куки, ни секретов, ни кэша.
@@ -47,6 +78,20 @@ http://:8091 {
 	}
 	handle {
 		redir {$PUBLIC_URL}{uri} 302
+	}
+	# Ядро не ответило вовсе — к SFU, с той же меткой. Только ошибка этапа «auth»: ошибка самого SFU (этап «sfu»)
+	# и всё остальное уходит клиенту как прежде — кодом без тела, без повтора и без петли.
+	handle_errors {
+		@unchecked_signaling {
+			path /rtc /rtc/*
+			vars cord_signaling auth
+		}
+		handle @unchecked_signaling {
+			header >Access-Control-Allow-Origin {$PUBLIC_URL}
+			header X-Cord-Auth skipped
+			vars cord_signaling sfu
+			reverse_proxy 127.0.0.1:7880
+		}
 	}
 }
 

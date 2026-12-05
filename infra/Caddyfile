@@ -63,22 +63,72 @@
 # host as well. In simple and ip mode RTC_HOST equals APP_HOST and the @rtc site below
 # is never reached; the app block has to carry /rtc itself or signaling would fall
 # through to the SPA handler and return index.html to the SFU client.
+#
+# Без ядра сигналинг не ждёт (05.12.2026, задача 7) — так же, как на медиаузле (`infra/Caddyfile.node`). Раньше это
+# был `forward_auth`: ядро замёрзло или перезапускается — и никто не восстанавливал сигналинг, хотя медиа шло. Теперь
+# та же проверка — развёрнутой формой `reverse_proxy`: 2xx — к SFU; 5xx (ядро само отвечает 503 MEDIA_UNAVAILABLE на
+# свои сбои), отказ соединения и молчание дольше 2 с — тоже к SFU, с `X-Cord-Auth: skipped` в ответе; любой другой
+# код (3xx, 4xx — ядро отказывает 403) уходит клиенту как есть, SFU его не видит. Граница: пока ядро не отвечает (и
+# пока у живого ядра лежит база), участник, у которого отозвали доступ, проходит к SFU, если жив его токен LiveKit, —
+# SFU сам проверяет подпись, срок и комнату, а токен живёт не больше 10 минут. Сверки узла (`X-Media-Node`) и предела
+# подключений по адресу в это окно нет. Вернувшись, ядро сверкой с SFU убирает тех, кому быть во встрече нельзя.
+# Строка запроса ядру больше не уходит: токен — только в `X-Media-Token`. Ошибки соединения ловит
+# `signaling_errors` — он импортируется на уровне сайта. Проверка — `infra/caddy-node-test.sh`.
 (signaling) {
 	@signaling path /rtc /rtc/*
 	handle @signaling {
 		header >Access-Control-Allow-Origin {$PUBLIC_URL}
-		forward_auth 127.0.0.1:8080 {
-			uri /internal/signaling-auth
-			header_up X-Internal-Secret {$INTERNAL_SECRET}
-			# Предел подключений сигналинга считается по адресу клиента (A12 docs/abuse-model.md).
-			header_up X-Real-IP {remote_host}
-			header_up X-Media-Token {query.access_token}
-			# Узел, принявший сокет (R195): ядро сверяет его с узлом комнаты. На узле управления — NODE_ID
-			# из .env; пусто — ядро считает узел управляющим.
-			header_up X-Media-Node {$NODE_ID}
-			header_up -X-Forwarded-Uri
+		route {
+			# Этап «auth»: ошибка до ответа ядра (не дозвонились, оборвалось, молчит) — в `signaling_errors`.
+			vars cord_signaling auth
+			reverse_proxy 127.0.0.1:8080 {
+				method GET
+				# `?` в конце — адрес без запроса: токен идёт ядру только в X-Media-Token, не в строке запроса.
+				rewrite /internal/signaling-auth?
+				header_up X-Internal-Secret {$INTERNAL_SECRET}
+				# Предел подключений сигналинга считается по адресу клиента (A12 docs/abuse-model.md).
+				header_up X-Real-IP {remote_host}
+				header_up X-Media-Token {query.access_token}
+				# Узел, принявший сокет (R195): ядро сверяет его с узлом комнаты. На узле управления — NODE_ID
+				# из .env; пусто — ядро считает узел управляющим.
+				header_up X-Media-Node {$NODE_ID}
+				header_up X-Forwarded-Method {method}
+				transport http {
+					dial_timeout 1s
+					response_header_timeout 2s
+				}
+				@allowed status 2xx
+				handle_response @allowed {
+					vars cord_signaling sfu
+				}
+				# Ядро само сказало, что не может проверить (503 MEDIA_UNAVAILABLE и любой 5xx), — к SFU, с меткой.
+				# Остальные коды (3xx, 4xx) ядро отдаёт отказом — они уходят клиенту как есть.
+				@unchecked status 5xx
+				handle_response @unchecked {
+					header X-Cord-Auth skipped
+					vars cord_signaling sfu
+				}
+			}
+			reverse_proxy 127.0.0.1:7880
 		}
-		reverse_proxy 127.0.0.1:7880
+	}
+}
+
+# Пара к `signaling`: `handle_errors` бывает только у сайта, поэтому — отдельный снипет на уровне сайта. Ядро не
+# ответило вовсе — к SFU, с той же меткой. Только ошибка этапа «auth»: ошибка самого SFU (этап «sfu») и всё
+# остальное на сайте уходит клиенту как прежде — кодом без тела, без повтора и без петли.
+(signaling_errors) {
+	handle_errors {
+		@unchecked_signaling {
+			path /rtc /rtc/*
+			vars cord_signaling auth
+		}
+		handle @unchecked_signaling {
+			header >Access-Control-Allow-Origin {$PUBLIC_URL}
+			header X-Cord-Auth skipped
+			vars cord_signaling sfu
+			reverse_proxy 127.0.0.1:7880
+		}
 	}
 }
 
@@ -211,6 +261,7 @@ http://:{$GATEWAY_PORT:8091} {
 		respond 404
 	}
 	respond 404
+	import signaling_errors
 }
 
 # Выдача метрик шлюза — только на 127.0.0.1, только для VictoriaMetrics профиля `monitoring`. Снаружи до
