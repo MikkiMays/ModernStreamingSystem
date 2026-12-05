@@ -19,6 +19,7 @@ import {
 import type { RoomApi } from '../api/client';
 import type { CaptureAdapter, ScreenAudioEvent, ScreenAudioSource } from './capture';
 import { fakeCameraTrack } from './fake-track';
+import { STALL_MS } from './camera-guard';
 import { CordAudioProcessor } from './audio';
 import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
@@ -2410,6 +2411,56 @@ describe('тёплая камера на iPhone (R201)', () => {
       await media.toggle('camera');
       expect(setTrackMuted).not.toHaveBeenCalled();
       expect(setCameraEnabled.mock.calls[0]![0]).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
+/**
+ * Сторож камеры и «никто не смотрит» (05.12.2026) — проводка в сессии: замер отдачи спрашивает слои у
+ * отправителя (`encodingsOf` → `upstreamWatched`). Отчёт здесь — как у Firefox и Safari: без поля
+ * `active`, кадры стоят. Раньше этого хватало, чтобы через `STALL_MS` перезахватить камеру.
+ */
+describe('сторож камеры: выключенный dynacast слой — не поломка', () => {
+  it('слой выключен в параметрах отправителя, кадры стоят дольше срока — камеру не перезахватывают', async () => {
+    vi.useFakeTimers();
+    const { media } = fixture();
+    const inner = media as unknown as {
+      patch(v: object): void;
+      wanted: { camera: boolean };
+      sampleUpstream(): Promise<void>;
+    };
+    const camera = fakeCameraTrack();
+    let encodings: { active: boolean }[] = [{ active: false }];
+    camera.sender.getParameters = () => ({ encodings }) as never;
+    const restartTrack = vi.fn(async (_options?: Record<string, unknown>) => {});
+    const report = new Map([
+      ['f', { id: 'f', type: 'outbound-rtp', kind: 'video', frameWidth: 640, framesEncoded: 100 }],
+    ]) as unknown as RTCStatsReport;
+    Object.assign(camera.track, { restartTrack, getRTCStatsReport: async () => report });
+    const local = media.room.localParticipant as unknown as {
+      trackPublications: Map<Track.Source, { track?: unknown }>;
+    };
+    local.trackPublications.set(Track.Source.Camera, { track: camera.track });
+    inner.patch({ status: 'connected' });
+    inner.wanted.camera = true;
+    /** Замер отдачи раз в 3 с, как во встрече; сторож тикает сам — раз в секунду. */
+    const pass = async (ms: number) => {
+      for (let passed = 0; passed < ms; passed += 3000) {
+        await inner.sampleUpstream();
+        await vi.advanceTimersByTimeAsync(3000);
+      }
+    };
+    try {
+      await pass(STALL_MS * 3);
+      expect(restartTrack).not.toHaveBeenCalled();
+      expect(media.cameraLog.events.get()).toEqual([]);
+      // Слой проснулся, а кадры так и стоят — вот это поломка, и её сторож лечит.
+      encodings = [{ active: true }];
+      await pass(STALL_MS * 2);
+      expect(restartTrack).toHaveBeenCalledOnce();
+      expect(media.cameraLog.events.get()[0]?.kind).toBe('camera-stalled');
     } finally {
       media.dispose();
     }

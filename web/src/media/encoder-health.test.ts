@@ -227,6 +227,8 @@ describe('отчёт отдачи', () => {
  * Смотрят ли камеру (05.12.2026). Firefox и Safari не пишут `active` в `outbound-rtp`: слой, который
  * dynacast выключил за ненадобностью, в отчёте выглядел живым, и сторож камеры через 6 с перезахватывал
  * камеру — картинка моргала у всех. Состояние слоёв во всех браузерах есть в параметрах отправителя.
+ * Правило одно для всех браузеров: выключен хотя бы один слой — «не смотрят» (так Chromium и считал
+ * через `dormant`).
  */
 describe('смотрят ли камеру — по отчёту и параметрам отправителя', () => {
   const reading = (over: Partial<UpstreamReading> = {}): UpstreamReading => ({
@@ -245,8 +247,11 @@ describe('смотрят ли камеру — по отчёту и параме
   it('слой выключен в параметрах отправителя — не смотрят, даже если отчёт об этом молчит', () => {
     expect(upstreamWatched(reading(), [{ active: false }], false)).toBe(false);
   });
-  it('хотя бы один слой активен — смотрят', () => {
-    expect(upstreamWatched(reading({ layers: 2 }), [{ active: false }, { active: true }], false)).toBe(true);
+  it('часть слоёв выключена — не смотрят, как в Chromium: счётчик кадров берётся у слоя, который спит', () => {
+    expect(upstreamWatched(reading({ layers: 2 }), [{ active: false }, { active: true }], false)).toBe(false);
+  });
+  it('все слои включены — смотрят', () => {
+    expect(upstreamWatched(reading({ layers: 2 }), [{ active: true }, { active: true }], false)).toBe(true);
   });
   it('отдача приостановлена SDK — не смотрят', () => {
     expect(upstreamWatched(reading(), [{ active: true }], true)).toBe(false);

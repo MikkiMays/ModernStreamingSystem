@@ -30,7 +30,9 @@
  * менялся: он, как и прежде, верит `watched`. Менялось то, откуда сессия его берёт: раньше — только из
  * поля `active` отчёта `outbound-rtp`, которого эти браузеры не пишут, и слой, выключенный dynacast,
  * через {@link STALL_MS} давал перезахват — картинка моргала у всех (236 `camera-stalled`, почти без
- * Chrome). Теперь — ещё и из параметров отправителя (`upstreamWatched` в `encoder-health.ts`).
+ * Chrome). Теперь — ещё и из параметров отправителя (`upstreamWatched` в `encoder-health.ts`), и правило
+ * одно для всех браузеров: выключен хотя бы один слой — «не смотрят». Отсюда и граница сторожа: кадры,
+ * вставшие по-настоящему, пока какой-то слой спит, он не лечит — в Chromium так было всегда.
  */
 export type HealReason = 'ended' | 'muted' | 'silenced' | 'missing' | 'stalled';
 
@@ -54,8 +56,8 @@ export interface CameraLook {
   /** Кадров закодировано за всё время (`framesEncoded`); `null` — статистики нет. */
   framesEncoded: number | null;
   /**
-   * Кто-то подписан, и слой не спит (dynacast `active: false` не считается) — по отчёту и по параметрам
-   * отправителя (`upstreamWatched`, 05.12.2026): отчёт Firefox и Safari о спящем слое молчит.
+   * Кто-то подписан, и ни один слой не спит (dynacast `active: false` не считается) — по отчёту и по
+   * параметрам отправителя (`upstreamWatched`, 05.12.2026): отчёт Firefox и Safari о спящем слое молчит.
    */
   watched: boolean;
 }
