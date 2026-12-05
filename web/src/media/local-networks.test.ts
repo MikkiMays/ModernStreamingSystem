@@ -77,18 +77,40 @@ describe('локальные сети устройства', () => {
     expect(await localNetworks(fake(candidates, made))).toBe('mdns×2');
   });
 
-  it('сбор оборван по таймеру до конца кандидатов — отпечатка нет, а не неполный набор', async () => {
+  it('сбор оборван по таймеру до конца кандидатов — отпечаток из того, что успело прийти; ничего не пришло — null', async () => {
     vi.useFakeTimers();
     const made: Made = { configs: [], closed: 0 };
-    // Два адреса пришли, а конец кандидатов (`null`) — нет: был ли третий, неизвестно.
-    const candidates = () => [
-      { type: 'host', address: '10.0.0.7' },
-      { type: 'host', address: '192.168.1.5' },
-    ];
-    const reading = localNetworks(fake(candidates, made));
-    await vi.advanceTimersByTimeAsync(GATHER_MS);
-    expect(await reading).toBeNull();
+    // Конец кандидатов (`null`) так и не пришёл: браузер, который его не шлёт, слежку не выключает (R195).
+    const partial = localNetworks(fake(() => [{ type: 'host', address: '10.0.0.7' }], made));
+    await vi.advanceTimersByTimeAsync(GATHER_MS - 1);
+    expect(made.closed).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await partial).toBe('10.0.0.7');
     expect(made.closed).toBe(1);
+    const empty = localNetworks(fake(() => [], made));
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await empty).toBeNull();
+    expect(made.closed).toBe(2);
+  });
+
+  it('неполный набор от оборванного сбора, увиденный один раз, — не смена сети: его отсеивает подтверждение', async () => {
+    vi.useFakeTimers();
+    const full = hosts('10.0.0.7', '192.168.1.5');
+    const { watch, state } = watching(full);
+    /** Проверка под фальшивыми таймерами: ждём сбор до конца, даже если он оборвётся по таймеру. */
+    const ask = async (now: number) => {
+      const answer = watch.changed(now);
+      await vi.advanceTimersByTimeAsync(GATHER_MS);
+      return answer;
+    };
+    let now = 0;
+    expect(await ask(now)).toBe(false);
+    // Сбор не успел: один адрес и без конца кандидатов.
+    state.list = [{ type: 'host', address: '10.0.0.7' }];
+    expect(await ask((now += NETWORK_CHECK_MS))).toBe(false);
+    state.list = full;
+    expect(await ask((now += NETWORK_CONFIRM_MS))).toBe(false);
+    expect(await ask((now += NETWORK_CHECK_MS))).toBe(false);
   });
 
   it('новая сеть появилась — сказать один раз, на подтверждении; проверка не чаще раза в 10 с', async () => {

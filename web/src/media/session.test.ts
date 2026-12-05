@@ -15,11 +15,13 @@ import {
   MediaSession,
   MIC_UNMUTE_GRACE_MS,
   SCREEN_GONE_GRACE_MS,
+  SIGNAL_GRACE_MS,
 } from './session';
 import type { RoomApi } from '../api/client';
 import type { CaptureAdapter, ScreenAudioEvent, ScreenAudioSource } from './capture';
 import { fakeCameraTrack } from './fake-track';
 import { STALL_MS } from './camera-guard';
+import { unknownLink } from './link-quality';
 import { CordAudioProcessor } from './audio';
 import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
@@ -1251,31 +1253,60 @@ describe('знак сети', () => {
 });
 
 /**
+ * Жив ли путь (`pathAlive`): за последние 5 с росли байты RTP или STUN-счётчик выбранной пары, и ICE не
+ * `disconnected`/`failed`. Стенд ведёт настоящий опрос статистики (раз в 2 с) с подменёнными отчётами.
+ */
+function pathFixture() {
+  vi.useFakeTimers();
+  const f = fixture();
+  const inner = f.media as unknown as {
+    patch(value: object): void;
+    localNetworks: { changed(now: number): Promise<boolean> };
+    pathRetry: { wake(): void };
+    playout: { tick(...args: unknown[]): Promise<unknown[]> };
+    watchNetworks(): Promise<void>;
+  };
+  /** Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE. */
+  const stats = { rtp: 0, keepalives: 0, ice: 'connected' };
+  const report = () =>
+    new Map<string, object>([
+      ['T', { type: 'transport', selectedCandidatePairId: 'P' }],
+      ['P', { type: 'candidate-pair', id: 'P', requestsReceived: stats.keepalives, responsesReceived: 0 }],
+      ['A', { type: 'inbound-rtp', kind: 'audio', bytesReceived: stats.rtp }],
+    ]);
+  vi.spyOn(inner.playout, 'tick').mockResolvedValue([]);
+  Object.defineProperty(inner.playout, 'reports', { get: () => [report()] });
+  Object.defineProperty(inner.playout, 'link', { get: () => ({ ...unknownLink, ice: stats.ice }) });
+  const changed = vi.spyOn(inner.localNetworks, 'changed').mockResolvedValue(false);
+  const wake = vi.spyOn(inner.pathRetry, 'wake');
+  const resume = (f.room as unknown as { simulateScenario: ReturnType<typeof vi.fn> }).simulateScenario;
+  inner.patch({ status: 'connected' });
+  /** Столько опросов статистики подряд; перед каждым счётчики растут на заданный шаг. */
+  const polls = async (count: number, step: { rtp?: number; keepalives?: number } = {}) => {
+    for (let i = 0; i < count; i++) {
+      stats.rtp += step.rtp ?? 0;
+      stats.keepalives += step.keepalives ?? 0;
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+  };
+  /** Отпечаток сетей подтвердил смену — прямо сейчас, между опросами. */
+  const networksChanged = async () => {
+    changed.mockResolvedValueOnce(true);
+    await inner.watchNetworks();
+  };
+  return { ...f, stats, polls, networksChanged, changed, wake, resume };
+}
+
+/**
  * У устройства сменились сети (`local-networks.ts`, R195). Сторож пути просыпается всегда, а resume —
- * закрытие сигнального сокета — только если медиа не идёт: на живом пути толчок хуже бездействия (R119).
+ * закрытие сигнального сокета — только если путь не жив: на живом пути толчок хуже бездействия (R119).
  */
 describe('смена сетей устройства', () => {
-  function networksFixture(flow: { agoMs: number; ice: string }) {
-    const f = fixture();
-    const inner = f.media as unknown as {
-      localNetworks: { changed(now: number): Promise<boolean> };
-      pathRetry: { wake(): void };
-      playout: object;
-      lastFlowAt: number;
-      watchNetworks(): Promise<void>;
-    };
-    const changed = vi.spyOn(inner.localNetworks, 'changed').mockResolvedValue(true);
-    const wake = vi.spyOn(inner.pathRetry, 'wake');
-    Object.defineProperty(inner.playout, 'link', { get: () => ({ ice: flow.ice }) });
-    inner.lastFlowAt = Date.now() - flow.agoMs;
-    const resume = (f.room as unknown as { simulateScenario: ReturnType<typeof vi.fn> }).simulateScenario;
-    return { ...f, inner, changed, wake, resume };
-  }
-
-  it('медиа идёт (байты свежие, ICE connected) — живой сигнал не трогаем, сторож пути разбужен', async () => {
-    const { media, inner, wake, resume } = networksFixture({ agoMs: 0, ice: 'connected' });
+  it('медиа идёт (байты RTP растут, ICE connected) — живой сигнал не трогаем, сторож пути разбужен', async () => {
+    const { media, polls, networksChanged, wake, resume } = pathFixture();
     try {
-      await inner.watchNetworks();
+      await polls(3, { rtp: 1_000 });
+      await networksChanged();
       expect(wake).toHaveBeenCalledTimes(1);
       expect(resume).not.toHaveBeenCalled();
     } finally {
@@ -1283,11 +1314,43 @@ describe('смена сетей устройства', () => {
     }
   });
 
-  it('медиа не идёт 5 с — resume сразу, не дожидаясь таймаута пинга (R195, T50)', async () => {
-    const { media, inner, wake, resume } = networksFixture({ agoMs: 5_000, ice: 'connected' });
+  it('тихая встреча: RTP стоит 10 с, а STUN выбранной пары идёт — путь жив, resume не нужен', async () => {
+    const { media, polls, networksChanged, wake, resume } = pathFixture();
     try {
-      await inner.watchNetworks();
+      await polls(1, { rtp: 1_000, keepalives: 1 });
+      await polls(5, { keepalives: 1 });
+      await networksChanged();
       expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('Firefox: состояние ICE неизвестно, STUN идёт — решают счётчики: resume не нужен', async () => {
+    const { media, stats, polls, networksChanged, wake, resume } = pathFixture();
+    try {
+      stats.ice = 'unknown';
+      await polls(5, { keepalives: 1 });
+      await networksChanged();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('и RTP, и STUN стоят 5 с — путь мёртв: resume сразу, не дожидаясь таймаута пинга (R195, T50)', async () => {
+    const { media, polls, networksChanged, wake, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      // Последний рост увиден только что; дальше счётчики стоят.
+      await vi.advanceTimersByTimeAsync(4_999);
+      await networksChanged();
+      expect(resume).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await networksChanged();
+      expect(wake).toHaveBeenCalledTimes(2);
       expect(resume).toHaveBeenCalledTimes(1);
       expect(resume).toHaveBeenCalledWith('signal-reconnect');
     } finally {
@@ -1295,11 +1358,32 @@ describe('смена сетей устройства', () => {
     }
   });
 
-  it('байты свежие, но ICE не connected — путь не живой: resume', async () => {
-    const { media, inner, wake, resume } = networksFixture({ agoMs: 0, ice: 'disconnected' });
+  it.each(['disconnected', 'failed'])(
+    'ICE %s — путь не жив, даже если счётчики только что росли: resume',
+    async (ice) => {
+      const { media, stats, polls, networksChanged, wake, resume } = pathFixture();
+      try {
+        await polls(3, { rtp: 1_000, keepalives: 1 });
+        // Состояние сменилось между опросами: толчка `ice-disconnected` из самого опроса ещё не было.
+        stats.ice = ice;
+        await networksChanged();
+        expect(wake).toHaveBeenCalledTimes(1);
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(resume).toHaveBeenCalledWith('signal-reconnect');
+      } finally {
+        media.dispose();
+      }
+    },
+  );
+
+  it('ICE disconnected и STUN давно стоит — resume', async () => {
+    const { media, stats, polls, networksChanged, resume } = pathFixture();
     try {
-      await inner.watchNetworks();
-      expect(wake).toHaveBeenCalledTimes(1);
+      await polls(1, { keepalives: 1 });
+      await polls(3);
+      stats.ice = 'disconnected';
+      await networksChanged();
+      expect(resume).toHaveBeenCalledTimes(1);
       expect(resume).toHaveBeenCalledWith('signal-reconnect');
     } finally {
       media.dispose();
@@ -1307,12 +1391,76 @@ describe('смена сетей устройства', () => {
   });
 
   it('сети те же — ни сторожа, ни resume', async () => {
-    const { media, inner, changed, wake, resume } = networksFixture({ agoMs: 60_000, ice: 'connected' });
+    const { media, polls, changed, wake, resume } = pathFixture();
     try {
-      changed.mockResolvedValue(false);
-      await inner.watchNetworks();
+      await polls(4);
+      expect(changed).toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();
       expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
+/**
+ * Переподключается только сигнал (R151): пока путь жив, это не потеря — ждём {@link SIGNAL_GRACE_MS}.
+ * Тихая встреча — тоже живой путь: байт RTP нет, а STUN выбранной пары идёт.
+ */
+describe('опоздавший сигнал при живом пути (R151)', () => {
+  const signalReconnecting = (room: EventEmitter) => {
+    (room as unknown as { state: string }).state = 'reconnecting';
+    room.emit(RoomEvent.SignalReconnecting);
+  };
+
+  it('тихая встреча, STUN идёт — «восстанавливаем» не сразу; сигнал не вернулся за отсрочку — потеря', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      expect(media.state.get().status).toBe('connected');
+      await vi.advanceTimersByTimeAsync(SIGNAL_GRACE_MS - 1);
+      expect(media.state.get().status).toBe('connected');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('тихая встреча, STUN идёт, сигнал вернулся за отсрочку — ничего не было', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await vi.advanceTimersByTimeAsync(SIGNAL_GRACE_MS / 2);
+      (room as unknown as { state: string }).state = 'connected';
+      await vi.advanceTimersByTimeAsync(SIGNAL_GRACE_MS);
+      expect(media.state.get().status).toBe('connected');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('ни RTP, ни STUN 5 с — путь мёртв: потеря сразу', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(1, { rtp: 1_000, keepalives: 1 });
+      await polls(3);
+      signalReconnecting(room);
+      expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('STUN идёт, но ICE disconnected — потеря сразу', async () => {
+    const { media, room, stats, polls } = pathFixture();
+    try {
+      await polls(3, { keepalives: 1 });
+      stats.ice = 'disconnected';
+      signalReconnecting(room);
+      expect(media.state.get().status).toBe('recovering');
     } finally {
       media.dispose();
     }

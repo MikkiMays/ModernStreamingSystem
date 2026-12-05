@@ -13,46 +13,48 @@
  *
  * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Отпечаток менялся и без смены сети, а любое отличие сразу закрывало живой
  * сигнальный сокет (`session.ts`, `watchNetworks`): в тихой комнате человек видел «Восстанавливаем связь» с
- * отсчётом, хотя ничего не ломалось. Опрос остался (R195), правил стало три:
+ * отсчётом, хотя ничего не ломалось. Опрос остался (R195), правил стало два:
  *
- * - сбор, оборванный таймером, — не отпечаток: неполный набор отличался бы от прошлого полного одним тем,
- *   что браузер не успел. Теперь это `null` — «собрать не вышло»;
  * - одно отличие — только кандидат (`pending`): проверка повторяется через 2 с, и сменой считается
  *   отпечаток, который повторился. Вернулся прежний — кандидат отброшен; пришёл третий — кандидат уже он;
- *   сбор не вышел — кандидат ждёт следующей проверки обычным шагом;
+ *   сбор не вышел — кандидат ждёт следующей проверки обычным шагом. Так отсеивается и неполный набор от
+ *   сбора, оборванного таймером: сам такой сбор по-прежнему отдаёт то, что успело прийти, — иначе браузер,
+ *   который не говорит «кандидаты кончились», остался бы без слежки вовсе;
  * - временные адреса IPv6 меняются сами, раз в часы: если IPv4 есть и до, и после, сравниваются только они.
  *   VPN по-прежнему виден — туннель добавляет свой адрес IPv4. Без IPv4 хотя бы с одной стороны (сеть
  *   только IPv6, адреса за mDNS, IPv4 пропал) сравнение, как раньше, по полному набору.
+ *
+ * И подтверждённая смена больше не рвёт живой путь: resume просится, только если путь не жив — не идут ни
+ * байты RTP, ни STUN выбранной пары (`session.ts`, `pathAlive`).
  */
 
 /** Раз в 10 с, всю встречу (R195, §6.3): ни пакета в сеть, а VPN без события виден по новому адресу. */
 export const NETWORK_CHECK_MS = 10_000;
 /** Через сколько перепроверить отпечаток, который отличился: один замер — ещё не смена сети. */
 export const NETWORK_CONFIRM_MS = 2_000;
-/** Сколько ждать конца кандидатов; не дождались — отпечатка нет. */
+/** Сколько ждать конца кандидатов; не дождались — отпечаток из того, что успело прийти. */
 export const GATHER_MS = 2000;
 
 type Create = (config: RTCConfiguration) => RTCPeerConnection;
 const native: Create = (config) => new RTCPeerConnection(config);
 
-/** Отпечаток своих сетей; `null` — собрать не вышло или сбор не кончился за {@link GATHER_MS}. */
+/** Отпечаток своих сетей; `null` — собрать не вышло. */
 export async function localNetworks(create: Create = native): Promise<string | null> {
   let pc: RTCPeerConnection | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     pc = create({ iceServers: [] });
     const addresses = new Set<string>();
-    /** `true` — браузер сказал «кандидаты кончились»; `false` — сработал таймер, набор может быть неполным. */
-    const gathered = new Promise<boolean>((resolve) => {
+    const gathered = new Promise<void>((resolve) => {
       pc!.onicecandidate = ({ candidate }) => {
-        if (!candidate) return resolve(true);
+        if (!candidate) return resolve();
         if (candidate.type === 'host' && candidate.address) addresses.add(candidate.address);
       };
-      timer = setTimeout(() => resolve(false), GATHER_MS);
+      timer = setTimeout(resolve, GATHER_MS);
     });
     pc.createDataChannel('local-networks');
     await pc.setLocalDescription(await pc.createOffer());
-    if (!(await gathered)) return null;
+    await gathered;
     const named = [...addresses].filter((address) => !address.endsWith('.local')).sort();
     if (named.length) return named.join(' ');
     return addresses.size ? `mdns×${addresses.size}` : null;

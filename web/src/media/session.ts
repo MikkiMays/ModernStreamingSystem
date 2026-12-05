@@ -194,7 +194,7 @@ export interface OutboundVideo {
   settling: boolean;
 }
 
-/** Сколько ждать опоздавший сигнал, пока медиа идёт, прежде чем считать связь потерянной (R151). */
+/** Сколько ждать опоздавший сигнал, пока путь жив, прежде чем считать связь потерянной (R151). */
 export const SIGNAL_GRACE_MS = 8_000;
 /** Фон снят за застывания конвейера (R189, И5): через сколько пробовать снова и сколько раз за встречу. */
 export const BACKGROUND_RETRY_MS = 60_000;
@@ -715,6 +715,10 @@ export class MediaSession {
   private lastInboundBytes = 0;
   /** Когда в последний раз шли байты медиа: свидетель живого пути при опоздавшем сигнале (R151). */
   private lastFlowAt = 0;
+  /** STUN-счётчик выбранной пары на прошлом опросе (`transportKeepalives`): растёт — путь жив и без медиа. */
+  private lastKeepalives = 0;
+  /** Когда в последний раз рос STUN-счётчик: свидетель живого пути в тихой встрече, где байт RTP нет вовсе. */
+  private lastKeepaliveAt = 0;
   /** Молчание пути при живом соединении (`silence-watch.ts`): по STUN-счётчикам пары, не по RTP. */
   private silence = new SilenceWatch();
   /** Куда подключено текущее соединение SFU — чтобы переезд на тот же адрес ничего не рвал. */
@@ -1042,6 +1046,10 @@ export class MediaSession {
       const flowing = inbound > this.lastInboundBytes;
       this.lastInboundBytes = inbound;
       if (flowing) this.lastFlowAt = Date.now();
+      // В тихой встрече RTP стоит законно, а STUN выбранной пары идёт, пока путь жив (`silence-watch.ts`).
+      const keepalives = transportKeepalives(this.playout.reports);
+      if (keepalives > this.lastKeepalives) this.lastKeepaliveAt = Date.now();
+      this.lastKeepalives = keepalives;
       if (this.playout.link.ice === 'disconnected') this.nudge('ice-disconnected', flowing);
       const sending = this.outbound.get();
       const retry = this.pathRetry.observe(
@@ -1058,7 +1066,7 @@ export class MediaSession {
         this.silence.observe({
           now: Date.now(),
           rtpBytes: inbound,
-          keepalives: transportKeepalives(this.playout.reports),
+          keepalives,
           hidden: typeof document !== 'undefined' && document.hidden,
           connected: this.room.state === ConnectionState.Connected,
           iceConnected: this.playout.link.ice === 'connected',
@@ -1892,19 +1900,18 @@ export class MediaSession {
    * включили или выключили, Wi-Fi на iPhone. Путь мог стать другим — и лучше, и мёртвым: сторож ищет путь
    * заново, а SDK просим пройти resume сейчас, не дожидаясь таймаута пинга (`reconnect-plan.ts`).
    *
-   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Resume просим, только если медиа не идёт. Раньше — всегда, а resume
-   * закрывает живой сигнальный сокет: сменившийся отпечаток показывал человеку «Восстанавливаем связь» с
-   * отсчётом, хотя путь был цел, — толчок на живом пути хуже бездействия (R119). Сторожа пути будим как
-   * раньше: перезапуск ICE идёт по живому сигналу и медиа не рвёт (`path-retry.ts`). Если старый путь после
-   * смены сетей всё же умрёт, это увидят знаки по самому пути: ICE в `disconnected` и молчание
-   * (`silence-watch.ts`). Там, где свидетеля нет — в тихой встрече байты RTP не идут вовсе, а Firefox не
-   * отдаёт состояние ICE, — resume идёт, как раньше, и от ложной тревоги бережёт только сам отпечаток.
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Resume просим, только если путь не жив (`pathAlive`). Раньше — всегда, а
+   * resume закрывает живой сигнальный сокет: в тихой встрече сменившийся отпечаток показывал человеку
+   * «Восстанавливаем связь» с отсчётом, хотя путь был цел, — толчок на живом пути хуже бездействия (R119).
+   * Сторожа пути будим как раньше: перезапуск ICE идёт по живому сигналу и медиа не рвёт (`path-retry.ts`).
+   * Если старый путь после смены сетей всё же умрёт, это увидят знаки по самому пути: ICE в `disconnected`
+   * и молчание (`silence-watch.ts`).
    */
   private async watchNetworks() {
     if (!(await this.localNetworks.changed(Date.now())) || this.disposed) return;
     this.pathRetry.wake();
-    if (this.mediaFlows()) {
-      console.info('[cord] у устройства сменились сети, медиа идёт — сигнал не трогаем, ищем путь лучше');
+    if (this.pathAlive()) {
+      console.info('[cord] у устройства сменились сети, путь жив — сигнал не трогаем, ищем путь лучше');
       return;
     }
     console.info('[cord] у устройства сменились сети — ищем путь заново');
@@ -2214,21 +2221,30 @@ export class MediaSession {
     else if (failed) this.report(failed, 'microphone');
   }
   /**
-   * Медиа идёт: байты приходили меньше пяти секунд назад и ICE жив. Свидетель живого пути — для опоздавшего
-   * сигнала (R151, `signalLost`) и для смены сетей (`watchNetworks`).
+   * Путь жив: за последние пять секунд росли байты RTP или STUN-счётчик выбранной пары, и ICE не оборван.
+   * Свидетель — для опоздавшего сигнала (R151, `signalLost`) и для смены сетей (`watchNetworks`).
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Раньше свидетелем были только байты RTP при ICE `connected`. Но в тихой
+   * встрече RTP не идёт вовсе (`silence-watch.ts`), а Firefox состояние ICE не отдаёт (`unknown`) — и там, и
+   * там живой путь считался мёртвым: опоздавший сигнал сразу становился «потерей». Теперь жизнь — ещё и
+   * STUN выбранной пары, а ICE мешает, только когда прямо говорит об обрыве: `disconnected` или `failed`
+   * (в него `readIce` сводит и `closed`). Браузер, который не отдаёт и STUN-счётчики, в тихой встрече
+   * остаётся без свидетеля — там всё как раньше.
    */
-  private mediaFlows() {
-    return Date.now() - this.lastFlowAt < 5_000 && this.playout.link?.ice === 'connected';
+  private pathAlive() {
+    const ice = this.playout.link.ice;
+    if (ice === 'disconnected' || ice === 'failed') return false;
+    return Date.now() - Math.max(this.lastFlowAt, this.lastKeepaliveAt) < 5_000;
   }
   /**
    * Переподключается только сигнал (R151). На Wi-Fi под тяжёлым кинозалом сокет сигнала опаздывает, а
    * медиа идёт как шло — и раньше это сразу становилось «потерей»: плитка «Восстанавливаем связь» у всех,
-   * пауза видео, ICE restart. Пока байты медиа идут и ICE жив, ждём сигнал {@link SIGNAL_GRACE_MS}: вернулся
+   * пауза видео, ICE restart. Пока путь жив (`pathAlive`), ждём сигнал {@link SIGNAL_GRACE_MS}: вернулся
    * — ничего не было; не вернулся — это уже потеря.
    */
   private signalLost = () => {
     if (this.disposed) return;
-    if (!this.mediaFlows()) {
+    if (!this.pathAlive()) {
       this.lost();
       return;
     }
