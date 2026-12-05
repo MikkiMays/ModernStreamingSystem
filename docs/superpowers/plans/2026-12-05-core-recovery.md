@@ -17,7 +17,8 @@ Caddy 2.11; Python 3.12 (`unittest`).
 
 ## Global Constraints
 
-- Тесты ядра — в контейнере Maven, из корня репозитория (скилл проекта `cord-server-tests`):
+- Тесты ядра — в контейнере Maven, из корня рабочей копии: `/opt/cord-ops/core-test.sh` (без аргументов — как в CI;
+  `-Dtest=<Класс> test` — один класс; `--format` — форматтер). Прямой вызов ниже оставлен как справка:
   `docker run --rm --network host -v cord-m2:/root/.m2 -v "$PWD":/w -w /w -v /var/run/docker.sock:/var/run/docker.sock -e TESTCONTAINERS_RYUK_DISABLED=true maven:3.9.11-eclipse-temurin-25 mvn -B -pl server test -Dtest=<Класс>`.
   Перед коммитом Java — форматтер: тот же образ, `mvn -B -q -pl server com.spotify.fmt:fmt-maven-plugin:format`;
   строки комментариев — не длиннее 100 знаков, иначе форматтер переламывает их.
