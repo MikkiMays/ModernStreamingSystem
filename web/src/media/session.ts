@@ -1200,14 +1200,20 @@ export class MediaSession {
       // Здесь, а не в `watchNetworks`: тот не зовётся на опросе, где сторож пути перезапускает ICE.
       this.followNetworkChange();
       const sending = this.outbound.get();
-      const retry = this.pathRetry.observe(
-        {
-          connected: this.playout.link.ice === 'connected',
-          ordered: this.playout.link.ordered,
-          starved: starvedUplink(sending),
-        },
-        Date.now(),
-      );
+      // Пока встреча держится без сигнала (`signalLost`), сторожа пути не спрашиваем (05.12.2026): новый раунд
+      // ICE без сигнала не согласовать, и `restartIce` выданную попытку отбрасывал — она сгорала впустую, одна
+      // из четырёх на эпизод, а с ней и пробуждение по смене сети. Вернётся сигнал — сторож продолжит с того же
+      // места; своё время плохого пути он считает сам. Слежка за сетями при этом идёт (R195).
+      const retry =
+        this.signalHeldSince === null &&
+        this.pathRetry.observe(
+          {
+            connected: this.playout.link.ice === 'connected',
+            ordered: this.playout.link.ordered,
+            starved: starvedUplink(sending),
+          },
+          Date.now(),
+        );
       if (retry) void this.restartIce();
       else void this.watchNetworks();
       if (

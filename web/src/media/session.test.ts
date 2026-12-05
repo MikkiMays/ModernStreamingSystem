@@ -1293,8 +1293,8 @@ function pathFixture(random?: () => number) {
     watchNetworks(): Promise<void>;
     pathAlive(): boolean;
   };
-  /** Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE. */
-  const stats = { rtp: 0, keepalives: 0, ice: 'connected' };
+  /** Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE, путь по TCP. */
+  const stats = { rtp: 0, keepalives: 0, ice: 'connected', ordered: false };
   const report = () =>
     new Map<string, object>([
       ['T', { type: 'transport', selectedCandidatePairId: 'P' }],
@@ -1303,7 +1303,9 @@ function pathFixture(random?: () => number) {
     ]);
   vi.spyOn(inner.playout, 'tick').mockResolvedValue([]);
   Object.defineProperty(inner.playout, 'reports', { get: () => [report()] });
-  Object.defineProperty(inner.playout, 'link', { get: () => ({ ...unknownLink, ice: stats.ice }) });
+  Object.defineProperty(inner.playout, 'link', {
+    get: () => ({ ...unknownLink, ice: stats.ice, ordered: stats.ordered }),
+  });
   const changed = vi.spyOn(inner.localNetworks, 'changed').mockResolvedValue(false);
   const wake = vi.spyOn(inner.pathRetry, 'wake');
   const resume = (f.room as unknown as { simulateScenario: ReturnType<typeof vi.fn> }).simulateScenario;
@@ -2304,6 +2306,43 @@ describe('опоздавший сигнал при живом пути (R151)', 
       signalReconnecting(room);
       expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
       expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    F6 (ревью 05.12.2026). Сторож пути (`path-retry.ts`) при удержании продолжал считать: выдавал попытку,
+    `restartIce` её отбрасывал (перезапуск ICE без сигнала не согласовать) — и попытка из четырёх на эпизод
+    сгорала впустую, а с ней и пробуждение по смене сети. При удержании сторожа не спрашиваем вовсе.
+  */
+  it('пока встреча держится без сигнала, сторож пути стоит: попытки не сгорают, а после — он продолжает с того же места', async () => {
+    const { media, room, inner, stats, polls } = pathFixture();
+    const restart = vi.fn(async () => {});
+    Object.assign(room, { engine: { pcManager: { triggerIceRestart: restart } } });
+    const observe = vi.spyOn(inner.pathRetry, 'observe');
+    try {
+      // Путь по TCP с первого опроса (2 с): первая попытка — через 20 с, на 22-й секунде; вторая — не раньше 62-й.
+      stats.ordered = true;
+      await polls(11, { rtp: 1_000 });
+      expect(restart).toHaveBeenCalledTimes(1);
+      await polls(4, { rtp: 1_000 });
+      signalReconnecting(room);
+      const measured = observe.mock.calls.length;
+      // С 30-й по 100-ю секунду встреча держится без сигнала — и 62-я секунда проходит мимо сторожа.
+      await polls(35, { rtp: 1_000 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(observe).toHaveBeenCalledTimes(measured);
+      expect(restart).toHaveBeenCalledTimes(1);
+      reconnected(room);
+      // Сигнал вернулся: переподключение приближает очередную попытку — вторую, а не третью.
+      await polls(1, { rtp: 1_000 });
+      expect(restart).toHaveBeenCalledTimes(2);
+      // После второй следующая по расписанию — через 80 с (182-я секунда); после третьей была бы через 160.
+      await polls(39, { rtp: 1_000 });
+      expect(restart).toHaveBeenCalledTimes(2);
+      await polls(1, { rtp: 1_000 });
+      expect(restart).toHaveBeenCalledTimes(3);
     } finally {
       media.dispose();
     }
