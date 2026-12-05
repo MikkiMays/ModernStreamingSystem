@@ -56,10 +56,154 @@ class SupportRelayTest(unittest.TestCase):
                 raise HTTPException(503, "Telegram отклонил запрос")
 
         relay = SupportRelay(send, core)
+        with self.assertLogs("cord_services.support", "WARNING"):
+            self.assertEqual(asyncio.run(relay.deliver()), 1)
+        # Первое донесено и отмечено, второе осталось ждать своей отсрочки.
+        self.assertEqual([t["id"] for t in core.outbox], ["2-id"])
+
+
+class Clock:
+    """Часы теста: время идёт только по команде, без настоящего ожидания."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class OneRefusalDoesNotStopTheQueue(unittest.TestCase):
+    """05.12.2026: очередь шла по порядку и вставала на первом отказе — доставлено 0 из 6."""
+
+    def relay(self, tickets, refuse):
+        core = FakeCore(tickets)
+        sent = []
+
+        async def send(method, data):
+            sent.append(data["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[1])
+            if refuse(data):
+                raise HTTPException(503, "Telegram отклонил запрос")
+
+        clock = Clock()
+        return core, sent, clock, SupportRelay(send, core, clock=clock)
+
+    def test_the_others_go_when_one_is_refused(self):
+        core, sent, _, relay = self.relay(
+            [ticket(1), ticket(2), ticket(3)], lambda data: data["text"].endswith("2")
+        )
+        with self.assertLogs("cord_services.support", "WARNING") as logs:
+            self.assertEqual(asyncio.run(relay.deliver()), 2)
+        self.assertEqual(sent, ["1-id", "2-id", "3-id"])
+        self.assertIn(("POST", "/internal/support/1-id/sent"), core.calls)
+        self.assertIn(("POST", "/internal/support/3-id/sent"), core.calls)
+        self.assertNotIn(("POST", "/internal/support/2-id/sent"), core.calls)
+        self.assertEqual([t["id"] for t in core.outbox], ["2-id"])
+        # Одно предупреждение на круг, без текста отказа и без текста обращения.
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("отклонил", logs.output[0])
+        self.assertNotIn("Обращение 2", logs.output[0])
+
+    def test_a_transport_error_counts_as_a_refusal_of_that_ticket(self):
+        core = FakeCore([ticket(1), ticket(2)])
+
+        async def send(method, data):
+            if data["text"].endswith("1"):
+                raise OSError("connection reset")
+
+        with self.assertLogs("cord_services.support", "WARNING"):
+            self.assertEqual(asyncio.run(SupportRelay(send, core).deliver()), 1)
+        self.assertEqual([t["id"] for t in core.outbox], ["1-id"])
+
+    def test_a_refused_ticket_waits_5_10_20_minutes_and_never_more_than_60(self):
+        _, sent, clock, relay = self.relay([ticket(1)], lambda data: True)
+        start = clock.now
+        attempts = []
+        # Шаг — минута, три с половиной часа: попытки только по истечении своей отсрочки.
+        for minute in range(0, 211):
+            clock.now = start + 60 * minute
+            before = len(sent)
+            with self.assertLogs("cord_services.support", "WARNING"):
+                asyncio.run(relay.deliver())
+            if len(sent) > before:
+                attempts.append(minute)
+        gaps = [b - a for a, b in zip(attempts, attempts[1:])]
+        self.assertEqual(gaps[:4], [5, 10, 20, 40])
+        self.assertEqual(set(gaps[4:]), {60})
+
+    def test_success_clears_the_backoff(self):
+        refusing = {"on": True}
+        core, sent, clock, relay = self.relay([ticket(1)], lambda data: refusing["on"])
+        with self.assertLogs("cord_services.support", "WARNING"):
+            asyncio.run(relay.deliver())
+        clock.now += 300
+        refusing["on"] = False
+        self.assertEqual(asyncio.run(relay.deliver()), 1)
+        self.assertEqual(relay.backoff, {})
+
+    def test_the_backoff_memory_forgets_tickets_that_left_the_queue(self):
+        core, _, clock, relay = self.relay([ticket(1), ticket(2)], lambda data: True)
+        with self.assertLogs("cord_services.support", "WARNING"):
+            asyncio.run(relay.deliver())
+        self.assertEqual(set(relay.backoff), {"1-id", "2-id"})
+        # Обращение ушло из очереди иначе (отметили на «Активности») — память о нём не нужна.
+        core.outbox = [ticket(2)]
+        with self.assertLogs("cord_services.support", "WARNING"):
+            asyncio.run(relay.deliver())
+        self.assertEqual(set(relay.backoff), {"2-id"})
+
+    def test_the_waiting_ones_are_counted_in_the_same_warning(self):
+        _, _, clock, relay = self.relay([ticket(1), ticket(2)], lambda data: True)
+        with self.assertLogs("cord_services.support", "WARNING"):
+            asyncio.run(relay.deliver())
+        clock.now += 60
+        with self.assertLogs("cord_services.support", "WARNING") as logs:
+            self.assertEqual(asyncio.run(relay.deliver()), 0)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("не донесены: 2 (из них ждут отсрочки: 2)", logs.output[0])
+
+    def test_no_warning_when_everything_went(self):
+        _, _, _, relay = self.relay([ticket(1)], lambda data: False)
+        with self.assertNoLogs("cord_services.support", "WARNING"):
+            self.assertEqual(asyncio.run(relay.deliver()), 1)
+
+
+class CoreFailures(unittest.TestCase):
+    def test_an_unreachable_queue_is_raised_as_before(self):
+        class DownCore:
+            async def request(self, method, path, data=None, credential=None, headers=None):
+                raise HTTPException(503, "Сервер встречи временно недоступен")
+
+        async def send(method, data):
+            raise AssertionError("nothing to send")
+
+        with self.assertRaises(HTTPException):
+            asyncio.run(SupportRelay(send, DownCore()).deliver())
+
+    def test_a_sent_but_unmarked_ticket_is_not_sent_twice(self):
+        class MarkFails(FakeCore):
+            fail = True
+
+            async def request(self, method, path, data=None, credential=None, headers=None):
+                if path.endswith("/sent") and self.fail:
+                    raise HTTPException(503, "Сервер встречи временно недоступен")
+                return await super().request(method, path, data, credential, headers)
+
+        core = MarkFails([ticket(1), ticket(2)])
+        sent = []
+
+        async def send(method, data):
+            sent.append(data["text"])
+
+        relay = SupportRelay(send, core)
+        # Отметка не прошла — круг прерван наружу, как раньше; второе не трогается.
         with self.assertRaises(HTTPException):
             asyncio.run(relay.deliver())
-        # Первое донесено и отмечено, второе осталось ждать следующего круга.
-        self.assertEqual([t["id"] for t in core.outbox], ["2-id"])
+        self.assertEqual(sent, ["Обращение 1"])
+        # Следующий круг: первое только отмечается, в Telegram второй раз не уходит.
+        core.fail = False
+        self.assertEqual(asyncio.run(relay.deliver()), 2)
+        self.assertEqual(sent, ["Обращение 1", "Обращение 2"])
+        self.assertEqual(core.outbox, [])
 
 
 class Buttons(unittest.TestCase):
