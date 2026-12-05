@@ -12,6 +12,7 @@ import {
   assertNodeId,
   controlBackbone,
   controlPorts,
+  controlServices,
   nodeBackbone,
 } from "./backbone-config.mjs";
 
@@ -72,6 +73,9 @@ const env = Object.fromEntries(
 );
 for (const key of ["LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "INTERNAL_SECRET", "PUBLIC_URL", "PUBLIC_IP", "LIVEKIT_URL"])
   if (!env[key]) throw new Error(`.env lacks ${key}`);
+// Порт крюков — до записи любого файла (05.12.2026): магистраль A строится последней, и неверный `HOOKS_PORT`
+// оставлял файлы нового узла без записи в реестре.
+controlServices(env);
 
 const registry = await readFile(NODES_FILE, "utf8").then(JSON.parse, (e) => {
   if (e.code !== "ENOENT") throw e;

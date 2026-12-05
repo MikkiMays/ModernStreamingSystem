@@ -74,7 +74,11 @@ test('control services take the hooks port from the installation settings', () =
   assert.deepEqual(controlServices({ HOOKS_PORT: '18090' }), { core: 8080, hooks: 18090 });
   assert.deepEqual(controlServices({}), { core: 8080, hooks: 8090 });
   assert.deepEqual(controlServices({ HOOKS_PORT: '' }), CONTROL_SERVICES, 'an empty value is the default');
-  for (const bad of ['abc', '0', '65536', '80.5', '-1', '8090x'])
+  assert.deepEqual(controlServices({ HOOKS_PORT: '""' }), CONTROL_SERVICES, 'an empty quoted value too');
+  // Что Docker Compose принимает из `.env`, принимает и генератор: кавычки, пробелы по краям, `\r` (05.12.2026).
+  for (const quoted of ['"18090"', "'18090'", ' 18090 ', '18090\r'])
+    assert.deepEqual(controlServices({ HOOKS_PORT: quoted }), { core: 8080, hooks: 18090 }, JSON.stringify(quoted));
+  for (const bad of ['abc', '0', '65536', '80.5', '-1', '8090x', '"18090', '"18090\'', '"'])
     assert.throws(() => controlServices({ HOOKS_PORT: bad }), /HOOKS_PORT/, bad);
 });
 

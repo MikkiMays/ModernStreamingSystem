@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -245,6 +245,48 @@ test('an old registry loses maxRooms on any run, and without a metrics password 
     const livekit = JSON.parse(await readFile(join(directory, 'infra/generated/nodes/hel/livekit.json'), 'utf8'));
     // Тридцать людей ядра (R228) и четыре места ботам.
     assert.equal(livekit.room.max_participants, 34);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+// Неверный `HOOKS_PORT` проверяется до записи файлов (05.12.2026): иначе файлы нового узла оставались без
+// записи в реестре — магистраль A строится последней.
+test('a bad HOOKS_PORT stops the run before any file is written', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
+    await writeFile(join(directory, '.env'), ENV + 'HOOKS_PORT=port\n', { mode: 0o600 });
+    const fresh = run('--node=hel', '--ip=203.0.113.7', '--mode=ip');
+    assert.notEqual(fresh.status, 0);
+    assert.match(fresh.stderr, /HOOKS_PORT/);
+    await assert.rejects(access(join(directory, 'infra')), 'nothing written');
+    await assert.rejects(access(join(directory, '.local')), 'no CA issued');
+
+    await writeFile(join(directory, '.env'), ENV, { mode: 0o600 });
+    assert.equal(run('--node=hel', '--ip=203.0.113.7', '--mode=ip').status, 0);
+    const file = join(directory, 'infra/generated/nodes/registry.json');
+    const before = await readFile(file, 'utf8');
+    await writeFile(join(directory, '.env'), ENV + 'HOOKS_PORT="18090\n', { mode: 0o600 });
+    const broken = run('--node=msk', '--ip=198.51.100.9', '--mode=ip');
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stderr, /HOOKS_PORT/);
+    assert.equal(await readFile(file, 'utf8'), before, 'registry untouched');
+    await assert.rejects(access(join(directory, 'infra/generated/nodes/msk')), 'no files of the new node');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a quoted HOOKS_PORT with a Windows line end reaches the control backbone', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    await writeFile(join(directory, '.env'), ENV + 'HOOKS_PORT="18090"\r\n', { mode: 0o600 });
+    const done = spawnSync(process.execPath, [script, '--node=hel', '--ip=203.0.113.7', '--mode=ip'], { cwd: directory, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+    const backbone = JSON.parse(await readFile(join(directory, 'infra/generated/backbone.json'), 'utf8'));
+    const hooks = backbone.apps.layer4.servers.backbone.routes.find((r) => r.match[0].tls.sni[0] === 'hooks.fra.cord');
+    assert.deepEqual(hooks.handle[1].upstreams[0].dial, ['127.0.0.1:18090']);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
