@@ -63,6 +63,47 @@ vi.mock('livekit-client', async (importOriginal) => {
     });
     connect = vi.fn(async () => {});
     simulateScenario = vi.fn(async () => {});
+    /**
+     * Сигнал оборвался — дальше как у SDK 2.22.4 (`RTCEngine.handleDisconnect`, `attemptReconnect`): спросить
+     * политику, которую поставила сессия, сколько ждать (`retryCount` — число неудачных попыток, время — от
+     * первого вопроса); `null` — сдаться (`Disconnected`), иначе через паузу попытка resume. Первая попытка
+     * шлёт `SignalReconnecting`, неудачная снова спрашивает политику, удачная шлёт `Reconnected`. Исход попытки
+     * решает `signalBack`; сама попытка здесь мгновенна. @returns все ответы политики по порядку.
+     */
+    dropSignal(signalBack: () => boolean = () => false) {
+      const startedAt = Date.now();
+      const answers: (number | null)[] = [];
+      let failed = 0;
+      const ask = () => {
+        if (this.state === 'disconnected') return;
+        const delay = this.options.reconnectPolicy!.nextRetryDelayInMs({
+          retryCount: failed,
+          elapsedMs: Date.now() - startedAt,
+        });
+        answers.push(delay);
+        if (delay === null) {
+          this.state = 'disconnected';
+          this.emit(sdk.RoomEvent.Disconnected);
+          return;
+        }
+        setTimeout(() => {
+          if (this.state === 'disconnected') return;
+          if (this.state === 'connected') {
+            this.state = 'signalReconnecting';
+            this.emit(sdk.RoomEvent.SignalReconnecting);
+          }
+          if (signalBack()) {
+            this.state = 'connected';
+            this.emit(sdk.RoomEvent.Reconnected);
+            return;
+          }
+          failed++;
+          ask();
+        }, delay);
+      };
+      ask();
+      return answers;
+    }
   }
   return { ...sdk, Room: FakeRoom, createLocalAudioTrack: vi.fn() };
 });
@@ -84,6 +125,8 @@ function fixture(capture?: CaptureAdapter, random?: () => number) {
     room: media.room as unknown as EventEmitter & {
       options: RoomOptions;
       remoteParticipants: Map<string, unknown>;
+      /** Сигнал оборвался, и политику переподключения дальше зовёт сама комната — как SDK. */
+      dropSignal(signalBack?: () => boolean): (number | null)[];
     },
   };
 }
@@ -2722,6 +2765,78 @@ describe('опоздавший сигнал при живом пути (R151)', 
       // 0, 1, 3, 7, 15 с и дальше каждые 10 с до 175-й секунды.
       expect(asked).toBe(21);
       expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    То же глазами SDK (стенд, ревью 05.12.2026): политику зовёт сама комната-двойник — тем же входом и в том же
+    порядке, что `RTCEngine` (`dropSignal`), а не тест руками. Первый вопрос приходит до `SignalReconnecting`.
+  */
+  it('SDK ведёт переподключение сам: путь жив — три минуты попыток по лестнице без единого «сдаться», потом окно и конец', async () => {
+    const { media, room, api, ended, polls } = pathFixture(() => 0.5);
+    try {
+      await polls(5, { keepalives: 1 });
+      const answers = room.dropSignal();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      await polls(SIGNAL_HOLD_MAX_MS / 2_000 - 1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      // Нулевой вопрос задан до события, на него ответило окно; дальше — лестница удержания.
+      expect(answers.slice(0, 7)).toEqual([0, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000]);
+      expect(answers).toHaveLength(22);
+      expect(answers).not.toContain(null);
+      expect(await lostSent(api)).toBe(0);
+      // Срок удержания вышел: честное восстановление, и политика снова — окно в 20 с.
+      await polls(1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(ended).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(ended).toHaveBeenCalledTimes(1);
+      // Окно кончилось — SDK велено сдаться; шаги окна — свои, не лестница удержания.
+      expect(answers.at(-1)).toBeNull();
+      for (const delay of answers.slice(22, -1)) expect(delay).toBeLessThanOrEqual(3_300);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('SDK ведёт переподключение сам: сигнал вернулся на третьей попытке — удержание кончилось молча', async () => {
+    const { media, room, api, ended, polls } = pathFixture(() => 0.5);
+    try {
+      await polls(5, { keepalives: 1 });
+      let attempts = 0;
+      const answers = room.dropSignal(() => ++attempts === 3);
+      await polls(5, { keepalives: 1 });
+      expect(answers).toEqual([0, 1_000, 2_000]);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
+      expect(await lostSent(api)).toBe(0);
+      // Срок прежнего удержания к встрече больше не относится.
+      await polls(SIGNAL_HOLD_MAX_MS / 2_000, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false });
+      expect(ended).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('SDK ведёт переподключение сам: путь мёртв — удержания нет, окно в 20 с идёт от первого вопроса, и SDK сдаётся', async () => {
+    const { media, room, api, ended, polls } = pathFixture();
+    try {
+      await polls(1, { rtp: 1_000, keepalives: 1 });
+      await polls(4);
+      const answers = room.dropSignal();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(ended).not.toHaveBeenCalled();
+      expect(answers[0]).toBe(0);
+      expect(answers.at(-1)).toBeNull();
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(ended).toHaveBeenCalledTimes(1);
     } finally {
       media.dispose();
     }
