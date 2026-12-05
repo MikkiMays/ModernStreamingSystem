@@ -88,7 +88,7 @@ import {
   type ScreenAudioEvent,
   type ScreenAudioSource,
 } from './capture';
-import { readUpstream, upstreamDelta, type UpstreamReading } from './encoder-health';
+import { readUpstream, upstreamDelta, upstreamWatched, type UpstreamReading } from './encoder-health';
 import { LiveHealth } from './live-health';
 import { VideoPauses } from './video-pause';
 import { VideoSilence } from './video-silence';
@@ -251,6 +251,20 @@ function shieldCameraUpstream(track: LocalVideoTrack) {
       console.info('[cord] camera capture stalled; keeping the sender attached (R189)');
     },
   });
+}
+/**
+ * Слои отправителя своей видеодорожки — какие из них включены (05.12.2026). Сторожу камеры нужно знать,
+ * смотрит ли кто-то, а Firefox и Safari не пишут `active` в `outbound-rtp`: слой, выключенный dynacast,
+ * в их отчёте не отличить от вставшего кодировщика. В параметрах отправителя это видно во всех браузерах
+ * (`upstreamWatched`). Отправителя нет (дорожка ещё не опубликована, идёт переопубликация) или браузер
+ * бросил исключение — `null`: судим по одному отчёту, как раньше.
+ */
+function encodingsOf(track: LocalVideoTrack): readonly { active?: boolean }[] | null {
+  try {
+    return track.sender?.getParameters().encodings ?? null;
+  } catch {
+    return null;
+  }
 }
 /** Разрешение на камеру отозвано — лечить нечего (И4); браузер без `permissions.query` — считаем, что есть. */
 async function cameraPermissionDenied(): Promise<boolean> {
@@ -636,7 +650,11 @@ export class MediaSession {
   readonly micLog = new CameraLog(undefined, 'mic');
   /** Когда нажали, если нажатие дожидается занятого устройства: задержка считается с него. */
   private pressedAt: Partial<Record<'microphone' | 'camera', number>> = {};
-  /** Последний замер отдачи камеры — сторожу: кодируются ли кадры при живом подписчике. */
+  /**
+   * Последний замер отдачи камеры — сторожу: кодируются ли кадры при живом подписчике. «Живой подписчик»
+   * с 05.12.2026 — по отчёту и по параметрам отправителя (`upstreamWatched`): одного отчёта Firefox и
+   * Safari не хватало, выключенный dynacast слой сходил у них за вставший кодировщик.
+   */
   private cameraStats: { frames: number | null; watched: boolean; at: number } | null = null;
   private cameraTimer?: ReturnType<typeof setInterval>;
   /** Когда тёплая камера отдаётся системе (R201). */
@@ -3533,10 +3551,12 @@ export class MediaSession {
         const delta = upstreamDelta(this.upstreamReadings.get(source), reading);
         this.upstreamReadings.set(source, reading);
         // Сторожу камеры: кодируются ли кадры и смотрит ли кто-то (спящий слой dynacast — не смотрит).
+        // С 05.12.2026 «спит ли слой» спрашиваем и у параметров отправителя: Firefox и Safari в отчёте
+        // об этом молчат, и сторож перезахватывал камеру, на которую просто никто не смотрел.
         if (source === 'camera')
           this.cameraStats = {
             frames: reading.top?.frames ?? null,
-            watched: reading.layers > 0 && !reading.dormant,
+            watched: upstreamWatched(reading, encodingsOf(track), track.isUpstreamPaused),
             at: performance.now(),
           };
         const targetFps = source === 'screen' ? screenFps(this.profile) : this.cameraFpsNow();

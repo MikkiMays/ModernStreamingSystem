@@ -4,8 +4,10 @@ import {
   readUpstream,
   softwareEncoder,
   upstreamDelta,
+  upstreamWatched,
   type EncoderSample,
   type HealthContext,
+  type UpstreamReading,
 } from './encoder-health';
 
 const sample = (patch: Partial<EncoderSample> = {}): EncoderSample => ({
@@ -218,5 +220,48 @@ describe('отчёт отдачи', () => {
       encodeMs: null,
       limited: { cpu: 0, bandwidth: 0, other: 0 },
     });
+  });
+});
+
+/**
+ * Смотрят ли камеру (05.12.2026). Firefox и Safari не пишут `active` в `outbound-rtp`: слой, который
+ * dynacast выключил за ненадобностью, в отчёте выглядел живым, и сторож камеры через 6 с перезахватывал
+ * камеру — картинка моргала у всех. Состояние слоёв во всех браузерах есть в параметрах отправителя.
+ */
+describe('смотрят ли камеру — по отчёту и параметрам отправителя', () => {
+  const reading = (over: Partial<UpstreamReading> = {}): UpstreamReading => ({
+    width: 640,
+    height: 480,
+    fps: 30,
+    bytes: 1,
+    at: 1,
+    limitation: 'none',
+    dormant: false,
+    layers: 1,
+    top: null,
+    ...over,
+  });
+
+  it('слой выключен в параметрах отправителя — не смотрят, даже если отчёт об этом молчит', () => {
+    expect(upstreamWatched(reading(), [{ active: false }], false)).toBe(false);
+  });
+  it('хотя бы один слой активен — смотрят', () => {
+    expect(upstreamWatched(reading({ layers: 2 }), [{ active: false }, { active: true }], false)).toBe(true);
+  });
+  it('отдача приостановлена SDK — не смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true }], true)).toBe(false);
+  });
+  it('отчёт называет спящий слой — не смотрят (как раньше)', () => {
+    expect(upstreamWatched(reading({ dormant: true }), null, false)).toBe(false);
+  });
+  it('параметров нет, отчёт без спящих слоёв — смотрят (как раньше)', () => {
+    expect(upstreamWatched(reading(), null, false)).toBe(true);
+  });
+  it('слоёв в отчёте нет — не смотрят', () => {
+    expect(upstreamWatched(reading({ layers: 0 }), [{ active: true }], false)).toBe(false);
+  });
+  it('пустой список слоёв в параметрах — как будто параметров нет; слой без `active` — активен', () => {
+    expect(upstreamWatched(reading(), [], false)).toBe(true);
+    expect(upstreamWatched(reading(), [{}], false)).toBe(true);
   });
 });

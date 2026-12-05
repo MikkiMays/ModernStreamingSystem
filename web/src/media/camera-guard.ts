@@ -25,6 +25,12 @@
  *
  * Сторож не вмешивается в нажатие, смену устройства, переворот, смену качества и `restoreTracks`:
  * пока сессия занята камерой (`busy`), он только смотрит. Один восстановитель на камеру.
+ *
+ * 05.12.2026 — «никто не смотрит» больше не сходит за поломку в Firefox и Safari. Сторож здесь не
+ * менялся: он, как и прежде, верит `watched`. Менялось то, откуда сессия его берёт: раньше — только из
+ * поля `active` отчёта `outbound-rtp`, которого эти браузеры не пишут, и слой, выключенный dynacast,
+ * через {@link STALL_MS} давал перезахват — картинка моргала у всех (236 `camera-stalled`, почти без
+ * Chrome). Теперь — ещё и из параметров отправителя (`upstreamWatched` в `encoder-health.ts`).
  */
 export type HealReason = 'ended' | 'muted' | 'silenced' | 'missing' | 'stalled';
 
@@ -47,7 +53,10 @@ export interface CameraLook {
   silenced: boolean;
   /** Кадров закодировано за всё время (`framesEncoded`); `null` — статистики нет. */
   framesEncoded: number | null;
-  /** Кто-то подписан, и верхний слой не спит (dynacast `active: false` не считается). */
+  /**
+   * Кто-то подписан, и слой не спит (dynacast `active: false` не считается) — по отчёту и по параметрам
+   * отправителя (`upstreamWatched`, 05.12.2026): отчёт Firefox и Safari о спящем слое молчит.
+   */
   watched: boolean;
 }
 

@@ -24,6 +24,13 @@ import type { FailReason } from './codec-policy';
  *
  * Сторож живёт всю встречу: переподключение его не пересоздаёт (раньше `new EncoderHealth()` на
  * каждом `connected` обнулял число отступов, и после resume кодек прыгал через два замера).
+ *
+ * 05.12.2026 — «СМОТРЯТ ЛИ» СЧИТАЕТСЯ ЗДЕСЬ ({@link upstreamWatched}), и не только по отчёту. Раньше
+ * сессия сама выводила это из `dormant`, а его ставит лишь поле `active` в `outbound-rtp` — Firefox и
+ * Safari его не пишут. Слой, который dynacast выключил, потому что никто не смотрит, у них выглядел
+ * живым, и сторож камеры (`camera-guard.ts`) через 6 с принимал это за вставший кодировщик: перезахват,
+ * картинка моргает у всех зрителей (236 событий `camera-stalled`, почти все не из Chrome). Параметры
+ * отправителя (`getParameters().encodings[].active`) говорят то же во всех браузерах — спрашиваем и их.
  */
 export interface EncoderSample {
   /** `qualityLimitationReason`: `cpu` / `bandwidth` / `other` / `none`; `unknown` — браузер молчит (Safari). */
@@ -220,6 +227,28 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
   });
   if (!named && reading.layers) reading.limitation = 'unknown';
   return reading;
+}
+
+/**
+ * Смотрит ли кто-то это видео прямо сейчас — то есть должны ли кадры кодироваться (05.12.2026).
+ *
+ * «Не смотрят» — любое из: отдача приостановлена SDK (`paused`); в отчёте нет ни одного слоя; отчёт
+ * называет спящий слой (`dormant` — так было и раньше, но это видно только в Chromium); в параметрах
+ * отправителя выключены все слои. Последнее — для Firefox и Safari: `active` в `outbound-rtp` они не
+ * пишут, а dynacast выключает слои именно через параметры отправителя, и там это видно всем.
+ *
+ * `encodings` — `sender.getParameters().encodings`; `null` или пустой список — параметров нет (нет
+ * отправителя, браузер бросил исключение): судим по одному отчёту, как раньше. Слой без поля `active`
+ * активен — таково умолчание WebRTC.
+ */
+export function upstreamWatched(
+  reading: UpstreamReading,
+  encodings: readonly { active?: boolean }[] | null,
+  paused: boolean,
+): boolean {
+  if (paused || reading.layers === 0 || reading.dormant) return false;
+  if (!encodings?.length) return true;
+  return encodings.some((encoding) => encoding.active !== false);
 }
 
 /** Разница двух отчётов одного источника: замер для сторожа и секунды для сводки отдачи. */
