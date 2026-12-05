@@ -118,7 +118,7 @@ describe('возврат медиа на хороший путь', () => {
     expect(retry.observe(tcp, 2000)).toBe(true);
   });
 
-  it('переподключение позже интервала после попытки — как внешнее событие', () => {
+  it('переподключение позже интервала после попытки приближает следующую', () => {
     const retry = new PathRetry();
     restarts(retry, always(tcp), 0, ORDERED_RETRY_MS);
     const late = ORDERED_RETRY_MS + WAKE_GAP_MS + 2000;
@@ -162,6 +162,56 @@ describe('возврат медиа на хороший путь', () => {
     restarts(retry, always(tcp), 0, 3600_000);
     restarts(retry, always(udp), 3600_000 + 2000, EPISODE_END_MS);
     expect(restarts(retry, always(tcp), 3600_000 + EPISODE_END_MS + 4000, 60_000)[0]).toBe(ORDERED_RETRY_MS);
+  });
+  it('медленное переподключение (30 с) после каждой попытки не кормит цикл: попыток всё так же четыре', () => {
+    const retry = new PathRetry();
+    const at: number[] = [];
+    const reconnects: number[] = [];
+    for (let now = 0; now <= 30 * 60_000; now += 2000) {
+      if (reconnects.includes(now)) retry.wake('reconnect', now);
+      if (retry.observe(tcp, now)) {
+        at.push(now);
+        reconnects.push(now + 30_000);
+      }
+    }
+    expect(at).toHaveLength(MAX_ATTEMPTS);
+  });
+
+  it('переподключение через 30 с после первой попытки — вторая попытка той же серии', () => {
+    const retry = new PathRetry();
+    expect(restarts(retry, always(tcp), 0, ORDERED_RETRY_MS)).toEqual([ORDERED_RETRY_MS]);
+    const late = ORDERED_RETRY_MS + 30_000;
+    retry.wake('reconnect', late);
+    expect(retry.observe(tcp, late)).toBe(true);
+    // Это была вторая: дальше — ещё две, и планировщик молчит.
+    expect(restarts(retry, always(tcp), late + 2000, 3600_000)).toHaveLength(MAX_ATTEMPTS - 2);
+  });
+
+  it('переподключение после исчерпанной серии, за интервалом, — ни одной попытки', () => {
+    const retry = new PathRetry();
+    const spent = restarts(retry, always(tcp), 0, 3600_000);
+    const late = spent[MAX_ATTEMPTS - 1]! + WAKE_GAP_MS + 2000;
+    retry.wake('reconnect', late);
+    expect(restarts(retry, always(tcp), late, 3600_000)).toEqual([]);
+  });
+
+  it('смена сети после исчерпанной серии, за интервалом, — попытка сразу и серия с начала', () => {
+    const retry = new PathRetry();
+    const spent = restarts(retry, always(tcp), 0, 3600_000);
+    const late = spent[MAX_ATTEMPTS - 1]! + WAKE_GAP_MS + 2000;
+    retry.wake('network', late);
+    const at = restarts(retry, always(tcp), late, 3600_000);
+    expect(at[0]).toBe(0);
+    expect(at).toHaveLength(MAX_ATTEMPTS);
+  });
+
+  it('минута хорошего пути после исчерпанной серии — новый плохой путь получает все четыре попытки', () => {
+    const retry = new PathRetry();
+    restarts(retry, always(tcp), 0, 3600_000);
+    restarts(retry, always(udp), 3600_000 + 2000, EPISODE_END_MS);
+    expect(restarts(retry, always(tcp), 3600_000 + EPISODE_END_MS + 4000, 3600_000)).toHaveLength(
+      MAX_ATTEMPTS,
+    );
   });
 });
 
