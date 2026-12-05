@@ -240,6 +240,65 @@ describe('локальные сети устройства', () => {
     expect(await watch.changed(NETWORK_CHECK_MS + 1)).toBe(false);
   });
 
+  /*
+    Повод посмотреть раньше срока (`expedite`, 05.12.2026): `navigator.connection` сообщил об изменении. Это не
+    свидетельство смены сети — событие приходит и на новую оценку скорости, — а причина не ждать 10 с.
+  */
+  it('есть повод — следующая проверка раньше срока, но не чаще NETWORK_CONFIRM_MS; смену по-прежнему решает подтверждение', async () => {
+    const { watch, made, state } = watching(hosts('10.0.0.7'));
+    expect(await watch.changed(0)).toBe(false);
+    state.list = hosts('192.168.1.5');
+    watch.expedite();
+    expect(await watch.changed(NETWORK_CONFIRM_MS - 1)).toBe(false);
+    expect(made.configs).toHaveLength(1);
+    // Раньше срока, а всё равно только кандидат: один замер — не смена сети.
+    expect(await watch.changed(NETWORK_CONFIRM_MS)).toBe(false);
+    expect(made.configs).toHaveLength(2);
+    expect(await watch.changed(2 * NETWORK_CONFIRM_MS)).toBe(true);
+    // Дальше — обычным шагом.
+    expect(await watch.changed(3 * NETWORK_CONFIRM_MS)).toBe(false);
+    expect(made.configs).toHaveLength(3);
+  });
+
+  it('поводов много, сети те же — проверок не больше одной на NETWORK_CONFIRM_MS, и ни одна не говорит о смене', async () => {
+    const { watch, made } = watching(hosts('10.0.0.7'));
+    const said: boolean[] = [];
+    for (let now = 0; now < 10 * NETWORK_CONFIRM_MS; now += NETWORK_CONFIRM_MS / 10) {
+      watch.expedite();
+      said.push(await watch.changed(now));
+    }
+    expect(said).not.toContain(true);
+    expect(made.configs).toHaveLength(10);
+  });
+
+  it('без повода шаг прежний: раз в NETWORK_CHECK_MS', async () => {
+    const { watch, made } = watching(hosts('10.0.0.7'));
+    for (let now = 0; now < 3 * NETWORK_CHECK_MS; now += NETWORK_CONFIRM_MS) await watch.changed(now);
+    expect(made.configs).toHaveLength(3);
+  });
+
+  it('сбор уже идёт — второй не начинается, даже если есть повод: два замера одного мига — не подтверждение', async () => {
+    vi.useFakeTimers();
+    const { watch, made, state } = watching(hosts('10.0.0.7'));
+    const first = watch.changed(0);
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await first).toBe(false);
+    // Браузер не говорит «кандидаты кончились»: сбор длится все GATHER_MS.
+    state.list = [{ type: 'host', address: '192.168.1.5' }];
+    const slow = watch.changed(NETWORK_CHECK_MS);
+    watch.expedite();
+    const hurried = watch.changed(NETWORK_CHECK_MS + NETWORK_CONFIRM_MS);
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await hurried).toBe(false);
+    expect(await slow).toBe(false);
+    expect(made.configs).toHaveLength(2);
+    // Подтверждает только следующий, отдельный замер.
+    const confirm = watch.changed(NETWORK_CHECK_MS + NETWORK_CONFIRM_MS + GATHER_MS);
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await confirm).toBe(true);
+    expect(made.configs).toHaveLength(3);
+  });
+
   it('браузер не дал собрать — не повод', async () => {
     const watch = new LocalNetworks(() => {
       throw new Error('нет WebRTC');

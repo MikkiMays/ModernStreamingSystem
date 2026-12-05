@@ -1128,6 +1128,25 @@ describe('сеть не пропускает звонок', () => {
     }
   });
 
+  it('сеть не пропускает звонок, navigator.connection сообщил об изменении — попытка сразу: рвать тут нечего', async () => {
+    vi.useFakeTimers();
+    const connection = stubConnection();
+    const { media, room, fail } = blockedFixture();
+    const resume = (room as unknown as { simulateScenario: ReturnType<typeof vi.fn> }).simulateScenario;
+    try {
+      fail(TLS);
+      await media.start();
+      expect(media.state.get().blocked).toEqual({ tls: true });
+      fail(TLS);
+      connection.dispatchEvent(new Event('change'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(room.connect).toHaveBeenCalledTimes(2);
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('сигнал не дошёл при первом входе — как раньше: отсчёт восстановления и фраза для человека, а не текст SDK', async () => {
     vi.useFakeTimers();
     const { media, fail, reports } = blockedFixture();
@@ -1274,6 +1293,48 @@ const lostSent = async (api: RoomApi) => {
   const calls = (api.command as unknown as ReturnType<typeof vi.fn>).mock.calls;
   return calls.filter(([command]) => (command as { type: string }).type === 'media.lost').length;
 };
+
+/** `navigator.connection` (Network Information API): в jsdom его нет — ставим до создания сессии. */
+function stubConnection() {
+  const connection = new EventTarget();
+  Object.defineProperty(navigator, 'connection', { value: connection, configurable: true });
+  return connection;
+}
+afterEach(() => {
+  delete (navigator as { connection?: unknown }).connection;
+});
+
+/**
+ * Свои сети устройства для настоящей слежки (`LocalNetworks`): пустое соединение отдаёт `addresses` кандидатами
+ * host через 5 мс. `gathered` — сколько раз собирали.
+ */
+function stubNetworks(...addresses: string[]) {
+  const net = { addresses, gathered: 0 };
+  vi.stubGlobal(
+    'RTCPeerConnection',
+    class {
+      onicecandidate: ((event: { candidate: unknown }) => void) | null = null;
+      constructor() {
+        net.gathered++;
+      }
+      createDataChannel() {
+        return {};
+      }
+      async createOffer() {
+        return { type: 'offer', sdp: '' };
+      }
+      async setLocalDescription() {
+        setTimeout(() => {
+          for (const address of net.addresses)
+            this.onicecandidate?.({ candidate: { type: 'host', address } });
+          this.onicecandidate?.({ candidate: null });
+        }, 5);
+      }
+      close() {}
+    },
+  );
+  return net;
+}
 
 /**
  * Жив ли путь (`pathAlive`): за последние 5 с росли байты RTP ({@link RTP_ALIVE_MS}) или за последние 7 с —
@@ -1841,6 +1902,111 @@ describe('смена сетей устройства', () => {
     } finally {
       media.dispose();
     }
+  });
+});
+
+/**
+ * F4 (ревью 05.12.2026). `navigator.connection` шлёт `change` не только при смене сети: Chromium — на каждую
+ * новую оценку задержки и скорости. Сессия отвечала на любое так же, как на `online`: будила сторожа пути и
+ * просила resume — то есть сама закрывала живой сигнальный сокет. Теперь это повод посмотреть на отпечаток
+ * сетей раньше срока, а не свидетельство: дальше всё идёт обычным путём подтверждённой смены.
+ */
+describe('navigator.connection: повод посмотреть, а не свидетельство', () => {
+  it('события пачкой, отпечаток сетей тот же, путь выглядит мёртвым — ни одного resume, сторож пути не разбужен', async () => {
+    const connection = stubConnection();
+    const net = stubNetworks('192.168.1.5');
+    const { media, stats, polls, changed, wake, resume } = pathFixture();
+    changed.mockRestore();
+    try {
+      // Тихая комната в Firefox: ни байт RTP, ни счётчиков STUN, ни состояния ICE — свидетеля пути нет.
+      stats.ice = 'unknown';
+      await polls(5);
+      const before = net.gathered;
+      for (let i = 0; i < 50; i++) {
+        connection.dispatchEvent(new Event('change'));
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      await polls(5);
+      expect(resume).not.toHaveBeenCalled();
+      expect(wake).not.toHaveBeenCalled();
+      expect(media.state.get().status).toBe('connected');
+      // Смотрели чаще обычного шага в 10 с, но не на каждое событие.
+      expect(net.gathered - before).toBeGreaterThan(2);
+      expect(net.gathered - before).toBeLessThanOrEqual(8);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('событие, за ним подтверждённый новый адрес, путь мёртв — resume, и раньше, чем дошёл бы обычный шаг слежки', async () => {
+    const connection = stubConnection();
+    const net = stubNetworks('192.168.1.5');
+    const { media, polls, changed, wake, resume } = pathFixture();
+    changed.mockRestore();
+    try {
+      // Отпечаток снят на 2-й секунде и сверен на 12-й; счётчики стоят с 6-й — путь мёртв.
+      await polls(3, { keepalives: 1 });
+      await polls(4);
+      await vi.advanceTimersByTimeAsync(500);
+      net.addresses = ['10.8.0.2'];
+      connection.dispatchEvent(new Event('change'));
+      // Само событие ничего не рвёт, и один отличившийся замер — ещё не смена.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(resume).not.toHaveBeenCalled();
+      expect(wake).not.toHaveBeenCalled();
+      // Подтверждение — на ближайшем опросе после NETWORK_CONFIRM_MS: 18-я секунда, а не 24-я.
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(wake).toHaveBeenCalledWith('network', expect.any(Number));
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('событие при живом пути и том же адресе — живой сигнал не трогаем', async () => {
+    const connection = stubConnection();
+    stubNetworks('192.168.1.5');
+    const { media, polls, changed, wake, resume } = pathFixture();
+    changed.mockRestore();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      connection.dispatchEvent(new Event('change'));
+      await polls(5, { rtp: 1_000, keepalives: 1 });
+      expect(resume).not.toHaveBeenCalled();
+      expect(wake).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('online — по-прежнему знак: resume сразу и сторож пути разбужен (T50)', async () => {
+    stubConnection();
+    stubNetworks('192.168.1.5');
+    const { media, polls, wake, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      window.dispatchEvent(new Event('online'));
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(wake).toHaveBeenCalledWith('network', expect.any(Number));
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('после конца встречи события никого не будят', async () => {
+    const connection = stubConnection();
+    const net = stubNetworks('192.168.1.5');
+    const { media, polls, changed, resume } = pathFixture();
+    changed.mockRestore();
+    await polls(3, { keepalives: 1 });
+    media.dispose();
+    const before = net.gathered;
+    connection.dispatchEvent(new Event('change'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(net.gathered).toBe(before);
+    expect(resume).not.toHaveBeenCalled();
   });
 });
 

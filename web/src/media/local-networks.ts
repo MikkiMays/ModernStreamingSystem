@@ -27,6 +27,11 @@
  * И подтверждённая смена больше не рвёт живой путь: resume просится, только если путь не жив — не идут ни
  * байты RTP, ни STUN выбранной пары (`session.ts`, `pathAlive`). Смена помнится 10 с: умер путь за это
  * время — resume, прожил — ничего (`watchNetworks`).
+ *
+ * В тот же день, после ревью: `navigator.connection` — повод посмотреть раньше срока (`expedite`), а не
+ * свидетельство. Его событие `change` Chromium шлёт и на новую оценку скорости и задержки, а сессия по
+ * каждому просила resume — сама рвала себе сигнал. Теперь событие только приближает проверку отпечатка, и
+ * смену, как и прежде, называет подтверждённый отпечаток.
  */
 
 /** Раз в 10 с, всю встречу (R195, §6.3): ни пакета в сеть, а VPN без события виден по новому адресу. */
@@ -86,14 +91,25 @@ export class LocalNetworks {
   /** Отпечаток, который отличился один раз и ждёт подтверждения следующей проверкой. */
   private pending: string | null = null;
   private nextAt = 0;
+  /** Когда начат последний сбор: чаще {@link NETWORK_CONFIRM_MS} не смотрим и по поводу (`expedite`). */
+  private checkedAt = -Infinity;
+  /** Сбор идёт: второй рядом не начинается — два замера одного мига сошли бы за подтверждение. */
+  private gathering = false;
 
   constructor(private create: Create = native) {}
 
   /** @returns `true` — появилась или пропала сеть, и следующая проверка это подтвердила. */
   async changed(now: number): Promise<boolean> {
-    if (now < this.nextAt) return false;
+    if (this.gathering || now < this.nextAt) return false;
     this.nextAt = now + NETWORK_CHECK_MS;
-    const current = await localNetworks(this.create);
+    this.checkedAt = now;
+    this.gathering = true;
+    let current: string | null;
+    try {
+      current = await localNetworks(this.create);
+    } finally {
+      this.gathering = false;
+    }
     // Собрать не вышло: кандидат не подтверждён и не отброшен.
     if (current === null) return false;
     if (this.last === null || sameNetworks(this.last, current)) {
@@ -109,6 +125,15 @@ export class LocalNetworks {
     this.pending = current;
     this.nextAt = now + NETWORK_CONFIRM_MS;
     return false;
+  }
+
+  /**
+   * Есть повод посмотреть раньше срока — браузер сказал, что с сетью что-то изменилось. Следующая проверка
+   * пройдёт сразу, но не чаще {@link NETWORK_CONFIRM_MS} после прошлой: поводы идут пачками, а чаще, чем
+   * слежка сама перепроверяет кандидата, смотреть незачем. Смену этим не назвать — её называет `changed`.
+   */
+  expedite() {
+    this.nextAt = Math.min(this.nextAt, this.checkedAt + NETWORK_CONFIRM_MS);
   }
 
   /** Путь снова хороший: следующая слежка начнёт с нового отпечатка. */

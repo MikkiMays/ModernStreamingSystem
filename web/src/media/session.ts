@@ -264,7 +264,7 @@ export const HANDED_MICROPHONE_MS = 15_000;
  */
 export const BLOCKED_RETRY_MS = 5_000;
 
-/** Network Information API: есть в Chrome на Android, нет в Safari и Firefox. */
+/** Network Information API: есть в Chrome и браузерах на Chromium, нет в Safari и Firefox. */
 function connection(): EventTarget | undefined {
   return (navigator as Navigator & { connection?: EventTarget }).connection;
 }
@@ -958,10 +958,11 @@ export class MediaSession {
         if (!this.disposed) this.videoBlocked.set(!this.room.canPlaybackVideo);
       });
     window.addEventListener('online', this.network);
-    // Сменилась сеть (Wi-Fi ↔ сотовая) — Chrome на Android говорит об этом сам, а `online` при этом
-    // не приходит: браузер и до, и после «в сети». Safari такого события не знает — там путь
-    // возвращает `pathRetry`.
-    connection()?.addEventListener?.('change', this.network);
+    // Сменилась сеть (Wi-Fi ↔ сотовая) — Chrome говорит об этом сам, а `online` при этом не приходит: браузер
+    // и до, и после «в сети». Но то же событие он шлёт и на новую оценку скорости, поэтому это повод
+    // посмотреть, а не знак (`connectionChanged`). Safari такого события не знает — там путь возвращает
+    // `pathRetry`.
+    connection()?.addEventListener?.('change', this.connectionChanged);
     // Экран погас, браузер свёрнут или заморожен — и вернулся: см. «звонок в кармане» ниже.
     this.lifecycle = new PageLifecycle({ hidden: this.wentAway, returned: this.cameBack });
     this.subscriptions.push(
@@ -2046,6 +2047,35 @@ export class MediaSession {
   private network = () => {
     this.pathRetry.wake('network', Date.now());
     this.nudge('online');
+  };
+  /**
+   * `navigator.connection` сообщил об изменении — повод посмотреть, а не знак сети.
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Событие шло туда же, куда `online`: сторож пути просыпался, SDK просили
+   * пройти resume. Но Chromium шлёт `change` на каждую новую оценку задержки и скорости (`rtt`, `downlink`),
+   * а не только при смене сети, — и каждое такое событие закрывало живой сигнальный сокет: удержание без
+   * сигнала, когда в комнате кто-то есть, плашка с отсчётом, когда человек один или путь без свидетеля
+   * (тихая комната в Firefox). Толчок на живом пути хуже бездействия (R119).
+   *
+   * Теперь событие только приближает проверку отпечатка сетей (`LocalNetworks.expedite`): настоящая смена
+   * адреса подтвердится за секунды, а не за десять, и дальше всё идёт обычным путём подтверждённой смены —
+   * `watchNetworks`, `followNetworkChange`: сторож пути, а resume — только если путь не жив. Сторожа пути само
+   * событие не будит: новая серия перезапусков ICE на каждую оценку скорости — те же попытки без конца.
+   * `online` остаётся знаком (T50): там браузер говорит, что сеть появилась.
+   *
+   * Одно исключение — SDK уже сдался (`disconnected`): идёт окно восстановления или сеть не пропускает
+   * звонок (R149). Живого сигнала нет, рвать нечего, и попытка сразу, как и раньше, — лишь наша же
+   * очередная попытка раньше срока; resume в этом состоянии не бывает (`reconnect-plan.ts`).
+   */
+  private connectionChanged = () => {
+    if (this.disposed) return;
+    if (this.room.state === ConnectionState.Disconnected) {
+      this.nudge('online');
+      return;
+    }
+    this.localNetworks.expedite();
+    // Опрос статистики и так зовёт слежку раз в 2 с — но только при статусе `connected`; здесь то же условие.
+    if (this.state.get().status === 'connected') void this.watchNetworks();
   };
   /**
    * Новый раунд ICE на живом соединении: по тому же сигнальному сокету, дорожки не трогаются, медиа
@@ -3954,7 +3984,7 @@ export class MediaSession {
     clearInterval(this.qualityTimer);
     this.stopCpuWatch();
     window.removeEventListener('online', this.network);
-    connection()?.removeEventListener?.('change', this.network);
+    connection()?.removeEventListener?.('change', this.connectionChanged);
     this.lifecycle.dispose();
     this.subscriptions.forEach((off) => off());
     clearTimeout(this.micGapTimer);
