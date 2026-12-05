@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EncoderHealth,
   readUpstream,
+  SLEEPING_LAYER_BPS,
   softwareEncoder,
   upstreamDelta,
   upstreamWatched,
@@ -268,5 +269,36 @@ describe('смотрят ли камеру — по отчёту и параме
   it('пустой список слоёв в параметрах — как будто параметров нет; слой без `active` — активен', () => {
     expect(upstreamWatched(reading(), [], false)).toBe(true);
     expect(upstreamWatched(reading(), [{}], false)).toBe(true);
+  });
+
+  /*
+    Firefox: LiveKit гасит там слой не одним `active`, а потолком битрейта — 10 бит/с, кадр вчетверо
+    меньше, 2 кадра в секунду (`LocalVideoTrack.ts:764-778`). Параметры при этом могут говорить
+    `active: true`, а кадров на 10 бит/с не бывает.
+  */
+  it('Firefox: слой «включён», но потолок 10 бит/с — LiveKit так его погасил: не смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: 10 }], false)).toBe(false);
+  });
+  it('обычный потолок битрейта — смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: 1_200_000 }], false)).toBe(true);
+  });
+  it('Firefox: один из двух слоёв погашен потолком — не смотрят, как и при `active: false`', () => {
+    const encodings = [
+      { active: true, maxBitrate: 10 },
+      { active: true, maxBitrate: 750_000 },
+    ];
+    expect(upstreamWatched(reading({ layers: 2 }), encodings, false)).toBe(false);
+  });
+  it('потолка нет вовсе — смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true }], false)).toBe(true);
+  });
+  it('потолок не число (`NaN`, `undefined`) — как будто его нет: смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: NaN }], false)).toBe(true);
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: undefined }], false)).toBe(true);
+  });
+  it('граница — 1 кбит/с: ниже — погашен, ровно столько и выше — нет', () => {
+    expect(SLEEPING_LAYER_BPS).toBe(1_000);
+    expect(upstreamWatched(reading(), [{ maxBitrate: SLEEPING_LAYER_BPS - 1 }], false)).toBe(false);
+    expect(upstreamWatched(reading(), [{ maxBitrate: SLEEPING_LAYER_BPS }], false)).toBe(true);
   });
 });

@@ -2423,7 +2423,8 @@ describe('тёплая камера на iPhone (R201)', () => {
  * `active`, кадры стоят. Раньше этого хватало, чтобы через `STALL_MS` перезахватить камеру.
  */
 describe('сторож камеры: выключенный dynacast слой — не поломка', () => {
-  it('слой выключен в параметрах отправителя, кадры стоят дольше срока — камеру не перезахватывают', async () => {
+  /** Опубликованная камера, которую человек включил: кадры стоят, слои отправителя — какие зададут. */
+  function stalledCamera(layers: RTCRtpEncodingParameters[]) {
     vi.useFakeTimers();
     const { media } = fixture();
     const inner = media as unknown as {
@@ -2432,7 +2433,7 @@ describe('сторож камеры: выключенный dynacast слой �
       sampleUpstream(): Promise<void>;
     };
     const camera = fakeCameraTrack();
-    let encodings: { active: boolean }[] = [{ active: false }];
+    let encodings = layers;
     camera.sender.getParameters = () => ({ encodings }) as never;
     const restartTrack = vi.fn(async (_options?: Record<string, unknown>) => {});
     const report = new Map([
@@ -2452,12 +2453,38 @@ describe('сторож камеры: выключенный dynacast слой �
         await vi.advanceTimersByTimeAsync(3000);
       }
     };
+    return { media, restartTrack, pass, setLayers: (next: RTCRtpEncodingParameters[]) => (encodings = next) };
+  }
+
+  it('слой выключен в параметрах отправителя, кадры стоят дольше срока — камеру не перезахватывают', async () => {
+    const { media, restartTrack, pass, setLayers } = stalledCamera([{ active: false }]);
     try {
       await pass(STALL_MS * 3);
       expect(restartTrack).not.toHaveBeenCalled();
       expect(media.cameraLog.events.get()).toEqual([]);
       // Слой проснулся, а кадры так и стоят — вот это поломка, и её сторож лечит.
-      encodings = [{ active: true }];
+      setLayers([{ active: true }]);
+      await pass(STALL_MS * 2);
+      expect(restartTrack).toHaveBeenCalledOnce();
+      expect(media.cameraLog.events.get()[0]?.kind).toBe('camera-stalled');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    Firefox: LiveKit гасит слой потолком в 10 бит/с, кадром вчетверо меньше и 2 кадрами в секунду
+    (`LocalVideoTrack.ts:764-778`); `active` в параметрах при этом может остаться `true`.
+  */
+  it('Firefox: слой погашен потолком 10 бит/с при `active: true` — камеру не перезахватывают', async () => {
+    const asleep = { active: true, maxBitrate: 10, maxFrameRate: 2, scaleResolutionDownBy: 4 };
+    const { media, restartTrack, pass, setLayers } = stalledCamera([asleep as RTCRtpEncodingParameters]);
+    try {
+      await pass(STALL_MS * 3);
+      expect(restartTrack).not.toHaveBeenCalled();
+      expect(media.cameraLog.events.get()).toEqual([]);
+      // Подписчик вернулся — LiveKit вернул слою настоящий потолок; кадры так и стоят — это поломка.
+      setLayers([{ active: true, maxBitrate: 1_200_000, scaleResolutionDownBy: 1 }]);
       await pass(STALL_MS * 2);
       expect(restartTrack).toHaveBeenCalledOnce();
       expect(media.cameraLog.events.get()[0]?.kind).toBe('camera-stalled');

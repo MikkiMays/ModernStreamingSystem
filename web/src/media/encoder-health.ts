@@ -33,6 +33,8 @@ import type { FailReason } from './codec-policy';
  * отправителя (`getParameters().encodings[].active`) говорят то же во всех браузерах — спрашиваем и их.
  * Правило одно для всех: выключен ХОТЯ БЫ ОДИН слой — «не смотрят», как Chromium и считал через
  * `dormant`. Цена та же, что у него: настоящий отказ кодировщика при спящем слое сам не лечится.
+ * «Выключен» — это `active: false` ИЛИ потолок битрейта ниже {@link SLEEPING_LAYER_BPS}: в Firefox
+ * LiveKit гасит слой потолком в 10 бит/с, и `active` в параметрах там может так и остаться `true`.
  */
 export interface EncoderSample {
   /** `qualityLimitationReason`: `cpu` / `bandwidth` / `other` / `none`; `unknown` — браузер молчит (Safari). */
@@ -232,12 +234,38 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
 }
 
 /**
+ * Потолок битрейта слоя, бит/с, ниже которого слой считается выключенным (05.12.2026).
+ *
+ * ОТКУДА 10. Для слоя, на который никто не подписан, LiveKit в Firefox не полагается на один
+ * `active = false` («FireFox does not support setting encoding.active to false»): там же он ставит
+ * `maxBitrate = 10`, `scaleResolutionDownBy = 4` и `maxFrameRate = 2`
+ * (`livekit-client/src/room/track/LocalVideoTrack.ts:764-778`, версия 2.22.4). На 10 бит/с кадров
+ * практически нет: `framesEncoded` стоит, а отчёт и — если браузер `active` не принял — параметры
+ * говорят «слой включён». Сторож камеры видел «смотрят, а кадры стоят» и перезахватывал камеру.
+ * Тот же признак уже читает `retune.ts`, чтобы не разбудить погашенный слой настоящим битрейтом.
+ *
+ * ПОЧЕМУ 1 КБИТ/С, А НЕ РОВНО 10. Видео с таким потолком не бывает: самый скромный наш слой —
+ * 100 кбит/с (`profiles.ts`), так что настоящий слой под порог не попадёт. А равенство сломалось бы
+ * молча, поменяй библиотека 10 на 1 или 100, — и ложные перезахваты вернулись бы.
+ */
+export const SLEEPING_LAYER_BPS = 1_000;
+
+/** Выключен ли слой отправителя: прямо (`active: false`) или потолком битрейта, как LiveKit в Firefox. */
+function layerOff(encoding: { active?: boolean; maxBitrate?: number }) {
+  if (encoding.active === false) return true;
+  const cap = encoding.maxBitrate;
+  return typeof cap === 'number' && Number.isFinite(cap) && cap < SLEEPING_LAYER_BPS;
+}
+
+/**
  * Смотрит ли кто-то это видео прямо сейчас — то есть должны ли кадры кодироваться (05.12.2026).
  *
  * «Не смотрят» — любое из: отдача приостановлена SDK (`paused`); в отчёте нет ни одного слоя; отчёт
  * называет спящий слой (`dormant` — так было и раньше, но это видно только в Chromium); в параметрах
  * отправителя выключен хотя бы один слой. Последнее — для Firefox и Safari: `active` в `outbound-rtp`
  * они не пишут, а dynacast выключает слои именно через параметры отправителя, и там это видно всем.
+ * Выключенный слой — `active: false` или потолок битрейта ниже {@link SLEEPING_LAYER_BPS}: так LiveKit
+ * гасит слой в Firefox, где `active` в параметрах может остаться `true`.
  *
  * ПОЧЕМУ «ХОТЯ БЫ ОДИН», А НЕ «ВСЕ». Так же считает `dormant`: его ставит любой слой с `active: false`,
  * и два правила для одного вопроса разошлись бы по браузерам. И счётчик кадров сторож камеры берёт у
@@ -248,15 +276,15 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
  *
  * `encodings` — `sender.getParameters().encodings`; `null` или пустой список — параметров нет (нет
  * отправителя, браузер бросил исключение): судим по одному отчёту, как раньше. Слой без поля `active`
- * активен — таково умолчание WebRTC.
+ * активен — таково умолчание WebRTC; `maxBitrate` не числом (`undefined`, `NaN`) — потолка нет.
  */
 export function upstreamWatched(
   reading: UpstreamReading,
-  encodings: readonly { active?: boolean }[] | null,
+  encodings: readonly { active?: boolean; maxBitrate?: number }[] | null,
   paused: boolean,
 ): boolean {
   if (paused || reading.layers === 0 || reading.dormant) return false;
-  return !encodings?.some((encoding) => encoding.active === false);
+  return !encodings?.some(layerOff);
 }
 
 /** Разница двух отчётов одного источника: замер для сторожа и секунды для сводки отдачи. */

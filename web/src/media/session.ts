@@ -255,11 +255,13 @@ function shieldCameraUpstream(track: LocalVideoTrack) {
 /**
  * Слои отправителя своей видеодорожки — какие из них включены (05.12.2026). Сторожу камеры нужно знать,
  * смотрит ли кто-то, а Firefox и Safari не пишут `active` в `outbound-rtp`: слой, выключенный dynacast,
- * в их отчёте не отличить от вставшего кодировщика. В параметрах отправителя это видно во всех браузерах
- * (`upstreamWatched`: выключен хотя бы один слой — «не смотрят», как в Chromium). Отправителя нет (дорожка ещё не опубликована, идёт переопубликация) или браузер
- * бросил исключение — `null`: судим по одному отчёту, как раньше.
+ * в их отчёте не отличить от вставшего кодировщика. В параметрах отправителя это видно во всех
+ * браузерах (`upstreamWatched`: выключен хотя бы один слой — «не смотрят», как в Chromium). Вместе с
+ * `active` нужен и `maxBitrate`: в Firefox LiveKit гасит слой потолком в 10 бит/с, а не одним `active`.
+ * Отправителя нет (дорожка ещё не опубликована, идёт переопубликация) или браузер бросил исключение —
+ * `null`: судим по одному отчёту, как раньше.
  */
-function encodingsOf(track: LocalVideoTrack): readonly { active?: boolean }[] | null {
+function encodingsOf(track: LocalVideoTrack): readonly { active?: boolean; maxBitrate?: number }[] | null {
   try {
     return track.sender?.getParameters().encodings ?? null;
   } catch {
