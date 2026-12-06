@@ -261,7 +261,7 @@ class ClockTests(Fixture):
         with at(T + 60_000):
             await self.send("seek", position=30)
         state = self.store.get(ROOM)
-        state["position"] = 37.5
+        state.update(position=37.5, status="playing")
         self.store.save(state, changed=False)
         before = self.store.get(ROOM)
         command = str(uuid.uuid4())
@@ -288,6 +288,36 @@ class ClockTests(Fixture):
         clock = self.clock()
         self.assertEqual((clock["paused"], clock["anchor"]), (False, T + 91_500))
         self.assertGreater(clock["epoch"], before["epoch"])
+
+    async def test_a_second_play_still_kicks_music_that_is_not_well(self):
+        """«Играть» при музыке не на паузе — пустая команда, только пока всё хорошо. Стоит ошибка или
+        издатель не играет (входит, голодает, переподключается) — человек жмёт её, чтобы музыка пошла:
+        команда, как прежде, снимает ошибку и начинает новую эпоху — издатель стартует заново."""
+        await self.queue("One")
+        with at(T + 60_000):
+            await self.send("seek", position=30)
+        moment = T + 70_000
+        for trouble in (
+            {"status": "playing", "error": "Не удалось воспроизвести трек"},
+            {"status": "starved"},
+            {"status": "reconnecting"},
+            {"status": "connecting"},
+        ):
+            moment += 10_000
+            state = self.store.get(ROOM)
+            state.update({"error": None, **trouble})
+            self.store.save(state)
+            before = self.store.get(ROOM)
+            with at(moment):
+                public = await self.send("play")
+            after = self.store.get(ROOM)
+            self.assertEqual(after["epoch"], before["epoch"] + 1, trouble)
+            self.assertIsNone(public["error"], trouble)
+            # Место — по общим часам, новые часы — от него: слушатели с файлом идут дальше с того же места.
+            place = playback.settle(before, moment)
+            self.assertEqual((public["clock"]["position"], public["clock"]["anchor"]), (place, moment + 1500), trouble)
+            self.assertIs(public["paused"], False)
+        self.assertGreater(place, 60)
 
     async def test_finished_gives_the_next_track_a_fresh_anchor(self):
         one, two = await self.queue("One", "Two")
@@ -627,6 +657,7 @@ class Stage(Fixture):
         )
         self.store.save(state)
         plays = []
+        pauses = []
         instances = []
 
         class FakePublisher:
@@ -643,7 +674,7 @@ class Stage(Fixture):
                 plays.append((Path(path).name, position, epoch, now()))
 
             async def pause(self):
-                pass
+                pauses.append(now())
 
             async def event(self, timeout):
                 try:
@@ -689,7 +720,7 @@ class Stage(Fixture):
             task = asyncio.create_task(player.run(ROOM))
             try:
                 yield SimpleNamespace(
-                    player=player, plays=plays, instances=instances, one=one, played=played, say=say
+                    player=player, plays=plays, pauses=pauses, instances=instances, one=one, played=played, say=say
                 )
             finally:
                 task.cancel()
@@ -875,6 +906,59 @@ class AlignTests(Stage):
                     await stage.say("position", value=self.due(now()) - lag)
                 await asyncio.sleep(0.2)
                 self.assertEqual(len(stage.plays), 1)
+
+    async def interrupted(self, stage, command):
+        """Команда записана, пока цикл ждёт события издателя, и тем же ожиданием приходит `recovered`
+        прежней эпохи: цикл разбирает событие раньше, чем видит команду."""
+        epoch = self.store.get(ROOM)["epoch"]
+        await stage.played(1)
+        await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), **command})
+        stage.instances[-1].events.put_nowait({"event": "recovered", "epoch": epoch, "value": 3.0})
+        # Цикл ещё не просыпался: ни команды, ни события он не видел.
+        self.assertEqual((len(stage.plays), stage.pauses), (1, []))
+        self.assertGreater(self.store.get(ROOM)["epoch"], epoch)
+
+    async def silenced(self, stage, status):
+        """Издатель получил `pause` — один раз, и нового `play` не было."""
+        for _ in range(300):
+            if stage.pauses:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        self.assertEqual((len(stage.pauses), len(stage.plays)), (1, 1))
+        self.assertEqual(self.store.get(ROOM)["status"], status)
+
+    async def test_alignment_does_not_swallow_a_pause_that_is_not_sent_yet(self):
+        """Иначе выравнивание сбросило бы «что играет», цикл решил бы, что издатель и так молчит, и
+        `pause` не ушёл бы: живая дорожка играла бы при часах на паузе до следующей команды."""
+        async with self.stage(seek=12.5) as stage:
+            await self.interrupted(stage, {"action": "pause"})
+            await self.silenced(stage, "paused")
+
+    async def test_alignment_does_not_swallow_a_stop(self):
+        async with self.stage(seek=12.5) as stage:
+            await self.interrupted(stage, {"action": "stop"})
+            await self.silenced(stage, "paused")
+
+    async def test_alignment_does_not_swallow_the_removal_of_the_playing_track(self):
+        async with self.stage(seek=12.5) as stage:
+            await self.interrupted(stage, {"action": "remove", "trackId": stage.one["id"]})
+            await self.silenced(stage, "idle")
+
+    async def test_an_event_of_a_former_epoch_does_not_spend_the_alignment(self):
+        """Перемотка и следом `recovered` прежней эпохи: это не выравнивание, и срок «раз в пять секунд»
+        оно не тратит — настоящий застой сразу после перемотки выравнивается."""
+        async with self.stage(seek=12.5) as stage:
+            await self.interrupted(stage, {"action": "seek", "position": 100})
+            second = await stage.played(2)
+            self.started_by_the_clock(second)
+            self.assertTrue(100 <= second[1] < 101, second)
+            await asyncio.sleep(0.1)
+            self.assertEqual(len(stage.plays), 2)
+            await stage.say("starved")
+            await stage.say("recovered", value=4.0)
+            third = await stage.played(3)
+            self.started_by_the_clock(third)
 
     async def test_a_paused_room_is_not_aligned(self):
         async with self.stage(seek=12.5) as stage:

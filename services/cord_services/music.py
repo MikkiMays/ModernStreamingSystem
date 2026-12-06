@@ -294,10 +294,17 @@ class Music:
             # Выпавшие из истории сверх `HISTORY`: их файлы уходят вместе с прежними файлами очереди.
             dropped: list[dict] = []
             action = command["action"]
-            if action == "play" and not state["paused"]:
+            if (
+                action == "play"
+                and not state["paused"]
+                and state["status"] == "playing"
+                and not state["error"]
+            ):
                 # «Играть» при играющей музыке (двое нажали разом) — не новая команда воспроизведения:
                 # эпоха, часы и место те же, иначе трек у всех запнулся бы на `LEAD_MS`. Номер команды
-                # запоминается, как у любой другой.
+                # запоминается, как у любой другой. Только пока всё хорошо: стоит ошибка или издатель
+                # не играет (входит, голодает, переподключается) — команда, как прежде, снимает ошибку и
+                # начинает новую эпоху: человек жмёт «играть», чтобы музыка пошла.
                 self.store.remember(scope, command["commandId"], {"request": fingerprint})
                 return self.store.public(room_id)
             # Место паузы и «назад» — по общим часам (`playback.settle`), а не по последнему отчёту
@@ -477,6 +484,17 @@ class Music:
                 nonlocal playing, aligned_at
                 at = now()
                 if playing is None or at - played_at < ALIGN_SETTLE_MS or at - aligned_at < ALIGN_EVERY_MS:
+                    return
+                # Выравнивают только то, что должно играть и сейчас. Команда могла быть записана, пока
+                # цикл ждал события издателя: пауза, «стоп», удаление играющего, перемотка. Событие
+                # прежней эпохи тогда не повод ни сбрасывать «что играет» (цикл решил бы, что издатель
+                # и так молчит, и `pause` до него не дошёл бы), ни тратить срок выравнивания.
+                current = self.store.get(room_id)
+                if (
+                    current["paused"]
+                    or not current["queue"]
+                    or (current["queue"][0]["id"], current["epoch"]) != playing
+                ):
                     return
                 # Часы не трогаем: цикл сам отправит `play` с места по ним, эпоха и `anchor` те же.
                 aligned_at = at
