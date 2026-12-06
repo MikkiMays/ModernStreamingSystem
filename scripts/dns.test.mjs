@@ -80,11 +80,12 @@ test("тело запроса: CAA — полями, TXT — в кавычках
   assert.equal(payload({ type: "A", name: "c.example", content: "192.0.2.1", ttl: 60, proxied: false }).proxied, false);
 });
 
-test("файл зон в репозитории разворачивается: продукт — cord.online, пульт и стенд — в своей зоне", async () => {
+test("файл зон в репозитории разворачивается: продукт и пульт — cord.online, прежний стенд — в своей зоне", async () => {
   const zones = await load();
   assert.deepEqual(Object.keys(zones), ["cord.online", "callcord.ru"]);
   const names = (zone) => zones[zone].filter((record) => record.type === "A").map((record) => record.name);
   assert.ok(names("cord.online").includes("rtc-msk.cord.online"));
   assert.ok(names("callcord.ru").includes("admin.callcord.ru"));
-  assert.ok(!names("cord.online").some((name) => name.startsWith("admin.")));
+  // С 06.12.2026 пульт живёт на машине ядра продукта; имя прежнего стенда остаётся до его вывода.
+  assert.ok(names("cord.online").includes("admin.cord.online"));
 });
