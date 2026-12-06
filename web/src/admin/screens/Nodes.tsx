@@ -5,7 +5,18 @@ import { Button, Dialog, Field, Flag, Input, Switch, useToast } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type AddServerPlan, type Job, type NodesView, type RegistryNode } from '../api';
 import type { Console } from '../AdminApp';
-import { Confirm, Empty, ErrorLine, Panel, Pill, Skeleton, type Tone } from '../parts';
+import {
+  Address,
+  Confirm,
+  DryRunNote,
+  Empty,
+  ErrorLine,
+  Panel,
+  Pill,
+  Skeleton,
+  machineLabel,
+  type Tone,
+} from '../parts';
 
 type Action = 'drain' | 'undrain' | 'check' | 'update' | 'remove' | 'logs';
 
@@ -21,22 +32,28 @@ const STATE_TONE: Record<string, Tone> = {
  * Ступень загрузки узла палочками, как у людей в выборе узла (`LoadBars` набора), но с подписью пульта: слой
  * переводов приложения пульт не поднимает, и подпись набора осталась бы пустой.
  */
+/** Ступень загрузки узла: четыре полоски и подпись словами — «1 из 4 · свободен» (полоски без слов не читались). */
 function Level({ level, state }: { level: number; state: string }) {
   const known = level >= 1 && level <= 4 && state !== 'down' && state !== 'drained';
   const filled = known ? level : 0;
-  const label = `${text.nodes.level}: ${known ? `${level} ${text.nodes.of} 4` : (text.nodes.states[state] ?? state)}`;
+  const words = known ? `${level} ${text.nodes.of} 4 · ${text.nodes.levelWords[level] ?? ''}` : '—';
+  const label = `${text.nodes.level}: ${known ? words : (text.nodes.states[state] ?? state)}`;
   return (
-    <span
-      className="ui-load"
-      role="img"
-      aria-label={label}
-      title={label}
-      data-tone={known ? (filled >= 4 ? 'danger' : filled === 3 ? 'warning' : 'success') : undefined}
-    >
-      <span className="ui-load__bars" aria-hidden="true">
-        {[1, 2, 3, 4].map((bar) => (
-          <span key={bar} className="ui-load__bar" data-on={bar <= filled || undefined} />
-        ))}
+    <span className="admin-level" title={text.nodes.levelHint}>
+      <span
+        className="ui-load"
+        role="img"
+        aria-label={label}
+        data-tone={known ? (filled >= 4 ? 'danger' : filled === 3 ? 'warning' : 'success') : undefined}
+      >
+        <span className="ui-load__bars" aria-hidden="true">
+          {[1, 2, 3, 4].map((bar) => (
+            <span key={bar} className="ui-load__bar" data-on={bar <= filled || undefined} />
+          ))}
+        </span>
+      </span>
+      <span className="admin-level__text" aria-hidden="true">
+        {words}
       </span>
     </span>
   );
@@ -96,8 +113,8 @@ export function Nodes({ console }: { console: Console }) {
   return (
     <div className="admin-stack">
       <Panel
-        title={`${text.nodes.title} — ${machine.product ?? machine.title}`}
-        description={text.nodes.hint}
+        title={text.nodes.title}
+        description={`${machineLabel(machine)}. ${text.nodes.hint}`}
         flush
         actions={
           <Button variant="primary" size="sm" icon={<Plus size={16} />} onClick={() => setAdding(true)}>
@@ -116,6 +133,7 @@ export function Nodes({ console }: { console: Console }) {
             {text.nodes.levelsError}: {data.levels.error.detail}
           </p>
         )}
+        {!live && <DryRunNote machine={machine.id} />}
         {nodes.isPending && <Skeleton />}
         {data && registryNodes.length === 0 && (
           <Empty
@@ -155,7 +173,7 @@ export function Nodes({ console }: { console: Console }) {
                           <span className="admin-hint">{node.title?.ru ?? ''}</span>
                           {node.control && <Pill>{text.nodes.control}</Pill>}
                         </span>
-                        {node.ip && <span className="admin-sub">{node.ip}</span>}
+                        {node.ip && <Address ip={node.ip} />}
                       </td>
                       <td data-label={text.nodes.state}>
                         {drained ? (
@@ -179,7 +197,9 @@ export function Nodes({ console }: { console: Console }) {
                       </td>
                       <td data-actions>
                         <div className="admin-actions">
-                          {!node.control && (
+                          {node.control ? (
+                            <span className="admin-hint">{text.nodes.controlActions}</span>
+                          ) : (
                             <>
                               <Button
                                 variant="quiet"
@@ -195,23 +215,13 @@ export function Nodes({ console }: { console: Console }) {
                               >
                                 {text.nodes.logs}
                               </Button>
-                              {drained ? (
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  onClick={() => setPending({ node, action: 'undrain' })}
-                                >
-                                  {text.nodes.undrain}
-                                </Button>
-                              ) : (
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  onClick={() => setPending({ node, action: 'drain' })}
-                                >
-                                  {text.nodes.drain}
-                                </Button>
-                              )}
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setPending({ node, action: drained ? 'undrain' : 'drain' })}
+                              >
+                                {drained ? text.nodes.undrain : text.nodes.drain}
+                              </Button>
                               <Button
                                 variant="secondary"
                                 size="sm"
@@ -219,14 +229,17 @@ export function Nodes({ console }: { console: Console }) {
                               >
                                 {text.nodes.update}
                               </Button>
+                              {/* Удаление — отдельно, за чертой: рядом с «Обновить» его легко нажать по ошибке. */}
+                              <span className="admin-actions__sep" aria-hidden="true" />
                               <Button
-                                variant="danger"
+                                variant="quiet"
                                 size="sm"
+                                className="admin-button--danger-quiet"
                                 disabled={!drained}
                                 title={drained ? undefined : text.nodes.removeHint}
                                 onClick={() => setPending({ node, action: 'remove' })}
                               >
-                                {text.nodes.remove}
+                                {text.nodes.remove}…
                               </Button>
                             </>
                           )}

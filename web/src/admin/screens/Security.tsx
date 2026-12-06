@@ -8,7 +8,7 @@ import { BarList, Block, DataTable, Kpi, Kpis, fmt, type Column } from '../analy
 import { word } from '../analytics/sections';
 import type { Quality, Report, Traffic } from '../analytics/types';
 import { coreOf, useEnvironment } from '../environment';
-import { Empty, ErrorLine, Skeleton, duration, EnvironmentChoice } from '../parts';
+import { CodeName, Empty, ErrorLine, Skeleton, duration, EnvironmentChoice } from '../parts';
 import { isoDay } from './Analytics';
 import '../analytics/charts.css';
 import './overview.css';
@@ -94,6 +94,10 @@ export function Security({ console }: { console: Console }) {
   const refusals = quality.data?.data.refusals ?? [];
   const refused = refusals.reduce((sum, row) => sum + row.count, 0);
   const totals = traffic.data?.data.totals;
+  // База сравнения — числом рядом со стрелкой: «▲ 1 760 %» без «было 5» пугал зря.
+  const prevRefused = (quality.data?.previous?.data.refusals ?? []).reduce((sum, row) => sum + row.count, 0);
+  const prevTotals = traffic.data?.previous?.data.totals;
+  const prevBots = prevTotals ? prevTotals.bot + prevTotals.automation : 0;
   const shield = server.data?.shield;
   const columns: Column<BlockRow>[] = [
     { key: 'subject', label: t.columns.subject, cell: (row) => <code>{row.subject}</code> },
@@ -156,6 +160,7 @@ export function Security({ console }: { console: Console }) {
           label={t.kpi.refusals}
           hint={t.hints.refusals}
           value={quality.data ? fmt.count(refused) : '—'}
+          note={quality.data?.previous ? t.before(fmt.count(prevRefused)) : undefined}
           change={
             quality.data?.previous
               ? ratio(
@@ -170,6 +175,7 @@ export function Security({ console }: { console: Console }) {
           label={t.kpi.bots}
           hint={t.hints.bots}
           value={fmt.count(totals ? totals.bot + totals.automation : null)}
+          note={traffic.data?.previous ? t.before(fmt.count(prevBots)) : undefined}
           change={
             traffic.data?.previous
               ? ratio(
@@ -213,13 +219,19 @@ export function Security({ console }: { console: Console }) {
       )}
       <div className="an-grid2">
         <Block title={text.analytics.blocks.refusals!} hint={t.hints.refusals}>
-          <BarList rows={refusals.map((row) => ({ key: row.code, label: row.code, value: row.count }))} />
+          <BarList
+            rows={refusals.map((row) => ({
+              key: row.code,
+              label: <CodeName code={row.code} />,
+              value: row.count,
+            }))}
+          />
         </Block>
         <Block title={text.analytics.blocks.failures!}>
           <BarList
             rows={(quality.data?.data.join.failures ?? []).map((row) => ({
               key: row.code,
-              label: row.code,
+              label: <CodeName code={row.code} />,
               value: row.count,
               note: fmt.share(row.share),
             }))}
@@ -237,14 +249,18 @@ export function Security({ console }: { console: Console }) {
           />
         </Block>
         <Block title={text.analytics.blocks.botNames!}>
-          <BarList
-            limit={10}
-            rows={(traffic.data?.data.bots ?? []).map((row) => ({
-              key: row.bot,
-              label: row.bot,
-              value: row.visits,
-            }))}
-          />
+          {traffic.data && !traffic.data.data.bots.length ? (
+            <p className="an-empty">{t.noBotNames}</p>
+          ) : (
+            <BarList
+              limit={10}
+              rows={(traffic.data?.data.bots ?? []).map((row) => ({
+                key: row.bot,
+                label: row.bot,
+                value: row.visits,
+              }))}
+            />
+          )}
         </Block>
       </div>
     </div>

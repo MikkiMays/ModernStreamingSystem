@@ -397,3 +397,12 @@
     flex-wrap: wrap;
   }
 }
+
+/* Когда состояние проверено: плашка «Внимание» держится до следующей проверки — время говорит, насколько она свежая. */
+.pulse__state .pulse__checked {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

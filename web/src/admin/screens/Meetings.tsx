@@ -82,7 +82,18 @@ function LiveMeetings({
   const rooms = data ? [...data.rooms].sort((a, b) => streams(b) - streams(a)) : [];
   return (
     <div className="admin-stack">
-      <Panel title={`${text.meetings.now} — ${title}`} description={text.meetings.nowHint}>
+      <Panel
+        title={`${text.meetings.now} — ${title}`}
+        description={text.meetings.nowHint}
+        actions={
+          <span className="admin-live-badge" aria-live="polite">
+            <span className="admin-live-badge__dot" aria-hidden="true" />
+            {text.meetings.every}
+            {data &&
+              ` · ${text.app.staleAt} ${when(data.serverTime > 1e11 ? data.serverTime / 1000 : data.serverTime)}`}
+          </span>
+        }
+      >
         <ErrorLine
           error={now.error}
           onRetry={() => void now.refetch()}
@@ -100,7 +111,13 @@ function LiveMeetings({
       </Panel>
       <Panel title={text.meetings.list} flush>
         {now.isPending && <Skeleton />}
-        {data && rooms.length === 0 && <Empty icon={<Users />}>{text.meetings.empty}</Empty>}
+        {data && rooms.length === 0 && (
+          <Empty icon={<Users />}>
+            <strong className="admin-empty__title">{text.meetings.empty}</strong>
+            <br />
+            {text.meetings.emptyHint}
+          </Empty>
+        )}
         {rooms.length > 0 && (
           <div className="admin-table-wrap">
             <table className="admin-table" data-stack>

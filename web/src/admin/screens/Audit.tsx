@@ -5,7 +5,7 @@ import { Button, Field, Input, Select, Tab, TabList, TabPanel, Tabs } from '../k
 import { text } from '../../i18n/admin/ru';
 import { fleet, type AuditRow, type Session } from '../api';
 import type { Console } from '../AdminApp';
-import { Empty, ErrorLine, Panel, Pill, Skeleton, when } from '../parts';
+import { Address, Empty, ErrorLine, Panel, Pill, Skeleton, when } from '../parts';
 
 /** Журнал (§8.12): пульт (с фильтрами и экспортом), ядро выбранной машины, сессии. */
 export function Audit({ console }: { console: Console }) {
@@ -108,8 +108,20 @@ function FleetAudit({ console }: { console: Console }) {
                     {when(row.ts, true)}
                   </td>
                   <td data-label={text.audit.actor}>
-                    {row.actor === 'owner' ? text.app.owner : text.app.agent}{' '}
-                    <span className="admin-hint">{row.ip ?? ''}</span>
+                    {row.actor === 'owner'
+                      ? text.app.owner
+                      : row.actor === 'agent'
+                        ? text.app.agent
+                        : row.actor}
+                    {/* Кто именно: «агент» без уточнения ничего не говорил. */}
+                    <span className="admin-sub">
+                      {row.actor === 'agent'
+                        ? text.audit.via.agent
+                        : row.sessionId
+                          ? text.audit.via.password
+                          : text.audit.via.certificate}
+                    </span>
+                    {row.ip && <Address ip={row.ip} />}
                   </td>
                   <td data-primary>
                     <code>{row.action}</code>

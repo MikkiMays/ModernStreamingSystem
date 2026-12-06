@@ -155,59 +155,44 @@ export function Support({ console }: { console: Console }) {
   const skipped = pages[0]?.skipped ?? [];
   const now = Date.now();
   const phone = useMediaQuery(PHONE_QUERY);
+  // Фильтры — одним рядом: подпись поля — в первом варианте («Тема: любая»), для диктора — скрытой подписью.
+  const filter = (
+    label: string,
+    value: string,
+    onChange: (value: string) => void,
+    options: [string, string][],
+  ) => (
+    <label className="admin-filter">
+      <span className="sr-only">{label}</span>
+      <Select value={value} onChange={(event) => onChange(event.target.value)}>
+        {options.map(([key, name], i) => (
+          <option key={key} value={key}>
+            {i === 0 && label !== t.sort ? `${label}: ${name}` : name}
+          </option>
+        ))}
+      </Select>
+    </label>
+  );
   const filterFields = (
     <>
-      {cores.length > 1 && (
-        <Field label={t.machine} inline>
-          <Select value={machine} onChange={(event) => setMachine(event.target.value)}>
-            <option value="">{t.allMachines}</option>
-            {cores.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.product ?? m.title}
-              </option>
-            ))}
-          </Select>
-        </Field>
-      )}
-      <Field label={t.topic} inline>
-        <Select value={topic} onChange={(event) => setTopic(event.target.value)}>
-          <option value="">{t.anyTopic}</option>
-          {Object.entries(t.topics).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={t.priority} inline>
-        <Select value={priority} onChange={(event) => setPriority(event.target.value)}>
-          <option value="">{t.anyPriority}</option>
-          {Object.entries(t.priorities).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={t.assignee} inline>
-        <Select value={assignee} onChange={(event) => setAssignee(event.target.value)}>
-          <option value="">{t.anyone}</option>
-          <option value="-">{t.nobody}</option>
-          <option value="owner">{t.authors.owner}</option>
-          <option value="agent">{t.authors.agent}</option>
-        </Select>
-      </Field>
-      <Field label={t.sort} inline>
-        <Select value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
-          {Object.entries(t.sorts).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </Select>
-      </Field>
+      {cores.length > 1 &&
+        filter(t.machine, machine, setMachine, [
+          ['', t.allMachines],
+          ...cores.map((m): [string, string] => [m.id, m.product ?? m.id]),
+        ])}
+      {filter(t.topic, topic, setTopic, [['', t.anyTopic], ...Object.entries(t.topics)])}
+      {filter(t.priority, priority, setPriority, [['', t.anyPriority], ...Object.entries(t.priorities)])}
+      {filter(t.assignee, assignee, setAssignee, [
+        ['', t.anyone],
+        ['-', t.nobody],
+        ['owner', t.authors.owner ?? 'owner'],
+        ['agent', t.authors.agent ?? 'agent'],
+      ])}
+      {filter(t.sort, sort, (value) => setSort(value as Sort), Object.entries(t.sorts))}
     </>
   );
+  // «Назначено» почти всегда пусто — колонка только когда хоть у одного обращения есть исполнитель.
+  const anyAssignee = tickets.some((ticket) => ticket.assignee);
   return (
     <div className="admin-stack">
       <Panel title={text.nav.support} flush>
@@ -227,14 +212,15 @@ export function Support({ console }: { console: Console }) {
           />
         </div>
         <div className="admin-filters">
-          <Field label={t.searchLabel} inline className="admin-search">
+          <label className="admin-filter admin-search">
+            <span className="sr-only">{t.searchLabel}</span>
             <Input
               type="search"
               value={typed}
               onChange={(event) => setTyped(event.target.value)}
               placeholder={t.search}
             />
-          </Field>
+          </label>
           <Button
             variant={overdue ? 'danger' : 'secondary'}
             size="sm"
@@ -279,7 +265,7 @@ export function Support({ console }: { console: Console }) {
                   <th>{t.number}</th>
                   <th>{t.contact}</th>
                   <th>{t.priority}</th>
-                  <th>{t.assignee}</th>
+                  {anyAssignee && <th>{t.assignee}</th>}
                   <th>{t.sla}</th>
                   <th>{t.created}</th>
                 </tr>
@@ -328,9 +314,11 @@ export function Support({ console }: { console: Console }) {
                       <td data-label={t.priority}>
                         <Pill tone={PRIORITY_TONE[ticket.priority]}>{t.priorities[ticket.priority]}</Pill>
                       </td>
-                      <td data-label={t.assignee}>
-                        {ticket.assignee ?? <span className="admin-hint">—</span>}
-                      </td>
+                      {anyAssignee && (
+                        <td data-label={t.assignee}>
+                          {ticket.assignee ?? <span className="admin-hint">—</span>}
+                        </td>
+                      )}
                       <td data-label={t.sla} data-tone={sla.tone}>
                         {sla.text}
                       </td>

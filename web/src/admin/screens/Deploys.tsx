@@ -2,13 +2,23 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, Field, Input, Switch } from '../kit';
 import { text } from '../../i18n/admin/ru';
-import { fleet, type Job, type Machine } from '../api';
+import { fleet, type Job, type Machine, type Now } from '../api';
 import type { Console } from '../AdminApp';
 import { Rocket } from 'lucide-react';
-import { Confirm, Empty, ErrorLine, Panel, Skeleton, when } from '../parts';
+import { Confirm, DryRunNote, Empty, ErrorLine, MachineName, Panel, Skeleton, plural, when } from '../parts';
 import { JobsTable } from './Jobs';
 
 const SERVICES = ['gateway', 'core', 'services'] as const;
+
+/**
+ * Коммит сборки, которая отдала эту страницу (`<meta name="cord-build">`, его же сверяет `deploy.sh`). Пульт живёт
+ * на шлюзе машины ядра — значит, это коммит веба и шлюза на ней. Других машин он не касается.
+ */
+export function servedBuild(doc: Document = document): string | null {
+  return doc.querySelector('meta[name="cord-build"]')?.getAttribute('content')?.trim() || null;
+}
+
+const servesConsole = (m: Machine) => m.host === '127.0.0.1' || m.host === 'localhost';
 
 /** Выкатки и откаты (§8.6): по машине — что стоит (из последнего `status`), история, выкатить/откатить. */
 export function Deploys({ console }: { console: Console }) {
@@ -41,6 +51,12 @@ export function Deploys({ console }: { console: Console }) {
     },
   });
   const machines = console.machines.filter((m) => m.role !== 'media-node');
+  const build = servedBuild();
+  const now = useQuery({
+    queryKey: ['now', target?.machine.id ?? ''],
+    queryFn: () => fleet.get<Now>(`/core/${target!.machine.id}/now`),
+    enabled: !!target?.machine.core?.credential,
+  });
   const live = (m: Machine) =>
     console.me.executor.mode === 'ssh' && console.me.executor.sshMachines.includes(m.id);
   const all = [...(history.data ?? []), ...(rollbacks.data ?? [])].sort((a, b) => b.createdAt - a.createdAt);
@@ -50,11 +66,17 @@ export function Deploys({ console }: { console: Console }) {
   return (
     <div className="admin-stack">
       <Panel title={text.deploys.title} description={text.deploys.warning} flush>
+        {machines
+          .filter((m) => !live(m))
+          .map((m) => (
+            <DryRunNote key={m.id} machine={m.id} />
+          ))}
         <div className="admin-table-wrap">
           <table className="admin-table" data-stack>
             <thead>
               <tr>
                 <th>{text.deploys.machine}</th>
+                <th>{text.deploys.stands}</th>
                 <th>{text.deploys.lastDeploy}</th>
                 <th>
                   <span className="sr-only">{text.nodes.actions}</span>
@@ -67,9 +89,18 @@ export function Deploys({ console }: { console: Console }) {
                 return (
                   <tr key={m.id}>
                     <td data-primary>
-                      <strong>{m.title}</strong>
-                      {m.product && <span className="admin-hint"> · {m.product}</span>}
+                      <MachineName machine={m} />
                       <span className="admin-sub">{m.installDir}</span>
+                    </td>
+                    <td data-label={text.deploys.stands}>
+                      {servesConsole(m) && build ? (
+                        <span title={text.deploys.buildHint}>
+                          <code>{build}</code>
+                          <span className="admin-sub">{text.deploys.buildWhat}</span>
+                        </span>
+                      ) : (
+                        <span className="admin-hint">{text.deploys.unknownBuild}</span>
+                      )}
                     </td>
                     <td data-label={text.deploys.lastDeploy} className="admin-hint">
                       {last
@@ -79,11 +110,11 @@ export function Deploys({ console }: { console: Console }) {
                     <td data-actions data-num>
                       <div className="admin-actions">
                         <Button
-                          variant="primary"
+                          variant={live(m) ? 'primary' : 'secondary'}
                           size="sm"
                           onClick={() => setTarget({ machine: m, mode: 'deploy' })}
                         >
-                          {text.deploys.deploy}
+                          {live(m) ? text.deploys.deploy : text.deploys.deployDry}
                         </Button>
                         <Button
                           variant="secondary"
@@ -112,10 +143,24 @@ export function Deploys({ console }: { console: Console }) {
         onOpenChange={(open) => !open && setTarget(null)}
         title={
           target
-            ? `${target.mode === 'deploy' ? text.deploys.deployTitle : text.deploys.rollbackTitle}: ${target.machine.title}`
+            ? `${target.mode === 'deploy' ? text.deploys.deployTitle : text.deploys.rollbackTitle}: ${target.machine.id}`
             : ''
         }
-        warning={text.deploys.warning}
+        warning={
+          target && !live(target.machine)
+            ? text.app.dryRunNote(target.machine.id)
+            : `${text.deploys.warning} ${
+                now.data
+                  ? now.data.live
+                    ? text.deploys.liveNow(
+                        `${now.data.live} ${plural(now.data.live, text.overview.meetingForms)}`,
+                        `${now.data.humans} ${plural(now.data.humans, text.overview.peopleForms)}`,
+                      )
+                    : text.maintenance.noLive
+                  : ''
+              }`
+        }
+        danger={!!target && live(target.machine)}
         confirmWord={target && live(target.machine) && force ? target.machine.id : undefined}
         confirmLabel={target && live(target.machine) ? text.app.live : text.app.dryRun}
         dryRun={target && live(target.machine) ? () => start.mutate(true) : undefined}

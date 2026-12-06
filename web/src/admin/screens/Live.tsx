@@ -18,6 +18,7 @@ import {
   duration,
   gigabytes,
   percent,
+  MachineName,
 } from '../parts';
 import { NODE_TONE, useProductNodes, type NodeState } from '../nodes';
 import type { Console } from '../AdminApp';
@@ -87,7 +88,7 @@ export function Live({ console }: { console: Console }) {
             <Stat value={mbps(data.totals.netInMbps)} label={t.netIn} />
             <Stat value={mbps(data.totals.netOutMbps)} label={t.netOut} />
             <Stat
-              value={busiest ? busiest.title : '—'}
+              value={busiest ? busiest.id : '—'}
               label={t.busiest}
               note={data.totals.busiest ? `${t.cpu} ${percent(data.totals.busiest.cpu)}` : undefined}
               tone={data.totals.busiest && data.totals.busiest.cpu >= 0.8 ? 'bad' : undefined}
@@ -105,7 +106,7 @@ export function Live({ console }: { console: Console }) {
               .map((m) => (
                 <Meter
                   key={m.id}
-                  label={m.title}
+                  label={m.id}
                   value={m.load.cpu}
                   suffix={` · ${mbps(m.load.netOutMbps)} ${text.units.mbps} ${t.out}`}
                 />
@@ -153,27 +154,27 @@ function MachineCard({
     hw.kernel && `${t.kernel} ${hw.kernel}`,
     hw.arch,
     hw.virtualization,
-  ].filter(Boolean);
+  ].filter((value): value is string => !!value && !PLACEHOLDER.test(value));
   const sources = Object.values(m.sources);
   const state = sources.some((v) => v === false) ? (m.sources.node === false ? 'bad' : 'warn') : 'ok';
   return (
     <section className="admin-panel admin-live-card" aria-label={m.title} id={`machine-${m.id}`}>
       <header className="admin-panel__head">
         <div className="admin-panel__titles">
-          <h2>
+          <h2 className="admin-live-card__title">
             <Dot state={state} />
-            {m.title}
-            {m.product && <span className="admin-hint">{m.product}</span>}
+            <MachineName machine={m} />
           </h2>
           <p className="admin-panel__description">
-            {[m.host, hw.hostname, uptime !== null && `${t.uptime} ${days(uptime)}`]
+            {/* Адрес машины — в «Узлах» по кнопке; имя хоста, похожее на имя образа установки, не показывается. */}
+            {[m.product, hostName(hw.hostname), uptime !== null && `${t.uptime} ${days(uptime)}`]
               .filter(Boolean)
               .join(' · ')}
           </p>
         </div>
         <div className="admin-panel__actions">
           <Pill>{text.overview.role[m.role] ?? m.role}</Pill>
-          {m.core?.version && (
+          {m.core?.version && m.core.version !== 'dev' && (
             <Pill>
               {t.version} {m.core.version}
             </Pill>
@@ -329,7 +330,7 @@ function NodeLink({
         {state?.title && <span>{state.title}</span>}
         {product && (
           <span className="admin-hint">
-            → {t.linkCore} {product.title}
+            → {t.linkCore} {product.id}
             {product.product ? ` · ${product.product}` : ''}
           </span>
         )}
@@ -449,6 +450,18 @@ function CoreBlock({
   );
 }
 
+/** Заглушки DMI и имя образа установки вместо имени хоста ничего не говорят — их не показываем. */
+const PLACEHOLDER = /system (product name|manufacturer|version)|to be filled|default string|not specified/i;
+
+export function hostName(name: string | null | undefined): string | null {
+  if (!name || PLACEHOLDER.test(name) || /\.(zst|tar|gz|img|iso)$|-base$/i.test(name)) return null;
+  return name;
+}
+
+/**
+ * Контейнеры машины — свёрнутым списком (страница и так длинная): в заголовке число и самые тяжёлые по памяти.
+ * Сеть контейнеров в сети хоста одна на всех — тогда колонки нет, а под таблицей сказано почему.
+ */
 function Containers({ machine: m }: { machine: LiveMachine }) {
   if (m.containers.length === 0)
     return (
@@ -456,36 +469,59 @@ function Containers({ machine: m }: { machine: LiveMachine }) {
         {t.containers}: {m.sources.containers === null ? t.containersNone : t.containersEmpty}
       </p>
     );
+  const sorted = [...m.containers].sort((a, b) => (b.memBytes ?? 0) - (a.memBytes ?? 0));
+  const nets = new Set(m.containers.map((c) => `${mbps(c.inMbps)}/${mbps(c.outMbps)}`));
+  const sharedNet = m.containers.length > 1 && nets.size === 1;
+  const memory = m.containers.reduce((sum, c) => sum + (c.memBytes ?? 0), 0);
   return (
-    <div className="admin-table-wrap admin-block">
-      <table className="admin-table" data-stack>
-        <caption className="admin-caption">{t.containers}</caption>
-        <thead>
-          <tr>
-            <th>{t.container}</th>
-            <th>{t.cpu}</th>
-            <th>{t.memory}</th>
-            <th>
-              {t.in} / {t.out}, {text.units.mbps}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {m.containers.map((c) => (
-            <tr key={c.name}>
-              <td data-primary>
-                <code>{c.name}</code>
-              </td>
-              <td data-label={t.cpu}>{percent(c.cpu)}</td>
-              <td data-label={t.memory}>{gigabytes(c.memBytes)}</td>
-              <td data-label={`${t.in} / ${t.out}, ${text.units.mbps}`}>
-                {mbps(c.inMbps)} / {mbps(c.outMbps)}
-              </td>
+    <details className="admin-more admin-more--always admin-block">
+      <summary>
+        <ChevronRight size={16} aria-hidden="true" />
+        {t.containers} · {m.containers.length}
+        <span className="admin-hint">
+          {' '}
+          · {t.memory.toLowerCase()} {gigabytes(memory)}
+        </span>
+      </summary>
+      <div className="admin-table-wrap">
+        <table className="admin-table" data-stack>
+          <caption className="sr-only">{t.containers}</caption>
+          <thead>
+            <tr>
+              <th>{t.container}</th>
+              <th data-num>{t.cpu}</th>
+              <th data-num>{t.memory}</th>
+              {!sharedNet && (
+                <th data-num>
+                  {t.in} / {t.out}, {text.units.mbps}
+                </th>
+              )}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {sorted.map((c) => (
+              <tr key={c.name}>
+                <td data-primary>
+                  <code>{c.name}</code>
+                </td>
+                <td data-label={t.cpu} data-num>
+                  {percent(c.cpu)}
+                </td>
+                <td data-label={t.memory} data-num>
+                  {gigabytes(c.memBytes)}
+                </td>
+                {!sharedNet && (
+                  <td data-label={`${t.in} / ${t.out}, ${text.units.mbps}`} data-num>
+                    {mbps(c.inMbps)} / {mbps(c.outMbps)}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {sharedNet && <p className="admin-hint">{t.sharedNet}</p>}
+    </details>
   );
 }
 

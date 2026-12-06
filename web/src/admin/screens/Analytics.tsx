@@ -21,6 +21,7 @@ import {
   TrafficSection,
   word,
 } from '../analytics/sections';
+import { DateField, dayText } from '../time-range';
 import type { ErrorDetail, Report, Reports, Section, Slice, View } from '../analytics/types';
 
 const t = text.analytics;
@@ -152,25 +153,19 @@ export function Analytics({ console }: { console: Console }) {
           ]}
         />
         <div className="an-bar__dates">
-          <label>
-            {t.from}
-            <input
-              type="date"
-              value={query.from}
-              max={query.to}
-              onChange={(event) => event.target.value && setQuery({ from: event.target.value })}
-            />
-          </label>
-          <label>
-            {t.to}
-            <input
-              type="date"
-              value={query.to}
-              min={query.from}
-              max={shift(0)}
-              onChange={(event) => event.target.value && setQuery({ to: event.target.value })}
-            />
-          </label>
+          <DateField
+            label={t.from}
+            value={query.from}
+            max={query.to}
+            onChange={(from) => setQuery({ from })}
+          />
+          <DateField
+            label={t.to}
+            value={query.to}
+            min={query.from}
+            max={shift(0)}
+            onChange={(to) => setQuery({ to })}
+          />
         </div>
         <Segmented
           size="sm"
@@ -205,6 +200,12 @@ export function Analytics({ console }: { console: Console }) {
           </span>
         )}
       </div>
+      {query.compare && report.data?.previous && (
+        <p className="an-question">
+          {t.compareWith(dayText(report.data.previous.range.from), dayText(report.data.previous.range.to))}
+          {blankData(report.data.previous.data) ? ` ${t.compareEmpty}` : ''}
+        </p>
+      )}
       <div className="an-tabs" role="tablist" aria-label={t.sectionsLabel}>
         {SECTIONS.map((section) => (
           <button
@@ -233,6 +234,14 @@ export function Analytics({ console }: { console: Console }) {
       <p className="an-note">{t.geoCredit}</p>
     </div>
   );
+}
+
+/** В отчёте нет ни одного ненулевого числа — прошлый период пуст (служба тогда ещё не собирала данные). */
+export function blankData(value: unknown): boolean {
+  if (typeof value === 'number') return value === 0;
+  if (Array.isArray(value)) return value.every(blankData);
+  if (value && typeof value === 'object') return Object.values(value).every(blankData);
+  return true;
 }
 
 /** Служба аналитики не ответила: это не «нет данных», а «спросить не у кого» — сказано прямо. */

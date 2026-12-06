@@ -105,7 +105,13 @@ function JobList({ console }: { console: Console }) {
         updatedAt={jobs.data ? jobs.dataUpdatedAt : undefined}
       />
       {jobs.isPending && <Skeleton />}
-      {jobs.data && jobs.data.length === 0 && <Empty icon={<ClipboardList />}>{text.jobs.empty}</Empty>}
+      {jobs.data && jobs.data.length === 0 && (
+        <Empty icon={<ClipboardList />}>
+          <strong className="admin-empty__title">{text.jobs.empty}</strong>
+          <br />
+          {text.jobs.emptyHint}
+        </Empty>
+      )}
       {jobs.data && jobs.data.length > 0 && <JobsTable jobs={jobs.data} console={console} />}
     </Panel>
   );

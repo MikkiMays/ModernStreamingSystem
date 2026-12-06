@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { text } from '../i18n/admin/ru';
 import { Input } from './kit';
@@ -19,11 +19,13 @@ const t = text.maintenance.picker;
 export function MonthCalendar({
   value,
   min,
+  max,
   onChange,
   label,
 }: {
   value: string;
   min?: string;
+  max?: string;
   onChange: (day: string) => void;
   label: string;
 }) {
@@ -57,7 +59,13 @@ export function MonthCalendar({
         <span className="admin-cal__title" aria-live="polite">
           {title}
         </span>
-        <button type="button" className="admin-cal__nav" onClick={() => step(1)} aria-label={t.nextMonth}>
+        <button
+          type="button"
+          className="admin-cal__nav"
+          onClick={() => step(1)}
+          aria-label={t.nextMonth}
+          disabled={!!max && month >= max.slice(0, 7)}
+        >
           <ChevronRight size={16} aria-hidden="true" />
         </button>
       </div>
@@ -81,7 +89,7 @@ export function MonthCalendar({
                 weekday: 'long',
                 timeZone: 'UTC',
               })}
-              disabled={!!min && day < min}
+              disabled={(!!min && day < min) || (!!max && day > max)}
               onClick={() => onChange(day)}
             >
               {Number(day.slice(8))}
@@ -212,3 +220,80 @@ export function problemText(problem: RangeProblem | null): string | null {
 }
 
 export { checkRange };
+
+/** День для человека: «9 нояб. 2026» — всегда по-русски, а не по языку браузера («11/09/2026»). */
+export function dayText(day: string): string {
+  return new Date(`${day}T12:00:00Z`).toLocaleDateString('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/**
+ * Поле даты: кнопка с днём по-русски и календарь под ней. Встроенное `<input type="date">` пишет дату по языку
+ * браузера (в английском Chromium — «11/09/2026»), поэтому пульт рисует свой.
+ */
+export function DateField({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  min?: string;
+  max?: string;
+  onChange: (day: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', key, true);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', key, true);
+    };
+  }, [open]);
+  return (
+    <div className="admin-date" ref={box}>
+      <span className="admin-date__label">{label}</span>
+      <button
+        type="button"
+        className="admin-date__button"
+        aria-expanded={open}
+        aria-label={`${label}: ${dayText(value)}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {dayText(value)}
+      </button>
+      {open && (
+        <div className="admin-date__pop">
+          <MonthCalendar
+            label={label}
+            value={value}
+            min={min}
+            max={max}
+            onChange={(day) => {
+              onChange(day);
+              setOpen(false);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

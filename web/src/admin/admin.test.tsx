@@ -301,7 +301,7 @@ describe('пульт флота', () => {
     expect(screen.getAllByText('Ядро на meet не отвечает пульту').length).toBeGreaterThan(0);
     // Карта флота: машина с её встречами, свой контейнер по имени службы, чужие — одной плиткой «соседи».
     const machine = await screen.findByRole('region', { name: 'meet' }, { timeout: 10_000 });
-    expect(within(machine).getByText('2 встречи · 9 человек')).toBeInTheDocument();
+    expect(within(machine).getByText('2 комнаты · 9 участников')).toBeInTheDocument();
     expect(within(machine).getByRole('button', { name: /^core/ })).toBeInTheDocument();
     expect(
       within(machine).getByRole('button', { name: new RegExp(text.map.neighbours) }),

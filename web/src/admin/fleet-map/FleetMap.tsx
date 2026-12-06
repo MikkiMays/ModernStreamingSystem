@@ -205,19 +205,19 @@ function MachineTile({
       >
         <span className="fleet-map__machine-name">
           <i data-state={state} aria-hidden />
-          <strong>{machine.title}</strong>
+          <strong>{machine.id}</strong>
           <span>
             {t.roles[machine.role] ?? machine.role}
             {machine.environment === 'dev' ? ` · ${t.dev}` : ''}
-            {machine.version ? ` · ${machine.version}` : ''}
+            {machine.version && machine.version !== 'dev' ? ` · ${machine.version}` : ''}
           </span>
           {machine.online === false && <em>{t.offline}</em>}
         </span>
         <span className="fleet-map__machine-meta">
           {meetings !== null && (
-            <span className="fleet-map__meetings">
-              {meetings} {plural(meetings, t.meetingForms)} · {machine.meetings.people ?? 0}{' '}
-              {plural(machine.meetings.people ?? 0, t.peopleForms)}
+            <span className="fleet-map__meetings" title={t.roomsHint}>
+              {meetings} {plural(meetings, t.roomForms)} · {machine.meetings.people ?? 0}{' '}
+              {plural(machine.meetings.people ?? 0, t.participantForms)}
             </span>
           )}
           <Meter label={t.load.cpu} value={machine.load.cpu} />
@@ -314,7 +314,9 @@ export function FleetMap({
       // До первого замера (и там, где раскладки нет вовсе) — условная рамка: карта не бывает пустой.
       size.width || 960,
       size.height || 540,
-      0.16,
+      // Малая машина рядом с большой не сжимается до нечитаемого: при двух-трёх машинах у каждой не меньше
+      // трети ширины (точный вес — в подсказке и таблице).
+      shown.length <= 3 ? 0.3 : 0.16,
     );
   }, [shown, stacked, size.width, size.height]);
   const stackedHeight = stacked ? machines.reduce((sum, rect) => sum + rect.h, 0) : undefined;

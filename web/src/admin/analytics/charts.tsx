@@ -79,11 +79,11 @@ export function Kpi({
     <div className="an-kpi" data-lead={lead || undefined} title={hint}>
       <span className="an-kpi__label">{label}</span>
       <strong>{value}</strong>
-      {change !== undefined && (
+      {/* Сравнить не с чем — молчим: «нет прошлого периода» на каждой плитке заслоняло числа; почему — одной
+          строкой над разделом. */}
+      {change !== undefined && change !== null && (
         <span className="an-kpi__change" data-good={good}>
-          {change === null
-            ? t.noPrevious
-            : `${direction === 'up' ? '▲' : direction === 'down' ? '▼' : '•'} ${fmt.share(Math.abs(change))}`}
+          {`${direction === 'up' ? '▲' : direction === 'down' ? '▼' : '•'} ${fmt.share(Math.abs(change))}`}
         </span>
       )}
       {note && <span className="an-kpi__note">{note}</span>}

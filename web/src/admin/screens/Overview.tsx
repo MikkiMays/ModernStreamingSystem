@@ -37,7 +37,7 @@ import {
   type MapPath,
   type MapTint,
 } from '../fleet-map/FleetMap';
-import { Empty, ErrorLine, Skeleton, duration, iso, plural, EnvironmentChoice } from '../parts';
+import { Empty, ErrorLine, Skeleton, duration, iso, plural, when, EnvironmentChoice } from '../parts';
 import './overview.css';
 import { LIVE_HISTORY_KEY, POLL } from '../polling';
 
@@ -351,6 +351,11 @@ export function Overview({ console }: { console: Console }) {
           {level === 'ok' ? <CircleCheck /> : level === 'warn' ? <TriangleAlert /> : <OctagonAlert />}
           <strong>{state.data ? t.state[level] : text.app.loading}</strong>
           {current?.reason && <span>{current.reason}</span>}
+          {state.data && (
+            <span className="pulse__checked">
+              {t.checkedAt} {when(state.data.serverTime)}
+            </span>
+          )}
         </span>
         <EnvironmentChoice value={environment} onChange={setEnvironment} available={environments} />
       </header>
@@ -374,7 +379,7 @@ export function Overview({ console }: { console: Console }) {
                 ? 'warn'
                 : undefined
           }
-          note={success === null ? t.noData : undefined}
+          note={success === null ? (joins === 0 && failures === 0 ? t.noJoins : t.noData) : undefined}
         />
         <Instrument label={t.uplink} value={uplink === null ? '—' : Math.round(uplink)} note={t.mbps} />
         <Instrument

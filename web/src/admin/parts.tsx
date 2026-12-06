@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, FlaskConical, RefreshCw } from 'lucide-react';
 import { Button, Dialog, Field, Input, Segmented } from './kit';
 import type { Environment, Machine } from './api';
 import { text } from '../i18n/admin/ru';
@@ -375,10 +375,10 @@ export function MachineName({
 }) {
   const Tag = as;
   return (
-    <Tag className="admin-machine" title={machine.title}>
-      <strong className="admin-machine__id">{machine.id}</strong>
+    <Tag className="admin-mname" title={machine.title}>
+      <strong className="admin-mname__id">{machine.id}</strong>
       {machine.title && machine.title !== machine.id && (
-        <span className="admin-machine__title">{machine.title}</span>
+        <span className="admin-mname__title">{machine.title}</span>
       )}
     </Tag>
   );
@@ -393,11 +393,11 @@ export function codeLabel(code: string): string {
 export function CodeName({ code }: { code: string }) {
   const label = text.codes[code];
   return label ? (
-    <span className="admin-code">
+    <span className="admin-errcode">
       {label} <code>{code}</code>
     </span>
   ) : (
-    <code className="admin-code__raw">{code}</code>
+    <code className="admin-errcode__raw">{code}</code>
   );
 }
 
@@ -422,5 +422,32 @@ export function DangerZone({
       </div>
       <div className="admin-danger__action">{action}</div>
     </div>
+  );
+}
+
+/**
+ * Честная плашка «только пробный прогон»: на машине без SSH (у `main` пульт живёт на ней самой) кнопки показывают
+ * план и пишут его в журнал, но на машине ничего не меняют. Говорится до нажатия, а не в итоге задачи.
+ */
+export function DryRunNote({ machine }: { machine: string }) {
+  return (
+    <p className="admin-notice" role="note">
+      <FlaskConical size={16} aria-hidden="true" />
+      <span>{text.app.dryRunNote(machine)}</span>
+    </p>
+  );
+}
+
+/** Адрес (узла, входа в журнале) — по кнопке: на снимках экрана и при показе экрана он не нужен. */
+export function Address({ ip }: { ip: string }) {
+  const [shown, setShown] = useState(false);
+  return shown ? (
+    <span className="admin-sub">
+      <code>{ip}</code>
+    </span>
+  ) : (
+    <button type="button" className="admin-reveal" onClick={() => setShown(true)}>
+      {text.nodes.showAddress}
+    </button>
   );
 }
