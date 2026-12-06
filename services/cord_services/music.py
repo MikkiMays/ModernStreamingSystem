@@ -282,6 +282,12 @@ class Music:
             # Выпавшие из истории сверх `HISTORY`: их файлы уходят вместе с прежними файлами очереди.
             dropped: list[dict] = []
             action = command["action"]
+            # Место трека — по общим часам (`playback.py`), а не по последнему отчёту издателя: он идёт
+            # впереди слушателей с файлом на `LEAD_MS`. Пауза — по расписанию: место на момент через
+            # `PAUSE_LEAD_MS`, когда все остановятся разом (`Store.save` поставит туда же `anchor`).
+            state["position"] = playback.settle(
+                state, now() + (playback.PAUSE_LEAD_MS if action == "pause" else 0)
+            )
             if action == "pause":
                 state["paused"] = True
             elif action == "play":
@@ -465,8 +471,10 @@ class Music:
                                 room_id, current["id"], "Файл трека больше недоступен"
                             )
                             continue
+                        # Старт — с места по общим часам: на свежей команде это место команды, после
+                        # перезапуска издателя или службы — то, до которого часы дошли.
                         await publisher.play(
-                            str(path), state["position"], state["epoch"]
+                            str(path), playback.resume_at(state, now()), state["epoch"]
                         )
                         playing = wanted
                     status = "playing" if wanted else ("paused" if queue else "idle")
@@ -486,8 +494,8 @@ class Music:
                 kind = event.get("event")
                 if kind == "closed":
                     # Встреча кончилась — это конец работы; жива — поднимаем издателя заново
-                    # с того же места: позиция сохраняется каждые полсекунды, место в комнате
-                    # SFU держит `departure_timeout`.
+                    # с места по общим часам (`playback.resume_at`): слушатели с файлом обрыва не
+                    # заметили и ушли вперёд. Место в комнате SFU держит `departure_timeout`.
                     if await self.expected_end(room_id) is not None:
                         raise ConnectionError(
                             event.get("message") or "Связь с комнатой потеряна"
@@ -584,8 +592,8 @@ class Music:
                             latest["queue"][0].get("source"),
                             latest["position"] - before,
                         )
-                    # Позиция переживает перезапуск, но писать её на диск двадцать раз в
-                    # секунду незачем: хранилище обновляется, файл — раз в секунду.
+                    # Позиция — прежним клиентам и аналитике; общие часы от неё не зависят. Писать её на
+                    # диск двадцать раз в секунду незачем: хранилище обновляется, файл — раз в секунду.
                     self.store.save(latest, changed=False)
                 elif kind == "finished":
                     self.finished(latest)

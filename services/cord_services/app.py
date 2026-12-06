@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -27,7 +27,7 @@ from .metrics import render as render_metrics
 from .music import Music
 from .retention import Retention
 from .sources import PLATFORMS, Sources
-from .store import Store, now
+from .store import TRACK_TTL, Store, now
 from .webapp import Refusal, enabled, max_age, release, startgroup_url
 from .yandex import Yandex, device_routes, routes
 
@@ -241,6 +241,20 @@ def create_app(
     # Ключ пропусков к файлам воспроизведения. Без секрета (в бою не бывает) пропуска не выдаются и не
     # принимаются.
     app.state.music_key = keys.derive(core.secret, keys.MUSIC) if core.secret else None
+
+    def sign(room_id: str, track: dict) -> str | None:
+        # Адрес файла воспроизведения для часов состояния (`Store.public`). Состояние музыки отдают
+        # только маршруты, спросившие у ядра право участника (`core.member`), — так пропуск и попадает
+        # лишь к тем, кто во встрече. Ключа нет — адреса нет: слушатель играет живой дорожкой.
+        key = app.state.music_key
+        if not key:
+            return None
+        try:
+            return playback.audio_url(key, room_id, track, now(), TRACK_TTL)
+        except ValueError:
+            return None
+
+    store.sign = sign
     app.include_router(routes(yandex, core))
     app.include_router(device_routes(yandex))
     app.include_router(cinema_routes(cinema, core, usage=usage))
@@ -320,8 +334,20 @@ def create_app(
         }
 
     @app.get("/api/v1/services/rooms/{room_id}/music")
-    async def state(room_id: str, authorization: str = Header()):
+    async def state(
+        room_id: str,
+        authorization: str = Header(),
+        after: int | None = Query(default=None, ge=0),
+        wait: float = Query(default=0, ge=0, allow_inf_nan=False),
+    ):
+        # Долгий опрос: с `after` (ревизия, которую клиент уже видел) и `wait` (секунды) ответ ждёт смены
+        # состояния — пауза и перемотка доходят до слушателей за доли секунды, а не за период опроса.
+        # Без параметров — сразу, как раньше. Право проверено до ожидания; ждать дольше
+        # `playback.WAIT_MAX` служба не станет, а при её остановке uvicorn снимает ждущих сам
+        # (`--timeout-graceful-shutdown`, `services/Dockerfile`).
         await core.member(room_id, authorization, action="music.view")
+        if after is not None and wait > 0:
+            await store.changed(room_id, after, min(wait, playback.WAIT_MAX))
         return store.public(room_id)
 
     @app.post("/api/v1/services/rooms/{room_id}/music/enable")

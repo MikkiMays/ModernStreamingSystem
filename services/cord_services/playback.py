@@ -12,6 +12,8 @@
 НЕУДАЧА — НЕ ОШИБКА. Не звук, не уложились в `deadline`, заведомо или на деле больше `MAX_PLAYBACK`,
 вышло короче источника больше чем на секунду — `prepare` отдаёт `None`, и трек играет живой дорожкой.
 Причина — одной строкой в журнал, без имён файлов.
+
+Здесь же — пропуск к файлу (задача 3) и общие часы (задача 4): чистые функции внизу модуля.
 """
 
 from __future__ import annotations
@@ -282,3 +284,97 @@ def audio_url(key: bytes, room_id: str, track: dict, at: int, ttl: int) -> str |
         f"/api/v1/services/rooms/{quote(room_id, safe='')}/music/tracks/{quote(track['id'], safe='')}"
         f"/audio?grant={value}"
     )
+
+
+# Общие часы (задача 4): блок `clock` состояния музыки говорит, какое место трека (`position`, с) звучит
+# в какой момент по часам службы (`anchor`, мс). Слушатель с файлом играет по ним сам, издатель по ним
+# стартует — поэтому они не расходятся, кто бы когда ни подключился и что бы ни перезапускалось.
+#
+# `anchor` ставится вперёд: у всех есть время получить состояние и подготовиться, старт — в один момент.
+# `LEAD_MS` подобран под издателя: его запас 0,5 с плюс буфер слушателя живой дорожки 0,6 с — прежние
+# клиенты слышат старт примерно тогда же. Пауза готовиться не требует, ей хватает `PAUSE_LEAD_MS`.
+LEAD_MS = 1500
+PAUSE_LEAD_MS = 200
+# Дольше долгий опрос состояния не ждёт, сколько бы ни просил клиент: короче сроков шлюзов на пути.
+WAIT_MAX = 20.0
+
+
+def expected(clock: dict, at: int) -> float:
+    """Место трека по часам в момент `at`: на паузе — `position`, иначе оно идёт от `anchor`."""
+    if clock["paused"]:
+        return clock["position"]
+    return clock["position"] + (at - clock["anchor"]) / 1000
+
+
+def _current(state: dict) -> dict | None:
+    """Часы состояния, если они про то, что сейчас первое в очереди, и этой эпохи; иначе `None`.
+
+    `None` — запись прежнего выпуска (часов ещё нет) или очередь пуста: тогда место — `state["position"]`.
+    """
+    clock = state.get("clock")
+    queue = state["queue"]
+    if not clock or not queue or clock["trackId"] != queue[0]["id"] or clock["epoch"] != state["epoch"]:
+        return None
+    return clock
+
+
+def settle(state: dict, at: int) -> float:
+    """Место первого трека по часам в момент `at`, в пределах трека — с него считают паузу и «назад».
+
+    До `anchor` все стоят на `position` и ждут: места раньше него не бывает. За концом трека — конец.
+    Часов нет или они не про первый трек — место то, что сохранено в состоянии.
+    """
+    clock = _current(state)
+    if clock is None:
+        return state["position"]
+    return min(float(state["queue"][0]["duration"]), max(0.0, clock["position"], expected(clock, at)))
+
+
+def resume_at(state: dict, at: int) -> float:
+    """С какого места запускать издателя в момент `at`.
+
+    На свежей команде это ровно `clock.position` (до `anchor` ещё `LEAD_MS`). После перезапуска издателя
+    или службы — место, до которого часы дошли: прежние и новые слушатели не расходятся, а `finished`
+    приходит вовремя. Место за концом трека — конец: издатель с него сразу ответит `finished`.
+    """
+    return settle(state, at)
+
+
+def clock_for(state: dict, at: int) -> dict | None:
+    """Новые часы состояния на его нынешней эпохе; `None` — очередь пуста.
+
+    `position` — место из состояния (его уже поставила команда), `anchor` — когда оно прозвучит: через
+    `LEAD_MS`, а у паузы — через `PAUSE_LEAD_MS` (момент, когда все остановятся на `position`).
+    """
+    if not state["queue"]:
+        return None
+    return {
+        "trackId": state["queue"][0]["id"],
+        "position": state["position"],
+        "anchor": at + (PAUSE_LEAD_MS if state["paused"] else LEAD_MS),
+        "paused": state["paused"],
+        "epoch": state["epoch"],
+    }
+
+
+def view(state: dict, url_for) -> dict | None:
+    """Часы для слушателя — или `None`, когда играть по ним нечего.
+
+    `None`: музыка не во встрече (`enabled` снимают и без смены эпохи), очередь пуста, часы не про первый
+    трек. `url` — адрес файла с пропуском (`url_for(track)`), `None` — файла нет: слушать живую дорожку,
+    часы при этом те же. `next` — следующий трек с файлом, чтобы подгрузить заранее. Эпоха — служебная.
+    """
+    clock = _current(state) if state["enabled"] else None
+    if clock is None:
+        return None
+    queue = state["queue"]
+    following = queue[1] if len(queue) > 1 else None
+    ahead = url_for(following) if following else None
+    return {
+        "trackId": clock["trackId"],
+        "position": clock["position"],
+        "anchor": clock["anchor"],
+        "paused": clock["paused"],
+        "url": url_for(queue[0]),
+        "next": {"trackId": following["id"], "url": ahead} if ahead else None,
+    }

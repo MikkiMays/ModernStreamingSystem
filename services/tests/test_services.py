@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import HTTPException
 
-from cord_services import keys
+from cord_services import keys, playback
 from cord_services.app import create_app
 from cord_services.core import Core
 from cord_services.media import probe, stop_process
@@ -890,22 +890,22 @@ class QueueTests(Fixture):
                 await asyncio.gather(task, return_exceptions=True)
         self.assertIn(("close",), commands)
 
-    async def test_lost_publisher_is_brought_back_from_the_saved_position(self):
+    async def test_lost_publisher_is_brought_back_from_the_clock_position(self):
         """Обрыв связи с SFU при живой встрече — переподключение, а не ошибка (R04).
 
         ЗАЧЕМ ТЕСТ. Замирание хоста на полминуты роняло издателя, и музыка выходила из встречи
         с надписью «потерял соединение» — организатору приходилось добавлять её заново. Теперь
-        служба поднимает издателя сама с сохранённой позиции, а комната на это время видит
+        служба поднимает издателя сама — с места по общим часам (`playback.resume_at`), а не с
+        его последнего отчёта: слушатели с файлом обрыва не заметили. Комната на это время видит
         «переподключаемся».
         """
         self.bot_present = True
-        one = track(self.store, "One")
+        one = track(self.store, "One") | {"duration": 300}
         await self.music.enqueue(ROOM, one)
         state = self.store.get(ROOM)
         state.update(
             enabled=True,
             paused=False,
-            position=12.5,
             status="playing",
             admission={
                 "roomId": ROOM,
@@ -972,11 +972,16 @@ class QueueTests(Fixture):
             patch("cord_services.music.Publisher", FakePublisher),
             patch("cord_services.music.RECONNECT_DELAYS", (0.01, 0.01)),
         ):
+            # Место задаёт команда, как у людей: она ставит общие часы.
+            await player.command(
+                ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": 12.5}
+            )
             task = asyncio.create_task(player.run(ROOM))
             try:
                 await sent("play")
                 epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[-1], ("play", one["file"], 12.5, epoch))
+                self.assertEqual(commands[-1][:2] + commands[-1][3:], ("play", one["file"], epoch))
+                self.assertTrue(12.5 <= commands[-1][2] < 14, commands[-1])
                 await instances[0].events.put({"event": "position", "epoch": epoch, "value": 0.4})
                 await asyncio.sleep(0.05)
                 # Издатель сообщил, что голодает, — комната видит это, а не «играет».
@@ -990,7 +995,12 @@ class QueueTests(Fixture):
                 await instances[0].events.put({"event": "closed", "message": "ICE failed"})
                 await sent("connect", 2)
                 await sent("play", 2)
-                self.assertEqual(commands[-1], ("play", one["file"], 0.4, epoch))
+                # Новый издатель встаёт туда, где общие часы, а не на 0,4 с своего последнего отчёта.
+                self.assertEqual(commands[-1][:2] + commands[-1][3:], ("play", one["file"], epoch))
+                self.assertGreaterEqual(commands[-1][2], 12.5)
+                self.assertLess(
+                    abs(commands[-1][2] - playback.resume_at(self.store.get(ROOM), now())), 0.5
+                )
                 self.assertEqual(len(instances), 2)
                 self.assertIn(("close",), commands)
                 # Пока ждали, статус был «переподключаемся», ошибки нет.
