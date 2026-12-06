@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Admission } from '../api/types';
 import { MusicApi, servicesApi, type MusicState } from './services';
+import { recentErrors } from './support';
 
 const admission = { roomId: 'room-1', participantId: 'self', credential: 'token' } as unknown as Admission;
 const STATE = { roomId: 'room-1', enabled: true, revision: 7, clock: null } as unknown as MusicState;
@@ -59,5 +60,39 @@ describe('часы службы', () => {
     expect(url).toBe('/api/v1/services/time');
     expect((init!.headers as Record<string, string>).Authorization).toBeUndefined();
     expect(timeout.mock.calls).toEqual([[3000]]);
+  });
+
+  it('отказ службы времени — ошибка с кодом ответа, а в последние ошибки поддержки он не попадает', async () => {
+    const before = [...recentErrors()];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ detail: 'Not Found' }), { status: 404 })),
+    );
+    await expect(servicesApi.time()).rejects.toMatchObject({ status: 404 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 502 })),
+    );
+    await expect(servicesApi.time()).rejects.toMatchObject({ status: 502 });
+    expect(recentErrors()).toEqual(before);
+  });
+
+  it('обрыв сети и срок — тоже мимо последних ошибок', async () => {
+    const before = [...recentErrors()];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+    await expect(servicesApi.time()).rejects.toBeInstanceOf(TypeError);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('signal timed out', 'TimeoutError');
+      }),
+    );
+    await expect(servicesApi.time()).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(recentErrors()).toEqual(before);
   });
 });

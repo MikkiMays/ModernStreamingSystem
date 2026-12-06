@@ -2,6 +2,7 @@ import { ApiError, request } from '../api/client';
 import type { Admission } from '../api/types';
 import { t as translate, type Translate } from '../i18n';
 import { CATALOG_TIMEOUT, within } from './cinema/reach';
+import { clientHeaders } from './client-kind';
 
 /** Откуда трек в очереди. YouTube и SoundCloud — площадки без аккаунта (E06-B, T18). */
 export type MusicSource = 'upload' | 'telegram' | 'yandex' | 'youtube' | 'soundcloud';
@@ -132,9 +133,18 @@ export const servicesApi = {
     request<TelegramEntry>('/services/telegram/webapp/enter', post({ initData })),
   /**
    * Часы службы, мс эпохи. Срок короткий: ответ, шедший дольше, для сверки часов уже не годится
-   * (`core/server-clock.ts`).
+   * (`core/server-clock.ts`). Мимо `request`, как счёт ошибок в `api/client.ts`: сверка — фоновая
+   * серия из семи запросов, и её неудача человеку не видна — в последние ошибки поддержки она не
+   * пишется. Отказ несёт код ответа: по 404 часы узнают службу, выпущенную до них.
    */
-  time: () => request<{ now: number }>('/services/time', { signal: AbortSignal.timeout(3000) }),
+  time: async (): Promise<{ now: number }> => {
+    const response = await fetch('/api/v1/services/time', {
+      signal: AbortSignal.timeout(3000),
+      headers: clientHeaders(),
+    });
+    if (!response.ok) throw new ApiError(response.status, 'REQUEST_FAILED', String(response.status));
+    return (await response.json()) as { now: number };
+  },
 };
 export class MusicApi {
   private base: string;

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CLOCK_KEEP_MS,
   CLOCK_REFRESH_MS,
   CLOCK_RETRY_MS,
   CLOCK_SAMPLES,
+  CLOCK_VISIBLE_MIN_MS,
   MAX_RTT_MS,
   ServerClock,
   pickOffset,
@@ -217,6 +219,7 @@ describe('ServerClock', () => {
     const clock = new ServerClock(fetchTime, () => local);
     clock.start();
     await settle();
+    local += CLOCK_VISIBLE_MIN_MS + 1;
     visibility('hidden');
     await settle();
     expect(fetchTime).toHaveBeenCalledTimes(7);
@@ -226,12 +229,50 @@ describe('ServerClock', () => {
     clock.dispose();
   });
 
+  it('вкладка вернулась раньше чем через полминуты после сверки — серии нет', async () => {
+    const fetchTime = service();
+    const clock = new ServerClock(fetchTime, () => local);
+    clock.start();
+    await settle();
+    expect(CLOCK_VISIBLE_MIN_MS).toBe(30_000);
+    local += CLOCK_VISIBLE_MIN_MS;
+    visibility('visible');
+    await settle();
+    expect(fetchTime).toHaveBeenCalledTimes(7);
+    local += 1;
+    visibility('visible');
+    await settle();
+    expect(fetchTime).toHaveBeenCalledTimes(14);
+    // Отсчёт — от последней сверки, а не от первой.
+    local += CLOCK_VISIBLE_MIN_MS - 1000;
+    visibility('visible');
+    await settle();
+    expect(fetchTime).toHaveBeenCalledTimes(14);
+    clock.dispose();
+  });
+
+  it('сверки ещё не было — вкладка будит серию сразу', async () => {
+    let down = true;
+    const fetchTime = service(() => ({ fail: down }));
+    const clock = new ServerClock(fetchTime, () => local);
+    clock.start();
+    await settle();
+    expect(clock.now()).toBeNull();
+    down = false;
+    visibility('visible');
+    await settle();
+    expect(fetchTime).toHaveBeenCalledTimes(14);
+    expect(clock.now()).toBe(local + OFFSET);
+    clock.dispose();
+  });
+
   it('серия по возврату вкладки отодвигает плановую: таймер один, пять минут — от последней сверки', async () => {
     const fetchTime = service();
     const clock = new ServerClock(fetchTime, () => local);
     clock.start();
     await settle();
     await vi.advanceTimersByTimeAsync(120_000);
+    local += 120_000;
     visibility('visible');
     await settle();
     expect(fetchTime).toHaveBeenCalledTimes(14);
@@ -408,6 +449,278 @@ describe('ServerClock', () => {
     expect(vi.getTimerCount()).toBe(1);
     clock.dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe('служба без часов', () => {
+    const gone = () => Object.assign(new Error('404'), { status: 404 });
+
+    it('404 — серия обрывается на первом ответе, повторов нет, состояние говорит об этом', async () => {
+      const fetchTime = vi.fn(async (): Promise<{ now: number }> => {
+        local += 20;
+        throw gone();
+      });
+      const clock = new ServerClock(fetchTime, () => local);
+      const heard = vi.fn();
+      clock.unsupported.subscribe(heard);
+      expect(clock.unsupported.get()).toBe(false);
+      clock.start();
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(1);
+      expect(clock.unsupported.get()).toBe(true);
+      expect(heard).toHaveBeenCalledTimes(1);
+      expect(clock.now()).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS * 3);
+      local += CLOCK_REFRESH_MS * 3;
+      visibility('visible');
+      await settle();
+      await expect(clock.resync()).resolves.toBe(false);
+      expect(fetchTime).toHaveBeenCalledTimes(1);
+      clock.dispose();
+    });
+
+    it('404 посреди серии — прежние пробы не в счёт, времени нет', async () => {
+      let call = 0;
+      const fetchTime = vi.fn(async () => {
+        local += 20;
+        if (call++ === 4) throw gone();
+        return { now: local - 10 + OFFSET };
+      });
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(5);
+      expect(clock.unsupported.get()).toBe(true);
+      expect(clock.state.get()).toBeNull();
+      expect(clock.now()).toBeNull();
+      clock.dispose();
+    });
+
+    it('служба откатилась на прежнюю посреди встречи — времени больше нет', async () => {
+      let old = false;
+      const fetchTime = vi.fn(async () => {
+        local += 20;
+        if (old) throw gone();
+        return { now: local - 10 + OFFSET };
+      });
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      expect(clock.now()).toBe(local + OFFSET);
+      old = true;
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+      expect(clock.unsupported.get()).toBe(true);
+      expect(clock.now()).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      clock.dispose();
+    });
+
+    it('другие отказы — не признак: повтор через полминуты, как прежде', async () => {
+      for (const status of [500, 502, 403, undefined]) {
+        const fetchTime = vi.fn(async (): Promise<{ now: number }> => {
+          local += 20;
+          throw Object.assign(new Error('fail'), { status });
+        });
+        const clock = new ServerClock(fetchTime, () => local);
+        clock.start();
+        await settle();
+        expect(fetchTime).toHaveBeenCalledTimes(7);
+        expect(clock.unsupported.get()).toBe(false);
+        await vi.advanceTimersByTimeAsync(CLOCK_RETRY_MS);
+        expect(fetchTime).toHaveBeenCalledTimes(14);
+        clock.dispose();
+      }
+    });
+
+    it('новый запуск часов спрашивает службу заново', async () => {
+      let old = true;
+      const fetchTime = vi.fn(async () => {
+        local += 20;
+        if (old) throw gone();
+        return { now: local - 10 + OFFSET };
+      });
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      expect(clock.unsupported.get()).toBe(true);
+      clock.dispose();
+      old = false;
+      clock.start();
+      await settle();
+      expect(clock.unsupported.get()).toBe(false);
+      expect(clock.now()).toBe(local + OFFSET);
+      clock.dispose();
+    });
+  });
+
+  describe('новая оценка против прежней', () => {
+    /** Служба с задаваемым оборотом и перекосом ответа: перекос — ошибка оценки, а не часов. */
+    const tunable = () => {
+      const net = { rtt: 20, skew: 0, shift: 0 };
+      const fetchTime = vi.fn(async () => {
+        const sentAt = local;
+        local += net.rtt;
+        return { now: sentAt + net.rtt / 2 + OFFSET + net.skew + net.shift };
+      });
+      return { net, fetchTime };
+    };
+
+    it('оборот заметно хуже, прежняя моложе десяти минут — прежняя остаётся, подписчиков не будят', async () => {
+      const { net, fetchTime } = tunable();
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      const first = clock.state.get();
+      expect(first).toMatchObject({ offset: OFFSET, rtt: 20 });
+      const heard = vi.fn();
+      clock.state.subscribe(heard);
+      // 2 · 20 + 10 = 50: оборот 51 — «заметно хуже»; перекос 20 мс укладывается в погрешности обеих оценок.
+      Object.assign(net, { rtt: 51, skew: 20 });
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      expect(clock.state.get()).toBe(first);
+      expect(heard).not.toHaveBeenCalled();
+      // Сверка состоялась: следующая — обычным шагом, а не через полминуты.
+      await vi.advanceTimersByTimeAsync(CLOCK_RETRY_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      clock.dispose();
+    });
+
+    it('ровно на границе (2·rtt + 10) — новая принимается', async () => {
+      const { net, fetchTime } = tunable();
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      Object.assign(net, { rtt: 50, skew: 20 });
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+      expect(clock.state.get()).toMatchObject({ offset: OFFSET + 20, rtt: 50 });
+      clock.dispose();
+    });
+
+    it('прежней десять минут — новая принимается и с худшим оборотом', async () => {
+      const { net, fetchTime } = tunable();
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      expect(CLOCK_KEEP_MS).toBe(600_000);
+      Object.assign(net, { rtt: 200, skew: 20 });
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+      expect(clock.state.get()).toMatchObject({ rtt: 20 });
+      local += CLOCK_KEEP_MS;
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+      expect(clock.state.get()).toMatchObject({ offset: OFFSET + 20, rtt: 200 });
+      clock.dispose();
+    });
+
+    it('оценки противоречат друг другу сильнее своих погрешностей — часы ушли, верна новая', async () => {
+      const { net, fetchTime } = tunable();
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      // Машина спала минуту, монотонные часы стояли: смещение выросло на минуту, а сеть после сна хуже.
+      Object.assign(net, { rtt: 300, shift: 60_000 });
+      await expect(clock.resync()).resolves.toBe(true);
+      expect(clock.state.get()).toMatchObject({ offset: OFFSET + 60_000, rtt: 300 });
+      expect(clock.now()).toBe(local + OFFSET + 60_000);
+      clock.dispose();
+    });
+  });
+
+  describe('сверься сейчас', () => {
+    it('серия сразу, не дожидаясь срока и полуминуты после прошлой', async () => {
+      const fetchTime = service();
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      await expect(clock.resync()).resolves.toBe(true);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      // Плановая отсчитывается от этой сверки, таймер по-прежнему один.
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS - 1);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchTime).toHaveBeenCalledTimes(21);
+      clock.dispose();
+    });
+
+    it('серия уже идёт — ответ тот же, второй серии нет', async () => {
+      const answers: (() => void)[] = [];
+      const fetchTime = vi.fn(
+        () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + OFFSET }))),
+      );
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      const done = vi.fn();
+      void clock.resync().then(done);
+      void clock.resync().then(done);
+      for (let i = 0; i < 7; i++) {
+        await settle();
+        expect(done).not.toHaveBeenCalled();
+        answers[i]!();
+      }
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(7);
+      expect(done.mock.calls).toEqual([[true], [true]]);
+      clock.dispose();
+    });
+
+    it('сверка не удалась — ответ «нет», прежнее смещение на месте', async () => {
+      let down = false;
+      const fetchTime = service(() => ({ fail: down }));
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      await settle();
+      down = true;
+      await expect(clock.resync()).resolves.toBe(false);
+      expect(clock.now()).toBe(local + OFFSET);
+      clock.dispose();
+    });
+
+    it('часы не запущены — запросов нет', async () => {
+      const fetchTime = service();
+      const clock = new ServerClock(fetchTime, () => local);
+      await expect(clock.resync()).resolves.toBe(false);
+      clock.start();
+      await settle();
+      clock.dispose();
+      await expect(clock.resync()).resolves.toBe(false);
+      expect(fetchTime).toHaveBeenCalledTimes(7);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('оборванная серия отвечает «нет»', async () => {
+      const answers: (() => void)[] = [];
+      const fetchTime = vi.fn(
+        () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + OFFSET }))),
+      );
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start();
+      const asked = clock.resync();
+      await settle();
+      clock.dispose();
+      answers[0]!();
+      await expect(asked).resolves.toBe(false);
+    });
+  });
+
+  it('подписчик бросил исключение — серия закрыта, таймер стоит, следующая сверка идёт', async () => {
+    const fetchTime = service();
+    const clock = new ServerClock(fetchTime, () => local);
+    clock.start();
+    await settle();
+    const stop = clock.state.subscribe(() => {
+      throw new Error('subscriber');
+    });
+    await expect(clock.resync()).rejects.toThrow('subscriber');
+    expect(fetchTime).toHaveBeenCalledTimes(14);
+    expect(vi.getTimerCount()).toBe(1);
+    stop();
+    // Не застряли в «серия идёт»: и плановая сверка, и просьба работают.
+    await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+    expect(fetchTime).toHaveBeenCalledTimes(21);
+    await expect(clock.resync()).resolves.toBe(true);
+    expect(fetchTime).toHaveBeenCalledTimes(28);
+    clock.dispose();
   });
 
   it('без подстановок спрашивает службу времени и считает по монотонным часам страницы', async () => {
