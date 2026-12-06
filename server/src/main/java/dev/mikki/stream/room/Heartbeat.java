@@ -53,7 +53,9 @@ import org.springframework.stereotype.Component;
  * <p>БАЗА ЛЕЖИТ — ТОЖЕ ПРОСТОЙ (06.12.2026). Процесс идёт, пульс пишется, а вернуться во встречу
  * нельзя. Об этом пульсу говорит проход сроков: отказ списка комнат — {@link #outage}, и пока база
  * не вернулась, возобновление — «сейчас» спрашивающего; первое удачное чтение — {@link #resume}
- * (или {@link #restored}, если отказ был короче порога).
+ * (или {@link #restored}, если отказ был короче порога). Чтение списка, которое ждёт дольше порога,
+ * — тоже недоступность, пока ждёт ({@link #readStarted}). И то и другое держит сроки не дольше
+ * {@link #OUTAGE_MAX_MS}: снять их может только удачное чтение, а оно может не прийти никогда.
  *
  * <p>Здоровье узлов смотрит только на отмеченное возобновление ({@link #stampedResumeAt}), без
  * недоступности базы, которая ещё идёт: иначе при недоступной базе мёртвый узел не объявлялся бы
@@ -109,8 +111,23 @@ public class Heartbeat {
   /** Поток пульса признан мёртвым, и об этом уже сказано в журнале — до следующей записи. */
   private boolean dead;
 
-  /** База недоступна ({@link #outage}): возобновление — «сейчас», пока её не вернут. */
-  private boolean outage;
+  /**
+   * Когда недоступность базы объявлена в последний раз ({@link #outage}), монотонные нс; {@code
+   * null} — не объявлена или снята.
+   */
+  private Long outageSince;
+
+  /** Об истечении этой недоступности уже сказано в журнале. */
+  private boolean outageLapsed;
+
+  /**
+   * С какого мига ждёт чтение списка комнат ({@link #readStarted}), монотонные нс; {@code null} —
+   * не ждёт.
+   */
+  private Long readingSince;
+
+  /** О чтении, ждущем дольше предела, уже сказано в журнале. */
+  private boolean readingLapsed;
 
   @Autowired
   public Heartbeat(
@@ -201,19 +218,31 @@ public class Heartbeat {
    */
   public synchronized void resume(long now) {
     resumedAt = Math.max(resumedAt, now);
-    outage = false;
+    outageSince = null;
   }
 
   /**
-   * База недоступна (06.12.2026): с этого мига и до {@link #resume} или {@link #restored}
-   * возобновление — это «сейчас» спрашивающего, и срок, на который смотрят, не раньше целого окна
-   * от «сейчас». Проход сроков узнаёт об отказе базы первым — по отказу списка комнат, — но в базу
-   * ходят и другие места (выдача токена, сверка с SFU, проверка сигналинга), и раньше любое из них,
-   * дошедшее до базы прежде прохода, выводило по сроку, вышедшему, пока вернуться было нельзя. В
-   * комнатах при этом ничего не переписывается, как и при простое процесса.
+   * Сколько недоступность базы и ждущее чтение списка комнат держат сроки, если их никто не снял.
+   *
+   * <p>Страховка (06.12.2026): снимает недоступность только удачное чтение, а зависшее соединение
+   * может держать чтение четверть часа. Всё это время никто не выходил бы ни по одному пути, пустые
+   * комнаты не закрывались бы. Каждый новый отказ продлевает недоступность: база, которая
+   * продолжает отказывать, держит её.
+   */
+  public static final long OUTAGE_MAX_MS = 60_000;
+
+  /**
+   * База недоступна (06.12.2026): с этого мига и до {@link #resume} или {@link #restored}, но не
+   * дольше {@link #OUTAGE_MAX_MS} от последнего вызова, возобновление — это «сейчас» спрашивающего,
+   * и срок, на который смотрят, не раньше целого окна от «сейчас». Проход сроков узнаёт об отказе
+   * базы первым — по отказу списка комнат, — но в базу ходят и другие места (выдача токена, сверка
+   * с SFU, проверка сигналинга), и раньше любое из них, дошедшее до базы прежде прохода, выводило
+   * по сроку, вышедшему, пока вернуться было нельзя. В комнатах при этом ничего не переписывается,
+   * как и при простое процесса. Здоровье узлов на это не смотрит ({@link #stampedResumeAt}).
    */
   public synchronized void outage() {
-    outage = true;
+    outageSince = monotonic.getAsLong();
+    outageLapsed = false;
   }
 
   /**
@@ -221,7 +250,30 @@ public class Heartbeat {
    * снова действуют как записаны или от прежнего возобновления. Отказ дольше — {@link #resume}.
    */
   public synchronized void restored() {
-    outage = false;
+    outageSince = null;
+  }
+
+  /**
+   * Проход сроков начал читать список комнат (06.12.2026). Чтение, которое ждёт дольше {@link
+   * #STALL_MS}, — недоступность базы, пока оно ждёт: пул или база заняты целиком, и тот, кто
+   * получил соединение раньше, не должен выводить по сроку, вышедшему за это время. Не дольше
+   * {@link #OUTAGE_MAX_MS}. Возвращает миг начала по монотонным часам — от него {@link #msSince}.
+   */
+  public synchronized long readStarted() {
+    long nanos = monotonic.getAsLong();
+    readingSince = nanos;
+    readingLapsed = false;
+    return nanos;
+  }
+
+  /** Чтение списка комнат закончилось — удачно или нет. */
+  public synchronized void readEnded() {
+    readingSince = null;
+  }
+
+  /** Сколько прошло с мига {@code started} ({@link #readStarted}), мс, по монотонным часам. */
+  public long msSince(long started) {
+    return (monotonic.getAsLong() - started) / 1_000_000L;
   }
 
   /**
@@ -232,13 +284,15 @@ public class Heartbeat {
    * первого такого вопроса: дальше поток пульса считается мёртвым, и устаревшая запись больше
    * ничего не значит, пока не появится новая.
    *
-   * <p>Пока объявлена недоступность базы ({@link #outage}), возобновление — тоже «сейчас»; записи
-   * пульса и мига возобновления это не трогает.
+   * <p>Пока объявлена недоступность базы ({@link #outage}) или чтение списка комнат ждёт дольше
+   * порога ({@link #readStarted}), возобновление — тоже «сейчас»; записи пульса и мига
+   * возобновления это не трогает. Только для сроков восстановления и пустоты комнат.
    */
   public synchronized long resumedAt(long now) {
     long stamped = stampedResumeAt(now);
     if (stamped == Long.MIN_VALUE) return stamped;
-    return outage ? now : stamped;
+    long nanos = monotonic.getAsLong();
+    return outageInForce(nanos) || readingInForce(nanos) ? now : stamped;
   }
 
   /**
@@ -266,6 +320,31 @@ public class Heartbeat {
       }
     }
     return Math.min(resumedAt, now);
+  }
+
+  private boolean outageInForce(long nanos) {
+    if (outageSince == null) return false;
+    long raised = (nanos - outageSince) / 1_000_000L;
+    if (raised < OUTAGE_MAX_MS) return true;
+    if (!outageLapsed) {
+      outageLapsed = true;
+      log.warn(
+          "Database outage was never cleared for {} s — deadlines count as stored", raised / 1000);
+    }
+    return false;
+  }
+
+  private boolean readingInForce(long nanos) {
+    if (readingSince == null) return false;
+    long pending = (nanos - readingSince) / 1_000_000L;
+    if (pending <= STALL_MS) return false;
+    if (pending < OUTAGE_MAX_MS) return true;
+    if (!readingLapsed) {
+      readingLapsed = true;
+      log.warn(
+          "Room list read has been pending for {} s — deadlines count as stored", pending / 1000);
+    }
+    return false;
   }
 
   /**

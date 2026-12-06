@@ -69,10 +69,16 @@ public class MediaReconciler {
   private final Map<String, Long> skipWarnedAt = new HashMap<>();
 
   /**
-   * С какого мига список комнат не читается из базы — с начала первого отказавшего запроса; {@code
-   * null} — читается.
+   * С какого мига список комнат не читается из базы — с начала первого отказавшего запроса, по
+   * монотонным часам пульса ({@link Heartbeat#readStarted}); {@code null} — читается.
    */
   private Long databaseDownSince;
+
+  /** Не чаще раза в столько — строка журнала о медленном, но удачном чтении списка комнат. */
+  static final long SLOW_WARN_MS = 60_000;
+
+  /** Начало чтения, о котором в последний раз сказано «читался долго»; {@code null} — не было. */
+  private Long slowWarnedAt;
 
   /**
    * Секундный проход сроков.
@@ -106,27 +112,31 @@ public class MediaReconciler {
     List<String> ids;
     // Простой базы — с начала отказавшего запроса, а не с отказа (05.12.2026): пул ждёт соединения
     // до 30 с, и отсчёт от отказа давал «секунду простоя», хотя сроки выходили все тридцать.
-    long attempt = rooms.now();
+    // Длительность — по монотонным часам пульса (06.12.2026): шаг настенных часов — не долгое
+    // чтение.
+    long started = heartbeat.readStarted();
     try {
       ids = repository.ids();
     } catch (RuntimeException e) {
-      if (databaseDownSince == null) databaseDownSince = attempt;
+      if (databaseDownSince == null) databaseDownSince = started;
       heartbeat.outage();
       throw e;
+    } finally {
+      heartbeat.readEnded();
     }
     long now = rooms.now();
     // Отказ шёл с начала первого отказавшего запроса; удачный, но долгий — с начала этого.
-    long since = databaseDownSince == null ? attempt : databaseDownSince;
     boolean failed = databaseDownSince != null;
+    long down = heartbeat.msSince(failed ? databaseDownSince : started);
     databaseDownSince = null;
-    long down = now - since;
     if (down > Heartbeat.STALL_MS) {
       heartbeat.resume(now);
-      log.warn(
-          failed
-              ? "Rooms could not be read for {} s: deadlines count from now"
-              : "Rooms took {} s to read: deadlines count from now",
-          down / 1000);
+      if (failed)
+        log.warn("Rooms could not be read for {} s: deadlines count from now", down / 1000);
+      else if (slowWarnedAt == null || heartbeat.msSince(slowWarnedAt) >= SLOW_WARN_MS) {
+        slowWarnedAt = started;
+        log.warn("Rooms took {} s to read: deadlines count from now", down / 1000);
+      }
     } else if (failed) heartbeat.restored();
     for (var id : ids) {
       try {

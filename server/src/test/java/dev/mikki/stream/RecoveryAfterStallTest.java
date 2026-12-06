@@ -104,6 +104,7 @@ class RecoveryAfterStallTest {
 
     @Override
     public void resume(long at) {
+      resumes.incrementAndGet();
       core.resume(at);
     }
 
@@ -112,9 +113,33 @@ class RecoveryAfterStallTest {
       return core.resumedAt(at);
     }
 
+    /** Сколько раз проход сроков отметил возобновление. */
+    final java.util.concurrent.atomic.AtomicInteger resumes =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+    @Override
+    public long stampedResumeAt(long at) {
+      return core.stampedResumeAt(at);
+    }
+
     @Override
     public void outage() {
       core.outage();
+    }
+
+    @Override
+    public long readStarted() {
+      return core.readStarted();
+    }
+
+    @Override
+    public void readEnded() {
+      core.readEnded();
+    }
+
+    @Override
+    public long msSince(long started) {
+      return core.msSince(started);
     }
 
     @Override
@@ -907,5 +932,132 @@ class RecoveryAfterStallTest {
       ticks.addAndGet(step * 1_000_000);
       beat.tick();
     }
+  }
+
+  // Недоступность базы — с пределом; чтение, которое застряло, — тоже недоступность (06.12.2026) --
+
+  /** Пульс на часах теста, запуск позади: окно после него вышло. */
+  Heartbeat settled() {
+    var beat = new Heartbeat(now::get, ticks::get, window());
+    beat.resumedAt(now.get());
+    beating(beat, window() + 1000);
+    return beat;
+  }
+
+  /**
+   * Недоступность базы, которую никто не снял, действует не дольше {@link Heartbeat#OUTAGE_MAX_MS}:
+   * иначе зависшее соединение держало бы сроки, пустые комнаты и узлы бесконечно. Каждый новый
+   * отказ продлевает её. Об истечении — одна строка журнала.
+   */
+  @Test
+  void anOutageThatIsNeverClearedLapsesAfterAMinute(CapturedOutput output) {
+    var beat = settled();
+    long stored = now.get() - 1;
+    beat.outage();
+    beating(beat, Heartbeat.OUTAGE_MAX_MS - 500);
+    assertThat(beat.resumedAt(now.get())).isEqualTo(now.get());
+    beating(beat, 500);
+    assertThat(beat.resumedAt(now.get())).isLessThan(now.get());
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(stored);
+    beating(beat, 5000);
+    beat.resumedAt(now.get());
+    assertThat(output).containsOnlyOnce("Database outage was never cleared");
+
+    var again = settled();
+    long passed = now.get() - 1;
+    again.outage();
+    beating(again, 50_000);
+    again.outage();
+    beating(again, 50_000);
+    assertThat(again.resumedAt(now.get())).isEqualTo(now.get());
+    assertThat(again.deadline(passed, now.get())).isEqualTo(now.get() + window());
+  }
+
+  /**
+   * Чтение списка комнат, которое ждёт дольше порога, — недоступность базы, пока оно ждёт: тот, кто
+   * успел к базе раньше, не выводит. Ждёт меньше порога — сроки как записаны; дольше {@link
+   * Heartbeat#OUTAGE_MAX_MS} — тоже как записаны, и об этом одна строка журнала.
+   */
+  @Test
+  void aPendingReadHoldsDeadlinesOnlyBetweenTheStallAndTheBound(CapturedOutput output) {
+    var beat = settled();
+    long stored = now.get() - 1;
+    beat.readStarted();
+    beating(beat, 2000);
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(stored);
+    beating(beat, 18_000);
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(now.get() + window());
+    beating(beat, 50_000);
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(stored);
+    beat.resumedAt(now.get());
+    assertThat(output).containsOnlyOnce("Room list read has been pending");
+    beat.readEnded();
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(stored);
+  }
+
+  /**
+   * Пул занят: проход сроков двадцать секунд ждёт список комнат, а сверка с SFU и выдача токена
+   * получают соединение раньше — и никого не выводят. Когда список наконец прочитан, это
+   * возобновление, как прежде.
+   */
+  @Test
+  void whileTheListOfRoomsIsStuckOtherPathsDoNotExpire() {
+    var observed = recovering();
+    var asked = recovering();
+    long deadline = member(asked).recoveryDeadline;
+    run(window() - 6000);
+    doAnswer(
+            list -> {
+              advance(20_000);
+              assertThat(now.get()).isGreaterThan(deadline);
+              unseen(observed);
+              assertThatCode(() -> token(asked)).doesNotThrowAnyException();
+              assertThat(status(observed)).isEqualTo(RoomState.Status.RECOVERING);
+              return list.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(repository)
+        .ids();
+    core.deadlines();
+    assertThat(status(observed)).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(status(asked)).isEqualTo(RoomState.Status.RECOVERING);
+  }
+
+  /**
+   * Длительность чтения — по монотонным часам: шаг настенных часов на 10 с посреди быстрого чтения
+   * проход сроков возобновлением не отмечает.
+   */
+  @Test
+  void aWallClockJumpDuringAFastReadIsNotTheReconcilersResume(CapturedOutput output) {
+    recovering();
+    run(2000);
+    int before = pulse.resumes.get();
+    doAnswer(
+            list -> {
+              now.addAndGet(10_000);
+              return list.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(repository)
+        .ids();
+    core.deadlines();
+    assertThat(pulse.resumes.get()).isEqualTo(before);
+    assertThat(output).doesNotContain("Rooms took");
+  }
+
+  /** Чтение каждый раз дольше порога — строка журнала о медленном чтении раз в минуту, не чаще. */
+  @Test
+  void aSlowReadIsLoggedOncePerMinute(CapturedOutput output) {
+    doAnswer(
+            list -> {
+              advance(Heartbeat.STALL_MS + 1000);
+              return list.callRealMethod();
+            })
+        .when(repository)
+        .ids();
+    for (int pass = 0; pass < 10; pass++) core.deadlines();
+    assertThat(output).containsOnlyOnce("Rooms took");
+    for (int pass = 0; pass < 6; pass++) core.deadlines();
+    assertThat(output.toString().split("Rooms took", -1)).hasSize(3);
   }
 }
