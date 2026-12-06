@@ -1,0 +1,2297 @@
+{
+ "label": "q4-idle",
+ "n": 4,
+ "seconds": 60,
+ "screenSeconds": 30,
+ "screenOk": true,
+ "timing": [
+  {
+   "name": "НТ 1",
+   "joinMs": 1411,
+   "firstFrameMs": null
+  },
+  {
+   "name": "НТ 2",
+   "joinMs": 949,
+   "firstFrameMs": 992
+  },
+  {
+   "name": "НТ 3",
+   "joinMs": 986,
+   "firstFrameMs": 1158
+  },
+  {
+   "name": "НТ 4",
+   "joinMs": 1054,
+   "firstFrameMs": 1163
+  }
+ ],
+ "camerasBefore": [
+  {
+   "at": 1796573353215,
+   "inVideo": [
+    {
+     "id": "IT01V3233612710",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 282,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 26.169895999999998,
+     "jitterBufferEmittedCount": 282,
+     "packetsLost": 0,
+     "packetsReceived": 643,
+     "bytesReceived": 586483,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V3950681322",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 239,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 22.42973,
+     "jitterBufferEmittedCount": 239,
+     "packetsLost": 0,
+     "packetsReceived": 539,
+     "bytesReceived": 507421,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V678295345",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 320,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 29.484052,
+     "jitterBufferEmittedCount": 320,
+     "packetsLost": 0,
+     "packetsReceived": 752,
+     "bytesReceived": 710115,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A325481851",
+     "concealedSamples": 960,
+     "totalSamplesReceived": 764640,
+     "jitterBufferDelay": 82185.6,
+     "jitterBufferEmittedCount": 748800,
+     "packetsLost": 0,
+     "packetsReceived": 784
+    },
+    {
+     "id": "IT01A3981833632",
+     "concealedSamples": 960,
+     "totalSamplesReceived": 561600,
+     "jitterBufferDelay": 57926.4,
+     "jitterBufferEmittedCount": 546240,
+     "packetsLost": 0,
+     "packetsReceived": 573
+    },
+    {
+     "id": "IT01A928969211",
+     "concealedSamples": 960,
+     "totalSamplesReceived": 667680,
+     "jitterBufferDelay": 75254.4,
+     "jitterBufferEmittedCount": 655680,
+     "packetsLost": 0,
+     "packetsReceived": 687
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V1108266254",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 356,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 825148,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 879,
+     "nackCount": 0,
+     "pliCount": 6,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 17.79,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573353212,
+   "inVideo": [
+    {
+     "id": "IT01V2690963476",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 239,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 22.364259999999998,
+     "jitterBufferEmittedCount": 239,
+     "packetsLost": 0,
+     "packetsReceived": 542,
+     "bytesReceived": 510817,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V2752824340",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 315,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 28.786583999999998,
+     "jitterBufferEmittedCount": 315,
+     "packetsLost": 0,
+     "packetsReceived": 804,
+     "bytesReceived": 761375,
+     "nackCount": 0,
+     "pliCount": 3,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V4195670809",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 282,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 26.232476,
+     "jitterBufferEmittedCount": 282,
+     "packetsLost": 0,
+     "packetsReceived": 643,
+     "bytesReceived": 586483,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.002
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1583053197",
+     "concealedSamples": 960,
+     "totalSamplesReceived": 562560,
+     "jitterBufferDelay": 59145.6,
+     "jitterBufferEmittedCount": 547200,
+     "packetsLost": 0,
+     "packetsReceived": 573
+    },
+    {
+     "id": "IT01A21515724",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 788160,
+     "jitterBufferDelay": 91737.6,
+     "jitterBufferEmittedCount": 784320,
+     "packetsLost": 0,
+     "packetsReceived": 821
+    },
+    {
+     "id": "IT01A671811483",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 669120,
+     "jitterBufferDelay": 75177.6,
+     "jitterBufferEmittedCount": 656640,
+     "packetsLost": 0,
+     "packetsReceived": 689
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V3075731010",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 324,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 721704,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 776,
+     "nackCount": 0,
+     "pliCount": 5,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 16.208,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.001,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573353213,
+   "inVideo": [
+    {
+     "id": "IT01V542403040",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 239,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 22.127701,
+     "jitterBufferEmittedCount": 239,
+     "packetsLost": 0,
+     "packetsReceived": 539,
+     "bytesReceived": 507421,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V566929505",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 280,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 25.781242,
+     "jitterBufferEmittedCount": 280,
+     "packetsLost": 0,
+     "packetsReceived": 709,
+     "bytesReceived": 673461,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V78530642",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 280,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 25.781398,
+     "jitterBufferEmittedCount": 280,
+     "packetsLost": 0,
+     "packetsReceived": 680,
+     "bytesReceived": 646030,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.001
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1499583275",
+     "concealedSamples": 960,
+     "totalSamplesReceived": 562080,
+     "jitterBufferDelay": 59356.8,
+     "jitterBufferEmittedCount": 546240,
+     "packetsLost": 0,
+     "packetsReceived": 573
+    },
+    {
+     "id": "IT01A153081580",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 701760,
+     "jitterBufferDelay": 80841.6,
+     "jitterBufferEmittedCount": 698880,
+     "packetsLost": 0,
+     "packetsReceived": 732
+    },
+    {
+     "id": "IT01A33560684",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 701760,
+     "jitterBufferDelay": 80563.2,
+     "jitterBufferEmittedCount": 698880,
+     "packetsLost": 0,
+     "packetsReceived": 732
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V2683536987",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 285,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 597252,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 666,
+     "nackCount": 0,
+     "pliCount": 3,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 14.26,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 1767578
+   }
+  },
+  {
+   "at": 1796573353214,
+   "inVideo": [
+    {
+     "id": "IT01V1062250753",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 237,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 22.471871999999998,
+     "jitterBufferEmittedCount": 237,
+     "packetsLost": 0,
+     "packetsReceived": 558,
+     "bytesReceived": 511180,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V2770652412",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 237,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 22.477487,
+     "jitterBufferEmittedCount": 237,
+     "packetsLost": 0,
+     "packetsReceived": 596,
+     "bytesReceived": 567969,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V4148475996",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 236,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 22.415839,
+     "jitterBufferEmittedCount": 236,
+     "packetsLost": 0,
+     "packetsReceived": 578,
+     "bytesReceived": 552184,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.001
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1698902884",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 596640,
+     "jitterBufferDelay": 68515.2,
+     "jitterBufferEmittedCount": 595200,
+     "packetsLost": 0,
+     "packetsReceived": 625
+    },
+    {
+     "id": "IT01A3009206900",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 596640,
+     "jitterBufferDelay": 72499.2,
+     "jitterBufferEmittedCount": 595200,
+     "packetsLost": 0,
+     "packetsReceived": 624
+    },
+    {
+     "id": "IT01A3413662485",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 596640,
+     "jitterBufferDelay": 67180.8,
+     "jitterBufferEmittedCount": 595200,
+     "packetsLost": 0,
+     "packetsReceived": 625
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V891923446",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 242,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 521959,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 565,
+     "nackCount": 0,
+     "pliCount": 1,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 12.096,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 0
+   }
+  }
+ ],
+ "camerasAfter": [
+  {
+   "at": 1796573413247,
+   "inVideo": [
+    {
+     "id": "IT01V3233612710",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1475,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.433,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 97.464197,
+     "jitterBufferEmittedCount": 1475,
+     "packetsLost": 0,
+     "packetsReceived": 3513,
+     "bytesReceived": 3303025,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0
+    },
+    {
+     "id": "IT01V3950681322",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1436,
+     "framesDropped": 4,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.392,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 95.456817,
+     "jitterBufferEmittedCount": 1436,
+     "packetsLost": 0,
+     "packetsReceived": 3407,
+     "bytesReceived": 3203784,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V678295345",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1513,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.434,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 100.774739,
+     "jitterBufferEmittedCount": 1513,
+     "packetsLost": 0,
+     "packetsReceived": 3518,
+     "bytesReceived": 3258866,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.002
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A325481851",
+     "concealedSamples": 18720,
+     "totalSamplesReceived": 3647040,
+     "jitterBufferDelay": 335827.2,
+     "jitterBufferEmittedCount": 3633600,
+     "packetsLost": 0,
+     "packetsReceived": 3787
+    },
+    {
+     "id": "IT01A3981833632",
+     "concealedSamples": 3679,
+     "totalSamplesReceived": 3444000,
+     "jitterBufferDelay": 437731.2,
+     "jitterBufferEmittedCount": 3431040,
+     "packetsLost": 0,
+     "packetsReceived": 3575
+    },
+    {
+     "id": "IT01A928969211",
+     "concealedSamples": 18000,
+     "totalSamplesReceived": 3550080,
+     "jitterBufferDelay": 356649.6,
+     "jitterBufferEmittedCount": 3539520,
+     "packetsLost": 0,
+     "packetsReceived": 3690
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V1108266254",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1551,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3425656,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 3673,
+     "nackCount": 0,
+     "pliCount": 6,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 77.844,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.001,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573413252,
+   "inVideo": [
+    {
+     "id": "IT01V2690963476",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1434,
+     "framesDropped": 5,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.413,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 95.335567,
+     "jitterBufferEmittedCount": 1434,
+     "packetsLost": 0,
+     "packetsReceived": 3407,
+     "bytesReceived": 3203784,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V2752824340",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1509,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.464,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 100.592891,
+     "jitterBufferEmittedCount": 1509,
+     "packetsLost": 0,
+     "packetsReceived": 3595,
+     "bytesReceived": 3358892,
+     "nackCount": 0,
+     "pliCount": 3,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V4195670809",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1474,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.404,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 97.388104,
+     "jitterBufferEmittedCount": 1474,
+     "packetsLost": 0,
+     "packetsReceived": 3511,
+     "bytesReceived": 3301059,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1583053197",
+     "concealedSamples": 16281,
+     "totalSamplesReceived": 3439680,
+     "jitterBufferDelay": 354768,
+     "jitterBufferEmittedCount": 3428160,
+     "packetsLost": 0,
+     "packetsReceived": 3573
+    },
+    {
+     "id": "IT01A21515724",
+     "concealedSamples": 15600,
+     "totalSamplesReceived": 3665280,
+     "jitterBufferDelay": 380486.4,
+     "jitterBufferEmittedCount": 3666240,
+     "packetsLost": 0,
+     "packetsReceived": 3821
+    },
+    {
+     "id": "IT01A671811483",
+     "concealedSamples": 15480,
+     "totalSamplesReceived": 3546240,
+     "jitterBufferDelay": 362534.4,
+     "jitterBufferEmittedCount": 3538560,
+     "packetsLost": 0,
+     "packetsReceived": 3689
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V3075731010",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1516,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3268180,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 3540,
+     "nackCount": 0,
+     "pliCount": 5,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 76.208,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573413259,
+   "inVideo": [
+    {
+     "id": "IT01V542403040",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1435,
+     "framesDropped": 5,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.436,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 95.347466,
+     "jitterBufferEmittedCount": 1435,
+     "packetsLost": 0,
+     "packetsReceived": 3407,
+     "bytesReceived": 3203784,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V566929505",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1476,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.428,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 97.143581,
+     "jitterBufferEmittedCount": 1476,
+     "packetsLost": 0,
+     "packetsReceived": 3503,
+     "bytesReceived": 3273969,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V78530642",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1474,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.453,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 97.27202799999999,
+     "jitterBufferEmittedCount": 1474,
+     "packetsLost": 0,
+     "packetsReceived": 3446,
+     "bytesReceived": 3194781,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.002
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1499583275",
+     "concealedSamples": 13117,
+     "totalSamplesReceived": 3442080,
+     "jitterBufferDelay": 372278.4,
+     "jitterBufferEmittedCount": 3430080,
+     "packetsLost": 0,
+     "packetsReceived": 3576
+    },
+    {
+     "id": "IT01A153081580",
+     "concealedSamples": 12346,
+     "totalSamplesReceived": 3581760,
+     "jitterBufferDelay": 384268.8,
+     "jitterBufferEmittedCount": 3582720,
+     "packetsLost": 0,
+     "packetsReceived": 3735
+    },
+    {
+     "id": "IT01A33560684",
+     "concealedSamples": 15000,
+     "totalSamplesReceived": 3581760,
+     "jitterBufferDelay": 388262.4,
+     "jitterBufferEmittedCount": 3583680,
+     "packetsLost": 0,
+     "packetsReceived": 3735
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V2683536987",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1478,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3313794,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 3536,
+     "nackCount": 0,
+     "pliCount": 3,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 74.317,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.001,
+    "availableOutgoingBitrate": 1767578
+   }
+  },
+  {
+   "at": 1796573413259,
+   "inVideo": [
+    {
+     "id": "IT01V1062250753",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1430,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.398,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 94.76258899999999,
+     "jitterBufferEmittedCount": 1430,
+     "packetsLost": 0,
+     "packetsReceived": 3428,
+     "bytesReceived": 3227722,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0
+    },
+    {
+     "id": "IT01V2770652412",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1432,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.328,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 95.527157,
+     "jitterBufferEmittedCount": 1432,
+     "packetsLost": 0,
+     "packetsReceived": 3390,
+     "bytesReceived": 3168477,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V4148475996",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 1430,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.438,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 95.290414,
+     "jitterBufferEmittedCount": 1430,
+     "packetsLost": 0,
+     "packetsReceived": 3344,
+     "bytesReceived": 3100935,
+     "nackCount": 0,
+     "pliCount": 2,
+     "jitter": 0.002
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1698902884",
+     "concealedSamples": 16920,
+     "totalSamplesReceived": 3479040,
+     "jitterBufferDelay": 385497.6,
+     "jitterBufferEmittedCount": 3480960,
+     "packetsLost": 0,
+     "packetsReceived": 3627
+    },
+    {
+     "id": "IT01A3009206900",
+     "concealedSamples": 18240,
+     "totalSamplesReceived": 3479040,
+     "jitterBufferDelay": 356284.8,
+     "jitterBufferEmittedCount": 3479040,
+     "packetsLost": 0,
+     "packetsReceived": 3626
+    },
+    {
+     "id": "IT01A3413662485",
+     "concealedSamples": 14694,
+     "totalSamplesReceived": 3479040,
+     "jitterBufferDelay": 344083.2,
+     "jitterBufferEmittedCount": 3480000,
+     "packetsLost": 0,
+     "packetsReceived": 3627
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V891923446",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1442,
+     "fps": 19,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3214926,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 3430,
+     "nackCount": 0,
+     "pliCount": 1,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 72.142,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.001,
+    "availableOutgoingBitrate": 0
+   }
+  }
+ ],
+ "screenBefore": [
+  {
+   "at": 1796573422780,
+   "inVideo": [
+    {
+     "id": "IT01V3233612710",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 180,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 10.398956,
+     "jitterBufferEmittedCount": 180,
+     "packetsLost": 0,
+     "packetsReceived": 416,
+     "bytesReceived": 376439,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V3950681322",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 181,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 10.376589,
+     "jitterBufferEmittedCount": 181,
+     "packetsLost": 0,
+     "packetsReceived": 448,
+     "bytesReceived": 428498,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V678295345",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 179,
+     "framesDropped": 2,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.23,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 10.552595,
+     "jitterBufferEmittedCount": 179,
+     "packetsLost": 0,
+     "packetsReceived": 422,
+     "bytesReceived": 387709,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.003
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A325481851",
+     "concealedSamples": 28440,
+     "totalSamplesReceived": 4104480,
+     "jitterBufferDelay": 382118.4,
+     "jitterBufferEmittedCount": 4081920,
+     "packetsLost": 0,
+     "packetsReceived": 4263
+    },
+    {
+     "id": "IT01A3981833632",
+     "concealedSamples": 3679,
+     "totalSamplesReceived": 3901440,
+     "jitterBufferDelay": 464764.8,
+     "jitterBufferEmittedCount": 3888000,
+     "packetsLost": 0,
+     "packetsReceived": 4052
+    },
+    {
+     "id": "IT01A928969211",
+     "concealedSamples": 18000,
+     "totalSamplesReceived": 4007520,
+     "jitterBufferDelay": 388627.2,
+     "jitterBufferEmittedCount": 3997440,
+     "packetsLost": 0,
+     "packetsReceived": 4166
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V1108266254",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1742,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3842325,
+     "targetBitrate": 884253,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 4123,
+     "nackCount": 0,
+     "pliCount": 8,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 87.376,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    },
+    {
+     "id": "OT01V2041552334",
+     "codec": "video/AV1",
+     "encoder": "libaom",
+     "framesEncoded": 135,
+     "fps": 15,
+     "width": 1920,
+     "height": 1080,
+     "bytesSent": 160872,
+     "targetBitrate": 3684533,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 182,
+     "nackCount": 0,
+     "pliCount": 2,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 9.112,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.001,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573422775,
+   "inVideo": [
+    {
+     "id": "IT01V2690963476",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 166,
+     "framesDropped": 2,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.26,
+     "pauseCount": 0,
+     "fps": 21,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 10.052095,
+     "jitterBufferEmittedCount": 166,
+     "packetsLost": 0,
+     "packetsReceived": 417,
+     "bytesReceived": 398932,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V2752824340",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 166,
+     "framesDropped": 2,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.228,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.857554,
+     "jitterBufferEmittedCount": 166,
+     "packetsLost": 0,
+     "packetsReceived": 381,
+     "bytesReceived": 353828,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V4195670809",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 166,
+     "framesDropped": 2,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.242,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.992272,
+     "jitterBufferEmittedCount": 166,
+     "packetsLost": 0,
+     "packetsReceived": 387,
+     "bytesReceived": 349872,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V959149379",
+     "codec": "video/AV1",
+     "decoder": "dav1d",
+     "framesDecoded": 118,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.505,
+     "pauseCount": 0,
+     "fps": 15,
+     "width": 1920,
+     "height": 1080,
+     "jitterBufferDelay": 56.230201,
+     "jitterBufferEmittedCount": 118,
+     "packetsLost": 0,
+     "packetsReceived": 159,
+     "bytesReceived": 139060,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.006
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1583053197",
+     "concealedSamples": 25842,
+     "totalSamplesReceived": 3899040,
+     "jitterBufferDelay": 404256,
+     "jitterBufferEmittedCount": 3879360,
+     "packetsLost": 0,
+     "packetsReceived": 4052
+    },
+    {
+     "id": "IT01A21515724",
+     "concealedSamples": 25080,
+     "totalSamplesReceived": 4124640,
+     "jitterBufferDelay": 430099.2,
+     "jitterBufferEmittedCount": 4117440,
+     "packetsLost": 0,
+     "packetsReceived": 4300
+    },
+    {
+     "id": "IT01A31535466",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 376320,
+     "jitterBufferDelay": 217680,
+     "jitterBufferEmittedCount": 376320,
+     "packetsLost": 0,
+     "packetsReceived": 421
+    },
+    {
+     "id": "IT01A671811483",
+     "concealedSamples": 24840,
+     "totalSamplesReceived": 4005600,
+     "jitterBufferDelay": 412646.4,
+     "jitterBufferEmittedCount": 3990720,
+     "packetsLost": 0,
+     "packetsReceived": 4167
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V3075731010",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1707,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3673994,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 3981,
+     "nackCount": 0,
+     "pliCount": 7,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 85.776,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573422781,
+   "inVideo": [
+    {
+     "id": "IT01V2542338915",
+     "codec": "video/AV1",
+     "decoder": "dav1d",
+     "framesDecoded": 109,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.5,
+     "pauseCount": 0,
+     "fps": 15,
+     "width": 1920,
+     "height": 1080,
+     "jitterBufferDelay": 56.844432,
+     "jitterBufferEmittedCount": 109,
+     "packetsLost": 0,
+     "packetsReceived": 157,
+     "bytesReceived": 136780,
+     "nackCount": 0,
+     "pliCount": 3,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V542403040",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 168,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.592236999999999,
+     "jitterBufferEmittedCount": 168,
+     "packetsLost": 0,
+     "packetsReceived": 414,
+     "bytesReceived": 395952,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V566929505",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 155,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 19,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.001534,
+     "jitterBufferEmittedCount": 156,
+     "packetsLost": 0,
+     "packetsReceived": 381,
+     "bytesReceived": 353839,
+     "nackCount": 0,
+     "pliCount": 3,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V78530642",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 165,
+     "framesDropped": 2,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.23,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.744409,
+     "jitterBufferEmittedCount": 165,
+     "packetsLost": 0,
+     "packetsReceived": 382,
+     "bytesReceived": 350722,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.004
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1499583275",
+     "concealedSamples": 13117,
+     "totalSamplesReceived": 3899520,
+     "jitterBufferDelay": 408672,
+     "jitterBufferEmittedCount": 3888000,
+     "packetsLost": 0,
+     "packetsReceived": 4052
+    },
+    {
+     "id": "IT01A153081580",
+     "concealedSamples": 12346,
+     "totalSamplesReceived": 4039200,
+     "jitterBufferDelay": 420681.6,
+     "jitterBufferEmittedCount": 4040640,
+     "packetsLost": 0,
+     "packetsReceived": 4211
+    },
+    {
+     "id": "IT01A33560684",
+     "concealedSamples": 24240,
+     "totalSamplesReceived": 4039200,
+     "jitterBufferDelay": 440851.2,
+     "jitterBufferEmittedCount": 4032960,
+     "packetsLost": 0,
+     "packetsReceived": 4212
+    },
+    {
+     "id": "IT01A3979476647",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 372480,
+     "jitterBufferDelay": 221443.2,
+     "jitterBufferEmittedCount": 372480,
+     "packetsLost": 0,
+     "packetsReceived": 418
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V2683536987",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1669,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3706394,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 3971,
+     "nackCount": 0,
+     "pliCount": 5,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 83.842,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 1767578
+   }
+  },
+  {
+   "at": 1796573422784,
+   "inVideo": [
+    {
+     "id": "IT01V1062250753",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 168,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 19,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.514382999999999,
+     "jitterBufferEmittedCount": 169,
+     "packetsLost": 0,
+     "packetsReceived": 387,
+     "bytesReceived": 349872,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V2770652412",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 168,
+     "framesDropped": 0,
+     "freezeCount": 0,
+     "totalFreezesDuration": 0,
+     "pauseCount": 0,
+     "fps": 19,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.618057,
+     "jitterBufferEmittedCount": 169,
+     "packetsLost": 0,
+     "packetsReceived": 384,
+     "bytesReceived": 356540,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.001
+    },
+    {
+     "id": "IT01V4024912962",
+     "codec": "video/AV1",
+     "decoder": "dav1d",
+     "framesDecoded": 118,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.503,
+     "pauseCount": 0,
+     "fps": 15,
+     "width": 1920,
+     "height": 1080,
+     "jitterBufferDelay": 56.204434,
+     "jitterBufferEmittedCount": 118,
+     "packetsLost": 0,
+     "packetsReceived": 159,
+     "bytesReceived": 139060,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.004
+    },
+    {
+     "id": "IT01V4148475996",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 165,
+     "framesDropped": 2,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.23,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 9.800056,
+     "jitterBufferEmittedCount": 165,
+     "packetsLost": 0,
+     "packetsReceived": 387,
+     "bytesReceived": 355874,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.004
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1698902884",
+     "concealedSamples": 16920,
+     "totalSamplesReceived": 3936000,
+     "jitterBufferDelay": 412329.6,
+     "jitterBufferEmittedCount": 3937920,
+     "packetsLost": 0,
+     "packetsReceived": 4103
+    },
+    {
+     "id": "IT01A2482389885",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 378240,
+     "jitterBufferDelay": 221788.8,
+     "jitterBufferEmittedCount": 378240,
+     "packetsLost": 0,
+     "packetsReceived": 424
+    },
+    {
+     "id": "IT01A3009206900",
+     "concealedSamples": 27960,
+     "totalSamplesReceived": 3936000,
+     "jitterBufferDelay": 406723.2,
+     "jitterBufferEmittedCount": 3927360,
+     "packetsLost": 0,
+     "packetsReceived": 4102
+    },
+    {
+     "id": "IT01A3413662485",
+     "concealedSamples": 14694,
+     "totalSamplesReceived": 3936000,
+     "jitterBufferDelay": 376051.2,
+     "jitterBufferEmittedCount": 3936960,
+     "packetsLost": 0,
+     "packetsReceived": 4103
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V891923446",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 1633,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 3659321,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 3895,
+     "nackCount": 0,
+     "pliCount": 3,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 81.668,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.001,
+    "availableOutgoingBitrate": 0
+   }
+  }
+ ],
+ "screenAfter": [
+  {
+   "at": 1796573452809,
+   "inVideo": [
+    {
+     "id": "IT01V3233612710",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 776,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.31,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 44.795854999999996,
+     "jitterBufferEmittedCount": 776,
+     "packetsLost": 0,
+     "packetsReceived": 1835,
+     "bytesReceived": 1716555,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.002
+    },
+    {
+     "id": "IT01V3950681322",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 776,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.302,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 44.301839,
+     "jitterBufferEmittedCount": 776,
+     "packetsLost": 0,
+     "packetsReceived": 1811,
+     "bytesReceived": 1688974,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V678295345",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 774,
+     "framesDropped": 2,
+     "freezeCount": 2,
+     "totalFreezesDuration": 0.549,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 44.290397999999996,
+     "jitterBufferEmittedCount": 774,
+     "packetsLost": 0,
+     "packetsReceived": 1845,
+     "bytesReceived": 1742248,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.002
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A325481851",
+     "concealedSamples": 40314,
+     "totalSamplesReceived": 5545920,
+     "jitterBufferDelay": 544800,
+     "jitterBufferEmittedCount": 5528640,
+     "packetsLost": 0,
+     "packetsReceived": 5765
+    },
+    {
+     "id": "IT01A3981833632",
+     "concealedSamples": 16279,
+     "totalSamplesReceived": 5342880,
+     "jitterBufferDelay": 595737.6,
+     "jitterBufferEmittedCount": 5328960,
+     "packetsLost": 0,
+     "packetsReceived": 5554
+    },
+    {
+     "id": "IT01A928969211",
+     "concealedSamples": 28080,
+     "totalSamplesReceived": 5448960,
+     "jitterBufferDelay": 523987.2,
+     "jitterBufferEmittedCount": 5438400,
+     "packetsLost": 0,
+     "packetsReceived": 5668
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V1108266254",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 2337,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 5221077,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 5583,
+     "nackCount": 0,
+     "pliCount": 8,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 117.405,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    },
+    {
+     "id": "OT01V2041552334",
+     "codec": "video/AV1",
+     "encoder": "libaom",
+     "framesEncoded": 581,
+     "fps": 16,
+     "width": 1920,
+     "height": 1080,
+     "bytesSent": 625095,
+     "targetBitrate": 3811257,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 720,
+     "nackCount": 0,
+     "pliCount": 2,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 39.142,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573452810,
+   "inVideo": [
+    {
+     "id": "IT01V2690963476",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 760,
+     "framesDropped": 2,
+     "freezeCount": 2,
+     "totalFreezesDuration": 0.573,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 44.956215,
+     "jitterBufferEmittedCount": 760,
+     "packetsLost": 0,
+     "packetsReceived": 1780,
+     "bytesReceived": 1659408,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V2752824340",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 762,
+     "framesDropped": 2,
+     "freezeCount": 2,
+     "totalFreezesDuration": 0.514,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 44.157824,
+     "jitterBufferEmittedCount": 762,
+     "packetsLost": 0,
+     "packetsReceived": 1800,
+     "bytesReceived": 1703583,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.005
+    },
+    {
+     "id": "IT01V4195670809",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 762,
+     "framesDropped": 2,
+     "freezeCount": 2,
+     "totalFreezesDuration": 0.529,
+     "pauseCount": 0,
+     "fps": 21,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 44.959343999999994,
+     "jitterBufferEmittedCount": 762,
+     "packetsLost": 0,
+     "packetsReceived": 1806,
+     "bytesReceived": 1689988,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V959149379",
+     "codec": "video/AV1",
+     "decoder": "dav1d",
+     "framesDecoded": 561,
+     "framesDropped": 2,
+     "freezeCount": 3,
+     "totalFreezesDuration": 1.187,
+     "pauseCount": 0,
+     "fps": 14,
+     "width": 1920,
+     "height": 1080,
+     "jitterBufferDelay": 311.894028,
+     "jitterBufferEmittedCount": 562,
+     "packetsLost": 0,
+     "packetsReceived": 684,
+     "bytesReceived": 592515,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.003
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1583053197",
+     "concealedSamples": 36642,
+     "totalSamplesReceived": 5339520,
+     "jitterBufferDelay": 568521.6,
+     "jitterBufferEmittedCount": 5328000,
+     "packetsLost": 0,
+     "packetsReceived": 5552
+    },
+    {
+     "id": "IT01A21515724",
+     "concealedSamples": 35400,
+     "totalSamplesReceived": 5565120,
+     "jitterBufferDelay": 597686.4,
+     "jitterBufferEmittedCount": 5565120,
+     "packetsLost": 0,
+     "packetsReceived": 5800
+    },
+    {
+     "id": "IT01A31535466",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 1816800,
+     "jitterBufferDelay": 1089676.8,
+     "jitterBufferEmittedCount": 1817280,
+     "packetsLost": 0,
+     "packetsReceived": 1922
+    },
+    {
+     "id": "IT01A671811483",
+     "concealedSamples": 34680,
+     "totalSamplesReceived": 5446080,
+     "jitterBufferDelay": 564384,
+     "jitterBufferEmittedCount": 5438400,
+     "packetsLost": 0,
+     "packetsReceived": 5667
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V3075731010",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 2302,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 5028533,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 5404,
+     "nackCount": 0,
+     "pliCount": 7,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 115.786,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.006,
+    "availableOutgoingBitrate": 0
+   }
+  },
+  {
+   "at": 1796573452811,
+   "inVideo": [
+    {
+     "id": "IT01V2542338915",
+     "codec": "video/AV1",
+     "decoder": "dav1d",
+     "framesDecoded": 555,
+     "framesDropped": 0,
+     "freezeCount": 2,
+     "totalFreezesDuration": 0.846,
+     "pauseCount": 0,
+     "fps": 15,
+     "width": 1920,
+     "height": 1080,
+     "jitterBufferDelay": 313.715495,
+     "jitterBufferEmittedCount": 555,
+     "packetsLost": 0,
+     "packetsReceived": 683,
+     "bytesReceived": 591171,
+     "nackCount": 0,
+     "pliCount": 3,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V542403040",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 763,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.292,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 43.401632,
+     "jitterBufferEmittedCount": 763,
+     "packetsLost": 0,
+     "packetsReceived": 1777,
+     "bytesReceived": 1656428,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V566929505",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 751,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.279,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 42.807916,
+     "jitterBufferEmittedCount": 751,
+     "packetsLost": 0,
+     "packetsReceived": 1797,
+     "bytesReceived": 1700882,
+     "nackCount": 0,
+     "pliCount": 3,
+     "jitter": 0.005
+    },
+    {
+     "id": "IT01V78530642",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 760,
+     "framesDropped": 2,
+     "freezeCount": 2,
+     "totalFreezesDuration": 0.539,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 43.516352,
+     "jitterBufferEmittedCount": 760,
+     "packetsLost": 0,
+     "packetsReceived": 1805,
+     "bytesReceived": 1705261,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.002
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1499583275",
+     "concealedSamples": 23677,
+     "totalSamplesReceived": 5340480,
+     "jitterBufferDelay": 557942.4,
+     "jitterBufferEmittedCount": 5328960,
+     "packetsLost": 0,
+     "packetsReceived": 5554
+    },
+    {
+     "id": "IT01A153081580",
+     "concealedSamples": 22426,
+     "totalSamplesReceived": 5480160,
+     "jitterBufferDelay": 569779.2,
+     "jitterBufferEmittedCount": 5480640,
+     "packetsLost": 0,
+     "packetsReceived": 5713
+    },
+    {
+     "id": "IT01A33560684",
+     "concealedSamples": 34674,
+     "totalSamplesReceived": 5480160,
+     "jitterBufferDelay": 604915.2,
+     "jitterBufferEmittedCount": 5480640,
+     "packetsLost": 0,
+     "packetsReceived": 5713
+    },
+    {
+     "id": "IT01A3979476647",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 1813440,
+     "jitterBufferDelay": 1088774.4,
+     "jitterBufferEmittedCount": 1814400,
+     "packetsLost": 0,
+     "packetsReceived": 1919
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V2683536987",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 2264,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 5046510,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 5390,
+     "nackCount": 0,
+     "pliCount": 5,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 113.868,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0.001,
+    "availableOutgoingBitrate": 1767578
+   }
+  },
+  {
+   "at": 1796573452813,
+   "inVideo": [
+    {
+     "id": "IT01V1062250753",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 764,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.291,
+     "pauseCount": 0,
+     "fps": 21,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 43.840098999999995,
+     "jitterBufferEmittedCount": 764,
+     "packetsLost": 0,
+     "packetsReceived": 1806,
+     "bytesReceived": 1689988,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V2770652412",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 762,
+     "framesDropped": 0,
+     "freezeCount": 1,
+     "totalFreezesDuration": 0.27,
+     "pauseCount": 0,
+     "fps": 20,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 47.528954999999996,
+     "jitterBufferEmittedCount": 763,
+     "packetsLost": 0,
+     "packetsReceived": 1800,
+     "bytesReceived": 1703583,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.005
+    },
+    {
+     "id": "IT01V4024912962",
+     "codec": "video/AV1",
+     "decoder": "dav1d",
+     "framesDecoded": 561,
+     "framesDropped": 2,
+     "freezeCount": 3,
+     "totalFreezesDuration": 1.178,
+     "pauseCount": 0,
+     "fps": 14,
+     "width": 1920,
+     "height": 1080,
+     "jitterBufferDelay": 311.31620499999997,
+     "jitterBufferEmittedCount": 562,
+     "packetsLost": 0,
+     "packetsReceived": 684,
+     "bytesReceived": 592515,
+     "nackCount": 0,
+     "pliCount": 0,
+     "jitter": 0.003
+    },
+    {
+     "id": "IT01V4148475996",
+     "codec": "video/VP9",
+     "decoder": "libvpx",
+     "framesDecoded": 759,
+     "framesDropped": 2,
+     "freezeCount": 2,
+     "totalFreezesDuration": 0.553,
+     "pauseCount": 0,
+     "fps": 19,
+     "width": 854,
+     "height": 480,
+     "jitterBufferDelay": 43.464828,
+     "jitterBufferEmittedCount": 760,
+     "packetsLost": 0,
+     "packetsReceived": 1810,
+     "bytesReceived": 1710413,
+     "nackCount": 0,
+     "pliCount": 1,
+     "jitter": 0.002
+    }
+   ],
+   "inAudio": [
+    {
+     "id": "IT01A1698902884",
+     "concealedSamples": 23280,
+     "totalSamplesReceived": 5376000,
+     "jitterBufferDelay": 520675.2,
+     "jitterBufferEmittedCount": 5376000,
+     "packetsLost": 0,
+     "packetsReceived": 5603
+    },
+    {
+     "id": "IT01A2482389885",
+     "concealedSamples": 0,
+     "totalSamplesReceived": 1818240,
+     "jitterBufferDelay": 1097884.8,
+     "jitterBufferEmittedCount": 1818240,
+     "packetsLost": 0,
+     "packetsReceived": 1924
+    },
+    {
+     "id": "IT01A3009206900",
+     "concealedSamples": 38874,
+     "totalSamplesReceived": 5376000,
+     "jitterBufferDelay": 562195.2,
+     "jitterBufferEmittedCount": 5376000,
+     "packetsLost": 0,
+     "packetsReceived": 5602
+    },
+    {
+     "id": "IT01A3413662485",
+     "concealedSamples": 23934,
+     "totalSamplesReceived": 5376000,
+     "jitterBufferDelay": 512323.2,
+     "jitterBufferEmittedCount": 5374080,
+     "packetsLost": 0,
+     "packetsReceived": 5603
+    }
+   ],
+   "outVideo": [
+    {
+     "id": "OT01V891923446",
+     "codec": "video/VP9",
+     "encoder": "libvpx",
+     "framesEncoded": 2228,
+     "fps": 21,
+     "width": 854,
+     "height": 480,
+     "bytesSent": 4919797,
+     "targetBitrate": 960000,
+     "retransmittedPacketsSent": 0,
+     "packetsSent": 5258,
+     "nackCount": 0,
+     "pliCount": 3,
+     "limitation": "none",
+     "limitationDurations": {
+      "bandwidth": 0,
+      "cpu": 0,
+      "none": 111.666,
+      "other": 0
+     },
+     "scalabilityMode": "L1T3",
+     "rid": ""
+    }
+   ],
+   "pair": {
+    "rtt": 0,
+    "availableOutgoingBitrate": 0
+   }
+  }
+ ]
+}

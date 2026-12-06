@@ -1,0 +1,227 @@
+import { expect, test, type Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
+
+/*
+  НТ, слой D: настоящие браузеры через весь путь продукта. N человек с камерой и микрофоном, затем ведущий
+  показывает экран. Снимается то, что видит человек: время входа, время до первого кадра, замирания, fps,
+  разрешение, задержка буфера, потери, NACK/PLI, RTT, причина ограничения качества у отправителя.
+
+  Параметры: NT_N (2), NT_SECONDS (60), NT_SCREEN_SECONDS (30), NT_LABEL, NT_OUT.
+  Запуск: копией в web/e2e/, PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/zz-quality.probe.spec.ts
+*/
+const N = Number(process.env.NT_N ?? 2);
+const SECONDS = Number(process.env.NT_SECONDS ?? 60);
+const SCREEN_SECONDS = Number(process.env.NT_SCREEN_SECONDS ?? 30);
+const LABEL = process.env.NT_LABEL ?? `q${N}`;
+const OUT = process.env.NT_OUT ?? '/opt/cord-ops/nt/results';
+
+const hook = () => {
+  const w = window as unknown as { __pcs: RTCPeerConnection[] };
+  w.__pcs = [];
+  const Native = window.RTCPeerConnection;
+  const Wrapped = function (this: RTCPeerConnection, ...args: ConstructorParameters<typeof RTCPeerConnection>) {
+    const pc = new Native(...args);
+    w.__pcs.push(pc);
+    return pc;
+  } as unknown as typeof RTCPeerConnection;
+  Wrapped.prototype = Native.prototype;
+  Object.assign(Wrapped, { generateCertificate: Native.generateCertificate.bind(Native) });
+  window.RTCPeerConnection = Wrapped;
+};
+
+type Snapshot = {
+  at: number;
+  inVideo: Record<string, number | string>[];
+  inAudio: Record<string, number | string>[];
+  outVideo: Record<string, number | string | object>[];
+  pair: Record<string, number | string> | null;
+};
+
+const snapshot = (page: Page): Promise<Snapshot> =>
+  page.evaluate(async () => {
+    const pcs = (window as unknown as { __pcs: RTCPeerConnection[] }).__pcs ?? [];
+    const out = { at: Date.now(), inVideo: [], inAudio: [], outVideo: [], pair: null } as {
+      at: number;
+      inVideo: Record<string, number | string>[];
+      inAudio: Record<string, number | string>[];
+      outVideo: Record<string, number | string | object>[];
+      pair: Record<string, number | string> | null;
+    };
+    for (const pc of pcs) {
+      if (pc.connectionState === 'closed') continue;
+      const stats = await pc.getStats();
+      const codecs = new Map<string, string>();
+      stats.forEach((s) => {
+        if (s.type === 'codec') codecs.set(s.id, s.mimeType);
+      });
+      stats.forEach((s) => {
+        if (s.type === 'inbound-rtp' && s.kind === 'video')
+          out.inVideo.push({
+            id: s.id,
+            codec: codecs.get(s.codecId) ?? '',
+            decoder: s.decoderImplementation ?? '',
+            framesDecoded: s.framesDecoded ?? 0,
+            framesDropped: s.framesDropped ?? 0,
+            freezeCount: s.freezeCount ?? 0,
+            totalFreezesDuration: s.totalFreezesDuration ?? 0,
+            pauseCount: s.pauseCount ?? 0,
+            fps: s.framesPerSecond ?? 0,
+            width: s.frameWidth ?? 0,
+            height: s.frameHeight ?? 0,
+            jitterBufferDelay: s.jitterBufferDelay ?? 0,
+            jitterBufferEmittedCount: s.jitterBufferEmittedCount ?? 0,
+            packetsLost: s.packetsLost ?? 0,
+            packetsReceived: s.packetsReceived ?? 0,
+            bytesReceived: s.bytesReceived ?? 0,
+            nackCount: s.nackCount ?? 0,
+            pliCount: s.pliCount ?? 0,
+            jitter: s.jitter ?? 0,
+          });
+        if (s.type === 'inbound-rtp' && s.kind === 'audio')
+          out.inAudio.push({
+            id: s.id,
+            concealedSamples: s.concealedSamples ?? 0,
+            totalSamplesReceived: s.totalSamplesReceived ?? 0,
+            jitterBufferDelay: s.jitterBufferDelay ?? 0,
+            jitterBufferEmittedCount: s.jitterBufferEmittedCount ?? 0,
+            packetsLost: s.packetsLost ?? 0,
+            packetsReceived: s.packetsReceived ?? 0,
+          });
+        if (s.type === 'outbound-rtp' && s.kind === 'video')
+          out.outVideo.push({
+            id: s.id,
+            codec: codecs.get(s.codecId) ?? '',
+            encoder: s.encoderImplementation ?? '',
+            framesEncoded: s.framesEncoded ?? 0,
+            fps: s.framesPerSecond ?? 0,
+            width: s.frameWidth ?? 0,
+            height: s.frameHeight ?? 0,
+            bytesSent: s.bytesSent ?? 0,
+            targetBitrate: s.targetBitrate ?? 0,
+            retransmittedPacketsSent: s.retransmittedPacketsSent ?? 0,
+            packetsSent: s.packetsSent ?? 0,
+            nackCount: s.nackCount ?? 0,
+            pliCount: s.pliCount ?? 0,
+            limitation: s.qualityLimitationReason ?? '',
+            limitationDurations: s.qualityLimitationDurations ?? {},
+            scalabilityMode: s.scalabilityMode ?? '',
+            rid: s.rid ?? '',
+          });
+        if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded')
+          out.pair = {
+            rtt: s.currentRoundTripTime ?? 0,
+            availableOutgoingBitrate: s.availableOutgoingBitrate ?? 0,
+          };
+      });
+    }
+    return out;
+  });
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test(`НТ: качество глазами человека — ${N} участников`, async ({ playwright, baseURL }) => {
+  test.setTimeout((SECONDS + SCREEN_SECONDS + 120 + N * 15) * 1000);
+  // У каждого участника свой браузер: в одном общем процесс отрисовки (программный, без видеокарты) упирается
+  // в одно ядро уже на шести страницах, и «замирания» меряют стенд, а не продукт.
+  const browsers = await Promise.all(
+    Array.from({ length: N }, () =>
+      playwright.chromium.launch({
+        args: [
+          '--use-fake-device-for-media-stream',
+          '--use-fake-ui-for-media-stream',
+          '--auto-select-desktop-capture-source=Entire screen',
+        ],
+      }),
+    ),
+  );
+  const contexts = await Promise.all(
+    browsers.map((browser) =>
+      browser.newContext({
+        baseURL,
+        locale: 'ru-RU',
+        permissions: ['camera', 'microphone'],
+        viewport: { width: 1280, height: 800 },
+      }),
+    ),
+  );
+  const pages: Page[] = [];
+  const timing: { name: string; joinMs: number; firstFrameMs: number | null }[] = [];
+  try {
+    for (const context of contexts) {
+      const page = await context.newPage();
+      await page.addInitScript(hook);
+      pages.push(page);
+    }
+    const host = pages[0]!;
+    await host.goto('/');
+    await host.getByRole('button', { name: /Новая встреча/ }).click();
+    await host.getByLabel('Ваше имя').fill('НТ 1');
+    let started = Date.now();
+    await host.getByRole('button', { name: 'Начать встречу' }).click();
+    await expect(host.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 30000 });
+    timing.push({ name: 'НТ 1', joinMs: Date.now() - started, firstFrameMs: null });
+    await host.getByRole('button', { name: 'Пригласить участников', exact: true }).click();
+    const invitation = await host.getByRole('textbox', { name: 'Ссылка приглашения' }).inputValue();
+    await host.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await host.getByRole('button', { name: 'Включить камеру', exact: true }).click();
+    await host.getByRole('button', { name: 'Включить микрофон', exact: true }).click();
+    for (let i = 1; i < N; i++) {
+      const page = pages[i]!;
+      const name = `НТ ${i + 1}`;
+      await page.goto(invitation);
+      await page.getByLabel('Ваше имя').fill(name);
+      started = Date.now();
+      await page.getByRole('button', { name: 'Войти во встречу' }).click();
+      await expect(page.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 30000 });
+      const joinMs = Date.now() - started;
+      // Первый кадр чужой камеры: ведущий уже публикует, поэтому время от нажатия «Войти» до картинки.
+      await expect
+        .poll(
+          () =>
+            page
+              .locator('video[aria-label="Камера: НТ 1"]')
+              .evaluate((v: HTMLVideoElement) => v.videoWidth)
+              .catch(() => 0),
+          { timeout: 30000, intervals: [50] },
+        )
+        .toBeGreaterThan(0);
+      timing.push({ name, joinMs, firstFrameMs: Date.now() - started });
+      await page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
+      await page.getByRole('button', { name: 'Включить микрофон', exact: true }).click();
+    }
+    // Прогрев: все потоки согласованы, оценка полосы выросла.
+    await sleep(12000);
+    const camerasBefore = await Promise.all(pages.map(snapshot));
+    await sleep(SECONDS * 1000);
+    const camerasAfter = await Promise.all(pages.map(snapshot));
+    let screenBefore: Snapshot[] = [];
+    let screenAfter: Snapshot[] = [];
+    let screenOk = false;
+    if (SCREEN_SECONDS > 0) {
+      await host.getByRole('button', { name: 'Показать экран', exact: true }).click();
+      screenOk = await pages[1]!
+        .locator('video.screen-video')
+        .first()
+        .waitFor({ state: 'visible', timeout: 20000 })
+        .then(() => true)
+        .catch(() => false);
+      await sleep(8000);
+      screenBefore = await Promise.all(pages.map(snapshot));
+      await sleep(SCREEN_SECONDS * 1000);
+      screenAfter = await Promise.all(pages.map(snapshot));
+    }
+    writeFileSync(
+      `${OUT}/q-${LABEL}.json`,
+      JSON.stringify(
+        { label: LABEL, n: N, seconds: SECONDS, screenSeconds: SCREEN_SECONDS, screenOk, timing, camerasBefore, camerasAfter, screenBefore, screenAfter },
+        null,
+        1,
+      ),
+    );
+    await host.getByRole('button', { name: 'Настройки и действия' }).click();
+    await host.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => undefined)));
+    await Promise.all(browsers.map((browser) => browser.close().catch(() => undefined)));
+  }
+});
