@@ -26,10 +26,13 @@ import dev.mikki.stream.room.RoomService;
 import dev.mikki.stream.room.RoomState;
 import dev.mikki.stream.shared.Problem;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.CannotCreateTransactionException;
 
 class SignalingGateTest {
   static final String KEY = "testkey";
@@ -115,9 +118,71 @@ class SignalingGateTest {
     when(slow.rooms.read("r1")).thenThrow(new QueryTimeoutException("timeout"));
     refused(() -> slow.media.authorizeSignaling(token(), "fra"), 503, "MEDIA_UNAVAILABLE");
 
+    var unusable = new Gate();
+    when(unusable.rooms.read("r1"))
+        .thenThrow(new CannotCreateTransactionException("no connection for a transaction"));
+    refused(() -> unusable.media.authorizeSignaling(token(), "fra"), 503, "MEDIA_UNAVAILABLE");
+  }
+
+  /**
+   * Пометку «проверить не могу» дают только сбои базы и транзакций (06.12.2026). Ошибка в самой
+   * проверке — не недоступность ядра: она не 503 и не 403, а необработанная ошибка (500), и шлюз по
+   * ней к SFU не пускает.
+   */
+  @Test
+  void aBugInTheCheckIsNotUnavailability() {
     var broken = new Gate();
     when(broken.nodes.resolve("fra")).thenThrow(new IllegalStateException("registry"));
-    refused(() -> broken.media.authorizeSignaling(token(), "fra"), 503, "MEDIA_UNAVAILABLE");
+    assertThatThrownBy(() -> broken.media.authorizeSignaling(token(), "fra"))
+        .isNotInstanceOf(Problem.class)
+        .isInstanceOf(IllegalStateException.class);
+
+    var npe = new Gate();
+    when(npe.rooms.read("r1")).thenThrow(new NullPointerException("bug"));
+    assertThatThrownBy(() -> npe.media.authorizeSignaling(token(), "fra"))
+        .isNotInstanceOf(Problem.class)
+        .isInstanceOf(IllegalStateException.class);
+
+    // Даже исключение, которое ядро иначе отвечает 400, здесь — необработанная ошибка, 500.
+    var invalid = new Gate();
+    when(invalid.rooms.read("r1")).thenThrow(new IllegalArgumentException("Invalid JSON"));
+    assertThatThrownBy(() -> invalid.media.authorizeSignaling(token(), "fra"))
+        .isExactlyInstanceOf(IllegalStateException.class);
+  }
+
+  /** Ручка пропуска: ошибка в проверке уходит в общий разбор необработанных — без пометки. */
+  @Test
+  void aBugInTheCheckIsNotMarked() {
+    var gate = new Gate();
+    when(gate.rooms.read("r1")).thenThrow(new NullPointerException("bug"));
+    assertThatThrownBy(
+            () ->
+                gateway(gate.media)
+                    .perform(get("/internal/signaling-auth").header("X-Media-Token", token())))
+        .isInstanceOf(jakarta.servlet.ServletException.class)
+        .rootCause()
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  /** Поле, которое читает проверка, с {@code null} или не строкой внутри — отказ, а не сбой. */
+  @Test
+  void oddSourcesAreARefusal() {
+    var gate = new Gate();
+    for (Object odd : new Object[] {null, 42, Map.of("a", "b")}) {
+      var sources = new java.util.ArrayList<Object>(List.of("camera"));
+      sources.add(odd);
+      var video = new HashMap<String, Object>();
+      video.put("roomJoin", true);
+      video.put("room", "r1");
+      video.put("canPublishSources", sources);
+      var signed =
+          JWT.create()
+              .withIssuer(KEY)
+              .withSubject("p1")
+              .withClaim("video", video)
+              .sign(Algorithm.HMAC256(SECRET));
+      refused(() -> gate.media.authorizeSignaling(signed, "fra"), 403, "FORBIDDEN");
+    }
   }
 
   /**

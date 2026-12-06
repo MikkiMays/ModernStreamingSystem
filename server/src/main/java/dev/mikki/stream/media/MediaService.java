@@ -11,7 +11,9 @@ import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.shared.Problem;
 import java.util.*;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -99,15 +101,23 @@ public class MediaService {
    * встречу (5xx — повторяет): минута без базы выкидывала из звонка всех, кто в эту минуту
    * переподключался. Теперь отказ доступа — {@link Problem} проверок (в том числе 410 {@code
    * SESSION_ENDED} — наружу он и раньше шёл как 403, шлюз отдаёт ответ ядра клиенту как есть) и
-   * негодный токен — по-прежнему 403; всё прочее — {@link Problem#unavailable}. Строка журнала о
+   * негодный токен — по-прежнему 403; сбой базы — {@link Problem#unavailable}. Строка журнала о
    * сбое — не чаще раза в {@link #SIGNALING_WARN_MS}: при отказе базы переподключается весь сервер.
+   *
+   * <p>СБОЙ — ТОЛЬКО БАЗЫ (06.12.2026). 503 с пометкой «проверить не могу» шлюз пропускает к SFU
+   * без пропуска ядра, поэтому его дают только сбои инфраструктуры: доступа к данным ({@link
+   * DataAccessException} — отказ и таймаут базы, соединение не получено, замок не дался) и
+   * транзакций ({@link TransactionException}). Своих исключений недоступности у чтения комнаты и у
+   * реестра узлов нет: комната читается через JDBC, реестр — из файла, и при битом файле остаётся
+   * прежний список. Любое другое исключение — ошибка в самой проверке: необработанная ошибка (500)
+   * без пометки, в журнал — {@code error}, не чаще раза в {@link #SIGNALING_WARN_MS}.
    */
   public void authorizeSignaling(String rawToken, String node) {
     try {
       checkSignaling(rawToken, node);
     } catch (Problem | JWTVerificationException refused) {
       throw Problem.forbidden();
-    } catch (RuntimeException e) {
+    } catch (DataAccessException | TransactionException e) {
       long now = System.currentTimeMillis();
       if (now - signalingFailureWarnedAt >= SIGNALING_WARN_MS) {
         signalingFailureWarnedAt = now;
@@ -117,6 +127,15 @@ public class MediaService {
             e.getMessage());
       }
       throw Problem.unavailable();
+    } catch (RuntimeException e) {
+      long now = System.currentTimeMillis();
+      if (now - signalingErrorLoggedAt >= SIGNALING_WARN_MS) {
+        signalingErrorLoggedAt = now;
+        log.error("Signaling check broke, answering 500: {}", e.getClass().getName(), e);
+      }
+      // Обёртка — чтобы ответ был 500 при любом исключении: IllegalArgumentException, например,
+      // разбор ошибок ядра иначе отвечает 400.
+      throw new IllegalStateException("Signaling check failed", e);
     }
   }
 
@@ -125,9 +144,13 @@ public class MediaService {
 
   private volatile long signalingFailureWarnedAt;
 
+  /** Когда в последний раз писали в журнал об ошибке в самой проверке. */
+  private volatile long signalingErrorLoggedAt;
+
   /**
    * Сама проверка пропуска. Отказ доступа — {@link Problem} или ошибка разбора токена ({@link
-   * JWTVerificationException}); поля, которых нет или они не того вида, — тоже отказ, а не сбой.
+   * JWTVerificationException}); поля, которых нет или они не того вида, — тоже отказ, а не сбой: в
+   * том числе список источников с {@code null} или не строкой внутри (06.12.2026).
    */
   private void checkSignaling(String rawToken, String node) {
     var jwt =
@@ -148,6 +171,7 @@ public class MediaService {
     if (!expected.equals(actual)) throw Problem.forbidden();
     var sources = grants.get("canPublishSources");
     if (!(sources instanceof List<?> requested)
+        || !requested.stream().allMatch(String.class::isInstance)
         || !MediaGateway.sources(member.screen).containsAll(requested)) throw Problem.forbidden();
     if (Boolean.TRUE.equals(grants.get("roomAdmin"))
         || Boolean.TRUE.equals(grants.get("canPublishData"))) throw Problem.forbidden();

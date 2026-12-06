@@ -54,8 +54,8 @@ public class InternalController {
    * ({@code X-Real-IP}); подключений с одного адреса — свой предел (A12 модели угроз), чтобы поток
    * мусорных токенов не занимал ядро проверкой подписи.
    *
-   * <p>Сбой самой проверки (база, таймаут — {@link Problem#unavailable} из {@code
-   * MediaService.authorizeSignaling}) — 503 с заголовком {@link #CORE_STATE}{@code : unavailable}
+   * <p>Сбой самой проверки (база, таймаут; что именно — в {@code MediaService.authorizeSignaling},
+   * оттуда {@link Problem#unavailable}) — 503 с заголовком {@link #CORE_STATE}{@code : unavailable}
    * (05.12.2026, задача 7). Только по этому заголовку шлюз пускает к SFU, не дождавшись пропуска;
    * любой другой ответ, 5xx тоже, для шлюза — отказ. Поэтому заголовок ставится только здесь.
    */
