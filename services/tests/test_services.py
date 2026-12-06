@@ -337,13 +337,15 @@ class HttpTests(Fixture):
         )
         self.assertEqual([r.status_code for r in replies], [200, 200])
         self.assertEqual(len(self.store.get(ROOM)["queue"]), 1)
+        self.assertRegex(self.store.get(ROOM)["queue"][0]["playback"], r"\.flac$")
         bad = await self.client.put(
             f"/api/v1/services/rooms/{ROOM}/music/upload/{uuid.uuid4()}",
             headers=self.headers(),
             content=b"not audio",
         )
         self.assertEqual(bad.status_code, 400)
-        self.assertEqual(len(list(self.store.files.iterdir())), 1)
+        # Исходник и его файл воспроизведения FLAC; второй FLAC повторного запроса убран.
+        self.assertEqual(len(list(self.store.files.iterdir())), 2)
 
     async def test_claim_one_use_with_retry_and_binding_owner_only(self):
         self.store.set_state("bot_username", "cord_meet_bot")
@@ -1412,6 +1414,7 @@ class TelegramTests(Fixture):
         self.assertEqual(
             [t["title"] for t in self.store.get(ROOM)["queue"]], ["From song"]
         )
+        self.assertIn("playback", self.store.get(ROOM)["queue"][0])
         self.assertTrue(self.store.get(ROOM)["enabled"])
         self.assertEqual(len(self.sent), 1)
 

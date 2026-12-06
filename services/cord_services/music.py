@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from fastapi import HTTPException
 
 from .core import Core
+from . import playback
 from .covers import files_of
 from .media import MAX_ROOM, MAX_TOTAL
 from .publisher import Publisher
@@ -94,6 +95,9 @@ class Counters:
     decoder_restarts: int = 0
     # Треки, которые источник не отдал: пропущены, комната играет следующий.
     skipped: int = 0
+    # Файл воспроизведения FLAC при постановке в очередь (`playback.py`): готов / не вышел.
+    prepared: int = 0
+    unprepared: int = 0
 
 
 def _ws(url: str) -> str:
@@ -116,6 +120,10 @@ class Music:
         self.counters = Counters()
         # Куда рассказывать о трафике и времени музыки для аналитики (R239, `insight.py`); нет — не считаем.
         self.usage = None
+        # Подготовка файла воспроизведения (`playback.prepare`; тесты подменяют) и не больше двух ffmpeg
+        # разом: каждый держит ядро до минуты, а машина та же, что ведёт встречи.
+        self.prepare = playback.prepare
+        self.preparing = asyncio.Semaphore(2)
 
     def start(self, room_id: str):
         if room_id not in self.tasks or self.tasks[room_id].done():
@@ -180,7 +188,13 @@ class Music:
         state = self.store.get(room_id)
         if len(state["queue"]) >= 100:
             raise HTTPException(409, "В очереди уже 100 треков")
-        room_size = sum(size_of(self.store.files / t["file"]) for t in state["queue"])
+        # Комната держит исходник и файл воспроизведения каждого трека очереди.
+        room_size = sum(
+            size_of(self.store.files / name)
+            for t in state["queue"]
+            for name in [t["file"], t.get("playback")]
+            if name
+        )
         total = sum(size_of(p) for p in self.store.files.iterdir())
         adding = 0 if already_stored else incoming
         if total + adding > MAX_TOTAL and self.store.shed_history():
@@ -192,26 +206,53 @@ class Music:
             )
 
     async def enqueue(self, room_id: str, track: dict):
-        async with self.locks[room_id]:
-            self.check_quota(
-                room_id,
-                (self.store.files / track["file"]).stat().st_size,
-                already_stored=True,
-            )
-            state = self.store.get(room_id)
-            if any(t["id"] == track["id"] for t in state["queue"]):
-                return self.store.public(room_id)
-            was_empty = not state["queue"]
-            state["queue"].append(track)
-            if was_empty:
-                state.update(position=0.0, paused=False, epoch=state["epoch"] + 1)
-            self.store.save(state)
-            # Трафик музыки для аналитики — размер трека, скачанного в очередь встречи (R239).
-            if self.usage is not None:
-                self.usage.count(
-                    room_id, "music", track.get("source"), size_of(self.store.files / track["file"])
-                )
+        """
+        Трек в очередь — общая воронка загрузки, ссылок, Яндекса и Telegram. Сначала, до замка комнаты,
+        готовится файл воспроизведения FLAC (`playback.py`): до минуты ffmpeg не должны держать команды
+        комнаты. Не вышел — `playback=None`, и трек играет живой дорожкой. Отказ квоты или повтор —
+        только что сделанный FLAC убирается здесь же.
+        """
+        source = self.store.files / track["file"]
+        source_size = source.stat().st_size
+        if any(t["id"] == track["id"] for t in self.store.get(room_id)["queue"]):
             return self.store.public(room_id)
+        # Квота без FLAC — до подготовки: заведомо отвергнутому треку ffmpeg не нужен.
+        self.check_quota(room_id, source_size, already_stored=True)
+        async with self.preparing:
+            try:
+                made = await self.prepare(source, self.store.files, float(track["duration"]))
+            except Exception:
+                logger.exception("файл воспроизведения не подготовлен")
+                made = None
+        if made:
+            self.counters.prepared += 1
+        else:
+            self.counters.unprepared += 1
+        track = {**track, "playback": made}
+        kept = False
+        try:
+            async with self.locks[room_id]:
+                self.check_quota(
+                    room_id,
+                    source_size + (size_of(self.store.files / made) if made else 0),
+                    already_stored=True,
+                )
+                state = self.store.get(room_id)
+                if any(t["id"] == track["id"] for t in state["queue"]):
+                    return self.store.public(room_id)
+                was_empty = not state["queue"]
+                state["queue"].append(track)
+                if was_empty:
+                    state.update(position=0.0, paused=False, epoch=state["epoch"] + 1)
+                self.store.save(state)
+                kept = True
+                # Трафик музыки для аналитики — размер трека, скачанного в очередь встречи (R239).
+                if self.usage is not None:
+                    self.usage.count(room_id, "music", track.get("source"), source_size)
+                return self.store.public(room_id)
+        finally:
+            if made and not kept:
+                (self.store.files / made).unlink(missing_ok=True)
 
     async def command(self, room_id: str, command: dict):
         async with self.locks[room_id]:

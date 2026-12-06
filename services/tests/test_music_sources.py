@@ -359,8 +359,9 @@ class LinkTests(Fixture):
         stored = self.store.get(ROOM)["queue"][0]
         self.assertTrue((self.store.files / stored["file"]).is_file())
         self.assertTrue((self.store.files / stored["cover"]).is_file())
-        # Миниатюра площадки своё отслужила: на диске только звук и обложка.
-        self.assertEqual(len(list(self.store.files.iterdir())), 2)
+        self.assertIn("playback", stored)
+        # Миниатюра площадки своё отслужила: на диске только звук, обложка и файл воспроизведения.
+        self.assertEqual(len(list(self.store.files.iterdir())), 2 + bool(stored["playback"]))
         cover = await self.client.get(COVERS + queued["cover"])
         self.assertEqual(cover.status_code, 200)
         self.assertEqual(cover.headers["content-type"], "image/jpeg")

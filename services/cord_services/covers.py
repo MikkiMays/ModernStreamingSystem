@@ -86,5 +86,9 @@ async def from_bytes(data: bytes, files: Path) -> str | None:
 
 
 def files_of(track: dict) -> list[str]:
-    """Что трек держит на диске: звук и, если есть, обложку."""
-    return [track["file"]] + ([track["cover"]] if track.get("cover") else [])
+    """Что трек держит на диске: звук и, если есть, обложку и файл воспроизведения (`playback.py`)."""
+    return (
+        [track["file"]]
+        + ([track["cover"]] if track.get("cover") else [])
+        + ([track["playback"]] if track.get("playback") else [])
+    )
