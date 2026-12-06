@@ -59,6 +59,9 @@ public class RoomService {
   /** Причина конца встречи, которую видят участники: её завершили технические работы (R194). */
   public static final String MAINTENANCE = "maintenance";
 
+  /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
+  private final Heartbeat heartbeat;
+
   public RoomService(
       RoomRepository rooms,
       StreamProperties config,
@@ -70,7 +73,9 @@ public class RoomService {
       List<RoomObserver> observers,
       Maintenance maintenance,
       dev.mikki.stream.nodes.MediaNodes nodes,
-      dev.mikki.stream.nodes.LossReports losses) {
+      dev.mikki.stream.nodes.LossReports losses,
+      Heartbeat heartbeat) {
+    this.heartbeat = heartbeat;
     this.nodes = nodes;
     this.losses = losses;
     this.rooms = rooms;
@@ -829,7 +834,12 @@ public class RoomService {
     if (!config.meeting().oneActivePerProfile() || profile == null) return;
     long at = now();
     var elsewhere =
-        rooms.all().stream().filter(r -> !r.id.equals(roomId) && r.engages(profile, at)).toList();
+        rooms.all().stream()
+            .filter(
+                r ->
+                    !r.id.equals(roomId)
+                        && r.engages(profile, at, stored -> heartbeat.deadline(stored, at)))
+            .toList();
     for (var other : elsewhere)
       if (!other.id.equals(entrant.leave()))
         throw new Problem(
@@ -953,10 +963,20 @@ public class RoomService {
     return member;
   }
 
+  /**
+   * Участник ещё во встрече: ему можно на связь, и срок входа или восстановления не вышел.
+   *
+   * <p>Срок — как он действует сейчас ({@link Heartbeat#deadline}), а не как записан (05.12.2026):
+   * вышедший, пока ядро стояло, — не отказ. Клиент после простоя первым делом приходит за токеном и
+   * на сигналинг и получал «вход закончился» на здоровой связи. Остальные причины отказа — как
+   * были.
+   */
   public void requireActive(RoomState room, RoomState.Member member) {
     requireOpen(room);
+    long now = now();
     if (!member.mediaAllowed()
-        || (member.recoveryDeadline != null && now() >= member.recoveryDeadline))
+        || (member.recoveryDeadline != null
+            && now >= heartbeat.deadline(member.recoveryDeadline, now)))
       throw new Problem(410, "SESSION_ENDED", "Вход во встречу закончился. Войдите снова");
   }
 

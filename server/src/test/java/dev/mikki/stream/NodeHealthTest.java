@@ -3,6 +3,7 @@ package dev.mikki.stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -16,6 +17,7 @@ import dev.mikki.stream.media.NodeHealth;
 import dev.mikki.stream.nodes.LossReports;
 import dev.mikki.stream.nodes.MediaNode;
 import dev.mikki.stream.nodes.MediaNodes;
+import dev.mikki.stream.room.Heartbeat;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
@@ -26,11 +28,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /**
  * Отказ узла по двум признакам (R200 §5, Р-105): промахи опроса раз в 2 с и жалобы людей. Время в
  * тестах — явное; опрос «не ответил» = {@code null} через 1 с после начала опроса.
+ *
+ * <p>Пороги — по числу промахов и по времени молчания вместе (05.12.2026): тесты двигают часы так,
+ * чтобы выполнялись оба. Возобновление ядра после простоя задаёт тест ({@link #resumed}).
  */
+@ExtendWith(OutputCaptureExtension.class)
 class NodeHealthTest {
   final MediaNodes nodes = mock(MediaNodes.class);
   final MediaService media = mock(MediaService.class);
@@ -38,6 +47,18 @@ class NodeHealthTest {
   final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   final AtomicLong now = new AtomicLong();
   final Clock clock = mock(Clock.class);
+
+  /** Когда ядро в последний раз снова пошло; {@code MIN_VALUE} — простоя не было. */
+  final AtomicLong resumed = new AtomicLong(Long.MIN_VALUE);
+
+  final Heartbeat heartbeat =
+      new Heartbeat(now::get, () -> now.get() * 1_000_000L, 0) {
+        @Override
+        public long stampedResumeAt(long at) {
+          return Math.min(resumed.get(), at);
+        }
+      };
+
   final NodeHealth health;
   final MediaNode hel =
       new MediaNode(
@@ -52,7 +73,8 @@ class NodeHealthTest {
 
   NodeHealthTest() {
     when(clock.millis()).thenAnswer(_ -> now.get());
-    health = new NodeHealth(nodes, mock(MediaGateway.class), media, losses, registry, clock);
+    health =
+        new NodeHealth(nodes, mock(MediaGateway.class), media, losses, registry, clock, heartbeat);
   }
 
   final MediaGateway.NodeStats ok = new MediaGateway.NodeStats(1, 4);
@@ -78,25 +100,31 @@ class NodeHealthTest {
   }
 
   @Test
-  void ruleA_twoMissesAndHalfThePeopleLosingMediaMoveTheRoomsWithinAboutFiveSeconds() {
+  void ruleA_missesAndHalfThePeopleLosingMediaMoveTheRoomsAfterSixSecondsOfSilence() {
     when(media.onNode("hel")).thenReturn(four);
     answer(0);
-    // SFU остановился в t≈0,5. Опросы в 2 и 4 с не отвечают (промахи в 3 и 5 с).
+    // SFU остановился в t≈0,5. Опросы в 2, 4 и 6 с не отвечают (промахи в 3, 5 и 7 с).
     miss(3000);
     verify(nodes, never()).unreachable("hel", true);
+    // Два промаха, но молчанию 2 с — ещё не «недоступен».
     miss(5000);
-    // Два промаха, жалоб нет — пока только «недоступен»: новых встреч нет, идущие не трогаются.
+    verify(nodes, never()).unreachable("hel", true);
+    miss(7000);
+    // Молчание 4 с, жалоб нет — пока только «недоступен»: новых встреч нет, идущие не трогаются.
     verify(nodes).unreachable("hel", true);
     verify(media, never()).evacuate("hel");
     assertThat(gauge("cord.node.up")).isEqualTo(1);
     assertThat(gauge("cord.node.reachable")).isEqualTo(0);
     // Один из четырёх заметил молчание (media.stall ≈ 5 с) — четверть, не половина.
-    losses.lost("hel", "a", 5200);
-    health.reassess(hel, 5200);
+    losses.lost("hel", "a", 7200);
+    health.reassess(hel, 7200);
     verify(media, never()).evacuate("hel");
-    // Второй — половина: узел мёртв сразу по жалобе, а не по следующему опросу.
-    losses.lost("hel", "b", 5600);
-    health.reassess(hel, 5600);
+    // Второй — половина, но полосе промахов 4,6 с: моложе DEAD_WITH_PEOPLE_AFTER_MS — не мёртв.
+    losses.lost("hel", "b", 7600);
+    health.reassess(hel, 7600);
+    verify(media, never()).evacuate("hel");
+    // Следующий промах — 6 с молчания и кворум жалоб: узел мёртв.
+    miss(9000);
     verify(nodes).down("hel", true);
     verify(media, times(1)).evacuate("hel");
     assertThat(gauge("cord.node.up")).isEqualTo(0);
@@ -107,9 +135,9 @@ class NodeHealthTest {
     health.sweep();
     verify(media, times(2)).evacuate("hel");
     // Дальнейшие промахи и жалобы смерть не повторяют.
-    miss(7000);
-    losses.lost("hel", "c", 7100);
-    health.reassess(hel, 7100);
+    miss(11000);
+    losses.lost("hel", "c", 11100);
+    health.reassess(hel, 11100);
     verify(nodes, times(1)).down("hel", true);
     // Ожил — снова в выборе; комнаты назад не ездят (sweep живой узел не трогает).
     answer(30000);
@@ -156,15 +184,17 @@ class NodeHealthTest {
   }
 
   @Test
-  void ruleB_fourMissesWithNobodyConnectedRetireTheNode() {
+  void ruleB_twentySecondsOfSilenceWithNobodyConnectedRetireTheNode() {
     when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
     answer(0);
     miss(3000);
     miss(5000);
     miss(7000);
-    verify(media, never()).evacuate("hel");
     verify(nodes).unreachable("hel", true);
-    miss(9000);
+    // Четыре промаха — уже не повод: пустой узел мёртв после 20 с молчания.
+    for (long at = 9000; at <= 21000; at += 2000) miss(at);
+    verify(media, never()).evacuate("hel");
+    miss(23000);
     verify(nodes).down("hel", true);
     verify(media).evacuate("hel");
   }
@@ -229,11 +259,10 @@ class NodeHealthTest {
     losses.lost("hel", "a", 500);
     losses.lost("hel", "b", 600);
     losses.lost("hel", "c", 700);
-    miss(3000);
-    miss(5000);
+    for (long at = 3000; at <= 9000; at += 2000) miss(at);
     verify(media, never()).evacuate("hel");
-    losses.lost("hel", "d", 5100);
-    health.reassess(hel, 5100);
+    losses.lost("hel", "d", 9100);
+    health.reassess(hel, 9100);
     verify(media).evacuate("hel");
   }
 
@@ -249,10 +278,11 @@ class NodeHealthTest {
     // Узел отвечает: правилу C нужны трое на узле.
     for (long at = 2000; at <= 60000; at += 2000) answer(at);
     verify(media, never()).evacuate("hel");
-    // Магистраль заодно мигнула на два опроса — только «недоступен»: двоих жалобщиков нет.
+    // Магистраль заодно мигнула на три опроса — только «недоступен»: двоих жалобщиков нет.
     miss(63000);
     miss(65000);
-    health.reassess(hel, 65100);
+    miss(67000);
+    health.reassess(hel, 67100);
     verify(nodes).unreachable("hel", true);
     verify(nodes, never()).down("hel", true);
     verify(media, never()).evacuate("hel");
@@ -274,16 +304,17 @@ class NodeHealthTest {
   }
 
   @Test
-  void aLonePersonsComplaintNeedsTheFourMissesOfRuleB() {
+  void aLonePersonsComplaintNeedsTheTwentySecondsOfRuleB() {
     when(media.onNode("hel")).thenReturn(people(Set.of("a"), Set.of()));
     answer(0);
     miss(3000);
     miss(5000);
-    losses.stall("hel", "a", 5500);
+    losses.lost("hel", "a", 5500);
     health.reassess(hel, 5500);
-    miss(7000);
+    // Четыре промаха и жалоба единственного — мало: как пустой узел, нужно 20 с молчания.
+    for (long at = 7000; at <= 21000; at += 2000) miss(at);
     verify(media, never()).evacuate("hel");
-    miss(9000);
+    miss(23000);
     verify(nodes).down("hel", true);
     verify(media).evacuate("hel");
   }
@@ -309,13 +340,12 @@ class NodeHealthTest {
     // «a» вернулся; потом узел умер по-настоящему: промахи и жалобы обоих — переезд.
     losses.restored("a");
     when(media.onNode("hel")).thenReturn(people(Set.of("a", "b"), Set.of()));
-    miss(63000);
-    miss(65000);
-    losses.stall("hel", "a", 65500);
-    health.reassess(hel, 65500);
+    for (long at = 63000; at <= 69000; at += 2000) miss(at);
+    losses.stall("hel", "a", 69500);
+    health.reassess(hel, 69500);
     verify(nodes, never()).down("hel", true);
-    losses.stall("hel", "b", 66000);
-    health.reassess(hel, 66000);
+    losses.stall("hel", "b", 70000);
+    health.reassess(hel, 70000);
     verify(nodes).down("hel", true);
     verify(media).evacuate("hel");
   }
@@ -324,13 +354,12 @@ class NodeHealthTest {
   void twoOfThree_ruleAMovesTheRoomsWhenTwoOfThreeComplainDuringTheMisses() {
     when(media.onNode("hel")).thenReturn(people(Set.of("a", "b", "c"), Set.of()));
     answer(0);
-    miss(3000);
-    miss(5000);
-    losses.stall("hel", "a", 5200);
-    health.reassess(hel, 5200);
+    for (long at = 3000; at <= 9000; at += 2000) miss(at);
+    losses.stall("hel", "a", 9200);
+    health.reassess(hel, 9200);
     verify(media, never()).evacuate("hel");
-    losses.stall("hel", "b", 6100);
-    health.reassess(hel, 6100);
+    losses.stall("hel", "b", 10100);
+    health.reassess(hel, 10100);
     verify(nodes).down("hel", true);
     verify(media).evacuate("hel");
   }
@@ -391,20 +420,20 @@ class NodeHealthTest {
   @Test
   void ruleA_oldMarksPlusABriefBackbonePauseAreOnlyUnreachable() {
     // «a» и «b» в беде давно (переподключаются или вернулись, а возврат потерялся); потом
-    // магистраль
-    // замирает на 3–4 с — два промаха. Это «недоступен», а не мёртвый узел (§5.2).
+    // магистраль замирает на 6–7 с — четыре промаха. Это «недоступен», а не мёртвый узел (§5.2).
     when(media.onNode("hel")).thenReturn(people(Set.of("c", "d"), Set.of("a", "b")));
     answer(0);
-    losses.lost("hel", "a", 1000);
-    losses.lost("hel", "b", 1500);
+    // Отметки за 10–11 с до первого промаха: старше окна полосы, но моложе порога правила C к
+    // ответу в 23 с.
+    losses.lost("hel", "a", 4000);
+    losses.lost("hel", "b", 4500);
     for (long at = 2000; at <= 12000; at += 2000) answer(at);
-    miss(15000);
-    miss(17000);
-    health.reassess(hel, 17100);
+    for (long at = 15000; at <= 21000; at += 2000) miss(at);
+    health.reassess(hel, 21100);
     verify(nodes).unreachable("hel", true);
     verify(nodes, never()).down("hel", true);
     verify(media, never()).evacuate("hel");
-    answer(19000);
+    answer(23000);
     verify(nodes).unreachable("hel", false);
     verify(nodes, never()).down("hel", true);
   }
@@ -415,14 +444,14 @@ class NodeHealthTest {
     answer(0);
     for (long at = 2000; at <= 10000; at += 2000) answer(at);
     // За 8 с до первого промаха — не эта беда; за 4 с — эта (клиент заметил раньше опроса).
-    losses.stall("hel", "a", 4000);
-    losses.stall("hel", "b", 8000);
-    miss(12000);
-    miss(14000);
-    health.reassess(hel, 14100);
+    // media.lost, а не подсказка: подсказка за 6 с молчания успела бы отжить.
+    losses.lost("hel", "a", 4000);
+    losses.lost("hel", "b", 8000);
+    for (long at = 12000; at <= 18000; at += 2000) miss(at);
+    health.reassess(hel, 18100);
     verify(nodes, never()).down("hel", true);
-    losses.stall("hel", "c", 14500);
-    health.reassess(hel, 14500);
+    losses.stall("hel", "c", 18500);
+    health.reassess(hel, 18500);
     verify(nodes).down("hel", true);
     verify(media).evacuate("hel");
   }
@@ -432,17 +461,16 @@ class NodeHealthTest {
     when(media.onNode("hel")).thenReturn(four);
     answer(0);
     // Подсказка «a» в 1 с, промахи с 9 с; переподключение SDK «a» в 9,5 с — тот же эпизод, но
-    // жалоба
-    // уже в эти промахи.
+    // жалоба уже в эти промахи.
     losses.stall("hel", "a", 1000);
     for (long at = 2000; at <= 8000; at += 2000) answer(at);
     miss(9000);
     losses.lost("hel", "a", 9500);
     health.reassess(hel, 9500);
-    miss(11000);
+    for (long at = 11000; at <= 15000; at += 2000) miss(at);
     verify(nodes, never()).down("hel", true);
-    losses.lost("hel", "b", 11200);
-    health.reassess(hel, 11200);
+    losses.lost("hel", "b", 15200);
+    health.reassess(hel, 15200);
     verify(nodes).down("hel", true);
   }
 
@@ -459,7 +487,7 @@ class NodeHealthTest {
             call -> {
               boolean isDown = call.getArgument(1);
               if (isDown) {
-                var poll = Thread.ofVirtual().start(() -> health.observe(hel, ok, 6000));
+                var poll = Thread.ofVirtual().start(() -> health.observe(hel, ok, 10000));
                 racer.set(poll);
                 // С замком ответ ждёт конца смерти; без него он успел бы целиком.
                 poll.join(Duration.ofMillis(500));
@@ -472,11 +500,10 @@ class NodeHealthTest {
     when(nodes.isDown("hel")).thenAnswer(_ -> down.get());
     when(media.onNode("hel")).thenReturn(four);
     answer(0);
-    miss(3000);
-    miss(5000);
-    losses.stall("hel", "a", 5200);
-    losses.stall("hel", "b", 5600);
-    health.reassess(hel, 5600);
+    for (long at = 3000; at <= 9000; at += 2000) miss(at);
+    losses.stall("hel", "a", 9200);
+    losses.stall("hel", "b", 9600);
+    health.reassess(hel, 9600);
     racer.get().join();
     verify(media).evacuate("hel");
     // Смерть дописана целиком, ответ пришёл после неё — узел снова в выборе, и метрика согласна.
@@ -640,5 +667,269 @@ class NodeHealthTest {
     miss(9000);
     verify(nodes, never()).down("hel", true);
     verify(media, never()).evacuate("hel");
+  }
+
+  // ——— Пороги по времени: догнавшие друг друга промахи узел не убивают (05.12.2026) ———
+
+  @Test
+  void fourMissesWithinATenthOfASecondDoNotRetireAnEmptyNode() {
+    // Ядро стояло, и опросы, начатые до простоя, отказали разом: четыре промаха за 100 мс.
+    when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
+    answer(0);
+    for (long at = 3000; at <= 3090; at += 30) miss(at);
+    verify(nodes, never()).unreachable("hel", true);
+    verify(nodes, never()).down("hel", true);
+    verify(media, never()).evacuate("hel");
+    // Снимки комнат до DEAD_WITH_PEOPLE_AFTER_MS не читаются: решать им пока нечего.
+    verify(media, never()).onNode("hel");
+  }
+
+  @Test
+  void anEmptyNodeSilentForTwentySecondsWithFourMissesIsDead() {
+    when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
+    answer(0);
+    for (long at = 3000; at <= 3090; at += 30) miss(at);
+    miss(3000 + NodeHealth.DEAD_EMPTY_AFTER_MS - 1);
+    verify(nodes, never()).down("hel", true);
+    miss(3000 + NodeHealth.DEAD_EMPTY_AFTER_MS);
+    verify(nodes).down("hel", true);
+    verify(media).evacuate("hel");
+  }
+
+  @Test
+  void aQuorumOfComplaintsKillsOnlyAfterSixSecondsOfSilence() {
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    miss(3000);
+    miss(3040);
+    // Через секунду после первого промаха пожаловались двое из четырёх — полосе всего секунда.
+    losses.lost("hel", "a", 4000);
+    losses.lost("hel", "b", 4000);
+    health.reassess(hel, 4000);
+    verify(nodes, never()).down("hel", true);
+    verify(media, never()).evacuate("hel");
+    // Те же два промаха и те же жалобы через DEAD_WITH_PEOPLE_AFTER_MS — узел мёртв.
+    health.reassess(hel, 3000 + NodeHealth.DEAD_WITH_PEOPLE_AFTER_MS - 1);
+    verify(nodes, never()).down("hel", true);
+    health.reassess(hel, 3000 + NodeHealth.DEAD_WITH_PEOPLE_AFTER_MS);
+    verify(nodes).down("hel", true);
+    verify(media).evacuate("hel");
+  }
+
+  @Test
+  void theOnlyPersonsComplaintRetiresTheNodeOnlyAfterTwentySeconds() {
+    when(media.onNode("hel")).thenReturn(people(Set.of(), Set.of("a")));
+    answer(0);
+    for (long at = 3000; at <= 3090; at += 30) miss(at);
+    losses.lost("hel", "a", 3500);
+    health.reassess(hel, 3500);
+    miss(3000 + NodeHealth.DEAD_WITH_PEOPLE_AFTER_MS);
+    miss(3000 + NodeHealth.DEAD_EMPTY_AFTER_MS - 1);
+    verify(nodes, never()).down("hel", true);
+    miss(3000 + NodeHealth.DEAD_EMPTY_AFTER_MS);
+    verify(nodes).down("hel", true);
+    verify(media).evacuate("hel");
+  }
+
+  @Test
+  void unreachableNeedsTwoMissesAndAStretchOfSilenceBetweenThem() {
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    miss(3000);
+    miss(3050);
+    verify(nodes, never()).unreachable("hel", true);
+    assertThat(gauge("cord.node.reachable")).isEqualTo(1);
+    miss(3000 + NodeHealth.UNREACHABLE_AFTER_MS - 1);
+    verify(nodes, never()).unreachable("hel", true);
+    miss(3000 + NodeHealth.UNREACHABLE_AFTER_MS);
+    verify(nodes).unreachable("hel", true);
+    assertThat(gauge("cord.node.reachable")).isEqualTo(0);
+  }
+
+  @Test
+  void aMissStreakThatBeganBeforeTheCoreResumedStartsOver(CapturedOutput output) {
+    when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
+    answer(0);
+    for (long at = 3000; at <= 21000; at += 2000) miss(at);
+    verify(nodes, never()).down("hel", true);
+    // Ядро стояло и пошло в 23 с; вызов, начатый до простоя, отказал сразу — полоса заново, и этот
+    // промах её не начинает. Без этого промах в 23 с — двенадцатый и 20 с молчания от первого (3
+    // с):
+    // узел был бы «мёртв».
+    resumed.set(23000);
+    miss(23000);
+    verify(nodes, never()).down("hel", true);
+    assertThat(output).containsOnlyOnce("starts over");
+    // Новая полоса — с промаха в 25 с: 20 с ей исполнится только в 45 с.
+    for (long at = 25000; at <= 43000; at += 2000) miss(at);
+    verify(nodes, never()).down("hel", true);
+    assertThat(output).containsOnlyOnce("starts over");
+    miss(45000);
+    verify(nodes).down("hel", true);
+  }
+
+  @Test
+  void aComplaintRightAfterTheCoreResumedDoesNotJudgeByTheOldStreak() {
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    for (long at = 3000; at <= 9000; at += 2000) miss(at);
+    verify(nodes).unreachable("hel", true);
+    // Ядро стояло и пошло в 10 с; двое тут же пожаловались — но промахи до простоя не в счёт.
+    resumed.set(10000);
+    losses.lost("hel", "a", 10100);
+    losses.lost("hel", "b", 10200);
+    health.reassess(hel, 10200);
+    verify(nodes, never()).down("hel", true);
+    // Узел и вправду молчит: новая полоса с 12 с, через 6 с жалобы этих двоих решают.
+    for (long at = 12000; at <= 16000; at += 2000) miss(at);
+    verify(nodes, never()).down("hel", true);
+    miss(18000);
+    verify(nodes).down("hel", true);
+  }
+
+  @Test
+  void aLongSilenceReadsTheRoomsOnlyAFewTimes() {
+    // Магистраль молчит 30 с, люди на связи и не жалуются: снимки комнат — не на каждом опросе.
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    for (long at = 3000; at <= 31000; at += 2000) miss(at);
+    verify(media, atMost(3)).onNode("hel");
+    verify(nodes, never()).down("hel", true);
+  }
+
+  // ——— Окно жалоб — от начала эпизода молчания; шаг опроса молчащего узла ≈ 3 с (05.12.2026) ———
+
+  @Test
+  void complaintsSentBeforeACoreStallStillKillTheNodeAfterTheStreakRestarts() {
+    // Узел умер в 0 с. Опрос молчащего узла — раз в ≈ 3 с (таймаут 1 с и пауза 2 с): промахи в 3 и
+    // 6 с. Клиенты жалуются раз на эпизод: подсказка в 5 с, переподключение SDK в 8 с. Потом ядро
+    // стоит с 8,5 до 20 с; вызов, начатый в 8 с, отказывает при возобновлении — полоса заново.
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    miss(3000);
+    losses.stall("hel", "a", 5000);
+    losses.stall("hel", "b", 5000);
+    health.reassess(hel, 5000);
+    miss(6000);
+    losses.lost("hel", "a", 8000);
+    losses.lost("hel", "b", 8000);
+    health.reassess(hel, 8000);
+    verify(nodes, never()).down("hel", true);
+    resumed.set(20000);
+    miss(20000);
+    // Новая полоса — с 23 с; на 26 с ей 3 с — мало, на 29 с — 6 с и три промаха: жалобы этого
+    // эпизода (до простоя) решают.
+    miss(23000);
+    miss(26000);
+    verify(nodes, never()).down("hel", true);
+    miss(29000);
+    verify(nodes).down("hel", true);
+    verify(media).evacuate("hel");
+  }
+
+  @Test
+  void complaintsOlderThanTheEpisodeDoNotCountAfterTheStreakRestarts() {
+    // Те же простой ядра и перезапуск полосы, но «a» и «b» жаловались задолго до этого эпизода.
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    losses.lost("hel", "a", 1000);
+    losses.lost("hel", "b", 1500);
+    for (long at = 2000; at <= 10000; at += 2000) answer(at);
+    miss(13000);
+    miss(16000);
+    resumed.set(30000);
+    miss(30000);
+    for (long at = 33000; at <= 60000; at += 3000) miss(at);
+    verify(nodes, never()).down("hel", true);
+    verify(media, never()).evacuate("hel");
+  }
+
+  @Test
+  void anAnswerEndsTheEpisode_complaintsOfTheFirstSilenceDoNotCountForTheNext() {
+    when(media.onNode("hel")).thenReturn(four);
+    answer(0);
+    miss(3000);
+    losses.lost("hel", "a", 5000);
+    losses.lost("hel", "b", 5000);
+    health.reassess(hel, 5000);
+    miss(6000);
+    // Узел ответил — эпизод кончился, хотя отметки «a» и «b» ещё живы.
+    answer(8000);
+    // Второе молчание с 14 с: окно жалоб с 9 с, отметки 5 с — старше.
+    for (long at = 14000; at <= 26000; at += 3000) miss(at);
+    verify(nodes, never()).down("hel", true);
+    verify(media, never()).evacuate("hel");
+  }
+
+  @Test
+  void unreachableAtTheSecondMissOfTheRealPollingCadence() {
+    when(media.onNode("hel")).thenReturn(four);
+    // Один промах — не «недоступен».
+    answer(0);
+    miss(3000);
+    answer(5000);
+    verify(nodes, never()).unreachable("hel", true);
+    // Второй промах через ≈ 3 с после первого — уже «недоступен»: новые встречи — мимо.
+    miss(8000);
+    verify(nodes, never()).unreachable("hel", true);
+    miss(11000);
+    verify(nodes).unreachable("hel", true);
+    verify(nodes, never()).down("hel", true);
+  }
+
+  // ——— Здоровье узла не смотрит на недоступность базы (06.12.2026) ———
+
+  /** Узел с настоящим пульсом на часах теста: пульс пишется на каждом опросе. */
+  final Heartbeat beat = new Heartbeat(now::get, () -> now.get() * 1_000_000L, 0);
+
+  final NodeHealth judged =
+      new NodeHealth(nodes, mock(MediaGateway.class), media, losses, registry, clock, beat);
+
+  void missBeating(long at) {
+    now.set(at);
+    beat.tick();
+    judged.observe(hel, (MediaGateway.NodeStats) null, at);
+  }
+
+  /**
+   * Пока объявлена недоступность базы, срок восстановления держится от «сейчас» — но полосу
+   * промахов узла это заново не начинает: иначе каждый промах начинал бы её снова, и мёртвый узел
+   * при мигающей базе не объявлялся бы мёртвым никогда. Полосу начинает заново только отмеченное
+   * возобновление ядра.
+   */
+  @Test
+  void aDatabaseOutageDoesNotRestartTheMissStreak(CapturedOutput output) {
+    when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
+    now.set(0);
+    beat.tick();
+    judged.observe(hel, ok, 0);
+    beat.outage();
+    for (long at = 3000; at <= 21000; at += 2000) missBeating(at);
+    verify(nodes, never()).down("hel", true);
+    missBeating(23000);
+    verify(nodes).down("hel", true);
+    assertThat(output).doesNotContain("starts over");
+  }
+
+  /**
+   * Отмеченное возобновление (простой процесса или конец отказа базы) — полоса заново, как было.
+   */
+  @Test
+  void aStampedResumeStillRestartsTheMissStreak(CapturedOutput output) {
+    when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
+    now.set(0);
+    beat.tick();
+    judged.observe(hel, ok, 0);
+    for (long at = 3000; at <= 21000; at += 2000) missBeating(at);
+    now.set(23000);
+    beat.tick();
+    beat.resume(23000);
+    missBeating(23000);
+    verify(nodes, never()).down("hel", true);
+    assertThat(output).containsOnlyOnce("starts over");
+    for (long at = 25000; at <= 43000; at += 2000) missBeating(at);
+    verify(nodes, never()).down("hel", true);
+    missBeating(45000);
+    verify(nodes).down("hel", true);
   }
 }

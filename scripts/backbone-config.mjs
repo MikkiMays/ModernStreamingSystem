@@ -21,6 +21,27 @@ export const BACKBONE_PORT = 7443;
 /** Что узел управления отдаёт медиаузлам: ядро (forward_auth сигналинга) и крюки (вебхуки LiveKit). */
 export const CONTROL_SERVICES = { core: 8080, hooks: 8090 };
 
+/**
+ * Порты служб узла управления по `.env` установки (05.12.2026). Крюки Caddy слушают `{$HOOKS_PORT:8090}`, а
+ * магистраль звала зашитые 8090: на установке с `HOOKS_PORT=18090` вебхуки узлов уходили в пустой порт
+ * (745 потерянных). Ядро своей переменной порта не имеет — остаётся 8080. Неверное значение — ошибка с именем
+ * переменной, а не тихий откат к 8090: тихий откат и был причиной. Читается так же, как его прочтёт Docker
+ * Compose из `.env`: пробелы по краям, `\r` строки Windows и одна пара одинаковых кавычек снимаются. Только здесь,
+ * а не в общем разборе `.env`: в других ключах — секреты, их байты менять нельзя.
+ */
+export function controlServices(env = {}) {
+  const raw = env.HOOKS_PORT;
+  if (raw === undefined) return { ...CONTROL_SERVICES };
+  let value = String(raw).trim();
+  const quoted = /^(["'])(.*)\1$/s.exec(value);
+  if (quoted) value = quoted[2];
+  if (value === "") return { ...CONTROL_SERVICES };
+  const hooks = Number(value);
+  if (!/^\d+$/.test(value) || hooks < 1 || hooks > 65535)
+    throw new Error(`HOOKS_PORT must be a port from 1 to 65535 (got ${JSON.stringify(raw)})`);
+  return { ...CONTROL_SERVICES, hooks };
+}
+
 /** Что медиаузел отдаёт узлу управления: Twirp/сигналинг SFU и метрики. */
 export const NODE_SERVICES = { livekit: 7880, metrics: 6789, node: 9100, gateway: 2019, probe: 9402 };
 
@@ -136,11 +157,14 @@ export function nodeBackbone(node, control) {
   });
 }
 
-/** Магистраль узла управления: отдаёт ядро и крюки, дозванивается до каждого медиаузла. */
-export function controlBackbone(control, nodes) {
+/**
+ * Магистраль узла управления: отдаёт ядро и крюки, дозванивается до каждого медиаузла.
+ * `env` — `.env` установки: из него порт крюков (`controlServices`).
+ */
+export function controlBackbone(control, nodes, env = {}) {
   return createBackbone({
     self: { id: control.id },
-    serves: CONTROL_SERVICES,
+    serves: controlServices(env),
     reaches: nodes.map((node) => ({ node: node.id, ip: node.ip, services: controlPorts(node.index) })),
   });
 }

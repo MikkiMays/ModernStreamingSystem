@@ -5,7 +5,9 @@ import {
   NODE_LOCAL,
   NODE_SERVICES,
   controlBackbone,
+  CONTROL_SERVICES,
   controlPorts,
+  controlServices,
   createBackbone,
   nodeBackbone,
   sni,
@@ -65,6 +67,30 @@ test('the control node serves core and hooks and reaches every media node on its
   assert.equal(config.apps.layer4.servers['livekit-msk'].listen[0], '127.0.0.1:22000');
   assert.equal(config.apps.layer4.servers['metrics-msk'].routes[0].handle[0].upstreams[0].tls.server_name, 'metrics.msk.cord');
   assert.deepEqual(config.apps.layer4.servers['probe-hel'].routes[0].handle[0].upstreams[0].dial, [`152.234.227.199:${BACKBONE_PORT}`]);
+});
+
+// Порт крюков — из `.env` установки (05.12.2026): зашитые 8090 при `HOOKS_PORT=18090` уводили вебхуки узлов в пустой порт.
+test('control services take the hooks port from the installation settings', () => {
+  assert.deepEqual(controlServices({ HOOKS_PORT: '18090' }), { core: 8080, hooks: 18090 });
+  assert.deepEqual(controlServices({}), { core: 8080, hooks: 8090 });
+  assert.deepEqual(controlServices({ HOOKS_PORT: '' }), CONTROL_SERVICES, 'an empty value is the default');
+  assert.deepEqual(controlServices({ HOOKS_PORT: '""' }), CONTROL_SERVICES, 'an empty quoted value too');
+  // Что Docker Compose принимает из `.env`, принимает и генератор: кавычки, пробелы по краям, `\r` (05.12.2026).
+  for (const quoted of ['"18090"', "'18090'", ' 18090 ', '18090\r'])
+    assert.deepEqual(controlServices({ HOOKS_PORT: quoted }), { core: 8080, hooks: 18090 }, JSON.stringify(quoted));
+  for (const bad of ['abc', '0', '65536', '80.5', '-1', '8090x', '"18090', '"18090\'', '"'])
+    assert.throws(() => controlServices({ HOOKS_PORT: bad }), /HOOKS_PORT/, bad);
+});
+
+test('the control backbone proxies hooks to the port the installation listens on', () => {
+  const config = controlBackbone({ id: 'fra', ip: '108.165.32.75' }, [], { HOOKS_PORT: '18090' });
+  const route = (name) => config.apps.layer4.servers.backbone.routes.find((r) => r.match[0].tls.sni[0] === name);
+  assert.deepEqual(route('hooks.fra.cord').handle[1].upstreams[0].dial, ['127.0.0.1:18090']);
+  assert.deepEqual(route('core.fra.cord').handle[1].upstreams[0].dial, ['127.0.0.1:8080']);
+  // Без настроек — прежние порты по умолчанию.
+  const plain = controlBackbone({ id: 'fra', ip: '108.165.32.75' }, []);
+  const hooks = plain.apps.layer4.servers.backbone.routes.find((r) => r.match[0].tls.sni[0] === 'hooks.fra.cord');
+  assert.deepEqual(hooks.handle[1].upstreams[0].dial, ['127.0.0.1:8090']);
 });
 
 test('duplicate local ports are refused', () => {

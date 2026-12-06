@@ -41,6 +41,7 @@ class MediaNodesTest {
     when(config.livekitUrl()).thenReturn("wss://one.example");
     when(config.livekitInternalUrl()).thenReturn("http://127.0.0.1:7880");
     when(config.publicUrl()).thenReturn("https://one.example");
+    when(config.recoverySeconds()).thenReturn(20);
     when(clock.millis()).thenAnswer(_ -> now.get());
     return config;
   }
@@ -398,6 +399,174 @@ class MediaNodesTest {
     calm(nodes, "hel");
     assertThat(nodes.saturated()).isFalse();
     assertThat(nodes.choose(null, List.of(hel12, fra41)).reason()).isEqualTo("default-measured");
+  }
+
+  // Убежище встречи с умершего узла: только узел, который её вместит (05.12.2026) ---------------
+
+  /** Узел с {@code participants} людьми и заданной долей ЦП: не горячий, пока ЦП ниже порога. */
+  static MediaNodes.Sample people(int participants, double cpu) {
+    return new MediaNodes.Sample(1, participants, cpu, 0, 10, 0.3, 0.3, 300);
+  }
+
+  @Test
+  void aRefugeMustSeatTheWholeMeetingTwoCoresSeatThirty() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(0, 0.05));
+    // hel: 2 ядра × 15 человек = 30 мест; 31 — не вмещает, а не «живой — значит годится».
+    assertThat(nodes.refuge("fra", 31)).isEmpty();
+    assertThat(nodes.refuge("fra", 3)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void aRefugeCountsThePeopleAlreadyOnTheNode() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(28, 0.2));
+    assertThat(nodes.hot("hel")).isFalse();
+    assertThat(nodes.refuge("fra", 3)).isEmpty();
+    assertThat(nodes.refuge("fra", 2)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void aRefugeReservesItsPeopleUntilTheMetricsSeeThem() throws Exception {
+    // Несколько встреч уезжают за один проход: каждая занимает свои места сразу, а не тогда, когда
+    // их люди дойдут до опроса, — иначе все судились бы по одному устаревшему снимку.
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(0, 0.05));
+    assertThat(nodes.refuge("fra", 12)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("fra", 18)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("fra", 1)).isEmpty();
+    // Резерв живёт окно восстановления; дальше — снимок узла.
+    now.addAndGet(20_000);
+    assertThat(nodes.refuge("fra", 1)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void aNodeWithoutNamedCoresFitsAnyMeetingAsBefore() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    // У fra ядра не названы: мерить места не по чему — подходит, как раньше.
+    nodes.load("fra", people(500, 0.2));
+    assertThat(nodes.refuge("hel", 1000)).map(MediaNode::id).contains("fra");
+  }
+
+  @Test
+  void evacueesWhoReachedThePollAreNotCountedTwice() throws Exception {
+    // Умер большой узел с встречами на 8, 10 и 12 человек; на малом (30 мест) уже 5.
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(5, 0.05));
+    assertThat(nodes.refuge("r8", "fra", 8)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r10", "fra", 10)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r12", "fra", 12)).isEmpty();
+    // Через опрос переехавшие видны на узле: 23, а не 23 по опросу и ещё 18 по резерву.
+    now.addAndGet(2_000);
+    nodes.load("hel", people(23, 0.05));
+    assertThat(nodes.occupied(nodes.resolve("hel"), now.get())).isEqualTo(23);
+    assertThat(nodes.refuge("r8b", "fra", 8)).isEmpty();
+    assertThat(nodes.refuge("r7", "fra", 7)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void evacueesWhoNeverArriveFreeTheirSeatsAfterTheRecoveryWindow() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(5, 0.05));
+    assertThat(nodes.refuge("r20", "fra", 20)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r6", "fra", 6)).isEmpty();
+    // Окно восстановления (20 с) кончилось: кто не пришёл, тот выпал — места снова свободны.
+    now.addAndGet(19_999);
+    assertThat(nodes.occupied(nodes.resolve("hel"), now.get())).isEqualTo(25);
+    now.addAndGet(1);
+    assertThat(nodes.occupied(nodes.resolve("hel"), now.get())).isEqualTo(5);
+    assertThat(nodes.refuge("r25", "fra", 25)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void aFailedMoveReleasesItsSeatsAtOnce() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(0, 0.05));
+    assertThat(nodes.refuge("r1", "fra", 28)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.refuge("r1", "fra", 28)).isEmpty();
+    // Переезд не состоялся: резерв снят, та же комната на следующем проходе садится сразу.
+    nodes.release("hel", "r1");
+    assertThat(nodes.refuge("r1", "fra", 28)).map(MediaNode::id).contains("hel");
+  }
+
+  @Test
+  void seatsOfEvacueesDoNotChangeThePlacementOfNewMeetings() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, REGISTRY);
+    var nodes = nodes(file);
+    nodes.load("hel", people(3, 0.2));
+    nodes.load("fra", cpu(0.2));
+    var hel = nodes.resolve("hel");
+    var before = nodes.predicted(hel, now.get(), 1);
+    var choice = nodes.decide("hel", List.of(hel12, fra41));
+    assertThat(nodes.refuge("r20", "fra", 20)).map(MediaNode::id).contains("hel");
+    assertThat(nodes.predicted(hel, now.get(), 1)).isEqualTo(before);
+    assertThat(nodes.decide("hel", List.of(hel12, fra41))).isEqualTo(choice);
+  }
+
+  static final String THREE =
+      REGISTRY.replace(
+          "\n]}",
+          """
+          ,
+            {"id":"ams","index":2,"title":{"ru":"Амстердам"},"rtcUrl":"wss://rtc-ams.callcord.ru",
+             "probeUrl":"https://ams.callcord.ru","stun":"stun:turn-ams.callcord.ru:3478",
+             "internalUrl":"http://127.0.0.1:22000","maxRooms":2,"enabled":true,"cores":8}
+          ]}""");
+
+  @Test
+  void aRefugeIsTheLeastLoadedOfTheLiveCoolNodesOtherThanTheDeadOne() throws Exception {
+    var file = dir.resolve("registry.json");
+    Files.writeString(file, THREE);
+    var nodes = nodes(file);
+    assertThat(nodes.all()).extracting(MediaNode::id).containsExactly("fra", "hel", "ams");
+    nodes.load("fra", people(0, 0.5));
+    nodes.load("ams", people(0, 0.1));
+    nodes.load("hel", people(0, 0.3));
+    // Все вмещают: наименее загруженный — ams.
+    assertThat(nodes.refuge("hel", 5)).map(MediaNode::id).contains("ams");
+    // Сам умерший узел — не убежище, даже самый свободный.
+    assertThat(nodes.refuge("ams", 5)).map(MediaNode::id).contains("hel");
+    // Горячий — нет.
+    nodes.load("ams", people(0, 0.9));
+    assertThat(nodes.hot("ams")).isTrue();
+    assertThat(nodes.refuge("hel", 5)).map(MediaNode::id).contains("fra");
+    calm(nodes, "ams");
+    nodes.load("ams", people(0, 0.1));
+    assertThat(nodes.refuge("hel", 5)).map(MediaNode::id).contains("ams");
+    // Мёртвый и недоступный по магистрали — нет.
+    nodes.down("ams", true);
+    assertThat(nodes.refuge("hel", 5)).map(MediaNode::id).contains("fra");
+    nodes.down("ams", false);
+    nodes.unreachable("ams", true);
+    assertThat(nodes.refuge("hel", 5)).map(MediaNode::id).contains("fra");
+    nodes.unreachable("ams", false);
+    // Снятый с размещения — нет.
+    Files.writeString(
+        file,
+        THREE.replace(
+            "\"maxRooms\":2,\"enabled\":true,\"cores\":8", "\"maxRooms\":2,\"enabled\":false"));
+    Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(2_000_000_000L));
+    now.addAndGet(MediaNodes.RELOAD_MS);
+    assertThat(nodes.resolve("ams").enabled()).isFalse();
+    assertThat(nodes.refuge("hel", 5)).map(MediaNode::id).contains("fra");
+    // Нет живых, кроме умершего, — убежища нет.
+    nodes.down("fra", true);
+    assertThat(nodes.refuge("hel", 1)).isEmpty();
   }
 
   @Test

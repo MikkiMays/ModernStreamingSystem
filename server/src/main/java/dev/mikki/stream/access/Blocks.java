@@ -5,6 +5,9 @@ import dev.mikki.stream.shared.Problem;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -24,6 +27,13 @@ import org.springframework.stereotype.Component;
  * перечитываются из базы раз в {@link #CACHE_MS} (ядро одно; второй экземпляр увидит чужой блок не
  * позже этого срока). Пустой список — самый частый случай — не стоит даже HMAC.
  *
+ * <p>НЕ ПЕРЕЧИТАЛСЯ — ДЕЙСТВУЕТ ПРЕЖНИЙ (06.12.2026). Отказ базы при перечитывании выходил из
+ * проверки исключением: 500 на каждый запрос и на каждое подключение к SFU, пока база не вернётся,
+ * — отказ базы закрывал сигналинг всем. Теперь действует прежний список (пустой, если его ещё не
+ * читали), следующая попытка — не раньше чем через {@link #RETRY_MS}, а не на каждом запросе, и
+ * перечитывает один запрос за раз: остальные проверяются по действующему списку и базу не ждут.
+ * Строка журнала — одна на весь отказ.
+ *
  * <p>АВТОБЛОК. Адрес, получивший {@code abuse.blocks.auto-block} отказов «слишком часто» за окно,
  * закрывается сам на {@code auto-block-term}. Считаются только отказы пределов <b>по адресу</b> —
  * те, что помечены у места отказа ({@link Problem#perAddress}): частота входов, новых встреч,
@@ -36,6 +46,9 @@ import org.springframework.stereotype.Component;
 public class Blocks {
   /** Как долго список активных блоков в памяти считается свежим. */
   public static final long CACHE_MS = 10_000;
+
+  /** Через сколько после отказа базы список пробуют перечитать снова. */
+  public static final long RETRY_MS = 2_000;
 
   public static final String IP = "ip";
   public static final String PROFILE = "profile";
@@ -59,8 +72,22 @@ public class Blocks {
   private final StreamProperties config;
   private final Clock clock;
   private final RateLimits limits;
-  private volatile Map<String, Long> active;
+
+  /** Действующий список: последний прочитанный; пустой — ещё не читали. */
+  private volatile Map<String, Long> active = Map.of();
+
+  /** Список прочитан и с тех пор не менялся здесь же ({@link #block}, {@link #lift}). */
+  private volatile boolean loaded;
+
   private volatile long loadedAt;
+
+  /** Когда перечитать в последний раз не удалось; {@code null} — удалось. */
+  private volatile Long failedAt;
+
+  /** Перечитывает один запрос за раз. */
+  private final ReentrantLock reload = new ReentrantLock();
+
+  private static final Logger log = LoggerFactory.getLogger(Blocks.class);
 
   public Blocks(
       JdbcClient jdbc, Secrets secrets, StreamProperties config, Clock clock, RateLimits limits) {
@@ -128,7 +155,7 @@ public class Blocks {
             block.expiresAt(),
             block.createdBy())
         .update();
-    active = null;
+    invalidate();
     return block;
   }
 
@@ -139,7 +166,7 @@ public class Blocks {
     found.ifPresent(
         b -> {
           jdbc.sql("UPDATE blocks SET lifted_at=? WHERE id=?").params(now, id).update();
-          active = null;
+          invalidate();
         });
     return found;
   }
@@ -194,22 +221,50 @@ public class Blocks {
         .update();
   }
 
+  /** Список изменён здесь же: следующий запрос перечитает его, база только что ответила. */
+  private void invalidate() {
+    loaded = false;
+    failedAt = null;
+  }
+
+  private boolean fresh(long now) {
+    return loaded && now - loadedAt < CACHE_MS && now >= loadedAt;
+  }
+
+  /** Отказ был недавно: следующая попытка — не раньше {@link #RETRY_MS}. */
+  private boolean backingOff(long now) {
+    var failed = failedAt;
+    return failed != null && now >= failed && now - failed < RETRY_MS;
+  }
+
   private Map<String, Long> current(long now) {
-    var cached = active;
-    if (cached != null && now - loadedAt < CACHE_MS && now >= loadedAt) return cached;
-    var loaded = new HashMap<String, Long>();
-    jdbc.sql(
-            "SELECT kind, subject, MAX(expires_at) FROM blocks WHERE lifted_at IS NULL AND"
-                + " expires_at>? GROUP BY kind, subject")
-        .param(now)
-        .query(
-            (rs, i) -> {
-              loaded.put(rs.getString(1) + ":" + rs.getString(2), rs.getLong(3));
-              return null;
-            })
-        .list();
-    active = Map.copyOf(loaded);
-    loadedAt = now;
+    if (fresh(now) || backingOff(now) || !reload.tryLock()) return active;
+    try {
+      if (fresh(now) || backingOff(now)) return active;
+      var rows = new HashMap<String, Long>();
+      jdbc.sql(
+              "SELECT kind, subject, MAX(expires_at) FROM blocks WHERE lifted_at IS NULL AND"
+                  + " expires_at>? GROUP BY kind, subject")
+          .param(now)
+          .query(
+              (rs, i) -> {
+                rows.put(rs.getString(1) + ":" + rs.getString(2), rs.getLong(3));
+                return null;
+              })
+          .list();
+      active = Map.copyOf(rows);
+      loadedAt = now;
+      loaded = true;
+      failedAt = null;
+    } catch (RuntimeException e) {
+      if (failedAt == null)
+        log.warn(
+            "Block list could not be reloaded, the previous one stays in force: {}",
+            e.getClass().getSimpleName());
+      failedAt = now;
+    } finally {
+      reload.unlock();
+    }
     return active;
   }
 

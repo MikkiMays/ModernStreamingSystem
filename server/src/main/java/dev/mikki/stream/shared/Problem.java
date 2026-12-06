@@ -57,6 +57,17 @@ public class Problem extends RuntimeException {
     return new Problem(403, "FORBIDDEN", "Доступ закрыт или отозван");
   }
 
+  /**
+   * Сбой у нас, а не отказ: «звонок временно недоступен, попробуйте через минуту» ({@code
+   * MEDIA_UNAVAILABLE}, 503). Клиент 5xx повторяет, а 401/403 считает окончательными — поэтому сбой
+   * проверки (база не ответила, запрос вышел по времени) не должен выглядеть как {@link #forbidden}
+   * (05.12.2026, задача 5).
+   */
+  public static Problem unavailable() {
+    return new Problem(
+        503, "MEDIA_UNAVAILABLE", "Звонок временно недоступен. Попробуйте через минуту");
+  }
+
   public static Problem conflict(String code, String message) {
     return new Problem(409, code, message);
   }

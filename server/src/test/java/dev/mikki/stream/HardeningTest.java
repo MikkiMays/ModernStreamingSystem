@@ -75,6 +75,8 @@ class HardeningTest {
   @Autowired RoomSocket socket;
   @Autowired TransactionTemplate tx;
   @Autowired WebApplicationContext web;
+  @Autowired dev.mikki.stream.api.BlockGuard guard;
+  @Autowired dev.mikki.stream.access.Blocks blocks;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
   @MockitoBean Clock clock;
@@ -376,6 +378,101 @@ class HardeningTest {
                 .header("Authorization", "forged.pass"))
         .andExpect(status().isTooManyRequests())
         .andExpect(jsonPath("$.code").value("RATE_LIMITED"));
+  }
+
+  // Автоблок адреса --------------------------------------------------------------------------
+
+  /** Запрос к ядру с фильтром блоков: отказы пределов по адресу он передаёт автоблоку. */
+  MockMvc guarded() {
+    return MockMvcBuilders.webAppContextSetup(web).addFilters(guard).build();
+  }
+
+  /**
+   * Тело {@code multipart/form-data} без границы (05.12.2026, задача 7): Tomcat на разборе такого
+   * запроса бросает из {@code getParts()} — раньше это был необработанный 500. Ядро multipart не
+   * принимает вовсе, так что это ошибка клиента — 400, и никогда не {@code X-Cord-Core}: этот
+   * заголовок шлюз читает как «проверка сигналинга не состоялась по вине ядра».
+   */
+  @Test
+  void aBrokenMultipartBodyIsAClientErrorNotTheCoreBeingUnavailable() throws Exception {
+    org.springframework.test.web.servlet.RequestBuilder broken =
+        context -> {
+          var request =
+              new org.springframework.mock.web.MockHttpServletRequest(
+                  context, "GET", "/internal/signaling-auth") {
+                @Override
+                public Collection<jakarta.servlet.http.Part> getParts() {
+                  throw new IllegalStateException("no multipart boundary was found");
+                }
+              };
+          request.setContentType("multipart/form-data");
+          request.addHeader("X-Internal-Secret", config.internalSecret());
+          request.addHeader("X-Real-IP", ip());
+          request.addHeader("X-Media-Token", "not-a-token");
+          return request;
+        };
+    guarded()
+        .perform(broken)
+        .andExpect(status().isBadRequest())
+        .andExpect(header().doesNotExist("X-Cord-Core"));
+  }
+
+  /**
+   * Предел подключений сигналинга — не повод для автоблока (05.12.2026, задача 5). Массовое
+   * переподключение офиса за одним NAT (узел перезапустился, сеть мигнула) упирается в предел
+   * адреса — и раньше за десяток таких отказов адрес закрывался на полчаса целиком: весь офис
+   * оставался без звонков. Предел остаётся: шестьдесят первое подключение за минуту — 429.
+   */
+  @Test
+  void signalingLimitRefusalsDoNotCloseTheAddress() throws Exception {
+    var mvc = guarded();
+    var office = ip();
+    for (int i = 0; i < 60; i++)
+      mvc.perform(
+              get("/internal/signaling-auth")
+                  .header("X-Internal-Secret", config.internalSecret())
+                  .header("X-Real-IP", office)
+                  .header("X-Media-Token", "not-a-token"))
+          .andExpect(status().isForbidden());
+    for (int i = 0; i < 100; i++)
+      mvc.perform(
+              get("/internal/signaling-auth")
+                  .header("X-Internal-Secret", config.internalSecret())
+                  .header("X-Real-IP", office)
+                  .header("X-Media-Token", "not-a-token"))
+          .andExpect(status().isTooManyRequests())
+          .andExpect(jsonPath("$.code").value("RATE_LIMITED"));
+    assertThat(blocks.blockedUntil(office, null)).isEmpty();
+  }
+
+  /**
+   * А предел входов — по-прежнему повод: одиннадцатый отказ «слишком часто» с одного адреса за
+   * десять минут закрывает адрес сам.
+   */
+  @Test
+  void joinLimitRefusalsStillCloseTheAddress() throws Exception {
+    var mvc = guarded();
+    var script = ip();
+    var body = Json.write(Map.of("commandId", UUID.randomUUID(), "invite", "x", "name", "Скрипт"));
+    for (int i = 0; i < config.abuse().perIp().admissions().count(); i++)
+      mvc.perform(
+              from(post("/api/v1/rooms/{id}/join", UUID.randomUUID()), script)
+                  .contentType("application/json")
+                  .content(body))
+          .andExpect(r -> assertThat(r.getResponse().getStatus()).isNotEqualTo(429));
+    for (int i = 0; i < 10; i++)
+      mvc.perform(
+              from(post("/api/v1/rooms/{id}/join", UUID.randomUUID()), script)
+                  .contentType("application/json")
+                  .content(body))
+          .andExpect(status().isTooManyRequests());
+    assertThat(blocks.blockedUntil(script, null)).isEmpty();
+    mvc.perform(
+            from(post("/api/v1/rooms/{id}/join", UUID.randomUUID()), script)
+                .contentType("application/json")
+                .content(body))
+        .andExpect(status().isTooManyRequests());
+    assertThat(blocks.blockedUntil(script, null)).isPresent();
   }
 
   // Сокет событий ----------------------------------------------------------------------------

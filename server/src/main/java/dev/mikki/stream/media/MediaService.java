@@ -4,13 +4,16 @@ import static dev.mikki.stream.room.RoomState.Status.*;
 
 import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
+import com.auth0.jwt.exceptions.JWTVerificationException;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.nodes.LossReports;
 import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.shared.Problem;
 import java.util.*;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -23,6 +26,10 @@ public class MediaService {
   private final MediaNodes nodes;
   private final LossReports losses;
   private final TransactionTemplate tx;
+
+  /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
+  private final Heartbeat heartbeat;
+
   private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MediaService.class);
 
   public MediaService(
@@ -32,7 +39,9 @@ public class MediaService {
       StreamProperties config,
       MediaNodes nodes,
       LossReports losses,
-      TransactionTemplate tx) {
+      TransactionTemplate tx,
+      Heartbeat heartbeat) {
+    this.heartbeat = heartbeat;
     this.nodes = nodes;
     this.tx = tx;
     this.losses = losses;
@@ -86,39 +95,108 @@ public class MediaService {
    * {@code node} — узел, принявший сокет ({@code X-Media-Node} от его шлюза, R195): токен комнаты
    * открывает сигналинг только на узле этой комнаты. Пусто — шлюз старый или узел управления: тогда
    * проверяется, что комната и правда на узле управления.
+   *
+   * <p>ОТКАЗ — 403, СБОЙ — 503 (05.12.2026, задача 5). Раньше любое исключение здесь, включая отказ
+   * базы, становилось 403 «доступ отозван», а SDK клиента 401/403 считает окончательным и завершает
+   * встречу (5xx — повторяет): минута без базы выкидывала из звонка всех, кто в эту минуту
+   * переподключался. Теперь отказ доступа — {@link Problem} проверок (в том числе 410 {@code
+   * SESSION_ENDED} — наружу он и раньше шёл как 403, шлюз отдаёт ответ ядра клиенту как есть) и
+   * негодный токен — по-прежнему 403; сбой базы — {@link Problem#unavailable}. Строка журнала о
+   * сбое — не чаще раза в {@link #SIGNALING_WARN_MS}: при отказе базы переподключается весь сервер.
+   *
+   * <p>СБОЙ — ТОЛЬКО БАЗЫ (06.12.2026). 503 с пометкой «проверить не могу» шлюз пропускает к SFU
+   * без пропуска ядра, поэтому его дают только сбои инфраструктуры: доступа к данным ({@link
+   * DataAccessException} — отказ и таймаут базы, соединение не получено, замок не дался) и
+   * транзакций ({@link TransactionException}). Своих исключений недоступности у чтения комнаты и у
+   * реестра узлов нет: комната читается через JDBC, реестр — из файла, и при битом файле остаётся
+   * прежний список. Любое другое исключение — ошибка в самой проверке: необработанная ошибка (500)
+   * без пометки, в журнал — {@code error}, не чаще раза в {@link #SIGNALING_WARN_MS}.
    */
   public void authorizeSignaling(String rawToken, String node) {
     try {
-      var jwt =
-          JWT.require(Algorithm.HMAC256(config.livekitSecret()))
-              .withIssuer(config.livekitKey())
-              .build()
-              .verify(rawToken);
-      var grants = jwt.getClaim("video").asMap();
-      if (grants == null || !Boolean.TRUE.equals(grants.get("roomJoin"))) throw Problem.forbidden();
-      var room = rooms.read((String) grants.get("room"));
-      var member = room.members.get(jwt.getSubject());
-      if (member == null) throw Problem.forbidden();
-      rooms.requireActive(room, member);
-      var expected = nodes.resolve(room.mediaNode).id();
-      var actual = node == null || node.isBlank() ? nodes.control().id() : node;
-      if (!expected.equals(actual)) throw Problem.forbidden();
-      var sources = grants.get("canPublishSources");
-      if (!(sources instanceof List<?> requested)
-          || !MediaGateway.sources(member.screen).containsAll(requested)) throw Problem.forbidden();
-      if (Boolean.TRUE.equals(grants.get("roomAdmin"))
-          || Boolean.TRUE.equals(grants.get("canPublishData"))) throw Problem.forbidden();
-    } catch (Exception e) {
+      checkSignaling(rawToken, node);
+    } catch (Problem | JWTVerificationException refused) {
       throw Problem.forbidden();
+    } catch (DataAccessException | TransactionException e) {
+      long now = System.currentTimeMillis();
+      if (now - signalingFailureWarnedAt >= SIGNALING_WARN_MS) {
+        signalingFailureWarnedAt = now;
+        log.warn(
+            "Signaling check failed, answering 503: {}: {}",
+            e.getClass().getSimpleName(),
+            e.getMessage());
+      }
+      throw Problem.unavailable();
+    } catch (RuntimeException e) {
+      long now = System.currentTimeMillis();
+      if (now - signalingErrorLoggedAt >= SIGNALING_WARN_MS) {
+        signalingErrorLoggedAt = now;
+        log.error("Signaling check broke, answering 500: {}", e.getClass().getName(), e);
+      }
+      // Обёртка — чтобы ответ был 500 при любом исключении: IllegalArgumentException, например,
+      // разбор ошибок ядра иначе отвечает 400.
+      throw new IllegalStateException("Signaling check failed", e);
     }
   }
 
+  /** Не чаще раза в столько — строка журнала о сбое проверки сигналинга. */
+  private static final long SIGNALING_WARN_MS = 10_000;
+
+  private volatile long signalingFailureWarnedAt;
+
+  /** Когда в последний раз писали в журнал об ошибке в самой проверке. */
+  private volatile long signalingErrorLoggedAt;
+
   /**
-   * Узел умер (R195, {@code NodeHealth}): каждая открытая встреча этого узла переезжает на лучший
-   * живой. Люди на связи помечаются {@code RECOVERING} с обычным окном восстановления — их медиа
-   * пропало вместе с узлом, и клиенты в этом окне берут новый токен ({@code /token}) с адресом
-   * нового узла. Ссылка, чат, права — не меняются. Мёртвый узел уже исключён из выбора, поэтому
-   * {@code choose(null)} даст другой; если живых нет вовсе — комнаты остаются на месте.
+   * Сама проверка пропуска. Отказ доступа — {@link Problem} или ошибка разбора токена ({@link
+   * JWTVerificationException}); поля, которых нет или они не того вида, — тоже отказ, а не сбой: в
+   * том числе список источников с {@code null} или не строкой внутри (06.12.2026).
+   */
+  private void checkSignaling(String rawToken, String node) {
+    var jwt =
+        JWT.require(Algorithm.HMAC256(config.livekitSecret()))
+            .withIssuer(config.livekitKey())
+            .build()
+            .verify(rawToken);
+    var grants = jwt.getClaim("video").asMap();
+    if (grants == null || !Boolean.TRUE.equals(grants.get("roomJoin"))) throw Problem.forbidden();
+    if (!(grants.get("room") instanceof String roomId) || jwt.getSubject() == null)
+      throw Problem.forbidden();
+    var room = rooms.read(roomId);
+    var member = room.members.get(jwt.getSubject());
+    if (member == null) throw Problem.forbidden();
+    rooms.requireActive(room, member);
+    var expected = nodes.resolve(room.mediaNode).id();
+    var actual = node == null || node.isBlank() ? nodes.control().id() : node;
+    if (!expected.equals(actual)) throw Problem.forbidden();
+    var sources = grants.get("canPublishSources");
+    if (!(sources instanceof List<?> requested)
+        || !requested.stream().allMatch(String.class::isInstance)
+        || !MediaGateway.sources(member.screen).containsAll(requested)) throw Problem.forbidden();
+    if (Boolean.TRUE.equals(grants.get("roomAdmin"))
+        || Boolean.TRUE.equals(grants.get("canPublishData"))) throw Problem.forbidden();
+  }
+
+  /**
+   * Узел умер (R195, {@code NodeHealth}): каждая открытая встреча этого узла переезжает на живой
+   * узел, который её вместит ({@link MediaNodes#refuge}). Люди на связи помечаются {@code
+   * RECOVERING} с обычным окном восстановления — их медиа пропало вместе с узлом, и клиенты в этом
+   * окне берут новый токен ({@code /token}) с адресом нового узла. Ссылка, чат, права — не
+   * меняются.
+   *
+   * <p>НЕ ВМЕЩАЕТ НИКТО — ВСТРЕЧА ОСТАЁТСЯ (05.12.2026). Раньше годился любой живой не горячий узел
+   * ({@code choose(null)}, выбор для новой встречи, без её размера), и встреча на 12 человек
+   * уезжала на узел в 2 vCPU: все переподключались туда, где их не вынести. Теперь — только узел с
+   * местами для всех её людей ({@link #people}); нет такого — комната стоит на месте, а проход
+   * повторяется каждым опросом, пока узел мёртв, и увезёт её, как только место найдётся. Места
+   * переехавшей встречи узел резервирует сразу: следующая комната того же прохода судится уже с
+   * ними. Журнал «остаётся» — не чаще раза в {@link #STAY_WARN_MS} на комнату, а не раз в 2 с.
+   *
+   * <p>ПОРЯДОК — ПО РАЗМЕРУ. Комнаты узла собираются сначала и идут от большей к меньшей, при
+   * равенстве — по id: первой на редкие места претендует самая большая встреча, и исход не зависит
+   * от того, в каком порядке база отдала строки. Переезд не состоялся (комнату успели закрыть или
+   * перенести, или он упал) — резерв её мест снимается сразу, иначе он держал бы места от неё же на
+   * следующем проходе; падение одной комнаты не останавливает переезд остальных.
    *
    * <p>Каждая комната — в своей транзакции через {@link #tx}: вызов {@link #moveRoom} изнутри бина
    * идёт мимо прокси, {@code @Transactional} там не сработал бы, и замок строки ({@code FOR
@@ -126,16 +204,68 @@ public class MediaService {
    * затирался бы сохранением переезда (или наоборот).
    */
   public void evacuate(String nodeId) {
-    for (var candidate : repository.all()) {
-      if (candidate.closedAt != null || !nodes.resolve(candidate.mediaNode).id().equals(nodeId))
-        continue;
-      var target = nodes.choose(null).node();
-      if (target.id().equals(nodeId)) {
-        log.warn("room {} stays on dead node {}: no other node is alive", candidate.id, nodeId);
+    long now = rooms.now();
+    stayWarnedAt.values().removeIf(at -> now < at || now - at >= STAY_WARN_MS);
+    record Stranded(String id, int people) {}
+    var stranded = new ArrayList<Stranded>();
+    for (var candidate : repository.all())
+      if (candidate.closedAt == null && nodes.resolve(candidate.mediaNode).id().equals(nodeId))
+        stranded.add(new Stranded(candidate.id, people(candidate)));
+    stranded.sort(Comparator.comparingInt(Stranded::people).reversed().thenComparing(Stranded::id));
+    for (var room : stranded) {
+      var target = nodes.refuge(room.id(), nodeId, room.people());
+      if (target.isEmpty()) {
+        warnOnce(
+            room.id(),
+            now,
+            "room {} stays on dead node {}: no node fits {} people",
+            room.id(),
+            nodeId,
+            room.people());
         continue;
       }
-      tx.executeWithoutResult(status -> moveRoom(candidate.id, nodeId, target.id()));
+      var to = target.get().id();
+      boolean moved = false;
+      try {
+        moved = Boolean.TRUE.equals(tx.execute(status -> moveRoom(room.id(), nodeId, to)));
+      } catch (RuntimeException e) {
+        warnOnce(
+            room.id(),
+            now,
+            "room {} failed to move from dead node {} to {}: {}: {}",
+            room.id(),
+            nodeId,
+            to,
+            e.getClass().getSimpleName(),
+            e.getMessage());
+      }
+      if (moved) stayWarnedAt.remove(room.id());
+      else nodes.release(to, room.id());
     }
+  }
+
+  /** Журнал о комнате — не чаще раза в {@link #STAY_WARN_MS}: проход идёт раз в 2 с. */
+  private void warnOnce(String room, long now, String message, Object... args) {
+    if (stayWarnedAt.putIfAbsent(room, now) == null) log.warn(message, args);
+  }
+
+  /** Журнал «встреча остаётся на мёртвом узле» — не чаще раза в столько на комнату. */
+  public static final long STAY_WARN_MS = 60_000;
+
+  /** Когда о комнате последний раз сказано «остаётся на мёртвом узле». */
+  private final Map<String, Long> stayWarnedAt = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * Люди встречи на медиа: на связи и восстанавливающие связь — их медиа было на узле, и им туда же
+   * переподключаться. Музыкальный бот — тоже: SFU несёт его поток, как любой другой.
+   */
+  static int people(RoomState room) {
+    return (int) room.members.values().stream().filter(MediaService::onMedia).count();
+  }
+
+  /** Медиа участника на узле: на связи или восстанавливает связь. */
+  private static boolean onMedia(RoomState.Member member) {
+    return member.mediaAllowed() && (member.status == CONNECTED || member.status == RECOVERING);
   }
 
   /**
@@ -168,25 +298,33 @@ public class MediaService {
     for (var room : repository.all()) {
       if (room.closedAt != null || !nodes.resolve(room.mediaNode).id().equals(nodeId)) continue;
       for (var member : room.members.values()) {
-        if (!member.human()) continue;
+        if (!member.human() || !onMedia(member)) continue;
         if (member.status == CONNECTED) connected.add(member.id);
-        else if (member.status == RECOVERING) recovering.add(member.id);
+        else recovering.add(member.id);
       }
     }
     return new People(connected, recovering);
   }
 
+  /** {@code false} — комнату успели закрыть или перенести, переезда не было. */
   @Transactional
-  public void moveRoom(String roomId, String from, String to) {
+  public boolean moveRoom(String roomId, String from, String to) {
     var room = rooms.lock(roomId);
-    if (room.closedAt != null || !nodes.resolve(room.mediaNode).id().equals(from)) return;
+    if (room.closedAt != null || !nodes.resolve(room.mediaNode).id().equals(from)) return false;
     reassign(room, from, to, "dead");
+    return true;
   }
 
   /**
    * Переназначить комнату на узел {@code to}: люди на связи — в {@code RECOVERING}, клиенты по
    * росту {@code mediaMoves} берут новый токен и приходят на новый узел ({@code session.ts
    * relocate}).
+   *
+   * <p>КТО УЖЕ ВОССТАНАВЛИВАЕТ СВЯЗЬ — ТОЖЕ ЦЕЛОЕ ОКНО (06.12.2026). Узел объявляется мёртвым не
+   * сразу (правило одного человека ждёт 20 с), и тот, кого узел потерял, к переезду уже в {@code
+   * RECOVERING} со сроком, назначенным до него. Срок оставался прежним, и на переход к новому узлу
+   * у человека оставались секунды. Теперь его срок — не раньше целого окна от переезда; срок дальше
+   * этого не укорачивается.
    */
   private void reassign(RoomState room, String from, String to, String why) {
     room.mediaNode = to;
@@ -197,7 +335,11 @@ public class MediaService {
         member.status = RECOVERING;
         member.recoveryDeadline = deadline;
         member.mediaSid = null;
-      }
+      } else if (member.status == RECOVERING)
+        member.recoveryDeadline =
+            member.recoveryDeadline == null
+                ? deadline
+                : Math.max(member.recoveryDeadline, deadline);
     log.warn("room {} moved from {} ({}) to {}", room.id, from, why, to);
     rooms.moved(room, from, to, why);
     rooms.emit(room, "room.changed", Contracts.EventPayload.changed());
@@ -251,7 +393,9 @@ public class MediaService {
     var room = rooms.lock(roomId);
     var member = room.members.get(participantId);
     if (member == null || !member.mediaAllowed() || occurredAt <= member.observedAt) return;
-    if (member.recoveryDeadline != null && rooms.now() >= member.recoveryDeadline) return;
+    // Срок — как он действует сейчас (`Heartbeat`): вернувшийся в окно, выданное после простоя
+    // ядра, должен быть услышан, хотя записанный срок уже вышел.
+    if (member.recoveryDeadline != null && lapsed(member.recoveryDeadline, rooms.now())) return;
     if (type.equals("participant_joined")) {
       if (member.clientReportedLoss) return;
       // Вошёл в SFU заново — здоров: отметка беды (Р-105) снимается, даже если `media.restored`
@@ -273,6 +417,11 @@ public class MediaService {
     member.observedAt = occurredAt;
     rooms.emit(room, "room.changed", Contracts.EventPayload.changed());
     repository.save(room, rooms.now());
+  }
+
+  /** Вышел ли срок — действующий, а не записанный: после простоя ядра он позже. */
+  private boolean lapsed(long stored, long now) {
+    return now >= heartbeat.deadline(stored, now);
   }
 
   /** Reconcile publications from clients that predate the explicit screen.started command. */
@@ -316,7 +465,11 @@ public class MediaService {
       if (observedAt <= member.observedAt) continue;
       member.observedAt = observedAt;
       if (member.mediaAllowed()) {
-        if (member.recoveryDeadline != null && rooms.now() >= member.recoveryDeadline) {
+        // Срок — как он действует сейчас, а не как записан (05.12.2026, `Heartbeat`). Сверка идёт
+        // на своём потоке и после простоя ядра успевала раньше прохода сроков: выводила по сроку,
+        // вышедшему, пока ядро стояло, — даже тех, кого SFU видит: эта проверка стоит первой.
+        long now = rooms.now();
+        if (member.recoveryDeadline != null && lapsed(member.recoveryDeadline, now)) {
           member.status = EXPIRED;
           member.screen = false;
           member.generation++;
@@ -339,7 +492,9 @@ public class MediaService {
           */
           boolean stale =
               member.recoveryDeadline != null
-                  && rooms.now() > member.recoveryDeadline - config.recoverySeconds() * 500L;
+                  && now
+                      > heartbeat.deadline(member.recoveryDeadline, now)
+                          - config.recoverySeconds() * 500L;
           if (member.status != CONNECTED && (!member.clientReportedLoss || stale)) {
             // Снова на связи по SFU — и для отказа узла (Р-105) он больше не в беде.
             losses.restored(member.id);

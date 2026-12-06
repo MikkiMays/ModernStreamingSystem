@@ -373,8 +373,13 @@ public class RoomState {
    *
    * <p>Восстановление связи (RECOVERING) и ожидание у двери (WAITING) — это участие: человек всё
    * ещё во встрече. Вышедший срок восстановления — уже нет, даже если уборка до него не дошла.
+   *
+   * @param effective срок, как он действует сейчас, по записанному: после простоя ядра он позже
+   *     записанного ({@link Heartbeat#deadline}), и человек, которому дано новое окно, всё ещё во
+   *     встрече
    */
-  public boolean engages(String profileHash, long now) {
+  public boolean engages(
+      String profileHash, long now, java.util.function.LongUnaryOperator effective) {
     return closedAt == null
         && members.values().stream()
             .anyMatch(
@@ -382,7 +387,8 @@ public class RoomState {
                     m.human()
                         && profileHash.equals(profiles.get(m.id))
                         && m.occupiesSeat()
-                        && (m.recoveryDeadline == null || now < m.recoveryDeadline));
+                        && (m.recoveryDeadline == null
+                            || now < effective.applyAsLong(m.recoveryDeadline)));
   }
 
   public enum Status {

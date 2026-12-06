@@ -63,22 +63,133 @@
 # host as well. In simple and ip mode RTC_HOST equals APP_HOST and the @rtc site below
 # is never reached; the app block has to carry /rtc itself or signaling would fall
 # through to the SPA handler and return index.html to the SFU client.
+#
+# Без ядра сигналинг не ждёт (05.12.2026, задача 7). Раньше это был `forward_auth`: ядро замёрзло, перезапускается
+# или недоступно — и никто не восстанавливал сигналинг, хотя медиа шло. Теперь проверка — развёрнутой формой
+# `reverse_proxy`, по правилам:
+# - к SFU идут: пропуск ядра (2xx); явное «проверить не могу» от ядра (503 и `X-Cord-Core: unavailable` — ядро ставит
+#   его только на сбое самой проверки); ядро не ответило вовсе — отказ соединения, обрыв (502) или молчание дольше
+#   2 с (504). В двух последних случаях в ответе — `X-Cord-Auth: skipped`;
+# - любой другой ответ ядра — 3xx, 4xx, прочие 5xx — отказ: клиенту как есть, SFU его не видит;
+# - шлюз отвергает сам, не спрашивая ни ядро, ни SFU: метод не GET, HEAD или OPTIONS (405), запрос с телом (400),
+#   токен в параметре, который не JWT или длиннее 4096 (403);
+# - у токена сигналинга один источник (06.12.2026): параметр, если он есть, иначе заголовок — и ядро, и SFU видят
+#   одно и то же;
+# - ядру уходит только то, что ему нужно для пропуска, токен — только в `X-Media-Token`, без строки запроса.
+# Граница: пока ядро не отвечает или само говорит, что проверить не может (у живого ядра лежит база), участник, у
+# которого отозвали доступ, проходит к SFU, если жив его токен LiveKit, — SFU сам проверяет подпись, срок и комнату,
+# а токен живёт не больше 10 минут. Сверки узла (`X-Media-Node`) и предела подключений по адресу в это окно нет.
+# Вернувшись, ядро сверкой с SFU убирает тех, кому быть во встрече нельзя.
+# Так же — на медиаузле (`infra/Caddyfile.node`). Ошибки соединения ловит `signaling_errors` — он импортируется на
+# уровне сайта. Проверка — `infra/caddy-node-test.sh`.
 (signaling) {
 	@signaling path /rtc /rtc/*
 	handle @signaling {
 		header >Access-Control-Allow-Origin {$PUBLIC_URL}
-		forward_auth 127.0.0.1:8080 {
-			uri /internal/signaling-auth
-			header_up X-Internal-Secret {$INTERNAL_SECRET}
-			# Предел подключений сигналинга считается по адресу клиента (A12 docs/abuse-model.md).
-			header_up X-Real-IP {remote_host}
-			header_up X-Media-Token {query.access_token}
-			# Узел, принявший сокет (R195): ядро сверяет его с узлом комнаты. На узле управления — NODE_ID
-			# из .env; пусто — ядро считает узел управляющим.
-			header_up X-Media-Node {$NODE_ID}
-			header_up -X-Forwarded-Uri
+		route {
+			# Что шлюз отвергает сам, не спрашивая ни ядро, ни SFU:
+			# - метод не GET, HEAD или OPTIONS — 405;
+			# - тело (Content-Length больше нуля или chunked) — 400: у подключения сигналинга тела не бывает;
+			# - токен в параметре, который не JWT (три части) или длиннее 4096, — 403. Пустой или отсутствующий — решает ядро.
+			@other_method not method GET HEAD OPTIONS
+			respond @other_method 405
+			@with_body {
+				header Content-Length *
+				not header Content-Length 0
+			}
+			respond @with_body 400
+			@chunked header Transfer-Encoding *
+			respond @chunked 400
+			@malformed_token expression `{query.access_token} != "" && (size({query.access_token}) > 4096 || !{query.access_token}.matches(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$"))`
+			respond @malformed_token 403
+			# У токена сигналинга один источник: параметр, если он есть, иначе заголовок — и ядро, и SFU видят одно и то
+			# же. Поэтому при непустом параметре Authorization клиента убирается до обоих прокси (и до пропуска из
+			# handle_errors); нет параметра — заголовок идёт обоим как есть.
+			@token_in_query expression `{query.access_token} != ""`
+			request_header @token_in_query -Authorization
+			# Этап «auth»: ошибка до ответа ядра (не дозвонились, оборвалось, молчит) — в `signaling_errors`.
+			vars cord_signaling auth
+			reverse_proxy 127.0.0.1:8080 {
+				method GET
+				# `?` в конце — адрес без запроса: токен идёт ядру только в X-Media-Token, не в строке запроса.
+				rewrite /internal/signaling-auth?
+				header_up X-Internal-Secret {$INTERNAL_SECRET}
+				# Предел подключений сигналинга считается по адресу клиента (A12 docs/abuse-model.md).
+				header_up X-Real-IP {remote_host}
+				header_up X-Media-Token {query.access_token}
+				# Узел, принявший сокет (R195): ядро сверяет его с узлом комнаты. На узле управления — NODE_ID
+				# из .env; пусто — ядро считает узел управляющим.
+				header_up X-Media-Node {$NODE_ID}
+				header_up X-Forwarded-Method {method}
+				# Ядру — только то, что ему нужно для пропуска: секрет шлюза, адрес, токен, узел, Authorization (если токена
+				# нет в параметре), Origin и X-Cord-Profile (их читают фильтры ядра). Тела, рукопожатия WebSocket,
+				# согласования содержимого и прочих заголовков клиента ядро в этом запросе не видит; SFU получает их все.
+				header_up -X-Forwarded-Uri
+				header_up -X-Cord-Auth
+				header_up -X-Cord-Core
+				header_up -X-Service-Secret
+				header_up -X-Cord-Actor
+				header_up -Content-Type
+				header_up -Content-Length
+				header_up -Content-Encoding
+				header_up -Transfer-Encoding
+				header_up -Expect
+				header_up -Connection
+				header_up -Upgrade
+				header_up -HTTP2-Settings
+				header_up -Sec-WebSocket-*
+				header_up -Cookie
+				header_up -Range
+				header_up -If-*
+				header_up -Accept
+				header_up -Accept-Encoding
+				header_up -Accept-Language
+				transport http {
+					dial_timeout 1s
+					response_header_timeout 2s
+					# Иначе транспорт сам допишет ядру Accept-Encoding: gzip.
+					compression off
+				}
+				@allowed status 2xx
+				handle_response @allowed {
+					vars cord_signaling sfu
+				}
+				# Ответ ядра ведёт к SFU без пропуска только как явное «проверить не могу»: 503 и X-Cord-Core: unavailable
+				# (ядро ставит его только на сбое самой проверки). Любой другой ответ — 3xx, 4xx, прочие 5xx — отказ: клиенту
+				# как есть, SFU его не видит.
+				@unavailable {
+					status 503
+					header X-Cord-Core unavailable
+				}
+				handle_response @unavailable {
+					header X-Cord-Auth skipped
+					vars cord_signaling sfu
+				}
+			}
+			reverse_proxy 127.0.0.1:7880
 		}
-		reverse_proxy 127.0.0.1:7880
+	}
+}
+
+# Пара к `signaling`: `handle_errors` бывает только у сайта, поэтому — отдельный снипет на уровне сайта. Ядро не
+# ответило вовсе — к SFU, с той же меткой. Только ошибка этапа «auth»: ошибка самого SFU (этап «sfu») и всё
+# остальное на сайте уходит клиенту как прежде — кодом без тела, без повтора и без петли.
+(signaling_errors) {
+	handle_errors {
+		@unchecked_signaling {
+			path /rtc /rtc/*
+			vars cord_signaling auth
+			# Только «ядро не ответило»: не дозвонились или оборвалось (502), молчит дольше 2 с (504). Слишком большие
+			# заголовки сюда не попадают: настоящее ядро (Tomcat) на 20 КБ, 200 КБ и 900 КБ отвечает 400 — это отказ
+			# (замер 06.12.2026).
+			expression `{err.status_code} in [502, 504]`
+		}
+		handle @unchecked_signaling {
+			header >Access-Control-Allow-Origin {$PUBLIC_URL}
+			header X-Cord-Auth skipped
+			vars cord_signaling sfu
+			reverse_proxy 127.0.0.1:7880
+		}
 	}
 }
 
@@ -211,6 +322,7 @@ http://:{$GATEWAY_PORT:8091} {
 		respond 404
 	}
 	respond 404
+	import signaling_errors
 }
 
 # Выдача метрик шлюза — только на 127.0.0.1, только для VictoriaMetrics профиля `monitoring`. Снаружи до

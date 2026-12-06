@@ -2004,6 +2004,19 @@ export interface components {
             /** Format: uuid */
             roomId: string;
         };
+        ProblemDetail: {
+            detail?: string;
+            /** Format: uri */
+            instance?: string;
+            properties?: {
+                [key: string]: unknown;
+            };
+            /** Format: int32 */
+            status?: number;
+            title?: string;
+            /** Format: uri */
+            type?: string;
+        };
         Quality: {
             /** Format: int32 */
             bitrateKbps?: number;

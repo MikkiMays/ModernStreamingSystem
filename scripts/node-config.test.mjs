@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sfuMemoryEnv } from './livekit-config.mjs';
 
 const script = fileURLToPath(new URL('./node-config.mjs', import.meta.url));
+const readEnv = async (file) =>
+  Object.fromEntries((await readFile(file, 'utf8')).trim().split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)));
+
 const ENV = `DEPLOY_MODE=strict
 APP_HOST=app.example.test
 RTC_HOST=rtc.example.test
@@ -73,6 +77,9 @@ test('a media node gets its own files, the registry, the control backbone and no
     assert.equal(env.CORE_AUTH_UPSTREAM, '127.0.0.1:18080');
     assert.equal(env.LIVEKIT_API_SECRET, '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
     assert.equal((await stat(join(dir, 'node.env'))).mode & 0o777, 0o600);
+    // Предел памяти SFU доходит до контейнера узла (05.12.2026): `compose.node.yaml` читает его из `.env` узла.
+    assert.equal(env.SFU_MEMORY, '2048m');
+    assert.equal(env.SFU_GOMEMLIMIT, '1843MiB');
 
     const livekit = JSON.parse(await readFile(join(dir, 'livekit.json'), 'utf8'));
     assert.equal(livekit.rtc.node_ip, '203.0.113.7');
@@ -117,6 +124,15 @@ test('a media node gets its own files, the registry, the control backbone and no
     assert.equal(msk.uplinkMbps, 1000, 'default uplink');
     assert.equal(msk.loadUrl, 'http://127.0.0.1:22002/metrics');
     assert.equal(msk.sfuMemoryMb, 1024, 'default SFU memory limit');
+    const mskEnv = await readEnv(join(directory, 'infra/generated/nodes/msk/node.env'));
+    assert.equal(mskEnv.SFU_MEMORY, '1024m');
+    assert.equal(mskEnv.SFU_GOMEMLIMIT, '921MiB');
+    // Новый предел флагом при перевыпуске — и в реестре, и в настройках узла.
+    const grown = run('--node=hel', '--refresh', '--sfu-memory-mb=4096');
+    assert.equal(grown.status, 0, grown.stderr);
+    const helEnv = await readEnv(join(dir, 'node.env'));
+    assert.equal(helEnv.SFU_MEMORY, '4096m');
+    assert.equal(helEnv.SFU_GOMEMLIMIT, '3686MiB');
     assert.equal(again.nodes.find((n) => n.id === 'hel').internalUrl, 'http://127.0.0.1:21000');
     await stat(join(directory, 'infra/generated/nodes/msk/tls/turn.crt'));
     const mskLivekit = JSON.parse(await readFile(join(directory, 'infra/generated/nodes/msk/livekit.json'), 'utf8'));
@@ -162,6 +178,15 @@ test('a media node gets its own files, the registry, the control backbone and no
   }
 });
 
+// `--sfu-memory-mb` менял только оценку в реестре, а контейнер оставался с 1 ГБ (OOM 29.10.2026; 05.12.2026).
+test('the SFU memory limit becomes the container limit and a Go limit at 90 %', () => {
+  assert.deepEqual(sfuMemoryEnv(4096), { SFU_MEMORY: '4096m', SFU_GOMEMLIMIT: '3686MiB' });
+  assert.deepEqual(sfuMemoryEnv(1024), { SFU_MEMORY: '1024m', SFU_GOMEMLIMIT: '921MiB' });
+  // Предел не задан — ни одной строки: действуют значения по умолчанию `compose.node.yaml`.
+  assert.deepEqual(sfuMemoryEnv(undefined), {});
+  assert.deepEqual(sfuMemoryEnv(null), {});
+});
+
 test('a node on a machine with someone else\'s site passes that site\'s TLS through by SNI and remembers it on --refresh', async () => {
   const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
   try {
@@ -196,7 +221,8 @@ test('a node on a machine with someone else\'s site passes that site\'s TLS thro
 test('an old registry loses maxRooms on any run, and without a metrics password there is no SFU metrics address', async () => {
   const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
   try {
-    await writeFile(join(directory, '.env'), ENV.replace(/^LIVEKIT_METRICS_PASSWORD=.*\n/m, ''), { mode: 0o600 });
+    // Заодно установка со своим портом крюков (05.12.2026): магистраль A отдаёт узлам именно его.
+    await writeFile(join(directory, '.env'), ENV.replace(/^LIVEKIT_METRICS_PASSWORD=.*\n/m, '') + 'HOOKS_PORT=18090\n', { mode: 0o600 });
     const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
     assert.equal(run('--node=hel', '--ip=203.0.113.7', '--mode=ip').status, 0);
     const file = join(directory, 'infra/generated/nodes/registry.json');
@@ -213,9 +239,54 @@ test('an old registry loses maxRooms on any run, and without a metrics password 
       assert.equal(node.sfuMetricsUrl, undefined, `${node.id}: SFU metrics are closed without a password`);
     }
     assert.ok(refreshed.stdout.includes('SFU 1024 MiB'));
+    const backbone = JSON.parse(await readFile(join(directory, 'infra/generated/backbone.json'), 'utf8'));
+    const hooks = backbone.apps.layer4.servers.backbone.routes.find((r) => r.match[0].tls.sni[0] === 'hooks.fra.cord');
+    assert.deepEqual(hooks.handle[1].upstreams[0].dial, ['127.0.0.1:18090']);
     const livekit = JSON.parse(await readFile(join(directory, 'infra/generated/nodes/hel/livekit.json'), 'utf8'));
     // Тридцать людей ядра (R228) и четыре места ботам.
     assert.equal(livekit.room.max_participants, 34);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+// Неверный `HOOKS_PORT` проверяется до записи файлов (05.12.2026): иначе файлы нового узла оставались без
+// записи в реестре — магистраль A строится последней.
+test('a bad HOOKS_PORT stops the run before any file is written', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
+    await writeFile(join(directory, '.env'), ENV + 'HOOKS_PORT=port\n', { mode: 0o600 });
+    const fresh = run('--node=hel', '--ip=203.0.113.7', '--mode=ip');
+    assert.notEqual(fresh.status, 0);
+    assert.match(fresh.stderr, /HOOKS_PORT/);
+    await assert.rejects(access(join(directory, 'infra')), 'nothing written');
+    await assert.rejects(access(join(directory, '.local')), 'no CA issued');
+
+    await writeFile(join(directory, '.env'), ENV, { mode: 0o600 });
+    assert.equal(run('--node=hel', '--ip=203.0.113.7', '--mode=ip').status, 0);
+    const file = join(directory, 'infra/generated/nodes/registry.json');
+    const before = await readFile(file, 'utf8');
+    await writeFile(join(directory, '.env'), ENV + 'HOOKS_PORT="18090\n', { mode: 0o600 });
+    const broken = run('--node=msk', '--ip=198.51.100.9', '--mode=ip');
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stderr, /HOOKS_PORT/);
+    assert.equal(await readFile(file, 'utf8'), before, 'registry untouched');
+    await assert.rejects(access(join(directory, 'infra/generated/nodes/msk')), 'no files of the new node');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a quoted HOOKS_PORT with a Windows line end reaches the control backbone', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    await writeFile(join(directory, '.env'), ENV + 'HOOKS_PORT="18090"\r\n', { mode: 0o600 });
+    const done = spawnSync(process.execPath, [script, '--node=hel', '--ip=203.0.113.7', '--mode=ip'], { cwd: directory, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+    const backbone = JSON.parse(await readFile(join(directory, 'infra/generated/backbone.json'), 'utf8'));
+    const hooks = backbone.apps.layer4.servers.backbone.routes.find((r) => r.match[0].tls.sni[0] === 'hooks.fra.cord');
+    assert.deepEqual(hooks.handle[1].upstreams[0].dial, ['127.0.0.1:18090']);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

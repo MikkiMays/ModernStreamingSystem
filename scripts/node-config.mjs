@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { cpus } from "node:os";
 import { resolve } from "node:path";
 import { createEdge, resolveTopology } from "./edge-config.mjs";
-import { createLivekit } from "./livekit-config.mjs";
+import { createLivekit, sfuMemoryEnv } from "./livekit-config.mjs";
 import {
   BACKBONE_PORT,
   NODE_LOCAL,
@@ -12,6 +12,7 @@ import {
   assertNodeId,
   controlBackbone,
   controlPorts,
+  controlServices,
   nodeBackbone,
 } from "./backbone-config.mjs";
 
@@ -42,7 +43,8 @@ import {
  * магистрали (`127.0.0.1:2N002`), откуда ядро читает ЦП, трафик, память и диск; `sfuMetricsUrl` — метрики
  * SFU (`127.0.0.1:2N001`, у узла управления — `127.0.0.1:6789`; только если в `.env` есть
  * `LIVEKIT_METRICS_PASSWORD`), откуда — память процесса SFU; `sfuMemoryMb` — предел памяти контейнера SFU
- * (`mem_limit`, по умолчанию 1024; `--sfu-memory-mb`). У узла управления `loadUrl` — его собственный
+ * (`mem_limit`, по умолчанию 1024; `--sfu-memory-mb`; с 05.12.2026 уходит и в `node.env` как `SFU_MEMORY` и
+ * `SFU_GOMEMLIMIT`, иначе контейнер оставался с 1 ГБ). У узла управления `loadUrl` — его собственный
  * node-exporter (профиль `monitoring`), страна и ядра — из `.env` (`NODE_COUNTRY`) и `os.cpus()`.
  *
  * Предела числа встреч на узле нет (R228, Р-135): узел упирается в ресурсы, а не в счётчик. Поле
@@ -71,6 +73,9 @@ const env = Object.fromEntries(
 );
 for (const key of ["LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "INTERNAL_SECRET", "PUBLIC_URL", "PUBLIC_IP", "LIVEKIT_URL"])
   if (!env[key]) throw new Error(`.env lacks ${key}`);
+// Порт крюков — до записи любого файла (05.12.2026): магистраль A строится последней, и неверный `HOOKS_PORT`
+// оставлял файлы нового узла без записи в реестре.
+controlServices(env);
 
 const registry = await readFile(NODES_FILE, "utf8").then(JSON.parse, (e) => {
   if (e.code !== "ENOENT") throw e;
@@ -227,6 +232,8 @@ if (args.node) {
     LIVEKIT_API_KEY: env.LIVEKIT_API_KEY,
     LIVEKIT_API_SECRET: env.LIVEKIT_API_SECRET,
     LIVEKIT_METRICS_PASSWORD: env.LIVEKIT_METRICS_PASSWORD ?? "",
+    // Предел памяти SFU — тот же, что в реестре (05.12.2026): иначе ядро считало узел вместительнее контейнера.
+    ...sfuMemoryEnv(node.sfuMemoryMb),
   };
   await writeFile(`${dir}/node.env`, Object.entries(nodeEnv).map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
   await issueCertificate(id, `${dir}/pki`);
@@ -236,7 +243,7 @@ if (args.node) {
 const mediaNodes = registry.nodes.filter((n) => !n.control);
 await mkdir("infra/generated/backbone-pki", { recursive: true });
 await mkdir("infra/generated/scrape-nodes", { recursive: true });
-await writeFile("infra/generated/backbone.json", JSON.stringify(controlBackbone(control, mediaNodes), null, 2));
+await writeFile("infra/generated/backbone.json", JSON.stringify(controlBackbone(control, mediaNodes, env), null, 2));
 await issueCertificate(control.id, "infra/generated/backbone-pki");
 for (const n of mediaNodes) {
   const ports = controlPorts(n.index);

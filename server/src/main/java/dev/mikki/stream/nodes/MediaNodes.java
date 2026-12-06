@@ -17,6 +17,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,8 +57,9 @@ import org.springframework.stereotype.Component;
  * ближайший»); без замеров — узел управления или наименее загруженный. Запаса нет ни у кого —
  * встреча всё равно создаётся, на наименее загруженном узле (причина {@code *-saturated}, метрика
  * {@code cord.nodes.saturated}): отказа по нагрузке нет, SFU сам снижает слои (simulcast, dynacast,
- * adaptive stream). Идущие встречи ради нагрузки не переезжают (Р-102) — только при смерти узла.
- * Причина выбора — в метрике {@code cord.node.choice}.
+ * adaptive stream). Идущие встречи ради нагрузки не переезжают (Р-102) — только при смерти узла, и
+ * только туда, где для всех её людей есть места ({@link #refuge}). Причина выбора — в метрике
+ * {@code cord.node.choice}.
  *
  * <p>СТУПЕНЬ 1–4 на каждый узел — для палочек в «Настройки → Сервер»: по нагрузке трети порога,
  * горячий — 4 («full»), steal выше {@link #STEAL_BUSY} — не ниже 3; вверх сразу, вниз через {@link
@@ -218,7 +220,22 @@ public class MediaNodes {
 
     /** Когда на узел ставились встречи последние {@link #RESERVE_MS}. */
     final Deque<Long> placed = new ArrayDeque<>();
+
+    /**
+     * Места встреч, переехавших сюда с умершего узла ({@link #refuge}), — на окно восстановления:
+     * за него их люди либо пришли и видны в опросе, либо выпали из встречи.
+     */
+    final Deque<Evacuees> evacuees = new ArrayDeque<>();
   }
+
+  /**
+   * Места переехавшей встречи: комната, когда, сколько людей и сколько людей опрос показывал на
+   * узле в тот момент ({@code baseline}) — от него считается, сколько из резерва опрос уже видит.
+   */
+  record Evacuees(String room, long at, int people, int baseline) {}
+
+  /** Сколько живёт резерв мест переехавшей встречи: окно восстановления её людей. */
+  private final long recoveryMs;
 
   @Autowired
   public MediaNodes(StreamProperties config, Clock clock, MeterRegistry registry) {
@@ -230,6 +247,7 @@ public class MediaNodes {
     this.clock = clock;
     this.registry = registry;
     this.nodeId = config.nodeId();
+    this.recoveryMs = config.recoverySeconds() * 1000L;
     Gauge.builder("cord.node.registry.ignored", ignored, AtomicInteger::get)
         .description("Реестр узлов проигнорирован: его узел управления — не NODE_ID этого сервера")
         .register(registry);
@@ -312,6 +330,78 @@ public class MediaNodes {
         .register(registry)
         .increment();
     return choice;
+  }
+
+  /**
+   * Куда переселить встречу из {@code people} человек с умершего узла {@code from} (05.12.2026).
+   *
+   * <p>Раньше эвакуация брала {@link #choose} — выбор для новой встречи, без её размера: годился
+   * любой живой не горячий узел. Парк смешанный — сервер на 16 потоков и VPS на 2 vCPU, а 2 vCPU
+   * вывозят одну встречу человек на десять с камерами; встреча на 12 человек с большого узла
+   * уезжала на маленький, и все её люди переподключались туда, где их не вынести.
+   *
+   * <p>Теперь убежище — живой, принимающий встречи, не горячий узел, кроме {@code from}, у которого
+   * есть места: занято ({@link #occupied}) плюс эти {@code people} — не больше {@code cores ×}
+   * {@link #PEOPLE_PER_CORE}. Ядра не названы — мерить не по чему, узел подходит, как раньше. Из
+   * подходящих — наименее загруженный ({@link #leastLoaded}); его места сразу резервируются за
+   * комнатой {@code room}: за один проход уезжает несколько встреч, и каждая следующая судится уже
+   * с людьми предыдущих, а не по тому же устаревшему снимку. Не нашлось — пусто: встреча остаётся,
+   * проход повторится. Резерв мест — не резерв новой встречи: {@link #choose} его не видит.
+   */
+  public synchronized Optional<MediaNode> refuge(String room, String from, int people) {
+    var now = clock.millis();
+    var fits =
+        available().stream()
+            .filter(n -> !n.id().equals(from) && !hot(n.id()) && seats(n, now, people))
+            .toList();
+    if (fits.isEmpty()) return Optional.empty();
+    var refuge = leastLoaded(fits, List.of(), now);
+    var load = loadOf(refuge);
+    synchronized (load) {
+      load.evacuees.addLast(new Evacuees(room, now, people, load.sample.participants()));
+    }
+    return Optional.of(refuge);
+  }
+
+  public Optional<MediaNode> refuge(String from, int people) {
+    return refuge(null, from, people);
+  }
+
+  /**
+   * Снять резерв мест комнаты {@code room} на узле {@code node}: переезд не состоялся (комнату
+   * успели закрыть или перенести, или он упал), и её собственный резерв не должен мешать ей же на
+   * следующем проходе.
+   */
+  public void release(String node, String room) {
+    var load = loadOf(node);
+    synchronized (load) {
+      load.evacuees.removeIf(e -> e.room() != null && e.room().equals(room));
+    }
+  }
+
+  /** Сядут ли на узел ещё {@code people} человек. */
+  private boolean seats(MediaNode node, long now, int people) {
+    if (node.cores() <= 0) return true;
+    return occupied(node, now) + people <= node.cores() * PEOPLE_PER_CORE;
+  }
+
+  /**
+   * Сколько людей на узле для {@link #refuge}: по опросу — или, пока переехавшие ещё не дошли до
+   * опроса, люди на момент первого живого резерва плюс все зарезервированные. Пришедшие видны в
+   * опросе, и первое догоняет второе — дважды никто не считается; не пришедшие перестают считаться
+   * с концом окна восстановления.
+   */
+  int occupied(MediaNode node, long now) {
+    var load = loadOf(node);
+    synchronized (load) {
+      while (!load.evacuees.isEmpty()
+          && Math.abs(now - load.evacuees.peekFirst().at()) >= recoveryMs)
+        load.evacuees.pollFirst();
+      var polled = load.sample.participants();
+      if (load.evacuees.isEmpty()) return polled;
+      var reserved = load.evacuees.stream().mapToInt(Evacuees::people).sum();
+      return Math.max(polled, load.evacuees.peekFirst().baseline() + reserved);
+    }
   }
 
   Choice decide(String preferred, List<Measure> measures) {

@@ -22,6 +22,9 @@ public class Lifecycle {
   private final MaintenanceWindows windows;
   private final RetentionMeter retention;
 
+  /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
+  private final Heartbeat heartbeat;
+
   /**
    * Сколько завершённая работами встреча лежит в базе, даже если её никто не сохранял: клиент
    * должен успеть прочитать причину конца ({@code endReason}). Без этого несохранённая встреча
@@ -46,7 +49,9 @@ public class Lifecycle {
       GameClock games,
       ApplicationEventPublisher events,
       MaintenanceWindows windows,
-      RetentionMeter retention) {
+      RetentionMeter retention,
+      Heartbeat heartbeat) {
+    this.heartbeat = heartbeat;
     this.windows = windows;
     this.retention = retention;
     this.service = service;
@@ -224,7 +229,11 @@ public class Lifecycle {
     // сохранить надо, иначе следующий проход вычистит его заново, и так каждую секунду.
     boolean dirty = false;
     for (var m : room.members.values()) {
-      if (m.mediaAllowed() && m.recoveryDeadline != null && now >= m.recoveryDeadline) {
+      // Срок — как он действует сейчас (`Heartbeat`): вышедший, пока ядро стояло, даёт человеку
+      // целое окно от возобновления. В комнате при этом записан прежний, его не переписываем.
+      if (m.mediaAllowed()
+          && m.recoveryDeadline != null
+          && now >= heartbeat.deadline(m.recoveryDeadline, now)) {
         m.status = EXPIRED;
         m.generation++;
         m.recoveryDeadline = null;
@@ -433,10 +442,12 @@ public class Lifecycle {
       // нужны те же пять минут), пустая — как всегда, от создания.
       if ((!room.everConnected
               && now - (occupied ? opened : room.createdAt) >= config.unusedRoomSeconds() * 1000L)
+          // Пустота — тоже не раньше возобновления ядра: пока оно стояло, вернуться было некуда.
           || (!occupied
               && room.everConnected
               && room.emptySince != null
-              && now - room.emptySince >= config.emptyRoomSeconds() * 1000L)) {
+              && now - heartbeat.since(room.emptySince, now)
+                  >= config.emptyRoomSeconds() * 1000L)) {
         service.close(room, room.everConnected ? "empty" : "unused");
         changed = true;
       } else if (ceiling(room, opened, now)) changed = true;

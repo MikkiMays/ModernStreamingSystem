@@ -3,6 +3,7 @@ package dev.mikki.stream.media;
 import dev.mikki.stream.nodes.LossReports;
 import dev.mikki.stream.nodes.MediaNode;
 import dev.mikki.stream.nodes.MediaNodes;
+import dev.mikki.stream.room.Heartbeat;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -36,13 +37,15 @@ import org.springframework.stereotype.Component;
  * правил:
  *
  * <ul>
- *   <li><b>A</b> — ≥ {@link #MISSES_WITH_PEOPLE} промахов подряд <b>и</b> в эти же промахи (не
- *       раньше чем за {@link #STREAK_SLACK_MS} до первого) пожаловались ядру ({@code
- *       media.stall}/{@code media.lost}, {@link LossReports}) хотя бы двое и не меньше половины
- *       людей узла. Проверяется и по опросу, и сразу по каждой жалобе: ≈ 4–6 с от остановки SFU.
- *   <li><b>B</b> — ≥ {@link #MISSES_WITHOUT_PEOPLE} промахов подряд, а судить некому: людей на узле
- *       нет (ломать нечего, ≈ 8–10 с) или человек на узле один и тоже пожаловался — двоих
- *       жалобщиков тут не набрать, а переезд никого, кроме него самого, не задевает.
+ *   <li><b>A</b> — ≥ {@link #MISSES_WITH_PEOPLE} промахов подряд и {@link
+ *       #DEAD_WITH_PEOPLE_AFTER_MS} молчания <b>и</b> в эти же промахи (не раньше чем за {@link
+ *       #STREAK_SLACK_MS} до первого) пожаловались ядру ({@code media.stall}/{@code media.lost},
+ *       {@link LossReports}) хотя бы двое и не меньше половины людей узла. Проверяется и по опросу,
+ *       и сразу по каждой жалобе: ≈ 7–10 с от остановки SFU.
+ *   <li><b>B</b> — ≥ {@link #MISSES_WITHOUT_PEOPLE} промахов подряд и {@link #DEAD_EMPTY_AFTER_MS}
+ *       молчания, а судить некому: людей на узле нет (ломать нечего) или человек на узле один и
+ *       тоже пожаловался — двоих жалобщиков тут не набрать, а переезд никого, кроме него самого, не
+ *       задевает.
  *   <li><b>C</b> — опрос отвечает, но на узле ≥ {@link #PEOPLE_FOR_C} человек, и хотя бы двое и не
  *       меньше половины из них в {@code RECOVERING} (SDK переподключается) дольше {@link
  *       LossReports#STUCK_MS}: путь к узлу мёртв для людей, а не для магистрали (UDP/443 к узлу
@@ -50,11 +53,20 @@ import org.springframework.stereotype.Component;
  *       медленный порог — против массового «мигания» VPN.
  * </ul>
  *
- * <p>Промахи без жалоб ({@code ≥ MISSES_WITH_PEOPLE}) — узел {@code unreachable}: новые встречи на
- * него не ставятся, идущие не трогаются, метрика {@code cord.node.reachable} 0 и алерт {@code
- * NodeUnreachable}. Ответил — снова в строю. Мёртвый узел: {@code cord.node.up} 0, его встречи
- * {@link MediaService#evacuate переезжают} сразу и на каждом проходе, пока он мёртв; ожил — снова
- * принимает встречи, переехавшие комнаты назад не возвращаются.
+ * <p>ПОРОГИ — ПО ЧИСЛУ ПРОМАХОВ И ПО ВРЕМЕНИ ВМЕСТЕ (05.12.2026). Раньше решало только число
+ * промахов. Ядро хост замораживал, и после простоя опрос с {@code fixedRate} догонял пропущенные
+ * такты подряд, а вызовы, начатые до простоя, отказывали разом: четыре промаха за доли секунды —
+ * 727 объявлений «мёртв» здоровых узлов за три недели. Теперь каждое правило ждёт ещё и молчания
+ * {@code now - since} не короче своего порога, опрос идёт с {@code fixedDelay}, а полоса промахов,
+ * начатая до последнего возобновления ядра ({@link Heartbeat#stampedResumeAt}), начинается заново:
+ * она говорит о простое ядра, а не об узле. Правило C промахов не считает и не изменилось.
+ *
+ * <p>Промахи без жалоб ({@code ≥ MISSES_WITH_PEOPLE} и {@link #UNREACHABLE_AFTER_MS} молчания) —
+ * узел {@code unreachable}: новые встречи на него не ставятся, идущие не трогаются, метрика {@code
+ * cord.node.reachable} 0 и алерт {@code NodeUnreachable}. Ответил — снова в строю. Мёртвый узел:
+ * {@code cord.node.up} 0, его встречи {@link MediaService#evacuate переезжают} сразу и на каждом
+ * проходе, пока он мёртв; ожил — снова принимает встречи, переехавшие комнаты назад не
+ * возвращаются.
  *
  * <p>Ёмкость (R200 §3.4, Р-135): тем же проходом читается node-exporter узла ({@link
  * MediaGateway#metrics}, {@link NodeExporter}) — ЦП со steal и отдача канала по разности двух
@@ -83,6 +95,26 @@ public class NodeHealth {
   /** Правило B: столько промахов подряд без людей на узле — узел мёртв. */
   static final int MISSES_WITHOUT_PEOPLE = 4;
 
+  /**
+   * «Недоступен» — не раньше чем через столько молчания от первого промаха (05.12.2026). Это только
+   * «новые встречи — мимо»: решать надо быстро, и при настоящем шаге опроса молчащего узла (≈ 3 с:
+   * таймаут 1 с и пауза 2 с) узел недоступен уже на втором промахе. Защищает от двух промахов,
+   * догнавших друг друга за доли секунды, а не от коротких пауз — те стоят только новых встреч.
+   */
+  public static final long UNREACHABLE_AFTER_MS = 2_500;
+
+  /**
+   * Правило A — не раньше чем через столько молчания от первого промаха: кворум жалоб на полосу,
+   * которой секунда, — это простой ядра или хоста, а не мёртвый узел (05.12.2026).
+   */
+  public static final long DEAD_WITH_PEOPLE_AFTER_MS = 6_000;
+
+  /**
+   * Правило B (и его вариант с одним человеком) — не раньше чем через столько молчания: судить
+   * некому, и время — единственная защита от промахов, догнавших друг друга (05.12.2026).
+   */
+  public static final long DEAD_EMPTY_AFTER_MS = 20_000;
+
   /** Узел молчит, люди есть, жалоб нет: снимки комнат перечитываются не чаще этого (правило B). */
   static final long RECHECK_MS = 10_000;
 
@@ -90,6 +122,11 @@ public class NodeHealth {
    * Правило A считает жалобы этой полосы промахов: пришедшие не раньше чем за столько до первого
    * промаха. Старые отметки (человек давно переподключается, возврат потерялся) с паузой магистрали
    * на 3–4 с — это «недоступен», а не мёртвый узел (§5.2).
+   *
+   * <p>«Первый промах» здесь — начало эпизода молчания ({@code State.episodeSince}), а не полосы,
+   * которую перезапускает возобновление ядра (05.12.2026): жалобу клиент шлёт раз на эпизод ({@code
+   * media.stall} ≈ 5 с, {@code media.lost} ≈ 9 с), и окно от перезапущенной полосы отбросило бы
+   * жалобы, пришедшие до простоя ядра, — правило A не сработало бы уже никогда.
    */
   static final long STREAK_SLACK_MS = 5000;
 
@@ -123,10 +160,14 @@ public class NodeHealth {
   private final LossReports losses;
   private final MeterRegistry registry;
   private final Clock clock;
+  private final Heartbeat heartbeat;
   private final Map<String, State> states = new ConcurrentHashMap<>();
 
   /** Опрос узлов и оценка по жалобам — вне потока запроса и вне планировщика. */
   private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+
+  /** Эпизода молчания нет. */
+  private static final long NONE = Long.MIN_VALUE;
 
   static final class State {
     final AtomicInteger up = new AtomicInteger(1);
@@ -134,7 +175,16 @@ public class NodeHealth {
     final AtomicInteger rooms = new AtomicInteger();
     final AtomicInteger participants = new AtomicInteger();
     volatile int failures;
+
+    /** Первый промах полосы: от него — число промахов и пороги по времени. */
     volatile long since;
+
+    /**
+     * Первый промах эпизода молчания: от него — окно жалоб правила A. Снимается только ответом
+     * узла; возобновление ядра его не трогает (05.12.2026). {@code NONE} — узел отвечает.
+     */
+    volatile long episodeSince = NONE;
+
     volatile long peopleAt;
     NodeExporter.Sample sample;
     double cpu = Double.NaN;
@@ -158,14 +208,16 @@ public class NodeHealth {
       MediaService media,
       LossReports losses,
       MeterRegistry registry,
-      Clock clock) {
+      Clock clock,
+      Heartbeat heartbeat) {
     this.nodes = nodes;
     this.gateway = gateway;
     this.media = media;
     this.losses = losses;
     this.registry = registry;
     this.clock = clock;
-    // Жалоба пришла — оценить узел сейчас, не дожидаясь опроса: это и даёт ≈ 4–6 с вместо 15.
+    this.heartbeat = heartbeat;
+    // Жалоба пришла — оценить узел сейчас, не дожидаясь опроса: это и даёт ≈ 7–10 с вместо 15.
     losses.subscribe(id -> executor.execute(() -> onReport(id)));
   }
 
@@ -174,7 +226,12 @@ public class NodeHealth {
     executor.shutdownNow();
   }
 
-  @Scheduled(fixedRate = PERIOD_MS)
+  /**
+   * Опрос всех узлов. {@code fixedDelay}, а не {@code fixedRate} (05.12.2026): после простоя ядра
+   * {@code fixedRate} прогонял пропущенные такты подряд, и промахи набегали без паузы между ними.
+   * Пока узел молчит, такт длится таймаут вызова (1 с) — промахи идут раз в ≈ 3 с.
+   */
+  @Scheduled(fixedDelay = PERIOD_MS)
   public void tick() {
     var all = nodes.all();
     var polls = new ArrayList<CompletableFuture<Void>>(all.size());
@@ -254,6 +311,7 @@ public class NodeHealth {
     } else if (state.reachable.get() == 0)
       log.info("Media node {} answers again after {} s", node.id(), (now - state.since) / 1000);
     state.failures = 0;
+    state.episodeSince = NONE;
     state.up.set(1);
     if (state.reachable.compareAndSet(0, 1)) nodes.unreachable(node.id(), false);
     // Правило C: магистраль отвечает, а люди узла давно без медиа. Снимки комнат (все комнаты базы)
@@ -274,16 +332,50 @@ public class NodeHealth {
   }
 
   private void missed(MediaNode node, State state, long now) {
+    // Вызов, начатый до простоя ядра, отказывает сразу после него — этот промах тоже не в счёт.
+    if (outlived(node, state, now)) return;
     if (state.failures == 0) state.since = now;
+    if (state.episodeSince == NONE) state.episodeSince = now;
     state.failures++;
-    if (state.failures >= MISSES_WITH_PEOPLE && state.reachable.compareAndSet(1, 0)) {
+    if (state.failures >= MISSES_WITH_PEOPLE
+        && now - state.since >= UNREACHABLE_AFTER_MS
+        && state.reachable.compareAndSet(1, 0)) {
       log.warn(
-          "Media node {} did not answer {} times in a row — no new rooms go there until it does",
+          "Media node {} did not answer {} times in a row for {} s — no new rooms go there until"
+              + " it does",
           node.id(),
-          state.failures);
+          state.failures,
+          (now - state.since) / 1000);
       nodes.unreachable(node.id(), true);
     }
     assess(node, state, now);
+  }
+
+  /**
+   * Под замком узла: полоса промахов началась до последнего возобновления ядра ({@link Heartbeat})
+   * — она говорит о простое ядра, а не об узле, и начинается заново; следующий промах — первый в
+   * новой полосе (05.12.2026). Пульс спрашивается на каждом промахе, а не только при идущей полосе:
+   * первый вопрос после запуска ядра и есть его начало, и задать его должен первый промах, а не
+   * второй. Мёртвый узел остаётся мёртвым, пока не ответит; «недоступен» тоже снимает только ответ.
+   *
+   * <p>Заново начинаются только число промахов и отсчёт порогов по времени. Начало эпизода ({@code
+   * episodeSince}) остаётся: жалобы людей, пришедшие до простоя ядра, говорят об узле, а не о ядре,
+   * и повторно клиент их не пришлёт ({@link #STREAK_SLACK_MS}).
+   *
+   * @return полоса начата заново
+   */
+  private boolean outlived(MediaNode node, State state, long now) {
+    // Только отмеченное возобновление: недоступность базы полосу не начинает (06.12.2026).
+    long resumed = heartbeat.stampedResumeAt(now);
+    if (state.failures == 0 || state.up.get() == 0 || resumed <= state.since) return false;
+    log.info(
+        "Media node {}: {} misses since {} s before the core resumed say nothing about the node"
+            + " — the streak starts over",
+        node.id(),
+        state.failures,
+        (resumed - state.since) / 1000);
+    state.failures = 0;
+    return true;
   }
 
   /** Новая жалоба на узел: правило A может сработать до следующего опроса. */
@@ -297,6 +389,7 @@ public class NodeHealth {
     if (state == null) return;
     synchronized (state) {
       if (state.up.get() == 0 || state.failures == 0) return;
+      if (outlived(node, state, now)) return;
       assess(node, state, now);
     }
   }
@@ -305,20 +398,30 @@ public class NodeHealth {
   private void assess(MediaNode node, State state, long now) {
     if (state.up.get() == 0) return;
     int failures = state.failures;
-    if (failures < MISSES_WITH_PEOPLE) return;
+    long silent = now - state.since;
+    // Раньше DEAD_WITH_PEOPLE_AFTER_MS ни одно правило сработать не может — и базу читать незачем.
+    if (failures < MISSES_WITH_PEOPLE || silent < DEAD_WITH_PEOPLE_AFTER_MS) return;
     // Снимки комнат — только когда они могут что-то решить: есть жалобы этой полосы промахов
-    // (правило A), промахов стало ровно столько, сколько нужно правилу B, или узел давно молчит и
-    // люди могли разойтись (раз в RECHECK_MS). Длинный обрыв магистрали без жалоб не читает базу
-    // каждые 2 с.
-    long from = state.since - STREAK_SLACK_MS;
+    // (правило A), промахов стало ровно столько, сколько нужно правилу B, молчание впервые дошло
+    // до порога правила B (последнее чтение было раньше него), или узел давно молчит и люди могли
+    // разойтись (раз в RECHECK_MS). Длинный обрыв магистрали без жалоб не читает базу каждые 2 с.
+    // Окно жалоб — от начала эпизода молчания, а не от перезапущенной полосы (STREAK_SLACK_MS).
+    long from = state.episodeSince - STREAK_SLACK_MS;
+    long emptyAt = state.since + DEAD_EMPTY_AFTER_MS;
     boolean reports = losses.since(node.id(), null, from, now) > 0;
+    boolean timeMet = now >= emptyAt && state.peopleAt < emptyAt;
     boolean recheck = failures > MISSES_WITHOUT_PEOPLE && now - state.peopleAt >= RECHECK_MS;
-    if (!reports && failures != MISSES_WITHOUT_PEOPLE && !recheck) return;
+    if (!reports && failures != MISSES_WITHOUT_PEOPLE && !timeMet && !recheck) return;
     var people = media.onNode(node.id());
     state.peopleAt = now;
+    boolean ruleB = failures >= MISSES_WITHOUT_PEOPLE && silent >= DEAD_EMPTY_AFTER_MS;
     if (people.isEmpty()) {
-      if (failures >= MISSES_WITHOUT_PEOPLE)
-        die(node, state, now, "%d misses in a row, nobody connected".formatted(failures));
+      if (ruleB)
+        die(
+            node,
+            state,
+            now,
+            "%d misses in a row for %d s, nobody connected".formatted(failures, silent / 1000));
       return;
     }
     var lost = losses.since(node.id(), people.all(), from, now);
@@ -329,7 +432,7 @@ public class NodeHealth {
           now,
           "%d misses in a row and %d of %d people lost media"
               .formatted(failures, lost, people.size()));
-    else if (people.size() == 1 && lost == 1 && failures >= MISSES_WITHOUT_PEOPLE)
+    else if (people.size() == 1 && lost == 1 && ruleB)
       die(
           node,
           state,
