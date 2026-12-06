@@ -1,7 +1,7 @@
 import { ApiError, request } from '../api/client';
 import type { Admission } from '../api/types';
 import { t as translate, type Translate } from '../i18n';
-import { CATALOG_TIMEOUT } from './cinema/reach';
+import { CATALOG_TIMEOUT, within } from './cinema/reach';
 
 /** Откуда трек в очереди. YouTube и SoundCloud — площадки без аккаунта (E06-B, T18). */
 export type MusicSource = 'upload' | 'telegram' | 'yandex' | 'youtube' | 'soundcloud';
@@ -46,6 +46,19 @@ export interface PlatformTrack {
   available: boolean;
   source: 'youtube' | 'soundcloud';
 }
+/**
+ * Общие часы музыки: место `position` (с) звучит в момент `anchor` (мс по часам службы,
+ * `core/server-clock.ts`); на паузе место стоит на `position`. `url` — файл трека с пропуском в адресе
+ * (`null` — файла нет, музыка идёт живой дорожкой бота), `next` — следующий трек для подгрузки заранее.
+ */
+export interface MusicClock {
+  trackId: string;
+  position: number;
+  anchor: number;
+  paused: boolean;
+  url: string | null;
+  next: { trackId: string; url: string } | null;
+}
 export interface MusicState {
   roomId: string;
   enabled: boolean;
@@ -59,6 +72,8 @@ export interface MusicState {
   queue: MusicTrack[];
   /** Есть ли куда вернуться кнопкой «назад» (`previous`): служба помнит сыгранные треки. */
   previous?: boolean;
+  /** Часы играющего трека; служба постарше поля не шлёт, без трека и у выключенной музыки — `null`. */
+  clock?: MusicClock | null;
 }
 export interface ServiceCatalog {
   services: { id: string; name: string; description: string }[];
@@ -115,13 +130,28 @@ export const servicesApi = {
   /** Без заголовка входа: пропуск здесь — `initData`, подписанная токеном бота. */
   telegramEnter: (initData: string) =>
     request<TelegramEntry>('/services/telegram/webapp/enter', post({ initData })),
+  /**
+   * Часы службы, мс эпохи. Срок короткий: ответ, шедший дольше, для сверки часов уже не годится
+   * (`core/server-clock.ts`).
+   */
+  time: () => request<{ now: number }>('/services/time', { signal: AbortSignal.timeout(3000) }),
 };
 export class MusicApi {
   private base: string;
   constructor(private admission: Admission) {
     this.base = `/services/rooms/${admission.roomId}`;
   }
-  state = () => request<MusicState>(`${this.base}/music`, {}, this.admission.credential);
+  /**
+   * Состояние музыки. С `wait` — долгий опрос: служба отвечает, когда ревизия уйдёт дальше `after`, или
+   * через `seconds` секунд тем же состоянием; браузер ждёт на пять секунд дольше — на дорогу. Служба
+   * постарше параметров не знает и отвечает сразу.
+   */
+  state = (wait?: { after: number; seconds: number; signal: AbortSignal }) =>
+    request<MusicState>(
+      wait ? `${this.base}/music?after=${wait.after}&wait=${wait.seconds}` : `${this.base}/music`,
+      wait ? { signal: within((wait.seconds + 5) * 1000, wait.signal) } : {},
+      this.admission.credential,
+    );
   enable = () =>
     request<MusicState>(
       `${this.base}/music/enable`,

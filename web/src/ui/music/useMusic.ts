@@ -113,7 +113,9 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   });
   const music = useQuery({
     queryKey: key,
-    queryFn: api.state,
+    // Не `api.state` напрямую: React Query передаёт первым параметром свой контекст, а у `state` там
+    // параметры долгого опроса.
+    queryFn: () => api.state(),
     enabled: wants,
     refetchInterval: leader ? MUSIC_POLL_MS : false,
   });
