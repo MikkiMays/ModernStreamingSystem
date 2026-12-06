@@ -55,6 +55,7 @@ const me = {
   executor: { mode: 'ssh', sshMachines: ['meet', 'b'] },
   adminHost: null,
   agentOps: [],
+  grafana: true,
 };
 
 const machines = [

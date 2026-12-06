@@ -37,6 +37,7 @@ import { Skeleton } from './parts';
 import { dashboardUrl, NEW_TAB } from './grafana';
 import { adminTheme, setAdminTheme, type AdminTheme } from './theme';
 import { lazyPart } from '../ui/lazy-part';
+import { POLL } from './polling';
 
 const Overview = lazyPart(() => import('./screens/Overview').then((m) => ({ default: m.Overview })));
 const Jobs = lazyPart(() => import('./screens/Jobs').then((m) => ({ default: m.Jobs })));
@@ -115,10 +116,13 @@ const queryClient = new QueryClient({
   },
 });
 
+/** Подписи тостов пульта: слой переводов приложения здесь не поднимается — без них читались ключи. */
+export const TOAST_LABELS = { toasts: text.app.toasts, close: text.app.close };
+
 export function AdminApp() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastProvider>
+      <ToastProvider labels={TOAST_LABELS}>
         <Gate />
       </ToastProvider>
     </QueryClientProvider>
@@ -211,7 +215,7 @@ function Shell({ me }: { me: Me }) {
   const counts = useQuery({
     queryKey: ['support-counts'],
     queryFn: () => fleet.get<{ total: SupportCounts; machines: Record<string, unknown> }>('/support/counts'),
-    refetchInterval: 60_000,
+    refetchInterval: POLL.supportCounts,
   });
   const [machineId, setMachineId] = useState<string | null>(() => {
     try {
@@ -327,7 +331,8 @@ function Shell({ me }: { me: Me }) {
     </span>
   );
 
-  const grafana = (
+  // Ссылка — только когда Grafana пульта отвечает (`me.grafana`): иначе она вела на чужой вход или в пустоту.
+  const grafana = me.grafana ? (
     <a
       className="ui-button ui-button--secondary ui-button--sm admin-grafana"
       href={dashboardUrl()}
@@ -340,7 +345,7 @@ function Shell({ me }: { me: Me }) {
       <span className="ui-button__label">{text.app.grafana}</span>
       <ExternalLink className="admin-grafana__out" aria-hidden="true" />
     </a>
-  );
+  ) : null;
 
   const account = (
     <div className="admin-account">

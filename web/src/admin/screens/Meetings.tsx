@@ -14,6 +14,7 @@ import {
 import type { Console } from '../AdminApp';
 import { Confirm, Empty, ErrorLine, Panel, Pill, Skeleton, Stat, Stats, duration, when } from '../parts';
 import { streams } from './Live';
+import { POLL } from '../polling';
 
 /**
  * Встречи ядра выбранной машины (§8.4): сейчас (с завершением), сводка за период и журнал участников (Р-134) —
@@ -64,7 +65,7 @@ function LiveMeetings({
   const now = useQuery({
     queryKey: ['now', id],
     queryFn: () => fleet.get<Now>(`/core/${id}/now`),
-    refetchInterval: 5_000,
+    refetchInterval: POLL.now,
   });
   const [closing, setClosing] = useState<LiveRoom | null>(null);
   const [blockCreator, setBlockCreator] = useState(false);

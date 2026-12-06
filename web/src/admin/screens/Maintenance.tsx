@@ -5,6 +5,7 @@ import { text } from '../../i18n/admin/ru';
 import { fleet, type MaintenanceStatus, type Now } from '../api';
 import type { Console } from '../AdminApp';
 import { Confirm, Empty, ErrorLine, Panel, Pill, Skeleton, iso } from '../parts';
+import { POLL } from '../polling';
 
 type Mode = 'now' | 'schedule' | 'extend' | null;
 
@@ -29,7 +30,7 @@ export function Maintenance({ console }: { console: Console }) {
     queryKey: ['now', id],
     queryFn: () => fleet.get<Now>(`/core/${id}/now`),
     enabled: !!id,
-    refetchInterval: 15_000,
+    refetchInterval: POLL.now,
   });
   const [mode, setMode] = useState<Mode>(null);
   const [grace, setGrace] = useState('120');

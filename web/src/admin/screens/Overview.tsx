@@ -39,6 +39,7 @@ import {
 } from '../fleet-map/FleetMap';
 import { Empty, ErrorLine, Skeleton, duration, iso, plural } from '../parts';
 import './overview.css';
+import { LIVE_HISTORY_KEY, POLL } from '../polling';
 
 /**
  * Обзор пульта, вторая версия (R240, Р-148…Р-150; `docs/architecture/admin-console-v2.md` §5).
@@ -300,18 +301,18 @@ export function Overview({ console }: { console: Console }) {
   const live = useQuery({
     queryKey: ['live'],
     queryFn: () => fleet.get<Live>('/live'),
-    refetchInterval: 10_000,
+    refetchInterval: POLL.live,
   });
   const series = useQuery({
-    queryKey: ['live-history', 30],
+    queryKey: LIVE_HISTORY_KEY,
     queryFn: () => fleet.get<LiveHistory>('/live/history', { minutes: 30 }),
-    refetchInterval: 30_000,
+    refetchInterval: POLL.liveHistory,
   });
   // Тот же ключ и та же форма ответа, что у счётчика обращений в навигации: один запрос на двоих.
   const counts = useQuery({
     queryKey: ['support-counts'],
     queryFn: () => fleet.get<{ total: SupportCounts; machines: Record<string, unknown> }>('/support/counts'),
-    refetchInterval: 60_000,
+    refetchInterval: POLL.supportCounts,
     select: (answer) => answer.total,
   });
   const jobs = useQuery({

@@ -79,6 +79,8 @@ export type Me = {
   executor: { mode: 'dry-run' | 'ssh'; sshMachines: string[] };
   adminHost: string | null;
   agentOps: string[];
+  /** Grafana пульта отвечает — ссылка в шапке есть. */
+  grafana: boolean;
 };
 
 export type Machine = {

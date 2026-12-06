@@ -26,6 +26,7 @@ import {
 } from '../api';
 import type { Console } from '../AdminApp';
 import { Empty, ErrorLine, Panel, Pill, Skeleton, Stat, Stats, duration, type Tone } from '../parts';
+import { POLL } from '../polling';
 
 const t = text.support;
 
@@ -137,7 +138,7 @@ export function Support({ console }: { console: Console }) {
     queryKey: ['support-counts'],
     queryFn: () =>
       fleet.get<{ total: SupportCounts; machines: Record<string, Boxed<SupportCounts>> }>('/support/counts'),
-    refetchInterval: 30_000,
+    refetchInterval: POLL.supportCounts,
   });
   const stats = useQuery({
     queryKey: ['support-stats'],

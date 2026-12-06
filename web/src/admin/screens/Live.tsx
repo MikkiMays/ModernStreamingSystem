@@ -21,6 +21,7 @@ import {
 } from '../parts';
 import { NODE_TONE, useProductNodes, type NodeState } from '../nodes';
 import type { Console } from '../AdminApp';
+import { LIVE_HISTORY_KEY, POLL } from '../polling';
 
 const t = text.live;
 
@@ -34,13 +35,13 @@ export function Live({ console }: { console: Console }) {
   const live = useQuery({
     queryKey: ['live'],
     queryFn: () => fleet.get<LiveData>('/live'),
-    refetchInterval: paused ? false : 5_000,
+    refetchInterval: paused ? false : POLL.live,
     staleTime: 0,
   });
   const history = useQuery({
-    queryKey: ['live-history'],
+    queryKey: LIVE_HISTORY_KEY,
     queryFn: () => fleet.get<LiveHistory>('/live/history', { minutes: 30 }),
-    refetchInterval: paused ? false : 30_000,
+    refetchInterval: paused ? false : POLL.liveHistory,
   });
   const data = live.data;
   // Ядро продукта — по `/machines` (учётные данные пульта); `core` у машины в `/live` — это метрики ядра.

@@ -12,13 +12,18 @@ import { IconButton } from './IconButton';
  */
 export const useToast = BaseToast.useToastManager;
 
+/** Подписи без слоя переводов — для пульта, где он не поднимается (только по-русски). */
+export type ToastLabels = { toasts: string; close: string };
+
 export function ToastProvider({
   children,
   place,
+  labels,
 }: {
   children: ReactNode;
   /** Во встрече тосты встают над пультом звонка, а не на него (R142). */
   place?: 'meeting';
+  labels?: ToastLabels;
 }) {
   const { t } = useTranslation();
   return (
@@ -28,16 +33,16 @@ export function ToastProvider({
         <BaseToast.Viewport
           className="ui-toast__viewport"
           data-place={place}
-          aria-label={t(($) => $.kit.toasts)}
+          aria-label={labels?.toasts ?? t(($) => $.kit.toasts)}
         >
-          <ToastList />
+          <ToastList closeLabel={labels?.close} />
         </BaseToast.Viewport>
       </BaseToast.Portal>
     </BaseToast.Provider>
   );
 }
 
-function ToastList() {
+function ToastList({ closeLabel }: { closeLabel?: string }) {
   const { t } = useTranslation();
   const { toasts } = BaseToast.useToastManager();
   return toasts.map((toast) => (
@@ -50,7 +55,7 @@ function ToastList() {
       <BaseToast.Close
         className="ui-toast__close"
         render={
-          <IconButton label={t(($) => $.common.close)} size="sm">
+          <IconButton label={closeLabel ?? t(($) => $.common.close)} size="sm">
             <X size={16} />
           </IconButton>
         }

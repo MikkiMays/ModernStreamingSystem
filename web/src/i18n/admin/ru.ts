@@ -13,6 +13,7 @@ export const text = {
     close: 'Закрыть',
     copy: 'Скопировать',
     copied: 'Скопировано',
+    toasts: 'Уведомления',
     loading: 'Загрузка…',
     updatedAt: 'на',
     machine: 'Машина',
