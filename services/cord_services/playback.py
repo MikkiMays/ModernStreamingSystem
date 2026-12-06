@@ -9,14 +9,16 @@
 ПОЧЕМУ FLAC ВСЕГДА, даже из FLAC. Перекодирование без потерь стоит секунд одного ядра, а взамен файл
 гарантированно наш: один кодек на всех клиентах, предсказуемый размер, ничего лишнего внутри.
 
-НЕУДАЧА — НЕ ОШИБКА. Не звук, не уложились в `PREPARE_SECONDS`, вышло больше `MAX_PLAYBACK`, вышло
-короче источника больше чем на секунду — `prepare` отдаёт `None`, и трек играет живой дорожкой.
+НЕУДАЧА — НЕ ОШИБКА. Не звук, не уложились в `deadline`, заведомо или на деле больше `MAX_PLAYBACK`,
+вышло короче источника больше чем на секунду — `prepare` отдаёт `None`, и трек играет живой дорожкой.
+Причина — одной строкой в журнал, без имён файлов.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import os
 import uuid
@@ -24,11 +26,17 @@ from pathlib import Path
 
 from .media import stop_process
 
+logger = logging.getLogger(__name__)
+
 # Больше этого файл воспроизведения не готовится: час стерео 48 кГц / 24 бита во FLAC — около 600 МиБ,
 # и такой трек остаётся на живой дорожке, а не съедает квоту комнаты.
 MAX_PLAYBACK = 512 * 1024 * 1024
-# Срок одного ffmpeg: час звука во FLAC на одном потоке укладывается с большим запасом.
+# Наибольший срок одного ffmpeg: час звука во FLAC на одном потоке укладывается с большим запасом.
+# Короткому треку столько не нужно — `deadline` даёт по длительности.
 PREPARE_SECONDS = 60
+# Худшее сжатие FLAC, на которое рассчитывает ранний отказ: отказываем без ffmpeg, только когда даже
+# при сжатии до этой доли PCM файл не помещается в `MAX_PLAYBACK`.
+WORST_RATIO = 0.85
 # Имя на диске и в адресе — новый UUID: не выводится ни из трека, ни из комнаты.
 NAME = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.flac"
 # Кодеки без потерь: только у них глубина больше 16 бит что-то значит.
@@ -111,21 +119,33 @@ def target(stream: dict) -> dict:
     return {"rate": rate, "bits": bits}
 
 
-async def prepare(source: Path, files: Path, duration: float) -> str | None:
+def deadline(duration: float) -> float:
+    """Срок ffmpeg по длительности трека: 5 с плюс секунда на каждые 30 с звука, но не больше `PREPARE_SECONDS`."""
+    return min(PREPARE_SECONDS, 5 + max(duration, 0) / 30)
+
+
+def _fails(reason: str) -> None:
+    logger.info("музыка: файл воспроизведения не подготовлен: %s", reason)
+
+
+async def prepare(source: Path, files: Path, duration: float, incoming: Path) -> str | None:
     """Готовит FLAC из `source` — имя `<uuid>.flac` в `files` или `None`.
 
-    Пишется во временное имя в `incoming/` рядом с `files` (как куски скачивания `sources.py`) и
+    Пишется во временное имя в `incoming` (`Store.incoming`, как куски скачивания `sources.py`) и
     переезжает в `files` только готовым: уборка и подсчёт места полуфайла не видят.
     """
     stream = await _inspect(source)
     if stream is None:
+        _fails("не звук")
         return None
     plan = target(stream)
-    scratch = files.parent / "incoming"
-    if not scratch.is_dir():
-        scratch = files
+    seconds = duration or stream["duration"]
+    # PCM — оценка сверху: всегда два канала, частота и глубина — те, что пойдут в файл.
+    if seconds * plan["rate"] * 2 * (plan["bits"] // 8) * WORST_RATIO > MAX_PLAYBACK:
+        _fails("заведомо больше предела")
+        return None
     name = f"{uuid.uuid4()}.flac"
-    partial = scratch / f"{uuid.uuid4()}.flac.part"
+    partial = incoming / f"{uuid.uuid4()}.flac.part"
     depth = ["-bits_per_raw_sample", "24"] if plan["bits"] == 24 else []
     sample = "s32" if plan["bits"] == 24 else "s16"
     try:
@@ -166,22 +186,36 @@ async def prepare(source: Path, files: Path, duration: float) -> str | None:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
+        late = False
         try:
-            await asyncio.wait_for(process.wait(), PREPARE_SECONDS)
+            await asyncio.wait_for(process.wait(), deadline(seconds))
         except TimeoutError:
-            pass
+            late = True
         finally:
             await stop_process(process)
+        if late:
+            _fails("срок вышел")
+            return None
         size = partial.stat().st_size if partial.is_file() else 0
+        if process.returncode != 0:
+            _fails(f"ffmpeg завершился с кодом {process.returncode}")
+            return None
         # `-fs` обрезает на пределе: файл, дошедший до него, неполон.
-        if process.returncode != 0 or not 0 < size < MAX_PLAYBACK:
+        if not 0 < size < MAX_PLAYBACK:
+            _fails("пустой файл" if not size else "больше предела")
             return None
         made = await _inspect(partial)
-        if made is None or made["codec"] != "flac" or made["duration"] < duration - SHORTER:
+        if made is None or made["codec"] != "flac":
+            _fails("вышел не FLAC")
+            return None
+        if made["duration"] < duration - SHORTER:
+            _fails("короче источника")
             return None
         os.replace(partial, files / name)
         return name
-    except OSError:
+    except OSError as error:
+        # Текст `OSError` несёт путь — в журнал только вид ошибки.
+        _fails(type(error).__name__)
         return None
     finally:
         partial.unlink(missing_ok=True)

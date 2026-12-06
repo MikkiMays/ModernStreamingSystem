@@ -41,6 +41,8 @@ JOINING_GRACE_MS = 30_000
 # скольких секунд трека «назад» начинает его сначала, а не возвращает предыдущий — как у любого плеера.
 HISTORY = 20
 RESTART_AFTER = 3.0
+# Сколько секунд трек ждёт свободного кодировщика файла воспроизведения, прежде чем встать в очередь без него.
+PREPARE_WAIT = 5
 
 
 def played(state: dict, track: dict) -> list[dict]:
@@ -209,7 +211,9 @@ class Music:
         """
         Трек в очередь — общая воронка загрузки, ссылок, Яндекса и Telegram. Сначала, до замка комнаты,
         готовится файл воспроизведения FLAC (`playback.py`): до минуты ffmpeg не должны держать команды
-        комнаты. Не вышел — `playback=None`, и трек играет живой дорожкой. Отказ квоты или повтор —
+        комнаты. Не вышел — `playback=None`, и трек играет живой дорожкой. Оба кодировщика заняты дольше
+        `PREPARE_WAIT` — тоже живая дорожка: бот Telegram обрабатывает обновления по одному, и очередь к
+        ffmpeg не должна его держать. Отказ квоты или повтор —
         только что сделанный FLAC убирается здесь же.
         """
         source = self.store.files / track["file"]
@@ -218,15 +222,21 @@ class Music:
             return self.store.public(room_id)
         # Квота без FLAC — до подготовки: заведомо отвергнутому треку ffmpeg не нужен.
         self.check_quota(room_id, source_size, already_stored=True)
-        async with self.preparing:
-            try:
-                made = await self.prepare(source, self.store.files, float(track["duration"]))
-            except Exception:
-                logger.exception("файл воспроизведения не подготовлен")
-                made = None
-        if made:
-            self.counters.prepared += 1
+        made = None
+        try:
+            await asyncio.wait_for(self.preparing.acquire(), PREPARE_WAIT)
+        except TimeoutError:
+            logger.info("музыка: файл воспроизведения не подготовлен: кодировщики заняты")
         else:
+            try:
+                made = await self.prepare(
+                    source, self.store.files, float(track["duration"]), self.store.incoming
+                )
+            except Exception as error:
+                logger.warning("музыка: файл воспроизведения не подготовлен: %s", type(error).__name__)
+            finally:
+                self.preparing.release()
+        if not made:
             self.counters.unprepared += 1
         track = {**track, "playback": made}
         kept = False
@@ -246,6 +256,8 @@ class Music:
                     state.update(position=0.0, paused=False, epoch=state["epoch"] + 1)
                 self.store.save(state)
                 kept = True
+                if made:
+                    self.counters.prepared += 1
                 # Трафик музыки для аналитики — размер трека, скачанного в очередь встречи (R239).
                 if self.usage is not None:
                     self.usage.count(room_id, "music", track.get("source"), source_size)

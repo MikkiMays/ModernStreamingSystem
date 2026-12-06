@@ -144,8 +144,9 @@ func setting(name, fallback string) string {
 }
 
 // decode turns one track into the room's format: soxr to 48 kHz with dither, then Opus at a
-// constrained `defaultBitrate` so every 20 ms frame and its two RED copies stay inside one packet. Seeking is asked for
-// before the input, so ffmpeg jumps instead of decoding everything ahead of the mark.
+// constrained `defaultBitrate` so every 20 ms frame and its two RED copies stay inside one
+// packet. Seeking is asked for before the input, so ffmpeg jumps instead of decoding everything
+// ahead of the mark.
 //
 // `-packet_loss` — это не запрос FEC, а указание кодеку, что кадр может не доехать: Opus в
 // ответ меньше опирается на предыдущий кадр. По умолчанию — ноль, и вот почему.
