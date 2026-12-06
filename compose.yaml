@@ -270,7 +270,7 @@ services:
       - ./infra/generated/backbone-pki:/pki:ro
     mem_limit: 128m
   # ── Профиль `admin` (R207, docs/architecture/admin-panel.md, Р-112) ──────────────────────────────────
-  # Пульт флота — только на A: `admin.callcord.ru` → шлюз (блок `@admin` в infra/Caddyfile) → эта служба на
+  # Пульт флота — только на машине пульта (с 06.12.2026 — машина ядра продукта, `admin.cord.online`) → шлюз (блок `@admin` в infra/Caddyfile) → эта служба на
   # 127.0.0.1:18200. Настройки — `.local/fleet.env` (`node scripts/fleet-setup.mjs`), не `.env`: продукту
   # секреты пульта незачем, пульту — секреты продукта. Состояние (сессии, журнал, задачи) — том `fleet-data`;
   # ключи SSH к машинам — каталог `FLEET_KEYS_DIR` (по умолчанию `.local/fleet-keys`) только для чтения;

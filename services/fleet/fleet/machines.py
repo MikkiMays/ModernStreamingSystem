@@ -4,11 +4,14 @@
 JSON, а в `FLEET_CORE_<ID>` (`password:…` для стенда, `key:…` для продукта — Р-115), чтобы список машин
 можно было показывать и хранить, не раскрывая секретов.
 
-    [{"id": "a", "role": "dev+admin", "host": "108.165.32.75", "installDir": "/opt/ModernStreamingSystem",
-      "core": {"url": "http://127.0.0.1:8080"}, "nodeId": "fra", "registry": "/nodes/registry.json"},
-     {"id": "meet", "role": "product-core", "host": "108.165.32.23", "ssh": "root@108.165.32.23",
-      "sshKey": "/keys/cord_fra", "installDir": "/opt/meet/ModernStreamingSystem",
-      "core": {"url": "http://127.0.0.1:28080"}, "nodeId": "fra", "product": "cord.online"}]
+    [{"id": "main", "role": "product-core", "host": "127.0.0.1", "installDir": "/opt/ModernStreamingSystem",
+      "core": {"url": "http://127.0.0.1:8080"}, "nodeId": "main", "product": "cord.online",
+      "registry": "/nodes/registry.json"},
+     {"id": "msk", "role": "media-node", "host": "203.0.113.20", "ssh": "root@203.0.113.20",
+      "sshKey": "/keys/cord_core", "installDir": "/opt/cord/node", "nodeId": "msk"}]
+
+С 06.12.2026 пульт живёт на машине ядра продукта: её ядро — прямо на 127.0.0.1:8080 (`key:` — тот же `FLEET_KEY`,
+что в `.env` продукта), без туннеля. Настоящие адреса машин — только в `.local/fleet.env`, не в репозитории.
 """
 
 from __future__ import annotations
