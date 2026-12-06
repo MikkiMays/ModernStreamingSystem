@@ -27,13 +27,19 @@ REMOTE_DIR=/opt/cord/node
 ID=$1; ACTION=$2; shift 2
 
 [[ -f $NODES ]] || { echo "Нет $INSTALL/$NODES — сначала node scripts/node-config.mjs --node=$ID … (из каталога установки)" >&2; exit 1; }
-read -r IP SSH_TARGET SSH_KEY CONTROL_IP < <(node -e '
-  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+# UDP-порты медиа SFU узла — из его `livekit.json` (`rtc.udp_port`, по ядрам узла, `scripts/livekit-config.mjs`):
+# брандмауэр открывает ровно то, на чём SFU слушает, в виде `ufw` (`7882` или `7882:7883`). Файла ещё нет — 7882.
+read -r IP UDP_PORTS SSH_TARGET SSH_KEY CONTROL_IP < <(node -e '
+  const fs = require("fs");
+  const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
   const n = r.nodes.find((x) => x.id === process.argv[2] && !x.control);
   if (!n) { console.error("Узла " + process.argv[2] + " нет в реестре"); process.exit(1); }
   const c = r.nodes.find((x) => x.control);
-  console.log(n.ip, n.ssh || ("root@" + n.ip), n.sshKey || "", c.ip);
-' "$NODES" "$ID")
+  let udp = "7882";
+  try { udp = String(JSON.parse(fs.readFileSync(process.argv[3], "utf8")).rtc.udp_port).replace("-", ":"); } catch {}
+  if (!/^\d+(:\d+)?$/.test(udp)) { console.error("rtc.udp_port в " + process.argv[3] + ": " + udp); process.exit(1); }
+  console.log(n.ip, udp, n.ssh || ("root@" + n.ip), n.sshKey || "", c.ip);
+' "$NODES" "$ID" "infra/generated/nodes/$ID/livekit.json")
 SSH=(ssh -o ConnectTimeout=15 -o BatchMode=yes)
 [[ -n $SSH_KEY ]] && SSH+=(-i "$SSH_KEY")
 remote() { "${SSH[@]}" "$SSH_TARGET" "$@"; }
@@ -45,10 +51,11 @@ case $ACTION in
 
   bootstrap)
     # Идемпотентно: повтор на готовой машине ничего не ломает. Брандмауэр — только то, что нужно узлу:
-    # 22, 80/443 (edge и ACME), медиа (7881/tcp, 7882/udp, 3478/udp), магистраль 7443/tcp — только с A.
-    remote bash -s "$CONTROL_IP" <<'EOF'
+    # 22, 80/443 (edge и ACME), медиа (7881/tcp, UDP-порты SFU `$UDP_PORTS` — по ядрам узла, 3478/udp),
+    # магистраль 7443/tcp — только с A.
+    remote bash -s "$CONTROL_IP" "$UDP_PORTS" <<'EOF'
 set -euo pipefail
-CONTROL_IP=$1
+CONTROL_IP=$1 UDP_PORTS=$2
 export DEBIAN_FRONTEND=noninteractive
 if ! command -v docker >/dev/null; then
   apt-get update -qq && apt-get install -y -qq ca-certificates curl gnupg >/dev/null
@@ -79,9 +86,10 @@ sysctl -q --system >/dev/null
 ufw default deny incoming >/dev/null; ufw default allow outgoing >/dev/null
 ufw allow 22/tcp >/dev/null
 ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null
-ufw allow 7881/tcp >/dev/null; ufw allow 7882/udp >/dev/null; ufw allow 3478/udp >/dev/null
+ufw allow 7881/tcp >/dev/null; ufw allow "$UDP_PORTS/udp" >/dev/null; ufw allow 3478/udp >/dev/null
 ufw allow from "$CONTROL_IP" to any port 7443 proto tcp comment 'cord backbone' >/dev/null
-# Чего узлу не нужно (SFU на одном UDP-порту 7882, QUIC на 443 нет) — снять, если открыто раньше.
+# Чего узлу не нужно (ICE-диапазона 50000–60000 у SFU нет — только порты выше, QUIC на 443 нет) — снять, если
+# открыто раньше.
 ufw delete allow 443/udp >/dev/null 2>&1 || true
 ufw delete allow 50000:60000/udp >/dev/null 2>&1 || true
 ufw --force enable >/dev/null
@@ -109,6 +117,10 @@ EOF
     # Контейнерам файлы нужны на чтение не от root: Caddy и LiveKit в образах работают от root, но
     # `edge.json`/`Caddyfile` секретов не несут — им 644; секреты (.env, livekit.json, pki) остаются 600.
     remote "chmod 644 $REMOTE_DIR/edge.json $REMOTE_DIR/backbone.json $REMOTE_DIR/Caddyfile $REMOTE_DIR/compose.yaml $REMOTE_DIR/pki/ca.crt $REMOTE_DIR/pki/node.crt; chmod 644 $REMOTE_DIR/tls/* 2>/dev/null || true"
+    # Порты медиа SFU — до пересоздания: число портов следует за ядрами узла (`node-config.mjs --cores`), и новый
+    # `livekit.json` может слушать больше портов, чем открыл прежний bootstrap. Закрытый порт — соединения, которым
+    # SFU выдал его, без UDP. `ufw allow` идемпотентен.
+    remote "ufw allow $UDP_PORTS/udp >/dev/null && echo '  ufw: $UDP_PORTS/udp открыт'"
     echo "== узел $ID: pull + up"
     # --force-recreate: edge.json, livekit.json, backbone.json и Caddyfile смонтированы по одному файлу, а rsync кладёт
     # новый файл — контейнер без пересоздания видит прежний, и `up -d` его не пересоздаёт (меняются только env и образ).

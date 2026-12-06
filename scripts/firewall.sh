@@ -22,14 +22,24 @@ case "$MODE" in
   simple|strict|ip) ;;
   *) echo "Unknown DEPLOY_MODE '$MODE'"; exit 1 ;;
 esac
-echo "Applying firewall rules for mode: $MODE"
+# UDP-порты медиа SFU — по ядрам машины (06.12.2026, scripts/livekit-config.mjs): диапазон берётся из
+# сгенерированного infra/generated/livekit.json (`rtc.udp_port`: `7882` или `"7882-7897"`), чтобы открыть ровно
+# то, на чём SFU слушает. Файла ещё нет — прежний 7882; SFU_UDP_RANGE (`7882:7897`) задаёт его явно.
+SFU_UDP_RANGE="${SFU_UDP_RANGE:-}"
+if [[ -z "$SFU_UDP_RANGE" && -f infra/generated/livekit.json ]]; then
+  SFU_UDP_RANGE="$(grep -m1 -oE '"udp_port": *"?[0-9]+(-[0-9]+)?' infra/generated/livekit.json \
+    | grep -oE '[0-9]+(-[0-9]+)?$' | tr - :)" || true
+fi
+SFU_UDP_RANGE="${SFU_UDP_RANGE:-7882}"
+[[ "$SFU_UDP_RANGE" =~ ^[0-9]+(:[0-9]+)?$ ]] || { echo "Invalid SFU UDP range '$SFU_UDP_RANGE'"; exit 1; }
+echo "Applying firewall rules for mode: $MODE (SFU media UDP $SFU_UDP_RANGE)"
 
 ufw allow "$SSH_PORT/tcp"
 # ACME needs port 80. Without a DNS name there is no ACME and nothing to serve there.
 if [[ "$MODE" != "ip" ]]; then ufw allow 80/tcp; else ufw deny 80/tcp; fi
 ufw allow 443/tcp
 ufw allow 7881/tcp
-ufw allow 7882/udp
+ufw allow "$SFU_UDP_RANGE/udp"
 ufw allow 3478/udp
 ufw deny 5349/tcp
 ufw deny 7880/tcp

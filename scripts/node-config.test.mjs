@@ -88,6 +88,9 @@ test('a media node gets its own files, the registry, the control backbone and no
     assert.equal(livekit.turn.external_tls, true);
     assert.deepEqual(livekit.webhook.urls, ['http://127.0.0.1:18090/internal/livekit']);
     assert.equal(livekit.prometheus.password, 'metricspw');
+    // Порты медиа SFU — по ядрам узла (`--cores=2`, как у msk): два UDP-мультиплексора.
+    assert.equal(livekit.rtc.udp_port, '7882-7883');
+    assert.match(first.stdout, /ufw allow 7882:7883\/udp/);
     assert.ok(livekit.turn.deny_peer_cidrs || livekit.turn.allow_peer_cidrs, 'relay guard present');
 
     const edge = JSON.parse(await readFile(join(dir, 'edge.json'), 'utf8'));
@@ -287,6 +290,46 @@ test('a quoted HOOKS_PORT with a Windows line end reaches the control backbone',
     const backbone = JSON.parse(await readFile(join(directory, 'infra/generated/backbone.json'), 'utf8'));
     const hooks = backbone.apps.layer4.servers.backbone.routes.find((r) => r.match[0].tls.sni[0] === 'hooks.fra.cord');
     assert.deepEqual(hooks.handle[1].upstreams[0].dial, ['127.0.0.1:18090']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('порты медиа SFU узла — по его ядрам; --sfu-udp-ports переопределяет, помнится и снимается пустым', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    await writeFile(join(directory, '.env'), ENV, { mode: 0o600 });
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
+    const udp = async () =>
+      JSON.parse(await readFile(join(directory, 'infra/generated/nodes/msk/livekit.json'), 'utf8')).rtc.udp_port;
+    const entry = async () =>
+      JSON.parse(await readFile(join(directory, 'infra/generated/nodes/registry.json'), 'utf8')).nodes.find((n) => n.id === 'msk');
+    // Ядра неизвестны — прежний один порт числом.
+    const first = run('--node=msk', '--ip=203.0.113.9', '--mode=ip');
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(await udp(), 7882);
+    assert.match(first.stdout, /ufw allow 7882\/udp/);
+    assert.equal(run('--node=msk', '--refresh', '--cores=2').status, 0);
+    assert.equal(await udp(), '7882-7883');
+    assert.equal(run('--node=msk', '--refresh', '--cores=64').status, 0);
+    assert.equal(await udp(), '7882-7897');
+
+    // Явное число: 1 — прежнее поведение; запоминается в реестре и переживает --refresh.
+    const pinned = run('--node=msk', '--refresh', '--sfu-udp-ports=1');
+    assert.equal(pinned.status, 0, pinned.stderr);
+    assert.equal(await udp(), 7882);
+    assert.equal((await entry()).sfuUdpPorts, 1);
+    assert.equal(run('--node=msk', '--refresh').status, 0);
+    assert.equal(await udp(), 7882);
+    // Пустое значение снимает закрепление — снова по ядрам.
+    assert.equal(run('--node=msk', '--refresh', '--sfu-udp-ports=').status, 0);
+    assert.equal((await entry()).sfuUdpPorts, undefined);
+    assert.equal(await udp(), '7882-7897');
+
+    const bad = run('--node=msk', '--refresh', '--sfu-udp-ports=17');
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /--sfu-udp-ports/);
+    assert.equal(await udp(), '7882-7897');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

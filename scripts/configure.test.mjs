@@ -6,6 +6,8 @@ import { join, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { permits } from './turn-guard.mjs';
+import { cpus } from 'node:os';
+import { sfuUdpPort, sfuUdpPorts, sfuUdpRange, parseSfuUdpPorts } from './livekit-config.mjs';
 
 test('configuration keeps media internal, shares external 443, and cannot overwrite secrets', async () => {
   const root = resolve(tmpdir());
@@ -27,7 +29,12 @@ test('configuration keeps media internal, shares external 443, and cannot overwr
     const sfu = JSON.parse(await readFile(join(directory, 'infra/generated/livekit.json'), 'utf8'));
     assert.equal(sfu.turn.external_tls, true);
     assert.equal(sfu.turn.tls_port, 5349);
-    assert.equal(sfu.rtc.udp_port, 7882);
+    // Порты медиа SFU — по ядрам машины (замер 06.12.2026): сколько ядер, столько и портов, не больше 16.
+    const ports = sfuUdpPorts(cpus().length);
+    assert.equal(sfu.rtc.udp_port, sfuUdpPort(ports));
+    assert.equal(sfu.rtc.tcp_port, 7881);
+    assert.match(first.stdout, new RegExp(`UDP ${sfuUdpRange(ports)}\\b`));
+    assert.match(first.stdout, new RegExp(`ufw allow ${sfuUdpRange(ports, ':')}/udp`));
     // Параметры SFU из разбора надёжности (W1b шаг 1, docs/research §2.8): буфер звука, явная пауза
     // видео при тесном канале, порог ICE/TCP, частота уровней звука для оверлея говорящих.
     assert.equal(sfu.rtc.packet_buffer_size_audio, 400);
@@ -410,6 +417,75 @@ test('ключ своих проверок аналитики (R239): созда
     const checked = run('--refresh', '--check');
     assert.equal(checked.status, 0, checked.stderr);
     assert.equal(await readFile(envFile, 'utf8'), before);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('порты медиа SFU — по ядрам (06.12.2026): одно ядро — прежний 7882 числом, дальше диапазон, не больше 16', () => {
+  assert.equal(sfuUdpPort(sfuUdpPorts(1)), 7882);
+  assert.equal(sfuUdpPort(sfuUdpPorts(2)), '7882-7883');
+  assert.equal(sfuUdpPort(sfuUdpPorts(16)), '7882-7897');
+  assert.equal(sfuUdpPort(sfuUdpPorts(64)), '7882-7897');
+  // Ядра неизвестны (старая запись реестра без `cores`) — прежнее поведение, один порт.
+  for (const unknown of [undefined, null, 0, -3, Number.NaN, 'abc']) assert.equal(sfuUdpPorts(unknown), 1, String(unknown));
+  assert.equal(sfuUdpRange(1), '7882');
+  assert.equal(sfuUdpRange(1, ':'), '7882');
+  assert.equal(sfuUdpRange(16), '7882-7897');
+  assert.equal(sfuUdpRange(16, ':'), '7882:7897');
+  // Явная настройка — целое от 1 до 16, иначе отказ: тихо взять другое число — значит разойтись с брандмауэром.
+  assert.equal(parseSfuUdpPorts('1', 'SFU_UDP_PORTS'), 1);
+  assert.equal(parseSfuUdpPorts(' 4 ', 'SFU_UDP_PORTS'), 4);
+  for (const bad of ['0', '17', '2.5', 'many', '-1'])
+    assert.throws(() => parseSfuUdpPorts(bad, 'SFU_UDP_PORTS'), /SFU_UDP_PORTS/, bad);
+});
+
+test('перевыпуск: SFU_UDP_PORTS в .env переопределяет ядра, без него — ядра узла управления из реестра; .env не меняется', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'streaming-config-'));
+  try {
+    const script = fileURLToPath(new URL('./configure.mjs', import.meta.url));
+    const base = ['--app=app.example.test', '--rtc=rtc.example.test', '--turn=turn.example.test', '--ip=192.0.2.1'];
+    const run = (...extra) =>
+      spawnSync(process.execPath, [script, ...base, ...extra], { cwd: directory, encoding: 'utf8' });
+    const envFile = join(directory, '.env');
+    const sfu = async () => JSON.parse(await readFile(join(directory, 'infra/generated/livekit.json'), 'utf8'));
+    assert.equal(run().status, 0);
+    const installed = await readFile(envFile, 'utf8');
+    // Установка ключа не пишет: число портов следует за машиной, пока владелец его не закрепил.
+    assert.doesNotMatch(installed, /^SFU_UDP_PORTS=/m);
+
+    // Ядра узла управления — из реестра узлов (`cores`, как для оценки ЦП), если он есть.
+    await mkdir(join(directory, 'infra/generated/nodes'), { recursive: true });
+    await writeFile(
+      join(directory, 'infra/generated/nodes/registry.json'),
+      JSON.stringify({ format: 'cord.nodes/1', nodes: [{ id: 'main', control: true, cores: 2 }] }),
+    );
+    const fromRegistry = run('--refresh');
+    assert.equal(fromRegistry.status, 0, fromRegistry.stderr);
+    assert.equal((await sfu()).rtc.udp_port, '7882-7883');
+    assert.match(fromRegistry.stdout, /UDP 7882-7883\b/);
+    assert.match(fromRegistry.stdout, /ufw allow 7882:7883\/udp/);
+    assert.equal(await readFile(envFile, 'utf8'), installed);
+
+    // Ключ .env старше реестра; 1 — прежний один порт числом.
+    await writeFile(envFile, installed + 'SFU_UDP_PORTS=1\n');
+    const single = run('--refresh');
+    assert.equal(single.status, 0, single.stderr);
+    assert.equal((await sfu()).rtc.udp_port, 7882);
+    assert.match(single.stdout, /UDP 7882\b(?!-)/);
+    assert.match(single.stdout, /ufw allow 7882\/udp/);
+    assert.equal(await readFile(envFile, 'utf8'), installed + 'SFU_UDP_PORTS=1\n');
+
+    await writeFile(envFile, installed + 'SFU_UDP_PORTS=16\n');
+    assert.equal(run('--refresh').status, 0);
+    assert.equal((await sfu()).rtc.udp_port, '7882-7897');
+
+    // Негодное значение — отказ до записи, прежний livekit.json цел.
+    await writeFile(envFile, installed + 'SFU_UDP_PORTS=40\n');
+    const bad = run('--refresh');
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /SFU_UDP_PORTS/);
+    assert.equal((await sfu()).rtc.udp_port, '7882-7897');
   } finally {
     await rm(directory, { recursive: true });
   }

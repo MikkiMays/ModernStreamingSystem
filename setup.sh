@@ -20,6 +20,20 @@ NODE_IMAGE="node:22-alpine"
 die() { printf '\n\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
+# SFU media ports: one UDP port per CPU core, 1 to 16, from 7882 (scripts/livekit-config.mjs). Once the
+# configuration exists, the range is read from it (SFU_UDP_PORTS in .env may override the core count).
+sfu_udp() {
+  local range=""
+  if [[ -f infra/generated/livekit.json ]]; then
+    range="$(grep -m1 -oE '"udp_port": *"?[0-9]+(-[0-9]+)?' infra/generated/livekit.json | grep -oE '[0-9]+(-[0-9]+)?$')" || true
+  fi
+  if [[ -z "$range" ]]; then
+    local n; n="$(nproc 2>/dev/null || echo 1)"
+    (( n > 16 )) && n=16
+    range=7882; (( n > 1 )) && range="7882-$((7881 + n))"
+  fi
+  echo "$range"
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -94,7 +108,7 @@ if ! ip -4 addr show 2>/dev/null | grep -qw "$PUBLIC_IP"; then
     note "For a home or office network, re-run with the address this machine has on that"
     note "network instead, for example: sudo ./setup.sh --ip-only --ip 192.168.1.50"
   else
-    note "Forward TCP 443, UDP 3478 and UDP 7882 from the router to this machine."
+    note "Forward TCP 443, UDP 3478 and UDP $(sfu_udp) from the router to this machine."
   fi
 fi
 
@@ -164,10 +178,10 @@ if [[ $SKIP_FIREWALL -eq 0 ]] && command -v ufw >/dev/null; then
   SSH_PORT="$SSH_PORT" bash scripts/firewall.sh
 else
   step "Skipping the firewall"
-  note "Open 80/tcp (not in --ip-only), 443/tcp, 7881/tcp, 3478/udp and 7882/udp yourself."
+  note "Open 80/tcp (not in --ip-only), 443/tcp, 7881/tcp, 3478/udp and $(sfu_udp | tr - :)/udp yourself."
 fi
 
-# The media SFU reads all WebRTC over a single UDP socket. The kernel caps a socket's receive
+# The media SFU reads WebRTC over one UDP socket per media port. The kernel caps a socket's receive
 # buffer at net.core.rmem_max, and the stock ceiling is below what LiveKit asks for, so under load
 # the socket overflows and drops packets (RcvbufErrors). The values live in infra/host so a fresh
 # install matches a running one; applied here and persisted across reboots by /etc/sysctl.d.

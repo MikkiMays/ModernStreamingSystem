@@ -19,8 +19,50 @@ export function sfuMemoryEnv(mb) {
   return { SFU_MEMORY: `${mb}m`, SFU_GOMEMLIMIT: `${Math.floor((mb * 9) / 10)}MiB` };
 }
 
+/**
+ * Порты медиа SFU (06.12.2026). LiveKit держит на каждом порту `rtc.udp_port` свой UDP-мультиплексор и раздаёт их
+ * соединениям по кругу (`mediatransportutil` `MultiPortsUDPMux`), но не больше, чем ядер у процесса
+ * (`runtime.NumCPU()`, `rtcconfig/webrtc_config.go`). На одном порту 7882 весь медиатрафик читал один сокет: замер на
+ * машине с 16 потоками — при ~600 пересылках видео (20 комнат по 6 человек) SFU сам терял пакеты («too much ext
+ * packets», «could not get packet from bucket»), зрители получали 0,5 Мбит/с вместо 8 и 30 % потерь при свободных ЦП
+ * и канале; с диапазоном 7882–7897 тот же прогон — 0 % потерь. LiveKit советует то же: портов не меньше, чем vCPU.
+ *
+ * Поэтому портов — по ядрам машины, от 1 до 16 (7882–7897: 7881/tcp и TURN 3478 в диапазон не попадают). Одно ядро —
+ * прежний `7882` числом, такие установки не меняются. Брандмауэр открывает ровно этот диапазон (`sfuUdpRange`):
+ * порт, закрытый снаружи, — это соединения, которые SFU поставил на него и которые не получат UDP.
+ */
+export const SFU_UDP_PORT = 7882;
+export const SFU_UDP_PORTS_MAX = 16;
+
+/** Число портов по числу ядер: целое от 1 до 16; ядра неизвестны — один порт, как раньше. */
+export function sfuUdpPorts(cores) {
+  const n = Math.floor(Number(cores));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(n, SFU_UDP_PORTS_MAX);
+}
+
+/** Явная настройка (`SFU_UDP_PORTS` в `.env`, `--sfu-udp-ports` узла): целое от 1 до 16, иначе отказ. */
+export function parseSfuUdpPorts(value, name) {
+  const text = String(value).trim();
+  const n = Number(text);
+  if (!/^\d+$/.test(text) || n < 1 || n > SFU_UDP_PORTS_MAX)
+    throw new Error(`${name} must be an integer from 1 to ${SFU_UDP_PORTS_MAX} (got ${JSON.stringify(value)})`);
+  return n;
+}
+
+/** Значение `rtc.udp_port`: `7882` числом для одного порта, строка `"7882-<конец>"` — для диапазона. */
+export function sfuUdpPort(count) {
+  return count > 1 ? sfuUdpRange(count) : SFU_UDP_PORT;
+}
+
+/** Диапазон для людей (`7882-7897`) и для `ufw` (`sep = ":"` → `7882:7897`); один порт — `7882`. */
+export function sfuUdpRange(count, sep = "-") {
+  return count > 1 ? `${SFU_UDP_PORT}${sep}${SFU_UDP_PORT + count - 1}` : String(SFU_UDP_PORT);
+}
+
 export function createLivekit({
   ip,
+  udpPorts = 1,
   turn,
   turnTlsPort,
   externalTls,
@@ -36,7 +78,8 @@ export function createLivekit({
     bind_addresses: ["0.0.0.0"],
     rtc: {
       tcp_port: 7881,
-      udp_port: 7882,
+      // Число или строка-диапазон: LiveKit разбирает оба (`rtcconfig.PortRange`). См. `sfuUdpPorts` выше.
+      udp_port: sfuUdpPort(udpPorts),
       use_external_ip: false,
       node_ip: ip,
       // Буфер пакетов звука на SFU — 400 вместо 200 (docs/research §2.8): при RTT 60–120 мс и NACK

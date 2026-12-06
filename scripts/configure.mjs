@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile, readFile, access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createEdge, resolveTopology } from "./edge-config.mjs";
-import { createLivekit } from "./livekit-config.mjs";
+import { cpus } from "node:os";
+import { createLivekit, parseSfuUdpPorts, sfuUdpPort, sfuUdpPorts, sfuUdpRange } from "./livekit-config.mjs";
 
 const args = Object.fromEntries(
   process.argv.slice(2).map((arg) => arg.replace(/^--/, "").split("=")),
@@ -77,6 +78,24 @@ if (refresh) {
 }
 const topology = resolveTopology(topologyArgs);
 const { ports, app, rtc, turn, ip, mode } = topology;
+
+/**
+ * Сколько UDP-портов медиа у SFU (06.12.2026, `livekit-config.mjs` → `sfuUdpPorts`): по ядрам этой машины — тем же,
+ * что реестр узлов пишет узлу управления (`cores`, `node-config.mjs`), а без реестра — `os.cpus()`. `SFU_UDP_PORTS` в
+ * `.env` — явное число (1 — прежний один порт 7882); генератор его не пишет, только читает. Проверяется до записи
+ * чего-либо: негодное значение — отказ, а не тихо другое число портов, чем открыто в брандмауэре.
+ */
+const controlCores = await readFile("infra/generated/nodes/registry.json", "utf8").then(
+  (text) => JSON.parse(text).nodes?.find((n) => n.control)?.cores,
+  (e) => {
+    if (e.code === "ENOENT") return undefined;
+    throw e;
+  },
+);
+const udpPorts =
+  saved.SFU_UDP_PORTS !== undefined && saved.SFU_UDP_PORTS.trim() !== ""
+    ? parseSfuUdpPorts(saved.SFU_UDP_PORTS, "SFU_UDP_PORTS in .env")
+    : sfuUdpPorts(controlCores ?? cpus().length);
 
 /**
  * Адресные ключи `.env`, которые генератор сам выводит из топологии (R200 §8.6). Секреты и то, что правил владелец,
@@ -318,6 +337,7 @@ const MAX_PARTICIPANTS = Number(saved.STREAM_MAX_PARTICIPANTS) || 30;
 
 const livekit = createLivekit({
   ip,
+  udpPorts,
   turn,
   turnTlsPort: topology.turnTlsPort,
   externalTls: topology.externalTls,
@@ -420,19 +440,23 @@ await writeFile(
   { mode: 0o600 },
 );
 
+// Порты медиа SFU — диапазоном по ядрам (`udpPorts` выше): открыть надо весь, иначе часть соединений без UDP.
+const udp = `UDP ${sfuUdpRange(udpPorts)}`;
 const notes = {
   simple: `One DNS name. Point an A record for ${app} at ${ip}.
-Open TCP 80, TCP 443, TCP 7881, UDP 3478 and UDP 7882.
+Open TCP 80, TCP 443, TCP 7881, UDP 3478 and ${udp}.
 TURN over TLS on 443 (VPN, networks that allow only 443) needs strict mode:
 add rtc.${app} and turn.${app} records, then switch as docs/RELEASE.md «Переход в strict» says.`,
   strict: `Three DNS names. Point A records for ${app}, ${rtc} and ${turn} at ${ip}.
-Open TCP 80, TCP 443, TCP 7881, UDP 3478 and UDP 7882.`,
+Open TCP 80, TCP 443, TCP 7881, UDP 3478 and ${udp}.`,
   ip: `No DNS. The certificate is self-signed and carries IP:${ip}.
 Every browser shows a one-time warning that has to be accepted before camera,
 microphone and screen sharing become available.
-Open TCP 443, TCP 7881, UDP 3478 and UDP 7882.
+Open TCP 443, TCP 7881, UDP 3478 and ${udp}.
 There is no TURN over TLS without DNS names: networks that allow only 443 get no media.`,
 };
+const udpNote = `SFU media: ${udpPorts} UDP port${udpPorts > 1 ? "s" : ""} (${sfuUdpPort(udpPorts)}, one per CPU core, at most 16; SFU_UDP_PORTS in .env overrides).
+  ufw allow ${sfuUdpRange(udpPorts, ":")}/udp`;
 const retargetNote = retargeted.length
   ? `
 .env retargeted (secrets untouched): ${retargeted.join("; ")}.
@@ -442,6 +466,7 @@ core, gateway and services read .env — recreate them; edge and livekit read th
   : "";
 console.log(`Mode: ${mode}
 ${notes[mode]}
+${udpNote}
 
 Configuration written to ${resolve("infra/generated")}. Secrets are in .env.${retargetNote}
 Apply the documented firewall rules before starting services.

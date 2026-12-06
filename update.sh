@@ -81,7 +81,9 @@ else
   # Плеер страниц кинозала собирается из services/ (охраняемый выход у него общий со службой).
   touched '^services/' && REBUILD+=(services sniffer)
 fi
-REGENERATE=0; touched '^scripts/(configure|edge-config|turn-guard)\.mjs' && REGENERATE=1
+# `livekit-config.mjs` — тоже генератор (конфигурация SFU, с 06.12.2026 — и порты медиа по ядрам): без него в списке
+# его правка до установленного сервера не доезжала.
+REGENERATE=0; touched '^scripts/(configure|edge-config|livekit-config|turn-guard)\.mjs' && REGENERATE=1
 # Стена сети плеера страниц: скрипт и его единицы systemd. Скрипт единицы зовут по пути, и его правка доходит
 # сама, а вот файлы единиц (и новая единица — таймер) лежат копией в /etc/systemd/system, и раньше их ставили,
 # только если стены не было вовсе: правка единицы до работающего сервера не доезжала никогда. `--install`
@@ -293,6 +295,17 @@ if (( REGENERATE )) && (( ! KEEP_CALLS )); then
   cp -p .env "$BACKUP/env.before"
   configure --refresh || die "Не удалось перевыпустить конфигурацию."
   note "Прежние конфиги рядом: $BACKUP"
+  # Порты медиа SFU — по ядрам машины (06.12.2026): новый livekit.json может слушать больше UDP-портов, чем открыто.
+  # Закрытый порт — соединения, которым SFU его выдал, остаются без UDP. Открыть до перезапуска SFU; без root или без
+  # ufw — напомнить (брандмауэр хостинга и проброс портов роутера — руками).
+  SFU_UDP="$(grep -m1 -oE '"udp_port": *"?[0-9]+(-[0-9]+)?' infra/generated/livekit.json | grep -oE '[0-9]+(-[0-9]+)?$' | tr - :)" || true
+  if [[ -n "$SFU_UDP" ]]; then
+    if (( EUID == 0 )) && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+      ufw allow "$SFU_UDP/udp" >/dev/null && note "ufw: порты медиа SFU $SFU_UDP/udp открыты"
+    else
+      warn "Порты медиа SFU — UDP $SFU_UDP: откройте их в брандмауэре (ufw allow $SFU_UDP/udp) и у хостинга/роутера."
+    fi
+  fi
   if ! cmp -s .env "$BACKUP/env.before"; then
     ENV_RETARGETED=1
     note ".env перенацелен (прежний — $BACKUP/env.before): core, gateway и services будут пересозданы"

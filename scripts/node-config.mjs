@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { cpus } from "node:os";
 import { resolve } from "node:path";
 import { createEdge, resolveTopology } from "./edge-config.mjs";
-import { createLivekit, sfuMemoryEnv } from "./livekit-config.mjs";
+import { createLivekit, parseSfuUdpPorts, sfuMemoryEnv, sfuUdpPort, sfuUdpPorts, sfuUdpRange } from "./livekit-config.mjs";
 import {
   BACKBONE_PORT,
   NODE_LOCAL,
@@ -44,7 +44,9 @@ import {
  * SFU (`127.0.0.1:2N001`, у узла управления — `127.0.0.1:6789`; только если в `.env` есть
  * `LIVEKIT_METRICS_PASSWORD`), откуда — память процесса SFU; `sfuMemoryMb` — предел памяти контейнера SFU
  * (`mem_limit`, по умолчанию 1024; `--sfu-memory-mb`; с 05.12.2026 уходит и в `node.env` как `SFU_MEMORY` и
- * `SFU_GOMEMLIMIT`, иначе контейнер оставался с 1 ГБ). У узла управления `loadUrl` — его собственный
+ * `SFU_GOMEMLIMIT`, иначе контейнер оставался с 1 ГБ); `sfuUdpPorts` — явное число UDP-портов медиа SFU узла
+ * (`--sfu-udp-ports`, пустое значение снимает; без него — по `cores`, не больше 16, без ядер — один порт 7882;
+ * `livekit-config.mjs` → `sfuUdpPorts`, 06.12.2026). У узла управления `loadUrl` — его собственный
  * node-exporter (профиль `monitoring`), страна и ядра — из `.env` (`NODE_COUNTRY`) и `os.cpus()`.
  *
  * Предела числа встреч на узле нет (R228, Р-135): узел упирается в ресурсы, а не в счётчик. Поле
@@ -161,6 +163,10 @@ if (args.node) {
   if (!node.uplinkMbps) node.uplinkMbps = 1000;
   if (args["sfu-memory-mb"]) node.sfuMemoryMb = assertPositive("--sfu-memory-mb", args["sfu-memory-mb"]);
   if (!node.sfuMemoryMb) node.sfuMemoryMb = 1024;
+  if (args["sfu-udp-ports"] !== undefined) {
+    if (args["sfu-udp-ports"].trim()) node.sfuUdpPorts = parseSfuUdpPorts(args["sfu-udp-ports"], "--sfu-udp-ports");
+    else delete node.sfuUdpPorts;
+  }
   if (args.enabled !== undefined) node.enabled = args.enabled !== "false";
   if (args.ssh) node.ssh = args.ssh;
   if (args["ssh-key"]) node.sshKey = args["ssh-key"];
@@ -201,6 +207,7 @@ if (args.node) {
     ]);
   const livekit = createLivekit({
     ip: node.ip,
+    udpPorts: nodeUdpPorts(node),
     turn: topology.turn,
     turnTlsPort: topology.turnTlsPort,
     externalTls: topology.externalTls,
@@ -274,7 +281,8 @@ if (args["write-env"]) {
 }
 
 console.log(`Nodes: ${registry.nodes.map((n) => `${n.id}${n.control ? " (control)" : ""}${n.country ? ` ${n.country}` : ""}${n.enabled ? "" : " [drained]"}`).join(", ")}
-${node ? `Node ${node.id}: ${node.mode} · ${node.rtcUrl} · twirp via ${node.internalUrl} · load via ${node.loadUrl} · ${node.uplinkMbps} Mbit/s, SFU ${node.sfuMemoryMb} MiB${node.cores ? `, ${node.cores} cores` : ""} · files in ${resolve(`infra/generated/nodes/${node.id}`)}` : ""}
+${node ? `Node ${node.id}: ${node.mode} · ${node.rtcUrl} · twirp via ${node.internalUrl} · load via ${node.loadUrl} · ${node.uplinkMbps} Mbit/s, SFU ${node.sfuMemoryMb} MiB${node.cores ? `, ${node.cores} cores` : ""} · SFU UDP ${sfuUdpPort(nodeUdpPorts(node))} · files in ${resolve(`infra/generated/nodes/${node.id}`)}
+Firewall on node ${node.id} (backlog/bin/node.sh ${node.id} bootstrap or deploy applies it): ufw allow 7881/tcp, ufw allow ${sfuUdpRange(nodeUdpPorts(node), ":")}/udp, ufw allow 3478/udp` : ""}
 Control node ${control.id}: backbone infra/generated/backbone.json, pki infra/generated/backbone-pki, targets infra/generated/scrape-nodes/
 
 .env of the control node needs (${args["write-env"] ? "written" : "add with --write-env or by hand"}):
@@ -285,6 +293,11 @@ Firewall on the control node: allow ${BACKBONE_PORT}/tcp from ${mediaNodes.map((
 Next: backlog/bin/node.sh ${node?.id ?? "<id>"} deploy`);
 
 // ── Вспомогательное ───────────────────────────────────────────────────────────────────────────────
+/** UDP-портов медиа у SFU узла: явное `sfuUdpPorts` реестра или по его `cores` (без ядер — один, как раньше). */
+function nodeUdpPorts(n) {
+  return n.sfuUdpPorts ?? sfuUdpPorts(n.cores);
+}
+
 function assertCountry(value) {
   const code = String(value).trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(code)) throw new Error(`--country must be an ISO 3166-1 alpha-2 code like DE, FI, RU (got ${JSON.stringify(value)})`);
