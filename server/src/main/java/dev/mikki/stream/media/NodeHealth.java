@@ -58,8 +58,8 @@ import org.springframework.stereotype.Component;
  * такты подряд, а вызовы, начатые до простоя, отказывали разом: четыре промаха за доли секунды —
  * 727 объявлений «мёртв» здоровых узлов за три недели. Теперь каждое правило ждёт ещё и молчания
  * {@code now - since} не короче своего порога, опрос идёт с {@code fixedDelay}, а полоса промахов,
- * начатая до последнего возобновления ядра ({@link Heartbeat#resumedAt}), начинается заново: она
- * говорит о простое ядра, а не об узле. Правило C промахов не считает и не изменилось.
+ * начатая до последнего возобновления ядра ({@link Heartbeat#stampedResumeAt}), начинается заново:
+ * она говорит о простое ядра, а не об узле. Правило C промахов не считает и не изменилось.
  *
  * <p>Промахи без жалоб ({@code ≥ MISSES_WITH_PEOPLE} и {@link #UNREACHABLE_AFTER_MS} молчания) —
  * узел {@code unreachable}: новые встречи на него не ставятся, идущие не трогаются, метрика {@code
@@ -365,7 +365,8 @@ public class NodeHealth {
    * @return полоса начата заново
    */
   private boolean outlived(MediaNode node, State state, long now) {
-    long resumed = heartbeat.resumedAt(now);
+    // Только отмеченное возобновление: недоступность базы полосу не начинает (06.12.2026).
+    long resumed = heartbeat.stampedResumeAt(now);
     if (state.failures == 0 || state.up.get() == 0 || resumed <= state.since) return false;
     log.info(
         "Media node {}: {} misses since {} s before the core resumed say nothing about the node"

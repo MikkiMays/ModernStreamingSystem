@@ -54,7 +54,7 @@ class NodeHealthTest {
   final Heartbeat heartbeat =
       new Heartbeat(now::get, () -> now.get() * 1_000_000L, 0) {
         @Override
-        public long resumedAt(long at) {
+        public long stampedResumeAt(long at) {
           return Math.min(resumed.get(), at);
         }
       };
@@ -875,5 +875,61 @@ class NodeHealthTest {
     miss(11000);
     verify(nodes).unreachable("hel", true);
     verify(nodes, never()).down("hel", true);
+  }
+
+  // ——— Здоровье узла не смотрит на недоступность базы (06.12.2026) ———
+
+  /** Узел с настоящим пульсом на часах теста: пульс пишется на каждом опросе. */
+  final Heartbeat beat = new Heartbeat(now::get, () -> now.get() * 1_000_000L, 0);
+
+  final NodeHealth judged =
+      new NodeHealth(nodes, mock(MediaGateway.class), media, losses, registry, clock, beat);
+
+  void missBeating(long at) {
+    now.set(at);
+    beat.tick();
+    judged.observe(hel, (MediaGateway.NodeStats) null, at);
+  }
+
+  /**
+   * Пока объявлена недоступность базы, срок восстановления держится от «сейчас» — но полосу
+   * промахов узла это заново не начинает: иначе каждый промах начинал бы её снова, и мёртвый узел
+   * при мигающей базе не объявлялся бы мёртвым никогда. Полосу начинает заново только отмеченное
+   * возобновление ядра.
+   */
+  @Test
+  void aDatabaseOutageDoesNotRestartTheMissStreak(CapturedOutput output) {
+    when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
+    now.set(0);
+    beat.tick();
+    judged.observe(hel, ok, 0);
+    beat.outage();
+    for (long at = 3000; at <= 21000; at += 2000) missBeating(at);
+    verify(nodes, never()).down("hel", true);
+    missBeating(23000);
+    verify(nodes).down("hel", true);
+    assertThat(output).doesNotContain("starts over");
+  }
+
+  /**
+   * Отмеченное возобновление (простой процесса или конец отказа базы) — полоса заново, как было.
+   */
+  @Test
+  void aStampedResumeStillRestartsTheMissStreak(CapturedOutput output) {
+    when(media.onNode("hel")).thenReturn(MediaService.People.NONE);
+    now.set(0);
+    beat.tick();
+    judged.observe(hel, ok, 0);
+    for (long at = 3000; at <= 21000; at += 2000) missBeating(at);
+    now.set(23000);
+    beat.tick();
+    beat.resume(23000);
+    missBeating(23000);
+    verify(nodes, never()).down("hel", true);
+    assertThat(output).containsOnlyOnce("starts over");
+    for (long at = 25000; at <= 43000; at += 2000) missBeating(at);
+    verify(nodes, never()).down("hel", true);
+    missBeating(45000);
+    verify(nodes).down("hel", true);
   }
 }

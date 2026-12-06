@@ -55,6 +55,10 @@ import org.springframework.stereotype.Component;
  * не вернулась, возобновление — «сейчас» спрашивающего; первое удачное чтение — {@link #resume}
  * (или {@link #restored}, если отказ был короче порога).
  *
+ * <p>Здоровье узлов смотрит только на отмеченное возобновление ({@link #stampedResumeAt}), без
+ * недоступности базы, которая ещё идёт: иначе при недоступной базе мёртвый узел не объявлялся бы
+ * мёртвым.
+ *
  * <p>Без расписания ({@code stream.scheduling-enabled=false}: тесты и разовые запуски ядра) пульса
  * нет, и сроки считаются как записаны.
  */
@@ -232,6 +236,18 @@ public class Heartbeat {
    * пульса и мига возобновления это не трогает.
    */
   public synchronized long resumedAt(long now) {
+    long stamped = stampedResumeAt(now);
+    if (stamped == Long.MIN_VALUE) return stamped;
+    return outage ? now : stamped;
+  }
+
+  /**
+   * Отмеченное возобновление ядра: простой процесса (в том числе увиденный тем, кто спросил раньше
+   * потока пульса), запуск, конец отказа базы ({@link #resume}). Без недоступности базы, которая
+   * ещё идёт (06.12.2026): по нему здоровье узлов начинает полосу промахов заново, и при
+   * недоступности базы каждый промах начинал бы её снова — мёртвый узел не объявлялся бы мёртвым.
+   */
+  public synchronized long stampedResumeAt(long now) {
     if (!watching) return Long.MIN_VALUE;
     long nanos = monotonic.getAsLong();
     if (fresh) {
@@ -249,7 +265,7 @@ public class Heartbeat {
             stale / 1000);
       }
     }
-    return outage ? now : Math.min(resumedAt, now);
+    return Math.min(resumedAt, now);
   }
 
   /**
