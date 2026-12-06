@@ -192,7 +192,8 @@ class MusicWatchdogTests(Fixture):
                 await asyncio.sleep(0.01)
             self.fail("издатель или служба не дошли до ожидаемого состояния")
 
-        with patch("cord_services.music.Publisher", FakePublisher):
+        # Окно после `play`, когда события издателя не ведут к выравниванию, здесь мешает: тест идёт доли секунды.
+        with patch("cord_services.music.Publisher", FakePublisher), patch("cord_services.music.ALIGN_SETTLE_MS", 0):
             task = asyncio.create_task(player.run(ROOM))
             try:
                 await until(lambda: any(c[0] == "play" for c in commands))
@@ -204,15 +205,20 @@ class MusicWatchdogTests(Fixture):
                 await events.put({"event": "recovered", "epoch": epoch, "value": 2.5})
                 await until(lambda: player.counters.starved_seconds == 2.5)
                 self.assertEqual(self.store.get(ROOM)["status"], "playing")
+                # За 2,5 с тишины издатель отстал от общих часов — его возвращают на место по ним
+                # (`ALIGN_DRIFT`): тот же трек, та же эпоха, второй `play`.
+                await until(lambda: len([c for c in commands if c[0] == "play"]) == 2)
                 with self.assertLogs("cord_services.music", "WARNING") as journal:
                     await events.put(
                         {"event": "restart", "epoch": epoch, "value": 7.0, "message": "декодер молчал 5 с"}
                     )
                     await until(lambda: player.counters.decoder_restarts == 1)
                 self.assertIn("декодер молчал 5 с", journal.output[0])
-                # Перезапуск — не смена трека и не пауза: плеер играет как играл.
+                # Перезапуск — не смена трека и не пауза: плеер играет как играл, и нового `play` он не
+                # получает — три попытки декодера считает сам издатель.
                 self.assertEqual(self.store.get(ROOM)["status"], "playing")
-                self.assertEqual([c for c in commands if c[0] == "play"], [("play", one["file"], epoch)])
+                await asyncio.sleep(0.2)
+                self.assertEqual([c for c in commands if c[0] == "play"], [("play", one["file"], epoch)] * 2)
                 # Источник не отдал звук — трек пропущен, комната знает почему.
                 await events.put({"event": "failed", "epoch": epoch, "message": "декодер молчит"})
                 await until(lambda: player.counters.skipped == 1)

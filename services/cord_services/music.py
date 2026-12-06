@@ -43,6 +43,18 @@ HISTORY = 20
 RESTART_AFTER = 3.0
 # Сколько секунд трек ждёт свободного кодировщика файла воспроизведения, прежде чем встать в очередь без него.
 PREPARE_WAIT = 5
+# Выравнивание издателя по общим часам (`Music.run`). Декодер молчал или машина замерла — издатель
+# отстаёт от часов на время простоя, а слушатели с файлом идут по часам: живая дорожка расходится с
+# ними, и `finished` опаздывает. Отстал больше `ALIGN_DRIFT` секунд — издателю заново шлётся `play` с
+# места по часам; сами часы не меняются. Не чаще раза в `ALIGN_EVERY_MS`: каждый такой `play` — слышный
+# рывок живой дорожки. Первые `ALIGN_SETTLE_MS` после `play` события издателя не в счёт: в трубе ещё
+# могут лежать отчёты прежнего декодера, а первый кадр нового издатель помечает `recovered` с длиной
+# тишины, накопленной до команды. Отставание по отчётам о месте засчитывается только на
+# `ALIGN_REPORTS` отчётах подряд: один мог задержать занятый цикл службы.
+ALIGN_DRIFT = 0.5
+ALIGN_EVERY_MS = 5000
+ALIGN_SETTLE_MS = 2000
+ALIGN_REPORTS = 2
 
 
 def played(state: dict, track: dict) -> list[dict]:
@@ -282,15 +294,22 @@ class Music:
             # Выпавшие из истории сверх `HISTORY`: их файлы уходят вместе с прежними файлами очереди.
             dropped: list[dict] = []
             action = command["action"]
-            # Место трека — по общим часам (`playback.py`), а не по последнему отчёту издателя: он идёт
-            # впереди слушателей с файлом на `LEAD_MS`. Пауза — по расписанию: место на момент через
-            # `PAUSE_LEAD_MS`, когда все остановятся разом (`Store.save` поставит туда же `anchor`).
-            state["position"] = playback.settle(
-                state, now() + (playback.PAUSE_LEAD_MS if action == "pause" else 0)
-            )
+            if action == "play" and not state["paused"]:
+                # «Играть» при играющей музыке (двое нажали разом) — не новая команда воспроизведения:
+                # эпоха, часы и место те же, иначе трек у всех запнулся бы на `LEAD_MS`. Номер команды
+                # запоминается, как у любой другой.
+                self.store.remember(scope, command["commandId"], {"request": fingerprint})
+                return self.store.public(room_id)
+            # Место паузы и «назад» — по общим часам (`playback.settle`), а не по последнему отчёту
+            # издателя: он идёт впереди слушателей с файлом на `LEAD_MS`. Правки очереди место не трогают.
             if action == "pause":
+                # Пауза — по расписанию: место на момент через `PAUSE_LEAD_MS`, когда все остановятся
+                # разом (`Store.save` поставит туда же `anchor`).
+                state["position"] = playback.settle(state, now() + playback.PAUSE_LEAD_MS)
                 state["paused"] = True
             elif action == "play":
+                # С паузы: место паузы — то, что в часах; запоздавший отчёт издателя ему не указ.
+                state["position"] = playback.settle(state, now())
                 state["paused"] = False
             elif action == "skip":
                 if state["queue"]:
@@ -300,6 +319,7 @@ class Music:
                     dropped = played(state, track)
                 state["position"] = 0.0
             elif action == "previous":
+                state["position"] = playback.settle(state, now())
                 self.back(state)
             elif action == "stop":
                 state.update(paused=True, position=0.0)
@@ -444,6 +464,25 @@ class Music:
             self.store.save(state)
             watcher = asyncio.create_task(self.watch(room_id, admission, link))
             playing: tuple[str, int] | None = None
+            # Выравнивание издателя по общим часам (`ALIGN_*`): когда ему отправлен последний `play`,
+            # когда его выравнивали в последний раз, наименьшее отставание его отчётов от часов после
+            # этого `play` (запуск ffmpeg и запас кадров — постоянная часть, её выравнивание не уберёт)
+            # и сколько отчётов подряд отстали от неё больше `ALIGN_DRIFT`.
+            played_at = 0
+            aligned_at = 0
+            best: float | None = None
+            late = 0
+
+            def align(reason: str) -> None:
+                nonlocal playing, aligned_at
+                at = now()
+                if playing is None or at - played_at < ALIGN_SETTLE_MS or at - aligned_at < ALIGN_EVERY_MS:
+                    return
+                # Часы не трогаем: цикл сам отправит `play` с места по ним, эпоха и `anchor` те же.
+                aligned_at = at
+                playing = None
+                logger.warning("Music publisher realigned to the clock in room %s: %s", room_id, reason)
+
             reconnects = 0
             connected_at = now()
             # С какого момента издатель молчит при живом треке (`starved`) — для счёта секунд, если
@@ -471,12 +510,18 @@ class Music:
                                 room_id, current["id"], "Файл трека больше недоступен"
                             )
                             continue
-                        # Старт — с места по общим часам: на свежей команде это место команды, после
-                        # перезапуска издателя или службы — то, до которого часы дошли.
+                        # Старт — с места, которое общие часы покажут через `LEAD_MS`: издатель звучит
+                        # сразу, а слушателям с файлом часы дают эту фору (её съедают его запас и буфер
+                        # слушателя живой дорожки). На свежей команде это место команды, после
+                        # перезапуска издателя или службы и после выравнивания — то, до которого часы
+                        # дошли; фаза живой дорожки относительно часов всегда одна.
                         await publisher.play(
-                            str(path), playback.resume_at(state, now()), state["epoch"]
+                            str(path),
+                            playback.resume_at(state, now() + playback.LEAD_MS),
+                            state["epoch"],
                         )
                         playing = wanted
+                        played_at, best, late = now(), None, 0
                     status = "playing" if wanted else ("paused" if queue else "idle")
                     state = self.store.get(room_id)
                     if state["status"] != status:
@@ -564,6 +609,13 @@ class Music:
                             seconds = (now() - starved_at) / 1000 if starved_at else 0.0
                         self.counters.starved_seconds += max(0.0, seconds)
                         starved_at = None
+                        # Пока декодер молчал, часы шли: издатель позади них на время тишины. Сюда же
+                        # приходит перезапуск декодера сторожем издателя (`restart`): первый кадр
+                        # нового декодера — это `recovered`. На сам `restart` издателя не трогаем:
+                        # новый `play` обнулил бы его счёт попыток, и сломанный трек никогда не дошёл
+                        # бы до `failed`.
+                        if seconds > ALIGN_DRIFT and playing and event.get("epoch") == playing[1]:
+                            align(f"декодер молчал {seconds:.1f} с")
                     # Состояние источника видно комнате: «играет» и тишина неотличимы на слух.
                     state = self.store.get(room_id)
                     if state["status"] in ("playing", "starved", "reconnecting"):
@@ -595,6 +647,18 @@ class Music:
                     # Позиция — прежним клиентам и аналитике; общие часы от неё не зависят. Писать её на
                     # диск двадцать раз в секунду незачем: хранилище обновляется, файл — раз в секунду.
                     self.store.save(latest, changed=False)
+                    # Издатель сдвигает своё расписание, когда машина замерла, и события об этом не шлёт:
+                    # отставание видно только по отчётам. Мерим его от лучшего отчёта после `play`.
+                    if playing and now() - played_at >= ALIGN_SETTLE_MS:
+                        offset = float(position) - playback.resume_at(latest, now() + playback.LEAD_MS)
+                        if best is None or offset >= best:
+                            best, late = offset, 0
+                        elif best - offset > ALIGN_DRIFT:
+                            late += 1
+                        else:
+                            late = 0
+                        if late >= ALIGN_REPORTS:
+                            align(f"отчёты о месте отстали от часов на {best - offset:.1f} с")
                 elif kind == "finished":
                     self.finished(latest)
                     playing = None

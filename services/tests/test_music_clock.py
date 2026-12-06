@@ -16,11 +16,14 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from fastapi import HTTPException
 
 from test_services import BOT, Fixture, GUEST, HOST, ROOM, track
+from cord_services import music as music_module
 from cord_services import playback
 from cord_services.music import Music
 from cord_services.store import Store, TRACK_TTL, now
@@ -51,6 +54,11 @@ async def unprepared(source, files, duration, incoming):
 class ClockMath(unittest.TestCase):
     def test_the_constants_are_the_agreed_ones(self):
         self.assertEqual((playback.LEAD_MS, playback.PAUSE_LEAD_MS, playback.WAIT_MAX), (1500, 200, 20.0))
+
+    def test_the_alignment_limits_are_the_agreed_ones(self):
+        """Издателя возвращают к часам при отставании больше 0,5 с и не чаще раза в 5 с."""
+        self.assertEqual((music_module.ALIGN_DRIFT, music_module.ALIGN_EVERY_MS), (0.5, 5000))
+        self.assertEqual((music_module.ALIGN_REPORTS, music_module.ALIGN_SETTLE_MS), (2, 2000))
 
     def test_expected_is_position_plus_time_since_anchor(self):
         clock = {"position": 10.0, "anchor": T, "paused": False}
@@ -230,6 +238,10 @@ class ClockTests(Fixture):
     async def test_queue_edits_do_not_touch_the_clock(self):
         one, two, three = await self.queue("One", "Two", "Three")
         before = self.clock()
+        # Издатель отчитался о месте: правки очереди его не переписывают (ни часами, ни нулём).
+        state = self.store.get(ROOM)
+        state["position"] = 7.25
+        self.store.save(state, changed=False)
         with at(T + 30_000):
             await self.send("move", trackId=three["id"], index=1)
             await self.send("shuffle")
@@ -237,9 +249,45 @@ class ClockTests(Fixture):
             await self.send("next", trackId=two["id"])
             await self.send("remove", trackId=two["id"])
             await self.music.enqueue(ROOM, self.song("Four"))
-            await self.send("clear")
+            public = await self.send("clear")
         self.assertEqual(self.clock(), before)
+        self.assertEqual((self.store.get(ROOM)["position"], public["position"]), (7.25, 7.25))
         self.assertEqual([t["id"] for t in self.store.get(ROOM)["queue"]], [one["id"]])
+
+    async def test_a_second_play_while_playing_changes_nothing(self):
+        """Двое нажали «играть» разом: вторая команда не начинает трек заново — ни эпоха, ни часы,
+        ни место не двигаются, издатель ничего не узнаёт; ответ — нынешнее состояние."""
+        await self.queue("One")
+        with at(T + 60_000):
+            await self.send("seek", position=30)
+        state = self.store.get(ROOM)
+        state["position"] = 37.5
+        self.store.save(state, changed=False)
+        before = self.store.get(ROOM)
+        command = str(uuid.uuid4())
+        with at(T + 70_000):
+            public = await self.music.command(ROOM, {"commandId": command, "action": "play"})
+            again = await self.music.command(ROOM, {"commandId": command, "action": "play"})
+        after = self.store.get(ROOM)
+        self.assertEqual(after, before)
+        self.assertEqual(
+            (after["epoch"], after["revision"], after["position"]), (before["epoch"], before["revision"], 37.5)
+        )
+        self.assertEqual(public, self.store.public(ROOM))
+        self.assertEqual(again, public)
+        self.assertEqual((public["clock"]["position"], public["clock"]["anchor"]), (30.0, T + 61_500))
+        # Номер команды запомнен, как у любой другой: тот же номер с другим действием — отказ.
+        with self.assertRaises(HTTPException) as refusal:
+            await self.music.command(ROOM, {"commandId": command, "action": "pause"})
+        self.assertEqual(refusal.exception.status_code, 409)
+        # С паузы «играть» работает как прежде.
+        with at(T + 80_000):
+            await self.send("pause")
+        with at(T + 90_000):
+            await self.send("play")
+        clock = self.clock()
+        self.assertEqual((clock["paused"], clock["anchor"]), (False, T + 91_500))
+        self.assertGreater(clock["epoch"], before["epoch"])
 
     async def test_finished_gives_the_next_track_a_fresh_anchor(self):
         one, two = await self.queue("One", "Two")
@@ -445,6 +493,12 @@ class ClockTests(Fixture):
         self.assertEqual(self.store.get(ROOM)["revision"], first["revision"])
 
 
+# Тесты долгого опроса идут на настоящем времени, а машина бывает занята: «сразу» — это заметно раньше
+# срока ожидания (`WAIT`), а не «быстрее секунды».
+WAIT = 10
+PROMPT = WAIT / 2
+
+
 class LongPollTests(Fixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -458,12 +512,12 @@ class LongPollTests(Fixture):
     async def test_long_poll_returns_as_soon_as_the_state_changes(self):
         revision = self.store.get(ROOM)["revision"]
         started = time.monotonic()
-        waiting = asyncio.create_task(self.poll(revision, 5))
+        waiting = asyncio.create_task(self.poll(revision, WAIT))
         await asyncio.sleep(0.1)
         self.assertFalse(waiting.done())
         await self.music.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "pause"})
-        reply = await asyncio.wait_for(waiting, 2)
-        self.assertLess(time.monotonic() - started, 1)
+        reply = await asyncio.wait_for(waiting, WAIT)
+        self.assertLess(time.monotonic() - started, PROMPT)
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertGreater(reply.json()["revision"], revision)
         self.assertIs(reply.json()["clock"]["paused"], True)
@@ -471,10 +525,12 @@ class LongPollTests(Fixture):
 
     async def test_long_poll_wakes_every_waiter_of_the_room(self):
         revision = self.store.get(ROOM)["revision"]
-        waiting = [asyncio.create_task(self.poll(revision, 5, member)) for member in (HOST, GUEST, HOST)]
+        started = time.monotonic()
+        waiting = [asyncio.create_task(self.poll(revision, WAIT, member)) for member in (HOST, GUEST, HOST)]
         await asyncio.sleep(0.1)
         await self.music.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": 30})
-        replies = await asyncio.wait_for(asyncio.gather(*waiting), 2)
+        replies = await asyncio.wait_for(asyncio.gather(*waiting), WAIT)
+        self.assertLess(time.monotonic() - started, PROMPT)
         self.assertEqual([reply.json()["clock"]["position"] for reply in replies], [30.0] * 3)
         self.assertEqual(self.store.waiters, {})
 
@@ -483,15 +539,15 @@ class LongPollTests(Fixture):
         started = time.monotonic()
         reply = await self.poll(revision, 0.3)
         spent = time.monotonic() - started
-        self.assertTrue(0.25 <= spent < 1, spent)
+        self.assertTrue(0.25 <= spent < PROMPT, spent)
         self.assertEqual(reply.json()["revision"], revision)
         # Никто не ждёт — записи о ждущих не остаётся.
         self.assertEqual(self.store.waiters, {})
         # Без параметров — как раньше, сразу; и с одним `after` без `wait` — тоже.
-        for url in (STATE, f"{STATE}?after={revision}", f"{STATE}?wait=5"):
+        for url in (STATE, f"{STATE}?after={revision}", f"{STATE}?wait={WAIT}"):
             started = time.monotonic()
             reply = await self.client.get(url, headers=self.headers())
-            self.assertLess(time.monotonic() - started, 1)
+            self.assertLess(time.monotonic() - started, PROMPT)
             self.assertEqual(reply.json()["revision"], revision)
 
     async def test_long_poll_answers_at_once_when_the_revision_is_another(self):
@@ -500,8 +556,8 @@ class LongPollTests(Fixture):
         revision = self.store.get(ROOM)["revision"]
         for after in (revision - 1, 0, revision + 100):
             started = time.monotonic()
-            reply = await self.poll(after, 5)
-            self.assertLess(time.monotonic() - started, 1)
+            reply = await self.poll(after, WAIT)
+            self.assertLess(time.monotonic() - started, PROMPT)
             self.assertEqual(reply.json()["revision"], revision)
         self.assertEqual(self.store.waiters, {})
 
@@ -511,7 +567,7 @@ class LongPollTests(Fixture):
         with patch("cord_services.playback.WAIT_MAX", 0.2):
             started = time.monotonic()
             reply = await self.poll(revision, 999)
-            self.assertLess(time.monotonic() - started, 1)
+            self.assertLess(time.monotonic() - started, PROMPT)
         self.assertEqual(reply.json()["revision"], revision)
 
     async def test_long_poll_refuses_nonsense(self):
@@ -544,21 +600,20 @@ class LongPollTests(Fixture):
 
     async def test_a_forgotten_room_lets_its_waiters_go(self):
         revision = self.store.get(ROOM)["revision"]
-        waiting = asyncio.create_task(self.store.changed(ROOM, revision, 5))
+        started = time.monotonic()
+        waiting = asyncio.create_task(self.store.changed(ROOM, revision, WAIT))
         await asyncio.sleep(0.05)
         self.store.forget(ROOM)
-        await asyncio.wait_for(waiting, 1)
+        await asyncio.wait_for(waiting, WAIT)
+        self.assertLess(time.monotonic() - started, PROMPT)
         self.assertEqual(self.store.waiters, {})
 
 
-class PublisherClockTests(Fixture):
-    async def test_a_restarted_publisher_starts_where_the_clock_is(self):
-        """Издатель упал и поднят заново: он встаёт на место по общим часам, а не на своё последнее.
+class Stage(Fixture):
+    """Комната с играющей музыкой и подменным издателем: что ему отправили и когда."""
 
-        ЗАЧЕМ ТЕСТ. Слушатели с файлом играют по часам и обрыва издателя не замечают. Вернись он на
-        место своего последнего отчёта — отстал бы от них, а его `finished` опоздал бы, и локальные
-        слушатели ждали бы у конца трека.
-        """
+    @contextlib.asynccontextmanager
+    async def stage(self, seek=None):
         self.bot_present = True
         self.music.prepare = prepared
         one = track(self.store, "One") | {"duration": 300.0}
@@ -612,44 +667,89 @@ class PublisherClockTests(Fixture):
         player = Music(self.store, self.core, "http://rtc.test")
 
         async def played(count):
-            for _ in range(300):
+            for _ in range(500):
                 if len(plays) >= count:
                     return plays[count - 1]
                 await asyncio.sleep(0.01)
             self.fail(f"Издателю так и не отправили play №{count}: {plays}")
 
+        async def say(kind, **extra):
+            """Событие издателя нынешней эпохи — и время службе его разобрать."""
+            event = {"event": kind, "epoch": self.store.get(ROOM)["epoch"], **extra}
+            await instances[-1].events.put(event)
+            await asyncio.sleep(0.05)
+
         with (
             patch("cord_services.music.Publisher", FakePublisher),
             patch("cord_services.music.RECONNECT_DELAYS", (0.01, 0.01)),
         ):
-            # Место задаёт команда — как у людей, а не запись в состояние.
-            await player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": 12.5})
-            epoch = self.store.get(ROOM)["epoch"]
+            if seek is not None:
+                # Место задаёт команда — как у людей, а не запись в состояние.
+                await player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": seek})
             task = asyncio.create_task(player.run(ROOM))
             try:
-                name, position, sent_epoch, _ = await played(1)
-                self.assertEqual((name, sent_epoch), (one["file"], epoch))
-                self.assertTrue(12.5 <= position < 14, position)
-                # Трек идёт уже двадцать секунд (часы — стенные), издатель успел отчитаться лишь о 0,4 с.
-                state = self.store.get(ROOM)
-                state["clock"]["anchor"] -= 20_000
-                self.store.save(state, changed=False)
-                await instances[0].events.put({"event": "position", "epoch": epoch, "value": 0.4})
-                await asyncio.sleep(0.05)
-                self.assertAlmostEqual(self.store.get(ROOM)["position"], 0.4, places=3)
-                clock = self.store.get(ROOM)["clock"]
-                self.assertEqual((clock["position"], clock["epoch"]), (12.5, epoch))
-                await instances[0].events.put({"event": "closed", "message": "ICE failed"})
-                name, position, sent_epoch, moment = await played(2)
-                self.assertEqual((name, sent_epoch, len(instances)), (one["file"], epoch, 2))
-                self.assertGreaterEqual(position, 12.5)
-                self.assertLess(abs(position - playback.expected(clock, moment)), 0.5)
-                self.assertGreater(position, 30)
-                # Часы обрыва не заметили: эпоха и `anchor` те же, слушатели с файлом играют дальше.
-                self.assertEqual(self.store.get(ROOM)["clock"], clock)
+                yield SimpleNamespace(
+                    player=player, plays=plays, instances=instances, one=one, played=played, say=say
+                )
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    def due(self, moment):
+        """Место, с которого издателю стартовать в `moment`: то, что часы покажут через `LEAD_MS`."""
+        return playback.resume_at(self.store.get(ROOM), moment + playback.LEAD_MS)
+
+    def started_by_the_clock(self, play):
+        """`play` ушёл с места по часам на момент отправки; допуск — только на счёт времени, не на цикл."""
+        _, position, _, moment = play
+        self.assertLess(abs(position - self.due(moment)), 0.05, play)
+
+
+class PublisherClockTests(Stage):
+    async def test_a_fresh_command_starts_the_publisher_a_lead_ahead_of_the_clock(self):
+        """Издатель стартует сразу, а часы назначают то же место на `LEAD_MS` позже: его запас и буфер
+        слушателя живой дорожки съедают эту фору. Задержка цикла (десятки миллисекунд между командой и
+        `play`) прибавляется к месту, а не к отставанию."""
+        async with self.stage(seek=12.5) as stage:
+            epoch = self.store.get(ROOM)["epoch"]
+            first = await stage.played(1)
+            self.assertEqual((first[0], first[2]), (stage.one["file"], epoch))
+            self.started_by_the_clock(first)
+            # Не раньше места команды; запас сверху — на занятую машину, обычно это ≤ 0,1 с.
+            self.assertTrue(12.5 <= first[1] < 13.5, first)
+            await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": 100})
+            second = await stage.played(2)
+            self.started_by_the_clock(second)
+            self.assertTrue(100 <= second[1] < 101, second)
+
+    async def test_a_restarted_publisher_starts_where_the_clock_is(self):
+        """Издатель упал и поднят заново: он встаёт на место по общим часам, а не на своё последнее.
+
+        ЗАЧЕМ ТЕСТ. Слушатели с файлом играют по часам и обрыва издателя не замечают. Вернись он на
+        место своего последнего отчёта — отстал бы от них, а его `finished` опоздал бы, и локальные
+        слушатели ждали бы у конца трека. Фаза та же, что на свежей команде: место, которое часы
+        покажут через `LEAD_MS`.
+        """
+        async with self.stage(seek=12.5) as stage:
+            epoch = self.store.get(ROOM)["epoch"]
+            first = await stage.played(1)
+            self.started_by_the_clock(first)
+            # Трек идёт уже двадцать секунд (часы — стенные), издатель успел отчитаться лишь о 0,4 с.
+            state = self.store.get(ROOM)
+            state["clock"]["anchor"] -= 20_000
+            self.store.save(state, changed=False)
+            await stage.say("position", value=0.4)
+            self.assertAlmostEqual(self.store.get(ROOM)["position"], 0.4, places=3)
+            clock = self.store.get(ROOM)["clock"]
+            self.assertEqual((clock["position"], clock["epoch"]), (12.5, epoch))
+            await stage.say("closed", message="ICE failed")
+            second = await stage.played(2)
+            self.assertEqual((second[0], second[2], len(stage.instances)), (stage.one["file"], epoch, 2))
+            self.started_by_the_clock(second)
+            # 12,5 с команды + 20 с хода (+ время самого теста): не 0,4 с отчёта и не 12,5 с.
+            self.assertTrue(32.5 <= second[1] < 35, second)
+            # Часы обрыва не заметили: эпоха и `anchor` те же, слушатели с файлом играют дальше.
+            self.assertEqual(self.store.get(ROOM)["clock"], clock)
 
     async def test_a_publisher_started_after_the_end_asks_for_the_end(self):
         """Службу или издателя не было дольше, чем длился остаток трека: старт с конца — издатель сразу
@@ -660,6 +760,130 @@ class PublisherClockTests(Fixture):
         state = self.store.get(ROOM)
         self.assertEqual(playback.resume_at(state, T + 1500 + 299_000), 299.0)
         self.assertEqual(playback.resume_at(state, T + 1500 + 3_600_000), 300.0)
+
+
+class AlignTests(Stage):
+    """Издатель отстал от общих часов (декодер молчал, машина замерла) — его возвращают на место по
+    часам. Часы при этом не меняются: слушатели с файлом идут по ним и запинаться не должны."""
+
+    def setUp(self):
+        # Окно после `play`, когда отчёты издателя не в счёт, — отдельным тестом; здесь оно мешает.
+        settle = patch("cord_services.music.ALIGN_SETTLE_MS", 0)
+        settle.start()
+        self.addCleanup(settle.stop)
+
+    async def test_a_stalled_decoder_is_brought_back_to_the_clock(self):
+        async with self.stage(seek=12.5) as stage:
+            epoch = self.store.get(ROOM)["epoch"]
+            await stage.played(1)
+            await stage.say("starved")
+            self.assertEqual(self.store.get(ROOM)["status"], "starved")
+            # Пять секунд тишины: декодер перезапущен самим издателем с его места — на 5 с позади часов.
+            state = self.store.get(ROOM)
+            state["clock"]["anchor"] -= 5000
+            self.store.save(state, changed=False)
+            clock = self.store.get(ROOM)["clock"]
+            await stage.say("restart", value=12.9, message="декодер молчал 5 с")
+            # Сам `restart` издателя не трогаем: его счёт попыток (три — и `failed`) должен дойти до конца,
+            # если декодер так и не оживёт.
+            self.assertEqual(len(stage.plays), 1)
+            await stage.say("recovered", value=5.2)
+            second = await stage.played(2)
+            self.assertEqual((second[0], second[2]), (stage.one["file"], epoch))
+            self.started_by_the_clock(second)
+            # 12,5 с команды + 5 с тишины (+ время самого теста): живая дорожка догнала часы.
+            self.assertTrue(17.5 <= second[1] < 20, second)
+            # Часы те же — ни эпоха, ни `anchor`, ни место: подтянулась только живая дорожка.
+            self.assertEqual(self.store.get(ROOM)["clock"], clock)
+            self.assertEqual(self.store.get(ROOM)["epoch"], epoch)
+            self.assertEqual(self.store.get(ROOM)["status"], "playing")
+            # Новая заминка сразу следом — в пределах пяти секунд издателя больше не дёргаем.
+            await stage.say("starved")
+            await stage.say("recovered", value=3.0)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(stage.plays), 2)
+
+    async def test_a_short_hiccup_is_left_alone(self):
+        async with self.stage(seek=12.5) as stage:
+            await stage.played(1)
+            for seconds in (0.3, 0.5):
+                await stage.say("starved")
+                await stage.say("recovered", value=seconds)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(stage.plays), 1)
+            self.assertEqual(self.store.get(ROOM)["status"], "playing")
+
+    async def test_a_publisher_that_fell_behind_is_realigned(self):
+        """Машина замерла, издатель сдвинул своё расписание и события об этом не шлёт: видно только по
+        отчётам о месте — они отстали от часов."""
+        async with self.stage(seek=12.5) as stage:
+            epoch = self.store.get(ROOM)["epoch"]
+            clock = self.store.get(ROOM)["clock"]
+            await stage.played(1)
+            await stage.say("position", value=self.due(now()))
+            # Один отставший отчёт — ещё не отставание: его мог задержать занятый цикл службы.
+            await stage.say("position", value=self.due(now()) - 2.0)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(stage.plays), 1)
+            await stage.say("position", value=self.due(now()) - 2.0)
+            second = await stage.played(2)
+            self.assertEqual((second[0], second[2]), (stage.one["file"], epoch))
+            self.started_by_the_clock(second)
+            self.assertEqual(self.store.get(ROOM)["clock"], clock)
+
+    async def test_a_late_report_between_timely_ones_is_not_a_drift(self):
+        async with self.stage(seek=12.5) as stage:
+            await stage.played(1)
+            for lag in (0.0, 2.0, 0.1, 2.0, 0.0, 0.3, 0.3):
+                await stage.say("position", value=self.due(now()) - lag)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(stage.plays), 1)
+
+    async def test_alignment_is_not_repeated_within_five_seconds(self):
+        async with self.stage(seek=12.5) as stage:
+            await stage.played(1)
+            for lag in (0.0, 2.0, 2.0):
+                await stage.say("position", value=self.due(now()) - lag)
+            await stage.played(2)
+            # Снова отстал — и раз, и два, и три: до истечения пяти секунд второго выравнивания нет.
+            for lag in (0.0, 2.0, 2.0, 2.0):
+                await stage.say("position", value=self.due(now()) - lag)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(stage.plays), 2)
+            # Срок вышел, издатель всё ещё позади — выравниваем.
+            with patch("cord_services.music.ALIGN_EVERY_MS", 0):
+                await stage.say("position", value=self.due(now()) - 2.0)
+                await stage.played(3)
+
+    async def test_a_slow_start_is_not_mistaken_for_a_stall(self):
+        """Издатель с первого отчёта позади на одну и ту же величину — это его запуск (ffmpeg, запас
+        кадров), а не застой: новый `play` стоил бы тех же секунд и слышного рывка."""
+        async with self.stage(seek=12.5) as stage:
+            await stage.played(1)
+            for _ in range(4):
+                await stage.say("position", value=self.due(now()) - 2.0)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(stage.plays), 1)
+
+    async def test_reports_right_after_a_start_do_not_count(self):
+        """Сразу после `play` в трубе ещё могут лежать отчёты и `recovered` прежнего декодера."""
+        with patch("cord_services.music.ALIGN_SETTLE_MS", 60_000):
+            async with self.stage(seek=12.5) as stage:
+                await stage.played(1)
+                await stage.say("recovered", value=3.0)
+                for lag in (0.0, 2.0, 2.0, 2.0):
+                    await stage.say("position", value=self.due(now()) - lag)
+                await asyncio.sleep(0.2)
+                self.assertEqual(len(stage.plays), 1)
+
+    async def test_a_paused_room_is_not_aligned(self):
+        async with self.stage(seek=12.5) as stage:
+            await stage.played(1)
+            await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "pause"})
+            await asyncio.sleep(0.2)
+            await stage.say("recovered", value=5.0)
+            await asyncio.sleep(0.2)
+            self.assertEqual(len(stage.plays), 1)
 
 
 if __name__ == "__main__":

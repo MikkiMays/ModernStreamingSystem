@@ -795,6 +795,7 @@ class QueueTests(Fixture):
         )
         self.store.save(state)
         commands = []
+        moments = []
         events = asyncio.Queue()
 
         class FakePublisher:
@@ -806,7 +807,8 @@ class QueueTests(Fixture):
                 return cls()
 
             async def play(self, path, position, epoch):
-                commands.append(("play", Path(path).name, round(position, 3), epoch))
+                commands.append(("play", Path(path).name, position, epoch))
+                moments.append(now())
 
             async def pause(self):
                 commands.append(("pause",))
@@ -829,6 +831,16 @@ class QueueTests(Fixture):
         self.core.command = AsyncMock(return_value={})
         player = Music(self.store, self.core, "http://rtc.test")
 
+        def started(file, place):
+            """Последний `play`: этот файл, нынешняя эпоха, место — то, что общие часы покажут через
+            `LEAD_MS` после отправки (издатель стартует сразу, часы дают слушателям фору). Это место
+            команды плюс задержка цикла — обычно сотые доли секунды."""
+            state = self.store.get(ROOM)
+            kind, name, position, epoch = commands[-1]
+            self.assertEqual((kind, name, epoch), ("play", file, state["epoch"]))
+            self.assertLess(abs(position - playback.resume_at(state, moments[-1] + playback.LEAD_MS)), 0.05)
+            self.assertTrue(place <= position < place + 0.4, commands[-1])
+
         async def sent(kind, count=1):
             for _ in range(200):
                 if len([c for c in commands if c[0] == kind]) >= count:
@@ -842,7 +854,7 @@ class QueueTests(Fixture):
                 await sent("play")
                 self.assertEqual(commands[0][1], "ws://rtc.test")
                 epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[1], ("play", first["file"], 0.0, epoch))
+                started(first["file"], 0.0)
                 # Позиция приходит от издателя и переживает перезапуск сервиса.
                 await events.put({"event": "position", "epoch": epoch, "value": 0.4})
                 await asyncio.sleep(0.05)
@@ -852,8 +864,7 @@ class QueueTests(Fixture):
                     ROOM, {"commandId": str(uuid.uuid4()), "action": "skip"}
                 )
                 await sent("play", 2)
-                epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[-1], ("play", second["file"], 0.0, epoch))
+                started(second["file"], 0.0)
 
                 await player.command(
                     ROOM,
@@ -864,8 +875,7 @@ class QueueTests(Fixture):
                     },
                 )
                 await sent("play", 3)
-                epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[-1], ("play", second["file"], 0.5, epoch))
+                started(second["file"], 0.5)
 
                 await player.command(
                     ROOM, {"commandId": str(uuid.uuid4()), "action": "pause"}
@@ -915,6 +925,7 @@ class QueueTests(Fixture):
         )
         self.store.save(state)
         commands = []
+        moments = []
         instances = []
         statuses = []
 
@@ -931,7 +942,8 @@ class QueueTests(Fixture):
                 return cls()
 
             async def play(self, path, position, epoch):
-                commands.append(("play", Path(path).name, round(position, 3), epoch))
+                commands.append(("play", Path(path).name, position, epoch))
+                moments.append(now())
 
             async def pause(self):
                 commands.append(("pause",))
@@ -961,6 +973,14 @@ class QueueTests(Fixture):
         self.core.command = AsyncMock(return_value={})
         player = Music(self.store, self.core, "http://rtc.test")
 
+        def started():
+            """Последний `play` — с места, которое общие часы покажут через `LEAD_MS` после отправки."""
+            state = self.store.get(ROOM)
+            self.assertEqual(commands[-1][:2] + commands[-1][3:], ("play", one["file"], state["epoch"]))
+            due = playback.resume_at(state, moments[-1] + playback.LEAD_MS)
+            self.assertLess(abs(commands[-1][2] - due), 0.05)
+            return commands[-1][2]
+
         async def sent(kind, count=1):
             for _ in range(300):
                 if len([c for c in commands if c[0] == kind]) >= count:
@@ -980,8 +1000,8 @@ class QueueTests(Fixture):
             try:
                 await sent("play")
                 epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[-1][:2] + commands[-1][3:], ("play", one["file"], epoch))
-                self.assertTrue(12.5 <= commands[-1][2] < 14, commands[-1])
+                first = started()
+                self.assertTrue(12.5 <= first < 13.5, commands[-1])
                 await instances[0].events.put({"event": "position", "epoch": epoch, "value": 0.4})
                 await asyncio.sleep(0.05)
                 # Издатель сообщил, что голодает, — комната видит это, а не «играет».
@@ -995,12 +1015,10 @@ class QueueTests(Fixture):
                 await instances[0].events.put({"event": "closed", "message": "ICE failed"})
                 await sent("connect", 2)
                 await sent("play", 2)
-                # Новый издатель встаёт туда, где общие часы, а не на 0,4 с своего последнего отчёта.
-                self.assertEqual(commands[-1][:2] + commands[-1][3:], ("play", one["file"], epoch))
-                self.assertGreaterEqual(commands[-1][2], 12.5)
-                self.assertLess(
-                    abs(commands[-1][2] - playback.resume_at(self.store.get(ROOM), now())), 0.5
-                )
+                # Новый издатель встаёт туда, где общие часы, а не на 0,4 с своего последнего отчёта, —
+                # и дальше первого старта: время шло.
+                self.assertGreater(started(), first)
+                self.assertEqual(self.store.get(ROOM)["epoch"], epoch)
                 self.assertEqual(len(instances), 2)
                 self.assertIn(("close",), commands)
                 # Пока ждали, статус был «переподключаемся», ошибки нет.
