@@ -651,6 +651,16 @@ button.watch-stream.is-stop:hover {
 .admission-banner:hover {
   background: var(--accent-fill-hover);
 }
+/*
+  Кнопка запросов на вход стоит на том же месте, что плашки о связи, и выше их: при ней плашка восстановления
+  и тихая строка (`control-banner`, строка удержания) опускаются под неё, а не прячутся. Кнопка — одна строка
+  высотой `--control-touch`; «Вы ещё здесь?» (`presence-ask`) высотой не постоянна (переносится на телефоне), и
+  постоянным отступом её не обойти — она остаётся поверх, как и была.
+*/
+.admission-banner ~ .recovery-banner,
+.admission-banner ~ .control-banner {
+  top: calc(var(--space-4) + var(--control-touch) + var(--space-2));
+}
 .media-error {
   position: absolute;
   z-index: 8;

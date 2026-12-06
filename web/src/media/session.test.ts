@@ -2372,6 +2372,42 @@ describe('navigator.connection.type: смена типа сети — призн
     }
   });
 
+  it('wifi → none → wifi — не смена: провал связи не будит сторожа и не начинает память заново', async () => {
+    const connection = typed('wifi');
+    const { media, polls, wake, resume } = pathFixture();
+    try {
+      await polls(3, { keepalives: 1 });
+      await polls(STUN_DEAD_POLLS);
+      for (const type of ['none', 'unknown', 'other', 'mixed', 'wifi']) {
+        connection.type = type;
+        connection.dispatchEvent(new Event('change'));
+      }
+      await polls(2);
+      expect(wake).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('wifi → none → cellular — одна смена: сторож разбужен один раз, resume один', async () => {
+    const connection = typed('wifi');
+    const { media, polls, wake, resume } = pathFixture();
+    try {
+      await polls(3, { keepalives: 1 });
+      await polls(STUN_DEAD_POLLS);
+      connection.type = 'none';
+      connection.dispatchEvent(new Event('change'));
+      connection.type = 'cellular';
+      connection.dispatchEvent(new Event('change'));
+      await polls(2);
+      expect(wake.mock.calls.filter(([source]) => source === 'network')).toHaveLength(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('тип тот же или не определён — поведение прежнее: ни сторожа, ни resume при мёртвом пути', async () => {
     const connection = typed('wifi');
     const { media, polls, wake, resume } = pathFixture();
@@ -3275,6 +3311,56 @@ describe('подсказка удержания', () => {
       expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false, holdNotice: false });
       await vi.advanceTimersByTimeAsync(HOLD_NOTICE_AFTER_MS);
       expect(media.state.get().holdNotice).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /** Таймер строки удержания снят — смотрим прямо на него: после потери `showHoldNotice` и так молчал бы. */
+  const noticeTimer = (media: MediaSession) =>
+    (media as unknown as { holdNoticeTimer?: unknown }).holdNoticeTimer;
+
+  it('срок удержания вышел (SIGNAL_HOLD_MAX_MS) — подсказки нет, её таймер снят', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await polls(SIGNAL_HOLD_MAX_MS / 2_000 - 1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'connected', holdNotice: true });
+      await polls(1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false, holdNotice: false });
+      expect(noticeTimer(media)).toBeUndefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('SDK сдался (Disconnected) посреди удержания — подсказки нет, её таймер снят', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(noticeTimer(media)).toBeDefined();
+      (room as unknown as { state: string }).state = 'disconnected';
+      room.emit(RoomEvent.Disconnected);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false, holdNotice: false });
+      expect(noticeTimer(media)).toBeUndefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('встреча переехала на другой узел (relocate) посреди удержания — подсказки нет, её таймер снят', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      media.toggle('camera');
+      expect(media.state.get().holdNotice).toBe(true);
+      await media.relocate();
+      expect(media.state.get()).toMatchObject({ signalHeld: false, holdNotice: false });
+      expect(noticeTimer(media)).toBeUndefined();
     } finally {
       media.dispose();
     }

@@ -282,6 +282,14 @@ export const HANDED_MICROPHONE_MS = 15_000;
  */
 export const BLOCKED_RETRY_MS = 5_000;
 
+/**
+ * Тип сети (`navigator.connection.type`), который что-то говорит о сети. `none`, `unknown`, `other`, `mixed` и
+ * прочее — не тип, а провал или незнание: `wifi → none → wifi` — тот же Wi-Fi, а не две смены (задача 7, ревью).
+ */
+const KNOWN_CONNECTION_TYPES = new Set(['wifi', 'cellular', 'ethernet', 'bluetooth', 'wimax']);
+function knownConnectionType(type: string | undefined) {
+  return type !== undefined && KNOWN_CONNECTION_TYPES.has(type) ? type : undefined;
+}
 /** Network Information API: есть в Chrome и браузерах на Chromium, нет в Safari и Firefox. */
 function connection(): (EventTarget & { type?: string }) | undefined {
   return (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection;
@@ -985,7 +993,7 @@ export class MediaSession {
     // и до, и после «в сети». Но то же событие он шлёт и на новую оценку скорости, поэтому это повод
     // посмотреть, а не знак (`connectionChanged`). Safari такого события не знает — там путь возвращает
     // `pathRetry`.
-    this.connectionType = connection()?.type;
+    this.connectionType = knownConnectionType(connection()?.type);
     connection()?.addEventListener?.('change', this.connectionChanged);
     // Экран погас, браузер свёрнут или заморожен — и вернулся: см. «звонок в кармане» ниже.
     this.lifecycle = new PageLifecycle({ hidden: this.wentAway, returned: this.cameBack });
@@ -2105,11 +2113,12 @@ export class MediaSession {
    * `cellular`) — это уже признак, а не повод: оценка скорости тип не меняет. Такое событие идёт тем же путём,
    * что подтверждённая смена отпечатка (`networksChanged`): сторож пути разбужен, смена помнится
    * {@link NETWORK_CHANGE_WATCH_MS}, resume — только если путь не жив. Считается только смена между двумя
-   * известными и разными типами; тип не определён — как раньше, повод перечитать адреса.
+   * известными и разными типами (`KNOWN_CONNECTION_TYPES`); тип не определён или не тип (`none`, `unknown`…) —
+   * как раньше, повод перечитать адреса, и последний известный тип он не заменяет.
    */
   private connectionChanged = () => {
     if (this.disposed) return;
-    const type = connection()?.type;
+    const type = knownConnectionType(connection()?.type);
     const typeChanged =
       type !== undefined && this.connectionType !== undefined && type !== this.connectionType;
     if (type !== undefined) this.connectionType = type;
@@ -2666,7 +2675,9 @@ export class MediaSession {
     this.everConnected = true;
     // Молчание меряется от этого соединения (эпизод толчка снимает только увиденная жизнь пути).
     this.lastFlowAt = Date.now();
-    // Соединение новое — и счётчики STUN его пар начинаются заново: прежние значения к нему не относятся.
+    // Соединение новое — и счётчики STUN его пар начинаются заново: прежние значения к нему не относятся. После
+    // resume соединения те же, и первый опрос сочтёт их счётчики ростом — это безопасно: `Reconnected` приходит
+    // только с поднятым ICE, а `lastFlowAt` и так отмечен строкой выше — путь здесь считается живым в любом случае.
     this.lastKeepalives = 0;
     this.lastTransportKeepalives.clear();
     // Путь построен заново, уже в новой сети: запомненная смена сетей к нему не относится.

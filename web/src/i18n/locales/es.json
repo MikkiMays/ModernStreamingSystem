@@ -626,7 +626,7 @@
       "seconds": "{{n}} s",
       "controlRecovering": "Restableciendo el chat y los controles. El audio y el vídeo siguen funcionando.",
       "signalHeld": "Restableciendo la conexión con el servidor. La conversación sigue, pero los demás verán con retraso los cambios de micrófono, cámara y compartir pantalla.",
-      "signalHeldAll": "Restableciendo la conexión con el servidor. La conversación sigue; el chat y los botones responderán con retraso.",
+      "signalHeldAll": "Restableciendo la conexión con el servidor. La conversación sigue; el chat y los controles responderán con retraso.",
       "thanks": "Gracias por la conversación.",
       "retention": "Los mensajes y archivos estarán disponibles hasta que termine el período de conservación.",
       "home": "Ir al inicio",

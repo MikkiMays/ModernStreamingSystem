@@ -626,7 +626,7 @@
       "seconds": "{{n}} s",
       "controlRecovering": "Ripristino di chat e controlli. Audio e video continuano a funzionare.",
       "signalHeld": "Ripristino della connessione al server. La conversazione continua, ma gli altri vedranno in ritardo i cambi di microfono, videocamera e condivisione schermo.",
-      "signalHeldAll": "Ripristino della connessione al server. La conversazione continua; chat e pulsanti risponderanno in ritardo.",
+      "signalHeldAll": "Ripristino della connessione al server. La conversazione continua; chat e controlli risponderanno in ritardo.",
       "thanks": "Grazie per la conversazione.",
       "retention": "Messaggi e file restano disponibili fino alla scadenza del periodo di conservazione.",
       "home": "Torna alla Home",

@@ -626,7 +626,7 @@
       "seconds": "{{n}} s",
       "controlRecovering": "Rétablissement du chat et des commandes. L'audio et la vidéo continuent de fonctionner.",
       "signalHeld": "Rétablissement de la connexion au serveur. La conversation continue, mais les autres verront avec un délai vos changements de micro, de caméra et de partage d'écran.",
-      "signalHeldAll": "Rétablissement de la connexion au serveur. La conversation continue ; le chat et les boutons réagiront avec un délai.",
+      "signalHeldAll": "Rétablissement de la connexion au serveur. La conversation continue ; le chat et les commandes réagiront avec un délai.",
       "thanks": "Merci pour cet échange.",
       "retention": "Les messages et fichiers restent disponibles jusqu'à la fin de la durée de conservation.",
       "home": "Retour à l'accueil",
