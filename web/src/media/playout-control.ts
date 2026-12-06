@@ -4,6 +4,14 @@
  * Здесь нет ни LiveKit, ни React: контроллеру дают список дорожек, умеющих отдать свой
  * отчёт getStats, и он раздаёт приёмникам запас буфера. Всё, что можно было проверить
  * без браузера, проверяется без браузера.
+ *
+ * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Тем же опросом читаются отчёты самих соединений с узлом (`transports`):
+ * свидетель живого пути — STUN выбранной пары (`session.ts`, `pathAlive`) — раньше брался только из
+ * отчётов принятых дорожек (`reports`), и у человека без единой подписки его не было вовсе: ведущий, который
+ * ждёт один, на любой миг сигнала видел «Восстанавливаем связь». Отчёты соединений лежат отдельно от
+ * отчётов дорожек: по `reports` считаются принятые байты и итог звонка, и задвоить их нельзя.
+ * И опрос теперь можно бросить (`abandon`): `getStats`, который не вернулся, останавливал у сессии все
+ * следующие опросы; она ждёт ответа ограниченное время, а ответ, пришедший после, здесь ничего не меняет.
  */
 
 import { LinkMonitor, unknownLink, type LinkState } from './link-quality';
@@ -33,6 +41,12 @@ export interface PlayoutTrack {
   /** Заглушён ли говорящий — читается после статистики (`PlayoutBuffer.observe`, R191). */
   muted?(): boolean;
   stats(): Promise<RTCStatsReport | undefined>;
+}
+
+/** Отчёт одного соединения с узлом: `id` — чьё оно (`subscriber`, `publisher`), счётчики у каждого свои. */
+export interface TransportStats {
+  id: string;
+  report: RTCStatsReport;
 }
 
 export interface PlayoutReport extends PlayoutDecision {
@@ -66,6 +80,9 @@ export class PlayoutController {
   private monitor = new LinkMonitor();
   private linkState: LinkState = unknownLink;
   private lastReports: RTCStatsReport[] = [];
+  private lastTransports: readonly TransportStats[] = [];
+  /** Номер эпохи опросов: растёт, когда идущий опрос бросили (`abandon`). */
+  private turn = 0;
   private lastSamples: { id: string; kind: PlayoutClass; sample: PlayoutSample; targetMs: number }[] = [];
 
   get link() {
@@ -75,6 +92,14 @@ export class PlayoutController {
   /** Отчёты getStats последнего опроса — их же читает итог звонка (`call-quality.ts`). */
   get reports(): readonly RTCStatsReport[] {
     return this.lastReports;
+  }
+
+  /**
+   * Отчёты подключённых соединений с узлом на последнем опросе — есть и тогда, когда принимать нечего.
+   * Пусто — соединения не спрашивали или они не ответили.
+   */
+  get transports(): readonly TransportStats[] {
+    return this.lastTransports;
   }
 
   /** Отчёты inbound-rtp последнего опроса по дорожкам с их запасом — для сводки приёма (`rx-quality.ts`). */
@@ -91,6 +116,14 @@ export class PlayoutController {
 
   forget(id: string) {
     this.buffers.delete(id);
+  }
+
+  /**
+   * Идущего опроса не дождались (`session.ts`, `STATS_TICK_TIMEOUT_MS`): его опоздавший ответ отбрасывается
+   * целиком — ни отчётов, ни пути, ни запаса дорожкам. Следующий опрос начнёт с того, что было до него.
+   */
+  abandon() {
+    this.turn++;
   }
 
   /** Говорящий выключил или включил микрофон: ближайший опрос не судит о канале (R191). */
@@ -116,9 +149,14 @@ export class PlayoutController {
     now = Date.now(),
     /** Отчёт своей отдачи — когда принимать нечего, путь узнаётся по нему (`path-retry.ts`). */
     sending?: () => Promise<RTCStatsReport | undefined>,
+    /** Отчёты подключённых соединений с узлом: по ним жив путь, с подписками и без (`transports`). */
+    transports?: () => Promise<readonly TransportStats[]>,
   ): Promise<PlayoutReport[]> {
+    const turn = this.turn;
     const live = new Set(tracks.map((track) => track.id));
     for (const id of this.buffers.keys()) if (!live.has(id)) this.buffers.delete(id);
+    // Спрашиваются сразу, вместе с дорожками, а не после них: опрос от этого не становится длиннее.
+    const connections = (async () => (await transports?.()) ?? [])().catch(() => []);
     const reports = await Promise.all(
       tracks.map(async (track) => {
         const report = await track.stats().catch(() => undefined);
@@ -128,13 +166,17 @@ export class PlayoutController {
     const collected = reports.filter((value): value is { track: PlayoutTrack; report: RTCStatsReport } =>
       Boolean(value),
     );
+    const transportReports = await connections;
+    if (turn !== this.turn) return [];
     this.lastReports = collected.map((value) => value.report);
+    this.lastTransports = transportReports;
     // Все подписки живут на одном соединении, поэтому путь и оборот берутся из любого
     // отчёта. Первый попавшийся — такой же, как любой другой, и стоит дешевле остальных.
     // Принимать нечего (один во встрече, у всех выключены камера и микрофон) — путь тот же,
     // и его называет отчёт своей отдачи: без него сторож пути был бы слеп.
     const previousOrdered = this.linkState.ordered;
     const linkReport = collected[0]?.report ?? (await sending?.().catch(() => undefined));
+    if (turn !== this.turn) return [];
     if (linkReport) this.linkState = this.monitor.observe(linkReport);
     if (this.linkState.ordered !== previousOrdered) this.retune();
 

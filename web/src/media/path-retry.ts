@@ -31,6 +31,26 @@
  * «Настройках» — Safari при этом уходит в фон), SDK переподключился. Тогда — новая серия, и первая
  * попытка сразу, если путь всё ещё плохой.
  *
+ * ПРОБУЖДЕНИЕ НЕ СНИМАЕТ ПРЕДЕЛ (05.12.2026). Каждое `wake` обнуляло счётчик и давало попытку сразу, а
+ * сессия зовёт `wake` после каждого (пере)подключения и на каждую подтверждённую смену сети: перезапуск
+ * ICE и resume подгоняли друг друга без конца, в обход `MAX_ATTEMPTS`. Теперь новую серию начинает только
+ * внешнее событие — сменились сети (`network`), вернулись на страницу (`visible`): путь и правда мог стать
+ * другим. Раньше `WAKE_GAP_MS` после прошлой попытки (любой) оно попытку не даёт и счётчик не обнуляет, а
+ * ждёт, и первый плохой замер после интервала начинает серию заново. Переподключение SDK (`reconnect`)
+ * серию заново не начинает никогда: оно бывает следствием нашей же попытки (перезапуск ICE → resume →
+ * `connected`), и сколько длится resume — 5 с или 40, — заранее не знать, так что любой порог по времени
+ * оставлял бы цикл без конца. Внутри интервала после попытки переподключение отбрасывается вовсе; позже
+ * (или если попыток ещё не было — после настоящего обрыва) оно лишь приближает очередную попытку той же
+ * серии, и только пока предел не исчерпан. Без внешнего события — не больше `MAX_ATTEMPTS` перезапусков
+ * на эпизод; эпизод, как и прежде, кончает минута хорошего пути. И общее правило для обоих родов: попытка,
+ * приближенная любым пробуждением, — не раньше `WAKE_GAP_MS` после прошлой выданной, а любая выданная
+ * попытка гасит ждущее переподключение: смена сети и следом resume не дают двух перезапусков подряд.
+ *
+ * БЕЗ СИГНАЛА ПЛАНИРОВЩИКА НЕ СПРАШИВАЮТ (05.12.2026). Пока встреча держится на живом пути без сигнала
+ * (`session.ts`, `signalLost`), замеры сюда не приходят: перезапуск ICE по закрытому сигналу не согласовать,
+ * и выданная попытка сгорала — одна из `MAX_ATTEMPTS` на эпизод, вместе с ждавшим пробуждением. Счётчик,
+ * расписание и пробуждения переживают удержание как есть; вернулся сигнал — серия идёт дальше.
+ *
  * На хорошем пути планировщик не делает ничего: замер — два готовых признака из статистики, которую
  * сессия и так читает раз в две секунды.
  *
@@ -81,20 +101,32 @@ export const MAX_ATTEMPTS = 4;
  * замеру, и без этой минуты каждый просвет начинал бы серию заново — то есть попытки без конца.
  */
 export const EPISODE_END_MS = 60_000;
+/** Пробуждение даёт попытку не раньше, чем через столько после прошлой попытки. */
+export const WAKE_GAP_MS = 20_000;
+/**
+ * Откуда пробуждение: у устройства сменились сети (`network`), человек вернулся на страницу (`visible`),
+ * SDK переподключился (`reconnect`).
+ */
+export type WakeSource = 'network' | 'visible' | 'reconnect';
 
 export class PathRetry {
   private badSince: number | null = null;
   private goodSince: number | null = null;
   private attempts = 0;
   private nextAt = 0;
-  /** Было событие, после которого путь мог стать другим: следующий плохой замер — сразу попытка. */
+  /** Когда планировщик последний раз дал попытку (любую — по событию или по расписанию). */
+  private lastAttemptAt: number | null = null;
+  /** Было внешнее событие, после которого путь мог стать другим: следующий плохой замер — новая серия. */
   private woken = false;
+  /** SDK переподключился не вслед за нашей попыткой: следующий плохой замер — очередная попытка серии. */
+  private reconnected = false;
 
   /** Очередной замер пути. @returns `true` — пора перезапустить ICE. */
   observe(signals: PathSignals, now: number): boolean {
     if (!signals.connected) return false;
     if (!signals.ordered && !signals.starved) {
       this.woken = false;
+      this.reconnected = false;
       this.goodSince ??= now;
       // Минута хорошего пути заканчивает эпизод: следующий плохой начнёт серию заново.
       if (now - this.goodSince >= EPISODE_END_MS) {
@@ -107,9 +139,17 @@ export class PathRetry {
     this.goodSince = null;
     this.badSince ??= now;
     if (this.woken) {
+      // Пробуждение вскоре после попытки ждёт конца интервала и не обнуляет счётчик.
+      if (this.tooSoon(now)) return false;
       this.woken = false;
       this.attempts = 0;
       return this.attempt(signals, now);
+    }
+    if (this.reconnected) {
+      // Переподключение лишь приближает очередную попытку — в счёт той же серии, сверх предела ничего.
+      if (this.tooSoon(now)) return false;
+      this.reconnected = false;
+      if (this.attempts < MAX_ATTEMPTS) return this.attempt(signals, now);
     }
     const wait = signals.ordered ? ORDERED_RETRY_MS : STARVED_RETRY_MS;
     if (this.attempts >= MAX_ATTEMPTS || now - this.badSince < wait || now < this.nextAt) return false;
@@ -121,14 +161,31 @@ export class PathRetry {
     return this.badSince !== null;
   }
 
-  /** Сменилась сеть, вернулись на страницу, SDK переподключился — путь мог стать другим. */
-  wake() {
-    this.woken = true;
+  /**
+   * Сменилась сеть, вернулись на страницу, SDK переподключился — путь мог стать другим. Переподключение
+   * вскоре после нашей же попытки — её следствие, а не новость: отбрасывается; позже — только приближает
+   * очередную попытку серии. Новую серию начинает лишь внешнее событие.
+   */
+  wake(source: WakeSource, now: number) {
+    if (source !== 'reconnect') {
+      this.woken = true;
+      return;
+    }
+    if (this.tooSoon(now)) return;
+    this.reconnected = true;
+  }
+
+  /** Попытка по пробуждению — не раньше `WAKE_GAP_MS` после прошлой, какой бы та ни была. */
+  private tooSoon(now: number) {
+    return this.lastAttemptAt !== null && now - this.lastAttemptAt < WAKE_GAP_MS;
   }
 
   private attempt(signals: PathSignals, now: number) {
     const wait = signals.ordered ? ORDERED_RETRY_MS : STARVED_RETRY_MS;
     this.attempts++;
+    this.lastAttemptAt = now;
+    // Ждавшее переподключение этой попыткой и отвечено; внешнее событие ждёт своего (новая серия).
+    this.reconnected = false;
     this.nextAt = now + wait * 2 ** this.attempts;
     return true;
   }
