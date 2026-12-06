@@ -1381,7 +1381,13 @@ function stubNetworks(...addresses: string[]) {
 }
 
 /**
- * Жив ли путь (`pathAlive`): за последние 5 с росли байты RTP ({@link RTP_ALIVE_MS}) или за последние 7 с —
+ * Сколько опросов (шаг 2 с) без роста STUN, после которых путь не жив ({@link KEEPALIVE_ALIVE_MS}): последний
+ * опрос из них — первый, на котором с последнего роста прошло всё окно.
+ */
+const STUN_DEAD_POLLS = Math.ceil(KEEPALIVE_ALIVE_MS / 2_000);
+
+/**
+ * Жив ли путь (`pathAlive`): за последние 5 с росли байты RTP ({@link RTP_ALIVE_MS}) или за последние 10 с —
  * STUN-счётчик выбранной пары ({@link KEEPALIVE_ALIVE_MS}), и ICE не `disconnected`/`failed`. Стенд ведёт
  * настоящий опрос статистики (раз в 2 с) с подменёнными отчётами.
  */
@@ -1581,7 +1587,7 @@ describe.each([
     const dead = transportFixture(mode);
     try {
       await dead.polls(5, dead.primary);
-      await dead.polls(4);
+      await dead.polls(STUN_DEAD_POLLS);
       signalReconnecting(dead.room);
       expect(dead.media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
       expect(await lostSent(dead.api)).toBe(1);
@@ -1592,7 +1598,7 @@ describe.each([
     try {
       await dying.polls(5, dying.primary);
       signalReconnecting(dying.room);
-      await dying.polls(3);
+      await dying.polls(STUN_DEAD_POLLS - 1);
       expect(dying.media.state.get().status).toBe('connected');
       await dying.polls(1);
       expect(dying.media.state.get().status).toBe('recovering');
@@ -1648,12 +1654,45 @@ describe('свидетель пути без подписок: два соеди
       await polls(5, pcs.subscriber);
       // Соединение пересобирается (`connecting`), а счётчик прежней пары ещё растёт: считаться он не должен.
       pcs.subscriber.state = 'connecting';
-      await polls(4, pcs.subscriber);
+      await polls(STUN_DEAD_POLLS, pcs.subscriber);
       signalReconnecting(room);
       expect(media.state.get().status).toBe('recovering');
     } finally {
       media.dispose();
     }
+  });
+});
+
+/*
+  Окна по живому замеру 06.12.2026 (стенд, одиночный участник, выбранная пара): Chromium растит STUN-счётчик не
+  реже раза в 2,0 с, Firefox — только `responsesReceived`, с разрывами 4,1–5,3 с. Опрос раз в 2 с видит разрыв в
+  5,3 с как 6 с, а с одним пропущенным чтением — как 8 с без роста: окно в 7 с кончало удержание ложной плашкой.
+*/
+describe('окна живого пути по замеру 06.12.2026', () => {
+  it('Firefox: разрыв STUN и пропущенное чтение — 8 с без увиденного роста, путь жив, удержание держится', async () => {
+    const { media, room, api, stats, polls } = pathFixture();
+    try {
+      stats.ice = 'unknown';
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      for (let i = 0; i < 6; i++) {
+        await polls(3);
+        // Счётчик вырос, но на этом опросе чтения нет: от последнего увиденного роста — 8 с.
+        stats.silent = true;
+        await polls(1, { keepalives: 1 });
+        stats.silent = false;
+        await polls(1);
+      }
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      expect(await lostSent(api)).toBe(0);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('путь жив 10 с после последнего роста STUN, смена сетей помнится 12 с', () => {
+    expect(KEEPALIVE_ALIVE_MS).toBe(10_000);
+    expect(NETWORK_CHANGE_WATCH_MS).toBe(12_000);
   });
 });
 
@@ -1766,7 +1805,7 @@ describe('смена сетей устройства', () => {
     }
   });
 
-  it('RTP стоит 5 с, STUN — 7 с: путь мёртв — resume сразу, не дожидаясь таймаута пинга (R195, T50)', async () => {
+  it('RTP стоит 5 с, STUN — 10 с: путь мёртв — resume сразу, не дожидаясь таймаута пинга (R195, T50)', async () => {
     const { media, polls, networksChanged, wake, resume } = pathFixture();
     try {
       await polls(3, { rtp: 1_000, keepalives: 1 });
@@ -1897,10 +1936,10 @@ describe('смена сетей устройства', () => {
       await polls(3, { keepalives: 1 });
       await networksChanged();
       expect(resume).not.toHaveBeenCalled();
-      // Последний рост — на опросе перед сменой: 6 с путь ещё считается живым, на опросе в 8 с — уже нет.
-      await polls(3);
+      // Последний рост — на опросе перед сменой: 8 с путь ещё считается живым, на опросе в 10 с — уже нет.
+      await polls(STUN_DEAD_POLLS - 1);
       expect(resume).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_WATCH_MS - 6_000);
+      await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_WATCH_MS - 2_000 * (STUN_DEAD_POLLS - 1));
       expect(resume).toHaveBeenCalledTimes(1);
       expect(resume).toHaveBeenCalledWith('signal-reconnect');
       await polls(10);
@@ -1962,9 +2001,10 @@ describe('смена сетей устройства', () => {
       await polls(3, { keepalives: 1 });
       await networksChanged();
       await polls(3, { keepalives: 1 });
-      // 6 с от первой смены: вторая. Счётчики встают; путь мёртв на опросе в 14 с — первое окно (10 с) уже кончилось.
+      // 6 с от первой смены: вторая. Счётчики встают; путь мёртв на опросе в 16 с от первой смены — её окно
+      // (12 с) уже кончилось.
       await networksChanged();
-      await polls(3);
+      await polls(STUN_DEAD_POLLS - 1);
       expect(resume).not.toHaveBeenCalled();
       await polls(1);
       expect(resume).toHaveBeenCalledTimes(1);
@@ -1981,7 +2021,7 @@ describe('смена сетей устройства', () => {
       await networksChanged();
       // С этого опроса сторож пути каждый раз просит перезапуск ICE: ветка `watchNetworks` не выполняется.
       vi.spyOn(inner.pathRetry, 'observe').mockReturnValue(true);
-      await polls(3);
+      await polls(STUN_DEAD_POLLS - 1);
       expect(resume).not.toHaveBeenCalled();
       await polls(1);
       expect(resume).toHaveBeenCalledTimes(1);
@@ -1997,7 +2037,7 @@ describe('смена сетей устройства', () => {
       await polls(3, { keepalives: 1 });
       await networksChanged();
       room.emit(RoomEvent.Reconnected);
-      // Счётчики стоят: через 5 с после переподключения путь выглядит мёртвым — ещё внутри окна (10 с).
+      // Счётчики стоят: через 5 с после переподключения путь выглядит мёртвым — ещё внутри окна (12 с).
       await polls(6);
       expect(resume).not.toHaveBeenCalled();
     } finally {
@@ -2232,8 +2272,8 @@ describe('опоздавший сигнал при живом пути (R151)', 
     try {
       await polls(5, { keepalives: 1 });
       signalReconnecting(room);
-      // Счётчики стоят: 2, 4 и 6 с после последнего роста путь ещё считается живым, в 8 с — уже нет.
-      await polls(3);
+      // Счётчики стоят: 2, 4, 6 и 8 с после последнего роста путь ещё считается живым, в 10 с — уже нет.
+      await polls(STUN_DEAD_POLLS - 1);
       expect(media.state.get().status).toBe('connected');
       expect(await lostSent(api)).toBe(0);
       await polls(1);
@@ -2296,7 +2336,7 @@ describe('опоздавший сигнал при живом пути (R151)', 
       await polls(5, { keepalives: 1 });
       signalReconnecting(room);
       vi.spyOn(inner.playout, 'tick').mockRejectedValue(new Error('stats are gone'));
-      await polls(3, { keepalives: 1 });
+      await polls(STUN_DEAD_POLLS - 1, { keepalives: 1 });
       expect(media.state.get().status).toBe('connected');
       await polls(1, { keepalives: 1 });
       expect(media.state.get().status).toBe('recovering');
@@ -2317,7 +2357,7 @@ describe('опоздавший сигнал при живом пути (R151)', 
       await polls(5, { keepalives: 1 });
       signalReconnecting(room);
       const tick = vi.spyOn(inner.playout, 'tick').mockReturnValue(new Promise(() => {}));
-      // Свидетель стареет сам: 7 с после последнего роста он ещё жив (`KEEPALIVE_ALIVE_MS`)…
+      // Свидетель стареет сам: пока с последнего роста нет 10 с, он ещё жив (`KEEPALIVE_ALIVE_MS`)…
       await vi.advanceTimersByTimeAsync(6_000);
       expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
       expect(await lostSent(api)).toBe(0);
@@ -2574,11 +2614,11 @@ describe('опоздавший сигнал при живом пути (R151)', 
     }
   });
 
-  it('RTP нет 5 с, STUN — 7 с: путь мёртв — потеря сразу', async () => {
+  it('RTP нет 5 с, STUN — 10 с: путь мёртв — потеря сразу', async () => {
     const { media, room, api, polls } = pathFixture();
     try {
       await polls(1, { rtp: 1_000, keepalives: 1 });
-      await polls(4);
+      await polls(STUN_DEAD_POLLS);
       signalReconnecting(room);
       expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
       expect(await lostSent(api)).toBe(1);
@@ -2908,7 +2948,7 @@ describe('опоздавший сигнал при живом пути (R151)', 
     const { media, room, api, ended, polls } = pathFixture(() => 0.5);
     try {
       await polls(1, { rtp: 1_000, keepalives: 1 });
-      await polls(4);
+      await polls(STUN_DEAD_POLLS);
       const answers = room.dropSignal();
       await vi.advanceTimersByTimeAsync(0);
       expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
@@ -2933,7 +2973,7 @@ describe('опоздавший сигнал при живом пути (R151)', 
       expect(policy.nextRetryDelayInMs({ retryCount: 0, elapsedMs: 0 })).toBe(0);
       signalReconnecting(room);
       await polls(20, { keepalives: 1 });
-      await polls(4);
+      await polls(STUN_DEAD_POLLS);
       expect(media.state.get()).toMatchObject({ status: 'recovering', remaining: 20 });
       expect(policy.nextRetryDelayInMs({ retryCount: 14, elapsedMs: 46_000 })).not.toBeNull();
       await vi.advanceTimersByTimeAsync(19_000);
@@ -2951,7 +2991,7 @@ describe('опоздавший сигнал при живом пути (R151)', 
     const policy = room.options.reconnectPolicy!;
     try {
       await polls(1, { rtp: 1_000, keepalives: 1 });
-      await polls(4);
+      await polls(STUN_DEAD_POLLS);
       expect(policy.nextRetryDelayInMs({ retryCount: 0, elapsedMs: 0 })).toBe(0);
       await vi.advanceTimersByTimeAsync(1_000);
       signalReconnecting(room);
