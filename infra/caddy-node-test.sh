@@ -162,6 +162,8 @@ def core_handler(state, conn):
     head = f"HTTP/1.1 {status} Stub\r\nContent-Type: text/plain\r\nX-Core-Stub: {status}\r\nConnection: close\r\n"
     if 300 <= status < 400:
         head += "Location: https://elsewhere.test/\r\n"
+    for line in mode.get("headers", ()):
+        head += line + "\r\n"
     if status not in (204, 304):
         head += f"Content-Length: {len(body)}\r\n"
     conn.sendall(head.encode() + b"\r\n" + body)
@@ -185,7 +187,7 @@ def sfu_handler(state, conn):
                  + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
 
 
-def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=None, chunked=False):
+def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=None, chunked=False, abort_after=None):
     """Запрос через шлюз с заголовком PROXY; для ws — рукопожатие и эхо одного кадра.
 
     extra — свои заголовки клиента; body — тело (с Content-Length, или кусками при chunked)."""
@@ -211,6 +213,12 @@ def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=
             lines += [f"Content-Length: {len(body)}"]
             payload = body
         s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + payload)
+        if abort_after is not None:  # клиент ушёл, не дождавшись ответа
+            time.sleep(abort_after)
+            s.close()
+            out["elapsed"] = time.monotonic() - t0
+            out["aborted"] = True
+            return out
         first, headers, rest = read_head(s)
         while first.startswith("HTTP/1.1 100 "):  # Expect: 100-continue — промежуточный ответ, ждём настоящий
             s2 = rest
@@ -227,6 +235,8 @@ def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=
             s.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
             opcode, data = read_frame(s, rest)
             out["echo"] = data
+        elif method == "HEAD":
+            pass
         else:
             length = hget(headers, "Content-Length")
             if length is not None:
@@ -367,8 +377,19 @@ for status in (200, 204):
 for status in (302, 400, 401, 403, 404, 410, 429):
     case(f"ядро {status}", {"status": status}, checks=refused(status)
          + ([("Location ядра", lambda r, c, s: h(r, "Location") == "https://elsewhere.test/")] if status == 302 else []))
+# Ответ ядра ведёт к SFU без пропуска только как явное «проверка не состоялась»: 503 и X-Cord-Core: unavailable
+# (05.12.2026, правка 3). Прочие 5xx — ответ, а значит отказ: клиенту как есть, SFU не тронут.
+UNAVAILABLE = {"status": 503, "headers": ["X-Cord-Core: unavailable"]}
 for status in (500, 502, 503, 504):
-    case(f"ядро {status}", {"status": status}, checks=reached_sfu(True))
+    case(f"ядро {status}", {"status": status}, checks=refused(status))
+case("ядро 503 + X-Cord-Core: unavailable", UNAVAILABLE, checks=reached_sfu(True))
+case("ядро 500 + X-Cord-Core: unavailable", {"status": 500, "headers": ["X-Cord-Core: unavailable"]},
+     checks=refused(500))
+case("ядро 503 + X-Cord-Core: другое", {"status": 503, "headers": ["X-Cord-Core: busy"]}, checks=refused(503))
+case("X-Cord-Core: unavailable в запросе, ядро 403", {"status": 403},
+     extra=["X-Cord-Core: unavailable"], checks=refused(403))
+case("X-Cord-Core: unavailable в запросе, ядро 503", {"status": 503},
+     extra=["X-Cord-Core: unavailable"], checks=refused(503))
 case("ядро выключено", None, checks=reached_sfu(True) + [within(3)])
 case("ядро рвёт соединение", {"reset": True}, checks=reached_sfu(True) + [within(3)])
 case("ядро молчит 5 с", {"silent": True}, checks=reached_sfu(True) + [within(3)])
@@ -385,6 +406,17 @@ case("SFU и ядро выключены", None, sfu=False, checks=[
 ])
 
 
+# Запрос к ядру несёт только нужное ему (05.12.2026, правка 3): этих заголовков клиента там нет никогда.
+STRIPPED = ("content-type", "content-length", "content-encoding", "transfer-encoding", "expect", "upgrade",
+            "connection", "http2-settings", "cookie", "range", "accept", "accept-encoding", "accept-language",
+            "x-service-secret", "x-cord-actor")
+STRIPPED_PREFIX = ("sec-websocket-", "if-")
+
+
+def stripped_present(hs):
+    return [k for k, _ in hs if k.lower() in STRIPPED or k.lower().startswith(STRIPPED_PREFIX)]
+
+
 def core_request_ok(r, c, s):
     if len(c) != 1:
         return False
@@ -392,8 +424,7 @@ def core_request_ok(r, c, s):
     hs = q["headers"]
     want = {
         "X-Internal-Secret": secret, "X-Real-IP": CLIENT_IP, "X-Media-Token": TOKEN, "X-Media-Node": node,
-        "X-Forwarded-Method": "GET", "Upgrade": "websocket", "Connection": "Upgrade",
-        "Sec-WebSocket-Key": r["key"],
+        "X-Forwarded-Method": "GET", "Origin": PUBLIC_URL,
     }
     for name, value in want.items():
         if hget(hs, name) != value:
@@ -402,6 +433,9 @@ def core_request_ok(r, c, s):
         raise AssertionError(f"{q['method']} {q['target']}")
     if hget(hs, "X-Forwarded-Uri") is not None:
         raise AssertionError("X-Forwarded-Uri")
+    extra = stripped_present(hs)
+    if extra:
+        raise AssertionError(f"лишние заголовки: {extra}")
     leaks = [k for k, v in hs if TOKEN in v and k.lower() != "x-media-token"]
     if leaks or TOKEN in q["target"]:
         raise AssertionError(f"токен в {leaks or 'адресе'}")
@@ -412,7 +446,11 @@ case("запрос к ядру как у forward_auth", {"status": 200}, ws=True
     ("метод, путь, заголовки; токен только в X-Media-Token", core_request_ok)] + ws_reached(False))
 case("WebSocket, ядро 200", {"status": 200}, ws=True, checks=ws_reached(False))
 case("WebSocket, ядро 403", {"status": 403}, ws=True, checks=refused(403))
-case("WebSocket, ядро 503", {"status": 503}, ws=True, checks=ws_reached(True))
+for status in (500, 502, 503, 504):
+    case(f"WebSocket, ядро {status}", {"status": status}, ws=True, checks=refused(status))
+case("WebSocket, ядро 503 + X-Cord-Core: unavailable", UNAVAILABLE, ws=True, checks=ws_reached(True))
+case("WebSocket, X-Cord-Core в запросе, ядро 503", {"status": 503}, ws=True,
+     extra=["X-Cord-Core: unavailable"], checks=refused(503))
 case("WebSocket, ядро выключено", None, ws=True, checks=ws_reached(True) + [within(3)])
 case("WebSocket, ядро молчит", {"silent": True}, ws=True, checks=ws_reached(True) + [within(3)])
 
@@ -532,16 +570,62 @@ for odd in ("/rtc/../rtc", "/rtc//", "/RTC", "/rtc/./", "/%72tc"):
              checks=[no_pass, untouched])
 
 shaped = [
-    ("Expect: 100-continue", dict(extra=["Expect: 100-continue"], body=b"hello")),
-    ("тело у GET", dict(body=b"hello")),
-    ("chunked у GET", dict(body=b"hello", chunked=True)),
-    ("POST", dict(method="POST", body=b"hello")),
-    ("OPTIONS", dict(method="OPTIONS")),
+    ("Expect: 100-continue", dict(extra=["Expect: 100-continue"], body=b"hello"), 400),
+    ("тело у GET", dict(body=b"hello"), 400),
+    ("chunked у GET", dict(body=b"hello", chunked=True), 400),
+    ("POST", dict(method="POST", body=b"hello"), 405),
+    ("POST без тела", dict(method="POST"), 405),
+    ("PUT", dict(method="PUT", body=b"hello"), 405),
+    ("PATCH", dict(method="PATCH", body=b"hello"), 405),
+    ("DELETE", dict(method="DELETE"), 405),
 ]
-for label, req in shaped:
+for label, req, code in shaped:
     for ws in (False, True):
         case(f"обход: {label}{', WS' if ws else ''}", REFUSE, path="/rtc?access_token=x.y.z", ws=ws,
-             checks=[no_pass, untouched], **req)
+             checks=[no_pass, untouched, (f"{code} от шлюза", lambda r, c, s, code=code: r["status"] == code),
+                     ("ядро не спрошено", lambda r, c, s: len(c) == 0)], **req)
+# GET, HEAD и OPTIONS — как прежде: решает ядро.
+for method in ("HEAD", "OPTIONS"):
+    case(f"обход: {method}, ядро 403", REFUSE, method=method,
+         checks=[no_pass, untouched, ("ядро спрошено", lambda r, c, s: len(c) == 1)])
+    case(f"{method}, ядро 200", {"status": 200}, method=method,
+         checks=[("SFU получил запрос", lambda r, c, s: len(s) == 1), ("ядро спрошено", lambda r, c, s: len(c) == 1)])
+
+every_stripped = ["Content-Type: multipart/form-data", "Content-Encoding: gzip", "HTTP2-Settings: AAMAAABkAAQAAP__",
+                  "Cookie: a=b", "Range: bytes=0-1", "If-None-Match: x", "If-Modified-Since: Mon, 01 Jan 2024 00:00:00 GMT",
+                  "Accept: */*", "Accept-Encoding: gzip, br", "Accept-Language: ru", "X-Service-Secret: forged",
+                  "X-Cord-Actor: forged", "Sec-WebSocket-Extensions: permessage-deflate",
+                  "Sec-WebSocket-Protocol: chat", "X-Cord-Profile: p-1"]
+
+
+def only_needed(want_ws):
+    def check(r, c, s):
+        if len(c) != 1:
+            return False
+        hs = c[0]["headers"]
+        extra = stripped_present(hs)
+        if extra:
+            raise AssertionError(f"лишние заголовки: {extra}")
+        for name, value in {"X-Internal-Secret": secret, "X-Real-IP": CLIENT_IP, "X-Media-Token": TOKEN,
+                            "X-Media-Node": node, "X-Forwarded-Method": "GET", "Origin": PUBLIC_URL,
+                            "X-Cord-Profile": "p-1"}.items():
+            if hget(hs, name) != value:
+                raise AssertionError(f"{name}={hget(hs, name)!r}")
+        return True
+    return check
+
+
+case("ядру — только нужное, клиент шлёт всё", {"status": 200}, extra=every_stripped,
+     checks=[("ядро получило только нужное", only_needed(False)), ("SFU получил запрос", lambda r, c, s: len(s) == 1),
+             ("SFU получил заголовки клиента", lambda r, c, s: hget(s[0]["headers"], "Cookie") == "a=b")])
+case("ядру — только нужное, клиент шлёт всё, WS", {"status": 200}, ws=True, extra=every_stripped,
+     checks=[("ядро получило только нужное", only_needed(True))] + ws_reached(False)
+     + [("SFU получил Sec-WebSocket-Protocol", lambda r, c, s: hget(s[0]["headers"], "Sec-WebSocket-Protocol") == "chat")])
+
+# Клиент ушёл, пока ядро молчит: ошибка этапа проверки не 502/504 — к SFU не идём.
+case("клиент ушёл, ядро молчит", {"silent": True}, abort_after=0.5,
+     checks=[("ошибка клиента допустима", lambda r, c, s: True),
+             ("SFU не тронут (ждём 3 с)", lambda r, c, s: (time.sleep(3), len(SFU["requests"]) == 0)[1])])
 
 # Один источник токена (06.12.2026, правка 2): параметр, если он есть, иначе заголовок — ядро и SFU видят одно и то же.
 def one_source(core_has, sfu_has, auth):
