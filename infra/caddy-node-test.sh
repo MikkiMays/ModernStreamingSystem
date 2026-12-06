@@ -467,10 +467,13 @@ def gate_refused():
             ("ядро не спрошено", lambda r, c, s: len(c) == 0), untouched]
 
 
-def core_refused(auth):
+def core_refused(auth, param=False):
     checks = [("403 от ядра", lambda r, c, s: r["status"] == 403 and r["body"] == b"core-says-403"),
               ("ядро спрошено один раз", lambda r, c, s: len(c) == 1), untouched]
-    if auth:
+    if auth and param:  # один источник: есть параметр — заголовок до ядра не доходит
+        checks.append(("Authorization убран (токен из параметра)",
+                       lambda r, c, s: hget(c[0]["headers"], "Authorization") is None))
+    elif auth:
         checks.append(("Authorization дошёл до ядра как есть",
                        lambda r, c, s: hget(c[0]["headers"], "Authorization") == "Bearer x.y.z"))
     return checks
@@ -491,7 +494,7 @@ for tok, asked in tokens:
             name = f"обход: токен {label}{' + Bearer' if auth else ''}{', WS' if ws else ''}"
             extra = ["Authorization: Bearer x.y.z"] if auth else []
             case(name, REFUSE, path=path, ws=ws, extra=extra,
-                 checks=[no_pass] + (core_refused(auth) if asked else gate_refused()))
+                 checks=[no_pass] + (core_refused(auth, tok not in (None, "")) if asked else gate_refused()))
 
 
 def shaped_ok(r, c, s):
@@ -539,6 +542,49 @@ for label, req in shaped:
     for ws in (False, True):
         case(f"обход: {label}{', WS' if ws else ''}", REFUSE, path="/rtc?access_token=x.y.z", ws=ws,
              checks=[no_pass, untouched], **req)
+
+# Один источник токена (06.12.2026, правка 2): параметр, если он есть, иначе заголовок — ядро и SFU видят одно и то же.
+def one_source(core_has, sfu_has, auth):
+    """core_has/sfu_has: должен ли дойти Authorization (True), не дойти (False) или не проверять (None)."""
+    checks = []
+    if core_has is not None:
+        checks.append(("ядро: Authorization " + ("как есть" if core_has else "убран"),
+                       lambda r, c, s: len(c) == 1 and hget(c[0]["headers"], "Authorization") == (auth if core_has else None)))
+    if sfu_has is not None:
+        checks.append(("SFU: Authorization " + ("как есть" if sfu_has else "убран"),
+                       lambda r, c, s: len(s) == 1 and hget(s[0]["headers"], "Authorization") == (auth if sfu_has else None)))
+    return checks
+
+
+media_token = ("ядро: X-Media-Token из параметра", lambda r, c, s: len(c) == 1 and hget(c[0]["headers"], "X-Media-Token") == TOKEN)
+for ws in (False, True):
+    w = ", WS" if ws else ""
+    reach = ws_reached if ws else reached_sfu
+    for auth in ("Bearer other.token.value", "Basic dXNlcjpwYXNz"):
+        a = auth.split()[0]
+        case(f"источник: параметр + {a}, ядро 200{w}", {"status": 200}, ws=ws, extra=[f"Authorization: {auth}"],
+             checks=[media_token] + one_source(False, False, auth) + reach(False))
+        case(f"источник: параметр + {a}, ядро 403{w}", REFUSE, ws=ws, extra=[f"Authorization: {auth}"],
+             checks=[media_token] + one_source(False, None, auth) + refused(403))
+        case(f"источник: параметр + {a}, ядро выключено{w}", None, ws=ws, extra=[f"Authorization: {auth}"],
+             checks=one_source(None, False, auth) + reach(True))
+    for label, path in (("без параметра", "/rtc?auto_subscribe=1"), ("пустой параметр", "/rtc?access_token=&auto_subscribe=1")):
+        auth = "Bearer a.b.c"
+        # Без токена в адресе SFU получает свой исходный адрес — сверяем только заголовок.
+        sfu_seen = ("SFU получил запрос", lambda r, c, s: len(s) == 1 and s[0]["target"] == path)
+        ok = (lambda r, c, s: r["status"] == 101 and r["echo"] == b"cord-echo") if ws else (lambda r, c, s: r["body"] == b"SFU-MARKER")
+        case(f"источник: {label} + Bearer, ядро 200{w}", {"status": 200}, path=path, ws=ws, extra=[f"Authorization: {auth}"],
+             checks=one_source(True, True, auth) + [sfu_seen, ("ответ SFU", ok),
+                                                    ("без X-Cord-Auth", lambda r, c, s: h(r, "X-Cord-Auth") is None)])
+        case(f"источник: {label} + Bearer, ядро выключено{w}", None, path=path, ws=ws, extra=[f"Authorization: {auth}"],
+             checks=one_source(None, True, auth) + [sfu_seen, ("ответ SFU", ok),
+                                                    ("X-Cord-Auth: skipped", lambda r, c, s: h(r, "X-Cord-Auth") == "skipped")])
+
+# Настоящее ядро (Tomcat) на слишком большие заголовки отвечает 400 — это ответ, значит отказ, а не пропуск.
+case("ядро 400 и закрывает соединение, заголовки 20 КБ", {"status": 400}, extra=["X-Padding: " + "p" * 20 * 1024],
+     checks=refused(400))
+case("ядро 400 и закрывает соединение, заголовки 20 КБ, WS", {"status": 400}, ws=True,
+     extra=["X-Padding: " + "p" * 20 * 1024], checks=refused(400))
 
 width = max(len(name) for name, _, _ in results)
 for name, failed, r in results:
