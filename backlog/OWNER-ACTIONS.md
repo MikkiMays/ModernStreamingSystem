@@ -39,6 +39,15 @@ G. **Политика конфиденциальности**: новая ана�
    (`docs/architecture/analytics-v2.md` §12). Если у продукта будет страница политики — назвать это в ней; выключатель
    отпечатка — `ANALYTICS_FINGERPRINT=false`.
    Ответ:
+H. **Пульт: операции на самой машине пульта `main` (06.12.2026).** Статус, журналы, выкатка, узлы на `main` идут
+   только сухим прогоном: служба `fleet` — в контейнере без Docker и без каталога установки, и исполнять на хосте ей
+   нечем. Дать ей `docker.sock` — это root на хосте из веб-службы; безопаснее ssh на `127.0.0.1` отдельным ключом:
+   1) `ssh-keygen -t ed25519 -N '' -f /opt/ModernStreamingSystem/.local/fleet-keys/fleet_local` (владелец файла —
+   10001, `chmod 600`); 2) в `/root/.ssh/authorized_keys` строкой
+   `from="127.0.0.1",no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-pty ssh-ed25519 … fleet-local`;
+   3) в `.local/fleet.env` у `main` — `"ssh":"root@127.0.0.1","sshKey":"/keys/fleet_local"`, `FLEET_SSH_MACHINES=msk,main`;
+   4) `docker compose up -d --no-deps fleet`. Помнить: выкатка `fleet`/`gateway` с самого пульта обрывает свою же задачу.
+   Ответ:
 
 ## Открыто
 
