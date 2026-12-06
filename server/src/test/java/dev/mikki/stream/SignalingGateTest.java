@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.auth0.jwt.JWT;
@@ -215,5 +217,52 @@ class SignalingGateTest {
                 .header("X-Real-IP", "203.0.113.51")
                 .header("X-Internal-Secret", "a-test-internal-secret-of-32-chars"))
         .andExpect(status().isOk());
+  }
+
+  /** Ручка пропуска поверх данной проверки сигналинга — с тем же разбором отказов, что у ядра. */
+  static org.springframework.test.web.servlet.MockMvc gateway(MediaService media) {
+    var config = mock(StreamProperties.class);
+    when(config.livekitKey()).thenReturn(KEY);
+    when(config.livekitSecret()).thenReturn(SECRET);
+    when(config.internalSecret()).thenReturn("a-test-internal-secret-of-32-chars");
+    when(config.abuse()).thenReturn(ServerAccessTest.abuse());
+    return MockMvcBuilders.standaloneSetup(
+            new InternalController(
+                media,
+                mock(AttachmentService.class),
+                config,
+                RateLimits.inMemory(),
+                new ClientAddress(config)))
+        .setControllerAdvice(new dev.mikki.stream.api.ApiErrors())
+        .build();
+  }
+
+  /**
+   * Сбой самой проверки — 503 с {@code X-Cord-Core: unavailable} (05.12.2026, задача 7). Только по
+   * этому заголовку шлюз пускает к SFU без пропуска ядра: любой другой ответ ядра, 5xx тоже, уходит
+   * клиенту отказом. Поэтому заголовок ставится только здесь — на сбое проверки сигналинга.
+   */
+  @Test
+  void onlyAFailureOfTheCheckIsMarkedAsTheCoreBeingUnavailable() throws Exception {
+    var gate = new Gate();
+    when(gate.rooms.read("r1")).thenThrow(new DataAccessResourceFailureException("db down"));
+    gateway(gate.media)
+        .perform(get("/internal/signaling-auth").header("X-Media-Token", token()))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(header().string("X-Cord-Core", "unavailable"))
+        .andExpect(jsonPath("$.code").value("MEDIA_UNAVAILABLE"));
+
+    gateway(new Gate().media)
+        .perform(get("/internal/signaling-auth").header("X-Media-Token", token()))
+        .andExpect(status().isOk())
+        .andExpect(header().doesNotExist("X-Cord-Core"));
+    gateway(new Gate().media)
+        .perform(get("/internal/signaling-auth").header("X-Media-Token", "not-a-token"))
+        .andExpect(status().isForbidden())
+        .andExpect(header().doesNotExist("X-Cord-Core"));
+    gateway(new Gate().media)
+        .perform(get("/internal/signaling-auth"))
+        .andExpect(status().isForbidden())
+        .andExpect(header().doesNotExist("X-Cord-Core"));
   }
 }

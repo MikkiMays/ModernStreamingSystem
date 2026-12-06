@@ -63,7 +63,14 @@ public class ApiErrors {
             java.util.Map.of("retryAfter", 2)));
   }
 
-  @ExceptionHandler({MethodArgumentNotValidException.class, IllegalArgumentException.class})
+  // Тело multipart, которое не разобрать (нет границы), — ошибка клиента, а не 500: ядро multipart
+  // не
+  // принимает вовсе (05.12.2026, задача 7).
+  @ExceptionHandler({
+    MethodArgumentNotValidException.class,
+    IllegalArgumentException.class,
+    org.springframework.web.multipart.MultipartException.class
+  })
   public ResponseEntity<ProblemDetail> invalid(Exception ignored) {
     return problem(new Problem(400, "INVALID_REQUEST", "Проверьте введённое и попробуйте ещё раз"));
   }

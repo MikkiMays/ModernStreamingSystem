@@ -10,6 +10,8 @@ import io.livekit.server.WebhookReceiver;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.*;
 import java.util.*;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -51,9 +53,14 @@ public class InternalController {
    * Пропуск к SFU. Шлюз спрашивает его на каждое подключение сигналинга и называет адрес клиента
    * ({@code X-Real-IP}); подключений с одного адреса — свой предел (A12 модели угроз), чтобы поток
    * мусорных токенов не занимал ядро проверкой подписи.
+   *
+   * <p>Сбой самой проверки (база, таймаут — {@link Problem#unavailable} из {@code
+   * MediaService.authorizeSignaling}) — 503 с заголовком {@link #CORE_STATE}{@code : unavailable}
+   * (05.12.2026, задача 7). Только по этому заголовку шлюз пускает к SFU, не дождавшись пропуска;
+   * любой другой ответ, 5xx тоже, для шлюза — отказ. Поэтому заголовок ставится только здесь.
    */
   @GetMapping("/signaling-auth")
-  public void signaling(
+  public ResponseEntity<ProblemDetail> signaling(
       @RequestHeader(value = "Authorization", required = false) String authorization,
       @RequestHeader(value = "X-Media-Token", required = false) String mediaToken,
       @RequestHeader(value = "X-Media-Node", required = false) String mediaNode,
@@ -67,8 +74,21 @@ public class InternalController {
     // Only the token forwarded from the actual signaling request may authorize it.
     // Arbitrary client headers such as X-Original-Uri must never override that token.
     if (token == null) throw Problem.forbidden();
-    media.authorizeSignaling(token, mediaNode);
+    try {
+      media.authorizeSignaling(token, mediaNode);
+    } catch (Problem failure) {
+      if (failure.status() != 503 || !"MEDIA_UNAVAILABLE".equals(failure.code())) throw failure;
+      var answer = new ApiErrors().problem(failure);
+      return ResponseEntity.status(answer.getStatusCode())
+          .headers(answer.getHeaders())
+          .header(CORE_STATE, "unavailable")
+          .body(answer.getBody());
+    }
+    return ResponseEntity.ok().build();
   }
+
+  /** Заголовок ответа пропуска: {@code unavailable} — проверка не состоялась по вине ядра. */
+  public static final String CORE_STATE = "X-Cord-Core";
 
   @GetMapping("/upload-auth")
   public void uploadAuth(

@@ -388,6 +388,36 @@ class HardeningTest {
   }
 
   /**
+   * Тело {@code multipart/form-data} без границы (05.12.2026, задача 7): Tomcat на разборе такого
+   * запроса бросает из {@code getParts()} — раньше это был необработанный 500. Ядро multipart не
+   * принимает вовсе, так что это ошибка клиента — 400, и никогда не {@code X-Cord-Core}: этот
+   * заголовок шлюз читает как «проверка сигналинга не состоялась по вине ядра».
+   */
+  @Test
+  void aBrokenMultipartBodyIsAClientErrorNotTheCoreBeingUnavailable() throws Exception {
+    org.springframework.test.web.servlet.RequestBuilder broken =
+        context -> {
+          var request =
+              new org.springframework.mock.web.MockHttpServletRequest(
+                  context, "GET", "/internal/signaling-auth") {
+                @Override
+                public Collection<jakarta.servlet.http.Part> getParts() {
+                  throw new IllegalStateException("no multipart boundary was found");
+                }
+              };
+          request.setContentType("multipart/form-data");
+          request.addHeader("X-Internal-Secret", config.internalSecret());
+          request.addHeader("X-Real-IP", ip());
+          request.addHeader("X-Media-Token", "not-a-token");
+          return request;
+        };
+    guarded()
+        .perform(broken)
+        .andExpect(status().isBadRequest())
+        .andExpect(header().doesNotExist("X-Cord-Core"));
+  }
+
+  /**
    * Предел подключений сигналинга — не повод для автоблока (05.12.2026, задача 5). Массовое
    * переподключение офиса за одним NAT (узел перезапустился, сеть мигнула) упирается в предел
    * адреса — и раньше за десяток таких отказов адрес закрывался на полчаса целиком: весь офис
