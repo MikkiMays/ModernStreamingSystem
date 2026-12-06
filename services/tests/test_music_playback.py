@@ -69,7 +69,7 @@ class PlaybackTests(Fixture):
         with patch("cord_services.playback.PREPARE_SECONDS", 0.001):
             self.assertIsNone(await playback.prepare(self.store.files / item["file"], self.store.files, 1.0, self.store.incoming))
         # Оценку заранее отключаем: проверяется предел самого ffmpeg (`-fs`).
-        with patch("cord_services.playback.MAX_PLAYBACK", 1000), patch("cord_services.playback.WORST_RATIO", 0):
+        with patch("cord_services.playback.MAX_PLAYBACK", 1000), patch("cord_services.playback.BEST_RATIO", 0):
             self.assertIsNone(await playback.prepare(self.store.files / item["file"], self.store.files, 1.0, self.store.incoming))
         self.assertEqual(list(self.store.files.glob("*.flac")), [])
         # Полуфайлы — во `incoming/`, и там тоже ничего не осталось.
@@ -269,19 +269,46 @@ class LimitTests(Fixture):
     async def test_a_file_that_cannot_fit_is_refused_without_ffmpeg(self):
         item = track(self.store, "One")  # 1 с: в стерео 48 кГц / 16 бит без сжатия — 192 000 байт
         source = self.store.files / item["file"]
-        # 192 000 × 0,85 = 163 200: даже при таком сжатии в 100 000 не войти — ffmpeg не нужен.
-        with patch("cord_services.playback.MAX_PLAYBACK", 100_000):
+        # 192 000 × 0,5 = 96 000: даже при оптимистичной оценке сжатия в 90 000 не войти — ffmpeg не нужен.
+        with patch("cord_services.playback.MAX_PLAYBACK", 90_000):
             with self.assertLogs("cord_services.playback", "INFO") as logs:
                 made, started = await self.spy(source, self.store.files, 1.0, self.store.incoming)
         self.assertIsNone(made)
         self.assertEqual([argv[0] for argv in started], ["ffprobe"])
         self.assertEqual(len(logs.records), 1)
         self.assertNotIn(item["file"], logs.output[0])
-        # 170 000 больше оценки — пробуем: тишина сжимается куда лучше 0,85, и файл помещается.
-        with patch("cord_services.playback.MAX_PLAYBACK", 170_000):
+        # 100 000 больше оценки — пробуем: отказ только заведомо не влезающему, а тишина сжимается
+        # куда лучше 0,5, и файл помещается.
+        with patch("cord_services.playback.MAX_PLAYBACK", 100_000):
             made, started = await self.spy(source, self.store.files, 1.0, self.store.incoming)
         self.assertRegex(made, "^" + playback.NAME + "$")
         self.assertIn("ffmpeg", [argv[0] for argv in started])
+
+    def test_an_hour_of_cd_quality_passes_the_early_check(self):
+        """Час 44,1 кГц / 16 бит стерео — 635 МБ PCM; FLAC музыки (55–70 %) влезает, и оценка его не режет."""
+        self.assertEqual(playback.BEST_RATIO, 0.5)
+        self.assertLess(3600 * 44100 * 2 * 2 * playback.BEST_RATIO, playback.MAX_PLAYBACK)
+        # Четыре часа 48 кГц / 24 бита не влезут ни при каком сжатии — отказ без ffmpeg остаётся.
+        self.assertGreater(4 * 3600 * 48000 * 2 * 3 * playback.BEST_RATIO, playback.MAX_PLAYBACK)
+
+    async def test_prepare_survives_a_missing_duration(self):
+        """Длительность трека не названа: берётся из ffprobe, а нет и там — ноль; `TypeError` не выходит."""
+        item = track(self.store, "One")
+        source = self.store.files / item["file"]
+        for duration in (None, 0):
+            made = await playback.prepare(source, self.store.files, duration, self.store.incoming)
+            self.assertRegex(made, "^" + playback.NAME + "$")
+        real = playback._inspect
+
+        async def bare(path):
+            found = await real(path)
+            if path != source:
+                return found
+            return found and {key: value for key, value in found.items() if key != "duration"}
+
+        with patch("cord_services.playback._inspect", bare):
+            made = await playback.prepare(source, self.store.files, None, self.store.incoming)
+        self.assertRegex(made, "^" + playback.NAME + "$")
 
     async def test_the_partial_file_goes_to_the_given_incoming_directory(self):
         item = track(self.store, "One")

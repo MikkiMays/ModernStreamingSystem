@@ -39,9 +39,10 @@ MAX_PLAYBACK = 512 * 1024 * 1024
 # Наибольший срок одного ffmpeg: час звука во FLAC на одном потоке укладывается с большим запасом.
 # Короткому треку столько не нужно — `deadline` даёт по длительности.
 PREPARE_SECONDS = 60
-# Худшее сжатие FLAC, на которое рассчитывает ранний отказ: отказываем без ffmpeg, только когда даже
-# при сжатии до этой доли PCM файл не помещается в `MAX_PLAYBACK`.
-WORST_RATIO = 0.85
+# Оптимистичная оценка сжатия FLAC для раннего отказа: музыка сжимается до 55–70 % PCM, и отказываем без
+# ffmpeg, только когда файл не поместился бы в `MAX_PLAYBACK`, даже сжавшись вдвое, — то есть заведомо.
+# Час CD-качества (635 МБ PCM) проходит; не влезет на деле — обрежет `-fs`, и файл не годится.
+BEST_RATIO = 0.5
 # Имя на диске и в адресе — новый UUID: не выводится ни из трека, ни из комнаты.
 NAME = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.flac"
 # Кодеки без потерь: только у них глубина больше 16 бит что-то значит.
@@ -144,9 +145,10 @@ async def prepare(source: Path, files: Path, duration: float, incoming: Path) ->
         _fails("не звук")
         return None
     plan = target(stream)
-    seconds = duration or stream["duration"]
-    # PCM — оценка сверху: всегда два канала, частота и глубина — те, что пойдут в файл.
-    if seconds * plan["rate"] * 2 * (plan["bits"] // 8) * WORST_RATIO > MAX_PLAYBACK:
+    # Длительность трека не названа — та, что увидел ffprobe; нет и её — ноль: срок и оценка от него.
+    seconds = duration or stream.get("duration") or 0
+    # PCM — всегда два канала, частота и глубина — те, что пойдут в файл; сжатие — оптимистичное.
+    if seconds * plan["rate"] * 2 * (plan["bits"] // 8) * BEST_RATIO > MAX_PLAYBACK:
         _fails("заведомо больше предела")
         return None
     name = f"{uuid.uuid4()}.flac"
@@ -213,7 +215,7 @@ async def prepare(source: Path, files: Path, duration: float, incoming: Path) ->
         if made is None or made["codec"] != "flac":
             _fails("вышел не FLAC")
             return None
-        if made["duration"] < duration - SHORTER:
+        if made["duration"] < seconds - SHORTER:
             _fails("короче источника")
             return None
         os.replace(partial, files / name)
@@ -265,10 +267,17 @@ def allowed(key: bytes, room_id: str, track_id: str, value: str, at: int) -> boo
 
 
 def audio_url(key: bytes, room_id: str, track: dict, at: int, ttl: int) -> str | None:
-    """Адрес файла воспроизведения трека с пропуском; `None` — файла нет, и трек играет живой дорожкой."""
+    """Адрес файла воспроизведения трека с пропуском; `None` — трек играет живой дорожкой.
+
+    `None` — файла нет или срок пропуска уже не в будущем (трек доживает последние мгновения): адрес,
+    по которому сразу ответят 403, слушателю не нужен.
+    """
     if not track.get("playback"):
         return None
-    value = grant(key, room_id, track["id"], expiry(track, at, ttl))
+    expires = expiry(track, at, ttl)
+    if expires <= at:
+        return None
+    value = grant(key, room_id, track["id"], expires)
     return (
         f"/api/v1/services/rooms/{quote(room_id, safe='')}/music/tracks/{quote(track['id'], safe='')}"
         f"/audio?grant={value}"

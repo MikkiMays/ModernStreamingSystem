@@ -87,6 +87,17 @@ class AudioTests(Fixture):
         # Трека без файла воспроизведения адрес не получает вовсе.
         self.assertIsNone(playback.audio_url(KEY, ROOM, {**item, "playback": None}, now(), TRACK_TTL))
 
+    def test_a_track_about_to_expire_gets_no_address(self):
+        """Срок пропуска уже не в будущем (трек доживает последние мгновения) — адреса нет: сразу живая дорожка."""
+        at = 500 * 3_600_000 + 5
+        item = {"id": "t1", "playback": "x.flac", "createdAt": at - TRACK_TTL}
+        self.assertEqual(playback.expiry(item, at, TRACK_TTL), at)
+        self.assertIsNone(playback.audio_url(KEY, ROOM, item, at, TRACK_TTL))
+        self.assertIsNone(playback.audio_url(KEY, ROOM, {**item, "createdAt": at - TRACK_TTL - 5000}, at, TRACK_TTL))
+        url = playback.audio_url(KEY, ROOM, {**item, "createdAt": at - TRACK_TTL + 1}, at, TRACK_TTL)
+        self.assertTrue(url.endswith("?grant=" + playback.grant(KEY, ROOM, "t1", at + 1)))
+        self.assertTrue(playback.allowed(KEY, ROOM, "t1", url.split("grant=", 1)[1], at))
+
     async def test_a_bad_grant_looks_the_same_whether_the_track_exists_or_not(self):
         await self.music.enqueue(ROOM, track(self.store, "One"))
         item = self.store.get(ROOM)["queue"][0]
