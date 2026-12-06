@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
+import type { MediaState } from '../media/session';
 import { useMediaQuery, useStore } from './primitives';
 import { Stage, AudioLayer } from './Stage';
 import { StageOverlay } from './StageOverlay';
@@ -56,6 +57,39 @@ import { MODAL_SELECTOR, modalOpen } from './modal';
 import { lazyPart } from './lazy-part';
 
 const Diagnostics = lazyPart(() => import('./Diagnostics'));
+/**
+ * Тихая строка над сценой, одна за раз: встреча держится на живом пути без сигнала (`holdNotice`) или
+ * восстанавливается сокет событий. Тот же элемент, что прежняя строка `control-banner`: нейтральная поверхность,
+ * без значка, предупреждающего цвета и отсчёта — звук и видео идут, тревожиться не о чем.
+ *
+ * ЗАЧЕМ (задача 7, 06.12.2026). Во время удержания статус — «на связи», а переключения микрофона, камеры и показа
+ * ждут очереди сигнала: человек говорит, его не слышат, и ничто на экране этого не объясняет. Если при этом
+ * восстанавливается и сокет событий, строка удержания говорит за обоих (`signalHeldAll`).
+ */
+export function ControlNotice({
+  media,
+  control,
+}: {
+  media: Pick<MediaState, 'status' | 'signalHeld' | 'holdNotice'>;
+  control: string;
+}) {
+  const { t } = useTranslation();
+  if (media.status !== 'connected') return null;
+  if (media.holdNotice)
+    return (
+      <div className="control-banner control-banner--hold media-stage" role="status" data-hold-notice="">
+        {control === 'recovering'
+          ? t(($) => $.meeting.view.signalHeldAll)
+          : t(($) => $.meeting.view.signalHeld)}
+      </div>
+    );
+  if (control !== 'recovering') return null;
+  return (
+    <div className="control-banner media-stage" role="status">
+      {t(($) => $.meeting.view.controlRecovering)}
+    </div>
+  );
+}
 /** Окна поверх встречи — одно за раз (S5). */
 type Layer = 'invite' | 'settings' | 'diagnostics' | 'meetingSettings';
 export function MeetingView({
@@ -426,11 +460,7 @@ export function MeetingView({
               </div>
             )}
             {!ended && <PresenceAsk snapshot={snapshot} presence={presence} />}
-            {!ended && control === 'recovering' && media.status === 'connected' && (
-              <div className="control-banner media-stage" role="status">
-                {t(($) => $.meeting.view.controlRecovering)}
-              </div>
-            )}
+            {!ended && <ControlNotice media={media} control={control} />}
             {ended ? (
               <div className="ended-stage media-stage">
                 <span className="ended-icon">

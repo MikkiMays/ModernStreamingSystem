@@ -88,7 +88,7 @@ import {
   type ScreenAudioEvent,
   type ScreenAudioSource,
 } from './capture';
-import { readUpstream, upstreamDelta, type UpstreamReading } from './encoder-health';
+import { readUpstream, upstreamDelta, upstreamWatched, type UpstreamReading } from './encoder-health';
 import { LiveHealth } from './live-health';
 import { VideoPauses } from './video-pause';
 import { VideoSilence } from './video-silence';
@@ -102,7 +102,12 @@ import { udpOpen, type IceServerLike } from './udp-probe';
 import { offersTls, readRelayOnly, relayOnlyConfig } from './turn-tls';
 import { profileFor, type PlayoutClass } from './playout';
 import { holdFor, installReceiveHold, releaseReceiveHold, setReceiveHold } from './receive-hold';
-import { PlayoutController, type PlayoutTrack } from './playout-control';
+import {
+  PlayoutController,
+  type PlayoutReport,
+  type PlayoutTrack,
+  type TransportStats,
+} from './playout-control';
 import { CallQuality, codecOf, type CallReport } from './call-quality';
 import { RxQuality, type RxSummary } from './rx-quality';
 import { waitForPublishPermissions } from './publish-permissions';
@@ -145,6 +150,17 @@ export interface MediaState {
    * он. Попытки идут дальше сами ({@link BLOCKED_RETRY_MS}); `null` — не тот случай.
    */
   blocked: { tls: boolean } | null;
+  /**
+   * Сигнал переподключается, а встреча держится на живом пути (`signalLost`): звук и видео идут, но команды
+   * (микрофон, камера, подписки) до узла не доходят. Ничего не блокирует — повод для тихой подсказки.
+   */
+  signalHeld: boolean;
+  /**
+   * Показать ли человеку тихую строку удержания (`signalHeld`): удержание длится {@link HOLD_NOTICE_AFTER_MS}
+   * или человек переключил микрофон, камеру или показ, пока оно идёт. Только для отрисовки — на переподключение
+   * не влияет. Вне удержания всегда `false`.
+   */
+  holdNotice: boolean;
 }
 export interface DeviceChoice {
   microphone?: string;
@@ -194,8 +210,61 @@ export interface OutboundVideo {
   settling: boolean;
 }
 
-/** Сколько ждать опоздавший сигнал, пока медиа идёт, прежде чем считать связь потерянной (R151). */
-export const SIGNAL_GRACE_MS = 8_000;
+/**
+ * Сколько встреча держится на живом пути без сигнала (R151, `signalLost`), прежде чем честно уйти в
+ * восстановление: дольше — это уже не опоздавший сигнал, а встреча, в которой ничего нельзя сделать.
+ */
+export const SIGNAL_HOLD_MAX_MS = 180_000;
+/**
+ * Через сколько удержания без сигнала (`signalLost`) человеку показывается тихая строка (`holdNotice`).
+ *
+ * ЗАЧЕМ (задача 7, 06.12.2026). Во время удержания статус — «на связи», а переключения микрофона, камеры и
+ * показа ждут очереди сигнала: человек говорит, его не слышат, и экран этого не объясняет. Короткий миг сигнала
+ * (меньше трёх секунд) строки не стоит — она бы мигала; переключение во время удержания показывает её сразу.
+ */
+export const HOLD_NOTICE_AFTER_MS = 3_000;
+/**
+ * Сколько опрос статистики (раз в 2 с, `tunePlayout`) ждёт ответа. Не дождался — чтения на этом шаге нет:
+ * ни один счётчик не вырос, а следующий опрос идёт как обычно, и опоздавший ответ отбрасывается.
+ *
+ * ЗАЧЕМ (05.12.2026). Опросы не накладываются друг на друга, и один `getStats`, который не вернулся,
+ * останавливал их навсегда — а с ними и всё, что на них стоит: проверку пути при удержании без сигнала
+ * (`signalLost`), запас буфера, сторожей пути и молчания. Четыре секунды — два шага опроса: меньше окна, за
+ * которое путь считается живым ({@link RTP_ALIVE_MS}), так что зависшая статистика при удержании старит
+ * свидетеля сама, и плашка появляется через это окно и шаг опроса, а не через три минуты.
+ */
+export const STATS_TICK_TIMEOUT_MS = 4_000;
+/**
+ * Паузы между попытками SDK вернуть сигнал, пока встреча держится на живом пути (`retryDelay`): по лестнице,
+ * дальше — {@link SIGNAL_RETRY_CAP_MS}, каждая — со случайным множителем от `1 - SIGNAL_RETRY_JITTER` до
+ * `1 + SIGNAL_RETRY_JITTER`. Ядро зависает у всех сразу: ровный шаг водил бы всех участников всех встреч к
+ * шлюзу узла в ногу, а так за три минуты удержания выходит около двадцати попыток, и вразнобой.
+ */
+export const SIGNAL_RETRY_MS = [1_000, 2_000, 4_000, 8_000] as const;
+export const SIGNAL_RETRY_CAP_MS = 10_000;
+export const SIGNAL_RETRY_JITTER = 0.2;
+/**
+ * Сколько путь считается живым после последнего роста счётчиков (`pathAlive`): байт RTP — пять секунд, STUN
+ * выбранной пары — десять.
+ *
+ * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Окно было одно, 5 с. Но STUN идёт редко — Chrome пингует стабильную пару раз
+ * в ≈ 2,5 с, а опрос статистики — раз в 2 с: между двумя увиденными ростами бывает и 4 с, и при смене пары
+ * или запоздавшем опросе пяти секунд не хватало — удержание без сигнала кончалось ложной плашкой. Сторож
+ * молчания (`silence-watch.ts`, `SILENCE_MS`) ждёт того же свидетеля 6 с; здесь было на шаг опроса больше — 7 с.
+ *
+ * Живой замер 06.12.2026 (стенд, одиночный участник, выбранная пара): в Chromium счётчик растёт не реже раза
+ * в 2,0 с, в Firefox растёт только `responsesReceived`, с разрывами 4,1–5,3 с. Опрос раз в 2 с видит такой
+ * разрыв как 6 с, а с одним пропущенным чтением — как 8 с: семи не хватало, теперь десять (задача 7).
+ */
+export const RTP_ALIVE_MS = 5_000;
+export const KEEPALIVE_ALIVE_MS = 10_000;
+/**
+ * Сколько помнится подтверждённая смена сетей (`watchNetworks`): путь умер за это время — resume. Двенадцать
+ * секунд (с 06.12.2026; было 8, потом 10) — это десять секунд, которые путь считается живым после последнего
+ * роста STUN-счётчика ({@link KEEPALIVE_ALIVE_MS}, по замеру 06.12.2026), и две секунды шага опроса
+ * статистики: в Firefox кроме этой памяти заметить умерший путь некому.
+ */
+export const NETWORK_CHANGE_WATCH_MS = 12_000;
 /** Фон снят за застывания конвейера (R189, И5): через сколько пробовать снова и сколько раз за встречу. */
 export const BACKGROUND_RETRY_MS = 60_000;
 export const BACKGROUND_RETRIES = 3;
@@ -213,9 +282,17 @@ export const HANDED_MICROPHONE_MS = 15_000;
  */
 export const BLOCKED_RETRY_MS = 5_000;
 
-/** Network Information API: есть в Chrome на Android, нет в Safari и Firefox. */
-function connection(): EventTarget | undefined {
-  return (navigator as Navigator & { connection?: EventTarget }).connection;
+/**
+ * Тип сети (`navigator.connection.type`), который что-то говорит о сети. `none`, `unknown`, `other`, `mixed` и
+ * прочее — не тип, а провал или незнание: `wifi → none → wifi` — тот же Wi-Fi, а не две смены (задача 7, ревью).
+ */
+const KNOWN_CONNECTION_TYPES = new Set(['wifi', 'cellular', 'ethernet', 'bluetooth', 'wimax']);
+function knownConnectionType(type: string | undefined) {
+  return type !== undefined && KNOWN_CONNECTION_TYPES.has(type) ? type : undefined;
+}
+/** Network Information API: есть в Chrome и браузерах на Chromium, нет в Safari и Firefox. */
+function connection(): (EventTarget & { type?: string }) | undefined {
+  return (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection;
 }
 /**
  * Свой `AudioContext` для звука собеседников, а не созданный SDK.
@@ -251,6 +328,22 @@ function shieldCameraUpstream(track: LocalVideoTrack) {
       console.info('[cord] camera capture stalled; keeping the sender attached (R189)');
     },
   });
+}
+/**
+ * Слои отправителя своей видеодорожки — какие из них включены (05.12.2026). Сторожу камеры нужно знать,
+ * смотрит ли кто-то, а Firefox и Safari не пишут `active` в `outbound-rtp`: слой, выключенный dynacast,
+ * в их отчёте не отличить от вставшего кодировщика. В параметрах отправителя это видно во всех
+ * браузерах (`upstreamWatched`: выключен хотя бы один слой — «не смотрят», как в Chromium). Вместе с
+ * `active` нужен и `maxBitrate`: в Firefox LiveKit гасит слой потолком в 10 бит/с, а не одним `active`.
+ * Отправителя нет (дорожка ещё не опубликована, идёт переопубликация) или браузер бросил исключение —
+ * `null`: судим по одному отчёту, как раньше.
+ */
+function encodingsOf(track: LocalVideoTrack): readonly { active?: boolean; maxBitrate?: number }[] | null {
+  try {
+    return track.sender?.getParameters().encodings ?? null;
+  } catch {
+    return null;
+  }
 }
 /** Разрешение на камеру отозвано — лечить нечего (И4); браузер без `permissions.query` — считаем, что есть. */
 async function cameraPermissionDenied(): Promise<boolean> {
@@ -352,6 +445,8 @@ export class MediaSession {
     error: null,
     quality: ConnectionQuality.Unknown,
     blocked: null,
+    signalHeld: false,
+    holdNotice: false,
   });
   /**
    * Только TURN по TLS в этом браузере — рычаг поддержки (`turn-tls.ts`, `localStorage['cord:relay']`).
@@ -636,7 +731,12 @@ export class MediaSession {
   readonly micLog = new CameraLog(undefined, 'mic');
   /** Когда нажали, если нажатие дожидается занятого устройства: задержка считается с него. */
   private pressedAt: Partial<Record<'microphone' | 'camera', number>> = {};
-  /** Последний замер отдачи камеры — сторожу: кодируются ли кадры при живом подписчике. */
+  /**
+   * Последний замер отдачи камеры — сторожу: кодируются ли кадры при живом подписчике. «Живой подписчик»
+   * с 05.12.2026 — по отчёту и по параметрам отправителя (`upstreamWatched`): одного отчёта Firefox и
+   * Safari не хватало, выключенный dynacast слой сходил у них за вставший кодировщик. Выключен хотя бы
+   * один слой — «не смотрят»: счётчик кадров здесь — верхнего слоя, а он засыпает первым.
+   */
   private cameraStats: { frames: number | null; watched: boolean; at: number } | null = null;
   private cameraTimer?: ReturnType<typeof setInterval>;
   /** Когда тёплая камера отдаётся системе (R201). */
@@ -694,13 +794,30 @@ export class MediaSession {
   private lastInboundBytes = 0;
   /** Когда в последний раз шли байты медиа: свидетель живого пути при опоздавшем сигнале (R151). */
   private lastFlowAt = 0;
+  /** STUN-счётчик выбранной пары на прошлом опросе (`transportKeepalives`): растёт — путь жив и без медиа. */
+  private lastKeepalives = 0;
+  /** Когда в последний раз рос STUN-счётчик: свидетель живого пути в тихой встрече, где байт RTP нет вовсе. */
+  private lastKeepaliveAt = 0;
+  /** STUN-счётчик выбранной пары каждого подключённого соединения с узлом на прошлом опросе (`transportStats`). */
+  private lastTransportKeepalives = new Map<string, number>();
+  /** Когда отпечаток сетей подтвердил смену (`watchNetworks`); `null` — помнить нечего. */
+  private networkChangedAt: number | null = null;
+  /** Последний известный тип сети (`navigator.connection.type`, Chrome на Android); `undefined` — не знаем. */
+  private connectionType: string | undefined;
   /** Молчание пути при живом соединении (`silence-watch.ts`): по STUN-счётчикам пары, не по RTP. */
   private silence = new SilenceWatch();
   /** Куда подключено текущее соединение SFU — чтобы переезд на тот же адрес ничего не рвал. */
   private connectedUrl: string | null = null;
   /** `relocate` пришёл, пока шёл `start`: `finally` того `start` запускает новый. */
   private restartPending = false;
-  private signalGrace?: ReturnType<typeof setTimeout>;
+  /** С какого момента встреча держится на живом пути без сигнала (`signalLost`); `null` — не держится. */
+  private signalHeldSince: number | null = null;
+  /** Срок удержания ({@link SIGNAL_HOLD_MAX_MS}) — своим таймером: он не ждёт опроса статистики. */
+  private signalHoldTimer?: ReturnType<typeof setTimeout>;
+  /** Когда показать строку удержания ({@link HOLD_NOTICE_AFTER_MS}); заведён с удержанием и снят с ним. */
+  private holdNoticeTimer?: ReturnType<typeof setTimeout>;
+  /** Сколько раз SDK спросил о следующей попытке за это удержание — ступень лестницы пауз (`retryDelay`). */
+  private signalRetries = 0;
   /** Голоса, чья переподписка ждёт паузы говорящего. */
   private pausing = new Set<string>();
   private resetting = new Set<string>();
@@ -716,6 +833,10 @@ export class MediaSession {
   private previewImages = new PreviewImages();
   private playoutTimer?: ReturnType<typeof setInterval>;
   private playoutSampling = false;
+  /** Предел ожидания идущего опроса статистики ({@link STATS_TICK_TIMEOUT_MS}). */
+  private statsTimer?: ReturnType<typeof setTimeout>;
+  /** Прошлый опрос статистики не ответил: в журнал об этом — один раз, а не на каждом шаге. */
+  private statsStalled = false;
   /**
    * Кто в этой комнате не человек. Музыкальный бот публикует дорожку как обычный микрофон —
    * иначе комната не услышала бы стерео, — поэтому отличить его по источнику нельзя, и
@@ -727,6 +848,8 @@ export class MediaSession {
     private api: RoomApi,
     private onEnd: (reason: string) => void,
     private capture: CaptureAdapter = browserCapture,
+    /** Разброс пауз между попытками вернуть сигнал (`retryDelay`); в тестах — свой. */
+    private random: () => number = Math.random,
   ) {
     this.recovery = new RecoveryWindow((api.admission.recoverySeconds || 20) * 1000);
     // Начало музыки — сразу с полным запасом (R182, `receive-hold.ts`): перехват ставится до того, как
@@ -755,7 +878,7 @@ export class MediaSession {
       },
       audioOutput: { deviceId: this.preferences.get().devices.speaker || undefined },
       publishDefaults: cameraOptions(this.cameraProfile),
-      reconnectPolicy: { nextRetryDelayInMs: ({ retryCount }) => this.recovery.delay(retryCount) },
+      reconnectPolicy: { nextRetryDelayInMs: ({ retryCount }) => this.retryDelay(retryCount) },
     });
     this.room
       .on(RoomEvent.Reconnecting, this.lost)
@@ -866,10 +989,12 @@ export class MediaSession {
         if (!this.disposed) this.videoBlocked.set(!this.room.canPlaybackVideo);
       });
     window.addEventListener('online', this.network);
-    // Сменилась сеть (Wi-Fi ↔ сотовая) — Chrome на Android говорит об этом сам, а `online` при этом
-    // не приходит: браузер и до, и после «в сети». Safari такого события не знает — там путь
-    // возвращает `pathRetry`.
-    connection()?.addEventListener?.('change', this.network);
+    // Сменилась сеть (Wi-Fi ↔ сотовая) — Chrome говорит об этом сам, а `online` при этом не приходит: браузер
+    // и до, и после «в сети». Но то же событие он шлёт и на новую оценку скорости, поэтому это повод
+    // посмотреть, а не знак (`connectionChanged`). Safari такого события не знает — там путь возвращает
+    // `pathRetry`.
+    this.connectionType = knownConnectionType(connection()?.type);
+    connection()?.addEventListener?.('change', this.connectionChanged);
     // Экран погас, браузер свёрнут или заморожен — и вернулся: см. «звонок в кармане» ниже.
     this.lifecycle = new PageLifecycle({ hidden: this.wentAway, returned: this.cameBack });
     this.subscriptions.push(
@@ -980,13 +1105,94 @@ export class MediaSession {
     const transports = this.room.engine?.pcManager;
     return (await transports?.subscriber?.getStats()) ?? (await transports?.publisher.getStats());
   };
+  /**
+   * Отчёты подключённых соединений с узлом — свидетель пути, которому не нужны подписки (`pathAlive`).
+   *
+   * ЗАЧЕМ (05.12.2026). STUN выбранной пары читался только из отчётов принятых дорожек. У ведущего, который
+   * ждёт один, и в комнате, где никто ничего не публиковал, таких отчётов нет: путь считался мёртвым, и
+   * любой миг сигнала или подтверждённая смена отпечатка сетей давали плашку с отсчётом и `media.lost`, а
+   * при зависшем ядре — конец встречи через 20 с.
+   *
+   * Какие соединения бывают (livekit-client 2.22.4, `PCTransportManager.ts`, `RTCEngine.ts`). По умолчанию
+   * (`singlePeerConnection: true`) оно одно — `publisher` в режиме `publisher-only`: поднято с самого входа
+   * и несёт и приём, и отдачу, а `subscriber` нет вовсе. Если сервер не знает пути `/rtc/v1`, SDK уходит на
+   * два соединения (`subscriber-primary`): `subscriber` поднят с входа, а `publisher` остаётся `new`, пока
+   * человек ничего не публикует. Поэтому спрашиваются оба, и только те, что `connected`: счётчик
+   * неподнятого или оборванного соединения — не свидетель. Счёт у каждого соединения свой (`id`): в одном
+   * числе рост меньшего счётчика прятался бы за большим.
+   */
+  private transportStats = async (): Promise<TransportStats[]> => {
+    const manager = this.room.engine?.pcManager;
+    const read = await Promise.all(
+      (['subscriber', 'publisher'] as const).map(async (id): Promise<TransportStats | null> => {
+        const transport = manager?.[id];
+        if (transport?.getConnectionState() !== 'connected') return null;
+        const report = await Promise.resolve(transport.getStats()).catch(() => undefined);
+        return report ? { id, report } : null;
+      }),
+    );
+    return read.filter((value) => value !== null);
+  };
+  /**
+   * Рос ли с прошлого опроса STUN-счётчик выбранной пары хотя бы у одного подключённого соединения с узлом
+   * (`transportStats`). Зовётся на каждом опросе: заодно запоминает счётчики. Соединение, которого ещё не было
+   * видно, считается с нуля — как и общий счётчик по отчётам дорожек.
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (задача 7, 06.12.2026). Соединение, не ответившее на этом опросе, раньше забывалось, и на
+   * следующем его неподвижный счётчик сравнивался с нулём — «рост»: мёртвый путь, статистика которого отвечает
+   * через раз, считался живым, и удержание без сигнала тянулось до срока. Теперь пропущенное чтение хранит
+   * прошлое значение, а забываются счётчики только с новым соединением (`connected`). Новая выбранная пара с
+   * меньшим счётчиком по-прежнему стоит один опрос без роста и дальше становится базой.
+   */
+  private transportKeepalivesGrew() {
+    let grew = false;
+    for (const { id, report } of this.playout.transports) {
+      const count = transportKeepalives([report]);
+      if (count > (this.lastTransportKeepalives.get(id) ?? 0)) grew = true;
+      this.lastTransportKeepalives.set(id, count);
+    }
+    return grew;
+  }
+  /**
+   * Один опрос статистики, но не дольше {@link STATS_TICK_TIMEOUT_MS}: `null` — не дождались. Тогда контроллеру
+   * сказано бросить этот опрос (`abandon`): ответ, пришедший позже, не тронет ни путь, ни запас дорожек.
+   */
+  private readStats(): Promise<PlayoutReport[] | null> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.playout.abandon();
+        resolve(null);
+      }, STATS_TICK_TIMEOUT_MS);
+      this.statsTimer = timer;
+      // Обёртка — чтобы и ошибка до первого `await` кончалась отказом, а таймер снимался всегда: сработав
+      // после своего опроса, он бросил бы уже следующий.
+      (async () =>
+        this.playout.tick(this.playoutTracks(), Date.now(), this.sendingStats, this.transportStats))()
+        .then(resolve, reject)
+        .finally(() => clearTimeout(timer));
+    });
+  }
   private async tunePlayout() {
-    if (this.disposed || this.playoutSampling || this.state.get().status !== 'connected') return;
+    if (this.disposed || this.state.get().status !== 'connected') return;
+    if (this.playoutSampling) {
+      // Прошлый опрос ещё не ответил, нового чтения на этом шаге не будет — а удержание без сигнала
+      // (`signalLost`) ждать его не должно: свидетель стареет и без чтения.
+      this.signalHoldEnded();
+      return;
+    }
     this.playoutSampling = true;
     const cycle = this.connectionCycle;
     try {
-      const reports = await this.playout.tick(this.playoutTracks(), Date.now(), this.sendingStats);
+      const reports = await this.readStats();
       if (this.disposed || cycle !== this.connectionCycle) return;
+      if (reports === null) {
+        // Не дождались: чтения нет, ни один счётчик не вырос. Опросы идут дальше — защиту снимет `finally`.
+        if (!this.statsStalled) console.warn('[cord] stats did not answer in time - the reading is skipped');
+        this.statsStalled = true;
+        this.signalHoldEnded();
+        return;
+      }
+      this.statsStalled = false;
       // Буфер звука раздуло пачкой далеко за потолок: NetEq выбрасывал бы звук секунды подряд.
       // Переподписка той же пары дорожек ставит всё на место за доли секунды (не чаще раза в 30 с).
       for (const report of reports)
@@ -1017,27 +1223,47 @@ export class MediaSession {
       this.syncReceiveHold();
       // ICE в `disconnected` — путь умер (чаще всего сменился адрес), а SDK ждёт `failed`. Но пока
       // пакеты приходят, это не смерть пути, а очередь узкого канала (R119, `reconnect-plan.ts`).
-      const inbound = inboundBytes(this.playout.reports);
+      // Пустой такт отчётов дорожек — пропущенное чтение, а не счётчики с нуля: и байты RTP, и STUN по отчётам
+      // дорожек держат прошлое настоящее чтение, иначе следующий же отчёт неподвижного счётчика выглядел бы
+      // ростом — путь «жив», сторож молчания видит жизнь, толчок `ice-disconnected` придержан (задача 7).
+      const read = this.playout.reports.length > 0;
+      const inbound = read ? inboundBytes(this.playout.reports) : this.lastInboundBytes;
       const flowing = inbound > this.lastInboundBytes;
       this.lastInboundBytes = inbound;
       if (flowing) this.lastFlowAt = Date.now();
+      // В тихой встрече RTP стоит законно, а STUN выбранной пары идёт, пока путь жив (`silence-watch.ts`).
+      // Без подписок отчётов дорожек нет вовсе — тогда свидетель один: само соединение (`transportStats`).
+      const keepalives = read ? transportKeepalives(this.playout.reports) : this.lastKeepalives;
+      const connectionsAlive = this.transportKeepalivesGrew();
+      if (keepalives > this.lastKeepalives || connectionsAlive) this.lastKeepaliveAt = Date.now();
+      this.lastKeepalives = keepalives;
+      // Сигнал переподключается, встреча держится на живом пути (`signalLost`): жив ли он ещё.
+      if (this.signalHoldEnded()) return;
       if (this.playout.link.ice === 'disconnected') this.nudge('ice-disconnected', flowing);
+      // Здесь, а не в `watchNetworks`: тот не зовётся на опросе, где сторож пути перезапускает ICE.
+      this.followNetworkChange();
       const sending = this.outbound.get();
-      const retry = this.pathRetry.observe(
-        {
-          connected: this.playout.link.ice === 'connected',
-          ordered: this.playout.link.ordered,
-          starved: starvedUplink(sending),
-        },
-        Date.now(),
-      );
+      // Пока встреча держится без сигнала (`signalLost`), сторожа пути не спрашиваем (05.12.2026): новый раунд
+      // ICE без сигнала не согласовать, и `restartIce` выданную попытку отбрасывал — она сгорала впустую, одна
+      // из четырёх на эпизод, а с ней и пробуждение по смене сети. Вернётся сигнал — сторож продолжит с того же
+      // места; своё время плохого пути он считает сам. Слежка за сетями при этом идёт (R195).
+      const retry =
+        this.signalHeldSince === null &&
+        this.pathRetry.observe(
+          {
+            connected: this.playout.link.ice === 'connected',
+            ordered: this.playout.link.ordered,
+            starved: starvedUplink(sending),
+          },
+          Date.now(),
+        );
       if (retry) void this.restartIce();
       else void this.watchNetworks();
       if (
         this.silence.observe({
           now: Date.now(),
           rtpBytes: inbound,
-          keepalives: transportKeepalives(this.playout.reports),
+          keepalives,
           hidden: typeof document !== 'undefined' && document.hidden,
           connected: this.room.state === ConnectionState.Connected,
           iceConnected: this.playout.link.ice === 'connected',
@@ -1061,6 +1287,8 @@ export class MediaSession {
       }
     } catch {
       // Статистика — не право на воспроизведение: её отсутствие ничего не должно остановить.
+      // Но удержание без сигнала (`signalLost`) стоит только на ней: не читается — свидетеля скоро не станет.
+      this.signalHoldEnded();
     } finally {
       this.playoutSampling = false;
     }
@@ -1859,8 +2087,49 @@ export class MediaSession {
     }, delay);
   }
   private network = () => {
-    this.pathRetry.wake();
+    this.pathRetry.wake('network', Date.now());
     this.nudge('online');
+  };
+  /**
+   * `navigator.connection` сообщил об изменении — повод посмотреть, а не знак сети.
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Событие шло туда же, куда `online`: сторож пути просыпался, SDK просили
+   * пройти resume. Но Chromium шлёт `change` на каждую новую оценку задержки и скорости (`rtt`, `downlink`),
+   * а не только при смене сети, — и каждое такое событие закрывало живой сигнальный сокет: удержание без
+   * сигнала, когда в комнате кто-то есть, плашка с отсчётом, когда человек один или путь без свидетеля
+   * (тихая комната в Firefox). Толчок на живом пути хуже бездействия (R119).
+   *
+   * Теперь событие только приближает проверку отпечатка сетей (`LocalNetworks.expedite`): настоящая смена
+   * адреса подтвердится за секунды, а не за десять, и дальше всё идёт обычным путём подтверждённой смены —
+   * `watchNetworks`, `followNetworkChange`: сторож пути, а resume — только если путь не жив. Сторожа пути само
+   * событие не будит: новая серия перезапусков ICE на каждую оценку скорости — те же попытки без конца.
+   * `online` остаётся знаком (T50): там браузер говорит, что сеть появилась.
+   *
+   * Одно исключение — SDK уже сдался (`disconnected`): идёт окно восстановления или сеть не пропускает
+   * звонок (R149). Живого сигнала нет, рвать нечего, и попытка сразу, как и раньше, — лишь наша же
+   * очередная попытка раньше срока; resume в этом состоянии не бывает (`reconnect-plan.ts`).
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (задача 7, 06.12.2026). Сменился тип сети (`type`, есть в Chrome на Android: `wifi` →
+   * `cellular`) — это уже признак, а не повод: оценка скорости тип не меняет. Такое событие идёт тем же путём,
+   * что подтверждённая смена отпечатка (`networksChanged`): сторож пути разбужен, смена помнится
+   * {@link NETWORK_CHANGE_WATCH_MS}, resume — только если путь не жив. Считается только смена между двумя
+   * известными и разными типами (`KNOWN_CONNECTION_TYPES`); тип не определён или не тип (`none`, `unknown`…) —
+   * как раньше, повод перечитать адреса, и последний известный тип он не заменяет.
+   */
+  private connectionChanged = () => {
+    if (this.disposed) return;
+    const type = knownConnectionType(connection()?.type);
+    const typeChanged =
+      type !== undefined && this.connectionType !== undefined && type !== this.connectionType;
+    if (type !== undefined) this.connectionType = type;
+    if (this.room.state === ConnectionState.Disconnected) {
+      this.nudge('online');
+      return;
+    }
+    if (typeChanged && this.state.get().status === 'connected') this.networksChanged();
+    this.localNetworks.expedite();
+    // Опрос статистики и так зовёт слежку раз в 2 с — но только при статусе `connected`; здесь то же условие.
+    if (this.state.get().status === 'connected') void this.watchNetworks();
   };
   /**
    * Новый раунд ICE на живом соединении: по тому же сигнальному сокету, дорожки не трогаются, медиа
@@ -1870,11 +2139,50 @@ export class MediaSession {
    * Появилась или пропала сеть у устройства (`local-networks.ts`, раз в 10 с всю встречу, R195 §6.3): VPN
    * включили или выключили, Wi-Fi на iPhone. Путь мог стать другим — и лучше, и мёртвым: сторож ищет путь
    * заново, а SDK просим пройти resume сейчас, не дожидаясь таймаута пинга (`reconnect-plan.ts`).
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Resume просим, только если путь не жив (`pathAlive`). Раньше — всегда, а
+   * resume закрывает живой сигнальный сокет: в тихой встрече сменившийся отпечаток показывал человеку
+   * «Восстанавливаем связь» с отсчётом, хотя путь был цел, — толчок на живом пути хуже бездействия (R119).
+   * Сторожа пути будим как раньше: перезапуск ICE идёт по живому сигналу и медиа не рвёт (`path-retry.ts`).
+   *
+   * Смена при этом не забывается сразу, а помнится {@link NETWORK_CHANGE_WATCH_MS}. Отпечаток меняется, когда
+   * новая сеть уже поднята, — старый путь к этому мигу мёртв секунду-другую, а счётчики ещё выглядят свежими:
+   * «жив» означает «рос за последние 5 с (RTP) или 10 с (STUN)». Умер путь за это время — resume
+   * (`followNetworkChange`, каждый опрос статистики); прожил всё окно — новая сеть ему не помешала, и помнить
+   * больше нечего. На другие знаки тут полагаться нельзя: в Firefox состояние ICE неизвестно, поэтому нет ни
+   * толчка `ice-disconnected`, ни сторожа молчания (`silence-watch.ts` требует ICE `connected`) — без этой
+   * памяти оставался бы только таймаут пинга SDK, от которого T50 и уводил.
+   *
+   * В тот же день, после ревью. Зовёт слежку не только опрос статистики, но и событие `navigator.connection`
+   * (`connectionChanged`) — раньше срока; а по `connected` отпечаток берётся заново (`LocalNetworks.reset`).
    */
   private async watchNetworks() {
     if (!(await this.localNetworks.changed(Date.now())) || this.disposed) return;
-    console.info('[cord] у устройства сменились сети — ищем путь заново');
-    this.pathRetry.wake();
+    this.networksChanged();
+  }
+  /**
+   * Сеть устройства сменилась — по подтверждённому отпечатку (`watchNetworks`) или по типу сети
+   * (`connectionChanged`): сторож пути разбужен, смена помнится, resume — только если путь не жив.
+   */
+  private networksChanged() {
+    this.pathRetry.wake('network', Date.now());
+    this.networkChangedAt = Date.now();
+    if (this.pathAlive()) console.info('[cord] у устройства сменились сети, путь жив — сигнал не трогаем');
+    this.followNetworkChange();
+  }
+  /**
+   * Что с путём после подтверждённой смены сетей: умер — один resume, и смена забыта; окно
+   * {@link NETWORK_CHANGE_WATCH_MS} прошло при живом пути — забыта без resume.
+   */
+  private followNetworkChange() {
+    if (this.networkChangedAt === null) return;
+    if (Date.now() - this.networkChangedAt >= NETWORK_CHANGE_WATCH_MS) {
+      this.networkChangedAt = null;
+      return;
+    }
+    if (this.pathAlive()) return;
+    this.networkChangedAt = null;
+    console.info('[cord] у устройства сменились сети, путь не жив — ищем путь заново');
     this.nudge('online');
   }
   /**
@@ -1951,6 +2259,9 @@ export class MediaSession {
       void this.start();
     } else if (action === 'resume') {
       this.lastNudge = performance.now();
+      // Resume попрошен — запомненной смене сетей просить его второй раз незачем (`followNetworkChange`): толчок
+      // сторожа молчания через 6 с и смерть пути по окну STUN через 10 с — один эпизод, а не два (задача 7).
+      this.networkChangedAt = null;
       console.info('[cord] сеть сменилась — просим SDK пройти resume', { trigger });
       void this.room.simulateScenario('signal-reconnect').catch(() => {});
     }
@@ -1981,7 +2292,7 @@ export class MediaSession {
     this.recovery.hold(false);
     // На iPhone Wi-Fi включают в «Пункте управления» или «Настройках»: возврат на страницу — повод
     // снова поискать путь лучше, если нынешний плохой (`path-retry.ts`).
-    this.pathRetry.wake();
+    this.pathRetry.wake('visible', Date.now());
     this.nudge(info.frozen ? 'woke' : 'visible');
     if (info.frozen)
       console.info('[cord] page returned from a freeze', {
@@ -2181,27 +2492,138 @@ export class MediaSession {
     else if (failed) this.report(failed, 'microphone');
   }
   /**
+   * Путь жив — свидетель для опоздавшего сигнала (R151, `signalLost`) и для смены сетей (`watchNetworks`):
+   *
+   * - байты RTP росли за последние пять секунд ({@link RTP_ALIVE_MS}) — жив, пока ICE не `failed` (в него
+   *   `readIce` сводит и `closed`). ICE `disconnected` тут не возражение (R119): в узком канале Chrome роняет
+   *   его на 2–3 с от одних задержек проверок связности и сам возвращает, а пакеты всё это время приходят;
+   * - иначе STUN-счётчик выбранной пары рос за последние десять секунд ({@link KEEPALIVE_ALIVE_MS}) — жив, пока
+   *   ICE не `disconnected` и не `failed`: без медиа оборванному ICE возразить нечем;
+   * - иначе — не жив.
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Раньше свидетелем были только байты RTP при ICE `connected`. Но в тихой
+   * встрече RTP не идёт вовсе (`silence-watch.ts`), а Firefox состояние ICE не отдаёт (`unknown`) — и там, и
+   * там живой путь считался мёртвым: опоздавший сигнал сразу становился «потерей». Теперь жизнь — ещё и
+   * STUN выбранной пары, а ICE мешает, только когда прямо говорит об обрыве. Браузер, который не отдаёт и
+   * STUN-счётчики, в тихой встрече остаётся без свидетеля — там всё как раньше.
+   *
+   * И свидетель не зависит от подписок: STUN читается не только из отчётов принятых дорожек, но и у каждого
+   * подключённого соединения с узлом (`transportStats`) — рост у любого из них и есть жизнь. Иначе у
+   * человека, который один во встрече, свидетеля не было вовсе.
+   */
+  private pathAlive() {
+    const ice = this.playout.link.ice;
+    if (ice === 'failed') return false;
+    const now = Date.now();
+    if (now - this.lastFlowAt < RTP_ALIVE_MS) return true;
+    return ice !== 'disconnected' && now - this.lastKeepaliveAt < KEEPALIVE_ALIVE_MS;
+  }
+  /**
    * Переподключается только сигнал (R151). На Wi-Fi под тяжёлым кинозалом сокет сигнала опаздывает, а
    * медиа идёт как шло — и раньше это сразу становилось «потерей»: плитка «Восстанавливаем связь» у всех,
-   * пауза видео, ICE restart. Пока байты медиа идут и ICE жив, ждём сигнал {@link SIGNAL_GRACE_MS}: вернулся
-   * — ничего не было; не вернулся — это уже потеря.
+   * пауза видео, ICE restart. Пока путь жив (`pathAlive`), это не потеря: встреча продолжается, статус
+   * остаётся `connected`, ядру ничего не говорим — встреча «держится» (`signalHeld`).
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (05.12.2026). Раньше удержание было одним таймером на 8 с (`SIGNAL_GRACE_MS`, его больше
+   * нет): не вернулся сигнал — потеря, окно на 20 с и конец встречи, хотя звук и видео шли. Так выглядит
+   * зависшее ядро или шлюз узла: сигнал не открыть минутами, а медиа до узла ходит. И наоборот, путь, умерший
+   * через секунду после начала, ждал все 8 с: таймер его не перепроверял. Теперь удержание решает каждый опрос
+   * статистики (`signalHoldEnded`):
+   *
+   * - путь жив — встреча продолжается, сколько бы ни не было сигнала, но не дольше {@link SIGNAL_HOLD_MAX_MS}:
+   *   встреча, где три минуты нельзя ни включить микрофон, ни увидеть вошедшего, хуже честного восстановления;
+   * - путь перестал быть живым — потеря на этом же опросе (`lost`), а не в конце таймера;
+   * - SDK пошёл на полное переподключение (`Reconnecting`) или сдался (`Disconnected`) — потеря сразу, как и было;
+   * - сигнал вернулся — удержание кончается молча.
+   *
+   * Срок и опрос разведены (ревью того же дня). Срок {@link SIGNAL_HOLD_MAX_MS} — свой таймер, заведённый
+   * с удержанием и снятый с ним (`endSignalHold`): он не зависит от того, идут ли опросы. А опрос, который
+   * не ответил за {@link STATS_TICK_TIMEOUT_MS}, считается пустым и следующих не останавливает — раньше один
+   * зависший `getStats` останавливал их навсегда, политика тем временем отвечала SDK «пробуй дальше», и
+   * встреча «держалась» без конца. Зависла статистика при удержании — свидетель стареет, и потеря приходит
+   * через окно живого пути и шаг опроса.
+   *
+   * Удержание — не восстановление, и окно в 20 с при нём не идёт. А начинает окно уже первый вопрос SDK
+   * «когда пробовать снова» (`retryDelay`), и приходит он раньше события — поэтому здесь окно возвращается в
+   * исходное: кончится удержание потерей — `lost` начнёт его целиком. Свой толчок (`nudge`) отдельного пути не
+   * получил: SDK отвечает на него тем же событием, и решает тот же свидетель — в тихой встрече путь жив по
+   * STUN, а если толкали как раз из-за молчания пути, то потеря и есть правда.
+   *
+   * Повторное событие того же эпизода срок не начинает заново. Встреча, которая уже восстанавливается,
+   * удержания не начинает: его ведёт опрос статистики, а он идёт только при статусе `connected`.
    */
   private signalLost = () => {
-    if (this.disposed) return;
-    const flowing = Date.now() - this.lastFlowAt < 5_000 && this.playout.link?.ice === 'connected';
-    if (!flowing) {
+    if (this.disposed || this.signalHeldSince !== null) return;
+    if (this.state.get().status !== 'connected' || !this.pathAlive()) {
       this.lost();
       return;
     }
-    clearTimeout(this.signalGrace);
-    this.signalGrace = setTimeout(() => {
-      if (!this.disposed && this.room.state !== ConnectionState.Connected) this.lost();
-    }, SIGNAL_GRACE_MS);
+    console.info('[cord] signal is reconnecting, the media path is alive - the meeting goes on');
+    this.signalHeldSince = Date.now();
+    this.signalRetries = 0;
+    clearTimeout(this.signalHoldTimer);
+    this.signalHoldTimer = setTimeout(() => this.signalHoldEnded(true), SIGNAL_HOLD_MAX_MS);
+    clearTimeout(this.holdNoticeTimer);
+    this.holdNoticeTimer = setTimeout(() => this.showHoldNotice(), HOLD_NOTICE_AFTER_MS);
+    this.recovery.recovered();
+    this.patch({ signalHeld: true });
   };
+  /**
+   * Проверка удержания без сигнала (`signalLost`): `true` — оно кончилось потерей, и опросу статистики
+   * дальше делать нечего. Комната снова подключена, а события ещё не было — удержание снимается молча.
+   * Зовут её опрос статистики — с чтением, без чтения (не дождались) и пока прошлое чтение ещё идёт — и
+   * таймер срока (`expired`): тот кончает удержание, каким бы живым ни был путь.
+   */
+  private signalHoldEnded(expired = false) {
+    if (this.disposed || this.signalHeldSince === null) return false;
+    if (this.room.state === ConnectionState.Connected) {
+      this.endSignalHold();
+      this.patch({ signalHeld: false, holdNotice: false });
+      return false;
+    }
+    const heldMs = Date.now() - this.signalHeldSince;
+    const alive = this.pathAlive();
+    if (alive && !expired && heldMs < SIGNAL_HOLD_MAX_MS) return false;
+    console.info('[cord] signal did not come back - recovering', { heldMs, pathAlive: alive });
+    this.lost();
+    return true;
+  }
+  /** Удержание кончилось — чем бы ни кончилось: срок больше не идёт, и его таймер снят. */
+  private endSignalHold() {
+    this.signalHeldSince = null;
+    clearTimeout(this.signalHoldTimer);
+    this.signalHoldTimer = undefined;
+    clearTimeout(this.holdNoticeTimer);
+    this.holdNoticeTimer = undefined;
+  }
+  /**
+   * Строка удержания (`holdNotice`) — по сроку или по переключению во время удержания: команда уйдёт к узлу
+   * только с вернувшимся сигналом, и человек должен это видеть. Вне удержания — ничего. Только отрисовка.
+   */
+  private showHoldNotice() {
+    if (this.disposed || this.signalHeldSince === null || this.state.get().holdNotice) return;
+    this.patch({ holdNotice: true });
+  }
+  /**
+   * Через сколько SDK пробовать снова (`reconnectPolicy`); `null` велит ему сдаться — он закрывает соединение
+   * сам. Обычно это решает окно восстановления: оно начинается с первого вопроса и по истечении отвечает
+   * `null`. Пока встреча держится на живом пути без сигнала (`signalLost`), окно не идёт, а сдаться значило бы
+   * закрыть живой путь через 20 с: SDK пробует вернуть сигнал с нарастающей паузой и разбросом
+   * ({@link SIGNAL_RETRY_MS}), пока удержание не кончится — тогда снова решает окно.
+   *
+   * Ступень лестницы — свой счёт вопросов от начала удержания, а не `retryCount` SDK: тот считает неудачные
+   * попытки всего эпизода, и первый вопрос внутри удержания приходит уже с единицей (нулевой задан до события
+   * `SignalReconnecting`, и на него отвечает окно).
+   */
+  private retryDelay(retry: number) {
+    if (this.signalHeldSince === null) return this.recovery.delay(retry);
+    const base = SIGNAL_RETRY_MS[this.signalRetries++] ?? SIGNAL_RETRY_CAP_MS;
+    return Math.round(base * (1 - SIGNAL_RETRY_JITTER + this.random() * 2 * SIGNAL_RETRY_JITTER));
+  }
   private lost = () => {
     if (this.disposed) return;
     this.rxQuality.noteReconnect();
-    clearTimeout(this.signalGrace);
+    this.endSignalHold();
     this.liveHealth.clear();
     this.videoSilence.clear();
     // Застывшее у всех объясняет плашка восстановления, а не «слабая связь» на каждой плитке.
@@ -2210,7 +2632,12 @@ export class MediaSession {
     this.rxQuality.reset();
     const fresh = this.deadlineTimer === undefined;
     const epoch = this.recovery.begin();
-    this.patch({ status: 'recovering', remaining: Math.ceil(this.recovery.remaining() / 1000) });
+    this.patch({
+      status: 'recovering',
+      remaining: Math.ceil(this.recovery.remaining() / 1000),
+      signalHeld: false,
+      holdNotice: false,
+    });
     if (!fresh) return;
     this.connectionCycle++;
     this.reportConnection('media.lost', () => this.recovery.current(epoch));
@@ -2229,8 +2656,11 @@ export class MediaSession {
   };
   private connected = () => {
     if (this.disposed) return;
-    clearTimeout(this.signalGrace);
-    this.pathRetry.wake();
+    this.endSignalHold();
+    // Вскоре после своего перезапуска ICE сторож это переподключение отбросит (`path-retry.ts`). Более позднее
+    // лишь приближает очередную попытку, а серию заново не начинает никогда: это делают только внешние
+    // пробуждения — смена сети и возвращение к экрану.
+    this.pathRetry.wake('reconnect', Date.now());
     if (this.recovery.active && this.recovery.remaining() <= 0) {
       this.dispose();
       this.onEnd(t(($) => $.media.end.recoveryExpired));
@@ -2245,6 +2675,17 @@ export class MediaSession {
     this.everConnected = true;
     // Молчание меряется от этого соединения (эпизод толчка снимает только увиденная жизнь пути).
     this.lastFlowAt = Date.now();
+    // Соединение новое — и счётчики STUN его пар начинаются заново: прежние значения к нему не относятся. После
+    // resume соединения те же, и первый опрос сочтёт их счётчики ростом — это безопасно: `Reconnected` приходит
+    // только с поднятым ICE, а `lastFlowAt` и так отмечен строкой выше — путь здесь считается живым в любом случае.
+    this.lastKeepalives = 0;
+    this.lastTransportKeepalives.clear();
+    // Путь построен заново, уже в новой сети: запомненная смена сетей к нему не относится.
+    this.networkChangedAt = null;
+    // И отпечаток сетей берётся заново (05.12.2026): прежний — из сети до обрыва, и через 2–14 с он
+    // «подтверждал» смену уже на новом пути — второй resume сразу после восстановления. Кандидат, ждавший
+    // подтверждения, отброшен тоже; исходным станет ближайший замер.
+    this.localNetworks.reset();
     this.silence.reset(Date.now());
     const cycle = ++this.connectionCycle;
     this.reportConnection(
@@ -2259,6 +2700,8 @@ export class MediaSession {
       remaining: this.recovery.durationMs / 1000,
       error: null,
       blocked: null,
+      signalHeld: false,
+      holdNotice: false,
     });
     this.restorePauses();
     this.startUpstreamMonitor();
@@ -2495,6 +2938,7 @@ export class MediaSession {
     // «Нажми и говори» при выключенном звуке встречи молчит, как у Discord: включает звук только
     // явное нажатие на микрофон (`toggle`).
     if (on && this.deafened.get()) return Promise.resolve();
+    this.showHoldNotice();
     this.micTarget = on;
     this.micSetting ??= this.reconcileMicrophone().finally(() => {
       this.micSetting = undefined;
@@ -2528,6 +2972,7 @@ export class MediaSession {
    */
   async toggle(kind: 'microphone' | 'camera', deviceId?: string, announce = true) {
     if (this.disposed) return;
+    this.showHoldNotice();
     const heading = kind === 'microphone' ? this.micHeading : this.cameraHeading;
     if (this.toggling.has(kind) || this.deviceBusy.has(kind)) {
       // Нажатие посреди переключения (R163, владелец: «кнопки будто с задержкой нажимаются»): раньше
@@ -3045,6 +3490,7 @@ export class MediaSession {
    */
   share(profile: ScreenProfile, audio?: ScreenAudioSource, source?: () => Promise<MediaStream>): void {
     if (this.disposed) return;
+    this.showHoldNotice();
     // Остановить можно всегда — и пока показ ещё разгоняется до кадра целевого размера (T48): на
     // пульте уже «Остановить показ», и нажатие не должно пропадать до конца разгона (R81). Отмена
     // обрывает публикацию — `screen.started` не уйдёт.
@@ -3340,6 +3786,7 @@ export class MediaSession {
     if (video.readyState === 'live' && video.contentHint !== screenHint) video.contentHint = screenHint;
   }
   async stopScreen() {
+    this.showHoldNotice();
     this.screenPublishAbort?.abort();
     this.closeScreenAudio();
     this.screenGeneration++;
@@ -3533,10 +3980,12 @@ export class MediaSession {
         const delta = upstreamDelta(this.upstreamReadings.get(source), reading);
         this.upstreamReadings.set(source, reading);
         // Сторожу камеры: кодируются ли кадры и смотрит ли кто-то (спящий слой dynacast — не смотрит).
+        // С 05.12.2026 «спит ли слой» спрашиваем и у параметров отправителя: Firefox и Safari в отчёте
+        // об этом молчат, и сторож перезахватывал камеру, на которую просто никто не смотрел.
         if (source === 'camera')
           this.cameraStats = {
             frames: reading.top?.frames ?? null,
-            watched: reading.layers > 0 && !reading.dormant,
+            watched: upstreamWatched(reading, encodingsOf(track), track.isUpstreamPaused),
             at: performance.now(),
           };
         const targetFps = source === 'screen' ? screenFps(this.profile) : this.cameraFpsNow();
@@ -3599,6 +4048,8 @@ export class MediaSession {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.networkChangedAt = null;
+    this.lastTransportKeepalives.clear();
     clearTimeout(this.cameraWarmTimer);
     // Встреча кончилась — и её «звук встречи» с ней (R161): сигналы на главной и в следующей звучат.
     setMeetingDeafened(false);
@@ -3620,14 +4071,15 @@ export class MediaSession {
     clearTimeout(this.backgroundRetryTimer);
     this.backgroundWatch?.();
     navigator.mediaDevices?.removeEventListener?.('devicechange', this.devicesChanged);
-    clearTimeout(this.signalGrace);
+    this.endSignalHold();
     clearInterval(this.playoutTimer);
+    clearTimeout(this.statsTimer);
     clearInterval(this.deadlineTimer);
     clearTimeout(this.reconnectTimer);
     clearInterval(this.qualityTimer);
     this.stopCpuWatch();
     window.removeEventListener('online', this.network);
-    connection()?.removeEventListener?.('change', this.network);
+    connection()?.removeEventListener?.('change', this.connectionChanged);
     this.lifecycle.dispose();
     this.subscriptions.forEach((off) => off());
     clearTimeout(this.micGapTimer);
@@ -3657,6 +4109,13 @@ export class MediaSession {
     void this.audioContext?.close().catch(() => {});
     this.tracks.set([]);
     this.captured.set(false);
-    this.patch({ status: 'ended', screen: false, camera: false, microphone: false });
+    this.patch({
+      status: 'ended',
+      screen: false,
+      camera: false,
+      microphone: false,
+      signalHeld: false,
+      holdNotice: false,
+    });
   }
 }

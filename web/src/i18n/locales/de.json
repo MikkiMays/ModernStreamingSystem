@@ -624,6 +624,8 @@
       "blockedDetails": "Details",
       "seconds": "{{n}} s",
       "controlRecovering": "Chat und Steuerung werden wiederhergestellt. Audio und Video laufen weiter.",
+      "signalHeld": "Verbindung zum Server wird wiederhergestellt. Das Gespräch läuft weiter, aber Mikrofon, Kamera und Bildschirmfreigabe schalten bei den anderen verzögert um.",
+      "signalHeldAll": "Verbindung zum Server wird wiederhergestellt. Das Gespräch läuft weiter; Chat und Steuerung reagieren verzögert.",
       "thanks": "Danke für das Gespräch.",
       "retention": "Nachrichten und Dateien sind bis zum Ende der Aufbewahrungsfrist verfügbar.",
       "home": "Zur Startseite",

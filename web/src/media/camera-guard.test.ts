@@ -122,6 +122,30 @@ describe('сторож камеры (R189, И4)', () => {
     expect(h.notes[0]?.kind).toBe('camera-stalled');
   });
 
+  /**
+   * 05.12.2026. «Смотрят ли» сессия теперь берёт и из параметров отправителя (`upstreamWatched`): в Firefox
+   * и Safari выключенный dynacast слой приходил сюда как `watched: true`, и камера перезахватывалась на
+   * глазах у зрителей. Сам сторож не менялся — эти два теста закрепляют, что решает именно `watched`.
+   */
+  it('смотрят, а кадры стоят `STALL_MS` — перезахват с причиной `stalled`, не раньше срока', async () => {
+    const h = harness({ framesEncoded: 100, watched: true });
+    // Первый такт запоминает счётчик, второй замечает, что он стоит: срок идёт со второго.
+    await h.ticks(STALL_MS + 1000);
+    expect(h.heal).not.toHaveBeenCalled();
+    await h.ticks(1000);
+    expect(h.heals).toEqual([{ reason: 'stalled', failures: 0, anyDevice: false }]);
+    expect(h.notes).toEqual([{ kind: 'camera-stalled', detail: undefined }]);
+  });
+
+  it('не смотрят при тех же стоящих кадрах — это не поломка: ни перезахвата, ни записи', async () => {
+    const h = harness({ framesEncoded: 100, watched: false });
+    await h.ticks(STALL_MS * 5);
+    expect(h.heal).not.toHaveBeenCalled();
+    expect(h.notes).toEqual([]);
+    expect(h.healing).toEqual([]);
+    expect(h.guard.active).toBe(false);
+  });
+
   it('публикации нет, хотя камера нужна и связь есть, — публикуем заново; без связи — ждём', async () => {
     const h = harness({ raw: null });
     h.state.connected = false;

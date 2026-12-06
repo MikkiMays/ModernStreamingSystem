@@ -274,6 +274,61 @@ describe('контроллер запаса', () => {
     await expect(controller.tick([silent], 0)).resolves.toEqual([]);
   });
 
+  it('отчёты соединений с узлом собираются на каждом опросе — и когда дорожек нет вовсе', async () => {
+    const controller = new PlayoutController();
+    expect(controller.transports).toEqual([]);
+    const own = statsOf(path());
+    await controller.tick([], 0, undefined, async () => [{ id: 'publisher', report: own }]);
+    expect(controller.reports).toEqual([]);
+    expect(controller.transports).toEqual([{ id: 'publisher', report: own }]);
+    // Отчёты дорожек при этом — отдельно: счёт приёма по ним не должен задвоиться.
+    const voice = track('voice', 'conversation', () => statsOf([...path(), inbound(0)]));
+    await controller.tick([voice], 2000, undefined, async () => [{ id: 'publisher', report: own }]);
+    expect(controller.reports).toHaveLength(1);
+    expect(controller.transports).toHaveLength(1);
+  });
+
+  it('соединения не ответили — свидетеля на этом опросе нет, а запас дорожек считается как обычно', async () => {
+    const controller = new PlayoutController();
+    const voice = track('voice', 'conversation', () => statsOf([...path(), inbound(0)]));
+    const own = statsOf(path());
+    await controller.tick([voice], 0, undefined, async () => [{ id: 'publisher', report: own }]);
+    const decided = await controller.tick([voice], 2000, undefined, async () => {
+      throw new Error('нет отчёта');
+    });
+    expect(decided).toHaveLength(1);
+    expect(controller.transports).toEqual([]);
+    await controller.tick([voice], 4000);
+    expect(controller.transports).toEqual([]);
+  });
+
+  it('опрос, которого не дождались, ничего не меняет своим опоздавшим ответом', async () => {
+    const controller = new PlayoutController();
+    const voice = track('voice', 'conversation', () => statsOf([...path(), inbound(0)]));
+    await controller.tick([voice], 0);
+    const before = {
+      reports: controller.reports,
+      link: controller.link,
+      target: controller.targetFor('voice'),
+    };
+    let answer!: (report: RTCStatsReport) => void;
+    const slow: PlayoutTrack = {
+      id: 'slow',
+      kind: 'media',
+      stats: () => new Promise<RTCStatsReport>((resolve) => (answer = resolve)),
+    };
+    const hung = controller.tick([voice, slow], 2000);
+    controller.abandon();
+    answer(statsOf([...path('tls', 'relay'), inbound(2)]));
+    await expect(hung).resolves.toEqual([]);
+    expect(controller.reports).toBe(before.reports);
+    expect(controller.link).toBe(before.link);
+    expect(controller.targets().map((entry) => entry.id)).toEqual(['voice']);
+    expect(controller.targetFor('voice')).toBe(before.target);
+    // Следующий опрос — обычный.
+    await expect(controller.tick([voice], 4000)).resolves.toHaveLength(1);
+  });
+
   it('сброс забывает и путь, и накопленные цели', async () => {
     const controller = new PlayoutController();
     await controller.tick([track('a', 'conversation', () => statsOf([...path(), inbound(0)]))], 0);

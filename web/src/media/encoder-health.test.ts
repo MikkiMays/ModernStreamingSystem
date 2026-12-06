@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   EncoderHealth,
   readUpstream,
+  SLEEPING_LAYER_BPS,
   softwareEncoder,
   upstreamDelta,
+  upstreamWatched,
   type EncoderSample,
   type HealthContext,
+  type UpstreamReading,
 } from './encoder-health';
 
 const sample = (patch: Partial<EncoderSample> = {}): EncoderSample => ({
@@ -218,5 +221,84 @@ describe('отчёт отдачи', () => {
       encodeMs: null,
       limited: { cpu: 0, bandwidth: 0, other: 0 },
     });
+  });
+});
+
+/**
+ * Смотрят ли камеру (05.12.2026). Firefox и Safari не пишут `active` в `outbound-rtp`: слой, который
+ * dynacast выключил за ненадобностью, в отчёте выглядел живым, и сторож камеры через 6 с перезахватывал
+ * камеру — картинка моргала у всех. Состояние слоёв во всех браузерах есть в параметрах отправителя.
+ * Правило одно для всех браузеров: выключен хотя бы один слой — «не смотрят» (так Chromium и считал
+ * через `dormant`).
+ */
+describe('смотрят ли камеру — по отчёту и параметрам отправителя', () => {
+  const reading = (over: Partial<UpstreamReading> = {}): UpstreamReading => ({
+    width: 640,
+    height: 480,
+    fps: 30,
+    bytes: 1,
+    at: 1,
+    limitation: 'none',
+    dormant: false,
+    layers: 1,
+    top: null,
+    ...over,
+  });
+
+  it('слой выключен в параметрах отправителя — не смотрят, даже если отчёт об этом молчит', () => {
+    expect(upstreamWatched(reading(), [{ active: false }], false)).toBe(false);
+  });
+  it('часть слоёв выключена — не смотрят, как в Chromium: счётчик кадров берётся у слоя, который спит', () => {
+    expect(upstreamWatched(reading({ layers: 2 }), [{ active: false }, { active: true }], false)).toBe(false);
+  });
+  it('все слои включены — смотрят', () => {
+    expect(upstreamWatched(reading({ layers: 2 }), [{ active: true }, { active: true }], false)).toBe(true);
+  });
+  it('отдача приостановлена SDK — не смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true }], true)).toBe(false);
+  });
+  it('отчёт называет спящий слой — не смотрят (как раньше)', () => {
+    expect(upstreamWatched(reading({ dormant: true }), null, false)).toBe(false);
+  });
+  it('параметров нет, отчёт без спящих слоёв — смотрят (как раньше)', () => {
+    expect(upstreamWatched(reading(), null, false)).toBe(true);
+  });
+  it('слоёв в отчёте нет — не смотрят', () => {
+    expect(upstreamWatched(reading({ layers: 0 }), [{ active: true }], false)).toBe(false);
+  });
+  it('пустой список слоёв в параметрах — как будто параметров нет; слой без `active` — активен', () => {
+    expect(upstreamWatched(reading(), [], false)).toBe(true);
+    expect(upstreamWatched(reading(), [{}], false)).toBe(true);
+  });
+
+  /*
+    Firefox: LiveKit гасит там слой не одним `active`, а потолком битрейта — 10 бит/с, кадр вчетверо
+    меньше, 2 кадра в секунду (`LocalVideoTrack.ts:764-778`). Параметры при этом могут говорить
+    `active: true`, а кадров на 10 бит/с не бывает.
+  */
+  it('Firefox: слой «включён», но потолок 10 бит/с — LiveKit так его погасил: не смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: 10 }], false)).toBe(false);
+  });
+  it('обычный потолок битрейта — смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: 1_200_000 }], false)).toBe(true);
+  });
+  it('Firefox: один из двух слоёв погашен потолком — не смотрят, как и при `active: false`', () => {
+    const encodings = [
+      { active: true, maxBitrate: 10 },
+      { active: true, maxBitrate: 750_000 },
+    ];
+    expect(upstreamWatched(reading({ layers: 2 }), encodings, false)).toBe(false);
+  });
+  it('потолка нет вовсе — смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true }], false)).toBe(true);
+  });
+  it('потолок не число (`NaN`, `undefined`) — как будто его нет: смотрят', () => {
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: NaN }], false)).toBe(true);
+    expect(upstreamWatched(reading(), [{ active: true, maxBitrate: undefined }], false)).toBe(true);
+  });
+  it('граница — 1 кбит/с: ниже — погашен, ровно столько и выше — нет', () => {
+    expect(SLEEPING_LAYER_BPS).toBe(1_000);
+    expect(upstreamWatched(reading(), [{ maxBitrate: SLEEPING_LAYER_BPS - 1 }], false)).toBe(false);
+    expect(upstreamWatched(reading(), [{ maxBitrate: SLEEPING_LAYER_BPS }], false)).toBe(true);
   });
 });
