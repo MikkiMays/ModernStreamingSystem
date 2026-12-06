@@ -1120,18 +1120,22 @@ export class MediaSession {
   };
   /**
    * Рос ли с прошлого опроса STUN-счётчик выбранной пары хотя бы у одного подключённого соединения с узлом
-   * (`transportStats`). Зовётся на каждом опросе: заодно запоминает счётчики. Соединение, которого на прошлом
-   * опросе не было, считается с нуля — как и общий счётчик по отчётам дорожек.
+   * (`transportStats`). Зовётся на каждом опросе: заодно запоминает счётчики. Соединение, которого ещё не было
+   * видно, считается с нуля — как и общий счётчик по отчётам дорожек.
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (задача 7, 06.12.2026). Соединение, не ответившее на этом опросе, раньше забывалось, и на
+   * следующем его неподвижный счётчик сравнивался с нулём — «рост»: мёртвый путь, статистика которого отвечает
+   * через раз, считался живым, и удержание без сигнала тянулось до срока. Теперь пропущенное чтение хранит
+   * прошлое значение, а забываются счётчики только с новым соединением (`connected`). Новая выбранная пара с
+   * меньшим счётчиком по-прежнему стоит один опрос без роста и дальше становится базой.
    */
   private transportKeepalivesGrew() {
-    const seen = new Map<string, number>();
     let grew = false;
     for (const { id, report } of this.playout.transports) {
       const count = transportKeepalives([report]);
       if (count > (this.lastTransportKeepalives.get(id) ?? 0)) grew = true;
-      seen.set(id, count);
+      this.lastTransportKeepalives.set(id, count);
     }
-    this.lastTransportKeepalives = seen;
     return grew;
   }
   /**
@@ -1210,7 +1214,11 @@ export class MediaSession {
       if (flowing) this.lastFlowAt = Date.now();
       // В тихой встрече RTP стоит законно, а STUN выбранной пары идёт, пока путь жив (`silence-watch.ts`).
       // Без подписок отчётов дорожек нет вовсе — тогда свидетель один: само соединение (`transportStats`).
-      const keepalives = transportKeepalives(this.playout.reports);
+      // Пустой такт отчётов дорожек — пропущенное чтение, а не счётчик с нуля: прошлое значение остаётся,
+      // иначе следующий же отчёт неподвижного счётчика выглядел бы ростом (задача 7).
+      const keepalives = this.playout.reports.length
+        ? transportKeepalives(this.playout.reports)
+        : this.lastKeepalives;
       const connectionsAlive = this.transportKeepalivesGrew();
       if (keepalives > this.lastKeepalives || connectionsAlive) this.lastKeepaliveAt = Date.now();
       this.lastKeepalives = keepalives;
@@ -2630,6 +2638,9 @@ export class MediaSession {
     this.everConnected = true;
     // Молчание меряется от этого соединения (эпизод толчка снимает только увиденная жизнь пути).
     this.lastFlowAt = Date.now();
+    // Соединение новое — и счётчики STUN его пар начинаются заново: прежние значения к нему не относятся.
+    this.lastKeepalives = 0;
+    this.lastTransportKeepalives.clear();
     // Путь построен заново, уже в новой сети: запомненная смена сетей к нему не относится.
     this.networkChangedAt = null;
     // И отпечаток сетей берётся заново (05.12.2026): прежний — из сети до обрыва, и через 2–14 с он
@@ -3999,6 +4010,7 @@ export class MediaSession {
     if (this.disposed) return;
     this.disposed = true;
     this.networkChangedAt = null;
+    this.lastTransportKeepalives.clear();
     clearTimeout(this.cameraWarmTimer);
     // Встреча кончилась — и её «звук встречи» с ней (R161): сигналы на главной и в следующей звучат.
     setMeetingDeafened(false);

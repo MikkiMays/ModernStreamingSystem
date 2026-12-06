@@ -97,6 +97,11 @@ export class LocalNetworks {
   private checkedAt = -Infinity;
   /** Сбор идёт: второй рядом не начинается — два замера одного мига сошли бы за подтверждение. */
   private gathering = false;
+  /**
+   * Номер эпохи слежки: растёт со сбросом (`reset`). Сбор, начатый до сброса, мерил сеть до восстановления —
+   * его результат не становится ни исходным отпечатком, ни кандидатом (задача 7, повторная проверка).
+   */
+  private epoch = 0;
 
   constructor(private create: Create = native) {}
 
@@ -106,12 +111,15 @@ export class LocalNetworks {
     this.nextAt = now + NETWORK_CHECK_MS;
     this.checkedAt = now;
     this.gathering = true;
+    const epoch = this.epoch;
     let current: string | null;
     try {
       current = await localNetworks(this.create);
     } finally {
       this.gathering = false;
     }
+    // Пока собирали, слежку сбросили: замер — из прежней сети, исходным станет следующий.
+    if (epoch !== this.epoch) return false;
     // Собрать не вышло: кандидат не подтверждён и не отброшен.
     if (current === null) return false;
     if (this.last === null || sameNetworks(this.last, current)) {
@@ -140,6 +148,7 @@ export class LocalNetworks {
 
   /** Путь снова хороший: следующая слежка начнёт с нового отпечатка. */
   reset() {
+    this.epoch++;
     this.last = null;
     this.pending = null;
     this.nextAt = 0;

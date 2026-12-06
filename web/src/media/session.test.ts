@@ -1398,8 +1398,11 @@ function pathFixture(random?: () => number) {
     watchNetworks(): Promise<void>;
     pathAlive(): boolean;
   };
-  /** Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE, путь по TCP. */
-  const stats = { rtp: 0, keepalives: 0, ice: 'connected', ordered: false };
+  /**
+   * Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE, путь по TCP;
+   * `silent` — отчётов дорожек на этом опросе нет вовсе (пропущенное чтение).
+   */
+  const stats = { rtp: 0, keepalives: 0, ice: 'connected', ordered: false, silent: false };
   const report = () =>
     new Map<string, object>([
       ['T', { type: 'transport', selectedCandidatePairId: 'P' }],
@@ -1407,7 +1410,7 @@ function pathFixture(random?: () => number) {
       ['A', { type: 'inbound-rtp', kind: 'audio', bytesReceived: stats.rtp }],
     ]);
   vi.spyOn(inner.playout, 'tick').mockResolvedValue([]);
-  Object.defineProperty(inner.playout, 'reports', { get: () => [report()] });
+  Object.defineProperty(inner.playout, 'reports', { get: () => (stats.silent ? [] : [report()]) });
   Object.defineProperty(inner.playout, 'link', {
     get: () => ({ ...unknownLink, ice: stats.ice, ordered: stats.ordered }),
   });
@@ -1648,6 +1651,72 @@ describe('свидетель пути без подписок: два соеди
       await polls(4, pcs.subscriber);
       signalReconnecting(room);
       expect(media.state.get().status).toBe('recovering');
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
+/*
+  Пропущенное чтение — не рост (задача 7, повторная проверка). Счётчик соединения, не ответившего на опросе,
+  забывался, и на следующем опросе тот же неподвижный счётчик сравнивался с нулём — «рост», путь «жив». Так же
+  пустой такт отчётов дорожек обнулял их общий счётчик. Мёртвый путь, статистика которого отвечает через раз,
+  держал удержание без сигнала до срока в три минуты.
+*/
+describe('пропущенное чтение — не рост', () => {
+  it('соединение отвечает через раз, путь мёртв — потеря в срок окна живого пути', async () => {
+    const { media, room, manager, primary, polls } = transportFixture('single');
+    try {
+      await polls(5, primary);
+      signalReconnecting(room);
+      // Через раз — по опросам, а не по вызовам: `getStats` того же соединения зовут на опросе и для отдачи.
+      let silent = false;
+      const answer = manager.publisher.getStats.getMockImplementation()!;
+      manager.publisher.getStats.mockImplementation(async () => {
+        if (silent) throw new Error('no reading');
+        return answer();
+      });
+      const steps = Math.ceil(KEEPALIVE_ALIVE_MS / 2_000);
+      for (let i = 0; i < steps - 1; i++) {
+        silent = !silent;
+        await polls(1);
+      }
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      silent = !silent;
+      await polls(1);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('отчёты дорожек приходят через раз, путь мёртв — потеря в срок окна живого пути', async () => {
+    const { media, room, stats, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      const steps = Math.ceil(KEEPALIVE_ALIVE_MS / 2_000);
+      for (let i = 0; i < steps - 1; i++) {
+        stats.silent = !stats.silent;
+        await polls(1);
+      }
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      stats.silent = !stats.silent;
+      await polls(1);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('новая пара с меньшим счётчиком — один опрос без роста, дальше она база: путь жив', async () => {
+    const { media, room, primary, polls } = transportFixture('single');
+    try {
+      await polls(5, primary);
+      signalReconnecting(room);
+      primary.keepalives = 1;
+      await polls(10, primary);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
     } finally {
       media.dispose();
     }
@@ -2370,9 +2439,15 @@ describe('опоздавший сигнал при живом пути (R151)', 
     }
     const lost = pathFixture();
     await lost.polls(5, { keepalives: 1 });
+    const beforeHold = vi.getTimerCount();
     signalReconnecting(lost.room);
+    expect(vi.getTimerCount()).toBe(beforeHold + 2);
     (lost.room as unknown as { state: string }).state = 'reconnecting';
     lost.room.emit(RoomEvent.Reconnecting);
+    // Сразу после потери, до конца встречи: срока удержания и строки удержания нет, есть только отсчёт окна
+    // восстановления (`deadlineTimer`). Считать после `dispose` — значит не увидеть, что потеря их оставила.
+    expect(lost.media.state.get().status).toBe('recovering');
+    expect(vi.getTimerCount()).toBe(beforeHold + 1);
     lost.inner.tunePlayout = async () => {};
     await vi.advanceTimersByTimeAsync(10_000);
     const recovering = vi.getTimerCount();
@@ -2826,7 +2901,11 @@ describe('опоздавший сигнал при живом пути (R151)', 
   });
 
   it('SDK ведёт переподключение сам: путь мёртв — удержания нет, окно в 20 с идёт от первого вопроса, и SDK сдаётся', async () => {
-    const { media, room, api, ended, polls } = pathFixture();
+    // Стенд с затравкой: удержания тут нет, и паузы задаёт окно восстановления (`RecoveryWindow`) — своим
+    // `Math.random`, взятым при создании сессии. Без затравки сумма пауз с разбросом то успевала, то нет
+    // отодвинуть последний вопрос SDK за 19-ю секунду (2 раза из 11, задача 7): при 0 и 0,75 он падал всегда.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { media, room, api, ended, polls } = pathFixture(() => 0.5);
     try {
       await polls(1, { rtp: 1_000, keepalives: 1 });
       await polls(4);
@@ -2842,6 +2921,7 @@ describe('опоздавший сигнал при живом пути (R151)', 
       expect(ended).toHaveBeenCalledTimes(1);
     } finally {
       media.dispose();
+      random.mockRestore();
     }
   });
 

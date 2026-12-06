@@ -240,6 +240,32 @@ describe('локальные сети устройства', () => {
     expect(await watch.changed(NETWORK_CHECK_MS + 1)).toBe(false);
   });
 
+  it('сброс посреди сбора: его результат — из сети до сброса и базой не становится (задача 7)', async () => {
+    vi.useFakeTimers();
+    const { watch, state } = watching(hosts('10.0.0.7'));
+    const first = watch.changed(0);
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await first).toBe(false);
+    // Сбор начат в прежней сети и длится (браузер не говорит «кандидаты кончились»); тем временем связь
+    // восстановлена уже в новой — сессия сбрасывает слежку.
+    state.list = [{ type: 'host', address: '10.0.0.7' }];
+    const stale = watch.changed(NETWORK_CHECK_MS);
+    watch.reset();
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await stale).toBe(false);
+    // Исходным становится первый замер после сброса — уже новая сеть, и это не смена.
+    state.list = hosts('192.168.1.5');
+    const base = watch.changed(NETWORK_CHECK_MS + GATHER_MS);
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await base).toBe(false);
+    const again = watch.changed(NETWORK_CHECK_MS + GATHER_MS + NETWORK_CONFIRM_MS);
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await again).toBe(false);
+    const later = watch.changed(2 * NETWORK_CHECK_MS + GATHER_MS);
+    await vi.advanceTimersByTimeAsync(GATHER_MS);
+    expect(await later).toBe(false);
+  });
+
   /*
     Повод посмотреть раньше срока (`expedite`, 05.12.2026): `navigator.connection` сообщил об изменении. Это не
     свидетельство смены сети — событие приходит и на новую оценку скорости, — а причина не ждать 10 с.
