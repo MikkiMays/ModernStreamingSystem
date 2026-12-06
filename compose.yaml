@@ -354,8 +354,9 @@ services:
     # Пароль метрик LiveKit подставляется в scrape.yml как %{LIVEKIT_METRICS_PASSWORD}.
     environment:
       LIVEKIT_METRICS_PASSWORD: ${LIVEKIT_METRICS_PASSWORD:-}
-      # Пароль метрик LiveKit продукта — для SFU машин флота (задание nodes-sfu в scrape.yml).
-      PRODUCT_LIVEKIT_METRICS_PASSWORD: ${PRODUCT_LIVEKIT_METRICS_PASSWORD:-}
+      # Пароль метрик LiveKit продукта — для SFU машин флота (задание nodes-sfu в scrape.yml). Пульт на машине ядра
+      # продукта (с 06.12.2026): пароль продукта — свой, и SFU msk через туннель отвечал 401 без него.
+      PRODUCT_LIVEKIT_METRICS_PASSWORD: ${PRODUCT_LIVEKIT_METRICS_PASSWORD:-${LIVEKIT_METRICS_PASSWORD:-}}
     volumes:
       - metrics:/storage
       - ./infra/monitoring/scrape.yml:/etc/vm/scrape.yml:ro
