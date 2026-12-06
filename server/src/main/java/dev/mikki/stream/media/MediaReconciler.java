@@ -85,9 +85,19 @@ public class MediaReconciler {
    *
    * <p>БАЗА ЛЕЖАЛА — ЭТО ТОЖЕ ПРОСТОЙ. Процесс при этом шёл, и пульс ({@link Heartbeat}) простоя не
    * видел, но вернуться во встречу было нельзя точно так же. Список комнат не читался дольше порога
-   * — с первого удачного чтения сроки считаются от возобновления. Только отказ чтения: медленный,
-   * но удачный проход — не простой, иначе одна комната, ждущая замок, отодвигала бы сроки всем и
-   * каждый раз.
+   * — с первого удачного чтения сроки считаются от возобновления.
+   *
+   * <p>ПОКА ЛЕЖИТ — НИКТО НЕ ВЫВОДИТ (06.12.2026). Отказ списка комнат объявляет пульсу
+   * недоступность базы ({@link Heartbeat#outage}): до первого удачного чтения срок, на который
+   * смотрит любое место — сверка с SFU, выдача токена, проверка сигналинга, — не раньше окна от
+   * «сейчас». Отказ короче порога простоем не считается: удачное чтение снимает недоступность, и
+   * сроки снова действуют как прежде ({@link Heartbeat#restored}).
+   *
+   * <p>ДОЛГО ЧИТАЛСЯ — ТОЖЕ ПРОСТОЙ (06.12.2026). Список комнат читается без замка строки, и дольше
+   * порога он читается, только когда заняты пул соединений или сама база. Тогда ждали и команды
+   * {@code media.restored}, и вебхуки узла, а проход, получив соединение первым, выводил всех, чей
+   * срок вышел за это время. Теперь такое чтение — возобновление, удачное оно или нет. Комната,
+   * ждущая свой замок, на это не влияет: замки берутся уже после чтения списка.
    */
   @Scheduled(fixedDelay = 1000)
   public void deadlines() {
@@ -101,17 +111,23 @@ public class MediaReconciler {
       ids = repository.ids();
     } catch (RuntimeException e) {
       if (databaseDownSince == null) databaseDownSince = attempt;
+      heartbeat.outage();
       throw e;
     }
-    if (databaseDownSince != null) {
-      long now = rooms.now();
-      long down = now - databaseDownSince;
-      databaseDownSince = null;
-      if (down > Heartbeat.STALL_MS) {
-        heartbeat.resume(now);
-        log.warn("Rooms could not be read for {} s: deadlines count from now", down / 1000);
-      }
-    }
+    long now = rooms.now();
+    // Отказ шёл с начала первого отказавшего запроса; удачный, но долгий — с начала этого.
+    long since = databaseDownSince == null ? attempt : databaseDownSince;
+    boolean failed = databaseDownSince != null;
+    databaseDownSince = null;
+    long down = now - since;
+    if (down > Heartbeat.STALL_MS) {
+      heartbeat.resume(now);
+      log.warn(
+          failed
+              ? "Rooms could not be read for {} s: deadlines count from now"
+              : "Rooms took {} s to read: deadlines count from now",
+          down / 1000);
+    } else if (failed) heartbeat.restored();
     for (var id : ids) {
       try {
         lifecycle.sweepRoom(id);

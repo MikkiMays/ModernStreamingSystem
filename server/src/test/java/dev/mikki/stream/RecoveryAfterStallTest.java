@@ -110,6 +110,16 @@ class RecoveryAfterStallTest {
     public long resumedAt(long at) {
       return core.resumedAt(at);
     }
+
+    @Override
+    public void outage() {
+      core.outage();
+    }
+
+    @Override
+    public void restored() {
+      core.restored();
+    }
   }
 
   @TestConfiguration
@@ -770,12 +780,13 @@ class RecoveryAfterStallTest {
   }
 
   /**
-   * Список комнат читался долго, но прочитался — не простой: срок, вышедший за это время, выводит
-   * человека как всегда. Простой — только отказ базы, иначе медленная база отодвигала бы сроки
-   * всем.
+   * Список комнат читался пятнадцать секунд, но прочитался — это тоже простой (06.12.2026). Список
+   * читается без замка строки, и долго он читается, только когда пул соединений или база заняты
+   * целиком: пока он ждал, ждали и команды {@code media.restored}, и вебхуки узла, — вернуться во
+   * встречу было нельзя. Срок, вышедший за это время, не выводит; окно — от конца чтения.
    */
   @Test
-  void aSlowListOfRoomsIsNotAResume() {
+  void aSlowListOfRoomsIsAResume() {
     var host = recovering();
     run(window() - 6000);
     doAnswer(
@@ -787,6 +798,93 @@ class RecoveryAfterStallTest {
         .when(repository)
         .ids();
     core.deadlines();
+    long resumed = now.get();
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(pulse.deadline(member(host).recoveryDeadline, now.get()))
+        .isEqualTo(resumed + window());
+    run(window() - 1000);
+    assertThat(status(host)).isEqualTo(RoomState.Status.RECOVERING);
+    run(1000);
     assertThat(status(host)).isEqualTo(RoomState.Status.EXPIRED);
+  }
+
+  /**
+   * Пока база лежит, никого не выводит и другой путь, который дошёл до неё раньше прохода сроков
+   * (06.12.2026): выдача токена и проверка «вход не кончился», сверка с SFU. Отказ списка комнат
+   * объявляет недоступность базы, и до первого удачного чтения каждый срок действует не меньше окна
+   * от «сейчас»; с удачного чтения окно считается от него, как после простоя.
+   */
+  @Test
+  void duringADatabaseOutageNoOtherPathExpires() {
+    var observed = recovering();
+    var asked = recovering();
+    long deadline = member(asked).recoveryDeadline;
+    run(window() - 6000);
+    doThrow(new DataAccessResourceFailureException("база недоступна")).when(repository).ids();
+    advance(1000);
+    assertThatThrownBy(() -> core.deadlines())
+        .isInstanceOf(DataAccessResourceFailureException.class);
+    advance(6000);
+    assertThat(now.get()).isGreaterThan(deadline);
+    unseen(observed);
+    assertThatCode(() -> token(asked)).doesNotThrowAnyException();
+    assertThat(status(observed)).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(status(asked)).isEqualTo(RoomState.Status.RECOVERING);
+
+    doCallRealMethod().when(repository).ids();
+    run(1000);
+    long resumed = now.get();
+    for (var host : List.of(observed, asked))
+      assertThat(pulse.deadline(member(host).recoveryDeadline, now.get()))
+          .isEqualTo(resumed + window());
+    advance(window() - 1000);
+    unseen(observed);
+    assertThat(status(observed)).isEqualTo(RoomState.Status.RECOVERING);
+    advance(1000);
+    unseen(observed);
+    assertThat(status(observed)).isEqualTo(RoomState.Status.EXPIRED);
+    assertTokenRefused(asked);
+  }
+
+  /**
+   * Недоступность базы — счёт пульса без записи в комнаты: пока она объявлена, срок — не раньше
+   * окна от «сейчас», пустота — не раньше «сейчас»; возобновление снимает её, и дальше срок
+   * считается от него. Короткий отказ, который снят без возобновления, сроков не двигает.
+   */
+  @Test
+  void anOutageHoldsDeadlinesUntilTheResume() {
+    var beat = new Heartbeat(now::get, ticks::get, window());
+    beat.resumedAt(now.get());
+    // Запуск позади: окно после него вышло, пульс писался.
+    beating(beat, window() + 1000);
+    long stored = now.get() - 1;
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(stored);
+    beat.outage();
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(now.get() + window());
+    assertThat(beat.since(stored, now.get())).isEqualTo(now.get());
+    beating(beat, 5000);
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(now.get() + window());
+    long resumed = now.get();
+    beat.resume(resumed);
+    beating(beat, 1000);
+    assertThat(beat.deadline(stored, now.get())).isEqualTo(resumed + window());
+    beating(beat, window());
+    assertThat(beat.deadline(stored, now.get())).isLessThanOrEqualTo(now.get());
+
+    long passed = now.get() - 1;
+    beat.outage();
+    assertThat(beat.deadline(passed, now.get())).isEqualTo(now.get() + window());
+    beat.restored();
+    assertThat(beat.deadline(passed, now.get())).isEqualTo(passed);
+  }
+
+  /** Пульс {@code beat} идёт {@code ms}: часы движутся, запись — раз в полсекунды. */
+  static void beating(Heartbeat beat, long ms) {
+    for (long left = ms; left > 0; left -= 500) {
+      long step = Math.min(500, left);
+      now.addAndGet(step);
+      ticks.addAndGet(step * 1_000_000);
+      beat.tick();
+    }
   }
 }
