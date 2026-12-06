@@ -150,7 +150,11 @@ class SignalingGateTest {
         .isExactlyInstanceOf(IllegalStateException.class);
   }
 
-  /** Ручка пропуска: ошибка в проверке уходит в общий разбор необработанных — без пометки. */
+  /**
+   * Ручка пропуска: ошибка в проверке уходит в общий разбор необработанных — без пометки. Ответ
+   * контейнера (500, нет {@code X-Cord-Core}) MockMvc не строит: он проверен по настоящему HTTP в
+   * {@code SignalingErrorPathTest} (06.12.2026).
+   */
   @Test
   void aBugInTheCheckIsNotMarked() {
     var gate = new Gate();
