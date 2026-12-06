@@ -624,6 +624,8 @@
       "blockedDetails": "Details",
       "seconds": "{{n}} s",
       "controlRecovering": "Restoring chat and controls. Audio and video keep working.",
+      "signalHeld": "Reconnecting to the server. The call goes on, but others will see your mic, camera and screen share changes with a delay.",
+      "signalHeldAll": "Reconnecting to the server. The call goes on; chat and buttons will respond with a delay.",
       "thanks": "Thanks for the conversation.",
       "retention": "Messages and files stay available until the retention period ends.",
       "home": "Back to Home",

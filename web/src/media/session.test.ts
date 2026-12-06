@@ -12,6 +12,7 @@ import {
 import {
   HANDED_MICROPHONE_MS,
   HOLD_CAMERA_MS,
+  HOLD_NOTICE_AFTER_MS,
   KEEPALIVE_ALIVE_MS,
   MediaSession,
   MIC_UNMUTE_GRACE_MS,
@@ -2331,7 +2332,8 @@ describe('опоздавший сигнал при живом пути (R151)', 
       const idle = vi.getTimerCount();
       vi.spyOn(inner, 'tunePlayout').mockResolvedValue(undefined);
       signalReconnecting(room);
-      expect(vi.getTimerCount()).toBe(idle + 1);
+      // Срок удержания и строка удержания (`HOLD_NOTICE_AFTER_MS`) — по своему таймеру.
+      expect(vi.getTimerCount()).toBe(idle + 2);
       await vi.advanceTimersByTimeAsync(100_000);
       reconnected(room);
       // Новый эпизод сразу следом: путь ещё считается живым по только что вставшему соединению.
@@ -2356,7 +2358,8 @@ describe('опоздавший сигнал при живом пути (R151)', 
       await silent.polls(5, { keepalives: 1 });
       const idle = vi.getTimerCount();
       signalReconnecting(silent.room);
-      expect(vi.getTimerCount()).toBe(idle + 1);
+      // Срок удержания и строка удержания (`HOLD_NOTICE_AFTER_MS`) — по своему таймеру.
+      expect(vi.getTimerCount()).toBe(idle + 2);
       // Комната снова подключена, а события не было: удержание снимает опрос.
       (silent.room as unknown as { state: string }).state = 'connected';
       await silent.polls(1, { keepalives: 1 });
@@ -2892,6 +2895,116 @@ describe('опоздавший сигнал при живом пути (R151)', 
     expect(media.state.get()).toMatchObject({ status: 'ended', signalHeld: false });
     expect(await lostSent(api)).toBe(0);
     expect(ended).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  Подсказка удержания (задача 7, 06.12.2026). Пока сигнал переподключается, статус — «на связи», а переключения
+  микрофона, камеры и показа ждут очереди сигнала: человек говорит, его не слышат, и экран этого не объясняет.
+  `holdNotice` — только для отрисовки: появляется через HOLD_NOTICE_AFTER_MS удержания или сразу, если во время
+  удержания человек что-то переключил; уходит вместе с удержанием.
+*/
+describe('подсказка удержания', () => {
+  it('удержание короче трёх секунд — подсказки нет; через HOLD_NOTICE_AFTER_MS — есть', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      expect(media.state.get().holdNotice).toBe(false);
+      signalReconnecting(room);
+      expect(media.state.get()).toMatchObject({ signalHeld: true, holdNotice: false });
+      await vi.advanceTimersByTimeAsync(HOLD_NOTICE_AFTER_MS - 1);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true, holdNotice: false });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true, holdNotice: true });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it.each([
+    ['микрофон', (media: MediaSession) => void media.toggle('microphone')],
+    ['микрофон («нажми и говори»)', (media: MediaSession) => void media.setMicrophone(true)],
+    ['камера', (media: MediaSession) => void media.toggle('camera')],
+    ['показ экрана', (media: MediaSession) => media.share(media.requestedProfile)],
+    ['«Остановить показ»', (media: MediaSession) => void media.stopScreen()],
+  ])(
+    'переключение во время удержания (%s) — подсказка сразу, а вне удержания — нет',
+    async (_name, press) => {
+      const { media, room, polls } = pathFixture();
+      try {
+        await polls(5, { keepalives: 1 });
+        press(media);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(media.state.get().holdNotice).toBe(false);
+        signalReconnecting(room);
+        press(media);
+        expect(media.state.get()).toMatchObject({ signalHeld: true, holdNotice: true });
+      } finally {
+        media.dispose();
+      }
+    },
+  );
+
+  it('сигнал вернулся — подсказки нет, и её таймер снят: не появляется и потом', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await vi.advanceTimersByTimeAsync(HOLD_NOTICE_AFTER_MS);
+      expect(media.state.get().holdNotice).toBe(true);
+      reconnected(room);
+      expect(media.state.get()).toMatchObject({ signalHeld: false, holdNotice: false });
+      // Короткое удержание следом: таймер прежнего эпизода не зажигает подсказку раньше срока.
+      signalReconnecting(room);
+      await vi.advanceTimersByTimeAsync(1_000);
+      reconnected(room);
+      await vi.advanceTimersByTimeAsync(HOLD_NOTICE_AFTER_MS * 2);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: false, holdNotice: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('удержание кончилось опросом (комната подключена без события) — подсказки нет', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      media.toggle('camera');
+      expect(media.state.get().holdNotice).toBe(true);
+      (room as unknown as { state: string }).state = 'connected';
+      await polls(1, { keepalives: 1 });
+      expect(media.state.get()).toMatchObject({ signalHeld: false, holdNotice: false });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('удержание кончилось потерей — подсказки нет, жёлтую плашку ведёт статус', async () => {
+    const { media, room, polls } = pathFixture();
+    try {
+      await polls(5, { keepalives: 1 });
+      signalReconnecting(room);
+      await vi.advanceTimersByTimeAsync(1_000);
+      (room as unknown as { state: string }).state = 'reconnecting';
+      room.emit(RoomEvent.Reconnecting);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false, holdNotice: false });
+      await vi.advanceTimersByTimeAsync(HOLD_NOTICE_AFTER_MS);
+      expect(media.state.get().holdNotice).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('конец встречи посреди удержания — подсказки нет, таймеров не осталось', async () => {
+    const { media, room, polls } = pathFixture();
+    await polls(5, { keepalives: 1 });
+    signalReconnecting(room);
+    media.toggle('microphone');
+    expect(media.state.get().holdNotice).toBe(true);
+    media.dispose();
+    expect(media.state.get()).toMatchObject({ status: 'ended', signalHeld: false, holdNotice: false });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

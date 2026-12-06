@@ -624,6 +624,10 @@ button.watch-stream.is-stop:hover {
   color: var(--stage-text);
   font-size: var(--text-sm);
 }
+/* Строка удержания (`holdNotice`) — две фразы: не шире удобной для чтения, как «сеть не пропускает звонок». */
+.control-banner--hold {
+  max-width: min(34rem, calc(100% - var(--space-8)));
+}
 /* Запросы на вход — кнопка ведущему: акцентом, сверху посередине. */
 .admission-banner {
   position: absolute;

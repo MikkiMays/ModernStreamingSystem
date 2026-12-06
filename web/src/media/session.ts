@@ -155,6 +155,12 @@ export interface MediaState {
    * (микрофон, камера, подписки) до узла не доходят. Ничего не блокирует — повод для тихой подсказки.
    */
   signalHeld: boolean;
+  /**
+   * Показать ли человеку тихую строку удержания (`signalHeld`): удержание длится {@link HOLD_NOTICE_AFTER_MS}
+   * или человек переключил микрофон, камеру или показ, пока оно идёт. Только для отрисовки — на переподключение
+   * не влияет. Вне удержания всегда `false`.
+   */
+  holdNotice: boolean;
 }
 export interface DeviceChoice {
   microphone?: string;
@@ -209,6 +215,14 @@ export interface OutboundVideo {
  * восстановление: дольше — это уже не опоздавший сигнал, а встреча, в которой ничего нельзя сделать.
  */
 export const SIGNAL_HOLD_MAX_MS = 180_000;
+/**
+ * Через сколько удержания без сигнала (`signalLost`) человеку показывается тихая строка (`holdNotice`).
+ *
+ * ЗАЧЕМ (задача 7, 06.12.2026). Во время удержания статус — «на связи», а переключения микрофона, камеры и
+ * показа ждут очереди сигнала: человек говорит, его не слышат, и экран этого не объясняет. Короткий миг сигнала
+ * (меньше трёх секунд) строки не стоит — она бы мигала; переключение во время удержания показывает её сразу.
+ */
+export const HOLD_NOTICE_AFTER_MS = 3_000;
 /**
  * Сколько опрос статистики (раз в 2 с, `tunePlayout`) ждёт ответа. Не дождался — чтения на этом шаге нет:
  * ни один счётчик не вырос, а следующий опрос идёт как обычно, и опоздавший ответ отбрасывается.
@@ -420,6 +434,7 @@ export class MediaSession {
     quality: ConnectionQuality.Unknown,
     blocked: null,
     signalHeld: false,
+    holdNotice: false,
   });
   /**
    * Только TURN по TLS в этом браузере — рычаг поддержки (`turn-tls.ts`, `localStorage['cord:relay']`).
@@ -785,6 +800,8 @@ export class MediaSession {
   private signalHeldSince: number | null = null;
   /** Срок удержания ({@link SIGNAL_HOLD_MAX_MS}) — своим таймером: он не ждёт опроса статистики. */
   private signalHoldTimer?: ReturnType<typeof setTimeout>;
+  /** Когда показать строку удержания ({@link HOLD_NOTICE_AFTER_MS}); заведён с удержанием и снят с ним. */
+  private holdNoticeTimer?: ReturnType<typeof setTimeout>;
   /** Сколько раз SDK спросил о следующей попытке за это удержание — ступень лестницы пауз (`retryDelay`). */
   private signalRetries = 0;
   /** Голоса, чья переподписка ждёт паузы говорящего. */
@@ -2501,6 +2518,8 @@ export class MediaSession {
     this.signalRetries = 0;
     clearTimeout(this.signalHoldTimer);
     this.signalHoldTimer = setTimeout(() => this.signalHoldEnded(true), SIGNAL_HOLD_MAX_MS);
+    clearTimeout(this.holdNoticeTimer);
+    this.holdNoticeTimer = setTimeout(() => this.showHoldNotice(), HOLD_NOTICE_AFTER_MS);
     this.recovery.recovered();
     this.patch({ signalHeld: true });
   };
@@ -2514,7 +2533,7 @@ export class MediaSession {
     if (this.disposed || this.signalHeldSince === null) return false;
     if (this.room.state === ConnectionState.Connected) {
       this.endSignalHold();
-      this.patch({ signalHeld: false });
+      this.patch({ signalHeld: false, holdNotice: false });
       return false;
     }
     const heldMs = Date.now() - this.signalHeldSince;
@@ -2529,6 +2548,16 @@ export class MediaSession {
     this.signalHeldSince = null;
     clearTimeout(this.signalHoldTimer);
     this.signalHoldTimer = undefined;
+    clearTimeout(this.holdNoticeTimer);
+    this.holdNoticeTimer = undefined;
+  }
+  /**
+   * Строка удержания (`holdNotice`) — по сроку или по переключению во время удержания: команда уйдёт к узлу
+   * только с вернувшимся сигналом, и человек должен это видеть. Вне удержания — ничего. Только отрисовка.
+   */
+  private showHoldNotice() {
+    if (this.disposed || this.signalHeldSince === null || this.state.get().holdNotice) return;
+    this.patch({ holdNotice: true });
   }
   /**
    * Через сколько SDK пробовать снова (`reconnectPolicy`); `null` велит ему сдаться — он закрывает соединение
@@ -2562,6 +2591,7 @@ export class MediaSession {
       status: 'recovering',
       remaining: Math.ceil(this.recovery.remaining() / 1000),
       signalHeld: false,
+      holdNotice: false,
     });
     if (!fresh) return;
     this.connectionCycle++;
@@ -2621,6 +2651,7 @@ export class MediaSession {
       error: null,
       blocked: null,
       signalHeld: false,
+      holdNotice: false,
     });
     this.restorePauses();
     this.startUpstreamMonitor();
@@ -2857,6 +2888,7 @@ export class MediaSession {
     // «Нажми и говори» при выключенном звуке встречи молчит, как у Discord: включает звук только
     // явное нажатие на микрофон (`toggle`).
     if (on && this.deafened.get()) return Promise.resolve();
+    this.showHoldNotice();
     this.micTarget = on;
     this.micSetting ??= this.reconcileMicrophone().finally(() => {
       this.micSetting = undefined;
@@ -2890,6 +2922,7 @@ export class MediaSession {
    */
   async toggle(kind: 'microphone' | 'camera', deviceId?: string, announce = true) {
     if (this.disposed) return;
+    this.showHoldNotice();
     const heading = kind === 'microphone' ? this.micHeading : this.cameraHeading;
     if (this.toggling.has(kind) || this.deviceBusy.has(kind)) {
       // Нажатие посреди переключения (R163, владелец: «кнопки будто с задержкой нажимаются»): раньше
@@ -3407,6 +3440,7 @@ export class MediaSession {
    */
   share(profile: ScreenProfile, audio?: ScreenAudioSource, source?: () => Promise<MediaStream>): void {
     if (this.disposed) return;
+    this.showHoldNotice();
     // Остановить можно всегда — и пока показ ещё разгоняется до кадра целевого размера (T48): на
     // пульте уже «Остановить показ», и нажатие не должно пропадать до конца разгона (R81). Отмена
     // обрывает публикацию — `screen.started` не уйдёт.
@@ -3702,6 +3736,7 @@ export class MediaSession {
     if (video.readyState === 'live' && video.contentHint !== screenHint) video.contentHint = screenHint;
   }
   async stopScreen() {
+    this.showHoldNotice();
     this.screenPublishAbort?.abort();
     this.closeScreenAudio();
     this.screenGeneration++;
@@ -4023,6 +4058,13 @@ export class MediaSession {
     void this.audioContext?.close().catch(() => {});
     this.tracks.set([]);
     this.captured.set(false);
-    this.patch({ status: 'ended', screen: false, camera: false, microphone: false, signalHeld: false });
+    this.patch({
+      status: 'ended',
+      screen: false,
+      camera: false,
+      microphone: false,
+      signalHeld: false,
+      holdNotice: false,
+    });
   }
 }
