@@ -1215,17 +1215,17 @@ export class MediaSession {
       this.syncReceiveHold();
       // ICE в `disconnected` — путь умер (чаще всего сменился адрес), а SDK ждёт `failed`. Но пока
       // пакеты приходят, это не смерть пути, а очередь узкого канала (R119, `reconnect-plan.ts`).
-      const inbound = inboundBytes(this.playout.reports);
+      // Пустой такт отчётов дорожек — пропущенное чтение, а не счётчики с нуля: и байты RTP, и STUN по отчётам
+      // дорожек держат прошлое настоящее чтение, иначе следующий же отчёт неподвижного счётчика выглядел бы
+      // ростом — путь «жив», сторож молчания видит жизнь, толчок `ice-disconnected` придержан (задача 7).
+      const read = this.playout.reports.length > 0;
+      const inbound = read ? inboundBytes(this.playout.reports) : this.lastInboundBytes;
       const flowing = inbound > this.lastInboundBytes;
       this.lastInboundBytes = inbound;
       if (flowing) this.lastFlowAt = Date.now();
       // В тихой встрече RTP стоит законно, а STUN выбранной пары идёт, пока путь жив (`silence-watch.ts`).
       // Без подписок отчётов дорожек нет вовсе — тогда свидетель один: само соединение (`transportStats`).
-      // Пустой такт отчётов дорожек — пропущенное чтение, а не счётчик с нуля: прошлое значение остаётся,
-      // иначе следующий же отчёт неподвижного счётчика выглядел бы ростом (задача 7).
-      const keepalives = this.playout.reports.length
-        ? transportKeepalives(this.playout.reports)
-        : this.lastKeepalives;
+      const keepalives = read ? transportKeepalives(this.playout.reports) : this.lastKeepalives;
       const connectionsAlive = this.transportKeepalivesGrew();
       if (keepalives > this.lastKeepalives || connectionsAlive) this.lastKeepaliveAt = Date.now();
       this.lastKeepalives = keepalives;

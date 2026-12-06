@@ -1748,6 +1748,81 @@ describe('пропущенное чтение — не рост', () => {
     }
   });
 
+  /*
+    То же для байт RTP (ревью задачи 7): пустой такт давал `inboundBytes([])` = 0, и следующий же отчёт
+    неподвижного счётчика выглядел «потоком» — путь жив по RTP, сторож молчания видит жизнь, толчок
+    `ice-disconnected` придержан. Человек видит «на связи», застывшее видео, тишину и ни одной плашки.
+  */
+  /** Мёртвый путь, на котором RTP шёл раньше: счётчик застыл на ненулевом значении, отчёты — через раз. */
+  const frozenEveryOther = async (
+    stats: { silent: boolean },
+    polls: (count: number) => Promise<void>,
+    count: number,
+  ) => {
+    for (let i = 0; i < count; i++) {
+      stats.silent = !stats.silent;
+      await polls(1);
+    }
+  };
+
+  it('удержание: RTP застыл не на нуле, отчёты через раз — путь не жив в срок, плашка', async () => {
+    const { media, room, api, stats, polls } = pathFixture();
+    try {
+      await polls(5, { rtp: 5_000_000, keepalives: 1 });
+      signalReconnecting(room);
+      await frozenEveryOther(stats, polls, STUN_DEAD_POLLS - 1);
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+      await frozenEveryOther(stats, polls, 1);
+      expect(media.state.get()).toMatchObject({ status: 'recovering', signalHeld: false });
+      expect(await lostSent(api)).toBe(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('без удержания: RTP застыл не на нуле, отчёты через раз — сторож молчания видит молчание: resume', async () => {
+    const { media, stats, polls, subscribe, resume } = pathFixture();
+    try {
+      subscribe();
+      await polls(5, { rtp: 5_000_000, keepalives: 1 });
+      await frozenEveryOther(stats, polls, 10);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('без удержания: ICE disconnected, RTP застыл не на нуле, отчёты через раз — толчку сказано «не идёт»', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    const nudge = vi.spyOn(inner as unknown as { nudge(...args: unknown[]): void }, 'nudge');
+    try {
+      await polls(5, { rtp: 5_000_000, keepalives: 1 });
+      stats.ice = 'disconnected';
+      await frozenEveryOther(stats, polls, 6);
+      const iceNudges = nudge.mock.calls.filter(([trigger]) => trigger === 'ice-disconnected');
+      expect(iceNudges.length).toBeGreaterThan(0);
+      for (const [, flowing] of iceNudges) expect(flowing).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('настоящий рост RTP через пустой такт — поток: удержание держится', async () => {
+    const { media, room, stats, polls } = pathFixture();
+    try {
+      await polls(5, { rtp: 1_000, keepalives: 1 });
+      signalReconnecting(room);
+      // STUN стоит, свидетель — только RTP: он растёт каждый опрос, а видно его через раз.
+      for (let i = 0; i < 15; i++) {
+        stats.silent = !stats.silent;
+        await polls(1, { rtp: 1_000 });
+      }
+      expect(media.state.get()).toMatchObject({ status: 'connected', signalHeld: true });
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('новая пара с меньшим счётчиком — один опрос без роста, дальше она база: путь жив', async () => {
     const { media, room, primary, polls } = transportFixture('single');
     try {
