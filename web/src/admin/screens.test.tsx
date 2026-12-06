@@ -313,6 +313,25 @@ function routes(url: URL, init: RequestInit) {
       ],
     };
   if (path === '/api/fleet/core/meet/blocks/b1' && init.method === 'DELETE') return { status: 204 };
+  if (path === '/api/fleet/core/a/maintenance')
+    return { status: 200, body: { phase: 'none', window: null, closed: null, now: 'x' } };
+  if (path === '/api/fleet/core/a/maintenance/schedule' || path === '/api/fleet/core/a/maintenance/now')
+    return { status: 200, body: {} };
+  if (path === '/api/fleet/core/a/drain') return { status: 200, body: { on: false, since: 0 } };
+  if (path === '/api/fleet/core/a/now')
+    return {
+      status: 200,
+      body: {
+        serverTime: Date.now(),
+        live: 2,
+        waiting: 0,
+        humans: 5,
+        connected: 5,
+        bots: 0,
+        screens: 0,
+        rooms: [],
+      },
+    };
   if (path.startsWith('/api/fleet/insight/errors/')) return { status: 200, body: insight['errors-detail'] };
   if (path.startsWith('/api/fleet/insight/')) {
     const body = insight[path.slice('/api/fleet/insight/'.length)];
@@ -515,6 +534,53 @@ describe('экраны пульта R209/R210/R215', () => {
     expect(
       screen.getByRole('link', { name: new RegExp(text.grafana.dashboards['cord-fleet']!) }),
     ).toHaveAttribute('target', '_blank');
+  }, 30_000);
+
+  it('«Тех. работы»: окно — календарём и временем по Москве, проверка, быстрые отрезки; «сейчас» называет встречи', async () => {
+    history.replaceState(null, '', '/maintenance');
+    const calls = serve(routes);
+    render(<AdminApp />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: text.maintenance.schedule }, { timeout: 10_000 }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    const from = within(dialog).getByLabelText(text.maintenance.picker.from);
+    // Прошедшее время — кнопка недоступна, причина названа.
+    fireEvent.change(from, { target: { value: '00:00' } });
+    const day = within(dialog).getByRole('group', { name: text.maintenance.picker.startDay });
+    const days = within(day).getAllByRole('button', { pressed: true });
+    expect(days).toHaveLength(1);
+    const tomorrow = within(day)
+      .getAllByRole('button')
+      .filter(
+        (b) =>
+          !b.hasAttribute('disabled') &&
+          b.getAttribute('aria-pressed') === 'false' &&
+          /^\d+$/.test(b.textContent ?? ''),
+      );
+    fireEvent.click(tomorrow.at(-1)!);
+    fireEvent.change(from, { target: { value: '0400' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '30 мин' }));
+    const confirm = within(dialog).getByRole('button', { name: text.maintenance.confirmSchedule });
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(calls.some((c) => c.path === '/api/fleet/core/a/maintenance/schedule')).toBe(true),
+    );
+    const body = calls.find((c) => c.path === '/api/fleet/core/a/maintenance/schedule')!.body as {
+      startsAt: string;
+      endsAt: string;
+    };
+    expect(body.startsAt).toMatch(/T04:00:00\+03:00$/);
+    expect(body.endsAt).toMatch(/T04:30:00\+03:00$/);
+
+    // «Начать сейчас» — в опасной зоне, подтверждение называет число идущих встреч.
+    fireEvent.click(await screen.findByRole('button', { name: text.maintenance.now }));
+    const now = await screen.findByRole('dialog');
+    expect(now).toHaveTextContent('2 встречи');
+    expect(
+      within(now).getByRole('button', { name: text.maintenance.confirmNowLive('2 встречи') }),
+    ).toBeEnabled();
   }, 30_000);
 
   it('«Безопасность»: щит, действующие блокировки со снятием, отказы защиты и роботы за неделю', async () => {

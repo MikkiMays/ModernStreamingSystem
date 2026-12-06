@@ -190,6 +190,7 @@ export function Confirm({
   danger = true,
   busy,
   error,
+  disabled,
   onConfirm,
 }: {
   open: boolean;
@@ -204,6 +205,8 @@ export function Confirm({
   danger?: boolean;
   busy?: boolean;
   error?: unknown;
+  /** Ввод в диалоге неверен — главная кнопка недоступна (почему — сказано в самом диалоге). */
+  disabled?: boolean;
   onConfirm: () => void;
 }) {
   const [typed, setTyped] = useState('');
@@ -232,7 +235,7 @@ export function Confirm({
             variant={danger ? 'danger' : 'primary'}
             icon={danger ? <AlertTriangle size={16} /> : undefined}
             onClick={onConfirm}
-            disabled={!ready}
+            disabled={!ready || disabled}
             loading={busy}
           >
             {confirmLabel}
@@ -395,5 +398,29 @@ export function CodeName({ code }: { code: string }) {
     </span>
   ) : (
     <code className="admin-code__raw">{code}</code>
+  );
+}
+
+/**
+ * Опасная зона панели: действие, которое сразу затрагивает людей (начать работы, удалить узел, выкатить вживую), —
+ * отдельно от обычных кнопок, со словами о последствиях. Само действие всё равно спрашивает подтверждение.
+ */
+export function DangerZone({
+  title,
+  description,
+  action,
+}: {
+  title: ReactNode;
+  description: ReactNode;
+  action: ReactNode;
+}) {
+  return (
+    <div className="admin-danger" role="group" aria-label={typeof title === 'string' ? title : undefined}>
+      <div className="admin-danger__text">
+        <strong>{title}</strong>
+        <p>{description}</p>
+      </div>
+      <div className="admin-danger__action">{action}</div>
+    </div>
   );
 }
