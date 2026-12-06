@@ -115,6 +115,18 @@ class Store:
         value = self.cache.get(room_id)
         return value["revision"] if value else 0
 
+    def track(self, room_id: str, track_id: str) -> dict | None:
+        """Трек очереди комнаты из кэша — без копии; только для чтения.
+
+        Отдача файла трека (`<audio>` слушателя) приходит десятками запросов диапазонов на
+        трек, и копировать ради каждого всю очередь незачем. История «назад» сюда не входит.
+        """
+        value = self.cache.get(room_id)
+        for item in value["queue"] if value else ():
+            if item["id"] == track_id:
+                return item
+        return None
+
     def save(self, value: dict, *, changed: bool = True):
         if changed:
             value["revision"] += 1

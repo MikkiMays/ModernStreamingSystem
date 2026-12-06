@@ -15,7 +15,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from . import covers, keys
+from . import covers, keys, playback
 from .cinema import Cinema
 from .cinema import routes as cinema_routes
 from .cinema.net import NetConfig
@@ -34,6 +34,10 @@ from .yandex import Yandex, device_routes, routes
 # Источники музыки по порядку, в котором их видит человек. `MUSIC_SOURCES` — включённые через
 # запятую, пусто — все. YouTube и SoundCloud выключаются здесь одной строкой (E06-B, T18).
 MUSIC_SOURCES = ("upload", "telegram", "yandex", "youtube", "soundcloud")
+
+
+# Адрес файла воспроизведения: кэш ответа задаёт сам маршрут, а не `boundary`.
+AUDIO_PATH = re.compile(r"/api/v1/services/rooms/[^/]+/music/tracks/[^/]+/audio")
 
 
 def music_sources(value: str | None) -> list[str]:
@@ -234,6 +238,9 @@ def create_app(
     app.state.sources = sources
     app.state.retention = retention
     app.state.usage = usage
+    # Ключ пропусков к файлам воспроизведения. Без секрета (в бою не бывает) пропуска не выдаются и не
+    # принимаются.
+    app.state.music_key = keys.derive(core.secret, keys.MUSIC) if core.secret else None
     app.include_router(routes(yandex, core))
     app.include_router(device_routes(yandex))
     app.include_router(cinema_routes(cinema, core, usage=usage))
@@ -253,8 +260,12 @@ def create_app(
         response = await call_next(request)
         # Кинозал отвечает за свои заголовки сам: сегменты видео должны лежать в кэше
         # браузера, иначе отмотка назад скачивает уже скачанное — и с нашего же канала. Обложка
-        # трека под своим именем не меняется никогда — её кэш задаёт маршрут обложек.
-        if not request.url.path.startswith(
+        # трека под своим именем не меняется никогда — её кэш задаёт маршрут обложек. Файл трека
+        # по пропуску `<audio>` перечитывает диапазонами — его кэш задаёт маршрут звука, а отказы
+        # (403, 404, 416) своего кэша не задают и остаются `no-store`.
+        path = request.url.path
+        own = AUDIO_PATH.fullmatch(path) and "cache-control" in response.headers
+        if not own and not path.startswith(
             ("/api/v1/services/cinema/", "/api/v1/services/music/covers/")
         ):
             response.headers["Cache-Control"] = "no-store"
@@ -411,6 +422,31 @@ def create_app(
             media_type="image/jpeg",
             headers={"Cache-Control": "private, max-age=86400, immutable"},
         )
+
+    @app.get("/api/v1/services/rooms/{room_id}/music/tracks/{track_id}/audio")
+    async def audio(room_id: str, track_id: str, grant: str = ""):
+        # Без заголовка входа и без похода в ядро: `<audio>` шлёт десятки запросов диапазонов, а участие
+        # во встрече проверено при выдаче пропуска. Сначала пропуск — он не зависит от того, есть ли
+        # трек: на чужой, просроченный и подделанный ответ один, что бы ни лежало в очереди. Отдаётся
+        # только файл воспроизведения трека очереди этой комнаты — исходник и история «назад» нет.
+        # Пропуск и адрес с ним в журнал не пишутся (uvicorn запущен с `--no-access-log`).
+        if not playback.allowed(app.state.music_key, room_id, track_id, grant, now()):
+            raise HTTPException(403, "Пропуск к треку недействителен")
+        item = store.track(room_id, track_id)
+        name = item.get("playback") if item else None
+        path = store.files / name if name and re.fullmatch(playback.NAME, name) else None
+        if path is None or not path.is_file():
+            raise HTTPException(404, "Файл трека больше недоступен")
+        return FileResponse(
+            path,
+            media_type="audio/flac",
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.get("/api/v1/services/time")
+    async def time():
+        # Часы службы: по ним клиент держит место в треке. `no-store` ставит `boundary`.
+        return {"now": now()}
 
     @app.post("/api/v1/services/rooms/{room_id}/telegram/link")
     async def link(room_id: str, authorization: str = Header()):

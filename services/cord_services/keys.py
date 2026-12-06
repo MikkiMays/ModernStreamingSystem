@@ -30,6 +30,7 @@ ACTOR = "actor"  # HMAC номера пользователя Telegram в X-Cord
 CINEMA = "cinema-sign"  # подписи адресов прокси кинозала
 SNIFFER = "sniffer"  # вход службы в плеер страниц
 FERNET = "fernet"  # сейф сохранённых входов (Яндекс Музыка)
+MUSIC = "music-audio"  # пропуски к файлу воспроизведения трека (`playback.grant`)
 
 
 def hkdf(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:

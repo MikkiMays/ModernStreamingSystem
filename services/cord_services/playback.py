@@ -17,12 +17,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import math
 import os
+import re
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 from .media import stop_process
 
@@ -219,3 +224,52 @@ async def prepare(source: Path, files: Path, duration: float, incoming: Path) ->
         return None
     finally:
         partial.unlink(missing_ok=True)
+
+
+# Пропуск к файлу (задача 3): `<audio>` заголовка входа не пошлёт, поэтому право читать файл несёт адрес.
+# Участие во встрече проверено, когда отдавали состояние музыки с этим адресом. Срок — до конца часа плюс
+# 6 часов: адрес меняется не чаще раза в час и не перезагружает `<audio>` посреди трека. Дольше файла
+# пропуск не живёт.
+GRANT_TTL_MS = 6 * 3600 * 1000
+GRANT_STEP_MS = 3600 * 1000
+# Срок — до 20 цифр, MAC — 43 знака base64url: всё прочее отвергается, не доходя до HMAC.
+_GRANT = re.compile(r"([0-9]{1,20})\.([A-Za-z0-9_-]{43})")
+
+
+def expiry(track: dict, at: int, ttl: int) -> int:
+    """Срок пропуска: начало следующего часа плюс `GRANT_TTL_MS`, но не позже конца жизни трека."""
+    return min((at // GRANT_STEP_MS + 1) * GRANT_STEP_MS + GRANT_TTL_MS, track["createdAt"] + ttl)
+
+
+def _mac(key: bytes, room_id: str, track_id: str, expires: int) -> str:
+    # Перевод строки — разделитель: имя с ним сдвинуло бы границу между комнатой и треком.
+    if "\n" in room_id or "\n" in track_id:
+        raise ValueError("Перевод строки в имени комнаты или трека")
+    digest = hmac.new(key, f"{room_id}\n{track_id}\n{expires}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+def grant(key: bytes, room_id: str, track_id: str, expires: int) -> str:
+    """Пропуск `<срок>.<HMAC>` к файлу одного трека одной комнаты."""
+    return f"{expires}.{_mac(key, room_id, track_id, expires)}"
+
+
+def allowed(key: bytes, room_id: str, track_id: str, value: str, at: int) -> bool:
+    """Пропуск выдан этим ключом этому треку этой комнаты и не истёк к `at`. Мусор — `False`."""
+    found = _GRANT.fullmatch(value or "")
+    if not key or not found or "\n" in room_id or "\n" in track_id:
+        return False
+    expires = int(found.group(1))
+    good = hmac.compare_digest(_mac(key, room_id, track_id, expires), found.group(2))
+    return good and at < expires
+
+
+def audio_url(key: bytes, room_id: str, track: dict, at: int, ttl: int) -> str | None:
+    """Адрес файла воспроизведения трека с пропуском; `None` — файла нет, и трек играет живой дорожкой."""
+    if not track.get("playback"):
+        return None
+    value = grant(key, room_id, track["id"], expiry(track, at, ttl))
+    return (
+        f"/api/v1/services/rooms/{quote(room_id, safe='')}/music/tracks/{quote(track['id'], safe='')}"
+        f"/audio?grant={value}"
+    )

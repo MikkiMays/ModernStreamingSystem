@@ -35,8 +35,8 @@ class Formula(unittest.TestCase):
 
     def test_every_purpose_has_its_own_key_and_none_is_the_secret(self):
         found = {purpose: keys.derive(SECRET, purpose) for purpose in
-                 (keys.SERVICE, keys.ACTOR, keys.CINEMA, keys.SNIFFER, keys.FERNET)}
-        self.assertEqual(len(set(found.values())), 5)
+                 (keys.SERVICE, keys.ACTOR, keys.CINEMA, keys.SNIFFER, keys.FERNET, keys.MUSIC)}
+        self.assertEqual(len(set(found.values())), 6)
         for key in found.values():
             self.assertEqual(len(key), 32)
             self.assertNotIn(SECRET.encode(), key)
