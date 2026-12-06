@@ -472,6 +472,51 @@ describe('экраны пульта R209/R210/R215', () => {
     await screen.findByText(t.blocks.groups!);
   }, 60_000);
 
+  it('«Графики»: группы по отчётам службы, период уходит в запрос, пустой ряд — словами, Grafana — ссылками', async () => {
+    history.replaceState(null, '', '/charts?days=7');
+    const calls = serve(routes);
+    render(<AdminApp />);
+    for (const group of [
+      'meetings',
+      'integrations',
+      'quality',
+      'joins',
+      'errors',
+      'audience',
+      'acquisition',
+      'retention',
+    ])
+      expect(
+        await screen.findByRole(
+          'heading',
+          { level: 2, name: text.charts.groups[group] },
+          { timeout: 10_000 },
+        ),
+      ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        ['engagement', 'integrations', 'quality', 'errors', 'audience', 'acquisition', 'retention'].every(
+          (section) =>
+            calls.some(
+              (c) => c.path.startsWith(`/api/fleet/insight/${section}?`) && c.path.includes('env=product'),
+            ),
+        ),
+      ).toBe(true),
+    );
+    const first = calls.find((c) => c.path.startsWith('/api/fleet/insight/engagement'))!;
+    const query = new URLSearchParams(first.path.split('?')[1]);
+    expect((Date.parse(query.get('to')!) - Date.parse(query.get('from')!)) / 86_400_000).toBe(6);
+    // Узлы качества — по графику на величину, подпись — имя узла.
+    const freezes = (await screen.findByText(text.charts.blocks.freezes)).closest('section')!;
+    expect(within(freezes).getAllByRole('listitem').length).toBeGreaterThan(0);
+    // Коды отказов входа — словами, сам код — мелко рядом.
+    const failures = screen.getByText(text.charts.blocks.failures).closest('section')!;
+    expect(within(failures).getByText(text.codes.ROOM_FULL!, { exact: false })).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: new RegExp(text.grafana.dashboards['cord-fleet']!) }),
+    ).toHaveAttribute('target', '_blank');
+  }, 30_000);
+
   it('«Безопасность»: щит, действующие блокировки со снятием, отказы защиты и роботы за неделю', async () => {
     history.replaceState(null, '', '/security');
     const calls = serve(routes);

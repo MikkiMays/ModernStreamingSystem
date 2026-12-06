@@ -380,3 +380,20 @@ export function MachineName({
     </Tag>
   );
 }
+
+/** Код отказа ядра словами оператора; неизвестный код — как есть. */
+export function codeLabel(code: string): string {
+  return text.codes[code] ?? code;
+}
+
+/** Код отказа: слова, а сам код — мелко рядом (по нему ищут в журнале). */
+export function CodeName({ code }: { code: string }) {
+  const label = text.codes[code];
+  return label ? (
+    <span className="admin-code">
+      {label} <code>{code}</code>
+    </span>
+  ) : (
+    <code className="admin-code__raw">{code}</code>
+  );
+}

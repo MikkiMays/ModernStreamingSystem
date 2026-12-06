@@ -1430,7 +1430,8 @@ dd[data-tone='ok'] {
     font-size: 17px;
   }
 
-  .admin-executor__machines {
+  /* На телефоне — только машины «вживую»; где только пробный прогон, говорят строки Узлов и Выкаток. */
+  .admin-executor__dry {
     display: none;
   }
 
@@ -2103,4 +2104,137 @@ dd[data-tone='ok'] {
   width: var(--icon-sm);
   height: var(--icon-sm);
   color: var(--muted);
+}
+
+/* Код отказа: слова и сам код мелко — его ищут в журнале. */
+.admin-code code,
+.admin-code__raw {
+  color: var(--text-secondary);
+  font-family: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, monospace;
+  font-size: 11px;
+}
+
+/* ── Графики ────────────────────────────────────────────────────────────────────────────────── */
+.charts {
+  gap: var(--space-6);
+}
+
+/*
+  Полоса «Графиков»: пояснение, период и оглавление групп. Оглавление липнет под шапкой — экран длинный, и к
+  «Качеству по узлам» владелец идёт чаще, чем листает всё подряд.
+*/
+.charts-bar {
+  position: sticky;
+  z-index: calc(var(--z-panel) - 1);
+  top: var(--admin-bar-h);
+  display: grid;
+  gap: var(--space-3);
+  margin: calc(-1 * var(--space-6)) calc(-1 * var(--space-6)) 0;
+  padding: var(--space-4) var(--space-6) var(--space-3);
+  border-bottom: var(--hairline) solid var(--line);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.charts-bar__lead {
+  max-width: 72ch;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.charts-bar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.charts-jump {
+  display: flex;
+  gap: var(--space-1);
+  overflow-x: auto;
+  margin: 0 calc(-1 * var(--space-2));
+  padding: 0 var(--space-2);
+  scrollbar-width: none;
+}
+
+.charts-jump a {
+  flex: none;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.charts-jump a:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.charts-jump a:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: -2px;
+}
+
+.charts-group {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  /* Переход по оглавлению останавливает группу под шапкой и полосой, а не за ними. */
+  scroll-margin-top: calc(var(--admin-bar-h) + 140px);
+}
+
+.charts-group:focus {
+  outline: none;
+}
+
+.charts-group__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--hairline) solid var(--line);
+}
+
+.charts-group__head h2 {
+  margin: 0;
+  font-size: var(--text-lg, 18px);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.charts-group__head p {
+  max-width: 80ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.admin-links--row {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+}
+
+.admin-links--row a {
+  min-height: 36px;
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 767px) {
+  /* На телефоне полоса не липнет: она заняла бы треть экрана. */
+  .charts-bar {
+    position: static;
+    margin: 0;
+    padding: 0 0 var(--space-3);
+    background: none;
+    backdrop-filter: none;
+  }
+
+  .charts-bar__lead {
+    display: none;
+  }
 }
