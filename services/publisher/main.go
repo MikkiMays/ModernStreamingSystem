@@ -4,7 +4,7 @@
 // приходила **в моно**: `TrackPublishOptions` этого SDK не умеет просить стерео, поэтому
 // сервер договаривался об одном канале, а кодек сводил любую запись в моно. Поле `Stereo`
 // есть только в Go-SDK — отсюда эта программа. Заодно кодирует ffmpeg, а не libwebrtc:
-// Opus 256 кбит/с с профилем «audio» вместо голосового, с разбором soxr и дизерингом.
+// Opus 152 кбит/с с профилем «audio» вместо голосового, с разбором soxr и дизерингом.
 //
 // Управление — построчный JSON на stdin, события — построчный JSON на stdout. Очередь,
 // права, места в комнате и срок хранения остаются на стороне Python: здесь только звук.
@@ -14,9 +14,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,10 +108,34 @@ func say(value event) {
 	_ = output.writer.Flush()
 }
 
-// Битрейт можно поменять, не пересобирая образ. По умолчанию 160 Кбит/с: дорожка идёт в RED
-// (каждый пакет несёт два предыдущих кадра, `red.go`), и кадр 256 Кбит/с ≈ 640 байт в тройном
-// размере не влезал бы в MTU — повтор пришлось бы выбросить, и защита от потерь не работала бы.
-// 160 Кбит/с стерео на профиле `audio` на слух от 256 не отличить, а 3 × 400 байт помещаются.
+// Битрейт можно поменять, не пересобирая образ (`CORD_MUSIC_BITRATE`). По умолчанию 152 Кбит/с:
+// дорожка идёт в RED (каждый пакет несёт два предыдущих кадра, `red.go`), и в `redBudget` должны
+// поместиться три кадра и 9 байт заголовков: 1 + 3·F + 8 ≤ 1180, то есть кадр не длиннее 390 байт.
+// Прежние 160 Кбит/с дают кадр ≈ 401 байт — замер (ffmpeg 4.4.2, те же флаги, 60 с шума и тона)
+// показал две копии лишь в 0,1–0,3 % пакетов, в остальных вторую копию приходилось выбрасывать.
+// На 152 Кбит/с кадр ≈ 381 байт (380 и TOC), пакет — 1152 байта, две копии в 99,6–100 % пакетов;
+// не помещаются только первые кадры трека. На слух 152 от 160 (и от 256) на профиле `audio` не
+// отличить.
+const defaultBitrate = "152k"
+
+// frameBytes — сколько байт занимает кадр 20 мс при битрейте в записи ffmpeg («152k», «152000»,
+// «0.152M»), без TOC. Нераспознанная запись — ноль.
+func frameBytes(bitrate string) int {
+	scale := 1.0
+	number := bitrate
+	switch {
+	case strings.HasSuffix(bitrate, "k"), strings.HasSuffix(bitrate, "K"):
+		scale, number = 1e3, bitrate[:len(bitrate)-1]
+	case strings.HasSuffix(bitrate, "M"):
+		scale, number = 1e6, bitrate[:len(bitrate)-1]
+	}
+	value, err := strconv.ParseFloat(number, 64)
+	if err != nil || value <= 0 || math.IsInf(value, 0) || math.IsNaN(value) {
+		return 0
+	}
+	return int(math.Round(value * scale * 0.020 / 8))
+}
+
 func setting(name, fallback string) string {
 	if value := os.Getenv(name); value != "" {
 		return value
@@ -118,8 +144,9 @@ func setting(name, fallback string) string {
 }
 
 // decode turns one track into the room's format: soxr to 48 kHz with dither, then Opus at a
-// constrained 256 kbit/s so every 20 ms frame stays inside one packet. Seeking is asked for
-// before the input, so ffmpeg jumps instead of decoding everything ahead of the mark.
+// constrained `defaultBitrate` so every 20 ms frame and its two RED copies stay inside one
+// packet. Seeking is asked for before the input, so ffmpeg jumps instead of decoding everything
+// ahead of the mark.
 //
 // `-packet_loss` — это не запрос FEC, а указание кодеку, что кадр может не доехать: Opus в
 // ответ меньше опирается на предыдущий кадр. По умолчанию — ноль, и вот почему.
@@ -142,7 +169,7 @@ func decode(path string, position float64) *exec.Cmd {
 		"-vn", "-sn", "-dn", "-map", "0:a:0",
 		"-af", "aresample=resampler=soxr:precision=28:dither_method=triangular_hp",
 		"-ac", "2", "-ar", "48000",
-		"-c:a", "libopus", "-b:a", setting("CORD_MUSIC_BITRATE", "160k"), "-vbr", "constrained",
+		"-c:a", "libopus", "-b:a", setting("CORD_MUSIC_BITRATE", defaultBitrate), "-vbr", "constrained",
 		"-packet_loss", setting("CORD_MUSIC_PACKET_LOSS", "0"),
 		"-compression_level", "7", "-application", "audio", "-frame_duration", "20",
 		"-f", "ogg", "-page_duration", "20000", "pipe:1",

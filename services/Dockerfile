@@ -28,4 +28,7 @@ COPY --from=publisher /cord-publisher /usr/local/bin/cord-publisher
 COPY services/cord_services ./cord_services
 RUN chmod -R u=rwX,go=rX cord_services
 USER 10001:10001
-CMD ["uvicorn", "cord_services.app:create_app", "--factory", "--host", "127.0.0.1", "--port", "18100", "--no-access-log", "--log-level", "warning"]
+# `--timeout-graceful-shutdown`: при остановке uvicorn ждёт идущие запросы и только потом завершает службу
+# (`lifespan`: бот музыки выходит из комнат). Долгий опрос состояния музыки висит до 20 с и съел бы весь
+# `stop_grace_period` — через 5 с ждущие снимаются, и на чистый выход остаётся время.
+CMD ["uvicorn", "cord_services.app:create_app", "--factory", "--host", "127.0.0.1", "--port", "18100", "--no-access-log", "--log-level", "warning", "--timeout-graceful-shutdown", "5"]

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import HTTPException
 
-from cord_services import keys
+from cord_services import keys, playback
 from cord_services.app import create_app
 from cord_services.core import Core
 from cord_services.media import probe, stop_process
@@ -337,13 +337,15 @@ class HttpTests(Fixture):
         )
         self.assertEqual([r.status_code for r in replies], [200, 200])
         self.assertEqual(len(self.store.get(ROOM)["queue"]), 1)
+        self.assertRegex(self.store.get(ROOM)["queue"][0]["playback"], r"\.flac$")
         bad = await self.client.put(
             f"/api/v1/services/rooms/{ROOM}/music/upload/{uuid.uuid4()}",
             headers=self.headers(),
             content=b"not audio",
         )
         self.assertEqual(bad.status_code, 400)
-        self.assertEqual(len(list(self.store.files.iterdir())), 1)
+        # Исходник и его файл воспроизведения FLAC; второй FLAC повторного запроса убран.
+        self.assertEqual(len(list(self.store.files.iterdir())), 2)
 
     async def test_claim_one_use_with_retry_and_binding_owner_only(self):
         self.store.set_state("bot_username", "cord_meet_bot")
@@ -793,6 +795,7 @@ class QueueTests(Fixture):
         )
         self.store.save(state)
         commands = []
+        moments = []
         events = asyncio.Queue()
 
         class FakePublisher:
@@ -804,7 +807,8 @@ class QueueTests(Fixture):
                 return cls()
 
             async def play(self, path, position, epoch):
-                commands.append(("play", Path(path).name, round(position, 3), epoch))
+                commands.append(("play", Path(path).name, position, epoch))
+                moments.append(now())
 
             async def pause(self):
                 commands.append(("pause",))
@@ -827,6 +831,16 @@ class QueueTests(Fixture):
         self.core.command = AsyncMock(return_value={})
         player = Music(self.store, self.core, "http://rtc.test")
 
+        def started(file, place):
+            """Последний `play`: этот файл, нынешняя эпоха, место — то, что общие часы покажут через
+            `LEAD_MS` после отправки (издатель стартует сразу, часы дают слушателям фору). Это место
+            команды плюс задержка цикла — обычно сотые доли секунды."""
+            state = self.store.get(ROOM)
+            kind, name, position, epoch = commands[-1]
+            self.assertEqual((kind, name, epoch), ("play", file, state["epoch"]))
+            self.assertLess(abs(position - playback.resume_at(state, moments[-1] + playback.LEAD_MS)), 0.05)
+            self.assertTrue(place <= position < place + 0.4, commands[-1])
+
         async def sent(kind, count=1):
             for _ in range(200):
                 if len([c for c in commands if c[0] == kind]) >= count:
@@ -840,7 +854,7 @@ class QueueTests(Fixture):
                 await sent("play")
                 self.assertEqual(commands[0][1], "ws://rtc.test")
                 epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[1], ("play", first["file"], 0.0, epoch))
+                started(first["file"], 0.0)
                 # Позиция приходит от издателя и переживает перезапуск сервиса.
                 await events.put({"event": "position", "epoch": epoch, "value": 0.4})
                 await asyncio.sleep(0.05)
@@ -850,8 +864,7 @@ class QueueTests(Fixture):
                     ROOM, {"commandId": str(uuid.uuid4()), "action": "skip"}
                 )
                 await sent("play", 2)
-                epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[-1], ("play", second["file"], 0.0, epoch))
+                started(second["file"], 0.0)
 
                 await player.command(
                     ROOM,
@@ -862,8 +875,7 @@ class QueueTests(Fixture):
                     },
                 )
                 await sent("play", 3)
-                epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[-1], ("play", second["file"], 0.5, epoch))
+                started(second["file"], 0.5)
 
                 await player.command(
                     ROOM, {"commandId": str(uuid.uuid4()), "action": "pause"}
@@ -888,22 +900,22 @@ class QueueTests(Fixture):
                 await asyncio.gather(task, return_exceptions=True)
         self.assertIn(("close",), commands)
 
-    async def test_lost_publisher_is_brought_back_from_the_saved_position(self):
+    async def test_lost_publisher_is_brought_back_from_the_clock_position(self):
         """Обрыв связи с SFU при живой встрече — переподключение, а не ошибка (R04).
 
         ЗАЧЕМ ТЕСТ. Замирание хоста на полминуты роняло издателя, и музыка выходила из встречи
         с надписью «потерял соединение» — организатору приходилось добавлять её заново. Теперь
-        служба поднимает издателя сама с сохранённой позиции, а комната на это время видит
+        служба поднимает издателя сама — с места по общим часам (`playback.resume_at`), а не с
+        его последнего отчёта: слушатели с файлом обрыва не заметили. Комната на это время видит
         «переподключаемся».
         """
         self.bot_present = True
-        one = track(self.store, "One")
+        one = track(self.store, "One") | {"duration": 300}
         await self.music.enqueue(ROOM, one)
         state = self.store.get(ROOM)
         state.update(
             enabled=True,
             paused=False,
-            position=12.5,
             status="playing",
             admission={
                 "roomId": ROOM,
@@ -913,6 +925,7 @@ class QueueTests(Fixture):
         )
         self.store.save(state)
         commands = []
+        moments = []
         instances = []
         statuses = []
 
@@ -929,7 +942,8 @@ class QueueTests(Fixture):
                 return cls()
 
             async def play(self, path, position, epoch):
-                commands.append(("play", Path(path).name, round(position, 3), epoch))
+                commands.append(("play", Path(path).name, position, epoch))
+                moments.append(now())
 
             async def pause(self):
                 commands.append(("pause",))
@@ -959,6 +973,14 @@ class QueueTests(Fixture):
         self.core.command = AsyncMock(return_value={})
         player = Music(self.store, self.core, "http://rtc.test")
 
+        def started():
+            """Последний `play` — с места, которое общие часы покажут через `LEAD_MS` после отправки."""
+            state = self.store.get(ROOM)
+            self.assertEqual(commands[-1][:2] + commands[-1][3:], ("play", one["file"], state["epoch"]))
+            due = playback.resume_at(state, moments[-1] + playback.LEAD_MS)
+            self.assertLess(abs(commands[-1][2] - due), 0.05)
+            return commands[-1][2]
+
         async def sent(kind, count=1):
             for _ in range(300):
                 if len([c for c in commands if c[0] == kind]) >= count:
@@ -970,11 +992,16 @@ class QueueTests(Fixture):
             patch("cord_services.music.Publisher", FakePublisher),
             patch("cord_services.music.RECONNECT_DELAYS", (0.01, 0.01)),
         ):
+            # Место задаёт команда, как у людей: она ставит общие часы.
+            await player.command(
+                ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": 12.5}
+            )
             task = asyncio.create_task(player.run(ROOM))
             try:
                 await sent("play")
                 epoch = self.store.get(ROOM)["epoch"]
-                self.assertEqual(commands[-1], ("play", one["file"], 12.5, epoch))
+                first = started()
+                self.assertTrue(12.5 <= first < 13.5, commands[-1])
                 await instances[0].events.put({"event": "position", "epoch": epoch, "value": 0.4})
                 await asyncio.sleep(0.05)
                 # Издатель сообщил, что голодает, — комната видит это, а не «играет».
@@ -988,7 +1015,10 @@ class QueueTests(Fixture):
                 await instances[0].events.put({"event": "closed", "message": "ICE failed"})
                 await sent("connect", 2)
                 await sent("play", 2)
-                self.assertEqual(commands[-1], ("play", one["file"], 0.4, epoch))
+                # Новый издатель встаёт туда, где общие часы, а не на 0,4 с своего последнего отчёта, —
+                # и дальше первого старта: время шло.
+                self.assertGreater(started(), first)
+                self.assertEqual(self.store.get(ROOM)["epoch"], epoch)
                 self.assertEqual(len(instances), 2)
                 self.assertIn(("close",), commands)
                 # Пока ждали, статус был «переподключаемся», ошибки нет.
@@ -1412,6 +1442,7 @@ class TelegramTests(Fixture):
         self.assertEqual(
             [t["title"] for t in self.store.get(ROOM)["queue"]], ["From song"]
         )
+        self.assertIn("playback", self.store.get(ROOM)["queue"][0])
         self.assertTrue(self.store.get(ROOM)["enabled"])
         self.assertEqual(len(self.sent), 1)
 

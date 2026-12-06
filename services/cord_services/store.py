@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import copy
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from . import playback
 from .covers import files_of
 
 
@@ -101,6 +103,11 @@ class Store:
             for room_id, body in self.db.execute("SELECT room_id,body FROM music")
         }
         self.flushed = {}
+        # Кто ждёт смены состояния комнаты (долгий опрос, `changed`): `save` будит всех и забывает.
+        self.waiters: dict[str, set[asyncio.Future]] = {}
+        # Адрес файла воспроизведения с пропуском для комнаты и трека — ставит `create_app` (ключ у него).
+        # Нет — в часах нет адресов, и слушатели играют живой дорожкой.
+        self.sign: Callable[[str, dict], str | None] | None = None
 
     def get(self, room_id: str) -> dict:
         return copy.deepcopy(self.cache.get(room_id, initial(room_id)))
@@ -115,11 +122,37 @@ class Store:
         value = self.cache.get(room_id)
         return value["revision"] if value else 0
 
+    def track(self, room_id: str, track_id: str) -> dict | None:
+        """Трек очереди комнаты из кэша — без копии; только для чтения.
+
+        Отдача файла трека (`<audio>` слушателя) приходит десятками запросов диапазонов на
+        трек, и копировать ради каждого всю очередь незачем. История «назад» сюда не входит.
+        """
+        value = self.cache.get(room_id)
+        for item in value["queue"] if value else ():
+            if item["id"] == track_id:
+                return item
+        return None
+
     def save(self, value: dict, *, changed: bool = True):
+        """Единственная воронка записи состояния музыки.
+
+        ЧАСЫ. Всё, что меняет воспроизведение, двигает эпоху — команды, конец и отказ трека, включение и
+        снятие музыки, истёкший трек в уборке. Поэтому общие часы (`playback.py`) перестраиваются здесь,
+        на смене эпохи, а не в каждой такой точке: ни одну нельзя забыть. Запись прежнего выпуска, где
+        часов ещё нет, получает их при первой же записи.
+
+        ЖДУЩИЕ. Запись, сменившая ревизию, будит долгий опрос комнаты (`changed`). Отчёты издателя о
+        позиции (`changed=False`) ревизию не двигают и никого не будят.
+        """
         if changed:
             value["revision"] += 1
             value["updatedAt"] = now()
+        if (value.get("clock") or {}).get("epoch") != value["epoch"]:
+            value["clock"] = playback.clock_for(value, now())
         self.cache[value["roomId"]] = copy.deepcopy(value)
+        if changed:
+            self.wake(value["roomId"])
         if not changed and now() - self.flushed.get(value["roomId"], 0) < 1000:
             return
         self.flushed[value["roomId"]] = now()
@@ -127,6 +160,35 @@ class Store:
             "INSERT INTO music VALUES (?,?) ON CONFLICT(room_id) DO UPDATE SET body=excluded.body",
             (value["roomId"], json.dumps(value, ensure_ascii=False)),
         )
+
+    def wake(self, room_id: str) -> None:
+        for waiter in self.waiters.pop(room_id, ()):
+            if not waiter.done():
+                waiter.set_result(None)
+
+    async def changed(self, room_id: str, after: int, timeout: float) -> None:
+        """Ждёт, пока ревизия комнаты перестанет быть `after`, но не дольше `timeout` секунд.
+
+        «Перестанет быть», а не «станет больше»: запись о комнате могут забыть и начать заново (`forget`),
+        и клиент со старым большим числом иначе ждал бы, пока счёт до него не дорастёт.
+
+        Ожидание кончается записью состояния, сроком или отменой задачи (остановка службы) и за собой
+        ничего не оставляет. Клиент, бросивший запрос, его не снимает: сервер об этом не узнаёт, и
+        ожидание живёт до своего срока — не дольше `playback.WAIT_MAX`.
+        """
+        if self.revision(room_id) != after or timeout <= 0:
+            return
+        waiter = asyncio.get_running_loop().create_future()
+        waiting = self.waiters.setdefault(room_id, set())
+        waiting.add(waiter)
+        try:
+            await asyncio.wait_for(waiter, timeout)
+        except TimeoutError:
+            pass
+        finally:
+            waiting.discard(waiter)
+            if not waiting and self.waiters.get(room_id) is waiting:
+                del self.waiters[room_id]
 
     def rooms(self) -> list[dict]:
         return copy.deepcopy(list(self.cache.values()))
@@ -149,6 +211,11 @@ class Store:
         } | {
             # Есть ли куда «назад» (R44): история сыгранных — без самих треков, она служебная.
             "previous": bool(value.get("history")),
+            # Общие часы и адреса файлов воспроизведения (`playback.view`). Адрес с пропуском считается
+            # на каждый ответ и в состоянии не хранится: его смена раз в час ревизию не двигает.
+            "clock": playback.view(
+                value, lambda track: self.sign(room_id, track) if self.sign else None
+            ),
         } | {
             "queue": [
                 {
@@ -300,6 +367,7 @@ class Store:
         self.cache.pop(room_id, None)
         self.flushed.pop(room_id, None)
         self.db.execute("DELETE FROM music WHERE room_id=?", (room_id,))
+        self.wake(room_id)
 
     def cleanup(self) -> dict[str, int]:
         """Сроки стора (Р-134: принесённое в комнату — не дольше суток): треки очереди и истории «назад» и

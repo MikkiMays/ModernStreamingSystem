@@ -13,7 +13,7 @@ from unittest.mock import patch
 from test_services import Fixture, ROOM, HOST, track
 from cord_services import music as music_module
 from cord_services.music import HISTORY, played
-from cord_services.store import TRACK_TTL
+from cord_services.store import TRACK_TTL, now
 
 COMMANDS = f"/api/v1/services/rooms/{ROOM}/music/commands"
 
@@ -36,8 +36,11 @@ class PreviousTests(Fixture):
         return [t["title"] for t in self.store.get(ROOM)["queue"]]
 
     def at(self, position):
+        """Трек дошёл до `position`: место команда «назад» берёт по общим часам (`playback.settle`)."""
         state = self.store.get(ROOM)
+        state["queue"][0]["duration"] = max(state["queue"][0]["duration"], position)
         state["position"] = position
+        state["clock"].update(position=position, anchor=now())
         self.store.save(state)
 
     async def test_back_right_after_a_skip_plays_the_skipped_track_again_from_the_start(self):

@@ -7,6 +7,8 @@ import httpx
 from fastapi import HTTPException
 
 from test_services import Fixture, ROOM, HOST, GUEST, audio
+from cord_services import playback
+from cord_services.covers import files_of
 from cord_services.store import now
 
 
@@ -230,10 +232,14 @@ class YandexTests(Fixture):
         await self.yandex.enqueue(ROOM, scope, "123", command, "Tester")
         self.assertEqual(len(self.store.get(ROOM)["queue"]), 1)
         self.assertEqual(self.store.get(ROOM)["queue"][0]["source"], "yandex")
+        # Источник — настоящий WAV: файл воспроизведения обязан выйти.
+        self.assertRegex(self.store.get(ROOM)["queue"][0]["playback"], "^" + playback.NAME + "$")
+        held = len(files_of(self.store.get(ROOM)["queue"][0]))
         one.duration_ms = 60000
         with self.assertRaises(HTTPException):
             await self.yandex.enqueue(ROOM, scope, "123", str(uuid.uuid4()), "Tester")
-        self.assertEqual(len(list(self.store.files.iterdir())), 1)
+        # На диске — только то, что держит трек очереди: исходник и, если вышел, его FLAC.
+        self.assertEqual(len(list(self.store.files.iterdir())), held)
         for url in (
             "file:///etc/passwd",
             "https://127.0.0.1:8080/file",

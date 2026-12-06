@@ -11,7 +11,7 @@ import httpx
 from fastapi import HTTPException
 
 from test_services import Fixture, ROOM, HOST, GUEST, audio, track
-from cord_services import covers
+from cord_services import covers, playback
 from cord_services.app import create_app
 from cord_services.sources import TooBig, TooSlow, recognize
 from cord_services.store import Store, size_of
@@ -359,8 +359,11 @@ class LinkTests(Fixture):
         stored = self.store.get(ROOM)["queue"][0]
         self.assertTrue((self.store.files / stored["file"]).is_file())
         self.assertTrue((self.store.files / stored["cover"]).is_file())
-        # Миниатюра площадки своё отслужила: на диске только звук и обложка.
-        self.assertEqual(len(list(self.store.files.iterdir())), 2)
+        # Источник — настоящий WAV: файл воспроизведения обязан выйти.
+        self.assertRegex(stored["playback"], "^" + playback.NAME + "$")
+        self.assertTrue((self.store.files / stored["playback"]).is_file())
+        # Миниатюра площадки своё отслужила: на диске только звук, обложка и файл воспроизведения.
+        self.assertEqual(len(list(self.store.files.iterdir())), 3)
         cover = await self.client.get(COVERS + queued["cover"])
         self.assertEqual(cover.status_code, 200)
         self.assertEqual(cover.headers["content-type"], "image/jpeg")
