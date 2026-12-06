@@ -17,8 +17,8 @@
 
 СОСТОЯНИЕ СРЕДЫ. Одно слово и одна причина на среду («продукт», «стенд») — считается здесь, а не тремя способами в
 экранах. Служебные оповещения (`severity: none|info`, вечный `Watchdog`) в него не входят; `page` — сбой, `warn` —
-внимание. Среды не складываются: оповещение относится к среде своей машины, без машины — к стенду (на нём стоит
-сам мониторинг).
+внимание. Среды не складываются: оповещение относится к среде своей машины, без машины — к среде машины пульта (на
+ней стоит сам мониторинг). «На связи» — машина, у которой отвечает ядро или хоть один источник метрик.
 """
 
 from __future__ import annotations
@@ -158,7 +158,7 @@ class FleetMap:
                     "environment": environment(machine),
                     "nodeId": machine.node_id or None,
                     "host": machine.host,
-                    "online": base["sources"]["node"],
+                    "online": answers(base["sources"]),
                     "sources": base["sources"],
                     "version": (base["core"] or {}).get("version"),
                     "hardware": {key: hardware[key] for key in ("cores", "memTotalBytes", "diskTotalBytes", "bootTime")},
@@ -220,7 +220,7 @@ class FleetMap:
             }
         series: dict[str, list[list[Any]]] = {name: [] for name in queries}
         if not self.metrics.enabled:
-            return {"series": series, "step": None, "error": "Профиль monitoring на A не включён — метрик нет"}
+            return {"series": series, "step": None, "error": "Профиль monitoring на машине пульта не включён — метрик нет"}
         end = time.time()
         step = max(15, minutes * 60 // 120)
         names = list(queries)
@@ -244,13 +244,30 @@ class FleetMap:
         }
 
 
+def answers(sources: dict[str, Any]) -> bool | None:
+    """Отвечает ли машина хоть одним источником метрик: агент железа, cAdvisor, ядро, SFU или шлюз.
+    `None` — источников у неё нет вовсе (не «молчит», а «не знаем»)."""
+    values = [value for value in sources.values() if value is not None]
+    return any(values) if values else None
+
+
+def online(machine: Machine, live: dict[str, Any], nows: dict[str, dict[str, Any] | None]) -> bool:
+    """«На связи» — не только агент метрик: машина, чьё ядро ответило пульту, жива, даже если агент молчит."""
+    box = nows.get(machine.id)
+    if box is not None and not box.get("error"):
+        return True
+    return bool(answers(live["machines"][machine.id]["sources"]))
+
+
 def environment_state(
     machines: list[Machine],
     live: dict[str, Any],
     alerts: dict[str, Any],
     nows: dict[str, dict[str, Any] | None],
 ) -> dict[str, Any]:
-    """Состояние каждой среды: уровень (`ok`, `warn`, `bad`), причина и перечень того, из чего он сложился."""
+    """Состояние каждой среды: уровень (`ok`, `warn`, `bad`), причина и перечень того, из чего он сложился.
+
+    Оповещение без машины (или с меткой, которой нет во флоте) — машины пульта: на ней стоит сам мониторинг."""
     # Метка оповещения — прежде всего метка рядов машины (`machine` в VictoriaMetrics), затем её имя в пульте и
     # только потом узел: у стенда и у продукта узел управления зовётся одинаково (`fra`).
     by_label: dict[str, Machine] = {}
@@ -260,6 +277,7 @@ def environment_state(
             if label:
                 by_label.setdefault(label, machine)
     problems: dict[str, list[dict[str, Any]]] = {"product": [], "dev": []}
+    panel = next((m for m in machines if m.local), None)
 
     def add(env: str, level: str, kind: str, summary: str, machine: Machine | None = None, since: str | None = None):
         problems[env].append(
@@ -277,7 +295,7 @@ def environment_state(
         level = SEVERITY.get(str(alert.get("severity") or "").lower())
         if not level or alert.get("state") != "firing":
             continue
-        machine = by_label.get(alert.get("node") or "")
+        machine = by_label.get(alert.get("node") or "") or panel
         add(
             environment(machine) if machine else "dev",
             level,
@@ -297,6 +315,6 @@ def environment_state(
             "since": worst["since"] if worst else None,
             "problems": found,
             "machines": len(members),
-            "online": sum(1 for m in members if live["machines"][m.id]["sources"]["node"]),
+            "online": sum(1 for m in members if online(m, live, nows)),
         }
     return out

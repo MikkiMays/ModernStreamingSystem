@@ -66,7 +66,7 @@ class FakeCore:
         return httpx.Response(404, json={"status": 404, "code": "NOT_FOUND", "detail": path})
 
 
-def build(settings=None, machines_json=None, core=None, registry_dir=None):
+def build(settings=None, machines_json=None, core=None, registry_dir=None, metrics=None):
     core = core or FakeCore()
     registry = ""
     if registry_dir:
@@ -89,7 +89,7 @@ def build(settings=None, machines_json=None, core=None, registry_dir=None):
         machines,
         live_executor=FakeExecutor(),
         dry_executor=DryRunExecutor(),
-        metrics=Metrics("", ""),
+        metrics=metrics or Metrics("", ""),
         core_client=httpx.AsyncClient(transport=httpx.MockTransport(core.handler)),
     )
     app = create_app(state)

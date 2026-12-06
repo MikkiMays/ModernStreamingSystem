@@ -107,12 +107,12 @@ const wire = 'device!~"lo|veth.*|docker.*|br-.*|cni.*|flannel.*"';
 const fleetDashboard = dashboard(
   'cord-fleet',
   'Cord — флот',
-  'Все машины флота (R208, R209): железо, кто из контейнеров ест ресурсы, встречи и люди на продукте. Метка machine: a — стенд разработки и пульт, fra — продукт cord.online (meet), msk — Москва, hel — Хельсинки.',
+  'Все машины флота (R208, R209): железо, кто из контейнеров ест ресурсы, встречи и люди на продукте. Метка machine: main — ядро продукта cord.online, основной медиаузел и пульт (с 06.12.2026), msk — медиаузел Москва.',
   [
-    stat('Встреч на продукте', 'sum(cord_rooms_active{machine="fra"})'),
-    stat('Людей на продукте', 'sum(cord_participants_connected{machine="fra"})'),
-    stat('Интеграций открыто', 'sum(cord_integrations_active{machine="fra"})'),
-    stat('Встреч начато за сутки', 'sum(increase(cord_meetings_started_total{machine="fra"}[1d]))'),
+    stat('Встреч на продукте', 'sum(cord_rooms_active{machine="main"})'),
+    stat('Людей на продукте', 'sum(cord_participants_connected{machine="main"})'),
+    stat('Интеграций открыто', 'sum(cord_integrations_active{machine="main"})'),
+    stat('Встреч начато за сутки', 'sum(increase(cord_meetings_started_total{machine="main"}[1d]))'),
     stat('Машин на связи', 'count(up{kind="node"} == 1)'),
     stat('Худший steal, %', 'max(avg by (machine) (rate(node_cpu_seconds_total{mode="steal"}[5m])) * 100)', 'percent'),
     series('Встречи по машинам', [['sum by (machine) (cord_rooms_active)', '{{machine}}']]),

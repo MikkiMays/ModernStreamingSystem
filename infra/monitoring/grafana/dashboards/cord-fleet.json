@@ -1,7 +1,7 @@
 {
   "uid": "cord-fleet",
   "title": "Cord — флот",
-  "description": "Все машины флота (R208, R209): железо, кто из контейнеров ест ресурсы, встречи и люди на продукте. Метка machine: a — стенд разработки и пульт, fra — продукт cord.online (meet), msk — Москва, hel — Хельсинки.",
+  "description": "Все машины флота (R208, R209): железо, кто из контейнеров ест ресурсы, встречи и люди на продукте. Метка machine: main — ядро продукта cord.online, основной медиаузел и пульт (с 06.12.2026), msk — медиаузел Москва.",
   "tags": [
     "cord"
   ],
@@ -31,7 +31,7 @@
       },
       "targets": [
         {
-          "expr": "sum(cord_rooms_active{machine=\"fra\"})",
+          "expr": "sum(cord_rooms_active{machine=\"main\"})",
           "legendFormat": "Встреч на продукте",
           "refId": "A",
           "datasource": {
@@ -72,7 +72,7 @@
       },
       "targets": [
         {
-          "expr": "sum(cord_participants_connected{machine=\"fra\"})",
+          "expr": "sum(cord_participants_connected{machine=\"main\"})",
           "legendFormat": "Людей на продукте",
           "refId": "A",
           "datasource": {
@@ -113,7 +113,7 @@
       },
       "targets": [
         {
-          "expr": "sum(cord_integrations_active{machine=\"fra\"})",
+          "expr": "sum(cord_integrations_active{machine=\"main\"})",
           "legendFormat": "Интеграций открыто",
           "refId": "A",
           "datasource": {
@@ -154,7 +154,7 @@
       },
       "targets": [
         {
-          "expr": "sum(increase(cord_meetings_started_total{machine=\"fra\"}[1d]))",
+          "expr": "sum(increase(cord_meetings_started_total{machine=\"main\"}[1d]))",
           "legendFormat": "Встреч начато за сутки",
           "refId": "A",
           "datasource": {

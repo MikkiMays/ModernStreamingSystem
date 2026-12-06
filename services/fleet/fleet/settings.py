@@ -11,6 +11,8 @@
     FLEET_SSH_MACHINES    машины, к которым разрешён ssh (при FLEET_EXECUTOR=ssh)
     FLEET_METRICS_URL     VictoriaMetrics (http://127.0.0.1:8428); пусто — метрик нет
     FLEET_ALERTS_URL      vmalert (http://127.0.0.1:8880); пусто — алертов нет
+    FLEET_GRAFANA_URL     Grafana пульта изнутри (http://127.0.0.1:3000/grafana); ссылка «Grafana» в шапке — только
+                          когда её `/api/health` отвечает; пусто — ссылки нет
     FLEET_DATA            каталог состояния (/data)
     FLEET_INSECURE_DEV    1 — кука без `Secure` и без префикса `__Host-` (только dev по http)
     FLEET_CORE_<ID>       учётные данные ядра машины <ID>: `password:<…>` или `key:<…>`
@@ -49,6 +51,7 @@ class Settings:
     ssh_machines: tuple[str, ...] = ()
     metrics_url: str = ""
     alerts_url: str = ""
+    grafana_url: str = ""
     data_dir: Path = Path("/data")
     insecure_dev: bool = False
     core_credentials: dict[str, str] = field(default_factory=dict)
@@ -112,6 +115,7 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         ssh_machines=_list(env.get("FLEET_SSH_MACHINES")),
         metrics_url=env.get("FLEET_METRICS_URL", "").strip().rstrip("/"),
         alerts_url=env.get("FLEET_ALERTS_URL", "").strip().rstrip("/"),
+        grafana_url=env.get("FLEET_GRAFANA_URL", "").strip().rstrip("/"),
         data_dir=Path(env.get("FLEET_DATA", "/data")),
         insecure_dev=env.get("FLEET_INSECURE_DEV", "") == "1",
         core_credentials=credentials,

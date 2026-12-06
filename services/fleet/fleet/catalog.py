@@ -130,8 +130,10 @@ def _positive(args: dict[str, Any], key: str, low: int, high: int) -> int:
 
 # ── Команды ──────────────────────────────────────────────────────────────────────────────────────
 def _status(machine: Machine, args: dict[str, Any]) -> list[list[str]]:
-    return [
-        ["git", "rev-parse", "--short", "HEAD"],
+    # У медиаузла каталог установки — файлы от `node.sh deploy` без git (`/opt/cord/node`): `git rev-parse` там падал
+    # первым шагом, и остальные шаги не выполнялись. Версия узла видна по образам в `docker compose ps`.
+    commit = [] if machine.role == "media-node" else [["git", "rev-parse", "--short", "HEAD"]]
+    return commit + [
         ["docker", "compose", "ps", "--format", "json"],
         ["uptime", "-p"],
         ["df", "-h", "/"],

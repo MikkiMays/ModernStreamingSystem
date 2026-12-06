@@ -245,13 +245,14 @@ groups:
         labels: { severity: warn }
         annotations: { summary: 'Хост узла {{ $labels.node }} тормозит: steal {{ $value | humanizePercentage }}' }
 
-  # Флот (R208): рабочие машины через туннели пульта (метка machine: fra — продукт cord.online, msk, hel). Правила
-  # машины выше (HostStalled, DiskAlmostFull, MemoryLow) уже по каждой машине; здесь — то, чего у стенда нет.
+  # Флот (R208): рабочие машины через туннели пульта (метка machine: msk). Правила машины выше (HostStalled,
+  # DiskAlmostFull, MemoryLow) уже по каждой машине; здесь — то, чего у машины пульта нет. С 06.12.2026 ядро
+  # продукта — на машине пульта (`job="core"`, правило CoreDown выше); ProductCoreDown — для ядра за туннелем.
   - name: cord-fleet
     interval: 30s
     rules:
       - alert: ProductCoreDown
-        expr: max_over_time(up{machine="fra", kind="core"}[3m]) == 0
+        expr: max_over_time(up{job="nodes", kind="core"}[3m]) == 0
         labels: { severity: page }
         annotations: { summary: 'Ядро продукта cord.online не отвечает пульту три минуты (через туннель)' }
 

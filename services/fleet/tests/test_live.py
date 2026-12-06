@@ -97,7 +97,8 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(source_of({"job": "core", "kind": "music"}), "core")
         self.assertIsNone(source_of({"job": "postgres"}))
         self.assertEqual(machine_label({"job": "nodes", "machine": "fra"}), "fra")
-        self.assertEqual(machine_label({"job": "node", "machine": "a", "kind": "local"}), "a")
+        # Цели этой машины — машины пульта при любой метке `machine` (после переезда она осталась прежней, `a`).
+        self.assertEqual(machine_label({"job": "node", "machine": "a", "kind": "local"}), "@local")
         # До R212 у A метки нет, а `machine` в ряду node_uname_info — архитектура, не машина.
         self.assertEqual(machine_label({"job": "node", "machine": "x86_64"}), "@local")
 

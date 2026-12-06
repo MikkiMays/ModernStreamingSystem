@@ -1,4 +1,4 @@
-"""HTTP пульта: `/api/fleet/*` (§6.5). Служба слушает 127.0.0.1:18200; снаружи — только через шлюз A на
+"""HTTP пульта: `/api/fleet/*` (§6.5). Служба слушает 127.0.0.1:18200; снаружи — только через шлюз машины пульта на
 имени `ADMIN_HOST`, который ставит `X-Real-IP` и срезает `X-Fleet-Agent`."""
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from .store import Store
 
 log = logging.getLogger("fleet")
 PREFIX = "/api/fleet"
+GRAFANA_TTL = 30.0
 
 
 class Login(BaseModel):
@@ -145,6 +146,23 @@ class App:
             url=f"https://{settings.admin_host}/analytics" if settings.admin_host else "",
         )
         self._tasks: list[asyncio.Task] = []
+        self._grafana: tuple[float, bool] | None = None
+
+    async def grafana_ok(self) -> bool:
+        """Отвечает ли Grafana пульта (`FLEET_GRAFANA_URL/api/health`); ответ помнится полминуты."""
+        url = self.settings.grafana_url
+        if not url:
+            return False
+        cached = self._grafana
+        if cached and time.monotonic() - cached[0] < GRAFANA_TTL:
+            return cached[1]
+        try:
+            response = await self.metrics.client.get(url + "/api/health", timeout=2.0)
+            ok = response.status_code == 200
+        except httpx.HTTPError:
+            ok = False
+        self._grafana = (time.monotonic(), ok)
+        return ok
 
     def start(self) -> None:
         live = self._live or SshExecutor(known_hosts=str(self.settings.data_dir / "known_hosts"))
@@ -355,6 +373,7 @@ def create_app(state: App | None = None) -> FastAPI:
             "adminHost": settings.admin_host or None,
             "auth": "edge-cert" if settings.edge_cert else "password",
             "agentOps": list(settings.agent_ops),
+            "grafana": await state.grafana_ok(),
         }
 
     @app.get(PREFIX + "/auth/sessions")
@@ -713,7 +732,7 @@ def create_app(state: App | None = None) -> FastAPI:
     # ── Узлы ─────────────────────────────────────────────────────────────────────────────────────
     def read_registry(machine: Machine) -> tuple[dict[str, Any] | None, str | None]:
         if not machine.registry:
-            return None, "Реестр этой машины с A напрямую не читается — только через задачу status по SSH"
+            return None, "Реестр этой машины пульт напрямую не читает — только через задачу status по SSH"
         try:
             return json.loads(Path(machine.registry).read_text(encoding="utf-8")), None
         except FileNotFoundError:

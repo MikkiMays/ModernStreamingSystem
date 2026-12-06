@@ -1,4 +1,4 @@
-"""Метрики флота (§8.8) и «Флот — live» (R209, Р-125): VictoriaMetrics и vmalert профиля `monitoring` на A.
+"""Метрики флота (§8.8) и «Флот — live» (R209, Р-125): VictoriaMetrics и vmalert профиля `monitoring` на машине пульта.
 
 Нет профиля — плашки говорят об этом, служба не падает: любая ошибка источника превращается в `None`-ряды и
 строку `error`, а не в отказ всего экрана.
@@ -6,13 +6,15 @@
 Живой снимок считается **групповыми запросами на весь флот** — один запрос на величину, не на машину; строки
 ответа раскладываются по машинам и видам источников по меткам целей (`infra/monitoring/scrape.yml`):
 
-- удалённые машины (туннели, `job="nodes"`): `machine="fra"`, вид — `kind="node|containers|core|gateway"`;
-- эта машина (A): вид — по `job` (`node`, `cadvisor`, `core`, `livekit`, `gateway`); с R212 у её целей ещё
-  `machine="a", kind="local"`, а до неё метки `machine` нет вовсе — такие строки принадлежат машине пульта
-  (`Machine.local`).
+- удалённые машины (туннели, `job="nodes"`): `machine="msk"`, вид — `kind="node|containers|core|gateway"`; цель
+  туннеля без метки `machine` (цели магистрали R195: `node`, `role`) — ничья, а не машины пульта;
+- эта машина (машина пульта, с 06.12.2026 — `main`): вид — по `job` (`node`, `cadvisor`, `core`, `livekit`,
+  `gateway`); у её целей `kind="local"` и `machine` (до переезда — `a`), а до R212 метки `machine` нет вовсе. Такие
+  строки принадлежат машине пульта (`Machine.local`) **как бы ни звалась её метка**: пульт переезжал, а метка
+  в `scrape.yml` оставалась прежней — и машина пульта молча теряла все свои ряды.
 
 Метка цели вытесняет одноимённую метку ряда в `exported_*`: у `cord_integrations_active` вид интеграции —
-`exported_kind` (или `kind` у A до R212), у `node_uname_info` архитектура — `exported_machine`.
+`exported_kind` (или `kind` у машины пульта до R212), у `node_uname_info` архитектура — `exported_machine`.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ LOCAL_JOBS = {"node": "node", "cadvisor": "containers", "core": "core", "livekit
 TUNNEL_KINDS = {"node": "node", "containers": "containers", "core": "core", "gateway": "gateway", "livekit": "sfu"}
 SOURCES = ("node", "containers", "core", "sfu", "gateway")
 LOCAL = "@local"
+NOBODY = "@nobody"
 
 # Групповые запросы живого снимка: имя → (вид источника, PromQL; `{g}` — метки группировки).
 LIVE: dict[str, tuple[str, str]] = {
@@ -125,9 +128,12 @@ def source_of(labels: dict[str, str]) -> str | None:
 
 
 def machine_label(labels: dict[str, str]) -> str:
-    """Метка машины строки; у целей этой машины до R212 метки нет — `@local`."""
-    if labels.get("job") == "nodes" or labels.get("kind") == "local":
-        return labels.get("machine") or LOCAL
+    """Чья строка: цели этой машины (`kind="local"` или вовсе без `kind`, до R212) — `@local`, машины пульта, при
+    любой метке `machine`; цели туннелей — по `machine`, а без неё — `@nobody`."""
+    if labels.get("kind") == "local":
+        return LOCAL
+    if labels.get("job") == "nodes":
+        return labels.get("machine") or NOBODY
     return LOCAL
 
 
@@ -240,7 +246,7 @@ class Metrics:
     async def _live(self, machines: list[Machine]) -> dict[str, Any]:
         views = {m.id: self._empty() for m in machines}
         if not self.metrics_url:
-            return {"machines": views, "error": "Профиль monitoring на A не включён — метрик нет"}
+            return {"machines": views, "error": "Профиль monitoring на машине пульта не включён — метрик нет"}
         names = list(LIVE)
         results = await asyncio.gather(
             *(self.query(LIVE[name][1].format(g=GROUP)) for name in names), return_exceptions=True
@@ -272,7 +278,7 @@ class Metrics:
         """Ряды за последние `minutes` минут по машинам: ЦП, сеть, люди на связи — для графиков."""
         out: dict[str, Any] = {m.id: {name: [] for name in HISTORY} for m in machines}
         if not self.metrics_url:
-            return {"machines": out, "error": "Профиль monitoring на A не включён — метрик нет", "step": None}
+            return {"machines": out, "error": "Профиль monitoring на машине пульта не включён — метрик нет", "step": None}
         end = time.time()
         start = end - minutes * 60
         step = max(15, minutes * 60 // 120)
