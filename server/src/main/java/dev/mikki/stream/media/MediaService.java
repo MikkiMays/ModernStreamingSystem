@@ -295,6 +295,12 @@ public class MediaService {
    * Переназначить комнату на узел {@code to}: люди на связи — в {@code RECOVERING}, клиенты по
    * росту {@code mediaMoves} берут новый токен и приходят на новый узел ({@code session.ts
    * relocate}).
+   *
+   * <p>КТО УЖЕ ВОССТАНАВЛИВАЕТ СВЯЗЬ — ТОЖЕ ЦЕЛОЕ ОКНО (06.12.2026). Узел объявляется мёртвым не
+   * сразу (правило одного человека ждёт 20 с), и тот, кого узел потерял, к переезду уже в {@code
+   * RECOVERING} со сроком, назначенным до него. Срок оставался прежним, и на переход к новому узлу
+   * у человека оставались секунды. Теперь его срок — не раньше целого окна от переезда; срок дальше
+   * этого не укорачивается.
    */
   private void reassign(RoomState room, String from, String to, String why) {
     room.mediaNode = to;
@@ -305,7 +311,11 @@ public class MediaService {
         member.status = RECOVERING;
         member.recoveryDeadline = deadline;
         member.mediaSid = null;
-      }
+      } else if (member.status == RECOVERING)
+        member.recoveryDeadline =
+            member.recoveryDeadline == null
+                ? deadline
+                : Math.max(member.recoveryDeadline, deadline);
     log.warn("room {} moved from {} ({}) to {}", room.id, from, why, to);
     rooms.moved(room, from, to, why);
     rooms.emit(room, "room.changed", Contracts.EventPayload.changed());

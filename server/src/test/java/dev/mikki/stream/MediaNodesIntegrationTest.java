@@ -248,6 +248,77 @@ class MediaNodesIntegrationTest {
     assertThat(rooms.read(rooms.create(create("hel")).roomId()).mediaNode).isEqualTo("fra");
   }
 
+  /**
+   * Встреча на узле hel: хозяин на связи, гость потерян узлом и восстанавливает связь — его срок
+   * назначен сейчас.
+   */
+  RoomState recoveringGuestOnHel() {
+    var host = rooms.create(create("hel"));
+    var guest =
+        rooms.join(
+            host.roomId(),
+            new Join(UUID.randomUUID(), host.inviteUrl().split("invite=")[1], "Гость"));
+    media.observe(
+        host.roomId(),
+        Map.of(host.participantId(), "PA_1", guest.participantId(), "PA_2"),
+        now.incrementAndGet());
+    media.observe(host.roomId(), Map.of(host.participantId(), "PA_1"), now.incrementAndGet());
+    var room = rooms.read(host.roomId());
+    assertThat(room.members.get(guest.participantId()).status)
+        .isEqualTo(RoomState.Status.RECOVERING);
+    return room;
+  }
+
+  /** Восстанавливающий связь в комнате {@code room}. */
+  static RoomState.Member recovering(RoomState room) {
+    return room.members.values().stream()
+        .filter(m -> m.status == RoomState.Status.RECOVERING)
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /**
+   * Узел умирает не сразу: правило одного человека ждёт его смерти 20 с, а тот, кого узел потерял,
+   * к этому времени уже восстанавливает связь. Встреча переезжает — и он получает целое окно на
+   * переход к новому узлу, а не остаток старого: иначе встреча кончалась бы у него через пять
+   * секунд после переезда (06.12.2026).
+   */
+  @Test
+  void aMemberAlreadyRecoveringGetsAWholeWindowWhenTheMeetingMoves() {
+    var room = recoveringGuestOnHel();
+    var guest = recovering(room).id;
+    long window = config.recoverySeconds() * 1000L;
+    now.addAndGet(window - 5_000);
+    assertThat(room.members.get(guest).recoveryDeadline - now.get()).isEqualTo(5_000);
+
+    nodes.down("hel", true);
+    media.evacuate("hel");
+
+    var moved = rooms.read(room.id);
+    assertThat(moved.mediaNode).isEqualTo("fra");
+    assertThat(moved.members.get(guest).status).isEqualTo(RoomState.Status.RECOVERING);
+    assertThat(moved.members.get(guest).recoveryDeadline)
+        .isGreaterThanOrEqualTo(now.get() + window);
+  }
+
+  /** Срок дальше целого окна переезд не укорачивает. */
+  @Test
+  void aLongerRecoveryDeadlineSurvivesTheMove() {
+    var room = recoveringGuestOnHel();
+    var guest = recovering(room).id;
+    long window = config.recoverySeconds() * 1000L;
+    long far = now.get() + window + 60_000;
+    room.members.get(guest).recoveryDeadline = far;
+    repository.save(room, now.get());
+
+    nodes.down("hel", true);
+    media.evacuate("hel");
+
+    var moved = rooms.read(room.id);
+    assertThat(moved.mediaNode).isEqualTo("fra");
+    assertThat(moved.members.get(guest).recoveryDeadline).isEqualTo(far);
+  }
+
   /** Ручной выбор при создании (Р-101): узел уважается; занятый — замена со словами, не отказ. */
   @Test
   void aManualNodeIsHonouredAndAFallbackIsNamedWhenItCannotBe() {
