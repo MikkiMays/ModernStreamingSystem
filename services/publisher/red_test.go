@@ -122,3 +122,30 @@ func TestRedCopiesSetting(t *testing.T) {
 		t.Fatal("нечитаемое значение — по умолчанию")
 	}
 }
+
+// Битрейт по умолчанию выбран так, чтобы в пакет вместе с кадром помещались обе копии RED:
+// 1 + 3·F + 8 ≤ 1180, то есть кадр не длиннее 390 байт. На 160 Кбит/с (≈ 401 байт) влезала одна.
+func TestDefaultBitrateLeavesRoomForTwoRedCopies(t *testing.T) {
+	if defaultBitrate != "152k" {
+		t.Fatalf("битрейт по умолчанию %s", defaultBitrate)
+	}
+	if got := frameBytes(defaultBitrate); got != 380 {
+		t.Fatalf("кадр %d байт", got)
+	}
+	frame := make([]byte, frameBytes(defaultBitrate)+1) // +1 — TOC
+	got := redPayload(frame, [][]byte{frame, frame}, redBudget)
+	if len(got) != 1+2*4+3*381 { // 1152
+		t.Fatalf("пакет %d байт: две копии не поместились", len(got))
+	}
+	if got[0]&0x80 == 0 || got[4]&0x80 == 0 || got[8] != opusPayloadType {
+		t.Fatal("в заголовке не два блока повтора")
+	}
+	// Прежние 160 Кбит/с: кадр 401 байт, пакет с одной копией — 807 байт.
+	old := make([]byte, frameBytes("160k")+1)
+	if n := len(redPayload(old, [][]byte{old, old}, redBudget)); n != 1+4+2*401 {
+		t.Fatalf("160k: ждали одну копию, пакет %d", n)
+	}
+	if frameBytes("мусор") != 0 || frameBytes("") != 0 {
+		t.Fatal("нераспознанный битрейт — ноль")
+	}
+}
