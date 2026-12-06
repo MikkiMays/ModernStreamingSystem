@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Segmented } from '../../ui/kit';
+import { Segmented } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import {
   BarList,

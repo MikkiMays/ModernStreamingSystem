@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { Button, Dialog, Field, Input } from '../ui/kit';
+import { Button, Dialog, Field, Input, Segmented } from './kit';
+import type { Environment, Machine } from './api';
 import { text } from '../i18n/admin/ru';
 import { failureText } from './api';
 
@@ -284,16 +285,98 @@ export function percent(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : `${Math.round(value * 100)} %`;
 }
 
+/**
+ * Объём — в единицах по величине: «48 МБ», «1,3 ГБ», «2,1 ТБ». Имя прежнее (раньше всегда ГБ, и малые контейнеры
+ * показывали «0.0 ГБ»). Дробь — русская запятая, одна цифра до 10 единиц.
+ */
 export function gigabytes(value: number | null | undefined): string {
-  return value === null || value === undefined
-    ? '—'
-    : `${(value / 1e9).toFixed(value > 1e10 ? 0 : 1)} ${text.units.gb}`;
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  const units: [number, string][] = [
+    [1e12, text.units.tb],
+    [1e9, text.units.gb],
+    [1e6, text.units.mb],
+    [1e3, text.units.kb],
+  ];
+  const [scale, unit] = units.find(([size]) => Math.abs(value) >= size) ?? [1e6, text.units.mb];
+  const scaled = value / scale;
+  return `${number(scaled, Math.abs(scaled) < 10 ? 1 : 0)} ${unit}`;
 }
 
+export const bytes = gigabytes;
+
+/** Число по-русски: пробел между разрядами, запятая в дроби, не больше `digits` знаков после неё. */
+export function number(value: number, digits = 0): string {
+  return value.toLocaleString('ru-RU', { maximumFractionDigits: digits });
+}
+
+/**
+ * Длительность: «45 мин», «3 ч 12 мин», а от двух суток — днями: «16 дн. 9 ч» (было «393 ч 23 мин»). Меньше
+ * минуты — «меньше минуты»: «0 мин» читалось как «ничего».
+ */
 export function duration(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
   const hours = Math.floor(minutes / 60);
-  return hours
-    ? `${hours} ${text.units.hours} ${minutes % 60} ${text.units.minutes}`
-    : `${minutes} ${text.units.minutes}`;
+  const days = Math.floor(hours / 24);
+  if (days >= 2)
+    return hours % 24
+      ? `${days} ${text.units.days} ${hours % 24} ${text.units.hours}`
+      : `${days} ${text.units.days}`;
+  if (hours)
+    return minutes % 60
+      ? `${hours} ${text.units.hours} ${minutes % 60} ${text.units.minutes}`
+      : `${hours} ${text.units.hours}`;
+  return minutes ? `${minutes} ${text.units.minutes}` : text.units.underMinute;
+}
+
+/** Выбор среды — только когда сред на машине пульта две (стенда с 06.12.2026 нет, и переключатель не показывается). */
+export function EnvironmentChoice({
+  value,
+  onChange,
+  available,
+}: {
+  value: Environment;
+  onChange: (next: Environment) => void;
+  available: Environment[];
+}) {
+  if (available.length < 2) return null;
+  return (
+    <Segmented<Environment>
+      size="sm"
+      aria-label={text.analytics.environment}
+      value={value}
+      onValueChange={onChange}
+      options={available.map((environment) => ({
+        value: environment,
+        label: text.pulse.environments[environment],
+      }))}
+    />
+  );
+}
+
+/** Короткое имя машины для выбора и подписей: «main · ядро продукта». Полное название — подсказкой. */
+export function machineLabel(machine: Pick<Machine, 'id' | 'role' | 'product'>): string {
+  const role = text.map.roles[machine.role];
+  return [machine.id, role, machine.product].filter(Boolean).join(' · ');
+}
+
+/**
+ * Имя машины в списках и заголовках: короткий `id` жирным, длинное название — рядом и обрезается многоточием
+ * (целиком — в подсказке). Раньше длинное «Продукт cord.online: ядро и узел main (Германия)» ломало заголовки.
+ */
+export function MachineName({
+  machine,
+  as = 'span',
+}: {
+  machine: Pick<Machine, 'id' | 'title'>;
+  as?: 'span' | 'h2' | 'h3';
+}) {
+  const Tag = as;
+  return (
+    <Tag className="admin-machine" title={machine.title}>
+      <strong className="admin-machine__id">{machine.id}</strong>
+      {machine.title && machine.title !== machine.id && (
+        <span className="admin-machine__title">{machine.title}</span>
+      )}
+    </Tag>
+  );
 }

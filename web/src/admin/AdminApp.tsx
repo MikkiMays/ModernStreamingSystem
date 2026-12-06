@@ -29,28 +29,39 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
-import { Button, Drawer, Segmented, Select, ToastProvider, useMediaQuery, PHONE_QUERY } from '../ui/kit';
+import {
+  Button,
+  Drawer,
+  Segmented,
+  Select,
+  ToastProvider,
+  lazyScreen,
+  useMediaQuery,
+  PHONE_QUERY,
+} from './kit';
 import { text } from '../i18n/admin/ru';
 import { FleetError, fleet, type Machine, type Me, type SupportCounts } from './api';
 import { Login } from './Login';
-import { Skeleton } from './parts';
+import { Skeleton, machineLabel } from './parts';
 import { dashboardUrl, NEW_TAB } from './grafana';
 import { adminTheme, setAdminTheme, type AdminTheme } from './theme';
-import { lazyPart } from '../ui/lazy-part';
+
 import { POLL } from './polling';
 
-const Overview = lazyPart(() => import('./screens/Overview').then((m) => ({ default: m.Overview })));
-const Jobs = lazyPart(() => import('./screens/Jobs').then((m) => ({ default: m.Jobs })));
-const Maintenance = lazyPart(() => import('./screens/Maintenance').then((m) => ({ default: m.Maintenance })));
-const Meetings = lazyPart(() => import('./screens/Meetings').then((m) => ({ default: m.Meetings })));
-const Nodes = lazyPart(() => import('./screens/Nodes').then((m) => ({ default: m.Nodes })));
-const Deploys = lazyPart(() => import('./screens/Deploys').then((m) => ({ default: m.Deploys })));
-const Audit = lazyPart(() => import('./screens/Audit').then((m) => ({ default: m.Audit })));
-const Metrics = lazyPart(() => import('./screens/Later').then((m) => ({ default: m.Metrics })));
-const Security = lazyPart(() => import('./screens/Security').then((m) => ({ default: m.Security })));
-const Live = lazyPart(() => import('./screens/Live').then((m) => ({ default: m.Live })));
-const Analytics = lazyPart(() => import('./screens/Analytics').then((m) => ({ default: m.Analytics })));
-const Support = lazyPart(() => import('./screens/Support').then((m) => ({ default: m.Support })));
+const Overview = lazyScreen(() => import('./screens/Overview').then((m) => ({ default: m.Overview })));
+const Jobs = lazyScreen(() => import('./screens/Jobs').then((m) => ({ default: m.Jobs })));
+const Maintenance = lazyScreen(() =>
+  import('./screens/Maintenance').then((m) => ({ default: m.Maintenance })),
+);
+const Meetings = lazyScreen(() => import('./screens/Meetings').then((m) => ({ default: m.Meetings })));
+const Nodes = lazyScreen(() => import('./screens/Nodes').then((m) => ({ default: m.Nodes })));
+const Deploys = lazyScreen(() => import('./screens/Deploys').then((m) => ({ default: m.Deploys })));
+const Audit = lazyScreen(() => import('./screens/Audit').then((m) => ({ default: m.Audit })));
+const Charts = lazyScreen(() => import('./screens/Charts').then((m) => ({ default: m.Charts })));
+const Security = lazyScreen(() => import('./screens/Security').then((m) => ({ default: m.Security })));
+const Live = lazyScreen(() => import('./screens/Live').then((m) => ({ default: m.Live })));
+const Analytics = lazyScreen(() => import('./screens/Analytics').then((m) => ({ default: m.Analytics })));
+const Support = lazyScreen(() => import('./screens/Support').then((m) => ({ default: m.Support })));
 
 export type Section =
   | 'overview'
@@ -62,7 +73,7 @@ export type Section =
   | 'maintenance'
   | 'deploys'
   | 'security'
-  | 'metrics'
+  | 'charts'
   | 'jobs'
   | 'audit';
 
@@ -84,7 +95,7 @@ const SECTIONS: { id: Section; icon: ReactNode; group: Group }[] = [
   { id: 'security', icon: <ShieldAlert />, group: 'operate' },
   { id: 'analytics', icon: <ChartColumn />, group: 'insight' },
   { id: 'audit', icon: <BookOpen />, group: 'insight' },
-  { id: 'metrics', icon: <LineChart />, group: 'insight' },
+  { id: 'charts', icon: <LineChart />, group: 'insight' },
 ];
 
 const GROUPS: Group[] = ['now', 'operate', 'insight'];
@@ -97,7 +108,9 @@ const CORE_SECTIONS = new Set<Section>(['meetings', 'maintenance', 'nodes', 'aud
 
 /** Маршрут — первый сегмент пути (`/nodes`, `/jobs/abc`); шлюз отдаёт `admin.html` на любой путь. */
 export function parseRoute(pathname: string): { section: Section; rest: string[] } {
-  const [first = '', ...rest] = pathname.split('/').filter(Boolean);
+  const [raw = '', ...rest] = pathname.split('/').filter(Boolean);
+  // «Метрики и журналы» стали «Графиками»: старые закладки `/metrics` ведут туда же.
+  const first = raw === 'metrics' ? 'charts' : raw;
   const section = SECTIONS.some((s) => s.id === first) ? (first as Section) : 'overview';
   return { section, rest };
 }
@@ -311,19 +324,31 @@ function Shell({ me }: { me: Me }) {
     </nav>
   );
 
+  // Исполнитель по машинам: где команды идут вживую, а где — только пробный прогон (у `main` пульт живёт на той же
+  // машине, SSH к себе нет). Раньше метка «Вживую: msk» молчала про `main`, и «Выкатить» на нём казалось настоящим.
+  const liveIds = live ? me.executor.sshMachines : [];
+  const dryIds = (machines.data ?? []).map((m) => m.id).filter((id) => !liveIds.includes(id));
   const executor = (
     <span
       className="admin-executor"
       data-live={live || undefined}
-      title={
-        live ? `${text.app.executorLiveHint} ${me.executor.sshMachines.join(', ')}` : text.app.executorHint
-      }
+      title={[
+        liveIds.length ? `${text.app.executorLiveHint} ${liveIds.join(', ')}.` : '',
+        dryIds.length || !live ? text.app.executorHint : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
     >
       <span className="admin-executor__dot" aria-hidden="true" />
       {live ? (
         <span>
-          {text.app.executorLive}
-          <span className="admin-executor__machines">: {me.executor.sshMachines.join(', ')}</span>
+          {text.app.executorLive}: {liveIds.join(', ')}
+          {dryIds.length > 0 && (
+            <span className="admin-executor__dry">
+              {' '}
+              · {text.app.executorDryShort}: {dryIds.join(', ')}
+            </span>
+          )}
         </span>
       ) : (
         <span>{text.app.executorDry}</span>
@@ -368,7 +393,7 @@ function Shell({ me }: { me: Me }) {
         <Select value={machine?.id ?? ''} onChange={(event) => setMachine(event.target.value)}>
           {withCore.map((m) => (
             <option key={m.id} value={m.id}>
-              {m.product ? `${m.title} · ${m.product}` : m.title}
+              {machineLabel(m)}
             </option>
           ))}
         </Select>
@@ -384,11 +409,14 @@ function Shell({ me }: { me: Me }) {
       </a>
       {!phone && (
         <aside className="admin-rail" aria-label={text.app.navigation}>
-          <div className="admin-rail__brand">
-            <Brand />
+          {/* Колонка тянется на всю высоту страницы, а содержимое липнет к окну: фон не обрывается на длинных экранах. */}
+          <div className="admin-rail__inner">
+            <div className="admin-rail__brand">
+              <Brand />
+            </div>
+            <div className="admin-rail__scroll">{nav('rail')}</div>
+            <div className="admin-rail__foot">{account}</div>
           </div>
-          <div className="admin-rail__scroll">{nav('rail')}</div>
-          <div className="admin-rail__foot">{account}</div>
         </aside>
       )}
       <div className="admin-frame">
@@ -518,7 +546,7 @@ function Screen({ route, console }: { route: { section: Section; rest: string[] 
       return <Audit console={console} />;
     case 'security':
       return <Security console={console} />;
-    case 'metrics':
-      return <Metrics />;
+    case 'charts':
+      return <Charts console={console} />;
   }
 }

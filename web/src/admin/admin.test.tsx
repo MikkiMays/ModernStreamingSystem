@@ -311,8 +311,8 @@ describe('пульт флота', () => {
     fireEvent.click(screen.getByRole('link', { name: text.nav.meetings }));
     // Выбор машины-контекста — только машины с учётными данными ядра.
     const picker = await screen.findByRole('combobox', {}, { timeout: 10_000 });
-    expect(picker).toHaveDisplayValue('A');
-    expect(screen.queryByRole('option', { name: 'meet · cord.online' })).toBeNull();
+    expect(picker).toHaveDisplayValue('a · стенд и пульт');
+    expect(screen.queryByRole('option', { name: 'meet · ядро продукта · cord.online' })).toBeNull();
   });
 
   it('экран задачи показывает план сухого прогона и опрашивает хвост', async () => {

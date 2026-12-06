@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Plus, Server } from 'lucide-react';
-import { Button, Dialog, Field, Flag, Input, Switch, useToast } from '../../ui/kit';
+import { Button, Dialog, Field, Flag, Input, Switch, useToast } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type AddServerPlan, type Job, type NodesView, type RegistryNode } from '../api';
 import type { Console } from '../AdminApp';

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Button, Field, Input, Switch } from '../../ui/kit';
+import { Button, Field, Input, Switch } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type Job, type Machine } from '../api';
 import type { Console } from '../AdminApp';

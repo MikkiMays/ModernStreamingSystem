@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
-import { Button, Segmented } from '../../ui/kit';
+import { Button } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet } from '../api';
 import type { Console } from '../AdminApp';
@@ -8,7 +8,7 @@ import { BarList, Block, DataTable, Kpi, Kpis, fmt, type Column } from '../analy
 import { word } from '../analytics/sections';
 import type { Quality, Report, Traffic } from '../analytics/types';
 import { coreOf, useEnvironment } from '../environment';
-import { Empty, ErrorLine, Skeleton, duration } from '../parts';
+import { Empty, ErrorLine, Skeleton, duration, EnvironmentChoice } from '../parts';
 import { isoDay } from './Analytics';
 import '../analytics/charts.css';
 import './overview.css';
@@ -45,7 +45,7 @@ const DAYS = 7;
  * к нам помимо людей. Числа недели — из аналитики (`insight`), блокировки и щит — из ядра выбранной среды.
  */
 export function Security({ console }: { console: Console }) {
-  const [environment, setEnvironment] = useEnvironment();
+  const [environment, setEnvironment, environments] = useEnvironment(console.machines);
   const client = useQueryClient();
   const core = coreOf(console.machines, environment);
   const to = new Date();
@@ -79,22 +79,11 @@ export function Security({ console }: { console: Console }) {
     mutationFn: (id: string) => fleet.delete(`/core/${core!.id}/blocks/${id}`),
     onSettled: () => client.invalidateQueries({ queryKey: ['security'] }),
   });
-  const environments = (
-    <Segmented
-      size="sm"
-      aria-label={text.analytics.environment}
-      value={environment}
-      onValueChange={setEnvironment}
-      options={[
-        { value: 'product', label: text.pulse.environments.product },
-        { value: 'dev', label: text.pulse.environments.dev },
-      ]}
-    />
-  );
+  const choice = <EnvironmentChoice value={environment} onChange={setEnvironment} available={environments} />;
   if (!core)
     return (
       <div className="an">
-        <div className="an-bar">{environments}</div>
+        <div className="an-bar">{choice}</div>
         <Empty>{text.analytics.noCore}</Empty>
       </div>
     );
@@ -140,7 +129,7 @@ export function Security({ console }: { console: Console }) {
   return (
     <div className="an">
       <div className="an-bar">
-        {environments}
+        {choice}
         <span className="an-bar__meta">{t.period(DAYS)}</span>
       </div>
       {server.error && <ErrorLine error={server.error} onRetry={() => void server.refetch()} />}

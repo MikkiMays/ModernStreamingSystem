@@ -206,7 +206,8 @@ describe('каркас пульта R220', () => {
     expect(grafana).toHaveAttribute('rel', 'noopener noreferrer');
     expect(document.title).toBe(`${text.nav.overview} — ${text.app.title}`);
     // Исполнитель виден всегда: вживую — с машинами.
-    expect(screen.getByText(text.app.executorLive).closest('.admin-executor')).toHaveTextContent('meet, b');
+    const executor = document.querySelector('.admin-executor')!;
+    await waitFor(() => expect(executor).toHaveTextContent(`${text.app.executorLive}: meet, b`));
   });
 
   it('переход по разделу: адрес, заголовок вкладки и фокус на заголовок раздела; выбор ядра — только у разделов ядра', async () => {
@@ -218,7 +219,7 @@ describe('каркас пульта R220', () => {
     await waitFor(() => expect(location.pathname).toBe(sectionPath('meetings')));
     expect(document.title).toBe(`${text.nav.meetings} — ${text.app.title}`);
     expect(screen.getByRole('heading', { level: 1, name: text.nav.meetings })).toHaveFocus();
-    expect(await screen.findByRole('combobox')).toHaveDisplayValue('meet · cord.online');
+    expect(await screen.findByRole('combobox')).toHaveDisplayValue('meet · ядро продукта · cord.online');
   });
 
   it('тема пульта: три значка, выбор ставит data-theme и помнится', async () => {

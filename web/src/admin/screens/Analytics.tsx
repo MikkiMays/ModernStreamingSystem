@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
-import { HintIcon, Segmented } from '../../ui/kit';
+import { HintIcon, Segmented } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { FleetError, fleet } from '../api';
 import type { Console } from '../AdminApp';
 import { coreOf, useEnvironment } from '../environment';
-import { Empty, ErrorLine, Skeleton } from '../parts';
+import { Empty, ErrorLine, Skeleton, EnvironmentChoice } from '../parts';
 import { BarList, Block, DataTable, Kpi, Kpis, TimeSeries, fmt, type Column } from '../analytics/charts';
 import {
   AcquisitionSection,
@@ -98,7 +98,7 @@ function writeQuery(query: Query): void {
  * величин — подсказками у плиток (`docs/architecture/analytics-v2.md` §8).
  */
 export function Analytics({ console }: { console: Console }) {
-  const [environment, setEnvironment] = useEnvironment();
+  const [environment, setEnvironment, environments] = useEnvironment(console.machines);
   const [query, setQueryState] = useState<Query>(readQuery);
   const setQuery = useCallback((patch: Partial<Query>) => {
     setQueryState((current) => {
@@ -139,16 +139,7 @@ export function Analytics({ console }: { console: Console }) {
   return (
     <div className="an">
       <div className="an-bar">
-        <Segmented
-          size="sm"
-          aria-label={t.environment}
-          value={environment}
-          onValueChange={setEnvironment}
-          options={[
-            { value: 'product', label: text.pulse.environments.product },
-            { value: 'dev', label: text.pulse.environments.dev },
-          ]}
-        />
+        <EnvironmentChoice value={environment} onChange={setEnvironment} available={environments} />
         <Segmented
           size="sm"
           aria-label={t.period}

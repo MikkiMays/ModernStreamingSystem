@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { Flag, PHONE_QUERY, Switch, useMediaQuery } from '../../ui/kit';
+import { Flag, PHONE_QUERY, Switch, useMediaQuery } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type Live as LiveData, type LiveHistory, type LiveMachine, type LiveRoom } from '../api';
 import { Meter, Sparkline } from '../charts';

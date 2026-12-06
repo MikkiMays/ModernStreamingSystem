@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { BookOpen, Download, LogOut } from 'lucide-react';
-import { Button, Field, Input, Select, Tab, TabList, TabPanel, Tabs } from '../../ui/kit';
+import { Button, Field, Input, Select, Tab, TabList, TabPanel, Tabs } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type AuditRow, type Session } from '../api';
 import type { Console } from '../AdminApp';

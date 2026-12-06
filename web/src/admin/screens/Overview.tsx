@@ -10,7 +10,7 @@ import {
   TriangleAlert,
   Unplug,
 } from 'lucide-react';
-import { Segmented } from '../../ui/kit';
+import { Segmented } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import {
   fleet,
@@ -37,7 +37,7 @@ import {
   type MapPath,
   type MapTint,
 } from '../fleet-map/FleetMap';
-import { Empty, ErrorLine, Skeleton, duration, iso, plural } from '../parts';
+import { Empty, ErrorLine, Skeleton, duration, iso, plural, EnvironmentChoice } from '../parts';
 import './overview.css';
 import { LIVE_HISTORY_KEY, POLL } from '../polling';
 
@@ -279,7 +279,7 @@ function people(machines: LiveMachine[]): number | null {
 }
 
 export function Overview({ console }: { console: Console }) {
-  const [environment, setEnvironment] = useEnvironment();
+  const [environment, setEnvironment, environments] = useEnvironment(console.machines);
   const [metric, setMetric] = useState<MapMetric>('mem');
   const [tint, setTint] = useState<MapTint>('load');
   const [path, setPathState] = useState<MapPath>(readPath);
@@ -352,16 +352,7 @@ export function Overview({ console }: { console: Console }) {
           <strong>{state.data ? t.state[level] : text.app.loading}</strong>
           {current?.reason && <span>{current.reason}</span>}
         </span>
-        <Segmented
-          aria-label={text.app.machine}
-          size="sm"
-          value={environment}
-          onValueChange={setEnvironment}
-          options={[
-            { value: 'product', label: t.environments.product },
-            { value: 'dev', label: t.environments.dev },
-          ]}
-        />
+        <EnvironmentChoice value={environment} onChange={setEnvironment} available={environments} />
       </header>
       {state.error && <ErrorLine error={state.error} onRetry={() => void state.refetch()} />}
 

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { UserRound, Users } from 'lucide-react';
-import { Button, Field, Input, Switch, Tab, TabList, TabPanel, Tabs } from '../../ui/kit';
+import { Button, Field, Input, Switch, Tab, TabList, TabPanel, Tabs } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import {
   fleet,

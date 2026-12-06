@@ -11,7 +11,7 @@ import {
   Select,
   Textarea,
   useMediaQuery,
-} from '../../ui/kit';
+} from '../kit';
 import { text } from '../../i18n/admin/ru';
 import {
   fleet,

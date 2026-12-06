@@ -3,8 +3,10 @@ import { text } from '../../i18n/admin/ru';
 import { DASHBOARDS, dashboardUrl, NEW_TAB } from '../grafana';
 import { Panel } from '../parts';
 
-/** «Метрики и журналы» (R220): долгие ряды и журналы — в Grafana пульта; все дашборды — ссылками в новую вкладку. */
-export function Metrics() {
+import type { Console } from '../AdminApp';
+
+/** «Графики»: ряды службы аналитики по дням и ссылки на Grafana пульта (долгие ряды машин и журналы). */
+export function Charts(_: { console: Console }) {
   return (
     <div className="admin-stack">
       <GrafanaPanel />

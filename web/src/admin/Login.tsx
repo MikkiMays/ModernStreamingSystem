@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { Button, Field, Input } from '../ui/kit';
+import { Button, Field, Input } from './kit';
 import { text } from '../i18n/admin/ru';
 import { FleetError, failureText, fleet } from './api';
 

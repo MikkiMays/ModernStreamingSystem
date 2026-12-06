@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ClipboardList, Copy, RotateCcw, Square } from 'lucide-react';
-import { Button, useToast } from '../../ui/kit';
+import { Button, useToast } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type Job, type JobLine } from '../api';
 import type { Console } from '../AdminApp';

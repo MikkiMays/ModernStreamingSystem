@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ToastProvider, useToast } from '../ui/kit';
+import { ToastProvider, useToast } from './kit';
 import { TOAST_LABELS } from './AdminApp';
 
 /**
