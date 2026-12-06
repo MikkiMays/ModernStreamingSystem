@@ -583,6 +583,17 @@ describe('экраны пульта R209/R210/R215', () => {
     ).toBeEnabled();
   }, 30_000);
 
+  it('«Выкатки»: без SSH — «Пробная выкатка…» и плашка о пробном прогоне до нажатия', async () => {
+    history.replaceState(null, '', '/deploys');
+    serve(routes);
+    render(<AdminApp />);
+    expect(
+      (await screen.findAllByRole('button', { name: text.deploys.deployDry }, { timeout: 10_000 })).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: text.deploys.deploy })).toBeNull();
+    expect(screen.getAllByRole('note').some((n) => n.textContent?.includes('пробный прогон'))).toBe(true);
+  }, 30_000);
+
   it('«Безопасность»: щит, действующие блокировки со снятием, отказы защиты и роботы за неделю', async () => {
     history.replaceState(null, '', '/security');
     const calls = serve(routes);

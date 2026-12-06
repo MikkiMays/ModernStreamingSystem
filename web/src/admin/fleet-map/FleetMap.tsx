@@ -331,7 +331,7 @@ export function FleetMap({
   }, [path.machine, path.container, onPath]);
 
   return (
-    <div className="fleet-map">
+    <div className="fleet-map" data-stacked={stacked || undefined}>
       <nav className="fleet-map__path" aria-label={t.title}>
         <button type="button" onClick={() => onPath({})} disabled={!path.machine}>
           {t.root}

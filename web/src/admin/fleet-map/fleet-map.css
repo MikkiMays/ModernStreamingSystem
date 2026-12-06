@@ -368,3 +368,12 @@
   font-size: 11px;
   text-overflow: clip;
 }
+
+/* Машины столбцом (узкая карта): высота — по машинам, а не по рамке экрана, иначе нижняя наезжала на соседей. */
+.fleet-map[data-stacked] {
+  height: auto;
+}
+
+.pulse__map:has(.fleet-map[data-stacked]) {
+  height: auto;
+}
