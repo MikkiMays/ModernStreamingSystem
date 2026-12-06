@@ -2243,6 +2243,95 @@ describe('navigator.connection: повод посмотреть, а не сви�
   });
 });
 
+/*
+  Смена типа сети — признак, а не повод (задача 7). `navigator.connection.type` есть в Chrome на Android: если
+  `change` пришёл с другим типом, чем прошлый известный (оба определены), — это смена сети, как подтверждённый
+  отпечаток: сторож пути разбужен, смена помнится NETWORK_CHANGE_WATCH_MS, resume — только если путь не жив.
+  `change` без смены типа — по-прежнему лишь повод перечитать адреса.
+*/
+describe('navigator.connection.type: смена типа сети — признак', () => {
+  const typed = (type: string | undefined) => {
+    const connection = stubConnection() as EventTarget & { type?: string };
+    connection.type = type;
+    return connection;
+  };
+
+  it('wifi → cellular при мёртвом пути — resume сразу, сторож пути разбужен', async () => {
+    const connection = typed('wifi');
+    const { media, polls, wake, resume } = pathFixture();
+    try {
+      await polls(3, { keepalives: 1 });
+      await polls(STUN_DEAD_POLLS);
+      expect(resume).not.toHaveBeenCalled();
+      connection.type = 'cellular';
+      connection.dispatchEvent(new Event('change'));
+      expect(wake).toHaveBeenCalledWith('network', expect.any(Number));
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith('signal-reconnect');
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('wifi → cellular при живом пути — ни одного resume; умер путь в окне — один', async () => {
+    const connection = typed('wifi');
+    const { media, polls, wake, resume } = pathFixture();
+    try {
+      await polls(3, { rtp: 1_000, keepalives: 1 });
+      connection.type = 'cellular';
+      connection.dispatchEvent(new Event('change'));
+      expect(wake).toHaveBeenCalledWith('network', expect.any(Number));
+      await polls(10, { rtp: 1_000, keepalives: 1 });
+      expect(resume).not.toHaveBeenCalled();
+      // Новая смена, и путь умер внутри окна: resume один — той же памятью, что у отпечатка сетей.
+      connection.type = 'wifi';
+      connection.dispatchEvent(new Event('change'));
+      await polls(STUN_DEAD_POLLS - 1);
+      expect(resume).not.toHaveBeenCalled();
+      await polls(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      await polls(10);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('тип тот же или не определён — поведение прежнее: ни сторожа, ни resume при мёртвом пути', async () => {
+    const connection = typed('wifi');
+    const { media, polls, wake, resume } = pathFixture();
+    try {
+      await polls(3, { keepalives: 1 });
+      await polls(STUN_DEAD_POLLS);
+      connection.dispatchEvent(new Event('change'));
+      // Тип пропал, потом вернулся тем же: сравнивается с последним известным.
+      connection.type = undefined;
+      connection.dispatchEvent(new Event('change'));
+      connection.type = 'wifi';
+      connection.dispatchEvent(new Event('change'));
+      await polls(2);
+      expect(wake).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+    const unknown = typed(undefined);
+    const f = pathFixture();
+    try {
+      await f.polls(3, { keepalives: 1 });
+      await f.polls(STUN_DEAD_POLLS);
+      unknown.dispatchEvent(new Event('change'));
+      unknown.type = 'cellular';
+      unknown.dispatchEvent(new Event('change'));
+      await f.polls(2);
+      expect(f.wake).not.toHaveBeenCalled();
+      expect(f.resume).not.toHaveBeenCalled();
+    } finally {
+      f.media.dispose();
+    }
+  });
+});
+
 /**
  * Переподключается только сигнал (R151): пока путь жив (`pathAlive`), это не потеря — встреча продолжается, и
  * каждый опрос статистики перепроверяет путь. Тихая встреча — тоже живой путь: байт RTP нет, а STUN выбранной

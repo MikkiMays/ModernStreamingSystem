@@ -283,8 +283,8 @@ export const HANDED_MICROPHONE_MS = 15_000;
 export const BLOCKED_RETRY_MS = 5_000;
 
 /** Network Information API: есть в Chrome и браузерах на Chromium, нет в Safari и Firefox. */
-function connection(): EventTarget | undefined {
-  return (navigator as Navigator & { connection?: EventTarget }).connection;
+function connection(): (EventTarget & { type?: string }) | undefined {
+  return (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection;
 }
 /**
  * Свой `AudioContext` для звука собеседников, а не созданный SDK.
@@ -794,6 +794,8 @@ export class MediaSession {
   private lastTransportKeepalives = new Map<string, number>();
   /** Когда отпечаток сетей подтвердил смену (`watchNetworks`); `null` — помнить нечего. */
   private networkChangedAt: number | null = null;
+  /** Последний известный тип сети (`navigator.connection.type`, Chrome на Android); `undefined` — не знаем. */
+  private connectionType: string | undefined;
   /** Молчание пути при живом соединении (`silence-watch.ts`): по STUN-счётчикам пары, не по RTP. */
   private silence = new SilenceWatch();
   /** Куда подключено текущее соединение SFU — чтобы переезд на тот же адрес ничего не рвал. */
@@ -983,6 +985,7 @@ export class MediaSession {
     // и до, и после «в сети». Но то же событие он шлёт и на новую оценку скорости, поэтому это повод
     // посмотреть, а не знак (`connectionChanged`). Safari такого события не знает — там путь возвращает
     // `pathRetry`.
+    this.connectionType = connection()?.type;
     connection()?.addEventListener?.('change', this.connectionChanged);
     // Экран погас, браузер свёрнут или заморожен — и вернулся: см. «звонок в кармане» ниже.
     this.lifecycle = new PageLifecycle({ hidden: this.wentAway, returned: this.cameBack });
@@ -2097,13 +2100,24 @@ export class MediaSession {
    * Одно исключение — SDK уже сдался (`disconnected`): идёт окно восстановления или сеть не пропускает
    * звонок (R149). Живого сигнала нет, рвать нечего, и попытка сразу, как и раньше, — лишь наша же
    * очередная попытка раньше срока; resume в этом состоянии не бывает (`reconnect-plan.ts`).
+   *
+   * ЧТО ИЗМЕНИЛОСЬ (задача 7, 06.12.2026). Сменился тип сети (`type`, есть в Chrome на Android: `wifi` →
+   * `cellular`) — это уже признак, а не повод: оценка скорости тип не меняет. Такое событие идёт тем же путём,
+   * что подтверждённая смена отпечатка (`networksChanged`): сторож пути разбужен, смена помнится
+   * {@link NETWORK_CHANGE_WATCH_MS}, resume — только если путь не жив. Считается только смена между двумя
+   * известными и разными типами; тип не определён — как раньше, повод перечитать адреса.
    */
   private connectionChanged = () => {
     if (this.disposed) return;
+    const type = connection()?.type;
+    const typeChanged =
+      type !== undefined && this.connectionType !== undefined && type !== this.connectionType;
+    if (type !== undefined) this.connectionType = type;
     if (this.room.state === ConnectionState.Disconnected) {
       this.nudge('online');
       return;
     }
+    if (typeChanged && this.state.get().status === 'connected') this.networksChanged();
     this.localNetworks.expedite();
     // Опрос статистики и так зовёт слежку раз в 2 с — но только при статусе `connected`; здесь то же условие.
     if (this.state.get().status === 'connected') void this.watchNetworks();
@@ -2135,6 +2149,13 @@ export class MediaSession {
    */
   private async watchNetworks() {
     if (!(await this.localNetworks.changed(Date.now())) || this.disposed) return;
+    this.networksChanged();
+  }
+  /**
+   * Сеть устройства сменилась — по подтверждённому отпечатку (`watchNetworks`) или по типу сети
+   * (`connectionChanged`): сторож пути разбужен, смена помнится, resume — только если путь не жив.
+   */
+  private networksChanged() {
     this.pathRetry.wake('network', Date.now());
     this.networkChangedAt = Date.now();
     if (this.pathAlive()) console.info('[cord] у устройства сменились сети, путь жив — сигнал не трогаем');
