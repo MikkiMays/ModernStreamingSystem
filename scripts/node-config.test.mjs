@@ -334,3 +334,36 @@ test('порты медиа SFU узла — по его ядрам; --sfu-udp-p
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+// «Удалить узел» пульта (`node-config.mjs --node=<id> --remove`) ничего не удалял: флага не было, и запуск молча
+// перевыпускал файлы узла (найдено при переносе пульта, 06.12.2026).
+test('--remove takes the node out of the registry, the backbone and the metrics targets; the control node stays', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    await writeFile(join(directory, '.env'), ENV, { mode: 0o600 });
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
+    assert.equal(run('--node=hel', '--ip=203.0.113.7', '--mode=ip').status, 0);
+    assert.equal(run('--node=msk', '--ip=203.0.113.8', '--mode=ip').status, 0);
+    const targets = join(directory, 'infra/generated/scrape-nodes/hel.json');
+    await access(targets);
+
+    const removed = run('--node=hel', '--remove');
+    assert.equal(removed.status, 0, removed.stderr);
+    const registry = JSON.parse(await readFile(join(directory, 'infra/generated/nodes/registry.json'), 'utf8'));
+    assert.deepEqual(registry.nodes.map((n) => n.id), ['fra', 'msk']);
+    await assert.rejects(access(targets));
+    const backbone = await readFile(join(directory, 'infra/generated/backbone.json'), 'utf8');
+    assert.ok(!backbone.includes('hel.'), 'the backbone still routes to the removed node');
+    assert.ok(backbone.includes('msk.'));
+    assert.match(removed.stdout, /removed hel/);
+
+    const again = run('--node=hel', '--remove');
+    assert.notEqual(again.status, 0);
+    assert.match(again.stderr, /hel is not in/);
+    const control = run('--node=fra', '--remove');
+    assert.notEqual(control.status, 0);
+    assert.match(control.stderr, /control node/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile, readFile, access, chmod } from "node:fs/promises";
+import { mkdir, writeFile, readFile, access, chmod, rm } from "node:fs/promises";
 import { isIP } from "node:net";
 import { cpus } from "node:os";
 import { resolve } from "node:path";
@@ -27,6 +27,7 @@ import {
  *   node scripts/node-config.mjs --node=hel --refresh                 # перевыпуск файлов по nodes.json
  *   node scripts/node-config.mjs --node=hel --enabled=false           # дренаж: новых встреч на узел нет
  *   node scripts/node-config.mjs --control-id=fra --write-env         # только файлы A (CSP, NODE_ID, профиль)
+ *   node scripts/node-config.mjs --node=hel --remove                  # убрать узел: реестр, магистраль, цели метрик
  *
  * ЧТО ПИШЕТ. `infra/generated/nodes.json` — реестр узлов (его читает ядро, перечитывая раз в 10 с);
  * `infra/generated/nodes/<id>/` — всё, что уезжает на узел (`node.env` с общими секретами, `edge.json`,
@@ -121,9 +122,25 @@ if (args["uplink-mbps"] && !args.node) control.uplinkMbps = assertPositive("--up
 if (args.cores && !args.node) control.cores = assertPositive("--cores", args.cores);
 if (args["sfu-memory-mb"] && !args.node) control.sfuMemoryMb = assertPositive("--sfu-memory-mb", args["sfu-memory-mb"]);
 
+// ── Удаление узла (`--remove`, кнопка «Удалить узел» пульта) ──────────────────────────────────────
+// Запись реестра и цели метрик узла уходят; магистраль A ниже строится уже без него. Файлы узла
+// (`infra/generated/nodes/<id>/`) остаются: в них сертификат и `node.env`, их судьбу решает владелец. Сам узел на своей
+// машине не останавливается — ядро просто перестаёт ставить на него встречи (перечитывает реестр раз в 10 с).
+let removed = null;
+if (args.remove !== undefined) {
+  if (!args.node) throw new Error("--remove needs --node=<id>");
+  const id = assertNodeId(args.node);
+  if (id === control.id) throw new Error(`${id} is the control node: it cannot be removed`);
+  const at = registry.nodes.findIndex((n) => n.id === id);
+  if (at < 0) throw new Error(`Node ${id} is not in ${NODES_FILE}`);
+  registry.nodes.splice(at, 1);
+  await rm(`infra/generated/scrape-nodes/${id}.json`, { force: true });
+  removed = id;
+}
+
 // ── Медиаузел ─────────────────────────────────────────────────────────────────────────────────────
 let node = null;
-if (args.node) {
+if (args.node && !removed) {
   const id = assertNodeId(args.node);
   if (id === control.id) throw new Error(`${id} is the control node`);
   node = registry.nodes.find((n) => n.id === id);
@@ -280,6 +297,7 @@ if (args["write-env"]) {
   await writeFile(".env", text, { mode: 0o600 });
 }
 
+if (removed) console.log(`Node ${removed}: removed ${removed} from ${NODES_FILE} and its metrics targets; its files stay in infra/generated/nodes/${removed}/`);
 console.log(`Nodes: ${registry.nodes.map((n) => `${n.id}${n.control ? " (control)" : ""}${n.country ? ` ${n.country}` : ""}${n.enabled ? "" : " [drained]"}`).join(", ")}
 ${node ? `Node ${node.id}: ${node.mode} · ${node.rtcUrl} · twirp via ${node.internalUrl} · load via ${node.loadUrl} · ${node.uplinkMbps} Mbit/s, SFU ${node.sfuMemoryMb} MiB${node.cores ? `, ${node.cores} cores` : ""} · SFU UDP ${sfuUdpPort(nodeUdpPorts(node))} · files in ${resolve(`infra/generated/nodes/${node.id}`)}
 Firewall on node ${node.id} (backlog/bin/node.sh ${node.id} bootstrap or deploy applies it): ufw allow 7881/tcp, ufw allow ${sfuUdpRange(nodeUdpPorts(node), ":")}/udp, ufw allow 3478/udp` : ""}
