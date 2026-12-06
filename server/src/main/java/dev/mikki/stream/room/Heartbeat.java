@@ -113,7 +113,13 @@ public class Heartbeat {
       Clock clock,
       StreamProperties config,
       @Value("${stream.scheduling-enabled:true}") boolean scheduled) {
-    this(clock::millis, System::nanoTime, config.recoverySeconds() * 1000L, scheduled, scheduled);
+    this(
+        clock::millis,
+        System::nanoTime,
+        config.recoverySeconds() * 1000L,
+        scheduled,
+        scheduled,
+        TICK_MS);
   }
 
   /**
@@ -121,11 +127,24 @@ public class Heartbeat {
    * #tick}).
    */
   public Heartbeat(LongSupplier wall, LongSupplier monotonic, long windowMs) {
-    this(wall, monotonic, windowMs, true, false);
+    this(wall, monotonic, windowMs, true, false, TICK_MS);
+  }
+
+  /**
+   * Со своими часами и со своим потоком, который пишет пульс раз в {@code tickMs}, — для теста
+   * самого потока: часы ведёт тест, и ждать настоящие секунды не нужно (06.12.2026).
+   */
+  public Heartbeat(LongSupplier wall, LongSupplier monotonic, long windowMs, long tickMs) {
+    this(wall, monotonic, windowMs, true, true, tickMs);
   }
 
   private Heartbeat(
-      LongSupplier wall, LongSupplier monotonic, long windowMs, boolean watching, boolean ticking) {
+      LongSupplier wall,
+      LongSupplier monotonic,
+      long windowMs,
+      boolean watching,
+      boolean ticking,
+      long tickMs) {
     this.watching = watching;
     this.wall = wall;
     this.monotonic = monotonic;
@@ -140,7 +159,7 @@ public class Heartbeat {
                 thread.setDaemon(true);
                 return thread;
               });
-      ticker.scheduleWithFixedDelay(this::pulse, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS);
+      ticker.scheduleWithFixedDelay(this::pulse, tickMs, tickMs, TimeUnit.MILLISECONDS);
     } else ticker = null;
   }
 

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -575,18 +576,38 @@ class RecoveryAfterStallTest {
   }
 
   /**
-   * Настоящий пульс идёт сам, на своём потоке и по настоящим часам: за три с половиной секунды
-   * работы ядра простоя не видно. Расписание в тестах выключено, и больше этот поток не проверяет
-   * никто. С запуска — возобновление: срок, вышедший до него, действует ещё окно.
+   * Настоящий поток пульса идёт сам: за три с половиной секунды работы ядра простоя не видно.
+   * Расписание в тестах выключено, и больше этот поток не проверяет никто. С запуска —
+   * возобновление: срок, вышедший до него, действует ещё окно.
+   *
+   * <p>Часы ведёт тест, а поток пишет пульс раз в миллисекунду (06.12.2026): раньше тест спал три с
+   * половиной настоящих секунды и на занятой машине мог упасть. Каждый шаг часов — четверть
+   * секунды, и тест ждёт, пока поток запишет пульс уже после шага.
    */
   @Test
   void theRealTickerKeepsTheHeartbeatFresh() throws InterruptedException {
-    var real = new Heartbeat(Clock.systemUTC(), config, true);
+    var ticked = new AtomicLong();
+    LongSupplier wall =
+        () -> {
+          if ("heartbeat".equals(Thread.currentThread().getName())) ticked.incrementAndGet();
+          return now.get();
+        };
+    var real = new Heartbeat(wall, ticks::get, window(), 1);
     try {
-      long started = System.currentTimeMillis();
+      long started = now.get();
       assertThat(real.deadline(0, started)).isEqualTo(started + window());
-      Thread.sleep(Heartbeat.STALL_MS + 500);
-      assertThat(real.resumedAt(System.currentTimeMillis())).isEqualTo(started);
+      for (long passed = 0; passed < Heartbeat.STALL_MS + 500; passed += 250) {
+        long seen = ticked.get();
+        now.addAndGet(250);
+        ticks.addAndGet(250_000_000);
+        // Две записи после шага: первая могла начаться до него.
+        long until = System.nanoTime() + 5_000_000_000L;
+        while (ticked.get() < seen + 2) {
+          assertThat(System.nanoTime()).as("heartbeat thread ticks").isLessThan(until);
+          Thread.sleep(1);
+        }
+      }
+      assertThat(real.resumedAt(now.get())).isEqualTo(started);
     } finally {
       real.stop();
     }

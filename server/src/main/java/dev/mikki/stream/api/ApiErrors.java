@@ -63,9 +63,8 @@ public class ApiErrors {
             java.util.Map.of("retryAfter", 2)));
   }
 
-  // Тело multipart, которое не разобрать (нет границы), — ошибка клиента, а не 500: ядро multipart
-  // не
-  // принимает вовсе (05.12.2026, задача 7).
+  // Тело multipart, которое не разобрать (нет границы), — ошибка клиента, а не 500: ядро
+  // multipart не принимает вовсе (05.12.2026, задача 7).
   @ExceptionHandler({
     MethodArgumentNotValidException.class,
     IllegalArgumentException.class,
