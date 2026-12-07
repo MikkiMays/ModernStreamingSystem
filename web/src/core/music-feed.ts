@@ -59,6 +59,8 @@ export class MusicFeed {
   private lostTimer: ReturnType<typeof setTimeout> | undefined;
   /** Неудач подряд. */
   private failures = 0;
+  /** Ждут следующего ответа службы ({@link kick}). */
+  private waiters: ((fresh: boolean) => void)[] = [];
   private disposed = false;
 
   constructor(private api: Pick<MusicApi, 'state'>) {}
@@ -107,11 +109,34 @@ export class MusicFeed {
     void this.poll();
   }
 
+  /**
+   * Спросить службу сейчас — после сна машины. Запрос, начатый до сна, мог повиснуть на мёртвом соединении до
+   * своего срока (25 с), и всё это время лента говорила бы «играет», хотя во сне музыку могли поставить на паузу.
+   * Висящий запрос обрывается, новый идёт с той же ревизией, но без ожидания: служба отвечает сразу. Ответ —
+   * `true` со следующим ответом службы, каким бы он ни был (остановленная лента спросит, когда снова понадобится);
+   * `false` — встреча кончилась.
+   */
+  kick(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    const fresh = new Promise<boolean>((resolve) => this.waiters.push(resolve));
+    if (this.running) {
+      // Ответ оборванного запроса уже не в счёт — ни состоянием, ни неудачей.
+      this.run++;
+      this.request?.abort();
+      this.request = null;
+      void this.poll(true);
+    }
+    return fresh;
+  }
+
   /** Конец встречи: запрос отменён, таймеров не остаётся, дальше лента не просыпается. */
   dispose(): void {
     if (this.disposed) return;
     this.stop();
     this.disposed = true;
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const resolve of waiters) resolve(false);
   }
 
   private sync(): void {
@@ -139,29 +164,30 @@ export class MusicFeed {
     this.alive.set(true);
   }
 
-  private async poll(): Promise<void> {
+  /** `now` — ответ нужен сразу, без ожидания смены ревизии ({@link kick}). */
+  private async poll(now = false): Promise<void> {
     const run = this.run;
     clearTimeout(this.timer);
     this.timer = undefined;
     const known = this.state.get();
     const after = known?.revision ?? 0;
+    // Состояния ещё нет — ответ нужен сразу; дальше — ждать смены ревизии.
+    const seconds = known && !now ? MUSIC_WAIT_S : 0;
     const request = new AbortController();
     this.request = request;
     const startedAt = Date.now();
     let pause: number;
     try {
-      // Состояния ещё нет — ответ нужен сразу; дальше — ждать смены ревизии.
-      const answer = await this.api.state({
-        after,
-        seconds: known ? MUSIC_WAIT_S : 0,
-        signal: request.signal,
-      });
+      const answer = await this.api.state({ after, seconds, signal: request.signal });
       if (run !== this.run) return;
       this.take(answer, after);
       this.succeeded();
-      // Служба постарше (без `clock`) параметров опроса не знает и отвечает сразу: не чаще прежнего опроса.
+      this.answered();
+      // Служба постарше (без `clock`) параметров опроса не знает и отвечает сразу: не чаще прежнего опроса. Ответ
+      // на вопрос без ожидания быстр у любой службы — о ней он ничего не говорит.
       const elapsed = Date.now() - startedAt;
-      const waited = 'clock' in answer && (elapsed >= FAST_ANSWER_MS || answer.revision !== after);
+      const waited =
+        'clock' in answer && (seconds === 0 || elapsed >= FAST_ANSWER_MS || answer.revision !== after);
       pause = Math.max(0, (waited ? MUSIC_GAP_MS : MUSIC_POLL_MS) - elapsed);
     } catch {
       if (run !== this.run) return;
@@ -197,6 +223,13 @@ export class MusicFeed {
     this.failed.set(false);
     this.misses.set(0);
     this.alive.set(true);
+  }
+
+  /** Ответ службы — тем, кто его ждал ({@link kick}). */
+  private answered(): void {
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const resolve of waiters) resolve(true);
   }
 
   private failedOnce(): void {

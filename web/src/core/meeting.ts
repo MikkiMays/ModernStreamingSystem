@@ -182,6 +182,8 @@ export class Meeting {
       this.music.alive.subscribe(this.syncMusic),
       this.music.failed.subscribe(this.syncMusic),
     );
+    // Плеер проснулся вместе с машиной: лента спрашивает службу сейчас, а не ждёт висящий запрос.
+    this.media.refreshMusicFeed = () => this.music.kick();
     // Сводка приёма раз в 10 с — в метры ядра; отказ ядра (предел, обновление) ничего не меняет.
     this.media.onRxQuality = (summary) => void this.api.quality(summary).catch(() => {});
     this.control = new ControlChannel(this.api, this.accept, this.event, this.resolveRevocation);

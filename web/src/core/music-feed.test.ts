@@ -365,6 +365,107 @@ describe('лента музыки', () => {
     feed.dispose();
   });
 
+  /*
+    Сон машины: запрос, начатый до сна, висит на мёртвом соединении до своего срока (25 с), а лента всё это время
+    говорит «играет», хотя во сне музыку могли поставить на паузу. Плеер, заметив сон, просит ленту спросить службу
+    сейчас (`kick`): прежний запрос обрывается, новый — с той же ревизией и без ожидания, служба отвечает сразу.
+  */
+  describe('спросить сейчас (после сна)', () => {
+    it('обрывает висящий запрос и спрашивает сразу, без ожидания; обрыв — не неудача; дальше — долгий опрос', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.setPresent(true);
+      calls[0]!.resolve(state(4));
+      await answered();
+      const hanging = calls[1]!;
+      expect(hanging.wait).toMatchObject({ after: 4, seconds: MUSIC_WAIT_S });
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      expect(hanging.wait!.signal.aborted).toBe(true);
+      expect(calls).toHaveLength(3);
+      expect(calls[2]!.wait).toMatchObject({ after: 4, seconds: 0 });
+      hanging.reject(new DOMException('aborted', 'AbortError'));
+      await flush();
+      expect(feed.failed.get()).toBe(false);
+      expect(feed.misses.get()).toBe(0);
+      expect(fresh).not.toHaveBeenCalled();
+      // Во сне поставили паузу: ответ сразу с новой ревизией.
+      const paused = state(5, { paused: true, status: 'paused' });
+      calls[2]!.resolve(paused);
+      await flush();
+      expect(feed.state.get()).toBe(paused);
+      expect(fresh).toHaveBeenCalledWith(true);
+      // Ответ без ожидания — не признак службы без долгого опроса: следующий запрос — обычный долгий.
+      await answered();
+      expect(calls).toHaveLength(4);
+      expect(calls[3]!.wait).toMatchObject({ after: 5, seconds: MUSIC_WAIT_S });
+      feed.dispose();
+    });
+
+    it('ответ той же ревизии — тоже свежий: промис исполняется, долгий опрос встаёт через MUSIC_GAP_MS', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.accept(state(4));
+      feed.setPresent(true);
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      calls.at(-1)!.resolve(state(4));
+      await flush();
+      expect(fresh).toHaveBeenCalledWith(true);
+      const asked = calls.length;
+      await vi.advanceTimersByTimeAsync(MUSIC_GAP_MS - 1);
+      expect(calls).toHaveLength(asked);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(asked + 1);
+      expect(calls.at(-1)!.wait).toMatchObject({ after: 4, seconds: MUSIC_WAIT_S });
+      feed.dispose();
+    });
+
+    it('ждёт паузы после неудачи — спрашивает сразу; неудача — промис ждёт следующего ответа', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.accept(state(4));
+      feed.setPresent(true);
+      calls[0]!.reject(new TypeError('offline'));
+      await flush();
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.wait).toMatchObject({ after: 4, seconds: 0 });
+      // Сеть после сна ещё не поднялась: свежего ответа нет, лента повторяет по своему расписанию.
+      calls[1]!.reject(new TypeError('offline'));
+      await flush();
+      expect(fresh).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(calls).toHaveLength(3);
+      calls[2]!.resolve(state(4));
+      await flush();
+      expect(fresh).toHaveBeenCalledWith(true);
+      // Пауз между повторами kick не множит: таймер — только следующий запрос.
+      expect(vi.getTimerCount()).toBe(1);
+      feed.dispose();
+    });
+
+    it('лента остановлена — промис ждёт её ответа, когда она снова нужна; конец встречи — false', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      expect(calls).toHaveLength(0);
+      feed.setPresent(true);
+      calls[0]!.resolve(state(2));
+      await flush();
+      expect(fresh).toHaveBeenCalledWith(true);
+      const late = vi.fn();
+      void feed.kick().then(late);
+      feed.dispose();
+      await flush();
+      expect(late).toHaveBeenCalledWith(false);
+      await expect(feed.kick()).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   it('подписчик остановил ленту прямо в ответе — цикл не продолжается', async () => {
     const { api, calls } = service();
     const feed = new MusicFeed(api);

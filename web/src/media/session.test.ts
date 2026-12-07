@@ -4202,6 +4202,21 @@ describe('музыка локально', () => {
     }
   });
 
+  it('после сна плеер просит встречу спросить ленту сейчас; встреча не подключила ленту — просить некого', () => {
+    const { media } = musicRoom();
+    try {
+      const deps = (media.music as unknown as { deps: MusicPlayerDeps }).deps;
+      expect(deps.refreshFeed!()).toBeNull();
+      const fresh = Promise.resolve(true);
+      const refresh = vi.fn(() => fresh);
+      media.refreshMusicFeed = refresh;
+      expect(deps.refreshFeed!()).toBe(fresh);
+      expect(refresh).toHaveBeenCalledOnce();
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('жест «Включить звук» снимает отказ автозапуска плеера — в самом обработчике', () => {
     const { media } = musicRoom();
     Object.assign(media.room, { startAudio: vi.fn(async () => {}) });

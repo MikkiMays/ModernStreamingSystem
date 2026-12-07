@@ -570,8 +570,15 @@ export class MediaSession {
     context: this.audioContext,
     serverNow: () => this.musicClock.now(),
     resync: () => this.musicClock.resync(),
+    refreshFeed: () => this.refreshMusicFeed?.() ?? null,
     onMode: (mode) => this.musicModeChanged(mode),
   });
+  /**
+   * «Спроси службу музыки сейчас» — встреча подключает свою ленту (`MusicFeed.kick`). Зовёт плеер, заметив сон
+   * машины: запрос ленты, начатый до сна, мог повиснуть на мёртвом соединении. Промис исполняется со следующим
+   * ответом ленты.
+   */
+  refreshMusicFeed: (() => Promise<boolean>) | null = null;
   /**
    * Как этот слушатель слышит музыку: `idle` — музыки во встрече нет; `local` — с устройства, бот заглушён;
    * `live` — живой дорожкой бота (платформа не та, рычаг `live`, откат плеера, служба постарше).
