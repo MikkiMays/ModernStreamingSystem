@@ -11,7 +11,7 @@ import type { MusicPlayerState } from '../../media/music-player';
 import { IntegrationBarSlot } from '../IntegrationBar';
 import { StageOverlay } from '../StageOverlay';
 import { MusicFeed } from '../../core/music-feed';
-import { MusicApi } from '../../core/services';
+import { MUSIC_PUBLISHER_LEAD_MS, MusicApi } from '../../core/services';
 
 /*
   Музыка поверх звонка (R31): идёт игра, музыки нет — «Включить музыку»; играет — мини-плеер с ⏮ ⏯ ⏭;
@@ -269,9 +269,9 @@ describe('мини-плеер', () => {
   };
 
   /*
-    Часы службы уже учитывают запас живой дорожки: издатель стартует на `LEAD_MS` (1,5 с) раньше общего момента,
-    и эту фору съедают его запас (0,5 с) и буфер слушателя (0,6 с) — `music.py`, `playback.LEAD_MS`. Вычесть запас
-    ещё раз — игла на 0,6–1 с позади звука.
+    Часы службы уже учитывают запас живой дорожки: издатель идёт впереди часов на свою фору
+    (`playback.PUBLISHER_LEAD_MS`, 0,9 с), и её съедают запуск ffmpeg, сеть и буфер слушателя (0,6 с). Вычесть
+    запас ещё раз — игла на 0,6 с позади звука.
   */
   it('игла — по общим часам службы: и у живой дорожки с запасом 600 мс, и с устройства', async () => {
     const clock = { trackId: 'a', position: 30, anchor: 1_000_000, paused: false, url: null, next: null };
@@ -289,13 +289,14 @@ describe('мини-плеер', () => {
   });
 
   /*
-    Пока часы не сверены — позиция из ответа плюс прошедшее. У службы с часами издатель сообщает место, которое
-    идёт впереди часов на `LEAD_MS`, поэтому из неё вычитается фора, а не запас буфера: сверка кончилась — игла
-    не прыгает.
+    Пока часы не сверены — позиция из ответа плюс прошедшее. У службы с часами издатель идёт впереди часов на
+    свою фору (`playback.PUBLISHER_LEAD_MS`, 0,9 с — от команды до звука у слушателя живой дорожки), и сообщает
+    место впереди на столько же; из неё вычитается эта фора, а не запас буфера: сверка кончилась — игла не прыгает.
   */
-  it('часы не сверены — позиция издателя минус фора службы; сверились — игла на том же месте', async () => {
+  it('часы не сверены — позиция издателя минус его фора; сверились — игла на том же месте', async () => {
+    expect(MUSIC_PUBLISHER_LEAD_MS).toBe(900);
     const clock = { trackId: 'a', position: 30, anchor: 1_000_000, paused: false, url: null, next: null };
-    serve({ ...PLAYING, position: 31.5, clock });
+    serve({ ...PLAYING, position: 30.9, clock });
     let server: number | null = null;
     const started = Date.now();
     show(withMusic({ behindMs: 600, clockNow: () => server }));
