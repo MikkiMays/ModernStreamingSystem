@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   LIVE_DELAY_S,
+  landing,
   liveBack,
   liveStep,
   liveTarget,
+  locate,
   positionOf,
   spansAdStart,
   touchesAd,
@@ -30,7 +32,7 @@ describe('liveStep: что сделать с плеером на этом так
     expect(step(0)).toEqual({ kind: 'none' });
   });
 
-  it('до 3 с — скоростью: позади — 1,05, впереди — 0,95', () => {
+  it('общая секунда вне буфера: до 3 с — скоростью, позади — 1,05, впереди — 0,95', () => {
     expect(step(-2)).toEqual({ kind: 'rate', rate: 1.05 });
     expect(step(2)).toEqual({ kind: 'rate', rate: 0.95 });
     expect(step(-3)).toEqual({ kind: 'rate', rate: 1.05 });
@@ -55,6 +57,33 @@ describe('liveStep: что сделать с плеером на этом так
     expect(step(-2, { rateSafe: false })).toEqual({ kind: 'none' });
     expect(step(-5, { rateSafe: false })).toEqual({ kind: 'seek' });
     expect(step(-5, { rateSafe: false, inAdAhead: true })).toEqual({ kind: 'none' });
+  });
+
+  /*
+    Решение контролёра 07.12.2026: приоритет владельца — все на одной секунде. Перемотка внутри загруженного дешёвая,
+    поэтому место общей секунды в буфере — перемотка уже дальше 1 с, и у устройств без честной скорости тоже;
+    скорость — только 0,4…1 с.
+  */
+  it('общая секунда в буфере: дальше 1 с — перемотка в обе стороны, и без честной скорости тоже; ближе — скорость', () => {
+    const near = { buffered: true };
+    expect(step(-2, near)).toEqual({ kind: 'seek' });
+    expect(step(1.5, near)).toEqual({ kind: 'seek' });
+    expect(step(-2, { ...near, rateSafe: false })).toEqual({ kind: 'seek' });
+    expect(step(-0.8, near)).toEqual({ kind: 'rate', rate: 1.05 });
+    expect(step(0.8, near)).toEqual({ kind: 'rate', rate: 0.95 });
+    expect(step(-0.8, { ...near, rateSafe: false })).toEqual({ kind: 'none' });
+    // Правила рекламы и пауза между перемотками — те же.
+    expect(step(-2, { ...near, inAdAhead: true })).toEqual({ kind: 'rate', rate: 1.05 });
+    expect(step(2, { ...near, targetInAd: true })).toEqual({ kind: 'rate', rate: 0.95 });
+    expect(step(-2, { ...near, canSeek: false })).toEqual({ kind: 'rate', rate: 1.05 });
+  });
+
+  it('подтяжка не тянет (`catchUp`) — перемотка, а не мигание скорости; нельзя перемотать — скорость остаётся', () => {
+    expect(step(-0.8, { stalled: true, rate: 1.05 })).toEqual({ kind: 'seek' });
+    expect(step(-0.8, { stalled: true, rate: 1.05, inAdAhead: true })).toEqual({ kind: 'none' });
+    expect(step(-0.8, { stalled: true, rate: 1.05, canSeek: false })).toEqual({ kind: 'none' });
+    // В мёртвой зоне незачем.
+    expect(step(-0.1, { stalled: true })).toEqual({ kind: 'none' });
   });
 
   it('старт: окно начинается позже общей секунды — стоим на его начале до неё', () => {
@@ -121,6 +150,16 @@ describe('positionOf: где на своей шкале общая секунд�
   });
 });
 
+describe('locate: общая секунда в пропуске времени на стыке', () => {
+  const D = 1_790_000_000_000;
+  const seams = [piece(0, D), piece(2, D + 5000), piece(4, D + 7000)];
+  it('внутри куска — не пропуск; в пропуске — начало следующего куска и пометка', () => {
+    expect(locate(seams, D + 1000)).toEqual({ position: 1, gap: false });
+    expect(locate(seams, D + 3000)).toEqual({ position: 2, gap: true });
+    expect(locate(seams, D + 9500)).toBeNull();
+  });
+});
+
 describe('windowStart: начало доступного окна', () => {
   it('первый кусок со временем эфира', () => {
     expect(windowStart([piece(0, null), piece(2, 5000)])).toEqual({ position: 2, date: 5000 });
@@ -146,6 +185,15 @@ describe('реклама на пути перемотки', () => {
     expect(touchesAd(ads, 22, 15)).toBe(true);
     expect(touchesAd(ads, 40, 31)).toBe(false);
     expect(touchesAd(ads, 20, 10)).toBe(false);
+  });
+
+  it('упреждение перемотки вперёд кончается у начала ближайшей рекламы впереди цели', () => {
+    // Позади на 6 с, реклама с T + 1, ожидание данных 1,5 с: приземление T + 1,9 перескочило бы её начало.
+    expect(landing([{ start: 42, end: 60 }], 41, 1.9)).toBe(42);
+    expect(landing([], 41, 1.9)).toBeCloseTo(42.9, 9);
+    // Реклама позади цели (цель в ней) — не помеха.
+    expect(landing([{ start: 30, end: 45 }], 40, 0.4)).toBeCloseTo(40.4, 9);
+    expect(landing([{ start: 50, end: 60 }], 40, 1.4)).toBeCloseTo(41.4, 9);
   });
 
   it('LIVE назад: не в рекламу — тогда на её конец, если он позади нас; внутри рекламы — не трогать', () => {

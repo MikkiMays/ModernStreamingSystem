@@ -26,10 +26,11 @@ import type { Playback } from './engines/playback';
 import {
   LIVE_DEAD_S,
   LIVE_DELAY_S,
+  landing as liveLanding,
   liveBack,
   liveStep,
   liveTarget,
-  positionOf,
+  locate,
   spansAdStart,
   touchesAd,
   windowStart,
@@ -127,6 +128,8 @@ interface RoomClock {
   offsetS: number | null;
   /** Общая секунда на своей шкале `<video>`; `null` — её нет в окне (раньше начала или позже края). */
   at: number | null;
+  /** Общая секунда в пропуске времени на стыке с рекламой: `at` — лишь начало следующего куска. */
+  gap: boolean;
   /** Общая секунда раньше начала окна: новый сеанс, список начинается с преролла позже неё. */
   before: boolean;
   /** Начало окна на шкале `<video>`, секунды. */
@@ -151,9 +154,11 @@ function roomClock(input: {
   if (!input.live || delayS === undefined || !first) return null;
   const target = liveTarget(input.serverNow, delayS);
   const frame = input.engine?.playingDate?.getTime();
+  const found = locate(fragments, target);
   return {
     offsetS: frame !== undefined && Number.isFinite(frame) ? (frame - target) / 1000 : null,
-    at: positionOf(fragments, target),
+    at: found?.position ?? null,
+    gap: found?.gap ?? false,
     before: target < first.date,
     start: first.position,
     waitS: (first.date - target) / 1000,
@@ -182,6 +187,7 @@ export function useRoomSync({
   solo = false,
   liveBreaks = NO_BREAKS,
   provider,
+  holding,
 }: {
   meeting: Meeting;
   watch: Watch;
@@ -205,6 +211,11 @@ export function useRoomSync({
   liveBreaks?: readonly AdBreak[];
   /** Чей поток играет: у площадок из `LIVE_DELAY_S` эфир идёт по часам комнаты. Нет — площадка комнаты. */
   provider?: ProviderId;
+  /**
+   * Флаг «эфир ждёт общую секунду на начале окна» — общий с `usePlayback`: его «Открываем…» в это время — не
+   * застрявший поток, и сторож первого кадра его не переоткрывает. Нет — флаг свой.
+   */
+  holding?: RefObject<boolean>;
 }) {
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -236,7 +247,8 @@ export function useRoomSync({
   /** С какого момента (монотонные часы) в комнате никого, кроме этого зрителя. */
   const soloSince = useRef<number | null>(null);
   /** Эфир стоит на начале окна до общей секунды (новый сеанс), и пульт показывает «Открываем…». */
-  const held = useRef(false);
+  const ownHeld = useRef(false);
+  const held = holding ?? ownHeld;
   /** С какого момента (монотонные часы) общая секунда раньше начала окна: стоять — не дольше {@link HOLD_MAX_MS}. */
   const holdSince = useRef<number | null>(null);
   /** Пуск ровно в общую секунду, а не на ближайшей проверке: иначе ждавшие вместе расходились бы на долю секунды. */
@@ -469,21 +481,26 @@ export function useRoomSync({
         /*
           Времени кадра движок сейчас не знает — решать подтяжку не по чему; общей секунды в окне нет — раньше его
           начала дольше, чем бывает у нового сеанса, или позже края (площадка сама отстала больше задержки): достать
-          её нечем. В обоих случаях — играем как есть (а ждём начала окна только у нового сеанса).
+          её нечем; общая секунда в пропуске времени на стыке с рекламой — её места на шкале нет, а «начало следующего
+          куска» раз за разом возвращало бы туда (повтор эфира), пропуск же длится секунды. Во всех случаях — играем
+          как есть (а ждём начала окна только у нового сеанса).
         */
+        // Место общей секунды загружено — перемотка туда дешёвая (решение контролёра: дальше 1 с — перемотка).
+        const buffered = target !== null && aheadOf(element, target) > 0.3;
         const step: LiveStep =
           offsetS === null
             ? starting && air.waitS > LIVE_DEAD_S
               ? { kind: 'hold' }
               : ordinary
-            : starting || target !== null
+            : starting || (target !== null && !air.gap)
               ? liveStep({
                   offsetS,
                   inAdAhead: target !== null && spansAdStart(breaks, here, target),
                   targetInAd: target !== null && touchesAd(breaks, here, target),
-                  // Подтяжка, которая не двигает картинку (`catchUp`), — как скорость, которую менять нельзя.
-                  rateSafe: latest.current.rateSafe && !watched.stalled,
+                  rateSafe: latest.current.rateSafe,
                   starting,
+                  buffered,
+                  stalled: watched.stalled,
                   canSeek: cooled && target !== null,
                   rate: element.playbackRate,
                 })
@@ -502,12 +519,14 @@ export function useRoomSync({
             Вперёд за край загруженного — с упреждением на своё ожидание данных (`catchUpLead`): иначе медленный
             плеер вставал бы позади и гнался вечно (R216). В загруженное — ровно в цель: 0,4 с упреждения записи
             здесь поставили бы устройство у края мёртвой зоны, а соседа с другой стороны — в 0,8 с от него.
+            Упреждение не перескакивает начало рекламы впереди (`live-clock.landing`): это был бы её пропуск
+            автоматикой.
           */
           const lead =
-            target > here && aheadOf(element, target) <= 0.3
+            target > here && !buffered
               ? catchUpLead({ buffered: false, resumeMs: playhead?.resumeMs ?? null }) / 1000
               : 0;
-          element.currentTime = target + lead;
+          element.currentTime = liveLanding(breaks, target, lead);
           caughtUp.current = clock;
         }
         if (!playing) {
@@ -738,7 +757,18 @@ export function useRoomSync({
       */
       unhold();
       echo.suppress();
-      if (Math.abs(element.currentTime - air.at) > LIVE_DEAD_S) element.currentTime = air.at;
+      /*
+        С запасом на свою первую загрузку, как у записи выше: место общей секунды обычно не загружено (движок начал
+        у своего края), и, встав ровно в неё, опоздавший ждал бы кусок 0,5–3 с и начинал позади комнаты на это
+        ожидание, а дальше догонял скоростью минуту. Запас не перескакивает начало рекламы впереди
+        (`live-clock.landing`).
+      */
+      const lead = catchUpLead({
+        buffered: aheadOf(element, air.at) > 0.3,
+        resumeMs: playhead?.resumeMs ?? JOIN_GUESS_MS,
+      });
+      const to = liveLanding(latest.current.liveBreaks, air.at, lead / 1000);
+      if (Math.abs(element.currentTime - to) > LIVE_DEAD_S) element.currentTime = to;
       if (element.paused) start(element);
     }
     // Открывший включает, как только его плеер готов: состояние уже у всех, а

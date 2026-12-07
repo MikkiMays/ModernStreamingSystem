@@ -13,8 +13,10 @@ import type { AdBreak, AdFragment } from './ad-breaks';
  * (`EXT-X-PROGRAM-DATE-TIME`, у hls.js — `playingDate`). Часы службы тоже общие (`meeting.serverNow()`). Значит,
  * общая секунда — это время эфира {@link liveTarget}: часы службы минус задержка площадки ({@link LIVE_DELAY_S}).
  * Каждое устройство само сравнивает время своего кадра с ней и подтягивается так же, как запись к секунде
- * комнаты (`core/watch.ts`): мелкое — скоростью, крупное — перемоткой ({@link liveStep}). Никаких сообщений в
- * комнату: как и у записи, свою секунду каждый считает сам.
+ * комнаты (`core/watch.ts`): мелкое — скоростью, крупное — перемоткой ({@link liveStep}). Приоритет владельца — все
+ * на одной секунде (решение контролёра 07.12.2026): место общей секунды загружено — перемотка уже дальше 1 с, она там
+ * дешёвая; скорость — только для долей секунды или когда перематывать нельзя. Никаких сообщений в комнату: как и у
+ * записи, свою секунду каждый считает сам.
  *
  * РЕКЛАМА. Площадка вставляет её в сам поток (R150). Автоматика её не пропускает и не повторяет: вперёд — не через
  * начало рекламы ({@link spansAdStart}), назад — не в рекламу и не мимо неё ({@link touchesAd}); тогда только
@@ -25,7 +27,8 @@ import type { AdBreak, AdFragment } from './ad-breaks';
  * (замер 07.12.2026): на стыке рекламы и эфира время кадра прыгает на несколько секунд. Прыгает у всех одинаково —
  * на одном и том же куске, — поэтому одна секунда у устройств сохраняется; а чтобы прыжок не превращался в
  * перемотку назад по кругу (назад в эфир перед рекламой — снова в рекламу — снова прыжок), перемотка назад мимо
- * рекламы запрещена так же, как в неё.
+ * рекламы запрещена так же, как в неё. Общая секунда в самом пропуске времени ({@link locate}) — ничего не делаем:
+ * её места на шкале нет, а «начало следующего куска» возвращало бы туда раз за разом.
  */
 
 /**
@@ -38,8 +41,13 @@ export const LIVE_DELAY_S: Readonly<Partial<Record<ProviderId, number>>> = { twi
 
 /** Ближе этого к общей секунде, секунды, — уже на ней: шевелиться дороже, чем отставать. */
 export const LIVE_DEAD_S = 0.4;
-/** Дальше этого — перемотка, ближе — скорость, секунды. */
+/** Место общей секунды не загружено: дальше этого — перемотка, ближе — скорость, секунды. */
 export const LIVE_RATE_S = 3;
+/**
+ * Место общей секунды загружено: дальше этого — перемотка, ближе — скорость, секунды. Перемотка внутри загруженного
+ * дешёвая (без ожидания сети), а скорость 1,05 тянет 3 с целую минуту — всё это время устройства не на одной секунде.
+ */
+export const LIVE_NEAR_S = 1;
 /**
  * Подтяжку в мёртвой зоне доводим до стольких секунд, а не до её края: иначе каждое устройство останавливалось бы
  * у своего края зоны, и двое, пришедших с разных сторон, стояли бы в 0,8 с друг от друга.
@@ -65,7 +73,10 @@ export type LiveStep =
  * секундой начинается реклама (для перемотки вперёд). `targetInAd` — перемотка назад попала бы в рекламу или прошла
  * бы мимо неё (общая секунда в рекламе или реклама между ней и позицией). `starting` — общая секунда раньше начала
  * доступного окна (совсем новый сеанс: список начинается с преролла позже неё) — стоим на начале окна до неё.
- * `canSeek` — перемотка вдогонку сейчас разрешена (прошлая была давно). `rate` — своя скорость сейчас.
+ * `buffered` — место общей секунды уже загружено (тогда перемотка — дальше {@link LIVE_NEAR_S}, а не
+ * {@link LIVE_RATE_S}, и у устройства без честной скорости тоже). `stalled` — начатая подтяжка не тянет (`catchUp`):
+ * перемотка, как у записи, если её ничто не держит. `canSeek` — перемотка вдогонку сейчас разрешена (прошлая была
+ * давно). `rate` — своя скорость сейчас.
  */
 export function liveStep(input: {
   offsetS: number;
@@ -73,12 +84,15 @@ export function liveStep(input: {
   targetInAd: boolean;
   rateSafe: boolean;
   starting: boolean;
+  buffered?: boolean;
+  stalled?: boolean;
   canSeek?: boolean;
   rate?: number;
 }): LiveStep {
   const { offsetS, inAdAhead, targetInAd, rateSafe, starting } = input;
   const canSeek = input.canSeek ?? true;
   const rate = input.rate ?? 1;
+  const reach = input.buffered ? LIVE_NEAR_S : LIVE_RATE_S;
   const away = Math.abs(offsetS);
   const behind = offsetS < 0;
   if (starting && offsetS > LIVE_DEAD_S) return { kind: 'hold' };
@@ -89,7 +103,11 @@ export function liveStep(input: {
     return pulling && away > LIVE_SETTLED_S ? { kind: 'none' } : ordinary;
   }
   const blocked = behind ? inAdAhead : targetInAd;
-  if (away > LIVE_RATE_S && !blocked && canSeek) return { kind: 'seek' };
+  /*
+    Подтяжка, которая не тянет, уступает перемотке (как у записи). Перемотать нельзя (реклама, только что
+    перематывали) — скорость остаётся как есть, а не снимается на такт и ставится снова: так она мигала бы раз в 5 с.
+  */
+  if ((away > reach || input.stalled) && !blocked && canSeek) return { kind: 'seek' };
   // Скорость здесь не честная (телевизор, старый движок) — расхождение до перемотки терпим, как у записи.
   if (!rateSafe) return ordinary;
   const wanted = behind ? LIVE_FASTER : LIVE_SLOWER;
@@ -100,24 +118,33 @@ export function liveStep(input: {
 export type LiveFragment = Pick<AdFragment, 'start' | 'duration' | 'programDateTime'>;
 
 /**
- * Позиция на шкале `<video>` со временем эфира `date` (мс) — по кускам списка; `null` — раньше начала окна, позже
- * края или поток без времени.
+ * Где на шкале `<video>` время эфира `date` (мс) — по кускам списка; `null` — раньше начала окна, позже края или
+ * поток без времени. `gap` — такого времени в списке нет (пропуск на стыке с рекламой), и `position` — начало
+ * следующего за пропуском куска.
  *
  * Берётся первый по списку кусок, который кончается позже `date`: внутри него — по его времени, а если он
  * начинается позже (пропуск во времени на стыке с рекламой) — его начало. Так позиция с часами идёт только вперёд,
  * и одно и то же время, записанное на стыке дважды (реклама по часам, эфир позади), у всех устройств ведёт в одно
  * место — первое по списку.
  */
-export function positionOf(fragments: readonly LiveFragment[], date: number): number | null {
+export function locate(
+  fragments: readonly LiveFragment[],
+  date: number,
+): { position: number; gap: boolean } | null {
   const start = windowStart(fragments);
   if (!start || date < start.date) return null;
   for (const fragment of fragments) {
     if (fragment.programDateTime === null) continue;
     if (fragment.programDateTime + fragment.duration * 1000 <= date) continue;
-    const into = Math.max(0, date - fragment.programDateTime) / 1000;
-    return fragment.start + into;
+    const gap = date < fragment.programDateTime;
+    return { position: fragment.start + (gap ? 0 : (date - fragment.programDateTime) / 1000), gap };
   }
   return null;
+}
+
+/** Позиция на шкале `<video>` со временем эфира `date` (мс) — см. {@link locate}. */
+export function positionOf(fragments: readonly LiveFragment[], date: number): number | null {
+  return locate(fragments, date)?.position ?? null;
 }
 
 /** Начало доступного окна: позиция и время эфира первого куска со временем; `null` — таких нет. */
@@ -134,6 +161,16 @@ export function spansAdStart(breaks: readonly AdBreak[], here: number, target: n
 /** Задевает ли рекламу перемотка назад с `here` на `target`: цель в рекламе или реклама между ними. */
 export function touchesAd(breaks: readonly AdBreak[], here: number, target: number): boolean {
   return breaks.some((entry) => entry.start < here && entry.end > target);
+}
+
+/**
+ * Куда встать, перематывая вперёд к `target` с упреждением `leadS` на своё ожидание данных: упреждение кончается у
+ * начала ближайшей рекламы впереди цели — иначе перемотка вдогонку перескочила бы её начало, а это пропуск рекламы
+ * автоматикой. Встать на само начало рекламы — не пропуск: её покажут целиком.
+ */
+export function landing(breaks: readonly AdBreak[], target: number, leadS: number): number {
+  const ahead = breaks.filter((entry) => entry.start > target).map((entry) => entry.start);
+  return Math.min(target + leadS, ...ahead);
 }
 
 /**

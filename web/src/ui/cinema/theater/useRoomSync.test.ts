@@ -5,6 +5,7 @@ import type { Watch } from '../../../api/types';
 import type { Meeting } from '../../../core/meeting';
 import type { AdBreak } from './ad-breaks';
 import type { Playback } from './engines/playback';
+import type { Playhead } from './playhead';
 import { SUPPRESS_MS, useEcho, useRoomSync } from './useRoomSync';
 import type { Status } from './useSource';
 
@@ -60,6 +61,7 @@ type Props = {
   canControl: boolean;
   liveBreaks?: AdBreak[];
   rateSafe?: boolean;
+  playhead?: Playhead;
 };
 
 function setup(video = element(), initial: Partial<Props> = {}, edge?: Partial<Playback>) {
@@ -91,25 +93,44 @@ function setup(video = element(), initial: Partial<Props> = {}, edge?: Partial<P
 /**
  * Двойник движка эфира со временем кадра: 30 кусков по 2 с с позиции 0, время эфира у позиции 0 — `base`.
  * По умолчанию общая секунда (часы минус 12 с) в начале теста — на позиции 40 и дальше идёт на секунду в секунду.
+ * `shift` — сдвиг времени эфира у куска по номеру (прыжок на стыке с рекламой); время кадра — как у hls.js, по куску.
  */
 function clockEngine(
   video: { currentTime: number },
-  { base = T0 - 52_000, edge = 54 }: { base?: number; edge?: number } = {},
+  {
+    base = T0 - 52_000,
+    edge = 54,
+    shift = () => 0,
+  }: { base?: number; edge?: number; shift?: (index: number) => number } = {},
 ) {
   const fragments = Array.from({ length: 30 }, (_, index) => ({
     start: index * 2,
     duration: 2,
-    programDateTime: base + index * 2000,
+    programDateTime: base + index * 2000 + shift(index),
   }));
   return {
     liveSyncPosition: edge,
     reload: vi.fn(),
     get playingDate() {
-      return new Date(base + video.currentTime * 1000);
+      const piece = fragments[Math.min(fragments.length - 1, Math.floor(video.currentTime / 2))]!;
+      return new Date(piece.programDateTime + (video.currentTime - piece.start) * 1000);
     },
     liveFragments: fragments,
   } satisfies Partial<Playback>;
 }
+
+/** Загружено только `[from, to]` секунд. */
+const loadedOnly = (from: number, to: number) => ({ length: 1, start: () => from, end: () => to });
+
+/** Сторож позиции, который ждёт данные после перемотки `resumeMs` мс и ни разу не стоял. */
+const watcher = (resumeMs: number | null) =>
+  ({
+    resumeMs,
+    resumes: 0,
+    lastResumeMs: null,
+    stalledMs: () => 0,
+    playedMs: () => 60_000,
+  }) as unknown as Playhead;
 
 /** Эфир Twitch — площадка с часами комнаты. */
 const twitch = (patch: Partial<Props> = {}): Partial<Props> => ({
@@ -501,12 +522,12 @@ describe('useRoomSync: эфир с часами комнаты — все на �
     expect(hook.result.current.sync.lag).toBe(0);
   });
 
-  it('впереди на 2 с — скорость 0,95, а у самой общей секунды — снова 1', async () => {
-    const video = element({ currentTime: 43 });
+  it('впереди на 0,8 с — скорость 0,95, а у самой общей секунды — снова 1', async () => {
+    const video = element({ currentTime: 41.8 });
     const { hook } = setup(video, twitch(), clockEngine(video));
     await pass(1000);
     expect(video.playbackRate).toBe(0.95);
-    expect(video.currentTime).toBe(43);
+    expect(video.currentTime).toBe(41.8);
     // Подтяжка — не команда плееру: окна тишины после неё нет.
     expect(hook.result.current.echo.quiet()).toBe(false);
     expect(hook.result.current.sync.lag).toBe(0);
@@ -514,6 +535,23 @@ describe('useRoomSync: эфир с часами комнаты — все на �
     await pass(1000);
     expect(video.playbackRate).toBe(1);
     expect(video.currentTime).toBe(42.1);
+  });
+
+  it('впереди на 2 с, а общая секунда в буфере, — перемотка назад ровно на неё, и без честной скорости тоже', async () => {
+    // Решение контролёра 07.12.2026: перемотка внутри загруженного дешёвая — дальше 1 с не тянем минуту скоростью.
+    const video = element({ currentTime: 43 });
+    setup(video, twitch({ rateSafe: false }), clockEngine(video));
+    await pass(1000);
+    expect(video.currentTime).toBe(41);
+    expect(video.playbackRate).toBe(1);
+  });
+
+  it('впереди на 2 с, а общей секунды в буфере нет, — скорость 0,95', async () => {
+    const video = element({ currentTime: 43, buffered: loadedOnly(42, 90) });
+    setup(video, twitch(), clockEngine(video));
+    await pass(1000);
+    expect(video.currentTime).toBe(43);
+    expect(video.playbackRate).toBe(0.95);
   });
 
   it('отставание — от общей секунды, а не от своего края: к краю сам не прыгает', async () => {
@@ -542,15 +580,61 @@ describe('useRoomSync: эфир с часами комнаты — все на �
     expect(video.playbackRate).toBe(0.95);
   });
 
-  it('скорость менять нельзя — до 3 с ничего, дальше перемотка', async () => {
-    const video = element({ currentTime: 39 });
+  it('скорость менять нельзя, общая секунда вне буфера — до 3 с ничего, дальше перемотка с упреждением', async () => {
+    const video = element({ currentTime: 39, buffered: loadedOnly(0, 39.5) });
     setup(video, twitch({ rateSafe: false }), clockEngine(video));
     await pass(1000);
     expect(video.playbackRate).toBe(1);
     expect(video.currentTime).toBe(39);
     video.currentTime = 30;
     await pass(1000);
+    // Место не загружено: 0,4 с упреждения (своё ожидание данных ещё не мерили).
+    expect(video.currentTime).toBeCloseTo(42.4, 9);
+  });
+
+  it('скорость менять нельзя, общая секунда в буфере — перемотка уже дальше 1 с', async () => {
+    const video = element({ currentTime: 39 });
+    setup(video, twitch({ rateSafe: false }), clockEngine(video));
+    await pass(1000);
+    expect(video.currentTime).toBe(41);
+  });
+
+  it('перемотка вперёд с упреждением не перескакивает начало рекламы', async () => {
+    // Позади на 6 с, реклама с T + 1, место не загружено, ожидание данных 1,5 с: было приземление в T + 1,9.
+    const video = element({ currentTime: 35, buffered: loadedOnly(0, 36) });
+    setup(
+      video,
+      twitch({ liveBreaks: [{ start: 42, end: 60 }], playhead: watcher(1500) }),
+      clockEngine(video),
+    );
+    await pass(1000);
     expect(video.currentTime).toBe(42);
+  });
+
+  it('подтяжка, которая не тянет, через пять секунд уступает перемотке — без мигания скорости', async () => {
+    // Устройство теряет кадры: на 1,05 расхождение не сокращается (задача 9 у записи).
+    const video = element({ currentTime: 40.2 });
+    setup(video, twitch(), clockEngine(video));
+    await pass(1000);
+    expect(video.playbackRate).toBe(1.05);
+    for (let second = 0; second < 5; second++) {
+      video.currentTime += 1;
+      await pass(1000);
+      expect(video.playbackRate).toBe(1.05);
+    }
+    video.currentTime += 1;
+    await pass(1000);
+    expect(video.currentTime).toBe(47);
+    expect(video.playbackRate).toBe(1);
+  });
+
+  it('общая секунда в пропуске времени на стыке — ничего: не возвращаемся раз за разом на начало следующего куска', async () => {
+    // С куска 20 время эфира на 5 с впереди (реклама по часам): общая секунда — в пропуске перед ним.
+    const video = element({ currentTime: 44 });
+    setup(video, twitch(), clockEngine(video, { shift: (index) => (index >= 20 ? 5000 : 0) }));
+    await pass(1000);
+    expect(video.currentTime).toBe(44);
+    expect(video.playbackRate).toBe(1);
   });
 
   it('перемотка вдогонку — не чаще раза в шесть секунд: между ними скорость', async () => {
@@ -605,7 +689,27 @@ describe('useRoomSync: эфир с часами комнаты — все на �
     const video = element({ currentTime: 52, paused: true });
     const { hook } = setup(video, twitch({ liveBreaks: [{ start: 30, end: 45 }] }), clockEngine(video));
     act(() => hook.result.current.sync.loaded());
-    expect(video.currentTime).toBe(40);
+    // Место загружено — 0,4 с на первый кадр, как у записи.
+    expect(video.currentTime).toBeCloseTo(40.4, 9);
+  });
+
+  it('метаданные: место общей секунды не загружено — встаём с запасом на свою первую загрузку, как запись', () => {
+    // Было: ровно в T — и ожидание куска (0,5–3 с) оставляло опоздавшего позади, а догонял он скоростью минуту.
+    const late = element({ currentTime: 25, paused: true, buffered: loadedOnly(24, 31) });
+    const first = setup(late, twitch(), clockEngine(late));
+    act(() => first.hook.result.current.sync.loaded());
+    expect(late.currentTime).toBeCloseTo(41.4, 9);
+
+    const measured = element({ currentTime: 25, paused: true, buffered: loadedOnly(24, 31) });
+    const second = setup(measured, twitch({ playhead: watcher(2000) }), clockEngine(measured));
+    act(() => second.hook.result.current.sync.loaded());
+    expect(measured.currentTime).toBeCloseTo(42.4, 9);
+
+    // Запас не перескакивает начало рекламы впереди.
+    const ad = element({ currentTime: 25, paused: true, buffered: loadedOnly(24, 31) });
+    const third = setup(ad, twitch({ liveBreaks: [{ start: 41, end: 50 }] }), clockEngine(ad));
+    act(() => third.hook.result.current.sync.loaded());
+    expect(ad.currentTime).toBe(41);
   });
 
   it('новый сеанс: общая секунда раньше начала окна — стоим на его начале с «Открываем…» и пускаемся ровно с ней', async () => {

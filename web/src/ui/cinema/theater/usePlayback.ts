@@ -37,6 +37,7 @@ export function usePlayback({
   preferences,
   playhead,
   profile,
+  holding,
 }: {
   meeting: Meeting;
   api: CinemaApi;
@@ -48,6 +49,11 @@ export function usePlayback({
   playhead?: Playhead;
   /** Что умеет устройство (`device.ts`): кодек картинки. */
   profile?: MediaProfile;
+  /**
+   * Эфир ждёт общую секунду на начале окна (`useRoomSync`, часы комнаты) — «Открываем…» в это время не застрявший
+   * поток. Флаг пишет `useRoomSync`, читает сторож первого кадра.
+   */
+  holding?: RefObject<boolean>;
 }) {
   const [levels, setLevels] = useState<Level[]>([]);
   const [level, setLevel] = useState(-1);
@@ -293,10 +299,11 @@ export function usePlayback({
       if (away || statusNow.current !== 'ready') decode.sample(now, null);
       if (statusNow.current === 'loading') {
         /*
-          Кадр уже есть — это не застрявший поток, а ожидание общей секунды эфира у нового сеанса (`useRoomSync`,
-          часы комнаты: стоим на начале окна с «Открываем…», до 18 с): срок первого кадра не идёт.
+          Эфир ждёт общую секунду у нового сеанса (`useRoomSync`, часы комнаты: стоим на начале окна с «Открываем…»,
+          до 18 с) — это не застрявший поток: срок первого кадра не идёт. Только по этому флагу, а не по готовому
+          кадру вообще: «Повторить» и переоткрытия должны укладываться в прежний срок.
         */
-        if (!away && element.readyState < HAVE_CURRENT_DATA) loadingFor += Math.min(gap, WATCHDOG_MS * 4);
+        if (!away && !holding?.current) loadingFor += Math.min(gap, WATCHDOG_MS * 4);
         /*
           Поток выбран, а первого кадра всё нет (первый кусок не приходит): «Открываем…» не должно висеть
           вечно. Через {@link OPEN_MS} — поток заново; кончились попытки — честный отказ с «Повторить».
@@ -474,8 +481,6 @@ const STEP_GAP_MS = 2000;
 const END_S = 0.5;
 /** `HTMLMediaElement.NETWORK_LOADING`: у движка без своего счёта загрузки (готовый файл) — по `<video>`. */
 const NETWORK_LOADING = 2;
-/** `HTMLMediaElement.HAVE_CURRENT_DATA`: кадр под позицией уже есть. */
-const HAVE_CURRENT_DATA = 2;
 /** Толчок позиции, секунды: столько, чтобы конвейер пересобрал кадр, и не больше, чтобы этого не было видно. */
 const NUDGE_S = 0.05;
 /** Окно тишины после лечения: пересборка источника рождает паузу и пуск, и это не человек. */
