@@ -1,9 +1,78 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Meeting } from '../core/meeting';
+import { Store } from '../core/store';
 import { t } from '../i18n';
-import { ControlNotice } from './MeetingView';
+import type { MusicPlayerState } from '../media/music-player';
+import { ControlNotice, MediaUnlock } from './MeetingView';
 
 afterEach(cleanup);
+
+/*
+  «Включить звук встречи» (итоговый обзор музыки, 07.12.2026): звук ждёт касания, если отказ получил хоть кто-то — элементы
+  SDK, свой контекст встречи или элемент музыки с устройства. Safari с «Stop Media with Sound» отвергает `play()`
+  только последнему (`needsGesture` плеера), и без кнопки музыка с устройства не включилась бы никогда.
+*/
+describe('кнопка «Включить звук встречи»', () => {
+  const label = () => t(($) => $.meeting.view.unlockAudio);
+  const room = ({
+    player = {},
+    asleep = false,
+  }: { player?: Partial<MusicPlayerState>; asleep?: boolean } = {}) => {
+    const music = new Store<MusicPlayerState>({
+      mode: 'idle',
+      buffering: false,
+      fallback: null,
+      needsGesture: false,
+      driftMs: null,
+      driftAvgMs: null,
+      stalls: 0,
+      aheadS: 0,
+      ...player,
+    });
+    const media = {
+      state: new Store({ status: 'connected', error: null }),
+      micGap: new Store(null),
+      platform: { mobile: false },
+      audio: { blocked: new Store(asleep) },
+      videoBlocked: new Store(false),
+      music: { state: music },
+      // Как `MediaSession.unlockAudio`: `music.retry()` в самом жесте снимает отказ плеера.
+      unlockAudio: vi.fn(async () => {
+        music.set({ ...music.get(), needsGesture: false, fallback: null });
+        return true;
+      }),
+      unlockVideo: vi.fn(async () => {}),
+    };
+    const meeting = {
+      ended: new Store<string | null>(null),
+      invite: new Store(null),
+      media,
+    } as unknown as Meeting;
+    return { meeting, media };
+  };
+
+  it('отказ автозапуска только у музыки с устройства — та же кнопка; нажатие будит звук, кнопка уходит', async () => {
+    const { meeting, media } = room({ player: { mode: 'live', fallback: 'blocked', needsGesture: true } });
+    const unlocked = vi.fn();
+    render(<MediaUnlock meeting={meeting} sdkBlocked={false} onUnlocked={unlocked} />);
+    fireEvent.click(screen.getByRole('button', { name: label() }));
+    expect(media.unlockAudio).toHaveBeenCalledOnce();
+    await waitFor(() => expect(unlocked).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('button', { name: label() })).toBeNull();
+  });
+
+  it('отказа нет ни у кого — кнопки нет; у SDK или у своего контекста — есть', () => {
+    render(<MediaUnlock meeting={room().meeting} sdkBlocked={false} onUnlocked={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: label() })).toBeNull();
+    cleanup();
+    render(<MediaUnlock meeting={room().meeting} sdkBlocked onUnlocked={vi.fn()} />);
+    expect(screen.getByRole('button', { name: label() })).toBeInTheDocument();
+    cleanup();
+    render(<MediaUnlock meeting={room({ asleep: true }).meeting} sdkBlocked={false} onUnlocked={vi.fn()} />);
+    expect(screen.getByRole('button', { name: label() })).toBeInTheDocument();
+  });
+});
 
 /*
   Тихая строка над сценой (задача 7, 06.12.2026): удержание сигнала при живом пути (`holdNotice`) и
