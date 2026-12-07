@@ -13,7 +13,8 @@ import org.junit.jupiter.api.Test;
  * Музыка в сводке качества (план «музыка по общим часам», задача 9): как слушатель её играет —
  * файлом по общим часам ({@code local}) или живой дорожкой бота ({@code live}), на сколько
  * расходится с часами, сколько раз вставал на подгрузку и почему откатился. Сводка прежнего веба
- * без поля — как раньше; слово не из перечисления — нарушение, как у прочих полей сводки.
+ * без поля — как раньше; способ не из перечисления — нарушение, как у прочих полей сводки, а
+ * причина отката — любое короткое слово, незнакомое ядру считается как {@code other}.
  */
 class RxQualityMusicTest {
   static final Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
@@ -94,14 +95,39 @@ class RxQualityMusicTest {
     assertThat(validator.validate(summary(new RxQuality.Music("local", 3, -1, null)))).isNotEmpty();
     assertThat(validator.validate(summary(new RxQuality.Music("local", 3, 1_001, null))))
         .isNotEmpty();
-    assertThat(validator.validate(summary(new RxQuality.Music("live", null, 0, "Иван"))))
-        .isNotEmpty();
-    assertThat(validator.validate(summary(new RxQuality.Music("live", null, 0, "other"))))
-        .isNotEmpty();
+    // Причина — не перечисление, а короткое слово: новые причины веба сводку не роняют.
+    assertThat(validator.validate(summary(new RxQuality.Music("live", null, 0, "new-thing"))))
+        .isEmpty();
+    assertThat(validator.validate(summary(new RxQuality.Music("live", null, 0, "a")))).isEmpty();
+    assertThat(
+            validator.validate(
+                summary(new RxQuality.Music("live", null, 0, "abcdefghijklmnopqrstuvwx"))))
+        .isEmpty();
+    for (var reason :
+        List.of("Bad Value!", "Иван", "Stalled", "-x", "1x", "abcdefghijklmnopqrstuvwxy"))
+      assertThat(validator.validate(summary(new RxQuality.Music("live", null, 0, reason))))
+          .as(reason)
+          .isNotEmpty();
     // Нарушение — на пути music.*: значит, отвергается сводка целиком (как у tx и net).
     assertThat(validator.validate(summary(new RxQuality.Music("radio", null, 0, null))))
         .extracting(violation -> violation.getPropertyPath().toString())
         .containsExactly("music.mode");
+  }
+
+  /**
+   * Причина, которой ядро ещё не знает (веб новее ядра), принимается и считается как {@code other}:
+   * сводка не теряется, а набор значений метки остаётся ограниченным.
+   */
+  @Test
+  void anUnknownFallbackReasonIsCountedAsOther() {
+    quality.record(summary(new RxQuality.Music("live", null, 0, "new-thing")));
+    quality.record(summary(new RxQuality.Music("live", null, 0, "other")));
+    quality.record(summary(new RxQuality.Music("live", null, 0, "stalled")));
+    assertThat(registry.counter("cord.music.fallback", "reason", "other").count()).isEqualTo(2.0);
+    assertThat(registry.counter("cord.music.fallback", "reason", "stalled").count()).isEqualTo(1.0);
+    assertThat(registry.find("cord.music.fallback").tag("reason", "new-thing").counter()).isNull();
+    assertThat(registry.counter("cord.music.playback.reports", "mode", "live").count())
+        .isEqualTo(3.0);
   }
 
   /** В метках — только перечисления: способ и причина, без номера встречи и человека. */
@@ -109,6 +135,7 @@ class RxQualityMusicTest {
   void meterLabelsAreOnlyModeAndReason() {
     quality.record(summary(new RxQuality.Music("local", 40, 1, null)));
     quality.record(summary(new RxQuality.Music("live", null, 3, "no-url")));
+    quality.record(summary(new RxQuality.Music("live", null, 0, "brand-new-reason")));
     var music =
         registry.getMeters().stream()
             .filter(meter -> meter.getId().getName().startsWith("cord.music."))
@@ -132,7 +159,8 @@ class RxQualityMusicTest {
                     "format",
                     "stalled",
                     "blocked",
-                    "feed"));
+                    "feed",
+                    "other"));
       }
   }
 }

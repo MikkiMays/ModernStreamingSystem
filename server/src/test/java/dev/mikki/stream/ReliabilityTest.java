@@ -373,9 +373,11 @@ class ReliabilityTest {
 
   /**
    * Музыка в сводке (план «музыка по общим часам», задача 9): способ воспроизведения, расхождение с
-   * часами, подгрузки и причина отката — в метры. Способ или причина не из перечисления — {@code
-   * 400} всей сводке, как чужой класс дорожки или источник отдачи; сводка без {@code music}
-   * (прежний веб) проходит, как в {@link #receiveSummariesBecomeMetersAndAreRateLimited}.
+   * часами, подгрузки и причина отката — в метры. Способ не из перечисления — {@code 400} всей
+   * сводке, как чужой класс дорожки или источник отдачи. Причина отката растёт у веба быстрее ядра:
+   * незнакомое ядру короткое слово сводку не роняет и считается как {@code other}, а не слово —
+   * {@code 400}. Сводка без {@code music} (прежний веб) проходит, как в {@link
+   * #receiveSummariesBecomeMetersAndAreRateLimited}.
    */
   @Test
   void musicInTheSummaryBecomesMetersAndUnknownWordsAreRefused() throws Exception {
@@ -406,7 +408,8 @@ class ReliabilityTest {
     var live = new String[] {"cord.music.playback.reports", "mode", "live"};
     var noUrl = new String[] {"cord.music.fallback", "reason", "no-url"};
     var stalls = new String[] {"cord.music.stalls"};
-    var before = java.util.stream.Stream.of(local, live, noUrl, stalls).map(count).toList();
+    var other = new String[] {"cord.music.fallback", "reason", "other"};
+    var before = java.util.stream.Stream.of(local, live, noUrl, stalls, other).map(count).toList();
     var drift = registry.find("cord.music.drift.ms").summary();
     var drifts = drift == null ? 0 : drift.count();
 
@@ -426,11 +429,30 @@ class ReliabilityTest {
     assertThat(count.apply(stalls)).isEqualTo(before.get(3) + 2);
     assertThat(registry.get("cord.music.drift.ms").summary().count()).isEqualTo(drifts + 1);
 
-    // Способ или причина не из перечисления — не сводка: приём из неё тоже не считается.
+    // Причина, которой ядро ещё не знает, — сводка принята, причина в метре — `other`.
+    var accepted = registry.counter("cord.rx.reports").count();
+    send.apply(
+            """
+            {"tracks":[],"music":{"mode":"live","stalls":0,"fallback":"new-thing"}}
+            """)
+        .andExpect(status().isNoContent());
+    assertThat(registry.counter("cord.rx.reports").count()).isEqualTo(accepted + 1);
+    assertThat(count.apply(other)).isEqualTo(before.get(4) + 1);
+    assertThat(count.apply(live)).isEqualTo(before.get(1) + 2);
+    assertThat(registry.find("cord.music.fallback").tag("reason", "new-thing").counter()).isNull();
+
+    // Способ не из перечисления, причина не словом, число вне пределов — не сводка: приём из неё
+    // тоже не считается.
     var reports = registry.counter("cord.rx.reports").count();
     send.apply(
             """
             {"tracks":[],"music":{"mode":"radio","stalls":0}}
+            """)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    send.apply(
+            """
+            {"tracks":[],"music":{"mode":"live","stalls":0,"fallback":"Bad Value!"}}
             """)
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
@@ -452,6 +474,22 @@ class ReliabilityTest {
             m ->
                 assertThat(m.getId().getTags())
                     .allSatisfy(tag -> assertThat(tag.getKey()).isIn("mode", "reason")));
+    // Значения причины — известный список и `other`, что бы ни прислал веб.
+    registry
+        .find("cord.music.fallback")
+        .counters()
+        .forEach(
+            c ->
+                assertThat(c.getId().getTag("reason"))
+                    .isIn(
+                        "unsupported",
+                        "clock",
+                        "no-url",
+                        "format",
+                        "stalled",
+                        "blocked",
+                        "feed",
+                        "other"));
   }
 
   /**

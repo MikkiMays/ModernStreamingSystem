@@ -12,6 +12,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
+import java.util.Set;
 import org.springframework.stereotype.Component;
 
 /**
@@ -127,11 +128,19 @@ public class RxQuality {
   public static final String MUSIC_MODES = "local|live";
 
   /**
-   * Почему файл по часам уступил живой дорожке ({@code music-player.ts}: {@code FallbackReason}, и
-   * {@code feed} — лента состояния молчит, {@code media/session.ts}).
+   * Почему файл по часам уступил живой дорожке, которые ядро знает ({@code music-player.ts}: {@code
+   * FallbackReason}, и {@code feed} — лента состояния молчит, {@code media/session.ts}). Только для
+   * метки: остальное — {@code other}.
    */
-  public static final String MUSIC_FALLBACKS =
-      "unsupported|clock|no-url|format|stalled|blocked|feed";
+  public static final Set<String> MUSIC_FALLBACKS =
+      Set.of("unsupported", "clock", "no-url", "format", "stalled", "blocked", "feed");
+
+  /**
+   * Причина отката в сводке — любое короткое слово, а не перечисление: причины растут у веба
+   * быстрее, чем выкатывается ядро, и новая причина не должна ронять всю сводку (приём, отдачу,
+   * факт аналитики). Набор значений метки ограничивает {@link #MUSIC_FALLBACKS}.
+   */
+  public static final String MUSIC_FALLBACK_WORD = "^[a-z][a-z-]{0,23}$";
 
   /**
    * Музыка за окно (план «музыка по общим часам», задача 9). Есть, только когда музыка во встрече
@@ -145,7 +154,7 @@ public class RxQuality {
       /** Новых остановок на подгрузку за окно. */
       @Min(0) @Max(1_000) Integer stalls,
       /** Причина отката на живую дорожку; {@code null} — отката не было. */
-      @Pattern(regexp = MUSIC_FALLBACKS) String fallback) {}
+      @Pattern(regexp = MUSIC_FALLBACK_WORD) String fallback) {}
 
   /**
    * Сводка за окно. {@code tx} и {@code switches} пришли с R152 и необязательны: веб старее ядра
@@ -261,7 +270,8 @@ public class RxQuality {
    * Музыка: сводка по способу (доля слушателей — отношение {@code local} к {@code live}),
    * расхождение — только у файла по часам (у живой дорожки сравнивать не с чем), подгрузки и
    * причина отката. Причина считается в каждой сводке, пока слушатель на живой дорожке, — те же
-   * окна, что у {@code mode=live}.
+   * окна, что у {@code mode=live}; незнакомая ядру причина — {@code other}, чтобы слово от клиента
+   * не стало новой меткой.
    */
   private void music(Music music) {
     Counter.builder("cord.music.playback.reports")
@@ -283,7 +293,7 @@ public class RxQuality {
     if (music.fallback() != null)
       Counter.builder("cord.music.fallback")
           .description("Сводки, где музыка ушла на живую дорожку, по причине")
-          .tag("reason", music.fallback())
+          .tag("reason", MUSIC_FALLBACKS.contains(music.fallback()) ? music.fallback() : "other")
           .register(registry)
           .increment();
   }

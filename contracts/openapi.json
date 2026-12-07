@@ -2912,7 +2912,7 @@
             "type": "integer"
           },
           "fallback": {
-            "pattern": "unsupported|clock|no-url|format|stalled|blocked|feed",
+            "pattern": "^[a-z][a-z-]{0,23}$",
             "type": "string"
           },
           "mode": {
