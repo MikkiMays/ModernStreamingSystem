@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Snapshot } from '../../api/types';
 import type { Meeting } from '../../core/meeting';
 import { readPreferences, type Preferences } from '../../core/preferences';
 import type { MusicState } from '../../core/services';
 import { Store } from '../../core/store';
+import type { MusicPlayerState } from '../../media/music-player';
 import { IntegrationBarSlot } from '../IntegrationBar';
 import { StageOverlay } from '../StageOverlay';
 import { MusicFeed } from '../../core/music-feed';
@@ -89,8 +90,31 @@ const person = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 const poker = { seats: [{ memberId: 'me' }, { memberId: 'ann' }] };
 
-function meeting(extra: Record<string, unknown> = {}) {
+/** Плеер музыки с устройства (`MediaSession.music`): по умолчанию молчит — музыка идёт живой дорожкой. */
+const PLAYER: MusicPlayerState = {
+  mode: 'idle',
+  buffering: false,
+  fallback: null,
+  needsGesture: false,
+  driftMs: null,
+  driftAvgMs: null,
+  stalls: 0,
+  aheadS: 0,
+};
+
+/**
+ * Как слушатель слышит музыку: способ (`MediaSession.musicMode`), состояние плеера с устройства и общие
+ * часы службы (`musicClockNow`, `null` — не сверены).
+ */
+interface Hearing {
+  mode?: 'idle' | 'local' | 'live';
+  player?: Partial<MusicPlayerState>;
+  clockNow?: () => number | null;
+}
+
+function meeting(extra: Record<string, unknown> = {}, hearing: Hearing = {}) {
   const preferences = new Store<Preferences>(readPreferences());
+  const mode = hearing.mode ?? 'live';
   return {
     admission: { roomId: 'room', participantId: 'me', credential: 'token' },
     // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
@@ -117,6 +141,15 @@ function meeting(extra: Record<string, unknown> = {}) {
       volumes: new Store({}),
       setVolume: vi.fn(),
       musicPlayoutMs: () => 0,
+      musicMode: new Store(mode),
+      music: {
+        state: new Store<MusicPlayerState>({
+          ...PLAYER,
+          mode: mode === 'local' ? 'local' : 'idle',
+          ...hearing.player,
+        }),
+      },
+      musicClockNow: hearing.clockNow ?? (() => null),
     },
     refresh: vi.fn(async () => {}),
   } as unknown as Meeting;
@@ -167,8 +200,109 @@ describe('предложение включить музыку', () => {
 });
 
 describe('мини-плеер', () => {
-  const withMusic = () =>
-    meeting({ poker, participants: [person('me', { owner: true }), person('bot', { service: 'music' })] });
+  const withMusic = (hearing: Hearing = {}) =>
+    meeting(
+      { poker, participants: [person('me', { owner: true }), person('bot', { service: 'music' })] },
+      hearing,
+    );
+  const playerOf = (room: Meeting) =>
+    (room.media as unknown as { music: { state: Store<MusicPlayerState> } }).music.state;
+  /** Трек без исполнителя: полоса показывает под названием то, что со звуком. */
+  const nameless = (patch: Partial<MusicState> = {}): MusicState => ({
+    ...PLAYING,
+    queue: [{ ...PLAYING.queue[0]!, artist: '' }, PLAYING.queue[1]!],
+    ...patch,
+  });
+
+  it('музыка с устройства подгружается — «Подгружается» вместо исполнителя и без эквалайзера; способ — в data-music-mode', async () => {
+    serve();
+    const room = withMusic({ mode: 'local', player: { buffering: true } });
+    show(room);
+    const bar = await screen.findByRole('group', { name: 'Мини-плеер' });
+    expect(bar).toHaveClass('music-mini');
+    expect(bar).toHaveAttribute('data-music-mode', 'local');
+    expect(bar).toHaveTextContent('Подгружается');
+    expect(bar).not.toHaveTextContent('Young Jeezy');
+    expect(bar.querySelector('.music-eq')).toBeNull();
+    expect(bar).not.toHaveAttribute('data-playing');
+    // Данные пришли — звук идёт: снова исполнитель и эквалайзер.
+    act(() => playerOf(room).set({ ...playerOf(room).get(), buffering: false }));
+    expect(bar).toHaveTextContent('Young Jeezy');
+    expect(bar).not.toHaveTextContent('Подгружается');
+    expect(bar.querySelector('.music-eq')).not.toBeNull();
+  });
+
+  it('живая дорожка: «подгружается» плеера с устройства её не касается, способ — live', async () => {
+    serve(nameless());
+    show(withMusic({ mode: 'live', player: { buffering: true } }));
+    const bar = await screen.findByRole('group', { name: 'Мини-плеер' });
+    expect(bar).toHaveAttribute('data-music-mode', 'live');
+    expect(bar).toHaveTextContent('Играет');
+    expect(bar.querySelector('.music-eq')).not.toBeNull();
+  });
+
+  it('издатель не успевает: у живой дорожки — «Источник не успевает», с устройства — «Играет»: бота не слышно', async () => {
+    serve(nameless({ status: 'starved' }));
+    show(withMusic({ mode: 'live' }));
+    let bar = await screen.findByRole('group', { name: 'Мини-плеер' });
+    expect(bar).toHaveTextContent('Источник не успевает');
+    expect(bar.querySelector('.music-eq')).toBeNull();
+    cleanup();
+    show(withMusic({ mode: 'local' }));
+    bar = await screen.findByRole('group', { name: 'Мини-плеер' });
+    expect(bar).toHaveTextContent('Играет');
+    expect(bar).not.toHaveTextContent('Источник не успевает');
+    expect(bar.querySelector('.music-eq')).not.toBeNull();
+  });
+
+  it('игла — по общим часам службы; часы не сверены — прежним расчётом', async () => {
+    const clock = { trackId: 'a', position: 30, anchor: 1_000_000, paused: false, url: null, next: null };
+    serve({ ...PLAYING, clock });
+    show(withMusic({ clockNow: () => 1_005_000 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Put On — Young Jeezy — открыть плеер' }));
+    const widget = await screen.findByRole('dialog', { name: 'Музыка' });
+    expect(within(widget).getByRole('slider', { name: 'Позиция трека' })).toHaveValue('35');
+    expect(widget).toHaveTextContent('0:35');
+    cleanup();
+    serve({ ...PLAYING, clock });
+    show(withMusic({ clockNow: () => null }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Put On — Young Jeezy — открыть плеер' }));
+    const legacy = await screen.findByRole('dialog', { name: 'Музыка' });
+    // Позиция из ответа плюс прошедшее с него — доли секунды теста, а не пять секунд часов.
+    const needle = Number(
+      (within(legacy).getByRole('slider', { name: 'Позиция трека' }) as HTMLInputElement).value,
+    );
+    expect(needle).toBeGreaterThanOrEqual(30);
+    expect(needle).toBeLessThan(32);
+  });
+
+  it('«пауза» до ответа службы: игла стоит там, где была по часам, а не на позиции из последнего ответа', async () => {
+    const clock = { trackId: 'a', position: 30, anchor: 1_000_000, paused: false, url: null, next: null };
+    // Позиция из ответа отстала от часов: с долгим опросом ей бывает и 20 с.
+    serve({ ...PLAYING, position: 12, clock });
+    show(withMusic({ clockNow: () => 1_005_000 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Put On — Young Jeezy — открыть плеер' }));
+    const widget = await screen.findByRole('dialog', { name: 'Музыка' });
+    const needle = () =>
+      Number((within(widget).getByRole('slider', { name: 'Позиция трека' }) as HTMLInputElement).value);
+    expect(needle()).toBe(35);
+    fireEvent.click(within(widget).getByRole('button', { name: 'Пауза музыки' }));
+    expect(within(widget).getByRole('button', { name: 'Продолжить музыку' })).toBeInTheDocument();
+    expect(needle()).toBeGreaterThanOrEqual(35);
+    expect(needle()).toBeLessThan(36);
+  });
+
+  it('ползунок громкости в виджете — громкость бота музыки у этого слушателя, как у живой дорожки', async () => {
+    serve();
+    const room = withMusic({ mode: 'local' });
+    show(room);
+    fireEvent.click(await screen.findByRole('button', { name: 'Put On — Young Jeezy — открыть плеер' }));
+    const widget = await screen.findByRole('dialog', { name: 'Музыка' });
+    fireEvent.change(within(widget).getByRole('slider', { name: 'Громкость музыки у вас' }), {
+      target: { value: '50' },
+    });
+    expect(room.media.setVolume).toHaveBeenCalledWith('bot', 0.5);
+  });
 
   it('играет трек — название, эквалайзер и ⏮ ⏯ ⏭ прямо над звонком', async () => {
     const writes = serve();

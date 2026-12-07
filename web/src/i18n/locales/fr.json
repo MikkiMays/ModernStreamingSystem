@@ -2855,6 +2855,7 @@
         "empty": "File vide",
         "paused": "En pause",
         "playing": "En lecture",
+        "buffering": "Chargement",
         "starved": "La source ne suit pas",
         "reconnecting": "Reconnexion de la musique"
       },

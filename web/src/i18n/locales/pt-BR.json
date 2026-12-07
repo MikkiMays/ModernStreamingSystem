@@ -2855,6 +2855,7 @@
         "empty": "A fila está vazia",
         "paused": "Pausada",
         "playing": "Tocando",
+        "buffering": "Carregando",
         "starved": "A fonte não está acompanhando",
         "reconnecting": "Reconectando a música"
       },

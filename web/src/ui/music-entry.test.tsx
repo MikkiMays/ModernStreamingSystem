@@ -107,6 +107,10 @@ function meetingWith(lastPlatform: Preferences['lastPlatform'] = {}) {
       volumes: new Store({}),
       setVolume: vi.fn(),
       musicPlayoutMs: () => 0,
+      // Музыка — живой дорожкой: плеер с устройства молчит, часы не сверены.
+      musicMode: new Store('live'),
+      music: { state: new Store({ mode: 'idle', buffering: false }) },
+      musicClockNow: () => null,
     },
     refresh: vi.fn(async () => {}),
   };

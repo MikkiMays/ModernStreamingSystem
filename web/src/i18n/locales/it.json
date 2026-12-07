@@ -2855,6 +2855,7 @@
         "empty": "La coda è vuota",
         "paused": "In pausa",
         "playing": "In riproduzione",
+        "buffering": "Caricamento",
         "starved": "La sorgente non sta al passo",
         "reconnecting": "Riconnessione della musica"
       },

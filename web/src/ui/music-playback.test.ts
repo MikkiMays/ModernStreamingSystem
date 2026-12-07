@@ -9,8 +9,10 @@ import {
   classifyQuery,
   dropIndex,
   foresee,
+  followClock,
   foresightSpent,
   formatDuration,
+  legacyNeedle,
   needlePosition,
   offeredSources,
   playbackPosition,
@@ -116,6 +118,55 @@ describe('часы и очередь музыкальной панели', () =>
 
     it('часы другого трека (очередь уже ушла дальше) — прежний расчёт, а не чужое место', () => {
       expect(needlePosition(state({ clock: { ...CLOCK, trackId: 'два' } }), 1_005_000, 3)).toBe(3);
+    });
+  });
+
+  /*
+    Отсчёт без часов (`legacyNeedle`): позиция из ответа службы плюс прошедшее. Звук встал или пошёл — отсчёт от
+    того места, что игла показывала: с долгим опросом позиции из ответа бывает и 20 с, и пауза до ответа службы
+    иначе отбрасывала бы иглу назад, а продолжение после долгой паузы — вперёд на всю паузу.
+  */
+  describe('игла без часов', () => {
+    const at = (
+      previous: Parameters<typeof legacyNeedle>[0],
+      playing: boolean,
+      now: number,
+      served = 10,
+      trackId = 'один',
+    ) => legacyNeedle(previous, { served, trackId, playing, now, limit: 100, behindMs: 600 });
+
+    it('позиция службы плюс прошедшее, минус запас буфера — как раньше', () => {
+      const first = at(null, true, 1000);
+      expect(first.position).toBeCloseTo(9.4);
+      expect(at(first.anchor, true, 3000).position).toBeCloseTo(11.4);
+    });
+
+    it('звук встал (пауза до ответа службы) — игла стоит там, где была, а не на позиции из ответа', () => {
+      const playing = at(at(null, true, 1000).anchor, true, 3000);
+      const stopped = at(playing.anchor, false, 3000);
+      expect(stopped.position).toBeCloseTo(11.4);
+      expect(at(stopped.anchor, false, 60_000).position).toBeCloseTo(11.4);
+    });
+
+    it('звук пошёл после долгой паузы — от места паузы, а не вперёд на всю паузу', () => {
+      const paused = at(null, false, 1000);
+      expect(paused.position).toBe(10);
+      const resumed = at(paused.anchor, true, 300_000);
+      expect(resumed.position).toBeCloseTo(9.4);
+      expect(at(resumed.anchor, true, 302_000).position).toBeCloseTo(11.4);
+    });
+
+    it('новая позиция службы или другой трек — отсчёт от них заново', () => {
+      const playing = at(at(null, false, 1000).anchor, true, 5000);
+      expect(at(playing.anchor, true, 5000, 42).position).toBeCloseTo(41.4);
+      expect(at(playing.anchor, false, 5000, 10, 'два').position).toBe(10);
+    });
+
+    it('место по часам: снимет нажатие часы — игла продолжит от него, без запаса буфера', () => {
+      const shown = followClock(at(null, true, 1000).anchor, 35, 1000, true);
+      expect(at(shown, true, 2000).position).toBeCloseTo(36);
+      // Пауза до ответа: стоит там, куда дошла.
+      expect(at(shown, false, 1500).position).toBeCloseTo(35.5);
     });
   });
 

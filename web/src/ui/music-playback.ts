@@ -75,6 +75,68 @@ export function playbackPosition(
 }
 
 /**
+ * Отсчёт иглы без часов: место `position` в момент `at` (мс, `Date.now()`) и идёт ли оно дальше (`moving`).
+ * `heard` — это уже слышимое место (показанная игла или часы службы), запас буфера из него не вычитается.
+ * `served` и `trackId` — позиция службы и трек, от которых отсчёт взят: их смена начинает его заново.
+ */
+export interface NeedleAnchor {
+  served: number;
+  trackId: string | undefined;
+  position: number;
+  at: number;
+  moving: boolean;
+  heard: boolean;
+}
+
+/**
+ * Игла без часов на этот кадр и отсчёт для следующего (`playbackPosition`). Новая позиция службы или другой трек
+ * (ответ, нажатие) — отсчёт от них. Звук встал или пошёл (пауза до ответа службы, голод издателя, подгрузка) —
+ * от того места, что игла показывала в этот миг. Иначе с долгим опросом, где позиции из ответа бывает и 20 с,
+ * нажатие «пауза» отбрасывало бы иглу назад, а продолжение после долгой паузы — вперёд на всю паузу.
+ */
+export function legacyNeedle(
+  previous: NeedleAnchor | null,
+  input: {
+    served: number;
+    trackId: string | undefined;
+    playing: boolean;
+    now: number;
+    limit: number;
+    behindMs: number;
+  },
+): { anchor: NeedleAnchor; position: number } {
+  const { served, trackId, playing, now, limit, behindMs } = input;
+  const shown = (anchor: NeedleAnchor, moving: boolean) =>
+    playbackPosition(anchor, now, moving, limit, moving && !anchor.heard ? behindMs : 0);
+  let anchor: NeedleAnchor;
+  if (!previous || previous.served !== served || previous.trackId !== trackId)
+    anchor = { served, trackId, position: served, at: now, moving: playing, heard: false };
+  else if (previous.moving !== playing)
+    anchor = {
+      ...previous,
+      position: shown(previous, previous.moving),
+      at: now,
+      moving: playing,
+      heard: previous.heard || previous.moving,
+    };
+  else anchor = previous;
+  return { anchor, position: shown(anchor, playing) };
+}
+
+/**
+ * Игла стоит по часам службы: отсчёт без часов продолжит от этого места, если часы снимет нажатие (`foresee`), —
+ * без скачка к позиции из последнего ответа.
+ */
+export function followClock(
+  anchor: NeedleAnchor,
+  position: number,
+  now: number,
+  moving: boolean,
+): NeedleAnchor {
+  return { ...anchor, position, at: now, moving, heard: true };
+}
+
+/**
  * Где игла по общим часам службы (`MusicState.clock`, `core/server-clock.ts`): одно место у всех слушателей —
  * и у тех, кто играет файл с устройства, и у живой дорожки бота (там это приближение в пределах полсекунды:
  * издатель стартует по тем же часам). `serverNow` — время службы, мс; `null` — часы не сверены или служба их

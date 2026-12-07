@@ -2795,6 +2795,7 @@
         "empty": "队列为空",
         "paused": "已暂停",
         "playing": "正在播放",
+        "buffering": "正在缓冲",
         "starved": "音源跟不上",
         "reconnecting": "正在重新连接音乐"
       },

@@ -128,6 +128,10 @@ function fakeMeeting(initial: Snapshot) {
       volumes: new Store({}),
       setVolume: vi.fn(),
       musicPlayoutMs: () => 0,
+      // Музыка — живой дорожкой: плеер с устройства молчит, часы не сверены.
+      musicMode: new Store('live'),
+      music: { state: new Store({ mode: 'idle', buffering: false }) },
+      musicClockNow: () => null,
     },
   } as unknown as Meeting & { snapshot: Store<Snapshot> };
 }

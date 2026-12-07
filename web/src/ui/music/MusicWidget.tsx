@@ -7,7 +7,7 @@ import { Unreachable } from '../cinema/catalog/notes';
 import { IntegrationIntro } from '../IntegrationIntro';
 import { musicHint } from '../integration-shelf';
 import { Button } from '../kit';
-import { MusicPlayer } from '../MusicPlayer';
+import { MusicPlayer, type MusicHearing } from '../MusicPlayer';
 import { MusicQueue } from '../MusicQueue';
 import { MusicSearch } from '../MusicSearch';
 import { MusicUpload } from '../MusicUpload';
@@ -41,8 +41,19 @@ export function MusicWidget({ meeting, music }: { meeting: Meeting; music: Music
   );
 }
 
+/**
+ * Как этот слушатель слышит музыку: с устройства или живой дорожкой бота (`MediaSession.musicMode`) и
+ * подгружается ли файл (`MediaSession.music`). Плееру и мини-плееру — подпись, эквалайзер и игла.
+ */
+export function useHearing(meeting: Meeting): MusicHearing {
+  const mode = useStore(meeting.media.musicMode);
+  const { buffering } = useStore(meeting.media.music.state);
+  return { mode, buffering };
+}
+
 function MusicBody({ meeting, music }: { meeting: Meeting; music: MusicControl }) {
   const { t } = useTranslation();
+  const hearing = useHearing(meeting);
   const volumes = useStore(meeting.media.volumes);
   const preferences = useStore(meeting.media.preferences);
   /** Ссылка, принесённая с другой площадки, — в поле только что открытой. */
@@ -165,6 +176,8 @@ function MusicBody({ meeting, music }: { meeting: Meeting; music: MusicControl }
         onCommand={music.command}
         onSeek={(position) => music.command('seek', { position }, { position })}
         behind={() => meeting.media.musicPlayoutMs()}
+        local={hearing}
+        clockNow={() => meeting.media.musicClockNow()}
       />
       {state.error && (
         <p className="services-error" role="alert">

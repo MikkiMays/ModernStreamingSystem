@@ -2855,6 +2855,7 @@
         "empty": "La cola está vacía",
         "paused": "En pausa",
         "playing": "Reproduciendo",
+        "buffering": "Cargando",
         "starved": "La fuente no da abasto",
         "reconnecting": "Reconectando la música"
       },

@@ -2825,6 +2825,7 @@
         "empty": "Queue is empty",
         "paused": "Paused",
         "playing": "Playing",
+        "buffering": "Buffering",
         "starved": "Source is falling behind",
         "reconnecting": "Reconnecting music"
       },

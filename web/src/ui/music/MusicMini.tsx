@@ -17,7 +17,7 @@ import { Equalizer, playerStatus, soundsNow, usePlayback } from '../MusicPlayer'
 import { afterPrevious, afterSkip } from '../music-playback';
 import { useStore } from '../primitives';
 import { stageChips, type StageChip } from '../StageOverlay';
-import { MusicWidget } from './MusicWidget';
+import { MusicWidget, useHearing } from './MusicWidget';
 import { useMusic, type MusicControl } from './useMusic';
 import './music-mini.css';
 
@@ -162,15 +162,7 @@ export function MusicMini({
       </button>,
     );
 
-  return (
-    <MiniBar
-      track={view.track}
-      music={music}
-      placement={placement}
-      behind={() => meeting.media.musicPlayoutMs()}
-      widget={widget}
-    />
-  );
+  return <MiniBar track={view.track} music={music} placement={placement} meeting={meeting} widget={widget} />;
 }
 
 /**
@@ -178,26 +170,37 @@ export function MusicMini({
  * виджет; ⏮ ⏯ ⏭ рядом — свои кнопки, виджет не открывают. Шеврона «раскрыть» больше нет (владелец:
  * «открывать виджет музыки не при нажатии на стрелку, а при нажатии на сам трек и исполнителя»).
  * ⏯ — сплошной светлый круг, как в плеере; ход трека — волосок внизу. Виджет встаёт под всей полосой.
+ *
+ * Под названием — исполнитель, а если его нет — что со звуком. Файл с устройства подгружается — «Подгружается»
+ * и вместо исполнителя: у этого слушателя тишина, и полоса объясняет её. `data-music-mode` — как он слышит
+ * музыку (`local` — с устройства, `live` — живой дорожкой бота): по нему e2e и зонд узнают способ.
  */
 function MiniBar({
   track,
   music,
   placement,
-  behind,
+  meeting,
   widget,
 }: {
   track: MusicTrack;
   music: MusicControl;
   placement: MiniPlacement;
-  behind: () => number;
+  meeting: Meeting;
   widget: (trigger: ReactElement, anchor?: RefObject<HTMLElement | null>) => ReactNode;
 }) {
   const { t } = useTranslation();
   const bar = useRef<HTMLDivElement>(null);
+  const hearing = useHearing(meeting);
   const state = music.state!;
   const canUse = music.can('music.control');
-  const position = usePlayback(state, behind);
-  const playing = soundsNow(state);
+  const position = usePlayback(state, {
+    behind: () => meeting.media.musicPlayoutMs(),
+    local: hearing,
+    clockNow: () => meeting.media.musicClockNow(),
+  });
+  const playing = soundsNow(state, hearing);
+  const status = playerStatus(t, state, hearing);
+  const loading = hearing.mode === 'local' && hearing.buffering && !state.paused;
   const progress = track.duration ? Math.min(1, position / track.duration) : 0;
   const name = track.artist ? `${track.title} — ${track.artist}` : track.title;
   return (
@@ -208,6 +211,7 @@ function MiniBar({
       aria-label={t(($) => $.music.mini.label)}
       data-placement={placement}
       data-playing={playing || undefined}
+      data-music-mode={hearing.mode === 'idle' ? undefined : hearing.mode}
       style={{ '--music-progress': progress } as CSSProperties}
     >
       {widget(
@@ -222,7 +226,7 @@ function MiniBar({
             <strong>{track.title}</strong>
             <small>
               {playing && <Equalizer />}
-              <span>{track.artist || playerStatus(t, state)}</span>
+              <span>{loading ? status : track.artist || status}</span>
             </small>
           </span>
         </button>,
