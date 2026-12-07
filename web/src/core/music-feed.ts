@@ -146,6 +146,8 @@ export class MusicFeed {
     } finally {
       if (this.request === request) this.request = null;
     }
+    // Подписчик ответа или неудачи мог синхронно остановить ленту (`setPresent(false)`, `dispose`).
+    if (run !== this.run) return;
     if (pause > 0)
       this.timer = setTimeout(() => {
         this.timer = undefined;
@@ -174,11 +176,12 @@ export class MusicFeed {
 
   private failedOnce(): void {
     this.failures++;
-    this.failed.set(true);
+    // Отсчёт — до оповещения: подписчик, остановивший ленту, снимет и его.
     if (this.alive.get() && this.lostTimer === undefined)
       this.lostTimer = setTimeout(() => {
         this.lostTimer = undefined;
         this.alive.set(false);
       }, MUSIC_LOST_MS);
+    this.failed.set(true);
   }
 }

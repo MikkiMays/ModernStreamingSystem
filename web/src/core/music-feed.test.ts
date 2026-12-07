@@ -268,6 +268,30 @@ describe('лента музыки', () => {
     feed.dispose();
   });
 
+  it('подписчик остановил ленту прямо в ответе — цикл не продолжается', async () => {
+    const { api, calls } = service();
+    const feed = new MusicFeed(api);
+    feed.state.subscribe(() => feed.setPresent(false));
+    feed.setPresent(true);
+    calls[0]!.resolve(state(4));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+    feed.dispose();
+  });
+
+  it('подписчик закрыл ленту на неудаче — ни повтора, ни таймеров', async () => {
+    const { api, calls } = service();
+    const feed = new MusicFeed(api);
+    feed.failed.subscribe(() => feed.dispose());
+    feed.setPresent(true);
+    calls[0]!.reject(new TypeError('offline'));
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(1);
+  });
+
   it('dispose отменяет запрос и не оставляет таймеров', async () => {
     const { api, calls } = service();
     const feed = new MusicFeed(api);
