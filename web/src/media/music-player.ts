@@ -59,6 +59,7 @@ const BLEND = 0.3;
 const DRIFT_BLEND = 0.2;
 /** Сколько тактов расхождения хранит окно сводки: десять минут. */
 const WINDOW = 2400;
+const HAVE_CURRENT_DATA = 2;
 const HAVE_FUTURE_DATA = 3;
 const MEDIA_ERR_NETWORK = 2;
 
@@ -293,7 +294,7 @@ export class MusicPlayer {
    * После жеста человека: снять отказ автозапуска и начать заново. Без отказа ничего не делает. Зовётся из
    * обработчика жеста: Safari разрешает звук элементу, только если `play()` позвали внутри жеста, — поэтому
    * `play()` здесь же: пора звучать — сразу, не дожидаясь данных; общий момент впереди — `play()` и тут же
-   * `pause()`, а звук — по таймеру.
+   * `pause()` (если данных у элемента ещё нет), а звук — по таймеру.
    */
   retry(): void {
     if (this.disposed || !this.blocked) return;
@@ -906,9 +907,11 @@ export class MusicPlayer {
   /**
    * Разблокировать элемент в жесте, не издав звука: `play()` и сразу `pause()`. Отказ промиса (`AbortError`
    * от нашей же паузы) не ошибка; разрешения не дали — старт по таймеру получит отказ и вернёт `blocked`.
+   * У элемента с данными пары нет: звука до `onMode('local')` не должно быть и тогда, когда элемент не свежий.
    */
   private unlock(deck: Deck): void {
     const el = deck.el;
+    if (el.readyState >= HAVE_CURRENT_DATA) return;
     try {
       void el.play()?.catch(() => undefined);
       el.pause();

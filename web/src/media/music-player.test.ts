@@ -1300,6 +1300,25 @@ describe('ошибки элемента', () => {
     expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
   });
 
+  // Граница — HAVE_CURRENT_DATA (2): с данными пара play()/pause() могла бы издать звук до onMode('local').
+  it.each([
+    [1, true],
+    [2, false],
+  ] as const)('retry() до общего момента, readyState %i: разблокировка — %s', async (ready, unlocked) => {
+    const { player, audios, events } = await refused();
+    player.apply({ ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 3000 });
+    FakeAudio.startReady = ready;
+    player.retry();
+    const el = audios[1]!;
+    expect(el.count).toMatchObject(unlocked ? { play: 1, pause: 1 } : { play: 0, pause: 0 });
+    if (unlocked) return;
+    // С данными play() — только после захвата.
+    run(3000);
+    el.feed();
+    expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
+    expect(el.count.play).toBe(1);
+  });
+
   it('retry без отказа автозапуска ничего не делает', () => {
     const { player, audios, events, start } = rig();
     const el = start();
