@@ -21,6 +21,11 @@ export const MUSIC_POLL_MS = 2000;
 export const MUSIC_WAIT_S = 20;
 /** Столько подряд нет ни одного ответа (с первой неудачи) — лента не жива (`alive`). */
 export const MUSIC_LOST_MS = 15_000;
+/**
+ * Запросы — не чаще раза за столько (от начала прежнего). Каждая запись службы с новой ревизией отвечает всем
+ * ждущим разом, и залп записей (очередь, перестановки) без нижнего предела дал бы залп запросов.
+ */
+export const MUSIC_GAP_MS = 250;
 /** Ответ быстрее этого и без новой ревизии — служба не ждала: долгого опроса у неё нет. */
 const FAST_ANSWER_MS = 500;
 /** Паузы после неудач подряд: 1, 2, 4, дальше 8 с. Служба, которой плохо, не долбят. */
@@ -138,7 +143,7 @@ export class MusicFeed {
       // Служба постарше (без `clock`) параметров опроса не знает и отвечает сразу: не чаще прежнего опроса.
       const elapsed = Date.now() - startedAt;
       const waited = 'clock' in answer && (elapsed >= FAST_ANSWER_MS || answer.revision !== after);
-      pause = waited ? 0 : Math.min(MUSIC_POLL_MS, Math.max(0, MUSIC_POLL_MS - elapsed));
+      pause = Math.max(0, (waited ? MUSIC_GAP_MS : MUSIC_POLL_MS) - elapsed);
     } catch {
       if (run !== this.run) return;
       this.failedOnce();

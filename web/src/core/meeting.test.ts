@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Meeting } from './meeting';
 import { maintenance, noteCapabilities, watchMaintenance } from './maintenance';
+import { MUSIC_GAP_MS } from './music-feed';
 import type { Admission, Snapshot } from '../api/types';
 vi.mock('../media/session', async () => {
   const { Store } = await import('./store');
@@ -995,11 +996,11 @@ describe('музыка встречи', () => {
         : new Response(JSON.stringify(snapshot), { status: 200 }),
     );
   });
-  /** Встреча, где я на связи и бот музыки на месте. */
+  /** Встреча, где я на связи и бот музыки на месте; лента ответила и встала долгим опросом. */
   async function withMusic() {
     meeting.start();
     snapshot = { ...snapshot, sequence: 2, participants: [person('guest', 'CONNECTED'), bot('CONNECTED')] };
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(2000 + MUSIC_GAP_MS);
   }
 
   it('у встречи одна лента музыки', () => {

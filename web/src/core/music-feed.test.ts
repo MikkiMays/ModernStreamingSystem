@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MUSIC_LOST_MS, MUSIC_POLL_MS, MUSIC_WAIT_S, MusicFeed } from './music-feed';
+import { MUSIC_GAP_MS, MUSIC_LOST_MS, MUSIC_POLL_MS, MUSIC_WAIT_S, MusicFeed } from './music-feed';
 import type { MusicState } from './services';
 
 /*
@@ -47,6 +47,8 @@ function state(revision: number, extra: Partial<MusicState> = {}, legacy = false
 }
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
+/** Ответ принят: следующий запрос — не раньше {@link MUSIC_GAP_MS} от начала прежнего. */
+const answered = () => vi.advanceTimersByTimeAsync(MUSIC_GAP_MS);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -64,7 +66,7 @@ describe('лента музыки', () => {
     // Состояния ещё нет: служба отвечает сразу, а не ждёт смены.
     expect(calls[0]!.wait).toMatchObject({ seconds: 0 });
     calls[0]!.resolve(state(4));
-    await flush();
+    await answered();
     expect(feed.state.get()?.revision).toBe(4);
     expect(calls).toHaveLength(2);
     expect(calls[1]!.wait).toEqual({ after: 4, seconds: MUSIC_WAIT_S, signal: expect.any(AbortSignal) });
@@ -94,11 +96,11 @@ describe('лента музыки', () => {
     const feed = new MusicFeed(api);
     feed.setPresent(true);
     calls[0]!.resolve(state(4));
-    await flush();
+    await answered();
     // Ответ команды обогнал ответ опроса.
     feed.accept(state(6));
     calls[1]!.resolve(state(5));
-    await flush();
+    await answered();
     expect(feed.state.get()?.revision).toBe(6);
     expect(calls[2]!.wait).toMatchObject({ after: 6 });
     // Команда с ревизией меньше текущей тоже не принимается; равная — принимается.
@@ -117,7 +119,7 @@ describe('лента музыки', () => {
     feed.setPresent(true);
     expect(calls[0]!.wait).toMatchObject({ after: 40 });
     calls[0]!.resolve(state(2));
-    await flush();
+    await answered();
     expect(feed.state.get()?.revision).toBe(2);
     expect(calls[1]!.wait).toMatchObject({ after: 2 });
     feed.dispose();
@@ -134,6 +136,25 @@ describe('лента музыки', () => {
     expect(calls).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(100);
     expect(calls).toHaveLength(2);
+    feed.dispose();
+  });
+
+  it('служба отвечает новыми ревизиями залпом — запросы не чаще раза в MUSIC_GAP_MS', async () => {
+    expect(MUSIC_GAP_MS).toBe(250);
+    const { api, calls } = service();
+    const feed = new MusicFeed(api);
+    const start = Date.now();
+    feed.setPresent(true);
+    for (let i = 0; i < 4; i++) {
+      calls[i]!.resolve(state(10 + i));
+      await vi.advanceTimersByTimeAsync(MUSIC_GAP_MS);
+    }
+    expect(calls.map((call) => call.at - start)).toEqual([0, 250, 500, 750, 1000]);
+    // Ответ, шедший дольше, следующий запрос не задерживает.
+    await vi.advanceTimersByTimeAsync(400);
+    calls[4]!.resolve(state(20));
+    await flush();
+    expect(calls[5]!.at - start).toBe(1400);
     feed.dispose();
   });
 
@@ -181,7 +202,7 @@ describe('лента музыки', () => {
     await vi.advanceTimersByTimeAsync(8000);
     expect(calls.at(-1)!.at - start).toBe(23000);
     calls.at(-1)!.resolve(state(7));
-    await flush();
+    await answered();
     expect(feed.failed.get()).toBe(false);
     expect(feed.alive.get()).toBe(true);
     expect(feed.state.get()?.revision).toBe(7);
@@ -196,7 +217,7 @@ describe('лента музыки', () => {
     calls[0]!.reject(new TypeError('offline'));
     await vi.advanceTimersByTimeAsync(1000);
     calls[1]!.resolve(state(3));
-    await flush();
+    await answered();
     const at = Date.now();
     calls[2]!.reject(new TypeError('offline'));
     await flush();
@@ -223,7 +244,7 @@ describe('лента музыки', () => {
     const feed = new MusicFeed(api);
     feed.setPresent(true);
     calls[0]!.resolve(state(4));
-    await flush();
+    await answered();
     const pending = calls[1]!;
     feed.setPresent(false);
     expect(pending.wait!.signal.aborted).toBe(true);
@@ -260,7 +281,7 @@ describe('лента музыки', () => {
     feed.refresh();
     expect(calls).toHaveLength(2);
     calls[1]!.resolve(state(4));
-    await flush();
+    await answered();
     const longPoll = calls[2]!;
     feed.refresh();
     expect(calls).toHaveLength(3);
