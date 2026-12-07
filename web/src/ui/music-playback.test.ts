@@ -119,6 +119,17 @@ describe('часы и очередь музыкальной панели', () =>
     it('часы другого трека (очередь уже ушла дальше) — прежний расчёт, а не чужое место', () => {
       expect(needlePosition(state({ clock: { ...CLOCK, trackId: 'два' } }), 1_005_000, 3)).toBe(3);
     });
+
+    /*
+      Старт после перемотки, продолжения и нового трека служба назначает на `LEAD_MS` (1,5 с) вперёд, и до `anchor`
+      все стоят на `position` (`playback.settle`). Место раньше него было бы скачком иглы назад после своего же
+      нажатия.
+    */
+    it('до `anchor` игла стоит на месте старта, а не уходит назад на фору службы', () => {
+      const seek = { ...CLOCK, position: 42 };
+      expect(needlePosition(state({ clock: seek }), 998_500, 7)).toBe(42);
+      expect(needlePosition(state({ clock: seek }), 1_000_500, 7)).toBe(42.5);
+    });
   });
 
   /*
@@ -175,14 +186,37 @@ describe('часы и очередь музыкальной панели', () =>
     от места нажатия, а не по часам — иначе полоса показывала бы не то, что нажали. Очередь и повтор иглу не
     двигают: часы остаются, и игла при перестановке не дёргается.
   */
-  it('предсказание нажатия снимает часы до ответа службы, если двигает иглу', () => {
-    const clock = { trackId: 'один', position: 10, anchor: 1_000_000, paused: false, url: null, next: null };
+  /*
+    До ответа службы часы — те, что покажут нажатие. Перемотка, «следующий», «назад» — стоящие часы на месте
+    нажатия: служба поставит туда же `position` и до своего `anchor` будет стоять на нём, поэтому игла не прыгает
+    ни на нажатии, ни на ответе. «Пауза» — часов нет: где игла встанет, знает только она сама (`legacyNeedle`).
+    «Продолжить» — прежние часы паузы: стоять на её месте до старта. Очередь и повтор иглу не двигают.
+  */
+  it('предсказание нажатия: стоящие часы на месте нажатия, у «паузы» — никаких, у «продолжить» — часы паузы', () => {
+    const clock = { trackId: 'один', position: 10, anchor: 1_000_000, paused: false, url: 'f', next: null };
     const served = state({ revision: 5, position: 10, clock });
+    const standing = (trackId: string, position: number) => ({
+      trackId,
+      position,
+      anchor: 0,
+      paused: true,
+      url: null,
+      next: null,
+    });
     expect(foresee(served, { base: served.revision, patch: { paused: true } })?.clock).toBeNull();
-    expect(foresee(served, { base: 5, patch: { position: 42 } })?.clock).toBeNull();
-    expect(foresee(served, { base: 5, patch: afterSkip(served) })?.clock).toBeNull();
+    expect(foresee(served, { base: 5, patch: { position: 42 } })?.clock).toEqual(standing('один', 42));
+    expect(foresee(served, { base: 5, patch: afterSkip(served) })?.clock).toEqual(standing('два', 0));
+    expect(foresee(served, { base: 5, patch: afterPrevious(42)! })?.clock).toEqual(standing('один', 0));
     expect(foresee(served, { base: 5, patch: { repeat: true } })?.clock).toBe(clock);
     expect(foresee(served, { base: 5, patch: afterRemove(served, 'два') })?.clock).toBe(clock);
+    // Убрали последний трек — стоять негде.
+    const alone = state({ revision: 5, queue: [song('один')], clock });
+    expect(foresee(alone, { base: 5, patch: afterRemove(alone, 'один') })?.clock).toBeNull();
+    // «Продолжить» с паузы: часы паузы стоят на её месте, пока служба не назначит старт.
+    const paused = state({ revision: 7, paused: true, clock: { ...clock, paused: true, position: 12 } });
+    expect(foresee(paused, { base: 7, patch: { paused: false, status: 'playing' } })?.clock).toBe(
+      paused.clock,
+    );
     // Служба ответила — её часы.
     const answered = state({ revision: 6, paused: true, clock: { ...clock, paused: true, position: 12 } });
     expect(foresee(answered, { base: 5, patch: { paused: true } })?.clock).toBe(answered.clock);

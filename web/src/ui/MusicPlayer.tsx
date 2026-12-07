@@ -11,7 +11,13 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { coverUrl, musicSourceName, type MusicSource, type MusicState } from '../core/services';
+import {
+  coverUrl,
+  MUSIC_LEAD_MS,
+  musicSourceName,
+  type MusicSource,
+  type MusicState,
+} from '../core/services';
 import type { Translate } from '../i18n';
 import { paint } from './brands';
 import { IconButton, Slider } from './kit';
@@ -77,10 +83,11 @@ export interface PlaybackClocks {
 
 /**
  * Игла трека с ходом времени между ответами службы. Есть общие часы (`state.clock`) и они сверены — место по
- * часам, одно у всех слушателей (`needlePosition`); иначе — позиция из ответа плюс прошедшее
+ * часам, одно у всех слушателей (`needlePosition`): и с устройства, и у живой дорожки — часы уже учитывают её
+ * запас (`MUSIC_LEAD_MS`), вычитать его ещё раз нельзя. Иначе — позиция из ответа плюс прошедшее
  * (`legacyNeedle`): лента отвечает только на перемены (долгий опрос), позиция в ответе бывает и 20-секундной
- * давности, а игла идёт плавно. `behind` — на сколько мы слышим живую дорожку позже издателя: игла без часов
- * совпадает со звуком, а не с тем, что издатель уже отправил.
+ * давности, а игла идёт плавно. `behind` — на сколько мы слышим живую дорожку позже издателя у службы без часов:
+ * игла совпадает со звуком, а не с тем, что издатель уже отправил (R03).
  *
  * Время читается здесь же, в отрисовке, а такт раз в 250 мс её только будит: часы службы и машины — одного
  * кадра. Отсчёт без часов — в `ref`: он переживает кадры и продолжает с места, которое игла показала по часам.
@@ -105,8 +112,10 @@ export function usePlayback(state: MusicState, { behind, local, clockNow }: Play
     playing,
     now,
     limit: current?.duration ?? state.position,
-    // Нужен и на паузе: звук встал — отсчёт берёт место, которое игла показывала, за вычетом запаса.
-    behindMs: behind?.() ?? 0,
+    // Что вычесть из позиции издателя, чтобы попасть на слышимое. У службы с часами (ключ `clock`) он идёт впереди
+    // часов на фору службы, а часы уже учитывают запас живой дорожки: вычитается фора — и конец сверки часов иглу
+    // не сдвигает. У службы постарше — запас буфера приёма (R03). Нужен и на паузе: отсчёт берёт показанное место.
+    behindMs: 'clock' in state ? MUSIC_LEAD_MS : (behind?.() ?? 0),
   });
   const serverNow = clock ? (clockNow?.() ?? null) : null;
   const position = needlePosition(state, serverNow, legacy.position);

@@ -6,7 +6,7 @@
  * можно было только глазами. Здесь остались ровно те части, которые можно спросить напрямую.
  */
 
-import type { MusicSource, MusicState, MusicTrack } from '../core/services';
+import type { MusicClock, MusicSource, MusicState, MusicTrack } from '../core/services';
 import { clockPosition } from '../media/music-sync';
 
 export const MUSIC_SOURCES: MusicSource[] = ['upload', 'telegram', 'yandex', 'youtube', 'soundcloud'];
@@ -41,15 +41,27 @@ export function foresee(served: MusicState | undefined, foresight: Foresight | n
   if (!served) return undefined;
   if (!foresight || served.revision > foresight.base) return served;
   const next = { ...served, ...foresight.patch };
-  // Нажатие двигает иглу (пауза, перемотка, другой трек), а часы службы (`clock`) о нём ещё не знают: до
-  // ответа игла идёт от места нажатия (`usePlayback`), а не по часам. Очередь и повтор иглу не двигают —
-  // часы остаются, и при перестановке игла не дёргается.
-  const moves =
-    next.paused !== served.paused ||
-    next.position !== served.position ||
-    next.queue[0]?.id !== served.queue[0]?.id;
-  return moves ? { ...next, clock: null } : next;
+  // Часы службы (`clock`) о нажатии ещё не знают — до ответа игла идёт по часам нажатия. Другое место или
+  // другой трек (перемотка, «следующий», «назад») — стоящие часы на нём: служба поставит туда же `position` и
+  // до своего `anchor` будет стоять (`needlePosition`), поэтому игла не прыгает ни на нажатии, ни на ответе.
+  // «Пауза» — часов нет: где игла встанет, знает только отсчёт без часов (`legacyNeedle`). «Продолжить» —
+  // прежние часы паузы: до старта стоять на её месте. Очередь и повтор иглу не двигают — часы те же.
+  const track = next.queue[0];
+  if (next.position !== served.position || track?.id !== served.queue[0]?.id)
+    return { ...next, clock: track ? standing(track.id, next.position) : null };
+  if (next.paused && !served.paused) return { ...next, clock: null };
+  return next;
 }
+
+/** Часы, которые стоят на месте `position` трека: на паузе место от времени не зависит. */
+const standing = (trackId: string, position: number): MusicClock => ({
+  trackId,
+  position,
+  anchor: 0,
+  paused: true,
+  url: null,
+  next: null,
+});
 
 export function foresightSpent(served: MusicState | undefined, foresight: Foresight | null) {
   return !!foresight && !!served && served.revision > foresight.base;
@@ -147,7 +159,10 @@ export function needlePosition(state: MusicState, serverNow: number | null, lega
   const clock = state.clock;
   const current = state.queue[0];
   if (!clock || serverNow === null || clock.trackId !== current?.id) return legacy;
-  return clockPosition(clock, serverNow, current.duration);
+  // Старт служба назначает на `LEAD_MS` вперёд, и до `anchor` все стоят на `position` (`playback.settle`):
+  // место раньше него было бы скачком иглы назад после своей же перемотки или «продолжить».
+  const at = clock.paused ? serverNow : Math.max(serverNow, clock.anchor);
+  return clockPosition(clock, at, current.duration);
 }
 
 /** После скольких секунд трека «назад» начинает его сначала, а не возвращает предыдущий. */
