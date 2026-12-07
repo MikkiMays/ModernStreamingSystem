@@ -301,6 +301,26 @@ export function attachHls(
    * цель на каждом списке — а сеттер сбрасывает эту прибавку.
    */
   let latency: number | null = null;
+  /**
+   * Старт эфира — к краю по нашей цели, а не в 15 с от него: один раз, при первой поправке запаса и до первого куска.
+   *
+   * ПОЧЕМУ ЗДЕСЬ. Точку старта hls.js выбирает на первом списке сам и раньше нас (он подписан на тот же список
+   * первым) — по своей цели, три объявленных куска: у Twitch 3 × 5 = 15 с от края. У нового сеанса Twitch это не
+   * важно: список начинается с преролла, короток, и старт — его начало. Но опоздавший зритель, переоткрытие и
+   * обновление подписи входят в идущий сеанс (`useSource.ts`, служба держит его комнате), список там полный — и
+   * после нашей поправки зритель шёл бы на 9 с позади: повтор этих секунд раз в час у каждого и «отстаём» в пульте.
+   *
+   * НЕ ЧЕРЕЗ РЕКЛАМУ. Перенос вперёд — это пропуск всего, что между старой и новой точкой. Если там реклама
+   * площадки (`found`, та же разметка, что у плашки), старт остаётся, где был: рекламу не обходим. Реклама до старой
+   * точки или после новой — не помеха: первую зритель и так не увидел бы, вторую увидит с начала.
+   */
+  const startNearEdge = (from: number, found: readonly AdBreak[]) => {
+    const to = hls.liveSyncPosition;
+    // Где начал hls.js, неизвестно — не трогаем; ближе секунды — перенос не стоит отменённой загрузки куска.
+    if (to === null || !(from >= 0) || to - from < START_SHIFT) return;
+    if (found.some((entry) => entry.start < to && entry.end > from)) return;
+    hls.startLoad(to);
+  };
   /*
     Рекламу, которую помечает сам поток, ищем в каждом пришедшем списке записи: у эфира общей позиции нет, и
     пропустить вставку всей комнатой там некуда.
@@ -310,18 +330,22 @@ export function attachHls(
   */
   hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
     const { details } = data;
+    const found = adBreaks(details.fragments as unknown as AdFragment[]);
     if (details.live) {
       const wanted = liveLatency(
         details.targetduration,
         details.fragments.map((fragment) => fragment.duration),
       );
       if (wanted !== null && (latency === null || Math.abs(wanted - latency) > LATENCY_STEP)) {
+        const first = latency === null;
+        // Где hls.js уже начал — до новой цели: с ней он считал бы точку старта от неё же.
+        const from = hls.startPosition;
         latency = wanted;
         hls.targetLatency = wanted;
+        if (first && fedAt === null) startNearEdge(from, found);
       }
     }
     if (!callbacks.alive()) return;
-    const found = adBreaks(details.fragments as unknown as AdFragment[]);
     if (details.live) callbacks.liveBreaks?.(found);
     else callbacks.breaks?.(found);
   });
@@ -565,6 +589,8 @@ const MEDIA_WINDOW_MS = 30_000;
 const CAP_MS = 60_000;
 /** Новый запас до края ставится, только если отличается от прежнего больше чем на столько, секунды. */
 const LATENCY_STEP = 0.5;
+/** Старт эфира переносится к краю, только если новая точка дальше прежней хотя бы на столько, секунды. */
+const START_SHIFT = 1;
 
 /**
  * Ступень ниже по битрейту того же кодека, что играет (`current`), — номер в `levels`; `-1` — ниже нет.
