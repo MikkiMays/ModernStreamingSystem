@@ -55,6 +55,18 @@ ALIGN_DRIFT = 0.5
 ALIGN_EVERY_MS = 5000
 ALIGN_SETTLE_MS = 2000
 ALIGN_REPORTS = 2
+# Встреча переехала на другой узел медиа (узел умер — ядро перенесло комнату; ведущий перевёл её
+# руками): издатель идёт за ней сам (`Music.run`, `follow`). Его SDK чинит связь с ПРЕЖНИМ адресом —
+# resume, потом десять restart с растущими паузами, около минуты — и говорит `closed`, только когда
+# сдался: комната, куда люди вернулись за секунды, минуту сидела без музыки (замер 06.12.2026: 64 с).
+# Поэтому, пока издатель чинит связь (`reconnecting` и ещё не `reconnected`), у ядра раз в
+# `FOLLOW_STEP` секунд спрашивается свежий `media/token`: адрес в нём другой — издатель поднимается на
+# новом узле сразу. Первый вопрос — через шаг: обычный обрыв на том же узле SDK к этому времени уже
+# починил. Шаг не меньше двух секунд: ядро даёт на `media/token` 60 запросов в минуту на участника, и
+# минута опроса не должна съесть токен для обычного переподключения. Ответа ядра ждём не дольше
+# `FOLLOW_TIMEOUT`: цикл в это время не читает события издателя.
+FOLLOW_STEP = 2.0
+FOLLOW_TIMEOUT = 2.0
 
 
 def played(state: dict, track: dict) -> list[dict]:
@@ -112,6 +124,13 @@ class Counters:
     # Файл воспроизведения FLAC при постановке в очередь (`playback.py`): готов / не вышел.
     prepared: int = 0
     unprepared: int = 0
+
+
+def standing(state: dict) -> str:
+    """Статус по тому, что хотят сейчас: пауза остаётся паузой, а не «переподключаемся» навсегда."""
+    if state["queue"] and not state["paused"]:
+        return "playing"
+    return "paused" if state["queue"] else "idle"
 
 
 def _ws(url: str) -> str:
@@ -433,6 +452,8 @@ class Music:
         """
         publisher = None
         watcher = None
+        # Прежние издатели, от которых ушли на другой узел (`follow`) и которые ещё закрываются.
+        retired: set[asyncio.Task] = set()
         try:
             state = self.store.get(room_id)
             admission = state["admission"]
@@ -464,7 +485,9 @@ class Music:
                     f"/api/v1/rooms/{room_id}/media/token",
                     credential=admission["credential"],
                 )
-            publisher = await self.start_publisher(token["token"], self.publisher_url(token))
+            # Адрес SFU, к которому подключён издатель: по нему видно, что встреча переехала (`follow`).
+            url = self.publisher_url(token)
+            publisher = await self.start_publisher(token["token"], url)
             link = Link(publisher)
             state = self.store.get(room_id)
             state.update(status="idle", error=None)
@@ -503,6 +526,66 @@ class Music:
 
             reconnects = 0
             connected_at = now()
+            # Переезд встречи на другой узел (`FOLLOW_*`): чинит ли издатель связь с SFU и когда у ядра в
+            # последний раз спрашивали адрес.
+            ailing = False
+            asked_at = 0
+
+            def due() -> bool:
+                """Пора ли сверить адрес SFU: издатель чинит связь или сторож увидел переезд в снимке."""
+                return (ailing or link.moved) and now() - asked_at >= FOLLOW_STEP * 1000
+
+            async def follow() -> None:
+                """
+                Сверяет адрес SFU встречи с тем, к которому подключён издатель. Тот же — издателя не
+                трогаем: связь с прежним узлом SDK чинит сам. Другой — встреча переехала: новый издатель
+                поднимается на новом узле, прежний закрывается (узлы разные — друг другу они не мешают).
+                Ядро не ответило или новый узел не принял — прежний издатель остаётся, следующая попытка
+                через шаг.
+
+                Часы не трогаем: `playing` сбрасывается, и цикл сам отправит новому издателю `play` с
+                места по часам — или ничего, если за время переезда записали паузу или «стоп»: новый
+                издатель молчит, пока ему не сказали играть.
+                """
+                nonlocal publisher, url, ailing, asked_at, playing, connected_at
+                flagged, link.moved = link.moved, False
+                try:
+                    token = await asyncio.wait_for(self.ticket(room_id, admission), FOLLOW_TIMEOUT)
+                    target = self.publisher_url(token)
+                    if target == url:
+                        return
+                    logger.warning("Music publisher follows the room %s to another media node", room_id)
+                    fresh = await asyncio.wait_for(Publisher.start(target, token["token"]), 30)
+                except Exception as error:
+                    # Конец встречи и отобранное место увидят сторож комнаты и `closed` издателя; здесь
+                    # отказ — только повод спросить ещё раз.
+                    link.moved = link.moved or flagged
+                    logger.warning(
+                        "Music publisher could not follow the room %s: %s %s",
+                        room_id,
+                        type(error).__name__,
+                        getattr(error, "detail", None) or str(error) or "no answer in time",
+                    )
+                    return
+                finally:
+                    # Шаг — от конца вопроса, а не от начала: между двумя вопросами цикл успевает
+                    # разобрать события издателя, даже когда ядро отвечает дольше шага.
+                    asked_at = now()
+                old, publisher = publisher, fresh
+                link.publisher = publisher
+                url, ailing, connected_at = target, False, now()
+                self.counters.reconnects += 1
+                # Прежнего закрываем в стороне: его выход из комнаты мёртвого узла может ждать секунды,
+                # а музыка на новом узле их ждать не должна.
+                closing = asyncio.create_task(old.close())
+                retired.add(closing)
+                closing.add_done_callback(retired.discard)
+                state = self.store.get(room_id)
+                if state["status"] != standing(state):
+                    state["status"] = standing(state)
+                    self.store.save(state)
+                playing = None
+
             # С какого момента издатель молчит при живом треке (`starved`) — для счёта секунд, если
             # сам издатель длительность не назвал.
             starved_at: int | None = None
@@ -545,12 +628,15 @@ class Music:
                     if state["status"] != status:
                         state["status"] = status
                         self.store.save(state)
+                if due():
+                    await follow()
+                    continue
                 # Пауза и перемотка должны быть слышны сразу, поэтому ждём коротко и часто.
                 # Чтобы это ничего не стоило, за изменениями следит номер ревизии, а полное
                 # состояние — с очередью на сотню треков — читается только когда он сдвинулся.
                 seen = self.store.revision(room_id)
                 event = None
-                while not event and self.store.revision(room_id) == seen:
+                while not event and self.store.revision(room_id) == seen and not due():
                     event = await publisher.event(0.05)
                 if not event:
                     continue
@@ -584,7 +670,7 @@ class Music:
                         )
                         await asyncio.sleep(delay)
                         try:
-                            publisher = await self.connect(room_id, admission)
+                            publisher, url = await self.connect(room_id, admission)
                         except asyncio.CancelledError:
                             raise
                         except Exception as error:
@@ -595,15 +681,10 @@ class Music:
                         break
                     link.publisher = publisher
                     connected_at = now()
+                    ailing = False
                     self.counters.reconnects += 1
-                    # Статус — по тому, что хотят сейчас: пауза остаётся паузой, а не
-                    # «переподключаемся» навсегда.
                     state = self.store.get(room_id)
-                    state["status"] = (
-                        "playing"
-                        if state["queue"] and not state["paused"]
-                        else "paused" if state["queue"] else "idle"
-                    )
+                    state["status"] = standing(state)
                     self.store.save(state)
                     playing = None
                     continue
@@ -616,6 +697,12 @@ class Music:
                     )
                     continue
                 if kind in ("reconnecting", "starved", "recovered", "reconnected"):
+                    if kind == "reconnecting":
+                        # Издатель чинит связь с SFU: вдруг встреча уже на другом узле (`follow`).
+                        if not ailing:
+                            ailing, asked_at = True, now()
+                    elif kind == "reconnected":
+                        ailing = False
                     if kind == "starved":
                         self.counters.underruns += 1
                         starved_at = now()
@@ -711,6 +798,8 @@ class Music:
                 await asyncio.gather(watcher, return_exceptions=True)
             if publisher:
                 await publisher.close()
+            # Прежние издатели, от которых ушли на другой узел (`follow`), могут ещё закрываться.
+            await asyncio.gather(*retired, return_exceptions=True)
             state = self.store.get(room_id)
             if state["admission"]:
                 with contextlib.suppress(HTTPException):
@@ -757,14 +846,19 @@ class Music:
                 await asyncio.sleep(START_PAUSE)
         raise ConnectionError("Издатель музыки не запустился")
 
-    async def connect(self, room_id: str, admission: dict) -> Publisher:
-        """Новый издатель на то же место: свежий токен, тот же участник."""
-        token = await self.core.request(
+    async def ticket(self, room_id: str, admission: dict) -> dict:
+        """Свежий ответ ядра на `media/token`: токен и адрес SFU узла, на котором встреча сейчас."""
+        return await self.core.request(
             "POST",
             f"/api/v1/rooms/{room_id}/media/token",
             credential=admission["credential"],
         )
-        return await asyncio.wait_for(Publisher.start(self.publisher_url(token), token["token"]), 30)
+
+    async def connect(self, room_id: str, admission: dict) -> tuple[Publisher, str]:
+        """Новый издатель на то же место: свежий токен, тот же участник. Отдаёт и адрес SFU, куда он вошёл."""
+        token = await self.ticket(room_id, admission)
+        url = self.publisher_url(token)
+        return await asyncio.wait_for(Publisher.start(url, token["token"]), 30), url
 
     async def expected_end(self, room_id: str) -> str | None:
         """Почему оборвалась связь: встречи больше нет — или это всё-таки сбой.
@@ -854,6 +948,15 @@ class Music:
                     state["enabled"] = False
                     self.store.save(state)
                     return
+                # Встреча переехала на другой узел (`mediaMoves` в снимке вырос): пусть цикл сверит адрес
+                # SFU (`follow`), даже если издатель о беде не говорит — ведущий перевёл встречу руками и
+                # прежний SFU жив, или узел пропал молча и SDK потерю ещё не признал. Первый снимок —
+                # тоже повод: переезд между токеном издателя и этим снимком иначе остался бы незамеченным.
+                # Пока счёт переездов прежний, это не стоит ядру ни одного запроса.
+                moves = snapshot.get("mediaMoves")
+                if isinstance(moves, int) and moves != link.moves:
+                    link.moves = moves
+                    link.moved = True
                 humans = present(
                     snapshot["participants"],
                     admission["participantId"],
@@ -934,3 +1037,6 @@ class Link:
 
     def __init__(self, publisher: Publisher):
         self.publisher = publisher
+        # Счёт переездов встречи из последнего снимка комнаты и просьба сторожа сверить адрес SFU.
+        self.moves: int | None = None
+        self.moved = False

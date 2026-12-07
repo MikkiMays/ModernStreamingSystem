@@ -23,6 +23,7 @@ import httpx
 from fastapi import HTTPException
 
 from test_services import BOT, Fixture, GUEST, HOST, ROOM, track
+from cord_services import keys
 from cord_services import music as music_module
 from cord_services import playback
 from cord_services.music import Music
@@ -643,7 +644,9 @@ class Stage(Fixture):
     """Комната с играющей музыкой и подменным издателем: что ему отправили и когда."""
 
     @contextlib.asynccontextmanager
-    async def stage(self, seek=None):
+    async def stage(self, seek=None, url=None, room=None):
+        """`url` — адрес SFU узла встречи в ответе ядра на `media/token`, `room` — добавка к снимку
+        комнаты."""
         self.bot_present = True
         self.music.prepare = prepared
         one = track(self.store, "One") | {"duration": 300.0}
@@ -659,18 +662,29 @@ class Stage(Fixture):
         plays = []
         pauses = []
         instances = []
+        # Ответ ядра на `media/token` (тест меняет в нём адрес узла), когда его просили, добавка к снимку
+        # комнаты и подмены: что сделать перед ответом на токен и перед стартом издателя по адресу.
+        ticket = {"token": "test"} | ({"url": url} if url else {})
+        asked = []
+        room = dict(room or {})
+        hooks = SimpleNamespace(token=None, start=None)
 
         class FakePublisher:
-            def __init__(self):
+            def __init__(self, url):
                 self.connected = True
                 self.events = asyncio.Queue()
+                self.url = url
+                self.plays = []
                 instances.append(self)
 
             @classmethod
             async def start(cls, url, token, name="Музыка"):
-                return cls()
+                if hooks.start:
+                    await hooks.start(url)
+                return cls(url)
 
             async def play(self, path, position, epoch):
+                self.plays.append(position)
                 plays.append((Path(path).name, position, epoch, now()))
 
             async def pause(self):
@@ -687,10 +701,19 @@ class Stage(Fixture):
 
         async def core_request(method, path, data=None, credential=None, headers=None):
             if path.endswith("/media/token"):
-                return {"token": "test"}
+                asked.append(time.monotonic())
+                if hooks.token:
+                    await hooks.token()
+                return dict(ticket)
             if path == f"/api/v1/rooms/{ROOM}":
-                headers = {"authorization": "Bearer " + credential}
-                return self.respond(httpx.Request("GET", "http://core.test" + path, headers=headers)).json()
+                # Заголовок службы — как у настоящего `Core.request`: без него подменное ядро (`respond`)
+                # падает, и снимок комнаты не доходит ни до сторожа, ни до `expected_end`.
+                headers = {
+                    "authorization": "Bearer " + credential,
+                    "x-service-secret": keys.text("internal-test", keys.SERVICE),
+                }
+                request = httpx.Request("GET", "http://core.test" + path, headers=headers)
+                return self.respond(request).json() | room
             raise AssertionError(path)
 
         self.core.request = AsyncMock(side_effect=core_request)
@@ -720,7 +743,17 @@ class Stage(Fixture):
             task = asyncio.create_task(player.run(ROOM))
             try:
                 yield SimpleNamespace(
-                    player=player, plays=plays, pauses=pauses, instances=instances, one=one, played=played, say=say
+                    player=player,
+                    plays=plays,
+                    pauses=pauses,
+                    instances=instances,
+                    one=one,
+                    played=played,
+                    say=say,
+                    ticket=ticket,
+                    asked=asked,
+                    room=room,
+                    hooks=hooks,
                 )
             finally:
                 task.cancel()
@@ -968,6 +1001,262 @@ class AlignTests(Stage):
             await stage.say("recovered", value=5.0)
             await asyncio.sleep(0.2)
             self.assertEqual(len(stage.plays), 1)
+
+
+MSK = "wss://rtc-msk.cord.test"
+MAIN = "wss://rtc-main.cord.test"
+STEP = 0.1
+
+
+class FollowTests(Stage):
+    """Встреча переехала на другой узел медиа — издатель идёт за ней сам, не дожидаясь, пока SDK сдастся.
+
+    ЗАЧЕМ. Замер 06.12.2026: SFU узла `msk` убит, ядро через 9 с перенесло комнату на `main`, люди
+    вернулись через ≈ 6 с — а музыка через ≈ 64 с. Издатель подключён к адресу узла из ответа ядра на
+    `media/token`; его SDK чинит связь с ПРЕЖНИМ адресом (resume и десять restart с растущими паузами —
+    около минуты) и говорит `closed`, только когда сдался. Служба всё это время знала лишь
+    `reconnecting` и ядро о новом адресе не спрашивала. Часы при переезде не меняются: слушатели с
+    файлом идут по ним и запинаться не должны.
+    """
+
+    def setUp(self):
+        step = patch("cord_services.music.FOLLOW_STEP", STEP)
+        step.start()
+        self.addCleanup(step.stop)
+
+    def status(self):
+        return self.store.get(ROOM)["status"]
+
+    async def test_a_room_moved_to_another_node_takes_the_publisher_along(self):
+        async with self.stage(seek=12.5, url=MSK) as stage:
+            first = await stage.played(1)
+            self.started_by_the_clock(first)
+            self.assertEqual([p.url for p in stage.instances], [MSK])
+            # Трек идёт уже двадцать секунд (часы — стенные).
+            state = self.store.get(ROOM)
+            state["clock"]["anchor"] -= 20_000
+            self.store.save(state, changed=False)
+            epoch, clock = self.store.get(ROOM)["epoch"], self.store.get(ROOM)["clock"]
+            # SFU узла убит: SDK издателя чинит связь с прежним адресом и молчит об исходе.
+            await stage.say("reconnecting")
+            self.assertEqual(self.status(), "reconnecting")
+            revision = self.store.revision(ROOM)
+            # Ядро объявило узел мёртвым и перенесло комнату: на `media/token` оно отвечает новым адресом.
+            stage.ticket["url"] = MAIN
+            moved = time.monotonic()
+            second = await stage.played(2)
+            # Срок: шаг опроса адреса и старт издателя — не минута, пока SDK сдаётся.
+            self.assertLess(time.monotonic() - moved, 10 * STEP)
+            self.assertEqual([p.url for p in stage.instances], [MSK, MAIN])
+            self.assertEqual(len(stage.instances[1].plays), 1)
+            self.assertEqual((second[0], second[2]), (stage.one["file"], epoch))
+            # Место — по часам: 12,5 с команды + 20 с хода (+ время самого теста).
+            self.started_by_the_clock(second)
+            self.assertTrue(32.5 <= second[1] < 35, second)
+            # Часы переезда не заметили: эпоха, трек, место и `anchor` те же.
+            self.assertEqual(self.store.get(ROOM)["clock"], clock)
+            self.assertEqual(self.store.get(ROOM)["epoch"], epoch)
+            self.assertEqual(self.store.get(ROOM)["queue"][0]["id"], stage.one["id"])
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.status(), "playing")
+            self.assertIsNone(self.store.get(ROOM)["error"])
+            # Ревизию сдвинула одна запись — статус «переподключаемся» → «играет», как при `reconnected`:
+            # слушателям с файлом будить нечего, кроме надписи.
+            self.assertEqual(self.store.revision(ROOM), revision + 1)
+            # Прежний издатель закрыт, переезд — в счёте переподключений.
+            self.assertFalse(stage.instances[0].connected)
+            self.assertEqual(stage.player.counters.reconnects, 1)
+            # Новый издатель здоров: адрес больше не спрашиваем.
+            settled = len(stage.asked)
+            await asyncio.sleep(4 * STEP)
+            self.assertEqual(len(stage.asked), settled)
+            # Обрыв уже на новом узле — не переезд: служба помнит, куда перешла, и издателя не трогает.
+            await stage.say("reconnecting")
+            await asyncio.sleep(3 * STEP)
+            await stage.say("reconnected")
+            self.assertGreater(len(stage.asked), settled)
+            self.assertEqual((len(stage.instances), len(stage.plays)), (2, 2))
+
+    async def test_a_blip_on_the_same_node_leaves_the_publisher_alone(self):
+        """Краткий обрыв связи с тем же узлом SDK чинит сам: адрес прежний — издателя не трогаем. И
+        ядро не дёргаем зря: здоровый издатель адрес не спрашивает, больной — не чаще шага, и первый
+        раз — через шаг (обычный обрыв к этому времени уже починен)."""
+        async with self.stage(seek=12.5, url=MSK) as stage:
+            await stage.played(1)
+            clock = self.store.get(ROOM)["clock"]
+            await asyncio.sleep(3 * STEP)
+            self.assertEqual(len(stage.asked), 1)
+            ailing = time.monotonic()
+            await stage.say("reconnecting")
+            self.assertEqual(self.status(), "reconnecting")
+            self.assertEqual(len(stage.asked), 1)
+            await asyncio.sleep(5 * STEP)
+            await stage.say("reconnected")
+            healthy = time.monotonic()
+            probes = stage.asked[1:]
+            self.assertGreaterEqual(len(probes), 1, probes)
+            self.assertLessEqual(len(probes), (healthy - ailing) / STEP, probes)
+            for earlier, later in zip([ailing] + probes, probes):
+                self.assertGreaterEqual(later - earlier, STEP - 0.005, probes)
+            # Связь вернулась — вопросы кончились.
+            await asyncio.sleep(4 * STEP)
+            self.assertEqual(stage.asked[1:], probes)
+            self.assertEqual((len(stage.instances), len(stage.plays)), (1, 1))
+            self.assertTrue(stage.instances[0].connected)
+            self.assertEqual(self.status(), "playing")
+            self.assertEqual(self.store.get(ROOM)["clock"], clock)
+            self.assertEqual(stage.player.counters.reconnects, 0)
+
+    async def moved_under(self, stage, command):
+        """Комната переехала, и пока новый издатель входит в SFU нового узла, записана команда."""
+        await stage.played(1)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(url):
+            if url == MAIN:
+                entered.set()
+                await release.wait()
+
+        stage.hooks.start = slow
+        await stage.say("reconnecting")
+        stage.ticket["url"] = MAIN
+        await asyncio.wait_for(entered.wait(), 3)
+        await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), **command})
+        release.set()
+        for _ in range(300):
+            if len(stage.instances) == 2:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        self.assertEqual([p.url for p in stage.instances], [MSK, MAIN])
+
+    async def test_a_pause_recorded_during_the_move_is_kept(self):
+        """Новый издатель не начинает играть то, что остановили, пока он входил: место, эпоха и пауза —
+        из состояния на момент после переезда, а не из того, что играло до него."""
+        async with self.stage(seek=12.5, url=MSK) as stage:
+            await self.moved_under(stage, {"action": "pause"})
+            self.assertEqual((len(stage.plays), stage.instances[1].plays), (1, []))
+            self.assertEqual(self.status(), "paused")
+            clock = self.store.get(ROOM)["clock"]
+            self.assertTrue(clock["paused"])
+            # «Играть» — и новый издатель стартует с места паузы по новым часам.
+            await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "play"})
+            second = await stage.played(2)
+            self.started_by_the_clock(second)
+            self.assertAlmostEqual(second[1], clock["position"], delta=0.5)
+            self.assertEqual(len(stage.instances[1].plays), 1)
+
+    async def test_a_stop_recorded_during_the_move_is_kept(self):
+        async with self.stage(seek=12.5, url=MSK) as stage:
+            await self.moved_under(stage, {"action": "stop"})
+            self.assertEqual((len(stage.plays), stage.instances[1].plays), (1, []))
+            self.assertEqual(self.status(), "paused")
+            self.assertEqual(self.store.get(ROOM)["position"], 0.0)
+
+    async def test_a_seek_recorded_during_the_move_starts_the_new_publisher_there(self):
+        async with self.stage(seek=12.5, url=MSK) as stage:
+            await self.moved_under(stage, {"action": "seek", "position": 100})
+            second = await stage.played(2)
+            self.started_by_the_clock(second)
+            self.assertTrue(100 <= second[1] < 101, second)
+            self.assertEqual(len(stage.instances[1].plays), 1)
+
+    async def test_a_failed_move_keeps_the_old_publisher_and_is_tried_again(self):
+        """Ядро не ответило или новый узел не принял издателя — прежний остаётся (вдруг SDK его ещё
+        вернёт), следующая попытка — через шаг."""
+        async with self.stage(seek=12.5, url=MSK) as stage:
+            await stage.played(1)
+            refused = []
+
+            async def no_answer():
+                if len(stage.asked) == 2:
+                    refused.append("token")
+                    raise HTTPException(503, "Сервер встречи временно недоступен")
+
+            async def no_room(url):
+                if url == MAIN and "start" not in refused:
+                    refused.append("start")
+                    raise ConnectionError("SFU нового узла ещё не принимает")
+
+            stage.hooks.token, stage.hooks.start = no_answer, no_room
+            await stage.say("reconnecting")
+            stage.ticket["url"] = MAIN
+            second = await stage.played(2)
+            self.assertEqual(refused, ["token", "start"])
+            self.assertEqual([p.url for p in stage.instances], [MSK, MAIN])
+            self.started_by_the_clock(second)
+            # Старт — три вопроса о новом адресе: без ответа, с отказом узла и удачный.
+            self.assertEqual(len(stage.asked), 4)
+            self.assertEqual(stage.player.counters.reconnects, 1)
+
+    async def test_a_hung_core_holds_the_loop_no_longer_than_the_timeout(self):
+        """Ядро повисло на вопросе об адресе: цикл бросает его через `FOLLOW_TIMEOUT`, а не ждёт срока
+        клиента HTTP (8 с) — всё это время он не слушает ни издателя, ни команд; следующий вопрос — через
+        шаг."""
+        with patch("cord_services.music.FOLLOW_TIMEOUT", 3 * STEP):
+            async with self.stage(seek=12.5, url=MSK) as stage:
+                await stage.played(1)
+                hung = asyncio.Event()
+
+                async def hang():
+                    if len(stage.asked) == 2:
+                        hung.set()
+                        await asyncio.Event().wait()
+
+                stage.hooks.token = hang
+                await stage.say("reconnecting")
+                await asyncio.wait_for(hung.wait(), 3)
+                began = time.monotonic()
+                stage.ticket["url"] = MAIN
+                await stage.played(2)
+                waited = time.monotonic() - began
+                self.assertGreaterEqual(waited, 3 * STEP - 0.02)
+                self.assertLess(waited, 3 * STEP + 5 * STEP)
+                self.assertEqual(len(stage.asked), 3)
+                self.assertEqual([p.url for p in stage.instances], [MSK, MAIN])
+
+    async def test_a_publisher_brought_back_after_a_loss_is_already_on_the_new_node(self):
+        """SDK сдался раньше, чем служба увидела переезд (`closed`): издатель поднимается заново — уже по
+        новому адресу, и следующий обрыв на новом узле переездом не считается."""
+        async with self.stage(seek=12.5, url=MSK) as stage:
+            await stage.played(1)
+            stage.ticket["url"] = MAIN
+            await stage.say("closed", message="соединение с комнатой потеряно")
+            await stage.played(2)
+            self.assertEqual([p.url for p in stage.instances], [MSK, MAIN])
+            await stage.say("reconnecting")
+            await asyncio.sleep(4 * STEP)
+            await stage.say("reconnected")
+            self.assertGreater(len(stage.asked), 2)
+            self.assertEqual((len(stage.instances), len(stage.plays)), (2, 2))
+            self.assertTrue(stage.instances[1].connected)
+
+    async def test_a_move_seen_in_the_room_snapshot_takes_a_healthy_publisher_along(self):
+        """Встречу перевели руками (`media/move`) или узел пропал молча: издатель о беде не говорит —
+        прежний SFU жив или связь ещё не признана потерянной. Переезд виден сторожу комнаты в снимке
+        (`mediaMoves` вырос) — тогда адрес сверяется сразу. Пока счёт переездов прежний, сторож ядро
+        о токене не спрашивает: одна сверка на первом снимке — и всё."""
+        with patch("cord_services.music.WATCH_SECONDS", STEP / 2):
+            async with self.stage(seek=12.5, url=MSK, room={"mediaNode": "msk", "mediaMoves": 0}) as stage:
+                await stage.played(1)
+                epoch, clock = self.store.get(ROOM)["epoch"], self.store.get(ROOM)["clock"]
+                await asyncio.sleep(5 * STEP)
+                self.assertEqual((len(stage.asked), len(stage.instances)), (2, 1))
+                revision = self.store.revision(ROOM)
+                stage.room.update(mediaNode="main", mediaMoves=1)
+                stage.ticket["url"] = MAIN
+                second = await stage.played(2)
+                self.assertEqual([p.url for p in stage.instances], [MSK, MAIN])
+                self.assertEqual((second[0], second[2]), (stage.one["file"], epoch))
+                self.started_by_the_clock(second)
+                self.assertEqual(self.store.get(ROOM)["clock"], clock)
+                self.assertEqual(self.status(), "playing")
+                # Статус и не менялся — переезд не будит никого из ждущих состояния.
+                await asyncio.sleep(0.1)
+                self.assertEqual(self.store.revision(ROOM), revision)
+                settled = len(stage.asked)
+                await asyncio.sleep(5 * STEP)
+                self.assertEqual((len(stage.asked), len(stage.instances)), (settled, 2))
 
 
 if __name__ == "__main__":
