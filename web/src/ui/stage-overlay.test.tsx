@@ -9,6 +9,8 @@ import { Store } from '../core/store';
 import { t } from '../i18n';
 import { IntegrationBarSlot } from './IntegrationBar';
 import { StageOverlay, stageChips } from './StageOverlay';
+import { MusicFeed } from '../core/music-feed';
+import { MusicApi } from '../core/services';
 
 /*
   Активные интеграции — полупрозрачными чипами поверх звонка справа сверху (R30), а не отдельной
@@ -111,6 +113,10 @@ describe('чипы интеграций по снимку', () => {
 function fakeMeeting(initial: Snapshot) {
   return {
     admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
+    music: new MusicFeed(
+      new MusicApi({ roomId: 'room', participantId: 'me', credential: 'token' } as Meeting['admission']),
+    ),
     snapshot: new Store(initial),
     viewing: new Store(null),
     stageAway: new Store(null),

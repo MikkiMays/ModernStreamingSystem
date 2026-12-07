@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../../core/meeting';
 import { allowed, type RoomAction } from '../../core/permissions';
@@ -26,8 +26,10 @@ import { failureText } from '../../core/failure';
  * над сценой спрашивал службу сам. Мини-плеер поверх игры — третий потребитель, и у каждого было бы
  * своё «нажал — уже видно» (предсказание) и свой опрос. Теперь у встречи одно общее место
  * (`shared`): предсказание нажатий, счёт команд в пути, «добавляем/убираем» и отказы площадок —
- * нажатие в мини-плеере сразу видно и в панели. Опрос — один на встречу: опрашивает первый из
- * потребителей, которым он нужен, остальные читают тот же кэш запроса.
+ * нажатие в мини-плеере сразу видно и в панели. Состояние службы — из ленты встречи
+ * (`meeting.music`, `core/music-feed.ts`, 07.12.2026): она одна на встречу и идёт и без экрана — её
+ * читает плеер музыки с устройства. Экран, которому состояние нужно и без бота (открытый виджет),
+ * просит ленту (`want`); каталог площадок — по-прежнему запросом React Query.
  *
  * Площадка (YouTube, SoundCloud, Яндекс, свои файлы) — выбор устройства (`lastPlatform`): вход в
  * музыку больше не начинается с экрана площадок, вкладки — внутри плеера, и выбор не сбрасывается.
@@ -42,8 +44,6 @@ interface Shared {
   error: string;
   /** Площадки, которые служба только что отказала как недоступные с этого сервера (R112). */
   refused: readonly MusicSource[];
-  /** Кто опрашивает службу: первый в списке. */
-  pollers: readonly symbol[];
 }
 
 const SHARED = new WeakMap<Meeting, Store<Shared>>();
@@ -57,7 +57,6 @@ function sharedOf(meeting: Meeting): Store<Shared> {
       busy: false,
       error: '',
       refused: [],
-      pollers: [],
     });
     SHARED.set(meeting, found);
   }
@@ -65,8 +64,8 @@ function sharedOf(meeting: Meeting): Store<Shared> {
 }
 
 const LIVE: readonly string[] = ['JOINING', 'CONNECTED', 'RECOVERING'];
-/** Как часто спрашивать службу, пока музыку кто-то показывает. */
-export const MUSIC_POLL_MS = 2000;
+/** Как часто лента спрашивает службу постарше, без долгого опроса. */
+export { MUSIC_POLL_MS } from '../../core/music-feed';
 
 export type MusicCommand = (
   action: MusicAction,
@@ -79,7 +78,6 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   const store = sharedOf(meeting);
   const shared = useStore(store);
   const [token] = useState(() => Symbol('music'));
-  const client = useQueryClient();
   const snapshot = useStore(meeting.snapshot);
   const ended = useStore(meeting.ended);
   const preferences = useStore(meeting.media.preferences);
@@ -97,29 +95,19 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   const can = (action: RoomAction) => active && allowed(snapshot, meeting.admission.participantId, action);
 
   const wants = active && poll;
-  useEffect(() => {
-    if (!wants) return;
-    store.update((s) => ({ ...s, pollers: [...s.pollers, token] }));
-    return () => store.update((s) => ({ ...s, pollers: s.pollers.filter((other) => other !== token) }));
-  }, [store, token, wants]);
-  const leader = wants && shared.pollers[0] === token;
+  // Экран просит ленту, пока он на экране: без бота она сама молчит, а открытому виджету состояние нужно.
+  useEffect(() => (wants ? meeting.music.want(token) : undefined), [meeting, token, wants]);
 
-  const key = ['music', meeting.admission.roomId, meeting.admission.participantId];
   const catalog = useQuery({
     queryKey: ['services'],
     queryFn: servicesApi.catalog,
     staleTime: 30000,
     enabled: wants,
   });
-  const music = useQuery({
-    queryKey: key,
-    // Не `api.state` напрямую: React Query передаёт первым параметром свой контекст, а у `state` там
-    // параметры долгого опроса.
-    queryFn: () => api.state(),
-    enabled: wants,
-    refetchInterval: leader ? MUSIC_POLL_MS : false,
-  });
-  const served = music.data;
+  /** Подтверждённое службой состояние — из ленты встречи; предсказание нажатий — поверх него. */
+  const served = useStore(meeting.music.state);
+  /** Последний запрос ленты не удался. */
+  const unanswered = useStore(meeting.music.failed);
   const state = foresee(served, shared.foresight);
   useEffect(() => {
     if (foresightSpent(served, store.get().foresight)) store.update((s) => ({ ...s, foresight: null }));
@@ -140,7 +128,7 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   // Бот сидит во встрече, поэтому только вход и уход меняют её снимок. Обновлять его после каждого
   // «играть» или «дальше» значило бы второй раз тянуть всю встречу и перерисовывать панель.
   const update = (next: MusicState, rosterChanged = false) => {
-    client.setQueryData(key, next);
+    meeting.music.accept(next);
     if (rosterChanged) void meeting.refresh();
   };
   const run = async (job: () => Promise<MusicState>, rosterChanged = false) => {
@@ -202,9 +190,9 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
     present,
     can,
     /** Служба музыки не ответила или ответила своей ошибкой. */
-    failed: music.isError || !!served?.error,
+    failed: unanswered || !!served?.error,
     /** Не достучались до службы или каталога вовсе — панель предлагает «Повторить». */
-    down: catalog.isError || music.isError,
+    down: catalog.isError || unanswered,
     loading: !served,
     catalog: catalog.data,
     sources,
@@ -220,7 +208,7 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
     retry: () => {
       store.update((s) => ({ ...s, refused: [] }));
       void catalog.refetch();
-      void music.refetch();
+      meeting.music.refresh();
     },
     busy: shared.busy,
     error: shared.error,

@@ -8,6 +8,8 @@ import type { MusicState } from '../../core/services';
 import { Store } from '../../core/store';
 import { IntegrationBarSlot } from '../IntegrationBar';
 import { StageOverlay } from '../StageOverlay';
+import { MusicFeed } from '../../core/music-feed';
+import { MusicApi } from '../../core/services';
 
 /*
   Музыка поверх звонка (R31): идёт игра, музыки нет — «Включить музыку»; играет — мини-плеер с ⏮ ⏯ ⏭;
@@ -91,6 +93,10 @@ function meeting(extra: Record<string, unknown> = {}) {
   const preferences = new Store<Preferences>(readPreferences());
   return {
     admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
+    music: new MusicFeed(
+      new MusicApi({ roomId: 'room', participantId: 'me', credential: 'token' } as Meeting['admission']),
+    ),
     snapshot: new Store({
       participants: [person('me', { owner: true })],
       integrationsAllowed: true,

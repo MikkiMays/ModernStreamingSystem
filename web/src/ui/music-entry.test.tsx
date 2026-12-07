@@ -6,6 +6,8 @@ import { readPreferences, type Preferences } from '../core/preferences';
 import type { MusicState, MusicTrack } from '../core/services';
 import { Store } from '../core/store';
 import { Services } from './Services';
+import { MusicFeed } from '../core/music-feed';
+import { MusicApi } from '../core/services';
 
 /*
   Вход в музыку — сразу плеер (R44): площадки — вкладками внутри него, а не экраном выбора при каждом
@@ -62,7 +64,8 @@ function serve(sources: string[] = ALL, extra: { unreachable?: string[]; search?
             unreachable: extra.unreachable ?? [],
             maxFileBytes: 52428800,
           }
-        : url.endsWith('/services/rooms/room/music')
+        : // Лента встречи спрашивает с параметрами долгого опроса (`?after=…&wait=…`).
+          url.split('?')[0]!.endsWith('/services/rooms/room/music')
           ? STATE
           : url.endsWith('/services/rooms/room/music/commands')
             ? { ...STATE, revision: STATE.revision + 1 }
@@ -84,6 +87,10 @@ function meetingWith(lastPlatform: Preferences['lastPlatform'] = {}) {
   );
   const meeting = {
     admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+    // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
+    music: new MusicFeed(
+      new MusicApi({ roomId: 'room', participantId: 'self', credential: 'token' } as Meeting['admission']),
+    ),
     snapshot: new Store({
       participants: [{ id: 'self', owner: true, status: 'CONNECTED' }],
       integrationsAllowed: true,
