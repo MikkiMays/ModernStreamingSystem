@@ -1,0 +1,184 @@
+import type { MusicApi, MusicState } from './services';
+import { Store } from './store';
+
+/**
+ * Лента музыки встречи: одно состояние службы на встречу — для локального плеера (`media/music-player.ts`
+ * через `MediaSession.applyMusic`) и для экрана (`ui/music/useMusic.ts`).
+ *
+ * ЗАЧЕМ ВО ВСТРЕЧЕ, А НЕ В REACT. Раньше состояние опрашивал мини-плеер раз в 2 с и только пока был
+ * смонтирован. Плееру, который играет файл по общим часам, нужен источник, не зависящий от экрана, — и
+ * быстрый: пауза у всех в пределах 100 мс не получается опросом раз в 2 с. Поэтому — долгий опрос
+ * (`MusicApi.state` с `after`/`wait`): служба отвечает, как только ревизия стала не той, что мы видели, или
+ * через {@link MUSIC_WAIT_S} тем же состоянием.
+ *
+ * Опрос не рвётся без нужды: отмена запроса не снимает ожидание на службе (оно доживает свой срок), поэтому
+ * лента отменяет запрос, только когда она больше не нужна или кончилась встреча.
+ */
+
+/** Служба без долгого опроса (постарше): спрашиваем её не чаще, чем прежний опрос мини-плеера. */
+export const MUSIC_POLL_MS = 2000;
+/** Сколько служба держит долгий опрос (у неё предел — те же 20 с, `playback.WAIT_MAX`). */
+export const MUSIC_WAIT_S = 20;
+/** Столько подряд нет ни одного ответа (с первой неудачи) — лента не жива (`alive`). */
+export const MUSIC_LOST_MS = 15_000;
+/** Ответ быстрее этого и без новой ревизии — служба не ждала: долгого опроса у неё нет. */
+const FAST_ANSWER_MS = 500;
+/** Паузы после неудач подряд: 1, 2, 4, дальше 8 с. Служба, которой плохо, не долбят. */
+const RETRY_MS = [1000, 2000, 4000, 8000] as const;
+
+export class MusicFeed {
+  /** Последнее подтверждённое службой состояние; `undefined` — ещё ни одного ответа. */
+  readonly state = new Store<MusicState | undefined>(undefined);
+  /** Последний запрос не удался (отказ, обрыв, срок). */
+  readonly failed = new Store(false);
+  /** `false` — с первой неудачи прошло {@link MUSIC_LOST_MS}, а ответа так и нет. */
+  readonly alive = new Store(true);
+
+  /** Бот музыки во встрече, и я сам на связи. */
+  private present = false;
+  /** Экраны, которым состояние нужно и без бота (открытый виджет музыки). */
+  private wants = new Set<symbol>();
+  /** Номер цикла: остановка его меняет, и ответ прежнего цикла ничего не трогает. */
+  private run = 0;
+  private running = false;
+  /** Запрос в пути и его отмена. */
+  private request: AbortController | null = null;
+  /** Пауза перед следующим запросом. */
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Отсчёт до «лента не жива». */
+  private lostTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Неудач подряд. */
+  private failures = 0;
+  private disposed = false;
+
+  constructor(private api: Pick<MusicApi, 'state'>) {}
+
+  /** Бот музыки во встрече и я на связи: пока да — лента идёт. */
+  setPresent(present: boolean): void {
+    if (this.disposed) return;
+    this.present = present;
+    this.sync();
+  }
+
+  /** Экран просит состояние и без бота (открытый виджет); ответ — отказ от просьбы. */
+  want(token: symbol): () => void {
+    if (this.disposed) return () => {};
+    this.wants.add(token);
+    this.sync();
+    return () => {
+      this.wants.delete(token);
+      this.sync();
+    };
+  }
+
+  /** Ответ команды: принимается, если ревизия не меньше текущей (равная — тоже: в ней свежий адрес файла). */
+  accept(next: MusicState): void {
+    if (this.disposed) return;
+    const current = this.state.get();
+    if (current && next.revision < current.revision) return;
+    this.state.set(next);
+  }
+
+  /**
+   * «Повторить»: лента ждёт паузы после неудачи — спросить сейчас. Идущий запрос не трогается: он и так
+   * принесёт новое, как только оно будет.
+   */
+  refresh(): void {
+    if (this.disposed || !this.running || this.request) return;
+    this.failures = 0;
+    void this.poll();
+  }
+
+  /** Конец встречи: запрос отменён, таймеров не остаётся, дальше лента не просыпается. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.stop();
+    this.disposed = true;
+  }
+
+  private sync(): void {
+    const needed = this.present || this.wants.size > 0;
+    if (needed && !this.running) {
+      this.running = true;
+      void this.poll();
+    } else if (!needed && this.running) this.stop();
+  }
+
+  private stop(): void {
+    this.running = false;
+    this.run++;
+    this.request?.abort();
+    this.request = null;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    clearTimeout(this.lostTimer);
+    this.lostTimer = undefined;
+  }
+
+  private async poll(): Promise<void> {
+    const run = this.run;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const known = this.state.get();
+    const after = known?.revision ?? 0;
+    const request = new AbortController();
+    this.request = request;
+    const startedAt = Date.now();
+    let pause: number;
+    try {
+      // Состояния ещё нет — ответ нужен сразу; дальше — ждать смены ревизии.
+      const answer = await this.api.state({
+        after,
+        seconds: known ? MUSIC_WAIT_S : 0,
+        signal: request.signal,
+      });
+      if (run !== this.run) return;
+      this.take(answer, after);
+      this.succeeded();
+      // Служба постарше (без `clock`) параметров опроса не знает и отвечает сразу: не чаще прежнего опроса.
+      const elapsed = Date.now() - startedAt;
+      const waited = 'clock' in answer && (elapsed >= FAST_ANSWER_MS || answer.revision !== after);
+      pause = waited ? 0 : Math.min(MUSIC_POLL_MS, Math.max(0, MUSIC_POLL_MS - elapsed));
+    } catch {
+      if (run !== this.run) return;
+      this.failedOnce();
+      pause = RETRY_MS[Math.min(this.failures, RETRY_MS.length) - 1]!;
+    } finally {
+      if (this.request === request) this.request = null;
+    }
+    if (pause > 0)
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        void this.poll();
+      }, pause);
+    else void this.poll();
+  }
+
+  /**
+   * Ответ опроса. Ревизия ниже `after` этого запроса — служба начала счёт заново (перезапуск, комнату
+   * забыли): принимается. Иначе ниже текущей — ответ команды обогнал опрос: устарел.
+   */
+  private take(answer: MusicState, after: number): void {
+    const current = this.state.get();
+    if (current && answer.revision < current.revision && answer.revision >= after) return;
+    this.state.set(answer);
+  }
+
+  private succeeded(): void {
+    this.failures = 0;
+    clearTimeout(this.lostTimer);
+    this.lostTimer = undefined;
+    this.failed.set(false);
+    this.alive.set(true);
+  }
+
+  private failedOnce(): void {
+    this.failures++;
+    this.failed.set(true);
+    if (this.alive.get() && this.lostTimer === undefined)
+      this.lostTimer = setTimeout(() => {
+        this.lostTimer = undefined;
+        this.alive.set(false);
+      }, MUSIC_LOST_MS);
+  }
+}
