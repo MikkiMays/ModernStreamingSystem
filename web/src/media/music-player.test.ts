@@ -40,6 +40,8 @@ const CLOCK: MusicClock = {
  */
 class FakeAudio extends EventTarget {
   static flac = 'probably';
+  /** С каким `readyState` создаётся элемент: 0 — как в Safari, где без жеста ничего не грузится. */
+  static startReady = 4;
   preload = '';
   src = '';
   paused = true;
@@ -64,7 +66,7 @@ class FakeAudio extends EventTarget {
   count = { play: 0, pause: 0, load: 0, canPlayType: 0 };
   /** Сколько слушателей событий сейчас висит на элементе. */
   listeners = 0;
-  private ready = 4;
+  private ready = FakeAudio.startReady;
   private base = 0;
   private since = 0;
   private rate = 1;
@@ -258,6 +260,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   t0 = performance.now();
   FakeAudio.flac = 'probably';
+  FakeAudio.startReady = 4;
   everyAudio.length = 0;
 });
 afterEach(() => {
@@ -1103,6 +1106,47 @@ describe('ошибки элемента', () => {
     expect(audios).toHaveLength(2);
     expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
     expect(state()).toMatchObject({ mode: 'local', fallback: null, needsGesture: false });
+  });
+
+  /** Отказ автозапуска на первом треке. */
+  const refused = async () => {
+    const rigged = rig();
+    rigged.player.apply(CLOCK);
+    rigged.audios[0]!.playError = new DOMException('', 'NotAllowedError');
+    await settle(1000);
+    expect(rigged.state().fallback).toBe('blocked');
+    return rigged;
+  };
+
+  it('retry() после отказа зовёт play() сразу, в самом жесте, — не дожидаясь данных', async () => {
+    const { player, audios, events, state } = await refused();
+    // Safari: новый элемент без данных, а звук разрешён только внутри обработчика жеста.
+    FakeAudio.startReady = 0;
+    player.retry();
+    expect(audios).toHaveLength(2);
+    expect(audios[1]!.count.play).toBe(1);
+    expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
+    expect(state()).toMatchObject({ mode: 'local', fallback: null, needsGesture: false });
+  });
+
+  it('retry() до общего момента — play() и сразу pause(): элемент разблокирован, старт по таймеру', async () => {
+    const { player, audios, events } = await refused();
+    player.apply({ ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 3000 });
+    FakeAudio.startReady = 0;
+    player.retry();
+    const el = audios[1]!;
+    expect(el.count).toMatchObject({ play: 1, pause: 1 });
+    expect(el.paused).toBe(true);
+    expect(el.currentTime).toBe(0);
+    // Дорожка бота звучит: до общего момента ничего не глушим, снята только причина.
+    expect(events.slice(-4)).toEqual(['onMode:live:blocked', 'onMode:live', 'a1.play', 'a1.pause']);
+    // Вне жеста — обычный старт: к общему моменту данных нет — бот звучит, пока элемент не готов.
+    run(2980);
+    expect(el.count.play).toBe(1);
+    expect(events.at(-1)).toBe('a1.pause');
+    el.feed();
+    expect(el.count.play).toBe(2);
+    expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
   });
 
   it('retry без отказа автозапуска ничего не делает', () => {

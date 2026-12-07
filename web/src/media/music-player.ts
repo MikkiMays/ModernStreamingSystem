@@ -189,6 +189,8 @@ export class MusicPlayer {
   private banned: FallbackReason | null = null;
   /** Откат до жеста. */
   private blocked = false;
+  /** Идёт обработчик жеста (`retry`): `play()` разрешён только сейчас. */
+  private gesture = false;
   /** Откат до конца этого трека. */
   private skip: { trackId: string; reason: FallbackReason } | null = null;
   /** Откатов до конца трека за встречу — по причинам. */
@@ -269,11 +271,23 @@ export class MusicPlayer {
     this.reconcile();
   }
 
-  /** После жеста человека: снять отказ автозапуска и начать заново. Без отказа ничего не делает. */
+  /**
+   * После жеста человека: снять отказ автозапуска и начать заново. Без отказа ничего не делает. Зовётся из
+   * обработчика жеста: Safari разрешает звук элементу, только если `play()` позвали внутри жеста, — поэтому
+   * `play()` здесь же: пора звучать — сразу, не дожидаясь данных; общий момент впереди — `play()` и тут же
+   * `pause()`, а звук — по таймеру.
+   */
   retry(): void {
     if (this.disposed || !this.blocked) return;
     this.blocked = false;
-    this.reconcile();
+    this.gesture = true;
+    try {
+      this.reconcile();
+    } finally {
+      this.gesture = false;
+    }
+    const deck = this.current;
+    if (deck && !deck.started) this.unlock(deck);
   }
 
   /** Сводка за окно с прошлого вызова; `null` — музыки в окне не было. */
@@ -424,7 +438,8 @@ export class MusicPlayer {
     }
     const sounds = expected + this.latency();
     const goal = Math.max(0, sounds + this.playDelay);
-    if (!this.local && el.readyState < HAVE_FUTURE_DATA) {
+    // В жесте ждать данных нельзя: разрешение на звук кончится вместе с ним.
+    if (!this.local && el.readyState < HAVE_FUTURE_DATA && !this.gesture) {
       if (!deck.awaiting) {
         deck.awaiting = true;
         if (Math.abs(el.currentTime - goal) > START_SLACK_S) this.seek(deck, goal + this.seekCost);
@@ -790,6 +805,20 @@ export class MusicPlayer {
       void el.play()?.catch(refused);
     } catch (error) {
       refused(error);
+    }
+  }
+
+  /**
+   * Разблокировать элемент в жесте, не издав звука: `play()` и сразу `pause()`. Отказ промиса (`AbortError`
+   * от нашей же паузы) не ошибка; разрешения не дали — старт по таймеру получит отказ и вернёт `blocked`.
+   */
+  private unlock(deck: Deck): void {
+    const el = deck.el;
+    try {
+      void el.play()?.catch(() => undefined);
+      el.pause();
+    } catch {
+      /* См. выше: решит старт по таймеру. */
     }
   }
 
