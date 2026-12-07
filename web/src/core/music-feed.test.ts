@@ -168,6 +168,23 @@ describe('лента музыки', () => {
     feed.dispose();
   });
 
+  it('системные часы перевели посреди запроса — паузы по монотонному времени: ни 12 с тишины, ни запроса без паузы', async () => {
+    for (const shift of [-10_000, 10_000]) {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.accept(state(4));
+      feed.setPresent(true);
+      vi.setSystemTime(Date.now() + shift);
+      calls[0]!.resolve(state(4));
+      await flush();
+      await vi.advanceTimersByTimeAsync(MUSIC_POLL_MS - 1);
+      expect(calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(2);
+      feed.dispose();
+    }
+  });
+
   it('служба отвечает новыми ревизиями залпом — запросы не чаще раза в MUSIC_GAP_MS', async () => {
     expect(MUSIC_GAP_MS).toBe(250);
     const { api, calls } = service();

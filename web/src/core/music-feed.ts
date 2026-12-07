@@ -175,7 +175,8 @@ export class MusicFeed {
     const seconds = known && !now ? MUSIC_WAIT_S : 0;
     const request = new AbortController();
     this.request = request;
-    const startedAt = Date.now();
+    // Время ответа — по монотонным часам: перевод системных посреди запроса паузу до следующего не меняет.
+    const startedAt = performance.now();
     let answer: MusicState | null = null;
     try {
       answer = await this.api.state({ after, seconds, signal: request.signal });
@@ -185,7 +186,7 @@ export class MusicFeed {
       if (this.request === request) this.request = null;
     }
     if (run !== this.run) return;
-    const elapsed = Date.now() - startedAt;
+    const elapsed = performance.now() - startedAt;
     let pause: number;
     if (answer) {
       // Служба постарше (без `clock`) параметров опроса не знает и отвечает сразу: не чаще прежнего опроса. Ответ
