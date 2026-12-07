@@ -388,9 +388,7 @@ export class Meeting {
       snapshot.participants
         .filter(
           (person) =>
-            person.id !== this.admission.participantId &&
-            !person.service &&
-            ['JOINING', 'CONNECTED', 'RECOVERING'].includes(person.status),
+            person.id !== this.admission.participantId && !person.service && LIVE.includes(person.status),
         )
         .map((person) => parseDecodes(person.decodes)),
     );
@@ -420,11 +418,7 @@ export class Meeting {
         snapshot.participants.some((person) => person.service === 'music' && LIVE.includes(person.status)),
     );
     if (self.status !== 'WAITING') this.settlePresentation();
-    if (
-      ['JOINING', 'CONNECTED', 'RECOVERING'].includes(self.status) &&
-      this.media.state.get().status === 'idle'
-    )
-      void this.media.start();
+    if (LIVE.includes(self.status) && this.media.state.get().status === 'idle') void this.media.start();
   };
   /** Набор кодеков уже ушёл (или ушёл бы) в этот вход — один раз на вход. */
   private decodesReported = false;
@@ -434,8 +428,7 @@ export class Meeting {
    * набора ещё не знает. Старое ядро команды не знает — отказ ничего не меняет: прикроет запасной кодек.
    */
   private reportDecodes(self: Snapshot['participants'][number]) {
-    if (this.decodesReported || self.decodes || !['JOINING', 'CONNECTED', 'RECOVERING'].includes(self.status))
-      return;
+    if (this.decodesReported || self.decodes || !LIVE.includes(self.status)) return;
     this.decodesReported = true;
     void decodableCodecs(currentPlatform().mobile)
       .then((codecs) =>
