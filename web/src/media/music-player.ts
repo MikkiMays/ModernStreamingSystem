@@ -128,6 +128,8 @@ interface Deck {
   attempt: number;
   /** Старт состоялся: элемент должен звучать, цикл его ведёт. */
   started: boolean;
+  /** Звук уже шёл (было `playing`): остановка до него — подгрузка начала, а не медленный канал. */
+  played: boolean;
   /** К старту данных не было: ждём их, дорожка бота пока звучит. */
   awaiting: boolean;
   /** Повтор трека у самого конца: доигрывает, в новый общий момент уйдёт на новое место. */
@@ -727,6 +729,8 @@ export class MusicPlayer {
       else this.release(old);
     }
     this.unhealthySince = null;
+    // Частые остановки — свойство канала к этому файлу: у нового трека счёт свой.
+    this.stallTimes = [];
     this.driftAvg = null;
     this.patch({ buffering: false, driftMs: null, driftAvgMs: null, aheadS: 0 });
     if (this.preload && this.preload.trackId === clock.trackId) {
@@ -780,6 +784,7 @@ export class MusicPlayer {
       retried: false,
       attempt: 0,
       started: false,
+      played: false,
       awaiting: false,
       finishing: false,
       draining: false,
@@ -799,6 +804,7 @@ export class MusicPlayer {
       deck.seekAt = null;
     });
     on('playing', () => {
+      deck.played = true;
       if (deck.playAt !== null) {
         const delay = clamp((performance.now() - deck.playAt) / 1000, 0, 0.5);
         this.playDelay += (delay - this.playDelay) * BLEND;
@@ -831,7 +837,8 @@ export class MusicPlayer {
     if (this.unhealthySince === null) this.unhealthySince = mono;
     const fresh = deck.seekAt === null;
     this.patch({ buffering: true, stalls: state.stalls + (fresh ? 1 : 0) });
-    if (!fresh) return;
+    // Звука ещё не было — это подгрузка начала (быстрое переключение треков), а не медленный канал.
+    if (!fresh || !deck.played) return;
     // Короткие остановки часто — канал не успевает за файлом, и так будет дальше: откат.
     this.stallTimes = this.stallTimes.filter((at) => mono - at < STALL_BURST_MS);
     this.stallTimes.push(mono);

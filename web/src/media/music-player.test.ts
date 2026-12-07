@@ -933,6 +933,8 @@ describe('подгрузка', () => {
     expect([STALL_BURST, STALL_BURST_MS]).toEqual([3, 60_000]);
     const { events, start, state } = rig();
     const el = start();
+    // Звук пошёл: браузер сообщает `playing` (подставной элемент сам его не шлёт).
+    el.fire('playing');
     for (let i = 0; i < STALL_BURST - 1; i++) {
       el.starve();
       run(1000);
@@ -948,6 +950,7 @@ describe('подгрузка', () => {
   it('после отката по частым остановкам следующий трек считает их заново', () => {
     const { start, state } = rig();
     const el = start();
+    el.fire('playing');
     for (let i = 0; i < STALL_BURST; i++) {
       el.starve();
       run(1000);
@@ -970,6 +973,60 @@ describe('подгрузка', () => {
       run(30_000);
     }
     expect(state()).toMatchObject({ mode: 'local', fallback: null, stalls: 5 });
+  });
+
+  it('быстрые переключения трека: подгрузка начала нового элемента — не частые остановки', () => {
+    const { player, audios, start, state } = rig();
+    start().fire('playing');
+    run(5000);
+    // Прошлый трек играл с устройства — новый к общему моменту не ждёт данных, а их нет: предзагрузки не было.
+    FakeAudio.startReady = 1;
+    for (const id of ['b', 'c', 'd']) {
+      player.apply({ ...CLOCK, trackId: id, url: `/${id}?grant=1.x`, anchor: now() + 1500 });
+      run(1500);
+      const el = audios.at(-1)!;
+      expect(el.count.play).toBe(1);
+      el.fire('waiting');
+      run(3000);
+    }
+    expect(state()).toMatchObject({ mode: 'local', fallback: null, stalls: 3 });
+  });
+
+  it('подгрузка начала трека не в счёт частых остановок: после неё две остановки за минуту — не откат', () => {
+    const { player, audios, start, state } = rig();
+    start().fire('playing');
+    run(5000);
+    FakeAudio.startReady = 1;
+    player.apply({ ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 1500 });
+    run(1500);
+    const el = audios[1]!;
+    el.fire('waiting');
+    run(1000);
+    el.feed();
+    for (let i = 0; i < STALL_BURST - 1; i++) {
+      run(5000);
+      el.starve();
+      run(1000);
+      el.feed();
+    }
+    expect(state()).toMatchObject({ mode: 'local', fallback: null, stalls: 3 });
+  });
+
+  it('частые остановки считаются по треку: остановки прежнего новому не в счёт', () => {
+    const { start, state } = rig();
+    const el = start();
+    el.fire('playing');
+    for (let i = 0; i < STALL_BURST - 1; i++) {
+      el.starve();
+      run(1000);
+      el.feed();
+      run(5000);
+    }
+    const next = start({ ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 1500 });
+    next.fire('playing');
+    run(5000);
+    next.starve();
+    expect(state()).toMatchObject({ mode: 'local', fallback: null, buffering: true });
   });
 
   it('к старту элемент так и не готов десять секунд — откат', () => {
