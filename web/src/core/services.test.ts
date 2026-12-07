@@ -44,6 +44,13 @@ describe('состояние музыки', () => {
     expect(init!.signal!.aborted).toBe(true);
   });
 
+  it('первый запрос ленты (без ожидания) — срок 15 с, а не 5: состояние нужно и при медленной сети', async () => {
+    serve(STATE);
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    await new MusicApi(admission).state({ after: 0, seconds: 0, signal: new AbortController().signal });
+    expect(timeout.mock.calls).toEqual([[15000]]);
+  });
+
   it('ревизия ноль — тоже ревизия', async () => {
     const fetch = serve(STATE);
     await new MusicApi(admission).state({ after: 0, seconds: 15, signal: new AbortController().signal });

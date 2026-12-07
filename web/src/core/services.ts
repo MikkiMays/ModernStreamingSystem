@@ -146,6 +146,8 @@ export const servicesApi = {
     return (await response.json()) as { now: number };
   },
 };
+/** Срок запроса состояния музыки, который службе ждать не велено (первый запрос ленты встречи). */
+const MUSIC_ANSWER_MS = 15_000;
 export class MusicApi {
   private base: string;
   constructor(private admission: Admission) {
@@ -153,13 +155,14 @@ export class MusicApi {
   }
   /**
    * Состояние музыки. С `wait` — долгий опрос: служба отвечает, когда ревизия уйдёт дальше `after`, или
-   * через `seconds` секунд тем же состоянием; браузер ждёт на пять секунд дольше — на дорогу. Служба
-   * постарше параметров не знает и отвечает сразу.
+   * через `seconds` секунд тем же состоянием; браузер ждёт на пять секунд дольше — на дорогу, но не меньше
+   * `MUSIC_ANSWER_MS`: первый запрос ленты (`seconds: 0`) на медленной сети не должен обрываться через 5 с.
+   * Служба постарше параметров не знает и отвечает сразу.
    */
   state = (wait?: { after: number; seconds: number; signal: AbortSignal }) =>
     request<MusicState>(
       wait ? `${this.base}/music?after=${wait.after}&wait=${wait.seconds}` : `${this.base}/music`,
-      wait ? { signal: within((wait.seconds + 5) * 1000, wait.signal) } : {},
+      wait ? { signal: within(Math.max(MUSIC_ANSWER_MS, (wait.seconds + 5) * 1000), wait.signal) } : {},
       this.admission.credential,
     );
   enable = () =>
