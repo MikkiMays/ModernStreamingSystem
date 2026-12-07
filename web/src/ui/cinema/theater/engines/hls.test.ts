@@ -42,13 +42,7 @@ const mock = vi.hoisted(() => {
     audioTrack = 0;
     subtitleTrack = -1;
     liveSyncPosition: number | null = null;
-    /** Где hls.js начал загрузку (`hls.startPosition`): у эфира — точку он выбирает на первом списке сам. */
-    startPosition = -1;
     playingDate: Date | null = null;
-    /** Список нынешней ступени (`hls.latestLevelDetails`). */
-    latestLevelDetails: { live: boolean; fragments: object[] } | null = null;
-    /** У настоящего hls.js — сеттер `liveSyncDuration` и геттер «он же плюс поправка за застревания». */
-    targetLatency: number | null = null;
     constructor(config: Record<string, unknown>) {
       this.config = { ...config };
       mock.instances.push(this);
@@ -171,61 +165,6 @@ describe('HLS через hls.js', () => {
     breaks.mockClear();
     fire('levelLoaded', { details: { live: true, fragments } });
     expect(breaks).not.toHaveBeenCalled();
-  });
-
-  it('эфир: запас до края — по настоящей длине кусков, если объявленная заметно больше (Twitch: 5 с → 6 с)', () => {
-    attachHls(document.createElement('video'), '/x', '', callbacks());
-    const pieces = (length: number) =>
-      Array.from({ length: 16 }, (_, index) => ({
-        start: index * length,
-        duration: length,
-        programDateTime: null,
-        tagList: [['INF', String(length)]],
-      }));
-    const loaded = (targetduration: number, length: number, live = true) =>
-      fire('levelLoaded', { details: { live, targetduration, fragments: pieces(length) } });
-    // Объявленная сходится с настоящей (YouTube, VK) — запас у hls.js прежний, три объявленных куска.
-    loaded(2, 2);
-    expect(hls().targetLatency).toBeNull();
-    // У записи края нет.
-    loaded(5, 2, false);
-    expect(hls().targetLatency).toBeNull();
-    loaded(5, 2);
-    expect(hls().targetLatency).toBe(6);
-    /*
-      hls.js прибавил к цели секунду за застревание (геттер отдаёт её с поправкой) — та же цель не ставится
-      заново на каждом списке: сеттер сбросил бы эту поправку.
-    */
-    hls().targetLatency = 7;
-    loaded(5, 2);
-    expect(hls().targetLatency).toBe(7);
-    // Куски стали длиннее — цель новая.
-    loaded(5, 3);
-    expect(hls().targetLatency).toBe(9);
-  });
-
-  /*
-    Старт эфира движок больше не переносит сам (было: к краю − цель, не через рекламу): у Twitch его решают часы
-    комнаты (`live-clock.ts`, `useRoomSync.loaded`) — все встают на общую секунду, а не каждый к своему краю.
-  */
-  it('эфир: старт не переносится — его решают часы комнаты; запас до края и плашка рекламы — как были', () => {
-    const liveBreaks = vi.fn();
-    attachHls(document.createElement('video'), '/x', '', { ...callbacks(), liveBreaks });
-    const fake = hls();
-    // Как hls.js: уже начал в 15 с от края; край минус цель — его `liveSyncPosition`.
-    Object.defineProperty(fake, 'liveSyncPosition', { get: () => 32 - (fake.targetLatency ?? 15) });
-    fake.startPosition = 17;
-    const fragments = Array.from({ length: 16 }, (_, index) => ({
-      start: index * 2,
-      duration: 2,
-      programDateTime: null,
-      tagList: [['INF', '2'], ...(index === 14 ? [['EXT-X-CUE-OUT', '4']] : [])],
-    }));
-    fire('levelLoaded', { details: { live: true, targetduration: 5, fragments } });
-    expect(fake.targetLatency).toBe(6);
-    // Было: перенос к 26 (край 32 − 6).
-    expect(fake.startLoad).not.toHaveBeenCalled();
-    expect(liveBreaks).toHaveBeenCalledWith([{ start: 28, end: 32 }]);
   });
 
   it('сообщает ступени и какая выбрана руками, а переходы автоматики — отдельно', () => {
@@ -518,14 +457,6 @@ describe('HLS через hls.js', () => {
     hls().playingDate = date;
     expect(playback.liveSyncPosition).toBe(42.5);
     expect(playback.playingDate).toBe(date);
-
-    // Куски эфира — для часов комнаты (`live-clock.ts`); у записи и до первого списка — пусто.
-    expect(playback.liveFragments).toEqual([]);
-    const fragments = [{ start: 10, duration: 2, programDateTime: 1_790_000_000_000 }];
-    hls().latestLevelDetails = { live: true, fragments };
-    expect(playback.liveFragments).toBe(fragments);
-    hls().latestLevelDetails = { live: false, fragments };
-    expect(playback.liveFragments).toEqual([]);
 
     playback.destroy();
     expect(hls().destroy).toHaveBeenCalledOnce();

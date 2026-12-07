@@ -145,7 +145,7 @@ class Signer:
         if not expires.isdigit() or int(expires) < time.time():
             raise HTTPException(410, "Ссылка устарела, откройте видео заново")
         try:
-            url = unpack(packed)
+            url = base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4)).decode()
         except Exception:
             raise HTTPException(400, "Неразборчивая ссылка") from None
         # Хост — по политике той площадки, чьё имя стоит в подписи, а не по общему списку.
@@ -171,11 +171,6 @@ class Signer:
 
     def _mac(self, message: str) -> str:
         return hmac.new(self._secret, message.encode(), sha256).hexdigest()
-
-
-def unpack(packed: str) -> str:
-    """Адрес из поля `u` подписи: base64 без хвостовых `=`. Неразборчивое — `ValueError`."""
-    return base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4)).decode()
 
 
 def proxied(

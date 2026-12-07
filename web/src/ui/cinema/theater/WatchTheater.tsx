@@ -145,9 +145,7 @@ export function WatchTheater({
   */
   const { playhead, stalledMs } = usePlayhead(video);
   const profile = useMemo(deviceProfile, []);
-  // Эфир ждёт общую секунду (часы комнаты): пишет `useRoomSync`, а сторож первого кадра в `usePlayback` его не торопит.
-  const holding = useRef(false);
-  const player = usePlayback({ meeting, api, watch, video, echo, preferences, playhead, profile, holding });
+  const player = usePlayback({ meeting, api, watch, video, echo, preferences, playhead, profile });
   const { source, status, setStatus, error } = player;
   const live = watch.kind === 'channel' || !!source?.live;
   const captions = useCaptions({
@@ -205,10 +203,6 @@ export function WatchTheater({
     playhead,
     rateSafe: profile.rateSafe,
     solo,
-    // Часы эфира комнаты (`live-clock.ts`): чей поток играет и где в нём реклама — её они сами не пропускают.
-    provider: source?.provider,
-    liveBreaks: player.liveBreaks,
-    holding,
   });
   const { command } = sync;
 

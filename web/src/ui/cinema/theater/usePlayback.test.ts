@@ -43,7 +43,7 @@ const file = (url: string): CinemaSource => ({
   poster: null,
 });
 
-function setup({ buffered = true, holding }: { buffered?: boolean; holding?: { current: boolean } } = {}) {
+function setup({ buffered = true }: { buffered?: boolean } = {}) {
   const resolve = vi.fn((_p: string, _c: string, _k: string, options?: { refresh?: boolean }) =>
     Promise.resolve(file(options?.refresh ? `/fetch?n=${resolve.mock.calls.length}` : '/fetch?first')),
   );
@@ -83,14 +83,12 @@ function setup({ buffered = true, holding }: { buffered?: boolean; holding?: { c
       echo,
       preferences: { watchVolume: 70, watchAudio: '' } as Preferences,
       playhead,
-      holding,
     }),
   );
   return {
     hook,
     resolve,
     echo,
-    element,
     position: () => position,
     stall: (ms: number) => {
       still = ms;
@@ -188,25 +186,6 @@ describe('сторож застрявшего плеера в usePlayback (R216)
     await pass(25_000);
     expect(room.hook.result.current.status).toBe('failed');
     expect(room.hook.result.current.error).toBe('Видео не грузится. Проверьте сеть и попробуйте ещё раз');
-  });
-
-  it('«Открываем…» эфира, ждущего общую секунду, — не застрявший поток: заново не открывает', async () => {
-    // Новый сеанс эфира стоит на начале окна до общей секунды (`useRoomSync`, часы комнаты) — с «Открываем…».
-    const holding = { current: true };
-    const room = setup({ holding });
-    await pass(0);
-    await pass(30_000);
-    expect(room.resolve).toHaveBeenCalledTimes(1);
-    expect(room.hook.result.current.source?.url).toBe('/fetch?first');
-    expect(pendingFailures()).toEqual([]);
-  });
-
-  it('«Открываем…» при готовом кадре, но без ожидания общей секунды (например, «Повторить»), — срок прежний', async () => {
-    const room = setup({ holding: { current: false } });
-    await pass(0);
-    Object.defineProperty(room.element, 'readyState', { configurable: true, get: () => 4 });
-    await pass(26_000);
-    expect(room.resolve).toHaveBeenCalledTimes(2);
   });
 
   it('данных нет — поток заново новым разбором у площадки', async () => {

@@ -71,17 +71,10 @@ class Memo:
         while len(self._items) > self.capacity:
             self._items.pop(next(iter(self._items)))
 
-    def sweep(self, ended: Callable[[str, Any], bool] | None = None) -> int:
-        """Забыть ответы, чей срок вышел (Р-134): без спроса они лежали бы до вытеснения. Сколько забыто.
-
-        `ended(ключ, ответ)` — ответ кончился раньше своего срока (сеанс комнаты, `Cinema.sweep`): тоже
-        прочь."""
+    def sweep(self) -> int:
+        """Забыть ответы, чей срок вышел (Р-134): без спроса они лежали бы до вытеснения. Сколько забыто."""
         moment = time.time()
-        stale = [
-            key
-            for key, (until, value) in self._items.items()
-            if until <= moment or (ended is not None and ended(key, value))
-        ]
+        stale = [key for key, (until, _) in self._items.items() if until <= moment]
         for key in stale:
             self._items.pop(key, None)
         return len(stale)

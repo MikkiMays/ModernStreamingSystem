@@ -73,11 +73,6 @@ def _uri(line: str) -> str | None:
     return line.strip()
 
 
-def addresses(body: str, base: str) -> list[str]:
-    """Адреса плейлиста — строки и `URI="…"` тегов — целиком, с тем же `urljoin`, что и у `rewrite`."""
-    return [urljoin(base, inner) for line in body.splitlines() if (inner := _uri(line))]
-
-
 def master_playlist(body: str) -> bool:
     """Мастер это или уже список сегментов. От ответа зависит, чем считать ссылки внутри."""
     return "#EXT-X-STREAM-INF" in body or "#EXT-X-MEDIA:" in body

@@ -23,7 +23,6 @@ import httpx
 from fastapi import HTTPException
 
 from cord_services.cinema import Cinema, Resolve, Signer
-from cord_services.cinema.facade import SESSION_MAX
 from cord_services.cinema.transport.signer import SIGNATURE_TTL, proxied
 
 NOW = 1_800_000_000.0
@@ -1802,10 +1801,7 @@ class ResolveTests(Stage):
             },
         )
         self.assertEqual(self.library.calls, [(address, PROBE, False)])
-        # Эфир Twitch — один сеанс на комнату (`Provider.holds_session`): ключ — с комнатой (здесь её нет),
-        # без `adaptive`, и на часы, а не на 45 с; в своей памяти, а не в общей памяти разборов.
-        self.assertEqual(self.kept(self.cinema.sources), {})
-        self.assertEqual(self.kept(self.cinema.sessions), {"twitch:channel:SomeOne:": SESSION_MAX})
+        self.assertEqual(self.kept(self.cinema.sources), {"twitch:channel:SomeOne:False": 45})
 
     async def test_one_answer_for_the_room_until_someone_asks_to_refresh(self):
         self.library.answers[self.WATCH] = self.youtube(

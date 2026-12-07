@@ -37,7 +37,6 @@ export function usePlayback({
   preferences,
   playhead,
   profile,
-  holding,
 }: {
   meeting: Meeting;
   api: CinemaApi;
@@ -49,11 +48,6 @@ export function usePlayback({
   playhead?: Playhead;
   /** Что умеет устройство (`device.ts`): кодек картинки. */
   profile?: MediaProfile;
-  /**
-   * Эфир ждёт общую секунду на начале окна (`useRoomSync`, часы комнаты) — «Открываем…» в это время не застрявший
-   * поток. Флаг пишет `useRoomSync`, читает сторож первого кадра.
-   */
-  holding?: RefObject<boolean>;
 }) {
   const [levels, setLevels] = useState<Level[]>([]);
   const [level, setLevel] = useState(-1);
@@ -107,8 +101,6 @@ export function usePlayback({
     setVoice(-1);
     setTexts([]);
     setBreaks([]);
-    // Реклама прежнего эфира — на чужой шкале: часы комнаты (`live-clock.ts`) по ней не перематывали бы новый.
-    setLiveBreaks([]);
   }, [api, content]);
 
   // Плеер живёт, пока не сменился источник: пересоздавать его на каждое изменение комнаты —
@@ -298,12 +290,7 @@ export function usePlayback({
       // Не судим о кадрах — и следующая проверка начинает счёт заново, а не с кадров, потерянных в фоне.
       if (away || statusNow.current !== 'ready') decode.sample(now, null);
       if (statusNow.current === 'loading') {
-        /*
-          Эфир ждёт общую секунду у нового сеанса (`useRoomSync`, часы комнаты: стоим на начале окна с «Открываем…»,
-          до 18 с) — это не застрявший поток: срок первого кадра не идёт. Только по этому флагу, а не по готовому
-          кадру вообще: «Повторить» и переоткрытия должны укладываться в прежний срок.
-        */
-        if (!away && !holding?.current) loadingFor += Math.min(gap, WATCHDOG_MS * 4);
+        if (!away) loadingFor += Math.min(gap, WATCHDOG_MS * 4);
         /*
           Поток выбран, а первого кадра всё нет (первый кусок не приходит): «Открываем…» не должно висеть
           вечно. Через {@link OPEN_MS} — поток заново; кончились попытки — честный отказ с «Повторить».
