@@ -39,7 +39,9 @@ class Publisher:
                 {"cmd": "connect", "url": url, "token": token, "name": name}
             )
             event = await publisher.event(20)
-        except Exception:
+        except BaseException:
+            # И отмена (`CancelledError` — не `Exception`): музыку выключили, пока издатель входил в комнату. Без этого
+            # процесс жил дальше, публикуя тишину в комнату узла и вися на stdin до конца комнаты SFU.
             await publisher.close()
             raise
         if not event or event.get("event") != "ready":
