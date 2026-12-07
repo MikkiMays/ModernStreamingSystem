@@ -43,6 +43,8 @@ const mock = vi.hoisted(() => {
     subtitleTrack = -1;
     liveSyncPosition: number | null = null;
     playingDate: Date | null = null;
+    /** У настоящего hls.js — сеттер `liveSyncDuration` и геттер «он же плюс поправка за застревания». */
+    targetLatency: number | null = null;
     constructor(config: Record<string, unknown>) {
       this.config = { ...config };
       mock.instances.push(this);
@@ -165,6 +167,37 @@ describe('HLS через hls.js', () => {
     breaks.mockClear();
     fire('levelLoaded', { details: { live: true, fragments } });
     expect(breaks).not.toHaveBeenCalled();
+  });
+
+  it('эфир: запас до края — по настоящей длине кусков, если объявленная заметно больше (Twitch: 5 с → 6 с)', () => {
+    attachHls(document.createElement('video'), '/x', '', callbacks());
+    const pieces = (length: number) =>
+      Array.from({ length: 16 }, (_, index) => ({
+        start: index * length,
+        duration: length,
+        programDateTime: null,
+        tagList: [['INF', String(length)]],
+      }));
+    const loaded = (targetduration: number, length: number, live = true) =>
+      fire('levelLoaded', { details: { live, targetduration, fragments: pieces(length) } });
+    // Объявленная сходится с настоящей (YouTube, VK) — запас у hls.js прежний, три объявленных куска.
+    loaded(2, 2);
+    expect(hls().targetLatency).toBeNull();
+    // У записи края нет.
+    loaded(5, 2, false);
+    expect(hls().targetLatency).toBeNull();
+    loaded(5, 2);
+    expect(hls().targetLatency).toBe(6);
+    /*
+      hls.js прибавил к цели секунду за застревание (геттер отдаёт её с поправкой) — та же цель не ставится
+      заново на каждом списке: сеттер сбросил бы эту поправку.
+    */
+    hls().targetLatency = 7;
+    loaded(5, 2);
+    expect(hls().targetLatency).toBe(7);
+    // Куски стали длиннее — цель новая.
+    loaded(5, 3);
+    expect(hls().targetLatency).toBe(9);
   });
 
   it('сообщает ступени и какая выбрана руками, а переходы автоматики — отдельно', () => {

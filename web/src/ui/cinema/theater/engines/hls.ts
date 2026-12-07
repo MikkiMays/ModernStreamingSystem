@@ -2,6 +2,7 @@ import Hls from 'hls.js';
 import { t } from '../../../../i18n';
 import { adBreaks, type AdBreak, type AdFragment } from '../ad-breaks';
 import { FAMILIES, familyOf, type VideoFamily } from '../decode';
+import { liveLatency } from '../live-edge';
 import type { Level } from '../watch-levels';
 import { audioChoices, type AudioChoice, type MediaTrack } from '../watch-tracks';
 import { AHEAD_MIN, aheadFor, BEHIND } from './buffer';
@@ -294,12 +295,34 @@ export function attachHls(
   hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
     if (callbacks.alive()) callbacks.voice(data.id);
   });
-  // Рекламу, которую помечает сам поток, ищем в каждом пришедшем списке записи: у эфира общей
-  // позиции нет, и пропустить вставку всей комнатой там некуда.
+  /**
+   * Запас до края, поставленный нами (`live-edge.ts`); `null` — не ставили. Помним свой, а не сравниваем с
+   * `hls.targetLatency`: геттер hls.js отдаёт цель с прибавкой за застревания, и сравнение с ним ставило бы ту же
+   * цель на каждом списке — а сеттер сбрасывает эту прибавку.
+   */
+  let latency: number | null = null;
+  /*
+    Рекламу, которую помечает сам поток, ищем в каждом пришедшем списке записи: у эфира общей позиции нет, и
+    пропустить вставку всей комнатой там некуда.
+
+    У эфира здесь же — запас до края по настоящей длине кусков: Twitch объявляет 5 с при кусках по 2 с, и три
+    объявленных куска — это 15 с от края вместо 6. Объявленная сходится с настоящей — запас у hls.js прежний.
+  */
   hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
+    const { details } = data;
+    if (details.live) {
+      const wanted = liveLatency(
+        details.targetduration,
+        details.fragments.map((fragment) => fragment.duration),
+      );
+      if (wanted !== null && (latency === null || Math.abs(wanted - latency) > LATENCY_STEP)) {
+        latency = wanted;
+        hls.targetLatency = wanted;
+      }
+    }
     if (!callbacks.alive()) return;
-    const found = adBreaks(data.details.fragments as unknown as AdFragment[]);
-    if (data.details.live) callbacks.liveBreaks?.(found);
+    const found = adBreaks(details.fragments as unknown as AdFragment[]);
+    if (details.live) callbacks.liveBreaks?.(found);
     else callbacks.breaks?.(found);
   });
   hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_event, data) => {
@@ -540,6 +563,8 @@ const NETWORK_WINDOW_MS = 60_000;
 const MEDIA_WINDOW_MS = 30_000;
 /** Ступень ниже, поставленная лечением, держится, пока загрузка не пройдёт ровно столько, мс. */
 const CAP_MS = 60_000;
+/** Новый запас до края ставится, только если отличается от прежнего больше чем на столько, секунды. */
+const LATENCY_STEP = 0.5;
 
 /**
  * Ступень ниже по битрейту того же кодека, что играет (`current`), — номер в `levels`; `-1` — ниже нет.

@@ -21,6 +21,7 @@ import {
   type CatchUp,
 } from '../../../core/watch';
 import type { Playback } from './engines/playback';
+import { liveJump } from './live-edge';
 import { aheadOf, type Playhead } from './playhead';
 import { contentOf, type Status } from './useSource';
 import { playLadder } from './autoplay';
@@ -421,9 +422,15 @@ export function useRoomSync({
     echo.suppress();
     element.playbackRate = 1;
     if (live) {
+      /*
+        К краю — только вперёд (`live-edge.ts`): во время рекламы площадки список кусков растёт с её начала, и
+        `liveSyncPosition` бывает позади того, что уже играет. Край позади или рядом — позиция остаётся, а стоящий
+        плеер ниже просто пускается; края не знаем — загрузка заново с края.
+      */
       const edge = playback.current?.liveSyncPosition;
-      if (edge !== undefined && edge !== null && Number.isFinite(edge)) element.currentTime = edge;
-      else playback.current?.reload?.();
+      const to = liveJump(element.currentTime, edge);
+      if (to !== null) element.currentTime = to;
+      else if (edge === undefined || edge === null || !Number.isFinite(edge)) playback.current?.reload?.();
       setLag(0);
     } else {
       element.currentTime = targetPosition(latest.current.watch, meeting.serverNow()) / 1000;

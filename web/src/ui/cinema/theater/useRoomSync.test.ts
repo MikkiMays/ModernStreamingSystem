@@ -385,6 +385,26 @@ describe('useRoomSync: свой плеер догоняет комнату ра�
     expect(live.video.currentTime).toBe(42);
   });
 
+  it('LIVE у эфира — только вперёд: край позади (растущий преролл) или рядом — позиция та же, стоящий пускается', () => {
+    const edge = { liveSyncPosition: 10, reload: vi.fn() };
+    const video = element({ currentTime: 18, paused: true });
+    const { hook } = setup(
+      video,
+      { live: true, watch: watch({ kind: 'channel' }) },
+      edge as Partial<Playback>,
+    );
+    act(() => hook.result.current.sync.resync());
+    // Было: 18 → 10, и восемь секунд рекламы шли снова.
+    expect(video.currentTime).toBe(18);
+    expect(edge.reload).not.toHaveBeenCalled();
+    expect(video.play).toHaveBeenCalledTimes(1);
+
+    edge.liveSyncPosition = 18.3;
+    act(() => hook.result.current.sync.resync());
+    expect(video.currentTime).toBe(18);
+    expect(edge.reload).not.toHaveBeenCalled();
+  });
+
   it('нажатие пультом: сначала комнате, одно за раз, и только у кого есть право', async () => {
     const video = element({ currentTime: 61 });
     const { hook, meeting, wake } = setup(video);
