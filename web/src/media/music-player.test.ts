@@ -1500,9 +1500,13 @@ describe('сон машины', () => {
     expect(el.playbackRate).toBe(1);
     answers[0]!(true);
     await settle();
+    // Сверка удалась — расписание пересчитано сразу: элемент на общем месте, не дожидаясь такта.
+    expect(el.seeks).toHaveLength(1);
+    expect(el.seeks[0]).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST, 9);
+    // Дальше цикл правит расхождение как обычно.
     el.at(expected(CLOCK) + 0.4);
     run(SYNC_TICK_MS);
-    expect(el.seeks).toHaveLength(1);
+    expect(el.seeks).toHaveLength(2);
   });
 
   it('расхождение до секунды — не повод', () => {
@@ -1538,9 +1542,8 @@ describe('сон машины', () => {
     expect(resync).toHaveBeenCalledTimes(2);
     answers[1]!(true);
     await settle();
-    el.at(expected(CLOCK) + 0.4);
-    run(SYNC_TICK_MS);
     expect(el.seeks).toHaveLength(1);
+    expect(el.seeks[0]).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST, 9);
   });
 
   it('сверка бросила исключение — как неудача', async () => {
@@ -1604,6 +1607,78 @@ describe('сон машины', () => {
     const seeks = el.seeks.length;
     run(SYNC_TICK_MS);
     expect(el.seeks.length).toBe(seeks + 1);
+  });
+
+  /**
+   * Пять минут сна: монотонные часы стояли, системные ушли — время службы по прежнему смещению отстаёт на
+   * столько же, пока сверка его не поправит (`skew`).
+   */
+  const SLEEP = 300_000;
+  const sleeper = () => {
+    const { resync, answers } = resyncer();
+    const skew = { ms: 0 };
+    const rigged = rig({ resync, serverNow: () => now() + skew.ms });
+    /** Сон кончился: системные часы ушли вперёд, монотонные — нет. */
+    const wake = () => vi.setSystemTime(Date.now() + SLEEP);
+    /** Время службы на самом деле. */
+    const truth = () => now() + SLEEP;
+    /** Сверка удалась: время службы снова верное. */
+    const synced = async (at: number) => {
+      skew.ms = SLEEP;
+      answers[at]!(true);
+      await settle();
+    };
+    return { ...rigged, resync, wake, truth, synced };
+  };
+
+  it('пауза, поставленная во сне, наступает сразу после сверки, а не через минуты', async () => {
+    const { player, resync, start, wake, truth, synced } = sleeper();
+    const el = start();
+    run(3000);
+    wake();
+    // Ведущий поставил паузу за минуту до пробуждения; лента ответила раньше, чем удалась сверка.
+    player.apply({ ...CLOCK, paused: true, position: 42, anchor: truth() - 60_000 });
+    expect(resync).toHaveBeenCalledTimes(1);
+    run(SYNC_TICK_MS * 4);
+    await synced(0);
+    expect(el.count.pause).toBe(1);
+    expect(el.currentTime).toBe(42);
+  });
+
+  it('пауза, поставленная во сне на будущее, наступает в общий момент по сверенным часам', async () => {
+    const { player, start, wake, truth, synced } = sleeper();
+    const el = start();
+    run(3000);
+    wake();
+    player.apply({ ...CLOCK, paused: true, position: 42, anchor: truth() + 1000 });
+    await synced(0);
+    run(979);
+    expect(el.count.pause).toBe(0);
+    run(1);
+    expect(el.count.pause).toBe(1);
+    expect(el.currentTime).toBe(42);
+  });
+
+  it('перемотка и повтор трека во сне — после сверки элемент играет с общего места, а не ждёт минуты', async () => {
+    for (const position of [120, 0]) {
+      const { player, start, wake, truth, synced } = sleeper();
+      const el = start({ ...CLOCK, anchor: now() + 1000 });
+      run(3000);
+      wake();
+      // Во сне ведущий перемотал (или поставил трек сначала); с тех пор прошла минута.
+      const moved = { ...CLOCK, position, anchor: truth() - 60_000 };
+      player.apply(moved);
+      // До ответа сверки по отстающим часам решений нет: элемент не встаёт ждать «общий момент» минутами.
+      run(SYNC_TICK_MS * 4);
+      expect(el.paused).toBe(false);
+      expect(el.count.pause).toBe(0);
+      expect(el.seeks).toEqual([]);
+      await synced(0);
+      run(SYNC_TICK_MS);
+      expect(el.paused).toBe(false);
+      expect(Math.abs(el.currentTime - LATENCY - expectedPosition(moved, truth()))).toBeLessThan(0.06);
+      player.dispose();
+    }
   });
 
   it('dispose посреди сверки — ни таймеров, ни действий по её ответу', async () => {

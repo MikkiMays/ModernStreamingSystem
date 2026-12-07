@@ -355,6 +355,9 @@ export class MusicPlayer {
   private schedule(deck: Deck, clock: MusicClock): void {
     this.cancel('start');
     this.cancel('pause');
+    // Часам веры нет (сон машины): общий момент по ним мог уехать на минуты. Решение откладывается —
+    // удачная сверка расписание пересчитает.
+    if (this.suspect) return;
     const now = this.deps.serverNow();
     if (now === null) return this.goLive('clock', clock);
     const el = deck.el;
@@ -592,7 +595,8 @@ export class MusicPlayer {
         if (this.disposed || run !== this.resyncRun) return;
         if (!ok) return this.after('resync', RESYNC_RETRY_MS, () => this.distrust());
         this.suspect = false;
-        if (this.reason === 'clock') this.reconcile();
+        // Расписание, пришедшее при непроверенных часах, отложено, а принятое до сна устарело: заново.
+        this.reconcile();
       });
   }
 
