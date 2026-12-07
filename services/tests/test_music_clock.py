@@ -16,6 +16,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import time
 import unittest
 import uuid
@@ -30,6 +31,7 @@ from test_services import BOT, Fixture, GUEST, HOST, ROOM, track
 from cord_services import keys
 from cord_services import music as music_module
 from cord_services import playback
+from cord_services.metrics import render
 from cord_services.music import Music
 from cord_services.store import Store, TRACK_TTL, now
 
@@ -64,9 +66,11 @@ class ClockMath(unittest.TestCase):
         )
 
     def test_the_alignment_limits_are_the_agreed_ones(self):
-        """Издателя возвращают к часам при отставании больше 0,5 с и не чаще раза в 5 с."""
+        """Издателя возвращают к часам при отставании больше 0,5 с и не чаще раза в 5 с; отставший отчёт
+        в счёт, только если пришёл через 0,3 с после предыдущего."""
         self.assertEqual((music_module.ALIGN_DRIFT, music_module.ALIGN_EVERY_MS), (0.5, 5000))
         self.assertEqual((music_module.ALIGN_REPORTS, music_module.ALIGN_SETTLE_MS), (2, 2000))
+        self.assertEqual(music_module.ALIGN_GAP_MS, 300)
 
     def test_expected_is_position_plus_time_since_anchor(self):
         clock = {"position": 10.0, "anchor": T, "paused": False}
@@ -1102,13 +1106,21 @@ class PhaseTests(Stage):
 
 class AlignTests(Stage):
     """Издатель отстал от общих часов (декодер молчал, машина замерла) — его возвращают на место по
-    часам. Часы при этом не меняются: слушатели с файлом идут по ним и запинаться не должны."""
+    часам. Часы при этом не меняются: слушатели с файлом идут по ним и запинаться не должны.
+
+    Выравнивание включается переключателем службы `CORD_MUSIC_ALIGN` — здесь он включён; по умолчанию
+    выключено (`AlignSwitchTests`)."""
 
     def setUp(self):
-        # Окно после `play`, когда отчёты издателя не в счёт, — отдельным тестом; здесь оно мешает.
-        settle = patch("cord_services.music.ALIGN_SETTLE_MS", 0)
-        settle.start()
-        self.addCleanup(settle.stop)
+        switch = patch.dict(os.environ, {"CORD_MUSIC_ALIGN": "1"})
+        switch.start()
+        self.addCleanup(switch.stop)
+        # Окно после `play`, когда отчёты издателя не в счёт, и правило залпа — отдельными тестами; здесь
+        # они мешают: события идут через 50 мс.
+        for name in ("ALIGN_SETTLE_MS", "ALIGN_GAP_MS"):
+            limit = patch(f"cord_services.music.{name}", 0)
+            limit.start()
+            self.addCleanup(limit.stop)
 
     async def test_a_stalled_decoder_is_brought_back_to_the_clock(self):
         async with self.stage(seek=12.5) as stage:
@@ -1140,6 +1152,11 @@ class AlignTests(Stage):
             await stage.say("recovered", value=3.0)
             await asyncio.sleep(0.2)
             self.assertEqual(len(stage.plays), 2)
+            # Выравнивание — в счёте `/metrics`: сколько раз живую дорожку дёрнули ради часов.
+            self.assertEqual(stage.player.counters.alignments, 1)
+            text = render(SimpleNamespace(music=stage.player, store=self.store))
+            self.assertIn("# TYPE cord_music_alignments_total counter\n", text)
+            self.assertIn("cord_music_alignments_total 1\n", text)
 
     async def test_a_short_hiccup_is_left_alone(self):
         async with self.stage(seek=12.5) as stage:
@@ -1168,6 +1185,31 @@ class AlignTests(Stage):
             self.assertEqual((second[0], second[2]), (stage.one["file"], epoch))
             self.started_by_the_clock(second)
             self.assertEqual(self.store.get(ROOM)["clock"], clock)
+
+    async def test_a_burst_of_reports_is_not_a_drift(self):
+        """Цикл службы был занят, и накопленные отчёты разобраны разом: все, кроме первого, кажутся
+        отставшими (их место — из прошлого). Залп — не отставание: отставший отчёт в счёт, только если
+        пришёл через `ALIGN_GAP_MS` после предыдущего."""
+        with patch("cord_services.music.ALIGN_GAP_MS", 300):
+            async with self.stage(seek=12.5) as stage:
+                epoch = self.store.get(ROOM)["epoch"]
+                await stage.played(1)
+                await stage.say("position", value=self.due(now()))
+                await asyncio.sleep(0.35)
+                for _ in range(3):
+                    stage.instances[-1].events.put_nowait(
+                        {"event": "position", "epoch": epoch, "value": self.due(now()) - 2.0}
+                    )
+                await asyncio.sleep(0.3)
+                self.assertEqual(len(stage.plays), 1)
+                self.assertEqual(stage.player.counters.alignments, 0)
+                # Настоящее отставание: отставшие отчёты приходят порознь — выравниваем.
+                for _ in range(2):
+                    await asyncio.sleep(0.35)
+                    await stage.say("position", value=self.due(now()) - 2.0)
+                second = await stage.played(2)
+                self.started_by_the_clock(second)
+                self.assertEqual(stage.player.counters.alignments, 1)
 
     async def test_a_late_report_between_timely_ones_is_not_a_drift(self):
         async with self.stage(seek=12.5) as stage:
@@ -1275,6 +1317,40 @@ class AlignTests(Stage):
             await stage.say("recovered", value=5.0)
             await asyncio.sleep(0.2)
             self.assertEqual(len(stage.plays), 1)
+
+
+class AlignSwitchTests(Stage):
+    """Выравнивание по умолчанию выключено (итоговый обзор ветки, I1): пока локальный плеер не включён
+    у всех, слушателей с файлом нет, и каждый новый `play` ради часов — только вторая запинка живой
+    дорожки при настоящем застое. Включается `CORD_MUSIC_ALIGN=1`."""
+
+    def setUp(self):
+        switch = patch.dict(os.environ)
+        switch.start()
+        self.addCleanup(switch.stop)
+        os.environ.pop("CORD_MUSIC_ALIGN", None)
+        settle = patch("cord_services.music.ALIGN_SETTLE_MS", 0)
+        settle.start()
+        self.addCleanup(settle.stop)
+
+    async def test_alignment_is_off_by_default(self):
+        async with self.stage(seek=12.5) as stage:
+            await stage.played(1)
+            await stage.say("starved")
+            await stage.say("recovered", value=5.0)
+            await asyncio.sleep(0.4)
+            for _ in range(3):
+                await stage.say("position", value=self.due(now()) - 2.0)
+                await asyncio.sleep(0.35)
+            self.assertEqual(len(stage.plays), 1)
+            self.assertEqual(stage.player.counters.alignments, 0)
+            # Сторож при этом считает, как раньше: голодание и его секунды — в метриках.
+            self.assertEqual((stage.player.counters.underruns, stage.player.counters.starved_seconds), (1, 5.0))
+
+    async def test_only_an_explicit_yes_turns_it_on(self):
+        for value, on in (("1", True), ("true", True), ("on", True), ("0", False), ("", False), ("no", False)):
+            os.environ["CORD_MUSIC_ALIGN"] = value
+            self.assertIs(Music(self.store, self.core, "http://rtc.test").aligning, on, value)
 
 
 MSK = "wss://rtc-msk.cord.test"

@@ -7,6 +7,7 @@
 
 import asyncio
 import contextlib
+import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -183,8 +184,6 @@ class MusicWatchdogTests(Fixture):
 
         self.core.request = AsyncMock(side_effect=core_request)
         self.core.command = AsyncMock(return_value={})
-        player = Music(self.store, self.core, "http://rtc.test")
-
         async def until(check):
             for _ in range(300):
                 if check():
@@ -193,7 +192,13 @@ class MusicWatchdogTests(Fixture):
             self.fail("издатель или служба не дошли до ожидаемого состояния")
 
         # Окно после `play`, когда события издателя не ведут к выравниванию, здесь мешает: тест идёт доли секунды.
-        with patch("cord_services.music.Publisher", FakePublisher), patch("cord_services.music.ALIGN_SETTLE_MS", 0):
+        # Выравнивание по умолчанию выключено (`CORD_MUSIC_ALIGN`) — здесь включено: его счёт тоже в метриках.
+        with (
+            patch("cord_services.music.Publisher", FakePublisher),
+            patch("cord_services.music.ALIGN_SETTLE_MS", 0),
+            patch.dict(os.environ, {"CORD_MUSIC_ALIGN": "1"}),
+        ):
+            player = Music(self.store, self.core, "http://rtc.test")
             task = asyncio.create_task(player.run(ROOM))
             try:
                 await until(lambda: any(c[0] == "play" for c in commands))
@@ -235,6 +240,7 @@ class MusicWatchdogTests(Fixture):
             "cord_music_decoder_restarts_total 1",
             "cord_music_tracks_skipped_total 1",
             "cord_music_reconnects_total 0",
+            "cord_music_alignments_total 1",
         ):
             self.assertIn(line + "\n", text)
         self.assertNotIn(ROOM, text)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import random
 import uuid
 from collections import defaultdict
@@ -50,11 +51,18 @@ PREPARE_WAIT = 5
 # рывок живой дорожки. Первые `ALIGN_SETTLE_MS` после `play` события издателя не в счёт: в трубе ещё
 # могут лежать отчёты прежнего декодера, а первый кадр нового издатель помечает `recovered` с длиной
 # тишины, накопленной до команды. Отставание по отчётам о месте засчитывается только на
-# `ALIGN_REPORTS` отчётах подряд: один мог задержать занятый цикл службы.
+# `ALIGN_REPORTS` отчётах подряд: один мог задержать занятый цикл службы. И только по отчётам, пришедшим
+# не раньше `ALIGN_GAP_MS` после предыдущего: цикл, занятый дольше полсекунды, разбирает накопленные
+# отчёты залпом, и все, кроме первого, кажутся отставшими — их место из прошлого.
+#
+# Выравнивание по умолчанию ВЫКЛЮЧЕНО (`CORD_MUSIC_ALIGN=1` включает), пока локальный плеер не включён у
+# всех (итоговый обзор ветки, I1): слушателей с файлом нет, а для живой дорожки новый `play` при настоящем
+# застое — вторая запинка вслед за первой. Сколько раз выравнивали — `cord_music_alignments_total`.
 ALIGN_DRIFT = 0.5
 ALIGN_EVERY_MS = 5000
 ALIGN_SETTLE_MS = 2000
 ALIGN_REPORTS = 2
+ALIGN_GAP_MS = 300
 # Встреча переехала на другой узел медиа (узел умер — ядро перенесло комнату; ведущий перевёл её
 # руками): издатель идёт за ней сам (`Music.run`, `follow`). Его SDK чинит связь с ПРЕЖНИМ адресом —
 # resume, потом десять restart с растущими паузами, около минуты — и говорит `closed`, только когда
@@ -124,6 +132,8 @@ class Counters:
     # Файл воспроизведения FLAC при постановке в очередь (`playback.py`): готов / не вышел.
     prepared: int = 0
     unprepared: int = 0
+    # Сколько раз издателя вернули к общим часам (`ALIGN_*`, включается `CORD_MUSIC_ALIGN`).
+    alignments: int = 0
 
 
 def standing(state: dict) -> str:
@@ -157,6 +167,8 @@ class Music:
         # разом: каждый держит ядро до минуты, а машина та же, что ведёт встречи.
         self.prepare = playback.prepare
         self.preparing = asyncio.Semaphore(2)
+        # Выравнивать ли издателя по общим часам (`ALIGN_*`): только явное «да» в `CORD_MUSIC_ALIGN`.
+        self.aligning = (os.environ.get("CORD_MUSIC_ALIGN") or "").strip().lower() in ("1", "true", "yes", "on")
 
     def start(self, room_id: str):
         if room_id not in self.tasks or self.tasks[room_id].done():
@@ -523,15 +535,19 @@ class Music:
             # Выравнивание издателя по общим часам (`ALIGN_*`): когда ему отправлен последний `play`,
             # когда его выравнивали в последний раз, наименьшее отставание его отчётов от часов после
             # этого `play` (запуск ffmpeg и запас кадров — постоянная часть, её выравнивание не уберёт)
-            # и сколько отчётов подряд отстали от неё больше `ALIGN_DRIFT`.
+            # и сколько отчётов подряд отстали от неё больше `ALIGN_DRIFT`; когда пришёл предыдущий отчёт
+            # (`ALIGN_GAP_MS`).
             played_at = 0
             aligned_at = 0
             best: float | None = None
             late = 0
+            reported_at = 0
 
             def align(reason: str) -> None:
                 nonlocal playing, aligned_at
                 at = now()
+                if not self.aligning:
+                    return
                 if playing is None or at - played_at < ALIGN_SETTLE_MS or at - aligned_at < ALIGN_EVERY_MS:
                     return
                 # Выравнивают только то, что должно играть и сейчас. Команда могла быть записана, пока
@@ -548,6 +564,7 @@ class Music:
                 # Часы не трогаем: цикл сам отправит `play` с места по ним, эпоха и `anchor` те же.
                 aligned_at = at
                 playing = None
+                self.counters.alignments += 1
                 logger.warning("Music publisher realigned to the clock in room %s: %s", room_id, reason)
 
             reconnects = 0
@@ -656,7 +673,7 @@ class Music:
                                 state["epoch"],
                             )
                             playing = wanted
-                            played_at, best, late = now(), None, 0
+                            played_at, best, late, reported_at = now(), None, 0, 0
                     status = "playing" if wanted else ("paused" if queue else "idle")
                     state = self.store.get(room_id)
                     if state["status"] != status:
@@ -792,8 +809,12 @@ class Music:
                     # диск двадцать раз в секунду незачем: хранилище обновляется, файл — раз в секунду.
                     self.store.save(latest, changed=False)
                     # Издатель сдвигает своё расписание, когда машина замерла, и события об этом не шлёт:
-                    # отставание видно только по отчётам. Мерим его от лучшего отчёта после `play`.
-                    if playing and now() - played_at >= ALIGN_SETTLE_MS:
+                    # отставание видно только по отчётам. Мерим его от лучшего отчёта после `play` — и
+                    # только по отчётам, пришедшим порознь: залп накопленных отчётов (цикл был занят) не
+                    # в счёт ни в одну сторону.
+                    spaced = now() - reported_at >= ALIGN_GAP_MS
+                    reported_at = now()
+                    if playing and spaced and now() - played_at >= ALIGN_SETTLE_MS:
                         sent = playback.resume_at(latest, now() + playback.PUBLISHER_LEAD_MS)
                         offset = float(position) - sent
                         if best is None or offset >= best:
