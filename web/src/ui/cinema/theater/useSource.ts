@@ -18,6 +18,11 @@ export const contentOf = (watch: Watch) => `${watch.provider}:${watch.kind}:${wa
  * но не бесконечно: попытки считаются одним счётчиком на открытое видео, и у каждого пути свой
  * предел.
  *
+ * Эфир сначала просит тот же сеанс площадки (`refresh: false` — служба отдаёт его под свежей подписью) и новый
+ * — только когда тот же уже не помог. Замер 07.12.2026: у Twitch новый запрос главного плейлиста — новый сеанс
+ * и новый преролл (≈ 30 с рекламы), и каждое обновление подписи или переоткрытие с `refresh: true` показывало
+ * комнате рекламу заново. У записей и файлов всё как прежде.
+ *
  * `renewed` — что сбросить вместе с новым адресом, в той же отрисовке, что и сам адрес. Он обязан
  * быть стабильным: от него зависит обновление, а от обновления — таймер конца подписи.
  */
@@ -76,8 +81,9 @@ export function useSource(api: CinemaApi, watch: Watch, echo: Echo, renewed: () 
     };
   }, [api, content]);
 
+  /** `refresh` — новый разбор у площадки; `false` — тот же поток (у эфира — тот же сеанс) под свежей подписью. */
   const renewSource = useCallback(
-    async (adaptive = true) => {
+    async (adaptive = true, refresh = true) => {
       if (refreshing.current) return;
       refreshing.current = true;
       const generation = sourceGeneration.current;
@@ -87,7 +93,7 @@ export function useSource(api: CinemaApi, watch: Watch, echo: Echo, renewed: () 
       try {
         const resolved = await api.resolve(current.provider, current.contentId, current.kind, {
           adaptive,
-          refresh: true,
+          refresh,
           signal: ask.signal,
         });
         if (generation !== sourceGeneration.current) return;
@@ -115,17 +121,23 @@ export function useSource(api: CinemaApi, watch: Watch, echo: Echo, renewed: () 
 
   useEffect(() => {
     if (!source?.expiresAt) return;
+    // Кончается только подпись, а не сеанс: эфиру — тот же сеанс, без нового преролла.
     const timer = setTimeout(
-      () => void renewSource(source.kind === 'dash'),
+      () => void renewSource(source.kind === 'dash', !source.live),
       Math.max(1000, source.expiresAt - Date.now() - 60000),
     );
     return () => clearTimeout(timer);
   }, [source, renewSource]);
 
-  /** HLS: 403/410 — подпись протухла. Обновить, пока таких попыток не больше двух. */
+  /**
+   * HLS: 403/410 — подпись протухла. Обновить, пока таких попыток не больше двух. Эфир в первый раз — тем же
+   * сеансом под свежей подписью (новый — это новая реклама); не помогло — второй раз уже новым сеансом: эфир
+   * могли перезапустить, и тот же сеанс больше не отдаёт кусков.
+   */
   const expired = () => {
-    if (renewals.current++ < 2) {
-      void renewSource();
+    const attempt = renewals.current++;
+    if (attempt < 2) {
+      void renewSource(true, !(source?.live && attempt === 0));
       return true;
     }
     return false;
@@ -164,6 +176,10 @@ export function useSource(api: CinemaApi, watch: Watch, echo: Echo, renewed: () 
    * полном буфере (данные есть, позиция стоит) — адреса ни при чём: новый движок на том же адресе, без
    * разбора. Каждый разбор YouTube — это запросы yt-dlp с адреса сервера, и лишние ведут к «подтвердите,
    * что вы не бот» для всех комнат сразу.
+   *
+   * Эфир и с `fresh` в первый раз за окно открывается заново тем же адресом: служба держит главный плейлист
+   * сеанса, пока его опрашивают, и новый движок попадает в тот же сеанс — а новый разбор был бы новым сеансом
+   * с новым прероллом (замер 07.12.2026). Второй раз в окне — уже новый разбор: тот же сеанс не помог.
    */
   const recover = (fresh = true) => {
     // Поток уже открывается заново (срок подписи, 403, «Повторить») — это и есть переоткрытие: попытку не тратим.
@@ -171,8 +187,9 @@ export function useSource(api: CinemaApi, watch: Watch, echo: Echo, renewed: () 
     const now = Date.now();
     reopened.current = reopened.current.filter((at) => now - at < REOPEN_WINDOW_MS);
     if (reopened.current.length >= REOPENS) return false;
+    const sameSession = source?.live === true && reopened.current.length === 0;
     reopened.current.push(now);
-    if (fresh || !source) {
+    if ((fresh && !sameSession) || !source) {
       void renewSource(source?.kind !== 'file' && typeof MediaSource !== 'undefined');
       return true;
     }
