@@ -23,6 +23,7 @@ from cord_services.cinema.facade import SESSION_IDLE, SESSION_MAX
 from cord_services.cinema.providers import PROVIDERS
 from cord_services.cinema.registry import Features, HostPolicy, Kit, Provider, Registry
 from cord_services.cinema.resolve import direct
+from cord_services.cinema.transport.signer import ROOM as ROOM_VAR
 
 NOW = 1_800_000_000.0
 SECRET = "secret"
@@ -109,13 +110,22 @@ class SessionHoldTests(unittest.IsolatedAsyncioTestCase):
         return await self.cinema.resolve(request, room=room)
 
     def origin(self, address):
-        """Адрес площадки за нашей подписью — так, как его откроет прокси (и подпись ещё действует)."""
-        params = dict(parse_qsl(urlsplit(address).query))
-        route = urlsplit(address).path.rsplit("/", 1)[-1]
-        return self.cinema.signer.open(route, params["u"], params["e"], params["s"], params["p"])
+        """Адрес площадки за нашей подписью — так, как его откроет прокси (и подпись ещё действует).
 
-    async def playlist(self, url, provider="live"):
-        return (await self.cinema.manifest(url, None, provider)).body.decode()
+        Адрес под встречей (`…/cinema/r/<встреча>/playlist`) открывается с её номером: он часть подписи."""
+        params = dict(parse_qsl(urlsplit(address).query))
+        path = urlsplit(address).path.split("/")
+        room = path[-2] if path[-3] == "r" else ""
+        signer = self.cinema.signer
+        return signer.open(path[-1], params["u"], params["e"], params["s"], params["p"], room=room)
+
+    async def playlist(self, url, provider="live", room=ROOM):
+        """Плейлист через прокси — под встречей, как его спрашивает маршрут `…/r/<встреча>/playlist`."""
+        token = ROOM_VAR.set(room)
+        try:
+            return (await self.cinema.manifest(url, None, provider)).body.decode()
+        finally:
+            ROOM_VAR.reset(token)
 
     def children(self, master):
         """Адреса площадки за строками переписанного главного: списки кусков его ступеней."""
@@ -197,6 +207,52 @@ class SessionHoldTests(unittest.IsolatedAsyncioTestCase):
         self.now += SESSION_IDLE + 1
         await self.playlist(master)
         self.assertEqual(self.masters, [master, master])
+
+    async def test_a_released_session_is_parsed_anew(self):
+        # Главный отпущен (списки кусков не опрашивали дольше `SESSION_IDLE`): сеанс у площадки кончился, а
+        # токен в адресе первого разбора мог истечь. Следующее открытие без `refresh` — новый разбор, а не
+        # старый адрес.
+        first = await self.open(ROOM)
+        master = self.origin(first["url"])
+        await self.playlist(master)
+        self.now += SESSION_IDLE + 1
+        second = await self.open(ROOM)
+        self.assertEqual(self.live.parsed, 2)
+        self.assertNotEqual(self.origin(second["url"]), master)
+
+    async def test_a_session_nobody_played_is_parsed_anew(self):
+        await self.open(ROOM)
+        self.now += SESSION_IDLE + 1
+        await self.open(ROOM)
+        self.assertEqual(self.live.parsed, 2)
+
+    async def test_a_watched_session_outlives_the_idle_window(self):
+        first = await self.open(ROOM)
+        master = self.origin(first["url"])
+        media = self.children(await self.playlist(master))[0]
+        for _ in range(150):
+            self.now += 2
+            await self.playlist(media)
+        second = await self.open(ROOM)
+        self.assertEqual(self.live.parsed, 1)
+        self.assertEqual(self.origin(second["url"]), master)
+
+    async def test_rooms_do_not_share_a_held_master(self):
+        # Ответ записи общий на весь сервер, и адрес главного у двух комнат бывает один и тот же: сеанс
+        # площадки всё равно у каждой комнаты свой — один телевизор на комнату, а не на сервер.
+        master = USHER.format("shared")
+        for room in (ROOM, OTHER, ROOM, OTHER):
+            await self.playlist(master, room=room)
+        self.assertEqual(self.masters, [master, master])
+        # Опрос кусков одной комнаты держит только её главный: другая, не смотревшая, спросит площадку заново.
+        media = self.children(await self.playlist(master, room=OTHER))[0]
+        for _ in range(150):
+            self.now += 2
+            await self.playlist(media, room=OTHER)
+        await self.playlist(master, room=OTHER)
+        self.assertEqual(self.masters, [master, master])
+        await self.playlist(master, room=ROOM)
+        self.assertEqual(self.masters, [master, master, master])
 
     async def test_session_max(self):
         master = self.origin((await self.open(ROOM))["url"])
