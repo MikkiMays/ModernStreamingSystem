@@ -115,6 +115,23 @@ class RxQualityMusicTest {
   }
 
   /**
+   * Способ со словом внутри — нарушение и у ядра, и в контракте. Bean Validation сверяет строку
+   * целиком, а {@code pattern} JSON Schema в {@code contracts/openapi.json} ищет подстроку: без
+   * якорей схема пропустила бы {@code xlocalx}, которое ядро отвергнет.
+   */
+  @Test
+  void aModeWithTheWordInsideIsAViolationInTheCoreAndInTheContract() {
+    assertThat(validator.validate(summary(new RxQuality.Music("xlocalx", null, 0, null))))
+        .extracting(violation -> violation.getPropertyPath().toString())
+        .containsExactly("music.mode");
+    var asJsonSchema = java.util.regex.Pattern.compile(RxQuality.MUSIC_MODES);
+    for (var mode : List.of("xlocalx", "local-x", "xlive", "locallive"))
+      assertThat(asJsonSchema.matcher(mode).find()).as(mode).isFalse();
+    for (var mode : List.of("local", "live"))
+      assertThat(asJsonSchema.matcher(mode).find()).as(mode).isTrue();
+  }
+
+  /**
    * Причина, которой ядро ещё не знает (веб новее ядра), принимается и считается как {@code other}:
    * сводка не теряется, а набор значений метки остаётся ограниченным.
    */

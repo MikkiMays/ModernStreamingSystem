@@ -2916,7 +2916,7 @@
             "type": "string"
           },
           "mode": {
-            "pattern": "local|live",
+            "pattern": "^(local|live)$",
             "type": "string"
           },
           "stalls": {

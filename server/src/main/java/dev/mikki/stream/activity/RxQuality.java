@@ -123,9 +123,11 @@ public class RxQuality {
 
   /**
    * Как слушатель играет музыку встречи ({@code media/music-player.ts}): файлом по общим часам или
-   * живой дорожкой бота.
+   * живой дорожкой бота. Якоря и скобки Bean Validation не нужны (там строка сверяется целиком), но
+   * шаблон уходит в {@code pattern} контракта, а JSON Schema ищет подстроку: без них схема
+   * пропустила бы {@code xlocalx}, которое ядро отвергнет.
    */
-  public static final String MUSIC_MODES = "local|live";
+  public static final String MUSIC_MODES = "^(local|live)$";
 
   /**
    * Почему файл по часам уступил живой дорожке, которые ядро знает ({@code music-player.ts}: {@code
