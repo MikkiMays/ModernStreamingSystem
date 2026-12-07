@@ -1611,6 +1611,10 @@ export class MediaSession {
   musicClockNow(): number | null {
     return this.musicClock.now();
   }
+  /** Последняя сверка общих часов музыки — смещение до службы и оборот, мс (диагностика); `null` — сверки нет. */
+  musicClockEstimate(): { offset: number; rtt: number; at: number } | null {
+    return this.musicClock.unsupported.get() ? null : this.musicClock.state.get();
+  }
   /**
    * Состояние музыки от встречи (`core/music-feed.ts`) — на каждый ответ ленты: так до плеера доходит и новый
    * адрес файла с пропуском. `undefined` — музыки для этого слушателя нет (бота нет во встрече, я не на

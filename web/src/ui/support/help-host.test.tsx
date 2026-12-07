@@ -49,6 +49,10 @@ function fakeMeeting() {
       videoPaused: new Store({}),
       videoPauseCount: new Store(0),
       videoStallCount: new Store(0),
+      // Музыки во встрече нет: диагностика о ней молчит.
+      musicMode: new Store('idle'),
+      music: { state: new Store({ mode: 'idle', buffering: false, stalls: 0 }) },
+      musicClockEstimate: () => null,
       returnToLive: vi.fn(),
       callReport: () => null,
     },

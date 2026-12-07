@@ -3117,6 +3117,24 @@
       "target": "{{kind}} {{ms}} ms",
       "none": "Nenhuma faixa assinada"
     },
+    "music": {
+      "label": "Música",
+      "local": "tocando do dispositivo, defasagem de {{ms}} ms",
+      "device": "tocando do dispositivo",
+      "live": "faixa ao vivo",
+      "reasons": {
+        "unsupported": "o navegador não consegue tocar o arquivo",
+        "clock": "relógios não sincronizados com o serviço",
+        "no-url": "a faixa não tem arquivo",
+        "format": "o arquivo não toca",
+        "stalled": "o carregamento não está acompanhando",
+        "blocked": "o navegador está esperando um toque",
+        "feed": "o serviço de música não está respondendo"
+      },
+      "stalls_one": "{{count}} pausa de carregamento",
+      "stalls_many": "{{count}} pausas de carregamento",
+      "stalls_other": "{{count}} pausas de carregamento"
+    },
     "board": {
       "label": "Quadro",
       "value": "{{p50}} ms, 95% em até {{p95}} ms"

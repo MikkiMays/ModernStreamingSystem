@@ -6,8 +6,9 @@ import type { Meeting } from '../core/meeting';
 import { publicApi } from '../api/client';
 import { callReportText, diagnosticsText } from '../core/support';
 import { Store } from '../core/store';
-import { locale } from '../i18n';
+import { locale, type Translate } from '../i18n';
 import type { CameraEvent } from '../media/camera-log';
+import type { MusicPlayerState } from '../media/music-player';
 import { StatsSampler, type Sample } from '../media/diagnostics';
 import type { CodecInfo, PublishSource } from '../media/codec-planner';
 import { gradeName, pathName } from '../media/link-quality';
@@ -86,6 +87,58 @@ export function codecLine(source: PublishSource, info: CodecInfo): string {
   ].join(' · ');
 }
 
+/** Смещение часов музыки до службы и оборот сверки, мс (`MediaSession.musicClockEstimate`). */
+type ClockEstimate = { offset: number; rtt: number } | null;
+
+/**
+ * Музыка строкой для отчёта (план музыки по общим часам): с устройства — расхождение с общим местом со знаком
+ * (минус — отстаёт), подгрузки за встречу, запас загрузки и сверка часов; живой дорожкой — причина отката.
+ * Латиницей, как остальные строки.
+ */
+export function musicLine(mode: 'local' | 'live', player: MusicPlayerState, clock: ClockEstimate): string {
+  const ms = (value: number) => `${Math.round(value)}ms`;
+  const drift = player.driftAvgMs ?? player.driftMs;
+  const clockText = `clock=${clock ? `${ms(clock.offset)}/${ms(clock.rtt)}` : 'n/a'}`;
+  if (mode === 'local')
+    return [
+      'music: local',
+      `drift=${drift === null ? 'n/a' : ms(drift)}`,
+      `stalls=${player.stalls}`,
+      `ahead=${Math.round(player.aheadS)}s`,
+      clockText,
+      ...(player.buffering ? ['buffering'] : []),
+    ].join(' ');
+  return [
+    'music: live',
+    ...(player.fallback ? [`(${player.fallback})`] : []),
+    ...(player.stalls ? [`stalls=${player.stalls}`] : []),
+    clockText,
+  ].join(' ');
+}
+
+/**
+ * Строка «Музыка»: с устройства — расхождение с общим местом (сглаженное, по модулю) и подгрузки; живой
+ * дорожкой — почему (откат плеера); без причины — с устройства этому слушателю нельзя.
+ */
+function musicText(t: Translate, mode: 'local' | 'live', player: MusicPlayerState): string {
+  const drift = player.driftAvgMs ?? player.driftMs;
+  const fallback = player.fallback;
+  const parts =
+    mode === 'local'
+      ? [
+          drift === null
+            ? t(($) => $.diagnostics.music.device)
+            : t(($) => $.diagnostics.music.local, { ms: Math.round(Math.abs(drift)) }),
+        ]
+      : [
+          t(($) => $.diagnostics.music.live),
+          ...(fallback ? [t(($) => $.diagnostics.music.reasons[fallback])] : []),
+        ];
+  if (mode === 'local' || player.stalls > 0)
+    parts.push(t(($) => $.diagnostics.music.stalls, { count: player.stalls }));
+  return parts.join(' · ');
+}
+
 /** Чья это дорожка отдачи — камера или показ; у остального выбора кодека нет. */
 const publishSourceOf = (source: Track.Source): PublishSource | null =>
   source === Track.Source.Camera ? 'camera' : source === Track.Source.ScreenShare ? 'screen' : null;
@@ -141,6 +194,9 @@ export default function Diagnostics({
   // Журнал микрофона (R191): что задержало включение.
   const micEvents = useStore(meeting.media.micLog?.events ?? NO_CAMERA_EVENTS);
   const stalls = useStore(meeting.media.videoStallCount);
+  // Как этот слушатель слышит музыку встречи: с устройства по общим часам или живой дорожкой бота.
+  const musicMode = useStore(meeting.media.musicMode);
+  const musicPlayer = useStore(meeting.media.music.state);
   useEffect(() => {
     let disposed = false;
     let busy = false;
@@ -200,6 +256,9 @@ export default function Diagnostics({
       ...(meeting.media.relayOnly ? ['relay only: tls'] : []),
       ...(media.blocked ? [`media blocked: ${media.blocked.tls ? 'turn-tls offered' : 'no turn-tls'}`] : []),
       ...targets.map((target) => `playout: ${target.kind} ${target.targetMs} ms`),
+      ...(musicMode === 'idle'
+        ? []
+        : [musicLine(musicMode, musicPlayer, meeting.media.musicClockEstimate())]),
       ...(pauses ? [`video paused by sfu: ${pauses}`] : []),
       ...(stalls ? [`video stalled, cause unknown: ${stalls}`] : []),
       ...Object.entries(meeting.media.cameraHealReport()).map(
@@ -313,6 +372,11 @@ export default function Diagnostics({
                     .join(' · ')
                 : t(($) => $.diagnostics.buffer.none)}
             </Metric>
+            {musicMode !== 'idle' && (
+              <Metric label={t(($) => $.diagnostics.music.label)}>
+                {musicText(t, musicMode, musicPlayer)}
+              </Metric>
+            )}
             {board && (
               <Metric label={t(($) => $.diagnostics.board.label)}>
                 {t(($) => $.diagnostics.board.value, { p50: board.p50, p95: board.p95 })}
