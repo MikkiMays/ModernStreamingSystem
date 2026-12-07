@@ -4128,27 +4128,47 @@ describe('музыка локально', () => {
     Платформенное правило (телефон, Mini App — нет; ПК — да) проверяет `platform.test.ts` при обоих значениях
     `LOCAL_MUSIC_BY_DEFAULT`: в ESM константу не подменить, а при `false` телефон отличить от ПК здесь нельзя.
     Здесь — что сессия спрашивает разрешение и слушается его в обе стороны.
+
+    Сверка часов со службой — у всех, у кого в состоянии есть часы: по ним идёт игла трека и у живой дорожки
+    (`needlePosition`), иначе с долгим опросом она поправлялась бы раз в 20 с. Это семь маленьких запросов
+    `/services/time` раз в пять минут на слушателя.
   */
   it.each([
     ['без рычага (первая выкатка: по умолчанию нельзя)', null, false],
     ['рычаг «live»', 'live', false],
     ['рычаг «local»', 'local', true],
-  ] as const)('часы плееру — только с разрешения музыки с устройства: %s', (_name, lever, allowed) => {
-    expect(LOCAL_MUSIC_BY_DEFAULT).toBe(false);
-    if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
+  ] as const)(
+    'часы плееру — только с разрешения музыки с устройства, сверка — у всех: %s',
+    async (_name, lever, allowed) => {
+      expect(LOCAL_MUSIC_BY_DEFAULT).toBe(false);
+      if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
+      const { media } = musicRoom();
+      try {
+        const apply = vi.spyOn(media.music, 'apply');
+        media.applyMusic(MUSIC, true);
+        expect(fetch).toHaveBeenCalledWith('/api/v1/services/time', expect.anything());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(media.musicClockNow()).not.toBeNull();
+        if (allowed) expect(apply).toHaveBeenLastCalledWith(CLOCK, true);
+        else {
+          expect(apply).toHaveBeenLastCalledWith(null);
+          expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
+          expect(media.musicMode.get()).toBe('live');
+        }
+      } finally {
+        media.dispose();
+      }
+    },
+  );
+
+  it('служба без часов: ни сверки, ни времени — игла идёт прежним расчётом', async () => {
     const { media } = musicRoom();
     try {
-      const apply = vi.spyOn(media.music, 'apply');
-      media.applyMusic(MUSIC, true);
-      if (allowed) {
-        expect(apply).toHaveBeenLastCalledWith(CLOCK, true);
-        expect(fetch).toHaveBeenCalledWith('/api/v1/services/time', expect.anything());
-      } else {
-        expect(apply).toHaveBeenLastCalledWith(null);
-        expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
-        expect(media.musicMode.get()).toBe('live');
-        expect(fetch).not.toHaveBeenCalled();
-      }
+      media.applyMusic({ ...MUSIC, clock: undefined }, true);
+      media.applyMusic({ ...MUSIC, clock: null }, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(media.musicClockNow()).toBeNull();
     } finally {
       media.dispose();
     }
