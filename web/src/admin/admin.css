@@ -2200,7 +2200,7 @@ dd[data-tone='ok'] {
 
 .charts-jump a:focus-visible {
   outline: var(--focus-outline);
-  outline-offset: -2px;
+  outline-offset: var(--focus-offset-inset);
 }
 
 .charts-group {
@@ -2276,7 +2276,7 @@ dd[data-tone='ok'] {
   margin-top: var(--space-4);
   padding: var(--space-3) var(--space-4);
   border: var(--hairline) solid color-mix(in srgb, var(--state-bad) 35%, var(--line));
-  border-left: 3px solid var(--state-bad);
+  border-left: var(--hairline-strong) solid var(--state-bad);
   border-radius: var(--radius-2);
   background: color-mix(in srgb, var(--state-bad) 5%, var(--surface-1));
 }
@@ -2285,7 +2285,7 @@ dd[data-tone='ok'] {
   display: grid;
   min-width: 0;
   flex: 1 1 320px;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .admin-danger__text strong {
@@ -2325,7 +2325,7 @@ dd[data-tone='ok'] {
 }
 
 .admin-chip {
-  min-height: 32px;
+  min-height: var(--control-sm);
   padding: 0 var(--space-3);
   border: var(--hairline) solid var(--line-strong);
   border-radius: var(--radius-full);
@@ -2424,7 +2424,7 @@ dd[data-tone='ok'] {
 .admin-cal__grid {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .admin-cal__weekday {
