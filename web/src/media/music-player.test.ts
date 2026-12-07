@@ -4,10 +4,13 @@ import {
   CLOCK_HOLD_MS,
   CLOCK_WAIT_MS,
   FEED_LOST_MS,
+  MAX_FORMAT_FALLBACKS,
   MAX_STALL_FALLBACKS,
   MusicPlayer,
   PRELOAD_BEFORE_END_S,
   RESYNC_RETRY_MS,
+  RETRY_DELAY_MS,
+  RETRY_FORGET_MS,
   STALL_FALLBACK_MS,
   SYNC_TICK_MS,
   TAIL_GRACE_S,
@@ -924,32 +927,147 @@ describe('ошибки элемента', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('формат не играет: ошибка элемента — одна попытка со свежим адресом, затем откат до конца встречи', () => {
+  it('ошибка элемента — повтор через секунду со свежим адресом из последних часов', () => {
+    expect(RETRY_DELAY_MS).toBe(1000);
     const { player, audios, events, start, state } = rig();
     const el = start();
     run(2000);
     player.apply({ ...CLOCK, url: '/a?grant=2.y' });
     el.fail(4);
-    // Повтор: тот же элемент, свежий адрес, общее место; дорожка бота не возвращается.
-    expect(el.src.endsWith('/a?grant=2.y')).toBe(true);
+    // Сразу — тишина на месте, без новой загрузки: служба могла перезапускаться, пропуск — истечь.
+    expect(el.count).toMatchObject({ load: 0, play: 1, pause: 1 });
+    run(RETRY_DELAY_MS / 2);
+    player.apply({ ...CLOCK, url: '/a?grant=3.z' });
+    run(RETRY_DELAY_MS / 2 - 1);
+    expect(el.count.load).toBe(0);
+    run(1);
+    // Повтор: тот же элемент, адрес из последних часов, общее место; дорожка бота не возвращается.
+    expect(el.src.endsWith('/a?grant=3.z')).toBe(true);
     expect(el.count.load).toBe(1);
     expect(el.count.play).toBe(2);
     expect(el.seeks.at(-1)).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST, 9);
-    expect(state().mode).toBe('local');
+    expect(audios).toHaveLength(1);
+    expect(state()).toMatchObject({ mode: 'local', fallback: null });
     expect(events.filter((line) => line.startsWith('onMode'))).toEqual(['onMode:local']);
+  });
+
+  it('пока повтор не начался, новое расписание элемент с ошибкой не запускает', () => {
+    const { player, start } = rig();
+    const el = start();
+    run(2000);
+    el.fail(4);
+    const moved = { ...CLOCK, position: 60, anchor: now() - 10 };
+    player.apply(moved);
+    expect(el.count).toMatchObject({ load: 0, play: 1 });
+    run(RETRY_DELAY_MS);
+    // Повтор идёт по последним часам.
+    expect(el.count).toMatchObject({ load: 1, play: 2 });
+    expect(el.seeks.at(-1)).toBeCloseTo(expected(moved) + LATENCY + SEEK_COST, 9);
+  });
+
+  it('повтор не помог — живая дорожка до конца трека, следующий трек снова локально', () => {
+    const { player, audios, events, start, state } = rig();
+    const el = start();
+    el.fail(4);
+    run(RETRY_DELAY_MS);
     el.fail(4);
     expect(events.slice(-4)).toEqual(['a0.pause', 'a0.unsrc', 'a0.load', 'onMode:live:format']);
     expect(state()).toMatchObject({ mode: 'live', fallback: 'format' });
-    player.apply({ ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 1500 });
+    expect(vi.getTimerCount()).toBe(0);
+    // Тот же трек — живой дорожкой и дальше.
+    player.apply({ ...CLOCK, position: 50, anchor: now() + 1500 });
     run(3000);
     expect(audios).toHaveLength(1);
     expect(state().fallback).toBe('format');
+    // Следующий трек — снова локально.
+    start({ ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 1500 });
+    expect(audios).toHaveLength(2);
+    expect(state()).toMatchObject({ mode: 'local', fallback: null });
+  });
+
+  it('два отката из-за ошибки элемента за встречу — живая дорожка до её конца', () => {
+    expect(MAX_FORMAT_FALLBACKS).toBe(2);
+    const { player, audios, start, state } = rig();
+    for (const trackId of ['a', 'b']) {
+      const el = start({ ...CLOCK, trackId, url: `/${trackId}?grant=1.x`, anchor: now() + 1500 });
+      el.fail(4);
+      run(RETRY_DELAY_MS);
+      el.fail(4);
+      expect(state()).toMatchObject({ mode: 'live', fallback: 'format' });
+    }
+    player.apply({ ...CLOCK, trackId: 'c', url: '/c?grant=1.x', anchor: now() + 1500 });
+    run(3000);
+    expect(audios).toHaveLength(2);
+    expect(state()).toMatchObject({ mode: 'live', fallback: 'format' });
+  });
+
+  it('после минуты здоровой игры ошибка снова получает повтор', () => {
+    expect(RETRY_FORGET_MS).toBe(60_000);
+    for (const [healthy, retried] of [
+      [RETRY_FORGET_MS, true],
+      [RETRY_FORGET_MS - 1000, false],
+    ] as const) {
+      const { player, start, state } = rig();
+      const el = start({ ...CLOCK, anchor: now() + 1000 });
+      el.fail(4);
+      run(RETRY_DELAY_MS);
+      expect(el.count.load).toBe(1);
+      run(healthy + SYNC_TICK_MS * 2);
+      el.fail(4);
+      run(RETRY_DELAY_MS);
+      // Повтор — элемент загружен заново; откат — освобождён.
+      expect(el.count.load).toBe(2);
+      expect(el.src === '').toBe(!retried);
+      expect(state()).toMatchObject(
+        retried ? { mode: 'local', fallback: null } : { mode: 'live', fallback: 'format' },
+      );
+      player.dispose();
+    }
+  });
+
+  it('минута здоровой игры — без перерыва: остановка на подгрузку и пауза начинают отсчёт заново', () => {
+    const breaks: Record<string, (player: MusicPlayer, el: FakeAudio) => void> = {
+      starve: (_player, el) => {
+        el.starve();
+        run(2000);
+        el.feed();
+      },
+      pause: (player) => {
+        player.apply({ ...CLOCK, paused: true, position: 30, anchor: now() - 1 });
+        run(10_000);
+        player.apply({ ...CLOCK, position: 30, anchor: now() + 1000 });
+        run(1000);
+      },
+    };
+    for (const pause of Object.values(breaks)) {
+      const { player, start, state } = rig();
+      const el = start({ ...CLOCK, anchor: now() + 1000 });
+      el.fail(4);
+      run(RETRY_DELAY_MS);
+      run(40_000);
+      pause(player, el);
+      run(30_000);
+      el.fail(4);
+      expect(state()).toMatchObject({ mode: 'live', fallback: 'format' });
+      player.dispose();
+    }
+  });
+
+  it('повторный сигнал той же ошибки до повтора — не второй сбой', () => {
+    const { start, state } = rig();
+    const el = start();
+    el.fail(4);
+    el.fail(4);
+    run(RETRY_DELAY_MS);
+    expect(el.count.load).toBe(1);
+    expect(state()).toMatchObject({ mode: 'local', fallback: null });
   });
 
   it('сеть оборвала загрузку дважды — откат до конца трека, как при остановке на подгрузку', () => {
     const { player, audios, events, start, state } = rig();
     const el = start();
     el.fail(2);
+    run(RETRY_DELAY_MS);
     expect(el.count.load).toBe(1);
     el.fail(2);
     expect(events.at(-1)).toBe('onMode:live:stalled');
@@ -1003,6 +1121,8 @@ describe('ошибки элемента', () => {
     player.apply(CLOCK);
     audios[0]!.playError = new DOMException('', 'NotSupportedError');
     await settle(1000);
+    expect(audios[0]!.count.load).toBe(0);
+    await settle(RETRY_DELAY_MS);
     expect(audios[0]!.count.load).toBeGreaterThanOrEqual(1);
     expect(events.at(-1)).toBe('onMode:live:format');
   });

@@ -27,6 +27,12 @@ export const TAIL_GRACE_S = 2.5;
 export const FEED_LOST_MS = 15_000;
 /** После стольких откатов из-за загрузки локальный плеер до конца встречи не включается. */
 export const MAX_STALL_FALLBACKS = 2;
+/** То же для ошибок элемента (файл не отдался, не разобрался): до того откат — только до конца трека. */
+export const MAX_FORMAT_FALLBACKS = 2;
+/** Ошибка элемента: повтор со свежим адресом — через столько (служба могла перезапускаться). */
+export const RETRY_DELAY_MS = 1000;
+/** Столько трек играет без сбоев — прошлая ошибка забыта, следующая снова получит повтор. */
+export const RETRY_FORGET_MS = 60_000;
 /** Часы пропали из состояния (служба перезапускается): столько элемент ждёт их на паузе, не освобождаясь. */
 export const CLOCK_HOLD_MS = 5000;
 /** Сверки часов ещё нет: так часто плеер проверяет, не появилась ли. */
@@ -107,6 +113,7 @@ interface Deck {
   trackId: string;
   /** Свежий адрес трека — для единственной повторной попытки; `src` при его смене не трогаем. */
   url: string;
+  /** Повтор после ошибки уже был; минута здоровой игры (`RETRY_FORGET_MS`) его снимает. */
   retried: boolean;
   /**
    * Номер попытки загрузки. Сбой загрузки при ожидающем `play()` приходит дважды — событием `error` и
@@ -125,11 +132,13 @@ interface Deck {
   seekAt: number | null;
   /** Когда позвали `play()` у готового элемента — замер задержки до звука. */
   playAt: number | null;
+  /** С какого такта элемент без перерыва держит общее место (`performance.now()`): так забывается ошибка. */
+  healthySince: number | null;
   /** Снять слушателей. */
   off: () => void;
 }
 
-type Timer = 'start' | 'pause' | 'tail' | 'hold' | 'feed' | 'clock' | 'resync';
+type Timer = 'start' | 'pause' | 'tail' | 'hold' | 'feed' | 'clock' | 'resync' | 'retry';
 
 const IDLE: MusicPlayerState = {
   mode: 'idle',
@@ -181,8 +190,9 @@ export class MusicPlayer {
   /** Откат до жеста. */
   private blocked = false;
   /** Откат до конца этого трека. */
-  private skipTrack: string | null = null;
-  private stallFallbacks = 0;
+  private skip: { trackId: string; reason: FallbackReason } | null = null;
+  /** Откатов до конца трека за встречу — по причинам. */
+  private fallbacks = { stalled: 0, format: 0 };
   private flac: boolean | null = null;
   private preloadFailed: string | null = null;
 
@@ -347,8 +357,8 @@ export class MusicPlayer {
     if (this.deps.serverNow() === null) return 'clock';
     if (this.suspect && this.current?.trackId !== clock.trackId) return 'clock';
     if (this.blocked) return 'blocked';
-    if (this.skipTrack !== null && this.skipTrack !== clock.trackId) this.skipTrack = null;
-    if (this.skipTrack !== null) return 'stalled';
+    if (this.skip && this.skip.trackId !== clock.trackId) this.skip = null;
+    if (this.skip) return this.skip.reason;
     return null;
   }
 
@@ -361,8 +371,8 @@ export class MusicPlayer {
     this.cancel('start');
     this.cancel('pause');
     // Часам веры нет (сон машины): общий момент по ним мог уехать на минуты. Решение откладывается —
-    // удачная сверка расписание пересчитает.
-    if (this.suspect) return;
+    // удачная сверка расписание пересчитает. Ждёт повтора после ошибки — повтор и решит, по последним часам.
+    if (this.suspect || this.timers.retry !== undefined) return;
     const now = this.deps.serverNow();
     if (now === null) return this.goLive('clock', clock);
     const el = deck.el;
@@ -465,6 +475,7 @@ export class MusicPlayer {
     this.cancel('start');
     this.cancel('pause');
     this.cancel('hold');
+    this.cancel('retry');
     const deck = this.current;
     this.current = null;
     if (deck) {
@@ -479,13 +490,19 @@ export class MusicPlayer {
     this.publish();
   }
 
-  /** Отказ посреди работы: всё остановить и освободить, затем вернуть дорожку бота. */
+  /**
+   * Отказ посреди работы: всё остановить и освободить, затем вернуть дорожку бота. Загрузка не успевает
+   * (`stalled`) или файл не играется (`format`) — до конца этого трека; второй такой откат за встречу —
+   * до её конца.
+   */
   private fail(reason: FallbackReason): void {
-    if (reason === 'unsupported' || reason === 'format') this.banned = reason;
+    if (reason === 'unsupported') this.banned = reason;
     if (reason === 'blocked') this.blocked = true;
-    if (reason === 'stalled') {
-      if (++this.stallFallbacks >= MAX_STALL_FALLBACKS) this.banned = reason;
-      else this.skipTrack = this.clock?.trackId ?? null;
+    if (reason === 'stalled' || reason === 'format') {
+      const max = reason === 'stalled' ? MAX_STALL_FALLBACKS : MAX_FORMAT_FALLBACKS;
+      const trackId = this.current?.trackId ?? this.clock?.trackId ?? null;
+      if (++this.fallbacks[reason] >= max) this.banned = reason;
+      else if (trackId !== null) this.skip = { trackId, reason };
     }
     this.releaseAll();
     this.reason = reason;
@@ -557,6 +574,11 @@ export class MusicPlayer {
     }
     el.playbackRate = action.kind === 'rate' ? action.rate : 1;
     this.unhealthySince = null;
+    if (deck.retried) {
+      const mono = performance.now();
+      deck.healthySince ??= mono;
+      if (mono - deck.healthySince >= RETRY_FORGET_MS) deck.retried = false;
+    }
     const drift = (el.currentTime - expected - latency) * 1000;
     this.driftAvg = this.driftAvg === null ? drift : this.driftAvg + (drift - this.driftAvg) * DRIFT_BLEND;
     this.window.push(Math.abs(drift));
@@ -566,6 +588,7 @@ export class MusicPlayer {
 
   /** Должен звучать на общем месте, а не звучит: десять секунд подряд — откат. */
   private watchdog(): void {
+    if (this.current) this.current.healthySince = null;
     const mono = performance.now();
     if (this.unhealthySince === null) this.unhealthySince = mono;
     else if (mono - this.unhealthySince >= STALL_FALLBACK_MS) this.fail('stalled');
@@ -611,6 +634,7 @@ export class MusicPlayer {
   private switchTo(clock: MusicClock): Deck | null {
     const old = this.current;
     this.current = null;
+    this.cancel('retry');
     if (old) {
       if (this.isTail(old)) this.keepTail(old, clock);
       else this.release(old);
@@ -668,6 +692,7 @@ export class MusicPlayer {
       draining: false,
       seekAt: null,
       playAt: null,
+      healthySince: null,
       off: () => offs.forEach((off) => off()),
     };
     const on = (type: string, handler: () => void) => {
@@ -716,19 +741,30 @@ export class MusicPlayer {
       return this.dropPreload();
     }
     if (deck === this.tail) return this.endTail();
-    if (deck !== this.current) return;
+    // Повтор уже назначен — это сигнал того же сбоя.
+    if (deck !== this.current || this.timers.retry !== undefined) return;
     const clock = this.clock;
     const network = deck.el.error?.code === MEDIA_ERR_NETWORK;
     if (deck.retried || !clock || clock.trackId !== deck.trackId)
       return this.fail(network ? 'stalled' : 'format');
-    // Одна повторная попытка — со свежим адресом: пропуск в прежнем мог истечь.
+    // Одна повторная попытка — через секунду и со свежим адресом: пропуск в прежнем мог истечь, служба —
+    // перезапускаться. До неё элемент молчит на месте, дорожка бота не возвращается.
     deck.retried = true;
     deck.attempt++;
+    this.cancel('start');
+    this.cancel('pause');
+    this.halt(deck);
+    this.after('retry', RETRY_DELAY_MS, () => this.reload(deck));
+  }
+
+  /** Повтор после ошибки: адрес из последних часов, загрузка заново, место — по последним часам. */
+  private reload(deck: Deck): void {
+    if (deck !== this.current) return;
     deck.seekAt = null;
     deck.el.src = deck.url;
     deck.el.load();
-    this.halt(deck);
-    this.schedule(deck, clock);
+    const clock = this.clock;
+    if (clock && clock.trackId === deck.trackId) this.schedule(deck, clock);
   }
 
   private finished(deck: Deck): void {
@@ -772,6 +808,7 @@ export class MusicPlayer {
     deck.started = false;
     deck.awaiting = false;
     deck.finishing = false;
+    deck.healthySince = null;
     this.unhealthySince = null;
   }
 
@@ -813,6 +850,7 @@ export class MusicPlayer {
 
   private dropCurrent(): void {
     this.cancel('hold');
+    this.cancel('retry');
     const deck = this.current;
     if (!deck) return;
     this.current = null;
@@ -844,6 +882,7 @@ export class MusicPlayer {
     this.cancel('pause');
     this.cancel('hold');
     this.cancel('tail');
+    this.cancel('retry');
     for (const deck of [this.current, this.preload, this.tail]) if (deck) this.release(deck);
     this.current = this.preload = this.tail = null;
     this.stopTick();
