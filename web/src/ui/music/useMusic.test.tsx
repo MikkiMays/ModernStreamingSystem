@@ -181,6 +181,46 @@ describe('useMusic', () => {
     expect(panel.result.current.state?.revision).toBe(5);
   });
 
+  /** Лента отвечает отказом службы (503), остальное — как обычно. */
+  function failing() {
+    serve();
+    const fetch = vi.mocked(globalThis.fetch);
+    const answer = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) =>
+      String(input).includes('/rooms/room/music') ? new Response('{}', { status: 503 }) : answer(input, init),
+    );
+  }
+
+  it('одна неудача ленты — ещё не «служба недоступна»: экрану — со второй подряд', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    failing();
+    const room = meeting();
+    const { panel } = both(room);
+    await waitFor(() => expect(room.music.misses.get()).toBe(1));
+    // Плееру — с первой неудачи (`failed`), экран виджет целиком не заменяет.
+    expect(room.music.failed.get()).toBe(true);
+    expect(panel.result.current.failed).toBe(false);
+    expect(panel.result.current.down).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await waitFor(() => expect(room.music.misses.get()).toBe(2));
+    expect(panel.result.current.failed).toBe(true);
+    expect(panel.result.current.down).toBe(true);
+  });
+
+  it('лента не жива — «служба недоступна» и без второй неудачи', async () => {
+    failing();
+    const room = meeting();
+    const { panel } = both(room);
+    await waitFor(() => expect(room.music.misses.get()).toBe(1));
+    expect(panel.result.current.down).toBe(false);
+    // Повтор повис: ответа нет 15 с с первой неудачи.
+    act(() => room.music.alive.set(false));
+    expect(panel.result.current.failed).toBe(true);
+    expect(panel.result.current.down).toBe(true);
+  });
+
   it('служба не ответила — «не удалось», «Повторить» спрашивает сразу', async () => {
     let down = true;
     const { calls } = serve();
@@ -193,7 +233,8 @@ describe('useMusic', () => {
     );
     const room = meeting();
     const { panel } = both(room);
-    await waitFor(() => expect(panel.result.current.failed).toBe(true));
+    // Вторая неудача подряд — после паузы в секунду.
+    await waitFor(() => expect(panel.result.current.failed).toBe(true), { timeout: 3000 });
     expect(panel.result.current.down).toBe(true);
     down = false;
     const before = polls(calls);

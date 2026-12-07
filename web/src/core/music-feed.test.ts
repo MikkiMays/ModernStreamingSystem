@@ -228,6 +228,32 @@ describe('лента музыки', () => {
     feed.dispose();
   });
 
+  it('неудачи подряд видны счётом: «повторить» его не обнуляет, ответ и остановка — обнуляют', async () => {
+    const { api, calls } = service();
+    const feed = new MusicFeed(api);
+    feed.setPresent(true);
+    expect(feed.misses.get()).toBe(0);
+    calls[0]!.reject(new TypeError('offline'));
+    await flush();
+    expect(feed.misses.get()).toBe(1);
+    // «Повторить» спрашивает сразу, но служба от этого не ожила.
+    feed.refresh();
+    calls[1]!.reject(new TypeError('offline'));
+    await flush();
+    expect(feed.misses.get()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[2]!.resolve(state(4));
+    await flush();
+    expect(feed.misses.get()).toBe(0);
+    await answered();
+    calls[3]!.reject(new TypeError('offline'));
+    await flush();
+    expect(feed.misses.get()).toBe(1);
+    feed.setPresent(false);
+    expect(feed.misses.get()).toBe(0);
+    feed.dispose();
+  });
+
   it('остановка забывает неудачи: снова нужная лента начинает с чистого листа', async () => {
     const { api, calls } = service();
     const feed = new MusicFeed(api);
@@ -330,6 +356,8 @@ describe('лента музыки', () => {
     calls[0]!.reject(new TypeError('offline'));
     await flush();
     expect(vi.getTimerCount()).toBe(0);
+    // Остановка обнулила счёт неудач — неудача, на которой остановили, в него уже не идёт.
+    expect(feed.misses.get()).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(calls).toHaveLength(1);
   });

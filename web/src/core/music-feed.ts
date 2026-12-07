@@ -36,6 +36,11 @@ export class MusicFeed {
   readonly state = new Store<MusicState | undefined>(undefined);
   /** Последний запрос не удался (отказ, обрыв, срок). */
   readonly failed = new Store(false);
+  /**
+   * Неудач подряд с последнего ответа. Экран говорит «служба недоступна» не с первой (`ui/music/useMusic.ts`);
+   * «повторить» счёт не обнуляет — только ответ или остановка ленты.
+   */
+  readonly misses = new Store(0);
   /** `false` — с первой неудачи прошло {@link MUSIC_LOST_MS}, а ответа так и нет. */
   readonly alive = new Store(true);
 
@@ -122,6 +127,7 @@ export class MusicFeed {
     // плеер не видят «не отвечает» от прошлого раза.
     this.failures = 0;
     this.failed.set(false);
+    this.misses.set(0);
     this.alive.set(true);
   }
 
@@ -181,6 +187,7 @@ export class MusicFeed {
     clearTimeout(this.lostTimer);
     this.lostTimer = undefined;
     this.failed.set(false);
+    this.misses.set(0);
     this.alive.set(true);
   }
 
@@ -193,5 +200,7 @@ export class MusicFeed {
         this.alive.set(false);
       }, MUSIC_LOST_MS);
     this.failed.set(true);
+    // Подписчик `failed` мог остановить ленту — тогда счёт уже обнулён и остаётся нулём.
+    if (this.running) this.misses.set(this.misses.get() + 1);
   }
 }

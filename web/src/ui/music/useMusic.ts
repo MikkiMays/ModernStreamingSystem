@@ -66,6 +66,8 @@ function sharedOf(meeting: Meeting): Store<Shared> {
 const LIVE: readonly string[] = ['JOINING', 'CONNECTED', 'RECOVERING'];
 /** Как часто лента спрашивает службу постарше, без долгого опроса. */
 export { MUSIC_POLL_MS } from '../../core/music-feed';
+/** С какой неудачи подряд экран говорит «служба недоступна» — как прежний запрос React Query (`retry: 1`). */
+const SCREEN_MISSES = 2;
 
 export type MusicCommand = (
   action: MusicAction,
@@ -106,8 +108,13 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   });
   /** Подтверждённое службой состояние — из ленты встречи; предсказание нажатий — поверх него. */
   const served = useStore(meeting.music.state);
-  /** Последний запрос ленты не удался. */
-  const unanswered = useStore(meeting.music.failed);
+  const misses = useStore(meeting.music.misses);
+  const alive = useStore(meeting.music.alive);
+  /**
+   * Служба не отвечает — для экрана: неудач подряд не меньше {@link SCREEN_MISSES} или лента не жива. Одна
+   * неудача — ещё нет: виджет целиком сменился бы тревогой, и набранный поиск пропал бы. Плееру — с первой.
+   */
+  const unanswered = misses >= SCREEN_MISSES || !alive;
   const state = foresee(served, shared.foresight);
   useEffect(() => {
     if (foresightSpent(served, store.get().foresight)) store.update((s) => ({ ...s, foresight: null }));
