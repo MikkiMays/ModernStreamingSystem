@@ -7,6 +7,7 @@ import {
   liveTarget,
   locate,
   positionOf,
+  seekAim,
   spansAdStart,
   touchesAd,
   windowStart,
@@ -132,8 +133,8 @@ describe('positionOf: где на своей шкале общая секунд�
     expect(positionOf([piece(0, null)], D)).toBeNull();
   });
 
-  it('время эфира скачет на стыке с рекламой: в пропуске — начало следующего куска, в повторе — первый по списку', () => {
-    // Реклама у Twitch — почти по часам, эфир — на 2,6–4,6 с позади (замер 07.12.2026): на стыке время прыгает.
+  it('если время эфира скачет на стыке с рекламой: в пропуске — начало следующего куска, в повторе — первый по списку', () => {
+    // На выходе из рекламы у Twitch время непрерывно (замер 07.12.2026); вход в мидролл не мерен — на случай скачка.
     const seams = [
       piece(0, D),
       piece(2, D + 5000),
@@ -157,6 +158,17 @@ describe('locate: общая секунда в пропуске времени �
     expect(locate(seams, D + 1000)).toEqual({ position: 1, gap: false });
     expect(locate(seams, D + 3000)).toEqual({ position: 2, gap: true });
     expect(locate(seams, D + 9500)).toBeNull();
+  });
+});
+
+describe('seekAim: поправка перемотки внутри загруженного на свой промах', () => {
+  it('до первого замера — 0,4 с, как у записи; дальше — медиана своих промахов, не больше 1 с', () => {
+    expect(seekAim([])).toBe(0.4);
+    expect(seekAim([0.3])).toBe(0.3);
+    expect(seekAim([0.2, 1.5, 0.3])).toBe(0.3);
+    expect(seekAim([0.2, 0.4])).toBeCloseTo(0.3, 9);
+    expect(seekAim([1.5, 1.6])).toBe(1);
+    expect(seekAim([0])).toBe(0);
   });
 });
 

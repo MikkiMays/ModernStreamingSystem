@@ -26,11 +26,13 @@ import type { Playback } from './engines/playback';
 import {
   LIVE_DEAD_S,
   LIVE_DELAY_S,
+  LIVE_NEAR_S,
   landing as liveLanding,
   liveBack,
   liveStep,
   liveTarget,
   locate,
+  seekAim,
   spansAdStart,
   touchesAd,
   windowStart,
@@ -121,6 +123,8 @@ type WatchCommand = 'watch.play' | 'watch.pause' | 'watch.seek';
 const NO_BREAKS: readonly AdBreak[] = [];
 /** Стоя на начале окна, дальше этого от него, секунды, — встать туда; ближе — не дёргать загрузку. */
 const HOLD_SNAP_S = 0.25;
+/** По скольким последним промахам перемотки внутри загруженного судим (медиана, `live-clock.seekAim`). */
+const MISSES_KEPT = 5;
 
 /** Часы эфира комнаты на этом такте (`live-clock.ts`). */
 interface RoomClock {
@@ -253,6 +257,19 @@ export function useRoomSync({
   const holdSince = useRef<number | null>(null);
   /** Пуск ровно в общую секунду, а не на ближайшей проверке: иначе ждавшие вместе расходились бы на долю секунды. */
   const releaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /**
+   * Перемотка автоматики внутри загруженного, промах которой ещё не мерили: с какой поправкой целились и сколько
+   * перемоток сторож позиции дождался до неё (промах — на первой проверке, когда картинка после неё пошла).
+   */
+  const nearShot = useRef<{ aim: number; resumes: number } | null>(null);
+  /** Промахи своих перемоток внутри загруженного, секунды: на столько кадр стоял, пока общая секунда уходила. */
+  const misses = useRef<number[]>([]);
+  /**
+   * Перемотка внутри загруженного у этого устройства промахивается больше чем на 1 с (телевизор, слабый декодер):
+   * до конца эфира порог такой перемотки — 3 с, как вне буфера, и неподтянувшаяся скорость её не зовёт. Иначе — круг
+   * перемоток раз в 6–7 с (повторная проверка 07.12.2026).
+   */
+  const slowSeek = useRef(false);
 
   /** Часы эфира комнаты сейчас (`live-clock.ts`); `null` — у этого эфира их нет. */
   const airNow = useCallback(
@@ -365,6 +382,9 @@ export function useRoomSync({
     holdSince.current = null;
     clearTimeout(releaseTimer.current);
     releaseTimer.current = undefined;
+    nearShot.current = null;
+    misses.current = [];
+    slowSeek.current = false;
   }, [meeting, content]);
 
   // Раз в секунду — и сразу по возвращении на экран: где мы, где комната, и что из этого следует.
@@ -478,6 +498,13 @@ export function useRoomSync({
         const breaks = latest.current.liveBreaks;
         const starting = waiting(air);
         const ordinary: LiveStep = element.playbackRate === 1 ? { kind: 'none' } : { kind: 'rate', rate: 1 };
+        // Промах прошлой перемотки внутри загруженного — на первой проверке после неё, когда картинка пошла.
+        const shot = nearShot.current;
+        if (shot && offsetS !== null && (!playhead || playhead.resumes > shot.resumes)) {
+          nearShot.current = null;
+          misses.current = [...misses.current, Math.max(0, shot.aim - offsetS)].slice(-MISSES_KEPT);
+          if (Math.abs(offsetS) > LIVE_NEAR_S) slowSeek.current = true;
+        }
         /*
           Времени кадра движок сейчас не знает — решать подтяжку не по чему; общей секунды в окне нет — раньше его
           начала дольше, чем бывает у нового сеанса, или позже края (площадка сама отстала больше задержки): достать
@@ -485,8 +512,12 @@ export function useRoomSync({
           куска» раз за разом возвращало бы туда (повтор эфира), пропуск же длится секунды. Во всех случаях — играем
           как есть (а ждём начала окна только у нового сеанса).
         */
-        // Место общей секунды загружено — перемотка туда дешёвая (решение контролёра: дальше 1 с — перемотка).
+        /*
+          Место общей секунды загружено — перемотка туда дешёвая (решение контролёра: дальше 1 с — перемотка). Если
+          только у этого устройства она не промахивается больше чем на 1 с (`slowSeek`): тогда порог как вне буфера.
+        */
         const buffered = target !== null && aheadOf(element, target) > 0.3;
+        const slow = slowSeek.current;
         const step: LiveStep =
           offsetS === null
             ? starting && air.waitS > LIVE_DEAD_S
@@ -499,8 +530,8 @@ export function useRoomSync({
                   targetInAd: target !== null && touchesAd(breaks, here, target),
                   rateSafe: latest.current.rateSafe,
                   starting,
-                  buffered,
-                  stalled: watched.stalled,
+                  buffered: buffered && !slow,
+                  stalled: watched.stalled && !slow,
                   canSeek: cooled && target !== null,
                   rate: element.playbackRate,
                 })
@@ -517,17 +548,20 @@ export function useRoomSync({
           element.playbackRate = 1;
           /*
             Вперёд за край загруженного — с упреждением на своё ожидание данных (`catchUpLead`): иначе медленный
-            плеер вставал бы позади и гнался вечно (R216). В загруженное — ровно в цель: 0,4 с упреждения записи
-            здесь поставили бы устройство у края мёртвой зоны, а соседа с другой стороны — в 0,8 с от него.
-            Упреждение не перескакивает начало рекламы впереди (`live-clock.landing`): это был бы её пропуск
-            автоматикой.
+            плеер вставал бы позади и гнался вечно (R216). В загруженное — с поправкой на свой промах такой
+            перемотки (`seekAim`: медиана замеров, не больше 1 с; до замера — 0,4 с): декодер перезапускается от
+            ключевого кадра, и вставший ровно в цель оказывался бы позади на это время — у телевизора снова
+            перемотка, по кругу. Упреждение не перескакивает начало рекламы впереди (`live-clock.landing`): это был
+            бы её пропуск автоматикой.
           */
+          const aim = buffered ? seekAim(misses.current) : 0;
           const lead =
             target > here && !buffered
               ? catchUpLead({ buffered: false, resumeMs: playhead?.resumeMs ?? null }) / 1000
-              : 0;
+              : aim;
           element.currentTime = liveLanding(breaks, target, lead);
           caughtUp.current = clock;
+          nearShot.current = buffered ? { aim, resumes: playhead?.resumes ?? 0 } : null;
         }
         if (!playing) {
           echo.suppress();
@@ -769,6 +803,13 @@ export function useRoomSync({
       });
       const to = liveLanding(latest.current.liveBreaks, air.at, lead / 1000);
       if (Math.abs(element.currentTime - to) > LIVE_DEAD_S) element.currentTime = to;
+      /*
+        Это и есть перемотка вдогонку: следующая — не раньше паузы перемоток (6 с). Кусок пришёл быстрее запаса —
+        на первой проверке опоздавший впереди больше 1 с, и перемотка назад сразу была бы видимым повтором; остаток
+        добирает скорость.
+      */
+      caughtUp.current = performance.now();
+      nearShot.current = null;
       if (element.paused) start(element);
     }
     // Открывший включает, как только его плеер готов: состояние уже у всех, а
