@@ -833,12 +833,14 @@ class QueueTests(Fixture):
 
         def started(file, place):
             """Последний `play`: этот файл, нынешняя эпоха, место — то, что общие часы покажут через
-            `LEAD_MS` после отправки (издатель стартует сразу, часы дают слушателям фору). Это место
-            команды плюс задержка цикла — обычно сотые доли секунды."""
+            `PUBLISHER_LEAD_MS` после отправки (столько звук издателя идёт до уха слушателя; на свежей
+            команде `play` уходит за столько же до `anchor`). Это место команды плюс задержка цикла — обычно
+            сотые доли секунды."""
             state = self.store.get(ROOM)
             kind, name, position, epoch = commands[-1]
             self.assertEqual((kind, name, epoch), ("play", file, state["epoch"]))
-            self.assertLess(abs(position - playback.resume_at(state, moments[-1] + playback.LEAD_MS)), 0.05)
+            due = playback.resume_at(state, moments[-1] + playback.PUBLISHER_LEAD_MS)
+            self.assertLess(abs(position - due), 0.05)
             self.assertTrue(place <= position < place + 0.4, commands[-1])
 
         async def sent(kind, count=1):
@@ -974,10 +976,10 @@ class QueueTests(Fixture):
         player = Music(self.store, self.core, "http://rtc.test")
 
         def started():
-            """Последний `play` — с места, которое общие часы покажут через `LEAD_MS` после отправки."""
+            """Последний `play` — с места, которое общие часы покажут через `PUBLISHER_LEAD_MS` после отправки."""
             state = self.store.get(ROOM)
             self.assertEqual(commands[-1][:2] + commands[-1][3:], ("play", one["file"], state["epoch"]))
-            due = playback.resume_at(state, moments[-1] + playback.LEAD_MS)
+            due = playback.resume_at(state, moments[-1] + playback.PUBLISHER_LEAD_MS)
             self.assertLess(abs(commands[-1][2] - due), 0.05)
             return commands[-1][2]
 

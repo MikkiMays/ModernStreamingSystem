@@ -103,21 +103,78 @@ class PlaybackTests(Fixture):
         self.assertEqual(refused.exception.status_code, 413)
         self.assertEqual(len(list(self.store.files.glob("*.flac"))), 1)
 
-    async def test_a_track_refused_after_preparation_leaves_no_flac(self):
-        """Место кончилось, пока шёл ffmpeg: проверка под замком отказывает, готовый FLAC — прочь."""
+    async def test_a_flac_that_does_not_fit_is_dropped_and_the_track_plays_live(self):
+        """Исходник помещается, а исходник с FLAC — нет (итоговый обзор ветки, I2): файл воспроизведения —
+        удобство, а не условие. Раньше отказ квоты под замком давал 413 на треке, который без FLAC встал бы;
+        теперь FLAC убирается, а трек встаёт без него и играет живой дорожкой."""
         first = track(self.store, "One")
         await self.music.enqueue(ROOM, first)
         held = sum(size_of(self.store.files / n) for n in files_of(self.store.get(ROOM)["queue"][0]))
         second = track(self.store, "Two")
         source = size_of(self.store.files / second["file"])
-        # Исходник помещается, а исходник с FLAC — нет.
         with patch("cord_services.music.MAX_ROOM", held + source + 10):
-            with self.assertRaises(HTTPException) as refused:
-                await self.music.enqueue(ROOM, second)
+            public = await self.music.enqueue(ROOM, second)
+        queued = self.store.get(ROOM)["queue"]
+        self.assertEqual([t["id"] for t in queued], [first["id"], second["id"]])
+        self.assertIsNone(queued[1]["playback"])
+        self.assertEqual([t["id"] for t in public["queue"]], [first["id"], second["id"]])
+        # Готовый FLAC второго трека убран; файл первого на месте.
+        self.assertEqual(list(self.store.files.glob("*.flac")), [self.store.files / queued[0]["playback"]])
+        self.assertEqual((self.music.counters.prepared, self.music.counters.unprepared), (1, 1))
+
+    async def test_a_track_that_no_longer_fits_at_all_is_refused_and_leaves_no_flac(self):
+        """Место кончилось, пока шёл ffmpeg, — и не только под FLAC: 413, готовый FLAC прочь, в счёт не идёт."""
+        first = track(self.store, "One")
+        await self.music.enqueue(ROOM, first)
+        held = sum(size_of(self.store.files / n) for n in files_of(self.store.get(ROOM)["queue"][0]))
+        second = track(self.store, "Two")
+        source = size_of(self.store.files / second["file"])
+        real = self.music.prepare
+        self.addCleanup(setattr, music_module, "MAX_ROOM", music_module.MAX_ROOM)
+
+        async def prepare(*args):
+            made = await real(*args)
+            # Пока шёл ffmpeg, комнату заполнили.
+            music_module.MAX_ROOM = held + source - 1
+            return made
+
+        self.music.prepare = prepare
+        with self.assertRaises(HTTPException) as refused:
+            await self.music.enqueue(ROOM, second)
         self.assertEqual(refused.exception.status_code, 413)
         self.assertEqual(len(list(self.store.files.glob("*.flac"))), 1)
-        # Отвергнутый FLAC в «готовые» не засчитан.
-        self.assertEqual(self.music.counters.prepared, 1)
+        self.assertEqual(len(self.store.get(ROOM)["queue"]), 1)
+        self.assertEqual((self.music.counters.prepared, self.music.counters.unprepared), (1, 0))
+
+    async def test_only_queued_tracks_count_as_played_live(self):
+        """`cord_music_playback_failed_total` — треки, которые играют живой дорожкой (M1): трек без FLAC,
+        которому квота отказала, и повтор, убранный под замком, в счёт не идут."""
+        first = track(self.store, "One")
+        await self.music.enqueue(ROOM, first)
+        held = sum(size_of(self.store.files / n) for n in files_of(self.store.get(ROOM)["queue"][0]))
+        second = track(self.store, "Two")
+        source = size_of(self.store.files / second["file"])
+        self.addCleanup(setattr, music_module, "MAX_ROOM", music_module.MAX_ROOM)
+
+        async def crowded(*args):
+            music_module.MAX_ROOM = held + source - 1
+            return None
+
+        self.music.prepare = crowded
+        with self.assertRaises(HTTPException):
+            await self.music.enqueue(ROOM, second)
+        self.assertEqual(self.music.counters.unprepared, 0)
+        music_module.MAX_ROOM = media.MAX_ROOM
+
+        async def unprepared(*args):
+            await asyncio.sleep(0.01)
+            return None
+
+        self.music.prepare = unprepared
+        third = track(self.store, "Three")
+        await asyncio.gather(self.music.enqueue(ROOM, dict(third)), self.music.enqueue(ROOM, dict(third)))
+        self.assertEqual(len(self.store.get(ROOM)["queue"]), 2)
+        self.assertEqual(self.music.counters.unprepared, 1)
 
     async def test_the_flac_lives_and_dies_with_its_track(self):
         one, two = track(self.store, "One", 86400001), track(self.store, "Two")

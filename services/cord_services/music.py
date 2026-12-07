@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import random
 import uuid
 from collections import defaultdict
@@ -50,11 +51,18 @@ PREPARE_WAIT = 5
 # рывок живой дорожки. Первые `ALIGN_SETTLE_MS` после `play` события издателя не в счёт: в трубе ещё
 # могут лежать отчёты прежнего декодера, а первый кадр нового издатель помечает `recovered` с длиной
 # тишины, накопленной до команды. Отставание по отчётам о месте засчитывается только на
-# `ALIGN_REPORTS` отчётах подряд: один мог задержать занятый цикл службы.
+# `ALIGN_REPORTS` отчётах подряд: один мог задержать занятый цикл службы. И только по отчётам, пришедшим
+# не раньше `ALIGN_GAP_MS` после предыдущего: цикл, занятый дольше полсекунды, разбирает накопленные
+# отчёты залпом, и все, кроме первого, кажутся отставшими — их место из прошлого.
+#
+# Выравнивание по умолчанию ВЫКЛЮЧЕНО (`CORD_MUSIC_ALIGN=1` включает), пока локальный плеер не включён у
+# всех (итоговый обзор ветки, I1): слушателей с файлом нет, а для живой дорожки новый `play` при настоящем
+# застое — вторая запинка вслед за первой. Сколько раз выравнивали — `cord_music_alignments_total`.
 ALIGN_DRIFT = 0.5
 ALIGN_EVERY_MS = 5000
 ALIGN_SETTLE_MS = 2000
 ALIGN_REPORTS = 2
+ALIGN_GAP_MS = 300
 # Встреча переехала на другой узел медиа (узел умер — ядро перенесло комнату; ведущий перевёл её
 # руками): издатель идёт за ней сам (`Music.run`, `follow`). Его SDK чинит связь с ПРЕЖНИМ адресом —
 # resume, потом десять restart с растущими паузами, около минуты — и говорит `closed`, только когда
@@ -124,6 +132,8 @@ class Counters:
     # Файл воспроизведения FLAC при постановке в очередь (`playback.py`): готов / не вышел.
     prepared: int = 0
     unprepared: int = 0
+    # Сколько раз издателя вернули к общим часам (`ALIGN_*`, включается `CORD_MUSIC_ALIGN`).
+    alignments: int = 0
 
 
 def standing(state: dict) -> str:
@@ -157,6 +167,8 @@ class Music:
         # разом: каждый держит ядро до минуты, а машина та же, что ведёт встречи.
         self.prepare = playback.prepare
         self.preparing = asyncio.Semaphore(2)
+        # Выравнивать ли издателя по общим часам (`ALIGN_*`): только явное «да» в `CORD_MUSIC_ALIGN`.
+        self.aligning = (os.environ.get("CORD_MUSIC_ALIGN") or "").strip().lower() in ("1", "true", "yes", "on")
 
     def start(self, room_id: str):
         if room_id not in self.tasks or self.tasks[room_id].done():
@@ -184,6 +196,7 @@ class Music:
             self.store.save(state)
             admission = await self.core.add_music(room_id, pending_id)
             state = self.store.get(room_id)
+            # Бот входит в комнату: до его входа часов нет (`entering`, `Music.entered`).
             state.update(
                 enabled=True,
                 status="connecting",
@@ -192,6 +205,7 @@ class Music:
                 participantId=admission["participantId"],
                 lastHumanAt=now(),
                 pendingCommandId=None,
+                entering=True,
             )
             if not resumed:
                 state.update(paused=False, epoch=state["epoch"] + 1)
@@ -245,7 +259,7 @@ class Music:
         комнаты. Не вышел — `playback=None`, и трек играет живой дорожкой. Оба кодировщика заняты дольше
         `PREPARE_WAIT` — тоже живая дорожка: бот Telegram обрабатывает обновления по одному, и очередь к
         ffmpeg не должна его держать. Отказ квоты или повтор —
-        только что сделанный FLAC убирается здесь же.
+        только что сделанный FLAC убирается здесь же; трек, который помещается без FLAC, встаёт без него.
         """
         source = self.store.files / track["file"]
         source_size = source.stat().st_size
@@ -267,17 +281,25 @@ class Music:
                 logger.warning("музыка: файл воспроизведения не подготовлен: %s", type(error).__name__)
             finally:
                 self.preparing.release()
-        if not made:
-            self.counters.unprepared += 1
-        track = {**track, "playback": made}
         kept = False
         try:
             async with self.locks[room_id]:
-                self.check_quota(
-                    room_id,
-                    source_size + (size_of(self.store.files / made) if made else 0),
-                    already_stored=True,
-                )
+                try:
+                    self.check_quota(
+                        room_id,
+                        source_size + (size_of(self.store.files / made) if made else 0),
+                        already_stored=True,
+                    )
+                except HTTPException as refusal:
+                    # Место кончилось, пока шёл ffmpeg. Файл воспроизведения — удобство, а не условие:
+                    # без него трек играет живой дорожкой. Помещается без FLAC — FLAC прочь, трек встаёт
+                    # (итоговый обзор ветки, I2); не помещается и так — отказ, как раньше.
+                    if not made or refusal.status_code != 413:
+                        raise
+                    (self.store.files / made).unlink(missing_ok=True)
+                    made = None
+                    self.check_quota(room_id, source_size, already_stored=True)
+                track = {**track, "playback": made}
                 state = self.store.get(room_id)
                 if any(t["id"] == track["id"] for t in state["queue"]):
                     return self.store.public(room_id)
@@ -287,8 +309,11 @@ class Music:
                     state.update(position=0.0, paused=False, epoch=state["epoch"] + 1)
                 self.store.save(state)
                 kept = True
+                # Счёт — только поставленным трекам (M1): отвергнутый квотой и повтор не играют никак.
                 if made:
                     self.counters.prepared += 1
+                else:
+                    self.counters.unprepared += 1
                 # Трафик музыки для аналитики — размер трека, скачанного в очередь встречи (R239).
                 if self.usage is not None:
                     self.usage.count(room_id, "music", track.get("source"), source_size)
@@ -327,10 +352,13 @@ class Music:
                 self.store.remember(scope, command["commandId"], {"request": fingerprint})
                 return self.store.public(room_id)
             # Место паузы и «назад» — по общим часам (`playback.settle`), а не по последнему отчёту
-            # издателя: он идёт впереди слушателей с файлом на `LEAD_MS`. Правки очереди место не трогают.
+            # издателя: его отчёт — то, что он отправил, а не то, что уже звучит. Правки очереди место не
+            # трогают.
             if action == "pause":
                 # Пауза — по расписанию: место на момент через `PAUSE_LEAD_MS`, когда все остановятся
-                # разом (`Store.save` поставит туда же `anchor`).
+                # разом (`Store.save` поставит туда же `anchor`). Это же место издатель, идущий по часам на
+                # `PUBLISHER_LEAD_MS` = `PAUSE_LEAD_MS` вперёд, успел отправить, получив `pause` сразу:
+                # живая дорожка встаёт там же, и «играть» ничего не повторит.
                 state["position"] = playback.settle(state, now() + playback.PAUSE_LEAD_MS)
                 state["paused"] = True
             elif action == "play":
@@ -430,13 +458,41 @@ class Music:
                     break
         state["position"] = 0.0
 
+    def entered(self, room_id: str) -> None:
+        """
+        Издатель вошёл в комнату (`ready`). Пока он входил — после включения музыки, перезапуска службы, с
+        треком, поставленным в пустую очередь, — часов не было (`entering`): живая дорожка молчала, и слушать
+        по часам было нечего. Теперь — новая эпоха с того же места (`position`: место включения, команды или
+        последнего отчёта издателя до перезапуска), `anchor` — через `LEAD_MS` от входа: трек начинается
+        там, где стоял, а не на время входа дальше (итоговый обзор ветки, C2: при медленном входе с повторами
+        терялись десятки секунд, а трек короче входа пропадал целиком). На паузе и без очереди ждать
+        некого: часы те же.
+        """
+        state = self.store.get(room_id)
+        state.update(status="idle", error=None)
+        if state.get("entering"):
+            state["entering"] = False
+            if state["queue"] and not state["paused"]:
+                state["epoch"] += 1
+        self.store.save(state)
+
     def finished(self, latest: dict) -> None:
-        """Издатель доиграл первый трек: он уходит из очереди в историю «назад» (с повтором — и в конец)."""
+        """Издатель доиграл первый трек: он уходит из очереди в историю «назад» (с повтором — и в конец).
+
+        Следующий трек — естественный переход, а не свежая команда: `anchor` через `PUBLISHER_LEAD_MS`, а не
+        `LEAD_MS`. Издатель идёт по часам на столько вперёд и сообщает `finished` примерно за столько же до того,
+        как слушатели файла дойдут до конца, — новый `anchor` совпадает у них с концом прежнего трека (следующий
+        предзагружен за 30 с), а издатель получает `play` сразу (`cue` = сейчас): между треками у живой дорожки
+        только запуск ffmpeg, без лишних 0,6 с. Ручные команды остаются на `LEAD_MS`: слушателям файла нужно
+        забрать состояние и, может быть, загрузить трек.
+        """
         done = latest["queue"].pop(0)
         if latest["repeat"]:
             latest["queue"].append(done)
         dropped = played(latest, done)
         latest.update(position=0.0, epoch=latest["epoch"] + 1)
+        # Часы новой эпохи — здесь, а не в `Store.save` (тот ставит `LEAD_MS`): эпоха у них уже своя.
+        latest["clock"] = playback.clock_for(latest, now(), playback.PUBLISHER_LEAD_MS)
         self.store.save(latest)
         self.store.prune_files(
             files_of(done) + [name for track in dropped for name in files_of(track)]
@@ -456,6 +512,11 @@ class Music:
         retired: set[asyncio.Task] = set()
         try:
             state = self.store.get(room_id)
+            # Бот входит в комнату — и после `enable`, и после перезапуска службы с ботом, оставшимся во
+            # встрече (`resume`): пока он не вошёл, часов нет (`entered`).
+            if not state.get("entering"):
+                state["entering"] = True
+                self.store.save(state)
             admission = state["admission"]
             try:
                 token = await self.core.request(
@@ -489,23 +550,25 @@ class Music:
             url = self.publisher_url(token)
             publisher = await self.start_publisher(token["token"], url)
             link = Link(publisher)
-            state = self.store.get(room_id)
-            state.update(status="idle", error=None)
-            self.store.save(state)
+            self.entered(room_id)
             watcher = asyncio.create_task(self.watch(room_id, admission, link))
             playing: tuple[str, int] | None = None
             # Выравнивание издателя по общим часам (`ALIGN_*`): когда ему отправлен последний `play`,
             # когда его выравнивали в последний раз, наименьшее отставание его отчётов от часов после
             # этого `play` (запуск ffmpeg и запас кадров — постоянная часть, её выравнивание не уберёт)
-            # и сколько отчётов подряд отстали от неё больше `ALIGN_DRIFT`.
+            # и сколько отчётов подряд отстали от неё больше `ALIGN_DRIFT`; когда пришёл предыдущий отчёт
+            # (`ALIGN_GAP_MS`).
             played_at = 0
             aligned_at = 0
             best: float | None = None
             late = 0
+            reported_at = 0
 
             def align(reason: str) -> None:
                 nonlocal playing, aligned_at
                 at = now()
+                if not self.aligning:
+                    return
                 if playing is None or at - played_at < ALIGN_SETTLE_MS or at - aligned_at < ALIGN_EVERY_MS:
                     return
                 # Выравнивают только то, что должно играть и сейчас. Команда могла быть записана, пока
@@ -522,6 +585,7 @@ class Music:
                 # Часы не трогаем: цикл сам отправит `play` с места по ним, эпоха и `anchor` те же.
                 aligned_at = at
                 playing = None
+                self.counters.alignments += 1
                 logger.warning("Music publisher realigned to the clock in room %s: %s", room_id, reason)
 
             reconnects = 0
@@ -599,30 +663,38 @@ class Music:
                     if state["paused"] or not queue
                     else (queue[0]["id"], state["epoch"])
                 )
+                # Когда отправить издателю ждущий `play` (`playback.cue`); `None` — ждать нечего.
+                waiting: int | None = None
                 if wanted != playing:
                     if wanted is None:
                         await publisher.pause()
                         playing = None
                     else:
-                        current = queue[0]
-                        path = self.store.files / current["file"]
-                        if not path.is_file():
-                            await self.failed_track(
-                                room_id, current["id"], "Файл трека больше недоступен"
+                        cue = playback.cue(state)
+                        if cue is not None and now() < cue:
+                            # Свежая команда: издатель звучит у слушателя через `PUBLISHER_LEAD_MS`, а
+                            # слушатели с файлом — с `anchor`. До своего момента он доигрывает прежнее
+                            # место — как и слушатели с файлом, — или молчит, если не играл.
+                            waiting = cue
+                        else:
+                            current = queue[0]
+                            path = self.store.files / current["file"]
+                            if not path.is_file():
+                                await self.failed_track(
+                                    room_id, current["id"], "Файл трека больше недоступен"
+                                )
+                                continue
+                            # Старт — с места, которое общие часы покажут через `PUBLISHER_LEAD_MS`: тогда
+                            # его и услышат. На свежей команде это место команды (`play` ушёл в `cue`),
+                            # после перезапуска издателя, переезда и выравнивания — то, до которого часы
+                            # дошли; фаза живой дорожки относительно часов всегда одна.
+                            await publisher.play(
+                                str(path),
+                                playback.resume_at(state, now() + playback.PUBLISHER_LEAD_MS),
+                                state["epoch"],
                             )
-                            continue
-                        # Старт — с места, которое общие часы покажут через `LEAD_MS`: издатель звучит
-                        # сразу, а слушателям с файлом часы дают эту фору (её съедают его запас и буфер
-                        # слушателя живой дорожки). На свежей команде это место команды, после
-                        # перезапуска издателя или службы и после выравнивания — то, до которого часы
-                        # дошли; фаза живой дорожки относительно часов всегда одна.
-                        await publisher.play(
-                            str(path),
-                            playback.resume_at(state, now() + playback.LEAD_MS),
-                            state["epoch"],
-                        )
-                        playing = wanted
-                        played_at, best, late = now(), None, 0
+                            playing = wanted
+                            played_at, best, late, reported_at = now(), None, 0, 0
                     status = "playing" if wanted else ("paused" if queue else "idle")
                     state = self.store.get(room_id)
                     if state["status"] != status:
@@ -636,7 +708,12 @@ class Music:
                 # состояние — с очередью на сотню треков — читается только когда он сдвинулся.
                 seen = self.store.revision(room_id)
                 event = None
-                while not event and self.store.revision(room_id) == seen and not due():
+                while (
+                    not event
+                    and self.store.revision(room_id) == seen
+                    and not due()
+                    and (waiting is None or now() < waiting)
+                ):
                     event = await publisher.event(0.05)
                 if not event:
                     continue
@@ -753,9 +830,14 @@ class Music:
                     # диск двадцать раз в секунду незачем: хранилище обновляется, файл — раз в секунду.
                     self.store.save(latest, changed=False)
                     # Издатель сдвигает своё расписание, когда машина замерла, и события об этом не шлёт:
-                    # отставание видно только по отчётам. Мерим его от лучшего отчёта после `play`.
-                    if playing and now() - played_at >= ALIGN_SETTLE_MS:
-                        offset = float(position) - playback.resume_at(latest, now() + playback.LEAD_MS)
+                    # отставание видно только по отчётам. Мерим его от лучшего отчёта после `play` — и
+                    # только по отчётам, пришедшим порознь: залп накопленных отчётов (цикл был занят) не
+                    # в счёт ни в одну сторону.
+                    spaced = now() - reported_at >= ALIGN_GAP_MS
+                    reported_at = now()
+                    if playing and spaced and now() - played_at >= ALIGN_SETTLE_MS:
+                        sent = playback.resume_at(latest, now() + playback.PUBLISHER_LEAD_MS)
+                        offset = float(position) - sent
                         if best is None or offset >= best:
                             best, late = offset, 0
                         elif best - offset > ALIGN_DRIFT:
