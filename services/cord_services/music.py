@@ -327,10 +327,13 @@ class Music:
                 self.store.remember(scope, command["commandId"], {"request": fingerprint})
                 return self.store.public(room_id)
             # Место паузы и «назад» — по общим часам (`playback.settle`), а не по последнему отчёту
-            # издателя: он идёт впереди слушателей с файлом на `LEAD_MS`. Правки очереди место не трогают.
+            # издателя: его отчёт — то, что он отправил, а не то, что уже звучит. Правки очереди место не
+            # трогают.
             if action == "pause":
                 # Пауза — по расписанию: место на момент через `PAUSE_LEAD_MS`, когда все остановятся
-                # разом (`Store.save` поставит туда же `anchor`).
+                # разом (`Store.save` поставит туда же `anchor`). Это же место издатель, идущий по часам на
+                # `PUBLISHER_LEAD_MS` = `PAUSE_LEAD_MS` вперёд, успел отправить, получив `pause` сразу:
+                # живая дорожка встаёт там же, и «играть» ничего не повторит.
                 state["position"] = playback.settle(state, now() + playback.PAUSE_LEAD_MS)
                 state["paused"] = True
             elif action == "play":
@@ -599,30 +602,38 @@ class Music:
                     if state["paused"] or not queue
                     else (queue[0]["id"], state["epoch"])
                 )
+                # Когда отправить издателю ждущий `play` (`playback.cue`); `None` — ждать нечего.
+                waiting: int | None = None
                 if wanted != playing:
                     if wanted is None:
                         await publisher.pause()
                         playing = None
                     else:
-                        current = queue[0]
-                        path = self.store.files / current["file"]
-                        if not path.is_file():
-                            await self.failed_track(
-                                room_id, current["id"], "Файл трека больше недоступен"
+                        cue = playback.cue(state)
+                        if cue is not None and now() < cue:
+                            # Свежая команда: издатель звучит у слушателя через `PUBLISHER_LEAD_MS`, а
+                            # слушатели с файлом — с `anchor`. До своего момента он доигрывает прежнее
+                            # место — как и слушатели с файлом, — или молчит, если не играл.
+                            waiting = cue
+                        else:
+                            current = queue[0]
+                            path = self.store.files / current["file"]
+                            if not path.is_file():
+                                await self.failed_track(
+                                    room_id, current["id"], "Файл трека больше недоступен"
+                                )
+                                continue
+                            # Старт — с места, которое общие часы покажут через `PUBLISHER_LEAD_MS`: тогда
+                            # его и услышат. На свежей команде это место команды (`play` ушёл в `cue`),
+                            # после перезапуска издателя, переезда и выравнивания — то, до которого часы
+                            # дошли; фаза живой дорожки относительно часов всегда одна.
+                            await publisher.play(
+                                str(path),
+                                playback.resume_at(state, now() + playback.PUBLISHER_LEAD_MS),
+                                state["epoch"],
                             )
-                            continue
-                        # Старт — с места, которое общие часы покажут через `LEAD_MS`: издатель звучит
-                        # сразу, а слушателям с файлом часы дают эту фору (её съедают его запас и буфер
-                        # слушателя живой дорожки). На свежей команде это место команды, после
-                        # перезапуска издателя или службы и после выравнивания — то, до которого часы
-                        # дошли; фаза живой дорожки относительно часов всегда одна.
-                        await publisher.play(
-                            str(path),
-                            playback.resume_at(state, now() + playback.LEAD_MS),
-                            state["epoch"],
-                        )
-                        playing = wanted
-                        played_at, best, late = now(), None, 0
+                            playing = wanted
+                            played_at, best, late = now(), None, 0
                     status = "playing" if wanted else ("paused" if queue else "idle")
                     state = self.store.get(room_id)
                     if state["status"] != status:
@@ -636,7 +647,12 @@ class Music:
                 # состояние — с очередью на сотню треков — читается только когда он сдвинулся.
                 seen = self.store.revision(room_id)
                 event = None
-                while not event and self.store.revision(room_id) == seen and not due():
+                while (
+                    not event
+                    and self.store.revision(room_id) == seen
+                    and not due()
+                    and (waiting is None or now() < waiting)
+                ):
                     event = await publisher.event(0.05)
                 if not event:
                     continue
@@ -755,7 +771,8 @@ class Music:
                     # Издатель сдвигает своё расписание, когда машина замерла, и события об этом не шлёт:
                     # отставание видно только по отчётам. Мерим его от лучшего отчёта после `play`.
                     if playing and now() - played_at >= ALIGN_SETTLE_MS:
-                        offset = float(position) - playback.resume_at(latest, now() + playback.LEAD_MS)
+                        sent = playback.resume_at(latest, now() + playback.PUBLISHER_LEAD_MS)
+                        offset = float(position) - sent
                         if best is None or offset >= best:
                             best, late = offset, 0
                         elif best - offset > ALIGN_DRIFT:

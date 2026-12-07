@@ -7,6 +7,9 @@
 получить состояние и начали или остановились одновременно. Правки очереди эпоху не двигают и часы не
 трогают. Клиент узнаёт о смене состояния долгим опросом; смена адреса с пропуском раз в час состоянием
 не считается.
+
+Издатель идёт по часам на `PUBLISHER_LEAD_MS` вперёд — столько его звук идёт до уха слушателя живой
+дорожки — и на свежей команде стартует за столько же до `anchor` (итоговый обзор ветки, C1).
 """
 
 import asyncio
@@ -54,7 +57,10 @@ async def unprepared(source, files, duration, incoming):
 
 class ClockMath(unittest.TestCase):
     def test_the_constants_are_the_agreed_ones(self):
-        self.assertEqual((playback.LEAD_MS, playback.PAUSE_LEAD_MS, playback.WAIT_MAX), (1500, 200, 20.0))
+        self.assertEqual(
+            (playback.LEAD_MS, playback.PUBLISHER_LEAD_MS, playback.PAUSE_LEAD_MS, playback.WAIT_MAX),
+            (1500, 900, 900, 20.0),
+        )
 
     def test_the_alignment_limits_are_the_agreed_ones(self):
         """Издателя возвращают к часам при отставании больше 0,5 с и не чаще раза в 5 с."""
@@ -93,7 +99,7 @@ class ClockMath(unittest.TestCase):
         )
         self.assertEqual(
             playback.clock_for({**state, "paused": True}, T),
-            {"trackId": "a", "position": 7.0, "anchor": T + 200, "paused": True, "epoch": 3},
+            {"trackId": "a", "position": 7.0, "anchor": T + 900, "paused": True, "epoch": 3},
         )
         self.assertIsNone(playback.clock_for({**state, "queue": []}, T))
 
@@ -168,15 +174,16 @@ class ClockTests(Fixture):
         start = T + 60_000
         with at(start):
             await self.send("seek", position=30)
-        # Играет 10 с после `anchor`; пауза по расписанию — через 200 мс, и место — на этот момент.
+        # Играет 10 с после `anchor`; пауза по расписанию — через `PAUSE_LEAD_MS` (0,9 с), и место — на этот
+        # момент: туда же успеет дойти живая дорожка, издатель которой идёт по часам на столько же вперёд.
         with at(start + 1500 + 10_000):
             public = await self.send("pause")
         clock = self.clock()
         self.assertIs(clock["paused"], True)
-        self.assertAlmostEqual(clock["position"], 40.2, places=6)
-        self.assertEqual(clock["anchor"], start + 11_700)
-        self.assertAlmostEqual(self.store.get(ROOM)["position"], 40.2, places=6)
-        self.assertAlmostEqual(public["position"], 40.2, places=6)
+        self.assertAlmostEqual(clock["position"], 40.9, places=6)
+        self.assertEqual(clock["anchor"], start + 12_400)
+        self.assertAlmostEqual(self.store.get(ROOM)["position"], 40.9, places=6)
+        self.assertAlmostEqual(public["position"], 40.9, places=6)
         self.assertIs(public["paused"], True)
 
     async def test_play_resumes_from_the_paused_place(self):
@@ -194,7 +201,7 @@ class ClockTests(Fixture):
         with at(resumed):
             await self.send("play")
         clock = self.clock()
-        self.assertAlmostEqual(clock["position"], 40.2, places=6)
+        self.assertAlmostEqual(clock["position"], 40.9, places=6)
         self.assertEqual((clock["anchor"], clock["paused"]), (resumed + 1500, False))
 
     async def test_a_pause_before_the_anchor_does_not_rewind(self):
@@ -204,7 +211,7 @@ class ClockTests(Fixture):
             await self.send("seek", position=30)
         with at(T + 60_500):
             await self.send("pause")
-        self.assertEqual((self.clock()["position"], self.clock()["anchor"]), (30.0, T + 60_700))
+        self.assertEqual((self.clock()["position"], self.clock()["anchor"]), (30.0, T + 61_400))
 
     async def test_skip_previous_and_remove_follow_the_queue(self):
         one, two, three = await self.queue("One", "Two", "Three")
@@ -234,7 +241,7 @@ class ClockTests(Fixture):
         with at(T + 20_000):
             await self.send("stop")
         clock = self.clock()
-        self.assertEqual((clock["position"], clock["anchor"], clock["paused"]), (0.0, T + 20_200, True))
+        self.assertEqual((clock["position"], clock["anchor"], clock["paused"]), (0.0, T + 20_900, True))
 
     async def test_queue_edits_do_not_touch_the_clock(self):
         one, two, three = await self.queue("One", "Two", "Three")
@@ -640,25 +647,50 @@ class LongPollTests(Fixture):
         self.assertEqual(self.store.waiters, {})
 
 
+class Ticker:
+    """Часы службы, которые идут только по слову теста."""
+
+    def __init__(self, moment):
+        self.moment = moment
+
+    def __call__(self):
+        return self.moment
+
+
+@contextlib.contextmanager
+def ticking(moment):
+    """Время службы стоит на `moment`, пока тест его не сдвинет (`ticker.moment = ...`): и в сторе, и в музыке."""
+    ticker = Ticker(moment)
+    with patch("cord_services.store.now", ticker), patch("cord_services.music.now", ticker):
+        yield ticker
+
+
 class Stage(Fixture):
     """Комната с играющей музыкой и подменным издателем: что ему отправили и когда."""
 
     @contextlib.asynccontextmanager
-    async def stage(self, seek=None, url=None, room=None):
+    async def stage(self, seek=None, url=None, room=None, enable=False, start=None, queue=True):
         """`url` — адрес SFU узла встречи в ответе ядра на `media/token`, `room` — добавка к снимку
-        комнаты."""
+        комнаты. `enable` — музыку включают, как люди (`Music.enable`), а не записью «уже играет»;
+        `start` — что сделать перед стартом издателя по адресу (вход бота можно задержать); `queue` —
+        ставить ли трек в очередь заранее.
+
+        Без `enable` сцена отдаётся, когда бот уже вошёл в комнату: эпоха и часы те, по которым издатель
+        будет играть."""
         self.bot_present = True
         self.music.prepare = prepared
         one = track(self.store, "One") | {"duration": 300.0}
-        await self.music.enqueue(ROOM, one)
-        state = self.store.get(ROOM)
-        state.update(
-            enabled=True,
-            paused=False,
-            status="playing",
-            admission={"roomId": ROOM, "participantId": BOT, "credential": "bot.secret"},
-        )
-        self.store.save(state)
+        if queue:
+            await self.music.enqueue(ROOM, one)
+        if not enable:
+            state = self.store.get(ROOM)
+            state.update(
+                enabled=True,
+                paused=False,
+                status="playing",
+                admission={"roomId": ROOM, "participantId": BOT, "credential": "bot.secret"},
+            )
+            self.store.save(state)
         plays = []
         pauses = []
         instances = []
@@ -667,7 +699,7 @@ class Stage(Fixture):
         ticket = {"token": "test"} | ({"url": url} if url else {})
         asked = []
         room = dict(room or {})
-        hooks = SimpleNamespace(token=None, start=None)
+        hooks = SimpleNamespace(token=None, start=start)
 
         class FakePublisher:
             def __init__(self, url):
@@ -683,12 +715,13 @@ class Stage(Fixture):
                     await hooks.start(url)
                 return cls(url)
 
+            # Момент — по часам службы: тест может держать их сам (`ticking`).
             async def play(self, path, position, epoch):
                 self.plays.append(position)
-                plays.append((Path(path).name, position, epoch, now()))
+                plays.append((Path(path).name, position, epoch, music_module.now()))
 
             async def pause(self):
-                pauses.append(now())
+                pauses.append(music_module.now())
 
             async def event(self, timeout):
                 try:
@@ -714,6 +747,9 @@ class Stage(Fixture):
                 }
                 request = httpx.Request("GET", "http://core.test" + path, headers=headers)
                 return self.respond(request).json() | room
+            if path == f"/internal/services/{ROOM}/music":
+                # Место бота во встрече (`Music.enable`).
+                return {"roomId": ROOM, "participantId": BOT, "credential": "bot.secret"}
             raise AssertionError(path)
 
         self.core.request = AsyncMock(side_effect=core_request)
@@ -740,7 +776,16 @@ class Stage(Fixture):
             if seek is not None:
                 # Место задаёт команда — как у людей, а не запись в состояние.
                 await player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": seek})
-            task = asyncio.create_task(player.run(ROOM))
+            if enable:
+                await player.enable(ROOM, str(uuid.uuid4()))
+                task = player.tasks[ROOM]
+            else:
+                task = asyncio.create_task(player.run(ROOM))
+                # Издатель поднят: эпоха и часы те, по которым он будет играть.
+                for _ in range(300):
+                    if instances:
+                        break
+                    await asyncio.sleep(0.01)
             try:
                 yield SimpleNamespace(
                     player=player,
@@ -760,8 +805,9 @@ class Stage(Fixture):
                 await asyncio.gather(task, return_exceptions=True)
 
     def due(self, moment):
-        """Место, с которого издателю стартовать в `moment`: то, что часы покажут через `LEAD_MS`."""
-        return playback.resume_at(self.store.get(ROOM), moment + playback.LEAD_MS)
+        """Место, с которого издателю стартовать в `moment`: то, что часы покажут через `PUBLISHER_LEAD_MS` —
+        столько идёт его звук до уха слушателя живой дорожки."""
+        return playback.resume_at(self.store.get(ROOM), moment + playback.PUBLISHER_LEAD_MS)
 
     def started_by_the_clock(self, play):
         """`play` ушёл с места по часам на момент отправки; допуск — только на счёт времени, не на цикл."""
@@ -771,9 +817,9 @@ class Stage(Fixture):
 
 class PublisherClockTests(Stage):
     async def test_a_fresh_command_starts_the_publisher_a_lead_ahead_of_the_clock(self):
-        """Издатель стартует сразу, а часы назначают то же место на `LEAD_MS` позже: его запас и буфер
-        слушателя живой дорожки съедают эту фору. Задержка цикла (десятки миллисекунд между командой и
-        `play`) прибавляется к месту, а не к отставанию."""
+        """Издатель получает `play` за `PUBLISHER_LEAD_MS` до `anchor` и с места, которое часы покажут через
+        столько же: его звук идёт до уха слушателя живой дорожки примерно это время. Задержка цикла (десятки
+        миллисекунд) прибавляется к месту, а не к отставанию."""
         async with self.stage(seek=12.5) as stage:
             epoch = self.store.get(ROOM)["epoch"]
             first = await stage.played(1)
@@ -792,7 +838,7 @@ class PublisherClockTests(Stage):
         ЗАЧЕМ ТЕСТ. Слушатели с файлом играют по часам и обрыва издателя не замечают. Вернись он на
         место своего последнего отчёта — отстал бы от них, а его `finished` опоздал бы, и локальные
         слушатели ждали бы у конца трека. Фаза та же, что на свежей команде: место, которое часы
-        покажут через `LEAD_MS`.
+        покажут через `PUBLISHER_LEAD_MS`.
         """
         async with self.stage(seek=12.5) as stage:
             epoch = self.store.get(ROOM)["epoch"]
@@ -824,6 +870,97 @@ class PublisherClockTests(Stage):
         state = self.store.get(ROOM)
         self.assertEqual(playback.resume_at(state, T + 1500 + 299_000), 299.0)
         self.assertEqual(playback.resume_at(state, T + 1500 + 3_600_000), 300.0)
+
+
+class PhaseTests(Stage):
+    """
+    Фаза живой дорожки (итоговый обзор ветки, C1 и C2). Звук издателя доходит до уха слушателя живой
+    дорожки примерно через `PUBLISHER_LEAD_MS` (запуск ffmpeg, сеть, буфер слушателя) — поэтому издатель
+    идёт по часам на столько вперёд, а на свежей команде получает `play` за столько же до `anchor`: живая
+    дорожка и файл звучат вместе. Пауза наступает у всех через `PAUSE_LEAD_MS` = `PUBLISHER_LEAD_MS` — там,
+    куда издатель успел дойти, поэтому «играть» после неё ничего не повторяет.
+
+    Время службы здесь стоит, пока тест его не сдвинет (`ticking`); издатель подменный и звучит в момент
+    команды — его «отправленное» место считается от `play`.
+    """
+
+    async def quiet(self, stage, plays=0):
+        """Издателю за это время не отправили нового `play`."""
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(stage.plays), plays, stage.plays)
+
+    async def test_a_fresh_command_reaches_the_publisher_a_lead_before_the_anchor(self):
+        """(в) Свежая команда: издатель молчит до `anchor − PUBLISHER_LEAD_MS` и стартует с места команды."""
+        with ticking(T) as clock:
+            async with self.stage(seek=12.5) as stage:
+                anchor = self.store.get(ROOM)["clock"]["anchor"]
+                self.assertEqual(anchor, T + 1500)
+                await self.quiet(stage)
+                clock.moment = anchor - playback.PUBLISHER_LEAD_MS - 1
+                await self.quiet(stage)
+                clock.moment = anchor - playback.PUBLISHER_LEAD_MS
+                first = await stage.played(1)
+                self.assertEqual((first[0], first[1], first[3]), (stage.one["file"], 12.5, T + 600))
+                # Перемотка на минуте трека — то же правило. До своего момента издатель доигрывает прежнее
+                # место, как и слушатели с файлом: паузы ему не шлют, тишины лишней нет.
+                clock.moment = T + 60_000
+                await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": 100})
+                anchor = self.store.get(ROOM)["clock"]["anchor"]
+                self.assertEqual(anchor, T + 61_500)
+                await self.quiet(stage, 1)
+                clock.moment = anchor - playback.PUBLISHER_LEAD_MS - 1
+                await self.quiet(stage, 1)
+                clock.moment = anchor - playback.PUBLISHER_LEAD_MS
+                second = await stage.played(2)
+                self.assertEqual((second[1], second[3]), (100.0, T + 60_600))
+                self.assertEqual(stage.pauses, [])
+
+    async def test_play_after_a_pause_repeats_nothing(self):
+        """(а) «Пауза → играть»: живая дорожка продолжает с того, что издатель успел отправить, — не
+        повторяет 1,2 с (так было: издатель шёл на `LEAD_MS` впереди часов, а место паузы бралось на
+        `now + 200 мс`)."""
+        with ticking(T) as clock:
+            async with self.stage(seek=30) as stage:
+                clock.moment = T + 600
+                first = await stage.played(1)
+                # Десять секунд музыки — и пауза. Издатель получает её сразу.
+                clock.moment = first[3] + 10_000
+                await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "pause"})
+                for _ in range(300):
+                    if stage.pauses:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(stage.pauses, [clock.moment])
+                # Последнее, что издатель отправил в комнату: место старта плюс десять секунд звука.
+                sent = first[1] + (stage.pauses[0] - first[3]) / 1000
+                paused = self.store.get(ROOM)["clock"]
+                self.assertIs(paused["paused"], True)
+                self.assertEqual(paused["anchor"], clock.moment + playback.PAUSE_LEAD_MS)
+                self.assertAlmostEqual(paused["position"], sent, delta=0.1)
+                # Через минуту — «играть»: издатель продолжает с того же места.
+                clock.moment += 60_000
+                await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "play"})
+                anchor = self.store.get(ROOM)["clock"]["anchor"]
+                await self.quiet(stage, 1)
+                clock.moment = anchor - playback.PUBLISHER_LEAD_MS
+                second = await stage.played(2)
+                self.assertAlmostEqual(second[1], sent, delta=0.1)
+                self.assertAlmostEqual(self.store.get(ROOM)["clock"]["position"], sent, delta=0.1)
+
+    async def test_a_publisher_brought_back_mid_track_starts_a_lead_ahead_of_the_clock(self):
+        """(г) Издатель упал посреди трека и поднят заново: с места, которое часы покажут через
+        `PUBLISHER_LEAD_MS`, — сразу, без ожидания: `anchor` давно прошёл."""
+        with ticking(T) as clock:
+            async with self.stage(seek=12.5) as stage:
+                clock.moment = T + 600
+                await stage.played(1)
+                epoch, before = self.store.get(ROOM)["epoch"], self.store.get(ROOM)["clock"]
+                clock.moment = T + 1500 + 40_000
+                await stage.say("closed", message="ICE failed")
+                second = await stage.played(2)
+                self.assertEqual((second[2], second[3], len(stage.instances)), (epoch, T + 41_500, 2))
+                self.assertAlmostEqual(second[1], 12.5 + 40 + 0.9, places=6)
+                self.assertEqual(self.store.get(ROOM)["clock"], before)
 
 
 class AlignTests(Stage):
