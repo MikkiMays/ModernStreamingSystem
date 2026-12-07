@@ -112,7 +112,11 @@ import { CallQuality, codecOf, type CallReport } from './call-quality';
 import { RxQuality, type RxSummary } from './rx-quality';
 import { waitForPublishPermissions } from './publish-permissions';
 import { PreviewImages, ScreenPreviewSource, encodePreview, decodePreview } from './screen-preview';
-import { currentPlatform, type Platform } from './platform';
+import { currentPlatform, localMusicAllowed, type Platform } from './platform';
+import { MusicPlayer, type MusicReport } from './music-player';
+import { musicGain } from './music-sync';
+import { ServerClock } from '../core/server-clock';
+import type { MusicState } from '../core/services';
 import {
   AudioWaker,
   MicInterruptions,
@@ -422,6 +426,15 @@ export const MEDIA_RESET_GAP_MS = 60000;
 export const HOLD_CAMERA_MS = 6000;
 /** Пауза между «отписаться» и «подписаться» у дорожки, которая так и не пришла: SFU должен успеть первое. */
 const SUBSCRIPTION_TOGGLE_MS = 250;
+/**
+ * Сколько дорожка бота музыки ещё принимается (заглушённой) после того, как музыка пошла с устройства.
+ *
+ * ЗАЧЕМ (07.12.2026, план музыки, задача 7). Плеер может откатиться на живую дорожку в первые же мгновения:
+ * браузер отверг `play()` без жеста — а захват бота уже случился. Отписка и новая подписка — это провал
+ * живого звука на время переподписки и набора запаса; пока дорожка принимается, откат — просто громкость
+ * обратно. Дальше дорожка отпускается: трафик и место в SFU.
+ */
+export const MUSIC_UNSUBSCRIBE_MS = 2000;
 
 /**
  * Тёплая камера на iPhone (R201, владелец: «при частом включении видео… включаются с задержкой, а также бывает часто
@@ -546,6 +559,41 @@ export class MediaSession {
   readonly audio = new AudioWaker(this.audioContext);
   /** Голос — в оба уха, как бы его ни прислали (R113, `downmix.ts`). */
   private downmix = new SpeechDownmix(this.audioContext);
+  /** Общие часы службы для музыки (`core/server-clock.ts`): сверка — с первыми часами в состоянии, до конца встречи. */
+  private musicClock = new ServerClock();
+  /**
+   * Музыка встречи с устройства (`music-player.ts`): файл по HTTPS, место — по общим часам. Один плеер на
+   * встречу; звук — через контекст встречи, тем же путём, что голоса (динамик, эхоподавление). Пока он играет,
+   * живая дорожка бота заглушена ({@link setLocalMusic}).
+   */
+  readonly music = new MusicPlayer({
+    context: this.audioContext,
+    serverNow: () => this.musicClock.now(),
+    resync: () => this.musicClock.resync(),
+    onMode: (mode) => this.musicModeChanged(mode),
+  });
+  /**
+   * Как этот слушатель слышит музыку: `idle` — музыки во встрече нет; `local` — с устройства, бот заглушён;
+   * `live` — живой дорожкой бота (платформа не та, рычаг `live`, откат плеера, служба постарше).
+   */
+  readonly musicMode = new Store<'idle' | 'local' | 'live'>('idle');
+  /** Музыка с устройства разрешена (`localMusicAllowed`). Один раз на вход, как `relayOnly`. */
+  private readonly localMusic = localMusicAllowed(this.platform);
+  /** Последнее состояние музыки от встречи ({@link applyMusic}). */
+  private musicState: MusicState | undefined;
+  /** Лента отвечает ({@link applyMusic}): нет — через `FEED_LOST_MS` плеер уйдёт на бота. */
+  private musicFeedAlive = true;
+  /** В окне сводки качества музыка шла живой дорожкой (`musicMode` = `live`) — {@link musicReport}. */
+  private musicLiveSeen = false;
+  /** Плеер играет файл (`onMode('local')`): живая дорожка бота должна молчать. */
+  private playerLocal = false;
+  /** Чья дорожка звука заглушена ради музыки с устройства — бота; `null` — ничья. */
+  private mutedBot: string | null = null;
+  /** Боты музыки по данным ядра ({@link setServiceParticipants}). */
+  private musicBots = new Set<string>();
+  /** Дорожку заглушённого бота можно не принимать вовсе ({@link MUSIC_UNSUBSCRIBE_MS}). */
+  private botDropped = false;
+  private botDropTimer?: ReturnType<typeof setTimeout>;
   private wake = new ScreenWake();
   private micGaps = new MicInterruptions();
   private watchedMic: MediaStreamTrack | null = null;
@@ -562,6 +610,9 @@ export class MediaSession {
     this.syncBackground();
   }
   private shouldSubscribe(identity: string, source: Track.Source) {
+    // Музыка давно и ровно играет с устройства — живая дорожка бота не нужна: ни сторож, ни переподписка,
+    // ни возврат связи её не вернут.
+    if (source === Track.Source.Microphone && identity === this.mutedBot && this.botDropped) return false;
     return (
       ![Track.Source.ScreenShare, Track.Source.ScreenShareAudio].includes(source) ||
       identity === this.watchedParticipant
@@ -917,6 +968,8 @@ export class MediaSession {
       .on(RoomEvent.TrackPublished, this.syncSubscriptions)
       .on(RoomEvent.TrackPublished, this.screenCameBack)
       .on(RoomEvent.ParticipantConnected, this.syncSubscriptions)
+      // Первым: дорожка бота при музыке с устройства глушится до того, как кто-нибудь её подключит.
+      .on(RoomEvent.TrackSubscribed, this.botTrackArrived)
       .on(RoomEvent.TrackSubscribed, this.configurePlayout)
       .on(RoomEvent.TrackSubscribed, this.refreshTracks)
       .on(RoomEvent.TrackUnsubscribed, (_track, publication?: RemoteTrackPublication) => {
@@ -1002,7 +1055,15 @@ export class MediaSession {
       this.state.subscribe(this.syncBackground),
       this.speaking.subscribe(this.syncBackground),
       this.captured.subscribe(this.syncBackground),
+      // Громкость музыки с устройства — та же, что у живой дорожки бота: его ползунок, общая громкость
+      // собеседников и «звук встречи».
+      this.volumes.subscribe(this.syncMusicGain),
+      this.deafened.subscribe(this.syncMusicGain),
+      this.preferences.subscribe(this.syncMusicGain),
+      // «Подгружается» — плеер может откатиться: дорожка бота нужна под рукой.
+      this.music.state.subscribe(this.syncBotSubscription),
     );
+    this.syncMusicGain();
     window.addEventListener('cord:preferences', this.settingsChanged);
     this.liveTimer = setInterval(() => void this.checkLive(), 2000);
     this.micTimer = setInterval(() => void this.micSentinel.check(), 1000);
@@ -1035,8 +1096,13 @@ export class MediaSession {
     const screen = source === Track.Source.ScreenShare || source === Track.Source.ScreenShareAudio;
     return `${identity}:${screen ? 'screen' : 'camera'}`;
   }
-  /** Служебные участники комнаты по данным ядра: их звук считается музыкой, а не речью. */
-  setServiceParticipants(ids: Iterable<string>) {
+  /**
+   * Служебные участники комнаты по данным ядра: их звук считается музыкой, а не речью. `music` — из них боты
+   * музыки: пока она играет с устройства, молчит любой из них, а не только названный лентой (вошедший под
+   * новым номером бот иначе звучал бы поверх файла, пока лента не догонит).
+   */
+  setServiceParticipants(ids: Iterable<string>, music: Iterable<string> = []) {
+    this.setMusicBots(music);
     const next = new Set(ids);
     if (
       next.size === this.serviceParticipants.size &&
@@ -1046,6 +1112,14 @@ export class MediaSession {
     this.serviceParticipants = next;
     this.syncDownmix();
     void this.tunePlayout();
+  }
+  private setMusicBots(ids: Iterable<string>) {
+    const next = new Set(ids);
+    if (next.size === this.musicBots.size && [...next].every((id) => this.musicBots.has(id))) return;
+    this.musicBots = next;
+    if (!this.playerLocal || this.disposed) return;
+    for (const id of next) this.silenceBot(id);
+    this.collectTracks();
   }
   /** Кто по данным ядра сейчас переподключается: сторож камер таких не трогает. */
   setRecoveringPeople(ids: Iterable<string>) {
@@ -1066,11 +1140,12 @@ export class MediaSession {
         // Речь не держится (R182): стерео-речь старого клиента отдаётся декодеру сразу, как только известно, кто это.
         if (speech) releaseReceiveHold(track.receiver);
         // Цепочка пересобрана — LiveKit завёл новый узел громкости на 1: выставить громкость участника
-        // сразу, иначе заглушённый собеседник прозвучал бы (T49, `volume.ts`).
+        // сразу, иначе заглушённый собеседник прозвучал бы (T49, `volume.ts`). Бот при музыке с
+        // устройства — в ноль: иначе пересборка вернула бы ему голос поверх файла.
         if (this.downmix.sync(publication.trackSid, track, speech) && track.attachedElements.length)
           applyVolumeNow(
             track as unknown as Parameters<typeof applyVolumeNow>[0],
-            this.volumes.get()[participant.identity] ?? 1,
+            this.silenced(participant.identity) ? 0 : (this.volumes.get()[participant.identity] ?? 1),
           );
       }
   }
@@ -1215,7 +1290,7 @@ export class MediaSession {
         },
         Date.now(),
       );
-      const summary = this.rxQuality.flush(Date.now());
+      const summary = this.rxQuality.flush(Date.now(), () => this.musicReport());
       if (summary) this.onRxQuality?.(summary);
       // Каждый опрос возвращает новый объект, поэтому сравнивать надо по значению: иначе
       // открытые настройки и диагностика перерисовывались бы каждые две секунды впустую.
@@ -1532,6 +1607,181 @@ export class MediaSession {
     }
     return 0;
   }
+  /** Время службы по общим часам музыки, мс; `null` — не сверены (или служба их не знает). */
+  musicClockNow(): number | null {
+    return this.musicClock.now();
+  }
+  /** Последняя сверка общих часов музыки — смещение до службы и оборот, мс (диагностика); `null` — сверки нет. */
+  musicClockEstimate(): { offset: number; rtt: number; at: number } | null {
+    return this.musicClock.unsupported.get() ? null : this.musicClock.state.get();
+  }
+  /**
+   * Состояние музыки от встречи (`core/music-feed.ts`) — на каждый ответ ленты: так до плеера доходит и новый
+   * адрес файла с пропуском. `undefined` — музыки для этого слушателя нет (бота нет во встрече, я не на
+   * связи, встреча кончилась): плеер гасится сразу. `feedAlive: false` — лента не отвечает: через
+   * `FEED_LOST_MS` плеер уйдёт на живую дорожку бота (о паузе и выключении он узнал бы только из ленты, а бот
+   * узнает), а до того дорожка бота принимается про запас.
+   *
+   * Часы идут плееру, только если музыка с устройства разрешена (`localMusicAllowed`) и включена; иначе
+   * музыка — живой дорожкой, как раньше. Сверка со службой — у всех слушателей с первыми часами в состоянии:
+   * по ним идёт игла трека и у живой дорожки (`ui/music-playback.ts`, `needlePosition`), а с долгим опросом
+   * без часов она поправлялась бы раз в 20 с. Цена — семь маленьких запросов `/services/time` раз в пять минут;
+   * у слушателя без плеера и при отказах службы не чаще (`ServerClock.start('needle')`).
+   */
+  applyMusic(state: MusicState | undefined, feedAlive: boolean) {
+    if (this.disposed) return;
+    this.musicState = state;
+    this.musicFeedAlive = feedAlive;
+    // Бот вошёл заново под новым номером, а музыка идёт с устройства: молчать должен новый.
+    const bot = state?.participantId ?? null;
+    if (this.playerLocal && bot !== this.mutedBot) this.setLocalMusic(bot);
+    this.syncMusicGain();
+    // Плееру с устройства — точные часы (повтор через полминуты, сверка по возврату вкладки), игле — по сроку.
+    if (state?.clock) this.musicClock.start(this.localMusic ? 'player' : 'needle');
+    if (!state?.enabled || !this.localMusic) this.music.apply(null);
+    else {
+      this.music.apply(state.clock ?? null, state.enabled);
+      this.music.setFeedAlive(feedAlive);
+    }
+    this.syncBotSubscription();
+    this.syncMusicMode();
+  }
+  /**
+   * Музыка с устройства: живая дорожка бота `participantId` молчит. `null` — снова живая дорожка. Зовёт
+   * плеер (`onMode`), повторный вызов с тем же — только переприменяет усиление.
+   *
+   * Порядок обязателен — двойного звука нет ни на миг. `setSubscribed(false)` у LiveKit только шлёт сигнал, и
+   * звук идёт, пока SFU не ответит, — поэтому: (1) усиление дорожек бота — в ноль сразу (`applyVolumeNow`);
+   * (2) флаг; (3) `collectTracks` — плитки звука бота нет, `AudioLayer` её не подключит; (4) подписка — через
+   * {@link MUSIC_UNSUBSCRIBE_MS}, если плеер к тому времени не рискует откатиться (`syncBotSubscription`).
+   * Обратно — сначала звук (громкость, плитка), потом подписка.
+   */
+  setLocalMusic(participantId: string | null) {
+    const previous = this.mutedBot;
+    if (participantId !== null) this.silenceBot(participantId);
+    if (participantId === previous) return;
+    this.mutedBot = participantId;
+    this.botDropped = false;
+    clearTimeout(this.botDropTimer);
+    this.botDropTimer = undefined;
+    // Встреча кончается: возвращать бота незачем, комната уже отключается.
+    if (this.disposed) return;
+    if (previous !== null) this.restoreBot(previous);
+    this.collectTracks();
+    this.syncSubscriptions();
+    this.syncBotSubscription();
+  }
+  /** Что сказал плеер: `local` — файл звучит (бот должен молчать), `live` — файл остановлен и освобождён. */
+  private musicModeChanged(mode: 'local' | 'live') {
+    const changed = this.playerLocal !== (mode === 'local');
+    this.playerLocal = mode === 'local';
+    // Боты музыки по составу встречи — в ноль до первого звука файла, как и названный лентой.
+    if (this.playerLocal) for (const id of this.musicBots) this.silenceBot(id);
+    this.setLocalMusic(this.playerLocal ? (this.musicState?.participantId ?? null) : null);
+    // Их плитки — по новому режиму; вернувшейся громкость поставит `AudioLayer` при подключении.
+    if (changed && this.musicBots.size && !this.disposed) this.collectTracks();
+    this.syncMusicMode();
+  }
+  /** Звук участника молчит ради музыки с устройства: бот, названный лентой, или любой бот музыки по ядру. */
+  private silenced(identity: string) {
+    return identity === this.mutedBot || (this.playerLocal && this.musicBots.has(identity));
+  }
+  private syncMusicMode() {
+    const enabled = !this.disposed && !!this.musicState?.enabled;
+    this.musicMode.set(!enabled ? 'idle' : this.playerLocal ? 'local' : 'live');
+    if (this.musicMode.get() === 'live') this.musicLiveSeen = true;
+  }
+  /**
+   * Как этот слушатель слышал музыку за окно сводки качества (`rx-quality.ts`): отчёт плеера с устройства —
+   * прирост за окно, не сумма с начала встречи. Плеер молчал (с устройства нельзя), а музыка во встрече была —
+   * живой дорожкой: ядро считает долю слушателей по способу, и такие слушатели в ней нужны. Музыки не было — `null`.
+   */
+  private musicReport(): MusicReport | null {
+    const played = this.music.report();
+    const live = this.musicLiveSeen;
+    this.musicLiveSeen = this.musicMode.get() === 'live';
+    return played ?? (live ? { mode: 'live', stalls: 0 } : null);
+  }
+  /**
+   * Громкость музыки с устройства — как у живой дорожки бота (`musicGain`). Только когда она другая: ответы
+   * ленты и любые настройки зовут это часто, а каждый вызов на ходу — ещё одно событие в расписании усиления.
+   */
+  private syncMusicGain = () => {
+    if (this.disposed) return;
+    const gain = musicGain(
+      this.volumes.get(),
+      this.musicState?.participantId ?? null,
+      this.deafened.get(),
+      this.preferences.get().outputVolume,
+    );
+    if (gain === this.musicGainValue) return;
+    this.musicGainValue = gain;
+    this.music.setGain(gain);
+  };
+  private musicGainValue: number | null = null;
+  /** Дорожки звука участника, которые сейчас принимаются. */
+  private audioTracksOf(identity: string) {
+    const participant = this.room.remoteParticipants.get(identity);
+    if (!participant) return [];
+    return [...participant.trackPublications.values()]
+      .filter((publication) => publication.track && publication.kind === Track.Kind.Audio)
+      .map((publication) => publication.track as unknown as Parameters<typeof applyVolumeNow>[0]);
+  }
+  /** Усиление дорожек бота — в ноль сразу, а не плавным ходом LiveKit (`volume.ts`). */
+  private silenceBot(identity: string) {
+    for (const track of this.audioTracksOf(identity)) applyVolumeNow(track, 0);
+  }
+  /** Громкость бота обратно — та же, что поставил бы `AudioLayer`: его ползунок, общая, «звук встречи». */
+  private restoreBot(identity: string) {
+    const volume = musicGain(
+      this.volumes.get(),
+      identity,
+      this.deafened.get(),
+      this.preferences.get().outputVolume,
+    );
+    for (const track of this.audioTracksOf(identity)) applyVolumeNow(track, volume);
+  }
+  /**
+   * Дорожка бота пришла (переподключение, подписка про запас), а музыка идёт с устройства: в ноль до
+   * первого отсчёта, и если она не нужна — отписка сразу.
+   */
+  private botTrackArrived = (
+    track?: RemoteTrack,
+    _publication?: RemoteTrackPublication,
+    participant?: Participant,
+  ) => {
+    if (!track || track.kind !== Track.Kind.Audio || !participant || !this.silenced(participant.identity))
+      return;
+    applyVolumeNow(track as unknown as Parameters<typeof applyVolumeNow>[0], 0);
+    this.syncSubscriptions();
+  };
+  /**
+   * Принимать ли дорожку заглушённого бота. Не нужна, когда музыка с устройства идёт дольше
+   * {@link MUSIC_UNSUBSCRIBE_MS} и откатываться не с чего. Нужна — заглушённой, про запас, — пока плеер
+   * подгружается (может откатиться через 10 с), пока у трека нет файла или часов (плеер вернёт бота, как
+   * только доиграет хвост или кончится удержание) и пока лента не отвечает (через `FEED_LOST_MS` — бот):
+   * тогда откат — только громкость обратно.
+   */
+  private syncBotSubscription = () => {
+    const state = this.musicState;
+    const standby =
+      this.music.state.get().buffering || (!!state?.enabled && (!state.clock?.url || !this.musicFeedAlive));
+    if (this.mutedBot === null || standby || this.disposed) {
+      clearTimeout(this.botDropTimer);
+      this.botDropTimer = undefined;
+      if (!this.botDropped) return;
+      this.botDropped = false;
+      if (!this.disposed) this.syncSubscriptions();
+      return;
+    }
+    if (this.botDropped || this.botDropTimer !== undefined) return;
+    this.botDropTimer = setTimeout(() => {
+      this.botDropTimer = undefined;
+      if (this.disposed || this.mutedBot === null) return;
+      this.botDropped = true;
+      this.syncSubscriptions();
+    }, MUSIC_UNSUBSCRIBE_MS);
+  };
   private findPublication(trackSid: string) {
     for (const participant of this.room.remoteParticipants.values()) {
       const publication = participant.trackPublications.get(trackSid);
@@ -2358,6 +2608,9 @@ export class MediaSession {
    * Safari будит звук только жестом.
    */
   async unlockAudio() {
+    // Отказ автозапуска музыки с устройства снимается здесь же и синхронно: Safari разрешает звук
+    // элементу, только если `play()` позвали внутри жеста. Без отказа `retry()` ничего не делает.
+    this.music.retry();
     await Promise.all([this.audio.wake(), this.room.startAudio().catch(() => {})]);
     return this.audio.running;
   }
@@ -2667,6 +2920,9 @@ export class MediaSession {
       return;
     }
     this.syncSubscriptions();
+    // Связь вернулась, а музыка с устройства: что бы SDK ни переподключил, бот молчит.
+    if (this.mutedBot !== null) this.silenceBot(this.mutedBot);
+    if (this.playerLocal) for (const id of this.musicBots) this.silenceBot(id);
     this.recovery.recovered();
     clearInterval(this.deadlineTimer);
     this.deadlineTimer = undefined;
@@ -2760,6 +3016,9 @@ export class MediaSession {
     const before = this.tracks.get();
     const collect = (participant: Participant) => {
       for (const publication of participant.trackPublications.values()) {
+        // Музыка с устройства: плитки звука бота нет — `AudioLayer` не подключит его дорожку и не вернёт
+        // ей громкость (`AudioTrack` ставит её при подключении и на каждое изменение ползунка).
+        if (this.silenced(participant.identity) && publication.kind === Track.Kind.Audio) continue;
         const held = this.heldCameras.get(publication.trackSid);
         if (held && publication.track && publication.track !== held.track) {
           clearTimeout(held.timer);
@@ -4048,6 +4307,15 @@ export class MediaSession {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    // Музыка с устройства живёт вне LiveKit и вне React: остановить её может только явный вызов (Review Focus 4
+    // плана музыки). До закрытия контекста встречи — элементы остановлены, узлы отключены, таймеров нет.
+    this.music.dispose();
+    this.musicClock.dispose();
+    clearTimeout(this.botDropTimer);
+    this.musicState = undefined;
+    this.playerLocal = false;
+    this.mutedBot = null;
+    this.musicMode.set('idle');
     this.networkChangedAt = null;
     this.lastTransportKeepalives.clear();
     clearTimeout(this.cameraWarmTimer);

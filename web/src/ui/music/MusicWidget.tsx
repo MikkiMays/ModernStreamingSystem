@@ -7,13 +7,13 @@ import { Unreachable } from '../cinema/catalog/notes';
 import { IntegrationIntro } from '../IntegrationIntro';
 import { musicHint } from '../integration-shelf';
 import { Button } from '../kit';
-import { MusicPlayer } from '../MusicPlayer';
+import { MusicPlayer, type MusicHearing } from '../MusicPlayer';
 import { MusicQueue } from '../MusicQueue';
 import { MusicSearch } from '../MusicSearch';
 import { MusicUpload } from '../MusicUpload';
 import { platformTiles, type MusicPlatform } from '../music-platforms';
 import { PlatformTabs } from '../PlatformPicker';
-import { useStore } from '../primitives';
+import { useStore, useStoreValue } from '../primitives';
 import { YandexIntegration, useYandexAccount } from '../YandexIntegration';
 import type { MusicControl } from './useMusic';
 
@@ -41,8 +41,21 @@ export function MusicWidget({ meeting, music }: { meeting: Meeting; music: Music
   );
 }
 
+/**
+ * Как этот слушатель слышит музыку: с устройства или живой дорожкой бота (`MediaSession.musicMode`) и
+ * подгружается ли файл (`MediaSession.music`). Плееру и мини-плееру — подпись, эквалайзер и игла. Из состояния
+ * плеера — только подгрузка: расхождение и запас он обновляет каждый такт, и поиск с очередью перерисовывались бы
+ * четыре раза в секунду.
+ */
+export function useHearing(meeting: Meeting): MusicHearing {
+  const mode = useStore(meeting.media.musicMode);
+  const buffering = useStoreValue(meeting.media.music.state, (player) => player.buffering);
+  return { mode, buffering };
+}
+
 function MusicBody({ meeting, music }: { meeting: Meeting; music: MusicControl }) {
   const { t } = useTranslation();
+  const hearing = useHearing(meeting);
   const volumes = useStore(meeting.media.volumes);
   const preferences = useStore(meeting.media.preferences);
   /** Ссылка, принесённая с другой площадки, — в поле только что открытой. */
@@ -165,6 +178,8 @@ function MusicBody({ meeting, music }: { meeting: Meeting; music: MusicControl }
         onCommand={music.command}
         onSeek={(position) => music.command('seek', { position }, { position })}
         behind={() => meeting.media.musicPlayoutMs()}
+        local={hearing}
+        clockNow={() => meeting.media.musicClockNow()}
       />
       {state.error && (
         <p className="services-error" role="alert">

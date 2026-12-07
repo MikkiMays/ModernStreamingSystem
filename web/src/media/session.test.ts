@@ -6,6 +6,7 @@ import {
   Track,
   LocalAudioTrack,
   LocalVideoTrack,
+  RemoteAudioTrack,
   createLocalAudioTrack,
   type RoomOptions,
 } from 'livekit-client';
@@ -16,6 +17,7 @@ import {
   KEEPALIVE_ALIVE_MS,
   MediaSession,
   MIC_UNMUTE_GRACE_MS,
+  MUSIC_UNSUBSCRIBE_MS,
   NETWORK_CHANGE_WATCH_MS,
   RTP_ALIVE_MS,
   SCREEN_GONE_GRACE_MS,
@@ -33,6 +35,11 @@ import { unknownLink } from './link-quality';
 import { CordAudioProcessor } from './audio';
 import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
+import type { MusicState } from '../core/services';
+import type { MusicPlayerDeps } from './music-player';
+import type { RxSummary } from './rx-quality';
+import { LOCAL_MUSIC_BY_DEFAULT, MUSIC_MODE_KEY } from './platform';
+import { CLOCK_RETRY_MS } from '../core/server-clock';
 
 vi.mock('../core/sounds', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../core/sounds')>()),
@@ -3645,6 +3652,686 @@ describe('запас музыки для иглы', () => {
     }
   });
 });
+
+/*
+  Музыка с устройства (`music-player.ts`) встречается с живым звонком здесь. Главные риски — двойной звук
+  (файл и живая дорожка бота разом) и музыка после выхода (Review Focus 1 и 4 плана музыки). Проверено по
+  livekit-client 2.22.4: `setSubscribed(false)` только шлёт сигнал, звук идёт до ответа SFU, — поэтому
+  сначала усиление в ноль, а отписка — потом.
+*/
+describe('музыка локально', () => {
+  const CLOCK = {
+    trackId: 'a',
+    position: 0,
+    anchor: 1_000_000,
+    paused: false,
+    url: '/api/v1/services/rooms/room/music/tracks/a/audio?grant=g',
+    next: null,
+  };
+  const MUSIC: MusicState = {
+    roomId: 'room',
+    enabled: true,
+    paused: false,
+    position: 0,
+    revision: 3,
+    status: 'playing',
+    error: null,
+    participantId: 'bot',
+    repeat: false,
+    queue: [],
+    clock: CLOCK,
+  };
+
+  afterEach(() => {
+    localStorage.removeItem(MUSIC_MODE_KEY);
+  });
+
+  /** Дорожка звука, как у LiveKit с `webAudioMix`: узел усиления, `setVolume`, подключённый элемент. */
+  function audioTrack(name: string, log: string[]) {
+    let value = 1;
+    const gain = {
+      get value() {
+        return value;
+      },
+      set value(next: number) {
+        value = next;
+        log.push(`${name}:gain=${next}`);
+      },
+      cancelScheduledValues: vi.fn(),
+      setTargetAtTime: vi.fn(),
+    };
+    return { kind: Track.Kind.Audio, gainNode: { gain }, setVolume: vi.fn(), attachedElements: [{}] };
+  }
+
+  function speaker(room: { remoteParticipants: Map<string, unknown> }, name: string, log: string[]) {
+    const publication = {
+      trackSid: `${name}-mic`,
+      source: Track.Source.Microphone,
+      kind: Track.Kind.Audio,
+      isSubscribed: true,
+      isDesired: true,
+      isMuted: false,
+      track: audioTrack(name, log) as ReturnType<typeof audioTrack> | undefined,
+      setSubscribed: vi.fn(function (this: { isDesired: boolean }, wanted: boolean) {
+        this.isDesired = wanted;
+        log.push(`${name}:setSubscribed(${wanted})`);
+      }),
+    };
+    const participant = {
+      identity: name,
+      name,
+      isLocal: false,
+      trackPublications: new Map([[publication.trackSid, publication]]),
+      audioTrackPublications: new Map([[publication.trackSid, publication]]),
+    };
+    room.remoteParticipants.set(name, participant);
+    return { publication, participant };
+  }
+
+  /** Встреча, где говорит Аня и играет бот музыки. */
+  function musicRoom() {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ now: Date.now() }), { status: 200 })),
+    );
+    const f = fixture();
+    const log: string[] = [];
+    const bot = speaker(f.room, 'bot', log);
+    const ann = speaker(f.room, 'ann', log);
+    const gainOf = (who: { publication: { track?: ReturnType<typeof audioTrack> } }) =>
+      who.publication.track!.gainNode.gain.value;
+    const tile = (id: string) => f.media.tracks.get().find((t) => t.participantId === id);
+    const shouldSubscribe = (identity: string, source: Track.Source) =>
+      (f.media as unknown as { shouldSubscribe(i: string, s: Track.Source): boolean }).shouldSubscribe(
+        identity,
+        source,
+      );
+    /** Что плеер говорит сессии — как настоящий `MusicPlayer` (`deps.onMode`). */
+    const onMode = (mode: 'local' | 'live', reason?: string) =>
+      (f.media.music as unknown as { deps: MusicPlayerDeps }).deps.onMode(
+        mode,
+        reason as Parameters<MusicPlayerDeps['onMode']>[1],
+      );
+    return { ...f, log, bot, ann, gainOf, tile, shouldSubscribe, onMode };
+  }
+
+  it('бот не звучит, пока музыка локальная: усиление в ноль сразу, плитки нет, отписка — потом', async () => {
+    const { media, log, bot, ann, gainOf, tile } = musicRoom();
+    try {
+      media.setLocalMusic('bot');
+      expect(gainOf(bot)).toBe(0);
+      await Promise.resolve();
+      expect(tile('bot')).toBeUndefined();
+      expect(tile('ann')).toBeDefined();
+      // Откат в первые секунды (отказ автозапуска) вернёт звук без переподписки: дорожка ещё принимается.
+      expect(bot.publication.setSubscribed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS - 1);
+      expect(bot.publication.setSubscribed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(log.filter((entry) => entry.startsWith('bot:'))).toEqual([
+        'bot:gain=0',
+        'bot:setSubscribed(false)',
+      ]);
+      expect(ann.publication.setSubscribed).not.toHaveBeenCalled();
+      expect(gainOf(ann)).toBe(1);
+      expect(log.filter((entry) => entry.startsWith('ann:'))).toEqual([]);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('подписка, пришедшая заново, не возвращает звук', async () => {
+    const { media, room, log, bot, gainOf, tile } = musicRoom();
+    try {
+      media.setLocalMusic('bot');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.setSubscribed).toHaveBeenCalledTimes(1);
+      // SDK подписался снова (полное переподключение): новая дорожка, узел усиления на единице.
+      const fresh = audioTrack('bot', log);
+      bot.publication.track = fresh;
+      bot.publication.isDesired = true;
+      room.emit(RoomEvent.TrackSubscribed, fresh, bot.publication, bot.participant);
+      expect(gainOf(bot)).toBe(0);
+      expect(bot.publication.setSubscribed).toHaveBeenCalledTimes(2);
+      expect(bot.publication.setSubscribed).toHaveBeenLastCalledWith(false);
+      await Promise.resolve();
+      expect(tile('bot')).toBeUndefined();
+      // Возврат связи (`Reconnected`) переприменяет то же самое.
+      fresh.gainNode.gain.value = 1;
+      bot.publication.isDesired = true;
+      room.emit(RoomEvent.Reconnected);
+      expect(gainOf(bot)).toBe(0);
+      expect(bot.publication.isDesired).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('откат возвращает дорожку: сначала звук, потом подписка', async () => {
+    const { media, log, bot, gainOf, tile } = musicRoom();
+    try {
+      media.setVolume('bot', 0.5);
+      media.setLocalMusic('bot');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      log.length = 0;
+      media.setLocalMusic(null);
+      expect(log).toEqual(['bot:gain=0.5', 'bot:setSubscribed(true)']);
+      expect(bot.publication.isDesired).toBe(true);
+      await Promise.resolve();
+      expect(tile('bot')).toBeDefined();
+      expect(gainOf(bot)).toBe(0.5);
+      // Повторный откат (плеер присылает `live` с причиной не раз) ничего не трогает.
+      media.setLocalMusic(null);
+      expect(bot.publication.setSubscribed).toHaveBeenCalledTimes(2);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('откат в первые секунды возвращает звук без переподписки', async () => {
+    const { media, bot, gainOf, tile } = musicRoom();
+    try {
+      media.setLocalMusic('bot');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS / 2);
+      media.setLocalMusic(null);
+      expect(gainOf(bot)).toBe(1);
+      await Promise.resolve();
+      expect(tile('bot')).toBeDefined();
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS * 5);
+      expect(bot.publication.setSubscribed).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('служебная переподписка не трогает бота', () => {
+    const { media, shouldSubscribe } = musicRoom();
+    try {
+      media.setLocalMusic('bot');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(shouldSubscribe('bot', Track.Source.Microphone)).toBe(false);
+      expect(shouldSubscribe('ann', Track.Source.Microphone)).toBe(true);
+      expect(shouldSubscribe('bot', Track.Source.ScreenShareAudio)).toBe(false);
+      media.watchScreen('bot');
+      expect(shouldSubscribe('bot', Track.Source.ScreenShareAudio)).toBe(true);
+      expect(shouldSubscribe('bot', Track.Source.Microphone)).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сведение в стерео, пересобравшее цепочку бота, не возвращает ему громкость', () => {
+    const contexts: { close: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal('AudioContext', fakeAudioContext(contexts));
+    const { media, room, bot, gainOf } = musicRoom();
+    try {
+      const track = Object.assign(
+        Object.create(RemoteAudioTrack.prototype) as object,
+        bot.publication.track,
+        {
+          setWebAudioPlugins: vi.fn(),
+        },
+      ) as ReturnType<typeof audioTrack> & { setWebAudioPlugins: ReturnType<typeof vi.fn> };
+      bot.publication.track = track;
+      // Пока ядро не сказало, кто служебный, бот — речь: сведение в моно, громкость выставлена заново.
+      room.emit(RoomEvent.TrackSubscribed, track, bot.publication, bot.participant);
+      expect(track.setWebAudioPlugins).toHaveBeenCalledTimes(1);
+      expect(gainOf(bot)).toBe(1);
+      media.setLocalMusic('bot');
+      // Ядро только сейчас сказало, что бот — служебный: речь становится музыкой, цепочка пересобрана.
+      media.setServiceParticipants(['bot']);
+      expect(track.setWebAudioPlugins).toHaveBeenCalledTimes(2);
+      expect(gainOf(bot)).toBe(0);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('плеер ведёт заглушение: local — бот молчит, live — бот звучит; повторный live ничего не трогает', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, bot, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      expect(media.musicMode.get()).toBe('live');
+      onMode('local');
+      expect(gainOf(bot)).toBe(0);
+      expect(media.musicMode.get()).toBe('local');
+      await Promise.resolve();
+      expect(tile('bot')).toBeUndefined();
+      onMode('live', 'blocked');
+      expect(gainOf(bot)).toBe(1);
+      expect(media.musicMode.get()).toBe('live');
+      onMode('live', 'blocked');
+      onMode('live');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS * 2);
+      expect(bot.publication.setSubscribed).not.toHaveBeenCalled();
+      await Promise.resolve();
+      expect(tile('bot')).toBeDefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('пока плеер рискует откатиться, дорожка бота принимается про запас — заглушённой', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, log, bot, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.isDesired).toBe(false);
+      // Следующий трек без файла: плеер вернёт бота, как только хвост доиграет, — подписка нужна заранее.
+      log.length = 0;
+      media.applyMusic({ ...MUSIC, revision: 4, clock: { ...CLOCK, trackId: 'b', url: null } }, true);
+      expect(log).toEqual(['bot:setSubscribed(true)']);
+      expect(gainOf(bot)).toBe(0);
+      await Promise.resolve();
+      expect(tile('bot')).toBeUndefined();
+      // Файл есть снова — через тот же срок дорожка отпускается.
+      media.applyMusic({ ...MUSIC, revision: 5 }, true);
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.isDesired).toBe(false);
+      // «Подгружается» — тоже повод держать дорожку под рукой.
+      media.music.state.set({ ...media.music.state.get(), buffering: true });
+      expect(bot.publication.isDesired).toBe(true);
+      expect(gainOf(bot)).toBe(0);
+      media.music.state.set({ ...media.music.state.get(), buffering: false });
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.isDesired).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('лента не отвечает — дорожка бота принимается про запас: откат плеера на бота — без провала', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, log, bot, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.isDesired).toBe(false);
+      // Первая неудача ленты: через `FEED_LOST_MS` плеер уйдёт на бота — подписка нужна заранее, заглушённой.
+      log.length = 0;
+      media.applyMusic(MUSIC, false);
+      expect(log).toEqual(['bot:setSubscribed(true)']);
+      expect(gainOf(bot)).toBe(0);
+      await Promise.resolve();
+      expect(tile('bot')).toBeUndefined();
+      // Лента ожила — через тот же срок дорожка отпускается.
+      media.applyMusic(MUSIC, true);
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.isDesired).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('бот вошёл заново под новым номером — глушится новый, прежний отпущен', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      const again = speaker(room, 'bot2', log);
+      media.applyMusic({ ...MUSIC, revision: 4, participantId: 'bot2' }, true);
+      expect(gainOf(again)).toBe(0);
+      await Promise.resolve();
+      expect(tile('bot2')).toBeUndefined();
+      expect(tile('bot')).toBeDefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('бот музыки под новым номером глушится по составу встречи, не дожидаясь ленты', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      // Ядро уже знает новый номер бота, лента — ещё нет; служебный участник кинозала — не музыка.
+      media.setServiceParticipants(['bot', 'bot2', 'cine'], ['bot', 'bot2']);
+      const again = speaker(room, 'bot2', log);
+      const cinema = speaker(room, 'cine', log);
+      room.emit(RoomEvent.TrackSubscribed, again.publication.track, again.publication, again.participant);
+      room.emit(RoomEvent.TrackSubscribed, cinema.publication.track, cinema.publication, cinema.participant);
+      expect(gainOf(again)).toBe(0);
+      expect(gainOf(cinema)).toBe(1);
+      await Promise.resolve();
+      expect(tile('bot2')).toBeUndefined();
+      expect(tile('cine')).toBeDefined();
+      // Плеер откатился — звучит бот: плитка вернулась, громкость ей поставит `AudioLayer`.
+      onMode('live', 'stalled');
+      await Promise.resolve();
+      expect(tile('bot2')).toBeDefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('ядро назвало ботом музыки уже звучащего участника — при музыке с устройства он смолкает сразу', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      const again = speaker(room, 'bot2', log);
+      room.emit(RoomEvent.TrackSubscribed, again.publication.track, again.publication, again.participant);
+      await Promise.resolve();
+      expect(tile('bot2')).toBeDefined();
+      media.setServiceParticipants(['bot', 'bot2'], ['bot', 'bot2']);
+      expect(gainOf(again)).toBe(0);
+      expect(tile('bot2')).toBeUndefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('бот музыки, которого лента не назвала, молчит при музыке с устройства и звучит после отката', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, tile, onMode } = musicRoom();
+    try {
+      // Лента ещё не знает номера бота; ядро знает.
+      media.applyMusic({ ...MUSIC, participantId: null }, true);
+      media.setServiceParticipants(['bot2'], ['bot2']);
+      const again = speaker(room, 'bot2', log);
+      room.emit(RoomEvent.TrackSubscribed, again.publication.track, again.publication, again.participant);
+      await Promise.resolve();
+      expect(tile('bot2')).toBeDefined();
+      onMode('local');
+      expect(gainOf(again)).toBe(0);
+      expect(tile('bot2')).toBeUndefined();
+      // Связь вернулась, SDK завёл узел заново — бот всё равно молчит.
+      again.publication.track!.gainNode.gain.value = 1;
+      room.emit(RoomEvent.Reconnected);
+      expect(gainOf(again)).toBe(0);
+      onMode('live', 'stalled');
+      expect(tile('bot2')).toBeDefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сведение, пересобравшее цепочку бота музыки по составу встречи, не возвращает ему громкость', () => {
+    const contexts: { close: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal('AudioContext', fakeAudioContext(contexts));
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      const again = speaker(room, 'bot2', log);
+      const track = Object.assign(
+        Object.create(RemoteAudioTrack.prototype) as object,
+        again.publication.track,
+        { setWebAudioPlugins: vi.fn() },
+      ) as ReturnType<typeof audioTrack> & { setWebAudioPlugins: ReturnType<typeof vi.fn> };
+      again.publication.track = track;
+      room.emit(RoomEvent.TrackSubscribed, track, again.publication, again.participant);
+      expect(gainOf(again)).toBe(1);
+      // Ядро назвало его ботом музыки: речь становится музыкой, цепочка пересобрана — громкость остаётся нулём.
+      media.setServiceParticipants(['bot', 'bot2'], ['bot', 'bot2']);
+      expect(track.setWebAudioPlugins).toHaveBeenCalledTimes(2);
+      expect(gainOf(again)).toBe(0);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('громкость музыки идёт плееру: ползунок бота, общая громкость, «не слышу никого»', () => {
+    const { media } = musicRoom();
+    try {
+      const setGain = vi.spyOn(media.music, 'setGain');
+      media.preferences.set({ ...media.preferences.get(), outputVolume: 80 });
+      expect(setGain).toHaveBeenLastCalledWith(0.8);
+      media.applyMusic(MUSIC, true);
+      media.setVolume('bot', 0.5);
+      expect(setGain).toHaveBeenLastCalledWith(0.4);
+      media.deafened.set(true);
+      expect(setGain).toHaveBeenLastCalledWith(0);
+      media.deafened.set(false);
+      expect(setGain).toHaveBeenLastCalledWith(0.4);
+      // Чужой ползунок и повторный ответ ленты музыку не трогают.
+      setGain.mockClear();
+      media.setVolume('ann', 0.1);
+      media.applyMusic({ ...MUSIC, revision: 4 }, true);
+      expect(setGain).not.toHaveBeenCalled();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('часы идут плееру, только если можно; первые часы запускают сверку со службой', () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media } = musicRoom();
+    try {
+      const apply = vi.spyOn(media.music, 'apply');
+      const setFeedAlive = vi.spyOn(media.music, 'setFeedAlive');
+      media.applyMusic({ ...MUSIC, clock: null }, true);
+      expect(apply).toHaveBeenLastCalledWith(null, true);
+      // Часов в состоянии нет — и сверки нет.
+      expect(fetch).not.toHaveBeenCalled();
+      media.applyMusic(MUSIC, false);
+      expect(apply).toHaveBeenLastCalledWith(CLOCK, true);
+      expect(setFeedAlive).toHaveBeenLastCalledWith(false);
+      expect(fetch).toHaveBeenCalledWith('/api/v1/services/time', expect.anything());
+      media.applyMusic({ ...MUSIC, enabled: false, clock: null }, true);
+      expect(apply).toHaveBeenLastCalledWith(null);
+      media.applyMusic(undefined, false);
+      expect(apply).toHaveBeenLastCalledWith(null);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    Платформенное правило (телефон, Mini App — нет; ПК — да) проверяет `platform.test.ts` при обоих значениях
+    `LOCAL_MUSIC_BY_DEFAULT`: в ESM константу не подменить, а при `false` телефон отличить от ПК здесь нельзя.
+    Здесь — что сессия спрашивает разрешение и слушается его в обе стороны.
+
+    Сверка часов со службой — у всех, у кого в состоянии есть часы: по ним идёт игла трека и у живой дорожки
+    (`needlePosition`), иначе с долгим опросом она поправлялась бы раз в 20 с. Это семь маленьких запросов
+    `/services/time` раз в пять минут на слушателя.
+  */
+  it.each([
+    ['без рычага (первая выкатка: по умолчанию нельзя)', null, false],
+    ['рычаг «live»', 'live', false],
+    ['рычаг «local»', 'local', true],
+  ] as const)(
+    'часы плееру — только с разрешения музыки с устройства, сверка — у всех: %s',
+    async (_name, lever, allowed) => {
+      expect(LOCAL_MUSIC_BY_DEFAULT).toBe(false);
+      if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
+      const { media } = musicRoom();
+      try {
+        const apply = vi.spyOn(media.music, 'apply');
+        media.applyMusic(MUSIC, true);
+        expect(fetch).toHaveBeenCalledWith('/api/v1/services/time', expect.anything());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(media.musicClockNow()).not.toBeNull();
+        if (allowed) expect(apply).toHaveBeenLastCalledWith(CLOCK, true);
+        else {
+          expect(apply).toHaveBeenLastCalledWith(null);
+          expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
+          expect(media.musicMode.get()).toBe('live');
+        }
+      } finally {
+        media.dispose();
+      }
+    },
+  );
+
+  /*
+    Сверяются все люди встречи, а точность до долей секунды нужна только плееру с устройства: у слушателя без него
+    часы держат одну иглу — отказ службы не повторяется через полминуты, возврат вкладки серию не будит.
+  */
+  it.each([
+    ['без разрешения — часы только игле: отказ — следующая серия через пять минут', null, 7],
+    ['с разрешения — часы плееру: отказ — повтор через полминуты', 'local', 14],
+  ] as const)('сверка часов: %s', async (_name, lever, afterRetry) => {
+    if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
+    const { media } = musicRoom();
+    const fetch = vi.fn(
+      async (_url: RequestInfo | URL, _init?: RequestInit) => new Response('{}', { status: 500 }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const asked = () => fetch.mock.calls.filter(([url]) => String(url) === '/api/v1/services/time').length;
+    try {
+      media.applyMusic(MUSIC, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked()).toBe(7);
+      await vi.advanceTimersByTimeAsync(CLOCK_RETRY_MS);
+      expect(asked()).toBe(afterRetry);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('служба без часов: ни сверки, ни времени — игла идёт прежним расчётом', async () => {
+    const { media } = musicRoom();
+    try {
+      media.applyMusic({ ...MUSIC, clock: undefined }, true);
+      media.applyMusic({ ...MUSIC, clock: null }, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(media.musicClockNow()).toBeNull();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('жест «Включить звук» снимает отказ автозапуска плеера — в самом обработчике', () => {
+    const { media } = musicRoom();
+    Object.assign(media.room, { startAudio: vi.fn(async () => {}) });
+    try {
+      const retry = vi.spyOn(media.music, 'retry');
+      void media.unlockAudio();
+      expect(retry).toHaveBeenCalledOnce();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('конец встречи гасит плеер до закрытия контекста встречи и бота не трогает', async () => {
+    const contexts: { close: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal('AudioContext', fakeAudioContext(contexts));
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, bot, onMode } = musicRoom();
+    const order: string[] = [];
+    const dispose = vi.spyOn(media.music, 'dispose').mockImplementation(function (this: unknown) {
+      order.push('music.dispose');
+      dispose.mockRestore();
+      media.music.dispose();
+    });
+    contexts[0]!.close.mockImplementation(async () => {
+      order.push('context.close');
+    });
+    media.applyMusic(MUSIC, true);
+    onMode('local');
+    // Сверка часов прошла и назначила следующую.
+    await vi.advanceTimersByTimeAsync(MUSIC_UNSUBSCRIBE_MS);
+    expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThanOrEqual(3);
+    bot.publication.setSubscribed.mockClear();
+    media.dispose();
+    expect(order).toEqual(['music.dispose', 'context.close']);
+    expect(media.music.state.get().mode).toBe('idle');
+    expect(media.musicMode.get()).toBe('idle');
+    // Уходящий из встречи на бота не подписывается заново.
+    expect(bot.publication.setSubscribed).not.toHaveBeenCalled();
+    // Сверка часов остановлена вместе со встречей: ни по сроку, ни по возврату вкладки.
+    vi.mocked(fetch).mockClear();
+    await vi.advanceTimersByTimeAsync(600_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).not.toHaveBeenCalled();
+    // После конца встречи ничего не оживляет плеер.
+    media.applyMusic(MUSIC, true);
+    expect(media.music.state.get().mode).toBe('idle');
+  });
+
+  /*
+    Сводка качества раз в 10 с (`rx-quality.ts`): как слушатель слышал музыку за окно. Отчёт плеера — прирост за
+    окно, а не сумма с начала встречи; спрашивается один раз на сводку.
+  */
+  describe('музыка в сводке качества', () => {
+    const summaries = (sent: ReturnType<typeof vi.fn>) =>
+      sent.mock.calls.map(([summary]) => summary as RxSummary);
+
+    it('отчёт плеера с устройства — в сводке за окно; музыки нет — поля нет', async () => {
+      const { media, polls } = pathFixture();
+      const sent = vi.fn();
+      media.onRxQuality = sent;
+      try {
+        const report = vi
+          .spyOn(media.music, 'report')
+          .mockReturnValueOnce({ mode: 'local', driftMs: 10, stalls: 1 })
+          .mockReturnValue(null);
+        await polls(6);
+        expect(report).toHaveBeenCalledOnce();
+        expect(summaries(sent)).toHaveLength(1);
+        expect(summaries(sent)[0]!.music).toEqual({ mode: 'local', driftMs: 10, stalls: 1 });
+        await polls(5);
+        expect(report).toHaveBeenCalledTimes(2);
+        expect(
+          summaries(sent)
+            .slice(1)
+            .every((summary) => !('music' in summary)),
+        ).toBe(true);
+      } finally {
+        media.dispose();
+      }
+    });
+
+    it('с устройства нельзя, а музыка во встрече есть — в сводке способ «живая дорожка»; выключили — со следующего окна поля нет', async () => {
+      const { media, polls } = pathFixture();
+      const sent = vi.fn();
+      media.onRxQuality = sent;
+      try {
+        media.applyMusic({ ...MUSIC, clock: null }, true);
+        expect(media.musicMode.get()).toBe('live');
+        await polls(6);
+        expect(summaries(sent).at(-1)?.music).toEqual({ mode: 'live', stalls: 0 });
+        // Музыку выключили посреди окна: в нём она была — сводка о ней ещё говорит.
+        media.applyMusic(undefined, true);
+        sent.mockClear();
+        await polls(5);
+        expect(summaries(sent).at(-1)?.music).toEqual({ mode: 'live', stalls: 0 });
+        sent.mockClear();
+        await polls(5);
+        expect(summaries(sent).every((summary) => !('music' in summary))).toBe(true);
+      } finally {
+        media.dispose();
+      }
+    });
+  });
+});
+
+/** Контекст звука встречи — столько, сколько трогают сессия и плеер. */
+function fakeAudioContext(made: { close: ReturnType<typeof vi.fn> }[]) {
+  const node = () => ({
+    gain: { value: 1, setTargetAtTime: vi.fn(), cancelScheduledValues: vi.fn() },
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  });
+  return class {
+    state = 'running';
+    currentTime = 0;
+    baseLatency = 0;
+    outputLatency = 0;
+    destination = {};
+    close = vi.fn(async () => {});
+    resume = vi.fn(async () => {});
+    addEventListener = vi.fn();
+    removeEventListener = vi.fn();
+    createGain = vi.fn(node);
+    createMediaElementSource = vi.fn(node);
+    constructor() {
+      made.push(this);
+    }
+  };
+}
 
 /** Превью показа: выключено в настройках — кадры не снимаются; включено — уходят командой ядра. */
 describe('превью своего показа', () => {

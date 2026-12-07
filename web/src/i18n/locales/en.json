@@ -2825,6 +2825,7 @@
         "empty": "Queue is empty",
         "paused": "Paused",
         "playing": "Playing",
+        "buffering": "Buffering",
         "starved": "Source is falling behind",
         "reconnecting": "Reconnecting music"
       },
@@ -3083,6 +3084,23 @@
       },
       "target": "{{kind}} {{ms}} ms",
       "none": "No subscribed tracks"
+    },
+    "music": {
+      "label": "Music",
+      "local": "playing from this device, drift {{ms}} ms",
+      "device": "playing from this device",
+      "live": "live track",
+      "reasons": {
+        "unsupported": "the browser can't play the file",
+        "clock": "clocks not synced with the service",
+        "no-url": "the track has no file",
+        "format": "the file won't play",
+        "stalled": "loading can't keep up",
+        "blocked": "the browser is waiting for a tap",
+        "feed": "the music service isn't responding"
+      },
+      "stalls_one": "{{count}} buffering pause",
+      "stalls_other": "{{count}} buffering pauses"
     },
     "board": {
       "label": "Whiteboard",

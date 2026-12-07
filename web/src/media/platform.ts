@@ -62,6 +62,44 @@ export function detectPlatform(signals: PlatformSignals): Platform {
   };
 }
 
+/**
+ * Рычаг поддержки: `localStorage['cord:music']` — `'local'` (файл с устройства по общим часам,
+ * `music-player.ts`) или `'live'` (живая дорожка бота). Перекрывает правило платформы в обе стороны.
+ */
+export const MUSIC_MODE_KEY = 'cord:music';
+/**
+ * Играть ли музыку с устройства там, где платформа это позволяет, без рычага.
+ *
+ * ПОКА `false` (первая выкатка, 07.12.2026): код выкатывается без смены поведения — у всех живая дорожка, как
+ * раньше, а локальный плеер включается только рычагом (`'local'`) — для зонда и проверки руками. После живого
+ * замера (задача 10 плана музыки) включается этой одной строкой.
+ */
+export const LOCAL_MUSIC_BY_DEFAULT = false;
+
+/**
+ * Можно ли играть музыку встречи с устройства (локальный плеер), а не живой дорожкой бота.
+ *
+ * Правило платформ (когда `byDefault`): ПК — браузер и оболочка Windows — да; телефон (iOS, Android и
+ * приложение Cord для него) и Mini App Telegram — нет: `<audio>` в фоне, при погашенном экране и при
+ * уснувшем контексте там не проверены, а живая дорожка держится в фоне вместе с разговором. Рычаг
+ * {@link MUSIC_MODE_KEY} перекрывает правило; недоступное хранилище — как без рычага.
+ */
+export function localMusicAllowed(
+  platform: Platform,
+  storage?: Pick<Storage, 'getItem'>,
+  byDefault: boolean = LOCAL_MUSIC_BY_DEFAULT,
+): boolean {
+  let lever: string | null = null;
+  try {
+    lever = (storage ?? globalThis.localStorage)?.getItem(MUSIC_MODE_KEY) ?? null;
+  } catch {
+    /* Хранилище закрыто (приватный режим, песочница) — рычага нет. */
+  }
+  if (lever === 'local') return true;
+  if (lever === 'live') return false;
+  return byDefault && !platform.mobile && !platform.telegram;
+}
+
 interface CapacitorProbe {
   Capacitor?: { isNativePlatform?: () => boolean };
 }

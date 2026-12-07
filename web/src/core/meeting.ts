@@ -38,6 +38,11 @@ import { t } from '../i18n';
 import { meetingEnded, meetingStarted } from './live-meetings';
 import { markJoinConnected, noteFeature, noteLeave } from './insight';
 import { IntegrationViews, activeIntegrations } from './insight-views';
+import { MusicFeed } from './music-feed';
+import { MusicApi } from './services';
+
+/** Участник на связи (или входит, или переподключается) — для ядра он во встрече. */
+const LIVE: readonly string[] = ['JOINING', 'CONNECTED', 'RECOVERING'];
 
 /** Сколько помнится замер часов: за десять минут даже неподведённые часы уходят на десятки мс. */
 const CLOCK_MEMORY = 10 * 60_000;
@@ -113,6 +118,15 @@ export class Meeting {
   readonly invite: Store<string | null>;
   readonly fileRevision = new Store(0);
   readonly media: MediaSession;
+  /**
+   * Музыка встречи — состояние службы долгим опросом (`music-feed.ts`): одно на встречу, для плеера с
+   * устройства (`media.applyMusic`) и для экрана (`ui/music/useMusic.ts`).
+   */
+  readonly music: MusicFeed;
+  /** Бот музыки во встрече, и я сам на связи: только тогда музыка звучит у этого слушателя. */
+  private musicPresent = false;
+  /** Встреча кончилась: ленте больше нечего сообщать медиа ({@link stopMusic}). */
+  private musicStopped = false;
   readonly control: ControlChannel;
   readonly uploader: Uploader;
   private refreshing = false;
@@ -161,6 +175,13 @@ export class Meeting {
       void this.resolveEnd(reason, true);
     });
     if (choices.microphoneTrack) this.media.adoptMicrophone(choices.microphoneTrack);
+    this.music = new MusicFeed(new MusicApi(admission));
+    // Каждый ответ ленты — плееру: и смена расписания, и новый адрес файла с пропуском, и молчание ленты.
+    this.subscriptions.push(
+      this.music.state.subscribe(this.syncMusic),
+      this.music.alive.subscribe(this.syncMusic),
+      this.music.failed.subscribe(this.syncMusic),
+    );
     // Сводка приёма раз в 10 с — в метры ядра; отказ ядра (предел, обновление) ничего не меняет.
     this.media.onRxQuality = (summary) => void this.api.quality(summary).catch(() => {});
     this.control = new ControlChannel(this.api, this.accept, this.event, this.resolveRevocation);
@@ -355,6 +376,8 @@ export class Meeting {
     // музыке право отстать на секунду, а разговору — нет.
     this.media.setServiceParticipants(
       snapshot.participants.filter((person) => person.service).map((person) => person.id),
+      // Боты музыки — отдельно: пока музыка с устройства, молчит любой из них (и вошедший под новым номером).
+      snapshot.participants.filter((person) => person.service === 'music').map((person) => person.id),
     );
     this.media.setRecoveringPeople(
       snapshot.participants.filter((person) => person.status === 'RECOVERING').map((person) => person.id),
@@ -365,9 +388,7 @@ export class Meeting {
       snapshot.participants
         .filter(
           (person) =>
-            person.id !== this.admission.participantId &&
-            !person.service &&
-            ['JOINING', 'CONNECTED', 'RECOVERING'].includes(person.status),
+            person.id !== this.admission.participantId && !person.service && LIVE.includes(person.status),
         )
         .map((person) => parseDecodes(person.decodes)),
     );
@@ -392,12 +413,12 @@ export class Meeting {
       return;
     }
     this.reportDecodes(self);
+    this.setMusicPresent(
+      LIVE.includes(self.status) &&
+        snapshot.participants.some((person) => person.service === 'music' && LIVE.includes(person.status)),
+    );
     if (self.status !== 'WAITING') this.settlePresentation();
-    if (
-      ['JOINING', 'CONNECTED', 'RECOVERING'].includes(self.status) &&
-      this.media.state.get().status === 'idle'
-    )
-      void this.media.start();
+    if (LIVE.includes(self.status) && this.media.state.get().status === 'idle') void this.media.start();
   };
   /** Набор кодеков уже ушёл (или ушёл бы) в этот вход — один раз на вход. */
   private decodesReported = false;
@@ -407,8 +428,7 @@ export class Meeting {
    * набора ещё не знает. Старое ядро команды не знает — отказ ничего не меняет: прикроет запасной кодек.
    */
   private reportDecodes(self: Snapshot['participants'][number]) {
-    if (this.decodesReported || self.decodes || !['JOINING', 'CONNECTED', 'RECOVERING'].includes(self.status))
-      return;
+    if (this.decodesReported || self.decodes || !LIVE.includes(self.status)) return;
     this.decodesReported = true;
     void decodableCodecs(currentPlatform().mobile)
       .then((codecs) =>
@@ -793,6 +813,36 @@ export class Meeting {
     // Закрыл свой каталог — сцена свободна: ждавший показ встаёт крупно сразу, а не со следующим снимком (R183).
     if (!provider) this.settlePresentation();
   }
+  /** Бот музыки во встрече и я на связи — лента идёт; иначе молчит, а плеер с устройства гаснет. */
+  private setMusicPresent(present: boolean) {
+    const changed = present !== this.musicPresent;
+    // Сперва — своё: остановка ленты сбрасывает её неудачи (`failed`), и подписчик уже должен знать, что
+    // музыки у меня нет, — иначе плееру на миг ушло бы прежнее состояние как живое.
+    this.musicPresent = present;
+    this.music.setPresent(present);
+    if (changed) this.syncMusic();
+  }
+  /**
+   * Состояние музыки — медиа. Музыки у меня нет (бот ушёл, я не на связи) — `undefined`: плеер гаснет сразу,
+   * последнее состояние ленты ему уже не указ. Лента не отвечает — плеер узнаёт с первой неудачи (`failed`), а
+   * не через 15 с (`alive`): у плеера свой срок тишины, и два подряд дали бы полминуты музыки вслепую.
+   */
+  private syncMusic = () => {
+    if (this.disposed || this.ended.get() || this.musicStopped) return;
+    this.media.applyMusic(
+      this.musicPresent ? this.music.state.get() : undefined,
+      this.music.alive.get() && !this.music.failed.get(),
+    );
+  };
+  /**
+   * Конец встречи и разборка: лента молчит. Плеер гасит `media.dispose()` следом — первым делом и бота не
+   * трогая; `applyMusic(undefined)` здесь вернул бы боту громкость и подписку за миг до отключения комнаты.
+   * Остановка ленты сбрасывает её неудачи — плееру это уже не передаётся.
+   */
+  private stopMusic() {
+    this.musicStopped = true;
+    this.music.dispose();
+  }
   private tellDeafened = () => {
     if (this.disposed) return;
     void this.command('self.deafen', String(this.media.deafened.get())).catch(() => {
@@ -840,6 +890,7 @@ export class Meeting {
     this.sounds.dispose();
     this.notifier.dispose();
     this.report();
+    this.stopMusic();
     this.media.dispose();
     this.ended.set(reason);
     clearInterval(this.syncTimer);
@@ -892,6 +943,7 @@ export class Meeting {
     this.control.dispose();
     this.sounds.dispose();
     this.notifier.dispose();
+    this.stopMusic();
     this.media.dispose();
     this.subscriptions.forEach((fn) => fn());
     void this.uploader.pause();

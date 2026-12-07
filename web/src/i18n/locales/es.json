@@ -2855,6 +2855,7 @@
         "empty": "La cola está vacía",
         "paused": "En pausa",
         "playing": "Reproduciendo",
+        "buffering": "Cargando",
         "starved": "La fuente no da abasto",
         "reconnecting": "Reconectando la música"
       },
@@ -3115,6 +3116,24 @@
       },
       "target": "{{kind}} {{ms}} ms",
       "none": "No hay pistas suscritas"
+    },
+    "music": {
+      "label": "Música",
+      "local": "se reproduce desde el dispositivo, desfase de {{ms}} ms",
+      "device": "se reproduce desde el dispositivo",
+      "live": "pista en directo",
+      "reasons": {
+        "unsupported": "el navegador no puede reproducir el archivo",
+        "clock": "relojes sin sincronizar con el servicio",
+        "no-url": "la canción no tiene archivo",
+        "format": "el archivo no se reproduce",
+        "stalled": "la carga no da abasto",
+        "blocked": "el navegador espera un toque",
+        "feed": "el servicio de música no responde"
+      },
+      "stalls_one": "{{count}} pausa de carga",
+      "stalls_many": "{{count}} pausas de carga",
+      "stalls_other": "{{count}} pausas de carga"
     },
     "board": {
       "label": "Pizarra",

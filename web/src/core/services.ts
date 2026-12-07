@@ -1,7 +1,8 @@
 import { ApiError, request } from '../api/client';
 import type { Admission } from '../api/types';
 import { t as translate, type Translate } from '../i18n';
-import { CATALOG_TIMEOUT } from './cinema/reach';
+import { CATALOG_TIMEOUT, within } from './cinema/reach';
+import { clientHeaders } from './client-kind';
 
 /** Откуда трек в очереди. YouTube и SoundCloud — площадки без аккаунта (E06-B, T18). */
 export type MusicSource = 'upload' | 'telegram' | 'yandex' | 'youtube' | 'soundcloud';
@@ -46,6 +47,26 @@ export interface PlatformTrack {
   available: boolean;
   source: 'youtube' | 'soundcloud';
 }
+/**
+ * Общие часы музыки: место `position` (с) звучит в момент `anchor` (мс по часам службы,
+ * `core/server-clock.ts`); на паузе место стоит на `position`. `url` — файл трека с пропуском в адресе
+ * (`null` — файла нет, музыка идёт живой дорожкой бота), `next` — следующий трек для подгрузки заранее.
+ */
+/**
+ * Фора службы (`playback.LEAD_MS`): старт она назначает на столько вперёд, а издатель звучит сразу — с места,
+ * которое общие часы покажут через неё (`music.py`, `resume_at`). Поэтому его отчёты о месте (`position`) идут
+ * впереди часов на эту величину, а сами часы — примерно то, что слышит слушатель живой дорожки: фору съедают
+ * запас издателя (0,5 с) и буфер слушателя (0,6 с).
+ */
+export const MUSIC_LEAD_MS = 1500;
+export interface MusicClock {
+  trackId: string;
+  position: number;
+  anchor: number;
+  paused: boolean;
+  url: string | null;
+  next: { trackId: string; url: string } | null;
+}
 export interface MusicState {
   roomId: string;
   enabled: boolean;
@@ -59,6 +80,8 @@ export interface MusicState {
   queue: MusicTrack[];
   /** Есть ли куда вернуться кнопкой «назад» (`previous`): служба помнит сыгранные треки. */
   previous?: boolean;
+  /** Часы играющего трека; служба постарше поля не шлёт, без трека и у выключенной музыки — `null`. */
+  clock?: MusicClock | null;
 }
 export interface ServiceCatalog {
   services: { id: string; name: string; description: string }[];
@@ -115,13 +138,40 @@ export const servicesApi = {
   /** Без заголовка входа: пропуск здесь — `initData`, подписанная токеном бота. */
   telegramEnter: (initData: string) =>
     request<TelegramEntry>('/services/telegram/webapp/enter', post({ initData })),
+  /**
+   * Часы службы, мс эпохи. Срок короткий: ответ, шедший дольше, для сверки часов уже не годится
+   * (`core/server-clock.ts`). Мимо `request`, как счёт ошибок в `api/client.ts`: сверка — фоновая
+   * серия из семи запросов, и её неудача человеку не видна — в последние ошибки поддержки она не
+   * пишется. Отказ несёт код ответа: по 404 часы узнают службу, выпущенную до них.
+   */
+  time: async (): Promise<{ now: number }> => {
+    const response = await fetch('/api/v1/services/time', {
+      signal: AbortSignal.timeout(3000),
+      headers: clientHeaders(),
+    });
+    if (!response.ok) throw new ApiError(response.status, 'REQUEST_FAILED', String(response.status));
+    return (await response.json()) as { now: number };
+  },
 };
+/** Срок запроса состояния музыки, который службе ждать не велено (первый запрос ленты встречи). */
+const MUSIC_ANSWER_MS = 15_000;
 export class MusicApi {
   private base: string;
   constructor(private admission: Admission) {
     this.base = `/services/rooms/${admission.roomId}`;
   }
-  state = () => request<MusicState>(`${this.base}/music`, {}, this.admission.credential);
+  /**
+   * Состояние музыки. С `wait` — долгий опрос: служба отвечает, когда ревизия уйдёт дальше `after`, или
+   * через `seconds` секунд тем же состоянием; браузер ждёт на пять секунд дольше — на дорогу, но не меньше
+   * `MUSIC_ANSWER_MS`: первый запрос ленты (`seconds: 0`) на медленной сети не должен обрываться через 5 с.
+   * Служба постарше параметров не знает и отвечает сразу.
+   */
+  state = (wait?: { after: number; seconds: number; signal: AbortSignal }) =>
+    request<MusicState>(
+      wait ? `${this.base}/music?after=${wait.after}&wait=${wait.seconds}` : `${this.base}/music`,
+      wait ? { signal: within(Math.max(MUSIC_ANSWER_MS, (wait.seconds + 5) * 1000), wait.signal) } : {},
+      this.admission.credential,
+    );
   enable = () =>
     request<MusicState>(
       `${this.base}/music/enable`,

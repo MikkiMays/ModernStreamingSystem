@@ -6,6 +6,8 @@ import { readPreferences, type Preferences } from '../core/preferences';
 import { Store } from '../core/store';
 import { ApiError } from '../api/client';
 import { Services } from './Services';
+import { MusicFeed } from '../core/music-feed';
+import { MusicApi } from '../core/services';
 
 /*
   Доска из «Интеграций» (R164, владелец 01.11.2026: «при нажатии на whiteboard нужно подтверждение как и
@@ -47,6 +49,10 @@ function meetingWith(can: string[]) {
   });
   const meeting = {
     admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+    // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
+    music: new MusicFeed(
+      new MusicApi({ roomId: 'room', participantId: 'self', credential: 'token' } as Meeting['admission']),
+    ),
     snapshot,
     ended: new Store<string | null>(null),
     media: {

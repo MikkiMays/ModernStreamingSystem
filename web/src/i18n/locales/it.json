@@ -2855,6 +2855,7 @@
         "empty": "La coda è vuota",
         "paused": "In pausa",
         "playing": "In riproduzione",
+        "buffering": "Caricamento",
         "starved": "La sorgente non sta al passo",
         "reconnecting": "Riconnessione della musica"
       },
@@ -3115,6 +3116,24 @@
       },
       "target": "{{kind}} {{ms}} ms",
       "none": "Nessuna traccia sottoscritta"
+    },
+    "music": {
+      "label": "Musica",
+      "local": "in riproduzione dal dispositivo, scarto {{ms}} ms",
+      "device": "in riproduzione dal dispositivo",
+      "live": "traccia dal vivo",
+      "reasons": {
+        "unsupported": "il browser non sa riprodurre il file",
+        "clock": "orologi non sincronizzati con il servizio",
+        "no-url": "il brano non ha un file",
+        "format": "il file non si riproduce",
+        "stalled": "il caricamento non sta al passo",
+        "blocked": "il browser attende un tocco",
+        "feed": "il servizio musicale non risponde"
+      },
+      "stalls_one": "{{count}} pausa di caricamento",
+      "stalls_many": "{{count}} pause di caricamento",
+      "stalls_other": "{{count}} pause di caricamento"
     },
     "board": {
       "label": "Lavagna",

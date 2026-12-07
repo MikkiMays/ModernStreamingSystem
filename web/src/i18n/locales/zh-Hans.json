@@ -2795,6 +2795,7 @@
         "empty": "队列为空",
         "paused": "已暂停",
         "playing": "正在播放",
+        "buffering": "正在缓冲",
         "starved": "音源跟不上",
         "reconnecting": "正在重新连接音乐"
       },
@@ -3051,6 +3052,22 @@
       },
       "target": "{{kind}} {{ms}} 毫秒",
       "none": "没有已订阅的轨道"
+    },
+    "music": {
+      "label": "音乐",
+      "local": "从本设备播放，偏差 {{ms}} 毫秒",
+      "device": "从本设备播放",
+      "live": "实时轨道",
+      "reasons": {
+        "unsupported": "浏览器无法播放该文件",
+        "clock": "未与服务同步时钟",
+        "no-url": "该曲目没有文件",
+        "format": "文件无法播放",
+        "stalled": "加载跟不上",
+        "blocked": "浏览器在等待点击",
+        "feed": "音乐服务没有响应"
+      },
+      "stalls_other": "缓冲暂停 {{count}} 次"
     },
     "board": {
       "label": "白板",

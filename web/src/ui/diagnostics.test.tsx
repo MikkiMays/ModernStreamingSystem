@@ -58,7 +58,20 @@ vi.mock('../media/diagnostics', () => ({
 }));
 
 import Diagnostics from './Diagnostics';
+import type { MusicPlayerState } from '../media/music-player';
 import { nodeProbe } from '../media/node-probe';
+
+/** Плеер музыки с устройства молчит. */
+const PLAYER: MusicPlayerState = {
+  mode: 'idle',
+  buffering: false,
+  fallback: null,
+  needsGesture: false,
+  driftMs: null,
+  driftAvgMs: null,
+  stalls: 0,
+  aheadS: 0,
+};
 
 afterEach(cleanup);
 
@@ -77,6 +90,10 @@ function fakeMeeting(tracks: unknown[] = []) {
       cameraHealReport: () => ({}),
       playoutTargets: () => [{ kind: 'media', targetMs: 600 }],
       returnToLive: vi.fn(),
+      // Музыки во встрече нет: строки «Музыка» и строки отчёта о ней — тоже.
+      musicMode: new Store('idle'),
+      music: { state: new Store(PLAYER) },
+      musicClockEstimate: () => null,
       codecInfo: (source: string) =>
         source === 'camera'
           ? {
@@ -317,5 +334,101 @@ describe('«Диагностика»', () => {
       'video/AV1 · level-idx=5;profile=0;tier=0 · L1T3 · hw · MediaFoundationVideoEncodeAccelerator',
     );
     expect(text).toContain('encode 3.2 ms');
+  });
+
+  /*
+    Музыка по общим часам: как этот слушатель её слышит — с устройства (расхождение с общим местом, подгрузки)
+    или живой дорожкой бота и почему. В отчёте — латиницей, без перевода, как остальные строки.
+  */
+  describe('музыка', () => {
+    const withMusic = (
+      mode: 'idle' | 'local' | 'live',
+      player: Partial<MusicPlayerState>,
+      clock: { offset: number; rtt: number } | null = null,
+    ) => {
+      const meeting = fakeMeeting();
+      Object.assign((meeting as unknown as { media: Record<string, unknown> }).media, {
+        musicMode: new Store(mode),
+        music: { state: new Store({ ...PLAYER, ...player }) },
+        musicClockEstimate: () => clock && { ...clock, at: 0 },
+      });
+      return meeting;
+    };
+    const row = () => screen.getByText('Музыка', { selector: 'dt' }).nextElementSibling;
+    const copied = async () => {
+      const writeText = vi.fn(async (_text: string) => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать отчёт о звонке' }));
+      await screen.findByText('Отчёт скопирован — его можно вставить в обращение');
+      return writeText.mock.calls[0]![0];
+    };
+
+    it('с устройства: расхождение (сглаженное, по модулю) и подгрузки; в отчёте — запас и часы', async () => {
+      render(
+        <Diagnostics
+          meeting={withMusic(
+            'local',
+            { mode: 'local', driftMs: -4, driftAvgMs: -3.2, stalls: 2, aheadS: 24.4 },
+            { offset: -12.3, rtt: 38.4 },
+          )}
+          onClose={vi.fn()}
+          onHelp={vi.fn()}
+          onReport={vi.fn()}
+        />,
+      );
+      expect(row()).toHaveTextContent('играет с устройства, расхождение 3 мс · подгрузок: 2');
+      // В отчёте расхождение со знаком: минус — отстаёт от общего места.
+      expect(await copied()).toContain('music: local drift=-3ms stalls=2 ahead=24s clock=-12ms/38ms');
+    });
+
+    it('с устройства, расхождения ещё нет — без числа; часы не сверены — n/a', async () => {
+      render(
+        <Diagnostics
+          meeting={withMusic('local', { mode: 'local' })}
+          onClose={vi.fn()}
+          onHelp={vi.fn()}
+          onReport={vi.fn()}
+        />,
+      );
+      expect(row()).toHaveTextContent(/^играет с устройства · подгрузок: 0$/);
+      expect(await copied()).toContain('music: local drift=n/a stalls=0 ahead=0s clock=n/a');
+    });
+
+    it('живая дорожка после отката — причина словами; в отчёте — причина латиницей', async () => {
+      render(
+        <Diagnostics
+          meeting={withMusic('live', { mode: 'live', fallback: 'stalled', stalls: 3 })}
+          onClose={vi.fn()}
+          onHelp={vi.fn()}
+          onReport={vi.fn()}
+        />,
+      );
+      expect(row()).toHaveTextContent('живая дорожка · загрузка не успевает · подгрузок: 3');
+      expect(await copied()).toContain('music: live (stalled) stalls=3 clock=n/a');
+    });
+
+    it('лента молчит — своя причина (feed)', () => {
+      render(
+        <Diagnostics
+          meeting={withMusic('live', { mode: 'live', fallback: 'feed' })}
+          onClose={vi.fn()}
+          onHelp={vi.fn()}
+          onReport={vi.fn()}
+        />,
+      );
+      expect(row()).toHaveTextContent(/^живая дорожка · служба музыки не отвечает$/);
+    });
+
+    it('с устройства нельзя — просто живая дорожка; музыки нет — ни строки, ни отчёта о ней', async () => {
+      render(
+        <Diagnostics meeting={withMusic('live', {})} onClose={vi.fn()} onHelp={vi.fn()} onReport={vi.fn()} />,
+      );
+      expect(row()).toHaveTextContent(/^живая дорожка$/);
+      expect(await copied()).toMatch(/^music: live clock=n\/a$/m);
+      cleanup();
+      render(<Diagnostics meeting={fakeMeeting()} onClose={vi.fn()} onHelp={vi.fn()} onReport={vi.fn()} />);
+      expect(screen.queryByText('Музыка', { selector: 'dt' })).toBeNull();
+      expect(await copied()).not.toContain('music:');
+    });
   });
 });

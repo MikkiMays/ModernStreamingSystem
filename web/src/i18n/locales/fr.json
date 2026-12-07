@@ -2855,6 +2855,7 @@
         "empty": "File vide",
         "paused": "En pause",
         "playing": "En lecture",
+        "buffering": "Chargement",
         "starved": "La source ne suit pas",
         "reconnecting": "Reconnexion de la musique"
       },
@@ -3115,6 +3116,24 @@
       },
       "target": "{{kind}} {{ms}} ms",
       "none": "Aucune piste suivie"
+    },
+    "music": {
+      "label": "Musique",
+      "local": "lecture depuis l'appareil, décalage {{ms}} ms",
+      "device": "lecture depuis l'appareil",
+      "live": "piste en direct",
+      "reasons": {
+        "unsupported": "le navigateur ne sait pas lire le fichier",
+        "clock": "horloges non synchronisées avec le service",
+        "no-url": "le titre n'a pas de fichier",
+        "format": "le fichier ne se lit pas",
+        "stalled": "le chargement ne suit pas",
+        "blocked": "le navigateur attend un clic",
+        "feed": "le service de musique ne répond pas"
+      },
+      "stalls_one": "{{count}} pause de chargement",
+      "stalls_many": "{{count}} pauses de chargement",
+      "stalls_other": "{{count}} pauses de chargement"
     },
     "board": {
       "label": "Tableau blanc",

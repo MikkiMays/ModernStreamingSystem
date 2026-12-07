@@ -11,62 +11,117 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { coverUrl, musicSourceName, type MusicSource, type MusicState } from '../core/services';
+import {
+  coverUrl,
+  MUSIC_LEAD_MS,
+  musicSourceName,
+  type MusicSource,
+  type MusicState,
+} from '../core/services';
 import type { Translate } from '../i18n';
 import { paint } from './brands';
 import { IconButton, Slider } from './kit';
 import { MusicCover } from './MusicCover';
-import { afterPrevious, afterSkip, formatDuration, playbackPosition } from './music-playback';
+import {
+  afterPrevious,
+  afterSkip,
+  followClock,
+  formatDuration,
+  legacyNeedle,
+  needlePosition,
+  type NeedleAnchor,
+} from './music-playback';
 import { sourceBrand, sourceIcon } from './music-platforms';
 
 export type PlayerAction = 'play' | 'pause' | 'skip' | 'previous' | 'shuffle' | 'repeat';
 
+/**
+ * Как этот слушатель слышит музыку: способ (`MediaSession.musicMode`: `local` — файл с устройства по общим
+ * часам, `live` — живая дорожка бота, `idle` — музыки нет) и подгружается ли файл (`MediaSession.music`).
+ */
+export interface MusicHearing {
+  mode: 'idle' | 'local' | 'live';
+  buffering: boolean;
+}
+
+/** Музыка у этого слушателя играет с устройства, а не живой дорожкой бота. */
+const fromDevice = (local: MusicHearing | undefined): local is MusicHearing => local?.mode === 'local';
+
 /** Что сейчас со звуком — словами. «Играет» — только когда звук и правда идёт. */
-export function playerStatus(t: Translate, state: MusicState): string {
+export function playerStatus(t: Translate, state: MusicState, local?: MusicHearing): string {
   const current = state.queue[0];
+  const device = fromDevice(local);
   // Голодающий источник и переподключение издателя (R09/R04) на слух — тишина, и подпись обязана это
-  // говорить, а не «Играет».
+  // говорить, а не «Играет». Слушатель, у которого музыка играет с устройства, их не слышит: бот у него молчит.
   if (state.status === 'connecting') return t(($) => $.music.player.status.connecting);
-  if (state.status === 'reconnecting') return t(($) => $.music.player.status.reconnecting);
+  if (state.status === 'reconnecting' && !device) return t(($) => $.music.player.status.reconnecting);
   if (!current) return t(($) => $.music.player.status.empty);
   if (state.paused) return t(($) => $.music.player.status.paused);
-  if (state.status === 'starved') return t(($) => $.music.player.status.starved);
+  // Файлу с устройства не хватает данных: у этого слушателя тишина, у остальных музыка идёт.
+  if (device && local.buffering) return t(($) => $.music.player.status.buffering);
+  if (state.status === 'starved' && !device) return t(($) => $.music.player.status.starved);
   return t(($) => $.music.player.status.playing);
 }
 
-/** Звук идёт прямо сейчас: есть трек, служба играет и не на паузе. */
-export function soundsNow(state: MusicState): boolean {
+/**
+ * Звук идёт прямо сейчас: есть трек и не пауза; у живой дорожки — служба играет, у файла с устройства — он не
+ * подгружается (что с издателем, такой слушатель не слышит).
+ */
+export function soundsNow(state: MusicState, local?: MusicHearing): boolean {
+  if (fromDevice(local)) return !!state.queue[0] && !state.paused && !local.buffering;
   return !!state.queue[0] && state.status === 'playing' && !state.paused;
 }
 
+/** Чем считать иглу: запас буфера живой дорожки, способ слушателя и общие часы службы. */
+export interface PlaybackClocks {
+  /** На сколько миллисекунд мы слышим живую дорожку позже издателя (`MediaSession.musicPlayoutMs`). */
+  behind?: () => number;
+  local?: MusicHearing;
+  /** Время службы по общим часам, мс (`MediaSession.musicClockNow`); `null` — не сверены. */
+  clockNow?: () => number | null;
+}
+
 /**
- * Игла трека с ходом времени между опросами: опрос отдаёт позицию раз в две секунды, а игла идёт
- * плавно. `behind` — на сколько мы слышим музыку позже издателя (`MediaSession.musicPlayoutMs`): игла
- * совпадает со звуком, а не с тем, что издатель уже отправил.
+ * Игла трека с ходом времени между ответами службы. Есть общие часы (`state.clock`) и они сверены — место по
+ * часам, одно у всех слушателей (`needlePosition`): и с устройства, и у живой дорожки — часы уже учитывают её
+ * запас (`MUSIC_LEAD_MS`), вычитать его ещё раз нельзя. Иначе — позиция из ответа плюс прошедшее
+ * (`legacyNeedle`): лента отвечает только на перемены (долгий опрос), позиция в ответе бывает и 20-секундной
+ * давности, а игла идёт плавно. `behind` — на сколько мы слышим живую дорожку позже издателя у службы без часов:
+ * игла совпадает со звуком, а не с тем, что издатель уже отправил (R03).
+ *
+ * Время читается здесь же, в отрисовке, а такт раз в 250 мс её только будит: часы службы и машины — одного
+ * кадра. Отсчёт без часов — в `ref`: он переживает кадры и продолжает с места, которое игла показала по часам.
  */
-export function usePlayback(state: MusicState, behind?: () => number) {
+export function usePlayback(state: MusicState, { behind, local, clockNow }: PlaybackClocks = {}) {
   const current = state.queue[0];
-  const playing = soundsNow(state);
-  const [now, setNow] = useState(Date.now);
-  // Опрос отдаёт новый объект каждые две секунды, даже когда ничего не сдвинулось. Привязка
-  // к самой позиции, а не к тождеству объекта, не даёт отсчёту начинаться заново — и делает
-  // эту переустановку безвредной, когда React рисует дважды.
-  const anchor = useRef({ position: state.position, trackId: current?.id, at: Date.now() });
-  if (anchor.current.position !== state.position || anchor.current.trackId !== current?.id)
-    anchor.current = { position: state.position, trackId: current?.id, at: Date.now() };
+  const playing = soundsNow(state, local);
+  const clock = state.clock ?? null;
+  // По часам игла идёт, пока трек идёт по расписанию службы, — и пока у этого слушателя файл подгружается.
+  const moving = playing || (!!clock && !clock.paused);
+  const [, setFrame] = useState(0);
   useEffect(() => {
-    setNow(Date.now());
-    if (!playing) return;
-    const timer = setInterval(() => setNow(Date.now()), 250);
+    if (!moving) return;
+    const timer = setInterval(() => setFrame((frame) => frame + 1), 250);
     return () => clearInterval(timer);
-  }, [playing, current?.id]);
-  return playbackPosition(
-    anchor.current,
-    now,
+  }, [moving, current?.id]);
+  const anchor = useRef<NeedleAnchor | null>(null);
+  const now = Date.now();
+  const legacy = legacyNeedle(anchor.current, {
+    served: state.position,
+    trackId: current?.id,
     playing,
-    current?.duration ?? state.position,
-    playing ? (behind?.() ?? 0) : 0,
-  );
+    now,
+    limit: current?.duration ?? state.position,
+    // Что вычесть из позиции издателя, чтобы попасть на слышимое. У службы с часами (ключ `clock`) он идёт впереди
+    // часов на фору службы, а часы уже учитывают запас живой дорожки: вычитается фора — и конец сверки часов иглу
+    // не сдвигает. У службы постарше — запас буфера приёма (R03). Нужен и на паузе: отсчёт берёт показанное место.
+    behindMs: 'clock' in state ? MUSIC_LEAD_MS : (behind?.() ?? 0),
+  });
+  const serverNow = clock ? (clockNow?.() ?? null) : null;
+  const position = needlePosition(state, serverNow, legacy.position);
+  const timed = !!clock && serverNow !== null && clock.trackId === current?.id;
+  anchor.current = timed ? followClock(legacy.anchor, position, now, !clock.paused) : legacy.anchor;
+  return position;
 }
 
 /**
@@ -90,6 +145,8 @@ export function MusicPlayer({
   onCommand,
   onSeek,
   behind,
+  local,
+  clockNow,
 }: {
   state: MusicState;
   canUse: boolean;
@@ -97,15 +154,19 @@ export function MusicPlayer({
   onVolume: (value: number) => void;
   onCommand: (action: PlayerAction, extra?: { enabled?: boolean }, patch?: Partial<MusicState>) => void;
   onSeek: (position: number) => void;
-  /** На сколько миллисекунд мы слышим музыку позже издателя. */
+  /** На сколько миллисекунд мы слышим живую дорожку позже издателя. */
   behind?: () => number;
+  /** Как этот слушатель слышит музыку: с устройства или живой дорожкой, подгружается ли файл. */
+  local?: MusicHearing;
+  /** Время службы по общим часам, мс; `null` — не сверены. */
+  clockNow?: () => number | null;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const current = state.queue[0];
-  const playing = soundsNow(state);
+  const playing = soundsNow(state, local);
   const [dragging, setDragging] = useState<number | null>(null);
-  const position = usePlayback(state, behind);
+  const position = usePlayback(state, { behind, local, clockNow });
   const commit = (value: number) => {
     setDragging(null);
     onSeek(value);
@@ -148,10 +209,10 @@ export function MusicPlayer({
                 {playing ? (
                   <>
                     <Equalizer />
-                    <span className="music-now__said">{playerStatus(t, state)}</span>
+                    <span className="music-now__said">{playerStatus(t, state, local)}</span>
                   </>
                 ) : (
-                  playerStatus(t, state)
+                  playerStatus(t, state, local)
                 )}
               </span>
             </span>

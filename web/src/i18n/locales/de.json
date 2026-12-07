@@ -2825,6 +2825,7 @@
         "empty": "Warteschlange leer",
         "paused": "Pausiert",
         "playing": "Spielt",
+        "buffering": "Wird geladen",
         "starved": "Quelle kommt nicht nach",
         "reconnecting": "Musik wird neu verbunden"
       },
@@ -3083,6 +3084,23 @@
       },
       "target": "{{kind}} {{ms}} ms",
       "none": "Keine abonnierten Spuren"
+    },
+    "music": {
+      "label": "Musik",
+      "local": "spielt vom Gerät, Abweichung {{ms}} ms",
+      "device": "spielt vom Gerät",
+      "live": "Live-Spur",
+      "reasons": {
+        "unsupported": "der Browser kann die Datei nicht abspielen",
+        "clock": "Uhren nicht mit dem Dienst abgeglichen",
+        "no-url": "der Titel hat keine Datei",
+        "format": "die Datei lässt sich nicht abspielen",
+        "stalled": "das Laden kommt nicht nach",
+        "blocked": "der Browser wartet auf einen Klick",
+        "feed": "der Musikdienst antwortet nicht"
+      },
+      "stalls_one": "{{count}} Ladepause",
+      "stalls_other": "{{count}} Ladepausen"
     },
     "board": {
       "label": "Whiteboard",
