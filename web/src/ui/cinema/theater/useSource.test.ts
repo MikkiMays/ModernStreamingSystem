@@ -292,7 +292,8 @@ describe('useSource: адрес потока', () => {
 /*
   Замер 07.12.2026: у Twitch новый запрос главного плейлиста — новый сеанс и новый преролл (≈ 30 с рекламы).
   Служба держит один сеанс эфира на комнату: `refresh: false` — тот же сеанс под свежей подписью, `refresh: true`
-  — новый. Эфир просит новый сеанс, только когда тот же уже не помог; записи — как прежде.
+  — новый. Эфир площадки с удержанием сеанса (`HOLDS_SESSION`) просит новый сеанс, только когда тот же уже не
+  помог; записи и эфиры остальных площадок — как прежде.
 */
 describe('useSource: эфир — тем же сеансом площадки', () => {
   const channel = watch({ provider: 'twitch', kind: 'channel', contentId: 'somechannel' });
@@ -389,6 +390,53 @@ describe('useSource: эфир — тем же сеансом площадки', 
       expect.objectContaining({ refresh: true }),
     );
     expect(hook.result.current.source?.url).toBe('/cinema/playlist?sig=live-2');
+  });
+
+  describe('эфир площадки без удержания сеанса (YouTube) — как прежде', () => {
+    const stream = watch({ kind: 'channel', contentId: 'UCstream' });
+    const youtube = (patch: Partial<CinemaSource> = {}) =>
+      source({ contentId: 'UCstream', duration: null, live: true, ...patch });
+
+    it('scheduled renewal asks a new address', async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const { resolve } = setup(youtube({ expiresAt: NOW + 10 * 60 * 1000 }), stream);
+      await flush();
+      resolve.mockResolvedValueOnce(youtube());
+      await act(async () => {
+        vi.advanceTimersByTime(9 * 60 * 1000);
+      });
+      expect(resolve).toHaveBeenLastCalledWith('youtube', 'UCstream', 'channel', {
+        adaptive: false,
+        refresh: true,
+        signal: expect.any(AbortSignal),
+      });
+    });
+
+    it('first 403/410 asks a new address at once', async () => {
+      const { hook, resolve } = setup(youtube(), stream);
+      await flush();
+      resolve.mockResolvedValueOnce(youtube({ url: '/cinema/playlist?sig=2' }));
+      await act(async () => void hook.result.current.expired());
+      expect(resolve).toHaveBeenLastCalledWith('youtube', 'UCstream', 'channel', {
+        adaptive: true,
+        refresh: true,
+        signal: expect.any(AbortSignal),
+      });
+    });
+
+    it('first reopen asks a new address at once', async () => {
+      const { hook, resolve } = setup(youtube(), stream);
+      await flush();
+      resolve.mockResolvedValueOnce(youtube({ url: '/cinema/playlist?sig=2' }));
+      await act(async () => void hook.result.current.recover(true));
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(resolve).toHaveBeenLastCalledWith(
+        'youtube',
+        'UCstream',
+        'channel',
+        expect.objectContaining({ refresh: true }),
+      );
+    });
   });
 
   it('reopen of a recording asks a new address at once', async () => {
