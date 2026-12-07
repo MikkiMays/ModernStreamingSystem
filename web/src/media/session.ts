@@ -559,7 +559,7 @@ export class MediaSession {
   readonly audio = new AudioWaker(this.audioContext);
   /** Голос — в оба уха, как бы его ни прислали (R113, `downmix.ts`). */
   private downmix = new SpeechDownmix(this.audioContext);
-  /** Общие часы службы для музыки (`core/server-clock.ts`): сверка — с первыми часами в состоянии, до конца встречи. */
+  /** Общие часы службы для музыки (`core/server-clock.ts`): сверка — с часами в состоянии, пока музыка включена. */
   private musicClock = new ServerClock();
   /**
    * Музыка встречи с устройства (`music-player.ts`): файл по HTTPS, место — по общим часам. Один плеер на
@@ -570,8 +570,15 @@ export class MediaSession {
     context: this.audioContext,
     serverNow: () => this.musicClock.now(),
     resync: () => this.musicClock.resync(),
+    refreshFeed: () => this.refreshMusicFeed?.() ?? null,
     onMode: (mode) => this.musicModeChanged(mode),
   });
+  /**
+   * «Спроси службу музыки сейчас» — встреча подключает свою ленту (`MusicFeed.kick`). Зовёт плеер, заметив сон
+   * машины: запрос ленты, начатый до сна, мог повиснуть на мёртвом соединении. Промис исполняется со следующим
+   * ответом ленты.
+   */
+  refreshMusicFeed: (() => Promise<boolean>) | null = null;
   /**
    * Как этот слушатель слышит музыку: `idle` — музыки во встрече нет; `local` — с устройства, бот заглушён;
    * `live` — живой дорожкой бота (платформа не та, рычаг `live`, откат плеера, служба постарше).
@@ -1625,8 +1632,8 @@ export class MediaSession {
    * Часы идут плееру, только если музыка с устройства разрешена (`localMusicAllowed`) и включена; иначе
    * музыка — живой дорожкой, как раньше. Сверка со службой — у всех слушателей с первыми часами в состоянии:
    * по ним идёт игла трека и у живой дорожки (`ui/music-playback.ts`, `needlePosition`), а с долгим опросом
-   * без часов она поправлялась бы раз в 20 с. Цена — семь маленьких запросов `/services/time` раз в пять минут;
-   * у слушателя без плеера и при отказах службы не чаще (`ServerClock.start('needle')`).
+   * без часов она поправлялась бы раз в 20 с. Цена — семь маленьких запросов `/services/time` раз в пять минут,
+   * пока музыка включена; у слушателя без плеера и при отказах службы не чаще (`ServerClock.start('needle')`).
    */
   applyMusic(state: MusicState | undefined, feedAlive: boolean) {
     if (this.disposed) return;
@@ -1637,7 +1644,10 @@ export class MediaSession {
     if (this.playerLocal && bot !== this.mutedBot) this.setLocalMusic(bot);
     this.syncMusicGain();
     // Плееру с устройства — точные часы (повтор через полминуты, сверка по возврату вкладки), игле — по сроку.
+    // Музыку выключили (или её у меня нет) — сверки останавливаются; смещение помнится, следующие часы в
+    // состоянии запустят сверку снова.
     if (state?.clock) this.musicClock.start(this.localMusic ? 'player' : 'needle');
+    else if (!state?.enabled) this.musicClock.dispose();
     if (!state?.enabled || !this.localMusic) this.music.apply(null);
     else {
       this.music.apply(state.clock ?? null, state.enabled);

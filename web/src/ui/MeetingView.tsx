@@ -14,7 +14,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
 import type { MediaState } from '../media/session';
-import { useMediaQuery, useStore } from './primitives';
+import { useMediaQuery, useStore, useStoreValue } from './primitives';
 import { Stage, AudioLayer } from './Stage';
 import { StageOverlay } from './StageOverlay';
 import { StageNotch } from './StageNotch';
@@ -88,6 +88,64 @@ export function ControlNotice({
     <div className="control-banner media-stage" role="status">
       {t(($) => $.meeting.view.controlRecovering)}
     </div>
+  );
+}
+/**
+ * «Включить звук встречи» и «Включить видео» на сцене, а когда звук и видео идут, — подсказка о фоне на том же
+ * месте: кнопка важнее подсказки.
+ *
+ * Звук ждёт касания, если отказ получил хоть кто-то: элементы SDK, свой контекст встречи или элемент музыки с
+ * устройства (`needsGesture`: Safari с «Stop Media with Sound» отвергает `play()` только ему, а SDK звучит).
+ * Нажатие будит всех: `unlockAudio` снимает и отказ плеера (`music.retry()`) — в самом жесте.
+ */
+export function MediaUnlock({
+  meeting,
+  sdkBlocked,
+  onUnlocked,
+}: {
+  meeting: Meeting;
+  /** Элементы SDK не играют звук без жеста (`AudioLayer`). */
+  sdkBlocked: boolean;
+  /** Звук разбужен нажатием. */
+  onUnlocked: () => void;
+}) {
+  const { t } = useTranslation();
+  const ended = useStore(meeting.ended);
+  /** Свой `AudioContext` уснул (фон, обычный звонок, перезагрузка без касания) — нужна та же кнопка. */
+  const asleep = useStore(meeting.media.audio.blocked);
+  /** Плеер музыки с устройства: браузер отверг его `play()` без жеста. Из состояния — только флаг: оно идёт тактами. */
+  const musicBlocked = useStoreValue(meeting.media.music.state, (player) => player.needsGesture);
+  /** Браузер не играет видео без жеста — кадры идут, а на плитках аватары. */
+  const videoBlocked = useStore(meeting.media.videoBlocked);
+  const audioBlocked = sdkBlocked || asleep || musicBlocked;
+  return (
+    <>
+      {audioBlocked && !ended && (
+        <Button
+          variant="primary"
+          size="lg"
+          className="audio-unlock"
+          icon={<Headphones />}
+          onClick={() =>
+            void Promise.all([meeting.media.unlockAudio(), meeting.media.unlockVideo()]).then(onUnlocked)
+          }
+        >
+          {t(($) => $.meeting.view.unlockAudio)}
+        </Button>
+      )}
+      {videoBlocked && !audioBlocked && !ended && (
+        <Button
+          variant="primary"
+          size="lg"
+          className="audio-unlock"
+          icon={<Video />}
+          onClick={() => void meeting.media.unlockVideo()}
+        >
+          {t(($) => $.meeting.view.unlockVideo)}
+        </Button>
+      )}
+      {!(audioBlocked || videoBlocked) && <BackgroundNote meeting={meeting} />}
+    </>
   );
 }
 /** Окна поверх встречи — одно за раз (S5). */
@@ -248,12 +306,10 @@ export function MeetingView({
   /* Ширина правой панели — тем же механизмом, что и левая на главной (T46, П11): ручка с курсором
      `col-resize`, ширина помнится на устройстве. */
   const panelWidth = usePanelWidth('meeting-panel', { min: 320, max: 480, default: 360 });
+  /** Элементы SDK не играют звук без жеста (`AudioLayer`) — кнопка «Включить звук встречи» (`MediaUnlock`). */
   const [audioBlocked, setAudioBlocked] = useState(false);
   const audioNeedsGesture = useCallback(() => setAudioBlocked(true), []);
-  /** Свой `AudioContext` уснул (фон, обычный звонок, перезагрузка без касания) — нужна та же кнопка. */
-  const audioAsleep = useStore(meeting.media.audio.blocked);
-  /** Браузер не играет видео без жеста — кадры идут, а на плитках аватары. */
-  const videoBlocked = useStore(meeting.media.videoBlocked);
+  const audioUnlocked = useCallback(() => setAudioBlocked(false), []);
   const leaveMeeting = () => {
     void meeting.leave();
     onHome();
@@ -502,34 +558,7 @@ export function MeetingView({
                 <Stage meeting={meeting} fullscreen={{ full: targetFull, toggle: toggleMeetingFullscreen }} />
               </>
             )}
-            {(audioBlocked || audioAsleep) && !ended && (
-              <Button
-                variant="primary"
-                size="lg"
-                className="audio-unlock"
-                icon={<Headphones />}
-                onClick={() =>
-                  void Promise.all([meeting.media.unlockAudio(), meeting.media.unlockVideo()]).then(() =>
-                    setAudioBlocked(false),
-                  )
-                }
-              >
-                {t(($) => $.meeting.view.unlockAudio)}
-              </Button>
-            )}
-            {videoBlocked && !(audioBlocked || audioAsleep) && !ended && (
-              <Button
-                variant="primary"
-                size="lg"
-                className="audio-unlock"
-                icon={<Video />}
-                onClick={() => void meeting.media.unlockVideo()}
-              >
-                {t(($) => $.meeting.view.unlockVideo)}
-              </Button>
-            )}
-            {/* Кнопка «Включить звук» стоит на том же месте и важнее подсказки. */}
-            {!(audioBlocked || audioAsleep || videoBlocked) && <BackgroundNote meeting={meeting} />}
+            <MediaUnlock meeting={meeting} sdkBlocked={audioBlocked} onUnlocked={audioUnlocked} />
             {media.error && !ended && (
               <div className="media-error media-stage" role="alert">
                 <span>{media.error}</span>

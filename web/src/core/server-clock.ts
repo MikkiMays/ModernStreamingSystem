@@ -21,6 +21,8 @@ export const CLOCK_RETRY_MS = 30_000;
 export const CLOCK_VISIBLE_MIN_MS = 30_000;
 /** Столько свежая оценка держится против новой с заметно худшим оборотом (`rtt > 2·прежний + 10`). */
 export const CLOCK_KEEP_MS = 600_000;
+/** Системные часы ушли от монотонных больше чем на столько с последней сверки — был сон: смещению веры нет. */
+export const CLOCK_SLEEP_MS = 1000;
 
 /** Одна проба; `sentAt` и `receivedAt` — местное время, `serverNow` — ответ службы, всё в мс. */
 export interface ClockSample {
@@ -64,10 +66,15 @@ export class ServerClock {
   private series: Promise<boolean> | null = null;
   /** Местное время последней удавшейся серии — и той, чью оценку не приняли. */
   private checkedAt: number | null = null;
+  /** Системные часы минус монотонные на последней удавшейся серии: разошлись с тех пор — машина спала. */
+  private gap: number | null = null;
+  /** Сон замечен, сверка по нему назначена: до удачной серии времени нет, а новых по каждому вопросу не идёт. */
+  private asleep = false;
 
   constructor(
     private fetchTime: () => Promise<{ now: number }> = () => servicesApi.time(),
     private local: () => number = () => performance.timeOrigin + performance.now(),
+    private wall: () => number = () => Date.now(),
   ) {}
 
   /**
@@ -86,10 +93,11 @@ export class ServerClock {
     void this.measure();
   }
 
-  /** Время службы сейчас, мс; `null` — ещё не сверены или у службы часов нет. */
+  /** Время службы сейчас, мс; `null` — ещё не сверены, у службы часов нет или машина спала после сверки. */
   now(): number | null {
     const synced = this.state.get();
-    return synced && !this.unsupported.get() ? this.local() + synced.offset : null;
+    if (!synced || this.unsupported.get() || this.slept()) return null;
+    return this.local() + synced.offset;
   }
 
   /**
@@ -120,6 +128,21 @@ export class ServerClock {
     if (this.checkedAt === null || this.local() - this.checkedAt > CLOCK_VISIBLE_MIN_MS) void this.measure();
   };
 
+  /**
+   * Сон машины: монотонные часы, по которым идёт время службы, во сне могут стоять, а системные идут — и время по
+   * прежнему смещению отстаёт на весь сон. Плеер с устройства замечает это сам и зовёт `resync`, а у слушателя без
+   * него часы держат иглу, и до следующей серии по сроку (пять минут) она стояла бы на месте минутной давности.
+   * Разошлись больше {@link CLOCK_SLEEP_MS} — времени нет до удачной серии, а сама серия — одна, сейчас же.
+   */
+  private slept(): boolean {
+    if (this.gap === null || Math.abs(this.wall() - this.local() - this.gap) <= CLOCK_SLEEP_MS) return false;
+    if (!this.asleep) {
+      this.asleep = true;
+      void this.measure();
+    }
+    return true;
+  }
+
   private measure(): Promise<boolean> {
     if (this.series) return this.series;
     if (!this.started || this.unsupported.get()) return Promise.resolve(false);
@@ -140,6 +163,7 @@ export class ServerClock {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     let picked: { offset: number; rtt: number } | null = null;
+    const gap = this.wall() - this.local();
     try {
       const samples: ClockSample[] = [];
       for (let i = 0; i < CLOCK_SAMPLES; i++) {
@@ -157,8 +181,16 @@ export class ServerClock {
         }
       }
       picked = pickOffset(samples);
+      // Уснула посреди серии: смещения проб до сна и после разошлись на весь сон, а оборот пробы через сон по
+      // монотонным часам мал — выбор между ними случаен. Не принимается; следующую серию начнёт `now()` (`slept`).
+      if (picked && Math.abs(this.wall() - this.local() - gap) > CLOCK_SLEEP_MS) {
+        picked = null;
+        this.asleep = false;
+      }
       if (!picked) return false;
       this.checkedAt = this.local();
+      this.gap = this.wall() - this.checkedAt;
+      this.asleep = false;
       if (this.supersedes(picked)) this.state.set({ ...picked, at: this.checkedAt });
       return true;
     } finally {

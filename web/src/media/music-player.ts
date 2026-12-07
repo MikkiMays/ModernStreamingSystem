@@ -25,8 +25,9 @@ export const STALL_FALLBACK_MS = 10_000;
 export const STALL_BURST = 3;
 export const STALL_BURST_MS = 60_000;
 /**
- * Хвост: издатель сообщает о конце трека раньше, чем локальный элемент доиграет (он стартовал позже
- * на `LEAD_MS` службы). Если до конца файла осталось не больше этого — трек доигрывает, а не обрывается.
+ * Хвост: издатель сообщает о конце трека раньше, чем локальный элемент доиграет (издатель идёт впереди часов на
+ * свою фору, `MUSIC_PUBLISHER_LEAD_MS`). Если до конца файла осталось не больше этого — трек доигрывает, а не
+ * обрывается.
  */
 export const TAIL_GRACE_S = 2.5;
 /**
@@ -111,6 +112,12 @@ export interface MusicPlayerDeps {
   serverNow: () => number | null;
   /** «Сверься сейчас» (`ServerClock.resync`): плеер зовёт после сна машины. Ответ — получена ли оценка. */
   resync?: () => Promise<boolean>;
+  /**
+   * «Спроси службу сейчас» (`MusicFeed.kick`): плеер зовёт после сна машины — запрос ленты, начатый до сна, мог
+   * повиснуть на мёртвом соединении. Промис исполняется со следующим ответом ленты (`false` — встреча кончилась);
+   * `null` — ленты нет.
+   */
+  refreshFeed?: () => Promise<boolean> | null;
   /** Вызывается синхронно ДО первого звука локального плеера и ПОСЛЕ его остановки. */
   onMode: (mode: 'local' | 'live', reason?: FallbackReason) => void;
   createAudio?: () => HTMLAudioElement;
@@ -213,6 +220,9 @@ export class MusicPlayer {
   private preloadFailed: string | null = null;
 
   private feedLost = false;
+  /** После сна лента ещё не ответила заново: «играет» в её последнем состоянии могло устареть. */
+  private stale = false;
+  private staleRun = 0;
   /** Часам службы веры нет до конца сверки. */
   private suspect = false;
   /** Сверка идёт: ответа ещё нет. */
@@ -245,12 +255,14 @@ export class MusicPlayer {
    */
   apply(clock: MusicClock | null, enabled: boolean = clock !== null): void {
     if (this.disposed) return;
+    let slept = false;
     if (enabled) {
-      this.watchClocks();
+      slept = this.watchClocks();
       // Сомнение пережило выключение музыки, а повтор сверки — нет: сверка сейчас же.
       if (this.suspect && !this.resyncing && this.timers.resync === undefined) this.distrust();
     }
-    const same = enabled && this.enabled && sameTiming(this.clock, clock);
+    // Проснулись, а лента ещё не ответила заново: и по тому же расписанию файл звучать не должен.
+    const same = !(slept && this.stale) && enabled && this.enabled && sameTiming(this.clock, clock);
     this.clock = enabled ? clock : null;
     this.enabled = enabled;
     this.reconcile(same);
@@ -394,6 +406,8 @@ export class MusicPlayer {
     // После сна машины новый трек по непроверенным часам не начинаем: он начался бы не с того места.
     if (this.deps.serverNow() === null) return 'clock';
     if (this.suspect && this.current?.trackId !== clock.trackId) return 'clock';
+    // После сна новый трек ждёт свежего ответа ленты: «играет» могло устареть.
+    if (this.stale && this.current?.trackId !== clock.trackId) return 'feed';
     if (this.blocked) return 'blocked';
     if (this.skip && this.skip.trackId !== clock.trackId) this.skip = null;
     if (this.skip) return this.skip.reason;
@@ -410,7 +424,7 @@ export class MusicPlayer {
     this.cancel('pause');
     // Ждёт повтора после ошибки — повтор и решит, по последним часам.
     if (this.timers.retry !== undefined) return;
-    if (this.suspect) return this.doubt(deck, clock);
+    if (this.suspect || this.stale) return this.doubt(deck, clock);
     const now = this.deps.serverNow();
     if (now === null) return this.goLive('clock', clock);
     const el = deck.el;
@@ -449,12 +463,16 @@ export class MusicPlayer {
    * но и ждать сверки нельзя: она может не удаваться сколько угодно. Пауза — сразу: её место от часов не
    * зависит, а наступит она раньше общего момента не больше чем на упреждение паузы у службы. Звучащий элемент
    * звучит дальше; не звучащий уступает дорожке бота, пока удачная сверка не пересчитает расписание.
+   *
+   * Пока лента после сна не ответила заново (`stale`), не звучит и звучащий: «играет» могло устареть — во сне
+   * музыку могли поставить на паузу. Звучит бот: издатель о паузе знает.
    */
   private doubt(deck: Deck, clock: MusicClock): void {
     if (clock.paused) {
       this.cutTail(0);
       return this.park(deck, clock.position);
     }
+    if (this.stale) return this.goLive('feed', clock);
     const el = deck.el;
     // Повтор трека у конца ждёт таймера старта, а его нет: доиграв, элемент встал бы молча.
     if (deck.started && !deck.finishing && !el.paused && !el.ended) return;
@@ -470,9 +488,10 @@ export class MusicPlayer {
     const deck = this.current;
     const clock = this.clock;
     if (!deck || !clock || clock.paused || this.feedLost) return;
-    // Часам веры нет (таймер ставили до сна) — старт решит удачная сверка; бот заглушён — пока звучит он.
-    if (this.suspect) {
-      if (this.local) this.goLive('clock', clock);
+    // Часам веры нет (таймер ставили до сна) — старт решит удачная сверка, а после сна — и свежий ответ ленты;
+    // бот заглушён — пока звучит он.
+    if (this.suspect || this.stale) {
+      if (this.local) this.goLive(this.stale ? 'feed' : 'clock', clock);
       return;
     }
     const now = this.deps.serverNow();
@@ -599,7 +618,8 @@ export class MusicPlayer {
   private tick = (): void => {
     const deck = this.current;
     if (!deck) return;
-    this.watchClocks();
+    // Проснулись, а лента ещё не ответила заново: звучащий файл замолкает сейчас, а не с её ответом.
+    if (this.watchClocks() && this.stale) return this.reconcile();
     this.tendPreload();
     // Состояние за такт меняется одним обновлением: подписчики не перерисовываются дважды.
     const update: Partial<MusicPlayerState> = { aheadS: this.ahead(deck.el) };
@@ -688,16 +708,43 @@ export class MusicPlayer {
 
   /**
    * Сон машины: монотонные часы, по которым считается время службы, во сне могут стоять, а системные
-   * идут. Разошлись — смещению веры нет: сверка сейчас же, и до её конца ни перемоток, ни подстройки.
+   * идут. Разошлись — смещению веры нет: сверка сейчас же, и до её конца ни перемоток, ни подстройки. Ленте
+   * тоже: она спрашивает службу заново (`awaitFeed`). Ответ — был ли сон.
    */
-  private watchClocks(): void {
+  private watchClocks(): boolean {
     const wall = Date.now();
     const mono = performance.now();
     const jumped =
       this.lastWall !== null && Math.abs(wall - this.lastWall - (mono - this.lastMono)) > CLOCK_JUMP_MS;
     this.lastWall = wall;
     this.lastMono = mono;
-    if (jumped) this.distrust();
+    if (!jumped) return false;
+    this.awaitFeed();
+    this.distrust();
+    return true;
+  }
+
+  /**
+   * После сна: запрос ленты, начатый до сна, мог повиснуть на мёртвом соединении до своего срока (25 с), а её
+   * последнее состояние — «играет», хотя во сне музыку могли поставить на паузу. Лента спрашивает службу сейчас
+   * (`refreshFeed`); до её ответа файл не звучит (`doubt`): пауза — на месте паузы, иначе — бот. Ответ
+   * исполняется уже после того, как его состояние пришло в `apply`, — и расписание пересчитывается по нему.
+   */
+  private awaitFeed(): void {
+    const fresh = this.deps.refreshFeed?.() ?? null;
+    if (!fresh) return;
+    this.stale = true;
+    const run = ++this.staleRun;
+    void fresh
+      .then(
+        (ok) => ok,
+        () => false,
+      )
+      .then((ok) => {
+        if (this.disposed || run !== this.staleRun || !ok) return;
+        this.stale = false;
+        this.reconcile();
+      });
   }
 
   private distrust(): void {

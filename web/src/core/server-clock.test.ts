@@ -111,6 +111,8 @@ describe('ServerClock', () => {
   const OFFSET = 7_000_000;
   /** Местные часы теста: идут только тогда, когда их двигает подставной запрос. */
   let local = 0;
+  /** Они же — монотонные и системные часы: идут вместе, машина не спит (кроме тестов сна). */
+  const awake = () => local;
   const visibility = (state: 'visible' | 'hidden') => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
     document.dispatchEvent(new Event('visibilitychange'));
@@ -140,7 +142,7 @@ describe('ServerClock', () => {
   });
 
   it('до сверки времени нет', () => {
-    const clock = new ServerClock(service(), () => local);
+    const clock = new ServerClock(service(), awake, awake);
     expect(clock.now()).toBeNull();
     expect(clock.state.get()).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
@@ -148,7 +150,7 @@ describe('ServerClock', () => {
 
   it('start — ровно семь запросов подряд, и время сервера — местное плюс смещение', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(CLOCK_SAMPLES).toBe(7);
@@ -165,7 +167,7 @@ describe('ServerClock', () => {
     const fetchTime = vi.fn(
       () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + OFFSET }))),
     );
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     for (let asked = 1; asked <= 7; asked++) {
       await settle();
@@ -181,7 +183,7 @@ describe('ServerClock', () => {
 
   it('раз в пять минут — ещё серия', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(CLOCK_REFRESH_MS).toBe(300_000);
@@ -200,7 +202,7 @@ describe('ServerClock', () => {
       local += 20;
       return { now: local - 10 + OFFSET + offset };
     });
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     const heard = vi.fn();
     clock.state.subscribe(heard);
     clock.start();
@@ -216,7 +218,7 @@ describe('ServerClock', () => {
 
   it('вкладка вернулась — ещё серия; ушла — нет', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     local += CLOCK_VISIBLE_MIN_MS + 1;
@@ -231,7 +233,7 @@ describe('ServerClock', () => {
 
   it('вкладка вернулась раньше чем через полминуты после сверки — серии нет', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(CLOCK_VISIBLE_MIN_MS).toBe(30_000);
@@ -254,7 +256,7 @@ describe('ServerClock', () => {
   it('сверки ещё не было — вкладка будит серию сразу', async () => {
     let down = true;
     const fetchTime = service(() => ({ fail: down }));
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(clock.now()).toBeNull();
@@ -268,7 +270,7 @@ describe('ServerClock', () => {
 
   it('серия по возврату вкладки отодвигает плановую: таймер один, пять минут — от последней сверки', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     await vi.advanceTimersByTimeAsync(120_000);
@@ -289,7 +291,7 @@ describe('ServerClock', () => {
     const fetchTime = vi.fn(
       () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + OFFSET }))),
     );
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     clock.start();
     visibility('visible');
@@ -306,7 +308,7 @@ describe('ServerClock', () => {
 
   it('повторный start при идущих часах ничего не делает', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     clock.start();
@@ -318,7 +320,7 @@ describe('ServerClock', () => {
 
   it('часть запросов не удалась — оценка по остальным', async () => {
     const fetchTime = service((call) => ({ fail: call === 0 || call === 3 || call === 6 }));
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(fetchTime).toHaveBeenCalledTimes(7);
@@ -328,7 +330,7 @@ describe('ServerClock', () => {
 
   it('одна проба-выброс в серии смещение не сдвигает', async () => {
     const fetchTime = service((call) => (call === 2 ? { rtt: 900, skew: -400 } : { rtt: 20 + call }));
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(clock.state.get()).toMatchObject({ offset: OFFSET, rtt: 20 });
@@ -337,7 +339,7 @@ describe('ServerClock', () => {
 
   it('удались меньше трёх — времени по-прежнему нет, повтор через полминуты, а не через пять минут', async () => {
     const fetchTime = service((call) => ({ fail: call < 5 }));
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(fetchTime).toHaveBeenCalledTimes(7);
@@ -364,7 +366,7 @@ describe('ServerClock', () => {
   describe('часы только для иглы', () => {
     it('отказы службы — повтор через пять минут, а не через полминуты', async () => {
       const fetchTime = service(() => ({ fail: true }));
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start('needle');
       await settle();
       expect(fetchTime).toHaveBeenCalledTimes(7);
@@ -381,7 +383,7 @@ describe('ServerClock', () => {
     it('вкладка вернулась — серии нет: ни после сверки, ни после неудачи', async () => {
       let down = false;
       const fetchTime = service(() => ({ fail: down }));
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start('needle');
       await settle();
       expect(fetchTime).toHaveBeenCalledTimes(7);
@@ -403,7 +405,7 @@ describe('ServerClock', () => {
 
     it('плееру — как прежде: неудача — через полминуты, вкладка будит серию', async () => {
       const fetchTime = service((call) => ({ fail: call < 7 }));
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start('player');
       await settle();
       await vi.advanceTimersByTimeAsync(CLOCK_RETRY_MS);
@@ -417,10 +419,117 @@ describe('ServerClock', () => {
     });
   });
 
+  /*
+    Сон машины: монотонные часы страницы во сне могут стоять, системные — идут, и время службы по прежнему смещению
+    отстаёт на весь сон. Плеер с устройства это замечает сам (`music-player.ts`, `watchClocks`), а у слушателя без
+    него часы держат иглу — по ним она показывала бы место минутной давности до следующей серии через пять минут.
+  */
+  describe('сон машины', () => {
+    /** Служба, чьи часы шли и во сне: `asleep.ms` — сколько машина спала. */
+    const sleepy = () => {
+      const asleep = { ms: 0 };
+      let down = false;
+      const fetchTime = vi.fn(async () => {
+        const sentAt = local;
+        local += 20;
+        if (down) throw new Error('offline');
+        return { now: sentAt + 10 + OFFSET + asleep.ms };
+      });
+      const wall = () => local + 5_000 + asleep.ms;
+      return { asleep, fetchTime, wall, offline: (value: boolean) => (down = value) };
+    };
+
+    it('системные часы ушли от монотонных больше чем на секунду — времени нет, сверка сразу; удалась — время снова', async () => {
+      const { asleep, fetchTime, wall } = sleepy();
+      const clock = new ServerClock(fetchTime, awake, wall);
+      clock.start('needle');
+      await settle();
+      expect(clock.now()).toBe(local + OFFSET);
+      // Идут вместе — не сон, сколько бы ни прошло; расхождение до секунды — тоже.
+      local += 120_000;
+      expect(clock.now()).toBe(local + OFFSET);
+      asleep.ms = 1000;
+      expect(clock.now()).toBe(local + OFFSET);
+      expect(fetchTime).toHaveBeenCalledTimes(7);
+      asleep.ms = 60_000;
+      expect(clock.now()).toBeNull();
+      // Серия одна, сколько бы раз ни спросили время.
+      expect(clock.now()).toBeNull();
+      expect(fetchTime).toHaveBeenCalledTimes(8);
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      expect(clock.now()).toBe(local + OFFSET + 60_000);
+      clock.dispose();
+    });
+
+    it('сверка после сна не удалась — времени нет до удачной; повтор — по сроку, а не на каждый вопрос', async () => {
+      const { asleep, fetchTime, wall, offline } = sleepy();
+      const clock = new ServerClock(fetchTime, awake, wall);
+      clock.start('needle');
+      await settle();
+      offline(true);
+      asleep.ms = 60_000;
+      expect(clock.now()).toBeNull();
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      for (let i = 0; i < 10; i++) expect(clock.now()).toBeNull();
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      offline(false);
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(21);
+      expect(clock.now()).toBe(local + OFFSET + 60_000);
+      clock.dispose();
+    });
+
+    /*
+      Машина уснула посреди серии: пробы до сна и после дают смещения, разошедшиеся на весь сон, а оборот у пробы
+      через сон по монотонным часам мал — лучшей могла стать проба до сна. Принять её значило бы запомнить новое
+      расхождение часов со старым смещением: время врало бы на весь сон, а сон больше не замечался бы.
+    */
+    it('уснула посреди серии — оценка не принимается, а следующая серия идёт сразу', async () => {
+      const { asleep, fetchTime, wall } = sleepy();
+      const clock = new ServerClock(fetchTime, awake, wall);
+      clock.start('player');
+      await settle();
+      const first = clock.state.get();
+      fetchTime.mockImplementationOnce(async () => {
+        const sentAt = local;
+        local += 5;
+        return { now: sentAt + 2.5 + OFFSET };
+      });
+      fetchTime.mockImplementationOnce(async () => {
+        asleep.ms = 60_000;
+        local += 20;
+        return { now: local - 10 + OFFSET + asleep.ms };
+      });
+      await expect(clock.resync()).resolves.toBe(false);
+      expect(clock.state.get()).toBe(first);
+      expect(clock.now()).toBeNull();
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(21);
+      expect(clock.now()).toBe(local + OFFSET + 60_000);
+      clock.dispose();
+    });
+
+    it('плееру — так же: его «сверься сейчас» и сверка по сну — одна серия', async () => {
+      const { asleep, fetchTime, wall } = sleepy();
+      const clock = new ServerClock(fetchTime, awake, wall);
+      clock.start('player');
+      await settle();
+      asleep.ms = 60_000;
+      expect(clock.now()).toBeNull();
+      await expect(clock.resync()).resolves.toBe(true);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      expect(clock.now()).toBe(local + OFFSET + 60_000);
+      clock.dispose();
+    });
+  });
+
   it('неудачная серия прежнее смещение не стирает', async () => {
     let down = false;
     const fetchTime = service(() => ({ fail: down }));
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     const heard = vi.fn();
     clock.start();
     await settle();
@@ -444,7 +553,7 @@ describe('ServerClock', () => {
       local += 20;
       return { now: undefined as unknown as number };
     });
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(fetchTime).toHaveBeenCalledTimes(7);
@@ -454,7 +563,7 @@ describe('ServerClock', () => {
 
   it('dispose — таймеров нет, вкладка серию больше не будит', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     expect(vi.getTimerCount()).toBe(1);
@@ -471,7 +580,7 @@ describe('ServerClock', () => {
     const fetchTime = vi.fn(
       () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + OFFSET }))),
     );
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     answers[0]!();
@@ -491,10 +600,7 @@ describe('ServerClock', () => {
       () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + 1 }))),
     );
     let fetchTime: () => Promise<{ now: number }> = slow;
-    const clock = new ServerClock(
-      () => fetchTime(),
-      () => local,
-    );
+    const clock = new ServerClock(() => fetchTime(), awake, awake);
     clock.start();
     await settle();
     clock.dispose();
@@ -520,7 +626,7 @@ describe('ServerClock', () => {
         local += 20;
         throw gone();
       });
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       const heard = vi.fn();
       clock.unsupported.subscribe(heard);
       expect(clock.unsupported.get()).toBe(false);
@@ -547,7 +653,7 @@ describe('ServerClock', () => {
         if (call++ === 4) throw gone();
         return { now: local - 10 + OFFSET };
       });
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       expect(fetchTime).toHaveBeenCalledTimes(5);
@@ -564,7 +670,7 @@ describe('ServerClock', () => {
         if (old) throw gone();
         return { now: local - 10 + OFFSET };
       });
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       expect(clock.now()).toBe(local + OFFSET);
@@ -582,7 +688,7 @@ describe('ServerClock', () => {
           local += 20;
           throw Object.assign(new Error('fail'), { status });
         });
-        const clock = new ServerClock(fetchTime, () => local);
+        const clock = new ServerClock(fetchTime, awake, awake);
         clock.start();
         await settle();
         expect(fetchTime).toHaveBeenCalledTimes(7);
@@ -600,7 +706,7 @@ describe('ServerClock', () => {
         if (old) throw gone();
         return { now: local - 10 + OFFSET };
       });
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       expect(clock.unsupported.get()).toBe(true);
@@ -628,7 +734,7 @@ describe('ServerClock', () => {
 
     it('оборот заметно хуже, прежняя моложе десяти минут — прежняя остаётся, подписчиков не будят', async () => {
       const { net, fetchTime } = tunable();
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       const first = clock.state.get();
@@ -649,7 +755,7 @@ describe('ServerClock', () => {
 
     it('ровно на границе (2·rtt + 10) — новая принимается', async () => {
       const { net, fetchTime } = tunable();
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       Object.assign(net, { rtt: 50, skew: 20 });
@@ -660,7 +766,7 @@ describe('ServerClock', () => {
 
     it('прежней десять минут — новая принимается и с худшим оборотом', async () => {
       const { net, fetchTime } = tunable();
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       expect(CLOCK_KEEP_MS).toBe(600_000);
@@ -675,7 +781,7 @@ describe('ServerClock', () => {
 
     it('оценки противоречат друг другу сильнее своих погрешностей — часы ушли, верна новая', async () => {
       const { net, fetchTime } = tunable();
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       // Машина спала минуту, монотонные часы стояли: смещение выросло на минуту, а сеть после сна хуже.
@@ -690,7 +796,7 @@ describe('ServerClock', () => {
   describe('сверься сейчас', () => {
     it('серия сразу, не дожидаясь срока и полуминуты после прошлой', async () => {
       const fetchTime = service();
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       await expect(clock.resync()).resolves.toBe(true);
@@ -709,7 +815,7 @@ describe('ServerClock', () => {
       const fetchTime = vi.fn(
         () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + OFFSET }))),
       );
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       const done = vi.fn();
       void clock.resync().then(done);
@@ -728,7 +834,7 @@ describe('ServerClock', () => {
     it('сверка не удалась — ответ «нет», прежнее смещение на месте', async () => {
       let down = false;
       const fetchTime = service(() => ({ fail: down }));
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       await settle();
       down = true;
@@ -739,7 +845,7 @@ describe('ServerClock', () => {
 
     it('часы не запущены — запросов нет', async () => {
       const fetchTime = service();
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       await expect(clock.resync()).resolves.toBe(false);
       clock.start();
       await settle();
@@ -754,7 +860,7 @@ describe('ServerClock', () => {
       const fetchTime = vi.fn(
         () => new Promise<{ now: number }>((resolve) => answers.push(() => resolve({ now: local + OFFSET }))),
       );
-      const clock = new ServerClock(fetchTime, () => local);
+      const clock = new ServerClock(fetchTime, awake, awake);
       clock.start();
       const asked = clock.resync();
       await settle();
@@ -766,7 +872,7 @@ describe('ServerClock', () => {
 
   it('подписчик бросил исключение — серия закрыта, таймер стоит, следующая сверка идёт', async () => {
     const fetchTime = service();
-    const clock = new ServerClock(fetchTime, () => local);
+    const clock = new ServerClock(fetchTime, awake, awake);
     clock.start();
     await settle();
     const stop = clock.state.subscribe(() => {

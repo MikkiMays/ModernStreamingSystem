@@ -168,6 +168,23 @@ describe('лента музыки', () => {
     feed.dispose();
   });
 
+  it('системные часы перевели посреди запроса — паузы по монотонному времени: ни 12 с тишины, ни запроса без паузы', async () => {
+    for (const shift of [-10_000, 10_000]) {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.accept(state(4));
+      feed.setPresent(true);
+      vi.setSystemTime(Date.now() + shift);
+      calls[0]!.resolve(state(4));
+      await flush();
+      await vi.advanceTimersByTimeAsync(MUSIC_POLL_MS - 1);
+      expect(calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(2);
+      feed.dispose();
+    }
+  });
+
   it('служба отвечает новыми ревизиями залпом — запросы не чаще раза в MUSIC_GAP_MS', async () => {
     expect(MUSIC_GAP_MS).toBe(250);
     const { api, calls } = service();
@@ -363,6 +380,158 @@ describe('лента музыки', () => {
     expect(calls).toHaveLength(3);
     expect(longPoll.wait!.signal.aborted).toBe(false);
     feed.dispose();
+  });
+
+  /*
+    Сон машины: запрос, начатый до сна, висит на мёртвом соединении до своего срока (25 с), а лента всё это время
+    говорит «играет», хотя во сне музыку могли поставить на паузу. Плеер, заметив сон, просит ленту спросить службу
+    сейчас (`kick`): прежний запрос обрывается, новый — с той же ревизией и без ожидания, служба отвечает сразу.
+  */
+  describe('спросить сейчас (после сна)', () => {
+    it('обрывает висящий запрос и спрашивает сразу, без ожидания; обрыв — не неудача; дальше — долгий опрос', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.setPresent(true);
+      calls[0]!.resolve(state(4));
+      await answered();
+      const hanging = calls[1]!;
+      expect(hanging.wait).toMatchObject({ after: 4, seconds: MUSIC_WAIT_S });
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      expect(hanging.wait!.signal.aborted).toBe(true);
+      expect(calls).toHaveLength(3);
+      expect(calls[2]!.wait).toMatchObject({ after: 4, seconds: 0 });
+      hanging.reject(new DOMException('aborted', 'AbortError'));
+      await flush();
+      expect(feed.failed.get()).toBe(false);
+      expect(feed.misses.get()).toBe(0);
+      expect(fresh).not.toHaveBeenCalled();
+      // Во сне поставили паузу: ответ сразу с новой ревизией.
+      const paused = state(5, { paused: true, status: 'paused' });
+      calls[2]!.resolve(paused);
+      await flush();
+      expect(feed.state.get()).toBe(paused);
+      expect(fresh).toHaveBeenCalledWith(true);
+      // Ответ без ожидания — не признак службы без долгого опроса: следующий запрос — обычный долгий.
+      await answered();
+      expect(calls).toHaveLength(4);
+      expect(calls[3]!.wait).toMatchObject({ after: 5, seconds: MUSIC_WAIT_S });
+      feed.dispose();
+    });
+
+    it('ответ той же ревизии — тоже свежий: промис исполняется, долгий опрос встаёт через MUSIC_GAP_MS', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.accept(state(4));
+      feed.setPresent(true);
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      calls.at(-1)!.resolve(state(4));
+      await flush();
+      expect(fresh).toHaveBeenCalledWith(true);
+      const asked = calls.length;
+      await vi.advanceTimersByTimeAsync(MUSIC_GAP_MS - 1);
+      expect(calls).toHaveLength(asked);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(asked + 1);
+      expect(calls.at(-1)!.wait).toMatchObject({ after: 4, seconds: MUSIC_WAIT_S });
+      feed.dispose();
+    });
+
+    it('ждёт паузы после неудачи — спрашивает сразу; неудача — промис ждёт следующего ответа', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      feed.accept(state(4));
+      feed.setPresent(true);
+      calls[0]!.reject(new TypeError('offline'));
+      await flush();
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.wait).toMatchObject({ after: 4, seconds: 0 });
+      // Сеть после сна ещё не поднялась: свежего ответа нет, лента повторяет по своему расписанию.
+      calls[1]!.reject(new TypeError('offline'));
+      await flush();
+      expect(fresh).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(calls).toHaveLength(3);
+      calls[2]!.resolve(state(4));
+      await flush();
+      expect(fresh).toHaveBeenCalledWith(true);
+      // Пауз между повторами kick не множит: таймер — только следующий запрос.
+      expect(vi.getTimerCount()).toBe(1);
+      feed.dispose();
+    });
+
+    it('лента остановлена — промис ждёт её ответа, когда она снова нужна; конец встречи — false', async () => {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      expect(calls).toHaveLength(0);
+      feed.setPresent(true);
+      calls[0]!.resolve(state(2));
+      await flush();
+      expect(fresh).toHaveBeenCalledWith(true);
+      const late = vi.fn();
+      void feed.kick().then(late);
+      feed.dispose();
+      await flush();
+      expect(late).toHaveBeenCalledWith(false);
+      await expect(feed.kick()).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  /*
+    Подписчик ленты (встреча → медиа → плеер) бросил исключение — это ошибка приложения: из опроса она уходит
+    наружу (в браузере — `unhandledrejection`, учёт `watchFailures`), но лента идёт дальше. Иначе одна ошибка
+    плеера навсегда оставила бы встречу без состояния музыки — и без паузы у этого слушателя. Ответ с таким
+    подписчиком — всё равно ответ, а не неудача.
+  */
+  it('подписчик бросил исключение — ошибка уходит наружу, а лента идёт дальше', async () => {
+    const thrown: unknown[] = [];
+    const proto = MusicFeed.prototype as unknown as { poll(now?: boolean): Promise<void> };
+    const poll = proto.poll;
+    const spy = vi.spyOn(proto, 'poll').mockImplementation(function (this: unknown, now?: boolean) {
+      return poll.call(this, now).catch((error: unknown) => void thrown.push(error));
+    });
+    try {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      const boom = () => {
+        throw new Error('subscriber');
+      };
+      feed.state.subscribe(boom);
+      feed.failed.subscribe(boom);
+      feed.alive.subscribe(boom);
+      feed.setPresent(true);
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      calls.at(-1)!.resolve(state(4));
+      await answered();
+      expect(thrown).toEqual([new Error('subscriber')]);
+      expect(feed.state.get()?.revision).toBe(4);
+      expect(feed.failed.get()).toBe(false);
+      expect(feed.misses.get()).toBe(0);
+      expect(fresh).toHaveBeenCalledWith(true);
+      expect(calls.at(-1)!.wait).toMatchObject({ after: 4, seconds: MUSIC_WAIT_S });
+      // Неудача с таким подписчиком — повтор по расписанию.
+      const asked = calls.length;
+      calls.at(-1)!.reject(new TypeError('offline'));
+      await flush();
+      expect(thrown).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(calls).toHaveLength(asked + 1);
+      calls.at(-1)!.resolve(state(5));
+      await answered();
+      expect(feed.state.get()?.revision).toBe(5);
+      expect(feed.failed.get()).toBe(false);
+      expect(calls).toHaveLength(asked + 2);
+      feed.dispose();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('подписчик остановил ленту прямо в ответе — цикл не продолжается', async () => {

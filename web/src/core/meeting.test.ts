@@ -1065,6 +1065,20 @@ describe('музыка встречи', () => {
     expect(applyMusic()).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3 }), true);
   });
 
+  /*
+    Сон машины: плеер с устройства просит ленту спросить службу сейчас (`MediaSession.refreshMusicFeed` →
+    `MusicFeed.kick`) — запрос, начатый до сна, мог повиснуть на мёртвом соединении. Новый — без ожидания.
+  */
+  it('плеер после сна просит ленту спросить службу сейчас — без ожидания, промис исполняет её ответ', async () => {
+    await withMusic();
+    const refresh = (meeting.media as unknown as { refreshMusicFeed: (() => Promise<boolean>) | null })
+      .refreshMusicFeed;
+    expect(refresh).toBeTypeOf('function');
+    const fresh = refresh!();
+    expect(String(fetchMock.mock.calls.at(-1)![0])).toContain('/services/rooms/room/music?after=3&wait=0');
+    await expect(fresh).resolves.toBe(true);
+  });
+
   it('бот ушёл, пока лента не отвечала, — прежнее состояние плееру уже не приходит', async () => {
     await withMusic();
     musicStatus = 503;

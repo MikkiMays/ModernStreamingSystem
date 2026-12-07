@@ -2270,6 +2270,147 @@ describe('сон машины', () => {
     }
   });
 
+  /*
+    Сон и устаревшая лента: запрос ленты, начатый до сна, висит на мёртвом соединении до своего срока (25 с), и её
+    последнее состояние — «играет», хотя во сне музыку могли поставить на паузу. Сверка часов удаётся за секунду —
+    и без ответа ленты файл играл бы до 25 с при паузе у остальных. Плеер просит ленту спросить службу сейчас
+    (`refreshFeed` → `MusicFeed.kick`), а до её ответа файл не звучит: пауза — на месте паузы, иначе — бот.
+  */
+  describe('лента после сна', () => {
+    /** Лента, которой управляет тест: `kick` — промис до её следующего ответа. */
+    const feeder = () => {
+      const pending: ((fresh: boolean) => void)[] = [];
+      const kick = vi.fn(() => new Promise<boolean>((resolve) => pending.push(resolve)));
+      const answered = async (fresh = true) => {
+        for (const resolve of pending.splice(0)) resolve(fresh);
+        await settle();
+      };
+      return { kick, answered };
+    };
+
+    it('лента спрашивает службу сразу; пока не ответила, файл не звучит — и после удачной сверки', async () => {
+      const { resync, answers } = resyncer();
+      const feed = feeder();
+      const { player, audios, events, start, state } = rig({ resync, refreshFeed: feed.kick });
+      const el = start();
+      run(3000);
+      expect(feed.kick).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 60_000);
+      run(SYNC_TICK_MS);
+      expect(feed.kick).toHaveBeenCalledTimes(1);
+      expect(resync).toHaveBeenCalledTimes(1);
+      // Последнее, что знает лента, — «играет»: файл замолк и освобождён, звучит бот (издатель о паузе знает).
+      expect(el.src).toBe('');
+      expect(events.slice(-4)).toEqual(['a0.pause', 'a0.unsrc', 'a0.load', 'onMode:live:feed']);
+      // Сверка удалась, лента повторяет то же состояние без свежего ответа — файл так и молчит.
+      answers[0]!(true);
+      await settle(CLOCK_WAIT_MS * 3);
+      player.apply({ ...CLOCK });
+      run(SYNC_TICK_MS * 8);
+      expect(audios).toHaveLength(1);
+      expect(state()).toMatchObject({ mode: 'live', fallback: 'feed' });
+      // Свежий ответ: во сне поставили паузу. Сначала состояние (`applyMusic`), потом исполняется промис ленты.
+      player.apply({ ...CLOCK, paused: true, position: 42, anchor: now() - 30_000 });
+      await feed.answered();
+      run(5000);
+      expect(audios.every((audio) => audio.count.play === (audio === el ? 1 : 0))).toBe(true);
+      expect(audios.at(-1)!.currentTime).toBe(42);
+      expect(state()).toMatchObject({ mode: 'live', fallback: null });
+      expect(feed.kick).toHaveBeenCalledTimes(1);
+    });
+
+    it('свежий ответ «играет» — снова с устройства, с общего места', async () => {
+      const { resync, answers } = resyncer();
+      const feed = feeder();
+      const { audios, events, start, state } = rig({ resync, refreshFeed: feed.kick });
+      start();
+      run(3000);
+      vi.setSystemTime(Date.now() + 60_000);
+      run(SYNC_TICK_MS);
+      answers[0]!(true);
+      await settle();
+      expect(state().fallback).toBe('feed');
+      await feed.answered();
+      expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
+      expect(audios[1]!.seeks.at(-1)).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST, 6);
+      expect(state()).toMatchObject({ mode: 'local', fallback: null });
+    });
+
+    it('трек на паузе по последним часам — элемент стоит на месте паузы, а не освобождается', async () => {
+      const { resync } = resyncer();
+      const feed = feeder();
+      const { player, events, start, state } = rig({ resync, refreshFeed: feed.kick });
+      const el = start();
+      run(3000);
+      player.apply({ ...CLOCK, paused: true, position: 3, anchor: now() - 1 });
+      vi.setSystemTime(Date.now() + 60_000);
+      run(SYNC_TICK_MS);
+      expect(feed.kick).toHaveBeenCalledTimes(1);
+      expect(el.src).not.toBe('');
+      expect(el.paused).toBe(true);
+      expect(el.currentTime).toBe(3);
+      expect(events.at(-1)).toBe('a0.pause');
+      expect(state().mode).toBe('local');
+    });
+
+    it('сон замечен на ответе ленты, когда файл не звучал, — новый трек ждёт свежего ответа', async () => {
+      const { resync, answers } = resyncer();
+      const feed = feeder();
+      const { player, audios, events } = rig({ resync, refreshFeed: feed.kick });
+      player.apply({ ...CLOCK, url: null });
+      vi.setSystemTime(Date.now() + 60_000);
+      run(3000);
+      const next = { ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() - 4000 };
+      player.apply(next);
+      expect(feed.kick).toHaveBeenCalledTimes(1);
+      answers[0]!(true);
+      await settle(CLOCK_WAIT_MS * 2);
+      expect(audios.every((audio) => audio.count.play === 0)).toBe(true);
+      expect(events.at(-1)).toBe('onMode:live:feed');
+      await feed.answered();
+      expect(events.slice(-2)).toEqual(['onMode:local', 'a0.play']);
+    });
+
+    it('сон снова до ответа ленты — ждём ответа на последний вопрос, а не на прежний', async () => {
+      const { resync, answers } = resyncer();
+      const pending: ((fresh: boolean) => void)[] = [];
+      const kick = vi.fn(() => new Promise<boolean>((resolve) => pending.push(resolve)));
+      const { player, events, start, state } = rig({ resync, refreshFeed: kick });
+      start();
+      run(3000);
+      vi.setSystemTime(Date.now() + 60_000);
+      run(SYNC_TICK_MS);
+      answers[0]!(true);
+      await settle();
+      // Файл не звучит — такта нет: второй сон замечает следующий вызов ленты.
+      vi.setSystemTime(Date.now() + 60_000);
+      player.apply({ ...CLOCK });
+      expect(kick).toHaveBeenCalledTimes(2);
+      answers[1]!(true);
+      pending[0]!(true);
+      await settle();
+      expect(state()).toMatchObject({ mode: 'live', fallback: 'feed' });
+      pending[1]!(true);
+      await settle();
+      expect(events.at(-1)).toBe('a1.play');
+      expect(state()).toMatchObject({ mode: 'local', fallback: null });
+    });
+
+    it('конец встречи — ответ ленты ничего не делает', async () => {
+      const { resync } = resyncer();
+      const feed = feeder();
+      const { player, audios, start } = rig({ resync, refreshFeed: feed.kick });
+      start();
+      run(3000);
+      vi.setSystemTime(Date.now() + 60_000);
+      run(SYNC_TICK_MS);
+      player.dispose();
+      await feed.answered();
+      expect(audios).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   it('dispose посреди сверки — ни таймеров, ни действий по её ответу', async () => {
     const { resync, answers } = resyncer();
     const { player, start } = rig({ resync });
