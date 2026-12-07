@@ -1080,46 +1080,43 @@ describe('музыка встречи', () => {
     expect(after.filter(([state]) => state !== undefined)).toEqual([]);
   });
 
-  it('уход из встречи гасит плеер до разборки медиа, лента молчит', async () => {
+  /**
+   * Конец встречи: лента молчит, а плеер гасит разборка медиа (`media.dispose()` — плеер первым, бота не
+   * трогая). Вернуть боту громкость и подписку за миг до отключения комнаты (`applyMusic(undefined)` →
+   * откат плеера) — лишняя работа и сигнал SFU.
+   */
+  async function endsWithoutRestoringBot(end: () => Promise<void> | void) {
     await withMusic();
-    await meeting.leave();
+    // Лента к тому же не отвечала: её остановка сбрасывает неудачи — и это не повод тронуть плеер.
+    musicStatus = 503;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(meeting.music.failed.get()).toBe(true);
     const media = meeting.media as unknown as {
       applyMusic: ReturnType<typeof vi.fn>;
       dispose: ReturnType<typeof vi.fn>;
     };
-    expect(media.applyMusic).toHaveBeenLastCalledWith(undefined, false);
-    expect(media.applyMusic.mock.invocationCallOrder.at(-1)!).toBeLessThan(
-      media.dispose.mock.invocationCallOrder[0]!,
-    );
+    const before = media.applyMusic.mock.calls.length;
+    await end();
+    expect(media.applyMusic.mock.calls.length).toBe(before);
+    expect(media.dispose).toHaveBeenCalled();
     const calls = musicCalls();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(musicCalls()).toBe(calls);
+  }
+
+  it('уход из встречи: лента молчит, плеер гасит разборка медиа, бот не возвращается', async () => {
+    await endsWithoutRestoringBot(() => meeting.leave());
   });
 
   it('встреча закрыта — то же самое', async () => {
-    await withMusic();
-    snapshot = { ...snapshot, sequence: 3, closedAt: Date.now() };
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(meeting.ended.get()).toBeTruthy();
-    expect(applyMusic()).toHaveBeenLastCalledWith(undefined, false);
-    const calls = musicCalls();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(musicCalls()).toBe(calls);
+    await endsWithoutRestoringBot(async () => {
+      snapshot = { ...snapshot, sequence: 3, closedAt: Date.now() };
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(meeting.ended.get()).toBeTruthy();
+    });
   });
 
   it('dispose без конца встречи — то же самое', async () => {
-    await withMusic();
-    meeting.dispose();
-    const media = meeting.media as unknown as {
-      applyMusic: ReturnType<typeof vi.fn>;
-      dispose: ReturnType<typeof vi.fn>;
-    };
-    expect(media.applyMusic).toHaveBeenLastCalledWith(undefined, false);
-    expect(media.applyMusic.mock.invocationCallOrder.at(-1)!).toBeLessThan(
-      media.dispose.mock.invocationCallOrder[0]!,
-    );
-    const calls = musicCalls();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(musicCalls()).toBe(calls);
+    await endsWithoutRestoringBot(() => meeting.dispose());
   });
 });

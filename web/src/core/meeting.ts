@@ -125,6 +125,8 @@ export class Meeting {
   readonly music: MusicFeed;
   /** Бот музыки во встрече, и я сам на связи: только тогда музыка звучит у этого слушателя. */
   private musicPresent = false;
+  /** Встреча кончилась: ленте больше нечего сообщать медиа ({@link stopMusic}). */
+  private musicStopped = false;
   readonly control: ControlChannel;
   readonly uploader: Uploader;
   private refreshing = false;
@@ -833,17 +835,20 @@ export class Meeting {
    * не через 15 с (`alive`): у плеера свой срок тишины, и два подряд дали бы полминуты музыки вслепую.
    */
   private syncMusic = () => {
-    if (this.disposed || this.ended.get()) return;
+    if (this.disposed || this.ended.get() || this.musicStopped) return;
     this.media.applyMusic(
       this.musicPresent ? this.music.state.get() : undefined,
       this.music.alive.get() && !this.music.failed.get(),
     );
   };
-  /** Конец встречи и разборка: лента молчит, плеер гаснет — до того, как медиа разберут. */
+  /**
+   * Конец встречи и разборка: лента молчит. Плеер гасит `media.dispose()` следом — первым делом и бота не
+   * трогая; `applyMusic(undefined)` здесь вернул бы боту громкость и подписку за миг до отключения комнаты.
+   * Остановка ленты сбрасывает её неудачи — плееру это уже не передаётся.
+   */
   private stopMusic() {
+    this.musicStopped = true;
     this.music.dispose();
-    this.musicPresent = false;
-    this.media.applyMusic(undefined, false);
   }
   private tellDeafened = () => {
     if (this.disposed) return;
