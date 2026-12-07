@@ -58,6 +58,8 @@ export class ServerClock {
   /** Номер запуска: `dispose` его меняет, и серия прежнего запуска обрывается на ближайшем ответе. */
   private run = 0;
   private started = false;
+  /** Кому нужны часы (`start`). */
+  private use: 'player' | 'needle' = 'player';
   /** Идущая серия; ответ — «оценка получена». */
   private series: Promise<boolean> | null = null;
   /** Местное время последней удавшейся серии — и той, чью оценку не приняли. */
@@ -68,12 +70,19 @@ export class ServerClock {
     private local: () => number = () => performance.timeOrigin + performance.now(),
   ) {}
 
-  /** Сверка сразу, затем раз в пять минут и по возврату вкладки. Повторный вызов ничего не делает. */
-  start(): void {
+  /**
+   * Сверка сразу, затем раз в пять минут. Повторный вызов ничего не делает.
+   *
+   * `player` — часы держит плеер с устройства: неудача — повтор через {@link CLOCK_RETRY_MS}, возврат вкладки —
+   * сверка. `needle` — часы нужны только игле трека: ей хватает и прежней оценки, а сверяются все люди встречи,
+   * поэтому неудача — следующая серия по сроку ({@link CLOCK_REFRESH_MS}), а вкладка серию не будит.
+   */
+  start(use: 'player' | 'needle' = 'player'): void {
     if (this.started) return;
     this.started = true;
+    this.use = use;
     this.unsupported.set(false);
-    document.addEventListener('visibilitychange', this.onVisibility);
+    if (use === 'player') document.addEventListener('visibilitychange', this.onVisibility);
     void this.measure();
   }
 
@@ -155,7 +164,10 @@ export class ServerClock {
     } finally {
       // И при исключении подписчика: серия закрыта (`measure`), следующая сверка назначена.
       if (run === this.run && !this.unsupported.get())
-        this.timer = setTimeout(() => void this.measure(), picked ? CLOCK_REFRESH_MS : CLOCK_RETRY_MS);
+        this.timer = setTimeout(
+          () => void this.measure(),
+          picked || this.use === 'needle' ? CLOCK_REFRESH_MS : CLOCK_RETRY_MS,
+        );
     }
   }
 

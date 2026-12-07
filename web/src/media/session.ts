@@ -1625,7 +1625,8 @@ export class MediaSession {
    * Часы идут плееру, только если музыка с устройства разрешена (`localMusicAllowed`) и включена; иначе
    * музыка — живой дорожкой, как раньше. Сверка со службой — у всех слушателей с первыми часами в состоянии:
    * по ним идёт игла трека и у живой дорожки (`ui/music-playback.ts`, `needlePosition`), а с долгим опросом
-   * без часов она поправлялась бы раз в 20 с. Цена — семь маленьких запросов `/services/time` раз в пять минут.
+   * без часов она поправлялась бы раз в 20 с. Цена — семь маленьких запросов `/services/time` раз в пять минут;
+   * у слушателя без плеера и при отказах службы не чаще (`ServerClock.start('needle')`).
    */
   applyMusic(state: MusicState | undefined, feedAlive: boolean) {
     if (this.disposed) return;
@@ -1635,7 +1636,8 @@ export class MediaSession {
     const bot = state?.participantId ?? null;
     if (this.playerLocal && bot !== this.mutedBot) this.setLocalMusic(bot);
     this.syncMusicGain();
-    if (state?.clock) this.musicClock.start();
+    // Плееру с устройства — точные часы (повтор через полминуты, сверка по возврату вкладки), игле — по сроку.
+    if (state?.clock) this.musicClock.start(this.localMusic ? 'player' : 'needle');
     if (!state?.enabled || !this.localMusic) this.music.apply(null);
     else {
       this.music.apply(state.clock ?? null, state.enabled);

@@ -39,6 +39,7 @@ import type { MusicState } from '../core/services';
 import type { MusicPlayerDeps } from './music-player';
 import type { RxSummary } from './rx-quality';
 import { LOCAL_MUSIC_BY_DEFAULT, MUSIC_MODE_KEY } from './platform';
+import { CLOCK_RETRY_MS } from '../core/server-clock';
 
 vi.mock('../core/sounds', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../core/sounds')>()),
@@ -4161,6 +4162,32 @@ describe('музыка локально', () => {
       }
     },
   );
+
+  /*
+    Сверяются все люди встречи, а точность до долей секунды нужна только плееру с устройства: у слушателя без него
+    часы держат одну иглу — отказ службы не повторяется через полминуты, возврат вкладки серию не будит.
+  */
+  it.each([
+    ['без разрешения — часы только игле: отказ — следующая серия через пять минут', null, 7],
+    ['с разрешения — часы плееру: отказ — повтор через полминуты', 'local', 14],
+  ] as const)('сверка часов: %s', async (_name, lever, afterRetry) => {
+    if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
+    const { media } = musicRoom();
+    const fetch = vi.fn(
+      async (_url: RequestInfo | URL, _init?: RequestInit) => new Response('{}', { status: 500 }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const asked = () => fetch.mock.calls.filter(([url]) => String(url) === '/api/v1/services/time').length;
+    try {
+      media.applyMusic(MUSIC, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked()).toBe(7);
+      await vi.advanceTimersByTimeAsync(CLOCK_RETRY_MS);
+      expect(asked()).toBe(afterRetry);
+    } finally {
+      media.dispose();
+    }
+  });
 
   it('служба без часов: ни сверки, ни времени — игла идёт прежним расчётом', async () => {
     const { media } = musicRoom();

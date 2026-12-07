@@ -356,6 +356,67 @@ describe('ServerClock', () => {
     clock.dispose();
   });
 
+  /*
+    Часы только для иглы трека (плеера с устройства у слушателя нет): точность до долей секунды ей не нужна, а
+    сверяются все люди встречи. Неудача — следующая серия по сроку, а не через полминуты; возврат вкладки серию
+    не будит. Плееру — как прежде.
+  */
+  describe('часы только для иглы', () => {
+    it('отказы службы — повтор через пять минут, а не через полминуты', async () => {
+      const fetchTime = service(() => ({ fail: true }));
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start('needle');
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(CLOCK_RETRY_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS - CLOCK_RETRY_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      // За час отказов — 12 серий, а не 120.
+      await vi.advanceTimersByTimeAsync(3_600_000 - CLOCK_REFRESH_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(7 * 13);
+      clock.dispose();
+    });
+
+    it('вкладка вернулась — серии нет: ни после сверки, ни после неудачи', async () => {
+      let down = false;
+      const fetchTime = service(() => ({ fail: down }));
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start('needle');
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(7);
+      local += CLOCK_VISIBLE_MIN_MS + 1;
+      visibility('hidden');
+      visibility('visible');
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(7);
+      down = true;
+      await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      local += CLOCK_VISIBLE_MIN_MS + 1;
+      visibility('hidden');
+      visibility('visible');
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      clock.dispose();
+    });
+
+    it('плееру — как прежде: неудача — через полминуты, вкладка будит серию', async () => {
+      const fetchTime = service((call) => ({ fail: call < 7 }));
+      const clock = new ServerClock(fetchTime, () => local);
+      clock.start('player');
+      await settle();
+      await vi.advanceTimersByTimeAsync(CLOCK_RETRY_MS);
+      expect(fetchTime).toHaveBeenCalledTimes(14);
+      local += CLOCK_VISIBLE_MIN_MS + 1;
+      visibility('hidden');
+      visibility('visible');
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(21);
+      clock.dispose();
+    });
+  });
+
   it('неудачная серия прежнее смещение не стирает', async () => {
     let down = false;
     const fetchTime = service(() => ({ fail: down }));
