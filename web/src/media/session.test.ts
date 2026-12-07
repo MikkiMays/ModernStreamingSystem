@@ -37,7 +37,7 @@ import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
 import type { MusicState } from '../core/services';
 import type { MusicPlayerDeps } from './music-player';
-import { MUSIC_MODE_KEY } from './platform';
+import { LOCAL_MUSIC_BY_DEFAULT, MUSIC_MODE_KEY } from './platform';
 
 vi.mock('../core/sounds', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../core/sounds')>()),
@@ -3658,8 +3658,6 @@ describe('запас музыки для иглы', () => {
   сначала усиление в ноль, а отписка — потом.
 */
 describe('музыка локально', () => {
-  const IPHONE =
-    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Mobile/15E148 Safari/604.1';
   const CLOCK = {
     trackId: 'a',
     position: 0,
@@ -3684,7 +3682,6 @@ describe('музыка локально', () => {
 
   afterEach(() => {
     localStorage.removeItem(MUSIC_MODE_KEY);
-    delete (navigator as { userAgent?: string }).userAgent;
   });
 
   /** Дорожка звука, как у LiveKit с `webAudioMix`: узел усиления, `setVolume`, подключённый элемент. */
@@ -4103,30 +4100,33 @@ describe('музыка локально', () => {
     }
   });
 
-  it('мобильной платформе и рычагу «live» часы не отдаются', () => {
-    Object.defineProperty(navigator, 'userAgent', { value: IPHONE, configurable: true });
-    const phone = musicRoom();
+  /*
+    Платформенное правило (телефон, Mini App — нет; ПК — да) проверяет `platform.test.ts` при обоих значениях
+    `LOCAL_MUSIC_BY_DEFAULT`: в ESM константу не подменить, а при `false` телефон отличить от ПК здесь нельзя.
+    Здесь — что сессия спрашивает разрешение и слушается его в обе стороны.
+  */
+  it.each([
+    ['без рычага (первая выкатка: по умолчанию нельзя)', null, false],
+    ['рычаг «live»', 'live', false],
+    ['рычаг «local»', 'local', true],
+  ] as const)('часы плееру — только с разрешения музыки с устройства: %s', (_name, lever, allowed) => {
+    expect(LOCAL_MUSIC_BY_DEFAULT).toBe(false);
+    if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
+    const { media } = musicRoom();
     try {
-      expect(phone.media.platform.mobile).toBe(true);
-      const apply = vi.spyOn(phone.media.music, 'apply');
-      phone.media.applyMusic(MUSIC, true);
-      expect(apply).toHaveBeenCalledWith(null);
-      expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
-      expect(phone.media.musicMode.get()).toBe('live');
-      expect(fetch).not.toHaveBeenCalled();
+      const apply = vi.spyOn(media.music, 'apply');
+      media.applyMusic(MUSIC, true);
+      if (allowed) {
+        expect(apply).toHaveBeenLastCalledWith(CLOCK, true);
+        expect(fetch).toHaveBeenCalledWith('/api/v1/services/time', expect.anything());
+      } else {
+        expect(apply).toHaveBeenLastCalledWith(null);
+        expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
+        expect(media.musicMode.get()).toBe('live');
+        expect(fetch).not.toHaveBeenCalled();
+      }
     } finally {
-      phone.media.dispose();
-    }
-    delete (navigator as { userAgent?: string }).userAgent;
-    localStorage.setItem(MUSIC_MODE_KEY, 'live');
-    const pc = musicRoom();
-    try {
-      const apply = vi.spyOn(pc.media.music, 'apply');
-      pc.media.applyMusic(MUSIC, true);
-      expect(apply).toHaveBeenCalledWith(null);
-      expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
-    } finally {
-      pc.media.dispose();
+      media.dispose();
     }
   });
 
