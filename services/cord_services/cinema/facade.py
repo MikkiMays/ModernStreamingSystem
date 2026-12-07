@@ -346,13 +346,18 @@ class Cinema:
 
     def sweep(self) -> dict[str, int]:
         """Срок памяти кинозала (Р-134, уборка службы): кусочки видео и ответы площадок, чей срок вышел, —
-        прочь, даже если их больше никто не спросит. Сколько забыто по видам."""
+        прочь, даже если их больше никто не спросит. Сколько забыто по видам.
+
+        Ответ сеанса комнаты прочь и раньше своих шести часов — как только его сеанс кончился
+        (`_ended`): комната ушла, главный отпущен, а ответ лежал бы до `SESSION_MAX`. Главные убираются
+        первыми — по ним это и решается, и отпущенные считаются здесь, а не внутри проверки ответов."""
+        masters = self.masters.sweep()
         return {
             "cinema_segment": self.segments.sweep(),
             "cinema_answer": self.catalog.sweep()
             + self.sources.sweep()
-            + self.sessions.sweep()
-            + self.masters.sweep(),
+            + self.sessions.sweep(self._session_over)
+            + masters,
         }
 
     async def close(self):
@@ -828,11 +833,34 @@ class Cinema:
         `SESSION_IDLE` (плеер его ещё не успел открыть) или пока комната держит его главный
         (`Masters.holding`); иначе главный отпущен — сеанс у площадки кончился и так, а токен в адресе мог
         истечь.
+
+        Раньше срока сеанс кончается в двух случаях. Площадка отказала в списке кусков этого главного
+        уже после разбора (`Masters.refused`: эфир перезапущен) — ждать окончания первых `SESSION_IDLE`
+        незачем. Адрес главного у площадки сам истекает (`expire=`) меньше чем через `SESSION_IDLE`:
+        свежая подпись дальше него не уйдёт (`_resigned`), и тот же ответ отдавался бы с тем же
+        `expiresAt` — клиент обновлял бы подпись раз в секунду; новый сеанс тут неизбежен, пусть он будет
+        с новым адресом.
         """
-        if kept is None or not kept.found["live"] or time.time() - kept.born <= SESSION_IDLE:
+        if kept is None or not kept.found["live"]:
             return False
         signed = _origin(kept.found["url"])
-        return signed is not None and not self.masters.holding(room, signed[1])
+        if signed is None:
+            return False  # не наш подписанный адрес: такой ответ живёт обычный срок (`_held_for`)
+        origin = signed[1]
+        moment = time.time()
+        if self.resolver._expiry([origin]) - moment < SESSION_IDLE:
+            return True
+        refused = self.masters.refused(room, origin)
+        if refused is not None and refused >= kept.born:
+            return True
+        if moment - kept.born <= SESSION_IDLE:
+            return False
+        return not self.masters.holding(room, origin)
+
+    def _session_over(self, key: str, kept: _Session) -> bool:
+        """`_ended` для уборки памяти сеансов: встреча — последнее поле ключа (`resolve`; в `_room`
+        двоеточий нет)."""
+        return self._ended(kept, key.rsplit(":", 1)[-1])
 
     def _resigned(self, found: dict[str, Any]) -> dict[str, Any]:
         """
@@ -1321,9 +1349,16 @@ class Masters:
     новый преролл, а опрос списков кусков того же главного — тот же сеанс (замер 07.12.2026). Плеер спрашивает
     главный на каждом открытии: переоткрытый плеер, опоздавший зритель и новая подпись после планового
     обновления получали новую рекламу. Здесь главный помнится, пока плеер опрашивает его списки кусков (их
-    адреса — после `urljoin`, как у `rewrite`): каждый такой опрос продлевает удержание. Без опроса
+    адреса — после `urljoin`, как у `rewrite`): каждый удачный опрос продлевает удержание. Без опроса
     `SESSION_IDLE` главный отпускается — сеанс у площадки кончился и так; дольше `SESSION_MAX` не держится
     вовсе.
+
+    ОТКАЗ — КОНЕЦ СЕАНСА. Эфир перезапущен — площадка больше не отдаёт списки кусков сеанса (404, у нас
+    502), а плееры повторяют их снова и снова. Если бы удержание продлевал сам вопрос, а не удачный ответ,
+    мёртвый сеанс держался бы, пока его опрашивают, и опоздавший зритель и обновление подписи получали бы
+    его. Поэтому отказ площадки в списке кусков отпускает главный сразу и помечает его (`refused`):
+    следующее открытие разбирает эфир заново (`Cinema._ended`). Не дождались ответа (504) — удержание
+    просто не продлено.
 
     ВСТРЕЧА В КЛЮЧЕ. Сеанс площадки — одной комнате, как один телевизор, а не всему серверу: ответ разбора
     записи общий на все комнаты (`Cinema.sources`), и адрес главного у двух комнат бывает один и тот же.
@@ -1345,6 +1380,9 @@ class Masters:
         # (Встреча, адрес списка кусков) → (встреча, адрес его главного).
         self._children: dict[tuple[str, str], tuple[str, str]] = {}
         self._flights: dict[tuple[str, str], asyncio.Future[tuple[bytes, str]]] = {}
+        # (Встреча, адрес главного) → когда площадка отказала в списке кусков его сеанса. Живёт
+        # `SESSION_IDLE`: дольше отпущенный главный кончает ответ комнаты и без отметки (`Cinema._ended`).
+        self._refused: dict[tuple[str, str], float] = {}
 
     async def get(
         self, room: str, url: str, load: Callable[[], Awaitable[tuple[bytes, str]]]
@@ -1352,15 +1390,13 @@ class Masters:
         """Тело плейлиста и его адрес после переадресаций: главный в удержании — из памяти, иначе — `load`."""
         self.sweep()
         key = (room, url)
-        master = self._children.get(key)
-        if master is not None:
-            self._poll(master)
         found = self._held.get(key)
         if found is not None:
             return found.raw, found.base
         flight = self._flights.get(key)
         if flight is None:
-            flight = asyncio.ensure_future(self._load(key, load))
+            # Чей это список кусков — на миг вопроса: удержание продлевает ответ на него, а не сам вопрос.
+            flight = asyncio.ensure_future(self._load(key, load, self._children.get(key)))
             self._flights[key] = flight
             flight.add_done_callback(functools.partial(self._land, key))
         # Ушедший зритель не отменяет вопрос, которого ждут и другие.
@@ -1370,6 +1406,11 @@ class Masters:
         """Держит ли встреча этот главный сейчас: её плеер опрашивает его списки кусков."""
         self.sweep()
         return (room, url) in self._held
+
+    def refused(self, room: str, url: str) -> float | None:
+        """Когда площадка отказала в списке кусков этого главного встречи (за `SESSION_IDLE`), или `None`."""
+        self.sweep()
+        return self._refused.get((room, url))
 
     def sweep(self) -> int:
         """Отпустить главные без опроса дольше `SESSION_IDLE` или старше `SESSION_MAX`; сколько отпущено."""
@@ -1381,12 +1422,26 @@ class Masters:
         ]
         for key in stale:
             self._drop(key)
+        for key in [key for key, at in self._refused.items() if moment - at > SESSION_IDLE]:
+            del self._refused[key]
         return len(stale)
 
     async def _load(
-        self, key: tuple[str, str], load: Callable[[], Awaitable[tuple[bytes, str]]]
+        self,
+        key: tuple[str, str],
+        load: Callable[[], Awaitable[tuple[bytes, str]]],
+        master: tuple[str, str] | None = None,
     ) -> tuple[bytes, str]:
-        raw, base = await load()
+        """`load`, и по его исходу: главный (`master` списка кусков) продлить или при отказе отпустить, а
+        пришедший главный — удержать."""
+        try:
+            raw, base = await load()
+        except HTTPException as error:
+            if master is not None and error.status_code == 502:
+                self._refuse(master)
+            raise
+        if master is not None:
+            self._poll(master)
         text = raw.decode("utf-8", errors="replace")
         if master_playlist(text):
             self._hold(key, raw, base, tuple(addresses(text, base)))
@@ -1395,11 +1450,20 @@ class Masters:
     def _hold(self, key: tuple[str, str], raw: bytes, base: str, children: tuple[str, ...]) -> None:
         moment = time.time()
         self._drop(key)
+        self._refused.pop(key, None)
         self._held[key] = _Master(moment, moment, raw, base, children)
         for child in children:
             self._children[(key[0], child)] = key
         while len(self._held) > self.capacity:
             self._drop(next(iter(self._held)))
+
+    def _refuse(self, key: tuple[str, str]) -> None:
+        """Площадка отказала в списке кусков этого главного: сеанс кончился — отпустить, запомнить когда."""
+        self._drop(key)
+        self._refused.pop(key, None)
+        self._refused[key] = time.time()
+        while len(self._refused) > self.capacity:
+            del self._refused[next(iter(self._refused))]
 
     def _poll(self, key: tuple[str, str]) -> None:
         found = self._held.pop(key, None)
@@ -1445,9 +1509,13 @@ def _held_for(kept: _Session) -> float:
     """
     Сколько помнить ответ разбора эфира площадки с удержанием: сеанс комнаты — не дольше `SESSION_MAX`, а
     раньше его забывает `Cinema._ended`, когда комната отпустила главный. Подпись сроку не мешает — из памяти
-    ответ уходит под свежей (`Cinema._resigned`). Не эфир — как обычно (`_kept_for`).
+    ответ уходит под свежей (`Cinema._resigned`). Не эфир — как обычно (`_kept_for`), и так же ответ, чей
+    адрес подписан не нами (`_origin` его не разбирает): переподписать его нечем, из памяти он уходил бы с
+    прежним `expiresAt`, и клиент обновлял бы подпись раз в секунду до шести часов.
     """
-    return SESSION_MAX if kept.found["live"] else _kept_for(kept.found)
+    if not kept.found["live"] or _origin(kept.found["url"]) is None:
+        return _kept_for(kept.found)
+    return SESSION_MAX
 
 
 def _origin(address: str) -> tuple[str, str, str, str | None] | None:

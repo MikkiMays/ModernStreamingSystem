@@ -12,11 +12,13 @@
 
 import asyncio
 import re
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 import httpx
+from fastapi import HTTPException
 
 from cord_services.cinema import Cinema, Memo, Resolve
 from cord_services.cinema.facade import SESSION_IDLE, SESSION_MAX
@@ -29,6 +31,9 @@ NOW = 1_800_000_000.0
 SECRET = "secret"
 ROOM = "5f0c6a52-8a41-4d0e-9a7e-1c2b3d4e5f60"
 OTHER = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+THIRD = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"
+# Срок адреса главного у площадки, что его пишет (`expire=` в адресе, как у YouTube): полчаса от разбора.
+EXPIRE = 1800
 # Главный плейлист эфира: у каждого разбора свой токен — свой сеанс у площадки.
 USHER = "https://usher.example.tv/live/someone.m3u8?token={}"
 # Список кусков одной ступени — абсолютным адресом, другой — относительным (`urljoin` от главного).
@@ -78,6 +83,18 @@ class Plain(Live):
     holds_session = False
 
 
+class Expiring(Live):
+    """Площадка с удержанием, у которой сам адрес главного кончается (`expire=`): `EXPIRE` после разбора."""
+
+    id = "expiring"
+    name = "Expiring"
+
+    async def source(self, ctx, kind, item_id, options):
+        self.parsed += 1
+        url = USHER.format(f"{self.id}{self.parsed}") + f"&expire={int(time.time()) + EXPIRE}"
+        return direct("hls", url, live=True)
+
+
 class SessionHoldTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = NOW
@@ -86,11 +103,14 @@ class SessionHoldTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(clock.stop)
         self.masters = []
         self.polls = []
+        # Эфир перезапущен: списки кусков прежнего сеанса площадка больше не отдаёт (404).
+        self.restarted = False
         self.cinema = Cinema(SECRET, httpx.AsyncClient(transport=httpx.MockTransport(self.serve)))
         kit = Kit(memo=Memo(), image=lambda url: None, ytdlp=self.cinema.ytdlp)
         self.live = Live(kit)
         self.plain = Plain(kit)
-        self.cinema.registry = Registry([self.live, self.plain])
+        self.expiring = Expiring(kit)
+        self.cinema.registry = Registry([self.live, self.plain, self.expiring])
 
     async def asyncTearDown(self):
         await self.cinema.close()
@@ -100,6 +120,8 @@ class SessionHoldTests(unittest.IsolatedAsyncioTestCase):
         if request.url.host == "usher.example.tv" and request.url.path == "/live/someone.m3u8":
             self.masters.append(url)
             return httpx.Response(200, text=MASTER.format(token=request.url.params["token"]))
+        if self.restarted and request.url.host == "weaver.example.tv":
+            return httpx.Response(404)
         if request.url.host in ("weaver.example.tv", "usher.example.tv"):
             self.polls.append(url)
             return httpx.Response(200, text=MEDIA)
@@ -271,6 +293,93 @@ class SessionHoldTests(unittest.IsolatedAsyncioTestCase):
         # Ответ разбора комнаты тоже живёт не дольше: следующий зритель — уже новый разбор.
         await self.open(ROOM)
         self.assertEqual(self.live.parsed, 2)
+
+    async def test_an_answer_without_our_signed_address_is_kept_as_usual(self):
+        # Страховка: ответ, чей адрес не подписан нами, подписью не обновить — из памяти он уходил бы с
+        # прежним `expiresAt`, и клиент обновлял бы его раз в секунду до шести часов. Он живёт обычный срок.
+        real = self.cinema.resolver.resolve
+
+        async def unsigned(*args, **kwargs):
+            return {**await real(*args, **kwargs), "url": "/cinema/dash/abc"}
+
+        with patch.object(self.cinema.resolver, "resolve", unsigned):
+            await self.open(ROOM)
+        self.assertEqual(self.kept(self.cinema.sessions), {f"live:channel:someone:{ROOM}": 45})
+
+    async def test_a_session_whose_platform_address_runs_out_is_parsed_anew(self):
+        # Адрес главного у площадки сам кончается (`expire=`): свежая подпись дальше него не уходит, и тот же
+        # сеанс отдавался бы с тем же `expiresAt` — клиент обновлял бы подпись раз в секунду. Когда до конца
+        # адреса меньше `SESSION_IDLE`, эфир разбирается заново.
+        first = await self.open(ROOM, provider="expiring")
+        deadline = int((NOW + EXPIRE) * 1000)
+        self.assertEqual(first["expiresAt"], deadline)
+        master = self.origin(first["url"])
+        media = self.children(await self.playlist(master, "expiring"))[0]
+
+        async def watch(until):
+            while self.now + 60 <= until:
+                self.now += 60
+                await self.playlist(media, "expiring")
+
+        await watch(NOW + EXPIRE / 2)
+        middle = await self.open(ROOM, provider="expiring")
+        self.assertEqual(self.expiring.parsed, 1)
+        self.assertEqual(middle["expiresAt"], deadline)
+        # Плановое обновление клиента — за минуту до конца; комната всё это время смотрит, главный держится.
+        await watch(NOW + EXPIRE - 60)
+        self.assertTrue(self.cinema.masters.holding(ROOM, master))
+        renewed = await self.open(ROOM, provider="expiring")
+        self.assertEqual(self.expiring.parsed, 2)
+        self.assertEqual(renewed["expiresAt"], int((self.now + EXPIRE) * 1000))
+
+    async def test_a_refused_media_playlist_releases_the_session(self):
+        # Эфир перезапущен: площадка отказывает в списках кусков сеанса, плееры повторяют их снова и снова.
+        # Отказ удержание не продлевает — главный отпущен сразу, и следующее открытие разбирает эфир заново.
+        first = await self.open(ROOM)
+        master = self.origin(first["url"])
+        media = self.children(await self.playlist(master))[0]
+        for _ in range(150):
+            self.now += 2
+            await self.playlist(media)
+        self.restarted = True
+        with self.assertRaises(HTTPException) as refused:
+            await self.playlist(media)
+        self.assertEqual(refused.exception.status_code, 502)
+        self.assertFalse(self.cinema.masters.holding(ROOM, master))
+        second = await self.open(ROOM)
+        self.assertEqual(self.live.parsed, 2)
+        self.assertNotEqual(self.origin(second["url"]), master)
+
+    async def test_a_refusal_right_after_the_parse_releases_the_session_too(self):
+        # Ответ моложе `SESSION_IDLE` годен, пока плеер его ещё не открыл; но плеер открыл, и площадка
+        # отказала — этот сеанс кончился, ждать две минуты незачем.
+        master = self.origin((await self.open(ROOM))["url"])
+        media = self.children(await self.playlist(master))[0]
+        self.restarted = True
+        with self.assertRaises(HTTPException):
+            await self.playlist(media)
+        await self.open(ROOM)
+        self.assertEqual(self.live.parsed, 2)
+        # Новый сеанс — уже без отказа: следующий зритель получает его, а не ещё один разбор.
+        await self.open(ROOM)
+        self.assertEqual(self.live.parsed, 2)
+
+    async def test_sweep_forgets_sessions_whose_master_was_released(self):
+        # Ответ ушедшей комнаты не ждёт шести часов в памяти: уборка выбрасывает и те, чей сеанс уже кончился.
+        watched = self.origin((await self.open(OTHER))["url"])
+        media = self.children(await self.playlist(watched, room=OTHER))[0]
+        await self.playlist(self.origin((await self.open(ROOM))["url"]))
+        for _ in range(61):
+            self.now += 2
+            await self.playlist(media, room=OTHER)
+        await self.open(THIRD)
+        swept = self.cinema.sweep()
+        # Смотрящая комната и только что открывшая (её плеер ещё не успел) — остаются; ушедшая — нет.
+        self.assertEqual(
+            set(self.kept(self.cinema.sessions)),
+            {f"live:channel:someone:{OTHER}", f"live:channel:someone:{THIRD}"},
+        )
+        self.assertEqual(swept["cinema_answer"], 1)
 
     async def test_other_providers_unchanged(self):
         first = await self.open(ROOM, provider="plain")
