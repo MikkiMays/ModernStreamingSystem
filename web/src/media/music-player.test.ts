@@ -49,6 +49,9 @@ class FakeAudio extends EventTarget {
   mozPreservesPitch = true;
   /** Чем ответит `play()`: `null` — удачей. */
   playError: unknown = null;
+  /** `play()` отвечает не сразу: промисы ждут здесь, исход решает тест. */
+  holdPlay = false;
+  plays: { resolve: () => void; reject: (error: unknown) => void }[] = [];
   /** Перемотка: 0 — мгновенно и без событий, число — через столько мс, `null` — завершает тест (`seeked()`). */
   seekMs: number | null = 0;
   /** Запас загрузки вперёд, с. */
@@ -154,6 +157,7 @@ class FakeAudio extends EventTarget {
     this.log.push(`${this.name}.play`);
     this.freeze();
     this.paused = false;
+    if (this.holdPlay) return new Promise<void>((resolve, reject) => this.plays.push({ resolve, reject }));
     return this.playError ? Promise.reject(this.playError) : Promise.resolve();
   }
   pause() {
@@ -1001,6 +1005,27 @@ describe('ошибки элемента', () => {
     await settle(1000);
     expect(audios[0]!.count.load).toBeGreaterThanOrEqual(1);
     expect(events.at(-1)).toBe('onMode:live:format');
+  });
+
+  it('ошибка элемента и отказ play() той же попытки — один сбой: один повтор, локальный плеер не запрещён', async () => {
+    const { player, audios, events, state } = rig();
+    player.apply(CLOCK);
+    const el = audios[0]!;
+    el.holdPlay = true;
+    run(980);
+    expect(el.count.play).toBe(1);
+    // Сбой загрузки при ожидающем play() по HTML даёт два сигнала: событие error, затем отказ промиса.
+    el.fail(4);
+    el.plays[0]!.reject(new DOMException('', 'NotSupportedError'));
+    await settle(2000);
+    expect(el.count.load).toBe(1);
+    expect(el.count.play).toBe(2);
+    expect(state()).toMatchObject({ mode: 'local', fallback: null });
+    expect(events.filter((line) => line.startsWith('onMode'))).toEqual(['onMode:local']);
+    // Отказ промиса новой попытки — уже её сбой.
+    el.plays[1]!.reject(new DOMException('', 'NotSupportedError'));
+    await settle();
+    expect(state().fallback).toBe('format');
   });
 
   it('play() прерван нашей же паузой (AbortError) — не ошибка', async () => {

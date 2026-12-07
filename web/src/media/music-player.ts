@@ -108,6 +108,11 @@ interface Deck {
   /** Свежий адрес трека — для единственной повторной попытки; `src` при его смене не трогаем. */
   url: string;
   retried: boolean;
+  /**
+   * Номер попытки загрузки. Сбой загрузки при ожидающем `play()` приходит дважды — событием `error` и
+   * отказом промиса; отказ промиса прежней попытки — тот же сбой, второй раз его не считаем.
+   */
+  attempt: number;
   /** Старт состоялся: элемент должен звучать, цикл его ведёт. */
   started: boolean;
   /** К старту данных не было: ждём их, дорожка бота пока звучит. */
@@ -656,6 +661,7 @@ export class MusicPlayer {
       trackId,
       url,
       retried: false,
+      attempt: 0,
       started: false,
       awaiting: false,
       finishing: false,
@@ -717,6 +723,7 @@ export class MusicPlayer {
       return this.fail(network ? 'stalled' : 'format');
     // Одна повторная попытка — со свежим адресом: пропуск в прежнем мог истечь.
     deck.retried = true;
+    deck.attempt++;
     deck.seekAt = null;
     deck.el.src = deck.url;
     deck.el.load();
@@ -734,8 +741,9 @@ export class MusicPlayer {
   private play(deck: Deck): void {
     const el = deck.el;
     deck.playAt = el.readyState >= HAVE_FUTURE_DATA ? performance.now() : null;
+    const attempt = deck.attempt;
     const refused = (error: unknown) => {
-      if (deck !== this.current) return;
+      if (deck !== this.current || deck.attempt !== attempt) return;
       const name = (error as { name?: unknown } | null)?.name;
       // `AbortError` — `play()` прервала наша же пауза; не отказ.
       if (name === 'AbortError') return;
