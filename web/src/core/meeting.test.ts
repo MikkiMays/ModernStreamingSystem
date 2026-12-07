@@ -1025,6 +1025,22 @@ describe('музыка встречи', () => {
     expect(applyMusic()).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3 }), true);
   });
 
+  it('ботов музыки медиа узнаёт от ядра отдельно от прочих служебных', async () => {
+    meeting.start();
+    snapshot = {
+      ...snapshot,
+      sequence: 2,
+      participants: [
+        person('guest', 'CONNECTED'),
+        bot('CONNECTED'),
+        { ...person('cine', 'CONNECTED'), service: 'cinema' },
+      ],
+    };
+    await vi.advanceTimersByTimeAsync(2000);
+    const set = meeting.media.setServiceParticipants as unknown as ReturnType<typeof vi.fn>;
+    expect(set).toHaveBeenLastCalledWith(['bot', 'cine'], ['bot']);
+  });
+
   it('пока я жду у двери, ленты нет, хоть бот и играет', async () => {
     meeting.start();
     snapshot = { ...snapshot, sequence: 2, participants: [person('guest', 'WAITING'), bot('CONNECTED')] };

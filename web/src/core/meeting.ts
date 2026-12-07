@@ -374,6 +374,8 @@ export class Meeting {
     // музыке право отстать на секунду, а разговору — нет.
     this.media.setServiceParticipants(
       snapshot.participants.filter((person) => person.service).map((person) => person.id),
+      // Боты музыки — отдельно: пока музыка с устройства, молчит любой из них (и вошедший под новым номером).
+      snapshot.participants.filter((person) => person.service === 'music').map((person) => person.id),
     );
     this.media.setRecoveringPeople(
       snapshot.participants.filter((person) => person.status === 'RECOVERING').map((person) => person.id),

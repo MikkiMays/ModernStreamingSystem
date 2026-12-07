@@ -585,6 +585,8 @@ export class MediaSession {
   private playerLocal = false;
   /** Чья дорожка звука заглушена ради музыки с устройства — бота; `null` — ничья. */
   private mutedBot: string | null = null;
+  /** Боты музыки по данным ядра ({@link setServiceParticipants}). */
+  private musicBots = new Set<string>();
   /** Дорожку заглушённого бота можно не принимать вовсе ({@link MUSIC_UNSUBSCRIBE_MS}). */
   private botDropped = false;
   private botDropTimer?: ReturnType<typeof setTimeout>;
@@ -1090,8 +1092,13 @@ export class MediaSession {
     const screen = source === Track.Source.ScreenShare || source === Track.Source.ScreenShareAudio;
     return `${identity}:${screen ? 'screen' : 'camera'}`;
   }
-  /** Служебные участники комнаты по данным ядра: их звук считается музыкой, а не речью. */
-  setServiceParticipants(ids: Iterable<string>) {
+  /**
+   * Служебные участники комнаты по данным ядра: их звук считается музыкой, а не речью. `music` — из них боты
+   * музыки: пока она играет с устройства, молчит любой из них, а не только названный лентой (вошедший под
+   * новым номером бот иначе звучал бы поверх файла, пока лента не догонит).
+   */
+  setServiceParticipants(ids: Iterable<string>, music: Iterable<string> = []) {
+    this.setMusicBots(music);
     const next = new Set(ids);
     if (
       next.size === this.serviceParticipants.size &&
@@ -1101,6 +1108,14 @@ export class MediaSession {
     this.serviceParticipants = next;
     this.syncDownmix();
     void this.tunePlayout();
+  }
+  private setMusicBots(ids: Iterable<string>) {
+    const next = new Set(ids);
+    if (next.size === this.musicBots.size && [...next].every((id) => this.musicBots.has(id))) return;
+    this.musicBots = next;
+    if (!this.playerLocal || this.disposed) return;
+    for (const id of next) this.silenceBot(id);
+    this.collectTracks();
   }
   /** Кто по данным ядра сейчас переподключается: сторож камер таких не трогает. */
   setRecoveringPeople(ids: Iterable<string>) {
@@ -1126,7 +1141,7 @@ export class MediaSession {
         if (this.downmix.sync(publication.trackSid, track, speech) && track.attachedElements.length)
           applyVolumeNow(
             track as unknown as Parameters<typeof applyVolumeNow>[0],
-            participant.identity === this.mutedBot ? 0 : (this.volumes.get()[participant.identity] ?? 1),
+            this.silenced(participant.identity) ? 0 : (this.volumes.get()[participant.identity] ?? 1),
           );
       }
   }
@@ -1644,9 +1659,18 @@ export class MediaSession {
   }
   /** Что сказал плеер: `local` — файл звучит (бот должен молчать), `live` — файл остановлен и освобождён. */
   private musicModeChanged(mode: 'local' | 'live') {
+    const changed = this.playerLocal !== (mode === 'local');
     this.playerLocal = mode === 'local';
+    // Боты музыки по составу встречи — в ноль до первого звука файла, как и названный лентой.
+    if (this.playerLocal) for (const id of this.musicBots) this.silenceBot(id);
     this.setLocalMusic(this.playerLocal ? (this.musicState?.participantId ?? null) : null);
+    // Их плитки — по новому режиму; вернувшейся громкость поставит `AudioLayer` при подключении.
+    if (changed && this.musicBots.size && !this.disposed) this.collectTracks();
     this.syncMusicMode();
+  }
+  /** Звук участника молчит ради музыки с устройства: бот, названный лентой, или любой бот музыки по ядру. */
+  private silenced(identity: string) {
+    return identity === this.mutedBot || (this.playerLocal && this.musicBots.has(identity));
   }
   private syncMusicMode() {
     const enabled = !this.disposed && !!this.musicState?.enabled;
@@ -1700,7 +1724,7 @@ export class MediaSession {
     _publication?: RemoteTrackPublication,
     participant?: Participant,
   ) => {
-    if (!track || track.kind !== Track.Kind.Audio || !participant || participant.identity !== this.mutedBot)
+    if (!track || track.kind !== Track.Kind.Audio || !participant || !this.silenced(participant.identity))
       return;
     applyVolumeNow(track as unknown as Parameters<typeof applyVolumeNow>[0], 0);
     this.syncSubscriptions();
@@ -2870,6 +2894,7 @@ export class MediaSession {
     this.syncSubscriptions();
     // Связь вернулась, а музыка с устройства: что бы SDK ни переподключил, бот молчит.
     if (this.mutedBot !== null) this.silenceBot(this.mutedBot);
+    if (this.playerLocal) for (const id of this.musicBots) this.silenceBot(id);
     this.recovery.recovered();
     clearInterval(this.deadlineTimer);
     this.deadlineTimer = undefined;
@@ -2965,7 +2990,7 @@ export class MediaSession {
       for (const publication of participant.trackPublications.values()) {
         // Музыка с устройства: плитки звука бота нет — `AudioLayer` не подключит его дорожку и не вернёт
         // ей громкость (`AudioTrack` ставит её при подключении и на каждое изменение ползунка).
-        if (participant.identity === this.mutedBot && publication.kind === Track.Kind.Audio) continue;
+        if (this.silenced(participant.identity) && publication.kind === Track.Kind.Audio) continue;
         const held = this.heldCameras.get(publication.trackSid);
         if (held && publication.track && publication.track !== held.track) {
           clearTimeout(held.timer);

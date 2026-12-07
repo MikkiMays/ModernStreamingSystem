@@ -3962,6 +3962,101 @@ describe('музыка локально', () => {
     }
   });
 
+  it('бот музыки под новым номером глушится по составу встречи, не дожидаясь ленты', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      // Ядро уже знает новый номер бота, лента — ещё нет; служебный участник кинозала — не музыка.
+      media.setServiceParticipants(['bot', 'bot2', 'cine'], ['bot', 'bot2']);
+      const again = speaker(room, 'bot2', log);
+      const cinema = speaker(room, 'cine', log);
+      room.emit(RoomEvent.TrackSubscribed, again.publication.track, again.publication, again.participant);
+      room.emit(RoomEvent.TrackSubscribed, cinema.publication.track, cinema.publication, cinema.participant);
+      expect(gainOf(again)).toBe(0);
+      expect(gainOf(cinema)).toBe(1);
+      await Promise.resolve();
+      expect(tile('bot2')).toBeUndefined();
+      expect(tile('cine')).toBeDefined();
+      // Плеер откатился — звучит бот: плитка вернулась, громкость ей поставит `AudioLayer`.
+      onMode('live', 'stalled');
+      await Promise.resolve();
+      expect(tile('bot2')).toBeDefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('ядро назвало ботом музыки уже звучащего участника — при музыке с устройства он смолкает сразу', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      const again = speaker(room, 'bot2', log);
+      room.emit(RoomEvent.TrackSubscribed, again.publication.track, again.publication, again.participant);
+      await Promise.resolve();
+      expect(tile('bot2')).toBeDefined();
+      media.setServiceParticipants(['bot', 'bot2'], ['bot', 'bot2']);
+      expect(gainOf(again)).toBe(0);
+      expect(tile('bot2')).toBeUndefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('бот музыки, которого лента не назвала, молчит при музыке с устройства и звучит после отката', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, tile, onMode } = musicRoom();
+    try {
+      // Лента ещё не знает номера бота; ядро знает.
+      media.applyMusic({ ...MUSIC, participantId: null }, true);
+      media.setServiceParticipants(['bot2'], ['bot2']);
+      const again = speaker(room, 'bot2', log);
+      room.emit(RoomEvent.TrackSubscribed, again.publication.track, again.publication, again.participant);
+      await Promise.resolve();
+      expect(tile('bot2')).toBeDefined();
+      onMode('local');
+      expect(gainOf(again)).toBe(0);
+      expect(tile('bot2')).toBeUndefined();
+      // Связь вернулась, SDK завёл узел заново — бот всё равно молчит.
+      again.publication.track!.gainNode.gain.value = 1;
+      room.emit(RoomEvent.Reconnected);
+      expect(gainOf(again)).toBe(0);
+      onMode('live', 'stalled');
+      expect(tile('bot2')).toBeDefined();
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сведение, пересобравшее цепочку бота музыки по составу встречи, не возвращает ему громкость', () => {
+    const contexts: { close: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal('AudioContext', fakeAudioContext(contexts));
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, room, log, gainOf, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      const again = speaker(room, 'bot2', log);
+      const track = Object.assign(
+        Object.create(RemoteAudioTrack.prototype) as object,
+        again.publication.track,
+        { setWebAudioPlugins: vi.fn() },
+      ) as ReturnType<typeof audioTrack> & { setWebAudioPlugins: ReturnType<typeof vi.fn> };
+      again.publication.track = track;
+      room.emit(RoomEvent.TrackSubscribed, track, again.publication, again.participant);
+      expect(gainOf(again)).toBe(1);
+      // Ядро назвало его ботом музыки: речь становится музыкой, цепочка пересобрана — громкость остаётся нулём.
+      media.setServiceParticipants(['bot', 'bot2'], ['bot', 'bot2']);
+      expect(track.setWebAudioPlugins).toHaveBeenCalledTimes(2);
+      expect(gainOf(again)).toBe(0);
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('громкость музыки идёт плееру: ползунок бота, общая громкость, «не слышу никого»', () => {
     const { media } = musicRoom();
     try {
