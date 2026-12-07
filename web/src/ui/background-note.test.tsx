@@ -23,8 +23,15 @@ function fakeMeeting(platform: Platform, captured = true) {
   };
 }
 
-const ANDROID: Platform = { os: 'android', mobile: true, standalone: false, app: false, telegram: false };
-const IOS_HOME: Platform = { os: 'ios', mobile: true, standalone: true, app: false, telegram: false };
+const ANDROID: Platform = {
+  os: 'android',
+  mobile: true,
+  standalone: false,
+  app: false,
+  telegram: false,
+  desktopSafari: false,
+};
+const IOS_HOME: Platform = { ...ANDROID, os: 'ios', standalone: true };
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -91,6 +98,7 @@ describe('честная подсказка о фоне', () => {
       standalone: false,
       app: false,
       telegram: false,
+      desktopSafari: false,
     });
     render(<BackgroundNote meeting={meeting} />);
     act(() => vi.advanceTimersByTime(ADVICE_DELAY_MS));

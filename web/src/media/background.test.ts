@@ -16,12 +16,19 @@ import {
 } from './background';
 import type { Platform } from './platform';
 
-const IOS_SAFARI: Platform = { os: 'ios', mobile: true, standalone: false, app: false, telegram: false };
-const IOS_HOME: Platform = { os: 'ios', mobile: true, standalone: true, app: false, telegram: false };
-const ANDROID: Platform = { os: 'android', mobile: true, standalone: false, app: false, telegram: false };
-const ANDROID_APP: Platform = { os: 'android', mobile: true, standalone: false, app: true, telegram: false };
+const DESKTOP: Platform = {
+  os: 'other',
+  mobile: false,
+  standalone: false,
+  app: false,
+  telegram: false,
+  desktopSafari: false,
+};
+const IOS_SAFARI: Platform = { ...DESKTOP, os: 'ios', mobile: true };
+const IOS_HOME: Platform = { ...IOS_SAFARI, standalone: true };
+const ANDROID: Platform = { ...DESKTOP, os: 'android', mobile: true };
+const ANDROID_APP: Platform = { ...ANDROID, app: true };
 const ANDROID_TELEGRAM: Platform = { ...ANDROID, telegram: true };
-const DESKTOP: Platform = { os: 'other', mobile: false, standalone: false, app: false, telegram: false };
 const DESKTOP_TELEGRAM: Platform = { ...DESKTOP, telegram: true };
 
 afterEach(() => {

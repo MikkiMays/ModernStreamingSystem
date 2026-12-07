@@ -124,7 +124,14 @@ describe('видеокарта и платформа', () => {
   });
 
   it('Telegram и телефон — свои лестницы; ПК в браузере — «desktop»', () => {
-    const base = { os: 'other', mobile: false, standalone: false, app: false, telegram: false } as const;
+    const base = {
+      os: 'other',
+      mobile: false,
+      standalone: false,
+      app: false,
+      telegram: false,
+      desktopSafari: false,
+    } as const;
     expect(policyPlatform({ ...base, telegram: true })).toBe('telegram');
     expect(policyPlatform({ ...base, os: 'android', mobile: true })).toBe('mobile');
     expect(policyPlatform({ ...base, app: true })).toBe('mobile');

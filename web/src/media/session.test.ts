@@ -46,6 +46,24 @@ vi.mock('../core/sounds', async (importOriginal) => ({
   signal: vi.fn(),
 }));
 
+/** Умолчание музыки с устройства для сессии; `undefined` — настоящее `LOCAL_MUSIC_BY_DEFAULT`. */
+const musicDefault = vi.hoisted(() => ({ value: undefined as boolean | undefined }));
+
+// В ESM константу не подменить, а сессия спрашивает правило без умолчания (`localMusicAllowed(platform)`): тест
+// подставляет его сам — так сессия проверяется при обоих значениях `LOCAL_MUSIC_BY_DEFAULT`.
+vi.mock('./platform', async (importOriginal) => {
+  const platform = await importOriginal<typeof import('./platform')>();
+  return {
+    ...platform,
+    localMusicAllowed: (...[target, storage, byDefault]: Parameters<typeof platform.localMusicAllowed>) =>
+      platform.localMusicAllowed(
+        target,
+        storage,
+        byDefault ?? musicDefault.value ?? platform.LOCAL_MUSIC_BY_DEFAULT,
+      ),
+  };
+});
+
 vi.mock('livekit-client', async (importOriginal) => {
   const sdk = await importOriginal<typeof import('livekit-client')>();
   const { EventEmitter } = await import('node:events');
@@ -3385,6 +3403,16 @@ describe('подсказка удержания', () => {
   });
 });
 
+/** Сессия с этим User-Agent: платформа читается при создании сессии (`currentPlatform`). */
+function withUserAgent(userAgent: string, run: () => Promise<void>) {
+  const original = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent');
+  Object.defineProperty(navigator, 'userAgent', { value: userAgent, configurable: true });
+  return run().finally(() => {
+    delete (navigator as { userAgent?: string }).userAgent;
+    if (original) Object.defineProperty(Navigator.prototype, 'userAgent', original);
+  });
+}
+
 /** Телефон в кармане (E12): уход с экрана ничего не рвёт, возвращение из заморозки — сразу resume. */
 describe('разговор в фоне', () => {
   const setHidden = (hidden: boolean) => {
@@ -3435,15 +3463,6 @@ describe('разговор в фоне', () => {
       media.dispose();
     }
   });
-
-  function withUserAgent(userAgent: string, run: () => Promise<void>) {
-    const original = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent');
-    Object.defineProperty(navigator, 'userAgent', { value: userAgent, configurable: true });
-    return run().finally(() => {
-      delete (navigator as { userAgent?: string }).userAgent;
-      if (original) Object.defineProperty(Navigator.prototype, 'userAgent', original);
-    });
-  }
 
   it('телефон: вошедший с выключенным микрофоном захватывает его заглушённым — до публикации', () =>
     withUserAgent('Mozilla/5.0 (Linux; Android 15; Pixel 8) Chrome/141.0 Mobile Safari/537.36', async () => {
@@ -3684,6 +3703,7 @@ describe('музыка локально', () => {
 
   afterEach(() => {
     localStorage.removeItem(MUSIC_MODE_KEY);
+    musicDefault.value = undefined;
   });
 
   /** Дорожка звука, как у LiveKit с `webAudioMix`: узел усиления, `setVolume`, подключённый элемент. */
@@ -4127,39 +4147,52 @@ describe('музыка локально', () => {
   });
 
   /*
-    Платформенное правило (телефон, Mini App — нет; ПК — да) проверяет `platform.test.ts` при обоих значениях
-    `LOCAL_MUSIC_BY_DEFAULT`: в ESM константу не подменить, а при `false` телефон отличить от ПК здесь нельзя.
-    Здесь — что сессия спрашивает разрешение и слушается его в обе стороны.
+    Правило платформ на настоящих User-Agent проверяет `platform.test.ts`. Здесь — что сессия спрашивает разрешение
+    со своей платформы и слушается его в обе стороны, при обоих значениях `LOCAL_MUSIC_BY_DEFAULT` (его подставляет
+    мок `./platform` в шапке файла; `undefined` — настоящее значение). Платформа jsdom — ПК.
 
     Сверка часов со службой — у всех, у кого в состоянии есть часы: по ним идёт игла трека и у живой дорожки
     (`needlePosition`), иначе с долгим опросом она поправлялась бы раз в 20 с. Это семь маленьких запросов
     `/services/time` раз в пять минут на слушателя.
   */
+  const SAFARI_MAC =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15';
+  const ANDROID_PHONE =
+    'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36';
   it.each([
-    ['без рычага (первая выкатка: по умолчанию нельзя)', null, false],
-    ['рычаг «live»', 'live', false],
-    ['рычаг «local»', 'local', true],
+    ['как выкачено (включено), ПК без рычага', undefined, null, null, true],
+    ['включено, ПК без рычага', true, null, null, true],
+    ['включено, Safari на Mac без рычага', true, SAFARI_MAC, null, false],
+    ['включено, телефон без рычага', true, ANDROID_PHONE, null, false],
+    ['включено, ПК с рычагом «live»', true, null, 'live', false],
+    ['включено, Safari на Mac с рычагом «local»', true, SAFARI_MAC, 'local', true],
+    ['выключено, ПК без рычага', false, null, null, false],
+    ['выключено, ПК с рычагом «local»', false, null, 'local', true],
   ] as const)(
     'часы плееру — только с разрешения музыки с устройства, сверка — у всех: %s',
-    async (_name, lever, allowed) => {
-      expect(LOCAL_MUSIC_BY_DEFAULT).toBe(false);
+    async (_name, byDefault, userAgent, lever, allowed) => {
+      expect(LOCAL_MUSIC_BY_DEFAULT).toBe(true);
+      musicDefault.value = byDefault;
       if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
-      const { media } = musicRoom();
-      try {
-        const apply = vi.spyOn(media.music, 'apply');
-        media.applyMusic(MUSIC, true);
-        expect(fetch).toHaveBeenCalledWith('/api/v1/services/time', expect.anything());
-        await vi.advanceTimersByTimeAsync(0);
-        expect(media.musicClockNow()).not.toBeNull();
-        if (allowed) expect(apply).toHaveBeenLastCalledWith(CLOCK, true);
-        else {
-          expect(apply).toHaveBeenLastCalledWith(null);
-          expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
-          expect(media.musicMode.get()).toBe('live');
+      const check = async () => {
+        const { media } = musicRoom();
+        try {
+          const apply = vi.spyOn(media.music, 'apply');
+          media.applyMusic(MUSIC, true);
+          expect(fetch).toHaveBeenCalledWith('/api/v1/services/time', expect.anything());
+          await vi.advanceTimersByTimeAsync(0);
+          expect(media.musicClockNow()).not.toBeNull();
+          if (allowed) expect(apply).toHaveBeenLastCalledWith(CLOCK, true);
+          else {
+            expect(apply).toHaveBeenLastCalledWith(null);
+            expect(apply).not.toHaveBeenCalledWith(CLOCK, expect.anything());
+            expect(media.musicMode.get()).toBe('live');
+          }
+        } finally {
+          media.dispose();
         }
-      } finally {
-        media.dispose();
-      }
+      };
+      await (userAgent ? withUserAgent(userAgent, check) : check());
     },
   );
 
@@ -4168,7 +4201,7 @@ describe('музыка локально', () => {
     часы держат одну иглу — отказ службы не повторяется через полминуты, возврат вкладки серию не будит.
   */
   it.each([
-    ['без разрешения — часы только игле: отказ — следующая серия через пять минут', null, 7],
+    ['без разрешения — часы только игле: отказ — следующая серия через пять минут', 'live', 7],
     ['с разрешения — часы плееру: отказ — повтор через полминуты', 'local', 14],
   ] as const)('сверка часов: %s', async (_name, lever, afterRetry) => {
     if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
@@ -4194,7 +4227,7 @@ describe('музыка локально', () => {
     каждого человека встречи шли бы до её конца. Часы снова в состоянии — сверка сразу.
   */
   it.each([
-    ['без разрешения — часы игле', null],
+    ['без разрешения — часы игле', 'live'],
     ['с разрешения — часы плееру', 'local'],
   ] as const)(
     'музыку выключили — сверки часов останавливаются, часы снова в состоянии — сверка сразу: %s',

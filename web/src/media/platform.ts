@@ -27,6 +27,12 @@ export interface Platform {
    * уведомлением Chrome, ни аудиосессией Safari: фоном там распоряжается Telegram.
    */
   telegram: boolean;
+  /**
+   * Настольный Safari (macOS) — по User-Agent: есть `Safari/` и `Version/`, нет меток Chromium, Edge, Opera и
+   * Firefox. Chrome, Edge и оболочка Windows (Electron — это Chromium) тоже пишут `Safari/`, WebView Android — ещё
+   * и `Version/`: их отсекает метка `Chrome/`. iPad, назвавшийся Mac, — телефон (`mobile`), а не этот признак.
+   */
+  desktopSafari: boolean;
 }
 
 export interface PlatformSignals {
@@ -45,20 +51,25 @@ export interface PlatformSignals {
 /** Метка приложения Cord в User-Agent (`appendUserAgent` в `mobile/capacitor.config.json`). */
 export const APP_USER_AGENT = /\bCordApp\/\d/;
 
+/** Метки браузеров на чужом движке, которые тоже пишут в User-Agent `Safari/`. */
+const NOT_SAFARI = /\b(Chrome|Chromium|CriOS|Edg|EdgA|EdgiOS|OPR|Firefox|FxiOS|Electron)\//;
+
 export function detectPlatform(signals: PlatformSignals): Platform {
   const ua = signals.userAgent;
   const ios = /\b(iPhone|iPad|iPod)\b/.test(ua) || (/\bMacintosh\b/.test(ua) && signals.maxTouchPoints > 1);
   const android = !ios && /\bAndroid\b/.test(ua);
   const os: MobileOs = ios ? 'ios' : android ? 'android' : 'other';
   const app = signals.nativeBridge || APP_USER_AGENT.test(ua);
+  const mobile = os !== 'other';
   return {
     os,
-    mobile: os !== 'other',
+    mobile,
     // В оболочке страница всегда «во весь экран», но это не веб-приложение «Домой»: фоном там
     // управляет сама оболочка, а не правила WebKit для веб-приложений.
     standalone: !app && (signals.iosStandalone === true || signals.displayStandalone),
     app,
     telegram: !app && signals.telegram === true,
+    desktopSafari: !mobile && /\bSafari\//.test(ua) && /\bVersion\//.test(ua) && !NOT_SAFARI.test(ua),
   };
 }
 
@@ -70,18 +81,19 @@ export const MUSIC_MODE_KEY = 'cord:music';
 /**
  * Играть ли музыку с устройства там, где платформа это позволяет, без рычага.
  *
- * ПОКА `false` (первая выкатка, 07.12.2026): код выкатывается без смены поведения — у всех живая дорожка, как
- * раньше, а локальный плеер включается только рычагом (`'local'`) — для зонда и проверки руками. После живого
- * замера (задача 10 плана музыки) включается этой одной строкой.
+ * `true` с 07.12.2026 — после живого зонда на продукте (`docs/load/2026-12-music-sync.md`: все критерии на обоих
+ * узлах). До него было `false`: локальный плеер включался только рычагом (`'local'`). Вернуть всех на живую
+ * дорожку — эта одна строка.
  */
-export const LOCAL_MUSIC_BY_DEFAULT = false;
+export const LOCAL_MUSIC_BY_DEFAULT = true;
 
 /**
  * Можно ли играть музыку встречи с устройства (локальный плеер), а не живой дорожкой бота.
  *
  * Правило платформ (когда `byDefault`): ПК — браузер и оболочка Windows — да; телефон (iOS, Android и
  * приложение Cord для него) и Mini App Telegram — нет: `<audio>` в фоне, при погашенном экране и при
- * уснувшем контексте там не проверены, а живая дорожка держится в фоне вместе с разговором. Рычаг
+ * уснувшем контексте там не проверены, а живая дорожка держится в фоне вместе с разговором. Настольный
+ * Safari — нет: ветка разблокировки элемента в жесте (`play()` и сразу `pause()`) живьём не проверена. Рычаг
  * {@link MUSIC_MODE_KEY} перекрывает правило; недоступное хранилище — как без рычага.
  */
 export function localMusicAllowed(
@@ -97,7 +109,7 @@ export function localMusicAllowed(
   }
   if (lever === 'local') return true;
   if (lever === 'live') return false;
-  return byDefault && !platform.mobile && !platform.telegram;
+  return byDefault && !platform.mobile && !platform.telegram && !platform.desktopSafari;
 }
 
 interface CapacitorProbe {
@@ -107,7 +119,14 @@ interface CapacitorProbe {
 /** Платформа этой страницы. Без `window` (тесты, сборка) — обычный ПК. */
 export function currentPlatform(): Platform {
   if (typeof window === 'undefined' || typeof navigator === 'undefined')
-    return { os: 'other', mobile: false, standalone: false, app: false, telegram: false };
+    return {
+      os: 'other',
+      mobile: false,
+      standalone: false,
+      app: false,
+      telegram: false,
+      desktopSafari: false,
+    };
   let displayStandalone = false;
   try {
     displayStandalone = window.matchMedia?.('(display-mode: standalone)').matches ?? false;
