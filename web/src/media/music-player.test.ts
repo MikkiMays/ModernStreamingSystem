@@ -2014,7 +2014,7 @@ describe('сон машины', () => {
       answers[at]!(true);
       await settle();
     };
-    return { ...rigged, resync, wake, truth, synced };
+    return { ...rigged, resync, answers, wake, truth, synced };
   };
 
   it('пауза, поставленная во сне, наступает сразу после сверки, а не через минуты', async () => {
@@ -2031,18 +2031,125 @@ describe('сон машины', () => {
     expect(el.currentTime).toBe(42);
   });
 
-  it('пауза, поставленная во сне на будущее, наступает в общий момент по сверенным часам', async () => {
+  it('пауза, пришедшая при несверенных часах, наступает сразу: её место от часов не зависит', async () => {
     const { player, start, wake, truth, synced } = sleeper();
     const el = start();
     run(3000);
     wake();
-    player.apply({ ...CLOCK, paused: true, position: 42, anchor: truth() + 1000 });
-    await synced(0);
-    run(979);
-    expect(el.count.pause).toBe(0);
-    run(1);
+    // Общий момент паузы — через 200 мс по верным часам, по отстающим — через пять минут: ждать его не по чему.
+    player.apply({ ...CLOCK, paused: true, position: 42, anchor: truth() + 200 });
     expect(el.count.pause).toBe(1);
     expect(el.currentTime).toBe(42);
+    // Сверка удалась — элемент так и стоит на месте паузы.
+    await synced(0);
+    run(1000);
+    expect(el.count).toMatchObject({ play: 1, pause: 1 });
+    expect(el.currentTime).toBe(42);
+  });
+
+  it('пауза, пока сверки не удаются, — музыка не играет дальше', async () => {
+    const { player, resync, answers, start, wake, truth } = sleeper();
+    const el = start();
+    run(3000);
+    wake();
+    player.apply({ ...CLOCK, paused: true, position: 42, anchor: truth() + 200 });
+    // Лента жива, а сверка нет: полминуты, семь неудач.
+    for (let i = 0; i < 7; i++) {
+      answers[i]!(false);
+      await settle(RESYNC_RETRY_MS);
+    }
+    expect(resync).toHaveBeenCalledTimes(8);
+    expect(el.paused).toBe(true);
+    expect(el.currentTime).toBe(42);
+    expect(el.count.play).toBe(1);
+  });
+
+  it('пауза при несверенных часах обрывает хвост прежнего трека сразу', () => {
+    const { player, start, wake, truth } = sleeper();
+    const old = start();
+    old.at(old.duration - 2.4);
+    const next = { ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 1500 };
+    player.apply(next);
+    wake();
+    player.apply({ ...next, paused: true, anchor: truth() + 200 });
+    run(0);
+    expect(old.src).toBe('');
+  });
+
+  it('продолжение после паузы при несверенных часах — звучит дорожка бота, а не тишина', async () => {
+    const { player, audios, answers, events, start, wake, truth, state, synced } = sleeper();
+    const el = start();
+    run(3000);
+    player.apply({ ...CLOCK, paused: true, position: 3, anchor: now() - 1 });
+    run(60_000);
+    wake();
+    // Во сне ведущий продолжил; лента ответила, сверка — нет.
+    const resumed = { ...CLOCK, position: 3, anchor: truth() - 30_000 };
+    player.apply(resumed);
+    expect(el.src).toBe('');
+    expect(events.slice(-4)).toEqual(['a0.pause', 'a0.unsrc', 'a0.load', 'onMode:live:clock']);
+    answers[0]!(false);
+    await settle(RESYNC_RETRY_MS);
+    expect(state()).toMatchObject({ mode: 'live', fallback: 'clock' });
+    expect(audios).toHaveLength(1);
+    // Сверка удалась — снова с устройства, с общего места.
+    await synced(1);
+    expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
+    expect(audios[1]!.seeks.at(-1)).toBeCloseTo(expectedPosition(resumed, truth()) + LATENCY + SEEK_COST, 9);
+  });
+
+  it('общий момент продолжения настал при несверенных часах — звучит дорожка бота, а не тишина', () => {
+    const { player, resync, events, start, wake, state } = sleeper();
+    const el = start();
+    run(3000);
+    player.apply({ ...CLOCK, paused: true, position: 3, anchor: now() - 1 });
+    run(10_000);
+    // Продолжение назначено до сна, общий момент наступил после него.
+    player.apply({ ...CLOCK, position: 3, anchor: now() + 1500 });
+    run(SYNC_TICK_MS);
+    wake();
+    run(SYNC_TICK_MS);
+    expect(resync).toHaveBeenCalledTimes(1);
+    run(1000);
+    expect(el.src).toBe('');
+    expect(events.at(-1)).toBe('onMode:live:clock');
+    expect(state()).toMatchObject({ mode: 'live', fallback: 'clock' });
+  });
+
+  it('повтор трека у конца назначен до сна, а новые часы пришли после — звучит дорожка бота', () => {
+    const { player, start, wake, truth, events } = sleeper();
+    const el = start();
+    el.at(el.duration - 2);
+    player.apply({ ...CLOCK, anchor: now() + 1500 });
+    wake();
+    // Ведущий перемотал: элемент доиграет файл и встанет, а старта по новому расписанию не будет до сверки.
+    player.apply({ ...CLOCK, position: 5, anchor: truth() + 1500 });
+    expect(el.src).toBe('');
+    expect(events.at(-1)).toBe('onMode:live:clock');
+  });
+
+  it('трек доиграл, а при несверенных часах его поставили сначала — звучит дорожка бота', () => {
+    const { player, start, wake, truth, events } = sleeper();
+    const el = start();
+    el.finish();
+    wake();
+    player.apply({ ...CLOCK, anchor: truth() + 1500 });
+    expect(el.src).toBe('');
+    expect(events.at(-1)).toBe('onMode:live:clock');
+  });
+
+  it('элемент встал сам при несверенных часах — звучит дорожка бота', () => {
+    const { resync, events, start, wake, state } = sleeper();
+    const el = start();
+    run(3000);
+    wake();
+    run(SYNC_TICK_MS);
+    expect(resync).toHaveBeenCalledTimes(1);
+    // Система забрала звук (звонок, гарнитура): элемент стоит, а поставить его на место не по чему.
+    el.pause();
+    run(SYNC_TICK_MS);
+    expect(events.slice(-4)).toEqual(['a0.pause', 'a0.unsrc', 'a0.load', 'onMode:live:clock']);
+    expect(state()).toMatchObject({ mode: 'live', fallback: 'clock' });
   });
 
   it('перемотка и повтор трека во сне — после сверки элемент играет с общего места, а не ждёт минуты', async () => {

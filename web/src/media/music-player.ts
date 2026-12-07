@@ -400,9 +400,9 @@ export class MusicPlayer {
   private schedule(deck: Deck, clock: MusicClock): void {
     this.cancel('start');
     this.cancel('pause');
-    // Часам веры нет (сон машины): общий момент по ним мог уехать на минуты. Решение откладывается —
-    // удачная сверка расписание пересчитает. Ждёт повтора после ошибки — повтор и решит, по последним часам.
-    if (this.suspect || this.timers.retry !== undefined) return;
+    // Ждёт повтора после ошибки — повтор и решит, по последним часам.
+    if (this.timers.retry !== undefined) return;
+    if (this.suspect) return this.doubt(deck, clock);
     const now = this.deps.serverNow();
     if (now === null) return this.goLive('clock', clock);
     const el = deck.el;
@@ -437,6 +437,23 @@ export class MusicPlayer {
   }
 
   /**
+   * Расписание при часах под сомнением (сон машины): общий момент по ним мог уехать на минуты — таймеров нет,
+   * но и ждать сверки нельзя: она может не удаваться сколько угодно. Пауза — сразу: её место от часов не
+   * зависит, а наступит она раньше общего момента не больше чем на упреждение паузы у службы. Звучащий элемент
+   * звучит дальше; не звучащий уступает дорожке бота, пока удачная сверка не пересчитает расписание.
+   */
+  private doubt(deck: Deck, clock: MusicClock): void {
+    if (clock.paused) {
+      this.cutTail(0);
+      return this.park(deck, clock.position);
+    }
+    const el = deck.el;
+    // Повтор трека у конца ждёт таймера старта, а его нет: доиграв, элемент встал бы молча.
+    if (deck.started && !deck.finishing && !el.paused && !el.ended) return;
+    this.goLive('clock', clock);
+  }
+
+  /**
    * Общий момент настал (или мы пришли позже него): захват дорожки бота, затем первый звук. Если к этому
    * моменту у элемента нет данных, а бот ещё звучит, — захват откладывается до готовности: человек
    * слушает живую дорожку, а не тишину.
@@ -444,8 +461,12 @@ export class MusicPlayer {
   private begin(): void {
     const deck = this.current;
     const clock = this.clock;
-    // Часам веры нет (таймер ставили до сна) — старт решит удачная сверка.
-    if (!deck || !clock || clock.paused || this.feedLost || this.suspect) return;
+    if (!deck || !clock || clock.paused || this.feedLost) return;
+    // Часам веры нет (таймер ставили до сна) — старт решит удачная сверка; бот заглушён — пока звучит он.
+    if (this.suspect) {
+      if (this.local) this.goLive('clock', clock);
+      return;
+    }
     const now = this.deps.serverNow();
     if (now === null) return this.goLive('clock', clock);
     const el = deck.el;
@@ -610,6 +631,8 @@ export class MusicPlayer {
     if (!el.paused && el.readyState < HAVE_FUTURE_DATA) return this.watchdog();
     // Часам веры нет: ни перемоток, ни подстройки — и прежняя скорость не уводит место на 2 % в секунду.
     if (this.suspect) {
+      // Элемент встал сам (система забрала звук): поставить его на место не по чему — звучит бот.
+      if (el.paused) return this.goLive('clock', clock);
       if (el.playbackRate !== 1) el.playbackRate = 1;
       return;
     }
@@ -687,7 +710,7 @@ export class MusicPlayer {
           return;
         }
         this.suspect = false;
-        // Расписание, пришедшее при непроверенных часах, отложено, а принятое до сна устарело: заново.
+        // При непроверенных часах решения были временными (пауза, бот), а принятое до сна устарело: заново.
         this.reconcile();
       });
   }
