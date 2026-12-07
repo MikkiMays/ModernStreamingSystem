@@ -203,6 +203,9 @@ export function WatchTheater({
     playhead,
     rateSafe: profile.rateSafe,
     solo,
+    // Часы эфира комнаты (`live-clock.ts`): чей поток играет и где в нём реклама — её они сами не пропускают.
+    provider: source?.provider,
+    liveBreaks: player.liveBreaks,
   });
   const { command } = sync;
 

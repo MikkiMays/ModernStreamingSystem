@@ -1,4 +1,5 @@
 import type { VideoFamily } from '../decode';
+import type { LiveFragment } from '../live-clock';
 import type { Health, Heal } from '../stall';
 import type { Level } from '../watch-levels';
 
@@ -26,6 +27,11 @@ export interface Playback {
   readonly liveSyncPosition?: number | null;
   /** Время эфира у текущего кадра (`EXT-X-PROGRAM-DATE-TIME`); `null` — поток его не пишет. */
   readonly playingDate?: Date | null;
+  /**
+   * Куски эфира в нынешнем списке — начало на шкале `<video>`, длина и время эфира: по ним часы комнаты
+   * (`live-clock.ts`) находят общую секунду на своей шкале и начало доступного окна. Пусто — у записи и до списка.
+   */
+  readonly liveFragments?: readonly LiveFragment[];
   /** Что движок знает о своей загрузке — для лестницы лечения (`stall.ts`). Нет — судим по `<video>`. */
   health?(): Omit<Health, 'ahead'>;
   /**

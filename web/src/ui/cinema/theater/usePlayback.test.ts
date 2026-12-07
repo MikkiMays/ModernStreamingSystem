@@ -89,6 +89,7 @@ function setup({ buffered = true }: { buffered?: boolean } = {}) {
     hook,
     resolve,
     echo,
+    element,
     position: () => position,
     stall: (ms: number) => {
       still = ms;
@@ -186,6 +187,17 @@ describe('сторож застрявшего плеера в usePlayback (R216)
     await pass(25_000);
     expect(room.hook.result.current.status).toBe('failed');
     expect(room.hook.result.current.error).toBe('Видео не грузится. Проверьте сеть и попробуйте ещё раз');
+  });
+
+  it('«Открываем…» при уже готовом кадре — ожидание общей секунды эфира, а не застрявший поток: заново не открывает', async () => {
+    // Новый сеанс эфира стоит на начале окна до общей секунды (`useRoomSync`, часы комнаты) — с «Открываем…».
+    const room = setup();
+    await pass(0);
+    Object.defineProperty(room.element, 'readyState', { configurable: true, get: () => 4 });
+    await pass(30_000);
+    expect(room.resolve).toHaveBeenCalledTimes(1);
+    expect(room.hook.result.current.source?.url).toBe('/fetch?first');
+    expect(pendingFailures()).toEqual([]);
   });
 
   it('данных нет — поток заново новым разбором у площадки', async () => {

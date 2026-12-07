@@ -45,6 +45,8 @@ const mock = vi.hoisted(() => {
     /** Где hls.js начал загрузку (`hls.startPosition`): у эфира — точку он выбирает на первом списке сам. */
     startPosition = -1;
     playingDate: Date | null = null;
+    /** Список нынешней ступени (`hls.latestLevelDetails`). */
+    latestLevelDetails: { live: boolean; fragments: object[] } | null = null;
     /** У настоящего hls.js — сеттер `liveSyncDuration` и геттер «он же плюс поправка за застревания». */
     targetLatency: number | null = null;
     constructor(config: Record<string, unknown>) {
@@ -203,74 +205,27 @@ describe('HLS через hls.js', () => {
   });
 
   /*
-    hls.js выбирает точку старта эфира на первом списке раньше нас — по своей цели, три объявленных куска (Twitch:
-    3 × 5 = 15 с от края). В идущий сеанс (опоздавший, переоткрытие, обновление подписи) список полный, и без
-    переноса после нашей поправки — повтор ≈ 9 с и «отстаём» в пульте. Перенос — один раз, до первого куска и
-    только без рекламы между старой и новой точкой: рекламу не перескакиваем.
+    Старт эфира движок больше не переносит сам (было: к краю − цель, не через рекламу): у Twitch его решают часы
+    комнаты (`live-clock.ts`, `useRoomSync.loaded`) — все встают на общую секунду, а не каждый к своему краю.
   */
-  describe('эфир: старт у края — один раз и не через рекламу', () => {
-    /** 16 кусков по 2 с (замер Twitch), край — 32 с; `ads` — теги рекламы у кусков по номеру. */
-    const pieces = (ads: Record<number, string[][]> = {}) =>
-      Array.from({ length: 16 }, (_, index) => ({
-        start: index * 2,
-        duration: 2,
-        programDateTime: null,
-        tagList: [['INF', '2'], ...(ads[index] ?? [])],
-      }));
-    /** Движок, который, как hls.js, уже начал в 15 с от края; край минус цель — его `liveSyncPosition`. */
-    const engine = (report: Parameters<typeof attachHls>[3] = callbacks()) => {
-      attachHls(document.createElement('video'), '/x', '', report);
-      const fake = hls();
-      Object.defineProperty(fake, 'liveSyncPosition', { get: () => 32 - (fake.targetLatency ?? 15) });
-      fake.startPosition = 17;
-      return fake;
-    };
-    const loaded = (fragments = pieces()) =>
-      fire('levelLoaded', { details: { live: true, targetduration: 5, fragments } });
-
-    it('без рекламы — старт к краю − 6; второй список того же движка — без повторного переноса', () => {
-      const fake = engine();
-      loaded();
-      expect(fake.targetLatency).toBe(6);
-      expect(fake.startLoad).toHaveBeenCalledOnce();
-      expect(fake.startLoad).toHaveBeenCalledWith(26);
-      fake.startPosition = 26;
-      loaded();
-      loaded(pieces().map((piece) => ({ ...piece, duration: 3 })));
-      expect(fake.startLoad).toHaveBeenCalledOnce();
-    });
-
-    it('реклама между старой и новой точкой — старт остаётся, плашка о рекламе — как была', () => {
-      const liveBreaks = vi.fn();
-      const fake = engine({ ...callbacks(), liveBreaks });
-      loaded(pieces({ 10: [['EXT-X-CUE-OUT', '4']], 12: [['EXT-X-CUE-IN']] }));
-      expect(fake.targetLatency).toBe(6);
-      expect(fake.startLoad).not.toHaveBeenCalled();
-      expect(liveBreaks).toHaveBeenCalledWith([{ start: 20, end: 24 }]);
-    });
-
-    it('старт уже внутри рекламы — не переносится: её конец не перескакиваем', () => {
-      const fake = engine();
-      loaded(pieces({ 7: [['EXT-X-CUE-OUT', '4']], 9: [['EXT-X-CUE-IN']] }));
-      expect(fake.startLoad).not.toHaveBeenCalled();
-    });
-
-    it('реклама до старой точки или после новой — не помеха', () => {
-      const before = engine();
-      loaded(pieces({ 2: [['EXT-X-CUE-OUT', '4']], 4: [['EXT-X-CUE-IN']] }));
-      expect(before.startLoad).toHaveBeenCalledWith(26);
-      const after = engine();
-      loaded(pieces({ 14: [['EXT-X-CUE-OUT', '4']] }));
-      expect(after.startLoad).toHaveBeenCalledWith(26);
-    });
-
-    it('первый кусок уже пришёл — показ начался, старт не трогается', () => {
-      const fake = engine();
-      fire('fragLoaded');
-      loaded();
-      expect(fake.targetLatency).toBe(6);
-      expect(fake.startLoad).not.toHaveBeenCalled();
-    });
+  it('эфир: старт не переносится — его решают часы комнаты; запас до края и плашка рекламы — как были', () => {
+    const liveBreaks = vi.fn();
+    attachHls(document.createElement('video'), '/x', '', { ...callbacks(), liveBreaks });
+    const fake = hls();
+    // Как hls.js: уже начал в 15 с от края; край минус цель — его `liveSyncPosition`.
+    Object.defineProperty(fake, 'liveSyncPosition', { get: () => 32 - (fake.targetLatency ?? 15) });
+    fake.startPosition = 17;
+    const fragments = Array.from({ length: 16 }, (_, index) => ({
+      start: index * 2,
+      duration: 2,
+      programDateTime: null,
+      tagList: [['INF', '2'], ...(index === 14 ? [['EXT-X-CUE-OUT', '4']] : [])],
+    }));
+    fire('levelLoaded', { details: { live: true, targetduration: 5, fragments } });
+    expect(fake.targetLatency).toBe(6);
+    // Было: перенос к 26 (край 32 − 6).
+    expect(fake.startLoad).not.toHaveBeenCalled();
+    expect(liveBreaks).toHaveBeenCalledWith([{ start: 28, end: 32 }]);
   });
 
   it('сообщает ступени и какая выбрана руками, а переходы автоматики — отдельно', () => {
@@ -563,6 +518,14 @@ describe('HLS через hls.js', () => {
     hls().playingDate = date;
     expect(playback.liveSyncPosition).toBe(42.5);
     expect(playback.playingDate).toBe(date);
+
+    // Куски эфира — для часов комнаты (`live-clock.ts`); у записи и до первого списка — пусто.
+    expect(playback.liveFragments).toEqual([]);
+    const fragments = [{ start: 10, duration: 2, programDateTime: 1_790_000_000_000 }];
+    hls().latestLevelDetails = { live: true, fragments };
+    expect(playback.liveFragments).toBe(fragments);
+    hls().latestLevelDetails = { live: false, fragments };
+    expect(playback.liveFragments).toEqual([]);
 
     playback.destroy();
     expect(hls().destroy).toHaveBeenCalledOnce();

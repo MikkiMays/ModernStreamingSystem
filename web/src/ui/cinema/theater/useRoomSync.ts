@@ -8,6 +8,7 @@ import {
   type SetStateAction,
 } from 'react';
 import type { Watch } from '../../../api/types';
+import type { ProviderId } from '../../../core/cinema';
 import type { Meeting } from '../../../core/meeting';
 import {
   CATCH_UP_COOLDOWN,
@@ -20,8 +21,20 @@ import {
   targetPosition,
   type CatchUp,
 } from '../../../core/watch';
+import type { AdBreak } from './ad-breaks';
 import type { Playback } from './engines/playback';
-import { liveJump } from './live-edge';
+import {
+  LIVE_DEAD_S,
+  LIVE_DELAY_S,
+  liveBack,
+  liveStep,
+  liveTarget,
+  positionOf,
+  spansAdStart,
+  touchesAd,
+  windowStart,
+  type LiveStep,
+} from './live-clock';
 import { aheadOf, type Playhead } from './playhead';
 import { contentOf, type Status } from './useSource';
 import { playLadder } from './autoplay';
@@ -33,15 +46,21 @@ import { skipTarget } from './watch-controls';
  */
 export const SUPPRESS_MS = 1200;
 /**
- * Насколько можно отстать от края живого эфира, прежде чем это стоит исправить прыжком.
+ * Насколько можно отстать от края живого эфира, прежде чем это стоит исправить прыжком, — у эфира без часов
+ * комнаты (`live-clock.ts`); с часами отставание от общей секунды исправляет сама подтяжка.
  *
- * У эфира нет общей позиции, но есть край, и отстать от него можно надолго: одна затычка в
+ * У такого эфира нет общей позиции, но есть край, и отстать от него можно надолго: одна затычка в
  * сети, и буфер растёт, а картинка едет с задержкой в полминуты — это и есть жалоба «звук
  * отстаёт на стриме», только отстаёт не звук от картинки, а всё вместе от эфира. Раз в секунду
  * сравниваем себя с краем и возвращаемся, если отстали слишком сильно; кнопка «LIVE» делает то
  * же самое по просьбе.
  */
 const LIVE_LAG = 12;
+/**
+ * Дольше этого общая секунда эфира раньше начала окна — значит, это не новый сеанс (там она доходит до начала окна
+ * не дольше задержки площадки, 12 с), а окно короче задержки: стоять на его начале бесполезно — играем как есть.
+ */
+const HOLD_MAX_MS = 18_000;
 /**
  * Свою перемотку один в комнате ждал дольше этого — комната встаёт туда, где он на самом деле (R216).
  * Иначе после +15 с телевизор, ждавший данные 4 с, оказывался на 4 с позади своей же комнаты и догонял её
@@ -98,6 +117,49 @@ export function useEcho(): Echo {
 
 type WatchCommand = 'watch.play' | 'watch.pause' | 'watch.seek';
 
+const NO_BREAKS: readonly AdBreak[] = [];
+/** Стоя на начале окна, дальше этого от него, секунды, — встать туда; ближе — не дёргать загрузку. */
+const HOLD_SNAP_S = 0.25;
+
+/** Часы эфира комнаты на этом такте (`live-clock.ts`). */
+interface RoomClock {
+  /** Время своего кадра минус общая секунда, секунды (плюс — впереди); `null` — движок его сейчас не знает. */
+  offsetS: number | null;
+  /** Общая секунда на своей шкале `<video>`; `null` — её нет в окне (раньше начала или позже края). */
+  at: number | null;
+  /** Общая секунда раньше начала окна: новый сеанс, список начинается с преролла позже неё. */
+  before: boolean;
+  /** Начало окна на шкале `<video>`, секунды. */
+  start: number;
+  /** Сколько общей секунде ещё идти до начала окна, секунды (≤ 0 — дошла). */
+  waitS: number;
+}
+
+/**
+ * Часы эфира комнаты: эфир площадки из `LIVE_DELAY_S`, у кусков которого есть время эфира. `null` — их нет:
+ * запись, другая площадка или поток без времени — тогда всё как прежде, каждый у своего края.
+ */
+function roomClock(input: {
+  live: boolean;
+  provider: ProviderId;
+  engine: Playback | null;
+  serverNow: number;
+}): RoomClock | null {
+  const delayS = LIVE_DELAY_S[input.provider];
+  const fragments = input.engine?.liveFragments ?? [];
+  const first = windowStart(fragments);
+  if (!input.live || delayS === undefined || !first) return null;
+  const target = liveTarget(input.serverNow, delayS);
+  const frame = input.engine?.playingDate?.getTime();
+  return {
+    offsetS: frame !== undefined && Number.isFinite(frame) ? (frame - target) / 1000 : null,
+    at: positionOf(fragments, target),
+    before: target < first.date,
+    start: first.position,
+    waitS: (first.date - target) / 1000,
+  };
+}
+
 /**
  * Свой плеер и комната: раз в секунду — где мы, где комната и что из этого следует.
  *
@@ -118,6 +180,8 @@ export function useRoomSync({
   playhead,
   rateSafe = true,
   solo = false,
+  liveBreaks = NO_BREAKS,
+  provider,
 }: {
   meeting: Meeting;
   watch: Watch;
@@ -137,6 +201,10 @@ export function useRoomSync({
   rateSafe?: boolean;
   /** Смотрит один: свою медленную перемотку он не догоняет, а сдвигает комнату к себе. */
   solo?: boolean;
+  /** Реклама в эфире (`ad-breaks.ts`, на шкале `<video>`): часы комнаты не пропускают и не повторяют её сами. */
+  liveBreaks?: readonly AdBreak[];
+  /** Чей поток играет: у площадок из `LIVE_DELAY_S` эфир идёт по часам комнаты. Нет — площадка комнаты. */
+  provider?: ProviderId;
 }) {
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -152,8 +220,9 @@ export function useRoomSync({
   const sending = useRef(false);
   const started = useRef(false);
   const nudge = useRef<CatchUp | null>(null);
-  const latest = useRef({ watch, canControl, live, rateSafe, solo });
-  latest.current = { watch, canControl, live, rateSafe, solo };
+  const platform = provider ?? watch.provider;
+  const latest = useRef({ watch, canControl, live, rateSafe, solo, liveBreaks, platform });
+  latest.current = { watch, canControl, live, rateSafe, solo, liveBreaks, platform };
   /** Последняя перемотка вдогонку (монотонные часы): следующая — не раньше {@link CATCH_UP_COOLDOWN}. */
   const caughtUp = useRef<number | null>(null);
   /** Какую версию комнаты плеер уже видел: новая команда — повод встать на место сразу, даже ожидая данные. */
@@ -166,6 +235,92 @@ export function useRoomSync({
   const anchoredAt = useRef<number | null>(null);
   /** С какого момента (монотонные часы) в комнате никого, кроме этого зрителя. */
   const soloSince = useRef<number | null>(null);
+  /** Эфир стоит на начале окна до общей секунды (новый сеанс), и пульт показывает «Открываем…». */
+  const held = useRef(false);
+  /** С какого момента (монотонные часы) общая секунда раньше начала окна: стоять — не дольше {@link HOLD_MAX_MS}. */
+  const holdSince = useRef<number | null>(null);
+  /** Пуск ровно в общую секунду, а не на ближайшей проверке: иначе ждавшие вместе расходились бы на долю секунды. */
+  const releaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  /** Часы эфира комнаты сейчас (`live-clock.ts`); `null` — у этого эфира их нет. */
+  const airNow = useCallback(
+    () =>
+      roomClock({
+        live: latest.current.live,
+        provider: latest.current.platform,
+        engine: playback.current,
+        serverNow: meeting.serverNow(),
+      }),
+    [meeting, playback],
+  );
+
+  /** Пуск лестницей автозапуска (R150): без жеста — без звука, а не «Смотреть вместе» поверх кадра. */
+  const start = useCallback(
+    (element: HTMLVideoElement) => {
+      void playLadder(element).then((result) => {
+        if (result === 'muted') onAutoMuted?.();
+        if (result === 'blocked') setStatus((current) => (current === 'ready' ? 'blocked' : current));
+      });
+    },
+    [onAutoMuted, setStatus],
+  );
+
+  /** Ждать ли общую секунду на начале окна: она раньше его начала — и ждём её не дольше {@link HOLD_MAX_MS}. */
+  const waiting = useCallback((air: RoomClock) => {
+    if (!air.before) {
+      holdSince.current = null;
+      return false;
+    }
+    const now = performance.now();
+    holdSince.current ??= now;
+    return now - holdSince.current < HOLD_MAX_MS;
+  }, []);
+
+  /** Ожидание общей секунды кончилось: «Открываем…» уходит. */
+  const unhold = useCallback(() => {
+    clearTimeout(releaseTimer.current);
+    releaseTimer.current = undefined;
+    if (!held.current) return;
+    held.current = false;
+    setStatus((current) => (current === 'loading' ? 'ready' : current));
+  }, [setStatus]);
+
+  /**
+   * Новый сеанс: общая секунда раньше начала окна (список начинается с преролла позже неё). Стоим на начале окна
+   * на паузе — с «Открываем…», новых слов нет — и пускаемся ровно тогда, когда общая секунда до него дойдёт: так
+   * все открывшие начинают рекламу вместе, а опоздавший потом встаёт на ту же секунду без своей.
+   */
+  const hold = useCallback(
+    (element: HTMLVideoElement, air: RoomClock) => {
+      if (!element.paused) {
+        echo.suppress();
+        element.pause();
+      }
+      if (Math.abs(element.currentTime - air.start) > HOLD_SNAP_S) {
+        echo.suppress();
+        element.currentTime = air.start;
+      }
+      element.playbackRate = 1;
+      held.current = true;
+      setStatus((current) => (current === 'ready' ? 'loading' : current));
+      clearTimeout(releaseTimer.current);
+      releaseTimer.current = setTimeout(
+        () => {
+          releaseTimer.current = undefined;
+          const now = video.current;
+          if (!held.current || !now) return;
+          unhold();
+          if (now.paused && now.readyState >= 2) {
+            echo.suppress();
+            start(now);
+          }
+        },
+        Math.max(0, air.waitS * 1000),
+      );
+    },
+    [echo, setStatus, start, unhold, video],
+  );
+  useEffect(() => () => clearTimeout(releaseTimer.current), []);
 
   const send = useCallback(
     (type: 'watch.play' | 'watch.pause' | 'watch.seek' | 'watch.close', positionMs?: number) => {
@@ -193,6 +348,11 @@ export function useRoomSync({
     driving.current = null;
     anchoring.current = null;
     anchoredAt.current = null;
+    // «Открываем…» нового видео ставит сам источник (`useSource`): здесь его не снимаем, только забываем ожидание.
+    held.current = false;
+    holdSince.current = null;
+    clearTimeout(releaseTimer.current);
+    releaseTimer.current = undefined;
   }, [meeting, content]);
 
   // Раз в секунду — и сразу по возвращении на экран: где мы, где комната, и что из этого следует.
@@ -204,9 +364,11 @@ export function useRoomSync({
       const serverNow = meeting.serverNow();
       const ranges = element.buffered;
       setBuffered(ranges.length ? ranges.end(ranges.length - 1) * 1000 : 0);
+      const air = airNow();
       /*
-        Полоса и отставание — только у произведения с началом и концом. У эфира ни общей
-        позиции, ни конца нет; у него считается другое — насколько мы отстали от края.
+        Полоса и отставание — только у произведения с началом и концом. У эфира ни полосы, ни
+        конца нет; у него считается другое — насколько мы отстали: с часами комнаты — от общей
+        секунды, без них — от своего края.
       */
       if (!latest.current.live) {
         const here = element.currentTime * 1000;
@@ -216,6 +378,11 @@ export function useRoomSync({
         setOver(done);
         setDrift(now.paused || done ? 0 : here - targetPosition(now, serverNow));
         setLag(0);
+      } else if (air) {
+        setOver(false);
+        setDrift(0);
+        // Кнопка LIVE и «отстали на N с» — о комнате, а не о своём крае; к краю сам эфир с часами не прыгает.
+        if (air.offsetS !== null) setLag(Math.max(0, -air.offsetS));
       } else {
         setOver(false);
         setDrift(0);
@@ -276,24 +443,85 @@ export function useRoomSync({
       if (!follow && !now.paused && playhead && playhead.stalledMs(clock) > WAITING_MS) return;
       const localMs = element.currentTime * 1000;
       const playing = !element.paused && !element.ended;
+      const offsetS = air?.offsetS ?? null;
       // Подтяжка под присмотром (`catchUp`): её окно помнится между проверками, а не в плеере, и
       // меряется монотонными часами — перевод своих часов назад растянул бы его на весь перевод.
       const watched = catchUp(nudge.current, {
         now: performance.now(),
-        driftMs: localMs - targetPosition(now, serverNow),
-        nudging: !latest.current.live && !now.paused && playing && element.playbackRate !== 1,
+        driftMs: offsetS !== null ? offsetS * 1000 : localMs - targetPosition(now, serverNow),
+        nudging:
+          (offsetS !== null || (!latest.current.live && !now.paused)) &&
+          playing &&
+          element.playbackRate !== 1,
       });
       nudge.current = watched.next;
+      const cooled =
+        caughtUp.current === null ||
+        (clock - caughtUp.current >= CATCH_UP_COOLDOWN &&
+          (playhead?.playedMs(clock) ?? Infinity) >= WAITING_MS);
+      // Эфир с часами комнаты: подтягиваемся к общей секунде так же, как запись к секунде комнаты.
+      if (air) {
+        const here = element.currentTime;
+        const target = air.at;
+        const breaks = latest.current.liveBreaks;
+        const starting = waiting(air);
+        const ordinary: LiveStep = element.playbackRate === 1 ? { kind: 'none' } : { kind: 'rate', rate: 1 };
+        /*
+          Времени кадра движок сейчас не знает — решать подтяжку не по чему; общей секунды в окне нет — раньше его
+          начала дольше, чем бывает у нового сеанса, или позже края (площадка сама отстала больше задержки): достать
+          её нечем. В обоих случаях — играем как есть (а ждём начала окна только у нового сеанса).
+        */
+        const step: LiveStep =
+          offsetS === null
+            ? starting && air.waitS > LIVE_DEAD_S
+              ? { kind: 'hold' }
+              : ordinary
+            : starting || target !== null
+              ? liveStep({
+                  offsetS,
+                  inAdAhead: target !== null && spansAdStart(breaks, here, target),
+                  targetInAd: target !== null && touchesAd(breaks, here, target),
+                  // Подтяжка, которая не двигает картинку (`catchUp`), — как скорость, которую менять нельзя.
+                  rateSafe: latest.current.rateSafe && !watched.stalled,
+                  starting,
+                  canSeek: cooled && target !== null,
+                  rate: element.playbackRate,
+                })
+              : ordinary;
+        // Уже ждём общую секунду — ждём до неё, а не до края мёртвой зоны: пуск — по таймеру, у всех разом.
+        if (step.kind === 'hold' || (held.current && starting && air.waitS > 0)) {
+          hold(element, air);
+          return;
+        }
+        unhold();
+        if (step.kind === 'rate') element.playbackRate = step.rate;
+        if (step.kind === 'seek' && target !== null) {
+          echo.suppress();
+          element.playbackRate = 1;
+          /*
+            Вперёд за край загруженного — с упреждением на своё ожидание данных (`catchUpLead`): иначе медленный
+            плеер вставал бы позади и гнался вечно (R216). В загруженное — ровно в цель: 0,4 с упреждения записи
+            здесь поставили бы устройство у края мёртвой зоны, а соседа с другой стороны — в 0,8 с от него.
+          */
+          const lead =
+            target > here && aheadOf(element, target) <= 0.3
+              ? catchUpLead({ buffered: false, resumeMs: playhead?.resumeMs ?? null }) / 1000
+              : 0;
+          element.currentTime = target + lead;
+          caughtUp.current = clock;
+        }
+        if (!playing) {
+          echo.suppress();
+          start(element);
+        }
+        return;
+      }
       // Упреждение вдогонку: загружено ли место приземления и сколько этот плеер обычно ждёт данные.
       const landing = (room + CATCH_UP_LEAD) / 1000;
       const leadMs = catchUpLead({
         buffered: aheadOf(element, landing) > 0.3,
         resumeMs: playhead?.resumeMs ?? null,
       });
-      const cooled =
-        caughtUp.current === null ||
-        (clock - caughtUp.current >= CATCH_UP_COOLDOWN &&
-          (playhead?.playedMs(clock) ?? Infinity) >= WAITING_MS);
       const fix = correction({
         watch: now,
         live: latest.current.live,
@@ -337,11 +565,7 @@ export function useRoomSync({
           element.playbackRate = 1;
           element.currentTime = fix.positionMs / 1000;
         }
-        // Лестница автозапуска (R150): без жеста — без звука, а не «Смотреть вместе» поверх кадра.
-        void playLadder(element).then((result) => {
-          if (result === 'muted') onAutoMuted?.();
-          if (result === 'blocked') setStatus((current) => (current === 'ready' ? 'blocked' : current));
-        });
+        start(element);
       }
       if (fix.action === 'pause') {
         element.pause();
@@ -365,7 +589,7 @@ export function useRoomSync({
       clearInterval(timer);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [meeting, video, playback, echo, setStatus, onAutoMuted, playhead]);
+  }, [meeting, video, playback, echo, playhead, airNow, start, waiting, hold, unhold]);
 
   /** Нажатие пультом: сначала комнате, а плеер догонит себя сам ближайшей проверкой. */
   const command = (type: WatchCommand, positionMs?: number) => {
@@ -421,16 +645,42 @@ export function useRoomSync({
     if (!live && done) return;
     echo.suppress();
     element.playbackRate = 1;
-    if (live) {
+    const air = live ? airNow() : null;
+    if (air && waiting(air)) {
+      // Новый сеанс: общей секунды в окне ещё нет — ждём её на начале окна вместе со всеми.
+      hold(element, air);
+      return;
+    }
+    if (air) {
       /*
-        К краю — только вперёд (`live-edge.ts`): во время рекламы площадки список кусков растёт с её начала, и
-        `liveSyncPosition` бывает позади того, что уже играет. Край позади или рядом — позиция остаётся, а стоящий
-        плеер ниже просто пускается; края не знаем — загрузка заново с края.
+        Часы комнаты (владелец 07.12.2026: «кнопка Live всегда должна работать … все могли встать на одну секунду»):
+        на общую секунду сразу. Вперёд — всегда, и через рекламу: сеанс у комнаты один, и реклама ему уже показана.
+        Назад — не в рекламу и не мимо неё (смотреть её снова — то, на что жаловались 07.12: «18 → 10 с, восемь
+        секунд рекламы шли снова»): тогда на конец рекламы, если он позади нас, а сами в рекламе — не трогаем.
+        Общей секунды нет за краем (площадка сама отстала больше задержки) — хотя бы к своему краю, вперёд; раньше
+        начала окна, которое короче задержки, — не трогаем: его начало уезжает.
+      */
+      unhold();
+      const here = element.currentTime;
+      const edge = playback.current?.liveSyncPosition;
+      const to =
+        air.at === null
+          ? !air.before && edge !== undefined && edge !== null && edge > here
+            ? edge
+            : null
+          : air.at >= here
+            ? air.at
+            : liveBack(latest.current.liveBreaks, here, air.at);
+      if (to !== null && Math.abs(to - here) > LIVE_DEAD_S) element.currentTime = to;
+      if (to !== null && to === air.at) setLag(0);
+    } else if (live) {
+      /*
+        Без часов комнаты — к своему краю в обе стороны, как до 07.12: у всех одна и та же точка (край − запас), и
+        LIVE всегда что-то делает. Края не знаем — загрузка заново с края.
       */
       const edge = playback.current?.liveSyncPosition;
-      const to = liveJump(element.currentTime, edge);
-      if (to !== null) element.currentTime = to;
-      else if (edge === undefined || edge === null || !Number.isFinite(edge)) playback.current?.reload?.();
+      if (edge !== undefined && edge !== null && Number.isFinite(edge)) element.currentTime = edge;
+      else playback.current?.reload?.();
       setLag(0);
     } else {
       element.currentTime = targetPosition(latest.current.watch, meeting.serverNow()) / 1000;
@@ -468,6 +718,7 @@ export function useRoomSync({
     const element = video.current;
     if (!element) return;
     setDuration(Number.isFinite(element.duration) ? element.duration * 1000 : 0);
+    const air = latest.current.live ? airNow() : null;
     if (!latest.current.live) {
       echo.suppress();
       const room = latest.current.watch;
@@ -476,6 +727,19 @@ export function useRoomSync({
         ? 0
         : catchUpLead({ buffered: false, resumeMs: playhead?.resumeMs ?? JOIN_GUESS_MS });
       element.currentTime = (targetPosition(room, meeting.serverNow()) + lead) / 1000;
+    } else if (air && waiting(air)) {
+      hold(element, air);
+    } else if (air && air.at !== null) {
+      /*
+        Эфир с часами комнаты: опоздавший, переоткрытый поток, новая подпись — сразу на общую секунду, а не у своего
+        края (так 07.12 делал движок, `startNearEdge`). И внутрь рекламы тоже: её сейчас смотрит комната, и это не
+        повтор и не своя реклама — опоздавший её не видел, а переоткрытый поток и так был на этой секунде. Пуск — сразу,
+        не дожидаясь проверки.
+      */
+      unhold();
+      echo.suppress();
+      if (Math.abs(element.currentTime - air.at) > LIVE_DEAD_S) element.currentTime = air.at;
+      if (element.paused) start(element);
     }
     // Открывший включает, как только его плеер готов: состояние уже у всех, а
     // отставших подтянет обычная проверка расхождения.

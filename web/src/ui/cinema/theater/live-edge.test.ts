@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { liveJump, liveLatency } from './live-edge';
+import { liveLatency } from './live-edge';
 
 describe('liveLatency', () => {
   it('Twitch: объявлено 5 с, куски по 2 с — запас 6 с', () => {
@@ -21,10 +21,4 @@ describe('liveLatency', () => {
     expect(liveLatency(6, [...Array(20).fill(6), ...Array(10).fill(2)])).toBe(6);
     expect(liveLatency(5, [2, Number.NaN, 0, 2])).toBe(6);
   });
-});
-describe('liveJump', () => {
-  it('край впереди — прыгаем к нему', () => expect(liveJump(40, 50)).toBe(50));
-  it('край позади (растущий преролл) — назад не идём', () => expect(liveJump(18, 10)).toBeNull());
-  it('уже у края (меньше полсекунды) — не трогаем', () => expect(liveJump(49.8, 50)).toBeNull());
-  it('край неизвестен — не прыгаем', () => expect(liveJump(40, null)).toBeNull());
 });

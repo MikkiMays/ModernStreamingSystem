@@ -2,6 +2,7 @@ import Hls from 'hls.js';
 import { t } from '../../../../i18n';
 import { adBreaks, type AdBreak, type AdFragment } from '../ad-breaks';
 import { FAMILIES, familyOf, type VideoFamily } from '../decode';
+import type { LiveFragment } from '../live-clock';
 import { liveLatency } from '../live-edge';
 import type { Level } from '../watch-levels';
 import { audioChoices, type AudioChoice, type MediaTrack } from '../watch-tracks';
@@ -301,32 +302,16 @@ export function attachHls(
    * цель на каждом списке — а сеттер сбрасывает эту прибавку.
    */
   let latency: number | null = null;
-  /**
-   * Старт эфира — к краю по нашей цели, а не в 15 с от него: один раз, при первой поправке запаса и до первого куска.
-   *
-   * ПОЧЕМУ ЗДЕСЬ. Точку старта hls.js выбирает на первом списке сам и раньше нас (он подписан на тот же список
-   * первым) — по своей цели, три объявленных куска: у Twitch 3 × 5 = 15 с от края. У нового сеанса Twitch это не
-   * важно: список начинается с преролла, короток, и старт — его начало. Но опоздавший зритель, переоткрытие и
-   * обновление подписи входят в идущий сеанс (`useSource.ts`, служба держит его комнате), список там полный — и
-   * после нашей поправки зритель шёл бы на 9 с позади: повтор этих секунд раз в час у каждого и «отстаём» в пульте.
-   *
-   * НЕ ЧЕРЕЗ РЕКЛАМУ. Перенос вперёд — это пропуск всего, что между старой и новой точкой. Если там реклама
-   * площадки (`found`, та же разметка, что у плашки), старт остаётся, где был: рекламу не обходим. Реклама до старой
-   * точки или после новой — не помеха: первую зритель и так не увидел бы, вторую увидит с начала.
-   */
-  const startNearEdge = (from: number, found: readonly AdBreak[]) => {
-    const to = hls.liveSyncPosition;
-    // Где начал hls.js, неизвестно — не трогаем; ближе секунды — перенос не стоит отменённой загрузки куска.
-    if (to === null || !(from >= 0) || to - from < START_SHIFT) return;
-    if (found.some((entry) => entry.start < to && entry.end > from)) return;
-    hls.startLoad(to);
-  };
   /*
     Рекламу, которую помечает сам поток, ищем в каждом пришедшем списке записи: у эфира общей позиции нет, и
     пропустить вставку всей комнатой там некуда.
 
     У эфира здесь же — запас до края по настоящей длине кусков: Twitch объявляет 5 с при кусках по 2 с, и три
     объявленных куска — это 15 с от края вместо 6. Объявленная сходится с настоящей — запас у hls.js прежний.
+
+    Точку старта эфира движок не переносит (так было 07.12: к краю − запас, один раз и не через рекламу): у площадок
+    с часами комнаты её решает комната — все встают на общую секунду (`live-clock.ts`, `useRoomSync.loaded`), а не
+    каждый к своему краю.
   */
   hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
     const { details } = data;
@@ -337,12 +322,8 @@ export function attachHls(
         details.fragments.map((fragment) => fragment.duration),
       );
       if (wanted !== null && (latency === null || Math.abs(wanted - latency) > LATENCY_STEP)) {
-        const first = latency === null;
-        // Где hls.js уже начал — до новой цели: с ней он считал бы точку старта от неё же.
-        const from = hls.startPosition;
         latency = wanted;
         hls.targetLatency = wanted;
-        if (first && fedAt === null) startNearEdge(from, found);
       }
     }
     if (!callbacks.alive()) return;
@@ -450,6 +431,10 @@ export function attachHls(
     },
     get playingDate() {
       return hls.playingDate;
+    },
+    get liveFragments() {
+      const details = hls.latestLevelDetails;
+      return details?.live ? (details.fragments as unknown as LiveFragment[]) : [];
     },
     health() {
       const now = performance.now();
@@ -589,8 +574,6 @@ const MEDIA_WINDOW_MS = 30_000;
 const CAP_MS = 60_000;
 /** Новый запас до края ставится, только если отличается от прежнего больше чем на столько, секунды. */
 const LATENCY_STEP = 0.5;
-/** Старт эфира переносится к краю, только если новая точка дальше прежней хотя бы на столько, секунды. */
-const START_SHIFT = 1;
 
 /**
  * Ступень ниже по битрейту того же кодека, что играет (`current`), — номер в `levels`; `-1` — ниже нет.

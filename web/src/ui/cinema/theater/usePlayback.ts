@@ -101,6 +101,8 @@ export function usePlayback({
     setVoice(-1);
     setTexts([]);
     setBreaks([]);
+    // Реклама прежнего эфира — на чужой шкале: часы комнаты (`live-clock.ts`) по ней не перематывали бы новый.
+    setLiveBreaks([]);
   }, [api, content]);
 
   // Плеер живёт, пока не сменился источник: пересоздавать его на каждое изменение комнаты —
@@ -290,7 +292,11 @@ export function usePlayback({
       // Не судим о кадрах — и следующая проверка начинает счёт заново, а не с кадров, потерянных в фоне.
       if (away || statusNow.current !== 'ready') decode.sample(now, null);
       if (statusNow.current === 'loading') {
-        if (!away) loadingFor += Math.min(gap, WATCHDOG_MS * 4);
+        /*
+          Кадр уже есть — это не застрявший поток, а ожидание общей секунды эфира у нового сеанса (`useRoomSync`,
+          часы комнаты: стоим на начале окна с «Открываем…», до 18 с): срок первого кадра не идёт.
+        */
+        if (!away && element.readyState < HAVE_CURRENT_DATA) loadingFor += Math.min(gap, WATCHDOG_MS * 4);
         /*
           Поток выбран, а первого кадра всё нет (первый кусок не приходит): «Открываем…» не должно висеть
           вечно. Через {@link OPEN_MS} — поток заново; кончились попытки — честный отказ с «Повторить».
@@ -468,6 +474,8 @@ const STEP_GAP_MS = 2000;
 const END_S = 0.5;
 /** `HTMLMediaElement.NETWORK_LOADING`: у движка без своего счёта загрузки (готовый файл) — по `<video>`. */
 const NETWORK_LOADING = 2;
+/** `HTMLMediaElement.HAVE_CURRENT_DATA`: кадр под позицией уже есть. */
+const HAVE_CURRENT_DATA = 2;
 /** Толчок позиции, секунды: столько, чтобы конвейер пересобрал кадр, и не больше, чтобы этого не было видно. */
 const NUDGE_S = 0.05;
 /** Окно тишины после лечения: пересборка источника рождает паузу и пуск, и это не человек. */
