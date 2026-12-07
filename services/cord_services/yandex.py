@@ -27,6 +27,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi import Path as Segment
 from pydantic import BaseModel, Field
 from yandex_music import ClientAsync
+from yandex_music.utils.request_async import Request as YandexRequest
 from yandex_music.exceptions import DeviceAuthError, UnauthorizedError, YandexMusicError
 
 from . import covers
@@ -68,22 +69,35 @@ def sign_in_page(url: str) -> None:
 
 
 class Yandex:
-    def __init__(self, store, music, secret: str, reach: Reach | None = None):
+    def __init__(
+        self, store, music, secret: str, reach: Reach | None = None, proxy: str | None = None
+    ):
         self.store, self.music = store, music
+        # Выход наружу (`CINEMA_PROXY_YANDEX`): Яндекс Музыка отвечает `451 Unavailable For Legal Reasons`
+        # адресам вне России (с 07.12.2026 продукт в Германии — так на каждый вопрос), поэтому и API, и
+        # аудиофайл с обложкой идут через прокси площадки. Общий `CINEMA_PROXY` сюда не берётся: выход
+        # кинозала бывает зарубежным (YouTube), и Яндекс ушёл бы с ним. В нём пароль — в журнал не пишется.
+        self.proxy = proxy
         # Автомат площадки (`cinema/reach.py`, общий с кинозалом и музыкой): три сбоя сети подряд —
         # и Яндекс на время признан недоступным, вопросы к нему получают отказ сразу, а не через 15 с.
         self.reach = reach
         # Сейф общий для всех сохранённых входов (`cord_services.accounts.Vault`); Яндекс —
         # первый его жилец, под своим именем провайдера в общей таблице `integrations`.
         self.vault = Vault(store.db, secret)
-        self.client_factory = ClientAsync
+        self.client_factory = self.client_for
         self.http = httpx.AsyncClient(
-            timeout=httpx.Timeout(30, connect=8), follow_redirects=False
+            timeout=httpx.Timeout(30, connect=8), follow_redirects=False, proxy=proxy
         )
         self.devices = Window(DEVICE_PER_MINUTE, 60, "Слишком много запросов. Подождите минуту")
         # Один вопрос к Яндексу разом на код входа без встречи; замок уходит вместе с кодом.
         self.device_locks: dict[str, asyncio.Lock] = {}
         logging.getLogger("yandex_music").setLevel(logging.ERROR)
+
+    def client_for(self, token: str | None = None) -> ClientAsync:
+        """Клиент API Яндекс Музыки — с выходом площадки, если он задан (вход по коду, поиск, трек)."""
+        if self.proxy:
+            return ClientAsync(token, request=YandexRequest(proxy_url=self.proxy))
+        return ClientAsync(token)
 
     def account(self, scope):
         return self.vault.get("yandex", scope)

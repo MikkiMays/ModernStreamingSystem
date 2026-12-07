@@ -130,11 +130,12 @@ def create_app(
     # Плеер страниц — контейнер `sniffer` (`CINEMA_SNIFFER_URL`, у compose — 127.0.0.1:18103); ключ входа в
     # него — из внутреннего секрета, сам секрет туда не уходит (`cinema/sniffer.py`).
     sniffer_url = os.environ.get("CINEMA_SNIFFER_URL", "").strip()
+    net = NetConfig.from_env(os.environ)
     cinema = Cinema(
         # Подписи адресов прокси — своим ключом, а не самим секретом установки (A14, `keys.py`).
         keys.derive(core.secret, keys.CINEMA).hex() if core.secret else "",
         enabled=os.environ.get("CINEMA_PROVIDERS"),
-        net=NetConfig.from_env(os.environ),
+        net=net,
         # Номера ссылок «По ссылке» переживают перезапуск: комната, открывшая фильм по ссылке,
         # досматривает его и после выкатки.
         links=store.links,
@@ -143,7 +144,8 @@ def create_app(
         deny_hosts=os.environ.get("CINEMA_LINK_HOSTS_DENY"),
     )
     # Яндекс Музыка — тем же автоматом площадок, что кинозал и музыка (`cinema/reach.py`).
-    yandex = Yandex(store, music, core.secret, reach=cinema.reach)
+    # Свой выход Яндекса (`CINEMA_PROXY_YANDEX`), без общего `CINEMA_PROXY`: см. `Yandex.__init__`.
+    yandex = Yandex(store, music, core.secret, reach=cinema.reach, proxy=net.proxies.get("yandex"))
     # Срок содержимого (Р-134): уборка ниже, счёт — в `/metrics`.
     retention = Retention()
     sources_on = music_sources(os.environ.get("MUSIC_SOURCES"))

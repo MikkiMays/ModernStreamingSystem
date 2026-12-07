@@ -46,6 +46,10 @@ from .transport.relay import OCTET, SEALED, Relay, media_type
 from .transport.segments import Segments
 from .transport.signer import Signer, proxied
 
+# Площадки музыки без двойника в кинозале (`sources.GATES`): их выход — тоже `CINEMA_PROXY_<ID>`
+# (`CINEMA_PROXY_SOUNDCLOUD`, `CINEMA_PROXY_YANDEX`), и предупреждение «незнакомая площадка» о них — ложное.
+MUSIC_ONLY = frozenset({"soundcloud", "yandex"})
+
 logger = logging.getLogger(__name__)
 
 # Обложки живут дольше: они не меняются и ничего не стоят.
@@ -313,7 +317,7 @@ class Cinema:
             # Площадка с чужими страницами включена — предел на тело ответа сайта должен держаться на
             # этой сборке, иначе служба не поднимается (`resolve.check_reading`).
             check_reading()
-        known = {kind.id for kind in PROVIDERS}
+        known = {kind.id for kind in PROVIDERS} | MUSIC_ONLY
         strangers = sorted((set(config.proxies) | set(config.cookies) | set(config.private)) - known)
         if strangers:
             # Опечатка в имени площадки не гасит кинозал, но и молча не проглатывается.
