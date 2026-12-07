@@ -11,6 +11,7 @@ import {
   foresee,
   foresightSpent,
   formatDuration,
+  needlePosition,
   offeredSources,
   playbackPosition,
 } from './music-playback';
@@ -87,6 +88,53 @@ describe('часы и очередь музыкальной панели', () =>
     expect(playbackPosition({ position: 0, at: 1000 }, 1200, true, 100, 600)).toBe(0);
     // На паузе звука нет и вычитать нечего.
     expect(playbackPosition(anchor, 3000, false, 100, 600)).toBe(10);
+  });
+
+  /*
+    Игла по общим часам службы (`clock`): у всех слушателей одно место — и у живой дорожки (там это приближение
+    в пределах полсекунды), и с долгим опросом, где позиция без часов поправлялась бы раз в 20 с, а не 2 с.
+  */
+  describe('игла по общим часам', () => {
+    const CLOCK = { trackId: 'один', position: 10, anchor: 1_000_000, paused: false, url: null, next: null };
+
+    it('часы и время службы есть — место по часам; на паузе — место паузы', () => {
+      expect(needlePosition(state({ clock: CLOCK }), 1_005_000, 99)).toBe(15);
+      expect(needlePosition(state({ clock: { ...CLOCK, paused: true } }), 1_005_000, 99)).toBe(10);
+    });
+
+    it('нет часов (служба постарше) или они не сверены — прежний расчёт', () => {
+      expect(needlePosition(state(), 1_005_000, 99)).toBe(99);
+      expect(needlePosition(state({ clock: null }), 1_005_000, 99)).toBe(99);
+      expect(needlePosition(state({ clock: CLOCK }), null, 99)).toBe(99);
+    });
+
+    it('не дальше конца трека и не раньше начала', () => {
+      expect(needlePosition(state({ clock: CLOCK }), 1_000_000 + 200_000, 0)).toBe(100);
+      // До `anchor` трек с начала ещё не начался: игла на нуле, а не на минус секунде.
+      expect(needlePosition(state({ clock: { ...CLOCK, position: 0 } }), 999_000, 7)).toBe(0);
+    });
+
+    it('часы другого трека (очередь уже ушла дальше) — прежний расчёт, а не чужое место', () => {
+      expect(needlePosition(state({ clock: { ...CLOCK, trackId: 'два' } }), 1_005_000, 3)).toBe(3);
+    });
+  });
+
+  /*
+    Нажатие, которое двигает иглу (пауза, перемотка, другой трек), часы службы ещё не знают: до ответа игла идёт
+    от места нажатия, а не по часам — иначе полоса показывала бы не то, что нажали. Очередь и повтор иглу не
+    двигают: часы остаются, и игла при перестановке не дёргается.
+  */
+  it('предсказание нажатия снимает часы до ответа службы, если двигает иглу', () => {
+    const clock = { trackId: 'один', position: 10, anchor: 1_000_000, paused: false, url: null, next: null };
+    const served = state({ revision: 5, position: 10, clock });
+    expect(foresee(served, { base: served.revision, patch: { paused: true } })?.clock).toBeNull();
+    expect(foresee(served, { base: 5, patch: { position: 42 } })?.clock).toBeNull();
+    expect(foresee(served, { base: 5, patch: afterSkip(served) })?.clock).toBeNull();
+    expect(foresee(served, { base: 5, patch: { repeat: true } })?.clock).toBe(clock);
+    expect(foresee(served, { base: 5, patch: afterRemove(served, 'два') })?.clock).toBe(clock);
+    // Служба ответила — её часы.
+    const answered = state({ revision: 6, paused: true, clock: { ...clock, paused: true, position: 12 } });
+    expect(foresee(answered, { base: 5, patch: { paused: true } })?.clock).toBe(answered.clock);
   });
 
   it('«назад»: дольше трёх секунд — с начала, иначе ждём службу', () => {

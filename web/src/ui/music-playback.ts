@@ -7,6 +7,7 @@
  */
 
 import type { MusicSource, MusicState, MusicTrack } from '../core/services';
+import { clockPosition } from '../media/music-sync';
 
 export const MUSIC_SOURCES: MusicSource[] = ['upload', 'telegram', 'yandex', 'youtube', 'soundcloud'];
 
@@ -39,7 +40,15 @@ export interface Foresight {
 export function foresee(served: MusicState | undefined, foresight: Foresight | null) {
   if (!served) return undefined;
   if (!foresight || served.revision > foresight.base) return served;
-  return { ...served, ...foresight.patch };
+  const next = { ...served, ...foresight.patch };
+  // Нажатие двигает иглу (пауза, перемотка, другой трек), а часы службы (`clock`) о нём ещё не знают: до
+  // ответа игла идёт от места нажатия (`usePlayback`), а не по часам. Очередь и повтор иглу не двигают —
+  // часы остаются, и при перестановке игла не дёргается.
+  const moves =
+    next.paused !== served.paused ||
+    next.position !== served.position ||
+    next.queue[0]?.id !== served.queue[0]?.id;
+  return moves ? { ...next, clock: null } : next;
 }
 
 export function foresightSpent(served: MusicState | undefined, foresight: Foresight | null) {
@@ -63,6 +72,20 @@ export function playbackPosition(
   if (!playing) return Math.min(limit, anchor.position);
   const moved = Math.max(0, now - anchor.at) / 1000;
   return Math.min(limit, Math.max(0, anchor.position + moved - behindMs / 1000));
+}
+
+/**
+ * Где игла по общим часам службы (`MusicState.clock`, `core/server-clock.ts`): одно место у всех слушателей —
+ * и у тех, кто играет файл с устройства, и у живой дорожки бота (там это приближение в пределах полсекунды:
+ * издатель стартует по тем же часам). `serverNow` — время службы, мс; `null` — часы не сверены или служба их
+ * не знает (404 на `/services/time`). Часов нет, они не сверены или они другого трека (очередь уже ушла
+ * дальше) — `legacy`, прежний расчёт по позиции издателя (`playbackPosition`).
+ */
+export function needlePosition(state: MusicState, serverNow: number | null, legacy: number): number {
+  const clock = state.clock;
+  const current = state.queue[0];
+  if (!clock || serverNow === null || clock.trackId !== current?.id) return legacy;
+  return clockPosition(clock, serverNow, current.duration);
 }
 
 /** После скольких секунд трека «назад» начинает его сначала, а не возвращает предыдущий. */
