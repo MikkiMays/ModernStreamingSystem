@@ -228,6 +228,27 @@ describe('лента музыки', () => {
     feed.dispose();
   });
 
+  it('остановка забывает неудачи: снова нужная лента начинает с чистого листа', async () => {
+    const { api, calls } = service();
+    const feed = new MusicFeed(api);
+    feed.setPresent(true);
+    calls[0]!.reject(new TypeError('offline'));
+    await vi.advanceTimersByTimeAsync(1000);
+    calls[1]!.reject(new TypeError('offline'));
+    await vi.advanceTimersByTimeAsync(MUSIC_LOST_MS);
+    expect(feed.alive.get()).toBe(false);
+    feed.setPresent(false);
+    expect(feed.failed.get()).toBe(false);
+    expect(feed.alive.get()).toBe(true);
+    // Бот вернулся: первая неудача — пауза в секунду, а не продолжение прежнего счёта.
+    feed.setPresent(true);
+    const at = Date.now();
+    calls.at(-1)!.reject(new TypeError('offline'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls.at(-1)!.at - at).toBe(1000);
+    feed.dispose();
+  });
+
   it('отмена запроса своей рукой — не неудача', async () => {
     const { api, calls } = service();
     const feed = new MusicFeed(api);

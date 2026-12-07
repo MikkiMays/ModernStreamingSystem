@@ -818,10 +818,12 @@ export class Meeting {
   }
   /** Бот музыки во встрече и я на связи — лента идёт; иначе молчит, а плеер с устройства гаснет. */
   private setMusicPresent(present: boolean) {
-    this.music.setPresent(present);
-    if (present === this.musicPresent) return;
+    const changed = present !== this.musicPresent;
+    // Сперва — своё: остановка ленты сбрасывает её неудачи (`failed`), и подписчик уже должен знать, что
+    // музыки у меня нет, — иначе плееру на миг ушло бы прежнее состояние как живое.
     this.musicPresent = present;
-    this.syncMusic();
+    this.music.setPresent(present);
+    if (changed) this.syncMusic();
   }
   /**
    * Состояние музыки — медиа. Музыки у меня нет (бот ушёл, я не на связи) — `undefined`: плеер гаснет сразу,

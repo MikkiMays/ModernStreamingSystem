@@ -118,6 +118,11 @@ export class MusicFeed {
     this.timer = undefined;
     clearTimeout(this.lostTimer);
     this.lostTimer = undefined;
+    // Неудачи остановленной ленты — уже не про службу: снова нужная лента начинает с чистого листа, а экран и
+    // плеер не видят «не отвечает» от прошлого раза.
+    this.failures = 0;
+    this.failed.set(false);
+    this.alive.set(true);
   }
 
   private async poll(): Promise<void> {

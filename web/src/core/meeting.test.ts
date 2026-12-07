@@ -1049,6 +1049,21 @@ describe('музыка встречи', () => {
     expect(applyMusic()).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3 }), true);
   });
 
+  it('бот ушёл, пока лента не отвечала, — прежнее состояние плееру уже не приходит', async () => {
+    await withMusic();
+    musicStatus = 503;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(meeting.music.failed.get()).toBe(true);
+    const before = applyMusic().mock.calls.length;
+    snapshot = { ...snapshot, sequence: 3, participants: [person('guest', 'CONNECTED'), bot('LEFT')] };
+    await vi.advanceTimersByTimeAsync(2000);
+    // Остановленная лента забыла неудачи, но музыки у меня уже нет: только `undefined`.
+    expect(meeting.music.failed.get()).toBe(false);
+    const after = applyMusic().mock.calls.slice(before);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.filter(([state]) => state !== undefined)).toEqual([]);
+  });
+
   it('уход из встречи гасит плеер до разборки медиа, лента молчит', async () => {
     await withMusic();
     await meeting.leave();
