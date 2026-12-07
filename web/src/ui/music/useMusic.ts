@@ -134,14 +134,15 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   const setError = (error: string) => store.update((s) => ({ ...s, error }));
   // Бот сидит во встрече, поэтому только вход и уход меняют её снимок. Обновлять его после каждого
   // «играть» или «дальше» значило бы второй раз тянуть всю встречу и перерисовывать панель.
-  const update = (next: MusicState, rosterChanged = false) => {
-    meeting.music.accept(next);
+  // `enabling` — ответ включения музыки: лента примет его и с меньшей ревизией (служба могла начать счёт заново).
+  const update = (next: MusicState, rosterChanged = false, enabling = false) => {
+    meeting.music.accept(next, { enabling });
     if (rosterChanged) void meeting.refresh();
   };
-  const run = async (job: () => Promise<MusicState>, rosterChanged = false) => {
+  const run = async (job: () => Promise<MusicState>, rosterChanged = false, enabling = false) => {
     setError('');
     try {
-      update(await job(), rosterChanged);
+      update(await job(), rosterChanged, enabling);
     } catch (e) {
       // Служба не согласилась — на экране неправда: предсказание снимаем, причину — словами (R180).
       store.update((s) => ({ ...s, foresight: null, error: failureText(e, 'music') }));
@@ -165,11 +166,11 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
     );
   };
   /** Добавить и убрать музыку — секунды и смена состава встречи: эти ждут. */
-  const heavy = async (job: () => Promise<MusicState>, permitted: boolean) => {
+  const heavy = async (job: () => Promise<MusicState>, permitted: boolean, enabling = false) => {
     if (store.get().busy || !permitted) return;
     store.update((s) => ({ ...s, busy: true }));
     try {
-      await run(job, true);
+      await run(job, true, enabling);
     } finally {
       store.update((s) => ({ ...s, busy: false }));
     }
@@ -180,12 +181,16 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
     выбирается вкладкой и поиском.
   */
   const enable = () =>
-    void heavy(async () => {
-      const saved = preferences.yandexMusicToken.trim();
-      if (sources.includes('yandex') && saved)
-        await yandexApi.connectToken(saved).catch(() => setError(t(($) => $.services.music.tokenFailed)));
-      return api.enable();
-    }, can('music.enable'));
+    void heavy(
+      async () => {
+        const saved = preferences.yandexMusicToken.trim();
+        if (sources.includes('yandex') && saved)
+          await yandexApi.connectToken(saved).catch(() => setError(t(($) => $.services.music.tokenFailed)));
+        return api.enable();
+      },
+      can('music.enable'),
+      true,
+    );
   const disable = () => void heavy(api.disable, can('music.remove'));
 
   return {

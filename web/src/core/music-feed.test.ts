@@ -128,17 +128,21 @@ describe('лента музыки', () => {
   /*
     Служба забывает выключенную пустую музыку комнаты (уборка) и заводит её заново с ревизии 0: ответ «включить»
     приходит с ревизией меньше той, что лента видела. Он не ждёт ответа ленты — иначе экран так и показывал бы
-    «Включить музыку». Обогнавший ответ другого трека — по-прежнему устаревший: он вернул бы прежний трек.
+    «Включить музыку». Сброс — только ответ включения: устаревший ответ другой команды («пауза» перед чужим
+    «выключить») вернул бы на экран плеер, а другой трек — прежний трек.
   */
-  it('ответ команды, включивший музыку, принимается и с ревизией меньше текущей — служба начала счёт заново', () => {
+  it('ответ включения музыки принимается и с ревизией меньше текущей — служба начала счёт заново', () => {
     const { api } = service();
     const feed = new MusicFeed(api);
     feed.accept(state(57, { enabled: false, status: 'disabled' }));
     // Устаревший ответ, где музыка тоже выключена, — не сброс.
-    feed.accept(state(50, { enabled: false, status: 'disabled' }));
+    feed.accept(state(50, { enabled: false, status: 'disabled' }), { enabling: true });
+    expect(feed.state.get()?.revision).toBe(57);
+    // Устаревший ответ другой команды, где музыка ещё включена, — не сброс.
+    feed.accept(state(40, { paused: true, status: 'paused' }));
     expect(feed.state.get()?.revision).toBe(57);
     const enabled = state(2, { status: 'connecting' });
-    feed.accept(enabled);
+    feed.accept(enabled, { enabling: true });
     expect(feed.state.get()).toBe(enabled);
     // Включённая уже музыка: устаревший ответ (другой трек, меньшая ревизия) не принимается.
     const track = { trackId: 'b', position: 0, anchor: 1, paused: false, url: null, next: null };

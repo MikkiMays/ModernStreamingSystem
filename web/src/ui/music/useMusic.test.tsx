@@ -181,6 +181,23 @@ describe('useMusic', () => {
     expect(panel.result.current.state?.revision).toBe(5);
   });
 
+  it('ответ «включить» после того, как служба начала счёт ревизий заново, — на экране сразу', async () => {
+    const disabled = { ...STATE, enabled: false, revision: 57, status: 'disabled' as const, queue: [] };
+    serve((url) =>
+      url.endsWith('/music/enable') ? { ...STATE, revision: 2, status: 'connecting' } : disabled,
+    );
+    const room = meeting();
+    room.music.accept(disabled);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(() => useMusic(room, { poll: false }), { wrapper });
+    act(() => view.result.current.enable());
+    await waitFor(() => expect(view.result.current.state?.enabled).toBe(true));
+    expect(room.music.state.get()?.revision).toBe(2);
+  });
+
   /** Лента отвечает отказом службы (503), остальное — как обычно. */
   function failing() {
     serve();
