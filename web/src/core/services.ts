@@ -57,9 +57,10 @@ export interface PlatformTrack {
  * дорожки) играет место, которое общие часы покажут через неё, — столько идёт звук от команды до уха слушателя
  * живой дорожки (запуск ffmpeg, сеть, буфер слушателя 0,6 с). Поэтому его отчёты о месте (`position`) идут
  * впереди часов на эту величину, а сами часы — то, что слышит слушатель и файла, и живой дорожки. Игле до
- * сверки часов (`ui/MusicPlayer.tsx`, `legacyNeedle`) — позиция издателя минус эта фора.
+ * сверки часов (`ui/MusicPlayer.tsx`, `legacyNeedle`) — позиция издателя минус эта фора. 790 мс — подстроено по
+ * зонду 07.12.2026 (`docs/load/2026-12-music-sync.md`); правится вместе с константой службы.
  */
-export const MUSIC_PUBLISHER_LEAD_MS = 900;
+export const MUSIC_PUBLISHER_LEAD_MS = 790;
 export interface MusicClock {
   trackId: string;
   position: number;

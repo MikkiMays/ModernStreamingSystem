@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Admission } from '../api/types';
-import { MusicApi, servicesApi, type MusicState } from './services';
+import { MUSIC_PUBLISHER_LEAD_MS, MusicApi, servicesApi, type MusicState } from './services';
 import { recentErrors } from './support';
 
 const admission = { roomId: 'room-1', participantId: 'self', credential: 'token' } as unknown as Admission;
@@ -101,5 +103,19 @@ describe('часы службы', () => {
     );
     await expect(servicesApi.time()).rejects.toMatchObject({ name: 'TimeoutError' });
     expect(recentErrors()).toEqual(before);
+  });
+
+  /*
+    Фора издателя — копия `PUBLISHER_LEAD_MS` службы: игла до сверки часов вычитает её из позиции издателя. Значение —
+    замер пути живой дорожки (подстроено по зонду 07.12.2026), поэтому копия сверяется со службой, а не с числом.
+  */
+  it('фора издателя — та же, что у службы', () => {
+    const playback = readFileSync(
+      join(process.cwd(), '..', 'services', 'cord_services', 'playback.py'),
+      'utf8',
+    );
+    const lead = /^PUBLISHER_LEAD_MS = (\d+)$/m.exec(playback)?.[1];
+    expect(lead).toBeDefined();
+    expect(MUSIC_PUBLISHER_LEAD_MS).toBe(Number(lead));
   });
 });
