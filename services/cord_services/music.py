@@ -259,7 +259,7 @@ class Music:
         комнаты. Не вышел — `playback=None`, и трек играет живой дорожкой. Оба кодировщика заняты дольше
         `PREPARE_WAIT` — тоже живая дорожка: бот Telegram обрабатывает обновления по одному, и очередь к
         ffmpeg не должна его держать. Отказ квоты или повтор —
-        только что сделанный FLAC убирается здесь же.
+        только что сделанный FLAC убирается здесь же; трек, который помещается без FLAC, встаёт без него.
         """
         source = self.store.files / track["file"]
         source_size = source.stat().st_size
@@ -281,17 +281,25 @@ class Music:
                 logger.warning("музыка: файл воспроизведения не подготовлен: %s", type(error).__name__)
             finally:
                 self.preparing.release()
-        if not made:
-            self.counters.unprepared += 1
-        track = {**track, "playback": made}
         kept = False
         try:
             async with self.locks[room_id]:
-                self.check_quota(
-                    room_id,
-                    source_size + (size_of(self.store.files / made) if made else 0),
-                    already_stored=True,
-                )
+                try:
+                    self.check_quota(
+                        room_id,
+                        source_size + (size_of(self.store.files / made) if made else 0),
+                        already_stored=True,
+                    )
+                except HTTPException as refusal:
+                    # Место кончилось, пока шёл ffmpeg. Файл воспроизведения — удобство, а не условие:
+                    # без него трек играет живой дорожкой. Помещается без FLAC — FLAC прочь, трек встаёт
+                    # (итоговый обзор ветки, I2); не помещается и так — отказ, как раньше.
+                    if not made or refusal.status_code != 413:
+                        raise
+                    (self.store.files / made).unlink(missing_ok=True)
+                    made = None
+                    self.check_quota(room_id, source_size, already_stored=True)
+                track = {**track, "playback": made}
                 state = self.store.get(room_id)
                 if any(t["id"] == track["id"] for t in state["queue"]):
                     return self.store.public(room_id)
@@ -301,8 +309,11 @@ class Music:
                     state.update(position=0.0, paused=False, epoch=state["epoch"] + 1)
                 self.store.save(state)
                 kept = True
+                # Счёт — только поставленным трекам (M1): отвергнутый квотой и повтор не играют никак.
                 if made:
                     self.counters.prepared += 1
+                else:
+                    self.counters.unprepared += 1
                 # Трафик музыки для аналитики — размер трека, скачанного в очередь встречи (R239).
                 if self.usage is not None:
                     self.usage.count(room_id, "music", track.get("source"), source_size)
