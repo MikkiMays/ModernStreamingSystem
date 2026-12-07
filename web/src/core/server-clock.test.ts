@@ -482,6 +482,36 @@ describe('ServerClock', () => {
       clock.dispose();
     });
 
+    /*
+      Машина уснула посреди серии: пробы до сна и после дают смещения, разошедшиеся на весь сон, а оборот у пробы
+      через сон по монотонным часам мал — лучшей могла стать проба до сна. Принять её значило бы запомнить новое
+      расхождение часов со старым смещением: время врало бы на весь сон, а сон больше не замечался бы.
+    */
+    it('уснула посреди серии — оценка не принимается, а следующая серия идёт сразу', async () => {
+      const { asleep, fetchTime, wall } = sleepy();
+      const clock = new ServerClock(fetchTime, awake, wall);
+      clock.start('player');
+      await settle();
+      const first = clock.state.get();
+      fetchTime.mockImplementationOnce(async () => {
+        const sentAt = local;
+        local += 5;
+        return { now: sentAt + 2.5 + OFFSET };
+      });
+      fetchTime.mockImplementationOnce(async () => {
+        asleep.ms = 60_000;
+        local += 20;
+        return { now: local - 10 + OFFSET + asleep.ms };
+      });
+      await expect(clock.resync()).resolves.toBe(false);
+      expect(clock.state.get()).toBe(first);
+      expect(clock.now()).toBeNull();
+      await settle();
+      expect(fetchTime).toHaveBeenCalledTimes(21);
+      expect(clock.now()).toBe(local + OFFSET + 60_000);
+      clock.dispose();
+    });
+
     it('плееру — так же: его «сверься сейчас» и сверка по сну — одна серия', async () => {
       const { asleep, fetchTime, wall } = sleepy();
       const clock = new ServerClock(fetchTime, awake, wall);

@@ -163,6 +163,7 @@ export class ServerClock {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     let picked: { offset: number; rtt: number } | null = null;
+    const gap = this.wall() - this.local();
     try {
       const samples: ClockSample[] = [];
       for (let i = 0; i < CLOCK_SAMPLES; i++) {
@@ -180,6 +181,12 @@ export class ServerClock {
         }
       }
       picked = pickOffset(samples);
+      // Уснула посреди серии: смещения проб до сна и после разошлись на весь сон, а оборот пробы через сон по
+      // монотонным часам мал — выбор между ними случаен. Не принимается; следующую серию начнёт `now()` (`slept`).
+      if (picked && Math.abs(this.wall() - this.local() - gap) > CLOCK_SLEEP_MS) {
+        picked = null;
+        this.asleep = false;
+      }
       if (!picked) return false;
       this.checkedAt = this.local();
       this.gap = this.wall() - this.checkedAt;
