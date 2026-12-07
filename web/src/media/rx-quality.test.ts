@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { MusicReport } from './music-player';
 import type { PlayoutSample } from './playout';
 import { INTERVAL_MS, RxQuality, type RxObservation } from './rx-quality';
 
@@ -234,5 +235,81 @@ describe('сводка приёма раз в 10 с (rooms/{id}/quality)', () =>
     const idle = new RxQuality();
     idle.observe([], 0);
     expect(idle.flush(INTERVAL_MS)).toBeNull();
+  });
+});
+
+/*
+  Музыка (план музыки по общим часам, задача 8): способ воспроизведения, расхождение и подгрузки за окно — ядру в
+  `cord.music.*` (`RxQuality.java`). Поле — только когда музыка во встрече была. Ядро отвергает сводку целиком,
+  если число вышло за его пределы (расхождение 0…10 000 мс, подгрузок 0…1000), поэтому они зажимаются здесь.
+*/
+describe('музыка в сводке', () => {
+  it('отчёт плеера за окно — в поле music; спрашивается только в конце окна', () => {
+    const rx = new RxQuality();
+    const report = vi.fn((): MusicReport | null => ({ mode: 'local', driftMs: 10, stalls: 1 }));
+    rx.observe([], 0);
+    expect(rx.flush(INTERVAL_MS - 1, report)).toBeNull();
+    // Окно плеера не сброшено раньше времени: его отчёт уйдёт целиком.
+    expect(report).not.toHaveBeenCalled();
+    // Ничего другого не измерено — сводка всё равно уходит: музыка была.
+    expect(rx.flush(INTERVAL_MS, report)).toEqual({
+      tracks: [],
+      music: { mode: 'local', driftMs: 10, stalls: 1 },
+    });
+    expect(report).toHaveBeenCalledOnce();
+  });
+
+  it('музыки не было — поля нет', () => {
+    const rx = new RxQuality();
+    rx.observe([music(sample({ totalSamplesReceived: 0 }))], 0);
+    rx.observe([music(sample({ totalSamplesReceived: 480_000 }))], 2_000);
+    const summary = rx.flush(INTERVAL_MS, () => null);
+    expect(summary?.tracks).toHaveLength(1);
+    expect(summary).not.toHaveProperty('music');
+    const idle = new RxQuality();
+    idle.observe([], 0);
+    expect(idle.flush(INTERVAL_MS, () => null)).toBeNull();
+  });
+
+  it('числа — в пределах ядра: расхождение целое 0…10 000 мс, подгрузок 0…1000; негодное число — без поля', () => {
+    const music = (report: MusicReport) => {
+      const rx = new RxQuality();
+      rx.observe([], 0);
+      return rx.flush(INTERVAL_MS, () => report)?.music;
+    };
+    expect(music({ mode: 'local', driftMs: 12_345.6, stalls: 5000 })).toEqual({
+      mode: 'local',
+      driftMs: 10_000,
+      stalls: 1000,
+    });
+    expect(music({ mode: 'local', driftMs: 3.4, stalls: 1.6 })).toEqual({
+      mode: 'local',
+      driftMs: 3,
+      stalls: 2,
+    });
+    expect(music({ mode: 'local', driftMs: -5, stalls: -1 })).toEqual({
+      mode: 'local',
+      driftMs: 0,
+      stalls: 0,
+    });
+    expect(music({ mode: 'local', driftMs: Number.NaN, stalls: Number.NaN })).toEqual({
+      mode: 'local',
+      stalls: 0,
+    });
+  });
+
+  it('причина отката — только из списка ядра, `feed` в нём есть; незнакомая не уходит', () => {
+    const fallback = (why: string) => {
+      const rx = new RxQuality();
+      rx.observe([], 0);
+      return rx.flush(INTERVAL_MS, () => ({
+        mode: 'live',
+        stalls: 0,
+        fallback: why as MusicReport['fallback'],
+      }))?.music;
+    };
+    for (const why of ['unsupported', 'clock', 'no-url', 'format', 'stalled', 'blocked', 'feed'])
+      expect(fallback(why)).toEqual({ mode: 'live', stalls: 0, fallback: why });
+    expect(fallback('platform')).toEqual({ mode: 'live', stalls: 0 });
   });
 });

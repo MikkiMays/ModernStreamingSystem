@@ -1,5 +1,6 @@
 import type { CodecSwitch, PublishSource } from './codec-planner';
 import type { VideoCodec } from './call-quality';
+import type { MusicReport } from './music-player';
 import { measuredDelayMs, type PlayoutClass, type PlayoutSample } from './playout';
 
 /**
@@ -56,6 +57,53 @@ export interface RxSummary {
   bytesDown?: number;
   /** Путь до медиаузла и свой микрофон за окно (R239); поля нет — измерить было нечем. */
   net?: RxNet;
+  /** Музыка встречи за окно; поля нет — музыки не было. Старое ядро поле пропускает. */
+  music?: RxMusic;
+}
+
+/** Почему музыка шла живой дорожкой — слова, которые ядро пишет в метку `reason` (`RxQuality.MUSIC_FALLBACKS`). */
+export const MUSIC_FALLBACKS = [
+  'unsupported',
+  'clock',
+  'no-url',
+  'format',
+  'stalled',
+  'blocked',
+  'feed',
+] as const;
+export type MusicFallback = (typeof MUSIC_FALLBACKS)[number];
+/** Пределы ядра (`RxQuality.Music`): за ними оно отвергает сводку целиком. */
+export const MAX_MUSIC_DRIFT_MS = 10_000;
+export const MAX_MUSIC_STALLS = 1000;
+
+/**
+ * Как слушатель слышал музыку за окно (план музыки по общим часам): с устройства (`local`) или живой дорожкой
+ * бота (`live`), медиана расхождения с общим местом, остановки на подгрузку и причина отката. Ядро считает из этого
+ * долю слушателей по способу, гистограмму расхождения и откаты по причинам (`cord.music.*`).
+ */
+export interface RxMusic {
+  mode: 'local' | 'live';
+  /** Целые мс, 0…{@link MAX_MUSIC_DRIFT_MS}. */
+  driftMs?: number;
+  /** 0…{@link MAX_MUSIC_STALLS}. */
+  stalls: number;
+  fallback?: MusicFallback;
+}
+
+/**
+ * Отчёт плеера — в поле сводки: числа зажаты в пределы ядра (иначе оно отвергло бы всю сводку, а не одно поле),
+ * негодное расхождение не уходит, причина отката — только из списка ядра.
+ */
+function musicOf(report: MusicReport | null): RxMusic | null {
+  if (!report) return null;
+  const clamp = (value: number, max: number) => Math.min(max, Math.max(0, Math.round(value)));
+  const fallback = MUSIC_FALLBACKS.find((reason) => reason === report.fallback);
+  return {
+    mode: report.mode,
+    ...(Number.isFinite(report.driftMs) ? { driftMs: clamp(report.driftMs!, MAX_MUSIC_DRIFT_MS) } : {}),
+    stalls: Number.isFinite(report.stalls) ? clamp(report.stalls, MAX_MUSIC_STALLS) : 0,
+    ...(fallback ? { fallback } : {}),
+  };
 }
 
 /**
@@ -240,10 +288,15 @@ export class RxQuality {
     for (const id of this.previous.keys()) if (!live.has(id)) this.previous.delete(id);
   }
 
-  /** Сводка за окно, когда прошло {@link INTERVAL_MS}; иначе `null`. Окно начинается заново. */
-  flush(now: number): RxSummary | null {
+  /**
+   * Сводка за окно, когда прошло {@link INTERVAL_MS}; иначе `null`. Окно начинается заново. `music` — отчёт о
+   * музыке за то же окно (`MediaSession`, `MusicPlayer.report`): спрашивается только здесь, когда окно кончилось, —
+   * у плеера своё окно, и отчёт, спрошенный раньше, пропал бы.
+   */
+  flush(now: number, music?: () => MusicReport | null): RxSummary | null {
     if (this.since === null || now - this.since < INTERVAL_MS) return null;
     this.since = now;
+    const played = musicOf(music?.() ?? null);
     const tracks: RxTrack[] = [];
     for (const [kind, entry] of this.window) {
       const delays = entry.delays;
@@ -279,7 +332,8 @@ export class RxQuality {
     this.switches = [];
     this.bytesUp = 0;
     this.bytesDown = 0;
-    if (!tracks.length && !tx.length && !switches.length && !bytesUp && !bytesDown && !net) return null;
+    if (!tracks.length && !tx.length && !switches.length && !bytesUp && !bytesDown && !net && !played)
+      return null;
     return {
       tracks,
       ...(tx.length ? { tx } : {}),
@@ -287,6 +341,7 @@ export class RxQuality {
       ...(bytesUp ? { bytesUp } : {}),
       ...(bytesDown ? { bytesDown } : {}),
       ...(net ? { net } : {}),
+      ...(played ? { music: played } : {}),
     };
   }
 

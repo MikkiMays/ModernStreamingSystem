@@ -113,7 +113,7 @@ import { RxQuality, type RxSummary } from './rx-quality';
 import { waitForPublishPermissions } from './publish-permissions';
 import { PreviewImages, ScreenPreviewSource, encodePreview, decodePreview } from './screen-preview';
 import { currentPlatform, localMusicAllowed, type Platform } from './platform';
-import { MusicPlayer } from './music-player';
+import { MusicPlayer, type MusicReport } from './music-player';
 import { musicGain } from './music-sync';
 import { ServerClock } from '../core/server-clock';
 import type { MusicState } from '../core/services';
@@ -583,6 +583,8 @@ export class MediaSession {
   private musicState: MusicState | undefined;
   /** Лента отвечает ({@link applyMusic}): нет — через `FEED_LOST_MS` плеер уйдёт на бота. */
   private musicFeedAlive = true;
+  /** В окне сводки качества музыка шла живой дорожкой (`musicMode` = `live`) — {@link musicReport}. */
+  private musicLiveSeen = false;
   /** Плеер играет файл (`onMode('local')`): живая дорожка бота должна молчать. */
   private playerLocal = false;
   /** Чья дорожка звука заглушена ради музыки с устройства — бота; `null` — ничья. */
@@ -1288,7 +1290,7 @@ export class MediaSession {
         },
         Date.now(),
       );
-      const summary = this.rxQuality.flush(Date.now());
+      const summary = this.rxQuality.flush(Date.now(), () => this.musicReport());
       if (summary) this.onRxQuality?.(summary);
       // Каждый опрос возвращает новый объект, поэтому сравнивать надо по значению: иначе
       // открытые настройки и диагностика перерисовывались бы каждые две секунды впустую.
@@ -1681,6 +1683,18 @@ export class MediaSession {
   private syncMusicMode() {
     const enabled = !this.disposed && !!this.musicState?.enabled;
     this.musicMode.set(!enabled ? 'idle' : this.playerLocal ? 'local' : 'live');
+    if (this.musicMode.get() === 'live') this.musicLiveSeen = true;
+  }
+  /**
+   * Как этот слушатель слышал музыку за окно сводки качества (`rx-quality.ts`): отчёт плеера с устройства —
+   * прирост за окно, не сумма с начала встречи. Плеер молчал (с устройства нельзя), а музыка во встрече была —
+   * живой дорожкой: ядро считает долю слушателей по способу, и такие слушатели в ней нужны. Музыки не было — `null`.
+   */
+  private musicReport(): MusicReport | null {
+    const played = this.music.report();
+    const live = this.musicLiveSeen;
+    this.musicLiveSeen = this.musicMode.get() === 'live';
+    return played ?? (live ? { mode: 'live', stalls: 0 } : null);
   }
   /**
    * Громкость музыки с устройства — как у живой дорожки бота (`musicGain`). Только когда она другая: ответы

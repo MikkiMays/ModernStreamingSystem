@@ -37,6 +37,7 @@ import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
 import type { MusicState } from '../core/services';
 import type { MusicPlayerDeps } from './music-player';
+import type { RxSummary } from './rx-quality';
 import { LOCAL_MUSIC_BY_DEFAULT, MUSIC_MODE_KEY } from './platform';
 
 vi.mock('../core/sounds', async (importOriginal) => ({
@@ -4221,6 +4222,62 @@ describe('музыка локально', () => {
     // После конца встречи ничего не оживляет плеер.
     media.applyMusic(MUSIC, true);
     expect(media.music.state.get().mode).toBe('idle');
+  });
+
+  /*
+    Сводка качества раз в 10 с (`rx-quality.ts`): как слушатель слышал музыку за окно. Отчёт плеера — прирост за
+    окно, а не сумма с начала встречи; спрашивается один раз на сводку.
+  */
+  describe('музыка в сводке качества', () => {
+    const summaries = (sent: ReturnType<typeof vi.fn>) =>
+      sent.mock.calls.map(([summary]) => summary as RxSummary);
+
+    it('отчёт плеера с устройства — в сводке за окно; музыки нет — поля нет', async () => {
+      const { media, polls } = pathFixture();
+      const sent = vi.fn();
+      media.onRxQuality = sent;
+      try {
+        const report = vi
+          .spyOn(media.music, 'report')
+          .mockReturnValueOnce({ mode: 'local', driftMs: 10, stalls: 1 })
+          .mockReturnValue(null);
+        await polls(6);
+        expect(report).toHaveBeenCalledOnce();
+        expect(summaries(sent)).toHaveLength(1);
+        expect(summaries(sent)[0]!.music).toEqual({ mode: 'local', driftMs: 10, stalls: 1 });
+        await polls(5);
+        expect(report).toHaveBeenCalledTimes(2);
+        expect(
+          summaries(sent)
+            .slice(1)
+            .every((summary) => !('music' in summary)),
+        ).toBe(true);
+      } finally {
+        media.dispose();
+      }
+    });
+
+    it('с устройства нельзя, а музыка во встрече есть — в сводке способ «живая дорожка»; выключили — со следующего окна поля нет', async () => {
+      const { media, polls } = pathFixture();
+      const sent = vi.fn();
+      media.onRxQuality = sent;
+      try {
+        media.applyMusic({ ...MUSIC, clock: null }, true);
+        expect(media.musicMode.get()).toBe('live');
+        await polls(6);
+        expect(summaries(sent).at(-1)?.music).toEqual({ mode: 'live', stalls: 0 });
+        // Музыку выключили посреди окна: в нём она была — сводка о ней ещё говорит.
+        media.applyMusic(undefined, true);
+        sent.mockClear();
+        await polls(5);
+        expect(summaries(sent).at(-1)?.music).toEqual({ mode: 'live', stalls: 0 });
+        sent.mockClear();
+        await polls(5);
+        expect(summaries(sent).every((summary) => !('music' in summary))).toBe(true);
+      } finally {
+        media.dispose();
+      }
+    });
   });
 });
 
