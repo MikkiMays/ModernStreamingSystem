@@ -1,0 +1,652 @@
+import { expect, test, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+
+/*
+  Зонд музыки встречи (задача 10 плана «музыка по общим часам»). Одна встреча, два слушателя в отдельных браузерах
+  этой машины; оба — с рычагом `localStorage['cord:music']='local'` (файл с устройства по общим часам). Снимается то,
+  что ушло бы в динамик:
+   - звук ЛОКАЛЬНОГО плеера — у узла источника элемента (`createMediaElementSource`, обёртка в init-скрипте) в контексте
+     встречи, до усиления плеера: громкость и «звук встречи» на замер не влияют; `captureStream()` не используется —
+     у элемента, заведённого в WebAudio, он даёт вторую ветку вывода;
+   - звук живой дорожки (фаза `mixed`) — у `createMediaStreamSource` того же контекста;
+   - время — номером отсчёта в звуковом потоке, переведённым через `getOutputTimestamp()` в часы машины: момент, когда
+     отсчёт уходит в устройство вывода (в Chromium `contextTime` уже отстаёт от `currentTime` на `outputLatency +
+     baseLatency`, поэтому задержка вывода вторично не прибавляется; её значение пишется в итог);
+   - события: щелчки (момент и секунда файла), появление и исчезновение тона с шагом 64 отсчёта и подстановкой по
+     половине уровня (≈ 1 мс), режим плеера (`data-music-mode`), часы службы (лента долгого опроса), счётчики приёма
+     дорожки бота, запросы файла.
+
+  Файл звука (150 с, 48 кГц, 16 бит): слева тон 1 кГц, справа щелчок 3 кГц 20 мс в начале каждой секунды, в обоих
+  каналах шум ±0,04 — чтобы FLAC весил как музыка (≈ 710 кбит/с, 13 МБ) и грузился во время игры, а не целиком сразу:
+
+    ffmpeg -f lavfi -i "aevalsrc=exprs='0.25*sin(2*PI*1000*t)+0.04*(2*random(0)-1)|if(lt(mod(t\,1)\,0.02)\,0.5*sin(2*PI*3000*t)\,0)+0.04*(2*random(1)-1)':s=48000:d=150" -c:a flac -sample_fmt s16 probe-tone-click-noise.flac
+
+  Сценарий одной встречи (предел новых встреч в час не обходится): три загрузки этого файла (A, B, C);
+  `base` → `seek` (на 30 с) → `loss2` → `loss5` (с перемоткой на 15 с под потерями) → `pause` (4 с) → `play` → `skip`
+  (A → B) → `end` (B перематывается к концу и доигрывает сам, переход на C) → `mixed` (второй слушатель перезагружается с
+  рычагом `live`: живая дорожка против файла; перемотка, пауза → играть). Имя фазы пишется в `<метка>.phase` — по нему
+  `run_music.sh` включает и снимает ухудшение канала.
+
+  Параметры: NT_NODE (`main` | `msk`), NT_LABEL, NT_FILE, NT_OUT, NT_BASE (60), NT_LOSS (60), NT_MIXED (40).
+  Запуск — только `run_music.sh` (копия в web/e2e/, PLAYWRIGHT_BASE_URL, ухудшение канала, сводка).
+*/
+const NODE = process.env.NT_NODE ?? '';
+const LABEL = process.env.NT_LABEL ?? `music-${NODE || 'auto'}`;
+const FILE = process.env.NT_FILE ?? '/var/tmp/cord-nt-music/probe-tone-click-noise.flac';
+const OUT = process.env.NT_OUT ?? '.local/load/music';
+const BASE_S = Number(process.env.NT_BASE ?? 60);
+const LOSS_S = Number(process.env.NT_LOSS ?? 60);
+const MIXED_S = Number(process.env.NT_MIXED ?? 40);
+
+/** Всё, что живёт в странице: перехват WebRTC, отводы звука, анализатор, режим. Ставится до скриптов страницы. */
+const install = (want: { node: string }) => {
+  if (window !== window.top) return;
+  try {
+    // Рычаг плеера: по умолчанию — файл с устройства; фаза `mixed` перезагружает слушателя с `live`.
+    localStorage.setItem('cord:music', sessionStorage.getItem('cord-probe:music') ?? 'local');
+    if (want.node) localStorage.setItem('cord:node:manual', want.node);
+    if (!localStorage.getItem('cord:onboarding:v1')) localStorage.setItem('cord:onboarding:v1', JSON.stringify({ tour: true }));
+  } catch {
+    /* Хранилище закрыто — зонд всё равно соберёт что сможет. */
+  }
+  const w = window as any;
+  if (w.__cordProbe) return;
+  const wall = () => performance.timeOrigin + performance.now();
+  const probe: any = { taps: [], contexts: [], modes: [], errors: [], installedAt: wall() };
+  w.__cordProbe = probe;
+
+  w.__pcs = [];
+  const NativePc = window.RTCPeerConnection;
+  if (NativePc) {
+    const Pc = function (this: unknown, ...args: ConstructorParameters<typeof RTCPeerConnection>) {
+      const pc = new NativePc(...args);
+      w.__pcs.push(pc);
+      return pc;
+    } as unknown as typeof RTCPeerConnection;
+    Pc.prototype = NativePc.prototype;
+    Object.assign(Pc, { generateCertificate: NativePc.generateCertificate.bind(NativePc) });
+    window.RTCPeerConnection = Pc;
+  }
+
+  // Анализатор — в звуковом потоке. Окно 256 отсчётов, шаг 64; Гёрцель на 1 кГц (тон) и 3 кГц (щелчок). Кадр события —
+  // середина окна там, где величина пересекла половину своего уровня: это и есть момент начала или конца звука.
+  const code = `
+    const N = 256, HOP = 64, HALF = 128;
+    const med = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
+    class CordProbeTap extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.L = new Float32Array(N); this.R = new Float32Array(N); this.w = 0; this.k = 0; this.hist = [];
+        this.c1 = 2 * Math.cos(2 * Math.PI * 1000 / sampleRate); this.c3 = 2 * Math.cos(2 * Math.PI * 3000 / sampleRate);
+        this.tone = { on: false, ref: 0, vals: [], pend: null, n: 0 };
+        this.click = { on: false, ref: 0, vals: [], pend: null, n: 0, peak: 0 };
+        this.events = []; this.last = 0;
+      }
+      g(buf, c) {
+        let s1 = 0, s2 = 0;
+        for (let j = 0; j < N; j++) { const s0 = buf[(this.w + j) & (N - 1)] + c * s1 - s2; s2 = s1; s1 = s0; }
+        return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2)) / HALF;
+      }
+      cross(key, level, fallback) {
+        const h = this.hist;
+        for (let j = h.length - 1; j > 0; j--) {
+          const a = h[j - 1], b = h[j];
+          if (a[key] < level && b[key] >= level) return a.c + (level - a[key]) / (b[key] - a[key]) * (b.c - a.c);
+        }
+        return fallback;
+      }
+      hop(c) {
+        const tone = Math.max(this.g(this.L, this.c1), this.g(this.R, this.c1));
+        const click = Math.max(this.g(this.L, this.c3), this.g(this.R, this.c3));
+        const h = this.hist; h.push({ c, t: tone, k: click }); if (h.length > 24) h.shift();
+        const T = this.tone;
+        if (T.pend !== null) {
+          if (tone < (T.ref ? T.ref * 0.5 : 0.01)) {
+            this.events.push({ type: 's', f: T.pend, v: tone }, { type: 'e', f: c, v: tone });
+            T.on = false; T.pend = null;
+          } else if (++T.n >= 6) {
+            const plateau = med(h.slice(-3).map((x) => x.t));
+            this.events.push({ type: 's', f: this.cross('t', plateau / 2, T.pend), v: plateau });
+            if (!T.ref) T.ref = plateau;
+            T.pend = null;
+          }
+        } else if (T.on) {
+          const off = T.ref * 0.5;
+          if (tone < off) {
+            const a = h[h.length - 2];
+            const f = a && a.t > off ? a.c + (a.t - off) / (a.t - tone) * (c - a.c) : c;
+            this.events.push({ type: 'e', f, v: tone });
+            T.on = false;
+          } else {
+            T.vals.push(tone);
+            if (T.vals.length >= 64) { const m = med(T.vals); T.ref = T.ref ? (T.ref + m) / 2 : m; T.vals = []; }
+          }
+        }
+        if (!T.on && tone > (T.ref ? T.ref * 0.6 : 0.02)) { T.on = true; T.pend = c; T.n = 0; }
+        const K = this.click;
+        if (K.pend !== null) {
+          K.peak = Math.max(K.peak, click);
+          if (++K.n >= 6) {
+            this.events.push({ type: 'c', f: this.cross('k', K.peak / 2, K.pend), v: K.peak });
+            K.vals.push(K.peak); if (K.vals.length > 15) K.vals.shift(); K.ref = med(K.vals);
+            K.pend = null;
+          }
+        } else if (K.on) {
+          if (click < Math.max(0.015, K.peak * 0.2)) K.on = false;
+        } else if (click > Math.max(0.03, K.ref * 0.25)) { K.on = true; K.pend = c; K.n = 0; K.peak = click; }
+      }
+      process(inputs) {
+        const input = inputs[0] || [];
+        const l = input[0], r = input[1] || input[0];
+        const n = l ? l.length : 128;
+        for (let i = 0; i < n; i++) {
+          this.L[this.w] = l ? l[i] : 0; this.R[this.w] = r ? r[i] : 0;
+          this.w = (this.w + 1) & (N - 1);
+          if (++this.k === HOP) { this.k = 0; this.hop(currentFrame + i + 1 - HALF); }
+        }
+        if (currentFrame - this.last >= sampleRate / 10) {
+          this.last = currentFrame;
+          this.port.postMessage({ events: this.events, f: currentFrame, tone: this.tone.ref, click: this.click.ref, on: this.tone.on });
+          this.events = [];
+        }
+        return true;
+      }
+    }
+    registerProcessor('cord-probe-tap', CordProbeTap);`;
+  const moduleUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+
+  const NativeCtx = window.AudioContext;
+  if (!NativeCtx) return;
+  const ids = new WeakMap<BaseAudioContext, number>();
+  const modules = new WeakMap<BaseAudioContext, Promise<void>>();
+  const info = (ctx: AudioContext) => {
+    let id = ids.get(ctx);
+    if (id === undefined) {
+      id = probe.contexts.length as number;
+      ids.set(ctx, id);
+      probe.contexts.push({ id, opts: null, created: wall(), offsets: [], offset: null, outputLatency: null, baseLatency: null, sampleRate: ctx.sampleRate });
+    }
+    return probe.contexts[id];
+  };
+  class Ctx extends NativeCtx {
+    constructor(opts?: AudioContextOptions) {
+      super(opts);
+      info(this).opts = opts ?? null;
+    }
+  }
+  window.AudioContext = Ctx;
+  const median = (values: number[]) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted.length ? sorted[sorted.length >> 1]! : null;
+  };
+  const trackOf = (el: HTMLMediaElement) => /\/tracks\/([^/?]+)\/audio/.exec(el.currentSrc || el.src || '')?.[1] ?? null;
+
+  const receive = (ctx: AudioContext, meta: any, tap: any, el: HTMLMediaElement | null, m: any) => {
+    const ts = ctx.getOutputTimestamp();
+    if (ts.performanceTime && ts.contextTime) {
+      meta.offsets.push(performance.timeOrigin + ts.performanceTime - ts.contextTime * 1000);
+      if (meta.offsets.length > 41) meta.offsets.shift();
+    }
+    meta.outputLatency = (ctx as any).outputLatency ?? null;
+    meta.baseLatency = ctx.baseLatency ?? null;
+    // Нет оценки выхода — грубо по моменту прихода сообщения (так зонд работал раньше).
+    const offset = median(meta.offsets) ?? wall() - ctx.currentTime * 1000;
+    meta.offset = offset;
+    const sr = ctx.sampleRate;
+    const nowF = ctx.currentTime * sr;
+    if (el) tap.trackId = trackOf(el) ?? tap.trackId;
+    // Секунда файла у щелчка — по месту элемента до и после него (снимки на каждом сообщении, ≈ 100 мс): щелчок,
+    // отрисованный перед перемоткой, а разобранный после неё, иначе получил бы новое место. Не сошлись — `k` нет.
+    const sample = el ? { f: nowF, ct: el.currentTime, rate: el.paused ? 0 : el.playbackRate, live: el.readyState > 0 && !!(el.currentSrc || el.src) } : null;
+    for (const e of m.events) {
+      const ev: any = { type: e.type, f: Math.round(e.f), at: Math.round((offset + (e.f / sr) * 1000) * 10) / 10, v: Math.round(e.v * 1000) / 1000 };
+      if (sample && e.type === 'c') {
+        let prev: any = null;
+        for (let i = tap.trail.length - 1; i >= 0; i--) if (tap.trail[i].f <= e.f) { prev = tap.trail[i]; break; }
+        const after = sample.live ? Math.round(sample.ct - ((sample.f - e.f) / sr) * sample.rate) : null;
+        const before = prev && prev.live ? Math.round(prev.ct + ((e.f - prev.f) / sr) * prev.rate) : null;
+        if (after !== null && (after === before || before === null)) ev.k = after;
+        else ev.kk = [before, after];
+      }
+      if (el) ev.track = tap.trackId;
+      tap.events.push(ev);
+    }
+    if (sample) {
+      tap.trail.push(sample);
+      if (tap.trail.length > 30) tap.trail.shift();
+    }
+    tap.on = m.on;
+    tap.ref = { tone: Math.round(m.tone * 1000) / 1000, click: Math.round(m.click * 1000) / 1000 };
+    if (el && (tap.samples.length === 0 || wall() - tap.samples[tap.samples.length - 1].at >= 500)) {
+      let ahead = 0;
+      for (let i = 0; i < el.buffered.length; i++)
+        if (el.buffered.start(i) <= el.currentTime && el.currentTime <= el.buffered.end(i)) ahead = el.buffered.end(i) - el.currentTime;
+      tap.samples.push({ at: Math.round(wall()), ct: Math.round(el.currentTime * 1000) / 1000, rate: el.playbackRate, paused: el.paused, rs: el.readyState, ahead: Math.round(ahead * 10) / 10 });
+    }
+  };
+
+  const attach = (ctx: AudioContext, node: AudioNode, kind: 'element' | 'stream', el: HTMLMediaElement | null, track: MediaStreamTrack | null) => {
+    const meta = info(ctx);
+    const tap: any = { id: probe.taps.length, kind, ctx: meta.id, created: Math.round(wall()), trackId: null, streamTrack: track?.id ?? null, events: [], media: [], samples: [], trail: [], on: false, ref: null };
+    probe.taps.push(tap);
+    if (el) {
+      (el as any).__probeTap = tap;
+      tap.trackId = trackOf(el);
+      for (const type of ['playing', 'waiting', 'seeking', 'seeked', 'ended', 'emptied', 'stalled', 'error'])
+        el.addEventListener(type, () => tap.media.push({ type, at: Math.round(wall()), ct: el.currentTime, dur: el.duration, rate: el.playbackRate }));
+    }
+    let ready = modules.get(ctx);
+    if (!ready) {
+      ready = ctx.audioWorklet.addModule(moduleUrl);
+      modules.set(ctx, ready);
+    }
+    ready
+      .then(() => {
+        const analyser = new AudioWorkletNode(ctx, 'cord-probe-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: 'explicit' });
+        analyser.port.onmessage = (event) => {
+          try {
+            receive(ctx, meta, tap, el, event.data);
+          } catch (error) {
+            if (probe.errors.length < 20) probe.errors.push(`receive: ${error}`);
+          }
+        };
+        node.connect(analyser);
+        const mute = ctx.createGain();
+        mute.gain.value = 0;
+        analyser.connect(mute);
+        mute.connect(ctx.destination);
+        tap.connected = Math.round(wall());
+      })
+      .catch((error: unknown) => probe.errors.push(`addModule: ${error}`));
+  };
+
+  const elementSource = NativeCtx.prototype.createMediaElementSource;
+  NativeCtx.prototype.createMediaElementSource = function (this: AudioContext, el: HTMLMediaElement) {
+    const node = elementSource.call(this, el);
+    try {
+      attach(this, node, 'element', el, null);
+    } catch (error) {
+      probe.errors.push(`element: ${error}`);
+    }
+    return node;
+  };
+  const streamSource = NativeCtx.prototype.createMediaStreamSource;
+  NativeCtx.prototype.createMediaStreamSource = function (this: AudioContext, stream: MediaStream) {
+    const node = streamSource.call(this, stream);
+    try {
+      // Только контекст встречи (48 кГц, `interactive`): у счётчиков уровня свой контекст без параметров.
+      if (info(this).opts?.sampleRate === 48000) attach(this, node, 'stream', null, stream.getAudioTracks()[0] ?? null);
+    } catch (error) {
+      probe.errors.push(`stream: ${error}`);
+    }
+    return node;
+  };
+  // Где плеер остановил элемент — синхронно: событие `pause` приходит уже после `load()`, с обнулённым местом.
+  for (const name of ['pause', 'load', 'play'] as const) {
+    const native = HTMLMediaElement.prototype[name] as (...args: unknown[]) => unknown;
+    (HTMLMediaElement.prototype as any)[name] = function (this: HTMLMediaElement, ...args: unknown[]) {
+      const tap = (this as any).__probeTap;
+      if (tap) tap.media.push({ type: `${name}()`, at: Math.round(wall()), ct: this.currentTime, dur: this.duration, rate: this.playbackRate, paused: this.paused });
+      return native.apply(this, args);
+    };
+  }
+  setInterval(() => {
+    const mini = document.querySelector('.music-mini');
+    const mode = mini?.getAttribute('data-music-mode') ?? null;
+    const last = probe.modes[probe.modes.length - 1];
+    if (!last || last.mode !== mode) probe.modes.push({ at: Math.round(wall()), mode });
+  }, 200);
+};
+
+type Status = { mode: string | null; taps: { id: number; kind: string; trackId: string | null; on: boolean; clicks: number; starts: number }[]; errors: string[] };
+const status = (page: Page): Promise<Status> =>
+  page.evaluate(() => {
+    const p = (window as any).__cordProbe;
+    const mini = document.querySelector('.music-mini');
+    return {
+      mode: mini?.getAttribute('data-music-mode') ?? null,
+      taps: (p?.taps ?? []).map((t: any) => ({ id: t.id, kind: t.kind, trackId: t.trackId, on: t.on, clicks: t.events.filter((e: any) => e.type === 'c').length, starts: t.events.filter((e: any) => e.type === 's').length })),
+      errors: p?.errors ?? [],
+    };
+  });
+
+const readProbe = (page: Page) => page.evaluate(() => JSON.parse(JSON.stringify((window as any).__cordProbe ?? null)));
+
+/** Приём звука по WebRTC: дорожка бота — та, у которой отвод слышит щелчки, или самая «тяжёлая» на пакет. */
+const rtpAudio = (page: Page) =>
+  page.evaluate(async () => {
+    const w = window as any;
+    const rows: Record<string, unknown>[] = [];
+    for (const pc of (w.__pcs ?? []) as RTCPeerConnection[]) {
+      if (pc.connectionState === 'closed') continue;
+      const stats = await pc.getStats();
+      stats.forEach((s: any) => {
+        if (s.type !== 'inbound-rtp' || s.kind !== 'audio') return;
+        rows.push({ id: s.id, ssrc: s.ssrc, track: s.trackIdentifier, packetsReceived: s.packetsReceived ?? 0, bytesReceived: s.bytesReceived ?? 0, packetsLost: s.packetsLost ?? 0, concealmentEvents: s.concealmentEvents ?? 0 });
+      });
+    }
+    const musicTracks = ((w.__cordProbe?.taps ?? []) as any[]).filter((t) => t.kind === 'stream' && t.events.some((e: any) => e.type === 'c')).map((t) => t.streamTrack);
+    return { at: Math.round(performance.timeOrigin + performance.now()), rows, musicTracks };
+  });
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Адрес файла с пропуском в итог не пишется: вместо него — есть ли он. */
+const slimClock = (clock: any) =>
+  clock
+    ? { trackId: clock.trackId, position: clock.position, anchor: clock.anchor, paused: clock.paused, url: !!clock.url, next: clock.next ? { trackId: clock.next.trackId, url: !!clock.next.url } : null }
+    : null;
+const slimState = (s: any) => ({
+  revision: s.revision,
+  status: s.status,
+  enabled: s.enabled,
+  paused: s.paused,
+  position: s.position,
+  error: s.error ?? null,
+  queue: (s.queue ?? []).map((t: any) => ({ id: t.id, duration: t.duration })),
+  clock: slimClock(s.clock),
+});
+
+test(`Зонд музыки: узел ${NODE || 'по выбору клиента'}`, async ({ playwright, baseURL }) => {
+  test.setTimeout((BASE_S + 2 * LOSS_S + MIXED_S + 600) * 1000);
+  mkdirSync(OUT, { recursive: true });
+  const phaseFile = `${OUT}/${LABEL}.phase`;
+  const marks: { name: string; at: number; [key: string]: unknown }[] = [];
+  const mark = (name: string, extra: Record<string, unknown> = {}) => marks.push({ name, at: Date.now(), ...extra });
+  const setPhase = (name: string) => {
+    writeFileSync(phaseFile, name);
+    mark(`phase:${name}`);
+  };
+  const browsers = await Promise.all(
+    [0, 1].map(() =>
+      playwright.chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] }),
+    ),
+  );
+  const contexts = await Promise.all(
+    browsers.map((browser) => browser.newContext({ baseURL, locale: 'ru-RU', bypassCSP: true, permissions: ['camera', 'microphone'] })),
+  );
+  const result: Record<string, any> = { label: LABEL, node: NODE, baseURL, file: { name: basename(FILE), bytes: statSync(FILE).size }, startedAt: Date.now(), marks, version: 2 };
+  const dump = () => writeFileSync(`${OUT}/${LABEL}.json`, JSON.stringify(result));
+  let feeding = true;
+  let pages: Page[] = [];
+  let guestParts: unknown[] = [];
+  let ended = false;
+  try {
+    const [host, guest] = (await Promise.all(contexts.map((context) => context.newPage()))) as [Page, Page];
+    pages = [host, guest];
+    const responses: Record<string, unknown>[] = [];
+    for (const [index, page] of [host, guest].entries()) {
+      await page.addInitScript(install, { node: NODE });
+      // Как браузер берёт файл: диапазоны, коды, сжатие (адрес с пропуском — нет).
+      page.on('response', (response) => {
+        if (!/\/music\/tracks\/[^/]+\/audio/.test(response.url())) return;
+        const h = response.headers();
+        responses.push({ listener: index, at: Date.now(), status: response.status(), range: response.request().headers()['range'] ?? null, contentRange: h['content-range'] ?? null, encoding: h['content-encoding'] ?? null, length: h['content-length'] ?? null });
+      });
+    }
+    result.responses = responses;
+    await host.goto('/');
+    await host.getByRole('button', { name: /Новая встреча/ }).click();
+    await host.getByLabel('Ваше имя').fill('Слушатель 1');
+    await host.getByRole('button', { name: 'Начать встречу' }).click();
+    // Предел новых встреч в час с адреса не обходится: отказ — сразу конец, без повторов (отказы по адресу
+    // считает автоблок).
+    const refused = host.getByText('Слишком много новых встреч за час');
+    await expect(host.locator('[data-media-status="connected"]').or(refused)).toBeVisible({ timeout: 30000 });
+    if (await refused.isVisible()) throw new Error('ROOMS_PER_HOUR: предел новых встреч в час с этого адреса исчерпан — ждать окна');
+    await host.getByRole('button', { name: 'Пригласить участников', exact: true }).click();
+    const invitation = await host.getByRole('textbox', { name: 'Ссылка приглашения' }).inputValue();
+    await host.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await guest.goto(invitation);
+    await guest.getByLabel('Ваше имя').fill('Слушатель 2');
+    await guest.getByRole('button', { name: 'Войти во встречу' }).click();
+    await expect(guest.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 30000 });
+    mark('joined');
+
+    const session = await host.evaluate(() => {
+      for (const key of Object.keys(sessionStorage)) {
+        if (!key.startsWith('cord:session:')) continue;
+        try {
+          const value = JSON.parse(sessionStorage.getItem(key)!);
+          if (value?.roomId && value?.credential) return { roomId: value.roomId as string, credential: value.credential as string };
+        } catch {
+          /* не то */
+        }
+      }
+      return null;
+    });
+    expect(session, 'нет допуска во встречу в sessionStorage').toBeTruthy();
+    const headers = { Authorization: `Bearer ${session!.credential}` };
+    const base = `/api/v1/services/rooms/${session!.roomId}/music`;
+    const room = async () => (await (await host.request.get(`/api/v1/rooms/${session!.roomId}`, { headers })).json().catch(() => null)) as any;
+    result.mediaNode = (await room())?.mediaNode ?? null;
+
+    // Смещение часов службы относительно этой машины: 7 проб, лучшая по обороту (как `ServerClock`).
+    const offsets: Record<string, unknown>[] = [];
+    result.offsets = offsets;
+    const measureOffset = async (tag: string) => {
+      const probes: { rtt: number; offset: number }[] = [];
+      for (let i = 0; i < 7; i++) {
+        const sent = Date.now();
+        const answer = await host.request.get('/api/v1/services/time').catch(() => null);
+        const got = Date.now();
+        const now = answer?.ok() ? ((await answer.json()) as { now: number }).now : null;
+        if (now !== null) probes.push({ rtt: got - sent, offset: now - (sent + (got - sent) / 2) });
+      }
+      probes.sort((a, b) => a.rtt - b.rtt);
+      offsets.push({ tag, at: Date.now(), best: probes[0] ?? null, probes });
+    };
+    await measureOffset('start');
+
+    // Лента: долгий опрос, как у клиента; каждое изменение — с моментом прихода. Заодно проверка: ответ без новой
+    // ревизии приходит через ≈ 20 с, а не обрывается шлюзом.
+    const feed: Record<string, unknown>[] = [];
+    result.feed = feed;
+    const runFeed = async () => {
+      let revision = 0;
+      let wait = 0;
+      while (feeding) {
+        const sent = Date.now();
+        try {
+          const answer = await host.request.get(`${base}?after=${revision}&wait=${wait}`, { headers, timeout: 40000 });
+          const at = Date.now();
+          if (!answer.ok()) {
+            feed.push({ sent, at, status: answer.status() });
+            await sleep(1000);
+            continue;
+          }
+          const state = await answer.json();
+          feed.push({ sent, at, status: 200, wait, same: state.revision === revision, state: slimState(state) });
+          revision = state.revision;
+          wait = 20;
+        } catch (error) {
+          if (!feeding) break;
+          feed.push({ sent, at: Date.now(), error: String(error).slice(0, 160) });
+          await sleep(1000);
+        }
+        await sleep(250);
+      }
+    };
+
+    const commands: Record<string, unknown>[] = [];
+    result.commands = commands;
+    const command = async (action: string, extra: Record<string, unknown> = {}) => {
+      const sent = Date.now();
+      const answer = await host.request.post(`${base}/commands`, { headers, data: { commandId: randomUUID(), action, ...extra } });
+      const done = Date.now();
+      const body = answer.ok() ? await answer.json() : null;
+      const row = { action, ...extra, sent, done, status: answer.status(), revision: body?.revision ?? null, clock: slimClock(body?.clock) };
+      commands.push(row);
+      mark(`command:${action}`, { sent, clock: row.clock });
+      expect(answer.ok(), `${action}: ${answer.status()}`).toBeTruthy();
+      return row;
+    };
+
+    const enabled = await host.request.post(`${base}/enable`, { headers, data: { commandId: randomUUID() } });
+    expect(enabled.ok(), `enable: ${enabled.status()} ${await enabled.text()}`).toBeTruthy();
+    void runFeed();
+    const tracks: string[] = [];
+    for (const name of ['A', 'B', 'C']) {
+      const uploaded = await host.request.put(`${base}/upload/${randomUUID()}`, {
+        headers: { ...headers, 'X-Filename': `probe-${name}.flac`, 'Content-Type': 'application/octet-stream' },
+        data: readFileSync(FILE),
+        timeout: 120000,
+      });
+      expect(uploaded.ok(), `upload ${name}: ${uploaded.status()} ${await uploaded.text()}`).toBeTruthy();
+      const queue = ((await uploaded.json()).queue ?? []) as { id: string }[];
+      tracks.push(queue[queue.length - 1]!.id);
+      mark(`uploaded:${name}`, { trackId: tracks[tracks.length - 1] });
+    }
+    result.tracks = tracks;
+
+    // Оба слушателя играют файл и слышат щелчки.
+    const ready = async (page: Page) => {
+      const s = await status(page);
+      return s.mode === 'local' && s.taps.some((t) => t.kind === 'element' && t.clicks >= 2);
+    };
+    try {
+      await expect.poll(async () => (await ready(host)) && (await ready(guest)), { timeout: 120000, intervals: [500] }).toBeTruthy();
+    } catch (error) {
+      result.debug = { host: await status(host), guest: await status(guest), state: slimState(await (await host.request.get(base, { headers })).json()) };
+      throw error;
+    }
+    mark('local');
+
+    // Выдача файла: как у `curl` из ручной проверки, и как у браузера (с `Accept-Encoding`) — шлюз не сжимает.
+    const stateNow = await (await host.request.get(base, { headers })).json();
+    const clockUrl: string | null = stateNow?.clock?.url ?? null;
+    const server: Record<string, unknown> = { hasClockKey: 'clock' in stateNow, clock: slimClock(stateNow.clock) };
+    if (clockUrl) {
+      const full = new URL(clockUrl, baseURL).toString();
+      try {
+        const raw = execFileSync('curl', ['-s', '-o', '/dev/null', '-D-', '-H', 'Range: bytes=0-99', full], { encoding: 'utf8', timeout: 20000 });
+        server.curl = raw.split(/\r?\n/).filter((line) => /^(HTTP\/|content-(range|type|encoding|length)|accept-ranges|cache-control)/i.test(line));
+      } catch (error) {
+        server.curl = String(error).slice(0, 200);
+      }
+      const part = await host.request.get(full, { headers: { Range: 'bytes=0-99', 'Accept-Encoding': 'gzip, deflate, br' } });
+      const h = part.headers();
+      server.range = { status: part.status(), type: h['content-type'], contentRange: h['content-range'], acceptRanges: h['accept-ranges'] ?? null, encoding: h['content-encoding'] ?? null, cache: h['cache-control'], magic: (await part.body()).subarray(0, 4).toString('latin1') };
+      const bad = await host.request.get(full.replace(/grant=[^&]+/, 'grant=0.bad'), { headers: { Range: 'bytes=0-99' } });
+      server.badGrant = bad.status();
+    }
+    result.server = server;
+
+    // Фаза: что было с дорожкой бота у каждого слушателя до и после.
+    const phases: Record<string, unknown>[] = [];
+    result.phases = phases;
+    const phase = async (name: string, seconds: number, action?: () => Promise<unknown>) => {
+      setPhase(name);
+      const before = await Promise.all([host, guest].map(rtpAudio));
+      const start = Date.now();
+      if (action) await action();
+      await sleep(seconds * 1000);
+      const end = Date.now();
+      const after = await Promise.all([host, guest].map(rtpAudio));
+      phases.push({ name, start, end, before, after });
+      dump();
+    };
+
+    await sleep(3000);
+    await phase('base', BASE_S);
+    await phase('seek', 10, () => command('seek', { position: 30 }));
+    // Ухудшение включает `run_music.sh` по имени фазы: 3 с — чтобы оно успело встать до начала замера.
+    setPhase('loss2');
+    await sleep(3000);
+    await phase('loss2', LOSS_S);
+    setPhase('loss5');
+    await sleep(3000);
+    await phase('loss5', LOSS_S, () => command('seek', { position: 15 }));
+    setPhase('clean');
+    await sleep(3000);
+    await phase('pause', 14, async () => {
+      await command('pause');
+      await sleep(4000);
+      await command('play');
+    });
+    await phase('skip', 12, () => command('skip'));
+    // Естественный конец трека: B — к концу, доигрывает сам, издатель сообщает о конце, следующий — C.
+    const durationB = (stateNow.queue ?? []).find((t: { id: string }) => t.id === tracks[1])?.duration ?? 150;
+    await phase('end', 24, () => command('seek', { position: Math.max(0, durationB - 12) }));
+    await measureOffset('middle');
+
+    // Смешанная: второй слушатель — живой дорожкой бота (рычаг `live`, перезагрузка).
+    guestParts = [await readProbe(guest)];
+    setPhase('reload');
+    await guest.evaluate(() => sessionStorage.setItem('cord-probe:music', 'live'));
+    mark('guest:reload');
+    await guest.reload();
+    const joined = guest.locator('[data-media-status="connected"]');
+    const join = guest.getByRole('button', { name: 'Войти во встречу' });
+    await expect(joined.or(join)).toBeVisible({ timeout: 30000 });
+    if (await join.isVisible()) {
+      const name = guest.getByLabel('Ваше имя');
+      if ((await name.count()) && !(await name.inputValue())) await name.fill('Слушатель 2');
+      await join.click();
+    }
+    await expect(joined).toBeVisible({ timeout: 30000 });
+    mark('guest:rejoined');
+    await expect
+      .poll(async () => {
+        const s = await status(guest);
+        return s.mode === 'live' && s.taps.some((t) => t.kind === 'stream' && t.clicks >= 3);
+      }, { timeout: 60000, intervals: [500] })
+      .toBeTruthy();
+    mark('guest:live');
+    await sleep(3000);
+    await phase('mixed', MIXED_S);
+    await phase('mixed-seek', 12, () => command('seek', { position: 20 }));
+    await phase('mixed-pause', 16, async () => {
+      await command('pause');
+      await sleep(4000);
+      await command('play');
+    });
+    setPhase('done');
+    await measureOffset('end');
+    result.mediaNodeEnd = (await room())?.mediaNode ?? null;
+
+    guestParts.push(await readProbe(guest));
+    result.listeners = [
+      { name: 'Слушатель 1', parts: [await readProbe(host)] },
+      { name: 'Слушатель 2', parts: guestParts },
+    ];
+    result.finishedAt = Date.now();
+    feeding = false;
+    dump();
+    await host.getByRole('button', { name: 'Настройки и действия' }).click();
+    await host.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    ended = true;
+  } finally {
+    feeding = false;
+    try {
+      writeFileSync(phaseFile, 'done');
+    } catch {
+      /* каталог мог не создаться */
+    }
+    if (!result.finishedAt) {
+      // Сбой посреди сценария: что успели услышать — тоже в итог.
+      if (!result.listeners && pages.length === 2) {
+        const parts = await Promise.all(pages.map((page) => readProbe(page).catch(() => null)));
+        result.listeners = [
+          { name: 'Слушатель 1', parts: [parts[0]] },
+          { name: 'Слушатель 2', parts: [...guestParts, parts[1]] },
+        ];
+      }
+      dump();
+    }
+    // Встреча не должна оставаться открытой после сбоя: завершить для всех, если ведущий ещё в ней.
+    if (!ended && pages[0]) {
+      try {
+        await pages[0].getByRole('button', { name: 'Настройки и действия' }).click({ timeout: 5000 });
+        await pages[0].getByRole('menuitem', { name: 'Завершить для всех' }).click({ timeout: 5000 });
+      } catch {
+        /* встречи нет или ведущий уже вышел */
+      }
+    }
+    await Promise.all(contexts.map((context) => context.close().catch(() => undefined)));
+    await Promise.all(browsers.map((browser) => browser.close().catch(() => undefined)));
+  }
+});
