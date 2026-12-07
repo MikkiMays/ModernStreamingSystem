@@ -3942,6 +3942,30 @@ describe('музыка локально', () => {
     }
   });
 
+  it('лента не отвечает — дорожка бота принимается про запас: откат плеера на бота — без провала', async () => {
+    localStorage.setItem(MUSIC_MODE_KEY, 'local');
+    const { media, log, bot, gainOf, tile, onMode } = musicRoom();
+    try {
+      media.applyMusic(MUSIC, true);
+      onMode('local');
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.isDesired).toBe(false);
+      // Первая неудача ленты: через `FEED_LOST_MS` плеер уйдёт на бота — подписка нужна заранее, заглушённой.
+      log.length = 0;
+      media.applyMusic(MUSIC, false);
+      expect(log).toEqual(['bot:setSubscribed(true)']);
+      expect(gainOf(bot)).toBe(0);
+      await Promise.resolve();
+      expect(tile('bot')).toBeUndefined();
+      // Лента ожила — через тот же срок дорожка отпускается.
+      media.applyMusic(MUSIC, true);
+      vi.advanceTimersByTime(MUSIC_UNSUBSCRIBE_MS);
+      expect(bot.publication.isDesired).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('бот вошёл заново под новым номером — глушится новый, прежний отпущен', async () => {
     localStorage.setItem(MUSIC_MODE_KEY, 'local');
     const { media, room, log, gainOf, tile, onMode } = musicRoom();

@@ -29,7 +29,10 @@ export const STALL_BURST_MS = 60_000;
  * на `LEAD_MS` службы). Если до конца файла осталось не больше этого — трек доигрывает, а не обрывается.
  */
 export const TAIL_GRACE_S = 2.5;
-/** Лента состояния молчит дольше — тишина: музыку могли остановить, а мы об этом не узнали. */
+/**
+ * Лента состояния молчит дольше — живая дорожка бота: музыку могли остановить, а мы об этом не узнали; бот
+ * (издатель) — узнал, а без службы паузу не поставить и ему.
+ */
 export const FEED_LOST_MS = 15_000;
 /** После стольких откатов из-за загрузки локальный плеер до конца встречи не включается. */
 export const MAX_STALL_FALLBACKS = 2;
@@ -66,9 +69,9 @@ const MEDIA_ERR_NETWORK = 2;
 /**
  * Почему музыка идёт живой дорожкой: браузер не умеет (`unsupported`), часы не сверены (`clock`), у трека
  * нет файла (`no-url`), файл не играется (`format`), загрузка не успевает (`stalled`), браузер ждёт жеста
- * (`blocked`).
+ * (`blocked`), лента состояния молчит (`feed`).
  */
-export type FallbackReason = 'unsupported' | 'clock' | 'no-url' | 'format' | 'stalled' | 'blocked';
+export type FallbackReason = 'unsupported' | 'clock' | 'no-url' | 'format' | 'stalled' | 'blocked' | 'feed';
 
 /** Состояние для интерфейса и диагностики. */
 export interface MusicPlayerState {
@@ -269,8 +272,9 @@ export class MusicPlayer {
   }
 
   /**
-   * Жива ли лента состояния. Молчит дольше `FEED_LOST_MS` — тишина и «подгружается»: без неё плеер не
-   * узнает ни о паузе, ни о выключении музыки. Вернулась — обычная синхронизация.
+   * Жива ли лента состояния. Молчит дольше `FEED_LOST_MS` — живая дорожка бота (`feed`): без ленты плеер не
+   * узнает ни о паузе, ни о выключении музыки, а бот узнает — и молчать при заглушённом боте незачем. Вернулась —
+   * снова с устройства, с общего места.
    */
   setFeedAlive(alive: boolean): void {
     if (this.disposed) return;
@@ -278,8 +282,7 @@ export class MusicPlayer {
       if (!this.enabled || this.feedLost || this.timers.feed) return;
       this.after('feed', FEED_LOST_MS, () => {
         this.feedLost = true;
-        if (this.current) this.halt(this.current);
-        this.patch({ buffering: this.local });
+        this.goLive('feed', this.clock);
       });
       return;
     }
@@ -378,6 +381,8 @@ export class MusicPlayer {
   /** Можно ли играть этот трек локально; иначе — причина живой дорожки. */
   private gate(clock: MusicClock): FallbackReason | null {
     if (this.banned) return this.banned;
+    // Ответ, пришедший без живой ленты (то же состояние повторно), файл не возвращает: о паузе мы бы не узнали.
+    if (this.feedLost) return 'feed';
     if (!this.deps.context) return (this.banned = 'unsupported');
     if (!clock.url) return 'no-url';
     if (this.flac === null) {
@@ -532,8 +537,11 @@ export class MusicPlayer {
     this.publish();
   }
 
-  /** Локально этот трек не играем. Хвост прежнего трека доигрывает, и только потом возвращается бот. */
-  private goLive(reason: FallbackReason, clock: MusicClock): void {
+  /**
+   * Локально этот трек не играем. Хвост прежнего трека доигрывает, и только потом возвращается бот. Часов нет
+   * (лента замолчала при удержании) — элемент освобождается.
+   */
+  private goLive(reason: FallbackReason, clock: MusicClock | null): void {
     this.cancel('start');
     this.cancel('pause');
     this.cancel('hold');
@@ -541,7 +549,7 @@ export class MusicPlayer {
     const deck = this.current;
     this.current = null;
     if (deck) {
-      if (deck.trackId !== clock.trackId && this.isTail(deck)) this.keepTail(deck, clock);
+      if (clock && deck.trackId !== clock.trackId && this.isTail(deck)) this.keepTail(deck, clock);
       else this.release(deck);
     }
     this.dropPreload();

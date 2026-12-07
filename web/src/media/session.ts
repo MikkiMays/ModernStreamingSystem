@@ -581,6 +581,8 @@ export class MediaSession {
   private readonly localMusic = localMusicAllowed(this.platform);
   /** Последнее состояние музыки от встречи ({@link applyMusic}). */
   private musicState: MusicState | undefined;
+  /** Лента отвечает ({@link applyMusic}): нет — через `FEED_LOST_MS` плеер уйдёт на бота. */
+  private musicFeedAlive = true;
   /** Плеер играет файл (`onMode('local')`): живая дорожка бота должна молчать. */
   private playerLocal = false;
   /** Чья дорожка звука заглушена ради музыки с устройства — бота; `null` — ничья. */
@@ -1611,7 +1613,8 @@ export class MediaSession {
    * Состояние музыки от встречи (`core/music-feed.ts`) — на каждый ответ ленты: так до плеера доходит и новый
    * адрес файла с пропуском. `undefined` — музыки для этого слушателя нет (бота нет во встрече, я не на
    * связи, встреча кончилась): плеер гасится сразу. `feedAlive: false` — лента не отвечает: через
-   * `FEED_LOST_MS` плеер замолчит (о паузе и выключении он узнал бы только из неё).
+   * `FEED_LOST_MS` плеер уйдёт на живую дорожку бота (о паузе и выключении он узнал бы только из ленты, а бот
+   * узнает), а до того дорожка бота принимается про запас.
    *
    * Часы идут плееру, только если музыка с устройства разрешена (`localMusicAllowed`) и включена; иначе
    * музыка — живой дорожкой, как раньше. Первые часы в состоянии запускают сверку со службой.
@@ -1619,6 +1622,7 @@ export class MediaSession {
   applyMusic(state: MusicState | undefined, feedAlive: boolean) {
     if (this.disposed) return;
     this.musicState = state;
+    this.musicFeedAlive = feedAlive;
     // Бот вошёл заново под новым номером, а музыка идёт с устройства: молчать должен новый.
     const bot = state?.participantId ?? null;
     if (this.playerLocal && bot !== this.mutedBot) this.setLocalMusic(bot);
@@ -1732,12 +1736,14 @@ export class MediaSession {
   /**
    * Принимать ли дорожку заглушённого бота. Не нужна, когда музыка с устройства идёт дольше
    * {@link MUSIC_UNSUBSCRIBE_MS} и откатываться не с чего. Нужна — заглушённой, про запас, — пока плеер
-   * подгружается (может откатиться через 10 с) и пока у трека нет файла или часов (плеер вернёт бота, как
-   * только доиграет хвост или кончится удержание): тогда откат — только громкость обратно.
+   * подгружается (может откатиться через 10 с), пока у трека нет файла или часов (плеер вернёт бота, как
+   * только доиграет хвост или кончится удержание) и пока лента не отвечает (через `FEED_LOST_MS` — бот):
+   * тогда откат — только громкость обратно.
    */
   private syncBotSubscription = () => {
     const state = this.musicState;
-    const standby = this.music.state.get().buffering || (!!state?.enabled && !state.clock?.url);
+    const standby =
+      this.music.state.get().buffering || (!!state?.enabled && (!state.clock?.url || !this.musicFeedAlive));
     if (this.mutedBot === null || standby || this.disposed) {
       clearTimeout(this.botDropTimer);
       this.botDropTimer = undefined;

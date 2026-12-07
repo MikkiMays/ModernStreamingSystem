@@ -1775,28 +1775,46 @@ describe('служба и лента', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('лента молчит 15 с — тишина', () => {
-    const { player, start, state } = rig();
+  it('лента молчит 15 с — звучит живая дорожка бота, а не тишина при заглушённом', () => {
+    const { player, audios, events, start, state } = rig();
     const el = start();
     player.setFeedAlive(false);
     player.setFeedAlive(false);
     run(FEED_LOST_MS - 1);
     expect(el.count.pause).toBe(0);
-    expect(state().buffering).toBe(false);
+    expect(state()).toMatchObject({ mode: 'local', buffering: false });
     run(1);
-    expect(el.count.pause).toBe(1);
-    expect(state()).toMatchObject({ mode: 'local', buffering: true });
-    // Пока лента молчит, цикл элемент не запускает.
+    // Порядок жёсткий: элемент остановлен и освобождён — только потом бот.
+    expect(events.slice(-4)).toEqual(['a0.pause', 'a0.unsrc', 'a0.load', 'onMode:live:feed']);
+    expect(state()).toMatchObject({ mode: 'live', fallback: 'feed', buffering: false });
+    expect(vi.getTimerCount()).toBe(0);
+    // Ответ без живой ленты (то же расписание) файл не возвращает: о паузе мы бы не узнали.
+    player.apply({ ...CLOCK });
     run(20_000);
-    expect(el.count.play).toBe(1);
+    expect(audios).toHaveLength(1);
+    expect(state()).toMatchObject({ mode: 'live', fallback: 'feed' });
+    // Лента ожила — снова с устройства, с общего места.
     player.setFeedAlive(true);
-    run(SYNC_TICK_MS);
-    expect(el.count.play).toBe(2);
-    expect(el.seeks).toHaveLength(1);
-    expect(el.seeks[0]).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST - SYNC_TICK_MS / 1000, 6);
-    expect(state().buffering).toBe(false);
-    run(10_000);
-    expect(Math.abs(el.currentTime - LATENCY - expected(CLOCK))).toBeLessThan(0.009);
+    expect(audios).toHaveLength(2);
+    expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
+    expect(audios[1]!.seeks.at(-1)).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST, 6);
+    expect(state()).toMatchObject({ mode: 'local', fallback: null });
+  });
+
+  it('лента вернулась с паузой, поставленной без неё, — файл не звучит: музыки после паузы нет', () => {
+    const { player, audios, events, start, state } = rig();
+    start();
+    player.setFeedAlive(false);
+    run(FEED_LOST_MS);
+    expect(state().fallback).toBe('feed');
+    // Состояние с паузой приходит вместе с ожившей лентой: сначала часы, потом «жива» (`applyMusic`).
+    player.apply({ ...CLOCK, paused: true, position: 30, anchor: now() - 1000 });
+    player.setFeedAlive(true);
+    run(5000);
+    expect(audios.at(-1)!.count.play).toBe(0);
+    expect(audios.at(-1)!.currentTime).toBe(30);
+    expect(events.filter((line) => line === 'onMode:local')).toHaveLength(1);
+    expect(state()).toMatchObject({ mode: 'live', fallback: null });
   });
 
   it('музыка выключена — молчание ленты таймеров не заводит', () => {
@@ -1822,14 +1840,16 @@ describe('служба и лента', () => {
     expect(el.count).toMatchObject({ play: 1, pause: 0 });
   });
 
-  it('лента замолчала до старта — трек без неё не начинается', () => {
-    const { player, audios } = rig();
+  it('лента замолчала до старта — трек без неё не начинается, звучит бот', () => {
+    const { player, audios, events } = rig();
     player.apply({ ...CLOCK, anchor: now() + 20_000 });
     player.setFeedAlive(false);
     run(30_000);
-    expect(audios[0]!.count.play).toBe(0);
+    expect(audios.every((audio) => audio.count.play === 0)).toBe(true);
+    expect(events.at(-1)).toBe('onMode:live:feed');
     player.setFeedAlive(true);
-    expect(audios[0]!.count.play).toBe(1);
+    expect(audios.at(-1)!.count.play).toBe(1);
+    expect(events.slice(-2)).toEqual(['onMode:local', `${audios.at(-1)!.name}.play`]);
   });
 
   it('нет файла или часов — живая дорожка', () => {
