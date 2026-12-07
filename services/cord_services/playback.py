@@ -371,18 +371,19 @@ def cue(state: dict) -> int | None:
     return clock["anchor"] - PUBLISHER_LEAD_MS
 
 
-def clock_for(state: dict, at: int) -> dict | None:
+def clock_for(state: dict, at: int, lead: int = LEAD_MS) -> dict | None:
     """Новые часы состояния на его нынешней эпохе; `None` — очередь пуста.
 
     `position` — место из состояния (его уже поставила команда), `anchor` — когда оно прозвучит: через
-    `LEAD_MS`, а у паузы — через `PAUSE_LEAD_MS` (момент, когда все остановятся на `position`).
+    `lead` (`LEAD_MS`; у естественного перехода к следующему треку — `PUBLISHER_LEAD_MS`, `Music.finished`),
+    а у паузы — через `PAUSE_LEAD_MS` (момент, когда все остановятся на `position`).
     """
     if not state["queue"]:
         return None
     return {
         "trackId": state["queue"][0]["id"],
         "position": state["position"],
-        "anchor": at + (PAUSE_LEAD_MS if state["paused"] else LEAD_MS),
+        "anchor": at + (PAUSE_LEAD_MS if state["paused"] else lead),
         "paused": state["paused"],
         "epoch": state["epoch"],
     }

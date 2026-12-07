@@ -477,12 +477,22 @@ class Music:
         self.store.save(state)
 
     def finished(self, latest: dict) -> None:
-        """Издатель доиграл первый трек: он уходит из очереди в историю «назад» (с повтором — и в конец)."""
+        """Издатель доиграл первый трек: он уходит из очереди в историю «назад» (с повтором — и в конец).
+
+        Следующий трек — естественный переход, а не свежая команда: `anchor` через `PUBLISHER_LEAD_MS`, а не
+        `LEAD_MS`. Издатель идёт по часам на столько вперёд и сообщает `finished` примерно за столько же до того,
+        как слушатели файла дойдут до конца, — новый `anchor` совпадает у них с концом прежнего трека (следующий
+        предзагружен за 30 с), а издатель получает `play` сразу (`cue` = сейчас): между треками у живой дорожки
+        только запуск ffmpeg, без лишних 0,6 с. Ручные команды остаются на `LEAD_MS`: слушателям файла нужно
+        забрать состояние и, может быть, загрузить трек.
+        """
         done = latest["queue"].pop(0)
         if latest["repeat"]:
             latest["queue"].append(done)
         dropped = played(latest, done)
         latest.update(position=0.0, epoch=latest["epoch"] + 1)
+        # Часы новой эпохи — здесь, а не в `Store.save` (тот ставит `LEAD_MS`): эпоха у них уже своя.
+        latest["clock"] = playback.clock_for(latest, now(), playback.PUBLISHER_LEAD_MS)
         self.store.save(latest)
         self.store.prune_files(
             files_of(done) + [name for track in dropped for name in files_of(track)]
