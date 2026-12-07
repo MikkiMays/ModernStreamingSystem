@@ -176,28 +176,42 @@ export class MusicFeed {
     const request = new AbortController();
     this.request = request;
     const startedAt = Date.now();
-    let pause: number;
+    let answer: MusicState | null = null;
     try {
-      const answer = await this.api.state({ after, seconds, signal: request.signal });
-      if (run !== this.run) return;
-      this.take(answer, after);
-      this.succeeded();
-      this.answered();
-      // Служба постарше (без `clock`) параметров опроса не знает и отвечает сразу: не чаще прежнего опроса. Ответ
-      // на вопрос без ожидания быстр у любой службы — о ней он ничего не говорит.
-      const elapsed = Date.now() - startedAt;
-      const waited =
-        'clock' in answer && (seconds === 0 || elapsed >= FAST_ANSWER_MS || answer.revision !== after);
-      pause = Math.max(0, (waited ? MUSIC_GAP_MS : MUSIC_POLL_MS) - elapsed);
+      answer = await this.api.state({ after, seconds, signal: request.signal });
     } catch {
-      if (run !== this.run) return;
-      this.failedOnce();
-      pause = RETRY_MS[Math.min(this.failures, RETRY_MS.length) - 1]!;
+      // Неудача — ниже, вместе с ответом: исключение подписчика неудачей запроса не считается.
     } finally {
       if (this.request === request) this.request = null;
     }
-    // Подписчик ответа или неудачи мог синхронно остановить ленту (`setPresent(false)`, `dispose`).
     if (run !== this.run) return;
+    const elapsed = Date.now() - startedAt;
+    let pause: number;
+    if (answer) {
+      // Служба постарше (без `clock`) параметров опроса не знает и отвечает сразу: не чаще прежнего опроса. Ответ
+      // на вопрос без ожидания быстр у любой службы — о ней он ничего не говорит.
+      const waited =
+        'clock' in answer && (seconds === 0 || elapsed >= FAST_ANSWER_MS || answer.revision !== after);
+      pause = Math.max(0, (waited ? MUSIC_GAP_MS : MUSIC_POLL_MS) - elapsed);
+    } else pause = RETRY_MS[Math.min(this.failures + 1, RETRY_MS.length) - 1]!;
+    // Исключение подписчика — ошибка приложения: уходит наружу, но следующий запрос назначен и ответ остаётся
+    // ответом. Иначе одна ошибка плеера навсегда оставила бы встречу без состояния музыки.
+    try {
+      if (answer) {
+        this.answered();
+        try {
+          this.take(answer, after);
+        } finally {
+          this.succeeded();
+        }
+      } else this.failedOnce();
+    } finally {
+      // Подписчик ответа или неудачи мог синхронно остановить ленту (`setPresent(false)`, `dispose`).
+      if (run === this.run) this.next(pause);
+    }
+  }
+
+  private next(pause: number): void {
     if (pause > 0)
       this.timer = setTimeout(() => {
         this.timer = undefined;

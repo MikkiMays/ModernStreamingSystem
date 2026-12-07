@@ -466,6 +466,57 @@ describe('лента музыки', () => {
     });
   });
 
+  /*
+    Подписчик ленты (встреча → медиа → плеер) бросил исключение — это ошибка приложения: из опроса она уходит
+    наружу (в браузере — `unhandledrejection`, учёт `watchFailures`), но лента идёт дальше. Иначе одна ошибка
+    плеера навсегда оставила бы встречу без состояния музыки — и без паузы у этого слушателя. Ответ с таким
+    подписчиком — всё равно ответ, а не неудача.
+  */
+  it('подписчик бросил исключение — ошибка уходит наружу, а лента идёт дальше', async () => {
+    const thrown: unknown[] = [];
+    const proto = MusicFeed.prototype as unknown as { poll(now?: boolean): Promise<void> };
+    const poll = proto.poll;
+    const spy = vi.spyOn(proto, 'poll').mockImplementation(function (this: unknown, now?: boolean) {
+      return poll.call(this, now).catch((error: unknown) => void thrown.push(error));
+    });
+    try {
+      const { api, calls } = service();
+      const feed = new MusicFeed(api);
+      const boom = () => {
+        throw new Error('subscriber');
+      };
+      feed.state.subscribe(boom);
+      feed.failed.subscribe(boom);
+      feed.alive.subscribe(boom);
+      feed.setPresent(true);
+      const fresh = vi.fn();
+      void feed.kick().then(fresh);
+      calls.at(-1)!.resolve(state(4));
+      await answered();
+      expect(thrown).toEqual([new Error('subscriber')]);
+      expect(feed.state.get()?.revision).toBe(4);
+      expect(feed.failed.get()).toBe(false);
+      expect(feed.misses.get()).toBe(0);
+      expect(fresh).toHaveBeenCalledWith(true);
+      expect(calls.at(-1)!.wait).toMatchObject({ after: 4, seconds: MUSIC_WAIT_S });
+      // Неудача с таким подписчиком — повтор по расписанию.
+      const asked = calls.length;
+      calls.at(-1)!.reject(new TypeError('offline'));
+      await flush();
+      expect(thrown).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(calls).toHaveLength(asked + 1);
+      calls.at(-1)!.resolve(state(5));
+      await answered();
+      expect(feed.state.get()?.revision).toBe(5);
+      expect(feed.failed.get()).toBe(false);
+      expect(calls).toHaveLength(asked + 2);
+      feed.dispose();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('подписчик остановил ленту прямо в ответе — цикл не продолжается', async () => {
     const { api, calls } = service();
     const feed = new MusicFeed(api);
