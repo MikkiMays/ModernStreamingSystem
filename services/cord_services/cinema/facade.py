@@ -19,9 +19,9 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import asdict
-from typing import Any, Awaitable, Callable, Iterable, Literal
-from urllib.parse import urljoin, urlsplit
+from dataclasses import asdict, dataclass
+from typing import Any, Awaitable, Callable, Iterable, Literal, NamedTuple
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -41,10 +41,10 @@ from .reach import Reach
 from .registry import Ctx, HostPolicy, Kit, Provider, Registry
 from .resolve import EXPIRED, Resolver, SourcePlan, YtDlp, check_reading
 from .sniffer import Profile, Profiles, Sniffer
-from .transport.playlists import Shelves, rewrite, unwieldy
+from .transport.playlists import Shelves, addresses, master_playlist, rewrite, unwieldy
 from .transport.relay import OCTET, SEALED, Relay, media_type
 from .transport.segments import Segments
-from .transport.signer import Signer, proxied
+from .transport.signer import ROOM, Signer, proxied, unpack
 
 # Площадки музыки без двойника в кинозале (`sources.GATES`): их выход — тоже `CINEMA_PROXY_<ID>`
 # (`CINEMA_PROXY_SOUNDCLOUD`, `CINEMA_PROXY_YANDEX`), и предупреждение «незнакомая площадка» о них — ложное.
@@ -124,6 +124,16 @@ SEGMENT_TRIES = 2
 # перемотки: первый кусок нового места — две загрузки, следующие — уже одна. Одновременно — не больше
 # `AHEAD_LIMIT` на сервер; только у площадок каталога (у чужих страниц своя память, `FOREIGN_READS`).
 AHEAD_LIMIT = 8
+# Площадка с удержанием сеанса (`Provider.holds_session`, Twitch): новый главный плейлист эфира — новый сеанс
+# у площадки и новый преролл (≈ 30 с рекламы), опрос списков кусков того же главного — нет (замер 07.12.2026).
+# Поэтому эфир такой площадки — один сеанс на комнату: главный плейлист помнится по встрече и адресу площадки,
+# пока плеер опрашивает его списки кусков (без опроса `SESSION_IDLE` он отпускается и не держится дольше
+# `SESSION_MAX`), а ответ разбора помнится комнатой, пока она держит его главный (или первые `SESSION_IDLE`
+# после разбора), и отдаётся под свежей подписью. Главных в памяти — не больше `SESSIONS` (и ответов разбора
+# таких эфиров — тоже).
+SESSION_IDLE = 120
+SESSION_MAX = 6 * 3600
+SESSIONS = 256
 REWRITES_BUSY = "Сервер сейчас занят видео других комнат — попробуйте ещё раз"
 NOT_A_LINK = "Это не ссылка на страницу: нужен адрес, который начинается с https:// или http://"
 DENIED_HOST = "Ссылки с этого сайта владелец сервера закрыл"
@@ -277,6 +287,12 @@ class Cinema:
         self.read_ahead = 0
         self.catalog = Memo()
         self.sources = Memo(capacity=64)
+        # Эфиры площадок с удержанием сеанса (`Provider.holds_session`): ответ разбора — по комнате и на часы
+        # (`SESSION_MAX`, пока его главный держат), поэтому в своей памяти: общую память разборов (64 места на
+        # всех) часы чужих эфиров не занимают, и разборы других комнат не выселяют сеанс комнаты раньше срока.
+        # И их главные плейлисты — по встрече и адресу площадки.
+        self.sessions = Memo(capacity=SESSIONS)
+        self.masters = Masters()
         self.resolves = Window(
             RESOLVES_PER_MINUTE, 60.0, "Комната слишком часто открывает видео, подождите минуту"
         )
@@ -333,7 +349,10 @@ class Cinema:
         прочь, даже если их больше никто не спросит. Сколько забыто по видам."""
         return {
             "cinema_segment": self.segments.sweep(),
-            "cinema_answer": self.catalog.sweep() + self.sources.sweep(),
+            "cinema_answer": self.catalog.sweep()
+            + self.sources.sweep()
+            + self.sessions.sweep()
+            + self.masters.sweep(),
         }
 
     async def close(self):
@@ -744,12 +763,28 @@ class Cinema:
         if not source.content_id.fullmatch(request.contentId):
             raise HTTPException(400, "Непонятный адрес видео")
         await self._gate(source)
-        key = f"{source.id}:{request.kind}:{request.contentId}:{request.adaptive}"
+        # Эфир площадки с удержанием сеанса (Twitch): новый разбор — новый сеанс у площадки и новый преролл,
+        # поэтому ответ — один на комнату (две комнаты — два сеанса, как два телевизора) и помнится, пока
+        # комната держит его главный (`Masters`), а не 45 с: опоздавший и переоткрывший плеер получают тот же
+        # сеанс. `adaptive` в ключе нет: эфир не бывает DASH (`Resolver.settle`), и браузер без MSE, как и
+        # плановое обновление подписи (оно спрашивает без `adaptive`), не должен открывать комнате второй
+        # сеанс. Ответ на всех — годный всем, поэтому без DASH.
+        held = source.holds_session and request.kind == "channel"
+        memo = self.sessions if held else self.sources
+        if held:
+            key = f"{source.id}:{request.kind}:{request.contentId}:{_room(room)}"
+            request = request.model_copy(update={"adaptive": False})
+        else:
+            key = f"{source.id}:{request.kind}:{request.contentId}:{request.adaptive}"
         refresh = request.refresh
         if refresh and isinstance(source, General) and source.fresh(request.contentId):
             # Поток плеера страниц только что вытянут заново — по просьбе соседа по комнате: второй раз за
             # те же секунды страницу не открывают, ответ — тот, что уже есть.
             refresh = False
+        if held and not refresh and self._ended(memo.peek(key), _room(room)):
+            # Сеанс комнаты у площадки кончился: его главный отпущен, а адрес в ответе — с токеном первого
+            # разбора, который мог и истечь. Новый сеанс теперь неизбежен — пусть он будет со свежим токеном.
+            memo.forget(key)
         # Предел — на работу, а не на вопросы: готовый ответ и разбор, который уже идёт для
         # соседа по комнате, наружу ничего не стоят. Иначе комната из десяти человек упиралась бы
         # в предел за три ролика, а злоумышленник с `refresh` — нет. `refresh` — работа всегда,
@@ -761,7 +796,7 @@ class Cinema:
         # и открытой по номеру. Иначе каждый номер серии с `refresh` занимал бы выход сервера сколько
         # угодно раз.
         entry = None
-        if not (self.sources.pending(key) if refresh else self.sources.known(key)):
+        if not (memo.pending(key) if refresh else memo.known(key)):
             if isinstance(source, General):
                 entry = source.enter(_room(room))
             try:
@@ -771,13 +806,49 @@ class Cinema:
                     source.leave(_room(room), entry)
                 raise
         if refresh:
-            self.sources.forget(key)
+            memo.forget(key)
             # Поток плеера страниц — вытянуть заново; кто присоединился к обновлению, которое уже идёт, его
             # не просит второй раз.
-            if isinstance(source, General) and not self.sources.pending(key):
+            if isinstance(source, General) and not memo.pending(key):
                 source.renew(request.contentId)
         ctx = self._ctx(room, source)
-        return await self.sources.get(key, lambda: self._resolve(source, ctx, request, entry), _kept_for)
+        if held:
+            kept = await memo.get(key, lambda: self._session(source, ctx, request, entry), _held_for)
+            return self._resigned(kept.found)
+        return await memo.get(key, lambda: self._resolve(source, ctx, request, entry), _kept_for)
+
+    async def _session(self, source: Provider, ctx: Ctx, request: Resolve, entry: Any = None) -> _Session:
+        """Разбор эфира для сеанса комнаты — и когда он сделан (`_ended`)."""
+        found = await self._resolve(source, ctx, request, entry)
+        return _Session(time.time(), found)
+
+    def _ended(self, kept: _Session | None, room: str) -> bool:
+        """
+        Кончился ли у площадки сеанс, который комната помнит. Ответ эфира годен, пока он моложе
+        `SESSION_IDLE` (плеер его ещё не успел открыть) или пока комната держит его главный
+        (`Masters.holding`); иначе главный отпущен — сеанс у площадки кончился и так, а токен в адресе мог
+        истечь.
+        """
+        if kept is None or not kept.found["live"] or time.time() - kept.born <= SESSION_IDLE:
+            return False
+        signed = _origin(kept.found["url"])
+        return signed is not None and not self.masters.holding(room, signed[1])
+
+    def _resigned(self, found: dict[str, Any]) -> dict[str, Any]:
+        """
+        Ответ разбора сеанса комнаты — тот же адрес площадки (тот же сеанс), но под свежей подписью и с новым
+        `expiresAt`: плановое обновление подписи у клиента (`refresh: false`) не стоит нового сеанса. Адрес
+        площадки — из нашей же подписи (`u`): ответ лежит в своей памяти, и наружу этот адрес не уходит.
+        """
+        signed = _origin(found["url"])
+        if signed is None:
+            return found  # не подписанный нами адрес (DASH): переподписывать нечего
+        route, origin, provider, profile = signed
+        expires = self.resolver._expiry([origin])
+        url = proxied(
+            self.signer, origin, route, max(1, int(expires - time.time())), provider=provider, profile=profile
+        )
+        return {**found, "url": url, "expiresAt": int(expires * 1000)}
 
     async def _resolve(
         self, source: Provider, ctx: Ctx, request: Resolve, entry: Any = None
@@ -837,6 +908,10 @@ class Cinema:
         `PLAYLIST_LIMIT` (у площадок каталога — `CATALOG_PLAYLIST_LIMIT`) и за `PLAYLIST_DEADLINE`. У потока
         плеера страниц — с заголовками его профиля (`profile_id`), и номер профиля уходит во все адреса
         внутри.
+
+        У площадки с удержанием сеанса (`Provider.holds_session`) главный плейлист берётся из памяти, пока его
+        списки кусков опрашивают (`Masters`): новый вопрос главного у площадки — новый сеанс с новой рекламой.
+        Из памяти — только тело: переписывается оно как обычно, с подписями этого запроса.
         """
         source = self.registry.find(provider)
         foreign = self._foreign(provider)
@@ -848,25 +923,11 @@ class Cinema:
             self._admit()
         submitted = False
         try:
-            try:
-                async with asyncio.timeout(PLAYLIST_DEADLINE):
-                    upstream = await self._open(
-                        self.net.client_for(provider), url, {"Accept-Encoding": "identity"}, provider, profile
-                    )
-                    try:
-                        if not _plain(upstream):
-                            raise HTTPException(502, NO_PLAYLIST)
-                        raw = await self._read(upstream, limit)
-                    finally:
-                        await upstream.aclose()
-            except TimeoutError:
-                raise HTTPException(504, "Площадка не отдала плейлист вовремя") from None
-            except HTTPException as error:
-                # Обрыв, отказ площадки, сжатый вопреки просьбе и больше предела — плеер слышит одно.
-                if error.status_code != 502:
-                    raise
-                raise HTTPException(502, NO_PLAYLIST) from None
-            base = str(upstream.url)
+            load = functools.partial(self._playlist, url, provider, profile, limit)
+            if source is not None and source.holds_session:
+                raw, base = await self.masters.get(ROOM.get(), url, load)
+            else:
+                raw, base = await load()
             mark = profile.id if profile is not None else None
             if not foreign:
                 return self._render(raw, base, source, provider, encodings, False, mark)
@@ -876,6 +937,30 @@ class Cinema:
         finally:
             if foreign and not submitted:
                 self._rewritten()
+
+    async def _playlist(
+        self, url: str, provider: str, profile: Profile | None, limit: int
+    ) -> tuple[bytes, str]:
+        """Тело плейлиста площадки (до `limit` байт, за `PLAYLIST_DEADLINE`) и адрес после переадресаций."""
+        try:
+            async with asyncio.timeout(PLAYLIST_DEADLINE):
+                upstream = await self._open(
+                    self.net.client_for(provider), url, {"Accept-Encoding": "identity"}, provider, profile
+                )
+                try:
+                    if not _plain(upstream):
+                        raise HTTPException(502, NO_PLAYLIST)
+                    raw = await self._read(upstream, limit)
+                finally:
+                    await upstream.aclose()
+        except TimeoutError:
+            raise HTTPException(504, "Площадка не отдала плейлист вовремя") from None
+        except HTTPException as error:
+            # Обрыв, отказ площадки, сжатый вопреки просьбе и больше предела — плеер слышит одно.
+            if error.status_code != 502:
+                raise
+            raise HTTPException(502, NO_PLAYLIST) from None
+        return raw, str(upstream.url)
 
     def _admit(self) -> None:
         """
@@ -1210,6 +1295,134 @@ class _Broken(Exception):
     """Тело ответа площадки сорвалось на середине — стоит спросить ещё раз (`Cinema._whole`)."""
 
 
+class _Session(NamedTuple):
+    """Ответ разбора эфира в сеансе комнаты (`Cinema.sessions`) и когда разбор сделан."""
+
+    born: float
+    found: dict[str, Any]
+
+
+@dataclass
+class _Master:
+    """Главный плейлист в удержании: когда спрошен у площадки, когда опрошен, тело и его списки кусков."""
+
+    started: float
+    polled: float
+    raw: bytes
+    base: str
+    children: tuple[str, ...]
+
+
+class Masters:
+    """
+    Главные плейлисты площадок с удержанием сеанса (`Provider.holds_session`) — по встрече и адресу площадки.
+
+    ЗАЧЕМ. У Twitch новый вопрос главного плейлиста — даже по тому же адресу с тем же токеном — новый сеанс и
+    новый преролл, а опрос списков кусков того же главного — тот же сеанс (замер 07.12.2026). Плеер спрашивает
+    главный на каждом открытии: переоткрытый плеер, опоздавший зритель и новая подпись после планового
+    обновления получали новую рекламу. Здесь главный помнится, пока плеер опрашивает его списки кусков (их
+    адреса — после `urljoin`, как у `rewrite`): каждый такой опрос продлевает удержание. Без опроса
+    `SESSION_IDLE` главный отпускается — сеанс у площадки кончился и так; дольше `SESSION_MAX` не держится
+    вовсе.
+
+    ВСТРЕЧА В КЛЮЧЕ. Сеанс площадки — одной комнате, как один телевизор, а не всему серверу: ответ разбора
+    записи общий на все комнаты (`Cinema.sources`), и адрес главного у двух комнат бывает один и тот же.
+    Поэтому удержание, его списки кусков и первый вопрос — у каждой встречи свои (`ROOM` маршрута под
+    встречей).
+
+    Первый вопрос главного — один на всех зрителей встречи, кто спросил его разом (комната открывает плеер
+    вместе): остальные ждут его ответа, как в `Memo`. Списки кусков сами не помнятся — их опрос идёт к
+    площадке, как и шёл (одновременные вопросы одного списка в одной встрече ждут одного ответа).
+
+    ПАМЯТЬ. Просроченное выбрасывается при каждом обращении (и уборкой службы, `sweep`); главных — не больше
+    `capacity`, лишним уходит тот, кого дольше всех не опрашивали.
+    """
+
+    def __init__(self, capacity: int = SESSIONS):
+        self.capacity = capacity
+        # (Встреча, адрес площадки) → главный; порядок — от давно не опрошенных к только что опрошенным.
+        self._held: dict[tuple[str, str], _Master] = {}
+        # (Встреча, адрес списка кусков) → (встреча, адрес его главного).
+        self._children: dict[tuple[str, str], tuple[str, str]] = {}
+        self._flights: dict[tuple[str, str], asyncio.Future[tuple[bytes, str]]] = {}
+
+    async def get(
+        self, room: str, url: str, load: Callable[[], Awaitable[tuple[bytes, str]]]
+    ) -> tuple[bytes, str]:
+        """Тело плейлиста и его адрес после переадресаций: главный в удержании — из памяти, иначе — `load`."""
+        self.sweep()
+        key = (room, url)
+        master = self._children.get(key)
+        if master is not None:
+            self._poll(master)
+        found = self._held.get(key)
+        if found is not None:
+            return found.raw, found.base
+        flight = self._flights.get(key)
+        if flight is None:
+            flight = asyncio.ensure_future(self._load(key, load))
+            self._flights[key] = flight
+            flight.add_done_callback(functools.partial(self._land, key))
+        # Ушедший зритель не отменяет вопрос, которого ждут и другие.
+        return await asyncio.shield(flight)
+
+    def holding(self, room: str, url: str) -> bool:
+        """Держит ли встреча этот главный сейчас: её плеер опрашивает его списки кусков."""
+        self.sweep()
+        return (room, url) in self._held
+
+    def sweep(self) -> int:
+        """Отпустить главные без опроса дольше `SESSION_IDLE` или старше `SESSION_MAX`; сколько отпущено."""
+        moment = time.time()
+        stale = [
+            key
+            for key, found in self._held.items()
+            if moment - found.polled > SESSION_IDLE or moment - found.started > SESSION_MAX
+        ]
+        for key in stale:
+            self._drop(key)
+        return len(stale)
+
+    async def _load(
+        self, key: tuple[str, str], load: Callable[[], Awaitable[tuple[bytes, str]]]
+    ) -> tuple[bytes, str]:
+        raw, base = await load()
+        text = raw.decode("utf-8", errors="replace")
+        if master_playlist(text):
+            self._hold(key, raw, base, tuple(addresses(text, base)))
+        return raw, base
+
+    def _hold(self, key: tuple[str, str], raw: bytes, base: str, children: tuple[str, ...]) -> None:
+        moment = time.time()
+        self._drop(key)
+        self._held[key] = _Master(moment, moment, raw, base, children)
+        for child in children:
+            self._children[(key[0], child)] = key
+        while len(self._held) > self.capacity:
+            self._drop(next(iter(self._held)))
+
+    def _poll(self, key: tuple[str, str]) -> None:
+        found = self._held.pop(key, None)
+        if found is not None:
+            found.polled = time.time()
+            self._held[key] = found
+
+    def _drop(self, key: tuple[str, str]) -> None:
+        found = self._held.pop(key, None)
+        if found is None:
+            return
+        for child in found.children:
+            if self._children.get((key[0], child)) == key:
+                del self._children[(key[0], child)]
+
+    def _land(self, key: tuple[str, str], flight: asyncio.Future[tuple[bytes, str]]) -> None:
+        if self._flights.get(key) is flight:
+            del self._flights[key]
+        # Отказ площадки, которого уже некому ждать, забирается здесь — иначе asyncio напишет о нём в журнал.
+        if not flight.cancelled():
+            flight.exception()
+
+
 def chunked(range_header: str) -> str:
     """
     Открытый диапазон (`bytes=N-`) — до ближайшей границы куска (`FILE_CHUNK`); остальные — как есть. Ответ
@@ -1226,6 +1439,32 @@ def chunked(range_header: str) -> str:
 def _kept_for(found: dict[str, Any]) -> float:
     """Сколько помнить ответ `resolve`: эфир — меньше минуты, запись — до получаса и не дольше подписи."""
     return min(45 if found["live"] else 1800, max(0, found["expiresAt"] / 1000 - time.time() - 60))
+
+
+def _held_for(kept: _Session) -> float:
+    """
+    Сколько помнить ответ разбора эфира площадки с удержанием: сеанс комнаты — не дольше `SESSION_MAX`, а
+    раньше его забывает `Cinema._ended`, когда комната отпустила главный. Подпись сроку не мешает — из памяти
+    ответ уходит под свежей (`Cinema._resigned`). Не эфир — как обычно (`_kept_for`).
+    """
+    return SESSION_MAX if kept.found["live"] else _kept_for(kept.found)
+
+
+def _origin(address: str) -> tuple[str, str, str, str | None] | None:
+    """
+    Маршрут, адрес площадки, площадка и профиль из нашего подписанного адреса потока — или `None`, если это не
+    подписанный адрес (`/dash/…`). Подпись не проверяется: адрес взят из своей же памяти, а не из запроса.
+    """
+    path, _, query = address.partition("?")
+    route = path.rsplit("/", 1)[-1]
+    params = dict(parse_qsl(query))
+    if route not in ("playlist", "fetch") or "u" not in params:
+        return None
+    try:
+        origin = unpack(params["u"])
+    except ValueError:
+        return None
+    return route, origin, params.get("p", ""), params.get("h") or None
 
 
 def _refuses_itself(source: Provider) -> bool:
