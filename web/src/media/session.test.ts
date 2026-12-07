@@ -39,7 +39,7 @@ import type { MusicState } from '../core/services';
 import type { MusicPlayerDeps } from './music-player';
 import type { RxSummary } from './rx-quality';
 import { LOCAL_MUSIC_BY_DEFAULT, MUSIC_MODE_KEY } from './platform';
-import { CLOCK_RETRY_MS } from '../core/server-clock';
+import { CLOCK_REFRESH_MS, CLOCK_RETRY_MS } from '../core/server-clock';
 
 vi.mock('../core/sounds', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../core/sounds')>()),
@@ -4188,6 +4188,44 @@ describe('музыка локально', () => {
       media.dispose();
     }
   });
+
+  /*
+    Музыку выключили (или её у меня больше нет: бот ушёл) — сверять часы незачем: семь запросов раз в пять минут у
+    каждого человека встречи шли бы до её конца. Часы снова в состоянии — сверка сразу.
+  */
+  it.each([
+    ['без разрешения — часы игле', null],
+    ['с разрешения — часы плееру', 'local'],
+  ] as const)(
+    'музыку выключили — сверки часов останавливаются, часы снова в состоянии — сверка сразу: %s',
+    async (_name, lever) => {
+      if (lever) localStorage.setItem(MUSIC_MODE_KEY, lever);
+      const { media } = musicRoom();
+      const asked = () =>
+        vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === '/api/v1/services/time').length;
+      try {
+        media.applyMusic(MUSIC, true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(asked()).toBe(7);
+        // Трека нет, музыка включена — сверки идут: часы вот-вот понадобятся.
+        media.applyMusic({ ...MUSIC, clock: null }, true);
+        await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS);
+        expect(asked()).toBe(14);
+        media.applyMusic({ ...MUSIC, enabled: false, clock: null }, true);
+        await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS * 3);
+        expect(asked()).toBe(14);
+        media.applyMusic(MUSIC, true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(asked()).toBe(21);
+        expect(media.musicClockNow()).not.toBeNull();
+        media.applyMusic(undefined, true);
+        await vi.advanceTimersByTimeAsync(CLOCK_REFRESH_MS * 3);
+        expect(asked()).toBe(21);
+      } finally {
+        media.dispose();
+      }
+    },
+  );
 
   it('служба без часов: ни сверки, ни времени — игла идёт прежним расчётом', async () => {
     const { media } = musicRoom();
