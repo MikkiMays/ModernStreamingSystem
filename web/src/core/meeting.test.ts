@@ -26,6 +26,7 @@ vi.mock('../media/session', async () => {
       rememberPeople = vi.fn();
       watchScreen = vi.fn();
       callReport = vi.fn(() => callReport.value);
+      applyMusic = vi.fn();
       dispose = vi.fn();
     },
   };
@@ -957,5 +958,136 @@ describe('неудачный снимок повторяется', () => {
     const count = fetchMock.mock.calls.length;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchMock).toHaveBeenCalledTimes(count);
+  });
+});
+
+/*
+  Музыка встречи (план музыки, задача 7): лента состояния живёт во встрече, а не в мини-плеере, и отдаёт
+  состояние медиа — плееру с устройства. Плеер живёт вне React и вне LiveKit: остановить его может только
+  явный код — конец встречи, уход, бот ушёл, я не на связи (Review Focus 4).
+*/
+describe('музыка встречи', () => {
+  const MUSIC = {
+    roomId: 'room',
+    enabled: true,
+    paused: false,
+    position: 0,
+    revision: 3,
+    status: 'playing',
+    error: null,
+    participantId: 'bot',
+    repeat: false,
+    queue: [],
+    clock: null,
+  };
+  const bot = (status: Person['status']): Person => ({ ...person('bot', status), service: 'music' });
+  let musicStatus = 200;
+  const musicCalls = () =>
+    fetchMock.mock.calls.filter(([url]) => String(url).includes('/services/rooms/room/music')).length;
+  const applyMusic = () => meeting.media.applyMusic as unknown as ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    musicStatus = 200;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+      String(input).includes('/services/rooms/room/music')
+        ? new Response(JSON.stringify(musicStatus === 200 ? MUSIC : { code: 'DOWN' }), {
+            status: musicStatus,
+          })
+        : new Response(JSON.stringify(snapshot), { status: 200 }),
+    );
+  });
+  /** Встреча, где я на связи и бот музыки на месте. */
+  async function withMusic() {
+    meeting.start();
+    snapshot = { ...snapshot, sequence: 2, participants: [person('guest', 'CONNECTED'), bot('CONNECTED')] };
+    await vi.advanceTimersByTimeAsync(2000);
+  }
+
+  it('у встречи одна лента музыки', () => {
+    expect(meeting.music.state.get()).toBeUndefined();
+  });
+
+  it('лента идёт, пока бот во встрече и я на связи; её ответы — медиа', async () => {
+    await withMusic();
+    expect(musicCalls()).toBeGreaterThan(0);
+    expect(applyMusic()).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3 }), true);
+    // Бот ушёл: лента молчит, а музыки у меня больше нет — плеер гаснет.
+    snapshot = { ...snapshot, sequence: 3, participants: [person('guest', 'CONNECTED'), bot('LEFT')] };
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(applyMusic()).toHaveBeenLastCalledWith(undefined, true);
+    const calls = musicCalls();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(musicCalls()).toBe(calls);
+    // Бот вернулся — лента снова, плееру — состояние.
+    snapshot = { ...snapshot, sequence: 4, participants: [person('guest', 'CONNECTED'), bot('JOINING')] };
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(musicCalls()).toBeGreaterThan(calls);
+    expect(applyMusic()).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3 }), true);
+  });
+
+  it('пока я жду у двери, ленты нет, хоть бот и играет', async () => {
+    meeting.start();
+    snapshot = { ...snapshot, sequence: 2, participants: [person('guest', 'WAITING'), bot('CONNECTED')] };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(musicCalls()).toBe(0);
+    expect(applyMusic()).not.toHaveBeenCalledWith(
+      expect.objectContaining({ revision: 3 }),
+      expect.anything(),
+    );
+  });
+
+  it('лента не отвечает — плеер узнаёт с первой неудачи, а не через 15 с', async () => {
+    await withMusic();
+    musicStatus = 503;
+    // Следующий запрос ленты — не раньше чем через 2 с (служба ответила сразу той же ревизией).
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(meeting.music.failed.get()).toBe(true);
+    expect(meeting.music.alive.get()).toBe(true);
+    expect(applyMusic()).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3 }), false);
+    musicStatus = 200;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(applyMusic()).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3 }), true);
+  });
+
+  it('уход из встречи гасит плеер до разборки медиа, лента молчит', async () => {
+    await withMusic();
+    await meeting.leave();
+    const media = meeting.media as unknown as {
+      applyMusic: ReturnType<typeof vi.fn>;
+      dispose: ReturnType<typeof vi.fn>;
+    };
+    expect(media.applyMusic).toHaveBeenLastCalledWith(undefined, false);
+    expect(media.applyMusic.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      media.dispose.mock.invocationCallOrder[0]!,
+    );
+    const calls = musicCalls();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(musicCalls()).toBe(calls);
+  });
+
+  it('встреча закрыта — то же самое', async () => {
+    await withMusic();
+    snapshot = { ...snapshot, sequence: 3, closedAt: Date.now() };
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(meeting.ended.get()).toBeTruthy();
+    expect(applyMusic()).toHaveBeenLastCalledWith(undefined, false);
+    const calls = musicCalls();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(musicCalls()).toBe(calls);
+  });
+
+  it('dispose без конца встречи — то же самое', async () => {
+    await withMusic();
+    meeting.dispose();
+    const media = meeting.media as unknown as {
+      applyMusic: ReturnType<typeof vi.fn>;
+      dispose: ReturnType<typeof vi.fn>;
+    };
+    expect(media.applyMusic).toHaveBeenLastCalledWith(undefined, false);
+    expect(media.applyMusic.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      media.dispose.mock.invocationCallOrder[0]!,
+    );
+    const calls = musicCalls();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(musicCalls()).toBe(calls);
   });
 });
