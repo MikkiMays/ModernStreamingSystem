@@ -2903,6 +2903,34 @@
         },
         "type": "object"
       },
+      "Music": {
+        "properties": {
+          "driftMs": {
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fallback": {
+            "pattern": "unsupported|clock|no-url|format|stalled|blocked|feed",
+            "type": "string"
+          },
+          "mode": {
+            "pattern": "local|live",
+            "type": "string"
+          },
+          "stalls": {
+            "format": "int32",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
       "Net": {
         "properties": {
           "freezes": {
@@ -3942,6 +3970,9 @@
             "maximum": 100000000000,
             "minimum": 0,
             "type": "integer"
+          },
+          "music": {
+            "$ref": "#/components/schemas/Music"
           },
           "net": {
             "$ref": "#/components/schemas/Net"

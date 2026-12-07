@@ -30,6 +30,12 @@ import org.springframework.stereotype.Component;
  * видно графиком, а не со слов. Метры — {@code cord.client.publish.seconds}, {@code
  * cord.client.tx.limited.seconds}, {@code cord.client.codec.switch}.
  *
+ * <p>МУЗЫКА (06.12.2026). Слушатель играет трек файлом по общим часам службы или, откатившись,
+ * живой дорожкой бота ({@link Music}). Доля способов, расхождение с часами, подгрузки и причины
+ * отката — {@code cord.music.playback.reports}, {@code cord.music.drift.ms}, {@code
+ * cord.music.stalls}, {@code cord.music.fallback}: работает ли локальное воспроизведение у людей,
+ * видно графиком.
+ *
  * <p>ПРИВАТНОСТЬ (П8). В сводке — класс дорожки, источник, кодек и причины из перечислений и числа
  * в пределах; ни номера дорожки, ни участника, ни видеокарты. Сводка никуда не ложится: только
  * метры.
@@ -115,10 +121,39 @@ public class RxQuality {
       @DecimalMin("0") @DecimalMax("60") Double micSeconds) {}
 
   /**
+   * Как слушатель играет музыку встречи ({@code media/music-player.ts}): файлом по общим часам или
+   * живой дорожкой бота.
+   */
+  public static final String MUSIC_MODES = "local|live";
+
+  /**
+   * Почему файл по часам уступил живой дорожке ({@code music-player.ts}: {@code FallbackReason}, и
+   * {@code feed} — лента состояния молчит, {@code media/session.ts}).
+   */
+  public static final String MUSIC_FALLBACKS =
+      "unsupported|clock|no-url|format|stalled|blocked|feed";
+
+  /**
+   * Музыка за окно (план «музыка по общим часам», задача 9). Есть, только когда музыка во встрече
+   * играет. Отсюда доля слушателей по способу, расхождение с часами и причины отката — графиком, а
+   * не со слов «у меня отстаёт».
+   */
+  public record Music(
+      @NotNull @Pattern(regexp = MUSIC_MODES) String mode,
+      /** Медиана |расхождения| места с общими часами за окно, мс; только у {@code local}. */
+      @Min(0) @Max(10_000) Integer driftMs,
+      /** Новых остановок на подгрузку за окно. */
+      @Min(0) @Max(1_000) Integer stalls,
+      /** Причина отката на живую дорожку; {@code null} — отката не было. */
+      @Pattern(regexp = MUSIC_FALLBACKS) String fallback) {}
+
+  /**
    * Сводка за окно. {@code tx} и {@code switches} пришли с R152 и необязательны: веб старее ядра
    * (пока выкатка идёт) шлёт только приём. {@code bytesUp} и {@code bytesDown} (R239) — сколько
    * байт клиент отдал и принял с прошлой сводки, {@code net} — путь до узла и микрофон; тоже
-   * необязательны и идут только в факт {@code quality} для аналитики встреч.
+   * необязательны и идут только в факт {@code quality} для аналитики встреч. {@code music} — как
+   * играет музыка встречи; необязательна: прежний веб её не шлёт, а ядро старее веба поле
+   * пропускает (Jackson неизвестное не отвергает).
    */
   public record RxSummary(
       @NotNull @Size(max = MAX_TRACKS) List<@Valid RxTrack> tracks,
@@ -126,9 +161,10 @@ public class RxQuality {
       @Size(max = MAX_SWITCHES) List<@Valid TxSwitch> switches,
       @Min(0) @Max(MAX_BYTES) Long bytesUp,
       @Min(0) @Max(MAX_BYTES) Long bytesDown,
-      @Valid Net net) {
+      @Valid Net net,
+      @Valid Music music) {
     public RxSummary(List<RxTrack> tracks) {
-      this(tracks, null, null, null, null, null);
+      this(tracks, null, null, null, null, null, null);
     }
 
     public RxSummary(
@@ -137,7 +173,17 @@ public class RxQuality {
         List<TxSwitch> switches,
         Long bytesUp,
         Long bytesDown) {
-      this(tracks, tx, switches, bytesUp, bytesDown, null);
+      this(tracks, tx, switches, bytesUp, bytesDown, null, null);
+    }
+
+    public RxSummary(
+        List<RxTrack> tracks,
+        List<TxTrack> tx,
+        List<TxSwitch> switches,
+        Long bytesUp,
+        Long bytesDown,
+        Net net) {
+      this(tracks, tx, switches, bytesUp, bytesDown, net, null);
     }
   }
 
@@ -208,6 +254,38 @@ public class RxQuality {
             .tag("reason", change.reason())
             .register(registry)
             .increment();
+    if (summary.music() != null) music(summary.music());
+  }
+
+  /**
+   * Музыка: сводка по способу (доля слушателей — отношение {@code local} к {@code live}),
+   * расхождение — только у файла по часам (у живой дорожки сравнивать не с чем), подгрузки и
+   * причина отката. Причина считается в каждой сводке, пока слушатель на живой дорожке, — те же
+   * окна, что у {@code mode=live}.
+   */
+  private void music(Music music) {
+    Counter.builder("cord.music.playback.reports")
+        .description("Сводки слушателей музыки по способу: файл по общим часам или живая дорожка")
+        .tag("mode", music.mode())
+        .register(registry)
+        .increment();
+    if ("local".equals(music.mode()) && music.driftMs() != null)
+      DistributionSummary.builder("cord.music.drift.ms")
+          .description("Медиана расхождения места музыки с общими часами за окно, мс")
+          .serviceLevelObjectives(5, 10, 15, 25, 40, 80, 150, 250)
+          .register(registry)
+          .record(music.driftMs());
+    if (music.stalls() != null && music.stalls() > 0)
+      Counter.builder("cord.music.stalls")
+          .description("Остановки музыки на подгрузку файла")
+          .register(registry)
+          .increment(music.stalls());
+    if (music.fallback() != null)
+      Counter.builder("cord.music.fallback")
+          .description("Сводки, где музыка ушла на живую дорожку, по причине")
+          .tag("reason", music.fallback())
+          .register(registry)
+          .increment();
   }
 
   private void limited(String source, String reason, double seconds) {

@@ -788,7 +788,11 @@ class ActivityTest {
             "from",
             "to",
             // Место ошибки клиента (`ClientErrors`): перечисление экранов.
-            "place");
+            "place",
+            // Как слушатель играет музыку (`RxQuality.Music`): local или live. Причина отката —
+            // под `reason`. Метр есть, только если сводку с музыкой прислал тест того же контекста
+            // (`ReliabilityTest`), — та же история, что у `source`/`codec` выше.
+            "mode");
     var cord =
         registry.getMeters().stream().filter(m -> m.getId().getName().startsWith("cord.")).toList();
     assertThat(cord).isNotEmpty();

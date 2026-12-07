@@ -1826,6 +1826,14 @@ export interface components {
             /** @enum {string} */
             status?: "NEW" | "OPEN" | "WAITING" | "DONE" | "ARCHIVED";
         };
+        Music: {
+            /** Format: int32 */
+            driftMs?: number;
+            fallback?: string;
+            mode: string;
+            /** Format: int32 */
+            stalls?: number;
+        };
         Net: {
             /** Format: int32 */
             freezes?: number;
@@ -2164,6 +2172,7 @@ export interface components {
             bytesDown?: number;
             /** Format: int64 */
             bytesUp?: number;
+            music?: components["schemas"]["Music"];
             net?: components["schemas"]["Net"];
             switches?: components["schemas"]["TxSwitch"][];
             tracks: components["schemas"]["RxTrack"][];

@@ -372,6 +372,89 @@ class ReliabilityTest {
   }
 
   /**
+   * Музыка в сводке (план «музыка по общим часам», задача 9): способ воспроизведения, расхождение с
+   * часами, подгрузки и причина отката — в метры. Способ или причина не из перечисления — {@code
+   * 400} всей сводке, как чужой класс дорожки или источник отдачи; сводка без {@code music}
+   * (прежний веб) проходит, как в {@link #receiveSummariesBecomeMetersAndAreRateLimited}.
+   */
+  @Test
+  void musicInTheSummaryBecomesMetersAndUnknownWordsAreRefused() throws Exception {
+    java.util.function.Function<String, org.springframework.test.web.servlet.ResultActions> send =
+        body -> {
+          // У каждой сводки свой вход: окно пропуска — одна сводка в восемь секунд.
+          var host = host();
+          try {
+            return mvc.perform(
+                post("/api/v1/rooms/" + host.roomId() + "/quality")
+                    .header("Authorization", "Bearer " + host.credential())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body));
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        };
+    java.util.function.Function<String[], Double> count =
+        tags -> {
+          var counter =
+              registry
+                  .find(tags[0])
+                  .tags(java.util.Arrays.copyOfRange(tags, 1, tags.length))
+                  .counter();
+          return counter == null ? 0 : counter.count();
+        };
+    var local = new String[] {"cord.music.playback.reports", "mode", "local"};
+    var live = new String[] {"cord.music.playback.reports", "mode", "live"};
+    var noUrl = new String[] {"cord.music.fallback", "reason", "no-url"};
+    var stalls = new String[] {"cord.music.stalls"};
+    var before = java.util.stream.Stream.of(local, live, noUrl, stalls).map(count).toList();
+    var drift = registry.find("cord.music.drift.ms").summary();
+    var drifts = drift == null ? 0 : drift.count();
+
+    send.apply(
+            """
+            {"tracks":[],"music":{"mode":"local","driftMs":12,"stalls":2}}
+            """)
+        .andExpect(status().isNoContent());
+    send.apply(
+            """
+            {"tracks":[],"music":{"mode":"live","stalls":0,"fallback":"no-url"}}
+            """)
+        .andExpect(status().isNoContent());
+    assertThat(count.apply(local)).isEqualTo(before.get(0) + 1);
+    assertThat(count.apply(live)).isEqualTo(before.get(1) + 1);
+    assertThat(count.apply(noUrl)).isEqualTo(before.get(2) + 1);
+    assertThat(count.apply(stalls)).isEqualTo(before.get(3) + 2);
+    assertThat(registry.get("cord.music.drift.ms").summary().count()).isEqualTo(drifts + 1);
+
+    // Способ или причина не из перечисления — не сводка: приём из неё тоже не считается.
+    var reports = registry.counter("cord.rx.reports").count();
+    send.apply(
+            """
+            {"tracks":[],"music":{"mode":"radio","stalls":0}}
+            """)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    send.apply(
+            """
+            {"tracks":[],"music":{"mode":"live","stalls":0,"fallback":"Иван"}}
+            """)
+        .andExpect(status().isBadRequest());
+    send.apply(
+            """
+            {"tracks":[],"music":{"mode":"local","driftMs":-1,"stalls":0}}
+            """)
+        .andExpect(status().isBadRequest());
+    assertThat(registry.counter("cord.rx.reports").count()).isEqualTo(reports);
+
+    registry.getMeters().stream()
+        .filter(m -> m.getId().getName().startsWith("cord.music."))
+        .forEach(
+            m ->
+                assertThat(m.getId().getTags())
+                    .allSatisfy(tag -> assertThat(tag.getKey()).isIn("mode", "reason")));
+  }
+
+  /**
    * Служебная комната куратора ядру неизвестна: её вебхуки пропускаются, а не считаются отказами.
    */
   @Test
