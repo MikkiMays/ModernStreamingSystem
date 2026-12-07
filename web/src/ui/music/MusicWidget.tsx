@@ -13,7 +13,7 @@ import { MusicSearch } from '../MusicSearch';
 import { MusicUpload } from '../MusicUpload';
 import { platformTiles, type MusicPlatform } from '../music-platforms';
 import { PlatformTabs } from '../PlatformPicker';
-import { useStore } from '../primitives';
+import { useStore, useStoreValue } from '../primitives';
 import { YandexIntegration, useYandexAccount } from '../YandexIntegration';
 import type { MusicControl } from './useMusic';
 
@@ -43,11 +43,13 @@ export function MusicWidget({ meeting, music }: { meeting: Meeting; music: Music
 
 /**
  * Как этот слушатель слышит музыку: с устройства или живой дорожкой бота (`MediaSession.musicMode`) и
- * подгружается ли файл (`MediaSession.music`). Плееру и мини-плееру — подпись, эквалайзер и игла.
+ * подгружается ли файл (`MediaSession.music`). Плееру и мини-плееру — подпись, эквалайзер и игла. Из состояния
+ * плеера — только подгрузка: расхождение и запас он обновляет каждый такт, и поиск с очередью перерисовывались бы
+ * четыре раза в секунду.
  */
 export function useHearing(meeting: Meeting): MusicHearing {
   const mode = useStore(meeting.media.musicMode);
-  const { buffering } = useStore(meeting.media.music.state);
+  const buffering = useStoreValue(meeting.media.music.state, (player) => player.buffering);
   return { mode, buffering };
 }
 

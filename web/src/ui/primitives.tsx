@@ -32,6 +32,14 @@ export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 /**
+ * Часть хранилища: перерисовка — только когда меняется она, а не что-то рядом. `select` отдаёт простое значение
+ * (флаг, число, строку): новый объект на каждый вызов перерисовывал бы всегда.
+ */
+export function useStoreValue<T, U>(store: Store<T>, select: (value: T) => U): U {
+  const read = () => select(store.get());
+  return useSyncExternalStore(store.subscribe, read, read);
+}
+/**
  * Отвечает ли устройство на этот запрос вёрстки прямо сейчас.
  *
  * Для случаев, где одним CSS не обойтись: на телефоне часть кнопок не прячется, а переезжает

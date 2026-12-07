@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Profiler } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Snapshot } from '../../api/types';
@@ -348,6 +349,32 @@ describe('мини-плеер', () => {
     expect(within(widget).getByRole('button', { name: 'Продолжить музыку' })).toBeInTheDocument();
     expect(needle()).toBeGreaterThanOrEqual(35);
     expect(needle()).toBeLessThan(36);
+  });
+
+  /*
+    Плеер с устройства обновляет своё состояние каждый такт (расхождение, запас — четыре раза в секунду). Виджету
+    и полосе из него нужна только подгрузка: иначе поиск и очередь перерисовывались бы четыре раза в секунду.
+  */
+  it('расхождение и запас плеера с устройства не перерисовывают ни полосу, ни виджет; подгрузка — перерисовывает', async () => {
+    serve();
+    const room = withMusic({ mode: 'local' });
+    let commits = 0;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Profiler id="music" onRender={() => commits++}>
+        <QueryClientProvider client={client}>
+          <StageOverlay meeting={room} onOpenServices={vi.fn()} />
+        </QueryClientProvider>
+      </Profiler>,
+    );
+    await openWidget();
+    const player = playerOf(room);
+    const before = commits;
+    act(() => player.set({ ...player.get(), driftMs: 5, driftAvgMs: 4, aheadS: 20, stalls: 1 }));
+    expect(commits).toBe(before);
+    act(() => player.set({ ...player.get(), buffering: true }));
+    expect(commits).toBeGreaterThan(before);
+    expect(screen.getByRole('group', { name: 'Мини-плеер' })).toHaveTextContent('Подгружается');
   });
 
   it('ползунок громкости в виджете — громкость бота музыки у этого слушателя, как у живой дорожки', async () => {
