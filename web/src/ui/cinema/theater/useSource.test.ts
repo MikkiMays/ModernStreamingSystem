@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Watch } from '../../../api/types';
 import type { CinemaApi, CinemaSource } from '../../../core/cinema';
 import { ApiError } from '../../../api/client';
-import { useSource } from './useSource';
+import { REOPEN_WINDOW_MS, useSource } from './useSource';
 
 const NOW = 1_790_000_000_000;
 
@@ -364,6 +364,71 @@ describe('useSource: эфир — тем же сеансом площадки', 
     });
   });
 
+  /*
+    Многочасовой эфир переживает не один отказ подписи (сон ноутбука, перезапуск службы). Счёт «тем же сеансом,
+    потом новым» — на цикл обновления, а не на весь просмотр: иначе второй отказ за вечер сразу просил бы новый
+    сеанс — новый преролл всей комнате, — а третий и вовсе отдавал бы отказ движку.
+  */
+  it('every renewal cycle of a live stream starts with the same session again', async () => {
+    const { hook, resolve } = setup(live(), channel);
+    await flush();
+    resolve.mockResolvedValue(live({ url: '/cinema/playlist?sig=live-2' }));
+    const asked = (refresh: boolean) =>
+      expect(resolve).toHaveBeenLastCalledWith('twitch', 'somechannel', 'channel', {
+        adaptive: true,
+        refresh,
+        signal: expect.any(AbortSignal),
+      });
+    await act(async () => void hook.result.current.expired());
+    asked(false);
+    // Обновление удалось: поток снова играет.
+    act(() => hook.result.current.setStatus('ready'));
+    // Через час — снова отказ: новый цикл, и первая попытка в нём — снова тем же сеансом.
+    await act(async () => void hook.result.current.expired());
+    expect(resolve).toHaveBeenCalledTimes(3);
+    asked(false);
+    // Не помогло (поток так и не заиграл) — вторая подряд уже новым сеансом, третья — дело движка.
+    await act(async () => void hook.result.current.expired());
+    expect(resolve).toHaveBeenCalledTimes(4);
+    asked(true);
+    expect(hook.result.current.expired()).toBe(false);
+    expect(resolve).toHaveBeenCalledTimes(4);
+  });
+
+  it('reopens: two in the window, the third is refused; after the window the first keeps the session again', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { hook, resolve } = setup(live(), channel);
+    await flush();
+    let taken = false;
+    act(() => {
+      taken = hook.result.current.recover(true);
+    });
+    expect(taken).toBe(true);
+    const renewed = live({ url: '/cinema/playlist?sig=live-2' });
+    resolve.mockResolvedValueOnce(renewed);
+    await act(async () => {
+      taken = hook.result.current.recover(true);
+    });
+    expect(taken).toBe(true);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    // Третье переоткрытие в окне — отказ: поток, который не играет и после двух, — честный отказ, а не круг.
+    act(() => {
+      taken = hook.result.current.recover(true);
+    });
+    expect(taken).toBe(false);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.source).toBe(renewed);
+    // Окно прошло — счёт заново, и первое переоткрытие у Twitch снова идёт тем же сеансом (тот же адрес).
+    vi.setSystemTime(NOW + REOPEN_WINDOW_MS);
+    act(() => {
+      taken = hook.result.current.recover(true);
+    });
+    expect(taken).toBe(true);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.source).not.toBe(renewed);
+    expect(hook.result.current.source).toEqual(renewed);
+  });
+
   it('first reopen of a live stream reuses the address, the second asks a new session', async () => {
     const opened = live();
     const { hook, resolve, renewed } = setup(opened, channel);
@@ -422,6 +487,24 @@ describe('useSource: эфир — тем же сеансом площадки', 
         refresh: true,
         signal: expect.any(AbortSignal),
       });
+    });
+
+    it('403/410: two renewals for the whole viewing, even after playback recovered', async () => {
+      const { hook, resolve } = setup(youtube(), stream);
+      await flush();
+      resolve.mockResolvedValue(youtube({ url: '/cinema/playlist?sig=2' }));
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await act(async () => void hook.result.current.expired());
+        act(() => hook.result.current.setStatus('ready'));
+      }
+      expect(resolve).toHaveBeenCalledTimes(3);
+      expect(resolve).toHaveBeenLastCalledWith('youtube', 'UCstream', 'channel', {
+        adaptive: true,
+        refresh: true,
+        signal: expect.any(AbortSignal),
+      });
+      expect(hook.result.current.expired()).toBe(false);
+      expect(resolve).toHaveBeenCalledTimes(3);
     });
 
     it('first reopen asks a new address at once', async () => {
