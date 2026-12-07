@@ -9,7 +9,8 @@
 не считается.
 
 Издатель идёт по часам на `PUBLISHER_LEAD_MS` вперёд — столько его звук идёт до уха слушателя живой
-дорожки — и на свежей команде стартует за столько же до `anchor` (итоговый обзор ветки, C1).
+дорожки — и на свежей команде стартует за столько же до `anchor` (итоговый обзор ветки, C1 и C2). Пока
+бот входит в комнату, часов нет.
 """
 
 import asyncio
@@ -136,6 +137,8 @@ class ClockTests(Fixture):
         self.music.prepare = prepared
         with at(T):
             await self.music.enable(ROOM, str(uuid.uuid4()))
+            # Цикл воспроизведения здесь не идёт (`Fixture`): вход бота в комнату — его шаг, сказанный вслух.
+            self.music.entered(ROOM)
 
     def song(self, title, duration=300.0, created=None):
         # Срок трека и пропуска — по настоящим часам (адрес подписывает `app.now`), если тест не про срок.
@@ -363,17 +366,81 @@ class ClockTests(Fixture):
         self.assertEqual(self.store.public(ROOM)["clock"]["anchor"], T + 3500)
         with at(T + 3000):
             self.assertIsNone((await self.music.disable(ROOM))["clock"])
+        # Включили снова: пока бот входит, часов нет; вошёл — часы от момента входа.
         with at(T + 4000):
             public = await self.music.enable(ROOM, str(uuid.uuid4()))
-        self.assertEqual((public["clock"]["trackId"], public["clock"]["anchor"]), (two["id"], T + 5500))
-        # Перезапуск службы (`Music.resume`): музыку возвращают, а не включают — часы идут как шли.
+        self.assertIsNone(public["clock"])
+        with at(T + 6000):
+            self.music.entered(ROOM)
+        clock = self.store.public(ROOM)["clock"]
+        self.assertEqual((clock["trackId"], clock["anchor"]), (two["id"], T + 7500))
+
+    async def test_a_restarted_service_resumes_from_the_saved_place_once_the_bot_is_in(self):
+        """Перезапуск службы (`Music.resume`): бот выходит и входит снова. Пока он входит, часов нет —
+        живая дорожка молчит, и слушателям с файлом незачем уходить вперёд; вошёл — новая эпоха с места,
+        где музыку оставил издатель (его последний отчёт), `anchor` — после входа. Раньше часы шли как
+        шли, и живая дорожка теряла и простой службы, и вход бота."""
+        (one,) = await self.queue("One")
         state = self.store.get(ROOM)
-        state.update(enabled=False, admission=None)
+        state["position"] = 42.0
+        self.store.save(state, changed=False)
+        epoch = state["epoch"]
+        # Служба остановилась (`run` ушёл с флажком «вернуть»): бота во встрече нет.
+        state = self.store.get(ROOM)
+        state.update(admission=None, participantId=None, status="disabled")
         self.store.save(state)
-        self.assertIsNone(self.store.public(ROOM)["clock"])
         with at(T + 90_000):
-            public = await self.music.enable(ROOM, str(uuid.uuid4()), resumed=True)
-        self.assertEqual((public["clock"]["trackId"], public["clock"]["anchor"]), (two["id"], T + 5500))
+            await self.music.resume(ROOM)
+        public = self.store.public(ROOM)
+        self.assertEqual((public["enabled"], public["status"], public["clock"]), (True, "connecting", None))
+        with at(T + 93_000):
+            self.music.entered(ROOM)
+        clock = self.clock()
+        self.assertEqual(
+            (clock["trackId"], clock["position"], clock["anchor"], clock["paused"]), (one["id"], 42.0, T + 94_500, False)
+        )
+        self.assertEqual(self.store.get(ROOM)["epoch"], epoch + 1)
+
+    async def test_a_paused_room_keeps_its_clock_through_the_bot_entering(self):
+        """На паузе ждать некого: вошёл бот — часы те же, эпоха та же."""
+        await self.queue("One")
+        with at(T + 10_000):
+            await self.send("pause")
+        before, epoch = self.clock(), self.store.get(ROOM)["epoch"]
+        state = self.store.get(ROOM)
+        state.update(admission=None, participantId=None)
+        self.store.save(state)
+        with at(T + 90_000):
+            await self.music.resume(ROOM)
+        self.assertIsNone(self.store.public(ROOM)["clock"])
+        self.assertTrue(self.store.public(ROOM)["paused"])
+        with at(T + 93_000):
+            self.music.entered(ROOM)
+        self.assertEqual((self.clock(), self.store.get(ROOM)["epoch"]), (before, epoch))
+        self.assertEqual(self.store.public(ROOM)["clock"]["paused"], True)
+
+    async def test_commands_while_the_bot_enters_keep_the_place(self):
+        """Пока бот входит, музыка не идёт ни у кого: пауза и «играть» берут сохранённое место, а не часы,
+        которые никто не слышал."""
+        await self.queue("One")
+        with at(T + 30_000):
+            await self.send("seek", position=20)
+        state = self.store.get(ROOM)
+        state.update(admission=None, participantId=None)
+        self.store.save(state)
+        with at(T + 90_000):
+            await self.music.resume(ROOM)
+        with at(T + 95_000):
+            await self.send("pause")
+        self.assertEqual(self.store.get(ROOM)["position"], 20.0)
+        with at(T + 99_000):
+            await self.send("play")
+        self.assertEqual(self.store.get(ROOM)["position"], 20.0)
+        self.assertIsNone(self.store.public(ROOM)["clock"])
+        with at(T + 100_000):
+            self.music.entered(ROOM)
+        clock = self.clock()
+        self.assertEqual((clock["position"], clock["anchor"], clock["paused"]), (20.0, T + 101_500, False))
 
     async def test_clock_survives_a_service_restart(self):
         await self.queue("One")
@@ -446,7 +513,7 @@ class ClockTests(Fixture):
         former = ["roomId", "enabled", "paused", "position", "revision", "status", "error", "participantId"]
         former += ["repeat", "previous", "queue"]
         self.assertEqual(sorted(body), sorted(former + ["clock"]))
-        self.assertEqual((body["paused"], body["position"], body["status"]), (False, 0.0, "connecting"))
+        self.assertEqual((body["paused"], body["position"], body["status"]), (False, 0.0, "idle"))
         self.assertEqual(
             sorted(body["queue"][0]), ["addedBy", "artist", "cover", "duration", "id", "source", "title"]
         )
@@ -542,6 +609,7 @@ class LongPollTests(Fixture):
         await super().asyncSetUp()
         self.music.prepare = prepared
         await self.music.enable(ROOM, str(uuid.uuid4()))
+        self.music.entered(ROOM)
         await self.music.enqueue(ROOM, track(self.store, "One") | {"duration": 300.0})
 
     def poll(self, after, wait, member=HOST):
@@ -781,9 +849,9 @@ class Stage(Fixture):
                 task = player.tasks[ROOM]
             else:
                 task = asyncio.create_task(player.run(ROOM))
-                # Издатель поднят: эпоха и часы те, по которым он будет играть.
+                # Бот входит в комнату: до этого часов нет, после — новая эпоха с того же места.
                 for _ in range(300):
-                    if instances:
+                    if instances and not self.store.get(ROOM).get("entering"):
                         break
                     await asyncio.sleep(0.01)
             try:
@@ -878,7 +946,8 @@ class PhaseTests(Stage):
     дорожки примерно через `PUBLISHER_LEAD_MS` (запуск ffmpeg, сеть, буфер слушателя) — поэтому издатель
     идёт по часам на столько вперёд, а на свежей команде получает `play` за столько же до `anchor`: живая
     дорожка и файл звучат вместе. Пауза наступает у всех через `PAUSE_LEAD_MS` = `PUBLISHER_LEAD_MS` — там,
-    куда издатель успел дойти, поэтому «играть» после неё ничего не повторяет.
+    куда издатель успел дойти, поэтому «играть» после неё ничего не повторяет. Пока бот входит в комнату,
+    часов нет, а после входа трек начинается с того места, где стоял, — живая дорожка ничего не теряет.
 
     Время службы здесь стоит, пока тест его не сдвинет (`ticking`); издатель подменный и звучит в момент
     команды — его «отправленное» место считается от `play`.
@@ -888,6 +957,15 @@ class PhaseTests(Stage):
         """Издателю за это время не отправили нового `play`."""
         await asyncio.sleep(0.2)
         self.assertEqual(len(stage.plays), plays, stage.plays)
+
+    async def appeared(self):
+        """Часы снова есть в состоянии (бот вошёл) — их публичный вид."""
+        for _ in range(300):
+            clock = self.store.public(ROOM)["clock"]
+            if clock is not None:
+                return clock
+            await asyncio.sleep(0.01)
+        self.fail("часы так и не появились")
 
     async def test_a_fresh_command_reaches_the_publisher_a_lead_before_the_anchor(self):
         """(в) Свежая команда: издатель молчит до `anchor − PUBLISHER_LEAD_MS` и стартует с места команды."""
@@ -946,6 +1024,65 @@ class PhaseTests(Stage):
                 second = await stage.played(2)
                 self.assertAlmostEqual(second[1], sent, delta=0.1)
                 self.assertAlmostEqual(self.store.get(ROOM)["clock"]["position"], sent, delta=0.1)
+
+    async def test_music_enabled_with_a_queue_starts_from_the_top_once_the_bot_is_in(self):
+        """(б) Музыку включили с треком в очереди, бот входил три секунды. Раньше часы ставились при
+        включении, и издатель «ради фазы» начинал с третьей секунды (при медленном входе — с середины
+        трека или сразу `finished`). Теперь, пока бот входит, часов нет; вошёл — новая эпоха с того же
+        места, `anchor` — после входа."""
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(url):
+            entered.set()
+            await release.wait()
+
+        with ticking(T) as clock:
+            async with self.stage(enable=True, start=slow) as stage:
+                await asyncio.wait_for(entered.wait(), 3)
+                public = self.store.public(ROOM)
+                self.assertEqual((public["enabled"], public["status"], public["clock"]), (True, "connecting", None))
+                # Долгий опрос дождётся часов: их появление — смена состояния.
+                waiting = asyncio.create_task(self.store.changed(ROOM, self.store.revision(ROOM), 5))
+                await asyncio.sleep(0.05)
+                self.assertFalse(waiting.done())
+                clock.moment = T + 3000
+                release.set()
+                shown = await self.appeared()
+                await asyncio.wait_for(waiting, 1)
+                self.assertEqual(
+                    (shown["trackId"], shown["position"], shown["anchor"], shown["paused"]),
+                    (stage.one["id"], 0.0, T + 4500, False),
+                )
+                await self.quiet(stage)
+                clock.moment = T + 4500 - playback.PUBLISHER_LEAD_MS
+                first = await stage.played(1)
+                self.assertEqual(
+                    (first[0], first[1], first[2], first[3]),
+                    (stage.one["file"], 0.0, self.store.get(ROOM)["epoch"], T + 3600),
+                )
+
+    async def test_a_track_queued_while_the_bot_enters_waits_for_it(self):
+        """Музыку включили с пустой очередью и, пока бот входит, поставили трек: он тоже ждёт бота."""
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(url):
+            entered.set()
+            await release.wait()
+
+        with ticking(T) as clock:
+            async with self.stage(enable=True, start=slow, queue=False) as stage:
+                await asyncio.wait_for(entered.wait(), 3)
+                clock.moment = T + 1000
+                public = await self.music.enqueue(ROOM, stage.one)
+                self.assertEqual((public["status"], public["clock"]), ("connecting", None))
+                clock.moment = T + 5000
+                release.set()
+                shown = await self.appeared()
+                self.assertEqual((shown["trackId"], shown["position"], shown["anchor"]), (stage.one["id"], 0.0, T + 6500))
+                await self.quiet(stage)
+                clock.moment = T + 6500 - playback.PUBLISHER_LEAD_MS
+                first = await stage.played(1)
+                self.assertEqual((first[1], first[3]), (0.0, T + 5600))
 
     async def test_a_publisher_brought_back_mid_track_starts_a_lead_ahead_of_the_clock(self):
         """(г) Издатель упал посреди трека и поднят заново: с места, которое часы покажут через

@@ -321,10 +321,15 @@ def expected(clock: dict, at: int) -> float:
 def _current(state: dict) -> dict | None:
     """Часы состояния, если они про то, что сейчас первое в очереди, и этой эпохи; иначе `None`.
 
-    `None` — запись прежнего выпуска (часов ещё нет) или очередь пуста: тогда место — `state["position"]`.
+    `None` — запись прежнего выпуска (часов ещё нет), очередь пуста или бот ещё входит в комнату
+    (`entering`): тогда место — `state["position"]`. Пока бот входит, музыку не слышит никто — часам,
+    поставленным до входа, идти незачем (итоговый обзор ветки, C2): вошёл — новая эпоха с этого места
+    (`Music.entered`).
     """
     clock = state.get("clock")
     queue = state["queue"]
+    if state.get("entering"):
+        return None
     if not clock or not queue or clock["trackId"] != queue[0]["id"] or clock["epoch"] != state["epoch"]:
         return None
     return clock
@@ -387,7 +392,8 @@ def view(state: dict, url_for) -> dict | None:
     """Часы для слушателя — или `None`, когда играть по ним нечего.
 
     `None`: музыка не во встрече (`enabled` снимают и без смены эпохи), очередь пуста, часы не про первый
-    трек. `url` — адрес файла с пропуском (`url_for(track)`), `None` — файла нет: слушать живую дорожку,
+    трек, бот ещё входит в комнату (`entering`: часы появятся новой эпохой после входа, `Music.entered`).
+    `url` — адрес файла с пропуском (`url_for(track)`), `None` — файла нет: слушать живую дорожку,
     часы при этом те же. `next` — следующий трек с файлом, чтобы подгрузить заранее. Эпоха — служебная.
     """
     clock = _current(state) if state["enabled"] else None

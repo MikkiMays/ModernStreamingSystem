@@ -184,6 +184,7 @@ class Music:
             self.store.save(state)
             admission = await self.core.add_music(room_id, pending_id)
             state = self.store.get(room_id)
+            # Бот входит в комнату: до его входа часов нет (`entering`, `Music.entered`).
             state.update(
                 enabled=True,
                 status="connecting",
@@ -192,6 +193,7 @@ class Music:
                 participantId=admission["participantId"],
                 lastHumanAt=now(),
                 pendingCommandId=None,
+                entering=True,
             )
             if not resumed:
                 state.update(paused=False, epoch=state["epoch"] + 1)
@@ -433,6 +435,24 @@ class Music:
                     break
         state["position"] = 0.0
 
+    def entered(self, room_id: str) -> None:
+        """
+        Издатель вошёл в комнату (`ready`). Пока он входил — после включения музыки, перезапуска службы, с
+        треком, поставленным в пустую очередь, — часов не было (`entering`): живая дорожка молчала, и слушать
+        по часам было нечего. Теперь — новая эпоха с того же места (`position`: место включения, команды или
+        последнего отчёта издателя до перезапуска), `anchor` — через `LEAD_MS` от входа: трек начинается
+        там, где стоял, а не на время входа дальше (итоговый обзор ветки, C2: при медленном входе с повторами
+        терялись десятки секунд, а трек короче входа пропадал целиком). На паузе и без очереди ждать
+        некого: часы те же.
+        """
+        state = self.store.get(room_id)
+        state.update(status="idle", error=None)
+        if state.get("entering"):
+            state["entering"] = False
+            if state["queue"] and not state["paused"]:
+                state["epoch"] += 1
+        self.store.save(state)
+
     def finished(self, latest: dict) -> None:
         """Издатель доиграл первый трек: он уходит из очереди в историю «назад» (с повтором — и в конец)."""
         done = latest["queue"].pop(0)
@@ -459,6 +479,11 @@ class Music:
         retired: set[asyncio.Task] = set()
         try:
             state = self.store.get(room_id)
+            # Бот входит в комнату — и после `enable`, и после перезапуска службы с ботом, оставшимся во
+            # встрече (`resume`): пока он не вошёл, часов нет (`entered`).
+            if not state.get("entering"):
+                state["entering"] = True
+                self.store.save(state)
             admission = state["admission"]
             try:
                 token = await self.core.request(
@@ -492,9 +517,7 @@ class Music:
             url = self.publisher_url(token)
             publisher = await self.start_publisher(token["token"], url)
             link = Link(publisher)
-            state = self.store.get(room_id)
-            state.update(status="idle", error=None)
-            self.store.save(state)
+            self.entered(room_id)
             watcher = asyncio.create_task(self.watch(room_id, admission, link))
             playing: tuple[str, int] | None = None
             # Выравнивание издателя по общим часам (`ALIGN_*`): когда ему отправлен последний `play`,
