@@ -59,6 +59,7 @@ vi.mock('../media/diagnostics', () => ({
 
 import Diagnostics from './Diagnostics';
 import type { MusicPlayerState } from '../media/music-player';
+import { nodeProbe } from '../media/node-probe';
 
 /** Плеер музыки с устройства молчит. */
 const PLAYER: MusicPlayerState = {
@@ -71,7 +72,6 @@ const PLAYER: MusicPlayerState = {
   stalls: 0,
   aheadS: 0,
 };
-import { nodeProbe } from '../media/node-probe';
 
 afterEach(cleanup);
 
