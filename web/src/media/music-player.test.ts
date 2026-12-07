@@ -11,6 +11,8 @@ import {
   RESYNC_RETRY_MS,
   RETRY_DELAY_MS,
   RETRY_FORGET_MS,
+  STALL_BURST,
+  STALL_BURST_MS,
   STALL_FALLBACK_MS,
   SYNC_TICK_MS,
   TAIL_GRACE_S,
@@ -538,6 +540,25 @@ describe('цикл синхронизации', () => {
     expect(state().aheadS).toBe(0);
   });
 
+  it('такт меняет состояние одним обновлением', () => {
+    const { player, start } = rig();
+    const el = start();
+    let updates = 0;
+    player.state.subscribe(() => updates++);
+    for (const [drift, ahead] of [
+      [0.03, 20],
+      [0.01, 30],
+    ] as const) {
+      el.playbackRate = 1;
+      el.at(expected(CLOCK) + LATENCY + drift);
+      el.ahead = ahead;
+      updates = 0;
+      run(SYNC_TICK_MS);
+      expect(player.state.get().aheadS).toBe(ahead);
+      expect(updates).toBe(1);
+    }
+  });
+
   it('задержка вывода: сумма outputLatency и baseLatency, а чего браузер не сообщил — ноль', () => {
     const { ctx, start } = rig();
     const el = start();
@@ -794,13 +815,15 @@ describe('подгрузка', () => {
     const el = start();
     run(2000);
     el.starve();
-    run(3000);
+    run(3000 + 100);
     expect(el.seeks).toEqual([]);
+    // Звук пошёл с того места, где встал, — на общее место сразу по `playing`, а не на ближайшем такте.
     el.feed();
-    run(SYNC_TICK_MS);
     expect(state()).toMatchObject({ mode: 'local', buffering: false, stalls: 1 });
     expect(el.seeks).toHaveLength(1);
     expect(el.seeks[0]).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST, 9);
+    run(SYNC_TICK_MS);
+    expect(el.seeks).toHaveLength(1);
     // Звук пошёл — отсчёт десяти секунд начинается заново.
     run(SYNC_TICK_MS);
     el.starve();
@@ -880,6 +903,75 @@ describe('подгрузка', () => {
     expect(state().stalls).toBe(0);
   });
 
+  it('ждал данных почти десять секунд и дождался — отсчёт сторожа начинается заново', () => {
+    const { player, audios, events, state } = rig();
+    player.apply(CLOCK);
+    const el = audios[0]!;
+    el.readyState = 1;
+    run(980 + STALL_FALLBACK_MS - 300);
+    expect(events).toEqual([]);
+    // Данные пришли, захват и перемотка на общее место — она идёт полсекунды.
+    el.seekMs = 500;
+    el.feed();
+    expect(events.slice(-2)).toEqual(['onMode:local', 'a0.play']);
+    run(SYNC_TICK_MS * 2);
+    expect(state()).toMatchObject({ mode: 'local', fallback: null });
+  });
+
+  it('опоздавший у конца очереди: трек по часам кончился, пока элемент грузился, — не откат', () => {
+    FakeAudio.startReady = 1;
+    const { player, audios, events, state } = rig();
+    player.apply({ ...CLOCK, position: 195, anchor: now() - 1000 });
+    expect(audios[0]!.count.play).toBe(0);
+    run(STALL_FALLBACK_MS * 3);
+    expect(events).toEqual([]);
+    expect(state()).toMatchObject({ mode: 'live', fallback: null });
+    expect(audios[0]!.src).not.toBe('');
+  });
+
+  it('остановки трижды за минуту — откат, даже если каждая коротка', () => {
+    expect([STALL_BURST, STALL_BURST_MS]).toEqual([3, 60_000]);
+    const { events, start, state } = rig();
+    const el = start();
+    for (let i = 0; i < STALL_BURST - 1; i++) {
+      el.starve();
+      run(1000);
+      el.feed();
+      run(20_000);
+    }
+    expect(state()).toMatchObject({ mode: 'local', stalls: 2 });
+    el.starve();
+    expect(events.slice(-4)).toEqual(['a0.pause', 'a0.unsrc', 'a0.load', 'onMode:live:stalled']);
+    expect(state()).toMatchObject({ mode: 'live', fallback: 'stalled', stalls: 3 });
+  });
+
+  it('после отката по частым остановкам следующий трек считает их заново', () => {
+    const { start, state } = rig();
+    const el = start();
+    for (let i = 0; i < STALL_BURST; i++) {
+      el.starve();
+      run(1000);
+      el.feed();
+      run(10_000);
+    }
+    expect(state().fallback).toBe('stalled');
+    const next = start({ ...CLOCK, trackId: 'b', url: '/b?grant=1.x', anchor: now() + 1500 });
+    next.starve();
+    expect(state()).toMatchObject({ mode: 'local', buffering: true, fallback: null });
+  });
+
+  it('остановки реже трёх в минуту — не откат', () => {
+    const { start, state } = rig();
+    const el = start();
+    for (let i = 0; i < 5; i++) {
+      el.starve();
+      run(1000);
+      el.feed();
+      run(30_000);
+    }
+    expect(state()).toMatchObject({ mode: 'local', fallback: null, stalls: 5 });
+  });
+
   it('к старту элемент так и не готов десять секунд — откат', () => {
     const { player, audios, events, state } = rig();
     player.apply(CLOCK);
@@ -926,7 +1018,9 @@ describe('ошибки элемента', () => {
     });
     player.apply(CLOCK);
     expect(events.filter((line) => line.startsWith('onMode'))).toEqual(['onMode:live:unsupported']);
+    // Адрес уже был присвоен — загрузка прервана, а не только снят адрес.
     expect(audios[0]!.src).toBe('');
+    expect(audios[0]!.count.load).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -1271,6 +1365,23 @@ describe('следующий трек', () => {
     expect(events.filter((line) => line.startsWith('onMode'))).toEqual(['onMode:local']);
   });
 
+  it('контекст не принял подгружаемый элемент — новой попытки на каждом такте нет', () => {
+    const { audios, ctx, events, start, state } = rig();
+    const el = start({ ...CLOCK, position: 169, next });
+    ctx.createMediaElementSource.mockImplementation(() => {
+      throw new DOMException('closed', 'InvalidStateError');
+    });
+    el.at(171);
+    run(SYNC_TICK_MS);
+    expect(audios).toHaveLength(2);
+    expect(audios[1]!.src).toBe('');
+    expect(audios[1]!.count.load).toBe(1);
+    run(5000);
+    expect(audios).toHaveLength(2);
+    expect(state().mode).toBe('local');
+    expect(events.filter((line) => line.startsWith('onMode'))).toEqual(['onMode:local']);
+  });
+
   it('повтор одного трека: тот же файл вторым элементом не грузится', () => {
     const { audios, start } = rig();
     start({ ...CLOCK, position: 175, next: { trackId: 'a', url: '/a?grant=1.x' } });
@@ -1343,6 +1454,44 @@ describe('хвост', () => {
       expect(old.count.pause).toBe(kept ? 0 : 1);
       player.dispose();
     }
+  });
+
+  it('пауза нового трека обрывает хвост прежнего в общий момент паузы', () => {
+    const { player, start } = rig();
+    const old = start();
+    old.at(old.duration - 2.4);
+    const next = second();
+    player.apply(next);
+    player.apply({ ...next, paused: true, anchor: now() + 200 });
+    run(179);
+    expect(old.count.pause).toBe(0);
+    run(1);
+    expect(old.count.pause).toBe(1);
+    expect(old.src).toBe('');
+  });
+
+  it('пауза позже конца хвоста его не продлевает', () => {
+    const { player, start } = rig();
+    const old = start();
+    old.at(old.duration - 2.4);
+    const next = second();
+    player.apply(next);
+    player.apply({ ...next, paused: true, anchor: now() + 2000 });
+    run(1479);
+    expect(old.src).not.toBe('');
+    run(1);
+    expect(old.src).toBe('');
+  });
+
+  it('часы пропали, пока доигрывает хвост, — хвост замолкает вместе с удержанием', () => {
+    const { player, audios, start, state } = rig();
+    const old = start();
+    old.at(old.duration - 2.4);
+    player.apply(second());
+    player.apply(null, true);
+    expect(old.src).toBe('');
+    expect(audios[1]!.paused).toBe(true);
+    expect(state().mode).toBe('local');
   });
 
   it('событие ended не пришло — хвост всё равно освобождается', () => {
@@ -1715,7 +1864,7 @@ describe('сон машины', () => {
 
   it('сверка не удалась — повтор через пять секунд, перемоток по-прежнему нет', async () => {
     const { resync, answers } = resyncer();
-    const { start } = rig({ resync });
+    const { player, start } = rig({ resync });
     const el = start();
     run(SYNC_TICK_MS);
     vi.setSystemTime(Date.now() + 60_000);
@@ -1724,7 +1873,10 @@ describe('сон машины', () => {
     await settle();
     el.at(expected(CLOCK) + 0.4);
     expect(RESYNC_RETRY_MS).toBe(5000);
-    run(RESYNC_RETRY_MS - 1);
+    run(RESYNC_RETRY_MS / 2);
+    // Ответ ленты повтор не торопит.
+    player.apply({ ...CLOCK });
+    run(RESYNC_RETRY_MS / 2 - 1);
     expect(resync).toHaveBeenCalledTimes(1);
     expect(el.seeks).toEqual([]);
     run(1);
@@ -1778,24 +1930,69 @@ describe('сон машины', () => {
     expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
   });
 
-  it('музыку выключили и включили посреди сверки — её запоздалый ответ ничего не значит', async () => {
+  it('музыку выключили и включили посреди сверки — часы под сомнением до её удачи', async () => {
     const { resync, answers } = resyncer();
-    const { player, start } = rig({ resync });
+    const { player, audios, events, start } = rig({ resync });
     start();
     run(SYNC_TICK_MS);
     vi.setSystemTime(Date.now() + 60_000);
     run(SYNC_TICK_MS);
-    player.apply(null);
-    const again = { ...CLOCK, anchor: now() + 1000 };
-    const el = start(again);
     answers[0]!(false);
+    await settle();
+    // Музыку выключили: таймеров не остаётся, в том числе повтора сверки.
+    player.apply(null);
+    expect(vi.getTimerCount()).toBe(0);
+    // Снова включили посреди трека: по непроверенным часам трек не начинается, сверка — сразу.
+    const again = { ...CLOCK, anchor: now() - 1000 };
+    player.apply(again);
+    expect(events.at(-1)).toBe('onMode:live:clock');
+    expect(audios).toHaveLength(1);
+    expect(resync).toHaveBeenCalledTimes(2);
+    // Неудача, пока музыка снова выключена, повтора не ставит; включили — сверка снова.
+    player.apply(null);
+    answers[1]!(false);
     await settle(RESYNC_RETRY_MS * 2);
-    expect(resync).toHaveBeenCalledTimes(1);
-    // Часы не под сомнением: цикл правит расхождение как обычно.
-    el.at(expected(again) + 0.4);
-    const seeks = el.seeks.length;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(resync).toHaveBeenCalledTimes(2);
+    player.apply(again);
+    expect(resync).toHaveBeenCalledTimes(3);
+    expect(events.at(-1)).toBe('onMode:live:clock');
+    // Удалась — трек с общего места.
+    answers[2]!(true);
+    await settle();
+    expect(events.slice(-2)).toEqual(['onMode:local', 'a1.play']);
+    expect(audios[1]!.seeks.at(-1)).toBeCloseTo(expected(again) + LATENCY + SEEK_COST, 9);
+  });
+
+  it('при непроверенных часах подстройка скоростью снята: ни 2 % ухода, пока сверка не удалась', () => {
+    const { resync } = resyncer();
+    const { start } = rig({ resync });
+    const el = start();
+    el.at(expected(CLOCK) + LATENCY + 0.03);
     run(SYNC_TICK_MS);
-    expect(el.seeks.length).toBe(seeks + 1);
+    expect(el.playbackRate).toBeCloseTo(0.985, 6);
+    vi.setSystemTime(Date.now() + 60_000);
+    run(SYNC_TICK_MS);
+    expect(resync).toHaveBeenCalledTimes(1);
+    expect(el.playbackRate).toBe(1);
+  });
+
+  it('таймер старта при непроверенных часах — звук только после сверки', async () => {
+    const { resync, answers } = resyncer();
+    const { player, audios, events } = rig({ resync });
+    player.apply(CLOCK);
+    const el = audios[0]!;
+    run(SYNC_TICK_MS);
+    vi.setSystemTime(Date.now() + 60_000);
+    run(SYNC_TICK_MS);
+    expect(resync).toHaveBeenCalledTimes(1);
+    run(1000);
+    expect(el.count.play).toBe(0);
+    expect(events).toEqual([]);
+    answers[0]!(true);
+    await settle();
+    expect(events).toEqual(['onMode:local', 'a0.play']);
+    expect(el.seeks.at(-1)).toBeCloseTo(expected(CLOCK) + LATENCY + SEEK_COST, 9);
   });
 
   /**
@@ -1882,6 +2079,21 @@ describe('сон машины', () => {
     await settle(RESYNC_RETRY_MS * 2);
     expect(resync).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('dispose, когда повтор неудачной сверки назначен, — повтора нет', async () => {
+    const { resync, answers } = resyncer();
+    const { player, start } = rig({ resync });
+    start();
+    run(SYNC_TICK_MS);
+    vi.setSystemTime(Date.now() + 60_000);
+    run(SYNC_TICK_MS);
+    answers[0]!(false);
+    await settle();
+    player.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await settle(RESYNC_RETRY_MS * 2);
+    expect(resync).toHaveBeenCalledTimes(1);
   });
 });
 

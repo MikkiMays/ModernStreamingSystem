@@ -19,6 +19,12 @@ export const PRELOAD_BEFORE_END_S = 30;
 /** Столько подряд должен звучать, а не звучит — откат на живую дорожку. */
 export const STALL_FALLBACK_MS = 10_000;
 /**
+ * Столько остановок на подгрузку за `STALL_BURST_MS` — тоже откат: канал чуть медленнее файла даёт короткие
+ * остановки бесконечно, и сторож их не видит.
+ */
+export const STALL_BURST = 3;
+export const STALL_BURST_MS = 60_000;
+/**
  * Хвост: издатель сообщает о конце трека раньше, чем локальный элемент доиграет (он стартовал позже
  * на `LEAD_MS` службы). Если до конца файла осталось не больше этого — трек доигрывает, а не обрывается.
  */
@@ -174,6 +180,8 @@ export class MusicPlayer {
   private current: Deck | null = null;
   private preload: Deck | null = null;
   private tail: Deck | null = null;
+  /** Когда хвост замолкнет (`performance.now()`). */
+  private tailUntil = 0;
   /** Элемент, у которого спросили о формате: станет первым треком. */
   private spare: HTMLAudioElement | null = null;
   private gain: GainNode | null = null;
@@ -201,6 +209,8 @@ export class MusicPlayer {
   private feedLost = false;
   /** Часам службы веры нет до конца сверки. */
   private suspect = false;
+  /** Сверка идёт: ответа ещё нет. */
+  private resyncing = false;
   private resyncRun = 0;
   private lastWall: number | null = null;
   private lastMono = 0;
@@ -209,6 +219,8 @@ export class MusicPlayer {
   private timers: Partial<Record<Timer, ReturnType<typeof setTimeout>>> = {};
   /** С какого момента элемент должен звучать, а общего места не держит. */
   private unhealthySince: number | null = null;
+  /** Когда начинались остановки на подгрузку за последнюю `STALL_BURST_MS` (`performance.now()`). */
+  private stallTimes: number[] = [];
 
   private seekCost = SEEK_COST_S;
   private playDelay = 0;
@@ -227,7 +239,11 @@ export class MusicPlayer {
    */
   apply(clock: MusicClock | null, enabled: boolean = clock !== null): void {
     if (this.disposed) return;
-    if (enabled) this.watchClocks();
+    if (enabled) {
+      this.watchClocks();
+      // Сомнение пережило выключение музыки, а повтор сверки — нет: сверка сейчас же.
+      if (this.suspect && !this.resyncing && this.timers.resync === undefined) this.distrust();
+    }
     const same = enabled && this.enabled && sameTiming(this.clock, clock);
     this.clock = enabled ? clock : null;
     this.enabled = enabled;
@@ -395,6 +411,8 @@ export class MusicPlayer {
       deck.finishing = false;
       deck.awaiting = false;
       const wait = clock.anchor - now - latency * 1000;
+      // Хвост прежнего трека замолкает не позже паузы.
+      this.cutTail(wait);
       if (deck.started && !el.paused && wait > 0)
         this.after('pause', wait, () => this.park(deck, clock.position));
       else this.park(deck, clock.position);
@@ -426,7 +444,8 @@ export class MusicPlayer {
   private begin(): void {
     const deck = this.current;
     const clock = this.clock;
-    if (!deck || !clock || clock.paused || this.feedLost) return;
+    // Часам веры нет (таймер ставили до сна) — старт решит удачная сверка.
+    if (!deck || !clock || clock.paused || this.feedLost || this.suspect) return;
     const now = this.deps.serverNow();
     if (now === null) return this.goLive('clock', clock);
     const el = deck.el;
@@ -447,6 +466,8 @@ export class MusicPlayer {
       return;
     }
     deck.awaiting = false;
+    // Ожидание данных кончилось — сторож считает «не звучит» заново, от первого звука.
+    this.unhealthySince = null;
     this.endTail();
     if (!this.local) {
       this.local = true;
@@ -479,6 +500,8 @@ export class MusicPlayer {
       deck.finishing = false;
       this.after('hold', (deck.el.duration - deck.el.currentTime + 0.5) * 1000, () => this.dropCurrent());
     } else {
+      // Удержание — тишина: замолкает и хвост прежнего трека.
+      this.endTail();
       this.halt(deck);
       this.after('hold', CLOCK_HOLD_MS, () => this.dropCurrent());
     }
@@ -513,6 +536,7 @@ export class MusicPlayer {
   private fail(reason: FallbackReason): void {
     if (reason === 'unsupported') this.banned = reason;
     if (reason === 'blocked') this.blocked = true;
+    if (reason === 'stalled') this.stallTimes = [];
     if (reason === 'stalled' || reason === 'format') {
       const max = reason === 'stalled' ? MAX_STALL_FALLBACKS : MAX_FORMAT_FALLBACKS;
       const trackId = this.current?.trackId ?? this.clock?.trackId ?? null;
@@ -525,12 +549,14 @@ export class MusicPlayer {
     this.publish();
   }
 
+  /**
+   * Музыку выключили: всё освободить, таймеров не оставить. Сомнение в часах машины остаётся: включат снова —
+   * сначала сверка (`apply`).
+   */
   private shutdown(): void {
     this.releaseAll();
     for (const name of Object.keys(this.timers) as Timer[]) this.cancel(name);
     this.feedLost = false;
-    this.suspect = false;
-    this.resyncRun++;
     this.reason = null;
     this.local = false;
     this.publish();
@@ -543,23 +569,35 @@ export class MusicPlayer {
     if (!deck) return;
     this.watchClocks();
     this.tendPreload();
+    // Состояние за такт меняется одним обновлением: подписчики не перерисовываются дважды.
+    const update: Partial<MusicPlayerState> = { aheadS: this.ahead(deck.el) };
+    this.step(deck, update);
+    if (deck === this.current) this.patch(update);
+  };
+
+  /** Такт текущего элемента; что изменить в состоянии — дописывает в `update`. */
+  private step(deck: Deck, update: Partial<MusicPlayerState>): void {
     const el = deck.el;
     const clock = this.clock;
-    this.patch({ aheadS: this.ahead(el) });
     if (!clock || clock.paused || this.feedLost || deck.draining || deck.finishing) {
       this.unhealthySince = null;
       return;
     }
     const now = this.deps.serverNow();
     if (now === null) return this.goLive('clock', clock);
+    const expected = expectedPosition(clock, now);
+    // По часам трек кончился: ждём следующего, издатель сообщит о конце. Ждать данных уже незачем.
+    if (Number.isFinite(el.duration) && expected >= el.duration) {
+      this.unhealthySince = null;
+      return;
+    }
     if (deck.awaiting) {
       if (el.readyState >= HAVE_FUTURE_DATA) this.begin();
       else this.watchdog();
       return;
     }
     if (!deck.started) return;
-    const expected = expectedPosition(clock, now);
-    if (el.ended || (Number.isFinite(el.duration) && expected >= el.duration)) {
+    if (el.ended) {
       this.unhealthySince = null;
       return;
     }
@@ -570,8 +608,12 @@ export class MusicPlayer {
     }
     // Данных нет: ждём их на месте — новая перемотка только сбросила бы начатую загрузку.
     if (!el.paused && el.readyState < HAVE_FUTURE_DATA) return this.watchdog();
-    if (this.suspect) return;
-    this.patch({ buffering: false });
+    // Часам веры нет: ни перемоток, ни подстройки — и прежняя скорость не уводит место на 2 % в секунду.
+    if (this.suspect) {
+      if (el.playbackRate !== 1) el.playbackRate = 1;
+      return;
+    }
+    update.buffering = false;
     const latency = this.latency();
     const action = planSync({
       expected,
@@ -598,8 +640,9 @@ export class MusicPlayer {
     this.driftAvg = this.driftAvg === null ? drift : this.driftAvg + (drift - this.driftAvg) * DRIFT_BLEND;
     this.window.push(Math.abs(drift));
     if (this.window.length > WINDOW) this.window.shift();
-    this.patch({ driftMs: round(drift), driftAvgMs: round(this.driftAvg) });
-  };
+    update.driftMs = round(drift);
+    update.driftAvgMs = round(this.driftAvg);
+  }
 
   /** Должен звучать на общем месте, а не звучит: десять секунд подряд — откат. */
   private watchdog(): void {
@@ -628,6 +671,7 @@ export class MusicPlayer {
     if (!resync) return;
     this.suspect = true;
     this.cancel('resync');
+    this.resyncing = true;
     const run = ++this.resyncRun;
     void resync()
       .then(
@@ -636,7 +680,12 @@ export class MusicPlayer {
       )
       .then((ok) => {
         if (this.disposed || run !== this.resyncRun) return;
-        if (!ok) return this.after('resync', RESYNC_RETRY_MS, () => this.distrust());
+        this.resyncing = false;
+        if (!ok) {
+          // Музыка выключена — таймеров не держим: повтор при включении.
+          if (this.enabled) this.after('resync', RESYNC_RETRY_MS, () => this.distrust());
+          return;
+        }
         this.suspect = false;
         // Расписание, пришедшее при непроверенных часах, отложено, а принятое до сна устарело: заново.
         this.reconcile();
@@ -690,7 +739,13 @@ export class MusicPlayer {
       node = context.createMediaElementSource(el);
       node.connect(this.gain);
     } catch {
-      el.removeAttribute('src');
+      // Адрес мог быть уже присвоен — загрузку прервать, а не только снять адрес.
+      try {
+        el.removeAttribute('src');
+        el.load();
+      } catch {
+        /* Элемент непригоден — освобождать нечего. */
+      }
       return null;
     }
     const offs: (() => void)[] = [];
@@ -721,10 +776,13 @@ export class MusicPlayer {
       deck.seekAt = null;
     });
     on('playing', () => {
-      if (deck.playAt === null) return;
-      const delay = clamp((performance.now() - deck.playAt) / 1000, 0, 0.5);
-      this.playDelay += (delay - this.playDelay) * BLEND;
-      deck.playAt = null;
+      if (deck.playAt !== null) {
+        const delay = clamp((performance.now() - deck.playAt) / 1000, 0, 0.5);
+        this.playDelay += (delay - this.playDelay) * BLEND;
+        deck.playAt = null;
+      }
+      // Звук пошёл после подгрузки с того места, где встал: на общее место сразу, а не на ближайшем такте.
+      if (deck === this.current && deck.started) this.tick();
     });
     on('canplay', () => {
       if (deck === this.current && deck.awaiting) this.begin();
@@ -746,8 +804,15 @@ export class MusicPlayer {
     if (this.feedLost || deck.draining || deck.finishing) return;
     const state = this.state.get();
     if (state.buffering) return;
-    if (this.unhealthySince === null) this.unhealthySince = performance.now();
-    this.patch({ buffering: true, stalls: state.stalls + (deck.seekAt === null ? 1 : 0) });
+    const mono = performance.now();
+    if (this.unhealthySince === null) this.unhealthySince = mono;
+    const fresh = deck.seekAt === null;
+    this.patch({ buffering: true, stalls: state.stalls + (fresh ? 1 : 0) });
+    if (!fresh) return;
+    // Короткие остановки часто — канал не успевает за файлом, и так будет дальше: откат.
+    this.stallTimes = this.stallTimes.filter((at) => mono - at < STALL_BURST_MS);
+    this.stallTimes.push(mono);
+    if (this.stallTimes.length >= STALL_BURST) this.fail('stalled');
   }
 
   private failed(deck: Deck): void {
@@ -862,7 +927,16 @@ export class MusicPlayer {
     const now = this.deps.serverNow();
     const left = (deck.el.duration - deck.el.currentTime + 0.5) * 1000;
     const until = now === null ? left : clock.anchor - now - this.latency() * 1000;
-    this.after('tail', Math.max(0, Math.min(left, until)), () => this.endTail());
+    this.cutTail(Math.min(left, until));
+  }
+
+  /** Хвост замолкает через `ms` — если до сих пор должен был звучать дольше; продлить его нельзя. */
+  private cutTail(ms: number): void {
+    if (!this.tail) return;
+    const at = performance.now() + Math.max(0, ms);
+    if (this.timers.tail !== undefined && at >= this.tailUntil) return;
+    this.tailUntil = at;
+    this.after('tail', ms, () => this.endTail());
   }
 
   private endTail(): void {
@@ -902,8 +976,10 @@ export class MusicPlayer {
     if (!next?.url || !deck || this.preload) return;
     if (next.trackId === deck.trackId || next.trackId === this.preloadFailed) return;
     const left = deck.el.duration - deck.el.currentTime;
-    if (Number.isFinite(left) && left < PRELOAD_BEFORE_END_S)
-      this.preload = this.makeDeck(next.trackId, next.url);
+    if (!Number.isFinite(left) || left >= PRELOAD_BEFORE_END_S) return;
+    this.preload = this.makeDeck(next.trackId, next.url);
+    // Не вышло — как ошибка подгруженного: этот трек вторым элементом больше не грузим.
+    if (!this.preload) this.preloadFailed = next.trackId;
   }
 
   private releaseAll(): void {
