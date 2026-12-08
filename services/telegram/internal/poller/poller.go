@@ -5,6 +5,9 @@
 // второй раз оно не обработается — лучше потерять одно, чем ответить дважды. Ошибка обработчика тоже не повторяется:
 // обновление уже отмечено, в журнал — вид и update_id.
 //
+// Смещение, что не сдвигалось больше 6 суток, сбрасывается, и getUpdates идёт без него: после недели без обновлений
+// Telegram выбирает номер следующего наугад, и он может оказаться меньше сохранённого смещения.
+//
 // Опрос у бота один. Второй опрос того же бота (перекрытие при выкатке, лишний контейнер) Telegram обрывает отказом
 // 409 — опрос пережидает и повторяет; смещение живёт в базе и не теряется. Сбои сети, Telegram и базы он тоже
 // пережидает: выходит только по остановке службы.
@@ -44,6 +47,10 @@ const (
 	// хранит сутки: отметка старше уже не встретит повтора, неделя — с запасом.
 	pruneEvery  = 24 * time.Hour
 	keepHandled = 7 * 24 * time.Hour
+	// staleAfter — смещение, что не сдвигалось дольше, не отправляется: после недели без обновлений Telegram
+	// выбирает номер следующего наугад (Bot API, Update.update_id), и старое смещение «подтвердило» бы его, не
+	// показав. Шесть суток — с запасом до недели.
+	staleAfter = 6 * 24 * time.Hour
 )
 
 // allowedUpdates — какие обновления просит опрос; прочих Telegram не присылает.
@@ -194,18 +201,18 @@ func webhookConflict(err error) bool {
 		strings.Contains(strings.ToLower(refusal.Description), "webhook")
 }
 
-// getUpdates — параметры длинного опроса.
+// getUpdates — параметры длинного опроса; offset 0 не отправляется.
 type getUpdates struct {
-	Offset         int64    `json:"offset"`
+	Offset         int64    `json:"offset,omitempty"`
 	Timeout        int      `json:"timeout"`
 	AllowedUpdates []string `json:"allowed_updates"`
 }
 
 // round — один круг: смещение из базы, getUpdates, каждое обновление — отметка, затем обработчик.
 func (p *Poller) round(ctx context.Context) error {
-	offset, err := p.st.Offset(ctx)
+	offset, err := p.offset(ctx)
 	if err != nil {
-		// Без смещения getUpdates не идёт: с нулевым Telegram вернул бы уже обработанное.
+		// База не ответила — getUpdates не идёт: отметить полученное всё равно нечем.
 		return fmt.Errorf("%w: %w", errDatabase, err)
 	}
 	call, cancel := context.WithTimeout(ctx, pollWait)
@@ -238,6 +245,21 @@ func (p *Poller) round(ctx context.Context) error {
 	}
 	p.prune(ctx)
 	return nil
+}
+
+// offset — смещение для getUpdates; 0 — спросить без смещения. Смещение, что не сдвигалось дольше staleAfter,
+// сбрасывается: без него Telegram отдаст и обновление с номером ниже прежнего, а повторы отсечёт MarkHandled.
+func (p *Poller) offset(ctx context.Context) (int64, error) {
+	offset, at, err := p.st.OffsetAt(ctx)
+	if err != nil || offset == 0 || p.now().Sub(at) <= staleAfter {
+		return offset, err
+	}
+	if err := p.st.ResetOffset(ctx); err != nil {
+		return 0, err
+	}
+	p.log.Info("смещение не сдвигалось больше 6 суток — сброшено: после недели тишины Telegram нумерует "+
+		"обновления наугад", "offset", offset, "moved_at", at.UTC().Format(time.RFC3339))
+	return 0, nil
 }
 
 // call отдаёт обновление обработчику. Остановка службы начатую обработку не обрывает: обновление уже отмечено, и

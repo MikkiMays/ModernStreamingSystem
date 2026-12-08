@@ -249,6 +249,74 @@ func TestMarkHandledOnceUnderRace(t *testing.T) {
 	}
 }
 
+// ageOffset сдвигает время последнего сдвига смещения на ago в прошлое.
+func ageOffset(t *testing.T, address string, ago time.Duration) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	_, err = conn.Exec(t.Context(),
+		"UPDATE telegram.bot_state SET updated_at = now() - $1::bigint * interval '1 second' WHERE key = 'offset'",
+		int64(ago/time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOffsetAtAndReset(t *testing.T) {
+	address := storetest.Database(t)
+	s := open(t, address)
+	ctx := t.Context()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if offset, at, err := s.OffsetAt(ctx); err != nil || offset != 0 || !at.IsZero() {
+		t.Fatalf("OffsetAt новой базы = %d, %v, %v; ждали 0 и нулевое время", offset, at, err)
+	}
+	near := func(at time.Time, want time.Time) bool { return at.Sub(want).Abs() < time.Minute }
+
+	if _, err := s.MarkHandled(ctx, 41); err != nil {
+		t.Fatal(err)
+	}
+	if offset, at, err := s.OffsetAt(ctx); err != nil || offset != 42 || !near(at, time.Now()) {
+		t.Fatalf("OffsetAt после MarkHandled(41) = %d, %v, %v; ждали 42 и «сейчас»", offset, at, err)
+	}
+	// Время — последнего сдвига: отметка ниже смещения его не сдвигает и время не трогает.
+	ageOffset(t, address, 7*24*time.Hour)
+	if _, err := s.MarkHandled(ctx, 40); err != nil {
+		t.Fatal(err)
+	}
+	if offset, at, err := s.OffsetAt(ctx); err != nil || offset != 42 || !near(at, time.Now().Add(-7*24*time.Hour)) {
+		t.Fatalf("OffsetAt после MarkHandled(40) = %d, %v, %v; ждали 42 и неделю назад", offset, at, err)
+	}
+	if _, err := s.MarkHandled(ctx, 43); err != nil {
+		t.Fatal(err)
+	}
+	if offset, at, err := s.OffsetAt(ctx); err != nil || offset != 44 || !near(at, time.Now()) {
+		t.Fatalf("OffsetAt после MarkHandled(43) = %d, %v, %v; ждали 44 и «сейчас»", offset, at, err)
+	}
+
+	// Сброс забывает смещение, но не отметки; после него смещение может стать меньше прежнего — номер следующего
+	// обновления после недели тишины Telegram выбирает наугад.
+	if err := s.ResetOffset(ctx); err != nil {
+		t.Fatalf("ResetOffset: %v", err)
+	}
+	if offset, at, err := s.OffsetAt(ctx); err != nil || offset != 0 || !at.IsZero() {
+		t.Fatalf("OffsetAt после сброса = %d, %v, %v; ждали 0 и нулевое время", offset, at, err)
+	}
+	if handled, err := s.Handled(ctx, 43); err != nil || !handled {
+		t.Fatalf("после сброса Handled(43) = %v, %v; отметки должны остаться", handled, err)
+	}
+	if fresh, err := s.MarkHandled(ctx, 5); err != nil || !fresh {
+		t.Fatalf("MarkHandled(5) после сброса = %v, %v", fresh, err)
+	}
+	if offset, err := s.Offset(ctx); err != nil || offset != 6 {
+		t.Fatalf("Offset после сброса и MarkHandled(5) = %d, %v; ждали 6", offset, err)
+	}
+}
+
 func TestPruneHandledKeepsOffset(t *testing.T) {
 	s := migrated(t)
 	ctx := t.Context()

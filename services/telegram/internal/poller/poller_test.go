@@ -37,8 +37,8 @@ const (
 const conflict = `{"ok":false,"error_code":409,` +
 	`"description":"Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}`
 
-// event — что опрос сделал: спросил webhook, getUpdates (n — offset), уснул (d — на сколько, polling — метрика в
-// этот миг), отдал обновление обработчику (n — update_id).
+// event — что опрос сделал: спросил webhook, getUpdates (n — offset, −1 — без него), уснул (d — на сколько,
+// polling — метрика в этот миг), отдал обновление обработчику (n — update_id).
 type event struct {
 	kind    string
 	n       int64
@@ -274,8 +274,9 @@ func TestHandlesEachUpdateOnce(t *testing.T) {
 	if got := handled(events); !reflect.DeepEqual(got, []int64{5, 6}) {
 		t.Fatalf("обработчик получил %v, ждали 5 и 6 по разу; события: %v", got, events)
 	}
-	if got := offsets(events); !reflect.DeepEqual(got, []int64{0, 7}) {
-		t.Fatalf("offset в getUpdates = %v, ждали 0, затем 7; события: %v", got, events)
+	// Смещения в базе ещё нет — первый запрос без offset, второй подтверждает 5 и 6.
+	if got := offsets(events); !reflect.DeepEqual(got, []int64{-1, 7}) {
+		t.Fatalf("offset в getUpdates = %v, ждали без offset, затем 7; события: %v", got, events)
 	}
 	for i, sent := range h.sent {
 		if sent.Timeout == nil || *sent.Timeout != 50 ||
@@ -360,8 +361,8 @@ func TestConflictWaitsAndRetries(t *testing.T) {
 		t.Fatalf("после 409: %v — ждали паузу не меньше 5 с и cord_telegram_polling 0", pause)
 	}
 	// Смещение не потерялось: после паузы — тот же offset, после обработки — следующий.
-	if got := offsets(events); !reflect.DeepEqual(got, []int64{0, 0, 6}) {
-		t.Fatalf("offset = %v, ждали 0, 0, 6", got)
+	if got := offsets(events); !reflect.DeepEqual(got, []int64{-1, -1, 6}) {
+		t.Fatalf("offset = %v, ждали дважды без offset, затем 6", got)
 	}
 	if got := handled(events); !reflect.DeepEqual(got, []int64{5}) {
 		t.Fatalf("обработчик получил %v, ждали 5", got)
@@ -375,6 +376,64 @@ func TestConflictWaitsAndRetries(t *testing.T) {
 	}
 	if strings.Contains(journal, secret) {
 		t.Fatalf("в журнале токен:\n%s", journal)
+	}
+}
+
+// ageOffset — смещение 1000, последний раз сдвинутое ago назад.
+func (h *harness) ageOffset(ago time.Duration) {
+	h.t.Helper()
+	if _, err := h.st.MarkHandled(h.t.Context(), 999); err != nil {
+		h.t.Fatal(err)
+	}
+	conn, err := pgx.Connect(h.t.Context(), h.address)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	_, err = conn.Exec(h.t.Context(),
+		"UPDATE telegram.bot_state SET updated_at = now() - $1::bigint * interval '1 second' WHERE key = 'offset'",
+		int64(ago/time.Second))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestStaleOffsetIsNotSent(t *testing.T) {
+	h := newHarness(t)
+	// Неделю обновлений не было: номер следующего Telegram выбрал наугад, и он меньше сохранённого смещения 1000.
+	// С offset 1000 обновление 5 было бы «подтверждено» и потеряно — опрос шлёт getUpdates без offset.
+	h.ageOffset(7 * 24 * time.Hour)
+	h.answers = []reply{ok(message(5, "/start"))}
+	var p *Poller
+	p = h.poller(h.handler(&p, func(int64) error { return nil }))
+
+	if err, _ := h.run(p); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v", err)
+	}
+	events := h.recorded()
+	if h.sent[0].Offset != nil {
+		t.Fatalf("первый getUpdates с offset %d — устаревшее смещение не должно уходить", *h.sent[0].Offset)
+	}
+	if got := handled(events); !reflect.DeepEqual(got, []int64{5}) {
+		t.Fatalf("обработчик получил %v, ждали 5; события: %v", got, events)
+	}
+	if got := offsets(events); !reflect.DeepEqual(got, []int64{-1, 6}) {
+		t.Fatalf("offset = %v, ждали без offset, затем 6", got)
+	}
+}
+
+func TestFreshOffsetIsSent(t *testing.T) {
+	h := newHarness(t)
+	h.ageOffset(time.Hour)
+	h.answers = []reply{ok()}
+	var p *Poller
+	p = h.poller(h.handler(&p, func(int64) error { return nil }))
+
+	if err, _ := h.run(p); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v", err)
+	}
+	if got := offsets(h.recorded()); !reflect.DeepEqual(got, []int64{1000, 1000}) {
+		t.Fatalf("offset = %v, ждали 1000 как есть", got)
 	}
 }
 
@@ -397,8 +456,8 @@ func TestHandlerErrorDoesNotStopPolling(t *testing.T) {
 	if got := handled(events); !reflect.DeepEqual(got, []int64{5, 6}) {
 		t.Fatalf("обработчик получил %v, ждали 5 и 6 — ошибка на 5 не останавливает опрос", got)
 	}
-	if got := offsets(events); !reflect.DeepEqual(got, []int64{0, 7}) {
-		t.Fatalf("offset = %v, ждали 0, 7 — ошибка обработчика не повторяется", got)
+	if got := offsets(events); !reflect.DeepEqual(got, []int64{-1, 7}) {
+		t.Fatalf("offset = %v, ждали без offset, затем 7 — ошибка обработчика не повторяется", got)
 	}
 	if done, err := h.st.Handled(t.Context(), 5); err != nil || !done {
 		t.Fatalf("5 после ошибки обработчика не отмечен: %v, %v", done, err)
@@ -411,7 +470,8 @@ func TestHandlerErrorDoesNotStopPolling(t *testing.T) {
 			line = entry
 		}
 	}
-	if line == nil || line["kind"] != "message" || !strings.Contains(fmt.Sprint(line["error"]), "sendMessage не прошёл") {
+	if line == nil || line["kind"] != "message" ||
+		!strings.Contains(fmt.Sprint(line["error"]), "sendMessage не прошёл") {
 		t.Fatalf("в журнале нет записи об ошибке с видом и update_id 5:\n%s", journal)
 	}
 	if strings.Contains(journal, private) {
@@ -435,7 +495,7 @@ func TestWebhookSetBlocksPolling(t *testing.T) {
 	want := []event{
 		{kind: "webhook"}, {kind: "sleep", d: time.Minute},
 		{kind: "webhook"}, {kind: "sleep", d: time.Minute},
-		{kind: "webhook"}, {kind: "poll"},
+		{kind: "webhook"}, {kind: "poll", n: -1},
 	}
 	if !reflect.DeepEqual(events, want) {
 		t.Fatalf("события %v, ждали %v", events, want)
@@ -463,9 +523,9 @@ func TestWebhookConflictRechecksWebhook(t *testing.T) {
 		t.Fatalf("Run = %v", err)
 	}
 	want := []event{
-		{kind: "webhook"}, {kind: "poll"}, {kind: "sleep", d: 5 * time.Second},
+		{kind: "webhook"}, {kind: "poll", n: -1}, {kind: "sleep", d: 5 * time.Second},
 		{kind: "webhook"}, {kind: "sleep", d: time.Minute},
-		{kind: "webhook"}, {kind: "poll"},
+		{kind: "webhook"}, {kind: "poll", n: -1},
 	}
 	if events := h.recorded(); !reflect.DeepEqual(events, want) {
 		t.Fatalf("события %v, ждали %v", events, want)
@@ -495,7 +555,8 @@ func TestErrorsWaitAndCountByReason(t *testing.T) {
 		}
 	}
 	// 429 — ровно retry_after; дальше пауза растёт с каждым сбоем подряд, а удачный круг её сбрасывает.
-	if want := []time.Duration{7 * time.Second, 10 * time.Second, 20 * time.Second, 5 * time.Second}; !reflect.DeepEqual(pauses, want) {
+	want := []time.Duration{7 * time.Second, 10 * time.Second, 20 * time.Second, 5 * time.Second}
+	if !reflect.DeepEqual(pauses, want) {
 		t.Fatalf("паузы %v, ждали %v", pauses, want)
 	}
 	for reason, want := range map[string]float64{"retry_after": 1, "api": 2, "network": 1, "conflict": 0} {
@@ -515,7 +576,7 @@ func TestDatabaseDownPausesPolling(t *testing.T) {
 	var p *Poller
 	p = h.poller(h.handler(&p, func(int64) error { return nil }))
 
-	// Смещения не прочитать — getUpdates не идёт (иначе с нулевым offset вернулись бы обработанные), опрос ждёт.
+	// Смещения не прочитать и отметить нечем — getUpdates не идёт, опрос ждёт.
 	if err, returned := h.run(p); !returned || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %v", err)
 	}
@@ -531,7 +592,8 @@ func TestDatabaseDownPausesPolling(t *testing.T) {
 func TestPrunesOldMarksDaily(t *testing.T) {
 	h := newHarness(t)
 	now := time.Now()
-	p := New(h.api, h.st, func(context.Context, botapi.Update) error { return nil }, slog.New(slog.NewJSONHandler(h, nil)))
+	p := New(h.api, h.st, func(context.Context, botapi.Update) error { return nil },
+		slog.New(slog.NewJSONHandler(h, nil)))
 	p.now = func() time.Time { return now }
 	mark := func(id int64, days int) {
 		t.Helper()

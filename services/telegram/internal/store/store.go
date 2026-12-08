@@ -89,17 +89,37 @@ func (s *Store) SetState(ctx context.Context, key string, v any) error {
 	return nil
 }
 
-// Offset — смещение для `getUpdates`: следующий update_id после последнего отмеченного; 0 — отметок ещё не было.
+// Offset — смещение для `getUpdates`: следующий update_id после последнего отмеченного; 0 — смещения нет (отметок
+// ещё не было или оно сброшено).
 func (s *Store) Offset(ctx context.Context) (int64, error) {
+	offset, _, err := s.OffsetAt(ctx)
+	return offset, err
+}
+
+// OffsetAt — смещение и когда оно последний раз сдвигалось (updated_at его строки: строку пишет только MarkHandled и
+// только при сдвиге); 0 и нулевое время — смещения нет.
+func (s *Store) OffsetAt(ctx context.Context) (int64, time.Time, error) {
 	var offset int64
-	err := s.pool.QueryRow(ctx, "SELECT value::bigint FROM bot_state WHERE key = $1", offsetKey).Scan(&offset)
+	var at time.Time
+	err := s.pool.QueryRow(ctx, "SELECT value::bigint, updated_at FROM bot_state WHERE key = $1", offsetKey).
+		Scan(&offset, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return 0, time.Time{}, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("смещение: %w", err)
+		return 0, time.Time{}, fmt.Errorf("смещение: %w", err)
 	}
-	return offset, nil
+	return offset, at, nil
+}
+
+// ResetOffset забывает смещение; отметки остаются. После недели без обновлений Telegram выбирает номер следующего
+// наугад, и он может оказаться меньше сохранённого смещения: опрос тогда спрашивает без смещения, повторы отсекают
+// отметки, а первая новая отметка заводит смещение заново — уже меньше прежнего.
+func (s *Store) ResetOffset(ctx context.Context) error {
+	if _, err := s.pool.Exec(ctx, "DELETE FROM bot_state WHERE key = $1", offsetKey); err != nil {
+		return fmt.Errorf("сброс смещения: %w", err)
+	}
+	return nil
 }
 
 // Handled — отмечено ли обновление.
@@ -113,7 +133,8 @@ func (s *Store) Handled(ctx context.Context, updateID int64) (bool, error) {
 	return handled, nil
 }
 
-// MarkHandled отмечает обновление и в той же транзакции сдвигает смещение на updateID+1 (назад — никогда).
+// MarkHandled отмечает обновление и в той же транзакции сдвигает смещение на updateID+1 (назад — никогда). Время
+// сдвига — updated_at строки смещения: отметка ниже смещения его не трогает.
 // false — обновление уже было отмечено: опрос его пропускает, смещение не трогается.
 //
 // Опрос отмечает обновление до обработки: при сбое посреди неё лучше потерять одно обновление, чем отправить ответ
@@ -130,7 +151,9 @@ func (s *Store) MarkHandled(ctx context.Context, updateID int64) (bool, error) {
 		_, err = tx.Exec(ctx, `
 			INSERT INTO bot_state (key, value) VALUES ($1, to_jsonb($2::bigint))
 			ON CONFLICT (key) DO UPDATE
-			SET value = to_jsonb(greatest(bot_state.value::bigint, excluded.value::bigint)), updated_at = now()`,
+			SET value = to_jsonb(greatest(bot_state.value::bigint, excluded.value::bigint)),
+				updated_at = CASE WHEN excluded.value::bigint > bot_state.value::bigint
+					THEN now() ELSE bot_state.updated_at END`,
 			offsetKey, updateID+1)
 		return err
 	})
