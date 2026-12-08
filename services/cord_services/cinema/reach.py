@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, TypeVar
 
 import httpx
 
-from ..webapp import Refusal
+from ..refusal import Refusal
 
 if TYPE_CHECKING:
     from .registry import Provider

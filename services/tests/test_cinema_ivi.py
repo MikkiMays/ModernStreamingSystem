@@ -40,7 +40,7 @@ from cord_services.cinema.registry import Ctx, Features, Kit, Match
 from cord_services.cinema.resolve import YtDlp
 from cord_services.cinema.transport.signer import proxied
 from cord_services.core import Core
-from cord_services.webapp import Refusal
+from cord_services.refusal import Refusal
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ivi"
 NOW = 1_790_320_000.0

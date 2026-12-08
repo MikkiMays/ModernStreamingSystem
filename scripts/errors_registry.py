@@ -32,7 +32,7 @@ LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
 CODE = re.compile(r'^"([A-Z][A-Z0-9_]+)"$')
 RAW = re.compile(r'\\"code\\":\\"(?P<code>[A-Z][A-Z0-9_]+)\\",\\"detail\\":\\"(?P<message>(?:[^"\\]|\\[^"])*)\\"')
 STATUS = re.compile(r"setStatus\(\s*(\d{3})\s*\)")
-# Отказ службы с кодом (`cord_services/webapp.py`): тот же порядок аргументов, что у `new Problem`.
+# Отказ службы с кодом (`cord_services/refusal.py`): тот же порядок аргументов, что у `new Problem`.
 REFUSAL = re.compile(r"\bRefusal\s*\(")
 
 

@@ -25,10 +25,11 @@ from .insight import Usage
 from .media import MAX_FILE, probe
 from .metrics import render as render_metrics
 from .music import Music
+from .refusal import Refusal
 from .retention import Retention
 from .sources import PLATFORMS, Sources
 from .store import TRACK_TTL, Store, now
-from .webapp import Refusal, enabled, max_age, release, startgroup_url
+from .webapp import enabled, max_age, release, startgroup_url
 from .yandex import Yandex, device_routes, routes
 
 # Источники музыки по порядку, в котором их видит человек. `MUSIC_SOURCES` — включённые через

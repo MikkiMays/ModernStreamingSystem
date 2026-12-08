@@ -22,7 +22,7 @@ from test_music_sources import FakeYdl, VIDEO
 from test_services import Fixture, ROOM, GUEST
 from cord_services import sources as music_sources
 from cord_services.cinema import reach
-from cord_services.webapp import Refusal
+from cord_services.refusal import Refusal
 
 SEARCH = f"/api/v1/services/rooms/{ROOM}/music/search"
 LINK = f"/api/v1/services/rooms/{ROOM}/music/link"

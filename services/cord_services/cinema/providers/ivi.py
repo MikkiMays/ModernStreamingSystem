@@ -44,7 +44,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
 
-from ...webapp import Refusal
+from ...refusal import Refusal
 from .. import address, drm, wire
 from ..paging import MAX_OFFSET, PAGE
 from ..registry import CATALOG_TIMEOUT, Ctx, Features, HostPolicy, Match, Provider

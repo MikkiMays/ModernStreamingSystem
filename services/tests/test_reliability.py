@@ -24,7 +24,7 @@ from cord_services.cinema import Cinema, facade, reach
 from cord_services.cinema.reach import Reach
 from cord_services.metrics import render
 from cord_services.music import Music
-from cord_services.webapp import Refusal
+from cord_services.refusal import Refusal
 from cord_services.yandex import Yandex
 
 

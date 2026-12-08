@@ -49,8 +49,8 @@ from .cinema.reach import RECHECK, Reach, Words
 from .cinema.registry import HostPolicy
 from .cinema.resolve import BOT_CHECK, YtDlp
 from .media import LONGEST, MAX_FILE, probe
+from .refusal import Refusal
 from .store import now
-from .webapp import Refusal
 
 if TYPE_CHECKING:
     from .cinema.registry import Provider

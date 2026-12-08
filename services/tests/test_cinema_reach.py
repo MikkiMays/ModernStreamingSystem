@@ -37,7 +37,7 @@ from cord_services.cinema.registry import HostPolicy
 from cord_services.cinema.resolve import YtDlp
 from cord_services.core import Core
 from cord_services.metrics import render
-from cord_services.webapp import Refusal
+from cord_services.refusal import Refusal
 
 ROOM = "11111111-1111-4111-8111-111111111111"
 UNREACHABLE = "Spot недоступен с этого сервера"

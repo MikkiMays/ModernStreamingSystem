@@ -37,8 +37,8 @@ from .cinema.reach import Reach
 from .sources import MUSIC as MUSIC_WORDS
 from .sources import YANDEX_GATE
 from .media import LONGEST, MAX_FILE, probe
+from .refusal import Refusal
 from .store import TRACK_TTL, now
-from .webapp import Refusal
 
 # Новых входов по коду без встречи в минуту с одного адреса: человеку хватает одного-двух (код живёт
 # пять минут), а больше — это уже чужой скрипт, который гоняет Яндекс через наш сервер.
