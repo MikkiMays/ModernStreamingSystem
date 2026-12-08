@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
 
@@ -38,6 +41,10 @@ const reconnectEvery = 5 * time.Second
 
 // healthPing — сколько `/health` ждёт ответа базы: healthcheck compose ждёт всю службу 2 с.
 const healthPing = time.Second
+
+// profileRetry — через сколько повторить оформление бота после отказа: Telegram ограничивает смену имени и описаний
+// жёстко (после нескольких подряд — 429 на часы), а оформление — вежливость, не условие работы бота.
+const profileRetry = time.Hour
 
 // connectWait — сколько попытка подключения ждёт ответа базы. Свой срок pgx (connect_timeout, 5 с) — только у нового
 // соединения: уже открытое соединение пула к замолчавшей базе ждало бы ответа без конца, и повтора бы не было.
@@ -104,17 +111,56 @@ func run() int {
 	return 0
 }
 
-// poll подключается к базе и, если у службы есть токен, опрашивает бота до остановки службы; метрики опроса — в
-// registry. Без токена выходит, как только база подключена.
+// poll подключается к базе и, если у службы есть токен, сверяет оформление бота и опрашивает бота до остановки
+// службы; метрики опроса — в registry. Без токена выходит, как только база подключена.
 func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry) {
 	db.connect(ctx, cfg.DB.ConnString(store.Schema), reconnectEvery, connectWait)
 	s := db.ready.Load()
 	if s == nil || cfg.Token == "" {
 		return
 	}
-	p := poller.New(botapi.New(cfg.APIURL, cfg.Token.Reveal(), nil), s, ignore, slog.Default())
+	api := botapi.New(cfg.APIURL, cfg.Token.Reveal(), nil)
+	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
+	// Выход — только когда и оно закончилось: отметка удачного запроса не теряется при остановке.
+	var decorated sync.WaitGroup
+	defer decorated.Wait()
+	decorated.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
+	p := poller.New(api, s, ignore, slog.Default())
 	registry.MustRegister(p)
 	_ = p.Run(ctx)
+}
+
+// decorate сверяет оформление бота с Telegram (profile.Apply), пока не сверит или службу не остановят. После отказа
+// повтор — через every, а если Telegram велел ждать дольше (429, retry_after), — через столько.
+func decorate(ctx context.Context, api *botapi.Client, s *store.Store, reqs []profile.Request, every time.Duration) {
+	for {
+		err := profile.Apply(ctx, api, s, reqs)
+		if err == nil {
+			slog.Info("оформление бота сверено")
+			return
+		}
+		// Отказ из-за остановки службы — не сбой Telegram: в журнал не идёт.
+		if ctx.Err() != nil {
+			return
+		}
+		wait := retryWait(err, every)
+		slog.Warn("оформление бота не применено, повтор", "after", wait.String(), "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// retryWait — когда повторить оформление после отказа err: через every или через retry_after, если Telegram велел
+// ждать дольше.
+func retryWait(err error, every time.Duration) time.Duration {
+	var refusal *botapi.Error
+	if errors.As(err, &refusal) && refusal.RetryAfter > every {
+		return refusal.RetryAfter
+	}
+	return every
 }
 
 // ignore — обработчик, пока бот ещё не отвечает: обновление отмечено и пропущено.

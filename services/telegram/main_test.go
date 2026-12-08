@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -10,15 +12,19 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 )
@@ -354,23 +360,36 @@ func telegramConfig(t *testing.T, token, apiURL string) config.Config {
 	}
 }
 
-// botAPI — фальшивый Bot API: webhook нет, getUpdates — пустой список; called — какие методы звали.
-func botAPI(t *testing.T, onPoll func()) (*httptest.Server, func() []string) {
+// answer — ответ фальшивого Bot API: код HTTP и тело.
+type answer struct {
+	status int
+	body   string
+}
+
+// botAPI — фальшивый Bot API: webhook нет, getUpdates — пустой список; прочие методы (оформление) — по очереди ответы
+// из answers, а когда их нет — `true`; called — какие методы звали.
+func botAPI(t *testing.T, onPoll func(), answers map[string][]answer) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var called []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := path.Base(r.URL.Path)
 		mu.Lock()
-		called = append(called, path.Base(r.URL.Path))
+		called = append(called, method)
+		next := answer{http.StatusOK, `{"ok":true,"result":true}`}
+		if queue := answers[method]; len(queue) > 0 {
+			next, answers[method] = queue[0], queue[1:]
+		}
 		mu.Unlock()
-		switch path.Base(r.URL.Path) {
+		switch method {
 		case "getWebhookInfo":
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"url":""}}`)
 		case "getUpdates":
 			onPoll()
 			_, _ = io.WriteString(w, `{"ok":true,"result":[]}`)
 		default:
-			http.NotFound(w, r)
+			w.WriteHeader(next.status)
+			_, _ = io.WriteString(w, next.body)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -385,7 +404,7 @@ func TestPollsWhenTokenIsSet(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	// Опрос дошёл до getUpdates — службу останавливают.
-	server, called := botAPI(t, cancel)
+	server, called := botAPI(t, cancel, nil)
 	db := &database{}
 	defer db.close()
 	registry := prometheus.NewRegistry()
@@ -399,8 +418,9 @@ func TestPollsWhenTokenIsSet(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("опрос не остановился вместе со службой")
 	}
-	if got := called(); len(got) < 2 || got[0] != "getWebhookInfo" || got[1] != "getUpdates" {
-		t.Fatalf("Bot API звали %v, ждали getWebhookInfo, затем getUpdates", got)
+	// Оформление идёт рядом, своей горутиной: порядок — только у вызовов опроса.
+	if got, _ := split(called()); len(got) < 2 || got[0] != "getWebhookInfo" || got[1] != "getUpdates" {
+		t.Fatalf("опрос звал %v, ждали getWebhookInfo, затем getUpdates", got)
 	}
 	families, err := registry.Gather()
 	if err != nil {
@@ -416,7 +436,7 @@ func TestPollsWhenTokenIsSet(t *testing.T) {
 }
 
 func TestNoPollingWithoutToken(t *testing.T) {
-	server, called := botAPI(t, func() {})
+	server, called := botAPI(t, func() {}, nil)
 	db := &database{}
 	defer db.close()
 	done := make(chan struct{})
@@ -435,5 +455,119 @@ func TestNoPollingWithoutToken(t *testing.T) {
 	}
 	if got := called(); len(got) != 0 {
 		t.Fatalf("без токена Bot API звали %v", got)
+	}
+}
+
+// split делит вызовы Bot API на вызовы опроса (getWebhookInfo, getUpdates) и прочие — оформления бота.
+func split(calls []string) (polling, other []string) {
+	for _, method := range calls {
+		if method == "getWebhookInfo" || method == "getUpdates" {
+			polling = append(polling, method)
+		} else {
+			other = append(other, method)
+		}
+	}
+	return polling, other
+}
+
+// tooManyRequests — отказ Telegram на смену имени после нескольких подряд: ждать час.
+var tooManyRequests = answer{http.StatusTooManyRequests, `{"ok":false,"error_code":429,` +
+	`"description":"Too Many Requests: retry after 3600","parameters":{"retry_after":3600}}`}
+
+func TestProfileRefusalDoesNotBlockPolling(t *testing.T) {
+	// Telegram отказал в смене имени на час (429): опрос всё равно идёт, остальное оформление в этот круг не шлётся,
+	// отметки имени нет, и сразу оформление не повторяется — не раньше чем через час.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// called нужен обработчику getUpdates раньше, чем botAPI его вернёт.
+	var server *httptest.Server
+	var called func() []string
+	var after atomic.Int32
+	server, called = botAPI(t, func() {
+		// Два круга getUpdates после отказа в оформлении — опрос жив, службу останавливают.
+		if _, other := split(called()); len(other) > 0 && after.Add(1) == 2 {
+			cancel()
+		}
+	}, map[string][]answer{"setMyName": {tooManyRequests}})
+	cfg := telegramConfig(t, "123:SECRET-token", server.URL)
+	db := &database{}
+	defer db.close()
+	done := make(chan struct{})
+	go func() {
+		poll(ctx, cfg, db, prometheus.NewRegistry())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		polling, other := split(called())
+		t.Fatalf("после отказа в оформлении опрос не дошёл до getUpdates или не остановился: опрос — %d вызовов, "+
+			"оформление — %v", len(polling), other)
+	}
+	polling, other := split(called())
+	if !slices.Equal(other, []string{"setMyName"}) {
+		t.Fatalf("оформление звало %v, ждали один setMyName: круг обрывается на отказе, повтор — не сразу", other)
+	}
+	if len(polling) < 3 {
+		t.Fatalf("опрос звал %v, ждали getWebhookInfo и getUpdates после отказа", polling)
+	}
+	var stamps map[string]string
+	if _, err := db.ready.Load().State(t.Context(), "profile", &stamps); err != nil {
+		t.Fatalf("State: %v", err)
+	}
+	if _, stamped := stamps["setMyName"]; stamped {
+		t.Fatal("отказанный setMyName отмечен — при следующем запуске он не повторится")
+	}
+}
+
+func TestDecorateRetriesAfterRefusal(t *testing.T) {
+	// Сбой Telegram без retry_after: оформление повторяется через every, не раньше, и доходит до конца.
+	server, called := botAPI(t, func() {}, map[string][]answer{"setMyName": {{http.StatusInternalServerError,
+		`{"ok":false,"error_code":500,"description":"Internal Server Error"}`}}})
+	s, err := store.Open(t.Context(), storetest.Database(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	if err := s.Migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	api := botapi.New(server.URL, "123:SECRET-token", server.Client())
+	const every = 300 * time.Millisecond
+	started := time.Now()
+	done := make(chan struct{})
+	go func() {
+		decorate(t.Context(), api, s, profile.Desired("https://cord.online/tg"), every)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("оформление не дошло до конца после отказа; звали %v", called())
+	}
+	if elapsed := time.Since(started); elapsed < every {
+		t.Fatalf("повтор через %s, ждали не раньше %s", elapsed, every)
+	}
+	if _, other := split(called()); len(other) != 12 || other[0] != "setMyName" || other[1] != "setMyName" {
+		t.Fatalf("оформление звало %v, ждали отказанный setMyName, затем весь круг из 11 запросов", other)
+	}
+}
+
+func TestRetryWaitHonoursTelegram(t *testing.T) {
+	// Повтор оформления — не раньше чем через час, а если Telegram велел ждать дольше (429, retry_after), — через
+	// столько.
+	for _, c := range []struct {
+		name string
+		err  error
+		want time.Duration
+	}{
+		{"сбой сети", errors.New("telegram: setMyName — тайм-аут"), time.Hour},
+		{"429 на 20 с", &botapi.Error{Method: "setMyName", Code: 429, RetryAfter: 20 * time.Second}, time.Hour},
+		{"429 на час", fmt.Errorf("оформление: %w", &botapi.Error{Code: 429, RetryAfter: time.Hour}), time.Hour},
+		{"429 на 5 ч", fmt.Errorf("оформление: %w", &botapi.Error{Code: 429, RetryAfter: 5 * time.Hour}), 5 * time.Hour},
+	} {
+		if got := retryWait(c.err, time.Hour); got != c.want {
+			t.Errorf("%s: повтор через %s, ждали %s", c.name, got, c.want)
+		}
 	}
 }

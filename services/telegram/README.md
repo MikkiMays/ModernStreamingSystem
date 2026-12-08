@@ -38,6 +38,22 @@
 удался; `cord_telegram_updates_total{kind}`; `cord_telegram_poll_errors_total{reason}` — `conflict`, `retry_after`,
 `network`, `api`, `database`.
 
+## Оформление бота
+
+С токеном служба, подключившись к базе, сверяет оформление бота (`internal/profile`) — своей горутиной, рядом с
+опросом: отказ Telegram опрос не держит. По порядку: `setMyName` «Cord»; `setMyDescription` и
+`setMyShortDescription` — `ru` и без языка; `deleteMyCommands` — без языка и `ru` (команд на шаге 1 нет); кнопка меню
+лички `setChatMenuButton` — Mini App «Cord» на `TELEGRAM_MINIAPP_URL`; `setMyDefaultAdministratorRights` (закреп,
+темы, `can_manage_chat`; прочие — `false`); `setMySettings` (группы — да, приватность — вкл.); `setMyProfilePhoto` —
+`internal/profile/assets/avatar.jpg` (JPG 640×640 из `/opt/assets/cord-bot-avatar.svg`: Telegram принимает фото
+профиля только в JPG).
+
+- В Telegram уходит только изменившееся: у каждого запроса своя отметка в `bot_state['profile']` — «метод[:язык]» →
+  SHA-256 канонического JSON параметров (у фото — и SHA-256 файла). Правка описания не перезаливает фото (Telegram
+  копит историю фото профиля), перезапуск службы не шлёт ничего.
+- Отказ обрывает круг; отметки прошедших запросов сохранены. Повтор — через час, а при 429 с `retry_after` дольше
+  часа — через столько (`setMyName` после нескольких подряд Telegram запрещает на часы).
+
 ## База
 
 Схема `telegram` общей Postgres (`internal/store`): таблицы ядра службе не видны, её — ядру. Миграции вшиты в файл
@@ -47,7 +63,8 @@
 следующим номером.
 
 - `bot_state` — состояние бота по ключу (jsonb); `offset` — смещение `getUpdates`, его пишет только `MarkHandled`
-  (`SetState` этот ключ отвергает); `updated_at` его строки — время последнего сдвига (`OffsetAt`).
+  (`SetState` этот ключ отвергает); `updated_at` его строки — время последнего сдвига (`OffsetAt`); `profile` —
+  отметки оформления бота.
 - `handled_updates` — отмеченные `update_id`. Опрос отмечает обновление **до** обработки (`MarkHandled`): в одной
   транзакции — отметка и сдвиг смещения на `update_id+1`, назад смещение не идёт; повтор того же обновления
   (сбой, второй опрос) второй раз не обрабатывается — лучше потерять одно при сбое, чем ответить дважды.
