@@ -80,9 +80,13 @@ func Desired(miniAppURL string) []Request {
 		{Method: "setMyDescription", Params: map[string]any{"description": descriptionEN}},
 		{Method: "setMyShortDescription", Params: map[string]any{"short_description": shortRU, "language_code": "ru"}},
 		{Method: "setMyShortDescription", Params: map[string]any{"short_description": shortEN}},
-		// Команд на этом шаге нет: стираются и прежние, оставшиеся от бота на Python; `/cord` — шаг 2.
-		{Method: "deleteMyCommands", Params: map[string]any{}},
-		{Method: "deleteMyCommands", Params: map[string]any{"language_code": "ru"}},
+		// Команда одна — `/cord`, эфемерная: её и ответ на неё видят только отправивший и бот, беседа не засоряется.
+		// Прежние команды setMyCommands заменяет целиком; отметки deleteMyCommands шага 1 Apply забудет сам.
+		{Method: "setMyCommands", Params: map[string]any{"commands": []map[string]any{
+			{"command": "cord", "description": "Open Cord for this chat", "is_ephemeral": true}}}},
+		{Method: "setMyCommands", Params: map[string]any{"commands": []map[string]any{
+			{"command": "cord", "description": "Открыть Cord этой беседы", "is_ephemeral": true}},
+			"language_code": "ru"}},
 		// Кнопка меню лички — та же, что владелец задал в BotFather: служба держит её такой.
 		{Method: "setChatMenuButton", Params: map[string]any{"menu_button": map[string]any{
 			"type": "web_app", "text": "Cord", "web_app": botapi.WebAppInfo{URL: miniAppURL}}}},

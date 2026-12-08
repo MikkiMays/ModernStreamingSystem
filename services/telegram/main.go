@@ -28,6 +28,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/router"
@@ -48,6 +49,16 @@ const healthPing = time.Second
 // profileRetry — через сколько повторить оформление бота после отказа: Telegram ограничивает смену имени и описаний
 // жёстко (после нескольких подряд — 429 на часы), а оформление — вежливость, не условие работы бота.
 const profileRetry = time.Hour
+
+// nameRetry, nameRetryCeiling — пауза перед повтором getMe и её потолок: с каждым отказом подряд пауза вдвое, как у
+// опроса. Без имени бота нет ни ссылок дверей, ни набора эмодзи, а отозванный токен не должен засыпать журнал.
+const (
+	nameRetry        = 5 * time.Second
+	nameRetryCeiling = time.Minute
+)
+
+// nameWait — срок одного getMe.
+const nameWait = 10 * time.Second
 
 // connectWait — сколько попытка подключения ждёт ответа базы. Свой срок pgx (connect_timeout, 5 с) — только у нового
 // соединения: уже открытое соединение пула к замолчавшей базе ждало бы ответа без конца, и повтора бы не было.
@@ -123,9 +134,10 @@ func announce(log *slog.Logger, cfg config.Config, listen string) {
 		"public", cfg.Public)
 }
 
-// poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а оформление бота и
-// опрос — когда база подключена; метрики опроса — в registry. Без токена poll только подключает базу и выходит.
-// Выход — только когда закончились и пересылка, и оформление: начатая отметка не теряется при остановке.
+// poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а оформление бота,
+// имя бота (getMe), набор эмодзи и опрос — когда база подключена; метрики опроса — в registry. Без токена poll только
+// подключает базу и выходит. Выход — только когда закончились и пересылка, и оформление, и набор эмодзи: начатая
+// отметка не теряется при остановке.
 func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry) {
 	var api *botapi.Client
 	var kernel *core.Client
@@ -144,6 +156,15 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	}
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
+	// Имя бота — из getMe, до опроса: на нём ссылки дверей и имя набора эмодзи. Спрашивается после базы, а не до неё:
+	// молчащий Telegram не держит `/health` в 503 «база».
+	username, ok := whoami(ctx, api, nameRetry, nameRetryCeiling)
+	if !ok {
+		return
+	}
+	slog.Info("бот на связи", "bot_username", username)
+	// Набор эмодзи — тоже рядом с опросом: без него кнопки просто без иконки.
+	background.Go(func() { stock(ctx, api, s, cfg.OwnerID, username, profileRetry) })
 	bot := router.New(api, cfg, support.Callback(kernel, api), slog.Default())
 	p := poller.New(api, s, bot.Handle, slog.Default())
 	registry.MustRegister(p)
@@ -173,8 +194,70 @@ func decorate(ctx context.Context, api *botapi.Client, s *store.Store, reqs []pr
 	}
 }
 
-// retryWait — когда повторить оформление после отказа err: через every или через retry_after, если Telegram велел
-// ждать дольше.
+// whoami — имя бота (`username` из getMe). Отказ Telegram, сбой сети и ответ без имени службу не роняют: повтор через
+// first, с каждым отказом подряд — вдвое, не больше ceiling, а если Telegram велел ждать дольше (429), — через столько.
+// false — службу остановили раньше, чем имя пришло.
+func whoami(ctx context.Context, api *botapi.Client, first, ceiling time.Duration) (string, bool) {
+	pause := first
+	for {
+		var me struct {
+			Username string `json:"username"`
+		}
+		call, cancel := context.WithTimeout(ctx, nameWait)
+		err := api.Call(call, "getMe", nil, &me)
+		cancel()
+		if err == nil && me.Username == "" {
+			err = errors.New("telegram: getMe — у бота нет имени")
+		}
+		if err == nil {
+			return me.Username, true
+		}
+		// Отказ из-за остановки службы — не сбой Telegram: в журнал не идёт.
+		if ctx.Err() != nil {
+			return "", false
+		}
+		wait := retryWait(err, pause)
+		slog.Warn("имя бота не получено, повтор", "after", wait.String(), "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-time.After(wait):
+		}
+		pause = min(2*pause, ceiling)
+	}
+}
+
+// stock держит набор эмодзи Cord (emoji.Ensure), пока не сверит или службу не остановят. После отказа повтор — через
+// every, а если Telegram велел ждать дольше (429, retry_after), — через столько. Без владельца набора (ownerID 0,
+// TELEGRAM_OWNER_ID пуст) набора нет: запись в журнал и выход — кнопки без иконки.
+func stock(ctx context.Context, api *botapi.Client, s *store.Store, ownerID int64, botUsername string,
+	every time.Duration) {
+	if ownerID == 0 {
+		slog.Info("набор эмодзи не настроен", "reason", "нет TELEGRAM_OWNER_ID: кнопки без иконки")
+		return
+	}
+	for {
+		ids, err := emoji.Ensure(ctx, api, s, ownerID, botUsername)
+		if err == nil {
+			slog.Info("набор эмодзи готов", "set", "cord_by_"+botUsername, "emoji", len(ids))
+			return
+		}
+		// Отказ из-за остановки службы — не сбой Telegram: в журнал не идёт.
+		if ctx.Err() != nil {
+			return
+		}
+		wait := retryWait(err, every)
+		slog.Warn("набор эмодзи не готов, повтор", "after", wait.String(), "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// retryWait — когда повторить запрос к Telegram (оформление, имя бота, набор эмодзи) после отказа err: через every или
+// через retry_after, если Telegram велел ждать дольше.
 func retryWait(err error, every time.Duration) time.Duration {
 	var refusal *botapi.Error
 	if errors.As(err, &refusal) && refusal.RetryAfter > every {

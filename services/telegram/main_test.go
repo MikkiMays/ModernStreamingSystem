@@ -25,6 +25,7 @@ import (
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
@@ -430,8 +431,23 @@ type answer struct {
 	body   string
 }
 
-// botAPI — фальшивый Bot API: webhook нет, getUpdates — пустой список; прочие методы (оформление) — по очереди ответы
-// из answers, а когда их нет — `true`; called — какие методы звали.
+// me — ответ getMe: имя бота служба берёт при запуске — для набора эмодзи и ссылок дверей.
+const me = `{"ok":true,"result":{"id":8000000001,"is_bot":true,"first_name":"Cord","username":"cord_online_bot",` +
+	`"can_join_groups":true,"can_read_all_group_messages":false,"supports_inline_queries":false}}`
+
+// fullSet — ответ getStickerSet: готовый набор Cord из восьми эмодзи.
+func fullSet() string {
+	stickers := make([]string, len(emoji.Names))
+	for i := range stickers {
+		stickers[i] = fmt.Sprintf(`{"file_id":"f%d","file_unique_id":"u%d","type":"custom_emoji","width":100,`+
+			`"height":100,"is_animated":false,"is_video":false,"custom_emoji_id":"53683241706712020%02d"}`, i, i, i+1)
+	}
+	return `{"ok":true,"result":{"name":"cord_by_cord_online_bot","title":"Cord","sticker_type":"custom_emoji",` +
+		`"stickers":[` + strings.Join(stickers, ",") + `]}}`
+}
+
+// botAPI — фальшивый Bot API: webhook нет, getUpdates — пустой список, getMe — me; прочие методы (оформление, набор
+// эмодзи) — по очереди ответы из answers (и getMe тоже), а когда их нет — `true`; called — какие методы звали.
 func botAPI(t *testing.T, onPoll func(), answers map[string][]answer) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -441,6 +457,9 @@ func botAPI(t *testing.T, onPoll func(), answers map[string][]answer) (*httptest
 		mu.Lock()
 		called = append(called, method)
 		next := answer{http.StatusOK, `{"ok":true,"result":true}`}
+		if method == "getMe" {
+			next.body = me
+		}
 		if queue := answers[method]; len(queue) > 0 {
 			next, answers[method] = queue[0], queue[1:]
 		}
@@ -542,6 +561,8 @@ func TestPollHandsUpdatesToTheRouter(t *testing.T) {
 	polls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch path.Base(r.URL.Path) {
+		case "getMe":
+			_, _ = io.WriteString(w, me)
 		case "getWebhookInfo":
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"url":""}}`)
 		case "getUpdates":
@@ -633,6 +654,8 @@ func TestPollRelaysSupportAndAnswersItsButtons(t *testing.T) {
 		finished := slices.Contains(calls, "sendMessage") && slices.Contains(calls, "answerCallbackQuery")
 		mu.Unlock()
 		switch {
+		case method == "getMe":
+			_, _ = io.WriteString(w, me)
 		case method == "getWebhookInfo":
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"url":""}}`)
 		case method == "getUpdates" && first:
@@ -680,12 +703,15 @@ func TestPollRelaysSupportAndAnswersItsButtons(t *testing.T) {
 	}
 }
 
-// split делит вызовы Bot API на вызовы опроса (getWebhookInfo, getUpdates) и прочие — оформления бота.
+// split делит вызовы Bot API на вызовы опроса (getWebhookInfo, getUpdates) и прочие — оформления бота. getMe (имя
+// бота при запуске) — ни то ни другое.
 func split(calls []string) (polling, other []string) {
 	for _, method := range calls {
-		if method == "getWebhookInfo" || method == "getUpdates" {
+		switch method {
+		case "getMe":
+		case "getWebhookInfo", "getUpdates":
 			polling = append(polling, method)
-		} else {
+		default:
 			other = append(other, method)
 		}
 	}
@@ -791,5 +817,170 @@ func TestRetryWaitHonoursTelegram(t *testing.T) {
 		if got := retryWait(c.err, time.Hour); got != c.want {
 			t.Errorf("%s: повтор через %s, ждали %s", c.name, got, c.want)
 		}
+	}
+}
+
+func TestBotNameRetriesUntilTelegramAnswers(t *testing.T) {
+	// Имя бота — из getMe при запуске. Сбой Telegram и ответ без имени службу не роняют: повтор через паузу, с каждым
+	// отказом подряд — вдвое; имя — когда Telegram его назвал. Токена в журнале нет.
+	journal := logs(t)
+	server, called := botAPI(t, func() {}, map[string][]answer{"getMe": {
+		{http.StatusInternalServerError, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`},
+		{http.StatusOK, `{"ok":true,"result":{"id":8000000001,"is_bot":true,"first_name":"Cord"}}`},
+	}})
+	api := botapi.New(server.URL, "123:SECRET-token", server.Client())
+	const first = 50 * time.Millisecond
+	started := time.Now()
+	name, ok := whoami(t.Context(), api, first, time.Second)
+	if !ok || name != "cord_online_bot" {
+		t.Fatalf("whoami = %q, %v; ждали cord_online_bot", name, ok)
+	}
+	if elapsed := time.Since(started); elapsed < first+2*first {
+		t.Fatalf("два повтора за %s, ждали паузы %s и %s", elapsed, first, 2*first)
+	}
+	if got := called(); !slices.Equal(got, []string{"getMe", "getMe", "getMe"}) {
+		t.Fatalf("звали %v, ждали три getMe: отказ, ответ без имени, имя", got)
+	}
+	if attempts := strings.Count(journal.String(), "имя бота не получено"); attempts != 2 {
+		t.Fatalf("отказов в журнале %d, ждали 2:\n%s", attempts, journal)
+	}
+	if strings.Contains(journal.String(), "SECRET-token") {
+		t.Fatalf("токен в журнале:\n%s", journal)
+	}
+}
+
+func TestBotNameGivesUpOnlyOnStop(t *testing.T) {
+	// Токен отозван (401 на каждый getMe): whoami повторяет, пока службу не остановят, и тогда выходит без имени.
+	refusals := make([]answer, 1000)
+	for i := range refusals {
+		refusals[i] = answer{http.StatusUnauthorized, `{"ok":false,"error_code":401,"description":"Unauthorized"}`}
+	}
+	server, called := botAPI(t, func() {}, map[string][]answer{"getMe": refusals})
+	api := botapi.New(server.URL, "123:SECRET-token", server.Client())
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	name, ok := whoami(ctx, api, 20*time.Millisecond, 40*time.Millisecond)
+	if ok || name != "" {
+		t.Fatalf("whoami при 401 = %q, %v; ждали выход без имени", name, ok)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("whoami вышел, хотя службу не останавливали")
+	}
+	if attempts := len(called()); attempts < 3 {
+		t.Fatalf("getMe звали %d раз, ждали повторов", attempts)
+	}
+}
+
+func TestEmojiWithoutOwnerIsSkipped(t *testing.T) {
+	// Без TELEGRAM_OWNER_ID набора нет: в журнале «набор эмодзи не настроен», Telegram не спрашивают, горутина выходит
+	// сразу — кнопки без иконки.
+	journal := logs(t)
+	server, called := botAPI(t, func() {}, nil)
+	api := botapi.New(server.URL, "123:SECRET-token", server.Client())
+	done := make(chan struct{})
+	go func() {
+		stock(t.Context(), api, nil, 0, "cord_online_bot", time.Hour)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("без владельца набора горутина эмодзи не вышла")
+	}
+	if got := called(); len(got) != 0 {
+		t.Fatalf("без владельца набора Bot API звали %v", got)
+	}
+	if !strings.Contains(journal.String(), "набор эмодзи не настроен") {
+		t.Fatalf("в журнале нет «набор эмодзи не настроен»:\n%s", journal)
+	}
+}
+
+func TestEmojiRetriesAfterRefusal(t *testing.T) {
+	// Сбой Telegram на getStickerSet: набор не создаётся (может, он есть), повтор — через every, не раньше; затем
+	// номера готового набора — в базе, в журнале «набор эмодзи готов». Номера владельца в журнале нет.
+	server, called := botAPI(t, func() {}, map[string][]answer{"getStickerSet": {
+		{http.StatusInternalServerError, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`},
+		{http.StatusOK, fullSet()},
+	}})
+	s, err := store.Open(t.Context(), storetest.Database(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	if err := s.Migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	journal := logs(t)
+	api := botapi.New(server.URL, "123:SECRET-token", server.Client())
+	const every = 300 * time.Millisecond
+	started := time.Now()
+	done := make(chan struct{})
+	go func() {
+		stock(t.Context(), api, s, 100200300, "cord_online_bot", every)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("набор эмодзи не готов после отказа; звали %v", called())
+	}
+	if elapsed := time.Since(started); elapsed < every {
+		t.Fatalf("повтор через %s, ждали не раньше %s", elapsed, every)
+	}
+	if got := called(); !slices.Equal(got, []string{"getStickerSet", "getStickerSet"}) {
+		t.Fatalf("звали %v, ждали два getStickerSet: отказ, затем готовый набор", got)
+	}
+	ids, err := emoji.IDs(t.Context(), s)
+	if err != nil || len(ids) != len(emoji.Names) || ids["cord"] != "5368324170671202001" {
+		t.Fatalf("номера эмодзи в базе %v, %v; ждали восемь, cord — первый в наборе", ids, err)
+	}
+	if !strings.Contains(journal.String(), "набор эмодзи готов") {
+		t.Fatalf("в журнале нет «набор эмодзи готов»:\n%s", journal)
+	}
+	if strings.Contains(journal.String(), "100200300") {
+		t.Fatalf("номер владельца в журнале:\n%s", journal)
+	}
+}
+
+func TestPollLearnsBotNameAndStocksEmoji(t *testing.T) {
+	// С токеном служба при запуске спрашивает имя бота (getMe) — до опроса: оно нужно ссылкам дверей; в журнале —
+	// bot_username. С владельцем набора — набор эмодзи `cord_by_<имя>` рядом с опросом.
+	journal := logs(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server, called := botAPI(t, func() {
+		if strings.Contains(journal.String(), "набор эмодзи готов") {
+			cancel()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}, map[string][]answer{"getStickerSet": {{http.StatusOK, fullSet()}}})
+	cfg := telegramConfig(t, "123:SECRET-token", server.URL)
+	cfg.OwnerID = 100200300
+	db := &database{}
+	defer db.close()
+	done := make(chan struct{})
+	go func() {
+		poll(ctx, cfg, db, prometheus.NewRegistry())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("набор эмодзи не готов или опрос не остановился; звали %v\n%s", called(), journal)
+	}
+	calls := called()
+	asked, polled := slices.Index(calls, "getMe"), slices.Index(calls, "getWebhookInfo")
+	if asked < 0 || polled < 0 || asked > polled {
+		t.Fatalf("звали %v, ждали getMe до опроса", calls)
+	}
+	if !slices.Contains(calls, "getStickerSet") {
+		t.Fatalf("звали %v, ждали и getStickerSet", calls)
+	}
+	if !strings.Contains(journal.String(), `"bot_username":"cord_online_bot"`) {
+		t.Fatalf("в журнале нет bot_username:\n%s", journal)
+	}
+	ids, err := emoji.IDs(t.Context(), db.ready.Load())
+	if err != nil || len(ids) != len(emoji.Names) {
+		t.Fatalf("номера эмодзи в базе %v, %v; ждали восемь", ids, err)
 	}
 }

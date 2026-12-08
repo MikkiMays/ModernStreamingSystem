@@ -161,7 +161,7 @@ var round = []string{
 	"setMyName",
 	"setMyDescription:ru", "setMyDescription",
 	"setMyShortDescription:ru", "setMyShortDescription",
-	"deleteMyCommands", "deleteMyCommands:ru",
+	"setMyCommands", "setMyCommands:ru",
 	"setChatMenuButton",
 	"setMyDefaultAdministratorRights",
 	"setMySettings",
@@ -203,8 +203,9 @@ func TestRequestsAreExact(t *testing.T) {
 			`full screen, no sign-up."}`,
 		`{"short_description":"Видеовстречи, игры и кино прямо в беседах Telegram.","language_code":"ru"}`,
 		`{"short_description":"Video meetings, games and movies right in Telegram chats."}`,
-		`{}`,
-		`{"language_code":"ru"}`,
+		`{"commands":[{"command":"cord","description":"Open Cord for this chat","is_ephemeral":true}]}`,
+		`{"commands":[{"command":"cord","description":"Открыть Cord этой беседы","is_ephemeral":true}],` +
+			`"language_code":"ru"}`,
 		`{"menu_button":{"type":"web_app","text":"Cord","web_app":{"url":"https://cord.online/tg"}}}`,
 		`{"for_channels":false,"rights":{"is_anonymous":false,"can_manage_chat":true,"can_delete_messages":false,` +
 			`"can_manage_video_chats":false,"can_restrict_members":false,"can_promote_members":false,` +
@@ -373,7 +374,7 @@ func TestRemovedRequestIsForgotten(t *testing.T) {
 	h.take()
 	without := slices.DeleteFunc(Desired(miniApp), func(r Request) bool {
 		params, _ := r.Params.(map[string]any)
-		return r.Method == "deleteMyCommands" && params["language_code"] == "ru"
+		return r.Method == "setMyCommands" && params["language_code"] == "ru"
 	})
 	if err := Apply(t.Context(), h.api, h.st, without); err != nil {
 		t.Fatalf("Apply без запроса: %v", err)
@@ -381,14 +382,94 @@ func TestRemovedRequestIsForgotten(t *testing.T) {
 	if got := h.take(); len(got) != 0 {
 		t.Fatalf("без одного запроса ушло %v, ждали 0", names(got))
 	}
-	if _, kept := h.stamps()["deleteMyCommands:ru"]; kept {
+	if _, kept := h.stamps()["setMyCommands:ru"]; kept {
 		t.Fatal("отметка убранного запроса осталась")
 	}
 	if err := Apply(t.Context(), h.api, h.st, Desired(miniApp)); err != nil {
 		t.Fatalf("Apply с возвращённым запросом: %v", err)
 	}
-	if got := names(h.take()); !slices.Equal(got, []string{"deleteMyCommands:ru"}) {
-		t.Fatalf("вернули запрос — ушло %v, ждали deleteMyCommands:ru", got)
+	if got := names(h.take()); !slices.Equal(got, []string{"setMyCommands:ru"}) {
+		t.Fatalf("вернули запрос — ушло %v, ждали setMyCommands:ru", got)
+	}
+}
+
+func TestCommandsAreEphemeral(t *testing.T) {
+	// Команда одна — `/cord`, эфемерная: её видит только отправивший и бот, беседа не засоряется. Прежнего стирания
+	// команд (deleteMyCommands шага 1) больше нет.
+	want := map[string]string{
+		"setMyCommands": `{"commands":[{"command":"cord","description":"Open Cord for this chat",` +
+			`"is_ephemeral":true}]}`,
+		"setMyCommands:ru": `{"commands":[{"command":"cord","description":"Открыть Cord этой беседы",` +
+			`"is_ephemeral":true}],"language_code":"ru"}`,
+	}
+	got := map[string]string{}
+	for _, r := range Desired(miniApp) {
+		if r.Method == "deleteMyCommands" {
+			t.Errorf("в оформлении остался deleteMyCommands %v", r.Params)
+		}
+		if r.Method != "setMyCommands" {
+			continue
+		}
+		key, _, err := r.mark()
+		if err != nil {
+			t.Fatalf("setMyCommands: %v", err)
+		}
+		params, err := canonical(r.Params)
+		if err != nil {
+			t.Fatalf("setMyCommands: %v", err)
+		}
+		got[key] = string(params)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("setMyCommands в оформлении: %v, ждали два — без языка и ru", got)
+	}
+	for key, body := range want {
+		expected, err := canonical(json.RawMessage(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[key] != string(expected) {
+			t.Errorf("%s:\nуйдёт %s\nждали %s", key, got[key], expected)
+		}
+	}
+}
+
+func TestStepOneCommandsGiveWayToCord(t *testing.T) {
+	// Служба шага 1 отметила два deleteMyCommands. Новое оформление шлёт только setMyCommands (без языка и ru), а
+	// отметки deleteMyCommands забывает: прочее оформление не уходит заново.
+	h := newHarness(t)
+	stepOne := Desired(miniApp)
+	for i, r := range stepOne {
+		if r.Method != "setMyCommands" {
+			continue
+		}
+		params := map[string]any{}
+		if language := r.Params.(map[string]any)["language_code"]; language != nil {
+			params["language_code"] = language
+		}
+		stepOne[i] = Request{Method: "deleteMyCommands", Params: params}
+	}
+	if err := Apply(t.Context(), h.api, h.st, stepOne); err != nil {
+		t.Fatalf("Apply шага 1: %v", err)
+	}
+	if got := names(h.take()); !slices.Contains(got, "deleteMyCommands") ||
+		!slices.Contains(got, "deleteMyCommands:ru") {
+		t.Fatalf("круг шага 1: %v, ждали и оба deleteMyCommands", got)
+	}
+	if err := Apply(t.Context(), h.api, h.st, Desired(miniApp)); err != nil {
+		t.Fatalf("Apply шага 2: %v", err)
+	}
+	if got := names(h.take()); !slices.Equal(got, []string{"setMyCommands", "setMyCommands:ru"}) {
+		t.Fatalf("после шага 1 ушло %v, ждали только setMyCommands и setMyCommands:ru", got)
+	}
+	stamps := h.stamps()
+	for _, gone := range []string{"deleteMyCommands", "deleteMyCommands:ru"} {
+		if _, kept := stamps[gone]; kept {
+			t.Errorf("отметка %s шага 1 осталась", gone)
+		}
+	}
+	if len(stamps) != len(round) {
+		t.Fatalf("отметок %d, ждали %d: %v", len(stamps), len(round), stamps)
 	}
 }
 

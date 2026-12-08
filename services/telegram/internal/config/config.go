@@ -34,6 +34,9 @@ type Config struct {
 	Testers map[int64]bool
 	// Public — бот остаётся в любой беседе; включается только явным «да».
 	Public bool
+	// OwnerID — Telegram id владельца набора эмодзи Cord (набор Telegram заводит только на имя человека); 0 — набора
+	// нет, кнопки без иконки.
+	OwnerID int64
 }
 
 // DBConfig — адрес общей базы продукта.
@@ -89,6 +92,10 @@ func Load(env func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	owner, err := ownerID(get("TELEGRAM_OWNER_ID"))
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Token:          Secret(get("CORD_ONLINE_TELEGRAM_BOT_TOKEN")),
 		CoreURL:        or("CORE_URL", "http://127.0.0.1:8080"),
@@ -99,6 +106,7 @@ func Load(env func(string) string) (Config, error) {
 		DB:             db,
 		Testers:        testers,
 		Public:         yes(get("TELEGRAM_PUBLIC")),
+		OwnerID:        owner,
 	}, nil
 }
 
@@ -149,6 +157,19 @@ func testers(list string) (map[int64]bool, error) {
 		ids[id] = true
 	}
 	return ids, nil
+}
+
+// ownerID — id владельца набора эмодзи; пусто — 0, набора нет. Id человека в Telegram — положительное число (у бесед —
+// отрицательные): иное — ошибка, без самого значения — это id человека, ему не место в журнале.
+func ownerID(value string) (int64, error) {
+	if value == "" {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errors.New("TELEGRAM_OWNER_ID: ждали id человека — положительное число")
+	}
+	return id, nil
 }
 
 // yes — «да» только явное: 1, true, yes или on.

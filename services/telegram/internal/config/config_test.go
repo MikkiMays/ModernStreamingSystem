@@ -107,6 +107,9 @@ func TestDefaults(t *testing.T) {
 	if cfg.Public {
 		t.Error("Public = true, ждали false")
 	}
+	if cfg.OwnerID != 0 {
+		t.Errorf("OwnerID = %d, ждали 0: без TELEGRAM_OWNER_ID набора эмодзи нет", cfg.OwnerID)
+	}
 }
 
 func TestOwnValuesComeFromTheEnvironment(t *testing.T) {
@@ -159,6 +162,35 @@ func TestTesters(t *testing.T) {
 	_, err = Load(env(pairs))
 	if err == nil || !strings.Contains(err.Error(), "TELEGRAM_TESTERS: не число") {
 		t.Fatalf("ошибка = %v, ждали «TELEGRAM_TESTERS: не число»", err)
+	}
+}
+
+func TestOwnerIDParsing(t *testing.T) {
+	// Владелец набора эмодзи (вымышленный id): пусто — набора нет (0), кнопки без иконки; id — положительное число.
+	for value, want := range map[string]int64{"": 0, "  ": 0, "100200300": 100200300, " 100200300 ": 100200300} {
+		pairs := base()
+		pairs["TELEGRAM_OWNER_ID"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil {
+			t.Fatalf("TELEGRAM_OWNER_ID=%q: %v", value, err)
+		}
+		if cfg.OwnerID != want {
+			t.Errorf("TELEGRAM_OWNER_ID=%q → %d, ждали %d", value, cfg.OwnerID, want)
+		}
+	}
+	// Не число и не id человека (у бесед id отрицательные) — ошибка с именем переменной, но без самого значения: это
+	// id человека, ему не место в журнале.
+	for _, value := range []string{"x100200300", "100200300x", "-100200300", "0", "100200300.5", "@owner100200300"} {
+		pairs := base()
+		pairs["TELEGRAM_OWNER_ID"] = value
+		_, err := Load(env(pairs))
+		if err == nil || !strings.Contains(err.Error(), "TELEGRAM_OWNER_ID") {
+			t.Errorf("TELEGRAM_OWNER_ID=%q: ошибка = %v, ждали с именем переменной", value, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "100200300") {
+			t.Errorf("TELEGRAM_OWNER_ID=%q: значение попало в текст ошибки: %v", value, err)
+		}
 	}
 }
 
