@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -96,11 +97,17 @@ func NewRelay(kernel *core.Client, api *botapi.Client, now func() time.Time) *Re
 	}
 }
 
-// Run — круг за кругом до остановки службы: раз в 20 с, а если ядро недоступно — через 300 с.
+// Run — круг за кругом до остановки службы: раз в 20 с, а если ядро недоступно или круг упал — через 300 с.
 func (r *Relay) Run(ctx context.Context) {
 	for {
 		pause := interval
-		if _, err := r.Deliver(ctx); err != nil {
+		panicked, err := r.round(ctx)
+		switch {
+		case panicked:
+			// Запись о панике — уже в журнале (round). Та же паника, скорее всего, повторится на том же обращении: не
+			// чаще, чем при недоступном ядре.
+			pause = backoffFirst
+		case err != nil:
 			// Остановка службы — не сбой ядра: в журнал не идёт.
 			if ctx.Err() != nil {
 				return
@@ -113,6 +120,21 @@ func (r *Relay) Run(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// round — один круг Deliver. Паника круга службу не роняет: пересылка рядом с опросом в одном процессе, и упавший
+// круг клал бы и бота. В журнал — «круг пересылки», тип паники и стек; значение паники — нет: в нём бывает текст
+// обращения или чат. В стеке — только функции, файлы с номерами строк и аргументы числами.
+func (r *Relay) round(ctx context.Context) (panicked bool, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			panicked = true
+			r.log.Error("круг пересылки обращений упал (паника), повтор", "after", backoffFirst.String(),
+				"panic", fmt.Sprintf("%T", value), "stack", string(debug.Stack()))
+		}
+	}()
+	_, err = r.Deliver(ctx)
+	return false, err
 }
 
 // Deliver — один круг: донести всё, что ждёт и чья отсрочка вышла. Сколько донесено (отмечено в ядре). Ошибка — ядро
@@ -139,11 +161,16 @@ func (r *Relay) Deliver(ctx context.Context) (int, error) {
 	}
 
 	var done, failed, waiting int
+	// codes — новые неудачи круга по коду отказа Telegram (`403` — бота выгнали из чата, `400` — чат не найден…),
+	// `network` — Telegram не ответил: по ним видно, чинить ли чат поддержки или ждать.
+	codes := map[string]int{}
 	// Только на круге с новой неудачей (05.12.2026): обращение, которое Telegram не примет никогда, иначе писало бы
-	// строку каждые 20 секунд. И даже если круг прервала отметка в ядре. Ни текста отказа, ни текста обращения.
+	// строку каждые 20 секунд. И даже если круг прервала отметка в ядре. Ни текста отказа, ни текста обращения, ни
+	// чата — только коды и числа.
 	defer func() {
 		if failed > 0 {
-			r.log.Warn("обращения в поддержку не донесены", "undelivered", failed+waiting, "waiting", waiting)
+			r.log.Warn("обращения в поддержку не донесены", "undelivered", failed+waiting, "waiting", waiting,
+				"codes", codes)
 		}
 	}()
 	for _, t := range pending {
@@ -169,6 +196,7 @@ func (r *Relay) Deliver(ctx context.Context) (int, error) {
 				b.retryAt = r.now().Add(after(b.failures))
 				r.backoff[t.ID] = b
 				failed++
+				codes[refusalCode(err)]++
 				continue
 			}
 			delete(r.backoff, t.ID)
@@ -181,6 +209,16 @@ func (r *Relay) Deliver(ctx context.Context) (int, error) {
 		done++
 	}
 	return done, nil
+}
+
+// refusalCode — код отказа Telegram для журнала (error_code, у прокси перед ним — код HTTP) или `network`, если
+// Telegram не ответил. Описание отказа (description) сюда не идёт: в нём бывает что угодно.
+func refusalCode(err error) string {
+	var refusal *botapi.Error
+	if errors.As(err, &refusal) {
+		return strconv.Itoa(refusal.Code)
+	}
+	return "network"
 }
 
 // after — отсрочка после failures отказов подряд: 300 с, за каждый следующий — вдвое, не больше часа. Удвоение
@@ -296,8 +334,10 @@ func callback(kernel *core.Client, api *botapi.Client, wait time.Duration) route
 	return func(ctx context.Context, q *botapi.CallbackQuery) error {
 		answer := answerCallbackQuery{CallbackQueryID: q.ID}
 		var failure error
-		// Чужие данные и кнопка под слишком старым сообщением (Telegram не присылает его, а с ним и чата) — только
-		// ответ без текста.
+		// Чужие данные и нажатие без сообщения (только inline_message_id — кнопка сообщения inline-режима, которого у
+		// бота нет) — только ответ без текста: чата не знать. Сообщение, недоступное боту (удалено или иначе), Telegram
+		// с Bot API 7.0 присылает как InaccessibleMessage — с chat и message_id (date — 0): чат есть, и статус меняется
+		// как обычно.
 		if found := callbackData.FindStringSubmatch(q.Data); found != nil && q.Message != nil {
 			answer.Text, failure = move(ctx, kernel, api, q.Message, found[1], found[2], wait)
 		}

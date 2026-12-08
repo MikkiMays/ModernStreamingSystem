@@ -2,8 +2,10 @@ package store_test
 
 import (
 	"context"
+	"maps"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -124,8 +126,21 @@ func TestTwoMigratorsAtOnce(t *testing.T) {
 			t.Errorf("Migrate службы %d: %v", i+1, err)
 		}
 	}
-	if applied := versions(t, address); len(applied) != 1 {
-		t.Fatalf("учёт версий после двух Migrate: %v, ждали одну версию 1", applied)
+	// Ровно вшитые версии 1…n, каждая по разу (versions роняет тест на повторе): новая миграция теста не ломает.
+	embedded, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatalf("вшитые миграции: %v", err)
+	}
+	if len(embedded) == 0 {
+		t.Fatal("ни одной вшитой миграции")
+	}
+	applied := slices.Sorted(maps.Keys(versions(t, address)))
+	want := make([]int, len(embedded))
+	for i := range want {
+		want[i] = i + 1
+	}
+	if !slices.Equal(applied, want) || !slices.Equal(embedded, want) {
+		t.Fatalf("учёт версий после двух Migrate: %v, вшиты %v; ждали ровно %v", applied, embedded, want)
 	}
 }
 

@@ -479,6 +479,47 @@ func TestHandlerErrorDoesNotStopPolling(t *testing.T) {
 	}
 }
 
+func TestHandlerPanicDoesNotStopPolling(t *testing.T) {
+	// Обработчик паникует на 5: служба не падает, опрос обрабатывает 6 и идёт дальше. В журнале — вид, update_id и
+	// тип паники, но не её значение: в нём бывает текст сообщения.
+	const private = "мой адрес — улица Ленина, 5"
+	h := newHarness(t)
+	h.answers = []reply{ok(message(5, private), message(6, "привет"))}
+	var p *Poller
+	p = h.poller(h.handler(&p, func(id int64) error {
+		if id == 5 {
+			panic(errors.New("разбор упал на «" + private + "»"))
+		}
+		return nil
+	}))
+
+	err, returned := h.run(p)
+	if !returned || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v (вернулся: %v), ждали context.Canceled после остановки", err, returned)
+	}
+	events := h.recorded()
+	if got := handled(events); !reflect.DeepEqual(got, []int64{5, 6}) {
+		t.Fatalf("обработчик получил %v, ждали 5 и 6 — паника на 5 не останавливает опрос", got)
+	}
+	if got := offsets(events); !reflect.DeepEqual(got, []int64{-1, 7}) {
+		t.Fatalf("offset = %v, ждали без offset, затем 7 — упавшее обновление не повторяется", got)
+	}
+	journal := h.log()
+	var line map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(journal), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(raw), &entry) == nil && entry["update_id"] == float64(5) {
+			line = entry
+		}
+	}
+	if line == nil || line["kind"] != "message" || line["panic"] != "*errors.errorString" {
+		t.Fatalf("в журнале нет записи о панике с видом, update_id 5 и типом паники:\n%s", journal)
+	}
+	if strings.Contains(journal, private) || strings.Contains(journal, "разбор упал") {
+		t.Fatalf("в журнале значение паники:\n%s", journal)
+	}
+}
+
 func TestWebhookSetBlocksPolling(t *testing.T) {
 	const hook = "https://example.org/hook/secret-path"
 	h := newHarness(t)

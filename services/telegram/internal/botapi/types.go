@@ -55,7 +55,9 @@ type ChatMember struct {
 	IsMember bool   `json:"is_member"`
 }
 
-// CallbackQuery — нажатие кнопки с callback_data. Message пуст, если сообщение с кнопкой слишком старое.
+// CallbackQuery — нажатие кнопки с callback_data. Message пуст у кнопки сообщения inline-режима (тогда у нажатия
+// только inline_message_id). Недоступное боту сообщение (удалено или иначе) приходит с Bot API 7.0 как
+// InaccessibleMessage — только chat и message_id (date — 0): Message не пуст, остальные его поля пустые.
 type CallbackQuery struct {
 	ID      string   `json:"id"`
 	From    User     `json:"from"`

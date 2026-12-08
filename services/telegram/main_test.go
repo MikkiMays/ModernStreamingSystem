@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +56,37 @@ func TestMetricsServeTheRegistry(t *testing.T) {
 	code, body := get(t, handler(registry, func() string { return "" }), "/metrics")
 	if code != http.StatusOK || !strings.Contains(body, "go_goroutines") {
 		t.Fatalf("/metrics = %d, в ответе нет go_goroutines", code)
+	}
+}
+
+func TestStartLogNamesTestersCountAndPublic(t *testing.T) {
+	// По строке запуска видно, кому бот открыт: сколько проверяющих и включён ли TELEGRAM_PUBLIC, — но не их id и не
+	// токен.
+	var journal bytes.Buffer
+	cfg := config.Config{Token: config.Secret("123:SECRET-token"), Testers: map[int64]bool{700100200: true,
+		700100300: true}, Public: true}
+	announce(slog.New(slog.NewJSONHandler(&journal, nil)), cfg, "127.0.0.1:18400")
+	var line map[string]any
+	if err := json.Unmarshal(journal.Bytes(), &line); err != nil {
+		t.Fatalf("строка запуска не JSON: %v\n%s", err, journal.String())
+	}
+	if line["msg"] != "служба запущена" || line["listen"] != "127.0.0.1:18400" || line["bot"] != true ||
+		line["testers"] != float64(2) || line["public"] != true {
+		t.Fatalf("строка запуска %s, ждали listen, bot=true, testers=2, public=true", journal.String())
+	}
+	for _, hidden := range []string{"700100200", "700100300", "SECRET-token"} {
+		if strings.Contains(journal.String(), hidden) {
+			t.Fatalf("в строке запуска %q: %s", hidden, journal.String())
+		}
+	}
+
+	journal.Reset()
+	announce(slog.New(slog.NewJSONHandler(&journal, nil)), config.Config{}, "127.0.0.1:18400")
+	if err := json.Unmarshal(journal.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line["bot"] != false || line["testers"] != float64(0) || line["public"] != false {
+		t.Fatalf("без токена и проверяющих: %s, ждали bot=false, testers=0, public=false", journal.String())
 	}
 }
 
@@ -440,9 +472,12 @@ func TestPollsWhenTokenIsSet(t *testing.T) {
 	db := &database{}
 	defer db.close()
 	registry := prometheus.NewRegistry()
+	// Настройки — до горутины: без тестовой базы telegramConfig пропускает тест (t.Skip), а из чужой горутины
+	// пропуск только её и завершил бы — done не закрылся бы, и тест упал бы через 20 с вместо пропуска.
+	cfg := telegramConfig(t, "123:SECRET-token", server.URL)
 	done := make(chan struct{})
 	go func() {
-		poll(ctx, telegramConfig(t, "123:SECRET-token", server.URL), db, registry)
+		poll(ctx, cfg, db, registry)
 		close(done)
 	}()
 	select {

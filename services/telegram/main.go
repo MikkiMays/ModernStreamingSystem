@@ -93,7 +93,7 @@ func run() int {
 	if cfg.Token == "" {
 		slog.Warn("токена бота нет: служба отвечает на /health, опроса Telegram и пересылки обращений нет")
 	}
-	slog.Info("служба запущена", "listen", listener.Addr().String(), "bot", cfg.Token != "")
+	announce(slog.Default(), cfg, listener.Addr().String())
 	// Базы может не быть при старте (Postgres поднимается рядом): служба не падает, а ищет её, пока не найдёт;
 	// до тех пор `/health` отвечает 503 «база». Опрос Telegram — когда база есть: смещение и отметки живут в ней.
 	db := &database{}
@@ -113,6 +113,14 @@ func run() int {
 	<-polled
 	slog.Info("служба остановлена")
 	return 0
+}
+
+// announce — строка журнала о запуске: где слушает, есть ли бот и кому он открыт — сколько проверяющих и включён ли
+// TELEGRAM_PUBLIC. Так по журналу видно, что `.local/telegram-online.env` дошёл до службы. Самих id проверяющих в
+// журнале нет: это люди.
+func announce(log *slog.Logger, cfg config.Config, listen string) {
+	log.Info("служба запущена", "listen", listen, "bot", cfg.Token != "", "testers", len(cfg.Testers),
+		"public", cfg.Public)
 }
 
 // poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а оформление бота и

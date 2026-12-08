@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -403,6 +404,47 @@ func TestOthersGoWhenOneIsRefused(t *testing.T) {
 	}
 }
 
+func TestWarningNamesTelegramRefusalCodes(t *testing.T) {
+	// Бот выгнан из чата (403) у одного обращения, чат не найден (400) у двух, обрыв связи у четвёртого: в журнале —
+	// коды отказов с числом, чтобы владелец понял, чинить ли чат или ждать Telegram. Текста отказа, обращения и чата
+	// в нём нет.
+	rt := newRelayTest(t, entry(1), entry(2), entry(3), entry(4))
+	const kicked = `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the supergroup chat"}`
+	rt.api.respond = func(method string, params map[string]any) string {
+		text, _ := params["text"].(string)
+		switch {
+		case method != "sendMessage":
+			return ""
+		case strings.HasSuffix(text, "1"):
+			return kicked
+		case strings.HasSuffix(text, "4"):
+			return dropped
+		}
+		return refusal
+	}
+	if done := rt.deliver(); done != 0 {
+		t.Fatalf("донесено %d, ждали 0", done)
+	}
+	warnings := rt.warnings()
+	if len(warnings) != 1 {
+		t.Fatalf("предупреждений %d, ждали одно на круг: %v", len(warnings), warnings)
+	}
+	var line struct {
+		Codes map[string]int `json:"codes"`
+	}
+	if err := json.Unmarshal([]byte(warnings[0]), &line); err != nil {
+		t.Fatalf("строка журнала не разобрана: %v", err)
+	}
+	if want := map[string]int{"403": 1, "400": 2, "network": 1}; !maps.Equal(line.Codes, want) {
+		t.Fatalf("коды в журнале %v, ждали %v: %s", line.Codes, want, warnings[0])
+	}
+	for _, hidden := range []string{"chat not found", "kicked", "Forbidden", "Обращение", ownerChat, token, secret} {
+		if strings.Contains(warnings[0], hidden) {
+			t.Fatalf("в журнале %q: %s", hidden, warnings[0])
+		}
+	}
+}
+
 func TestTransportErrorCountsAsRefusalOfThatTicket(t *testing.T) {
 	rt := newRelayTest(t, entry(1), entry(2))
 	rt.api.respond = func(method string, params map[string]any) string {
@@ -691,6 +733,72 @@ func TestRunPacesRoundsAndPausesOnCoreFailure(t *testing.T) {
 	}
 }
 
+func TestRunSurvivesAPanickingRound(t *testing.T) {
+	// Круг паникует (здесь — часы отсрочки после отказа Telegram): служба не падает, следующий круг — через 300 с, как
+	// после сбоя ядра, и доносит обращение. В журнале — «круг пересылки» и тип паники, но не её значение.
+	rt := newRelayTest(t, entry(1))
+	attempts := 0
+	rt.api.respond = func(method string, _ map[string]any) string {
+		if method == "sendMessage" {
+			if attempts++; attempts == 1 {
+				return refusal
+			}
+		}
+		return ""
+	}
+	ticks := 0
+	rt.relay.now = func() time.Time {
+		if ticks++; ticks == 1 {
+			panic(errors.New("часы сломались на обращении в чат " + ownerChat))
+		}
+		return rt.clock.now()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	var pauses []time.Duration
+	rt.relay.sleep = func(ctx context.Context, d time.Duration) bool {
+		if pauses = append(pauses, d); len(pauses) == 2 {
+			cancel()
+		}
+		return ctx.Err() == nil
+	}
+	finished := make(chan struct{})
+	go func() {
+		rt.relay.Run(ctx)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run не вышел после остановки")
+	}
+	if want := []time.Duration{300 * time.Second, 20 * time.Second}; !slices.Equal(pauses, want) {
+		t.Fatalf("паузы %v, ждали %v — после паники круг повторяется через 300 с", pauses, want)
+	}
+	if want, got := []string{"Обращение 1", "Обращение 1"}, rt.api.sent(); !slices.Equal(got, want) {
+		t.Fatalf("попытки %v, ждали %v", got, want)
+	}
+	if got := rt.core.queued(); len(got) != 0 {
+		t.Fatalf("в очереди %v, ждали пусто — второй круг донёс обращение", got)
+	}
+	journal := rt.journal.String()
+	var line map[string]any
+	for raw := range strings.Lines(journal) {
+		var entry map[string]any
+		if json.Unmarshal([]byte(raw), &entry) == nil && entry["level"] == "ERROR" {
+			line = entry
+		}
+	}
+	if line == nil || !strings.Contains(fmt.Sprint(line["msg"]), "круг пересылки") ||
+		line["panic"] != "*errors.errorString" {
+		t.Fatalf("в журнале нет записи о панике круга пересылки с её типом:\n%s", journal)
+	}
+	for _, hidden := range []string{"часы сломались", ownerChat, "Обращение"} {
+		if strings.Contains(journal, hidden) {
+			t.Fatalf("в журнале %q:\n%s", hidden, journal)
+		}
+	}
+}
+
 func TestEveryTicketComesWithStatusButtons(t *testing.T) {
 	rt := newRelayTest(t, entry(1))
 	rt.deliver()
@@ -840,8 +948,9 @@ func TestForeignCallbackDataIsOnlyAcknowledged(t *testing.T) {
 	}
 }
 
-func TestButtonUnderOldMessageIsOnlyAcknowledged(t *testing.T) {
-	// У слишком старого сообщения Telegram не присылает его самого: чата не знать — ядро не спрашивается.
+func TestButtonWithoutMessageIsOnlyAcknowledged(t *testing.T) {
+	// Нажатие без сообщения (только inline_message_id): чата не знать — ядро не спрашивается. Недоступное боту
+	// сообщение приходит иначе — InaccessibleMessage с chat и message_id, — и это обычное нажатие.
 	p := newPressTest(t)
 	q := press("done", ownerChatID)
 	q.Message = nil
