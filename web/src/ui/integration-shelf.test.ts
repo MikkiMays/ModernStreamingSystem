@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '../i18n';
-import { SHELF, musicHint, shelfHint, shelfName, telegramNote } from './integration-shelf';
+import { SHELF, musicHint, shelfHint, shelfName } from './integration-shelf';
 
 describe('витрина интеграций (T30, T12, T13, R158)', () => {
   it('порядок: игры, кинозал, музыка, затем «Скоро», Telegram — в самом низу', () => {
@@ -34,11 +34,6 @@ describe('витрина интеграций (T30, T12, T13, R158)', () => {
   it('доска (R159) — готовая карточка со своим цветом', () => {
     expect(SHELF.find((item) => item.id === 'board')).toMatchObject({ soon: false, brand: 'board' });
     expect(shelfName(t, 'board')).toBe('Доска рисования');
-  });
-
-  it('Telegram видят все, а подсказка про создателя — у всех, кроме него', () => {
-    expect(telegramNote(t, false)).toBe('Подключит создатель встречи');
-    expect(telegramNote(t, true)).toBeNull();
   });
 
   it('подсказка музыки называет включённые источники', () => {

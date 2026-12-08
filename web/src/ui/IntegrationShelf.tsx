@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { paint } from './brands';
 import { Soon } from './kit';
-import { SHELF, shelfHint, shelfName, telegramNote, type ShelfId, type ShelfItem } from './integration-shelf';
+import { SHELF, shelfHint, shelfName, type ShelfId, type ShelfItem } from './integration-shelf';
 
 export interface ShelfView {
   /** Подсказка вместо обычной (`shelfHint`; у музыки — включённые источники). */
@@ -11,13 +11,6 @@ export interface ShelfView {
   live?: Partial<Record<ShelfId, string>>;
   /** Какая соседняя группа мешает открыть эту — её имя. */
   blockedBy?: Partial<Record<ShelfId, string>>;
-  /** Может ли этот человек привязать беседу Telegram (`telegram.link`). */
-  canLinkTelegram: boolean;
-  /**
-   * Mini App Telegram включён на сервере (`catalog.telegram.webapp`, E09). Тогда Telegram — не «Скоро»:
-   * создателю — кнопка внутрь, остальным — строка без действия с подсказкой, кто подключает.
-   */
-  telegramReady?: boolean;
   onOpen: (id: ShelfId) => void;
 }
 
@@ -27,14 +20,7 @@ export interface ShelfView {
  * Готовая карточка ведёт внутрь группы, поэтому справа у неё стрелка; занятая соседом — серая и
  * говорит, кем занята. «Скоро» не притворяется кнопкой: ни фокуса, ни нажатия, только что это будет.
  */
-export function IntegrationShelf({
-  hints = {},
-  live = {},
-  blockedBy = {},
-  canLinkTelegram,
-  telegramReady = false,
-  onOpen,
-}: ShelfView) {
+export function IntegrationShelf({ hints = {}, live = {}, blockedBy = {}, onOpen }: ShelfView) {
   const { t } = useTranslation();
   const ready = SHELF.filter((item) => !item.soon);
   const soon = SHELF.filter((item) => item.soon && !item.apart);
@@ -70,41 +56,20 @@ export function IntegrationShelf({
     );
   };
 
-  const soonCard = (item: ShelfItem) => {
-    const note = item.id === 'telegram' ? telegramNote(t, canLinkTelegram) : null;
-    return (
-      <li key={item.id} className="service-group service-group--soon">
-        <span className="service-group__icon" aria-hidden="true">
-          <item.icon size={20} />
-        </span>
-        <span className="service-group__text">
-          <span className="service-group__name">
-            <b>{shelfName(t, item.id)}</b>
-            <Soon />
-          </span>
-          <small>{shelfHint(t, item.id)}</small>
-          {note && <small className="service-group__note">{note}</small>}
-        </span>
-      </li>
-    );
-  };
-
-  /** Telegram при включённом Mini App: готовая карточка у создателя, строка с подсказкой у остальных. */
-  const telegramCard = (item: ShelfItem) =>
-    canLinkTelegram ? (
-      readyCard(item)
-    ) : (
-      <div key={item.id} className="service-group service-group--soon">
-        <span className="service-group__icon" aria-hidden="true">
-          <item.icon size={20} />
-        </span>
-        <span className="service-group__text">
+  const soonCard = (item: ShelfItem) => (
+    <li key={item.id} className="service-group service-group--soon">
+      <span className="service-group__icon" aria-hidden="true">
+        <item.icon size={20} />
+      </span>
+      <span className="service-group__text">
+        <span className="service-group__name">
           <b>{shelfName(t, item.id)}</b>
-          <small>{shelfHint(t, item.id)}</small>
-          <small className="service-group__note">{telegramNote(t, false)}</small>
+          <Soon />
         </span>
-      </div>
-    );
+        <small>{shelfHint(t, item.id)}</small>
+      </span>
+    </li>
+  );
 
   return (
     <div className="integration-shelf">
@@ -113,22 +78,12 @@ export function IntegrationShelf({
       <ul className="integration-shelf__soon" aria-label={t(($) => $.integrations.soon)}>
         {soon.map(soonCard)}
       </ul>
-      {telegramReady ? (
-        <div
-          className="integration-shelf__ready integration-shelf__apart"
-          role="group"
-          aria-label={t(($) => $.integrations.apart)}
-        >
-          {apart.map(telegramCard)}
-        </div>
-      ) : (
-        <ul
-          className="integration-shelf__soon integration-shelf__apart"
-          aria-label={t(($) => $.integrations.apart)}
-        >
-          {apart.map(soonCard)}
-        </ul>
-      )}
+      <ul
+        className="integration-shelf__soon integration-shelf__apart"
+        aria-label={t(($) => $.integrations.apart)}
+      >
+        {apart.map(soonCard)}
+      </ul>
     </div>
   );
 }

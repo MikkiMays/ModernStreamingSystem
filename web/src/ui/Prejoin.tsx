@@ -23,7 +23,6 @@ import { Avatar, Logo, useStore } from './primitives';
 import { clearCreateTitle, readCreateTitle } from '../core/recent-meetings';
 import { readPreferences, savePreferences } from '../core/preferences';
 import { autoJoinEnabled, favoriteApi } from '../core/favorites';
-import { servicesApi } from '../core/services';
 import { AudioFields, QualityFields } from './Settings';
 import { SettingGroup, SettingRow } from './settings/Row';
 import { audioCapture } from '../media/audio';
@@ -129,65 +128,43 @@ export function Prejoin({
     if (!destination) prepareHuman('create');
     else if (destination.kind === 'code') prepareHuman('code');
   }, [destination]);
-  useEffect(() => {
-    if (destination?.kind !== 'telegram') return;
-    let active = true;
-    void servicesApi
-      .previewClaim(destination.token)
-      .then((value) => {
-        if (active) {
-          setTitle(value.title);
-          setName((current) => current || value.name);
-        }
-      })
-      .catch((e) => {
-        if (active) setError(failureText(e, 'telegram'));
-      });
-    return () => {
-      active = false;
-    };
-  }, [destination]);
   /**
    * Вход туда, куда человек собрался. Одна дверь на форму и на автовход: `leave` — встреча, из
    * которой ядро выведет в том же шаге, когда человек выбрал «Выйти оттуда и войти сюда» (T52).
-   * Ссылка организатора из Telegram идёт через службу, а та профиля устройства не передаёт —
-   * правило одной встречи этот вход не касается.
    */
   const admit = (displayName: string, leave?: string) =>
-    destination?.kind === 'telegram'
-      ? servicesApi.redeemClaim(destination.token, displayName, commandId.current)
-      : destination?.kind === 'favorite'
-        ? favoriteApi.join(destination.favorite.roomId, displayName, commandId.current, leave)
-        : destination?.kind === 'recent'
-          ? new RoomApi(destination.admission).rejoin(displayName, commandId.current, leave)
-          : destination?.kind === 'code'
-            ? publicApi.joinCode(
-                { commandId: commandId.current, code: destination.code, name: displayName },
+    destination?.kind === 'favorite'
+      ? favoriteApi.join(destination.favorite.roomId, displayName, commandId.current, leave)
+      : destination?.kind === 'recent'
+        ? new RoomApi(destination.admission).rejoin(displayName, commandId.current, leave)
+        : destination?.kind === 'code'
+          ? publicApi.joinCode(
+              { commandId: commandId.current, code: destination.code, name: displayName },
+              leave,
+            )
+          : destination?.kind === 'invite'
+            ? publicApi.join(
+                destination.roomId,
+                { commandId: commandId.current, invite: destination.invite, name: displayName },
                 leave,
               )
-            : destination?.kind === 'invite'
-              ? publicApi.join(
-                  destination.roomId,
-                  { commandId: commandId.current, invite: destination.invite, name: displayName },
+            : // Узел медиа — ручной выбор из настроек или замер пути с этого устройства (R195, R200):
+              // результат обычно уже есть; идущий замер ждём не дольше бюджета, чтобы не задерживать вход.
+              nodeForCreate().then(({ preferredNode, measurements, manual }) =>
+                publicApi.create(
+                  {
+                    commandId: commandId.current,
+                    title: title.trim(),
+                    name: displayName,
+                    approvalRequired,
+                    integrationsAllowed,
+                    ...(preferredNode
+                      ? { preferredNode, measurements, ...(manual ? { manual: true } : {}) }
+                      : {}),
+                  },
                   leave,
-                )
-              : // Узел медиа — ручной выбор из настроек или замер пути с этого устройства (R195, R200):
-                // результат обычно уже есть; идущий замер ждём не дольше бюджета, чтобы не задерживать вход.
-                nodeForCreate().then(({ preferredNode, measurements, manual }) =>
-                  publicApi.create(
-                    {
-                      commandId: commandId.current,
-                      title: title.trim(),
-                      name: displayName,
-                      approvalRequired,
-                      integrationsAllowed,
-                      ...(preferredNode
-                        ? { preferredNode, measurements, ...(manual ? { manual: true } : {}) }
-                        : {}),
-                    },
-                    leave,
-                  ),
-                );
+                ),
+              );
   /** Отказ входа: «вы уже во встрече» — окно выбора, всё остальное — строка ошибки в форме. */
   const refused = (e: unknown) => {
     const other = alreadyInMeeting(e);

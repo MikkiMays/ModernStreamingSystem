@@ -6,7 +6,6 @@ import { useStore } from './primitives';
 import { Button } from './kit';
 import { CinemaGroup } from './cinema/CinemaGroup';
 import { GamesGroup } from './GamesGroup';
-import { TelegramGroup } from './TelegramGroup';
 import { IntegrationIntro } from './IntegrationIntro';
 import { IntegrationShelf } from './IntegrationShelf';
 import { musicHint, shelfName, type ShelfId } from './integration-shelf';
@@ -34,7 +33,7 @@ export function Services({ meeting }: { meeting: Meeting }) {
    * короткая анимация появления, иначе подмена содержимого читается как сбой, а не как шаг.
    */
   const { t } = useTranslation();
-  const [group, setGroup] = useState<Group | 'telegram' | 'board' | null>(null);
+  const [group, setGroup] = useState<Group | 'board' | null>(null);
   const snapshot = useStore(meeting.snapshot);
   const music = useMusic(meeting);
   const { can } = music;
@@ -122,14 +121,7 @@ export function Services({ meeting }: { meeting: Meeting }) {
             board: running.board ? t(($) => $.services.boardLive) : undefined,
           }}
           blockedBy={blocked}
-          canLinkTelegram={can('telegram.link')}
-          telegramReady={!!music.catalog?.telegram.webapp}
           onOpen={(id) => {
-            // Привязка беседы — не интеграция во встрече: с остальными за сцену и звук не спорит.
-            if (id === 'telegram') {
-              if (can('telegram.link')) setGroup('telegram');
-              return;
-            }
             if (id === 'board') {
               openBoard();
               return;
@@ -187,13 +179,6 @@ export function Services({ meeting }: { meeting: Meeting }) {
     return (
       <div className="services-panel" key="cinema">
         <CinemaGroup meeting={meeting} onBack={() => setGroup(null)} />
-      </div>
-    );
-
-  if (group === 'telegram')
-    return (
-      <div className="services-panel" key="telegram">
-        <TelegramGroup meeting={meeting} onBack={() => setGroup(null)} />
       </div>
     );
 

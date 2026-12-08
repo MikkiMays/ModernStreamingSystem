@@ -35,7 +35,7 @@ const music = (queue: MusicTrack[]): MusicState => ({
 describe('витрина', () => {
   it('готовые группы — кнопки, «Скоро» — не кнопки, Telegram — последним', () => {
     const onOpen = vi.fn();
-    render(<IntegrationShelf canLinkTelegram={false} onOpen={onOpen} />);
+    render(<IntegrationShelf onOpen={onOpen} />);
     const buttons = screen.getAllByRole('button');
     expect(buttons.map((b) => b.querySelector('b')?.textContent)).toEqual([
       'Игры',
@@ -56,34 +56,20 @@ describe('витрина', () => {
     expect(onOpen).toHaveBeenCalledWith('board');
   });
 
-  it('«подключит создатель встречи» видят все, кроме создателя (T30)', () => {
-    const { rerender } = render(<IntegrationShelf canLinkTelegram={false} onOpen={() => {}} />);
-    expect(screen.getByText('Подключит создатель встречи')).toBeInTheDocument();
-    rerender(<IntegrationShelf canLinkTelegram onOpen={() => {}} />);
+  it('Telegram — «Скоро» у всех, без кнопки и без «подключит создатель»: привязки ещё нет', () => {
+    // Прежний бот и его привязка беседы сняты; «Подключить Telegram» придёт с новым ботом (шаг 4).
+    render(<IntegrationShelf onOpen={() => {}} />);
+    const telegram = screen.getByText('Telegram').closest('li')!;
+    expect(telegram).not.toBeNull();
+    expect(within(telegram).getByText('Скоро')).toBeInTheDocument();
+    expect(within(telegram).queryByRole('button')).toBeNull();
+    expect(screen.getByRole('list', { name: 'Связь с беседой' })).toContainElement(telegram);
     expect(screen.queryByText('Подключит создатель встречи')).toBeNull();
-  });
-
-  it('Mini App включён: Telegram — без «Скоро», открывает его только создатель (E09, T30)', () => {
-    const onOpen = vi.fn();
-    const { rerender } = render(<IntegrationShelf canLinkTelegram telegramReady onOpen={onOpen} />);
-    expect(screen.getAllByText('Скоро')).toHaveLength(1);
-    fireEvent.click(screen.getByText('Telegram'));
-    expect(onOpen).toHaveBeenCalledWith('telegram');
-    expect(screen.getByRole('group', { name: 'Связь с беседой' })).toBeInTheDocument();
-    rerender(<IntegrationShelf canLinkTelegram={false} telegramReady onOpen={onOpen} />);
-    expect(screen.getByText('Telegram').closest('button')).toBeNull();
-    expect(screen.getByText('Подключит создатель встречи')).toBeInTheDocument();
-    expect(screen.getAllByText('Скоро')).toHaveLength(1);
   });
 
   it('занятую соседом группу не открыть, и видно, кем занята', () => {
     render(
-      <IntegrationShelf
-        canLinkTelegram
-        onOpen={() => {}}
-        blockedBy={{ music: 'Кинозал' }}
-        live={{ cinema: 'Идёт показ' }}
-      />,
+      <IntegrationShelf onOpen={() => {}} blockedBy={{ music: 'Кинозал' }} live={{ cinema: 'Идёт показ' }} />,
     );
     expect(screen.getByText('Музыка').closest('button')).toBeDisabled();
     expect(screen.getByText('Сейчас активна другая интеграция — Кинозал')).toBeInTheDocument();

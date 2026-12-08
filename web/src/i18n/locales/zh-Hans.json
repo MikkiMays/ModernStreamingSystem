@@ -2901,7 +2901,6 @@
     "soon": "即将登陆 Cord",
     "apart": "与群聊关联",
     "blocked": "当前已有其他集成在运行：{{name}}",
-    "telegramNote": "由会议创建者连接",
     "pick": "选择平台",
     "last": "上次的选择",
     "shelf": {
@@ -2937,21 +2936,6 @@
       "files": "自己的音频文件",
       "queue": "全体共享的播放队列",
       "withFiles": "{{list}}及自己的文件"
-    },
-    "telegram": {
-      "back": "返回集成",
-      "lead": "把会议关联到群聊：群里会出现置顶的“打开会议”按钮，群成员可以直接从 Telegram 全屏进入，并使用自己的名字。",
-      "chats": "已关联的群聊",
-      "pinned": "按钮已在群聊中置顶",
-      "notPinned": "按钮未置顶：请授予机器人置顶消息的权限",
-      "unlink": "解除关联",
-      "unlinkNamed": "解除与群聊“{{title}}”的关联",
-      "link": "关联到群聊",
-      "addBot": "把机器人添加到群组",
-      "orCommand": "或在有机器人的群组中发送：",
-      "copy": "复制命令",
-      "copied": "已复制",
-      "expires": "代码 15 分钟内有效，只能使用一次"
     }
   },
   "services": {

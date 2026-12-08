@@ -55,7 +55,6 @@ function serve(state: (url: string) => MusicState = () => STATE, catalog: Record
     const body = url.endsWith('/services/catalog')
       ? {
           services: [],
-          telegram: { username: null, connected: false },
           sources: ['youtube'],
           maxFileBytes: 1,
           ...catalog,

@@ -13,8 +13,8 @@ import type { BrandId } from './brands';
  * подключает его только создатель встречи.
  *
  * Карточка «Скоро» не нажимается: у неё нет действия, есть одна строка о том, что это будет.
- * Telegram откроет E09 — когда служба скажет `catalog.telegram.webapp` (П5); до тех пор он здесь
- * такой же «Скоро», как остальные.
+ * Telegram — «Скоро» у всех: прежний бот и его привязка беседы сняты, а «Подключить Telegram» нового
+ * бота придёт шагом 4 (`docs/superpowers/specs/2026-12-08-telegram-online-design.md`, 7.4).
  *
  * Здесь — только устройство витрины; имя и строка карточки — в каталоге (`integrations.shelf.<id>`):
  * {@link shelfName} и {@link shelfHint}.
@@ -50,15 +50,6 @@ export function shelfName(t: Translate, id: ShelfId): string {
 /** Что внутри — для готовой группы; что это будет — для «Скоро». Одна строка. */
 export function shelfHint(t: Translate, id: ShelfId): string {
   return t(($) => $.integrations.shelf[id].hint);
-}
-
-/**
- * Вторая строка карточки Telegram. Видят её все, кроме того, кто может привязать беседу, — а это
- * только создатель встречи (`telegram.link` в матрице ядра, T30). Своего правила здесь нет: решение
- * приносит `allowed(...)`.
- */
-export function telegramNote(t: Translate, canLink: boolean): string | null {
-  return canLink ? null : t(($) => $.integrations.telegramNote);
 }
 
 /** Источники, которые подсказка называет по имени, — в этом порядке. */

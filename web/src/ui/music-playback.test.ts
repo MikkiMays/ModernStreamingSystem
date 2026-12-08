@@ -55,7 +55,9 @@ describe('часы и очередь музыкальной панели', () =>
       'yandex',
       'soundcloud',
     ]);
-    expect(offeredSources(undefined)).toEqual(['upload', 'telegram', 'yandex', 'youtube', 'soundcloud']);
+    expect(offeredSources(undefined)).toEqual(['upload', 'yandex', 'youtube', 'soundcloud']);
+    // Музыки из беседы Telegram больше нет (прежний бот снят): служба постарше ещё называет её — не предлагаем.
+    expect(offeredSources(['upload', 'telegram'])).toEqual(['upload']);
   });
 
   /** Главное свойство предсказания: оно живёт ровно до первого состояния новее своего. */

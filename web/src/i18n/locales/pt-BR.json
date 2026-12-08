@@ -2963,7 +2963,6 @@
     "soon": "Em breve no Cord",
     "apart": "Ligado à sua conversa",
     "blocked": "Outra integração está ativa agora: {{name}}",
-    "telegramNote": "Quem criou a reunião faz a conexão",
     "pick": "Escolha uma plataforma",
     "last": "Última escolha",
     "shelf": {
@@ -2999,21 +2998,6 @@
       "files": "Seus próprios arquivos de áudio",
       "queue": "Uma fila compartilhada para a reunião toda",
       "withFiles": "{{list}} e seus próprios arquivos"
-    },
-    "telegram": {
-      "back": "Voltar às integrações",
-      "lead": "Vincule a reunião a uma conversa: um botão fixado “Abrir reunião” vai aparecer no chat, e os membros vão entrar direto pelo Telegram — em tela cheia, com o próprio nome.",
-      "chats": "Conversas vinculadas",
-      "pinned": "Botão fixado no chat",
-      "notPinned": "Botão não fixado: dê ao bot permissão para fixar mensagens",
-      "unlink": "Desvincular",
-      "unlinkNamed": "Desvincular a conversa “{{title}}”",
-      "link": "Vincular a uma conversa",
-      "addBot": "Adicionar o bot a um grupo",
-      "orCommand": "Ou envie em um grupo com o bot:",
-      "copy": "Copiar o comando",
-      "copied": "Copiado",
-      "expires": "O código vale por 15 minutos e funciona uma vez só"
     }
   },
   "services": {

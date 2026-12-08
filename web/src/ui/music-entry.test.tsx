@@ -59,7 +59,6 @@ function serve(sources: string[] = ALL, extra: { unreachable?: string[]; search?
       const body = url.endsWith('/services/catalog')
         ? {
             services: [],
-            telegram: { username: null, connected: false },
             sources,
             unreachable: extra.unreachable ?? [],
             maxFileBytes: 52428800,
@@ -278,5 +277,18 @@ describe('площадка недоступна с этого сервера (R1
     fireEvent.submit(screen.getByRole('search'));
     expect(await screen.findByText('YouTube недоступен с этого сервера')).toBeInTheDocument();
     expect(tab('YouTube')).toHaveAttribute('data-reach', 'down');
+  });
+});
+
+describe('витрина встречи', () => {
+  it('каталог без `telegram` — витрина цела, Telegram «Скоро»', async () => {
+    // Прежний бот снят; поле `telegram` в каталоге — заглушка для вкладок, открытых до выкатки, и уйдёт.
+    serve(['youtube']);
+    mount(meetingWith());
+    // Подсказка музыки — из каталога: «YouTube» вместо всех площадок значит, что ответ пришёл и прочитан.
+    expect(await screen.findByText('YouTube', { selector: 'small' })).toBeInTheDocument();
+    const telegram = screen.getByText('Telegram').closest('li')!;
+    expect(within(telegram).getByText('Скоро')).toBeInTheDocument();
+    expect(within(telegram).queryByRole('button')).toBeNull();
   });
 });

@@ -9,7 +9,8 @@
 import type { MusicClock, MusicSource, MusicState, MusicTrack } from '../core/services';
 import { clockPosition } from '../media/music-sync';
 
-export const MUSIC_SOURCES: MusicSource[] = ['upload', 'telegram', 'yandex', 'youtube', 'soundcloud'];
+/** Источники, которые панель предлагает. `telegram` из `MusicSource` — нет: музыки из беседы больше нет. */
+export const MUSIC_SOURCES: MusicSource[] = ['upload', 'yandex', 'youtube', 'soundcloud'];
 
 /** Минуты и секунды. Отрицательное и дробное приводится к тому, что можно показать. */
 export function formatDuration(value: number) {

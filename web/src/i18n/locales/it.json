@@ -2963,7 +2963,6 @@
     "soon": "Presto su Cord",
     "apart": "Collegato alla tua chat",
     "blocked": "È attiva un'altra integrazione: {{name}}",
-    "telegramNote": "La collega chi ha creato la riunione",
     "pick": "Scegli una piattaforma",
     "last": "Ultima scelta",
     "shelf": {
@@ -2999,21 +2998,6 @@
       "files": "I tuoi file audio",
       "queue": "Una coda comune per tutta la riunione",
       "withFiles": "{{list}} e i tuoi file"
-    },
-    "telegram": {
-      "back": "Torna alle integrazioni",
-      "lead": "Collega la riunione a una chat: nella chat comparirà il pulsante fissato «Apri la riunione» e i membri entreranno direttamente da Telegram, a schermo intero e con il proprio nome.",
-      "chats": "Chat collegate",
-      "pinned": "Pulsante fissato nella chat",
-      "notPinned": "Pulsante non fissato: dai al bot il permesso di fissare i messaggi",
-      "unlink": "Scollega",
-      "unlinkNamed": "Scollega la chat «{{title}}»",
-      "link": "Collega a una chat",
-      "addBot": "Aggiungi il bot a un gruppo",
-      "orCommand": "Oppure invia in un gruppo con il bot:",
-      "copy": "Copia il comando",
-      "copied": "Copiato",
-      "expires": "Il codice vale 15 minuti e funziona una sola volta"
     }
   },
   "services": {

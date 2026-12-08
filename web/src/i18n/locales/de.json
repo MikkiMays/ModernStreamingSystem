@@ -2932,7 +2932,6 @@
     "soon": "Bald in Cord",
     "apart": "Mit deinem Chat verbunden",
     "blocked": "Gerade ist eine andere Integration aktiv: {{name}}",
-    "telegramNote": "Verbindet der Ersteller des Meetings",
     "pick": "Plattform wählen",
     "last": "Letzte Auswahl",
     "shelf": {
@@ -2968,21 +2967,6 @@
       "files": "Eigene Audiodateien",
       "queue": "Eine gemeinsame Warteschlange für das ganze Meeting",
       "withFiles": "{{list}} und eigene Dateien"
-    },
-    "telegram": {
-      "back": "Zu den Integrationen",
-      "lead": "Verknüpfe das Meeting mit einem Telegram-Chat: Im Chat erscheint die angeheftete Schaltfläche „Meeting öffnen“, und die Mitglieder treten direkt aus Telegram bei – im Vollbild, mit eigenem Namen.",
-      "chats": "Verknüpfte Chats",
-      "pinned": "Schaltfläche im Chat angeheftet",
-      "notPinned": "Schaltfläche nicht angeheftet: Gib dem Bot das Recht, Nachrichten anzuheften",
-      "unlink": "Trennen",
-      "unlinkNamed": "Chat „{{title}}“ trennen",
-      "link": "Mit einem Chat verknüpfen",
-      "addBot": "Bot zu einer Gruppe hinzufügen",
-      "orCommand": "Oder sende in einer Gruppe mit dem Bot:",
-      "copy": "Befehl kopieren",
-      "copied": "Kopiert",
-      "expires": "Der Code gilt 15 Minuten und funktioniert einmal"
     }
   },
   "services": {

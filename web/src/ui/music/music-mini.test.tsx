@@ -70,7 +70,6 @@ function serve(state: MusicState = PLAYING, answer?: MusicState) {
       const body = url.endsWith('/services/catalog')
         ? {
             services: [],
-            telegram: { username: null, connected: false },
             sources: ['youtube', 'upload'],
             maxFileBytes: 1,
           }

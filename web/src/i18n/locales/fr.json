@@ -2963,7 +2963,6 @@
     "soon": "Bientôt dans Cord",
     "apart": "Lien avec votre discussion",
     "blocked": "Une autre intégration est active : {{name}}",
-    "telegramNote": "C'est le créateur de la réunion qui la connecte",
     "pick": "Choisissez une plateforme",
     "last": "Dernier choix",
     "shelf": {
@@ -2999,21 +2998,6 @@
       "files": "Vos propres fichiers audio",
       "queue": "Une file d'attente commune à toute la réunion",
       "withFiles": "{{list}} et vos propres fichiers"
-    },
-    "telegram": {
-      "back": "Retour aux intégrations",
-      "lead": "Liez la réunion à une discussion Telegram : un bouton épinglé « Ouvrir la réunion » apparaîtra, et ses membres entreront directement depuis Telegram — en plein écran, avec leur propre nom.",
-      "chats": "Discussions liées",
-      "pinned": "Bouton épinglé dans la discussion",
-      "notPinned": "Bouton non épinglé : autorisez le bot à épingler des messages",
-      "unlink": "Délier",
-      "unlinkNamed": "Délier la discussion « {{title}} »",
-      "link": "Lier à une discussion",
-      "addBot": "Ajouter le bot à un groupe",
-      "orCommand": "Ou envoyez dans un groupe avec le bot :",
-      "copy": "Copier la commande",
-      "copied": "Copié",
-      "expires": "Le code est valable 15 minutes et ne fonctionne qu'une fois"
     }
   },
   "services": {

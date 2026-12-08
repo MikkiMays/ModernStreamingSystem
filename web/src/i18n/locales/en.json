@@ -2932,7 +2932,6 @@
     "soon": "Coming soon to Cord",
     "apart": "Linked to your chat",
     "blocked": "Another integration is active right now: {{name}}",
-    "telegramNote": "The meeting creator connects it",
     "pick": "Choose a platform",
     "last": "Last choice",
     "shelf": {
@@ -2968,21 +2967,6 @@
       "files": "Your own audio files",
       "queue": "One shared queue for the whole meeting",
       "withFiles": "{{list}} and your own files"
-    },
-    "telegram": {
-      "back": "Back to integrations",
-      "lead": "Link the meeting to a Telegram chat: a pinned “Open meeting” button appears in the chat, and its members join straight from Telegram — full screen, with their own names.",
-      "chats": "Linked chats",
-      "pinned": "Button pinned in the chat",
-      "notPinned": "Button not pinned: give the bot permission to pin messages",
-      "unlink": "Unlink",
-      "unlinkNamed": "Unlink the chat “{{title}}”",
-      "link": "Link to a chat",
-      "addBot": "Add the bot to a group",
-      "orCommand": "Or send this in a group with the bot:",
-      "copy": "Copy command",
-      "copied": "Copied",
-      "expires": "The code is valid for 15 minutes and works once"
     }
   },
   "services": {

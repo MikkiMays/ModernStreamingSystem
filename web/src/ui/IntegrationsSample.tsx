@@ -139,7 +139,6 @@ function Sample({ theme }: { theme: 'light' | 'dark' }) {
           <IntegrationShelf
             hints={{ music: musicHint(t, ['upload', 'yandex', 'youtube', 'soundcloud']) }}
             live={{ music: 'Играет', games: 'Покер: игра идёт' }}
-            canLinkTelegram={false}
             onOpen={() => {}}
           />
         </div>

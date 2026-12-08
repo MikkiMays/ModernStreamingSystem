@@ -4,7 +4,10 @@ import { t as translate, type Translate } from '../i18n';
 import { CATALOG_TIMEOUT, within } from './cinema/reach';
 import { clientHeaders } from './client-kind';
 
-/** Откуда трек в очереди. YouTube и SoundCloud — площадки без аккаунта (E06-B, T18). */
+/**
+ * Откуда трек в очереди. YouTube и SoundCloud — площадки без аккаунта (E06-B, T18). `telegram` — трек из
+ * беседы прежнего бота: новых таких нет, а старые ещё могут стоять в очередях и показываются как раньше.
+ */
 export type MusicSource = 'upload' | 'telegram' | 'yandex' | 'youtube' | 'soundcloud';
 export interface MusicTrack {
   id: string;
@@ -87,8 +90,6 @@ export interface MusicState {
 }
 export interface ServiceCatalog {
   services: { id: string; name: string; description: string }[];
-  /** `webapp` — Mini App включён на сервере и бот на связи (E09): витрина открывает Telegram. */
-  telegram: { username: string | null; connected: boolean; webapp?: boolean };
   sources: string[];
   /**
    * Источники, до которых этот сервер сейчас не достаёт (R112): поиск и ссылки YouTube идут тем же
@@ -103,19 +104,6 @@ export interface TelegramEntry {
   title: string;
   name: string;
   inviteUrl: string;
-}
-/** Код привязки беседы: команда для чата и ссылка «Добавить бота в группу». */
-export interface TelegramLinkCode {
-  command: string;
-  expiresAt: number;
-  startgroupUrl: string;
-}
-/** Беседа, которую встреча открывает кнопкой Mini App. */
-export interface TelegramChat {
-  id: string;
-  chatTitle: string;
-  since: number;
-  pinned: boolean;
 }
 export type MusicAction =
   | 'play'
@@ -133,10 +121,6 @@ export type MusicAction =
 const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) });
 export const servicesApi = {
   catalog: () => request<ServiceCatalog>('/services/catalog'),
-  previewClaim: (token: string) =>
-    request<{ roomId: string; title: string; name: string }>('/services/claims/preview', post({ token })),
-  redeemClaim: (token: string, name: string, commandId: string) =>
-    request<Admission>('/services/claims/redeem', post({ token, name, commandId })),
   /** Без заголовка входа: пропуск здесь — `initData`, подписанная токеном бота. */
   telegramEnter: (initData: string) =>
     request<TelegramEntry>('/services/telegram/webapp/enter', post({ initData })),
@@ -206,16 +190,6 @@ export class MusicApi {
     request<MusicState>(
       `${this.base}/music/link`,
       { ...post({ url, commandId: crypto.randomUUID() }), signal: AbortSignal.timeout(180000) },
-      this.admission.credential,
-    );
-  linkTelegram = () =>
-    request<TelegramLinkCode>(`${this.base}/telegram/link`, post({}), this.admission.credential);
-  telegramChats = () =>
-    request<{ links: TelegramChat[] }>(`${this.base}/telegram`, {}, this.admission.credential);
-  unlinkTelegram = (id: string) =>
-    request<{ links: TelegramChat[] }>(
-      `${this.base}/telegram/links/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
       this.admission.credential,
     );
   async upload(file: File, signal: AbortSignal) {
