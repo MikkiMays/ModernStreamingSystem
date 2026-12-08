@@ -8,6 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 )
@@ -327,5 +331,109 @@ func TestServiceWaitsForTheDatabase(t *testing.T) {
 	}
 	if _, err := db.ready.Load().Offset(t.Context()); err != nil {
 		t.Fatalf("после подключения схема не размечена: %v", err)
+	}
+}
+
+// telegramConfig — настройки службы на тестовую базу и фальшивый Bot API.
+func telegramConfig(t *testing.T, token, apiURL string) config.Config {
+	t.Helper()
+	address, err := url.Parse(storetest.Database(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(address.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, _ := address.User.Password()
+	return config.Config{
+		Token:  config.Secret(token),
+		APIURL: apiURL,
+		DB: config.DBConfig{Host: address.Hostname(), Port: port, Name: strings.TrimPrefix(address.Path, "/"),
+			User: address.User.Username(), Password: config.Secret(password)},
+	}
+}
+
+// botAPI — фальшивый Bot API: webhook нет, getUpdates — пустой список; called — какие методы звали.
+func botAPI(t *testing.T, onPoll func()) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var called []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		called = append(called, path.Base(r.URL.Path))
+		mu.Unlock()
+		switch path.Base(r.URL.Path) {
+		case "getWebhookInfo":
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"url":""}}`)
+		case "getUpdates":
+			onPoll()
+			_, _ = io.WriteString(w, `{"ok":true,"result":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), called...)
+	}
+}
+
+func TestPollsWhenTokenIsSet(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Опрос дошёл до getUpdates — службу останавливают.
+	server, called := botAPI(t, cancel)
+	db := &database{}
+	defer db.close()
+	registry := prometheus.NewRegistry()
+	done := make(chan struct{})
+	go func() {
+		poll(ctx, telegramConfig(t, "123:SECRET-token", server.URL), db, registry)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("опрос не остановился вместе со службой")
+	}
+	if got := called(); len(got) < 2 || got[0] != "getWebhookInfo" || got[1] != "getUpdates" {
+		t.Fatalf("Bot API звали %v, ждали getWebhookInfo, затем getUpdates", got)
+	}
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, family := range families {
+		found = found || family.GetName() == "cord_telegram_polling"
+	}
+	if !found {
+		t.Fatal("в /metrics нет cord_telegram_polling")
+	}
+}
+
+func TestNoPollingWithoutToken(t *testing.T) {
+	server, called := botAPI(t, func() {})
+	db := &database{}
+	defer db.close()
+	done := make(chan struct{})
+	go func() {
+		poll(t.Context(), telegramConfig(t, "", server.URL), db, prometheus.NewRegistry())
+		close(done)
+	}()
+	// Без токена — только база: после подключения poll выходит сам, без остановки службы.
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("без токена poll не вышел после подключения к базе")
+	}
+	if db.ready.Load() == nil {
+		t.Fatal("без токена база не подключена")
+	}
+	if got := called(); len(got) != 0 {
+		t.Fatalf("без токена Bot API звали %v", got)
 	}
 }

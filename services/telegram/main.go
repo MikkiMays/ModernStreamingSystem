@@ -23,7 +23,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
 
@@ -83,17 +85,40 @@ func run() int {
 	}
 	slog.Info("служба запущена", "listen", listener.Addr().String(), "bot", cfg.Token != "")
 	// Базы может не быть при старте (Postgres поднимается рядом): служба не падает, а ищет её, пока не найдёт;
-	// до тех пор `/health` отвечает 503 «база».
+	// до тех пор `/health` отвечает 503 «база». Опрос Telegram — когда база есть: смещение и отметки живут в ней.
 	db := &database{}
 	defer db.close()
-	go db.connect(ctx, cfg.DB.ConnString(store.Schema), reconnectEvery, connectWait)
-	if err := serve(ctx, listener, handler(newRegistry(), db.down)); err != nil {
+	registry := newRegistry()
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		poll(ctx, cfg, db, registry)
+	}()
+	if err := serve(ctx, listener, handler(registry, db.down)); err != nil {
 		slog.Error("HTTP службы остановился с ошибкой", "error", err.Error())
 		return 1
 	}
+	// Начатую обработку обновления опрос доводит до конца (не дольше 10 с): оно уже отмечено и иначе потерялось бы.
+	<-polled
 	slog.Info("служба остановлена")
 	return 0
 }
+
+// poll подключается к базе и, если у службы есть токен, опрашивает бота до остановки службы; метрики опроса — в
+// registry. Без токена выходит, как только база подключена.
+func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry) {
+	db.connect(ctx, cfg.DB.ConnString(store.Schema), reconnectEvery, connectWait)
+	s := db.ready.Load()
+	if s == nil || cfg.Token == "" {
+		return
+	}
+	p := poller.New(botapi.New(cfg.APIURL, cfg.Token.Reveal(), nil), s, ignore, slog.Default())
+	registry.MustRegister(p)
+	_ = p.Run(ctx)
+}
+
+// ignore — обработчик, пока бот ещё не отвечает: обновление отмечено и пропущено.
+func ignore(context.Context, botapi.Update) error { return nil }
 
 // database — база службы. ready пуст, пока база не ответила и миграции не применены.
 type database struct {
