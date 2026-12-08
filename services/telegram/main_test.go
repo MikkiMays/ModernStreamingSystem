@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -155,7 +158,7 @@ func TestConnectGivesUpOnlyOnStop(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		db.connect(ctx, "postgres://cord:cord@"+closedAddress(t)+"/streaming", 20*time.Millisecond)
+		db.connect(ctx, "postgres://cord:cord@"+closedAddress(t)+"/streaming", 20*time.Millisecond, time.Second)
 		close(done)
 	}()
 	select {
@@ -174,6 +177,127 @@ func TestConnectGivesUpOnlyOnStop(t *testing.T) {
 	}
 }
 
+// logs — журнал slog по умолчанию на время теста: connect пишет в него.
+func logs(t *testing.T) *lockedBuffer {
+	t.Helper()
+	buffer := &lockedBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(buffer, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return buffer
+}
+
+// lockedBuffer — буфер, который пишут и читают из разных горутин.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
+func TestConnectRetriesUnparsedAddress(t *testing.T) {
+	// Адрес не разобран (сюда служба попасть не должна — config.Load его проверил): connect не уходит молча, оставив
+	// вечный 503, а повторяет и пишет об этом в журнал, пока службу не остановят.
+	journal := logs(t)
+	db := &database{}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		db.connect(ctx, "postgres://cord:cord@127.0.0.1:не-порт/streaming", 20*time.Millisecond, time.Second)
+		close(done)
+	}()
+	select {
+	case <-done:
+		if ctx.Err() == nil {
+			t.Fatal("connect вышел по неразобранному адресу, хотя службу не останавливали")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("connect не вышел после остановки службы")
+	}
+	if attempts := strings.Count(journal.String(), "адрес не разобран"); attempts < 2 {
+		t.Fatalf("неразобранный адрес в журнале %d раз, ждали повторов:\n%s", attempts, journal)
+	}
+	if db.ready.Load() != nil {
+		t.Fatal("с неразобранным адресом connect оставил подключение")
+	}
+}
+
+func TestConnectBoundsEachAttempt(t *testing.T) {
+	// База принимает соединение и молчит. Своё ожидание у pgx — connect_timeout (в адресе — минута), и без срока на
+	// попытку connect висел бы на первой проверке всю минуту; со сроком — бросает её и пробует снова.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan net.Conn, 16)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case accepted <- conn:
+			default:
+				conn.Close()
+			}
+		}
+	}()
+	defer func() {
+		silent.Close()
+		<-stopped
+		close(accepted)
+		for conn := range accepted {
+			conn.Close()
+		}
+	}()
+
+	db := &database{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		db.connect(ctx, "postgres://cord:cord@"+silent.Addr().String()+"/streaming?connect_timeout=60",
+			10*time.Millisecond, 200*time.Millisecond)
+		close(done)
+	}()
+	deadline := time.After(3 * time.Second)
+	held := []net.Conn{}
+	for len(held) < 2 {
+		select {
+		case conn := <-accepted:
+			held = append(held, conn)
+		case <-deadline:
+			t.Fatalf("за 3 с к молчащей базе %d попыток, ждали вторую после срока попытки 200 мс", len(held))
+		}
+	}
+	for _, conn := range held {
+		conn.Close()
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connect не вышел после остановки службы")
+	}
+	if db.ready.Load() != nil {
+		t.Fatal("молчащая база признана готовой")
+	}
+}
+
 func TestServiceWaitsForTheDatabase(t *testing.T) {
 	// База появляется, когда служба уже работает: /health сначала 503 «база», потом — 200, схема размечена.
 	address, create := storetest.Missing(t)
@@ -183,7 +307,7 @@ func TestServiceWaitsForTheDatabase(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		db.connect(ctx, address, 50*time.Millisecond)
+		db.connect(ctx, address, 50*time.Millisecond, time.Second)
 		close(done)
 	}()
 	h := handler(prometheus.NewRegistry(), db.down)

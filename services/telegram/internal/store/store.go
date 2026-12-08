@@ -69,8 +69,12 @@ func (s *Store) State(ctx context.Context, key string, out any) (bool, error) {
 	return true, nil
 }
 
-// SetState записывает значение по ключу в bot_state (как json.Marshal), заменяя прежнее.
+// SetState записывает значение по ключу в bot_state (как json.Marshal), заменяя прежнее. Ключ смещения — отказ:
+// его пишет только MarkHandled (не строка — опрос встал бы, меньшее число — вернуло бы обработанные обновления).
 func (s *Store) SetState(ctx context.Context, key string, v any) error {
+	if key == offsetKey {
+		return fmt.Errorf("состояние %q: ключ смещения пишет только отметка обновления", key)
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("состояние %q: %w", key, err)

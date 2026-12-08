@@ -37,6 +37,10 @@ const reconnectEvery = 5 * time.Second
 // healthPing — сколько `/health` ждёт ответа базы: healthcheck compose ждёт всю службу 2 с.
 const healthPing = time.Second
 
+// connectWait — сколько попытка подключения ждёт ответа базы. Свой срок pgx (connect_timeout, 5 с) — только у нового
+// соединения: уже открытое соединение пула к замолчавшей базе ждало бы ответа без конца, и повтора бы не было.
+const connectWait = 5 * time.Second
+
 func main() {
 	command := "serve"
 	if len(os.Args) > 1 {
@@ -82,7 +86,7 @@ func run() int {
 	// до тех пор `/health` отвечает 503 «база».
 	db := &database{}
 	defer db.close()
-	go db.connect(ctx, cfg.DB.ConnString(store.Schema), reconnectEvery)
+	go db.connect(ctx, cfg.DB.ConnString(store.Schema), reconnectEvery, connectWait)
 	if err := serve(ctx, listener, handler(newRegistry(), db.down)); err != nil {
 		slog.Error("HTTP службы остановился с ошибкой", "error", err.Error())
 		return 1
@@ -97,16 +101,24 @@ type database struct {
 }
 
 // connect подключается к базе и применяет миграции, повторяя раз в every, пока не выйдет или службу не остановят.
-// Ни отказ базы, ни ошибка миграции службу не роняют: они в журнале, а следующая попытка — через every.
-func (d *database) connect(ctx context.Context, dsn string, every time.Duration) {
-	s, err := store.Open(ctx, dsn)
-	if err != nil {
-		// Адрес собран из настроек, уже проверенных config.Load: сюда служба попасть не должна.
-		slog.Error("база: адрес не разобран", "error", err.Error())
-		return
-	}
+// Ни отказ базы, ни ошибка миграции, ни неразобранный адрес службу не роняют и не оставляют молча с вечным 503: они
+// в журнале, а следующая попытка — через every. Ответа базы попытка ждёт не дольше wait. У миграций такого срока нет:
+// долгая миграция, прерванная сроком, повторялась бы без конца; застрявший запрос в них снимает statement_timeout.
+func (d *database) connect(ctx context.Context, dsn string, every, wait time.Duration) {
+	var s *store.Store
 	for {
-		level, what, err := slog.LevelWarn, "база не отвечает, повтор", s.Ready(ctx)
+		var err error
+		level, what := slog.LevelError, "база: адрес не разобран, повтор"
+		if s == nil {
+			// Адрес собран из настроек, уже проверенных config.Load: отказ здесь — ошибка в самой службе.
+			s, err = store.Open(ctx, dsn)
+		}
+		if err == nil {
+			level, what = slog.LevelWarn, "база не отвечает, повтор"
+			check, cancel := context.WithTimeout(ctx, wait)
+			err = s.Ready(check)
+			cancel()
+		}
 		if err == nil {
 			if err = s.Migrate(ctx); err == nil {
 				d.ready.Store(s)
@@ -121,7 +133,9 @@ func (d *database) connect(ctx context.Context, dsn string, every time.Duration)
 		}
 		select {
 		case <-ctx.Done():
-			s.Close()
+			if s != nil {
+				s.Close()
+			}
 			return
 		case <-time.After(every):
 		}

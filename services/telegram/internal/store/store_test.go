@@ -200,6 +200,24 @@ func TestMarkHandledMovesOffset(t *testing.T) {
 	}
 }
 
+func TestSetStateRefusesOffset(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	if _, err := s.MarkHandled(ctx, 41); err != nil {
+		t.Fatal(err)
+	}
+	// Смещение пишет только MarkHandled: строка вместо числа в нём остановила бы опрос, а меньшее число — вернуло бы
+	// уже обработанные обновления.
+	for _, value := range []any{"x", 0, 100} {
+		if err := s.SetState(ctx, "offset", value); err == nil {
+			t.Errorf("SetState(\"offset\", %v) прошёл — ключ смещения занят", value)
+		}
+	}
+	if offset, err := s.Offset(ctx); err != nil || offset != 42 {
+		t.Fatalf("Offset после отказанных SetState = %d, %v; ждали 42", offset, err)
+	}
+}
+
 func TestMarkHandledOnceUnderRace(t *testing.T) {
 	s := migrated(t)
 	// Два опроса разом с одним и тем же обновлением: обработать его должен ровно один.
