@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 )
 
 func get(t *testing.T, h http.Handler, path string) (int, string) {
@@ -106,5 +109,99 @@ func TestServeStopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve не остановился по отмене")
+	}
+}
+
+// closedAddress — адрес, где никто не слушает.
+func closedAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+	return address
+}
+
+func TestHealthWhenDatabaseDown(t *testing.T) {
+	// Служба ещё не подключилась к базе — не готова.
+	db := &database{}
+	if code, body := get(t, handler(prometheus.NewRegistry(), db.down), "/health"); code != http.StatusServiceUnavailable ||
+		strings.TrimSpace(body) != `{"status":"DOWN","reason":"база"}` {
+		t.Fatalf("до подключения /health = %d %s, ждали 503 «база»", code, body)
+	}
+
+	// Подключилась, а база пропала: Open на закрытый порт не падает, Ready — ошибка, /health — 503 «база».
+	s, err := store.Open(t.Context(), "postgres://cord:cord@"+closedAddress(t)+"/streaming")
+	if err != nil {
+		t.Fatalf("Open на закрытый порт: %v — служба должна жить и без базы", err)
+	}
+	defer s.Close()
+	if err := s.Ready(t.Context()); err == nil {
+		t.Fatal("Ready на закрытый порт — без ошибки")
+	}
+	db.ready.Store(s)
+	if code, body := get(t, handler(prometheus.NewRegistry(), db.down), "/health"); code != http.StatusServiceUnavailable ||
+		strings.TrimSpace(body) != `{"status":"DOWN","reason":"база"}` {
+		t.Fatalf("база не отвечает: /health = %d %s, ждали 503 «база»", code, body)
+	}
+}
+
+func TestConnectGivesUpOnlyOnStop(t *testing.T) {
+	// Базы нет: connect повторяет и не падает, пока службу не остановят; тогда выходит без подключения.
+	db := &database{}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		db.connect(ctx, "postgres://cord:cord@"+closedAddress(t)+"/streaming", 20*time.Millisecond)
+		close(done)
+	}()
+	select {
+	case <-done:
+		if ctx.Err() == nil {
+			t.Fatal("connect вышел, хотя службу не останавливали и база не появилась")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("connect не вышел после остановки службы")
+	}
+	if db.ready.Load() != nil {
+		t.Fatal("без базы connect оставил подключение")
+	}
+	if reason := db.down(); reason != "база" {
+		t.Fatalf("без базы down() = %q, ждали «база»", reason)
+	}
+}
+
+func TestServiceWaitsForTheDatabase(t *testing.T) {
+	// База появляется, когда служба уже работает: /health сначала 503 «база», потом — 200, схема размечена.
+	address, create := storetest.Missing(t)
+	db := &database{}
+	defer db.close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		db.connect(ctx, address, 50*time.Millisecond)
+		close(done)
+	}()
+	h := handler(prometheus.NewRegistry(), db.down)
+
+	time.Sleep(200 * time.Millisecond)
+	if code, body := get(t, h, "/health"); code != http.StatusServiceUnavailable || !strings.Contains(body, "база") {
+		t.Fatalf("базы ещё нет: /health = %d %s, ждали 503 «база»", code, body)
+	}
+	create()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("база появилась, а connect так и не подключился")
+	}
+	if code, body := get(t, h, "/health"); code != http.StatusOK {
+		t.Fatalf("база есть: /health = %d %s, ждали 200", code, body)
+	}
+	if _, err := db.ready.Load().Offset(t.Context()); err != nil {
+		t.Fatalf("после подключения схема не размечена: %v", err)
 	}
 }

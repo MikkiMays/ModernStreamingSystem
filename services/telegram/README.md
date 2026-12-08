@@ -12,6 +12,22 @@
 
 **Без токена служба живёт**: `/health` отвечает, опроса Telegram нет.
 
+**Без базы служба тоже живёт**: ищет её раз в 5 с, пока та не ответит и миграции не применятся; до тех пор и когда
+база пропала — `503 {"status":"DOWN","reason":"база"}`.
+
+## База
+
+Схема `telegram` общей Postgres (`internal/store`): таблицы ядра службе не видны, её — ядру. Миграции вшиты в файл
+службы (`internal/store/migrations/NNNN_имя.sql`) и применяются при подключении по номеру, каждая в своей транзакции
+под замком `pg_advisory_xact_lock(hashtext('cord-telegram-migrate'))`: две службы разом (перекрытие при выкатке)
+друг другу не мешают. Учёт — `telegram.schema_migrations`. **Применённую миграцию не править** — только новый файл со
+следующим номером.
+
+- `bot_state` — состояние бота по ключу (jsonb); `offset` — смещение `getUpdates`.
+- `handled_updates` — отмеченные `update_id`. Опрос отмечает обновление **до** обработки (`MarkHandled`): в одной
+  транзакции — отметка и сдвиг смещения на `update_id+1`, назад смещение не идёт; повтор того же обновления
+  (сбой, второй опрос) второй раз не обрабатывается — лучше потерять одно при сбое, чем ответить дважды.
+
 ## Переменные
 
 | Переменная | Откуда | По умолчанию | Что это |
@@ -34,8 +50,14 @@
 Тем же образом Go, что собирает службу и проверяет её в CI (`.github/workflows/verify.yml`), из корня репозитория:
 
 ```bash
-docker run --rm -v "$PWD/services/telegram":/src -w /src -e GOFLAGS=-mod=mod \
+services/telegram/test-db.sh docker run --rm --network host -v "$PWD/services/telegram":/src -w /src \
+  -e GOFLAGS=-mod=mod -e TELEGRAM_TEST_DATABASE_URL \
   golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81 \
   sh -c 'test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./... && go test ./...'
 docker build -f services/telegram/Dockerfile .
 ```
+
+`test-db.sh` поднимает одноразовую Postgres (`postgres:18.3-alpine` по digest, как у `insight` в CI) на
+`127.0.0.1:15433`, выполняет команду с `TELEGRAM_TEST_DATABASE_URL` в окружении и убирает контейнер; без команды —
+печатает адрес и ждёт Ctrl-C. Каждый тест базы заводит себе свою базу на этом сервере (`internal/store/storetest`).
+Без `TELEGRAM_TEST_DATABASE_URL` тесты базы пропускаются, а в CI (`CI` в окружении) — проваливаются.

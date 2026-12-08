@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,11 +24,18 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
 
 // stopGrace — сколько при остановке ждать идущие запросы: compose даёт службе 20 с до SIGKILL, остаток —
 // на чистый выход.
 const stopGrace = 15 * time.Second
+
+// reconnectEvery — как часто служба снова ищет базу, пока та не ответила и схема не размечена.
+const reconnectEvery = 5 * time.Second
+
+// healthPing — сколько `/health` ждёт ответа базы: healthcheck compose ждёт всю службу 2 с.
+const healthPing = time.Second
 
 func main() {
 	command := "serve"
@@ -49,7 +57,8 @@ func main() {
 	}
 }
 
-// run — служба до SIGTERM. Журнал — JSON; токен, INTERNAL_SECRET и адрес базы в него не пишутся.
+// run — служба до SIGTERM. Журнал — JSON; токен, INTERNAL_SECRET и пароль базы в него не пишутся (в ошибках
+// pgx — только узел, имя и база).
 func run() int {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	cfg, err := config.Load(os.Getenv)
@@ -69,14 +78,75 @@ func run() int {
 		slog.Warn("токена бота нет: служба отвечает на /health, опроса Telegram нет")
 	}
 	slog.Info("служба запущена", "listen", listener.Addr().String(), "bot", cfg.Token != "")
-	// Пока службе не от чего зависеть, она готова всегда; проверка базы встанет сюда.
-	down := func() string { return "" }
-	if err := serve(ctx, listener, handler(newRegistry(), down)); err != nil {
+	// Базы может не быть при старте (Postgres поднимается рядом): служба не падает, а ищет её, пока не найдёт;
+	// до тех пор `/health` отвечает 503 «база».
+	db := &database{}
+	defer db.close()
+	go db.connect(ctx, cfg.DB.ConnString(store.Schema), reconnectEvery)
+	if err := serve(ctx, listener, handler(newRegistry(), db.down)); err != nil {
 		slog.Error("HTTP службы остановился с ошибкой", "error", err.Error())
 		return 1
 	}
 	slog.Info("служба остановлена")
 	return 0
+}
+
+// database — база службы. ready пуст, пока база не ответила и миграции не применены.
+type database struct {
+	ready atomic.Pointer[store.Store]
+}
+
+// connect подключается к базе и применяет миграции, повторяя раз в every, пока не выйдет или службу не остановят.
+// Ни отказ базы, ни ошибка миграции службу не роняют: они в журнале, а следующая попытка — через every.
+func (d *database) connect(ctx context.Context, dsn string, every time.Duration) {
+	s, err := store.Open(ctx, dsn)
+	if err != nil {
+		// Адрес собран из настроек, уже проверенных config.Load: сюда служба попасть не должна.
+		slog.Error("база: адрес не разобран", "error", err.Error())
+		return
+	}
+	for {
+		level, what, err := slog.LevelWarn, "база не отвечает, повтор", s.Ready(ctx)
+		if err == nil {
+			if err = s.Migrate(ctx); err == nil {
+				d.ready.Store(s)
+				slog.Info("база подключена, схема размечена", "schema", store.Schema)
+				return
+			}
+			level, what = slog.LevelError, "миграции базы не применены, повтор"
+		}
+		// Отказ из-за остановки службы — не сбой базы: в журнал не идёт.
+		if ctx.Err() == nil {
+			slog.Log(ctx, level, what, "after", every.String(), "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			s.Close()
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+// down — причина неготовности для `/health`: «база», пока подключения нет или база не отвечает.
+func (d *database) down() string {
+	s := d.ready.Load()
+	if s == nil {
+		return "база"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), healthPing)
+	defer cancel()
+	if s.Ready(ctx) != nil {
+		return "база"
+	}
+	return ""
+}
+
+// close закрывает соединения с базой, если они есть.
+func (d *database) close() {
+	if s := d.ready.Load(); s != nil {
+		s.Close()
+	}
 }
 
 // newRegistry — свой реестр метрик службы. Память и потоки процесса — рядом с метриками бота: лимит памяти у
