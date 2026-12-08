@@ -356,7 +356,9 @@ Telegram, гостей сейчас); таблица бесед (названи�
 ## 12. Что делает владелец (→ `backlog/OWNER-ACTIONS.md`)
 1. BotFather → @cord_online_bot → Bot Settings → Configure Mini App → **Enable Mini App** → `https://cord.online/tg`
    (кнопка меню уже стоит, а главный Mini App — нет: `has_main_web_app: false`, без него двери не откроются); там же
-   Splash Screen: знак Cord, фон `#16181f` для обеих тем.
+   Launch Screen: значок `/opt/assets/cord-launch-icon.svg` (640×640, геометрия аватара бота, прозрачный фон), фон
+   `#111419` для обеих тем — цвет первого кадра `web/tg.html`, без вспышки при переходе. Сделано владельцем 08.12: Menu
+   Button и Main App (`https://cord.online/tg`, Launch Mode — Fullscreen) включены, Same-Origin Restriction — вкл.
 2. Взглянуть на эмодзи (`/opt/assets/emoji/`, черновик Figma) до загрузки набора.
 3. Cloudflare: удалить пять A-записей `callcord.ru` (пункт I `OWNER-ACTIONS.md`).
 4. К шагу 6: BotFather → @cord_online_bot → Bot Settings → Login Widget — разрешённый адрес
