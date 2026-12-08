@@ -202,7 +202,7 @@ class EdgeCertTest(unittest.TestCase):
         self.assertEqual(client.get("/api/fleet/overview", headers={**READ, **headers}).status_code, 401)
 
     def test_changes_still_need_the_console_header_and_origin(self):
-        client, _, _ = build(settings=Settings(edge_cert=True, insecure_dev=True, admin_host="admin.callcord.ru"))
+        client, _, _ = build(settings=Settings(edge_cert=True, insecure_dev=True, admin_host="admin.cord.online"))
         cert = {"X-Cord-Edge-Cert": "verified", "X-Real-IP": "203.0.113.7"}
         bare = client.post("/api/fleet/core/a/maintenance/now", json={"graceSeconds": 60, "reason": "x"}, headers=cert)
         self.assertEqual(bare.status_code, 403)

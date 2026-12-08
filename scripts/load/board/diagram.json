@@ -79,7 +79,7 @@
   },
   {
    "id": "geodns",
-   "label": "GeoDNS callcord.ru\n(статика; необязательно)",
+   "label": "GeoDNS cord.online\n(статика; необязательно)",
    "group": "entry",
    "kind": "lb"
   },

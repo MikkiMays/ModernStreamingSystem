@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Стенд «разных адресов» на A для автотестов и нагрузки (см. proxy.mjs). От root.
+# «Разные адреса» для автотестов и нагрузки (см. proxy.mjs). От root.
 #   bash scripts/test-addresses/test-addresses.sh up [N]   # интерфейс cordtest0 с N адресами 10.77.x.x и прокси :18299
 #   bash scripts/test-addresses/test-addresses.sh down
-#   CORD_TEST_PROXY=http://127.0.0.1:18299 PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test …
-# Адреса — только на этой машине (интерфейс dummy, наружу не маршрутизируются): так ходят автотесты к стенду A.
-# Продукт на meet отсюда разными адресами не увидеть — для него нагрузка идёт с нескольких машин флота.
+#   CORD_TEST_PROXY=http://127.0.0.1:18299 PLAYWRIGHT_BASE_URL=https://<цель> npx playwright test …
+# Адреса — только на этой машине (интерфейс dummy, наружу не маршрутизируются): так автотесты ходят к установке на
+# этой же машине. Стенда больше нет (прежний выведен 08.12.2026): здесь продукт `cord.online`, встречи на нём настоящие.
 set -euo pipefail
 cmd=${1:-up}; count=${2:-200}
 dir=$(cd "$(dirname "$0")" && pwd)

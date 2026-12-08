@@ -1,16 +1,17 @@
-// Невыкаченный веб против стенда со всем медиа: страница — из этого рабочего каталога (dev-сервер
-// Vite), ядро, SFU, службы и загрузки — настоящие на https://callcord.ru.
+// Невыкаченный веб против выкаченной установки со всем медиа: страница — из этого рабочего каталога
+// (dev-сервер Vite), ядро, SFU, службы и загрузки — настоящие на цели `CORD_STAND` (или `PLAYWRIGHT_BASE_URL`).
+// Цель — только явно: стенда нет (прежний выведен 08.12.2026), а встречи на продукте настоящие.
 //
-//   node scripts/stand-dev.mjs                       # https://127.0.0.1:5443, стенд callcord.ru
-//   CORD_STAND_DEV=127.0.0.1:5443 PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test e2e/…
+//   CORD_STAND=https://cord.online node scripts/stand-dev.mjs          # https://127.0.0.1:5443 → цель
+//   CORD_STAND_DEV=127.0.0.1:5443 PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/…
 //
 // Зачем так. Ядро отвечает 403 на чужой `Origin` (`RequestGuard` сравнивает с `PUBLIC_URL`), а SFU
-// пускает только страницу стенда, поэтому обычный dev-сервер с прокси держит встречу секунд двадцать
-// (скилл `verify`). Здесь браузер думает, что открыл сам стенд: Chromium запускают с
-// `--host-resolver-rules=MAP callcord.ru:443 127.0.0.1:5443` и `--ignore-certificate-errors`
+// пускает только страницу своей установки, поэтому обычный dev-сервер с прокси держит встречу секунд двадцать
+// (скилл `verify`). Здесь браузер думает, что открыл саму цель: Chromium запускают с
+// `--host-resolver-rules=MAP <имя цели>:443 127.0.0.1:5443` и `--ignore-certificate-errors`
 // (это делает `playwright.config.ts` при `CORD_STAND_DEV`), а Vite на 5443 отдаёт приложение и
-// проксирует `/api`, `/rtc` и `/uploads` настоящему стенду — Node разрешает имя обычным DNS. Origin у
-// запросов — `https://callcord.ru`, медиа идёт напрямую на адреса SFU из ICE.
+// проксирует `/api`, `/rtc` и `/uploads` настоящей цели — Node разрешает имя обычным DNS. Origin у
+// запросов — адрес цели, медиа идёт напрямую на адреса SFU из ICE.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -18,7 +19,13 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
 const web = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const stand = process.env.CORD_STAND ?? 'https://callcord.ru';
+const stand = process.env.CORD_STAND ?? process.env.PLAYWRIGHT_BASE_URL;
+if (!stand) {
+  console.error(
+    'Нужна цель: CORD_STAND=https://… (или PLAYWRIGHT_BASE_URL). Стенда нет — продукт только явно.',
+  );
+  process.exit(2);
+}
 const [host, port] = (process.env.CORD_STAND_DEV ?? '127.0.0.1:5443').split(':');
 const name = new URL(stand).hostname;
 

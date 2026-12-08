@@ -33,7 +33,7 @@ export function fleetData(now = Date.now()) {
     expiresAt: sec + 8 * 3_600,
     allowIps: false,
     executor: { mode: 'ssh', sshMachines: ['meet', 'b', 'msk'] },
-    adminHost: 'admin.callcord.ru',
+    adminHost: 'admin.cord.online',
     agentOps: ['read', 'status'],
   };
   const machines = [
@@ -698,7 +698,7 @@ export function fleetData(now = Date.now()) {
     slaMet: o.status === 'DONE' ? true : null,
     machine: o.machine ?? 'meet',
     machineTitle: o.machine === 'a' ? 'A' : 'meet',
-    product: o.machine === 'a' ? 'callcord.ru' : 'cord.online',
+    product: o.machine === 'a' ? 'stand.example' : 'cord.online',
   });
   const tickets = [
     ticket(1, {

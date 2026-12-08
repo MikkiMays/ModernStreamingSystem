@@ -77,7 +77,11 @@ const args = Object.fromEntries(
     return pairs;
   }, []),
 );
-const base = args.base ?? process.env.PLAYWRIGHT_BASE_URL ?? 'https://callcord.ru';
+const base = args.base ?? process.env.PLAYWRIGHT_BASE_URL;
+if (!base) {
+  console.error('Нужна цель: --base https://… или PLAYWRIGHT_BASE_URL. Стенда нет — продукт только явно.');
+  process.exit(2);
+}
 const out = path.resolve(args.out ?? '../backlog/screens/figma');
 const WIDTHS = (args.widths ?? '360,1024,1440').split(',').map(Number);
 const THEMES = (args.themes ?? 'light,dark').split(',');
@@ -1447,7 +1451,7 @@ Object.assign(SINGLE, {
     themes: ['dark'],
     async open(page, { context }) {
       await context.addInitScript(shellStub, {});
-      await page.goto(`file://${SHELL}/offline.html?server=${encodeURIComponent('https://callcord.ru/')}`);
+      await page.goto(`file://${SHELL}/offline.html?server=${encodeURIComponent('https://cord.online/')}`);
       await page.waitForTimeout(300);
     },
   },
@@ -1464,7 +1468,7 @@ Object.assign(SINGLE, {
           'servers.list': [
             {
               name: { ru: 'Нидерланды', en: 'Netherlands' },
-              url: 'https://callcord.ru/',
+              url: 'https://nl.cord.example/',
               country: 'NL',
               current: true,
             },
@@ -1489,7 +1493,7 @@ Object.assign(SINGLE, {
           ],
         },
         pings: {
-          'https://callcord.ru/': 38,
+          'https://nl.cord.example/': 38,
           'https://de.cord.example/': 52,
           'https://fi.cord.example/': 96,
           'https://kz.cord.example/': 214,

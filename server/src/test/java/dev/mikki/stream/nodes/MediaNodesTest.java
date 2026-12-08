@@ -20,13 +20,13 @@ class MediaNodesTest {
       """
       {"format":"cord.nodes/1","nodes":[
         {"id":"hel","index":1,"title":{"ru":"Хельсинки","en":"Helsinki"},"ip":"152.234.227.199",
-         "rtcUrl":"wss://rtc-hel.callcord.ru","probeUrl":"https://hel.callcord.ru",
-         "stun":"stun:turn-hel.callcord.ru:3478","internalUrl":"http://127.0.0.1:21000","maxRooms":2,"enabled":true,
+         "rtcUrl":"wss://rtc-hel.cord.example","probeUrl":"https://hel.cord.example",
+         "stun":"stun:turn-hel.cord.example:3478","internalUrl":"http://127.0.0.1:21000","maxRooms":2,"enabled":true,
          "country":"fi","uplinkMbps":500,"cores":2,"loadUrl":"http://127.0.0.1:21002/metrics",
          "sfuMetricsUrl":"http://127.0.0.1:21001/metrics","sfuMemoryMb":2048,
          "ssh":"root@152.234.227.199"},
-        {"id":"fra","control":true,"title":{"ru":"Франкфурт"},"rtcUrl":"wss://callcord.ru",
-         "probeUrl":"https://callcord.ru","stun":"stun:turn.callcord.ru:3478",
+        {"id":"fra","control":true,"title":{"ru":"Франкфурт"},"rtcUrl":"wss://cord.example",
+         "probeUrl":"https://cord.example","stun":"stun:turn.cord.example:3478",
          "internalUrl":"http://127.0.0.1:7880","maxRooms":8,"enabled":true}
       ]}
       """;
@@ -70,7 +70,7 @@ class MediaNodesTest {
     var nodes = nodes(file);
     assertThat(nodes.all()).extracting(MediaNode::id).containsExactly("fra", "hel");
     assertThat(nodes.control().id()).isEqualTo("fra");
-    assertThat(nodes.resolve("hel").rtcUrl()).isEqualTo("wss://rtc-hel.callcord.ru");
+    assertThat(nodes.resolve("hel").rtcUrl()).isEqualTo("wss://rtc-hel.cord.example");
     assertThat(nodes.resolve("hel").titleFor("ru")).isEqualTo("Хельсинки");
     assertThat(nodes.resolve("fra").titleFor("en")).isEqualTo("fra");
     // Неизвестное имя — узел управления: комнату не теряем.
@@ -523,8 +523,8 @@ class MediaNodesTest {
           "\n]}",
           """
           ,
-            {"id":"ams","index":2,"title":{"ru":"Амстердам"},"rtcUrl":"wss://rtc-ams.callcord.ru",
-             "probeUrl":"https://ams.callcord.ru","stun":"stun:turn-ams.callcord.ru:3478",
+            {"id":"ams","index":2,"title":{"ru":"Амстердам"},"rtcUrl":"wss://rtc-ams.cord.example",
+             "probeUrl":"https://ams.cord.example","stun":"stun:turn-ams.cord.example:3478",
              "internalUrl":"http://127.0.0.1:22000","maxRooms":2,"enabled":true,"cores":8}
           ]}""");
 

@@ -27,7 +27,7 @@ const SERVERS = {
       id: 'de-fra',
       name: { ru: 'Германия, Франкфурт', en: 'Germany, Frankfurt' },
       country: 'DE',
-      url: 'https://callcord.ru',
+      url: 'https://cord.example',
       order: 10,
     },
   ],
@@ -38,12 +38,12 @@ describe('каталог серверов (R136)', () => {
 
   it('читает серверы по порядку, адрес — origin со слешем, имя — на языке интерфейса', () => {
     const servers = parseServerCatalog(jws(SERVERS));
-    expect(servers.map((server) => server.url)).toEqual(['https://callcord.ru/', 'https://cord.online/']);
+    expect(servers.map((server) => server.url)).toEqual(['https://cord.example/', 'https://cord.online/']);
     expect(serverName(servers[1]!, 'ru-RU')).toBe('Россия, Москва');
     expect(serverName(servers[1]!, 'en-US')).toBe('Russia, Moscow');
     // Языка нет в каталоге — английское имя; нет и его — адрес.
     expect(serverName(servers[0]!, 'de-DE')).toBe('Germany, Frankfurt');
-    expect(serverName({ ...servers[0]!, name: {} }, 'de-DE')).toBe('callcord.ru');
+    expect(serverName({ ...servers[0]!, name: {} }, 'de-DE')).toBe('cord.example');
   });
 
   it('чужое и битое пропускает: не https, не тот формат, нечитаемая нагрузка', () => {
@@ -64,7 +64,7 @@ describe('каталог серверов (R136)', () => {
     // Адрес с путём сводится к origin: каталог называет сервер, а не страницу на нём; дубль отброшен.
     expect(mixed.map((server) => server.url)).toEqual([
       'https://evil.example/',
-      'https://callcord.ru/',
+      'https://cord.example/',
       'https://cord.online/',
     ]);
   });

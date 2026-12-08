@@ -18,15 +18,15 @@ test("base32 — как RFC 4648 без дополнения", () => {
   assert.equal(base32(Buffer.from("12345678901234567890")), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
   assert.equal(newTotpSecret().length, 32);
   assert.match(newTotpSecret(), /^[A-Z2-7]+$/);
-  assert.match(otpauth("ABC", "admin.callcord.ru"), /^otpauth:\/\/totp\/.*secret=ABC&issuer=Cord/);
+  assert.match(otpauth("ABC", "admin.cord.online"), /^otpauth:\/\/totp\/.*secret=ABC&issuer=Cord/);
 });
 
 test("apply — только названные поля, с проверкой", () => {
   const current = { FLEET_PASSWORD_HASH: "old", FLEET_TOTP_SECRET: "S" };
-  const next = apply(current, { allow: "203.0.113.0/24, 198.51.100.7/32", admin: "admin.callcord.ru", core: ["a=password:x", "meet=key:y"] });
+  const next = apply(current, { allow: "203.0.113.0/24, 198.51.100.7/32", admin: "admin.cord.online", core: ["a=password:x", "meet=key:y"] });
   assert.equal(next.FLEET_PASSWORD_HASH, "old");
   assert.equal(next.FLEET_ALLOW_IPS, "203.0.113.0/24,198.51.100.7/32");
-  assert.equal(next.FLEET_ADMIN_HOST, "admin.callcord.ru");
+  assert.equal(next.FLEET_ADMIN_HOST, "admin.cord.online");
   assert.equal(next.FLEET_CORE_A, "password:x");
   assert.equal(next.FLEET_CORE_MEET, "key:y");
   assert.throws(() => apply(current, { allow: "home" }), /CIDR/);

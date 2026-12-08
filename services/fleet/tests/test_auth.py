@@ -120,11 +120,11 @@ class LoginTest(unittest.TestCase):
         self.assertFalse(Auth(settings(), self.store).agent("agent-key", None))
 
     def test_origin_check(self):
-        auth = Auth(settings(admin_host="admin.callcord.ru"), self.store)
-        auth.check_origin("https://admin.callcord.ru", "admin.callcord.ru")
-        for origin in (None, "https://cord.online", "https://admin.callcord.ru.evil.com", "null"):
+        auth = Auth(settings(admin_host="admin.cord.online"), self.store)
+        auth.check_origin("https://admin.cord.online", "admin.cord.online")
+        for origin in (None, "https://cord.online", "https://admin.cord.online.evil.com", "null"):
             with self.assertRaises(Problem):
-                auth.check_origin(origin, "admin.callcord.ru")
+                auth.check_origin(origin, "admin.cord.online")
         # Без имени пульта Origin сверяется с Host.
         dev = Auth(settings(), self.store)
         dev.check_origin("http://127.0.0.1:5173", "127.0.0.1:5173")

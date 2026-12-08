@@ -247,7 +247,7 @@ const values = {
   // Пусто — страница выключена.
   ADMIN_PASSWORD: "",
   SERVER_NAME: app,
-  // Имя пульта флота (R207, Р-119): только у A (`--admin=admin.callcord.ru`). Пусто — блока `@admin` на
+  // Имя пульта флота (R207, Р-119): только у машины пульта (`--admin=admin.cord.online`). Пусто — блока `@admin` на
   // шлюзе как бы нет, служба `fleet` не поднимается (профиль `admin`).
   ADMIN_HOST: topology.admin ?? "",
   ...Object.fromEntries(Object.entries(ANALYTICS_KEYS).map(([k, make]) => [k, make()])),

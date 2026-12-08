@@ -2,13 +2,17 @@
 // а прогоны `voice-probe.spec.ts` входят по приглашению (PROBE_INVITE). Иначе серия упирается в
 // предел «новых встреч за час» с одного адреса (10 в час) — и правильно, что упирается.
 //
-//   CORD_LISTENER_WS=ws://10.213.0.2:9555/listener node e2e/media/anchor.mjs /tmp/invite.txt
+//   PLAYWRIGHT_BASE_URL=https://cord.online CORD_LISTENER_WS=ws://10.213.0.2:9555/listener node e2e/media/anchor.mjs /tmp/invite.txt
 //   (из web/; без CORD_LISTENER_WS — свой браузер здесь же). Остановка — SIGTERM.
 import { chromium } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 
 const out = process.argv[2] ?? '/tmp/voice-invite.txt';
-const base = process.env.PLAYWRIGHT_BASE_URL ?? 'https://callcord.ru';
+const base = process.env.PLAYWRIGHT_BASE_URL;
+if (!base) {
+  console.error('Нужна цель: PLAYWRIGHT_BASE_URL=https://…. Стенда нет — продукт только явно.');
+  process.exit(2);
+}
 const browser = process.env.CORD_LISTENER_WS
   ? await chromium.connect(process.env.CORD_LISTENER_WS)
   : await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
  *   node scripts/fleet-setup.mjs --password            # спросит пароль дважды, выпустит TOTP и ключ агента
  *   node scripts/fleet-setup.mjs --password --rotate-totp   # новый секрет кода (старый код перестанет подходить)
  *   node scripts/fleet-setup.mjs --allow=203.0.113.0/24,198.51.100.7/32   # список адресов для входа
- *   node scripts/fleet-setup.mjs --admin=admin.callcord.ru                # имя пульта (проверка Origin)
+ *   node scripts/fleet-setup.mjs --admin=admin.cord.online                # имя пульта (проверка Origin)
  *   node scripts/fleet-setup.mjs --machines=/data/machines.json           # откуда список машин
  *   node scripts/fleet-setup.mjs --executor=ssh --ssh-machines=meet,msk   # ВКЛЮЧИТЬ управление вживую
  *   node scripts/fleet-setup.mjs --executor=dry-run                           # вернуть сухой прогон
