@@ -101,7 +101,7 @@ Cord, отвечает на невидимую `/cord` дверью своего
   `addStickerToSet`); нет (отказ 400) → `createNewStickerSet` multipart: `user_id`, `name`, `title`=`Cord`,
   `sticker_type`=`custom_emoji`, `needs_repainting`=`false`, `stickers` — JSON `[{sticker:"attach://<имя>",
   format:"static", emoji_list:[…]}]`, файлы `<имя>`; затем `getStickerSet`. Итог — в `bot_state['emoji']`.
-  `emoji_list`: cord `🎥`, live `🔴`, new `➕`, game `🎲`, cinema `🎬`, guest `🎟`, music `🎵`, topic `#️⃣`.
+  `emoji_list`: cord `🎥`, live `🔴`, new `➕`, game `🎲`, cinema `🎬`, guest `🎫`, music `🎵`, topic `#️⃣`.
   `emoji.IDs(ctx, st *store.Store) (map[string]string, error)` — из `bot_state['emoji']` (нет — пустой словарь).
 - `profile.Desired(miniAppURL string)` — вместо двух `deleteMyCommands`: `setMyCommands {commands:[{command:"cord",
   description:"Open Cord for this chat", is_ephemeral:true}]}` и `setMyCommands {commands:[{command:"cord",
