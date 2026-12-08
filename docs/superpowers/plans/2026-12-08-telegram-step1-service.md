@@ -120,6 +120,9 @@
 - Create: `services/telegram/internal/store/store.go`, `migrate.go`, `migrations/0001_init.sql`, `store_test.go`,
   `services/telegram/test-db.sh` (поднимает `postgres:18.3-alpine` на 127.0.0.1:15433 и печатает
   `TELEGRAM_TEST_DATABASE_URL`; `trap` убирает контейнер)
+- Modify: `.github/workflows/verify.yml` — шаг «Verify the Telegram service» (задача 1) получает Postgres как у
+  `insight` (сервис `postgres:18.3-alpine` той же задачи CI или свой, `--network host`) и `TELEGRAM_TEST_DATABASE_URL`
+  в `docker run`, чтобы тесты базы в CI шли, а не пропускались (Ruling 6)
 
 **Interfaces:**
 - Produces: `store.Open(ctx, dsn string) (*Store, error)` (пул, `search_path=telegram`);
