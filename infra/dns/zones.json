@@ -20,23 +20,6 @@
         "letsencrypt.org",
         "sectigo.com"
       ]
-    },
-    "callcord.ru": {
-      "role": "стенд разработки и пульт (машина A); людям не показывается",
-      "apex": [
-        "108.165.32.75"
-      ],
-      "www": false,
-      "hosts": {
-        "rtc": "108.165.32.75",
-        "turn": "108.165.32.75",
-        "admin": "108.165.32.75"
-      },
-      "mail": "none",
-      "caa": [
-        "letsencrypt.org",
-        "sectigo.com"
-      ]
     }
   }
 }
