@@ -1,0 +1,195 @@
+package config
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+)
+
+// env — окружение из словаря: так настройки проверяются без настоящих переменных процесса.
+func env(pairs map[string]string) func(string) string {
+	return func(name string) string { return pairs[name] }
+}
+
+// base — то, что служба берёт из `.env` ядра: без этого она не запускается.
+func base() map[string]string {
+	return map[string]string{
+		"DATABASE_URL":      "jdbc:postgresql://127.0.0.1:5432/streaming",
+		"DATABASE_USER":     "streaming",
+		"DATABASE_PASSWORD": "p",
+		"INTERNAL_SECRET":   "i",
+	}
+}
+
+func TestJDBCAddressWithSeparateCredentials(t *testing.T) {
+	cfg, err := Load(env(base()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := DBConfig{Host: "127.0.0.1", Port: 5432, Name: "streaming", User: "streaming", Password: "p"}
+	if cfg.DB != want {
+		t.Fatalf("DB = %+v, ждали %+v", cfg.DB, want)
+	}
+}
+
+func TestPlainPostgresAddress(t *testing.T) {
+	pairs := base()
+	// Имя и пароль в самом адресе старше отдельных переменных — так базу называют тесты и CI.
+	pairs["DATABASE_URL"] = "postgres://u:pw@db:6543/x?sslmode=disable"
+	cfg, err := Load(env(pairs))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := DBConfig{Host: "db", Port: 6543, Name: "x", User: "u", Password: "pw"}
+	if cfg.DB != want {
+		t.Fatalf("DB = %+v, ждали %+v", cfg.DB, want)
+	}
+}
+
+func TestAddressWithoutPortTakesTheStandardOne(t *testing.T) {
+	pairs := base()
+	pairs["DATABASE_URL"] = "postgresql://db.internal/streaming"
+	cfg, err := Load(env(pairs))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DB.Host != "db.internal" || cfg.DB.Port != 5432 || cfg.DB.Name != "streaming" {
+		t.Fatalf("DB = %+v", cfg.DB)
+	}
+}
+
+func TestBadAddressIsNamedWithoutItsPassword(t *testing.T) {
+	for _, address := range []string{
+		"mysql://u:topsecret@db/x",
+		"postgres://u:topsecret@db:порт/x",
+		"postgres://u:topsecret@db:5432",
+		"postgres://u:topsecret@:5432/x",
+	} {
+		pairs := base()
+		pairs["DATABASE_URL"] = address
+		_, err := Load(env(pairs))
+		if err == nil {
+			t.Fatalf("%q: ждали ошибку", address)
+		}
+		if !strings.Contains(err.Error(), "DATABASE_URL") {
+			t.Errorf("%q: в ошибке нет имени переменной: %v", address, err)
+		}
+		if strings.Contains(err.Error(), "topsecret") {
+			t.Errorf("%q: пароль попал в текст ошибки: %v", address, err)
+		}
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	cfg, err := Load(env(base()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	checks := []struct{ name, got, want string }{
+		{"Listen", cfg.Listen, "127.0.0.1:18400"},
+		{"CoreURL", cfg.CoreURL, "http://127.0.0.1:8080"},
+		{"APIURL", cfg.APIURL, "https://api.telegram.org"},
+		{"MiniAppURL", cfg.MiniAppURL, "https://cord.online/tg"},
+		{"Token", cfg.Token, ""},
+		{"InternalSecret", cfg.InternalSecret, "i"},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s = %q, ждали %q", c.name, c.got, c.want)
+		}
+	}
+	if len(cfg.Testers) != 0 {
+		t.Errorf("Testers = %v, ждали пусто", cfg.Testers)
+	}
+	if cfg.Public {
+		t.Error("Public = true, ждали false")
+	}
+}
+
+func TestOwnValuesComeFromTheEnvironment(t *testing.T) {
+	pairs := base()
+	pairs["CORD_ONLINE_TELEGRAM_BOT_TOKEN"] = " 123:abc "
+	pairs["CORE_URL"] = "http://core:8080"
+	pairs["TELEGRAM_LISTEN"] = "127.0.0.1:18401"
+	pairs["TELEGRAM_API_URL"] = "http://127.0.0.1:9999"
+	pairs["TELEGRAM_MINIAPP_URL"] = "https://example.test/tg"
+	cfg, err := Load(env(pairs))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Token != "123:abc" || cfg.CoreURL != "http://core:8080" || cfg.Listen != "127.0.0.1:18401" ||
+		cfg.APIURL != "http://127.0.0.1:9999" || cfg.MiniAppURL != "https://example.test/tg" {
+		t.Fatalf("настройки не из окружения: listen %q, core %q, api %q, miniapp %q",
+			cfg.Listen, cfg.CoreURL, cfg.APIURL, cfg.MiniAppURL)
+	}
+}
+
+func TestPublicOnlyOnExplicitYes(t *testing.T) {
+	for value, want := range map[string]bool{
+		"yes": true, "1": true, "true": true, "on": true, " Yes ": true,
+		"0": false, "нет": false, "": false, "false": false, "да": false,
+	} {
+		pairs := base()
+		pairs["TELEGRAM_PUBLIC"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil {
+			t.Fatalf("%q: %v", value, err)
+		}
+		if cfg.Public != want {
+			t.Errorf("TELEGRAM_PUBLIC=%q → %v, ждали %v", value, cfg.Public, want)
+		}
+	}
+}
+
+func TestTesters(t *testing.T) {
+	pairs := base()
+	pairs["TELEGRAM_TESTERS"] = " 1, 2 ,"
+	cfg, err := Load(env(pairs))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Testers) != 2 || !cfg.Testers[1] || !cfg.Testers[2] {
+		t.Fatalf("Testers = %v, ждали {1, 2}", cfg.Testers)
+	}
+
+	pairs["TELEGRAM_TESTERS"] = " 1, 2 ,x"
+	_, err = Load(env(pairs))
+	if err == nil || !strings.Contains(err.Error(), "TELEGRAM_TESTERS: не число") {
+		t.Fatalf("ошибка = %v, ждали «TELEGRAM_TESTERS: не число»", err)
+	}
+}
+
+func TestMissingRequired(t *testing.T) {
+	for _, name := range []string{"DATABASE_URL", "INTERNAL_SECRET", "DATABASE_USER"} {
+		pairs := base()
+		delete(pairs, name)
+		_, err := Load(env(pairs))
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("без %s: ошибка = %v, ждали с именем переменной", name, err)
+		}
+	}
+	// Без токена служба живёт: `/health` отвечает, опроса нет.
+	pairs := base()
+	delete(pairs, "CORD_ONLINE_TELEGRAM_BOT_TOKEN")
+	if _, err := Load(env(pairs)); err != nil {
+		t.Fatalf("без токена: %v", err)
+	}
+}
+
+func TestConnStringHasSchema(t *testing.T) {
+	db := DBConfig{Host: "127.0.0.1", Port: 5432, Name: "streaming", User: "streaming", Password: "p@ss/w:rd ?"}
+	conn := db.ConnString("telegram")
+	if !strings.Contains(conn, "search_path=telegram") {
+		t.Fatalf("в строке нет search_path=telegram: схема не своя")
+	}
+	// Пароль с особыми знаками доходит до базы как есть, а не обрывает адрес.
+	parsed, err := url.Parse(conn)
+	if err != nil {
+		t.Fatalf("строка не разбирается как адрес")
+	}
+	password, _ := parsed.User.Password()
+	if password != db.Password || parsed.User.Username() != "streaming" || parsed.Host != "127.0.0.1:5432" ||
+		parsed.Path != "/streaming" {
+		t.Fatalf("строка собрана неверно: узел %q, база %q", parsed.Host, parsed.Path)
+	}
+}

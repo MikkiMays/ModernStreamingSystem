@@ -201,6 +201,13 @@ jobs:
           docker run --rm -v "$PWD/services/publisher":/src -w /src -e GOFLAGS=-mod=mod
           golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81
           sh -c "gofmt -l . && go vet ./... && go test ./..."
+      # Служба Telegram (`services/telegram`) — тем же образом Go, что и её Dockerfile. `gofmt -l` сам не
+      # проваливает шаг, поэтому его список проверяется на пустоту: неотформатированный файл — провал.
+      - name: Verify the Telegram service
+        run: >
+          docker run --rm -v "$PWD/services/telegram":/src -w /src -e GOFLAGS=-mod=mod
+          golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81
+          sh -c 'test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./... && go test ./...'
       - run: docker compose build
       # Плеер страниц кинозала: настоящий Chromium на страницах-фикстурах, без сети и в тех же пределах, что
       # у контейнера в compose (только чтение, без привилегий, память и число процессов).
