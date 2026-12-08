@@ -6,7 +6,7 @@
 порядке делать.
 
 Пути — от `$CORD_ROOT`: каталога, где рядом лежат `ModernStreamingSystem` и `ModernStreamingSystem.Windows`. На
-машине `callcord.ru` это `/opt`.
+машине продукта это `/opt`. Стенда нет (прежний выведен 08.12.2026): выкатки и живые проверки идут на продукте.
 
 ## Коротко
 
@@ -14,9 +14,9 @@
 2. Работа — в своём worktree от свежего `origin/main` (§2).
 3. Точечные проверки тронутого, контракты, переводы (§3).
 4. CI ветки зелёный → fast-forward в `main` (§4).
-5. Стенд: нет встреч → `backlog/bin/deploy.sh <службы>` → проверки и e2e (§5).
+5. Продукт (эта машина): нет встреч → `backlog/bin/deploy.sh <службы>` → проверки и осторожные e2e (§5).
 6. Другие серверы — тот, у кого есть ssh: `./update.sh` после проверки встреч (§6).
-7. Клиент Windows: пуш `main` репы Windows → релиз `desktop-vX.Y.Z` → зеркало на продукте и на стенде (§7).
+7. Клиент Windows: пуш `main` репы Windows → релиз `desktop-vX.Y.Z` → зеркало на продукте (§7).
 8. APK — артефакт CI (§8).
 9. Журнал, статус, Grafana (§9).
 
@@ -53,7 +53,7 @@ git diff --stat
 
 ## 2. Ветки и рабочие каталоги
 
-- `/opt/ModernStreamingSystem` — каталог установки стенда: там `.env`, `infra/generated`, `.local`, оттуда
+- `/opt/ModernStreamingSystem` — каталог установки продукта: там `.env`, `infra/generated`, `.local`, оттуда
   выкатывает `deploy.sh`. Он стоит на `main`, код в нём не правят.
 - Работа — в своём worktree:
 
@@ -67,7 +67,7 @@ git -C /opt/ModernStreamingSystem.Windows worktree add /opt/.worktrees/<имя>-
 - Параллельно работает другая сессия, в том числе в общем каталоге. Перед слиянием — `git fetch` и
   `git rebase origin/main`; чужое не стирать, `reset --hard` и force-push — никогда (`backlog/PROTOCOL.md` §0).
 - В worktree нет `.env`, поэтому `docker compose` там падает на интерполяции (`DATABASE_PASSWORD … missing`).
-  Образы для проверок собираются `docker build` под своим тегом — не `modern-streaming-*`, которыми живёт стенд.
+  Образы для проверок собираются `docker build` под своим тегом — не `modern-streaming-*`, которыми живёт продукт.
 
 ## 3. Проверки перед слиянием
 
@@ -137,9 +137,9 @@ backlog/bin/gen-contracts.sh                 # соберёт ядро под т
 git diff --stat -- contracts/openapi.json web/src/api/generated.ts
 ```
 
-Скрипт поднимает одноразовые Postgres, Redis и ядро на портах 15432, 16379, 18089 и убирает их; стенд не
+Скрипт поднимает одноразовые Postgres, Redis и ядро на портах 15432, 16379, 18089 и убирает их; продукт не
 задевается. Без `CORD_GEN_IMAGE` он собирает `modern-streaming-core` через compose — в worktree это не
-работает, а в каталоге стенда подменило бы образ стенда. CI перегенерирует контракты и падает на любой
+работает, а в каталоге установки подменило бы образ продукта. CI перегенерирует контракты и падает на любой
 разнице с закоммиченными. После слияния двух веток — перегенерировать на сводном дереве.
 
 **Клиент Windows** (`desktop/` репы Windows): `npm ci`, `npm run typecheck`, `npm test` — можно здесь. Нативный
@@ -174,11 +174,12 @@ git push origin HEAD:main                    # только fast-forward
   `gh run rerun <id> --failed -R MikkiMays/ModernStreamingSystem`.
 - Отказ `push HEAD:main` — `main` ушёл вперёд: `git fetch`, `git rebase origin/main`, снова CI.
 
-## 5. Выкатка на стенд callcord.ru
+## 5. Выкатка на продукт (эта машина)
 
-Стенд — эта машина: `callcord.ru`, 108.165.32.75, каталог `/opt/ModernStreamingSystem`. Режим `strict` с
-01.11.2026: `callcord.ru`, `rtc.callcord.ru`, `turn.callcord.ru` (TURN/TLS на 443, Р-50, Р-52). Профиль
-`monitoring` в `.env` включён, но его службы остановлены с 31.10.2026 — без нужды не поднимать.
+Продукт — эта машина с 06.12.2026: `cord.online`, каталог `/opt/ModernStreamingSystem`. Режим `strict`:
+`cord.online`, `rtc-de.cord.online`, `turn-de.cord.online` (TURN/TLS на 443, Р-50, Р-52); пульт
+`admin.cord.online` (профиль `admin`) и мониторинг (профиль `monitoring`) — здесь же. Стенда нет (прежний выведен
+08.12.2026), поэтому всё ниже идёт по живому продукту: только без идущих встреч.
 
 ### Какая служба что везёт
 
@@ -266,9 +267,9 @@ backlog/bin/active-meetings.sh && docker compose restart livekit                
 
 ```bash
 git rev-parse --short HEAD
-curl -s https://callcord.ru/ | grep -o 'name="cord-build" content="[^"]*"'    # = HEAD
-curl -fsS https://callcord.ru/api/v1/ping
-curl -fsS https://callcord.ru/api/v1/load                                      # {"level":1..4,"state":…}
+curl -s https://cord.online/ | grep -o 'name="cord-build" content="[^"]*"'    # = HEAD
+curl -fsS https://cord.online/api/v1/ping
+curl -fsS https://cord.online/api/v1/load                                      # {"level":1..4,"state":…}
 node scripts/smoke.mjs                                                            # PASS: … (через шлюз, по .env)
 docker compose ps
 ```
@@ -276,18 +277,18 @@ docker compose ps
 Трогали SFU, edge или генератор — ещё путь TURN/TLS на 443:
 
 ```bash
-node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn.callcord.ru:443 --transport=tls
+node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn-de.cord.online:443 --transport=tls
 ```
 
 Коммит человеку не показывается нигде — только в `<meta name="cord-build">` (решение владельца 29.10.2026).
 
-**e2e против стенда** — из любого checkout того же коммита с `web/node_modules` и браузерами Playwright
-(`npx playwright install chromium` один раз):
+**e2e против продукта** — из любого checkout того же коммита с `web/node_modules` и браузерами Playwright
+(`npx playwright install chromium` один раз). Встречи настоящие, рядом идут встречи людей:
 
 ```bash
 cd /opt/.worktrees/<имя>/web
-PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test e2e/connect.spec.ts e2e/download.spec.ts
-PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test e2e/<тронутый>.spec.ts
+PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/connect.spec.ts e2e/download.spec.ts
+PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/<тронутый>.spec.ts
 ```
 
 - Без `PLAYWRIGHT_BASE_URL` конфиг поднимает пустой dev-сервер без ядра и SFU — падает всё.
@@ -339,27 +340,26 @@ backlog/bin/active-meetings.sh && docker compose up -d --no-deps core gateway
 
 ## 6. Другие серверы
 
-С машины A (стенд и пульт) на машины продукта ходят по ключам (владелец, 08.11.2026): `/root/.ssh/cord_fra` — meet,
-`cord_msk` — узел Москва, `cord_fi` — узел Хельсинки. Пароли root в работе не используются.
+С машины продукта на узел `msk` ходят по ключу `/root/.ssh/cord_core`. Пароли root в работе не используются.
 
 | Машина | Адрес | Что на ней | Каталог |
 | --- | --- | --- | --- |
-| meet | 108.165.32.23 | **продукт `cord.online`**: ядро, база, шлюз, службы, служба аналитики, медиаузел `main`; режим `strict` (`cord.online`, `rtc-fra.cord.online`, `turn-fra.cord.online`); на том же 443 — чужой проект (`--legacy-hosts`), его контейнеры не трогать | `/opt/meet/ModernStreamingSystem` |
-| msk | 157.22.241.114 | медиаузел `msk` (`msk.cord.online`, `rtc-msk`, `turn-msk`), выход кинозала к ivi | `/opt/cord/node` |
-| hel | 152.234.227.199 | медиаузел `hel` (`hel.cord.online`, `rtc-hel`, `turn-hel`), выход кинозала к YouTube | `/opt/cord/node` |
-| A | 108.165.32.75 | стенд `callcord.ru`, пульт `admin.callcord.ru`, мониторинг | `/opt/ModernStreamingSystem` |
+| эта машина | 94.130.65.206 | **продукт `cord.online`** (с 06.12.2026): ядро, база, шлюз, службы, служба аналитики, медиаузел `main`; режим `strict` (`cord.online`, `rtc-de.cord.online`, `turn-de.cord.online`); пульт `admin.cord.online`, мониторинг | `/opt/ModernStreamingSystem` |
+| msk | 157.22.241.114 | медиаузел `msk` (`msk.cord.online`, `rtc-msk`, `turn-msk`), российский вход, выход кинозала к ivi | `/opt/cord/node` |
+| s1 (meet) | 108.165.32.23 | прежний продукт; Cord снят 07.12.2026, на машине чужие проекты — не трогать | — |
+| s2 (A) | 108.165.32.75 | только выход к YouTube (`infra/youtube-proxy/`, решение владельца 07.12.2026); прежний стенд остановлен и выведен | — |
+
+Узел `hel` (152.234.227.199) недоступен с 07.12.2026 и убран из реестра и DNS.
 
 Что выкачено, видно снаружи с любой машины:
 
 ```bash
-for h in cord.online callcord.ru; do
-  echo "$h $(curl -s https://$h/ | grep -o 'cord-build" content="[^"]*')"
-  curl -s https://$h/downloads/windows/download.json | head -c 120; echo
-done
+curl -s https://cord.online/ | grep -o 'cord-build" content="[^"]*'
+curl -s https://cord.online/downloads/windows/download.json | head -c 120; echo
 ```
 
-Продукт обновляется на meet: `ssh -i /root/.ssh/cord_fra root@108.165.32.23`, там `cd /opt/meet/ModernStreamingSystem &&
-backlog/bin/active-meetings.sh && ./update.sh --check`, затем `./update.sh --yes` — только без идущих встреч.
+Продукт выкатывается здесь же — §5; медиаузлы — `backlog/bin/node.sh <узел> deploy`. Порядок ниже — для прочих
+установок, которые обновляются `update.sh`.
 
 Первое обновление сервера на `main` с Р-52 (`7dfae28`, TURN/TLS только в `strict`) перевыпускает конфигурацию
 SFU и пересоздаёт `edge` и `livekit` — звонки оборвутся. Строку cron `turn-cert.sh` прежних установок можно
@@ -400,7 +400,7 @@ sudo ./update.sh            # спросит «Обновить? [y/N]»; --yes 
 `active-meetings.sh`. Без root он откажет, если обновление касается плеера страниц. Подробно — [INSTALL.md →
 «Обновление»](INSTALL.md#обновление).
 
-С дренажом (как на стенде), если в `.env` есть `ADMIN_PASSWORD`:
+С дренажом (как на продукте, §5), если в `.env` есть `ADMIN_PASSWORD`:
 
 ```bash
 git pull --ff-only
@@ -418,13 +418,13 @@ curl -s https://<домен>/ | grep -o 'name="cord-build" content="[^"]*"'
 curl -fsS https://<домен>/api/v1/ping && curl -fsS https://<домен>/api/v1/load
 node scripts/smoke.mjs                          # нужен Node 20+ на хосте
 node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 \
-  --turn="$(sed -n 's/^TURN_HOST=//p' .env):443" --transport=tls   # strict; у продукта это turn-fra.cord.online
+  --turn="$(sed -n 's/^TURN_HOST=//p' .env):443" --transport=tls   # strict; у продукта это turn-de.cord.online
 python3 scripts/cohost-cutover.py               # только meet: проверка совместного 443 с соседним проектом, без --apply ничего не меняет
 ```
 
 С этой машины — e2e (`PLAYWRIGHT_BASE_URL=https://<домен>`, тот же предел 10 встреч в час) и внешняя проверка
 DNS и TLS трёх имён (имена — `APP_HOST`, `RTC_HOST`, `TURN_HOST` сервера; у продукта — `cord.online`,
-`rtc-fra.cord.online`, `turn-fra.cord.online`):
+`rtc-de.cord.online`, `turn-de.cord.online`):
 
 ```bash
 node scripts/network-audit.mjs --app=<домен> --rtc=rtc.<домен> --turn=turn.<домен> --ip=<IP>
@@ -436,7 +436,7 @@ TURN/TLS — путь звонка из VPN и сетей, где открыт �
 LiveKit 1.13.6 при любом включённом TURN/TLS объявляет `turns:<turn-имя>:443`, а под одним именем 443 — это
 HTTPS. Поэтому `configure.mjs` в `simple` и `ip` TURN/TLS не включает: там TURN по UDP 3478 и ICE/TCP 7881.
 Серверу с DNS нужен `strict`. Повторный `setup.sh` работающий сервер не переводит (`.env` он не трогает) —
-только этот порядок, проверенный на `callcord.ru` 01.11.2026.
+только этот порядок, проверенный на прежнем стенде 01.11.2026.
 
 0. Сервер уже обновлён до `main` с Р-52 (выше). DNS: A-записи `rtc.<домен>` и `turn.<домен>` → IP сервера,
    без прокси. До перехода `network-audit.mjs` показывает у `rtc` и `turn` `ECONNRESET` — edge таких имён ещё
@@ -549,7 +549,8 @@ sudo ./setup.sh --app <домен> --rtc rtc.<домен> --turn turn.<доме�
 
 - запускается на пуш и PR, если тронуты `desktop/**` или `.github/workflows/desktop.yml`;
 - задание `desktop` (windows-2022, ~9 мин): нативный модуль, `typecheck`, тесты, сборка, дымовой прогон против
-  `CORD_DEFAULT_SERVER` (переменная репы, сейчас `https://callcord.ru/`), установщик NSIS, подпись
+  стенда из переменной репы `CORD_SMOKE_SERVER` (пока её нет — `CORD_DEFAULT_SERVER`; на продукт CI не ходит, а
+  прежний стенд выведен 08.12.2026 — что ставить в переменную, решает владелец, §11), установщик NSIS, подпись
   `latest.yml` ключом `CORD_UPDATE_SIGN_KEY`, проверка установщика с обновлением поверх прошлого выпуска
   `desktop-v*`;
 - задание `release` — только на пуш в `main` или `deploy/*`: тег `desktop-v<версия из desktop/package.json>`.
@@ -570,22 +571,22 @@ gh release view desktop-vX.Y.Z -R MikkiMays/ModernStreamingSystem.Windows --json
 если CI до продукта не достучался — из `desktop/build/catalog.jws` репы Windows (из двух — с бо́льшим `seq`). Сборка
 продукта в CI без снимка падает: без него клиент, обновлённый с прошлой сборки, верит её сохранённому каталогу и
 открывает её сервер (1.2.3 так открывал убранное имя стенда — «нет связи»). Подписали новый `seq` каталога
-продукта — тот же `servers.jws` кладётся в `desktop/build/catalog.jws` и в `.local/catalog/` стенда.
+продукта — тот же `servers.jws` кладётся в `desktop/build/catalog.jws` и в `.local/catalog/` продукта.
 
 ### Зеркало
 
 GitHub клиент не видит: и `/download`, и обновление при запуске читают только зеркало сервера
 (`/downloads/windows/download.json` и канал `/downloads/windows/desktop/`). Клиент основной сборки обновляется с
-`CORD_DEFAULT_SERVER` — с 1.4.0 это продукт `cord.online` (meet); выпуск кладётся **на meet** — для всех клиентов.
-Зеркало стенда `callcord.ru` (A) — только для разработки и дымового прогона. Клиенты 1.3.1 и старше смотрели на
+`CORD_DEFAULT_SERVER` — с 1.4.0 это продукт `cord.online`; выпуск кладётся **на продукт** (эта машина с 06.12.2026)
+— для всех клиентов. Клиенты 1.3.1 и старше смотрели на
 прежние имена, которых больше нет (владелец, 12.11.2026: «оставляй только cord.online»), — их переустанавливают
 установщиком с `https://cord.online/download`. Пока выпуск не выложен, его не видит никто.
 
 ```bash
 cd /opt/ModernStreamingSystem
 backlog/bin/publish-windows.sh --desktop X.Y.Z
-curl -s https://callcord.ru/downloads/windows/download.json            # "version": "X.Y.Z", "path": "desktop/"
-curl -s https://callcord.ru/downloads/windows/desktop/latest.yml | head -3
+curl -s https://cord.online/downloads/windows/download.json            # "version": "X.Y.Z", "path": "desktop/"
+curl -s https://cord.online/downloads/windows/desktop/latest.yml | head -3
 ```
 
 Скрипт берёт релиз через `gh`, а `scripts/publish-windows-release.py --desktop` сверяет размеры и дайджесты с
@@ -593,16 +594,16 @@ GitHub, версию и имя в `latest.yml`, вид подписи; отка�
 предварительный выпуск; пишет `latest.yml` последним и `download.json`; держит прошлый установщик для дельт
 (`--keep 2`). Шлюз читает `.local/windows-releases` только на чтение — перезапуск не нужен.
 
-На meet (`/opt/meet/ModernStreamingSystem`, продукт `cord.online`) `gh` нет — файлы приносятся с A:
+На сервере без `gh` (так было с прежним продуктом на meet до 06.12.2026) файлы приносятся с машины, где он есть:
 
 ```bash
 # на машине с gh
 gh api repos/MikkiMays/ModernStreamingSystem.Windows/releases/tags/desktop-vX.Y.Z > release.json
 gh release download desktop-vX.Y.Z -R MikkiMays/ModernStreamingSystem.Windows -D artifacts \
   -p 'Cord-Setup-X.Y.Z.exe*' -p 'latest.yml*'
-ssh -i /root/.ssh/cord_fra root@108.165.32.23 mkdir -p /tmp/cord-desktop-X.Y.Z
-scp -i /root/.ssh/cord_fra -r release.json artifacts root@108.165.32.23:/tmp/cord-desktop-X.Y.Z/
-# на meet, из /opt/meet/ModernStreamingSystem
+ssh root@<сервер> mkdir -p /tmp/cord-desktop-X.Y.Z
+scp -r release.json artifacts root@<сервер>:/tmp/cord-desktop-X.Y.Z/
+# на сервере, из каталога установки
 python3 -I scripts/publish-windows-release.py --desktop /tmp/cord-desktop-X.Y.Z/release.json /tmp/cord-desktop-X.Y.Z/artifacts
 ```
 
@@ -618,7 +619,7 @@ python3 -I scripts/publish-windows-release.py --desktop /tmp/cord-desktop-X.Y.Z/
   `gh workflow run android.yml -R MikkiMays/ModernStreamingSystem --ref main`.
 - Собирает отладочный APK (`assembleDebug`, отладочный ключ) с адресом продукта `https://cord.online` из
   `mobile/capacitor.config.json` (R200, Р-110); `mobile/scripts/set-server.mjs` без переменной только сверяет файлы.
-  Стенд `callcord.ru` в APK не попадает: переменная `CORD_SERVER_URL` — только для `verify-deployed.yml`.
+  Других адресов в APK нет: переменная `CORD_SERVER_URL` — только для `verify-deployed.yml`.
 - Результат — артефакт `cord-android-debug` (`app-debug.apk`), живёт 14 дней. На сервер и в магазины не
   выкладывается.
 
@@ -639,7 +640,7 @@ gh run download <id> -R MikkiMays/ModernStreamingSystem -n cord-android-debug -D
   выкатки, проверки с итогом, номер клиента, зеркала, «Найдено и исправлено», «Ждёт».
 - Статус волны — `backlog/<волна>/STATUS.md`: каждая задача — `выкачено (дата, коммит, службы)` / `выпущено
   (клиент X.Y.Z)` / `ждёт владельца: …`, с доказательством.
-- `backlog/README.md` — строка волны в «Волны»; таблица «Стенды», если что-то у серверов поменялось.
+- `backlog/README.md` — строка волны в «Волны»; таблица «Машины», если что-то у серверов поменялось.
 - Решения — `backlog/DECISIONS.md`; то, что может только владелец, — `backlog/OWNER-ACTIONS.md`; новая
   ловушка — заметка в `backlog/knowledge/memory/` и строка в `backlog/knowledge/README.md`.
 - Документы — `docs/` по тронутым частям.
@@ -649,9 +650,9 @@ gh run download <id> -R MikkiMays/ModernStreamingSystem -n cord-android-debug -D
 
 ## 10. Ловушки
 
-- **Не тот каталог.** Всё, что зовёт `docker compose` (`deploy.sh`, тесты служб через compose), в worktree падает — там нет `.env`; а в каталоге стенда `docker compose build` из
-  ветки подменил бы образ, которым живёт стенд. Выкатка — только из `/opt/ModernStreamingSystem` и только `main`.
-- **Голый `docker compose up -d` на стенде** поднимет и профиль `monitoring` (он в `COMPOSE_PROFILES`) и
+- **Не тот каталог.** Всё, что зовёт `docker compose` (`deploy.sh`, тесты служб через compose), в worktree падает — там нет `.env`; а в каталоге установки `docker compose build` из
+  ветки подменил бы образ, которым живёт продукт. Выкатка — только из `/opt/ModernStreamingSystem` и только `main`.
+- **Голый `docker compose up -d` на продукте** поднимет и профиль `monitoring` (он в `COMPOSE_PROFILES`) и
   пересоздаст всё, у чего поменялась конфигурация. Только `deploy.sh` или `up -d --no-deps <служба>`.
 - **LiveKit после `--refresh`** сам не перезапускается — ни `deploy.sh`, ни `up -d`; нужен
   `docker compose restart livekit`.
@@ -681,10 +682,10 @@ gh run download <id> -R MikkiMays/ModernStreamingSystem -n cord-android-debug -D
   выпуска CI не запускает.
 - **Зеркало само не обновляется**: без `publish-windows.sh --desktop` новую версию не видят ни `/download`, ни
   клиенты.
-- **e2e против стенда** — 10 новых встреч в час с адреса; `verify-deployed.yml` гоняет весь набор (~60 встреч)
-  и упрётся в тот же предел.
+- **e2e против продукта** — встречи настоящие, 10 новых встреч в час с адреса; `verify-deployed.yml` гоняет весь
+  набор (~60 встреч) и упрётся в тот же предел.
 - **Dev-сервер не показывает нарушений CSP сборки** (шрифты доски шли с `esm.sh` только в бандле): проверять на
-  стенде.
+  выкаченной сборке.
 - **Ничего не стирается**: `docker compose down -v`, переписанная миграция, `reset --hard` чужого — никогда.
 
 ## 11. Что делает только владелец
@@ -701,8 +702,9 @@ gh run download <id> -R MikkiMays/ModernStreamingSystem -n cord-android-debug -D
 - **Ключ подписи обновлений** — секрет `CORD_UPDATE_SIGN_KEY` (задан); смена — новый открытый ключ в
   `desktop/build/update-keys.json`, выпуск клиента, затем новый секрет.
 - **Переменные реп:** `CORD_SMOKE_SERVER` (Windows — стенд для дымового прогона CI; пока его нет, берётся
-  `CORD_DEFAULT_SERVER`) и `CORD_UPDATE_CHANNEL` (Windows), `CORD_SERVER_URL` (ядро: `verify-deployed.yml`),
-  `CORD_ANDROID_SERVER` (ядро: APK другой установки). Адрес продукта `https://cord.online` — в коде обоих клиентов
+  `CORD_DEFAULT_SERVER`; прежний стенд выведен 08.12.2026 — `backlog/OWNER-ACTIONS.md`, п. I) и
+  `CORD_UPDATE_CHANNEL` (Windows), `CORD_SERVER_URL` (ядро: `verify-deployed.yml`), `CORD_ANDROID_SERVER` (ядро:
+  APK другой установки). Адрес продукта `https://cord.online` — в коде обоих клиентов
   (`desktop/build/update-keys.json`, `mobile/capacitor.config.json`), не в переменных (R200, Р-110).
 - **Ключ каталога серверов** — `node scripts/sign-catalog.mjs keygen --out <путь>.pem`, открытый ключ в
   `contracts/catalog-keys.json` и `desktop/build/catalog-keys.json`, выпуск клиента, затем `sign`.
@@ -715,7 +717,7 @@ sudo ./update.sh                                                   # други�
 crontab -l | grep -v turn-cert.sh | crontab -                      # прежняя строка cron, теперь пустая
 ```
 
-  Команды хоста стенда, которые ждут владельца сейчас (метрика замираний и т. п.), — `backlog/OWNER-ACTIONS.md`.
+  Команды хоста продукта, которые ждут владельца сейчас, — `backlog/OWNER-ACTIONS.md`.
 
 - **Пределы и продукт:** поднять `ABUSE_IP_ROOMS_CREATED` на время прогона, Telegram (`ALERT_TELEGRAM_CHAT_ID`,
   BotFather для Mini App), магазины приложений, живые проверки на железе (`release-1.1/STATUS.md` → «Проверка

@@ -1,11 +1,11 @@
 ---
 name: cord-deploy
-description: Use when Cord code changes must reach a running server (stand callcord.ru or another server), when "fixed but still broken" after a deploy, when the SFU config must be refreshed, or when a Windows client release has to appear on /download.
+description: Use when Cord code changes must reach a running server (the product cord.online on this machine, a media node or another server), when "fixed but still broken" after a deploy, when the SFU config must be refreshed, or when a Windows client release has to appear on /download.
 ---
 
 # Выкатка Cord
 
-Полный порядок — `docs/RELEASE.md` (версии, проверки, стенд, другие серверы, переход в `strict`, клиент Windows,
+Полный порядок — `docs/RELEASE.md` (версии, проверки, продукт, другие серверы, переход в `strict`, клиент Windows,
 APK, учёт, ловушки). Здесь — только быстрая памятка.
 
 ## Какая служба что везёт
@@ -21,7 +21,10 @@ APK, учёт, ловушки). Здесь — только быстрая па�
 
 «Починил, а не работает» — чаще всего выкатили не ту службу (правило в `core`, а пересобран `gateway`).
 
-## Стенд callcord.ru (эта машина, `strict`)
+## Продукт cord.online (эта машина, `strict`)
+
+Стенда нет (прежний выведен 08.12.2026): `/opt/ModernStreamingSystem` — установка продукта, выкатка идёт по живому
+продукту и только без идущих встреч.
 
 ```bash
 cd /opt/ModernStreamingSystem          # только отсюда: в worktree нет .env
@@ -37,16 +40,17 @@ backlog/bin/deploy.sh core gateway     # встречи → flock → build → 
 - `deploy.sh` LiveKit не перезапускает: после `--refresh` — `backlog/bin/active-meetings.sh && docker compose restart livekit`.
 - Никогда `docker compose down -v` и голый `docker compose up -d` (поднимет профиль `monitoring`).
 
-После: `curl -s https://callcord.ru/ | grep -o 'name="cord-build" content="[^"]*"'` = `git rev-parse --short HEAD`,
-`curl -fsS https://callcord.ru/api/v1/ping`, `node scripts/smoke.mjs`, e2e тронутого:
-`cd web && PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test e2e/<спек>.ts` — не больше 10 новых
-встреч в час с адреса. Откат — `docker tag $TAG-<служба>:latest modern-streaming-<служба>:latest` и
+После: `curl -s https://cord.online/ | grep -o 'name="cord-build" content="[^"]*"'` = `git rev-parse --short HEAD`,
+`curl -fsS https://cord.online/api/v1/ping`, `node scripts/smoke.mjs`, e2e тронутого:
+`cd web && PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/<спек>.ts` — встречи настоящие, не больше
+10 новых встреч в час с адреса. Откат — `docker tag $TAG-<служба>:latest modern-streaming-<служба>:latest` и
 `docker compose up -d --no-deps <служба>`.
 
 ## Другие серверы
 
-Отсюда ssh нет — выкатывает тот, у кого он есть: `backlog/bin/active-meetings.sh`, `./update.sh --check`,
-`sudo ./update.sh` (встреч он не проверяет). Переход в `strict` — `docs/RELEASE.md` → «Переход в strict».
+Медиаузел `msk` — `backlog/bin/node.sh msk deploy` с этой машины (без встреч на узле). Прочие установки выкатывает
+тот, у кого есть к ним ssh: `backlog/bin/active-meetings.sh`, `./update.sh --check`, `sudo ./update.sh` (встреч он
+не проверяет). Переход в `strict` — `docs/RELEASE.md` → «Переход в strict».
 
 ## Клиент Windows (Electron)
 

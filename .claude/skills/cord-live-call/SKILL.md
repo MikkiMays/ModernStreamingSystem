@@ -7,8 +7,10 @@ description: Use when a Cord change touches media (camera, microphone, screen sh
 
 ## Где
 
-Стенд `https://callcord.ru` (эта машина, свой SFU) — первый выбор; прод — после выкатки. Камере и
-микрофону нужен настоящий https по имени: по IP захват не дают.
+Стенда нет (прежний выведен 08.12.2026): звонок проверяют на продукте `https://cord.online` — эта машина, свой SFU,
+после выкатки. Встречи там настоящие, рядом идут встречи людей: не больше 10 новых встреч в час с адреса, перед
+любым перезапуском — `backlog/bin/active-meetings.sh`. Камере и микрофону нужен настоящий https по имени: по IP
+захват не дают.
 
 ## Как
 
@@ -17,7 +19,7 @@ description: Use when a Cord change touches media (camera, microphone, screen sh
 
 ```bash
 cd "$CORD_ROOT/ModernStreamingSystem/web"
-PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test e2e/meeting.spec.ts e2e/screens.spec.ts
+PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/meeting.spec.ts e2e/screens.spec.ts
 ```
 
 Конфиг уже даёт `--use-fake-device-for-media-stream`, `--use-fake-ui-for-media-stream` и автоселект
@@ -30,11 +32,11 @@ PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test e2e/meeting.spec.ts 
 
 ```bash
 sudo bash scripts/test-addresses/test-addresses.sh up 200     # интерфейс cordtest0, адреса 10.77.x.x, прокси :18299
-CORD_TEST_PROXY=http://127.0.0.1:18299 PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test …
+CORD_TEST_PROXY=http://127.0.0.1:18299 PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test …
 ```
 
-Каждое соединение уходит со следующего адреса пула; путь тот же — TLS, edge, шлюз, ядро. Только для стенда на этой
-машине: на продукт так не выйти (адреса не маршрутизируются наружу) — там нагрузка с нескольких машин флота.
+Каждое соединение уходит со следующего адреса пула; путь тот же — TLS, edge, шлюз, ядро. Работает только к установке
+на этой же машине (адреса не маршрутизируются наружу); с 08.12.2026 это продукт — встречи настоящие.
 
 ## Что мерить
 
@@ -59,6 +61,6 @@ await context.addInitScript(() => {
 ## Ловушки
 
 - Без `PLAYWRIGHT_BASE_URL` поднимется пустой dev-сервер — падает всё, это не прод.
-- Хост этой машины замирает на 20–35 с (`journalctl -k | grep 'soft lockup'`) — «странность в звонке»
-  сначала сверить с этим журналом.
+- Прежние машины (стенд, meet) замирали на 20–35 с; эта — выделенный сервер, но «странность в звонке» всё равно
+  сначала сверить с `journalctl -k | grep 'soft lockup'`.
 - Сборка образов на той же машине душит SFU — не мерить качество во время `docker compose build`.

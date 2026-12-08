@@ -12,9 +12,12 @@ description: Use when a Cord web UI change needs visual proof (before/after scre
 
 ```bash
 cd "$CORD_ROOT/ModernStreamingSystem/web"
-node scripts/shots.mjs --base https://callcord.ru --out ../backlog/screens/E04/before \
+node scripts/shots.mjs --base https://cord.online --out ../backlog/screens/E04/before \
   --screens meeting,settings --widths 320,390,768,1024,1280,1440,1920 --themes light,dark
 ```
+
+- Цель — только явно (`--base` или `PLAYWRIGHT_BASE_URL`): стенда нет, `cord.online` — продукт на этой машине.
+  Экран `meeting` создаёт настоящую встречу — не больше 10 новых встреч в час с адреса.
 
 - Экраны — ключи `SCREENS` в `scripts/shots.mjs` (`home`, `download`, `prejoin`, `settings`, `meeting`);
   новый экран — новая функция там же, а не разовый скрипт.

@@ -27,10 +27,9 @@ D. ~~Чат Telegram для оповещений~~ — **сделано 12.11.20
    Ответ:
 E. **Разрешение на правки DNS через Cloudflare из сессии**: защита пропускает их по одной и не все. Чтобы узлы
    добавлялись без вашего участия — `/permissions` → разрешить `mcp__cloudflare-api__execute`, либо выпустить токен
-   Cloudflare «Zone → DNS → Edit» на зоны `cord.online` и `callcord.ru` и положить его в `.local/dns.env` на машине
-   пульта (`CLOUDFLARE_API_TOKEN=…`) — тогда `node scripts/dns.mjs apply` и кнопка «Добавить сервер» ставят записи сами.
-   Ждёт этого разрешения: удалить записи `www.cord.online` и `www.callcord.ru` — серверы эти имена не обслуживают
-   (ошибка сертификата); в `infra/dns/zones.json` они уже выключены, `node scripts/dns.mjs plan` покажет два удаления.
+   Cloudflare «Zone → DNS → Edit» на зону `cord.online` и положить его в `.local/dns.env` на машине пульта
+   (`CLOUDFLARE_API_TOKEN=…`) — тогда `node scripts/dns.mjs apply` и кнопка «Добавить сервер» ставят записи сами.
+   Запись `www.cord.online` убрана 07.12.2026 (журнал `2026-12-07-retire-s1.md`).
    Ответ:
 F. **Вход по паролю на машинах**: на A и машинах продукта `sshd` пускает `root` по паролю; пароли были в чате
    (прежние пп. 15, 22). Сменить пароли и поставить `PasswordAuthentication no`, `PermitRootLogin prohibit-password`.
@@ -47,6 +46,13 @@ H. **Пульт: операции на самой машине пульта `mai
    `from="127.0.0.1",no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-pty ssh-ed25519 … fleet-local`;
    3) в `.local/fleet.env` у `main` — `"ssh":"root@127.0.0.1","sshKey":"/keys/fleet_local"`, `FLEET_SSH_MACHINES=msk,main`;
    4) `docker compose up -d --no-deps fleet`. Помнить: выкатка `fleet`/`gateway` с самого пульта обрывает свою же задачу.
+   Ответ:
+I. **Прежний стенд `callcord.ru` выведен (08.12.2026, ваше слово: «неактуальный сервер и старый стенд»).** Его зона
+   убрана из `infra/dns/zones.json`; `scripts/dns.mjs` сверяет только зоны из файла, поэтому записи `callcord.ru` в
+   Cloudflare (A апекса, `rtc`, `turn`, `admin` → s2; запрет почты, CAA) он больше не трогает и сам не удалит.
+   Удалить записи или всю зону — в панели Cloudflare, вашим действием. Прокси YouTube на s2 от имени не зависит: туннель идёт прямо на адрес s2.
+   Ещё — переменные реп GitHub, которые называли стенд: `CORD_SMOKE_SERVER`/`CORD_DEFAULT_SERVER` (дымовой прогон
+   Windows, на продукт CI не ходит) и `CORD_SERVER_URL` (`verify-deployed.yml`); что в них ставить — ваше решение.
    Ответ:
 
 ## Открыто
@@ -144,14 +150,14 @@ H. **Пульт: операции на самой машине пульта `mai
     `/root/.ssh/cord_*` на A или завести пользователя `cord-fleet` с `sudo` только на `backlog/bin/*` (§6.4). (в)
     Поставить `FLEET_KEY` в `.env` meet (Р-115; ядро 1.2.x принимает токен `fleet.<ключ>`) и открыть канал — туннель
     SSH или магистраль. (г) Список разрешённых адресов для входа (`FLEET_ALLOW_IPS`) или пусто. (д) Нужен ли клиентский
-    сертификат на `admin.callcord.ru` вторым слоем (B16).
+    сертификат на пульте вторым слоем (B16).
     Ответ:
 22. **Сменить пароли root на meet (108.165.32.23) и cordcam (157.22.241.114)** — они были в чате 08.11. Сессия входит
     только по ключам (`/root/.ssh/cord_fra`, `/root/.ssh/cord_msk`), пароли нигде не сохранены. Лучше заодно
     `PasswordAuthentication no` в `sshd_config` обоих.
     Ответ:
 23. **Сертификат пульта** — `/opt/assets/cord-admin-owner.p12` на A (пароль — в чате 08.11). Поставить двойным щелчком
-    (Windows: «Текущий пользователь», хранилище — автоматически), затем открыть `https://admin.callcord.ru`. Без
+    (Windows: «Текущий пользователь», хранилище — автоматически), затем открыть `https://admin.cord.online`. Без
     сертификата браузер покажет ошибку соединения — так и задумано. Новый или запасной: `infra/fleet/admin-cert.sh <имя>`.
     Ответ:
 

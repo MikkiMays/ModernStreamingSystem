@@ -307,13 +307,12 @@ SFU такую дорожку знает — слушателям с RED отд�
 машины, снаружи закрыт стеной), сертификаты Let's Encrypt — на все три имени. Одно имя с разбором
 содержимого (caddy-l4) не делаем: это новый модуль в краю, через который идёт весь HTTPS (Р-50).
 
-- **`callcord.ru` — в `strict` с 01.11.2026**: `rtc.` и `turn.callcord.ru` → 108.165.32.75; Allocate
-  по TLS на `turn.callcord.ru:443` с учёткой участника проходит, relay в интернет — отказ (A12,
-  `node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn.callcord.ru:443
-  --transport=tls`).
-- **Продукт `cord.online` — в `strict` с 12.11.2026**: `rtc-fra.` и `turn-fra.cord.online` → meet, у узлов —
-  `rtc-<узел>` и `turn-<узел>`; TURN по TLS на 443 каждого имени проверен при переезде (`turn-relay-check.mjs`,
-  произвольные назначения запрещены).
+- **Прежний стенд — в `strict` с 01.11.2026** (выведен 08.12.2026): там TURN/TLS проверен первым — Allocate по TLS
+  на `turn.<домен>:443` с учёткой участника проходит, relay в интернет — отказ (A12).
+- **Продукт `cord.online` — в `strict` с 12.11.2026**: с 06.12.2026 `rtc-de.` и `turn-de.cord.online` → машина
+  ядра (до того — `rtc-fra`/`turn-fra` на meet), у узлов — `rtc-<узел>` и `turn-<узел>`; TURN по TLS на 443 каждого
+  имени проверен при переезде (`node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880
+  --turn=turn-de.cord.online:443 --transport=tls`, произвольные назначения запрещены).
 - Р-34 (`allow_tcp_fallback: false`) на стенде действует с выкатки волны A 31.10: конфигурация SFU
   перевыпущена, раньше она отставала от `configure.mjs`.
 - В приложении Android — `ACCESS_NETWORK_STATE` (выше).

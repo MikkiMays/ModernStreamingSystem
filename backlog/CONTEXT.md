@@ -19,28 +19,28 @@ GitHub **публичные** — только ради CI (приватным �
 
 Точные версии — только из манифестов (`pom.xml`, `web/package.json`, `services/requirements.lock`, `rust/Cargo.toml`).
 
-## Домены и машины (12.11.2026)
+## Домены и машины (08.12.2026)
 
 | Имя | Что это |
 | --- | --- |
-| **`cord.online`** | продукт — единственный адрес для людей. Узлы: `<id>.cord.online`, `rtc-<id>`, `turn-<id>` |
-| `callcord.ru` | стенд разработки и пульт (`admin.callcord.ru`); людям не показывается |
-| `cordcam.ru`, `nikg.tech` | прежние имена — убраны совсем; в код, настройки и текущие документы не возвращать |
+| **`cord.online`** | продукт — единственный адрес для людей; пульт — `admin.cord.online`. Узлы: `<id>.cord.online`, `rtc-<id>`, `turn-<id>` |
+| `callcord.ru`, `cordcam.ru`, `nikg.tech` | прежние имена — выведены (`callcord.ru`, прежний стенд и пульт, — 08.12.2026); в код, настройки и текущие документы не возвращать |
 
 DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`); зоны у Cloudflare, все записи — серое облако.
 
 | Машина | Где | Роль |
 | --- | --- | --- |
-| meet 108.165.32.23 | Франкфурт | **продукт**: ядро, база, шлюз, службы, медиаузел `main`; установка — `/opt/meet/ModernStreamingSystem`; на той же машине чужой проект — его контейнеры не трогать |
-| msk 157.22.241.114 | Москва | медиаузел `msk`, выход кинозала к ivi |
-| B 152.234.227.199 | Хельсинки | медиаузел `hel`, выход кинозала к YouTube |
-| A 108.165.32.75 | Франкфурт | **эта машина**: стенд `callcord.ru` (`/opt/ModernStreamingSystem`), пульт, мониторинг; людей нет |
+| 94.130.65.206 | Германия, выделенный | **эта машина — продукт**: ядро, база, шлюз, службы, медиаузел `main` (`rtc-de`, `turn-de`), пульт, мониторинг; установка — `/opt/ModernStreamingSystem`. Стенда нет |
+| msk 157.22.241.114 | Москва | российский вход, ретранслятор, медиаузел `msk`, выход кинозала к ivi |
+| s1 (meet) 108.165.32.23 | Франкфурт | прежний продукт; Cord снят 07.12.2026 (архив — `/root/cord-archive/s1-20261207/`); на машине чужие проекты — не трогать |
+| s2 (A) 108.165.32.75 | Франкфурт | только выход к YouTube (`infra/youtube-proxy/`, решение владельца 07.12.2026) — не гасить; прежний стенд на ней остановлен и выведен |
+| B 152.234.227.199 | Хельсинки | недоступна с 07.12.2026; узел `hel` убран из реестра и DNS |
 
-Хост meet и A замирает целиком на секунды и минуты (`journalctl -k | grep 'soft lockup'`) — это провайдер, не код;
-любую «странность» сначала сверять с этим. Что покупать взамен — `docs/architecture/servers-2026-11.md`.
+Прежние машины meet и A замирали целиком на секунды и минуты (`soft lockup` — провайдер, не код); эта — выделенный
+сервер, но любую «странность» всё равно сначала сверять с `journalctl -k | grep 'soft lockup'`.
 
-Выкатка: стенд — `backlog/bin/deploy.sh <службы>` из `/opt/ModernStreamingSystem`; продукт — `update.sh` на meet
-(вход с A по ключу); только без идущих встреч (`backlog/bin/active-meetings.sh`). Порядок — `docs/RELEASE.md`.
+Выкатка: продукт — `backlog/bin/deploy.sh <службы>` из `/opt/ModernStreamingSystem`; медиаузлы — `backlog/bin/node.sh`;
+только без идущих встреч (`backlog/bin/active-meetings.sh`). Порядок — `docs/RELEASE.md`.
 
 ## Куда смотреть в этой волне
 
@@ -73,12 +73,12 @@ DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`);
 - Контракты: `npm run generate:api` против ядра со springdoc (на проде springdoc выключен —
   поднять собранный образ ядра отдельным контейнером с H2 и включённым springdoc).
   Новый тип команды — в `Contracts.COMMAND_TYPES` (один список).
-- Живая проверка: Playwright из `web/` против стенда
-  (`PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test ...`); без переменной
-  конфиг поднимает пустой dev-сервер и «всё падает». Скрипты старого сервера из `web/.local/`
+- Живая проверка: Playwright из `web/` против продукта
+  (`PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test ...`) — встречи настоящие, не больше
+  10 новых в час с адреса; без переменной конфиг поднимает пустой dev-сервер и «всё падает». Скрипты старого сервера из `web/.local/`
   (`stack.sh`, `poker-shots.mjs`, `durak-six.mjs`, `recorded/`) **не переехали** — каталог в
   `.gitignore`; нужное воссоздавать в git (`web/scripts/`). Ядро отвечает 403 на чужой `Origin` —
-  dev-сервер против стенда только с подменой Origin (скилл `verify`). Скиллы проекта —
+  dev-сервер против выкаченной установки только с подменой Origin (скилл `verify`). Скиллы проекта —
   `ModernStreamingSystem/.claude/skills/` (`cord-deploy`, `cord-verify-ui`, `cord-live-call`,
   `cord-server-tests`).
 - Windows на Linux собирается частично: `Cord.Core` и тесты — да, XAML — нет; всё остальное
