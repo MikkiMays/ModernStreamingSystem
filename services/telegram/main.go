@@ -27,10 +27,12 @@ import (
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/router"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/support"
 )
 
 // stopGrace — сколько при остановке ждать идущие запросы: compose даёт службе 20 с до SIGKILL, остаток —
@@ -89,7 +91,7 @@ func run() int {
 		return 1
 	}
 	if cfg.Token == "" {
-		slog.Warn("токена бота нет: служба отвечает на /health, опроса Telegram нет")
+		slog.Warn("токена бота нет: служба отвечает на /health, опроса Telegram и пересылки обращений нет")
 	}
 	slog.Info("служба запущена", "listen", listener.Addr().String(), "bot", cfg.Token != "")
 	// Базы может не быть при старте (Postgres поднимается рядом): служба не падает, а ищет её, пока не найдёт;
@@ -107,28 +109,34 @@ func run() int {
 		return 1
 	}
 	// Начатую обработку обновления опрос доводит до конца (не дольше 10 с): оно уже отмечено и иначе потерялось бы.
+	// Так же пересылка — начатую отметку обращения в ядре (не дольше 5 с).
 	<-polled
 	slog.Info("служба остановлена")
 	return 0
 }
 
-// poll подключается к базе и, если у службы есть токен, сверяет оформление бота и опрашивает бота до остановки
-// службы; метрики опроса — в registry. Без токена выходит, как только база подключена.
+// poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а оформление бота и
+// опрос — когда база подключена; метрики опроса — в registry. Без токена poll только подключает базу и выходит.
+// Выход — только когда закончились и пересылка, и оформление: начатая отметка не теряется при остановке.
 func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry) {
+	var api *botapi.Client
+	var kernel *core.Client
+	var background sync.WaitGroup
+	defer background.Wait()
+	if cfg.Token != "" {
+		api = botapi.New(cfg.APIURL, cfg.Token.Reveal(), nil)
+		kernel = core.New(cfg.CoreURL, cfg.InternalSecret.Reveal(), nil)
+		// Пересылке база не нужна — очередь и отметки живут в ядре: обращения идут владельцу, даже пока базы нет.
+		background.Go(func() { support.NewRelay(kernel, api, nil).Run(ctx) })
+	}
 	db.connect(ctx, cfg.DB.ConnString(store.Schema), reconnectEvery, connectWait)
 	s := db.ready.Load()
 	if s == nil || cfg.Token == "" {
 		return
 	}
-	api := botapi.New(cfg.APIURL, cfg.Token.Reveal(), nil)
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
-	// Выход — только когда и оно закончилось: отметка удачного запроса не теряется при остановке.
-	var decorated sync.WaitGroup
-	defer decorated.Wait()
-	decorated.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
-	// Обработчика кнопок поддержки пока нет — он придёт с пересылкой обращений; до тех пор их нажатия получают ответ
-	// без текста.
-	bot := router.New(api, cfg, nil, slog.Default())
+	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
+	bot := router.New(api, cfg, support.Callback(kernel, api), slog.Default())
 	p := poller.New(api, s, bot.Handle, slog.Default())
 	registry.MustRegister(p)
 	_ = p.Run(ctx)

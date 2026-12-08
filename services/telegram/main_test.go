@@ -340,7 +340,8 @@ func TestServiceWaitsForTheDatabase(t *testing.T) {
 	}
 }
 
-// telegramConfig — настройки службы на тестовую базу и фальшивый Bot API.
+// telegramConfig — настройки службы на тестовую базу, фальшивый Bot API и фальшивое ядро с пустой очередью
+// обращений: с токеном служба пересылает обращения, и настоящее ядро этой машины тесты не трогают.
 func telegramConfig(t *testing.T, token, apiURL string) config.Config {
 	t.Helper()
 	address, err := url.Parse(storetest.Database(t))
@@ -352,11 +353,42 @@ func telegramConfig(t *testing.T, token, apiURL string) config.Config {
 		t.Fatal(err)
 	}
 	password, _ := address.User.Password()
+	core, _ := coreAPI(t, nil)
 	return config.Config{
-		Token:  config.Secret(token),
-		APIURL: apiURL,
+		Token:          config.Secret(token),
+		APIURL:         apiURL,
+		CoreURL:        core.URL,
+		InternalSecret: config.Secret("a-test-internal-secret-of-32-chars"),
 		DB: config.DBConfig{Host: address.Hostname(), Port: port, Name: strings.TrimPrefix(address.Path, "/"),
 			User: address.User.Username(), Password: config.Secret(password)},
+	}
+}
+
+// coreAPI — фальшивое ядро: запоминает запросы («МЕТОД путь») и отвечает routes, а без него (или если routes
+// ответил false) — пустой очередью обращений на `GET /internal/support/outbox` и 404 на прочее.
+func coreAPI(t *testing.T, routes func(w http.ResponseWriter, r *http.Request) bool) (*httptest.Server,
+	func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var called []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		called = append(called, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if routes != nil && routes(w, r) {
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/internal/support/outbox" {
+			_, _ = io.WriteString(w, "[]")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), called...)
 	}
 }
 
@@ -440,8 +472,11 @@ func TestNoPollingWithoutToken(t *testing.T) {
 	db := &database{}
 	defer db.close()
 	done := make(chan struct{})
+	cfg := telegramConfig(t, "", server.URL)
+	core, asked := coreAPI(t, nil)
+	cfg.CoreURL = core.URL
 	go func() {
-		poll(t.Context(), telegramConfig(t, "", server.URL), db, prometheus.NewRegistry())
+		poll(t.Context(), cfg, db, prometheus.NewRegistry())
 		close(done)
 	}()
 	// Без токена — только база: после подключения poll выходит сам, без остановки службы.
@@ -455,6 +490,10 @@ func TestNoPollingWithoutToken(t *testing.T) {
 	}
 	if got := called(); len(got) != 0 {
 		t.Fatalf("без токена Bot API звали %v", got)
+	}
+	// Без токена и пересылки обращений нет: нести их не с чем.
+	if got := asked(); len(got) != 0 {
+		t.Fatalf("без токена ядро спрашивали %v", got)
 	}
 }
 
@@ -512,6 +551,97 @@ func TestPollHandsUpdatesToTheRouter(t *testing.T) {
 	defer mu.Unlock()
 	if len(sent) != 1 || !strings.Contains(sent[0], `"text":"Cord в Telegram скоро — загляните чуть позже."`) {
 		t.Fatalf("на /start ушло %q, ждали один sendMessage «скоро»", sent)
+	}
+}
+
+func TestPollRelaysSupportAndAnswersItsButtons(t *testing.T) {
+	// С токеном служба и несёт обращения из очереди ядра владельцу, и отдаёт нажатия их кнопок обработчику
+	// поддержки: статус меняет ядро, кнопки перерисовываются, нажатие получает ответ.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const ticket = "0b6c2f4e-1a2b-4c3d-8e9f-001122334455"
+	var mu sync.Mutex
+	var calls []string
+	queued := true
+	core, asked := coreAPI(t, func(w http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /internal/support/outbox":
+			if queued {
+				_, _ = io.WriteString(w, `[{"id":"`+ticket+`","chat":"-100123","text":"Обращение"}]`)
+			} else {
+				_, _ = io.WriteString(w, "[]")
+			}
+		case "POST /internal/support/" + ticket + "/sent":
+			queued = false
+			w.WriteHeader(http.StatusNoContent)
+		case "PUT /internal/support/" + ticket + "/status":
+			_, _ = io.WriteString(w, `{"id":"`+ticket+`","number":"0B6C2F4E","status":"DONE"}`)
+		default:
+			return false
+		}
+		return true
+	})
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := path.Base(r.URL.Path)
+		mu.Lock()
+		switch method {
+		case "getUpdates":
+			polls++
+		case "sendMessage", "editMessageReplyMarkup", "answerCallbackQuery":
+			calls = append(calls, method)
+		}
+		first := polls == 1
+		// Обращение донесено, нажатие отвечено — службу останавливают.
+		finished := slices.Contains(calls, "sendMessage") && slices.Contains(calls, "answerCallbackQuery")
+		mu.Unlock()
+		switch {
+		case method == "getWebhookInfo":
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"url":""}}`)
+		case method == "getUpdates" && first:
+			_, _ = io.WriteString(w, `{"ok":true,"result":[{"update_id":600,"callback_query":{"id":"q1",`+
+				`"from":{"id":7,"is_bot":false,"first_name":"Владелец"},"data":"support:`+ticket+`:done",`+
+				`"message":{"message_id":55,"chat":{"id":-100123,"type":"private"}}}}]}`)
+		case method == "getUpdates":
+			if finished {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+			_, _ = io.WriteString(w, `{"ok":true,"result":[]}`)
+		default:
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	cfg := telegramConfig(t, "123:SECRET-token", server.URL)
+	cfg.CoreURL = core.URL
+	db := &database{}
+	defer db.close()
+	done := make(chan struct{})
+	go func() {
+		poll(ctx, cfg, db, prometheus.NewRegistry())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("служба не донесла обращение или не ответила на нажатие: Bot API — %v, ядро — %v", calls, asked())
+	}
+	got := asked()
+	for _, want := range []string{"GET /internal/support/outbox", "POST /internal/support/" + ticket + "/sent",
+		"PUT /internal/support/" + ticket + "/status"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("ядро спрашивали %v, ждали и %s", got, want)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(calls, "editMessageReplyMarkup") {
+		t.Fatalf("Bot API звали %v, ждали и перерисовку кнопок", calls)
 	}
 }
 
