@@ -67,10 +67,16 @@ func (tg *telegram) rights(m *botapi.ChatMemberUpdated) {
 	}
 }
 
-// observe — Observe без ошибки.
+// observe — Observe без ошибки; автор сообщения вправе привести бота (проверяющий).
 func (tg *telegram) observe(m *botapi.Message) {
 	tg.t.Helper()
-	if err := tg.service.Observe(tg.t.Context(), m); err != nil {
+	tg.observeBy(m, true)
+}
+
+// observeBy — Observe без ошибки; allowed — автор вправе привести бота (роутер: gate.Allowed).
+func (tg *telegram) observeBy(m *botapi.Message, allowed bool) {
+	tg.t.Helper()
+	if err := tg.service.Observe(tg.t.Context(), m, allowed); err != nil {
 		tg.t.Fatalf("Observe: %v", err)
 	}
 }
@@ -337,6 +343,16 @@ func TestMigrationMovesEverything(t *testing.T) {
 		tg := newTelegram(t)
 		tg.answers["getChat"] = fullInfo(superID, true)
 		tg.answers["getChatMember"] = botMember("administrator", true)
+		// Переезд неизвестной беседы от автора, что не вправе привести бота, — ничего: ни вызовов, ни учёта.
+		tg.observeBy(movedTo, false)
+		tg.observeBy(movedFrom, false)
+		tg.wantCalls("переезд неизвестной группы не от проверяющего")
+		for _, id := range []int64{basicID, superID} {
+			if _, found, err := tg.st.ChatByID(t.Context(), id); err != nil || found {
+				t.Fatalf("беседа %d учтена по переезду не от проверяющего: %v, %v", id, found, err)
+			}
+		}
+
 		tg.observe(movedTo)
 		tg.observe(movedFrom)
 
@@ -492,13 +508,16 @@ func TestUnknownChatRegisteredLazily(t *testing.T) {
 	tg.observe(said(supergroup(groupID), "ещё текст"))
 	tg.wantCalls("второе сообщение")
 
-	// Права сменили в беседе, которой нет в учёте: беседа — из самого события, без getChat.
+	// Права сменили в беседе, которой нет в учёте: права меняет кто угодно из админов, а не тот, кто вправе
+	// привести бота, — беседа не учитывается (появится через Joined или сообщение проверяющего).
 	other := groupID - 1
-	tg.rights(change(supergroup(other), adder, plain, admin(false)))
-	otherPlace := tg.onlyPlace(other)
-	tg.wantCalls("права в неизвестной беседе", sendDoor(other, 0, otherPlace.ID, chatRU+hintRU, "Открыть Cord", ""))
-	if got := tg.mustChat(other); got.AddedBy != 0 || got.BotStatus != "administrator" || got.Status != "active" {
-		t.Fatalf("беседа по правам %+v; ждали без добавившего, админ", got)
+	tg.rights(change(supergroup(other), adder, plain, admin(true)))
+	tg.wantCalls("права в неизвестной беседе")
+	if _, found, err := tg.st.ChatByID(t.Context(), other); err != nil || found {
+		t.Fatalf("беседа учтена по правам: %v, %v", found, err)
+	}
+	if places := tg.placesOf(other); len(places) != 0 {
+		t.Fatalf("у беседы, учтённой по правам, места %v", places)
 	}
 
 	// Бота в беседе уже нет (сообщение о его удалении пришло раньше выхода): беседа не заводится, двери нет.
@@ -513,6 +532,37 @@ func TestUnknownChatRegisteredLazily(t *testing.T) {
 	if places := tg.placesOf(gone); len(places) != 0 {
 		t.Fatalf("у беседы без бота места %v", places)
 	}
+}
+
+func TestUnknownChatNeedsAllowedAuthor(t *testing.T) {
+	// Не проверяющий добавил бота по ссылке startgroup: `/start@бот cord` может прийти раньше my_chat_member, где
+	// роутер выведет бота. По сообщению того, кто не вправе привести бота, неизвестная беседа не учитывается: ни
+	// getChat, ни двери.
+	tg := newTelegram(t)
+	tg.answers["getChat"] = fullInfo(groupID, false)
+	tg.answers["getChatMember"] = botMember("administrator", true)
+	start := said(supergroup(groupID), "/start@"+bot+" cord")
+	tg.observeBy(start, false)
+	tg.wantCalls("/start cord не от проверяющего")
+	if _, found, err := tg.st.ChatByID(t.Context(), groupID); err != nil || found {
+		t.Fatalf("беседа учтена по сообщению не проверяющего: %v, %v", found, err)
+	}
+
+	// То же от проверяющего — беседа учтена, дверь одна.
+	tg.observe(start)
+	tg.observe(start)
+	place := tg.onlyPlace(groupID)
+	tg.wantCalls("/start cord от проверяющего", getChat(groupID), getChatMember(groupID),
+		sendDoor(groupID, 0, place.ID, chatRU, "Открыть Cord", ""), pin(groupID, doorID))
+
+	// В учтённой беседе сообщение любого — обычный учёт (название), без новой двери.
+	renamed := said(botapi.Chat{ID: groupID, Type: "supergroup", Title: "Новое имя"}, "текст")
+	tg.observeBy(renamed, false)
+	tg.wantCalls("сообщение не проверяющего в учтённой беседе")
+	if got := tg.mustChat(groupID); got.Title != "Новое имя" {
+		t.Fatalf("название %q; ждали «Новое имя»", got.Title)
+	}
+	tg.wantDoor(place.ID, doorID, true)
 }
 
 func TestOwnJoinMessageWaitsForMembership(t *testing.T) {
@@ -648,7 +698,7 @@ func TestChatErrorsCarryNoPrivateText(t *testing.T) {
 	if err := tg.service.Joined(t.Context(), change(supergroup(groupID), adder, outside, admin(true))); err != nil {
 		errs = append(errs, err)
 	}
-	if err := tg.service.Observe(t.Context(), said(supergroup(groupID-1), "секретный текст")); err != nil {
+	if err := tg.service.Observe(t.Context(), said(supergroup(groupID-1), "секретный текст"), true); err != nil {
 		errs = append(errs, err)
 	}
 	if len(errs) != 2 {

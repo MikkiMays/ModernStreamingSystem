@@ -696,3 +696,39 @@ func TestChatEventsReachPlaces(t *testing.T) {
 		t.Fatalf("после удаления беседа %+v; ждали left", got)
 	}
 }
+
+func TestUnknownChatOnlyFromTester(t *testing.T) {
+	// Беседа, которой нет в учёте, учитывается по сообщению только того, кто вправе привести бота: не проверяющий
+	// добавил бота по ссылке startgroup, и `/start@бот cord` пришёл раньше my_chat_member — ни getChat, ни двери.
+	h := newHarness(t, testers())
+	st := h.withPlaces(testers())
+	h.answers["getChat"] = `{"id":` + strconv.FormatInt(groupID, 10) + `,"type":"supergroup","title":"` +
+		chatTitle + `","accent_color_id":1,"max_reaction_count":11}`
+	h.answers["getChatMember"] = `{"status":"administrator","user":{"id":` + strconv.FormatInt(botID, 10) +
+		`,"is_bot":true,"first_name":"Cord"},"can_be_edited":false,"can_pin_messages":true}`
+
+	if err := h.handle(inGroup("/start@cord_online_bot cord", other)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("/start cord не от проверяющего — вызовы %v; ждали 0", got)
+	}
+	if _, found, err := st.ChatByID(t.Context(), groupID); err != nil || found {
+		t.Fatalf("беседа учтена по сообщению не проверяющего: %v, %v", found, err)
+	}
+
+	if err := h.handle(inGroup("/start@cord_online_bot cord", tester)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	var methods []string
+	for _, call := range h.take() {
+		method, _, _ := strings.Cut(call, " ")
+		methods = append(methods, method)
+	}
+	if want := []string{"getChat", "getChatMember", "sendMessage", "pinChatMessage"}; !slices.Equal(methods, want) {
+		t.Fatalf("/start cord от проверяющего — вызовы %v; ждали %v", methods, want)
+	}
+	if got, found, err := st.ChatByID(t.Context(), groupID); err != nil || !found || got.Status != "active" {
+		t.Fatalf("беседа %+v (%v, %v); ждали active", got, found, err)
+	}
+}

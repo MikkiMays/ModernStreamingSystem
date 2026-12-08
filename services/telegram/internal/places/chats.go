@@ -2,8 +2,9 @@ package places
 
 // События бесед: бота добавили (Joined), удалили (Left), сменили его положение (Rights); сообщения групп и
 // супергрупп (Observe) — переезд группы в супергруппу, название, фото, флаг тем. Беседа, которой нет в учёте (бот был
-// в ней до шага 2), учитывается по первому её событию. Из сообщения берутся только номера бесед, название, номер файла
-// фото и флаг тем: текст и прочее содержимое не читаются и не хранятся.
+// в ней до шага 2), учитывается по первому сообщению того, кто вправе привести бота (проверяющий или TELEGRAM_PUBLIC —
+// решает роутер). Из сообщения берутся только номера бесед, название, номер файла фото и флаг тем: текст и прочее
+// содержимое не читаются и не хранятся.
 
 import (
 	"context"
@@ -71,8 +72,9 @@ func (s *Service) Left(ctx context.Context, chatID int64) error {
 
 // Rights — положение бота в беседе сменилось, а сам он в ней (повысили, разжаловали, ограничили): права бота — в
 // учёт. Дверь есть, не закреплена, а закреплять теперь можно, — закреп; двери нет (не встала при добавлении) —
-// дверь. Беседа, которой нет в учёте, учитывается по самому событию без добавившего: From здесь — кто сменил права, а
-// не кто добавил бота. Бот уже не в беседе — это выход (Left).
+// дверь. Беседа, которой нет в учёте, — ничего: права меняет любой админ, а не тот, кто вправе привести бота, и бот,
+// не сумевший выйти из беседы непроверяющего, не учтёт её так. Она появится через Joined или сообщение проверяющего.
+// Бот уже не в беседе — это выход (Left).
 func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error {
 	if !m.NewChatMember.InChat() {
 		return s.Left(ctx, m.Chat.ID)
@@ -81,25 +83,28 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error
 	if err != nil {
 		return err
 	}
-	if known && stored.Status == store.ChatMigrated {
+	if !known || stored.Status == store.ChatMigrated {
 		return nil
 	}
 	chat := withBot(merge(stored, m.Chat), m.NewChatMember)
 	// Положение бота из Telegram свежее учёта: события идут по порядку, и бот в беседе, даже если учёт считал, что
 	// его удалили (вход пропал), — беседа снова `active`.
 	chat.Status = store.ChatActive
-	if err := s.save(ctx, stored, known, chat); err != nil {
+	if err := s.save(ctx, stored, true, chat); err != nil {
 		return err
 	}
 	return s.settle(ctx, chat)
 }
 
-// Observe — сообщение в группе или супергруппе; прочие беседы — мимо.
+// Observe — сообщение в группе или супергруппе; прочие беседы — мимо. allowed — автор сообщения вправе привести бота
+// (проверяющий или TELEGRAM_PUBLIC; решает роутер — gate.Allowed): только по его сообщению учитывается беседа, которой
+// нет в учёте. Иначе непроверяющий, добавив бота по ссылке startgroup, получил бы беседу с дверью: его `/start@бот`
+// может прийти раньше my_chat_member, где роутер выводит бота.
 //
 //   - Переезд группы в супергруппу (migrate_to_chat_id приходит в старую группу, migrate_from_chat_id — в новую, в
-//     любом порядке) — migrate.
-//   - Беседы нет в учёте (бот был в ней до шага 2) — она учитывается по Telegram без добавившего: место беседы и
-//     дверь на русском (языка добавившего нет).
+//     любом порядке) — migrate; переезд беседы, которой нет в учёте, — тоже только от allowed.
+//   - Беседы нет в учёте (бот был в ней до шага 2) и автор allowed — она учитывается по Telegram без добавившего:
+//     место беседы и дверь на русском (языка добавившего нет).
 //   - Название (new_chat_title и название беседы любого сообщения), фото (new_chat_photo — номер файла самого
 //     большого размера; delete_chat_photo), флаг тем. Темы выключили — места тем ушедшие, General остаётся.
 //   - Дверь, что не закрепилась (временный отказ Telegram), закрепляется снова; двери нет — ставится.
@@ -110,7 +115,7 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error
 // Служебное сообщение о входе или выходе самого бота (new_chat_members, left_chat_member) — мимо: учёт ведёт
 // my_chat_member, где роутер проверяет, вправе ли добавивший. Сообщение может прийти раньше, и по нему неизвестная
 // беседа учлась бы с дверью там, откуда бот сейчас уйдёт.
-func (s *Service) Observe(ctx context.Context, m *botapi.Message) error {
+func (s *Service) Observe(ctx context.Context, m *botapi.Message, allowed bool) error {
 	switch m.Chat.Type {
 	case "group", "supergroup":
 	default:
@@ -123,9 +128,9 @@ func (s *Service) Observe(ctx context.Context, m *botapi.Message) error {
 	// группы, переехав, стало бы ему двойником с другим номером.
 	switch {
 	case m.MigrateToChatID != 0:
-		return s.migrate(ctx, m.Chat.ID, m.MigrateToChatID)
+		return s.migrate(ctx, m.Chat.ID, m.MigrateToChatID, allowed)
 	case m.MigrateFromChatID != 0:
-		if err := s.migrate(ctx, m.MigrateFromChatID, m.Chat.ID); err != nil {
+		if err := s.migrate(ctx, m.MigrateFromChatID, m.Chat.ID, allowed); err != nil {
 			return err
 		}
 	}
@@ -134,6 +139,9 @@ func (s *Service) Observe(ctx context.Context, m *botapi.Message) error {
 		return err
 	}
 	if !known {
+		if !allowed {
+			return nil
+		}
 		return s.discover(ctx, m.Chat.ID)
 	}
 	if stored.Status != store.ChatActive {
@@ -171,8 +179,9 @@ func (s *Service) aboutBot(m *botapi.Message) bool {
 // migrate — группа from стала супергруппой to: беседа, места и темы — на новом номере с прежними номерами мест
 // (store.MigrateChat, повтор безопасен). Супергруппа — новый чат со своей нумерацией сообщений: двери группы в ней
 // нет, и место беседы получает новую дверь — один раз: второе событие пары застаёт группу уже `migrated` и дверь не
-// трогает. Новой беседы нет в учёте (группы тоже не было: бот был в ней до шага 2) — она учитывается по Telegram.
-func (s *Service) migrate(ctx context.Context, from, to int64) error {
+// трогает. Новой беседы нет в учёте (группы тоже не было: бот был в ней до шага 2) — она учитывается по Telegram, но
+// только если автор события вправе привести бота (allowed); иначе переезд беседы, которой нет в учёте, — ничего.
+func (s *Service) migrate(ctx context.Context, from, to int64, allowed bool) error {
 	old, oldKnown, err := s.st.ChatByID(ctx, from)
 	if err != nil {
 		return err
@@ -180,6 +189,9 @@ func (s *Service) migrate(ctx context.Context, from, to int64) error {
 	_, newKnown, err := s.st.ChatByID(ctx, to)
 	if err != nil {
 		return err
+	}
+	if !oldKnown && !newKnown && !allowed {
+		return nil
 	}
 	// Первое событие пары, группа в учёте, новой беседы нет — место группы переедет с дверью группы. Дверь забывается
 	// до переезда: сорвись переезд или запись — повтор начнёт заново, а номер сообщения группы не останется на месте в

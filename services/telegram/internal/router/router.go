@@ -5,7 +5,8 @@
 //     (в канале — без сообщения) и выходит, а служба мест беседы не видит;
 //   - бот вышел или его удалили — places.Left; прочие смены его положения в беседе (повысили, разжаловали,
 //     ограничили) — places.Rights;
-//   - сообщение в группе или супергруппе — учёт беседы (places.Observe);
+//   - сообщение в группе или супергруппе — учёт беседы (places.Observe); беседа, которой нет в учёте, учитывается
+//     только по сообщению того, кто вправе привести бота (gate.Allowed);
 //   - `/start` в личке: проверяющему — приветствие с кнопкой Mini App, прочим — «скоро», без кнопок;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
@@ -129,13 +130,15 @@ func joined(m *botapi.ChatMemberUpdated) bool {
 }
 
 // message — сообщение в группе или супергруппе — учёт беседы (places.Observe); `/start` в личке; прочие — молча.
-// Каналы шлют channel_post, а не message, и опрос его не просит.
+// Каналы шлют channel_post, а не message, и опрос его не просит. Вправе ли автор привести бота — та же проверка, что
+// при входе бота: по сообщению другого служба мест не учтёт беседу, которой нет в учёте (оно может прийти раньше
+// my_chat_member, где бот прощается и выходит).
 func (r *Router) message(ctx context.Context, m *botapi.Message) error {
 	if m.Chat.Type == "group" || m.Chat.Type == "supergroup" {
 		if r.places == nil {
 			return nil
 		}
-		return r.places.Observe(ctx, m)
+		return r.places.Observe(ctx, m, m.From != nil && gate.Allowed(r.cfg, m.From.ID))
 	}
 	if m.Chat.Type != "private" || m.From == nil || !isStart(m.Text) {
 		return nil
