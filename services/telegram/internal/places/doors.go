@@ -120,7 +120,7 @@ func (s *Service) door(ctx context.Context, place store.Place, language string, 
 	if err != nil {
 		return "", botapi.InlineKeyboardMarkup{}, fmt.Errorf("дверь: %w", err)
 	}
-	button := DoorButton(language, StartURL(s.bot, place.ID), icons[cordEmoji])
+	button := DoorButton(language, StartURL(s.bot.Username, place.ID), icons[cordEmoji])
 	return DoorText(language, name, canPin),
 		botapi.InlineKeyboardMarkup{InlineKeyboard: [][]botapi.InlineKeyboardButton{{button}}}, nil
 }
@@ -132,7 +132,14 @@ func (s *Service) door(ctx context.Context, place store.Place, language string, 
 //
 // Учёт (тема, набор эмодзи) читается до отправки: база, что не отвечает, не записала бы и дверь, а неучтённая дверь
 // встала бы в беседе второй.
+//
+// В ушедшее место (бота удалили, тему убрали) и в канал (дверь там — от имени канала всем подписчикам, нужно право
+// публикации; каналы в шаге 2 только учитываются) дверь не уходит, и это не ошибка: страховка от вызывающего, что
+// проглядел.
 func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Place, language string) error {
+	if place.Gone || chat.Type == "channel" {
+		return nil
+	}
 	text, markup, err := s.door(ctx, place, language, pinAllowed(chat))
 	if err != nil {
 		return err
@@ -147,7 +154,14 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 	if err := s.st.SetDoor(ctx, place.ID, sent.MessageID, false); err != nil {
 		return err
 	}
-	place.DoorMessageID, place.DoorPinned = sent.MessageID, false
+	// Закреп — по месту, как оно в учёте теперь, а не по копии вызывающего.
+	place, found, err := s.st.PlaceByID(ctx, place.ID)
+	if err != nil {
+		return fmt.Errorf("дверь: %w", err)
+	}
+	if !found {
+		return errors.New("дверь: места нет")
+	}
 	return s.pinDoor(ctx, chat, place)
 }
 

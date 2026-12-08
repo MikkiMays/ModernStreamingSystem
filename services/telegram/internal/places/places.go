@@ -20,27 +20,31 @@ import (
 const callWait = 4 * time.Second
 
 // Service — учёт мест и их двери. Безопасна для одновременных вызовов: после New не меняется.
+//
+// Учёт беседы и её двери — «прочитать, решить, записать» без замков: дверь ставится, если у места её ещё нет
+// (DoorMessageID 0), и два одновременных события одной беседы поставили бы две. Обработчик один — опрос идёт по
+// одному обновлению (poller), — и на этом держится «одна дверь на место».
 type Service struct {
 	api *botapi.Client
 	st  *store.Store
-	bot string
+	bot botapi.User
 	log *slog.Logger
 	// wait — срок одного вызова Bot API (callWait).
 	wait time.Duration
 }
 
-// New — служба мест: вызовы Bot API через api, учёт — в st. botUsername — имя бота из getMe: на нём ссылки дверей.
-// log nil — журнал по умолчанию.
-func New(api *botapi.Client, st *store.Store, botUsername string, log *slog.Logger) *Service {
+// New — служба мест: вызовы Bot API через api, учёт — в st. bot — сам бот из getMe: на его имени ссылки дверей, по
+// его номеру служба спрашивает свои права в беседе (getChatMember). log nil — журнал по умолчанию.
+func New(api *botapi.Client, st *store.Store, bot botapi.User, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{api: api, st: st, bot: botUsername, log: log, wait: callWait}
+	return &Service{api: api, st: st, bot: bot, log: log, wait: callWait}
 }
 
 // BotUsername — имя бота (`username` из getMe), на котором служба строит ссылки: роутеру — для ссылки «Добавить Cord
 // в беседу», чтобы имя бота было в службе одно.
-func (s *Service) BotUsername() string { return s.bot }
+func (s *Service) BotUsername() string { return s.bot.Username }
 
 // call — вызов Bot API с ответом в out (nil — не нужен), не дольше s.wait.
 func (s *Service) call(ctx context.Context, method string, params, out any) error {

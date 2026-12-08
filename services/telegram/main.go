@@ -29,6 +29,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/router"
@@ -135,9 +136,9 @@ func announce(log *slog.Logger, cfg config.Config, listen string) {
 }
 
 // poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а оформление бота,
-// имя бота (getMe), набор эмодзи и опрос — когда база подключена; метрики опроса — в registry. Без токена poll только
-// подключает базу и выходит. Выход — только когда закончились и пересылка, и оформление, и набор эмодзи: начатая
-// отметка не теряется при остановке.
+// имя и номер бота (getMe), набор эмодзи, служба мест и опрос — когда база подключена; метрики опроса — в registry.
+// Без токена poll только подключает базу и выходит. Выход — только когда закончились и пересылка, и оформление, и
+// набор эмодзи: начатая отметка не теряется при остановке.
 func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry) {
 	var api *botapi.Client
 	var kernel *core.Client
@@ -156,16 +157,18 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	}
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
-	// Имя бота — из getMe, до опроса: на нём ссылки дверей и имя набора эмодзи. Спрашивается после базы, а не до неё:
-	// молчащий Telegram не держит `/health` в 503 «база».
-	username, ok := whoami(ctx, api, nameRetry, nameRetryCeiling)
+	// Имя и номер бота — из getMe, до опроса: на имени ссылки дверей и имя набора эмодзи, по номеру служба мест
+	// спрашивает права бота в беседе (getChatMember). Спрашивается после базы, а не до неё: молчащий Telegram не держит
+	// `/health` в 503 «база».
+	me, ok := whoami(ctx, api, nameRetry, nameRetryCeiling)
 	if !ok {
 		return
 	}
-	slog.Info("бот на связи", "bot_username", username)
+	slog.Info("бот на связи", "bot_username", me.Username)
 	// Набор эмодзи — тоже рядом с опросом: без него кнопки просто без иконки.
-	background.Go(func() { stock(ctx, api, s, cfg.OwnerID, username, profileRetry) })
-	bot := router.New(api, cfg, support.Callback(kernel, api), slog.Default())
+	background.Go(func() { stock(ctx, api, s, cfg.OwnerID, me.Username, profileRetry) })
+	placeService := places.New(api, s, me, slog.Default())
+	bot := router.New(api, cfg, support.Callback(kernel, api), placeService, slog.Default())
 	p := poller.New(api, s, bot.Handle, slog.Default())
 	registry.MustRegister(p)
 	_ = p.Run(ctx)
@@ -194,33 +197,34 @@ func decorate(ctx context.Context, api *botapi.Client, s *store.Store, reqs []pr
 	}
 }
 
-// whoami — имя бота (`username` из getMe). Отказ Telegram, сбой сети и ответ без имени службу не роняют: повтор через
-// first, с каждым отказом подряд — вдвое, не больше ceiling, а если Telegram велел ждать дольше (429), — через столько.
-// false — службу остановили раньше, чем имя пришло.
-func whoami(ctx context.Context, api *botapi.Client, first, ceiling time.Duration) (string, bool) {
+// whoami — сам бот из getMe: имя (`username`) и номер. Отказ Telegram, сбой сети и ответ без имени или номера службу
+// не роняют: повтор через first, с каждым отказом подряд — вдвое, не больше ceiling, а если Telegram велел ждать
+// дольше (429), — через столько. false — службу остановили раньше, чем бот назвался.
+func whoami(ctx context.Context, api *botapi.Client, first, ceiling time.Duration) (botapi.User, bool) {
 	pause := first
 	for {
-		var me struct {
-			Username string `json:"username"`
-		}
+		var me botapi.User
 		call, cancel := context.WithTimeout(ctx, nameWait)
 		err := api.Call(call, "getMe", nil, &me)
 		cancel()
-		if err == nil && me.Username == "" {
+		switch {
+		case err != nil:
+		case me.Username == "":
 			err = errors.New("telegram: getMe — у бота нет имени")
-		}
-		if err == nil {
-			return me.Username, true
+		case me.ID == 0:
+			err = errors.New("telegram: getMe — у бота нет номера")
+		default:
+			return me, true
 		}
 		// Отказ из-за остановки службы — не сбой Telegram: в журнал не идёт.
 		if ctx.Err() != nil {
-			return "", false
+			return botapi.User{}, false
 		}
 		wait := retryWait(err, pause)
 		slog.Warn("имя бота не получено, повтор", "after", wait.String(), "error", err.Error())
 		select {
 		case <-ctx.Done():
-			return "", false
+			return botapi.User{}, false
 		case <-time.After(wait):
 		}
 		pause = min(2*pause, ceiling)

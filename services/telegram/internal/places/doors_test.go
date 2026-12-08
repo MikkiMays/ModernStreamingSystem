@@ -22,6 +22,8 @@ import (
 const (
 	token = "123:SECRET-token"
 	bot   = "cord_online_bot"
+	// botID — номер бота из getMe: служба спрашивает по нему свои права в беседе (getChatMember).
+	botID int64 = 8000000001
 	// groupID, chatTitle, topicName — беседа и тема с дверью. Названия — чтобы проверить, что они не уходят ни в
 	// журнал, ни в текст ошибки.
 	groupID   int64 = -1001234567890
@@ -99,7 +101,7 @@ func TestDoorButtonExactJSON(t *testing.T) {
 }
 
 func TestBotUsername(t *testing.T) {
-	if got := New(nil, nil, bot, nil).BotUsername(); got != bot {
+	if got := New(nil, nil, botapi.User{ID: botID, IsBot: true, Username: bot}, nil).BotUsername(); got != bot {
 		t.Fatalf("BotUsername = %q, ждали %q", got, bot)
 	}
 }
@@ -338,23 +340,27 @@ func TestPinDoorRefusedKeepsUnpinned(t *testing.T) {
 }
 
 // telegram — служба мест с фальшивым Bot API, своей базой и журналом в буфере. sendMessage отвечает сообщением с
-// номером doorID, doorID+1, … по порядку; методы из refuse — этим отказом (код HTTP — его error_code); прочие — `true`.
+// номером doorID, doorID+1, … по порядку; методы из refuse — этим отказом (код HTTP — его error_code); из answers —
+// этим result; прочие — `true`. address — адрес базы: часть проверок идёт прямо в SQL.
 type telegram struct {
 	t       *testing.T
 	st      *store.Store
+	address string
 	service *Service
 	journal bytes.Buffer
 
-	mu     sync.Mutex
-	calls  []string
-	sent   int64
-	refuse map[string]string
+	mu      sync.Mutex
+	calls   []string
+	sent    int64
+	refuse  map[string]string
+	answers map[string]string
 }
 
 func newTelegram(t *testing.T) *telegram {
 	t.Helper()
-	tg := &telegram{t: t, refuse: map[string]string{}}
-	st, err := store.Open(t.Context(), storetest.Database(t))
+	tg := &telegram{t: t, refuse: map[string]string{}, answers: map[string]string{}}
+	tg.address = storetest.Database(t)
+	st, err := store.Open(t.Context(), tg.address)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -366,7 +372,8 @@ func newTelegram(t *testing.T) *telegram {
 	server := httptest.NewServer(http.HandlerFunc(tg.serve))
 	t.Cleanup(server.Close)
 	api := botapi.New(server.URL, token, server.Client())
-	tg.service = New(api, st, bot, slog.New(slog.NewJSONHandler(&tg.journal, nil)))
+	tg.service = New(api, st, botapi.User{ID: botID, IsBot: true, Username: bot},
+		slog.New(slog.NewJSONHandler(&tg.journal, nil)))
 	return tg
 }
 
@@ -387,6 +394,10 @@ func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(refusal), &code)
 		w.WriteHeader(code.ErrorCode)
 		_, _ = io.WriteString(w, refusal)
+		return
+	}
+	if result := tg.answers[method]; result != "" {
+		_, _ = io.WriteString(w, `{"ok":true,"result":`+result+`}`)
 		return
 	}
 	if method == "sendMessage" {

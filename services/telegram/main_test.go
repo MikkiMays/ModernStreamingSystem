@@ -821,28 +821,30 @@ func TestRetryWaitHonoursTelegram(t *testing.T) {
 }
 
 func TestBotNameRetriesUntilTelegramAnswers(t *testing.T) {
-	// Имя бота — из getMe при запуске. Сбой Telegram и ответ без имени службу не роняют: повтор через паузу, с каждым
-	// отказом подряд — вдвое; имя — когда Telegram его назвал. Токена в журнале нет.
+	// Имя и номер бота — из getMe при запуске. Сбой Telegram и ответ без имени службу не роняют: повтор через паузу, с
+	// каждым отказом подряд — вдвое; бот — когда Telegram его назвал. Токена в журнале нет.
 	journal := logs(t)
 	server, called := botAPI(t, func() {}, map[string][]answer{"getMe": {
 		{http.StatusInternalServerError, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`},
 		{http.StatusOK, `{"ok":true,"result":{"id":8000000001,"is_bot":true,"first_name":"Cord"}}`},
+		// Без номера бот не спросит свои права в беседе (getChatMember) — тоже повтор.
+		{http.StatusOK, `{"ok":true,"result":{"is_bot":true,"first_name":"Cord","username":"cord_online_bot"}}`},
 	}})
 	api := botapi.New(server.URL, "123:SECRET-token", server.Client())
 	const first = 50 * time.Millisecond
 	started := time.Now()
-	name, ok := whoami(t.Context(), api, first, time.Second)
-	if !ok || name != "cord_online_bot" {
-		t.Fatalf("whoami = %q, %v; ждали cord_online_bot", name, ok)
+	me, ok := whoami(t.Context(), api, first, time.Second)
+	if !ok || me.Username != "cord_online_bot" || me.ID != 8000000001 {
+		t.Fatalf("whoami = %+v, %v; ждали cord_online_bot с номером 8000000001", me, ok)
 	}
-	if elapsed := time.Since(started); elapsed < first+2*first {
-		t.Fatalf("два повтора за %s, ждали паузы %s и %s", elapsed, first, 2*first)
+	if elapsed := time.Since(started); elapsed < first+2*first+4*first {
+		t.Fatalf("три повтора за %s, ждали паузы %s, %s и %s", elapsed, first, 2*first, 4*first)
 	}
-	if got := called(); !slices.Equal(got, []string{"getMe", "getMe", "getMe"}) {
-		t.Fatalf("звали %v, ждали три getMe: отказ, ответ без имени, имя", got)
+	if got := called(); !slices.Equal(got, []string{"getMe", "getMe", "getMe", "getMe"}) {
+		t.Fatalf("звали %v, ждали четыре getMe: отказ, ответ без имени, без номера, бот", got)
 	}
-	if attempts := strings.Count(journal.String(), "имя бота не получено"); attempts != 2 {
-		t.Fatalf("отказов в журнале %d, ждали 2:\n%s", attempts, journal)
+	if attempts := strings.Count(journal.String(), "имя бота не получено"); attempts != 3 {
+		t.Fatalf("отказов в журнале %d, ждали 3:\n%s", attempts, journal)
 	}
 	if strings.Contains(journal.String(), "SECRET-token") {
 		t.Fatalf("токен в журнале:\n%s", journal)
@@ -859,9 +861,9 @@ func TestBotNameGivesUpOnlyOnStop(t *testing.T) {
 	api := botapi.New(server.URL, "123:SECRET-token", server.Client())
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
-	name, ok := whoami(ctx, api, 20*time.Millisecond, 40*time.Millisecond)
-	if ok || name != "" {
-		t.Fatalf("whoami при 401 = %q, %v; ждали выход без имени", name, ok)
+	me, ok := whoami(ctx, api, 20*time.Millisecond, 40*time.Millisecond)
+	if ok || me != (botapi.User{}) {
+		t.Fatalf("whoami при 401 = %+v, %v; ждали выход без бота", me, ok)
 	}
 	if ctx.Err() == nil {
 		t.Fatal("whoami вышел, хотя службу не останавливали")

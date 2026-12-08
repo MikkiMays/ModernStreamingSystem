@@ -450,6 +450,65 @@ func TestUpsertPerson(t *testing.T) {
 	if got != person || rows != 1 {
 		t.Fatalf("people = %+v (строк %d); ждали %+v одной строкой", got, rows, person)
 	}
+	// Человек по номеру — язык двери берётся у добавившего бота.
+	if found, ok, err := s.Person(ctx, 7); err != nil || !ok || found != person {
+		t.Fatalf("Person(7) = %+v, %v, %v; ждали %+v", found, ok, err, person)
+	}
+	if found, ok, err := s.Person(ctx, 8); err != nil || ok {
+		t.Fatalf("Person неизвестного = %+v, %v, %v; ждали «нет»", found, ok, err)
+	}
+}
+
+func TestMarkTopicPlacesGone(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	general, _, err := s.EnsurePlace(ctx, -100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDoor(ctx, general.ID, 42, true); err != nil {
+		t.Fatal(err)
+	}
+	var topics []store.Place
+	for _, thread := range []int64{5, 9} {
+		topic, _, err := s.EnsurePlace(ctx, -100, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topics = append(topics, topic)
+	}
+	other, _, err := s.EnsurePlace(ctx, -300, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Темы выключили: места тем ушедшие, General — с дверью — остаётся, места другой беседы не тронуты.
+	if err := s.MarkTopicPlacesGone(ctx, -100); err != nil {
+		t.Fatalf("MarkTopicPlacesGone: %v", err)
+	}
+	if got := mustPlace(t, s, general.ID); got.Gone || got.DoorMessageID != 42 || !got.DoorPinned {
+		t.Fatalf("место General после MarkTopicPlacesGone: %+v; ждали живое с дверью 42", got)
+	}
+	for _, topic := range topics {
+		if got := mustPlace(t, s, topic.ID); !got.Gone {
+			t.Fatalf("место темы после MarkTopicPlacesGone не ушедшее: %+v", got)
+		}
+	}
+	if got := mustPlace(t, s, other.ID); got.Gone {
+		t.Fatalf("MarkTopicPlacesGone одной беседы задел место другой: %+v", got)
+	}
+	// Повтор и беседа без мест — без ошибки.
+	for _, chat := range []int64{-100, -500} {
+		if err := s.MarkTopicPlacesGone(ctx, chat); err != nil {
+			t.Fatalf("MarkTopicPlacesGone(%d): %v", chat, err)
+		}
+	}
+	// Темы включили снова: место темы оживает с прежним номером, когда его спросят.
+	again, created, err := s.EnsurePlace(ctx, -100, 5)
+	if err != nil || created || again.ID != topics[0].ID || again.Gone {
+		t.Fatalf("EnsurePlace темы после выключения = %+v, %v, %v; ждали прежний номер %s", again, created, err,
+			topics[0].ID)
+	}
 }
 
 func TestTopicRoundTrip(t *testing.T) {

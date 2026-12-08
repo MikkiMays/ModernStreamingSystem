@@ -1,11 +1,16 @@
-// Package router — что бот делает с обновлением Telegram (обработчик опроса, poller.Handler). На шаге 1:
+// Package router — что бот делает с обновлением Telegram (обработчик опроса, poller.Handler):
 //
 //   - бота добавили в беседу или канал (`my_chat_member`: был вне беседы, стал в ней — joined): добавил
-//     проверяющий — бот остаётся молча (беседу заведёт шаг 2); прочий — бот прощается «скоро» (в канале — без
-//     сообщения) и выходит;
+//     проверяющий — бот остаётся, беседа и её дверь — службе мест (places.Joined); прочий — бот прощается «скоро»
+//     (в канале — без сообщения) и выходит, а служба мест беседы не видит;
+//   - бот вышел или его удалили — places.Left; прочие смены его положения в беседе (повысили, разжаловали,
+//     ограничили) — places.Rights;
+//   - сообщение в группе или супергруппе — учёт беседы (places.Observe);
 //   - `/start` в личке: проверяющему — приветствие с кнопкой Mini App, прочим — «скоро», без кнопок;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
+//
+// Без службы мест (nil) события бесед — молча, как на шаге 1.
 //
 // Текст ошибки уходит опросом в журнал: в ошибках роутера — только методы Bot API и отказы Telegram, без текста
 // сообщений, имён, названий бесед и id людей. В журнал сам роутер пишет только вид беседы.
@@ -22,6 +27,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/gate"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 )
 
 // callWait — срок одного вызова Bot API. Опрос даёт обработчику 10 с (poller.handleWait): прощание и выход
@@ -39,18 +45,21 @@ type Router struct {
 	api     *botapi.Client
 	cfg     config.Config
 	support CallbackHandler
+	places  *places.Service
 	log     *slog.Logger
 	// wait — срок одного вызова Bot API (callWait); тесты укорачивают его, чтобы не ждать.
 	wait time.Duration
 }
 
 // New — роутер бота: вызовы Bot API через api, проверяющие и адрес Mini App — из cfg. support — обработчик кнопок
-// поддержки; nil — их нажатия получают ответ без текста, как прочие. log nil — журнал по умолчанию.
-func New(api *botapi.Client, cfg config.Config, support CallbackHandler, log *slog.Logger) *Router {
+// поддержки; nil — их нажатия получают ответ без текста, как прочие. ps — служба мест: учёт бесед и двери; nil —
+// события бесед молча, как на шаге 1. log nil — журнал по умолчанию.
+func New(api *botapi.Client, cfg config.Config, support CallbackHandler, ps *places.Service,
+	log *slog.Logger) *Router {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Router{api: api, cfg: cfg, support: support, log: log, wait: callWait}
+	return &Router{api: api, cfg: cfg, support: support, places: ps, log: log, wait: callWait}
 }
 
 // Handle обрабатывает одно обновление — poller.Handler.
@@ -66,15 +75,37 @@ func (r *Router) Handle(ctx context.Context, u botapi.Update) error {
 	return nil
 }
 
-// membership — бота добавили в беседу или канал: остаться или проститься и выйти. Прочие смены положения бота
-// (удалили, повысили, ограничили; личка — человек заблокировал бота) — молча.
+// membership — положение бота в беседе или канале сменилось. Бота добавили (joined) — остаться или проститься и
+// выйти; удалили или вышел сам — places.Left; прочее (повысили, разжаловали, ограничили) — places.Rights. Личка
+// (человек заблокировал бота) — молча.
 func (r *Router) membership(ctx context.Context, m *botapi.ChatMemberUpdated) error {
-	if !joined(m) {
+	switch m.Chat.Type {
+	case "group", "supergroup", "channel":
+	default:
 		return nil
 	}
+	switch {
+	case joined(m):
+		return r.joined(ctx, m)
+	case r.places == nil:
+		return nil
+	case !m.NewChatMember.InChat():
+		return r.places.Left(ctx, m.Chat.ID)
+	default:
+		return r.places.Rights(ctx, m)
+	}
+}
+
+// joined — бота добавили в беседу или канал: добавил проверяющий — бот остаётся, беседа и дверь — службе мест;
+// прочий — бот прощается и выходит, и служба мест беседы не видит (его выход придёт следом — Left беседы, которой
+// нет в учёте, ничего не делает).
+func (r *Router) joined(ctx context.Context, m *botapi.ChatMemberUpdated) error {
 	if gate.Allowed(r.cfg, m.From.ID) {
 		r.log.Info("бота добавил проверяющий: бот остаётся", "chat_type", m.Chat.Type)
-		return nil
+		if r.places == nil {
+			return nil
+		}
+		return r.places.Joined(ctx, m)
 	}
 	// Прощание — не условие выхода: в беседе, где боту нельзя писать, или когда Telegram не ответил, бот всё равно
 	// выходит. В канале бот не пишет: там он говорил бы от имени канала со всеми подписчиками.
@@ -90,31 +121,22 @@ func (r *Router) membership(ctx context.Context, m *botapi.ChatMemberUpdated) er
 	return errors.Join(farewell, left)
 }
 
-// joined — бота добавили в беседу или канал: был вне её, стал в ней. Не только `left`/`kicked` → `member`: бота,
-// которого раньше ограничили, снова добавляют из `restricted` вне беседы (ограничение в супергруппе переживает
-// выход) — в `member` или в `restricted` в беседе.
+// joined — бота добавили: был вне беседы, стал в ней (botapi.ChatMember.InChat). Не только `left`/`kicked` →
+// `member`: бота, которого раньше ограничили, снова добавляют из `restricted` вне беседы (ограничение в супергруппе
+// переживает выход) — в `member` или в `restricted` в беседе.
 func joined(m *botapi.ChatMemberUpdated) bool {
-	switch m.Chat.Type {
-	case "group", "supergroup", "channel":
-	default:
-		return false
-	}
-	return !inChat(m.OldChatMember) && inChat(m.NewChatMember)
+	return !m.OldChatMember.InChat() && m.NewChatMember.InChat()
 }
 
-// inChat — участник сейчас в беседе: создатель, админ, участник или ограниченный, но не вышедший (is_member).
-func inChat(member botapi.ChatMember) bool {
-	switch member.Status {
-	case "creator", "administrator", "member":
-		return true
-	case "restricted":
-		return member.IsMember
-	}
-	return false
-}
-
-// message — `/start` в личке; прочие сообщения, в личке и в беседах, — молча.
+// message — сообщение в группе или супергруппе — учёт беседы (places.Observe); `/start` в личке; прочие — молча.
+// Каналы шлют channel_post, а не message, и опрос его не просит.
 func (r *Router) message(ctx context.Context, m *botapi.Message) error {
+	if m.Chat.Type == "group" || m.Chat.Type == "supergroup" {
+		if r.places == nil {
+			return nil
+		}
+		return r.places.Observe(ctx, m)
+	}
 	if m.Chat.Type != "private" || m.From == nil || !isStart(m.Text) {
 		return nil
 	}

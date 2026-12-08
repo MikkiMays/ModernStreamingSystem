@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -68,8 +69,9 @@ func TestCallDecodesResult(t *testing.T) {
 	if sent.From == nil || *sent.From != *want.From {
 		t.Fatalf("From = %+v, ждали %+v", sent.From, want.From)
 	}
+	// Message несравним (в нём срезы — фото беседы): сверка по полям.
 	sent.From, want.From = nil, nil
-	if sent != want {
+	if !reflect.DeepEqual(sent, want) {
 		t.Fatalf("сообщение = %+v, ждали %+v", sent, want)
 	}
 }

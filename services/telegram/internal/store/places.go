@@ -68,6 +68,21 @@ func (s *Store) UpsertPerson(ctx context.Context, p Person) error {
 	return nil
 }
 
+// Person — человек по номеру; false — его нет в учёте.
+func (s *Store) Person(ctx context.Context, userID int64) (Person, bool, error) {
+	var p Person
+	err := s.pool.QueryRow(ctx, `
+		SELECT user_id, first_name, last_name, username, language_code FROM people WHERE user_id = $1`, userID).
+		Scan(&p.UserID, &p.FirstName, &p.LastName, &p.Username, &p.LanguageCode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Person{}, false, nil
+	}
+	if err != nil {
+		return Person{}, false, fmt.Errorf("человек: %w", err)
+	}
+	return p, true, nil
+}
+
 // UpsertChat заводит беседу или заменяет все её поля, кроме добавившего: его меняет только ненулевой AddedBy —
 // беседа, учтённая по сообщению или правам, не забывает, кто добавил бота. Status ставится как передан; `active`
 // сбрасывает время выхода, `left` его ставит, если не стояло. Места беседы UpsertChat не трогает (выход — MarkChatLeft).
@@ -134,6 +149,18 @@ func (s *Store) MarkChatLeft(ctx context.Context, id int64) error {
 	})
 	if err != nil {
 		return fmt.Errorf("выход из беседы: %w", err)
+	}
+	return nil
+}
+
+// MarkTopicPlacesGone отмечает ушедшими места тем беседы (thread_id ≠ 0): в беседе выключили темы. Место всей беседы
+// (General) остаётся с дверью; место темы оживает с прежним номером, когда темы включат и его спросят (EnsurePlace).
+// Время ухода — первое: уже ушедшие места не трогаются.
+func (s *Store) MarkTopicPlacesGone(ctx context.Context, chatID int64) error {
+	_, err := s.pool.Exec(ctx,
+		"UPDATE places SET gone_at = now() WHERE chat_id = $1 AND thread_id <> 0 AND gone_at IS NULL", chatID)
+	if err != nil {
+		return fmt.Errorf("места тем: %w", err)
 	}
 	return nil
 }

@@ -19,6 +19,9 @@ import (
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 )
 
 const (
@@ -28,6 +31,9 @@ const (
 	// ни в текст ошибки.
 	groupID   int64 = -1001234567890
 	chatTitle       = "Тайная беседа"
+	// botID — номер бота из getMe; doorID — номер сообщения двери, что отвечает фальшивый Telegram.
+	botID  int64 = 8000000001
+	doorID int64 = 42
 )
 
 // Люди вымышленные: настоящие id проверяющих живут только в `.local/telegram-online.env`. Имена и ники — чтобы
@@ -55,8 +61,9 @@ func testers() config.Config {
 }
 
 // harness — роутер с фальшивым Bot API и журналом в буфере. Методы из refuse отвечают этим отказом (код HTTP — его
-// error_code), из stall — молчат, пока клиент не бросит запрос; прочие — `true`. support — заглушка обработчика
-// кнопок поддержки (задача 8): запоминает нажатия и отвечает supportErr.
+// error_code), из stall — молчат, пока клиент не бросит запрос, из answers — этим result; прочие — `true`. support —
+// заглушка обработчика кнопок поддержки (задача 8): запоминает нажатия и отвечает supportErr. Службы мест нет (шаг 1),
+// пока её не подключит withPlaces.
 type harness struct {
 	t       *testing.T
 	api     *botapi.Client
@@ -67,18 +74,39 @@ type harness struct {
 	calls      []string
 	refuse     map[string]string
 	stall      map[string]bool
+	answers    map[string]string
 	pressed    []*botapi.CallbackQuery
 	supportErr error
 }
 
 func newHarness(t *testing.T, cfg config.Config) *harness {
 	t.Helper()
-	h := &harness{t: t, refuse: map[string]string{}, stall: map[string]bool{}}
+	h := &harness{t: t, refuse: map[string]string{}, stall: map[string]bool{}, answers: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(server.Close)
 	h.api = botapi.New(server.URL, token, server.Client())
-	h.router = New(h.api, cfg, h.support, slog.New(slog.NewJSONHandler(&h.journal, nil)))
+	h.router = New(h.api, cfg, h.support, nil, slog.New(slog.NewJSONHandler(&h.journal, nil)))
 	return h
+}
+
+// withPlaces — тот же роутер со службой мест на своей базе (без TELEGRAM_TEST_DATABASE_URL тест пропускается);
+// sendMessage отвечает сообщением doorID.
+func (h *harness) withPlaces(cfg config.Config) *store.Store {
+	h.t.Helper()
+	st, err := store.Open(h.t.Context(), storetest.Database(h.t))
+	if err != nil {
+		h.t.Fatalf("Open: %v", err)
+	}
+	h.t.Cleanup(st.Close)
+	if err := st.Migrate(h.t.Context()); err != nil {
+		h.t.Fatalf("Migrate: %v", err)
+	}
+	h.answers["sendMessage"] = `{"message_id":` + strconv.FormatInt(doorID, 10) + `,"date":1,"chat":{"id":` +
+		strconv.FormatInt(groupID, 10) + `,"type":"supergroup"}}`
+	log := slog.New(slog.NewJSONHandler(&h.journal, nil))
+	service := places.New(h.api, st, botapi.User{ID: botID, IsBot: true, Username: "cord_online_bot"}, log)
+	h.router = New(h.api, cfg, h.support, service, log)
+	return st
 }
 
 func (h *harness) serve(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +131,13 @@ func (h *harness) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(refusal), &code)
 		w.WriteHeader(code.ErrorCode)
 		_, _ = io.WriteString(w, refusal)
+		return
+	}
+	h.mu.Lock()
+	result := h.answers[method]
+	h.mu.Unlock()
+	if result != "" {
+		_, _ = io.WriteString(w, `{"ok":true,"result":`+result+`}`)
 		return
 	}
 	_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
@@ -489,7 +524,7 @@ func TestOtherButtonIsAnsweredSilently(t *testing.T) {
 func TestSupportButtonWithoutHandlerIsAnswered(t *testing.T) {
 	// Пока обработчика поддержки нет (nil), нажатие не висит у человека «часиками»: ответ без текста.
 	h := newHarness(t, testers())
-	h.router = New(h.api, testers(), nil, slog.New(slog.NewJSONHandler(&h.journal, nil)))
+	h.router = New(h.api, testers(), nil, nil, slog.New(slog.NewJSONHandler(&h.journal, nil)))
 	if err := h.handle(press("support:0b6c2f4e-1a2b-4c3d-8e9f-001122334455:open", tester)); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
@@ -534,7 +569,7 @@ func TestFarewellStallStillLeaves(t *testing.T) {
 
 func TestDefaultWaitFitsTwoCallsInHandlerTime(t *testing.T) {
 	// Опрос даёт обработчику 10 с (poller.handleWait): прощание и выход должны уложиться вдвоём.
-	r := New(nil, testers(), nil, nil)
+	r := New(nil, testers(), nil, nil, nil)
 	if r.wait <= 0 || 2*r.wait >= 10*time.Second {
 		t.Fatalf("срок вызова %s: два вызова не укладываются в 10 с обработчика", r.wait)
 	}
@@ -577,5 +612,86 @@ func TestJournalAndErrorsCarryNoPrivateText(t *testing.T) {
 		if strings.Contains(h.journal.String(), word) {
 			t.Fatalf("в журнале %q: %s", word, h.journal.String())
 		}
+	}
+}
+
+func TestChatEventsReachPlaces(t *testing.T) {
+	// Служба мест получает события бесед только после проверки проверяющих: беседа, куда бота добавил не проверяющий,
+	// не учитывается.
+	h := newHarness(t, testers())
+	st := h.withPlaces(testers())
+	chat := func() (store.Chat, bool) {
+		t.Helper()
+		got, found, err := st.ChatByID(t.Context(), groupID)
+		if err != nil {
+			t.Fatalf("ChatByID: %v", err)
+		}
+		return got, found
+	}
+
+	for _, u := range []botapi.Update{
+		membership("supergroup", "left", "member", other),
+		membership("supergroup", "member", "left", other),
+	} {
+		if err := h.handle(u); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+	}
+	if got, want := h.take(), []string{send(groupID, farewellRU), leave(groupID)}; !slices.Equal(got, want) {
+		t.Fatalf("не проверяющий: вызовы:\n%v\nждали:\n%v", got, want)
+	}
+	if got, found := chat(); found {
+		t.Fatalf("беседа не проверяющего в учёте: %+v", got)
+	}
+
+	// Проверяющий добавил: беседа в учёте, дверь (без права закрепа — без закрепа).
+	if err := h.handle(membership("supergroup", "left", "member", tester)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	got := h.take()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "sendMessage ") ||
+		!strings.Contains(got[0], `"url":"https://t.me/cord_online_bot?startapp=p`) {
+		t.Fatalf("проверяющий добавил: вызовы %v; ждали дверь", got)
+	}
+	if got, found := chat(); !found || got.Status != "active" || got.AddedBy != tester.ID {
+		t.Fatalf("беседа %+v (%v); ждали active, добавил проверяющий", got, found)
+	}
+
+	// Повысили с правом закрепа — закреп двери.
+	promoted := membershipOf("supergroup", botapi.ChatMember{Status: "member"},
+		botapi.ChatMember{Status: "administrator", CanPinMessages: true}, other)
+	if err := h.handle(promoted); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	want := []string{`pinChatMessage {"chat_id":` + strconv.FormatInt(groupID, 10) +
+		`,"disable_notification":true,"message_id":` + strconv.FormatInt(doorID, 10) + `}`}
+	if got := h.take(); !slices.Equal(got, want) {
+		t.Fatalf("повышение: вызовы %v; ждали %v", got, want)
+	}
+
+	// Сообщение в беседе — учёт: новое название.
+	renamed := inGroup("секретный текст беседы", other)
+	renamed.Message.Chat.Title = "Новое имя"
+	if err := h.handle(renamed); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if got, _ := chat(); got.Title != "Новое имя" {
+		t.Fatalf("после сообщения название %q; ждали «Новое имя»", got.Title)
+	}
+
+	// Бота удалили — беседа ушла; личка (человек заблокировал бота) — не беседа.
+	for _, u := range []botapi.Update{
+		membership("supergroup", "administrator", "kicked", other),
+		membership("private", "member", "kicked", other),
+	} {
+		if err := h.handle(u); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("сообщение, удаление и личка — вызовы %v; ждали 0", got)
+	}
+	if got, _ := chat(); got.Status != "left" {
+		t.Fatalf("после удаления беседа %+v; ждали left", got)
 	}
 }
