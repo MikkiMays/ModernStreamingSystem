@@ -1,0 +1,169 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// secret — общий образец с ядром (`InternalKeysTest.java`) и `services/tests/test_keys.py`; serviceKey — ключ
+// службы, который ядро ждёт в X-Service-Secret для этого секрета.
+const (
+	secret     = "a-test-internal-secret-of-32-chars"
+	serviceKey = "0VpQEjXyrY1j1PlleKmCpXUw0obr6f_ZvOULDAArni4"
+)
+
+func TestCoreSendsServiceKeyAndParsesRefusal(t *testing.T) {
+	var seen http.Header
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		// Отказ ядра — ProblemDetail (RFC 7807) с полем code, как его пишет `ApiErrors`.
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"type":"about:blank","title":"Conflict","status":409,"detail":"d","code":"X"}`)
+	}))
+	defer core.Close()
+
+	err := New(core.URL, secret, nil).Do(context.Background(), http.MethodGet, "/internal/support/outbox", nil, nil)
+
+	if got := seen.Get("X-Service-Secret"); got != serviceKey {
+		t.Errorf("X-Service-Secret = %q, ядро ждёт ключ службы %q", got, serviceKey)
+	}
+	// Шлюзовой заголовок служба не шлёт, а сам секрет не уходит ни в одном заголовке.
+	if seen.Get("X-Internal-Secret") != "" {
+		t.Error("служба прислала X-Internal-Secret — это заголовок шлюза")
+	}
+	for name, values := range seen {
+		for _, value := range values {
+			if strings.Contains(value, secret) {
+				t.Errorf("сам секрет ушёл к ядру в заголовке %s", name)
+			}
+		}
+	}
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		t.Fatalf("ошибка = %v, ждали *core.Error", err)
+	}
+	if want := (Error{Status: 409, Code: "X", Detail: "d"}); *refusal != want {
+		t.Fatalf("отказ = %+v, ждали %+v", *refusal, want)
+	}
+	for _, leak := range []string{secret, serviceKey} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("секрет или ключ попал в текст ошибки: %s", err)
+		}
+	}
+}
+
+func TestCoreSendsAndReadsJSON(t *testing.T) {
+	type status struct {
+		Status string `json:"status"`
+		Chat   int64  `json:"chat"`
+	}
+	var method, path, contentType string
+	var got status
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path, contentType = r.Method, r.URL.Path, r.Header.Get("Content-Type")
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = io.WriteString(w, `{"number":7,"status":"DONE"}`)
+	}))
+	defer core.Close()
+
+	var answer struct {
+		Number int `json:"number"`
+	}
+	// Косая черта в конце CORE_URL не удваивается в пути.
+	client := New(core.URL+"/", secret, core.Client())
+	err := client.Do(context.Background(), http.MethodPut, "/internal/support/1/status", status{"DONE", -100}, &answer)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	if method != http.MethodPut || path != "/internal/support/1/status" {
+		t.Errorf("запрос %s %s, ждали PUT /internal/support/1/status", method, path)
+	}
+	if contentType != "application/json" || got != (status{"DONE", -100}) {
+		t.Errorf("тело %+v с типом %q, ждали JSON {DONE -100}", got, contentType)
+	}
+	if answer.Number != 7 {
+		t.Errorf("ответ не разобран: number = %d", answer.Number)
+	}
+}
+
+func TestCoreEmptyAnswerIsNotAnError(t *testing.T) {
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "" {
+			t.Errorf("запрос без тела пришёл с Content-Type %q", r.Header.Get("Content-Type"))
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer core.Close()
+
+	var answer map[string]any
+	if err := New(core.URL, secret, nil).Do(context.Background(), http.MethodPost, "/internal/support/1/sent", nil, &answer); err != nil {
+		t.Fatalf("204 ядра — ошибка: %v", err)
+	}
+	if answer != nil {
+		t.Fatalf("из пустого ответа что-то разобрано: %v", answer)
+	}
+}
+
+func TestCoreRefusalWithoutProblemBody(t *testing.T) {
+	// Перед ядром бывает прокси: его 502 приходит страницей, а не ProblemDetail.
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, "<html>Bad Gateway</html>")
+	}))
+	defer core.Close()
+
+	err := New(core.URL, secret, nil).Do(context.Background(), http.MethodGet, "/internal/support/outbox", nil, nil)
+	var refusal *Error
+	if !errors.As(err, &refusal) || *refusal != (Error{Status: 502}) {
+		t.Fatalf("ошибка = %v, ждали *core.Error{502}", err)
+	}
+	if !strings.Contains(err.Error(), "502") {
+		t.Fatalf("в тексте ошибки нет статуса: %s", err)
+	}
+}
+
+func TestCoreDoesNotFollowRedirects(t *testing.T) {
+	// Переадресация унесла бы X-Service-Secret на чужой узел: Go переносит свои заголовки и туда.
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("запрос ушёл по переадресации с X-Service-Secret %q", r.Header.Get("X-Service-Secret"))
+	}))
+	defer other.Close()
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer core.Close()
+
+	// Свой http.Client с переадресациями по умолчанию — клиент ядра всё равно их не выполняет.
+	err := New(core.URL, secret, &http.Client{}).Do(context.Background(), http.MethodGet, "/internal/x", nil, nil)
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("ошибка = %v, ждали *core.Error{307}", err)
+	}
+}
+
+func TestCoreUnreachable(t *testing.T) {
+	core := httptest.NewServer(http.NotFoundHandler())
+	address := core.URL
+	core.Close()
+
+	err := New(address, secret, nil).Do(context.Background(), http.MethodGet, "/internal/support/outbox", nil, nil)
+	if err == nil {
+		t.Fatal("ядро недоступно, а ошибки нет")
+	}
+	var refusal *Error
+	if errors.As(err, &refusal) {
+		t.Fatalf("недоступность ядра выдана за его отказ: %+v", *refusal)
+	}
+	for _, leak := range []string{secret, serviceKey} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("секрет или ключ попал в текст ошибки: %s", err)
+		}
+	}
+}
