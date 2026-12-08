@@ -289,7 +289,9 @@ class HttpTests(Fixture):
         # Прежний бот `cord_meet_bot` снят: бот Cord — служба `cord-telegram`. Каталог не обещает ни бота,
         # ни источника музыки `telegram`, а привязки, Mini App E09 и ссылки организатора не отвечают.
         catalog = (await self.client.get("/api/v1/services/catalog")).json()
-        self.assertNotIn("telegram", catalog)
+        # До панели «Подключить Telegram» (шаг 4) поле остаётся заглушкой: веб, загруженный до выкатки,
+        # читает `catalog.telegram.webapp` без проверки. Бот в ней — никогда не «на связи».
+        self.assertEqual(catalog["telegram"], {"username": None, "connected": False, "webapp": False})
         self.assertNotIn("telegram", catalog["sources"])
         for method, path in (
             ("POST", f"/api/v1/services/rooms/{ROOM}/telegram/link"),

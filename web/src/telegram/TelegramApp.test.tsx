@@ -112,9 +112,11 @@ describe('Mini App: вход во встречу беседы', () => {
   });
 
   it('отказ службы — экраном с текстом отказа, повтор и «Закрыть»', async () => {
-    api.telegramEnter.mockRejectedValueOnce(
-      new ApiError(403, 'TELEGRAM_NOT_MEMBER', 'Вы не состоите в чате, к которому привязана встреча'),
-    );
+    // Код, которого нет в реестре (`contracts/errors.json`): по-русски человек видит `detail` ответа как
+    // есть. Тело отказа — как у настоящего клиента (`api/client.ts`): и код, и текст.
+    const code = 'TELEGRAM_CHAT_REFUSED';
+    const detail = 'Вы не состоите в чате, к которому привязана встреча';
+    api.telegramEnter.mockRejectedValueOnce(new ApiError(403, code, detail, { code, detail }));
     const tg = shell();
     render(<TelegramApp shell={tg} />);
     expect(await screen.findByText('Вы не состоите в чате, к которому привязана встреча')).toBeVisible();

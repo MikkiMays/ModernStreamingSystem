@@ -119,9 +119,10 @@ docker compose up -d
 `CORD_ONLINE_TELEGRAM_BOT_TOKEN` в `.local/telegram-online.env`, база — схема `telegram` общей Postgres.
 
 Прежний бот `cord_meet_bot` (`/meet`, `/bind`, музыка из чата, Mini App E09 с привязкой бесед) снят 08.12.2026
-целиком: маршрутов `/api/v1/services/telegram/*` и `/api/v1/services/claims/*`, поля `telegram` в каталоге служб и
-источника музыки `telegram` больше нет. Его таблицы в базе службы (`bindings`, `telegram_links`) остались как были —
-код их больше не читает.
+целиком: маршрутов `/api/v1/services/telegram/*` и `/api/v1/services/claims/*` и источника музыки `telegram` больше
+нет. Поле `telegram` в каталоге служб — заглушка «бот не на связи» для веба, загруженного до выкатки; уйдёт вместе с
+панелью «Подключить Telegram» (шаг 4). Таблицы прежнего бота в базе службы (`bindings`, `telegram_links`) остались
+как были — код их больше не читает.
 
 Адрес Mini App — `PUBLIC_URL` + `/tg`: шлюз отдаёт там `tg.html` и только этому пути разрешает рамку
 `frame-ancestors https://web.telegram.org` (Telegram Web открывает Mini App в iframe); у всех остальных
