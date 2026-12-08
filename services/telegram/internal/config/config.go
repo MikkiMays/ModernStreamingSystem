@@ -1,12 +1,14 @@
 // Package config — настройки службы из окружения: те же переменные `.env`, что читает ядро, плюс свои.
 //
-// Токен бота и INTERNAL_SECRET здесь только читаются: ни значение, ни адрес базы с паролем не попадают
-// в текст ошибки — ошибка настроек уходит в журнал.
+// Токен бота, INTERNAL_SECRET и пароль базы держит тип Secret: печатается он как «[скрыто]», настоящее значение —
+// только явным Reveal. Ни значение, ни адрес базы с паролем не попадают и в текст ошибки — она уходит в журнал.
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
@@ -20,12 +22,12 @@ const DefaultListen = "127.0.0.1:18400"
 // Config — всё, что служба берёт из окружения.
 type Config struct {
 	// Token — токен `@cord_online_bot`; пустой — служба живёт без бота: `/health` отвечает, опроса нет.
-	Token          string
+	Token          Secret
 	CoreURL        string
 	Listen         string
 	APIURL         string
 	MiniAppURL     string
-	InternalSecret string
+	InternalSecret Secret
 	DB             DBConfig
 	// Testers — Telegram id тех, у кого бот остаётся в беседах, пока Cord в Telegram не открыт всем.
 	Testers map[int64]bool
@@ -39,15 +41,15 @@ type DBConfig struct {
 	Port     int
 	Name     string
 	User     string
-	Password string
+	Password Secret
 }
 
 // ConnString — строка подключения pgx. `search_path` — только своя схема: таблицы ядра службе не видны.
-// База — на той же машине, по петле: TLS не нужен.
+// База — на той же машине, по петле: TLS не нужен. В строке настоящий пароль — её не печатать.
 func (d DBConfig) ConnString(schema string) string {
 	address := url.URL{
 		Scheme: "postgres",
-		User:   url.UserPassword(d.User, d.Password),
+		User:   url.UserPassword(d.User, d.Password.Reveal()),
 		Host:   net.JoinHostPort(d.Host, strconv.Itoa(d.Port)),
 		Path:   "/" + d.Name,
 		RawQuery: url.Values{
@@ -87,12 +89,12 @@ func Load(env func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		Token:          get("CORD_ONLINE_TELEGRAM_BOT_TOKEN"),
+		Token:          Secret(get("CORD_ONLINE_TELEGRAM_BOT_TOKEN")),
 		CoreURL:        or("CORE_URL", "http://127.0.0.1:8080"),
 		Listen:         or("TELEGRAM_LISTEN", DefaultListen),
 		APIURL:         or("TELEGRAM_API_URL", "https://api.telegram.org"),
 		MiniAppURL:     or("TELEGRAM_MINIAPP_URL", "https://cord.online/tg"),
-		InternalSecret: secret,
+		InternalSecret: Secret(secret),
 		DB:             db,
 		Testers:        testers,
 		Public:         yes(get("TELEGRAM_PUBLIC")),
@@ -119,11 +121,11 @@ func database(address, user, password string) (DBConfig, error) {
 	if db.Host == "" || db.Name == "" || strings.Contains(db.Name, "/") {
 		return DBConfig{}, invalid
 	}
-	db.User, db.Password = user, password
 	if parsed.User != nil {
-		db.User = parsed.User.Username()
-		db.Password, _ = parsed.User.Password()
+		user = parsed.User.Username()
+		password, _ = parsed.User.Password()
 	}
+	db.User, db.Password = user, Secret(password)
 	if db.User == "" {
 		return DBConfig{}, errors.New("в окружении нет DATABASE_USER")
 	}
@@ -156,3 +158,24 @@ func yes(value string) bool {
 	}
 	return false
 }
+
+// Secret — значение, которое нельзя печатать: токен бота, INTERNAL_SECRET, пароль базы. fmt (`%v`, `%+v`, `%#v`,
+// `%s`, `%q`, `%x`), slog и encoding/json видят вместо него «[скрыто]» — и в самой переменной, и внутри Config,
+// так что случайно напечатанные настройки секретов не выдают.
+type Secret string
+
+// hidden — что видно вместо секрета в журнале, ошибке и выводе fmt.
+const hidden = "[скрыто]"
+
+// Reveal — настоящее значение; только там, где оно уходит по назначению: заголовок ядра, адрес Bot API,
+// строка подключения к базе.
+func (s Secret) Reveal() string { return string(s) }
+
+func (Secret) String() string { return hidden }
+
+func (Secret) GoString() string { return hidden }
+
+func (Secret) LogValue() slog.Value { return slog.StringValue(hidden) }
+
+// MarshalJSON — JSON-обработчик slog печатает структуру через encoding/json, мимо String и LogValue её полей.
+func (Secret) MarshalJSON() ([]byte, error) { return json.Marshal(hidden) }

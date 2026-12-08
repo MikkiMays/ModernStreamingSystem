@@ -1,6 +1,9 @@
 package config
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"testing"
@@ -90,8 +93,8 @@ func TestDefaults(t *testing.T) {
 		{"CoreURL", cfg.CoreURL, "http://127.0.0.1:8080"},
 		{"APIURL", cfg.APIURL, "https://api.telegram.org"},
 		{"MiniAppURL", cfg.MiniAppURL, "https://cord.online/tg"},
-		{"Token", cfg.Token, ""},
-		{"InternalSecret", cfg.InternalSecret, "i"},
+		{"Token", cfg.Token.Reveal(), ""},
+		{"InternalSecret", cfg.InternalSecret.Reveal(), "i"},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
@@ -188,8 +191,48 @@ func TestConnStringHasSchema(t *testing.T) {
 		t.Fatalf("строка не разбирается как адрес")
 	}
 	password, _ := parsed.User.Password()
-	if password != db.Password || parsed.User.Username() != "streaming" || parsed.Host != "127.0.0.1:5432" ||
+	if password != db.Password.Reveal() || parsed.User.Username() != "streaming" || parsed.Host != "127.0.0.1:5432" ||
 		parsed.Path != "/streaming" {
 		t.Fatalf("строка собрана неверно: узел %q, база %q", parsed.Host, parsed.Path)
+	}
+}
+
+func TestSecretsAreNotPrinted(t *testing.T) {
+	const token, internal, password = "123456:bot-token-xyz", "internal-secret-xyz", "db-password-xyz"
+	pairs := base()
+	pairs["CORD_ONLINE_TELEGRAM_BOT_TOKEN"] = token
+	pairs["INTERNAL_SECRET"] = internal
+	pairs["DATABASE_PASSWORD"] = password
+	cfg, err := Load(env(pairs))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	var journal, text bytes.Buffer
+	slog.New(slog.NewJSONHandler(&journal, nil)).Info("настройки", "cfg", cfg, "db", cfg.DB, "token", cfg.Token)
+	slog.New(slog.NewTextHandler(&text, nil)).Info("настройки", "cfg", cfg, "token", cfg.Token)
+	places := map[string]string{
+		"fmt":       fmt.Sprintf("%v %+v %#v", cfg, cfg, cfg),
+		"fmt DB":    fmt.Sprintf("%v %+v %#v", cfg.DB, cfg.DB, cfg.DB),
+		"fmt Token": fmt.Sprintf("%v %s %q %x %#v", cfg.Token, cfg.Token, cfg.Token, cfg.Token, cfg.Token),
+		"slog JSON": journal.String(),
+		"slog text": text.String(),
+	}
+	for place, printed := range places {
+		for _, secret := range []string{token, internal, password} {
+			if strings.Contains(printed, secret) {
+				t.Errorf("%s: секрет напечатан: %s", place, printed)
+			}
+		}
+		if !strings.Contains(printed, "[скрыто]") {
+			t.Errorf("%s: нет отметки [скрыто]: %s", place, printed)
+		}
+	}
+	// Настоящее значение — только явным Reveal: заголовок ядра, адрес Bot API, строка подключения.
+	if cfg.Token.Reveal() != token || cfg.InternalSecret.Reveal() != internal || cfg.DB.Password.Reveal() != password {
+		t.Fatal("Reveal не отдаёт настоящее значение")
+	}
+	if !strings.Contains(cfg.DB.ConnString("telegram"), password) {
+		t.Fatal("в строке подключения нет настоящего пароля")
 	}
 }
