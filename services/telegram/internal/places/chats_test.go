@@ -427,10 +427,13 @@ func TestPinWhenPromoted(t *testing.T) {
 		t.Fatalf("беседа %+v; ждали админа без права закрепа", got)
 	}
 
-	// Право закрепа появилось — дверь закрепляется один раз.
+	// Право закрепа появилось — подсказка о правах из текста двери уходит (правка на языке добавившего, та же
+	// кнопка), затем дверь закрепляется — один раз.
 	tg.rights(change(supergroup(groupID), adder, admin(false), admin(true)))
-	tg.wantCalls("дали право закрепа", pin(groupID, doorID))
+	tg.wantCalls("дали право закрепа",
+		editDoor(groupID, doorID, place.ID, chatEN, "Open Cord", ""), pin(groupID, doorID))
 	tg.wantDoor(place.ID, doorID, true)
+	tg.wantHint(place.ID, false)
 	tg.rights(change(supergroup(groupID), adder, admin(true), admin(true)))
 	tg.wantCalls("второе повышение")
 	if got := tg.mustChat(groupID); !got.CanPin {
@@ -446,7 +449,8 @@ func TestPinWhenPromoted(t *testing.T) {
 }
 
 func TestPinRetriedAfterRefusal(t *testing.T) {
-	// Закреп сорвался (временный отказ Telegram) — следующее событие беседы повторяет его, пока не выйдет.
+	// Закреп сорвался (временный отказ Telegram) — следующее событие беседы повторяет его, пока не выйдет. Дверь
+	// поставлена с правом закрепа — без подсказки, и повтор закрепа её не правит.
 	tg := newTelegram(t)
 	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":500,"description":"Internal Server Error"}`
 	tg.joined(change(supergroup(groupID), adder, outside, admin(true)))

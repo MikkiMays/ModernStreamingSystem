@@ -219,7 +219,7 @@ func (s *Service) forgetDoor(ctx context.Context, chatID int64) error {
 	if err != nil || place.DoorMessageID == 0 {
 		return err
 	}
-	return s.st.SetDoor(ctx, place.ID, 0, false)
+	return s.st.SetDoor(ctx, place.ID, store.Door{})
 }
 
 // discover учитывает беседу chatID, которой нет в учёте, по Telegram (fetch): без добавившего, место беседы и дверь.

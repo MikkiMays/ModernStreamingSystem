@@ -31,12 +31,19 @@ type Chat struct {
 }
 
 // Place — место: беседа целиком (ThreadID 0) или тема форума. ID — публичный номер (`p` + 22 знака base64url);
-// DoorMessageID 0 — двери нет; Gone — место ушедшее.
+// DoorMessageID 0 — двери нет; DoorHint — в тексте двери подсказка о праве закрепа; Gone — место ушедшее.
 type Place struct {
-	ID               string
-	ChatID, ThreadID int64
-	DoorMessageID    int64
-	DoorPinned, Gone bool
+	ID                         string
+	ChatID, ThreadID           int64
+	DoorMessageID              int64
+	DoorPinned, DoorHint, Gone bool
+}
+
+// Door — дверь места для SetDoor: номер сообщения (0 — двери нет), закреплена ли, есть ли в тексте подсказка о праве
+// закрепа (дверь ставили, когда боту нельзя было закреплять).
+type Door struct {
+	MessageID    int64
+	Pinned, Hint bool
 }
 
 // Topic — тема форума. IconCustomEmojiID пусто — без своего эмодзи; Name пусто — имя ещё не известно.
@@ -241,12 +248,13 @@ func (s *Store) MigrateChat(ctx context.Context, from, to int64) error {
 }
 
 // placeColumns — столбцы места в порядке scanPlace.
-const placeColumns = "id, chat_id, thread_id, coalesce(door_message_id, 0), door_pinned, gone_at IS NOT NULL"
+const placeColumns = "id, chat_id, thread_id, coalesce(door_message_id, 0), door_pinned, door_hint, " +
+	"gone_at IS NOT NULL"
 
 // scanPlace читает место из строки с placeColumns.
 func scanPlace(row pgx.Row) (Place, error) {
 	var p Place
-	err := row.Scan(&p.ID, &p.ChatID, &p.ThreadID, &p.DoorMessageID, &p.DoorPinned, &p.Gone)
+	err := row.Scan(&p.ID, &p.ChatID, &p.ThreadID, &p.DoorMessageID, &p.DoorPinned, &p.DoorHint, &p.Gone)
 	return p, err
 }
 
@@ -279,7 +287,8 @@ func (s *Store) EnsurePlace(ctx context.Context, chatID, threadID int64) (Place,
 		INSERT INTO places (id, chat_id, thread_id) VALUES ($1, $2, $3)
 		ON CONFLICT (chat_id, thread_id) DO UPDATE SET gone_at = NULL,
 			door_message_id = CASE WHEN places.gone_at IS NULL THEN places.door_message_id END,
-			door_pinned = places.door_pinned AND places.gone_at IS NULL
+			door_pinned = places.door_pinned AND places.gone_at IS NULL,
+			door_hint = places.door_hint AND places.gone_at IS NULL
 		RETURNING `+placeColumns, id, chatID, threadID))
 	if err != nil {
 		return Place{}, false, fmt.Errorf("место: %w", err)
@@ -299,11 +308,12 @@ func (s *Store) PlaceByID(ctx context.Context, id string) (Place, bool, error) {
 	return place, true, nil
 }
 
-// SetDoor записывает дверь места: номер сообщения (0 — двери нет) и закреплена ли. Места нет — ошибка.
-func (s *Store) SetDoor(ctx context.Context, placeID string, messageID int64, pinned bool) error {
-	tag, err := s.pool.Exec(ctx,
-		"UPDATE places SET door_message_id = nullif($2::bigint, 0), door_pinned = $3 WHERE id = $1",
-		placeID, messageID, pinned)
+// SetDoor записывает дверь места целиком: номер сообщения (0 — двери нет), закреп, подсказку. Места нет — ошибка;
+// закреп или подсказка без двери — тоже (ограничения таблицы).
+func (s *Store) SetDoor(ctx context.Context, placeID string, door Door) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE places SET door_message_id = nullif($2::bigint, 0), door_pinned = $3, door_hint = $4 WHERE id = $1`,
+		placeID, door.MessageID, door.Pinned, door.Hint)
 	if err != nil {
 		return fmt.Errorf("дверь места: %w", err)
 	}

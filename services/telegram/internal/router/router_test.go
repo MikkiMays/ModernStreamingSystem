@@ -657,16 +657,17 @@ func TestChatEventsReachPlaces(t *testing.T) {
 		t.Fatalf("беседа %+v (%v); ждали active, добавил проверяющий", got, found)
 	}
 
-	// Повысили с правом закрепа — закреп двери.
+	// Повысили с правом закрепа — подсказка о правах из двери уходит, дверь закрепляется.
 	promoted := membershipOf("supergroup", botapi.ChatMember{Status: "member"},
 		botapi.ChatMember{Status: "administrator", CanPinMessages: true}, other)
 	if err := h.handle(promoted); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
-	want := []string{`pinChatMessage {"chat_id":` + strconv.FormatInt(groupID, 10) +
-		`,"disable_notification":true,"message_id":` + strconv.FormatInt(doorID, 10) + `}`}
-	if got := h.take(); !slices.Equal(got, want) {
-		t.Fatalf("повышение: вызовы %v; ждали %v", got, want)
+	pinned := `pinChatMessage {"chat_id":` + strconv.FormatInt(groupID, 10) +
+		`,"disable_notification":true,"message_id":` + strconv.FormatInt(doorID, 10) + `}`
+	if got = h.take(); len(got) != 2 || !strings.HasPrefix(got[0], "editMessageText ") ||
+		strings.Contains(got[0], "администратором") || got[1] != pinned {
+		t.Fatalf("повышение: вызовы %v; ждали правку двери без подсказки и %s", got, pinned)
 	}
 
 	// Сообщение в беседе — учёт: новое название.

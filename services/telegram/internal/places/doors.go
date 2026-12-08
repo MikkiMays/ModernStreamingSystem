@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
@@ -97,6 +98,14 @@ type doorMessage struct {
 	ReplyMarkup     botapi.InlineKeyboardMarkup `json:"reply_markup"`
 }
 
+// editDoorMessage — параметры editMessageText двери: новый текст и та же кнопка (без reply_markup Telegram снял бы её).
+type editDoorMessage struct {
+	ChatID      int64                       `json:"chat_id"`
+	MessageID   int64                       `json:"message_id"`
+	Text        string                      `json:"text"`
+	ReplyMarkup botapi.InlineKeyboardMarkup `json:"reply_markup"`
+}
+
 // pinMessage — параметры pinChatMessage.
 type pinMessage struct {
 	ChatID              int64 `json:"chat_id"`
@@ -127,7 +136,8 @@ func (s *Service) door(ctx context.Context, place store.Place, language string, 
 
 // postDoor ставит дверь места place в беседе chat на языке language (добавившего бота): sendMessage — в тему места
 // или, у беседы без тем и General форума, в саму беседу; номер сообщения — в учёт (SetDoor), затем закреп (pinDoor).
-// Боту нельзя закреплять — дверь без закрепа, с подсказкой в тексте. Дверь, которую Telegram не принял, в учёт не
+// Боту нельзя закреплять — дверь без закрепа, с подсказкой в тексте (отметка подсказки — в учёт: её уберёт pinDoor,
+// когда право появится). Дверь, которую Telegram не принял, в учёт не
 // идёт — ошибка; отказ закрепа — не ошибка: дверь остаётся незакреплённой.
 //
 // Учёт (тема, набор эмодзи) читается до отправки: база, что не отвечает, не записала бы и дверь, а неучтённая дверь
@@ -140,7 +150,8 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 	if place.Gone || chat.Type == "channel" {
 		return nil
 	}
-	text, markup, err := s.door(ctx, place, language, pinAllowed(chat))
+	canPin := pinAllowed(chat)
+	text, markup, err := s.door(ctx, place, language, canPin)
 	if err != nil {
 		return err
 	}
@@ -151,7 +162,7 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 		return fmt.Errorf("дверь: %w", err)
 	}
 	// Дверь — в учёт сразу, до закрепа: закреп, что не уложился в срок обработчика, не оставит дверь неучтённой.
-	if err := s.st.SetDoor(ctx, place.ID, sent.MessageID, false); err != nil {
+	if err := s.st.SetDoor(ctx, place.ID, store.Door{MessageID: sent.MessageID, Hint: !canPin}); err != nil {
 		return err
 	}
 	// Закреп — по месту, как оно в учёте теперь, а не по копии вызывающего.
@@ -165,20 +176,61 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 	return s.pinDoor(ctx, chat, place)
 }
 
-// pinDoor закрепляет дверь места place без уведомления, если дверь есть, ещё не закреплена, место живо и боту можно
-// закреплять (pinAllowed); закрепил — отметка в учёте. Отказ Telegram или обрыв связи — не ошибка: дверь остаётся
-// незакреплённой, а в журнал — вид беседы и код отказа, без его текста.
+// pinDoor закрепляет дверь места place без уведомления, если дверь есть, место живо и боту можно закреплять
+// (pinAllowed). Дверь ставили без права закрепа — в её тексте подсказка «сделайте бота администратором…», теперь
+// неправда: сначала правка текста (dropHint), затем закреп. Что вышло — в учёт; дверь уже закреплена и без подсказки —
+// вызовов нет. Отказ Telegram или обрыв связи — не ошибка: дверь остаётся незакреплённой (или с подсказкой — правка
+// повторится на следующем событии беседы), а в журнал — вид беседы и код отказа, без его текста.
 func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Place) error {
-	if place.DoorMessageID == 0 || place.DoorPinned || place.Gone || !pinAllowed(chat) {
+	if place.DoorMessageID == 0 || place.Gone || !pinAllowed(chat) || (place.DoorPinned && !place.DoorHint) {
 		return nil
 	}
-	err := s.call(ctx, "pinChatMessage",
-		pinMessage{ChatID: chat.ID, MessageID: place.DoorMessageID, DisableNotification: true}, nil)
+	door := store.Door{MessageID: place.DoorMessageID, Pinned: place.DoorPinned, Hint: place.DoorHint}
+	if door.Hint {
+		dropped, err := s.dropHint(ctx, chat, place)
+		if err != nil {
+			return err
+		}
+		door.Hint = !dropped
+	}
+	if !door.Pinned {
+		err := s.call(ctx, "pinChatMessage",
+			pinMessage{ChatID: chat.ID, MessageID: place.DoorMessageID, DisableNotification: true}, nil)
+		if err != nil {
+			s.log.Warn("дверь не закреплена", "chat_type", chat.Type, "code", refusalCode(err))
+		}
+		door.Pinned = err == nil
+	}
+	if door.Pinned == place.DoorPinned && door.Hint == place.DoorHint {
+		return nil
+	}
+	return s.st.SetDoor(ctx, place.ID, door)
+}
+
+// dropHint правит текст двери места place: тот же текст без подсказки о праве закрепа и та же кнопка, на языке, как
+// при постановке двери, — языке добавившего бота (нет его — русский), имя темы — из учёта тем. true — подсказки в
+// тексте больше нет: правка прошла или Telegram ответил «message is not modified» (текст уже без неё). Отказ Telegram
+// — false без ошибки, в журнал код; ошибка — только сбой учёта.
+func (s *Service) dropHint(ctx context.Context, chat store.Chat, place store.Place) (bool, error) {
+	language, err := s.language(ctx, chat.AddedBy)
 	if err != nil {
-		s.log.Warn("дверь не закреплена", "chat_type", chat.Type, "code", refusalCode(err))
-		return nil
+		return false, err
 	}
-	return s.st.SetDoor(ctx, place.ID, place.DoorMessageID, true)
+	text, markup, err := s.door(ctx, place, language, true)
+	if err != nil {
+		return false, err
+	}
+	err = s.call(ctx, "editMessageText",
+		editDoorMessage{ChatID: chat.ID, MessageID: place.DoorMessageID, Text: text, ReplyMarkup: markup}, nil)
+	var refusal *botapi.Error
+	if err != nil && errors.As(err, &refusal) && strings.Contains(refusal.Description, "message is not modified") {
+		return true, nil
+	}
+	if err != nil {
+		s.log.Warn("подсказка в двери не убрана", "chat_type", chat.Type, "code", refusalCode(err))
+		return false, nil
+	}
+	return true, nil
 }
 
 // refusalCode — код отказа Telegram для журнала (error_code, у прокси перед ним — код HTTP) или `network`, если

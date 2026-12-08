@@ -120,6 +120,7 @@ func TestDoorPinnedWhenAllowed(t *testing.T) {
 		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	tg.wantDoor(place.ID, doorID, true)
+	tg.wantHint(place.ID, false)
 }
 
 func TestDoorHintWithoutPinRight(t *testing.T) {
@@ -150,6 +151,93 @@ func TestDoorHintWithoutPinRight(t *testing.T) {
 		}
 		// Фальшивый Telegram нумерует сообщения по порядку: дверь i-й беседы — doorID+i.
 		tg.wantDoor(place.ID, doorID+int64(i), false)
+		tg.wantHint(place.ID, true)
+	}
+}
+
+func TestPinDropsHint(t *testing.T) {
+	// Дверь темы поставлена без права закрепа — с подсказкой. Право появилось: правка текста — имя темы из учёта
+	// тем, язык добавившего бота (people), та же кнопка с иконкой Cord, — затем закреп. Подсказки больше нет.
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	person := store.Person{UserID: 1001, FirstName: "Анна", LanguageCode: "en"}
+	if err := tg.st.UpsertPerson(t.Context(), person); err != nil {
+		t.Fatal(err)
+	}
+	member := tg.chat(groupID, "member", false)
+	member.AddedBy = person.UserID
+	tg.topic(groupID, 7, topicName)
+	place := tg.place(groupID, 7)
+	if err := tg.service.postDoor(t.Context(), member, place, "en"); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	tg.take()
+	tg.wantHint(place.ID, true)
+
+	promoted := member
+	promoted.BotStatus, promoted.CanPin = "administrator", true
+	if err := tg.service.pinDoor(t.Context(), promoted, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor: %v", err)
+	}
+	want := []string{editDoor(groupID, doorID, place.ID, topicEN, "Open Cord", cordIcon), pin(groupID, doorID)}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(place.ID, doorID, true)
+	tg.wantHint(place.ID, false)
+
+	// Второй раз — ни правки, ни закрепа.
+	if err := tg.service.pinDoor(t.Context(), promoted, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor второй раз: %v", err)
+	}
+	if got := tg.take(); len(got) != 0 {
+		t.Fatalf("pinDoor второй раз: вызовы %v", got)
+	}
+}
+
+func TestHintEditRefusedStillPins(t *testing.T) {
+	// Отказ правки закрепу не мешает. «Текст не изменился» — подсказки в тексте уже нет; прочий отказ — подсказка
+	// остаётся отмеченной, и следующий pinDoor повторяет только правку. В журнал — код, без текста отказа.
+	tg := newTelegram(t)
+	chat := tg.chat(groupID, "member", false)
+	place := tg.place(groupID, 0)
+	if err := tg.service.postDoor(t.Context(), chat, place, "ru"); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	tg.take()
+	admin := tg.chat(groupID, "administrator", true)
+
+	tg.refuse["editMessageText"] = `{"ok":false,"error_code":500,"description":"Internal Server Error: secret-ish"}`
+	if err := tg.service.pinDoor(t.Context(), admin, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor: отказ правки — не ошибка: %v", err)
+	}
+	edit := editDoor(groupID, doorID, place.ID, chatRU, "Открыть Cord", "")
+	if got, want := tg.take(), []string{edit, pin(groupID, doorID)}; !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(place.ID, doorID, true)
+	tg.wantHint(place.ID, true)
+	journal := tg.journal.String()
+	if !strings.Contains(journal, `"code":"500"`) || strings.Contains(journal, "secret-ish") {
+		t.Fatalf("в журнале — код отказа правки без текста: %s", journal)
+	}
+
+	tg.refuse["editMessageText"] = `{"ok":false,"error_code":400,"description":"Bad Request: message is not ` +
+		`modified: specified new message content and reply markup are exactly the same as a current content and ` +
+		`reply markup of the message"}`
+	if err := tg.service.pinDoor(t.Context(), admin, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor: %v", err)
+	}
+	if got, want := tg.take(), []string{edit}; !slices.Equal(got, want) {
+		t.Fatalf("закреплённая дверь с подсказкой — только правка: %v, ждали %v", got, want)
+	}
+	tg.wantDoor(place.ID, doorID, true)
+	tg.wantHint(place.ID, false)
+	if err := tg.service.pinDoor(t.Context(), admin, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor: %v", err)
+	}
+	if got := tg.take(); len(got) != 0 {
+		t.Fatalf("без подсказки и закреплена — вызовы %v", got)
 	}
 }
 
@@ -269,7 +357,7 @@ func TestPinDoorOnce(t *testing.T) {
 		t.Fatalf("pinDoor без двери: вызовы %v", got)
 	}
 
-	if err := tg.st.SetDoor(t.Context(), place.ID, doorID, false); err != nil {
+	if err := tg.st.SetDoor(t.Context(), place.ID, store.Door{MessageID: doorID}); err != nil {
 		t.Fatalf("SetDoor: %v", err)
 	}
 	place = tg.reload(place.ID)
@@ -303,7 +391,7 @@ func TestPinDoorOnce(t *testing.T) {
 	other := groupID - 1
 	left := tg.chat(other, "administrator", true)
 	gone := tg.place(other, 0)
-	if err := tg.st.SetDoor(t.Context(), gone.ID, doorID, false); err != nil {
+	if err := tg.st.SetDoor(t.Context(), gone.ID, store.Door{MessageID: doorID}); err != nil {
 		t.Fatalf("SetDoor: %v", err)
 	}
 	if err := tg.st.MarkChatLeft(t.Context(), other); err != nil {
@@ -322,7 +410,7 @@ func TestPinDoorRefusedKeepsUnpinned(t *testing.T) {
 	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to pin not found"}`
 	chat := tg.chat(groupID, "administrator", true)
 	place := tg.place(groupID, 0)
-	if err := tg.st.SetDoor(t.Context(), place.ID, doorID, false); err != nil {
+	if err := tg.st.SetDoor(t.Context(), place.ID, store.Door{MessageID: doorID}); err != nil {
 		t.Fatalf("SetDoor: %v", err)
 	}
 
@@ -478,6 +566,28 @@ func (tg *telegram) wantDoor(placeID string, messageID int64, pinned bool) {
 		tg.t.Fatalf("дверь места: сообщение %d, закреплена %v; ждали %d, %v", place.DoorMessageID, place.DoorPinned,
 			messageID, pinned)
 	}
+}
+
+// wantHint — у двери места в базе отметка подсказки о правах hint.
+func (tg *telegram) wantHint(placeID string, hint bool) {
+	tg.t.Helper()
+	if got := tg.reload(placeID).DoorHint; got != hint {
+		tg.t.Fatalf("подсказка в двери места: %v; ждали %v", got, hint)
+	}
+}
+
+// editDoor — ожидаемая правка двери messageID: текст без подсказки и та же кнопка-ссылка на место.
+func editDoor(chatID, messageID int64, placeID, text, button, icon string) string {
+	key := map[string]any{"text": button, "url": StartURL(bot, placeID), "style": "primary"}
+	if icon != "" {
+		key["icon_custom_emoji_id"] = icon
+	}
+	return "editMessageText " + compact(map[string]any{
+		"chat_id":      chatID,
+		"message_id":   messageID,
+		"text":         text,
+		"reply_markup": map[string]any{"inline_keyboard": [][]any{{key}}},
+	})
 }
 
 // sendDoor — ожидаемый sendMessage двери: тема thread (0 — без message_thread_id), текст, одна кнопка-ссылка на место

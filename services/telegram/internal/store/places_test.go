@@ -111,7 +111,7 @@ func TestEnsurePlaceOnce(t *testing.T) {
 	}
 
 	// Дверь записывается и переживает повторный EnsurePlace: живое место не трогается.
-	if err := s.SetDoor(ctx, first.ID, 42, true); err != nil {
+	if err := s.SetDoor(ctx, first.ID, store.Door{MessageID: 42, Pinned: true}); err != nil {
 		t.Fatalf("SetDoor: %v", err)
 	}
 	third, created, err := s.EnsurePlace(ctx, -100, 0)
@@ -119,15 +119,52 @@ func TestEnsurePlaceOnce(t *testing.T) {
 	if err != nil || created || third != want {
 		t.Fatalf("EnsurePlace после двери = %+v, %v, %v; ждали %+v", third, created, err, want)
 	}
-	if err := s.SetDoor(ctx, first.ID, 43, false); err != nil {
+	if err := s.SetDoor(ctx, first.ID, store.Door{MessageID: 43}); err != nil {
 		t.Fatalf("SetDoor без закрепа: %v", err)
 	}
 	want = store.Place{ID: first.ID, ChatID: -100, DoorMessageID: 43}
 	if got := mustPlace(t, s, first.ID); got != want {
 		t.Fatalf("после второй двери место = %+v; ждали %+v", got, want)
 	}
-	if err := s.SetDoor(ctx, "pAAAAAAAAAAAAAAAAAAAAAA", 44, false); err == nil {
+	if err := s.SetDoor(ctx, "pAAAAAAAAAAAAAAAAAAAAAA", store.Door{MessageID: 44}); err == nil {
 		t.Fatal("SetDoor неизвестного места прошёл без ошибки")
+	}
+}
+
+func TestDoorHint(t *testing.T) {
+	// Дверь, поставленная без права закрепа, несёт подсказку в тексте — отметка у места (миграция 0003).
+	s := migrated(t)
+	ctx := t.Context()
+	place, _, err := s.EnsurePlace(ctx, -100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, door := range []store.Door{
+		{MessageID: 42, Hint: true},
+		{MessageID: 42, Pinned: true, Hint: true},
+		{MessageID: 42, Pinned: true},
+		{MessageID: 43, Hint: true},
+	} {
+		if err := s.SetDoor(ctx, place.ID, door); err != nil {
+			t.Fatalf("SetDoor(%+v): %v", door, err)
+		}
+		want := store.Place{ID: place.ID, ChatID: -100, DoorMessageID: door.MessageID, DoorPinned: door.Pinned,
+			DoorHint: door.Hint}
+		if got := mustPlace(t, s, place.ID); got != want {
+			t.Fatalf("после SetDoor(%+v) место %+v; ждали %+v", door, got, want)
+		}
+	}
+	// Без двери нет и подсказки.
+	if err := s.SetDoor(ctx, place.ID, store.Door{Hint: true}); err == nil {
+		t.Fatal("подсказка без двери записалась")
+	}
+	// Место ушло и ожило — прежняя дверь с её подсказкой забыта.
+	if err := s.MarkChatLeft(ctx, -100); err != nil {
+		t.Fatal(err)
+	}
+	again, _, err := s.EnsurePlace(ctx, -100, 0)
+	if want := (store.Place{ID: place.ID, ChatID: -100}); err != nil || again != want {
+		t.Fatalf("ожившее место = %+v, %v; ждали %+v", again, err, want)
 	}
 }
 
@@ -181,7 +218,7 @@ func TestChatLeftAndRejoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDoor(ctx, general.ID, 42, true); err != nil {
+	if err := s.SetDoor(ctx, general.ID, store.Door{MessageID: 42, Pinned: true}); err != nil {
 		t.Fatal(err)
 	}
 	other, _, err := s.EnsurePlace(ctx, -300, 0)
@@ -252,7 +289,7 @@ func TestMigrateChatMovesPlaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDoor(ctx, general.ID, 42, true); err != nil {
+	if err := s.SetDoor(ctx, general.ID, store.Door{MessageID: 42, Pinned: true}); err != nil {
 		t.Fatal(err)
 	}
 	topicPlace, _, err := s.EnsurePlace(ctx, -100, 5)
@@ -466,7 +503,7 @@ func TestMarkTopicPlacesGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDoor(ctx, general.ID, 42, true); err != nil {
+	if err := s.SetDoor(ctx, general.ID, store.Door{MessageID: 42, Pinned: true}); err != nil {
 		t.Fatal(err)
 	}
 	var topics []store.Place
