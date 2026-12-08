@@ -14,7 +14,8 @@ APK, учёт, ловушки). Здесь — только быстрая па�
 | --- | --- |
 | `web/**`, `infra/Dockerfile.web`, `infra/Caddyfile` | `gateway` (веб собирается **внутрь** него) |
 | `server/**`, `pom.xml`, `infra/Dockerfile.server`, `contracts/errors.json` | `core` (проверки, права, комнаты, миграции Flyway; реестр ошибок лежит в jar — счётчик ошибок клиента, R180) |
-| `services/**` (кинозал, музыка, Telegram) | `services` и, если `services/sniffer/**`, `sniffer` |
+| `services/**` (кинозал, музыка), кроме `services/telegram/**` | `services` и, если `services/sniffer/**`, `sniffer` |
+| `services/telegram/**` | `telegram` (бот @cord_online_bot: опрос, оформление, проверяющие, пересылка поддержки) — пересборка `services` бота не обновит |
 | `scripts/configure.mjs`, `edge-config.mjs`, `turn-guard.mjs` | `node scripts/configure.mjs --refresh` + `docker compose restart livekit` (и `edge`) |
 | `compose.yaml` | служба с изменённой конфигурацией: `docker compose up -d --no-deps <служба>` |
 | `docs/**`, `backlog/**`, `mobile/**` | на сервере ничего |
@@ -39,6 +40,8 @@ backlog/bin/deploy.sh core gateway     # встречи → flock → build → 
 - Сборка `core`/`services` долгая — в фоне, не под `timeout`.
 - `deploy.sh` LiveKit не перезапускает: после `--refresh` — `backlog/bin/active-meetings.sh && docker compose restart livekit`.
 - Никогда `docker compose down -v` и голый `docker compose up -d` (поднимет профиль `monitoring`).
+- Правка `.env` меняет хэш настроек всех служб с `env_file: .env` (и `postgres`, `redis`): выкатывать по службам
+  через `backlog/bin/deploy.sh` (он поднимает с `--no-deps`), не `docker compose up -d <служба>` с зависимостями.
 
 После: `curl -s https://cord.online/ | grep -o 'name="cord-build" content="[^"]*"'` = `git rev-parse --short HEAD`,
 `curl -fsS https://cord.online/api/v1/ping`, `node scripts/smoke.mjs`, e2e тронутого:
