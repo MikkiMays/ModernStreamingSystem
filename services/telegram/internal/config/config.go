@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
@@ -159,9 +160,9 @@ func yes(value string) bool {
 	return false
 }
 
-// Secret — значение, которое нельзя печатать: токен бота, INTERNAL_SECRET, пароль базы. fmt (`%v`, `%+v`, `%#v`,
-// `%s`, `%q`, `%x`), slog и encoding/json видят вместо него «[скрыто]» — и в самой переменной, и внутри Config,
-// так что случайно напечатанные настройки секретов не выдают.
+// Secret — значение, которое нельзя печатать: токен бота, INTERNAL_SECRET, пароль базы. fmt (любым глаголом),
+// slog и encoding/json видят вместо него «[скрыто]» — и в самой переменной, и внутри Config, так что случайно
+// напечатанные настройки секретов не выдают.
 type Secret string
 
 // hidden — что видно вместо секрета в журнале, ошибке и выводе fmt.
@@ -172,6 +173,11 @@ const hidden = "[скрыто]"
 func (s Secret) Reveal() string { return string(s) }
 
 func (Secret) String() string { return hidden }
+
+// Format — для любого глагола fmt, а не только `%v %s %q %x`: при «неверном» глаголе (`%d`, `%c`, `%t`…) fmt
+// String не зовёт и печатает `%!d(config.Secret=…)` с настоящим значением. Format fmt зовёт всегда — и у поля
+// внутри Config тоже.
+func (Secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, hidden) }
 
 func (Secret) GoString() string { return hidden }
 

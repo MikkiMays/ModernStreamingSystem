@@ -211,10 +211,19 @@ func TestSecretsAreNotPrinted(t *testing.T) {
 	var journal, text bytes.Buffer
 	slog.New(slog.NewJSONHandler(&journal, nil)).Info("настройки", "cfg", cfg, "db", cfg.DB, "token", cfg.Token)
 	slog.New(slog.NewTextHandler(&text, nil)).Info("настройки", "cfg", cfg, "token", cfg.Token)
+	values := []any{cfg.Token, cfg.InternalSecret, cfg, cfg.DB}
 	places := map[string]string{
 		"fmt":       fmt.Sprintf("%v %+v %#v", cfg, cfg, cfg),
 		"fmt DB":    fmt.Sprintf("%v %+v %#v", cfg.DB, cfg.DB, cfg.DB),
 		"fmt Token": fmt.Sprintf("%v %s %q %x %#v", cfg.Token, cfg.Token, cfg.Token, cfg.Token, cfg.Token),
+		// «Неверный» глагол fmt не зовёт String: без Format он печатает `%!d(config.Secret=…)` с настоящим
+		// значением — и у самого секрета, и у поля внутри Config. Аргументы — срезом: vet по статическому типу
+		// отверг бы `%d` у строки, а проверяется здесь сам fmt. `%p` fmt разбирает раньше Format — ему секрет
+		// не закрыть, этим глаголом настройки не печатаются.
+		"fmt %d":    fmt.Sprintf("%d %d %d %d", values...),
+		"fmt %x":    fmt.Sprintf("%x %X %x %x", values...),
+		"fmt %q":    fmt.Sprintf("%q %q %q %+q", values...),
+		"fmt %c":    fmt.Sprintf("%c %t %e %b", values...),
 		"slog JSON": journal.String(),
 		"slog text": text.String(),
 	}
