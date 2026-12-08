@@ -3239,24 +3239,14 @@
     }
   },
   "telegram": {
-    "opening": "Apriamo la riunione",
+    "soon": {
+      "title": "Cord su Telegram",
+      "body": "Presto qui ci saranno le riunioni delle tue chat."
+    },
     "outside": {
       "title": "Apri la riunione da Telegram",
       "body": "Questa pagina si apre con il pulsante «Apri la riunione» nella chat a cui è collegata la riunione.",
       "home": "Apri Cord"
-    },
-    "failed": {
-      "title": "Impossibile aprire la riunione",
-      "retry": "Riprova",
-      "close": "Chiudi",
-      "leaveOther": "Esci da lì ed entra qui"
-    },
-    "media": {
-      "title": "Il microfono non è disponibile dentro Telegram",
-      "denied": "Telegram non ha dato il microfono alla riunione. Consenti l'accesso nella richiesta o apri la riunione nel browser.",
-      "unsupported": "Questo client di Telegram non dà alla pagina accesso a microfono e videocamera. Nel browser la riunione funziona del tutto.",
-      "browser": "Apri nel browser",
-      "listen": "Entra senza microfono"
     }
   },
   "maintenance": {

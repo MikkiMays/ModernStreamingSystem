@@ -3171,24 +3171,14 @@
     }
   },
   "telegram": {
-    "opening": "正在打开会议",
+    "soon": {
+      "title": "Telegram 中的 Cord",
+      "body": "你的群聊会议很快就会出现在这里。"
+    },
     "outside": {
       "title": "请从 Telegram 打开会议",
       "body": "此页面需要通过会议所关联群聊中的“打开会议”按钮打开。",
       "home": "打开 Cord"
-    },
-    "failed": {
-      "title": "无法打开会议",
-      "retry": "重试",
-      "close": "关闭",
-      "leaveOther": "离开那边，加入这里"
-    },
-    "media": {
-      "title": "在 Telegram 内无法使用麦克风",
-      "denied": "Telegram 没有向会议提供麦克风。请在弹出的请求中允许访问，或在浏览器中打开会议。",
-      "unsupported": "此 Telegram 客户端不允许页面使用麦克风和摄像头。在浏览器中可以使用会议的全部功能。",
-      "browser": "在浏览器中打开",
-      "listen": "不使用麦克风加入"
     }
   },
   "maintenance": {

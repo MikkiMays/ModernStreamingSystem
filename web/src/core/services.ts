@@ -98,13 +98,6 @@ export interface ServiceCatalog {
   unreachable?: string[];
   maxFileBytes: number;
 }
-/** Вход из Mini App Telegram: имя из проверенной `initData` и приглашение во встречу беседы. */
-export interface TelegramEntry {
-  roomId: string;
-  title: string;
-  name: string;
-  inviteUrl: string;
-}
 export type MusicAction =
   | 'play'
   | 'pause'
@@ -121,9 +114,6 @@ export type MusicAction =
 const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) });
 export const servicesApi = {
   catalog: () => request<ServiceCatalog>('/services/catalog'),
-  /** Без заголовка входа: пропуск здесь — `initData`, подписанная токеном бота. */
-  telegramEnter: (initData: string) =>
-    request<TelegramEntry>('/services/telegram/webapp/enter', post({ initData })),
   /**
    * Часы службы, мс эпохи. Срок короткий: ответ, шедший дольше, для сверки часов уже не годится
    * (`core/server-clock.ts`). Мимо `request`, как счёт ошибок в `api/client.ts`: сверка — фоновая

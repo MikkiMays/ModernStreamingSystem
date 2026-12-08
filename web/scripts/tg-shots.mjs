@@ -1,18 +1,18 @@
-// Кадры Mini App Telegram (E09) на телефонной ширине — без Telegram и без сервера.
+// Кадры Mini App Telegram на телефонной ширине — без Telegram и без сервера.
 //
 //   npm run build && npx vite preview --port 4317 &
 //   node scripts/tg-shots.mjs [http://127.0.0.1:4317] [каталог]
 //
 // Telegram подменяется так, как его видит SDK: параметры запуска — в хэше адреса (`tgWebAppData`, тема,
 // платформа), мост — `window.TelegramWebviewProxy.postEvent`, ответы клиента — `Telegram.WebView.receiveEvent`
-// (безопасные зоны iPhone и кнопки Telegram в полноэкранном режиме). Ответы службы и сервера — подменой
-// маршрутов. Кадры: «откройте из Telegram», «нет микрофона» в ночной и дневной теме Telegram, «не состоите в
-// чате». Сама встреча здесь не снимается: ей нужен SFU — она та же, что в браузере.
+// (безопасные зоны iPhone и кнопки Telegram в полноэкранном режиме). Ответы сервера — подменой маршрутов.
+// Кадры: «откройте из Telegram» и «скоро» в ночной и дневной теме Telegram. Входа во встречу беседы пока нет:
+// прежний (E09) снят вместе со старым ботом, новый придёт шагом 3.
 import { mkdirSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
 const base = process.argv[2] ?? 'http://127.0.0.1:4317';
-const out = process.argv[3] ?? '../backlog/screens/E09/after';
+const out = process.argv[3] ?? '../backlog/screens/telegram/after';
 mkdirSync(out, { recursive: true });
 
 const NIGHT = {
@@ -67,7 +67,7 @@ const bridge = () => {
   };
 };
 
-async function shot(browser, name, { theme, enter }) {
+async function shot(browser, name, { theme }) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,
@@ -81,7 +81,6 @@ async function shot(browser, name, { theme, enter }) {
     }),
   );
   await page.route('**/api/v1/capabilities', (route) => route.fulfill({ json: {} }));
-  if (enter) await page.route('**/api/v1/services/telegram/webapp/enter', enter);
   await page.goto(`${base}/tg.html${theme ? hash(theme) : ''}`);
   await page.locator('#cord-boot').waitFor({ state: 'detached', timeout: 15000 });
   await page.locator('h1').waitFor();
@@ -100,24 +99,8 @@ async function shot(browser, name, { theme, enter }) {
   await context.close();
 }
 
-const entry = (route) =>
-  route.fulfill({
-    json: {
-      roomId: '11111111-2222-3333-4444-555555555555',
-      title: 'Планёрка',
-      name: 'Ivan',
-      inviteUrl: 'https://cord.test/join/11111111-2222-3333-4444-555555555555#invite=' + 'a'.repeat(43),
-    },
-  });
-const notMember = (route) =>
-  route.fulfill({
-    status: 403,
-    json: { code: 'TELEGRAM_NOT_MEMBER', detail: 'Вы не состоите в чате, к которому привязана встреча' },
-  });
-
 const browser = await chromium.launch();
 await shot(browser, 'tg-outside-390', {});
-await shot(browser, 'tg-microphone-night-390', { theme: NIGHT, enter: entry });
-await shot(browser, 'tg-microphone-day-390', { theme: DAY, enter: entry });
-await shot(browser, 'tg-not-member-night-390', { theme: NIGHT, enter: notMember });
+await shot(browser, 'tg-soon-night-390', { theme: NIGHT });
+await shot(browser, 'tg-soon-day-390', { theme: DAY });
 await browser.close();

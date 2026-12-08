@@ -26,7 +26,7 @@
   padding-top: var(--cord-inset-top);
 }
 
-/* Экраны до встречи: «нет микрофона», «привязка снята», «откройте из Telegram». */
+/* Экраны вне встречи: «скоро» (пока встреч бесед нет) и «откройте из Telegram». */
 .tg-screen {
   min-height: var(--tg-viewport-stable-height, 100dvh);
   display: grid;
@@ -48,15 +48,6 @@
   justify-items: center;
   gap: var(--space-3);
   text-align: center;
-}
-.tg-screen__icon {
-  display: grid;
-  place-items: center;
-  width: var(--control-touch);
-  height: var(--control-touch);
-  border-radius: var(--radius-full);
-  background: var(--surface-2);
-  color: var(--muted);
 }
 .tg-screen__card h1 {
   margin: 0;

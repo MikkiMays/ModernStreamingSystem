@@ -3205,24 +3205,14 @@
     }
   },
   "telegram": {
-    "opening": "Opening the meeting",
+    "soon": {
+      "title": "Cord in Telegram",
+      "body": "Meetings for your chats are coming here soon."
+    },
     "outside": {
       "title": "Open the meeting from Telegram",
       "body": "This page opens with the “Open meeting” button in the chat the meeting is linked to.",
       "home": "Open Cord"
-    },
-    "failed": {
-      "title": "Couldn't open the meeting",
-      "retry": "Retry",
-      "close": "Close",
-      "leaveOther": "Leave that one and join here"
-    },
-    "media": {
-      "title": "The microphone isn't available inside Telegram",
-      "denied": "Telegram didn't give the meeting your microphone. Allow access when asked, or open the meeting in a browser.",
-      "unsupported": "This Telegram client doesn't give pages access to the microphone and camera. In a browser, the meeting works fully.",
-      "browser": "Open in browser",
-      "listen": "Join without a microphone"
     }
   },
   "maintenance": {

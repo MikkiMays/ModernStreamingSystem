@@ -3205,24 +3205,14 @@
     }
   },
   "telegram": {
-    "opening": "Meeting wird geöffnet",
+    "soon": {
+      "title": "Cord in Telegram",
+      "body": "Bald findest du hier die Meetings deiner Chats."
+    },
     "outside": {
       "title": "Öffne das Meeting aus Telegram",
       "body": "Diese Seite öffnet sich über die Schaltfläche „Meeting öffnen“ im Chat, mit dem das Meeting verknüpft ist.",
       "home": "Cord öffnen"
-    },
-    "failed": {
-      "title": "Meeting konnte nicht geöffnet werden",
-      "retry": "Erneut versuchen",
-      "close": "Schließen",
-      "leaveOther": "Dort verlassen und hier beitreten"
-    },
-    "media": {
-      "title": "Das Mikrofon ist in Telegram nicht verfügbar",
-      "denied": "Telegram hat dem Meeting kein Mikrofon gegeben. Erlaube den Zugriff in der Anfrage oder öffne das Meeting im Browser.",
-      "unsupported": "Dieser Telegram-Client gibt der Seite keinen Zugriff auf Mikrofon und Kamera. Im Browser funktioniert das Meeting vollständig.",
-      "browser": "Im Browser öffnen",
-      "listen": "Ohne Mikrofon beitreten"
     }
   },
   "maintenance": {
