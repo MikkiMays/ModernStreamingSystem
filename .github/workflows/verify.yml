@@ -233,7 +233,7 @@ jobs:
           docker run --rm --network none --read-only --tmpfs /tmp cord-fleet-test
           docker compose --profile admin config --quiet
           node --test scripts/fleet-setup.test.mjs
-      - name: Verify integrations, bot commands and audio queue
+      - name: Verify integrations, cinema and audio queue
         run: docker compose run --rm --no-deps --entrypoint python -v "$PWD/services/tests:/tests:ro" -e PYTHONPATH=/app:/tests services -m unittest discover -s /tests -v
       # Пакет кинозала и его плеер страниц (`services/sniffer`) держат черту в 110 знаков строже, чем
       # правило `ruff check` по умолчанию, — ему нужен `--extend-select E501`. Образ закреплён по

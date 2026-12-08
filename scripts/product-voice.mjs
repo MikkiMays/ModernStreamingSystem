@@ -5,7 +5,7 @@
 // Cord — продукт, а не open-source (решение владельца 18.10.2026): репозитории приватные, и ссылка
 // на них для человека — 404. Проверяются тексты, которые человек читает: каталоги переводов веба,
 // `index.html`, манифест и `robots.txt`, тексты отказов ядра (`contracts/errors.json`), строки
-// Telegram-бота и адреса в коде веба. Внутренние `docs/` и комментарии не проверяются — их не видят.
+// Telegram-бота (`services/telegram`) и адреса в коде веба. Внутренние `docs/` и комментарии не проверяются — их не видят.
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,12 +41,45 @@ export function* jsonStrings(value, at = "") {
       yield* jsonStrings(item, at ? `${at}.${key}` : key);
 }
 
-/** Строки Python без комментариев: то, что бот может сказать человеку. */
-export function pythonText(source) {
-  return source
-    .split("\n")
-    .map((line, i) => [i + 1, line])
-    .filter(([, line]) => !line.trimStart().startsWith("#"));
+/**
+ * Строковые литералы Go — то, что бот может сказать человеку: `[[номер строки, литерал]]`. Комментарии
+ * пропускаются целиком (в них бывают и кавычки, и адреса), пути импорта — тоже: `github.com/…` модуля
+ * человек не видит. Импорты gofmt пишет по одному на строку — блок `import (…)` узнаётся по строкам.
+ */
+export function goText(source) {
+  const imports = new Set();
+  let block = false;
+  source.split("\n").forEach((line, i) => {
+    const code = line.trim();
+    if (block || /^import\s/.test(code)) imports.add(i + 1);
+    if (/^import\s*\($/.test(code)) block = true;
+    else if (block && code === ")") block = false;
+  });
+  const out = [];
+  let line = 1;
+  for (let i = 0; i < source.length; ) {
+    const two = source.slice(i, i + 2);
+    let end;
+    if (two === "//") end = source.indexOf("\n", i);
+    else if (two === "/*") end = source.indexOf("*/", i + 2) + 2;
+    else if (source[i] === "`") end = source.indexOf("`", i + 1) + 1;
+    else if (source[i] === '"' || source[i] === "'") {
+      end = i + 1;
+      while (end < source.length && source[end] !== source[i] && source[end] !== "\n")
+        end += source[end] === "\\" ? 2 : 1;
+      end += 1;
+    } else {
+      if (source[i] === "\n") line++;
+      i++;
+      continue;
+    }
+    if (end <= i) end = source.length;
+    const token = source.slice(i, end);
+    if ((token[0] === '"' || token[0] === "`") && !imports.has(line)) out.push([line, token]);
+    line += token.split("\n").length - 1;
+    i = end;
+  }
+  return out;
 }
 
 function* files(dir, test) {
@@ -93,8 +126,9 @@ export function findings(root) {
           out.push({ where: `${rel(file)}:${i + 1}`, reason: FORBIDDEN[0][1], text: line.trim() });
       });
 
-  const bot = path.join(root, "services/cord_services/telegram.py");
-  for (const [n, line] of pythonText(readFileSync(bot, "utf8"))) add(`${rel(bot)}:${n}`, line);
+  // Бот Telegram (`cord-telegram`): описания, приветствие, ответы — строки его кода, без тестов.
+  for (const file of files(path.join(root, "services/telegram"), (f) => f.endsWith(".go") && !f.endsWith("_test.go")))
+    for (const [n, text] of goText(readFileSync(file, "utf8"))) add(`${rel(file)}:${n}`, text);
   return out;
 }
 

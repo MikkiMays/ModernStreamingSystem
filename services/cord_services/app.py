@@ -4,7 +4,6 @@ import asyncio
 import logging
 import os
 import re
-import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,12 +28,11 @@ from .refusal import Refusal
 from .retention import Retention
 from .sources import PLATFORMS, Sources
 from .store import TRACK_TTL, Store, now
-from .webapp import enabled, max_age, release, startgroup_url
 from .yandex import Yandex, device_routes, routes
 
 # Источники музыки по порядку, в котором их видит человек. `MUSIC_SOURCES` — включённые через
 # запятую, пусто — все. YouTube и SoundCloud выключаются здесь одной строкой (E06-B, T18).
-MUSIC_SOURCES = ("upload", "telegram", "yandex", "youtube", "soundcloud")
+MUSIC_SOURCES = ("upload", "yandex", "youtube", "soundcloud")
 
 
 # Адрес файла воспроизведения: кэш ответа задаёт сам маршрут, а не `boundary`.
@@ -84,25 +82,7 @@ class MusicLink(BaseModel):
     commandId: uuid.UUID
 
 
-class WebAppEntry(BaseModel):
-    # `Telegram.WebApp.initData` как есть. Telegram кладёт туда пользователя, чат и подпись — это
-    # сотни байт; потолок с запасом, но не «любой длины».
-    initData: str = Field(min_length=1, max_length=4096)
-
-
-class Claim(BaseModel):
-    token: str = Field(min_length=20, max_length=100)
-    name: str = Field(default="", max_length=40)
-    commandId: uuid.UUID | None = None
-
-
-def create_app(
-    root: Path | None = None,
-    core: Core | None = None,
-    *,
-    telegram_enabled: bool = True,
-    webapp: bool | None = None,
-):
+def create_app(root: Path | None = None, core: Core | None = None):
     if core is None and len(os.environ.get("INTERNAL_SECRET", "")) < 32:
         # Без секрета служба не может доказать ядру, что она своя, а подписи кинозала считались бы на
         # запасном ключе, известном каждому, кто видел код (A14 docs/abuse-model.md). Лучше не подняться.
@@ -159,42 +139,15 @@ def create_app(
         reach=cinema.reach,
         provider=cinema.registry.find,
     )
-    telegram = None
     background = []
-    # Mini App Telegram (E09): кнопка «Открыть встречу» в беседе и вход по ней. По умолчанию выключен —
-    # витрина тогда показывает Telegram «Скоро» (T30, П5).
-    webapp_on = enabled(os.environ.get("TELEGRAM_WEBAPP_ENABLED")) if webapp is None else webapp
 
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal telegram
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         for room in store.rooms():
             if room["enabled"]:
                 background.append(asyncio.create_task(music.resume(room["roomId"])))
-        if telegram_enabled and os.environ.get("CORD_MEET_TELEGRAM_BOT_TOKEN"):
-            from .telegram import Telegram
-
-            telegram = Telegram(
-                os.environ["CORD_MEET_TELEGRAM_BOT_TOKEN"],
-                store,
-                core,
-                music,
-                public_url,
-                yandex=yandex,
-                webapp=webapp_on,
-                short_name=os.environ.get("TELEGRAM_WEBAPP_SHORT_NAME", "").strip(),
-                init_data_age=max_age(os.environ.get("TELEGRAM_INITDATA_MAX_AGE")),
-            )
-            app.state.telegram = telegram
-            background.append(asyncio.create_task(telegram.run(), name="telegram"))
-            # Обращения в поддержку — в Telegram владельца (E13): тем же ботом, из очереди ядра.
-            from .support import SupportRelay
-
-            background.append(
-                asyncio.create_task(SupportRelay(telegram.api, core).run(), name="support")
-            )
 
         async def clean():
             while True:
@@ -218,8 +171,6 @@ def create_app(
         await asyncio.gather(*background, return_exceptions=True)
         await music.close()
         sources.close()
-        if telegram:
-            await telegram.client.aclose()
         await yandex.http.aclose()
         await cinema.close()
         await usage.close()
@@ -235,8 +186,6 @@ def create_app(
     )
     app.state.store, app.state.core, app.state.music = store, core, music
     app.state.yandex = yandex
-    app.state.telegram = None
-    app.state.webapp = webapp_on
     app.state.cinema = cinema
     app.state.sources = sources
     app.state.retention = retention
@@ -299,10 +248,6 @@ def create_app(
             headers=error.headers,
         )
 
-    def bot_ready() -> bool:
-        bot = app.state.telegram
-        return bool(bot and bot.ready and store.state("bot_status") == "polling")
-
     @app.get("/health")
     async def health():
         return {"status": "UP"}
@@ -323,12 +268,6 @@ def create_app(
                     "description": "Общая очередь и музыка во встрече",
                 }
             ],
-            "telegram": {
-                "username": store.state("bot_username") or None,
-                "connected": bot_ready(),
-                # Витрина включает Telegram по этому полю (E06-B-5): флаг установки и живой бот.
-                "webapp": app.state.webapp and bot_ready(),
-            },
             "sources": sources_on,
             # Площадки из `sources`, до которых этот сервер сейчас не достаёт (R112): панель музыки
             # отмечает их и не ждёт поиска, который всё равно получит отказ.
@@ -476,120 +415,5 @@ def create_app(
     async def time():
         # Часы службы: по ним клиент держит место в треке. `no-store` ставит `boundary`.
         return {"now": now()}
-
-    @app.post("/api/v1/services/rooms/{room_id}/telegram/link")
-    async def link(room_id: str, authorization: str = Header()):
-        # Привязка открывает беседе встречу — решение создателя, флаг здесь не участвует (T30).
-        room, member = await core.member(room_id, authorization, action="telegram.link")
-        if not store.state("bot_username"):
-            raise HTTPException(503, "Telegram-бот ещё не подключён")
-        profile = store.state("room-profile:" + room_id)
-        if not profile:
-            profile = secrets.token_urlsafe(32)
-            store.set_state("room-profile:" + room_id, profile)
-        await core.request(
-            "PUT",
-            f"/api/v1/favorites/{room_id}",
-            {"roomCredential": authorization.removeprefix("Bearer ")},
-            profile,
-        )
-        # 24 символа base64url: годится и для `/bind <код>`, и для `startgroup=` (до 64 символов).
-        token = secrets.token_urlsafe(18)
-        store.put_claim(
-            token,
-            {
-                "kind": "bind",
-                "roomId": room_id,
-                "profile": profile,
-                "title": room["title"],
-                "ownerName": member["name"],
-            },
-        )
-        username = store.state("bot_username")
-        return {
-            "command": "/bind@" + username + " " + token,
-            "expiresAt": now() + 900000,
-            # Одной кнопкой: Telegram добавит бота в выбранную группу и пришлёт туда `/start <код>`.
-            "startgroupUrl": startgroup_url(username, token),
-        }
-
-    @app.get("/api/v1/services/rooms/{room_id}/telegram")
-    async def telegram_links(room_id: str, authorization: str = Header()):
-        """Какие беседы открывают эту встречу кнопкой Mini App — видит тот, кто может привязать."""
-        await core.member(room_id, authorization, action="telegram.link")
-        return {
-            "links": [
-                {
-                    "id": link["id"],
-                    "chatTitle": link["chatTitle"],
-                    "since": link["createdAt"],
-                    "pinned": bool(link.get("pinned")),
-                }
-                for link in store.room_telegram_links(room_id)
-            ]
-        }
-
-    @app.delete("/api/v1/services/rooms/{room_id}/telegram/links/{link_id}")
-    async def telegram_unlink(room_id: str, link_id: str, authorization: str = Header()):
-        """Отвязать беседу из встречи — то же право, что привязать (T30)."""
-        await core.member(room_id, authorization, action="telegram.link")
-        link = store.telegram_link(link_id)
-        if not link or link["roomId"] != room_id or link["revokedAt"]:
-            raise HTTPException(404, "Эта беседа уже отвязана")
-        bot = app.state.telegram
-        await release(store, link, bot.api if bot else None)
-        return await telegram_links(room_id, authorization)
-
-    @app.post("/api/v1/services/telegram/webapp/enter")
-    async def webapp_enter(entry: WebAppEntry):
-        """
-        Вход из Mini App: без заголовка входа — пропуск здесь `initData`, подписанная токеном бота.
-        Ответ — приглашение и имя; во встречу браузер входит сам (`web/src/telegram`).
-        """
-        bot = app.state.telegram
-        if not app.state.webapp or not bot:
-            raise Refusal(404, "TELEGRAM_WEBAPP_OFF", "Вход из Telegram на этом сервере выключен")
-        return await bot.webapp_enter(entry.initData)
-
-    @app.post("/api/v1/services/claims/preview")
-    async def preview(claim: Claim):
-        value = store.claim(claim.token)
-        if not value or value["kind"] != "web-host":
-            raise HTTPException(
-                410, "Ссылка организатора истекла. Запросите новую у бота"
-            )
-        return {
-            "roomId": value["roomId"],
-            "title": value["title"],
-            "name": value.get("ownerName", ""),
-        }
-
-    @app.post("/api/v1/services/claims/redeem")
-    async def redeem(claim: Claim):
-        if not claim.commandId or not claim.name.strip():
-            raise HTTPException(400, "Укажите имя")
-        async with music.locks["claim:" + claim.token]:
-            scope = "claim:" + claim.token
-            prior = store.receipt(scope, str(claim.commandId))
-            if prior:
-                return prior
-            value = store.claim(claim.token)
-            if not value or value["kind"] != "web-host":
-                raise HTTPException(
-                    410, "Ссылка организатора уже использована или истекла"
-                )
-            admission = await core.request(
-                "POST",
-                f"/api/v1/favorites/{value['roomId']}/join",
-                {"name": claim.name.strip(), "commandId": str(claim.commandId)},
-                value["profile"],
-            )
-            invite = await core.request(
-                "POST", f"/internal/services/{value['roomId']}/invite"
-            )
-            admission["inviteUrl"] = invite["url"]
-            store.remember(scope, str(claim.commandId), admission)
-            store.delete_claim(claim.token)
-            return admission
 
     return app

@@ -95,7 +95,7 @@ DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`);
 релиз Windows, если менялся его код, и проверка здоровья. Порядок по шагам — `docs/RELEASE.md`.
 
 - `cd "$CORD_ROOT/ModernStreamingSystem" && backlog/bin/deploy.sh <службы>`. Веб собирается **внутрь
-  `gateway`**; проверки и правила — `core`; кинозал, музыка, Telegram — `services`. Сборка `services` долгая — в фоне.
+  `gateway`**; проверки и правила — `core`; кинозал и музыка — `services`, бот Telegram — `telegram`. Сборка `services` долгая — в фоне.
 - Перед сборкой — **нет ли идущих встреч**: сборка на той же машине душит SFU (на старом
   сервере были задержки 32–48 с). `deploy.sh` спрашивает `backlog/bin/active-meetings.sh` сам и держит
   `backlog/.deploy.lock` — одна выкатка за раз.

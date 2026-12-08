@@ -58,8 +58,6 @@ def render(state: SimpleNamespace) -> str:
     music = getattr(state, "music", None)
     tasks = getattr(music, "tasks", {}) if music else {}
     sessions = sum(1 for task in tasks.values() if not task.done())
-    store = getattr(state, "store", None)
-    telegram = 1 if store is not None and store.state("bot_status") == "polling" else 0
     lines = [
         "# HELP cord_services_up Служба Cord отвечает.",
         "# TYPE cord_services_up gauge",
@@ -67,9 +65,6 @@ def render(state: SimpleNamespace) -> str:
         "# HELP cord_music_sessions_active Встречи, где сейчас играет бот музыки.",
         "# TYPE cord_music_sessions_active gauge",
         f"cord_music_sessions_active {sessions}",
-        "# HELP cord_telegram_connected Бот Telegram получает обновления.",
-        "# TYPE cord_telegram_connected gauge",
-        f"cord_telegram_connected {telegram}",
     ]
     counters = getattr(music, "counters", None)
     for name, field, text in MUSIC_COUNTERS:

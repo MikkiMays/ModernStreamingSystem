@@ -311,7 +311,7 @@ closed`, без чисел. Соседей по
  ┌───────────── профиль monitoring, всё на 127.0.0.1 ───────────────────────────────────┐
  │ VictoriaMetrics :8428 ◄─ раз в 30 с: core, LiveKit :6789, Caddy :2019, tusd, службы, │
  │      ▲    │             node/postgres/redis-экспортеры, Gatus                         │
- │      │    └─► vmalert ─► Alertmanager ─► Telegram (бот Cord, чат владельца)           │
+ │      │    └─► vmalert ─► Alertmanager ─► Telegram (бот оповещений, чат владельца)     │
  │      │                       └─► Healthchecks.io (Watchdog раз в минуту, вне машины)   │
  │ Grafana :3000 — дашборды и источники из файлов infra/monitoring/, auth.proxy          │
  │ VictoriaLogs :9428 ◄─ Fluent Bit (tail /var/lib/docker/containers/*/*-json.log)       │
@@ -332,8 +332,8 @@ closed`, без чисел. Соседей по
   `CertExpiry < 14d`; `JoinFailures` (доля `cord_joins_total{door!="media",result!="ok"}` > 20 % за 10 мин: `ice_failed` —
   не отказ ядра), `ErrorRate5xx`;
   `PacketLoss` (`livekit_packet_loss_percent` > 5 % десять минут при живых встречах); `HostStalled`, `Watchdog`.
-- **Куда:** `telegram_configs` Alertmanager; бот — уже существующий бот Cord, чат — `ALERT_TELEGRAM_CHAT_ID`
-  в `.env` (действие владельца).
+- **Куда:** `telegram_configs` Alertmanager; бот — отдельный бот оповещений (`ALERT_TELEGRAM_BOT_TOKEN` в
+  `.local/alerts.env`, не бот Cord), чат — `ALERT_TELEGRAM_CHAT_ID` в `.env` (действие владельца).
 
 ## 9. Продуктовая аналитика
 
@@ -539,7 +539,7 @@ Alertmanager 0.34.1, Grafana OSS 13.2.4, node/postgres/redis-экспортер�
 `network_mode: host`, только 127.0.0.1, `mem_limit`. Сбор — `infra/monitoring/scrape.yml` (ядро, LiveKit
 с паролем, шлюз Caddy на 127.0.0.1:2019, tusd, службы `/metrics`, машина, база, Redis, Gatus, сам
 мониторинг). Алерты — `infra/monitoring/rules/cord.yml` по §8; Alertmanager — из `configure.mjs` (Telegram
-бота Cord и Healthchecks.io из `.env`, `HostStalled` гасит только `JoinFailures` и `GatewayErrors5xx` — постоянный steal этой машины иначе глушил бы всё). Дашборды — генератор
+бота оповещений из `.local/alerts.env` и Healthchecks.io из `.env`, `HostStalled` гасит только `JoinFailures` и `GatewayErrors5xx` — постоянный steal этой машины иначе глушил бы всё). Дашборды — генератор
 `infra/monitoring/grafana/dashboards.mjs`; CI проверяет профиль теми же образами (`-dryRun`, `amtool`).
 
 **Отличия от плана §14 — и почему.**

@@ -996,7 +996,7 @@ class AppConfigTests(unittest.TestCase):
         self.addCleanup(root.cleanup)
         core = Core("http://core.test", "internal-test")
         with patch.dict(os.environ, env, clear=True):
-            app = create_app(pathlib.Path(root.name), core, telegram_enabled=False)
+            app = create_app(pathlib.Path(root.name), core)
         self.addCleanup(app.state.store.db.close)
         return app.state.cinema
 

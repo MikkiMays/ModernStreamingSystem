@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import hashlib
-import hmac
 import sqlite3
 import tempfile
 import unittest
@@ -76,25 +75,12 @@ class Sniffer(unittest.TestCase):
         self.assertEqual(key_for(secret), key)
 
 
-class Actor(unittest.TestCase):
-    def test_a_telegram_user_is_named_by_the_actor_key_not_the_secret(self):
-        from cord_services.telegram import Telegram
-
-        bot = Telegram.__new__(Telegram)
-        bot.core = Core("http://core.test", SECRET)
-        header = bot.actor_header(42)["X-Cord-Actor"]
-        expected = hmac.new(keys.derive(SECRET, keys.ACTOR), b"telegram:42", hashlib.sha256).hexdigest()
-        self.assertEqual(header, "tg:" + expected[:32])
-        old = hmac.new(SECRET.encode(), b"telegram-actor:42", hashlib.sha256).hexdigest()
-        self.assertNotEqual(header, "tg:" + old[:32])
-
-
 class CinemaKey(unittest.TestCase):
     def test_cinema_signatures_use_their_own_key(self):
         from cord_services.app import create_app
 
         with tempfile.TemporaryDirectory() as root:
-            app = create_app(Path(root), Core("http://core.test", SECRET), telegram_enabled=False)
+            app = create_app(Path(root), Core("http://core.test", SECRET))
             try:
                 signer = app.state.cinema.signer
                 self.assertEqual(signer._secret, keys.derive(SECRET, keys.CINEMA).hex().encode())

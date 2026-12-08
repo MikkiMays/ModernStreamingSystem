@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { check, findings, jsonStrings, pythonText } from "./product-voice.mjs";
+import { check, findings, goText, jsonStrings } from "./product-voice.mjs";
 
 test("catches what a product does not say", () => {
   for (const text of [
@@ -38,8 +38,25 @@ test("walks every string of a catalog with its key", () => {
     ],
   );
   assert.deepEqual(
-    pythonText('# github.com в комментарии\nHELP = "Cord"').map(([, line]) => line),
-    ['HELP = "Cord"'],
+    goText(
+      [
+        "package bot",
+        "",
+        "import (",
+        '\t"github.com/jackc/pgx/v5"',
+        ")",
+        "",
+        "// github.com в комментарии, и \"кавычки\" в нём не строка",
+        'const help = "Cord \\"встречи\\"" /* `не строка` */',
+        "var about = `две",
+        "строки`",
+        "const mark = '\"'",
+      ].join("\n"),
+    ),
+    [
+      [8, '"Cord \\"встречи\\""'],
+      [9, "`две\nстроки`"],
+    ],
   );
 });
 

@@ -1306,7 +1306,7 @@ class RouteTests(unittest.TestCase):
         core.member = AsyncMock(return_value=({"id": ROOM}, {"id": "member"}))
         with patch.dict(os.environ, {}):
             os.environ.pop("CINEMA_PROVIDERS", None)
-            app = create_app(Path(root.name), core, telegram_enabled=False)
+            app = create_app(Path(root.name), core)
         self.addCleanup(app.state.store.db.close)
         self.app = app
         app.state.cinema.net._clients["ivi"] = self._whoami()

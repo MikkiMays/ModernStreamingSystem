@@ -97,7 +97,7 @@ class YandexExitTests(Fixture):
 
     async def test_the_app_takes_the_exit_from_cinema_proxy_yandex(self):
         with patch.dict(os.environ, {"CINEMA_PROXY_YANDEX": self.proxy.url}):
-            app = create_app(self.root, self.core, telegram_enabled=False)
+            app = create_app(self.root, self.core)
         self.assertEqual(app.state.yandex.proxy, self.proxy.url)
         # Пароль прокси не виден в `repr`: журналы его не получат.
         self.assertNotIn("s3cret-pass", repr(app.state.yandex))
@@ -107,7 +107,7 @@ class YandexExitTests(Fixture):
         # (например, на зарубежный ради YouTube) молча унесла бы и Яндекс за границу.
         with patch.dict(os.environ, {"CINEMA_PROXY": self.proxy.url}, clear=False):
             os.environ.pop("CINEMA_PROXY_YANDEX", None)
-            app = create_app(self.root, self.core, telegram_enabled=False)
+            app = create_app(self.root, self.core)
         self.assertIsNone(app.state.yandex.proxy)
 
 

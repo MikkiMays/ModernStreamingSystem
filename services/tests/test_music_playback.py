@@ -268,7 +268,7 @@ class PlaybackTests(Fixture):
         self.assertNotIn("Traceback", logs.output[0])
 
     async def test_waiting_for_an_encoder_gives_up_after_a_while(self):
-        """Бот Telegram обрабатывает обновления по одному: очередь к ffmpeg не должна держать его дольше `PREPARE_WAIT`."""
+        """Добавивший трек ждёт ответа: чужая очередь к ffmpeg не держит его дольше `PREPARE_WAIT`."""
         self.assertEqual(music_module.PREPARE_WAIT, 5)
         calls = []
 

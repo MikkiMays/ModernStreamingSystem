@@ -682,7 +682,7 @@ class RouteTests(unittest.TestCase):
         core.member = AsyncMock(return_value=({"id": ROOM}, {"id": "member"}))
         # Только площадки без своей проверки по сети: список площадок не должен ходить наружу.
         with patch.dict(os.environ, {"CINEMA_PROVIDERS": "youtube,rutube"}):
-            app = create_app(Path(root.name), core, telegram_enabled=False)
+            app = create_app(Path(root.name), core)
         self.addCleanup(app.state.store.db.close)
         return app, TestClient(app, headers={"Authorization": "Bearer member.secret"})
 

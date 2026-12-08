@@ -134,9 +134,14 @@ test('monitoring adds its secrets once, guards SFU metrics with a password and n
       ],
     );
 
-    // Отдельный бот оповещений: токен и чат — в `.local/alerts.env`; он главнее бота Cord.
+    // Токен прежнего бота встреч оповещениям больше не запасной: без своего бота оповещений — только Grafana.
     await mkdir(join(directory, '.local'), { recursive: true });
     await writeFile(join(directory, '.local/telegram.env'), 'CORD_MEET_TELEGRAM_BOT_TOKEN=1:meet\n');
+    await writeFile(join(directory, '.local/alerts.env'), 'ALERT_TELEGRAM_CHAT_ID=-100123\n');
+    assert.equal(run('--refresh').status, 0);
+    const silent = JSON.parse(await readFile(join(directory, 'infra/generated/alertmanager.yml'), 'utf8'));
+    assert.equal(silent.receivers[0].telegram_configs, undefined);
+    // Отдельный бот оповещений: токен и чат — в `.local/alerts.env`.
     await writeFile(
       join(directory, '.local/alerts.env'),
       '# бот оповещений\nALERT_TELEGRAM_BOT_TOKEN=2:alerts\nALERT_TELEGRAM_CHAT_ID=-100123\n',

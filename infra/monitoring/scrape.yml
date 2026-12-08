@@ -35,9 +35,14 @@ scrape_configs:
   - job_name: tusd
     static_configs: [{ targets: ['127.0.0.1:1080'], labels: { machine: main, kind: local } }]
 
-  # Службы: музыка, Telegram-бот.
+  # Службы: музыка, кинозал, срок содержимого.
   - job_name: services
     static_configs: [{ targets: ['127.0.0.1:18100'], labels: { machine: main, kind: local } }]
+
+  # Бот Telegram (`cord-telegram`, `services/telegram`): идёт ли опрос (`cord_telegram_polling`, 0/1; рядов нет, пока
+  # служба не подключилась к базе), обновления по видам и ошибки опроса.
+  - job_name: telegram
+    static_configs: [{ targets: ['127.0.0.1:18400'], labels: { machine: main, kind: local } }]
 
   # Аналитика (R239): принятые и отброшенные события, сессии по классам, отставание фактов ядра (insight_*).
   - job_name: insight

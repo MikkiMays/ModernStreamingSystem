@@ -17,7 +17,6 @@ from cord_services.core import Core
 from cord_services.media import probe, stop_process
 from cord_services.music import Music, present
 from cord_services.store import Store, now
-from cord_services.telegram import COMMANDS, Telegram
 
 ROOM = str(uuid.uuid4())
 HOST = str(uuid.uuid4())
@@ -53,8 +52,6 @@ class Fixture(unittest.IsolatedAsyncioTestCase):
         self.core = Core("http://core.test", "internal-test")
         await self.core.client.aclose()
         self.calls = []
-        # Кому ядро засчитывает запрос бота (`X-Cord-Actor`, A11): путь и значение заголовка.
-        self.actors = []
         self.guest_status = "CONNECTED"
         self.host_status = "CONNECTED"
         self.closed = False
@@ -71,24 +68,13 @@ class Fixture(unittest.IsolatedAsyncioTestCase):
         self.core.client = httpx.AsyncClient(
             transport=httpx.MockTransport(self.respond)
         )
-        self.app = create_app(self.root, self.core, telegram_enabled=False)
+        self.app = create_app(self.root, self.core)
         self.store = self.app.state.store
         self.music = self.app.state.music
         self.music.start = lambda _: None
         self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(self.app), base_url="http://services.test"
         )
-        self.bot = Telegram(
-            "TEST_TOKEN_DO_NOT_USE",
-            self.store,
-            self.core,
-            self.music,
-            "https://cord.test",
-        )
-        self.bot.me_id = 99
-        self.sent = []
-        self.admin_status = "administrator"
-        self.bot.api = AsyncMock(side_effect=self.telegram_api)
 
     def respond(self, request):
         body = json.loads(request.content) if request.content else None
@@ -100,7 +86,6 @@ class Fixture(unittest.IsolatedAsyncioTestCase):
                 request.headers.get("authorization"),
             )
         )
-        self.actors.append((request.url.path, request.headers.get("x-cord-actor")))
         # Служба называет себя ключом службы, а не самим секретом, и шлюзовой заголовок не шлёт (A14).
         assert request.headers["x-service-secret"] == keys.text("internal-test", keys.SERVICE)
         assert "x-internal-secret" not in request.headers
@@ -177,77 +162,30 @@ class Fixture(unittest.IsolatedAsyncioTestCase):
                     ),
                 },
             )
-        if path.endswith("/invite"):
-            return httpx.Response(
-                200, json={"url": "https://cord.test/room/" + ROOM + "?invite=test"}
-            )
-        if path.endswith("/music") or path == "/api/v1/rooms" or path.endswith("/join"):
+        if path.endswith("/music"):
             return httpx.Response(
                 200,
                 json={
                     "roomId": ROOM,
-                    "participantId": BOT if path.endswith("/music") else HOST,
-                    "credential": "bot.secret"
-                    if path.endswith("/music")
-                    else HOST + ".secret",
+                    "participantId": BOT,
+                    "credential": "bot.secret",
                     "snapshot": {"title": "Test"},
                 },
             )
-        if "/favorites/" in path or path.endswith("/commands"):
+        if path.endswith("/commands"):
             return httpx.Response(200, json={})
         raise AssertionError(path)
-
-    async def telegram_api(self, method, data=None):
-        if method == "sendMessage":
-            self.sent.append(data)
-            return {"message_id": 1}
-        if method == "getMe":
-            return {"id": 99, "username": "cord_meet_bot"}
-        if method == "getChatMember":
-            return {"status": self.admin_status}
-        if method == "getWebhookInfo":
-            return {"url": ""}
-        return True
 
     async def asyncTearDown(self):
         await self.music.close()
         await self.client.aclose()
         await self.core.client.aclose()
         await self.app.state.yandex.http.aclose()
-        await self.bot.client.aclose()
         self.store.db.close()
         self.tmp.cleanup()
 
     def headers(self, member=HOST):
         return {"Authorization": f"Bearer {member}.secret"}
-
-    def message(self, text, number=1, *, thread=7, user=1, private=False):
-        return {
-            "update_id": number,
-            "message": {
-                "message_id": number,
-                "text": text,
-                "message_thread_id": thread,
-                "chat": {
-                    "id": user if private else -123,
-                    "type": "private" if private else "supergroup",
-                    "title": "Group",
-                },
-                "from": {"id": user, "is_bot": False, "first_name": "Tester"},
-            },
-        }
-
-    def bind(self, thread=7):
-        self.store.bind(
-            f"-123:{thread}",
-            {
-                "roomId": ROOM,
-                "profile": "x" * 43,
-                "title": "Test",
-                "ownerId": 1,
-                "ownerName": "Host",
-            },
-        )
 
 
 class HttpTests(Fixture):
@@ -347,34 +285,25 @@ class HttpTests(Fixture):
         # Исходник и его файл воспроизведения FLAC; второй FLAC повторного запроса убран.
         self.assertEqual(len(list(self.store.files.iterdir())), 2)
 
-    async def test_claim_one_use_with_retry_and_binding_owner_only(self):
-        self.store.set_state("bot_username", "cord_meet_bot")
-        url = f"/api/v1/services/rooms/{ROOM}/telegram/link"
-        self.assertEqual(
-            (await self.client.post(url, headers=self.headers(GUEST))).status_code, 403
-        )
-        response = await self.client.post(url, headers=self.headers())
-        self.assertEqual(response.status_code, 200)
-        token = response.json()["command"].split()[1]
-        self.assertEqual(self.store.claim(token)["roomId"], ROOM)
-        self.store.put_claim(
-            "h" * 32,
-            {"kind": "web-host", "roomId": ROOM, "title": "Test", "profile": "p" * 43},
-        )
-        body = dict(token="h" * 32, name="Host", commandId=str(uuid.uuid4()))
-        url = "/api/v1/services/claims/redeem"
-        first = await self.client.post(url, json=body)
-        self.assertEqual(first.status_code, 200)
-        self.assertEqual((await self.client.post(url, json=body)).json(), first.json())
-        self.assertEqual(
-            (
-                await self.client.post(
-                    url, json={**body, "commandId": str(uuid.uuid4())}
+    async def test_the_old_telegram_bot_left_no_routes_behind(self):
+        # Прежний бот `cord_meet_bot` снят: бот Cord — служба `cord-telegram`. Каталог не обещает ни бота,
+        # ни источника музыки `telegram`, а привязки, Mini App E09 и ссылки организатора не отвечают.
+        catalog = (await self.client.get("/api/v1/services/catalog")).json()
+        self.assertNotIn("telegram", catalog)
+        self.assertNotIn("telegram", catalog["sources"])
+        for method, path in (
+            ("POST", f"/api/v1/services/rooms/{ROOM}/telegram/link"),
+            ("GET", f"/api/v1/services/rooms/{ROOM}/telegram"),
+            ("DELETE", f"/api/v1/services/rooms/{ROOM}/telegram/links/{uuid.uuid4()}"),
+            ("POST", "/api/v1/services/telegram/webapp/enter"),
+            ("POST", "/api/v1/services/claims/preview"),
+            ("POST", "/api/v1/services/claims/redeem"),
+        ):
+            with self.subTest(route=f"{method} {path}"):
+                response = await self.client.request(
+                    method, path, headers=self.headers(), json={"initData": "x", "token": "t" * 32}
                 )
-            ).status_code,
-            410,
-        )
-        self.assertEqual(sum(path.endswith("/join") for _, path, _, _ in self.calls), 1)
+                self.assertEqual(response.status_code, 404, response.text)
 
 
 MUSIC = f"/api/v1/services/rooms/{ROOM}/music"
@@ -409,7 +338,6 @@ ROUTES = [
         },
         "music.link",
     ),
-    ("POST", f"/api/v1/services/rooms/{ROOM}/telegram/link", {}, "telegram.link"),
     ("GET", YANDEX, {}, "yandex.connect"),
     ("DELETE", YANDEX, {}, "yandex.disconnect"),
     ("POST", YANDEX + "/token", {"json": {"token": "t" * 24}}, "yandex.connect"),
@@ -446,7 +374,6 @@ class PermissionTests(Fixture):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.store.set_state("bot_username", "cord_meet_bot")
         # Сами площадки и Яндекс здесь не нужны — только то, пустит ли маршрут. В сеть никто
         # не ходит: разрешённый запрос получает пустой ответ подставных методов.
         cinema = self.app.state.cinema
@@ -514,22 +441,6 @@ class PermissionTests(Fixture):
         refused = await self.send("DELETE", MUSIC, {})
         self.assertEqual(refused.status_code, 403)
         self.assertIn("только себе", refused.json()["detail"])
-
-    async def test_telegram_link_is_for_the_creator_only(self):
-        url = f"/api/v1/services/rooms/{ROOM}/telegram/link"
-        # Флаг открыт для всех — привязка всё равно только у создателя (T30).
-        self.integrations_allowed = True
-        self.assertEqual((await self.send("POST", url, {})).status_code, 403)
-        self.assertEqual(
-            (await self.send("POST", url, {}, member=HOST)).status_code, 200
-        )
-        self.rights = {HOST: ["telegram.link"], GUEST: ["integrations.use"]}
-        refused = await self.send("POST", url, {})
-        self.assertEqual(refused.status_code, 403)
-        self.assertIn("создателю", refused.json()["detail"])
-        self.assertEqual(
-            (await self.send("POST", url, {}, member=HOST)).status_code, 200
-        )
 
     async def test_old_core_fallback_follows_the_same_matrix(self):
         self.rights = None
@@ -1246,331 +1157,6 @@ class QueueTests(Fixture):
                 self.assertEqual(
                     state["status"], "error" if expected_error else "disabled"
                 )
-
-
-class TelegramTests(Fixture):
-    async def test_metadata_registers_every_supported_command(self):
-        await self.bot.configure()
-        calls = self.bot.api.call_args_list
-        commands = next(
-            c.args[1]["commands"] for c in calls if c.args[0] == "setMyCommands"
-        )
-        self.assertEqual(len(commands), 20)
-        self.assertEqual({c["command"] for c in commands}, {c for c, _ in COMMANDS})
-        self.assertTrue(self.bot.ready)
-        self.assertEqual(self.store.state("bot_username"), "cord_meet_bot")
-
-    async def test_bot_answers_even_when_telegram_refuses_to_rename_it(self):
-        """ЗАЧЕМ. Из-за этого бот однажды замолчал на полдня — и ничего не ломалось.
-
-        Telegram ограничивает смену имени часами. Оформление применялось при каждом
-        запуске процесса и в одной попытке с `getMe`, поэтому несколько перезапусков
-        сервиса подряд — обычное дело при выкатке — оставляли бота в вечном повторе
-        настройки: до получения обновлений он не доходил ни разу.
-        """
-        await self.bot.configure()
-        applied = [c.args[0] for c in self.bot.api.call_args_list]
-        self.assertIn("setMyName", applied)
-
-        # Второй запуск: оформление уже такое, какое нужно, и повторять его незачем.
-        self.bot.api.reset_mock()
-        self.bot.ready = False
-        await self.bot.configure()
-        self.assertNotIn("setMyName", [c.args[0] for c in self.bot.api.call_args_list])
-        self.assertTrue(self.bot.ready)
-
-        # А если Telegram всё же отказал — бот всё равно работает, а отметка не ставится.
-        self.store.set_state("bot_profile", "")
-        refused = {"setMyName"}
-
-        async def api(method, payload=None):
-            if method in refused:
-                raise HTTPException(429, "Too Many Requests")
-            return await self.telegram_api(method, payload)
-
-        self.bot.api = AsyncMock(side_effect=api)
-        self.bot.ready = False
-        await self.bot.configure()
-        self.assertTrue(self.bot.ready)
-        self.assertEqual(self.store.state("bot_status"), "polling")
-        self.assertEqual(self.store.state("bot_profile"), "")
-
-    async def test_binding_requires_chat_admin_and_is_scoped_to_topic(self):
-        token = "b" * 24
-        self.store.put_claim(
-            token,
-            {
-                "kind": "bind",
-                "roomId": ROOM,
-                "profile": "p" * 43,
-                "title": "Test",
-                "ownerName": "Owner",
-            },
-        )
-        self.admin_status = "member"
-        await self.bot.handle(self.message("/bind " + token))
-        self.assertIsNone(self.store.binding("-123:7"))
-        self.assertIsNotNone(self.store.claim(token))
-        self.admin_status = "administrator"
-        await self.bot.handle(self.message("/bind@cord_meet_bot " + token, 2))
-        self.assertEqual(self.store.binding("-123:7")["roomId"], ROOM)
-        self.assertIsNone(self.store.binding("-123:8"))
-        self.assertIsNone(self.store.claim(token))
-        self.assertEqual(self.sent[-1]["message_thread_id"], 7)
-        await self.bot.handle(self.message("/unbind", 3))
-        self.assertIsNone(self.store.binding("-123:7"))
-
-    async def test_host_link_is_private_creator_only_and_one_use(self):
-        token = "h" * 24
-        self.store.put_claim(
-            token,
-            {
-                "kind": "telegram-host",
-                "roomId": ROOM,
-                "profile": "p" * 43,
-                "title": "Test",
-                "ownerId": 1,
-            },
-        )
-        await self.bot.handle(
-            self.message("/start host_" + token, user=2, private=True)
-        )
-        self.assertIsNotNone(self.store.claim(token))
-        self.assertNotIn("reply_markup", self.sent[-1])
-        await self.bot.handle(self.message("/start host_" + token, 2, private=True))
-        self.assertIsNone(self.store.claim(token))
-        url = self.sent[-1]["reply_markup"]["inline_keyboard"][0][0]["url"]
-        self.assertTrue(url.startswith("https://cord.test/host#token="))
-        self.assertEqual(self.store.claim(url.split("token=")[1])["kind"], "web-host")
-
-    async def test_failed_reply_retries_outbox_without_repeating_skip(self):
-        self.bind()
-        for title in ("One", "Two", "Three"):
-            await self.music.enqueue(ROOM, track(self.store, title))
-        update = self.message("/skip")
-        self.bot.api.side_effect = HTTPException(503, "Temporary")
-        with self.assertRaises(HTTPException):
-            await self.bot.handle(update)
-        self.assertEqual(
-            [t["title"] for t in self.store.get(ROOM)["queue"]], ["Two", "Three"]
-        )
-        self.bot.api.side_effect = self.telegram_api
-        await self.bot.handle(update)
-        await self.bot.handle(update)
-        self.assertEqual(
-            [t["title"] for t in self.store.get(ROOM)["queue"]], ["Two", "Three"]
-        )
-        self.assertEqual(len(self.sent), 1)
-
-    async def test_create_meet_exposes_regular_invite_and_creator_private_button(self):
-        await self.bot.handle(self.message("/new Team music"))
-        binding = self.store.binding("-123:7")
-        self.assertEqual(binding["ownerId"], 1)
-        buttons = self.sent[-1]["reply_markup"]["inline_keyboard"]
-        self.assertIn("?invite=", buttons[0][0]["url"])
-        self.assertIn("t.me/cord_meet_bot?start=host_", buttons[1][0]["url"])
-        before = len([c for c in self.calls if c[1] == "/api/v1/rooms"])
-        await self.bot.handle(self.message("/meet", 2, user=2))
-        self.assertEqual(len(self.sent[-1]["reply_markup"]["inline_keyboard"]), 1)
-        self.assertEqual(
-            len([c for c in self.calls if c[1] == "/api/v1/rooms"]), before
-        )
-
-    def created(self):
-        return len([c for c in self.calls if c[1] == "/api/v1/rooms"])
-
-    async def test_new_in_a_private_chat_reuses_the_open_meeting_and_is_limited_per_user(self):
-        """A11: `/new` в личке — та же идущая встреча, а четвёртая новая за час — отказ без ядра."""
-        await self.bot.handle(self.message("/new Первая", 1, private=True, thread=0))
-        await self.bot.handle(self.message("/new Вторая", 2, private=True, thread=0))
-        self.assertEqual(self.created(), 1)
-        self.closed = True
-        for number in (3, 4):
-            await self.bot.handle(self.message("/new Ещё", number, private=True, thread=0))
-        self.assertEqual(self.created(), 3)
-        await self.bot.handle(self.message("/new Лишняя", 5, private=True, thread=0))
-        self.assertEqual(self.created(), 3)
-        self.assertIn("за час", self.sent[-1]["text"])
-        # Другой пользователь считается отдельно.
-        await self.bot.handle(self.message("/new Своя", 6, private=True, thread=0, user=2))
-        self.assertEqual(self.created(), 4)
-
-    async def test_the_core_counts_a_telegram_user_not_the_bot(self):
-        """A11: ядро считает пределы по пользователю бота (HMAC номера), а не по адресу службы."""
-        await self.bot.handle(self.message("/new Первая", 1, private=True, thread=0))
-        await self.bot.handle(self.message("/new Вторая", 2, private=True, thread=0, user=2))
-        actors = [actor for path, actor in self.actors if path == "/api/v1/rooms"]
-        self.assertEqual(len(actors), 2)
-        for actor in actors:
-            # Номер пользователя Telegram ядро не видит — только его HMAC секретом службы.
-            self.assertRegex(actor, r"^tg:[0-9a-f]{32}$")
-        self.assertNotEqual(actors[0], actors[1])
-
-    async def test_a_flood_of_commands_in_one_chat_goes_unanswered(self):
-        """A11: больше двадцати команд в минуту в одном чате — лишние без ответа и без работы."""
-        self.bind()
-        for number in range(1, 26):
-            await self.bot.handle(self.message("/meet", number, user=number))
-        self.assertEqual(len(self.sent), 20)
-
-    async def test_forwarded_audio_downloads_and_replay_does_not_duplicate(self):
-        self.bind()
-        wav = self.root / "telegram.wav"
-        audio(wav)
-        await self.bot.client.aclose()
-        self.bot.client = httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(200, content=wav.read_bytes())
-            )
-        )
-
-        async def api(method, data=None):
-            if method == "getFile":
-                return {"file_path": "music/test.wav"}
-            return await self.telegram_api(method, data)
-
-        self.bot.api.side_effect = api
-        update = self.message("/play@cord_meet_bot")
-        update["message"]["reply_to_message"] = {
-            "audio": {
-                "file_id": "test",
-                "title": "From song",
-                "file_size": wav.stat().st_size,
-            },
-            "via_bot": {"username": "song"},
-        }
-        await self.bot.handle(update)
-        await self.bot.handle(update)
-        self.assertEqual(
-            [t["title"] for t in self.store.get(ROOM)["queue"]], ["From song"]
-        )
-        self.assertIn("playback", self.store.get(ROOM)["queue"][0])
-        self.assertTrue(self.store.get(ROOM)["enabled"])
-        self.assertEqual(len(self.sent), 1)
-
-    async def configure_audio(self):
-        self.bind()
-        wav = self.root / "forwarded.wav"
-        audio(wav)
-        await self.bot.client.aclose()
-        self.bot.client = httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(200, content=wav.read_bytes())
-            )
-        )
-
-        async def api(method, data=None):
-            if method == "getFile":
-                return {"file_path": "music/test.wav"}
-            return await self.telegram_api(method, data)
-
-        self.bot.api.side_effect = api
-        return {
-            "file_id": "forwarded",
-            "title": "Forwarded track",
-            "file_size": wav.stat().st_size,
-        }
-
-    async def test_caption_and_external_reply_both_enqueue_audio(self):
-        media = await self.configure_audio()
-        caption = self.message("", 101)
-        caption["message"].update(
-            caption="/play@cord_meet_bot",
-            audio=media,
-            reply_to_message={"text": "unrelated text"},
-        )
-        await self.bot.handle(caption)
-        quote = self.message("/play@cord_meet_bot", 102)
-        quote["message"]["external_reply"] = {"audio": media}
-        await self.bot.handle(quote)
-        self.assertEqual(len(self.store.get(ROOM)["queue"]), 2)
-        self.assertTrue(
-            all(t["source"] == "telegram" for t in self.store.get(ROOM)["queue"])
-        )
-
-    async def test_forward_then_separate_play_is_scoped_and_used_once(self):
-        media = await self.configure_audio()
-        self.integrations_allowed = True
-        forwarded = self.message("", 201)
-        forwarded["message"].update(audio=media, forward_origin={"type": "channel"})
-        await self.bot.handle(forwarded)
-        self.assertEqual(self.store.get(ROOM)["queue"], [])
-        await self.bot.handle(self.message("/play", 202, user=2))
-        self.assertEqual(self.store.get(ROOM)["queue"], [])
-        self.bind(thread=8)
-        await self.bot.handle(self.message("/play", 203, thread=8))
-        self.assertEqual(self.store.get(ROOM)["queue"], [])
-        await self.bot.handle(self.message("/play", 204))
-        await self.bot.handle(forwarded)
-        await self.bot.handle(self.message("/play", 205))
-        self.assertEqual(len(self.store.get(ROOM)["queue"]), 1)
-        self.assertFalse(self.store.get(ROOM)["paused"])
-
-    async def test_stale_forward_does_not_play_and_empty_queue_is_explained(self):
-        media = await self.configure_audio()
-        forwarded = self.message("", 301)
-        forwarded["message"]["audio"] = media
-        await self.bot.handle(forwarded)
-        key = self.bot.recent_audio_key(forwarded["message"])
-        recent = self.store.receipt("tg-recent-audio", key)
-        recent["at"] = now() - 300001
-        self.store.remember("tg-recent-audio", key, recent)
-        await self.bot.handle(self.message("/play", 302))
-        self.assertIn("Очередь пуста", self.sent[-1]["text"])
-        self.assertNotIn("Продолжаем", self.sent[-1]["text"])
-        self.assertFalse(self.store.get(ROOM)["enabled"])
-
-    async def test_chat_music_rights_come_from_the_core(self):
-        # Люди беседы — не участники встречи: за них отвечает `participantCan` ядра.
-        self.bind()
-        self.integrations_allowed = True
-        self.participant_can = ["music.view"]
-        await self.bot.handle(self.message("/pause", 400, user=2))
-        self.assertIn("только себе", self.sent[-1]["text"])
-        # Флаг выключен, но ядро разрешает участнику музыку — решает ядро.
-        self.integrations_allowed = False
-        self.participant_can = ["music.view", "music.control"]
-        await self.bot.handle(self.message("/pause", 401, user=2))
-        self.assertNotIn("только себе", self.sent[-1]["text"])
-        # Привязавший беседу — создатель встречи: ему музыку можно всегда.
-        self.participant_can = ["music.view"]
-        await self.bot.handle(self.message("/pause", 402, user=1))
-        self.assertNotIn("только себе", self.sent[-1]["text"])
-        # Старое ядро без поля — прежний флаг.
-        self.participant_can = None
-        await self.bot.handle(self.message("/pause", 403, user=2))
-        self.assertIn("только себе", self.sent[-1]["text"])
-
-    async def test_controls_help_and_foreign_bot_filter(self):
-        self.bind()
-        for title in ("One", "Two", "Three"):
-            await self.music.enqueue(ROOM, track(self.store, title))
-        commands = [
-            "/help",
-            "/start",
-            "/room",
-            "/queue",
-            "/now",
-            "/pause",
-            "/resume",
-            "/next 3",
-            "/remove 3",
-            "/shuffle",
-            "/repeat on",
-            "/stop",
-            "/clear",
-            "/play missing song",
-        ]
-        for number, command in enumerate(commands, 10):
-            await self.bot.handle(self.message(command, number))
-        self.assertEqual(len(self.sent), len(commands))
-        before = len(self.sent)
-        await self.bot.handle(self.message("/play@another_bot", 100))
-        update = self.message("/meet", 101)
-        update["message"]["from"]["is_bot"] = True
-        await self.bot.handle(update)
-        self.assertEqual(len(self.sent), before)
-        self.assertIn("Яндекс", self.sent[-1]["text"])
 
 
 if __name__ == "__main__":

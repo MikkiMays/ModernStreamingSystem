@@ -109,48 +109,23 @@ docker compose up -d
 
 | Переменная | По умолчанию | Что делает |
 | --- | --- | --- |
-| `MUSIC_SOURCES` | пусто → включены все | Источники музыки через запятую: `upload`, `telegram`, `yandex`, `youtube`, `soundcloud`. Выключенного нет в подсказке витрины и в поиске панели; поиск и ссылка выключенной площадки отвечают 400. YouTube и SoundCloud ходят наружу тем же путём, что кинозал: `CINEMA_PROXY_YOUTUBE` (или общий `CINEMA_PROXY`) и запасные cookies `CINEMA_COOKIES_YOUTUBE`. |
+| `MUSIC_SOURCES` | пусто → включены все | Источники музыки через запятую: `upload`, `yandex`, `youtube`, `soundcloud`. Выключенного нет в подсказке витрины и в поиске панели; поиск и ссылка выключенной площадки отвечают 400. YouTube и SoundCloud ходят наружу тем же путём, что кинозал: `CINEMA_PROXY_YOUTUBE` (или общий `CINEMA_PROXY`) и запасные cookies `CINEMA_COOKIES_YOUTUBE`. |
 
-## Telegram Mini App
+## Telegram
 
-Встреча, привязанная к беседе, открывается прямо в Telegram — кнопкой «Открыть встречу», на весь экран,
-с именем из Telegram (E09, спецификация `docs/superpowers/specs/2026-10-19-telegram-mini-app.md`). По
-умолчанию выключено: витрина показывает Telegram «Скоро», бот работает как раньше (`/bind`, `/meet`,
-музыка).
+Бот Cord в Telegram — служба `cord-telegram` (`services/telegram`, Go; спецификация
+`docs/superpowers/specs/2026-12-08-telegram-online-design.md`): длинный опрос, оформление бота, проверяющие и
+пересылка обращений поддержки (ниже, «Поддержка»). `/health` и `/metrics` — на `127.0.0.1:18400`; токен —
+`CORD_ONLINE_TELEGRAM_BOT_TOKEN` в `.local/telegram-online.env`, база — схема `telegram` общей Postgres.
 
-| Переменная | По умолчанию | Что делает |
-| --- | --- | --- |
-| `TELEGRAM_WEBAPP_ENABLED` | `false` | Включает Mini App: вход `POST /api/v1/services/telegram/webapp/enter`, кнопку `startapp` в беседе (закреп при привязке, первая строка ответа `/meet`) и Telegram в витрине (`catalog.telegram.webapp` — флаг и бот на связи). |
-| `TELEGRAM_WEBAPP_SHORT_NAME` | пусто | Пусто — главный Mini App бота (`t.me/<бот>?startapp=…`). Имя из `/newapp` — Mini App по прямой ссылке `t.me/<бот>/<имя>?startapp=…`. |
-| `TELEGRAM_INITDATA_MAX_AGE` | `3600` | Сколько секунд принимается подписанная `initData`; короче — можно, дольше часа — нет. |
+Прежний бот `cord_meet_bot` (`/meet`, `/bind`, музыка из чата, Mini App E09 с привязкой бесед) снят 08.12.2026
+целиком: маршрутов `/api/v1/services/telegram/*` и `/api/v1/services/claims/*`, поля `telegram` в каталоге служб и
+источника музыки `telegram` больше нет. Его таблицы в базе службы (`bindings`, `telegram_links`) остались как были —
+код их больше не читает.
 
-Переменные — службы `services`, рядом с `CORD_MEET_TELEGRAM_BOT_TOKEN` (`.env` или `.local/telegram.env`).
 Адрес Mini App — `PUBLIC_URL` + `/tg`: шлюз отдаёт там `tg.html` и только этому пути разрешает рамку
 `frame-ancestors https://web.telegram.org` (Telegram Web открывает Mini App в iframe); у всех остальных
 путей — `frame-ancestors 'none'` и `X-Frame-Options DENY`. Проверка — `bash infra/csp-check.sh`.
-
-Включение:
-
-1. @BotFather → `/mybots` → бот → **Bot Settings → Configure Mini App → Enable Mini App**, адрес
-   `https://<домен>/tg`. Это главный Mini App: кнопка «Открыть» в профиле бота и ссылки
-   `t.me/<бот>?startapp=…`. Вместо него можно `/newapp` (название, описание, картинка 640×360, короткое
-   имя, тот же адрес) — тогда `TELEGRAM_WEBAPP_SHORT_NAME=<короткое имя>`.
-2. Там же → **Configure Splash Screen**: иконка Cord и цвет фона `#111419` для светлой **и** тёмной темы —
-   первый кадр `tg.html` того же цвета, шва между заставкой Telegram и загрузкой Cord нет.
-3. По желанию — **Edit Description Picture** (картинка над описанием бота в пустом чате; текст описания бот
-   ставит сам) и превью Main Mini App.
-4. `/setjoingroups` — включено. `/setdomain` не нужен (он для Login Widget). Защиту Mini App по источнику
-   (Bot API 10.2) не отключать.
-5. `TELEGRAM_WEBAPP_ENABLED=true`, затем `docker compose up -d --no-deps services` (и `gateway`, если он
-   собран до `/tg`).
-
-Привязка: создатель встречи → «Интеграции» → Telegram → «Привязать к беседе» — код на 15 минут, кнопка
-«Добавить бота в группу» (`startgroup`: Telegram добавит бота админом с правом закрепа и пришлёт код) или
-команда `/bind@<бот> <код>`. Бот отвечает сообщением с кнопкой и закрепляет его; без права закрепа кнопка
-остаётся в сообщении. Вход по кнопке: служба проверяет подпись `initData` токеном бота (HMAC,
-`auth_date` не старше часа), номер привязки из `start_param` и членство человека в беседе
-(`getChatMember`, кэш 5 минут), и отдаёт приглашение во встречу. Отвязка — из встречи (создатель),
-`/unbind` в чате или удаление бота из беседы.
 
 Ограничения платформы: камера и микрофон во встроенном браузере Telegram зависят от клиента — iOS
 спрашивает разрешение каждый сеанс (бывает чёрный кадр камеры), Android — своим окном на каждый запрос,
@@ -400,8 +375,6 @@ node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn
 | `CINEMA_TRAFFIC_PER_DAY` | `500GB` | байтов прокси на сервер за сутки (UTC) |
 | `CINEMA_TRAFFIC_WARN_AT` | `80%` | доля потолка встречи, на которой всем во встрече приходит плашка «Кинозал выбрал 80 % трафика» (A8); на потолке — «кино остановлено до конца встречи» |
 | `CINEMA_LINK_HOSTS_DENY` | пусто | сайты через запятую, ссылки с которых «По ссылке» не открывает (A9): рычаг владельца после жалобы правообладателя или хостера; закрывает и поддомены, отказ — до yt-dlp. Правка — `docker compose up -d --no-deps services` |
-| `TELEGRAM_MEETINGS_PER_USER` | `3` | новых встреч от пользователя бота в час; `/new` в личке при идущей встрече отвечает ею |
-| `TELEGRAM_COMMANDS_PER_CHAT` | `20` | команд в минуту в одном чате; лишние — без ответа |
 
 Служба не стартует без `INTERNAL_SECRET` длиной от 32 символов. Шлюз передаёт ядру адрес клиента и для
 сигналинга (`X-Real-IP` в `forward_auth`) и срезает у запросов снаружи `X-Service-Secret` и
@@ -463,12 +436,12 @@ LiveKit — `bash scripts/turn-relay-check.sh` (одноразовый конт�
 
 ## Поддержка
 
-Форма «Помощи» (`/support` и окно «?» в приложении, E13) кладёт обращение в таблицу `support_tickets`
-(V11); бот службы раз в 20 секунд забирает недонесённые из очереди ядра (`/internal/support/outbox`) и
-пишет их в чат владельца без разметки. Форма открыта и до пароля сервера и защищена той же задачей
-«не бот», что создание встречи. Адрес не хранится — только его HMAC секретом сервера. Владелец видит
-обращения на странице «Активность» → «Обращения» (вход `ADMIN_PASSWORD`) и ведёт их статус: новое, в работе,
-решено; там же видно, донёс ли бот обращение до Telegram.
+Форма «Помощи» (`/support` и окно «?» в приложении, E13) кладёт обращение в таблицу `support_tickets` (V11);
+бот Cord (служба `cord-telegram`) раз в 20 секунд забирает недонесённые из очереди ядра
+(`/internal/support/outbox`) и пишет их в чат владельца без разметки. Форма открыта и до пароля сервера и
+защищена той же задачей «не бот», что создание встречи. Адрес не хранится — только его HMAC секретом сервера.
+Владелец видит обращения на странице «Активность» → «Обращения» (вход `ADMIN_PASSWORD`) и ведёт их статус:
+новое, в работе, решено; там же видно, донёс ли бот обращение до Telegram.
 
 | Ключ | Переменная | По умолчанию | Что делает |
 | --- | --- | --- | --- |
@@ -479,7 +452,7 @@ LiveKit — `bash scripts/turn-relay-check.sh` (одноразовый конт�
 | `stream.support.retention` | `SUPPORT_RETENTION` | `6 months` | сколько хранится обращение: в нём может быть контакт человека |
 
 Номер чата: для лички — свой номер у @userinfobot (и один раз написать боту Cord `/start`, иначе Telegram не даст
-ему писать первым); для группы — номер группы, бот должен в ней состоять. Без бота (`CORD_MEET_TELEGRAM_BOT_TOKEN`
+ему писать первым); для группы — номер группы, бот должен в ней состоять. Без бота (`CORD_ONLINE_TELEGRAM_BOT_TOKEN`
 пуст) очередь копится в базе.
 
 ## Наблюдаемость
@@ -527,7 +500,7 @@ docker compose up -d --force-recreate livekit
 | `LIVEKIT_METRICS_PASSWORD` | `--monitoring` | пароль метрик LiveKit (порт 6789 слушает 0.0.0.0, как сигналинг; без пароля блока `prometheus` в `livekit.json` нет вовсе) |
 | `GRAFANA_PASSWORD` | `--monitoring` | пароль `admin` в Grafana; без него Grafana не стартует |
 | `METRICS_RETENTION` | владелец | срок рядов VictoriaMetrics: `90d` (по умолчанию), `6M`, `1y` |
-| `ALERT_TELEGRAM_BOT_TOKEN` | владелец, `.local/alerts.env` | отдельный бот оповещений (файл вне git, права 600); без него — бот Cord из `.local/telegram.env` |
+| `ALERT_TELEGRAM_BOT_TOKEN` | владелец, `.local/alerts.env` | отдельный бот оповещений (файл вне git, права 600); без него оповещения видны только в Grafana — бот Cord им не запасной |
 | `ALERT_TELEGRAM_CHAT_ID` | владелец, `.env` или `.local/alerts.env` | чат для оповещений; найти и записать: владелец нажимает «Запустить» у бота, затем `node scripts/alerts-chat.mjs`; проверка — `node scripts/alerts-chat.mjs --test` |
 | `FLEET_DIGEST_HOUR` | владелец, `.local/fleet.env` | час (по поясу аналитики, по умолчанию `9`), когда пульт шлёт тем же ботом итоги вчерашнего дня продукта: люди, собеседники, разговоры, вход, ошибки, роботы; пусто — не слать. Тем же ботом пульт сообщает о неудавшейся задаче |
 | `HEALTHCHECKS_URL` | владелец | адрес проверки Healthchecks.io: вечный алерт `Watchdog` пингует его раз в минуту — о смерти самой машины скажет он |
@@ -627,9 +600,6 @@ docker compose exec -T postgres psql -U streaming -d streaming -c "
     AND last_seen_at < (extract(epoch from now()) - 6*86400) * 1000
   ORDER BY last_seen_at"
 ```
-
-Привязка Telegram-чата к удалённой встрече не запирает чат: бот забывает её и заводит новую
-комнату при следующем `/meet`.
 
 ### Суточная уборка
 

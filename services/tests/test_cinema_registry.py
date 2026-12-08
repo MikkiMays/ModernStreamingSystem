@@ -432,7 +432,7 @@ class RouteTests(unittest.TestCase):
         with patch.dict(os.environ, setting):
             if platforms is None:
                 os.environ.pop("CINEMA_PROVIDERS", None)
-            app = create_app(Path(root.name), self.core, telegram_enabled=False)
+            app = create_app(Path(root.name), self.core)
         self.addCleanup(app.state.store.db.close)
         self.app = app
         # Проверка страны ivi спрашивает клиентом самой площадки (`Net.client_for("ivi")`). В тестах сети

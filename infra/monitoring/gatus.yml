@@ -49,6 +49,15 @@ endpoints:
     conditions:
       - '[STATUS] == 200'
 
+  # Бот Telegram (`cord-telegram`): `/health` отвечает 503, пока служба не достаёт до своей базы, — опрос тогда
+  # стоит, и ни проверяющие, ни обращения поддержки до владельца не доходят.
+  - name: Telegram
+    group: внутри
+    url: http://127.0.0.1:18400/health
+    interval: 30s
+    conditions:
+      - '[STATUS] == 200'
+
   - name: SFU по TCP
     group: внутри
     url: tcp://127.0.0.1:7881

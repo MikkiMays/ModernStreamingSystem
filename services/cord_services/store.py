@@ -79,6 +79,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA busy_timeout=5000")
+        # `bindings` и `telegram_links` — таблицы прежнего бота `cord_meet_bot` (снят 08.12.2026, бот Cord теперь —
+        # служба `cord-telegram`). Код их больше не читает и не пишет, а данные остаются как были: таблицы не
+        # удаляются. `claims` — коды входа Яндекса (`yandex.py`).
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS music(room_id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS bindings(scope TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -239,75 +242,6 @@ class Store:
         self.db.execute(
             "INSERT INTO receipts VALUES (?,?,?,?) ON CONFLICT(scope,command_id) DO UPDATE SET body=excluded.body, expires_at=excluded.expires_at",
             (scope, command_id, json.dumps(value), now() + 86400000),
-        )
-
-    def binding(self, scope: str) -> dict | None:
-        row = self.db.execute(
-            "SELECT body FROM bindings WHERE scope=?", (scope,)
-        ).fetchone()
-        return json.loads(row[0]) if row else None
-
-    def bind(self, scope: str, value: dict):
-        self.db.execute(
-            "INSERT INTO bindings VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET body=excluded.body",
-            (scope, json.dumps(value)),
-        )
-
-    def unbind(self, scope: str):
-        self.db.execute("DELETE FROM bindings WHERE scope=?", (scope,))
-
-    # Привязки Mini App (E09): номер из кнопки `startapp` → беседа и встреча. Отозванная остаётся
-    # строкой с `revoked_at`: старая кнопка тогда отвечает «привязка снята», а не «не найдено».
-    def put_telegram_link(self, link_id: str, scope: str, room_id: str, body: dict):
-        self.db.execute(
-            "INSERT INTO telegram_links(id,scope,room_id,body,created_at) VALUES (?,?,?,?,?)",
-            (link_id, scope, room_id, json.dumps(body, ensure_ascii=False), now()),
-        )
-
-    def update_telegram_link(self, link_id: str, body: dict):
-        self.db.execute(
-            "UPDATE telegram_links SET body=? WHERE id=?",
-            (json.dumps(body, ensure_ascii=False), link_id),
-        )
-
-    def _links(self, where: str, args: tuple) -> list[dict]:
-        rows = self.db.execute(
-            "SELECT id,scope,room_id,body,created_at,revoked_at FROM telegram_links WHERE "
-            + where
-            + " ORDER BY created_at",
-            args,
-        ).fetchall()
-        return [
-            {
-                **json.loads(body),
-                "id": link_id,
-                "scope": scope,
-                "roomId": room_id,
-                "createdAt": created_at,
-                "revokedAt": revoked_at,
-            }
-            for link_id, scope, room_id, body, created_at, revoked_at in rows
-        ]
-
-    def telegram_link(self, link_id: str) -> dict | None:
-        found = self._links("id=?", (link_id,))
-        return found[0] if found else None
-
-    def active_telegram_link(self, scope: str) -> dict | None:
-        found = self._links("scope=? AND revoked_at IS NULL", (scope,))
-        return found[-1] if found else None
-
-    def room_telegram_links(self, room_id: str) -> list[dict]:
-        return self._links("room_id=? AND revoked_at IS NULL", (room_id,))
-
-    def chat_telegram_links(self, chat_id) -> list[dict]:
-        """Действующие привязки беседы во всех её темах (`scope` = `<чат>:<тема>`)."""
-        return self._links("scope LIKE ? AND revoked_at IS NULL", (f"{int(chat_id)}:%",))
-
-    def revoke_telegram_link(self, link_id: str):
-        self.db.execute(
-            "UPDATE telegram_links SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
-            (now(), link_id),
         )
 
     def claim(self, token: str) -> dict | None:

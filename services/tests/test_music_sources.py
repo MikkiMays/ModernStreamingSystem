@@ -621,16 +621,18 @@ class CatalogTests(Fixture):
         response = await self.client.get("/api/v1/services/catalog")
         self.assertEqual(
             response.json()["sources"],
-            ["upload", "telegram", "yandex", "youtube", "soundcloud"],
+            ["upload", "yandex", "youtube", "soundcloud"],
         )
         await self.client.aclose()
         await self.music.close()
         await self.app.state.yandex.http.aclose()
         self.store.db.close()
+        # `telegram` — источник прежнего бота (снят): в старом `.env` он мог остаться
+        # и теперь значит то же, что `nonsense`.
         with patch.dict(
-            "os.environ", {"MUSIC_SOURCES": "soundcloud, upload, nonsense"}
+            "os.environ", {"MUSIC_SOURCES": "soundcloud, upload, telegram, nonsense"}
         ):
-            self.app = create_app(self.root, self.core, telegram_enabled=False)
+            self.app = create_app(self.root, self.core)
         self.store = self.app.state.store
         self.music = self.app.state.music
         self.client = httpx.AsyncClient(

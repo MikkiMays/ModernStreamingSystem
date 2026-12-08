@@ -973,7 +973,7 @@ class RouteTests(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.core = Core("http://core.test", "internal-test")
         self.core.member = AsyncMock(return_value=({"id": ROOM}, {"id": "member"}))
-        app = create_app(Path(root.name), self.core, telegram_enabled=False)
+        app = create_app(Path(root.name), self.core)
         self.addCleanup(app.state.store.db.close)
         app.state.cinema.net._clients["ivi"] = self._whoami()
         return TestClient(app, headers={"Authorization": "Bearer member.secret"})
