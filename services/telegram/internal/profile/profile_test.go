@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image/jpeg"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,9 @@ const (
 const rateLimited = `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 3600",` +
 	`"parameters":{"retry_after":3600}}`
 
+// badRequest — постоянный отказ одного запроса: повтор тех же параметров ответит так же.
+const badRequest = `{"ok":false,"error_code":400,"description":"Bad Request: unsupported setting"}`
+
 // call — запрос, дошедший до фальшивого Bot API: метод, параметры (JSON-тело или поля multipart) и файлы multipart.
 type call struct {
 	method string
@@ -48,7 +52,8 @@ func (c call) String() string {
 	return c.method
 }
 
-// harness — фальшивый Bot API и тестовая база. Методы из refuse отвечают отказом (код 429); прочие — `true`.
+// harness — фальшивый Bot API и тестовая база. Методы из refuse отвечают этим отказом (код HTTP — его error_code);
+// прочие — `true`.
 type harness struct {
 	t   *testing.T
 	st  *store.Store
@@ -110,7 +115,14 @@ func (h *harness) serve(w http.ResponseWriter, r *http.Request) {
 	refusal := h.refuse[got.method]
 	h.mu.Unlock()
 	if refusal != "" {
-		w.WriteHeader(http.StatusTooManyRequests)
+		// Код HTTP — как error_code отказа: так отвечает Telegram.
+		var code struct {
+			ErrorCode int `json:"error_code"`
+		}
+		if err := json.Unmarshal([]byte(refusal), &code); err != nil || code.ErrorCode == 0 {
+			h.t.Errorf("%s: в отказе нет error_code: %s", got.method, refusal)
+		}
+		w.WriteHeader(code.ErrorCode)
 		_, _ = io.WriteString(w, refusal)
 		return
 	}
@@ -280,6 +292,52 @@ func TestRateLimitedStopsTheRound(t *testing.T) {
 	}
 	if _, stamped := h.stamps()["setMyName"]; stamped {
 		t.Fatal("отказанный setMyName отмечен — следующий круг его не повторит")
+	}
+}
+
+func TestPermanentRefusalSkipsOnlyThatRequest(t *testing.T) {
+	// Telegram стабильно отвечает 400 на setMySettings: пропускается только он — фото и всё после него уходят и
+	// отмечаются, иначе каждый час круг обрывался бы на том же месте и до фото не доходил никогда. Apply возвращает
+	// ошибку (повтор через час), в журнале — метод, ключ и отказ, без параметров запроса.
+	var journal bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&journal, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	h := newHarness(t)
+	h.refuse["setMySettings"] = badRequest
+	err := Apply(t.Context(), h.api, h.st, Desired(miniApp))
+	if err == nil || !strings.Contains(err.Error(), "часть оформления не принята") ||
+		!strings.Contains(err.Error(), "setMySettings") {
+		t.Fatalf("Apply при 400 на setMySettings = %v, ждали ошибку «часть оформления не принята: setMySettings»", err)
+	}
+	if got := names(h.take()); !slices.Equal(got, round) {
+		t.Fatalf("круг с 400 на setMySettings: %v\nждали все 11: %v", got, round)
+	}
+	stamps := h.stamps()
+	if _, stamped := stamps["setMySettings"]; stamped {
+		t.Fatal("отказанный setMySettings отмечен — следующий круг его не повторит")
+	}
+	if _, stamped := stamps["setMyProfilePhoto"]; !stamped || len(stamps) != len(round)-1 {
+		t.Fatalf("после 400 на setMySettings отметки %v, ждали все, кроме setMySettings", stamps)
+	}
+	logged := journal.String()
+	for _, want := range []string{`"method":"setMySettings"`, `"key":"setMySettings"`, `"code":400`,
+		"Bad Request: unsupported setting"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("в журнале нет %s:\n%s", want, logged)
+		}
+	}
+	if strings.Contains(logged, "can_join_groups") || strings.Contains(logged, "supports_guest_queries") {
+		t.Errorf("в журнал попали параметры запроса:\n%s", logged)
+	}
+
+	delete(h.refuse, "setMySettings")
+	if err := Apply(t.Context(), h.api, h.st, Desired(miniApp)); err != nil {
+		t.Fatalf("Apply после снятия отказа: %v", err)
+	}
+	if got := names(h.take()); !slices.Equal(got, []string{"setMySettings"}) {
+		t.Fatalf("второй круг: %v, ждали только setMySettings", got)
 	}
 }
 

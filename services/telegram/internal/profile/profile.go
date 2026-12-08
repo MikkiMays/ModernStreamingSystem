@@ -5,7 +5,8 @@
 // отвечает 429 с ожиданием в часы, а каждое `setMyProfilePhoto` добавляет фото в историю профиля бота. Поэтому у
 // каждого запроса своя отметка в `bot_state['profile']` — ключ запроса (метод и язык) → SHA-256 канонического JSON
 // его параметров и SHA-256 его файлов: правка описания не перезаливает фото, а перезапуск службы не шлёт ничего.
-// Отказ Telegram обрывает круг; отметки уже прошедших запросов сохранены, отказанный уйдёт в следующем круге.
+// Отказ одного запроса (4xx, кроме 429: повтор ответит так же) пропускает только его — запросы после него уходят;
+// 429, 5xx и сбой сети обрывают круг. Отметки прошедших запросов сохранены, отказанный уйдёт в следующем круге.
 package profile
 
 import (
@@ -15,9 +16,13 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
@@ -114,9 +119,10 @@ func Desired(miniAppURL string) []Request {
 }
 
 // Apply шлёт в Telegram запросы reqs, отметки которых в базе нет или устарели, по порядку, и отмечает каждый удачный
-// сразу. Первый отказ (в том числе 429 — *botapi.Error в цепочке ошибки с RetryAfter) обрывает круг. Отметки
-// запросов, которых в reqs больше нет, забываются: вернись такой запрос — он уйдёт снова, а не будет пропущен по
-// старой отметке.
+// сразу. Отказ 4xx, кроме 429, — дело одного запроса: он без отметки, в журнале, круг идёт дальше, а в конце Apply
+// возвращает ошибку «часть оформления не принята». 429 (*botapi.Error в цепочке ошибки с RetryAfter), 5xx, сбой сети
+// и отмена обрывают круг. Отметки запросов, которых в reqs больше нет, забываются: вернись такой запрос — он уйдёт
+// снова, а не будет пропущен по старой отметке.
 func Apply(ctx context.Context, api *botapi.Client, st *store.Store, reqs []Request) error {
 	type planned struct {
 		Request
@@ -150,19 +156,42 @@ func Apply(ctx context.Context, api *botapi.Client, st *store.Store, reqs []Requ
 			return err
 		}
 	}
+	var refused []string
 	for _, p := range plan {
 		if applied[p.key] == p.stamp {
 			continue
 		}
 		if err := send(ctx, api, p.Request); err != nil {
-			return fmt.Errorf("оформление: %w", err)
+			refusal, rejected := permanent(err)
+			if !rejected {
+				return fmt.Errorf("оформление: %w", err)
+			}
+			// Параметры запроса в журнал не идут: метода, ключа и отказа хватает, чтобы найти, что поправить.
+			slog.WarnContext(ctx, "оформление бота: Telegram не принял запрос, он пропущен до следующего круга",
+				"method", p.Method, "key", p.key, "code", refusal.Code, "description", refusal.Description)
+			refused = append(refused, p.key)
+			continue
 		}
 		applied[p.key] = p.stamp
 		if err := save(ctx, st, applied); err != nil {
 			return err
 		}
 	}
+	if len(refused) > 0 {
+		return fmt.Errorf("оформление: часть оформления не принята: %s", strings.Join(refused, ", "))
+	}
 	return nil
+}
+
+// permanent — отказ ли это одного запроса: Bot API ответил 4xx, кроме 429. Повтор тех же параметров ответит так же,
+// и обрыв круга на нём не дал бы уйти запросам после него никогда. 429, 5xx, сеть и отмена — общие для всего круга.
+func permanent(err error) (*botapi.Error, bool) {
+	var refusal *botapi.Error
+	if !errors.As(err, &refusal) {
+		return nil, false
+	}
+	code := refusal.Code
+	return refusal, code >= 400 && code <= 499 && code != http.StatusTooManyRequests
 }
 
 // save записывает отметки. Отметка удачного запроса пишется и при остановке службы (свой срок, без отмены): иначе
