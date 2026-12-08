@@ -26,7 +26,8 @@
 - Переменные службы: `CORD_ONLINE_TELEGRAM_BOT_TOKEN` (из `.local/telegram-online.env`), `DATABASE_URL`,
   `DATABASE_USER`, `DATABASE_PASSWORD`, `INTERNAL_SECRET` (из `.env`), `CORE_URL` (умолч. `http://127.0.0.1:8080`),
   `TELEGRAM_LISTEN` (умолч. `127.0.0.1:18400`), `TELEGRAM_API_URL` (умолч. `https://api.telegram.org`),
-  `TELEGRAM_MINIAPP_URL` (умолч. `https://cord.online/tg`), `TELEGRAM_TESTERS` (через запятую, умолч. `<номер владельца>`),
+  `TELEGRAM_MINIAPP_URL` (умолч. `https://cord.online/tg`), `TELEGRAM_TESTERS` (через запятую, умолч. пусто — значение только в `.local/telegram-online.env`: номера людей не
+  попадают в публичный репозиторий),
   `TELEGRAM_PUBLIC` (умолч. `false`; «да» — только `1/true/yes/on`).
 - Схема `telegram`; применённую миграцию не править — только новые файлы.
 - Длинный опрос — один процесс; `allowed_updates`: `["message","my_chat_member","callback_query"]`, `timeout` 50 с.
@@ -72,7 +73,7 @@
   `DB{Host:"127.0.0.1",Port:5432,Name:"streaming",User:"streaming",Password:"p"}`;
   `TestPlainPostgresAddress`: `postgres://u:pw@db:6543/x?sslmode=disable` → `Host:"db",Port:6543,Name:"x",User:"u",Password:"pw"`;
   `TestDefaults`: пустое окружение кроме обязательных → `Listen=="127.0.0.1:18400"`, `CoreURL=="http://127.0.0.1:8080"`,
-  `MiniAppURL=="https://cord.online/tg"`, `Testers=={<номер владельца>:true}`, `Public==false`;
+  `MiniAppURL=="https://cord.online/tg"`, `len(Testers)==0`, `Public==false`;
   `TestPublicOnlyOnExplicitYes`: `"yes"→true`, `"0"`, `"нет"`, `""` → false;
   `TestTesters`: `" 1, 2 ,x"` → ошибка «TELEGRAM_TESTERS: не число»;
   `TestMissingRequired`: без `DATABASE_URL` или `INTERNAL_SECRET` → ошибка с именем переменной; без токена — **не**
@@ -128,15 +129,16 @@
   `(*Store).Ready(ctx) error` (ping); `(*Store).State(ctx, key string, out any) (bool, error)`,
   `(*Store).SetState(ctx, key string, v any) error` (jsonb);
   `(*Store).Offset(ctx) (int64, error)`, `(*Store).Handled(ctx, updateID int64) (bool, error)`,
-  `(*Store).MarkHandled(ctx, updateID int64) error` — пишет `update_id` и сдвигает смещение на `update_id+1` в одной
-  транзакции; `(*Store).PruneHandled(ctx, before time.Time) error`.
+  `(*Store).MarkHandled(ctx, updateID int64) (bool, error)` — в одной транзакции пишет `update_id` и сдвигает смещение на
+  `update_id+1`; `false` — уже был (опрос его пропускает). Опрос отмечает обновление **до** обработки (Ruling 2 журнала:
+  лучше потерять одно при сбое, чем отправить ответ дважды); `(*Store).PruneHandled(ctx, before time.Time) error`.
 - `0001_init.sql`: `bot_state(key text primary key, value jsonb not null, updated_at timestamptz not null default now())`;
   `handled_updates(update_id bigint primary key, handled_at timestamptz not null default now())`.
 
 - [ ] **Step 1: Тесты** (с `TELEGRAM_TEST_DATABASE_URL`, иначе `t.Skip`): `TestMigrateTwiceIsNoop`;
   `TestTwoMigratorsAtOnce` (две горутины `Migrate` — обе без ошибки, версия 1 одна);
-  `TestStateRoundTrip`; `TestMarkHandledMovesOffset` (`MarkHandled(41)` → `Offset()==42`, `Handled(41)==true`,
-  `MarkHandled(40)` не уменьшает смещение); `TestHealthWhenDatabaseDown` (`Open` на закрытый порт → служба не падает:
+  `TestStateRoundTrip`; `TestMarkHandledMovesOffset` (`MarkHandled(41)` → `true`, `Offset()==42`, `Handled(41)==true`; повтор
+  `MarkHandled(41)` → `false`; `MarkHandled(40)` не уменьшает смещение); `TestHealthWhenDatabaseDown` (`Open` на закрытый порт → служба не падает:
   `Ready` — ошибка; `/health` из задачи 1 с этим `Store` → 503 `reason:"база"`).
 - [ ] **Step 2:** FAIL. **Step 3:** реализовать; в `main.go` — подключение с повтором раз в 5 с до успеха, `/health`
   смотрит `Ready`.
@@ -185,8 +187,8 @@
 
 - [ ] **Step 1: Тесты** (фальшивый Bot API на httptest + тестовая база): `TestHandlesEachUpdateOnce` (выдача
   `[{update_id:5},{6}]` → обработчик вызван для 5 и 6 по разу, следующий `getUpdates` с `offset:7`);
-  `TestCrashBetweenHandleAndMark` (обработчик отметил `5` в базе, затем процесс «упал» до сдвига — заново получив `5`,
-  опрос его не вызывает: `Handled(5)` проверяется до вызова); `TestConflictWaitsAndRetries` (первый ответ
+  `TestNoSecondRunAfterCrash` (опрос отметил `5` и «упал» посреди обработчика — заново получив `5` после перезапуска,
+  обработчик не вызывается: отметка идёт до вызова); `TestConflictWaitsAndRetries` (первый ответ
   `409 Conflict: terminated by other getUpdates request` → пауза ≥ 5 с по часам теста, затем обычный круг, процесс
   жив); `TestHandlerErrorDoesNotStopPolling` (обработчик вернул ошибку на 5 → 5 отмечен обработанным, журнал без
   текста сообщения, 6 обработан); `TestWebhookSetBlocksPolling`.
@@ -206,8 +208,10 @@
 **Interfaces:**
 - Consumes: `botapi.Client.Call/Upload`, `store.State/SetState`.
 - Produces: `profile.Desired(miniAppURL string) []profile.Request` (`type Request struct{ Method string; Params any; Files map[string]botapi.File }`);
-  `profile.Apply(ctx, api, st, reqs) error` — отметка `bot_state['profile']` = SHA-256 канонического JSON запросов
-  (байты фото — их SHA-256); совпала — ничего не шлёт; любой отказ — выход без отметки.
+  `profile.Apply(ctx, api, st, reqs) error` — отметки **по каждому запросу**: `bot_state['profile']` — словарь
+  «ключ запроса (метод + язык) → SHA-256 канонического JSON его параметров (байты фото — их SHA-256)»; шлются только
+  изменившиеся (правка текста не перезаливает фото — Telegram копит историю фото); отказ — выход, отметки уже
+  прошедших запросов сохраняются.
 
 Запросы (в этом порядке, тексты — точно):
 1. `setMyName {name:"Cord"}`.
@@ -227,9 +231,10 @@
    supports_guest_queries:false}`.
 8. `setMyProfilePhoto` (multipart: `photo={"type":"static","photo":"attach://avatar"}`, файл `avatar` = `avatar.jpg`).
 
-- [ ] **Step 1: Тесты** (фальшивый Bot API + база): `TestAppliesOnceThenSkips` (первый `Apply` — 10 вызовов, второй —
-  0); `TestChangedTextReapplies`; `TestRateLimitedLeavesNoStamp` (`setMyName` → 429 `retry_after 3600` → `Apply`
-  возвращает ошибку, `bot_state['profile']` нет, последующие методы этого круга не вызваны);
+- [ ] **Step 1: Тесты** (фальшивый Bot API + база): `TestAppliesOnceThenSkips` (первый `Apply` — 11 вызовов, второй —
+  0); `TestChangedTextReappliesOnlyIt` (сменили `D_RU` → ровно один вызов `setMyDescription` с `language_code:"ru"`,
+  `setMyProfilePhoto` не вызван); `TestRateLimitedStopsTheRound` (`setMyName` → 429 `retry_after 3600` → `Apply`
+  возвращает ошибку, отметки `setMyName` нет, последующие методы этого круга не вызваны);
   `TestAvatarIsJPEG640` (встроенный файл начинается с `FF D8 FF`, размер 640×640 через `image/jpeg.DecodeConfig`);
   `TestDescriptionsFitLimits` (описания ≤ 512, короткие ≤ 120 рун).
 - [ ] **Step 2:** FAIL. **Step 3:** реализовать; в `main.go` — `Apply`, при ошибке повтор не раньше чем через час
@@ -356,7 +361,7 @@
 - Modify: `infra/monitoring` — цель сбора `127.0.0.1:18400` (если сборщик перечисляет цели явно).
 - Modify: `backlog/OWNER-ACTIONS.md` — пункты §12 спеки (главный Mini App и заставка, взгляд на эмодзи, Login Widget к
   шагу 6); `backlog/journal/2026-12-08-telegram-step1.md` — журнал шага.
-- Вне репозитория (при выкатке): `.env` — `SUPPORT_TELEGRAM_CHAT_ID=<номер владельца>` (ядро читает
+- Вне репозитория (при выкатке): `.env` — `SUPPORT_TELEGRAM_CHAT_ID=<Telegram id владельца>`; `.local/telegram-online.env` — `TELEGRAM_TESTERS=<он же>` (ядро читает
   `stream.support.notify-telegram-chat`).
 
 - [ ] **Step 1:** `docker compose config -q` — без ошибок; `docker compose build telegram` — успешно.

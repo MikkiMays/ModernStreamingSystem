@@ -54,7 +54,7 @@
   репозитория, кодеки не трогать, применённые миграции не править, документы по-русски.
 - GitHub заблокирован: коммиты локальные, образы собираются здесь (Go-бинарник лёгкий).
 - **Стенда нет** (`callcord.ru` выведен 08.12): всё строится на продукте. До запуска бот работает только в беседах,
-  куда его добавили проверяющие (`TELEGRAM_TESTERS`, первый — владелец, Telegram id <номер владельца>); из прочих вежливо
+  куда его добавили проверяющие (`TELEGRAM_TESTERS` в `.local/telegram-online.env`, первый — владелец); из прочих вежливо
   выходит («Cord в Telegram скоро»). Запуск — `TELEGRAM_PUBLIC=true`.
 - Защита по источнику (10.2): Mini App — один документ на `https://cord.online`; CSP `script-src 'self'` (SDK `@tma.js`
   в бандле); `/tg` — единственный путь с `frame-ancestors https://web.telegram.org`; картинки Telegram (аватарки,
@@ -305,7 +305,7 @@ SameSite=Lax`, только путь `/api/v1/telegram/`. «Выйти» гас�
 `setMyProfilePhoto` (`/opt/assets/cord-bot-avatar.png`), `setMySettings` (группы — да, приватность — вкл.), права по
 умолчанию (`can_pin_messages`, `can_manage_topics`, `can_manage_chat`), одна эфемерная команда, кнопка меню лички.
 Набор эмодзи `cord_by_cord_online_bot` (`/opt/assets/emoji/`, 100×100, `needs_repainting: false`, владелец набора —
-<номер владельца>) — после взгляда владельца; его id — в состояние службы; без него кнопки без иконки.
+владелец (его Telegram id — в `.local/telegram-online.env`, `TELEGRAM_OWNER_ID`)) — после взгляда владельца; его id — в состояние службы; без него кнопки без иконки.
 
 ## 9. Пульт и аналитика
 
