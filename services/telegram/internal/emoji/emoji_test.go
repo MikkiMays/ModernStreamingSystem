@@ -251,7 +251,7 @@ const stickers = `[` +
 	`{"sticker":"attach://new","format":"static","emoji_list":["➕"]},` +
 	`{"sticker":"attach://game","format":"static","emoji_list":["🎲"]},` +
 	`{"sticker":"attach://cinema","format":"static","emoji_list":["🎬"]},` +
-	`{"sticker":"attach://guest","format":"static","emoji_list":["🎟"]},` +
+	`{"sticker":"attach://guest","format":"static","emoji_list":["🎫"]},` +
 	`{"sticker":"attach://music","format":"static","emoji_list":["🎵"]},` +
 	`{"sticker":"attach://topic","format":"static","emoji_list":["#️⃣"]}]`
 
@@ -259,6 +259,24 @@ func TestNamesInOrder(t *testing.T) {
 	want := []string{"cord", "live", "new", "game", "cinema", "guest", "music", "topic"}
 	if !slices.Equal(Names, want) {
 		t.Fatalf("Names = %v, ждали %v: по этому порядку номерам набора даются имена", Names, want)
+	}
+}
+
+func TestEmojiListIsExact(t *testing.T) {
+	// Каждому знаку — один полностью квалифицированный эмодзи, точной строкой: знак с текстовым начертанием по
+	// умолчанию без FE0F (как 🎟 U+1F39F) Telegram может счесть не эмодзи и отвергнуть весь createNewStickerSet.
+	want := []string{"🎥", "🔴", "➕", "🎲", "🎬", "🎫", "🎵", "#️⃣"}
+	if len(emojiList) != len(Names) {
+		t.Fatalf("emoji_list у %d знаков, ждали у %d", len(emojiList), len(Names))
+	}
+	for i, name := range Names {
+		if got := emojiList[name]; len(got) != 1 || got[0] != want[i] {
+			t.Errorf("%s: emoji_list = %q (%+q), ждали [%q] (%+q)", name, got, got, want[i], want[i])
+		}
+	}
+	// #️⃣ — полная форма: «#», FE0F, U+20E3.
+	if want[7] != "#\uFE0F\u20E3" || want[5] != "\U0001F3AB" {
+		t.Fatal("ожидаемые эмодзи в тесте записаны не той формой")
 	}
 }
 

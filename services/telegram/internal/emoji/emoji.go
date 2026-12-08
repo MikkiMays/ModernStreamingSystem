@@ -28,14 +28,15 @@ import (
 var Names = []string{"cord", "live", "new", "game", "cinema", "guest", "music", "topic"}
 
 // emojiList — обычный эмодзи, который Telegram сопоставляет каждому знаку (поиск, подсказки, замена у получателя без
-// Premium).
+// Premium). Только полностью квалифицированные: знак с текстовым начертанием по умолчанию без FE0F (🎟 U+1F39F)
+// Telegram может счесть не эмодзи и отвергнуть весь набор — поэтому у гостя 🎫, а у темы полная форма #️⃣.
 var emojiList = map[string][]string{
 	"cord":   {"🎥"},
 	"live":   {"🔴"},
 	"new":    {"➕"},
 	"game":   {"🎲"},
 	"cinema": {"🎬"},
-	"guest":  {"🎟"},
+	"guest":  {"🎫"},
 	"music":  {"🎵"},
 	"topic":  {"#️⃣"},
 }
