@@ -21,6 +21,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/gate"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
 )
 
 // callWait — срок одного вызова Bot API. Опрос даёт обработчику 10 с (poller.handleWait): прощание и выход
@@ -198,12 +199,10 @@ var (
 	}
 )
 
-// textsFor — тексты на языке Telegram человека (language_code, IETF: `ru`, `en-US`): русский для `ru`, `uk`, `be`,
-// `kk` — по основному подтегу, — прочим английский. Без языка (Telegram шлёт его не всегда) — английский.
+// textsFor — тексты на языке Telegram человека (language_code): русский для `ru`, `uk`, `be`, `kk` (lang.Russian),
+// прочим английский. Без языка (Telegram шлёт его не всегда) — английский.
 func textsFor(languageCode string) texts {
-	primary, _, _ := strings.Cut(strings.ToLower(languageCode), "-")
-	switch primary {
-	case "ru", "uk", "be", "kk":
+	if lang.Russian(languageCode, false) {
 		return russian
 	}
 	return english

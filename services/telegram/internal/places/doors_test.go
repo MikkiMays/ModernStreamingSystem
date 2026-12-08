@@ -1,0 +1,517 @@
+package places
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
+)
+
+const (
+	token = "123:SECRET-token"
+	bot   = "cord_online_bot"
+	// groupID, chatTitle, topicName — беседа и тема с дверью. Названия — чтобы проверить, что они не уходят ни в
+	// журнал, ни в текст ошибки.
+	groupID   int64 = -1001234567890
+	chatTitle       = "Тайная беседа"
+	topicName       = "ДОТА"
+	// cordIcon — номер эмодзи Cord из набора (вымышленный); doorID — номер сообщения двери, что отвечает Telegram.
+	cordIcon       = "5368324170671202286"
+	doorID   int64 = 42
+	// placeID — номер места вида `p` + 22 знака base64url: `-` и `_` в ссылке остаются как есть.
+	placeID = "p0123456789abcdefABCD-_"
+)
+
+// Тексты двери — дословно из плана (задача 3).
+const (
+	chatRU  = "Cord — встречи, игры и кино этой беседы прямо в Telegram. Кнопка ниже открывает Cord на весь экран."
+	topicRU = "Cord — встречи, игры и кино темы «ДОТА» прямо в Telegram. Кнопка ниже открывает Cord на весь " +
+		"экран."
+	chatEN = "Cord — meetings, games and movies for this chat right in Telegram. The button below opens Cord full " +
+		"screen."
+	topicEN = "Cord — meetings, games and movies for the “ДОТА” topic right in Telegram. The button below opens " +
+		"Cord full screen."
+	hintRU = "\n\nЧтобы кнопка всегда была под рукой, сделайте бота администратором с правом закреплять сообщения."
+	hintEN = "\n\nTo keep the button at hand, make the bot an admin allowed to pin messages."
+)
+
+func TestDoorTextsExact(t *testing.T) {
+	for _, c := range []struct {
+		language, topic string
+		canPin          bool
+		want            string
+	}{
+		{"ru", "", true, chatRU},
+		{"ru", topicName, true, topicRU},
+		{"en", "", true, chatEN},
+		{"en", topicName, true, topicEN},
+		{"ru", "", false, chatRU + hintRU},
+		{"ru", topicName, false, topicRU + hintRU},
+		{"en", "", false, chatEN + hintEN},
+		{"en", topicName, false, topicEN + hintEN},
+		// Язык — как у роутера: соседние — русский, прочие — английский; языка нет — русский.
+		{"ru-RU", "", true, chatRU},
+		{"uk", "", true, chatRU},
+		{"be", "", true, chatRU},
+		{"kk", "", true, chatRU},
+		{"de", "", true, chatEN},
+		{"en-US", "", false, chatEN + hintEN},
+		{"", "", true, chatRU},
+		{"", topicName, false, topicRU + hintRU},
+	} {
+		if got := DoorText(c.language, c.topic, c.canPin); got != c.want {
+			t.Errorf("DoorText(%q, %q, %v):\n%q\nждали:\n%q", c.language, c.topic, c.canPin, got, c.want)
+		}
+	}
+}
+
+func TestDoorButtonExactJSON(t *testing.T) {
+	link := StartURL(bot, placeID)
+	if want := "https://t.me/cord_online_bot?startapp=" + placeID + "&mode=fullscreen"; link != want {
+		t.Fatalf("StartURL = %q, ждали %q", link, want)
+	}
+	// Порядок полей — как уходит в Telegram; `&` — как есть (клиент шлёт его как &, Telegram читает то же).
+	for _, c := range []struct {
+		language, icon, want string
+	}{
+		{"ru", "123", `{"text":"Открыть Cord","url":"` + link + `","style":"primary","icon_custom_emoji_id":"123"}`},
+		{"ru", "", `{"text":"Открыть Cord","url":"` + link + `","style":"primary"}`},
+		{"en", "123", `{"text":"Open Cord","url":"` + link + `","style":"primary","icon_custom_emoji_id":"123"}`},
+		{"de", "", `{"text":"Open Cord","url":"` + link + `","style":"primary"}`},
+		{"", "", `{"text":"Открыть Cord","url":"` + link + `","style":"primary"}`},
+	} {
+		if got := compact(DoorButton(c.language, link, c.icon)); got != c.want {
+			t.Errorf("DoorButton(%q, …, %q):\n%s\nждали:\n%s", c.language, c.icon, got, c.want)
+		}
+	}
+}
+
+func TestBotUsername(t *testing.T) {
+	if got := New(nil, nil, bot, nil).BotUsername(); got != bot {
+		t.Fatalf("BotUsername = %q, ждали %q", got, bot)
+	}
+}
+
+func TestDoorPinnedWhenAllowed(t *testing.T) {
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon, "live": "999"})
+	chat := tg.chat(groupID, "administrator", true)
+	place := tg.place(groupID, 0)
+
+	if err := tg.service.postDoor(t.Context(), chat, place, "ru"); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	want := []string{sendDoor(groupID, 0, place.ID, chatRU, "Открыть Cord", cordIcon), pin(groupID, doorID)}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(place.ID, doorID, true)
+}
+
+func TestDoorHintWithoutPinRight(t *testing.T) {
+	tg := newTelegram(t)
+	// Набора эмодзи нет (TELEGRAM_OWNER_ID пуст): кнопка без иконки.
+	for i, c := range []struct {
+		botStatus string
+		canPin    bool
+		language  string
+		text      string
+		button    string
+	}{
+		{"member", false, "ru", chatRU + hintRU, "Открыть Cord"},
+		{"administrator", false, "en", chatEN + hintEN, "Open Cord"},
+		// Право закрепа без админства — устаревшая отметка: закреп только у администратора.
+		{"member", true, "", chatRU + hintRU, "Открыть Cord"},
+	} {
+		chatID := groupID - int64(i)
+		chat := tg.chat(chatID, c.botStatus, c.canPin)
+		place := tg.place(chatID, 0)
+		if err := tg.service.postDoor(t.Context(), chat, place, c.language); err != nil {
+			t.Fatalf("%s, can_pin %v: postDoor: %v", c.botStatus, c.canPin, err)
+		}
+		want := []string{sendDoor(chatID, 0, place.ID, c.text, c.button, "")}
+		if got := tg.take(); !slices.Equal(got, want) {
+			t.Fatalf("%s, can_pin %v — вызовы:\n%v\nждали (без pinChatMessage):\n%v", c.botStatus, c.canPin,
+				strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		// Фальшивый Telegram нумерует сообщения по порядку: дверь i-й беседы — doorID+i.
+		tg.wantDoor(place.ID, doorID+int64(i), false)
+	}
+}
+
+func TestPinRefusedKeepsDoor(t *testing.T) {
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	refusal := "Bad Request: not enough rights to manage pinned messages in the chat"
+	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"` + refusal + `"}`
+	chat := tg.chat(groupID, "administrator", true)
+	place := tg.place(groupID, 0)
+
+	if err := tg.service.postDoor(t.Context(), chat, place, "ru"); err != nil {
+		t.Fatalf("postDoor: отказ закрепа — не ошибка двери: %v", err)
+	}
+	want := []string{sendDoor(groupID, 0, place.ID, chatRU, "Открыть Cord", cordIcon), pin(groupID, doorID)}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(place.ID, doorID, false)
+	journal := tg.journal.String()
+	if !strings.Contains(journal, `"code":"400"`) {
+		t.Fatalf("в журнале нет кода отказа закрепа: %s", journal)
+	}
+	for _, word := range []string{refusal, chatTitle, strconv.FormatInt(groupID, 10)} {
+		if strings.Contains(journal, word) {
+			t.Fatalf("в журнале %q: %s", word, journal)
+		}
+	}
+}
+
+func TestForumDoorInGeneral(t *testing.T) {
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	chat := tg.chat(groupID, "member", false)
+	chat.IsForum = true
+	if err := tg.st.UpsertChat(t.Context(), chat); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	// Тема с именем в учёте — рядом: дверь General не берёт её имя.
+	tg.topic(groupID, 7, topicName)
+	general := tg.place(groupID, 0)
+
+	if err := tg.service.postDoor(t.Context(), chat, general, "ru"); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	want := []string{sendDoor(groupID, 0, general.ID, chatRU+hintRU, "Открыть Cord", cordIcon)}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("дверь General — без message_thread_id:\n%v\nждали:\n%v", strings.Join(got, "\n"),
+			strings.Join(want, "\n"))
+	}
+	tg.wantDoor(general.ID, doorID, false)
+}
+
+func TestTopicDoorInItsTopic(t *testing.T) {
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	chat := tg.chat(groupID, "administrator", true)
+	chat.IsForum = true
+	if err := tg.st.UpsertChat(t.Context(), chat); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	tg.topic(groupID, 7, topicName)
+	topic := tg.place(groupID, 7)
+	// Тема, имени которой служба ещё не знает (создана до бота), — текст беседы.
+	nameless := tg.place(groupID, 9)
+
+	if err := tg.service.postDoor(t.Context(), chat, topic, "en"); err != nil {
+		t.Fatalf("postDoor темы: %v", err)
+	}
+	if err := tg.service.postDoor(t.Context(), chat, nameless, "ru"); err != nil {
+		t.Fatalf("postDoor темы без имени: %v", err)
+	}
+	want := []string{
+		sendDoor(groupID, 7, topic.ID, topicEN, "Open Cord", cordIcon), pin(groupID, doorID),
+		sendDoor(groupID, 9, nameless.ID, chatRU, "Открыть Cord", cordIcon), pin(groupID, doorID+1),
+	}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("двери тем — с message_thread_id:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(topic.ID, doorID, true)
+	tg.wantDoor(nameless.ID, doorID+1, true)
+}
+
+func TestDoorRefusedIsNotRecorded(t *testing.T) {
+	tg := newTelegram(t)
+	tg.refuse["sendMessage"] = `{"ok":false,"error_code":403,"description":"Forbidden: bot is not a member of the ` +
+		`supergroup chat"}`
+	chat := tg.chat(groupID, "administrator", true)
+	tg.topic(groupID, 7, topicName)
+	place := tg.place(groupID, 7)
+
+	err := tg.service.postDoor(t.Context(), chat, place, "ru")
+	if err == nil {
+		t.Fatal("postDoor: отказ sendMessage — ждали ошибку")
+	}
+	for _, word := range []string{chatTitle, topicName, "Открыть Cord", "встречи", strconv.FormatInt(groupID, 10)} {
+		if strings.Contains(err.Error(), word) {
+			t.Fatalf("в тексте ошибки %q: %v", word, err)
+		}
+	}
+	if got := tg.take(); len(got) != 1 || !strings.HasPrefix(got[0], "sendMessage ") {
+		t.Fatalf("вызовы: %v — ждали только sendMessage, без закрепа", got)
+	}
+	tg.wantDoor(place.ID, 0, false)
+}
+
+func TestPinDoorOnce(t *testing.T) {
+	tg := newTelegram(t)
+	chat := tg.chat(groupID, "administrator", true)
+	place := tg.place(groupID, 0)
+
+	// Двери нет — закреплять нечего.
+	if err := tg.service.pinDoor(t.Context(), chat, place); err != nil {
+		t.Fatalf("pinDoor без двери: %v", err)
+	}
+	if got := tg.take(); len(got) != 0 {
+		t.Fatalf("pinDoor без двери: вызовы %v", got)
+	}
+
+	if err := tg.st.SetDoor(t.Context(), place.ID, doorID, false); err != nil {
+		t.Fatalf("SetDoor: %v", err)
+	}
+	place = tg.reload(place.ID)
+	// Права закрепа нет — не пытаемся.
+	for _, member := range []store.Chat{tg.chat(groupID, "member", false), tg.chat(groupID, "administrator", false)} {
+		if err := tg.service.pinDoor(t.Context(), member, place); err != nil {
+			t.Fatalf("pinDoor без права: %v", err)
+		}
+		if got := tg.take(); len(got) != 0 {
+			t.Fatalf("pinDoor без права (%s): вызовы %v", member.BotStatus, got)
+		}
+	}
+
+	if err := tg.service.pinDoor(t.Context(), chat, place); err != nil {
+		t.Fatalf("pinDoor: %v", err)
+	}
+	if got, want := tg.take(), []string{pin(groupID, doorID)}; !slices.Equal(got, want) {
+		t.Fatalf("вызовы: %v, ждали %v", got, want)
+	}
+	tg.wantDoor(place.ID, doorID, true)
+
+	// Уже закреплена — второго закрепа нет.
+	if err := tg.service.pinDoor(t.Context(), chat, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor второй раз: %v", err)
+	}
+	if got := tg.take(); len(got) != 0 {
+		t.Fatalf("pinDoor закреплённой двери: вызовы %v", got)
+	}
+
+	// Место ушедшее (бота удалили) — его дверь осталась от прошлой жизни: не закрепляем.
+	other := groupID - 1
+	left := tg.chat(other, "administrator", true)
+	gone := tg.place(other, 0)
+	if err := tg.st.SetDoor(t.Context(), gone.ID, doorID, false); err != nil {
+		t.Fatalf("SetDoor: %v", err)
+	}
+	if err := tg.st.MarkChatLeft(t.Context(), other); err != nil {
+		t.Fatalf("MarkChatLeft: %v", err)
+	}
+	if err := tg.service.pinDoor(t.Context(), left, tg.reload(gone.ID)); err != nil {
+		t.Fatalf("pinDoor ушедшего места: %v", err)
+	}
+	if got := tg.take(); len(got) != 0 {
+		t.Fatalf("pinDoor ушедшего места: вызовы %v", got)
+	}
+}
+
+func TestPinDoorRefusedKeepsUnpinned(t *testing.T) {
+	tg := newTelegram(t)
+	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to pin not found"}`
+	chat := tg.chat(groupID, "administrator", true)
+	place := tg.place(groupID, 0)
+	if err := tg.st.SetDoor(t.Context(), place.ID, doorID, false); err != nil {
+		t.Fatalf("SetDoor: %v", err)
+	}
+
+	if err := tg.service.pinDoor(t.Context(), chat, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor: отказ закрепа — не ошибка: %v", err)
+	}
+	if got, want := tg.take(), []string{pin(groupID, doorID)}; !slices.Equal(got, want) {
+		t.Fatalf("вызовы: %v, ждали %v", got, want)
+	}
+	tg.wantDoor(place.ID, doorID, false)
+	if journal := tg.journal.String(); !strings.Contains(journal, `"code":"400"`) ||
+		strings.Contains(journal, "message to pin not found") {
+		t.Fatalf("в журнале — код отказа без текста: %s", journal)
+	}
+}
+
+// telegram — служба мест с фальшивым Bot API, своей базой и журналом в буфере. sendMessage отвечает сообщением с
+// номером doorID, doorID+1, … по порядку; методы из refuse — этим отказом (код HTTP — его error_code); прочие — `true`.
+type telegram struct {
+	t       *testing.T
+	st      *store.Store
+	service *Service
+	journal bytes.Buffer
+
+	mu     sync.Mutex
+	calls  []string
+	sent   int64
+	refuse map[string]string
+}
+
+func newTelegram(t *testing.T) *telegram {
+	t.Helper()
+	tg := &telegram{t: t, refuse: map[string]string{}}
+	st, err := store.Open(t.Context(), storetest.Database(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	tg.st = st
+	server := httptest.NewServer(http.HandlerFunc(tg.serve))
+	t.Cleanup(server.Close)
+	api := botapi.New(server.URL, token, server.Client())
+	tg.service = New(api, st, bot, slog.New(slog.NewJSONHandler(&tg.journal, nil)))
+	return tg
+}
+
+func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
+	if path.Dir(r.URL.Path) != "/bot"+token {
+		http.NotFound(w, r)
+		return
+	}
+	method := path.Base(r.URL.Path)
+	raw, _ := io.ReadAll(r.Body)
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	tg.calls = append(tg.calls, method+" "+canonical(tg.t, raw))
+	if refusal := tg.refuse[method]; refusal != "" {
+		var code struct {
+			ErrorCode int `json:"error_code"`
+		}
+		_ = json.Unmarshal([]byte(refusal), &code)
+		w.WriteHeader(code.ErrorCode)
+		_, _ = io.WriteString(w, refusal)
+		return
+	}
+	if method == "sendMessage" {
+		id := doorID + tg.sent
+		tg.sent++
+		var params struct {
+			ChatID int64 `json:"chat_id"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":`+strconv.FormatInt(id, 10)+`,"date":1,`+
+			`"chat":{"id":`+strconv.FormatInt(params.ChatID, 10)+`,"type":"supergroup"}}}`)
+		return
+	}
+	_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+}
+
+// take — вызовы Bot API с прошлого take: «метод JSON-параметров» с ключами по алфавиту.
+func (tg *telegram) take() []string {
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	calls := tg.calls
+	tg.calls = nil
+	return calls
+}
+
+// icons — номера эмодзи набора в bot_state['emoji'], как их пишет emoji.Ensure.
+func (tg *telegram) icons(ids map[string]string) {
+	tg.t.Helper()
+	if err := tg.st.SetState(tg.t.Context(), "emoji", ids); err != nil {
+		tg.t.Fatalf("SetState emoji: %v", err)
+	}
+}
+
+// chat — беседа в учёте: супергруппа chatID, бот в положении botStatus, право закрепа canPin.
+func (tg *telegram) chat(chatID int64, botStatus string, canPin bool) store.Chat {
+	tg.t.Helper()
+	chat := store.Chat{ID: chatID, Type: "supergroup", Title: chatTitle, Status: store.ChatActive,
+		BotStatus: botStatus, CanPin: canPin}
+	if err := tg.st.UpsertChat(tg.t.Context(), chat); err != nil {
+		tg.t.Fatalf("UpsertChat: %v", err)
+	}
+	return chat
+}
+
+// topic — тема форума с именем name в учёте.
+func (tg *telegram) topic(chatID, threadID int64, name string) {
+	tg.t.Helper()
+	if err := tg.st.UpsertTopic(tg.t.Context(), store.Topic{ChatID: chatID, ThreadID: threadID, Name: name}); err != nil {
+		tg.t.Fatalf("UpsertTopic: %v", err)
+	}
+}
+
+// place — место (беседа, тема), заведённое в учёте.
+func (tg *telegram) place(chatID, threadID int64) store.Place {
+	tg.t.Helper()
+	place, _, err := tg.st.EnsurePlace(tg.t.Context(), chatID, threadID)
+	if err != nil {
+		tg.t.Fatalf("EnsurePlace: %v", err)
+	}
+	return place
+}
+
+// reload — место по номеру из базы.
+func (tg *telegram) reload(id string) store.Place {
+	tg.t.Helper()
+	place, found, err := tg.st.PlaceByID(tg.t.Context(), id)
+	if err != nil || !found {
+		tg.t.Fatalf("PlaceByID: %v, найдено %v", err, found)
+	}
+	return place
+}
+
+// wantDoor — у места в базе дверь messageID (0 — двери нет) и отметка закрепа pinned.
+func (tg *telegram) wantDoor(placeID string, messageID int64, pinned bool) {
+	tg.t.Helper()
+	place := tg.reload(placeID)
+	if place.DoorMessageID != messageID || place.DoorPinned != pinned {
+		tg.t.Fatalf("дверь места: сообщение %d, закреплена %v; ждали %d, %v", place.DoorMessageID, place.DoorPinned,
+			messageID, pinned)
+	}
+}
+
+// sendDoor — ожидаемый sendMessage двери: тема thread (0 — без message_thread_id), текст, одна кнопка-ссылка на место
+// с иконкой icon (пусто — без поля).
+func sendDoor(chatID, thread int64, placeID, text, button, icon string) string {
+	key := map[string]any{"text": button, "url": StartURL(bot, placeID), "style": "primary"}
+	if icon != "" {
+		key["icon_custom_emoji_id"] = icon
+	}
+	params := map[string]any{
+		"chat_id":      chatID,
+		"text":         text,
+		"reply_markup": map[string]any{"inline_keyboard": [][]any{{key}}},
+	}
+	if thread != 0 {
+		params["message_thread_id"] = thread
+	}
+	return "sendMessage " + compact(params)
+}
+
+// pin — ожидаемый pinChatMessage без уведомления.
+func pin(chatID, messageID int64) string {
+	return "pinChatMessage " + `{"chat_id":` + strconv.FormatInt(chatID, 10) + `,"disable_notification":true,` +
+		`"message_id":` + strconv.FormatInt(messageID, 10) + `}`
+}
+
+// canonical — JSON с ключами по алфавиту на всех уровнях: так тело запроса сравнивается строкой.
+func canonical(t *testing.T, raw []byte) string {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		t.Errorf("тело запроса не разобрано: %v", err)
+		return string(raw)
+	}
+	return compact(value)
+}
+
+// compact — JSON без пробелов и без замены `&`, `<`, `>` на \u00XX: так ссылки в ожиданиях читаются как есть.
+func compact(value any) string {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		panic(err)
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
