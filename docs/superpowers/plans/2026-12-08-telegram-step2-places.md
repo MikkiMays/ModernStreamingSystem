@@ -129,6 +129,7 @@ Cord, отвечает на невидимую `/cord` дверью своего
   string`; `places.DoorButton(lang, startURL, iconID string) botapi.InlineKeyboardButton`;
   `(*Service).postDoor(ctx, chat store.Chat, place store.Place, lang string) error` (тема ≠ 0 → `message_thread_id`;
   `CanPin` → `pinChatMessage {disable_notification:true}`; `SetDoor`); `(*Service).pinDoor(ctx, chat, place) error`.
+  `(*Service).BotUsername() string` (Ruling 2: роутер берёт имя бота отсюда).
 - Язык: `ru`, `uk`, `be`, `kk` по основному подтегу → русский, иначе английский (как роутер); неизвестно → русский.
 - Тексты (точно):
   - RU беседа: «Cord — встречи, игры и кино этой беседы прямо в Telegram. Кнопка ниже открывает Cord на весь экран.»
