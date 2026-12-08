@@ -47,10 +47,12 @@ type ChatMemberUpdated struct {
 	NewChatMember ChatMember `json:"new_chat_member"`
 }
 
-// ChatMember — участник беседы; службе хватает статуса: `creator`, `administrator`, `member`, `restricted`,
-// `left`, `kicked`.
+// ChatMember — участник беседы: статус (`creator`, `administrator`, `member`, `restricted`, `left`, `kicked`) и,
+// у `restricted`, IsMember — в беседе ли он сейчас: ограничение в супергруппе переживает выход, и `restricted`
+// бывает и у того, кого в беседе нет.
 type ChatMember struct {
-	Status string `json:"status"`
+	Status   string `json:"status"`
+	IsMember bool   `json:"is_member"`
 }
 
 // CallbackQuery — нажатие кнопки с callback_data. Message пуст, если сообщение с кнопкой слишком старое.

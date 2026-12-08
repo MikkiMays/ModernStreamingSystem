@@ -163,14 +163,24 @@ func welcome(chatID int64, text, button string) string {
 		`[[{"text":"` + button + `","web_app":{"url":"` + miniApp + `"}}]]},"text":"` + text + `"}`
 }
 
-// membership — положение бота в беседе chatType сменилось с was на now; сделал это by.
+// membership — статус бота в беседе chatType сменился с was на now; сделал это by.
 func membership(chatType, was, now string, by botapi.User) botapi.Update {
+	return membershipOf(chatType, botapi.ChatMember{Status: was}, botapi.ChatMember{Status: now}, by)
+}
+
+// membershipOf — положение бота в беседе chatType сменилось с was на now; сделал это by.
+func membershipOf(chatType string, was, now botapi.ChatMember, by botapi.User) botapi.Update {
 	return botapi.Update{UpdateID: 7, MyChatMember: &botapi.ChatMemberUpdated{
 		Chat:          botapi.Chat{ID: groupID, Type: chatType, Title: chatTitle},
 		From:          by,
-		OldChatMember: botapi.ChatMember{Status: was},
-		NewChatMember: botapi.ChatMember{Status: now},
+		OldChatMember: was,
+		NewChatMember: now,
 	}}
+}
+
+// restricted — бот под ограничением: в беседе (inChat) или уже вне её — ограничение переживает выход.
+func restricted(inChat bool) botapi.ChatMember {
+	return botapi.ChatMember{Status: "restricted", IsMember: inChat}
 }
 
 // private — сообщение text в личку бота от by.
@@ -213,6 +223,32 @@ func TestNonTesterAddsBotBotLeaves(t *testing.T) {
 			want := []string{send(groupID, farewellRU), leave(groupID)}
 			if got := h.take(); !slices.Equal(got, want) {
 				t.Fatalf("вызовы:\n%v\nждали:\n%v", got, want)
+			}
+		})
+	}
+}
+
+func TestRestrictedBotReAddedIsJoining(t *testing.T) {
+	// Ограничение в супергруппе переживает выход: бота, которого раньше ограничили, добавили снова — это вход, хотя
+	// старый статус не left и не kicked, а restricted (is_member: false).
+	for name, now := range map[string]botapi.ChatMember{
+		"restricted(вне)→member":               {Status: "member"},
+		"restricted(вне)→restricted(в беседе)": restricted(true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, testers())
+			if err := h.handle(membershipOf("supergroup", restricted(false), now, other)); err != nil {
+				t.Fatalf("Handle: %v", err)
+			}
+			want := []string{send(groupID, farewellRU), leave(groupID)}
+			if got := h.take(); !slices.Equal(got, want) {
+				t.Fatalf("не проверяющий: вызовы:\n%v\nждали:\n%v", got, want)
+			}
+			if err := h.handle(membershipOf("supergroup", restricted(false), now, tester)); err != nil {
+				t.Fatalf("Handle: %v", err)
+			}
+			if got := h.take(); len(got) != 0 {
+				t.Fatalf("проверяющий: вызовы %v, ждали 0", got)
 			}
 		})
 	}
@@ -343,6 +379,8 @@ func TestBotWasRemovedIsIgnored(t *testing.T) {
 		membership("supergroup", "administrator", "left", other),
 		membership("group", "member", "kicked", other),
 		membership("channel", "administrator", "left", other),
+		membershipOf("supergroup", restricted(true), botapi.ChatMember{Status: "left"}, other),
+		membershipOf("supergroup", restricted(true), restricted(false), other),
 	} {
 		if err := h.handle(u); err != nil {
 			t.Fatalf("Handle: %v", err)
@@ -360,7 +398,9 @@ func TestOnlyJoiningCounts(t *testing.T) {
 	for _, u := range []botapi.Update{
 		membership("supergroup", "member", "administrator", other),
 		membership("supergroup", "administrator", "member", other),
-		membership("supergroup", "member", "restricted", other),
+		membershipOf("supergroup", botapi.ChatMember{Status: "member"}, restricted(true), other),
+		membershipOf("supergroup", restricted(true), botapi.ChatMember{Status: "member"}, other),
+		membershipOf("supergroup", restricted(true), botapi.ChatMember{Status: "administrator"}, other),
 		membership("private", "kicked", "member", other),
 		membership("private", "member", "kicked", other),
 	} {

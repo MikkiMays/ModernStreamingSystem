@@ -1,8 +1,8 @@
 // Package router — что бот делает с обновлением Telegram (обработчик опроса, poller.Handler). На шаге 1:
 //
-//   - бота добавили в беседу или канал (`my_chat_member`: был `left`/`kicked`, стал `member`/`administrator`):
-//     добавил проверяющий — бот остаётся молча (беседу заведёт шаг 2); прочий — бот прощается «скоро» (в канале —
-//     без сообщения) и выходит;
+//   - бота добавили в беседу или канал (`my_chat_member`: был вне беседы, стал в ней — joined): добавил
+//     проверяющий — бот остаётся молча (беседу заведёт шаг 2); прочий — бот прощается «скоро» (в канале — без
+//     сообщения) и выходит;
 //   - `/start` в личке: проверяющему — приветствие с кнопкой Mini App, прочим — «скоро», без кнопок;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
@@ -89,15 +89,27 @@ func (r *Router) membership(ctx context.Context, m *botapi.ChatMemberUpdated) er
 	return errors.Join(farewell, left)
 }
 
-// joined — бота добавили в беседу или канал: был вне её (`left`, `kicked`), стал участником или админом.
+// joined — бота добавили в беседу или канал: был вне её, стал в ней. Не только `left`/`kicked` → `member`: бота,
+// которого раньше ограничили, снова добавляют из `restricted` вне беседы (ограничение в супергруппе переживает
+// выход) — в `member` или в `restricted` в беседе.
 func joined(m *botapi.ChatMemberUpdated) bool {
 	switch m.Chat.Type {
 	case "group", "supergroup", "channel":
 	default:
 		return false
 	}
-	was, now := m.OldChatMember.Status, m.NewChatMember.Status
-	return (was == "left" || was == "kicked") && (now == "member" || now == "administrator")
+	return !inChat(m.OldChatMember) && inChat(m.NewChatMember)
+}
+
+// inChat — участник сейчас в беседе: создатель, админ, участник или ограниченный, но не вышедший (is_member).
+func inChat(member botapi.ChatMember) bool {
+	switch member.Status {
+	case "creator", "administrator", "member":
+		return true
+	case "restricted":
+		return member.IsMember
+	}
+	return false
 }
 
 // message — `/start` в личке; прочие сообщения, в личке и в беседах, — молча.

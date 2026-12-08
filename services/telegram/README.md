@@ -43,9 +43,10 @@
 Обработчик опроса — `internal/router`; кому бот уже открыт — `internal/gate`: до запуска только проверяющим
 (`TELEGRAM_TESTERS`), с `TELEGRAM_PUBLIC` — всем.
 
-- Бота добавили в беседу или канал (`my_chat_member`: был `left`/`kicked`, стал `member`/`administrator`): добавил
-  проверяющий — бот остаётся молча; прочий — бот пишет «Cord в Telegram скоро…» (в канале — не пишет) и выходит
-  (`leaveChat`). Выход не зависит от прощания: отказ или молчание Telegram на `sendMessage` (срок вызова — 4 с) его
+- Бота добавили в беседу или канал (`my_chat_member`: был вне беседы — `left`, `kicked` или `restricted` с
+  `is_member: false`, — стал в ней — `member`, `administrator` или `restricted` с `is_member: true`; ограничение в
+  супергруппе переживает выход): добавил проверяющий — бот остаётся молча; прочий — бот пишет «Cord в Telegram
+  скоро…» (в канале — не пишет) и выходит (`leaveChat`). Выход не зависит от прощания: отказ или молчание Telegram на `sendMessage` (срок вызова — 4 с) его
   не отменяет.
 - `/start` в личке (и `/start <параметр>`, `/start@cord_online_bot`): проверяющему — приветствие с кнопкой Mini App
   «Открыть Cord» (`TELEGRAM_MINIAPP_URL`), прочим — «Cord в Telegram скоро…» без кнопок.
