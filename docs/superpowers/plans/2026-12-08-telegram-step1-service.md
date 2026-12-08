@@ -259,8 +259,8 @@
 - Язык: `user.language_code` начинается с `ru`, `uk`, `be`, `kk` → русский, иначе английский.
 
 Поведение:
-- `my_chat_member`, чат `group`/`supergroup`/`channel`, новый статус `member`/`administrator`, старый — `left`/`kicked`
-  (бота добавили): `gate.Allowed(from.id)` → ничего (шаг 2 заведёт беседу); иначе `sendMessage` «Cord в Telegram скоро.
+- `my_chat_member`, чат `group`/`supergroup`/`channel`, бот был вне беседы и стал в ней (Ruling 12: «в беседе» —
+  `creator`/`administrator`/`member` или `restricted` с `is_member`; вход = `!inChat(old) && inChat(new)`) (бота добавили): `gate.Allowed(from.id)` → ничего (шаг 2 заведёт беседу); иначе `sendMessage` «Cord в Telegram скоро.
   Пока бот работает только у проверяющих — загляните чуть позже.» / “Cord in Telegram is coming soon. For now the bot
   works only for testers — check back a bit later.” (для канала — без сообщения) и `leaveChat`.
 - `message` в личке с текстом `/start` (с параметром или без): разрешён → «Cord — встречи, игры и кино прямо в Telegram.
