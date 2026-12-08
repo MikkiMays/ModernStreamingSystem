@@ -732,3 +732,78 @@ func TestUnknownChatOnlyFromTester(t *testing.T) {
 		t.Fatalf("беседа %+v (%v, %v); ждали active", got, found, err)
 	}
 }
+
+func TestCordInPrivateIsStart(t *testing.T) {
+	// В личке /cord — как /start: проверяющему приветствие с кнопкой Mini App, прочим — «скоро». `/cordx` — не она.
+	h := newHarness(t, testers())
+	greeting := []string{welcome(tester.ID, welcomeRU, "Открыть Cord")}
+	for _, c := range []struct {
+		text string
+		by   botapi.User
+		want []string
+	}{
+		{"/cord", tester, greeting},
+		{"/cord@cord_online_bot", tester, greeting},
+		{"/cord хвост", tester, greeting},
+		{"/cord", other, []string{send(other.ID, soonRU)}},
+		{"/cordx", tester, nil},
+		{"/cordx", other, nil},
+	} {
+		if err := h.handle(private(c.text, c.by)); err != nil {
+			t.Fatalf("Handle(%q): %v", c.text, err)
+		}
+		if got := h.take(); !slices.Equal(got, c.want) {
+			t.Fatalf("%q от %d:\n%v\nждали:\n%v", c.text, c.by.ID, got, c.want)
+		}
+	}
+}
+
+func TestCordInGroupAnswersEphemerally(t *testing.T) {
+	// /cord в беседе — `/cord`, `/cord@<имя бота>` (регистр имени любой), с хвостом: дверь места тому, кто спросил,
+	// эфемерно — любому участнику беседы, где бот живёт, не только проверяющему. `/cordx`, команда другому боту,
+	// /cord не в начале — молча. Беседы нет в учёте и спросил не проверяющий — молча и без учёта (Ruling 10).
+	h := newHarness(t, testers())
+	st := h.withPlaces(testers())
+	cord := func(text string, by botapi.User) botapi.Update {
+		u := inGroup(text, by)
+		u.Message.MessageID, u.Message.EphemeralMessageID = 0, 77
+		return u
+	}
+
+	if err := h.handle(cord("/cord", other)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("/cord в беседе не в учёте — вызовы %v; ждали 0", got)
+	}
+	if _, found, err := st.ChatByID(t.Context(), groupID); err != nil || found {
+		t.Fatalf("беседа учтена по /cord не проверяющего: %v, %v", found, err)
+	}
+
+	if err := h.handle(membership("supergroup", "left", "member", tester)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	h.take()
+
+	for _, text := range []string{"/cord", "/cord@cord_online_bot", "/cord@CORD_Online_Bot", "/cord хвост"} {
+		if err := h.handle(cord(text, other)); err != nil {
+			t.Fatalf("Handle(%q): %v", text, err)
+		}
+		got := h.take()
+		if len(got) != 1 || !strings.HasPrefix(got[0], "sendMessage ") ||
+			!strings.Contains(got[0], `"ephemeral_message_parameters":{"receiver_user_id":`+
+				strconv.FormatInt(other.ID, 10)+`}`) ||
+			!strings.Contains(got[0], `"reply_parameters":{"ephemeral_message_id":77}`) ||
+			!strings.Contains(got[0], `startapp=p`) {
+			t.Fatalf("%q: вызовы %v; ждали эфемерную дверь", text, got)
+		}
+	}
+	for _, text := range []string{"/cordx", "/cord@other_bot", "скажи /cord", "/start"} {
+		if err := h.handle(cord(text, other)); err != nil {
+			t.Fatalf("Handle(%q): %v", text, err)
+		}
+		if got := h.take(); len(got) != 0 {
+			t.Fatalf("%q — вызовы %v; ждали 0", text, got)
+		}
+	}
+}

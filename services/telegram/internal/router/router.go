@@ -6,8 +6,9 @@
 //   - бот вышел или его удалили — places.Left; прочие смены его положения в беседе (повысили, разжаловали,
 //     ограничили) — places.Rights;
 //   - сообщение в группе или супергруппе — учёт беседы (places.Observe); беседа, которой нет в учёте, учитывается
-//     только по сообщению того, кто вправе привести бота (gate.Allowed);
-//   - `/start` в личке: проверяющему — приветствие с кнопкой Mini App, прочим — «скоро», без кнопок;
+//     только по сообщению того, кто вправе привести бота (gate.Allowed). Затем `/cord` (или `/cord@<имя бота>`) —
+//     дверь места тому, кто спросил (places.Cord);
+//   - `/start` и `/cord` в личке: проверяющему — приветствие с кнопкой Mini App, прочим — «скоро», без кнопок;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
 //
@@ -129,18 +130,27 @@ func joined(m *botapi.ChatMemberUpdated) bool {
 	return !m.OldChatMember.InChat() && m.NewChatMember.InChat()
 }
 
-// message — сообщение в группе или супергруппе — учёт беседы (places.Observe); `/start` в личке; прочие — молча.
-// Каналы шлют channel_post, а не message, и опрос его не просит. Вправе ли автор привести бота — та же проверка, что
-// при входе бота: по сообщению другого служба мест не учтёт беседу, которой нет в учёте (оно может прийти раньше
-// my_chat_member, где бот прощается и выходит).
+// message — сообщение в группе или супергруппе — учёт беседы (places.Observe), затем `/cord` (places.Cord); `/start`
+// и `/cord` в личке; прочие — молча. Каналы шлют channel_post, а не message, и опрос его не просит. Вправе ли автор
+// привести бота — та же проверка, что при входе бота: по сообщению другого служба мест не учтёт беседу, которой нет в
+// учёте (оно может прийти раньше my_chat_member, где бот прощается и выходит).
 func (r *Router) message(ctx context.Context, m *botapi.Message) error {
 	if m.Chat.Type == "group" || m.Chat.Type == "supergroup" {
 		if r.places == nil {
 			return nil
 		}
-		return r.places.Observe(ctx, m, m.From != nil && gate.Allowed(r.cfg, m.From.ID))
+		observed := r.places.Observe(ctx, m, m.From != nil && gate.Allowed(r.cfg, m.From.ID))
+		if !r.isCord(m.Text) {
+			return observed
+		}
+		// Сбой учёта ответу не помеха: человек ждёт кнопку, а беседа, что не учлась, ответа и так не получит (Cord).
+		return errors.Join(observed, r.places.Cord(ctx, m))
 	}
-	if m.Chat.Type != "private" || m.From == nil || !isStart(m.Text) {
+	if m.Chat.Type != "private" || m.From == nil {
+		return nil
+	}
+	// В личке `/cord` — как `/start`: человек открыл меню команд в чате с ботом.
+	if name, _ := command(m.Text); name != "/start" && name != "/cord" {
 		return nil
 	}
 	texts := textsFor(m.From.LanguageCode)
@@ -155,15 +165,22 @@ func (r *Router) message(ctx context.Context, m *botapi.Message) error {
 	})
 }
 
-// isStart — текст — команда `/start`: с параметром (`/start <код>` по ссылке `t.me/…?start=`) или с именем бота
-// (`/start@cord_online_bot`).
-func isStart(text string) bool {
+// command — команда в начале текста и имя бота за `@` (пусто — без имени): `/start@cord_online_bot k-abc123` —
+// `/start` и `cord_online_bot`. Параметр (`/start <код>` по ссылке `t.me/…?start=`) — через пробел, его не берём.
+func command(text string) (name, bot string) {
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
-		return false
+		return "", ""
 	}
-	command, _, _ := strings.Cut(fields[0], "@")
-	return command == "/start"
+	name, bot, _ = strings.Cut(fields[0], "@")
+	return name, bot
+}
+
+// isCord — текст беседы — команда `/cord` этому боту: без имени или с его именем (регистр Telegram не различает).
+// `/cord@другой_бот` — команда другому боту в той же беседе.
+func (r *Router) isCord(text string) bool {
+	name, bot := command(text)
+	return name == "/cord" && (bot == "" || strings.EqualFold(bot, r.places.BotUsername()))
 }
 
 // button — нажатие кнопки: поддержки — её обработчику, прочие — ответ без текста, чтобы у человека не крутились

@@ -429,7 +429,8 @@ func TestPinDoorRefusedKeepsUnpinned(t *testing.T) {
 
 // telegram — служба мест с фальшивым Bot API, своей базой и журналом в буфере. sendMessage отвечает сообщением с
 // номером doorID, doorID+1, … по порядку; методы из refuse — этим отказом (код HTTP — его error_code); из answers —
-// этим result; прочие — `true`. address — адрес базы: часть проверок идёт прямо в SQL.
+// этим result; прочие — `true`. refuseEphemeral — отказ только эфемерному sendMessage (с
+// ephemeral_message_parameters): обычный проходит. address — адрес базы: часть проверок идёт прямо в SQL.
 type telegram struct {
 	t       *testing.T
 	st      *store.Store
@@ -437,11 +438,12 @@ type telegram struct {
 	service *Service
 	journal bytes.Buffer
 
-	mu      sync.Mutex
-	calls   []string
-	sent    int64
-	refuse  map[string]string
-	answers map[string]string
+	mu              sync.Mutex
+	calls           []string
+	sent            int64
+	refuse          map[string]string
+	refuseEphemeral string
+	answers         map[string]string
 }
 
 func newTelegram(t *testing.T) *telegram {
@@ -475,7 +477,12 @@ func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
 	tg.calls = append(tg.calls, method+" "+canonical(tg.t, raw))
-	if refusal := tg.refuse[method]; refusal != "" {
+	refusal := tg.refuse[method]
+	if method == "sendMessage" && tg.refuseEphemeral != "" &&
+		bytes.Contains(raw, []byte(`"ephemeral_message_parameters"`)) {
+		refusal = tg.refuseEphemeral
+	}
+	if refusal != "" {
 		var code struct {
 			ErrorCode int `json:"error_code"`
 		}
