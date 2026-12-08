@@ -38,6 +38,22 @@
 удался; `cord_telegram_updates_total{kind}`; `cord_telegram_poll_errors_total{reason}` — `conflict`, `retry_after`,
 `network`, `api`, `database`.
 
+## Ответы бота
+
+Обработчик опроса — `internal/router`; кому бот уже открыт — `internal/gate`: до запуска только проверяющим
+(`TELEGRAM_TESTERS`), с `TELEGRAM_PUBLIC` — всем.
+
+- Бота добавили в беседу или канал (`my_chat_member`: был `left`/`kicked`, стал `member`/`administrator`): добавил
+  проверяющий — бот остаётся молча; прочий — бот пишет «Cord в Telegram скоро…» (в канале — не пишет) и выходит
+  (`leaveChat`). Выход не зависит от прощания: отказ или молчание Telegram на `sendMessage` (срок вызова — 4 с) его
+  не отменяет.
+- `/start` в личке (и `/start <параметр>`, `/start@cord_online_bot`): проверяющему — приветствие с кнопкой Mini App
+  «Открыть Cord» (`TELEGRAM_MINIAPP_URL`), прочим — «Cord в Telegram скоро…» без кнопок.
+- Нажатие кнопки поддержки (`support:…`) — обработчику поддержки; прочие — `answerCallbackQuery` без текста.
+- Остальное — молча. Язык — по `language_code`: `ru`, `uk`, `be`, `kk` — русский, прочие и без языка — английский.
+- В журнал и текст ошибок — только вид беседы, методы Bot API и отказы Telegram: ни текста сообщений, ни имён, ни
+  названий бесед, ни id людей.
+
 ## Оформление бота
 
 С токеном служба, подключившись к базе, сверяет оформление бота (`internal/profile`) — своей горутиной, рядом с

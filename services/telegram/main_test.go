@@ -458,6 +458,63 @@ func TestNoPollingWithoutToken(t *testing.T) {
 	}
 }
 
+func TestPollHandsUpdatesToTheRouter(t *testing.T) {
+	// Обработчик опроса — роутер, а не заглушка: на `/start` в личке от не проверяющего (TELEGRAM_TESTERS пуст)
+	// бот отвечает «скоро».
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var mu sync.Mutex
+	var sent []string
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path.Base(r.URL.Path) {
+		case "getWebhookInfo":
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"url":""}}`)
+		case "getUpdates":
+			mu.Lock()
+			polls++
+			first := polls == 1
+			mu.Unlock()
+			if first {
+				_, _ = io.WriteString(w, `{"ok":true,"result":[{"update_id":500,"message":{"message_id":1,`+
+					`"chat":{"id":2002,"type":"private"},"from":{"id":2002,"is_bot":false,"first_name":"Незнакомец",`+
+					`"language_code":"ru"},"text":"/start"}}]}`)
+				return
+			}
+			// Второй круг: обновление первого уже обработано — службу останавливают.
+			cancel()
+			_, _ = io.WriteString(w, `{"ok":true,"result":[]}`)
+		case "sendMessage":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			sent = append(sent, string(body))
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		default: // оформление бота
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	cfg := telegramConfig(t, "123:SECRET-token", server.URL)
+	db := &database{}
+	defer db.close()
+	done := make(chan struct{})
+	go func() {
+		poll(ctx, cfg, db, prometheus.NewRegistry())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("опрос не остановился вместе со службой")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 1 || !strings.Contains(sent[0], `"text":"Cord в Telegram скоро — загляните чуть позже."`) {
+		t.Fatalf("на /start ушло %q, ждали один sendMessage «скоро»", sent)
+	}
+}
+
 // split делит вызовы Bot API на вызовы опроса (getWebhookInfo, getUpdates) и прочие — оформления бота.
 func split(calls []string) (polling, other []string) {
 	for _, method := range calls {

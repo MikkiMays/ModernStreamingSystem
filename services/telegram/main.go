@@ -29,6 +29,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/router"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
 
@@ -125,7 +126,10 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	var decorated sync.WaitGroup
 	defer decorated.Wait()
 	decorated.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
-	p := poller.New(api, s, ignore, slog.Default())
+	// Обработчика кнопок поддержки пока нет — он придёт с пересылкой обращений; до тех пор их нажатия получают ответ
+	// без текста.
+	bot := router.New(api, cfg, nil, slog.Default())
+	p := poller.New(api, s, bot.Handle, slog.Default())
 	registry.MustRegister(p)
 	_ = p.Run(ctx)
 }
@@ -162,9 +166,6 @@ func retryWait(err error, every time.Duration) time.Duration {
 	}
 	return every
 }
-
-// ignore — обработчик, пока бот ещё не отвечает: обновление отмечено и пропущено.
-func ignore(context.Context, botapi.Update) error { return nil }
 
 // database — база службы. ready пуст, пока база не ответила и миграции не применены.
 type database struct {
