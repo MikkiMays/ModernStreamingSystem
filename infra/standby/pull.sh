@@ -13,10 +13,11 @@
 # поднимается на новой машине (`docs/architecture/` → план переезда, шаг 1).
 #
 # ЧТО ЗАБИРАЕТСЯ.
-#   • база целиком — `pg_dump -Fc` (схемы `public` и `insight` в одной базе `streaming`);
-#   • тома `services-data` (очереди музыки, привязки Telegram), `certificates` (ACME), `uploads`;
+#   • база целиком — `pg_dump -Fc` (схемы `public`, `insight` и `telegram` в одной базе `streaming`);
+#   • тома `services-data` (очереди музыки), `certificates` (ACME), `uploads`;
 #   • `.env` и `infra/generated` — настройки и секреты установки;
-#   • из `.local`: зеркало установщиков Windows, каталог серверов, PKI магистрали, `geo`, `*.env`.
+#   • из `.local`: зеркало установщиков Windows, каталог серверов, PKI магистрали, `geo`, `*.env` (среди них —
+#     токен бота `telegram-online.env`: его кладёт в продукт `promote.sh --go`).
 #
 # ЧЕГО ЗДЕСЬ НЕТ. Redis: в нём только пределы частоты и счётчики дня, персистентности у него
 # нет и на самом продукте. SQLite служб копируется файлами на ходу: копия может застать

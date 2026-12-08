@@ -35,5 +35,5 @@ docker exec "$NAME" psql -U streaming -d streaming -At -F ' | ' -c "
   select n.nspname as schema, count(*) as tables,
          sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', n.nspname, c.relname), false, true, '')))[1]::text::bigint) as rows
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  where c.relkind = 'r' and n.nspname in ('public', 'insight')
+  where c.relkind = 'r' and n.nspname in ('public', 'insight', 'telegram')
   group by 1 order by 1"

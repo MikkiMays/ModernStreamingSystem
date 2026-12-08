@@ -83,10 +83,7 @@ services:
     logging: *default-logging
     build: { context: ., dockerfile: services/Dockerfile }
     network_mode: host
-    env_file:
-      - path: .env
-      - path: .local/telegram.env
-        required: false
+    env_file: .env
     # Плеер страниц кинозала — соседний контейнер `sniffer` на своём порту хоста.
     environment:
       CINEMA_SNIFFER_URL: http://127.0.0.1:18103
@@ -180,6 +177,39 @@ services:
       postgres: { condition: service_healthy }
     healthcheck:
       test: [CMD, /cord-insight, healthcheck]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+  # Бот Cord в Telegram — служба `cord-telegram` (`services/telegram`, проект —
+  # `docs/superpowers/specs/2026-12-08-telegram-online-design.md`): длинный опрос @cord_online_bot, оформление бота,
+  # проверяющие и пересылка обращений поддержки владельцу. Один файл на Go в образе без оболочки; слушает только
+  # 127.0.0.1:18400 — `/health` (503 «база», пока Postgres не ответила) и `/metrics`. Смещение опроса и отметки — в
+  # схеме `telegram` той же базы, миграции ведёт сама; адрес базы и `INTERNAL_SECRET` (из него — ключ службы к ядру) —
+  # из `.env`. Токен бота и проверяющие (`TELEGRAM_TESTERS`: номера людей в репозиторий не попадают) — в своём
+  # `.local/telegram-online.env` (права 600): нет файла — служба живёт без опроса и пересылки; так в резерве, где
+  # второй опрос того же бота мешал бы первому. Ядро от неё не зависит: бот лежит — встречи идут, обращения ждут в
+  # очереди ядра.
+  telegram:
+    logging: *default-logging
+    build: { context: ., dockerfile: services/telegram/Dockerfile }
+    network_mode: host
+    env_file:
+      - path: .env
+      - path: .local/telegram-online.env
+        required: false
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    stop_grace_period: 20s
+    depends_on:
+      postgres: { condition: service_healthy }
+      core: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, /cord-telegram, healthcheck]
       interval: 10s
       timeout: 3s
       start_period: 10s

@@ -17,7 +17,8 @@
 #   2. Заменяет базу резерва последним дампом; кладёт тома служб и сертификатов.
 #   3. Возвращает настройкам имя продукта (`configure.mjs --refresh --app=<имя продукта>`):
 #      секреты те же, что на старой машине, поэтому профили устройств остаются действительными.
-#   4. Включает Telegram-бота (в резерве он выключен: два опроса одного бота конфликтуют).
+#   4. Включает Telegram-бота: кладёт токен `.local/telegram-online.env` (в резерве его нет — служба `telegram`
+#      живёт без опроса: два опроса одного бота конфликтуют).
 #   5. Поднимает стек и печатает, какую запись DNS переключить.
 #
 # ЧЕГО НЕ ДЕЛАЕТ. DNS не трогает: запись продукта переключает человек или сессия с доступом
@@ -65,7 +66,8 @@ if [[ "$mode" == --check ]]; then
   exit 0
 fi
 
-writers=(core services insight gateway tusd)
+# `telegram` — тоже: её схема в той же базе, и служба, нашедшая пустую базу, завела бы схему раньше `pg_restore`.
+writers=(core services insight telegram gateway tusd)
 say '1. Останавливаю всё, что пишет в базу…'
 docker compose stop "${writers[@]}" >/dev/null 2>&1
 
@@ -95,7 +97,8 @@ fill_volume certificates "$DEST/volumes/certificates"
 node scripts/configure.mjs --refresh --mode=strict --app="$PRODUCT_HOST" --rtc="$rtc" --turn="$turn" --ip="$ip" | tail -2
 
 say '4. Включаю Telegram-бота…'
-[[ -f "$DEST/local/telegram.env" ]] && install -m 600 "$DEST/local/telegram.env" .local/telegram.env
+[[ -f "$DEST/local/telegram-online.env" ]] &&
+  install -m 600 "$DEST/local/telegram-online.env" .local/telegram-online.env
 
 say '5. Поднимаю стек…'
 docker compose up -d >/dev/null 2>&1

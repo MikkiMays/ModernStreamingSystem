@@ -54,6 +54,20 @@ I. **Прежний стенд `callcord.ru` выведен (08.12.2026, ваш�
    Ещё — переменные реп GitHub, которые называли стенд: `CORD_SMOKE_SERVER`/`CORD_DEFAULT_SERVER` (дымовой прогон
    Windows, на продукт CI не ходит) и `CORD_SERVER_URL` (`verify-deployed.yml`); что в них ставить — ваше решение.
    Ответ:
+J. **Telegram: бот @cord_online_bot (08.12.2026)** — проект
+   `docs/superpowers/specs/2026-12-08-telegram-online-design.md` §12, журнал шага 1 —
+   `journal/2026-12-08-telegram-step1.md`. Сделано вами 08.12: BotFather → Bot Settings →
+   Configure Mini App — Menu Button и Main App (`https://cord.online/tg`, Launch Mode — Fullscreen) включены,
+   Same-Origin Restriction — вкл.; Start у бота нажат (личка открыта: туда пойдут обращения поддержки). Осталось:
+   1) **заставка Mini App** — там же, Configure Mini App → Launch Screen: значок `/opt/assets/cord-launch-icon.svg`
+   (640×640, геометрия аватара бота, прозрачный фон), фон `#111419` для обеих тем — цвет первого кадра `web/tg.html`,
+   без вспышки при переходе; 2) **взглянуть на эмодзи** `/opt/assets/emoji/` (черновик Figma) — до загрузки набора
+   (шаг 2); 3) **к шагу 6** (вход через Telegram на сайте): BotFather → @cord_online_bot → Bot Settings → Login Widget —
+   разрешённый адрес `https://cord.online/api/v1/telegram/web/callback`; Client ID и Client Secret — в
+   `.local/telegram-online.env` на машине ядра (`TELEGRAM_OIDC_CLIENT_ID`, `TELEGRAM_OIDC_CLIENT_SECRET`), не в чат;
+   4) проверить на своих устройствах (iPhone, Android, Telegram Desktop, Web) по чек-листу плана — по мере выкатки
+   шагов. Удалить записи `callcord.ru` (§12 п. 3) — пункт I.
+   Ответ:
 
 ## Открыто
 
@@ -95,9 +109,10 @@ I. **Прежний стенд `callcord.ru` выведен (08.12.2026, ваш�
 10. **Вычитка переводов носителями** — не блокирует. Больше всего выиграют правила игр, `download.warning.*`,
    `errors`, китайский целиком (`web/src/i18n/locales/<язык>.json`, слова — `web/src/i18n/GLOSSARY.md`).
    Ответ:
-11. **Telegram Mini App** — код готов и выключен (`TELEGRAM_WEBAPP_ENABLED`). Включить: BotFather → Configure
-    Mini App → `https://<домен>/tg`, затем флаг в `.local/telegram.env` и перезапуск `services`
-    (`docs/deployment.md` → «Telegram Mini App»).
+11. ~~**Telegram Mini App** — код готов и выключен (`TELEGRAM_WEBAPP_ENABLED`)~~ — **снято 08.12.2026**: Mini App E09
+    стёрт вместе с прежним ботом @cord_meet_bot; Cord в Telegram теперь — @cord_online_bot, что от вас — пункт J.
+    Прежний текст: включить — BotFather → Configure Mini App → `https://<домен>/tg`, затем флаг в
+    `.local/telegram.env` и перезапуск `services`.
     Ответ:
 12. **Магазины приложений** — только если понадобятся: Apple Developer ($99/год) для TestFlight/iOS,
     Google Play Console ($25) для публикации Android. Сейчас APK собирает CI.

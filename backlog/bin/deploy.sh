@@ -14,7 +14,7 @@
 # сбрасывает его сам. Без `ADMIN_PASSWORD` в .env дренажа нет — скрипт откажет сразу.
 #
 # Никогда не делает `down` и `-v`: тома с базой и файлами не трогаются. Веб собирается внутрь
-# `gateway`, правила и проверки — `core`, кинозал/музыка/Telegram — `services`.
+# `gateway`, правила и проверки — `core`, кинозал/музыка — `services`, бот Telegram — `telegram`.
 set -euo pipefail
 
 BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
