@@ -48,7 +48,21 @@ groups:
         expr: max_over_time(up{job="services"}[5m]) == 0
         for: 5m
         labels: { severity: page }
-        annotations: { summary: 'Службы Cord (музыка, кинозал, бот) не отвечают десять минут' }
+        annotations: { summary: 'Службы Cord (музыка, кинозал) не отвечают десять минут' }
+
+      # Бот Telegram (`cord-telegram`): служба отвечает, а обновлений не получает — у бота webhook, токен отозван или не
+      # задан, другой опрос того же токена (409) или Telegram недоступен. `/health` службы смотрит только базу, и Gatus
+      # этого не видит. Ряда `cord_telegram_polling` нет, пока у службы нет токена или базы, — это тоже глухота, но
+      # только при живой цели (`up == 1`): служба не отвечает — об этом проверка «Telegram» у Gatus (SiteUnreachable).
+      # Пятнадцать минут: сбой сети, 409 перекрытия при выкатке и 429 опрос пережидает сам, а первый же удачный круг
+      # сбрасывает `for`.
+      - alert: TelegramNotPolling
+        expr: |
+          cord_telegram_polling == 0
+          or (up{job="telegram"} == 1 unless on (job, instance) cord_telegram_polling)
+        for: 15m
+        labels: { severity: warn }
+        annotations: { summary: 'Бот Telegram пятнадцать минут не получает обновления: webhook, токен или второй опрос (журнал cord-telegram)' }
 
       - alert: PostgresDown
         expr: max_over_time(pg_up[5m]) == 0
