@@ -750,6 +750,18 @@ public class RoomService {
     Boolean locked = placeLocked ? Boolean.TRUE : null;
     Long pinnedAt = pinned ? (room.pinnedAt != null ? room.pinnedAt : now()) : null;
     if (Objects.equals(room.placeLocked, locked) && Objects.equals(room.pinnedAt, pinnedAt)) return;
+    /*
+     Отвязка закреплённой засчитывается как последний вход (Ruling 6): срок сохранённой идёт от неё,
+     а не от давнего ухода последнего человека — иначе месяц простоявшую закреплённой встречу уборка
+     унесла бы тем же проходом. Повторное «не закреплена» сюда не попадает — срок не сдвигается.
+
+     Своего поля нет: отметку несёт `emptySince`. Он входит в `lastSeenAt`, и `save` переносит её в
+     `rooms.last_seen_at`; а у завершённой встречи больше ни на что не влияет — `Lifecycle` смотрит
+     его только у открытой, возврат во встречу сбрасывает. Открытой сдвигать нечего: она закроется
+     позже отвязки, и `closedAt` будет свежее.
+    */
+    if (room.pinnedAt != null && !pinned && room.closedAt != null)
+      room.emptySince = Math.max(room.emptySince != null ? room.emptySince : 0, now());
     room.placeLocked = locked;
     room.pinnedAt = pinnedAt;
     rooms.save(room, now());

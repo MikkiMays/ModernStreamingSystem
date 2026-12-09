@@ -154,6 +154,20 @@ class TelegramRoomsTest {
         .single();
   }
 
+  /** Строку пишет вход личностью (задача 2); ядро хранит только хэш личности. */
+  void enteredByIdentity(Admission member) {
+    jdbc.sql(
+            "INSERT INTO room_identities(identity_hash,room_id,member_id,linked_at,entered_at)"
+                + " VALUES(?,?,?,?,?)")
+        .params(
+            Secrets.hash("identity:" + "личность-из-теста"),
+            member.roomId(),
+            member.participantId(),
+            now.get(),
+            now.get())
+        .update();
+  }
+
   long identities(String roomId) {
     return jdbc.sql("SELECT COUNT(*) FROM room_identities WHERE room_id=?")
         .param(roomId)
@@ -255,24 +269,14 @@ class TelegramRoomsTest {
 
   /**
    * Место отвязали — встреча больше не закреплена, но в неё входили личностью Telegram: она живёт
-   * обычный срок сохранённой ({@code stream.retention.saved-room}) от последнего входа, а не уходит
-   * сразу, как несохранённая. Удаление уносит и строки личностей.
+   * обычный срок сохранённой ({@code stream.retention.saved-room}) — отвязка засчитывается как
+   * последний вход, — а не уходит сразу, как несохранённая. Удаление уносит и строки личностей.
    */
   @Test
   void unpinnedTelegramRoomKeepsSevenDays() throws Exception {
     var host = host();
     flags(host.roomId(), true, true).andExpect(status().isNoContent());
-    // Строку пишет вход личностью (задача 2); ядро хранит только хэш личности.
-    jdbc.sql(
-            "INSERT INTO room_identities(identity_hash,room_id,member_id,linked_at,entered_at)"
-                + " VALUES(?,?,?,?,?)")
-        .params(
-            Secrets.hash("identity:" + "личность-из-теста"),
-            host.roomId(),
-            host.participantId(),
-            now.get(),
-            now.get())
-        .update();
+    enteredByIdentity(host);
     emptied(host);
     assertThat(rooms.read(host.roomId()).closedAt).isNotNull();
 
@@ -290,6 +294,41 @@ class TelegramRoomsTest {
     lifecycle.sweepRoom(host.roomId());
     assertThat(exists(host.roomId())).isFalse();
     assertThat(identities(host.roomId())).isZero();
+  }
+
+  /**
+   * Встреча была закреплена и месяц пустовала — отвязка не отдаёт её уборке тем же проходом: срок
+   * сохранённой считается от отвязки (Ruling 6). Повторное «не закреплена» срок не сдвигает — иначе
+   * служба, повторяя флаги, держала бы встречу вечно.
+   */
+  @Test
+  void unpinningStartsTheSevenDaysOver() throws Exception {
+    var host = host();
+    flags(host.roomId(), true, true).andExpect(status().isNoContent());
+    enteredByIdentity(host);
+    emptied(host);
+    now.addAndGet(30 * DAY);
+    lifecycle.sweepRoom(host.roomId());
+    assertThat(now.get() - lastSeenAt(host.roomId())).isGreaterThanOrEqualTo(30 * DAY);
+
+    long unpinned = now.get();
+    flags(host.roomId(), false, false).andExpect(status().isNoContent());
+    assertThat(lastSeenAt(host.roomId())).isEqualTo(unpinned);
+    lifecycle.sweepRoom(host.roomId());
+    assertThat(exists(host.roomId())).isTrue();
+
+    now.addAndGet(3 * DAY);
+    flags(host.roomId(), false, false).andExpect(status().isNoContent());
+    assertThat(lastSeenAt(host.roomId())).isEqualTo(unpinned);
+
+    long kept = config.retention().savedRoom().toMillis();
+    now.set(unpinned + kept - 1);
+    lifecycle.sweepRoom(host.roomId());
+    assertThat(exists(host.roomId())).isTrue();
+
+    now.set(unpinned + kept);
+    lifecycle.sweepRoom(host.roomId());
+    assertThat(exists(host.roomId())).isFalse();
   }
 
   /**
