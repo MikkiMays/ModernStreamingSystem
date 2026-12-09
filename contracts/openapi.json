@@ -2377,6 +2377,69 @@
         ],
         "type": "object"
       },
+      "IdentityCreate": {
+        "properties": {
+          "commandId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          },
+          "leave": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 40,
+            "minLength": 0,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 80,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "commandId",
+          "identity",
+          "name",
+          "title"
+        ],
+        "type": "object"
+      },
+      "IdentityEnter": {
+        "properties": {
+          "admit": {
+            "type": "boolean"
+          },
+          "commandId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          },
+          "leave": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 40,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "commandId",
+          "identity",
+          "name"
+        ],
+        "type": "object"
+      },
       "Info": {
         "properties": {
           "closedAt": {

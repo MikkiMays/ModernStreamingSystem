@@ -3375,6 +3375,7 @@
     "GARTIC_TEXT": "Inserisci un testo",
     "GARTIC_WORD": "Scegli una parola dall'elenco",
     "HISTORY_EXPIRED": "La cronologia della riunione è stata eliminata",
+    "IDENTITY_UNKNOWN": "Non sei ancora un partecipante di questa riunione",
     "INSIGHT_NOT_FOUND": "Questo report di analisi non esiste",
     "INSIGHT_REQUEST": "Impossibile generare il report: controlla il periodo e le opzioni",
     "INSIGHT_UNAVAILABLE": "L’analisi non è disponibile in questo momento. Riprova più tardi",

@@ -18,8 +18,9 @@ import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 
 /**
- * Вход во встречу глазами статистики и журнала (E10-B): пять дверей ядра — создать, по ссылке, по
- * коду, вернуться, из избранного — проходят здесь, и каждый исход ложится одним способом.
+ * Вход во встречу глазами статистики и журнала (E10-B): двери ядра — создать, по ссылке, по коду,
+ * вернуться, из избранного, личностью через службу Telegram — проходят здесь, и каждый исход
+ * ложится одним способом.
  *
  * <p>УДАЧА — строка журнала ({@code room.created} или {@code participant.joined}) с отпечатком
  * адреса, хэшем профиля, именем на момент входа и кодом встречи; шаг счётчика уникальных устройств;
@@ -73,17 +74,32 @@ public class Entries {
     this.address = address;
   }
 
-  /** {@code door}: {@code create}, {@code link}, {@code code}, {@code rejoin}, {@code saved}. */
+  /**
+   * {@code door}: {@code create}, {@code link}, {@code code}, {@code rejoin}, {@code saved}, {@code
+   * telegram} — вход личностью через службу Telegram (её создание встречи — {@code create}).
+   */
   public Contracts.Admission admit(
       String door, HttpServletRequest http, Supplier<Contracts.Admission> enter) {
+    return admit(door, http, Identity.profileHash(http.getHeader(Identity.PROFILE)), enter);
+  }
+
+  /**
+   * То же, но профиль входящего называет сама дверь, а не {@code X-Cord-Profile}: у входа личностью
+   * Telegram профиль — хэш личности (им же встреча помнит участника и создателя).
+   */
+  public Contracts.Admission admit(
+      String door, HttpServletRequest http, String profile, Supplier<Contracts.Admission> enter) {
     var key = address.entrant(http);
     var ip = secrets.address(key);
     // Полный адрес — для журнала и журнала участников (Р-134); отпечаток `ip` — для блоков.
     var full = address.ip(http);
-    var profile = Identity.profileHash(http.getHeader(Identity.PROFILE));
     var action = door.equals("create") ? "room.created" : "participant.joined";
-    var client = key != null && key.startsWith("actor:") ? "telegram" : null;
-    var kind = client != null ? ClientKind.of(http).telegram() : ClientKind.of(http);
+    // Клиент Telegram — бот с актором или сама служба Telegram, назвавшая клиента заголовком.
+    var kind =
+        key != null && key.startsWith("actor:")
+            ? ClientKind.of(http).telegram()
+            : ClientKind.of(http);
+    var client = kind.client().equals("telegram") ? "telegram" : null;
     Contracts.Admission admission;
     try {
       admission = enter.get();

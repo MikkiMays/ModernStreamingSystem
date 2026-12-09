@@ -30,7 +30,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * событий — за этой проверкой, поэтому обойти её новой дверью нельзя.
  *
  * <p>Наши службы без актора ({@code X-Service-Secret} без {@code X-Cord-Actor}) не проверяются: у
- * них нет адреса человека. Бот Telegram с актором — проверяется: его ключ — пользователь бота.
+ * них нет адреса человека. Бот Telegram с актором — проверяется: его ключ — пользователь бота. Вход
+ * личностью через службу Telegram ({@code /internal/telegram/}) — тоже дверь во встречу: служба
+ * передаёт адрес человека в {@code X-Real-IP} ({@link ClientAddress}), и блок адреса стоит и здесь.
  *
  * <p>ПОСЛЕ ОТВЕТА — счёт отказов: каждый код ошибки в метры ({@code cord_errors_total}), а отказы
  * пределов по адресу ({@link ApiErrors#ADDRESS_LIMIT}) — в автоблок ({@link Blocks#refused}). Отказ
@@ -73,7 +75,8 @@ public class BlockGuard extends OncePerRequestFilter {
     var uri = request.getRequestURI();
     boolean guarded =
         (uri.startsWith("/api/v1/") && !FREE.contains(uri) && !uri.startsWith("/api/v1/admin/"))
-            || uri.equals("/internal/signaling-auth");
+            || uri.equals("/internal/signaling-auth")
+            || uri.startsWith("/internal/telegram/");
     String key = guarded ? address.entrant(request) : null;
     if (guarded) {
       var until =

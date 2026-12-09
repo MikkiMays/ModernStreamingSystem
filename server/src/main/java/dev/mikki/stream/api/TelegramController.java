@@ -1,8 +1,18 @@
 package dev.mikki.stream.api;
 
+import dev.mikki.stream.access.Blocks;
+import dev.mikki.stream.access.Entrant;
+import dev.mikki.stream.access.RateLimits;
+import dev.mikki.stream.access.Secrets;
+import dev.mikki.stream.config.StreamProperties;
+import dev.mikki.stream.room.Contracts;
 import dev.mikki.stream.room.RoomService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -10,6 +20,13 @@ import org.springframework.web.bind.annotation.*;
 /**
  * Служба Telegram: встречи бесед (spec §10). Наружу не публикуется: {@link RequestGuard} пускает на
  * {@code /internal/*} только ключ службы (и шлюз своим секретом) — как {@link ServiceController}.
+ *
+ * <p>ВХОД ЛИЧНОСТЬЮ. Личность — постоянный случайный номер человека для Cord, который заводит и
+ * хранит служба (spec §5); ядро держит только её хэш и по нему помнит участника каждой встречи. Хэш
+ * стоит на месте профиля устройства ({@code Entrant.profileHash}): одна встреча на личность (T52),
+ * пределы и «кто создал» работают по нему, как по профилю. Адрес человека служба передаёт в {@code
+ * X-Real-IP} — с ключом службы ядро ему верит ({@link ClientAddress}), и пределы и блоки адреса
+ * стоят у этой двери, как у остальных. Сама личность и пропуск в журнал не попадают.
  */
 @RestController
 @RequestMapping("/internal/telegram")
@@ -20,10 +37,63 @@ public class TelegramController {
    */
   public record RoomFlags(@NotNull Boolean placeLocked, @NotNull Boolean pinned) {}
 
-  private final RoomService rooms;
+  /** Личность: 32 случайных байта службы в base64url без дополнения. */
+  static final String IDENTITY = "[A-Za-z0-9_-]{43}";
 
-  public TelegramController(RoomService rooms) {
+  /**
+   * Создать встречу беседы (§7.3): название ≤ 80 знаков, имя админа ≤ 40. {@code leave} — встреча,
+   * из которой человек согласился выйти ({@code 409 ALREADY_IN_MEETING}), как {@code X-Cord-Leave}.
+   */
+  public record IdentityCreate(
+      @NotNull UUID commandId,
+      @NotNull @Pattern(regexp = IDENTITY) String identity,
+      @NotBlank @Size(max = 80) String title,
+      @NotBlank @Size(max = 40) String name,
+      UUID leave) {
+    /** Без личности: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "IdentityCreate[commandId=" + commandId + "]";
+    }
+  }
+
+  /**
+   * Войти во встречу личностью (§7.2). {@code admit} — служба ручается членством в беседе места:
+   * незнакомая личность входит новым участником сразу, без лобби; без него — только та, что уже
+   * связана с участником этой встречи.
+   */
+  public record IdentityEnter(
+      @NotNull UUID commandId,
+      @NotNull @Pattern(regexp = IDENTITY) String identity,
+      @NotBlank @Size(max = 40) String name,
+      UUID leave,
+      boolean admit) {
+    @Override
+    public String toString() {
+      return "IdentityEnter[commandId=" + commandId + ", admit=" + admit + "]";
+    }
+  }
+
+  private final RoomService rooms;
+  private final Entries entries;
+  private final ClientAddress address;
+  private final RateLimits limits;
+  private final Blocks blocks;
+  private final StreamProperties config;
+
+  public TelegramController(
+      RoomService rooms,
+      Entries entries,
+      ClientAddress address,
+      RateLimits limits,
+      Blocks blocks,
+      StreamProperties config) {
     this.rooms = rooms;
+    this.entries = entries;
+    this.address = address;
+    this.limits = limits;
+    this.blocks = blocks;
+    this.config = config;
   }
 
   /** «Закрыта местом» и «закреплена»: служба ставит их при привязке места и снимает при отвязке. */
@@ -32,5 +102,62 @@ public class TelegramController {
       @PathVariable UUID roomId, @Valid @RequestBody RoomFlags flags) {
     rooms.telegramFlags(roomId.toString(), flags.placeLocked(), flags.pinned());
     return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * Админ создаёт встречу места: без лобби, закрытую местом и закреплённую, с личностью админа как
+   * создателем. Ответ — как у {@code POST /api/v1/rooms}. Имена ручек — свои: springdoc делает из
+   * них {@code operationId} и на совпадение с соседними переименовал бы и открытые ({@code
+   * create}).
+   */
+  @PostMapping("/rooms")
+  public Contracts.Admission createForPlace(
+      @Valid @RequestBody IdentityCreate request, HttpServletRequest http) {
+    var identity = identityHash(request.identity());
+    return entries.admit(
+        "create",
+        http,
+        identity,
+        () ->
+            rooms.createByIdentity(
+                new Contracts.Create(request.commandId(), request.title(), request.name(), false),
+                entrant(http, identity, request.leave())));
+  }
+
+  /** Человек беседы входит во встречу места — тем же участником, что раньше, или новым. */
+  @PostMapping("/rooms/{roomId}/enter")
+  public Contracts.Admission enterByIdentity(
+      @PathVariable UUID roomId,
+      @Valid @RequestBody IdentityEnter request,
+      HttpServletRequest http) {
+    var identity = identityHash(request.identity());
+    return entries.admit(
+        "telegram",
+        http,
+        identity,
+        () ->
+            rooms.enterByIdentity(
+                roomId.toString(),
+                new Contracts.Rejoin(request.commandId(), request.name()),
+                request.admit(),
+                entrant(http, identity, request.leave())));
+  }
+
+  /**
+   * Кто входит: личность на месте профиля, адрес человека из {@code X-Real-IP} службы. Блок
+   * владельца по адресу ставит {@link BlockGuard}; блок профиля — здесь: профиль этой двери в теле,
+   * а не в {@code X-Cord-Profile}. Без адреса человека людского предела входов нет — иначе все люди
+   * Telegram делили бы одну корзину адреса службы.
+   */
+  private Entrant entrant(HttpServletRequest http, String identity, UUID leave) {
+    blocks.check(null, identity);
+    var key = address.entrant(http);
+    if (key != null) limits.address("admission:" + key, config.abuse().perIp().admissions());
+    return new Entrant(identity, leave == null ? null : leave.toString(), key);
+  }
+
+  /** Ядро хранит не личность, а её хэш — как хэш профиля устройства. */
+  static String identityHash(String identity) {
+    return Secrets.hash("identity:" + identity);
   }
 }

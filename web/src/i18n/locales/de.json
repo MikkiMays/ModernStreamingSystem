@@ -3341,6 +3341,7 @@
     "GARTIC_TEXT": "Gib einen Text ein",
     "GARTIC_WORD": "Wähle ein Wort aus der Liste",
     "HISTORY_EXPIRED": "Der Meeting-Verlauf wurde gelöscht",
+    "IDENTITY_UNKNOWN": "Du bist noch kein Teilnehmer dieses Meetings",
     "INSIGHT_NOT_FOUND": "Diesen Analysebericht gibt es nicht",
     "INSIGHT_REQUEST": "Der Bericht lässt sich nicht erstellen: Zeitraum und Optionen prüfen",
     "INSIGHT_UNAVAILABLE": "Die Analyse ist gerade nicht verfügbar. Versuchen Sie es später erneut",

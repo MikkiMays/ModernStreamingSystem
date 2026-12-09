@@ -24,6 +24,11 @@ import org.springframework.stereotype.Component;
  * InternalKeys}), называет, от чьего имени действует, — заголовком {@code X-Cord-Actor} ({@code
  * tg:<HMAC номера>}), и пределы считаются по нему. Без верного ключа этот заголовок ничего не
  * значит.
+ *
+ * <p>Служба Telegram входит во встречу от имени человека (вход личностью, spec §10 п. 1) и знает
+ * его настоящий адрес — шлюз передал его ей в {@code X-Real-IP}. Она передаёт его дальше тем же
+ * заголовком, и с ключом службы ядро ему верит, как шлюзу с секретом: пределы, блоки и журнал — по
+ * адресу человека, а не по 127.0.0.1 службы.
  */
 @Component
 public class ClientAddress {
@@ -53,36 +58,43 @@ public class ClientAddress {
         && ACTOR_VALUE.matcher(actor).matches()
         && InternalKeys.isService(header.apply("X-Service-Secret"), config.internalSecret()))
       return "actor:" + actor;
-    String forwarded = header.apply("X-Real-IP");
-    return network(
-        forwarded != null
-                && Secrets.equal(header.apply("X-Internal-Secret"), config.internalSecret())
-            ? forwarded
-            : remote);
+    var forwarded = forwarded(header);
+    return network(forwarded != null ? forwarded : remote);
+  }
+
+  /**
+   * Адрес человека из {@code X-Real-IP} — только если запрос доказал право его назвать: шлюз своим
+   * секретом или служба своим ключом. Иначе {@code null}: заголовок — то, что набрал присылающий.
+   */
+  private String forwarded(Function<String, String> header) {
+    var forwarded = header.apply("X-Real-IP");
+    if (forwarded == null || forwarded.isBlank()) return null;
+    return Secrets.equal(header.apply("X-Internal-Secret"), config.internalSecret())
+            || InternalKeys.isService(header.apply("X-Service-Secret"), config.internalSecret())
+        ? forwarded
+        : null;
   }
 
   /**
    * Ключ пределов входящего во встречу ({@code Entrant.address}): адрес или актор службы; у
-   * внутреннего вызова службы без актора — null, людских пределов у него нет.
+   * внутреннего вызова службы без актора и без адреса человека — null, людских пределов у него нет.
    */
   public String entrant(HttpServletRequest request) {
     var key = of(request);
-    return service(request) && !key.startsWith("actor:") ? null : key;
+    return service(request) && !key.startsWith("actor:") && forwarded(request::getHeader) == null
+        ? null
+        : key;
   }
 
   /**
-   * Полный адрес человека, приславшего запрос (Р-134, метаданные): {@code X-Real-IP} шлюза, если
-   * шлюз доказал себя внутренним секретом, иначе адрес сокета; IPv6 — целиком, без сети /64. У
-   * запроса службы (бот Telegram входит от имени человека) адреса человека нет — {@code null}.
+   * Полный адрес человека, приславшего запрос (Р-134, метаданные): {@code X-Real-IP} шлюза или
+   * службы, доказавших себя секретом или ключом, иначе адрес сокета; IPv6 — целиком, без сети /64.
+   * У запроса службы без адреса человека (бот Telegram со своим актором, музыка) — {@code null}.
    */
   public String ip(HttpServletRequest request) {
-    if (service(request)) return null;
-    String forwarded = request.getHeader("X-Real-IP");
-    return full(
-        forwarded != null
-                && Secrets.equal(request.getHeader("X-Internal-Secret"), config.internalSecret())
-            ? forwarded
-            : request.getRemoteAddr());
+    var forwarded = forwarded(request::getHeader);
+    if (forwarded == null && service(request)) return null;
+    return full(forwarded != null ? forwarded : request.getRemoteAddr());
   }
 
   /**

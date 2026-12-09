@@ -83,7 +83,7 @@ base64 от JSON `{algorithm, challenge, number, salt, signature}`; годитс
 
 | `type` | Кто шлёт | Поля |
 | --- | --- | --- |
-| `join` | ядро, вход удался | `room`, `profile`, `member`, `how`: `create` \| `link` \| `code` \| `saved` \| `rejoin`, `node`, `client` |
+| `join` | ядро, вход удался | `room`, `profile`, `member`, `how`: `create` \| `link` \| `code` \| `saved` \| `rejoin` \| `telegram` — вход личностью через службу Telegram (встреча беседы; её создание — `create`, `profile` — псевдоним личности), `node`, `client` |
 | `join_fail` | ядро, отказ двери | `profile`, `how`, `code` — код отказа |
 | `media_up` | ядро, участник соединился с узлом | `room`, `profile`, `member`, `node` |
 | `media_down` | ядро | `room`, `profile`, `member`, `reason`: `left` \| `lost` \| `removed` \| `ended` \| `moved` |

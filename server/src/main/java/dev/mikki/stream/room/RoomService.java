@@ -151,6 +151,42 @@ public class RoomService {
 
   @Transactional
   public Admission create(Create request, Entrant entrant) {
+    return create(request, entrant, "create", (room, creator) -> {});
+  }
+
+  /**
+   * Служба Telegram: встреча беседы с личностью админа как создателем (spec §7.3, §10 п. 1).
+   *
+   * <p>Всё как у обычного создания — пределы, правило одной встречи, выбор узла, — только профиль
+   * входящего здесь хэш личности ({@code entrant.profileHash()}): по нему считаются пределы и T52,
+   * им встреча помнит, кто её создал. Встреча сразу закрыта местом и закреплена — её создают для
+   * места беседы, — а личность связана с создателем: с любого устройства своего Telegram админ
+   * входит в неё тем же участником-владельцем ({@link #enterByIdentity}). Расписка — на личность:
+   * повтор того же {@code commandId} отдаёт ту же встречу.
+   */
+  @Transactional
+  public Admission createByIdentity(Create request, Entrant entrant) {
+    var identity = Objects.requireNonNull(entrant.profileHash(), "identity");
+    return create(
+        request,
+        entrant,
+        "identity:create:" + identity,
+        (room, creator) -> {
+          room.placeLocked = true;
+          room.pinnedAt = now();
+          linkIdentity(room.id, identity, creator.id);
+        });
+  }
+
+  /**
+   * Создать встречу. {@code founded} — что ещё сделать с только что записанной встречей и её
+   * создателем до объявления: строки, ссылающиеся на встречу, можно писать только после её вставки.
+   */
+  private Admission create(
+      Create request,
+      Entrant entrant,
+      String scope,
+      java.util.function.BiConsumer<RoomState, RoomState.Member> founded) {
     maintenance.requireOpenDoors();
     // Предел в час — до общего замка: пачка запросов скрипта получает отказ, не вставая в очередь
     // перед людьми (A1). Здесь только сверка, шаг счётчика — после удачи: отказ не съедает предел.
@@ -170,7 +206,7 @@ public class RoomService {
           429, "ROOMS_PER_HOUR", "Слишком много новых встреч за час. Попробуйте позже");
     rooms.lockGlobal();
     return receipt(
-        "create",
+        scope,
         request.commandId(),
         request,
         Admission.class,
@@ -218,6 +254,7 @@ public class RoomService {
           var member = newMember(room, request.name(), true, request.commandId(), entrant);
           var url = invite(room);
           rooms.insert(room, now());
+          founded.accept(room, member);
           for (var observer : observers) observer.opened(room, entrant.profileHash(), now());
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
@@ -444,7 +481,7 @@ public class RoomService {
     rooms.lockGlobal();
     var room = lock(roomId);
     var previous = authenticate(room, credential, true);
-    return returnMember(room, previous, request, false, entrant);
+    return returnMember(room, previous, request, false, false, entrant);
   }
 
   @Transactional
@@ -459,41 +496,145 @@ public class RoomService {
     var room = lock(roomId);
     var member = room.members.get(memberId);
     if (member == null) throw Problem.forbidden();
-    return returnMember(room, member, request, true, entrant);
+    return returnMember(room, member, request, true, false, entrant);
   }
 
+  /** Сколько вход личностью держит участника у предела строк ({@link #checkDoor}): spec §7.10. */
+  static final long IDENTITY_KEEPS_MS = java.time.Duration.ofDays(7).toMillis();
+
+  /** Чем один вход личностью отличается от другого с тем же номером: тело без самой личности. */
+  record IdentityEntry(UUID commandId, String name, boolean admit) {}
+
+  /**
+   * Служба Telegram: войти во встречу личностью (spec §7.2, §10 п. 1).
+   *
+   * <p>Личность связана с участником этой встречи, и он не вычищен у предела строк, — это
+   * возвращение того же человека ({@link #returnMember}): создатель остаётся создателем, прежний
+   * сеанс на другом устройстве получает «сеанс заменён», закрытая встреча открывается. Не связана,
+   * но служба ручается членством в беседе ({@code admit}), — новый участник, сразу допущенный:
+   * членство в беседе — допуск, лобби и «щит» его не держат. Иначе {@code 403 IDENTITY_UNKNOWN}: в
+   * чужую встречу личность нового участника не заводит.
+   *
+   * <p>Расписка — на встречу и хэш личности, как у избранного на профиль: сеанс участника меняется
+   * с каждым входом, а повтор того же {@code commandId} должен отдать тот же вход.
+   */
+  @Transactional
+  public Admission enterByIdentity(String roomId, Rejoin request, boolean admit, Entrant entrant) {
+    maintenance.requireOpenDoors();
+    var identity = Objects.requireNonNull(entrant.profileHash(), "identity");
+    // Встреча — до общего замка: несуществующая отвечает 404, не вставая в очередь (R236 §6).
+    read(roomId);
+    rooms.lockGlobal();
+    var room = lock(roomId);
+    return receipt(
+        "identity:" + room.id + ":" + identity,
+        request.commandId(),
+        new IdentityEntry(request.commandId(), request.name(), admit),
+        Admission.class,
+        () -> {
+          var known = linkedMember(room.id, identity).map(room.members::get).orElse(null);
+          if (known != null) return returnMember(room, known, request, true, admit, entrant);
+          if (!admit) throw new Problem(403, "IDENTITY_UNKNOWN", "Вы ещё не участник этой встречи");
+          if (room.closedAt != null) reopen(room, identity);
+          requireOpen(room);
+          checkDoor(room);
+          oneMeeting(room.id, entrant);
+          var member = newMember(room, request.name(), false, request.commandId(), entrant);
+          // Сразу во встречу, как служебный участник: допуск уже дала беседа.
+          member.approved = true;
+          member.status = JOINING;
+          member.recoveryDeadline = now() + config.joinSeconds() * 1000L;
+          seat(room, member, entrant.address());
+          room.emptySince = null;
+          emit(room, "room.changed", EventPayload.changed());
+          rooms.save(room, now());
+          linkIdentity(room.id, identity, member.id);
+          return admission(room, member, request.commandId(), null);
+        });
+  }
+
+  /** Участник, с которым связана личность в этой встрече, — если связана. */
+  private Optional<String> linkedMember(String roomId, String identity) {
+    return rooms
+        .jdbc()
+        .sql("SELECT member_id FROM room_identities WHERE identity_hash=? AND room_id=?")
+        .params(identity, roomId)
+        .query(String.class)
+        .optional();
+  }
+
+  /**
+   * Связать личность с участником встречи: строка новая — или прежняя, чей участник вычищен у
+   * предела строк ({@link #checkDoor}). Строка держит и саму встречу, как избранное.
+   */
+  private void linkIdentity(String roomId, String identity, String memberId) {
+    long at = now();
+    var moved =
+        rooms
+            .jdbc()
+            .sql(
+                "UPDATE room_identities SET member_id=?, linked_at=?, entered_at=?"
+                    + " WHERE identity_hash=? AND room_id=?")
+            .params(memberId, at, at, identity, roomId)
+            .update();
+    if (moved == 0)
+      rooms
+          .jdbc()
+          .sql(
+              "INSERT INTO room_identities(identity_hash,room_id,member_id,linked_at,entered_at)"
+                  + " VALUES(?,?,?,?,?)")
+          .params(identity, roomId, memberId, at, at)
+          .update();
+  }
+
+  /**
+   * Открыть завершённую встречу заново — из избранного и входом личностью ({@code opener} — профиль
+   * того, кто открыл). Закрытую владельцем сервера — не раньше его срока.
+   */
+  private void reopen(RoomState room, String opener) {
+    if (room.closedByServer != null && now() < room.closedByServer)
+      throw new Problem(
+          403,
+          "CLOSED_BY_SERVER",
+          "Встречу завершил владелец сервера — открыть её снова пока нельзя",
+          Map.of("until", room.closedByServer));
+    room.closedByServer = null;
+    room.closedFor = null;
+    freezeHistory(room, room.closedAt);
+    room.closedAt = null;
+    room.mediaDrained = false;
+    // Открытая заново встреча — новая встреча: её время идёт с нового начала, и потолок
+    // длительности тоже считается заново.
+    room.startedAt = null;
+    room.openedAt = now();
+    room.endsAt = null;
+    room.cinemaTraffic = null;
+    for (var observer : observers) observer.opened(room, opener, now());
+  }
+
+  /**
+   * Тот же человек возвращается новым сеансом. {@code reopens} — завершённую встречу можно открыть
+   * (избранное, личность); {@code admitted} — допуск уже есть (членство в беседе), лобби не держит.
+   */
   private Admission returnMember(
-      RoomState room, RoomState.Member previous, Rejoin request, boolean saved, Entrant entrant) {
+      RoomState room,
+      RoomState.Member previous,
+      Rejoin request,
+      boolean reopens,
+      boolean admitted,
+      Entrant entrant) {
     return receipt(
         "rejoin:" + room.id + ":" + previous.id,
         request.commandId(),
         request,
         Admission.class,
         () -> {
-          if (saved && room.closedAt != null) {
-            if (room.closedByServer != null && now() < room.closedByServer)
-              throw new Problem(
-                  403,
-                  "CLOSED_BY_SERVER",
-                  "Встречу завершил владелец сервера — открыть её снова пока нельзя",
-                  Map.of("until", room.closedByServer));
-            room.closedByServer = null;
-            room.closedFor = null;
-            freezeHistory(room, room.closedAt);
-            room.closedAt = null;
-            room.mediaDrained = false;
-            // Открытая заново встреча — новая встреча: её время идёт с нового начала, и потолок
-            // длительности тоже считается заново.
-            room.startedAt = null;
-            room.openedAt = now();
-            room.endsAt = null;
-            room.cinemaTraffic = null;
-            var opener =
+          if (reopens && room.closedAt != null)
+            reopen(
+                room,
                 entrant.profileHash() != null
                     ? entrant.profileHash()
-                    : room.profiles.get(previous.id);
-            for (var observer : observers) observer.opened(room, opener, now());
-          }
+                    : room.profiles.get(previous.id));
           requireOpen(room);
           if (previous.replacedBy != null)
             throw Problem.conflict(
@@ -515,7 +656,7 @@ public class RoomService {
                   entrant.profileHash() != null
                       ? entrant
                       : new Entrant(room.profiles.get(previous.id), null, entrant.address()));
-          member.codeRequest = previous.codeRequest;
+          member.codeRequest = !admitted && previous.codeRequest;
           /*
            Исключение заканчивает встречу для человека, а не знакомство с комнатой.
 
@@ -531,7 +672,8 @@ public class RoomService {
           */
           var returning = status == REMOVED;
           member.approved =
-              previous.owner
+              admitted
+                  || previous.owner
                   || (!returning && previous.approved)
                   || (!previous.codeRequest && !room.approvalRequired && status != WAITING);
           member.status = member.approved ? JOINING : WAITING;
@@ -547,6 +689,16 @@ public class RoomService {
               .jdbc()
               .sql("UPDATE favorites SET member_id=? WHERE room_id=? AND member_id=?")
               .params(member.id, room.id, previous.id)
+              .update();
+          // Строка личности переходит к новому сеансу так же. Входом для неё считается любое
+          // возвращение участника, какой бы дверью: «не заходил неделю» у предела строк
+          // (`checkDoor`) — про человека, а не про дверь.
+          rooms
+              .jdbc()
+              .sql(
+                  "UPDATE room_identities SET member_id=?, entered_at=? WHERE room_id=? AND"
+                      + " member_id=?")
+              .params(member.id, now(), room.id, previous.id)
               .update();
           // Вернувшийся — тот же человек с новым идентификатором. Место за столом и фишки
           // принадлежат человеку, а не сессии: без этой строки стул с деньгами остался бы
@@ -571,14 +723,18 @@ public class RoomService {
     if (!config.admissionOpen())
       throw new Problem(503, "DRAINING", "Сервер завершает действующие встречи");
     // Жёсткий предел строк участников (входы и возвраты, не места): снимок и база комнаты не растут
-    // без конца. Мест во встрече — `max-participants`, их проверяет `seat`.
+    // без конца. Мест во встрече — `max-participants`, их проверяет `seat`. Остаются те, к кому
+    // возвращаются: участник из избранного и участник, которым личность входила меньше недели
+    // назад (spec §7.10), — иначе человек беседы, заходивший вчера, вернулся бы чужим.
     if (room.members.size() >= 500) {
       var retained =
           new HashSet<>(
               rooms
                   .jdbc()
-                  .sql("SELECT member_id FROM favorites WHERE room_id=?")
-                  .param(room.id)
+                  .sql(
+                      "SELECT member_id FROM favorites WHERE room_id=? UNION SELECT member_id"
+                          + " FROM room_identities WHERE room_id=? AND entered_at>?")
+                  .params(room.id, room.id, now() - IDENTITY_KEEPS_MS)
                   .query(String.class)
                   .list());
       room.members

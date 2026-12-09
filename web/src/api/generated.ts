@@ -1655,6 +1655,24 @@ export interface components {
             title: string;
             value: string;
         };
+        IdentityCreate: {
+            /** Format: uuid */
+            commandId: string;
+            identity: string;
+            /** Format: uuid */
+            leave?: string;
+            name: string;
+            title: string;
+        };
+        IdentityEnter: {
+            admit?: boolean;
+            /** Format: uuid */
+            commandId: string;
+            identity: string;
+            /** Format: uuid */
+            leave?: string;
+            name: string;
+        };
         Info: {
             /** Format: int64 */
             closedAt?: number;
