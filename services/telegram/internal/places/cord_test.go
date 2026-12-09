@@ -1,8 +1,11 @@
 package places
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
@@ -17,11 +20,12 @@ func forum(chatID int64) botapi.Chat {
 	return botapi.Chat{ID: chatID, Type: "supergroup", Title: chatTitle, IsForum: true}
 }
 
-// forumChat — беседа-форум в учёте: бот — участник без права закрепа, добавил adder (язык — en).
-func (tg *telegram) forumChat(chatID int64) store.Chat {
+// forumChat — беседа-форум в учёте: бот в положении botStatus (администратор — с правом закрепа), добавил adder
+// (язык — en).
+func (tg *telegram) forumChat(chatID int64, botStatus string) store.Chat {
 	tg.t.Helper()
 	chat := store.Chat{ID: chatID, Type: "supergroup", Title: chatTitle, IsForum: true, Status: store.ChatActive,
-		BotStatus: "member", AddedBy: adder.ID}
+		BotStatus: botStatus, CanPin: botStatus == "administrator", AddedBy: adder.ID}
 	err := tg.st.UpsertPerson(tg.t.Context(), store.Person{UserID: adder.ID, FirstName: adder.FirstName,
 		LanguageCode: adder.LanguageCode})
 	if err == nil {
@@ -83,7 +87,7 @@ func TestCordEphemeralInTopic(t *testing.T) {
 	// учёт двери места не трогается.
 	tg := newTelegram(t)
 	tg.icons(map[string]string{"cord": cordIcon})
-	tg.forumChat(groupID)
+	tg.forumChat(groupID, "member")
 	tg.topic(groupID, 7, topicName)
 	from := adder
 
@@ -113,7 +117,7 @@ func TestCordInGeneralUsesPlaceZero(t *testing.T) {
 	// General форума и ветка ответов в беседе без тем (message_thread_id есть, is_topic_message — нет) — место всей
 	// беседы, ответ без message_thread_id. Закреплённая дверь места остаётся как была.
 	tg := newTelegram(t)
-	tg.forumChat(groupID)
+	tg.forumChat(groupID, "member")
 	general := tg.place(groupID, 0)
 	if err := tg.st.SetDoor(t.Context(), general.ID, store.Door{MessageID: doorID, Pinned: true}); err != nil {
 		t.Fatalf("SetDoor: %v", err)
@@ -141,24 +145,28 @@ func TestCordInGeneralUsesPlaceZero(t *testing.T) {
 }
 
 func TestCordFallsBackToPlainReply(t *testing.T) {
-	// Telegram отверг эфемерный ответ (400: бот не админ, а команда не эфемерная — старый клиент; истекли 15 с) —
-	// обычный ответ в ту же тему с той же дверью. В журнал — код отказа, без его текста; ответ на /cord — не дверь
-	// места: не закрепляется и в учёт не идёт.
+	// Telegram отверг эфемерный ответ (400, 403 — коды не обещаны: бот не админ, истекли 15 с на ответ, вышло
+	// иначе) — обычный ответ в ту же тему с той же дверью. В журнал — код отказа, без его текста; ответ на /cord — не
+	// дверь места: не закрепляется и в учёт не идёт.
 	for _, c := range []struct {
 		name      string
+		botStatus string
 		ephemeral int64
+		code      int
 	}{
-		{"эфемерная команда", 77},
-		{"старый клиент без ephemeral_message_id", 0},
+		{"400 на ответ эфемерной команде", "member", 77, 400},
+		{"403 на ответ эфемерной команде", "member", 77, 403},
+		{"бот-админ, старый клиент без ephemeral_message_id, 400", "administrator", 0, 400},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tg := newTelegram(t)
 			tg.icons(map[string]string{"cord": cordIcon})
-			tg.forumChat(groupID)
+			tg.forumChat(groupID, c.botStatus)
 			tg.topic(groupID, 7, topicName)
 			place := tg.place(groupID, 7)
-			refusal := "Bad Request: EPHEMERAL_SECRET_REASON"
-			tg.refuseEphemeral = `{"ok":false,"error_code":400,"description":"` + refusal + `"}`
+			refusal := "EPHEMERAL_SECRET_REASON"
+			tg.refuseEphemeral = `{"ok":false,"error_code":` + strconv.Itoa(c.code) + `,"description":"` +
+				refusal + `"}`
 			from := adder
 
 			tg.cord(command(forum(groupID), &from, 7, c.ephemeral))
@@ -168,7 +176,7 @@ func TestCordFallsBackToPlainReply(t *testing.T) {
 				sendDoor(groupID, 7, place.ID, topicEN, "Open Cord", cordIcon))
 			tg.wantDoor(place.ID, 0, false)
 			journal := tg.journal.String()
-			if !strings.Contains(journal, `"code":"400"`) {
+			if !strings.Contains(journal, `"code":"`+strconv.Itoa(c.code)+`"`) {
 				t.Fatalf("в журнале нет кода отказа: %s", journal)
 			}
 			for _, word := range []string{refusal, chatTitle, topicName, strconv.FormatInt(groupID, 10),
@@ -181,29 +189,102 @@ func TestCordFallsBackToPlainReply(t *testing.T) {
 	}
 }
 
-func TestCordRefusedWithoutFallback(t *testing.T) {
-	// Прочие отказы (бота выгнали, 429) обычный ответ не спасёт — ошибка, без второго sendMessage; в её тексте нет ни
-	// названий, ни номеров.
+func TestCordPlainWhenEphemeralImpossible(t *testing.T) {
+	// Старый клиент шлёт /cord видимой всем, без ephemeral_message_id, а бот не администратор: невидимо ответить
+	// нечем (Bot API: без номера эфемерной команды — только админ) — сразу обычный ответ, без попытки и без записи в
+	// журнал. Положение бота — из учёта.
+	for _, botStatus := range []string{"member", "restricted"} {
+		t.Run(botStatus, func(t *testing.T) {
+			tg := newTelegram(t)
+			tg.icons(map[string]string{"cord": cordIcon})
+			tg.forumChat(groupID, botStatus)
+			tg.topic(groupID, 7, topicName)
+			place := tg.place(groupID, 7)
+			// Попытка эфемерного была бы видна вызовом; отказ — чтобы и она не прошла молча.
+			tg.refuseEphemeral = `{"ok":false,"error_code":400,"description":"Bad Request"}`
+			from := adder
+
+			tg.cord(command(forum(groupID), &from, 7, 0))
+
+			tg.wantCalls("старый клиент, бот не админ", sendDoor(groupID, 7, place.ID, topicEN, "Open Cord", cordIcon))
+			if journal := tg.journal.String(); journal != "" {
+				t.Fatalf("журнал: %s; ждали пустой", journal)
+			}
+		})
+	}
+}
+
+func TestCordAdminEphemeralWithoutCommandID(t *testing.T) {
+	// Бот — администратор: эфемерное сообщение участнику Telegram примет и без номера эфемерной команды (старый
+	// клиент) — один эфемерный sendMessage без reply_parameters.
 	tg := newTelegram(t)
-	tg.forumChat(groupID)
+	tg.icons(map[string]string{"cord": cordIcon})
+	tg.forumChat(groupID, "administrator")
 	tg.topic(groupID, 7, topicName)
-	tg.refuseEphemeral = `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the supergroup ` +
-		`chat"}`
+	place := tg.place(groupID, 7)
 	from := adder
 
-	err := tg.service.Cord(t.Context(), command(forum(groupID), &from, 7, 77))
-	if err == nil {
-		t.Fatal("Cord: отказ 403 — ждали ошибку")
-	}
-	if got := tg.take(); len(got) != 1 || !strings.Contains(got[0], `"ephemeral_message_parameters"`) {
-		t.Fatalf("вызовы: %v — ждали только эфемерный sendMessage", got)
-	}
-	for _, word := range []string{chatTitle, topicName, "Open Cord", "встречи", strconv.FormatInt(groupID, 10),
-		strconv.FormatInt(adder.ID, 10), adder.FirstName} {
-		if strings.Contains(err.Error(), word) {
-			t.Fatalf("в тексте ошибки %q: %v", word, err)
+	tg.cord(command(forum(groupID), &from, 7, 0))
+
+	tg.wantCalls("старый клиент, бот-админ",
+		ephemeralDoor(groupID, 7, place.ID, topicEN, "Open Cord", cordIcon, adder.ID, 0))
+}
+
+func TestCordRefusedWithoutFallback(t *testing.T) {
+	// 429 (retry_after) и обрыв связи обычный ответ не спасёт: он упрётся в тот же предел, а оборванный эфемерный мог
+	// и дойти. Ошибка, без второго sendMessage; в её тексте нет ни названий, ни номеров.
+	hidden := []string{chatTitle, topicName, "Open Cord", "встречи", strconv.FormatInt(groupID, 10),
+		strconv.FormatInt(adder.ID, 10), adder.FirstName, token}
+	from := adder
+
+	t.Run("429", func(t *testing.T) {
+		tg := newTelegram(t)
+		tg.forumChat(groupID, "member")
+		tg.topic(groupID, 7, topicName)
+		tg.refuseEphemeral = `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 5",` +
+			`"parameters":{"retry_after":5}}`
+
+		err := tg.service.Cord(t.Context(), command(forum(groupID), &from, 7, 77))
+		if err == nil {
+			t.Fatal("Cord: отказ 429 — ждали ошибку")
 		}
-	}
+		if got := tg.take(); len(got) != 1 || !strings.Contains(got[0], `"ephemeral_message_parameters"`) {
+			t.Fatalf("вызовы: %v — ждали только эфемерный sendMessage", got)
+		}
+		for _, word := range hidden {
+			if strings.Contains(err.Error(), word) {
+				t.Fatalf("в тексте ошибки %q: %v", word, err)
+			}
+		}
+	})
+
+	t.Run("обрыв связи", func(t *testing.T) {
+		tg := newTelegram(t)
+		tg.forumChat(groupID, "member")
+		tg.topic(groupID, 7, topicName)
+		// Telegram того же учёта, что рвёт соединение на каждый вызов.
+		var calls atomic.Int32
+		broken := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			calls.Add(1)
+			panic(http.ErrAbortHandler)
+		}))
+		t.Cleanup(broken.Close)
+		service := New(botapi.New(broken.URL, token, broken.Client()), tg.st,
+			botapi.User{ID: botID, IsBot: true, Username: bot}, nil)
+
+		err := service.Cord(t.Context(), command(forum(groupID), &from, 7, 77))
+		if err == nil {
+			t.Fatal("Cord: обрыв связи — ждали ошибку")
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("вызовов %d — ждали один эфемерный, без обычного", got)
+		}
+		for _, word := range hidden {
+			if strings.Contains(err.Error(), word) {
+				t.Fatalf("в тексте ошибки %q: %v", word, err)
+			}
+		}
+	})
 }
 
 func TestCordFromAnonymousAdmin(t *testing.T) {
@@ -219,7 +300,7 @@ func TestCordFromAnonymousAdmin(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			tg := newTelegram(t)
 			tg.icons(map[string]string{"cord": cordIcon})
-			tg.forumChat(groupID)
+			tg.forumChat(groupID, "member")
 			tg.topic(groupID, 7, topicName)
 			place := tg.place(groupID, 7)
 			m := command(forum(groupID), c.from, 7, 0)
@@ -239,7 +320,7 @@ func TestCordCreatesUnknownTopicPlace(t *testing.T) {
 	// знает). Вторая /cord — то же место.
 	tg := newTelegram(t)
 	tg.icons(map[string]string{"cord": cordIcon})
-	tg.forumChat(groupID)
+	tg.forumChat(groupID, "member")
 	from := adder
 
 	tg.cord(command(forum(groupID), &from, 9, 77))
