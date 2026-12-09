@@ -1,10 +1,11 @@
 package places
 
 // События бесед: бота добавили (Joined), удалили (Left), сменили его положение (Rights); сообщения групп и
-// супергрупп (Observe) — переезд группы в супергруппу, название, фото, флаг тем. Беседа, которой нет в учёте (бот был
-// в ней до шага 2), учитывается по первому сообщению того, кто вправе привести бота (проверяющий или TELEGRAM_PUBLIC —
-// решает роутер). Из сообщения берутся только номера бесед, название, номер файла фото и флаг тем: текст и прочее
-// содержимое не читаются и не хранятся.
+// супергрупп (Observe) — переезд группы в супергруппу, название, фото, флаг тем, темы форума (topics.go). Беседа,
+// которой нет в учёте (бот был в ней до шага 2), учитывается по первому сообщению того, кто вправе привести бота
+// (проверяющий или TELEGRAM_PUBLIC — решает роутер). Из сообщения берутся только номера бесед, название, номер файла
+// фото, флаг тем и сведения о темах (номер, имя, цвет и эмодзи значка, закрыта ли): текст и прочее содержимое не
+// читаются и не хранятся.
 
 import (
 	"context"
@@ -107,6 +108,8 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error
 //     место беседы и дверь на русском (языка добавившего нет).
 //   - Название (new_chat_title и название беседы любого сообщения), фото (new_chat_photo — номер файла самого
 //     большого размера; delete_chat_photo), флаг тем. Темы выключили — места тем ушедшие, General остаётся.
+//   - Темы форума: создание, правка, закрытие, открытие, имя темы из ответа обычного сообщения в ней (topic) —
+//     в учтённой беседе и в той, что учлась по этому сообщению.
 //   - Дверь, что не закрепилась (временный отказ Telegram), закрепляется снова; двери нет — ставится.
 //
 // Беседа, что переехала или откуда бот ушёл, по сообщениям не оживает: это запоздалые события старой группы или
@@ -142,7 +145,7 @@ func (s *Service) Observe(ctx context.Context, m *botapi.Message, allowed bool) 
 		if !allowed {
 			return nil
 		}
-		return s.discover(ctx, m.Chat.ID)
+		return s.discover(ctx, m)
 	}
 	if stored.Status != store.ChatActive {
 		return nil
@@ -158,6 +161,11 @@ func (s *Service) Observe(ctx context.Context, m *botapi.Message, allowed bool) 
 		chat.PhotoFileUniqueID = ""
 	}
 	if err := s.save(ctx, stored, true, chat); err != nil {
+		return err
+	}
+	// Тема — до двери: событие темы приходит один раз, и отказ Telegram в двери (опрос не повторяет обновление) не
+	// должен его потерять.
+	if err := s.topic(ctx, m); err != nil {
 		return err
 	}
 	return s.settle(ctx, chat)
@@ -234,14 +242,17 @@ func (s *Service) forgetDoor(ctx context.Context, chatID int64) error {
 	return s.st.SetDoor(ctx, place.ID, store.Door{})
 }
 
-// discover учитывает беседу chatID, которой нет в учёте, по Telegram (fetch): без добавившего, место беседы и дверь.
-// Бота в беседе уже нет — беседа не заводится.
-func (s *Service) discover(ctx context.Context, chatID int64) error {
-	chat, present, err := s.fetch(ctx, chatID)
+// discover учитывает беседу сообщения m, которой нет в учёте, по Telegram (fetch): без добавившего, тема сообщения
+// (topic), место беседы и дверь. Бота в беседе уже нет — беседа не заводится.
+func (s *Service) discover(ctx context.Context, m *botapi.Message) error {
+	chat, present, err := s.fetch(ctx, m.Chat.ID)
 	if err != nil || !present {
 		return err
 	}
 	if err := s.st.UpsertChat(ctx, chat); err != nil {
+		return err
+	}
+	if err := s.topic(ctx, m); err != nil {
 		return err
 	}
 	return s.settle(ctx, chat)

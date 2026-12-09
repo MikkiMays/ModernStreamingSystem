@@ -8,11 +8,14 @@
 //   - сообщение в группе или супергруппе — учёт беседы (places.Observe); беседа, которой нет в учёте, учитывается
 //     только по сообщению того, кто вправе привести бота (gate.Allowed). Затем `/cord` (или `/cord@<имя бота>`) —
 //     дверь места тому, кто спросил (places.Cord);
-//   - `/start` и `/cord` в личке: проверяющему — приветствие с кнопкой Mini App, прочим — «скоро», без кнопок;
+//   - `/start` и `/cord` в личке: проверяющему — приветствие с кнопкой Mini App и, второй строкой, ссылкой «Добавить
+//     Cord в беседу» (startgroup), прочим — «скоро», без кнопок. `/start` в беседе (`/start@<бот> cord` шлёт ссылка
+//     startgroup, когда бота добавили) — без ответа: дверь беседы ставит служба мест;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
 //
-// Без службы мест (nil) события бесед — молча, как на шаге 1.
+// Без службы мест (nil) события бесед — молча, а приветствие — без ссылки «Добавить Cord в беседу» (имя бота знает
+// служба мест), как на шаге 1.
 //
 // Текст ошибки уходит опросом в журнал: в ошибках роутера — только методы Bot API и отказы Telegram, без текста
 // сообщений, имён, названий бесед и id людей. В журнал сам роутер пишет только вид беседы.
@@ -22,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -158,11 +162,25 @@ func (r *Router) message(ctx context.Context, m *botapi.Message) error {
 		return r.call(ctx, "sendMessage", sendMessage{ChatID: m.Chat.ID, Text: texts.soon})
 	}
 	open := botapi.InlineKeyboardButton{Text: texts.open, WebApp: &botapi.WebAppInfo{URL: r.cfg.MiniAppURL}}
+	rows := [][]botapi.InlineKeyboardButton{{open}}
+	if r.places != nil && r.places.BotUsername() != "" {
+		rows = append(rows, []botapi.InlineKeyboardButton{{Text: texts.addToGroup,
+			URL: addToGroupURL(r.places.BotUsername())}})
+	}
 	return r.call(ctx, "sendMessage", sendMessage{
 		ChatID:      m.Chat.ID,
 		Text:        texts.welcome,
-		ReplyMarkup: &botapi.InlineKeyboardMarkup{InlineKeyboard: [][]botapi.InlineKeyboardButton{{open}}},
+		ReplyMarkup: &botapi.InlineKeyboardMarkup{InlineKeyboard: rows},
 	})
+}
+
+// addToGroupURL — ссылка «Добавить Cord в беседу» бота botUsername: Telegram предлагает выбрать беседу, добавляет бота
+// администратором с правами закрепа (дверь закрепится сразу), тем (новая тема со встречей — из хаба) и управления
+// беседой, затем шлёт в беседу `/start@<бот> cord` — на неё бот не отвечает: беседу и дверь заводит учёт
+// (places.Joined). Права в `admin` — через `+`, как в описании ссылок Telegram, а не пробел URL-кодировки.
+func addToGroupURL(botUsername string) string {
+	return "https://t.me/" + url.PathEscape(botUsername) +
+		"?startgroup=cord&admin=pin_messages+manage_topics+manage_chat"
 }
 
 // command — команда в начале текста и имя бота за `@` (пусто — без имени): `/start@cord_online_bot k-abc123` —
@@ -218,10 +236,11 @@ type answerCallbackQuery struct {
 
 // texts — тексты бота на одном языке.
 type texts struct {
-	farewell string // прощание в беседе, куда бота добавил не проверяющий
-	welcome  string // приветствие проверяющему в личке
-	open     string // кнопка Mini App под приветствием
-	soon     string // ответ на /start тем, кому бот ещё не открыт
+	farewell   string // прощание в беседе, куда бота добавил не проверяющий
+	welcome    string // приветствие проверяющему в личке
+	open       string // кнопка Mini App под приветствием
+	addToGroup string // кнопка-ссылка startgroup второй строкой под приветствием
+	soon       string // ответ на /start тем, кому бот ещё не открыт
 }
 
 var (
@@ -229,15 +248,17 @@ var (
 		farewell: "Cord в Telegram скоро. Пока бот работает только у проверяющих — загляните чуть позже.",
 		welcome: "Cord — встречи, игры и кино прямо в Telegram. Добавьте бота в беседу, и у неё появится " +
 			"своя встреча.",
-		open: "Открыть Cord",
-		soon: "Cord в Telegram скоро — загляните чуть позже.",
+		open:       "Открыть Cord",
+		addToGroup: "Добавить Cord в беседу",
+		soon:       "Cord в Telegram скоро — загляните чуть позже.",
 	}
 	english = texts{
 		farewell: "Cord in Telegram is coming soon. For now the bot works only for testers — check back a bit later.",
 		welcome: "Cord — meetings, games and movies right in Telegram. Add the bot to a group and it gets its own " +
 			"meeting.",
-		open: "Open Cord",
-		soon: "Cord in Telegram is coming soon — check back a bit later.",
+		open:       "Open Cord",
+		addToGroup: "Add Cord to a group",
+		soon:       "Cord in Telegram is coming soon — check back a bit later.",
 	}
 )
 

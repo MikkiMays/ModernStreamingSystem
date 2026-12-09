@@ -647,44 +647,11 @@ func TestNoMessageContentStored(t *testing.T) {
 	tg.joined(change(supergroup(groupID-1), adder, outside, plain))
 	tg.observe(said(supergroup(groupID-1), marker+" — беседа известна"))
 
-	conn, err := pgx.Connect(t.Context(), tg.address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
-	rows, err := conn.Query(t.Context(), `
-		SELECT table_name, column_name FROM information_schema.columns
-		WHERE table_schema = 'telegram' AND data_type IN ('text', 'character varying', 'character', 'json', 'jsonb')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var column [2]string
-		return column, row.Scan(&column[0], &column[1])
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Поиск сам проверяется на том, что храниться должно: название беседы.
-	found := func(value string) []string {
-		var hits []string
-		for _, column := range columns {
-			var count int
-			sql := "SELECT count(*) FROM " + pgx.Identifier{"telegram", column[0]}.Sanitize() + " WHERE " +
-				pgx.Identifier{column[1]}.Sanitize() + "::text LIKE '%' || $1 || '%'"
-			if err := conn.QueryRow(t.Context(), sql, value).Scan(&count); err != nil {
-				t.Fatalf("%s: %v", sql, err)
-			}
-			if count > 0 {
-				hits = append(hits, column[0]+"."+column[1])
-			}
-		}
-		return hits
+	if hits := tg.textColumnsWith(chatTitle); !slices.Contains(hits, "chats.title") {
+		t.Fatalf("поиск по колонкам не нашёл название беседы (нашлось в %v)", hits)
 	}
-	if hits := found(chatTitle); !slices.Contains(hits, "chats.title") {
-		t.Fatalf("поиск по колонкам не нашёл название беседы (колонки %v, нашлось в %v)", columns, hits)
-	}
-	if hits := found(marker); len(hits) != 0 {
+	if hits := tg.textColumnsWith(marker); len(hits) != 0 {
 		t.Fatalf("текст сообщений в базе: %v", hits)
 	}
 }

@@ -55,6 +55,10 @@ const (
 	soonEN = "Cord in Telegram is coming soon — check back a bit later."
 )
 
+// addToGroup — ссылка «Добавить Cord в беседу» — дословно из плана (шаг 2, задача 6): выбор беседы, бот — админом с
+// правами закрепа, тем и управления беседой, затем `/start cord` в беседе.
+const addToGroup = "https://t.me/cord_online_bot?startgroup=cord&admin=pin_messages+manage_topics+manage_chat"
+
 // testers — список проверяющих до запуска: один, tester.
 func testers() config.Config {
 	return config.Config{Testers: map[int64]bool{tester.ID: true}, MiniAppURL: miniApp}
@@ -107,6 +111,15 @@ func (h *harness) withPlaces(cfg config.Config) *store.Store {
 	service := places.New(h.api, st, botapi.User{ID: botID, IsBot: true, Username: "cord_online_bot"}, log)
 	h.router = New(h.api, cfg, h.support, service, log)
 	return st
+}
+
+// withBotName — тот же роутер со службой мест без базы: приветствию в личке от неё нужно только имя бота
+// (BotUsername). События бесед такому роутеру не слать — учёта нет.
+func (h *harness) withBotName(cfg config.Config) {
+	h.t.Helper()
+	log := slog.New(slog.NewJSONHandler(&h.journal, nil))
+	service := places.New(h.api, nil, botapi.User{ID: botID, IsBot: true, Username: "cord_online_bot"}, log)
+	h.router = New(h.api, cfg, h.support, service, log)
 }
 
 func (h *harness) serve(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +209,20 @@ func leave(chatID int64) string {
 func welcome(chatID int64, text, button string) string {
 	return "sendMessage " + `{"chat_id":` + strconv.FormatInt(chatID, 10) + `,"reply_markup":{"inline_keyboard":` +
 		`[[{"text":"` + button + `","web_app":{"url":"` + miniApp + `"}}]]},"text":"` + text + `"}`
+}
+
+// welcomeAdd — ожидаемое приветствие проверяющему при службе мест: первой строкой кнопка Mini App, второй — ссылка add
+// «Добавить Cord в беседу» (addToGroup). `&` в ссылке — как его пишет encoding/json (\u0026), так же, как canonical.
+func welcomeAdd(chatID int64, text, open, add string) string {
+	out, _ := json.Marshal(map[string]any{
+		"chat_id": chatID,
+		"reply_markup": map[string]any{"inline_keyboard": [][]map[string]any{
+			{{"text": open, "web_app": map[string]any{"url": miniApp}}},
+			{{"text": add, "url": addToGroup}},
+		}},
+		"text": text,
+	})
+	return "sendMessage " + string(out)
 }
 
 // membership — статус бота в беседе chatType сменился с was на now; сделал это by.
@@ -343,6 +370,106 @@ func TestStartForTesterHasWebAppButton(t *testing.T) {
 	if got := h.take(); !slices.Equal(got, want) {
 		t.Fatalf("/start проверяющего:\n%v\nждали:\n%v", got, want)
 	}
+}
+
+func TestStartForTesterHasAddToGroupButton(t *testing.T) {
+	// Со службой мест (имя бота из getMe) приветствие проверяющему — двумя строками: «Открыть Cord» и ссылка
+	// startgroup. Прочим — «скоро», без кнопок. Без службы мест (шаг 1) — одна кнопка (TestStartForTesterHasWebAppButton).
+	h := newHarness(t, testers())
+	h.withBotName(testers())
+	for _, c := range []struct {
+		update botapi.Update
+		want   string
+	}{
+		{private("/start", tester), welcomeAdd(tester.ID, welcomeRU, "Открыть Cord", "Добавить Cord в беседу")},
+		{private("/cord", tester), welcomeAdd(tester.ID, welcomeRU, "Открыть Cord", "Добавить Cord в беседу")},
+		{private("/start", speaking(tester, "de")), welcomeAdd(tester.ID, welcomeEN, "Open Cord",
+			"Add Cord to a group")},
+		{private("/start", other), send(other.ID, soonRU)},
+	} {
+		if err := h.handle(c.update); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+		if got := h.take(); len(got) != 1 || got[0] != c.want {
+			t.Fatalf("%q от %d:\n%v\nждали:\n%v", c.update.Message.Text, c.update.Message.From.ID, got, c.want)
+		}
+	}
+
+	// Вторая строка — точно: одна кнопка-ссылка, без web_app, style и иконки.
+	if err := h.handle(private("/start", tester)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	got := h.take()
+	if len(got) != 1 {
+		t.Fatalf("вызовы %v; ждали одно приветствие", got)
+	}
+	var sent struct {
+		ReplyMarkup struct {
+			InlineKeyboard [][]map[string]any `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(got[0], "sendMessage ")), &sent); err != nil {
+		t.Fatalf("приветствие не разобрано: %v", err)
+	}
+	rows := sent.ReplyMarkup.InlineKeyboard
+	want := map[string]any{"text": "Добавить Cord в беседу", "url": addToGroup}
+	if len(rows) != 2 || len(rows[1]) != 1 || len(rows[1][0]) != len(want) || rows[1][0]["text"] != want["text"] ||
+		rows[1][0]["url"] != want["url"] {
+		t.Fatalf("строки кнопок %v; второй ждали [%v]", rows, want)
+	}
+}
+
+func TestStartCordInGroupIsSilent(t *testing.T) {
+	// Ссылка «Добавить Cord в беседу» (startgroup=cord) добавляет бота и шлёт в беседу `/start@<бот> cord`: ответа на
+	// неё нет — дверь ставит учёт беседы (Joined или, если команда пришла раньше my_chat_member, ленивый учёт по
+	// сообщению проверяющего), приветствия лички в беседе не бывает.
+	texts := []string{"/start cord", "/start@cord_online_bot cord", "/start@cord_online_bot"}
+	t.Run("без службы мест", func(t *testing.T) {
+		h := newHarness(t, testers())
+		for _, text := range texts {
+			for _, by := range []botapi.User{tester, other} {
+				if err := h.handle(inGroup(text, by)); err != nil {
+					t.Fatalf("Handle(%q): %v", text, err)
+				}
+			}
+		}
+		if got := h.take(); len(got) != 0 {
+			t.Fatalf("/start в беседе — вызовы %v; ждали 0", got)
+		}
+	})
+	t.Run("со службой мест", func(t *testing.T) {
+		h := newHarness(t, testers())
+		h.withPlaces(testers())
+		h.answers["getChat"] = `{"id":` + strconv.FormatInt(groupID, 10) + `,"type":"supergroup","title":"` +
+			chatTitle + `","accent_color_id":1,"max_reaction_count":11}`
+		h.answers["getChatMember"] = `{"status":"administrator","user":{"id":` + strconv.FormatInt(botID, 10) +
+			`,"is_bot":true,"first_name":"Cord"},"can_be_edited":false,"can_pin_messages":true}`
+
+		// `/start cord` раньше my_chat_member: одна дверь (не приветствие) и её закреп.
+		if err := h.handle(inGroup("/start@cord_online_bot cord", tester)); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+		got := h.take()
+		if len(got) != 4 || !strings.HasPrefix(got[2], "sendMessage ") || !strings.Contains(got[2], "startapp=p") ||
+			strings.Contains(got[2], "web_app") || !strings.HasPrefix(got[3], "pinChatMessage ") {
+			t.Fatalf("/start cord до my_chat_member — вызовы %v; ждали учёт беседы, дверь и закреп", got)
+		}
+		// my_chat_member следом и новые `/start` в беседе — ни второй двери, ни ответа.
+		if err := h.handle(membershipOf("supergroup", botapi.ChatMember{Status: "left"},
+			botapi.ChatMember{Status: "administrator", CanPinMessages: true}, tester)); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+		for _, text := range texts {
+			for _, by := range []botapi.User{tester, other} {
+				if err := h.handle(inGroup(text, by)); err != nil {
+					t.Fatalf("Handle(%q): %v", text, err)
+				}
+			}
+		}
+		if got := h.take(); len(got) != 0 {
+			t.Fatalf("my_chat_member и /start в беседе — вызовы %v; ждали 0", got)
+		}
+	})
 }
 
 func TestStartWithParameterOrBotName(t *testing.T) {
