@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
@@ -407,7 +408,8 @@ func TestPinDoorOnce(t *testing.T) {
 
 func TestPinDoorRefusedKeepsUnpinned(t *testing.T) {
 	tg := newTelegram(t)
-	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to pin not found"}`
+	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to ` +
+		`manage pinned messages in the chat"}`
 	chat := tg.chat(groupID, "administrator", true)
 	place := tg.place(groupID, 0)
 	if err := tg.st.SetDoor(t.Context(), place.ID, store.Door{MessageID: doorID}); err != nil {
@@ -422,33 +424,57 @@ func TestPinDoorRefusedKeepsUnpinned(t *testing.T) {
 	}
 	tg.wantDoor(place.ID, doorID, false)
 	if journal := tg.journal.String(); !strings.Contains(journal, `"code":"400"`) ||
-		strings.Contains(journal, "message to pin not found") {
+		strings.Contains(journal, "not enough rights") {
 		t.Fatalf("в журнале — код отказа без текста: %s", journal)
 	}
 }
 
-// telegram — служба мест с фальшивым Bot API, своей базой и журналом в буфере. sendMessage отвечает сообщением с
-// номером doorID, doorID+1, … по порядку; методы из refuse — этим отказом (код HTTP — его error_code); из answers —
-// этим result; прочие — `true`. refuseEphemeral — отказ только эфемерному sendMessage (с
-// ephemeral_message_parameters): обычный проходит. address — адрес базы: часть проверок идёт прямо в SQL.
+// telegram — служба мест с фальшивым Bot API, своей базой, журналом в буфере и своими часами. sendMessage отвечает
+// сообщением с номером doorID, doorID+1, … по порядку; методы из refuse — этим отказом (код HTTP — его error_code); из
+// answers — этим result; из drop — обрывом соединения без ответа (запрос дошёл, ответа нет); прочие — `true`.
+// refuseEphemeral — отказ только эфемерному sendMessage (с ephemeral_message_parameters): обычный проходит. address —
+// адрес базы: часть проверок идёт прямо в SQL. clock — часы пауз двери: время идёт, только когда тест двигает его
+// (later).
 type telegram struct {
 	t       *testing.T
 	st      *store.Store
 	address string
 	service *Service
 	journal bytes.Buffer
+	clock   *clock
 
 	mu              sync.Mutex
 	calls           []string
 	sent            int64
 	refuse          map[string]string
 	refuseEphemeral string
+	drop            map[string]bool
 	answers         map[string]string
+}
+
+// clock — часы, что идут только по команде теста.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+// later — часы службы ушли вперёд на d.
+func (tg *telegram) later(d time.Duration) {
+	tg.clock.mu.Lock()
+	defer tg.clock.mu.Unlock()
+	tg.clock.now = tg.clock.now.Add(d)
 }
 
 func newTelegram(t *testing.T) *telegram {
 	t.Helper()
-	tg := &telegram{t: t, refuse: map[string]string{}, answers: map[string]string{}}
+	tg := &telegram{t: t, refuse: map[string]string{}, answers: map[string]string{}, drop: map[string]bool{},
+		clock: &clock{now: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)}}
 	tg.address = storetest.Database(t)
 	st, err := store.Open(t.Context(), tg.address)
 	if err != nil {
@@ -464,6 +490,7 @@ func newTelegram(t *testing.T) *telegram {
 	api := botapi.New(server.URL, token, server.Client())
 	tg.service = New(api, st, botapi.User{ID: botID, IsBot: true, Username: bot},
 		slog.New(slog.NewJSONHandler(&tg.journal, nil)))
+	tg.service.now = tg.clock.Now
 	return tg
 }
 
@@ -477,6 +504,13 @@ func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
 	tg.calls = append(tg.calls, method+" "+canonical(tg.t, raw))
+	if tg.drop[method] {
+		// Запрос дошёл, ответа нет: дошло ли сообщение, служба не знает.
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		return
+	}
 	refusal := tg.refuse[method]
 	if method == "sendMessage" && tg.refuseEphemeral != "" &&
 		bytes.Contains(raw, []byte(`"ephemeral_message_parameters"`)) {

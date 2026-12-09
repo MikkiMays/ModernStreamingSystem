@@ -39,7 +39,8 @@ type chatInfo struct {
 
 // Joined — бота добавили в беседу или канал (вправе ли добавивший — решил роутер): беседа `active` с правами бота,
 // добавивший — в people, место всей беседы (тема 0) и его дверь на языке добавившего. Повтор события второй двери не
-// ставит; бот вернулся после удаления — место прежнее, дверь новая. Канал — только учёт, без места и двери.
+// ставит; бот вернулся после удаления — место прежнее, дверь новая, пауза двери из прошлой жизни забыта. Канал —
+// только учёт, без места и двери.
 func (s *Service) Joined(ctx context.Context, m *botapi.ChatMemberUpdated) error {
 	stored, known, err := s.st.ChatByID(ctx, m.Chat.ID)
 	if err != nil {
@@ -62,7 +63,7 @@ func (s *Service) Joined(ctx context.Context, m *botapi.ChatMemberUpdated) error
 	if err := s.save(ctx, stored, known, chat); err != nil {
 		return err
 	}
-	return s.settle(ctx, chat)
+	return s.settle(ctx, chat, newMember)
 }
 
 // Left — бота удалили из беседы или он вышел: беседа `left`, все её места ушедшие. Беседы нет в учёте или она уже
@@ -73,9 +74,10 @@ func (s *Service) Left(ctx context.Context, chatID int64) error {
 
 // Rights — положение бота в беседе сменилось, а сам он в ней (повысили, разжаловали, ограничили): права бота — в
 // учёт. Дверь есть, не закреплена, а закреплять теперь можно, — закреп; двери нет (не встала при добавлении) —
-// дверь. Беседа, которой нет в учёте, — ничего: права меняет любой админ, а не тот, кто вправе привести бота, и бот,
-// не сумевший выйти из беседы непроверяющего, не учтёт её так. Она появится через Joined или сообщение проверяющего.
-// Бот уже не в беседе — это выход (Left).
+// дверь. Пауза двери после отказа прощается (прежний отказ мог уйти вместе с прежними правами), кроме паузы
+// неопределённого исхода. Беседа, которой нет в учёте, — ничего: права меняет любой админ, а не тот, кто вправе
+// привести бота, и бот, не сумевший выйти из беседы непроверяющего, не учтёт её так. Она появится через Joined или
+// сообщение проверяющего. Бот уже не в беседе — это выход (Left).
 func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error {
 	if !m.NewChatMember.InChat() {
 		return s.Left(ctx, m.Chat.ID)
@@ -94,7 +96,7 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error
 	if err := s.save(ctx, stored, true, chat); err != nil {
 		return err
 	}
-	return s.settle(ctx, chat)
+	return s.settle(ctx, chat, newRights)
 }
 
 // Observe — сообщение в группе или супергруппе; прочие беседы — мимо. allowed — автор сообщения вправе привести бота
@@ -110,7 +112,9 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error
 //     большого размера; delete_chat_photo), флаг тем. Темы выключили — места тем ушедшие, General остаётся.
 //   - Темы форума: создание, правка, закрытие, открытие, имя темы из ответа обычного сообщения в ней (topic) —
 //     в учтённой беседе и в той, что учлась по этому сообщению.
-//   - Дверь, что не закрепилась (временный отказ Telegram), закрепляется снова; двери нет — ставится.
+//   - Дверь, что не закрепилась (временный отказ Telegram), закрепляется снова; двери нет — ставится. После отказа —
+//     не раньше паузы двери (pause.go): сообщения беседы идут часто, отказ на каждом не повторяется. Потерянную дверь
+//     (её удалили в беседе) учёт не трогает.
 //
 // Беседа, что переехала или откуда бот ушёл, по сообщениям не оживает: это запоздалые события старой группы или
 // сообщение об удалении самого бота, что пришло рядом с его выходом. Вернуть её может только my_chat_member.
@@ -168,7 +172,7 @@ func (s *Service) Observe(ctx context.Context, m *botapi.Message, allowed bool) 
 	if err := s.topic(ctx, m); err != nil {
 		return err
 	}
-	return s.settle(ctx, chat)
+	return s.settle(ctx, chat, sameBot)
 }
 
 // aboutBot — сообщение о входе или выходе самого бота.
@@ -230,14 +234,19 @@ func (s *Service) migrate(ctx context.Context, from, to int64, allowed bool) err
 	if chat.Status != store.ChatActive {
 		return nil
 	}
-	return s.settle(ctx, chat)
+	return s.settle(ctx, chat, sameBot)
 }
 
-// forgetDoor стирает из учёта дверь места всей беседы chatID (тема 0); места нет — оно заводится без двери.
+// forgetDoor стирает из учёта дверь места всей беседы chatID (тема 0) — и потерянную тоже, и паузу двери: в
+// супергруппе дверь ставится заново. Места нет — оно заводится без двери.
 func (s *Service) forgetDoor(ctx context.Context, chatID int64) error {
 	place, _, err := s.st.EnsurePlace(ctx, chatID, 0)
-	if err != nil || place.DoorMessageID == 0 {
+	if err != nil {
 		return err
+	}
+	s.paused.reset(place.ID)
+	if place.DoorMessageID == 0 && !place.DoorLost {
+		return nil
 	}
 	return s.st.SetDoor(ctx, place.ID, store.Door{})
 }
@@ -255,7 +264,7 @@ func (s *Service) discover(ctx context.Context, m *botapi.Message) error {
 	if err := s.topic(ctx, m); err != nil {
 		return err
 	}
-	return s.settle(ctx, chat)
+	return s.settle(ctx, chat, sameBot)
 }
 
 // fetch — беседа chatID из Telegram, `active`: getChat (вид, название, темы, фото) и положение бота в ней
@@ -295,20 +304,48 @@ func (s *Service) save(ctx context.Context, stored store.Chat, known bool, chat 
 	return nil
 }
 
+// news — что событие сказало о положении бота в беседе: от этого зависит, ждать ли паузы двери (pause.go).
+type news int
+
+const (
+	// sameBot — сообщение беседы, переезд, учёт по сообщению: положение бота прежнее, пауза соблюдается.
+	sameBot news = iota
+	// newRights — права бота сменились (Rights): пауза отказа прощается, неопределённого исхода — нет.
+	newRights
+	// newMember — бота добавили (Joined): прошлая жизнь беседы забыта, и пауза её двери тоже.
+	newMember
+)
+
 // settle — место всей беседы chat (тема 0) и его дверь: место заводится или оживает (EnsurePlace — ожившее без
 // прежней двери); двери нет — она ставится на языке добавившего; дверь есть, но не закреплена, а закреплять можно, —
 // закреп (повтор после временного отказа Telegram). Канал — без места и двери: дверь там говорила бы от имени канала
 // всем подписчикам и требует права публикации (шаг позже).
 //
+// Попытки двери — не чаще паузы после отказа (pause.go; event — прощает ли событие паузу). Дверь потеряна (удалили в
+// беседе) — ни вызовов, ни новой двери: её вернёт «Вернуть кнопку» шага 3, а ожившее место и переезд снимают
+// отметку.
+//
 // «Двери нет — ставится» однократно лишь при последовательной обработке: опрос один и отдаёт обновления по одному
 // (см. Service).
-func (s *Service) settle(ctx context.Context, chat store.Chat) error {
+func (s *Service) settle(ctx context.Context, chat store.Chat, event news) error {
 	if chat.Type == "channel" {
 		return nil
 	}
 	place, _, err := s.st.EnsurePlace(ctx, chat.ID, 0)
 	if err != nil {
 		return err
+	}
+	if place.DoorLost {
+		return nil
+	}
+	switch event {
+	case newMember:
+		s.paused.reset(place.ID)
+	case newRights:
+		s.paused.forgive(place.ID)
+	}
+	if !s.paused.ready(place.ID, s.now()) {
+		return nil
 	}
 	if place.DoorMessageID != 0 {
 		return s.pinDoor(ctx, chat, place)

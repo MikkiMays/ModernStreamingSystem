@@ -168,6 +168,73 @@ func TestDoorHint(t *testing.T) {
 	}
 }
 
+func TestDoorLost(t *testing.T) {
+	// Дверь, которой Telegram не нашёл (удалили в беседе), — потерянная (миграция 0004): без номера сообщения, закрепа
+	// и подсказки. Сбрасывают признак новая дверь (SetDoor) и ожившее место (EnsurePlace после выхода).
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	place, _, err := s.EnsurePlace(ctx, -100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDoor(ctx, place.ID, store.Door{MessageID: 42, Pinned: true, Hint: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Ответ о другом сообщении (дверь с тех пор поставили заново) нынешнюю не теряет.
+	if err := s.MarkDoorLost(ctx, place.ID, 41); err != nil {
+		t.Fatalf("MarkDoorLost чужого сообщения: %v", err)
+	}
+	want := store.Place{ID: place.ID, ChatID: -100, DoorMessageID: 42, DoorPinned: true, DoorHint: true}
+	if got := mustPlace(t, s, place.ID); got != want {
+		t.Fatalf("после MarkDoorLost чужого сообщения место %+v; ждали %+v", got, want)
+	}
+	if err := s.MarkDoorLost(ctx, place.ID, 42); err != nil {
+		t.Fatalf("MarkDoorLost: %v", err)
+	}
+	lost := store.Place{ID: place.ID, ChatID: -100, DoorLost: true}
+	if got := mustPlace(t, s, place.ID); got != lost {
+		t.Fatalf("после MarkDoorLost место %+v; ждали %+v", got, lost)
+	}
+	if got, _, err := s.EnsurePlace(ctx, -100, 0); err != nil || got != lost {
+		t.Fatalf("EnsurePlace живого места с потерянной дверью = %+v, %v; ждали %+v", got, err, lost)
+	}
+	// Потерянная дверь — без номера сообщения: так велит ограничение таблицы.
+	var violated bool
+	conn, err := pgx.Connect(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, "UPDATE telegram.places SET door_message_id = 7 WHERE id = $1", place.ID); err != nil {
+		violated = true
+	}
+	if !violated {
+		t.Fatal("потерянная дверь с номером сообщения записалась")
+	}
+
+	// Новая дверь — признак снят.
+	if err := s.SetDoor(ctx, place.ID, store.Door{MessageID: 43}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustPlace(t, s, place.ID); got != (store.Place{ID: place.ID, ChatID: -100, DoorMessageID: 43}) {
+		t.Fatalf("после новой двери место %+v", got)
+	}
+	// Ожившее место — тоже.
+	if err := s.MarkDoorLost(ctx, place.ID, 43); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkChatLeft(ctx, -100); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := s.EnsurePlace(ctx, -100, 0); err != nil || got != (store.Place{ID: place.ID, ChatID: -100}) {
+		t.Fatalf("ожившее место = %+v, %v; ждали без двери и без потери", got, err)
+	}
+	// Места нет — не ошибка.
+	if err := s.MarkDoorLost(ctx, "pAAAAAAAAAAAAAAAAAAAAAA", 43); err != nil {
+		t.Fatalf("MarkDoorLost неизвестного места: %v", err)
+	}
+}
+
 func TestEnsurePlaceRace(t *testing.T) {
 	s := migrated(t)
 	// Пачка событий одной беседы разом (добавление, `/start`, `/cord`): место на (беседа, тема) — ровно одно.

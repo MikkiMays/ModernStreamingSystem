@@ -19,7 +19,8 @@ import (
 // укладываются вдвоём, и зависшая отправка не съедает время закрепа и записи двери в базу.
 const callWait = 4 * time.Second
 
-// Service — учёт мест и их двери. Безопасна для одновременных вызовов: после New не меняется.
+// Service — учёт мест и их двери. Безопасна для одновременных вызовов: после New не меняется, кроме пауз дверей
+// (paused) — у них свой замок.
 //
 // Учёт беседы и её двери — «прочитать, решить, записать» без замков: дверь ставится, если у места её ещё нет
 // (DoorMessageID 0), и два одновременных события одной беседы поставили бы две. Обработчик один — опрос идёт по
@@ -31,6 +32,10 @@ type Service struct {
 	log *slog.Logger
 	// wait — срок одного вызова Bot API (callWait).
 	wait time.Duration
+	// now — часы пауз двери; тесты подменяют их своими.
+	now func() time.Time
+	// paused — паузы дверей после отказа Telegram (pause.go).
+	paused pauses
 }
 
 // New — служба мест: вызовы Bot API через api, учёт — в st. bot — сам бот из getMe: на его имени ссылки дверей, по
@@ -39,7 +44,7 @@ func New(api *botapi.Client, st *store.Store, bot botapi.User, log *slog.Logger)
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{api: api, st: st, bot: bot, log: log, wait: callWait}
+	return &Service{api: api, st: st, bot: bot, log: log, wait: callWait, now: time.Now}
 }
 
 // BotUsername — имя бота (`username` из getMe), на котором служба строит ссылки: роутеру — для ссылки «Добавить Cord

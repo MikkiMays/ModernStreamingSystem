@@ -137,8 +137,11 @@ func (s *Service) door(ctx context.Context, place store.Place, language string, 
 // postDoor ставит дверь места place в беседе chat на языке language (добавившего бота): sendMessage — в тему места
 // или, у беседы без тем и General форума, в саму беседу; номер сообщения — в учёт (SetDoor), затем закреп (pinDoor).
 // Боту нельзя закреплять — дверь без закрепа, с подсказкой в тексте (отметка подсказки — в учёт: её уберёт pinDoor,
-// когда право появится). Дверь, которую Telegram не принял, в учёт не
-// идёт — ошибка; отказ закрепа — не ошибка: дверь остаётся незакреплённой.
+// когда право появится). Дверь, которую Telegram не принял, в учёт не идёт — ошибка; отказ закрепа — не ошибка: дверь
+// остаётся незакреплённой.
+//
+// Отказ или неопределённый исход (sendMessage мог дойти: обрыв, срок, 5xx; дверь встала, а учёт её не записал) —
+// пауза двери места (pause.go): settle не повторит попытку на каждом сообщении беседы.
 //
 // Учёт (тема, набор эмодзи) читается до отправки: база, что не отвечает, не записала бы и дверь, а неучтённая дверь
 // встала бы в беседе второй.
@@ -155,16 +158,20 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 	if err != nil {
 		return err
 	}
+	params := doorMessage{ChatID: chat.ID, MessageThreadID: place.ThreadID, Text: text, ReplyMarkup: markup}
 	var sent botapi.Message
-	err = s.call(ctx, "sendMessage", doorMessage{ChatID: chat.ID, MessageThreadID: place.ThreadID, Text: text,
-		ReplyMarkup: markup}, &sent)
+	err = s.call(ctx, "sendMessage", params, &sent)
 	if err != nil {
+		s.paused.fail(place.ID, err, uncertain(err), s.now())
 		return fmt.Errorf("дверь: %w", err)
 	}
 	// Дверь — в учёт сразу, до закрепа: закреп, что не уложился в срок обработчика, не оставит дверь неучтённой.
 	if err := s.st.SetDoor(ctx, place.ID, store.Door{MessageID: sent.MessageID, Hint: !canPin}); err != nil {
+		// Дверь в беседе есть, а в учёте нет: попытка после паузы поставит вторую, но не на каждом сообщении.
+		s.paused.fail(place.ID, err, true, s.now())
 		return err
 	}
+	s.paused.reset(place.ID)
 	// Закреп — по месту, как оно в учёте теперь, а не по копии вызывающего.
 	place, found, err := s.st.PlaceByID(ctx, place.ID)
 	if err != nil {
@@ -180,26 +187,46 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 // (pinAllowed). Дверь ставили без права закрепа — в её тексте подсказка «сделайте бота администратором…», теперь
 // неправда: сначала правка текста (dropHint), затем закреп. Что вышло — в учёт; дверь уже закреплена и без подсказки —
 // вызовов нет. Отказ Telegram или обрыв связи — не ошибка: дверь остаётся незакреплённой (или с подсказкой — правка
-// повторится на следующем событии беседы), а в журнал — вид беседы и код отказа, без его текста.
+// повторится на событии беседы после паузы двери), а в журнал — вид беседы и код отказа, без его текста.
+//
+// Telegram не нашёл сообщения двери (её удалили в беседе руками) — дверь потеряна (lose): ни правки, ни закрепа, ни
+// новой двери, пока её не вернут (спека §7.10: «Вернуть кнопку» — шаг 3).
 func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Place) error {
 	if place.DoorMessageID == 0 || place.Gone || !pinAllowed(chat) || (place.DoorPinned && !place.DoorHint) {
 		return nil
 	}
 	door := store.Door{MessageID: place.DoorMessageID, Pinned: place.DoorPinned, Hint: place.DoorHint}
+	var failed error
 	if door.Hint {
-		dropped, err := s.dropHint(ctx, chat, place)
+		refused, err := s.dropHint(ctx, chat, place)
 		if err != nil {
 			return err
 		}
-		door.Hint = !dropped
+		if doorGone(refused) {
+			return s.lose(ctx, chat, place, refused)
+		}
+		if refused != nil {
+			s.log.Warn("подсказка в двери не убрана", "chat_type", chat.Type, "code", refusalCode(refused))
+			failed = refused
+		}
+		door.Hint = refused != nil
 	}
 	if !door.Pinned {
 		err := s.call(ctx, "pinChatMessage",
 			pinMessage{ChatID: chat.ID, MessageID: place.DoorMessageID, DisableNotification: true}, nil)
+		if doorGone(err) {
+			return s.lose(ctx, chat, place, err)
+		}
 		if err != nil {
 			s.log.Warn("дверь не закреплена", "chat_type", chat.Type, "code", refusalCode(err))
+			failed = err
 		}
 		door.Pinned = err == nil
+	}
+	if failed != nil {
+		s.paused.fail(place.ID, failed, false, s.now())
+	} else {
+		s.paused.reset(place.ID)
 	}
 	if door.Pinned == place.DoorPinned && door.Hint == place.DoorHint {
 		return nil
@@ -208,29 +235,50 @@ func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Plac
 }
 
 // dropHint правит текст двери места place: тот же текст без подсказки о праве закрепа и та же кнопка, на языке, как
-// при постановке двери, — языке добавившего бота (нет его — русский), имя темы — из учёта тем. true — подсказки в
-// тексте больше нет: правка прошла или Telegram ответил «message is not modified» (текст уже без неё). Отказ Telegram
-// — false без ошибки, в журнал код; ошибка — только сбой учёта.
-func (s *Service) dropHint(ctx context.Context, chat store.Chat, place store.Place) (bool, error) {
+// при постановке двери, — языке добавившего бота (нет его — русский), имя темы — из учёта тем. refused nil —
+// подсказки в тексте больше нет: правка прошла или Telegram ответил «message is not modified» (текст уже без неё);
+// иначе — отказ Telegram или обрыв связи. err — только сбой учёта.
+func (s *Service) dropHint(ctx context.Context, chat store.Chat, place store.Place) (refused, err error) {
 	language, err := s.language(ctx, chat.AddedBy)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	text, markup, err := s.door(ctx, place, language, true)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	err = s.call(ctx, "editMessageText",
-		editDoorMessage{ChatID: chat.ID, MessageID: place.DoorMessageID, Text: text, ReplyMarkup: markup}, nil)
+	params := editDoorMessage{ChatID: chat.ID, MessageID: place.DoorMessageID, Text: text, ReplyMarkup: markup}
+	refused = s.call(ctx, "editMessageText", params, nil)
 	var refusal *botapi.Error
-	if err != nil && errors.As(err, &refusal) && strings.Contains(refusal.Description, "message is not modified") {
-		return true, nil
+	if errors.As(refused, &refusal) && strings.Contains(refusal.Description, "message is not modified") {
+		return nil, nil
 	}
-	if err != nil {
-		s.log.Warn("подсказка в двери не убрана", "chat_type", chat.Type, "code", refusalCode(err))
-		return false, nil
+	return refused, nil
+}
+
+// lose — Telegram ответил на правку или закреп двери места place, что её сообщения нет (doorGone): дверь удалили в
+// беседе, возможно намеренно. Дверь — потерянная (store.MarkDoorLost): settle её больше не трогает и новую не
+// ставит, а вернёт её «Вернуть кнопку» Mini App (шаг 3). В журнал — вид беседы и код, без описания отказа.
+func (s *Service) lose(ctx context.Context, chat store.Chat, place store.Place, refusal error) error {
+	s.log.Warn("дверь потеряна: её сообщения нет", "chat_type", chat.Type, "code", refusalCode(refusal))
+	s.paused.reset(place.ID)
+	return s.st.MarkDoorLost(ctx, place.ID, place.DoorMessageID)
+}
+
+// doorGone — Telegram ответил 400, что сообщения двери нет: «message to edit not found», «message to pin not found»
+// или MESSAGE_ID_INVALID (описание — без учёта регистра, по подстроке). Прочие отказы — временные или про права.
+func doorGone(err error) bool {
+	var refusal *botapi.Error
+	if !errors.As(err, &refusal) || refusal.Code != 400 {
+		return false
 	}
-	return true, nil
+	description := strings.ToLower(refusal.Description)
+	for _, gone := range []string{"message to edit not found", "message to pin not found", "message_id_invalid"} {
+		if strings.Contains(description, gone) {
+			return true
+		}
+	}
+	return false
 }
 
 // refusalCode — код отказа Telegram для журнала (error_code, у прокси перед ним — код HTTP) или `network`, если

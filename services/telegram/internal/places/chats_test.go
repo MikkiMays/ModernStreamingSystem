@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -465,8 +466,9 @@ func TestPinWhenPromoted(t *testing.T) {
 }
 
 func TestPinRetriedAfterRefusal(t *testing.T) {
-	// Закреп сорвался (временный отказ Telegram) — следующее событие беседы повторяет его, пока не выйдет. Дверь
-	// поставлена с правом закрепа — без подсказки, и повтор закрепа её не правит.
+	// Закреп сорвался (временный отказ Telegram) — повтор на событии беседы, но не раньше паузы: 10 мин, с каждым
+	// новым отказом вдвое. Права бота сменились — пауза прощена: прежний отказ мог уйти вместе с прежними правами.
+	// Дверь поставлена с правом закрепа — без подсказки, и повтор закрепа её не правит.
 	tg := newTelegram(t)
 	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":500,"description":"Internal Server Error"}`
 	tg.joined(change(supergroup(groupID), adder, outside, admin(true)))
@@ -476,15 +478,214 @@ func TestPinRetriedAfterRefusal(t *testing.T) {
 	tg.wantDoor(place.ID, doorID, false)
 
 	tg.observe(said(supergroup(groupID), "текст"))
-	tg.wantCalls("сообщение — повтор закрепа", pin(groupID, doorID))
+	tg.later(10*time.Minute - time.Second)
+	tg.observe(said(supergroup(groupID), "текст"))
+	tg.wantCalls("сообщения в паузе — без повтора")
+
+	tg.later(time.Second)
+	tg.observe(said(supergroup(groupID), "текст"))
+	tg.wantCalls("пауза вышла — повтор закрепа", pin(groupID, doorID))
 	tg.wantDoor(place.ID, doorID, false)
+	// Второй отказ — пауза 20 мин.
+	tg.later(10 * time.Minute)
+	tg.observe(said(supergroup(groupID), "текст"))
+	tg.wantCalls("вторая пауза вдвое длиннее")
+	tg.later(10 * time.Minute)
+	tg.observe(said(supergroup(groupID), "текст"))
+	tg.wantCalls("вторая пауза вышла", pin(groupID, doorID))
 
 	delete(tg.refuse, "pinChatMessage")
 	tg.rights(change(supergroup(groupID), adder, admin(true), admin(true)))
-	tg.wantCalls("права — повтор закрепа", pin(groupID, doorID))
+	tg.wantCalls("права — пауза прощена, повтор закрепа", pin(groupID, doorID))
 	tg.wantDoor(place.ID, doorID, true)
 	tg.observe(said(supergroup(groupID), "текст"))
 	tg.wantCalls("закреплена — повтора нет")
+}
+
+func TestRefusedDoorWaitsOutPause(t *testing.T) {
+	// Писать в беседу боту нельзя: дверь отвергнута. Каждое сообщение беседы зовёт учёт, но дверь не повторяется на
+	// каждом — следующая попытка через 10 мин, потом через 20; удачная сбрасывает паузу.
+	tg := newTelegram(t)
+	tg.refuse["sendMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to send ` +
+		`text messages to the chat"}`
+	tg.chat(groupID, "member", false)
+	var errs int
+	for range 5 {
+		if err := tg.service.Observe(t.Context(), said(supergroup(groupID), "текст"), false); err != nil {
+			errs++
+		}
+	}
+	if got := methods(tg.take()); !slices.Equal(got, []string{"sendMessage"}) {
+		t.Fatalf("5 сообщений в беседе, куда писать нельзя, — вызовы %v; ждали один sendMessage", got)
+	}
+	if errs != 1 {
+		t.Fatalf("ошибок %d; ждали одну — у той попытки, что была", errs)
+	}
+
+	tg.later(10 * time.Minute)
+	if err := tg.service.Observe(t.Context(), said(supergroup(groupID), "текст"), false); err == nil {
+		t.Fatal("после паузы — ждали попытку и её отказ")
+	}
+	if got := methods(tg.take()); !slices.Equal(got, []string{"sendMessage"}) {
+		t.Fatalf("после паузы — вызовы %v; ждали ещё одну попытку", got)
+	}
+}
+
+func TestDoorRetriedAfterPause(t *testing.T) {
+	// Пауза — не навсегда: отказ, 10 мин тишины, отказ, 20 мин тишины, удачная попытка — дверь; следующий отказ (уже
+	// закрепа) — снова с 10 мин.
+	tg := newTelegram(t)
+	refused := `{"ok":false,"error_code":400,"description":"Bad Request: TOPIC_CLOSED"}`
+	tg.refuse["sendMessage"] = refused
+	tg.chat(groupID, "member", false)
+	attempt := func(what string, want ...string) {
+		t.Helper()
+		_ = tg.service.Observe(t.Context(), said(supergroup(groupID), "текст"), true)
+		if got := methods(tg.take()); !slices.Equal(got, want) {
+			t.Fatalf("%s — вызовы %v; ждали %v", what, got, want)
+		}
+	}
+	attempt("первая попытка", "sendMessage")
+	tg.later(10 * time.Minute)
+	attempt("через 10 мин", "sendMessage")
+	tg.later(10 * time.Minute)
+	attempt("через 10 мин после второго отказа — пауза 20 мин")
+	tg.later(10 * time.Minute)
+	delete(tg.refuse, "sendMessage")
+	attempt("через 20 мин — дверь", "sendMessage")
+	place := tg.onlyPlace(groupID)
+	tg.wantDoor(place.ID, doorID, false)
+	tg.wantHint(place.ID, true)
+
+	// Удачная попытка сбросила паузу: отказ закрепа после повышения — снова 10 мин, а не 40.
+	tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":500,"description":"Internal Server Error"}`
+	tg.rights(change(supergroup(groupID), adder, plain, admin(true)))
+	if got := methods(tg.take()); !slices.Equal(got, []string{"editMessageText", "pinChatMessage"}) {
+		t.Fatalf("повышение — вызовы %v; ждали правку и закреп", got)
+	}
+	tg.later(10 * time.Minute)
+	attempt("через 10 мин после отказа закрепа", "pinChatMessage")
+}
+
+func TestUncertainDoorNotRepeated(t *testing.T) {
+	// sendMessage двери оборвался без ответа: дверь могла встать. Следующие сообщения — и смена прав — в течение
+	// паузы новую не ставят: лучше одна пропущенная дверь, чем две видимые.
+	tg := newTelegram(t)
+	tg.drop["sendMessage"] = true
+	tg.chat(groupID, "administrator", true)
+	if err := tg.service.Observe(t.Context(), said(supergroup(groupID), "текст"), true); err == nil {
+		t.Fatal("обрыв sendMessage двери — ждали ошибку")
+	}
+	if got := methods(tg.take()); !slices.Equal(got, []string{"sendMessage"}) {
+		t.Fatalf("вызовы %v; ждали один sendMessage", got)
+	}
+	delete(tg.drop, "sendMessage")
+	for range 5 {
+		tg.observe(said(supergroup(groupID), "текст"))
+	}
+	tg.rights(change(supergroup(groupID), adder, admin(true), admin(true)))
+	tg.later(10*time.Minute - time.Second)
+	tg.observe(said(supergroup(groupID), "текст"))
+	tg.wantCalls("неопределённый исход — пауза, и права её не прощают")
+	place := tg.onlyPlace(groupID)
+	tg.wantDoor(place.ID, 0, false)
+
+	tg.later(time.Second)
+	tg.observe(said(supergroup(groupID), "текст"))
+	tg.wantCalls("пауза вышла — дверь", sendDoor(groupID, 0, place.ID, chatRU, "Открыть Cord", ""),
+		pin(groupID, doorID))
+}
+
+func TestLostDoorLeftAlone(t *testing.T) {
+	// Дверь удалили в беседе руками: Telegram отвечает на закреп или правку, что сообщения нет. Дверь потеряна —
+	// служба её больше не трогает и новую сама не ставит (вернёт «Вернуть кнопку» шага 3): ни на сообщениях, ни после
+	// любых пауз. В журнал — код, без описания отказа.
+	for _, refusal := range []string{
+		"Bad Request: message to pin not found",
+		"Bad Request: MESSAGE_ID_INVALID",
+	} {
+		t.Run(refusal, func(t *testing.T) {
+			tg := newTelegram(t)
+			tg.chat(groupID, "administrator", true)
+			place := tg.place(groupID, 0)
+			if err := tg.st.SetDoor(t.Context(), place.ID, store.Door{MessageID: doorID}); err != nil {
+				t.Fatal(err)
+			}
+			tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"` + refusal + `"}`
+			tg.observe(said(supergroup(groupID), "текст"))
+			tg.wantCalls("закреп удалённой двери", pin(groupID, doorID))
+			for range 5 {
+				tg.observe(said(supergroup(groupID), "текст"))
+			}
+			tg.later(7 * time.Hour)
+			tg.observe(said(supergroup(groupID), "текст"))
+			tg.rights(change(supergroup(groupID), adder, admin(true), admin(true)))
+			tg.wantCalls("потерянная дверь")
+			if got := tg.reload(place.ID); !got.DoorLost || got.DoorMessageID != 0 || got.DoorPinned {
+				t.Fatalf("место %+v; ждали потерянную дверь без номера сообщения", got)
+			}
+			journal := tg.journal.String()
+			if !strings.Contains(journal, `"code":"400"`) || strings.Contains(journal, refusal) {
+				t.Fatalf("в журнале — код без описания отказа: %s", journal)
+			}
+		})
+	}
+
+	t.Run("правка подсказки", func(t *testing.T) {
+		// Дверь с подсказкой удалили до повышения: правка «message to edit not found» — и закрепа уже нет.
+		tg := newTelegram(t)
+		tg.joined(change(supergroup(groupID), adder, outside, plain))
+		place := tg.onlyPlace(groupID)
+		tg.take()
+		tg.refuse["editMessageText"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to edit ` +
+			`not found"}`
+		tg.refuse["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to pin ` +
+			`not found"}`
+		tg.rights(change(supergroup(groupID), adder, plain, admin(true)))
+		tg.wantCalls("повышение, дверь удалена", editDoor(groupID, doorID, place.ID, chatEN, "Open Cord", ""))
+		for range 5 {
+			tg.observe(said(supergroup(groupID), "текст"))
+		}
+		tg.later(7 * time.Hour)
+		tg.observe(said(supergroup(groupID), "текст"))
+		tg.wantCalls("потерянная дверь после правки")
+		if got := tg.reload(place.ID); !got.DoorLost || got.DoorMessageID != 0 || got.DoorHint {
+			t.Fatalf("место %+v; ждали потерянную дверь", got)
+		}
+
+		// Бота удалили и добавили снова — место ожило, потеря забыта: дверь новая.
+		if err := tg.service.Left(t.Context(), groupID); err != nil {
+			t.Fatal(err)
+		}
+		delete(tg.refuse, "pinChatMessage")
+		tg.joined(change(supergroup(groupID), adder, outside, admin(true)))
+		tg.wantCalls("бота добавили снова", sendDoor(groupID, 0, place.ID, chatEN, "Open Cord", ""),
+			pin(groupID, doorID+1))
+		if got := tg.reload(place.ID); got.DoorLost {
+			t.Fatalf("ожившее место %+v осталось с потерянной дверью", got)
+		}
+	})
+
+	t.Run("переезд", func(t *testing.T) {
+		// Группа с потерянной дверью стала супергруппой: в супергруппе своя нумерация, место получает новую дверь.
+		tg := newTelegram(t)
+		group := botapi.Chat{ID: basicID, Type: "group", Title: chatTitle}
+		tg.chat(basicID, "administrator", true)
+		place := tg.place(basicID, 0)
+		if err := tg.st.SetDoor(t.Context(), place.ID, store.Door{MessageID: doorID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tg.st.MarkDoorLost(t.Context(), place.ID, doorID); err != nil {
+			t.Fatal(err)
+		}
+		from := adder
+		tg.observe(&botapi.Message{MessageID: 9, Chat: group, From: &from, MigrateToChatID: superID})
+		tg.wantCalls("переезд группы с потерянной дверью", sendDoor(superID, 0, place.ID, chatRU, "Открыть Cord", ""),
+			pin(superID, doorID))
+		if got := tg.reload(place.ID); got.DoorLost || got.ChatID != superID {
+			t.Fatalf("место после переезда %+v; ждали в супергруппе без потери", got)
+		}
+	})
 }
 
 func TestUnknownChatRegisteredLazily(t *testing.T) {
@@ -685,4 +886,14 @@ func TestChatErrorsCarryNoPrivateText(t *testing.T) {
 			t.Fatalf("в журнале %q: %s", word, tg.journal.String())
 		}
 	}
+}
+
+// methods — имена методов вызовов take.
+func methods(calls []string) []string {
+	var names []string
+	for _, call := range calls {
+		name, _, _ := strings.Cut(call, " ")
+		names = append(names, name)
+	}
+	return names
 }
