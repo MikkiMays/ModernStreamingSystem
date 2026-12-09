@@ -151,7 +151,7 @@ public class RoomService {
 
   @Transactional
   public Admission create(Create request, Entrant entrant) {
-    return create(request, entrant, "create", (room, creator) -> {});
+    return create(request, entrant, "create", false, (room, creator) -> {});
   }
 
   /**
@@ -163,6 +163,11 @@ public class RoomService {
    * места беседы, — а личность связана с создателем: с любого устройства своего Telegram админ
    * входит в неё тем же участником-владельцем ({@link #enterByIdentity}). Расписка — на личность:
    * повтор того же {@code commandId} отдаёт ту же встречу.
+   *
+   * <p>Предела открытых встреч на профиль (A1, {@link #openRooms}) у встречи места нет (Ruling 11):
+   * она привязана к беседе, где служба проверила права админа, а создание и так ограничено часом —
+   * службой (на человека и на беседу) и ядром ({@code rooms:ip}, {@code rooms:profile}). Иначе
+   * админ трёх живых бесед не создал бы встречу третьей. Предел на адрес остаётся.
    */
   @Transactional
   public Admission createByIdentity(Create request, Entrant entrant) {
@@ -170,7 +175,8 @@ public class RoomService {
     return create(
         request,
         entrant,
-        "identity:create:" + identity,
+        identityCreateScope(identity),
+        true,
         (room, creator) -> {
           room.placeLocked = true;
           room.pinnedAt = now();
@@ -178,14 +184,34 @@ public class RoomService {
         });
   }
 
+  /** Повтор уже принятого создания встречи места тем же {@code commandId}: расписка есть. */
+  public boolean identityCreated(String identity, UUID commandId) {
+    return receipted(identityCreateScope(identity), commandId);
+  }
+
+  /** Повтор уже принятого входа личностью в эту встречу тем же {@code commandId}. */
+  public boolean identityEntered(String roomId, String identity, UUID commandId) {
+    return receipted(identityScope(roomId, identity), commandId);
+  }
+
+  private static String identityCreateScope(String identity) {
+    return "identity:create:" + identity;
+  }
+
+  private static String identityScope(String roomId, String identity) {
+    return "identity:" + roomId + ":" + identity;
+  }
+
   /**
-   * Создать встречу. {@code founded} — что ещё сделать с только что записанной встречей и её
-   * создателем до объявления: строки, ссылающиеся на встречу, можно писать только после её вставки.
+   * Создать встречу. {@code place} — встреча места беседы (без предела открытых встреч на профиль);
+   * {@code founded} — что ещё сделать с только что записанной встречей и её создателем до
+   * объявления: строки, ссылающиеся на встречу, можно писать только после её вставки.
    */
   private Admission create(
       Create request,
       Entrant entrant,
       String scope,
+      boolean place,
       java.util.function.BiConsumer<RoomState, RoomState.Member> founded) {
     maintenance.requireOpenDoors();
     // Предел в час — до общего замка: пачка запросов скрипта получает отказ, не вставая в очередь
@@ -193,17 +219,21 @@ public class RoomService {
     var origin = origin(entrant);
     var address = entrant.address();
     var hour = config.abuse();
-    // Предел адреса и предел профиля отвечают одним кодом, но разной пометкой: в автоблок идёт
-    // только отказ по адресу (`Problem.perAddress`).
-    if (address != null && limits.exhausted("rooms:ip:" + address, hour.perIp().roomsCreated()))
-      throw new Problem(
-              429, "ROOMS_PER_HOUR", "Слишком много новых встреч за час. Попробуйте позже")
-          .perAddress();
-    if (entrant.profileHash() != null
-        && limits.exhausted(
-            "rooms:profile:" + entrant.profileHash(), hour.perProfile().roomsCreated()))
-      throw new Problem(
-          429, "ROOMS_PER_HOUR", "Слишком много новых встреч за час. Попробуйте позже");
+    // Повтор уже принятого создания (та же расписка) отдаёт прежний ответ мимо пределов: их шаг
+    // сделала первая попытка, и последний слот часа не должен отказать тому, кто его и занял.
+    if (!receipted(scope, request.commandId())) {
+      // Предел адреса и предел профиля отвечают одним кодом, но разной пометкой: в автоблок идёт
+      // только отказ по адресу (`Problem.perAddress`).
+      if (address != null && limits.exhausted("rooms:ip:" + address, hour.perIp().roomsCreated()))
+        throw new Problem(
+                429, "ROOMS_PER_HOUR", "Слишком много новых встреч за час. Попробуйте позже")
+            .perAddress();
+      if (entrant.profileHash() != null
+          && limits.exhausted(
+              "rooms:profile:" + entrant.profileHash(), hour.perProfile().roomsCreated()))
+        throw new Problem(
+            429, "ROOMS_PER_HOUR", "Слишком много новых встреч за час. Попробуйте позже");
+    }
     rooms.lockGlobal();
     return receipt(
         scope,
@@ -224,7 +254,7 @@ public class RoomService {
           // Общего потолка встреч нет (R228, Р-135): число встреч ограничивает только нагрузка
           // узлов, и та не отказом — новая встреча идёт на ближайший узел с запасом (MediaNodes).
           var busy = rooms.all().stream().filter(r -> r.busy(now())).toList();
-          openRooms(busy, origin, entrant.profileHash());
+          openRooms(busy, origin, place ? null : entrant.profileHash());
           room.code = newCode();
           room.title = Names.title(request.title());
           room.createdAt = now();
@@ -527,7 +557,7 @@ public class RoomService {
     rooms.lockGlobal();
     var room = lock(roomId);
     return receipt(
-        "identity:" + room.id + ":" + identity,
+        identityScope(room.id, identity),
         request.commandId(),
         new IdentityEntry(request.commandId(), request.name(), admit),
         Admission.class,
@@ -629,12 +659,17 @@ public class RoomService {
         request,
         Admission.class,
         () -> {
-          if (reopens && room.closedAt != null)
-            reopen(
-                room,
-                entrant.profileHash() != null
-                    ? entrant.profileHash()
-                    : room.profiles.get(previous.id));
+          /*
+           Кто входит на самом деле. Старый клиент и Mini App профиля не присылают — вернувшийся
+           остаётся тем профилем (или личностью), каким был, и правило одной встречи (T52) стоит на
+           нём: иначе старый пропуск вернул бы человека во встречу, которую он покинул ради другой,
+           и он был бы в двух сразу. Согласие выйти оттуда (`leave`) — из самого запроса.
+          */
+          var who =
+              entrant.profileHash() != null
+                  ? entrant
+                  : new Entrant(room.profiles.get(previous.id), entrant.leave(), entrant.address());
+          if (reopens && room.closedAt != null) reopen(room, who.profileHash());
           requireOpen(room);
           if (previous.replacedBy != null)
             throw Problem.conflict(
@@ -645,17 +680,8 @@ public class RoomService {
           var status = previous.status;
           previous.status = LEFT;
           checkDoor(room);
-          oneMeeting(room.id, entrant);
-          // Старый клиент профиля не присылает — вернувшийся остаётся тем профилем, каким был.
-          var member =
-              newMember(
-                  room,
-                  request.name(),
-                  previous.owner,
-                  request.commandId(),
-                  entrant.profileHash() != null
-                      ? entrant
-                      : new Entrant(room.profiles.get(previous.id), null, entrant.address()));
+          oneMeeting(room.id, who);
+          var member = newMember(room, request.name(), previous.owner, request.commandId(), who);
           member.codeRequest = !admitted && previous.codeRequest;
           /*
            Исключение заканчивает встречу для человека, а не знакомство с комнатой.

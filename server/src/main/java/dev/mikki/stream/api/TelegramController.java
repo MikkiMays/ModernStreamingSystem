@@ -121,7 +121,11 @@ public class TelegramController {
         () ->
             rooms.createByIdentity(
                 new Contracts.Create(request.commandId(), request.title(), request.name(), false),
-                entrant(http, identity, request.leave())));
+                entrant(
+                    http,
+                    identity,
+                    request.leave(),
+                    rooms.identityCreated(identity, request.commandId()))));
   }
 
   /** Человек беседы входит во встречу места — тем же участником, что раньше, или новым. */
@@ -140,19 +144,26 @@ public class TelegramController {
                 roomId.toString(),
                 new Contracts.Rejoin(request.commandId(), request.name()),
                 request.admit(),
-                entrant(http, identity, request.leave())));
+                entrant(
+                    http,
+                    identity,
+                    request.leave(),
+                    rooms.identityEntered(roomId.toString(), identity, request.commandId()))));
   }
 
   /**
    * Кто входит: личность на месте профиля, адрес человека из {@code X-Real-IP} службы. Блок
    * владельца по адресу ставит {@link BlockGuard}; блок профиля — здесь: профиль этой двери в теле,
    * а не в {@code X-Cord-Profile}. Без адреса человека людского предела входов нет — иначе все люди
-   * Telegram делили бы одну корзину адреса службы.
+   * Telegram делили бы одну корзину адреса службы. Повтор уже принятого запроса ({@code repeat}: та
+   * же расписка) идёт мимо блока и предела — их прошла первая попытка, а ответ ему прежний.
    */
-  private Entrant entrant(HttpServletRequest http, String identity, UUID leave) {
-    blocks.check(null, identity);
+  private Entrant entrant(HttpServletRequest http, String identity, UUID leave, boolean repeat) {
     var key = address.entrant(http);
-    if (key != null) limits.address("admission:" + key, config.abuse().perIp().admissions());
+    if (!repeat) {
+      blocks.check(null, identity);
+      if (key != null) limits.address("admission:" + key, config.abuse().perIp().admissions());
+    }
     return new Entrant(identity, leave == null ? null : leave.toString(), key);
   }
 

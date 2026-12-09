@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.mikki.stream.access.Blocks;
+import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.InternalKeys;
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
@@ -859,5 +860,113 @@ class TelegramRoomsTest {
       blocks.lift(byAddress.id());
       blocks.lift(byIdentity.id());
     }
+  }
+
+  // Круг исправлений 1 ------------------------------------------------------------------------
+
+  /**
+   * Одна встреча на личность и через публичный возврат (T52): человек ушёл из встречи А во встречу
+   * Б входом личностью, а старый пропуск А остался у Mini App. Возврат по нему без {@code
+   * X-Cord-Profile} — как у Mini App — не возвращает его в А, пока он в Б: {@code 409
+   * ALREADY_IN_MEETING} с Б; с согласием выйти оттуда ({@code X-Cord-Leave}) — переход.
+   */
+  @Test
+  void rejoinKeepsOneMeetingPerIdentity() throws Exception {
+    var me = identity();
+    var a = admitted(createAs(me, "Беседа А"));
+    var b = rooms.create(new Create(UUID.randomUUID(), "Встреча Б", "Хозяин", false));
+    var inB = admitted(enterAs(b.roomId(), me, true, ip(), UUID.randomUUID(), a.roomId()));
+    assertThat(member(a).status).isEqualTo(RoomState.Status.LEFT);
+
+    var noProfile = new Entrant(null, null, ip());
+    assertThatThrownBy(
+            () ->
+                rooms.rejoin(
+                    a.roomId(),
+                    a.credential(),
+                    new Rejoin(UUID.randomUUID(), "Организатор"),
+                    noProfile))
+        .isInstanceOfSatisfying(
+            Problem.class,
+            problem -> {
+              assertThat(problem.code()).isEqualTo("ALREADY_IN_MEETING");
+              assertThat(problem.properties()).containsEntry("roomId", b.roomId());
+            });
+    assertThat(member(inB).status).isEqualTo(RoomState.Status.JOINING);
+
+    var back =
+        rooms.rejoin(
+            a.roomId(),
+            a.credential(),
+            new Rejoin(UUID.randomUUID(), "Организатор"),
+            new Entrant(null, b.roomId(), ip()));
+    assertThat(member(back).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(member(back).owner).isTrue();
+    assertThat(member(inB).status).isEqualTo(RoomState.Status.LEFT);
+    // Вернувшийся остался личностью: правило и дальше стоит на ней.
+    assertThat(rooms.read(a.roomId()).profiles).containsEntry(back.participantId(), hashOf(me));
+  }
+
+  /**
+   * Повтор того же запроса — тот же ответ, даже если первая попытка взяла последний слот: часа
+   * встреч на профиль и минуты входов с адреса. Новая встреча после этого — уже отказ. Повтор входа
+   * знакомой личности — тот же сеанс, а не третий.
+   */
+  @Test
+  void repeatSurvivesSpentLimits() throws Exception {
+    var me = identity();
+    var from = ip();
+    var hour = config.abuse().perProfile().roomsCreated();
+    for (int i = 0; i < hour.count() - 1; i++) limits.hit("rooms:profile:" + hashOf(me), hour);
+    var minute = config.abuse().perIp().admissions();
+    for (int i = 0; i < minute.count() - 1; i++) limits.hit("admission:" + from, minute);
+
+    var create = UUID.randomUUID();
+    var first = admitted(createAs(me, "Последняя в этот час", from, create, null));
+    var again = admitted(createAs(me, "Последняя в этот час", from, create, null));
+    assertThat(again.roomId()).isEqualTo(first.roomId());
+    assertThat(again.participantId()).isEqualTo(first.participantId());
+    assertThat(again.credential()).isEqualTo(first.credential());
+    createAs(me, "Ещё одна", ip(), UUID.randomUUID(), first.roomId())
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.code").value("ROOMS_PER_HOUR"));
+
+    var back = ip();
+    for (int i = 0; i < minute.count() - 1; i++) limits.hit("admission:" + back, minute);
+    var enter = UUID.randomUUID();
+    var in = admitted(enterAs(first.roomId(), me, false, back, enter, null));
+    var repeat = admitted(enterAs(first.roomId(), me, false, back, enter, null));
+    assertThat(repeat.participantId()).isEqualTo(in.participantId());
+    assertThat(repeat.credential()).isEqualTo(in.credential());
+    assertThat(member(in).replacedBy).isNull();
+    assertThat(rooms.read(first.roomId()).members).hasSize(2);
+  }
+
+  /**
+   * Встреча места не упирается в предел открытых встреч на профиль (Ruling 11): у админа две живые
+   * встречи бесед — третью он создаёт. Обычное создание тем же профилем по-прежнему упирается в
+   * предел: встречи мест в нём считаются, как и раньше.
+   */
+  @Test
+  void placeRoomsIgnoreProfileOpenRooms() throws Exception {
+    var me = identity();
+    var a = admitted(createAs(me, "Беседа 1"));
+    connected(admitted(enterAs(a.roomId(), identity(), true)));
+    var b = admitted(createAs(me, "Беседа 2", ip(), UUID.randomUUID(), a.roomId()));
+    connected(admitted(enterAs(b.roomId(), identity(), true)));
+    assertThat(config.abuse().perProfile().openRooms()).isEqualTo(2);
+
+    var c = admitted(createAs(me, "Беседа 3", ip(), UUID.randomUUID(), b.roomId()));
+    assertThat(member(c).owner).isTrue();
+    connected(admitted(enterAs(c.roomId(), identity(), true)));
+
+    refused(
+        () ->
+            rooms.create(
+                new Create(UUID.randomUUID(), "Обычная", "Хозяин", false),
+                new Entrant(hashOf(me), c.roomId(), null)),
+        429,
+        "OPEN_ROOMS");
+    assertThat(member(c).status).isEqualTo(RoomState.Status.JOINING);
   }
 }
