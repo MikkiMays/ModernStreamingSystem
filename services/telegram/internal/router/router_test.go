@@ -860,6 +860,58 @@ func TestUnknownChatOnlyFromTester(t *testing.T) {
 	}
 }
 
+func TestLeftChatRevivedOnlyByTester(t *testing.T) {
+	// Проверяющий добавил бота, бота удалили, не проверяющий добавил снова, а leaveChat сорвался: бот в беседе, что в
+	// учёте `left`. Повысил его не проверяющий — беседа не оживает, двери нет; проверяющий — оживает, дверь новая.
+	h := newHarness(t, testers())
+	st := h.withPlaces(testers())
+	for _, u := range []botapi.Update{
+		membership("supergroup", "left", "member", tester),
+		membership("supergroup", "member", "kicked", other),
+	} {
+		if err := h.handle(u); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+	}
+	h.take()
+	h.refuse["leaveChat"] = `{"ok":false,"error_code":500,"description":"Internal Server Error"}`
+	if err := h.handle(membership("supergroup", "left", "member", other)); err == nil {
+		t.Fatal("leaveChat сорвался — ждали ошибку")
+	}
+	if got, want := h.take(), []string{send(groupID, farewellRU), leave(groupID)}; !slices.Equal(got, want) {
+		t.Fatalf("не проверяющий добавил снова — вызовы %v; ждали %v", got, want)
+	}
+
+	promoted := func(by botapi.User) botapi.Update {
+		return membershipOf("supergroup", botapi.ChatMember{Status: "member"},
+			botapi.ChatMember{Status: "administrator", CanPinMessages: true}, by)
+	}
+	if err := h.handle(promoted(other)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("повысил не проверяющий — вызовы %v; ждали 0", got)
+	}
+	if got, _, err := st.ChatByID(t.Context(), groupID); err != nil || got.Status != "left" {
+		t.Fatalf("беседа %+v (%v); ждали left", got, err)
+	}
+
+	if err := h.handle(promoted(tester)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	var methods []string
+	for _, call := range h.take() {
+		method, _, _ := strings.Cut(call, " ")
+		methods = append(methods, method)
+	}
+	if want := []string{"sendMessage", "pinChatMessage"}; !slices.Equal(methods, want) {
+		t.Fatalf("повысил проверяющий — вызовы %v; ждали %v", methods, want)
+	}
+	if got, _, err := st.ChatByID(t.Context(), groupID); err != nil || got.Status != "active" {
+		t.Fatalf("беседа %+v (%v); ждали active", got, err)
+	}
+}
+
 func TestCordInPrivateIsStart(t *testing.T) {
 	// В личке /cord — как /start: проверяющему приветствие с кнопкой Mini App, прочим — «скоро». `/cordx` — не она.
 	h := newHarness(t, testers())

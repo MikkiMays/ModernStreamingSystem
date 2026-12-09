@@ -60,10 +60,16 @@ func (tg *telegram) joined(m *botapi.ChatMemberUpdated) {
 	}
 }
 
-// rights — Rights без ошибки.
+// rights — Rights без ошибки; сменил положение бота тот, кто вправе его привести (проверяющий).
 func (tg *telegram) rights(m *botapi.ChatMemberUpdated) {
 	tg.t.Helper()
-	if err := tg.service.Rights(tg.t.Context(), m); err != nil {
+	tg.rightsBy(m, true)
+}
+
+// rightsBy — Rights без ошибки; allowed — сменивший положение бота вправе его привести (роутер: gate.Allowed).
+func (tg *telegram) rightsBy(m *botapi.ChatMemberUpdated, allowed bool) {
+	tg.t.Helper()
+	if err := tg.service.Rights(tg.t.Context(), m, allowed); err != nil {
 		tg.t.Fatalf("Rights: %v", err)
 	}
 }
@@ -686,6 +692,69 @@ func TestLostDoorLeftAlone(t *testing.T) {
 			t.Fatalf("место после переезда %+v; ждали в супергруппе без потери", got)
 		}
 	})
+}
+
+func TestLeftChatRevivedOnlyByAllowed(t *testing.T) {
+	// Проверяющий добавил бота, бота удалили, непроверяющий добавил снова — роутер простился, но leaveChat сорвался, и
+	// бот в беседе, что учтена `left`. Повышение бота непроверяющим беседу не оживляет: ни учёта, ни двери. От
+	// проверяющего — оживает: место прежнее, дверь новая.
+	tg := newTelegram(t)
+	tg.joined(change(supergroup(groupID), adder, outside, admin(true)))
+	place := tg.onlyPlace(groupID)
+	tg.take()
+	if err := tg.service.Left(t.Context(), groupID); err != nil {
+		t.Fatal(err)
+	}
+
+	tg.rightsBy(change(supergroup(groupID), adder, plain, admin(true)), false)
+	tg.wantCalls("повышение в ушедшей беседе не от проверяющего")
+	if got := tg.mustChat(groupID); got.Status != "left" {
+		t.Fatalf("беседа %+v; ждали left", got)
+	}
+	if got := tg.reload(place.ID); !got.Gone {
+		t.Fatalf("место %+v ожило", got)
+	}
+
+	tg.rightsBy(change(supergroup(groupID), adder, plain, admin(true)), true)
+	tg.wantCalls("повышение от проверяющего", sendDoor(groupID, 0, place.ID, chatEN, "Open Cord", ""),
+		pin(groupID, doorID+1))
+	if got := tg.mustChat(groupID); got.Status != "active" {
+		t.Fatalf("беседа %+v; ждали active", got)
+	}
+}
+
+func TestLeftGroupMigrationNeedsAllowed(t *testing.T) {
+	// Та же ушедшая беседа — группа — переехала в супергруппу. Переезд не от проверяющего супергруппу не оживляет: ни
+	// двери, ни `active`; от проверяющего — супергруппа учитывается по Telegram (свежие права бота) и получает дверь
+	// с прежним номером места.
+	tg := newTelegram(t)
+	group := botapi.Chat{ID: basicID, Type: "group", Title: chatTitle}
+	super := botapi.Chat{ID: superID, Type: "supergroup", Title: chatTitle, IsForum: true}
+	tg.joined(change(group, adder, outside, admin(true)))
+	place := tg.onlyPlace(basicID)
+	tg.take()
+	if err := tg.service.Left(t.Context(), basicID); err != nil {
+		t.Fatal(err)
+	}
+	tg.answers["getChat"] = fullInfo(superID, true)
+	tg.answers["getChatMember"] = botMember("administrator", true)
+	from := adder
+	movedTo := &botapi.Message{MessageID: 9, Chat: group, From: &from, MigrateToChatID: superID}
+	movedFrom := &botapi.Message{MessageID: 1, Chat: super, From: &from, MigrateFromChatID: basicID}
+
+	tg.observeBy(movedTo, false)
+	tg.observeBy(movedFrom, false)
+	tg.wantCalls("переезд ушедшей группы не от проверяющего")
+	if got, found, err := tg.st.ChatByID(t.Context(), superID); err != nil || (found && got.Status == "active") {
+		t.Fatalf("супергруппа %+v (%v, %v); ждали не active", got, found, err)
+	}
+
+	tg.observe(movedFrom)
+	tg.wantCalls("переезд от проверяющего", getChat(superID), getChatMember(superID),
+		sendDoor(superID, 0, place.ID, chatEN, "Open Cord", ""), pin(superID, doorID+1))
+	if got := tg.mustChat(superID); got.Status != "active" || got.AddedBy != adder.ID {
+		t.Fatalf("супергруппа %+v; ждали active с прежним добавившим", got)
+	}
 }
 
 func TestUnknownChatRegisteredLazily(t *testing.T) {

@@ -475,6 +475,44 @@ func TestMigrateChatIntoKnownChat(t *testing.T) {
 	}
 }
 
+func TestMigrateLeftChatStaysLeft(t *testing.T) {
+	// Бота удалили из группы (беседа `left`), а переезд всё же пришёл (выход из беседы непроверяющего сорвался):
+	// новая беседа заводится тоже `left`, со временем выхода, — переезд ушедшую беседу не оживляет. Места переезжают
+	// ушедшими.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	if err := s.UpsertChat(ctx, store.Chat{ID: -100, Type: "group", Title: "Беседа", Status: "active",
+		BotStatus: "administrator", CanPin: true, AddedBy: 7}); err != nil {
+		t.Fatal(err)
+	}
+	general, _, err := s.EnsurePlace(ctx, -100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkChatLeft(ctx, -100); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateChat(ctx, -100, -200); err != nil {
+		t.Fatalf("MigrateChat: %v", err)
+	}
+	want := store.Chat{ID: -200, Type: "supergroup", Title: "Беседа", Status: "left", BotStatus: "administrator",
+		CanPin: true, AddedBy: 7}
+	if got := mustChat(t, s, -200); got != want {
+		t.Fatalf("новая беседа %+v; ждали %+v", got, want)
+	}
+	var leftAt *time.Time
+	scan(t, address, "SELECT left_at FROM telegram.chats WHERE id = -200", nil, &leftAt)
+	if leftAt == nil {
+		t.Fatal("у ушедшей новой беседы нет времени выхода")
+	}
+	if got := mustPlace(t, s, general.ID); got.ChatID != -200 || !got.Gone {
+		t.Fatalf("место %+v; ждали ушедшим на -200", got)
+	}
+	if got := mustChat(t, s, -100); got.Status != "migrated" {
+		t.Fatalf("старая беседа %+v; ждали migrated", got)
+	}
+}
+
 func TestMigrateUnknownChat(t *testing.T) {
 	s := migrated(t)
 	ctx := t.Context()

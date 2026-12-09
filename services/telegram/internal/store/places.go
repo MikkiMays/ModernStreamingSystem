@@ -176,9 +176,12 @@ func (s *Store) MarkTopicPlacesGone(ctx context.Context, chatID int64) error {
 // MigrateChat переносит беседу from (группа) на номер to (супергруппа, в которую она превратилась). Повтор безопасен:
 // переезд приходит парой событий (`migrate_to_chat_id` в старой, `migrate_from_chat_id` в новой) в любом порядке.
 //
-//   - Новой беседы нет — она заводится копией старой (`supergroup`, `active`). Уже есть (её событие пришло раньше) —
-//     её поля остаются, пустые дополняются из старой: название, фото, добавивший; права бота — все три вместе, если
-//     положение бота в новой неизвестно. Старой нет в учёте — новая не заводится (её учтут по своему событию).
+//   - Новой беседы нет — она заводится копией старой (`supergroup`) в её состоянии: `active` — `active`; `left` (бота
+//     удалили, а переезд всё же пришёл: выход из беседы непроверяющего сорвался) — `left` с тем же временем выхода, и
+//     ушедшая беседа переездом не оживает — оживить её решает вызывающий. Уже есть (её событие пришло раньше) — её
+//     поля и состояние остаются, пустые дополняются из старой: название, фото, добавивший; права бота — все три
+//     вместе, если положение бота в новой неизвестно. Старой нет в учёте — новая не заводится (её учтут по своему
+//     событию).
 //   - Старая — `migrated` с `migrated_to`; нет в учёте — заводится такой же отметкой, чтобы запоздалые события старой
 //     группы не завели её заново.
 //   - Места и темы переезжают на to с прежними номерами. Место той же темы в новой беседе уже есть (завели до
@@ -198,9 +201,9 @@ func (s *Store) MigrateChat(ctx context.Context, from, to int64) error {
 		// Повтор переезда (старая уже `migrated`) новую беседу не трогает: в ней с тех пор могли стереть фото.
 		_, err := tx.Exec(ctx, `
 			INSERT INTO chats (id, type, title, is_forum, status, bot_status, can_pin, can_manage_topics,
-				photo_file_unique_id, added_by)
-			SELECT $2::bigint, 'supergroup', title, is_forum, 'active', bot_status, can_pin, can_manage_topics,
-				photo_file_unique_id, added_by
+				photo_file_unique_id, added_by, left_at)
+			SELECT $2::bigint, 'supergroup', title, is_forum, status, bot_status, can_pin, can_manage_topics,
+				photo_file_unique_id, added_by, left_at
 			FROM chats WHERE id = $1 AND status <> 'migrated'
 			ON CONFLICT (id) DO UPDATE SET
 				title = CASE WHEN chats.title = '' THEN excluded.title ELSE chats.title END,

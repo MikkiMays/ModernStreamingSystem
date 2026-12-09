@@ -75,10 +75,13 @@ func (s *Service) Left(ctx context.Context, chatID int64) error {
 // Rights — положение бота в беседе сменилось, а сам он в ней (повысили, разжаловали, ограничили): права бота — в
 // учёт. Дверь есть, не закреплена, а закреплять теперь можно, — закреп; двери нет (не встала при добавлении) —
 // дверь. Пауза двери после отказа прощается (прежний отказ мог уйти вместе с прежними правами), кроме паузы
-// неопределённого исхода. Беседа, которой нет в учёте, — ничего: права меняет любой админ, а не тот, кто вправе
-// привести бота, и бот, не сумевший выйти из беседы непроверяющего, не учтёт её так. Она появится через Joined или
-// сообщение проверяющего. Бот уже не в беседе — это выход (Left).
-func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error {
+// неопределённого исхода. Бот уже не в беседе — это выход (Left).
+//
+// Права меняет любой админ, а не тот, кто вправе привести бота (allowed — решает роутер по автору события, как для
+// Observe), и бот, не сумевший выйти из беседы непроверяющего, не должен учесть её так. Поэтому беседа, которой нет в
+// учёте, — ничего (она появится через Joined или сообщение проверяющего), а ушедшая (`left`: бота удалили, потом
+// непроверяющий добавил снова, а leaveChat сорвался) оживает только от allowed.
+func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated, allowed bool) error {
 	if !m.NewChatMember.InChat() {
 		return s.Left(ctx, m.Chat.ID)
 	}
@@ -86,7 +89,7 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated) error
 	if err != nil {
 		return err
 	}
-	if !known || stored.Status == store.ChatMigrated {
+	if !known || stored.Status == store.ChatMigrated || (stored.Status == store.ChatLeft && !allowed) {
 		return nil
 	}
 	chat := withBot(merge(stored, m.Chat), m.NewChatMember)
@@ -193,6 +196,10 @@ func (s *Service) aboutBot(m *botapi.Message) bool {
 // нет, и место беседы получает новую дверь — один раз: второе событие пары застаёт группу уже `migrated` и дверь не
 // трогает. Новой беседы нет в учёте (группы тоже не было: бот был в ней до шага 2) — она учитывается по Telegram, но
 // только если автор события вправе привести бота (allowed); иначе переезд беседы, которой нет в учёте, — ничего.
+//
+// Группа ушедшая (`left`: бота удалили, а переезд всё же пришёл — выход из беседы непроверяющего сорвался) —
+// MigrateChat заводит супергруппу тоже `left`, и она оживает, как в Rights, только от allowed: по Telegram (права
+// бота в супергруппе — свежие, а не из прошлой жизни группы) и с новой дверью.
 func (s *Service) migrate(ctx context.Context, from, to int64, allowed bool) error {
 	old, oldKnown, err := s.st.ChatByID(ctx, from)
 	if err != nil {
@@ -221,15 +228,17 @@ func (s *Service) migrate(ctx context.Context, from, to int64, allowed bool) err
 	if err != nil {
 		return err
 	}
-	if !known {
-		var present bool
-		chat, present, err = s.fetch(ctx, to)
+	if !known || (chat.Status == store.ChatLeft && allowed) {
+		fresh, present, err := s.fetch(ctx, to)
 		if err != nil || !present {
 			return err
 		}
-		if err := s.st.UpsertChat(ctx, chat); err != nil {
+		// Добавивший — из учёта: Telegram его не знает, а дверь — на его языке.
+		fresh.AddedBy = chat.AddedBy
+		if err := s.st.UpsertChat(ctx, fresh); err != nil {
 			return err
 		}
+		chat = fresh
 	}
 	if chat.Status != store.ChatActive {
 		return nil

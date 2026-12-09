@@ -4,7 +4,8 @@
 //     проверяющий — бот остаётся, беседа и её дверь — службе мест (places.Joined); прочий — бот прощается «скоро»
 //     (в канале — без сообщения) и выходит, а служба мест беседы не видит;
 //   - бот вышел или его удалили — places.Left; прочие смены его положения в беседе (повысили, разжаловали,
-//     ограничили) — places.Rights;
+//     ограничили) — places.Rights: ушедшую беседу (бота удалили, а выход из беседы непроверяющего сорвался) оживит,
+//     только если положение бота сменил тот, кто вправе его привести (gate.Allowed);
 //   - сообщение в группе или супергруппе — учёт беседы (places.Observe); беседа, которой нет в учёте, учитывается
 //     только по сообщению того, кто вправе привести бота (gate.Allowed). Затем `/cord` (или `/cord@<имя бота>`) —
 //     дверь места тому, кто спросил (places.Cord);
@@ -98,7 +99,7 @@ func (r *Router) membership(ctx context.Context, m *botapi.ChatMemberUpdated) er
 	case !m.NewChatMember.InChat():
 		return r.places.Left(ctx, m.Chat.ID)
 	default:
-		return r.places.Rights(ctx, m)
+		return r.places.Rights(ctx, m, gate.Allowed(r.cfg, m.From.ID))
 	}
 }
 
