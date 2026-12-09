@@ -33,6 +33,10 @@ public class ServiceController {
    * привязанной беседы: они не участники встречи, снимка «глазами» каждого из них нет, а своей
    * копии правила у службы больше нет. {@code integrationsAllowed} остаётся для службы, которая ещё
    * не знает о {@code participantCan}.
+   *
+   * <p>{@code placeLocked} и {@code pinned} — флаги встречи беседы (spec §10 пп. 2–3), которые
+   * ставит служба Telegram ({@link TelegramController}): по ним она сверяет встречу со своей
+   * привязкой.
    */
   public record Info(
       String id,
@@ -43,7 +47,9 @@ public class ServiceController {
       boolean integrationsAllowed,
       List<String> participantCan,
       // Идёт ли в комнате кино: прокси кинозала отдаёт байты, только пока идёт (A8).
-      boolean watching) {}
+      boolean watching,
+      boolean placeLocked,
+      boolean pinned) {}
 
   @GetMapping("/{roomId}")
   public Info info(@PathVariable UUID roomId) {
@@ -60,7 +66,9 @@ public class ServiceController {
                         && member.status == dev.mikki.stream.room.RoomState.Status.CONNECTED),
         room.integrationsAllowed,
         Permissions.participant(room),
-        room.watch != null);
+        room.watch != null,
+        Boolean.TRUE.equals(room.placeLocked),
+        room.pinnedAt != null);
   }
 
   @PostMapping("/{roomId}/invite")

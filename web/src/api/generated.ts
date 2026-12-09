@@ -1663,6 +1663,8 @@ export interface components {
             integrationsAllowed?: boolean;
             ownerPresent?: boolean;
             participantCan?: string[];
+            pinned?: boolean;
+            placeLocked?: boolean;
             title?: string;
             watching?: boolean;
         };
@@ -2157,6 +2159,10 @@ export interface components {
         Resume: {
             /** Format: int64 */
             after?: number;
+        };
+        RoomFlags: {
+            pinned: boolean;
+            placeLocked: boolean;
         };
         RoomSettings: {
             approvalRequired?: boolean;

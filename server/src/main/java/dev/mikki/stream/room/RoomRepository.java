@@ -97,11 +97,22 @@ public class RoomRepository {
     return jdbc;
   }
 
+  /**
+   * Держит ли завершённую встречу кто-то: она в чьём-то избранном или в неё входили личностью
+   * Telegram (V20). Такая встреча живёт срок сохранённой от последнего входа ({@link Lifecycle}),
+   * остальные уходят вместе с разговором.
+   *
+   * <p>Одним запросом и через {@code EXISTS}, а не двумя подсчётами: проход сроков спрашивает это у
+   * каждой завершённой комнаты раз в секунду.
+   */
   public boolean saved(String roomId) {
-    return jdbc.sql("SELECT COUNT(*) FROM favorites WHERE room_id=?")
-            .param(roomId)
-            .query(Long.class)
+    return jdbc.sql(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM favorites WHERE room_id=:id)"
+                    + " OR EXISTS(SELECT 1 FROM room_identities WHERE room_id=:id)"
+                    + " THEN 1 ELSE 0 END")
+            .param("id", roomId)
+            .query(Integer.class)
             .single()
-        > 0;
+        == 1;
   }
 }

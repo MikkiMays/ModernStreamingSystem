@@ -188,6 +188,24 @@ public class RoomState {
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public String botInvite;
 
+  /**
+   * Встреча закрыта местом Telegram (spec §10 п. 2): пока она привязана к беседе или теме, входят в
+   * неё через службу — участники места. Ставит и снимает служба ({@code PUT
+   * /internal/telegram/rooms/{id}/flags}). null — не закрыта: так записана любая встреча без места,
+   * и откат образа ядра читает её без потерь ({@code NON_NULL}).
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public Boolean placeLocked;
+
+  /**
+   * С какого момента встреча закреплена за местом Telegram (spec §10 п. 3), мс: закреплённую уборка
+   * ({@link Lifecycle}) не удаляет, сколько бы она ни пустовала; открепили — обычный срок
+   * сохранённой от последнего входа. Повторное закрепление отметку не сдвигает. null — не
+   * закреплена; {@code NON_NULL} — ради отката, как у соседних полей.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public Long pinnedAt;
+
   public List<Message> messages = new ArrayList<>();
 
   /** Что комната смотрит вместе прямо сейчас, или null. Живёт и умирает вместе с комнатой. */

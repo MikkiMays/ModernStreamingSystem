@@ -2401,6 +2401,12 @@
             },
             "type": "array"
           },
+          "pinned": {
+            "type": "boolean"
+          },
+          "placeLocked": {
+            "type": "boolean"
+          },
           "title": {
             "type": "string"
           },
@@ -3918,6 +3924,21 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "RoomFlags": {
+        "properties": {
+          "pinned": {
+            "type": "boolean"
+          },
+          "placeLocked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pinned",
+          "placeLocked"
+        ],
         "type": "object"
       },
       "RoomSettings": {

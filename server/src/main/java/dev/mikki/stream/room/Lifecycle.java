@@ -487,14 +487,23 @@ public class Lifecycle {
      комнату, а не её копии. Убрал последний из избранного — встреча снова несохранённая, и
      срок у неё соответствующий.
 
+     Сохранённой считается и встреча, в которую входили личностью Telegram (`room_identities`):
+     человек вернётся в неё из беседы, как из избранного.
+
+     ЗАКРЕПЛЕНА ЗА МЕСТОМ TELEGRAM (`pinnedAt`, spec §10 п. 3) — не удаляется вовсе, сколько бы ни
+     пустовала: беседа держит дверь в неё, и дверь не должна показывать «Встречи пока нет» только
+     потому, что неделю никто не звонил. Открепили — обычные правила выше.
+
      История уходит своим сроком (`closed-history`) и не может пережить саму комнату: удаление
      встречи уносит переписку в том же проходе.
     */
     var keep = config.retention();
     long roomUntil =
-        rooms.saved(id)
-            ? room.lastSeenAt(now) + keep.savedRoom().toMillis()
-            : room.closedAt + keep.unsavedRoom().toMillis();
+        room.pinnedAt != null
+            ? Long.MAX_VALUE
+            : rooms.saved(id)
+                ? room.lastSeenAt(now) + keep.savedRoom().toMillis()
+                : room.closedAt + keep.unsavedRoom().toMillis();
     if (RoomService.MAINTENANCE.equals(room.closedFor))
       roomUntil = Math.max(roomUntil, room.closedAt + MAINTENANCE_END_READABLE_MS);
     if (now < room.closedAt + keep.closedHistory().toMillis() && now < roomUntil) return;

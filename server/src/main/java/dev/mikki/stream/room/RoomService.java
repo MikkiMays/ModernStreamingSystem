@@ -735,6 +735,27 @@ public class RoomService {
   }
 
   /**
+   * Служба Telegram: флаги встречи беседы — «закрыта местом» и «закреплена» (spec §10 пп. 2–3).
+   *
+   * <p>Служба присылает оба флага целиком при каждой привязке и отвязке, поэтому повтор ничего не
+   * меняет: отметка закрепления ставится один раз и не сдвигается, а комната без изменений не
+   * переписывается. Завершённой встрече флаги тоже меняются — место отвязывают и тогда, когда во
+   * встрече никого. Снимок флагов не несёт, участникам объявлять нечего — {@code room.changed} не
+   * рассылается.
+   */
+  @Transactional
+  public void telegramFlags(String roomId, boolean placeLocked, boolean pinned) {
+    var room = lock(roomId);
+    // Снятый флаг — null, а не false: комната без места пишется ровно как до флагов (откат образа).
+    Boolean locked = placeLocked ? Boolean.TRUE : null;
+    Long pinnedAt = pinned ? (room.pinnedAt != null ? room.pinnedAt : now()) : null;
+    if (Objects.equals(room.placeLocked, locked) && Objects.equals(room.pinnedAt, pinnedAt)) return;
+    room.placeLocked = locked;
+    room.pinnedAt = pinnedAt;
+    rooms.save(room, now());
+  }
+
+  /**
    * Название и режим входа встречи, которая уже идёт.
    *
    * <p>Ровно тот же порядок, что у настроек интеграций рядом: взять замок, узнать участника,
