@@ -3444,6 +3444,7 @@
     "SUPPORT_OFF": "Al momento le richieste non vengono accettate. Riprova più tardi",
     "SUPPORT_RATE": "Dalla tua rete sono già arrivate diverse richieste. Riprova tra un'ora",
     "SUPPORT_TEXT": "Descrivi cosa è successo — almeno con una frase",
+    "TELEGRAM_ONLY": "Questa riunione si apre da una chat di Telegram",
     "TITLE_INVALID": "Inserisci il nome della riunione",
     "UNKNOWN_COMMAND": "Il server non riconosce questa azione. Ricarica la pagina",
     "UPLOAD_BUSY": "Attendi la fine del caricamento in corso",

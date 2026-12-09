@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import dev.mikki.stream.access.Blocks;
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.InternalKeys;
+import dev.mikki.stream.access.ProofOfWork;
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.api.BlockGuard;
@@ -35,10 +36,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
@@ -77,6 +80,7 @@ class TelegramRoomsTest {
   @Autowired Blocks blocks;
   @Autowired RateLimits limits;
   @Autowired RoomRepository repository;
+  @Autowired FavoriteService favorites;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
   @MockitoBean Clock clock;
@@ -968,5 +972,287 @@ class TelegramRoomsTest {
         429,
         "OPEN_ROOMS");
     assertThat(member(c).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  // Встреча закрыта местом (задача 3) ----------------------------------------------------------
+
+  static final String TELEGRAM_ONLY_TEXT = "Эта встреча открывается из беседы Telegram";
+
+  /** Запрос браузера с адреса {@code ip}: публичные двери считают пределы по сокету. */
+  static MockHttpServletRequestBuilder from(MockHttpServletRequestBuilder request, String ip) {
+    return request.with(
+        r -> {
+          r.setRemoteAddr(ip);
+          return r;
+        });
+  }
+
+  /** То, что делает браузер перед входом по коду: берёт задачу «не бот» и решает её (E11-B). */
+  String proof(String ip) throws Exception {
+    var body =
+        mvc.perform(from(get("/api/v1/proof").param("for", "code"), ip))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    return ProofOfWorkTest.solve(Json.read(body, ProofOfWork.Challenge.class));
+  }
+
+  /** Вход по коду через публичную дверь, как у постороннего в браузере. */
+  MockHttpServletResponse byCode(String code, String ip) throws Exception {
+    return mvc.perform(
+            from(post("/api/v1/rooms/join-by-code"), ip)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(ProofOfWork.HEADER, proof(ip))
+                .content(
+                    Json.write(
+                        Map.of(
+                            "commandId", UUID.randomUUID(), "code", code, "name", "Посторонний"))))
+        .andReturn()
+        .getResponse();
+  }
+
+  /** Код, которого точно нет ни у одной встречи. */
+  String unusedCode() {
+    String code;
+    do {
+      code = String.format(Locale.ROOT, "%09d", RANDOM.nextInt(1_000_000_000));
+    } while (jdbc.sql("SELECT COUNT(*) FROM rooms WHERE room_code=?")
+            .param(code)
+            .query(Long.class)
+            .single()
+        > 0);
+    return code;
+  }
+
+  long codeMisses(String ip) {
+    return limits.count("code-miss:" + ip, config.abuse().perIp().codeMisses());
+  }
+
+  /**
+   * Встреча беседы не открывается приглашением (spec §4, §10 п. 2): ни в ядре, ни через публичную
+   * дверь — {@code 403 TELEGRAM_ONLY} с понятным текстом. Приглашение не настоящее — прежний отказ:
+   * что встреча из беседы, узнаёт только тот, у кого есть живая ссылка.
+   */
+  @Test
+  void placeLockedInviteRefused() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var invite = created.inviteUrl().split("invite=")[1];
+
+    refused(
+        () -> rooms.join(created.roomId(), new Join(UUID.randomUUID(), invite, "Посторонний")),
+        403,
+        "TELEGRAM_ONLY");
+    mvc.perform(
+            from(post("/api/v1/rooms/{id}/join", created.roomId()), ip())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    Json.write(
+                        Map.of(
+                            "commandId",
+                            UUID.randomUUID(),
+                            "invite",
+                            invite,
+                            "name",
+                            "Посторонний"))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"))
+        .andExpect(jsonPath("$.detail").value(TELEGRAM_ONLY_TEXT));
+
+    refused(
+        () ->
+            rooms.join(
+                created.roomId(), new Join(UUID.randomUUID(), "x".repeat(43), "Посторонний")),
+        403,
+        "INVITE_INVALID");
+    assertThat(rooms.read(created.roomId()).members).hasSize(1);
+  }
+
+  /**
+   * Посторонний с кодом встречи беседы (Review Focus 2): ответ побайтно тот же, что на неверный код
+   * — статус, заголовки и тело, — и промах считается так же: по разнице ответов или по пределу
+   * промахов перебор не отличит встречу беседы от пустого номера.
+   */
+  @Test
+  void placeLockedCodeLooksInvalid() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var code = rooms.read(created.roomId()).code;
+    try {
+      var lockedFrom = ip();
+      var missFrom = ip();
+      var locked = byCode(code, lockedFrom);
+      var miss = byCode(unusedCode(), missFrom);
+
+      assertThat(miss.getStatus()).isEqualTo(404);
+      assertThat(Json.tree(miss.getContentAsString(StandardCharsets.UTF_8)).path("code").asText())
+          .isEqualTo("CODE_INVALID");
+      assertThat(locked.getStatus()).isEqualTo(miss.getStatus());
+      assertThat(locked.getContentAsByteArray()).isEqualTo(miss.getContentAsByteArray());
+      assertThat(new TreeSet<>(locked.getHeaderNames()))
+          .isEqualTo(new TreeSet<>(miss.getHeaderNames()));
+      for (var name : miss.getHeaderNames())
+        assertThat(locked.getHeaders(name)).as(name).isEqualTo(miss.getHeaders(name));
+      assertThat(codeMisses(lockedFrom)).isEqualTo(1).isEqualTo(codeMisses(missFrom));
+
+      refused(
+          () -> rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Посторонний")),
+          404,
+          "CODE_INVALID");
+      assertThat(rooms.read(created.roomId()).members).hasSize(1);
+    } finally {
+      rooms.forgetCodeMisses();
+    }
+  }
+
+  /**
+   * Сохранённая встреча Cord стала встречей беседы: участник-создатель входит как раньше — своим
+   * пропуском и из избранного, — а остальным оба возврата отвечают {@code 403 TELEGRAM_ONLY}, и во
+   * встрече ничего не меняется. Новую строку избранного встреча беседы не принимает ни от кого
+   * (Ruling 13: у встречи беседы нет избранного); прежние строки не трогаются.
+   */
+  @Test
+  void placeLockedFavoriteRefusedExceptOwner() throws Exception {
+    var host = host();
+    var guest =
+        rooms.joinCode(new JoinCode(UUID.randomUUID(), rooms.read(host.roomId()).code, "Гость"));
+    var hostShelf = identity();
+    var guestShelf = identity();
+    favorites.save(hostShelf, host.roomId(), host.credential());
+    favorites.save(guestShelf, host.roomId(), guest.credential());
+    flags(host.roomId(), true, true).andExpect(status().isNoContent());
+
+    refused(
+        () -> favorites.join(guestShelf, host.roomId(), new Rejoin(UUID.randomUUID(), "Гость")),
+        403,
+        "TELEGRAM_ONLY");
+    refused(
+        () ->
+            rooms.rejoin(host.roomId(), guest.credential(), new Rejoin(UUID.randomUUID(), "Гость")),
+        403,
+        "TELEGRAM_ONLY");
+    mvc.perform(
+            from(post("/api/v1/favorites/{id}/join", host.roomId()), ip())
+                .header("Authorization", "Bearer " + guestShelf)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(Json.write(Map.of("commandId", UUID.randomUUID(), "name", "Гость"))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"))
+        .andExpect(jsonPath("$.detail").value(TELEGRAM_ONLY_TEXT));
+    assertThat(member(guest).replacedBy).isNull();
+    assertThat(rooms.read(host.roomId()).members).hasSize(2);
+
+    var back =
+        rooms.rejoin(host.roomId(), host.credential(), new Rejoin(UUID.randomUUID(), "Хозяин"));
+    assertThat(member(back).owner).isTrue();
+    var saved = favorites.join(hostShelf, host.roomId(), new Rejoin(UUID.randomUUID(), "Хозяин"));
+    assertThat(member(saved).owner).isTrue();
+    assertThat(member(saved).status).isEqualTo(RoomState.Status.JOINING);
+
+    // Ruling 13: прежняя строка — повтор «сохранить» ничего не делает и не отказывает; новая — нет.
+    favorites.save(hostShelf, host.roomId(), saved.credential());
+    refused(
+        () -> favorites.save(identity(), host.roomId(), saved.credential()), 403, "TELEGRAM_ONLY");
+    mvc.perform(
+            from(put("/api/v1/favorites/{id}", host.roomId()), ip())
+                .header("Authorization", "Bearer " + identity())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(Json.write(Map.of("roomCredential", saved.credential()))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"));
+    assertThat(favorites.list(hostShelf))
+        .extracting(FavoriteService.Favorite::roomId)
+        .containsExactly(host.roomId());
+    assertThat(favorites.list(guestShelf))
+        .extracting(FavoriteService.Favorite::roomId)
+        .containsExactly(host.roomId());
+  }
+
+  /**
+   * Встреча без места — двери как прежде: приглашение, код, возврат по пропуску, избранное и новая
+   * строка избранного. Закрытие местом сняли (отвязка) — двери открываются снова; «закреплена» сама
+   * по себе их не закрывает.
+   */
+  @Test
+  void unlockedRoomUnchanged() throws Exception {
+    var host = host();
+    var code = rooms.read(host.roomId()).code;
+    var invite = host.inviteUrl().split("invite=")[1];
+    flags(host.roomId(), true, true).andExpect(status().isNoContent());
+    refused(
+        () -> rooms.join(host.roomId(), new Join(UUID.randomUUID(), invite, "По ссылке")),
+        403,
+        "TELEGRAM_ONLY");
+    flags(host.roomId(), false, true).andExpect(status().isNoContent());
+
+    var byInvite = rooms.join(host.roomId(), new Join(UUID.randomUUID(), invite, "По ссылке"));
+    var byCode = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "По коду"));
+    var shelf = identity();
+    favorites.save(shelf, host.roomId(), byCode.credential());
+    var back =
+        rooms.rejoin(
+            host.roomId(), byInvite.credential(), new Rejoin(UUID.randomUUID(), "По ссылке"));
+    var saved = favorites.join(shelf, host.roomId(), new Rejoin(UUID.randomUUID(), "По коду"));
+    for (var admission : List.of(byInvite, byCode, back, saved))
+      assertThat(admission.participantId()).isNotBlank();
+    assertThat(member(back).owner).isFalse();
+    assertThat(member(back).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(member(saved).owner).isFalse();
+    assertThat(member(saved).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(storedTree(host.roomId()).has("placeLocked")).isFalse();
+  }
+
+  /**
+   * Закрытие местом — только про новые входы публичными дверями: участник, уже сидящий во встрече
+   * беседы, с действующим пропуском живёт как жил — обрыв и восстановление связи (RECOVERING),
+   * пропуск медиа, снимок, команды. Вход службы (личностью) закрытие не держит и без допуска, а
+   * прежнему сеансу сменённого участника отвечает «сеанс заменён», а не «только из Telegram».
+   */
+  @Test
+  void placeLockedKeepsLiveMembers() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var friend = identity();
+    var guest = admitted(enterAs(created.roomId(), friend, true));
+    connected(guest);
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.CONNECTED);
+
+    var lost =
+        rooms.command(
+            guest.roomId(),
+            guest.credential(),
+            new Command(UUID.randomUUID(), "media.lost", null, null, member(guest).generation));
+    assertThat(lost.ok()).isTrue();
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.RECOVERING);
+    assertThatCode(() -> media.token(guest.roomId(), guest.credential()))
+        .doesNotThrowAnyException();
+    assertThat(rooms.snapshot(guest.roomId(), guest.credential()).participants())
+        .extracting(Participant::id)
+        .contains(guest.participantId());
+    var restored =
+        rooms.command(
+            guest.roomId(),
+            guest.credential(),
+            new Command(UUID.randomUUID(), "media.restored", null, null, member(guest).generation));
+    assertThat(restored.ok()).isTrue();
+    long seen = rooms.read(guest.roomId()).sequence;
+    var said =
+        rooms.command(
+            guest.roomId(),
+            guest.credential(),
+            new Command(UUID.randomUUID(), "message.send", "Привет из беседы", null, 0));
+    assertThat(said.ok()).isTrue();
+    var replay = rooms.replay(guest.roomId(), guest.credential(), seen);
+    assertThat(replay.reset()).isFalse();
+    assertThat(replay.events()).isNotEmpty();
+    assertThat(member(guest).replacedBy).isNull();
+
+    var again = admitted(enterAs(created.roomId(), friend, false));
+    assertThat(member(again).owner).isFalse();
+    assertThat(member(again).status).isEqualTo(RoomState.Status.JOINING);
+    refused(
+        () ->
+            rooms.rejoin(
+                guest.roomId(), guest.credential(), new Rejoin(UUID.randomUUID(), "Участник")),
+        409,
+        "SESSION_REPLACED");
   }
 }

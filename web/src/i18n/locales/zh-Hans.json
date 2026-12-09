@@ -3376,6 +3376,7 @@
     "SUPPORT_OFF": "目前不接收反馈。请稍后再试",
     "SUPPORT_RATE": "你的网络已经提交了多条反馈。请一小时后再试",
     "SUPPORT_TEXT": "请描述发生了什么——至少写一句话",
+    "TELEGRAM_ONLY": "此会议需从 Telegram 群聊中打开",
     "TITLE_INVALID": "请输入会议名称",
     "UNKNOWN_COMMAND": "服务器不认识此操作。请刷新页面",
     "UPLOAD_BUSY": "请等待当前上传完成",

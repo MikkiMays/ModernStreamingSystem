@@ -100,6 +100,9 @@ public class FavoriteService {
             .query(Long.class)
             .single()
         > 0) return;
+    // У встречи беседы нет избранного (spec §4, Ruling 13): новой строки нет ни у кого. Прежние
+    // остаются — по своей участник-создатель входит, как до привязки (RoomService.placeGate).
+    RoomService.placeGate(room);
     /*
      Десять комнат на профиль — решение владельца (T06, П3), и число живёт в настройках сервера
      (`stream.favorites.max-saved`), а не здесь.

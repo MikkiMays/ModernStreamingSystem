@@ -410,8 +410,10 @@ public class RoomService {
     rooms.lockGlobal();
     var room = lock(found.get());
     // Завершённая встреча отвечает тем же, что и несуществующий код: иначе по разнице 410 и 404
-    // перебором находились бы коды сохранённых встреч.
-    if (room.closedAt != null) throw codeMiss(address);
+    // перебором находились бы коды сохранённых встреч. Встреча беседы (spec §10 п. 2) — тоже, и
+    // промах считается так же: посторонний с её кодом не узнаёт ни что она есть, ни что она из
+    // беседы, а предел промахов не отличает её от пустого номера.
+    if (room.closedAt != null || Boolean.TRUE.equals(room.placeLocked)) throw codeMiss(address);
     return receipt(
         "code:" + room.id,
         request.commandId(),
@@ -511,7 +513,7 @@ public class RoomService {
     rooms.lockGlobal();
     var room = lock(roomId);
     var previous = authenticate(room, credential, true);
-    return returnMember(room, previous, request, false, false, entrant);
+    return returnMember(room, previous, request, false, false, false, entrant);
   }
 
   @Transactional
@@ -526,7 +528,7 @@ public class RoomService {
     var room = lock(roomId);
     var member = room.members.get(memberId);
     if (member == null) throw Problem.forbidden();
-    return returnMember(room, member, request, true, false, entrant);
+    return returnMember(room, member, request, true, false, false, entrant);
   }
 
   /** Сколько вход личностью держит участника у предела строк ({@link #checkDoor}): spec §7.10. */
@@ -563,7 +565,7 @@ public class RoomService {
         Admission.class,
         () -> {
           var known = linkedMember(room.id, identity).map(room.members::get).orElse(null);
-          if (known != null) return returnMember(room, known, request, true, admit, entrant);
+          if (known != null) return returnMember(room, known, request, true, admit, true, entrant);
           if (!admit) throw new Problem(403, "IDENTITY_UNKNOWN", "Вы ещё не участник этой встречи");
           if (room.closedAt != null) reopen(room, identity);
           requireOpen(room);
@@ -644,7 +646,9 @@ public class RoomService {
 
   /**
    * Тот же человек возвращается новым сеансом. {@code reopens} — завершённую встречу можно открыть
-   * (избранное, личность); {@code admitted} — допуск уже есть (членство в беседе), лобби не держит.
+   * (избранное, личность); {@code admitted} — допуск уже есть (членство в беседе), лобби не держит;
+   * {@code service} — вход службы (личностью): закрытие местом ({@link #placeGate}) его не держит,
+   * он сам и есть дверь беседы.
    */
   private Admission returnMember(
       RoomState room,
@@ -652,6 +656,7 @@ public class RoomService {
       Rejoin request,
       boolean reopens,
       boolean admitted,
+      boolean service,
       Entrant entrant) {
     return receipt(
         "rejoin:" + room.id + ":" + previous.id,
@@ -669,6 +674,14 @@ public class RoomService {
               entrant.profileHash() != null
                   ? entrant
                   : new Entrant(room.profiles.get(previous.id), entrant.leave(), entrant.address());
+          /*
+           Встреча беседы (spec §4, §10 п. 2): по пропуску и из избранного в неё возвращается только
+           участник-создатель — его вход работает, как до привязки. Проверка — до открытия заново:
+           отказ не должен будить завершённую встречу. Сменённый сеанс не проверяется: ниже ему
+           ответят «сеанс заменён» — человек уже во встрече на другом устройстве, и «только из
+           Telegram» было бы неправдой; повтор принятого возврата отдаёт расписка выше.
+          */
+          if (!service && !previous.owner && previous.replacedBy == null) placeGate(room);
           if (reopens && room.closedAt != null) reopen(room, who.profileHash());
           requireOpen(room);
           if (previous.replacedBy != null)
@@ -842,6 +855,7 @@ public class RoomService {
       var seen = read(roomId);
       requireOpen(seen);
       requireInvite(seen, request.invite());
+      placeGate(seen);
     }
     rooms.lockGlobal();
     var room = lock(roomId);
@@ -855,6 +869,7 @@ public class RoomService {
           if (!config.admissionOpen())
             throw new Problem(503, "DRAINING", "Сервер завершает действующие встречи");
           requireInvite(room, request.invite());
+          placeGate(room);
           checkDoor(room);
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
@@ -874,6 +889,22 @@ public class RoomService {
             .anyMatch(
                 i -> !i.revoked() && i.expiresAt() > now() && Secrets.equal(i.secretHash(), hash));
     if (!valid) throw new Problem(403, "INVITE_INVALID", "Приглашение истекло или отозвано");
+  }
+
+  /**
+   * Встреча закрыта местом Telegram (spec §4, §10 п. 2): пока она привязана к беседе, её открывает
+   * беседа — входом службы ({@link #enterByIdentity}), — а публичные двери новых входов не дают: ни
+   * приглашение, ни возврат по пропуску и из избранного (кроме участника-создателя, {@link
+   * #returnMember}), ни новая строка избранного ({@link FavoriteService#save}). Проверка — после
+   * приглашения: что встреча из беседы, узнаёт только тот, у кого живая ссылка. Код сюда не ходит —
+   * ему отвечают как на неверный код ({@link #codeMiss}), чтобы перебор не нашёл встречу.
+   *
+   * <p>Сидящих во встрече закрытие не касается: связь, восстановление и пропуск медиа идут по
+   * действующему пропуску, мимо дверей.
+   */
+  static void placeGate(RoomState room) {
+    if (Boolean.TRUE.equals(room.placeLocked))
+      throw new Problem(403, "TELEGRAM_ONLY", "Эта встреча открывается из беседы Telegram");
   }
 
   /**

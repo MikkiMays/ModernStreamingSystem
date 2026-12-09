@@ -3410,6 +3410,7 @@
     "SUPPORT_OFF": "Anfragen werden gerade nicht angenommen. Versuch es später erneut",
     "SUPPORT_RATE": "Aus deinem Netzwerk kamen schon mehrere Anfragen. Versuch es in einer Stunde erneut",
     "SUPPORT_TEXT": "Beschreib, was passiert ist — mindestens in einem Satz",
+    "TELEGRAM_ONLY": "Dieses Meeting wird aus einem Telegram-Chat geöffnet",
     "TITLE_INVALID": "Gib einen Namen für das Meeting ein",
     "UNKNOWN_COMMAND": "Der Server kennt diese Aktion nicht. Lade die Seite neu",
     "UPLOAD_BUSY": "Warte, bis der aktuelle Upload fertig ist",
