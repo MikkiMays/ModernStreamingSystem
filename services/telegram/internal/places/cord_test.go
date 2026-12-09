@@ -189,6 +189,28 @@ func TestCordFallsBackToPlainReply(t *testing.T) {
 	}
 }
 
+func TestCordWithoutIconWhenRefused(t *testing.T) {
+	// Иконку кнопки Telegram отверг (нет Premium у владельца бота): ответ на /cord — тот же, эфемерный, без иконки;
+	// и обычный ответ после отказа эфемерному — тоже без неё.
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	tg.forumChat(groupID, "member")
+	tg.topic(groupID, 7, topicName)
+	place := tg.place(groupID, 7)
+	tg.refuseIcon = iconRefusal
+	from := adder
+
+	tg.cord(command(forum(groupID), &from, 7, 77))
+	tg.wantCalls("/cord — иконка отвергнута",
+		ephemeralDoor(groupID, 7, place.ID, topicEN, "Open Cord", cordIcon, adder.ID, 77),
+		ephemeralDoor(groupID, 7, place.ID, topicEN, "Open Cord", "", adder.ID, 77))
+
+	tg.cord(command(forum(groupID), &from, 7, 0))
+	tg.wantCalls("/cord старого клиента — обычный ответ без иконки",
+		sendDoor(groupID, 7, place.ID, topicEN, "Open Cord", cordIcon),
+		sendDoor(groupID, 7, place.ID, topicEN, "Open Cord", ""))
+}
+
 func TestCordPlainWhenEphemeralImpossible(t *testing.T) {
 	// Старый клиент шлёт /cord видимой всем, без ephemeral_message_id, а бот не администратор: невидимо ответить
 	// нечем (Bot API: без номера эфемерной команды — только админ) — сразу обычный ответ, без попытки и без записи в

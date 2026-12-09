@@ -429,12 +429,94 @@ func TestPinDoorRefusedKeepsUnpinned(t *testing.T) {
 	}
 }
 
+// iconRefusal — отказ Telegram иконке кнопки (у владельца бота нет Telegram Premium — догадка о тексте: Bot API его
+// не обещает, служба ищет в описании «emoji» или «icon»).
+const iconRefusal = `{"ok":false,"error_code":400,"description":"Bad Request: CUSTOM_EMOJI_INVALID: can't use ` +
+	`custom emoji icon_custom_emoji_id in the button"}`
+
+func TestDoorWithoutIconWhenRefused(t *testing.T) {
+	// Telegram отверг иконку кнопки двери — дверь уходит ещё раз, без иконки, один раз. В журнал — код и «без
+	// иконки», без описания отказа.
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	tg.refuseIcon = iconRefusal
+	chat := tg.chat(groupID, "administrator", true)
+	place := tg.place(groupID, 0)
+	if err := tg.service.postDoor(t.Context(), chat, place, "ru"); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	want := []string{
+		sendDoor(groupID, 0, place.ID, chatRU, "Открыть Cord", cordIcon),
+		sendDoor(groupID, 0, place.ID, chatRU, "Открыть Cord", ""),
+		pin(groupID, doorID),
+	}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(place.ID, doorID, true)
+	journal := tg.journal.String()
+	if !strings.Contains(journal, "без иконки") || !strings.Contains(journal, `"code":"400"`) ||
+		strings.Contains(journal, "CUSTOM_EMOJI_INVALID") {
+		t.Fatalf("в журнале — код и «без иконки», без описания отказа: %s", journal)
+	}
+
+	// Отказ, что не про иконку, — без повтора; отказ про иконку, когда иконки нет, — тоже.
+	for i, c := range []struct {
+		icons   map[string]string
+		refusal string
+	}{
+		{map[string]string{"cord": cordIcon},
+			`{"ok":false,"error_code":400,"description":"Bad Request: TOPIC_CLOSED"}`},
+		{map[string]string{}, iconRefusal},
+	} {
+		tg.icons(c.icons)
+		tg.refuseIcon = ""
+		tg.refuse["sendMessage"] = c.refusal
+		chatID := groupID - 1 - int64(i)
+		other := tg.chat(chatID, "administrator", true)
+		if err := tg.service.postDoor(t.Context(), other, tg.place(chatID, 0), "ru"); err == nil {
+			t.Fatalf("случай %d: отказ двери — ждали ошибку", i)
+		}
+		if got := methods(tg.take()); !slices.Equal(got, []string{"sendMessage"}) {
+			t.Fatalf("случай %d: вызовы %v; ждали один sendMessage", i, got)
+		}
+	}
+}
+
+func TestHintDroppedWithoutIconWhenRefused(t *testing.T) {
+	// Иконку Telegram отвергает всем кнопкам бота (нет Premium у владельца): и правке двери после повышения — та же
+	// правка без иконки, затем закреп.
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	tg.refuseIcon = iconRefusal
+	member := tg.chat(groupID, "member", false)
+	place := tg.place(groupID, 0)
+	if err := tg.service.postDoor(t.Context(), member, place, "ru"); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	tg.take()
+	admin := tg.chat(groupID, "administrator", true)
+	if err := tg.service.pinDoor(t.Context(), admin, tg.reload(place.ID)); err != nil {
+		t.Fatalf("pinDoor: %v", err)
+	}
+	want := []string{
+		editDoor(groupID, doorID, place.ID, chatRU, "Открыть Cord", cordIcon),
+		editDoor(groupID, doorID, place.ID, chatRU, "Открыть Cord", ""),
+		pin(groupID, doorID),
+	}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(place.ID, doorID, true)
+	tg.wantHint(place.ID, false)
+}
+
 // telegram — служба мест с фальшивым Bot API, своей базой, журналом в буфере и своими часами. sendMessage отвечает
 // сообщением с номером doorID, doorID+1, … по порядку; методы из refuse — этим отказом (код HTTP — его error_code); из
 // answers — этим result; из drop — обрывом соединения без ответа (запрос дошёл, ответа нет); прочие — `true`.
-// refuseEphemeral — отказ только эфемерному sendMessage (с ephemeral_message_parameters): обычный проходит. address —
-// адрес базы: часть проверок идёт прямо в SQL. clock — часы пауз двери: время идёт, только когда тест двигает его
-// (later).
+// refuseEphemeral — отказ только эфемерному sendMessage (с ephemeral_message_parameters): обычный проходит.
+// refuseIcon — отказ любому запросу с иконкой кнопки (icon_custom_emoji_id): без неё запрос проходит. address — адрес
+// базы: часть проверок идёт прямо в SQL. clock — часы пауз двери: время идёт, только когда тест двигает его (later).
 type telegram struct {
 	t       *testing.T
 	st      *store.Store
@@ -448,6 +530,7 @@ type telegram struct {
 	sent            int64
 	refuse          map[string]string
 	refuseEphemeral string
+	refuseIcon      string
 	drop            map[string]bool
 	answers         map[string]string
 }
@@ -515,6 +598,9 @@ func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
 	if method == "sendMessage" && tg.refuseEphemeral != "" &&
 		bytes.Contains(raw, []byte(`"ephemeral_message_parameters"`)) {
 		refusal = tg.refuseEphemeral
+	}
+	if tg.refuseIcon != "" && bytes.Contains(raw, []byte(`"icon_custom_emoji_id"`)) {
+		refusal = tg.refuseIcon
 	}
 	if refusal != "" {
 		var code struct {

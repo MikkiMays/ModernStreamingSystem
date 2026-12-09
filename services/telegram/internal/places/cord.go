@@ -40,7 +40,8 @@ type ephemeralDoorMessage struct {
 // без её номера. Обычный ответ в ту же тему с той же кнопкой — его видят все — когда невидимый невозможен: команда
 // без номера (старый клиент шлёт её видимой всем), а бот не администратор; спросил не человек (анонимный админ —
 // from служебный бот; сообщение без from), и язык тогда — двери беседы (добавившего бота); Telegram эфемерный
-// отверг. Ответ — не дверь места: в учёт не идёт и не закрепляется.
+// отверг. Ответ — не дверь места: в учёт не идёт и не закрепляется. Telegram отверг иконку кнопки — тот же ответ
+// без неё (iconless).
 //
 // Беседа не в учёте или не `active` — без ответа и без ошибки: роутер зовёт Cord после Observe, и беседу, куда бота
 // привёл тот, кто вправе, учёт уже завёл; прочие — чужие, и в них бот молчит.
@@ -80,28 +81,34 @@ func (s *Service) Cord(ctx context.Context, m *botapi.Message) error {
 	// Положение бота — из учёта: устарело (повысили или разжаловали, а событие не дошло) — в худшем случае Telegram
 	// отвергнет эфемерный, и ответ будет обычным, или обычный уйдёт там, где мог быть невидимый.
 	if human && (m.EphemeralMessageID != 0 || chat.BotStatus == "administrator") {
-		sent, err := s.ephemeral(ctx, chat, plain, m)
+		sent, err := s.ephemeral(ctx, chat, &plain, m)
 		if sent || err != nil {
 			return err
 		}
 	}
-	if err := s.call(ctx, "sendMessage", plain, nil); err != nil {
+	err = s.iconless(chat, &plain.ReplyMarkup, func() error { return s.call(ctx, "sendMessage", plain, nil) })
+	if err != nil {
 		return fmt.Errorf("ответ на /cord: %w", err)
 	}
 	return nil
 }
 
-// ephemeral шлёт дверь plain эфемерно — только человеку m.From, ответом на его эфемерную команду, если у неё есть
-// номер. true — Telegram принял. Отказ Telegram — false без ошибки: вызывающий ответит обычным сообщением, в журнал —
-// код. Какими кодами Telegram отвергает эфемерный (бот не админ, истекли 15 с), Bot API не обещает (400 —
+// ephemeral шлёт дверь *plain эфемерно — только человеку m.From, ответом на его эфемерную команду, если у неё есть
+// номер. Telegram отверг иконку кнопки — ещё раз без неё, и *plain остаётся без иконки: обычный ответ после отказа
+// её уже не несёт. true — Telegram принял. Отказ Telegram — false без ошибки: вызывающий ответит обычным сообщением,
+// в журнал — код. Какими кодами Telegram отвергает эфемерный (бот не админ, истекли 15 с), Bot API не обещает (400 —
 // предположение, проверяется живьём в задаче 7), поэтому обычный ответ — на любой отказ, кроме 429 (retry_after): в
 // тот же предел упрётся и обычный. Обрыв связи или срок вызова — тоже ошибка: эфемерный мог и дойти.
-func (s *Service) ephemeral(ctx context.Context, chat store.Chat, plain doorMessage, m *botapi.Message) (bool, error) {
-	params := ephemeralDoorMessage{doorMessage: plain, Ephemeral: ephemeralParameters{ReceiverUserID: m.From.ID}}
+func (s *Service) ephemeral(ctx context.Context, chat store.Chat, plain *doorMessage, m *botapi.Message) (bool,
+	error) {
+	params := ephemeralDoorMessage{Ephemeral: ephemeralParameters{ReceiverUserID: m.From.ID}}
 	if m.EphemeralMessageID != 0 {
 		params.Reply = &replyParameters{EphemeralMessageID: m.EphemeralMessageID}
 	}
-	err := s.call(ctx, "sendMessage", params, nil)
+	err := s.iconless(chat, &plain.ReplyMarkup, func() error {
+		params.doorMessage = *plain
+		return s.call(ctx, "sendMessage", params, nil)
+	})
 	var refusal *botapi.Error
 	switch {
 	case err == nil:

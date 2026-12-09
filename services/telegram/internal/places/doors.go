@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -138,7 +139,7 @@ func (s *Service) door(ctx context.Context, place store.Place, language string, 
 // или, у беседы без тем и General форума, в саму беседу; номер сообщения — в учёт (SetDoor), затем закреп (pinDoor).
 // Боту нельзя закреплять — дверь без закрепа, с подсказкой в тексте (отметка подсказки — в учёт: её уберёт pinDoor,
 // когда право появится). Дверь, которую Telegram не принял, в учёт не идёт — ошибка; отказ закрепа — не ошибка: дверь
-// остаётся незакреплённой.
+// остаётся незакреплённой. Telegram отверг иконку кнопки — дверь уходит ещё раз без неё (iconless).
 //
 // Отказ или неопределённый исход (sendMessage мог дойти: обрыв, срок, 5xx; дверь встала, а учёт её не записал) —
 // пауза двери места (pause.go): settle не повторит попытку на каждом сообщении беседы.
@@ -160,7 +161,7 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 	}
 	params := doorMessage{ChatID: chat.ID, MessageThreadID: place.ThreadID, Text: text, ReplyMarkup: markup}
 	var sent botapi.Message
-	err = s.call(ctx, "sendMessage", params, &sent)
+	err = s.iconless(chat, &params.ReplyMarkup, func() error { return s.call(ctx, "sendMessage", params, &sent) })
 	if err != nil {
 		s.paused.fail(place.ID, err, uncertain(err), s.now())
 		return fmt.Errorf("дверь: %w", err)
@@ -235,9 +236,10 @@ func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Plac
 }
 
 // dropHint правит текст двери места place: тот же текст без подсказки о праве закрепа и та же кнопка, на языке, как
-// при постановке двери, — языке добавившего бота (нет его — русский), имя темы — из учёта тем. refused nil —
-// подсказки в тексте больше нет: правка прошла или Telegram ответил «message is not modified» (текст уже без неё);
-// иначе — отказ Telegram или обрыв связи. err — только сбой учёта.
+// при постановке двери, — языке добавившего бота (нет его — русский), имя темы — из учёта тем. Telegram отверг иконку
+// кнопки — правка ещё раз без неё (iconless). refused nil — подсказки в тексте больше нет: правка прошла или Telegram
+// ответил «message is not modified» (текст уже без неё); иначе — отказ Telegram или обрыв связи. err — только сбой
+// учёта.
 func (s *Service) dropHint(ctx context.Context, chat store.Chat, place store.Place) (refused, err error) {
 	language, err := s.language(ctx, chat.AddedBy)
 	if err != nil {
@@ -248,7 +250,9 @@ func (s *Service) dropHint(ctx context.Context, chat store.Chat, place store.Pla
 		return nil, err
 	}
 	params := editDoorMessage{ChatID: chat.ID, MessageID: place.DoorMessageID, Text: text, ReplyMarkup: markup}
-	refused = s.call(ctx, "editMessageText", params, nil)
+	refused = s.iconless(chat, &params.ReplyMarkup, func() error {
+		return s.call(ctx, "editMessageText", params, nil)
+	})
 	var refusal *botapi.Error
 	if errors.As(refused, &refusal) && strings.Contains(refusal.Description, "message is not modified") {
 		return nil, nil
@@ -279,6 +283,48 @@ func doorGone(err error) bool {
 		}
 	}
 	return false
+}
+
+// iconless — вызов call с кнопками *markup. Telegram отверг иконку кнопки (эмодзи из набора Cord он принимает, только
+// если у владельца бота Telegram Premium; набор без него не помеха, а кнопка — отказ) — повтор один раз без иконок:
+// дверь без значка лучше, чем никакой. В журнал — вид беседы, код и «без иконки», без описания отказа. Повтор
+// сам — та же проверка: отказ ему уходит вызывающему.
+func (s *Service) iconless(chat store.Chat, markup *botapi.InlineKeyboardMarkup, call func() error) error {
+	err := call()
+	if err == nil || !iconRefused(err) || !dropIcons(markup) {
+		return err
+	}
+	s.log.Warn("Telegram отверг иконку кнопки: без иконки", "chat_type", chat.Type, "code", refusalCode(err))
+	return call()
+}
+
+// iconRefused — отказ 400 об иконке кнопки: в описании «emoji» или «icon» (icon_custom_emoji_id, CUSTOM_EMOJI_…),
+// без учёта регистра. Точного текста Bot API не обещает.
+func iconRefused(err error) bool {
+	var refusal *botapi.Error
+	if !errors.As(err, &refusal) || refusal.Code != 400 {
+		return false
+	}
+	description := strings.ToLower(refusal.Description)
+	return strings.Contains(description, "emoji") || strings.Contains(description, "icon")
+}
+
+// dropIcons снимает иконки с кнопок *markup — в новых срезах: разметку, из которой они скопированы, правка не
+// трогает. false — иконок и не было, повторять нечего.
+func dropIcons(markup *botapi.InlineKeyboardMarkup) bool {
+	had := false
+	rows := make([][]botapi.InlineKeyboardButton, len(markup.InlineKeyboard))
+	for i, row := range markup.InlineKeyboard {
+		rows[i] = slices.Clone(row)
+		for j := range rows[i] {
+			if rows[i][j].IconCustomEmojiID != "" {
+				rows[i][j].IconCustomEmojiID = ""
+				had = true
+			}
+		}
+	}
+	markup.InlineKeyboard = rows
+	return had
 }
 
 // refusalCode — код отказа Telegram для журнала (error_code, у прокси перед ним — код HTTP) или `network`, если
