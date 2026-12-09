@@ -76,6 +76,14 @@ func (e *Error) Error() string {
 // Пустой ответ (204) — не ошибка, out не трогается. Не 2xx — *Error; ядро недоступно — обычная ошибка с причиной
 // (её текст — без ключа: заголовки в него не попадают).
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+	return c.DoWith(ctx, method, path, nil, body, out)
+}
+
+// DoWith — Do со своими заголовками headers (nil — без них): двери личности (`/internal/telegram/*`) называют ядру
+// адрес человека (`X-Real-IP`, ему ядро верит только с ключом службы) и клиент (`X-Cord-Client: telegram`). Ключ
+// службы ставится всегда свой, поверх заголовков вызова, а заголовок шлюза X-Internal-Secret не уходит никогда.
+// headers не меняются.
+func (c *Client) DoWith(ctx context.Context, method, path string, headers http.Header, body, out any) error {
 	var payload io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -88,6 +96,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 	if err != nil {
 		return fmt.Errorf("ядро: запрос %s %s не собран: %w", method, path, err)
 	}
+	for name, values := range headers {
+		for _, value := range values {
+			request.Header.Add(name, value)
+		}
+	}
+	request.Header.Del("X-Internal-Secret")
 	request.Header.Set("X-Service-Secret", c.key)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")

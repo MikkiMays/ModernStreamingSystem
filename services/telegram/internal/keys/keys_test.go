@@ -35,10 +35,11 @@ func TestEveryPurposeHasItsOwnKey(t *testing.T) {
 	if len(service) != 32 || len(actor) != 32 {
 		t.Fatalf("длины ключей %d и %d, ждали 32", len(service), len(actor))
 	}
-	if bytes.Equal(service, actor) {
+	session := Derive(secret, Session)
+	if bytes.Equal(service, actor) || bytes.Equal(session, service) || bytes.Equal(session, actor) {
 		t.Fatal("у назначений один ключ: зная один, получишь и соседний")
 	}
-	for _, key := range [][]byte{service, actor} {
+	for _, key := range [][]byte{service, actor, session} {
 		if bytes.Contains(key, []byte(secret)) {
 			t.Fatal("в ключе виден сам секрет")
 		}

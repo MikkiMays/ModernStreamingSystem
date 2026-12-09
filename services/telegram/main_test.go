@@ -29,7 +29,11 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp/webapptest"
 )
+
+// noApp — сервер службы без Mini App: тесты /health и /metrics.
+var noApp = http.NotFoundHandler()
 
 func get(t *testing.T, h http.Handler, path string) (int, string) {
 	t.Helper()
@@ -39,14 +43,14 @@ func get(t *testing.T, h http.Handler, path string) (int, string) {
 }
 
 func TestHealthIsUpWhenNothingIsDown(t *testing.T) {
-	code, body := get(t, handler(prometheus.NewRegistry(), func() string { return "" }), "/health")
+	code, body := get(t, handler(prometheus.NewRegistry(), func() string { return "" }, noApp), "/health")
 	if code != http.StatusOK || strings.TrimSpace(body) != `{"status":"UP"}` {
 		t.Fatalf("/health = %d %s, ждали 200 {\"status\":\"UP\"}", code, body)
 	}
 }
 
 func TestHealthIsDownWithReason(t *testing.T) {
-	code, body := get(t, handler(prometheus.NewRegistry(), func() string { return "база" }), "/health")
+	code, body := get(t, handler(prometheus.NewRegistry(), func() string { return "база" }, noApp), "/health")
 	if code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"status":"DOWN","reason":"база"}` {
 		t.Fatalf("/health = %d %s, ждали 503 {\"status\":\"DOWN\",\"reason\":\"база\"}", code, body)
 	}
@@ -54,7 +58,7 @@ func TestHealthIsDownWithReason(t *testing.T) {
 
 func TestMetricsServeTheRegistry(t *testing.T) {
 	registry := newRegistry()
-	code, body := get(t, handler(registry, func() string { return "" }), "/metrics")
+	code, body := get(t, handler(registry, func() string { return "" }, noApp), "/metrics")
 	if code != http.StatusOK || !strings.Contains(body, "go_goroutines") {
 		t.Fatalf("/metrics = %d, в ответе нет go_goroutines", code)
 	}
@@ -138,7 +142,9 @@ func TestServeStopsOnCancel(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, listener, handler(prometheus.NewRegistry(), func() string { return "" })) }()
+	go func() {
+		done <- serve(ctx, listener, handler(prometheus.NewRegistry(), func() string { return "" }, noApp))
+	}()
 
 	response, err := http.Get("http://" + listener.Addr().String() + "/health")
 	if err != nil {
@@ -173,7 +179,8 @@ func closedAddress(t *testing.T) string {
 func TestHealthWhenDatabaseDown(t *testing.T) {
 	// Служба ещё не подключилась к базе — не готова.
 	db := &database{}
-	if code, body := get(t, handler(prometheus.NewRegistry(), db.down), "/health"); code != http.StatusServiceUnavailable ||
+	h := handler(prometheus.NewRegistry(), db.down, noApp)
+	if code, body := get(t, h, "/health"); code != http.StatusServiceUnavailable ||
 		strings.TrimSpace(body) != `{"status":"DOWN","reason":"база"}` {
 		t.Fatalf("до подключения /health = %d %s, ждали 503 «база»", code, body)
 	}
@@ -188,7 +195,7 @@ func TestHealthWhenDatabaseDown(t *testing.T) {
 		t.Fatal("Ready на закрытый порт — без ошибки")
 	}
 	db.ready.Store(s)
-	if code, body := get(t, handler(prometheus.NewRegistry(), db.down), "/health"); code != http.StatusServiceUnavailable ||
+	if code, body := get(t, h, "/health"); code != http.StatusServiceUnavailable ||
 		strings.TrimSpace(body) != `{"status":"DOWN","reason":"база"}` {
 		t.Fatalf("база не отвечает: /health = %d %s, ждали 503 «база»", code, body)
 	}
@@ -353,7 +360,7 @@ func TestServiceWaitsForTheDatabase(t *testing.T) {
 		db.connect(ctx, address, 50*time.Millisecond, time.Second)
 		close(done)
 	}()
-	h := handler(prometheus.NewRegistry(), db.down)
+	h := handler(prometheus.NewRegistry(), db.down, noApp)
 
 	time.Sleep(200 * time.Millisecond)
 	if code, body := get(t, h, "/health"); code != http.StatusServiceUnavailable || !strings.Contains(body, "база") {
@@ -496,7 +503,7 @@ func TestPollsWhenTokenIsSet(t *testing.T) {
 	cfg := telegramConfig(t, "123:SECRET-token", server.URL)
 	done := make(chan struct{})
 	go func() {
-		poll(ctx, cfg, db, registry)
+		poll(ctx, cfg, db, registry, miniApp(cfg))
 		close(done)
 	}()
 	select {
@@ -529,8 +536,9 @@ func TestNoPollingWithoutToken(t *testing.T) {
 	cfg := telegramConfig(t, "", server.URL)
 	core, asked := coreAPI(t, nil)
 	cfg.CoreURL = core.URL
+	app := miniApp(cfg)
 	go func() {
-		poll(t.Context(), cfg, db, prometheus.NewRegistry())
+		poll(t.Context(), cfg, db, prometheus.NewRegistry(), app)
 		close(done)
 	}()
 	// Без токена — только база: после подключения poll выходит сам, без остановки службы.
@@ -548,6 +556,10 @@ func TestNoPollingWithoutToken(t *testing.T) {
 	// Без токена и пересылки обращений нет: нести их не с чем.
 	if got := asked(); len(got) != 0 {
 		t.Fatalf("без токена ядро спрашивали %v", got)
+	}
+	// И Mini App нет: initData проверить нечем — TG_OFF, хотя база подключена.
+	if code, answer := enterMiniApp(t, app, cfg); code != http.StatusServiceUnavailable || answer != "TG_OFF" {
+		t.Fatalf("без токена Mini App ответил %d %s, ждали 503 TG_OFF", code, answer)
 	}
 }
 
@@ -595,7 +607,7 @@ func TestPollHandsUpdatesToTheRouter(t *testing.T) {
 	defer db.close()
 	done := make(chan struct{})
 	go func() {
-		poll(ctx, cfg, db, prometheus.NewRegistry())
+		poll(ctx, cfg, db, prometheus.NewRegistry(), miniApp(cfg))
 		close(done)
 	}()
 	select {
@@ -679,7 +691,7 @@ func TestPollRelaysSupportAndAnswersItsButtons(t *testing.T) {
 	defer db.close()
 	done := make(chan struct{})
 	go func() {
-		poll(ctx, cfg, db, prometheus.NewRegistry())
+		poll(ctx, cfg, db, prometheus.NewRegistry(), miniApp(cfg))
 		close(done)
 	}()
 	select {
@@ -742,7 +754,7 @@ func TestProfileRefusalDoesNotBlockPolling(t *testing.T) {
 	defer db.close()
 	done := make(chan struct{})
 	go func() {
-		poll(ctx, cfg, db, prometheus.NewRegistry())
+		poll(ctx, cfg, db, prometheus.NewRegistry(), miniApp(cfg))
 		close(done)
 	}()
 	select {
@@ -962,7 +974,7 @@ func TestPollLearnsBotNameAndStocksEmoji(t *testing.T) {
 	defer db.close()
 	done := make(chan struct{})
 	go func() {
-		poll(ctx, cfg, db, prometheus.NewRegistry())
+		poll(ctx, cfg, db, prometheus.NewRegistry(), miniApp(cfg))
 		close(done)
 	}()
 	select {
@@ -984,5 +996,68 @@ func TestPollLearnsBotNameAndStocksEmoji(t *testing.T) {
 	ids, err := emoji.IDs(t.Context(), db.ready.Load())
 	if err != nil || len(ids) != len(emoji.Names) {
 		t.Fatalf("номера эмодзи в базе %v, %v; ждали восемь", ids, err)
+	}
+}
+
+// enterMiniApp — Mini App открыт дверью беседы минуту назад (initData подписан токеном cfg): код ответа и код отказа.
+func enterMiniApp(t *testing.T, h http.Handler, cfg config.Config) (int, string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/telegram/app/session", strings.NewReader("{}"))
+	r.Header.Set("Authorization", "tma "+webapptest.Door(cfg.Token.Reveal(), time.Now().Add(-time.Minute),
+		map[string]any{"id": 8000000002, "first_name": "Анна"}, "pAAAAAAAAAAAAAAAAAAAAAA"))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &refusal)
+	return w.Code, refusal.Code
+}
+
+func TestMiniAppIsServedNextToHealth(t *testing.T) {
+	// API Mini App — на том же сервере службы, что /health и /metrics (шлюз ведёт туда /api/v1/telegram/*). Пока
+	// база не подключена, отвечать по существу нечем — TG_OFF; /health и /metrics — как были.
+	cfg := config.Config{Token: config.Secret(webapptest.Token), InternalSecret: "a-test-internal-secret-of-32-chars"}
+	h := handler(prometheus.NewRegistry(), func() string { return "база" }, miniApp(cfg))
+	if code, answer := enterMiniApp(t, h, cfg); code != http.StatusServiceUnavailable || answer != "TG_OFF" {
+		t.Fatalf("Mini App до базы: %d %s, ждали 503 TG_OFF", code, answer)
+	}
+	if code, body := get(t, h, "/health"); code != http.StatusServiceUnavailable || !strings.Contains(body, "база") {
+		t.Fatalf("/health = %d %s", code, body)
+	}
+	if code, _ := get(t, h, "/metrics"); code != http.StatusOK {
+		t.Fatalf("/metrics = %d", code)
+	}
+	// Прочих путей у сервера нет.
+	if code, _ := get(t, h, "/api/v1/rooms"); code != http.StatusNotFound {
+		t.Fatalf("/api/v1/rooms = %d, ждали 404", code)
+	}
+}
+
+func TestPollOpensMiniApp(t *testing.T) {
+	// Токен есть, база подключилась — Mini App отвечает по существу: проверенная дверь доходит до обработчика
+	// (задача 5 — пока 501), а не TG_OFF.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server, _ := botAPI(t, cancel, nil)
+	cfg := telegramConfig(t, webapptest.Token, server.URL)
+	app := miniApp(cfg)
+	if code, answer := enterMiniApp(t, app, cfg); code != http.StatusServiceUnavailable || answer != "TG_OFF" {
+		t.Fatalf("до опроса Mini App ответил %d %s, ждали 503 TG_OFF", code, answer)
+	}
+	db := &database{}
+	defer db.close()
+	done := make(chan struct{})
+	go func() {
+		poll(ctx, cfg, db, prometheus.NewRegistry(), app)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("опрос не остановился вместе со службой")
+	}
+	if code, answer := enterMiniApp(t, app, cfg); code != http.StatusNotImplemented {
+		t.Fatalf("после подключения базы Mini App ответил %d %s, ждали обработчик (501)", code, answer)
 	}
 }

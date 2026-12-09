@@ -2,8 +2,8 @@
 
 `cord-telegram` — отдельный процесс на Go (проект — `docs/superpowers/specs/2026-12-08-telegram-online-design.md`
 §8): бот `@cord_online_bot` длинным опросом, своя схема `telegram` в общей Postgres, пересылка обращений поддержки
-владельцу, учёт бесед и тем, где живёт бот, и их «двери» — сообщения с кнопкой «Открыть Cord». Наружу служба отдаёт
-только `/health` и `/metrics` на петле (`127.0.0.1:18400`).
+владельцу, учёт бесед и тем, где живёт бот, и их «двери» — сообщения с кнопкой «Открыть Cord», API Mini App. Служба
+слушает только петлю (`127.0.0.1:18400`): `/health`, `/metrics` и `/api/v1/telegram/*` — к нему ведёт шлюз.
 
 - `cord-telegram` (или `cord-telegram serve`) — служба; останавливается по SIGTERM, идущим запросам даёт до 15 с.
 - `cord-telegram healthcheck` — проверка здоровья для compose: код 0, если `/health` ответил `200`; в образе нет ни
@@ -120,6 +120,35 @@
 `retry_after`). Имя и номер бота служба берёт из `getMe` после подключения базы: на имени — ссылки дверей и имя
 набора, по номеру — права бота в беседе.
 
+## Mini App: API
+
+`/api/v1/telegram/*` — на том же сервере, что `/health` (`internal/api`); снаружи к нему ведёт шлюз (`infra/Caddyfile`,
+`@telegram_api`, выше `@api`): ставит `X-Internal-Secret` и настоящий адрес `X-Real-IP`, срезает `X-Service-Secret` и
+`X-Cord-Actor`, тело — не больше 64 КиБ (служба держит тот же предел сама).
+
+- **Служба не готова** — `503 TG_OFF`: нет токена (бота нет — `initData` проверить нечем) или база ещё не подключена.
+  Базу, Bot API, ядро и членство API получает от опроса, когда есть и токен, и база.
+- **`initData`** (`Authorization: tma <initData>`, `internal/webapp`) — по
+  https://core.telegram.org/bots/webapps: HMAC-SHA256 ключом `HMAC_SHA256("WebAppData", токен)`, `hash` вынут,
+  `signature` (Ed25519 для третьих сторон) остаётся в проверяемой строке, пары по ключу через `\n`, сравнение за
+  постоянное время; повтор ключа — отказ; `auth_date` не старше часа и не впереди больше чем на минуту; человек
+  (`user` с номером) обязателен. Иначе — `401 TG_INIT_DATA`; в журнал — причина (не разобран, подпись, срок), без
+  строки. Эталон — опубликованная строка docs.telegram-mini-apps.com (`initdata_test.go`).
+- **Сессия службы** (`Authorization: Session <токен>`) — человек, место (пусто — Mini App открыт не дверью) и срок
+  12 ч; тело JSON и подпись HMAC-SHA256 ключом HKDF `telegram-session` из `INTERNAL_SECRET`, оба — base64url, через
+  точку. Браузер держит её только в памяти. Подделка, чужой ключ, истёкший срок — `401 TG_SESSION`.
+- **Членство** — `getChatMember`: `creator`, `administrator` — админ; `member` и `restricted` в беседе — участник;
+  прочие — никто. Ответ помнится 5 минут (в памяти, не больше 4096 записей; полон — уходят самые старые); действия
+  админа спрашивают Telegram мимо кэша. Отказ Telegram (400, 403) — «никто» без записи в кэш; сеть, 429, 5xx — ошибка.
+- **Адрес человека** — `X-Real-IP`, только если `X-Internal-Secret` равен `INTERNAL_SECRET` (сравнение за постоянное
+  время) и адрес один и настоящий; иначе адреса нет. Ключу службы здесь не верят. Ядру адрес уходит заголовком
+  `X-Real-IP` вместе с `X-Cord-Client: telegram` (`core.DoWith`).
+- Отказы — `{code, detail}`: `TG_INIT_DATA` и `TG_SESSION` (401), `TG_NOT_MEMBER` и `TG_NOT_ADMIN` (403),
+  `TG_PLACE_UNKNOWN` и `TG_NO_MEETING` (404), `TG_ALREADY_BOUND` (409), `TG_PLACE_GONE` и `TG_MEETING_GONE` (410),
+  `TG_RATE_LIMIT` (429, `Retry-After`), `TG_OFF` (503).
+- Ручки: `POST app/session` (`tma`), `POST app/enter` и `POST app/places/current/meeting` (сессия) — пока отвечают
+  `501`: обработчики — следующая задача шага 3.
+
 ## Поддержка
 
 Обращения в поддержку — из очереди ядра в Telegram владельца (`internal/support`), как у службы Python
@@ -184,6 +213,11 @@
   появится).
 - `0004_door_lost.sql` — `places.door_lost`: дверь потеряна (удалили в беседе), служба её не трогает и новую не
   ставит; у потерянной двери нет номера сообщения.
+- `0005_identities_bindings.sql` — `people.identity`: личность человека для Cord (32 байта `crypto/rand`, наружу не
+  выходит; ядро хранит только её хэш), заводится при первой сессии Mini App, одна на человека; `bindings` — привязки
+  места к встрече ядра с историей: как привязали (`method`), кто (`bound_by`, без внешнего ключа — «удалить мои
+  данные» оставит привязку без имени), когда; снятая (`revoked_at`, `revoke_reason`) остаётся историей. Действующая
+  привязка у места одна — частичный уникальный индекс.
 - `bot_state['emoji']` — номера знаков набора эмодзи по именам.
 
 ## Переменные
@@ -193,9 +227,9 @@
 | `CORD_ONLINE_TELEGRAM_BOT_TOKEN` | `.local/telegram-online.env` | — | токен бота; без него опроса нет |
 | `DATABASE_URL` | `.env` | — (обязательна) | адрес базы: `jdbc:postgresql://узел:порт/база` ядра или `postgres://имя:пароль@узел:порт/база` |
 | `DATABASE_USER`, `DATABASE_PASSWORD` | `.env` | — | имя и пароль базы, если их нет в самом адресе |
-| `INTERNAL_SECRET` | `.env` | — (обязательна) | общий секрет, из которого выводится ключ службы к ядру |
+| `INTERNAL_SECRET` | `.env` | — (обязательна) | общий секрет: из него — ключ службы к ядру и ключ сессий Mini App; им шлюз доказывает `X-Real-IP` |
 | `CORE_URL` | | `http://127.0.0.1:8080` | ядро |
-| `TELEGRAM_LISTEN` | | `127.0.0.1:18400` | адрес `/health` и `/metrics` |
+| `TELEGRAM_LISTEN` | | `127.0.0.1:18400` | адрес `/health`, `/metrics` и API Mini App (шлюз ведёт к `127.0.0.1:18400`) |
 | `TELEGRAM_API_URL` | | `https://api.telegram.org` | Bot API |
 | `TELEGRAM_MINIAPP_URL` | | `https://cord.online/tg` | Mini App |
 | `TELEGRAM_TESTERS` | `.local/telegram-online.env` | пусто | Telegram id проверяющих через запятую; номера людей в репозиторий не попадают |

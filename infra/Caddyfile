@@ -244,6 +244,22 @@ http://:{$GATEWAY_PORT:8091} {
 				header_up -X-Insight-Key
 			}
 		}
+		# Cord в Telegram (шаг 3, docs/superpowers/specs/2026-12-08-telegram-online-design.md §8): Mini App говорит
+		# со службой `telegram`, а не с ядром, поэтому блок стоит выше `@api`. Настоящий адрес и секрет шлюза — как
+		# у ядра: без секрета служба `X-Real-IP` не читает (и ядру дальше его не передаёт). Ключ службы и актор
+		# снаружи не проходят ни к службе, ни через неё. Тело — не больше 64 КиБ.
+		@telegram_api path /api/v1/telegram/*
+		handle @telegram_api {
+			request_body {
+				max_size 64KiB
+			}
+			reverse_proxy 127.0.0.1:18400 {
+				header_up X-Internal-Secret {$INTERNAL_SECRET}
+				header_up X-Real-IP {remote_host}
+				header_up -X-Service-Secret
+				header_up -X-Cord-Actor
+			}
+		}
 		@api path /api/v1/*
 		handle @api {
 			# Ответы API — JSON: снимок встречи сжимается в несколько раз, а это каждое событие каждого участника

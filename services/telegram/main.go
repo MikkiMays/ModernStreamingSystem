@@ -1,5 +1,6 @@
 // Command cord-telegram — служба Cord в Telegram: бот `@cord_online_bot`, своя схема `telegram` в общей
-// Postgres, пересылка обращений поддержки. Наружу — только `/health` и `/metrics` на петле.
+// Postgres, пересылка обращений поддержки, API Mini App. Слушает только петлю: `/health` и `/metrics`, а
+// `/api/v1/telegram/*` к ней ведёт шлюз.
 //
 //   - `cord-telegram` (или `cord-telegram serve`) — служба: слушает TELEGRAM_LISTEN (по умолчанию 127.0.0.1:18400);
 //   - `cord-telegram healthcheck` — проверка здоровья для compose (в образе нет ни оболочки, ни wget).
@@ -25,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	httpapi "github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/api"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
@@ -35,6 +37,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/router"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/support"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 )
 
 // stopGrace — сколько при остановке ждать идущие запросы: compose даёт службе 20 с до SIGKILL, остаток —
@@ -111,12 +114,14 @@ func run() int {
 	db := &database{}
 	defer db.close()
 	registry := newRegistry()
+	// API Mini App отвечает с первой секунды — TG_OFF, пока опрос не дал ему базу и бота.
+	app := miniApp(cfg)
 	polled := make(chan struct{})
 	go func() {
 		defer close(polled)
-		poll(ctx, cfg, db, registry)
+		poll(ctx, cfg, db, registry, app)
 	}()
-	if err := serve(ctx, listener, handler(registry, db.down)); err != nil {
+	if err := serve(ctx, listener, handler(registry, db.down, app)); err != nil {
 		slog.Error("HTTP службы остановился с ошибкой", "error", err.Error())
 		return 1
 	}
@@ -135,11 +140,11 @@ func announce(log *slog.Logger, cfg config.Config, listen string) {
 		"public", cfg.Public)
 }
 
-// poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а оформление бота,
-// имя и номер бота (getMe), набор эмодзи, служба мест и опрос — когда база подключена; метрики опроса — в registry.
-// Без токена poll только подключает базу и выходит. Выход — только когда закончились и пересылка, и оформление, и
-// набор эмодзи: начатая отметка не теряется при остановке.
-func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry) {
+// poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а API Mini App,
+// оформление бота, имя и номер бота (getMe), набор эмодзи, служба мест и опрос — когда база подключена; метрики
+// опроса — в registry. Без токена poll только подключает базу и выходит (API так и отвечает TG_OFF). Выход — только
+// когда закончились и пересылка, и оформление, и набор эмодзи: начатая отметка не теряется при остановке.
+func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry, app *httpapi.API) {
 	var api *botapi.Client
 	var kernel *core.Client
 	var background sync.WaitGroup
@@ -155,6 +160,8 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	if s == nil || cfg.Token == "" {
 		return
 	}
+	// Mini App — сразу с базой: членство спрашивает getChatMember, имя бота ему не нужно.
+	app.Attach(&httpapi.Backend{Store: s, Bot: api, Core: kernel, Members: webapp.NewMemberships(api, time.Now)})
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
 	// Имя и номер бота — из getMe, до опроса: на имени ссылки дверей и имя набора эмодзи, по номеру служба мест
@@ -355,8 +362,15 @@ type health struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// handler — `/health` и `/metrics`. down называет, почему служба не готова; пустая строка — готова.
-func handler(registry *prometheus.Registry, down func() string) http.Handler {
+// miniApp — API Mini App службы (`internal/api`): токен бота проверяет initData, INTERNAL_SECRET — адрес от шлюза и
+// подпись сессий.
+func miniApp(cfg config.Config) *httpapi.API {
+	return httpapi.New(httpapi.Options{BotToken: cfg.Token, InternalSecret: cfg.InternalSecret, Log: slog.Default()})
+}
+
+// handler — `/health`, `/metrics` и API Mini App app (`/api/v1/telegram/*`). down называет, почему служба не готова;
+// пустая строка — готова.
+func handler(registry *prometheus.Registry, down func() string, app http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		answer, code := health{Status: "UP"}, http.StatusOK
@@ -368,6 +382,7 @@ func handler(registry *prometheus.Registry, down func() string) http.Handler {
 		_ = json.NewEncoder(w).Encode(answer)
 	})
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.Handle(httpapi.Prefix, app)
 	return mux
 }
 

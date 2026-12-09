@@ -14,7 +14,9 @@
 # соединение или молчит дольше 2 с — к SFU с `X-Cord-Auth: skipped`; любой другой ответ ядра (3xx, 4xx, 5xx без
 # этого заголовка, в том числе медленный 403) — клиенту как есть, SFU не тронут; тот же заголовок в запросе клиента
 # ничего не меняет; SFU выключен — клиенту 5xx без петли; запрос к ядру тот же, что слал `forward_auth` (токен —
-# только в `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде.
+# только в `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде. У шлюза
+# управления ещё `/api/v1/telegram/*` (шаг 3): к службе Telegram на 18400, а не к ядру, с секретом шлюза и настоящим
+# адресом, без ключа службы и актора; тело — не больше 64 КиБ.
 #
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
@@ -492,6 +494,93 @@ else:
     case("имя RTC: ядро 403", {"status": 403}, req_host=rtc_host, checks=refused(403))
     case("имя RTC: не /rtc", None, path="/x", req_host=rtc_host, checks=[
         ("404 без тела", lambda r, c, s: r["status"] == 404 and r["body"] == b""), not_sfu])
+
+    # Служба Telegram (шаг 3, `@telegram_api`): `/api/v1/telegram/*` — к службе на 127.0.0.1:18400, а не к ядру. Шлюз
+    # ставит свой секрет и настоящий адрес (служба верит X-Real-IP только с ним), срезает ключ службы и актора;
+    # тело — не больше 64 КиБ. Заглушка службы дочитывает тело — так виден и обрыв на пределе.
+    TELEGRAM = {"requests": [], "server": None}
+
+    def telegram_handler(state, conn):
+        first, headers, rest = read_head(conn)
+        method, target, _ = first.split(" ", 2)
+        body = b""
+        if (hget(headers, "Transfer-Encoding") or "").lower() == "chunked":
+            while not rest.endswith(b"0\r\n\r\n"):
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                rest += chunk
+            data = rest
+            while data:
+                size_line, _, data = data.partition(b"\r\n")
+                size = int(size_line, 16)
+                if size == 0:
+                    break
+                body, data = body + data[:size], data[size + 2:]
+        elif hget(headers, "Content-Length"):
+            length = int(hget(headers, "Content-Length"))
+            body = recv_exact(conn, length, rest)[:length]
+        state["requests"].append({"method": method, "target": target, "headers": headers, "body": len(body)})
+        payload = b"telegram-says-200"
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                     + f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
+
+    def telegram_case(name, path, checks, **req):
+        """Как case, но проверкам — запросы службы Telegram и ядра (ядро здорово, 200)."""
+        CORE["mode"], CORE["requests"], TELEGRAM["requests"] = {"status": 200}, [], []
+        listening(CORE, core_port, core_handler, True)
+        listening(TELEGRAM, 18400, telegram_handler, True)
+        time.sleep(0.05)
+        r = request(path, host, **req)
+        time.sleep(0.2)
+        tg, core_reqs = list(TELEGRAM["requests"]), list(CORE["requests"])
+        failed = [f"клиент: {r['error']}"] if r["error"] else []
+        for desc, fn in checks:
+            try:
+                ok = fn(r, tg, core_reqs)
+            except Exception as exc:  # noqa: BLE001
+                ok, desc = False, f"{desc} ({type(exc).__name__}: {exc})"
+            if not ok:
+                failed.append(desc)
+        results.append((name, failed, r))
+
+    def telegram_got(tg, name):
+        return hget(tg[0]["headers"], name) if len(tg) == 1 else "<не спрошена>"
+
+    forged_tg = ["X-Internal-Secret: forged-secret", "X-Real-IP: 198.51.100.9", "X-Forwarded-For: 198.51.100.9",
+                 "X-Service-Secret: forged", "X-Cord-Actor: tg:forgedforged", "Authorization: tma query_id=1",
+                 "X-Cord-Client: telegram", "Content-Type: application/json"]
+    telegram_case("telegram: к службе, заголовки шлюза", "/api/v1/telegram/app/session", method="POST",
+                  body=b"{}", extra=forged_tg, checks=[
+        ("ответ службы 200", lambda r, tg, c: r["status"] == 200 and r["body"] == b"telegram-says-200"),
+        ("служба спрошена один раз, путь как есть", lambda r, tg, c: len(tg) == 1 and tg[0]["method"] == "POST"
+         and tg[0]["target"] == "/api/v1/telegram/app/session"),
+        ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
+        ("X-Internal-Secret — секрет шлюза", lambda r, tg, c: telegram_got(tg, "X-Internal-Secret") == secret),
+        ("X-Real-IP — настоящий адрес", lambda r, tg, c: telegram_got(tg, "X-Real-IP") == CLIENT_IP),
+        ("X-Service-Secret срезан", lambda r, tg, c: telegram_got(tg, "X-Service-Secret") is None),
+        ("X-Cord-Actor срезан", lambda r, tg, c: telegram_got(tg, "X-Cord-Actor") is None),
+        ("Authorization как есть", lambda r, tg, c: telegram_got(tg, "Authorization") == "tma query_id=1"),
+        ("X-Cord-Client как есть", lambda r, tg, c: telegram_got(tg, "X-Cord-Client") == "telegram"),
+        ("тело дошло", lambda r, tg, c: len(tg) == 1 and tg[0]["body"] == 2),
+    ])
+    telegram_case("telegram: тело 64 КиБ проходит", "/api/v1/telegram/app/enter", method="POST",
+                  body=b"x" * (64 * 1024), checks=[
+        ("ответ службы 200", lambda r, tg, c: r["status"] == 200 and r["body"] == b"telegram-says-200"),
+        ("тело дошло целиком", lambda r, tg, c: len(tg) == 1 and tg[0]["body"] == 64 * 1024),
+    ])
+    for chunked in (False, True):
+        telegram_case(f"telegram: тело больше 64 КиБ{', chunked' if chunked else ''} — 413",
+                      "/api/v1/telegram/app/enter", method="POST", body=b"x" * (64 * 1024 + 1), chunked=chunked,
+                      checks=[
+            ("клиенту 413", lambda r, tg, c: r["status"] == 413),
+            ("служба не получила тело целиком", lambda r, tg, c: all(q["body"] <= 64 * 1024 for q in tg)),
+        ])
+    telegram_case("telegram: /api/v1/telegramx — ядру", "/api/v1/telegramx", checks=[
+        ("ответ ядра", lambda r, tg, c: r["body"] == b"core-says-200" and len(c) == 1),
+        ("служба не спрошена", lambda r, tg, c: len(tg) == 0),
+    ])
+    listening(TELEGRAM, 18400, telegram_handler, False)
 
 # Обход проверки самим запросом (05.12.2026, правка 1). Ядро здорово и отказывает всем (403): единственный верный исход
 # — отказ клиенту, SFU не тронут. Пропуск к SFU — только для ядра, которое не ответило, а не для запроса, который шлюз

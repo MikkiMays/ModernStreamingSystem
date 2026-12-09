@@ -167,3 +167,52 @@ func TestCoreUnreachable(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreSendsPersonHeaders(t *testing.T) {
+	// Двери личности (`/internal/telegram/*`): служба называет ядру адрес человека и клиент. Ключ службы — всегда
+	// свой: чужое значение в заголовках вызова его не подменит, а заголовок шлюза служба не шлёт и по ошибке.
+	var seen http.Header
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer core.Close()
+
+	headers := http.Header{}
+	headers.Set("X-Real-IP", "203.0.113.7")
+	headers.Set("X-Cord-Client", "telegram")
+	headers.Set("X-Service-Secret", "forged")
+	headers.Set("X-Internal-Secret", secret)
+	sent := headers.Clone()
+	err := New(core.URL, secret, nil).DoWith(context.Background(), http.MethodPost, "/internal/telegram/rooms",
+		headers, map[string]string{"identity": "x"}, nil)
+	if err != nil {
+		t.Fatalf("DoWith: %v", err)
+	}
+	if seen.Get("X-Real-IP") != "203.0.113.7" || seen.Get("X-Cord-Client") != "telegram" {
+		t.Errorf("X-Real-IP %q, X-Cord-Client %q; ждали адрес человека и telegram", seen.Get("X-Real-IP"),
+			seen.Get("X-Cord-Client"))
+	}
+	if got := seen.Values("X-Service-Secret"); len(got) != 1 || got[0] != serviceKey {
+		t.Errorf("X-Service-Secret = %q, ждали только ключ службы", got)
+	}
+	if seen.Get("X-Internal-Secret") != "" {
+		t.Error("служба прислала X-Internal-Secret — это заголовок шлюза")
+	}
+	if seen.Get("Content-Type") != "application/json" {
+		t.Errorf("Content-Type %q", seen.Get("Content-Type"))
+	}
+	// Заголовки вызывающего не меняются: их можно переиспользовать.
+	for name := range sent {
+		if headers.Get(name) != sent.Get(name) {
+			t.Errorf("заголовок %s вызывающего изменён", name)
+		}
+	}
+	// Обычный Do — без лишних заголовков.
+	if err := New(core.URL, secret, nil).Do(context.Background(), http.MethodGet, "/internal/x", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Get("X-Real-IP") != "" || seen.Get("X-Cord-Client") != "" {
+		t.Errorf("Do прислал X-Real-IP %q, X-Cord-Client %q", seen.Get("X-Real-IP"), seen.Get("X-Cord-Client"))
+	}
+}

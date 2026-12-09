@@ -19,6 +19,9 @@ import (
 const (
 	Service = "service" // заголовок X-Service-Secret службы к ядру
 	Actor   = "actor"   // HMAC номера пользователя Telegram в X-Cord-Actor
+	// Session — подпись сессии Mini App (`internal/webapp`). Ключ только этой службы: ядро и службы Python его не
+	// выводят, общего образца у него нет.
+	Session = "telegram-session"
 )
 
 const salt = "cord-internal-secret"

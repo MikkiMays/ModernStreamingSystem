@@ -15,14 +15,16 @@
 | Разбор | `server/.../access/Identity.java` — одно место на ядро |
 
 Службы (бот, кинозал, музыка) этого заголовка не присылают: Telegram-беседа входит своим профилем
-избранного, и правило одной встречи её не касается.
+избранного, и правило одной встречи её не касается. Служба Telegram (шаг 3) ведёт человека во встречу беседы его
+личностью (`/internal/telegram/*`, личность — в теле): правило одной встречи для неё считается по хэшу личности, как
+по профилю.
 
 ## `X-Cord-Client` — каким клиентом открыт Cord (R210, Р-126)
 
 | | |
 | --- | --- |
 | Значение | слово: `web` (браузер, в том числе браузер телефона), `desktop` (приложение для Windows), `android` (приложение для телефона), `telegram` (Mini App) |
-| Куда | во все запросы веба к ядру (`web/src/core/client-kind.ts`) |
+| Куда | во все запросы веба к ядру (`web/src/core/client-kind.ts`); служба Telegram ставит `telegram` во входы личностью (`/internal/telegram/*`) |
 | Обязателен | нет. Без него или с чужим словом тип угадывается по `User-Agent`: `Electron` — `desktop`, иначе `web` |
 | Что хранит ядро | только слово типа и слово ОС из `User-Agent` (`windows`, `macos`, `linux`, `android`, `ios`, `other`) в журнале участников (`meeting_participants`, V18); слово типа уходит в факт `join` службы аналитики (`client`); строка агента не хранится нигде |
 | Разбор | `server/.../activity/ClientKind.java` |
@@ -62,14 +64,24 @@
 | Когда ядро ему верит | только вместе с верным `X-Service-Secret`; иначе заголовок ничего не значит |
 | Что делает | пределы на адрес (`stream.abuse.per-ip.*`) считаются по нему, а не по 127.0.0.1 службы |
 
-Шлюз срезает `X-Service-Secret` и `X-Cord-Actor` у запросов снаружи (`infra/Caddyfile`, `/api/v1/*`).
+Шлюз срезает `X-Service-Secret` и `X-Cord-Actor` у запросов снаружи (`infra/Caddyfile`, `/api/v1/*` и
+`/api/v1/telegram/*`).
 
 ## `X-Service-Secret` и `X-Internal-Secret` — свои (A14)
 
 | | |
 | --- | --- |
-| `X-Service-Secret` | ставит служба (бот, музыка, кинозал): ключ `service` — HKDF-SHA256 от `INTERNAL_SECRET`, соль `cord-internal-secret`, base64url без `=` (`server/.../access/InternalKeys.java`, `services/cord_services/keys.py`). Открывает `/internal/`, проходит пароль сервера, делает `X-Cord-Actor` правдой. Сам секрет в этом заголовке — `403` на `/internal/` и не служба |
-| `X-Internal-Secret` | ставит только шлюз — сам `INTERNAL_SECRET` (Caddy ключей не выводит): «пришло через нашу дверь», открывает `/internal/` и `X-Real-IP`, но не пароль сервера и не актора. Службы его не шлют |
+| `X-Service-Secret` | ставит служба (бот, музыка, кинозал, служба Telegram): ключ `service` — HKDF-SHA256 от `INTERNAL_SECRET`, соль `cord-internal-secret`, base64url без `=` (`server/.../access/InternalKeys.java`, `services/cord_services/keys.py`, `services/telegram/internal/keys`). Открывает `/internal/`, проходит пароль сервера, делает `X-Cord-Actor` правдой и открывает `X-Real-IP` — на всех путях ядра (служба Telegram входит от имени человека и называет его адрес). Сам секрет в этом заголовке — `403` на `/internal/` и не служба |
+| `X-Internal-Secret` | ставит только шлюз — сам `INTERNAL_SECRET` (Caddy ключей не выводит): «пришло через нашу дверь», открывает `/internal/` и `X-Real-IP`, но не пароль сервера и не актора. Службы ядру его не шлют. Шлюз ставит его и в запросы к службам `insight` и `telegram` — только с ним они верят `X-Real-IP` |
+
+## `X-Real-IP` — адрес человека
+
+| | |
+| --- | --- |
+| Ставит | шлюз — `{remote_host}` в каждом маршруте к ядру и службам (`infra/Caddyfile`), поверх того, что прислал браузер; служба Telegram — адрес человека, которого ведёт во встречу (`/internal/telegram/*`) |
+| Ядро верит | с верным `X-Internal-Secret` (шлюз) или с верным `X-Service-Secret` (служба), на всех путях; иначе пределы, блоки и журнал — по адресу сокета (`server/.../api/ClientAddress.java`) |
+| Служба Telegram верит | только с `X-Internal-Secret` = `INTERNAL_SECRET` от шлюза (`/api/v1/telegram/*`), сравнение за постоянное время; ключ службы здесь не в счёт. Без секрета адреса у службы нет — и передать его ядру нечего (`services/telegram/internal/api`) |
+| Служба `insight` верит | только с `X-Internal-Secret` от шлюза (`rust/insight/src/http.rs`) |
 
 ## `X-Cord-Probe` — свои проверки (R239)
 
