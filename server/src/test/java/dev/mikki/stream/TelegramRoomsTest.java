@@ -991,6 +991,74 @@ class TelegramRoomsTest {
     }
   }
 
+  /**
+   * Двери личности за шлюзом (SEC-005): секрет шлюза — заявление «пришло через нашу дверь», а не «я
+   * служба», и шлюз ставит его на каждый запрос браузера. Один он дверей личности не открывает — ни
+   * прямым путём, ни записью, которую Spring ведёт в ту же ручку (буква %-кодом, параметр сегмента
+   * {@code ;}). Ключ службы рядом с ним — открывает; соседние {@code /internal/services} шлюз
+   * открывает, как раньше.
+   */
+  @Test
+  void identityDoorsNeedServiceKeyBehindGateway() throws Exception {
+    var host = host();
+    var flagsBody = Map.<String, Object>of("placeLocked", true, "pinned", true);
+    var created = new LinkedHashMap<String, Object>();
+    created.put("commandId", UUID.randomUUID());
+    created.put("identity", identity());
+    created.put("title", "Встреча за шлюзом");
+    created.put("name", "Организатор");
+    var entered = new LinkedHashMap<String, Object>();
+    entered.put("commandId", UUID.randomUUID());
+    entered.put("identity", identity());
+    entered.put("name", "Участник беседы");
+    entered.put("admit", true);
+
+    behindGateway(put("/internal/telegram/rooms/{id}/flags", host.roomId()), flagsBody, false)
+        .andExpect(status().isForbidden());
+    behindGateway(post("/internal/telegram/rooms"), created, false)
+        .andExpect(status().isForbidden());
+    behindGateway(post("/internal/telegram/rooms/{id}/enter", host.roomId()), entered, false)
+        .andExpect(status().isForbidden());
+    for (var spelling :
+        List.of(
+            "/internal/%74elegram/rooms/" + host.roomId() + "/flags",
+            "/internal/telegram;v=1/rooms/" + host.roomId() + "/flags"))
+      behindGateway(put(java.net.URI.create(spelling)), flagsBody, false)
+          .andExpect(status().isForbidden());
+    assertThat(storedTree(host.roomId()).has("placeLocked")).isFalse();
+    assertThat(rooms.read(host.roomId()).members).hasSize(1);
+    assertThat(jdbc.sql("SELECT COUNT(*) FROM rooms").query(Long.class).single()).isOne();
+
+    behindGateway(put("/internal/telegram/rooms/{id}/flags", host.roomId()), flagsBody, true)
+        .andExpect(status().isNoContent());
+    var place = admitted(behindGateway(post("/internal/telegram/rooms"), created, true));
+    admitted(
+        behindGateway(post("/internal/telegram/rooms/{id}/enter", place.roomId()), entered, true));
+    assertThat(rooms.read(place.roomId()).members).hasSize(2);
+
+    mvc.perform(
+            get("/internal/services/{id}", host.roomId())
+                .header("X-Internal-Secret", config.internalSecret()))
+        .andExpect(status().isOk());
+  }
+
+  /**
+   * Запрос, как его донёс бы шлюз: его секрет и адрес человека; ключ службы — только если {@code
+   * serviceKey}.
+   */
+  ResultActions behindGateway(
+      MockHttpServletRequestBuilder request, Map<String, Object> body, boolean serviceKey)
+      throws Exception {
+    request
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(Json.write(body))
+        .header("X-Internal-Secret", config.internalSecret())
+        .header("X-Real-IP", ip())
+        .header("X-Cord-Client", "telegram");
+    if (serviceKey) request.header("X-Service-Secret", serviceKey());
+    return mvc.perform(request);
+  }
+
   // Круг исправлений 1 ------------------------------------------------------------------------
 
   /**

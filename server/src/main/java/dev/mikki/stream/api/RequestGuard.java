@@ -9,6 +9,8 @@ import jakarta.servlet.http.*;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Set;
+import org.springframework.http.server.PathContainer;
+import org.springframework.http.server.RequestPath;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -77,11 +79,20 @@ public class RequestGuard extends OncePerRequestFilter {
       return;
     }
     // Внутренние пути — шлюзу (его заголовок — сам секрет: Caddy ключей не выводит) и нашим службам
-    // (их заголовок — ключ службы, A14).
-    if (request.getRequestURI().startsWith("/internal/")
+    // (их заголовок — ключ службы, A14). Путь — тот, что сопоставит Spring (`routed`).
+    var routed = routed(request);
+    var service =
+        InternalKeys.isService(request.getHeader("X-Service-Secret"), config.internalSecret());
+    if ((request.getRequestURI().startsWith("/internal/") || routed.startsWith("/internal/"))
         && !Secrets.equal(request.getHeader("X-Internal-Secret"), config.internalSecret())
-        && !InternalKeys.isService(
-            request.getHeader("X-Service-Secret"), config.internalSecret())) {
+        && !service) {
+      response.sendError(403);
+      return;
+    }
+    // Двери личности (служба Telegram, SEC-005) — только ключу службы. Секрет шлюза — «пришло
+    // через нашу дверь», и шлюз ставит его на каждый запрос браузера: открой он вход любой
+    // личностью, весь заслон держала бы одна маршрутизация шлюза.
+    if (routed.startsWith("/internal/telegram/") && !service) {
       response.sendError(403);
       return;
     }
@@ -155,6 +166,29 @@ public class RequestGuard extends OncePerRequestFilter {
           };
       chain.doFilter(wrapped, response);
     } else chain.doFilter(request, response);
+  }
+
+  /**
+   * Путь так, как его сопоставит Spring MVC ({@code PathPattern}): %-коды раскрыты, параметры
+   * сегментов ({@code ;…}) сняты. Сырой {@code getRequestURI()} — не он: {@code
+   * /internal/%74elegram/…} и {@code /internal/telegram;v=1/…} ведут в ту же ручку, что {@code
+   * /internal/telegram/…}, а префикса не несут. Путь, который Spring не разберёт, он ни с чем и не
+   * сопоставит — тогда сырой.
+   */
+  static String routed(HttpServletRequest request) {
+    var uri = request.getRequestURI();
+    try {
+      var path = new StringBuilder(uri.length());
+      for (var element :
+          RequestPath.parse(uri, request.getContextPath()).pathWithinApplication().elements())
+        path.append(
+            element instanceof PathContainer.PathSegment segment
+                ? segment.valueToMatch()
+                : element.value());
+      return path.toString();
+    } catch (IllegalArgumentException e) {
+      return uri;
+    }
   }
 
   /**

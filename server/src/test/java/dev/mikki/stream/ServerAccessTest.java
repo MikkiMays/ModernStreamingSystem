@@ -297,4 +297,56 @@ class ServerAccessTest {
     stranger.addHeader("X-Internal-Secret", InternalKeys.service(INTERNAL_SECRET));
     assertThat(through("", stranger).getStatus()).isEqualTo(403);
   }
+
+  /**
+   * Двери личности ({@code /internal/telegram/*}, SEC-005) — только ключу службы: секрет шлюза их
+   * не открывает ни один, ни в записи пути, которую Spring ведёт в ту же ручку (%-код буквы,
+   * параметр сегмента {@code ;}).
+   */
+  @Test
+  void identityDoorsAcceptTheServiceKeyOnly() throws Exception {
+    for (var path :
+        new String[] {
+          "/internal/telegram/rooms",
+          "/internal/%74elegram/rooms",
+          "/internal/telegram;v=1/rooms",
+          "/%69nternal/telegram/rooms"
+        }) {
+      var gateway = get(path);
+      gateway.addHeader("X-Internal-Secret", INTERNAL_SECRET);
+      assertThat(through("", gateway).getStatus()).as(path).isEqualTo(403);
+      assertThat(gateway.getAttribute("reached")).as(path).isEqualTo(false);
+
+      var both = get(path);
+      both.addHeader("X-Internal-Secret", INTERNAL_SECRET);
+      both.addHeader("X-Service-Secret", InternalKeys.service(INTERNAL_SECRET));
+      assertThat(through("", both).getStatus()).as(path).isEqualTo(200);
+
+      var service = get(path);
+      service.addHeader("X-Service-Secret", InternalKeys.service(INTERNAL_SECRET));
+      assertThat(through("", service).getStatus()).as(path).isEqualTo(200);
+
+      var raw = get(path);
+      raw.addHeader("X-Service-Secret", INTERNAL_SECRET);
+      assertThat(through("", raw).getStatus()).as(path).isEqualTo(403);
+    }
+  }
+
+  /**
+   * Внутренний путь узнаётся так, как его сопоставит Spring: {@code /%69nternal/services/x} ведёт в
+   * ту же ручку, что {@code /internal/services/x}, и без секрета шлюза или ключа службы закрыт так
+   * же.
+   */
+  @Test
+  void anInternalPathIsInternalInAnySpelling() throws Exception {
+    for (var path : new String[] {"/%69nternal/services/x", "/internal;v=1/services/x"}) {
+      var bare = get(path);
+      assertThat(through("", bare).getStatus()).as(path).isEqualTo(403);
+      assertThat(bare.getAttribute("reached")).as(path).isEqualTo(false);
+
+      var gateway = get(path);
+      gateway.addHeader("X-Internal-Secret", INTERNAL_SECRET);
+      assertThat(through("", gateway).getStatus()).as(path).isEqualTo(200);
+    }
+  }
 }
