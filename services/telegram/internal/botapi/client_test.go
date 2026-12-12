@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -478,28 +479,64 @@ func TestDownloadRefusesOddPath(t *testing.T) {
 
 func TestDownloadTooBig(t *testing.T) {
 	const limit = 4096
+	// release отпускает обработчик, что ждёт после заголовков; отмена — раньше закрытия сервера (Cleanup идёт с конца).
+	release := make(chan struct{})
 	srv := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		size := limit
 		if strings.Contains(r.URL.Path, "big") {
 			size = limit + 1
 		}
-		if strings.Contains(r.URL.Path, "chunked") {
+		switch {
+		case strings.Contains(r.URL.Path, "chunked"):
 			// Без Content-Length: размер виден только по ходу чтения.
 			_, _ = w.Write([]byte{0xFF})
-			http.NewResponseController(w).Flush()
-			size--
+			_ = http.NewResponseController(w).Flush()
+			_, _ = w.Write(bytes.Repeat([]byte{0xFF}, size-1))
+		case strings.Contains(r.URL.Path, "stalled"):
+			// Размер назван, заголовки ушли, а тело не идёт: ждать его незачем.
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		default:
+			// Как у Telegram: размер назван в Content-Length. Без явного заголовка сервер Go шлёт тело больше 2 КиБ
+			// кусками, и ветка названного размера не проверялась бы.
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+			_, _ = w.Write(bytes.Repeat([]byte{0xFF}, size))
 		}
-		_, _ = w.Write(bytes.Repeat([]byte{0xFF}, size))
 	})
+	t.Cleanup(func() { close(release) })
 	client := New(srv.URL, token, srv.Client())
+
+	// Тест проверяет сам себя: какой размер сервер называет на каждом пути (-1 — не называет).
+	for path, declared := range map[string]int64{"fits.jpg": limit, "big.jpg": limit + 1, "fits-chunked.jpg": -1,
+		"big-chunked.jpg": -1, "big-stalled.jpg": limit + 1} {
+		response, err := srv.Client().Get(srv.URL + "/file/bot" + token + "/" + path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		_ = response.Body.Close()
+		if response.ContentLength != declared {
+			t.Fatalf("%s: сервер назвал размер %d, тест ждёт %d", path, response.ContentLength, declared)
+		}
+	}
+
 	for _, path := range []string{"fits.jpg", "fits-chunked.jpg"} {
 		got, err := client.Download(context.Background(), path, limit)
 		if err != nil || len(got) != limit {
 			t.Errorf("%s: %d байт, %v; ждали ровно %d", path, len(got), err, limit)
 		}
 	}
-	for _, path := range []string{"big.jpg", "big-chunked.jpg"} {
-		got, err := client.Download(context.Background(), path, limit)
+	for _, path := range []string{"big.jpg", "big-chunked.jpg", "big-stalled.jpg"} {
+		// Срок — страховка теста: отказ по названному размеру приходит сразу, тела не дожидаясь.
+		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		started := time.Now()
+		got, err := client.Download(ctx, path, limit)
+		elapsed := time.Since(started)
+		stop()
 		if err == nil || got != nil {
 			t.Errorf("%s: %d байт, %v; ждали отказ по размеру", path, len(got), err)
 			continue
@@ -508,8 +545,12 @@ func TestDownloadTooBig(t *testing.T) {
 		if errors.As(err, &refusal) {
 			t.Errorf("%s: слишком большой файл — не отказ Telegram: %v", path, err)
 		}
-		if !strings.Contains(err.Error(), "file") || strings.Contains(err.Error(), path) {
-			t.Errorf("%s: текст ошибки %q — ждали метод file и без пути", path, err)
+		if errors.Is(err, context.DeadlineExceeded) || elapsed > 2*time.Second {
+			t.Errorf("%s: отказ через %s (%v) — ждали сразу, по размеру, а не по сроку", path, elapsed, err)
+		}
+		if !strings.Contains(err.Error(), "file") || !strings.Contains(err.Error(), "больше") ||
+			strings.Contains(err.Error(), path) {
+			t.Errorf("%s: текст ошибки %q — ждали метод file, отказ по размеру и без пути", path, err)
 		}
 	}
 }
