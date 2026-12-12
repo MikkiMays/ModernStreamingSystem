@@ -164,6 +164,30 @@ func TestServeStopsOnCancel(t *testing.T) {
 	}
 }
 
+func TestServerTimeouts(t *testing.T) {
+	// Аудит SEC-004: тело без срока чтения держало бы соединение и память без конца (128 МиБ на службу). Сроки —
+	// заголовки 5 с, весь запрос 10 с, ответ 45 с (создание встречи — до 30 с работы с ядром), простой 60 с;
+	// заголовки — не больше 32 КиБ.
+	h := handler(prometheus.NewRegistry(), func() string { return "" }, noApp)
+	server := newServer(h)
+	if server.Handler == nil {
+		t.Fatal("у сервера нет обработчика")
+	}
+	for name, c := range map[string]struct{ got, want time.Duration }{
+		"ReadHeaderTimeout": {server.ReadHeaderTimeout, 5 * time.Second},
+		"ReadTimeout":       {server.ReadTimeout, 10 * time.Second},
+		"WriteTimeout":      {server.WriteTimeout, 45 * time.Second},
+		"IdleTimeout":       {server.IdleTimeout, 60 * time.Second},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %s, ждали %s", name, c.got, c.want)
+		}
+	}
+	if server.MaxHeaderBytes != 32<<10 {
+		t.Errorf("MaxHeaderBytes = %d, ждали %d", server.MaxHeaderBytes, 32<<10)
+	}
+}
+
 // closedAddress — адрес, где никто не слушает.
 func closedAddress(t *testing.T) string {
 	t.Helper()

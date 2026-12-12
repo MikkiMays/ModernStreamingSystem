@@ -251,11 +251,11 @@ func TestMembershipRefusalIsNotCached(t *testing.T) {
 }
 
 func TestMembershipTelegramDownIsAnError(t *testing.T) {
-	// Telegram не ответил по существу (5xx, 429, сеть) — это не «не участник»: ошибка, в кэш не идёт.
+	// Telegram не ответил по существу (5xx, 429 без retry_after, сеть) — это не «не участник»: ошибка, в кэш не идёт.
+	// 429 с retry_after — пауза спросов (TestMembershipRetryAfterPausesAsks).
 	fake, api := newTelegram(t, map[int64]answer{
 		1: {http.StatusInternalServerError, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`},
-		2: {http.StatusTooManyRequests, `{"ok":false,"error_code":429,` +
-			`"description":"Too Many Requests: retry after 7","parameters":{"retry_after":7}}`},
+		2: {http.StatusTooManyRequests, `{"ok":false,"error_code":429,"description":"Too Many Requests"}`},
 	})
 	m := NewMemberships(api, time.Now)
 	for _, user := range []int64{1, 2} {
@@ -272,6 +272,150 @@ func TestMembershipTelegramDownIsAnError(t *testing.T) {
 	cancel()
 	if _, err := m.Check(ctx, chat, 3, false); err == nil {
 		t.Fatal("отменённый запрос — без ошибки")
+	}
+}
+
+// countingBudget — бюджет спросов: пускает первые allow, дальше — отказ с wait; chats — беседы всех Take.
+type countingBudget struct {
+	mu    sync.Mutex
+	allow int
+	wait  time.Duration
+	chats []int64
+}
+
+func (b *countingBudget) Take(chatID int64, _ time.Time) (bool, time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.chats = append(b.chats, chatID)
+	if len(b.chats) > b.allow {
+		return false, b.wait
+	}
+	return true, 0
+}
+
+func (b *countingBudget) taken() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.chats)
+}
+
+func TestMembershipBudget(t *testing.T) {
+	// SEC-007: бюджет тратит только настоящий getChatMember. Ответ из кэша и ожидание чужого спроса — даром; бюджет
+	// отказал — BusyError с его ожиданием, Telegram не спрошен, а роль из кэша отвечается и без бюджета.
+	fake, api := newTelegram(t, map[int64]answer{1: member("member", false), 2: member("member", false)})
+	c := &clock{now: time.Unix(1765300000, 0)}
+	m := NewMemberships(api, c.Now)
+	budget := &countingBudget{allow: 1, wait: 2 * time.Second}
+	m.Limit(budget)
+	ctx := t.Context()
+	if role, err := m.Check(ctx, chat, 1, false); err != nil || role != RoleMember {
+		t.Fatalf("первый спрос: %q, %v", role, err)
+	}
+	if budget.taken() != 1 || budget.chats[0] != chat {
+		t.Fatalf("бюджет спрошен %v, ждали один раз о беседе %d", budget.chats, int64(chat))
+	}
+	for range 3 {
+		if role, err := m.Check(ctx, chat, 1, false); err != nil || role != RoleMember {
+			t.Fatalf("из кэша: %q, %v", role, err)
+		}
+	}
+	if budget.taken() != 1 {
+		t.Fatalf("ответ из кэша тратил бюджет: %d", budget.taken())
+	}
+	role, err := m.Check(ctx, chat, 2, false)
+	var busy BusyError
+	if !errors.As(err, &busy) || busy.RetryAfter != 2*time.Second || role != RoleNone {
+		t.Fatalf("за бюджетом: %q, %v; ждали BusyError через 2 с", role, err)
+	}
+	if n := fake.times(2); n != 0 {
+		t.Fatalf("за бюджетом getChatMember звали %d раз", n)
+	}
+	// Свежий спрос админа — настоящий getChatMember: тоже за бюджетом.
+	if _, err := m.Check(ctx, chat, 1, true); !errors.As(err, &busy) {
+		t.Fatalf("свежий за бюджетом: %v, ждали BusyError", err)
+	}
+	if n := fake.times(1); n != 1 {
+		t.Fatalf("свежий за бюджетом спросил Telegram: %d", n)
+	}
+
+	// Десять вкладок разом: спрос один — и бюджет тратится один раз.
+	var asked atomic.Int32
+	release := make(chan struct{})
+	waiting := NewMemberships(callerFunc(func(_ context.Context, _ string, _, out any) error {
+		asked.Add(1)
+		<-release
+		answerAs(out, "member")
+		return nil
+	}), time.Now)
+	shared := &countingBudget{allow: 1}
+	waiting.Limit(shared)
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			if role, err := waiting.Check(ctx, chat, 3, false); err != nil || role != RoleMember {
+				t.Errorf("вкладка: %q, %v", role, err)
+			}
+		})
+	}
+	waitFor(t, "все ждут один спрос", func() bool { return waiting.waiting(chat, 3) == 10 })
+	close(release)
+	wg.Wait()
+	if asked.Load() != 1 || shared.taken() != 1 {
+		t.Fatalf("спросов %d, трат бюджета %d; ждали по одному", asked.Load(), shared.taken())
+	}
+}
+
+func TestMembershipRetryAfterPausesAsks(t *testing.T) {
+	// SEC-007: Telegram ответил 429 с retry_after — спросы getChatMember встают на паузу до now + retry_after (не
+	// дольше 5 минут) по всем беседам: промах кэша в паузе — BusyError без вызова, после — снова вызов.
+	refusal := func(seconds int) answer {
+		return answer{http.StatusTooManyRequests, fmt.Sprintf(`{"ok":false,"error_code":429,`+
+			`"description":"Too Many Requests: retry after %d","parameters":{"retry_after":%d}}`, seconds, seconds)}
+	}
+	fake, api := newTelegram(t, map[int64]answer{1: refusal(7), 2: member("member", false),
+		3: refusal(3600), 4: member("administrator", false)})
+	c := &clock{now: time.Unix(1765300000, 0)}
+	m := NewMemberships(api, c.Now)
+	ctx := t.Context()
+	role, err := m.Check(ctx, chat, 1, false)
+	var busy BusyError
+	if !errors.As(err, &busy) || busy.RetryAfter != 7*time.Second || role != RoleNone {
+		t.Fatalf("429: %q, %v; ждали BusyError через 7 с", role, err)
+	}
+	c.add(6 * time.Second)
+	for _, other := range []int64{chat, chat - 1} {
+		if _, err := m.Check(ctx, other, 2, false); !errors.As(err, &busy) || busy.RetryAfter != time.Second {
+			t.Fatalf("в паузе, беседа %d: %v; ждали BusyError через 1 с", other, err)
+		}
+	}
+	if _, err := m.Check(ctx, chat, 2, true); !errors.As(err, &busy) {
+		t.Fatalf("свежий в паузе: %v, ждали BusyError", err)
+	}
+	if n := fake.times(2); n != 0 {
+		t.Fatalf("в паузе getChatMember звали %d раз", n)
+	}
+	c.add(time.Second)
+	if role, err := m.Check(ctx, chat, 2, false); err != nil || role != RoleMember || fake.times(2) != 1 {
+		t.Fatalf("после паузы: %q, %v, спросов %d; ждали member одним спросом", role, err, fake.times(2))
+	}
+	// Пауза — не дольше 5 минут, даже если Telegram велел ждать час.
+	if _, err := m.Check(ctx, chat, 3, false); !errors.As(err, &busy) || busy.RetryAfter != 5*time.Minute {
+		t.Fatalf("429 на час: %v; ждали BusyError через 5 минут", err)
+	}
+	c.add(5*time.Minute - time.Second)
+	if _, err := m.Check(ctx, chat, 4, false); !errors.As(err, &busy) || fake.times(4) != 0 {
+		t.Fatalf("до конца паузы: %v, спросов %d", err, fake.times(4))
+	}
+	c.add(time.Second)
+	if role, err := m.Check(ctx, chat, 4, false); err != nil || role != RoleAdmin || fake.times(4) != 1 {
+		t.Fatalf("через 5 минут: %q, %v, спросов %d", role, err, fake.times(4))
+	}
+	// Участник из кэша отвечается и в паузе.
+	if _, err := m.Check(ctx, chat, 3, false); !errors.As(err, &busy) {
+		t.Fatalf("второй 429: %v", err)
+	}
+	if role, err := m.Check(ctx, chat, 4, false); err != nil || role != RoleAdmin || fake.times(4) != 1 {
+		t.Fatalf("из кэша в паузе: %q, %v, спросов %d", role, err, fake.times(4))
 	}
 }
 

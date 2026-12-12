@@ -45,7 +45,7 @@ func TestInitDataReferenceVector(t *testing.T) {
 	if data.User != want {
 		t.Fatalf("человек = %+v, ждали %+v", data.User, want)
 	}
-	if data.StartParam != "" || data.ChatType != "" || data.ChatInstance != "" {
+	if data.StartParam != "" {
 		t.Fatalf("у эталона нет двери, а прочитано %+v", data)
 	}
 	if !data.AuthDate.Equal(time.Unix(vectorAuth, 0)) {
@@ -171,10 +171,8 @@ func TestInitDataDoorFields(t *testing.T) {
 	want := InitData{
 		User: User{ID: 8000000002, FirstName: "Анна+Мария / Ё", Username: "anna", LanguageCode: "uk",
 			PhotoURL: "https://t.me/i/userpic/320/anna.svg"},
-		StartParam:   "pAAAAAAAAAAAAAAAAAAAAAA",
-		ChatType:     "supergroup",
-		ChatInstance: "-4200000000000000001",
-		AuthDate:     time.Unix(now.Add(-10*time.Second).Unix(), 0),
+		StartParam: "pAAAAAAAAAAAAAAAAAAAAAA",
+		AuthDate:   time.Unix(now.Add(-10*time.Second).Unix(), 0),
 	}
 	if data != want {
 		t.Fatalf("прочитано %+v, ждали %+v", data, want)

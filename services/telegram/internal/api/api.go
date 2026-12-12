@@ -22,7 +22,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
@@ -72,13 +71,13 @@ type Options struct {
 	Log            *slog.Logger
 }
 
-// Backend — то, без чего API по существу не отвечает: база службы, Bot API, ядро, членство в беседах и двери мест.
-// Его даёт опрос (Attach), когда у службы есть токен и база подключена; до тех пор API отвечает TG_OFF. Doors — с
-// именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится сразу — дверь беседы
-// поправит её событие (places.Service.settle сверяет дверь с привязкой), а дверь темы поставит первый вход.
+// Backend — то, без чего API по существу не отвечает: база службы, ядро, членство в беседах (Bot API —
+// getChatMember) и двери мест. Его даёт опрос (Attach), когда у службы есть токен и база подключена; до тех пор API
+// отвечает TG_OFF. Doors — с именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится
+// сразу — дверь беседы поправит её событие (places.Service.settle сверяет дверь с привязкой), а дверь темы поставит
+// первый вход.
 type Backend struct {
 	Store   *store.Store
-	Bot     *botapi.Client
 	Core    *core.Client
 	Members *webapp.Memberships
 	Doors   Doors
@@ -89,14 +88,17 @@ type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
 }
 
-// Пределы API (план шага 3, задача 5). Человек — номер Telegram из initData или сессии; запрос без опознания —
-// адрес человека от шлюза (без него — одна общая корзина).
+// Пределы API (план шага 3, задача 5; шаг 3.1 — L9, SEC-006). Человек — номер Telegram из initData или сессии; запрос
+// без опознания — адрес человека от шлюза, у IPv6 — его сеть /64 (без адреса — одна общая корзина). Пределы входа и
+// попыток создания — до чтения тела (SEC-004). Час созданий тратит только созданная встреча (L9): отказ ядра или базы
+// его не тратит, а попытки держит свой предел — иначе неудачи были бы бесплатным getChatMember мимо кэша.
 const (
-	sessionsPerPerson = 30 // сессий (app/session и app/place) на человека за 10 минут
-	entriesPerPerson  = 20 // входов на человека за 10 минут
-	createsPerPerson  = 5  // созданий встречи на человека в час
-	createsPerChat    = 10 // созданий встречи на беседу в час
-	strangersPerIP    = 30 // отказов без опознания (initData, сессия, служба не готова) на адрес за 10 минут
+	sessionsPerPerson    = 30 // сессий (app/session и app/place) на человека за 10 минут
+	entriesPerPerson     = 20 // входов на человека за 10 минут
+	createTriesPerPerson = 20 // попыток создать встречу на человека за 10 минут
+	createsPerPerson     = 5  // созданных встреч на человека в час
+	createsPerChat       = 10 // созданных встреч на беседу в час
+	strangersPerIP       = 30 // отказов без опознания (initData, сессия, служба не готова) на адрес за 10 минут
 )
 
 // retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
@@ -113,7 +115,7 @@ type API struct {
 	backend    atomic.Pointer[Backend]
 	mux        *http.ServeMux
 
-	sessions, entries, creates, chatCreates, strangers *limiter
+	sessions, entries, createTries, creates, chatCreates, strangers *limiter
 	// creating — создание встречи места идёт по одному на место.
 	creating keyLocks
 	// retryPause — пауза перед повтором к ядру (тесты — короче).
@@ -133,6 +135,7 @@ func New(o Options) *API {
 
 		sessions:    newLimiter(sessionsPerPerson, 10*time.Minute),
 		entries:     newLimiter(entriesPerPerson, 10*time.Minute),
+		createTries: newLimiter(createTriesPerPerson, 10*time.Minute),
 		creates:     newLimiter(createsPerPerson, time.Hour),
 		chatCreates: newLimiter(createsPerChat, time.Hour),
 		strangers:   newLimiter(strangersPerIP, 10*time.Minute),
@@ -261,10 +264,11 @@ func (a *API) refused(w http.ResponseWriter, action string, refusal Refusal, rea
 }
 
 // stranger — отказ запросу, чей человек не опознан (нет initData или сессии, они не сошлись, служба не готова):
-// такие запросы бесплатны для присылающего, и предел на них — по адресу человека от шлюза (strangersPerIP). За
-// пределом — TG_RATE_LIMIT, а в журнал — только первый отказ подряд: мусор не заливает журнал.
+// такие запросы бесплатны для присылающего, и предел на них — по адресу человека от шлюза, у IPv6 — по его сети /64
+// (strangersPerIP, SEC-006: смена адреса в своей сети не даёт новых отказов). За пределом — TG_RATE_LIMIT, а в журнал
+// — только первый отказ подряд: мусор не заливает журнал.
 func (a *API) stranger(w http.ResponseWriter, r *http.Request, action string, refusal Refusal, reason string) {
-	if a.within(w, a.strangers, "ip:"+a.ClientIP(r), action, "") {
+	if a.within(w, a.strangers, "ip:"+network(a.ClientIP(r)), action, "") {
 		a.refused(w, action, refusal, reason)
 	}
 }
@@ -273,6 +277,17 @@ func (a *API) stranger(w http.ResponseWriter, r *http.Request, action string, re
 // TG_RATE_LIMIT с Retry-After, в журнал — только первый подряд (ключа в журнале нет: это человек или адрес).
 func (a *API) within(w http.ResponseWriter, l *limiter, key, action, place string) bool {
 	ok, wait, first := l.take(key, a.now())
+	return a.limited(w, ok, wait, first, action, place)
+}
+
+// fits — как within, но запрос не засчитан (limiter.peek): засчитает его потом take, если дело удалось.
+func (a *API) fits(w http.ResponseWriter, l *limiter, key, action, place string) bool {
+	ok, wait, first := l.peek(key, a.now())
+	return a.limited(w, ok, wait, first, action, place)
+}
+
+// limited — ответ предела: ok — дальше; нет — отказ TG_RATE_LIMIT с Retry-After.
+func (a *API) limited(w http.ResponseWriter, ok bool, wait time.Duration, first bool, action, place string) bool {
 	if ok {
 		return true
 	}

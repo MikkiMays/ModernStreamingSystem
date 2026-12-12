@@ -49,14 +49,13 @@ type User struct {
 }
 
 // InitData — проверенное содержимое initData: кто открыл Mini App; StartParam — номер места из ссылки двери
-// (`startapp`), пусто — Mini App открыт не дверью (из лички, меню бота); ChatType и ChatInstance — откуда открыт, со
-// слов Telegram: беседу они не доказывают, её доказывает членство. AuthDate — когда Telegram выдал строку.
+// (`startapp`), пусто — Mini App открыт не дверью (из лички, меню бота). AuthDate — когда Telegram выдал строку.
+// `chat_type` и `chat_instance` (откуда открыт, со слов Telegram) подписаны, но не читаются: беседу они не доказывают,
+// её доказывает членство.
 type InitData struct {
-	User         User
-	StartParam   string
-	ChatType     string
-	ChatInstance string
-	AuthDate     time.Time
+	User       User
+	StartParam string
+	AuthDate   time.Time
 }
 
 // VerifyInitData проверяет строку initData по https://core.telegram.org/bots/webapps (раздел «Validating data received
@@ -119,11 +118,5 @@ func VerifyInitData(raw, botToken string, now time.Time) (InitData, error) {
 	if err := json.Unmarshal([]byte(fields["user"]), &user); err != nil || user.ID <= 0 {
 		return InitData{}, ErrMalformed
 	}
-	return InitData{
-		User:         user,
-		StartParam:   fields["start_param"],
-		ChatType:     fields["chat_type"],
-		ChatInstance: fields["chat_instance"],
-		AuthDate:     issued,
-	}, nil
+	return InitData{User: user, StartParam: fields["start_param"], AuthDate: issued}, nil
 }

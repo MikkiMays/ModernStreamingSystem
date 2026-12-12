@@ -4,9 +4,10 @@ package api
 // места по сессии (шаг 3.1).
 //
 // Порядок проверок у каждого — от дешёвых к дорогим: адрес человека от шлюза (вход и создание идут в ядро от имени
-// человека), тело, предел частоты на человека — до членства (getChatMember стоит запроса к Telegram), место и беседа
-// из учёта, членство, затем база и ядро. В журнал — только действие, код отказа и номер места: ни initData, ни
-// сессии, ни личности, ни пропуска, ни номеров людей, ни названий.
+// человека), предел частоты на человека — до тела (медленное тело за пределом не читается, SEC-004) и до членства
+// (getChatMember стоит запроса к Telegram), тело, место и беседа из учёта, членство, затем база и ядро. В журнал —
+// только действие, код отказа и номер места: ни initData, ни сессии, ни личности, ни пропуска, ни номеров людей, ни
+// названий.
 
 import (
 	"bytes"
@@ -238,14 +239,14 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 	if !ok {
 		return
 	}
+	if !a.within(w, a.entries, personKey(s.UserID), action, s.PlaceID) {
+		return
+	}
 	var body struct {
 		Leave string `json:"leave"`
 	}
 	if !decodeBody(r, &body) || (body.Leave != "" && !uuidText.MatchString(body.Leave)) {
 		a.refusedAt(w, action, s.PlaceID, refuseInvalid, "тело не разобрано")
-		return
-	}
-	if !a.within(w, a.entries, personKey(s.UserID), action, s.PlaceID) {
 		return
 	}
 	ctx := r.Context()
@@ -309,6 +310,10 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 // админа как создателем (закрытую местом и закреплённую), служба привязывает её к месту и правит дверь, ответ ядра
 // (Admission) — браузеру как есть: админ сразу во встрече. Название — из тела, иначе имя темы или беседы.
 //
+// Пределы (L9): попытки — 20 на человека за 10 минут, до тела; «5 в час на человека» и «10 в час на беседу» — peek до
+// ядра, а тратит их только созданная встреча, после записи привязки. Цена — два одновременных создания одного
+// человека в разных беседах могут оба пройти проверку на пятом слоте.
+//
 // Создание идёт по одному на место (keyLocks). Привязку всё же опередили (второй процесс службы при выкатке) — встреча
 // становится обычной (снимаются «закрыта местом» и «закреплена»), ответ — TG_ALREADY_BOUND. Так же, если привязка не
 // записалась (база): встреча без места не висит закреплённой навсегда. Удалит её уборка ядра не сразу, как пустую, а
@@ -320,6 +325,9 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 	if !ok {
 		return
 	}
+	if !a.within(w, a.createTries, personKey(s.UserID), action, s.PlaceID) {
+		return
+	}
 	var body struct {
 		Title string `json:"title"`
 		Leave string `json:"leave"`
@@ -328,7 +336,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		a.refusedAt(w, action, s.PlaceID, refuseInvalid, "тело не разобрано")
 		return
 	}
-	if !a.within(w, a.creates, personKey(s.UserID), action, s.PlaceID) {
+	if !a.fits(w, a.creates, personKey(s.UserID), action, s.PlaceID) {
 		return
 	}
 	ctx := r.Context()
@@ -358,7 +366,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		}
 		return
 	}
-	if !a.within(w, a.chatCreates, chatKey(chat.ID), action, place.ID) {
+	if !a.fits(w, a.chatCreates, chatKey(chat.ID), action, place.ID) {
 		return
 	}
 	person, identity, found, err := b.Store.Identity(ctx, s.UserID)
@@ -412,6 +420,10 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		}
 		return
 	}
+	// Встреча создана и привязана — только теперь она тратит пределы созданий (L9).
+	now := a.now()
+	a.creates.take(personKey(s.UserID), now)
+	a.chatCreates.take(chatKey(chat.ID), now)
 	a.refreshDoor(work, b, action, place.ID)
 	a.log.Info("Mini App", "action", action, "place", place.ID)
 	writeRaw(w, raw)
@@ -470,7 +482,9 @@ func (a *API) placeOf(w http.ResponseWriter, ctx context.Context, b *Backend, ac
 }
 
 // roleIn — роль человека в беседе места chat: участник или админ. Не участник — TG_NOT_MEMBER (без названий беседы и
-// встречи); бота в беседе нет — TG_PLACE_GONE; Telegram не ответил — TG_OFF.
+// встречи); бота в беседе нет — TG_PLACE_GONE; Telegram не ответил — TG_OFF. Спросить Telegram сейчас нельзя
+// (webapp.BusyError: бюджет спросов исчерпан или Telegram велел подождать, SEC-007) — TG_RATE_LIMIT с Retry-After не
+// меньше секунды: человек повторит.
 //
 // Бот в беседе не админ (по учёту: bot_status не `administrator`, в том числе неизвестно) — Telegram может не
 // показывать ему участников (скрытые участники), и «никто» или отказ о беседе — TG_BOT_NOT_ADMIN («сделайте Cord
@@ -482,7 +496,13 @@ func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, act
 	chat store.Chat, userID int64, fresh bool) (webapp.Role, bool) {
 	role, err := b.Members.Check(ctx, chat.ID, userID, fresh)
 	unseen := errors.Is(err, webapp.ErrPlaceGone) || (err == nil && role == webapp.RoleNone)
+	var busy webapp.BusyError
 	switch {
+	case errors.As(err, &busy):
+		a.log.Info("Mini App: отказ", "action", action, "code", refuseRateLimit.Code, "place", place.ID,
+			"reason", "getChatMember: бюджет спросов исчерпан или Telegram велел подождать",
+			"retry_after", busy.RetryAfter.String())
+		refuse(w, refuseRateLimit, max(busy.RetryAfter, time.Second))
 	case unseen && chat.BotStatus != "administrator":
 		a.refusedAt(w, action, place.ID, refuseBotNotAdmin, "бот не админ беседы: Telegram не показал человека")
 	case errors.Is(err, webapp.ErrPlaceGone):

@@ -290,7 +290,7 @@ func newWorld(t *testing.T) *world {
 	w.api = New(Options{BotToken: config.Secret(webapptest.Token), InternalSecret: config.Secret(secret),
 		Now: w.clock, Log: log})
 	w.api.retryPause = time.Millisecond
-	w.api.Attach(&Backend{Store: st, Bot: bot, Core: core.New(kernel.URL, secret, kernel.Client()),
+	w.api.Attach(&Backend{Store: st, Core: core.New(kernel.URL, secret, kernel.Client()),
 		Members: webapp.NewMemberships(bot, w.clock),
 		Doors:   places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)})
 	return w
@@ -309,7 +309,13 @@ func (a answer) code() string { s, _ := a.body["code"].(string); return s }
 // request — запрос к API через шлюз (секрет шлюза и адрес человека); gateway false — мимо шлюза.
 func (w *world) request(route, auth string, body string, gateway bool) answer {
 	w.t.Helper()
-	r := httptest.NewRequest(http.MethodPost, Prefix+route, strings.NewReader(body))
+	return w.requestFrom(route, auth, strings.NewReader(body), gateway)
+}
+
+// requestFrom — как request, но тело — из body (тест видит, читалось ли оно).
+func (w *world) requestFrom(route, auth string, body io.Reader, gateway bool) answer {
+	w.t.Helper()
+	r := httptest.NewRequest(http.MethodPost, Prefix+route, body)
 	if auth != "" {
 		r.Header.Set("Authorization", auth)
 	}
@@ -1052,45 +1058,52 @@ func TestRateLimits(t *testing.T) {
 		t.Fatalf("входов в ядре %d, ждали 20", len(calls))
 	}
 
-	// Создания: 5 на человека в час — считаются все попытки, и отказы тоже.
+	// Создания: отказ ядра часа не тратит (L9) — шесть отказов подряд, и все дошли до ядра. Час — только созданным
+	// встречам (TestCreateLimitSpentOnlyBySuccess), попытки — свой предел (TestCreateTriesLimited).
 	if _, err := w.st.RevokeBinding(t.Context(), w.place.ID, roomID, "test"); err != nil {
 		t.Fatal(err)
 	}
+	w.core.take()
 	w.core.respond(func(c coreCall) (int, string) {
 		return http.StatusConflict, `{"code":"ALREADY_IN_MEETING","detail":"Вы уже во встрече «X»","roomId":"` +
 			otherRoom + `","title":"X"}`
 	})
-	for i := range 5 {
-		if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusConflict {
+	for i := range 6 {
+		if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusConflict ||
+			a.code() != "ALREADY_IN_MEETING" {
 			t.Fatalf("создание %d: %d %s", i+1, a.status, a.raw)
 		}
 	}
-	// Предел — до членства: шестая попытка не спрашивает Telegram (права админа — всегда свежие).
-	w.tg.take()
-	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusTooManyRequests ||
-		a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
-		t.Fatalf("6-е создание: %d %s", a.status, a.raw)
+	if calls := w.core.take(); len(calls) != 6 {
+		t.Fatalf("создания в ядре %d, ждали 6", len(calls))
 	}
-	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
-		t.Fatalf("за пределом спрошен Telegram: %v", calls)
-	}
-	// 10 на беседу в час: другие админы той же беседы.
-	for user := adminID + 10; user < adminID+12; user++ {
+	// 10 созданных встреч на беседу в час: другие админы той же беседы, по пять у каждого; одиннадцатая — отказ до
+	// ядра.
+	w.core.respond(nil)
+	for user := adminID + 10; user < adminID+13; user++ {
 		w.tg.set(user, "administrator")
 	}
-	sent := 5
+	created := 0
 	for user := adminID + 10; user < adminID+12; user++ {
 		other, _ := w.open(map[string]any{"id": user, "first_name": "Админ"}, w.place.ID)
 		for range 5 {
-			a := w.request("app/places/current/meeting", other, "{}", true)
-			sent++
-			if sent <= 10 && a.status != http.StatusConflict {
-				t.Fatalf("создание %d в беседе: %d %s", sent, a.status, a.raw)
+			if a := w.request("app/places/current/meeting", other, "{}", true); a.status != http.StatusOK {
+				t.Fatalf("создание %d в беседе: %d %s", created+1, a.status, a.raw)
 			}
-			if sent > 10 && (a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT") {
-				t.Fatalf("создание %d в беседе: %d %s, ждали 429", sent, a.status, a.raw)
+			created++
+			if _, err := w.st.RevokeBinding(t.Context(), w.place.ID, newRoomID, "test"); err != nil {
+				t.Fatal(err)
 			}
 		}
+	}
+	w.core.take()
+	third, _ := w.open(map[string]any{"id": adminID + 12, "first_name": "Админ"}, w.place.ID)
+	if a := w.request("app/places/current/meeting", third, "{}", true); a.status != http.StatusTooManyRequests ||
+		a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
+		t.Fatalf("11-е создание в беседе: %d %s, ждали 429", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("за пределом беседы ядро спрошено: %d", len(calls))
 	}
 
 	// Запросы без опознания (мусорный initData, чужая сессия) — по адресу: 30 отказов, затем 429, и журнал не
@@ -1113,6 +1126,178 @@ func TestRateLimits(t *testing.T) {
 	// Опознанный человек с того же адреса проходит.
 	if _, a := w.open(map[string]any{"id": adminID + 20, "first_name": "Ира"}, ""); a.status != http.StatusOK {
 		t.Fatalf("человек с того же адреса: %d", a.status)
+	}
+}
+
+func TestCreateLimitSpentOnlyBySuccess(t *testing.T) {
+	// L9: «5 созданий в час» тратит только созданная встреча. Ядро шесть раз не ответило — седьмая попытка создаёт;
+	// после пяти созданных шестая — 429 до Telegram и ядра.
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.core.respond(func(coreCall) (int, string) { return http.StatusServiceUnavailable, "" })
+	for i := range 6 {
+		if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusServiceUnavailable ||
+			a.code() != "TG_OFF" {
+			t.Fatalf("отказ ядра %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	w.core.respond(nil)
+	for i := range 5 {
+		if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
+			t.Fatalf("создание %d после отказов: %d %s", i+1, a.status, a.raw)
+		}
+		if _, err := w.st.RevokeBinding(t.Context(), w.place.ID, newRoomID, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.tg.take()
+	w.core.take()
+	a := w.request("app/places/current/meeting", token, "{}", true)
+	if a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
+		t.Fatalf("шестое создание в час: %d %s, ждали 429 с Retry-After", a.status, a.raw)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("за пределом спрошен Telegram: %v", calls)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("за пределом спрошено ядро: %d", len(calls))
+	}
+	// Час прошёл — снова можно.
+	w.later(time.Hour)
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("через час: %d %s", a.status, a.raw)
+	}
+}
+
+func TestCreateTriesLimited(t *testing.T) {
+	// L9: попытки создания держит свой предел — 20 на человека за 10 минут, до чтения тела: неудачи часа не тратят, и
+	// без этого предела каждая была бы бесплатным getChatMember мимо кэша.
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.core.respond(func(coreCall) (int, string) {
+		return http.StatusConflict, `{"code":"ALREADY_IN_MEETING","detail":"Вы уже во встрече «X»","roomId":"` +
+			otherRoom + `","title":"X"}`
+	})
+	for i := range 10 {
+		if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusConflict {
+			t.Fatalf("попытка %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	for i := range 10 {
+		if a := w.request("app/places/current/meeting", token, "nope", true); a.status != http.StatusBadRequest ||
+			a.code() != "INVALID_REQUEST" {
+			t.Fatalf("попытка %d с мусором: %d %s", i+11, a.status, a.raw)
+		}
+	}
+	w.tg.take()
+	w.core.take()
+	w.core.respond(nil)
+	read := &watchedBody{body: "{}"}
+	a := w.requestFrom("app/places/current/meeting", token, read, true)
+	if a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
+		t.Fatalf("21-я попытка: %d %s, ждали 429 с Retry-After", a.status, a.raw)
+	}
+	if read.read.Load() {
+		t.Fatal("за пределом попыток тело прочитано")
+	}
+	if a := w.request("app/places/current/meeting", token, "nope", true); a.status != http.StatusTooManyRequests ||
+		a.code() != "TG_RATE_LIMIT" {
+		t.Fatalf("22-я попытка с неразобранным телом: %d %s, ждали 429", a.status, a.raw)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("за пределом попыток спрошен Telegram: %v", calls)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("за пределом попыток спрошено ядро: %d", len(calls))
+	}
+	// Предел — на человека: другой админ той же беседы создаёт.
+	w.tg.set(adminID+10, "administrator")
+	other, _ := w.open(map[string]any{"id": adminID + 10, "first_name": "Админ"}, w.place.ID)
+	if a := w.request("app/places/current/meeting", other, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("другой админ: %d %s", a.status, a.raw)
+	}
+}
+
+// watchedBody — тело запроса, которое помнит, читали ли его.
+type watchedBody struct {
+	body string
+	read atomic.Bool
+	rest *strings.Reader
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	if !b.read.Swap(true) {
+		b.rest = strings.NewReader(b.body)
+	}
+	return b.rest.Read(p)
+}
+
+func TestEnterLimitBeforeBody(t *testing.T) {
+	// Аудит SEC-004: предел входов — до чтения тела. Неразобранное тело тратит вход, а за пределом тело не читается
+	// вовсе: медленное тело не держит службу ради отказа.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(borisUser, w.place.ID)
+	for i := range 20 {
+		if a := w.request("app/enter", token, "nope", true); a.status != http.StatusBadRequest ||
+			a.code() != "INVALID_REQUEST" {
+			t.Fatalf("вход %d с мусором: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	w.core.take()
+	read := &watchedBody{body: "{}"}
+	a := w.requestFrom("app/enter", token, read, true)
+	if a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
+		t.Fatalf("21-й вход: %d %s, ждали 429 с Retry-After", a.status, a.raw)
+	}
+	if read.read.Load() {
+		t.Fatal("за пределом входов тело прочитано")
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("за пределом спрошено ядро: %d", len(calls))
+	}
+}
+
+// budgetFunc — бюджет спросов getChatMember одной функцией.
+type budgetFunc func(chatID int64, now time.Time) (bool, time.Duration)
+
+func (f budgetFunc) Take(chatID int64, now time.Time) (bool, time.Duration) { return f(chatID, now) }
+
+func TestSessionOverBudgetIsRateLimit(t *testing.T) {
+	// SEC-007: бюджет getChatMember исчерпан (беседу заливают посторонние) — промах кэша Telegram не спрашивает и
+	// отвечает 429 TG_RATE_LIMIT с Retry-After не меньше секунды: человек повторит. Вошедший раньше — из кэша, его
+	// бюджет не держит.
+	w := newWorld(t)
+	token, _ := w.open(borisUser, w.place.ID)
+	w.api.backend.Load().Members.Limit(budgetFunc(func(int64, time.Time) (bool, time.Duration) {
+		return false, 300 * time.Millisecond
+	}))
+	w.tg.take()
+	a := w.request("app/session", opened(annaUser, w.place.ID), "", true)
+	if a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT" {
+		t.Fatalf("сессия за бюджетом: %d %s, ждали 429 TG_RATE_LIMIT", a.status, a.raw)
+	}
+	if seconds, err := strconv.Atoi(a.header.Get("Retry-After")); err != nil || seconds < 1 {
+		t.Fatalf("Retry-After %q, ждали не меньше 1", a.header.Get("Retry-After"))
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("за бюджетом спрошен Telegram: %v", calls)
+	}
+	// Бот не админ: «не видно» за бюджетом — всё равно предел, а не «сделайте Cord администратором».
+	w.botIs("member")
+	if a := w.request("app/session", opened(annaUser, w.place.ID), "", true); a.code() != "TG_RATE_LIMIT" {
+		t.Fatalf("бот не админ, за бюджетом: %d %s", a.status, a.raw)
+	}
+	w.botIs("administrator")
+	if a := w.request("app/place", token, "", true); a.status != http.StatusOK {
+		t.Fatalf("участник из кэша за бюджетом: %d %s", a.status, a.raw)
+	}
+	// Админ создаёт встречу — права свежие, это спрос: тоже предел.
+	adminToken := "Session " + sessionFor(webapp.Session{UserID: adminID, PlaceID: w.place.ID, Origin: now,
+		Exp: now.Add(webapp.SessionTTL)})
+	if a := w.request("app/places/current/meeting", adminToken, "{}", true); a.status != http.StatusTooManyRequests ||
+		a.code() != "TG_RATE_LIMIT" {
+		t.Fatalf("создание за бюджетом: %d %s", a.status, a.raw)
 	}
 }
 

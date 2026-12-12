@@ -16,9 +16,10 @@
 # ничего не меняет; SFU выключен — клиенту 5xx без петли; запрос к ядру тот же, что слал `forward_auth` (токен —
 # только в `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде. У шлюза
 # управления ещё `/api/v1/telegram/*` (шаг 3): к службе Telegram на 18400, а не к ядру, с секретом шлюза и настоящим
-# адресом, без ключа службы и актора; тело — не больше 64 КиБ; ответ службы шлюз сжимает, как ответы ядра. И запись
-# пути (задача 3a): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; `/internal/*` в любой
-# записи снаружи до ядра не доходит.
+# адресом, без ключа службы и актора; тело — не больше 64 КиБ и не дольше 10 с; ответ службы шлюз сжимает, как ответы
+# ядра. И запись пути (задача 3a): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; `/internal/*`
+# в любой записи снаружи до ядра не доходит, и выход к нему из `/api/v1/` (`..`, `%2e%2e`, `%2f`; `..;` шлюз отвергает
+# сам — 400) — тоже.
 #
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
@@ -48,7 +49,7 @@ chmod 755 "$work"
 # Заглушки и клиент. Ядро и SFU — сырые сокеты: так видно ровно то, что пришло по проводу, и ядро можно «выключить»
 # (порт закрыт — отказ в соединении), «оборвать» (принять и закрыть) или «заморозить» (принять и молчать).
 cat >"$work/driver.py" <<'PY'
-import base64, gzip, hashlib, os, socket, sys, threading, time
+import base64, gzip, hashlib, os, posixpath, socket, sys, threading, time, urllib.parse
 
 kind, gw_port, core_port, host, rtc_host, secret, node = sys.argv[1:8]
 gw_port, core_port = int(gw_port), int(core_port)
@@ -193,10 +194,12 @@ def sfu_handler(state, conn):
                  + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
 
 
-def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=None, chunked=False, abort_after=None):
+def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=None, chunked=False, abort_after=None,
+            declared=None):
     """Запрос через шлюз с заголовком PROXY; для ws — рукопожатие и эхо одного кадра.
 
-    extra — свои заголовки клиента; body — тело (с Content-Length, или кусками при chunked)."""
+    extra — свои заголовки клиента; body — тело (с Content-Length, или кусками при chunked); declared — Content-Length
+    больше настоящего тела: клиент обещал тело и замолчал."""
     t0 = time.monotonic()
     out = {"status": 0, "headers": [], "body": b"", "echo": None, "raw_head": "", "error": None}
     try:
@@ -216,7 +219,7 @@ def request(path, req_host, ws=False, timeout=8.0, method="GET", extra=(), body=
             lines += ["Transfer-Encoding: chunked"]
             payload = f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n"
         elif body is not None:
-            lines += [f"Content-Length: {len(body)}"]
+            lines += [f"Content-Length: {len(body) if declared is None else declared}"]
             payload = body
         s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + payload)
         if abort_after is not None:  # клиент ушёл, не дождавшись ответа
@@ -508,7 +511,7 @@ else:
     def telegram_handler(state, conn):
         first, headers, rest = read_head(conn)
         method, target, _ = first.split(" ", 2)
-        body = b""
+        body, complete = b"", True
         if (hget(headers, "Transfer-Encoding") or "").lower() == "chunked":
             while not rest.endswith(b"0\r\n\r\n"):
                 chunk = conn.recv(65536)
@@ -524,8 +527,16 @@ else:
                 body, data = body + data[:size], data[size + 2:]
         elif hget(headers, "Content-Length"):
             length = int(hget(headers, "Content-Length"))
-            body = recv_exact(conn, length, rest)[:length]
+            body = rest
+            while len(body) < length:  # обрыв посреди тела — запрос записан с тем, что дошло
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                body += chunk
+            body, complete = body[:length], len(body) >= length
         state["requests"].append({"method": method, "target": target, "headers": headers, "body": len(body)})
+        if not complete:
+            return
         payload, kind = b"telegram-says-200", "text/plain"
         if target.endswith("?big=1"):  # ответ со снимком встречи — JSON в несколько КиБ
             payload, kind = TELEGRAM_BIG, "application/json"
@@ -541,7 +552,8 @@ else:
         r = request(path, host, **req)
         time.sleep(0.2)
         tg, core_reqs = list(TELEGRAM["requests"]), list(CORE["requests"])
-        failed = [f"клиент: {r['error']}"] if r["error"] else []
+        failed = [f"клиент: {r['error']}"] if r["error"] and not any(
+            desc == "ошибка клиента допустима" for desc, _ in checks) else []
         for desc, fn in checks:
             try:
                 ok = fn(r, tg, core_reqs)
@@ -583,6 +595,18 @@ else:
             ("клиенту 413", lambda r, tg, c: r["status"] == 413),
             ("служба не получила тело целиком", lambda r, tg, c: all(q["body"] <= 64 * 1024 for q in tg)),
         ])
+    # Тело не дошло (шаг 3.1, аудит SEC-004): клиент обещал 1 КиБ, прислал 10 байт и молчит. Шлюз ждёт тело не дольше
+    # 10 с (`request_body read_timeout`) и рвёт запрос: служба получает обрыв посреди тела (её ответа нет), клиенту —
+    # не ответ службы: Caddy 2.11 считает такого клиента ушедшим (499) и ничего не пишет — уходит пустой 200 с
+    # `Connection: close`, или обрыв.
+    telegram_case("telegram: тело не дошло — шлюз рвёт", "/api/v1/telegram/app/enter", method="POST",
+                  body=b"x" * 10, declared=1024, timeout=20.0, checks=[
+        ("ошибка клиента допустима", lambda r, tg, c: True),
+        ("за 9–13 с", lambda r, tg, c: 9.0 <= r["elapsed"] <= 13.0),
+        ("не ответ службы (пусто или обрыв)", lambda r, tg, c: r["body"] == b""),
+        ("служба получила обрыв посреди тела", lambda r, tg, c: len(tg) == 1 and tg[0]["body"] < 1024),
+        ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
+    ])
     # Ответ службы со снимком встречи (`Admission` входа) — JSON в несколько КиБ: шлюз сжимает его, как ответы ядра
     # (`@api`), если клиент умеет; не умеет — отдаёт как есть.
     def gunzip(r):
@@ -633,6 +657,52 @@ else:
             ("не ответ ядра", lambda r, c, s: r["body"] != b"core-says-200"),
             not_core, not_sfu,
         ])
+
+    # Выход из `/api/v1/` к дверям личности (шаг 3.1, Ruling 2): `..`, `%2e%2e`, `%2f` — Caddy сопоставляет `@api` по
+    # раскрытому и очищенному пути, и такой запрос ни к одному блоку ядра не ведёт; `..;` и `.;x` (Tomcat снимает
+    # параметр сегмента и разрешает `..`) Caddy точкой не считает — их шлюз отвергает сам (`@dot_params`, 400). Ядро
+    # не получает ни одного пути, который после снятия `;…`, раскрытия %-кодов (один раз, как Tomcat и Spring) и
+    # разрешения `.`/`..` ведёт в `/internal/*`: двери личности снаружи недостижимы ни в какой записи (в ядре их, кроме
+    # того, открывает только ключ службы).
+    def routed(target):
+        path = target.split("?", 1)[0]
+        path = urllib.parse.unquote("/".join(seg.split(";", 1)[0] for seg in path.split("/")))
+        return "/" + posixpath.normpath(path).lstrip("/")
+
+    def internal_never(c, s):
+        return all(not routed(q["target"]).lower().startswith("/internal") for q in c)
+
+    room_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    for odd, gate in (("/api/v1/../../internal/telegram/rooms", False),
+                      ("/api/v1/%2e%2e/%2e%2e/internal/telegram/rooms", False),
+                      ("/api/v1/%2E%2E/%2E%2E/internal/telegram/rooms", False),
+                      ("/api/v1/.%2e/.%2e/internal/telegram/rooms", False),
+                      ("/api/v1/..%2f..%2finternal/telegram/rooms", False),
+                      ("/api/v1/..%2F..%2Finternal%2Ftelegram%2Frooms", False),
+                      ("/api/v1/%2e%2e%2f%2e%2e%2finternal%2ftelegram%2frooms", False),
+                      (f"/api/v1/rooms/%2e%2e%2f%2e%2e%2f%2e%2e%2finternal/telegram/rooms/{room_id}/enter", False),
+                      ("/api/v1/..;/..;/internal/telegram/rooms", True),
+                      ("/api/v1/..;x=1/..;/internal/telegram/rooms", True),
+                      ("/api/v1/%2e%2e;/%2e%2e;/internal/telegram/rooms", True),
+                      ("/api/v1/..%3b/..%3b/internal/telegram/rooms", True),
+                      ("/api/v1/.;/..;/..;/internal/telegram/rooms", True),
+                      (f"/api/v1/rooms/..;/..;/..;/internal/telegram/rooms/{room_id}/enter", True),
+                      ("/api/v1/telegram/../../../internal/telegram/rooms", False),
+                      ("/api/v1/telegram/%2e%2e/%2e%2e/%2e%2e/internal/telegram/rooms", False),
+                      ("/api/v1/telegram/..%2f..%2f..%2finternal/telegram/rooms", False),
+                      ("/api/v1/telegram/..;/..;/..;/internal/telegram/rooms", True)):
+        checks = [("ядро не получило путь в /internal", lambda r, c, s: internal_never(c, s)), not_sfu]
+        if gate:
+            checks += [("400 от шлюза", lambda r, c, s: r["status"] == 400 and r["body"] != b"core-says-400"),
+                       not_core]
+        case(f"выход из /api: {odd} — к /internal ядра не дошёл", {"status": 200}, path=odd, method="POST",
+             body=b"{}", extra=["X-Service-Secret: forged", "Content-Type: application/json"], checks=checks)
+    # Законный путь с параметром сегмента — не точка: шлюз его не трогает, ядро получает как есть (Task 3a:
+    # RoutedPath снимает параметр сам).
+    case("выход из /api: /api/v1/rooms;x=1/ping — ядру как есть", {"status": 200}, path="/api/v1/rooms;x=1/ping",
+         checks=[("ответ ядра", lambda r, c, s: r["status"] == 200 and r["body"] == b"core-says-200"),
+                 ("ядру — путь как есть", lambda r, c, s: len(c) == 1 and c[0]["target"] == "/api/v1/rooms;x=1/ping"),
+                 not_sfu])
 
 # Обход проверки самим запросом (05.12.2026, правка 1). Ядро здорово и отказывает всем (403): единственный верный исход
 # — отказ клиенту, SFU не тронут. Пропуск к SFU — только для ядра, которое не ответило, а не для запроса, который шлюз

@@ -246,6 +246,40 @@ func TestHandlersGetCheckedData(t *testing.T) {
 	}
 }
 
+func TestStrangersKeyedByNetwork(t *testing.T) {
+	// Аудит SEC-006: отказы без опознания считаются по сети /64 у IPv6 — смена адреса в своей сети не даёт новых 30
+	// отказов и не заливает журнал; соседняя сеть — своя корзина. IPv4 — по адресу.
+	a := newAPI(t, webapptest.Token, true)
+	from := func(ip string) (*httptest.ResponseRecorder, problem) {
+		return call(t, a, http.MethodPost, Prefix+"app/session", "Authorization: tma garbage",
+			"X-Internal-Secret: "+secret, "X-Real-IP: "+ip)
+	}
+	for i := range 30 {
+		if w, p := from(fmt.Sprintf("2001:db8:1:2::%x", i+1)); w.Code != http.StatusUnauthorized ||
+			p.Code != "TG_INIT_DATA" {
+			t.Fatalf("отказ %d: %d %+v, ждали 401 TG_INIT_DATA", i+1, w.Code, p)
+		}
+	}
+	w, p := from("2001:db8:1:2:ffff:ffff:ffff:ffff")
+	if w.Code != http.StatusTooManyRequests || p.Code != "TG_RATE_LIMIT" || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("31-й из той же сети /64: %d %+v, ждали 429 TG_RATE_LIMIT", w.Code, p)
+	}
+	if w, p := from("2001:db8:1:3::1"); w.Code != http.StatusUnauthorized || p.Code != "TG_INIT_DATA" {
+		t.Fatalf("соседняя сеть /64: %d %+v, ждали 401 TG_INIT_DATA", w.Code, p)
+	}
+	for i := range 30 {
+		if w, p := from("198.51.100.1"); w.Code != http.StatusUnauthorized {
+			t.Fatalf("IPv4, отказ %d: %d %+v", i+1, w.Code, p)
+		}
+	}
+	if w, p := from("198.51.100.1"); w.Code != http.StatusTooManyRequests || p.Code != "TG_RATE_LIMIT" {
+		t.Fatalf("IPv4, 31-й: %d %+v, ждали 429", w.Code, p)
+	}
+	if w, p := from("198.51.100.2"); w.Code != http.StatusUnauthorized || p.Code != "TG_INIT_DATA" {
+		t.Fatalf("IPv4, соседний адрес: %d %+v, ждали 401 — по адресу, а не по сети", w.Code, p)
+	}
+}
+
 func TestBodyIsLimited(t *testing.T) {
 	// Шлюз режет тело на 64 КиБ; служба держит тот же предел сама — на петлю можно прийти и мимо шлюза.
 	a := newAPI(t, webapptest.Token, true)

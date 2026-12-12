@@ -63,6 +63,124 @@ func TestLimiterIsBounded(t *testing.T) {
 	}
 }
 
+func TestLimiterEvictionIsBounded(t *testing.T) {
+	// Аудит SEC-006: у предела ключей новый ключ не проходит всю карту под замком (8192 ключа на каждый новый адрес —
+	// заливка превращала бы каждый отказ в полный проход): смотрится не больше evictProbe ключей.
+	l := newLimiter(30, 10*time.Minute)
+	for i := range limitKeys {
+		l.take("ip:"+strconv.Itoa(i), now)
+	}
+	if l.size() != limitKeys {
+		t.Fatalf("ключей %d, ждали %d", l.size(), limitKeys)
+	}
+	// Все живы (их окно не прошло): уходит ближайший к сбросу из просмотренных.
+	if ok, _, _ := l.take("ip:new", now.Add(time.Second)); !ok {
+		t.Fatal("новый ключ отвергнут")
+	}
+	if l.probed > evictProbe || l.probed == 0 {
+		t.Fatalf("вытеснение просмотрело %d ключей, ждали от 1 до %d", l.probed, evictProbe)
+	}
+	if l.size() > limitKeys {
+		t.Fatalf("ключей %d, предел %d", l.size(), limitKeys)
+	}
+	// Новый ключ помнится: его запросы считаются.
+	for range 29 {
+		l.take("ip:new", now.Add(time.Second))
+	}
+	if ok, _, _ := l.take("ip:new", now.Add(time.Second)); ok {
+		t.Fatal("новый ключ забыт")
+	}
+	// Все сброшены (окно прошло): уходят сброшенные из просмотренных, и тоже не больше evictProbe.
+	later := now.Add(time.Hour)
+	if ok, _, _ := l.take("ip:later", later); !ok {
+		t.Fatal("ключ после тишины отвергнут")
+	}
+	if l.probed > evictProbe || l.size() > limitKeys || l.size() < limitKeys-evictProbe {
+		t.Fatalf("просмотрено %d, ключей %d", l.probed, l.size())
+	}
+}
+
+func TestLimiterPeekDoesNotSpend(t *testing.T) {
+	// peek — «можно ли», не засчитывая: создание встречи спрашивает предел до ядра, а тратит его только успех (L9).
+	l := newLimiter(3, time.Hour)
+	for range 10 {
+		if ok, _, _ := l.peek("u:1", now); !ok {
+			t.Fatal("peek без запросов — отказ")
+		}
+	}
+	if l.size() != 0 {
+		t.Fatalf("peek завёл ключ: ключей %d", l.size())
+	}
+	for i := range 3 {
+		if ok, _, _ := l.take("u:1", now); !ok {
+			t.Fatalf("запрос %d после peek отвергнут", i+1)
+		}
+		if ok, _, _ := l.peek("u:1", now); ok != (i < 2) {
+			t.Fatalf("peek после %d запросов: %v", i+1, ok)
+		}
+	}
+	ok, wait, first := l.peek("u:1", now)
+	if ok || wait != 20*time.Minute || first {
+		t.Fatalf("peek за пределом: ok %v, ждать %s, первый %v; ждали отказ, 20 мин, не первый", ok, wait, first)
+	}
+	if ok, wait, _ := l.take("u:1", now); ok || wait != 20*time.Minute {
+		t.Fatalf("take за пределом: ok %v, ждать %s", ok, wait)
+	}
+	if ok, _, _ := l.peek("u:1", now.Add(20*time.Minute)); !ok {
+		t.Fatal("через 20 минут peek — отказ")
+	}
+}
+
+func TestNetworkKeysIPv6By64(t *testing.T) {
+	for address, want := range map[string]string{
+		"203.0.113.7":          "203.0.113.7",
+		"2001:db8:1:2::1":      "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff::9": "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
+		"::ffff:203.0.113.7":   "203.0.113.7",
+		"":                     "",
+	} {
+		if got := network(address); got != want {
+			t.Errorf("network(%q) = %q, ждали %q", address, got, want)
+		}
+	}
+}
+
+func TestAskBudgetValues(t *testing.T) {
+	// SEC-007: 60 спросов getChatMember на беседу за 30 с (затем 2 в секунду) и 100 на службу за 5 с (затем 20 в
+	// секунду).
+	b := AskBudget()
+	for i := range 60 {
+		if ok, _ := b.Take(-100, now); !ok {
+			t.Fatalf("спрос %d беседы отвергнут", i+1)
+		}
+	}
+	ok, wait := b.Take(-100, now)
+	if ok || wait <= 0 || wait > time.Second {
+		t.Fatalf("61-й спрос беседы: ok %v, ждать %s; ждали отказ меньше секунды", ok, wait)
+	}
+	if ok, _ := b.Take(-200, now); !ok {
+		t.Fatal("другая беседа отвергнута")
+	}
+	// Отказ беседе бюджета службы не тратит: спросов службы 61, ещё 39 — из других бесед.
+	for i := range 39 {
+		if ok, _ := b.Take(int64(-300-i), now); !ok {
+			t.Fatalf("спрос %d службы отвергнут", 62+i)
+		}
+	}
+	ok, wait = b.Take(-999, now)
+	if ok || wait <= 0 || wait > time.Second {
+		t.Fatalf("101-й спрос службы: ok %v, ждать %s; ждали отказ меньше секунды", ok, wait)
+	}
+	// Затем 20 в секунду: через 50 мс у службы снова есть место.
+	if ok, _ := b.Take(-999, now.Add(50*time.Millisecond)); !ok {
+		t.Fatal("через 50 мс спрос службы отвергнут")
+	}
+	if ok, _ := b.Take(-998, now.Add(50*time.Millisecond)); ok {
+		t.Fatal("через 50 мс прошли два спроса, ждали один")
+	}
+}
+
 func TestKeyLocksOneAtATime(t *testing.T) {
 	var locks keyLocks
 	unlock, err := locks.lock(t.Context(), "p1")

@@ -30,12 +30,31 @@ const (
 	cacheMax = 4096
 	// askWait — срок одного getChatMember: человек ждёт ответа на экране.
 	askWait = 5 * time.Second
+	// pauseMax — дольше этого пауза спросов после 429 Telegram не длится, что бы ни сказал retry_after: Mini App не
+	// должен стоять часами из-за одного ответа.
+	pauseMax = 5 * time.Minute
 )
 
 // ErrPlaceGone — Telegram ответил о беседе, а не о человеке: бота в ней нет (403 — удалили, исключили) или беседы
 // под этим номером больше нет (400 — не найдена, стала супергруппой). Это не «не участник», а ушедшее место
 // (TG_PLACE_GONE); в кэш не идёт — бота могут вернуть.
 var ErrPlaceGone = errors.New("членство: бота нет в беседе или беседы под этим номером нет")
+
+// Budget — бюджет спросов getChatMember (аудит SEC-007; api.AskBudget): можно ли спросить Telegram о беседе chatID в
+// момент now; да — спрос засчитан. Нет — сколько ждать.
+type Budget interface {
+	Take(chatID int64, now time.Time) (ok bool, wait time.Duration)
+}
+
+// BusyError — спросить Telegram сейчас нельзя: бюджет спросов исчерпан или Telegram ответил 429 и велел подождать.
+// Это не «не участник» и не «Telegram лежит»: человек повторит через RetryAfter.
+type BusyError struct {
+	RetryAfter time.Duration
+}
+
+func (e BusyError) Error() string {
+	return fmt.Sprintf("членство: спрашивать Telegram пока нельзя, повтор через %s", e.RetryAfter)
+}
 
 // Caller — вызов Bot API (botapi.Client).
 type Caller interface {
@@ -54,6 +73,9 @@ type Memberships struct {
 	flights map[membership]*flight
 	// asked — сколько спросов начато: номер спроса — его место во времени, точнее часов (их шаг грубее).
 	asked uint64
+	// budget — бюджет спросов (nil — без бюджета); pausedUntil — до какого времени Telegram велел не спрашивать (429).
+	budget      Budget
+	pausedUntil time.Time
 }
 
 type membership struct{ chat, user int64 }
@@ -80,6 +102,14 @@ func NewMemberships(api Caller, now func() time.Time) *Memberships {
 		flights: map[membership]*flight{}}
 }
 
+// Limit — спросы getChatMember в бюджете b (SEC-007): его тратит только настоящий спрос — не ответ из кэша и не
+// ожидание чужого спроса. Промах кэша за бюджетом — BusyError без спроса.
+func (m *Memberships) Limit(b Budget) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.budget = b
+}
+
 // Check — роль человека userID в беседе chatID: `creator` и `administrator` — RoleAdmin; `member` и `restricted`,
 // который сейчас в беседе (`is_member`), — RoleMember; прочие — RoleNone. fresh — спросить Telegram мимо кэша: для
 // действий админа (создать встречу, отвязать) права должны быть сегодняшними; свежий ответ кэш тоже обновляет.
@@ -97,7 +127,12 @@ func NewMemberships(api Caller, now func() time.Time) *Memberships {
 //
 // Отказ Telegram «такого участника нет» (400 user not found) — RoleNone без ошибки и без записи в кэш: войти нельзя,
 // но человек мог как раз вступить. Отказ о самой беседе (403, прочие 400) — ErrPlaceGone. Telegram не ответил по
-// существу (сеть, 429, 5xx) — ошибка: это не «не участник».
+// существу (сеть, 429 без retry_after, 5xx) — ошибка: это не «не участник».
+//
+// Новый спрос (промах кэша, которого не ждёт уже идущий спрос, и fresh) тратит бюджет (Limit); за бюджетом —
+// BusyError без спроса. 429 с retry_after ставит паузу всех спросов до now + retry_after (не дольше pauseMax): в паузе
+// новый спрос — BusyError, а сам ответ 429 — BusyError на ту же паузу. Ответ из кэша и ожидание идущего спроса — и в
+// паузе, и за бюджетом.
 func (m *Memberships) Check(ctx context.Context, chatID, userID int64, fresh bool) (Role, error) {
 	// Ушедшему ответ не нужен: спрос он не начинает.
 	if err := ctx.Err(); err != nil {
@@ -105,14 +140,25 @@ func (m *Memberships) Check(ctx context.Context, chatID, userID int64, fresh boo
 	}
 	key := membership{chatID, userID}
 	m.mu.Lock()
+	now := m.now()
 	if !fresh {
-		if known, ok := m.known[key]; ok && known.role != RoleNone && m.now().Before(known.until) {
+		if known, ok := m.known[key]; ok && known.role != RoleNone && now.Before(known.until) {
 			m.mu.Unlock()
 			return known.role, nil
 		}
 	}
 	f, ok := m.flights[key]
 	if fresh || !ok {
+		if wait := m.pausedUntil.Sub(now); wait > 0 {
+			m.mu.Unlock()
+			return RoleNone, BusyError{RetryAfter: wait}
+		}
+		if m.budget != nil {
+			if allowed, wait := m.budget.Take(chatID, now); !allowed {
+				m.mu.Unlock()
+				return RoleNone, BusyError{RetryAfter: wait}
+			}
+		}
 		m.asked++
 		f = &flight{done: make(chan struct{})}
 		m.flights[key] = f
@@ -144,6 +190,8 @@ func (m *Memberships) ask(ctx context.Context, key membership, f *flight, asked 
 	err := m.api.Call(ctx, "getChatMember", map[string]int64{"chat_id": key.chat, "user_id": key.user}, &member)
 	var refusal *botapi.Error
 	switch {
+	case errors.As(err, &refusal) && refusal.Code == http.StatusTooManyRequests && refusal.RetryAfter > 0:
+		f.role, f.err = RoleNone, BusyError{RetryAfter: m.pause(refusal.RetryAfter)}
 	case errors.As(err, &refusal) && refusal.Code == http.StatusBadRequest && personUnknown(refusal.Description):
 		f.role = RoleNone
 	case errors.As(err, &refusal) && (refusal.Code == http.StatusBadRequest || refusal.Code == http.StatusForbidden):
@@ -154,6 +202,18 @@ func (m *Memberships) ask(ctx context.Context, key membership, f *flight, asked 
 		f.role = roleOf(member)
 		m.remember(key, f.role, asked)
 	}
+}
+
+// pause ставит паузу спросов на wait от сейчас, не дольше pauseMax (уже стоящую дальнюю — не укорачивает); ответ —
+// сколько пауза длится от сейчас.
+func (m *Memberships) pause(wait time.Duration) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	if until := now.Add(min(wait, pauseMax)); until.After(m.pausedUntil) {
+		m.pausedUntil = until
+	}
+	return m.pausedUntil.Sub(now)
 }
 
 // personUnknown — отказ 400 говорит о человеке, а не о беседе: Telegram его не знает или в беседе его нет («user not

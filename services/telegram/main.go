@@ -161,7 +161,10 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 		return
 	}
 	// Mini App — сразу с базой: членство спрашивает getChatMember, имя бота ему не нужно. Двери мест — ниже, с именем.
-	backend := httpapi.Backend{Store: s, Bot: api, Core: kernel, Members: webapp.NewMemberships(api, time.Now)}
+	// Спросы getChatMember — в бюджете на беседу и на службу (SEC-007): поток не-участников не доводит бота до 429.
+	members := webapp.NewMemberships(api, time.Now)
+	members.Limit(httpapi.AskBudget())
+	backend := httpapi.Backend{Store: s, Core: kernel, Members: members}
 	app.Attach(&backend)
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
@@ -391,9 +394,24 @@ func handler(registry *prometheus.Registry, down func() string, app http.Handler
 	return mux
 }
 
+// newServer — HTTP службы со сроками (аудит SEC-004): без них тело, что идёт по байту, держало бы соединение и память
+// без конца, а у службы 128 МиБ. Заголовки — 5 с и не больше 32 КиБ (initData — до 16 КиБ); весь запрос с телом
+// (64 КиБ) — 10 с, как срок тела у шлюза; ответ — 45 с: создание встречи работает с ядром до 30 с (coreWork) и правит
+// дверь; простой соединения — 60 с.
+func newServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      45 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+	}
+}
+
 // serve отвечает на listener до отмены ctx, затем даёт идущим запросам до stopGrace на завершение.
 func serve(ctx context.Context, listener net.Listener, h http.Handler) error {
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	server := newServer(h)
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
 	select {
