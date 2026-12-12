@@ -586,7 +586,13 @@ services:
     image: node:24.11.1-alpine@sha256:682368d8253e0c3364b803956085c456a612d738bd635926d73fa24db3ce53d7
     network_mode: host
     user: '10001:10001'
-    env_file: [.local/entry.env]
+    # Не обязателен для compose: профиль `entry` в `COMPOSE_PROFILES` без файла иначе ронял бы любую команду
+    # `docker compose` проекта — и выкатку, и откат ядра или шлюза. Без файла падает только сам сторож: выход 2 и
+    # «сторож входа: ENTRY_HOST не задан (.local/entry.env)» в `docker compose logs entry-watch`, перезапуски по
+    # кругу, а на пульте — `EntryWatchSilent`.
+    env_file:
+      - path: .local/entry.env
+        required: false
     command: [node, /app/scripts/entry-watch.mjs]
     restart: unless-stopped
     read_only: true
