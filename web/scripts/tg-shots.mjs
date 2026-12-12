@@ -8,9 +8,11 @@
 // (безопасные зоны iPhone и кнопки Telegram в полноэкранном режиме). Служба Telegram и ядро — подменой маршрутов
 // (`/api/v1/telegram/app/*` — ответы `services/telegram/internal/api`, `/api/v1/rooms/*` — снимок встречи).
 // Кадры шага 3 (вход во встречу беседы) — в ночной и дневной теме Telegram: место без встречи у админа
-// («Создать встречу») и у участника, «откройте из беседы», отказы службы, «вы уже в другой встрече», сама
-// встреча беседы (без кода, приглашения и звезды) и её конец с «Вернуться во встречу». Плюс «откройте из
-// Telegram» вне его. Рядом — report.json: переполнение по ширине у каждого кадра (цель — 0).
+// («Создать встречу») и у участника, «откройте из беседы», отказы службы (заголовок и пояснение — пара из
+// каталога), «вы уже в другой встрече», сама встреча беседы (без кода, приглашения и звезды) и её конец с
+// «Вернуться во встречу». Язык интерфейса — из Telegram (`language_code`): кадр `not-member-en` — Telegram
+// по-английски на русском устройстве. Плюс «откройте из Telegram» вне его. Рядом — report.json: переполнение по
+// ширине у каждого кадра (цель — 0).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -39,13 +41,17 @@ const DAY = {
   button_color: '#3390ec',
   button_text_color: '#ffffff',
 };
-const DATA =
-  'auth_date=1760000000&hash=0000&signature=abc&user=%7B%22id%22%3A5%2C%22first_name%22%3A%22Ivan%22%7D' +
+/** `initData`: человек Иван; `language` — его язык в Telegram (`language_code`), без него — не назван. */
+const data = (language) =>
+  'auth_date=1760000000&hash=0000&signature=abc&user=' +
+  encodeURIComponent(
+    JSON.stringify({ id: 5, first_name: 'Ivan', ...(language ? { language_code: language } : {}) }),
+  ) +
   '&start_param=pAAAAAAAAAAAAAAAAAAAAAA&chat_type=supergroup&chat_instance=-42';
-const hash = (theme) =>
+const hash = (theme, language) =>
   '#' +
   new URLSearchParams({
-    tgWebAppData: DATA,
+    tgWebAppData: data(language),
     tgWebAppVersion: '9.1',
     tgWebAppPlatform: 'ios',
     tgWebAppStartParam: 'pAAAAAAAAAAAAAAAAAAAAAA',
@@ -141,6 +147,18 @@ const SCENES = {
   'not-member': {
     session: () => refusal(403, 'TG_NOT_MEMBER', 'Встреча — только для участников этой беседы'),
   },
+  // Тот же отказ у человека с Telegram по-английски на русском устройстве — язык из Telegram.
+  'not-member-en': {
+    language: 'en',
+    session: () => refusal(403, 'TG_NOT_MEMBER', 'Встреча — только для участников этой беседы'),
+  },
+  // Бота убрали из беседы.
+  'place-gone': { session: () => refusal(410, 'TG_PLACE_GONE', 'Cord больше нет в этой беседе или теме') },
+  // Встречу сняли с беседы между открытием и входом.
+  'no-meeting': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => refusal(404, 'TG_NO_MEETING', 'Встречи пока нет. Её создаёт администратор беседы'),
+  },
   // Служба не готова.
   off: { session: () => refusal(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен. Попробуйте позже') },
   // Уже в другой встрече.
@@ -192,7 +210,7 @@ async function shot(browser, name, scene, theme) {
   await page.route(/\/api\/v1\/rooms\/[^/]+\/commands$/, (route) => route.fulfill({ json: { sequence: 3 } }));
   await page.route(/\/api\/v1\/rooms\/[^/]+\/media\/token$/, () => {});
   await page.routeWebSocket(/\/api\/v1\/events/, () => {});
-  await page.goto(`${base}/tg.html${scene.telegram === false ? '' : hash(theme)}`);
+  await page.goto(`${base}/tg.html${scene.telegram === false ? '' : hash(theme, scene.language)}`);
   await page.locator('#cord-boot').waitFor({ state: 'detached', timeout: 15000 });
   await page
     .locator(scene.wait ?? 'h1')

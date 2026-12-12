@@ -3233,17 +3233,50 @@
     },
     "mediaReload": "Access is granted, but it takes effect after a reload — close Cord in Telegram and open it again",
     "refused": {
-      "TG_INIT_DATA": "Sign-in not confirmed",
-      "TG_SESSION": "Session ended",
-      "TG_NOT_MEMBER": "Chat members only",
-      "TG_NOT_ADMIN": "Admin rights needed",
-      "TG_PLACE_UNKNOWN": "Chat not found",
-      "TG_PLACE_GONE": "Chat unavailable",
-      "TG_NO_MEETING": "The meeting is gone",
-      "TG_MEETING_GONE": "The meeting was deleted",
-      "TG_ALREADY_BOUND": "The meeting already exists",
-      "TG_RATE_LIMIT": "Too many attempts",
-      "TG_OFF": "Cord in Telegram isn’t responding",
+      "TG_INIT_DATA": {
+        "title": "Sign-in not confirmed",
+        "body": "Telegram couldn’t confirm it was you who opened Cord. Close it and open it again with the button in the chat."
+      },
+      "TG_SESSION": {
+        "title": "Session ended",
+        "body": "Cord was open for too long. Close it and open it again with the button in the chat."
+      },
+      "TG_NOT_MEMBER": {
+        "title": "Chat members only",
+        "body": "Join the chat, and the same button will open the meeting."
+      },
+      "TG_NOT_ADMIN": {
+        "title": "Admin rights needed",
+        "body": "A chat admin creates the meeting, and your rights seem to have changed. Refresh the screen."
+      },
+      "TG_PLACE_UNKNOWN": {
+        "title": "Chat not found",
+        "body": "The button you opened Cord with is outdated. Open it again with the button in the chat."
+      },
+      "TG_PLACE_GONE": {
+        "title": "Cord is no longer in this chat",
+        "body": "A chat admin can bring it back — then a new button will appear in the chat."
+      },
+      "TG_NO_MEETING": {
+        "title": "The meeting is gone",
+        "body": "It was removed from the chat. Refresh the screen — an admin can create a new one."
+      },
+      "TG_MEETING_GONE": {
+        "title": "The meeting was deleted",
+        "body": "Refresh the screen — a chat admin can create a new one."
+      },
+      "TG_ALREADY_BOUND": {
+        "title": "The meeting already exists",
+        "body": "Another admin has just created it. Join it."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Too many attempts",
+        "body": "Wait a moment and try again."
+      },
+      "TG_OFF": {
+        "title": "Cord in Telegram isn’t responding",
+        "body": "Try again in a minute — if that doesn’t help, come back later."
+      },
       "failed": "Couldn’t join the meeting"
     },
     "actions": {

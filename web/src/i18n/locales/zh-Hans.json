@@ -3199,17 +3199,50 @@
     },
     "mediaReload": "已允许访问，但需重新加载后才生效——请关闭 Telegram 中的 Cord 并重新打开",
     "refused": {
-      "TG_INIT_DATA": "登录未确认",
-      "TG_SESSION": "会话已结束",
-      "TG_NOT_MEMBER": "仅限群聊成员",
-      "TG_NOT_ADMIN": "需要管理员权限",
-      "TG_PLACE_UNKNOWN": "未找到群聊",
-      "TG_PLACE_GONE": "群聊不可用",
-      "TG_NO_MEETING": "会议已不存在",
-      "TG_MEETING_GONE": "会议已被删除",
-      "TG_ALREADY_BOUND": "会议已创建",
-      "TG_RATE_LIMIT": "尝试次数过多",
-      "TG_OFF": "Telegram 中的 Cord 没有响应",
+      "TG_INIT_DATA": {
+        "title": "登录未确认",
+        "body": "Telegram 未能确认是你打开了 Cord。请关闭后用群聊中的按钮重新打开。"
+      },
+      "TG_SESSION": {
+        "title": "会话已结束",
+        "body": "Cord 打开的时间太长了。请关闭后用群聊中的按钮重新打开。"
+      },
+      "TG_NOT_MEMBER": {
+        "title": "仅限群聊成员",
+        "body": "加入群聊后，同一个按钮就能打开会议。"
+      },
+      "TG_NOT_ADMIN": {
+        "title": "需要管理员权限",
+        "body": "群聊会议由管理员创建，而你的权限似乎已变更。请刷新页面。"
+      },
+      "TG_PLACE_UNKNOWN": {
+        "title": "未找到群聊",
+        "body": "打开 Cord 的按钮已失效。请用群聊中的按钮重新打开。"
+      },
+      "TG_PLACE_GONE": {
+        "title": "Cord 已不在此群聊中",
+        "body": "群聊管理员可以重新添加它，届时群聊中会出现新的按钮。"
+      },
+      "TG_NO_MEETING": {
+        "title": "会议已不存在",
+        "body": "会议已从群聊中移除。请刷新页面，管理员可以创建新的会议。"
+      },
+      "TG_MEETING_GONE": {
+        "title": "会议已被删除",
+        "body": "请刷新页面，群聊管理员可以创建新的会议。"
+      },
+      "TG_ALREADY_BOUND": {
+        "title": "会议已创建",
+        "body": "另一位管理员刚刚创建了会议。直接加入吧。"
+      },
+      "TG_RATE_LIMIT": {
+        "title": "尝试次数过多",
+        "body": "请稍等片刻再试。"
+      },
+      "TG_OFF": {
+        "title": "Telegram 中的 Cord 没有响应",
+        "body": "请一分钟后重试；如果仍不行，请稍后再来。"
+      },
       "failed": "无法加入会议"
     },
     "actions": {

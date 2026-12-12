@@ -3267,17 +3267,50 @@
     },
     "mediaReload": "O acesso foi permitido, mas só funciona depois de recarregar — feche o Cord no Telegram e abra de novo",
     "refused": {
-      "TG_INIT_DATA": "Acesso não confirmado",
-      "TG_SESSION": "A sessão terminou",
-      "TG_NOT_MEMBER": "Só para membros da conversa",
-      "TG_NOT_ADMIN": "É preciso ser administrador",
-      "TG_PLACE_UNKNOWN": "Conversa não encontrada",
-      "TG_PLACE_GONE": "Conversa indisponível",
-      "TG_NO_MEETING": "A reunião não existe mais",
-      "TG_MEETING_GONE": "A reunião foi excluída",
-      "TG_ALREADY_BOUND": "A reunião já existe",
-      "TG_RATE_LIMIT": "Tentativas demais",
-      "TG_OFF": "O Cord no Telegram não responde",
+      "TG_INIT_DATA": {
+        "title": "Acesso não confirmado",
+        "body": "O Telegram não confirmou que foi você quem abriu o Cord. Feche e abra de novo pelo botão na conversa."
+      },
+      "TG_SESSION": {
+        "title": "A sessão terminou",
+        "body": "O Cord ficou aberto por tempo demais. Feche e abra de novo pelo botão na conversa."
+      },
+      "TG_NOT_MEMBER": {
+        "title": "Só para membros da conversa",
+        "body": "Entre na conversa, e o mesmo botão vai abrir a reunião."
+      },
+      "TG_NOT_ADMIN": {
+        "title": "É preciso ser administrador",
+        "body": "Quem cria a reunião da conversa é um administrador, e suas permissões parecem ter mudado. Atualize a tela."
+      },
+      "TG_PLACE_UNKNOWN": {
+        "title": "Conversa não encontrada",
+        "body": "O botão com que você abriu o Cord está desatualizado. Abra de novo pelo botão na conversa."
+      },
+      "TG_PLACE_GONE": {
+        "title": "O Cord não está mais nesta conversa",
+        "body": "Um administrador da conversa pode adicioná-lo de novo — aí um botão novo aparece nela."
+      },
+      "TG_NO_MEETING": {
+        "title": "A reunião não existe mais",
+        "body": "Ela foi tirada da conversa. Atualize a tela — um administrador pode criar outra."
+      },
+      "TG_MEETING_GONE": {
+        "title": "A reunião foi excluída",
+        "body": "Atualize a tela — um administrador da conversa pode criar outra."
+      },
+      "TG_ALREADY_BOUND": {
+        "title": "A reunião já existe",
+        "body": "Outro administrador acabou de criá-la. Entre nela."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Tentativas demais",
+        "body": "Espere um pouco e tente de novo."
+      },
+      "TG_OFF": {
+        "title": "O Cord no Telegram não responde",
+        "body": "Tente de novo em um minuto — se não der certo, volte mais tarde."
+      },
       "failed": "Não foi possível entrar na reunião"
     },
     "actions": {

@@ -3233,17 +3233,50 @@
     },
     "mediaReload": "Der Zugriff ist erlaubt, wirkt aber erst nach dem Neuladen – schließe Cord in Telegram und öffne es erneut",
     "refused": {
-      "TG_INIT_DATA": "Anmeldung nicht bestätigt",
-      "TG_SESSION": "Sitzung beendet",
-      "TG_NOT_MEMBER": "Nur für Chatmitglieder",
-      "TG_NOT_ADMIN": "Adminrechte nötig",
-      "TG_PLACE_UNKNOWN": "Chat nicht gefunden",
-      "TG_PLACE_GONE": "Chat nicht verfügbar",
-      "TG_NO_MEETING": "Das Meeting gibt es nicht mehr",
-      "TG_MEETING_GONE": "Das Meeting wurde gelöscht",
-      "TG_ALREADY_BOUND": "Das Meeting gibt es schon",
-      "TG_RATE_LIMIT": "Zu viele Versuche",
-      "TG_OFF": "Cord in Telegram antwortet nicht",
+      "TG_INIT_DATA": {
+        "title": "Anmeldung nicht bestätigt",
+        "body": "Telegram hat nicht bestätigt, dass du Cord geöffnet hast. Schließe es und öffne es erneut über die Schaltfläche im Chat."
+      },
+      "TG_SESSION": {
+        "title": "Sitzung beendet",
+        "body": "Cord war zu lange geöffnet. Schließe es und öffne es erneut über die Schaltfläche im Chat."
+      },
+      "TG_NOT_MEMBER": {
+        "title": "Nur für Chatmitglieder",
+        "body": "Tritt dem Chat bei – dann öffnet dieselbe Schaltfläche das Meeting."
+      },
+      "TG_NOT_ADMIN": {
+        "title": "Adminrechte nötig",
+        "body": "Das Meeting des Chats erstellt ein Admin, und deine Rechte haben sich offenbar geändert. Aktualisiere die Ansicht."
+      },
+      "TG_PLACE_UNKNOWN": {
+        "title": "Chat nicht gefunden",
+        "body": "Die Schaltfläche, mit der du Cord geöffnet hast, ist veraltet. Öffne es erneut über die Schaltfläche im Chat."
+      },
+      "TG_PLACE_GONE": {
+        "title": "Cord ist nicht mehr in diesem Chat",
+        "body": "Ein Admin des Chats kann es wieder hinzufügen – dann erscheint dort eine neue Schaltfläche."
+      },
+      "TG_NO_MEETING": {
+        "title": "Das Meeting gibt es nicht mehr",
+        "body": "Es wurde aus dem Chat entfernt. Aktualisiere die Ansicht – ein Admin kann ein neues erstellen."
+      },
+      "TG_MEETING_GONE": {
+        "title": "Das Meeting wurde gelöscht",
+        "body": "Aktualisiere die Ansicht – ein Admin des Chats kann ein neues erstellen."
+      },
+      "TG_ALREADY_BOUND": {
+        "title": "Das Meeting gibt es schon",
+        "body": "Ein anderer Admin hat es gerade erstellt. Tritt ihm bei."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Zu viele Versuche",
+        "body": "Warte kurz und versuch es noch einmal."
+      },
+      "TG_OFF": {
+        "title": "Cord in Telegram antwortet nicht",
+        "body": "Versuch es in einer Minute noch einmal – sonst später."
+      },
       "failed": "Beitritt zum Meeting fehlgeschlagen"
     },
     "actions": {

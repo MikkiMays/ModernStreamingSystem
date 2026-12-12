@@ -3267,17 +3267,50 @@
     },
     "mediaReload": "El acceso está concedido, pero funcionará tras recargar: cierra Cord en Telegram y ábrelo de nuevo",
     "refused": {
-      "TG_INIT_DATA": "Acceso no confirmado",
-      "TG_SESSION": "La sesión terminó",
-      "TG_NOT_MEMBER": "Solo para miembros del chat",
-      "TG_NOT_ADMIN": "Se necesitan permisos de administrador",
-      "TG_PLACE_UNKNOWN": "Chat no encontrado",
-      "TG_PLACE_GONE": "Chat no disponible",
-      "TG_NO_MEETING": "La reunión ya no existe",
-      "TG_MEETING_GONE": "La reunión se eliminó",
-      "TG_ALREADY_BOUND": "La reunión ya existe",
-      "TG_RATE_LIMIT": "Demasiados intentos",
-      "TG_OFF": "Cord en Telegram no responde",
+      "TG_INIT_DATA": {
+        "title": "Acceso no confirmado",
+        "body": "Telegram no confirmó que fuiste tú quien abrió Cord. Ciérralo y vuelve a abrirlo con el botón del chat."
+      },
+      "TG_SESSION": {
+        "title": "La sesión terminó",
+        "body": "Cord estuvo abierto demasiado tiempo. Ciérralo y vuelve a abrirlo con el botón del chat."
+      },
+      "TG_NOT_MEMBER": {
+        "title": "Solo para miembros del chat",
+        "body": "Únete al chat y el mismo botón abrirá la reunión."
+      },
+      "TG_NOT_ADMIN": {
+        "title": "Se necesitan permisos de administrador",
+        "body": "La reunión del chat la crea un administrador, y parece que tus permisos cambiaron. Actualiza la pantalla."
+      },
+      "TG_PLACE_UNKNOWN": {
+        "title": "Chat no encontrado",
+        "body": "El botón con el que abriste Cord está desactualizado. Vuelve a abrirlo con el botón del chat."
+      },
+      "TG_PLACE_GONE": {
+        "title": "Cord ya no está en este chat",
+        "body": "Un administrador del chat puede volver a añadirlo; entonces aparecerá un botón nuevo en el chat."
+      },
+      "TG_NO_MEETING": {
+        "title": "La reunión ya no existe",
+        "body": "La quitaron del chat. Actualiza la pantalla: un administrador puede crear otra."
+      },
+      "TG_MEETING_GONE": {
+        "title": "La reunión se eliminó",
+        "body": "Actualiza la pantalla: un administrador del chat puede crear otra."
+      },
+      "TG_ALREADY_BOUND": {
+        "title": "La reunión ya existe",
+        "body": "Otro administrador acaba de crearla. Únete a ella."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Demasiados intentos",
+        "body": "Espera un momento y vuelve a intentarlo."
+      },
+      "TG_OFF": {
+        "title": "Cord en Telegram no responde",
+        "body": "Vuelve a intentarlo en un minuto; si no funciona, entra más tarde."
+      },
       "failed": "No se pudo entrar a la reunión"
     },
     "actions": {

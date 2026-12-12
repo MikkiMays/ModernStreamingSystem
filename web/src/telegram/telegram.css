@@ -108,11 +108,13 @@
   letter-spacing: var(--tracking-tight);
   overflow-wrap: anywhere;
 }
+/* Пояснение — две-три строки по центру: последнее слово не остаётся на строке одно («встречу.»). */
 .tg-screen__card p {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-base);
   line-height: var(--leading-base);
+  text-wrap: pretty;
 }
 .tg-screen__actions {
   width: 100%;

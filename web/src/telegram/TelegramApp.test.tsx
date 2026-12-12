@@ -238,22 +238,87 @@ describe('Mini App: дверь беседы', () => {
 });
 
 describe('Mini App: отказы — экранами, не алертами', () => {
-  const cases: [code: string, status: number, title: string, action: string][] = [
-    ['TG_INIT_DATA', 401, 'Вход не подтверждён', 'Закрыть'],
-    ['TG_NOT_MEMBER', 403, 'Только для участников беседы', 'Закрыть'],
-    ['TG_PLACE_UNKNOWN', 404, 'Беседа не найдена', 'Закрыть'],
-    ['TG_PLACE_GONE', 410, 'Беседа недоступна', 'Закрыть'],
-    ['TG_RATE_LIMIT', 429, 'Слишком много попыток', 'Повторить'],
-    ['TG_OFF', 503, 'Cord в Telegram не отвечает', 'Повторить'],
+  /*
+    У отказа службы заголовок и пояснение — пара из каталога приложения: пояснение говорит, что делать дальше, а не
+    повторяет заголовок, и написано законченной фразой, как прочие экраны Mini App. Фраза службы (`detail`) — для
+    журнала и реестра ошибок; на экране она только у отказов, которых Mini App не знает (ядро, сеть).
+  */
+  const cases: [code: string, status: number, title: string, body: string, action: string][] = [
+    [
+      'TG_INIT_DATA',
+      401,
+      'Вход не подтверждён',
+      'Telegram не подтвердил, что Cord открыли вы. Закройте его и откройте снова кнопкой в беседе.',
+      'Закрыть',
+    ],
+    [
+      'TG_NOT_MEMBER',
+      403,
+      'Только для участников беседы',
+      'Вступите в беседу — и та же кнопка откроет встречу.',
+      'Закрыть',
+    ],
+    [
+      'TG_PLACE_UNKNOWN',
+      404,
+      'Беседа не найдена',
+      'Кнопка, которой открыли Cord, устарела. Откройте его заново кнопкой в беседе.',
+      'Закрыть',
+    ],
+    [
+      'TG_PLACE_GONE',
+      410,
+      'Cord больше не в этой беседе',
+      'Вернуть его может администратор беседы — тогда в ней появится новая кнопка.',
+      'Закрыть',
+    ],
+    ['TG_RATE_LIMIT', 429, 'Слишком много попыток', 'Подождите немного и повторите.', 'Повторить'],
+    [
+      'TG_OFF',
+      503,
+      'Cord в Telegram не отвечает',
+      'Повторите через минуту — если не поможет, загляните позже.',
+      'Повторить',
+    ],
   ];
-  it.each(cases)('%s (%i) при открытии — «%s»', async (code, status, title, action) => {
+  it.each(cases)('%s (%i) при открытии — «%s»', async (code, status, title, body, action) => {
     reply('session', () => refusal(code, status, 'Текст службы'));
     const tg = shell();
     render(<TelegramApp shell={tg} />);
     expect(await screen.findByRole('heading', { name: title })).toBeVisible();
-    expect(screen.getByText('Текст службы')).toBeVisible();
+    expect(screen.getByText(body)).toBeVisible();
+    expect(screen.queryByText('Текст службы')).toBeNull();
     expect(screen.getByRole('button', { name: action })).toBeVisible();
     expect(tg.calls).toContain('haptic:error');
+  });
+
+  it('на всех языках у отказа службы заголовок и пояснение разные, пояснение — законченная фраза', () => {
+    const catalogs = import.meta.glob<{ telegram: { refused: Record<string, unknown> } }>(
+      '../i18n/locales/*.json',
+      { eager: true, import: 'default' },
+    );
+    expect(Object.keys(catalogs)).toHaveLength(8);
+    for (const [file, catalog] of Object.entries(catalogs))
+      for (const code of [
+        'TG_INIT_DATA',
+        'TG_SESSION',
+        'TG_NOT_MEMBER',
+        'TG_NOT_ADMIN',
+        'TG_PLACE_UNKNOWN',
+        'TG_PLACE_GONE',
+        'TG_NO_MEETING',
+        'TG_MEETING_GONE',
+        'TG_ALREADY_BOUND',
+        'TG_RATE_LIMIT',
+        'TG_OFF',
+      ]) {
+        const { title, body } = catalog.telegram.refused[code] as { title: string; body: string };
+        const where = `${file} ${code}`;
+        expect(title, where).toBeTruthy();
+        expect(title, where).not.toMatch(/[.。]$/);
+        expect(body, where).toMatch(/[.。]$/);
+        expect(body.toLowerCase(), where).not.toContain(title.toLowerCase());
+      }
   });
 
   it('повтор после «Слишком много попыток» снова спрашивает службу', async () => {
@@ -265,17 +330,37 @@ describe('Mini App: отказы — экранами, не алертами', (
     await screen.findByText(`встреча ${ROOM}`);
   });
 
-  const atEnter: [code: string, status: number, title: string, action: string][] = [
-    ['TG_NO_MEETING', 404, 'Встречи уже нет', 'Обновить'],
-    ['TG_MEETING_GONE', 410, 'Встречу удалили', 'Обновить'],
-    ['TG_NOT_MEMBER', 403, 'Только для участников беседы', 'Закрыть'],
-    ['ROOM_FULL', 409, 'Не удалось войти во встречу', 'Повторить'],
+  const atEnter: [code: string, status: number, title: string, body: string, action: string][] = [
+    [
+      'TG_NO_MEETING',
+      404,
+      'Встречи уже нет',
+      'Её сняли с беседы. Обновите экран — администратор может создать новую.',
+      'Обновить',
+    ],
+    [
+      'TG_MEETING_GONE',
+      410,
+      'Встречу удалили',
+      'Обновите экран — администратор беседы может создать новую.',
+      'Обновить',
+    ],
+    [
+      'TG_NOT_MEMBER',
+      403,
+      'Только для участников беседы',
+      'Вступите в беседу — и та же кнопка откроет встречу.',
+      'Закрыть',
+    ],
+    // Отказ ядра, которого Mini App не знает, — общий заголовок и слова самого отказа.
+    ['ROOM_FULL', 409, 'Не удалось войти во встречу', 'Текст отказа', 'Повторить'],
   ];
-  it.each(atEnter)('%s (%i) при входе — «%s»', async (code, status, title, action) => {
+  it.each(atEnter)('%s (%i) при входе — «%s»', async (code, status, title, body, action) => {
     reply('session', () => json(session()));
     reply('enter', () => refusal(code, status, 'Текст отказа'));
     render(<TelegramApp shell={shell()} />);
     expect(await screen.findByRole('heading', { name: title })).toBeVisible();
+    expect(screen.getByText(body)).toBeVisible();
     expect(screen.getByRole('button', { name: action })).toBeVisible();
     expect(fake.meetings).toHaveLength(0);
   });

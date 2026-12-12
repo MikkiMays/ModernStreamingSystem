@@ -3267,17 +3267,50 @@
     },
     "mediaReload": "L’accès est accordé, mais il ne fonctionnera qu’après un rechargement — fermez Cord dans Telegram et rouvrez-le",
     "refused": {
-      "TG_INIT_DATA": "Connexion non confirmée",
-      "TG_SESSION": "Session terminée",
-      "TG_NOT_MEMBER": "Réservé aux membres de la discussion",
-      "TG_NOT_ADMIN": "Droits d’administrateur requis",
-      "TG_PLACE_UNKNOWN": "Discussion introuvable",
-      "TG_PLACE_GONE": "Discussion indisponible",
-      "TG_NO_MEETING": "La réunion n’existe plus",
-      "TG_MEETING_GONE": "La réunion a été supprimée",
-      "TG_ALREADY_BOUND": "La réunion existe déjà",
-      "TG_RATE_LIMIT": "Trop de tentatives",
-      "TG_OFF": "Cord dans Telegram ne répond pas",
+      "TG_INIT_DATA": {
+        "title": "Connexion non confirmée",
+        "body": "Telegram n’a pas confirmé que c’est vous qui avez ouvert Cord. Fermez-le et rouvrez-le avec le bouton de la discussion."
+      },
+      "TG_SESSION": {
+        "title": "Session terminée",
+        "body": "Cord est resté ouvert trop longtemps. Fermez-le et rouvrez-le avec le bouton de la discussion."
+      },
+      "TG_NOT_MEMBER": {
+        "title": "Réservé aux membres de la discussion",
+        "body": "Rejoignez la discussion, et le même bouton ouvrira la réunion."
+      },
+      "TG_NOT_ADMIN": {
+        "title": "Droits d’administrateur requis",
+        "body": "La réunion de la discussion est créée par un administrateur, et vos droits semblent avoir changé. Actualisez l’écran."
+      },
+      "TG_PLACE_UNKNOWN": {
+        "title": "Discussion introuvable",
+        "body": "Le bouton avec lequel vous avez ouvert Cord est périmé. Rouvrez-le avec le bouton de la discussion."
+      },
+      "TG_PLACE_GONE": {
+        "title": "Cord n’est plus dans cette discussion",
+        "body": "Un administrateur de la discussion peut le rajouter — un nouveau bouton y apparaîtra alors."
+      },
+      "TG_NO_MEETING": {
+        "title": "La réunion n’existe plus",
+        "body": "Elle a été retirée de la discussion. Actualisez l’écran — un administrateur peut en créer une nouvelle."
+      },
+      "TG_MEETING_GONE": {
+        "title": "La réunion a été supprimée",
+        "body": "Actualisez l’écran — un administrateur de la discussion peut en créer une nouvelle."
+      },
+      "TG_ALREADY_BOUND": {
+        "title": "La réunion existe déjà",
+        "body": "Un autre administrateur vient de la créer. Rejoignez-la."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Trop de tentatives",
+        "body": "Patientez un instant et réessayez."
+      },
+      "TG_OFF": {
+        "title": "Cord dans Telegram ne répond pas",
+        "body": "Réessayez dans une minute — sinon, revenez plus tard."
+      },
       "failed": "Impossible de rejoindre la réunion"
     },
     "actions": {

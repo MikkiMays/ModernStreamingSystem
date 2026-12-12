@@ -56,9 +56,10 @@ const REFUSALS: Record<TelegramRefusal, { icon: ReactNode; way: Way }> = {
 const known = (code: string): code is TelegramRefusal => Object.hasOwn(REFUSALS, code);
 
 /**
- * Отказ — экраном, не алертом: свой заголовок у каждого отказа службы, текст — сам отказ на языке человека
- * (`failureText`: по-русски — фраза службы, на других — `errors.<код>`), и одно главное действие. Отказ ядра,
- * обрыв сети и прочее — общий заголовок и «Повторить».
+ * Отказ — экраном, не алертом: у каждого отказа службы своя пара из каталога — заголовок (что случилось) и пояснение
+ * (что делать дальше), законченной фразой, как прочие экраны Mini App, — и одно главное действие. Фраза службы остаётся
+ * журналу и реестру ошибок. Отказ ядра, обрыв сети и прочее — общий заголовок, сам отказ на языке человека (`message`:
+ * `failureText`) и «Повторить».
  */
 export function Refused({
   code,
@@ -75,7 +76,8 @@ export function Refused({
 }) {
   const { t } = useTranslation();
   const refusal = known(code) ? REFUSALS[code] : { icon: <TriangleAlert size={24} />, way: 'retry' as const };
-  const title = known(code) ? t(($) => $.telegram.refused[code]) : t(($) => $.telegram.refused.failed);
+  const title = known(code) ? t(($) => $.telegram.refused[code].title) : t(($) => $.telegram.refused.failed);
+  const body = known(code) ? t(($) => $.telegram.refused[code].body) : message;
   const close = (
     <Button
       variant={refusal.way === 'close' ? 'primary' : 'secondary'}
@@ -87,7 +89,7 @@ export function Refused({
     </Button>
   );
   return (
-    <Screen mark={<ScreenIcon>{refusal.icon}</ScreenIcon>} title={title} body={message}>
+    <Screen mark={<ScreenIcon>{refusal.icon}</ScreenIcon>} title={title} body={body}>
       {refusal.way === 'retry' && (
         <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={onRetry}>
           {t(($) => $.telegram.actions.retry)}
