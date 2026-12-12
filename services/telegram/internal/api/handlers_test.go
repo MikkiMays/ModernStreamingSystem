@@ -1127,3 +1127,103 @@ func scanOne(t *testing.T, address, sql string, arg any, dest any) {
 		t.Fatalf("%s: %v", sql, err)
 	}
 }
+
+// nameGate — фальшивое ядро, что не пускает имена из refused (как Names.person: NAME_RESERVED; пустое после чистки —
+// NAME_INVALID); прочие — как обычно.
+func nameGate(refused map[string]string) func(c coreCall) (int, string) {
+	return func(c coreCall) (int, string) {
+		name, _ := c.Body["name"].(string)
+		if code := refused[name]; code != "" {
+			return http.StatusBadRequest, `{"status":400,"code":"` + code + `","detail":"Такое имя занято"}`
+		}
+		return 0, ""
+	}
+}
+
+func TestSpareNameWhenCoreRefusesTelegramName(t *testing.T) {
+	// Ruling 17: имя из Telegram ядро не принимает («Cord» — слово Cord; одни невидимые знаки — пусто) — один повтор с
+	// запасным: @username, а без него — «Участник Telegram» / “Telegram member” по языку человека. Повтор — с новым
+	// commandId: тело другое, а прежний номер ядро не приняло.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	for _, c := range []struct {
+		name string
+		user map[string]any
+		want string
+	}{
+		{"зарезервированное, есть @username", map[string]any{"id": int64(8000000030), "first_name": "Cord",
+			"username": "cordfan", "language_code": "ru"}, "@cordfan"},
+		{"зарезервированное, без @username", map[string]any{"id": int64(8000000031), "first_name": "Cord",
+			"language_code": "ru"}, "Участник Telegram"},
+		{"невидимое, без @username, английский", map[string]any{"id": int64(8000000032), "first_name": "\u200b",
+			"language_code": "en"}, "Telegram member"},
+	} {
+		w.tg.set(c.user["id"].(int64), "member")
+		token, _ := w.open(c.user, w.place.ID)
+		w.core.respond(nameGate(map[string]string{"Cord": "NAME_RESERVED", "\u200b": "NAME_INVALID"}))
+		a := w.request("app/enter", token, "{}", true)
+		if a.status != http.StatusOK {
+			t.Fatalf("%s: %d %s", c.name, a.status, a.raw)
+		}
+		calls := w.core.take()
+		if len(calls) != 2 {
+			t.Fatalf("%s: запросов к ядру %d, ждали 2", c.name, len(calls))
+		}
+		if got := calls[1].Body["name"]; got != c.want {
+			t.Fatalf("%s: запасное имя %q, ждали %q", c.name, got, c.want)
+		}
+		first, _ := calls[0].Body["commandId"].(string)
+		second, _ := calls[1].Body["commandId"].(string)
+		if first == second || !uuidFormat.MatchString(second) {
+			t.Fatalf("%s: commandId повтора %q (первый %q) — нужен новый", c.name, second, first)
+		}
+		if calls[0].Body["identity"] != calls[1].Body["identity"] || calls[1].Body["admit"] != true {
+			t.Fatalf("%s: повтор — не тот же вход: %s", c.name, calls[1].Raw)
+		}
+		wantHeaders(t, calls[1].Header)
+	}
+
+	// Запасное ядро тоже не принимает — отказ ядра как есть, и больше попыток нет.
+	user := map[string]any{"id": 8000000033, "first_name": "Cord", "username": "cord_admin"}
+	w.tg.set(8000000033, "member")
+	token, _ := w.open(user, w.place.ID)
+	w.core.respond(nameGate(map[string]string{"Cord": "NAME_RESERVED", "@cord_admin": "NAME_RESERVED"}))
+	a := w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusBadRequest || a.code() != "NAME_RESERVED" {
+		t.Fatalf("запасное отвергнуто: %d %s", a.status, a.raw)
+	}
+	if n := len(w.core.take()); n != 2 {
+		t.Fatalf("запросов к ядру %d, ждали 2", n)
+	}
+	// Прочие отказы 400 — без запасного имени.
+	w.core.respond(func(coreCall) (int, string) {
+		return http.StatusBadRequest, `{"status":400,"code":"INVALID_REQUEST","detail":"Проверьте введённое"}`
+	})
+	if a := w.request("app/enter", token, "{}", true); a.code() != "INVALID_REQUEST" {
+		t.Fatalf("прочий отказ: %d %s", a.status, a.raw)
+	}
+	if n := len(w.core.take()); n != 1 {
+		t.Fatalf("на прочий отказ запросов %d, ждали 1", n)
+	}
+}
+
+func TestSpareNameOnCreate(t *testing.T) {
+	// Админ с именем, которое ядро не принимает, создаёт встречу запасным именем; название и привязка — прежние.
+	w := newWorld(t)
+	user := map[string]any{"id": 8000000034, "first_name": "Support", "username": "helper", "language_code": "en"}
+	w.tg.set(8000000034, "administrator")
+	token, _ := w.open(user, w.place.ID)
+	w.core.respond(nameGate(map[string]string{"Support": "NAME_RESERVED"}))
+	a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true)
+	if a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 2 || calls[1].Path != "/internal/telegram/rooms" || calls[1].Body["name"] != "@helper" ||
+		calls[1].Body["title"] != "Планёрка" || calls[0].Body["commandId"] == calls[1].Body["commandId"] {
+		t.Fatalf("запросы к ядру: %+v", calls)
+	}
+	if b, found, _ := w.st.ActiveBinding(t.Context(), w.place.ID); !found || b.RoomID != newRoomID {
+		t.Fatalf("привязка %+v, %v", b, found)
+	}
+}

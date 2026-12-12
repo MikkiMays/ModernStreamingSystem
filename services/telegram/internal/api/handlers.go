@@ -25,6 +25,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 )
@@ -166,7 +167,8 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 
 // enter — `POST app/enter` `{leave?}`: человек беседы входит во встречу места. Членство — из кэша (5 мин); встречи нет
 // — TG_NO_MEETING; ядро впускает личность сразу (`admit`: членство — допуск), ответ ядра (Admission) — браузеру как
-// есть. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие отказы
+// есть. Имя из Telegram ядро не приняло — один повтор с запасным (spareName) и новым commandId: тело другое, а
+// отвергнутый вход ядро не запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие отказы
 // ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти сюда» — повтор с leave).
 func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "enter"
@@ -216,8 +218,13 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 	defer cancel()
 	request := enterRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
 		Name: participantName(person.FirstName, person.LastName), Leave: body.Leave, Admit: true}
-	raw, err := a.toCore(work, b, address, http.MethodPost,
-		"/internal/telegram/rooms/"+url.PathEscape(binding.RoomID)+"/enter", request)
+	path := "/internal/telegram/rooms/" + url.PathEscape(binding.RoomID) + "/enter"
+	raw, err := a.toCore(work, b, address, http.MethodPost, path, request)
+	if nameRefused(err) {
+		a.log.Info("Mini App: ядро не приняло имя — запасное", "action", action, "place", place.ID)
+		request.CommandID, request.Name = newCommandID(), spareName(person)
+		raw, err = a.toCore(work, b, address, http.MethodPost, path, request)
+	}
 	var refusal *core.Error
 	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "ROOM_NOT_FOUND" {
 		a.meetingGone(w, work, b, action, binding)
@@ -308,6 +315,11 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 	request := createRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
 		Title: title, Name: participantName(person.FirstName, person.LastName), Leave: body.Leave}
 	raw, err := a.toCore(work, b, address, http.MethodPost, "/internal/telegram/rooms", request)
+	if nameRefused(err) {
+		a.log.Info("Mini App: ядро не приняло имя — запасное", "action", action, "place", place.ID)
+		request.CommandID, request.Name = newCommandID(), spareName(person)
+		raw, err = a.toCore(work, b, address, http.MethodPost, "/internal/telegram/rooms", request)
+	}
 	if err != nil {
 		a.coreRefused(w, action, place.ID, err)
 		return
@@ -438,6 +450,30 @@ func (a *API) toCore(ctx context.Context, b *Backend, address, method, path stri
 	raw = nil
 	err = b.Core.DoWith(ctx, method, path, headers, body, &raw)
 	return raw, err
+}
+
+// nameRefused — ядро не приняло имя участника (`Names.person`): в нём слово, которым участника звать нельзя («Cord»,
+// «Admin», «Support»… — NAME_RESERVED), или после чистки невидимых знаков оно пусто (NAME_INVALID). Имя в Telegram
+// человек выбрал сам, и без запасного он не вошёл бы во встречу своей беседы вовсе.
+func nameRefused(err error) bool {
+	var refusal *core.Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest &&
+		(refusal.Code == "NAME_RESERVED" || refusal.Code == "NAME_INVALID")
+}
+
+// spareName — запасное имя человека во встрече (Ruling 17), когда ядро не приняло имя из Telegram: @username, если он
+// есть и целиком укладывается в nameMax; иначе «Участник Telegram» / “Telegram member” по языку человека (неизвестный
+// — английский, как у роутера). Повтор с ним — один: запасное тоже не принято — отказ ядра как есть.
+func spareName(person store.Person) string {
+	if person.Username != "" {
+		if name := "@" + person.Username; clip(name, nameMax) == name {
+			return name
+		}
+	}
+	if lang.Russian(person.LanguageCode, false) {
+		return "Участник Telegram"
+	}
+	return "Telegram member"
 }
 
 // uncertain — ядро не ответило по существу: не дошло, не успело, прокси перед ним ответил 5xx без отказа ядра, ядро
