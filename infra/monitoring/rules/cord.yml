@@ -82,8 +82,10 @@ groups:
         labels: { severity: page }
         annotations: { summary: 'Проверка «{{ $labels.name }}» не проходит десять минут' }
 
+      # Только свои имена (группа `снаружи`): Gatus пишет срок сертификата любого ответа HTTPS, а сертификаты YouTube,
+      # ivi и Яндекса за выходами (группа `выходы`) — не наши, и будить из-за них некого.
       - alert: CertificateExpiresSoon
-        expr: min by (name) (gatus_results_certificate_expiration_seconds) < 14 * 86400
+        expr: min by (name) (gatus_results_certificate_expiration_seconds{group="снаружи"}) < 14 * 86400
         for: 1h
         labels: { severity: warn }
         annotations: { summary: 'Сертификат «{{ $labels.name }}» истекает меньше чем через 14 дней' }
