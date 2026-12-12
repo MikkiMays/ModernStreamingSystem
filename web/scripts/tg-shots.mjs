@@ -13,11 +13,15 @@
 // «Вернуться во встречу». Язык интерфейса — из Telegram (`language_code`): кадр `not-member-en` — Telegram
 // по-английски на русском устройстве. Плюс «откройте из Telegram» вне его. Рядом — report.json: переполнение по
 // ширине у каждого кадра (цель — 0).
+// Шаг 3.1: адрес с `tgWebAppData` без моста Telegram (SEC-009) — «откройте из Telegram»; «Cord не видит участников
+// беседы» (M3); тема без имени (L1); отказ ядра при создании — назад к полю (L8); конец входа во встречу беседы
+// (`403 TELEGRAM_ONLY`). Четвёртый аргумент — только эти сцены, через запятую.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
 const base = process.argv[2] ?? 'http://127.0.0.1:4317';
 const out = process.argv[3] ?? '../backlog/screens/telegram/after';
+const only = process.argv[4]?.split(',').filter(Boolean) ?? null;
 mkdirSync(out, { recursive: true });
 
 const NIGHT = {
@@ -79,7 +83,12 @@ const bridge = () => {
 // Ответы службы Telegram — те же формы, что у `services/telegram/internal/api`.
 const ROOM = '0b7c2f1e-5d4a-4c3b-9a8e-7f6d5c4b3a21';
 const OTHER = '1c8d3e2f-6e5b-4d4c-8b9f-8e7d6c5b4a32';
-const topic = { id: 'pAAAAAAAAAAAAAAAAAAAAAA', chatTitle: 'ДОТА: вечерний состав', topicName: 'Север' };
+const topic = {
+  id: 'pAAAAAAAAAAAAAAAAAAAAAA',
+  chatTitle: 'ДОТА: вечерний состав',
+  topicName: 'Север',
+  topic: true,
+};
 const welcome = (extra = {}) => ({
   session: 'session-token',
   user: { name: 'Иван', language: 'ru' },
@@ -128,6 +137,8 @@ const admission = {
 const SCENES = {
   // Мимо Telegram — объяснение и дорога в Cord.
   outside: { telegram: false },
+  // Ссылка с `tgWebAppData` в обычном браузере (SEC-009): параметры запуска есть, моста нет — то же объяснение.
+  'outside-address': { telegram: 'address' },
   // Открыт из лички бота: встречи живут в беседах.
   lobby: { session: () => ({ json: welcome({ place: null, role: null }) }) },
   // Админ темы без встречи: название по теме и «Создать встречу».
@@ -137,9 +148,32 @@ const SCENES = {
     session: () => ({
       json: welcome({
         role: 'admin',
-        place: { ...topic, chatTitle: '🎮 Игры по пятницам', topicName: null },
+        place: { ...topic, chatTitle: '🎮 Игры по пятницам', topicName: null, topic: false },
       }),
     }),
+  },
+  // Админ темы, имени которой служба не знает (L1): «У этой темы…», беседа — под кружком.
+  'create-topic-unnamed': {
+    session: () => ({ json: welcome({ role: 'admin', place: { ...topic, topicName: null } }) }),
+  },
+  // Ядро не приняло название (L8): назад к полю — введённое название и отказ под ним.
+  'create-refused': {
+    session: () => ({ json: welcome({ role: 'admin' }) }),
+    create: () => refusal(400, 'TITLE_INVALID', 'Введите название встречи'),
+    act: async (page) => {
+      await page.getByRole('textbox').fill('Север: разбор');
+      await page.getByRole('button', { name: 'Создать встречу' }).click();
+      await page.getByRole('alert').waitFor({ timeout: 15000 });
+    },
+  },
+  // Бот не админ, участников беседы ему не видно (M3).
+  'bot-not-admin': {
+    session: () =>
+      refusal(
+        403,
+        'TG_BOT_NOT_ADMIN',
+        'Cord не видит участников беседы. Сделайте Cord администратором беседы',
+      ),
   },
   // Участник без встречи.
   empty: { session: () => ({ json: welcome() }) },
@@ -183,24 +217,44 @@ const SCENES = {
     room: () => refusal(410, 'SESSION_ENDED', 'Вход во встречу закончился. Войдите снова'),
     wait: '.ended-stage',
   },
+  // Встреча беседы, а человек больше не сидит в ней (телефон спал дольше окна восстановления): ядро отвечает
+  // `403 TELEGRAM_ONLY` — «Вход во встречу закончился», а не фраза про Telegram.
+  'ended-telegram': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    room: () => refusal(403, 'TELEGRAM_ONLY', 'Эта встреча открывается из беседы Telegram'),
+    wait: '.ended-stage',
+  },
 };
 
 const report = [];
 
-async function shot(browser, name, scene, theme) {
+async function shot(browser, name, scene, theme, scheme = 'dark') {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,
     locale: 'ru-RU',
+    colorScheme: scheme,
   });
   const page = await context.newPage();
-  if (scene.telegram !== false) await page.addInitScript(bridge);
+  if (scene.telegram === undefined) await page.addInitScript(bridge);
   const answer = async (route, make) => {
     const { status = 200, json } = make();
     await route.fulfill({ status, json, headers: { 'Content-Type': 'application/json' } });
   };
   await page.route('**/api/v1/telegram/app/session', (route) => answer(route, scene.session));
+  await page.route('**/api/v1/telegram/app/place', (route) => answer(route, scene.place ?? scene.session));
   await page.route('**/api/v1/telegram/app/enter', (route) => answer(route, scene.enter));
+  await page.route('**/api/v1/telegram/app/places/current/meeting', (route) =>
+    answer(route, scene.create ?? scene.enter),
+  );
+  // Запросы к службе — по порядку (сцена `outside-address` проверяет, что их нет вовсе). Маршрут, поставленный
+  // последним, Playwright спрашивает первым: этот записывает запрос и отдаёт его ответам выше.
+  const service = [];
+  await page.route('**/api/v1/telegram/app/**', (route) => {
+    service.push(new URL(route.request().url()).pathname);
+    return route.fallback();
+  });
   await page.route('**/api/v1/capabilities', (route) => route.fulfill({ json: {} }));
   await page.route(/\/api\/v1\/(t|client-errors)$/, (route) => route.fulfill({ status: 204 }));
   // Ядро встречи: снимок — как при входе (или отказ — конец встречи), команды — подтверждаются, медиа ждёт.
@@ -210,12 +264,13 @@ async function shot(browser, name, scene, theme) {
   await page.route(/\/api\/v1\/rooms\/[^/]+\/commands$/, (route) => route.fulfill({ json: { sequence: 3 } }));
   await page.route(/\/api\/v1\/rooms\/[^/]+\/media\/token$/, () => {});
   await page.routeWebSocket(/\/api\/v1\/events/, () => {});
-  await page.goto(`${base}/tg.html${scene.telegram === false ? '' : hash(theme, scene.language)}`);
+  await page.goto(`${base}/tg.html${scene.telegram === false ? '' : hash(theme ?? NIGHT, scene.language)}`);
   await page.locator('#cord-boot').waitFor({ state: 'detached', timeout: 15000 });
   await page
     .locator(scene.wait ?? 'h1')
     .first()
     .waitFor({ timeout: 15000 });
+  if (scene.act) await scene.act(page);
   await page.waitForTimeout(scene.room ? 2600 : 500);
   if (scene.wait) await page.locator(scene.wait).first().waitFor({ timeout: 15000 });
   await page.screenshot({ path: `${out}/${name}.png` });
@@ -224,23 +279,30 @@ async function shot(browser, name, scene, theme) {
   );
   const profile = await page.evaluate(() => localStorage.getItem('cord:profile:v1'));
   const events = await page.evaluate(() => window.__tgEvents ?? []);
-  report.push({ name, overflow, profile: profile !== null });
+  // Без моста Telegram Mini App не запускается: ни SDK, ни запросов к службе.
+  const leaked = scene.telegram === 'address' && service.length > 0;
+  report.push({ name, overflow, profile: profile !== null, ...(leaked ? { service } : {}) });
   console.log(
-    `${name}: переполнение ${overflow}px, профиль устройства ${profile === null ? 'нет' : 'ЕСТЬ'}, Telegram: ${[...new Set(events)].join(' ')}`,
+    `${name}: переполнение ${overflow}px, профиль устройства ${profile === null ? 'нет' : 'ЕСТЬ'}, Telegram: ${[...new Set(events)].join(' ')}, служба: ${service.join(' ') || 'нет'}`,
   );
   await context.close();
 }
 
 const browser = await chromium.launch();
-await shot(browser, 'tg-outside-390', SCENES.outside);
 for (const [scene, setup] of Object.entries(SCENES)) {
-  if (setup.telegram === false) continue;
+  if (only && !only.includes(scene)) continue;
+  // Вне Telegram темы Telegram нет: ночь и день — темой устройства.
+  if (setup.telegram !== undefined) {
+    await shot(browser, `tg-${scene}-night-390`, setup, undefined, 'dark');
+    await shot(browser, `tg-${scene}-day-390`, setup, undefined, 'light');
+    continue;
+  }
   await shot(browser, `tg-${scene}-night-390`, setup, NIGHT);
   await shot(browser, `tg-${scene}-day-390`, setup, DAY);
 }
 await browser.close();
 writeFileSync(`${out}/report.json`, JSON.stringify(report, null, 2) + '\n');
-const bad = report.filter((row) => row.overflow > 0 || row.profile);
+const bad = report.filter((row) => row.overflow > 0 || row.profile || row.service);
 if (bad.length) {
   console.error('Плохие кадры:', bad);
   process.exitCode = 1;

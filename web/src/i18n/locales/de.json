@@ -644,6 +644,7 @@
     },
     "end": {
       "session": "Dein Zugang zum Meeting ist abgelaufen. Öffne die Einladung, um erneut beizutreten.",
+      "sessionTelegram": "Dein Zugang zum Meeting ist abgelaufen",
       "closed": "Das Meeting ist beendet",
       "maintenance": "Das Meeting wurde beendet: Die Wartung hat begonnen",
       "left": "Du hast das Meeting verlassen",
@@ -3207,8 +3208,8 @@
   },
   "telegram": {
     "outside": {
-      "title": "Öffne das Meeting aus Telegram",
-      "body": "Diese Seite öffnet sich über die Schaltfläche „Meeting öffnen“ im Chat, mit dem das Meeting verknüpft ist.",
+      "title": "Öffne Cord aus Telegram",
+      "body": "Diese Seite öffnet sich über die Schaltfläche „Open Cord“ in einem Telegram-Chat.",
       "home": "Cord öffnen"
     },
     "entering": "Meeting wird geöffnet",
@@ -3219,6 +3220,7 @@
     "create": {
       "titleChat": "Der Chat „{{name}}“ hat noch kein Meeting",
       "titleTopic": "Das Thema „{{name}}“ hat noch kein Meeting",
+      "titleTopicUnnamed": "Dieses Thema hat noch kein Meeting",
       "body": "Chatmitglieder treten über dieselbe Schaltfläche bei wie du.",
       "field": "Name des Meetings",
       "submit": "Meeting erstellen"
@@ -3248,6 +3250,10 @@
       "TG_NOT_ADMIN": {
         "title": "Adminrechte nötig",
         "body": "Das Meeting des Chats erstellt ein Admin, und deine Rechte haben sich offenbar geändert. Aktualisiere die Ansicht."
+      },
+      "TG_BOT_NOT_ADMIN": {
+        "title": "Cord sieht die Chatmitglieder nicht",
+        "body": "Bitte einen Admin des Chats, Cord zum Admin zu machen, und aktualisiere dann die Ansicht."
       },
       "TG_PLACE_UNKNOWN": {
         "title": "Chat nicht gefunden",
@@ -3482,6 +3488,7 @@
     "SUPPORT_TEXT": "Beschreib, was passiert ist — mindestens in einem Satz",
     "TELEGRAM_ONLY": "Dieses Meeting wird aus einem Telegram-Chat geöffnet",
     "TG_ALREADY_BOUND": "Dieser Chat hat schon ein Meeting",
+    "TG_BOT_NOT_ADMIN": "Cord sieht die Chatmitglieder nicht. Mach Cord zum Admin des Chats",
     "TG_INIT_DATA": "Telegram hat die Anmeldung nicht bestätigt. Öffne Cord noch einmal aus dem Chat",
     "TG_MEETING_GONE": "Das Meeting des Chats gibt es nicht mehr",
     "TG_NOT_ADMIN": "Das kann nur ein Admin des Chats",

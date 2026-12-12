@@ -120,3 +120,56 @@ it('пакет preview отдаётся встрече и не сбивает п
   expect(socket.onclose).toBeDefined();
   channel.dispose();
 });
+
+/*
+  Встреча беседы Telegram (шаг 3.1, SEC-001): ядро не пускает к ленте того, кто больше не сидит во встрече, — пакет
+  `error` с кодом `TELEGRAM_ONLY`, и сокет закрывается. Как `FORBIDDEN`: канал закрыт насовсем и говорит встрече,
+  почему; новых соединений нет — иначе спящий телефон стучался бы в закрытую дверь без конца.
+*/
+it('ошибка TELEGRAM_ONLY — канал закрыт, встреча узнаёт код, новых соединений нет', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('WebSocket', Socket);
+  const revoked = vi.fn();
+  const channel = new ControlChannel(
+    { admission: { roomId: 'room' }, credential: 'credential' } as RoomApi,
+    vi.fn(),
+    vi.fn(),
+    revoked,
+  );
+  channel.start();
+  const socket = Socket.all[0]!;
+  socket.onopen?.();
+  socket.receive({
+    type: 'error',
+    code: 'TELEGRAM_ONLY',
+    message: 'Эта встреча открывается из беседы Telegram',
+  });
+  expect(revoked).toHaveBeenCalledExactlyOnceWith('TELEGRAM_ONLY');
+  expect(channel.state.get()).toBe('closed');
+  expect(socket.close).toHaveBeenCalled();
+  // Ядро закрыло сокет следом — переподключения нет.
+  socket.onclose?.();
+  window.dispatchEvent(new Event('online'));
+  vi.advanceTimersByTime(60_000);
+  expect(Socket.all).toHaveLength(1);
+});
+
+it('FORBIDDEN — как прежде, с кодом; прочие ошибки канал не закрывают', () => {
+  vi.stubGlobal('WebSocket', Socket);
+  const revoked = vi.fn();
+  const channel = new ControlChannel(
+    { admission: { roomId: 'room' }, credential: 'credential' } as RoomApi,
+    vi.fn(),
+    vi.fn(),
+    revoked,
+  );
+  channel.start();
+  const socket = Socket.all[0]!;
+  socket.onopen?.();
+  socket.receive({ type: 'error', code: 'RATE_LIMITED', message: 'Слишком часто' });
+  expect(revoked).not.toHaveBeenCalled();
+  expect(channel.state.get()).not.toBe('closed');
+  socket.receive({ type: 'error', code: 'FORBIDDEN', message: 'Нет доступа' });
+  expect(revoked).toHaveBeenCalledExactlyOnceWith('FORBIDDEN');
+  expect(channel.state.get()).toBe('closed');
+});

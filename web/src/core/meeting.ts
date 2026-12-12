@@ -460,8 +460,19 @@ export class Meeting {
       )
       .catch(() => {});
   }
-  private resolveRevocation = () => {
-    void this.resolveEnd(t(($) => $.meeting.end.revoked));
+  /**
+   * Встреча беседы Telegram, а ядро отвечает `403 TELEGRAM_ONLY` (шаг 3.1, SEC-001): человек больше не сидит во
+   * встрече — телефон спал или связь пропала дольше окна восстановления, и ядро не даёт ему ни снимка, ни ленты. Это
+   * конец его входа, а не «встреча из Telegram» (он и так в Telegram): «Вход во встречу закончился», и «Вернуться во
+   * встречу» снова сажает его через службу. У обычной встречи — как прежде.
+   */
+  private lapsed(code: string | undefined): boolean {
+    return this.telegram && code === 'TELEGRAM_ONLY';
+  }
+  private resolveRevocation = (code: string) => {
+    void this.resolveEnd(
+      this.lapsed(code) ? t(($) => $.meeting.end.sessionTelegram) : t(($) => $.meeting.end.revoked),
+    );
   };
   private async resolveEnd(reason: string, leave = false) {
     if (this.disposed || this.ended.get()) return;
@@ -471,8 +482,10 @@ export class Meeting {
       const snapshot = await this.api.snapshot();
       if (this.disposed) return;
       if (snapshot.sequence >= this.snapshot.get().sequence) this.snapshot.set(snapshot);
-    } catch {
+    } catch (error) {
       /* A revoked credential cannot read history; keep the supplied reason. */
+      if (error instanceof ApiError && this.lapsed(error.code))
+        reason = t(($) => $.meeting.end.sessionTelegram);
     }
     this.end(reason);
     if (leave && !this.disposed)
@@ -543,7 +556,8 @@ export class Meeting {
           const snapshot = await this.api.snapshot();
           this.accept(snapshot, performance.now() - asked);
         } catch (error) {
-          if (error instanceof ApiError && [403, 404, 410].includes(error.status)) this.end(error.message);
+          if (error instanceof ApiError && [403, 404, 410].includes(error.status))
+            this.end(this.lapsed(error.code) ? t(($) => $.meeting.end.sessionTelegram) : error.message);
           else {
             // Не конец встречи — снимок устарел, его повторит таймер синхронизации (05.12.2026).
             this.stale = true;

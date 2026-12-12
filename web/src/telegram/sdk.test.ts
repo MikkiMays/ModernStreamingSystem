@@ -1,6 +1,6 @@
-import { emitEvent, mockTelegramEnv } from '@tma.js/sdk';
-import { afterEach, describe, expect, it } from 'vitest';
-import { startTelegram } from './sdk';
+import { emitEvent, mockTelegramEnv, retrieveRawInitData } from '@tma.js/sdk';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startTelegram, telegramBridge } from './sdk';
 
 const RAW =
   'auth_date=1760000000&hash=89d6079ad6762351f38c6dbbc41bb53048019256a9443988af7a48bcad16ba31' +
@@ -48,10 +48,41 @@ function launch(platform: string, data = RAW) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
+/** Параметры запуска — в адресе, как их кладёт Telegram (`#tgWebAppData=…`); моста при этом может и не быть. */
+function launchAddress() {
+  const hash = new URLSearchParams({
+    tgWebAppData: RAW,
+    tgWebAppVersion: '9.1',
+    tgWebAppPlatform: 'tdesktop',
+    tgWebAppThemeParams: JSON.stringify({ bg_color: '#ffffff', text_color: '#000000' }),
+  });
+  history.replaceState(null, '', `/tg#${hash.toString()}`);
+}
+
+/** Окно для проверки моста: только то, на что смотрит `telegramBridge`. */
+const fakeWindow = (extra: Record<string, unknown> = {}) => {
+  const win = { ...extra } as Record<string, unknown>;
+  win.parent ??= win;
+  return win as unknown as Window;
+};
+
+/** Свойства окна, которые тест подменяет (мост `external`, рамка), — как были у jsdom. */
+const ORIGINAL = Object.fromEntries(
+  (['external', 'parent', 'self'] as const).map((key) => [key, Object.getOwnPropertyDescriptor(window, key)]),
+);
+/** Подменить свойство окна на время теста (`afterEach` вернёт прежнее). */
+const replaceOnWindow = (key: keyof typeof ORIGINAL, value: unknown) =>
+  Object.defineProperty(window, key, { value, configurable: true });
+
 describe('запуск Mini App (sdk.ts)', () => {
   afterEach(() => {
     sessionStorage.clear();
     document.documentElement.removeAttribute('style');
+    history.replaceState(null, '', '/');
+    // Мост и рамка, подставленные тестом, — прочь: следующий тест начинает с обычного браузера.
+    delete (window as unknown as Record<string, unknown>).TelegramWebviewProxy;
+    for (const [key, descriptor] of Object.entries(ORIGINAL))
+      if (descriptor) Object.defineProperty(window, key, descriptor);
   });
 
   it('вне Telegram оболочки нет', () => {
@@ -111,5 +142,64 @@ describe('запуск Mini App (sdk.ts)', () => {
       ),
     );
     expect(startTelegram()?.language).toBe('en');
+  });
+
+  /*
+    SEC-009: параметры запуска — это просто адрес, их можно вставить в обычный браузер и войти чужим `initData`.
+    Настоящий клиент Telegram даёт мост — тот же, по которому его находит официальный `telegram-web-app.js`:
+    `TelegramWebviewProxy` (iOS, Android, macOS), `external.notify` (старые Desktop), рамка у Telegram Web.
+  */
+  it('initData в адресе, моста нет, страница не в рамке — оболочки нет', () => {
+    launchAddress();
+    // Параметры запуска читаются — прежде этого хватало для входа.
+    expect(retrieveRawInitData()).toBe(RAW);
+    expect(telegramBridge()).toBeNull();
+    // Стили SDK от прежних запусков этого файла — прочь (каждый `init()` ставит свой).
+    for (const style of document.querySelectorAll('#telegram-custom-styles')) style.remove();
+    expect(startTelegram()).toBeNull();
+    // SDK не запускался вовсе: `init()` не ставил своих стилей и не стучался в мост, которого нет.
+    expect(document.getElementById('telegram-custom-styles')).toBeNull();
+  });
+
+  it('мост приложения (TelegramWebviewProxy) — оболочка есть', () => {
+    launch('android');
+    expect(telegramBridge()).toBe('webview');
+    expect(startTelegram()?.initData).toBe(RAW);
+  });
+
+  it('external.notify — оболочка есть, и Telegram слышит её через этот мост', () => {
+    launchAddress();
+    const notify = vi.fn();
+    replaceOnWindow('external', { notify });
+    expect(telegramBridge()).toBe('external');
+    expect(startTelegram()?.platform).toBe('tdesktop');
+    const sent = notify.mock.calls.map(
+      ([raw]) => (JSON.parse(String(raw)) as { eventType: string }).eventType,
+    );
+    expect(sent).toContain('web_app_ready');
+  });
+
+  it('в рамке (Telegram Web) — оболочка есть, и Telegram слышит её через рамку', () => {
+    launchAddress();
+    // Страница в рамке: родитель — другое окно (у jsdom `top` не подменить — SDK узнаёт рамку по `self !== top`).
+    const parent = { postMessage: vi.fn() };
+    replaceOnWindow('parent', parent);
+    replaceOnWindow('self', parent);
+    expect(telegramBridge()).toBe('frame');
+    expect(startTelegram()?.initData).toBe(RAW);
+    const sent = parent.postMessage.mock.calls.map(
+      ([raw]) => (JSON.parse(String(raw)) as { eventType: string }).eventType,
+    );
+    expect(sent).toContain('web_app_ready');
+  });
+
+  it('мост — по виду, как у telegram-web-app.js: не функция — не мост', () => {
+    expect(telegramBridge(fakeWindow())).toBeNull();
+    expect(telegramBridge(fakeWindow({ TelegramWebviewProxy: { postEvent() {} } }))).toBe('webview');
+    expect(telegramBridge(fakeWindow({ TelegramWebviewProxy: { postEvent: 'нет' } }))).toBeNull();
+    expect(telegramBridge(fakeWindow({ external: { notify() {} } }))).toBe('external');
+    // У обычного браузера `window.external` есть, но без `notify`.
+    expect(telegramBridge(fakeWindow({ external: { AddSearchProvider() {} } }))).toBeNull();
+    expect(telegramBridge(fakeWindow({ parent: {} }))).toBe('frame');
   });
 });

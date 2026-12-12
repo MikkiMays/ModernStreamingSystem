@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   ArrowLeftRight,
   CloudOff,
+  EyeOff,
   Hourglass,
   LogIn,
   Lock,
@@ -24,6 +25,7 @@ export type TelegramRefusal =
   | 'TG_SESSION'
   | 'TG_NOT_MEMBER'
   | 'TG_NOT_ADMIN'
+  | 'TG_BOT_NOT_ADMIN'
   | 'TG_PLACE_UNKNOWN'
   | 'TG_PLACE_GONE'
   | 'TG_NO_MEETING'
@@ -44,6 +46,8 @@ const REFUSALS: Record<TelegramRefusal, { icon: ReactNode; way: Way }> = {
   TG_SESSION: { icon: <ShieldX size={24} />, way: 'close' },
   TG_NOT_MEMBER: { icon: <Lock size={24} />, way: 'close' },
   TG_NOT_ADMIN: { icon: <Lock size={24} />, way: 'reopen' },
+  // Бот не админ и участников беседы ему не видно (M3): сделают его администратором — «Обновить» и войти.
+  TG_BOT_NOT_ADMIN: { icon: <EyeOff size={24} />, way: 'reopen' },
   TG_PLACE_UNKNOWN: { icon: <MessageCircleOff size={24} />, way: 'close' },
   TG_PLACE_GONE: { icon: <MessageCircleOff size={24} />, way: 'close' },
   TG_NO_MEETING: { icon: <VideoOff size={24} />, way: 'reopen' },

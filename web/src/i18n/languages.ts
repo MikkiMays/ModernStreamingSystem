@@ -49,11 +49,27 @@ let hostLanguage: string | null = null;
 /**
  * Язык окружения — раньше языков браузера, но после выбора человека в Cord. Mini App Telegram называет здесь язык
  * человека в Telegram (`language_code` из параметров запуска): он чаще совпадает с тем, что человек ждёт увидеть,
- * чем язык устройства. Язык, на который Cord не переведён, пропускается — дальше, как прежде, языки браузера.
- * Пустое или `null` — окружение языка не называет.
+ * чем язык устройства. Пустое или `null` — окружение языка не называет.
  */
 export function setHostLanguage(tag: string | null | undefined) {
   hostLanguage = tag || null;
+}
+
+/**
+ * Языки, которые бот Cord в Telegram читает как русский (`services/telegram/internal/lang`): украинский, белорусский,
+ * казахский — по основному подтегу.
+ */
+const RUSSIAN_READERS = new Set(['ru', 'uk', 'be', 'kk']);
+
+/**
+ * Язык окружения → язык Cord по правилу бота (шаг 3.1, M2): переведённый — он; непереведённый — русский для
+ * `uk`, `be`, `kk`, иначе английский. Язык устройства тут не спрашивается: бот в беседе и Mini App не должны
+ * говорить с человеком на разных языках (Telegram по-турецки на русском телефоне — английский, как у бота).
+ */
+function hostChoice(tag: string): Language {
+  const match = matchLanguage(tag);
+  if (match && TRANSLATED.includes(match)) return match;
+  return RUSSIAN_READERS.has(tag.toLowerCase().split('-')[0]!) ? 'ru' : 'en';
 }
 
 function browserLanguages(): readonly string[] {
@@ -62,15 +78,16 @@ function browserLanguages(): readonly string[] {
 }
 
 /**
- * Выбор человека важнее языка окружения (`setHostLanguage`), тот — языка браузера (если на него уже переведено,
- * `TRANSLATED`); без всех — русский.
+ * Выбор человека важнее языка окружения (`setHostLanguage`, по правилу бота — {@link hostChoice}); окружение языка
+ * не назвало — язык браузера (если на него уже переведено, `TRANSLATED`); без всех — русский.
  */
 export function detectLanguage(
   saved: Language | null,
   browser: readonly string[] = browserLanguages(),
 ): Language {
   if (saved) return saved;
-  for (const tag of hostLanguage ? [hostLanguage, ...browser] : browser) {
+  if (hostLanguage) return hostChoice(hostLanguage);
+  for (const tag of browser) {
     const match = matchLanguage(tag);
     if (match && TRANSLATED.includes(match)) return match;
   }

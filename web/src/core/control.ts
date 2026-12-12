@@ -13,6 +13,12 @@ type Packet =
 
 /** Сколько ждать pong после знака сети, прежде чем счесть открытый сокет мёртвым. */
 export const PROBE_MS = 3000;
+/**
+ * Ошибки сокета, после которых соединяться снова незачем: пропуск отозван (`FORBIDDEN`), история ушла
+ * (`HISTORY_EXPIRED`), во встречу беседы Telegram человек больше не сидит (`TELEGRAM_ONLY`, шаг 3.1 — ядро и закроет
+ * сокет следом). Канал закрывается насовсем и говорит встрече код: что сказать человеку, решает она.
+ */
+const REVOKED = ['FORBIDDEN', 'HISTORY_EXPIRED', 'TELEGRAM_ONLY'];
 
 export class ControlChannel {
   /** Кадр превью чужого показа (R07): ставит встреча, иначе кадры просто пропускаются. */
@@ -34,7 +40,7 @@ export class ControlChannel {
     private api: RoomApi,
     private onSnapshot: (snapshot: Snapshot) => void,
     private onEvent: (event: RoomEvent, live: boolean) => void,
-    private onRevoked: () => void,
+    private onRevoked: (code: string) => void,
   ) {}
   start() {
     window.addEventListener('online', this.network);
@@ -143,9 +149,9 @@ export class ControlChannel {
             this.onPreview?.(packet.participantId, packet.image);
             break;
           case 'error':
-            if (['FORBIDDEN', 'HISTORY_EXPIRED'].includes(packet.code)) {
+            if (REVOKED.includes(packet.code)) {
               this.dispose();
-              this.onRevoked();
+              this.onRevoked(packet.code);
             }
             break;
         }

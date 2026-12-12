@@ -645,6 +645,7 @@
     },
     "end": {
       "session": "Seu acesso à reunião expirou. Abra o convite para entrar de novo.",
+      "sessionTelegram": "Seu acesso à reunião expirou",
       "closed": "A reunião foi encerrada",
       "maintenance": "A reunião terminou: a manutenção começou",
       "left": "Você saiu da reunião",
@@ -3241,8 +3242,8 @@
   },
   "telegram": {
     "outside": {
-      "title": "Abra a reunião pelo Telegram",
-      "body": "Esta página abre pelo botão “Abrir reunião” no chat ao qual a reunião está vinculada.",
+      "title": "Abra o Cord pelo Telegram",
+      "body": "Esta página abre pelo botão “Open Cord” em uma conversa do Telegram.",
       "home": "Abrir o Cord"
     },
     "entering": "Abrindo a reunião",
@@ -3253,6 +3254,7 @@
     "create": {
       "titleChat": "A conversa “{{name}}” ainda não tem reunião",
       "titleTopic": "O tópico “{{name}}” ainda não tem reunião",
+      "titleTopicUnnamed": "Este tópico ainda não tem reunião",
       "body": "Os membros da conversa vão entrar pelo mesmo botão que você usou.",
       "field": "Nome da reunião",
       "submit": "Criar reunião"
@@ -3282,6 +3284,10 @@
       "TG_NOT_ADMIN": {
         "title": "É preciso ser administrador",
         "body": "Quem cria a reunião da conversa é um administrador, e suas permissões parecem ter mudado. Atualize a tela."
+      },
+      "TG_BOT_NOT_ADMIN": {
+        "title": "O Cord não vê os membros da conversa",
+        "body": "Peça a um administrador da conversa para tornar o Cord administrador e atualize a tela."
       },
       "TG_PLACE_UNKNOWN": {
         "title": "Conversa não encontrada",
@@ -3516,6 +3522,7 @@
     "SUPPORT_TEXT": "Descreva o que aconteceu — pelo menos em uma frase",
     "TELEGRAM_ONLY": "Esta reunião é aberta a partir de uma conversa no Telegram",
     "TG_ALREADY_BOUND": "Esta conversa já tem uma reunião",
+    "TG_BOT_NOT_ADMIN": "O Cord não vê os membros da conversa. Torne o Cord administrador da conversa",
     "TG_INIT_DATA": "O Telegram não confirmou o acesso. Abra o Cord pela conversa de novo",
     "TG_MEETING_GONE": "A reunião da conversa não existe mais",
     "TG_NOT_ADMIN": "Só um administrador da conversa pode fazer isso",

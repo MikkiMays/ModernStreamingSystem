@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TelegramShell } from './sdk';
+import { startTelegram, type TelegramShell } from './sdk';
 
 /*
   Mini App Telegram, шаг 3: дверь беседы → `initData` службе → есть встреча — сразу в ней; нет — админ создаёт её
@@ -10,7 +10,7 @@ import type { TelegramShell } from './sdk';
 const ROOM = '11111111-2222-3333-4444-555555555555';
 const OTHER = '66666666-7777-4888-9999-000000000000';
 const INIT = 'auth_date=1&hash=x&start_param=pAAAA';
-const place = { id: 'pAAAA', chatTitle: 'ДОТА', topicName: 'Север' };
+const place = { id: 'pAAAA', chatTitle: 'ДОТА', topicName: 'Север', topic: true };
 const session = (extra: Record<string, unknown> = {}) => ({
   session: 'session-token',
   user: { name: 'Иван', language: 'ru' },
@@ -35,13 +35,14 @@ const refusal = (
   extra: Record<string, unknown> = {},
 ) => json({ code, detail, ...extra }, status);
 
-type Route = 'session' | 'enter' | 'create';
+type Route = 'session' | 'place' | 'enter' | 'create';
 const ROUTES: Record<string, Route> = {
   '/api/v1/telegram/app/session': 'session',
+  '/api/v1/telegram/app/place': 'place',
   '/api/v1/telegram/app/enter': 'enter',
   '/api/v1/telegram/app/places/current/meeting': 'create',
 };
-const answers: Record<Route, (() => Response)[]> = { session: [], enter: [], create: [] };
+const answers: Record<Route, (() => Response)[]> = { session: [], place: [], enter: [], create: [] };
 /** Запросы к службе — по порядку; `everything` — все запросы страницы (и возможности сервера — их спрашивают работы). */
 const asked: { route: Route; headers: Record<string, string>; body: unknown }[] = [];
 const everything: { url: string; headers: Record<string, string> }[] = [];
@@ -202,7 +203,7 @@ describe('Mini App: дверь беседы', () => {
 
   it('беседа без тем — заголовок по беседе; пустое название — его выберет служба', async () => {
     reply('session', () =>
-      json(session({ role: 'admin', meeting: null, place: { ...place, topicName: null } })),
+      json(session({ role: 'admin', meeting: null, place: { ...place, topicName: null, topic: false } })),
     );
     reply('create', () => json(admission()));
     render(<TelegramApp shell={shell()} />);
@@ -213,9 +214,9 @@ describe('Mini App: дверь беседы', () => {
     expect(asked[1]!.body).toEqual({});
   });
 
-  it('нет встречи, участник — «Встречи пока нет», создать нельзя; «Проверить снова» спрашивает службу', async () => {
+  it('нет встречи, участник — «Встречи пока нет», создать нельзя; «Проверить снова» спрашивает службу по сессии', async () => {
     reply('session', () => json(session({ meeting: null })));
-    reply('session', () => json(session()));
+    reply('place', () => json(session({ session: 'renewed-token' })));
     reply('enter', () => json(admission()));
     render(<TelegramApp shell={shell()} />);
     expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
@@ -223,7 +224,66 @@ describe('Mini App: дверь беседы', () => {
     expect(screen.queryByRole('button', { name: 'Создать встречу' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Проверить снова' }));
     await screen.findByText(`встреча ${ROOM}`);
-    expect(routes()).toEqual(['session', 'session', 'enter']);
+    // `initData` живёт час, а экран «Встречи пока нет» висит сколько угодно: «Проверить снова» — по сессии (M1).
+    expect(routes()).toEqual(['session', 'place', 'enter']);
+    expect(asked[1]!.headers.Authorization).toBe('Session session-token');
+    expect(asked[2]!.headers.Authorization).toBe('Session renewed-token');
+  });
+
+  it('тема без имени — «У этой темы пока нет встречи», беседа — под знаком места', async () => {
+    reply('session', () =>
+      json(session({ role: 'admin', meeting: null, place: { ...place, topicName: null, topic: true } })),
+    );
+    render(<TelegramApp shell={shell()} />);
+    expect(await screen.findByRole('heading', { name: 'У этой темы пока нет встречи' })).toBeVisible();
+    expect(screen.getByText('ДОТА')).toBeVisible();
+    expect(screen.getByRole('textbox', { name: 'Название встречи' })).toHaveValue('ДОТА');
+  });
+
+  it('отказ ядра при создании (400 TITLE_INVALID) — назад к полю: введённое название и текст отказа под ним', async () => {
+    reply('session', () => json(session({ role: 'admin', meeting: null })));
+    reply('create', () => refusal('TITLE_INVALID', 400, 'Введите название встречи'));
+    reply('create', () => json(admission()));
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    const title = await screen.findByRole('textbox', { name: 'Название встречи' });
+    fireEvent.change(title, { target: { value: 'Север 🙂' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Создать встречу' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Введите название встречи');
+    expect(screen.getByRole('heading', { name: 'У темы «Север» пока нет встречи' })).toBeVisible();
+    expect(screen.getByRole('textbox', { name: 'Название встречи' })).toHaveValue('Север 🙂');
+    // Не «Повторить» с тем же названием по кругу (L8): человек правит поле, и отказ уходит вместе с прежним текстом.
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+    expect(tg.calls).toContain('haptic:error');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Название встречи' }), {
+      target: { value: 'Север' },
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Создать встречу' }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(asked.map((request) => request.body)).toEqual([
+      undefined,
+      { title: 'Север 🙂' },
+      { title: 'Север' },
+    ]);
+  });
+
+  /*
+    К полю возвращает только отказ самого названия и прочие отказы ядра 4xx: отказ службы (`TG_*`) — свой экран, «вы
+    уже в другой встрече» — свой выбор, «слишком часто» (429) и сбой (5xx, сеть) — «Повторить» то же самое.
+  */
+  const atCreate: [code: string, status: number, title: string][] = [
+    ['SESSION_LIMIT', 429, 'Не удалось войти во встречу'],
+    ['INTERNAL_ERROR', 500, 'Не удалось войти во встречу'],
+    ['TG_NOT_ADMIN', 403, 'Нужны права администратора'],
+  ];
+  it.each(atCreate)('%s (%i) при создании — экран отказа «%s», а не поле', async (code, status, title) => {
+    reply('session', () => json(session({ role: 'admin', meeting: null })));
+    reply('create', () => refusal(code, status, 'Текст отказа'));
+    render(<TelegramApp shell={shell()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать встречу' }));
+    expect(await screen.findByRole('heading', { name: title })).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 
   it('открыт не из беседы — «Откройте Cord из беседы» и «Закрыть»', async () => {
@@ -272,6 +332,13 @@ describe('Mini App: отказы — экранами, не алертами', (
       'Вернуть его может администратор беседы — тогда в ней появится новая кнопка.',
       'Закрыть',
     ],
+    [
+      'TG_BOT_NOT_ADMIN',
+      403,
+      'Cord не видит участников беседы',
+      'Попросите администратора беседы сделать Cord администратором и обновите экран.',
+      'Обновить',
+    ],
     ['TG_RATE_LIMIT', 429, 'Слишком много попыток', 'Подождите немного и повторите.', 'Повторить'],
     [
       'TG_OFF',
@@ -304,6 +371,7 @@ describe('Mini App: отказы — экранами, не алертами', (
         'TG_SESSION',
         'TG_NOT_MEMBER',
         'TG_NOT_ADMIN',
+        'TG_BOT_NOT_ADMIN',
         'TG_PLACE_UNKNOWN',
         'TG_PLACE_GONE',
         'TG_NO_MEETING',
@@ -319,6 +387,28 @@ describe('Mini App: отказы — экранами, не алертами', (
         expect(body, where).toMatch(/[.。]$/);
         expect(body.toLowerCase(), where).not.toContain(title.toLowerCase());
       }
+  });
+
+  it('«Обновить» после «Cord не видит участников беседы» — снова к службе: Cord уже администратор, встреча открыта', async () => {
+    reply('session', () => refusal('TG_BOT_NOT_ADMIN', 403));
+    reply('session', () => json(session()));
+    reply('enter', () => json(admission()));
+    render(<TelegramApp shell={shell()} />);
+    expect(await screen.findByRole('heading', { name: 'Cord не видит участников беседы' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(routes()).toEqual(['session', 'session', 'enter']);
+  });
+
+  it('TG_BOT_NOT_ADMIN при входе (сессия есть) — тот же экран; «Обновить» — по сессии', async () => {
+    reply('session', () => json(session()));
+    reply('enter', () => refusal('TG_BOT_NOT_ADMIN', 403));
+    reply('place', () => json(session({ meeting: null })));
+    render(<TelegramApp shell={shell()} />);
+    expect(await screen.findByRole('heading', { name: 'Cord не видит участников беседы' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
+    expect(routes()).toEqual(['session', 'enter', 'place']);
   });
 
   it('повтор после «Слишком много попыток» снова спрашивает службу', async () => {
@@ -368,7 +458,7 @@ describe('Mini App: отказы — экранами, не алертами', (
   it('«Обновить» после удалённой встречи — заново к службе: админ видит «Создать встречу»', async () => {
     reply('session', () => json(session({ role: 'admin' })));
     reply('enter', () => refusal('TG_MEETING_GONE', 410));
-    reply('session', () => json(session({ role: 'admin', meeting: null })));
+    reply('place', () => json(session({ role: 'admin', meeting: null })));
     render(<TelegramApp shell={shell()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Обновить' }));
     expect(await screen.findByRole('button', { name: 'Создать встречу' })).toBeVisible();
@@ -377,14 +467,14 @@ describe('Mini App: отказы — экранами, не алертами', (
   it('встречу уже создал другой админ (TG_ALREADY_BOUND) — «Войти во встречу» входит в неё', async () => {
     reply('session', () => json(session({ role: 'admin', meeting: null })));
     reply('create', () => refusal('TG_ALREADY_BOUND', 409));
-    reply('session', () => json(session({ role: 'admin' })));
+    reply('place', () => json(session({ role: 'admin' })));
     reply('enter', () => json(admission()));
     render(<TelegramApp shell={shell()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Создать встречу' }));
     expect(await screen.findByRole('heading', { name: 'Встречу уже создали' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Войти во встречу' }));
     await screen.findByText(`встреча ${ROOM}`);
-    expect(routes()).toEqual(['session', 'create', 'session', 'enter']);
+    expect(routes()).toEqual(['session', 'create', 'place', 'enter']);
   });
 
   it('уже в другой встрече — «Выйти оттуда и войти сюда» повторяет вход с leave', async () => {
@@ -481,10 +571,33 @@ describe('Mini App: возврат во встречу', () => {
 });
 
 describe('Mini App вне Telegram', () => {
+  afterEach(() => history.replaceState(null, '', '/'));
+
   it('объяснение и дорога в Cord, без запросов', () => {
     render(<TelegramApp shell={null} />);
-    expect(screen.getByRole('heading', { name: 'Откройте встречу из Telegram' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Откройте Cord из Telegram' })).toBeVisible();
+    // Кнопку называет так же, как дверь в беседе (L5).
+    expect(
+      screen.getByText('Эта страница открывается кнопкой «Открыть Cord» в беседе Telegram.'),
+    ).toBeVisible();
     expect(screen.getByRole('link', { name: 'Открыть Cord' })).toHaveAttribute('href', '/');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  /*
+    SEC-009: ссылка `…/tg#tgWebAppData=<чужой initData>` в обычном браузере входила бы во встречу под чужим именем.
+    Без моста клиента Telegram Mini App не запускается вовсе: ни SDK, ни службы.
+  */
+  it('адрес с tgWebAppData в обычном браузере — «Откройте Cord из Telegram», запросов к службе нет', async () => {
+    const hash = new URLSearchParams({
+      tgWebAppData: INIT + '&user=%7B%22id%22%3A5%7D',
+      tgWebAppVersion: '9.1',
+      tgWebAppPlatform: 'ios',
+    });
+    history.replaceState(null, '', `/tg#${hash.toString()}`);
+    render(<TelegramApp shell={startTelegram()} />);
+    expect(screen.getByRole('heading', { name: 'Откройте Cord из Telegram' })).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

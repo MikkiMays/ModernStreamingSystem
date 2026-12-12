@@ -645,6 +645,7 @@
     },
     "end": {
       "session": "Votre accès à la réunion a expiré. Ouvrez l'invitation pour revenir.",
+      "sessionTelegram": "Votre accès à la réunion a expiré",
       "closed": "La réunion est terminée",
       "maintenance": "La réunion est terminée : la maintenance a commencé",
       "left": "Vous avez quitté la réunion",
@@ -3241,8 +3242,8 @@
   },
   "telegram": {
     "outside": {
-      "title": "Ouvrez la réunion depuis Telegram",
-      "body": "Cette page s'ouvre avec le bouton « Ouvrir la réunion » dans la discussion liée à la réunion.",
+      "title": "Ouvrez Cord depuis Telegram",
+      "body": "Cette page s’ouvre avec le bouton « Open Cord » dans une discussion Telegram.",
       "home": "Ouvrir Cord"
     },
     "entering": "Ouverture de la réunion",
@@ -3253,6 +3254,7 @@
     "create": {
       "titleChat": "La discussion « {{name}} » n’a pas encore de réunion",
       "titleTopic": "Le sujet « {{name}} » n’a pas encore de réunion",
+      "titleTopicUnnamed": "Ce sujet n’a pas encore de réunion",
       "body": "Les membres de la discussion la rejoindront avec le même bouton que vous.",
       "field": "Nom de la réunion",
       "submit": "Créer la réunion"
@@ -3282,6 +3284,10 @@
       "TG_NOT_ADMIN": {
         "title": "Droits d’administrateur requis",
         "body": "La réunion de la discussion est créée par un administrateur, et vos droits semblent avoir changé. Actualisez l’écran."
+      },
+      "TG_BOT_NOT_ADMIN": {
+        "title": "Cord ne voit pas les membres de la discussion",
+        "body": "Demandez à un administrateur de la discussion de nommer Cord administrateur, puis actualisez l’écran."
       },
       "TG_PLACE_UNKNOWN": {
         "title": "Discussion introuvable",
@@ -3516,6 +3522,7 @@
     "SUPPORT_TEXT": "Décrivez ce qui s'est passé — au moins en une phrase",
     "TELEGRAM_ONLY": "Cette réunion s’ouvre depuis une discussion Telegram",
     "TG_ALREADY_BOUND": "Cette discussion a déjà une réunion",
+    "TG_BOT_NOT_ADMIN": "Cord ne voit pas les membres de la discussion. Nommez Cord administrateur de la discussion",
     "TG_INIT_DATA": "Telegram n’a pas confirmé la connexion. Rouvrez Cord depuis la discussion",
     "TG_MEETING_GONE": "La réunion de la discussion n’existe plus",
     "TG_NOT_ADMIN": "Seul un administrateur de la discussion peut le faire",

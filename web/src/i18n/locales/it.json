@@ -645,6 +645,7 @@
     },
     "end": {
       "session": "Il tuo accesso alla riunione è scaduto. Apri l'invito per partecipare di nuovo.",
+      "sessionTelegram": "Il tuo accesso alla riunione è scaduto",
       "closed": "La riunione è terminata",
       "maintenance": "La riunione è terminata: è iniziata la manutenzione",
       "left": "Sei uscito dalla riunione",
@@ -3241,8 +3242,8 @@
   },
   "telegram": {
     "outside": {
-      "title": "Apri la riunione da Telegram",
-      "body": "Questa pagina si apre con il pulsante «Apri la riunione» nella chat a cui è collegata la riunione.",
+      "title": "Apri Cord da Telegram",
+      "body": "Questa pagina si apre con il pulsante «Open Cord» in una chat di Telegram.",
       "home": "Apri Cord"
     },
     "entering": "Apertura della riunione",
@@ -3253,6 +3254,7 @@
     "create": {
       "titleChat": "La chat «{{name}}» non ha ancora una riunione",
       "titleTopic": "L’argomento «{{name}}» non ha ancora una riunione",
+      "titleTopicUnnamed": "Questo argomento non ha ancora una riunione",
       "body": "I membri della chat entreranno con lo stesso pulsante che hai usato tu.",
       "field": "Nome della riunione",
       "submit": "Crea riunione"
@@ -3282,6 +3284,10 @@
       "TG_NOT_ADMIN": {
         "title": "Servono i diritti di amministratore",
         "body": "La riunione della chat la crea un amministratore e i tuoi diritti sembrano cambiati. Aggiorna la schermata."
+      },
+      "TG_BOT_NOT_ADMIN": {
+        "title": "Cord non vede i membri della chat",
+        "body": "Chiedi a un amministratore della chat di rendere Cord amministratore, poi aggiorna la schermata."
       },
       "TG_PLACE_UNKNOWN": {
         "title": "Chat non trovata",
@@ -3516,6 +3522,7 @@
     "SUPPORT_TEXT": "Descrivi cosa è successo — almeno con una frase",
     "TELEGRAM_ONLY": "Questa riunione si apre da una chat di Telegram",
     "TG_ALREADY_BOUND": "Questa chat ha già una riunione",
+    "TG_BOT_NOT_ADMIN": "Cord non vede i membri della chat. Rendi Cord amministratore della chat",
     "TG_INIT_DATA": "Telegram non ha confermato l’accesso. Riapri Cord dalla chat",
     "TG_MEETING_GONE": "La riunione della chat non esiste più",
     "TG_NOT_ADMIN": "Può farlo solo un amministratore della chat",

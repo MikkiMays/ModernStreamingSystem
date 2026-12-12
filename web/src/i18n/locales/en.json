@@ -644,6 +644,7 @@
     },
     "end": {
       "session": "Your place in the meeting has expired. Open the invite to join again.",
+      "sessionTelegram": "Your place in the meeting has expired",
       "closed": "The meeting has ended",
       "maintenance": "The meeting ended: maintenance started",
       "left": "You left the meeting",
@@ -3207,8 +3208,8 @@
   },
   "telegram": {
     "outside": {
-      "title": "Open the meeting from Telegram",
-      "body": "This page opens with the “Open meeting” button in the chat the meeting is linked to.",
+      "title": "Open Cord from Telegram",
+      "body": "This page opens with the “Open Cord” button in a Telegram chat.",
       "home": "Open Cord"
     },
     "entering": "Opening the meeting",
@@ -3219,6 +3220,7 @@
     "create": {
       "titleChat": "The chat “{{name}}” has no meeting yet",
       "titleTopic": "The topic “{{name}}” has no meeting yet",
+      "titleTopicUnnamed": "This topic has no meeting yet",
       "body": "Chat members will join it with the same button you used.",
       "field": "Meeting name",
       "submit": "Create meeting"
@@ -3248,6 +3250,10 @@
       "TG_NOT_ADMIN": {
         "title": "Admin rights needed",
         "body": "A chat admin creates the meeting, and your rights seem to have changed. Refresh the screen."
+      },
+      "TG_BOT_NOT_ADMIN": {
+        "title": "Cord can't see the chat members",
+        "body": "Ask a chat admin to make Cord an admin, then refresh the screen."
       },
       "TG_PLACE_UNKNOWN": {
         "title": "Chat not found",
@@ -3482,6 +3488,7 @@
     "SUPPORT_TEXT": "Describe what happened — at least one sentence",
     "TELEGRAM_ONLY": "This meeting opens from a Telegram chat",
     "TG_ALREADY_BOUND": "This chat already has a meeting",
+    "TG_BOT_NOT_ADMIN": "Cord can't see the chat members. Make Cord a chat admin",
     "TG_INIT_DATA": "Telegram didn’t confirm sign-in. Open Cord from the chat again",
     "TG_MEETING_GONE": "The chat’s meeting no longer exists",
     "TG_NOT_ADMIN": "Only a chat admin can do this",

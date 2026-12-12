@@ -56,8 +56,8 @@ function attempt(job: () => unknown) {
   }
 }
 
-/** Mini App открыт внутри Telegram? Нет параметров запуска — это обычный браузер. */
-export function launchedInTelegram(): boolean {
+/** Параметры запуска есть? Нет — это обычный браузер. Сами по себе они — только адрес: см. {@link telegramBridge}. */
+function launchedInTelegram(): boolean {
   try {
     return !!retrieveRawInitData();
   } catch {
@@ -65,8 +65,33 @@ export function launchedInTelegram(): boolean {
   }
 }
 
+/**
+ * Как страница говорит с клиентом Telegram — те же три пути, по которым его ищет официальный `telegram-web-app.js`:
+ * `'webview'` — мост приложения `TelegramWebviewProxy.postEvent` (iOS, Android, macOS); `'external'` —
+ * `external.notify` (старые Desktop); `'frame'` — страница в рамке (Telegram Web: в рамку `/tg` шлюз пускает только
+ * `https://web.telegram.org`, CSP `frame-ancestors`). `null` — моста нет: это обычный браузер, даже если в адресе
+ * лежит `#tgWebAppData=…` (SEC-009: такую ссылку можно собрать из чужого `initData`).
+ *
+ * Проверка синхронная и без запроса к клиенту: запуск не ждёт ответа моста. Цена — клиент, у которого мост появился
+ * бы позже первого скрипта страницы, увидит «Откройте Cord из Telegram».
+ */
+export function telegramBridge(win: Window = window): 'webview' | 'external' | 'frame' | null {
+  const host = win as Window & {
+    TelegramWebviewProxy?: { postEvent?: unknown };
+    external?: { notify?: unknown };
+  };
+  if (typeof host.TelegramWebviewProxy?.postEvent === 'function') return 'webview';
+  if (typeof host.external?.notify === 'function') return 'external';
+  if (win.parent !== win) return 'frame';
+  return null;
+}
+
+/**
+ * Оболочка Telegram — только у настоящего запуска: параметры запуска (`initData`) и мост клиента вместе. Без моста —
+ * `null`, и Mini App показывает «Откройте Cord из Telegram», не трогая ни SDK, ни службу.
+ */
 export function startTelegram(): TelegramShell | null {
-  if (!launchedInTelegram()) return null;
+  if (!launchedInTelegram() || !telegramBridge()) return null;
   let platform = 'unknown';
   let language: string | null = null;
   try {

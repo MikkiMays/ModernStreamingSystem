@@ -45,7 +45,7 @@ vi.mock('./control', async () => {
         _api: unknown,
         public onSnapshot: (snapshot: Snapshot) => void,
         public onEvent: (event: unknown, live: boolean) => void,
-        public onRevoked: () => void,
+        public onRevoked: (code: string) => void,
       ) {}
       start() {}
       command = vi.fn(async () => ({}));
@@ -183,14 +183,14 @@ it('keeps the authoritative room-closed reason when revocation races with the fi
   meeting.start();
   snapshot = { ...snapshot, sequence: 2, closedAt: Date.now(), participants: [] };
   const control = meeting.control as unknown as {
-    onRevoked: () => void;
+    onRevoked: (code: string) => void;
     onSnapshot: (snapshot: Snapshot) => void;
   };
-  control.onRevoked();
+  control.onRevoked('FORBIDDEN');
   await vi.advanceTimersByTimeAsync(0);
   expect(meeting.ended.get()).toBe('Встреча завершена');
   control.onSnapshot(snapshot);
-  control.onRevoked();
+  control.onRevoked('FORBIDDEN');
   expect(meeting.ended.get()).toBe('Встреча завершена');
 });
 
@@ -1185,6 +1185,113 @@ describe('встреча беседы Telegram', () => {
 
     await expect(meeting.context?.rejoin()).resolves.toMatchObject({ roomId: 'room' });
     expect(rejoin).toHaveBeenCalledOnce();
+  });
+
+  /*
+    Шаг 3.1 (SEC-001): во встрече беседы ядро не пускает к снимку и ленте того, кто больше не сидит в ней, —
+    `403 TELEGRAM_ONLY`. Это не «встреча из Telegram» (человек и так в Telegram), а конец его входа: телефон уснул или
+    связь пропала дольше окна восстановления. Экран конца говорит «Вход во встречу закончился», и «Вернуться во
+    встречу» (`onReturn` → `rejoin` службы) снова сажает его — Review Focus 1.
+  */
+  const lapsed = () =>
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 'TELEGRAM_ONLY', detail: 'Эта встреча открывается из беседы Telegram' }),
+          { status: 403 },
+        ),
+    );
+  const control = () => meeting.control as unknown as { onRevoked: (code: string) => void };
+  const telegramMeeting = () => {
+    meeting.dispose();
+    const rejoin = vi.fn(async () => admission());
+    meeting = new Meeting(admission(), { micOn: false, cameraOn: false }, { mode: 'telegram', rejoin });
+    meeting.start();
+    return rejoin;
+  };
+
+  it('встреча беседы: снимок 403 TELEGRAM_ONLY — конец «Вход во встречу закончился», вернуться — через службу', async () => {
+    const rejoin = telegramMeeting();
+    await vi.advanceTimersByTimeAsync(100);
+    lapsed();
+    await meeting.refresh();
+    expect(meeting.ended.get()).toBe('Вход во встречу закончился');
+    // Экран конца встречи беседы предлагает «Вернуться во встречу» (`MeetingEnded` с `onReturn`): вход — через службу.
+    await meeting.context?.rejoin();
+    expect(rejoin).toHaveBeenCalledOnce();
+  });
+
+  it('встреча беседы: сокет закрыт ошибкой TELEGRAM_ONLY — тот же конец, а не «Доступ к встрече завершён»', async () => {
+    telegramMeeting();
+    await vi.advanceTimersByTimeAsync(100);
+    lapsed();
+    control().onRevoked('TELEGRAM_ONLY');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Вход во встречу закончился');
+  });
+
+  it('встреча беседы: SFU оборвал медиа раньше сокета, снимок — 403 TELEGRAM_ONLY — тот же конец', async () => {
+    telegramMeeting();
+    await vi.advanceTimersByTimeAsync(100);
+    lapsed();
+    (meeting.media as unknown as { onEnd: (reason: string) => void }).onEnd('Доступ к встрече завершён');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Вход во встречу закончился');
+  });
+
+  it('встреча беседы закрыта для всех: сидевший читает итог — «Встреча завершена», а не конец входа', async () => {
+    telegramMeeting();
+    await vi.advanceTimersByTimeAsync(100);
+    snapshot = { ...snapshot, sequence: 5, closedAt: Date.now(), participants: [] };
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(snapshot), { status: 200 }));
+    control().onRevoked('TELEGRAM_ONLY');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Встреча завершена');
+  });
+
+  /*
+    Ловушка из задачи 1: ядро шлёт ошибку `TELEGRAM_ONLY` и тому, кто сам нажал «Выйти», — сразу после его `leave`.
+    Своё «Вы вышли из встречи» остаётся: человек ушёл сам, а не потерял вход.
+  */
+  it('встреча беседы: «Выйти», затем ошибка TELEGRAM_ONLY сокета и 403 снимка — «Вы вышли из встречи»', async () => {
+    telegramMeeting();
+    await vi.advanceTimersByTimeAsync(100);
+    const leaving = meeting.leave();
+    lapsed();
+    control().onRevoked('TELEGRAM_ONLY');
+    await meeting.refresh();
+    await leaving;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Вы вышли из встречи');
+  });
+
+  it('обычная встреча: 403 — как прежде, слово ядра; отзыв сокетом — «Доступ к встрече завершён»', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(100);
+    lapsed();
+    await meeting.refresh();
+    expect(meeting.ended.get()).toBe('Эта встреча открывается из беседы Telegram');
+    meeting.dispose();
+    // Метка «этот вход уже кончился» (`Meeting.end`) закрыла бы новую встречу с порога.
+    sessionStorage.clear();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(snapshot), { status: 200 }));
+    meeting = new Meeting(admission());
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(100);
+    lapsed();
+    control().onRevoked('TELEGRAM_ONLY');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Доступ к встрече завершён');
+  });
+
+  it('встреча беседы: прочие 403 — как прежде, слово ядра', async () => {
+    telegramMeeting();
+    await vi.advanceTimersByTimeAsync(100);
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ code: 'FORBIDDEN', detail: 'Нет доступа' }), { status: 403 }),
+    );
+    await meeting.refresh();
+    expect(meeting.ended.get()).toBe('Нет доступа');
   });
 
   it('обычная встреча — как прежде: недавние и картинка из настроек', async () => {

@@ -643,6 +643,7 @@
     },
     "end": {
       "session": "你的会议入场已失效。打开邀请即可重新加入。",
+      "sessionTelegram": "你的会议入场已失效",
       "closed": "会议已结束",
       "maintenance": "会议已结束：维护已开始",
       "left": "你已离开会议",
@@ -3173,8 +3174,8 @@
   },
   "telegram": {
     "outside": {
-      "title": "请从 Telegram 打开会议",
-      "body": "此页面需要通过会议所关联群聊中的“打开会议”按钮打开。",
+      "title": "请从 Telegram 打开 Cord",
+      "body": "此页面需要通过 Telegram 群聊中的“Open Cord”按钮打开。",
       "home": "打开 Cord"
     },
     "entering": "正在打开会议",
@@ -3185,6 +3186,7 @@
     "create": {
       "titleChat": "群聊“{{name}}”还没有会议",
       "titleTopic": "话题“{{name}}”还没有会议",
+      "titleTopicUnnamed": "这个话题还没有会议",
       "body": "群聊成员将通过你刚才使用的同一个按钮加入。",
       "field": "会议名称",
       "submit": "创建会议"
@@ -3214,6 +3216,10 @@
       "TG_NOT_ADMIN": {
         "title": "需要管理员权限",
         "body": "群聊会议由管理员创建，而你的权限似乎已变更。请刷新页面。"
+      },
+      "TG_BOT_NOT_ADMIN": {
+        "title": "Cord 看不到群聊成员",
+        "body": "请让群聊管理员把 Cord 设为管理员，然后刷新页面。"
       },
       "TG_PLACE_UNKNOWN": {
         "title": "未找到群聊",
@@ -3448,6 +3454,7 @@
     "SUPPORT_TEXT": "请描述发生了什么——至少写一句话",
     "TELEGRAM_ONLY": "此会议需从 Telegram 群聊中打开",
     "TG_ALREADY_BOUND": "此群聊已有会议",
+    "TG_BOT_NOT_ADMIN": "Cord 看不到群聊成员。请将 Cord 设为群聊管理员",
     "TG_INIT_DATA": "Telegram 未确认登录。请从群聊重新打开 Cord",
     "TG_MEETING_GONE": "群聊的会议已不存在",
     "TG_NOT_ADMIN": "只有群聊管理员可以执行此操作",

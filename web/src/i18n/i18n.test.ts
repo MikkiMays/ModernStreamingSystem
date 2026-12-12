@@ -39,11 +39,13 @@ describe('языки', () => {
   });
 
   /*
-    Mini App Telegram (шаг 3): язык — тот, что у человека в Telegram (`language_code` из параметров запуска), а не язык
-    устройства: Telegram на телефоне часто по-английски поверх русской системы и наоборот. Выбор в Cord важнее;
-    язык, на который Cord не переведён, — как прежде, по устройству.
+    Mini App Telegram (шаг 3, правило бота — шаг 3.1, M2): язык — тот, что у человека в Telegram (`language_code` из
+    параметров запуска), а не язык устройства: Telegram на телефоне часто по-английски поверх русской системы и наоборот.
+    Непереведённый язык — по правилу бота (`services/telegram/internal/lang`): `uk`, `be`, `kk` — русский, прочие —
+    английский, и язык устройства тогда не спрашивается: бот в беседе и Mini App не говорят с человеком на разных
+    языках. Выбор в Cord важнее; окружение языка не назвало — как прежде, по устройству.
   */
-  it('язык окружения (Telegram) — раньше языка устройства, но после выбора человека', async () => {
+  it('язык окружения (Telegram) — по правилу бота, раньше языка устройства, но после выбора человека', async () => {
     try {
       setHostLanguage('en');
       expect(detectLanguage(null, ['ru-RU'])).toBe('en');
@@ -51,8 +53,15 @@ describe('языки', () => {
       setHostLanguage('pt-br');
       expect(detectLanguage(null, ['ru-RU'])).toBe('pt-BR');
       setHostLanguage('uk');
-      expect(detectLanguage(null, ['it-IT'])).toBe('it');
+      expect(detectLanguage(null, ['it-IT'])).toBe('ru');
       expect(detectLanguage(null, ['ja-JP'])).toBe('ru');
+      setHostLanguage('be');
+      expect(detectLanguage(null, ['de-DE'])).toBe('ru');
+      setHostLanguage('kk-KZ');
+      expect(detectLanguage(null, ['en-US'])).toBe('ru');
+      setHostLanguage('tr');
+      expect(detectLanguage(null, ['ru-RU'])).toBe('en');
+      expect(detectLanguage('de', ['ru-RU'])).toBe('de');
       setHostLanguage('');
       expect(detectLanguage(null, ['it-IT'])).toBe('it');
       setHostLanguage('es');
