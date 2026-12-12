@@ -62,7 +62,7 @@ describe('клиент службы Telegram', () => {
     const api = new TelegramApi(INIT);
     await api.open();
     await expect(api.enter('11111111-2222-3333-4444-555555555555')).resolves.toEqual(admission);
-    await expect(api.createMeeting('Север')).resolves.toEqual(admission);
+    await expect(api.createMeeting()).resolves.toEqual(admission);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/v1/telegram/app/session',
       '/api/v1/telegram/app/enter',
@@ -72,9 +72,37 @@ describe('клиент службы Telegram', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
       leave: '11111111-2222-3333-4444-555555555555',
     });
-    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({ title: 'Север' });
+    // Название встречи беседы — название беседы или темы (шаг 4а): его выбирает служба, веб его не шлёт.
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({});
     for (const index of [0, 1, 2]) expect(Object.keys(headers(index))).not.toContain('X-Cord-Profile');
     expect(localStorage.getItem('cord:profile:v1')).toBeNull();
+  });
+
+  it('создание из другой встречи — только leave, без названия', async () => {
+    fetchMock.mockResolvedValueOnce(json(welcome)).mockResolvedValueOnce(json(admission));
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.createMeeting('11111111-2222-3333-4444-555555555555')).resolves.toEqual(admission);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      leave: '11111111-2222-3333-4444-555555555555',
+    });
+  });
+
+  it('картинки места и человека (шаг 4а) — как прислала служба: путь или null', async () => {
+    const pictured = {
+      ...welcome,
+      user: { ...welcome.user, avatar: '/api/v1/telegram/media/Ivan0aaaaaaaaaaaaaaaaa' },
+      place: {
+        ...welcome.place,
+        picture: '/api/v1/telegram/media/Chat0aaaaaaaaaaaaaaaaa',
+        emoji: null,
+      },
+    };
+    fetchMock.mockResolvedValueOnce(json(pictured));
+    const answer = await new TelegramApi(INIT).open();
+    expect(answer.user.avatar).toBe('/api/v1/telegram/media/Ivan0aaaaaaaaaaaaaaaaa');
+    expect(answer.place?.picture).toBe('/api/v1/telegram/media/Chat0aaaaaaaaaaaaaaaaa');
+    expect(answer.place?.emoji).toBeNull();
   });
 
   it('сессия кончилась (TG_SESSION) — новая по тому же initData и один повтор', async () => {

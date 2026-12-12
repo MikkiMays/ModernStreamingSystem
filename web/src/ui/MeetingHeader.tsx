@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, MonitorUp, MonitorX, Pencil, Star } from 'lucide-react';
+import { Link, MonitorUp, MonitorX, Pencil, Settings2, Star } from 'lucide-react';
 import type { Meeting } from '../core/meeting';
 import type { MediaState } from '../media/session';
 import type { Participant } from '../api/types';
@@ -86,6 +86,11 @@ export function MeetingHeader({
     по которому живёт избранное, в Mini App нет вовсе. Гостевые пропуска — шаг 4.
   */
   const shared = !meeting.telegram;
+  /*
+    Название встречи беседы задаёт Telegram (шаг 4а): карандаш у него обещал бы переименование, которого нет. Кнопка
+    та же и ведёт туда же — в настройки встречи (вход, интеграции), — но со значком настроек.
+  */
+  const titleLocked = snapshot.titleLocked === true || meeting.telegram;
 
   return (
     <header className="meeting-header">
@@ -107,7 +112,11 @@ export function MeetingHeader({
                 title={t(($) => $.meeting.header.settings)}
                 onClick={onSettings}
               >
-                <Pencil size={16} aria-hidden="true" />
+                {titleLocked ? (
+                  <Settings2 size={16} aria-hidden="true" />
+                ) : (
+                  <Pencil size={16} aria-hidden="true" />
+                )}
               </button>
             )}
           </div>

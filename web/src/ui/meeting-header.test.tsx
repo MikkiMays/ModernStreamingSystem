@@ -209,3 +209,38 @@ it('встреча беседы Telegram: без кода, приглашени�
   expect(favoriteApi.list).not.toHaveBeenCalled();
   expect(localStorage.getItem('cord:profile:v1')).toBeNull();
 });
+
+/*
+  Шаг 4а (Ruling 16): у встречи, чьё название меняется только в Telegram (`titleLocked`, встреча беседы), кнопка у
+  названия — значок настроек, а не карандаш: карандаш обещал переименование, которого нет. Имя кнопки и то, что она
+  открывает, — прежние: настройки встречи (вход, интеграции).
+*/
+function showEditable(meeting: Meeting, onSettings = vi.fn()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  render(
+    <QueryClientProvider client={client}>
+      <MeetingHeader meeting={meeting} canEdit onInvite={() => {}} onSettings={onSettings} />
+    </QueryClientProvider>,
+  );
+  return onSettings;
+}
+
+it.each([
+  ['titleLocked в снимке', () => fakeMeeting({ titleLocked: true })],
+  ['встреча беседы Telegram', () => Object.assign(fakeMeeting(), { telegram: true }) as Meeting],
+])('%s — у названия значок настроек, не карандаш; открывает настройки встречи', (_, make) => {
+  const onSettings = showEditable(make());
+  const button = screen.getByRole('button', { name: 'Настройки встречи' });
+  expect(button.querySelector('.lucide-settings-2')).not.toBeNull();
+  expect(button.querySelector('.lucide-pencil')).toBeNull();
+  fireEvent.click(button);
+  expect(onSettings).toHaveBeenCalledOnce();
+});
+
+it('обычная встреча — у названия карандаш', () => {
+  showEditable(fakeMeeting({ titleLocked: false }));
+  const button = screen.getByRole('button', { name: 'Настройки встречи' });
+  expect(button.querySelector('.lucide-pencil')).not.toBeNull();
+  expect(button.querySelector('.lucide-settings-2')).toBeNull();
+});

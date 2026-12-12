@@ -586,21 +586,37 @@ describe('настройки в Mini App Telegram', () => {
     delete document.documentElement.dataset.telegram;
   });
 
-  it('нет «Аккаунтов», картинки профиля и выбора темы; имя, язык и звук — на месте', () => {
+  it('нет «Аккаунтов», «Профиля» и выбора темы; язык и звук — на месте', () => {
     savePreferences({ name: 'Полина', avatar: 'data:image/png;base64,AAAA' });
-    render(<Settings open section="profile" theme="dark" setTheme={vi.fn()} onOpenChange={vi.fn()} />);
+    render(<Settings open section="audio" theme="dark" setTheme={vi.fn()} onOpenChange={vi.fn()} />);
     expect(within(nav()).queryByRole('button', { name: 'Аккаунты' })).toBeNull();
     for (const name of ['Микрофон', 'Видео', 'Звуки', 'Оформление'])
       expect(sectionButton(name)).toBeInTheDocument();
-    expect(heading()).toHaveTextContent('Профиль');
     expect(screen.queryByRole('button', { name: /картинк/i })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Заменить' })).toBeNull();
-    expect(screen.getByRole('textbox', { name: 'Имя' })).toHaveValue('Полина');
     // Картинка устройства во встрече беседы не видна никому — и в шапке настроек её нет.
     expect(document.querySelector('.settings-window img')).toBeNull();
     openSection('Оформление');
     expect(screen.queryByRole('radiogroup', { name: 'Тема' })).toBeNull();
     expect(screen.getByRole('combobox', { name: 'Язык интерфейса' })).toBeInTheDocument();
+  });
+
+  /*
+    Шаг 4а: имя и фото во встрече беседы — из Telegram, а не из профиля устройства. Раздела «Профиль» в Mini App нет,
+    и карточки профиля над поиском — с именем устройства и «Это устройство» — тоже.
+  */
+  it('без «Профиля»: ни карточки профиля в шапке списка, ни раздела, ни поля «Имя»; просьба открыть его — «Микрофон»', () => {
+    savePreferences({ name: 'Полина' });
+    render(<Settings open section="profile" theme="dark" setTheme={vi.fn()} onOpenChange={vi.fn()} />);
+    expect(document.querySelector('.settings-profile')).toBeNull();
+    expect(within(nav()).queryByRole('button', { name: /Полина/ })).toBeNull();
+    expect(within(nav()).queryByRole('button', { name: 'Профиль' })).toBeNull();
+    expect(heading()).toHaveTextContent('Микрофон');
+    expect(screen.queryByRole('textbox', { name: 'Имя' })).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Найти настройку' }), {
+      target: { value: 'имя' },
+    });
+    expect(within(nav()).queryByRole('button', { name: /^Имя/ })).toBeNull();
   });
 
   it('просьба открыть «Аккаунты» — «Микрофон»; поиск не находит темы', () => {
@@ -620,6 +636,8 @@ describe('настройки в Mini App Telegram', () => {
     delete document.documentElement.dataset.telegram;
     render(<Settings open section="appearance" theme="dark" setTheme={vi.fn()} onOpenChange={vi.fn()} />);
     expect(sectionButton('Аккаунты')).toBeInTheDocument();
+    expect(sectionButton('Профиль')).toBeInTheDocument();
+    expect(document.querySelector('.settings-profile')).not.toBeNull();
     expect(screen.getByRole('radiogroup', { name: 'Тема' })).toBeInTheDocument();
     fireEvent.change(screen.getByRole('searchbox', { name: 'Найти настройку' }), {
       target: { value: 'тёмная' },

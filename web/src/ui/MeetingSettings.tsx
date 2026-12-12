@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ShieldCheck, UsersRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { ApiError } from '../api/client';
 import type { Meeting } from '../core/meeting';
 import { useStore } from './primitives';
 import { Button, Dialog, Field, Input, Segmented, Switch } from './kit';
@@ -29,6 +30,12 @@ type Access = 'open' | 'approval';
  * Встреча беседы Telegram (M7): её участников служба впускает мимо лобби, а ссылки и кода у неё нет — «С
  * подтверждения» обещало бы лобби, которого не будет. Вместо выбора — одна строка «Входят участники беседы», и
  * сохранение шлёт ядру прежнее `approvalRequired` снимка: ручка одна, а менять здесь нечего.
+ *
+ * Название встречи беседы (шаг 4а, решение владельца 12.12) — название беседы или темы; меняет его служба, когда
+ * беседу переименовали в Telegram, а ядро отвечает `409 TITLE_LOCKED` на любое другое (`snapshot.titleLocked`).
+ * Поле, которое нельзя сохранить, обманывало бы: вместо него — название текстом и строка, откуда оно. Сохранение шлёт
+ * название из снимка в миг отправки — служба могла переименовать встречу, пока окно открыто; разминулись всё же
+ * (`409 TITLE_LOCKED`) — снимок перечитывается и сохранение повторяется один раз с новым названием.
  */
 export function MeetingSettings({
   meeting,
@@ -56,22 +63,36 @@ export function MeetingSettings({
     }
   }, [open, snapshot.title, snapshot.approvalRequired, snapshot.integrationsAllowed]);
   const chat = meeting.telegram;
+  // Название задаёт Telegram: и у встречи беседы в Mini App, и у такой же встречи, открытой мимо него.
+  const fixed = snapshot.titleLocked === true || chat;
   const integrationsChanged = integrations !== (snapshot.integrationsAllowed !== false);
   const changed =
-    title.trim() !== snapshot.title ||
+    (!fixed && title.trim() !== snapshot.title) ||
     (!chat && approval !== snapshot.approvalRequired) ||
     integrationsChanged;
   const save = async () => {
     setBusy(true);
     setError('');
+    // Название и вход — из снимка в миг отправки, а не из того, что было при открытии окна.
+    const settings = () => {
+      const now = meeting.snapshot.get();
+      return {
+        title: fixed ? now.title : title.trim(),
+        approvalRequired: chat ? now.approvalRequired : approval,
+      };
+    };
     try {
       // Две ручки ядра, одна кнопка: разрешение интеграций проверяется на каждую команду
       // сервиса и живёт отдельно от названия и входа. Человеку об этом знать незачем.
       if (integrationsChanged) await meeting.api.integrations(integrations);
-      await meeting.api.settings({
-        title: title.trim(),
-        approvalRequired: chat ? snapshot.approvalRequired : approval,
-      });
+      try {
+        await meeting.api.settings(settings());
+      } catch (problem) {
+        // Служба переименовала встречу между снимком и запросом: новое название — в новом снимке, повтор — один.
+        if (!fixed || !(problem instanceof ApiError) || problem.code !== 'TITLE_LOCKED') throw problem;
+        await meeting.refresh();
+        await meeting.api.settings(settings());
+      }
       await meeting.refresh();
       onOpenChange(false);
     } catch (problem) {
@@ -87,6 +108,7 @@ export function MeetingSettings({
     }
   };
   const accessId = useId();
+  const titleId = useId();
   const access: Access = approval ? 'approval' : 'open';
   return (
     <Dialog
@@ -98,7 +120,7 @@ export function MeetingSettings({
         <Button
           variant="primary"
           loading={busy}
-          disabled={!changed || !title.trim()}
+          disabled={!changed || (!fixed && !title.trim())}
           onClick={() => void save()}
         >
           {t(($) => $.meeting.settings.save)}
@@ -106,15 +128,25 @@ export function MeetingSettings({
       }
     >
       <div className="meeting-settings__fields">
-        <Field label={t(($) => $.meeting.settings.name)}>
-          <Input
-            value={title}
-            maxLength={80}
-            autoComplete="off"
-            placeholder={t(($) => $.meeting.settings.namePlaceholder)}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-        </Field>
+        {fixed ? (
+          <div className="meeting-settings__group" role="group" aria-labelledby={titleId}>
+            <span className="meeting-settings__label" id={titleId}>
+              {t(($) => $.meeting.settings.name)}
+            </span>
+            <p className="meeting-settings__title">{snapshot.title}</p>
+            <p className="meeting-settings__hint">{t(($) => $.meeting.settings.chatTitle)}</p>
+          </div>
+        ) : (
+          <Field label={t(($) => $.meeting.settings.name)}>
+            <Input
+              value={title}
+              maxLength={80}
+              autoComplete="off"
+              placeholder={t(($) => $.meeting.settings.namePlaceholder)}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </Field>
+        )}
         {chat ? (
           <p className="meeting-settings__fact">
             <UsersRound aria-hidden="true" />

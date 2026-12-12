@@ -601,6 +601,7 @@
       "approvalHint": "每位加入者都要等你放行。已在会议中的人不受影响。",
       "linkStays": "会议的链接和代码不会改变。要阻止通过旧链接进入，请撤销邀请并创建新邀请。",
       "chatAccess": "群聊成员可以加入",
+      "chatTitle": "名称来自 Telegram。重命名群聊或话题后，会议名称会自动随之更改。",
       "integrationsAll": "允许所有参与者使用集成",
       "integrationsHint": "否则只有你能添加和移除影院与音乐。",
       "save": "保存"
@@ -3192,8 +3193,8 @@
       "titleChat": "群聊“{{name}}”还没有会议",
       "titleTopic": "话题“{{name}}”还没有会议",
       "titleTopicUnnamed": "这个话题还没有会议",
-      "body": "群聊成员将通过你刚才使用的同一个按钮加入。",
-      "field": "会议名称",
+      "bodyChat": "会议名称与群聊相同。成员通过你刚才使用的同一个按钮加入。",
+      "bodyTopic": "会议名称与话题相同。群聊成员通过你刚才使用的同一个按钮加入。",
       "submit": "创建会议"
     },
     "empty": {

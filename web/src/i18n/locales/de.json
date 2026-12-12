@@ -602,6 +602,7 @@
       "approvalHint": "Alle warten, bis du sie hereinlässt. Wer schon drin ist, bleibt.",
       "linkStays": "Link und Code des Meetings ändern sich nicht. Um den Zugang über den alten Link zu sperren, widerrufe die Einladung und erstelle eine neue.",
       "chatAccess": "Chatmitglieder können beitreten",
+      "chatTitle": "Der Name kommt aus Telegram. Benenne den Chat oder das Thema um, und das Meeting wird automatisch umbenannt.",
       "integrationsAll": "Integrationen für alle Teilnehmer erlauben",
       "integrationsHint": "Sonst kannst nur du Kino und Musik hinzufügen und entfernen.",
       "save": "Speichern"
@@ -3226,8 +3227,8 @@
       "titleChat": "Der Chat „{{name}}“ hat noch kein Meeting",
       "titleTopic": "Das Thema „{{name}}“ hat noch kein Meeting",
       "titleTopicUnnamed": "Dieses Thema hat noch kein Meeting",
-      "body": "Chatmitglieder treten über dieselbe Schaltfläche bei wie du.",
-      "field": "Name des Meetings",
+      "bodyChat": "Das Meeting heißt wie der Chat. Mitglieder treten über dieselbe Schaltfläche bei wie du.",
+      "bodyTopic": "Das Meeting heißt wie das Thema. Chatmitglieder treten über dieselbe Schaltfläche bei wie du.",
       "submit": "Meeting erstellen"
     },
     "empty": {

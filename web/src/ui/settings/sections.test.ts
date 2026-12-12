@@ -181,21 +181,38 @@ describe('Mini App Telegram: настройки без того, чего у в�
     (Object.entries(ROWS) as [RowId, RowSpec][])
       .filter(([, spec]) => rowAvailable(spec, context))
       .map(([id]) => id);
-  const ABSENT: RowId[] = ['profile-avatar', 'appearance-theme', 'account-yandex-music', 'account-telegram'];
+  const ABSENT: RowId[] = [
+    'profile-name',
+    'profile-avatar',
+    'appearance-theme',
+    'account-yandex-music',
+    'account-telegram',
+  ];
 
   it('нет «Аккаунтов», картинки профиля и выбора темы; микрофон, видео и звуки на месте', () => {
     expect(ids('telegram')).not.toContain('accounts');
-    expect(ids('telegram')).toEqual(
-      expect.arrayContaining(['profile', 'appearance', 'audio', 'video', 'sounds']),
-    );
+    expect(ids('telegram')).toEqual(expect.arrayContaining(['appearance', 'audio', 'video', 'sounds']));
     expect(rows('telegram')).not.toContain('profile-avatar');
     expect(rows('telegram')).not.toContain('appearance-theme');
-    expect(rows('telegram')).toEqual(expect.arrayContaining(['profile-name', 'appearance-language', 'echo']));
+    expect(rows('telegram')).toEqual(expect.arrayContaining(['appearance-language', 'echo']));
+  });
+
+  /*
+    Шаг 4а: имя и фото человека во встрече беседы — из Telegram (служба), а не из профиля устройства. Строке «Имя»
+    в Mini App менять нечего, и раздел «Профиль» пуст — его нет вовсе; свой профиль — вкладка хаба (шаг 5).
+  */
+  it('в Telegram нет раздела «Профиль» и строки «Имя»; просьба открыть «Профиль» его не находит', () => {
+    expect(ids('telegram')).not.toContain('profile');
+    expect(rows('telegram')).not.toContain('profile-name');
+    expect(searchSettings(t, 'имя', 'telegram').map((hit) => hit.row ?? hit.section)).not.toContain(
+      'profile-name',
+    );
+    expect(searchSettings(t, 'профиль', 'telegram').map((hit) => hit.section)).not.toContain('profile');
   });
 
   it('остальное — как в браузере, строка в строку', () => {
     expect(rows('telegram')).toEqual(rows('browser').filter((id) => !ABSENT.includes(id)));
-    expect(ids('telegram')).toEqual(ids('browser').filter((id) => id !== 'accounts'));
+    expect(ids('telegram')).toEqual(ids('browser').filter((id) => id !== 'accounts' && id !== 'profile'));
   });
 
   it('браузер и клиент — прежние', () => {

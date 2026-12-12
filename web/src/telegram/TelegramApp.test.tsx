@@ -209,32 +209,43 @@ describe('Mini App: дверь беседы', () => {
     expect(tg.calls).toContain('back:show');
   });
 
-  it('нет встречи, админ — «Создать встречу» с названием темы → сразу во встрече', async () => {
+  /*
+    Шаг 4а (решение владельца 12.12): встреча беседы называется как беседа или тема, и в Cord её не переименовать.
+    Создать её — одна кнопка: поля названия нет, и служба названия не ждёт (запрос — без `title`).
+  */
+  it('админ без встречи: одна кнопка «Создать встречу», поля ввода нет; запрос создания — без title', async () => {
     reply('session', () => json(session({ role: 'admin', meeting: null })));
     reply('create', () => json(admission()));
     render(<TelegramApp shell={shell()} />);
     expect(await screen.findByRole('heading', { name: 'У темы «Север» пока нет встречи' })).toBeVisible();
     expect(screen.getByText('ДОТА')).toBeVisible();
-    const title = screen.getByRole('textbox', { name: 'Название встречи' });
-    expect(title).toHaveValue('Север');
-    fireEvent.change(title, { target: { value: 'Север: вечер' } });
+    expect(
+      screen.getByText(
+        'Встреча называется как тема. Участники беседы входят в неё той же кнопкой, что и вы.',
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Создать встречу' }));
     await screen.findByText(`встреча ${ROOM}`);
     expect(routes()).toEqual(['session', 'create']);
     expect(asked[1]!.headers.Authorization).toBe('Session session-token');
-    expect(asked[1]!.body).toEqual({ title: 'Север: вечер' });
+    expect(asked[1]!.body).toEqual({});
     expect(fake.meetings[0]!.choices).toMatchObject({ micOn: false, cameraOn: false });
     noDeviceProfile();
   });
 
-  it('беседа без тем — заголовок по беседе; пустое название — его выберет служба', async () => {
+  it('беседа без тем — заголовок по беседе и «Встреча называется как беседа…»', async () => {
     reply('session', () =>
       json(session({ role: 'admin', meeting: null, place: { ...place, topicName: null, topic: false } })),
     );
     reply('create', () => json(admission()));
     render(<TelegramApp shell={shell()} />);
     expect(await screen.findByRole('heading', { name: 'У беседы «ДОТА» пока нет встречи' })).toBeVisible();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Название встречи' }), { target: { value: '  ' } });
+    expect(
+      screen.getByText('Встреча называется как беседа. Участники входят в неё той же кнопкой, что и вы.'),
+    ).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Создать встречу' }));
     await screen.findByText(`встреча ${ROOM}`);
     expect(asked[1]!.body).toEqual({});
@@ -263,40 +274,35 @@ describe('Mini App: дверь беседы', () => {
     render(<TelegramApp shell={shell()} />);
     expect(await screen.findByRole('heading', { name: 'У этой темы пока нет встречи' })).toBeVisible();
     expect(screen.getByText('ДОТА')).toBeVisible();
-    expect(screen.getByRole('textbox', { name: 'Название встречи' })).toHaveValue('ДОТА');
+    expect(screen.getByText(/^Встреча называется как тема\./)).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 
-  it('отказ ядра при создании (400 TITLE_INVALID) — назад к полю: введённое название и текст отказа под ним', async () => {
+  /*
+    Поля названия больше нет (шаг 4а), и возвращать к нему нечего (прежний L8): любой отказ создания — экран отказа.
+    Отказ ядра — общий заголовок, текст отказа и «Повторить» — то же создание ещё раз.
+  */
+  it('отказ ядра при создании (400) — экран отказа с «Повторить»; повтор создаёт встречу', async () => {
     reply('session', () => json(session({ role: 'admin', meeting: null })));
     reply('create', () => refusal('TITLE_INVALID', 400, 'Введите название встречи'));
     reply('create', () => json(admission()));
     const tg = shell();
     render(<TelegramApp shell={tg} />);
-    const title = await screen.findByRole('textbox', { name: 'Название встречи' });
-    fireEvent.change(title, { target: { value: 'Север 🙂' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Создать встречу' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Введите название встречи');
-    expect(screen.getByRole('heading', { name: 'У темы «Север» пока нет встречи' })).toBeVisible();
-    expect(screen.getByRole('textbox', { name: 'Название встречи' })).toHaveValue('Север 🙂');
-    // Не «Повторить» с тем же названием по кругу (L8): человек правит поле, и отказ уходит вместе с прежним текстом.
-    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
-    expect(tg.calls).toContain('haptic:error');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Название встречи' }), {
-      target: { value: 'Север' },
-    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать встречу' }));
+    expect(await screen.findByRole('heading', { name: 'Не удалось войти во встречу' })).toBeVisible();
+    expect(screen.getByText('Введите название встречи')).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Создать встречу' }));
+    expect(tg.calls).toContain('haptic:error');
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
     await screen.findByText(`встреча ${ROOM}`);
-    expect(asked.map((request) => request.body)).toEqual([
-      undefined,
-      { title: 'Север 🙂' },
-      { title: 'Север' },
-    ]);
+    expect(routes()).toEqual(['session', 'create', 'create']);
+    expect(asked.map((request) => request.body)).toEqual([undefined, {}, {}]);
   });
 
   /*
-    К полю возвращает только отказ самого названия и прочие отказы ядра 4xx: отказ службы (`TG_*`) — свой экран, «вы
-    уже в другой встрече» — свой выбор, «слишком часто» (429) и сбой (5xx, сеть) — «Повторить» то же самое.
+    Отказ службы (`TG_*`) — свой экран, «вы уже в другой встрече» — свой выбор, «слишком часто» (429) и сбой (5xx,
+    сеть) — «Повторить» то же самое.
   */
   const atCreate: [code: string, status: number, title: string][] = [
     ['SESSION_LIMIT', 429, 'Не удалось войти во встречу'],
@@ -527,7 +533,79 @@ describe('Mini App: отказы — экранами, не алертами', (
     fireEvent.click(await screen.findByRole('button', { name: 'Создать встречу' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Выйти оттуда и войти сюда' }));
     await screen.findByText(`встреча ${ROOM}`);
-    expect(asked.at(-1)).toMatchObject({ route: 'create', body: { title: 'Север', leave: OTHER } });
+    expect(asked.at(-1)!.route).toBe('create');
+    expect(asked.at(-1)!.body).toEqual({ leave: OTHER });
+  });
+});
+
+/*
+  Кружок места (шаг 4а) — как у самого Telegram: фото беседы, а у темы ещё и её эмодзи на «4 часа» кружка. Картинки
+  служба отдаёт со своего домена (`/api/v1/telegram/media/<ключ>`) или не отдаёт вовсе (`null`); не загрузилась —
+  буква, как без картинки. Чужой адрес не рисуется (`avatarSource`).
+*/
+describe('Mini App: кружок места с картинкой', () => {
+  const PICTURE = '/api/v1/telegram/media/Chat0aaaaaaaaaaaaaaaaa';
+  const EMOJI = '/api/v1/telegram/media/Emoj0aaaaaaaaaaaaaaaaa';
+  const mark = () => document.querySelector('.tg-place__mark')!;
+  const open = async (extra: Record<string, unknown>) => {
+    reply('session', () => json(session({ role: 'admin', meeting: null, place: { ...place, ...extra } })));
+    render(<TelegramApp shell={shell()} />);
+    await screen.findByRole('button', { name: 'Создать встречу' });
+  };
+
+  it('фото беседы — картинкой в кружке, эмодзи темы — значком на нём', async () => {
+    await open({ picture: PICTURE, emoji: EMOJI });
+    const picture = mark().querySelector('img.tg-place__picture');
+    expect(picture).toHaveAttribute('src', PICTURE);
+    expect(picture).toHaveAttribute('alt', '');
+    expect(mark()).not.toHaveTextContent('С');
+    const badge = mark().querySelector('.tg-place__emoji img');
+    expect(badge).toHaveAttribute('src', EMOJI);
+    // Кружок — рисунок места: имя и беседа сказаны текстом рядом, читалке картинки не нужны.
+    expect(mark()).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('без картинки и эмодзи — буква, без значка', async () => {
+    await open({ picture: null, emoji: null });
+    expect(mark()).toHaveTextContent('С');
+    expect(mark().querySelector('img')).toBeNull();
+    expect(mark().querySelector('.tg-place__emoji')).toBeNull();
+  });
+
+  it('служба старше шага 4а (полей нет) — буква', async () => {
+    await open({});
+    expect(mark()).toHaveTextContent('С');
+    expect(mark().querySelector('img')).toBeNull();
+  });
+
+  it('эмодзи без фото — буква и значок', async () => {
+    await open({ picture: null, emoji: EMOJI });
+    expect(mark()).toHaveTextContent('С');
+    expect(mark().querySelector('img.tg-place__picture')).toBeNull();
+    expect(mark().querySelector('.tg-place__emoji img')).toHaveAttribute('src', EMOJI);
+  });
+
+  it('фото не загрузилось (служба недоступна, картинку вычистили) — буква; эмодзи не загрузилось — без значка', async () => {
+    await open({ picture: PICTURE, emoji: EMOJI });
+    fireEvent.error(mark().querySelector('img.tg-place__picture')!);
+    expect(mark()).toHaveTextContent('С');
+    expect(mark().querySelector('img.tg-place__picture')).toBeNull();
+    fireEvent.error(mark().querySelector('.tg-place__emoji img')!);
+    expect(mark().querySelector('.tg-place__emoji')).toBeNull();
+  });
+
+  it('чужой адрес — не картинка: буква и без значка', async () => {
+    await open({ picture: 'https://evil.example/x.jpg', emoji: '//evil.example/e.png' });
+    expect(mark()).toHaveTextContent('С');
+    expect(mark().querySelector('img')).toBeNull();
+    expect(mark().querySelector('.tg-place__emoji')).toBeNull();
+  });
+
+  it('у участника без встречи — тот же кружок с фото', async () => {
+    reply('session', () => json(session({ meeting: null, place: { ...place, picture: PICTURE } })));
+    render(<TelegramApp shell={shell()} />);
+    await screen.findByRole('heading', { name: 'Встречи пока нет' });
+    expect(mark().querySelector('img.tg-place__picture')).toHaveAttribute('src', PICTURE);
   });
 });
 

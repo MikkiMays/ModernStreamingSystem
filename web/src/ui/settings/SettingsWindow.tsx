@@ -139,7 +139,8 @@ export function SettingsWindow({
   // Заголовок раздела в верхней полосе: начальный фокус окна (R11) и запасной фокус после поиска.
   const title = useRef<HTMLHeadingElement>(null);
   const context = here();
-  // Картинка устройства и выбор темы — не везде: во встрече беседы Telegram их нет (`sections.ts`).
+  // Профиль, картинка устройства и выбор темы — не везде: во встрече беседы Telegram их нет (`sections.ts`).
+  const profile = sectionAvailable('profile', context, hasFeature);
   const avatar = rowAvailable(ROWS['profile-avatar'], context);
   const themes = rowAvailable(ROWS['appearance-theme'], context);
 
@@ -350,24 +351,27 @@ export function SettingsWindow({
                 {/* На телефоне список разделов — свой экран, и закрыть окно надо и с него. */}
                 {phone && view === 'list' && close}
               </div>
-              <button
-                type="button"
-                className="settings-profile"
-                aria-current={place.section === 'profile' && !hits ? 'page' : undefined}
-                onClick={() => go({ section: 'profile' })}
-              >
-                <Avatar
-                  name={preferences.name || t(($) => $.settings.you)}
-                  src={(avatar && preferences.avatar) || null}
-                />
-                <span className="settings-profile__text">
-                  <span className="settings-profile__name">
-                    {preferences.name.trim() || t(($) => $.settings.unnamed)}
+              {/* Карточка профиля устройства — туда, где он есть: в Mini App имя и фото из Telegram (шаг 4а). */}
+              {profile && (
+                <button
+                  type="button"
+                  className="settings-profile"
+                  aria-current={place.section === 'profile' && !hits ? 'page' : undefined}
+                  onClick={() => go({ section: 'profile' })}
+                >
+                  <Avatar
+                    name={preferences.name || t(($) => $.settings.you)}
+                    src={(avatar && preferences.avatar) || null}
+                  />
+                  <span className="settings-profile__text">
+                    <span className="settings-profile__name">
+                      {preferences.name.trim() || t(($) => $.settings.unnamed)}
+                    </span>
+                    <span className="settings-profile__hint">{t(($) => $.settings.device)}</span>
                   </span>
-                  <span className="settings-profile__hint">{t(($) => $.settings.device)}</span>
-                </span>
-                <ChevronRight size={16} aria-hidden="true" className="settings-profile__chevron" />
-              </button>
+                  <ChevronRight size={16} aria-hidden="true" className="settings-profile__chevron" />
+                </button>
+              )}
               <label className="settings-search">
                 <Search size={16} aria-hidden="true" />
                 <input

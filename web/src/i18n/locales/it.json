@@ -603,6 +603,7 @@
       "approvalHint": "Chi arriva aspetta che tu lo faccia entrare. Chi è già dentro resta.",
       "linkStays": "Link e codice della riunione non cambiano. Per chiudere l'accesso con il vecchio link, revoca l'invito e creane uno nuovo.",
       "chatAccess": "Possono entrare i membri della chat",
+      "chatTitle": "Il nome viene da Telegram. Rinomina la chat o l’argomento e la riunione cambierà nome da sola.",
       "integrationsAll": "Consenti le integrazioni a tutti i partecipanti",
       "integrationsHint": "Altrimenti solo tu puoi aggiungere e rimuovere cinema e musica.",
       "save": "Salva"
@@ -3260,8 +3261,8 @@
       "titleChat": "La chat «{{name}}» non ha ancora una riunione",
       "titleTopic": "L’argomento «{{name}}» non ha ancora una riunione",
       "titleTopicUnnamed": "Questo argomento non ha ancora una riunione",
-      "body": "I membri della chat entreranno con lo stesso pulsante che hai usato tu.",
-      "field": "Nome della riunione",
+      "bodyChat": "La riunione ha il nome della chat. I membri entrano con lo stesso pulsante che hai usato tu.",
+      "bodyTopic": "La riunione ha il nome dell’argomento. I membri della chat entrano con lo stesso pulsante che hai usato tu.",
       "submit": "Crea riunione"
     },
     "empty": {

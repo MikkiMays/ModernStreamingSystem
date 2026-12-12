@@ -132,8 +132,8 @@ export function groupTitle(t: Translate, id: GroupId): string | null {
 
 /**
  * Где открыты настройки: браузер, приложение для Windows или Mini App Telegram. Mini App — тот же браузер (строки
- * «только в браузере» там есть), но во встрече беседы нет того, что живёт у устройства: картинки (человек там —
- * человек Telegram), выбора темы (её ведёт Telegram) и «Аккаунтов» (M7, L2, L3).
+ * «только в браузере» там есть), но во встрече беседы нет того, что живёт у устройства: профиля — имя и фото там
+ * из Telegram (шаг 4а), — выбора темы (её ведёт Telegram) и «Аккаунтов» (M7, L2, L3).
  */
 export type RowContext = 'browser' | 'desktop' | 'telegram';
 
@@ -186,8 +186,12 @@ export function sectionsFor(context: RowContext, has: Has = NOTHING): SectionSpe
  * объясняет себя сама, пояснения не получает — в каталоге у неё пустое `hint`.
  */
 export const ROWS = {
-  'profile-name': { section: 'profile' },
-  // Встреча беседы не шлёт картинку устройства (`Meeting`, шаг 5 — фото из Telegram), тему ведёт Telegram.
+  /*
+    Профиля во встрече беседы нет: имя и фото человека в ней — из Telegram (служба, шаг 4а), а имя и картинку
+    устройства она не шлёт — поле «Имя» обещало бы то, чего никто не увидит. Раздел пуст и не показывается; свой
+    профиль — вкладка хаба (шаг 5). Тему ведёт Telegram.
+  */
+  'profile-name': { section: 'profile', not: 'telegram' },
   'profile-avatar': { section: 'profile', not: 'telegram' },
   'appearance-theme': { section: 'appearance', not: 'telegram' },
   'appearance-language': { section: 'appearance' },

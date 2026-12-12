@@ -65,8 +65,8 @@
   color: var(--muted);
 }
 /*
-  Место беседы — как его рисует сам Telegram: кружок с первой буквой цветом кнопок клиента (тема Telegram,
-  `theme.ts`, — с проверкой контраста текста на нём). Под ним — имя места и, у темы, беседа.
+  Место беседы — как его рисует сам Telegram: кружок с фото беседы, а без фото — с первой буквой цветом кнопок
+  клиента (тема Telegram, `theme.ts`, — с проверкой контраста текста на нём). Под ним — имя места и, у темы, беседа.
 */
 .tg-place {
   display: grid;
@@ -76,6 +76,7 @@
   margin-bottom: var(--space-1);
 }
 .tg-place__mark {
+  position: relative;
   display: grid;
   place-items: center;
   width: 64px;
@@ -87,6 +88,34 @@
   font-size: 28px;
   font-weight: var(--weight-semibold);
   line-height: 1;
+}
+/* Фото беседы — во весь кружок; пока грузится, под ним тот же цветной кружок, а не дыра. */
+.tg-place__picture {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+/*
+  Эмодзи темы — значком на «4 часа» кружка, как пометка на лице человека (`person-via.css`): кружок цвета фона
+  экрана вырезает его из фото, и картинка эмодзи с прозрачными краями не сливается ни с фото, ни с буквой.
+  Значок 24 и эмодзи в нём 20 — ступени шкалы (R28) вместо 22 из плана.
+*/
+.tg-place__emoji {
+  position: absolute;
+  right: calc(var(--space-0-5) * -1);
+  bottom: calc(var(--space-0-5) * -1);
+  display: grid;
+  place-items: center;
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+  border-radius: var(--radius-full);
+  background: var(--bg);
+}
+.tg-place__emoji > img {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  object-fit: contain;
 }
 .tg-place__name {
   max-width: 100%;
@@ -121,10 +150,4 @@
   display: grid;
   gap: var(--space-2);
   margin-top: var(--space-4);
-}
-/* Создание встречи: поле названия и кнопка — по ширине карточки, подпись поля — у его левого края. */
-.tg-form {
-  display: grid;
-  gap: var(--space-4);
-  text-align: start;
 }

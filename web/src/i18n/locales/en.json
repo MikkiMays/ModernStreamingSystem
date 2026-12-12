@@ -602,6 +602,7 @@
       "approvalHint": "Everyone joining waits until you let them in. People already inside stay.",
       "linkStays": "The meeting's link and code don't change. To shut off access through the old link, revoke the invite and create a new one.",
       "chatAccess": "Chat members can join",
+      "chatTitle": "The name comes from Telegram. Rename the chat or topic, and the meeting will be renamed too.",
       "integrationsAll": "Allow all participants to use integrations",
       "integrationsHint": "Otherwise, only you can add and remove Cinema and Music.",
       "save": "Save"
@@ -3226,8 +3227,8 @@
       "titleChat": "The chat “{{name}}” has no meeting yet",
       "titleTopic": "The topic “{{name}}” has no meeting yet",
       "titleTopicUnnamed": "This topic has no meeting yet",
-      "body": "Chat members will join it with the same button you used.",
-      "field": "Meeting name",
+      "bodyChat": "The meeting is named after the chat. Members join it with the same button you used.",
+      "bodyTopic": "The meeting is named after the topic. Chat members join it with the same button you used.",
       "submit": "Create meeting"
     },
     "empty": {

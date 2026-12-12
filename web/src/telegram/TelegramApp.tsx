@@ -39,46 +39,24 @@ const LEAVE_WAIT_MS = 1500;
 /** Вход во встречу места: служба отвечает пропуском; `leave` — встреча, из которой ядро выведет. */
 type Entry = (leave?: string) => Promise<Admission>;
 
-/** Создание встречи: место и название, с которым её просили создать, — к ним возвращает отказ ядра (L8). */
-interface Draft {
-  place: TelegramPlace;
-  title?: string;
-}
-
 type Step =
   | { kind: 'opening' }
   | { kind: 'lobby' }
-  /** `title` и `error` — после отказа ядра: введённое название и сам отказ под полем. */
-  | { kind: 'create'; place: TelegramPlace; title?: string; error?: string }
+  | { kind: 'create'; place: TelegramPlace }
   | { kind: 'empty'; place: TelegramPlace }
-  | { kind: 'elsewhere'; other: ElsewhereMeeting; entry: Entry; draft?: Draft }
+  | { kind: 'elsewhere'; other: ElsewhereMeeting; entry: Entry }
   | { kind: 'refused'; code: string; message: string; retry: () => void }
   | { kind: 'resume' }
   | { kind: 'room'; meeting: Meeting };
-
-/**
- * Отказ ядра при создании, который человек исправит сам (L8): 4xx ядра — например, `400 TITLE_INVALID`, — кроме
- * «слишком часто» (429) и «вы уже в другой встрече». С ним — назад к полю с введённым названием, а не «Повторить» с
- * тем же названием по кругу. Отказы службы (`TG_*`) — своими экранами, 429 и 5xx — «Повторить».
- */
-function correctable(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    !error.code.startsWith('TG_') &&
-    error.code !== 'ALREADY_IN_MEETING' &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 429
-  );
-}
 
 /**
  * Mini App Telegram (`tg.html`, шаг 3): дверь беседы → `initData` службе → встреча места.
  *
  * Служба проверяет подпись Telegram и членство и отвечает, кто человек, какое место и есть ли у него встреча
  * (`telegram/api.ts`). Есть — сразу вход через службу и встреча на весь экран (`MeetingView`), микрофон и камера
- * выключены (§7.2: разрешение — по первому нажатию). Нет — админ создаёт её в один шаг, участник видит «встречи
- * пока нет». Отказы и «вы уже в другой встрече» — экранами, не алертами.
+ * выключены (§7.2: разрешение — по первому нажатию). Нет — админ создаёт её одной кнопкой (название — беседы или
+ * темы, его ставит служба), участник видит «встречи пока нет». Отказы, в том числе отказ создания, и «вы уже в
+ * другой встрече» — экранами, не алертами.
  *
  * Профиля устройства здесь нет вовсе (`reports.ts`): вход — личностью через службу, «недавних» и избранного у
  * встречи беседы нет, и вернуться в неё после обрыва можно только снова через службу (`TelegramMeeting.rejoin`).
@@ -117,11 +95,11 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   );
 
   /**
-   * Войти пропуском службы во встречу — с выключенными микрофоном и камерой и без профиля устройства. `draft` — вход
-   * создаёт встречу: отказ ядра, который человек исправит сам, возвращает к полю названия.
+   * Войти пропуском службы во встречу — с выключенными микрофоном и камерой и без профиля устройства. Создание — тот
+   * же вход: отказ любого из них — экран отказа, «Повторить» повторяет то же действие.
    */
   const admit = useCallback(
-    async (entry: Entry, leave?: string, draft?: Draft): Promise<void> => {
+    async (entry: Entry, leave?: string): Promise<void> => {
       try {
         const admission = await entry(leave);
         // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
@@ -139,17 +117,12 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
         const other = alreadyInMeeting(error);
         if (other) {
           shell.haptic('error');
-          setStep({ kind: 'elsewhere', other, entry, draft });
-          return;
-        }
-        if (draft && correctable(error)) {
-          shell.haptic('error');
-          setStep({ kind: 'create', ...draft, error: failureText(error, 'telegram') });
+          setStep({ kind: 'elsewhere', other, entry });
           return;
         }
         refuse(error, () => {
           setStep({ kind: 'opening' });
-          void admit(entry, leave, draft);
+          void admit(entry, leave);
         });
       }
     },
@@ -234,16 +207,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     case 'lobby':
       return <OpenFromChat onClose={close} />;
     case 'create':
-      return (
-        <CreateMeeting
-          place={step.place}
-          title={step.title}
-          error={step.error}
-          onCreate={(title) =>
-            admit((leave) => api.createMeeting(title, leave), undefined, { place: step.place, title })
-          }
-        />
-      );
+      return <CreateMeeting place={step.place} onCreate={() => admit((leave) => api.createMeeting(leave))} />;
     case 'empty':
       return <NoMeeting place={step.place} onRefresh={() => void open()} onClose={close} />;
     case 'elsewhere':
@@ -252,7 +216,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           title={step.other.title}
           onMove={() => {
             setStep({ kind: 'opening' });
-            void admit(step.entry, step.other.roomId, step.draft);
+            void admit(step.entry, step.other.roomId);
           }}
           onClose={close}
         />

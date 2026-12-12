@@ -22,6 +22,10 @@
 // Шаг 4а, задача 7: люди беседы в облике Telegram — фото по адресу службы (`/api/v1/telegram/media/<ключ>`), значок
 // Telegram на лице в списке и знак после имени на плитке; вычищенное фото — буква, и тот же адрес больше не просится
 // (в строке кадра — сколько раз браузер спросил каждую картинку). Эти кадры — на 390 и 1440 (`widths` у сцены).
+// Шаг 4а, задача 8: встреча беседы называется как беседа или тема — создать её одной кнопкой, без поля названия
+// (беседа и тема); кружок места — фото беседы со службы, у темы — эмодзи значком (фото вычищено — буква); отказ
+// создания — экран отказа с «Повторить»; настройки встречи беседы — название текстом и строка «из Telegram» (390 и
+// 1440); настройки Cord в Mini App — без «Профиля» и карточки профиля над поиском.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -135,6 +139,8 @@ const snapshot = {
   pokerGamesAt: 0,
   durakGamesAt: 0,
   you: { can: ['room.settings', 'room.close', 'participant.approve'] },
+  // Встреча беседы: название задаёт Telegram (шаг 4а, ядро — `409 TITLE_LOCKED` на другое).
+  titleLocked: true,
 };
 const admission = {
   roomId: ROOM,
@@ -158,6 +164,24 @@ const PHOTOS = {
 };
 const GONE = 'Gone0aaaaaaaaaaaaaaaaa';
 const media = (key) => `/api/v1/telegram/media/${key}`;
+// Шаг 4а, задача 8: фото беседы (знак клана на градиенте) и эмодзи темы (пламя с прозрачными краями, как у
+// стикеров-эмодзи Telegram) — тоже со службы.
+PHOTOS.Chat0aaaaaaaaaaaaaaaaa =
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><defs><linearGradient id="c" x1="0" y1="0" ` +
+  `x2="1" y2="1"><stop offset="0" stop-color="#d9480f"/><stop offset="1" stop-color="#5f1d0a"/></linearGradient>` +
+  `</defs><rect width="160" height="160" fill="url(#c)"/><path d="M80 30l42 15v30c0 27-18 44-42 53-24-9-42-26-42-53` +
+  `V45z" fill="#fff4e6"/><path d="M80 56l7 15 16 2-12 11 3 16-14-8-14 8 3-16-12-11 16-2z" fill="#c2410c"/></svg>`;
+PHOTOS.Emoj0aaaaaaaaaaaaaaaaa =
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="f" x1="0" y1="1" ` +
+  `x2="0" y2="0"><stop offset="0" stop-color="#f03e3e"/><stop offset="1" stop-color="#ffc53d"/></linearGradient>` +
+  `</defs><path d="M52 4c3 20 28 30 28 56a30 30 0 0 1-60 0c0-15 9-24 16-32 1 11 6 16 11 18-3-17 0-30 5-42z" ` +
+  `fill="url(#f)"/><path d="M50 56c3 9 14 13 14 25a14 14 0 0 1-28 0c0-9 7-15 14-25z" fill="#fff3bf"/></svg>`;
+/** Тема с фото беседы и своим эмодзи. */
+const pictured = {
+  ...topic,
+  picture: media('Chat0aaaaaaaaaaaaaaaaa'),
+  emoji: media('Emoj0aaaaaaaaaaaaaaaaa'),
+};
 const telegramPeople = {
   ...snapshot,
   participants: [
@@ -185,29 +209,41 @@ const SCENES = {
   'outside-address': { telegram: 'address' },
   // Открыт из лички бота: встречи живут в беседах.
   lobby: { session: () => ({ json: welcome({ place: null, role: null }) }) },
-  // Админ темы без встречи: название по теме и «Создать встречу».
-  create: { session: () => ({ json: welcome({ role: 'admin' }) }) },
-  // Админ беседы без тем, в названии эмодзи — кружок берёт графему целиком.
+  // Админ темы без встречи: «Встреча называется как тема» и одна кнопка; кружок — фото беседы и эмодзи темы.
+  create: { session: () => ({ json: welcome({ role: 'admin', place: pictured }) }) },
+  // Админ беседы без тем: «Встреча называется как беседа»; кружок — фото беседы, эмодзи у беседы нет.
   'create-chat': {
     session: () => ({
       json: welcome({
         role: 'admin',
-        place: { ...topic, chatTitle: '🎮 Игры по пятницам', topicName: null, topic: false },
+        place: { ...pictured, chatTitle: '🎮 Игры по пятницам', topicName: null, topic: false, emoji: null },
       }),
     }),
+  },
+  // Беседа без фото, в названии эмодзи — кружок берёт графему целиком; у темы — эмодзи значком на букве.
+  'create-letter': {
+    session: () => ({
+      json: welcome({
+        role: 'admin',
+        place: { ...pictured, chatTitle: '🎮 Игры по пятницам', picture: null },
+      }),
+    }),
+  },
+  // Фото беседы вычистили (служба отвечает 404) — буква, как без фото; эмодзи темы — на месте.
+  'create-picture-gone': {
+    session: () => ({ json: welcome({ role: 'admin', place: { ...pictured, picture: media(GONE) } }) }),
   },
   // Админ темы, имени которой служба не знает (L1): «У этой темы…», беседа — под кружком.
   'create-topic-unnamed': {
     session: () => ({ json: welcome({ role: 'admin', place: { ...topic, topicName: null } }) }),
   },
-  // Ядро не приняло название (L8): назад к полю — введённое название и отказ под ним.
+  // Ядро отказало в создании: поля больше нет (шаг 4а) — экран отказа с текстом ядра и «Повторить».
   'create-refused': {
-    session: () => ({ json: welcome({ role: 'admin' }) }),
+    session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
     create: () => refusal(400, 'TITLE_INVALID', 'Введите название встречи'),
     act: async (page) => {
-      await page.getByRole('textbox').fill('Север: разбор');
       await page.getByRole('button', { name: 'Создать встречу' }).click();
-      await page.getByRole('alert').waitFor({ timeout: 15000 });
+      await page.getByRole('button', { name: 'Повторить' }).waitFor({ timeout: 15000 });
     },
   },
   // Бот не админ, участников беседы ему не видно (M3).
@@ -219,8 +255,8 @@ const SCENES = {
         'Cord не видит участников беседы. Сделайте Cord администратором беседы',
       ),
   },
-  // Участник без встречи.
-  empty: { session: () => ({ json: welcome() }) },
+  // Участник без встречи: кружок с фото беседы и эмодзи темы, имя темы и беседа под ним.
+  empty: { session: () => ({ json: welcome({ place: pictured }) }) },
   // Пересланная дверь у не-участника — без названий беседы и встречи.
   'not-member': {
     session: () => refusal(403, 'TG_NOT_MEMBER', 'Встреча — только для участников этой беседы'),
@@ -254,32 +290,26 @@ const SCENES = {
     enter: () => ({ json: admission }),
     wait: '.meeting-header',
   },
-  // Настройки встречи беседы (M7): название, «Входят участники беседы», интеграции — без выбора входа.
+  // Настройки встречи беседы (M7, шаг 4а): название текстом и «из Telegram» вместо поля, «Входят участники беседы»,
+  // интеграции — без выбора входа. Кнопка у названия в шапке — значок настроек, не карандаш.
   'meeting-settings': {
     session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
     enter: () => ({ json: admission }),
     wait: '.meeting-header',
+    widths: [390, 1440],
     act: async (page) => {
       await page.locator('.meeting-header__rename').click();
       await page.getByRole('dialog', { name: 'Настройки встречи' }).waitFor({ timeout: 15000 });
     },
   },
-  // Настройки Cord во встрече беседы (L3): список разделов на телефоне — без «Аккаунтов».
+  // Настройки Cord во встрече беседы (L3, шаг 4а): список разделов — без «Аккаунтов», «Профиля» и карточки профиля
+  // над поиском (имя и фото там — из Telegram).
   'settings-list': {
     session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
     enter: () => ({ json: admission }),
     wait: '.meeting-header',
+    widths: [390, 1440],
     act: async (page) => openSettings(page),
-  },
-  // «Профиль» — только имя: картинку устройства встреча беседы не шлёт.
-  'settings-profile': {
-    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
-    enter: () => ({ json: admission }),
-    wait: '.meeting-header',
-    act: async (page) => {
-      await openSettings(page);
-      await page.locator('.settings-profile').click();
-    },
   },
   // «Оформление» — только язык: тему ведёт Telegram (L2).
   'settings-appearance': {

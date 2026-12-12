@@ -28,11 +28,19 @@ export interface TelegramPlace {
    * Служба шага 3 поля не шлёт — тогда его нет, и это значит «не тема».
    */
   topic: boolean;
+  /**
+   * Фото беседы (шаг 4а) — путь службы со своего домена (`/api/v1/telegram/media/<ключ>`); `null` — фото нет или
+   * служба его ещё не скопировала. Служба старше шага 4а поля не шлёт.
+   */
+  picture?: string | null;
+  /** Эмодзи темы форума — так же путь службы или `null` (у беседы целиком и у темы без эмодзи). */
+  emoji?: string | null;
 }
 
 /** Ответ `app/session` и `app/place` без самой сессии: её клиент держит у себя. */
 export interface TelegramWelcome {
-  user: { name: string; language: string };
+  /** `avatar` — фото человека из Telegram, путь службы или `null` (шаг 4а; хаб — шаг 5). */
+  user: { name: string; language: string; avatar?: string | null };
   /** `null` — Mini App открыт не дверью беседы (из лички, меню бота). */
   place: TelegramPlace | null;
   role: TelegramRole | null;
@@ -131,12 +139,12 @@ export class TelegramApi {
     return this.withSession('/telegram/app/enter', leave ? { leave } : {});
   }
 
-  /** Создать встречу места (только админ беседы) и сразу войти в неё. Без названия — имя темы или беседы. */
-  createMeeting(title?: string, leave?: string): Promise<Admission> {
-    return this.withSession('/telegram/app/places/current/meeting', {
-      ...(title ? { title } : {}),
-      ...(leave ? { leave } : {}),
-    });
+  /**
+   * Создать встречу места (только админ беседы) и сразу войти в неё; `leave` — как у {@link enter}. Названия нет:
+   * встреча беседы называется как беседа или тема, его ставит служба (шаг 4а).
+   */
+  createMeeting(leave?: string): Promise<Admission> {
+    return this.withSession('/telegram/app/places/current/meeting', leave ? { leave } : {});
   }
 
   /**

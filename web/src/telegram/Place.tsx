@@ -1,13 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessagesSquare, Plus, RefreshCw, X } from 'lucide-react';
+import { avatarSource } from '../core/avatar';
 import type { Translate } from '../i18n';
-import { Button, Field, Input } from '../ui/kit';
+import { Button } from '../ui/kit';
 import type { TelegramPlace } from './api';
 import { Screen, ScreenIcon } from './Screen';
-
-/** Сколько знаков в названии встречи принимает ядро (служба режет так же). */
-const TITLE_MAX = 80;
 
 /** Первая буква (графема: эмодзи в названиях бесед — обычное дело) — для кружка места. */
 function initial(name: string): string {
@@ -22,18 +20,41 @@ function initial(name: string): string {
 }
 
 /**
- * Место беседы, как его рисует сам Telegram: кружок с первой буквой и имя. У темы — её имя и беседа под ним;
- * так человек сразу видит, о какой беседе или теме экран (одна дверь — одно место). `named={false}` — имя места
- * уже в заголовке экрана: дважды подряд его не пишем, остаётся кружок и беседа темы. Тема без известного имени
- * в заголовке названа «этой темой» — беседа под кружком говорит, чья она.
+ * Картинка службы, которую можно показать: путь со своего домена (`avatarSource`, как у лиц людей) и ещё не
+ * отказавший. Не загрузилась (служба недоступна, картинку вычистили) — `null`, и место рисуется без неё; новый
+ * адрес — новая попытка.
+ */
+function usePicture(src: string | null | undefined): [string | null, () => void] {
+  const picture = avatarSource(src);
+  const [failed, setFailed] = useState<string | null>(null);
+  return [picture === failed ? null : picture, () => setFailed(picture)];
+}
+
+/**
+ * Место беседы, как его рисует сам Telegram: кружок с фото беседы (нет фото или не загрузилось — первая буква) и
+ * имя. У темы — её имя и беседа под ним, а эмодзи темы — значком на «4 часа» кружка; так человек сразу видит, о
+ * какой беседе или теме экран (одна дверь — одно место). `named={false}` — имя места уже в заголовке экрана: дважды
+ * подряд его не пишем, остаётся кружок и беседа темы. Тема без известного имени в заголовке названа «этой темой» —
+ * беседа под кружком говорит, чья она. Кружок — рисунок: имя и беседа сказаны текстом, читалке он не нужен.
  */
 export function PlaceMark({ place, named = true }: { place: TelegramPlace; named?: boolean }) {
   const name = place.topicName ?? place.chatTitle;
   const chat = place.topicName || (place.topic && !named) ? place.chatTitle : null;
+  const [picture, pictureFailed] = usePicture(place.picture);
+  const [emoji, emojiFailed] = usePicture(place.emoji);
   return (
     <div className="tg-place">
       <span className="tg-place__mark" aria-hidden="true">
-        {initial(name)}
+        {picture ? (
+          <img className="tg-place__picture" src={picture} alt="" onError={pictureFailed} />
+        ) : (
+          initial(name)
+        )}
+        {emoji && (
+          <span className="tg-place__emoji">
+            <img src={emoji} alt="" onError={emojiFailed} />
+          </span>
+        )}
       </span>
       {named && <span className="tg-place__name">{name}</span>}
       {chat && <span className="tg-place__chat">{chat}</span>}
@@ -49,64 +70,35 @@ function createTitle(t: Translate, place: TelegramPlace): string {
 }
 
 /**
- * Встречи нет, человек — админ беседы (§7.3): название (по умолчанию — тема или беседа) и «Создать встречу».
- * Пустое название — его выберет служба (имя темы, иначе беседы). Ответ — пропуск: админ сразу во встрече.
- * Ядро отказало в создании так, что человек исправит сам (L8, `400 TITLE_INVALID`), — экран возвращается с введённым
- * названием (`title`) и отказом под полем (`error`); отказ уходит, как только название правят.
+ * Встречи нет, человек — админ беседы (§7.3): одна кнопка «Создать встречу». Встреча беседы называется как беседа
+ * или тема и в Cord не переименовывается (шаг 4а, решение владельца 12.12): название ставит служба, поля нет.
+ * Ответ — пропуск: админ сразу во встрече; отказ — экран отказа (`TelegramApp`).
  */
-export function CreateMeeting({
-  place,
-  title: asked,
-  error,
-  onCreate,
-}: {
-  place: TelegramPlace;
-  title?: string;
-  error?: string;
-  onCreate: (title: string | undefined) => Promise<void>;
-}) {
+export function CreateMeeting({ place, onCreate }: { place: TelegramPlace; onCreate: () => Promise<void> }) {
   const { t } = useTranslation();
-  const [title, setTitle] = useState(asked ?? place.topicName ?? place.chatTitle);
   const [busy, setBusy] = useState(false);
-  const [edited, setEdited] = useState(false);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const create = async () => {
     if (busy) return;
     setBusy(true);
-    setEdited(false);
     try {
-      await onCreate(title.trim() || undefined);
+      await onCreate();
     } finally {
       setBusy(false);
     }
   };
-  const refused = error && !edited && !busy ? error : undefined;
   return (
     <Screen
       mark={<PlaceMark place={place} named={false} />}
       title={createTitle(t, place)}
-      body={t(($) => $.telegram.create.body)}
+      body={
+        place.topicName || place.topic
+          ? t(($) => $.telegram.create.bodyTopic)
+          : t(($) => $.telegram.create.bodyChat)
+      }
     >
-      <form className="tg-form" onSubmit={(event) => void submit(event)}>
-        <Field
-          label={t(($) => $.telegram.create.field)}
-          error={refused && <span role="alert">{refused}</span>}
-        >
-          <Input
-            value={title}
-            maxLength={TITLE_MAX}
-            enterKeyHint="go"
-            autoComplete="off"
-            onChange={(event) => {
-              setTitle(event.target.value);
-              setEdited(true);
-            }}
-          />
-        </Field>
-        <Button type="submit" variant="primary" size="lg" icon={<Plus />} loading={busy}>
-          {t(($) => $.telegram.create.submit)}
-        </Button>
-      </form>
+      <Button variant="primary" size="lg" icon={<Plus />} loading={busy} onClick={() => void create()}>
+        {t(($) => $.telegram.create.submit)}
+      </Button>
     </Screen>
   );
 }
