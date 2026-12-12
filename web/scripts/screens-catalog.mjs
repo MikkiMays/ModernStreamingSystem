@@ -220,7 +220,7 @@ export const PAGES = {
     sections: [
       {
         name: 'Mini App',
-        states: ['tg-outside', 'tg-loading', 'tg-failed', 'tg-media', 'tg-meeting-note', 'tg-meeting'],
+        states: ['tg-outside', 'tg-loading', 'tg-failed', 'tg-meeting-note', 'tg-meeting'],
       },
       { name: 'Привязка беседы', states: ['integrations-telegram'] },
     ],
@@ -1169,18 +1169,8 @@ export const STATES = {
     rules: 'На ALREADY_IN_MEETING — «Выйти оттуда и войти сюда».',
     tasks: 'T04, T52',
     kit: 'Button',
-    src: 'telegram/TelegramApp.tsx (failed), services/cord_services/webapp.py',
+    src: 'telegram/Errors.tsx, services/telegram/internal/api',
     how: 'Открыть кнопку чужой беседы.',
-  },
-  'tg-media': {
-    title: 'Mini App — нет микрофона',
-    what: 'Микрофон запрещён или его нет: объясняем и даём войти слушателем.',
-    who: 'Запрет микрофона в Telegram или на телефоне.',
-    rules: 'Войти можно без микрофона.',
-    tasks: 'T04',
-    kit: 'Button',
-    src: 'telegram/TelegramApp.tsx (media), telegram/media-probe.ts',
-    how: 'Запретить микрофон Telegram.',
   },
   'tg-meeting-note': {
     title: 'Mini App — встреча, подсказка о фоне',

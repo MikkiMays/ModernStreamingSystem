@@ -202,4 +202,25 @@ describe('запуск Mini App (sdk.ts)', () => {
     expect(telegramBridge(fakeWindow({ external: { AddSearchProvider() {} } }))).toBeNull();
     expect(telegramBridge(fakeWindow({ parent: {} }))).toBe('frame');
   });
+
+  /*
+    Тема встречи беседы — тема Telegram (L2): оболочка говорит её схему и сообщает о смене (ночной режим посреди
+    встречи); цвета и `data-theme` к этому моменту уже у корня.
+  */
+  it('тема — схема Telegram; смена — подписчику, после цветов; отписка — тишина', async () => {
+    launch('ios');
+    const shell = startTelegram()!;
+    expect(shell.theme()).toBe('dark');
+    const heard: string[] = [];
+    const stop = shell.onTheme((scheme) => heard.push(`${scheme}:${document.documentElement.dataset.theme}`));
+    emitEvent('theme_changed', { theme_params: { bg_color: '#ffffff', text_color: '#000000' } });
+    await settle();
+    expect(shell.theme()).toBe('light');
+    expect(heard).toEqual(['light:light']);
+    stop();
+    emitEvent('theme_changed', { theme_params: { bg_color: '#17212b', text_color: '#f5f5f5' } });
+    await settle();
+    expect(shell.theme()).toBe('dark');
+    expect(heard).toEqual(['light:light']);
+  });
 });

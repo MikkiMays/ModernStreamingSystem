@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readPreferences } from '../core/preferences';
+import { readPreferences, savePreferences } from '../core/preferences';
 import { appVersion } from '../core/version';
 import { applyLanguage } from '../i18n';
 import { Settings } from './Settings';
@@ -571,6 +571,60 @@ describe('профиль и оформление (T41)', () => {
     expect(document.documentElement.lang).toBe('ru');
     vi.restoreAllMocks();
     await act(() => applyLanguage('ru'));
+  });
+});
+
+/*
+  Mini App Telegram (L3, L2): картинку устройства встреча беседы не шлёт, тему ведёт Telegram, «Аккаунты» с
+  «Telegram — скоро» внутри Telegram — бессмыслица. Режим Telegram ставит вход Mini App (`data-telegram` у корня).
+*/
+describe('настройки в Mini App Telegram', () => {
+  beforeEach(() => {
+    document.documentElement.dataset.telegram = 'ios';
+  });
+  afterEach(() => {
+    delete document.documentElement.dataset.telegram;
+  });
+
+  it('нет «Аккаунтов», картинки профиля и выбора темы; имя, язык и звук — на месте', () => {
+    savePreferences({ name: 'Полина', avatar: 'data:image/png;base64,AAAA' });
+    render(<Settings open section="profile" theme="dark" setTheme={vi.fn()} onOpenChange={vi.fn()} />);
+    expect(within(nav()).queryByRole('button', { name: 'Аккаунты' })).toBeNull();
+    for (const name of ['Микрофон', 'Видео', 'Звуки', 'Оформление'])
+      expect(sectionButton(name)).toBeInTheDocument();
+    expect(heading()).toHaveTextContent('Профиль');
+    expect(screen.queryByRole('button', { name: /картинк/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Заменить' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Имя' })).toHaveValue('Полина');
+    // Картинка устройства во встрече беседы не видна никому — и в шапке настроек её нет.
+    expect(document.querySelector('.settings-window img')).toBeNull();
+    openSection('Оформление');
+    expect(screen.queryByRole('radiogroup', { name: 'Тема' })).toBeNull();
+    expect(screen.getByRole('combobox', { name: 'Язык интерфейса' })).toBeInTheDocument();
+  });
+
+  it('просьба открыть «Аккаунты» — «Микрофон»; поиск не находит темы', () => {
+    render(<Settings open section="accounts" theme="dark" setTheme={vi.fn()} onOpenChange={vi.fn()} />);
+    expect(heading()).toHaveTextContent('Микрофон');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Найти настройку' }), {
+      target: { value: 'тёмная' },
+    });
+    expect(within(nav()).queryByRole('button', { name: /^Тема/ })).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Найти настройку' }), {
+      target: { value: 'токен' },
+    });
+    expect(within(nav()).queryByRole('button', { name: /Яндекс/ })).toBeNull();
+  });
+
+  it('в браузере всё на месте', () => {
+    delete document.documentElement.dataset.telegram;
+    render(<Settings open section="appearance" theme="dark" setTheme={vi.fn()} onOpenChange={vi.fn()} />);
+    expect(sectionButton('Аккаунты')).toBeInTheDocument();
+    expect(screen.getByRole('radiogroup', { name: 'Тема' })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Найти настройку' }), {
+      target: { value: 'тёмная' },
+    });
+    expect(within(nav()).getByRole('button', { name: /^Тема/ })).toBeInTheDocument();
   });
 });
 

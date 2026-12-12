@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { ShieldCheck, UsersRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
 import { useStore } from './primitives';
@@ -25,6 +25,10 @@ type Access = 'open' | 'approval';
  * значит выбранное; интеграции — переключателем (X4), без заголовка «Интеграции» и без «Громкость
  * каждый всё равно ставит себе сам». «Сохранить» выключена, пока ничего не поменялось, и
  * выглядит выключенной.
+ *
+ * Встреча беседы Telegram (M7): её участников служба впускает мимо лобби, а ссылки и кода у неё нет — «С
+ * подтверждения» обещало бы лобби, которого не будет. Вместо выбора — одна строка «Входят участники беседы», и
+ * сохранение шлёт ядру прежнее `approvalRequired` снимка: ручка одна, а менять здесь нечего.
  */
 export function MeetingSettings({
   meeting,
@@ -51,9 +55,12 @@ export function MeetingSettings({
       setError('');
     }
   }, [open, snapshot.title, snapshot.approvalRequired, snapshot.integrationsAllowed]);
+  const chat = meeting.telegram;
   const integrationsChanged = integrations !== (snapshot.integrationsAllowed !== false);
   const changed =
-    title.trim() !== snapshot.title || approval !== snapshot.approvalRequired || integrationsChanged;
+    title.trim() !== snapshot.title ||
+    (!chat && approval !== snapshot.approvalRequired) ||
+    integrationsChanged;
   const save = async () => {
     setBusy(true);
     setError('');
@@ -61,7 +68,10 @@ export function MeetingSettings({
       // Две ручки ядра, одна кнопка: разрешение интеграций проверяется на каждую команду
       // сервиса и живёт отдельно от названия и входа. Человеку об этом знать незачем.
       if (integrationsChanged) await meeting.api.integrations(integrations);
-      await meeting.api.settings({ title: title.trim(), approvalRequired: approval });
+      await meeting.api.settings({
+        title: title.trim(),
+        approvalRequired: chat ? snapshot.approvalRequired : approval,
+      });
       await meeting.refresh();
       onOpenChange(false);
     } catch (problem) {
@@ -105,28 +115,35 @@ export function MeetingSettings({
             onChange={(e) => setTitle(e.target.value)}
           />
         </Field>
-        <div className="meeting-settings__group" role="group" aria-labelledby={accessId}>
-          <span className="meeting-settings__label" id={accessId}>
-            {t(($) => $.meeting.settings.access)}
-          </span>
-          <Segmented<Access>
-            full
-            aria-labelledby={accessId}
-            value={access}
-            onValueChange={(next) => setApproval(next === 'approval')}
-            options={[
-              { value: 'open', label: t(($) => $.meeting.settings.open) },
-              { value: 'approval', label: t(($) => $.meeting.settings.approval) },
-            ]}
-          />
-          <p className="meeting-settings__hint">
-            {approval ? t(($) => $.meeting.settings.approvalHint) : t(($) => $.meeting.settings.openHint)}
+        {chat ? (
+          <p className="meeting-settings__fact">
+            <UsersRound aria-hidden="true" />
+            <span>{t(($) => $.meeting.settings.chatAccess)}</span>
           </p>
-          <p className="meeting-settings__note">
-            <ShieldCheck aria-hidden="true" />
-            <span>{t(($) => $.meeting.settings.linkStays)}</span>
-          </p>
-        </div>
+        ) : (
+          <div className="meeting-settings__group" role="group" aria-labelledby={accessId}>
+            <span className="meeting-settings__label" id={accessId}>
+              {t(($) => $.meeting.settings.access)}
+            </span>
+            <Segmented<Access>
+              full
+              aria-labelledby={accessId}
+              value={access}
+              onValueChange={(next) => setApproval(next === 'approval')}
+              options={[
+                { value: 'open', label: t(($) => $.meeting.settings.open) },
+                { value: 'approval', label: t(($) => $.meeting.settings.approval) },
+              ]}
+            />
+            <p className="meeting-settings__hint">
+              {approval ? t(($) => $.meeting.settings.approvalHint) : t(($) => $.meeting.settings.openHint)}
+            </p>
+            <p className="meeting-settings__note">
+              <ShieldCheck aria-hidden="true" />
+              <span>{t(($) => $.meeting.settings.linkStays)}</span>
+            </p>
+          </div>
+        )}
         {/*
           Кому можно приносить во встречу постороннее — вопрос про встречу, а не про музыку, и
           стоять ему здесь, рядом с «кого пускать». Раньше эта галочка жила на панели

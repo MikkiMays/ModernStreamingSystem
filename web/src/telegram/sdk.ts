@@ -33,6 +33,14 @@ export interface TelegramShell {
    * Только для языка интерфейса: службе он приходит в самом `initData`.
    */
   language: string | null;
+  /**
+   * Схема темы Telegram — по яркости его фона (`theme.ts`). Её и цвета Telegram у корня уже поставила оболочка; Mini
+   * App своей темы не выбирает и `data-theme` поверх не пишет (L2). Обе функции — без `this`: их отдают
+   * `useSyncExternalStore` как есть.
+   */
+  theme: () => 'dark' | 'light';
+  /** Telegram сменил схему (ночной режим посреди встречи) — после того, как новые цвета легли на корень. */
+  onTheme: (handler: (scheme: 'dark' | 'light') => void) => () => void;
   /** Кнопка «Назад» Telegram: обработчик — показать, `null` — спрятать. */
   back(handler: (() => void) | null): void;
   haptic(kind: Haptic): void;
@@ -110,8 +118,10 @@ export function startTelegram(): TelegramShell | null {
 
   /*
     Цвета — до `ready()`: заставка Telegram уходит на кадр того же цвета, что шапка и низ. Тема
-    меняется и на ходу (переключили ночной режим) — тогда тоже.
+    меняется и на ходу (переключили ночной режим) — тогда тоже, и встреча узнаёт новую схему.
   */
+  let scheme: 'dark' | 'light' = 'dark';
+  const listeners = new Set<(scheme: 'dark' | 'light') => void>();
   const paint = () => {
     const theme = cordTheme((themeParams.state() ?? {}) as TelegramTheme);
     applyTheme(theme);
@@ -119,6 +129,9 @@ export function startTelegram(): TelegramShell | null {
     attempt(() => miniApp.setHeaderColor.ifAvailable(color));
     attempt(() => miniApp.setBgColor.ifAvailable(color));
     attempt(() => miniApp.setBottomBarColor.ifAvailable(color));
+    if (theme.scheme === scheme) return;
+    scheme = theme.scheme;
+    for (const listener of listeners) attempt(() => listener(theme.scheme));
   };
   attempt(paint);
   attempt(() => themeParams.state.sub(paint));
@@ -157,6 +170,11 @@ export function startTelegram(): TelegramShell | null {
     initData: retrieveRawInitData() ?? '',
     platform,
     language,
+    theme: () => scheme,
+    onTheme: (handler) => {
+      listeners.add(handler);
+      return () => void listeners.delete(handler);
+    },
     back(handler) {
       if (backHandler) attempt(() => backButton.offClick.ifAvailable(backHandler!));
       backHandler = handler;

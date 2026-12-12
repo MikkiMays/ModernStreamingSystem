@@ -22,6 +22,7 @@ import {
 import type { Meeting } from '../../core/meeting';
 import { useTranslation } from 'react-i18next';
 import { hasFeature, isDesktop } from '../../core/desktop';
+import { currentPlatform } from '../../media/platform';
 import { readPreferences, savePreferences, type Preferences } from '../../core/preferences';
 import { Store } from '../../core/store';
 import { SHEET } from '../breakpoints';
@@ -34,7 +35,9 @@ import {
   GROUPS,
   groupTitle,
   placeFor,
+  rowAvailable,
   rowDomId,
+  ROWS,
   searchSettings,
   section as sectionSpec,
   sectionAvailable,
@@ -42,6 +45,7 @@ import {
   sectionTitle,
   DEFAULT_SECTION,
   type Place,
+  type RowContext,
   type SearchHit,
   type SectionId,
 } from './sections';
@@ -77,10 +81,18 @@ const ICONS: Record<SectionId, ComponentType<LucideProps>> = {
   about: Info,
 };
 
-/** Раздел, которого здесь нет («Windows» в браузере или в оболочке без него), — раздел по умолчанию. */
+/** Где открыты настройки: клиент Windows, Mini App Telegram (встреча беседы) или браузер. */
+function here(): RowContext {
+  if (isDesktop()) return 'desktop';
+  return currentPlatform().telegram ? 'telegram' : 'browser';
+}
+
+/**
+ * Раздел, которого здесь нет («Windows» в браузере или в оболочке без него, «Аккаунты» в Mini App), — раздел по
+ * умолчанию.
+ */
 function reachable(place: Place): Place {
-  const context = isDesktop() ? 'desktop' : 'browser';
-  return sectionAvailable(place.section, context, hasFeature) ? place : { section: DEFAULT_SECTION };
+  return sectionAvailable(place.section, here(), hasFeature) ? place : { section: DEFAULT_SECTION };
 }
 
 /**
@@ -126,7 +138,10 @@ export function SettingsWindow({
   const focusAfter = useRef(false);
   // Заголовок раздела в верхней полосе: начальный фокус окна (R11) и запасной фокус после поиска.
   const title = useRef<HTMLHeadingElement>(null);
-  const context = isDesktop() ? 'desktop' : 'browser';
+  const context = here();
+  // Картинка устройства и выбор темы — не везде: во встрече беседы Telegram их нет (`sections.ts`).
+  const avatar = rowAvailable(ROWS['profile-avatar'], context);
+  const themes = rowAvailable(ROWS['appearance-theme'], context);
 
   const go = (next: Place, row?: SearchHit['row'], focus = false) => {
     focusAfter.current = focus;
@@ -268,10 +283,15 @@ export function SettingsWindow({
       case 'sounds':
         return <SoundsSection preferences={preferences} change={change} />;
       case 'profile':
-        return <ProfileSection preferences={preferences} change={change} />;
+        return <ProfileSection preferences={preferences} change={change} avatar={avatar} />;
       case 'appearance':
         return (
-          <AppearanceSection theme={theme} setTheme={setTheme} preferences={preferences} change={change} />
+          <AppearanceSection
+            theme={theme}
+            setTheme={themes ? setTheme : undefined}
+            preferences={preferences}
+            change={change}
+          />
         );
       case 'hotkeys':
         return (
@@ -338,7 +358,7 @@ export function SettingsWindow({
               >
                 <Avatar
                   name={preferences.name || t(($) => $.settings.you)}
-                  src={preferences.avatar || null}
+                  src={(avatar && preferences.avatar) || null}
                 />
                 <span className="settings-profile__text">
                   <span className="settings-profile__name">

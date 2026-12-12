@@ -932,6 +932,29 @@ describe('media lifecycle', () => {
     expect(api.token).not.toHaveBeenCalled();
     expect(media.state.get().status).toBe('ended');
   });
+  it('исключение из обычной встречи — «…по ссылке, коду или из избранного»', async () => {
+    const { room, ended } = fixture();
+    room.emit(RoomEvent.Disconnected, DisconnectReason.PARTICIPANT_REMOVED);
+    await Promise.resolve();
+    expect(ended).toHaveBeenCalledWith(
+      'Ведущий завершил встречу для вас. Войти снова можно по ссылке, коду или из избранного',
+    );
+  });
+  /*
+    Встреча беседы Telegram (L4): ссылки, кода и избранного у неё нет — войти снова можно только кнопкой в беседе.
+    Платформу Telegram ставит вход Mini App (`telegram/main.tsx`: `data-telegram` у корня).
+  */
+  it('исключение во встрече беседы — «…можно из беседы»', async () => {
+    document.documentElement.dataset.telegram = 'ios';
+    try {
+      const { room, ended } = fixture();
+      room.emit(RoomEvent.Disconnected, DisconnectReason.PARTICIPANT_REMOVED);
+      await Promise.resolve();
+      expect(ended).toHaveBeenCalledWith('Ведущий завершил встречу для вас. Войти снова можно из беседы');
+    } finally {
+      delete document.documentElement.dataset.telegram;
+    }
+  });
   it('reads publications after the SDK finishes unsubscribing a track', async () => {
     const { media, room } = fixture();
     const publications = new Map([['screen', { trackSid: 'screen', source: 'screen_share', track: {} }]]);

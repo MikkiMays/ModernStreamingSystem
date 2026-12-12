@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { RotateCcw } from 'lucide-react';
@@ -14,7 +14,6 @@ import { lazyPart } from '../ui/lazy-part';
 import { BootGate } from '../ui/loader/BootGate';
 import { bootPending, FullscreenLoader } from '../ui/loader';
 import { MaintenancePage, useMaintenance } from '../ui/MaintenancePage';
-import type { Theme } from '../ui/primitives';
 import { TelegramApi, type TelegramPlace } from './api';
 import { Elsewhere, Refused } from './Errors';
 import { CreateMeeting, NoMeeting, OpenFromChat } from './Place';
@@ -98,12 +97,9 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   // Клиент службы — один на страницу: в нём, в памяти, живёт сессия службы.
   const [api] = useState(() => new TelegramApi(shell.initData));
   const [step, setStep] = useState<Step>({ kind: 'opening' });
-  const [theme, setTheme] = useState<Theme>(
-    () => (document.documentElement.dataset.theme as Theme | undefined) ?? 'dark',
-  );
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
+  // Тему ведёт Telegram (L2): схему и цвета у корня ставит оболочка, встреча только следует за ней — и когда ночной
+  // режим переключили посреди встречи. Выбора темы у встречи беседы нет, `data-theme` Mini App не пишет.
+  const theme = useSyncExternalStore(shell.onTheme, shell.theme);
   // Сессия службы продлевается, пока страница открыта (M1): экран места и встреча живут дольше её 12 часов.
   useEffect(() => api.keepFresh(), [api]);
 
@@ -288,7 +284,6 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
             onLeave={leave}
             onReturn={() => comeback(step.meeting)}
             theme={theme}
-            setTheme={setTheme}
             onBackTarget={backTarget}
           />
           {closed && <MaintenancePage state={closed} />}

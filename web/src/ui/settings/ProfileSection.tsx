@@ -150,12 +150,22 @@ function ProfileCard({ preferences, change }: { preferences: Preferences; change
  * Сверху — карточка (R140): крупный кружок, имя так, как его видят во встрече, и «Выбрать
  * картинку» рядом; ниже — поле имени обычной строкой. Поля те же, что и прежде, — переделан вид:
  * прежде кружок 40 px стоял в правом столбце строки и упирался в волосок соседней.
+ *
+ * `avatar: false` — Mini App Telegram: встреча беседы картинку устройства не шлёт, и карточки с ней нет.
  */
-export function ProfileSection({ preferences, change }: { preferences: Preferences; change: Change }) {
+export function ProfileSection({
+  preferences,
+  change,
+  avatar = true,
+}: {
+  preferences: Preferences;
+  change: Change;
+  avatar?: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <SettingGroup title={t(($) => $.settings.profile.about)}>
-      <ProfileCard preferences={preferences} change={change} />
+      {avatar && <ProfileCard preferences={preferences} change={change} />}
       <SettingRow id="profile-name" stack>
         {(a11y) => (
           <input

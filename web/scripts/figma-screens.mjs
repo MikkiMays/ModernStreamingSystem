@@ -1360,7 +1360,7 @@ Object.assign(SINGLE, {
   'tg-failed': {
     group: 'Telegram',
     title: 'Mini App — отказ: «Вы не состоите в чате…» (TELEGRAM_NOT_MEMBER)',
-    src: 'telegram/TelegramApp.tsx (failed), services/cord_services/webapp.py',
+    src: 'telegram/Errors.tsx, services/telegram/internal/api',
     widths: [360],
     reload: true,
     async open(page, { context, theme }) {
@@ -1371,28 +1371,6 @@ Object.assign(SINGLE, {
           code: 'TELEGRAM_NOT_MEMBER',
           detail: 'Вы не состоите в чате, к которому привязана встреча',
         },
-      });
-      await page.locator('.tg-screen').waitFor({ timeout: 30000 });
-      await page.waitForTimeout(600);
-    },
-  },
-  'tg-media': {
-    group: 'Telegram',
-    title: 'Mini App — нет доступа к микрофону',
-    src: 'telegram/TelegramApp.tsx (media), telegram/media-probe.ts',
-    widths: [360],
-    reload: true,
-    context: { userAgent: ANDROID, permissions: [] },
-    async open(page, { context, theme }) {
-      await context.addInitScript(() => {
-        navigator.mediaDevices.getUserMedia = () =>
-          Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
-      });
-      await openTelegram(page, context, theme, {
-        roomId: '00000000-0000-4000-8000-000000000001',
-        title: 'Планёрка',
-        name: 'Ника Петрова',
-        inviteUrl: new URL('/i/x', base).href,
       });
       await page.locator('.tg-screen').waitFor({ timeout: 30000 });
       await page.waitForTimeout(600);

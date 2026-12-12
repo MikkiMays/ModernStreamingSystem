@@ -56,7 +56,8 @@ export const ACCOUNTS: readonly AccountSpec[] = [
     tokenPage:
       'https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d',
   },
-  // Привязка чата — E09, пока `TELEGRAM_WEBAPP_ENABLED` выключен (П5, T30).
+  // Вход через Telegram на сайте — шаг 6 проекта от 08.12.2026
+  // (`docs/superpowers/specs/2026-12-08-telegram-online-design.md`, §7.12); до него — «Скоро».
   { id: 'telegram', soon: true },
 ];
 

@@ -601,6 +601,7 @@
       "approval": "Mit Zustimmung",
       "approvalHint": "Alle warten, bis du sie hereinlässt. Wer schon drin ist, bleibt.",
       "linkStays": "Link und Code des Meetings ändern sich nicht. Um den Zugang über den alten Link zu sperren, widerrufe die Einladung und erstelle eine neue.",
+      "chatAccess": "Chatmitglieder können beitreten",
       "integrationsAll": "Integrationen für alle Teilnehmer erlauben",
       "integrationsHint": "Sonst kannst nur du Kino und Musik hinzufügen und entfernen.",
       "save": "Speichern"
@@ -1386,6 +1387,7 @@
     "end": {
       "duplicate": "Das Meeting ist in einem anderen Fenster geöffnet",
       "removed": "Der Host hat das Meeting für dich beendet. Du kannst über den Link, den Code oder die Favoriten wieder beitreten",
+      "removedTelegram": "Der Host hat das Meeting für dich beendet. Du kannst über den Chat wieder beitreten",
       "revoked": "Dein Zugang zum Meeting ist beendet",
       "notRecovered_one": "Die Verbindung wurde nicht innerhalb von {{count}} Sekunde wiederhergestellt",
       "notRecovered_other": "Die Verbindung wurde nicht innerhalb von {{count}} Sekunden wiederhergestellt",

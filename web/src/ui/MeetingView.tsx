@@ -228,7 +228,8 @@ export function MeetingView({
   meeting: Meeting;
   onHome: () => void;
   theme: Theme;
-  setTheme: (theme: Theme) => void;
+  /** Выбор темы в настройках; без него выбора нет — в Mini App тему ведёт Telegram. */
+  setTheme?: (theme: Theme) => void;
   /**
    * A settings section the host asked for. The profile block in the application's sidebar
    * opens these settings during a meeting too: they are the same settings, and a press that

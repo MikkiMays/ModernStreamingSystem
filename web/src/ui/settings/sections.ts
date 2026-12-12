@@ -37,7 +37,7 @@ export interface SectionSpec {
   /** Подразделы — якоря внутри страницы раздела, по порядку. */
   anchors: AnchorId[];
   /** Раздел только для одного места: «Windows» есть лишь в клиенте и лишь со своими строками. */
-  only?: RowContext;
+  only?: 'browser' | 'desktop';
   /**
    * Как разложены группы (R18, R101). `cards` (по умолчанию) — карточки, как у Телемоста: короткий
    * раздел помещается в окно без прокрутки. `groups` — заголовки и волоски между группами, как у
@@ -130,13 +130,20 @@ export function groupTitle(t: Translate, id: GroupId): string | null {
   return id === 'cord' ? null : t(($) => $.settings.groups[id]);
 }
 
-/** Где строка видна: везде, только в браузере или только в приложении для Windows. */
-export type RowContext = 'browser' | 'desktop';
+/**
+ * Где открыты настройки: браузер, приложение для Windows или Mini App Telegram. Mini App — тот же браузер (строки
+ * «только в браузере» там есть), но во встрече беседы нет того, что живёт у устройства: картинки (человек там —
+ * человек Telegram), выбора темы (её ведёт Telegram) и «Аккаунтов» (M7, L2, L3).
+ */
+export type RowContext = 'browser' | 'desktop' | 'telegram';
 
 export interface RowSpec {
   section: SectionId;
   anchor?: AnchorId;
-  only?: RowContext;
+  /** Строка только для браузера или только для клиента; Mini App Telegram — браузер. */
+  only?: 'browser' | 'desktop';
+  /** Где строки нет, хотя по `only` она была бы. */
+  not?: 'telegram';
   /**
    * Флаг возможности оболочки (мост v2): строка видна, только если оболочка объявила и его, и
    * `app.settings` — переключатель, которого нет в этой сборке или на этой машине, не рисуется.
@@ -148,20 +155,25 @@ export interface RowSpec {
 export type Has = (feature: string) => boolean;
 const NOTHING: Has = () => false;
 
-/** Видна ли строка здесь: место (браузер или клиент) и флаги оболочки. */
+/** Браузер или клиент: Mini App Telegram — браузер. */
+const host = (context: RowContext): 'browser' | 'desktop' => (context === 'desktop' ? 'desktop' : 'browser');
+
+/** Видна ли строка здесь: место (браузер, клиент, Mini App) и флаги оболочки. */
 export function rowAvailable(spec: RowSpec, context: RowContext, has: Has = NOTHING): boolean {
-  if (spec.only && spec.only !== context) return false;
+  if (spec.only && spec.only !== host(context)) return false;
+  if (spec.not === context) return false;
   return !spec.feature || (has('app.settings') && has(spec.feature));
 }
 
-/** Виден ли раздел: раздел «только для клиента» — если в нём есть хоть одна видимая строка. */
+/**
+ * Виден ли раздел: раздел «только для клиента» — только в клиенте; раздел со строками — если хоть одна из них здесь
+ * видна (пустой страницы не бывает). Раздел без строк в карте («Поддержка») — всегда.
+ */
 export function sectionAvailable(id: SectionId, context: RowContext, has: Has = NOTHING): boolean {
   const spec = section(id);
-  if (!spec.only) return true;
-  if (spec.only !== context) return false;
-  return (Object.values(ROWS) as RowSpec[]).some(
-    (row) => row.section === id && rowAvailable(row, context, has),
-  );
+  if (spec.only && spec.only !== host(context)) return false;
+  const rows = (Object.values(ROWS) as RowSpec[]).filter((row) => row.section === id);
+  return !rows.length || rows.some((row) => rowAvailable(row, context, has));
 }
 
 /** Разделы, которые здесь есть, по порядку. */
@@ -175,8 +187,9 @@ export function sectionsFor(context: RowContext, has: Has = NOTHING): SectionSpe
  */
 export const ROWS = {
   'profile-name': { section: 'profile' },
-  'profile-avatar': { section: 'profile' },
-  'appearance-theme': { section: 'appearance' },
+  // Встреча беседы не шлёт картинку устройства (`Meeting`, шаг 5 — фото из Telegram), тему ведёт Telegram.
+  'profile-avatar': { section: 'profile', not: 'telegram' },
+  'appearance-theme': { section: 'appearance', not: 'telegram' },
   'appearance-language': { section: 'appearance' },
   'hotkey-mic': { section: 'hotkeys' },
   'hotkey-deafen': { section: 'hotkeys' },
@@ -216,8 +229,9 @@ export const ROWS = {
   'sounds-volume': { section: 'sounds' },
   'sounds-samples': { section: 'sounds' },
   'sounds-games': { section: 'sounds' },
-  'account-yandex-music': { section: 'accounts' },
-  'account-telegram': { section: 'accounts' },
+  // «Аккаунты» в Mini App нет: токен Яндекс Музыки живёт на устройстве, а «Telegram — скоро» внутри Telegram.
+  'account-yandex-music': { section: 'accounts', not: 'telegram' },
+  'account-telegram': { section: 'accounts', not: 'telegram' },
   'server-current': { section: 'server' },
   // Только в приложении (R135): в браузере подключение к своему серверу всегда само.
   'server-node': { section: 'server' },

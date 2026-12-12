@@ -36,6 +36,29 @@
   height: var(--icon-sm);
   margin-top: calc((var(--text-sm) * var(--leading-base) - var(--icon-sm)) / 2);
 }
+/*
+  Встреча беседы Telegram (M7): вместо выбора «Кто может войти» — правило одной строкой, весом подписи
+  переключателя ниже: такое же правило встречи, только не выбирается. Значок приглушён и стоит на высоте
+  первой строки.
+*/
+.meeting-settings__fact {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-base);
+}
+.meeting-settings__fact > svg {
+  flex: none;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  margin-top: calc((var(--text-base) * var(--leading-base) - var(--icon-md)) / 2);
+  color: var(--muted);
+}
 /* Бегунок — на высоте подписи, а не посреди двух строк с пояснением. */
 .meeting-settings__switch {
   align-items: flex-start;

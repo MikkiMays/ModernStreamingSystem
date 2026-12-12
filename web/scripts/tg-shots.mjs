@@ -16,6 +16,9 @@
 // Шаг 3.1: адрес с `tgWebAppData` без моста Telegram (SEC-009) — «откройте из Telegram»; «Cord не видит участников
 // беседы» (M3); тема без имени (L1); отказ ядра при создании — назад к полю (L8); конец входа во встречу беседы
 // (`403 TELEGRAM_ONLY`). Четвёртый аргумент — только эти сцены, через запятую.
+// Шаг 3.1, задача 8: настройки встречи беседы — «Входят участники беседы» вместо выбора входа (M7); настройки
+// Cord в Mini App — без «Аккаунтов», картинки профиля и выбора темы (L3, L2); Telegram сменил тему посреди
+// встречи — встреча следует (кадр `night` открыт ночью и переключён на день, `day` — наоборот).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -210,6 +213,58 @@ const SCENES = {
     enter: () => ({ json: admission }),
     wait: '.meeting-header',
   },
+  // Настройки встречи беседы (M7): название, «Входят участники беседы», интеграции — без выбора входа.
+  'meeting-settings': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    wait: '.meeting-header',
+    act: async (page) => {
+      await page.locator('.meeting-header__rename').click();
+      await page.getByRole('dialog', { name: 'Настройки встречи' }).waitFor({ timeout: 15000 });
+    },
+  },
+  // Настройки Cord во встрече беседы (L3): список разделов на телефоне — без «Аккаунтов».
+  'settings-list': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    wait: '.meeting-header',
+    act: async (page) => openSettings(page),
+  },
+  // «Профиль» — только имя: картинку устройства встреча беседы не шлёт.
+  'settings-profile': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    wait: '.meeting-header',
+    act: async (page) => {
+      await openSettings(page);
+      await page.locator('.settings-profile').click();
+    },
+  },
+  // «Оформление» — только язык: тему ведёт Telegram (L2).
+  'settings-appearance': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    wait: '.meeting-header',
+    act: async (page) => {
+      await openSettings(page);
+      await page.getByRole('button', { name: 'Оформление' }).click();
+    },
+  },
+  // Telegram переключил ночной режим посреди встречи (L2): цвета и схема встречи — новые.
+  'theme-switch': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    wait: '.meeting-header',
+    act: async (page, theme) => {
+      const next = theme === DAY ? NIGHT : DAY;
+      await page.evaluate(
+        (params) => window.Telegram.WebView.receiveEvent('theme_changed', { theme_params: params }),
+        next,
+      );
+      const scheme = next === DAY ? 'light' : 'dark';
+      await page.waitForFunction((want) => document.documentElement.dataset.theme === want, scheme);
+    },
+  },
   // Конец встречи (вход закончился после обрыва) — «Вернуться во встречу» и «Закрыть».
   ended: {
     session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
@@ -228,6 +283,13 @@ const SCENES = {
 };
 
 const report = [];
+
+/** Настройки Cord из встречи: «Настройки и действия» → «Настройки»; на телефоне — список разделов. */
+async function openSettings(page) {
+  await page.getByRole('button', { name: 'Настройки и действия' }).click();
+  await page.getByRole('menuitem', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Настройки' }).waitFor({ timeout: 15000 });
+}
 
 async function shot(browser, name, scene, theme, scheme = 'dark') {
   const context = await browser.newContext({
@@ -270,7 +332,7 @@ async function shot(browser, name, scene, theme, scheme = 'dark') {
     .locator(scene.wait ?? 'h1')
     .first()
     .waitFor({ timeout: 15000 });
-  if (scene.act) await scene.act(page);
+  if (scene.act) await scene.act(page, theme);
   await page.waitForTimeout(scene.room ? 2600 : 500);
   if (scene.wait) await page.locator(scene.wait).first().waitFor({ timeout: 15000 });
   await page.screenshot({ path: `${out}/${name}.png` });

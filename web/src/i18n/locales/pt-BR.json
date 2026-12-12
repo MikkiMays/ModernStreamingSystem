@@ -602,6 +602,7 @@
       "approval": "Com aprovação",
       "approvalHint": "Cada pessoa espera até você deixá-la entrar. Quem já está dentro continua.",
       "linkStays": "O link e o código da reunião não mudam. Para bloquear o acesso pelo link antigo, revogue o convite e crie um novo.",
+      "chatAccess": "Os membros da conversa podem entrar",
       "integrationsAll": "Permitir integrações a todos os participantes",
       "integrationsHint": "Senão, só você adiciona e remove o cinema e a música.",
       "save": "Salvar"
@@ -1399,6 +1400,7 @@
     "end": {
       "duplicate": "A reunião está aberta em outra janela",
       "removed": "O anfitrião encerrou a reunião para você. Dá para entrar de novo pelo link, pelo código ou pelos Favoritos",
+      "removedTelegram": "O anfitrião encerrou a reunião para você. Dá para entrar de novo pela conversa",
       "revoked": "Seu acesso à reunião foi encerrado",
       "notRecovered_one": "A conexão não se restabeleceu em {{count}} segundo",
       "notRecovered_many": "A conexão não se restabeleceu em {{count}} segundos",

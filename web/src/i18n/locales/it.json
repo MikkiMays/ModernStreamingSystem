@@ -602,6 +602,7 @@
       "approval": "Con approvazione",
       "approvalHint": "Chi arriva aspetta che tu lo faccia entrare. Chi è già dentro resta.",
       "linkStays": "Link e codice della riunione non cambiano. Per chiudere l'accesso con il vecchio link, revoca l'invito e creane uno nuovo.",
+      "chatAccess": "Possono entrare i membri della chat",
       "integrationsAll": "Consenti le integrazioni a tutti i partecipanti",
       "integrationsHint": "Altrimenti solo tu puoi aggiungere e rimuovere cinema e musica.",
       "save": "Salva"
@@ -1399,6 +1400,7 @@
     "end": {
       "duplicate": "La riunione è aperta in un'altra finestra",
       "removed": "L'host ha terminato la riunione per te. Puoi rientrare con il link, il codice o dai Preferiti",
+      "removedTelegram": "L'host ha terminato la riunione per te. Puoi rientrare dalla chat",
       "revoked": "Il tuo accesso alla riunione è terminato",
       "notRecovered_one": "La connessione non si è ripristinata entro {{count}} secondo",
       "notRecovered_many": "La connessione non si è ripristinata entro {{count}} secondi",

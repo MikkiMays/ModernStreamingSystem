@@ -601,6 +601,7 @@
       "approval": "With approval",
       "approvalHint": "Everyone joining waits until you let them in. People already inside stay.",
       "linkStays": "The meeting's link and code don't change. To shut off access through the old link, revoke the invite and create a new one.",
+      "chatAccess": "Chat members can join",
       "integrationsAll": "Allow all participants to use integrations",
       "integrationsHint": "Otherwise, only you can add and remove Cinema and Music.",
       "save": "Save"
@@ -1386,6 +1387,7 @@
     "end": {
       "duplicate": "The meeting is open in another window",
       "removed": "The host ended the meeting for you. You can rejoin with the link, the code, or from Favorites",
+      "removedTelegram": "The host ended the meeting for you. You can rejoin from the chat",
       "revoked": "Your access to the meeting has ended",
       "notRecovered_one": "The connection didn't recover within {{count}} second",
       "notRecovered_other": "The connection didn't recover within {{count}} seconds",

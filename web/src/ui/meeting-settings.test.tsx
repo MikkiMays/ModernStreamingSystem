@@ -11,9 +11,10 @@ import { MeetingSettings } from './MeetingSettings';
 
 afterEach(cleanup);
 
-function fakeMeeting(integrationsAllowed = true) {
+function fakeMeeting(integrationsAllowed = true, { telegram = false, approvalRequired = false } = {}) {
   return {
-    snapshot: new Store({ title: 'Наша встреча', approvalRequired: false, integrationsAllowed }),
+    telegram,
+    snapshot: new Store({ title: 'Наша встреча', approvalRequired, integrationsAllowed }),
     api: {
       integrations: vi.fn(() => Promise.resolve()),
       settings: vi.fn(() => Promise.resolve()),
@@ -75,5 +76,43 @@ describe('«Настройки встречи»', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(meeting.api.integrations).toHaveBeenCalledWith(false);
     expect(meeting.api.settings).toHaveBeenCalledWith({ title: 'Наша встреча', approvalRequired: false });
+  });
+
+  it('обычная встреча — выбор «Кто может войти» на месте, строки про беседу нет', () => {
+    render(<MeetingSettings meeting={fakeMeeting()} open onOpenChange={vi.fn()} />);
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Кто может войти' })).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent('Ссылка и код у встречи не меняются.');
+    expect(dialog()).not.toHaveTextContent('Входят участники беседы');
+  });
+
+  /*
+    Встреча беседы Telegram (M7): участников беседы служба впускает мимо лобби, приглашений по ссылке и коду у неё
+    нет. «С подтверждения» обещало бы лобби, которого не будет, — вместо выбора одна строка о том, кто входит.
+  */
+  it('встреча беседы: выбора входа нет, есть «Входят участники беседы»; переименование шлёт approvalRequired снимка', async () => {
+    const meeting = fakeMeeting(true, { telegram: true, approvalRequired: true });
+    const onOpenChange = vi.fn();
+    render(<MeetingSettings meeting={meeting} open onOpenChange={onOpenChange} />);
+    expect(dialog()).toHaveTextContent('Входят участники беседы');
+    expect(within(dialog()).queryByRole('radiogroup')).toBeNull();
+    expect(within(dialog()).queryByRole('radio')).toBeNull();
+    for (const gone of [
+      'Кто может войти',
+      'Сразу по ссылке',
+      'С подтверждения',
+      'Каждый входящий ждёт',
+      'Кто открыл приглашение',
+      'Ссылка и код у встречи не меняются',
+    ])
+      expect(dialog()).not.toHaveTextContent(gone);
+    // Интеграции — как у любой встречи.
+    expect(within(dialog()).getByRole('switch', { name: /Разрешить интеграции/ })).toBeChecked();
+    fireEvent.change(within(dialog()).getByRole('textbox', { name: 'Название встречи' }), {
+      target: { value: 'Вечер беседы' },
+    });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(meeting.api.settings).toHaveBeenCalledWith({ title: 'Вечер беседы', approvalRequired: true });
+    expect(meeting.api.integrations).not.toHaveBeenCalled();
   });
 });

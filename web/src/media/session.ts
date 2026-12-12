@@ -955,9 +955,12 @@ export class MediaSession {
             reason === DisconnectReason.DUPLICATE_IDENTITY
               ? t(($) => $.media.end.duplicate)
               : // Исключение — это конец встречи, а не запрет: войти снова можно тем же путём,
-                // что и в первый раз. Прежний вход при этом мёртв, и это разные вещи.
+                // что и в первый раз. Прежний вход при этом мёртв, и это разные вещи. У встречи беседы
+                // Telegram путь один — кнопка в беседе: ссылки, кода и избранного у неё нет (L4).
                 reason === DisconnectReason.PARTICIPANT_REMOVED
-                ? t(($) => $.media.end.removed)
+                ? this.platform.telegram
+                  ? t(($) => $.media.end.removedTelegram)
+                  : t(($) => $.media.end.removed)
                 : t(($) => $.media.end.revoked),
           );
           return;

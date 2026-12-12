@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startTelegram, type TelegramShell } from './sdk';
 
@@ -99,9 +99,13 @@ vi.mock('../ui/MeetingView', () => ({
     onLeave?: (left: Promise<void>) => void;
     onReturn?: () => void;
     onBackTarget?: (close: (() => void) | null) => void;
+    theme?: string;
+    setTheme?: (theme: string) => void;
   }) => (
     <div>
       <p>встреча {props.meeting.admission.roomId}</p>
+      <p>тема {props.theme}</p>
+      <p>выбор темы: {props.setTheme ? 'есть' : 'нет'}</p>
       <button onClick={props.onReturn}>вернуться</button>
       <button onClick={props.onHome}>уйти</button>
       {/* Как `leaveThen` настоящего экрана: уход — оболочке, если она его ждёт. */}
@@ -121,13 +125,35 @@ vi.mock('../ui/MeetingView', () => ({
 
 const { TelegramApp } = await import('./TelegramApp');
 
-function shell(): TelegramShell & { calls: string[] } {
+type Scheme = ReturnType<TelegramShell['theme']>;
+
+/**
+ * Оболочка Telegram: вызовы — по порядку в `calls`; `repaint` — Telegram сменил тему (ночной режим), `listeners` —
+ * кто её слушает.
+ */
+function shell(): TelegramShell & {
+  calls: string[];
+  repaint: (scheme: Scheme) => void;
+  listeners: Set<(scheme: Scheme) => void>;
+} {
   const calls: string[] = [];
+  const listeners = new Set<(scheme: Scheme) => void>();
+  let scheme: Scheme = 'dark';
   return {
     calls,
+    listeners,
+    repaint(next) {
+      scheme = next;
+      for (const listener of listeners) listener(next);
+    },
     initData: INIT,
     platform: 'ios',
     language: 'ru',
+    theme: () => scheme,
+    onTheme: (handler) => {
+      listeners.add(handler);
+      return () => void listeners.delete(handler);
+    },
     back: (handler) => calls.push(handler ? 'back:show' : 'back:hide'),
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
@@ -548,6 +574,29 @@ describe('Mini App: возврат во встречу', () => {
     fake.leaving.done();
     await waitFor(() => expect(tg.calls).toContain('close'));
     expect(fake.meetings[0]!.disposed).toBe(true);
+  });
+
+  /*
+    Тему встречи беседы ведёт Telegram (L2): переключили ночной режим посреди встречи — встреча следует за ним. Схему
+    у корня пишет оболочка (`sdk.ts`, `applyTheme`) вместе с цветами Telegram; Mini App своё `data-theme` поверх не
+    кладёт, а выбора темы у встречи беседы нет.
+  */
+  it('Telegram сменил тему посреди встречи — тема встречи следует', async () => {
+    reply('session', () => json(session()));
+    reply('enter', () => json(admission()));
+    delete document.documentElement.dataset.theme;
+    const tg = shell();
+    const { unmount } = render(<TelegramApp shell={tg} />);
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(screen.getByText('тема dark')).toBeInTheDocument();
+    expect(screen.getByText('выбор темы: нет')).toBeInTheDocument();
+    act(() => tg.repaint('light'));
+    expect(screen.getByText('тема light')).toBeInTheDocument();
+    act(() => tg.repaint('dark'));
+    expect(screen.getByText('тема dark')).toBeInTheDocument();
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    unmount();
+    expect(tg.listeners.size).toBe(0);
   });
 
   it('ядро молчит — Mini App закрывается по потолку в 1,5 с, а не висит', async () => {

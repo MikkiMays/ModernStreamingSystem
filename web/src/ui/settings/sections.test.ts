@@ -8,6 +8,7 @@ import {
   rowText,
   searchSettings,
   sectionsFor,
+  type RowContext,
   type RowId,
   type RowSpec,
 } from './sections';
@@ -166,5 +167,62 @@ describe('раздел «Windows» (E01-B2): только в клиенте и �
     expect(rows('автозапуск', 'browser')).toEqual([]);
     expect(rows('трей', 'desktop')).toContain('desktop-tray');
     expect(rows('трей', 'desktop', has(['app.settings', 'autostart']))).not.toContain('desktop-tray');
+  });
+});
+
+/*
+  Mini App Telegram (M7, L3): встреча беседы — не встреча устройства. Картинку устройства она не шлёт (человек там —
+  человек Telegram), тема следует за Telegram, а «Аккаунты» с «Telegram — скоро» внутри самого Telegram — бессмыслица.
+  Остальное — как в браузере: Mini App и есть браузер.
+*/
+describe('Mini App Telegram: настройки без того, чего у встречи беседы нет', () => {
+  const ids = (context: RowContext) => sectionsFor(context).map((spec) => spec.id);
+  const rows = (context: RowContext) =>
+    (Object.entries(ROWS) as [RowId, RowSpec][])
+      .filter(([, spec]) => rowAvailable(spec, context))
+      .map(([id]) => id);
+  const ABSENT: RowId[] = ['profile-avatar', 'appearance-theme', 'account-yandex-music', 'account-telegram'];
+
+  it('нет «Аккаунтов», картинки профиля и выбора темы; микрофон, видео и звуки на месте', () => {
+    expect(ids('telegram')).not.toContain('accounts');
+    expect(ids('telegram')).toEqual(
+      expect.arrayContaining(['profile', 'appearance', 'audio', 'video', 'sounds']),
+    );
+    expect(rows('telegram')).not.toContain('profile-avatar');
+    expect(rows('telegram')).not.toContain('appearance-theme');
+    expect(rows('telegram')).toEqual(expect.arrayContaining(['profile-name', 'appearance-language', 'echo']));
+  });
+
+  it('остальное — как в браузере, строка в строку', () => {
+    expect(rows('telegram')).toEqual(rows('browser').filter((id) => !ABSENT.includes(id)));
+    expect(ids('telegram')).toEqual(ids('browser').filter((id) => id !== 'accounts'));
+  });
+
+  it('браузер и клиент — прежние', () => {
+    const all = [
+      'profile',
+      'appearance',
+      'hotkeys',
+      'audio',
+      'video',
+      'sounds',
+      'accounts',
+      'server',
+      'support',
+      'about',
+    ];
+    expect(ids('browser')).toEqual(all);
+    expect(ids('desktop')).toEqual(all);
+    for (const id of ABSENT) {
+      expect(rows('browser'), id).toContain(id);
+      expect(rows('desktop'), id).toContain(id);
+    }
+  });
+
+  it('поиск в Telegram не находит того, чего там нет', () => {
+    expect(searchSettings(t, 'тёмная', 'telegram').map((hit) => hit.row)).not.toContain('appearance-theme');
+    expect(searchSettings(t, 'токен', 'telegram')).toEqual([]);
+    expect(searchSettings(t, 'аккаунт', 'telegram').map((hit) => hit.section)).not.toContain('accounts');
+    expect(searchSettings(t, 'эхо', 'telegram')[0]).toMatchObject({ row: 'echo', section: 'audio' });
   });
 });
