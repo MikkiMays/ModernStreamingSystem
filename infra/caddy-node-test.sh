@@ -26,6 +26,12 @@
 # (`/internal/../api/v1/…`, `/metrics/../…`) с секретом шлюза. Обычные пути (`;x=1`, `a..b`, `.env`, кириллица в
 # %-кодах, файлы сборки) проходят как прежде.
 #
+# У шлюза узла ещё объект для замера пути (12.12.2026, `docs/architecture/russian-entry-msk.md` §3): `GET` и `HEAD
+# /api/v1/blob` — 200 и ровно 262144 случайных байта из тома `./probe` узла (`/srv/probe/blob.bin`), с
+# `Content-Type: application/octet-stream`, `Cache-Control: no-store` и `Access-Control-Allow-Origin: *`; отдаёт сам
+# шлюз, ни ядро, ни SFU не спрошены. Запись (POST, PUT, DELETE), соседние пути и `..` файла не отдают; том тот же, что
+# у `gateway` в `compose.node.yaml`.
+#
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
 #   CONTROL_GATEWAY_IMAGE=modern-streaming-gateway bash infra/caddy-node-test.sh   # шлюз управления — образ compose
@@ -57,6 +63,11 @@ printf 'cord-test-dots' >"$work/srv/assets/app.v1..2.js"
 printf 'cord-test-cyrillic' >"$work/srv/assets/шрифт-Ab_9.woff2"
 printf 'cord-test-miniapp' >"$work/srv/tg.html"
 chmod -R a+rX "$work/srv"
+# Том `./probe` узла: объект для замера пути — 262144 случайных байта, как его кладёт `node.sh deploy`.
+mkdir -p "$work/probe"
+head -c 262144 /dev/urandom >"$work/probe/blob.bin"
+chmod 755 "$work/probe"
+chmod 644 "$work/probe/blob.bin"
 
 # Заглушки и клиент. Ядро и SFU — сырые сокеты: так видно ровно то, что пришло по проводу, и ядро можно «выключить»
 # (порт закрыт — отказ в соединении), «оборвать» (принять и закрыть) или «заморозить» (принять и молчать).
@@ -488,6 +499,38 @@ if kind == "node":
         ("302 на адрес продукта", lambda r, c, s: r["status"] == 302 and h(r, "Location") == f"{PUBLIC_URL}/room/abc?x=1"),
         not_core, not_sfu,
     ])
+
+    # Объект для замера пути (12.12.2026, russian-entry-msk §3): пинг слишком мал — DPI замораживает соединение после
+    # ≈ 16 КБ, — поэтому узел отдаёт 262144 случайных байта. Отдаёт сам шлюз из тома `./probe` (`/srv/probe/blob.bin`),
+    # без ядра и SFU, без кэша, любому origin. Только точный путь и только чтение.
+    BLOB_LEN = 262144
+    with open("/probe/blob.bin", "rb") as f:
+        BLOB = f.read()
+    assert len(BLOB) == BLOB_LEN, len(BLOB)
+    blob_headers = [
+        (f"Content-Length {BLOB_LEN}", lambda r, c, s: h(r, "Content-Length") == str(BLOB_LEN)),
+        ("Content-Type application/octet-stream", lambda r, c, s: h(r, "Content-Type") == "application/octet-stream"),
+        ("Cache-Control no-store", lambda r, c, s: h(r, "Cache-Control") == "no-store"),
+        ("Access-Control-Allow-Origin *", lambda r, c, s: h(r, "Access-Control-Allow-Origin") == "*"),
+        not_core, not_sfu,
+    ]
+    no_blob = ("файла в ответе нет", lambda r, c, s: h(r, "Content-Length") != str(BLOB_LEN)
+               and BLOB[:4096] not in r["body"])
+    case("объект: GET /api/v1/blob", {"status": 200}, path="/api/v1/blob", checks=[
+        ("200 и файл узла целиком", lambda r, c, s: r["status"] == 200 and r["body"] == BLOB)] + blob_headers)
+    case("объект: GET /api/v1/blob?t=1", {"status": 200}, path="/api/v1/blob?t=1", checks=[
+        ("200 и файл узла целиком", lambda r, c, s: r["status"] == 200 and r["body"] == BLOB)] + blob_headers)
+    case("объект: HEAD /api/v1/blob", {"status": 200}, path="/api/v1/blob", method="HEAD", checks=[
+        ("200", lambda r, c, s: r["status"] == 200)] + blob_headers)
+    for method, body in (("POST", b"hello"), ("POST", None), ("PUT", b"hello"), ("DELETE", None)):
+        case(f"объект: {method}{' с телом' if body else ''} — не отдаёт", {"status": 200}, path="/api/v1/blob",
+             method=method, body=body, checks=[
+                 ("405", lambda r, c, s: r["status"] == 405), no_blob, not_core, not_sfu])
+    for odd in ("/api/v1/blob/x", "/api/v1/blob/../x", "/api/v1/blob/%2e%2e/x", "/api/v1/blob/..", "/api/v1/blob/",
+                "/api/v1/blobx", "/api/v1/blob.bin", "/blob.bin", "/probe/blob.bin", "/srv/probe/blob.bin"):
+        case(f"объект: {odd} — не отдаёт", {"status": 200}, path=odd, checks=[
+            ("302 на адрес продукта", lambda r, c, s: r["status"] == 302 and h(r, "Location").startswith(PUBLIC_URL + "/")),
+            no_blob, not_core, not_sfu])
 else:
     case("не /rtc: /api при выключенном ядре", None, path="/api/v1/x", checks=[
         ("502 без тела", lambda r, c, s: r["status"] == 502 and r["body"] == b""),
@@ -1080,7 +1123,7 @@ if verbose:
         for k, v in q["headers"]:
             print(f"  {k}: {v}")
     for name, (r, _, _) in captured.items():
-        if name.startswith("не /rtc") or name.startswith("имя RTC: не"):
+        if name.startswith(("не /rtc", "имя RTC: не", "объект: GET", "объект: HEAD", "объект: POST")):
             print(f"--- {name}:\n  " + r["raw_head"].replace("\n", "\n  ") + f"\n  тело: {r['body'][:120]!r}")
 
 sys.exit(0 if all(not failed for _, failed, _ in results) else 1)
@@ -1089,19 +1132,19 @@ PY
 fail=0
 summary=()
 # Один шлюз: Caddy в контейнере без сети, рядом — заглушки и клиент в том же сетевом пространстве.
-run() { # имя, образ, Caddyfile, порт шлюза, порт ядра, имя приложения, имя RTC, env...
-  local name="$1" img="$2" file="$3" gw_port="$4" core_port="$5" app_host="$6" rtc_host="$7"
-  shift 7
+run() { # имя, образ, Caddyfile, порт шлюза, порт ядра, имя приложения, имя RTC, том шлюза, env...
+  local name="$1" img="$2" file="$3" gw_port="$4" core_port="$5" app_host="$6" rtc_host="$7" volume="$8"
+  shift 8
   local gw="$tag-gw-$name" env=() status=0
   for e in "$@"; do env+=(-e "$e"); done
   echo "== $name: $file в $img"
   containers+=("$gw")
   docker run -d --name "$gw" --network none "${env[@]}" \
-    -v "$root/$file:/etc/caddy/Caddyfile:ro" -v "$work/srv:/srv:ro" \
+    -v "$root/$file:/etc/caddy/Caddyfile:ro" -v "$volume" \
     "$img" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
   containers+=("$tag-drv-$name")
   docker run --rm --name "$tag-drv-$name" --network "container:$gw" -e "VERBOSE=$verbose" \
-    -v "$work/driver.py:/driver.py:ro" "$stub_image" \
+    -v "$work/driver.py:/driver.py:ro" -v "$work/probe:/probe:ro" "$stub_image" \
     python -I /driver.py "$name" "$gw_port" "$core_port" "$app_host" "$rtc_host" \
     caddy-node-test-secret node-test || status=$?
   if [ "$status" != 0 ]; then
@@ -1117,11 +1160,19 @@ run() { # имя, образ, Caddyfile, порт шлюза, порт ядра,
 
 common=(INTERNAL_SECRET=caddy-node-test-secret NODE_ID=node-test PUBLIC_URL=https://cord.test)
 if [ -z "$only" ] || [ "$only" = node ]; then
+  # Шлюз узла получает объект тем же томом, что в `compose.node.yaml`: файл рядом с compose → `/srv/probe` шлюза.
+  if grep -qF './probe:/srv/probe:ro' "$root/compose.node.yaml"; then
+    summary+=("том объекта в compose.node.yaml: PASS")
+  else
+    fail=1
+    summary+=("том объекта в compose.node.yaml: FAIL")
+    echo "compose.node.yaml: у gateway нет тома ./probe:/srv/probe:ro — на узле /api/v1/blob файла не найдёт" >&2
+  fi
   run node "$image" infra/Caddyfile.node 8091 18080 node-test.cord.test rtc-node-test.cord.test \
-    "${common[@]}" CORE_AUTH_UPSTREAM=127.0.0.1:18080
+    "$work/probe:/srv/probe:ro" "${common[@]}" CORE_AUTH_UPSTREAM=127.0.0.1:18080
 fi
 if [ -z "$only" ] || [ "$only" = control ]; then
-  run control "$control_image" infra/Caddyfile 18091 8080 cord.test rtc.cord.test \
+  run control "$control_image" infra/Caddyfile 18091 8080 cord.test rtc.cord.test "$work/srv:/srv:ro" \
     "${common[@]}" APP_HOST=cord.test RTC_HOST=rtc.cord.test GATEWAY_PORT=18091 HOOKS_PORT=18090 \
     ADMIN_GATEWAY_PORT=18092
 fi

@@ -4,7 +4,8 @@ name: cord-node
 # gateway-lite + магистраль. Ядра, базы, Redis и служб здесь нет — они на узле управления, к которому
 # этот узел ходит через `backbone` (mTLS по TCP). Все файлы рядом с этим compose кладёт
 # `backlog/bin/node.sh <id> deploy` из `infra/generated/nodes/<id>/` узла управления:
-#   .env (= node.env), edge.json, livekit.json, backbone.json, Caddyfile, pki/, tls/
+#   .env (= node.env), edge.json, livekit.json, backbone.json, Caddyfile, pki/, tls/; probe/blob.bin
+#   (объект замера пути) `deploy` создаёт на самом узле из /dev/urandom, если его нет.
 # Сборок на узле нет: образы — только публичные, закреплённые по digest как в compose.yaml.
 x-logging: &default-logging
   driver: json-file
@@ -25,8 +26,9 @@ services:
       - ./tls:/etc/tls:ro
       - certificates:/data
     depends_on: [gateway]
-  # Шлюз-лайт (infra/Caddyfile.node): только `/rtc*` с forward_auth в ядро A через магистраль и
-  # `/api/v1/ping` для замера пути; всё остальное — редирект на адрес продукта.
+  # Шлюз-лайт (infra/Caddyfile.node): только `/rtc*` с forward_auth в ядро A через магистраль,
+  # `/api/v1/ping` и `/api/v1/blob` для замера пути; всё остальное — редирект на адрес продукта. Объект
+  # `/api/v1/blob` — файл `probe/blob.bin` (262144 случайных байта), его создаёт `node.sh deploy`.
   gateway:
     logging: *default-logging
     image: caddy:2.11.3-alpine@sha256:86deaf5e3d3408a6ccec08fbb79989783dd26e206ae10bcf78a801dc8c9ab794
@@ -36,7 +38,7 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs: [/config, /data, /tmp]
-    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro]
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, ./probe:/srv/probe:ro]
     depends_on: [backbone]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:2019/metrics']
