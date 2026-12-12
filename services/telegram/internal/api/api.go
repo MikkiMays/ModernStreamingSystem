@@ -8,6 +8,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -69,14 +70,36 @@ type Options struct {
 	Log            *slog.Logger
 }
 
-// Backend — то, без чего API по существу не отвечает: база службы, Bot API, ядро и членство в беседах. Его даёт
-// опрос (Attach), когда у службы есть токен и база подключена; до тех пор API отвечает TG_OFF.
+// Backend — то, без чего API по существу не отвечает: база службы, Bot API, ядро, членство в беседах и двери мест.
+// Его даёт опрос (Attach), когда у службы есть токен и база подключена; до тех пор API отвечает TG_OFF. Doors — с
+// именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится сразу — её поправит
+// событие беседы (places.Service.settle сверяет дверь с привязкой).
 type Backend struct {
 	Store   *store.Store
 	Bot     *botapi.Client
 	Core    *core.Client
 	Members *webapp.Memberships
+	Doors   Doors
 }
+
+// Doors — двери мест (places.Service): текст двери — по привязке места.
+type Doors interface {
+	Refresh(ctx context.Context, placeID string) error
+}
+
+// Пределы API (план шага 3, задача 5). Человек — номер Telegram из initData или сессии; запрос без опознания —
+// адрес человека от шлюза (без него — одна общая корзина).
+const (
+	sessionsPerPerson = 30 // сессий на человека за 10 минут
+	entriesPerPerson  = 20 // входов на человека за 10 минут
+	createsPerPerson  = 5  // созданий встречи на человека в час
+	createsPerChat    = 10 // созданий встречи на беседу в час
+	strangersPerIP    = 30 // отказов без опознания (initData, сессия, служба не готова) на адрес за 10 минут
+)
+
+// retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
+// секунды.
+const retryPause = 500 * time.Millisecond
 
 // API — маршрутизатор `/api/v1/telegram/*`. Безопасен для одновременных запросов.
 type API struct {
@@ -87,6 +110,12 @@ type API struct {
 	log        *slog.Logger
 	backend    atomic.Pointer[Backend]
 	mux        *http.ServeMux
+
+	sessions, entries, creates, chatCreates, strangers *limiter
+	// creating — создание встречи места идёт по одному на место.
+	creating keyLocks
+	// retryPause — пауза перед повтором к ядру (тесты — короче).
+	retryPause time.Duration
 }
 
 // New — API по настройкам. Пустой INTERNAL_SECRET — ошибка программы (keys.Derive): config.Load его не пропускает.
@@ -99,6 +128,13 @@ func New(o Options) *API {
 		now:        o.Now,
 		log:        o.Log,
 		mux:        http.NewServeMux(),
+
+		sessions:    newLimiter(sessionsPerPerson, 10*time.Minute),
+		entries:     newLimiter(entriesPerPerson, 10*time.Minute),
+		creates:     newLimiter(createsPerPerson, time.Hour),
+		chatCreates: newLimiter(createsPerChat, time.Hour),
+		strangers:   newLimiter(strangersPerIP, 10*time.Minute),
+		retryPause:  retryPause,
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -106,7 +142,7 @@ func New(o Options) *API {
 	if a.log == nil {
 		a.log = slog.Default()
 	}
-	// Обработчики — задача 5 (вход во встречу беседы); пока они отвечают 501.
+	// Обработчики — handlers.go.
 	a.mux.HandleFunc("POST "+Prefix+"app/session", a.withInitData("session", a.session))
 	a.mux.HandleFunc("POST "+Prefix+"app/enter", a.withSession("enter", a.enter))
 	a.mux.HandleFunc("POST "+Prefix+"app/places/current/meeting", a.withSession("create", a.createMeeting))
@@ -163,12 +199,12 @@ func (a *API) withInitData(action string, h initDataHandler) http.HandlerFunc {
 		}
 		raw, ok := credential(r, "tma")
 		if !ok {
-			a.refused(w, action, refuseInitData, "нет initData")
+			a.stranger(w, r, action, refuseInitData, "нет initData")
 			return
 		}
 		data, err := webapp.VerifyInitData(raw, a.token, a.now())
 		if err != nil {
-			a.refused(w, action, refuseInitData, err.Error())
+			a.stranger(w, r, action, refuseInitData, err.Error())
 			return
 		}
 		h(w, r, b, data)
@@ -185,12 +221,12 @@ func (a *API) withSession(action string, h sessionHandler) http.HandlerFunc {
 		}
 		token, ok := credential(r, "Session")
 		if !ok {
-			a.refused(w, action, refuseSession, "нет сессии")
+			a.stranger(w, r, action, refuseSession, "нет сессии")
 			return
 		}
 		s, err := webapp.Verify(a.sessionKey, token, a.now())
 		if err != nil {
-			a.refused(w, action, refuseSession, err.Error())
+			a.stranger(w, r, action, refuseSession, err.Error())
 			return
 		}
 		h(w, r, b, s)
@@ -201,7 +237,7 @@ func (a *API) withSession(action string, h sessionHandler) http.HandlerFunc {
 func (a *API) ready(w http.ResponseWriter, r *http.Request, action string) (*Backend, bool) {
 	b := a.backend.Load()
 	if a.token == "" || b == nil {
-		a.refused(w, action, refuseOff, "бот не настроен или база не подключена")
+		a.stranger(w, r, action, refuseOff, "бот не настроен или база не подключена")
 		return nil, false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
@@ -219,6 +255,30 @@ func credential(r *http.Request, scheme string) (string, bool) {
 func (a *API) refused(w http.ResponseWriter, action string, refusal Refusal, reason string) {
 	a.log.Info("Mini App: отказ", "action", action, "code", refusal.Code, "reason", reason)
 	refuse(w, refusal, 0)
+}
+
+// stranger — отказ запросу, чей человек не опознан (нет initData или сессии, они не сошлись, служба не готова):
+// такие запросы бесплатны для присылающего, и предел на них — по адресу человека от шлюза (strangersPerIP). За
+// пределом — TG_RATE_LIMIT, а в журнал — только первый отказ подряд: мусор не заливает журнал.
+func (a *API) stranger(w http.ResponseWriter, r *http.Request, action string, refusal Refusal, reason string) {
+	if a.within(w, a.strangers, "ip:"+a.ClientIP(r), action, "") {
+		a.refused(w, action, refusal, reason)
+	}
+}
+
+// within — запрос по ключу key (человек, беседа, адрес) укладывается в предел l: да — он засчитан. Нет — отказ
+// TG_RATE_LIMIT с Retry-After, в журнал — только первый подряд (ключа в журнале нет: это человек или адрес).
+func (a *API) within(w http.ResponseWriter, l *limiter, key, action, place string) bool {
+	ok, wait, first := l.take(key, a.now())
+	if ok {
+		return true
+	}
+	if first {
+		a.log.Info("Mini App: отказ", "action", action, "code", refuseRateLimit.Code, "place", place,
+			"reason", "предел частоты")
+	}
+	refuse(w, refuseRateLimit, wait)
+	return false
 }
 
 // refuse — ответ отказом: статус, `{code, detail}`; retryAfter > 0 — и Retry-After в целых секундах (вверх).
@@ -241,27 +301,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	// Ошибка записи — клиент ушёл: статус уже отправлен, сказать ему больше нечего.
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-// notReady — заглушка обработчика задачи 5.
-func notReady(w http.ResponseWriter) {
-	writeJSON(w, http.StatusNotImplemented, struct {
-		Code   string `json:"code"`
-		Detail string `json:"detail"`
-	}{"NOT_IMPLEMENTED", "Ещё не готово"})
-}
-
-// session — `POST app/session`: человек, роль, место, встреча и сессия (задача 5).
-func (a *API) session(w http.ResponseWriter, _ *http.Request, _ *Backend, _ webapp.InitData) {
-	notReady(w)
-}
-
-// enter — `POST app/enter`: вход во встречу места (задача 5).
-func (a *API) enter(w http.ResponseWriter, _ *http.Request, _ *Backend, _ webapp.Session) {
-	notReady(w)
-}
-
-// createMeeting — `POST app/places/current/meeting`: админ создаёт встречу места (задача 5).
-func (a *API) createMeeting(w http.ResponseWriter, _ *http.Request, _ *Backend, _ webapp.Session) {
-	notReady(w)
 }

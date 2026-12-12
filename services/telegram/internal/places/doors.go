@@ -20,26 +20,29 @@ const cordEmoji = "cord"
 
 // doorTexts — тексты двери на одном языке.
 type doorTexts struct {
-	chat  string // дверь беседы — и темы, имени которой служба ещё не знает
-	topic string // дверь темы: %s — имя темы
-	hint  string // приписка, когда боту нельзя закрепить дверь: как это исправить
-	open  string // кнопка
+	chat    string // дверь беседы — и темы, имени которой служба ещё не знает
+	topic   string // дверь темы: %s — имя темы
+	meeting string // дверь места с встречей: %s — её название
+	hint    string // приписка, когда боту нельзя закрепить дверь: как это исправить
+	open    string // кнопка
 }
 
 var (
 	russianDoor = doorTexts{
-		chat:  "Cord — встречи, игры и кино этой беседы прямо в Telegram. Кнопка ниже открывает Cord на весь экран.",
-		topic: "Cord — встречи, игры и кино темы «%s» прямо в Telegram. Кнопка ниже открывает Cord на весь экран.",
-		hint:  "Чтобы кнопка всегда была под рукой, сделайте бота администратором с правом закреплять сообщения.",
-		open:  "Открыть Cord",
+		chat:    "Cord — встречи, игры и кино этой беседы прямо в Telegram. Кнопка ниже открывает Cord на весь экран.",
+		topic:   "Cord — встречи, игры и кино темы «%s» прямо в Telegram. Кнопка ниже открывает Cord на весь экран.",
+		meeting: "Встреча «%s». Кнопка ниже открывает её прямо в Telegram, на весь экран.",
+		hint:    "Чтобы кнопка всегда была под рукой, сделайте бота администратором с правом закреплять сообщения.",
+		open:    "Открыть Cord",
 	}
 	englishDoor = doorTexts{
 		chat: "Cord — meetings, games and movies for this chat right in Telegram. The button below opens Cord " +
 			"full screen.",
 		topic: "Cord — meetings, games and movies for the “%s” topic right in Telegram. The button below opens " +
 			"Cord full screen.",
-		hint: "To keep the button at hand, make the bot an admin allowed to pin messages.",
-		open: "Open Cord",
+		meeting: "Meeting “%s”. The button below opens it right in Telegram, full screen.",
+		hint:    "To keep the button at hand, make the bot an admin allowed to pin messages.",
+		open:    "Open Cord",
 	}
 )
 
@@ -61,6 +64,17 @@ func DoorText(language, topicName string, canPin bool) string {
 	if topicName != "" {
 		text = fmt.Sprintf(texts.topic, topicName)
 	}
+	if !canPin {
+		text += "\n\n" + texts.hint
+	}
+	return text
+}
+
+// MeetingText — текст двери места с встречей title на языке language. canPin false — боту нельзя закрепить дверь, и
+// после пустой строки — подсказка, как это исправить. Кнопка та же: дверь ведёт в место, а не во встречу (spec §5).
+func MeetingText(language, title string, canPin bool) string {
+	texts := doorTextsFor(language)
+	text := fmt.Sprintf(texts.meeting, title)
 	if !canPin {
 		text += "\n\n" + texts.hint
 	}
@@ -114,12 +128,13 @@ type pinMessage struct {
 	DisableNotification bool  `json:"disable_notification"`
 }
 
-// door — текст и кнопка двери места place на языке language: имя темы — из учёта тем (нет его там — текст беседы),
-// иконка — знак Cord из набора эмодзи. canPin false — в тексте подсказка про закреп.
+// door — текст и кнопка двери места place на языке language: у места есть встреча (place.Meeting) — текст с ней,
+// иначе — беседы или темы (имя темы — из учёта тем; нет его там — текст беседы); иконка — знак Cord из набора эмодзи.
+// canPin false — в тексте подсказка про закреп.
 func (s *Service) door(ctx context.Context, place store.Place, language string, canPin bool) (string,
 	botapi.InlineKeyboardMarkup, error) {
 	var name string
-	if place.ThreadID != 0 {
+	if place.ThreadID != 0 && place.Meeting == "" {
 		topic, _, err := s.st.Topic(ctx, place.ChatID, place.ThreadID)
 		if err != nil {
 			return "", botapi.InlineKeyboardMarkup{}, fmt.Errorf("дверь: %w", err)
@@ -131,8 +146,11 @@ func (s *Service) door(ctx context.Context, place store.Place, language string, 
 		return "", botapi.InlineKeyboardMarkup{}, fmt.Errorf("дверь: %w", err)
 	}
 	button := DoorButton(language, StartURL(s.bot.Username, place.ID), icons[cordEmoji])
-	return DoorText(language, name, canPin),
-		botapi.InlineKeyboardMarkup{InlineKeyboard: [][]botapi.InlineKeyboardButton{{button}}}, nil
+	text := DoorText(language, name, canPin)
+	if place.Meeting != "" {
+		text = MeetingText(language, place.Meeting, canPin)
+	}
+	return text, botapi.InlineKeyboardMarkup{InlineKeyboard: [][]botapi.InlineKeyboardButton{{button}}}, nil
 }
 
 // postDoor ставит дверь места place в беседе chat на языке language (добавившего бота): sendMessage — в тему места
@@ -167,7 +185,8 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 		return fmt.Errorf("дверь: %w", err)
 	}
 	// Дверь — в учёт сразу, до закрепа: закреп, что не уложился в срок обработчика, не оставит дверь неучтённой.
-	if err := s.st.SetDoor(ctx, place.ID, store.Door{MessageID: sent.MessageID, Hint: !canPin}); err != nil {
+	err = s.st.SetDoor(ctx, place.ID, store.Door{MessageID: sent.MessageID, Hint: !canPin, Title: place.Meeting})
+	if err != nil {
 		// Дверь в беседе есть, а в учёте нет: попытка после паузы поставит вторую, но не на каждом сообщении.
 		s.paused.fail(place.ID, err, true, s.now())
 		return err
@@ -186,9 +205,10 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 
 // pinDoor закрепляет дверь места place без уведомления, если дверь есть, место живо и боту можно закреплять
 // (pinAllowed). Дверь ставили без права закрепа — в её тексте подсказка «сделайте бота администратором…», теперь
-// неправда: сначала правка текста (dropHint), затем закреп. Что вышло — в учёт; дверь уже закреплена и без подсказки —
-// вызовов нет. Отказ Telegram или обрыв связи — не ошибка: дверь остаётся незакреплённой (или с подсказкой — правка
-// повторится на событии беседы после паузы двери), а в журнал — вид беседы и код отказа, без его текста.
+// неправда: сначала правка текста (rewrite — заодно и под нынешнюю встречу места), затем закреп. Что вышло — в учёт;
+// дверь уже закреплена и без подсказки — вызовов нет. Отказ Telegram или обрыв связи — не ошибка: дверь остаётся
+// незакреплённой (или с подсказкой — правка повторится на событии беседы после паузы двери), а в журнал — вид беседы
+// и код отказа, без его текста.
 //
 // Telegram не нашёл сообщения двери (её удалили в беседе руками) — дверь потеряна (lose): ни правки, ни закрепа, ни
 // новой двери, пока её не вернут (спека §7.10: «Вернуть кнопку» — шаг 3).
@@ -196,10 +216,11 @@ func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Plac
 	if place.DoorMessageID == 0 || place.Gone || !pinAllowed(chat) || (place.DoorPinned && !place.DoorHint) {
 		return nil
 	}
-	door := store.Door{MessageID: place.DoorMessageID, Pinned: place.DoorPinned, Hint: place.DoorHint}
+	door := store.Door{MessageID: place.DoorMessageID, Pinned: place.DoorPinned, Hint: place.DoorHint,
+		Title: place.DoorTitle}
 	var failed error
 	if door.Hint {
-		refused, err := s.dropHint(ctx, chat, place)
+		refused, err := s.rewrite(ctx, chat, place, true)
 		if err != nil {
 			return err
 		}
@@ -209,6 +230,9 @@ func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Plac
 		if refused != nil {
 			s.log.Warn("подсказка в двери не убрана", "chat_type", chat.Type, "code", refusalCode(refused))
 			failed = refused
+		} else {
+			// Новый текст двери — и о встрече нынешней привязки.
+			door.Title = place.Meeting
 		}
 		door.Hint = refused != nil
 	}
@@ -229,23 +253,72 @@ func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Plac
 	} else {
 		s.paused.reset(place.ID)
 	}
-	if door.Pinned == place.DoorPinned && door.Hint == place.DoorHint {
+	if door == (store.Door{MessageID: place.DoorMessageID, Pinned: place.DoorPinned, Hint: place.DoorHint,
+		Title: place.DoorTitle}) {
 		return nil
 	}
 	return s.st.SetDoor(ctx, place.ID, door)
 }
 
-// dropHint правит текст двери места place: тот же текст без подсказки о праве закрепа и та же кнопка, на языке, как
-// при постановке двери, — языке добавившего бота (нет его — русский), имя темы — из учёта тем. Telegram отверг иконку
-// кнопки — правка ещё раз без неё (iconless). refused nil — подсказки в тексте больше нет: правка прошла или Telegram
-// ответил «message is not modified» (текст уже без неё); иначе — отказ Telegram или обрыв связи. err — только сбой
-// учёта.
-func (s *Service) dropHint(ctx context.Context, chat store.Chat, place store.Place) (refused, err error) {
+// Refresh приводит текст двери места placeID к его привязке: встреча есть — «Встреча «…»», нет — текст шага 2; та же
+// кнопка на место (editMessageText). Зовёт её API Mini App, когда встречу создали или её больше нет. Правки нет, если
+// текст уже тот (учёт помнит, какую встречу называет дверь), двери нет или она потеряна, место ушло, беседа не
+// `active`, или дверь в паузе после отказа Telegram (pause.go): тогда текст поправит событие беседы после паузы
+// (settle). Отказ Telegram — не ошибка (пауза и код в журнал), «сообщения нет» — дверь потеряна (lose); ошибка —
+// только сбой учёта.
+//
+// Дверь правит и опрос (settle) — одновременно с API. Они правят к одному тексту, и второй получает «message is not
+// modified»; учёт пишет только текст двери (SetDoorText) той же двери, закреп не трогает.
+func (s *Service) Refresh(ctx context.Context, placeID string) error {
+	place, found, err := s.st.PlaceByID(ctx, placeID)
+	if err != nil {
+		return fmt.Errorf("дверь: %w", err)
+	}
+	if !found || place.Gone || place.DoorMessageID == 0 || place.DoorTitle == place.Meeting {
+		return nil
+	}
+	chat, known, err := s.st.ChatByID(ctx, place.ChatID)
+	if err != nil {
+		return fmt.Errorf("дверь: %w", err)
+	}
+	if !known || chat.Status != store.ChatActive || chat.Type == "channel" || !s.paused.ready(place.ID, s.now()) {
+		return nil
+	}
+	return s.retext(ctx, chat, place)
+}
+
+// retext правит текст двери места place под привязку (place.Meeting) и права бота в беседе chat: боту нельзя
+// закреплять — с подсказкой. Удалось — учёт текста (SetDoorText) и пауза забыта; отказ Telegram — пауза двери и код в
+// журнал, «сообщения нет» — дверь потеряна. Закреп — не здесь (pinDoor).
+func (s *Service) retext(ctx context.Context, chat store.Chat, place store.Place) error {
+	canPin := pinAllowed(chat)
+	refused, err := s.rewrite(ctx, chat, place, canPin)
+	if err != nil {
+		return err
+	}
+	switch {
+	case doorGone(refused):
+		return s.lose(ctx, chat, place, refused)
+	case refused != nil:
+		s.log.Warn("дверь не поправлена", "chat_type", chat.Type, "code", refusalCode(refused))
+		s.paused.fail(place.ID, refused, false, s.now())
+		return nil
+	}
+	s.paused.reset(place.ID)
+	return s.st.SetDoorText(ctx, place.ID, place.DoorMessageID, !canPin, place.Meeting)
+}
+
+// rewrite правит текст двери места place: текст нынешней привязки (door) с подсказкой о праве закрепа, если canPin
+// false, и та же кнопка, на языке, как при постановке двери, — языке добавившего бота (нет его — русский), имя темы —
+// из учёта тем. Telegram отверг иконку кнопки — правка ещё раз без неё (iconless). refused nil — текст в двери тот:
+// правка прошла или Telegram ответил «message is not modified»; иначе — отказ Telegram или обрыв связи. err — только
+// сбой учёта.
+func (s *Service) rewrite(ctx context.Context, chat store.Chat, place store.Place, canPin bool) (refused, err error) {
 	language, err := s.language(ctx, chat.AddedBy)
 	if err != nil {
 		return nil, err
 	}
-	text, markup, err := s.door(ctx, place, language, true)
+	text, markup, err := s.door(ctx, place, language, canPin)
 	if err != nil {
 		return nil, err
 	}

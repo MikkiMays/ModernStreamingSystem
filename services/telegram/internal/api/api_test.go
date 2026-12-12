@@ -167,11 +167,14 @@ func TestInitDataRefusedAtTheDoor(t *testing.T) {
 			t.Errorf("%s: в отказе видно содержимое initData: %s", name, w.Body)
 		}
 	}
-	// Схема — без учёта регистра, как у любого Authorization. Проверенная строка доходит до обработчика задачи 5.
+	// Схема — без учёта регистра, как у любого Authorization. Проверенная строка доходит до обработчика.
+	h := a.withInitData("session", func(w http.ResponseWriter, _ *http.Request, _ *Backend, _ webapp.InitData) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	for _, scheme := range []string{"tma ", "TMA ", "Tma "} {
-		if w, p := call(t, a, http.MethodPost, Prefix+"app/session", "Authorization: "+scheme+good); w.Code !=
-			http.StatusNotImplemented {
-			t.Errorf("%q: %d %+v, ждали обработчик (501)", scheme, w.Code, p)
+		if w, p := call(t, h, http.MethodPost, Prefix+"app/session", "Authorization: "+scheme+good); w.Code !=
+			http.StatusNoContent {
+			t.Errorf("%q: %d %+v, ждали обработчик", scheme, w.Code, p)
 		}
 	}
 }
@@ -200,10 +203,13 @@ func TestSessionRefusedWithoutToken(t *testing.T) {
 				t.Errorf("%s, %s: %d %+v, ждали 401 TG_SESSION", path, name, w.Code, p)
 			}
 		}
+		h := a.withSession(path, func(w http.ResponseWriter, _ *http.Request, _ *Backend, _ webapp.Session) {
+			w.WriteHeader(http.StatusNoContent)
+		})
 		for _, scheme := range []string{"Session ", "session "} {
-			if w, p := call(t, a, http.MethodPost, Prefix+path, "Authorization: "+scheme+sessionFor(good)); w.Code !=
-				http.StatusNotImplemented {
-				t.Errorf("%s, %q: %d %+v, ждали обработчик (501)", path, scheme, w.Code, p)
+			if w, p := call(t, h, http.MethodPost, Prefix+path, "Authorization: "+scheme+sessionFor(good)); w.Code !=
+				http.StatusNoContent {
+				t.Errorf("%s, %q: %d %+v, ждали обработчик", path, scheme, w.Code, p)
 			}
 		}
 	}

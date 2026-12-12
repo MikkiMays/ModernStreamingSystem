@@ -78,9 +78,9 @@ func TestSessionForged(t *testing.T) {
 		"подпись ключом службы": Sign(keys.Derive("a-test-internal-secret-of-32-chars", keys.Service), s),
 		"другой секрет":         Sign(wrongKey, s),
 		"тело не JSON":          signRaw(sessionKey(), "not json"),
-		"без человека":          signRaw(sessionKey(), `{"p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`),
-		"без срока":             signRaw(sessionKey(), `{"u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA"}`),
-		"лишнее поле":           signRaw(sessionKey(), `{"u":7,"p":"","e":1765343200,"admin":true}`),
+		"без человека":          signRaw(sessionKey(), `{"t":"s","p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`),
+		"без срока":             signRaw(sessionKey(), `{"t":"s","u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA"}`),
+		"лишнее поле":           signRaw(sessionKey(), `{"t":"s","u":7,"p":"","e":1765343200,"admin":true}`),
 	} {
 		if _, err := Verify(sessionKey(), forged, now); !errors.Is(err, ErrSession) {
 			t.Errorf("%s: ошибка %v, ждали ErrSession", name, err)
@@ -92,4 +92,33 @@ func TestSessionForged(t *testing.T) {
 func signRaw(key []byte, body string) string {
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(body))
 	return encoded + "." + base64.RawURLEncoding.EncodeToString(mac(key, encoded))
+}
+
+func TestSessionKindMarked(t *testing.T) {
+	// Тот же ключ («telegram-session») может подписать и другие токены службы (пропуск гостя, вход на сайте): у
+	// каждого вида своя метка в теле, и токен одного вида не проходит за другой, даже с теми же полями.
+	now := time.Unix(1765300000, 0)
+	token := Sign(sessionKey(), Session{UserID: 7, PlaceID: "pAAAAAAAAAAAAAAAAAAAAAA", Exp: now.Add(SessionTTL)})
+	encoded, _, _ := strings.Cut(token, ".")
+	body, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(body), `{"t":"s",`) {
+		t.Fatalf("тело сессии %s — без метки вида \"t\":\"s\" первым полем", body)
+	}
+	for name, forged := range map[string]string{
+		"без метки":     signRaw(sessionKey(), `{"u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`),
+		"другой вид":    signRaw(sessionKey(), `{"t":"g","u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`),
+		"пустой вид":    signRaw(sessionKey(), `{"t":"","u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`),
+		"вид не строка": signRaw(sessionKey(), `{"t":1,"u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`),
+	} {
+		if _, err := Verify(sessionKey(), forged, now); !errors.Is(err, ErrSession) {
+			t.Errorf("%s: ошибка %v, ждали ErrSession", name, err)
+		}
+	}
+	if _, err := Verify(sessionKey(), signRaw(sessionKey(),
+		`{"t":"s","u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`), now); err != nil {
+		t.Fatalf("сессия с меткой: %v", err)
+	}
 }

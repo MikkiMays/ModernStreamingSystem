@@ -1,0 +1,628 @@
+package api
+
+// Обработчики Mini App (шаг 3): сессия по двери беседы, вход во встречу места, создание встречи админом.
+//
+// Порядок проверок у каждого — от дешёвых к дорогим: адрес человека от шлюза (вход и создание идут в ядро от имени
+// человека), тело, предел частоты на человека — до членства (getChatMember стоит запроса к Telegram), место и беседа
+// из учёта, членство, затем база и ядро. В журнал — только действие, код отказа и номер места: ни initData, ни
+// сессии, ни личности, ни пропуска, ни номеров людей, ни названий.
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
+)
+
+const (
+	// nameMax, titleMax — длины имени участника и названия встречи у ядра (`TelegramController.java`: @Size 40 и 80).
+	// Ядро меряет String.length() — знаки UTF-16: эмодзи в имени Telegram — два.
+	nameMax  = 40
+	titleMax = 80
+	// coreWork — срок работы с ядром и учётом после того, как человек нажал: она доводится до конца, даже если Mini App
+	// закрыли (иначе встреча создана, а место не привязано), но не дольше. Два запроса к ядру по 8 с и правка двери.
+	coreWork = 30 * time.Second
+	// fallbackTitle, fallbackName — если ни названия, ни имени нет (названия беседы служба не знает, имя Telegram из
+	// одних пробелов): ядро пустых не принимает.
+	fallbackTitle = "Cord"
+	fallbackName  = "Telegram"
+)
+
+// refuseInvalid — тело запроса не разобрано: тот же код и фраза, что у ядра (`ApiErrors.java`), — веб его уже знает.
+var refuseInvalid = Refusal{http.StatusBadRequest, "INVALID_REQUEST", "Проверьте введённое и попробуйте ещё раз"}
+
+// uuidText — номер встречи в виде UUID (так его принимает ядро в `leave`).
+var uuidText = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// sessionAnswer — ответ `app/session`. Без места (Mini App открыт не дверью) place, role и meeting — null.
+type sessionAnswer struct {
+	Session string         `json:"session"`
+	User    personAnswer   `json:"user"`
+	Place   *placeAnswer   `json:"place"`
+	Role    *webapp.Role   `json:"role"`
+	Meeting *meetingAnswer `json:"meeting"`
+}
+
+type personAnswer struct {
+	Name     string `json:"name"`
+	Language string `json:"language"`
+}
+
+// placeAnswer — место двери: номер, название беседы, имя темы (null — место всей беседы или имя темы неизвестно).
+type placeAnswer struct {
+	ID        string  `json:"id"`
+	ChatTitle string  `json:"chatTitle"`
+	TopicName *string `json:"topicName"`
+}
+
+type meetingAnswer struct {
+	RoomID string `json:"roomId"`
+	Title  string `json:"title"`
+}
+
+// enterRequest, createRequest — тела дверей личности ядра (`TelegramController.IdentityEnter`, `IdentityCreate`).
+type enterRequest struct {
+	CommandID string `json:"commandId"`
+	Identity  string `json:"identity"`
+	Name      string `json:"name"`
+	Leave     string `json:"leave,omitempty"`
+	Admit     bool   `json:"admit"`
+}
+
+type createRequest struct {
+	CommandID string `json:"commandId"`
+	Identity  string `json:"identity"`
+	Title     string `json:"title"`
+	Name      string `json:"name"`
+	Leave     string `json:"leave,omitempty"`
+}
+
+// flagsRequest — флаги встречи беседы (`TelegramController.RoomFlags`).
+type flagsRequest struct {
+	PlaceLocked bool `json:"placeLocked"`
+	Pinned      bool `json:"pinned"`
+}
+
+// admitted — из ответа ядра (Admission) служба читает только встречу и её название; браузеру ответ уходит как есть.
+type admitted struct {
+	RoomID   string `json:"roomId"`
+	Snapshot struct {
+		Title string `json:"title"`
+	} `json:"snapshot"`
+}
+
+// session — `POST app/session`: человек открыл Mini App. Дверью места — место и его беседа (в учёте, живые), членство,
+// личность человека (заводится при первом входе; имя, @username и язык — последние из Telegram), встреча места и
+// сессия к человеку и месту. Не дверью (из лички, меню бота) — сессия только к человеку, без места и без записи
+// человека в учёт: Mini App покажет «Откройте Cord из беседы».
+func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data webapp.InitData) {
+	const action = "session"
+	user := data.User
+	if !a.within(w, a.sessions, personKey(user.ID), action, "") {
+		return
+	}
+	answer := sessionAnswer{User: personAnswer{Name: participantName(user.FirstName, user.LastName),
+		Language: user.LanguageCode}}
+	s := webapp.Session{UserID: user.ID, Exp: a.now().Add(webapp.SessionTTL)}
+	if data.StartParam == "" {
+		answer.Session = webapp.Sign(a.sessionKey, s)
+		a.log.Info("Mini App", "action", action, "place", "")
+		writeJSON(w, http.StatusOK, answer)
+		return
+	}
+	ctx := r.Context()
+	place, chat, ok := a.placeOf(w, ctx, b, action, data.StartParam)
+	if !ok {
+		return
+	}
+	role, ok := a.roleIn(w, ctx, b, action, place, chat.ID, user.ID, false)
+	if !ok {
+		return
+	}
+	_, err := b.Store.EnsureIdentity(ctx, store.Person{UserID: user.ID, FirstName: user.FirstName,
+		LastName: user.LastName, Username: user.Username, LanguageCode: user.LanguageCode})
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
+	binding, bound, err := b.Store.ActiveBinding(ctx, place.ID)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
+	topic, err := a.topicName(ctx, b, place)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
+	s.PlaceID = place.ID
+	answer.Session = webapp.Sign(a.sessionKey, s)
+	answer.Place = &placeAnswer{ID: place.ID, ChatTitle: chat.Title}
+	if topic != "" {
+		answer.Place.TopicName = &topic
+	}
+	answer.Role = &role
+	if bound {
+		answer.Meeting = &meetingAnswer{RoomID: binding.RoomID, Title: binding.Title}
+	}
+	a.log.Info("Mini App", "action", action, "place", place.ID)
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// enter — `POST app/enter` `{leave?}`: человек беседы входит во встречу места. Членство — из кэша (5 мин); встречи нет
+// — TG_NO_MEETING; ядро впускает личность сразу (`admit`: членство — допуск), ответ ядра (Admission) — браузеру как
+// есть. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие отказы
+// ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти сюда» — повтор с leave).
+func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
+	const action = "enter"
+	address, ok := a.address(w, r, action, s.PlaceID)
+	if !ok {
+		return
+	}
+	var body struct {
+		Leave string `json:"leave"`
+	}
+	if !decodeBody(r, &body) || (body.Leave != "" && !uuidText.MatchString(body.Leave)) {
+		a.refusedAt(w, action, s.PlaceID, refuseInvalid, "тело не разобрано")
+		return
+	}
+	if !a.within(w, a.entries, personKey(s.UserID), action, s.PlaceID) {
+		return
+	}
+	ctx := r.Context()
+	place, chat, ok := a.placeOf(w, ctx, b, action, s.PlaceID)
+	if !ok {
+		return
+	}
+	if _, ok := a.roleIn(w, ctx, b, action, place, chat.ID, s.UserID, false); !ok {
+		return
+	}
+	binding, bound, err := b.Store.ActiveBinding(ctx, place.ID)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
+	if !bound {
+		a.refusedAt(w, action, place.ID, refuseNoMeeting, "встречи у места нет")
+		return
+	}
+	person, identity, found, err := b.Store.Identity(ctx, s.UserID)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
+	if !found {
+		// Сессия выдана вместе с личностью; личности нет — человека стёрли: пусть откроет Mini App заново.
+		a.refusedAt(w, action, place.ID, refuseSession, "личности нет")
+		return
+	}
+
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
+	defer cancel()
+	request := enterRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
+		Name: participantName(person.FirstName, person.LastName), Leave: body.Leave, Admit: true}
+	raw, err := a.toCore(work, b, address, http.MethodPost,
+		"/internal/telegram/rooms/"+url.PathEscape(binding.RoomID)+"/enter", request)
+	var refusal *core.Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "ROOM_NOT_FOUND" {
+		a.meetingGone(w, work, b, action, binding)
+		return
+	}
+	if err != nil {
+		a.coreRefused(w, action, place.ID, err)
+		return
+	}
+	a.retitle(work, b, action, binding, raw)
+	a.log.Info("Mini App", "action", action, "place", place.ID)
+	writeRaw(w, raw)
+}
+
+// createMeeting — `POST app/places/current/meeting` `{title?, leave?}`: админ беседы создаёт встречу места. Права —
+// свежие (getChatMember мимо кэша); у места уже есть встреча — TG_ALREADY_BOUND. Ядро создаёт встречу с личностью
+// админа как создателем (закрытую местом и закреплённую), служба привязывает её к месту и правит дверь, ответ ядра
+// (Admission) — браузеру как есть: админ сразу во встрече. Название — из тела, иначе имя темы или беседы.
+//
+// Создание идёт по одному на место (keyLocks). Привязку всё же опередили (второй процесс службы при выкатке) — встреча
+// становится обычной (снимаются «закрыта местом» и «закреплена»: уборка ядра удалит её, как любую пустую), ответ —
+// TG_ALREADY_BOUND. Так же, если привязка не записалась (база): встреча без места не висит закреплённой навсегда.
+func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
+	const action = "create"
+	address, ok := a.address(w, r, action, s.PlaceID)
+	if !ok {
+		return
+	}
+	var body struct {
+		Title string `json:"title"`
+		Leave string `json:"leave"`
+	}
+	if !decodeBody(r, &body) || (body.Leave != "" && !uuidText.MatchString(body.Leave)) {
+		a.refusedAt(w, action, s.PlaceID, refuseInvalid, "тело не разобрано")
+		return
+	}
+	if !a.within(w, a.creates, personKey(s.UserID), action, s.PlaceID) {
+		return
+	}
+	ctx := r.Context()
+	place, chat, ok := a.placeOf(w, ctx, b, action, s.PlaceID)
+	if !ok {
+		return
+	}
+	role, ok := a.roleIn(w, ctx, b, action, place, chat.ID, s.UserID, true)
+	if !ok {
+		return
+	}
+	if role != webapp.RoleAdmin {
+		a.refusedAt(w, action, place.ID, refuseNotAdmin, "не админ беседы")
+		return
+	}
+	unlock, err := a.creating.lock(ctx, place.ID)
+	if err != nil {
+		a.refusedAt(w, action, place.ID, refuseOff, "не дождались создания соседа")
+		return
+	}
+	defer unlock()
+	if _, bound, err := b.Store.ActiveBinding(ctx, place.ID); err != nil || bound {
+		if err != nil {
+			a.failed(w, action, place.ID, err)
+		} else {
+			a.refusedAt(w, action, place.ID, refuseAlreadyBound, "у места уже есть встреча")
+		}
+		return
+	}
+	if !a.within(w, a.chatCreates, chatKey(chat.ID), action, place.ID) {
+		return
+	}
+	person, identity, found, err := b.Store.Identity(ctx, s.UserID)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
+	if !found {
+		a.refusedAt(w, action, place.ID, refuseSession, "личности нет")
+		return
+	}
+	topic, err := a.topicName(ctx, b, place)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
+
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
+	defer cancel()
+	title := meetingTitle(body.Title, topic, chat.Title)
+	request := createRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
+		Title: title, Name: participantName(person.FirstName, person.LastName), Leave: body.Leave}
+	raw, err := a.toCore(work, b, address, http.MethodPost, "/internal/telegram/rooms", request)
+	if err != nil {
+		a.coreRefused(w, action, place.ID, err)
+		return
+	}
+	var room admitted
+	if err := json.Unmarshal(raw, &room); err != nil || room.RoomID == "" {
+		a.log.Error("Mini App: ядро ответило без встречи", "action", action, "place", place.ID)
+		refuse(w, refuseOff, 0)
+		return
+	}
+	if room.Snapshot.Title != "" {
+		// Ядро чистит название (невидимые знаки, пробелы): дверь называет встречу так, как её видят во встрече.
+		title = room.Snapshot.Title
+	}
+	_, err = b.Store.Bind(work, store.Binding{PlaceID: place.ID, RoomID: room.RoomID, Title: title,
+		Method: store.BoundCreated, BoundBy: s.UserID})
+	if err != nil {
+		a.release(work, b, address, action, place.ID, room.RoomID)
+		if errors.Is(err, store.ErrBound) {
+			a.refusedAt(w, action, place.ID, refuseAlreadyBound, "место привязали раньше")
+		} else {
+			a.failed(w, action, place.ID, err)
+		}
+		return
+	}
+	a.refreshDoor(work, b, action, place.ID)
+	a.log.Info("Mini App", "action", action, "place", place.ID)
+	writeRaw(w, raw)
+}
+
+// address — адрес человека от шлюза: двери личности в ядре считают по нему пределы и блоки, и вызов без него ставил бы
+// всех людей Telegram в одну корзину адреса службы. Адреса нет (запрос мимо шлюза, шлюз не доказал себя) — в ядро
+// идти не с чем: TG_OFF — это поломка установки, а не ошибка человека (Mini App его заголовков не ставит).
+func (a *API) address(w http.ResponseWriter, r *http.Request, action, place string) (string, bool) {
+	address := a.ClientIP(r)
+	if address == "" {
+		a.log.Warn("Mini App: отказ", "action", action, "code", refuseOff.Code, "place", place,
+			"reason", "нет адреса человека от шлюза")
+		refuse(w, refuseOff, 0)
+		return "", false
+	}
+	return address, true
+}
+
+// placeOf — место placeID и его беседа: место в учёте и живо, беседа в учёте и `active`. Иначе — отказ
+// TG_PLACE_UNKNOWN (номера нет: чужая или выдуманная ссылка) или TG_PLACE_GONE (бота удалили, тему убрали).
+func (a *API) placeOf(w http.ResponseWriter, ctx context.Context, b *Backend, action, placeID string) (store.Place,
+	store.Chat, bool) {
+	if placeID == "" {
+		a.refusedAt(w, action, "", refusePlaceUnknown, "сессия без места")
+		return store.Place{}, store.Chat{}, false
+	}
+	place, found, err := b.Store.PlaceByID(ctx, placeID)
+	if err != nil {
+		a.failed(w, action, "", err)
+		return store.Place{}, store.Chat{}, false
+	}
+	if !found {
+		// Номер из ссылки — не номер места из учёта: в журнал он не идёт.
+		a.refusedAt(w, action, "", refusePlaceUnknown, "места нет")
+		return store.Place{}, store.Chat{}, false
+	}
+	if place.Gone {
+		a.refusedAt(w, action, place.ID, refusePlaceGone, "место ушло")
+		return store.Place{}, store.Chat{}, false
+	}
+	chat, known, err := b.Store.ChatByID(ctx, place.ChatID)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return store.Place{}, store.Chat{}, false
+	}
+	if !known {
+		a.refusedAt(w, action, place.ID, refusePlaceUnknown, "беседы нет")
+		return store.Place{}, store.Chat{}, false
+	}
+	if chat.Status != store.ChatActive {
+		a.refusedAt(w, action, place.ID, refusePlaceGone, "беседа ушла")
+		return store.Place{}, store.Chat{}, false
+	}
+	return place, chat, true
+}
+
+// roleIn — роль человека в беседе места: участник или админ. Не участник — TG_NOT_MEMBER (без названий беседы и
+// встречи); бота в беседе нет — TG_PLACE_GONE; Telegram не ответил — TG_OFF.
+func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, action string, place store.Place,
+	chatID, userID int64, fresh bool) (webapp.Role, bool) {
+	role, err := b.Members.Check(ctx, chatID, userID, fresh)
+	switch {
+	case errors.Is(err, webapp.ErrPlaceGone):
+		a.refusedAt(w, action, place.ID, refusePlaceGone, "Telegram: бота в беседе нет")
+	case err != nil:
+		a.log.Warn("Mini App: Telegram не ответил о членстве", "action", action, "place", place.ID,
+			"error", err.Error())
+		refuse(w, refuseOff, 0)
+	case role == webapp.RoleNone:
+		a.refusedAt(w, action, place.ID, refuseNotMember, "не участник беседы")
+	default:
+		return role, true
+	}
+	return webapp.RoleNone, false
+}
+
+// topicName — имя темы места из учёта; пусто — место всей беседы или имя темы неизвестно.
+func (a *API) topicName(ctx context.Context, b *Backend, place store.Place) (string, error) {
+	if place.ThreadID == 0 {
+		return "", nil
+	}
+	topic, _, err := b.Store.Topic(ctx, place.ChatID, place.ThreadID)
+	return topic.Name, err
+}
+
+// toCore — запрос двери личности ядра от имени человека: его адрес (X-Real-IP — ему ядро верит с ключом службы) и
+// клиент (`X-Cord-Client: telegram`); ответ — как есть. Ядро не ответило по существу (обрыв, срок, 5xx без отказа,
+// «занят») — один повтор с тем же телом: тот же commandId — ядро отдаёт тот же вход, а не второй.
+func (a *API) toCore(ctx context.Context, b *Backend, address, method, path string, body any) (json.RawMessage,
+	error) {
+	headers := http.Header{"X-Real-IP": {address}, "X-Cord-Client": {"telegram"}}
+	var raw json.RawMessage
+	err := b.Core.DoWith(ctx, method, path, headers, body, &raw)
+	if !uncertain(err) {
+		return raw, err
+	}
+	select {
+	case <-time.After(a.retryPause):
+	case <-ctx.Done():
+		return nil, err
+	}
+	raw = nil
+	err = b.Core.DoWith(ctx, method, path, headers, body, &raw)
+	return raw, err
+}
+
+// uncertain — ядро не ответило по существу: не дошло, не успело, прокси перед ним ответил 5xx без отказа ядра, ядро
+// занято (SERVER_BUSY, замок). Запрос мог и выполниться — повтор с тем же commandId это знает.
+func uncertain(err error) bool {
+	if err == nil {
+		return false
+	}
+	var refusal *core.Error
+	if !errors.As(err, &refusal) {
+		return true
+	}
+	return refusal.Status >= 500 && (refusal.Code == "" || refusal.Code == "SERVER_BUSY")
+}
+
+// coreRefused — ответ человеку на отказ ядра: отказ по существу (код ядра) — как есть, со встречей у
+// ALREADY_IN_MEETING и Retry-After; ядро не ответило или ответило не отказом ядра — TG_OFF. В журнал — код и статус
+// ядра, без его фразы (в ней бывает название встречи) и без адреса запроса (в нём номер встречи).
+func (a *API) coreRefused(w http.ResponseWriter, action, place string, err error) {
+	var refusal *core.Error
+	if !errors.As(err, &refusal) || refusal.Code == "" || refusal.Status == http.StatusUnauthorized {
+		reason := "ядро не ответило"
+		var broken *url.Error
+		if errors.As(err, &broken) {
+			reason += ": " + broken.Err.Error()
+		} else if refusal != nil {
+			reason += ": " + strconv.Itoa(refusal.Status)
+		}
+		a.log.Warn("Mini App: ядро", "action", action, "code", refuseOff.Code, "place", place, "reason", reason)
+		refuse(w, refuseOff, 0)
+		return
+	}
+	a.log.Info("Mini App: отказ ядра", "action", action, "code", refusal.Code, "status", refusal.Status,
+		"place", place)
+	body := map[string]string{"code": refusal.Code, "detail": refusal.Detail}
+	if refusal.RoomID != "" {
+		body["roomId"], body["title"] = refusal.RoomID, refusal.Title
+	}
+	if refusal.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(refusal.RetryAfter/time.Second)))
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	writeJSON(w, refusal.Status, body)
+}
+
+// meetingGone — ядро не знает встречи привязки (удалили в Cord): привязка снята (room_gone), дверь — снова без
+// встречи, человеку — TG_MEETING_GONE.
+func (a *API) meetingGone(w http.ResponseWriter, ctx context.Context, b *Backend, action string,
+	binding store.Binding) {
+	if _, err := b.Store.RevokeBinding(ctx, binding.PlaceID, binding.RoomID, store.RevokedRoomGone); err != nil {
+		a.failed(w, action, binding.PlaceID, err)
+		return
+	}
+	a.refreshDoor(ctx, b, action, binding.PlaceID)
+	a.refusedAt(w, action, binding.PlaceID, refuseMeetingGone, "встречи в ядре нет — привязка снята")
+}
+
+// retitle — вход принёс название встречи (её переименовали в Cord): привязка и дверь его подхватывают. Сбой —
+// только в журнал: человек уже во встрече.
+func (a *API) retitle(ctx context.Context, b *Backend, action string, binding store.Binding, raw json.RawMessage) {
+	var room admitted
+	if json.Unmarshal(raw, &room) != nil || room.Snapshot.Title == "" || room.Snapshot.Title == binding.Title {
+		return
+	}
+	changed, err := b.Store.RetitleBinding(ctx, binding.PlaceID, binding.RoomID, room.Snapshot.Title)
+	if err != nil {
+		a.log.Warn("Mini App: название встречи не записано", "action", action, "place", binding.PlaceID,
+			"error", err.Error())
+		return
+	}
+	if changed {
+		a.refreshDoor(ctx, b, action, binding.PlaceID)
+	}
+}
+
+// refreshDoor — текст двери места по его привязке (Doors.Refresh). Двери мест ещё нет (бот не назвался) — правку
+// сделает событие беседы. Сбой — только в журнал: встреча уже создана или снята.
+func (a *API) refreshDoor(ctx context.Context, b *Backend, action, place string) {
+	if b.Doors == nil {
+		return
+	}
+	if err := b.Doors.Refresh(ctx, place); err != nil {
+		a.log.Warn("Mini App: дверь не поправлена", "action", action, "place", place, "error", err.Error())
+	}
+}
+
+// release — встреча, созданная для места, места не получила: она становится обычной (не закрыта местом, не
+// закреплена), и уборка ядра удалит её, когда опустеет. Ядро не ответило — в журнал (закреплённая встреча без места
+// останется до шага с отвязкой).
+func (a *API) release(ctx context.Context, b *Backend, address, action, place, roomID string) {
+	_, err := a.toCore(ctx, b, address, http.MethodPut, "/internal/telegram/rooms/"+url.PathEscape(roomID)+"/flags",
+		flagsRequest{})
+	if err != nil {
+		code := "network"
+		var refusal *core.Error
+		if errors.As(err, &refusal) {
+			code = strconv.Itoa(refusal.Status) + " " + refusal.Code
+		}
+		a.log.Error("Mini App: встреча без места осталась закреплённой", "action", action, "place", place,
+			"code", code)
+	}
+}
+
+// refusedAt — отказ по существу: в журнал действие, код, номер места и причина — без данных человека.
+func (a *API) refusedAt(w http.ResponseWriter, action, place string, refusal Refusal, reason string) {
+	a.log.Info("Mini App: отказ", "action", action, "code", refusal.Code, "place", place, "reason", reason)
+	refuse(w, refusal, 0)
+}
+
+// failed — сбой учёта (база): TG_OFF, в журнал — текст ошибки (ошибки store — без номеров и названий).
+func (a *API) failed(w http.ResponseWriter, action, place string, err error) {
+	a.log.Error("Mini App: сбой учёта", "action", action, "code", refuseOff.Code, "place", place,
+		"error", err.Error())
+	refuse(w, refuseOff, 0)
+}
+
+// writeRaw — ответ ядра браузеру как есть (200, JSON).
+func writeRaw(w http.ResponseWriter, raw json.RawMessage) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+// decodeBody читает тело запроса (не больше MaxBody — обёртка уже ограничила) в v. Пустое — как `{}`; не JSON,
+// лишнее после него, поле не того типа — false.
+func decodeBody(r *http.Request, v any) bool {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
+	return json.Unmarshal(raw, v) == nil
+}
+
+// personKey, chatKey — ключи пределов: человек и беседа. В журнал не идут.
+func personKey(userID int64) string { return "u:" + strconv.FormatInt(userID, 10) }
+func chatKey(chatID int64) string   { return "c:" + strconv.FormatInt(chatID, 10) }
+
+// newCommandID — номер команды для ядра: UUID версии 4 (crypto/rand). Один на запрос человека: повтор к ядру — с ним
+// же.
+func newCommandID() string {
+	var raw [16]byte
+	// crypto/rand.Read с Go 1.24 не возвращает ошибку (при сбое источника падает весь процесс).
+	rand.Read(raw[:])
+	raw[6] = raw[6]&0x0f | 0x40
+	raw[8] = raw[8]&0x3f | 0x80
+	text := hex.EncodeToString(raw[:])
+	return text[0:8] + "-" + text[8:12] + "-" + text[12:16] + "-" + text[16:20] + "-" + text[20:32]
+}
+
+// participantName — имя человека во встрече: имя и фамилия из Telegram, пробелы — по одному, не длиннее nameMax
+// знаков UTF-16. Пусто (имя из одних пробелов) — fallbackName.
+func participantName(first, last string) string {
+	name := clip(strings.Join(strings.Fields(first+" "+last), " "), nameMax)
+	if name == "" {
+		return fallbackName
+	}
+	return name
+}
+
+// meetingTitle — название новой встречи: из тела, иначе имя темы, иначе название беседы; пробелы — по одному, не
+// длиннее titleMax знаков UTF-16.
+func meetingTitle(asked, topic, chatTitle string) string {
+	for _, title := range []string{asked, topic, chatTitle} {
+		if title = clip(strings.Join(strings.Fields(title), " "), titleMax); title != "" {
+			return title
+		}
+	}
+	return fallbackTitle
+}
+
+// clip — s не длиннее max знаков UTF-16 (так меряет ядро), обрезка по целым знакам Юникода и без пробела на конце.
+func clip(s string, max int) string {
+	units := 0
+	for i, r := range s {
+		n := utf16.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		if units+n > max {
+			return strings.TrimSpace(s[:i])
+		}
+		units += n
+	}
+	return s
+}

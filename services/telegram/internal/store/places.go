@@ -33,18 +33,22 @@ type Chat struct {
 // Place — место: беседа целиком (ThreadID 0) или тема форума. ID — публичный номер (`p` + 22 знака base64url);
 // DoorMessageID 0 — двери нет; DoorHint — в тексте двери подсказка о праве закрепа; DoorLost — дверь потеряна
 // (Telegram ответил, что её сообщения нет: удалили в беседе), и служба сама новую не ставит; Gone — место ушедшее.
+// DoorTitle — какую встречу называет текст двери (пусто — без встречи); Meeting — название встречи действующей
+// привязки места (пусто — встречи нет). Разошлись — дверь пора поправить.
 type Place struct {
 	ID                                   string
 	ChatID, ThreadID                     int64
 	DoorMessageID                        int64
 	DoorPinned, DoorHint, DoorLost, Gone bool
+	DoorTitle, Meeting                   string
 }
 
 // Door — дверь места для SetDoor: номер сообщения (0 — двери нет), закреплена ли, есть ли в тексте подсказка о праве
-// закрепа (дверь ставили, когда боту нельзя было закреплять).
+// закрепа (дверь ставили, когда боту нельзя было закреплять), какую встречу называет текст (пусто — без встречи).
 type Door struct {
 	MessageID    int64
 	Pinned, Hint bool
+	Title        string
 }
 
 // Topic — тема форума. IconCustomEmojiID пусто — без своего эмодзи; Name пусто — имя ещё не известно.
@@ -251,15 +255,17 @@ func (s *Store) MigrateChat(ctx context.Context, from, to int64) error {
 	return nil
 }
 
-// placeColumns — столбцы места в порядке scanPlace.
+// placeColumns — столбцы места в порядке scanPlace; встреча — название действующей привязки (поиск по частичному
+// уникальному индексу bindings_active_place).
 const placeColumns = "id, chat_id, thread_id, coalesce(door_message_id, 0), door_pinned, door_hint, door_lost, " +
-	"gone_at IS NOT NULL"
+	"gone_at IS NOT NULL, door_title, coalesce((SELECT b.title FROM bindings AS b WHERE b.place_id = places.id " +
+	"AND b.revoked_at IS NULL), '')"
 
 // scanPlace читает место из строки с placeColumns.
 func scanPlace(row pgx.Row) (Place, error) {
 	var p Place
 	err := row.Scan(&p.ID, &p.ChatID, &p.ThreadID, &p.DoorMessageID, &p.DoorPinned, &p.DoorHint, &p.DoorLost,
-		&p.Gone)
+		&p.Gone, &p.DoorTitle, &p.Meeting)
 	return p, err
 }
 
@@ -294,7 +300,8 @@ func (s *Store) EnsurePlace(ctx context.Context, chatID, threadID int64) (Place,
 			door_message_id = CASE WHEN places.gone_at IS NULL THEN places.door_message_id END,
 			door_pinned = places.door_pinned AND places.gone_at IS NULL,
 			door_hint = places.door_hint AND places.gone_at IS NULL,
-			door_lost = places.door_lost AND places.gone_at IS NULL
+			door_lost = places.door_lost AND places.gone_at IS NULL,
+			door_title = CASE WHEN places.gone_at IS NULL THEN places.door_title ELSE '' END
 		RETURNING `+placeColumns, id, chatID, threadID))
 	if err != nil {
 		return Place{}, false, fmt.Errorf("место: %w", err)
@@ -314,14 +321,15 @@ func (s *Store) PlaceByID(ctx context.Context, id string) (Place, bool, error) {
 	return place, true, nil
 }
 
-// SetDoor записывает дверь места целиком: номер сообщения (0 — двери нет), закреп, подсказку. Отметку потерянной
-// двери снимает: новая дверь (или забытая при переезде) — уже не та, что удалили. Места нет — ошибка; закреп или
-// подсказка без двери — тоже (ограничения таблицы).
+// SetDoor записывает дверь места целиком: номер сообщения (0 — двери нет), закреп, подсказку, встречу в тексте.
+// Отметку потерянной двери снимает: новая дверь (или забытая при переезде) — уже не та, что удалили. Места нет —
+// ошибка; закреп, подсказка или встреча без двери — тоже (ограничения таблицы).
 func (s *Store) SetDoor(ctx context.Context, placeID string, door Door) error {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE places SET door_message_id = nullif($2::bigint, 0), door_pinned = $3, door_hint = $4, door_lost = false
+		UPDATE places SET door_message_id = nullif($2::bigint, 0), door_pinned = $3, door_hint = $4, door_lost = false,
+			door_title = $5
 		WHERE id = $1`,
-		placeID, door.MessageID, door.Pinned, door.Hint)
+		placeID, door.MessageID, door.Pinned, door.Hint, door.Title)
 	if err != nil {
 		return fmt.Errorf("дверь места: %w", err)
 	}
@@ -337,11 +345,25 @@ func (s *Store) SetDoor(ctx context.Context, placeID string, door Door) error {
 // — ничего, и это не ошибка.
 func (s *Store) MarkDoorLost(ctx context.Context, placeID string, messageID int64) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE places SET door_message_id = NULL, door_pinned = false, door_hint = false, door_lost = true
+		UPDATE places SET door_message_id = NULL, door_pinned = false, door_hint = false, door_lost = true,
+			door_title = ''
 		WHERE id = $1 AND door_message_id = $2`,
 		placeID, messageID)
 	if err != nil {
 		return fmt.Errorf("потерянная дверь: %w", err)
+	}
+	return nil
+}
+
+// SetDoorText записывает, что теперь в тексте двери messageID места: подсказка о праве закрепа (hint) и встреча
+// (title; пусто — без встречи). Закреп не трогается. Дверь места уже другая (поставлена заново, потеряна) — ничего:
+// правили не её.
+func (s *Store) SetDoorText(ctx context.Context, placeID string, messageID int64, hint bool, title string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE places SET door_hint = $3, door_title = $4 WHERE id = $1 AND door_message_id = $2`,
+		placeID, messageID, hint, title)
+	if err != nil {
+		return fmt.Errorf("текст двери: %w", err)
 	}
 	return nil
 }

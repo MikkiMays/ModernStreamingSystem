@@ -3,12 +3,14 @@ package webapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,13 +105,11 @@ func TestMembershipRoles(t *testing.T) {
 		6: member("left", false),
 		7: member("kicked", false),
 		// 8 — Telegram его не знает: 400 «user not found».
-		9: {http.StatusForbidden, `{"ok":false,"error_code":403,` +
-			`"description":"Forbidden: bot was kicked from the supergroup chat"}`},
 	})
 	m := NewMemberships(api, time.Now)
 	want := map[int64]Role{1: RoleAdmin, 2: RoleAdmin, 3: RoleMember, 4: RoleMember, 5: RoleNone, 6: RoleNone,
-		7: RoleNone, 8: RoleNone, 9: RoleNone}
-	for user := int64(1); user <= 9; user++ {
+		7: RoleNone, 8: RoleNone}
+	for user := int64(1); user <= 8; user++ {
 		role, err := m.Check(t.Context(), chat, user, false)
 		if err != nil {
 			t.Fatalf("человек %d: %v", user, err)
@@ -172,8 +172,8 @@ func TestMembershipCache(t *testing.T) {
 }
 
 func TestMembershipRefusalIsNotCached(t *testing.T) {
-	// Отказ Telegram («user not found», бота убрали) — войти нельзя, но и запоминать нечего: следующий вход
-	// спросит снова (человек мог как раз вступить в беседу).
+	// Отказ Telegram «user not found» — войти нельзя, но и запоминать нечего: следующий вход спросит снова (человек
+	// мог как раз вступить в беседу).
 	fake, api := newTelegram(t, map[int64]answer{})
 	m := NewMemberships(api, time.Now)
 	for range 2 {
@@ -234,5 +234,149 @@ func TestMembershipCacheIsBounded(t *testing.T) {
 	_, _ = m.Check(t.Context(), chat, 1, false)
 	if fake.times(40) != 1 || fake.times(1) != 2 {
 		t.Fatalf("спросов: последний %d (ждали 1), первый %d (ждали 2)", fake.times(40), fake.times(1))
+	}
+}
+
+func TestMembershipPlaceGone(t *testing.T) {
+	// Бота убрали из беседы (403) или беседы под этим номером больше нет (400: не найдена, стала супергруппой) —
+	// это не «не участник»: место ушло, ошибка ErrPlaceGone, и в кэш она не идёт (бота могут вернуть). «Такого
+	// человека нет» (400 про участника) — по-прежнему RoleNone без ошибки.
+	refusal := func(code int, description string) answer {
+		return answer{code, fmt.Sprintf(`{"ok":false,"error_code":%d,"description":%q}`, code, description)}
+	}
+	fake, api := newTelegram(t, map[int64]answer{
+		1: refusal(403, "Forbidden: bot was kicked from the supergroup chat"),
+		2: refusal(403, "Forbidden: bot is not a member of the group chat"),
+		3: refusal(400, "Bad Request: chat not found"),
+		4: {http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: group chat was ` +
+			`upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1001234567891}}`},
+		5: refusal(400, "Bad Request: user not found"),
+		6: refusal(400, "Bad Request: PARTICIPANT_ID_INVALID"),
+		7: refusal(400, "Bad Request: member not found"),
+	})
+	m := NewMemberships(api, time.Now)
+	for user := int64(1); user <= 7; user++ {
+		for range 2 {
+			role, err := m.Check(t.Context(), chat, user, false)
+			gone := user <= 4
+			if gone && (!errors.Is(err, ErrPlaceGone) || role != RoleNone) {
+				t.Errorf("человек %d: %q, %v; ждали ErrPlaceGone", user, role, err)
+			}
+			if !gone && (err != nil || role != RoleNone) {
+				t.Errorf("человек %d: %q, %v; ждали none без ошибки", user, role, err)
+			}
+		}
+		if n := fake.times(user); n != 2 {
+			t.Errorf("человек %d: спросов %d, ждали 2 — отказ не кэшируется", user, n)
+		}
+	}
+}
+
+// callerFunc — Bot API одной функцией: тесты сами решают, когда и что он ответит.
+type callerFunc func(ctx context.Context, method string, params, out any) error
+
+func (f callerFunc) Call(ctx context.Context, method string, params, out any) error {
+	return f(ctx, method, params, out)
+}
+
+// answerAs кладёт в out ответ getChatMember со статусом status.
+func answerAs(out any, status string) {
+	*(out.(*botapi.ChatMember)) = botapi.ChatMember{Status: status}
+}
+
+// waitFor ждёт, пока cond не станет правдой (не дольше 5 с).
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("не дождались: %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestMembershipConcurrentMissesAskOnce(t *testing.T) {
+	// Десять вкладок одного человека открыли дверь разом: промах кэша у всех, а getChatMember — один. Тот, кто
+	// спросил первым, ушёл (закрыл Mini App) — остальные всё равно получают ответ.
+	var asked atomic.Int32
+	release := make(chan struct{})
+	m := NewMemberships(callerFunc(func(ctx context.Context, _ string, _, out any) error {
+		asked.Add(1)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			// Как botapi.Client: отменённый запрос обрывается.
+			return ctx.Err()
+		}
+		answerAs(out, "member")
+		return nil
+	}), time.Now)
+
+	first, leave := context.WithCancel(t.Context())
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := m.Check(first, chat, 1, false)
+		firstDone <- err
+	}()
+	waitFor(t, "первый спрос", func() bool { return asked.Load() == 1 })
+	const others = 9
+	var wg sync.WaitGroup
+	roles := make([]Role, others)
+	errs := make([]error, others)
+	for i := range others {
+		wg.Go(func() { roles[i], errs[i] = m.Check(t.Context(), chat, 1, false) })
+	}
+	waitFor(t, "все ждут один ответ", func() bool { return m.waiting(chat, 1) == others+1 })
+	leave()
+	if err := <-firstDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("ушедший первым: %v, ждали context.Canceled", err)
+	}
+	close(release)
+	wg.Wait()
+	for i := range others {
+		if errs[i] != nil || roles[i] != RoleMember {
+			t.Fatalf("вкладка %d: %q, %v; ждали member", i, roles[i], errs[i])
+		}
+	}
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("getChatMember звали %d раз, ждали 1", n)
+	}
+	// Ответ лёг в кэш, хотя спросивший первым ушёл.
+	if role, err := m.Check(t.Context(), chat, 1, false); err != nil || role != RoleMember || asked.Load() != 1 {
+		t.Fatalf("после ответа: %q, %v, спросов %d; ждали member из кэша", role, err, asked.Load())
+	}
+}
+
+func TestMembershipStaleAnswerDoesNotOverwrite(t *testing.T) {
+	// Несвежий спрос начался раньше (Telegram медлил), свежий — позже и уже записал «админ». Старый ответ
+	// («участник») приходит последним, но кэш не перезаписывает: запись свежее того, о чём он спрашивал.
+	var calls atomic.Int32
+	release := make(chan struct{})
+	m := NewMemberships(callerFunc(func(_ context.Context, _ string, _, out any) error {
+		if calls.Add(1) == 1 {
+			<-release
+			answerAs(out, "member")
+			return nil
+		}
+		answerAs(out, "administrator")
+		return nil
+	}), time.Now)
+
+	slow := make(chan Role, 1)
+	go func() {
+		role, _ := m.Check(t.Context(), chat, 1, false)
+		slow <- role
+	}()
+	waitFor(t, "медленный спрос", func() bool { return calls.Load() == 1 })
+	if role, err := m.Check(t.Context(), chat, 1, true); err != nil || role != RoleAdmin {
+		t.Fatalf("свежий: %q, %v; ждали admin", role, err)
+	}
+	close(release)
+	if role := <-slow; role != RoleMember {
+		t.Fatalf("медленный получил %q, ждали свой ответ member", role)
+	}
+	if role, err := m.Check(t.Context(), chat, 1, false); err != nil || role != RoleAdmin || calls.Load() != 2 {
+		t.Fatalf("кэш после позднего ответа: %q, %v, спросов %d; ждали admin из кэша", role, err, calls.Load())
 	}
 }

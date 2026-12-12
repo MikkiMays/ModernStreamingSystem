@@ -1,0 +1,1129 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp/webapptest"
+)
+
+// Беседа, люди и встречи тестов. Имена и названия — чтобы проверить, что они не уходят в журнал.
+const (
+	chatID     int64 = -1001234567890
+	chatTitle        = "Тайная беседа"
+	topicName        = "ДОТА"
+	adminID    int64 = 8000000002
+	memberID   int64 = 8000000003
+	strangerID int64 = 8000000004
+	botID      int64 = 8000000001
+	botName          = "cord_online_bot"
+	doorID     int64 = 42
+	roomID           = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	newRoomID        = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	otherRoom        = "16fd2706-8baf-433b-82eb-8c7fada847da"
+	// personIP — адрес человека, который шлюз ставит в X-Real-IP.
+	personIP = "203.0.113.7"
+	// pass — пропуск сеанса из ответа ядра: в журнал службы он не попадает.
+	pass = "CRED-do-not-log-4f1c2a9e"
+)
+
+// Тексты двери: шага 2 (без встречи) и шага 3 (с встречей) — дословно.
+const (
+	doorWithout = "Cord — встречи, игры и кино этой беседы прямо в Telegram. Кнопка ниже открывает Cord на весь экран."
+	doorWith    = "Встреча «Планёрка». Кнопка ниже открывает её прямо в Telegram, на весь экран."
+)
+
+var (
+	annaUser = map[string]any{"id": adminID, "first_name": "Анна", "last_name": "Смирнова", "username": "anna",
+		"language_code": "ru"}
+	borisUser  = map[string]any{"id": memberID, "first_name": "Борис", "language_code": "en"}
+	vasyaUser  = map[string]any{"id": strangerID, "first_name": "Вася"}
+	uuidFormat = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+)
+
+// admission — ответ ядра «вошёл»: пропуск, снимок встречи.
+func admission(room, title string) string {
+	return `{"roomId":"` + room + `","participantId":"5b1d7c4e-0000-4000-8000-000000000001","credential":"` +
+		pass + `","inviteUrl":"https://cord.online/r/ABCD-EFGH","recoverySeconds":60,"snapshot":{"id":"` + room +
+		`","title":"` + title + `","code":"ABCD-EFGH","participants":[]}}`
+}
+
+// syncBuffer — журнал теста: пишут обработчики и служба мест.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// fakeTelegram — фальшивый Bot API: getChatMember — по статусу человека из roles (нет в roles — `left`), прочие
+// методы — «да»; refuse — отказ метода. calls — «метод тело».
+type fakeTelegram struct {
+	mu     sync.Mutex
+	roles  map[int64]string
+	refuse map[string]string
+	calls  []string
+}
+
+func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
+	method := path.Base(r.URL.Path)
+	raw, _ := io.ReadAll(r.Body)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, method+" "+string(raw))
+	if refusal := f.refuse[method]; refusal != "" {
+		var code struct {
+			ErrorCode int `json:"error_code"`
+		}
+		_ = json.Unmarshal([]byte(refusal), &code)
+		w.WriteHeader(code.ErrorCode)
+		_, _ = io.WriteString(w, refusal)
+		return
+	}
+	if method == "getChatMember" {
+		var params struct {
+			UserID int64 `json:"user_id"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		status := f.roles[params.UserID]
+		if status == "" {
+			status = "left"
+		}
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":%d,"is_bot":false,"first_name":"X"}}}`,
+			status, params.UserID)
+		return
+	}
+	_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+}
+
+// take — вызовы Bot API с прошлого take, только методы из only (пусто — все).
+func (f *fakeTelegram) take(only ...string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, call := range f.calls {
+		method, _, _ := strings.Cut(call, " ")
+		if len(only) == 0 || slices.Contains(only, method) {
+			out = append(out, call)
+		}
+	}
+	f.calls = nil
+	return out
+}
+
+func (f *fakeTelegram) set(user int64, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.roles[user] = status
+}
+
+// coreCall — запрос службы к ядру.
+type coreCall struct {
+	Method, Path string
+	Header       http.Header
+	Raw          string
+	Body         map[string]any
+}
+
+// fakeCore — фальшивое ядро: запоминает запросы; answer решает ответ (nil — Admission новой встречи на создание и
+// привязанной — на вход).
+type fakeCore struct {
+	mu     sync.Mutex
+	calls  []coreCall
+	answer func(c coreCall) (int, string)
+}
+
+func (f *fakeCore) serve(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	c := coreCall{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Raw: string(raw)}
+	_ = json.Unmarshal(raw, &c.Body)
+	f.mu.Lock()
+	f.calls = append(f.calls, c)
+	answer := f.answer
+	f.mu.Unlock()
+	status, body := 0, ""
+	if answer != nil {
+		status, body = answer(c)
+	}
+	if status == 0 {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/telegram/rooms":
+			title, _ := c.Body["title"].(string)
+			status, body = http.StatusOK, admission(newRoomID, title)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/enter"):
+			room := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/telegram/rooms/"), "/enter")
+			status, body = http.StatusOK, admission(room, "Планёрка")
+		default:
+			status = http.StatusNoContent
+		}
+	}
+	if status >= 400 {
+		w.Header().Set("Content-Type", "application/problem+json")
+	} else if body != "" {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
+}
+
+func (f *fakeCore) take() []coreCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	calls := f.calls
+	f.calls = nil
+	return calls
+}
+
+func (f *fakeCore) respond(answer func(c coreCall) (int, string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answer = answer
+}
+
+// world — служба с базой, фальшивыми Telegram и ядром: беседа «Тайная беседа», где Анна — админ (она и добавила
+// бота), Борис — участник, Вася — посторонний; место всей беседы с закреплённой дверью без встречи.
+type world struct {
+	t       *testing.T
+	api     *API
+	st      *store.Store
+	address string
+	log     *syncBuffer
+	tg      *fakeTelegram
+	core    *fakeCore
+	place   store.Place
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	w := &world{t: t, log: &syncBuffer{}, core: &fakeCore{},
+		tg: &fakeTelegram{roles: map[int64]string{adminID: "administrator", memberID: "member"},
+			refuse: map[string]string{}}}
+	w.address = storetest.Database(t)
+	st, err := store.Open(t.Context(), w.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.st = st
+	ctx := t.Context()
+	if err := st.UpsertPerson(ctx, store.Person{UserID: adminID, FirstName: "Анна", LanguageCode: "ru"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertChat(ctx, store.Chat{ID: chatID, Type: "supergroup", Title: chatTitle, IsForum: true,
+		Status: store.ChatActive, BotStatus: "administrator", CanPin: true, AddedBy: adminID}); err != nil {
+		t.Fatal(err)
+	}
+	w.place, _, err = st.EnsurePlace(ctx, chatID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDoor(ctx, w.place.ID, store.Door{MessageID: doorID, Pinned: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	telegram := httptest.NewServer(http.HandlerFunc(w.tg.serve))
+	t.Cleanup(telegram.Close)
+	kernel := httptest.NewServer(http.HandlerFunc(w.core.serve))
+	t.Cleanup(kernel.Close)
+	log := slog.New(slog.NewJSONHandler(w.log, nil))
+	bot := botapi.New(telegram.URL, webapptest.Token, telegram.Client())
+	w.api = New(Options{BotToken: config.Secret(webapptest.Token), InternalSecret: config.Secret(secret),
+		Now: func() time.Time { return now }, Log: log})
+	w.api.retryPause = time.Millisecond
+	w.api.Attach(&Backend{Store: st, Bot: bot, Core: core.New(kernel.URL, secret, kernel.Client()),
+		Members: webapp.NewMemberships(bot, func() time.Time { return now }),
+		Doors:   places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)})
+	return w
+}
+
+// answer — ответ API: статус, тело как есть и разобранное.
+type answer struct {
+	status int
+	header http.Header
+	raw    string
+	body   map[string]any
+}
+
+func (a answer) code() string { s, _ := a.body["code"].(string); return s }
+
+// request — запрос к API через шлюз (секрет шлюза и адрес человека); gateway false — мимо шлюза.
+func (w *world) request(route, auth string, body string, gateway bool) answer {
+	w.t.Helper()
+	r := httptest.NewRequest(http.MethodPost, Prefix+route, strings.NewReader(body))
+	if auth != "" {
+		r.Header.Set("Authorization", auth)
+	}
+	if gateway {
+		r.Header.Set("X-Internal-Secret", secret)
+		r.Header.Set("X-Real-IP", personIP)
+	}
+	rec := httptest.NewRecorder()
+	w.api.ServeHTTP(rec, r)
+	a := answer{status: rec.Code, header: rec.Header(), raw: rec.Body.String()}
+	_ = json.Unmarshal(rec.Body.Bytes(), &a.body)
+	return a
+}
+
+// opened — `tma <initData>` человека user, открывшего дверь места startParam минуту назад.
+func opened(user map[string]any, startParam string) string {
+	return "tma " + webapptest.Door(webapptest.Token, now.Add(-time.Minute), user, startParam)
+}
+
+// open — сессия человека user на месте placeID через app/session; ответ должен быть 200.
+func (w *world) open(user map[string]any, placeID string) (string, answer) {
+	w.t.Helper()
+	a := w.request("app/session", opened(user, placeID), "", true)
+	if a.status != http.StatusOK {
+		w.t.Fatalf("сессия: %d %s", a.status, a.raw)
+	}
+	token, _ := a.body["session"].(string)
+	return "Session " + token, a
+}
+
+// bind — встреча roomID «Планёрка» привязана к месту, дверь её уже называет.
+func (w *world) bind(placeID string) {
+	w.t.Helper()
+	if _, err := w.st.Bind(w.t.Context(), store.Binding{PlaceID: placeID, RoomID: roomID, Title: "Планёрка",
+		Method: store.BoundCreated, BoundBy: adminID}); err != nil {
+		w.t.Fatal(err)
+	}
+	if placeID == w.place.ID {
+		if err := w.st.SetDoor(w.t.Context(), placeID, store.Door{MessageID: doorID, Pinned: true,
+			Title: "Планёрка"}); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+// identity — личность человека из базы в base64url (так её видит ядро).
+func (w *world) identity(user int64) string {
+	w.t.Helper()
+	_, identity, found, err := w.st.Identity(w.t.Context(), user)
+	if err != nil || !found {
+		w.t.Fatalf("личность %d: %v, найдена %v", user, err, found)
+	}
+	return base64.RawURLEncoding.EncodeToString(identity)
+}
+
+// editDoorCall — ожидаемая правка двери места: текст и кнопка «Открыть Cord» на место (набора эмодзи нет).
+func editDoorCall(placeID, text string) string {
+	params := map[string]any{"chat_id": chatID, "message_id": doorID, "text": text,
+		"reply_markup": map[string]any{"inline_keyboard": [][]any{{map[string]any{"text": "Открыть Cord",
+			"url": places.StartURL(botName, placeID), "style": "primary"}}}}}
+	raw, _ := json.Marshal(params)
+	return "editMessageText " + canonical(string(raw))
+}
+
+// canonical — JSON с ключами по алфавиту, без замены `&`: так тела сравниваются строкой.
+func canonical(raw string) string {
+	var value any
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return raw
+	}
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+// edits — правки двери, что служба послала в Telegram (тела — канонически).
+func (w *world) edits() []string {
+	var out []string
+	for _, call := range w.tg.take("editMessageText") {
+		method, body, _ := strings.Cut(call, " ")
+		out = append(out, method+" "+canonical(body))
+	}
+	return out
+}
+
+func TestSessionFromDoor(t *testing.T) {
+	w := newWorld(t)
+	token, a := w.open(annaUser, w.place.ID)
+	want := map[string]any{
+		"session": a.body["session"],
+		"user":    map[string]any{"name": "Анна Смирнова", "language": "ru"},
+		"place":   map[string]any{"id": w.place.ID, "chatTitle": chatTitle, "topicName": nil},
+		"role":    "admin",
+		"meeting": nil,
+	}
+	if canonical(a.raw) != canonical(mustJSON(want)) {
+		t.Fatalf("ответ сессии:\n%s\nждали:\n%s", canonical(a.raw), canonical(mustJSON(want)))
+	}
+	s, err := webapp.Verify(keys.Derive(secret, keys.Session), strings.TrimPrefix(token, "Session "), now)
+	if err != nil || s.UserID != adminID || s.PlaceID != w.place.ID || !s.Exp.Equal(now.Add(webapp.SessionTTL)) {
+		t.Fatalf("сессия = %+v, %v", s, err)
+	}
+	// Человек и его личность — в учёте; имя, @username и язык — из initData.
+	person, identity, found, err := w.st.Identity(t.Context(), adminID)
+	if err != nil || !found || len(identity) != 32 || person.LastName != "Смирнова" || person.Username != "anna" {
+		t.Fatalf("человек = %+v, личность %d байт, %v, %v", person, len(identity), found, err)
+	}
+
+	// У места есть встреча: участник её видит — номер и название; роль — участник; тема — по имени.
+	w.bind(w.place.ID)
+	_, a = w.open(borisUser, w.place.ID)
+	if a.body["role"] != "member" || canonical(mustJSON(a.body["meeting"])) !=
+		canonical(`{"roomId":"`+roomID+`","title":"Планёрка"}`) {
+		t.Fatalf("участник: %s", a.raw)
+	}
+	if user := a.body["user"].(map[string]any); user["name"] != "Борис" || user["language"] != "en" {
+		t.Fatalf("человек: %v", user)
+	}
+	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 7, Name: topicName}); err != nil {
+		t.Fatal(err)
+	}
+	topic, _, err := w.st.EnsurePlace(t.Context(), chatID, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, a = w.open(borisUser, topic.ID)
+	if got := canonical(mustJSON(a.body["place"])); got != canonical(mustJSON(map[string]any{"id": topic.ID,
+		"chatTitle": chatTitle, "topicName": topicName})) || a.body["meeting"] != nil {
+		t.Fatalf("тема: %s", a.raw)
+	}
+	// Ядро о сессиях не знает.
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("сессия ходила в ядро: %+v", calls)
+	}
+}
+
+func mustJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+}
+
+func TestSessionPrivate(t *testing.T) {
+	// Mini App открыт не дверью (из лички, меню бота): места нет — экран «Откройте Cord из беседы». Сессия — только к
+	// человеку; членство не спрашивается.
+	w := newWorld(t)
+	token, a := w.open(vasyaUser, "")
+	want := `{"meeting":null,"place":null,"role":null,"session":"` + strings.TrimPrefix(token, "Session ") +
+		`","user":{"language":"","name":"Вася"}}`
+	if canonical(a.raw) != want {
+		t.Fatalf("ответ:\n%s\nждали:\n%s", canonical(a.raw), want)
+	}
+	s, err := webapp.Verify(keys.Derive(secret, keys.Session), strings.TrimPrefix(token, "Session "), now)
+	if err != nil || s.UserID != strangerID || s.PlaceID != "" {
+		t.Fatalf("сессия = %+v, %v", s, err)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("членство без места: %v", calls)
+	}
+	// С такой сессией войти некуда.
+	for _, route := range []string{"app/enter", "app/places/current/meeting"} {
+		if a := w.request(route, token, "{}", true); a.status != http.StatusNotFound || a.code() != "TG_PLACE_UNKNOWN" {
+			t.Fatalf("%s без места: %d %s", route, a.status, a.raw)
+		}
+	}
+}
+
+func TestSessionUnknownPlace(t *testing.T) {
+	w := newWorld(t)
+	for _, c := range []struct {
+		name, place string
+		status      int
+		code        string
+	}{
+		{"номера нет", "pZZZZZZZZZZZZZZZZZZZZZZ", 404, "TG_PLACE_UNKNOWN"},
+		{"не номер места", "k" + strings.Repeat("A", 22), 404, "TG_PLACE_UNKNOWN"},
+	} {
+		a := w.request("app/session", opened(annaUser, c.place), "", true)
+		if a.status != c.status || a.code() != c.code {
+			t.Errorf("%s: %d %s, ждали %d %s", c.name, a.status, a.raw, c.status, c.code)
+		}
+	}
+	// Бота удалили из беседы — место ушло; бота убрали так, что учёт ещё не знает (Telegram ответил 403), — тоже.
+	w.tg.refuse["getChatMember"] = `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the ` +
+		`supergroup chat"}`
+	if a := w.request("app/session", opened(annaUser, w.place.ID), "", true); a.status != http.StatusGone ||
+		a.code() != "TG_PLACE_GONE" {
+		t.Fatalf("бот убран, учёт не знает: %d %s", a.status, a.raw)
+	}
+	delete(w.tg.refuse, "getChatMember")
+	if err := w.st.MarkChatLeft(t.Context(), chatID); err != nil {
+		t.Fatal(err)
+	}
+	if a := w.request("app/session", opened(annaUser, w.place.ID), "", true); a.status != http.StatusGone ||
+		a.code() != "TG_PLACE_GONE" {
+		t.Fatalf("беседа ушла: %d %s", a.status, a.raw)
+	}
+	// Ни в одном отказе нет названий.
+	if strings.Contains(w.log.String(), chatTitle) {
+		t.Fatalf("название беседы в журнале: %s", w.log.String())
+	}
+}
+
+func TestEnterNotMember(t *testing.T) {
+	// Review Focus 1: пересланная дверь у не-участника — TG_NOT_MEMBER без названия встречи и номера, ядро о попытке
+	// не знает. Человек вышел из беседы после сессии — то же при входе.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	a := w.request("app/session", opened(vasyaUser, w.place.ID), "", true)
+	if a.status != http.StatusForbidden || a.code() != "TG_NOT_MEMBER" {
+		t.Fatalf("сессия не-участника: %d %s", a.status, a.raw)
+	}
+	if strings.Contains(a.raw, "Планёрка") || strings.Contains(a.raw, roomID) || strings.Contains(a.raw, chatTitle) {
+		t.Fatalf("отказ раскрывает встречу или беседу: %s", a.raw)
+	}
+
+	token := "Session " + sessionFor(webapp.Session{UserID: strangerID, PlaceID: w.place.ID,
+		Exp: now.Add(time.Hour)})
+	a = w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusForbidden || a.code() != "TG_NOT_MEMBER" {
+		t.Fatalf("вход не-участника: %d %s", a.status, a.raw)
+	}
+	if strings.Contains(a.raw, "Планёрка") || strings.Contains(a.raw, roomID) {
+		t.Fatalf("отказ раскрывает встречу: %s", a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("ядро узнало о попытке: %+v", calls)
+	}
+}
+
+func TestEnterBound(t *testing.T) {
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(annaUser, w.place.ID)
+	a := w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusOK || a.raw != admission(roomID, "Планёрка") {
+		t.Fatalf("вход: %d\n%s\nждали Admission ядра как есть", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 1 {
+		t.Fatalf("запросов к ядру %d, ждали 1", len(calls))
+	}
+	c := calls[0]
+	if c.Method != http.MethodPost || c.Path != "/internal/telegram/rooms/"+roomID+"/enter" {
+		t.Fatalf("запрос %s %s", c.Method, c.Path)
+	}
+	command, _ := c.Body["commandId"].(string)
+	if !uuidFormat.MatchString(command) {
+		t.Fatalf("commandId %q — не UUID", command)
+	}
+	want := `{"admit":true,"commandId":"` + command + `","identity":"` + w.identity(adminID) +
+		`","name":"Анна Смирнова"}`
+	if canonical(c.Raw) != want {
+		t.Fatalf("тело запроса к ядру:\n%s\nждали:\n%s", canonical(c.Raw), want)
+	}
+	if len(w.identity(adminID)) != 43 {
+		t.Fatalf("личность %q — не 43 знака base64url", w.identity(adminID))
+	}
+	wantHeaders(t, c.Header)
+
+	// «Выйти оттуда и войти сюда»: leave из тела уходит ядру; commandId — новый на новый запрос.
+	a = w.request("app/enter", token, `{"leave":"`+otherRoom+`"}`, true)
+	if a.status != http.StatusOK {
+		t.Fatalf("вход с leave: %d %s", a.status, a.raw)
+	}
+	c = w.core.take()[0]
+	if c.Body["leave"] != otherRoom || c.Body["commandId"] == command {
+		t.Fatalf("вход с leave: тело %s", c.Raw)
+	}
+	// Мусор в теле — отказ без похода в ядро.
+	for _, body := range []string{`{"leave":"не-uuid"}`, `{"leave":7}`, `[`, `{"leave":"` + otherRoom + `"}x`} {
+		if a := w.request("app/enter", token, body, true); a.status != http.StatusBadRequest ||
+			a.code() != "INVALID_REQUEST" {
+			t.Fatalf("тело %s: %d %s", body, a.status, a.raw)
+		}
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("мусор ушёл в ядро: %d", len(calls))
+	}
+	// Пустое тело — как {}.
+	if a := w.request("app/enter", token, "", true); a.status != http.StatusOK {
+		t.Fatalf("пустое тело: %d %s", a.status, a.raw)
+	}
+}
+
+// wantHeaders — заголовки двери личности: адрес человека, клиент, ключ службы; ни секрета шлюза, ни сессии, ни
+// профиля устройства.
+func wantHeaders(t *testing.T, h http.Header) {
+	t.Helper()
+	if got := h.Values("X-Real-IP"); !slices.Equal(got, []string{personIP}) {
+		t.Errorf("X-Real-IP %v, ждали %s", got, personIP)
+	}
+	if got := h.Values("X-Cord-Client"); !slices.Equal(got, []string{"telegram"}) {
+		t.Errorf("X-Cord-Client %v, ждали telegram", got)
+	}
+	if got := h.Get("X-Service-Secret"); got != keys.Text(secret, keys.Service) {
+		t.Errorf("X-Service-Secret %q — не ключ службы", got)
+	}
+	for _, name := range []string{"X-Internal-Secret", "Authorization", "X-Cord-Profile", "X-Cord-Actor"} {
+		if h.Get(name) != "" {
+			t.Errorf("к ядру ушёл %s", name)
+		}
+	}
+}
+
+func TestEnterWithoutAddressNeverReachesCore(t *testing.T) {
+	// Двери личности в ядре считают пределы по адресу человека: вызов без него — у всех людей Telegram одна корзина.
+	// Адреса нет (запрос мимо шлюза или шлюз не доказал себя) — отказ, и ядро о нём не знает.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(annaUser, w.place.ID)
+	for name, headers := range map[string][]string{
+		"мимо шлюза":   nil,
+		"чужой секрет": {"X-Internal-Secret: forged", "X-Real-IP: " + personIP},
+		"без адреса":   {"X-Internal-Secret: " + secret},
+	} {
+		for _, route := range []string{"app/enter", "app/places/current/meeting"} {
+			r := httptest.NewRequest(http.MethodPost, Prefix+route, strings.NewReader("{}"))
+			r.Header.Set("Authorization", token)
+			for _, header := range headers {
+				name, value, _ := strings.Cut(header, ": ")
+				r.Header.Set(name, value)
+			}
+			rec := httptest.NewRecorder()
+			w.api.ServeHTTP(rec, r)
+			var p problem
+			_ = json.Unmarshal(rec.Body.Bytes(), &p)
+			if rec.Code != http.StatusServiceUnavailable || p.Code != "TG_OFF" {
+				t.Errorf("%s, %s: %d %+v, ждали 503 TG_OFF", name, route, rec.Code, p)
+			}
+		}
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("вызов без адреса ушёл в ядро: %+v", calls)
+	}
+}
+
+func TestEnterNoMeeting(t *testing.T) {
+	w := newWorld(t)
+	token, _ := w.open(borisUser, w.place.ID)
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusNotFound || a.code() != "TG_NO_MEETING" {
+		t.Fatalf("вход без встречи: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("ядро спрошено: %d", len(calls))
+	}
+}
+
+func TestEnterMeetingGone(t *testing.T) {
+	// Встречу удалили в ядре: привязка снята (room_gone), дверь — снова без встречи, человеку — TG_MEETING_GONE.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(borisUser, w.place.ID)
+	w.tg.take()
+	// 404 не про встречу (путь не тот: ядро откатили на образ без дверей личности) — привязка цела.
+	w.core.respond(func(coreCall) (int, string) {
+		return http.StatusNotFound, `{"status":404,"code":"NOT_FOUND","detail":"Нет такого пути"}`
+	})
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusNotFound || a.code() != "NOT_FOUND" {
+		t.Fatalf("404 не про встречу: %d %s", a.status, a.raw)
+	}
+	if _, found, _ := w.st.ActiveBinding(t.Context(), w.place.ID); !found {
+		t.Fatal("привязка снята по 404 не про встречу")
+	}
+	w.core.respond(func(coreCall) (int, string) {
+		return http.StatusNotFound, `{"status":404,"code":"ROOM_NOT_FOUND","detail":"Комната не найдена"}`
+	})
+	a := w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusGone || a.code() != "TG_MEETING_GONE" {
+		t.Fatalf("вход в удалённую: %d %s", a.status, a.raw)
+	}
+	if _, found, err := w.st.ActiveBinding(t.Context(), w.place.ID); err != nil || found {
+		t.Fatalf("привязка не снята: %v, %v", found, err)
+	}
+	var reason string
+	scanOne(t, w.address, "SELECT revoke_reason FROM telegram.bindings WHERE place_id = $1", w.place.ID, &reason)
+	if reason != "room_gone" {
+		t.Fatalf("причина %q, ждали room_gone", reason)
+	}
+	if got, want := w.edits(), []string{editDoorCall(w.place.ID, doorWithout)}; !slices.Equal(got, want) {
+		t.Fatalf("правки двери:\n%v\nждали:\n%v", got, want)
+	}
+	if place, _, _ := w.st.PlaceByID(t.Context(), w.place.ID); place.DoorTitle != "" {
+		t.Fatalf("дверь всё ещё называет %q", place.DoorTitle)
+	}
+	// Следующий вход — «встречи пока нет», ядро не спрошено.
+	w.core.take()
+	if a := w.request("app/enter", token, "{}", true); a.code() != "TG_NO_MEETING" {
+		t.Fatalf("после снятия: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("ядро спрошено: %d", len(calls))
+	}
+}
+
+func TestEnterAlreadyInMeeting(t *testing.T) {
+	// Человек уже в другой встрече: отказ ядра — как есть, с той встречей (Mini App: «Выйти оттуда и войти сюда»).
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(borisUser, w.place.ID)
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Body["leave"] == otherRoom {
+			return 0, ""
+		}
+		return http.StatusConflict, `{"type":"about:blank","title":"Другая встреча","status":409,` +
+			`"detail":"Вы уже во встрече «Другая встреча»","code":"ALREADY_IN_MEETING","roomId":"` + otherRoom + `"}`
+	})
+	a := w.request("app/enter", token, "{}", true)
+	want := `{"code":"ALREADY_IN_MEETING","detail":"Вы уже во встрече «Другая встреча»","roomId":"` + otherRoom +
+		`","title":"Другая встреча"}`
+	if a.status != http.StatusConflict || canonical(a.raw) != want {
+		t.Fatalf("уже во встрече: %d\n%s\nждали:\n%s", a.status, canonical(a.raw), want)
+	}
+	if a := w.request("app/enter", token, `{"leave":"`+otherRoom+`"}`, true); a.status != http.StatusOK {
+		t.Fatalf("выйти оттуда и войти сюда: %d %s", a.status, a.raw)
+	}
+	// Привязка цела: «уже во встрече» — не про эту встречу.
+	if _, found, _ := w.st.ActiveBinding(t.Context(), w.place.ID); !found {
+		t.Fatal("привязка снята из-за чужого отказа")
+	}
+}
+
+func TestEnterRepeatsWithSameCommand(t *testing.T) {
+	// Ядро не ответило (обрыв, 5xx без отказа по существу) — повтор с тем же commandId: ядро отдаст тот же вход, а не
+	// второй. Отказ по существу не повторяется.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(borisUser, w.place.ID)
+	var seen int
+	w.core.respond(func(coreCall) (int, string) {
+		seen++
+		if seen == 1 {
+			return http.StatusBadGateway, "<html>Bad Gateway</html>"
+		}
+		return 0, ""
+	})
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход после сбоя: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 2 || calls[0].Body["commandId"] != calls[1].Body["commandId"] || calls[0].Raw != calls[1].Raw {
+		t.Fatalf("повтор: %d запросов, тела %v", len(calls), calls)
+	}
+	// Ядро молчит дважды — Cord недоступен; лишних попыток нет.
+	w.core.respond(func(coreCall) (int, string) { return http.StatusBadGateway, "" })
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusServiceUnavailable ||
+		a.code() != "TG_OFF" {
+		t.Fatalf("ядро недоступно: %d %s", a.status, a.raw)
+	}
+	if n := len(w.core.take()); n != 2 {
+		t.Fatalf("попыток %d, ждали 2", n)
+	}
+	// Отказ ядра по существу — как есть и без повтора.
+	w.core.respond(func(coreCall) (int, string) {
+		return http.StatusServiceUnavailable, `{"code":"MAINTENANCE","detail":"Обновляемся","retryAfter":30}`
+	})
+	a := w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusServiceUnavailable || a.code() != "MAINTENANCE" {
+		t.Fatalf("обслуживание: %d %s", a.status, a.raw)
+	}
+	if n := len(w.core.take()); n != 1 {
+		t.Fatalf("на отказ по существу попыток %d, ждали 1", n)
+	}
+}
+
+func TestEnterRenamesDoor(t *testing.T) {
+	// Встречу переименовали в Cord: вход приносит новое название — привязка и дверь его подхватывают.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(borisUser, w.place.ID)
+	w.tg.take()
+	w.core.respond(func(coreCall) (int, string) { return http.StatusOK, admission(roomID, "Ретро") })
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	if b, _, _ := w.st.ActiveBinding(t.Context(), w.place.ID); b.Title != "Ретро" {
+		t.Fatalf("название привязки %q", b.Title)
+	}
+	want := editDoorCall(w.place.ID, "Встреча «Ретро». Кнопка ниже открывает её прямо в Telegram, на весь экран.")
+	if got := w.edits(); !slices.Equal(got, []string{want}) {
+		t.Fatalf("правки двери %v", got)
+	}
+}
+
+func TestCreateByAdmin(t *testing.T) {
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.tg.take()
+	a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true)
+	if a.status != http.StatusOK || a.raw != admission(newRoomID, "Планёрка") {
+		t.Fatalf("создание: %d\n%s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 1 || calls[0].Method != http.MethodPost || calls[0].Path != "/internal/telegram/rooms" {
+		t.Fatalf("запросы к ядру: %+v", calls)
+	}
+	command, _ := calls[0].Body["commandId"].(string)
+	want := `{"commandId":"` + command + `","identity":"` + w.identity(adminID) +
+		`","name":"Анна Смирнова","title":"Планёрка"}`
+	if !uuidFormat.MatchString(command) || canonical(calls[0].Raw) != want {
+		t.Fatalf("тело к ядру:\n%s\nждали:\n%s", canonical(calls[0].Raw), want)
+	}
+	wantHeaders(t, calls[0].Header)
+
+	b, found, err := w.st.ActiveBinding(t.Context(), w.place.ID)
+	if err != nil || !found || b.RoomID != newRoomID || b.Title != "Планёрка" || b.Method != "created" ||
+		b.BoundBy != adminID {
+		t.Fatalf("привязка = %+v, %v, %v", b, found, err)
+	}
+	// Дверь в учёте называет встречу (сама правка — TestCreateAsksTelegramAndEditsDoor).
+	if place, _, _ := w.st.PlaceByID(t.Context(), w.place.ID); place.DoorTitle != "Планёрка" {
+		t.Fatalf("дверь называет %q", place.DoorTitle)
+	}
+}
+
+func TestCreateAsksTelegramAndEditsDoor(t *testing.T) {
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.tg.take()
+	if a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true); a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	calls := w.tg.take("getChatMember", "editMessageText")
+	if len(calls) != 2 || !strings.HasPrefix(calls[0], "getChatMember ") {
+		t.Fatalf("вызовы Telegram %v: ждали свежий getChatMember и правку двери", calls)
+	}
+	_, body, _ := strings.Cut(calls[1], " ")
+	if got, want := "editMessageText "+canonical(body), editDoorCall(w.place.ID, doorWith); got != want {
+		t.Fatalf("правка двери:\n%s\nждали:\n%s", got, want)
+	}
+}
+
+func TestCreateKeepsCoreTitle(t *testing.T) {
+	// Ядро чистит название (невидимые знаки, лишние пробелы): привязка и дверь называют встречу так, как её видят во
+	// встрече, — по ответу ядра, а не по телу запроса.
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.tg.take()
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Path == "/internal/telegram/rooms" {
+			return http.StatusOK, admission(newRoomID, "Планёрка")
+		}
+		return 0, ""
+	})
+	if a := w.request("app/places/current/meeting", token, `{"title":"Пла\u200bнёрка"}`, true); a.status !=
+		http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	if got := w.core.take()[0].Body["title"]; got != "Пла\u200bнёрка" {
+		t.Fatalf("ядру ушло название %q, ждали как есть", got)
+	}
+	if b, _, _ := w.st.ActiveBinding(t.Context(), w.place.ID); b.Title != "Планёрка" {
+		t.Fatalf("название привязки %q, ждали из ответа ядра", b.Title)
+	}
+	if got := w.edits(); !slices.Equal(got, []string{editDoorCall(w.place.ID, doorWith)}) {
+		t.Fatalf("правки двери %v", got)
+	}
+}
+
+func TestCreateTitleDefaults(t *testing.T) {
+	// Без названия — имя темы, а у места всей беседы — название беседы; длиннее 80 знаков UTF-16 — обрезка по целым
+	// знакам (ядро меряет String.length()).
+	w := newWorld(t)
+	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 7, Name: topicName}); err != nil {
+		t.Fatal(err)
+	}
+	topic, _, _ := w.st.EnsurePlace(t.Context(), chatID, 7)
+	long := strings.Repeat("я", 79) + "😀" + "хвост"
+	for _, c := range []struct {
+		place, body, want string
+	}{
+		{w.place.ID, "{}", chatTitle},
+		{topic.ID, `{"title":"   "}`, topicName},
+		{w.place.ID, `{"title":"  Ретро  "}`, "Ретро"},
+		{topic.ID, `{"title":"` + long + `"}`, strings.Repeat("я", 79)},
+	} {
+		token, _ := w.open(annaUser, c.place)
+		a := w.request("app/places/current/meeting", token, c.body, true)
+		if a.status != http.StatusOK {
+			t.Fatalf("%s: %d %s", c.body, a.status, a.raw)
+		}
+		calls := w.core.take()
+		if got := calls[len(calls)-1].Body["title"]; got != c.want {
+			t.Fatalf("%s: название %q, ждали %q", c.body, got, c.want)
+		}
+		if _, err := w.st.RevokeBinding(t.Context(), c.place, newRoomID, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, body := range []string{`{"title":7}`, `{"title":"x","leave":"nope"}`, `nope`} {
+		token, _ := w.open(annaUser, w.place.ID)
+		if a := w.request("app/places/current/meeting", token, body, true); a.status != http.StatusBadRequest ||
+			a.code() != "INVALID_REQUEST" {
+			t.Fatalf("%s: %d %s", body, a.status, a.raw)
+		}
+	}
+}
+
+func TestCreateByMemberRefused(t *testing.T) {
+	w := newWorld(t)
+	token, _ := w.open(borisUser, w.place.ID)
+	a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true)
+	if a.status != http.StatusForbidden || a.code() != "TG_NOT_ADMIN" {
+		t.Fatalf("участник создаёт: %d %s", a.status, a.raw)
+	}
+	// Админ, которого разжаловали после сессии: права — свежие, а не из кэша.
+	adminToken, _ := w.open(annaUser, w.place.ID)
+	w.tg.set(adminID, "member")
+	if a := w.request("app/places/current/meeting", adminToken, "{}", true); a.code() != "TG_NOT_ADMIN" {
+		t.Fatalf("разжалованный админ: %d %s", a.status, a.raw)
+	}
+	w.tg.set(adminID, "left")
+	if a := w.request("app/places/current/meeting", adminToken, "{}", true); a.code() != "TG_NOT_MEMBER" {
+		t.Fatalf("вышедший админ: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("ядро спрошено: %d", len(calls))
+	}
+	if _, found, _ := w.st.ActiveBinding(t.Context(), w.place.ID); found {
+		t.Fatal("привязка заведена")
+	}
+}
+
+func TestCreateTwiceAlreadyBound(t *testing.T) {
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("первое создание: %d %s", a.status, a.raw)
+	}
+	w.core.take()
+	a := w.request("app/places/current/meeting", token, "{}", true)
+	if a.status != http.StatusConflict || a.code() != "TG_ALREADY_BOUND" {
+		t.Fatalf("второе создание: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("второе создание ходило в ядро: %d", len(calls))
+	}
+}
+
+func TestCreateRaceLoserUnpinsItsRoom(t *testing.T) {
+	// Двое админов разом: пока ядро создавало встречу первого, место привязал второй (другой процесс службы —
+	// выкатка). Привязка первого — отказ базы, его встреча становится обычной (не закрыта местом, не закреплена —
+	// уборка ядра удалит её, как любую пустую), ответ — TG_ALREADY_BOUND.
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Path == "/internal/telegram/rooms" {
+			if _, err := w.st.Bind(t.Context(), store.Binding{PlaceID: w.place.ID, RoomID: otherRoom,
+				Title: "Чужая", Method: store.BoundCreated, BoundBy: memberID}); err != nil {
+				t.Errorf("соперник: %v", err)
+			}
+		}
+		return 0, ""
+	})
+	a := w.request("app/places/current/meeting", token, "{}", true)
+	if a.status != http.StatusConflict || a.code() != "TG_ALREADY_BOUND" {
+		t.Fatalf("проигравший: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 2 || calls[1].Method != http.MethodPut ||
+		calls[1].Path != "/internal/telegram/rooms/"+newRoomID+"/flags" ||
+		canonical(calls[1].Raw) != `{"pinned":false,"placeLocked":false}` {
+		t.Fatalf("запросы к ядру: %+v", calls)
+	}
+	if b, _, _ := w.st.ActiveBinding(t.Context(), w.place.ID); b.RoomID != otherRoom {
+		t.Fatalf("привязка %+v, ждали победившую", b)
+	}
+}
+
+func TestRateLimits(t *testing.T) {
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	// Сессии: 30 на человека за 10 минут, затем 429 с Retry-After.
+	for i := range 30 {
+		if a := w.request("app/session", opened(borisUser, w.place.ID), "", true); a.status != http.StatusOK {
+			t.Fatalf("сессия %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	a := w.request("app/session", opened(borisUser, w.place.ID), "", true)
+	if a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
+		t.Fatalf("31-я сессия: %d %s, Retry-After %q", a.status, a.raw, a.header.Get("Retry-After"))
+	}
+	// Предел на человека: другому сессия есть.
+	token, _ := w.open(annaUser, w.place.ID)
+
+	// Входы: 20 за 10 минут; предел — до членства: getChatMember за ним не спрашивается.
+	for i := range 20 {
+		if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+			t.Fatalf("вход %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	w.tg.take()
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusTooManyRequests ||
+		a.code() != "TG_RATE_LIMIT" {
+		t.Fatalf("21-й вход: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 20 {
+		t.Fatalf("входов в ядре %d, ждали 20", len(calls))
+	}
+
+	// Создания: 5 на человека в час — считаются все попытки, и отказы тоже.
+	if _, err := w.st.RevokeBinding(t.Context(), w.place.ID, roomID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	w.core.respond(func(c coreCall) (int, string) {
+		return http.StatusConflict, `{"code":"ALREADY_IN_MEETING","detail":"Вы уже во встрече «X»","roomId":"` +
+			otherRoom + `","title":"X"}`
+	})
+	for i := range 5 {
+		if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusConflict {
+			t.Fatalf("создание %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	// Предел — до членства: шестая попытка не спрашивает Telegram (права админа — всегда свежие).
+	w.tg.take()
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusTooManyRequests ||
+		a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
+		t.Fatalf("6-е создание: %d %s", a.status, a.raw)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("за пределом спрошен Telegram: %v", calls)
+	}
+	// 10 на беседу в час: другие админы той же беседы.
+	for user := adminID + 10; user < adminID+12; user++ {
+		w.tg.set(user, "administrator")
+	}
+	sent := 5
+	for user := adminID + 10; user < adminID+12; user++ {
+		other, _ := w.open(map[string]any{"id": user, "first_name": "Админ"}, w.place.ID)
+		for range 5 {
+			a := w.request("app/places/current/meeting", other, "{}", true)
+			sent++
+			if sent <= 10 && a.status != http.StatusConflict {
+				t.Fatalf("создание %d в беседе: %d %s", sent, a.status, a.raw)
+			}
+			if sent > 10 && (a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT") {
+				t.Fatalf("создание %d в беседе: %d %s, ждали 429", sent, a.status, a.raw)
+			}
+		}
+	}
+
+	// Запросы без опознания (мусорный initData, чужая сессия) — по адресу: 30 отказов, затем 429, и журнал не
+	// растёт с каждым.
+	before := strings.Count(w.log.String(), "\n")
+	for i := range 30 {
+		if a := w.request("app/session", "tma garbage", "", true); a.status != http.StatusUnauthorized {
+			t.Fatalf("мусор %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	for range 100 {
+		if a := w.request("app/enter", "Session garbage", "", true); a.status != http.StatusTooManyRequests ||
+			a.code() != "TG_RATE_LIMIT" {
+			t.Fatalf("мусор за пределом: %d %s", a.status, a.raw)
+		}
+	}
+	if lines := strings.Count(w.log.String(), "\n") - before; lines > 31 {
+		t.Fatalf("130 мусорных запросов дали %d строк журнала, ждали не больше 31", lines)
+	}
+	// Опознанный человек с того же адреса проходит.
+	if _, a := w.open(map[string]any{"id": adminID + 20, "first_name": "Ира"}, ""); a.status != http.StatusOK {
+		t.Fatalf("человек с того же адреса: %d", a.status)
+	}
+}
+
+func TestNoSecretsInLog(t *testing.T) {
+	// Журнал — только действие, код отказа и номер места: ни initData, ни сессии, ни личности, ни пропуска, ни
+	// номеров людей, ни имён и названий.
+	w := newWorld(t)
+	raw := opened(annaUser, w.place.ID)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true)
+	w.request("app/enter", token, "{}", true)
+	w.core.respond(func(coreCall) (int, string) {
+		return http.StatusConflict, `{"code":"ALREADY_IN_MEETING","detail":"Вы уже во встрече «Другая»","roomId":"` +
+			otherRoom + `","title":"Другая"}`
+	})
+	w.request("app/enter", token, "{}", true)
+	w.core.respond(func(coreCall) (int, string) { return http.StatusNotFound, `{"code":"ROOM_NOT_FOUND"}` })
+	w.request("app/enter", token, "{}", true)
+	w.request("app/session", opened(vasyaUser, w.place.ID), "", true)
+	w.request("app/enter", token+"x", "{}", true)
+	w.request("app/session", raw+"x", "", true)
+
+	journal := w.log.String()
+	if !strings.Contains(journal, w.place.ID) || !strings.Contains(journal, "TG_NOT_MEMBER") {
+		t.Fatalf("в журнале нет номера места или кода отказа: %s", journal)
+	}
+	_, identity, _, _ := w.st.Identity(t.Context(), adminID)
+	fields, err := url.ParseQuery(strings.TrimPrefix(raw, "tma "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, leak := range map[string]string{
+		"initData":        strings.TrimPrefix(raw, "tma "),
+		"hash initData":   fields.Get("hash"),
+		"сессия":          strings.TrimPrefix(token, "Session "),
+		"личность":        base64.RawURLEncoding.EncodeToString(identity),
+		"личность hex":    hex.EncodeToString(identity),
+		"пропуск":         pass,
+		"номер человека":  strconv.FormatInt(adminID, 10),
+		"номер чужого":    strconv.FormatInt(strangerID, 10),
+		"номер беседы":    strconv.FormatInt(chatID, 10),
+		"имя":             "Анна",
+		"название":        chatTitle,
+		"встреча":         "Планёрка",
+		"чужая встреча":   "Другая",
+		"токен бота":      webapptest.Token,
+		"секрет":          secret,
+		"ключ службы":     keys.Text(secret, keys.Service),
+		"ответ ядра":      "Комната не найдена",
+		"встреча в ядре":  newRoomID,
+		"встреча в ядре2": otherRoom,
+	} {
+		if strings.Contains(journal, leak) {
+			t.Errorf("в журнале %s: %s", name, journal)
+		}
+	}
+}
+
+// scanOne читает одно значение прямо из базы (имена — с `telegram.`).
+func scanOne(t *testing.T, address, sql string, arg any, dest any) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if err := conn.QueryRow(t.Context(), sql, arg).Scan(dest); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}

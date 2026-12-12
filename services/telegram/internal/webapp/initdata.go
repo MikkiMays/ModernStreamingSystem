@@ -62,8 +62,8 @@ type InitData struct {
 // VerifyInitData проверяет строку initData по https://core.telegram.org/bots/webapps (раздел «Validating data received
 // via the Mini App») на момент now:
 //
-//  1. строка запроса, значения раскодированы; повтор ключа — ErrMalformed: иначе подпись проверялась бы над одним
-//     значением, а читалось бы другое;
+//  1. строка запроса, значения раскодированы; повтор ключа или перевод строки в ключе или значении — ErrMalformed:
+//     иначе подпись проверялась бы над одним значением (одной разбивкой на пары), а читалось бы другое;
 //  2. `hash` вынут; `signature` (Ed25519 для третьих сторон) остаётся в проверяемой строке — Telegram подписывает
 //     HMAC все поля, кроме hash;
 //  3. пары `ключ=значение` по ключу, через `\n`;
@@ -81,7 +81,9 @@ func VerifyInitData(raw, botToken string, now time.Time) (InitData, error) {
 	}
 	fields := make(map[string]string, len(values))
 	for key, list := range values {
-		if len(list) != 1 {
+		// Перевод строки — разделитель пар в проверяемой строке: ключ или значение с ним сами выглядели бы ещё одной
+		// парой, и подпись над одной разбивкой читалась бы другой. Telegram таких не выдаёт (в JSON он экранирован).
+		if len(list) != 1 || strings.ContainsAny(key, "\r\n") || strings.ContainsAny(list[0], "\r\n") {
 			return InitData{}, ErrMalformed
 		}
 		fields[key] = list[0]

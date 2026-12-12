@@ -1035,8 +1035,8 @@ func TestMiniAppIsServedNextToHealth(t *testing.T) {
 }
 
 func TestPollOpensMiniApp(t *testing.T) {
-	// Токен есть, база подключилась — Mini App отвечает по существу: проверенная дверь доходит до обработчика
-	// (задача 5 — пока 501), а не TG_OFF.
+	// Токен есть, база подключилась — Mini App отвечает по существу: проверенная дверь доходит до обработчика (места
+	// из двери в учёте нет — TG_PLACE_UNKNOWN), а не TG_OFF.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	server, _ := botAPI(t, cancel, nil)
@@ -1057,7 +1057,8 @@ func TestPollOpensMiniApp(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("опрос не остановился вместе со службой")
 	}
-	if code, answer := enterMiniApp(t, app, cfg); code != http.StatusNotImplemented {
-		t.Fatalf("после подключения базы Mini App ответил %d %s, ждали обработчик (501)", code, answer)
+	if code, answer := enterMiniApp(t, app, cfg); code != http.StatusNotFound || answer != "TG_PLACE_UNKNOWN" {
+		t.Fatalf("после подключения базы Mini App ответил %d %s, ждали обработчик (404 TG_PLACE_UNKNOWN)", code,
+			answer)
 	}
 }

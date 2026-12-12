@@ -30,8 +30,13 @@ type Session struct {
 	Exp     time.Time
 }
 
-// claims — тело токена. Имена короткие: токен едет в заголовке каждого запроса.
+// sessionKind — метка вида токена в теле: тем же ключом («telegram-session») служба будет подписывать и другие токены
+// (пропуск гостя, вход на сайте), и без метки токен одного вида с подходящими полями прошёл бы за другой.
+const sessionKind = "s"
+
+// claims — тело токена. Имена короткие: токен едет в заголовке каждого запроса. Kind — первым полем.
 type claims struct {
+	Kind    string `json:"t"`
 	UserID  int64  `json:"u"`
 	PlaceID string `json:"p,omitempty"`
 	Exp     int64  `json:"e"`
@@ -41,17 +46,17 @@ type claims struct {
 // Ключ — HKDF «telegram-session» из INTERNAL_SECRET (keys.Session): токен непрозрачен для браузера и не подделывается
 // без секрета установки, а другие ключи из того же секрета им не раскрываются. Срок — с точностью до секунды.
 func Sign(key []byte, s Session) string {
-	body, err := json.Marshal(claims{UserID: s.UserID, PlaceID: s.PlaceID, Exp: s.Exp.Unix()})
+	body, err := json.Marshal(claims{Kind: sessionKind, UserID: s.UserID, PlaceID: s.PlaceID, Exp: s.Exp.Unix()})
 	if err != nil {
-		// Тело — число, строка и число: не собраться оно не может.
+		// Тело — строки и числа: не собраться оно не может.
 		panic(err)
 	}
 	encoded := base64.RawURLEncoding.EncodeToString(body)
 	return encoded + "." + base64.RawURLEncoding.EncodeToString(mac(key, encoded))
 }
 
-// Verify проверяет токен на момент now: подпись ключом key (за постоянное время), разбор тела, срок. Любая
-// поломка — ErrSession; срок вышел — ErrSessionExpired (она тоже ErrSession).
+// Verify проверяет токен на момент now: подпись ключом key (за постоянное время), разбор тела, метку вида, срок.
+// Любая поломка — ErrSession; срок вышел — ErrSessionExpired (она тоже ErrSession).
 func Verify(key []byte, token string, now time.Time) (Session, error) {
 	encoded, signature, ok := strings.Cut(token, ".")
 	if !ok || encoded == "" || strings.Contains(signature, ".") {
@@ -69,7 +74,8 @@ func Verify(key []byte, token string, now time.Time) (Session, error) {
 	var c claims
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&c); err != nil || decoder.More() || c.UserID <= 0 || c.Exp <= 0 {
+	if err := decoder.Decode(&c); err != nil || decoder.More() || c.Kind != sessionKind || c.UserID <= 0 ||
+		c.Exp <= 0 {
 		return Session{}, ErrSession
 	}
 	exp := time.Unix(c.Exp, 0)

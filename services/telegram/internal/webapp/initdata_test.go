@@ -215,3 +215,28 @@ func TestInitDataErrorsHideTheData(t *testing.T) {
 		}
 	}
 }
+
+func TestInitDataNewlineRefused(t *testing.T) {
+	// Строка проверки — пары через `\n`: значение или ключ с переводом строки сами выглядели бы как ещё одна пара.
+	// Подпись над такой строкой сходится (Telegram таких не выдаёт), но читать её нельзя — ErrMalformed.
+	now := time.Now()
+	auth := strconv.FormatInt(now.Unix(), 10)
+	user := `{"id":8000000002,"first_name":"Анна"}`
+	for name, fields := range map[string]map[string]string{
+		"значение места": {"auth_date": auth, "user": user,
+			"start_param": "pAAAAAAAAAAAAAAAAAAAAAA\nchat_type=private"},
+		"значение в user": {"auth_date": auth, "user": "{\"id\":8000000002,\"first_name\":\"А\nнна\"}"},
+		"ключ":            {"auth_date": auth, "user": user, "x\nstart_param": "pBBBBBBBBBBBBBBBBBBBBBB"},
+		"перевод каретки": {"auth_date": auth, "user": user, "start_param": "pAAAAAAAAAAAAAAAAAAAAAA\r"},
+	} {
+		raw := sign(fields, testToken)
+		if _, err := VerifyInitData(raw, testToken, now); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: ошибка %v, ждали ErrMalformed", name, err)
+		}
+	}
+	// Перевод строки в JSON человека — экранированный `\n` (два знака), а не сам перевод: такое имя принимается.
+	escaped := map[string]string{"auth_date": auth, "user": `{"id":8000000002,"first_name":"А\nнна"}`}
+	if _, err := VerifyInitData(sign(escaped, testToken), testToken, now); err != nil {
+		t.Errorf("экранированный перевод строки в JSON: %v, ждали принять", err)
+	}
+}

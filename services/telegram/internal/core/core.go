@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ const (
 	timeout = 8 * time.Second
 	// maxAnswer — больше ответ ядра не читается: у контейнера малый лимит памяти.
 	maxAnswer = 4 << 20
-	// maxRefusal — из тела отказа нужны только code и detail.
+	// maxRefusal — из тела отказа нужны только code, detail и встреча.
 	maxRefusal = 64 << 10
 )
 
@@ -54,11 +55,16 @@ func New(baseURL, internalSecret string, hc *http.Client) *Client {
 }
 
 // Error — отказ ядра: ответ не 2xx. Code и Detail — из ProblemDetail ядра (`{"code": …, "detail": …}`,
-// `ApiErrors.java`); пустые, если тело не оно (страница прокси, обрыв).
+// `ApiErrors.java`); пустые, если тело не оно (страница прокси, обрыв). RoomID и Title — встреча, о которой отказ
+// (`409 ALREADY_IN_MEETING {roomId, title}`: человек уже в ней); без roomId поле title — заголовок RFC 7807 («Not
+// Found»), а не встреча, и Title пуст. RetryAfter — заголовок Retry-After в секундах (отказ «подождите»).
 type Error struct {
-	Status int
-	Code   string
-	Detail string
+	Status     int
+	Code       string
+	Detail     string
+	RoomID     string
+	Title      string
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -118,12 +124,20 @@ func (c *Client) DoWith(ctx context.Context, method, path string, headers http.H
 
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		refusal := &Error{Status: response.StatusCode}
+		if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
+			refusal.RetryAfter = time.Duration(seconds) * time.Second
+		}
 		var problem struct {
 			Code   string `json:"code"`
 			Detail string `json:"detail"`
+			RoomID string `json:"roomId"`
+			Title  string `json:"title"`
 		}
 		if json.NewDecoder(io.LimitReader(response.Body, maxRefusal)).Decode(&problem) == nil {
 			refusal.Code, refusal.Detail = problem.Code, problem.Detail
+			if problem.RoomID != "" {
+				refusal.RoomID, refusal.Title = problem.RoomID, problem.Title
+			}
 		}
 		return refusal
 	}

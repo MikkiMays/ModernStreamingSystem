@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // secret — общий образец с ядром (`InternalKeysTest.java`) и `services/tests/test_keys.py`; serviceKey — ключ
@@ -214,5 +215,49 @@ func TestCoreSendsPersonHeaders(t *testing.T) {
 	}
 	if seen.Get("X-Real-IP") != "" || seen.Get("X-Cord-Client") != "" {
 		t.Errorf("Do прислал X-Real-IP %q, X-Cord-Client %q", seen.Get("X-Real-IP"), seen.Get("X-Cord-Client"))
+	}
+}
+
+func TestCoreRefusalCarriesMeetingAndRetry(t *testing.T) {
+	// «Вы уже во встрече» несёт ту встречу (roomId, title) рядом с code — Mini App предлагает «Выйти оттуда и войти
+	// сюда»; отказ «подождите» несёт срок заголовком Retry-After (как его ставит ApiErrors.java).
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		if r.URL.Path == "/busy" {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"status":503,"code":"MAINTENANCE","detail":"Обновляемся","retryAfter":7}`)
+			return
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"type":"about:blank","title":"Первая беседа","status":409,`+
+			`"detail":"Вы уже во встрече «Первая беседа»","code":"ALREADY_IN_MEETING",`+
+			`"roomId":"0f8fad5b-d9cb-469f-a165-70867728950e"}`)
+	}))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	var refusal *Error
+	err := client.Do(t.Context(), http.MethodPost, "/internal/telegram/rooms", map[string]string{}, nil)
+	want := Error{Status: 409, Code: "ALREADY_IN_MEETING", Detail: "Вы уже во встрече «Первая беседа»",
+		RoomID: "0f8fad5b-d9cb-469f-a165-70867728950e", Title: "Первая беседа"}
+	if !errors.As(err, &refusal) || *refusal != want {
+		t.Fatalf("отказ = %+v, ждали %+v", err, want)
+	}
+	// title без roomId — заголовок RFC 7807 («Not Found»), а не встреча: в Title он не идёт.
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"title":"Not Found","status":404,"code":"ROOM_NOT_FOUND",`+
+			`"detail":"Комната не найдена"}`)
+	}))
+	defer plain.Close()
+	err = New(plain.URL, secret, nil).Do(t.Context(), http.MethodPost, "/x", nil, nil)
+	want = Error{Status: 404, Code: "ROOM_NOT_FOUND", Detail: "Комната не найдена"}
+	if !errors.As(err, &refusal) || *refusal != want {
+		t.Fatalf("отказ = %+v, ждали ROOM_NOT_FOUND без встречи", err)
+	}
+	err = client.Do(t.Context(), http.MethodPost, "/busy", nil, nil)
+	if !errors.As(err, &refusal) || refusal.RetryAfter != 7*time.Second || refusal.Code != "MAINTENANCE" {
+		t.Fatalf("отказ = %+v, ждали MAINTENANCE и Retry-After 7 с", err)
 	}
 }

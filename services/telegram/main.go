@@ -160,8 +160,9 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	if s == nil || cfg.Token == "" {
 		return
 	}
-	// Mini App — сразу с базой: членство спрашивает getChatMember, имя бота ему не нужно.
-	app.Attach(&httpapi.Backend{Store: s, Bot: api, Core: kernel, Members: webapp.NewMemberships(api, time.Now)})
+	// Mini App — сразу с базой: членство спрашивает getChatMember, имя бота ему не нужно. Двери мест — ниже, с именем.
+	backend := httpapi.Backend{Store: s, Bot: api, Core: kernel, Members: webapp.NewMemberships(api, time.Now)}
+	app.Attach(&backend)
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
 	// Имя и номер бота — из getMe, до опроса: на имени ссылки дверей и имя набора эмодзи, по номеру служба мест
@@ -175,6 +176,10 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Набор эмодзи — тоже рядом с опросом: без него кнопки просто без иконки.
 	background.Go(func() { stock(ctx, api, s, cfg.OwnerID, me.Username, profileRetry) })
 	placeService := places.New(api, s, me, slog.Default())
+	// API Mini App правит дверь места, когда встречу создали или её больше нет; членство (и его кэш) — прежнее.
+	withDoors := backend
+	withDoors.Doors = placeService
+	app.Attach(&withDoors)
 	bot := router.New(api, cfg, support.Callback(kernel, api), placeService, slog.Default())
 	p := poller.New(api, s, bot.Handle, slog.Default())
 	registry.MustRegister(p)
