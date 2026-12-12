@@ -220,16 +220,18 @@ http://:{$GATEWAY_PORT:8091} {
 		# ответ, запись которого клиенту стоит минуту (`write_idle`), а здесь клиент перестаёт читать законно:
 		# `<audio preload=auto>` музыки берёт весь FLAC одним ответом, и плеер на паузе или запасная дека со следующим
 		# треком держат непрочитанный остаток дольше минуты; кинозал отдаёт файлы и сегменты (Safari и iOS просят
-		# `bytes=N-M`), вложения идут из tusd, установщик — целиком. Edge — L4, своего буфера HTTP у него нет. Для GET
-		# этих путей простой записи — сутки, то есть по сути как до 2.11.6: отрицательное значение директива молча
-		# пропускает. Всё остальное, и `@telegram_api` тоже, — с пределом Caddy. Проверка — `infra/caddy-node-test.sh`,
-		# шлюз `stall`.
+		# `bytes=N-M`), установщик — целиком. Вложение (до 100 МБ) отдаёт ядро — `GET /api/v1/attachments/{id}/content`
+		# (`ApiController`, клиент `api/client.ts` — `fetch().blob()`): законной паузы у `fetch` нет, но телефон, ушедший
+		# в фон посреди скачивания, перестаёт читать. `/uploads/*` здесь нет: tusd запущен с `-disable-download`
+		# (`compose.yaml`), GET содержимого он не отдаёт. Edge — L4, своего буфера HTTP у него нет. Для GET этих путей
+		# простой записи — сутки, то есть по сути как до 2.11.6: отрицательное значение директива молча пропускает. Всё
+		# остальное, и `@telegram_api` тоже, — с пределом Caddy. Проверка — `infra/caddy-node-test.sh`, шлюз `stall`.
 		@media_get {
 			method GET
 			path /api/v1/services/rooms/*/music/tracks/*/audio
 			path /api/v1/services/cinema/fetch /api/v1/services/cinema/seg/*/*
 			path /api/v1/services/cinema/r/*/fetch /api/v1/services/cinema/r/*/seg/*/*
-			path /uploads/* /downloads/windows/*
+			path /api/v1/attachments/*/content /downloads/windows/*
 		}
 		timeouts @media_get {
 			write_timeout 24h

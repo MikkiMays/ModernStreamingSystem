@@ -33,9 +33,10 @@
 # с 2.11.6; прежде — 1 МБ Go).
 #
 # Простой записи (ревью задачи 6 освежения, 12.12.2026). GET медиа шлюз не рвёт, даже если клиент перестал читать, как
-# плеер на паузе: трек музыки, файлы и сегменты кинозала, `/uploads/*`, `/downloads/windows/*`. Любой другой путь, и не
-# GET тех же путей, шлюз рвёт по пределу Caddy `write_idle`. Шлюз `stall` — тот же `infra/Caddyfile`, но предел сервера
-# в нём снижен с минуты до 3 с, чтобы случай не ждал минуту.
+# плеер на паузе: трек музыки, файлы и сегменты кинозала, содержимое вложения у ядра
+# (`/api/v1/attachments/{id}/content`), `/downloads/windows/*`. Любой другой путь, и не GET тех же путей, и `/uploads/*`
+# (tusd в продукте GET не отдаёт) шлюз рвёт по пределу Caddy `write_idle`. Шлюз `stall` — тот же `infra/Caddyfile`, но
+# предел сервера в нём снижен с минуты до 3 с, чтобы случай не ждал минуту.
 #
 # У шлюза узла ещё объект для замера пути (12.12.2026, `docs/architecture/russian-entry-msk.md` §3): `GET` и `HEAD
 # /api/v1/blob` — 200 и ровно 262144 случайных байта из тома `./probe` узла (`/srv/probe/blob.bin`), с
@@ -498,6 +499,7 @@ def stalled(path, method="GET"):
 
 def stall_cases():
     room, track, key = "0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "Ab_9-xyz"
+    att, upload = "3f2504e0-4f89-41d3-9a0c-0305e82c3301", "0f8fad5bd9cb469fa16570867728950e"
     roles = {"ядро": {"requests": [], "server": None, "port": core_port},
              "службы": {"requests": [], "server": None, "port": 18100},
              "tusd": {"requests": [], "server": None, "port": 1080},
@@ -514,9 +516,12 @@ def stall_cases():
             (f"/api/v1/services/cinema/seg/{key}/3", "GET", "службы", True),
             (f"/api/v1/services/cinema/r/{room}/fetch?u=a&e=1&s=x", "GET", "службы", True),
             (f"/api/v1/services/cinema/r/{room}/seg/{key}/3", "GET", "службы", True),
-            ("/uploads/0f8fad5bd9cb469fa16570867728950e", "GET", "tusd", True),
+            (f"/api/v1/attachments/{att}/content", "GET", "ядро", True),
             ("/downloads/windows/Cord-Setup.exe", "GET", None, True),
             (f"/api/v1/services/rooms/{room}/music/tracks/{track}/audio?grant=g", "POST", "службы", False),
+            (f"/api/v1/attachments/{att}/content", "POST", "ядро", False),
+            # tusd продукта GET не отдаёт (`-disable-download`); случай — о шлюзе: у `/uploads/*` простоя нет.
+            (f"/uploads/{upload}", "GET", "tusd", False),
             ("/api/v1/services/catalog", "GET", "службы", False),
             ("/api/v1/services/cinema/playlist?u=a&e=1&s=x", "GET", "службы", False),
             (f"/api/v1/rooms/{room}", "GET", "ядро", False),
@@ -541,7 +546,8 @@ def stall_cases():
         for desc, fn in checks:
             if not fn(r, got):
                 failed.append(f"{desc} (прочитано {r['got']} из {r['length']}; {r['error'] or 'без ошибки'})")
-        shown = path.split("?")[0].replace(room, "{room}").replace(track, "{track}").replace(key, "{key}")
+        shown = (path.split("?")[0].replace(room, "{room}").replace(track, "{track}").replace(key, "{key}")
+                 .replace(att, "{id}").replace(upload, "{id}"))
         results.append((f"простой {STALL_PAUSE:.0f} с, {'медиа' if media else 'не медиа'}: {method} {shown}", failed, r))
     for state in roles.values():
         listening(state, state["port"], big_handler, False)
