@@ -32,6 +32,11 @@
 # Заголовки запроса больше 16 КиБ шлюз не принимает сам — 431, ни ядро, ни SFU не спрошены (предел Caddy по умолчанию
 # с 2.11.6; прежде — 1 МБ Go).
 #
+# Простой записи (ревью задачи 6 освежения, 12.12.2026). GET медиа шлюз не рвёт, даже если клиент перестал читать, как
+# плеер на паузе: трек музыки, файлы и сегменты кинозала, `/uploads/*`, `/downloads/windows/*`. Любой другой путь, и не
+# GET тех же путей, шлюз рвёт по пределу Caddy `write_idle`. Шлюз `stall` — тот же `infra/Caddyfile`, но предел сервера
+# в нём снижен с минуты до 3 с, чтобы случай не ждал минуту.
+#
 # У шлюза узла ещё объект для замера пути (12.12.2026, `docs/architecture/russian-entry-msk.md` §3): `GET` и `HEAD
 # /api/v1/blob` — 200 и ровно 262144 случайных байта из тома `./probe` узла (`/srv/probe/blob.bin`), с
 # `Content-Type: application/octet-stream`, `Cache-Control: no-store` и `Access-Control-Allow-Origin: *`; отдаёт сам
@@ -41,7 +46,7 @@
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.9-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
 #   CONTROL_GATEWAY_IMAGE=modern-streaming-gateway bash infra/caddy-node-test.sh   # шлюз управления — образ compose
-#   CADDY_TEST_ONLY=node bash infra/caddy-node-test.sh                      # только один шлюз: node | control
+#   CADDY_TEST_ONLY=node bash infra/caddy-node-test.sh                      # только один шлюз: node | control | stall
 #   CADDY_TEST_VERBOSE=1 bash infra/caddy-node-test.sh                      # плюс запрос к ядру и ответы не-/rtc
 #
 # Выход 0 — все случаи сошлись. Секреты здесь выдуманные: настоящий `.env` не читается.
@@ -408,7 +413,144 @@ def within(sec):
     return (f"ответ не позже {sec} с", lambda r, c, s: r["elapsed"] < sec)
 
 
+def finish():
+    """Итог случаев — по строке на случай; выход 0, если все сошлись."""
+    width = max(len(name) for name, _, _ in results)
+    for name, failed, r in results:
+        mark = "PASS" if not failed else "FAIL"
+        detail = "" if not failed else "  — " + "; ".join(failed) + f" [статус {r['status']}, {r['elapsed']:.1f} с]"
+        print(f"  {mark}  {name.ljust(width)}{detail}")
+
+    if verbose and kind != "stall":
+        r, c, _ = captured["запрос к ядру как у forward_auth"]
+        print("--- запрос, который получило ядро (WebSocket, ядро 200):")
+        for q in c:
+            print(f"  {q['method']} {q['target']}")
+            for k, v in q["headers"]:
+                print(f"  {k}: {v}")
+        for name, (r, _, _) in captured.items():
+            if name.startswith(("не /rtc", "имя RTC: не", "объект: GET", "объект: HEAD", "объект: POST")):
+                print(f"--- {name}:\n  " + r["raw_head"].replace("\n", "\n  ") + f"\n  тело: {r['body'][:120]!r}")
+
+    sys.exit(0 if all(not failed for _, failed, _ in results) else 1)
+
+
+# Простой записи у медиа (ревью задачи 6 освежения, 12.12.2026; caddy#8434). С 2.11.6 Caddy рвёт ответ, запись
+# которого клиенту стоит дольше `write_idle` (минута), а медиа клиент перестаёт читать законно: плеер на паузе, запасная
+# дека музыки, кинозал между диапазонами. Шлюз `stall` — настоящий `infra/Caddyfile`, где только предел сервера снижен
+# до 3 с (его вставляет скрипт; иначе каждый случай ждал бы больше минуты). Получатели отдают по BIG байт, клиент
+# читает начало, молчит STALL_PAUSE с и дочитывает: GET медиа (`@media_get`) доходит целиком, любой другой путь, и не
+# GET того же пути, шлюз рвёт — у них предел Caddy на месте. Случаи идут разом, весь шлюз — секунд десять.
+BIG = 32 << 20  # столько же — файлы `/srv/assets/big.js` и `/releases/Cord-Setup.exe` шлюза `stall`
+STALL_PAUSE = 8.0
+
+
+def big_handler(state, conn):
+    first, _, _ = read_head(conn)
+    method, target, _ = first.split(" ", 2)
+    state["requests"].append({"method": method, "target": target})
+    if target.startswith("/internal/upload-auth"):  # пропуск ядра к tusd (`forward_auth`)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        return
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n"
+                 + f"Content-Length: {BIG}\r\n\r\n".encode())
+    chunk = b"m" * (1 << 20)
+    for _ in range(BIG // len(chunk)):
+        conn.sendall(chunk)
+
+
+def stalled(path, method="GET"):
+    """Запрос через шлюз: прочесть начало ответа, замолчать на STALL_PAUSE с, дочитать до конца или обрыва."""
+    t0 = time.monotonic()
+    out = {"status": 0, "length": None, "got": 0, "error": None}
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)  # до connect: окно клиента маленькое
+        s.settimeout(STALL_PAUSE + 30)
+        s.connect(("127.0.0.1", gw_port))
+        s.sendall(f"PROXY TCP4 {CLIENT_IP} 127.0.0.1 40000 {gw_port}\r\n".encode())
+        lines = [f"{method} {path} HTTP/1.1", f"Host: {host}", "User-Agent: cord-caddy-node-test", "Connection: close"]
+        if method != "GET":
+            lines.append("Content-Length: 0")
+        s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        first, headers, rest = read_head(s)
+        out["status"] = int(first.split(" ")[1]) if first.startswith("HTTP/") else 0
+        length = hget(headers, "Content-Length")
+        out["length"] = int(length) if length is not None else None
+        out["got"] = len(rest)
+        while out["got"] < 256 * 1024:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            out["got"] += len(chunk)
+        time.sleep(STALL_PAUSE)
+        while True:
+            chunk = s.recv(1 << 20)
+            if not chunk:
+                break
+            out["got"] += len(chunk)
+        s.close()
+    except Exception as exc:  # noqa: BLE001 — обрыв шлюзом здесь — ожидаемый исход для не-медиа
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    out["elapsed"] = time.monotonic() - t0
+    return out
+
+
+def stall_cases():
+    room, track, key = "0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "Ab_9-xyz"
+    roles = {"ядро": {"requests": [], "server": None, "port": core_port},
+             "службы": {"requests": [], "server": None, "port": 18100},
+             "tusd": {"requests": [], "server": None, "port": 1080},
+             "telegram": {"requests": [], "server": None, "port": 18400}}
+    for state in roles.values():
+        listening(state, state["port"], big_handler, True)
+    time.sleep(0.05)
+    whole = ("ответ дошёл целиком", lambda r, got: r["status"] == 200 and r["length"] == BIG and r["got"] == BIG
+             and r["error"] is None)
+    cut = ("шлюз оборвал ответ (предел Caddy)", lambda r, got: r["status"] == 200 and r["got"] < BIG)
+    # (путь, метод, кому идёт запрос — None: файл шлюза, медиа ли)
+    plan = [(f"/api/v1/services/rooms/{room}/music/tracks/{track}/audio?grant=g", "GET", "службы", True),
+            ("/api/v1/services/cinema/fetch?u=a&e=1&s=x", "GET", "службы", True),
+            (f"/api/v1/services/cinema/seg/{key}/3", "GET", "службы", True),
+            (f"/api/v1/services/cinema/r/{room}/fetch?u=a&e=1&s=x", "GET", "службы", True),
+            (f"/api/v1/services/cinema/r/{room}/seg/{key}/3", "GET", "службы", True),
+            ("/uploads/0f8fad5bd9cb469fa16570867728950e", "GET", "tusd", True),
+            ("/downloads/windows/Cord-Setup.exe", "GET", None, True),
+            (f"/api/v1/services/rooms/{room}/music/tracks/{track}/audio?grant=g", "POST", "службы", False),
+            ("/api/v1/services/catalog", "GET", "службы", False),
+            ("/api/v1/services/cinema/playlist?u=a&e=1&s=x", "GET", "службы", False),
+            (f"/api/v1/rooms/{room}", "GET", "ядро", False),
+            ("/api/v1/telegram/app/place", "GET", "telegram", False),
+            ("/assets/big.js", "GET", None, False)]
+    outs = [None] * len(plan)
+
+    def go(i, path, method):
+        outs[i] = stalled(path, method)
+
+    threads = [threading.Thread(target=go, args=(i, path, method)) for i, (path, method, _, _) in enumerate(plan)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    got = {role: [q["target"] for q in state["requests"]] for role, state in roles.items()}
+    for (path, method, role, media), r in zip(plan, outs):
+        checks = [whole if media else cut]
+        if role is not None:
+            checks.append((f"{role}: путь как есть", lambda r, got, path=path, role=role: path in got[role]))
+        failed = []
+        for desc, fn in checks:
+            if not fn(r, got):
+                failed.append(f"{desc} (прочитано {r['got']} из {r['length']}; {r['error'] or 'без ошибки'})")
+        shown = path.split("?")[0].replace(room, "{room}").replace(track, "{track}").replace(key, "{key}")
+        results.append((f"простой {STALL_PAUSE:.0f} с, {'медиа' if media else 'не медиа'}: {method} {shown}", failed, r))
+    for state in roles.values():
+        listening(state, state["port"], big_handler, False)
+
+
 wait_gateway()
+if kind == "stall":
+    stall_cases()
+    finish()
 
 for status in (200, 204):
     case(f"ядро {status}", {"status": status}, checks=reached_sfu(False))
@@ -1165,38 +1307,25 @@ case("заголовки 20 КБ — 431 шлюза", {"status": 200}, extra=["X
 case("заголовки 20 КБ, WS — 431 шлюза", {"status": 200}, ws=True, extra=["X-Padding: " + "p" * 20 * 1024],
      checks=too_large())
 
-width = max(len(name) for name, _, _ in results)
-for name, failed, r in results:
-    mark = "PASS" if not failed else "FAIL"
-    detail = "" if not failed else "  — " + "; ".join(failed) + f" [статус {r['status']}, {r['elapsed']:.1f} с]"
-    print(f"  {mark}  {name.ljust(width)}{detail}")
-
-if verbose:
-    r, c, _ = captured["запрос к ядру как у forward_auth"]
-    print("--- запрос, который получило ядро (WebSocket, ядро 200):")
-    for q in c:
-        print(f"  {q['method']} {q['target']}")
-        for k, v in q["headers"]:
-            print(f"  {k}: {v}")
-    for name, (r, _, _) in captured.items():
-        if name.startswith(("не /rtc", "имя RTC: не", "объект: GET", "объект: HEAD", "объект: POST")):
-            print(f"--- {name}:\n  " + r["raw_head"].replace("\n", "\n  ") + f"\n  тело: {r['body'][:120]!r}")
-
-sys.exit(0 if all(not failed for _, failed, _ in results) else 1)
+finish()
 PY
 
 fail=0
 summary=()
 # Один шлюз: Caddy в контейнере без сети, рядом — заглушки и клиент в том же сетевом пространстве.
-run() { # имя, образ, Caddyfile, порт шлюза, порт ядра, имя приложения, имя RTC, том шлюза, env...
+run() { # имя, образ, Caddyfile, порт шлюза, порт ядра, имя приложения, имя RTC, тома шлюза (через запятую), env...
   local name="$1" img="$2" file="$3" gw_port="$4" core_port="$5" app_host="$6" rtc_host="$7" volume="$8"
   shift 8
-  local gw="$tag-gw-$name" env=() status=0
+  local gw="$tag-gw-$name" env=() vols=() status=0 src="$file"
   for e in "$@"; do env+=(-e "$e"); done
-  echo "== $name: $file в $img"
+  local IFS=,
+  for v in $volume; do vols+=(-v "$v"); done
+  unset IFS
+  [[ $src == /* ]] || src="$root/$file"
+  echo "== $name: ${label:-$file} в $img"
   containers+=("$gw")
   docker run -d --name "$gw" --network none "${env[@]}" \
-    -v "$root/$file:/etc/caddy/Caddyfile:ro" -v "$volume" \
+    -v "$src:/etc/caddy/Caddyfile:ro" "${vols[@]}" \
     "$img" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
   containers+=("$tag-drv-$name")
   docker run --rm --name "$tag-drv-$name" --network "container:$gw" -e "VERBOSE=$verbose" \
@@ -1231,6 +1360,31 @@ if [ -z "$only" ] || [ "$only" = control ]; then
   run control "$control_image" infra/Caddyfile 18091 8080 cord.test rtc.cord.test "$work/srv:/srv:ro" \
     "${common[@]}" APP_HOST=cord.test RTC_HOST=rtc.cord.test GATEWAY_PORT=18091 HOOKS_PORT=18090 \
     ADMIN_GATEWAY_PORT=18092
+fi
+# Простой записи у медиа: тот же `infra/Caddyfile` шлюза управления, но предел сервера `write_idle` — 3 с вместо
+# минуты, чтобы случай не ждал дольше минуты. Вставка — в `servers` порта шлюза; не нашлось места — провал, а не
+# молчаливый прогон без предела. Файлы шлюза — по 32 МиБ, как BIG в driver.py.
+if [ -z "$only" ] || [ "$only" = stall ]; then
+  stall="$work/stall"
+  mkdir -p "$stall/srv/assets" "$stall/releases"
+  head -c $((32 << 20)) /dev/zero >"$stall/srv/assets/big.js"
+  head -c $((32 << 20)) /dev/zero >"$stall/releases/Cord-Setup.exe"
+  chmod -R a+rX "$stall"
+  if awk '
+      { print }
+      index($0, "servers 127.0.0.1:{$GATEWAY_PORT:8091} {") && !done {
+        print "\t\ttimeouts {"; print "\t\t\twrite_idle 3s"; print "\t\t}"; done = 1
+      }
+      END { exit !done }' "$root/infra/Caddyfile" >"$stall/Caddyfile"; then
+    label="infra/Caddyfile (write_idle сервера 3 с)" run stall "$control_image" "$stall/Caddyfile" 18091 8080 \
+      cord.test rtc.cord.test "$stall/srv:/srv:ro,$stall/releases:/releases:ro" \
+      "${common[@]}" APP_HOST=cord.test RTC_HOST=rtc.cord.test GATEWAY_PORT=18091 HOOKS_PORT=18090 \
+      ADMIN_GATEWAY_PORT=18092
+  else
+    fail=1
+    summary+=("stall: FAIL")
+    echo "infra/Caddyfile: нет servers порта шлюза — шлюзу stall некуда вставить предел write_idle" >&2
+  fi
 fi
 
 printf '%s\n' "${summary[@]}"
