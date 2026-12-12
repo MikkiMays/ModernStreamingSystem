@@ -445,24 +445,57 @@ test("ruSignal: низкая доля при здоровом контроле �
 
 **Files:**
 - Modify: `docs/RELEASE.md` (§6: порт входа, правило `ufw`, порядок перевыпуска, стенд входа при обновлении образа
-  edge), `backlog/CONTEXT.md`, `backlog/DECISIONS.md` (решения spec следующими номерами Р-),
-  `docs/architecture/migration-2026-12.md` (§4 — что сделано и что отложено, со ссылкой),
+  edge; метки отката шлюза `cord-rollback-*`, снятые до шага 1, после перегенерации реестра годятся только после
+  возврата `probeUrl` — шаг 1, откат), `backlog/CONTEXT.md`, `backlog/DECISIONS.md` (решения spec следующими
+  номерами Р-), `docs/architecture/migration-2026-12.md` (§4 — что сделано и что отложено, со ссылкой),
   `docs/architecture/dedicated-servers.md` (строка 5 рисков), `scripts/smoke.mjs` и `infra/caddy-node-test.sh`
   (комментарий «без заголовка PROXY шлюз соединение не примет» — исправить по spec §2)
 
-- [ ] **Step 1: Шлюз** (задача 3). `backlog/bin/deploy.sh gateway`. Проверка:
-  `curl -fsS https://rtc-de.cord.online/api/v1/ping` — JSON с `node`; `node scripts/smoke.mjs`. Затем
-  `node scripts/node-config.mjs` без `--node` (переписывает запись узла управления; ядро перечитает реестр за 10 с);
-  `curl -s https://cord.online/api/v1/nodes` — у `main` `probeUrl` с прямым именем. Порядок важен: сначала шлюз,
-  иначе замер TCP до ядра получит 404. Откат — прежний образ шлюза (метка `cord-rollback-*`).
-- [ ] **Step 2: Порт входа ядра.** `ufw allow from <адрес msk> to any port 8444 proto tcp comment 'cord entry msk'`;
-  `node scripts/configure.mjs --refresh --entry-from=<адрес msk>`; сверить глазами `infra/generated/edge.json`
-  (сервер `entry`, `http.disabled: true`); `docker compose restart edge` (обрыв всех соединений 443 на 1–2 с — поэтому
-  без встреч). Проверка: `ss -ltn` — 443 и 8444, 80 нет; `curl -fsS https://cord.online/api/v1/ping`; сертификаты всех
-  четырёх имён на месте (`openssl s_client` по каждому); с `msk` `nc -zv <ядро> 8444` — открыт, а
+- [ ] **Step 1: Шлюз** (задача 3). Метка отката шлюза до сборки (`TAG=cord-rollback-…`, `docs/RELEASE.md`);
+  `backlog/bin/deploy.sh gateway`. Проверка — **до** перегенерации реестра:
+  `curl -fsS https://rtc-de.cord.online/api/v1/ping` — JSON с `node` (прежний шлюз здесь отвечает 404; не 200 —
+  реестр не трогать); `node scripts/smoke.mjs`. Затем `node scripts/node-config.mjs` без `--node` (переписывает
+  запись узла управления; ядро перечитает реестр за 10 с); `curl -s https://cord.online/api/v1/nodes` — у `main`
+  `probeUrl` с прямым именем. Порядок важен: сначала шлюз, иначе замер TCP до ядра получит 404.
+  Откат — в обратном порядке, **сначала реестр, потом образ**: прежний шлюз на `rtc-de…/api/v1/ping` отвечает 404, и
+  с прямым `probeUrl` замер TCP до ядра у людей с закрытым UDP пропадает, выбор узла уходит на `msk`.
+  (1) `probeUrl` узла управления — снова имя продукта: `jq '(.nodes[] | select(.control == true) | .probeUrl) =
+  "https://cord.online"' infra/generated/nodes/registry.json > infra/generated/nodes/registry.json.new && mv
+  infra/generated/nodes/registry.json.new infra/generated/nodes/registry.json` (каталог смонтирован в ядро целиком,
+  `mv` в нём атомарен; ядро перечитает за 10 с); `curl -s https://cord.online/api/v1/nodes` — у `main` `probeUrl` =
+  `https://cord.online`. (2) Прежний образ: `docker tag $TAG-gateway:latest modern-streaming-gateway:latest &&
+  docker compose up -d --no-deps gateway`. `node scripts/node-config.mjs` до возврата нового шлюза не запускать:
+  он снова впишет прямое имя.
+- [ ] **Step 2: Порт входа ядра.** Перезапуск edge с негодным файлом — это 443 для всех, включая TURN/TLS: новый файл
+  проверяется до перезапуска, прежний лежит рядом.
+  (1) Копия нынешнего файла — до генерации: `cp -p infra/generated/edge.json /root/cord-archive/edge.json.before-entry`.
+  (2) `ufw allow from <адрес msk> to any port 8444 proto tcp comment 'cord entry msk'`;
+  `node scripts/configure.mjs --refresh --entry-from=<адрес msk>`.
+  (3) Сверка с копией — отличий ровно два: `apps.http` (сервер `entry`) и `apps.tls.automation` (Р6, HTTP-01
+  выключен; так на топологии продукта и вышло в итоговом ревью ветки):
+  `diff <(jq -S 'del(.apps.http, .apps.tls.automation)' /root/cord-archive/edge.json.before-entry) <(jq -S
+  'del(.apps.http, .apps.tls.automation)' infra/generated/edge.json)` — пусто;
+  `jq -c .apps.http.servers.entry.listen infra/generated/edge.json` — `[":8444"]`.
+  (4) Новый файл — образом edge, без сети: `docker run --rm --network none -v
+  "$PWD/infra/generated/edge.json:/etc/edge.json:ro" -v "$PWD/infra/generated/tls:/etc/tls:ro" "$(docker inspect -f
+  '{{.Config.Image}}' modern-streaming-edge-1)" validate --config /etc/edge.json` — `Valid configuration`. Лишнее
+  отличие или отказ проверки — стоп: `cp /root/cord-archive/edge.json.before-entry infra/generated/edge.json`,
+  правило `ufw` удалить, edge не трогать.
+  (5) Только теперь `docker compose restart edge` (обрыв всех соединений 443 на 1–2 с — поэтому без встреч; файл
+  смонтирован по одному, но `configure.mjs` и `cp` пишут в тот же файл, и `restart` его видит). Проверка: `ss -ltn` —
+  443 и 8444, 80 нет; `curl -fsS https://cord.online/api/v1/ping`; сертификаты всех четырёх имён на месте
+  (`openssl s_client` по каждому); с `msk` `nc -zv <ядро> 8444` — открыт, а
   `curl -sk --resolve cord.online:8444:<ядро> https://cord.online:8444/api/v1/ping` с `msk` — **соединение закрыто**
-  (адрес входа без PROXY, Р3); с третьей машины порт закрыт; `node scripts/smoke.mjs`. Откат — `--entry-from=`,
-  перезапустить `edge`, правило `ufw` удалить.
+  (адрес входа без PROXY, Р3); с третьей машины порт закрыт; `node scripts/smoke.mjs`.
+  Откат: edge не поднялся или проверки не сошлись — вернуть копию (`cp /root/cord-archive/edge.json.before-entry
+  infra/generated/edge.json`) и `docker compose restart edge`: это ровно сегодняшний файл; правило `ufw` удалить.
+  Откат генератором (`configure.mjs --refresh --entry-from=`) снимает сервер `entry`, но блок Р6
+  (`apps.tls.automation`) оставляет — так новый генератор пишет при любом `--refresh`, и это безвредно: сертификаты
+  всех четырёх имён лежат под тем же издателем и учёткой Let's Encrypt, ключ хранилища у политики Р6 тот же —
+  перевыпуска нет, продление — TLS-ALPN-01 на 443.
+  **Быстрый выключатель входа** — без перезапусков, встреч не задевает: `ufw delete allow from <адрес msk> to any
+  port 8444 proto tcp` — новые соединения через вход закрыты сразу. Откат шага 3 (`node.sh msk deploy`) пересоздаёт
+  SFU `msk` и при встречах на узле недоступен — сначала выключатель.
 - [ ] **Step 3: Маршрут на `msk`.** `node scripts/node-config.mjs --node=msk --refresh --entry-hosts=cord.online
   --entry-upstream=<адрес ядра>:8444`; `backlog/bin/node.sh msk deploy`. Проверка с ядра:
   `curl -fsS --resolve cord.online:443:<адрес msk> https://cord.online/api/v1/ping` — 200; главный файл сборки тем же
@@ -475,13 +508,35 @@ test("ruSignal: низкая доля при здоровом контроле �
   зелёные; адрес настоящий. Не сошлось — стоп, вход снять (шаги 3 и 2 в обратном порядке).
   Руками: тот же `e2e/entry.spec.ts` с другой машины (не ядра) — в журнале шлюза или «Активности» пульта у нашей
   встречи записан настоящий адрес этой машины, а не адрес `msk`.
-- [ ] **Step 5: Сторож и мониторинг.** `install -d -m 700 -o 10001 -g 10001 .local/entry`; `.local/entry.env` (600): `ENTRY_HOST`, `ENTRY_IP`, (`ENTRY_RU=on` — только после последнего раунда ворот задачи 1: предел Globalping общий с `ru-gate-probe.py`)
-  `DIRECT_IP`, `ENTRY_RU=on`, `ENTRY_RU_URL=https://msk.cord.online/api/v1/blob`,
-  `ENTRY_RU_CONTROL_URL=https://mirror.yandex.ru/ubuntu/ls-lR.gz`; профиль `entry` в `COMPOSE_PROFILES`; поднять
-  `entry-watch`, затем `gatus`, `vmalert`, `victoriametrics` — каждую так, как велит `cord-deploy`. Проверка:
-  `curl -s 127.0.0.1:9403/health/msk` — 200; две точки Gatus зелёные; через 35 минут `cord_entry_ru_ok_ratio` и
-  `cord_entry_ru_control_ratio` появились и близки к числам ворот; `echo fallback > .local/entry/hold` — пришёл
-  `EntryVerdictDead`, убрать файл — пришёл отбой.
+- [ ] **Step 5: Сторож и мониторинг.** Порядок строгий: файл окружения — до профиля, сторож — до мониторинга.
+  (1) `install -d -m 700 -o 10001 -g 10001 .local/entry`; `.local/entry.env` (600): `ENTRY_HOST`, `ENTRY_IP`,
+  `DIRECT_IP`, `ENTRY_RU=off`, `ENTRY_RU_URL=https://msk.cord.online/api/v1/blob`,
+  `ENTRY_RU_CONTROL_URL=https://mirror.yandex.ru/ubuntu/ls-lR.gz`. `ENTRY_RU=off` — до раунда 3 ворот задачи 1
+  (13.12 05:35 UTC): предел Globalping общий с `ru-gate-probe.py`.
+  (2) Только теперь профиль `entry` в `COMPOSE_PROFILES` (`.env`). Правка `.env` меняет хеш всех служб с
+  `env_file: .env` — дальше только с `--no-deps`, иначе подъём пересоздаст ядро и базы.
+  (3) `docker compose up -d --no-deps entry-watch`;
+  `curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:9403/health/msk` и то же для `/health/direct` — 200.
+  (4) Только после 200 — мониторинг: `docker compose up -d --no-deps --force-recreate victoriametrics vmalert
+  alertmanager gatus`. `--force-recreate` обязателен: `gatus.yml` и `scrape.yml` смонтированы по одному файлу, а
+  `git pull` кладёт новый файл — `restart` и простой `up -d` оставят прежнее содержимое (у Gatus хеш compose не
+  меняется, `up -d` не сделает ничего; та же ловушка — `backlog/bin/node.sh`, `--force-recreate`). Alertmanager — ради
+  inhibit `HostStalled{machine="msk"}` → `EntryDown` (файл переписан шагом 2), vmalert — ради группы `cord-entry`;
+  дашборды Grafana перечитывает сама за минуту. Проверка: `curl -s 127.0.0.1:8428/api/v1/query --data-urlencode
+  'query=up{job="entry-watch"} or gatus_results_endpoint_success{group="вход"}' | jq -r '.data.result[] |
+  "\(.metric.job) \(.metric.name // "") \(.value[1])"'` — три строки с 1 (сбор сторожа и обе проверки группы `вход`);
+  `curl -s 127.0.0.1:8880/api/v1/rules | jq -r '.data.groups[].name' | grep -x cord-entry`; `curl -s
+  127.0.0.1:9093/api/v2/status | jq -r .config.original | grep -c 'machine="msk"'` — 1 (конфигурацию Alertmanager
+  целиком не выводить: в ней бот оповещений); `echo fallback > .local/entry/hold` — пришёл `EntryVerdictDead`,
+  убрать файл — пришёл отбой.
+  (5) После раунда 3 ворот — `ENTRY_RU=on` в `.local/entry.env` и `docker compose up -d --no-deps --force-recreate
+  entry-watch`; через 35 минут `cord_entry_ru_ok_ratio` и `cord_entry_ru_control_ratio` появились и близки к числам
+  ворот.
+  Откат шага: сначала `docker compose --profile entry rm -sf entry-watch`, потом `entry` из `COMPOSE_PROFILES`;
+  `.local/entry.env` и `.local/entry/` не удалять (профиль без файла compose не роняет, но сторож без файла падает по
+  кругу). Правила и проверки входа уже в `main` и ждут сторожа: без него `EntryWatchSilent` (warn) горит, а обе
+  проверки группы `вход` красные, пока ветка в `main`; срочных нет — `SiteUnreachable` только у групп `снаружи` и
+  `внутри`.
 - [ ] **Step 6: Нагрузка через вход** (окно без встреч на `msk`): с ядра скачать установщик клиента Windows через вход
   (`curl --resolve …/download/<файл> -o /dev/null -w '%{speed_download}'`), три раза; в это время `docker stats` на
   `msk` и `steal`. Записать Мбит/с и ЦП edge. Expected для ворот задачи 8: ≥ 50 Мбит/с.
