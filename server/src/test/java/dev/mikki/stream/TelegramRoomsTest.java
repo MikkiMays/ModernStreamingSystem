@@ -1460,6 +1460,40 @@ class TelegramRoomsTest {
   }
 
   /**
+   * Бот музыки — не человек, и правило «читает сидящий» не про него: его пропуск лежит у внутренней
+   * службы, а не у того, кого могли исключить из беседы. Служба простояла дольше срока — место бота
+   * истекло, и поднимается она так: читает снимок пропуском бота (встреча открыта?), выводит
+   * прежнего бота и заводит нового ({@code services/cord_services/music.py}, {@code run}). Снимок
+   * ей открыт; человеку в том же состоянии — по-прежнему {@code 403 TELEGRAM_ONLY}.
+   */
+  @Test
+  void musicBotReadsPlaceMeetingAfterItsSeatLapsed() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var id = created.roomId();
+    var guest = admitted(enterAs(id, identity(), true));
+    present(created, guest);
+    var music = rooms.addMusicService(id, UUID.randomUUID());
+    rooms.command(
+        id,
+        guest.credential(),
+        new Command(UUID.randomUUID(), "media.lost", null, null, member(guest).generation));
+
+    now.addAndGet(config.joinSeconds() * 1000L);
+    lifecycle.sweepRoom(id);
+    assertThat(member(music).occupiesSeat()).isFalse();
+    assertThat(member(guest).occupiesSeat()).isFalse();
+    assertThat(rooms.read(id).closedAt).isNull();
+
+    assertThat(rooms.snapshot(id, music.credential()).closedAt()).isNull();
+    refused(() -> rooms.snapshot(id, guest.credential()), 403, "TELEGRAM_ONLY");
+
+    // Дальше служба поднимает музыку сама: прежний бот выходит, новый входит.
+    command(music, "leave", null);
+    var again = rooms.addMusicService(id, UUID.randomUUID());
+    assertThat(member(again).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /**
    * «Завершить для всех» (Review Focus 2): сидевшие во встрече в момент закрытия уже вышли, но итог
    * — «Встреча завершена» — прочитать обязаны: снимок и лента им открыты, пока встречу не откроют
    * заново. Вышедший раньше не читает и закрытую. Кто сидел, помнит запись комнаты ({@code

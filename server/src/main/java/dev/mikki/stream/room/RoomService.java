@@ -1242,6 +1242,10 @@ public class RoomService {
    * RoomState#closedWith}): им нужен итог «Встреча завершена»; и создатель со своим входом ({@link
    * #keepsOwnDoor}). Остальным — отказ закрытия местом ({@link #placeGate}), той же фразой, что у
    * дверей входа.
+   *
+   * <p>Правило — про людей ({@link RoomState.Member#human}). Служебный участник — бот музыки —
+   * читает как прежде: его пропуск лежит у внутренней службы, а не у человека, которого могли
+   * исключить из беседы, и по снимку служба поднимает бота, чьё место истекло, пока она стояла.
    */
   public RoomState.Member reader(RoomState room, String credential) {
     return reader(room, credential, false);
@@ -1250,6 +1254,7 @@ public class RoomService {
   private RoomState.Member reader(RoomState room, String credential, boolean allowReplaced) {
     var member = authenticate(room, credential, allowReplaced);
     if (Boolean.TRUE.equals(room.placeLocked)
+        && member.human()
         && !member.occupiesSeat()
         && !(room.closedAt != null
             && room.closedWith != null
