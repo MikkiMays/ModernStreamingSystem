@@ -287,13 +287,19 @@ zstd gzip`, как у `@api`: в ответе входа — снимок вст
 | `DATABASE_URL` | `.env` | — (обязательна) | адрес базы: `jdbc:postgresql://узел:порт/база` ядра или `postgres://имя:пароль@узел:порт/база` |
 | `DATABASE_USER`, `DATABASE_PASSWORD` | `.env` | — | имя и пароль базы, если их нет в самом адресе |
 | `INTERNAL_SECRET` | `.env` | — (обязательна) | общий секрет: из него — ключ службы к ядру и ключ сессий Mini App; им шлюз доказывает `X-Real-IP` |
-| `CORE_URL` | | `http://127.0.0.1:8080` | ядро |
-| `TELEGRAM_LISTEN` | | `127.0.0.1:18400` | адрес `/health`, `/metrics` и API Mini App (шлюз ведёт к `127.0.0.1:18400`) |
-| `TELEGRAM_API_URL` | | `https://api.telegram.org` | Bot API |
-| `TELEGRAM_MINIAPP_URL` | | `https://cord.online/tg` | Mini App |
+| `CORE_URL` | `.local/telegram-online.env` | `http://127.0.0.1:8080` | ядро |
+| `TELEGRAM_LISTEN` | `.local/telegram-online.env` | `127.0.0.1:18400` | адрес `/health`, `/metrics` и API Mini App (шлюз ведёт к `127.0.0.1:18400`) |
+| `TELEGRAM_API_URL` | `.local/telegram-online.env` | `https://api.telegram.org` | Bot API |
+| `TELEGRAM_MINIAPP_URL` | `.local/telegram-online.env` | `https://cord.online/tg` | Mini App |
 | `TELEGRAM_TESTERS` | `.local/telegram-online.env` | пусто | Telegram id проверяющих через запятую; номера людей в репозиторий не попадают |
-| `TELEGRAM_PUBLIC` | | `false` | бот остаётся в любой беседе; «да» — только `1`, `true`, `yes`, `on` |
+| `TELEGRAM_PUBLIC` | `.local/telegram-online.env` | `false` | бот остаётся в любой беседе; «да» — только `1`, `true`, `yes`, `on` |
 | `TELEGRAM_OWNER_ID` | `.local/telegram-online.env` | пусто | Telegram id владельца набора эмодзи; пусто — набора нет, кнопки без иконки |
+
+Из `.env` compose отдаёт службе только `DATABASE_URL`, `DATABASE_USER`, `DATABASE_PASSWORD` и `INTERNAL_SECRET` (шаг
+3.1, аудит SEC-011: не весь файл с паролями и ключами других служб); всё остальное своё служба берёт из
+`.local/telegram-online.env` или по умолчанию. Установка, державшая `TELEGRAM_PUBLIC`, `CORE_URL` или другую
+переменную службы в `.env`, после выкатки шага 3.1 её не увидит — перенести строку в `.local/telegram-online.env`
+(на продукте таких строк в `.env` нет).
 
 Токен, `INTERNAL_SECRET` и адрес базы с паролем не попадают ни в журнал, ни в текст ошибки. Строка запуска
 («служба запущена») называет, есть ли токен (`bot`), сколько проверяющих (`testers`) и включён ли `TELEGRAM_PUBLIC`
@@ -361,8 +367,8 @@ unset key
 ```bash
 services/telegram/test-db.sh docker run --rm --network host -v "$PWD/services/telegram":/src -w /src \
   -e GOFLAGS=-mod=mod -e TELEGRAM_TEST_DATABASE_URL \
-  golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81 \
-  sh -c 'test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./... && go test ./...'
+  golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff \
+  sh -c 'test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./... && go test ./... && go test -race ./...'
 docker build -f services/telegram/Dockerfile .
 ```
 

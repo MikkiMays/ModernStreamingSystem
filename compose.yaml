@@ -186,19 +186,25 @@ services:
   # проверяющие и пересылка обращений поддержки владельцу. Один файл на Go в образе без оболочки; слушает только
   # 127.0.0.1:18400 — `/health` (503 «база», пока Postgres не ответила), `/metrics` и API Mini App
   # `/api/v1/telegram/*` (к нему ведёт шлюз, `@telegram_api`). Смещение опроса и отметки — в
-  # схеме `telegram` той же базы, миграции ведёт сама; адрес базы и `INTERNAL_SECRET` (из него — ключ службы к ядру) —
-  # из `.env`. Токен бота и проверяющие (`TELEGRAM_TESTERS`: номера людей в репозиторий не попадают) — в своём
-  # `.local/telegram-online.env` (права 600): нет файла — служба живёт без опроса и пересылки; так в резерве, где
-  # второй опрос того же бота мешал бы первому. Ядро от неё не зависит: бот лежит — встречи идут, обращения ждут в
-  # очереди ядра.
+  # схеме `telegram` той же базы, миграции ведёт сама. Из `.env` служба получает только четыре переменные — адрес,
+  # имя и пароль базы и `INTERNAL_SECRET` (из него — ключ службы к ядру и ключ сессий Mini App), а не весь файл с
+  # паролями и ключами других служб (аудит SEC-011). Всё остальное своё — токен бота, проверяющие (`TELEGRAM_TESTERS`:
+  # номера людей в репозиторий не попадают), `TELEGRAM_*`, `CORE_URL` — в `.local/telegram-online.env` (права 600):
+  # строка такой переменной в `.env` до службы не дойдёт. Нет файла — служба живёт без опроса и пересылки; так в
+  # резерве, где второй опрос того же бота мешал бы первому. Ядро от неё не зависит: бот лежит — встречи идут,
+  # обращения ждут в очереди ядра.
   telegram:
     logging: *default-logging
     build: { context: ., dockerfile: services/telegram/Dockerfile }
     network_mode: host
     env_file:
-      - path: .env
       - path: .local/telegram-online.env
         required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Run scripts/configure.mjs}
+      DATABASE_USER: ${DATABASE_USER:-}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-}
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?Run scripts/configure.mjs}
     restart: unless-stopped
     read_only: true
     mem_limit: 128m

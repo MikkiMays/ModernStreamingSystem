@@ -1,7 +1,9 @@
 # Служба `telegram` (docs/superpowers/specs/2026-12-08-telegram-online-design.md §8): один статический файл
-# `cord-telegram` в образе без оболочки и пакетов. Go — тот же образ по digest, что у издателя музыки
-# (services/Dockerfile) и у проверки в CI, поэтому версия в сборке и в тестах не расходится.
-FROM golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81 AS build
+# `cord-telegram` в образе без оболочки и пакетов. Go — тот же образ по digest, что у проверки службы в CI
+# (`.github/workflows/verify.yml`) и в README, поэтому версия в сборке и в тестах не расходится. Версия — 1.26.12
+# (шаг 3.1: в 1.26.8 у стандартной библиотеки 19 известных уязвимостей); издатель музыки (services/Dockerfile) пока на
+# прежнем digest — до потока освежения зависимостей.
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
 WORKDIR /src
 # Зависимости — отдельным слоем: правка кода службы их не скачивает заново.
 COPY services/telegram/go.mod services/telegram/go.sum ./
