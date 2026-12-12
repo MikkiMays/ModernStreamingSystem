@@ -133,6 +133,19 @@ http://:8091 {
 		header Access-Control-Allow-Origin *
 		respond `{"serverTime":{time.now.unix_ms},"node":"{$NODE_ID}"}` 200
 	}
+	# Объект для замера пути (12.12.2026, docs/architecture/russian-entry-msk.md §3): пинг слишком мал — DPI замораживает
+	# соединение только после ≈ 16 КБ, — поэтому узел отдаёт 262144 случайных байта, и замер видит настоящую загрузку.
+	# Файл — `probe/blob.bin` рядом с compose узла (том `./probe:/srv/probe:ro`), его создаёт `backlog/bin/node.sh
+	# deploy`. Отдаёт сам шлюз, без ядра; только этот путь (Caddy сравнивает очищенный от `..` путь) и только чтение:
+	# прочие методы file_server отвергает сам (405). Открыто любому origin: ни куки, ни секретов, ни кэша.
+	handle /api/v1/blob {
+		header Content-Type application/octet-stream
+		header Cache-Control no-store
+		header Access-Control-Allow-Origin *
+		root * /srv/probe
+		rewrite * /blob.bin
+		file_server
+	}
 	handle {
 		redir {$PUBLIC_URL}{uri} 302
 	}

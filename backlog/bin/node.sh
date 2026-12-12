@@ -117,6 +117,10 @@ EOF
     # Контейнерам файлы нужны на чтение не от root: Caddy и LiveKit в образах работают от root, но
     # `edge.json`/`Caddyfile` секретов не несут — им 644; секреты (.env, livekit.json, pki) остаются 600.
     remote "chmod 644 $REMOTE_DIR/edge.json $REMOTE_DIR/backbone.json $REMOTE_DIR/Caddyfile $REMOTE_DIR/compose.yaml $REMOTE_DIR/pki/ca.crt $REMOTE_DIR/pki/node.crt; chmod 644 $REMOTE_DIR/tls/* 2>/dev/null || true"
+    # Объект для замера пути (`/api/v1/blob`, docs/architecture/russian-entry-msk.md §3): 262144 случайных байта в
+    # probe/blob.bin, шлюз отдаёт его из тома `./probe`. Создаётся на самом узле, если его нет (или он не того размера),
+    # и дальше не меняется: из /dev/urandom во временный файл и `mv` — шлюз не отдаст недописанный. Секрета в нём нет — 644.
+    remote "mkdir -p $REMOTE_DIR/probe && chmod 755 $REMOTE_DIR/probe && cd $REMOTE_DIR/probe && if [ \"\$(stat -c %s blob.bin 2>/dev/null)\" != 262144 ]; then head -c 262144 /dev/urandom >blob.bin.new && mv -f blob.bin.new blob.bin && echo '  объект замера: создан probe/blob.bin'; fi && chmod 644 blob.bin"
     # Порты медиа SFU — до пересоздания: число портов следует за ядрами узла (`node-config.mjs --cores`), и новый
     # `livekit.json` может слушать больше портов, чем открыл прежний bootstrap. Закрытый порт — соединения, которым
     # SFU выдал его, без UDP. `ufw allow` идемпотентен.
