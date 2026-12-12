@@ -3231,6 +3231,7 @@
     "elsewhere": {
       "body": "Du kannst immer nur in einem Meeting sein."
     },
+    "mediaReload": "Der Zugriff ist erlaubt, wirkt aber erst nach dem Neuladen – schließe Cord in Telegram und öffne es erneut",
     "refused": {
       "TG_INIT_DATA": "Anmeldung nicht bestätigt",
       "TG_SESSION": "Sitzung beendet",

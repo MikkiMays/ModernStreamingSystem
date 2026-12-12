@@ -106,6 +106,18 @@ export class FriendlyError extends Error {
 }
 
 /**
+ * Причина, которую знает окружение, — у ошибки с именем браузера. В Telegram Web доступ к микрофону бывает
+ * уже выдан, но заработает после перезагрузки Mini App (`telegram/media-access.ts`): ошибка обязана остаться
+ * `NotAllowedError` — по имени её читают LiveKit и счётчик, — а человеку нужна не общая фраза «разрешите
+ * доступ», а что сделать на самом деле. Фраза — функцией: язык берётся в момент показа.
+ */
+const explained = new WeakMap<object, () => string>();
+export function explainFailure<E extends object>(error: E, text: () => string): E {
+  explained.set(error, text);
+  return error;
+}
+
+/**
  * Обрыв сети у `fetch` — по-прежнему `TypeError` (его так и узнают), но уже со словами для человека
  * и отличимый от ошибки в коде, которая тоже `TypeError`.
  */
@@ -191,6 +203,13 @@ export interface Classified {
  * Что это за ошибка и есть ли у неё своя фраза для человека. Сама ничего не пишет и не считает.
  */
 export function classify(error: unknown, place: Place): Classified {
+  const sorted = sort(error, place);
+  // Своя причина окружения точнее фразы по имени; метка счётчика остаётся по имени.
+  const reason = typeof error === 'object' && error ? explained.get(error) : undefined;
+  return reason ? { code: sorted.code, text: reason() } : sorted;
+}
+
+function sort(error: unknown, place: Place): Classified {
   if (error instanceof FriendlyError) return { code: error.kind, text: error.message || null };
   const refused = refusal(error);
   if (refused) {

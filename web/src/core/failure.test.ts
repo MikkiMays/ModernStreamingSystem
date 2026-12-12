@@ -3,6 +3,7 @@ import { ApiError } from '../api/client';
 import { i18next } from '../i18n';
 import {
   classify,
+  explainFailure,
   failureText,
   flush,
   FriendlyError,
@@ -120,6 +121,17 @@ describe('фраза для человека', () => {
       'Комната больше не в избранном',
     );
     expect(failureText(new Error('png failed'), 'board')).toBe('Доска не ответила — попробуйте ещё раз');
+  });
+
+  it('ошибка с именем браузера и своей причиной (`explainFailure`) — фраза причины, счёт — по имени', () => {
+    const error = explainFailure(dom('NotAllowedError', 'Permission denied'), () => 'Перезагрузите Cord');
+    expect(error.name).toBe('NotAllowedError');
+    expect(classify(error, 'microphone')).toEqual({ code: 'denied', text: 'Перезагрузите Cord' });
+    expect(failureText(error, 'camera')).toBe('Перезагрузите Cord');
+    // Такая же ошибка без причины — прежней фразой устройства.
+    expect(failureText(dom('NotAllowedError', 'Permission denied'), 'microphone')).toBe(
+      'Нет доступа к микрофону — разрешите его для Cord в браузере или в настройках системы',
+    );
   });
 });
 

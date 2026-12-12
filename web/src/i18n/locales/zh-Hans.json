@@ -3197,6 +3197,7 @@
     "elsewhere": {
       "body": "你同一时间只能在一个会议中。"
     },
+    "mediaReload": "已允许访问，但需重新加载后才生效——请关闭 Telegram 中的 Cord 并重新打开",
     "refused": {
       "TG_INIT_DATA": "登录未确认",
       "TG_SESSION": "会话已结束",

@@ -3265,6 +3265,7 @@
     "elsewhere": {
       "body": "Solo puedes estar en una reunión a la vez."
     },
+    "mediaReload": "El acceso está concedido, pero funcionará tras recargar: cierra Cord en Telegram y ábrelo de nuevo",
     "refused": {
       "TG_INIT_DATA": "Acceso no confirmado",
       "TG_SESSION": "La sesión terminó",

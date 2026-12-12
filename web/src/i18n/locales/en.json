@@ -3231,6 +3231,7 @@
     "elsewhere": {
       "body": "You can only be in one meeting at a time."
     },
+    "mediaReload": "Access is granted, but it takes effect after a reload — close Cord in Telegram and open it again",
     "refused": {
       "TG_INIT_DATA": "Sign-in not confirmed",
       "TG_SESSION": "Session ended",

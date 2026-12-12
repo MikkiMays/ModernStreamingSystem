@@ -8,6 +8,7 @@ import { unlockNotificationAudio } from '../core/sounds';
 import { installDevicePixel } from '../ui/device-pixel';
 import { installInputModality } from '../ui/input-modality';
 import { installScrollActivity } from '../ui/scroll-activity';
+import { installMediaAccess } from './media-access';
 import { startReports } from './reports';
 import { startTelegram } from './sdk';
 import { TelegramApp } from './TelegramApp';
@@ -22,6 +23,8 @@ import '../ui/board/asset-path';
 */
 const shell = startTelegram();
 document.documentElement.dataset.telegram = shell ? shell.platform : 'outside';
+// Telegram Web: доступ к камере и микрофону держит клиент — прослойка встаёт до первого `getUserMedia`.
+if (shell) installMediaAccess();
 unlockNotificationAudio();
 installInputModality();
 installDevicePixel();
