@@ -8,16 +8,41 @@
 # CONNECTED или RECOVERING. Сборка на той же машине, что и SFU, душит звонки, поэтому перед
 # каждой сборкой на проде — этот скрипт (его зовёт deploy.sh). Узел комнаты — `mediaNode` снимка;
 # у комнат без него узел — управляющий (первая запись `infra/generated/nodes/registry.json` с `control: true`).
+#
+# Стек ищется по `.env` установки: `CORD_INSTALL`, иначе эта рабочая копия, иначе установка продукта
+# `/opt/ModernStreamingSystem` (`CORD_PRODUCT_DIR` — только для теста `active-meetings-test.sh`). Без `.env`
+# `docker compose` не разбирает `compose.yaml`, и прежде скрипт из worktree отвечал «встреч нет» с выходом 0,
+# ничего не спросив (итоговое ревью освежения 12.12.2026, M-8) — а на этом выходе держится правило выкатки.
+# Теперь «не знаю» — всегда выход 2: нет `.env`, `docker compose` не ответил, база не ответила.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-# Из worktree стека не видно (нет .env): CORD_INSTALL=/opt/ModernStreamingSystem указывает на установку.
-cd "${CORD_INSTALL:-$REPO}" || exit 2
+PRODUCT=${CORD_PRODUCT_DIR:-/opt/ModernStreamingSystem}
+if [[ -n ${CORD_INSTALL:-} ]]; then
+  INSTALL=$CORD_INSTALL
+elif [[ -f $REPO/.env ]]; then
+  INSTALL=$REPO
+elif [[ -f $PRODUCT/.env ]]; then
+  INSTALL=$PRODUCT
+  echo "В $REPO нет .env — спрашиваю установку $PRODUCT." >&2
+else
+  echo "Не знаю, идут ли встречи: нет .env ни в $REPO, ни в $PRODUCT. Укажите установку: CORD_INSTALL=<каталог>." >&2
+  exit 2
+fi
+if [[ ! -f $INSTALL/.env ]]; then
+  echo "Не знаю, идут ли встречи: в $INSTALL нет .env — стек Cord отсюда не виден." >&2
+  exit 2
+fi
+cd "$INSTALL" || exit 2
 
 NODE=
 if [[ ${1:-} == --node ]]; then NODE=${2:?--node <id>}; fi
 
-if ! docker compose ps --status running --services 2>/dev/null | grep -qx postgres; then
+if ! running=$(docker compose ps --status running --services 2>&1); then
+  echo "Не знаю, идут ли встречи: docker compose в $INSTALL не ответил: $running" >&2
+  exit 2
+fi
+if ! grep -qx postgres <<<"$running"; then
   echo "Стек Cord не поднят (postgres не запущен) — встреч нет."
   exit 0
 fi

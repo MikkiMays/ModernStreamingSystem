@@ -451,6 +451,38 @@ mod tests {
     }
 
     #[test]
+    fn a_deeply_nested_body_is_refused_not_a_crash() {
+        // Тело `POST /api/v1/t` — чужой JSON: сто тысяч вложенных скобок отклоняются как не-JSON, а не роняют
+        // службу переполнением стека (предел вложенности serde_json — 128).
+        let body = format!(
+            r#"{{"sid":"{}","events":{}{}}}"#,
+            "s".repeat(32),
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        assert!(matches!(parse(body.as_bytes()), Err(BatchError::NotJson)));
+    }
+
+    #[test]
+    fn a_raw_value_key_does_not_lift_the_nesting_limit() {
+        // RUSTSEC-2026-0650. Признак `raw_value` serde_json включает sqlx, и до 1.0.157 объект с ключом
+        // `$serde_json::private::RawValue` разбирал свою строку заново — с новым пределом в 128 уровней.
+        // Слои таких строк обходили предел: тело в пределах `MAX_EVENTS_BODY` проходило с вложенностью
+        // за пять тысяч уровней, а отладочную сборку уже роняло переполнением стека.
+        const LAYERS: usize = 44;
+        let mut nested = "1".to_owned();
+        for _ in 0..LAYERS {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let body = format!(r#"{{"sid":"{}","events":[{nested}]}}"#, "s".repeat(32));
+        assert!(body.len() <= crate::http::MAX_EVENTS_BODY);
+        assert!(matches!(parse(body.as_bytes()), Err(BatchError::NotJson)));
+    }
+
+    #[test]
     fn no_more_than_50_events_per_batch() {
         let many: Vec<Value> = (0..60)
             .map(|n| json!({"n": "screen", "at": n, "p": {"name": "home"}}))

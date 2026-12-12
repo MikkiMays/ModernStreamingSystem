@@ -26,7 +26,8 @@ Go 1.26.12, npm (Node 24.11.1), Caddy 2.11, Gatus 5.37, osv-scanner 2.7.1, govul
   `main`: GitHub закрыт, `origin` отстал. Пушей нет, слияние делает главная сессия.
 - Документы, комментарии и коммиты — по-русски, в стиле соседних. Автор — `Claude <noreply@anthropic.com>`, в конце
   сообщения — `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- Вне объёма, не трогать: `services/telegram/**` (его образ Go освежает шаг 3.1), `livekit/livekit-server` и лестницу
+- Вне объёма, не трогать: `services/telegram/**` (его образ Go освежает шаг 3.1; после его слияния Ruling 5/7 вернул
+  в поток `x/sys` и рабочую базу службы — задача 3, выкатка — задача 8), `livekit/livekit-server` и лестницу
   кодеков (`docs/codecs.md`), `mobile/**`, репу Windows, сторонние образы compose (postgres, redis, edge
   `livekit/caddyl4`, стек мониторинга).
 - Секреты: значения `.env` не печатать. В команды они попадают так: `export X="$(sed -n 's/^X=//p' .env)"`, затем
@@ -102,7 +103,8 @@ Go 1.26.12, npm (Node 24.11.1), Caddy 2.11, Gatus 5.37, osv-scanner 2.7.1, govul
   Gatus записывает срок сертификата любого HTTPS-ответа (`config/endpoint/endpoint.go:556`). Поэтому
   `CertificateExpiresSoon` и панель «Дней до конца сертификата» сужаются до группы `снаружи`, иначе чужой сертификат
   YouTube или Яндекса будил бы владельца.
-- **Р13.** Один набор меток отката на весь поток: он ставится один раз до первой выкатки, сразу для всех семи образов.
+- **Р13.** Один набор меток отката на весь поток: он ставится один раз до первой выкатки, сразу для всех восьми образов
+  (с `telegram`: его образ меняет задача 3 по Ruling 5/7).
   Суточная уборка (`infra/tidy.sh`, `tidy_rollbacks`) хранит только последний набор, и набор на каждую службу стирал бы
   откаты предыдущих.
 - **Р14.** Проверочные образы собираются здесь, до слияния: CI недоступен, иначе на продукт поехал бы непроверенный
@@ -542,30 +544,90 @@ MVN=maven:3.9.11-eclipse-temurin-25
 
 ### Task 8: Слияние, выкатка, живые проверки, журнал (контроллер)
 
+Порядок и проверки сверены с итоговым ревью ветки — «Чек-лист задачи 8 — по службам» в
+`$WT/.superpowers/sdd/2026-12-12-deps-refresh/final-review.md`. Служба Telegram — в потоке: задача 3 сменила её рабочую
+базу на `static-debian13:nonroot` и подняла `golang.org/x/sys` до 0.51.0 (Ruling 5/7), так что её образ выкатывается
+здесь же.
+
 - [ ] **Подготовка.**
   - Финальное ревью ветки целиком (`superpowers:requesting-code-review`). Слияние в локальный `main` — главная сессия.
   - В `/opt/ModernStreamingSystem` `git status -sb` показывает `main` без своих правок; `git log -1` — нужный
     коммит.
-  - Метки отката ставятся **один раз** на весь поток (Р13); `$TAG` и ID образов записать в `progress.md`:
+  - Метки отката ставятся **один раз** на весь поток (Р13), сразу для **восьми** образов — с `telegram`; `$TAG` и ID
+    образов записать в `progress.md`:
     ```bash
     TAG=cord-rollback-$(date +%Y%m%d-%H%M%S)
-    for s in core gateway services probe sniffer insight fleet; do docker tag modern-streaming-$s:latest $TAG-$s:latest; done
+    for s in core gateway services probe sniffer insight fleet telegram; do docker tag modern-streaming-$s:latest $TAG-$s:latest; done
     ```
-- [ ] **Порядок выкатки.** Перед каждым шагом `backlog/bin/active-meetings.sh` должен вернуть 0. Каждая служба — своя
-  команда; следующая начинается только после зелёных проверок предыдущей.
+    `infra/tidy.sh` (`tidy_rollbacks`) хранит один набор — последний по времени. Новый набор вытеснит
+    `cord-rollback-20261212-124459-*` шага 3.1 — единственный, где сейчас есть `telegram`; без `telegram` в новом наборе
+    служба осталась бы без отката, а отдельная метка для неё позже стёрла бы откаты остальных семи.
+  - Имена переменных контейнера службы Telegram до выкатки — только имена, без значений:
+    ```bash
+    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q telegram)" |
+      cut -d= -f1 | sort >$L/telegram-env-before.txt
+    ```
+  - Срок: проверочные образы собраны 12.12 с 13:00 до 17:35 UTC, суточная уборка (`infra/tidy.sh`, 05:14 UTC) снимет
+    кэш их сборки 14.12. Выкатка — до 14.12 05:14 UTC. Кэш жив — только **после** меток отката (сборка перевешивает
+    `modern-streaming-insight:latest`) и при `active-meetings.sh` = 0: `docker compose build insight` проходит за
+    секунды, слои — `CACHED`. Пошла настоящая сборка — прервать и стоп: пересобрать `cord-*-test:deps` и повторить
+    проверки в образе (слой `apt-get upgrade`/`apk upgrade` другого дня — другие пакеты).
+- [ ] **Порядок выкатки.** Перед каждым шагом `backlog/bin/active-meetings.sh` должен вернуть 0 (из
+  `/opt/ModernStreamingSystem`; из рабочей копии без `.env` он сам спрашивает установку продукта). Каждая служба —
+  своя команда; следующая начинается только после зелёных проверок предыдущей. Встреч e2e — не больше 10 в час:
+  `watch.spec.ts` — 3, `connect.spec.ts` и `download.spec.ts` — посчитать до запуска.
 
 | # | Команда | Проверки после |
 | --- | --- | --- |
-| 1 | `docker compose up -d --no-deps --force-recreate gatus vmalert` | `curl -s 127.0.0.1:8084/api/v1/endpoints/statuses` (разбор из задачи 7) → все `True`, три выхода — `True`; в Grafana «Аптайм» панель сертификатов показывает только «Главная» и «API» |
-| 2 | `backlog/bin/deploy.sh insight` | `insight: healthy`; `docker compose logs --since 10m insight` без `ERROR`; отчёты пульта открываются |
-| 3 | `backlog/bin/deploy.sh core` (в фоне, до 20 мин) | `curl -fsS https://cord.online/api/v1/ping`, `…/api/v1/load`; `node scripts/smoke.mjs` → `PASS`; последняя версия Flyway та же; `docker run --rm --entrypoint sh modern-streaming-core:latest -c 'unzip -l /app/server.jar' \| grep -oE '(tomcat-embed-core\|jackson-(core\|databind))-[0-9.]+\.jar'` → 11.0.27, 3.1.8, 2.21.8, 2.22.3 |
-| 4 | `backlog/bin/deploy.sh services probe` | см. «Музыка и кинозал» ниже |
-| 5 | `backlog/bin/deploy.sh sniffer` | `sniffer: running`; журнал без ошибок; метка `/run/cord-sniffer` на месте (`docker compose exec -T sniffer ls /run/cord-sniffer`) |
-| 6 | `backlog/bin/deploy.sh fleet` | `fleet: healthy`; страница флота пульта открывается |
-| 7 | `backlog/bin/deploy.sh gateway` | `deploy.sh` сверил `cord-build` = HEAD; `node scripts/smoke.mjs` → `PASS`; `curl -sI https://cord.online/tg \| grep -i content-security-policy` содержит `frame-ancestors https://web.telegram.org`; из `$WT/web`: `PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/connect.spec.ts e2e/download.spec.ts` → passed |
-| 8 | шлюз узла msk: только если `backlog/bin/active-meetings.sh --node msk` = 0 — `backlog/bin/node.sh msk deploy` (пересоздаёт и SFU узла) | `backlog/bin/node.sh msk check` — зелёный |
+| 1 | `docker compose up -d --no-deps --force-recreate gatus vmalert` — сразу после слияния: файлы смонтированы из каталога установки, и любой перезапуск старого контейнера Gatus прочёл бы новый `gatus.yml` без переменных (`restart` их не даёт) | см. «Gatus и vmalert» ниже |
+| 2 | `backlog/bin/deploy.sh insight` | `insight: healthy`; `docker compose logs --since 10m insight` без `ERROR`; отчёты пульта открываются; `POST /api/v1/t` обычной пачкой → 204 |
+| 3 | `backlog/bin/deploy.sh core` (в фоне, до 20 мин) | `curl -fsS https://cord.online/api/v1/ping`, `…/api/v1/load`; `node scripts/smoke.mjs` → `PASS`; последняя версия Flyway та же; `docker run --rm --entrypoint sh modern-streaming-core:latest -c 'unzip -l /app/server.jar' \| grep -oE '(tomcat-embed-core\|jackson-(core\|databind))-[0-9.]+\.jar'` → 11.0.27, 3.1.8, 2.21.8, 2.22.3; `docker run --rm --entrypoint java modern-streaming-core:latest -version 2>&1 \| grep 'openjdk version'` — строка есть; Gatus «Ядро», «API», «Telegram» — `True` (служба Telegram пережила перезапуск ядра) |
+| 4 | `backlog/bin/deploy.sh telegram` — после ядра: служба ждёт здорового ядра (`depends_on`) | см. «Служба Telegram» ниже |
+| 5 | `backlog/bin/deploy.sh services probe` — после проверки certifi (ниже) | см. «Музыка и кинозал» ниже |
+| 6 | `backlog/bin/deploy.sh sniffer` | `sniffer: running`; журнал без ошибок; метка `/run/cord-sniffer` на месте (`docker compose exec -T sniffer ls /run/cord-sniffer`); одна страница «По ссылке», которую не понимает yt-dlp, — поток найден (Chromium на обновлённых библиотеках Debian) |
+| 7 | `backlog/bin/deploy.sh fleet` | `fleet: healthy`; страница флота пульта открывается; одна проверка узла из пульта (клиент SSH обновлён `apt-get upgrade`) |
+| 8 | `backlog/bin/deploy.sh gateway` | см. «Шлюз» ниже |
+| 9 | шлюз узла msk: только если `backlog/bin/active-meetings.sh --node msk` = 0, а если через msk уже включён российский вход — при `active-meetings.sh` = 0 целиком (edge узла несёт и вход) — `backlog/bin/node.sh msk deploy` (пересоздаёт все контейнеры узла, и SFU, и edge) | `backlog/bin/node.sh msk check` — зелёный; музыка во встрече на msk — на слух. Образ узел тянет сам с Docker Hub: не скачался — команда встанет до пересоздания, узел останется на прежних контейнерах (новый `Caddyfile.node` совместим с 2.11.3) |
 
-- [ ] **Музыка и кинозал** (после шага 4).
+- [ ] **Gatus и vmalert** (после шага 1).
+  - В течение 6 минут: `curl -s 127.0.0.1:8084/api/v1/endpoints/statuses | python3 -I $L/task7-gatus-status.py` — все
+    девять проверок `True`, три выхода (YouTube, ivi, Яндекс Музыка) — `True`.
+  - `docker compose logs gatus | grep -c 'ignoring custom proxy'` → `0` (адрес прокси без схемы или с неверным `%`
+    Gatus пропускает и идёт напрямую); `docker compose logs gatus | grep -cE '//[^/ ]*@'` → `0` — адресов с учётной
+    записью в журнале нет. Печатать только счёт, не строки.
+  - vmalert: `curl -s 127.0.0.1:8880/api/v1/rules | grep -oE '"name":"(SiteUnreachable|ExitDown|CertificateExpiresSoon)"' | sort -u`
+    — три имени; в Grafana «Аптайм» панель сертификатов показывает только «Главная» и «API».
+  - Красный выход при живых службах — не откат, а разбор условия (форма тела ivi и Яндекса на продукте не проверялась,
+    Ruling 10); `ExitDown` — `warn`, владельца не будит. Без зелёного прогона выходов дальше не идти.
+- [ ] **Служба Telegram** (после шага 4).
+  - `telegram: healthy`; Gatus «Telegram» — `True`; `docker compose logs --since 10m telegram` без ошибок TLS
+    (`x509`, `certificate`) и базы — новая база несёт свои корневые сертификаты и tzdata, с ними служба ходит в Bot API.
+  - Mini App без Telegram:
+    `curl -s -X POST -H 'Authorization: tma junk' -w ' %{http_code}\n' https://cord.online/api/v1/telegram/app/session`
+    → `401`, в теле `TG_INIT_DATA` (не `503 TG_OFF`: токен бота и база у службы на месте).
+  - Имена переменных — те же: та же команда, что в «Подготовке», в `$L/telegram-env-after.txt`;
+    `diff $L/telegram-env-before.txt $L/telegram-env-after.txt` — пусто.
+  - Бинарь — `go1.26.12` и `golang.org/x/sys v0.51.0` (сборка без оболочки — файл достаётся из образа):
+    ```bash
+    c=$(docker create modern-streaming-telegram:latest)
+    docker cp -q "$c:/cord-telegram" $L/after/cord-telegram; docker rm "$c" >/dev/null
+    docker run --rm --network none -v $L/after/cord-telegram:/b:ro $GO go version -m /b | grep -E '^/b:|x/sys'
+    ```
+  - Владелец: `/start` у `@cord_online_bot` — ответ пришёл (длинный опрос Bot API жив на новых корнях); Mini App
+    (`/tg`) открывается в Telegram, `app/session` — 200, вход во встречу беседы проходит.
+- [ ] **Музыка и кинозал** (шаг 5).
+  - До выкатки — корни certifi 2026.11.20 (из него ушли 8 корней; зелёный Gatus этого не доказывает: у него свой
+    набор корней Go). Рукопожатие TLS с `certifi.where()` из проверочного образа по хостам площадок — это запросы к
+    площадкам, не к продукту:
+    ```bash
+    docker run --rm -v $L/certifi-check.py:/c.py:ro --entrypoint python cord-services-test:deps -I /c.py \
+      www.youtube.com redirector.googlevideo.com rutube.ru vk.com vkvideo.ru www.ivi.ru api.ivi.ru \
+      api.music.yandex.net storage.mds.yandex.net
+    ```
+    Скрипт — в `$L` (`ssl.create_default_context(cafile=certifi.where())`, рукопожатие по каждому хосту). Выход 1
+    (отказ проверки сертификата) — стоп. «Нет соединения» — не довод: хост закрыт с этого адреса, служба
+    ходит к нему через свой прокси. Замер 12.12.2026 на `cord-services-test:deps`: все `ok`, кроме `vkvideo.ru`
+    (таймаут соединения).
   - Зонд: `curl -s 127.0.0.1:9402/metrics | grep -E '^cord_probe_(loss_ratio|last_success_timestamp_seconds)'` →
     потери 0, последний успех не старше 2 минут (два прогона).
   - YouTube: из `$WT/web` выполнить `PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/watch.spec.ts`
@@ -577,33 +639,57 @@ MVN=maven:3.9.11-eclipse-temurin-25
       params={'text': 'cord', 'type': 'artist', 'page': 0}, proxy=os.environ['CINEMA_PROXY_YANDEX'], timeout=15).status_code)"
     ```
     Ожидание: `200`; `docker compose logs --since 30m services | grep -c ' 451'` → `0`.
+  - Журнал SFU: +7–8 строк WARN «error reading data channel» в минуту от зонда — ожидаемо.
   - Владелец: трек YouTube и трек Яндекса во встрече на `main` и на узле `msk` — стерео, 2 минуты без провалов.
     Кинозал ivi открывает каталог.
-- [ ] **Сканы того, что запущено:**
+- [ ] **Шлюз** (шаг 8). В одном образе три связанные вещи: Caddy 2.11.9, `Caddyfile` с `timeouts` (директива есть
+  только с 2.11.8 — откат только меткой образа, не правкой файла) и новый бандл веба.
+  - `deploy.sh` сверил `cord-build` = HEAD; `node scripts/smoke.mjs` → `PASS`;
+    `curl -sI https://cord.online/tg | grep -i content-security-policy` содержит `frame-ancestors https://web.telegram.org`;
+    из `$WT/web`: `PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/connect.spec.ts e2e/download.spec.ts`
+    → passed.
+  - Простой записи (Ruling 9; предел Caddy — минута, паузы с запасом > 90 с): трек музыки на паузе — продолжает с того
+    же места; очередь из двух треков — запасная дека доигрывает второй целиком; кинозал в Safari/iOS — пауза и
+    продолжение; установщик Windows — пауза загрузки в браузере и продолжение; молчащий сокет событий жив; вложение
+    ≈ 100 МБ скачивается целиком (`GET /api/v1/attachments/{id}/content` — через ядро, tusd GET не отдаёт).
+  - Доска: вставить `graph TD; A-->B` — диаграмма появилась, в консоли нет ошибок и нарушений CSP (единственный путь,
+    где работают dompurify, lodash-es и nanoid 4).
+  - Один раз записать длину адреса сигналинга (`/rtc/v1?…`) из Chrome, Safari и клиента Windows — ожидается 3–5 КБ при
+    пределе заголовков 16 КиБ.
+  - Через 30 минут: в журнале шлюза посчитать `deadline exceeded` и ответы 431 — от обычных людей их быть не должно.
+  - Загрузка музыки и вложения с телефона — проходит (новый минутный простой тела запроса).
+- [ ] **Сканы того, что запущено** — восемь образов, с `telegram`:
   ```bash
-  for s in core gateway services probe sniffer insight fleet; do
+  for s in core gateway services probe sniffer insight fleet telegram; do
     $OSV scan image modern-streaming-$s:latest --format json --output-file $L/after/run-$s.json
     $FIX --allow $L/allow.txt $L/after/run-$s.json
   done
   ```
-  Ожидание: выход 0 у каждого.
+  Ожидание: выход 0 у каждого. Образ шлюза узла msk — отдельной строкой в журнал (14 находок Alpine, отложено).
+  Затем снять проверочные образы `cord-*-test:deps`: уборка их не знает.
 - [ ] **Откат** — любой провал проверки. Остановить поток и откатить ровно ту службу:
   ```bash
   for s in <службы шага>; do docker tag $TAG-$s:latest modern-streaming-$s:latest; done   # services всегда вместе с probe
   backlog/bin/active-meetings.sh && docker compose up -d --no-deps <службы шага>
   ```
-  - Gatus: `git revert` коммита задачи 7 → слияние → `docker compose up -d --no-deps --force-recreate gatus vmalert`.
+  - Служба Telegram — метка `$TAG-telegram`; данных и миграций у неё в потоке нет.
+  - Gatus: `git revert` обоих коммитов задачи 7 (3b1eacd0, 4fa98afc) → слияние →
+    `docker compose up -d --no-deps --force-recreate gatus vmalert`.
   - Узел msk: `git revert` строки `compose.node.yaml` → `node.sh msk deploy`, когда узел пуст.
   - Затем код: `git revert` коммитов службы в worktree → слияние → обычная выкатка, чтобы образы снова совпадали с HEAD.
   - Миграций в потоке нет.
 - [ ] **Журнал** `backlog/journal/<дата>-deps-refresh.md` — в стиле `2026-11-09-release-1.3.5.md`, без SHA и
   секретов:
   - зачем;
-  - таблица «было → стало» по службам;
+  - таблица «было → стало» по службам, с `telegram`;
   - число находок до и после (из `$L`);
   - исключения из `allow.txt` с причинами;
   - время выкатки по службам и `$TAG`;
   - живые проверки;
+  - новое для людей: 431 на заголовки больше 16 КиБ, минутный простой тела загрузки (tus продолжит сам, музыку —
+    отправить заново);
+  - граница мерила: «0 исправимых» — среди того, что видит osv-scanner (не Chromium плеера страниц, не JRE temurin,
+    не deno);
   - что осталось владельцу (ниже).
 
   Commit: «Журнал: освежение зависимостей и проверок выходов».

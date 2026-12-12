@@ -104,11 +104,14 @@ Prometheus со встроенными правилами — равноценн
 | Healthchecks.io | BSD-3, 10,4 тыс. ★; SaaS | 0 на машине | **вне машины;** Hobbyist $0: 20 проверок, Telegram |
 
 Gatus проверяет изнутри то, что видно снаружи: главную по внешнему имени, `/rtc`, TCP 443 и 7881, срок
-сертификата. Российский вход («Вход msk», «Прямой путь», группа `вход`) — через сторожа входа (127.0.0.1:9403/health/*,
-§4): Gatus не умеет идти на адрес с чужим именем, поэтому спрашивает сторожа, а тот делает настоящий запрос. Срочное
-`SiteUnreachable` — только у групп `снаружи` и `внутри`; об отказе входа — `EntryDown` и `EntryWatchSilent`. Падение
-самой машины видит только внешний сторож. Alertmanager раз в минуту пингует его вечно
-горящим алертом `Watchdog`. Пингов нет дольше 10 минут — приходит сообщение в Telegram.
+сертификата. Группа `выходы` — настоящий запрос к площадке через тот же прокси, что у служб
+(`CINEMA_PROXY_YOUTUBE`, `_IVI`, `_YANDEX`): YouTube `generate_204` через туннель на s2, вопрос ivi о стране (ждёт
+RU) и поиск Яндекс Музыки через squid на msk. Её отказ — оповещение `ExitDown` (warn): встречи без выхода идут.
+Российский вход («Вход msk», «Прямой путь», группа `вход`) — через сторожа входа (127.0.0.1:9403/health/*, §4): Gatus
+не умеет идти на адрес с чужим именем, поэтому спрашивает сторожа, а тот делает настоящий запрос; об отказе входа —
+`EntryDown` и `EntryWatchSilent`. Срочное `SiteUnreachable` — только у групп `снаружи` и `внутри`. Падение самой
+машины видит только внешний сторож. Alertmanager раз в минуту пингует его вечно горящим алертом `Watchdog`. Пингов
+нет дольше 10 минут — приходит сообщение в Telegram.
 
 ### 2.6 Дашборды: Grafana OSS 13.2.4
 
@@ -363,7 +366,8 @@ closed`, без чисел. Соседей по
   `msk` (`HostStalled{machine="msk"}`) гасит и `EntryDown`: сторож меряет вход через неё (§4, «Российский вход»).
 - **Отбой обязателен:** `send_resolved: true`; `group_wait: 1m`, `group_interval: 5m`, `repeat_interval: 6h`.
 - **Правила:** `CoreDown`, `SfuDown`, `PostgresDown`, `RedisDown`; `DiskFree < 15 %`, `MemAvailable < 10 %`,
-  `CertExpiry < 14d`; `JoinFailures` (доля `cord_joins_total{door!="media",result!="ok"}` > 20 % за 10 мин: `ice_failed` —
+  `CertExpiry < 14d` (без чужих сертификатов группы `выходы`); `ExitDown` (выход к площадке, warn);
+  `JoinFailures` (доля `cord_joins_total{door!="media",result!="ok"}` > 20 % за 10 мин: `ice_failed` —
   не отказ ядра), `ErrorRate5xx`;
   `PacketLoss` (`livekit_packet_loss_percent` > 5 % десять минут при живых встречах); `HostStalled`, `Watchdog`.
 - **Куда:** `telegram_configs` Alertmanager; бот — отдельный бот оповещений (`ALERT_TELEGRAM_BOT_TOKEN` в

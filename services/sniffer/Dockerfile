@@ -1,7 +1,7 @@
 # Плеер страниц кинозала (`services/sniffer`): headless Chromium Playwright открывает страницу, которую не
 # понял yt-dlp, и записывает, какой поток спросил её плеер. Собирается из корня репозитория: охраняемый
 # выход и защита «только наружу» — тот же код, что у службы (`cord_services/cinema`), одной копией.
-FROM python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254 AS base
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS base
 # HOME и кэши — во временной памяти: корень контейнера только для чтения, а браузеру и шрифтам есть что
 # записать. Браузеры Playwright — в образе, по пути, который знает и сборка, и запуск.
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
@@ -10,12 +10,17 @@ WORKDIR /app
 COPY services/sniffer/requirements.lock ./requirements.lock
 # Только headless shell Chromium (`--only-shell`): полный браузер с окнами здесь не нужен. Его версию
 # закрепляет версия Playwright в requirements.lock. tini запускает `entry.py` сам (см. его описание).
-RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates \
+# `apt-get upgrade` — исправления Debian на день первой сборки слоя (кэш), а не на день сборки базы; свежие — со
+# сменой digest или `--no-cache --pull`.
+# pip в работе не нужен: он и его колесо ensurepip убираются, чтобы их находки не приходили с каждой новой базой.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends tini ca-certificates \
     && pip install --no-cache-dir --require-hashes -r requirements.lock \
     && playwright install --with-deps --only-shell chromium \
     && ln -s "$(ls -d /opt/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64)/chrome-headless-shell" \
         /opt/chrome-headless-shell \
     && test -x /opt/chrome-headless-shell \
+    && pip uninstall -y pip && rm -f /usr/local/lib/python3.12/ensurepip/_bundled/pip-*.whl \
     && rm -rf /var/lib/apt/lists/* /tmp/* \
     && groupadd --gid 10001 cord && useradd --uid 10001 --gid cord --no-create-home cord
 # Из кинозала службы — только выход, его защита, разбор ссылки и рекламные хосты (`ads.py`, преролл E07);

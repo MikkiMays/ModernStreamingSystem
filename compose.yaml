@@ -567,6 +567,13 @@ services:
     environment:
       GATUS_CONFIG_PATH: /config/config.yaml
       PUBLIC_URL: ${PUBLIC_URL:-}
+      # Проверки выходов (группа `выходы` в gatus.yml) идут через те же прокси, что у служб: из .env — только эти три
+      # адреса с паролями, без `env_file`. Без значения — заведомо несуществующий адрес, и проверка краснеет; пустой
+      # `proxy-url` означал бы прямой путь в обход прокси. Адрес — только со схемой `http://…`: адрес, который Gatus
+      # 5.37.0 не разберёт (без схемы, с неверным `%`), он пишет с паролем в журнал и идёт напрямую — зелёный.
+      CINEMA_PROXY_YOUTUBE: ${CINEMA_PROXY_YOUTUBE:-http://proxy-not-set.invalid:1}
+      CINEMA_PROXY_IVI: ${CINEMA_PROXY_IVI:-http://proxy-not-set.invalid:1}
+      CINEMA_PROXY_YANDEX: ${CINEMA_PROXY_YANDEX:-http://proxy-not-set.invalid:1}
     volumes: [./infra/monitoring/gatus.yml:/config/config.yaml:ro]
     read_only: true
     cap_drop: [ALL]

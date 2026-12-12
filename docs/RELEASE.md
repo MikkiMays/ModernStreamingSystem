@@ -119,11 +119,13 @@ docker run --rm --network none --entrypoint python -v "$PWD/services/tests:/test
   -e PYTHONPATH=/app:/tests cord-services-test:<ветка> -m unittest discover -s /tests
 docker run --rm -v "$PWD/services":/s -w /s ghcr.io/astral-sh/ruff:0.13.2 \
   check cord_services/cinema sniffer tests/test_cinema*.py --line-length 110 --extend-select E501
-docker run --rm -v "$PWD/services/publisher":/src -w /src -e GOFLAGS=-mod=mod golang:1.26-bookworm \
+docker run --rm -v "$PWD/services/publisher":/src -w /src -e GOFLAGS=-mod=mod \
+  golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff \
   sh -c "gofmt -l . && go vet ./... && go test ./..."
 ```
 
-Тесты здесь идут без сети, а в CI — с сетью: новый тест не должен звать настоящие адреса.
+Тесты здесь идут без сети, а в CI — с сетью: новый тест не должен звать настоящие адреса. Образ Go — тот же,
+что в `services/Dockerfile` и CI (тег и digest): плавающий `golang:1.26-bookworm` — другая сборка Go.
 
 **Генераторы** (`scripts/*.mjs`): `node --test scripts/configure.test.mjs scripts/edge-config.test.mjs
 scripts/turn-guard.test.mjs`.
