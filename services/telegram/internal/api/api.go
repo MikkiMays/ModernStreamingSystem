@@ -44,12 +44,13 @@ type Refusal struct {
 	Detail string
 }
 
-// Отказы API — контракт с Mini App (план шага 3, задача 4).
+// Отказы API — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1).
 var (
 	refuseInitData     = Refusal{401, "TG_INIT_DATA", "Telegram не подтвердил вход. Откройте Cord из беседы ещё раз"}
 	refuseSession      = Refusal{401, "TG_SESSION", "Сеанс Cord в Telegram закончился. Откройте Cord из беседы ещё раз"}
 	refuseNotMember    = Refusal{403, "TG_NOT_MEMBER", "Встреча — только для участников этой беседы"}
 	refuseNotAdmin     = Refusal{403, "TG_NOT_ADMIN", "Это может только администратор беседы"}
+	refuseBotNotAdmin  = Refusal{403, "TG_BOT_NOT_ADMIN", "Cord не видит участников беседы. Сделайте Cord администратором беседы"}
 	refusePlaceUnknown = Refusal{404, "TG_PLACE_UNKNOWN", "Такой беседы в Cord нет. Откройте Cord кнопкой в беседе"}
 	refusePlaceGone    = Refusal{410, "TG_PLACE_GONE", "Cord больше нет в этой беседе или теме"}
 	refuseNoMeeting    = Refusal{404, "TG_NO_MEETING", "Встречи пока нет. Её создаёт администратор беседы"}
@@ -57,8 +58,9 @@ var (
 	refuseMeetingGone  = Refusal{410, "TG_MEETING_GONE", "Встречи беседы больше нет"}
 	refuseRateLimit    = Refusal{429, "TG_RATE_LIMIT", "Слишком часто. Попробуйте чуть позже"}
 	refuseOff          = Refusal{503, "TG_OFF", "Cord в Telegram сейчас недоступен. Попробуйте позже"}
-	refusals           = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refusePlaceUnknown,
-		refusePlaceGone, refuseNoMeeting, refuseAlreadyBound, refuseMeetingGone, refuseRateLimit, refuseOff}
+	refusals           = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
+		refusePlaceUnknown, refusePlaceGone, refuseNoMeeting, refuseAlreadyBound, refuseMeetingGone, refuseRateLimit,
+		refuseOff}
 )
 
 // Options — настройки API: токен бота (им подписан initData; пусто — бота нет, API отвечает TG_OFF), INTERNAL_SECRET
@@ -90,7 +92,7 @@ type Doors interface {
 // Пределы API (план шага 3, задача 5). Человек — номер Telegram из initData или сессии; запрос без опознания —
 // адрес человека от шлюза (без него — одна общая корзина).
 const (
-	sessionsPerPerson = 30 // сессий на человека за 10 минут
+	sessionsPerPerson = 30 // сессий (app/session и app/place) на человека за 10 минут
 	entriesPerPerson  = 20 // входов на человека за 10 минут
 	createsPerPerson  = 5  // созданий встречи на человека в час
 	createsPerChat    = 10 // созданий встречи на беседу в час
@@ -144,6 +146,7 @@ func New(o Options) *API {
 	}
 	// Обработчики — handlers.go.
 	a.mux.HandleFunc("POST "+Prefix+"app/session", a.withInitData("session", a.session))
+	a.mux.HandleFunc("POST "+Prefix+"app/place", a.withSession("place", a.reopen))
 	a.mux.HandleFunc("POST "+Prefix+"app/enter", a.withSession("enter", a.enter))
 	a.mux.HandleFunc("POST "+Prefix+"app/places/current/meeting", a.withSession("create", a.createMeeting))
 	return a

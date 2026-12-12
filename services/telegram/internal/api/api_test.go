@@ -132,6 +132,7 @@ func TestOffWithoutBotOrDatabase(t *testing.T) {
 			{"app/session", "tma " + door(opened)},
 			{"app/enter", "Session " + sessionFor(webapp.Session{UserID: 1, Exp: now.Add(time.Hour)})},
 			{"app/places/current/meeting", "Session " + sessionFor(webapp.Session{UserID: 1, Exp: now.Add(time.Hour)})},
+			{"app/place", "Session " + sessionFor(webapp.Session{UserID: 1, Exp: now.Add(time.Hour)})},
 		} {
 			w, p := call(t, a, http.MethodPost, Prefix+route.path, "Authorization: "+route.auth)
 			if w.Code != http.StatusServiceUnavailable || p.Code != "TG_OFF" || p.Detail == "" {
@@ -184,7 +185,7 @@ func TestSessionRefusedWithoutToken(t *testing.T) {
 	good := webapp.Session{UserID: 8000000002, PlaceID: "pAAAAAAAAAAAAAAAAAAAAAA", Exp: now.Add(webapp.SessionTTL)}
 	expired := good
 	expired.Exp = now
-	for _, path := range []string{"app/enter", "app/places/current/meeting"} {
+	for _, path := range []string{"app/enter", "app/places/current/meeting", "app/place"} {
 		for name, auth := range map[string]string{
 			"нет заголовка":       "",
 			"чужая схема":         "Bearer " + sessionFor(good),
@@ -272,11 +273,15 @@ func TestBodyIsLimited(t *testing.T) {
 }
 
 func TestRefusalsAreTheContract(t *testing.T) {
-	// Коды и статусы — контракт с Mini App (план шага 3, задача 4): веб показывает экран по коду.
+	// Коды и статусы — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1): веб показывает экран
+	// по коду.
 	want := map[string]int{
-		"TG_INIT_DATA": 401, "TG_SESSION": 401, "TG_NOT_MEMBER": 403, "TG_NOT_ADMIN": 403, "TG_PLACE_UNKNOWN": 404,
-		"TG_PLACE_GONE": 410, "TG_NO_MEETING": 404, "TG_ALREADY_BOUND": 409, "TG_MEETING_GONE": 410,
-		"TG_RATE_LIMIT": 429, "TG_OFF": 503,
+		"TG_INIT_DATA": 401, "TG_SESSION": 401, "TG_NOT_MEMBER": 403, "TG_NOT_ADMIN": 403, "TG_BOT_NOT_ADMIN": 403,
+		"TG_PLACE_UNKNOWN": 404, "TG_PLACE_GONE": 410, "TG_NO_MEETING": 404, "TG_ALREADY_BOUND": 409,
+		"TG_MEETING_GONE": 410, "TG_RATE_LIMIT": 429, "TG_OFF": 503,
+	}
+	if len(want) != 12 {
+		t.Fatalf("в контракте %d отказов, ждали 12", len(want))
 	}
 	if len(refusals) != len(want) {
 		t.Fatalf("отказов %d, ждали %d", len(refusals), len(want))

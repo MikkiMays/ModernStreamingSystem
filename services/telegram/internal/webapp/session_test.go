@@ -122,3 +122,103 @@ func TestSessionKindMarked(t *testing.T) {
 		t.Fatalf("сессия с меткой: %v", err)
 	}
 }
+
+func TestSessionOriginRoundTrip(t *testing.T) {
+	// Сессия помнит, когда её выдали по initData (поле `o`, секунды): продления (Renewed) не уводят её дальше
+	// SessionMaxAge от выдачи.
+	now := time.Unix(1765300000, 0)
+	s := Session{UserID: 8000000002, PlaceID: "pAAAAAAAAAAAAAAAAAAAAAA", Exp: now.Add(time.Hour),
+		Origin: now.Add(-11 * time.Hour)}
+	token := Sign(sessionKey(), s)
+	encoded, _, _ := strings.Cut(token, ".")
+	body, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"o":1765260400`) {
+		t.Fatalf("тело сессии %s — без времени выдачи \"o\" в секундах", body)
+	}
+	got, err := Verify(sessionKey(), token, now)
+	if err != nil || got.UserID != s.UserID || got.PlaceID != s.PlaceID || !got.Exp.Equal(s.Exp) ||
+		!got.Origin.Equal(s.Origin) {
+		t.Fatalf("сессия = %+v, %v; ждали %+v", got, err, s)
+	}
+
+	// Токен без `o` (его выдал образ шага 3, или сессию подписали без времени выдачи) — выдан за SessionTTL до срока.
+	for name, legacy := range map[string]string{
+		"образ шага 3":        signRaw(sessionKey(), `{"t":"s","u":7,"p":"pAAAAAAAAAAAAAAAAAAAAAA","e":1765343200}`),
+		"без времени выдачи":  Sign(sessionKey(), Session{UserID: 7, Exp: time.Unix(1765343200, 0)}),
+		"время выдачи — ноль": signRaw(sessionKey(), `{"t":"s","u":7,"e":1765343200,"o":0}`),
+	} {
+		got, err := Verify(sessionKey(), legacy, now)
+		if err != nil || !got.Origin.Equal(time.Unix(1765343200, 0).Add(-SessionTTL)) {
+			t.Errorf("%s: сессия = %+v, %v; ждали выдачу за 12 ч до срока", name, got, err)
+		}
+	}
+	if raw, _, _ := strings.Cut(Sign(sessionKey(), Session{UserID: 7, Exp: now}), "."); strings.Contains(
+		mustDecode(t, raw), `"o"`) {
+		t.Fatalf("сессия без времени выдачи пишет \"o\": %s", mustDecode(t, raw))
+	}
+
+	// Время выдачи не числом, до начала времён или позже срока — такого токена служба не выдаёт.
+	for name, forged := range map[string]string{
+		"не число":      signRaw(sessionKey(), `{"t":"s","u":7,"e":1765343200,"o":"1765300000"}`),
+		"отрицательное": signRaw(sessionKey(), `{"t":"s","u":7,"e":1765343200,"o":-1}`),
+		"позже срока":   signRaw(sessionKey(), `{"t":"s","u":7,"e":1765343200,"o":1765343201}`),
+	} {
+		if _, err := Verify(sessionKey(), forged, now); !errors.Is(err, ErrSession) {
+			t.Errorf("%s: ошибка %v, ждали ErrSession", name, err)
+		}
+	}
+}
+
+// mustDecode — тело токена (base64url) текстом.
+func mustDecode(t *testing.T, encoded string) string {
+	t.Helper()
+	body, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func TestRenewedSlidesButNotPastMaxAge(t *testing.T) {
+	// Продление — ещё 12 ч от момента продления, но не дальше 7 суток от выдачи по initData: отзыва сессий нет, и
+	// потолок ограничивает жизнь украденного токена.
+	if SessionMaxAge != 7*24*time.Hour {
+		t.Fatalf("SessionMaxAge = %s, ждали 7 суток", SessionMaxAge)
+	}
+	now := time.Unix(1765300000, 0)
+	s := Session{UserID: 7, PlaceID: "pAAAAAAAAAAAAAAAAAAAAAA", Origin: now.Add(-11 * time.Hour),
+		Exp: now.Add(time.Hour)}
+	got := Renewed(s, now)
+	if !got.Exp.Equal(now.Add(SessionTTL)) || !got.Origin.Equal(s.Origin) || got.UserID != s.UserID ||
+		got.PlaceID != s.PlaceID {
+		t.Fatalf("продление = %+v; ждали срок now+12h, прочее — прежнее (%+v)", got, s)
+	}
+	// Выдана 6 суток 20 часов назад — срок упирается в 7 суток от выдачи (через 4 часа), а не в now+12h.
+	old := Session{UserID: 7, Origin: now.Add(-(6*24 + 20) * time.Hour), Exp: now.Add(time.Hour)}
+	if got := Renewed(old, now); !got.Exp.Equal(old.Origin.Add(SessionMaxAge)) || !got.Exp.Equal(now.Add(4*time.Hour)) {
+		t.Fatalf("продление у потолка: срок %s, ждали %s", got.Exp, old.Origin.Add(SessionMaxAge))
+	}
+
+	// Mini App продлевает сессию каждые 6 часов: через токены время выдачи не теряется, и на седьмые сутки сессия
+	// кончается — Mini App просит открыть его заново.
+	origin := now
+	token := Sign(sessionKey(), Session{UserID: 7, Origin: origin, Exp: origin.Add(SessionTTL)})
+	at := origin
+	for {
+		at = at.Add(6 * time.Hour)
+		current, err := Verify(sessionKey(), token, at)
+		if err != nil {
+			if !errors.Is(err, ErrSessionExpired) || !at.Equal(origin.Add(SessionMaxAge)) {
+				t.Fatalf("на %s после выдачи: %v; ждали конец ровно на седьмые сутки", at.Sub(origin), err)
+			}
+			break
+		}
+		if !current.Origin.Equal(origin) {
+			t.Fatalf("на %s после выдачи время выдачи %s, ждали %s", at.Sub(origin), current.Origin, origin)
+		}
+		token = Sign(sessionKey(), Renewed(current, at))
+	}
+}

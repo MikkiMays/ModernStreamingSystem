@@ -1,6 +1,7 @@
 package api
 
-// Обработчики Mini App (шаг 3): сессия по двери беседы, вход во встречу места, создание встречи админом.
+// Обработчики Mini App (шаг 3): сессия по двери беседы, вход во встречу места, создание встречи админом; обновление
+// места по сессии (шаг 3.1).
 //
 // Порядок проверок у каждого — от дешёвых к дорогим: адрес человека от шлюза (вход и создание идут в ядро от имени
 // человека), тело, предел частоты на человека — до членства (getChatMember стоит запроса к Telegram), место и беседа
@@ -50,7 +51,8 @@ var refuseInvalid = Refusal{http.StatusBadRequest, "INVALID_REQUEST", "Пров�
 // uuidText — номер встречи в виде UUID (так его принимает ядро в `leave`).
 var uuidText = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// sessionAnswer — ответ `app/session`. Без места (Mini App открыт не дверью) place, role и meeting — null.
+// sessionAnswer — ответ `app/session` и `app/place`. Без места (Mini App открыт не дверью) place, role и meeting —
+// null.
 type sessionAnswer struct {
 	Session string         `json:"session"`
 	User    personAnswer   `json:"user"`
@@ -64,11 +66,13 @@ type personAnswer struct {
 	Language string `json:"language"`
 }
 
-// placeAnswer — место двери: номер, название беседы, имя темы (null — место всей беседы или имя темы неизвестно).
+// placeAnswer — место двери: номер, название беседы, имя темы (null — место всей беседы или имя темы неизвестно) и
+// тема ли это (true и без имени: экран говорит «У этой темы…», а не «У беседы…»).
 type placeAnswer struct {
 	ID        string  `json:"id"`
 	ChatTitle string  `json:"chatTitle"`
 	TopicName *string `json:"topicName"`
+	Topic     bool    `json:"topic"`
 }
 
 type meetingAnswer struct {
@@ -108,9 +112,10 @@ type admitted struct {
 }
 
 // session — `POST app/session`: человек открыл Mini App. Дверью места — место и его беседа (в учёте, живые), членство,
-// личность человека (заводится при первом входе; имя, @username и язык — последние из Telegram), встреча места и
-// сессия к человеку и месту. Не дверью (из лички, меню бота) — сессия только к человеку, без места и без записи
-// человека в учёт: Mini App покажет «Откройте Cord из беседы».
+// личность человека (заводится при первом входе; имя, @username и язык — последние из Telegram), посещение места,
+// встреча места и сессия к человеку и месту. Не дверью (из лички, меню бота) — сессия только к человеку, без места и
+// без записи человека в учёт: Mini App покажет «Откройте Cord из беседы». Сессия выдана сейчас: продления (app/place)
+// считают потолок от этого момента.
 func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data webapp.InitData) {
 	const action = "session"
 	user := data.User
@@ -119,7 +124,8 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 	}
 	answer := sessionAnswer{User: personAnswer{Name: participantName(user.FirstName, user.LastName),
 		Language: user.LanguageCode}}
-	s := webapp.Session{UserID: user.ID, Exp: a.now().Add(webapp.SessionTTL)}
+	issued := a.now()
+	s := webapp.Session{UserID: user.ID, Exp: issued.Add(webapp.SessionTTL), Origin: issued}
 	if data.StartParam == "" {
 		answer.Session = webapp.Sign(a.sessionKey, s)
 		a.log.Info("Mini App", "action", action, "place", "")
@@ -131,7 +137,7 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 	if !ok {
 		return
 	}
-	role, ok := a.roleIn(w, ctx, b, action, place, chat.ID, user.ID, false)
+	role, ok := a.roleIn(w, ctx, b, action, place, chat, user.ID, false)
 	if !ok {
 		return
 	}
@@ -140,6 +146,58 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 	if err != nil {
 		a.failed(w, action, place.ID, err)
 		return
+	}
+	s.PlaceID = place.ID
+	a.answerAt(w, ctx, b, action, answer, s, place, chat, role)
+}
+
+// reopen — `POST app/place` (сессия): Mini App обновляет экран места без initData — он живёт час, а Mini App бывает
+// открыт полдня («Проверить снова», «Обновить», «Вернуться во встречу»). Ответ — как у app/session, с продлённой
+// сессией: ещё 12 ч от сейчас, но не дальше 7 суток от выдачи по initData (webapp.Renewed). Человек — из учёта (имя и
+// язык — последние из Telegram); его нет — стёрт или Mini App дверью ещё не открывал: TG_SESSION, Mini App переспросит
+// по initData. Членство — из кэша, как у входа, и проверяется при каждом продлении. Сессия без места продлевается
+// без места.
+func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
+	const action = "place"
+	if !a.within(w, a.sessions, personKey(s.UserID), action, s.PlaceID) {
+		return
+	}
+	ctx := r.Context()
+	person, _, found, err := b.Store.Identity(ctx, s.UserID)
+	if err != nil {
+		a.failed(w, action, s.PlaceID, err)
+		return
+	}
+	if !found {
+		a.refusedAt(w, action, s.PlaceID, refuseSession, "личности нет")
+		return
+	}
+	answer := sessionAnswer{User: personAnswer{Name: participantName(person.FirstName, person.LastName),
+		Language: person.LanguageCode}}
+	s = webapp.Renewed(s, a.now())
+	if s.PlaceID == "" {
+		answer.Session = webapp.Sign(a.sessionKey, s)
+		a.log.Info("Mini App", "action", action, "place", "")
+		writeJSON(w, http.StatusOK, answer)
+		return
+	}
+	place, chat, ok := a.placeOf(w, ctx, b, action, s.PlaceID)
+	if !ok {
+		return
+	}
+	role, ok := a.roleIn(w, ctx, b, action, place, chat, s.UserID, false)
+	if !ok {
+		return
+	}
+	a.answerAt(w, ctx, b, action, answer, s, place, chat, role)
+}
+
+// answerAt — ответ сессии у места: посещение (для хаба), встреча места, место и роль, сессия s (к этому месту).
+// Посещение не записалось — только в журнал: войти человеку это не мешает.
+func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, action string, answer sessionAnswer,
+	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role) {
+	if err := b.Store.Visit(ctx, s.UserID, place.ID); err != nil {
+		a.log.Warn("Mini App: посещение не записано", "action", action, "place", place.ID, "error", err.Error())
 	}
 	binding, bound, err := b.Store.ActiveBinding(ctx, place.ID)
 	if err != nil {
@@ -151,9 +209,8 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 		a.failed(w, action, place.ID, err)
 		return
 	}
-	s.PlaceID = place.ID
 	answer.Session = webapp.Sign(a.sessionKey, s)
-	answer.Place = &placeAnswer{ID: place.ID, ChatTitle: chat.Title}
+	answer.Place = &placeAnswer{ID: place.ID, ChatTitle: chat.Title, Topic: place.ThreadID != 0}
 	if topic != "" {
 		answer.Place.TopicName = &topic
 	}
@@ -191,7 +248,7 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 	if !ok {
 		return
 	}
-	if _, ok := a.roleIn(w, ctx, b, action, place, chat.ID, s.UserID, false); !ok {
+	if _, ok := a.roleIn(w, ctx, b, action, place, chat, s.UserID, false); !ok {
 		return
 	}
 	binding, bound, err := b.Store.ActiveBinding(ctx, place.ID)
@@ -269,7 +326,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 	if !ok {
 		return
 	}
-	role, ok := a.roleIn(w, ctx, b, action, place, chat.ID, s.UserID, true)
+	role, ok := a.roleIn(w, ctx, b, action, place, chat, s.UserID, true)
 	if !ok {
 		return
 	}
@@ -402,12 +459,22 @@ func (a *API) placeOf(w http.ResponseWriter, ctx context.Context, b *Backend, ac
 	return place, chat, true
 }
 
-// roleIn — роль человека в беседе места: участник или админ. Не участник — TG_NOT_MEMBER (без названий беседы и
+// roleIn — роль человека в беседе места chat: участник или админ. Не участник — TG_NOT_MEMBER (без названий беседы и
 // встречи); бота в беседе нет — TG_PLACE_GONE; Telegram не ответил — TG_OFF.
+//
+// Бот в беседе не админ (по учёту: bot_status не `administrator`, в том числе неизвестно) — Telegram может не
+// показывать ему участников (скрытые участники), и «никто» или отказ о беседе — TG_BOT_NOT_ADMIN («сделайте Cord
+// администратором»). Решает положение бота из учёта, а не текст Telegram: какими словами getChatMember отвечает при
+// скрытых участниках, неизвестно до живой проверки. Цена — посторонний с пересланной дверью такой беседы видит
+// «сделайте Cord администратором» вместо «только для участников» (названий это не раскрывает), а бота, удалённого
+// раньше, чем дошло событие, — тот же экран вместо «Cord больше нет в беседе».
 func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, action string, place store.Place,
-	chatID, userID int64, fresh bool) (webapp.Role, bool) {
-	role, err := b.Members.Check(ctx, chatID, userID, fresh)
+	chat store.Chat, userID int64, fresh bool) (webapp.Role, bool) {
+	role, err := b.Members.Check(ctx, chat.ID, userID, fresh)
+	unseen := errors.Is(err, webapp.ErrPlaceGone) || (err == nil && role == webapp.RoleNone)
 	switch {
+	case unseen && chat.BotStatus != "administrator":
+		a.refusedAt(w, action, place.ID, refuseBotNotAdmin, "бот не админ беседы: Telegram не показал человека")
 	case errors.Is(err, webapp.ErrPlaceGone):
 		a.refusedAt(w, action, place.ID, refusePlaceGone, "Telegram: бота в беседе нет")
 	case err != nil:
