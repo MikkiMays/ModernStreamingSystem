@@ -343,26 +343,38 @@ func topicDoorDue(place store.Place) bool {
 
 // topicDoor ставит дверь темы placeID (Refresh) — на языке добавившего бота, с закрепом, если можно (postDoor). API
 // зовёт Refresh одновременно (создание и вход, два входа), а «двери нет — ставится» без замка поставило бы две:
-// постановка идёт под замком службы (doorLock), и под ним место перечитывается — дверь, что встала тем временем,
-// второй не ставится. Тема уже с дверью или потерянной дверью, без встречи, место ушло, беседа не `active`, канал,
-// дверь в паузе после отказа Telegram — ничего. Telegram дверь не принял — ошибка, как у settle, и пауза двери:
-// следующие входы в тему до её конца Telegram не зовут.
+// постановка идёт под замком места (posting), и под ним место перечитывается — дверь, что встала тем временем,
+// второй не ставится. Встала, но называет не ту встречу (встречу переименовали, пока дверь ставилась), — правка
+// текста (retext). Тема с потерянной дверью, без встречи, место ушло, беседа не `active`, канал, дверь в паузе после
+// отказа Telegram — ничего. Telegram дверь не принял — ошибка, как у settle, и пауза двери: следующие входы в тему до
+// её конца Telegram не зовут.
 //
-// Замок один на службу: постановка двери темы редка (создание встречи, первый вход), а в худшем случае его держит
-// сам postDoor — не дольше трёх вызовов Bot API по callWait.
+// Замок — по месту: двери разных тем друг друга не ждут, а ожидание своей — не дольше срока запроса (ошибка — срок
+// ctx; вызывающий пишет её в журнал и отвечает человеку). Пауза проверяется до замка — место в паузе не ждёт
+// чужой постановки — и ещё раз под ним (doorChat): пока ждали, постановка могла сорваться.
 func (s *Service) topicDoor(ctx context.Context, placeID string) error {
-	s.doorLock.Lock()
-	defer s.doorLock.Unlock()
+	if !s.paused.ready(placeID, s.now()) {
+		return nil
+	}
+	unlock, err := s.posting.lock(ctx, placeID)
+	if err != nil {
+		return fmt.Errorf("дверь: %w", err)
+	}
+	defer unlock()
 	place, found, err := s.st.PlaceByID(ctx, placeID)
 	if err != nil {
 		return fmt.Errorf("дверь: %w", err)
 	}
-	if !found || !topicDoorDue(place) {
+	retitled := found && !place.Gone && place.DoorMessageID != 0 && place.DoorTitle != place.Meeting
+	if !retitled && (!found || !topicDoorDue(place)) {
 		return nil
 	}
 	chat, ready, err := s.doorChat(ctx, place)
 	if err != nil || !ready {
 		return err
+	}
+	if retitled {
+		return s.retext(ctx, chat, place)
 	}
 	language, err := s.language(ctx, chat.AddedBy)
 	if err != nil {

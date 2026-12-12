@@ -1,6 +1,8 @@
 package places
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -420,6 +422,144 @@ func TestRefreshPostsTopicDoorOnce(t *testing.T) {
 		t.Fatalf("sendMessage %d раз, ждали один: дверь темы — одна", sends)
 	}
 	tg.wantDoor(topic.ID, doorID, true)
+}
+
+// wait — ответ Refresh из done за 2 с; не дождались — release отпускает дверь, что держит Telegram, тест ждёт и
+// прочие вызовы others (они ещё пишут в базу теста) и падает.
+func wait(t *testing.T, done <-chan error, release func(), others ...<-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		release()
+		<-done
+		for _, other := range others {
+			<-other
+		}
+		t.Fatal("Refresh не ответил за 2 с")
+		return nil
+	}
+}
+
+// refreshing — Refresh места placeID в своей горутине; ответ — в канале.
+func (tg *telegram) refreshing(ctx context.Context, placeID string) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- tg.service.Refresh(ctx, placeID) }()
+	return done
+}
+
+func TestTopicDoorDoesNotWaitForOtherPlaces(t *testing.T) {
+	// Постановка двери одной темы (Telegram отвечает медленно) не держит Refresh другой темы: замок — по месту. Иначе
+	// после выкатки первые входы в несколько тем без двери стояли бы в одной очереди, а человек, которого ядро уже
+	// впустило, видел бы «не ответил».
+	tg := newTelegram(t)
+	_, slow := tg.topicWithMeeting("ru")
+	tg.topic(groupID, 78, "Кино")
+	quick := tg.place(groupID, 78)
+	tg.bindAs(quick.ID, "Кино")
+	arrived, release := tg.holdSends(77, nil)
+
+	slowDone := tg.refreshing(t.Context(), slow.ID)
+	select {
+	case <-arrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("дверь темы 77 не дошла до Telegram")
+	}
+	quickDone := tg.refreshing(t.Context(), quick.ID)
+	if err := wait(t, quickDone, release, slowDone); err != nil {
+		t.Fatalf("Refresh темы 78: %v", err)
+	}
+	if door := tg.reload(quick.ID); door.DoorMessageID == 0 || !door.DoorPinned || door.DoorTitle != "Кино" {
+		t.Fatalf("дверь темы 78, пока ставится дверь темы 77: %+v", door)
+	}
+	tg.wantDoor(slow.ID, 0, false)
+
+	release()
+	if err := <-slowDone; err != nil {
+		t.Fatalf("Refresh темы 77: %v", err)
+	}
+	if door := tg.reload(slow.ID); door.DoorMessageID == 0 || door.DoorMessageID == tg.reload(quick.ID).DoorMessageID {
+		t.Fatalf("дверь темы 77: %+v", door)
+	}
+}
+
+func TestTopicDoorWaitHonoursContext(t *testing.T) {
+	// Дверь темы уже ставится (Telegram медлит), второй Refresh того же места ждёт замка — но не дольше срока своего
+	// запроса: срок вышел — ошибка срока сразу, без второго sendMessage. Первая постановка доходит до конца.
+	tg := newTelegram(t)
+	_, topic := tg.topicWithMeeting("ru")
+	arrived, release := tg.holdSends(77, nil)
+
+	first := tg.refreshing(t.Context(), topic.ID)
+	select {
+	case <-arrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("дверь темы не дошла до Telegram")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	err := wait(t, tg.refreshing(ctx, topic.ID), release, first)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Refresh, чей срок вышел в ожидании замка: %v; ждали ошибку срока", err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("Refresh ждал %s при сроке 300 мс", took)
+	}
+
+	release()
+	if err := <-first; err != nil {
+		t.Fatalf("первый Refresh: %v", err)
+	}
+	sends := 0
+	for _, call := range tg.take() {
+		if strings.HasPrefix(call, "sendMessage ") {
+			sends++
+		}
+	}
+	if sends != 1 {
+		t.Fatalf("sendMessage %d раз, ждали один", sends)
+	}
+	tg.wantDoor(topic.ID, doorID, true)
+}
+
+func TestTopicDoorRetitledWhilePosting(t *testing.T) {
+	// Встречу переименовали, пока её дверь ставилась: дверь уходит с прежним названием, а Refresh после
+	// переименования ещё не видел двери в учёте и ждал замка. Под замком он перечитывает место: дверь есть, но
+	// называет не ту встречу — правка текста, а не «дверь уже есть — ничего».
+	tg := newTelegram(t)
+	_, topic := tg.topicWithMeeting("ru")
+	second := make(chan error, 1)
+	_, release := tg.holdSends(77, func() {
+		if _, err := tg.st.RetitleBinding(t.Context(), topic.ID, roomID, "Ретро"); err != nil {
+			t.Errorf("RetitleBinding: %v", err)
+		}
+		// Второй Refresh уже прочитал место без двери — он сразу у замка.
+		go func() { second <- tg.service.topicDoor(t.Context(), topic.ID) }()
+	})
+
+	first := tg.refreshing(t.Context(), topic.ID)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		release()
+	}()
+	if err := wait(t, first, release); err != nil {
+		t.Fatalf("первый Refresh: %v", err)
+	}
+	if err := wait(t, second, release); err != nil {
+		t.Fatalf("второй Refresh: %v", err)
+	}
+	want := []string{
+		sendDoor(groupID, 77, topic.ID, meetingDOTA, "Открыть Cord", ""), pin(groupID, doorID),
+		editDoor(groupID, doorID, topic.ID, "Встреча «Ретро». Кнопка ниже открывает её прямо в Telegram, на весь "+
+			"экран.", "Открыть Cord", ""),
+	}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(topic.ID, doorID, true)
+	tg.wantDoorTitle(topic.ID, "Ретро")
 }
 
 func TestRefreshTopicDoorRespectsPause(t *testing.T) {

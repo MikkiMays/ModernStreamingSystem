@@ -26,8 +26,8 @@ const callWait = 4 * time.Second
 // Учёт беседы и её двери — «прочитать, решить, записать» без замков: дверь ставится, если у места её ещё нет
 // (DoorMessageID 0), и два одновременных события одной беседы поставили бы две. Обработчик один — опрос идёт по
 // одному обновлению (poller), — и на этом держится «одна дверь на место» беседы. Дверь темы ставит API Mini App
-// (Refresh) — запросами одновременно, и её постановка идёт под замком doorLock. Два процесса службы разом (минута
-// выкатки) замок не разделяют и могут поставить две двери темы — цена принята в плане шага 3.1.
+// (Refresh) — запросами одновременно, и её постановка идёт под замком места (posting). Два процесса службы разом
+// (минута выкатки) замок не разделяют и могут поставить две двери темы — цена принята в плане шага 3.1.
 type Service struct {
 	api *botapi.Client
 	st  *store.Store
@@ -39,8 +39,8 @@ type Service struct {
 	now func() time.Time
 	// paused — паузы дверей после отказа Telegram (pause.go).
 	paused pauses
-	// doorLock — постановка двери темы (topicDoor): по одной за раз.
-	doorLock sync.Mutex
+	// posting — замки постановки двери темы по месту (topicDoor).
+	posting placeLocks
 }
 
 // New — служба мест: вызовы Bot API через api, учёт — в st. bot — сам бот из getMe: на его имени ссылки дверей, по
@@ -55,6 +55,43 @@ func New(api *botapi.Client, st *store.Store, bot botapi.User, log *slog.Logger)
 // BotUsername — имя бота (`username` из getMe), на котором служба строит ссылки: роутеру — для ссылки «Добавить Cord
 // в беседу», чтобы имя бота было в службе одно.
 func (s *Service) BotUsername() string { return s.bot.Username }
+
+// placeLocks — замки по номеру места: дверь места ставится по одной, а разные места друг друга не ждут. Ожидание —
+// не дольше срока вызывающего (запрос Mini App). Ключей столько, сколько дверей ставится сейчас. Как keyLocks API:
+// пакет places API не видит.
+type placeLocks struct {
+	mu   sync.Mutex
+	held map[string]chan struct{}
+}
+
+// lock берёт замок места placeID, ожидая, пока его отпустят, — не дольше ctx (ошибка — ctx.Err()). unlock отпускает
+// его.
+func (l *placeLocks) lock(ctx context.Context, placeID string) (unlock func(), err error) {
+	for {
+		l.mu.Lock()
+		if l.held == nil {
+			l.held = map[string]chan struct{}{}
+		}
+		busy, taken := l.held[placeID]
+		if !taken {
+			released := make(chan struct{})
+			l.held[placeID] = released
+			l.mu.Unlock()
+			return func() {
+				l.mu.Lock()
+				delete(l.held, placeID)
+				l.mu.Unlock()
+				close(released)
+			}, nil
+		}
+		l.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
 
 // call — вызов Bot API с ответом в out (nil — не нужен), не дольше s.wait.
 func (s *Service) call(ctx context.Context, method string, params, out any) error {

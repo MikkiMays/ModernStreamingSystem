@@ -586,6 +586,8 @@ type telegram struct {
 	answers         map[string]string
 	// slow — сколько sendMessage идёт до Telegram: два одновременных вызова успевают разминуться.
 	slow time.Duration
+	// onSend — зовётся с телом каждого sendMessage до ответа (holdSends); nil — нет.
+	onSend func(raw []byte)
 }
 
 // clock — часы, что идут только по команде теста.
@@ -638,10 +640,13 @@ func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
 	method := path.Base(r.URL.Path)
 	raw, _ := io.ReadAll(r.Body)
 	tg.mu.Lock()
-	slow := tg.slow
+	slow, onSend := tg.slow, tg.onSend
 	tg.mu.Unlock()
 	if method == "sendMessage" && slow > 0 {
 		time.Sleep(slow)
+	}
+	if method == "sendMessage" && onSend != nil {
+		onSend(raw)
 	}
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
@@ -686,6 +691,37 @@ func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+}
+
+// holdSends — sendMessage в тему thread Telegram держит без ответа, пока тест не позовёт release (и не дольше
+// теста); arrived — такой sendMessage пришёл. Прочие sendMessage — сразу. then — что сделать, пока ответ держится
+// (nil — ничего).
+func (tg *telegram) holdSends(thread int64, then func()) (arrived <-chan struct{}, release func()) {
+	tg.t.Helper()
+	came := make(chan struct{}, 1)
+	released := make(chan struct{})
+	release = sync.OnceFunc(func() { close(released) })
+	tg.t.Cleanup(release)
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	tg.onSend = func(raw []byte) {
+		var params struct {
+			MessageThreadID int64 `json:"message_thread_id"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		if params.MessageThreadID != thread {
+			return
+		}
+		select {
+		case came <- struct{}{}:
+		default:
+		}
+		if then != nil {
+			then()
+		}
+		<-released
+	}
+	return came, release
 }
 
 // take — вызовы Bot API с прошлого take: «метод JSON-параметров» с ключами по алфавиту.
