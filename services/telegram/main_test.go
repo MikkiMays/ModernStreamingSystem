@@ -165,9 +165,10 @@ func TestServeStopsOnCancel(t *testing.T) {
 }
 
 func TestServerTimeouts(t *testing.T) {
-	// Аудит SEC-004: тело без срока чтения держало бы соединение и память без конца (128 МиБ на службу). Сроки —
-	// заголовки 5 с, весь запрос 10 с, ответ 45 с (создание встречи — до 30 с работы с ядром), простой 60 с;
-	// заголовки — не больше 32 КиБ.
+	// Аудит SEC-004: тело без срока чтения держало бы соединение и память без конца (128 МиБ на службу); срок тела —
+	// здесь, а не у шлюза (Ruling 10). Сроки — заголовки 5 с, весь запрос 10 с, ответ 45 с (создание встречи — до 30 с
+	// работы с ядром), простой 3 минуты — дольше, чем шлюз держит соединение к службе без дела (2 минуты), иначе POST
+	// изредка уходил бы в соединение, которое служба как раз закрыла; заголовки — не больше 32 КиБ.
 	h := handler(prometheus.NewRegistry(), func() string { return "" }, noApp)
 	server := newServer(h)
 	if server.Handler == nil {
@@ -177,7 +178,7 @@ func TestServerTimeouts(t *testing.T) {
 		"ReadHeaderTimeout": {server.ReadHeaderTimeout, 5 * time.Second},
 		"ReadTimeout":       {server.ReadTimeout, 10 * time.Second},
 		"WriteTimeout":      {server.WriteTimeout, 45 * time.Second},
-		"IdleTimeout":       {server.IdleTimeout, 60 * time.Second},
+		"IdleTimeout":       {server.IdleTimeout, 3 * time.Minute},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %s, ждали %s", name, c.got, c.want)

@@ -16,8 +16,9 @@
 # ничего не меняет; SFU выключен — клиенту 5xx без петли; запрос к ядру тот же, что слал `forward_auth` (токен —
 # только в `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде. У шлюза
 # управления ещё `/api/v1/telegram/*` (шаг 3): к службе Telegram на 18400, а не к ядру, с секретом шлюза и настоящим
-# адресом, без ключа службы и актора; тело — не больше 64 КиБ и не дольше 10 с; ответ службы шлюз сжимает, как ответы
-# ядра. И запись пути (задача 3a): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; `/internal/*`
+# адресом, без ключа службы и актора; тело — не больше 64 КиБ (срок тела — у службы: недошедшее тело она рвёт за 10 с,
+# клиенту — 502; POST без тела с долгим ответом службы и следующий запрос на том же соединении проходят); ответ службы
+# шлюз сжимает, как ответы ядра. И запись пути (задача 3a): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; `/internal/*`
 # в любой записи снаружи до ядра не доходит, и выход к нему из `/api/v1/` (`..`, `%2e%2e`, `%2f`; `..;` шлюз отвергает
 # сам — 400) — тоже.
 #
@@ -503,12 +504,22 @@ else:
     # Служба Telegram (шаг 3, `@telegram_api`): `/api/v1/telegram/*` — к службе на 127.0.0.1:18400, а не к ядру. Шлюз
     # ставит свой секрет и настоящий адрес (служба верит X-Real-IP только с ним), срезает ключ службы и актора;
     # тело — не больше 64 КиБ. Заглушка службы дочитывает тело — так виден и обрыв на пределе.
+    #
+    # Срок тела — у службы, а не у шлюза (шаг 3.1, Ruling 10): `request_body read_timeout` Caddy ставит срок на всё
+    # соединение клиента и рвёт POST без тела с долгим ответом и следующие запросы на нём же. Заглушка держит срок
+    # службы (`newServer`: ReadTimeout 10 с): запрос целиком — за 10 с от начала. Тело к сроку не дошло — как у службы:
+    # обработчик (`decodeBody` входа и создания) получает ошибку чтения и отвечает `400 INVALID_REQUEST`, Go закрывает
+    # соединение. На ответ срок не действует (Go снимает срок чтения, когда тело прочитано), и `?slow=N` отвечает через
+    # N с.
+    SERVICE_READ_TIMEOUT = 10.0
     TELEGRAM = {"requests": [], "server": None}
     TELEGRAM_BIG = ('{"roomId":"r","snapshot":{"participants":[' +
                     ",".join(f'{{"id":"p{i}","name":"Участник {i}","status":"CONNECTED"}}' for i in range(60)) +
                     ']}}').encode()
 
     def telegram_handler(state, conn):
+        deadline = time.monotonic() + SERVICE_READ_TIMEOUT
+        conn.settimeout(SERVICE_READ_TIMEOUT)
         first, headers, rest = read_head(conn)
         method, target, _ = first.split(" ", 2)
         body, complete = b"", True
@@ -528,15 +539,27 @@ else:
         elif hget(headers, "Content-Length"):
             length = int(hget(headers, "Content-Length"))
             body = rest
-            while len(body) < length:  # обрыв посреди тела — запрос записан с тем, что дошло
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                body += chunk
+            expired = False
+            try:
+                while len(body) < length:  # обрыв или срок посреди тела — запрос записан с тем, что дошло
+                    conn.settimeout(max(0.001, deadline - time.monotonic()))
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    body += chunk
+            except socket.timeout:
+                expired = True
             body, complete = body[:length], len(body) >= length
         state["requests"].append({"method": method, "target": target, "headers": headers, "body": len(body)})
         if not complete:
+            if expired:
+                refusal = b'{"code":"INVALID_REQUEST"}'
+                conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\n"
+                             + f"Connection: close\r\nContent-Length: {len(refusal)}\r\n\r\n".encode() + refusal)
             return
+        conn.settimeout(None)
+        if "?slow=" in target:  # долгий ответ службы (вход: ядро до 30 с)
+            time.sleep(float(target.split("?slow=", 1)[1]))
         payload, kind = b"telegram-says-200", "text/plain"
         if target.endswith("?big=1"):  # ответ со снимком встречи — JSON в несколько КиБ
             payload, kind = TELEGRAM_BIG, "application/json"
@@ -595,18 +618,91 @@ else:
             ("клиенту 413", lambda r, tg, c: r["status"] == 413),
             ("служба не получила тело целиком", lambda r, tg, c: all(q["body"] <= 64 * 1024 for q in tg)),
         ])
-    # Тело не дошло (шаг 3.1, аудит SEC-004): клиент обещал 1 КиБ, прислал 10 байт и молчит. Шлюз ждёт тело не дольше
-    # 10 с (`request_body read_timeout`) и рвёт запрос: служба получает обрыв посреди тела (её ответа нет), клиенту —
-    # не ответ службы: Caddy 2.11 считает такого клиента ушедшим (499) и ничего не пишет — уходит пустой 200 с
-    # `Connection: close`, или обрыв.
-    telegram_case("telegram: тело не дошло — шлюз рвёт", "/api/v1/telegram/app/enter", method="POST",
-                  body=b"x" * 10, declared=1024, timeout=20.0, checks=[
-        ("ошибка клиента допустима", lambda r, tg, c: True),
-        ("за 9–13 с", lambda r, tg, c: 9.0 <= r["elapsed"] <= 13.0),
-        ("не ответ службы (пусто или обрыв)", lambda r, tg, c: r["body"] == b""),
-        ("служба получила обрыв посреди тела", lambda r, tg, c: len(tg) == 1 and tg[0]["body"] < 1024),
+    # Тело не дошло (шаг 3.1, аудит SEC-004): клиент обещал 1 КиБ, прислал 10 байт и молчит. Шлюз тело стримит, служба
+    # по своему сроку (10 с) рвёт запрос, не получив тела целиком, — клиенту отказ службы (400), не 200, не позже 13 с,
+    # а не ожидание без конца.
+    telegram_case("telegram: тело не дошло — служба рвёт по сроку, клиенту не 200", "/api/v1/telegram/app/enter",
+                  method="POST", body=b"x" * 10, declared=1024, timeout=20.0, checks=[
+        ("клиенту отказ службы (400), не 200", lambda r, tg, c: r["status"] == 400
+         and r["body"] == b'{"code":"INVALID_REQUEST"}'),
+        ("за 9–13 с — срок службы", lambda r, tg, c: 9.0 <= r["elapsed"] <= 13.0),
+        ("служба не получила тело целиком", lambda r, tg, c: len(tg) == 1 and tg[0]["body"] < 1024),
         ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
     ])
+
+    # POST без тела (`app/session`, `app/place` — `Content-Length: 0`), служба отвечает через 11 с — дольше срока тела:
+    # клиент получает ответ службы; затем второй запрос на том же соединении клиента (keep-alive браузера — edge идёт
+    # L4, соединение одно) доходит до службы. С `read_timeout` у шлюза первый получал пустой 200 на 10 с, второй —
+    # пустой 200 сразу, мимо службы.
+    def read_response(s, buf):
+        first, headers, rest = read_head_from(s, buf)
+        out = {"status": int(first.split(" ")[1]) if first.startswith("HTTP/") else 0, "headers": headers,
+               "body": b"", "error": None}
+        length = hget(headers, "Content-Length")
+        if length is not None:
+            data = recv_exact(s, int(length), rest)
+            return out | {"body": data[:int(length)]}, data[int(length):]
+        if "chunked" in (hget(headers, "Transfer-Encoding") or "").lower():
+            data, body = rest, b""
+            while True:
+                while b"\r\n" not in data:
+                    data = recv_exact(s, len(data) + 1, data)
+                size_line, _, data = data.partition(b"\r\n")
+                size = int(size_line, 16)
+                data = recv_exact(s, size + 2, data)
+                if size == 0:
+                    return out | {"body": body}, data[2:]
+                body, data = body + data[:size], data[size + 2:]
+        return out, rest
+
+    def keepalive_cases():
+        CORE["mode"], CORE["requests"], TELEGRAM["requests"] = {"status": 200}, [], []
+        listening(CORE, core_port, core_handler, True)
+        listening(TELEGRAM, 18400, telegram_handler, True)
+        time.sleep(0.05)
+        answers = []
+        try:
+            s = socket.create_connection(("127.0.0.1", gw_port), timeout=25)
+            s.settimeout(25)
+            s.sendall(f"PROXY TCP4 {CLIENT_IP} 127.0.0.1 40000 {gw_port}\r\n".encode())
+            buf = b""
+            for path in ("/api/v1/telegram/app/session?slow=11", "/api/v1/telegram/app/place"):
+                t0 = time.monotonic()
+                s.sendall((f"POST {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: cord-caddy-node-test\r\n"
+                           f"Origin: {PUBLIC_URL}\r\nAuthorization: Session x\r\nContent-Length: 0\r\n\r\n").encode())
+                r, buf = read_response(s, buf)
+                answers.append(r | {"elapsed": time.monotonic() - t0})
+            s.close()
+        except Exception as exc:  # noqa: BLE001
+            answers.append({"status": 0, "headers": [], "body": b"", "elapsed": 0.0,
+                            "error": f"{type(exc).__name__}: {exc}"})
+        time.sleep(0.2)
+        tg = list(TELEGRAM["requests"])
+        first = answers[0]
+        second = answers[1] if len(answers) > 1 else answers[0]
+        for name, r, checks in (
+            ("telegram: POST без тела, служба отвечает через 11 с — ответ службы", first, [
+                ("ответ службы 200", lambda r: r["status"] == 200 and r["body"] == b"telegram-says-200"),
+                ("не раньше 11 с — ответ, а не срок шлюза", lambda r: r["elapsed"] >= 10.9),
+                ("служба получила запрос", lambda r: len(tg) >= 1
+                 and tg[0]["target"] == "/api/v1/telegram/app/session?slow=11"),
+            ]),
+            ("telegram: следующий запрос на том же соединении — до службы", second, [
+                ("ответ службы 200", lambda r: r["status"] == 200 and r["body"] == b"telegram-says-200"),
+                ("служба получила второй запрос", lambda r: len(tg) == 2
+                 and tg[1]["target"] == "/api/v1/telegram/app/place"),
+            ])):
+            failed = [f"клиент: {r['error']}"] if r.get("error") else []
+            for desc, fn in checks:
+                try:
+                    ok = fn(r)
+                except Exception as exc:  # noqa: BLE001
+                    ok, desc = False, f"{desc} ({type(exc).__name__}: {exc})"
+                if not ok:
+                    failed.append(desc)
+            results.append((name, failed, r))
+
+    keepalive_cases()
     # Ответ службы со снимком встречи (`Admission` входа) — JSON в несколько КиБ: шлюз сжимает его, как ответы ядра
     # (`@api`), если клиент умеет; не умеет — отдаёт как есть.
     def gunzip(r):
