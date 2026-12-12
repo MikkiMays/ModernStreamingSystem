@@ -473,6 +473,8 @@ test("ruSignal: низкая доля при здоровом контроле �
   CORD_ENTRY_IP=<адрес msk> npx playwright test e2e/entry.spec.ts e2e/connect.spec.ts`. Затем последняя строка
   `insight.an_sessions` этого прогона: `asn` и `country` — этой машины (Германия), **не** `msk` (Россия). Expected:
   зелёные; адрес настоящий. Не сошлось — стоп, вход снять (шаги 3 и 2 в обратном порядке).
+  Руками: тот же `e2e/entry.spec.ts` с другой машины (не ядра) — в журнале шлюза или «Активности» пульта у нашей
+  встречи записан настоящий адрес этой машины, а не адрес `msk`.
 - [ ] **Step 5: Сторож и мониторинг.** `install -d -m 700 -o 10001 -g 10001 .local/entry`; `.local/entry.env` (600): `ENTRY_HOST`, `ENTRY_IP`, (`ENTRY_RU=on` — только после последнего раунда ворот задачи 1: предел Globalping общий с `ru-gate-probe.py`)
   `DIRECT_IP`, `ENTRY_RU=on`, `ENTRY_RU_URL=https://msk.cord.online/api/v1/blob`,
   `ENTRY_RU_CONTROL_URL=https://mirror.yandex.ru/ubuntu/ls-lR.gz`; профиль `entry` в `COMPOSE_PROFILES`; поднять

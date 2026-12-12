@@ -25,8 +25,8 @@ import {
     cd web && PLAYWRIGHT_BASE_URL=https://cord.online CORD_ENTRY_IP=157.22.241.114 CORD_ENTRY_STRICT=1 \
       npx playwright test e2e/entry.spec.ts
 
-  Без `CORD_ENTRY_IP` — пропуск. Вход ещё не отдаёт имя продукта (до выкатки) — пропуск с причиной, а с
-  `CORD_ENTRY_STRICT=1` — провал: после выкатки молчаливый пропуск спрятал бы сломанный вход. Контроль — тот же
+  Без `CORD_ENTRY_IP` — пропуск. Вход ещё не отдаёт имя продукта (до выкатки) — пропуск с причиной. С
+  `CORD_ENTRY_STRICT=1` оба случая — провал: после выкатки молчаливый пропуск спрятал бы сломанный вход. Контроль — тот же
   прогон с адресом самого ядра вместо входа (`CORD_ENTRY_IP=94.130.65.206`): прямой путь, те же проверки.
 */
 
@@ -40,8 +40,9 @@ const IDLE_MS = 3 * 60_000;
 const FILE_BYTES = 2 * 1024 * 1024;
 const FILE_NAME = 'entry-2mib.bin';
 
+// Со `STRICT` пропуска нет: без адреса или имени проверять нечего — это провал в `beforeAll`, а не «skipped».
 test.skip(
-  !ENTRY || !BASE,
+  !STRICT && (!ENTRY || !BASE),
   'нужны PLAYWRIGHT_BASE_URL и CORD_ENTRY_IP — адрес входа, через который идёт имя продукта',
 );
 test.describe.configure({ mode: 'serial' });
@@ -218,6 +219,10 @@ async function watched(browser: Browser) {
 
 test.beforeAll(async ({ browser }) => {
   test.setTimeout(60_000);
+  if (!ENTRY || !BASE)
+    throw new Error(
+      'CORD_ENTRY_STRICT=1 без PLAYWRIGHT_BASE_URL или CORD_ENTRY_IP: проверять нечего — задайте оба',
+    );
   const refused = await entryAnswers(ENTRY, NAME);
   if (refused) {
     const why = `${ENTRY}:443 не отдаёт ${NAME}: ${refused} — вход не выкачен или сломан`;
@@ -344,57 +349,6 @@ test('API и сокет через вход: capabilities, встреча на m
     `[entry] API и сокет: встреча на main, pong получен, сигналинг ${signaling()
       .map((s) => where(s.ws.url()))
       .join(', ')}; ${count} ответов имени продукта — все с ${ENTRY}:443`,
-  );
-});
-
-/** Значение строки «подпись — значение» в «Диагностике» (как в `turn-tls.spec.ts`). */
-const metric = (scope: Locator, label: string) =>
-  scope
-    .locator('.diagnostics-metric')
-    .filter({ has: scope.page().locator('dt', { hasText: new RegExp(`^${label}$`) }) })
-    .locator('dd')
-    .first();
-
-test('медиа у вошедших через вход: гость по приглашению видит камеру и слышит ведущего', async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const since = Date.now();
-  // Приглашение — не новая встреча: предел 10 в час не тратится.
-  await page.getByRole('button', { name: 'Пригласить участников', exact: true }).click();
-  const invitation = await page.getByRole('textbox', { name: 'Ссылка приглашения' }).inputValue();
-  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
-  expect(new URL(invitation).hostname).toBe(NAME);
-  guestContext = await watched(browser);
-  const guest = await guestContext.newPage();
-  await guest.goto(invitation);
-  await guest.getByLabel('Ваше имя').fill('Гость');
-  await guest.getByRole('button', { name: 'Войти во встречу' }).click();
-  await expect(guest.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 30000 });
-
-  await page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
-  await page.getByRole('button', { name: 'Включить микрофон', exact: true }).click();
-  // Кадры идут, а не один застывший: счётчик показанных растёт.
-  const camera = guest.locator('video[aria-label="Камера: Вход"]');
-  await expect
-    .poll(() => camera.evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 30000 })
-    .toBeGreaterThan(0);
-  const frames = () => camera.evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames);
-  const shown = await frames();
-  await expect.poll(frames, { timeout: 20000 }).toBeGreaterThan(shown + 30);
-  await expect.poll(() => guest.locator('audio').count(), { timeout: 15000 }).toBeGreaterThan(0);
-
-  // Путь медиа — свой, мимо входа (адрес SFU ядра или `turn-de`); здесь он только называется.
-  await guest.getByRole('button', { name: 'Настройки и действия' }).click();
-  await guest.getByRole('menuitem', { name: /^Диагностика/ }).click();
-  const dialog = guest.getByRole('dialog', { name: 'Диагностика' });
-  await expect(metric(dialog, 'Путь медиа')).not.toHaveText(/^$|Путь не определён/, { timeout: 15000 });
-  const path = (await metric(dialog, 'Путь медиа').innerText()).trim();
-  await guest.keyboard.press('Escape');
-
-  const count = await allThroughEntry(since);
-  console.log(
-    `[entry] медиа: гость видит камеру ведущего (кадры растут) и получает звук; путь медиа у гостя — «${path}»; ${count} ответов имени продукта у обоих — все с ${ENTRY}:443`,
   );
 });
 
@@ -529,5 +483,57 @@ test('простой через вход: сокет событий через 3
   const count = await allThroughEntry(idleFrom);
   console.log(
     `[entry] простой ${IDLE_MS / 1000} с: сокет приложения без переподключения, тихий сокет отправил 0 кадров и принял ${silentDuringIdle} за простой, событие дошло обоим; ${count} ответов имени продукта — все с ${ENTRY}:443`,
+  );
+});
+
+/** Значение строки «подпись — значение» в «Диагностике» (как в `turn-tls.spec.ts`). */
+const metric = (scope: Locator, label: string) =>
+  scope
+    .locator('.diagnostics-metric')
+    .filter({ has: scope.page().locator('dt', { hasText: new RegExp(`^${label}$`) }) })
+    .locator('dd')
+    .first();
+
+test('медиа у вошедших через вход: гость по приглашению видит камеру и слышит ведущего', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const since = Date.now();
+  // Последним: провал медиа гостя не должен заслонять загрузку и простой. Приглашение — не новая встреча: предел 10
+  // в час не тратится.
+  await page.getByRole('button', { name: 'Пригласить участников', exact: true }).click();
+  const invitation = await page.getByRole('textbox', { name: 'Ссылка приглашения' }).inputValue();
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  expect(new URL(invitation).hostname).toBe(NAME);
+  guestContext = await watched(browser);
+  const guest = await guestContext.newPage();
+  await guest.goto(invitation);
+  await guest.getByLabel('Ваше имя').fill('Гость');
+  await guest.getByRole('button', { name: 'Войти во встречу' }).click();
+  await expect(guest.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 30000 });
+
+  await page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
+  await page.getByRole('button', { name: 'Включить микрофон', exact: true }).click();
+  // Кадры идут, а не один застывший: счётчик показанных растёт.
+  const camera = guest.locator('video[aria-label="Камера: Вход"]');
+  await expect
+    .poll(() => camera.evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 30000 })
+    .toBeGreaterThan(0);
+  const frames = () => camera.evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames);
+  const shown = await frames();
+  await expect.poll(frames, { timeout: 20000 }).toBeGreaterThan(shown + 30);
+  await expect.poll(() => guest.locator('audio').count(), { timeout: 15000 }).toBeGreaterThan(0);
+
+  // Путь медиа — свой, мимо входа (адрес SFU ядра или `turn-de`); здесь он только называется.
+  await guest.getByRole('button', { name: 'Настройки и действия' }).click();
+  await guest.getByRole('menuitem', { name: /^Диагностика/ }).click();
+  const dialog = guest.getByRole('dialog', { name: 'Диагностика' });
+  await expect(metric(dialog, 'Путь медиа')).not.toHaveText(/^$|Путь не определён/, { timeout: 15000 });
+  const path = (await metric(dialog, 'Путь медиа').innerText()).trim();
+  await guest.keyboard.press('Escape');
+
+  const count = await allThroughEntry(since);
+  console.log(
+    `[entry] медиа: гость видит камеру ведущего (кадры растут) и получает звук; путь медиа у гостя — «${path}»; ${count} ответов имени продукта у обоих — все с ${ENTRY}:443`,
   );
 });

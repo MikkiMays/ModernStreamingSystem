@@ -17,8 +17,15 @@ const standArgs =
   Продукт через российский вход без смены DNS (`docs/architecture/russian-entry-msk.md` §10.3, `e2e/entry.spec.ts`):
   имя продукта на 443 браузер этого прогона ищет по адресу входа, остальные имена — как всегда. Сертификат обязан
   быть настоящим: вход пропускает TLS насквозь, и чужой сертификат здесь — дефект, а не помеха проверке.
+  Переменная — для `e2e/entry.spec.ts`: правило действует на весь прогон, и любой сценарий, запущенный вместе с ним,
+  тоже пойдёт через вход (со своими встречами). `CORD_ENTRY_STRICT=1` (прогон после выкатки) без адреса входа или
+  имени продукта — ошибка: иначе сценарий входа тихо стал бы «skipped».
 */
 const entryIp = process.env.CORD_ENTRY_IP;
+if (process.env.CORD_ENTRY_STRICT === '1' && (!entryIp || !deployedUrl))
+  throw new Error(
+    'CORD_ENTRY_STRICT=1 требует CORD_ENTRY_IP и PLAYWRIGHT_BASE_URL: без них проверять нечего',
+  );
 if (entryIp && !isIPv4(entryIp)) throw new Error('CORD_ENTRY_IP — IPv4-адрес входа, например 157.22.241.114');
 if (entryIp && standDev)
   throw new Error('CORD_ENTRY_IP и CORD_STAND_DEV ведут одно имя в разные места: задайте одно');
