@@ -2,9 +2,17 @@ fastapi==0.141.1
 uvicorn==0.52.4
 httpx==0.28.1
 yandex-music[async]==3.0.0
-cryptography==46.0.5
+cryptography==51.0.1
 yt-dlp==2026.8.19
 deno==2.9.7
 yt-dlp-ejs==0.8.0
 pycryptodomex==3.23.0
 socksio==1.0.0
+# Нижние границы транзитивных зависимостей — аудит 12.12.2026 (osv)
+aiohttp>=3.14.4
+urllib3>=2.8.0
+certifi>=2026.10.18
+multidict>=6.9.1
+requests>=2.33.0
+anyio>=4.14.2
+idna>=3.15
