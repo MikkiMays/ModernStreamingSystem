@@ -80,25 +80,12 @@ export function MeetingHeader({
   const startedAt = ended ? null : readStartedAt(snapshot);
   const duration = useDuration(meeting, startedAt, !ended);
 
-  const favorites = useFavorites();
-  const membership = useFavoriteMembership();
-  const limit = useFavoritesLimit();
-  const isFavorite = !!favorites.data?.some((f) => f.roomId === meeting.admission.roomId);
-  // Предел избранного (П3): звезда «добавить» на десятой комнате неактивна и говорит почему —
-  // теми же словами, что и отказ ядра, если до него всё же дойдёт.
-  const full = !isFavorite && (favorites.data?.length ?? 0) >= limit;
-  const [saving, setSaving] = useState(false);
-  const toggleFavorite = async () => {
-    setSaving(true);
-    try {
-      if (isFavorite) await membership.remove(meeting.admission.roomId);
-      else await membership.save(meeting.admission);
-    } catch (error) {
-      meeting.media.report(error);
-    } finally {
-      setSaving(false);
-    }
-  };
+  /*
+    Встреча беседы Telegram (шаг 3, решение 14): ни кода, ни приглашения, ни звезды. Код и ссылка у неё не
+    пускают (ядро отвечает `TELEGRAM_ONLY` или как на неверный код), избранного у неё нет, а профиля устройства,
+    по которому живёт избранное, в Mini App нет вовсе. Гостевые пропуска — шаг 4.
+  */
+  const shared = !meeting.telegram;
 
   return (
     <header className="meeting-header">
@@ -125,14 +112,16 @@ export function MeetingHeader({
             )}
           </div>
           <div className="meeting-header__meta">
-            <button
-              type="button"
-              className="meeting-header__code"
-              aria-label={t(($) => $.meeting.header.code)}
-              onClick={onInvite}
-            >
-              {snapshot.code ? formatCode(snapshot.code) : t(($) => $.meeting.header.invite)}
-            </button>
+            {shared && (
+              <button
+                type="button"
+                className="meeting-header__code"
+                aria-label={t(($) => $.meeting.header.code)}
+                onClick={onInvite}
+              >
+                {snapshot.code ? formatCode(snapshot.code) : t(($) => $.meeting.header.invite)}
+              </button>
+            )}
             {duration !== null && (
               <span
                 className="meeting-header__clock"
@@ -178,33 +167,65 @@ export function MeetingHeader({
             </button>
           </div>
         )}
-        {/* На пределе кнопка не `disabled`, а `aria-disabled`: выключенная теряет фокус и подсказку,
-            а здесь подсказка и есть ответ на вопрос «почему не добавляется». */}
-        <IconButton
-          label={
-            full
-              ? t(($) => $.meeting.header.full, { count: limit })
-              : isFavorite
-                ? t(($) => $.meeting.header.unsave)
-                : t(($) => $.meeting.header.save)
-          }
-          pressed={isFavorite}
-          className="meeting-header__favorite"
-          aria-disabled={full || undefined}
-          disabled={saving || !self || self.status === 'WAITING'}
-          onClick={() => {
-            if (!full) void toggleFavorite();
-          }}
-        >
-          <Star size={20} fill={isFavorite ? 'currentColor' : 'none'} />
-        </IconButton>
-        <IconButton label={t(($) => $.meeting.header.inviteAll)} onClick={onInvite}>
-          <Link size={20} />
-        </IconButton>
+        {shared && <FavoriteStar meeting={meeting} waiting={!self || self.status === 'WAITING'} />}
+        {shared && (
+          <IconButton label={t(($) => $.meeting.header.inviteAll)} onClick={onInvite}>
+            <Link size={20} />
+          </IconButton>
+        )}
         {/* Поддержка — гарнитурой рядом с избранным и ссылкой (R37, T36): ответы и обращение окном,
             разговор не прерывается. */}
         <HelpButton onDiagnostics={onDiagnostics} />
       </div>
     </header>
+  );
+}
+
+/**
+ * Звезда избранного. Отдельно от шапки: избранное спрашивается (и профиль устройства заводится) только там, где
+ * звезда есть, — у встречи беседы Telegram её нет.
+ */
+function FavoriteStar({ meeting, waiting }: { meeting: Meeting; waiting: boolean }) {
+  const { t } = useTranslation();
+  const favorites = useFavorites();
+  const membership = useFavoriteMembership();
+  const limit = useFavoritesLimit();
+  const isFavorite = !!favorites.data?.some((f) => f.roomId === meeting.admission.roomId);
+  // Предел избранного (П3): звезда «добавить» на десятой комнате неактивна и говорит почему —
+  // теми же словами, что и отказ ядра, если до него всё же дойдёт.
+  const full = !isFavorite && (favorites.data?.length ?? 0) >= limit;
+  const [saving, setSaving] = useState(false);
+  const toggleFavorite = async () => {
+    setSaving(true);
+    try {
+      if (isFavorite) await membership.remove(meeting.admission.roomId);
+      else await membership.save(meeting.admission);
+    } catch (error) {
+      meeting.media.report(error);
+    } finally {
+      setSaving(false);
+    }
+  };
+  // На пределе кнопка не `disabled`, а `aria-disabled`: выключенная теряет фокус и подсказку, а здесь подсказка
+  // и есть ответ на вопрос «почему не добавляется».
+  return (
+    <IconButton
+      label={
+        full
+          ? t(($) => $.meeting.header.full, { count: limit })
+          : isFavorite
+            ? t(($) => $.meeting.header.unsave)
+            : t(($) => $.meeting.header.save)
+      }
+      pressed={isFavorite}
+      className="meeting-header__favorite"
+      aria-disabled={full || undefined}
+      disabled={saving || waiting}
+      onClick={() => {
+        if (!full) void toggleFavorite();
+      }}
+    >
+      <Star size={20} fill={isFavorite ? 'currentColor' : 'none'} />
+    </IconButton>
   );
 }

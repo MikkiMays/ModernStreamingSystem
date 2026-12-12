@@ -1,6 +1,13 @@
 import { beforeEach, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
-import { alreadyInMeeting, entryHeaders, PROFILE_KEY, profileSecret } from './identity';
+import {
+  alreadyInMeeting,
+  entryHeaders,
+  forgoDeviceProfile,
+  optionalProfile,
+  PROFILE_KEY,
+  profileSecret,
+} from './identity';
 
 beforeEach(() => localStorage.clear());
 
@@ -39,4 +46,19 @@ it('отказ «вы уже во встрече» узнаётся по код�
   expect(alreadyInMeeting(new ApiError(409, 'ALREADY_IN_MEETING', 'Вы уже во встрече'))).toBeNull();
   expect(alreadyInMeeting(new Error('сеть'))).toBeNull();
   expect(alreadyInMeeting(undefined)).toBeNull();
+});
+
+/*
+  Mini App Telegram (шаг 3): у человека беседы нет профиля устройства — он входит личностью через службу.
+  Необязательные заголовки (аналитика, счёт ошибок) без профиля обходятся, и он не заводится вовсе.
+*/
+it('без профиля устройства необязательный профиль пуст и в хранилище ничего не появляется', () => {
+  forgoDeviceProfile();
+  try {
+    expect(optionalProfile()).toBeUndefined();
+    expect(localStorage.getItem(PROFILE_KEY)).toBeNull();
+  } finally {
+    forgoDeviceProfile(false);
+  }
+  expect(optionalProfile()).toBe(profileSecret());
 });

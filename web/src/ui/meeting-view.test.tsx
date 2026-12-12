@@ -4,7 +4,7 @@ import type { Meeting } from '../core/meeting';
 import { Store } from '../core/store';
 import { t } from '../i18n';
 import type { MusicPlayerState } from '../media/music-player';
-import { ControlNotice, MediaUnlock } from './MeetingView';
+import { ControlNotice, MediaUnlock, MeetingEnded } from './MeetingView';
 
 afterEach(cleanup);
 
@@ -124,5 +124,37 @@ describe('строка удержания над сценой', () => {
       />,
     );
     expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+/*
+  Конец встречи. В вебе — «На главную»: оттуда «Недавние» возвращают через `RoomApi.rejoin` с профилем. У встречи
+  беседы Telegram (шаг 3) главной нет, а вернуться можно только через службу — «Вернуться во встречу» (её вход
+  и есть возврат) и «Закрыть» вместо «На главную».
+*/
+describe('конец встречи', () => {
+  it('в вебе — «На главную» и история', () => {
+    const home = vi.fn();
+    const history = vi.fn();
+    render(<MeetingEnded reason="Вы вышли из встречи" onHome={home} onHistory={history} />);
+    expect(screen.getByRole('heading', { name: 'Вы вышли из встречи' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: t(($) => $.meeting.view.home) }));
+    expect(home).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: t(($) => $.meeting.view.return) })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t(($) => $.meeting.view.history) }));
+    expect(history).toHaveBeenCalledOnce();
+  });
+
+  it('встреча беседы Telegram — «Вернуться во встречу» через Mini App и «Закрыть»', () => {
+    const home = vi.fn();
+    const back = vi.fn();
+    render(
+      <MeetingEnded reason="Доступ к встрече завершён" onHome={home} onHistory={vi.fn()} onReturn={back} />,
+    );
+    expect(screen.queryByRole('button', { name: t(($) => $.meeting.view.home) })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t(($) => $.meeting.view.return) }));
+    expect(back).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: t(($) => $.common.close) }));
+    expect(home).toHaveBeenCalledOnce();
   });
 });

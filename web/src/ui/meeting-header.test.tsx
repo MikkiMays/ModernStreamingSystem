@@ -194,3 +194,18 @@ it('свой показ идёт — «Вы показываете экран» 
   fireEvent.click(screen.getByRole('button', { name: 'Остановить показ' }));
   expect(stopScreen).toHaveBeenCalledOnce();
 });
+
+/*
+  Встреча беседы Telegram (шаг 3, решение 14): код и ссылка-приглашение у неё не работают (ядро отвечает
+  `TELEGRAM_ONLY` или как на неверный код), избранного у неё нет, а профиля устройства в Mini App нет вовсе.
+  Поэтому в шапке ни кода, ни «Пригласить», ни звезды — и избранное не спрашивается.
+*/
+it('встреча беседы Telegram: без кода, приглашения и звезды; избранное не спрашивается', () => {
+  show(Object.assign(fakeMeeting(), { telegram: true }) as Meeting);
+  expect(screen.getByRole('heading', { name: 'Планёрка' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Код встречи' })).toBeNull();
+  expect(screen.queryByRole('button', { name: t(($) => $.meeting.header.inviteAll) })).toBeNull();
+  expect(screen.queryByRole('button', { name: t(($) => $.meeting.header.save) })).toBeNull();
+  expect(favoriteApi.list).not.toHaveBeenCalled();
+  expect(localStorage.getItem('cord:profile:v1')).toBeNull();
+});

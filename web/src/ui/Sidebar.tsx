@@ -286,9 +286,12 @@ export function Sidebar({
           <Tab value="services">{t(($) => $.sidebar.services)}</Tab>
         </TabList>
         <TabPanel value="people" className="panel-body people-panel">
-          <Button variant="secondary" full icon={<UserPlus />} onClick={onInvite}>
-            {t(($) => $.sidebar.invite)}
-          </Button>
+          {/* Встреча беседы Telegram: приглашение по коду и ссылке её не открывает (решение 14 шага 3). */}
+          {!meeting.telegram && (
+            <Button variant="secondary" full icon={<UserPlus />} onClick={onInvite}>
+              {t(($) => $.sidebar.invite)}
+            </Button>
+          )}
           <input
             type="search"
             className="people-search"

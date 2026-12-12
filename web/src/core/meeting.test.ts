@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Meeting } from './meeting';
 import { maintenance, noteCapabilities, watchMaintenance } from './maintenance';
 import { MUSIC_GAP_MS } from './music-feed';
+import { savePreferences } from './preferences';
+import { forgoDeviceProfile } from './identity';
+import { flush } from './insight';
 import type { Admission, Snapshot } from '../api/types';
 vi.mock('../media/session', async () => {
   const { Store } = await import('./store');
@@ -1132,5 +1135,65 @@ describe('музыка встречи', () => {
 
   it('dispose без конца встречи — то же самое', async () => {
     await endsWithoutRestoringBot(() => meeting.dispose());
+  });
+});
+
+/*
+  Встреча беседы Telegram (шаг 3): человек вошёл личностью через службу, профиля устройства у него нет.
+  Встреча не пишет «недавние» (они по профилю и возвращали бы через `RoomApi.rejoin` с ним), не шлёт картинку
+  из настроек устройства (фото Telegram — шаг 5); вернуться — только через службу (`rejoin` из Mini App).
+*/
+describe('встреча беседы Telegram', () => {
+  const admission = () =>
+    ({ roomId: 'room', participantId: 'guest', credential: 'guest.secret', snapshot }) as Admission;
+  const commands = () =>
+    (meeting.control.command as ReturnType<typeof vi.fn>).mock.calls.map(
+      ([command]) => (command as { type: string }).type,
+    );
+  const touchesProfile = () =>
+    fetchMock.mock.calls.some(([, init]) =>
+      Object.keys(((init as RequestInit | undefined)?.headers ?? {}) as Record<string, string>).includes(
+        'X-Cord-Profile',
+      ),
+    );
+  beforeEach(() => {
+    localStorage.clear();
+    savePreferences({ avatar: 'data:image/png;base64,AAAA' });
+    snapshot = { ...snapshot, participants: [person('guest', 'CONNECTED')] };
+  });
+  afterEach(() => forgoDeviceProfile(false));
+
+  it('без недавних, без профиля устройства и без картинки из настроек; вернуться — через службу', async () => {
+    // Страница Mini App обходится без профиля устройства (`telegram/reports.ts`) — и аналитика встречи тоже.
+    forgoDeviceProfile();
+    const rejoin = vi.fn(async () => admission());
+    meeting.dispose();
+    meeting = new Meeting(admission(), { micOn: false, cameraOn: false }, { mode: 'telegram', rejoin });
+    expect(meeting.telegram).toBe(true);
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(100);
+    await meeting.command('message.send', 'привет');
+    await meeting.leave();
+    await flush();
+
+    expect(commands()).not.toContain('profile.avatar');
+    expect(sessionStorage.getItem('cord:session:room')).toBeNull();
+    expect(localStorage.getItem('cord:recent:v1')).toBeNull();
+    expect(localStorage.getItem('cord:profile:v1')).toBeNull();
+    expect(touchesProfile()).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/rejoin'))).toBe(false);
+
+    await expect(meeting.context?.rejoin()).resolves.toMatchObject({ roomId: 'room' });
+    expect(rejoin).toHaveBeenCalledOnce();
+  });
+
+  it('обычная встреча — как прежде: недавние и картинка из настроек', async () => {
+    expect(meeting.telegram).toBe(false);
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(100);
+    await meeting.command('message.send', 'привет');
+    expect(commands()).toContain('profile.avatar');
+    expect(sessionStorage.getItem('cord:session:room')).not.toBeNull();
+    expect(localStorage.getItem('cord:recent:v1')).not.toBeNull();
   });
 });

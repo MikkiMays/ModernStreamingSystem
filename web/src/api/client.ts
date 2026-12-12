@@ -8,7 +8,7 @@ import type {
   PokerGame,
   Snapshot,
 } from './types';
-import { entryHeaders, profileSecret } from '../core/identity';
+import { entryHeaders, optionalProfile } from '../core/identity';
 import { clientHeaders } from '../core/client-kind';
 import { prepareProof, takeProof, type ProofAction } from '../core/proof';
 import { noteError, type SupportReceipt, type SupportTicket } from '../core/support';
@@ -175,14 +175,16 @@ export async function request<T>(path: string, init: RequestInit = {}, credentia
  */
 export async function sendFailures(errors: readonly FailureCount[], keepalive: boolean): Promise<boolean> {
   try {
+    const profile = optionalProfile();
     const response = await fetch('/api/v1/client-errors', {
       method: 'POST',
       keepalive,
       body: JSON.stringify({ errors }),
-      // Профиль и тип клиента — чтобы ядро сосчитало «ошибок на сессию» (R210): только число.
+      // Профиль и тип клиента — чтобы ядро сосчитало «ошибок на сессию» (R210): только число. В Mini App
+      // Telegram профиля устройства нет (шаг 3) — счёт уходит без него.
       headers: {
         'Content-Type': 'application/json',
-        'X-Cord-Profile': profileSecret(),
+        ...(profile ? { 'X-Cord-Profile': profile } : {}),
         ...clientHeaders(),
         ...(bearer ? { 'X-Cord-Session': bearer } : {}),
       },

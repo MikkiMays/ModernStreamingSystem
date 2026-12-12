@@ -26,7 +26,11 @@
   padding-top: var(--cord-inset-top);
 }
 
-/* Экраны вне встречи: «скоро» (пока встреч бесед нет) и «откройте из Telegram». */
+/*
+  Экраны вне встречи (шаг 3): место беседы без встречи (создать / подождать админа), «откройте из беседы»,
+  отказы службы, «вы уже в другой встрече» и «откройте из Telegram» вне его. Один облик на все: знак Cord,
+  по центру — знак экрана, заголовок, пояснение, действия.
+*/
 .tg-screen {
   min-height: var(--tg-viewport-stable-height, 100dvh);
   display: grid;
@@ -49,11 +53,60 @@
   gap: var(--space-3);
   text-align: center;
 }
+/* Значок отказа — в тихом круге: экран объясняет, а не пугает. */
+.tg-screen__icon {
+  display: grid;
+  place-items: center;
+  width: var(--control-touch);
+  height: var(--control-touch);
+  margin-bottom: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+/*
+  Место беседы — как его рисует сам Telegram: кружок с первой буквой цветом кнопок клиента (тема Telegram,
+  `theme.ts`, — с проверкой контраста текста на нём). Под ним — имя места и, у темы, беседа.
+*/
+.tg-place {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-0-5);
+  max-width: 100%;
+  margin-bottom: var(--space-1);
+}
+.tg-place__mark {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: 28px;
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.tg-place__name {
+  max-width: 100%;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+.tg-place__chat {
+  max-width: 100%;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
 .tg-screen__card h1 {
   margin: 0;
   font-size: var(--text-lg);
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-tight);
+  overflow-wrap: anywhere;
 }
 .tg-screen__card p {
   margin: 0;
@@ -66,4 +119,10 @@
   display: grid;
   gap: var(--space-2);
   margin-top: var(--space-4);
+}
+/* Создание встречи: поле названия и кнопка — по ширине карточки, подпись поля — у его левого края. */
+.tg-form {
+  display: grid;
+  gap: var(--space-4);
+  text-align: start;
 }

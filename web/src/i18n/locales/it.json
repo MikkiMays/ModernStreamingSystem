@@ -630,6 +630,7 @@
       "thanks": "Grazie per la conversazione.",
       "retention": "Messaggi e file restano disponibili fino alla scadenza del periodo di conservazione.",
       "home": "Torna alla Home",
+      "return": "Torna alla riunione",
       "history": "Apri la cronologia",
       "waitingTitle": "L'host ti farà entrare a breve",
       "waitingSettle": "Mettiti comodo.",
@@ -3239,14 +3240,49 @@
     }
   },
   "telegram": {
-    "soon": {
-      "title": "Cord su Telegram",
-      "body": "Presto qui ci saranno le riunioni delle tue chat."
-    },
     "outside": {
       "title": "Apri la riunione da Telegram",
       "body": "Questa pagina si apre con il pulsante «Apri la riunione» nella chat a cui è collegata la riunione.",
       "home": "Apri Cord"
+    },
+    "entering": "Apertura della riunione",
+    "lobby": {
+      "title": "Apri Cord da una chat",
+      "body": "Le riunioni vivono nelle chat: apri Cord con il pulsante in una chat o in un argomento e la riunione si aprirà qui."
+    },
+    "create": {
+      "titleChat": "La chat «{{name}}» non ha ancora una riunione",
+      "titleTopic": "L’argomento «{{name}}» non ha ancora una riunione",
+      "body": "I membri della chat entreranno con lo stesso pulsante che hai usato tu.",
+      "field": "Nome della riunione",
+      "submit": "Crea riunione"
+    },
+    "empty": {
+      "title": "Ancora nessuna riunione",
+      "body": "La crea un amministratore della chat.",
+      "refresh": "Controlla di nuovo"
+    },
+    "elsewhere": {
+      "body": "Puoi essere in una sola riunione alla volta."
+    },
+    "refused": {
+      "TG_INIT_DATA": "Accesso non confermato",
+      "TG_SESSION": "Sessione terminata",
+      "TG_NOT_MEMBER": "Solo per i membri della chat",
+      "TG_NOT_ADMIN": "Servono i diritti di amministratore",
+      "TG_PLACE_UNKNOWN": "Chat non trovata",
+      "TG_PLACE_GONE": "Chat non disponibile",
+      "TG_NO_MEETING": "La riunione non c’è più",
+      "TG_MEETING_GONE": "La riunione è stata eliminata",
+      "TG_ALREADY_BOUND": "La riunione esiste già",
+      "TG_RATE_LIMIT": "Troppi tentativi",
+      "TG_OFF": "Cord su Telegram non risponde",
+      "failed": "Impossibile entrare nella riunione"
+    },
+    "actions": {
+      "retry": "Riprova",
+      "refresh": "Aggiorna",
+      "enter": "Partecipa alla riunione"
     }
   },
   "maintenance": {
@@ -3445,6 +3481,17 @@
     "SUPPORT_RATE": "Dalla tua rete sono già arrivate diverse richieste. Riprova tra un'ora",
     "SUPPORT_TEXT": "Descrivi cosa è successo — almeno con una frase",
     "TELEGRAM_ONLY": "Questa riunione si apre da una chat di Telegram",
+    "TG_ALREADY_BOUND": "Questa chat ha già una riunione",
+    "TG_INIT_DATA": "Telegram non ha confermato l’accesso. Riapri Cord dalla chat",
+    "TG_MEETING_GONE": "La riunione della chat non esiste più",
+    "TG_NOT_ADMIN": "Può farlo solo un amministratore della chat",
+    "TG_NOT_MEMBER": "Questa riunione è solo per i membri di questa chat",
+    "TG_NO_MEETING": "Ancora nessuna riunione. La crea un amministratore della chat",
+    "TG_OFF": "Cord su Telegram non è disponibile ora. Riprova più tardi",
+    "TG_PLACE_GONE": "Cord non è più in questa chat o argomento",
+    "TG_PLACE_UNKNOWN": "Cord non conosce questa chat. Apri Cord con il pulsante nella chat",
+    "TG_RATE_LIMIT": "Troppo spesso. Riprova tra poco",
+    "TG_SESSION": "La tua sessione di Cord su Telegram è terminata. Riapri Cord dalla chat",
     "TITLE_INVALID": "Inserisci il nome della riunione",
     "UNKNOWN_COMMAND": "Il server non riconosce questa azione. Ricarica la pagina",
     "UPLOAD_BUSY": "Attendi la fine del caricamento in corso",

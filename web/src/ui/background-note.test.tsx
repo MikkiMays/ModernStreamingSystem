@@ -80,6 +80,20 @@ describe('честная подсказка о фоне', () => {
     expect(screen.getByRole('button', { name: 'Скопировать ссылку' })).toBeTruthy();
   });
 
+  /*
+    Встреча беседы (шаг 3): ссылки на неё нет — приглашение не пускает (`TELEGRAM_ONLY`), а адрес Mini App несёт
+    в хэше `initData`, который в чужих руках час открывает Cord от имени человека. Подсказка остаётся, кнопки нет.
+  */
+  it('встреча беседы Telegram: подсказка без кнопки ссылки', () => {
+    const { meeting } = fakeMeeting({ ...ANDROID, telegram: true });
+    Object.assign(meeting, { telegram: true });
+    render(<BackgroundNote meeting={meeting} />);
+    act(() => vi.advanceTimersByTime(ADVICE_DELAY_MS));
+    expect(screen.getByRole('note').textContent).toBe('В фоне разговор держит только браузер');
+    expect(screen.queryByRole('button', { name: 'Скопировать ссылку' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Скрыть подсказку' })).toBeTruthy();
+  });
+
   it('по возвращении: когда телефон глушил микрофон — с и до', () => {
     const { meeting, media } = fakeMeeting(ANDROID);
     render(<BackgroundNote meeting={meeting} />);

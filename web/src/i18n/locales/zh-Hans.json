@@ -628,6 +628,7 @@
       "thanks": "感谢这次交流。",
       "retention": "消息和文件在保存期结束前均可查看。",
       "home": "返回首页",
+      "return": "返回会议",
       "history": "打开记录",
       "waitingTitle": "主持人很快会让你进入",
       "waitingSettle": "请稍候片刻。",
@@ -3171,14 +3172,49 @@
     }
   },
   "telegram": {
-    "soon": {
-      "title": "Telegram 中的 Cord",
-      "body": "你的群聊会议很快就会出现在这里。"
-    },
     "outside": {
       "title": "请从 Telegram 打开会议",
       "body": "此页面需要通过会议所关联群聊中的“打开会议”按钮打开。",
       "home": "打开 Cord"
+    },
+    "entering": "正在打开会议",
+    "lobby": {
+      "title": "请从群聊打开 Cord",
+      "body": "会议在群聊里：用群聊或话题中的按钮打开 Cord，会议就会在这里打开。"
+    },
+    "create": {
+      "titleChat": "群聊“{{name}}”还没有会议",
+      "titleTopic": "话题“{{name}}”还没有会议",
+      "body": "群聊成员将通过你刚才使用的同一个按钮加入。",
+      "field": "会议名称",
+      "submit": "创建会议"
+    },
+    "empty": {
+      "title": "还没有会议",
+      "body": "会议由群聊管理员创建。",
+      "refresh": "再次检查"
+    },
+    "elsewhere": {
+      "body": "你同一时间只能在一个会议中。"
+    },
+    "refused": {
+      "TG_INIT_DATA": "登录未确认",
+      "TG_SESSION": "会话已结束",
+      "TG_NOT_MEMBER": "仅限群聊成员",
+      "TG_NOT_ADMIN": "需要管理员权限",
+      "TG_PLACE_UNKNOWN": "未找到群聊",
+      "TG_PLACE_GONE": "群聊不可用",
+      "TG_NO_MEETING": "会议已不存在",
+      "TG_MEETING_GONE": "会议已被删除",
+      "TG_ALREADY_BOUND": "会议已创建",
+      "TG_RATE_LIMIT": "尝试次数过多",
+      "TG_OFF": "Telegram 中的 Cord 没有响应",
+      "failed": "无法加入会议"
+    },
+    "actions": {
+      "retry": "重试",
+      "refresh": "刷新",
+      "enter": "加入会议"
     }
   },
   "maintenance": {
@@ -3377,6 +3413,17 @@
     "SUPPORT_RATE": "你的网络已经提交了多条反馈。请一小时后再试",
     "SUPPORT_TEXT": "请描述发生了什么——至少写一句话",
     "TELEGRAM_ONLY": "此会议需从 Telegram 群聊中打开",
+    "TG_ALREADY_BOUND": "此群聊已有会议",
+    "TG_INIT_DATA": "Telegram 未确认登录。请从群聊重新打开 Cord",
+    "TG_MEETING_GONE": "群聊的会议已不存在",
+    "TG_NOT_ADMIN": "只有群聊管理员可以执行此操作",
+    "TG_NOT_MEMBER": "此会议仅限本群聊成员",
+    "TG_NO_MEETING": "还没有会议。会议由群聊管理员创建",
+    "TG_OFF": "Telegram 中的 Cord 暂时不可用。请稍后再试",
+    "TG_PLACE_GONE": "Cord 已不在此群聊或话题中",
+    "TG_PLACE_UNKNOWN": "Cord 不认识这个群聊。请用群聊中的按钮打开 Cord",
+    "TG_RATE_LIMIT": "太频繁了。请稍后再试",
+    "TG_SESSION": "你在 Telegram 中的 Cord 会话已结束。请从群聊重新打开 Cord",
     "TITLE_INVALID": "请输入会议名称",
     "UNKNOWN_COMMAND": "服务器不认识此操作。请刷新页面",
     "UPLOAD_BUSY": "请等待当前上传完成",

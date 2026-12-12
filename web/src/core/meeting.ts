@@ -51,6 +51,21 @@ const CLOCK_SAMPLES = 32;
 /** Скачок своих часов (сон, синхронизация времени), после которого прежние замеры неверны. */
 const CLOCK_JUMP = 1000;
 
+/**
+ * Встреча беседы Telegram (Mini App, шаг 3): человек вошёл личностью через службу Telegram, профиля устройства
+ * у него нет. Поэтому встреча не пишет «недавние» (они — по профилю и возвращали бы через `RoomApi.rejoin` с
+ * ним), не шлёт картинку из настроек устройства (фото из Telegram — шаг 5), а экран встречи прячет избранное и
+ * приглашения по коду и ссылке: у встречи беседы их нет (ядро отвечает `TELEGRAM_ONLY` или как на неверный код).
+ */
+export interface TelegramMeeting {
+  mode: 'telegram';
+  /**
+   * Вернуться тем же человеком (после обрыва, конца встречи): новый пропуск от службы (`app/enter`), а не
+   * `RoomApi.rejoin` с профилем. `leave` — встреча, из которой ядро выведет («Выйти оттуда и войти сюда»).
+   */
+  rejoin: (leave?: string) => Promise<Admission>;
+}
+
 export class Meeting {
   /** Когда встреча открыта на этой странице — для длительности участия в аналитике (R239). */
   private readonly openedAt = performance.now();
@@ -157,6 +172,8 @@ export class Meeting {
   private viewTimer?: ReturnType<typeof setInterval>;
   private viewTicks = 0;
   private subscriptions: (() => void)[] = [];
+  /** Встреча беседы из Mini App Telegram ({@link TelegramMeeting}). */
+  readonly telegram: boolean;
   constructor(
     readonly admission: Admission,
     private choices: DeviceChoice & {
@@ -165,7 +182,9 @@ export class Meeting {
       /** Микрофон, захваченный на предвходе: встреча берёт его, а не захватывает второй раз (R160). */
       microphoneTrack?: MediaStreamTrack;
     } = {},
+    readonly context: TelegramMeeting | null = null,
   ) {
+    this.telegram = context?.mode === 'telegram';
     meetingStarted();
     this.api = new RoomApi(admission);
     this.snapshot = new Store(admission.snapshot);
@@ -206,7 +225,8 @@ export class Meeting {
     // that rejects it is not worth interrupting the join for: бюджет картинки здесь и в ядре
     // один и тот же, поэтому отказ означает испорченную запись, а не обычную картинку —
     // прерывать ради неё вход не стоит, а менять её всё равно идут в настройки.
-    const avatar = readPreferences().avatar;
+    // Встреча беседы — без картинки устройства: человек там — человек Telegram (его фото — шаг 5).
+    const avatar = this.telegram ? '' : readPreferences().avatar;
     if (avatar) void this.command('profile.avatar', avatar).catch(() => {});
     // Admission must also work when an intermediary stalls the events socket.
     // 05.12.2026: и снимок, упавший не концом встречи, повторяется, даже когда медиа и сокет на связи, —
@@ -623,8 +643,7 @@ export class Meeting {
       if (this.refreshing && this.covered >= done && this.inflight) await this.inflight;
       else await this.refresh();
     }
-    if (!this.disposed && type !== 'gartic.draw')
-      rememberMeeting({ ...this.admission, snapshot: this.snapshot.get(), inviteUrl: this.invite.get() });
+    if (!this.disposed && type !== 'gartic.draw') this.remember();
     return ack;
   }
   /**
@@ -851,8 +870,16 @@ export class Meeting {
       /* Ядро без R156 команды не знает — наушники просто не видны остальным. */
     });
   };
-  async leave() {
+  /**
+   * В «недавние» этого устройства — свежий снимок и приглашение. Встреча беседы туда не пишется: недавние — по
+   * профилю устройства, а вернуться в неё можно только через службу Telegram ({@link TelegramMeeting}).
+   */
+  private remember() {
+    if (this.telegram) return;
     rememberMeeting({ ...this.admission, snapshot: this.snapshot.get(), inviteUrl: this.invite.get() });
+  }
+  async leave() {
+    this.remember();
     this.end(
       t(($) => $.meeting.end.left),
       true,

@@ -149,3 +149,31 @@ describe('вставка скриншота в чат (R94)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Во встречу можно отправить файл до');
   });
 });
+
+/*
+  Встреча беседы Telegram (шаг 3, решение 14): приглашение по коду и ссылке у неё не работает — у людей встречи
+  нет кнопки «Пригласить в комнату». Гостевые пропуска придут шагом 4.
+*/
+describe('люди встречи беседы Telegram', () => {
+  const people = (meeting: Meeting) =>
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Sidebar meeting={meeting} panel="people" setPanel={vi.fn()} onClose={vi.fn()} onInvite={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+  // Без людей в списке: проверяется кнопка над ним, а не меню участника.
+  const empty = (extra: Record<string, unknown> = {}) =>
+    Object.assign(fakeMeeting().meeting, {
+      snapshot: new Store({ id: 'room', participants: [], messages: [] }),
+      ...extra,
+    }) as Meeting;
+
+  it('в обычной встрече «Пригласить в комнату» есть, во встрече беседы — нет', () => {
+    people(empty());
+    expect(screen.getByRole('button', { name: 'Пригласить в комнату' })).toBeVisible();
+    cleanup();
+    people(empty({ telegram: true }));
+    expect(screen.queryByRole('button', { name: 'Пригласить в комнату' })).toBeNull();
+  });
+});

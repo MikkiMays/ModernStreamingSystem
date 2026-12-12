@@ -6,7 +6,8 @@
 исходниках ядра `new Problem(статус, "КОД", текст[, Map.of(...)])`, `Problem.conflict("КОД", текст)`,
 помощники игр `fail("КОД", текст)` и `conflict("КОД", текст)` (тоже 409) и готовый JSON отказа
 (`{"code":"КОД","detail":"текст"}` в фильтре запросов), а в службах —
-`Refusal(статус, "КОД", "текст")` (`services/cord_services`, E09), и пишет реестр: код →
+`Refusal(статус, "КОД", "текст")` (`services/cord_services`, E09) и `Refusal{статус, "КОД", "текст"}` службы
+Telegram (`services/telegram`, Go — отказы Mini App, шаг 3), и пишет реестр: код →
 статус, русский текст и, если есть, имена значений, которые отказ несёт рядом с кодом (`params`).
 Текст, склеенный из переменных, остаётся шаблоном с `{}` на месте вставок — по нему видно, какие
 вставки у сообщения.
@@ -22,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "server" / "src" / "main" / "java"
 SERVICES = ROOT / "services" / "cord_services"
+TELEGRAM = ROOT / "services" / "telegram"
 TARGET = ROOT / "contracts" / "errors.json"
 
 START = re.compile(r"new\s+Problem\s*\(|Problem\.conflict\s*\(|(?<![\w.])(?:fail|conflict)\s*\(")
@@ -34,6 +36,9 @@ RAW = re.compile(r'\\"code\\":\\"(?P<code>[A-Z][A-Z0-9_]+)\\",\\"detail\\":\\"(?
 STATUS = re.compile(r"setStatus\(\s*(\d{3})\s*\)")
 # Отказ службы с кодом (`cord_services/refusal.py`): тот же порядок аргументов, что у `new Problem`.
 REFUSAL = re.compile(r"\bRefusal\s*\(")
+# Отказ службы Telegram (`internal/api/api.go`): составной литерал Go с тем же порядком — статус числом, код,
+# фраза. `[]Refusal{refuseInitData, …}` и `Refusal{http.StatusBadRequest, …}` (код ядра) отсеивает статус.
+GO_REFUSAL = re.compile(r"\bRefusal\s*\{")
 
 
 def arguments(text: str, start: int) -> tuple[list[str], int]:
@@ -130,6 +135,17 @@ def collect() -> dict:
             args, _ = arguments(text, match.end())
             if len(args) < 3 or not args[0].isdigit():
                 continue  # объявление класса и прочие упоминания
+            code = CODE.match(args[1])
+            if code:
+                add(registry, code.group(1), {"status": int(args[0]), "ru": message_template(args[2])})
+    for path in sorted(TELEGRAM.rglob("*.go")):
+        if path.name.endswith("_test.go"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in GO_REFUSAL.finditer(text):
+            args, _ = arguments(text, match.end())
+            if len(args) < 3 or not args[0].isdigit():
+                continue
             code = CODE.match(args[1])
             if code:
                 add(registry, code.group(1), {"status": int(args[0]), "ru": message_template(args[2])})

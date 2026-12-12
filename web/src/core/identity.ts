@@ -13,6 +13,25 @@ export const PROFILE_KEY = 'cord:profile:v1';
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 let volatileProfile: string | undefined;
 
+/**
+ * Профиль устройства у этой страницы есть? В Mini App Telegram — нет (шаг 3): человек беседы входит личностью
+ * через службу Telegram, а профиль завёл бы ему «устройство» — недавние, избранное, одну встречу на профиль.
+ */
+let deviceProfile = true;
+
+/** Mini App Telegram: страница обходится без профиля устройства (`telegram/reports.ts`); `false` — для тестов. */
+export function forgoDeviceProfile(forgo = true): void {
+  deviceProfile = !forgo;
+}
+
+/**
+ * Профиль для того, что работает и без него, — аналитики и счёта ошибок. Без профиля устройства (Mini App) —
+ * `undefined`: заголовок не уходит, и секрет не заводится.
+ */
+export function optionalProfile(): string | undefined {
+  return deviceProfile ? profileSecret() : undefined;
+}
+
 /** Секрет профиля этого браузера; создаётся при первом вызове и дальше не меняется. */
 export function profileSecret(): string {
   try {

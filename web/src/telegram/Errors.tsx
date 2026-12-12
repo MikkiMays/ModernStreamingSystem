@@ -1,0 +1,143 @@
+import type { ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  ArrowLeftRight,
+  CloudOff,
+  Hourglass,
+  LogIn,
+  Lock,
+  MessageCircleOff,
+  RefreshCw,
+  RotateCcw,
+  ShieldX,
+  TriangleAlert,
+  Video,
+  VideoOff,
+  X,
+} from 'lucide-react';
+import { Button } from '../ui/kit';
+import { Screen, ScreenIcon } from './Screen';
+
+/** Отказы службы Telegram, у которых свой экран (`services/telegram/internal/api/api.go`). */
+export type TelegramRefusal =
+  | 'TG_INIT_DATA'
+  | 'TG_SESSION'
+  | 'TG_NOT_MEMBER'
+  | 'TG_NOT_ADMIN'
+  | 'TG_PLACE_UNKNOWN'
+  | 'TG_PLACE_GONE'
+  | 'TG_NO_MEETING'
+  | 'TG_MEETING_GONE'
+  | 'TG_ALREADY_BOUND'
+  | 'TG_RATE_LIMIT'
+  | 'TG_OFF';
+
+/**
+ * Что можно сделать после отказа: `close` — только закрыть (дальше — заново из беседы: подпись Telegram
+ * устарела, человека нет в беседе, места нет); `reopen` — спросить службу о месте заново (встречу сняли или
+ * уже создали — экран места покажет, как есть); `retry` — повторить то же действие (служба занята, часто).
+ */
+type Way = 'close' | 'reopen' | 'enter' | 'retry';
+
+const REFUSALS: Record<TelegramRefusal, { icon: ReactNode; way: Way }> = {
+  TG_INIT_DATA: { icon: <ShieldX size={24} />, way: 'close' },
+  TG_SESSION: { icon: <ShieldX size={24} />, way: 'close' },
+  TG_NOT_MEMBER: { icon: <Lock size={24} />, way: 'close' },
+  TG_NOT_ADMIN: { icon: <Lock size={24} />, way: 'reopen' },
+  TG_PLACE_UNKNOWN: { icon: <MessageCircleOff size={24} />, way: 'close' },
+  TG_PLACE_GONE: { icon: <MessageCircleOff size={24} />, way: 'close' },
+  TG_NO_MEETING: { icon: <VideoOff size={24} />, way: 'reopen' },
+  TG_MEETING_GONE: { icon: <VideoOff size={24} />, way: 'reopen' },
+  TG_ALREADY_BOUND: { icon: <Video size={24} />, way: 'enter' },
+  TG_RATE_LIMIT: { icon: <Hourglass size={24} />, way: 'retry' },
+  TG_OFF: { icon: <CloudOff size={24} />, way: 'retry' },
+};
+
+const known = (code: string): code is TelegramRefusal => Object.hasOwn(REFUSALS, code);
+
+/**
+ * Отказ — экраном, не алертом: свой заголовок у каждого отказа службы, текст — сам отказ на языке человека
+ * (`failureText`: по-русски — фраза службы, на других — `errors.<код>`), и одно главное действие. Отказ ядра,
+ * обрыв сети и прочее — общий заголовок и «Повторить».
+ */
+export function Refused({
+  code,
+  message,
+  onRetry,
+  onReopen,
+  onClose,
+}: {
+  code: string;
+  message: string;
+  onRetry: () => void;
+  onReopen: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const refusal = known(code) ? REFUSALS[code] : { icon: <TriangleAlert size={24} />, way: 'retry' as const };
+  const title = known(code) ? t(($) => $.telegram.refused[code]) : t(($) => $.telegram.refused.failed);
+  const close = (
+    <Button
+      variant={refusal.way === 'close' ? 'primary' : 'secondary'}
+      size="lg"
+      icon={<X />}
+      onClick={onClose}
+    >
+      {t(($) => $.common.close)}
+    </Button>
+  );
+  return (
+    <Screen mark={<ScreenIcon>{refusal.icon}</ScreenIcon>} title={title} body={message}>
+      {refusal.way === 'retry' && (
+        <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={onRetry}>
+          {t(($) => $.telegram.actions.retry)}
+        </Button>
+      )}
+      {refusal.way === 'reopen' && (
+        <Button variant="primary" size="lg" icon={<RefreshCw />} onClick={onReopen}>
+          {t(($) => $.telegram.actions.refresh)}
+        </Button>
+      )}
+      {refusal.way === 'enter' && (
+        <Button variant="primary" size="lg" icon={<LogIn />} onClick={onReopen}>
+          {t(($) => $.telegram.actions.enter)}
+        </Button>
+      )}
+      {close}
+    </Screen>
+  );
+}
+
+/**
+ * Человек уже в другой встрече (`409 ALREADY_IN_MEETING` ядра): одна личность — одна встреча за раз (§7.2).
+ * «Выйти оттуда и войти сюда» повторяет тот же вход с `leave` — ядро выведет из той встречи в том же шаге.
+ */
+export function Elsewhere({
+  title,
+  onMove,
+  onClose,
+}: {
+  title: string;
+  onMove: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Screen
+      mark={
+        <ScreenIcon>
+          <ArrowLeftRight size={24} />
+        </ScreenIcon>
+      }
+      title={t(($) => $.meeting.elsewhere.title, { title })}
+      body={t(($) => $.telegram.elsewhere.body)}
+    >
+      <Button variant="primary" size="lg" icon={<LogIn />} onClick={onMove}>
+        {t(($) => $.meeting.elsewhere.move)}
+      </Button>
+      <Button variant="secondary" size="lg" icon={<X />} onClick={onClose}>
+        {t(($) => $.common.close)}
+      </Button>
+    </Screen>
+  );
+}

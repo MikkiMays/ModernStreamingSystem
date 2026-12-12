@@ -629,6 +629,7 @@
       "thanks": "Thanks for the conversation.",
       "retention": "Messages and files stay available until the retention period ends.",
       "home": "Back to Home",
+      "return": "Back to the meeting",
       "history": "Open history",
       "waitingTitle": "The host will let you in soon",
       "waitingSettle": "Make yourself comfortable.",
@@ -3205,14 +3206,49 @@
     }
   },
   "telegram": {
-    "soon": {
-      "title": "Cord in Telegram",
-      "body": "Meetings for your chats are coming here soon."
-    },
     "outside": {
       "title": "Open the meeting from Telegram",
       "body": "This page opens with the “Open meeting” button in the chat the meeting is linked to.",
       "home": "Open Cord"
+    },
+    "entering": "Opening the meeting",
+    "lobby": {
+      "title": "Open Cord from a chat",
+      "body": "Meetings live in chats: open Cord with the button in a chat or topic, and the meeting opens here."
+    },
+    "create": {
+      "titleChat": "The chat “{{name}}” has no meeting yet",
+      "titleTopic": "The topic “{{name}}” has no meeting yet",
+      "body": "Chat members will join it with the same button you used.",
+      "field": "Meeting name",
+      "submit": "Create meeting"
+    },
+    "empty": {
+      "title": "No meeting yet",
+      "body": "A chat admin creates it.",
+      "refresh": "Check again"
+    },
+    "elsewhere": {
+      "body": "You can only be in one meeting at a time."
+    },
+    "refused": {
+      "TG_INIT_DATA": "Sign-in not confirmed",
+      "TG_SESSION": "Session ended",
+      "TG_NOT_MEMBER": "Chat members only",
+      "TG_NOT_ADMIN": "Admin rights needed",
+      "TG_PLACE_UNKNOWN": "Chat not found",
+      "TG_PLACE_GONE": "Chat unavailable",
+      "TG_NO_MEETING": "The meeting is gone",
+      "TG_MEETING_GONE": "The meeting was deleted",
+      "TG_ALREADY_BOUND": "The meeting already exists",
+      "TG_RATE_LIMIT": "Too many attempts",
+      "TG_OFF": "Cord in Telegram isn’t responding",
+      "failed": "Couldn’t join the meeting"
+    },
+    "actions": {
+      "retry": "Retry",
+      "refresh": "Refresh",
+      "enter": "Join meeting"
     }
   },
   "maintenance": {
@@ -3411,6 +3447,17 @@
     "SUPPORT_RATE": "Several requests have already come from your network. Try again in an hour",
     "SUPPORT_TEXT": "Describe what happened — at least one sentence",
     "TELEGRAM_ONLY": "This meeting opens from a Telegram chat",
+    "TG_ALREADY_BOUND": "This chat already has a meeting",
+    "TG_INIT_DATA": "Telegram didn’t confirm sign-in. Open Cord from the chat again",
+    "TG_MEETING_GONE": "The chat’s meeting no longer exists",
+    "TG_NOT_ADMIN": "Only a chat admin can do this",
+    "TG_NOT_MEMBER": "This meeting is only for members of this chat",
+    "TG_NO_MEETING": "No meeting yet. A chat admin creates it",
+    "TG_OFF": "Cord in Telegram is unavailable right now. Try again later",
+    "TG_PLACE_GONE": "Cord is no longer in this chat or topic",
+    "TG_PLACE_UNKNOWN": "Cord doesn’t know this chat. Open Cord with the button in the chat",
+    "TG_RATE_LIMIT": "Too often. Try again a little later",
+    "TG_SESSION": "Your Cord session in Telegram has ended. Open Cord from the chat again",
     "TITLE_INVALID": "Enter a meeting name",
     "UNKNOWN_COMMAND": "The server doesn't know this action. Reload the page",
     "UPLOAD_BUSY": "Wait for the current upload to finish",

@@ -758,7 +758,12 @@ button.watch-stream.is-stop:hover {
   box-shadow: var(--shadow-1);
 }
 
-/* Конец встречи и ожидание у двери — тихая середина сцены. */
+/*
+  Конец встречи и ожидание у двери — тихая середина сцены. Она `.media-stage` (текст, значок и кнопки —
+  сценные, светлые), поэтому и фон — сценный, тёмной карточкой, как у интеграций (R175): прозрачная, она
+  лежала на светлом поле светлой темы, и белый заголовок пропадал (кадр Mini App «день», шаг 3). В тёмной
+  теме поле и есть сцена — ничего не меняется.
+*/
 .ended-stage {
   height: 100%;
   display: flex;
@@ -767,8 +772,9 @@ button.watch-stream.is-stop:hover {
   justify-content: center;
   gap: var(--space-5);
   padding: var(--space-6);
+  border-radius: var(--radius-4);
   text-align: center;
-  background: transparent;
+  background: var(--stage-bg);
 }
 .ended-icon,
 .waiting-orbit {

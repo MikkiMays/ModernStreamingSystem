@@ -630,6 +630,7 @@
       "thanks": "Merci pour cet échange.",
       "retention": "Les messages et fichiers restent disponibles jusqu'à la fin de la durée de conservation.",
       "home": "Retour à l'accueil",
+      "return": "Revenir à la réunion",
       "history": "Ouvrir l'historique",
       "waitingTitle": "L'hôte va bientôt vous faire entrer",
       "waitingSettle": "Installez-vous confortablement.",
@@ -3239,14 +3240,49 @@
     }
   },
   "telegram": {
-    "soon": {
-      "title": "Cord dans Telegram",
-      "body": "Bientôt, les réunions de vos discussions seront ici."
-    },
     "outside": {
       "title": "Ouvrez la réunion depuis Telegram",
       "body": "Cette page s'ouvre avec le bouton « Ouvrir la réunion » dans la discussion liée à la réunion.",
       "home": "Ouvrir Cord"
+    },
+    "entering": "Ouverture de la réunion",
+    "lobby": {
+      "title": "Ouvrez Cord depuis une discussion",
+      "body": "Les réunions vivent dans les discussions : ouvrez Cord avec le bouton d’une discussion ou d’un sujet, et la réunion s’ouvrira ici."
+    },
+    "create": {
+      "titleChat": "La discussion « {{name}} » n’a pas encore de réunion",
+      "titleTopic": "Le sujet « {{name}} » n’a pas encore de réunion",
+      "body": "Les membres de la discussion la rejoindront avec le même bouton que vous.",
+      "field": "Nom de la réunion",
+      "submit": "Créer la réunion"
+    },
+    "empty": {
+      "title": "Pas encore de réunion",
+      "body": "Un administrateur de la discussion la crée.",
+      "refresh": "Vérifier à nouveau"
+    },
+    "elsewhere": {
+      "body": "Vous ne pouvez être que dans une réunion à la fois."
+    },
+    "refused": {
+      "TG_INIT_DATA": "Connexion non confirmée",
+      "TG_SESSION": "Session terminée",
+      "TG_NOT_MEMBER": "Réservé aux membres de la discussion",
+      "TG_NOT_ADMIN": "Droits d’administrateur requis",
+      "TG_PLACE_UNKNOWN": "Discussion introuvable",
+      "TG_PLACE_GONE": "Discussion indisponible",
+      "TG_NO_MEETING": "La réunion n’existe plus",
+      "TG_MEETING_GONE": "La réunion a été supprimée",
+      "TG_ALREADY_BOUND": "La réunion existe déjà",
+      "TG_RATE_LIMIT": "Trop de tentatives",
+      "TG_OFF": "Cord dans Telegram ne répond pas",
+      "failed": "Impossible de rejoindre la réunion"
+    },
+    "actions": {
+      "retry": "Réessayer",
+      "refresh": "Actualiser",
+      "enter": "Rejoindre la réunion"
     }
   },
   "maintenance": {
@@ -3445,6 +3481,17 @@
     "SUPPORT_RATE": "Plusieurs demandes sont déjà venues de votre réseau. Réessayez dans une heure",
     "SUPPORT_TEXT": "Décrivez ce qui s'est passé — au moins en une phrase",
     "TELEGRAM_ONLY": "Cette réunion s’ouvre depuis une discussion Telegram",
+    "TG_ALREADY_BOUND": "Cette discussion a déjà une réunion",
+    "TG_INIT_DATA": "Telegram n’a pas confirmé la connexion. Rouvrez Cord depuis la discussion",
+    "TG_MEETING_GONE": "La réunion de la discussion n’existe plus",
+    "TG_NOT_ADMIN": "Seul un administrateur de la discussion peut le faire",
+    "TG_NOT_MEMBER": "Cette réunion est réservée aux membres de cette discussion",
+    "TG_NO_MEETING": "Pas encore de réunion. Un administrateur de la discussion la crée",
+    "TG_OFF": "Cord dans Telegram est indisponible pour le moment. Réessayez plus tard",
+    "TG_PLACE_GONE": "Cord n’est plus dans cette discussion ou ce sujet",
+    "TG_PLACE_UNKNOWN": "Cord ne connaît pas cette discussion. Ouvrez Cord avec le bouton de la discussion",
+    "TG_RATE_LIMIT": "Trop souvent. Réessayez un peu plus tard",
+    "TG_SESSION": "Votre session Cord dans Telegram est terminée. Rouvrez Cord depuis la discussion",
     "TITLE_INVALID": "Saisissez le nom de la réunion",
     "UNKNOWN_COMMAND": "Le serveur ne connaît pas cette action. Rechargez la page",
     "UPLOAD_BUSY": "Attendez la fin de l'envoi en cours",

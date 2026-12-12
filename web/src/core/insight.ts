@@ -1,6 +1,6 @@
 import { clientKind } from './client-kind';
 import { isDesktop } from './desktop';
-import { profileSecret } from './identity';
+import { optionalProfile } from './identity';
 import { collectFingerprint, type Fingerprint } from './insight-fingerprint';
 import { solveProof } from './proof';
 import type { Challenge } from './proof-solve';
@@ -161,7 +161,8 @@ function body(events: Queued[]): string {
   return JSON.stringify({
     v: 1,
     sid: session().session.id,
-    profile: profileSecret(),
+    // Без профиля устройства (Mini App Telegram, шаг 3) поля нет — служба принимает пачку и без него.
+    profile: optionalProfile(),
     client: { kind: clientKind(), version: appVersion },
     probe: probe(),
     events,
@@ -184,6 +185,7 @@ export async function flush(leaving = false): Promise<void> {
     }
   }
   sending = true;
+  const profile = optionalProfile();
   try {
     const response = await fetch(ENDPOINT, {
       method: 'POST',
@@ -191,7 +193,7 @@ export async function flush(leaving = false): Promise<void> {
       credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        'X-Cord-Profile': profileSecret(),
+        ...(profile ? { 'X-Cord-Profile': profile } : {}),
         'X-Cord-Client': clientKind(),
       },
       body: payload,

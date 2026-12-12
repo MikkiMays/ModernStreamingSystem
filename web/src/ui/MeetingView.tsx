@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Headphones,
   PhoneOff,
+  RotateCcw,
   Users,
   Video,
   Wifi,
@@ -148,6 +149,55 @@ export function MediaUnlock({
     </>
   );
 }
+/**
+ * Встреча кончилась у этого человека: вышел сам, закрыли, вывели, обрыв дольше окна восстановления. В вебе —
+ * «На главную» (оттуда «Недавние» возвращают тем же участником). У встречи беседы Telegram главной нет, а
+ * вернуться можно только через службу (`onReturn`, шаг 3): «Вернуться во встречу» и «Закрыть».
+ */
+export function MeetingEnded({
+  reason,
+  onHome,
+  onHistory,
+  onReturn,
+}: {
+  reason: string;
+  onHome: () => void;
+  onHistory: () => void;
+  onReturn?: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="ended-stage media-stage">
+      <span className="ended-icon">
+        <PhoneOff size={32} />
+      </span>
+      <h2>{reason}</h2>
+      <p>
+        {t(($) => $.meeting.view.thanks)}
+        <br />
+        {t(($) => $.meeting.view.retention)}
+      </p>
+      {onReturn ? (
+        <>
+          <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={onReturn}>
+            {t(($) => $.meeting.view.return)}
+          </Button>
+          <Button variant="secondary" size="lg" icon={<X />} onClick={onHome}>
+            {t(($) => $.common.close)}
+          </Button>
+        </>
+      ) : (
+        <Button variant="primary" size="lg" icon={<ArrowLeft />} onClick={onHome}>
+          {t(($) => $.meeting.view.home)}
+        </Button>
+      )}
+      <Button variant="quiet" onClick={onHistory}>
+        {t(($) => $.meeting.view.history)}
+      </Button>
+    </div>
+  );
+}
+
 /** Окна поверх встречи — одно за раз (S5). */
 type Layer = 'invite' | 'settings' | 'diagnostics' | 'meetingSettings';
 export function MeetingView({
@@ -158,6 +208,7 @@ export function MeetingView({
   section,
   onSectionClosed,
   onBackTarget,
+  onReturn,
 }: {
   meeting: Meeting;
   onHome: () => void;
@@ -175,6 +226,11 @@ export function MeetingView({
    * тогда кнопка не нужна. Сама встреча этой кнопкой не закрывается: выход — своей кнопкой.
    */
   onBackTarget?: (close: (() => void) | null) => void;
+  /**
+   * Вернуться во встречу после её конца (Mini App Telegram, шаг 3): вход через службу Telegram. Есть — экран
+   * конца предлагает «Вернуться во встречу» и «Закрыть» вместо «На главную».
+   */
+  onReturn?: () => void;
 }) {
   const { t } = useTranslation();
   const snapshot = useStore(meeting.snapshot);
@@ -518,23 +574,12 @@ export function MeetingView({
             {!ended && <PresenceAsk snapshot={snapshot} presence={presence} />}
             {!ended && <ControlNotice media={media} control={control} />}
             {ended ? (
-              <div className="ended-stage media-stage">
-                <span className="ended-icon">
-                  <PhoneOff size={32} />
-                </span>
-                <h2>{ended}</h2>
-                <p>
-                  {t(($) => $.meeting.view.thanks)}
-                  <br />
-                  {t(($) => $.meeting.view.retention)}
-                </p>
-                <Button variant="primary" size="lg" icon={<ArrowLeft />} onClick={onHome}>
-                  {t(($) => $.meeting.view.home)}
-                </Button>
-                <Button variant="quiet" onClick={() => setPanel('chat')}>
-                  {t(($) => $.meeting.view.history)}
-                </Button>
-              </div>
+              <MeetingEnded
+                reason={ended}
+                onHome={onHome}
+                onHistory={() => setPanel('chat')}
+                onReturn={onReturn}
+              />
             ) : self?.status === 'WAITING' ? (
               <div className="ended-stage media-stage">
                 <span className="waiting-orbit">

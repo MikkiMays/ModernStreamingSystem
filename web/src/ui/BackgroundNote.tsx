@@ -98,19 +98,23 @@ export function BackgroundNote({ meeting }: { meeting: Meeting }) {
           ? t(($) => $.meeting.background.iosHome)
           : t(($) => $.meeting.background.telegram)}
       </span>
-      <IconButton
-        tone="stage"
-        size="sm"
-        label={copied ? t(($) => $.meeting.background.copied) : t(($) => $.meeting.background.copyLink)}
-        onClick={() => {
-          void navigator.clipboard
-            ?.writeText(link)
-            .then(() => setCopied(true))
-            .catch(() => {});
-        }}
-      >
-        {copied ? <Check /> : <Link />}
-      </IconButton>
+      {/* Встреча беседы Telegram (шаг 3) — без ссылки: приглашение её не открывает (`TELEGRAM_ONLY`), а адрес
+          Mini App несёт в хэше `initData` — час открывать Cord от имени человека. */}
+      {!meeting.telegram && (
+        <IconButton
+          tone="stage"
+          size="sm"
+          label={copied ? t(($) => $.meeting.background.copied) : t(($) => $.meeting.background.copyLink)}
+          onClick={() => {
+            void navigator.clipboard
+              ?.writeText(link)
+              .then(() => setCopied(true))
+              .catch(() => {});
+          }}
+        >
+          {copied ? <Check /> : <Link />}
+        </IconButton>
+      )}
       <IconButton tone="stage" size="sm" label={t(($) => $.meeting.background.hide)} onClick={close}>
         <X />
       </IconButton>
