@@ -425,6 +425,12 @@ await writeFile(
           source_matchers: ['alertname="HostStalled"'],
           target_matchers: ['alertname=~"JoinFailures|GatewayErrors5xx"'],
         },
+        // Так же замирание машины российского входа гасит «вход msk не отвечает» (docs/architecture/russian-entry-msk.md
+        // §8): сторож меряет путь через неё, и в замирание вход отвечает с перебоями. Отказы других машин вход не гасят.
+        {
+          source_matchers: ['alertname="HostStalled"', 'machine="msk"'],
+          target_matchers: ['alertname="EntryDown"'],
+        },
       ],
       receivers: [owner, watchdog],
     },

@@ -133,6 +133,11 @@ test('monitoring adds its secrets once, guards SFU metrics with a password and n
         ['severity="info"', 'owner', '72h'],
       ],
     );
+    // Замирание хоста гасит следствия, а не всё срочное; замирание машины входа msk — ещё и «вход не отвечает».
+    assert.deepEqual(alerts.inhibit_rules, [
+      { source_matchers: ['alertname="HostStalled"'], target_matchers: ['alertname=~"JoinFailures|GatewayErrors5xx"'] },
+      { source_matchers: ['alertname="HostStalled"', 'machine="msk"'], target_matchers: ['alertname="EntryDown"'] },
+    ]);
 
     // Токен прежнего бота встреч оповещениям больше не запасной: без своего бота оповещений — только Grafana.
     await mkdir(join(directory, '.local'), { recursive: true });

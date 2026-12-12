@@ -293,11 +293,23 @@ const dashboards = [
     series('Redis: память', [['redis_memory_used_bytes', 'занято']], 'bytes'),
     series('Цена мониторинга: память процессов', [['process_resident_memory_bytes{job=~"victoriametrics|vmalert|alertmanager|node|postgres|redis|gatus"}', '{{job}}']], 'bytes', { w: 24 }),
   ]),
-  dashboard('cord-uptime', 'Cord — доступность', 'Отвечает ли каждая часть Cord и как видно снаружи (Gatus).', [
+  dashboard('cord-uptime', 'Cord — доступность', 'Отвечает ли каждая часть Cord и как видно снаружи (Gatus); российский вход через msk — по его сторожу (docs/architecture/russian-entry-msk.md §8).', [
     series('Цели сбора отвечают', [['min by (job) (up)', '{{job}}']], 'short', { w: 24 }),
     series('Проверки Gatus', [['min by (name) (gatus_results_endpoint_success)', '{{name}}']]),
     series('Время ответа снаружи', [['max by (name) (gatus_results_duration_seconds)', '{{name}}']], 's'),
     series('Дней до конца сертификата', [['min by (name) (gatus_results_certificate_expiration_seconds) / 86400', '{{name}}']], 'd'),
+    // Сторож входа (`scripts/entry-watch.mjs`): путь жив — 1; вердикт «вход мёртв» — 1. Разрыв линии — замер не свеж.
+    series('Вход msk: пути и вердикт сторожа', [
+      ['min by (path) (cord_entry_up)', '{{path}}'],
+      ['max(cord_entry_target{target="fallback"})', 'вердикт «вход мёртв»'],
+    ]),
+    series('Вход msk: время замера пути', [['max by (path) (cord_entry_probe_seconds)', '{{path}}']], 's'),
+    // Российский сигнал (Р5): доля точек из домашних сетей России, открывших вход, и контроль теми же точками.
+    // Ступенька раз в 30 мин; алерт EntryRuLow — доля ниже 60 % при контроле от 90 %.
+    series('Российский сигнал: доля точек', [
+      ['max(cord_entry_ru_ok_ratio)', 'вход'],
+      ['max(cord_entry_ru_control_ratio)', 'контроль'],
+    ], 'percentunit'),
   ]),
 ];
 

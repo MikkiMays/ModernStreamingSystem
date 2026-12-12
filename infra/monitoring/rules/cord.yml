@@ -4,7 +4,8 @@
 # «всё упало» и молчать об отбое:
 # - «не отвечает» — только если не отвечало все пять минут и ещё пять подряд (`max_over_time … for: 5m`);
 # - замирание — отдельный алерт HostStalled; пока он горит, Alertmanager гасит его следствия — отказы во
-#   входе и 5xx шлюза (inhibit в infra/generated/alertmanager.yml); «не отвечает» не гасится: оно ждёт 10 мин;
+#   входе и 5xx шлюза (inhibit в infra/generated/alertmanager.yml), а замирание машины msk — ещё и EntryDown;
+#   «не отвечает» не гасится: оно ждёт 10 мин;
 # - отбой приходит всегда (`send_resolved`).
 #
 # Метки severity: page — сломано то, чем пользуются люди; warn — скоро сломается; info — знать.
@@ -292,6 +293,70 @@ groups:
         for: 10m
         labels: { severity: warn }
         annotations: { summary: '{{ $labels.machine }}: исходящий канал больше 600 Мбит/с десять минут' }
+
+  # ── Российский вход через msk (docs/architecture/russian-entry-msk.md §8, Р2, Р5) ────────────────────────────────
+  # Сторож входа (`scripts/entry-watch.mjs`, задание `entry-watch`) раз в 20 с настоящим запросом меряет оба пути — через
+  # адрес msk и прямо на ядро, оба с именем продукта; раз в 30 мин, если `ENTRY_RU=on`, — российский сигнал. Имя
+  # переводит монитор Cloudflare, а не сторож: его вердикт и сигнал — только алерты, решение за человеком. Ряды путей
+  # `cord_entry_up{path}` есть, пока замер свеж (≤ 60 с); ряды сигнала — только при `ENTRY_RU=on`, причём доля, контроль
+  # и время замера — с первого действительного замера (время и доля переживают перезапуск сторожа). Правила ждут
+  # сторожа на этой машине — у продукта он есть; без профиля `entry` горел бы EntryWatchSilent.
+  - name: cord-entry
+    interval: 30s
+    rules:
+      # Вход не отдаёт главную и файл сборки (32 КБ за 8 с) шесть замеров подряд. Замирание хоста msk (HostStalled
+      # машины msk) гасит его в Alertmanager: это следствие, а не новость. Прямой путь — проверка Gatus «Прямой путь».
+      - alert: EntryDown
+        expr: cord_entry_up{path="msk"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations: { summary: 'Вход msk не отдаёт сайт две минуты по замеру сторожа: путь msk → ядро сломан (журнал entry-watch, edge msk)' }
+
+      # Вердикт «вход мёртв»: три отказа входа подряд при живом прямом пути. DNS сторож не пишет — только алерт с
+      # отбоем; учебный отказ — `echo fallback > .local/entry/hold`, отбой — убрать файл.
+      - alert: EntryVerdictDead
+        expr: cord_entry_target{target="fallback"} == 1
+        for: 1m
+        labels: { severity: warn }
+        annotations: { summary: 'Сторож признал вход msk мёртвым: прямой путь жив, через msk — нет. Имя переводит монитор Cloudflare, не сторож' }
+
+      # Шесть смен вердикта за сутки — предел сторожа: «вход годен» он больше не вернёт, пока старые смены не выйдут
+      # из суток. Вход то жив, то нет — канал или ЦП msk (§9 проекта).
+      - alert: EntryUnstable
+        expr: increase(cord_entry_flips_total[24h]) >= 6
+        labels: { severity: warn }
+        annotations: { summary: 'Вердикт входа msk сменился {{ $value | humanize }} раз за сутки — вход то жив, то нет: канал или ЦП msk' }
+
+      # Российский сигнал (Р5): 10 точек из домашних сетей России открывают вход, те же точки — контроль. Доля ниже 0,6
+      # при контроле не ниже 0,9 держится 65 минут — первая низкая доля и ещё два её обновления (через 30 и 60 мин);
+      # `for: 1h` спорил бы с третьим замером. Зонд — не браузер: только алерт, имя не переводится само.
+      - alert: EntryRuLow
+        expr: cord_entry_ru_ok_ratio < 0.6 and cord_entry_ru_control_ratio >= 0.9
+        for: 65m
+        labels: { severity: warn }
+        annotations: { summary: 'Из домашних сетей России вход открывается плохо: проверить руками, имя не переводится само (доля {{ $value | humanizePercentage }})' }
+
+      # Действительного российского замера нет два часа (четыре попытки подряд недействительны): ошибка или предел
+      # Globalping, мало точек, контроль ниже 0,9. Доля на графике — старая.
+      - alert: EntryRuStale
+        expr: time() - cord_entry_ru_checked_timestamp_seconds > 7200
+        labels: { severity: warn }
+        annotations: { summary: 'Российский сигнал входа устарел: действительного замера нет больше двух часов (журнал entry-watch)' }
+
+      # Сигнал включён, а действительного замера не было ни разу: ряда времени замера нет, а недействительных попыток
+      # за три часа — пять из шести. EntryRuStale здесь молчит — ему не с чем сравнивать. Попытка кончается за 150 с
+      # (срок службы точек), поэтому каждая — либо действительный замер, либо +1 к счётчику ошибок.
+      - alert: EntryRuNeverValid
+        expr: increase(cord_entry_ru_errors_total[3h]) >= 5 unless on (job, instance) cord_entry_ru_checked_timestamp_seconds
+        labels: { severity: warn }
+        annotations: { summary: 'Российский сигнал входа включён, но ни одного действительного замера: Globalping, адреса ENTRY_RU_* или контроль (журнал entry-watch)' }
+
+      # Сторож молчит: свежего замера путей нет пять минут — служба `entry-watch` не отвечает или замер встал.
+      - alert: EntryWatchSilent
+        expr: absent(cord_entry_up)
+        for: 5m
+        labels: { severity: warn }
+        annotations: { summary: 'Сторож входа msk молчит пять минут: свежих замеров путей нет (docker compose logs entry-watch)' }
 
   # Р-134: содержимое (чат, файлы, доска и её картинки, очереди кинозала и музыки) — не дольше 24 ч от добавления.
   - name: cord-retention

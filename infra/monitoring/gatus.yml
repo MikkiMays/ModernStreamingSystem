@@ -34,6 +34,24 @@ endpoints:
     conditions:
       - '[STATUS] == 200'
 
+  # Российский вход (docs/architecture/russian-entry-msk.md §8): Gatus не умеет идти на адрес с чужим именем — на
+  # адрес msk с именем продукта, — поэтому спрашивает сторожа входа (`entry-watch`, профиль `entry`, 127.0.0.1:9403),
+  # а тот раз в 20 с делает настоящий запрос: главная и её файл сборки, не меньше 32 КБ за 8 с. 200 — последний замер
+  # пути успешен и свеж. Только для установки со сторожем — у продукта он есть.
+  - name: Вход msk
+    group: снаружи
+    url: http://127.0.0.1:9403/health/msk
+    interval: 1m
+    conditions:
+      - '[STATUS] == 200'
+
+  - name: Прямой путь
+    group: снаружи
+    url: http://127.0.0.1:9403/health/direct
+    interval: 1m
+    conditions:
+      - '[STATUS] == 200'
+
   - name: Ядро
     group: внутри
     url: http://127.0.0.1:8080/actuator/health
