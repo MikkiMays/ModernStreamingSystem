@@ -526,6 +526,28 @@ func TestEnterNotMember(t *testing.T) {
 	}
 }
 
+func TestJoinedChatEntersAtOnce(t *testing.T) {
+	// Пересланная дверь: не-участник видит «Только для участников», вступает в беседу и жмёт ту же дверь — сессия и
+	// вход проходят сразу (часы службы стоят: никаких пяти минут), «никто» служба не запоминает.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	if a := w.request("app/session", opened(vasyaUser, w.place.ID), "", true); a.status != http.StatusForbidden ||
+		a.code() != "TG_NOT_MEMBER" {
+		t.Fatalf("сессия не-участника: %d %s", a.status, a.raw)
+	}
+	w.tg.set(strangerID, "member")
+	token, a := w.open(vasyaUser, w.place.ID)
+	if a.body["role"] != "member" {
+		t.Fatalf("сессия вступившего: %s", a.raw)
+	}
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход вступившего: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 1 {
+		t.Fatalf("запросов к ядру %d, ждали 1", len(calls))
+	}
+}
+
 func TestEnterBound(t *testing.T) {
 	w := newWorld(t)
 	w.bind(w.place.ID)

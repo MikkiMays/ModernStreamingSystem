@@ -141,15 +141,16 @@ func TestMembershipCache(t *testing.T) {
 	if n := fake.times(1); n != 2 {
 		t.Fatalf("fresh: getChatMember звали %d раз, ждали 2", n)
 	}
-	// Человека разжаловали, Telegram отвечает иначе: свежий ответ попадает и в кэш.
+	// Человек вышел, Telegram отвечает иначе: свежий ответ сменяет в кэше прежнего «участника», а «никто» не
+	// помнится — следующий вход снова спрашивает Telegram, а не отвечает старым «участником».
 	fake.mu.Lock()
 	fake.answers[1] = member("left", false)
 	fake.mu.Unlock()
 	if role, _ := m.Check(ctx, chat, 1, true); role != RoleNone {
 		t.Fatalf("fresh после выхода = %q, ждали none", role)
 	}
-	if role, _ := m.Check(ctx, chat, 1, false); role != RoleNone || fake.times(1) != 3 {
-		t.Fatalf("после свежего ответа кэш = %q (спросов %d), ждали none из кэша", role, fake.times(1))
+	if role, _ := m.Check(ctx, chat, 1, false); role != RoleNone || fake.times(1) != 4 {
+		t.Fatalf("после свежего «никто»: %q (спросов %d), ждали none новым спросом", role, fake.times(1))
 	}
 	// Та же беседа, другой человек, и тот же человек в другой беседе — свои записи.
 	if role, _ := m.Check(ctx, chat, 2, false); role != RoleAdmin || fake.times(2) != 1 {
@@ -168,6 +169,69 @@ func TestMembershipCache(t *testing.T) {
 	_, _ = m.Check(ctx, chat, 2, false)
 	if n := fake.times(2); n != 3 {
 		t.Fatalf("после пяти минут: спросов %d, ждали 3", n)
+	}
+}
+
+func TestMembershipNoneIsNotCached(t *testing.T) {
+	// Пересланная дверь у не-участника: «никто» (вышел, исключён, ещё не вступал). Человек вступает в беседу — та же
+	// дверь пускает сразу, без пяти минут ожидания: «никто» не помнится. Исключённого от вышедшего getChatMember
+	// надёжно не отличает, поэтому не помнится никакой «никто»; спросы держит предел на человека (он стоит до Check).
+	fake, api := newTelegram(t, map[int64]answer{1: member("left", false), 2: member("kicked", false),
+		3: member("restricted", false)})
+	c := &clock{now: time.Unix(1765300000, 0)}
+	m := NewMemberships(api, c.Now)
+	ctx := t.Context()
+	for user := int64(1); user <= 3; user++ {
+		if role, err := m.Check(ctx, chat, user, false); err != nil || role != RoleNone {
+			t.Fatalf("человек %d: %q, %v; ждали none", user, role, err)
+		}
+		fake.mu.Lock()
+		fake.answers[user] = member("member", false)
+		fake.mu.Unlock()
+		c.add(time.Second)
+		if role, err := m.Check(ctx, chat, user, false); err != nil || role != RoleMember {
+			t.Fatalf("человек %d вступил: %q, %v; ждали member сразу", user, role, err)
+		}
+		if n := fake.times(user); n != 2 {
+			t.Fatalf("человек %d: спросов %d, ждали 2", user, n)
+		}
+		// Участник — по-прежнему из кэша.
+		if role, _ := m.Check(ctx, chat, user, false); role != RoleMember || fake.times(user) != 2 {
+			t.Fatalf("человек %d: участник не из кэша (%q, спросов %d)", user, role, fake.times(user))
+		}
+	}
+}
+
+func TestMembershipStaleMemberDoesNotOutliveFreshNone(t *testing.T) {
+	// Несвежий спрос начался раньше и принесёт «участник», свежий — позже и ответил «никто» (человека исключили).
+	// Поздний старый ответ не должен лечь в кэш поверх свежего «никто»: иначе исключённый входил бы ещё пять минут.
+	var calls atomic.Int32
+	release := make(chan struct{})
+	m := NewMemberships(callerFunc(func(_ context.Context, _ string, _, out any) error {
+		if calls.Add(1) == 1 {
+			<-release
+			answerAs(out, "member")
+			return nil
+		}
+		answerAs(out, "kicked")
+		return nil
+	}), time.Now)
+
+	slow := make(chan Role, 1)
+	go func() {
+		role, _ := m.Check(t.Context(), chat, 1, false)
+		slow <- role
+	}()
+	waitFor(t, "медленный спрос", func() bool { return calls.Load() == 1 })
+	if role, err := m.Check(t.Context(), chat, 1, true); err != nil || role != RoleNone {
+		t.Fatalf("свежий: %q, %v; ждали none", role, err)
+	}
+	close(release)
+	if role := <-slow; role != RoleMember {
+		t.Fatalf("медленный получил %q, ждали свой ответ member", role)
+	}
+	if role, err := m.Check(t.Context(), chat, 1, false); err != nil || role != RoleNone || calls.Load() != 3 {
+		t.Fatalf("после позднего ответа: %q, %v, спросов %d; ждали none новым спросом", role, err, calls.Load())
 	}
 }
 
