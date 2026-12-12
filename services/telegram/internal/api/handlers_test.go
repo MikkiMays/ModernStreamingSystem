@@ -1717,25 +1717,37 @@ func TestSessionBotNotAdmin(t *testing.T) {
 	w := newWorld(t)
 	w.bind(w.place.ID)
 	gone := `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the supergroup chat"}`
+	// Причина в журнале различает, чем ответил Telegram боту-неадмину: «никто» или отказ о беседе. Её ждёт живая
+	// проверка бота без прав в супергруппе со скрытыми участниками (шаг 5 выкатки 3.1).
+	const (
+		nobody  = "бот не админ беседы: Telegram ответил «никто»"
+		refused = "бот не админ беседы: Telegram отказал о беседе"
+	)
 	for _, c := range []struct {
 		name, bot, refusal string
 		status             int
-		code               string
+		code, reason       string
 	}{
-		{"бот не админ, Telegram: left", "member", "", http.StatusForbidden, "TG_BOT_NOT_ADMIN"},
+		{"бот не админ, Telegram: left", "member", "", http.StatusForbidden, "TG_BOT_NOT_ADMIN", nobody},
 		{"бот не админ, отказ CHAT_ADMIN_REQUIRED", "member",
 			`{"ok":false,"error_code":400,"description":"Bad Request: CHAT_ADMIN_REQUIRED"}`, http.StatusForbidden,
-			"TG_BOT_NOT_ADMIN"},
-		{"бот не админ, отказ 403", "member", gone, http.StatusForbidden, "TG_BOT_NOT_ADMIN"},
-		{"положение бота неизвестно, Telegram: left", "", "", http.StatusForbidden, "TG_BOT_NOT_ADMIN"},
-		{"бот админ, Telegram: left", "administrator", "", http.StatusForbidden, "TG_NOT_MEMBER"},
-		{"бот админ, отказ 403", "administrator", gone, http.StatusGone, "TG_PLACE_GONE"},
+			"TG_BOT_NOT_ADMIN", refused},
+		{"бот не админ, отказ 403", "member", gone, http.StatusForbidden, "TG_BOT_NOT_ADMIN", refused},
+		{"положение бота неизвестно, Telegram: left", "", "", http.StatusForbidden, "TG_BOT_NOT_ADMIN", nobody},
+		{"бот админ, Telegram: left", "administrator", "", http.StatusForbidden, "TG_NOT_MEMBER",
+			"не участник беседы"},
+		{"бот админ, отказ 403", "administrator", gone, http.StatusGone, "TG_PLACE_GONE",
+			"Telegram: бота в беседе нет"},
 	} {
 		w.botIs(c.bot)
 		w.tg.refuse["getChatMember"] = c.refusal
+		before := len(w.log.String())
 		a := w.request("app/session", opened(vasyaUser, w.place.ID), "", true)
 		if a.status != c.status || a.code() != c.code {
 			t.Errorf("%s: %d %s, ждали %d %s", c.name, a.status, a.raw, c.status, c.code)
+		}
+		if logged := w.log.String()[before:]; !strings.Contains(logged, `"reason":"`+c.reason+`"`) {
+			t.Errorf("%s: в журнале нет причины %q: %s", c.name, c.reason, logged)
 		}
 		for _, leak := range []string{chatTitle, "Планёрка", roomID} {
 			if strings.Contains(a.raw, leak) {

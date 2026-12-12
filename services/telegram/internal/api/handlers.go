@@ -504,7 +504,13 @@ func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, act
 			"retry_after", busy.RetryAfter.String())
 		refuse(w, refuseRateLimit, max(busy.RetryAfter, time.Second))
 	case unseen && chat.BotStatus != "administrator":
-		a.refusedAt(w, action, place.ID, refuseBotNotAdmin, "бот не админ беседы: Telegram не показал человека")
+		// Причина различает ответ Telegram: живая проверка бота без прав (скрытые участники) должна узнать, чем он
+		// отвечает — «никто» или отказом о беседе.
+		reason := "бот не админ беседы: Telegram ответил «никто»"
+		if errors.Is(err, webapp.ErrPlaceGone) {
+			reason = "бот не админ беседы: Telegram отказал о беседе"
+		}
+		a.refusedAt(w, action, place.ID, refuseBotNotAdmin, reason)
 	case errors.Is(err, webapp.ErrPlaceGone):
 		a.refusedAt(w, action, place.ID, refusePlaceGone, "Telegram: бота в беседе нет")
 	case err != nil:
