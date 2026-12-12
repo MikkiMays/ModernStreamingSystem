@@ -1,0 +1,58 @@
+# Тест правил выходов (освежение, задача 7, Ruling 11): `SiteUnreachable` срочно — только у групп `снаружи` и
+# `внутри`, отказ выхода к площадке (группа `выходы` в gatus.yml) — `ExitDown` (warn), сертификаты площадок за
+# выходами — мимо `CertificateExpiresSoon`. Лежит вне `rules/`: маска vmalert `-rule='…/*.yml'` его не берёт.
+# Запуск — как в CI (.github/workflows/verify.yml, «Validate the monitoring profile»):
+#
+#   docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" \
+#     -v "$PWD/infra/monitoring/tests:/tests:ro" victoriametrics/vmalert-tool:v1.154.0@sha256:… \
+#     unittest --files=/tests/cord-exits.test.yml
+rule_files:
+  - /rules/cord.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # Свои: главная лежит, ядро живо.
+      - series: 'gatus_results_endpoint_success{group="снаружи",name="Главная"}'
+        values: '0x20'
+      - series: 'gatus_results_endpoint_success{group="внутри",name="Ядро"}'
+        values: '1x20'
+      # Выходы: YouTube лежит, ivi жив.
+      - series: 'gatus_results_endpoint_success{group="выходы",name="Выход к YouTube"}'
+        values: '0x20'
+      - series: 'gatus_results_endpoint_success{group="выходы",name="Выход к ivi (msk)"}'
+        values: '1x20'
+    alert_rule_test:
+      # Срочно — только своё: выход в SiteUnreachable не попадает.
+      - eval_time: 12m
+        groupname: cord
+        alertname: SiteUnreachable
+        exp_alerts:
+          - exp_labels: { severity: page, group: снаружи, name: Главная }
+            exp_annotations: { summary: 'Проверка «Главная» не проходит десять минут' }
+      # Выход — warn, только лежащий.
+      - eval_time: 12m
+        groupname: cord
+        alertname: ExitDown
+        exp_alerts:
+          - exp_labels: { severity: warn, group: выходы, name: Выход к YouTube }
+            exp_annotations: { summary: '«Выход к YouTube» не работает десять минут: кинозал или музыка без площадки (прокси, пароль, машина выхода)' }
+      # Через 4 минуты — ещё рано (max_over_time 5m + for 5m).
+      - eval_time: 4m
+        groupname: cord
+        alertname: ExitDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      # Свой сертификат — 10 дней, чужой (YouTube за выходом) — 5 дней.
+      - series: 'gatus_results_certificate_expiration_seconds{group="снаружи",name="Главная"}'
+        values: '864000x80'
+      - series: 'gatus_results_certificate_expiration_seconds{group="выходы",name="Выход к YouTube"}'
+        values: '432000x80'
+    alert_rule_test:
+      - eval_time: 70m
+        groupname: cord
+        alertname: CertificateExpiresSoon
+        exp_alerts:
+          - exp_labels: { severity: warn, name: Главная }
+            exp_annotations: { summary: 'Сертификат «Главная» истекает меньше чем через 14 дней' }

@@ -370,6 +370,8 @@ closed`, без чисел. Соседей по
   `JoinFailures` (доля `cord_joins_total{door!="media",result!="ok"}` > 20 % за 10 мин: `ice_failed` —
   не отказ ядра), `ErrorRate5xx`;
   `PacketLoss` (`livekit_packet_loss_percent` > 5 % десять минут при живых встречах); `HostStalled`, `Watchdog`.
+  Тест отбора по группам (`SiteUnreachable`, `ExitDown`, сертификаты) — `infra/monitoring/tests/cord-exits.test.yml`
+  (`vmalert-tool unittest`, CI).
 - **Куда:** `telegram_configs` Alertmanager; бот — отдельный бот оповещений (`ALERT_TELEGRAM_BOT_TOKEN` в
   `.local/alerts.env`, не бот Cord), чат — `ALERT_TELEGRAM_CHAT_ID` в `.env` (действие владельца).
 

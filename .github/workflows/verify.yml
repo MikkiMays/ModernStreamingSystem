@@ -189,10 +189,11 @@ jobs:
           docker run --rm -e LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.yml:/s.yml:ro" \
             "$(image victoriametrics)" -promscrape.config=/s.yml -dryRun
           docker run --rm -v "$PWD/infra/monitoring/rules:/r:ro" "$(image vmalert)" -rule='/r/*.yml' -dryRun
-          # Тест правил входа (infra/monitoring/tests, вне маски vmalert); vmalert-tool: версия = vmalert в compose.yaml.
+          # Тесты правил входа и выходов (infra/monitoring/tests, вне маски vmalert); vmalert-tool: версия = vmalert в
+          # compose.yaml.
           docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" -v "$PWD/infra/monitoring/tests:/tests:ro" \
             victoriametrics/vmalert-tool:v1.154.0@sha256:f7625a4441ab53a08c7aed5464149ce962fe00f91b5da75c911df56c09e3c2e7 \
-            unittest --files=/tests/cord-entry.test.yml
+            unittest --files=/tests/cord-entry.test.yml --files=/tests/cord-exits.test.yml
           docker run --rm --user 0:0 --entrypoint /bin/amtool \
             -v "$PWD/infra/generated/alertmanager.yml:/a.yml:ro" "$(image alertmanager)" check-config /a.yml
           node infra/monitoring/grafana/dashboards.mjs
