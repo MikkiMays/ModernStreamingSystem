@@ -600,12 +600,14 @@ services:
     env_file:
       - path: .local/entry.env
         required: false
-    command: [node, /app/scripts/entry-watch.mjs]
+    command: [node, /app/entry-watch.mjs]
     restart: unless-stopped
     read_only: true
     init: true
     volumes:
-      - ./scripts:/app/scripts:ro
+      # Один файл, а не каталог: в установке продукта каталоги репозитория — 700 root, и пользователь 10001 не
+      # прочёл бы смонтированный `scripts/` («Cannot find module»); файл — 644, своих импортов у сторожа нет.
+      - ./scripts/entry-watch.mjs:/app/entry-watch.mjs:ro
       - ./.local/entry:/state
     mem_limit: 96m
     pids_limit: 32
