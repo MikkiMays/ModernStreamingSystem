@@ -8,6 +8,9 @@
 //
 // Сроки: общий тайм-аут http.Client — 75 с, с запасом над длинным опросом (`getUpdates` с `timeout: 50` держит
 // запрос до 50 с); короче — срок контекста вызова. Так один клиент годится и опросу, и коротким вызовам.
+//
+// Файлы (Download) — другим адресом: `<base>/file/bot<token>/<file_path>`, путь — из ответа `getFile`. Токен там же,
+// поэтому правило то же: ошибки — без адреса, а с ним и без пути файла.
 package botapi
 
 import (
@@ -22,6 +25,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -197,6 +201,49 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 		return fmt.Errorf("telegram: %s — result не разобран: %w", method, err)
 	}
 	return nil
+}
+
+// fileMethod — имя, под которым скачивание файла видно в ошибках и журнале: метода Bot API у него нет.
+const fileMethod = "file"
+
+// filePathShape — вид пути файла из `getFile` (`photos/file_1.jpg`): путь идёт в адрес запроса как есть, и всё
+// остальное — пробел, `?`, `#`, `%`, не-ASCII — в нём не нужно.
+var filePathShape = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,256}$`)
+
+// Download скачивает файл Bot API по пути filePath из ответа `getFile` (`GET <base>/file/bot<токен>/<путь>`) —
+// не больше limit байт. Путь не по образцу, с сегментом `..` или с `/` в начале, как и limit меньше 1, — ошибка без
+// запроса: путь пришёл из сети, а адрес с ним несёт токен. Ответ не 200 — *Error с Method `file` и кодом HTTP (тело
+// отказа не читается); файл длиннее limit — ошибка. Тексты ошибок — без адреса, токена и пути.
+func (c *Client) Download(ctx context.Context, filePath string, limit int64) ([]byte, error) {
+	if limit < 1 || !filePathShape.MatchString(filePath) || strings.HasPrefix(filePath, "/") ||
+		slices.Contains(strings.Split(filePath, "/"), "..") {
+		return nil, fmt.Errorf("telegram: %s — запрос не собран: путь файла или предел размера не годятся", fileMethod)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/file/bot"+c.token+"/"+filePath, nil)
+	if err != nil {
+		// Текст ошибки разбора адреса — сам адрес с токеном.
+		return nil, fmt.Errorf("telegram: %s — запрос не собран: неверный адрес Bot API", fileMethod)
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, failure(ctx, fileMethod, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return nil, &Error{Method: fileMethod, Code: response.StatusCode}
+	}
+	// Размер, который сервер назвал сам, — отказ сразу; не назвал или солгал — предел держит чтение.
+	if response.ContentLength > limit {
+		return nil, fmt.Errorf("telegram: %s — файл больше %d байт", fileMethod, limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return nil, failure(ctx, fileMethod, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("telegram: %s — файл больше %d байт", fileMethod, limit)
+	}
+	return data, nil
 }
 
 // failure — ошибка вместо ошибки net/http: метод и тип сбоя, без адреса. Отмена и срок вызова сохраняются в

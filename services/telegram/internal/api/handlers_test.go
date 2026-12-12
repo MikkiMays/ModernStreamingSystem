@@ -1320,6 +1320,19 @@ func TestNoSecretsInLog(t *testing.T) {
 	w.request("app/session", opened(vasyaUser, w.place.ID), "", true)
 	w.request("app/enter", token+"x", "{}", true)
 	w.request("app/session", raw+"x", "", true)
+	// Картинка (шаг 4а): адрес с ключом — и есть доступ к ней. Удачная отдача не пишет в журнал ничего, промах — без
+	// ключа.
+	picture := w.picture(store.MediaPerson, strconv.FormatInt(adminID, 10), "AQADstamp-do-not-log", "image/jpeg",
+		jpegBytes)
+	quiet := w.log.String()
+	if rec := fetch(w.api, http.MethodGet, picture, personIP); rec.Code != http.StatusOK {
+		t.Fatalf("картинка: %d, ждали 200", rec.Code)
+	}
+	if after := w.log.String(); after != quiet {
+		t.Errorf("отдача картинки написала в журнал: %s", strings.TrimPrefix(after, quiet))
+	}
+	fetch(w.api, http.MethodGet, unknownKey, personIP)
+	fetch(w.api, http.MethodGet, picture[:21], personIP)
 
 	journal := w.log.String()
 	if !strings.Contains(journal, w.place.ID) || !strings.Contains(journal, "TG_NOT_MEMBER") {
@@ -1350,6 +1363,10 @@ func TestNoSecretsInLog(t *testing.T) {
 		"ответ ядра":      "Комната не найдена",
 		"встреча в ядре":  newRoomID,
 		"встреча в ядре2": otherRoom,
+		"ключ картинки":   picture,
+		"начало ключа":    picture[:21],
+		"ключ промаха":    unknownKey,
+		"отпечаток файла": "AQADstamp-do-not-log",
 	} {
 		if strings.Contains(journal, leak) {
 			t.Errorf("в журнале %s: %s", name, journal)

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -406,5 +407,204 @@ func TestClientOutlivesLongPoll(t *testing.T) {
 	New("https://api.telegram.org", token, own)
 	if own.Timeout != 5*time.Second || own.CheckRedirect != nil {
 		t.Fatal("New поменял переданный http.Client")
+	}
+}
+
+// filePath — путь файла из getFile: в ошибки и журнал он не попадает, как и токен.
+const filePath = "profile_photos/file_17.jpg"
+
+func TestDownload(t *testing.T) {
+	picture := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
+	var method, path, query string
+	srv := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		method, path, query = r.Method, r.URL.Path, r.URL.RawQuery
+		_, _ = w.Write(picture)
+	})
+
+	// Косая черта в конце TELEGRAM_API_URL не удваивается в пути.
+	got, err := New(srv.URL+"/", token, srv.Client()).Download(context.Background(), filePath, 1024)
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if method != http.MethodGet || path != "/file/bot"+token+"/"+filePath || query != "" {
+		t.Errorf("запрос = %s %s?%s, ждали GET /file/bot<токен>/<путь>", method, path, query)
+	}
+	if !bytes.Equal(got, picture) {
+		t.Fatalf("файл = %x, ждали %x", got, picture)
+	}
+}
+
+func TestDownloadRefusesOddPath(t *testing.T) {
+	// Путь приходит из ответа getFile и идёт в адрес запроса с токеном: всё, что не похоже на путь файла Telegram,
+	// отвергается до сети — ни выхода из каталога файлов бота, ни своих параметров запроса.
+	var asked atomic.Int32
+	srv := fakeAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = io.WriteString(w, "x")
+	})
+	client := New(srv.URL, token, srv.Client())
+	for _, odd := range []string{"../x", "/abs", "a b", "x?y", "", "..", "photos/../../x", "photos/..", "x#y",
+		"photos/%2e%2e/x", "photos\\x", "фото/1.jpg", "a\nb", strings.Repeat("a", 257)} {
+		got, err := client.Download(context.Background(), odd, 1024)
+		if err == nil || got != nil {
+			t.Errorf("%q: Download = %q, %v; ждали отказ", odd, got, err)
+			continue
+		}
+		if odd != "" && odd != ".." && strings.Contains(err.Error(), odd) {
+			t.Errorf("%q: путь попал в текст ошибки: %s", odd, err)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("с негодным путём ушло запросов: %d, ждали 0", n)
+	}
+	// Точки внутри имён и вложенные каталоги — обычный путь; 256 знаков — предел.
+	for _, fine := range []string{"photos/file_1.jpg", "a..b/c", "stickers/file-2.webp", "thumbnails/a/b/file_3.jpg",
+		strings.Repeat("a", 256)} {
+		if _, err := client.Download(context.Background(), fine, 1024); err != nil {
+			t.Errorf("%q: %v; ждали файл", fine, err)
+		}
+	}
+	// Предел размера — обязателен: без него чужой ответ читался бы в память целиком.
+	before := asked.Load()
+	for _, limit := range []int64{0, -1} {
+		if got, err := client.Download(context.Background(), filePath, limit); err == nil || got != nil {
+			t.Errorf("предел %d: Download = %q, %v; ждали отказ", limit, got, err)
+		}
+	}
+	if asked.Load() != before {
+		t.Fatal("без предела размера запрос всё равно ушёл")
+	}
+}
+
+func TestDownloadTooBig(t *testing.T) {
+	const limit = 4096
+	srv := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		size := limit
+		if strings.Contains(r.URL.Path, "big") {
+			size = limit + 1
+		}
+		if strings.Contains(r.URL.Path, "chunked") {
+			// Без Content-Length: размер виден только по ходу чтения.
+			_, _ = w.Write([]byte{0xFF})
+			http.NewResponseController(w).Flush()
+			size--
+		}
+		_, _ = w.Write(bytes.Repeat([]byte{0xFF}, size))
+	})
+	client := New(srv.URL, token, srv.Client())
+	for _, path := range []string{"fits.jpg", "fits-chunked.jpg"} {
+		got, err := client.Download(context.Background(), path, limit)
+		if err != nil || len(got) != limit {
+			t.Errorf("%s: %d байт, %v; ждали ровно %d", path, len(got), err, limit)
+		}
+	}
+	for _, path := range []string{"big.jpg", "big-chunked.jpg"} {
+		got, err := client.Download(context.Background(), path, limit)
+		if err == nil || got != nil {
+			t.Errorf("%s: %d байт, %v; ждали отказ по размеру", path, len(got), err)
+			continue
+		}
+		var refusal *Error
+		if errors.As(err, &refusal) {
+			t.Errorf("%s: слишком большой файл — не отказ Telegram: %v", path, err)
+		}
+		if !strings.Contains(err.Error(), "file") || strings.Contains(err.Error(), path) {
+			t.Errorf("%s: текст ошибки %q — ждали метод file и без пути", path, err)
+		}
+	}
+}
+
+func TestDownloadErrorHidesToken(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+
+	// echo — отказ с адресом запроса в теле: у Telegram это JSON, у прокси перед ним — страница.
+	echo := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprintf(w, `{"ok":false,"error_code":404,"description":"Not Found: %s"}`, r.URL.Path)
+	})
+	redirect := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://elsewhere.invalid"+r.URL.Path, http.StatusFound)
+	})
+	// cut — обрыв посреди файла: заголовки ушли, тело оборвано.
+	cut := fakeAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte{0xFF, 0xD8})
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	})
+	slow := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	})
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cases := []struct {
+		name string
+		call func() ([]byte, error)
+		code int
+		stop error
+	}{
+		{"сервер закрыт", func() ([]byte, error) {
+			return New(closedURL, token, nil).Download(context.Background(), filePath, 1024)
+		}, 0, nil},
+		{"отказ 404 с адресом", func() ([]byte, error) {
+			return New(echo.URL, token, echo.Client()).Download(context.Background(), filePath, 1024)
+		}, http.StatusNotFound, nil},
+		{"переадресация", func() ([]byte, error) {
+			return New(redirect.URL, token, redirect.Client()).Download(context.Background(), filePath, 1024)
+		}, http.StatusFound, nil},
+		{"обрыв файла", func() ([]byte, error) {
+			return New(cut.URL, token, cut.Client()).Download(context.Background(), filePath, 1024)
+		}, 0, nil},
+		{"срок вызова вышел", func() ([]byte, error) {
+			ctx, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer stop()
+			return New(slow.URL, token, slow.Client()).Download(ctx, filePath, 1024)
+		}, 0, context.DeadlineExceeded},
+		{"вызов отменён", func() ([]byte, error) {
+			return New(echo.URL, token, echo.Client()).Download(canceled, filePath, 1024)
+		}, 0, context.Canceled},
+		{"битый адрес Bot API", func() ([]byte, error) {
+			return New("http://bad host", token, nil).Download(context.Background(), filePath, 1024)
+		}, 0, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.call()
+			if err == nil || got != nil {
+				t.Fatalf("Download = %q, %v; ждали ошибку без файла", got, err)
+			}
+			for _, text := range []string{err.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%#v", err)} {
+				for _, leak := range []string{secret, "/bot", filePath, "file_17", "127.0.0.1", "elsewhere"} {
+					if strings.Contains(text, leak) {
+						t.Fatalf("в ошибке %q: %s", leak, text)
+					}
+				}
+			}
+			var withURL *url.Error
+			if errors.As(err, &withURL) {
+				t.Fatalf("в цепочке ошибки остался *url.Error: %v", err)
+			}
+			if !strings.Contains(err.Error(), "file") {
+				t.Fatalf("в ошибке нет метода: %s", err)
+			}
+			var refusal *Error
+			if tc.code != 0 && (!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Method != "file") {
+				t.Fatalf("ошибка = %#v, ждали *botapi.Error{Method: file, Code: %d}", err, tc.code)
+			}
+			if tc.code == 0 && errors.As(err, &refusal) {
+				t.Fatalf("сбой сети выдан за отказ Telegram: %#v", err)
+			}
+			if tc.stop != nil && !errors.Is(err, tc.stop) {
+				t.Fatalf("ошибка = %v, ждали %v в цепочке", err, tc.stop)
+			}
+		})
 	}
 }

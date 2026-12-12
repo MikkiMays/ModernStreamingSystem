@@ -18,7 +18,8 @@
 # управления ещё `/api/v1/telegram/*` (шаг 3): к службе Telegram на 18400, а не к ядру, с секретом шлюза и настоящим
 # адресом, без ключа службы и актора; тело — не больше 64 КиБ (срок тела — у службы: недошедшее тело она рвёт за 10 с,
 # клиенту — её отказ `400 INVALID_REQUEST`; POST без тела с долгим ответом службы и следующий запрос на том же
-# соединении проходят); ответ службы шлюз сжимает, как ответы ядра. И запись пути (задача 3a, итоговая проверка шага
+# соединении проходят); ответ службы шлюз сжимает, как ответы ядра; картинку (шаг 4а, `/api/v1/telegram/media/<ключ>`)
+# отдаёт как есть — тип, вечный кэш и защита службы, без сжатия. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
 # параметром `;…` — на имени приложения шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро,
@@ -750,6 +751,14 @@ else:
                     ",".join(f'{{"id":"p{i}","name":"Участник {i}","status":"CONNECTED"}}' for i in range(60)) +
                     ']}}').encode()
 
+    # Картинка Telegram со своего домена (шаг 4а): служба отдаёт байты из своей базы с вечным кэшем и своей защитой.
+    # 4 КиБ, которые сжались бы в разы, — чтобы было видно, что шлюз картинку не сжимает.
+    TELEGRAM_PICTURE = b"\xff\xd8\xff\xe0" + bytes(range(256)) * 16
+    TELEGRAM_PICTURE_HEADERS = [("Cache-Control", "public, max-age=31536000, immutable"),
+                                ("X-Content-Type-Options", "nosniff"),
+                                ("Content-Security-Policy", "default-src 'none'; sandbox"),
+                                ("Cross-Origin-Resource-Policy", "same-origin")]
+
     def telegram_handler(state, conn):
         deadline = time.monotonic() + SERVICE_READ_TIMEOUT
         conn.settimeout(SERVICE_READ_TIMEOUT)
@@ -793,11 +802,14 @@ else:
         conn.settimeout(None)
         if "?slow=" in target:  # долгий ответ службы (вход: ядро до 30 с)
             time.sleep(float(target.split("?slow=", 1)[1]))
-        payload, kind = b"telegram-says-200", "text/plain"
+        payload, kind, more = b"telegram-says-200", "text/plain", ""
         if target.endswith("?big=1"):  # ответ со снимком встречи — JSON в несколько КиБ
             payload, kind = TELEGRAM_BIG, "application/json"
-        conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n".encode()
-                     + f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
+        if target.startswith("/api/v1/telegram/media/"):  # картинка: заголовки — как у службы (`internal/api/media.go`)
+            payload, kind = TELEGRAM_PICTURE, "image/jpeg"
+            more = "".join(f"{name}: {value}\r\n" for name, value in TELEGRAM_PICTURE_HEADERS)
+        conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{more}Connection: close\r\n".encode()
+                     + f"Content-Length: {len(payload)}\r\n\r\n".encode() + (b"" if method == "HEAD" else payload))
 
     def telegram_case(name, path, checks, **req):
         """Как case, но проверкам — запросы службы Telegram и ядра (ядро здорово, 200)."""
@@ -951,6 +963,40 @@ else:
                   body=b"{}", checks=[
         ("клиенту 200 и ответ службы как есть", lambda r, tg, c: r["status"] == 200 and r["body"] == TELEGRAM_BIG),
         ("без Content-Encoding", lambda r, tg, c: hget(r["headers"], "Content-Encoding") is None),
+    ])
+    # Картинка (шаг 4а, `GET /api/v1/telegram/media/<ключ>`): браузер берёт её обычным `<img>`, без опознания. Шлюз
+    # ведёт запрос к службе и отдаёт её ответ как есть: тип и вечный кэш — службы, а сжимать картинку нечем и незачем
+    # (JPEG, PNG и WebP уже сжаты; `encode` их типы не трогает). Защита службы доходит до браузера: её политика
+    # (`default-src 'none'; sandbox`) идёт вторым заголовком рядом с политикой сайта — браузер исполняет обе, то есть
+    # строжайшую.
+    picture = "/api/v1/telegram/media/AAAAAAAAAAAAAAAAAAAAAA"
+    telegram_case("telegram: картинка — к службе, тип и кэш как у службы, без Content-Encoding", picture,
+                  extra=["Accept-Encoding: zstd, gzip"], checks=[
+        ("клиенту 200 и байты службы как есть", lambda r, tg, c: r["status"] == 200
+         and r["body"] == TELEGRAM_PICTURE),
+        ("служба спрошена один раз, GET, путь как есть", lambda r, tg, c: len(tg) == 1 and tg[0]["method"] == "GET"
+         and tg[0]["target"] == picture),
+        ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
+        ("Content-Type службы", lambda r, tg, c: hget(r["headers"], "Content-Type") == "image/jpeg"),
+        ("Cache-Control службы", lambda r, tg, c: hget(r["headers"], "Cache-Control")
+         == "public, max-age=31536000, immutable"),
+        ("без Content-Encoding", lambda r, tg, c: hget(r["headers"], "Content-Encoding") is None),
+        ("Content-Length — длина картинки", lambda r, tg, c: hget(r["headers"], "Content-Length")
+         == str(len(TELEGRAM_PICTURE))),
+        ("политика службы дошла", lambda r, tg, c: "default-src 'none'; sandbox" in [
+            v for k, v in r["headers"] if k.lower() == "content-security-policy"]),
+        ("Cross-Origin-Resource-Policy службы", lambda r, tg, c: hget(r["headers"], "Cross-Origin-Resource-Policy")
+         == "same-origin"),
+        ("nosniff", lambda r, tg, c: "nosniff" in (hget(r["headers"], "X-Content-Type-Options") or "")),
+        ("X-Internal-Secret — секрет шлюза", lambda r, tg, c: telegram_got(tg, "X-Internal-Secret") == secret),
+        ("X-Real-IP — настоящий адрес", lambda r, tg, c: telegram_got(tg, "X-Real-IP") == CLIENT_IP),
+    ])
+    telegram_case("telegram: HEAD картинки — к службе, без тела", picture, method="HEAD", checks=[
+        ("клиенту 200 без тела", lambda r, tg, c: r["status"] == 200 and r["body"] == b""),
+        ("служба спрошена один раз, HEAD", lambda r, tg, c: len(tg) == 1 and tg[0]["method"] == "HEAD"
+         and tg[0]["target"] == picture),
+        ("Content-Type и длина — службы", lambda r, tg, c: hget(r["headers"], "Content-Type") == "image/jpeg"
+         and hget(r["headers"], "Content-Length") == str(len(TELEGRAM_PICTURE))),
     ])
     telegram_case("telegram: /api/v1/telegramx — ядру", "/api/v1/telegramx", checks=[
         ("ответ ядра", lambda r, tg, c: r["body"] == b"core-says-200" and len(c) == 1),

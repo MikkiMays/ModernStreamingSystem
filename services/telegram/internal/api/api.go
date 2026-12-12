@@ -1,7 +1,7 @@
 // Package api — API Mini App на сервере службы: `/api/v1/telegram/*`, куда шлюз ведёт браузер
 // (`infra/Caddyfile`, `@telegram_api`). Маршрутизатор проверяет то, что общее у всех ручек: готова ли служба
 // (TG_OFF), кто пришёл — initData Telegram или сессия службы — и адрес человека от шлюза; ответы по существу — у
-// обработчиков.
+// обработчиков. Картинки (`media/<ключ>`, media.go) — без опознания: доступ к картинке — сам адрес с её ключом.
 //
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
 // действие, код и причина отказа: ни initData, ни сессии, ни номера человека.
@@ -152,6 +152,8 @@ func New(o Options) *API {
 	a.mux.HandleFunc("POST "+Prefix+"app/place", a.withSession("place", a.reopen))
 	a.mux.HandleFunc("POST "+Prefix+"app/enter", a.withSession("enter", a.enter))
 	a.mux.HandleFunc("POST "+Prefix+"app/places/current/meeting", a.withSession("create", a.createMeeting))
+	// Картинки — media.go: без опознания, `HEAD` — тем же маршрутом.
+	a.mux.HandleFunc("GET "+Prefix+"media/{key}", a.media)
 	return a
 }
 
