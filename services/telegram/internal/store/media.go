@@ -26,8 +26,9 @@ const (
 // человека. Цена — знающий адрес видит прежнее фото ещё неделю.
 const MediaKeep = 7 * 24 * time.Hour
 
-// mediaMaxBytes — больше картинка в базу не идёт (CHECK таблицы media): аватарка — десятки КиБ.
-const mediaMaxBytes = 512 << 10
+// MediaMaxBytes — больше картинка в базу не идёт (CHECK таблицы media): аватарка — десятки КиБ. Тот же предел держит
+// скачивание картинки у Telegram (pictures.MaxPicture).
+const MediaMaxBytes = 512 << 10
 
 // Media — картинка для PutMedia. Ref — владелец текстом (номер человека или беседы, custom_emoji_id); Stamp —
 // отпечаток источника (`file_unique_id` Telegram): тот же отпечаток — та же картинка. ContentType — `image/jpeg`,
@@ -66,8 +67,8 @@ func (m Media) check() error {
 	if m.Ref == "" || m.Stamp == "" {
 		return errors.New("картинка: нет владельца или отпечатка источника")
 	}
-	if len(m.Bytes) == 0 || len(m.Bytes) > mediaMaxBytes {
-		return fmt.Errorf("картинка: %d байт — ждали от 1 до %d", len(m.Bytes), mediaMaxBytes)
+	if len(m.Bytes) == 0 || len(m.Bytes) > MediaMaxBytes {
+		return fmt.Errorf("картинка: %d байт — ждали от 1 до %d", len(m.Bytes), MediaMaxBytes)
 	}
 	return nil
 }

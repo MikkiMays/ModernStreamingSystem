@@ -31,6 +31,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/pictures"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
@@ -141,9 +142,10 @@ func announce(log *slog.Logger, cfg config.Config, listen string) {
 }
 
 // poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а API Mini App,
-// оформление бота, имя и номер бота (getMe), набор эмодзи, служба мест и опрос — когда база подключена; метрики
-// опроса — в registry. Без токена poll только подключает базу и выходит (API так и отвечает TG_OFF). Выход — только
-// когда закончились и пересылка, и оформление, и набор эмодзи: начатая отметка не теряется при остановке.
+// картинки из Telegram, оформление бота, имя и номер бота (getMe), набор эмодзи, служба мест и опрос — когда база
+// подключена; метрики опроса — в registry. Без токена poll только подключает базу и выходит (API так и отвечает
+// TG_OFF). Выход — только когда закончились и пересылка, и оформление, и набор эмодзи, и добычи картинок: начатая
+// отметка не теряется при остановке.
 func poll(ctx context.Context, cfg config.Config, db *database, registry *prometheus.Registry, app *httpapi.API) {
 	var api *botapi.Client
 	var kernel *core.Client
@@ -164,7 +166,11 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Спросы getChatMember — в бюджете на беседу и на службу (SEC-007): поток не-участников не доводит бота до 429.
 	members := webapp.NewMemberships(api, time.Now)
 	members.Limit(httpapi.AskBudget())
-	backend := httpapi.Backend{Store: s, Core: kernel, Members: members}
+	// Картинки из Telegram — тоже сразу с базой: аватарки в ответах Mini App и во встрече. Run чистит заменённые и
+	// держит фоновые добычи до остановки службы.
+	pics := pictures.New(api, s, time.Now, slog.Default())
+	background.Go(func() { pics.Run(ctx) })
+	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics}
 	app.Attach(&backend)
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })

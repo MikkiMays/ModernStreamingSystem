@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
@@ -1085,5 +1086,70 @@ func TestPollOpensMiniApp(t *testing.T) {
 	if code, answer := enterMiniApp(t, app, cfg); code != http.StatusNotFound || answer != "TG_PLACE_UNKNOWN" {
 		t.Fatalf("после подключения базы Mini App ответил %d %s, ждали обработчик (404 TG_PLACE_UNKNOWN)", code,
 			answer)
+	}
+}
+
+func TestPollPrunesReplacedPictures(t *testing.T) {
+	// С токеном и базой служба картинок идёт рядом с опросом: заменённые картинки старше store.MediaKeep вычищаются
+	// сразу при запуске, действующие остаются. Опрос дошёл до getUpdates, а старая вычищена — службу останавливают.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var st atomic.Pointer[store.Store]
+	var old string
+	server, _ := botAPI(t, func() {
+		if s := st.Load(); s != nil {
+			if _, _, found, err := s.MediaByKey(t.Context(), old); err == nil && !found {
+				cancel()
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}, nil)
+	cfg := telegramConfig(t, webapptest.Token, server.URL)
+	dsn := cfg.DB.ConnString(store.Schema)
+	s, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	put := func(stamp string) string {
+		key, err := s.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: "8000000002", Stamp: stamp,
+			ContentType: "image/jpeg", Bytes: []byte{0xFF, 0xD8, 0xFF, 0xE0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	old = put("AgADold")
+	live := put("AgADlive")
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(t.Context(), "UPDATE media SET replaced_at = now() - interval '8 days' WHERE key = $1",
+		old); err != nil {
+		t.Fatal(err)
+	}
+	st.Store(s)
+	db := &database{}
+	defer db.close()
+	done := make(chan struct{})
+	go func() {
+		poll(ctx, cfg, db, prometheus.NewRegistry(), miniApp(cfg))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("заменённая картинка не вычищена или опрос не остановился")
+	}
+	if _, _, found, err := s.MediaByKey(t.Context(), old); err != nil || found {
+		t.Fatalf("заменённая неделю назад: найдена %v, %v", found, err)
+	}
+	if _, _, found, err := s.MediaByKey(t.Context(), live); err != nil || !found {
+		t.Fatalf("действующая: найдена %v, %v", found, err)
 	}
 }

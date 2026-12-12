@@ -229,19 +229,51 @@ func (f *fakeCore) respond(answer func(c coreCall) (int, string)) {
 	f.answer = answer
 }
 
+// fakePictures — подменные картинки людей (pictures.Service): ключ действующей картинки по номеру человека (нет —
+// пусто); asked — о ком спрашивали.
+type fakePictures struct {
+	mu    sync.Mutex
+	keys  map[int64]string
+	asked []int64
+}
+
+func (p *fakePictures) Person(_ context.Context, userID int64) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = append(p.asked, userID)
+	return p.keys[userID]
+}
+
+// set — у человека картинка key (пусто — нет).
+func (p *fakePictures) set(userID int64, key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keys[userID] = key
+}
+
+// take — о ком спрашивали с прошлого take.
+func (p *fakePictures) take() []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	asked := p.asked
+	p.asked = nil
+	return asked
+}
+
 // world — служба с базой, фальшивыми Telegram и ядром: беседа «Тайная беседа», где Анна — админ (она и добавила
-// бота), Борис — участник, Вася — посторонний; место всей беседы с закреплённой дверью без встречи. Часы службы стоят
-// на now, пока тест их не сдвинет (later).
+// бота), Борис — участник, Вася — посторонний; место всей беседы с закреплённой дверью без встречи; картинки людей —
+// подменные, и ни у кого их нет, пока тест не задаст. Часы службы стоят на now, пока тест их не сдвинет (later).
 type world struct {
-	t       *testing.T
-	api     *API
-	st      *store.Store
-	address string
-	log     *syncBuffer
-	tg      *fakeTelegram
-	core    *fakeCore
-	place   store.Place
-	elapsed atomic.Int64
+	t        *testing.T
+	api      *API
+	st       *store.Store
+	address  string
+	log      *syncBuffer
+	tg       *fakeTelegram
+	core     *fakeCore
+	pictures *fakePictures
+	place    store.Place
+	elapsed  atomic.Int64
 }
 
 // clock — часы службы в тесте: now и сколько прошло (later).
@@ -252,7 +284,7 @@ func (w *world) later(d time.Duration) { w.elapsed.Add(int64(d)) }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, log: &syncBuffer{}, core: &fakeCore{},
+	w := &world{t: t, log: &syncBuffer{}, core: &fakeCore{}, pictures: &fakePictures{keys: map[int64]string{}},
 		tg: &fakeTelegram{roles: map[int64]string{adminID: "administrator", memberID: "member"},
 			refuse: map[string]string{}}}
 	w.address = storetest.Database(t)
@@ -291,8 +323,9 @@ func newWorld(t *testing.T) *world {
 		Now: w.clock, Log: log})
 	w.api.retryPause = time.Millisecond
 	w.api.Attach(&Backend{Store: st, Core: core.New(kernel.URL, secret, kernel.Client()),
-		Members: webapp.NewMemberships(bot, w.clock),
-		Doors:   places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)})
+		Members:  webapp.NewMemberships(bot, w.clock),
+		Doors:    places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log),
+		Pictures: w.pictures})
 	return w
 }
 
@@ -411,7 +444,7 @@ func TestSessionFromDoor(t *testing.T) {
 	token, a := w.open(annaUser, w.place.ID)
 	want := map[string]any{
 		"session": a.body["session"],
-		"user":    map[string]any{"name": "Анна Смирнова", "language": "ru"},
+		"user":    map[string]any{"name": "Анна Смирнова", "language": "ru", "avatar": nil},
 		"place":   map[string]any{"id": w.place.ID, "chatTitle": chatTitle, "topicName": nil, "topic": false},
 		"role":    "admin",
 		"meeting": nil,
@@ -473,7 +506,7 @@ func TestSessionPrivate(t *testing.T) {
 	w := newWorld(t)
 	token, a := w.open(vasyaUser, "")
 	want := `{"meeting":null,"place":null,"role":null,"session":"` + strings.TrimPrefix(token, "Session ") +
-		`","user":{"language":"","name":"Вася"}}`
+		`","user":{"avatar":null,"language":"","name":"Вася"}}`
 	if canonical(a.raw) != want {
 		t.Fatalf("ответ:\n%s\nждали:\n%s", canonical(a.raw), want)
 	}
@@ -1682,7 +1715,7 @@ func TestPlacePrivateSession(t *testing.T) {
 	if a.status != http.StatusOK {
 		t.Fatalf("app/place из лички: %d %s", a.status, a.raw)
 	}
-	want := `{"meeting":null,"place":null,"role":null,"user":{"language":"ru","name":"Анна Смирнова"}}`
+	want := `{"meeting":null,"place":null,"role":null,"user":{"avatar":null,"language":"ru","name":"Анна Смирнова"}}`
 	if got := withoutSession(a); got != want {
 		t.Fatalf("ответ:\n%s\nждали:\n%s", got, want)
 	}
@@ -1968,5 +2001,189 @@ func TestCreateInTopicPostsDoor(t *testing.T) {
 	if general, _, _ := w.st.PlaceByID(t.Context(), w.place.ID); general.DoorMessageID != doorID ||
 		general.DoorTitle != "" {
 		t.Fatalf("дверь General: %+v", general)
+	}
+}
+
+// Ключи картинок тестов — по образцу store (22 знака base64url).
+const (
+	annaPicture  = "AnnaPictureKey00000001"
+	borisPicture = "BorisPictureKey0000002"
+)
+
+// userOf — поле user ответа сессии, канонически.
+func userOf(a answer) string { return canonical(mustJSON(a.body["user"])) }
+
+func TestSessionCarriesAvatar(t *testing.T) {
+	// Ответ сессии несёт адрес аватарки человека со своего домена (`media/<ключ>`); картинки нет — null. Из лички (без
+	// места) — null, и картинка не спрашивается: человек в учёт не пишется. Не-участнику — отказ до картинки.
+	w := newWorld(t)
+	w.pictures.set(adminID, annaPicture)
+	private, a := w.open(annaUser, "")
+	if got := userOf(a); got != `{"avatar":null,"language":"ru","name":"Анна Смирнова"}` {
+		t.Fatalf("из лички: %s", got)
+	}
+	if asked := w.pictures.take(); len(asked) != 0 {
+		t.Fatalf("из лички спросили картинку: %v", asked)
+	}
+
+	token, a := w.open(annaUser, w.place.ID)
+	if got := userOf(a); got != `{"avatar":"/api/v1/telegram/media/`+annaPicture+
+		`","language":"ru","name":"Анна Смирнова"}` {
+		t.Fatalf("дверью: %s", got)
+	}
+	if asked := w.pictures.take(); !slices.Equal(asked, []int64{adminID}) {
+		t.Fatalf("спросили %v", asked)
+	}
+	_, a = w.open(borisUser, w.place.ID)
+	if got := userOf(a); got != `{"avatar":null,"language":"en","name":"Борис"}` {
+		t.Fatalf("без картинки: %s", got)
+	}
+	w.pictures.take()
+
+	// Продление у места — с картинкой; продление сессии из лички — без неё.
+	a = w.request("app/place", token, "", true)
+	if a.status != http.StatusOK || userOf(a) != `{"avatar":"/api/v1/telegram/media/`+annaPicture+
+		`","language":"ru","name":"Анна Смирнова"}` {
+		t.Fatalf("app/place: %d %s", a.status, a.raw)
+	}
+	if asked := w.pictures.take(); !slices.Equal(asked, []int64{adminID}) {
+		t.Fatalf("app/place спросил %v", asked)
+	}
+	a = w.request("app/place", private, "", true)
+	if a.status != http.StatusOK || userOf(a) != `{"avatar":null,"language":"ru","name":"Анна Смирнова"}` {
+		t.Fatalf("app/place из лички: %d %s", a.status, a.raw)
+	}
+	if asked := w.pictures.take(); len(asked) != 0 {
+		t.Fatalf("app/place из лички спросил %v", asked)
+	}
+
+	// Посторонний — отказ, о нём Telegram не спрашивают.
+	if a := w.request("app/session", opened(vasyaUser, w.place.ID), "", true); a.code() != "TG_NOT_MEMBER" {
+		t.Fatalf("посторонний: %d %s", a.status, a.raw)
+	}
+	if asked := w.pictures.take(); len(asked) != 0 {
+		t.Fatalf("о постороннем спросили %v", asked)
+	}
+}
+
+func TestEnterSendsAvatarToCore(t *testing.T) {
+	// Вход несёт ядру адрес аватарки (ядро кладёт его в снимок встречи); картинки нет — поля нет вовсе: пустую строку
+	// ядро не принимает.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	w.pictures.set(memberID, borisPicture)
+	token, _ := w.open(borisUser, w.place.ID)
+	w.pictures.take()
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 1 || calls[0].Body["avatar"] != "/api/v1/telegram/media/"+borisPicture {
+		t.Fatalf("ядру: %+v", calls)
+	}
+	if asked := w.pictures.take(); !slices.Equal(asked, []int64{memberID}) {
+		t.Fatalf("спросили %v", asked)
+	}
+	w.pictures.set(memberID, "")
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход без картинки: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 1 || strings.Contains(calls[0].Raw, "avatar") {
+		t.Fatalf("без картинки ядру: %+v", calls)
+	}
+}
+
+func TestCreateSendsAvatarToCore(t *testing.T) {
+	w := newWorld(t)
+	w.pictures.set(adminID, annaPicture)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.pictures.take()
+	if a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true); a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 1 || calls[0].Path != "/internal/telegram/rooms" ||
+		calls[0].Body["avatar"] != "/api/v1/telegram/media/"+annaPicture {
+		t.Fatalf("ядру: %+v", calls)
+	}
+	if asked := w.pictures.take(); !slices.Equal(asked, []int64{adminID}) {
+		t.Fatalf("спросили %v", asked)
+	}
+}
+
+func TestSpareNameKeepsAvatar(t *testing.T) {
+	// Повтор с запасным именем — тот же вход: та же аватарка, и картинка не спрашивается второй раз.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	const id int64 = 8000000035
+	user := map[string]any{"id": id, "first_name": "Cord", "username": "cordfan", "language_code": "ru"}
+	w.tg.set(id, "member")
+	w.pictures.set(id, borisPicture)
+	token, _ := w.open(user, w.place.ID)
+	w.pictures.take()
+	w.core.respond(nameGate(map[string]string{"Cord": "NAME_RESERVED"}))
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	want := "/api/v1/telegram/media/" + borisPicture
+	if len(calls) != 2 || calls[1].Body["name"] != "@cordfan" || calls[0].Body["avatar"] != want ||
+		calls[1].Body["avatar"] != want {
+		t.Fatalf("ядру: %+v", calls)
+	}
+	if asked := w.pictures.take(); len(asked) != 1 {
+		t.Fatalf("картинку спросили %d раз, ждали один", len(asked))
+	}
+
+	// Создание запасным именем — так же.
+	const admin int64 = 8000000036
+	creator := map[string]any{"id": admin, "first_name": "Support", "username": "helper", "language_code": "en"}
+	w.tg.set(admin, "administrator")
+	w.pictures.set(admin, annaPicture)
+	topic, _, err := w.st.EnsurePlace(t.Context(), chatID, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ = w.open(creator, topic.ID)
+	w.core.respond(nameGate(map[string]string{"Support": "NAME_RESERVED"}))
+	if a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true); a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	calls = w.core.take()
+	want = "/api/v1/telegram/media/" + annaPicture
+	if len(calls) != 2 || calls[1].Body["name"] != "@helper" || calls[0].Body["avatar"] != want ||
+		calls[1].Body["avatar"] != want {
+		t.Fatalf("ядру при создании: %+v", calls)
+	}
+}
+
+func TestEnterWithoutPictures(t *testing.T) {
+	// Картинок нет (Backend.Pictures nil) — ответы сессии с avatar null, а в теле ядру поля avatar нет вовсе.
+	w := newWorld(t)
+	b := *w.api.backend.Load()
+	b.Pictures = nil
+	w.api.Attach(&b)
+	token, a := w.open(annaUser, w.place.ID)
+	if got := userOf(a); got != `{"avatar":null,"language":"ru","name":"Анна Смирнова"}` {
+		t.Fatalf("сессия: %s", got)
+	}
+	if a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true); a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	boris, _ := w.open(borisUser, w.place.ID)
+	if a := w.request("app/enter", boris, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 2 {
+		t.Fatalf("запросов к ядру %d", len(calls))
+	}
+	for _, c := range calls {
+		if strings.Contains(c.Raw, "avatar") {
+			t.Fatalf("без картинок ядру ушло %s", c.Raw)
+		}
+	}
+	if asked := w.pictures.take(); len(asked) != 0 {
+		t.Fatalf("без картинок спросили %v", asked)
 	}
 }

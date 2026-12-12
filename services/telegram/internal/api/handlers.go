@@ -62,9 +62,12 @@ type sessionAnswer struct {
 	Meeting *meetingAnswer `json:"meeting"`
 }
 
+// personAnswer — человек: имя во встрече, язык Telegram и адрес аватарки со своего домена (MediaPath; null —
+// картинки нет, Mini App показывает инициалы).
 type personAnswer struct {
-	Name     string `json:"name"`
-	Language string `json:"language"`
+	Name     string  `json:"name"`
+	Language string  `json:"language"`
+	Avatar   *string `json:"avatar"`
 }
 
 // placeAnswer — место двери: номер, название беседы, имя темы (null — место всей беседы или имя темы неизвестно) и
@@ -82,10 +85,12 @@ type meetingAnswer struct {
 }
 
 // enterRequest, createRequest — тела дверей личности ядра (`TelegramController.IdentityEnter`, `IdentityCreate`).
+// Avatar — адрес аватарки человека (MediaPath); картинки нет — поля нет вовсе: пустую строку ядро не принимает.
 type enterRequest struct {
 	CommandID string `json:"commandId"`
 	Identity  string `json:"identity"`
 	Name      string `json:"name"`
+	Avatar    string `json:"avatar,omitempty"`
 	Leave     string `json:"leave,omitempty"`
 	Admit     bool   `json:"admit"`
 }
@@ -95,6 +100,7 @@ type createRequest struct {
 	Identity  string `json:"identity"`
 	Title     string `json:"title"`
 	Name      string `json:"name"`
+	Avatar    string `json:"avatar,omitempty"`
 	Leave     string `json:"leave,omitempty"`
 }
 
@@ -113,10 +119,11 @@ type admitted struct {
 }
 
 // session — `POST app/session`: человек открыл Mini App. Дверью места — место и его беседа (в учёте, живые), членство,
-// личность человека (заводится при первом входе; имя, @username и язык — последние из Telegram), посещение места,
-// встреча места и сессия к человеку и месту. Не дверью (из лички, меню бота) — сессия только к человеку, без места и
-// без записи человека в учёт: Mini App покажет «Откройте Cord из беседы». Сессия выдана сейчас: продления (app/place)
-// считают потолок от этого момента.
+// личность человека (заводится при первом входе; имя, @username и язык — последние из Telegram), его аватарка
+// (Pictures: впервые — ожидание не дольше pictures.FirstWait), посещение места, встреча места и сессия к человеку и
+// месту. Не дверью (из лички, меню бота) — сессия только к человеку, без места, без аватарки и без записи человека в
+// учёт: Mini App покажет «Откройте Cord из беседы». Сессия выдана сейчас: продления (app/place) считают потолок от
+// этого момента.
 func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data webapp.InitData) {
 	const action = "session"
 	user := data.User
@@ -148,6 +155,7 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 		a.failed(w, action, place.ID, err)
 		return
 	}
+	answer.User.Avatar = optional(avatar(ctx, b, user.ID))
 	s.PlaceID = place.ID
 	a.answerAt(w, ctx, b, action, answer, s, place, chat, role)
 }
@@ -155,9 +163,9 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 // reopen — `POST app/place` (сессия): Mini App обновляет экран места без initData — он живёт час, а Mini App бывает
 // открыт полдня («Проверить снова», «Обновить», «Вернуться во встречу»). Ответ — как у app/session, с продлённой
 // сессией: ещё 12 ч от сейчас, но не дальше 7 суток от выдачи по initData (webapp.Renewed). Человек — из учёта (имя и
-// язык — последние из Telegram); его нет — стёрт или Mini App дверью ещё не открывал: TG_SESSION, Mini App переспросит
-// по initData. Членство — из кэша, как у входа, и проверяется при каждом продлении. Сессия без места продлевается
-// без места.
+// язык — последние из Telegram; аватарка — Pictures, у места); его нет — стёрт или Mini App дверью ещё не открывал:
+// TG_SESSION, Mini App переспросит по initData. Членство — из кэша, как у входа, и проверяется при каждом продлении.
+// Сессия без места продлевается без места и без аватарки.
 func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "place"
 	if !a.within(w, a.sessions, personKey(s.UserID), action, s.PlaceID) {
@@ -190,6 +198,7 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 	if !ok {
 		return
 	}
+	answer.User.Avatar = optional(avatar(ctx, b, s.UserID))
 	a.answerAt(w, ctx, b, action, answer, s, place, chat, role)
 }
 
@@ -225,10 +234,10 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 
 // enter — `POST app/enter` `{leave?}`: человек беседы входит во встречу места. Членство — из кэша (5 мин); встречи нет
 // — TG_NO_MEETING; ядро впускает личность сразу (`admit`: членство — допуск), ответ ядра (Admission) — браузеру как
-// есть. Имя из Telegram ядро не приняло — один повтор с запасным (spareName) и новым commandId: тело другое, а
-// отвергнутый вход ядро не запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи,
-// TG_MEETING_GONE. Прочие отказы ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти
-// сюда» — повтор с leave).
+// есть. С входом ядру идёт адрес аватарки человека (Pictures; нет — без поля). Имя из Telegram ядро не приняло — один
+// повтор с запасным (spareName) и новым commandId, с той же аватаркой: тело другое, а отвергнутый вход ядро не
+// запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие
+// отказы ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти сюда» — повтор с leave).
 //
 // У места темы двери нет и она не потеряна (встречу создали до шага 3.1, или дверь не встала при создании) — после
 // входа её ставит в тему Doors.Refresh (место он перечитывает сам: дверь, что встала тем временем, второй не будет).
@@ -276,11 +285,12 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 		a.refusedAt(w, action, place.ID, refuseSession, "личности нет")
 		return
 	}
+	picture := avatar(ctx, b, s.UserID)
 
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
 	defer cancel()
 	request := enterRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
-		Name: participantName(person.FirstName, person.LastName), Leave: body.Leave, Admit: true}
+		Name: participantName(person.FirstName, person.LastName), Avatar: picture, Leave: body.Leave, Admit: true}
 	path := "/internal/telegram/rooms/" + url.PathEscape(binding.RoomID) + "/enter"
 	raw, err := a.toCore(work, b, address, http.MethodPost, path, request)
 	if nameRefused(err) {
@@ -308,7 +318,8 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 // createMeeting — `POST app/places/current/meeting` `{title?, leave?}`: админ беседы создаёт встречу места. Права —
 // свежие (getChatMember мимо кэша); у места уже есть встреча — TG_ALREADY_BOUND. Ядро создаёт встречу с личностью
 // админа как создателем (закрытую местом и закреплённую), служба привязывает её к месту и правит дверь, ответ ядра
-// (Admission) — браузеру как есть: админ сразу во встрече. Название — из тела, иначе имя темы или беседы.
+// (Admission) — браузеру как есть: админ сразу во встрече. Название — из тела, иначе имя темы или беседы; аватарка
+// админа — как у входа.
 //
 // Пределы (L9): попытки — 20 на человека за 10 минут, до тела; «5 в час на человека» и «10 в час на беседу» — peek до
 // ядра, а тратит их только созданная встреча, после записи привязки. Цена — два одновременных создания одного
@@ -378,6 +389,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		a.refusedAt(w, action, place.ID, refuseSession, "личности нет")
 		return
 	}
+	picture := avatar(ctx, b, s.UserID)
 	topic, err := a.topicName(ctx, b, place)
 	if err != nil {
 		a.failed(w, action, place.ID, err)
@@ -388,7 +400,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 	defer cancel()
 	title := meetingTitle(body.Title, topic, chat.Title)
 	request := createRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
-		Title: title, Name: participantName(person.FirstName, person.LastName), Leave: body.Leave}
+		Title: title, Name: participantName(person.FirstName, person.LastName), Avatar: picture, Leave: body.Leave}
 	raw, err := a.toCore(work, b, address, http.MethodPost, "/internal/telegram/rooms", request)
 	if nameRefused(err) {
 		a.log.Info("Mini App: ядро не приняло имя — запасное", "action", action, "place", place.ID)
@@ -441,6 +453,23 @@ func (a *API) address(w http.ResponseWriter, r *http.Request, action, place stri
 		return "", false
 	}
 	return address, true
+}
+
+// avatar — адрес аватарки человека userID со своего домена (MediaPath) или пусто: картинок нет (Pictures nil) или
+// у человека её нет.
+func avatar(ctx context.Context, b *Backend, userID int64) string {
+	if b.Pictures == nil {
+		return ""
+	}
+	return MediaPath(b.Pictures.Person(ctx, userID))
+}
+
+// optional — строка для поля, что бывает null: пустая — nil.
+func optional(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // placeOf — место placeID и его беседа: место в учёте и живо, беседа в учёте и `active`. Иначе — отказ

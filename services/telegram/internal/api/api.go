@@ -75,17 +75,25 @@ type Options struct {
 // getChatMember) и двери мест. Его даёт опрос (Attach), когда у службы есть токен и база подключена; до тех пор API
 // отвечает TG_OFF. Doors — с именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится
 // сразу — дверь беседы поправит её событие (places.Service.settle сверяет дверь с привязкой), а дверь темы поставит
-// первый вход.
+// первый вход. Pictures — картинки из Telegram (шаг 4а); nil — картинок нет: в ответах avatar null, ядру поле не идёт.
 type Backend struct {
-	Store   *store.Store
-	Core    *core.Client
-	Members *webapp.Memberships
-	Doors   Doors
+	Store    *store.Store
+	Core     *core.Client
+	Members  *webapp.Memberships
+	Doors    Doors
+	Pictures Pictures
 }
 
 // Doors — двери мест (places.Service): текст двери — по привязке места; у темы с встречей без двери — дверь в теме.
 type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
+}
+
+// Pictures — картинки людей из Telegram (pictures.Service): ключ действующей картинки человека или пусто (её нет,
+// Telegram не ответил вовремя). Ошибок нет: вход без картинки не срывается, а ждёт её Person не дольше
+// pictures.FirstWait.
+type Pictures interface {
+	Person(ctx context.Context, userID int64) string
 }
 
 // Пределы API (план шага 3, задача 5; шаг 3.1 — L9, SEC-006). Человек — номер Telegram из initData или сессии; запрос
