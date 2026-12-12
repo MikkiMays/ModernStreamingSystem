@@ -297,7 +297,7 @@ const dashboards = [
     series('Цели сбора отвечают', [['min by (job) (up)', '{{job}}']], 'short', { w: 24 }),
     series('Проверки Gatus', [['min by (name) (gatus_results_endpoint_success)', '{{name}}']]),
     series('Время ответа снаружи', [['max by (name) (gatus_results_duration_seconds)', '{{name}}']], 's'),
-    series('Дней до конца сертификата', [['min by (name) (gatus_results_certificate_expiration_seconds{group="снаружи"}) / 86400', '{{name}}']], 'd'),
+    series('Дней до конца сертификата', [['min by (name) (gatus_results_certificate_expiration_seconds{group!="выходы"}) / 86400', '{{name}}']], 'd'),
   ]),
 ];
 

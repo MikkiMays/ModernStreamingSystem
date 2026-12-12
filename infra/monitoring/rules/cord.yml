@@ -76,16 +76,25 @@ groups:
         labels: { severity: page }
         annotations: { summary: 'Redis не отвечает десять минут: входы и пределы не работают' }
 
+      # Срочно — только своё: группы `снаружи` и `внутри`; выходы — ExitDown, вход msk — EntryDown.
       - alert: SiteUnreachable
-        expr: max_over_time(gatus_results_endpoint_success[5m]) == 0
+        expr: max_over_time(gatus_results_endpoint_success{group=~"снаружи|внутри"}[5m]) == 0
         for: 5m
         labels: { severity: page }
         annotations: { summary: 'Проверка «{{ $labels.name }}» не проходит десять минут' }
 
-      # Только свои имена (группа `снаружи`): Gatus пишет срок сертификата любого ответа HTTPS, а сертификаты YouTube,
-      # ivi и Яндекса за выходами (группа `выходы`) — не наши, и будить из-за них некого.
+      # Выходы к площадкам (группа `выходы` в gatus.yml): прокси YouTube на s2, squid на msk для ivi и Яндекса. Встречи
+      # без них идут — будить ночью незачем, но кинозал или музыка без площадки — повод разобраться днём.
+      - alert: ExitDown
+        expr: max_over_time(gatus_results_endpoint_success{group="выходы"}[5m]) == 0
+        for: 5m
+        labels: { severity: warn }
+        annotations: { summary: '«{{ $labels.name }}» не работает десять минут: кинозал или музыка без площадки (прокси, пароль, машина выхода)' }
+
+      # Чужие сертификаты — мимо: Gatus пишет срок сертификата любого ответа HTTPS, а сертификаты YouTube, ivi и
+      # Яндекса за выходами (группа `выходы`) — не наши, и будить из-за них некого.
       - alert: CertificateExpiresSoon
-        expr: min by (name) (gatus_results_certificate_expiration_seconds{group="снаружи"}) < 14 * 86400
+        expr: min by (name) (gatus_results_certificate_expiration_seconds{group!="выходы"}) < 14 * 86400
         for: 1h
         labels: { severity: warn }
         annotations: { summary: 'Сертификат «{{ $labels.name }}» истекает меньше чем через 14 дней' }
