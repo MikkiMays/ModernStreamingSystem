@@ -1,7 +1,8 @@
 # Служба `fleet` — пульт флота на A (R207, Р-112). Лёгкий образ: python-slim + клиент SSH; ни ffmpeg, ни
 # yt-dlp, ни кода продукта. Та же база и тот же пользователь 10001, что у `services/Dockerfile`.
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS base
-# `apt-get upgrade` — исправления Debian на день сборки образа, а не на день сборки базы.
+# `apt-get upgrade` — исправления Debian на день первой сборки слоя (кэш), а не на день сборки базы; свежие — со
+# сменой digest или `--no-cache --pull`.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && apt-get install -y --no-install-recommends openssh-client ca-certificates && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 cord && useradd --uid 10001 --gid cord --no-create-home cord

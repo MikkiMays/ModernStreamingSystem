@@ -10,7 +10,8 @@ COPY contracts/errors.json contracts/errors.json
 RUN mvn -B -q -pl server -am package -DskipTests
 
 FROM eclipse-temurin:25.0.5.1_2-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89
-# Пакеты базы — до свежих на день сборки: исправления Alpine выходят чаще, чем новый digest образа.
+# Пакеты базы — до свежих на день первой сборки слоя (кэш): исправления Alpine выходят чаще, чем новый digest
+# образа; свежие — со сменой digest или `--no-cache --pull`.
 RUN apk upgrade --no-cache && addgroup -g 10001 stream && adduser -D -u 10001 -G stream stream
 WORKDIR /app
 COPY --from=build /workspace/server/target/streaming-server-0.1.0-SNAPSHOT.jar /app/server.jar

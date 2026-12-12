@@ -10,7 +10,8 @@ WORKDIR /app
 COPY services/sniffer/requirements.lock ./requirements.lock
 # Только headless shell Chromium (`--only-shell`): полный браузер с окнами здесь не нужен. Его версию
 # закрепляет версия Playwright в requirements.lock. tini запускает `entry.py` сам (см. его описание).
-# `apt-get upgrade` — исправления Debian на день сборки образа, а не на день сборки базы.
+# `apt-get upgrade` — исправления Debian на день первой сборки слоя (кэш), а не на день сборки базы; свежие — со
+# сменой digest или `--no-cache --pull`.
 # pip в работе не нужен: он и его колесо ensurepip убираются, чтобы их находки не приходили с каждой новой базой.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && apt-get install -y --no-install-recommends tini ca-certificates \

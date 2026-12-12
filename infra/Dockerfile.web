@@ -9,7 +9,8 @@ ENV CORD_BUILD=$CORD_BUILD
 RUN npm run build
 
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-# Пакеты базы — до свежих на день сборки: исправления Alpine выходят чаще, чем новый digest образа.
+# Пакеты базы — до свежих на день первой сборки слоя (кэш): исправления Alpine выходят чаще, чем новый digest
+# образа; свежие — со сменой digest или `--no-cache --pull`.
 RUN apk upgrade --no-cache
 COPY --from=build /workspace/dist /srv
 COPY infra/Caddyfile /etc/caddy/Caddyfile
