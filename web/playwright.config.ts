@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net';
 import { defineConfig, devices } from '@playwright/test';
 const deployedUrl = process.env.PLAYWRIGHT_BASE_URL;
 /*
@@ -12,6 +13,17 @@ const standArgs =
         '--ignore-certificate-errors',
       ]
     : [];
+/*
+  Продукт через российский вход без смены DNS (`docs/architecture/russian-entry-msk.md` §10.3, `e2e/entry.spec.ts`):
+  имя продукта на 443 браузер этого прогона ищет по адресу входа, остальные имена — как всегда. Сертификат обязан
+  быть настоящим: вход пропускает TLS насквозь, и чужой сертификат здесь — дефект, а не помеха проверке.
+*/
+const entryIp = process.env.CORD_ENTRY_IP;
+if (entryIp && !isIPv4(entryIp)) throw new Error('CORD_ENTRY_IP — IPv4-адрес входа, например 157.22.241.114');
+if (entryIp && standDev)
+  throw new Error('CORD_ENTRY_IP и CORD_STAND_DEV ведут одно имя в разные места: задайте одно');
+const entryArgs =
+  entryIp && deployedUrl ? [`--host-resolver-rules=MAP ${new URL(deployedUrl).hostname}:443 ${entryIp}`] : [];
 export default defineConfig({
   testDir: './e2e',
   // Все сценарии, кроме знакомства, — от лица уже знакомого человека (E13, `e2e/global-setup.ts`).
@@ -45,6 +57,7 @@ export default defineConfig({
         '--use-fake-ui-for-media-stream',
         '--auto-select-desktop-capture-source=Entire screen',
         ...standArgs,
+        ...entryArgs,
       ],
     },
   },
