@@ -20,7 +20,7 @@ google-java-format валит новые файлы почти всегда, п�
 | Тесты служб | `docker compose run --rm --no-deps --network none --entrypoint python -v "$PWD/services/tests:/tests:ro" -e PYTHONPATH=/app:/tests services -m unittest discover -s /tests` (образ `services` пересобрать после правки кода: код копируется в образ) |
 | Один модуль служб | `... -m unittest test_services -v` |
 | ruff кинозала | `docker run --rm -v "$PWD/services":/s -w /s ghcr.io/astral-sh/ruff:0.13.2 check cord_services/cinema sniffer tests/test_cinema*.py --line-length 110 --extend-select E501` |
-| Go-издатель | `docker run --rm -v "$PWD/services/publisher":/src -w /src -e GOFLAGS=-mod=mod golang:1.26-bookworm sh -c "gofmt -l . && go vet ./... && go test ./..."` |
+| Go-издатель | `docker run --rm -v "$PWD/services/publisher":/src -w /src -e GOFLAGS=-mod=mod golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff sh -c "gofmt -l . && go vet ./... && go test ./..."` |
 
 ## Ловушки
 
