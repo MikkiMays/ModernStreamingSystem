@@ -6,6 +6,7 @@ import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.Contracts.MediaToken;
 import dev.mikki.stream.room.RoomRepository;
 import dev.mikki.stream.room.RoomState;
+import dev.mikki.stream.shared.Json;
 import dev.mikki.stream.shared.Problem;
 import io.livekit.server.*;
 import java.time.Duration;
@@ -147,9 +148,26 @@ public class MediaGateway {
    * сигнальному сокету одновременно со снимком ядра — встреча закрывается у всех сразу, какой бы из
    * двух путей ни пришёл первым. {@code nodeId} — узел комнаты на момент закрытия: сама комната к
    * этому моменту уже закрыта, и перечитывать её незачем.
+   *
+   * <p>{@code false} — комнаты на SFU уже нет: Twirp ответил {@code 404} с кодом {@code not_found}.
+   * Пустую комнату LiveKit распускает сам через {@code departure_timeout} (60 с) после ухода
+   * последнего, а встречу по пустоте ядро закрывает почти тогда же — распускать нечего, это не
+   * сбой. {@code 404} другого рода ({@code bad_route}, чужой сервер на адресе узла) и прочий отказ
+   * — {@link Problem} {@code MEDIA_UNAVAILABLE}, как у любого вызова SFU.
    */
-  public void close(String nodeId, String roomId) {
-    execute(client(nodes.resolve(nodeId)).deleteRoom(roomId));
+  public boolean close(String nodeId, String roomId) {
+    var call = client(nodes.resolve(nodeId)).deleteRoom(roomId);
+    try {
+      var result = call.execute();
+      if (result.isSuccessful()) return true;
+      if (result.code() == 404 && result.errorBody() != null) {
+        var answer = result.errorBody().string();
+        if ("not_found".equals(Json.tree(answer).path("code").asText())) return false;
+      }
+    } catch (Exception e) {
+      // Ниже — тот же отказ, что у любого вызова SFU.
+    }
+    throw unavailable();
   }
 
   /** Что узел держит сейчас: комнаты SFU и люди на связи в них (сумма {@code num_participants}). */
@@ -225,8 +243,12 @@ public class MediaGateway {
       if (!result.isSuccessful()) throw new IllegalStateException("SFU response " + result.code());
       return result.body();
     } catch (Exception e) {
-      throw new Problem(
-          503, "MEDIA_UNAVAILABLE", "Звонок временно недоступен. Попробуйте через минуту");
+      throw unavailable();
     }
+  }
+
+  private static Problem unavailable() {
+    return new Problem(
+        503, "MEDIA_UNAVAILABLE", "Звонок временно недоступен. Попробуйте через минуту");
   }
 }

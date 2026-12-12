@@ -23,7 +23,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * <p>КОГДА. Не внутри транзакции и не под замком комнаты: наблюдатель зовётся под ними, а поход в
  * SFU — сеть. Поэтому распуск откладывается до фиксации ({@code afterCommit}) и уходит в свой
  * поток; откатившаяся встреча комнату SFU не трогает. Отказ медиасервера — не отказ действия:
- * встреча уже закрыта в базе, а комнату SFU доберёт его собственный таймер пустой комнаты.
+ * встреча уже закрыта в базе, а комнату SFU доберёт его собственный таймер пустой комнаты. Комнаты
+ * на SFU уже нет ({@link MediaGateway#close} — {@code false}) — тем более не отказ: пустую комнату
+ * LiveKit распускает сам через {@code departure_timeout}, и встреча, закрытая по пустоте, часто
+ * опаздывает к ней на доли секунды. Это запись отладки, а не предупреждение.
  */
 @Component
 public class MediaRoomCloser implements RoomObserver {
@@ -62,7 +65,9 @@ public class MediaRoomCloser implements RoomObserver {
 
   private void delete(String nodeId, String roomId) {
     try {
-      gateway.close(nodeId, roomId);
+      // Комнаты уже нет: пустую LiveKit распустил сам по `departure_timeout` — не сбой.
+      if (!gateway.close(nodeId, roomId))
+        log.debug("SFU room {} was already gone when the meeting ended", roomId);
     } catch (Problem e) {
       log.warn("SFU room {} was not deleted after the meeting ended: {}", roomId, e.getMessage());
     } catch (RuntimeException e) {
