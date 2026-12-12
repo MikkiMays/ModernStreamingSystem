@@ -1656,6 +1656,7 @@ export interface components {
             value: string;
         };
         IdentityCreate: {
+            avatar?: string;
             /** Format: uuid */
             commandId: string;
             identity: string;
@@ -1666,6 +1667,7 @@ export interface components {
         };
         IdentityEnter: {
             admit?: boolean;
+            avatar?: string;
             /** Format: uuid */
             commandId: string;
             identity: string;
@@ -1961,6 +1963,7 @@ export interface components {
             service: string | null;
             /** @enum {string} */
             status: "WAITING" | "JOINING" | "CONNECTED" | "RECOVERING" | "LEFT" | "EXPIRED" | "REMOVED";
+            via?: string;
             viewingScreenId?: string | null;
         };
         PlayerSummary: {
@@ -2186,6 +2189,9 @@ export interface components {
             approvalRequired?: boolean;
             title: string;
         };
+        RoomTitle: {
+            title: string;
+        };
         RoomYou: {
             can: string[];
             /** Format: int64 */
@@ -2326,6 +2332,7 @@ export interface components {
             /** Format: int64 */
             startedAt?: null | number;
             title: string;
+            titleLocked?: boolean;
             watch: components["schemas"]["Watch"] | null;
             you?: components["schemas"]["RoomYou"] | null;
         };

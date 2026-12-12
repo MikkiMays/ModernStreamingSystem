@@ -2379,6 +2379,10 @@
       },
       "IdentityCreate": {
         "properties": {
+          "avatar": {
+            "pattern": "/api/v1/telegram/media/[A-Za-z0-9_-]{22}",
+            "type": "string"
+          },
           "commandId": {
             "format": "uuid",
             "type": "string"
@@ -2414,6 +2418,10 @@
         "properties": {
           "admit": {
             "type": "boolean"
+          },
+          "avatar": {
+            "pattern": "/api/v1/telegram/media/[A-Za-z0-9_-]{22}",
+            "type": "string"
           },
           "commandId": {
             "format": "uuid",
@@ -3341,6 +3349,9 @@
             ],
             "type": "string"
           },
+          "via": {
+            "type": "string"
+          },
           "viewingScreenId": {
             "type": [
               "string",
@@ -4020,6 +4031,19 @@
         ],
         "type": "object"
       },
+      "RoomTitle": {
+        "properties": {
+          "title": {
+            "maxLength": 80,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
       "RoomYou": {
         "properties": {
           "can": {
@@ -4494,6 +4518,9 @@
           },
           "title": {
             "type": "string"
+          },
+          "titleLocked": {
+            "type": "boolean"
           },
           "watch": {
             "oneOf": [
