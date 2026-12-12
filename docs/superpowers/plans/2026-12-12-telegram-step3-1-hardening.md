@@ -209,6 +209,54 @@ M8, M9, M10, L6, L13, раздел «Темы», пометки «Telegram»/«�
 - [ ] **Step 5: Commit** — «Ядро: двери личности — только ключу службы»; «Ядро: комнаты SFU уже нет — не
   предупреждение».
 
+### Task 3a: Ядро — проверки по пути смотрят путь, который маршрутизирует Spring (обход закодированной буквой)
+
+Добавлена контроллером после задачи 3 (Ruling 8 журнала исполнения). Найдено исполнителем задачи 3 и подтверждено
+живьём 12.12.2026: `https://cord.online/%61pi/v1/ping` → 200 JSON ядра, как `/api/v1/ping`; `/api/v1/%70ing` → 200.
+Шлюз (Caddy) сопоставляет `@api` по раскодированному пути, а ядру отдаёт сырой; Spring раскодирует и ведёт в ту же
+ручку. Проверки ядра по сырому `getRequestURI()` такой запрос не узнают:
+
+- `BlockGuard` (`api/BlockGuard.java:75-79`): `guarded` по `uri.startsWith("/api/v1/")`, `FREE.contains(uri)`,
+  `/api/v1/admin/`, `/internal/signaling-auth`, `/internal/telegram/` — заблокированный владельцем человек обходит
+  блокировку путём `/%61pi/v1/…`;
+- `RequestGuard.closed()` (`:179`): пароль сервера (`OPEN.contains(uri)`, `/api/v1/`, `/api/v1/admin/`) — на сервере с
+  паролем вход без пароля;
+- `RequestGuard` `BOARD_FILE.matcher(request.getRequestURI())` (`:121`) — предел тела файла доски по сырому пути:
+  закодированный путь получит общий предел 16 КиБ (безвредно, но та же ошибка рода);
+- `RequestGuard` `/internal/` (`:86`) — задача 3 уже проверяет и сырой, и `routed`.
+
+**Files:**
+- Create: `server/src/main/java/dev/mikki/stream/api/RoutedPath.java` — перенести туда `RequestGuard.routed`
+  (`static String of(HttpServletRequest request)`), без изменения поведения; `RequestGuard` зовёт его.
+- Modify: `api/BlockGuard.java`, `api/RequestGuard.java`
+- Test: `ServerAccessTest.java` (пароль сервера), тест блокировок рядом с имеющимися (`BlockGuard`/`Blocks` —
+  найти существующий тест блокировки по профилю или адресу и положить случаи туда), `infra/caddy-node-test.sh`
+
+**Interfaces:**
+- `RoutedPath.of(request)` — путь, как его сопоставит Spring MVC (`RequestPath.parse(...).pathWithinApplication()`,
+  `valueToMatch()` сегментов: %-коды раскрыты, `;параметры` сняты); не разбирается — сырой.
+- `BlockGuard.guarded`, `RequestGuard.closed()` (и `OPEN`/`FREE` — сравнение с тем же путём), `BOARD_FILE` — по
+  `RoutedPath.of(request)`. Префикс `/internal/` — оставить как сделала задача 3 (сырой ИЛИ routed).
+- Не отвергать закодированные пути целиком: законные запросы несут %-коды (имена файлов, кириллица).
+
+**Тесты (MockMvc, по образцу соседних):**
+- `encodedApiPathIsStillBlocked`: профиль (или адрес) заблокирован владельцем; `GET /api/v1/rooms/{id}` → 403
+  `BLOCKED`; те же запросы путями `/%61pi/v1/rooms/{id}`, `/api/v1/%72ooms/{id}`, `/api/%761/rooms/{id}` и
+  `/api/v1/rooms;x=1/{id}` (если Spring ведёт его в ту же ручку) → тот же 403 `BLOCKED`, ручка не вызвана.
+- `encodedApiPathNeedsServerPassword` (`ServerAccessTest`): сервер с паролем; `GET /%61pi/v1/rooms/{id}` без сессии →
+  401 `SERVER_PASSWORD_REQUIRED`; открытая ручка из `OPEN` закодированным путём (например `/api/v1/%70ing`) — как
+  прямая (открыта).
+- `encodedFreePathStaysFree` (блокировки): путь из `FREE` в закодированном виде ведёт себя как прямой.
+- `boardFileLimitByRoutedPath`: `PUT` файла доски закодированным путём получает предел файла доски, а не 16 КиБ.
+- `infra/caddy-node-test.sh`: случаи «шлюз отдаёт ядру `/%61pi/v1/ping` как `@api` — с подстановкой
+  `X-Internal-Secret` и снятием `X-Service-Secret`/`X-Cord-Actor`», «`/internal/%74elegram/...` снаружи до ядра не
+  доходит» — по образцу имеющихся случаев (если скрипт проверяет только маршрутизацию — проверить её).
+
+- [ ] Step 1: тесты (RED). Step 2: FAIL. Step 3: реализовать. Step 4: PASS
+  `-Dtest='ServerAccessTest,TelegramRooms*Test,<тест блокировок>'`; `bash infra/caddy-node-test.sh`; затем в фоне полный
+  `mvn -B -pl server fmt:check verify` — 0 падений.
+- [ ] Step 5: Commit — «Ядро: блокировки и пароль сервера — по пути, который маршрутизирует Spring».
+
 ### Task 4: Служба — обновление по сессии, продление, посещения, «бот не админ» (M1, M3, §7.2, L1, L12)
 
 **Files:**
