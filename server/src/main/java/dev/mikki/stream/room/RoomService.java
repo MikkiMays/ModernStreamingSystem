@@ -732,6 +732,19 @@ public class RoomService {
           previous.generation++;
           previous.screen = false;
           previous.recoveryDeadline = null;
+          /*
+           Строки участников считаются по людям (SEC-003). У личности во встрече их не больше двух:
+           действующая и только что сменённая — та остаётся, чтобы прежнее устройство услышало
+           «сеанс заменён», а не «доступ закрыт». Сеансы старше неё уходят сразу: иначе один человек
+           беседы повторными входами довёл бы встречу до предела строк (`checkDoor`) и закрыл её
+           для всех. Сообщения автора несут его имя сами, строка им не нужна. Только у входов
+           службы: в обычной встрече старая вкладка с пропуском позапрошлого сеанса должна узнать,
+           что её сменили, — там сменённые строки снимает чистка у предела.
+          */
+          if (service) {
+            room.members.values().removeIf(m -> previous.id.equals(m.replacedBy));
+            room.profiles.keySet().retainAll(room.members.keySet());
+          }
           rooms
               .jdbc()
               .sql("UPDATE favorites SET member_id=? WHERE room_id=? AND member_id=?")
@@ -772,7 +785,10 @@ public class RoomService {
     // Жёсткий предел строк участников (входы и возвраты, не места): снимок и база комнаты не растут
     // без конца. Мест во встрече — `max-participants`, их проверяет `seat`. Остаются те, к кому
     // возвращаются: участник из избранного и участник, которым личность входила меньше недели
-    // назад (spec §7.10), — иначе человек беседы, заходивший вчера, вернулся бы чужим.
+    // назад (spec §7.10), — иначе человек беседы, заходивший вчера, вернулся бы чужим. Создатель
+    // остаётся всегда (M6): его строка во встрече одна — при возврате флаг переходит новой, — а
+    // без неё он вернулся бы рядовым или чужим. Сменённый сеанс уходит сразу, не дожидаясь срока
+    // (SEC-003): человек уже во встрече другой строкой, и предел считает людей, а не их входы.
     if (room.members.size() >= 500) {
       var retained =
           new HashSet<>(
@@ -789,8 +805,10 @@ public class RoomService {
           .removeIf(
               m ->
                   !m.occupiesSeat()
+                      && !m.owner
                       && !retained.contains(m.id)
-                      && now() - m.joinedAt > config.retention().messages().toMillis());
+                      && (m.replacedBy != null
+                          || now() - m.joinedAt > config.retention().messages().toMillis()));
       room.profiles.keySet().retainAll(room.members.keySet());
     }
     if (room.members.size() >= 500)

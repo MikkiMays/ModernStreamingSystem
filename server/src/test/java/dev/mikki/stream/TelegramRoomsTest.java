@@ -824,6 +824,115 @@ class TelegramRoomsTest {
   }
 
   /**
+   * Возврат личности не копит строки участников (SEC-003): сколько бы раз человек беседы ни входил,
+   * во встрече у него две строки — действующая и только что сменённая. Сменённая остаётся, чтобы
+   * прежнее устройство узнало, что его сеанс заменён; сеансы старше неё уходят вместе со своими
+   * профилями, и их пропуск больше ничего не открывает.
+   */
+  @Test
+  void identityReturnsDoNotPileRows() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var roomId = created.roomId();
+    var me = identity();
+    var entries = new ArrayList<Admission>();
+    entries.add(admitted(enterAs(roomId, me, true)));
+    for (int i = 1; i < 6; i++) entries.add(admitted(enterAs(roomId, me, false)));
+
+    var room = rooms.read(roomId);
+    assertThat(room.members.keySet())
+        .containsExactlyInAnyOrder(
+            created.participantId(),
+            entries.get(4).participantId(),
+            entries.get(5).participantId());
+    assertThat(room.members.get(entries.get(4).participantId()).replacedBy)
+        .isEqualTo(entries.get(5).participantId());
+    assertThat(room.members.get(entries.get(5).participantId()).replacedBy).isNull();
+    assertThat(room.profiles.keySet()).isEqualTo(room.members.keySet());
+    assertThat(linked(hashOf(me), roomId)).contains(entries.get(5).participantId());
+
+    refused(
+        () ->
+            rooms.rejoin(
+                roomId,
+                entries.get(4).credential(),
+                new Rejoin(UUID.randomUUID(), "Участник беседы")),
+        409,
+        "SESSION_REPLACED");
+    refused(
+        () ->
+            rooms.rejoin(
+                roomId,
+                entries.get(0).credential(),
+                new Rejoin(UUID.randomUUID(), "Участник беседы")),
+        403,
+        "FORBIDDEN");
+  }
+
+  /**
+   * Один человек не упирает встречу в предел строк (SEC-003, M5): 510 входов одной личности — это
+   * один участник, и следующий человек беседы входит, а не получает {@code 429 SESSION_LIMIT}.
+   */
+  @Test
+  void oneMemberCannotExhaustRowLimit() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var roomId = created.roomId();
+    var me = new Entrant(hashOf(identity()), null, null);
+    for (int i = 0; i < 510; i++)
+      rooms.enterByIdentity(roomId, new Rejoin(UUID.randomUUID(), "Участник беседы"), i == 0, me);
+
+    var other = admitted(enterAs(roomId, identity(), true));
+    var room = rooms.read(roomId);
+    assertThat(room.members).containsKey(other.participantId());
+    assertThat(room.members.size()).isLessThanOrEqualTo(5);
+  }
+
+  /**
+   * Строка создателя не вычищается никогда (M6): создатель, не заходивший больше недели, остаётся
+   * во встрече и у предела строк — и возвращается создателем, а не чужим или рядовым участником.
+   */
+  @Test
+  void rowLimitNeverDropsOwner() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(me, "Встреча беседы"));
+    var roomId = created.roomId();
+    leave(created);
+
+    now.addAndGet(8 * DAY);
+    crowd(roomId);
+    admitted(enterAs(roomId, identity(), true));
+    var room = rooms.read(roomId);
+    assertThat(room.members).containsKey(created.participantId()).hasSizeLessThan(500);
+
+    var back = admitted(enterAs(roomId, me, false));
+    assertThat(member(back).owner).isTrue();
+  }
+
+  /**
+   * Сменённые строки у предела уходят сразу, не дожидаясь суток (SEC-003): в обычной встрече гость
+   * сотни раз возвращается по пропуску в пределах часа — встреча не закрывается ни для него, ни для
+   * нового человека с кодом, а действующая строка гостя цела.
+   */
+  @Test
+  void rowLimitDropsReplacedRowsAtOnce() {
+    var host = rooms.create(new Create(UUID.randomUUID(), "Обычная встреча", "Ведущий", false));
+    var roomId = host.roomId();
+    var code = rooms.read(roomId).code;
+    var guest = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Гость"));
+    for (int i = 0; i < 499; i++) {
+      now.addAndGet(5_000);
+      guest = rooms.rejoin(roomId, guest.credential(), new Rejoin(UUID.randomUUID(), "Гость"));
+    }
+
+    var fresh = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Новый"));
+    var room = rooms.read(roomId);
+    assertThat(room.members)
+        .containsKeys(host.participantId(), guest.participantId(), fresh.participantId())
+        .hasSizeLessThan(500);
+    assertThat(member(guest).replacedBy).isNull();
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /**
    * Двери личности — только службе (ключ службы, как у флагов) и только с настоящей личностью;
    * блоки владельца стоят и у них: по адресу человека из {@code X-Real-IP} и по личности — профилю
    * входящего.
