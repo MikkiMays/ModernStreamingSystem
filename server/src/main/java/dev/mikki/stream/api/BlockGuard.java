@@ -72,11 +72,13 @@ public class BlockGuard extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws ServletException, IOException {
-    var uri = request.getRequestURI();
+    // Путь — тот, что сопоставит Spring (`RoutedPath`): шлюз отдаёт ядру сырой, и `/%61pi/v1/…`
+    // ведёт в ту же ручку, что `/api/v1/…`, — мимо блока ему не пройти.
+    var path = RoutedPath.of(request);
     boolean guarded =
-        (uri.startsWith("/api/v1/") && !FREE.contains(uri) && !uri.startsWith("/api/v1/admin/"))
-            || uri.equals("/internal/signaling-auth")
-            || uri.startsWith("/internal/telegram/");
+        (path.startsWith("/api/v1/") && !FREE.contains(path) && !path.startsWith("/api/v1/admin/"))
+            || path.equals("/internal/signaling-auth")
+            || path.startsWith("/internal/telegram/");
     String key = guarded ? address.entrant(request) : null;
     if (guarded) {
       var until =

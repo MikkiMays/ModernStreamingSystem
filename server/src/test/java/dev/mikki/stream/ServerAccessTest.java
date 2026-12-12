@@ -349,4 +349,67 @@ class ServerAccessTest {
       assertThat(through("", gateway).getStatus()).as(path).isEqualTo(200);
     }
   }
+
+  private static MockHttpServletRequest put(String uri, byte[] body) {
+    var request = new MockHttpServletRequest("PUT", uri);
+    request.setRequestURI(uri);
+    request.setContent(body);
+    return request;
+  }
+
+  /**
+   * Пароль сервера — по пути, который маршрутизирует Spring (задача 3a). Шлюз сопоставляет {@code
+   * @api} по раскодированному пути, а ядру отдаёт сырой: {@code /%61pi/v1/rooms/x} — та же ручка,
+   * что {@code /api/v1/rooms/x}, и без сессии получает тот же {@code 401}. Открытые ручки и страница
+   * владельца в любой записи — как в прямой.
+   */
+  @Test
+  void encodedApiPathNeedsServerPassword() throws Exception {
+    for (var path :
+        new String[] {
+          "/%61pi/v1/rooms/x", "/api/%761/rooms/x", "/api/v1/%72ooms/x", "/api/v1/rooms;x=1/x"
+        }) {
+      var request = get(path);
+      var response = through("тайна", request);
+      assertThat(response.getStatus()).as(path).isEqualTo(401);
+      assertThat(response.getContentAsString()).as(path).contains("SERVER_PASSWORD_REQUIRED");
+      assertThat(request.getAttribute("reached")).as(path).isEqualTo(false);
+    }
+    for (var path :
+        new String[] {
+          "/api/v1/%70ing", "/%61pi/v1/capabilities", "/api/v1/ping;x=1", "/api/v1/%61dmin/activity"
+        }) {
+      var request = get(path);
+      assertThat(through("тайна", request).getStatus()).as(path).isEqualTo(200);
+      assertThat(request.getAttribute("reached")).as(path).isEqualTo(true);
+    }
+  }
+
+  /**
+   * Предел тела картинки доски — тоже по маршруту Spring: файл доски в любой записи пути получает
+   * свой предел ({@code stream.board.max-file-bytes}), а не общие 16 КиБ; сверх своего — {@code
+   * 413}. Не файл доски — общий предел.
+   */
+  @Test
+  void boardFileLimitByRoutedPath() throws Exception {
+    var room = java.util.UUID.randomUUID();
+    var picture = new byte[20_000];
+    for (var path :
+        new String[] {
+          "/api/v1/rooms/" + room + "/board/files/pic",
+          "/api/v1/rooms/" + room + "/%62oard/files/pic",
+          "/%61pi/v1/rooms/" + room + "/board/files/pic;v=1"
+        }) {
+      var request = put(path, picture);
+      assertThat(through("", request).getStatus()).as(path).isEqualTo(200);
+      assertThat(request.getAttribute("reached")).as(path).isEqualTo(true);
+    }
+    var tooBig =
+        put(
+            "/api/v1/rooms/" + room + "/%62oard/files/pic",
+            new byte[dev.mikki.stream.board.BoardProperties.defaults().maxFileBytes() + 1]);
+    assertThat(through("", tooBig).getStatus()).isEqualTo(413);
+    assertThat(through("", put("/api/v1/rooms/" + room + "/files/pic", picture)).getStatus())
+        .isEqualTo(413);
+  }
 }

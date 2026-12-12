@@ -1019,10 +1019,11 @@ class TelegramRoomsTest {
         .andExpect(status().isForbidden());
     behindGateway(post("/internal/telegram/rooms/{id}/enter", host.roomId()), entered, false)
         .andExpect(status().isForbidden());
-    for (var spelling :
+    var spellings =
         List.of(
             "/internal/%74elegram/rooms/" + host.roomId() + "/flags",
-            "/internal/telegram;v=1/rooms/" + host.roomId() + "/flags"))
+            "/internal/telegram;v=1/rooms/" + host.roomId() + "/flags");
+    for (var spelling : spellings)
       behindGateway(put(java.net.URI.create(spelling)), flagsBody, false)
           .andExpect(status().isForbidden());
     assertThat(storedTree(host.roomId()).has("placeLocked")).isFalse();
@@ -1031,6 +1032,12 @@ class TelegramRoomsTest {
 
     behindGateway(put("/internal/telegram/rooms/{id}/flags", host.roomId()), flagsBody, true)
         .andExpect(status().isNoContent());
+    // Те же записи с ключом службы доходят до ручки: Spring и правда ведёт их туда, значит, 403
+    // выше
+    // дала охрана, а не пропавший маршрут (`RoutedPath` совпадает с маршрутом Spring).
+    for (var spelling : spellings)
+      behindGateway(put(java.net.URI.create(spelling)), flagsBody, true)
+          .andExpect(status().isNoContent());
     var place = admitted(behindGateway(post("/internal/telegram/rooms"), created, true));
     admitted(
         behindGateway(post("/internal/telegram/rooms/{id}/enter", place.roomId()), entered, true));

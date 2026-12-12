@@ -9,8 +9,6 @@ import jakarta.servlet.http.*;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Set;
-import org.springframework.http.server.PathContainer;
-import org.springframework.http.server.RequestPath;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -79,8 +77,9 @@ public class RequestGuard extends OncePerRequestFilter {
       return;
     }
     // Внутренние пути — шлюзу (его заголовок — сам секрет: Caddy ключей не выводит) и нашим службам
-    // (их заголовок — ключ службы, A14). Путь — тот, что сопоставит Spring (`routed`).
-    var routed = routed(request);
+    // (их заголовок — ключ службы, A14). Путь — тот, что сопоставит Spring (`RoutedPath`): все
+    // проверки ниже по пути смотрят его, а не сырой адрес.
+    var routed = RoutedPath.of(request);
     var service =
         InternalKeys.isService(request.getHeader("X-Service-Secret"), config.internalSecret());
     if ((request.getRequestURI().startsWith("/internal/") || routed.startsWith("/internal/"))
@@ -108,7 +107,7 @@ public class RequestGuard extends OncePerRequestFilter {
       response.sendError(401);
       return;
     }
-    if (closed(request)) {
+    if (closed(request, routed)) {
       response.setStatus(401);
       response.setContentType("application/json;charset=UTF-8");
       response
@@ -117,8 +116,7 @@ public class RequestGuard extends OncePerRequestFilter {
               "{\"code\":\"SERVER_PASSWORD_REQUIRED\",\"detail\":\"Подключитесь к серверу: нужен пароль\"}");
       return;
     }
-    if ("PUT".equals(request.getMethod())
-        && BOARD_FILE.matcher(request.getRequestURI()).matches()) {
+    if ("PUT".equals(request.getMethod()) && BOARD_FILE.matcher(routed).matches()) {
       if (request.getContentLengthLong() > boardFileBytes) {
         response.sendError(413);
         return;
@@ -169,29 +167,6 @@ public class RequestGuard extends OncePerRequestFilter {
   }
 
   /**
-   * Путь так, как его сопоставит Spring MVC ({@code PathPattern}): %-коды раскрыты, параметры
-   * сегментов ({@code ;…}) сняты. Сырой {@code getRequestURI()} — не он: {@code
-   * /internal/%74elegram/…} и {@code /internal/telegram;v=1/…} ведут в ту же ручку, что {@code
-   * /internal/telegram/…}, а префикса не несут. Путь, который Spring не разберёт, он ни с чем и не
-   * сопоставит — тогда сырой.
-   */
-  static String routed(HttpServletRequest request) {
-    var uri = request.getRequestURI();
-    try {
-      var path = new StringBuilder(uri.length());
-      for (var element :
-          RequestPath.parse(uri, request.getContextPath()).pathWithinApplication().elements())
-        path.append(
-            element instanceof PathContainer.PathSegment segment
-                ? segment.valueToMatch()
-                : element.value());
-      return path.toString();
-    } catch (IllegalArgumentException e) {
-      return uri;
-    }
-  }
-
-  /**
    * On a server with a password, everything but {@link #OPEN} needs a token from the handshake.
    *
    * <p>The bots are the one caller that never performs it. They cannot be recognised by {@code
@@ -200,14 +175,13 @@ public class RequestGuard extends OncePerRequestFilter {
    * gateway never sets it (and strips it from browsers). Its value is the service key derived from
    * the internal secret ({@link InternalKeys}, A14), so the secret itself never travels in it.
    */
-  private boolean closed(HttpServletRequest request) {
-    var uri = request.getRequestURI();
+  private boolean closed(HttpServletRequest request, String path) {
     return access.required()
-        && uri.startsWith("/api/v1/")
-        && !OPEN.contains(uri)
+        && path.startsWith("/api/v1/")
+        && !OPEN.contains(path)
         // Страница владельца — за своим паролем (`AdminAccess`), сильнее пароля входа: владельцу не
         // нужно знать ещё и пароль для гостей, чтобы закрыть встречу или снять блок.
-        && !uri.startsWith("/api/v1/admin/")
+        && !path.startsWith("/api/v1/admin/")
         && !InternalKeys.isService(request.getHeader("X-Service-Secret"), config.internalSecret())
         && !access.valid(request.getHeader("X-Cord-Session"));
   }

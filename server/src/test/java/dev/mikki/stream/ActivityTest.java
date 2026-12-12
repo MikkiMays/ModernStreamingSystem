@@ -3,6 +3,9 @@ package dev.mikki.stream;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import dev.mikki.stream.access.AdminAccess;
 import dev.mikki.stream.access.Blocks;
@@ -20,6 +23,7 @@ import dev.mikki.stream.api.ApiController;
 import dev.mikki.stream.api.ApiErrors;
 import dev.mikki.stream.api.BlockGuard;
 import dev.mikki.stream.api.ClientAddress;
+import dev.mikki.stream.api.RequestGuard;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.media.MediaGateway;
@@ -42,6 +46,9 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 /**
  * Наблюдаемость и рычаги владельца (E10-B): статистика встреч, журнал аудита, блокировки и
@@ -70,6 +77,8 @@ class ActivityTest {
   @Autowired ApiController api;
   @Autowired Blocks blocks;
   @Autowired BlockGuard guard;
+  @Autowired RequestGuard requestGuard;
+  @Autowired WebApplicationContext web;
   @Autowired Secrets secrets;
   @Autowired Audit audit;
   @Autowired ActivityReport report;
@@ -276,6 +285,94 @@ class ActivityTest {
     var secret = UUID.randomUUID().toString().replace("-", "") + "abcdefghijk";
     blocks.block(Blocks.PROFILE, Identity.profileHash(secret), null, null, "admin");
     assertThat(through("/api/v1/rooms", fresh(), secret).getStatus()).isEqualTo(403);
+  }
+
+  /** Ядро целиком — с охраной входа и блоков, как в работе. */
+  MockMvc mvc() {
+    return MockMvcBuilders.webAppContextSetup(web).addFilters(requestGuard, guard).build();
+  }
+
+  /** Секрет устройства, которого ещё не видел ни один тест. */
+  static String profileSecret() {
+    return UUID.randomUUID().toString().replace("-", "") + "abcdefghijk";
+  }
+
+  /**
+   * Запись пути не уводит мимо блока владельца (задача 3a). Шлюз сопоставляет {@code @api} по
+   * раскодированному пути, а ядру отдаёт сырой, и Spring ведёт {@code /%61pi/v1/rooms/{id}} в ту же
+   * ручку, что {@code /api/v1/rooms/{id}}. Сначала — что каждая запись и правда доходит до ручки
+   * (снимок встречи); затем профиль закрыт владельцем — и каждая запись получает тот же {@code 403
+   * BLOCKED}, а ручка не вызвана.
+   */
+  @Test
+  void encodedApiPathIsStillBlocked() throws Exception {
+    var host = host(Entrant.UNKNOWN);
+    var id = host.roomId();
+    var spellings =
+        List.of(
+            "/api/v1/rooms/" + id,
+            "/%61pi/v1/rooms/" + id,
+            "/api/v1/%72ooms/" + id,
+            "/api/%761/rooms/" + id,
+            "/api/v1/rooms;x=1/" + id);
+    var mvc = mvc();
+    for (var path : spellings)
+      mvc.perform(
+              get(java.net.URI.create(path)).header("Authorization", "Bearer " + host.credential()))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.id").value(id));
+
+    var secret = profileSecret();
+    var block =
+        blocks.block(
+            Blocks.PROFILE, Identity.profileHash(secret), Duration.ofHours(1), "проверка", "admin");
+    try {
+      for (var path : spellings) {
+        mvc.perform(
+                get(java.net.URI.create(path))
+                    .header("Authorization", "Bearer " + host.credential())
+                    .header(Identity.PROFILE, secret))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("BLOCKED"));
+        assertThat(through(path, fresh(), secret).getHeader("X-Reached"))
+            .as(path)
+            .isEqualTo("false");
+      }
+    } finally {
+      blocks.lift(block.id());
+    }
+  }
+
+  /**
+   * Что блоку не подлежит — пинг, возможности сервера, страница владельца, — не подлежит ему и в
+   * любой записи пути: заблокированный получает их так же, как по прямому пути. Закрытая дверь
+   * рядом — по-прежнему закрыта.
+   */
+  @Test
+  void encodedFreePathStaysFree() throws Exception {
+    var secret = profileSecret();
+    var block =
+        blocks.block(
+            Blocks.PROFILE, Identity.profileHash(secret), Duration.ofHours(1), "проверка", "admin");
+    try {
+      var mvc = mvc();
+      for (var path :
+          List.of(
+              "/api/v1/ping",
+              "/api/v1/%70ing",
+              "/%61pi/v1/ping",
+              "/api/v1/ping;x=1",
+              "/api/v1/%63apabilities"))
+        mvc.perform(get(java.net.URI.create(path)).header(Identity.PROFILE, secret))
+            .andExpect(status().isOk());
+      for (var path : List.of("/api/v1/admin/now", "/api/v1/%61dmin/now"))
+        assertThat(through(path, fresh(), secret).getHeader("X-Reached"))
+            .as(path)
+            .isEqualTo("true");
+      assertThat(through("/api/v1/rooms", fresh(), secret).getStatus()).isEqualTo(403);
+    } finally {
+      blocks.lift(block.id());
+    }
   }
 
   /**

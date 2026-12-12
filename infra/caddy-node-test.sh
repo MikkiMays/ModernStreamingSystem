@@ -16,7 +16,9 @@
 # ничего не меняет; SFU выключен — клиенту 5xx без петли; запрос к ядру тот же, что слал `forward_auth` (токен —
 # только в `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде. У шлюза
 # управления ещё `/api/v1/telegram/*` (шаг 3): к службе Telegram на 18400, а не к ядру, с секретом шлюза и настоящим
-# адресом, без ключа службы и актора; тело — не больше 64 КиБ; ответ службы шлюз сжимает, как ответы ядра.
+# адресом, без ключа службы и актора; тело — не больше 64 КиБ; ответ службы шлюз сжимает, как ответы ядра. И запись
+# пути (задача 3a): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; `/internal/*` в любой
+# записи снаружи до ядра не доходит.
 #
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
@@ -602,6 +604,35 @@ else:
         ("служба не спрошена", lambda r, tg, c: len(tg) == 0),
     ])
     listening(TELEGRAM, 18400, telegram_handler, False)
+
+    # Запись пути (задача 3a, 12.12.2026). `@api` шлюз сопоставляет по раскодированному пути, а ядру отдаёт сырой:
+    # `/%61pi/v1/ping` доходит до ядра как есть — с секретом шлюза и настоящим адресом, без ключа службы и актора, —
+    # и Spring ведёт его в ту же ручку, что `/api/v1/ping`. Поэтому пароль сервера и блоки ядро проверяет по пути,
+    # который маршрутизирует Spring (`server/.../api/RoutedPath.java`). Сами `/internal/*` снаружи до ядра не доходят
+    # ни в какой записи.
+    forged_api = ["X-Internal-Secret: forged-secret", "X-Real-IP: 198.51.100.9", "X-Service-Secret: forged",
+                  "X-Cord-Actor: tg:forgedforged"]
+
+    def core_got(c, name):
+        return hget(c[0]["headers"], name) if len(c) == 1 else "<ядро не спрошено>"
+
+    for odd in ("/%61pi/v1/ping", "/api/v1/%70ing", "/api/%761/rooms/x"):
+        case(f"запись пути: {odd} — ядру как @api", {"status": 200}, path=odd, extra=forged_api, checks=[
+            ("ответ ядра", lambda r, c, s: r["status"] == 200 and r["body"] == b"core-says-200"),
+            ("ядру — путь как есть", lambda r, c, s, odd=odd: len(c) == 1 and c[0]["target"] == odd),
+            ("X-Internal-Secret — секрет шлюза", lambda r, c, s: core_got(c, "X-Internal-Secret") == secret),
+            ("X-Real-IP — настоящий адрес", lambda r, c, s: core_got(c, "X-Real-IP") == CLIENT_IP),
+            ("X-Service-Secret срезан", lambda r, c, s: core_got(c, "X-Service-Secret") is None),
+            ("X-Cord-Actor срезан", lambda r, c, s: core_got(c, "X-Cord-Actor") is None),
+            not_sfu,
+        ])
+    for odd in ("/internal/telegram/rooms", "/internal/%74elegram/rooms", "/%69nternal/telegram/rooms",
+                "/internal/services/x", "/%69nternal/services/x"):
+        case(f"запись пути: {odd} снаружи — ядро не спрошено", {"status": 200}, path=odd, method="POST", body=b"{}",
+             extra=["X-Service-Secret: forged", "Content-Type: application/json"], checks=[
+            ("не ответ ядра", lambda r, c, s: r["body"] != b"core-says-200"),
+            not_core, not_sfu,
+        ])
 
 # Обход проверки самим запросом (05.12.2026, правка 1). Ядро здорово и отказывает всем (403): единственный верный исход
 # — отказ клиенту, SFU не тронут. Пропуск к SFU — только для ядра, которое не ответило, а не для запроса, который шлюз
