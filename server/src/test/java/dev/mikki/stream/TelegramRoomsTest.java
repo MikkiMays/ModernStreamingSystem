@@ -2022,7 +2022,7 @@ class TelegramRoomsTest {
     var stored = stored(id);
     rename(id, "ДОТА").andExpect(status().isNoContent());
     // Невидимые знаки и лишние пробелы названия не меняют: это то же название.
-    rename(id, " ДОТА​ ").andExpect(status().isNoContent());
+    rename(id, " ДОТА\u200B ").andExpect(status().isNoContent());
     assertThat(rooms.read(id).sequence).isEqualTo(renamed);
     assertThat(stored(id)).isEqualTo(stored);
 
@@ -2046,7 +2046,7 @@ class TelegramRoomsTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
     // Одни невидимые знаки — не название: то же правило, что у создания встречи.
-    rename(id, "​")
+    rename(id, "\u200B")
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("TITLE_INVALID"));
     assertThat(rooms.read(id).title).isEqualTo("ДОТА");
@@ -2150,8 +2150,8 @@ class TelegramRoomsTest {
 
   /**
    * Обычная встреча Cord переименовывается создателем как раньше, и в снимке нет {@code
-   * titleLocked} — ни в ответе входа, ни в записи комнаты. Привязали к беседе — название закрыто;
-   * отвязали — снова его.
+   * titleLocked} — ни в ответе входа, ни в ответе настроек, ни в чтении встречи. Привязали к беседе
+   * — название закрыто; отвязали — снова его.
    */
   @Test
   void unlockedRoomRenamesAsBefore() throws Exception {
@@ -2181,9 +2181,10 @@ class TelegramRoomsTest {
   }
 
   /**
-   * Снимок участника лежит в расписках входа, и прежний образ ядра должен прочитать повтор входа,
-   * записанный новым: незнакомое поле участника (как {@code via} для образа до шага 4а) не роняет
-   * разбор. Общий разборщик незнакомые поля не прощает — прощает сама запись.
+   * Участники лежат в снимке расписки входа, и образ ядра после отката должен прочитать повтор
+   * входа, записанный более новым: незнакомое поле участника не роняет разбор. Общий разборщик
+   * незнакомые поля не прощает — прощает сама запись, начиная с этого образа (образ до шага 4а поле
+   * {@code via} в расписке не прочтёт).
    */
   @Test
   void participantIgnoresUnknownFields() {
