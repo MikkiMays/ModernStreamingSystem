@@ -572,6 +572,38 @@ services:
     cap_drop: [ALL]
     mem_limit: 64m
     restart: unless-stopped
+  # ── Профиль `entry` (docs/architecture/russian-entry-msk.md §8, Р2, Р5) ─────────────────────────────────────
+  # Сторож российского входа — наблюдатель (`scripts/entry-watch.mjs`): раз в 20 с настоящим запросом меряет оба
+  # пути — через адрес `msk` и прямо на ядро, оба с именем продукта (главная и её файл сборки, не меньше 32 КБ за
+  # 8 с); раз в 30 мин, если `ENTRY_RU=on`, — российский сигнал через Globalping. Вердикт и сигнал — метрики и
+  # алерты, **DNS сторож не пишет**: имя переводит монитор Cloudflare, решение по сигналу — за человеком. Слушает
+  # только 127.0.0.1:9403 (`/metrics`; `/health/msk` и `/health/direct` спрашивает Gatus). Окружение — только
+  # `.local/entry.env` (`ENTRY_*`, `DIRECT_IP`): общий `.env` с секретами продукта службе не даётся, токена DNS
+  # у неё нет. Состояние и фиксатор вердикта (`hold`: primary|fallback) — `.local/entry/`, его владелец — uid 10001.
+  entry-watch:
+    profiles: [entry]
+    logging: *default-logging
+    image: node:24.11.1-alpine@sha256:682368d8253e0c3364b803956085c456a612d738bd635926d73fa24db3ce53d7
+    network_mode: host
+    user: '10001:10001'
+    env_file: [.local/entry.env]
+    command: [node, /app/scripts/entry-watch.mjs]
+    restart: unless-stopped
+    read_only: true
+    init: true
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./.local/entry:/state
+    mem_limit: 96m
+    pids_limit: 32
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:9403/metrics']
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
 volumes:
   database:
   uploads:
