@@ -93,6 +93,25 @@ public class RoomRepository {
         > 0;
   }
 
+  /**
+   * Встречу создала личность Telegram ({@code rooms.place_founded}, V21) — её создатель входит
+   * только через службу, как все участники беседы ({@link RoomService#keepsOwnDoor}). Столбец, а не
+   * поле записи комнаты: прежний образ ядра при откате стёр бы неизвестное ему поле первой же
+   * записью, а столбец он не трогает.
+   */
+  public boolean placeFounded(String roomId) {
+    return jdbc.sql("SELECT place_founded FROM rooms WHERE id=?")
+        .param(roomId)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
+  }
+
+  /** Отметить встречу созданной личностью Telegram — один раз, при создании. */
+  public void markPlaceFounded(String roomId) {
+    jdbc.sql("UPDATE rooms SET place_founded=TRUE WHERE id=?").param(roomId).update();
+  }
+
   public JdbcClient jdbc() {
     return jdbc;
   }

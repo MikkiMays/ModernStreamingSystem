@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.mikki.stream.access.Entrant;
+import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.media.MediaGateway;
 import dev.mikki.stream.room.*;
@@ -24,6 +26,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
@@ -119,6 +122,79 @@ class RoomSocketDeliveryTest {
         new Command(UUID.randomUUID(), "message.send", "Привет", null, 0));
     assertThat(boris.awaitEvent("message.created").path("event").toString()).contains("Привет");
     assertThat(anna.awaitEvent("message.created")).isNotNull();
+  }
+
+  /** Личность Telegram, какой её видит ядро: хэш вместо профиля входящего. */
+  static Entrant identity() {
+    return new Entrant(Secrets.hash("identity:" + UUID.randomUUID()), null);
+  }
+
+  Admission placeMeeting() {
+    return rooms.createByIdentity(
+        new Create(UUID.randomUUID(), "Встреча беседы", "Организатор", false), identity());
+  }
+
+  Admission enter(Admission meeting) {
+    return rooms.enterByIdentity(
+        meeting.roomId(), new Rejoin(UUID.randomUUID(), "Участник беседы"), true, identity());
+  }
+
+  void command(Admission by, String type, String text) {
+    rooms.command(
+        by.roomId(), by.credential(), new Command(UUID.randomUUID(), type, text, null, 0));
+  }
+
+  /** Всё зафиксированное разослано: очередь рассылок пуста. */
+  void delivered() {
+    long until = System.currentTimeMillis() + 5000;
+    while (!socket.quiet()) {
+      if (System.currentTimeMillis() > until) throw new AssertionError("Рассылка не закончилась");
+      Thread.onSpinWait();
+    }
+  }
+
+  /**
+   * Вышедший из встречи беседы сокет не открывает (SEC-001): на {@code auth} — пакет {@code error}
+   * с кодом {@code TELEGRAM_ONLY}, ни входа, ни снимка, сокет закрыт.
+   */
+  @Test
+  void leftMemberOfPlaceMeetingIsRefusedAtTheSocket() throws Exception {
+    var created = placeMeeting();
+    var guest = enter(created);
+    command(guest, "leave", null);
+
+    var late = new Client(guest);
+    assertThat(late.received).hasSize(1);
+    assertThat(late.received.getFirst().path("type").asText()).isEqualTo("error");
+    assertThat(late.received.getFirst().path("code").asText()).isEqualTo("TELEGRAM_ONLY");
+    verify(late.session).close(CloseStatus.POLICY_VIOLATION);
+
+    // Сидящему сокет открыт как прежде.
+    var seated = new Client(created);
+    assertThat(seated.received.getFirst().path("type").asText()).isEqualTo("authenticated");
+  }
+
+  /**
+   * Участник вышел из встречи беседы при открытом сокете: следующая досылка ему уже не уходит, а
+   * сокет закрывается — пропуск комнаты больше не читает её ленту. Сидящие получают всё.
+   */
+  @Test
+  void memberWhoLeavesPlaceMeetingStopsReceiving() throws Exception {
+    var created = placeMeeting();
+    var guest = enter(created);
+    var anna = new Client(created);
+    var boris = new Client(guest);
+    delivered();
+    int before = boris.received.size();
+    assertThat(before).isPositive();
+
+    command(guest, "leave", null);
+    command(created, "message.send", "Уже без него");
+    assertThat(anna.awaitEvent("message.created").path("event").toString())
+        .contains("Уже без него");
+    delivered();
+    assertThat(boris.received).hasSize(before);
+    verify(boris.session, atLeastOnce()).close();
   }
 
   @Test

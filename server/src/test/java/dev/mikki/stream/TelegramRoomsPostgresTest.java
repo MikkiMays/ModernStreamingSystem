@@ -7,8 +7,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Те же проверки на настоящем Postgres: миграция V20, каскад удаления строк личностей и запрос
- * «держит ли встречу кто-то» ({@code RoomRepository.saved}) — его.
+ * Те же проверки на настоящем Postgres: миграции V20 и V21, каскад удаления строк личностей, запрос
+ * «держит ли встречу кто-то» ({@code RoomRepository.saved}) и отметка «встречу создала личность»
+ * ({@code RoomRepository.placeFounded}) — его.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class TelegramRoomsPostgresTest extends TelegramRoomsTest {

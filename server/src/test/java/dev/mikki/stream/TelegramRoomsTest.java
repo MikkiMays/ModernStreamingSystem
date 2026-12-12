@@ -9,6 +9,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.mikki.stream.access.Blocks;
 import dev.mikki.stream.access.Entrant;
+import dev.mikki.stream.access.Identity;
 import dev.mikki.stream.access.InternalKeys;
 import dev.mikki.stream.access.ProofOfWork;
 import dev.mikki.stream.access.RateLimits;
@@ -16,6 +17,7 @@ import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.api.BlockGuard;
 import dev.mikki.stream.api.ClientAddress;
 import dev.mikki.stream.api.RequestGuard;
+import dev.mikki.stream.attachment.AttachmentService;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.media.MediaGateway;
@@ -25,6 +27,7 @@ import dev.mikki.stream.room.Contracts.*;
 import dev.mikki.stream.shared.Json;
 import dev.mikki.stream.shared.Problem;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -81,6 +84,7 @@ class TelegramRoomsTest {
   @Autowired RateLimits limits;
   @Autowired RoomRepository repository;
   @Autowired FavoriteService favorites;
+  @Autowired AttachmentService files;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
   @MockitoBean Clock clock;
@@ -356,7 +360,8 @@ class TelegramRoomsTest {
    * Откат образа ядра (скилл {@code cord-server-tests}): комната без флагов пишется ровно как до
    * них — новых ключей в записи нет; запись прежнего образа читается и пишется обратно без
    * изменений; флаги лежат в самой комнате, где прежний образ неизвестное пропускает, и новым
-   * образом читаются без потерь.
+   * образом читаются без потерь. То же у «кто сидел в момент закрытия» ({@code closedWith}, шаг
+   * 3.1): запись без него читается, пустое в запись не попадает, записанное переживает чтение.
    */
   @Test
   void oldImageReadsRoom() throws Exception {
@@ -364,6 +369,7 @@ class TelegramRoomsTest {
     var before = stored(host.roomId());
     assertThat(Json.tree(before).has("placeLocked")).isFalse();
     assertThat(Json.tree(before).has("pinnedAt")).isFalse();
+    assertThat(Json.tree(before).has("closedWith")).isFalse();
     assertThat(Json.tree(Json.write(Json.read(before, RoomState.class))))
         .isEqualTo(Json.tree(before));
 
@@ -373,7 +379,17 @@ class TelegramRoomsTest {
     var again = Json.tree(Json.write(Json.read(flagged, RoomState.class)));
     assertThat(again.path("placeLocked").asBoolean()).isTrue();
     assertThat(again.path("pinnedAt").asLong()).isEqualTo(now.get());
+    assertThat(again.has("closedWith")).isFalse();
     assertThat(again).isEqualTo(Json.tree(flagged));
+
+    // Закрытая встреча беседы помнит сидевших; запись с ними читается и пишется обратно как есть.
+    command(host, "close", null);
+    var closed = stored(host.roomId());
+    assertThat(Json.tree(closed).path("closedWith"))
+        .extracting(JsonNode::asText)
+        .containsExactly(host.participantId());
+    assertThat(Json.tree(Json.write(Json.read(closed, RoomState.class))))
+        .isEqualTo(Json.tree(closed));
   }
 
   // Вход личностью (задача 2) -----------------------------------------------------------------
@@ -873,11 +889,15 @@ class TelegramRoomsTest {
    * Б входом личностью, а старый пропуск А остался у Mini App. Возврат по нему без {@code
    * X-Cord-Profile} — как у Mini App — не возвращает его в А, пока он в Б: {@code 409
    * ALREADY_IN_MEETING} с Б; с согласием выйти оттуда ({@code X-Cord-Leave}) — переход.
+   *
+   * <p>А — обычная встреча Cord, в которую человек вошёл личностью: во встречу беседы по пропуску
+   * не возвращается никто, и её создатель тоже ({@link
+   * #founderOfPlaceMeetingReturnsOnlyThroughService}).
    */
   @Test
   void rejoinKeepsOneMeetingPerIdentity() throws Exception {
     var me = identity();
-    var a = admitted(createAs(me, "Беседа А"));
+    var a = admitted(enterAs(host().roomId(), me, true));
     var b = rooms.create(new Create(UUID.randomUUID(), "Встреча Б", "Хозяин", false));
     var inB = admitted(enterAs(b.roomId(), me, true, ip(), UUID.randomUUID(), a.roomId()));
     assertThat(member(a).status).isEqualTo(RoomState.Status.LEFT);
@@ -888,7 +908,7 @@ class TelegramRoomsTest {
                 rooms.rejoin(
                     a.roomId(),
                     a.credential(),
-                    new Rejoin(UUID.randomUUID(), "Организатор"),
+                    new Rejoin(UUID.randomUUID(), "Участник беседы"),
                     noProfile))
         .isInstanceOfSatisfying(
             Problem.class,
@@ -902,10 +922,9 @@ class TelegramRoomsTest {
         rooms.rejoin(
             a.roomId(),
             a.credential(),
-            new Rejoin(UUID.randomUUID(), "Организатор"),
+            new Rejoin(UUID.randomUUID(), "Участник беседы"),
             new Entrant(null, b.roomId(), ip()));
     assertThat(member(back).status).isEqualTo(RoomState.Status.JOINING);
-    assertThat(member(back).owner).isTrue();
     assertThat(member(inB).status).isEqualTo(RoomState.Status.LEFT);
     // Вернувшийся остался личностью: правило и дальше стоит на ней.
     assertThat(rooms.read(a.roomId()).profiles).containsEntry(back.participantId(), hashOf(me));
@@ -1254,5 +1273,249 @@ class TelegramRoomsTest {
                 guest.roomId(), guest.credential(), new Rejoin(UUID.randomUUID(), "Участник")),
         409,
         "SESSION_REPLACED");
+  }
+
+  // Кто читает встречу беседы и кто в неё возвращается (шаг 3.1: SEC-001, SEC-002) -------------
+
+  /**
+   * Все названные на связи разом: сверка с узлом видит каждого, в восстановление никто не уходит.
+   */
+  void present(Admission... all) {
+    var seen = new HashMap<String, String>();
+    for (var one : all) seen.put(one.participantId(), "PA_" + one.participantId());
+    media.observe(all[0].roomId(), seen, now.incrementAndGet());
+  }
+
+  /** Готовое вложение встречи: место занято, файл лежит на диске, загрузка завершена. */
+  String attached(Admission by) throws Exception {
+    var file =
+        files.reserve(
+            by.roomId(),
+            by.credential(),
+            new AttachmentService.Reserve(UUID.randomUUID(), "notes.txt", 4));
+    files.begin(file.id(), by.credential(), 4);
+    Files.createDirectories(files.path(file.id()).getParent());
+    Files.writeString(files.path(file.id()), "test");
+    files.complete(file.id(), 4);
+    return file.id();
+  }
+
+  /** Запрос браузера с пропуском участника. */
+  ResultActions signed(Admission who, MockHttpServletRequestBuilder request) throws Exception {
+    return mvc.perform(from(request, ip()).header("Authorization", "Bearer " + who.credential()));
+  }
+
+  List<Presence> presence(Admission who) {
+    return rooms.presence(
+        List.of(new PresenceRoom(UUID.fromString(who.roomId()), who.credential())));
+  }
+
+  /**
+   * «Встречу создала личность Telegram» — отметка самой встречи ({@code rooms.place_founded}, V21):
+   * её ставит создание личностью и больше ничто. Обычная встреча Cord, которую служба закрыла
+   * местом, остаётся без отметки — по ней создатель сохраняет свой вход (spec §4).
+   */
+  @Test
+  void placeFoundedMarksOnlyIdentityCreatedRooms() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    assertThat(repository.placeFounded(created.roomId())).isTrue();
+
+    var host = host();
+    assertThat(repository.placeFounded(host.roomId())).isFalse();
+    flags(host.roomId(), true, true).andExpect(status().isNoContent());
+    assertThat(repository.placeFounded(host.roomId())).isFalse();
+    // Запись комнаты отметку не трогает: это столбец, а не поле состояния.
+    command(created, "close", null);
+    assertThat(repository.placeFounded(created.roomId())).isTrue();
+    assertThat(storedTree(created.roomId()).has("placeFounded")).isFalse();
+  }
+
+  /**
+   * Создатель встречи, созданной личностью, возвращается только через службу (SEC-002): его допуск
+   * — членство в беседе, а не пропуск комнаты. Возврат по пропуску — {@code 403 TELEGRAM_ONLY}, и с
+   * чужим профилем в {@code X-Cord-Profile} тоже; во встрече от отказа ничего не меняется. Вход
+   * личностью возвращает его создателем.
+   */
+  @Test
+  void founderOfPlaceMeetingReturnsOnlyThroughService() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(me, "Встреча беседы"));
+    var guest = admitted(enterAs(created.roomId(), identity(), true));
+    present(created, guest);
+    leave(created);
+    assertThat(rooms.read(created.roomId()).closedAt).isNull();
+    int rows = rooms.read(created.roomId()).members.size();
+
+    refused(
+        () ->
+            rooms.rejoin(
+                created.roomId(),
+                created.credential(),
+                new Rejoin(UUID.randomUUID(), "Организатор")),
+        403,
+        "TELEGRAM_ONLY");
+    signed(
+            created,
+            post("/api/v1/rooms/{id}/rejoin", created.roomId())
+                .header(Identity.PROFILE, identity())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(Json.write(Map.of("commandId", UUID.randomUUID(), "name", "Организатор"))))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"))
+        .andExpect(jsonPath("$.detail").value(TELEGRAM_ONLY_TEXT));
+    assertThat(member(created).replacedBy).isNull();
+    assertThat(member(created).owner).isTrue();
+    assertThat(rooms.read(created.roomId()).members).hasSize(rows);
+
+    var back = admitted(enterAs(created.roomId(), me, false));
+    assertThat(member(back).owner).isTrue();
+    assertThat(member(created).replacedBy).isEqualTo(back.participantId());
+  }
+
+  /**
+   * Вышедший из встречи беседы её не читает (SEC-001): пропуск комнаты остаётся у клиента, а
+   * человека могли исключить из беседы. Все двери чтения — снимок, лента, игры, вложения — отвечают
+   * {@code 403 TELEGRAM_ONLY}; «недавние» по такой встрече молчат. Итог звонка шлют, уходя, — эта
+   * дверь не чтение и остаётся. Сидящему всё это открыто.
+   */
+  @Test
+  void leftMemberCannotReadPlaceMeeting() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var guest = admitted(enterAs(created.roomId(), identity(), true));
+    var id = guest.roomId();
+    present(created, guest);
+    var file = attached(created);
+    // Пока сидит — читает: иначе отказы ниже ничего бы не значили.
+    assertThat(rooms.snapshot(id, guest.credential()).participants()).hasSize(2);
+    assertThat(rooms.replay(id, guest.credential(), -1).reset()).isTrue();
+    assertThat(rooms.games(id, guest.credential())).isEmpty();
+    assertThat(rooms.durakGames(id, guest.credential())).isEmpty();
+    assertThat(files.list(id, guest.credential()))
+        .extracting(AttachmentService.Attachment::id)
+        .containsExactly(file);
+    assertThat(files.download(file, guest.credential()).id()).isEqualTo(file);
+    assertThat(presence(guest)).extracting(Presence::state).containsExactly("live");
+
+    leave(guest);
+    assertThat(rooms.read(id).closedAt).isNull();
+    refused(() -> rooms.snapshot(id, guest.credential()), 403, "TELEGRAM_ONLY");
+    refused(() -> rooms.replay(id, guest.credential(), -1), 403, "TELEGRAM_ONLY");
+    refused(() -> rooms.games(id, guest.credential()), 403, "TELEGRAM_ONLY");
+    refused(() -> rooms.durakGames(id, guest.credential()), 403, "TELEGRAM_ONLY");
+    refused(() -> files.list(id, guest.credential()), 403, "TELEGRAM_ONLY");
+    refused(() -> files.download(file, guest.credential()), 403, "TELEGRAM_ONLY");
+    signed(guest, get("/api/v1/rooms/{id}", id))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"));
+    signed(guest, get("/api/v1/rooms/{id}/events", id))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"))
+        .andExpect(jsonPath("$.detail").value(TELEGRAM_ONLY_TEXT));
+    assertThat(presence(guest)).isEmpty();
+
+    signed(
+            guest,
+            post("/api/v1/rooms/{id}/client-report", id)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"seconds\":600,\"rttMs\":40,\"lossPercent\":1.5,\"jitterMs\":12,"
+                        + "\"bitrateKbps\":1800,\"freezes\":2,\"freezeSeconds\":3,"
+                        + "\"lossySeconds\":40,\"path\":\"direct-udp\",\"codec\":\"vp9\"}"))
+        .andExpect(status().isNoContent());
+
+    assertThat(rooms.snapshot(id, created.credential()).participants())
+        .extracting(Participant::id)
+        .containsExactly(created.participantId());
+    assertThat(files.download(file, created.credential()).id()).isEqualTo(file);
+  }
+
+  /**
+   * Телефон уснул дольше окна восстановления (Review Focus 1): проход сроков вывел участника из
+   * встречи беседы, и снимок его прежним пропуском — {@code 403 TELEGRAM_ONLY}. Дорога назад —
+   * дверь беседы: вход личностью возвращает его, и новым пропуском встреча читается.
+   */
+  @Test
+  void lapsedSeatReadsAreRefused() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var friend = identity();
+    var guest = admitted(enterAs(created.roomId(), friend, true));
+    present(created, guest);
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "media.lost", null, null, member(guest).generation));
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.RECOVERING);
+    assertThatCode(() -> rooms.snapshot(guest.roomId(), guest.credential()))
+        .doesNotThrowAnyException();
+
+    now.addAndGet(config.recoverySeconds() * 1000L);
+    lifecycle.sweepRoom(guest.roomId());
+    assertThat(member(guest).occupiesSeat()).isFalse();
+    refused(() -> rooms.snapshot(guest.roomId(), guest.credential()), 403, "TELEGRAM_ONLY");
+
+    var back = admitted(enterAs(created.roomId(), friend, false));
+    assertThat(rooms.snapshot(back.roomId(), back.credential()).participants())
+        .extracting(Participant::id)
+        .contains(back.participantId());
+  }
+
+  /**
+   * «Завершить для всех» (Review Focus 2): сидевшие во встрече в момент закрытия уже вышли, но итог
+   * — «Встреча завершена» — прочитать обязаны: снимок и лента им открыты, пока встречу не откроют
+   * заново. Вышедший раньше не читает и закрытую. Кто сидел, помнит запись комнаты ({@code
+   * closedWith}); открытая заново встреча — новая, и прежним сидевшим она закрыта.
+   */
+  @Test
+  void closedMeetingIsReadByThoseWhoSatInIt() throws Exception {
+    var created = admitted(createAs(identity(), "Встреча беседы"));
+    var id = created.roomId();
+    var friend = identity();
+    var guest = admitted(enterAs(id, friend, true));
+    var early = admitted(enterAs(id, identity(), true));
+    present(created, guest, early);
+    leave(early);
+
+    command(created, "close", null);
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(rooms.snapshot(id, guest.credential()).closedAt()).isNotNull();
+    assertThat(rooms.snapshot(id, created.credential()).closedAt()).isNotNull();
+    assertThatCode(() -> rooms.replay(id, guest.credential(), -1)).doesNotThrowAnyException();
+    refused(() -> rooms.snapshot(id, early.credential()), 403, "TELEGRAM_ONLY");
+    assertThat(storedTree(id).path("closedWith"))
+        .extracting(JsonNode::asText)
+        .containsExactlyInAnyOrder(created.participantId(), guest.participantId());
+
+    var back = admitted(enterAs(id, friend, false));
+    assertThat(rooms.read(id).closedAt).isNull();
+    assertThat(storedTree(id).has("closedWith")).isFalse();
+    assertThat(rooms.snapshot(id, back.credential()).closedAt()).isNull();
+    refused(() -> rooms.snapshot(id, created.credential()), 403, "TELEGRAM_ONLY");
+  }
+
+  /**
+   * Обычная встреча Cord читается как прежде: вышедший видит снимок и ленту — его пропуск и есть
+   * тот, с которым возвращаются, — и «недавние» по ней отвечают. Закрытие не пишет в запись комнаты
+   * ничего нового.
+   */
+  @Test
+  void unlockedRoomReadsUnchanged() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = rooms.joinCode(new JoinCode(UUID.randomUUID(), rooms.read(id).code, "Гость"));
+    present(host, guest);
+    var file = attached(host);
+    leave(guest);
+
+    assertThat(rooms.snapshot(id, guest.credential()).participants())
+        .extracting(Participant::id)
+        .containsExactly(host.participantId());
+    assertThat(rooms.replay(id, guest.credential(), -1).reset()).isTrue();
+    assertThat(rooms.games(id, guest.credential())).isEmpty();
+    assertThat(files.download(file, guest.credential()).id()).isEqualTo(file);
+    assertThat(presence(guest)).extracting(Presence::state).containsExactly("live");
+
+    command(host, "close", null);
+    assertThat(storedTree(id).has("closedWith")).isFalse();
+    assertThat(rooms.snapshot(id, guest.credential()).closedAt()).isNotNull();
   }
 }

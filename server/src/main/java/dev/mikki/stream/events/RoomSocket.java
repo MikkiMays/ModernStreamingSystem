@@ -165,13 +165,13 @@ public class RoomSocket extends TextWebSocketHandler {
    * Вход в сокет — первым пакетом {@code auth} и с одной попытки (R236, {@code
    * docs/architecture/core-scale.md} §6).
    *
-   * <p>ЛЮБОЙ ОТКАЗ ЗАКРЫВАЕТ СОКЕТ: нет такой встречи, чужой пропуск, история удалена, слишком
-   * частые входы участника, не {@code auth} первым пакетом, мусор вместо пакета. Раньше сокет
-   * закрывался только на «доступ закрыт» и «история удалена», и за пять секунд жизни безымянного
-   * сокета в него помещалось сколько угодно попыток — каждая с чтением комнаты из базы. Теперь
-   * попытка у сокета одна ({@link #AUTH_ATTEMPTS}), сокет после отказа забыт сразу, не дожидаясь
-   * закрытия, а сколько сокетов открывает адрес — считает предел у двери ({@link
-   * #afterConnectionEstablished}).
+   * <p>ЛЮБОЙ ОТКАЗ ЗАКРЫВАЕТ СОКЕТ: нет такой встречи, чужой пропуск, история удалена, пропуск
+   * вышедшего из встречи беседы ({@code TELEGRAM_ONLY}, {@link RoomService#reader}), слишком частые
+   * входы участника, не {@code auth} первым пакетом, мусор вместо пакета. Раньше сокет закрывался
+   * только на «доступ закрыт» и «история удалена», и за пять секунд жизни безымянного сокета в него
+   * помещалось сколько угодно попыток — каждая с чтением комнаты из базы. Теперь попытка у сокета
+   * одна ({@link #AUTH_ATTEMPTS}), сокет после отказа забыт сразу, не дожидаясь закрытия, а сколько
+   * сокетов открывает адрес — считает предел у двери ({@link #afterConnectionEstablished}).
    */
   private void enter(Connection c, TextMessage message) throws Exception {
     if (++c.attempts > AUTH_ATTEMPTS) {
@@ -184,7 +184,7 @@ public class RoomSocket extends TextWebSocketHandler {
       String id = UUID.fromString(body.path("roomId").asText()).toString();
       String credential = body.path("credential").asText();
       var room = rooms.read(id);
-      var member = rooms.authenticate(room, credential);
+      var member = rooms.reader(room, credential);
       limits.member("ws:" + member.id, 60);
       c.roomId = id;
       c.credential = credential;
