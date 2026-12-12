@@ -21,7 +21,7 @@
 | [Cord · карта 4 — телефон, аудит чёткости](https://www.figma.com/design/iCNC53lDOA6gJDSjsl7sh4) | [Телефон](https://www.figma.com/design/iCNC53lDOA6gJDSjsl7sh4/?node-id=0-1), [Аудит чёткости](https://www.figma.com/design/iCNC53lDOA6gJDSjsl7sh4/?node-id=1-2) |
 | [Cord (как есть, E15-A)](https://www.figma.com/design/X7lD00UAOuZfH4hL0S4bxA) | Как есть · 2026-10-20, [Флоу](https://www.figma.com/design/X7lD00UAOuZfH4hL0S4bxA/?node-id=3-4), [Движение](https://www.figma.com/design/X7lD00UAOuZfH4hL0S4bxA/?node-id=3-5) |
 
-- **Счёт:** 115 состояний в каталоге, 115 рядов и 516 кадров на страницах карты
+- **Счёт:** 114 состояний в каталоге, 115 рядов и 516 кадров на страницах карты
   (Главная — 29/130; Встреча — 25/142; Интеграции — 16/94; Настройки — 15/82; Скачать и установка — 6/16; Клиент Windows — 11/22; Telegram — 7/18; Телефон — 6/12); 18 флоу с
   прототипом; 136 строк движения и 8 прототипов Smart Animate.
 - **Кадр** — слои (SVG из живой страницы, `web/scripts/dom-svg.mjs`): текст — текстом Inter, цвета привязаны к
@@ -269,8 +269,7 @@ Mini App (E09): кнопка в беседе открывает встречу �
 | --- | --- | --- | --- | --- | --- | --- |
 | **Mini App вне Telegram** `tg-outside` | /tg в обычном браузере: «Откройте из Telegram». Кто открыл ссылку Mini App не в Telegram. | Без формы входа: войти можно обычной ссылкой на встречу. | T04 | Logo, Card | web/tg.html, telegram/TelegramApp.tsx (Outside). Открыть /tg в браузере. | — |
 | **Mini App — загрузка** `tg-loading` | Статичная загрузка tg.html в цветах Telegram, пока идут связь, вход и проверка микрофона. Нажал «Открыть встречу» в беседе. | Цвета шапки и фона — до ready(), заставка Telegram сменяется без шва. | T04, T55 | — | web/tg.html, telegram/sdk.ts, telegram/theme.ts. Кнопка в беседе; для снимка бандл не отдаётся. | — |
-| **Mini App — отказ** `tg-failed` | Экран ошибки с текстом кода: «Повторить» / «Закрыть». Не участник беседы, привязка отозвана, встреча закрыта (TELEGRAM_*). | На ALREADY_IN_MEETING — «Выйти оттуда и войти сюда». | T04, T52 | Button | telegram/TelegramApp.tsx (failed), services/cord_services/webapp.py. Открыть кнопку чужой беседы. | — |
-| **Mini App — нет микрофона** `tg-media` | Микрофон запрещён или его нет: объясняем и даём войти слушателем. Запрет микрофона в Telegram или на телефоне. | Войти можно без микрофона. | T04 | Button | telegram/TelegramApp.tsx (media), telegram/media-probe.ts. Запретить микрофон Telegram. | — |
+| **Mini App — отказ** `tg-failed` | Экран ошибки с текстом кода: «Повторить» / «Закрыть». Не участник беседы, привязка отозвана, встреча закрыта (TELEGRAM_*). | На ALREADY_IN_MEETING — «Выйти оттуда и войти сюда». | T04, T52 | Button | telegram/Errors.tsx, services/telegram/internal/api. Открыть кнопку чужой беседы. | — |
 | **Mini App — встреча, подсказка о фоне** `tg-meeting-note` | Встреча в Telegram и подсказка: разговор держится, пока Telegram открыт. Первый вход из Telegram на этом устройстве. | Ссылку можно скопировать и открыть встречу в браузере для разговора в фоне. | T04, T16 | Button | ui/BackgroundNote.tsx, telegram/telegram.css. Кнопка в беседе. | — |
 | **Mini App — встреча** `tg-meeting` | Та же встреча, что в браузере, на весь экран Telegram; «Назад» Telegram закрывает панели. Нажал «Открыть встречу» в беседе. | Отступы — безопасные зоны Telegram; имя — из Telegram, без поля «Ваше имя». | T04 | весь набор | telegram/TelegramApp.tsx, telegram/telegram.css, ui/MeetingView.tsx. Кнопка в беседе. | — |
 
