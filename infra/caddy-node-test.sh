@@ -21,10 +21,16 @@
 # соединении проходят); ответ службы шлюз сжимает, как ответы ядра. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
-# параметром `;…` — шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро, службы, `insight`, служба
-# Telegram, tusd, SFU) пути с ним не видит: ни выхода из `/api/v1/` к `/internal/*`, ни обратной записи
-# (`/internal/../api/v1/…`, `/metrics/../…`) с секретом шлюза. Обычные пути (`;x=1`, `a..b`, `.env`, кириллица в
-# %-кодах, файлы сборки) проходят как прежде.
+# параметром `;…` — на имени приложения шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро,
+# службы, `insight`, служба Telegram, tusd, SFU) пути с ним не видит: ни выхода из `/api/v1/` к `/internal/*`, ни
+# обратной записи (`/internal/../api/v1/…`, `/metrics/../…`) с секретом шлюза. Обычные пути (`;x=1`, `a..b`, `.env`,
+# кириллица в %-кодах, файлы сборки) проходят как прежде. Имя RTC и шлюз узла до 12.12.2026 этого правила не имели:
+# `/x/../rtc` проходил пропуск ядра и уходил к SFU сырым. Теперь и там 400 от шлюза, ни ядро, ни SFU не спрошены
+# («точка в сигналинге»): на имени RTC — раньше всех блоков, у шлюза узла — первым в сигналинге. Прочие пути узла
+# никуда не проксируются: пинг и объект шлюз отдаёт сам, остальное — редирект на продукт.
+#
+# Заголовки запроса больше 16 КиБ шлюз не принимает сам — 431, ни ядро, ни SFU не спрошены (предел Caddy по умолчанию
+# с 2.11.6; прежде — 1 МБ Go).
 #
 # У шлюза узла ещё объект для замера пути (12.12.2026, `docs/architecture/russian-entry-msk.md` §3): `GET` и `HEAD
 # /api/v1/blob` — 200 и ровно 262144 случайных байта из тома `./probe` узла (`/srv/probe/blob.bin`), с
@@ -33,7 +39,7 @@
 # у `gateway` в `compose.node.yaml`.
 #
 #   bash infra/caddy-node-test.sh
-#   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
+#   GATEWAY_IMAGE=caddy:2.11.9-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
 #   CONTROL_GATEWAY_IMAGE=modern-streaming-gateway bash infra/caddy-node-test.sh   # шлюз управления — образ compose
 #   CADDY_TEST_ONLY=node bash infra/caddy-node-test.sh                      # только один шлюз: node | control
 #   CADDY_TEST_VERBOSE=1 bash infra/caddy-node-test.sh                      # плюс запрос к ядру и ответы не-/rtc
@@ -42,7 +48,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-image="${GATEWAY_IMAGE:-caddy:2.11.3-alpine}"
+image="${GATEWAY_IMAGE:-caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}"
 control_image="${CONTROL_GATEWAY_IMAGE:-$image}"
 stub_image="${STUB_IMAGE:-python:3.12-alpine}"
 only="${CADDY_TEST_ONLY:-}"
@@ -930,6 +936,41 @@ else:
         if state is not CORE and state is not SFU:
             listening(state, port, handler, False)
 
+# Точка в сигналинге (12.12.2026, освежение шлюза; Ruling 2 шага 3.1). `@signaling` сопоставляет путь раскрытым и
+# очищенным, а SFU получает сырой: `/x/../rtc` проходил пропуск ядра и уходил к SFU как есть, `/rtc/..;/rtc` — тоже.
+# Правило имени приложения («точка в пути» выше) до имени RTC и шлюза узла не доставало. Теперь оно и там: у имени RTC
+# — раньше всех блоков, у шлюза узла — первым в сигналинге. Клиенту — 400 от шлюза, ни ядро, ни SFU не спрошены.
+# Прочие пути узла никуда не проксируются: пинг и объект шлюз отдаёт сам, остальное — редирект на продукт (случаи
+# объекта с `..` выше).
+signaling_host = host if kind == "node" else rtc_host
+by_gateway_400 = [("400 от шлюза", lambda r, c, s: r["status"] == 400 and r["body"] == b""), not_core, not_sfu]
+for odd, ws in (("/x/../rtc", False), ("/x/../rtc", True),
+                ("/rtc/../rtc", False),
+                ("/internal/../rtc", False),
+                ("/rtc/./validate", False),
+                ("/rtc/validate/..", False),
+                ("/rtc/validate/%2e", False),
+                ("/rtc/%2e%2e/rtc", False), ("/rtc/%2E%2E/rtc", True),
+                ("/rtc/.%2e/rtc", False),
+                ("/rtc/..%2frtc", False), ("/rtc/%2e%2e%2frtc", False),
+                ("/rtc/..;/rtc", False), ("/rtc/..;/rtc", True),
+                ("/rtc/..%3b/rtc", False),
+                ("/rtc/.;x=1/validate", False)):
+    case(f"точка в сигналинге: {odd}{' (WebSocket)' if ws else ''} — 400 шлюза", {"status": 200},
+         path=f"{odd}?access_token={TOKEN}", ws=ws, req_host=signaling_host, checks=by_gateway_400)
+# Обычные пути сигналинга — как прежде: к ядру за пропуском, SFU получает путь как есть.
+for odd in ("/rtc/validate", "/rtc/v1", "/rtc/a..b"):
+    case(f"точка в сигналинге, обычный путь: {odd} — к SFU как есть", {"status": 200},
+         path=f"{odd}?access_token={TOKEN}", req_host=signaling_host, checks=[
+             ("ответ SFU 200 SFU-MARKER", lambda r, c, s: r["status"] == 200 and r["body"] == b"SFU-MARKER"),
+             ("ядро спрошено один раз", lambda r, c, s: len(c) == 1),
+             ("SFU: путь как есть", lambda r, c, s, odd=odd: [q["target"] for q in s] == [f"{odd}?access_token={TOKEN}"]),
+         ])
+if kind != "node":
+    # На имени RTC правило стоит раньше всех блоков: и не сигналинг с точкой — 400, а не 404.
+    for odd in ("/x/..", "/x/../y", "/x/%2e%2e/y", "/x/..;/y"):
+        case(f"имя RTC: {odd} — 400 шлюза", {"status": 200}, path=odd, req_host=rtc_host, checks=by_gateway_400)
+
 # Обход проверки самим запросом (05.12.2026, правка 1). Ядро здорово и отказывает всем (403): единственный верный исход
 # — отказ клиенту, SFU не тронут. Пропуск к SFU — только для ядра, которое не ответило, а не для запроса, который шлюз
 # не смог переслать (например, токен с переводом строки в заголовке X-Media-Token).
@@ -956,6 +997,14 @@ def core_refused(auth, param=False):
     return checks
 
 
+def too_large():
+    """Заголовки больше 16 КиБ (предел Caddy по умолчанию с 2.11.6): 431 от самого шлюза, ни ядро, ни SFU не спрошены.
+    Остаток запроса шлюз не дочитывает и, ответив, закрывает соединение — клиенту после ответа может прийти RST."""
+    return [("ошибка клиента допустима", lambda r, c, s: True),
+            ("431 от шлюза", lambda r, c, s: r["status"] == 431),
+            ("ядро не спрошено", lambda r, c, s: len(c) == 0), untouched]
+
+
 tokens = [  # значение access_token в адресе (None — параметра нет), спросит ли шлюз ядро
     ("%0a", False), ("%0d%0a", False), ("%00", False), ("abc%0adef", False), ("%09", False), ("%ff", False),
     ("a." + "b" * 80 * 1024 + ".c", False), ("a." + "b" * 4092 + ".c", True), ("a." + "b" * 4093 + ".c", False),
@@ -970,8 +1019,11 @@ for tok, asked in tokens:
         for ws in (False, True):
             name = f"обход: токен {label}{' + Bearer' if auth else ''}{', WS' if ws else ''}"
             extra = ["Authorization: Bearer x.y.z"] if auth else []
-            case(name, REFUSE, path=path, ws=ws, extra=extra,
-                 checks=[no_pass] + (core_refused(auth, tok not in (None, "")) if asked else gate_refused()))
+            if tok is not None and len(tok) > 16 * 1024:  # адрес больше предела заголовков — до токена шлюз не дойдёт
+                refusal = too_large()
+            else:
+                refusal = core_refused(auth, tok not in (None, "")) if asked else gate_refused()
+            case(name, REFUSE, path=path, ws=ws, extra=extra, checks=[no_pass] + refusal)
 
 
 def shaped_ok(r, c, s):
@@ -1103,11 +1155,15 @@ for ws in (False, True):
              checks=one_source(None, True, auth) + [sfu_seen, ("ответ SFU", ok),
                                                     ("X-Cord-Auth: skipped", lambda r, c, s: h(r, "X-Cord-Auth") == "skipped")])
 
-# Настоящее ядро (Tomcat) на слишком большие заголовки отвечает 400 — это ответ, значит отказ, а не пропуск.
-case("ядро 400 и закрывает соединение, заголовки 20 КБ", {"status": 400}, extra=["X-Padding: " + "p" * 20 * 1024],
+# Настоящее ядро (Tomcat, предел 8 КБ) на слишком большие заголовки отвечает 400 — это ответ, значит отказ, а не
+# пропуск. До ядра такие доходят только до предела шлюза (16 КиБ, Caddy с 2.11.6): 12 КБ — ядру, 20 КБ — 431 шлюза.
+case("ядро 400 и закрывает соединение, заголовки 12 КБ", {"status": 400}, extra=["X-Padding: " + "p" * 12 * 1024],
      checks=refused(400))
-case("ядро 400 и закрывает соединение, заголовки 20 КБ, WS", {"status": 400}, ws=True,
-     extra=["X-Padding: " + "p" * 20 * 1024], checks=refused(400))
+case("ядро 400 и закрывает соединение, заголовки 12 КБ, WS", {"status": 400}, ws=True,
+     extra=["X-Padding: " + "p" * 12 * 1024], checks=refused(400))
+case("заголовки 20 КБ — 431 шлюза", {"status": 200}, extra=["X-Padding: " + "p" * 20 * 1024], checks=too_large())
+case("заголовки 20 КБ, WS — 431 шлюза", {"status": 200}, ws=True, extra=["X-Padding: " + "p" * 20 * 1024],
+     checks=too_large())
 
 width = max(len(name) for name, _, _ in results)
 for name, failed, r in results:

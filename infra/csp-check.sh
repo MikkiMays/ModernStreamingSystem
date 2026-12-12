@@ -8,7 +8,7 @@
 # Остальная политика у всех одна — сверяется, что она не разошлась.
 #
 #   bash infra/csp-check.sh                     # образ шлюза compose (после `docker compose build`)
-#   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/csp-check.sh
+#   GATEWAY_IMAGE=caddy:2.11.9-alpine bash infra/csp-check.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
