@@ -1621,3 +1621,165 @@ func TestEmojiOddBytes(t *testing.T) {
 		t.Fatalf("эмодзи нет: вызовы %s", got)
 	}
 }
+
+// stored — беседа chat в учёте мест (как её учёл my_chat_member до шага 4а — с пустым отпечатком) и она же из учёта.
+func (r *rig) stored(chat store.Chat) store.Chat {
+	r.t.Helper()
+	if err := r.st.UpsertChat(r.t.Context(), chat); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.reloaded(chat.ID)
+}
+
+// reloaded — беседа из учёта мест.
+func (r *rig) reloaded(id int64) store.Chat {
+	r.t.Helper()
+	chat, found, err := r.st.ChatByID(r.t.Context(), id)
+	if err != nil || !found {
+		r.t.Fatalf("ChatByID: %v, %v", found, err)
+	}
+	return chat
+}
+
+func TestChatOpenedLearnsPhotoOnce(t *testing.T) {
+	// Беседа из учёта до шага 4а — без отпечатка фото: первое открытие места отвечает пусто сразу, а в фоне сверяет
+	// фото с Telegram (getChat) — отпечаток в учёт мест, малый размер в учёт картинок. Второе открытие — картинка, и
+	// getChat за два открытия — один.
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	chat := r.stored(chatOf(groupChat, ""))
+	gate := make(chan struct{})
+	r.tg.set(func(f *telegram) { f.gate = gate })
+	if got := quick(t, "ChatOpened", func() string { return r.svc.ChatOpened(t.Context(), chat) }); got != "" {
+		t.Fatalf("первое открытие: %q", got)
+	}
+	close(gate)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat getFile file" {
+		t.Fatalf("первое открытие: вызовы %s", got)
+	}
+	chat = r.reloaded(groupChat)
+	if chat.PhotoFileUniqueID != stampOf("AgADchat1", 640) {
+		t.Fatalf("отпечаток в учёте мест %q", chat.PhotoFileUniqueID)
+	}
+	key := r.svc.ChatOpened(t.Context(), chat)
+	if mark := r.currentOf(store.MediaChat, chatRef(groupChat)); !keyShape.MatchString(key) || mark.Key != key ||
+		mark.Stamp != chat.PhotoFileUniqueID {
+		t.Fatalf("второе открытие: %q, в учёте %+v", key, mark)
+	}
+	if contentType, data, found := r.served(key); !found || contentType != "image/jpeg" ||
+		!bytes.Equal(data, picture(t, 160, 5)) {
+		t.Fatalf("отдаётся %v %q", found, contentType)
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("второе открытие: вызовы %v", methods(calls))
+	}
+}
+
+func TestChatOpenedRaceKeepsEventStamp(t *testing.T) {
+	// Сверка (getChat) идёт, а событие беседы тем временем ставит отпечаток: он свежее — сверка его не заменяет и
+	// картинку не кладёт (её добудет спрос с отпечатком события).
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	chat := r.stored(chatOf(groupChat, ""))
+	gate := make(chan struct{})
+	r.tg.set(func(f *telegram) { f.gate = gate })
+	r.svc.ChatOpened(t.Context(), chat)
+	if err := r.st.UpsertChat(t.Context(), chatOf(groupChat, "from-event")); err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat" {
+		t.Fatalf("вызовы %s", got)
+	}
+	if got := r.reloaded(groupChat).PhotoFileUniqueID; got != "from-event" {
+		t.Fatalf("отпечаток события заменён: %q", got)
+	}
+	if mark := r.currentOf(store.MediaChat, chatRef(groupChat)); mark != (store.MediaMark{}) {
+		t.Fatalf("сверка положила картинку: %+v", mark)
+	}
+}
+
+func TestChatOpenedWithoutPhotoChecksOnce(t *testing.T) {
+	// Фото у беседы нет: одно открытие — один getChat, дальше — ни одного до перезапуска службы, и через сутки тоже.
+	// Новая служба (перезапуск) сверяет снова. Беседу без отпечатка Chat (событие беседы) не сверяет вовсе.
+	r := newRig(t)
+	chat := r.stored(chatOf(groupChat, ""))
+	if got := r.svc.Chat(t.Context(), chat); got != "" {
+		t.Fatalf("Chat: %q", got)
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("Chat без отпечатка позвал %v", methods(calls))
+	}
+	r.svc.ChatOpened(t.Context(), chat)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat" {
+		t.Fatalf("первое открытие: вызовы %s", got)
+	}
+	r.later(48 * time.Hour)
+	for range 3 {
+		if got := r.svc.ChatOpened(t.Context(), r.reloaded(groupChat)); got != "" {
+			t.Fatalf("без фото: %q", got)
+		}
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("сверенная беседа: вызовы %v", methods(calls))
+	}
+	if got := r.reloaded(groupChat).PhotoFileUniqueID; got != "" {
+		t.Fatalf("отпечаток %q у беседы без фото", got)
+	}
+	restarted := r.start()
+	restarted.ChatOpened(t.Context(), chat)
+	deadline := time.Now().Add(20 * time.Second)
+	for len(r.tg.take()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("новая служба не сверила беседу")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestChatOpenedCheckFailurePauses(t *testing.T) {
+	// getChat отказал — час эту беседу не сверяют (та же пауза, что у добычи фото беседы), потом — снова. В журнале —
+	// вид, метод и код; ни номера беседы, ни токена.
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	chat := r.stored(chatOf(groupChat, ""))
+	r.tg.set(func(f *telegram) {
+		f.refuse["getChat"] = `{"ok":false,"error_code":403,"description":"Forbidden: bot is not a member of the ` +
+			`supergroup chat ` + strconv.FormatInt(groupChat, 10) + `"}`
+	})
+	r.svc.ChatOpened(t.Context(), chat)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat" {
+		t.Fatalf("отказ: вызовы %s", got)
+	}
+	r.later(chatFailPause - time.Second)
+	r.svc.ChatOpened(t.Context(), chat)
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("в паузе вызовы %v", methods(calls))
+	}
+	r.tg.set(func(f *telegram) { delete(f.refuse, "getChat") })
+	r.later(time.Second)
+	r.svc.ChatOpened(t.Context(), chat)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat getFile file" {
+		t.Fatalf("после паузы: вызовы %s", got)
+	}
+	log := r.log.String()
+	for _, want := range []string{`"kind":"chat"`, `"method":"getChat"`, `"code":403`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("в журнале нет %s:\n%s", want, log)
+		}
+	}
+	for _, secret := range []string{strconv.FormatInt(-groupChat, 10), token, "AgADchat1", "photos/"} {
+		if strings.Contains(log, secret) {
+			t.Errorf("в журнале %q:\n%s", secret, log)
+		}
+	}
+}

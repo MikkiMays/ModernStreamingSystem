@@ -207,7 +207,8 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 
 // answerAt — ответ сессии у места: посещение (для хаба), встреча места, место (с картинкой беседы и эмодзи темы —
 // Pictures не ждёт Telegram: нет картинки — null, а добыча идёт в фоне; так её получают и беседы, что были в учёте до
-// картинок) и роль, сессия s (к этому месту). Посещение не записалось — только в журнал: войти человеку это не мешает.
+// картинок: без отпечатка фото — сверкой ChatOpened) и роль, сессия s (к этому месту). Посещение не записалось —
+// только в журнал: войти человеку это не мешает.
 func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, action string, answer sessionAnswer,
 	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role) {
 	if err := b.Store.Visit(ctx, s.UserID, place.ID); err != nil {
@@ -227,7 +228,7 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 	answer.Place = &placeAnswer{ID: place.ID, ChatTitle: chat.Title, Topic: place.ThreadID != 0,
 		TopicName: optional(topic.Name)}
 	if b.Pictures != nil {
-		answer.Place.Picture = optional(MediaPath(b.Pictures.Chat(ctx, chat)))
+		answer.Place.Picture = optional(MediaPath(b.Pictures.ChatOpened(ctx, chat)))
 		if topic.IconCustomEmojiID != "" {
 			answer.Place.Emoji = optional(MediaPath(b.Pictures.Emoji(ctx, topic.IconCustomEmojiID)))
 		}
@@ -294,6 +295,10 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 		return
 	}
 	picture := avatar(ctx, b, s.UserID)
+	if b.Pictures != nil {
+		// Вход — тоже открытие места: беседу без отпечатка фото сверяют (ответ ядру картинку беседы не несёт).
+		b.Pictures.ChatOpened(ctx, chat)
+	}
 
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
 	defer cancel()

@@ -230,8 +230,8 @@ func (f *fakeCore) respond(answer func(c coreCall) (int, string)) {
 }
 
 // fakePictures — подменные картинки (pictures.Service): ключ действующей картинки по номеру человека, по номеру
-// беседы и по номеру эмодзи (нет — пусто); asked — о ком из людей спрашивали, places — о каких беседах («номер
-// отпечаток») и эмодзи.
+// беседы (ChatOpened — открытие места) и по номеру эмодзи (нет — пусто); asked — о ком из людей спрашивали, places —
+// о каких беседах («chat номер отпечаток») и эмодзи.
 type fakePictures struct {
 	mu     sync.Mutex
 	keys   map[int64]string
@@ -241,7 +241,7 @@ type fakePictures struct {
 	places []string
 }
 
-func (p *fakePictures) Chat(_ context.Context, chat store.Chat) string {
+func (p *fakePictures) ChatOpened(_ context.Context, chat store.Chat) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.places = append(p.places, "chat "+strconv.FormatInt(chat.ID, 10)+" "+chat.PhotoFileUniqueID)
@@ -2274,6 +2274,17 @@ func TestSessionCarriesPlacePictures(t *testing.T) {
 			t.Errorf("%s, app/place: картинка %v, эмодзи %v", c.name, place["picture"], place["emoji"])
 		}
 		w.pictures.placeAsks()
+	}
+
+	// Вход — тоже открытие места: картинку беседы спрашивают (так беседу без отпечатка фото сверяют с Telegram).
+	w.bind(w.place.ID)
+	entering, _ := w.open(borisUser, w.place.ID)
+	w.pictures.placeAsks()
+	if a := w.request("app/enter", entering, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	if asks := w.pictures.placeAsks(); !slices.Equal(asks, []string{chatAsk}) {
+		t.Fatalf("вход: спросили %v, ждали %v", asks, []string{chatAsk})
 	}
 
 	// Картинки эмодзи нет (ещё не добыта) и у беседы нет фото — null.

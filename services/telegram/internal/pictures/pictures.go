@@ -49,6 +49,8 @@ const (
 	// emojiFailPause — пауза эмодзи после неудачи: негодный эмодзи (видео без миниатюры, не картинка) завтра будет
 	// таким же, а тема без него — цветной кружок с буквой.
 	emojiFailPause = 24 * time.Hour
+	// checkedFor — сверенная беседа без отпечатка фото (ChatOpened) не сверяется снова до перезапуска службы.
+	checkedFor = 100 * 365 * 24 * time.Hour
 	// emojiMax — больше файл эмодзи не скачивают: миниатюра эмодзи — единицы КиБ, а значок темы — кружок в 20 точек.
 	emojiMax = 256 << 10
 	// holdMax — дольше пауза всех добыч после 429 не длится, что бы ни сказал retry_after.
@@ -86,6 +88,9 @@ type Service struct {
 	running sync.WaitGroup
 	flights map[string]*flight
 	paused  pauses
+	// checkedChats — беседы без отпечатка фото, уже сверенные с Telegram (ChatOpened): «пауза» до перезапуска, с тем
+	// же пределом памяти.
+	checkedChats pauses
 	// heldUntil — до какого времени Telegram велел не спрашивать (429, retry_after).
 	heldUntil time.Time
 }
@@ -112,7 +117,7 @@ func New(tg Telegram, st *store.Store, now func() time.Time, log *slog.Logger) *
 	life, stop := context.WithCancel(context.Background())
 	return &Service{tg: tg, st: st, now: now, log: log, life: life, stop: stop,
 		slots: make(chan struct{}, fetchesAtOnce), flights: map[string]*flight{},
-		paused: pauses{until: map[string]time.Time{}}}
+		paused: pauses{until: map[string]time.Time{}}, checkedChats: pauses{until: map[string]time.Time{}}}
 }
 
 // Run чистит заменённые картинки старше store.MediaKeep — сразу и потом раз в pruneEvery, — пока ctx не отменён.

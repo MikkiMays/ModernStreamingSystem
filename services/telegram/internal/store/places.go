@@ -125,6 +125,23 @@ func (s *Store) UpsertChat(ctx context.Context, c Chat) error {
 	return nil
 }
 
+// LearnChatPhoto записывает отпечаток фото беседы chatID, только если его нет (пуст): беседу учёл my_chat_member (до
+// шага 4а), фото он не несёт, а служба картинок сверила его с Telegram. Прочие поля не трогаются — пишет не опрос, и
+// целая строка затёрла бы то, что опрос записал тем временем. Отпечаток уже есть (событие беседы поставило его, пока
+// шла сверка) — он свежее, и запись ничего не меняет: false. Беседы нет — тоже false.
+func (s *Store) LearnChatPhoto(ctx context.Context, chatID int64, stamp string) (bool, error) {
+	if stamp == "" {
+		return false, errors.New("фото беседы: пустой отпечаток")
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE chats SET photo_file_unique_id = $2, updated_at = now() WHERE id = $1 AND photo_file_unique_id = ''`,
+		chatID, stamp)
+	if err != nil {
+		return false, fmt.Errorf("фото беседы: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // ChatByID — беседа по номеру; false — её нет в учёте.
 func (s *Store) ChatByID(ctx context.Context, id int64) (Chat, bool, error) {
 	var c Chat

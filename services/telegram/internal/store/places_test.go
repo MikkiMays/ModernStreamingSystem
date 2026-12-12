@@ -573,6 +573,38 @@ func TestUpsertChatKeepsAdder(t *testing.T) {
 	}
 }
 
+func TestLearnChatPhoto(t *testing.T) {
+	// Отпечаток фото пишется только беседе, у которой его нет; поставленный событием (он свежее сверки) остаётся.
+	// Прочие поля не трогаются.
+	s := migrated(t)
+	ctx := t.Context()
+	chat := store.Chat{ID: -100, Type: "supergroup", Title: "Беседа", Status: "active", BotStatus: "member",
+		AddedBy: 7}
+	if err := s.UpsertChat(ctx, chat); err != nil {
+		t.Fatal(err)
+	}
+	if learned, err := s.LearnChatPhoto(ctx, -100, "photo-1"); err != nil || !learned {
+		t.Fatalf("LearnChatPhoto = %v, %v; ждали записи", learned, err)
+	}
+	want := chat
+	want.PhotoFileUniqueID = "photo-1"
+	if got := mustChat(t, s, -100); got != want {
+		t.Fatalf("ChatByID = %+v; ждали %+v", got, want)
+	}
+	if learned, err := s.LearnChatPhoto(ctx, -100, "photo-2"); err != nil || learned {
+		t.Fatalf("отпечаток уже есть: LearnChatPhoto = %v, %v", learned, err)
+	}
+	if got := mustChat(t, s, -100); got.PhotoFileUniqueID != "photo-1" {
+		t.Fatalf("отпечаток заменён: %q", got.PhotoFileUniqueID)
+	}
+	if learned, err := s.LearnChatPhoto(ctx, -200, "photo-1"); err != nil || learned {
+		t.Fatalf("беседы нет: LearnChatPhoto = %v, %v", learned, err)
+	}
+	if _, err := s.LearnChatPhoto(ctx, -100, ""); err == nil {
+		t.Fatal("пустой отпечаток прошёл без ошибки")
+	}
+}
+
 func TestUpsertPerson(t *testing.T) {
 	s, address := migratedAt(t)
 	ctx := t.Context()

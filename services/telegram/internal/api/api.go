@@ -92,10 +92,11 @@ type Doors interface {
 
 // Pictures — картинки из Telegram (pictures.Service): ключ действующей картинки или пусто (её нет, Telegram не
 // ответил вовремя). Ошибок нет: вход без картинки не срывается. Person (человек) ждёт добычу не дольше
-// pictures.FirstWait; Chat (фото беседы) и Emoji (эмодзи темы) не ждут Telegram никогда — добыча идёт в фоне.
+// pictures.FirstWait; ChatOpened (фото беседы при открытии места; беседу без отпечатка фото один раз сверяет с
+// Telegram) и Emoji (эмодзи темы) не ждут Telegram никогда — добыча идёт в фоне.
 type Pictures interface {
 	Person(ctx context.Context, userID int64) string
-	Chat(ctx context.Context, chat store.Chat) string
+	ChatOpened(ctx context.Context, chat store.Chat) string
 	Emoji(ctx context.Context, customEmojiID string) string
 }
 
