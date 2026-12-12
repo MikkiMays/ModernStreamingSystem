@@ -157,6 +157,8 @@ input.people-search:focus-visible {
   темы: панель светлая или тёмная, а не сцена. Ступень — толщиной и насыщенностью кольца.
 */
 .voice-avatar {
+  /* Опора значка источника на «4 часа» лица (`person-via.css`). */
+  position: relative;
   display: inline-flex;
   flex: none;
   border-radius: var(--radius-full);

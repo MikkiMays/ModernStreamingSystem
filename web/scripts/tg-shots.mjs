@@ -19,6 +19,9 @@
 // Шаг 3.1, задача 8: настройки встречи беседы — «Входят участники беседы» вместо выбора входа (M7); настройки
 // Cord в Mini App — без «Аккаунтов», картинки профиля и выбора темы (L3, L2); Telegram сменил тему посреди
 // встречи — встреча следует (кадр `night` открыт ночью и переключён на день, `day` — наоборот).
+// Шаг 4а, задача 7: люди беседы в облике Telegram — фото по адресу службы (`/api/v1/telegram/media/<ключ>`), значок
+// Telegram на лице в списке и знак после имени на плитке; вычищенное фото — буква, и тот же адрес больше не просится
+// (в строке кадра — сколько раз браузер спросил каждую картинку). Эти кадры — на 390 и 1440 (`widths` у сцены).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -72,7 +75,12 @@ const bridge = () => {
     postEvent(name, raw) {
       events.push(name);
       if (name === 'web_app_request_viewport')
-        reply('viewport_changed', { height: 844, width: 390, is_expanded: true, is_state_stable: true });
+        reply('viewport_changed', {
+          height: window.innerHeight,
+          width: window.innerWidth,
+          is_expanded: true,
+          is_state_stable: true,
+        });
       if (name === 'web_app_request_safe_area')
         reply('safe_area_changed', { top: 47, bottom: 34, left: 0, right: 0 });
       if (name === 'web_app_request_content_safe_area')
@@ -135,6 +143,39 @@ const admission = {
   inviteUrl: null,
   recoverySeconds: 60,
   snapshot,
+};
+
+// Шаг 4а: картинки людей — служба со своего домена. Фото — рисунком SVG (служба отдаёт JPEG и PNG, но кадру важен
+// кружок, а не кодек); вычищенное — 404, как у службы после уборки.
+const photo = (from, to, skin) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><defs><linearGradient id="g" x1="0" y1="0" ` +
+  `x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient>` +
+  `</defs><rect width="160" height="160" fill="url(#g)"/><circle cx="80" cy="66" r="30" fill="${skin}"/>` +
+  `<path d="M22 160c4-36 28-54 58-54s54 18 58 54z" fill="${skin}"/></svg>`;
+const PHOTOS = {
+  Ivan0aaaaaaaaaaaaaaaaa: photo('#3a6ea5', '#173a5e', '#f1c7a5'),
+  Anna0aaaaaaaaaaaaaaaaa: photo('#c7795b', '#6d3b2c', '#e9b48f'),
+};
+const GONE = 'Gone0aaaaaaaaaaaaaaaaa';
+const media = (key) => `/api/v1/telegram/media/${key}`;
+const telegramPeople = {
+  ...snapshot,
+  participants: [
+    { id: 'self', name: 'Иван', avatar: media('Ivan0aaaaaaaaaaaaaaaaa'), owner: true },
+    { id: 'anna', name: 'Аня', avatar: media('Anna0aaaaaaaaaaaaaaaaa'), owner: false },
+    // Фото вычистили, пока встреча шла: буква, как без картинки.
+    { id: 'oleg', name: 'Олег', avatar: media(GONE), owner: false },
+    // Без фото (скрыто приватностью) и с длинным именем: знак после имени не отнимает у него ширину.
+    { id: 'maria', name: 'Мария Константинопольская', avatar: '', owner: false },
+  ].map((person) => ({
+    recoveryDeadline: null,
+    screen: false,
+    service: null,
+    status: 'CONNECTED',
+    generation: 0,
+    via: 'telegram',
+    ...person,
+  })),
 };
 
 const SCENES = {
@@ -265,6 +306,31 @@ const SCENES = {
       await page.waitForFunction((want) => document.documentElement.dataset.theme === want, scheme);
     },
   },
+  // Шаг 4а: плитки людей беседы — знак Telegram после имени, рядом с красным «микрофон выключен».
+  'people-tiles': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: { ...admission, snapshot: telegramPeople } }),
+    snapshot: telegramPeople,
+    wait: '.person-tile',
+    widths: [390, 1440],
+  },
+  // Шаг 4а: список людей — значок Telegram на «4 часа» лица; фото Ани и Ивана — со службы, Олега — вычищено.
+  'people-list': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: { ...admission, snapshot: telegramPeople } }),
+    snapshot: telegramPeople,
+    wait: '.meeting-header',
+    widths: [390, 1440],
+    act: async (page) => {
+      const button = page.getByRole('button', { name: 'Участники', exact: true });
+      if (await button.isVisible()) await button.click();
+      else {
+        await page.getByRole('button', { name: 'Настройки и действия' }).click();
+        await page.getByRole('menuitem', { name: 'Участники' }).click();
+      }
+      await page.locator('.participant-list .person-via').first().waitFor({ timeout: 15000 });
+    },
+  },
   // Конец встречи (вход закончился после обрыва) — «Вернуться во встречу» и «Закрыть».
   ended: {
     session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
@@ -291,9 +357,9 @@ async function openSettings(page) {
   await page.getByRole('dialog', { name: 'Настройки' }).waitFor({ timeout: 15000 });
 }
 
-async function shot(browser, name, scene, theme, scheme = 'dark') {
+async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
+    viewport: { width, height: width < 768 ? 844 : 1000 },
     deviceScaleFactor: 2,
     locale: 'ru-RU',
     colorScheme: scheme,
@@ -321,8 +387,17 @@ async function shot(browser, name, scene, theme, scheme = 'dark') {
   await page.route(/\/api\/v1\/(t|client-errors)$/, (route) => route.fulfill({ status: 204 }));
   // Ядро встречи: снимок — как при входе (или отказ — конец встречи), команды — подтверждаются, медиа ждёт.
   await page.route(/\/api\/v1\/rooms\/[^/]+$/, (route) =>
-    scene.room ? answer(route, scene.room) : route.fulfill({ json: snapshot }),
+    scene.room ? answer(route, scene.room) : route.fulfill({ json: scene.snapshot ?? snapshot }),
   );
+  // Картинки службы (шаг 4а): сколько раз браузер спросил каждую — вычищенную больше одного раза спрашивать нельзя.
+  const asked = {};
+  await page.route(/\/api\/v1\/telegram\/media\/[^/]+$/, (route) => {
+    const key = new URL(route.request().url()).pathname.split('/').pop();
+    asked[key] = (asked[key] ?? 0) + 1;
+    return PHOTOS[key]
+      ? route.fulfill({ body: PHOTOS[key], headers: { 'Content-Type': 'image/svg+xml' } })
+      : route.fulfill({ status: 404, body: '' });
+  });
   await page.route(/\/api\/v1\/rooms\/[^/]+\/commands$/, (route) => route.fulfill({ json: { sequence: 3 } }));
   await page.route(/\/api\/v1\/rooms\/[^/]+\/media\/token$/, () => {});
   await page.routeWebSocket(/\/api\/v1\/events/, () => {});
@@ -335,6 +410,7 @@ async function shot(browser, name, scene, theme, scheme = 'dark') {
   if (scene.act) await scene.act(page, theme);
   await page.waitForTimeout(scene.room ? 2600 : 500);
   if (scene.wait) await page.locator(scene.wait).first().waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
   await page.screenshot({ path: `${out}/${name}.png` });
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -343,9 +419,17 @@ async function shot(browser, name, scene, theme, scheme = 'dark') {
   const events = await page.evaluate(() => window.__tgEvents ?? []);
   // Без моста Telegram Mini App не запускается: ни SDK, ни запросов к службе.
   const leaked = scene.telegram === 'address' && service.length > 0;
-  report.push({ name, overflow, profile: profile !== null, ...(leaked ? { service } : {}) });
+  const retried = (asked[GONE] ?? 0) > 1;
+  report.push({
+    name,
+    overflow,
+    profile: profile !== null,
+    ...(leaked ? { service } : {}),
+    ...(retried ? { asked } : {}),
+  });
+  const pictures = Object.entries(asked).map(([key, count]) => `${key.slice(0, 4)}×${count}`);
   console.log(
-    `${name}: переполнение ${overflow}px, профиль устройства ${profile === null ? 'нет' : 'ЕСТЬ'}, Telegram: ${[...new Set(events)].join(' ')}, служба: ${service.join(' ') || 'нет'}`,
+    `${name}: переполнение ${overflow}px, профиль устройства ${profile === null ? 'нет' : 'ЕСТЬ'}, Telegram: ${[...new Set(events)].join(' ')}, служба: ${service.join(' ') || 'нет'}${pictures.length ? `, картинки: ${pictures.join(' ')}` : ''}`,
   );
   await context.close();
 }
@@ -359,12 +443,14 @@ for (const [scene, setup] of Object.entries(SCENES)) {
     await shot(browser, `tg-${scene}-day-390`, setup, undefined, 'light');
     continue;
   }
-  await shot(browser, `tg-${scene}-night-390`, setup, NIGHT);
-  await shot(browser, `tg-${scene}-day-390`, setup, DAY);
+  for (const width of setup.widths ?? [390]) {
+    await shot(browser, `tg-${scene}-night-${width}`, setup, NIGHT, 'dark', width);
+    await shot(browser, `tg-${scene}-day-${width}`, setup, DAY, 'dark', width);
+  }
 }
 await browser.close();
 writeFileSync(`${out}/report.json`, JSON.stringify(report, null, 2) + '\n');
-const bad = report.filter((row) => row.overflow > 0 || row.profile || row.service);
+const bad = report.filter((row) => row.overflow > 0 || row.profile || row.service || row.asked);
 if (bad.length) {
   console.error('Плохие кадры:', bad);
   process.exitCode = 1;

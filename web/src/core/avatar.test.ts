@@ -1,5 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { avatarMaxLength, avatarSizes, cropRect, encodeAvatar, wholePicture } from './avatar';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { avatarMaxLength, avatarSizes, avatarSource, cropRect, encodeAvatar, wholePicture } from './avatar';
 
 it('без приближения берёт вписанный квадрат по центру', () => {
   expect(cropRect(1000, 600, wholePicture)).toEqual({ side: 600, left: 200, top: 0 });
@@ -63,4 +63,36 @@ it('дорогому снимку уступает размером, а не о�
 it('без WebP уходит в JPEG, а не отдаёт PNG сверх бюджета', () => {
   pretendCanvas(0.2, false);
   expect(encodeAvatar(picture, wholePicture).startsWith('data:image/jpeg')).toBe(true);
+});
+
+/*
+  Откуда комната может показать картинку (шаг 4а). Картинку называет чужой человек — через комнату, — поэтому
+  браузер идёт только туда, куда пускает образец: свой data URI или картинка службы Telegram со своего домена по
+  ключу из 22 знаков. Любой другой адрес — буква, а не запрос.
+*/
+describe('avatarSource', () => {
+  const key = 'aB3_-xYz0123456789ABcd';
+  it('data URI и картинка службы Telegram проходят как есть', () => {
+    expect(avatarSource('data:image/webp;base64,AAAA')).toBe('data:image/webp;base64,AAAA');
+    expect(avatarSource(`/api/v1/telegram/media/${key}`)).toBe(`/api/v1/telegram/media/${key}`);
+  });
+  it.each([
+    ['чужой сайт', 'https://evil.example/a.png'],
+    ['адрес без схемы', `//evil.example/api/v1/telegram/media/${key}`],
+    ['другой путь своего домена', '/api/v1/rooms/x'],
+    ['путь с запросом', `/api/v1/telegram/media/${key}?v=1`],
+    ['путь с переходом вверх', `/api/v1/telegram/media/../../rooms/${key}`],
+    ['ключ в 21 знак', `/api/v1/telegram/media/${key.slice(1)}`],
+    ['ключ в 23 знака', `/api/v1/telegram/media/${key}x`],
+    ['перевод строки после ключа', `/api/v1/telegram/media/${key}\n`],
+    ['javascript:', 'javascript:alert(1)'],
+    ['data URI не картинки', 'data:text/html,<b>x</b>'],
+    ['пусто', ''],
+  ])('%s — нет картинки', (_, src) => {
+    expect(avatarSource(src)).toBeNull();
+  });
+  it('без адреса — нет картинки', () => {
+    expect(avatarSource(null)).toBeNull();
+    expect(avatarSource(undefined)).toBeNull();
+  });
 });

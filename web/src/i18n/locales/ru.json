@@ -683,7 +683,10 @@
       "copy": "Скопировать"
     },
     "nodeFallback": "{{asked}} занят — встреча создана на узле {{got}}",
-    "nodeMoved": "Встреча теперь на узле {{node}}"
+    "nodeMoved": "Встреча теперь на узле {{node}}",
+    "via": {
+      "telegram": "Из Telegram"
+    }
   },
   "chess": {
     "title": "Шахматы",

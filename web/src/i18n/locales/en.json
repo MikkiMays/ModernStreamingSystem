@@ -681,7 +681,10 @@
       "copy": "Copy"
     },
     "nodeFallback": "{{asked}} is busy — the meeting was created on {{got}}",
-    "nodeMoved": "The meeting is now on {{node}}"
+    "nodeMoved": "The meeting is now on {{node}}",
+    "via": {
+      "telegram": "From Telegram"
+    }
   },
   "chess": {
     "title": "Chess",

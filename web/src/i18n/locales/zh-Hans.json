@@ -680,7 +680,10 @@
       "copy": "复制"
     },
     "nodeFallback": "{{asked}}已满——会议已在{{got}}创建",
-    "nodeMoved": "会议现在位于{{node}}"
+    "nodeMoved": "会议现在位于{{node}}",
+    "via": {
+      "telegram": "来自 Telegram"
+    }
   },
   "chess": {
     "title": "国际象棋",

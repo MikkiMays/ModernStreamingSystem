@@ -682,7 +682,10 @@
       "copy": "Copier"
     },
     "nodeFallback": "{{asked}} est saturé — la réunion a été créée sur {{got}}",
-    "nodeMoved": "La réunion est maintenant sur {{node}}"
+    "nodeMoved": "La réunion est maintenant sur {{node}}",
+    "via": {
+      "telegram": "Depuis Telegram"
+    }
   },
   "chess": {
     "title": "Échecs",

@@ -33,6 +33,7 @@ import { knownProvider } from '../core/cinema/link';
 import { stageOccupant, stageView } from '../core/stage-view';
 import { presentations, type Presentation } from '../core/presentation';
 import { ParticipantMenu } from './ParticipantMenu';
+import { PersonVia } from './person-via';
 import { Avatar, useStore } from './primitives';
 import { IconButton } from './kit';
 import { LensSwitch } from './CameraMenu';
@@ -443,6 +444,8 @@ export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: 
             {person.name}
             {mine ? t(($) => $.stage.you) : ''}
           </span>
+          {/* Откуда человек (шаг 4а): знак после имени, цветом подписи. */}
+          <PersonVia via={person.via} at="caption" />
         </div>
         {mine && camera && <LensSwitch meeting={meeting} tile={camera} />}
         {/* Своя камера лечится или идёт без фона (R189, И6) — метка только у себя. */}

@@ -9,6 +9,25 @@ import { FriendlyError } from './failure';
  * влезавшая сюда, отвергалась комнатой.
  */
 export const avatarMaxLength = 3500;
+
+/**
+ * Картинка службы Telegram со своего домена — тот же образец, что принимает ядро
+ * (`TelegramController.AVATAR`): путь и ключ из 22 знаков, без запроса, хвоста и переходов.
+ */
+const telegramMedia = /^\/api\/v1\/telegram\/media\/[A-Za-z0-9_-]{22}$/;
+
+/**
+ * Что из картинки человека браузер покажет.
+ *
+ * Картинку называет другой участник — через комнату, — поэтому она не может назвать адрес, за которым этот
+ * браузер пошёл бы куда угодно. Проходят два вида: свой data URI (картинка, выбранная на устройстве) и путь
+ * службы Telegram на своём домене (шаг 4а: фото человека из Telegram). Всё прочее — `null`, и вместо картинки
+ * буква. Откуда человек (`via`), здесь не важно: у человека из Telegram бывает и data URI (`profile.avatar`).
+ */
+export function avatarSource(src: string | null | undefined): string | null {
+  if (!src) return null;
+  return src.startsWith('data:image/') || telegramMedia.test(src) ? src : null;
+}
 /**
  * Сколько пикселей в картинке профиля.
  *

@@ -25,6 +25,7 @@ import { Button, IconButton, Tab, TabList, TabPanel, Tabs } from './kit';
 import { Track } from 'livekit-client';
 import { Services } from './Services';
 import { ParticipantMenu } from './ParticipantMenu';
+import { PersonVia } from './person-via';
 import { allowed } from '../core/permissions';
 import { serverInfo } from '../core/session';
 import { humans } from '../core/people';
@@ -630,13 +631,15 @@ export function Sidebar({
 
 /**
  * Лицо в списке с кольцом говорящего — той же ступенью громкости, что обводка плитки (T23).
- * Своя подписка: ступень перерисовывает кольцо, а не весь список.
+ * Своя подписка: ступень перерисовывает кольцо, а не весь список. Человек из Telegram — со значком источника
+ * на «4 часа» лица (шаг 4а).
  */
 function VoiceAvatar({ meeting, person }: { meeting: Meeting; person: Participant }) {
   const tier = useVoiceTier(meeting, person.id);
   return (
     <span className="voice-avatar" data-voice={tier || undefined}>
       <Avatar name={person.name} src={person.avatar} />
+      <PersonVia via={person.via} at="face" />
     </span>
   );
 }
