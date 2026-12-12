@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,9 @@ const (
 	// maxRefusal — из тела отказа нужны только code, detail и встреча.
 	maxRefusal = 64 << 10
 )
+
+// ErrRoomGone — ядро не знает встречи (`404 ROOM_NOT_FOUND`): её удалили в Cord.
+var ErrRoomGone = errors.New("ядро: встречи нет")
 
 // Client — запросы к ядру от имени службы.
 type Client struct {
@@ -149,4 +153,31 @@ func (c *Client) DoWith(ctx context.Context, method, path string, headers http.H
 		return fmt.Errorf("ядро: ответ на %s %s не разобран: %w", method, path, err)
 	}
 	return nil
+}
+
+// Rename называет встречу roomID названием title (`PUT /internal/telegram/rooms/{id}/title`, ключом службы): встреча
+// беседы называется как беседа или тема. Ядро отвечает 204 и на то же название (без записи); завершённая встреча от
+// нового названия не открывается. ErrRoomGone — только `404 ROOM_NOT_FOUND`: 404 без кода — ядро без этой двери
+// (откат образа), и это обычный отказ. Прочий отказ — *Error без фразы ядра и встречи; ядро недоступно — ошибка с
+// причиной без адреса запроса: в адресе номер встречи, а ошибка уходит в журнал.
+func (c *Client) Rename(ctx context.Context, roomID, title string) error {
+	body := struct {
+		Title string `json:"title"`
+	}{title}
+	err := c.Do(ctx, http.MethodPut, "/internal/telegram/rooms/"+url.PathEscape(roomID)+"/title", body, nil)
+	if err == nil {
+		return nil
+	}
+	var refusal *Error
+	if errors.As(err, &refusal) {
+		if refusal.Status == http.StatusNotFound && refusal.Code == "ROOM_NOT_FOUND" {
+			return ErrRoomGone
+		}
+		return &Error{Status: refusal.Status, Code: refusal.Code, RetryAfter: refusal.RetryAfter}
+	}
+	var broken *url.Error
+	if errors.As(err, &broken) {
+		return fmt.Errorf("ядро недоступно: %w", broken.Err)
+	}
+	return errors.New("ядро: запрос названия встречи не собран")
 }

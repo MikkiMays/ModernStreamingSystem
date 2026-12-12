@@ -65,6 +65,27 @@ func TestDoorTitleNeutralized(t *testing.T) {
 	}
 }
 
+func TestDoorTextNeutralizesTopicName(t *testing.T) {
+	// Review Focus 5, SEC-010: имя темы ставит любой, кто вправе её создать, а дверь темы без встречи и ответ на
+	// /cord — сообщения бота. Имя `t.me/x` в них — не ссылка: после `.` и `/` невидимый U+200B, как у названия
+	// встречи.
+	const linked = "t.me/x"
+	want := "Cord — встречи, игры и кино темы «t.\u200bme/\u200bx» прямо в Telegram. Кнопка ниже открывает Cord на " +
+		"весь экран."
+	if got := DoorText("ru", linked, true); got != want {
+		t.Fatalf("DoorText:\n%q\nждали:\n%q", got, want)
+	}
+
+	tg := newTelegram(t)
+	tg.forumChat(groupID, "administrator")
+	tg.topic(groupID, 7, linked)
+	russian := adder
+	russian.LanguageCode = "ru"
+	tg.cord(command(forum(groupID), &russian, 7, 77))
+	placeID := tg.placesOf(groupID)[7]
+	tg.wantCalls("/cord в теме-адресе", ephemeralDoor(groupID, 7, placeID, want, "Открыть Cord", "", adder.ID, 77))
+}
+
 // bind — встреча «Планёрка» привязана к месту.
 func (tg *telegram) bind(placeID string) {
 	tg.t.Helper()

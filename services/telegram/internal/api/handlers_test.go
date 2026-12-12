@@ -55,11 +55,17 @@ const (
 	pass = "CRED-do-not-log-4f1c2a9e"
 )
 
-// Тексты двери: шага 2 (без встречи) и шага 3 (с встречей) — дословно.
+// Тексты двери: шага 2 (без встречи) и шага 3 (с встречей) — дословно. Встреча места беседы называется как беседа
+// (шаг 4а).
 const (
 	doorWithout = "Cord — встречи, игры и кино этой беседы прямо в Telegram. Кнопка ниже открывает Cord на весь экран."
-	doorWith    = "Встреча «Планёрка». Кнопка ниже открывает её прямо в Telegram, на весь экран."
+	doorWith    = "Встреча «Тайная беседа». Кнопка ниже открывает её прямо в Telegram, на весь экран."
 )
+
+// meetingDoor — текст двери с встречей title.
+func meetingDoor(title string) string {
+	return "Встреча «" + title + "». Кнопка ниже открывает её прямо в Telegram, на весь экран."
+}
 
 var (
 	annaUser = map[string]any{"id": adminID, "first_name": "Анна", "last_name": "Смирнова", "username": "anna",
@@ -299,8 +305,10 @@ type world struct {
 	tg       *fakeTelegram
 	core     *fakeCore
 	pictures *fakePictures
-	place    store.Place
-	elapsed  atomic.Int64
+	// doors — служба мест мира: двери и названия встреч (Observe — события бесед, как их отдаёт опрос).
+	doors   *places.Service
+	place   store.Place
+	elapsed atomic.Int64
 }
 
 // clock — часы службы в тесте: now и сколько прошло (later).
@@ -350,10 +358,11 @@ func newWorld(t *testing.T) *world {
 	w.api = New(Options{BotToken: config.Secret(webapptest.Token), InternalSecret: config.Secret(secret),
 		Now: w.clock, Log: log})
 	w.api.retryPause = time.Millisecond
-	w.api.Attach(&Backend{Store: st, Core: core.New(kernel.URL, secret, kernel.Client()),
-		Members:  webapp.NewMemberships(bot, w.clock),
-		Doors:    places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log),
-		Pictures: w.pictures})
+	kernelClient := core.New(kernel.URL, secret, kernel.Client())
+	w.doors = places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)
+	w.doors.Rooms(kernelClient)
+	w.api.Attach(&Backend{Store: st, Core: kernelClient, Members: webapp.NewMemberships(bot, w.clock),
+		Doors: w.doors, Pictures: w.pictures})
 	return w
 }
 
@@ -407,19 +416,45 @@ func (w *world) open(user map[string]any, placeID string) (string, answer) {
 	return "Session " + token, a
 }
 
-// bind — встреча roomID «Планёрка» привязана к месту, дверь её уже называет.
+// bind — встреча roomID привязана к месту и названа так, как служба называет встречу места (places.Title: тема,
+// иначе беседа); дверь места беседы её уже называет.
 func (w *world) bind(placeID string) {
 	w.t.Helper()
-	if _, err := w.st.Bind(w.t.Context(), store.Binding{PlaceID: placeID, RoomID: roomID, Title: "Планёрка",
+	w.bindAs(placeID, roomID, w.titleOf(placeID))
+}
+
+// bindAs — встреча room с названием title привязана к месту; дверь места беседы её уже называет.
+func (w *world) bindAs(placeID, room, title string) {
+	w.t.Helper()
+	if _, err := w.st.Bind(w.t.Context(), store.Binding{PlaceID: placeID, RoomID: room, Title: title,
 		Method: store.BoundCreated, BoundBy: adminID}); err != nil {
 		w.t.Fatal(err)
 	}
 	if placeID == w.place.ID {
 		if err := w.st.SetDoor(w.t.Context(), placeID, store.Door{MessageID: doorID, Pinned: true,
-			Title: "Планёрка"}); err != nil {
+			Title: title}); err != nil {
 			w.t.Fatal(err)
 		}
 	}
+}
+
+// titleOf — название встречи места placeID по учёту: имя темы, иначе название беседы (places.Title).
+func (w *world) titleOf(placeID string) string {
+	w.t.Helper()
+	ctx := w.t.Context()
+	place, _, err := w.st.PlaceByID(ctx, placeID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	chat, _, err := w.st.ChatByID(ctx, place.ChatID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	topic, _, err := w.st.Topic(ctx, place.ChatID, place.ThreadID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return places.Title(topic.Name, chat.Title)
 }
 
 // identity — личность человека из базы в base64url (так её видит ядро).
@@ -497,7 +532,7 @@ func TestSessionFromDoor(t *testing.T) {
 	w.bind(w.place.ID)
 	_, a = w.open(borisUser, w.place.ID)
 	if a.body["role"] != "member" || canonical(mustJSON(a.body["meeting"])) !=
-		canonical(`{"roomId":"`+roomID+`","title":"Планёрка"}`) {
+		canonical(`{"roomId":"`+roomID+`","title":"`+chatTitle+`"}`) {
 		t.Fatalf("участник: %s", a.raw)
 	}
 	if user := a.body["user"].(map[string]any); user["name"] != "Борис" || user["language"] != "en" {
@@ -875,31 +910,13 @@ func TestEnterRepeatsWithSameCommand(t *testing.T) {
 	}
 }
 
-func TestEnterRenamesDoor(t *testing.T) {
-	// Встречу переименовали в Cord: вход приносит новое название — привязка и дверь его подхватывают.
-	w := newWorld(t)
-	w.bind(w.place.ID)
-	token, _ := w.open(borisUser, w.place.ID)
-	w.tg.take()
-	w.core.respond(func(coreCall) (int, string) { return http.StatusOK, admission(roomID, "Ретро") })
-	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
-		t.Fatalf("вход: %d %s", a.status, a.raw)
-	}
-	if b, _, _ := w.st.ActiveBinding(t.Context(), w.place.ID); b.Title != "Ретро" {
-		t.Fatalf("название привязки %q", b.Title)
-	}
-	want := editDoorCall(w.place.ID, "Встреча «Ретро». Кнопка ниже открывает её прямо в Telegram, на весь экран.")
-	if got := w.edits(); !slices.Equal(got, []string{want}) {
-		t.Fatalf("правки двери %v", got)
-	}
-}
-
 func TestCreateByAdmin(t *testing.T) {
+	// Встреча места беседы называется как беседа (шаг 4а): тело — только `{leave?}`.
 	w := newWorld(t)
 	token, _ := w.open(annaUser, w.place.ID)
 	w.tg.take()
-	a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true)
-	if a.status != http.StatusOK || a.raw != admission(newRoomID, "Планёрка") {
+	a := w.request("app/places/current/meeting", token, "{}", true)
+	if a.status != http.StatusOK || a.raw != admission(newRoomID, chatTitle) {
 		t.Fatalf("создание: %d\n%s", a.status, a.raw)
 	}
 	calls := w.core.take()
@@ -908,20 +925,41 @@ func TestCreateByAdmin(t *testing.T) {
 	}
 	command, _ := calls[0].Body["commandId"].(string)
 	want := `{"commandId":"` + command + `","identity":"` + w.identity(adminID) +
-		`","name":"Анна Смирнова","title":"Планёрка"}`
+		`","name":"Анна Смирнова","title":"` + chatTitle + `"}`
 	if !uuidFormat.MatchString(command) || canonical(calls[0].Raw) != want {
 		t.Fatalf("тело к ядру:\n%s\nждали:\n%s", canonical(calls[0].Raw), want)
 	}
 	wantHeaders(t, calls[0].Header)
 
 	b, found, err := w.st.ActiveBinding(t.Context(), w.place.ID)
-	if err != nil || !found || b.RoomID != newRoomID || b.Title != "Планёрка" || b.Method != "created" ||
+	if err != nil || !found || b.RoomID != newRoomID || b.Title != chatTitle || b.Method != "created" ||
 		b.BoundBy != adminID {
 		t.Fatalf("привязка = %+v, %v, %v", b, found, err)
 	}
 	// Дверь в учёте называет встречу (сама правка — TestCreateAsksTelegramAndEditsDoor).
-	if place, _, _ := w.st.PlaceByID(t.Context(), w.place.ID); place.DoorTitle != "Планёрка" {
+	if place, _, _ := w.st.PlaceByID(t.Context(), w.place.ID); place.DoorTitle != chatTitle {
 		t.Fatalf("дверь называет %q", place.DoorTitle)
+	}
+}
+
+func TestCreateIgnoresAskedTitle(t *testing.T) {
+	// Название встречи задаёт Telegram, а не Mini App: поле title тела (старый Mini App) не читается — ядру уходит
+	// имя темы, привязка — оно же.
+	w := newWorld(t)
+	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 7, Name: topicName}); err != nil {
+		t.Fatal(err)
+	}
+	topic := mustTopicPlace(t, w, 7)
+	token, _ := w.open(annaUser, topic.ID)
+	if a := w.request("app/places/current/meeting", token, `{"title":"Моя"}`, true); a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 1 || calls[0].Body["title"] != topicName {
+		t.Fatalf("ядру: %+v, ждали имя темы", calls)
+	}
+	if b, _, _ := w.st.ActiveBinding(t.Context(), topic.ID); b.Title != topicName {
+		t.Fatalf("название привязки %q, ждали имя темы", b.Title)
 	}
 }
 
@@ -929,7 +967,7 @@ func TestCreateAsksTelegramAndEditsDoor(t *testing.T) {
 	w := newWorld(t)
 	token, _ := w.open(annaUser, w.place.ID)
 	w.tg.take()
-	if a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true); a.status != http.StatusOK {
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
 		t.Fatalf("создание: %d %s", a.status, a.raw)
 	}
 	calls := w.tg.take("getChatMember", "editMessageText")
@@ -942,27 +980,26 @@ func TestCreateAsksTelegramAndEditsDoor(t *testing.T) {
 	}
 }
 
-func TestCreateKeepsCoreTitle(t *testing.T) {
-	// Ядро чистит название (невидимые знаки, лишние пробелы): привязка и дверь называют встречу так, как её видят во
-	// встрече, — по ответу ядра, а не по телу запроса.
+func TestCreateBindsOwnTitle(t *testing.T) {
+	// Привязка и дверь называют встречу так, как служба её назвала ядру (places.Title), а не по снимку из ответа
+	// ядра: по этой строке служба потом сверяет, пора ли переименовать.
 	w := newWorld(t)
 	token, _ := w.open(annaUser, w.place.ID)
 	w.tg.take()
 	w.core.respond(func(c coreCall) (int, string) {
 		if c.Path == "/internal/telegram/rooms" {
-			return http.StatusOK, admission(newRoomID, "Планёрка")
+			return http.StatusOK, admission(newRoomID, "Иначе")
 		}
 		return 0, ""
 	})
-	if a := w.request("app/places/current/meeting", token, `{"title":"Пла\u200bнёрка"}`, true); a.status !=
-		http.StatusOK {
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
 		t.Fatalf("создание: %d %s", a.status, a.raw)
 	}
-	if got := w.core.take()[0].Body["title"]; got != "Пла\u200bнёрка" {
-		t.Fatalf("ядру ушло название %q, ждали как есть", got)
+	if got := w.core.take()[0].Body["title"]; got != chatTitle {
+		t.Fatalf("ядру ушло название %q, ждали название беседы", got)
 	}
-	if b, _, _ := w.st.ActiveBinding(t.Context(), w.place.ID); b.Title != "Планёрка" {
-		t.Fatalf("название привязки %q, ждали из ответа ядра", b.Title)
+	if b, _, _ := w.st.ActiveBinding(t.Context(), w.place.ID); b.Title != chatTitle {
+		t.Fatalf("название привязки %q, ждали своё", b.Title)
 	}
 	if got := w.edits(); !slices.Equal(got, []string{editDoorCall(w.place.ID, doorWith)}) {
 		t.Fatalf("правки двери %v", got)
@@ -970,36 +1007,53 @@ func TestCreateKeepsCoreTitle(t *testing.T) {
 }
 
 func TestCreateTitleDefaults(t *testing.T) {
-	// Без названия — имя темы, а у места всей беседы — название беседы; длиннее 80 знаков UTF-16 — обрезка по целым
-	// знакам (ядро меряет String.length()).
+	// Название — имя темы, иначе название беседы, иначе «Cord»; невидимые знаки и лишние пробелы уходят, длиннее 80
+	// знаков UTF-16 — обрезка по целым знакам (ядро меряет String.length()). Поле title тела не читается.
 	w := newWorld(t)
-	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 7, Name: topicName}); err != nil {
+	ctx := t.Context()
+	long := strings.Repeat("я", 79) + "😀" + "хвост"
+	topics := map[int64]string{7: topicName, 9: "\u200b\u200d", 10: long}
+	for thread, name := range topics {
+		if err := w.st.UpsertTopic(ctx, store.Topic{ChatID: chatID, ThreadID: thread, Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := chatID - 1
+	if err := w.st.UpsertChat(ctx, store.Chat{ID: other, Type: "supergroup", Title: "\u202e\u2060 ",
+		Status: store.ChatActive, BotStatus: "administrator", CanPin: true, AddedBy: adminID}); err != nil {
 		t.Fatal(err)
 	}
-	topic, _, _ := w.st.EnsurePlace(t.Context(), chatID, 7)
-	long := strings.Repeat("я", 79) + "😀" + "хвост"
+	invisible, _, err := w.st.EnsurePlace(ctx, other, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Пять созданий — предел человека в час (createsPerPerson); прочие случаи чистки — TestTitle.
 	for _, c := range []struct {
-		place, body, want string
+		name, place, body, want string
 	}{
-		{w.place.ID, "{}", chatTitle},
-		{topic.ID, `{"title":"   "}`, topicName},
-		{w.place.ID, `{"title":"  Ретро  "}`, "Ретро"},
-		{topic.ID, `{"title":"` + long + `"}`, strings.Repeat("я", 79)},
+		{"место беседы", w.place.ID, "{}", chatTitle},
+		{"тема", mustTopicPlace(t, w, 7).ID, `{"title":"Ретро"}`, topicName},
+		{"тема из невидимых", mustTopicPlace(t, w, 9).ID, "{}", chatTitle},
+		{"длинное имя темы", mustTopicPlace(t, w, 10).ID, "{}", strings.Repeat("я", 79)},
+		{"беседа из невидимых", invisible.ID, `{"title":"   "}`, "Cord"},
 	} {
 		token, _ := w.open(annaUser, c.place)
 		a := w.request("app/places/current/meeting", token, c.body, true)
 		if a.status != http.StatusOK {
-			t.Fatalf("%s: %d %s", c.body, a.status, a.raw)
+			t.Fatalf("%s: %d %s", c.name, a.status, a.raw)
 		}
 		calls := w.core.take()
 		if got := calls[len(calls)-1].Body["title"]; got != c.want {
-			t.Fatalf("%s: название %q, ждали %q", c.body, got, c.want)
+			t.Fatalf("%s: название %q, ждали %q", c.name, got, c.want)
 		}
-		if _, err := w.st.RevokeBinding(t.Context(), c.place, newRoomID, "test"); err != nil {
+		if b, _, _ := w.st.ActiveBinding(ctx, c.place); b.Title != c.want {
+			t.Fatalf("%s: привязка %q, ждали %q", c.name, b.Title, c.want)
+		}
+		if _, err := w.st.RevokeBinding(ctx, c.place, newRoomID, "test"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, body := range []string{`{"title":7}`, `{"title":"x","leave":"nope"}`, `nope`} {
+	for _, body := range []string{`{"leave":7}`, `{"title":"x","leave":"nope"}`, `nope`} {
 		token, _ := w.open(annaUser, w.place.ID)
 		if a := w.request("app/places/current/meeting", token, body, true); a.status != http.StatusBadRequest ||
 			a.code() != "INVALID_REQUEST" {
@@ -1536,13 +1590,13 @@ func TestSpareNameOnCreate(t *testing.T) {
 	w.tg.set(8000000034, "administrator")
 	token, _ := w.open(user, w.place.ID)
 	w.core.respond(nameGate(map[string]string{"Support": "NAME_RESERVED"}))
-	a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true)
+	a := w.request("app/places/current/meeting", token, "{}", true)
 	if a.status != http.StatusOK {
 		t.Fatalf("создание: %d %s", a.status, a.raw)
 	}
 	calls := w.core.take()
 	if len(calls) != 2 || calls[1].Path != "/internal/telegram/rooms" || calls[1].Body["name"] != "@helper" ||
-		calls[1].Body["title"] != "Планёрка" || calls[0].Body["commandId"] == calls[1].Body["commandId"] {
+		calls[1].Body["title"] != chatTitle || calls[0].Body["commandId"] == calls[1].Body["commandId"] {
 		t.Fatalf("запросы к ядру: %+v", calls)
 	}
 	if b, found, _ := w.st.ActiveBinding(t.Context(), w.place.ID); !found || b.RoomID != newRoomID {
@@ -1925,10 +1979,10 @@ func (w *world) countDoors() *countingDoors {
 	return doors
 }
 
-// topicDoor — ожидаемая дверь темы threadID с встречей «Планёрка»: sendMessage в тему (язык добавившей бота Анны —
+// topicDoor — ожидаемая дверь темы threadID с встречей title: sendMessage в тему (язык добавившей бота Анны —
 // русский, набора эмодзи нет).
-func topicDoor(threadID int64, placeID string) string {
-	raw, _ := json.Marshal(map[string]any{"chat_id": chatID, "message_thread_id": threadID, "text": doorWith,
+func topicDoor(threadID int64, placeID, title string) string {
+	raw, _ := json.Marshal(map[string]any{"chat_id": chatID, "message_thread_id": threadID, "text": meetingDoor(title),
 		"reply_markup": map[string]any{"inline_keyboard": [][]any{{map[string]any{"text": "Открыть Cord",
 			"url": places.StartURL(botName, placeID), "style": "primary"}}}},
 		"link_preview_options": map[string]any{"is_disabled": true}})
@@ -1962,11 +2016,11 @@ func TestEnterTopicWithoutDoorRefreshes(t *testing.T) {
 	if got := doors.take(); !slices.Equal(got, []string{topic.ID}) {
 		t.Fatalf("Refresh звали для %v, ждали место темы", got)
 	}
-	if got, want := w.sends(), []string{topicDoor(7, topic.ID)}; !slices.Equal(got, want) {
+	if got, want := w.sends(), []string{topicDoor(7, topic.ID, chatTitle)}; !slices.Equal(got, want) {
 		t.Fatalf("двери:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if place, _, _ := w.st.PlaceByID(t.Context(), topic.ID); place.DoorMessageID != topicDoorID ||
-		place.DoorTitle != "Планёрка" {
+		place.DoorTitle != chatTitle {
 		t.Fatalf("дверь темы в учёте: %+v", place)
 	}
 
@@ -2013,7 +2067,7 @@ func TestCreateInTopicPostsDoor(t *testing.T) {
 	topic := mustTopicPlace(t, w, 7)
 	token, _ := w.open(annaUser, topic.ID)
 	w.tg.take()
-	if a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true); a.status != http.StatusOK {
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
 		t.Fatalf("создание: %d %s", a.status, a.raw)
 	}
 	calls := w.tg.take("sendMessage", "editMessageText", "pinChatMessage")
@@ -2021,11 +2075,11 @@ func TestCreateInTopicPostsDoor(t *testing.T) {
 		t.Fatalf("вызовы Telegram %v: ждали дверь в теме и её закреп", calls)
 	}
 	_, body, _ := strings.Cut(calls[0], " ")
-	if got, want := "sendMessage "+canonical(body), topicDoor(7, topic.ID); got != want {
+	if got, want := "sendMessage "+canonical(body), topicDoor(7, topic.ID, topicName); got != want {
 		t.Fatalf("дверь темы:\n%s\nждали:\n%s", got, want)
 	}
 	place, _, _ := w.st.PlaceByID(t.Context(), topic.ID)
-	if place.DoorMessageID != topicDoorID || !place.DoorPinned || place.DoorTitle != "Планёрка" {
+	if place.DoorMessageID != topicDoorID || !place.DoorPinned || place.DoorTitle != topicName {
 		t.Fatalf("дверь темы в учёте: %+v", place)
 	}
 	if general, _, _ := w.st.PlaceByID(t.Context(), w.place.ID); general.DoorMessageID != doorID ||

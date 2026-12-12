@@ -142,6 +142,10 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated, allow
 //     большого размера; delete_chat_photo), флаг тем. Темы выключили — места тем ушедшие, General остаётся.
 //   - Темы форума: создание, правка, закрытие, открытие, имя темы из ответа обычного сообщения в ней (topic) —
 //     в учтённой беседе и в той, что учлась по этому сообщению.
+//   - Встречи беседы называются как беседа или тема (Retitle): название беседы разошлось с учтённым — переименование
+//     встреч всех её мест (BoundPlaces); учёт узнал или сменил имя темы — встречи этой темы. Ядро не ответило —
+//     ошибка в ответ (опрос пишет её в журнал), учёт беседы и темы уже записан, а дверь всё равно сверяется: название
+//     догонит первое открытие Cord в месте.
 //   - Дверь, что не закрепилась (временный отказ Telegram), закрепляется снова; двери нет — ставится. После отказа —
 //     не раньше паузы двери (pause.go): сообщения беседы идут часто, отказ на каждом не повторяется. Потерянную дверь
 //     (её удалили в беседе) учёт не трогает.
@@ -199,10 +203,18 @@ func (s *Service) Observe(ctx context.Context, m *botapi.Message, allowed bool) 
 	}
 	// Тема — до двери: событие темы приходит один раз, и отказ Telegram в двери (опрос не повторяет обновление) не
 	// должен его потерять.
-	if err := s.topic(ctx, m); err != nil {
+	renamed, err := s.topic(ctx, m)
+	if err != nil {
 		return err
 	}
-	return s.settle(ctx, chat, sameBot)
+	// Названия встреч — до двери: settle ставит новую дверь места беседы уже с новым названием, а не правит её
+	// вторым вызовом.
+	var thread int64
+	if renamed {
+		thread = m.MessageThreadID
+	}
+	retitled := s.retitle(ctx, chat, stored.Title, thread)
+	return errors.Join(retitled, s.settle(ctx, chat, sameBot))
 }
 
 // aboutBot — сообщение о входе или выходе самого бота.
@@ -299,7 +311,8 @@ func (s *Service) discover(ctx context.Context, m *botapi.Message) error {
 	if err := s.save(ctx, store.Chat{}, false, chat); err != nil {
 		return err
 	}
-	if err := s.topic(ctx, m); err != nil {
+	// Беседа новая — встреч у её мест нет, и переименовывать нечего.
+	if _, err := s.topic(ctx, m); err != nil {
 		return err
 	}
 	return s.settle(ctx, chat, sameBot)

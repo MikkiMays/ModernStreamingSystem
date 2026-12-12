@@ -261,3 +261,68 @@ func TestCoreRefusalCarriesMeetingAndRetry(t *testing.T) {
 		t.Fatalf("отказ = %+v, ждали MAINTENANCE и Retry-After 7 с", err)
 	}
 }
+
+func TestRenameRoom(t *testing.T) {
+	// Встреча беседы называется как беседа или тема: служба шлёт название ядру ключом службы (`PUT
+	// /internal/telegram/rooms/{id}/title`), 204 — переименовано или уже так. ErrRoomGone — только 404 с кодом
+	// ROOM_NOT_FOUND: 404 без кода — прежнее ядро без этой двери, и привязку по нему снимать нельзя. Ни номер встречи,
+	// ни фраза ядра в текст ошибки не идут: он уходит в журнал.
+	const room = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	var method, path, key, body string
+	status, answer := http.StatusNoContent, ""
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		method, path, key, body = r.Method, r.URL.Path, r.Header.Get("X-Service-Secret"), string(raw)
+		if answer != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	if err := client.Rename(t.Context(), room, "Игры «2»"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if method != http.MethodPut || path != "/internal/telegram/rooms/"+room+"/title" || key != serviceKey ||
+		body != `{"title":"Игры «2»"}` {
+		t.Fatalf("запрос %s %s ключом %q, тело %s", method, path, key, body)
+	}
+
+	status, answer = http.StatusNotFound, `{"status":404,"code":"ROOM_NOT_FOUND","detail":"Комната не найдена"}`
+	if err := client.Rename(t.Context(), room, "Игры"); !errors.Is(err, ErrRoomGone) {
+		t.Fatalf("404 ROOM_NOT_FOUND: %v, ждали ErrRoomGone", err)
+	}
+	for _, c := range []struct {
+		name, answer string
+		status       int
+	}{
+		{"404 без кода — прежнее ядро", `{"status":404,"error":"Not Found","path":"/internal/telegram/rooms/` + room +
+			`/title"}`, http.StatusNotFound},
+		{"404 другого кода", `{"status":404,"code":"NOT_FOUND","detail":"Нет пути"}`, http.StatusNotFound},
+		{"ядро занято", `{"status":503,"code":"SERVER_BUSY","detail":"Встреча «Игры» занята"}`,
+			http.StatusServiceUnavailable},
+		{"прокси", "<html>Bad Gateway " + room + "</html>", http.StatusBadGateway},
+	} {
+		status, answer = c.status, c.answer
+		err := client.Rename(t.Context(), room, "Игры")
+		var refusal *Error
+		if err == nil || errors.Is(err, ErrRoomGone) || !errors.As(err, &refusal) || refusal.Status != c.status {
+			t.Errorf("%s: %v, ждали отказ %d без ErrRoomGone", c.name, err, c.status)
+			continue
+		}
+		for _, leak := range []string{room, "Игры", "Нет пути", secret, serviceKey} {
+			if strings.Contains(err.Error(), leak) {
+				t.Errorf("%s: в тексте ошибки %q: %s", c.name, leak, err)
+			}
+		}
+	}
+
+	address := core.URL
+	core.Close()
+	err := New(address, secret, nil).Rename(t.Context(), room, "Игры")
+	if err == nil || errors.Is(err, ErrRoomGone) || strings.Contains(err.Error(), room) {
+		t.Fatalf("ядро недоступно: %v — ждали ошибку без номера встречи", err)
+	}
+}

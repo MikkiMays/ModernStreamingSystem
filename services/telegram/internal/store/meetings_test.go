@@ -3,6 +3,7 @@ package store_test
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
@@ -205,5 +206,76 @@ func TestDoorTitle(t *testing.T) {
 	if code := exec(t, conn, "UPDATE telegram.places SET door_message_id = NULL, door_pinned = false, "+
 		"door_hint = false, door_title = 'x' WHERE id = $1", place.ID); code != checkViolation {
 		t.Fatalf("название без двери: код %q, ждали %s", code, checkViolation)
+	}
+}
+
+func TestBoundPlacesAndPlaceOf(t *testing.T) {
+	// Беседу переименовали — служба переименовывает встречи её мест: только живых и только с действующей привязкой.
+	// PlaceOf — место без заведения: правка темы, у которой места нет, его не заводит.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	const room = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	bind := func(place store.Place, room string) {
+		t.Helper()
+		if _, err := s.Bind(ctx, store.Binding{PlaceID: place.ID, RoomID: room, Title: "Игры",
+			Method: store.BoundCreated, BoundBy: 8000000002}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	general, _, _ := s.EnsurePlace(ctx, -100, 0)
+	topic, _, _ := s.EnsurePlace(ctx, -100, 7)
+	_, _, _ = s.EnsurePlace(ctx, -100, 8) // без встречи
+	revoked, _, _ := s.EnsurePlace(ctx, -100, 9)
+	gone, _, _ := s.EnsurePlace(ctx, -100, 10)
+	other, _, _ := s.EnsurePlace(ctx, -200, 0)
+	bind(general, room)
+	bind(topic, "1f8fad5b-d9cb-469f-a165-70867728950e")
+	bind(revoked, "2f8fad5b-d9cb-469f-a165-70867728950e")
+	bind(gone, "3f8fad5b-d9cb-469f-a165-70867728950e")
+	bind(other, "4f8fad5b-d9cb-469f-a165-70867728950e")
+	if _, err := s.RevokeBinding(ctx, revoked.ID, "2f8fad5b-d9cb-469f-a165-70867728950e",
+		store.RevokedRoomGone); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkTopicPlacesGone(ctx, -100); err != nil {
+		t.Fatal(err)
+	}
+	// Тему 7 снова спросили: она жива, а 10 осталась ушедшей.
+	if _, _, err := s.EnsurePlace(ctx, -100, 7); err != nil {
+		t.Fatal(err)
+	}
+
+	bound, err := s.BoundPlaces(ctx, -100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, p := range bound {
+		ids = append(ids, p.ID)
+		if p.Gone || p.Meeting != "Игры" || p.ChatID != -100 {
+			t.Errorf("место %+v: ждали живое с встречей «Игры»", p)
+		}
+	}
+	slices.Sort(ids)
+	want := []string{general.ID, topic.ID}
+	slices.Sort(want)
+	if !slices.Equal(ids, want) {
+		t.Fatalf("места с встречей %v, ждали %v", ids, want)
+	}
+	if none, err := s.BoundPlaces(ctx, -300); err != nil || len(none) != 0 {
+		t.Fatalf("беседа без мест: %v, %v", none, err)
+	}
+
+	if p, found, err := s.PlaceOf(ctx, -100, 7); err != nil || !found || p.ID != topic.ID || p.Meeting != "Игры" {
+		t.Fatalf("PlaceOf темы: %+v, %v, %v", p, found, err)
+	}
+	if p, found, err := s.PlaceOf(ctx, -100, 10); err != nil || !found || !p.Gone {
+		t.Fatalf("PlaceOf ушедшей темы: %+v, %v, %v — ждали ушедшее место", p, found, err)
+	}
+	if _, found, err := s.PlaceOf(ctx, -100, 11); err != nil || found {
+		t.Fatalf("PlaceOf темы без места: %v, %v", found, err)
+	}
+	if n := placesOf(t, address, -100); n != 5 {
+		t.Fatalf("мест беседы %d, ждали 5: PlaceOf не заводит", n)
 	}
 }

@@ -75,8 +75,8 @@ type Options struct {
 // getChatMember) и двери мест. Его даёт опрос (Attach), когда у службы есть токен и база подключена; до тех пор API
 // отвечает TG_OFF. Doors — с именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится
 // сразу — дверь беседы поправит её событие (places.Service.settle сверяет дверь с привязкой), а дверь темы поставит
-// первый вход. Pictures — картинки из Telegram (шаг 4а); nil — картинок нет: в ответах avatar, picture и emoji null,
-// ядру поле не идёт.
+// первый вход; встреча не переименовывается при открытии места. Pictures — картинки из Telegram (шаг 4а); nil —
+// картинок нет: в ответах avatar, picture и emoji null, ядру поле не идёт.
 type Backend struct {
 	Store    *store.Store
 	Core     *core.Client
@@ -85,9 +85,11 @@ type Backend struct {
 	Pictures Pictures
 }
 
-// Doors — двери мест (places.Service): текст двери — по привязке места; у темы с встречей без двери — дверь в теме.
+// Doors — двери мест и названия их встреч (places.Service): Refresh — текст двери по привязке места, у темы с встречей
+// без двери — дверь в теме; Retitle — встреча места называется как беседа или тема (ядро, привязка, дверь).
 type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
+	Retitle(ctx context.Context, placeID string) error
 }
 
 // Pictures — картинки из Telegram (pictures.Service): ключ действующей картинки или пусто (её нет, Telegram не

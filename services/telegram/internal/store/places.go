@@ -338,6 +338,37 @@ func (s *Store) PlaceByID(ctx context.Context, id string) (Place, bool, error) {
 	return place, true, nil
 }
 
+// PlaceOf — место (беседа, тема), и ушедшее тоже, без заведения; false — места нет: правка темы, у которой места нет,
+// его не заводит.
+func (s *Store) PlaceOf(ctx context.Context, chatID, threadID int64) (Place, bool, error) {
+	place, err := scanPlace(s.pool.QueryRow(ctx,
+		"SELECT "+placeColumns+" FROM places WHERE chat_id = $1 AND thread_id = $2", chatID, threadID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Place{}, false, nil
+	}
+	if err != nil {
+		return Place{}, false, fmt.Errorf("место: %w", err)
+	}
+	return place, true, nil
+}
+
+// BoundPlaces — живые места беседы chatID с действующей привязкой: беседу переименовали, и их встречи пора
+// переименовать. Порядок — по теме (место беседы первым).
+func (s *Store) BoundPlaces(ctx context.Context, chatID int64) ([]Place, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+placeColumns+` FROM places
+		WHERE chat_id = $1 AND gone_at IS NULL
+			AND EXISTS (SELECT 1 FROM bindings AS b WHERE b.place_id = places.id AND b.revoked_at IS NULL)
+		ORDER BY thread_id`, chatID)
+	if err != nil {
+		return nil, fmt.Errorf("места с встречей: %w", err)
+	}
+	bound, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Place, error) { return scanPlace(row) })
+	if err != nil {
+		return nil, fmt.Errorf("места с встречей: %w", err)
+	}
+	return bound, nil
+}
+
 // SetDoor записывает дверь места целиком: номер сообщения (0 — двери нет), закреп, подсказку, встречу в тексте.
 // Отметку потерянной двери снимает: новая дверь (или забытая при переезде) — уже не та, что удалили. Места нет —
 // ошибка; закреп, подсказка или встреча без двери — тоже (ограничения таблицы).

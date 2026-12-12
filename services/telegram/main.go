@@ -187,7 +187,10 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	placeService := places.New(api, s, me, slog.Default())
 	// Учёт мест спрашивает картинку беседы (сменилось фото) и эмодзи темы — их добыча идёт в фоне той же службой.
 	placeService.Show(pics)
-	// API Mini App правит дверь места, когда встречу создали или её больше нет; членство (и его кэш) — прежнее.
+	// Встреча беседы называется как беседа или тема: служба переименовывает её в ядре за Telegram.
+	placeService.Rooms(kernel)
+	// API Mini App правит дверь места, когда встречу создали или её больше нет, и переименовывает встречу при открытии
+	// места; членство (и его кэш) — прежнее.
 	withDoors := backend
 	withDoors.Doors = placeService
 	app.Attach(&withDoors)

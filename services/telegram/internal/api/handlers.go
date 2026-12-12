@@ -24,26 +24,26 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 )
 
 const (
-	// nameMax, titleMax — длины имени участника и названия встречи у ядра (`TelegramController.java`: @Size 40 и 80).
-	// Ядро меряет String.length() — знаки UTF-16: эмодзи в имени Telegram — два.
-	nameMax  = 40
-	titleMax = 80
+	// nameMax — длина имени участника у ядра (`TelegramController.java`: @Size 40). Ядро меряет String.length() — знаки
+	// UTF-16: эмодзи в имени Telegram — два. Название встречи — places.Title.
+	nameMax = 40
 	// coreWork — срок работы с ядром и учётом после того, как человек нажал: она доводится до конца, даже если Mini App
 	// закрыли (иначе встреча создана, а место не привязано), но не дольше. Два запроса к ядру по 8 с и правка двери.
 	coreWork = 30 * time.Second
-	// fallbackTitle, fallbackName — если ни названия, ни имени нет (названия беседы служба не знает, имя Telegram из
-	// одних пробелов): ядро пустых не принимает.
-	fallbackTitle = "Cord"
-	fallbackName  = "Telegram"
+	// retitleWork — срок переименования встречи при открытии места и входе (Doors.Retitle: ядро не дольше 3 с и
+	// правка двери): медленный Telegram не съедает время входа в ядро.
+	retitleWork = 10 * time.Second
+	// fallbackName — если имени нет (имя Telegram из одних пробелов): ядро пустых не принимает.
+	fallbackName = "Telegram"
 )
 
 // refuseInvalid — тело запроса не разобрано: тот же код и фраза, что у ядра (`ApiErrors.java`), — веб его уже знает.
@@ -113,12 +113,10 @@ type flagsRequest struct {
 	Pinned      bool `json:"pinned"`
 }
 
-// admitted — из ответа ядра (Admission) служба читает только встречу и её название; браузеру ответ уходит как есть.
+// admitted — из ответа ядра (Admission) служба читает только номер встречи; браузеру ответ уходит как есть. Название
+// встречи из ответа службе не указ: его задаёт Telegram (places.Title).
 type admitted struct {
-	RoomID   string `json:"roomId"`
-	Snapshot struct {
-		Title string `json:"title"`
-	} `json:"snapshot"`
+	RoomID string `json:"roomId"`
 }
 
 // session — `POST app/session`: человек открыл Mini App. Дверью места — место и его беседа (в учёте, живые), членство,
@@ -209,6 +207,10 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 // Pictures не ждёт Telegram: нет картинки — null, а добыча идёт в фоне; так её получают и беседы, что были в учёте до
 // картинок: без отпечатка фото — сверкой ChatOpened) и роль, сессия s (к этому месту). Посещение не записалось —
 // только в журнал: войти человеку это не мешает.
+//
+// Встреча называется как тема или беседа (places.Title) — всегда, и в ответе тоже. Привязка названа иначе (беседу
+// переименовали, пока ядро не отвечало, или встречу создали до шага 4а со своим названием) — встреча переименовывается
+// тут же (Doors.Retitle); не вышло — только в журнал, название догонит следующее открытие.
 func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, action string, answer sessionAnswer,
 	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role) {
 	if err := b.Store.Visit(ctx, s.UserID, place.ID); err != nil {
@@ -235,7 +237,11 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 	}
 	answer.Role = &role
 	if bound {
-		answer.Meeting = &meetingAnswer{RoomID: binding.RoomID, Title: binding.Title}
+		title := places.Title(topic.Name, chat.Title)
+		answer.Meeting = &meetingAnswer{RoomID: binding.RoomID, Title: title}
+		if binding.Title != title {
+			a.retitle(ctx, b, action, place.ID)
+		}
 	}
 	a.log.Info("Mini App", "action", action, "place", place.ID)
 	writeJSON(w, http.StatusOK, answer)
@@ -248,9 +254,12 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 // запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие
 // отказы ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти сюда» — повтор с leave).
 //
+// Привязка названа не так, как место (places.Title: беседу или тему переименовали, пока ядро не отвечало; встречу
+// создали до шага 4а со своим названием), — встреча переименовывается до входа в ядро (Doors.Retitle); не вышло —
+// только в журнал, вход идёт. Название из ответа ядра службе не указ.
+//
 // У места темы двери нет и она не потеряна (встречу создали до шага 3.1, или дверь не встала при создании) — после
 // входа её ставит в тему Doors.Refresh (место он перечитывает сам: дверь, что встала тем временем, второй не будет).
-// Название сменилось — Refresh уже позвал retitle, второй раз незачем.
 func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "enter"
 	address, ok := a.address(w, r, action, s.PlaceID)
@@ -294,6 +303,11 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 		a.refusedAt(w, action, place.ID, refuseSession, "личности нет")
 		return
 	}
+	topic, err := a.topicOf(ctx, b, place)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return
+	}
 	picture := avatar(ctx, b, s.UserID)
 	if b.Pictures != nil {
 		// Вход — тоже открытие места: беседу без отпечатка фото сверяют (ответ ядру картинку беседы не несёт).
@@ -302,6 +316,9 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
 	defer cancel()
+	if binding.Title != places.Title(topic.Name, chat.Title) {
+		a.retitle(work, b, action, place.ID)
+	}
 	request := enterRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
 		Name: participantName(person.FirstName, person.LastName), Avatar: picture, Leave: body.Leave, Admit: true}
 	path := "/internal/telegram/rooms/" + url.PathEscape(binding.RoomID) + "/enter"
@@ -320,19 +337,19 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 		a.coreRefused(w, action, place.ID, err)
 		return
 	}
-	refreshed := a.retitle(work, b, action, binding, raw)
-	if !refreshed && place.ThreadID != 0 && place.DoorMessageID == 0 && !place.DoorLost {
+	if place.ThreadID != 0 && place.DoorMessageID == 0 && !place.DoorLost {
 		a.refreshDoor(work, b, action, place.ID)
 	}
 	a.log.Info("Mini App", "action", action, "place", place.ID)
 	writeRaw(w, raw)
 }
 
-// createMeeting — `POST app/places/current/meeting` `{title?, leave?}`: админ беседы создаёт встречу места. Права —
-// свежие (getChatMember мимо кэша); у места уже есть встреча — TG_ALREADY_BOUND. Ядро создаёт встречу с личностью
-// админа как создателем (закрытую местом и закреплённую), служба привязывает её к месту и правит дверь, ответ ядра
-// (Admission) — браузеру как есть: админ сразу во встрече. Название — из тела, иначе имя темы или беседы; аватарка
-// админа — как у входа.
+// createMeeting — `POST app/places/current/meeting` `{leave?}`: админ беседы создаёт встречу места. Права — свежие
+// (getChatMember мимо кэша); у места уже есть встреча — TG_ALREADY_BOUND. Ядро создаёт встречу с личностью админа как
+// создателем (закрытую местом и закреплённую), служба привязывает её к месту и правит дверь, ответ ядра (Admission) —
+// браузеру как есть: админ сразу во встрече. Название — как у темы или беседы (places.Title): его задаёт Telegram, и
+// поле title тела (старый Mini App) не читается; в привязку — оно же, а не название из ответа ядра. Аватарка админа —
+// как у входа.
 //
 // Пределы (L9): попытки — 20 на человека за 10 минут, до тела; «5 в час на человека» и «10 в час на беседу» — peek до
 // ядра, а тратит их только созданная встреча, после записи привязки. Цена — два одновременных создания одного
@@ -353,7 +370,6 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		return
 	}
 	var body struct {
-		Title string `json:"title"`
 		Leave string `json:"leave"`
 	}
 	if !decodeBody(r, &body) || (body.Leave != "" && !uuidText.MatchString(body.Leave)) {
@@ -411,7 +427,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
 	defer cancel()
-	title := meetingTitle(body.Title, topic.Name, chat.Title)
+	title := places.Title(topic.Name, chat.Title)
 	request := createRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
 		Title: title, Name: participantName(person.FirstName, person.LastName), Avatar: picture, Leave: body.Leave}
 	raw, err := a.toCore(work, b, address, http.MethodPost, "/internal/telegram/rooms", request)
@@ -430,10 +446,9 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		refuse(w, refuseOff, 0)
 		return
 	}
-	if room.Snapshot.Title != "" {
-		// Ядро чистит название (невидимые знаки, пробелы): дверь называет встречу так, как её видят во встрече.
-		title = room.Snapshot.Title
-	}
+	// Название в привязке — то, что служба назвала ядру: по нему Retitle сверяет, пора ли переименовать. Чистка у
+	// places.Title — как у ядра, и ядро сохранило ту же строку (разве что в другой нормализации Юникода — глазом не
+	// отличить).
 	_, err = b.Store.Bind(work, store.Binding{PlaceID: place.ID, RoomID: room.RoomID, Title: title,
 		Method: store.BoundCreated, BoundBy: s.UserID})
 	if err != nil {
@@ -612,7 +627,7 @@ func nameRefused(err error) bool {
 // — английский, как у роутера). Повтор с ним — один: запасное тоже не принято — отказ ядра как есть.
 func spareName(person store.Person) string {
 	if person.Username != "" {
-		if name := "@" + person.Username; clip(name, nameMax) == name {
+		if name := "@" + person.Username; places.Clip(name, nameMax) == name {
 			return name
 		}
 	}
@@ -677,24 +692,18 @@ func (a *API) meetingGone(w http.ResponseWriter, ctx context.Context, b *Backend
 	a.refusedAt(w, action, binding.PlaceID, refuseMeetingGone, "встречи в ядре нет — привязка снята")
 }
 
-// retitle — вход принёс название встречи (её переименовали в Cord): привязка и дверь его подхватывают. Сбой —
-// только в журнал: человек уже во встрече. true — дверь уже приведена к привязке (refreshDoor).
-func (a *API) retitle(ctx context.Context, b *Backend, action string, binding store.Binding,
-	raw json.RawMessage) bool {
-	var room admitted
-	if json.Unmarshal(raw, &room) != nil || room.Snapshot.Title == "" || room.Snapshot.Title == binding.Title {
-		return false
+// retitle — встреча места названа не так, как место (Doors.Retitle): ядро, привязка и дверь — не дольше retitleWork.
+// Двери мест ещё нет (бот не назвался) — переименование догонит следующее открытие. Сбой — только в журнал: человек
+// входит и так.
+func (a *API) retitle(ctx context.Context, b *Backend, action, place string) {
+	if b.Doors == nil {
+		return
 	}
-	changed, err := b.Store.RetitleBinding(ctx, binding.PlaceID, binding.RoomID, room.Snapshot.Title)
-	if err != nil {
-		a.log.Warn("Mini App: название встречи не записано", "action", action, "place", binding.PlaceID,
-			"error", err.Error())
-		return false
+	ctx, cancel := context.WithTimeout(ctx, retitleWork)
+	defer cancel()
+	if err := b.Doors.Retitle(ctx, place); err != nil {
+		a.log.Warn("Mini App: встреча не переименована", "action", action, "place", place, "error", err.Error())
 	}
-	if changed {
-		a.refreshDoor(ctx, b, action, binding.PlaceID)
-	}
-	return changed
 }
 
 // refreshDoor — дверь места по его привязке (Doors.Refresh): текст двери, а у темы с встречей без двери — дверь в
@@ -779,36 +788,9 @@ func newCommandID() string {
 // participantName — имя человека во встрече: имя и фамилия из Telegram, пробелы — по одному, не длиннее nameMax
 // знаков UTF-16. Пусто (имя из одних пробелов) — fallbackName.
 func participantName(first, last string) string {
-	name := clip(strings.Join(strings.Fields(first+" "+last), " "), nameMax)
+	name := places.Clip(strings.Join(strings.Fields(first+" "+last), " "), nameMax)
 	if name == "" {
 		return fallbackName
 	}
 	return name
-}
-
-// meetingTitle — название новой встречи: из тела, иначе имя темы, иначе название беседы; пробелы — по одному, не
-// длиннее titleMax знаков UTF-16.
-func meetingTitle(asked, topic, chatTitle string) string {
-	for _, title := range []string{asked, topic, chatTitle} {
-		if title = clip(strings.Join(strings.Fields(title), " "), titleMax); title != "" {
-			return title
-		}
-	}
-	return fallbackTitle
-}
-
-// clip — s не длиннее max знаков UTF-16 (так меряет ядро), обрезка по целым знакам Юникода и без пробела на конце.
-func clip(s string, max int) string {
-	units := 0
-	for i, r := range s {
-		n := utf16.RuneLen(r)
-		if n < 0 {
-			n = 1
-		}
-		if units+n > max {
-			return strings.TrimSpace(s[:i])
-		}
-		units += n
-	}
-	return s
 }
