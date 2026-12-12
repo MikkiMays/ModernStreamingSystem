@@ -17,10 +17,14 @@
 # только в `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде. У шлюза
 # управления ещё `/api/v1/telegram/*` (шаг 3): к службе Telegram на 18400, а не к ядру, с секретом шлюза и настоящим
 # адресом, без ключа службы и актора; тело — не больше 64 КиБ (срок тела — у службы: недошедшее тело она рвёт за 10 с,
-# клиенту — 502; POST без тела с долгим ответом службы и следующий запрос на том же соединении проходят); ответ службы
-# шлюз сжимает, как ответы ядра. И запись пути (задача 3a): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; `/internal/*`
-# в любой записи снаружи до ядра не доходит, и выход к нему из `/api/v1/` (`..`, `%2e%2e`, `%2f`; `..;` шлюз отвергает
-# сам — 400) — тоже.
+# клиенту — её отказ `400 INVALID_REQUEST`; POST без тела с долгим ответом службы и следующий запрос на том же
+# соединении проходят); ответ службы шлюз сжимает, как ответы ядра. И запись пути (задача 3a, итоговая проверка шага
+# 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
+# %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
+# параметром `;…` — шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро, службы, `insight`, служба
+# Telegram, tusd, SFU) пути с ним не видит: ни выхода из `/api/v1/` к `/internal/*`, ни обратной записи
+# (`/internal/../api/v1/…`, `/metrics/../…`) с секретом шлюза. Обычные пути (`;x=1`, `a..b`, `.env`, кириллица в
+# %-кодах, файлы сборки) проходят как прежде.
 #
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
@@ -46,11 +50,18 @@ cleanup() {
 }
 trap cleanup EXIT
 chmod 755 "$work"
+# Своя сборка в `/srv` шлюза: файлы, на которых видно, что обычные пути («точка в пути») доходят до `file_server`.
+mkdir -p "$work/srv/assets"
+printf 'cord-test-asset' >"$work/srv/assets/index-B9x_Qz1-.js"
+printf 'cord-test-dots' >"$work/srv/assets/app.v1..2.js"
+printf 'cord-test-cyrillic' >"$work/srv/assets/шрифт-Ab_9.woff2"
+printf 'cord-test-miniapp' >"$work/srv/tg.html"
+chmod -R a+rX "$work/srv"
 
 # Заглушки и клиент. Ядро и SFU — сырые сокеты: так видно ровно то, что пришло по проводу, и ядро можно «выключить»
 # (порт закрыт — отказ в соединении), «оборвать» (принять и закрыть) или «заморозить» (принять и молчать).
 cat >"$work/driver.py" <<'PY'
-import base64, gzip, hashlib, os, posixpath, socket, sys, threading, time, urllib.parse
+import base64, gzip, hashlib, os, socket, sys, threading, time
 
 kind, gw_port, core_port, host, rtc_host, secret, node = sys.argv[1:8]
 gw_port, core_port = int(gw_port), int(core_port)
@@ -728,8 +739,8 @@ else:
     # Запись пути (задача 3a, 12.12.2026). `@api` шлюз сопоставляет по раскодированному пути, а ядру отдаёт сырой:
     # `/%61pi/v1/ping` доходит до ядра как есть — с секретом шлюза и настоящим адресом, без ключа службы и актора, —
     # и Spring ведёт его в ту же ручку, что `/api/v1/ping`. Поэтому пароль сервера и блоки ядро проверяет по пути,
-    # который маршрутизирует Spring (`server/.../api/RoutedPath.java`). Сами `/internal/*` снаружи до ядра не доходят
-    # ни в какой записи.
+    # который маршрутизирует Spring (`server/.../api/RoutedPath.java`). Прямой `/internal/*` — сырой или с %-кодами —
+    # ни в один блок ядра не ведёт: такого блока у шлюза нет. Записи с точкой — ниже, «точка в пути».
     forged_api = ["X-Internal-Secret: forged-secret", "X-Real-IP: 198.51.100.9", "X-Service-Secret: forged",
                   "X-Cord-Actor: tg:forgedforged"]
 
@@ -754,51 +765,127 @@ else:
             not_core, not_sfu,
         ])
 
-    # Выход из `/api/v1/` к дверям личности (шаг 3.1, Ruling 2): `..`, `%2e%2e`, `%2f` — Caddy сопоставляет `@api` по
-    # раскрытому и очищенному пути, и такой запрос ни к одному блоку ядра не ведёт; `..;` и `.;x` (Tomcat снимает
-    # параметр сегмента и разрешает `..`) Caddy точкой не считает — их шлюз отвергает сам (`@dot_params`, 400). Ядро
-    # не получает ни одного пути, который после снятия `;…`, раскрытия %-кодов (один раз, как Tomcat и Spring) и
-    # разрешения `.`/`..` ведёт в `/internal/*`: двери личности снаружи недостижимы ни в какой записи (в ядре их, кроме
-    # того, открывает только ключ службы).
-    def routed(target):
-        path = target.split("?", 1)[0]
-        path = urllib.parse.unquote("/".join(seg.split(";", 1)[0] for seg in path.split("/")))
-        return "/" + posixpath.normpath(path).lstrip("/")
+    # Точка в пути (шаг 3.1: Ruling 2 и итоговая проверка ветки, I-1). Сопоставители `path` Caddy видят путь
+    # раскрытым и очищенным (`..` разрешены), а получателю уходит сырой. Отсюда две записи. Выход из `/api/v1/`:
+    # `/api/v1/../../internal/…` очищается в `/internal/…`, а `..;` Caddy точкой не считает — Tomcat же снимает
+    # параметр и разрешает `..`, и `/api/v1/..;/..;/internal/telegram/rooms` вёл бы к дверям личности. Обратная запись:
+    # `/internal/../api/v1/ping` совпадает с `@api` и ушёл бы ядру как есть, с секретом шлюза;
+    # `/internal/reports/..%2f..%2fapi%2fv1%2ft` — в `insight` (его маршрут `/internal/reports/{section}`),
+    # `/metrics/../api/v1/telegram/…` — службе Telegram. Поэтому любой сегмент `.` или `..` — сырой, `%2e`, через
+    # `%2f`, с параметром `;…` — шлюз отвергает сам: 400 раньше всех блоков (`@dot_segments`). Подняты заглушки всех
+    # получателей шлюза приложения, и ни один такого пути не получает.
+    PLAIN = {name: {"requests": [], "server": None, "port": port}
+             for name, port in (("службы", 18100), ("insight", 18300), ("tusd", 1080))}
 
-    def internal_never(c, s):
-        return all(not routed(q["target"]).lower().startswith("/internal") for q in c)
+    def plain_handler(state, conn):
+        first, _, _ = read_head(conn)
+        method, target, _ = first.split(" ", 2)
+        state["requests"].append({"method": method, "target": target})
+        payload = b"upstream-says-200"
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                     + f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
 
+    def upstreams():
+        roles = {"ядро": (CORE, core_port, core_handler), "SFU": (SFU, SFU_PORT, sfu_handler),
+                 "telegram": (TELEGRAM, 18400, telegram_handler)}
+        return roles | {name: (state, state["port"], plain_handler) for name, state in PLAIN.items()}
+
+    def gateway_case(name, path, checks, **req):
+        """Как case, но подняты все получатели шлюза (ядро здорово, 200); проверкам — {получатель: [его запросы]}."""
+        CORE["mode"] = {"status": 200}
+        for state, port, handler in upstreams().values():
+            state["requests"] = []
+            listening(state, port, handler, True)
+        time.sleep(0.05)
+        r = request(path, host, **req)
+        time.sleep(0.2)
+        got = {role: list(state["requests"]) for role, (state, _, _) in upstreams().items()}
+        failed = [f"клиент: {r['error']}"] if r["error"] else []
+        for desc, fn in checks:
+            try:
+                ok = fn(r, got)
+            except Exception as exc:  # noqa: BLE001
+                ok, desc = False, f"{desc} ({type(exc).__name__}: {exc})"
+            if not ok:
+                failed.append(desc)
+        results.append((name, failed, r))
+
+    def nobody(r, got):
+        reached = [f"{role}: {q[0]['method']} {q[0]['target']}" for role, q in got.items() if q]
+        if reached:
+            raise AssertionError("; ".join(reached))
+        return True
+
+    by_gateway = [("400 от шлюза", lambda r, got: r["status"] == 400 and r["body"] == b""),
+                  ("ни один получатель не спрошен", nobody)]
     room_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
-    for odd, gate in (("/api/v1/../../internal/telegram/rooms", False),
-                      ("/api/v1/%2e%2e/%2e%2e/internal/telegram/rooms", False),
-                      ("/api/v1/%2E%2E/%2E%2E/internal/telegram/rooms", False),
-                      ("/api/v1/.%2e/.%2e/internal/telegram/rooms", False),
-                      ("/api/v1/..%2f..%2finternal/telegram/rooms", False),
-                      ("/api/v1/..%2F..%2Finternal%2Ftelegram%2Frooms", False),
-                      ("/api/v1/%2e%2e%2f%2e%2e%2finternal%2ftelegram%2frooms", False),
-                      (f"/api/v1/rooms/%2e%2e%2f%2e%2e%2f%2e%2e%2finternal/telegram/rooms/{room_id}/enter", False),
-                      ("/api/v1/..;/..;/internal/telegram/rooms", True),
-                      ("/api/v1/..;x=1/..;/internal/telegram/rooms", True),
-                      ("/api/v1/%2e%2e;/%2e%2e;/internal/telegram/rooms", True),
-                      ("/api/v1/..%3b/..%3b/internal/telegram/rooms", True),
-                      ("/api/v1/.;/..;/..;/internal/telegram/rooms", True),
-                      (f"/api/v1/rooms/..;/..;/..;/internal/telegram/rooms/{room_id}/enter", True),
-                      ("/api/v1/telegram/../../../internal/telegram/rooms", False),
-                      ("/api/v1/telegram/%2e%2e/%2e%2e/%2e%2e/internal/telegram/rooms", False),
-                      ("/api/v1/telegram/..%2f..%2f..%2finternal/telegram/rooms", False),
-                      ("/api/v1/telegram/..;/..;/..;/internal/telegram/rooms", True)):
-        checks = [("ядро не получило путь в /internal", lambda r, c, s: internal_never(c, s)), not_sfu]
-        if gate:
-            checks += [("400 от шлюза", lambda r, c, s: r["status"] == 400 and r["body"] != b"core-says-400"),
-                       not_core]
-        case(f"выход из /api: {odd} — к /internal ядра не дошёл", {"status": 200}, path=odd, method="POST",
-             body=b"{}", extra=["X-Service-Secret: forged", "Content-Type: application/json"], checks=checks)
-    # Законный путь с параметром сегмента — не точка: шлюз его не трогает, ядро получает как есть (Task 3a:
-    # RoutedPath снимает параметр сам).
-    case("выход из /api: /api/v1/rooms;x=1/ping — ядру как есть", {"status": 200}, path="/api/v1/rooms;x=1/ping",
-         checks=[("ответ ядра", lambda r, c, s: r["status"] == 200 and r["body"] == b"core-says-200"),
-                 ("ядру — путь как есть", lambda r, c, s: len(c) == 1 and c[0]["target"] == "/api/v1/rooms;x=1/ping"),
-                 not_sfu])
+    for odd in ("/api/v1/../../internal/telegram/rooms",
+                "/api/v1/%2e%2e/%2e%2e/internal/telegram/rooms",
+                "/api/v1/%2E%2E/%2E%2E/internal/telegram/rooms",
+                "/api/v1/.%2e/.%2e/internal/telegram/rooms",
+                "/api/v1/..%2f..%2finternal/telegram/rooms",
+                "/api/v1/..%2F..%2Finternal%2Ftelegram%2Frooms",
+                "/api/v1/%2e%2e%2f%2e%2e%2finternal%2ftelegram%2frooms",
+                f"/api/v1/rooms/%2e%2e%2f%2e%2e%2f%2e%2e%2finternal/telegram/rooms/{room_id}/enter",
+                "/api/v1/..;/..;/internal/telegram/rooms",
+                "/api/v1/..;x=1/..;/internal/telegram/rooms",
+                "/api/v1/%2e%2e;/%2e%2e;/internal/telegram/rooms",
+                "/api/v1/..%3b/..%3b/internal/telegram/rooms",
+                "/api/v1/.;/..;/..;/internal/telegram/rooms",
+                f"/api/v1/rooms/..;/..;/..;/internal/telegram/rooms/{room_id}/enter",
+                "/api/v1/telegram/../../../internal/telegram/rooms",
+                "/api/v1/telegram/%2e%2e/%2e%2e/%2e%2e/internal/telegram/rooms",
+                "/api/v1/telegram/..%2f..%2f..%2finternal/telegram/rooms",
+                "/api/v1/telegram/..;/..;/..;/internal/telegram/rooms"):
+        gateway_case(f"точка в пути, выход из /api: {odd} — 400 шлюза", odd, method="POST", body=b"{}",
+                     extra=["X-Service-Secret: forged", "Content-Type: application/json"], checks=by_gateway)
+    # Обратная запись: начало — `/internal/` или `/metrics/`, после очистки — блок получателя (в скобках — кому ушёл бы
+    # сырой путь без правила).
+    for odd in ("/internal/../api/v1/ping",  # ядро, с секретом шлюза
+                "/internal/%2e%2e/api/v1/ping",  # ядро
+                "/internal/%2E./api/v1/ping",  # ядро
+                "/internal/./../api/v1/ping",  # ядро
+                "/internal/..;/api/v1/ping",  # ядро
+                "/internal/..%3bx=1/api/v1/ping",  # ядро
+                "/internal/telegram/rooms/..%2f..%2f..%2fapi/v1/x",  # ядро
+                "/internal/../uploads/x",  # ядро (forward_auth: X-Original-Uri) и tusd
+                "/internal/reports/..%2f..%2fapi%2fv1%2ft",  # insight
+                "/internal/../api/v1/t",  # insight
+                "/metrics/../api/v1/telegram/app/place",  # служба Telegram
+                "/metrics/..%2fapi/v1/services/x",  # службы
+                "/metrics/../rtc?access_token=x.y.z",  # SFU (ядро — по своему адресу пропуска)
+                "/api/v1/./ping",  # `.` — тоже точка
+                "/api/v1/ping/..",
+                "/api/v1/ping/%2e"):
+        gateway_case(f"точка в пути, обратная запись: {odd} — 400 шлюза", odd, checks=by_gateway)
+    # Обычные пути — как прежде: параметр сегмента, точки внутри имени, `...`, кириллица в %-кодах, base64url, файлы
+    # сборки (`/srv` шлюза — свой, тестовый).
+    for odd, role in (("/api/v1/rooms;x=1/ping", "ядро"),
+                      ("/api/v1/rooms/a..b/file.name", "ядро"),
+                      ("/api/v1/files/..hidden", "ядро"),
+                      ("/api/v1/files/.env", "ядро"),
+                      ("/api/v1/rooms/.../x", "ядро"),
+                      (f"/api/v1/rooms/{room_id}/attachments/%D0%BE%D1%82%D1%87%D1%91%D1%82%20%E2%84%961.pdf", "ядро"),
+                      (f"/api/v1/rooms/{room_id}/board/files/dGhpcy1pcy1iYXNlNjR1cmw_-A", "ядро"),
+                      ("/api/v1/services/music/covers/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", "службы"),
+                      ("/api/v1/t", "insight"),
+                      ("/api/v1/telegram/app/place", "telegram"),
+                      ("/uploads/0f8fad5bd9cb469fa16570867728950e", "tusd")):
+        gateway_case(f"точка в пути, обычный путь: {odd} — {role} как есть", odd, checks=[
+            ("ответ получателя 200", lambda r, got: r["status"] == 200),
+            (f"{role}: путь как есть", lambda r, got, odd=odd, role=role: [q["target"] for q in got[role]] == [odd]),
+        ])
+    for odd, body in (("/assets/index-B9x_Qz1-.js", b"cord-test-asset"),
+                      ("/assets/app.v1..2.js", b"cord-test-dots"),
+                      ("/assets/%D1%88%D1%80%D0%B8%D1%84%D1%82-Ab_9.woff2", b"cord-test-cyrillic"),
+                      ("/tg", b"cord-test-miniapp")):
+        gateway_case(f"точка в пути, обычный путь: {odd} — файл сборки", odd, checks=[
+            ("200 и файл", lambda r, got, body=body: r["status"] == 200 and r["body"] == body),
+            ("получатели не спрошены", nobody),
+        ])
+    for state, port, handler in upstreams().values():
+        if state is not CORE and state is not SFU:
+            listening(state, port, handler, False)
 
 # Обход проверки самим запросом (05.12.2026, правка 1). Ядро здорово и отказывает всем (403): единственный верный исход
 # — отказ клиенту, SFU не тронут. Пропуск к SFU — только для ядра, которое не ответило, а не для запроса, который шлюз
@@ -1010,7 +1097,7 @@ run() { # имя, образ, Caddyfile, порт шлюза, порт ядра,
   echo "== $name: $file в $img"
   containers+=("$gw")
   docker run -d --name "$gw" --network none "${env[@]}" \
-    -v "$root/$file:/etc/caddy/Caddyfile:ro" \
+    -v "$root/$file:/etc/caddy/Caddyfile:ro" -v "$work/srv:/srv:ro" \
     "$img" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
   containers+=("$tag-drv-$name")
   docker run --rm --name "$tag-drv-$name" --network "container:$gw" -e "VERBOSE=$verbose" \
