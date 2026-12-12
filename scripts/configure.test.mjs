@@ -495,3 +495,43 @@ test('перевыпуск: SFU_UDP_PORTS в .env переопределяет �
     await rm(directory, { recursive: true });
   }
 });
+
+// Порт входа ядра (docs/architecture/russian-entry-msk.md §6): `--entry-from` попадает в edge.json и в topology.json,
+// следующий `--refresh` без флага его помнит, пустое значение снимает; негодный адрес — отказ до записи файлов.
+test('вход ядра: --entry-from помнится перевыпуском и снимается пустым значением, негодный — отказ без записи', async () => {
+  const root = resolve(tmpdir());
+  const directory = await mkdtemp(join(root, 'streaming-config-'));
+  try {
+    const script = fileURLToPath(new URL('./configure.mjs', import.meta.url));
+    const run = (...extra) => spawnSync(process.execPath, [script, ...extra], { cwd: directory, encoding: 'utf8' });
+    const edge = async () => JSON.parse(await readFile(join(directory, 'infra/generated/edge.json'), 'utf8'));
+    const installed = run('--app=app.example.test', '--rtc=rtc.example.test', '--turn=turn.example.test', '--ip=192.0.2.1');
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.equal((await edge()).apps.http, undefined);
+    const opened = run('--refresh', '--entry-from=198.51.100.7');
+    assert.equal(opened.status, 0, opened.stderr);
+    assert.deepEqual((await edge()).apps.http.servers.entry.listen, [':8444']);
+    const stored = JSON.parse(await readFile(join(directory, 'infra/generated/topology.json'), 'utf8'));
+    assert.equal(stored['entry-from'], '198.51.100.7');
+    const again = run('--refresh');
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual((await edge()).apps.http.servers.entry.listener_wrappers[0].allow, ['198.51.100.7/32']);
+
+    const names = ['infra/generated/edge.json', 'infra/generated/livekit.json', 'infra/generated/topology.json', '.env'];
+    const before = await Promise.all(names.map((name) => readFile(join(directory, name), 'utf8')));
+    const bad = run('--refresh', '--entry-from=msk.example.test');
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /--entry-from/);
+    assert.deepEqual(await Promise.all(names.map((name) => readFile(join(directory, name), 'utf8'))), before, 'nothing rewritten');
+
+    const closed = run('--refresh', '--entry-from=');
+    assert.equal(closed.status, 0, closed.stderr);
+    assert.equal((await edge()).apps.http, undefined);
+    assert.equal(run('--refresh').status, 0);
+    assert.equal((await edge()).apps.http, undefined, 'the empty value is remembered too');
+  } finally {
+    const child = relative(root, resolve(directory));
+    assert(child.startsWith('streaming-config-') && !child.includes(sep) && !child.includes('..'));
+    await rm(directory, { recursive: true });
+  }
+});

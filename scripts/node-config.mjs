@@ -28,6 +28,8 @@ import {
  *   node scripts/node-config.mjs --node=hel --enabled=false           # дренаж: новых встреч на узел нет
  *   node scripts/node-config.mjs --control-id=fra --write-env         # только файлы A (CSP, NODE_ID, профиль)
  *   node scripts/node-config.mjs --node=hel --remove                  # убрать узел: реестр, магистраль, цели метрик
+ *   node scripts/node-config.mjs --node=msk --refresh --entry-hosts=cord.online --entry-upstream=192.0.2.9:8444
+ *                                                                     # вход: имя продукта — на порт входа ядра
  *
  * ЧТО ПИШЕТ. `infra/generated/nodes.json` — реестр узлов (его читает ядро, перечитывая раз в 10 с);
  * `infra/generated/nodes/<id>/` — всё, что уезжает на узел (`node.env` с общими секретами, `edge.json`,
@@ -195,10 +197,21 @@ if (args.node && !removed) {
   }
   if (args["legacy-tls-port"]) node.legacyTlsPort = Number(args["legacy-tls-port"]);
   if (!node.legacyHosts) delete node.legacyTlsPort;
+  // Российский вход (`docs/architecture/russian-entry-msk.md` §5): edge узла пропускает TLS этих имён, не вскрывая, на
+  // порт входа ядра (`IPv4:порт`) с заголовком PROXY v2. Пустое значение любого из двух флагов снимает вход целиком;
+  // проверка значений — в `edge-config.mjs`, до записи любого файла.
+  if (args["entry-hosts"] === "" || args["entry-upstream"] === "") {
+    delete node.entryHosts;
+    delete node.entryUpstream;
+  }
+  if (args["entry-hosts"]) node.entryHosts = args["entry-hosts"].split(",");
+  if (args["entry-upstream"]) node.entryUpstream = args["entry-upstream"];
   const nodeEdge = {
     ...(node.mode === "ip" ? { mode: "ip", ip: node.ip } : { app: node.app, rtc: node.rtc, turn: node.turn, ip: node.ip }),
     ...(node.legacyHosts ? { "legacy-hosts": node.legacyHosts.join(",") } : {}),
     ...(node.legacyTlsPort ? { "legacy-tls-port": String(node.legacyTlsPort) } : {}),
+    ...(node.entryHosts ? { "entry-hosts": node.entryHosts.join(",") } : {}),
+    ...(node.entryUpstream ? { "entry-upstream": node.entryUpstream } : {}),
   };
   const topology = resolveTopology(nodeEdge);
   // Что ядро и клиенты знают об узле. Клиент подключает SDK к `rtcUrl` (SDK сам добавляет /rtc),
@@ -300,7 +313,8 @@ if (args["write-env"]) {
 if (removed) console.log(`Node ${removed}: removed ${removed} from ${NODES_FILE} and its metrics targets; its files stay in infra/generated/nodes/${removed}/`);
 console.log(`Nodes: ${registry.nodes.map((n) => `${n.id}${n.control ? " (control)" : ""}${n.country ? ` ${n.country}` : ""}${n.enabled ? "" : " [drained]"}`).join(", ")}
 ${node ? `Node ${node.id}: ${node.mode} · ${node.rtcUrl} · twirp via ${node.internalUrl} · load via ${node.loadUrl} · ${node.uplinkMbps} Mbit/s, SFU ${node.sfuMemoryMb} MiB${node.cores ? `, ${node.cores} cores` : ""} · SFU UDP ${sfuUdpPort(nodeUdpPorts(node))} · files in ${resolve(`infra/generated/nodes/${node.id}`)}
-Firewall on node ${node.id} (backlog/bin/node.sh ${node.id} bootstrap or deploy applies it): ufw allow 7881/tcp, ufw allow ${sfuUdpRange(nodeUdpPorts(node), ":")}/udp, ufw allow 3478/udp` : ""}
+Firewall on node ${node.id} (backlog/bin/node.sh ${node.id} bootstrap or deploy applies it): ufw allow 7881/tcp, ufw allow ${sfuUdpRange(nodeUdpPorts(node), ":")}/udp, ufw allow 3478/udp${node.entryHosts ? `
+Entry on node ${node.id}: ${node.entryHosts.join(", ")} → ${node.entryUpstream} (TLS passthrough, PROXY v2). The core accepts it only after: node scripts/configure.mjs --refresh --entry-from=${node.ip}; ufw allow from ${node.ip} to any port ${node.entryUpstream.split(":")[1]} proto tcp` : ""}` : ""}
 Control node ${control.id}: backbone infra/generated/backbone.json, pki infra/generated/backbone-pki, targets infra/generated/scrape-nodes/
 
 .env of the control node needs (${args["write-env"] ? "written" : "add with --write-env or by hand"}):

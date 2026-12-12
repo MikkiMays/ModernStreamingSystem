@@ -1,7 +1,15 @@
 import { isIP } from "node:net";
+import { BACKBONE_PORT } from "./backbone-config.mjs";
 
 // Ports owned by the stack itself. Nothing configurable may collide with them.
 const RESERVED = [1080, 5432, 6379, 7880, 7881, 8080, 5349];
+
+/**
+ * Порт входа ядра (`docs/architecture/russian-entry-msk.md` §6, 12.12.2026): сюда edge входа (`msk`) отдаёт TLS имени
+ * приложения, не вскрывая, с заголовком PROXY v2. Отдельный от 443: на 443 приходят люди напрямую, и заголовку PROXY
+ * там верить нельзя никому. Брандмауэр пускает на этот порт только адреса входов.
+ */
+export const ENTRY_PORT = 8444;
 
 // Where LiveKit reads the certificate it presents for TURN/TLS. scripts/turn-cert.mjs
 // keeps these files in sync with the certificate Caddy issued for the same name.
@@ -52,6 +60,45 @@ function legacyHosts(args, ports, taken) {
   return { legacy, port: Number(port) };
 }
 
+const unprivilegedPort = (value) => /^\d+$/.test(value) && Number(value) >= 1024 && Number(value) <= 65535;
+const commaList = (value) => (value ? String(value).split(",") : []);
+
+/**
+ * Российский вход (`docs/architecture/russian-entry-msk.md` §5–6). Пустая строка в любом аргументе значит «нет».
+ *
+ * Сторона ядра: `entry-from` — IPv4-адреса входов, `entry-port` — порт входа (по умолчанию `ENTRY_PORT`).
+ * Сторона узла: `entry-hosts` — имена, которые edge узла пропускает сквозным проходом, `entry-upstream` — `IPv4:порт`
+ * входа ядра. Проход и проверка заголовка PROXY держатся на SNI: в режиме `ip` имени нет — отказ.
+ */
+function entryArgs(args, { mode, ports, taken, legacy, legacyPort }) {
+  const from = commaList(args["entry-from"]);
+  const hosts = commaList(args["entry-hosts"]);
+  const upstream = args["entry-upstream"] ? String(args["entry-upstream"]) : "";
+  const portText = args["entry-port"] ? String(args["entry-port"]) : String(ENTRY_PORT);
+  if (mode === "ip" && (from.length || hosts.length || upstream))
+    throw new Error("The entry needs DNS names: the core and the entry node route it by TLS SNI, and --mode=ip has none");
+  if (from.length > 20 || from.some((address) => isIP(address) !== 4))
+    throw new Error("--entry-from must list at most 20 IPv4 addresses of entry nodes, comma-separated");
+  if (new Set(from).size !== from.length) throw new Error("--entry-from lists an address twice");
+  if (!unprivilegedPort(portText)) throw new Error("--entry-port must be an unprivileged TCP port");
+  const port = Number(portText);
+  if ([...RESERVED, ...Object.values(ports), BACKBONE_PORT].includes(port) || (legacy.length && port === legacyPort))
+    throw new Error("--entry-port conflicts with a streaming service");
+  if (args["entry-port"] && !from.length) throw new Error("--entry-port requires --entry-from");
+
+  if (hosts.length > 20 || hosts.some((host) => !validHost(host)))
+    throw new Error("--entry-hosts must contain at most 20 explicit, lowercase DNS names");
+  const names = [...taken, ...legacy, ...hosts];
+  if (new Set(names).size !== names.length)
+    throw new Error("App, RTC, TURN, legacy and entry DNS names must all be distinct");
+  const target = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d+)$/.exec(upstream);
+  if (upstream && !(target && isIP(target[1]) === 4 && unprivilegedPort(target[2])))
+    throw new Error("--entry-upstream must be IPv4:port of the core entry, for example 192.0.2.9:8444");
+  if (Boolean(hosts.length) !== Boolean(upstream))
+    throw new Error("--entry-hosts and --entry-upstream go together; an empty value removes both");
+  return { from, port, hosts, upstream };
+}
+
 /**
  * Three deployment shapes, all driven by the same generated files.
  *
@@ -94,6 +141,7 @@ export function resolveTopology(args) {
     if (new Set(hosts).size !== hosts.length)
       throw new Error("App, RTC, TURN and legacy DNS names must all be distinct");
     const { legacy, port } = legacyHosts(args, ports, hosts);
+    const entry = entryArgs(args, { mode, ports, taken: hosts, legacy, legacyPort: port });
     const [app, rtc, turn] = hosts;
     return {
       mode,
@@ -105,6 +153,7 @@ export function resolveTopology(args) {
       hosts,
       legacy,
       legacyPort: port,
+      entry,
       ports,
       // The edge terminates TLS for turn.* on 443 and forwards plaintext to LiveKit.
       // LiveKit then advertises turns:<domain>:443, which is what the SNI route serves.
@@ -123,6 +172,7 @@ export function resolveTopology(args) {
     if (!validHost(domain))
       throw new Error("Specify --domain=meet.example.com");
     const { legacy, port } = legacyHosts(args, ports, [domain]);
+    const entry = entryArgs(args, { mode, ports, taken: [domain], legacy, legacyPort: port });
     return {
       mode,
       app: domain,
@@ -132,6 +182,7 @@ export function resolveTopology(args) {
       hosts: [domain],
       legacy,
       legacyPort: port,
+      entry,
       ports,
       // No TURN/TLS here: LiveKit would advertise it on 443, which is the HTTPS edge
       // under this one name (see above).
@@ -145,6 +196,7 @@ export function resolveTopology(args) {
   if (args.domain || named.length)
     throw new Error("--mode=ip takes no DNS names; drop --domain/--app/--rtc/--turn");
   const { legacy, port } = legacyHosts(args, ports, []);
+  const entry = entryArgs(args, { mode, ports, taken: [], legacy, legacyPort: port });
   const host = isIP(args.ip) === 6 ? `[${args.ip}]` : args.ip;
   return {
     mode,
@@ -155,6 +207,7 @@ export function resolveTopology(args) {
     hosts: [],
     legacy,
     legacyPort: port,
+    entry,
     ports,
     // No TURN/TLS: LiveKit would advertise turns:<ip>:443, and 443 is the HTTPS edge.
     externalTls: false,
@@ -175,7 +228,7 @@ export function validateEdgeHosts(args) {
 
 export function createEdge(args) {
   const topology = args.mode || args.domain || args.ip ? args : { ...args, ip: "192.0.2.1" };
-  const { mode, app, rtc, turn, admin, hosts, legacy, legacyPort, ports } =
+  const { mode, app, rtc, turn, admin, hosts, legacy, legacyPort, entry, ports } =
     resolveTopology(topology);
   const gateway = ports["gateway-port"];
   const route = (sni, target, http = false, clientCa = null) => ({
@@ -212,9 +265,10 @@ export function createEdge(args) {
     ],
   };
 
+  const appRoute = route([app], gateway, true);
   let routes;
   if (mode === "strict") {
-    routes = [route([turn], 5349), route([app], gateway, true), route([rtc], gateway, true)];
+    routes = [route([turn], 5349), appRoute, route([rtc], gateway, true)];
     // Пульт (R207, R211) — на своём порту шлюза: блок пульта живёт только там, и подставленный `Host` на имени
     // приложения до него не дотянется. TLS к имени пульта — только с клиентским сертификатом нашего центра.
     // Проверка Let's Encrypt (TLS-ALPN-01, HTTP-01 выключен) — рукопожатие без клиентского сертификата, и требование
@@ -228,8 +282,16 @@ export function createEdge(args) {
       routes.push(route([admin], ports["admin-gateway-port"], true, ADMIN_CA));
     }
   }
-  else if (mode === "simple") routes = [route([app], gateway, true)];
+  else if (mode === "simple") routes = [appRoute];
   else routes = [];
+  // Вход (сторона узла, spec §5): имя продукта — сквозным проходом TLS на порт входа ядра, с заголовком PROXY v2 —
+  // так ядро видит адрес человека, а не узла. Сертификат и ключ имени остаются на ядре: узел TLS не вскрывает.
+  // После своих имён и перед чужим сайтом: имена не пересекаются (`entryArgs`), порядок — для читающего.
+  if (entry.hosts.length)
+    routes.push({
+      match: [{ tls: { sni: entry.hosts } }],
+      handle: [{ handler: "proxy", proxy_protocol: "v2", upstreams: [{ dial: [entry.upstream] }] }],
+    });
   if (legacy.length) routes.push(passthrough);
   // Without a DNS name there is no SNI to match on, so the catch-all must come last.
   if (mode === "ip") routes.push(route([], gateway, true));
@@ -244,8 +306,10 @@ export function createEdge(args) {
           mode === "ip"
             ? { load_files: [{ certificate: TURN_CERT, key: TURN_KEY }] }
             : { automate: hosts },
-        // On a shared VPS the existing Caddy continues owning port 80.
-        ...(legacy.length && mode !== "ip"
+        // HTTP-01 выключен всегда (Р6, spec §4.4): порт 80 edge не слушает, а на машине узла он у чужого сайта; при
+        // маршрутизации имени через вход запрос HTTP-01 ушёл бы туда же. Проверка — только TLS-ALPN-01 на 443.
+        // Издатель в политике один — ACME Let's Encrypt, как на узлах с чужим сайтом с ноября.
+        ...(mode !== "ip"
           ? {
               automation: {
                 policies: [
@@ -264,6 +328,36 @@ export function createEdge(args) {
           : {}),
       },
       layer4: { servers: { main: { listen: [":443"], routes } } },
+      ...(entry.from.length ? { http: { servers: { entry: entryServer(entry, appRoute) } } } : {}),
     },
+  };
+}
+
+/**
+ * Порт входа ядра (spec §6.1–6.2, Р3). Не сервер layer4, а сервер `http` с двумя обёртками слушателя: обработчик layer4
+ * `proxy_protocol` в caddy-l4 0.1.1 рвёт TLS, когда заголовок PROXY и `ClientHello` пришли одним сегментом (§6.2), а
+ * обёртка слушателя снимает заголовок до всякого чтения.
+ *
+ * 1. `proxy_protocol`: заголовок принимается только от адресов входов; от любого другого адреса — соединение рвётся
+ *    (`REJECT`). Адресу входа заголовок необязателен — это поведение go-proxyproto, его закрывает пункт 2.
+ * 2. `layer4`, первым маршрутом (Р3): адрес соединения после обёртки равен адресу входа, только когда заголовка не было
+ *    (или он назвал адрес самого входа), — закрыть. Иначе все россияне были бы «одним человеком с адресом входа».
+ * 3. Тот же маршрут имени приложения, что на 443: TLS снимается здесь, шлюз получает PROXY v2 с адресом человека.
+ *    Другие имена (`rtc`, `turn`, пульт) через вход не ведут.
+ * 4. Всё, что не TLS имени приложения, достаётся серверу `http`: 421 и закрыть.
+ */
+function entryServer(entry, appRoute) {
+  const ranges = () => entry.from.map((address) => `${address}/32`);
+  return {
+    listen: [`:${entry.port}`],
+    listener_wrappers: [
+      { wrapper: "proxy_protocol", timeout: "5s", allow: ranges(), fallback_policy: "REJECT" },
+      {
+        wrapper: "layer4",
+        routes: [{ match: [{ remote_ip: { ranges: ranges() } }], handle: [{ handler: "close" }] }, appRoute],
+      },
+    ],
+    automatic_https: { disable: true },
+    routes: [{ handle: [{ handler: "static_response", status_code: 421, close: true }] }],
   };
 }

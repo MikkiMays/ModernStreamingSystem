@@ -367,3 +367,51 @@ test('--remove takes the node out of the registry, the backbone and the metrics 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+// Российский вход (docs/architecture/russian-entry-msk.md §5–6): edge узла пропускает TLS имени продукта по SNI, не
+// вскрывая, на порт входа ядра с PROXY v2. Помнится в реестре и переживает --refresh; пустое значение снимает вход.
+test('a node passes the product name through to the core entry port with PROXY v2 and remembers it on --refresh', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    await writeFile(join(directory, '.env'), ENV, { mode: 0o600 });
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
+    const edge = async () => JSON.parse(await readFile(join(directory, 'infra/generated/nodes/msk/edge.json'), 'utf8'));
+    const entry = async () =>
+      JSON.parse(await readFile(join(directory, 'infra/generated/nodes/registry.json'), 'utf8')).nodes.find((n) => n.id === 'msk');
+    const route = {
+      match: [{ tls: { sni: ['cord.example.test'] } }],
+      handle: [{ handler: 'proxy', proxy_protocol: 'v2', upstreams: [{ dial: ['192.0.2.9:8444'] }] }],
+    };
+    const first = run('--node=msk', '--ip=203.0.113.9', '--app=msk.example.test', '--rtc=rtc-msk.example.test', '--turn=turn-msk.example.test',
+      '--legacy-hosts=site.example.test', '--entry-hosts=cord.example.test', '--entry-upstream=192.0.2.9:8444');
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual((await entry()).entryHosts, ['cord.example.test']);
+    assert.equal((await entry()).entryUpstream, '192.0.2.9:8444');
+    // После своих имён и перед чужим сайтом; сертификата на имя продукта у узла нет.
+    assert.deepEqual((await edge()).apps.layer4.servers.main.routes.at(-2), route);
+    assert.deepEqual((await edge()).apps.tls.certificates.automate.sort(), ['msk.example.test', 'rtc-msk.example.test', 'turn-msk.example.test']);
+
+    const again = run('--node=msk', '--refresh');
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual((await edge()).apps.layer4.servers.main.routes.at(-2), route);
+    assert.equal((await entry()).entryUpstream, '192.0.2.9:8444');
+
+    // Негодное значение — отказ словами, реестр и файлы узла прежние.
+    const before = await readFile(join(directory, 'infra/generated/nodes/registry.json'), 'utf8');
+    const bad = run('--node=msk', '--refresh', '--entry-upstream=core.example.test:8444');
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /--entry-upstream/);
+    assert.equal(await readFile(join(directory, 'infra/generated/nodes/registry.json'), 'utf8'), before, 'registry untouched');
+    assert.deepEqual((await edge()).apps.layer4.servers.main.routes.at(-2), route);
+
+    const dropped = run('--node=msk', '--refresh', '--entry-hosts=');
+    assert.equal(dropped.status, 0, dropped.stderr);
+    assert.equal((await entry()).entryHosts, undefined);
+    assert.equal((await entry()).entryUpstream, undefined);
+    const routes = (await edge()).apps.layer4.servers.main.routes;
+    assert.ok(routes.every((r) => !r.match[0].tls.sni.includes('cord.example.test')), 'no entry route left');
+    assert.deepEqual(routes.at(-1).match, [{ tls: { sni: ['site.example.test'] } }], 'the site passthrough stays');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

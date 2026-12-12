@@ -81,3 +81,65 @@ test("admin console name (R207, R211) gets a certificate, its own gateway port a
     assert.throws(() => createEdge({ ...hosts, ...options }), JSON.stringify(options));
   assert.throws(() => createEdge({ domain: "meet.example.test", ip: "192.0.2.1", admin: "admin.example.test" }), /strict/);
 });
+
+// Российский вход (docs/architecture/russian-entry-msk.md §5–6, Р3, Р6). Сторона ядра — порт входа: сервер `http` с
+// обёртками слушателя `proxy_protocol` и `layer4`, обработчика layer4 `proxy_protocol` нет (дефект caddy-l4 0.1.1, §6.2).
+test("вход ядра: PROXY только от адресов входа, без заголовка закрыто и для них, ведёт только имя приложения", () => {
+  const config = createEdge({ ...hosts, "entry-from": "198.51.100.7" });
+  const entry = config.apps.http.servers.entry;
+  assert.deepEqual(entry.listen, [":8444"]);
+  assert.deepEqual(entry.listener_wrappers[0], {
+    wrapper: "proxy_protocol", timeout: "5s", allow: ["198.51.100.7/32"], fallback_policy: "REJECT",
+  });
+  const app = config.apps.layer4.servers.main.routes.find((r) => r.match[0].tls.sni[0] === hosts.app);
+  // Р3: после обёртки PROXY адрес соединения равен адресу входа, только когда заголовка не было, — такое закрываем первым.
+  assert.deepEqual(entry.listener_wrappers[1], { wrapper: "layer4", routes: [
+    { match: [{ remote_ip: { ranges: ["198.51.100.7/32"] } }], handle: [{ handler: "close" }] },
+    app,
+  ] });
+  assert.equal(entry.listener_wrappers.length, 2);
+  assert.deepEqual(entry.automatic_https, { disable: true });
+  assert.deepEqual(entry.routes, [{ handle: [{ handler: "static_response", status_code: 421, close: true }] }]);
+  // Обработчика layer4 `proxy_protocol` нет нигде (spec §6.2).
+  assert.equal(JSON.stringify(config).includes('"handler":"proxy_protocol"'), false);
+  assert.equal(createEdge(hosts).apps.http, undefined);
+  const two = createEdge({ ...hosts, "entry-from": "198.51.100.7,198.51.100.8", "entry-port": "9444" }).apps.http.servers.entry;
+  assert.deepEqual(two.listen, [":9444"]);
+  assert.deepEqual(two.listener_wrappers[0].allow, ["198.51.100.7/32", "198.51.100.8/32"]);
+  assert.deepEqual(two.listener_wrappers[1].routes[0].match[0].remote_ip.ranges, ["198.51.100.7/32", "198.51.100.8/32"]);
+});
+
+test("вход ядра: негодные адреса и порты — отказ", () => {
+  for (const options of [
+    { "entry-from": "msk.example.test" }, { "entry-from": "::1" },
+    { "entry-from": "198.51.100.7,198.51.100.7" }, { "entry-port": "8444" },
+    { "entry-from": "198.51.100.7", "entry-port": "8091" }, { "entry-from": "198.51.100.7", "entry-port": "443" },
+    { "entry-from": "198.51.100.7", "entry-port": "8444;sh" },
+  ]) assert.throws(() => createEdge({ ...hosts, ...options }), JSON.stringify(options));
+  assert.throws(() => createEdge({ mode: "ip", ip: "192.0.2.1", "entry-from": "198.51.100.7" }), /SNI/);
+});
+
+test("вход узла: имя продукта уходит на порт входа ядра без вскрытия TLS, с PROXY v2", () => {
+  const config = createEdge({ ...hosts, "entry-hosts": "cord.example.test", "entry-upstream": "192.0.2.9:8444",
+    "legacy-hosts": "jarvis.example.test" });
+  const routes = config.apps.layer4.servers.main.routes;
+  assert.deepEqual(routes.at(-2), {
+    match: [{ tls: { sni: ["cord.example.test"] } }],
+    handle: [{ handler: "proxy", proxy_protocol: "v2", upstreams: [{ dial: ["192.0.2.9:8444"] }] }],
+  });
+  // Сертификата на имя продукта у входа нет: он остаётся на ядре.
+  assert.deepEqual(config.apps.tls.certificates.automate, Object.values(hosts));
+  for (const options of [
+    { "entry-hosts": "cord.example.test" }, { "entry-upstream": "192.0.2.9:8444" },
+    { "entry-hosts": hosts.app, "entry-upstream": "192.0.2.9:8444" },
+    { "entry-hosts": "jarvis.example.test", "entry-upstream": "192.0.2.9:8444", "legacy-hosts": "jarvis.example.test" },
+    { "entry-hosts": "cord.example.test", "entry-upstream": "core.example.test:8444" },
+    { "entry-hosts": "*.example.test", "entry-upstream": "192.0.2.9:8444" },
+  ]) assert.throws(() => createEdge({ ...hosts, ...options }), JSON.stringify(options));
+});
+
+test("HTTP-01 выключен всегда: сертификат проверяется только по TLS-ALPN на 443 (Р6)", () => {
+  for (const args of [hosts, { domain: "meet.example.test", ip: "192.0.2.1" }, { ...hosts, "entry-from": "198.51.100.7" }])
+    assert.equal(createEdge(args).apps.tls.automation.policies[0].issuers[0].challenges.http.disabled, true, JSON.stringify(args));
+  assert.equal(createEdge({ mode: "ip", ip: "192.0.2.1" }).apps.tls.automation, undefined);
+});
