@@ -143,3 +143,38 @@ test("HTTP-01 выключен всегда: сертификат проверя
     assert.equal(createEdge(args).apps.tls.automation.policies[0].issuers[0].challenges.http.disabled, true, JSON.stringify(args));
   assert.equal(createEdge({ mode: "ip", ip: "192.0.2.1" }).apps.tls.automation, undefined);
 });
+
+// Ревью задачи 2 (Р13): без `--entry-from` порт входа не проверяется на конфликты — установка с 8444 у шлюза, крюков,
+// пульта или чужого сайта собирается, как до входа. Ожидаемое — вывод генератора 5bbbfebe для тех же аргументов (с
+// `legacy-hosts` политика выпуска была и там, поэтому совпадает целиком).
+test("без входа порт 8444 свободен для служб: вывод — как у генератора до входа", () => {
+  const dial = (port) => [{ dial: [`127.0.0.1:${port}`] }];
+  const app = (sni) => ({
+    match: [{ tls: { sni: [sni] } }],
+    handle: [{ handler: "tls", connection_policies: [{ alpn: ["http/1.1"] }] }, { handler: "proxy", proxy_protocol: "v2", upstreams: dial(8444) }],
+  });
+  assert.deepEqual(createEdge({ ...hosts, "gateway-port": "8444", "legacy-hosts": "jarvis.example.test" }), {
+    admin: { disabled: true },
+    logging: { logs: { default: { level: "WARN" } } },
+    storage: { module: "file_system", root: "/data" },
+    apps: {
+      tls: {
+        certificates: { automate: Object.values(hosts) },
+        automation: { policies: [{ subjects: Object.values(hosts), issuers: [{ module: "acme", challenges: { http: { disabled: true } } }] }] },
+      },
+      layer4: { servers: { main: { listen: [":443"], routes: [
+        { match: [{ tls: { sni: [hosts.turn] } }], handle: [{ handler: "tls" }, { handler: "proxy", upstreams: dial(5349) }] },
+        app(hosts.app),
+        app(hosts.rtc),
+        { match: [{ tls: { sni: ["jarvis.example.test"] } }], handle: [{ handler: "proxy", upstreams: dial(8443) }] },
+      ] } } },
+    },
+  });
+  for (const options of [{ "gateway-port": "8444" }, { "hooks-port": "8444" }, { "admin-gateway-port": "8444" },
+    { "legacy-hosts": "jarvis.example.test", "legacy-tls-port": "8444" }])
+    assert.equal(createEdge({ ...hosts, ...options }).apps.http, undefined, JSON.stringify(options));
+  // Со входом конфликт — по-прежнему отказ; свой порт входа его снимает.
+  assert.throws(() => createEdge({ ...hosts, "gateway-port": "8444", "entry-from": "198.51.100.7" }), /conflicts/);
+  assert.deepEqual(createEdge({ ...hosts, "gateway-port": "8444", "entry-from": "198.51.100.7", "entry-port": "9444" })
+    .apps.http.servers.entry.listen, [":9444"]);
+});

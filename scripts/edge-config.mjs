@@ -80,11 +80,13 @@ function entryArgs(args, { mode, ports, taken, legacy, legacyPort }) {
   if (from.length > 20 || from.some((address) => isIP(address) !== 4))
     throw new Error("--entry-from must list at most 20 IPv4 addresses of entry nodes, comma-separated");
   if (new Set(from).size !== from.length) throw new Error("--entry-from lists an address twice");
+  if (args["entry-port"] && !from.length) throw new Error("--entry-port requires --entry-from");
   if (!unprivilegedPort(portText)) throw new Error("--entry-port must be an unprivileged TCP port");
   const port = Number(portText);
-  if ([...RESERVED, ...Object.values(ports), BACKBONE_PORT].includes(port) || (legacy.length && port === legacyPort))
+  // Конфликты — только у включённого входа: без `--entry-from` порт входа никто не слушает, и установке с 8444 у
+  // шлюза, крюков, пульта или чужого сайта отказывать не за что (ревью задачи 2, Р13).
+  if (from.length && ([...RESERVED, ...Object.values(ports), BACKBONE_PORT].includes(port) || (legacy.length && port === legacyPort)))
     throw new Error("--entry-port conflicts with a streaming service");
-  if (args["entry-port"] && !from.length) throw new Error("--entry-port requires --entry-from");
 
   if (hosts.length > 20 || hosts.some((host) => !validHost(host)))
     throw new Error("--entry-hosts must contain at most 20 explicit, lowercase DNS names");

@@ -12,8 +12,8 @@
 # ровно порождённый, без правок. Для случая E12 у «узла» есть ещё один слушатель, `127.0.0.2:9443`, — тот же маршрут
 # входа, но без `proxy_protocol` (вход, настроенный без PROXY).
 #
-# Контейнеры: «ядро» и «узел» — образ edge из `compose.yaml` и `compose.node.yaml`; шлюз — заглушка Caddy на
-# `127.0.0.1:8091` с той же обёрткой PROXY, что в `infra/Caddyfile` (блок вырезается из файла), отвечает
+# Контейнеры: «ядро» и «узел» — образ edge из `compose.yaml` и `compose.node.yaml`; шлюз — заглушка на образе Caddy
+# шлюза ядра (строка `FROM caddy:…` в `infra/Dockerfile.web`) на `127.0.0.1:8091` с той же обёрткой PROXY, что в `infra/Caddyfile` (блок вырезается из файла), отвечает
 # `remote=<адрес>`, `/ws` отдаёт эху WebSocket и пишет журнал запросов; конфигурация находки §6.2 (обработчик layer4
 # `proxy_protocol`) — для E11; клиент и эхо WebSocket — программа на Python. Первый контейнер — `--network none`,
 # остальные делят его сетевое пространство (`--network container:…`): все адреса — 127.0.0.x внутри него, наружу
@@ -49,11 +49,16 @@ image_of() { # файл compose, служба → образ
 }
 core_image="${EDGE_IMAGE:-$(image_of compose.yaml edge)}"
 node_image="${EDGE_IMAGE:-$(image_of compose.node.yaml edge)}"
-gateway_image="${GATEWAY_IMAGE:-caddy:2.11.3-alpine}"
-stub_image="${STUB_IMAGE:-python:3.12-alpine}"
+# Шлюз — тот же Caddy, что у шлюза ядра на продукте (Р13): образ из `FROM caddy:…` сборки шлюза, по digest.
+gateway_image="${GATEWAY_IMAGE:-$(awk '$1 == "FROM" && $2 ~ /^caddy:/ {print $2; exit}' "$root/infra/Dockerfile.web")}"
+stub_image="${STUB_IMAGE:-python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89}"
 idle="${ENTRY_TEST_IDLE:-90}"
 if [ -z "$core_image" ] || [ -z "$node_image" ]; then
   echo "не нашёл образ edge в compose.yaml / compose.node.yaml" >&2
+  exit 2
+fi
+if [ -z "$gateway_image" ]; then
+  echo "не нашёл образ Caddy в infra/Dockerfile.web (строка FROM caddy:…)" >&2
   exit 2
 fi
 work="$(mktemp -d)"
@@ -618,6 +623,7 @@ PY
 # ── Запуск ─────────────────────────────────────────────────────────────────────────────────────────────────────
 echo "== образ edge ядра: $core_image"
 echo "== образ edge узла: $node_image"
+echo "== образ шлюза: $gateway_image; клиента: $stub_image"
 docker run --rm --network none --entrypoint caddy "$core_image" version | sed 's/^/== caddy: /'
 core="$tag-core"
 containers+=("$core")
