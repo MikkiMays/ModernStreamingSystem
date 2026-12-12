@@ -1,5 +1,6 @@
 # Тест правил российского входа (группа `cord-entry` в infra/monitoring/rules/cord.yml, docs/observability.md §4) и
-# исключения его проверок Gatus из `SiteUnreachable`. Лежит вне `rules/`: маска vmalert `-rule='…/*.yml'` его не берёт.
+# того, что его проверки Gatus (группа `вход`) не идут в `SiteUnreachable`. Лежит вне `rules/`: маска vmalert
+# `-rule='…/*.yml'` его не берёт.
 # Запуск — как в CI (.github/workflows/verify.yml, «Validate the monitoring profile»):
 #
 #   docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" \
@@ -247,15 +248,16 @@ tests:
         exp_alerts: []
 
   # Сторож молчит: рядов cord_entry_up нет, обе его проверки Gatus не проходят (отказ соединения), главная жива.
-  # EntryWatchSilent (warn) горит через 5 мин, а SiteUnreachable (page) — нет: проверки входа из него исключены.
+  # EntryWatchSilent (warn) горит через 5 мин, а SiteUnreachable (page) — нет: проверки входа — в группе `вход`, а
+  # срочное — только у групп `снаружи` и `внутри`.
   - name: watch-silent-no-site-unreachable
     interval: 30s
     input_series:
       - series: 'up{job="entry-watch",instance="127.0.0.1:9403"}'
         values: '0x30'
-      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_вход-msk",name="Вход msk",type="HTTP"}'
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="вход",key="вход_вход-msk",name="Вход msk",type="HTTP"}'
         values: '0x30'
-      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_прямой-путь",name="Прямой путь",type="HTTP"}'
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="вход",key="вход_прямой-путь",name="Прямой путь",type="HTTP"}'
         values: '0x30'
       - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_главная",name="Главная",type="HTTP"}'
         values: '1x30'
@@ -276,11 +278,11 @@ tests:
         alertname: SiteUnreachable
         exp_alerts: []
 
-  # Исключение не задело остальные проверки: главная не проходит — SiteUnreachable горит только по ней.
+  # Отбор по группе не задел остальные проверки: главная не проходит — SiteUnreachable горит только по ней.
   - name: site-unreachable-other-checks
     interval: 30s
     input_series:
-      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_вход-msk",name="Вход msk",type="HTTP"}'
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="вход",key="вход_вход-msk",name="Вход msk",type="HTTP"}'
         values: '0x30'
       - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_главная",name="Главная",type="HTTP"}'
         values: '0x30'

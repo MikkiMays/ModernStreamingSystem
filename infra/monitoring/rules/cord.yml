@@ -77,10 +77,9 @@ groups:
         labels: { severity: page }
         annotations: { summary: 'Redis не отвечает десять минут: входы и пределы не работают' }
 
-      # Кроме «Вход msk» и «Прямой путь»: их Gatus спрашивает у сторожа входа (127.0.0.1:9403), и мёртвый сторож будил
-      # бы владельца срочным сообщением, а отказ входа приходил бы дважды. О них — EntryDown и EntryWatchSilent.
+      # Срочно — только своё: группы `снаружи` и `внутри`; выходы — ExitDown, вход msk — EntryDown.
       - alert: SiteUnreachable
-        expr: max_over_time(gatus_results_endpoint_success{name!~"Вход msk|Прямой путь"}[5m]) == 0
+        expr: max_over_time(gatus_results_endpoint_success{group=~"снаружи|внутри"}[5m]) == 0
         for: 5m
         labels: { severity: page }
         annotations: { summary: 'Проверка «{{ $labels.name }}» не проходит десять минут' }
