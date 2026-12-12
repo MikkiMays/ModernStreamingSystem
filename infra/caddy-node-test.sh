@@ -16,7 +16,7 @@
 # ничего не меняет; SFU выключен — клиенту 5xx без петли; запрос к ядру тот же, что слал `forward_auth` (токен —
 # только в `X-Media-Token`); WebSocket — настоящее рукопожатие 101 и эхо кадра; пути не `/rtc` — как прежде. У шлюза
 # управления ещё `/api/v1/telegram/*` (шаг 3): к службе Telegram на 18400, а не к ядру, с секретом шлюза и настоящим
-# адресом, без ключа службы и актора; тело — не больше 64 КиБ.
+# адресом, без ключа службы и актора; тело — не больше 64 КиБ; ответ службы шлюз сжимает, как ответы ядра.
 #
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
@@ -46,7 +46,7 @@ chmod 755 "$work"
 # Заглушки и клиент. Ядро и SFU — сырые сокеты: так видно ровно то, что пришло по проводу, и ядро можно «выключить»
 # (порт закрыт — отказ в соединении), «оборвать» (принять и закрыть) или «заморозить» (принять и молчать).
 cat >"$work/driver.py" <<'PY'
-import base64, hashlib, os, socket, sys, threading, time
+import base64, gzip, hashlib, os, socket, sys, threading, time
 
 kind, gw_port, core_port, host, rtc_host, secret, node = sys.argv[1:8]
 gw_port, core_port = int(gw_port), int(core_port)
@@ -499,6 +499,9 @@ else:
     # ставит свой секрет и настоящий адрес (служба верит X-Real-IP только с ним), срезает ключ службы и актора;
     # тело — не больше 64 КиБ. Заглушка службы дочитывает тело — так виден и обрыв на пределе.
     TELEGRAM = {"requests": [], "server": None}
+    TELEGRAM_BIG = ('{"roomId":"r","snapshot":{"participants":[' +
+                    ",".join(f'{{"id":"p{i}","name":"Участник {i}","status":"CONNECTED"}}' for i in range(60)) +
+                    ']}}').encode()
 
     def telegram_handler(state, conn):
         first, headers, rest = read_head(conn)
@@ -521,8 +524,10 @@ else:
             length = int(hget(headers, "Content-Length"))
             body = recv_exact(conn, length, rest)[:length]
         state["requests"].append({"method": method, "target": target, "headers": headers, "body": len(body)})
-        payload = b"telegram-says-200"
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+        payload, kind = b"telegram-says-200", "text/plain"
+        if target.endswith("?big=1"):  # ответ со снимком встречи — JSON в несколько КиБ
+            payload, kind = TELEGRAM_BIG, "application/json"
+        conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n".encode()
                      + f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
 
     def telegram_case(name, path, checks, **req):
@@ -576,6 +581,22 @@ else:
             ("клиенту 413", lambda r, tg, c: r["status"] == 413),
             ("служба не получила тело целиком", lambda r, tg, c: all(q["body"] <= 64 * 1024 for q in tg)),
         ])
+    # Ответ службы со снимком встречи (`Admission` входа) — JSON в несколько КиБ: шлюз сжимает его, как ответы ядра
+    # (`@api`), если клиент умеет; не умеет — отдаёт как есть.
+    def gunzip(r):
+        return gzip.decompress(r["body"]) if hget(r["headers"], "Content-Encoding") == "gzip" else None
+    telegram_case("telegram: ответ службы сжат", "/api/v1/telegram/app/enter?big=1", method="POST", body=b"{}",
+                  extra=["Accept-Encoding: gzip"], checks=[
+        ("клиенту 200", lambda r, tg, c: r["status"] == 200),
+        ("Content-Encoding: gzip", lambda r, tg, c: hget(r["headers"], "Content-Encoding") == "gzip"),
+        ("после распаковки — ответ службы", lambda r, tg, c: gunzip(r) == TELEGRAM_BIG),
+        ("сжатый меньше исходного", lambda r, tg, c: len(r["body"]) < len(TELEGRAM_BIG)),
+    ])
+    telegram_case("telegram: без Accept-Encoding — как есть", "/api/v1/telegram/app/enter?big=1", method="POST",
+                  body=b"{}", checks=[
+        ("клиенту 200 и ответ службы как есть", lambda r, tg, c: r["status"] == 200 and r["body"] == TELEGRAM_BIG),
+        ("без Content-Encoding", lambda r, tg, c: hget(r["headers"], "Content-Encoding") is None),
+    ])
     telegram_case("telegram: /api/v1/telegramx — ядру", "/api/v1/telegramx", checks=[
         ("ответ ядра", lambda r, tg, c: r["body"] == b"core-says-200" and len(c) == 1),
         ("служба не спрошена", lambda r, tg, c: len(tg) == 0),

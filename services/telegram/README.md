@@ -124,7 +124,8 @@
 
 `/api/v1/telegram/*` — на том же сервере, что `/health` (`internal/api`); снаружи к нему ведёт шлюз (`infra/Caddyfile`,
 `@telegram_api`, выше `@api`): ставит `X-Internal-Secret` и настоящий адрес `X-Real-IP`, срезает `X-Service-Secret` и
-`X-Cord-Actor`, тело — не больше 64 КиБ (служба держит тот же предел сама).
+`X-Cord-Actor`, тело — не больше 64 КиБ (служба держит тот же предел сама); ответы сжимает (`encode zstd gzip`, как у
+`@api`: в ответе входа — снимок встречи).
 
 - **Служба не готова** — `503 TG_OFF`: нет токена (бота нет — `initData` проверить нечем) или база ещё не подключена.
   Базу, Bot API, ядро и членство API получает от опроса, когда есть и токен, и база; двери мест — когда бот назвался
@@ -286,6 +287,57 @@
 Токен, `INTERNAL_SECRET` и адрес базы с паролем не попадают ни в журнал, ни в текст ошибки. Строка запуска
 («служба запущена») называет, есть ли токен (`bot`), сколько проверяющих (`testers`) и включён ли `TELEGRAM_PUBLIC`
 (`public`) — так видно, что `.local/telegram-online.env` дошёл до службы; самих id в журнале нет.
+
+## Выкатка и откат
+
+Шаг 3 выкатывается вместе: ядро (`V20__room_identities.sql`, флаги встречи места, двери личности
+`/internal/telegram/*`), служба, шлюз (`@telegram_api`) и веб (`tg.html`); порядок и откат образов — `docs/RELEASE.md`
+(«Откат»), только без идущих встреч (`backlog/bin/active-meetings.sh`). Служба с ядром без шага 3 не ломается: вход и
+создание получают от ядра 404 без `ROOM_NOT_FOUND` — человеку `TG_OFF`, привязки не снимаются.
+
+**Откат ядра на образ до шага 3.** Прежний образ не знает ни флагов встречи места (`placeLocked`, `pinnedAt` в
+`RoomState`), ни `room_identities`: встреча беседы для него — обычная несохранённая, а несохранённую завершённую
+встречу ядро удаляет первым же проходом уборки (`stream.retention.unsaved-room: ${UNSAVED_ROOM_RETENTION:immediately}`,
+`server/src/main/resources/application.yml`). Когда новый образ вернётся, служба получит на вход `404 ROOM_NOT_FOUND`,
+снимет привязку (`room_gone`), и дверь останется без встречи. Поэтому:
+
+1. **До отката** — в `.env` установки (ядро читает его через `env_file` compose) строка `UNSAVED_ROOM_RETENTION=7 days`.
+   Не дольше `SAVED_ROOM_RETENTION` (по умолчанию тоже `7 days`): иначе ядро не поднимется
+   (`StreamProperties.isRetentionOrderValid`). Переменную подхватывает пересоздание контейнера — тот же
+   `docker compose up -d --no-deps core gateway` отката сразу поднимает прежний образ с ней. Проверить:
+   `docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q core)" | grep
+   '^UNSAVED_ROOM_RETENTION='`. Пока она стоит, неделю живут и прочие несохранённые встречи — только сами записи
+   встреч: чат, вложения и прочее содержимое по-прежнему не дольше суток (`CONTENT_RETENTION`).
+2. **После возврата нового образа** — флаги действующих привязок заново: прежний образ, записывая встречу, их потерял.
+   Из каталога установки (`/opt/ModernStreamingSystem`); ключ службы к ядру (HKDF `service` из `INTERNAL_SECRET`,
+   `docs/deployment.md` → «Ключи из INTERNAL_SECRET») — только в переменной оболочки, на экран и в аргументы
+   процессов он не попадает (команда — без отступа, чтобы `PY` закрывал вставку и при копировании из файла):
+
+```bash
+key=$(python3 -I - <<'PY'
+import base64, hashlib, hmac
+value = next(l.split("=", 1)[1].strip() for l in open(".env") if l.startswith("INTERNAL_SECRET="))
+prk = hmac.new(b"cord-internal-secret", value.strip("\"'").encode(), hashlib.sha256).digest()
+print(base64.urlsafe_b64encode(hmac.new(prk, b"service\x01", hashlib.sha256).digest()).rstrip(b"=").decode())
+PY
+)
+docker compose exec -T postgres psql -U streaming -d streaming -At \
+  -c "SELECT room_id FROM telegram.bindings WHERE revoked_at IS NULL ORDER BY bound_at" |
+while read -r room; do
+  printf 'X-Service-Secret: %s\n' "$key" |
+    curl -sS -o /dev/null -w "$room %{http_code}\n" -X PUT -H @- -H 'Content-Type: application/json' \
+      --data '{"placeLocked":true,"pinned":true}' "http://127.0.0.1:8080/internal/telegram/rooms/$room/flags"
+done
+unset key
+```
+
+   Ответ `204` — флаги на месте; `404` — встречи уже нет (удалена до отката или в нём): привязку снимет первый же вход
+   (`TG_MEETING_GONE`, дверь без встречи), админ создаст новую.
+3. Затем строку `UNSAVED_ROOM_RETENTION` из `.env` убрать; ядро подхватит это при следующей выкатке без встреч (или
+   сразу — `docker compose up -d --no-deps core`, тоже без встреч).
+
+Известное ограничение: служба не сверяет флаги привязанных встреч с ядром сама (при старте) — это шаг 4; до него —
+пункт 2 руками.
 
 ## Проверка
 
