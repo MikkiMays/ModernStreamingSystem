@@ -1,7 +1,7 @@
 # The music publisher is a separate program because the Python client cannot ask for a
 # stereo track: `TrackPublishOptions` has no such field there, the server negotiates one
 # channel, and the room hears every record folded into mono. Go's SDK has it.
-FROM golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81 AS publisher
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS publisher
 WORKDIR /src
 COPY services/publisher/go.mod services/publisher/go.sum ./
 RUN go mod download

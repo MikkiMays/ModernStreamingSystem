@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/livekit/protocol/livekit"
@@ -491,6 +492,41 @@ func outbound(copies int) (webrtc.TrackLocal, sink, error) {
 	return track, opusTrack{track}, nil
 }
 
+// callbacks — что издатель рассказывает службе о связи с комнатой.
+//
+// SDK сам чинит связь (resume, потом restart) и зовёт OnDisconnected, только когда сдался;
+// промежуточные состояния уходят службе, чтобы комната видела «переподключаемся».
+//
+// ЗАЧЕМ ДВА ВЫЗОВА НА ОДНО СОБЫТИЕ. С LiveKit Go SDK 2.20 начало resume объявляется отдельным
+// `OnSignalReconnecting`, а `OnReconnecting` остался только за restart (до 2.20 он звался в обоих
+// случаях). Службе разница не нужна: по `reconnecting` она начинает спрашивать у ядра, не переехала
+// ли встреча на другой узел медиа (`music.py`, `follow`), и узнать об этом должна с первого шага
+// починки, а не после неудачного resume. `OnReconnected` приходит после обоих, как и раньше.
+//
+// Неудачный resume SDK 2.20 сразу продолжает restart'ом и объявляет его тоже, поэтому на одну
+// починку приходило бы два `reconnecting`. Служба слышит одно — как до 2.20: каждое такое событие
+// у неё — запись состояния комнаты.
+func callbacks() *lksdk.RoomCallback {
+	var repairing atomic.Bool
+	reconnecting := func() {
+		if repairing.CompareAndSwap(false, true) {
+			say(event{Event: "reconnecting"})
+		}
+	}
+	return &lksdk.RoomCallback{
+		OnSignalReconnecting: reconnecting,
+		OnReconnecting:       reconnecting,
+		OnReconnected: func() {
+			repairing.Store(false)
+			say(event{Event: "reconnected"})
+		},
+		OnDisconnected: func() {
+			say(event{Event: "closed", Message: "соединение с комнатой потеряно"})
+			os.Exit(0)
+		},
+	}
+}
+
 func main() {
 	// The SDK and pion log every ICE step at info level. Those lines end up in the service
 	// journal, where they bury the ones that matter — and a container journal is a disk this
@@ -519,16 +555,7 @@ func main() {
 		// `audio/red`, и публикация упадёт при привязке кодека.
 		options = append(options, lksdk.WithCodecs([]livekit.Codec{{Mime: "audio/opus"}, {Mime: "audio/red"}}))
 	}
-	room, err := lksdk.ConnectToRoomWithToken(connect.URL, connect.Token, &lksdk.RoomCallback{
-		// SDK сам чинит связь (resume/restart) и зовёт OnDisconnected, только когда сдался;
-		// промежуточные состояния уходят службе, чтобы комната видела «переподключаемся».
-		OnReconnecting: func() { say(event{Event: "reconnecting"}) },
-		OnReconnected:  func() { say(event{Event: "reconnected"}) },
-		OnDisconnected: func() {
-			say(event{Event: "closed", Message: "соединение с комнатой потеряно"})
-			os.Exit(0)
-		},
-	}, options...)
+	room, err := lksdk.ConnectToRoomWithToken(connect.URL, connect.Token, callbacks(), options...)
 	if err != nil {
 		say(event{Event: "closed", Message: err.Error()})
 		os.Exit(1)

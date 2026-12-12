@@ -1,10 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+
+	lksdk "github.com/livekit/server-sdk-go/v2"
+	"github.com/pion/webrtc/v4"
 )
 
 // page собирает страницу Ogg из готовых пакетов — так же, как это делает ffmpeg. Если
@@ -238,5 +244,110 @@ func TestStarvedDecoderIsRestartedThenGivenUp(t *testing.T) {
 	}
 	if fresh.restarts != 0 {
 		t.Fatal("настоящий кадр обнуляет счёт перезапусков")
+	}
+}
+
+// ЗАЧЕМ. Стерео — причина, по которой издатель вообще существует, а объявляется оно в двух местах:
+// `Stereo` при публикации и число каналов в кодеке дорожки. Второе живёт в типах SDK и pion
+// (`LocalTrack`, `TrackLocalStaticRTP`), то есть меняется вместе с ними: при подъёме LiveKit Go SDK
+// дорожка обязана остаться Opus 48 кГц на два канала, а RED — с тем же `111/111`, по которому SFU
+// узнаёт в нём Opus. Ошибка здесь не падает — она звучит: музыка в комнате становится моно.
+func TestOutboundTracksStayStereo(t *testing.T) {
+	cases := []struct {
+		copies int
+		mime   string
+		fmtp   string
+	}{
+		{copies: 0, mime: webrtc.MimeTypeOpus},
+		{copies: 2, mime: "audio/red", fmtp: "111/111"},
+	}
+	for _, c := range cases {
+		track, out, err := outbound(c.copies)
+		if err != nil {
+			t.Fatalf("повторов %d: дорожка не создана: %v", c.copies, err)
+		}
+		if out == nil {
+			t.Fatalf("повторов %d: писать кадры некуда", c.copies)
+		}
+		described, ok := track.(interface {
+			Codec() webrtc.RTPCodecCapability
+		})
+		if !ok {
+			t.Fatalf("повторов %d: дорожка %T не говорит, каким кодеком идёт", c.copies, track)
+		}
+		codec := described.Codec()
+		if codec.MimeType != c.mime || codec.ClockRate != 48000 || codec.Channels != 2 {
+			t.Fatalf("повторов %d: ожидался %s 48000 Гц на 2 канала, получено %s %d Гц на %d",
+				c.copies, c.mime, codec.MimeType, codec.ClockRate, codec.Channels)
+		}
+		if codec.SDPFmtpLine != c.fmtp {
+			t.Fatalf("повторов %d: fmtp %q, ожидался %q", c.copies, codec.SDPFmtpLine, c.fmtp)
+		}
+		if track.Kind() != webrtc.RTPCodecTypeAudio {
+			t.Fatalf("повторов %d: дорожка не звуковая: %v", c.copies, track.Kind())
+		}
+	}
+}
+
+// said перехватывает события издателя (`say`) на время теста и отдаёт их названия по порядку.
+func said(t *testing.T) func() []string {
+	t.Helper()
+	var buffer bytes.Buffer
+	output.Lock()
+	previous := output.writer
+	output.writer = bufio.NewWriter(&buffer)
+	output.Unlock()
+	t.Cleanup(func() {
+		output.Lock()
+		output.writer = previous
+		output.Unlock()
+	})
+	return func() []string {
+		output.Lock()
+		defer output.Unlock()
+		var names []string
+		for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var value event
+			if err := json.Unmarshal([]byte(line), &value); err != nil {
+				t.Fatalf("событие не разобрано: %q: %v", line, err)
+			}
+			names = append(names, value.Event)
+		}
+		return names
+	}
+}
+
+// ЗАЧЕМ. Пока издатель чинит связь, служба раз в две секунды спрашивает у ядра свежий `media/token`
+// (`music.py`, `follow`): встреча могла переехать на другой узел медиа, и музыка идёт за ней. Знак к
+// этому — событие `reconnecting`, и прийти оно должно с первым же шагом починки, а первый шаг у SDK —
+// resume. До LiveKit Go SDK 2.20 о начале resume и restart сообщал один `OnReconnecting`; с 2.20
+// начало resume — отдельный `OnSignalReconnecting`. Если его не слушать, служба узнаёт о поломке
+// только после неудачного resume, а после удачного получает `reconnected` без `reconnecting`:
+// комната не видит «переподключаемся», и переезд музыки за встречей начинается позже.
+//
+// Тест зовёт не свои функции, а те методы комнаты, которыми движок SDK объявляет шаги починки
+// (`engine.go`: `OnResuming`, `OnRestarting`), — он закрепляет поведение на стыке с SDK.
+func TestRepairIsAnnouncedOnceFromItsFirstStep(t *testing.T) {
+	events := said(t)
+	told := callbacks()
+	room := lksdk.NewRoom(told)
+	room.OnResuming()
+	if got := events(); len(got) != 1 || got[0] != "reconnecting" {
+		t.Fatalf("начало resume: служба должна услышать reconnecting, услышала %v", got)
+	}
+	// Resume не удался, SDK перешёл к restart: это та же починка, второго события нет.
+	room.OnRestarting()
+	if got := events(); len(got) != 1 {
+		t.Fatalf("restart после resume — та же починка, а служба услышала %v", got)
+	}
+	told.OnReconnected()
+	// Следующая поломка — сразу restart (SFU попросил полного переподключения).
+	room.OnRestarting()
+	got := events()
+	if len(got) != 3 || got[1] != "reconnected" || got[2] != "reconnecting" {
+		t.Fatalf("после reconnected новая починка объявляется заново, услышано %v", got)
 	}
 }
