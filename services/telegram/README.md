@@ -305,8 +305,12 @@
    Не дольше `SAVED_ROOM_RETENTION` (по умолчанию тоже `7 days`): иначе ядро не поднимется
    (`StreamProperties.isRetentionOrderValid`). Переменную подхватывает пересоздание контейнера — тот же
    `docker compose up -d --no-deps core gateway` отката сразу поднимает прежний образ с ней. Проверить:
-   `docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q core)" | grep
-   '^UNSAVED_ROOM_RETENTION='`. Пока она стоит, неделю живут и прочие несохранённые встречи — только сами записи
+
+   ```bash
+   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q core)" | grep '^UNSAVED_ROOM_RETENTION='
+   ```
+
+   Пока она стоит, неделю живут и прочие несохранённые встречи — только сами записи
    встреч: чат, вложения и прочее содержимое по-прежнему не дольше суток (`CONTENT_RETENTION`).
 2. **После возврата нового образа** — флаги действующих привязок заново: прежний образ, записывая встречу, их потерял.
    Из каталога установки (`/opt/ModernStreamingSystem`); ключ службы к ядру (HKDF `service` из `INTERNAL_SECRET`,
