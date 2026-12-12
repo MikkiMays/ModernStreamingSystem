@@ -1,14 +1,16 @@
-// Package pictures — картинки Telegram у себя (шаг 4а): служба добывает их у Bot API (`getUserProfilePhotos` →
-// `getFile` → файл), проверяет и кладёт в свою базу (store.PutMedia), а браузер берёт их со своего домена по ключу
-// (`internal/api`, `media/<ключ>`). Здесь — добыча: когда спрашивать Telegram, сколько ждать, сколько добыч разом и
-// пауза после неудачи; учёт картинок — в store.
+// Package pictures — картинки Telegram у себя (шаг 4а): служба добывает их у Bot API (фото человека —
+// `getUserProfilePhotos`, беседы — `getChat`, эмодзи темы — `getCustomEmojiStickers`; затем `getFile` → файл),
+// проверяет и кладёт в свою базу (store.PutMedia), а браузер берёт их со своего домена по ключу (`internal/api`,
+// `media/<ключ>`). Здесь — добыча: когда спрашивать Telegram, сколько ждать, сколько добыч разом и пауза после
+// неудачи; учёт картинок — в store.
 //
 // Источник — только Bot API: один доверенный узел, который служба уже зовёт, а `file_unique_id` показывает смену фото
 // без скачивания. Байты — как есть, без перекодирования: вид проверяется по подписи (Sniff), размеры и длина — по
 // пределам, а отдаёт их служба с `nosniff` и своим типом.
 //
-// В журнал — вид картинки (`person`), метод Bot API (`file` — скачивание) и код отказа: ни номеров людей, ни file_id,
-// ни пути файла (в адресе файла — токен бота), ни ключа картинки (адрес с ключом — и есть доступ к ней).
+// В журнал — вид картинки (`person`, `chat`, `emoji`), метод Bot API (`file` — скачивание) и код отказа: ни номеров
+// людей и бесед, ни номеров эмодзи, ни file_id, ни пути файла (в адресе файла — токен бота), ни ключа картинки (адрес
+// с ключом — и есть доступ к ней).
 package pictures
 
 import (
@@ -39,8 +41,16 @@ const (
 	// fetchesAtOnce — больше добыч разом не идёт: встреча, куда входят двадцать человек, не шлёт Telegram двадцать
 	// запросов в одну секунду. Остальные ждут очереди не дольше FetchWait.
 	fetchesAtOnce = 4
-	// failPause — пауза предмета после неудачи: вход за входом не повторяет отказ Telegram или негодный файл.
+	// failPause — пауза человека после неудачи: вход за входом не повторяет отказ Telegram или негодный файл.
 	failPause = 10 * time.Minute
+	// chatFailPause — пауза фото беседы после неудачи: беседу спрашивает каждое открытие Mini App в ней, а отказ
+	// getChat обычно значит, что бота в беседе уже нет.
+	chatFailPause = time.Hour
+	// emojiFailPause — пауза эмодзи после неудачи: негодный эмодзи (видео без миниатюры, не картинка) завтра будет
+	// таким же, а тема без него — цветной кружок с буквой.
+	emojiFailPause = 24 * time.Hour
+	// emojiMax — больше файл эмодзи не скачивают: миниатюра эмодзи — единицы КиБ, а значок темы — кружок в 20 точек.
+	emojiMax = 256 << 10
 	// holdMax — дольше пауза всех добыч после 429 не длится, что бы ни сказал retry_after.
 	holdMax = 5 * time.Minute
 	// pausesMax — больше пауз в памяти нет: память контейнера мала.
@@ -222,9 +232,28 @@ type failure struct {
 
 func (f failure) Error() string { return "картинка: " + f.method + " — " + f.reason }
 
+// failPauseOf — пауза предмета вида kind после неудачи.
+func failPauseOf(kind string) time.Duration {
+	switch kind {
+	case store.MediaChat:
+		return chatFailPause
+	case store.MediaEmoji:
+		return emojiFailPause
+	}
+	return failPause
+}
+
+// rest — предмет item не добывать ещё d.
+func (s *Service) rest(item string, d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.paused.set(item, now.Add(d), now)
+}
+
 // failed — добыча предмета item не удалась (err): в журнал — вид, метод и код отказа или причина словами; пауза
-// предмета failPause. Без паузы и без журнала — остановка службы и пауза всех добыч; 429 — пауза всех (её уже
-// поставил call), а не предмета.
+// предмета по его виду (failPauseOf). Без паузы и без журнала — остановка службы и пауза всех добыч; 429 — пауза всех
+// (её уже поставил call), а не предмета.
 func (s *Service) failed(item, kind string, err error) {
 	if errors.Is(err, errHeld) || s.life.Err() != nil {
 		return
@@ -247,10 +276,7 @@ func (s *Service) failed(item, kind string, err error) {
 		// Сбой сети или учёта: тексты ошибок botapi и store — без адресов, путей, ключей и владельцев.
 		attrs = append(attrs, "error", err.Error())
 	}
-	s.mu.Lock()
-	now := s.now()
-	s.paused.set(item, now.Add(failPause), now)
-	s.mu.Unlock()
+	s.rest(item, failPauseOf(kind))
 	s.log.Warn("картинка не добыта", attrs...)
 }
 
@@ -292,9 +318,9 @@ type telegramFile struct {
 	FilePath string `json:"file_path"`
 }
 
-// file — байты файла fileID: `getFile`, затем скачивание. Названный размер больше MaxPicture — неудача без
-// скачивания; файл длиннее названного (или MaxPicture, если размера нет) — неудача.
-func (s *Service) file(ctx context.Context, fileID string) ([]byte, error) {
+// file — байты файла fileID не длиннее limit: `getFile`, затем скачивание. Названный размер больше limit — неудача
+// без скачивания; файл длиннее названного (или limit, если размера нет) — неудача.
+func (s *Service) file(ctx context.Context, fileID string, limit int64) ([]byte, error) {
 	var got telegramFile
 	if err := s.call(ctx, "getFile", map[string]string{"file_id": fileID}, &got); err != nil {
 		return nil, err
@@ -302,7 +328,6 @@ func (s *Service) file(ctx context.Context, fileID string) ([]byte, error) {
 	if got.FilePath == "" {
 		return nil, failure{"getFile", "нет пути файла"}
 	}
-	limit := int64(MaxPicture)
 	if got.FileSize > limit {
 		return nil, failure{"getFile", "файл больше предела"}
 	}

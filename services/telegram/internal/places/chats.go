@@ -9,6 +9,7 @@ package places
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
@@ -26,8 +27,9 @@ type memberParams struct {
 	UserID int64 `json:"user_id"`
 }
 
-// chatInfo — ответ getChat (ChatFullInfo): только поля, что служба учитывает. Фото — номер файла большого размера
-// (640×640); сам файл не скачивается.
+// chatInfo — ответ getChat (ChatFullInfo): только поля, что служба учитывает. Фото — постоянный номер файла большого
+// размера (640×640): отпечаток, по которому видно, что фото сменилось; сам файл здесь не скачивается — картинку
+// беседы добывает Pictures.
 type chatInfo struct {
 	Type    string `json:"type"`
 	Title   string `json:"title"`
@@ -40,7 +42,7 @@ type chatInfo struct {
 // Joined — бота добавили в беседу или канал (вправе ли добавивший — решил роутер): беседа `active` с правами бота,
 // добавивший — в people, место всей беседы (тема 0) и его дверь на языке добавившего. Повтор события второй двери не
 // ставит; бот вернулся после удаления — место прежнее, дверь новая, пауза двери из прошлой жизни забыта. Канал —
-// только учёт, без места и двери.
+// только учёт, без места и двери. Беседа новая или вернулась — после двери отпечаток её фото (learnPhoto).
 func (s *Service) Joined(ctx context.Context, m *botapi.ChatMemberUpdated) error {
 	stored, known, err := s.st.ChatByID(ctx, m.Chat.ID)
 	if err != nil {
@@ -63,7 +65,32 @@ func (s *Service) Joined(ctx context.Context, m *botapi.ChatMemberUpdated) error
 	if err := s.save(ctx, stored, known, chat); err != nil {
 		return err
 	}
-	return s.settle(ctx, chat, newMember)
+	settled := s.settle(ctx, chat, newMember)
+	if known && stored.Status == store.ChatActive {
+		return settled
+	}
+	return errors.Join(settled, s.learnPhoto(ctx, chat))
+}
+
+// learnPhoto — отпечаток фото беседы chat из Telegram (getChat), только при картинках (Show) и не у канала: бот в
+// беседе впервые или вернулся, а my_chat_member фото не несёт — без отпечатка картинки беседы не было бы до первой
+// смены фото (new_chat_photo), а у вернувшейся остался бы отпечаток прошлой жизни. Зовётся после двери: она важнее,
+// а время обработчика общее. Отказ Telegram — не ошибка события: в журнал вид беседы и код; ошибка — только учёта.
+func (s *Service) learnPhoto(ctx context.Context, chat store.Chat) error {
+	if s.pictures == nil || chat.Type == "channel" {
+		return nil
+	}
+	var info chatInfo
+	if err := s.call(ctx, "getChat", chatParams{ChatID: chat.ID}, &info); err != nil {
+		s.log.Warn("фото беседы не узнано", "chat_type", chat.Type, "code", refusalCode(err))
+		return nil
+	}
+	learned := chat
+	learned.PhotoFileUniqueID = ""
+	if info.Photo != nil {
+		learned.PhotoFileUniqueID = info.Photo.BigFileUniqueID
+	}
+	return s.save(ctx, chat, true, learned)
 }
 
 // Left — бота удалили из беседы или он вышел: беседа `left`, все её места ушедшие. Беседы нет в учёте или она уже
@@ -243,6 +270,8 @@ func (s *Service) migrate(ctx context.Context, from, to int64, allowed bool) err
 	if chat.Status != store.ChatActive {
 		return nil
 	}
+	// Картинка беседы — у нового номера: фото группы переехало с ней (MigrateChat) или пришло из getChat.
+	s.showChat(ctx, chat)
 	return s.settle(ctx, chat, sameBot)
 }
 
@@ -267,7 +296,7 @@ func (s *Service) discover(ctx context.Context, m *botapi.Message) error {
 	if err != nil || !present {
 		return err
 	}
-	if err := s.st.UpsertChat(ctx, chat); err != nil {
+	if err := s.save(ctx, store.Chat{}, false, chat); err != nil {
 		return err
 	}
 	if err := s.topic(ctx, m); err != nil {
@@ -299,7 +328,8 @@ func (s *Service) fetch(ctx context.Context, chatID int64) (store.Chat, bool, er
 }
 
 // save записывает беседу chat, если она изменилась против учтённой stored (known — была в учёте): сообщения беседы
-// идут часто, а меняют её редко. Темы выключили — места тем ушедшие.
+// идут часто, а меняют её редко. Беседа новая или сменилось её фото — спрос картинки беседы (showChat). Темы
+// выключили — места тем ушедшие.
 func (s *Service) save(ctx context.Context, stored store.Chat, known bool, chat store.Chat) error {
 	if known && chat == stored {
 		return nil
@@ -307,10 +337,21 @@ func (s *Service) save(ctx context.Context, stored store.Chat, known bool, chat 
 	if err := s.st.UpsertChat(ctx, chat); err != nil {
 		return err
 	}
+	if !known || chat.PhotoFileUniqueID != stored.PhotoFileUniqueID {
+		s.showChat(ctx, chat)
+	}
 	if known && stored.IsForum && !chat.IsForum {
 		return s.st.MarkTopicPlacesGone(ctx, chat.ID)
 	}
 	return nil
+}
+
+// showChat — спрос картинки беседы chat (Pictures.Chat): добыча — в фоне, событие её не ждёт. Без картинок и у
+// канала (места у него нет) — ничего.
+func (s *Service) showChat(ctx context.Context, chat store.Chat) {
+	if s.pictures != nil && chat.Type != "channel" {
+		s.pictures.Chat(ctx, chat)
+	}
 }
 
 // news — что событие сказало о положении бота в беседе: от этого зависит, ждать ли паузы двери (pause.go).

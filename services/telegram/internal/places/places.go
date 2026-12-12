@@ -41,6 +41,15 @@ type Service struct {
 	paused pauses
 	// posting — замки постановки двери темы по месту (topicDoor).
 	posting placeLocks
+	// pictures — картинки бесед и эмодзи тем (Show); nil — без картинок.
+	pictures Pictures
+}
+
+// Pictures — картинки бесед и эмодзи тем (pictures.Service): учёт мест спрашивает их, когда фото беседы сменилось или
+// у темы свой эмодзи, — добыча идёт в фоне, событие её не ждёт.
+type Pictures interface {
+	Chat(ctx context.Context, chat store.Chat) string
+	Emoji(ctx context.Context, customEmojiID string) string
 }
 
 // New — служба мест: вызовы Bot API через api, учёт — в st. bot — сам бот из getMe: на его имени ссылки дверей, по
@@ -51,6 +60,10 @@ func New(api *botapi.Client, st *store.Store, bot botapi.User, log *slog.Logger)
 	}
 	return &Service{api: api, st: st, bot: bot, log: log, wait: callWait, now: time.Now}
 }
+
+// Show — спрашивать картинки бесед и эмодзи тем у p (nil — без картинок: ни спросов, ни getChat за фото беседы).
+// Зовётся до опроса и API: после него Service не меняется.
+func (s *Service) Show(p Pictures) { s.pictures = p }
 
 // BotUsername — имя бота (`username` из getMe), на котором служба строит ссылки: роутеру — для ссылки «Добавить Cord
 // в беседу», чтобы имя бота было в службе одно.

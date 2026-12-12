@@ -229,12 +229,39 @@ func (f *fakeCore) respond(answer func(c coreCall) (int, string)) {
 	f.answer = answer
 }
 
-// fakePictures — подменные картинки людей (pictures.Service): ключ действующей картинки по номеру человека (нет —
-// пусто); asked — о ком спрашивали.
+// fakePictures — подменные картинки (pictures.Service): ключ действующей картинки по номеру человека, по номеру
+// беседы и по номеру эмодзи (нет — пусто); asked — о ком из людей спрашивали, places — о каких беседах («номер
+// отпечаток») и эмодзи.
 type fakePictures struct {
-	mu    sync.Mutex
-	keys  map[int64]string
-	asked []int64
+	mu     sync.Mutex
+	keys   map[int64]string
+	chats  map[int64]string
+	emoji  map[string]string
+	asked  []int64
+	places []string
+}
+
+func (p *fakePictures) Chat(_ context.Context, chat store.Chat) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.places = append(p.places, "chat "+strconv.FormatInt(chat.ID, 10)+" "+chat.PhotoFileUniqueID)
+	return p.chats[chat.ID]
+}
+
+func (p *fakePictures) Emoji(_ context.Context, customEmojiID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.places = append(p.places, "emoji "+customEmojiID)
+	return p.emoji[customEmojiID]
+}
+
+// placeAsks — о каких беседах и эмодзи спрашивали с прошлого placeAsks.
+func (p *fakePictures) placeAsks() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	asked := p.places
+	p.places = nil
+	return asked
 }
 
 func (p *fakePictures) Person(_ context.Context, userID int64) string {
@@ -284,7 +311,8 @@ func (w *world) later(d time.Duration) { w.elapsed.Add(int64(d)) }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, log: &syncBuffer{}, core: &fakeCore{}, pictures: &fakePictures{keys: map[int64]string{}},
+	w := &world{t: t, log: &syncBuffer{}, core: &fakeCore{}, pictures: &fakePictures{keys: map[int64]string{},
+		chats: map[int64]string{}, emoji: map[string]string{}},
 		tg: &fakeTelegram{roles: map[int64]string{adminID: "administrator", memberID: "member"},
 			refuse: map[string]string{}}}
 	w.address = storetest.Database(t)
@@ -445,7 +473,8 @@ func TestSessionFromDoor(t *testing.T) {
 	want := map[string]any{
 		"session": a.body["session"],
 		"user":    map[string]any{"name": "Анна Смирнова", "language": "ru", "avatar": nil},
-		"place":   map[string]any{"id": w.place.ID, "chatTitle": chatTitle, "topicName": nil, "topic": false},
+		"place": map[string]any{"id": w.place.ID, "chatTitle": chatTitle, "topicName": nil, "topic": false,
+			"picture": nil, "emoji": nil},
 		"role":    "admin",
 		"meeting": nil,
 	}
@@ -483,7 +512,8 @@ func TestSessionFromDoor(t *testing.T) {
 	}
 	_, a = w.open(borisUser, topic.ID)
 	if got := canonical(mustJSON(a.body["place"])); got != canonical(mustJSON(map[string]any{"id": topic.ID,
-		"chatTitle": chatTitle, "topicName": topicName, "topic": true})) || a.body["meeting"] != nil {
+		"chatTitle": chatTitle, "topicName": topicName, "topic": true, "picture": nil, "emoji": nil})) ||
+		a.body["meeting"] != nil {
 		t.Fatalf("тема: %s", a.raw)
 	}
 	// Ядро о сессиях не знает.
@@ -1846,11 +1876,11 @@ func TestSessionTopicFlag(t *testing.T) {
 		want  map[string]any
 	}{
 		{"тема без имени", unnamed.ID, map[string]any{"id": unnamed.ID, "chatTitle": chatTitle, "topicName": nil,
-			"topic": true}},
+			"topic": true, "picture": nil, "emoji": nil}},
 		{"тема с именем", named.ID, map[string]any{"id": named.ID, "chatTitle": chatTitle, "topicName": topicName,
-			"topic": true}},
+			"topic": true, "picture": nil, "emoji": nil}},
 		{"вся беседа", w.place.ID, map[string]any{"id": w.place.ID, "chatTitle": chatTitle, "topicName": nil,
-			"topic": false}},
+			"topic": false, "picture": nil, "emoji": nil}},
 	} {
 		token, a := w.open(borisUser, c.place)
 		if got, want := canonical(mustJSON(a.body["place"])), canonical(mustJSON(c.want)); got != want {
@@ -2185,5 +2215,87 @@ func TestEnterWithoutPictures(t *testing.T) {
 	}
 	if asked := w.pictures.take(); len(asked) != 0 {
 		t.Fatalf("без картинок спросили %v", asked)
+	}
+}
+
+// Ключи картинки беседы и эмодзи тем — по образцу store (22 знака base64url); эмодзи — номера вымышленные.
+const (
+	chatPicture  = "ChatPictureKey00000003"
+	emojiPicture = "EmojiPictureKey0000004"
+	smileEmoji   = "5312536423851630001"
+)
+
+func TestSessionCarriesPlacePictures(t *testing.T) {
+	// Ответ сессии несёт картинку беседы и эмодзи темы со своего домена (`media/<ключ>`) — и у беседы, что была в
+	// учёте до картинок: её спрашивают с отпечатком фото из учёта. Беседа без фото и тема без эмодзи (или без
+	// картинки эмодзи) — null; картинок нет вовсе (Pictures nil) — оба null.
+	w := newWorld(t)
+	chat, _, err := w.st.ChatByID(t.Context(), chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat.PhotoFileUniqueID = "photo-1"
+	if err := w.st.UpsertChat(t.Context(), chat); err != nil {
+		t.Fatal(err)
+	}
+	w.pictures.chats[chatID] = chatPicture
+	w.pictures.emoji[smileEmoji] = emojiPicture
+	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 7, Name: topicName,
+		IconCustomEmojiID: smileEmoji}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 8, Name: "КС"}); err != nil {
+		t.Fatal(err)
+	}
+	withEmoji, plain := mustTopicPlace(t, w, 7), mustTopicPlace(t, w, 8)
+	path := func(key string) string { return "/api/v1/telegram/media/" + key }
+	chatAsk := "chat " + strconv.FormatInt(chatID, 10) + " photo-1"
+	for _, c := range []struct {
+		name, place  string
+		picture, ico any
+		asks         []string
+	}{
+		{"вся беседа", w.place.ID, path(chatPicture), nil, []string{chatAsk}},
+		{"тема с эмодзи", withEmoji.ID, path(chatPicture), path(emojiPicture), []string{chatAsk, "emoji " + smileEmoji}},
+		{"тема без эмодзи", plain.ID, path(chatPicture), nil, []string{chatAsk}},
+	} {
+		token, a := w.open(borisUser, c.place)
+		place := a.body["place"].(map[string]any)
+		if place["picture"] != c.picture || place["emoji"] != c.ico {
+			t.Errorf("%s, app/session: картинка %v, эмодзи %v; ждали %v, %v", c.name, place["picture"],
+				place["emoji"], c.picture, c.ico)
+		}
+		if asks := w.pictures.placeAsks(); !slices.Equal(asks, c.asks) {
+			t.Errorf("%s, app/session: спросили %v, ждали %v", c.name, asks, c.asks)
+		}
+		a = w.request("app/place", token, "", true)
+		place = a.body["place"].(map[string]any)
+		if place["picture"] != c.picture || place["emoji"] != c.ico {
+			t.Errorf("%s, app/place: картинка %v, эмодзи %v", c.name, place["picture"], place["emoji"])
+		}
+		w.pictures.placeAsks()
+	}
+
+	// Картинки эмодзи нет (ещё не добыта) и у беседы нет фото — null.
+	delete(w.pictures.emoji, smileEmoji)
+	delete(w.pictures.chats, chatID)
+	_, a := w.open(borisUser, withEmoji.ID)
+	if place := a.body["place"].(map[string]any); place["picture"] != nil || place["emoji"] != nil ||
+		!strings.Contains(a.raw, `"picture":null`) || !strings.Contains(a.raw, `"emoji":null`) {
+		t.Fatalf("без картинок: %s", a.raw)
+	}
+
+	// Картинок нет вовсе — оба null, и их не спрашивают.
+	b := *w.api.backend.Load()
+	b.Pictures = nil
+	w.api.Attach(&b)
+	w.pictures.placeAsks()
+	_, a = w.open(borisUser, withEmoji.ID)
+	if place := a.body["place"].(map[string]any); place["picture"] != nil || place["emoji"] != nil ||
+		place["topicName"] != topicName {
+		t.Fatalf("Pictures nil: %s", a.raw)
+	}
+	if asks := w.pictures.placeAsks(); len(asks) != 0 {
+		t.Fatalf("Pictures nil, а спросили %v", asks)
 	}
 }

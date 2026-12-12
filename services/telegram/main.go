@@ -166,8 +166,8 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Спросы getChatMember — в бюджете на беседу и на службу (SEC-007): поток не-участников не доводит бота до 429.
 	members := webapp.NewMemberships(api, time.Now)
 	members.Limit(httpapi.AskBudget())
-	// Картинки из Telegram — тоже сразу с базой: аватарки в ответах Mini App и во встрече. Run чистит заменённые и
-	// держит фоновые добычи до остановки службы.
+	// Картинки из Telegram — тоже сразу с базой: аватарки в ответах Mini App и во встрече, фото бесед и эмодзи тем.
+	// Run чистит заменённые и держит фоновые добычи до остановки службы.
 	pics := pictures.New(api, s, time.Now, slog.Default())
 	background.Go(func() { pics.Run(ctx) })
 	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics}
@@ -185,6 +185,8 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Набор эмодзи — тоже рядом с опросом: без него кнопки просто без иконки.
 	background.Go(func() { stock(ctx, api, s, cfg.OwnerID, me.Username, profileRetry) })
 	placeService := places.New(api, s, me, slog.Default())
+	// Учёт мест спрашивает картинку беседы (сменилось фото) и эмодзи темы — их добыча идёт в фоне той же службой.
+	placeService.Show(pics)
 	// API Mini App правит дверь места, когда встречу создали или её больше нет; членство (и его кэш) — прежнее.
 	withDoors := backend
 	withDoors.Doors = placeService

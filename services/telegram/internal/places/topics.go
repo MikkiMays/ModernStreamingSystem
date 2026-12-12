@@ -32,7 +32,7 @@ func (s *Service) topic(ctx context.Context, m *botapi.Message) error {
 	switch {
 	case m.ForumTopicCreated != nil:
 		c := m.ForumTopicCreated
-		return s.st.UpsertTopic(ctx, store.Topic{ChatID: m.Chat.ID, ThreadID: thread, Name: c.Name,
+		return s.upsertTopic(ctx, store.Topic{ChatID: m.Chat.ID, ThreadID: thread, Name: c.Name,
 			IconColor: c.IconColor, IconCustomEmojiID: c.IconCustomEmojiID})
 	case m.ForumTopicEdited != nil:
 		return s.edit(ctx, m.Chat.ID, thread, m.ForumTopicEdited)
@@ -59,7 +59,7 @@ func (s *Service) edit(ctx context.Context, chatID, thread int64, e *botapi.Foru
 	if e.IconCustomEmojiID != nil {
 		t.IconCustomEmojiID = *e.IconCustomEmojiID
 	}
-	return s.st.UpsertTopic(ctx, t)
+	return s.upsertTopic(ctx, t)
 }
 
 // learn — тема (chatID, thread) по сообщению о её создании c, что пришло в ответе обычного сообщения темы. Учитывает
@@ -85,5 +85,17 @@ func (s *Service) learn(ctx context.Context, chatID, thread int64, c *botapi.For
 	if t.IconCustomEmojiID == "" {
 		t.IconCustomEmojiID = c.IconCustomEmojiID
 	}
-	return s.st.UpsertTopic(ctx, t)
+	return s.upsertTopic(ctx, t)
+}
+
+// upsertTopic записывает тему t (store.UpsertTopic); у неё свой эмодзи — спрос его картинки (Pictures.Emoji): добыча
+// — в фоне, а есть картинка — без Telegram.
+func (s *Service) upsertTopic(ctx context.Context, t store.Topic) error {
+	if err := s.st.UpsertTopic(ctx, t); err != nil {
+		return err
+	}
+	if s.pictures != nil && t.IconCustomEmojiID != "" {
+		s.pictures.Emoji(ctx, t.IconCustomEmojiID)
+	}
+	return nil
 }

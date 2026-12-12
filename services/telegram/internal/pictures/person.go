@@ -45,9 +45,7 @@ func personItem(userID int64) string { return store.MediaPerson + ":" + strconv.
 func (s *Service) Person(ctx context.Context, userID int64) string {
 	mark, checked, known, err := s.st.PersonPicture(ctx, userID)
 	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Warn("картинка: учёт не ответил", "kind", store.MediaPerson, "error", err.Error())
-		}
+		s.unanswered(ctx, store.MediaPerson, err)
 		return ""
 	}
 	if !known || strings.HasPrefix(mark.Stamp, ownStamp) {
@@ -94,7 +92,7 @@ func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.Medi
 		s.checkedPerson(ctx, userID)
 		return mark.Key, nil
 	}
-	data, err := s.file(ctx, size.FileID)
+	data, err := s.file(ctx, size.FileID, MaxPicture)
 	if err != nil {
 		return "", err
 	}

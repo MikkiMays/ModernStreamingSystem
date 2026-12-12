@@ -308,3 +308,32 @@ func TestTopicMessageTextNotStored(t *testing.T) {
 		t.Fatalf("текст сообщений в базе: %v", hits)
 	}
 }
+
+func TestTopicEmojiAsksPicture(t *testing.T) {
+	// Тему создали с эмодзи, эмодзи сменили, тему узнали по ответу — спрос картинки эмодзи; эмодзи сняли или его нет
+	// — спроса нет.
+	tg := newTelegram(t)
+	tg.forumWithDoor()
+	pictures := tg.pictures()
+	wantEmoji := func(what string, want ...string) {
+		t.Helper()
+		if _, emoji := pictures.take(); !slices.Equal(emoji, want) {
+			t.Fatalf("%s: спросили эмодзи %v, ждали %v", what, emoji, want)
+		}
+	}
+	tg.observe(created(groupID, 7, topicName, topicColor, topicEmoji))
+	wantEmoji("тема с эмодзи", topicEmoji)
+	tg.observe(created(groupID, 8, "КС", topicColor, ""))
+	wantEmoji("тема без эмодзи")
+	icon := topicEmoji2
+	tg.observe(edited(7, "", &icon))
+	wantEmoji("эмодзи сменили", topicEmoji2)
+	removed := ""
+	tg.observe(edited(7, "", &removed))
+	wantEmoji("эмодзи сняли")
+	tg.observe(reply(12, "текст", "Старая", topicColor, topicEmoji))
+	wantEmoji("тема по ответу", topicEmoji)
+	tg.observe(reply(12, "ещё текст", "Старая", topicColor, topicEmoji))
+	wantEmoji("имя уже известно")
+	tg.wantCalls("эмодзи тем — без вызовов Bot API")
+}

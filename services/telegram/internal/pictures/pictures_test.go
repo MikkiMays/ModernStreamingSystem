@@ -2,6 +2,7 @@ package pictures
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -107,26 +108,33 @@ func filePath(unique string, side int) string {
 // call — вызов подменного Telegram: метод (у скачивания — `file`) и тело (у скачивания — путь файла).
 type call struct{ method, body string }
 
-// telegram — подменный Bot API: фото людей (по размерам), getFile, сами файлы. refuse — отказ метода (JSON с
-// error_code); gate — getUserProfilePhotos ждёт, пока его закроют; delay — getUserProfilePhotos отвечает через
-// столько; declared — file_size в ответе getFile по file_id (меньше нуля — поля нет; иначе — длина файла).
+// firstCalls — первые вызовы добыч (человека, беседы, эмодзи): их держат gate и delay и считают asking и most.
+var firstCalls = map[string]bool{"getUserProfilePhotos": true, "getChat": true, "getCustomEmojiStickers": true}
+
+// telegram — подменный Bot API: фото людей и бесед (по размерам), стикеры эмодзи, getFile, сами файлы. refuse —
+// отказ метода (JSON с error_code); gate — первый вызов добычи (firstCalls) ждёт, пока его закроют; delay — он
+// отвечает через столько; declared — file_size в ответе getFile по file_id (меньше нуля — поля нет; иначе — длина
+// файла).
 type telegram struct {
 	mu       sync.Mutex
 	calls    []call
 	people   map[int64]string // номер → основа file_unique_id его фото; нет — фото нет
+	chats    map[int64]string // номер беседы → основа её фото; нет — фото нет
+	stickers map[string]map[string]any
 	sides    map[string][]int // основа → размеры фото
 	files    map[string][]byte
 	declared map[string]int64
 	refuse   map[string]string
 	gate     chan struct{}
 	delay    time.Duration
-	// asking — сколько getUserProfilePhotos сейчас ждут ответа, most — сколько ждали разом.
+	// asking — сколько первых вызовов добыч сейчас ждут ответа, most — сколько ждали разом.
 	asking, most int
 }
 
 func newTelegram() *telegram {
-	return &telegram{people: map[int64]string{}, sides: map[string][]int{}, files: map[string][]byte{},
-		declared: map[string]int64{}, refuse: map[string]string{}}
+	return &telegram{people: map[int64]string{}, chats: map[int64]string{}, stickers: map[string]map[string]any{},
+		sides: map[string][]int{}, files: map[string][]byte{}, declared: map[string]int64{},
+		refuse: map[string]string{}}
 }
 
 // photo — у человека фото unique в размерах sides (квадратных); файлы — JPEG с узором shade.
@@ -159,6 +167,52 @@ func (f *telegram) noPhoto(user int64) {
 	delete(f.people, user)
 }
 
+// chatPhoto — у беседы фото unique: малый (160) и большой (640) размеры, JPEG с узором shade.
+func (f *telegram) chatPhoto(t testing.TB, chat int64, unique string, shade uint8) {
+	t.Helper()
+	small, big := picture(t, 160, shade), picture(t, 640, shade)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.chats[chat] = unique
+	f.sides[unique] = []int{160, 640}
+	f.files[filePath(unique, 160)] = small
+	f.files[filePath(unique, 640)] = big
+}
+
+// noChatPhoto — фото у беседы больше нет.
+func (f *telegram) noChatPhoto(chat int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.chats, chat)
+}
+
+// Виды стикеров эмодзи у подменного Telegram.
+const (
+	static   = "static"
+	animated = "animated"
+	video    = "video"
+)
+
+// sticker — эмодзи id у подменного Telegram: стикер вида kind с файлом data (основа его file_id — base) и миниатюрой
+// thumb (nil — без неё; основа — base+"t").
+func (f *telegram) sticker(id, base, kind string, data, thumb []byte) {
+	s := map[string]any{"file_id": fileID(base, 100), "file_unique_id": stampOf(base, 100), "type": "custom_emoji",
+		"width": 100, "height": 100, "is_animated": kind == animated, "is_video": kind == video, "emoji": "🙂",
+		"custom_emoji_id": id, "set_name": "fake_by_bot", "file_size": len(data)}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sides[base] = []int{100}
+	f.files[filePath(base, 100)] = data
+	if thumb != nil {
+		t := base + "t"
+		s["thumbnail"] = map[string]any{"file_id": fileID(t, 100), "file_unique_id": stampOf(t, 100), "width": 100,
+			"height": 100, "file_size": len(thumb)}
+		f.sides[t] = []int{100}
+		f.files[filePath(t, 100)] = thumb
+	}
+	f.stickers[id] = s
+}
+
 func (f *telegram) set(apply func(f *telegram)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -183,12 +237,12 @@ func (f *telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, call{method, string(raw)})
 	refusal, gate, delay := f.refuse[method], f.gate, f.delay
-	if method == "getUserProfilePhotos" {
+	if firstCalls[method] {
 		f.asking++
 		f.most = max(f.most, f.asking)
 	}
 	f.mu.Unlock()
-	if method == "getUserProfilePhotos" {
+	if firstCalls[method] {
 		defer func() {
 			f.mu.Lock()
 			f.asking--
@@ -238,6 +292,33 @@ func (f *telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		answer, _ := json.Marshal(map[string]any{"ok": true, "result": map[string]any{"total_count": 3,
 			"photos": [][]map[string]any{sizes}}})
+		_, _ = w.Write(answer)
+	case "getChat":
+		var params struct {
+			ChatID int64 `json:"chat_id"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		result := map[string]any{"id": params.ChatID, "type": "supergroup", "title": "Беседа", "accent_color_id": 1,
+			"max_reaction_count": 11, "accepted_gift_types": map[string]any{"unlimited_gifts": false}}
+		if unique, ok := f.chats[params.ChatID]; ok {
+			result["photo"] = map[string]any{"small_file_id": fileID(unique, 160),
+				"small_file_unique_id": stampOf(unique, 160), "big_file_id": fileID(unique, 640),
+				"big_file_unique_id": stampOf(unique, 640)}
+		}
+		answer, _ := json.Marshal(map[string]any{"ok": true, "result": result})
+		_, _ = w.Write(answer)
+	case "getCustomEmojiStickers":
+		var params struct {
+			IDs []string `json:"custom_emoji_ids"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		found := []map[string]any{}
+		for _, id := range params.IDs {
+			if s, ok := f.stickers[id]; ok {
+				found = append(found, s)
+			}
+		}
+		answer, _ := json.Marshal(map[string]any{"ok": true, "result": found})
 		_, _ = w.Write(answer)
 	case "getFile":
 		var params struct {
@@ -391,12 +472,33 @@ func (r *rig) settle() {
 // current — действующая картинка человека в учёте.
 func (r *rig) current(user int64) store.MediaMark {
 	r.t.Helper()
-	ref := strconv.FormatInt(user, 10)
-	marks, err := r.st.CurrentMedia(r.t.Context(), store.MediaPerson, []string{ref})
+	return r.currentOf(store.MediaPerson, strconv.FormatInt(user, 10))
+}
+
+// currentOf — действующая картинка вида kind владельца ref в учёте.
+func (r *rig) currentOf(kind, ref string) store.MediaMark {
+	r.t.Helper()
+	marks, err := r.st.CurrentMedia(r.t.Context(), kind, []string{ref})
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	return marks[ref]
+}
+
+// rows — сколько картинок (действующих и заменённых) вида kind у владельца ref.
+func (r *rig) rows(kind, ref string) int {
+	r.t.Helper()
+	conn, err := pgx.Connect(r.t.Context(), r.address)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	var n int
+	if err := conn.QueryRow(r.t.Context(), "SELECT count(*) FROM telegram.media WHERE kind = $1 AND ref = $2", kind,
+		ref).Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
 }
 
 // checked — когда фото человека сверяли с Telegram (нулевое — не сверяли).
@@ -427,6 +529,9 @@ func TestValues(t *testing.T) {
 	if fetchesAtOnce != 4 || failPause != 10*time.Minute || holdMax != 5*time.Minute || pausesMax != 4096 ||
 		pruneEvery != time.Hour {
 		t.Fatalf("значения: %d %s %s %d %s", fetchesAtOnce, failPause, holdMax, pausesMax, pruneEvery)
+	}
+	if chatFailPause != time.Hour || emojiFailPause != 24*time.Hour || emojiMax != 256<<10 {
+		t.Fatalf("значения: %s %s %d", chatFailPause, emojiFailPause, emojiMax)
 	}
 }
 
@@ -1070,5 +1175,449 @@ func TestPausesAreBounded(t *testing.T) {
 	p.set("newer", later.Add(time.Hour), later)
 	if len(p.until) > pausesMax/2+3 {
 		t.Fatalf("пауз %d — истёкшие не ушли", len(p.until))
+	}
+}
+
+// Беседы тестов: номера супергрупп (больше 32 бит) — в журнал не попадают.
+const (
+	groupChat int64 = -1009000000001
+	otherChat int64 = -1009000000002
+)
+
+// chatOf — беседа учёта мест с отпечатком фото stamp (store.Chat.PhotoFileUniqueID; пусто — фото нет).
+func chatOf(id int64, stamp string) store.Chat {
+	return store.Chat{ID: id, Type: "supergroup", Title: "Беседа", Status: store.ChatActive, PhotoFileUniqueID: stamp}
+}
+
+// chatRef — владелец картинки беседы в учёте: её номер текстом.
+func chatRef(id int64) string { return strconv.FormatInt(id, 10) }
+
+// webpOf — байты WebP: заголовок `RIFF….WEBP` и узор shade длиной n.
+func webpOf(n int, shade byte) []byte {
+	data := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), make([]byte, n)...)
+	for i := 16; i < len(data); i++ {
+		data[i] = byte(i) ^ shade
+	}
+	return data
+}
+
+// tgsOf — байты анимированного стикера `.tgs`: Lottie JSON в gzip.
+func tgsOf(t testing.TB) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	zip := gzip.NewWriter(&out)
+	if _, err := zip.Write([]byte(`{"v":"5.5.2","fr":60,"ip":0,"op":60,"w":512,"h":512,"layers":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// quick — f вернулось быстро: Chat и Emoji не ждут Telegram никогда (запас широкий — тесты идут и с -race).
+func quick(t *testing.T, what string, f func() string) string {
+	t.Helper()
+	started := time.Now()
+	got := f()
+	if waited := time.Since(started); waited > 2*time.Second {
+		t.Fatalf("%s ждал %s", what, waited)
+	}
+	return got
+}
+
+func TestChatPictureFetch(t *testing.T) {
+	// Фото беседы, которого нет в учёте: Chat отвечает пусто сразу, не дожидаясь Telegram, а в фоне — getChat, getFile
+	// малого размера (160) и сам файл; картинка ложится строкой `chat` с отпечатком из учёта мест.
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	gate := make(chan struct{})
+	r.tg.set(func(f *telegram) { f.gate = gate })
+	chat := chatOf(groupChat, stampOf("AgADchat1", 640))
+	if got := quick(t, "Chat", func() string { return r.svc.Chat(t.Context(), chat) }); got != "" {
+		t.Fatalf("до добычи: %q", got)
+	}
+	close(gate)
+	r.settle()
+	calls := r.tg.take()
+	if got := strings.Join(methods(calls), " "); got != "getChat getFile file" {
+		t.Fatalf("вызовы %s", got)
+	}
+	if want := `{"chat_id":` + strconv.FormatInt(groupChat, 10) + `}`; calls[0].body != want {
+		t.Fatalf("getChat %s, ждали %s", calls[0].body, want)
+	}
+	if want := `{"file_id":"` + fileID("AgADchat1", 160) + `"}`; calls[1].body != want {
+		t.Fatalf("getFile %s, ждали %s", calls[1].body, want)
+	}
+	if calls[2].body != filePath("AgADchat1", 160) {
+		t.Fatalf("скачан %s", calls[2].body)
+	}
+	mark := r.currentOf(store.MediaChat, chatRef(groupChat))
+	if !keyShape.MatchString(mark.Key) || mark.Stamp != chat.PhotoFileUniqueID {
+		t.Fatalf("в учёте %+v, ждали отпечаток %s", mark, chat.PhotoFileUniqueID)
+	}
+	contentType, data, found := r.served(mark.Key)
+	if !found || contentType != "image/jpeg" || !bytes.Equal(data, picture(t, 160, 5)) {
+		t.Fatalf("отдаётся %v %q, %d байт", found, contentType, len(data))
+	}
+	if got := r.svc.Chat(t.Context(), chat); got != mark.Key {
+		t.Fatalf("после добычи: %q, ждали %q", got, mark.Key)
+	}
+}
+
+func TestChatPictureUnchangedNoCalls(t *testing.T) {
+	// Отпечаток тот же — ключ из учёта, Telegram не спрашивается: ни сразу, ни через месяц, ни у новой службы.
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	chat := chatOf(groupChat, stampOf("AgADchat1", 640))
+	r.svc.Chat(t.Context(), chat)
+	r.settle()
+	key := r.currentOf(store.MediaChat, chatRef(groupChat)).Key
+	r.tg.take()
+	r.later(30 * 24 * time.Hour)
+	for _, svc := range []*Service{r.svc, r.start()} {
+		if got := svc.Chat(t.Context(), chat); got != key || key == "" {
+			t.Fatalf("тот же отпечаток: %q, ждали %q", got, key)
+		}
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("тот же отпечаток — без Telegram, а вызовы %v", methods(calls))
+	}
+}
+
+func TestChatPhotoDeleted(t *testing.T) {
+	// Фото сняли (delete_chat_photo — отпечаток пуст): действующая снимается без Telegram, ответ пуст, а по прежнему
+	// ключу картинка ещё отдаётся.
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	r.svc.Chat(t.Context(), chatOf(groupChat, stampOf("AgADchat1", 640)))
+	r.settle()
+	old := r.currentOf(store.MediaChat, chatRef(groupChat)).Key
+	r.tg.take()
+	if got := r.svc.Chat(t.Context(), chatOf(groupChat, "")); got != "" {
+		t.Fatalf("фото сняли: %q", got)
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("фото сняли — без Telegram, а вызовы %v", methods(calls))
+	}
+	if mark := r.currentOf(store.MediaChat, chatRef(groupChat)); mark != (store.MediaMark{}) {
+		t.Fatalf("действующая осталась: %+v", mark)
+	}
+	if _, _, found := r.served(old); !found {
+		t.Fatal("снятая не отдаётся по своему ключу")
+	}
+
+	// Учёт мест помнит фото, а Telegram его уже не показывает: действующая снимается, и тот же отпечаток час не
+	// добывается — спрос за спросом не зовёт getChat.
+	r.tg.chatPhoto(t, otherChat, "AgADchat2", 6)
+	stale := chatOf(otherChat, stampOf("AgADchat2", 640))
+	r.svc.Chat(t.Context(), stale)
+	r.settle()
+	r.tg.noChatPhoto(otherChat)
+	r.tg.take()
+	stale.PhotoFileUniqueID = stampOf("AgADchat3", 640)
+	r.svc.Chat(t.Context(), stale)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat" {
+		t.Fatalf("фото нет у Telegram: вызовы %s", got)
+	}
+	if mark := r.currentOf(store.MediaChat, chatRef(otherChat)); mark != (store.MediaMark{}) {
+		t.Fatalf("фото нет у Telegram, а действующая %+v", mark)
+	}
+	r.later(chatFailPause - time.Second)
+	if got := r.svc.Chat(t.Context(), stale); got != "" {
+		t.Fatalf("в паузе: %q", got)
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("в паузе вызовы %v", methods(calls))
+	}
+}
+
+func TestChatPhotoChangedKeepsOld(t *testing.T) {
+	// Фото сменили: сразу — прежний ключ (Telegram отвечает не сразу, Chat его не ждёт), после добычи — новый; прежний
+	// ещё отдаётся.
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	r.svc.Chat(t.Context(), chatOf(groupChat, stampOf("AgADchat1", 640)))
+	r.settle()
+	first := r.currentOf(store.MediaChat, chatRef(groupChat)).Key
+	r.tg.take()
+
+	r.tg.chatPhoto(t, groupChat, "AgADchat2", 7)
+	gate := make(chan struct{})
+	r.tg.set(func(f *telegram) { f.gate = gate })
+	changed := chatOf(groupChat, stampOf("AgADchat2", 640))
+	if got := quick(t, "Chat", func() string { return r.svc.Chat(t.Context(), changed) }); got != first {
+		t.Fatalf("до добычи: %q, ждали прежний %q", got, first)
+	}
+	close(gate)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat getFile file" {
+		t.Fatalf("вызовы %s", got)
+	}
+	second := r.svc.Chat(t.Context(), changed)
+	if second == first || !keyShape.MatchString(second) {
+		t.Fatalf("после добычи: %q (прежний %q)", second, first)
+	}
+	if mark := r.currentOf(store.MediaChat, chatRef(groupChat)); mark.Key != second ||
+		mark.Stamp != changed.PhotoFileUniqueID {
+		t.Fatalf("в учёте %+v", mark)
+	}
+	if _, data, found := r.served(first); !found || !bytes.Equal(data, picture(t, 160, 5)) {
+		t.Fatal("прежняя больше не отдаётся")
+	}
+	if _, data, found := r.served(second); !found || !bytes.Equal(data, picture(t, 160, 7)) {
+		t.Fatal("новая не отдаётся")
+	}
+}
+
+func TestChatFetchFailurePauses(t *testing.T) {
+	// Telegram отказал (бота удалили — 403): час этот отпечаток не добывают, потом — снова. В журнале — вид картинки,
+	// метод и код; ни номера беседы, ни отпечатка, ни file_id, ни токена.
+	r := newRig(t)
+	r.tg.chatPhoto(t, groupChat, "AgADchat1", 5)
+	r.tg.set(func(f *telegram) {
+		f.refuse["getChat"] = `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the ` +
+			`supergroup chat ` + strconv.FormatInt(groupChat, 10) + `"}`
+	})
+	chat := chatOf(groupChat, stampOf("AgADchat1", 640))
+	if got := r.svc.Chat(t.Context(), chat); got != "" {
+		t.Fatalf("отказ: %q", got)
+	}
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat" {
+		t.Fatalf("отказ: вызовы %s", got)
+	}
+	r.later(chatFailPause - time.Second)
+	if got := r.svc.Chat(t.Context(), chat); got != "" {
+		t.Fatalf("в паузе: %q", got)
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("в паузе вызовы %v", methods(calls))
+	}
+	r.tg.set(func(f *telegram) { delete(f.refuse, "getChat") })
+	r.later(time.Second)
+	r.svc.Chat(t.Context(), chat)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getChat getFile file" {
+		t.Fatalf("после паузы: вызовы %s", got)
+	}
+	key := r.currentOf(store.MediaChat, chatRef(groupChat)).Key
+	if !keyShape.MatchString(key) {
+		t.Fatalf("после паузы картинки нет: %q", key)
+	}
+
+	log := r.log.String()
+	for _, want := range []string{`"kind":"chat"`, `"method":"getChat"`, `"code":403`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("в журнале нет %s:\n%s", want, log)
+		}
+	}
+	for _, secret := range []string{token, "TEST-token", strconv.FormatInt(-groupChat, 10), "AgADchat1", "photos/",
+		key} {
+		if strings.Contains(log, secret) {
+			t.Errorf("в журнале %q:\n%s", secret, log)
+		}
+	}
+}
+
+// Эмодзи тем: номера вымышленные.
+const (
+	smile = "5312536423851630001"
+	heart = "5312536423851630002"
+	party = "5312536423851630003"
+)
+
+func TestEmojiStatic(t *testing.T) {
+	// Статичный эмодзи (WebP): Emoji отвечает пусто сразу, в фоне — getCustomEmojiStickers, getFile самого стикера и
+	// файл; картинка ложится строкой `emoji` с типом WebP и отпечатком стикера. Дальше — ключ без Telegram, и через
+	// месяц тоже: эмодзи не меняется.
+	r := newRig(t)
+	r.tg.sticker(smile, "AgADsmile", static, webpOf(2000, 1), nil)
+	if got := quick(t, "Emoji", func() string { return r.svc.Emoji(t.Context(), smile) }); got != "" {
+		t.Fatalf("до добычи: %q", got)
+	}
+	r.settle()
+	calls := r.tg.take()
+	if got := strings.Join(methods(calls), " "); got != "getCustomEmojiStickers getFile file" {
+		t.Fatalf("вызовы %s", got)
+	}
+	if want := `{"custom_emoji_ids":["` + smile + `"]}`; calls[0].body != want {
+		t.Fatalf("getCustomEmojiStickers %s, ждали %s", calls[0].body, want)
+	}
+	if want := `{"file_id":"` + fileID("AgADsmile", 100) + `"}`; calls[1].body != want {
+		t.Fatalf("getFile %s, ждали %s", calls[1].body, want)
+	}
+	mark := r.currentOf(store.MediaEmoji, smile)
+	if !keyShape.MatchString(mark.Key) || mark.Stamp != stampOf("AgADsmile", 100) {
+		t.Fatalf("в учёте %+v", mark)
+	}
+	if contentType, data, found := r.served(mark.Key); !found || contentType != "image/webp" ||
+		!bytes.Equal(data, webpOf(2000, 1)) {
+		t.Fatalf("отдаётся %v %q, %d байт", found, contentType, len(data))
+	}
+	r.later(30 * 24 * time.Hour)
+	if got := r.svc.Emoji(t.Context(), smile); got != mark.Key {
+		t.Fatalf("через месяц: %q, ждали %q", got, mark.Key)
+	}
+	if got := r.svc.Emoji(t.Context(), ""); got != "" {
+		t.Fatalf("без эмодзи: %q", got)
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("есть картинка — без Telegram, а вызовы %v", methods(calls))
+	}
+}
+
+func TestEmojiAnimatedUsesThumbnail(t *testing.T) {
+	// Анимированный (.tgs) и видео (.webm) эмодзи — берётся миниатюра (WebP или JPEG), а не сам стикер.
+	r := newRig(t)
+	r.tg.sticker(heart, "AgADheart", animated, tgsOf(t), webpOf(1500, 2))
+	r.tg.sticker(party, "AgADparty", video, []byte("\x1aE\xdf\xa3webm"), jpegOf(t, 100, 100))
+	for _, c := range []struct {
+		id, base, contentType string
+		data                  []byte
+	}{
+		{heart, "AgADheart", "image/webp", webpOf(1500, 2)},
+		{party, "AgADparty", "image/jpeg", jpegOf(t, 100, 100)},
+	} {
+		r.svc.Emoji(t.Context(), c.id)
+		r.settle()
+		calls := r.tg.take()
+		if got := strings.Join(methods(calls), " "); got != "getCustomEmojiStickers getFile file" {
+			t.Fatalf("%s: вызовы %s", c.contentType, got)
+		}
+		if want := `{"file_id":"` + fileID(c.base+"t", 100) + `"}`; calls[1].body != want {
+			t.Fatalf("%s: getFile %s, ждали миниатюру %s", c.contentType, calls[1].body, want)
+		}
+		mark := r.currentOf(store.MediaEmoji, c.id)
+		contentType, data, found := r.served(mark.Key)
+		if !found || contentType != c.contentType || !bytes.Equal(data, c.data) ||
+			mark.Stamp != stampOf(c.base+"t", 100) {
+			t.Fatalf("%s: в учёте %+v, отдаётся %v %q", c.contentType, mark, found, contentType)
+		}
+		if got := r.svc.Emoji(t.Context(), c.id); got != mark.Key {
+			t.Fatalf("%s: после добычи %q", c.contentType, got)
+		}
+	}
+}
+
+func TestEmojiVideoWithoutThumbnail(t *testing.T) {
+	// Видео-эмодзи без миниатюры — картинки нет (тема рисуется цветным кружком), и сутки его не добывают. В журнале —
+	// вид и метод, без номера эмодзи.
+	r := newRig(t)
+	r.tg.sticker(party, "AgADparty", video, []byte("\x1aE\xdf\xa3webm"), nil)
+	if got := r.svc.Emoji(t.Context(), party); got != "" {
+		t.Fatalf("без миниатюры: %q", got)
+	}
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getCustomEmojiStickers" {
+		t.Fatalf("без миниатюры: вызовы %s", got)
+	}
+	if mark := r.currentOf(store.MediaEmoji, party); mark != (store.MediaMark{}) {
+		t.Fatalf("в учёте %+v", mark)
+	}
+	r.later(emojiFailPause - time.Second)
+	if got := r.svc.Emoji(t.Context(), party); got != "" {
+		t.Fatalf("в паузе: %q", got)
+	}
+	r.settle()
+	if calls := r.tg.take(); len(calls) != 0 {
+		t.Fatalf("в паузе вызовы %v", methods(calls))
+	}
+	r.later(time.Second)
+	r.svc.Emoji(t.Context(), party)
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getCustomEmojiStickers" {
+		t.Fatalf("после суток: вызовы %s", got)
+	}
+	log := r.log.String()
+	for _, want := range []string{`"kind":"emoji"`, `"method":"getCustomEmojiStickers"`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("в журнале нет %s:\n%s", want, log)
+		}
+	}
+	for _, secret := range []string{party, "AgADparty", token} {
+		if strings.Contains(log, secret) {
+			t.Errorf("в журнале %q:\n%s", secret, log)
+		}
+	}
+}
+
+func TestEmojiSharedAcrossTopics(t *testing.T) {
+	// Один эмодзи у многих тем: спросы, пока идёт добыча, ждут её же — одна добыча и одна строка в учёте.
+	r := newRig(t)
+	r.tg.sticker(smile, "AgADsmile", static, webpOf(2000, 1), nil)
+	gate := make(chan struct{})
+	r.tg.set(func(f *telegram) { f.gate = gate })
+	for range 5 {
+		if got := quick(t, "Emoji", func() string { return r.svc.Emoji(t.Context(), smile) }); got != "" {
+			t.Fatalf("до добычи: %q", got)
+		}
+	}
+	close(gate)
+	r.settle()
+	key := r.svc.Emoji(t.Context(), smile)
+	if !keyShape.MatchString(key) || r.svc.Emoji(t.Context(), smile) != key {
+		t.Fatalf("ключ %q", key)
+	}
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getCustomEmojiStickers getFile file" {
+		t.Fatalf("вызовы %s — ждали одну добычу", got)
+	}
+	if n := r.rows(store.MediaEmoji, smile); n != 1 {
+		t.Fatalf("строк эмодзи %d, ждали одну", n)
+	}
+}
+
+func TestEmojiOddBytes(t *testing.T) {
+	// Telegram назвал стикер статичным, а байты — `.tgs`, GIF или документ; файл больше 256 КиБ; эмодзи не нашёлся —
+	// картинки нет, сутки этот эмодзи не добывают.
+	r := newRig(t)
+	for i, c := range []struct {
+		name, calls string
+		data        []byte
+		declared    int64
+	}{
+		{"tgs", "getCustomEmojiStickers getFile file", tgsOf(t), 0},
+		{"GIF", "getCustomEmojiStickers getFile file", gifOf(t, 100, 100), 0},
+		{"SVG", "getCustomEmojiStickers getFile file",
+			[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), 0},
+		{"больше 256 КиБ", "getCustomEmojiStickers getFile", webpOf(1000, 3), emojiMax + 1},
+		{"без размера, длиннее 256 КиБ", "getCustomEmojiStickers getFile file", webpOf(emojiMax, 3), -1},
+	} {
+		id := "53125364238516301" + strconv.Itoa(10+i)
+		base := "AgADodd" + strconv.Itoa(i)
+		r.tg.sticker(id, base, static, c.data, nil)
+		if c.declared != 0 {
+			r.tg.set(func(f *telegram) { f.declared[fileID(base, 100)] = c.declared })
+		}
+		r.svc.Emoji(t.Context(), id)
+		r.settle()
+		if got := strings.Join(methods(r.tg.take()), " "); got != c.calls {
+			t.Fatalf("%s: вызовы %s", c.name, got)
+		}
+		if mark := r.currentOf(store.MediaEmoji, id); mark != (store.MediaMark{}) {
+			t.Fatalf("%s: в учёте %+v", c.name, mark)
+		}
+		r.later(emojiFailPause - time.Second)
+		r.svc.Emoji(t.Context(), id)
+		r.settle()
+		if calls := r.tg.take(); len(calls) != 0 {
+			t.Fatalf("%s: в паузе вызовы %v", c.name, methods(calls))
+		}
+		r.later(time.Second)
+	}
+	// Эмодзи нет у Telegram (стикеров в ответе нет) — тоже неудача: сутки без вызовов.
+	r.svc.Emoji(t.Context(), "5312536423851639999")
+	r.settle()
+	r.later(emojiFailPause - time.Second)
+	r.svc.Emoji(t.Context(), "5312536423851639999")
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getCustomEmojiStickers" {
+		t.Fatalf("эмодзи нет: вызовы %s", got)
 	}
 }

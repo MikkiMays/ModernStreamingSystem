@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -965,4 +966,152 @@ func methods(calls []string) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// fakePictures — подменные картинки (pictures.Service): что у них спросили — беседы (с отпечатком фото) и эмодзи.
+type fakePictures struct {
+	mu    sync.Mutex
+	chats []string
+	emoji []string
+}
+
+func (p *fakePictures) Chat(_ context.Context, chat store.Chat) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.chats = append(p.chats, strconv.FormatInt(chat.ID, 10)+" "+chat.PhotoFileUniqueID)
+	return ""
+}
+
+func (p *fakePictures) Emoji(_ context.Context, customEmojiID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.emoji = append(p.emoji, customEmojiID)
+	return ""
+}
+
+// take — о каких беседах («номер отпечаток») и эмодзи спросили с прошлого take.
+func (p *fakePictures) take() (chats, emoji []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	chats, emoji = p.chats, p.emoji
+	p.chats, p.emoji = nil, nil
+	return chats, emoji
+}
+
+// pictures — служба мест показывает картинки через подменные.
+func (tg *telegram) pictures() *fakePictures {
+	p := &fakePictures{}
+	tg.service.Show(p)
+	return p
+}
+
+// asked — спрос картинки беседы chatID с отпечатком stamp, как его пишет fakePictures.
+func asked(chatID int64, stamp string) string { return strconv.FormatInt(chatID, 10) + " " + stamp }
+
+func TestNewChatPhotoAsksPicture(t *testing.T) {
+	// Фото беседы сменили (new_chat_photo) — один спрос картинки беседы с новым отпечатком; сняли — один спрос с
+	// пустым; обычное сообщение и повтор того же фото — ни одного.
+	tg := newTelegram(t)
+	tg.joined(change(supergroup(groupID), adder, outside, admin(true)))
+	tg.take()
+	pictures := tg.pictures()
+	from := adder
+	photo := &botapi.Message{MessageID: 3, Chat: supergroup(groupID), From: &from,
+		NewChatPhoto: []botapi.PhotoSize{{FileUniqueID: "small"}, {FileUniqueID: "big"}}}
+	tg.observe(photo)
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(groupID, "big")}) {
+		t.Fatalf("new_chat_photo: спросили %v", chats)
+	}
+	tg.observe(said(supergroup(groupID), "просто текст"))
+	tg.observe(photo)
+	if chats, _ := pictures.take(); len(chats) != 0 {
+		t.Fatalf("обычное сообщение и то же фото: спросили %v", chats)
+	}
+	tg.observe(&botapi.Message{MessageID: 4, Chat: supergroup(groupID), From: &from, DeleteChatPhoto: true})
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(groupID, "")}) {
+		t.Fatalf("delete_chat_photo: спросили %v", chats)
+	}
+	tg.wantCalls("фото беседы — без вызовов Bot API")
+
+	// Беседа, учтённая по сообщению (getChat), — спрос с отпечатком из getChat.
+	tg.answers["getChat"] = fullInfo(groupID-1, false)
+	tg.answers["getChatMember"] = botMember("administrator", true)
+	tg.observe(said(supergroup(groupID-1), "текст"))
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(groupID-1, "b-uniq")}) {
+		t.Fatalf("беседа по сообщению: спросили %v", chats)
+	}
+}
+
+func TestJoinedLearnsChatPhoto(t *testing.T) {
+	// my_chat_member фото беседы не несёт: бота добавили — после двери отпечаток фото из getChat, и картинку беседы
+	// спрашивают с ним. Без картинок getChat не зовётся (TestJoinRegistersChatAndAdder).
+	tg := newTelegram(t)
+	pictures := tg.pictures()
+	tg.answers["getChat"] = fullInfo(groupID, false)
+	added := change(supergroup(groupID), adder, outside, admin(true))
+	tg.joined(added)
+	place := tg.onlyPlace(groupID)
+	tg.wantCalls("бота добавили", sendDoor(groupID, 0, place.ID, chatEN, "Open Cord", ""), pin(groupID, doorID),
+		getChat(groupID))
+	if got := tg.mustChat(groupID); got.PhotoFileUniqueID != "b-uniq" || got.AddedBy != adder.ID ||
+		got.BotStatus != "administrator" {
+		t.Fatalf("беседа %+v; ждали фото b-uniq, добавившего и права", got)
+	}
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(groupID, ""), asked(groupID, "b-uniq")}) {
+		t.Fatalf("спросили %v", chats)
+	}
+	// Повтор события — беседа та же, getChat не зовётся.
+	tg.joined(added)
+	tg.wantCalls("повтор")
+
+	// Бота удалили, фото сняли без него; добавили снова — отпечаток прежней жизни заменяется тем, что сейчас.
+	if err := tg.service.Left(t.Context(), groupID); err != nil {
+		t.Fatalf("Left: %v", err)
+	}
+	tg.answers["getChat"] = `{"id":` + strconv.FormatInt(groupID, 10) + `,"type":"supergroup","title":"` + chatTitle +
+		`"}`
+	tg.joined(added)
+	tg.wantCalls("бота добавили снова", sendDoor(groupID, 0, place.ID, chatEN, "Open Cord", ""),
+		pin(groupID, doorID+1), getChat(groupID))
+	if got := tg.mustChat(groupID); got.PhotoFileUniqueID != "" {
+		t.Fatalf("фото сняли, а в учёте %q", got.PhotoFileUniqueID)
+	}
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(groupID, "")}) {
+		t.Fatalf("вернулся: спросили %v", chats)
+	}
+
+	// Telegram отказал в getChat — дверь уже стоит, событие не срывается; в журнал — вид беседы и код.
+	other := groupID - 1
+	tg.refuse["getChat"] = `{"ok":false,"error_code":400,"description":"Bad Request: chat ` +
+		strconv.FormatInt(other, 10) + ` not found"}`
+	tg.joined(change(supergroup(other), adder, outside, admin(true)))
+	tg.take()
+	if got := tg.mustChat(other); got.PhotoFileUniqueID != "" || got.Status != "active" {
+		t.Fatalf("беседа %+v", got)
+	}
+	if journal := tg.journal.String(); !strings.Contains(journal, `"code":"400"`) ||
+		strings.Contains(journal, strconv.FormatInt(-other, 10)) {
+		t.Fatalf("журнал:\n%s", journal)
+	}
+
+	// Канал — без места и без фото.
+	delete(tg.refuse, "getChat")
+	tg.joined(change(botapi.Chat{ID: groupID - 2, Type: "channel", Title: chatTitle}, adder, outside, admin(true)))
+	tg.wantCalls("канал")
+}
+
+func TestMigrationAsksPicture(t *testing.T) {
+	// Группа стала супергруппой: картинка — у нового номера беседы, с фото группы.
+	tg := newTelegram(t)
+	group := botapi.Chat{ID: basicID, Type: "group", Title: chatTitle}
+	tg.joined(change(group, adder, outside, admin(true)))
+	from := adder
+	tg.observe(&botapi.Message{MessageID: 3, Chat: group, From: &from,
+		NewChatPhoto: []botapi.PhotoSize{{FileUniqueID: "big"}}})
+	tg.take()
+	pictures := tg.pictures()
+	tg.observe(&botapi.Message{MessageID: 9, Chat: group, From: &from, MigrateToChatID: superID})
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(superID, "big")}) {
+		t.Fatalf("переезд: спросили %v", chats)
+	}
 }

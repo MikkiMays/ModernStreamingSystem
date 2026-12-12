@@ -70,13 +70,16 @@ type personAnswer struct {
 	Avatar   *string `json:"avatar"`
 }
 
-// placeAnswer — место двери: номер, название беседы, имя темы (null — место всей беседы или имя темы неизвестно) и
-// тема ли это (true и без имени: экран говорит «У этой темы…», а не «У беседы…»).
+// placeAnswer — место двери: номер, название беседы, имя темы (null — место всей беседы или имя темы неизвестно),
+// тема ли это (true и без имени: экран говорит «У этой темы…», а не «У беседы…») и картинки со своего домена
+// (MediaPath): фото беседы и эмодзи темы (null — картинки нет: кружок с буквой беседы, значок темы цветом).
 type placeAnswer struct {
 	ID        string  `json:"id"`
 	ChatTitle string  `json:"chatTitle"`
 	TopicName *string `json:"topicName"`
 	Topic     bool    `json:"topic"`
+	Picture   *string `json:"picture"`
+	Emoji     *string `json:"emoji"`
 }
 
 type meetingAnswer struct {
@@ -202,8 +205,9 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 	a.answerAt(w, ctx, b, action, answer, s, place, chat, role)
 }
 
-// answerAt — ответ сессии у места: посещение (для хаба), встреча места, место и роль, сессия s (к этому месту).
-// Посещение не записалось — только в журнал: войти человеку это не мешает.
+// answerAt — ответ сессии у места: посещение (для хаба), встреча места, место (с картинкой беседы и эмодзи темы —
+// Pictures не ждёт Telegram: нет картинки — null, а добыча идёт в фоне; так её получают и беседы, что были в учёте до
+// картинок) и роль, сессия s (к этому месту). Посещение не записалось — только в журнал: войти человеку это не мешает.
 func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, action string, answer sessionAnswer,
 	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role) {
 	if err := b.Store.Visit(ctx, s.UserID, place.ID); err != nil {
@@ -214,15 +218,19 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 		a.failed(w, action, place.ID, err)
 		return
 	}
-	topic, err := a.topicName(ctx, b, place)
+	topic, err := a.topicOf(ctx, b, place)
 	if err != nil {
 		a.failed(w, action, place.ID, err)
 		return
 	}
 	answer.Session = webapp.Sign(a.sessionKey, s)
-	answer.Place = &placeAnswer{ID: place.ID, ChatTitle: chat.Title, Topic: place.ThreadID != 0}
-	if topic != "" {
-		answer.Place.TopicName = &topic
+	answer.Place = &placeAnswer{ID: place.ID, ChatTitle: chat.Title, Topic: place.ThreadID != 0,
+		TopicName: optional(topic.Name)}
+	if b.Pictures != nil {
+		answer.Place.Picture = optional(MediaPath(b.Pictures.Chat(ctx, chat)))
+		if topic.IconCustomEmojiID != "" {
+			answer.Place.Emoji = optional(MediaPath(b.Pictures.Emoji(ctx, topic.IconCustomEmojiID)))
+		}
 	}
 	answer.Role = &role
 	if bound {
@@ -390,7 +398,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		return
 	}
 	picture := avatar(ctx, b, s.UserID)
-	topic, err := a.topicName(ctx, b, place)
+	topic, err := a.topicOf(ctx, b, place)
 	if err != nil {
 		a.failed(w, action, place.ID, err)
 		return
@@ -398,7 +406,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
 	defer cancel()
-	title := meetingTitle(body.Title, topic, chat.Title)
+	title := meetingTitle(body.Title, topic.Name, chat.Title)
 	request := createRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
 		Title: title, Name: participantName(person.FirstName, person.LastName), Avatar: picture, Leave: body.Leave}
 	raw, err := a.toCore(work, b, address, http.MethodPost, "/internal/telegram/rooms", request)
@@ -554,13 +562,14 @@ func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, act
 	return webapp.RoleNone, false
 }
 
-// topicName — имя темы места из учёта; пусто — место всей беседы или имя темы неизвестно.
-func (a *API) topicName(ctx context.Context, b *Backend, place store.Place) (string, error) {
+// topicOf — тема места из учёта: имя (пусто — неизвестно) и эмодзи значка (пусто — без своего). Место всей беседы
+// или темы нет в учёте — нулевая тема.
+func (a *API) topicOf(ctx context.Context, b *Backend, place store.Place) (store.Topic, error) {
 	if place.ThreadID == 0 {
-		return "", nil
+		return store.Topic{}, nil
 	}
 	topic, _, err := b.Store.Topic(ctx, place.ChatID, place.ThreadID)
-	return topic.Name, err
+	return topic, err
 }
 
 // toCore — запрос двери личности ядра от имени человека: его адрес (X-Real-IP — ему ядро верит с ключом службы) и
