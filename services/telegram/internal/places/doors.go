@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
@@ -70,15 +72,38 @@ func DoorText(language, topicName string, canPin bool) string {
 	return text
 }
 
-// MeetingText — текст двери места с встречей title на языке language. canPin false — боту нельзя закрепить дверь, и
-// после пустой строки — подсказка, как это исправить. Кнопка та же: дверь ведёт в место, а не во встречу (spec §5).
+// MeetingText — текст двери места с встречей title на языке language; название — обезвреженное (doorTitle). canPin
+// false — боту нельзя закрепить дверь, и после пустой строки — подсказка, как это исправить. Кнопка та же: дверь
+// ведёт в место, а не во встречу (spec §5).
 func MeetingText(language, title string, canPin bool) string {
 	texts := doorTextsFor(language)
-	text := fmt.Sprintf(texts.meeting, title)
+	text := fmt.Sprintf(texts.meeting, doorTitle(title))
 	if !canPin {
 		text += "\n\n" + texts.hint
 	}
 	return text
+}
+
+// doorTitle — название встречи title для текста двери (SEC-010): после каждого знака `.`, `@`, `/`, `:`, за которым
+// идёт не пробел и не конец строки, — невидимый U+200B. Название ставит создатель встречи, а дверь — сообщение бота,
+// часто закреплённое: без разрыва Telegram сам сделал бы адрес и `t.me/…` ссылкой, `@имя` — упоминанием, `/слово` —
+// командой. Вид текста прежний; parse_mode у двери нет, так что разметки в названии Telegram и так не читает. Учёт
+// (название привязки, door_title) хранит название как есть: обезвреживается только текст двери.
+//
+// Знаки — ASCII и внутри многобайтной записи UTF-8 не встречаются, поэтому строка идёт по байтам.
+func doorTitle(title string) string {
+	var out strings.Builder
+	out.Grow(len(title))
+	for i := 0; i < len(title); i++ {
+		out.WriteByte(title[i])
+		if strings.IndexByte(".@/:", title[i]) < 0 || i+1 == len(title) {
+			continue
+		}
+		if next, _ := utf8.DecodeRuneInString(title[i+1:]); !unicode.IsSpace(next) {
+			out.WriteString("\u200b")
+		}
+	}
+	return out.String()
 }
 
 // StartURL — ссылка двери: главный Mini App бота botUsername на месте placeID (`startapp`), сразу во весь экран.
@@ -104,6 +129,14 @@ func pinAllowed(chat store.Chat) bool {
 	return chat.BotStatus == "administrator" && chat.CanPin
 }
 
+// noLinkPreview — link_preview_options двери (SEC-010): предпросмотр ссылок выключен всегда — и у двери места, и у её
+// правки, и у ответа на /cord. Полей у типа нет: пустое значение уже «выключен», и новое сообщение двери его не
+// забудет.
+type noLinkPreview struct{}
+
+// MarshalJSON — `{"is_disabled":true}`.
+func (noLinkPreview) MarshalJSON() ([]byte, error) { return []byte(`{"is_disabled":true}`), nil }
+
 // doorMessage — параметры sendMessage двери. message_thread_id — только у темы: дверь беседы без тем и General форума
 // уходит без него.
 type doorMessage struct {
@@ -111,14 +144,17 @@ type doorMessage struct {
 	MessageThreadID int64                       `json:"message_thread_id,omitempty"`
 	Text            string                      `json:"text"`
 	ReplyMarkup     botapi.InlineKeyboardMarkup `json:"reply_markup"`
+	LinkPreview     noLinkPreview               `json:"link_preview_options"`
 }
 
-// editDoorMessage — параметры editMessageText двери: новый текст и та же кнопка (без reply_markup Telegram снял бы её).
+// editDoorMessage — параметры editMessageText двери: новый текст и та же кнопка (без reply_markup Telegram снял бы её),
+// предпросмотр ссылок выключен, как у самой двери.
 type editDoorMessage struct {
 	ChatID      int64                       `json:"chat_id"`
 	MessageID   int64                       `json:"message_id"`
 	Text        string                      `json:"text"`
 	ReplyMarkup botapi.InlineKeyboardMarkup `json:"reply_markup"`
+	LinkPreview noLinkPreview               `json:"link_preview_options"`
 }
 
 // pinMessage — параметры pinChatMessage.
@@ -211,7 +247,7 @@ func (s *Service) postDoor(ctx context.Context, chat store.Chat, place store.Pla
 // и код отказа, без его текста.
 //
 // Telegram не нашёл сообщения двери (её удалили в беседе руками) — дверь потеряна (lose): ни правки, ни закрепа, ни
-// новой двери, пока её не вернут (спека §7.10: «Вернуть кнопку» — шаг 3).
+// новой двери, пока её не вернут (спека §7.10: «Вернуть кнопку» — шаг 4).
 func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Place) error {
 	if place.DoorMessageID == 0 || place.Gone || !pinAllowed(chat) || (place.DoorPinned && !place.DoorHint) {
 		return nil
@@ -260,12 +296,19 @@ func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Plac
 	return s.st.SetDoor(ctx, place.ID, door)
 }
 
-// Refresh приводит текст двери места placeID к его привязке: встреча есть — «Встреча «…»», нет — текст шага 2; та же
-// кнопка на место (editMessageText). Зовёт её API Mini App, когда встречу создали или её больше нет. Правки нет, если
-// текст уже тот (учёт помнит, какую встречу называет дверь), двери нет или она потеряна, место ушло, беседа не
-// `active`, или дверь в паузе после отказа Telegram (pause.go): тогда текст поправит событие беседы после паузы
+// Refresh приводит дверь места placeID к его привязке. Зовёт её API Mini App: встречу создали, переименовали или её
+// больше нет, человек вошёл во встречу темы, у которой нет двери.
+//
+// Дверь есть — правка текста: встреча есть — «Встреча «…»», нет — текст шага 2; та же кнопка на место
+// (editMessageText). Правки нет, если текст уже тот (учёт помнит, какую встречу называет дверь), место ушло, беседа
+// не `active`, или дверь в паузе после отказа Telegram (pause.go): тогда текст поправит событие беседы после паузы
 // (settle). Отказ Telegram — не ошибка (пауза и код в журнал), «сообщения нет» — дверь потеряна (lose); ошибка —
 // только сбой учёта.
+//
+// Двери нет у темы с встречей — дверь ставится в тему (topicDoor): у каждой темы своя дверь (spec §7.6), а settle
+// ведёт только место беседы. Дверь темы Telegram не принял — ошибка, как у settle (пауза двери уже стоит). Место
+// беседы без двери и потерянную дверь Refresh не трогает: первую ставит settle, вторую вернёт «Вернуть кнопку»
+// (шаг 4).
 //
 // Дверь правит и опрос (settle) — одновременно с API. Они правят к одному тексту, и второй получает «message is not
 // modified»; учёт пишет только текст двери (SetDoorText) той же двери, закреп не трогает.
@@ -274,17 +317,69 @@ func (s *Service) Refresh(ctx context.Context, placeID string) error {
 	if err != nil {
 		return fmt.Errorf("дверь: %w", err)
 	}
-	if !found || place.Gone || place.DoorMessageID == 0 || place.DoorTitle == place.Meeting {
+	if !found || place.Gone {
 		return nil
 	}
-	chat, known, err := s.st.ChatByID(ctx, place.ChatID)
+	if place.DoorMessageID == 0 {
+		if !topicDoorDue(place) {
+			return nil
+		}
+		return s.topicDoor(ctx, place.ID)
+	}
+	if place.DoorTitle == place.Meeting {
+		return nil
+	}
+	chat, ready, err := s.doorChat(ctx, place)
+	if err != nil || !ready {
+		return err
+	}
+	return s.retext(ctx, chat, place)
+}
+
+// topicDoorDue — месту нужна дверь темы: оно живо, это тема, двери нет и она не потеряна, а у места есть встреча.
+func topicDoorDue(place store.Place) bool {
+	return !place.Gone && place.ThreadID != 0 && place.DoorMessageID == 0 && !place.DoorLost && place.Meeting != ""
+}
+
+// topicDoor ставит дверь темы placeID (Refresh) — на языке добавившего бота, с закрепом, если можно (postDoor). API
+// зовёт Refresh одновременно (создание и вход, два входа), а «двери нет — ставится» без замка поставило бы две:
+// постановка идёт под замком службы (doorLock), и под ним место перечитывается — дверь, что встала тем временем,
+// второй не ставится. Тема уже с дверью или потерянной дверью, без встречи, место ушло, беседа не `active`, канал,
+// дверь в паузе после отказа Telegram — ничего. Telegram дверь не принял — ошибка, как у settle, и пауза двери:
+// следующие входы в тему до её конца Telegram не зовут.
+//
+// Замок один на службу: постановка двери темы редка (создание встречи, первый вход), а в худшем случае его держит
+// сам postDoor — не дольше трёх вызовов Bot API по callWait.
+func (s *Service) topicDoor(ctx context.Context, placeID string) error {
+	s.doorLock.Lock()
+	defer s.doorLock.Unlock()
+	place, found, err := s.st.PlaceByID(ctx, placeID)
 	if err != nil {
 		return fmt.Errorf("дверь: %w", err)
 	}
-	if !known || chat.Status != store.ChatActive || chat.Type == "channel" || !s.paused.ready(place.ID, s.now()) {
+	if !found || !topicDoorDue(place) {
 		return nil
 	}
-	return s.retext(ctx, chat, place)
+	chat, ready, err := s.doorChat(ctx, place)
+	if err != nil || !ready {
+		return err
+	}
+	language, err := s.language(ctx, chat.AddedBy)
+	if err != nil {
+		return err
+	}
+	return s.postDoor(ctx, chat, place, language)
+}
+
+// doorChat — беседа места place, если дверь места можно трогать сейчас: беседа в учёте, `active`, не канал, и дверь не
+// в паузе после отказа Telegram (pause.go). false — не трогать; ошибка — только сбой учёта.
+func (s *Service) doorChat(ctx context.Context, place store.Place) (store.Chat, bool, error) {
+	chat, known, err := s.st.ChatByID(ctx, place.ChatID)
+	if err != nil {
+		return store.Chat{}, false, fmt.Errorf("дверь: %w", err)
+	}
+	ready := known && chat.Status == store.ChatActive && chat.Type != "channel" && s.paused.ready(place.ID, s.now())
+	return chat, ready, nil
 }
 
 // retext правит текст двери места place под привязку (place.Meeting) и права бота в беседе chat: боту нельзя
@@ -334,8 +429,8 @@ func (s *Service) rewrite(ctx context.Context, chat store.Chat, place store.Plac
 }
 
 // lose — Telegram ответил на правку или закреп двери места place, что её сообщения нет (doorGone): дверь удалили в
-// беседе, возможно намеренно. Дверь — потерянная (store.MarkDoorLost): settle её больше не трогает и новую не
-// ставит, а вернёт её «Вернуть кнопку» Mini App (шаг 3). В журнал — вид беседы и код, без описания отказа.
+// беседе, возможно намеренно. Дверь — потерянная (store.MarkDoorLost): ни settle, ни Refresh её больше не трогают и
+// новую не ставят, а вернёт её «Вернуть кнопку» Mini App (шаг 4). В журнал — вид беседы и код, без описания отказа.
 func (s *Service) lose(ctx context.Context, chat store.Chat, place store.Place, refusal error) error {
 	s.log.Warn("дверь потеряна: её сообщения нет", "chat_type", chat.Type, "code", refusalCode(refusal))
 	s.paused.reset(place.ID)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -98,6 +99,56 @@ func TestDoorButtonExactJSON(t *testing.T) {
 		if got := compact(DoorButton(c.language, link, c.icon)); got != c.want {
 			t.Errorf("DoorButton(%q, …, %q):\n%s\nждали:\n%s", c.language, c.icon, got, c.want)
 		}
+	}
+}
+
+func TestDoorsDisableLinkPreview(t *testing.T) {
+	// SEC-010: дверь — сообщение бота, часто закреплённое, а название встречи в нём ставит создатель. Предпросмотр
+	// ссылок у двери выключен всегда: в sendMessage двери, в её правке и в ответе на /cord — эфемерном и обычном.
+	tg := newTelegram(t)
+	chat := tg.chat(groupID, "administrator", true)
+	place := tg.place(groupID, 0)
+	if err := tg.service.postDoor(t.Context(), chat, place, "ru"); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	tg.bindAs(place.ID, "t.me/joinchat")
+	if err := tg.service.Refresh(t.Context(), place.ID); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	// Обезврежен только текст двери: учёт помнит название как есть.
+	tg.wantDoorTitle(place.ID, "t.me/joinchat")
+	from := adder
+	group := botapi.Chat{ID: groupID, Type: "supergroup", Title: chatTitle}
+	tg.cord(command(group, &from, 0, 77))
+	tg.refuseEphemeral = `{"ok":false,"error_code":400,"description":"Bad Request: EPHEMERAL"}`
+	tg.cord(command(group, &from, 0, 78))
+
+	checked := map[string]int{}
+	for _, call := range tg.take() {
+		method, raw, _ := strings.Cut(call, " ")
+		if method == "pinChatMessage" {
+			continue
+		}
+		var body struct {
+			Ephemeral   *json.RawMessage `json:"ephemeral_message_parameters"`
+			LinkPreview *struct {
+				IsDisabled bool `json:"is_disabled"`
+			} `json:"link_preview_options"`
+		}
+		if err := json.Unmarshal([]byte(raw), &body); err != nil {
+			t.Fatalf("%s: %v", call, err)
+		}
+		if body.LinkPreview == nil || !body.LinkPreview.IsDisabled {
+			t.Errorf("предпросмотр ссылок не выключен: %s", call)
+		}
+		if body.Ephemeral != nil {
+			method += " эфемерный"
+		}
+		checked[method]++
+	}
+	want := map[string]int{"sendMessage": 2, "editMessageText": 1, "sendMessage эфемерный": 2}
+	if !maps.Equal(checked, want) {
+		t.Fatalf("проверены вызовы %v, ждали %v", checked, want)
 	}
 }
 
@@ -533,6 +584,8 @@ type telegram struct {
 	refuseIcon      string
 	drop            map[string]bool
 	answers         map[string]string
+	// slow — сколько sendMessage идёт до Telegram: два одновременных вызова успевают разминуться.
+	slow time.Duration
 }
 
 // clock — часы, что идут только по команде теста.
@@ -584,6 +637,12 @@ func (tg *telegram) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	method := path.Base(r.URL.Path)
 	raw, _ := io.ReadAll(r.Body)
+	tg.mu.Lock()
+	slow := tg.slow
+	tg.mu.Unlock()
+	if method == "sendMessage" && slow > 0 {
+		time.Sleep(slow)
+	}
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
 	tg.calls = append(tg.calls, method+" "+canonical(tg.t, raw))
@@ -703,6 +762,9 @@ func (tg *telegram) wantHint(placeID string, hint bool) {
 	}
 }
 
+// noPreview — link_preview_options каждой двери (SEC-010): предпросмотр ссылок выключен.
+var noPreview = map[string]any{"is_disabled": true}
+
 // editDoor — ожидаемая правка двери messageID: текст без подсказки и та же кнопка-ссылка на место.
 func editDoor(chatID, messageID int64, placeID, text, button, icon string) string {
 	key := map[string]any{"text": button, "url": StartURL(bot, placeID), "style": "primary"}
@@ -710,10 +772,11 @@ func editDoor(chatID, messageID int64, placeID, text, button, icon string) strin
 		key["icon_custom_emoji_id"] = icon
 	}
 	return "editMessageText " + compact(map[string]any{
-		"chat_id":      chatID,
-		"message_id":   messageID,
-		"text":         text,
-		"reply_markup": map[string]any{"inline_keyboard": [][]any{{key}}},
+		"chat_id":              chatID,
+		"message_id":           messageID,
+		"text":                 text,
+		"reply_markup":         map[string]any{"inline_keyboard": [][]any{{key}}},
+		"link_preview_options": noPreview,
 	})
 }
 
@@ -725,9 +788,10 @@ func sendDoor(chatID, thread int64, placeID, text, button, icon string) string {
 		key["icon_custom_emoji_id"] = icon
 	}
 	params := map[string]any{
-		"chat_id":      chatID,
-		"text":         text,
-		"reply_markup": map[string]any{"inline_keyboard": [][]any{{key}}},
+		"chat_id":              chatID,
+		"text":                 text,
+		"reply_markup":         map[string]any{"inline_keyboard": [][]any{{key}}},
+		"link_preview_options": noPreview,
 	}
 	if thread != 0 {
 		params["message_thread_id"] = thread

@@ -74,8 +74,8 @@ type Options struct {
 
 // Backend — то, без чего API по существу не отвечает: база службы, Bot API, ядро, членство в беседах и двери мест.
 // Его даёт опрос (Attach), когда у службы есть токен и база подключена; до тех пор API отвечает TG_OFF. Doors — с
-// именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится сразу — её поправит
-// событие беседы (places.Service.settle сверяет дверь с привязкой).
+// именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится сразу — дверь беседы
+// поправит её событие (places.Service.settle сверяет дверь с привязкой), а дверь темы поставит первый вход.
 type Backend struct {
 	Store   *store.Store
 	Bot     *botapi.Client
@@ -84,7 +84,7 @@ type Backend struct {
 	Doors   Doors
 }
 
-// Doors — двери мест (places.Service): текст двери — по привязке места.
+// Doors — двери мест (places.Service): текст двери — по привязке места; у темы с встречей без двери — дверь в теме.
 type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
 }

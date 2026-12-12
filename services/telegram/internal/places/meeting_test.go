@@ -3,7 +3,9 @@ package places
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
@@ -17,20 +19,46 @@ const (
 
 func TestMeetingDoorTextsExact(t *testing.T) {
 	for _, c := range []struct {
-		language string
-		canPin   bool
-		want     string
+		language, title string
+		canPin          bool
+		want            string
 	}{
-		{"ru", true, meetingRU},
-		{"en", true, meetingEN},
-		{"ru", false, meetingRU + hintRU},
-		{"en-US", false, meetingEN + hintEN},
-		{"uk", true, meetingRU},
-		{"", true, meetingRU},
-		{"de", true, meetingEN},
+		{"ru", "Планёрка", true, meetingRU},
+		{"en", "Планёрка", true, meetingEN},
+		{"ru", "Планёрка", false, meetingRU + hintRU},
+		{"en-US", "Планёрка", false, meetingEN + hintEN},
+		{"uk", "Планёрка", true, meetingRU},
+		{"", "Планёрка", true, meetingRU},
+		{"de", "Планёрка", true, meetingEN},
+		// Адрес в названии (SEC-010) — разорван невидимыми знаками: ни ссылкой, ни упоминанием Telegram его не сделает.
+		{"ru", "Сбор t.me/joinchat @durov", true, "Встреча «Сбор t.\u200bme/\u200bjoinchat @\u200bdurov». Кнопка " +
+			"ниже открывает её прямо в Telegram, на весь экран."},
+		{"en", "https://evil.example", false, "Meeting “https:\u200b/\u200b/\u200bevil.\u200bexample”. The button " +
+			"below opens it right in Telegram, full screen." + hintEN},
 	} {
-		if got := MeetingText(c.language, "Планёрка", c.canPin); got != c.want {
-			t.Errorf("MeetingText(%q, …, %v):\n%q\nждали:\n%q", c.language, c.canPin, got, c.want)
+		if got := MeetingText(c.language, c.title, c.canPin); got != c.want {
+			t.Errorf("MeetingText(%q, %q, %v):\n%q\nждали:\n%q", c.language, c.title, c.canPin, got, c.want)
+		}
+	}
+}
+
+func TestDoorTitleNeutralized(t *testing.T) {
+	// SEC-010: название встречи ставит создатель, а дверь — закреплённое сообщение бота. После `.`, `@`, `/`, `:`, за
+	// которыми идёт не пробел и не конец строки, — U+200B: адрес, `t.me/…`, @упоминание и /команда разорваны, вид
+	// текста прежний. Обычные названия — как есть.
+	for _, c := range []struct{ title, want string }{
+		{"t.me/joinchat", "t.\u200bme/\u200bjoinchat"},
+		{"@durov", "@\u200bdurov"},
+		{"https://evil.example", "https:\u200b/\u200b/\u200bevil.\u200bexample"},
+		{"/start@cord_online_bot", "/\u200bstart@\u200bcord_online_bot"},
+		{"Планёрка. Итоги", "Планёрка. Итоги"},
+		{"ДОТА", "ДОТА"},
+		{"Итоги:", "Итоги:"},
+		{"Созвон 10:30", "Созвон 10:\u200b30"},
+		{"", ""},
+	} {
+		if got := doorTitle(c.title); got != c.want {
+			t.Errorf("doorTitle(%q) = %q, ждали %q", c.title, got, c.want)
 		}
 	}
 }
@@ -38,7 +66,13 @@ func TestMeetingDoorTextsExact(t *testing.T) {
 // bind — встреча «Планёрка» привязана к месту.
 func (tg *telegram) bind(placeID string) {
 	tg.t.Helper()
-	_, err := tg.st.Bind(tg.t.Context(), store.Binding{PlaceID: placeID, RoomID: roomID, Title: "Планёрка",
+	tg.bindAs(placeID, "Планёрка")
+}
+
+// bindAs — встреча с названием title привязана к месту.
+func (tg *telegram) bindAs(placeID, title string) {
+	tg.t.Helper()
+	_, err := tg.st.Bind(tg.t.Context(), store.Binding{PlaceID: placeID, RoomID: roomID, Title: title,
 		Method: store.BoundCreated, BoundBy: 1001})
 	if err != nil {
 		tg.t.Fatalf("Bind: %v", err)
@@ -169,26 +203,44 @@ func TestPinDoorRecordsMeeting(t *testing.T) {
 }
 
 func TestRefreshLeavesLostAndMissingDoors(t *testing.T) {
-	// Потерянную дверь (удалили в беседе) служба не трогает; двери нет (тема без двери) или место ушло — тоже.
+	// Потерянную дверь (удалили в беседе) служба не трогает — и у места беседы, и у темы; новую не ставит. Место
+	// беседы без двери ведёт settle, а не Refresh; тема без встречи двери не получает; неизвестное место — ничего.
 	// Telegram ответил на правку, что сообщения нет, — дверь потеряна, и это не ошибка.
 	tg := newTelegram(t)
 	chat := tg.chat(groupID, "administrator", true)
+	chat.IsForum = true
+	if err := tg.st.UpsertChat(t.Context(), chat); err != nil {
+		t.Fatal(err)
+	}
 	place := tg.place(groupID, 0)
 	if err := tg.service.postDoor(t.Context(), chat, place, "ru"); err != nil {
 		t.Fatal(err)
 	}
 	tg.take()
 	tg.bind(place.ID)
-	topic := tg.place(groupID, 7)
-	tg.bind(topic.ID)
-	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
-		t.Fatalf("Refresh места без двери: %v", err)
+	tg.chat(groupID-1, "administrator", true)
+	doorless := tg.place(groupID-1, 0)
+	tg.bind(doorless.ID)
+	bare := tg.place(groupID, 7)
+	lost := tg.place(groupID, 9)
+	if err := tg.st.SetDoor(t.Context(), lost.ID, store.Door{MessageID: 500}); err != nil {
+		t.Fatal(err)
 	}
-	if err := tg.service.Refresh(t.Context(), "pZZZZZZZZZZZZZZZZZZZZZZ"); err != nil {
-		t.Fatalf("Refresh неизвестного места: %v", err)
+	if err := tg.st.MarkDoorLost(t.Context(), lost.ID, 500); err != nil {
+		t.Fatal(err)
+	}
+	tg.bind(lost.ID)
+	for what, id := range map[string]string{"места беседы без двери (его ведёт settle)": doorless.ID,
+		"темы без встречи": bare.ID, "темы с потерянной дверью": lost.ID, "неизвестного места": "pZZZZZZZZZZZZZZZZZZZZZZ"} {
+		if err := tg.service.Refresh(t.Context(), id); err != nil {
+			t.Fatalf("Refresh %s: %v", what, err)
+		}
 	}
 	if got := tg.take(); len(got) != 0 {
 		t.Fatalf("без двери — вызовы %v", got)
+	}
+	if lost := tg.reload(lost.ID); !lost.DoorLost || lost.DoorMessageID != 0 {
+		t.Fatalf("потерянная дверь темы: %+v", lost)
 	}
 
 	tg.refuse["editMessageText"] = `{"ok":false,"error_code":400,` +
@@ -275,4 +327,134 @@ func TestCordAnswerNamesTheMeeting(t *testing.T) {
 	if err != nil || text != meetingRU {
 		t.Fatalf("текст двери %q, %v; ждали %q", text, err, meetingRU)
 	}
+}
+
+// meetingDOTA — дверь темы с встречей «ДОТА» (Review Focus 5) — дословно из плана шага 3.1 (задача 5).
+const meetingDOTA = "Встреча «ДОТА». Кнопка ниже открывает её прямо в Telegram, на весь экран."
+
+// topicWithMeeting — форум groupID в учёте (бот — администратор с правом закрепа, добавил человек 1001 с языком
+// language), тема 77 «ДОТА» и её место с привязанной встречей «ДОТА» без двери — как после создания встречи в теме.
+// Рядом — дверь General без встречи.
+func (tg *telegram) topicWithMeeting(language string) (general, topic store.Place) {
+	tg.t.Helper()
+	ctx := tg.t.Context()
+	if err := tg.st.UpsertPerson(ctx, store.Person{UserID: 1001, FirstName: "Анна", LanguageCode: language}); err != nil {
+		tg.t.Fatal(err)
+	}
+	chat := store.Chat{ID: groupID, Type: "supergroup", Title: chatTitle, IsForum: true, Status: store.ChatActive,
+		BotStatus: "administrator", CanPin: true, AddedBy: 1001}
+	if err := tg.st.UpsertChat(ctx, chat); err != nil {
+		tg.t.Fatal(err)
+	}
+	general = tg.place(groupID, 0)
+	if err := tg.st.SetDoor(ctx, general.ID, store.Door{MessageID: 7, Pinned: true}); err != nil {
+		tg.t.Fatal(err)
+	}
+	tg.topic(groupID, 77, topicName)
+	topic = tg.place(groupID, 77)
+	tg.bindAs(topic.ID, topicName)
+	return general, topic
+}
+
+func TestRefreshPostsTopicDoor(t *testing.T) {
+	// Review Focus 5 (H1): админ создал встречу в теме форума, а у темы двери нет — settle ведёт только место беседы.
+	// Refresh ставит дверь в эту тему: один sendMessage с message_thread_id и текстом о встрече на языке добавившего
+	// бота, затем закреп; в учёт — номер сообщения и какую встречу дверь называет. Дверь General не трогается.
+	tg := newTelegram(t)
+	tg.icons(map[string]string{"cord": cordIcon})
+	general, topic := tg.topicWithMeeting("ru")
+
+	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	want := []string{sendDoor(groupID, 77, topic.ID, meetingDOTA, "Открыть Cord", cordIcon), pin(groupID, doorID)}
+	if got := tg.take(); !slices.Equal(got, want) {
+		t.Fatalf("вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(topic.ID, doorID, true)
+	tg.wantDoorTitle(topic.ID, topicName)
+	tg.wantHint(topic.ID, false)
+	tg.wantDoor(general.ID, 7, true)
+	tg.wantDoorTitle(general.ID, "")
+
+	// Дверь уже есть и называет встречу — ни второй двери, ни правки.
+	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+		t.Fatalf("Refresh второй раз: %v", err)
+	}
+	if got := tg.take(); len(got) != 0 {
+		t.Fatalf("дверь темы уже стоит — вызовы %v", got)
+	}
+}
+
+func TestRefreshPostsTopicDoorOnce(t *testing.T) {
+	// Создание и вход (или два входа) зовут Refresh одновременно: пока первый ставит дверь, второй её ещё не видит в
+	// учёте. Постановка — под замком службы, место под ним перечитывается: дверь одна.
+	tg := newTelegram(t)
+	_, topic := tg.topicWithMeeting("ru")
+	tg.slow = 50 * time.Millisecond
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Go(func() {
+			<-start
+			errs <- tg.service.Refresh(t.Context(), topic.ID)
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+	}
+	sends := 0
+	for _, call := range tg.take() {
+		if strings.HasPrefix(call, "sendMessage ") {
+			sends++
+		}
+	}
+	if sends != 1 {
+		t.Fatalf("sendMessage %d раз, ждали один: дверь темы — одна", sends)
+	}
+	tg.wantDoor(topic.ID, doorID, true)
+}
+
+func TestRefreshTopicDoorRespectsPause(t *testing.T) {
+	// Telegram не принял дверь темы (тема закрыта, боту нельзя писать) — ошибка, как у settle, и пауза двери: до её
+	// конца Refresh (каждый вход в тему) Telegram не зовёт. После паузы — дверь на языке добавившего бота.
+	tg := newTelegram(t)
+	_, topic := tg.topicWithMeeting("en")
+	meetingDOTAEN := "Meeting “ДОТА”. The button below opens it right in Telegram, full screen."
+	send := sendDoor(groupID, 77, topic.ID, meetingDOTAEN, "Open Cord", "")
+
+	tg.refuse["sendMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: TOPIC_CLOSED"}`
+	if err := tg.service.Refresh(t.Context(), topic.ID); err == nil {
+		t.Fatal("Refresh: Telegram не принял дверь, а ошибки нет")
+	}
+	if got := tg.take(); !slices.Equal(got, []string{send}) {
+		t.Fatalf("вызовы %v, ждали одну попытку двери", got)
+	}
+	tg.wantDoor(topic.ID, 0, false)
+
+	delete(tg.refuse, "sendMessage")
+	tg.later(pauseFirst - time.Second)
+	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+		t.Fatalf("Refresh в паузе: %v", err)
+	}
+	if got := tg.take(); len(got) != 0 {
+		t.Fatalf("в паузе — вызовы %v", got)
+	}
+
+	tg.later(time.Second)
+	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+		t.Fatalf("Refresh после паузы: %v", err)
+	}
+	if got, want := tg.take(), []string{send, pin(groupID, doorID)}; !slices.Equal(got, want) {
+		t.Fatalf("после паузы — вызовы:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	tg.wantDoor(topic.ID, doorID, true)
+	tg.wantDoorTitle(topic.ID, topicName)
 }

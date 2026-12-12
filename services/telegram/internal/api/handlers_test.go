@@ -94,14 +94,19 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// fakeTelegram — фальшивый Bot API: getChatMember — по статусу человека из roles (нет в roles — `left`), прочие
-// методы — «да»; refuse — отказ метода. calls — «метод тело».
+// fakeTelegram — фальшивый Bot API: getChatMember — по статусу человека из roles (нет в roles — `left`),
+// sendMessage — сообщение с номером из sent (с topicDoorID), прочие методы — «да»; refuse — отказ метода. calls —
+// «метод тело».
 type fakeTelegram struct {
 	mu     sync.Mutex
 	roles  map[int64]string
 	refuse map[string]string
 	calls  []string
+	sent   int64
 }
+
+// topicDoorID — номер первого сообщения, что Telegram вернёт на sendMessage: дверь темы.
+const topicDoorID int64 = 100
 
 func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 	method := path.Base(r.URL.Path)
@@ -129,6 +134,12 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":%d,"is_bot":false,"first_name":"X"}}}`,
 			status, params.UserID)
+		return
+	}
+	if method == "sendMessage" {
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":1,"chat":{"id":%d,"type":"supergroup"}}}`,
+			topicDoorID+f.sent, chatID)
+		f.sent++
 		return
 	}
 	_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
@@ -358,7 +369,8 @@ func (w *world) identity(user int64) string {
 func editDoorCall(placeID, text string) string {
 	params := map[string]any{"chat_id": chatID, "message_id": doorID, "text": text,
 		"reply_markup": map[string]any{"inline_keyboard": [][]any{{map[string]any{"text": "Открыть Cord",
-			"url": places.StartURL(botName, placeID), "style": "primary"}}}}}
+			"url": places.StartURL(botName, placeID), "style": "primary"}}}},
+		"link_preview_options": map[string]any{"is_disabled": true}}
 	raw, _ := json.Marshal(params)
 	return "editMessageText " + canonical(string(raw))
 }
@@ -970,8 +982,8 @@ func TestCreateTwiceAlreadyBound(t *testing.T) {
 
 func TestCreateRaceLoserUnpinsItsRoom(t *testing.T) {
 	// Двое админов разом: пока ядро создавало встречу первого, место привязал второй (другой процесс службы —
-	// выкатка). Привязка первого — отказ базы, его встреча становится обычной (не закрыта местом, не закреплена —
-	// уборка ядра удалит её, как любую пустую), ответ — TG_ALREADY_BOUND.
+	// выкатка). Привязка первого — отказ базы, его встреча становится обычной (не закрыта местом, не закреплена; ядро
+	// держит её 7 суток от последнего входа — по строке room_identities), ответ — TG_ALREADY_BOUND.
 	w := newWorld(t)
 	token, _ := w.open(annaUser, w.place.ID)
 	w.core.respond(func(c coreCall) (int, string) {
@@ -1601,5 +1613,146 @@ func TestSessionTopicFlag(t *testing.T) {
 		if got, want := canonical(mustJSON(a.body["place"])), canonical(mustJSON(c.want)); got != want {
 			t.Errorf("%s, app/place: место %s, ждали %s", c.name, got, want)
 		}
+	}
+}
+
+// countingDoors — двери мест, что помнят, для каких мест API звал Refresh, и зовут настоящий.
+type countingDoors struct {
+	Doors
+	mu        sync.Mutex
+	refreshed []string
+}
+
+func (d *countingDoors) Refresh(ctx context.Context, placeID string) error {
+	d.mu.Lock()
+	d.refreshed = append(d.refreshed, placeID)
+	d.mu.Unlock()
+	return d.Doors.Refresh(ctx, placeID)
+}
+
+// take — места, для которых звали Refresh с прошлого take.
+func (d *countingDoors) take() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := d.refreshed
+	d.refreshed = nil
+	return out
+}
+
+// countDoors — двери мира заменены считающими.
+func (w *world) countDoors() *countingDoors {
+	b := *w.api.backend.Load()
+	doors := &countingDoors{Doors: b.Doors}
+	b.Doors = doors
+	w.api.Attach(&b)
+	return doors
+}
+
+// topicDoor — ожидаемая дверь темы threadID с встречей «Планёрка»: sendMessage в тему (язык добавившей бота Анны —
+// русский, набора эмодзи нет).
+func topicDoor(threadID int64, placeID string) string {
+	raw, _ := json.Marshal(map[string]any{"chat_id": chatID, "message_thread_id": threadID, "text": doorWith,
+		"reply_markup": map[string]any{"inline_keyboard": [][]any{{map[string]any{"text": "Открыть Cord",
+			"url": places.StartURL(botName, placeID), "style": "primary"}}}},
+		"link_preview_options": map[string]any{"is_disabled": true}})
+	return "sendMessage " + canonical(string(raw))
+}
+
+// sends — двери, что служба поставила в Telegram (тела — канонически).
+func (w *world) sends() []string {
+	var out []string
+	for _, call := range w.tg.take("sendMessage") {
+		method, body, _ := strings.Cut(call, " ")
+		out = append(out, method+" "+canonical(body))
+	}
+	return out
+}
+
+func TestEnterTopicWithoutDoorRefreshes(t *testing.T) {
+	// Review Focus 5 (H1): встреча темы, созданная до шага 3.1, двери в теме не имеет. Первый вход зовёт Refresh её
+	// места — и дверь встаёт в тему; дальше дверь есть, и вход Refresh не зовёт. Потерянную дверь темы (удалили в
+	// беседе) вход не возвращает; место беседы без двери ведёт settle, а не вход.
+	w := newWorld(t)
+	doors := w.countDoors()
+	topic := mustTopicPlace(t, w, 7)
+	w.bind(topic.ID)
+	token, _ := w.open(borisUser, topic.ID)
+	w.tg.take()
+
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	if got := doors.take(); !slices.Equal(got, []string{topic.ID}) {
+		t.Fatalf("Refresh звали для %v, ждали место темы", got)
+	}
+	if got, want := w.sends(), []string{topicDoor(7, topic.ID)}; !slices.Equal(got, want) {
+		t.Fatalf("двери:\n%v\nждали:\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if place, _, _ := w.st.PlaceByID(t.Context(), topic.ID); place.DoorMessageID != topicDoorID ||
+		place.DoorTitle != "Планёрка" {
+		t.Fatalf("дверь темы в учёте: %+v", place)
+	}
+
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("второй вход: %d %s", a.status, a.raw)
+	}
+	if got := doors.take(); len(got) != 0 {
+		t.Fatalf("дверь темы есть — Refresh звали для %v", got)
+	}
+
+	lost := mustTopicPlace(t, w, 9)
+	if err := w.st.SetDoor(t.Context(), lost.ID, store.Door{MessageID: 500}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.MarkDoorLost(t.Context(), lost.ID, 500); err != nil {
+		t.Fatal(err)
+	}
+	w.bind(lost.ID)
+	w.bind(w.place.ID)
+	if err := w.st.SetDoor(t.Context(), w.place.ID, store.Door{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, placeID := range []string{lost.ID, w.place.ID} {
+		token, _ := w.open(borisUser, placeID)
+		if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+			t.Fatalf("вход: %d %s", a.status, a.raw)
+		}
+	}
+	if got := doors.take(); len(got) != 0 {
+		t.Fatalf("потерянная дверь темы, место беседы без двери — Refresh звали для %v", got)
+	}
+	if got := w.sends(); len(got) != 0 {
+		t.Fatalf("двери: %v", got)
+	}
+}
+
+func TestCreateInTopicPostsDoor(t *testing.T) {
+	// Review Focus 5 (H1): админ создаёт встречу в теме форума — дверь встаёт в эту тему, одна, с названием встречи,
+	// и закрепляется; дверь General (место беседы) не трогается.
+	w := newWorld(t)
+	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 7, Name: topicName}); err != nil {
+		t.Fatal(err)
+	}
+	topic := mustTopicPlace(t, w, 7)
+	token, _ := w.open(annaUser, topic.ID)
+	w.tg.take()
+	if a := w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true); a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	calls := w.tg.take("sendMessage", "editMessageText", "pinChatMessage")
+	if len(calls) != 2 || !strings.HasPrefix(calls[1], "pinChatMessage ") {
+		t.Fatalf("вызовы Telegram %v: ждали дверь в теме и её закреп", calls)
+	}
+	_, body, _ := strings.Cut(calls[0], " ")
+	if got, want := "sendMessage "+canonical(body), topicDoor(7, topic.ID); got != want {
+		t.Fatalf("дверь темы:\n%s\nждали:\n%s", got, want)
+	}
+	place, _, _ := w.st.PlaceByID(t.Context(), topic.ID)
+	if place.DoorMessageID != topicDoorID || !place.DoorPinned || place.DoorTitle != "Планёрка" {
+		t.Fatalf("дверь темы в учёте: %+v", place)
+	}
+	if general, _, _ := w.st.PlaceByID(t.Context(), w.place.ID); general.DoorMessageID != doorID ||
+		general.DoorTitle != "" {
+		t.Fatalf("дверь General: %+v", general)
 	}
 }

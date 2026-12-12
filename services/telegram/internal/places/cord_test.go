@@ -71,6 +71,7 @@ func ephemeralDoor(chatID, thread int64, placeID, text, button, icon string, rec
 		"text":                         text,
 		"reply_markup":                 map[string]any{"inline_keyboard": [][]any{{key}}},
 		"ephemeral_message_parameters": map[string]any{"receiver_user_id": receiver},
+		"link_preview_options":         noPreview,
 	}
 	if thread != 0 {
 		params["message_thread_id"] = thread
@@ -99,7 +100,8 @@ func TestCordEphemeralInTopic(t *testing.T) {
 	}
 	// Поля запроса — дословно, с ключами по алфавиту.
 	want := "sendMessage " + `{"chat_id":` + strconv.FormatInt(groupID, 10) +
-		`,"ephemeral_message_parameters":{"receiver_user_id":1001},"message_thread_id":7,` +
+		`,"ephemeral_message_parameters":{"receiver_user_id":1001},"link_preview_options":{"is_disabled":true},` +
+		`"message_thread_id":7,` +
 		`"reply_markup":{"inline_keyboard":[[{"icon_custom_emoji_id":"` + cordIcon + `","style":"primary",` +
 		`"text":"Open Cord","url":"https://t.me/cord_online_bot?startapp=` + placeID + `&mode=fullscreen"}]]},` +
 		`"reply_parameters":{"ephemeral_message_id":77},"text":"` + topicEN + `"}`

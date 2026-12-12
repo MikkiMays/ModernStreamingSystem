@@ -225,8 +225,13 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 // enter — `POST app/enter` `{leave?}`: человек беседы входит во встречу места. Членство — из кэша (5 мин); встречи нет
 // — TG_NO_MEETING; ядро впускает личность сразу (`admit`: членство — допуск), ответ ядра (Admission) — браузеру как
 // есть. Имя из Telegram ядро не приняло — один повтор с запасным (spareName) и новым commandId: тело другое, а
-// отвергнутый вход ядро не запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие отказы
-// ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти сюда» — повтор с leave).
+// отвергнутый вход ядро не запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи,
+// TG_MEETING_GONE. Прочие отказы ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти
+// сюда» — повтор с leave).
+//
+// У места темы двери нет и она не потеряна (встречу создали до шага 3.1, или дверь не встала при создании) — после
+// входа её ставит в тему Doors.Refresh (место он перечитывает сам: дверь, что встала тем временем, второй не будет).
+// Название сменилось — Refresh уже позвал retitle, второй раз незачем.
 func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "enter"
 	address, ok := a.address(w, r, action, s.PlaceID)
@@ -291,7 +296,10 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 		a.coreRefused(w, action, place.ID, err)
 		return
 	}
-	a.retitle(work, b, action, binding, raw)
+	refreshed := a.retitle(work, b, action, binding, raw)
+	if !refreshed && place.ThreadID != 0 && place.DoorMessageID == 0 && !place.DoorLost {
+		a.refreshDoor(work, b, action, place.ID)
+	}
 	a.log.Info("Mini App", "action", action, "place", place.ID)
 	writeRaw(w, raw)
 }
@@ -302,8 +310,10 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 // (Admission) — браузеру как есть: админ сразу во встрече. Название — из тела, иначе имя темы или беседы.
 //
 // Создание идёт по одному на место (keyLocks). Привязку всё же опередили (второй процесс службы при выкатке) — встреча
-// становится обычной (снимаются «закрыта местом» и «закреплена»: уборка ядра удалит её, как любую пустую), ответ —
-// TG_ALREADY_BOUND. Так же, если привязка не записалась (база): встреча без места не висит закреплённой навсегда.
+// становится обычной (снимаются «закрыта местом» и «закреплена»), ответ — TG_ALREADY_BOUND. Так же, если привязка не
+// записалась (база): встреча без места не висит закреплённой навсегда. Удалит её уборка ядра не сразу, как пустую, а
+// через 7 суток после последнего входа: в неё входили личностью, и её держит строка room_identities
+// (`RoomRepository.saved`). У темы без двери дверь встаёт здесь же (refreshDoor).
 func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "create"
 	address, ok := a.address(w, r, action, s.PlaceID)
@@ -599,25 +609,28 @@ func (a *API) meetingGone(w http.ResponseWriter, ctx context.Context, b *Backend
 }
 
 // retitle — вход принёс название встречи (её переименовали в Cord): привязка и дверь его подхватывают. Сбой —
-// только в журнал: человек уже во встрече.
-func (a *API) retitle(ctx context.Context, b *Backend, action string, binding store.Binding, raw json.RawMessage) {
+// только в журнал: человек уже во встрече. true — дверь уже приведена к привязке (refreshDoor).
+func (a *API) retitle(ctx context.Context, b *Backend, action string, binding store.Binding,
+	raw json.RawMessage) bool {
 	var room admitted
 	if json.Unmarshal(raw, &room) != nil || room.Snapshot.Title == "" || room.Snapshot.Title == binding.Title {
-		return
+		return false
 	}
 	changed, err := b.Store.RetitleBinding(ctx, binding.PlaceID, binding.RoomID, room.Snapshot.Title)
 	if err != nil {
 		a.log.Warn("Mini App: название встречи не записано", "action", action, "place", binding.PlaceID,
 			"error", err.Error())
-		return
+		return false
 	}
 	if changed {
 		a.refreshDoor(ctx, b, action, binding.PlaceID)
 	}
+	return changed
 }
 
-// refreshDoor — текст двери места по его привязке (Doors.Refresh). Двери мест ещё нет (бот не назвался) — правку
-// сделает событие беседы. Сбой — только в журнал: встреча уже создана или снята.
+// refreshDoor — дверь места по его привязке (Doors.Refresh): текст двери, а у темы с встречей без двери — дверь в
+// теме. Двери мест ещё нет (бот не назвался) — текст двери беседы поправит её событие, а дверь темы поставит
+// следующий вход. Сбой — только в журнал: встреча уже создана или снята.
 func (a *API) refreshDoor(ctx context.Context, b *Backend, action, place string) {
 	if b.Doors == nil {
 		return
@@ -628,7 +641,8 @@ func (a *API) refreshDoor(ctx context.Context, b *Backend, action, place string)
 }
 
 // release — встреча, созданная для места, места не получила: она становится обычной (не закрыта местом, не
-// закреплена), и уборка ядра удалит её, когда опустеет. Ядро не ответило — в журнал (закреплённая встреча без места
+// закреплена), и уборка ядра удалит её через 7 суток после последнего входа — её держит строка room_identities
+// (`RoomRepository.saved`), а не «как любую пустую». Ядро не ответило — в журнал (закреплённая встреча без места
 // останется до шага с отвязкой).
 func (a *API) release(ctx context.Context, b *Backend, address, action, place, roomID string) {
 	_, err := a.toCore(ctx, b, address, http.MethodPut, "/internal/telegram/rooms/"+url.PathEscape(roomID)+"/flags",

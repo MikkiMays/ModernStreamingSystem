@@ -9,6 +9,7 @@ package places
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
@@ -24,7 +25,9 @@ const callWait = 4 * time.Second
 //
 // Учёт беседы и её двери — «прочитать, решить, записать» без замков: дверь ставится, если у места её ещё нет
 // (DoorMessageID 0), и два одновременных события одной беседы поставили бы две. Обработчик один — опрос идёт по
-// одному обновлению (poller), — и на этом держится «одна дверь на место».
+// одному обновлению (poller), — и на этом держится «одна дверь на место» беседы. Дверь темы ставит API Mini App
+// (Refresh) — запросами одновременно, и её постановка идёт под замком doorLock. Два процесса службы разом (минута
+// выкатки) замок не разделяют и могут поставить две двери темы — цена принята в плане шага 3.1.
 type Service struct {
 	api *botapi.Client
 	st  *store.Store
@@ -36,6 +39,8 @@ type Service struct {
 	now func() time.Time
 	// paused — паузы дверей после отказа Telegram (pause.go).
 	paused pauses
+	// doorLock — постановка двери темы (topicDoor): по одной за раз.
+	doorLock sync.Mutex
 }
 
 // New — служба мест: вызовы Bot API через api, учёт — в st. bot — сам бот из getMe: на его имени ссылки дверей, по
