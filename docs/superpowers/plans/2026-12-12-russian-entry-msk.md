@@ -470,7 +470,7 @@ test("ruSignal: низкая доля при здоровом контроле �
   -servername cord.online -connect <адрес msk>:443` кончается так же, как на адрес ядра. Откат — `--entry-hosts=` и
   `deploy`.
 - [ ] **Step 4: e2e через вход и настоящий адрес.** `cd web && PLAYWRIGHT_BASE_URL=https://cord.online
-  CORD_ENTRY_IP=<адрес msk> npx playwright test e2e/entry.spec.ts e2e/connect.spec.ts`. Затем последняя строка
+  CORD_ENTRY_IP=<адрес msk> CORD_ENTRY_STRICT=1 npx playwright test e2e/entry.spec.ts e2e/connect.spec.ts`. Затем последняя строка
   `insight.an_sessions` этого прогона: `asn` и `country` — этой машины (Германия), **не** `msk` (Россия). Expected:
   зелёные; адрес настоящий. Не сошлось — стоп, вход снять (шаги 3 и 2 в обратном порядке).
   Руками: тот же `e2e/entry.spec.ts` с другой машины (не ядра) — в журнале шлюза или «Активности» пульта у нашей
