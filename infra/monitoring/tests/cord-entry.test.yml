@@ -1,0 +1,294 @@
+# Тест правил российского входа (группа `cord-entry` в infra/monitoring/rules/cord.yml, docs/observability.md §4) и
+# исключения его проверок Gatus из `SiteUnreachable`. Лежит вне `rules/`: маска vmalert `-rule='…/*.yml'` его не берёт.
+# Запуск — как в CI (.github/workflows/verify.yml, «Validate the monitoring profile»):
+#
+#   docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" \
+#     -v "$PWD/infra/monitoring/tests:/tests:ro" victoriametrics/vmalert-tool:v1.154.0@sha256:… \
+#     unittest --files=/tests/cord-entry.test.yml
+#
+# Время теста начинается в 2000-01-01T00:00:00Z = 946684800 — от него ряды времени российского замера.
+rule_files:
+  - /rules/cord.yml
+
+evaluation_interval: 30s
+
+tests:
+  # EntryDown: путь msk падает на 2-й минуте; for 2m -> горит с ~4-й минуты. warn, пока гео не включено.
+  - name: entry-down
+    interval: 30s
+    input_series:
+      - series: 'cord_entry_up{job="entry-watch",instance="127.0.0.1:9403",path="msk"}'
+        values: '1x3 0x20'
+      - series: 'cord_entry_up{job="entry-watch",instance="127.0.0.1:9403",path="direct"}'
+        values: '1x23'
+    alert_rule_test:
+      - eval_time: 3m
+        groupname: cord-entry
+        alertname: EntryDown
+        exp_alerts: []
+      - eval_time: 5m
+        groupname: cord-entry
+        alertname: EntryDown
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', path: msk, severity: warn }
+            exp_annotations:
+              summary: 'Вход msk не отдаёт сайт две минуты по замеру сторожа: путь msk → ядро сломан (журнал entry-watch, edge msk)'
+      - eval_time: 5m
+        groupname: cord-entry
+        alertname: EntryWatchSilent
+        exp_alerts: []
+
+  # EntryVerdictDead: вердикт fallback с 1-й минуты; for 1m.
+  - name: verdict-dead
+    interval: 30s
+    input_series:
+      - series: 'cord_entry_target{job="entry-watch",instance="127.0.0.1:9403",target="fallback"}'
+        values: '0x1 1x10'
+      - series: 'cord_entry_target{job="entry-watch",instance="127.0.0.1:9403",target="primary"}'
+        values: '1x1 0x10'
+    alert_rule_test:
+      - eval_time: 1m30s
+        groupname: cord-entry
+        alertname: EntryVerdictDead
+        exp_alerts: []
+      - eval_time: 3m
+        groupname: cord-entry
+        alertname: EntryVerdictDead
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', target: fallback, severity: warn }
+            exp_annotations:
+              summary: 'Сторож признал вход msk мёртвым: прямой путь жив, через msk — нет. Имя переводит монитор Cloudflare, не сторож'
+
+  # EntryUnstable: смены 0 -> 6 за шесть часов (по одной в час), счётчик с нуля.
+  - name: unstable
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_flips_total{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '0+0x59 1+0x59 2+0x59 3+0x59 4+0x59 5+0x59 6+0x59'
+    alert_rule_test:
+      - eval_time: 5h30m
+        groupname: cord-entry
+        alertname: EntryUnstable
+        exp_alerts: []
+      - eval_time: 6h30m
+        groupname: cord-entry
+        alertname: EntryUnstable
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', severity: warn }
+            exp_annotations:
+              summary: 'Вердикт входа msk сменился 6 раз за сутки — вход то жив, то нет: канал или ЦП msk'
+
+  # EntryRuLow (for 35m): два низких действительных замера подряд (0 и 30 мин) — горит с 35-й минуты; третий
+  # хороший (60 мин) — отбой.
+  - name: ru-low-two-in-a-row-fires
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_ru_ok_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '0.3+0x59 0.9+0x60'
+      - series: 'cord_entry_ru_control_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '1+0x120'
+      - series: 'cord_entry_ru_checked_timestamp_seconds{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '946684800+0x29 946686600+0x29 946688400+0x60'
+    alert_rule_test:
+      - eval_time: 34m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 36m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', severity: warn }
+            exp_annotations:
+              summary: 'Из домашних сетей России вход открывается плохо: проверить руками, имя не переводится само (доля 30%)'
+      - eval_time: 59m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', severity: warn }
+            exp_annotations:
+              summary: 'Из домашних сетей России вход открывается плохо: проверить руками, имя не переводится само (доля 30%)'
+      - eval_time: 62m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+
+  # EntryRuLow: низкий замер, следующий (30 мин) хороший — не горит.
+  - name: ru-low-then-good-quiet
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_ru_ok_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '0.3+0x29 0.9+0x90'
+      - series: 'cord_entry_ru_control_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '1+0x120'
+      - series: 'cord_entry_ru_checked_timestamp_seconds{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '946684800+0x29 946686600+0x90'
+    alert_rule_test:
+      - eval_time: 29m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 36m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 2h
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+
+  # EntryRuLow: низкий замер, следующий (30 мин) недействителен — доля, контроль и время не меняются. Доля стареет
+  # к 34-й минуте, отсчёт сбрасывается раньше 35 мин — один низкий замер не горит.
+  - name: ru-low-then-void-quiet
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_ru_ok_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '0.3+0x120'
+      - series: 'cord_entry_ru_control_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '1+0x120'
+      - series: 'cord_entry_ru_checked_timestamp_seconds{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '946684800+0x120'
+    alert_rule_test:
+      - eval_time: 33m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 36m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 2h
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+
+  # EntryRuLow: контроль упал ниже 0,9 на 30-й минуте (замер недействителен: доля и время прежние) — отсчёт сначала;
+  # с 60-й снова действительные низкие замеры раз в 30 мин — горит через 35 мин, на 95-й.
+  - name: ru-low-control-drops-resets
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_ru_ok_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '0.3+0x150'
+      - series: 'cord_entry_ru_control_ratio{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '1+0x29 0.5+0x29 1+0x90'
+      - series: 'cord_entry_ru_checked_timestamp_seconds{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '946684800+0x59 946688400+0x29 946690200+0x29 946692000+0x30'
+    alert_rule_test:
+      - eval_time: 36m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 66m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 94m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts: []
+      - eval_time: 96m
+        groupname: cord-entry
+        alertname: EntryRuLow
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', severity: warn }
+            exp_annotations:
+              summary: 'Из домашних сетей России вход открывается плохо: проверить руками, имя не переводится само (доля 30%)'
+
+  # EntryRuStale: последний действительный замер — в момент начала.
+  - name: ru-stale
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_ru_checked_timestamp_seconds{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '946684800+0x180'
+    alert_rule_test:
+      - eval_time: 1h59m
+        groupname: cord-entry
+        alertname: EntryRuStale
+        exp_alerts: []
+      - eval_time: 2h1m
+        groupname: cord-entry
+        alertname: EntryRuStale
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', severity: warn }
+            exp_annotations:
+              summary: 'Российский сигнал входа устарел: действительного замера нет больше двух часов (журнал entry-watch)'
+
+  # EntryRuNeverValid: сигнал включён, первая попытка сразу при старте (ошибка), дальше раз в 30 мин — все ошибки.
+  - name: ru-never-valid
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_ru_errors_total{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '1+0x29 2+0x29 3+0x29 4+0x29 5+0x29 6+0x29 7+0x29'
+    alert_rule_test:
+      - eval_time: 1h50m
+        groupname: cord-entry
+        alertname: EntryRuNeverValid
+        exp_alerts: []
+      - eval_time: 2h35m
+        groupname: cord-entry
+        alertname: EntryRuNeverValid
+        exp_alerts:
+          - exp_labels: { job: entry-watch, instance: '127.0.0.1:9403', severity: warn }
+            exp_annotations:
+              summary: 'Российский сигнал входа включён, но ни одного действительного замера: Globalping, адреса ENTRY_RU_* или контроль (журнал entry-watch)'
+
+  # EntryRuNeverValid молчит, если хоть один замер был действительным (есть ряд времени замера).
+  - name: ru-never-valid-but-was
+    interval: 1m
+    input_series:
+      - series: 'cord_entry_ru_errors_total{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '1+0x29 2+0x29 3+0x29 4+0x29 5+0x29 6+0x29 7+0x29'
+      - series: 'cord_entry_ru_checked_timestamp_seconds{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '946684800+0x210'
+    alert_rule_test:
+      - eval_time: 3h
+        groupname: cord-entry
+        alertname: EntryRuNeverValid
+        exp_alerts: []
+
+  # Сторож молчит: рядов cord_entry_up нет, обе его проверки Gatus не проходят (отказ соединения), главная жива.
+  # EntryWatchSilent (warn) горит через 5 мин, а SiteUnreachable (page) — нет: проверки входа из него исключены.
+  - name: watch-silent-no-site-unreachable
+    interval: 30s
+    input_series:
+      - series: 'up{job="entry-watch",instance="127.0.0.1:9403"}'
+        values: '0x30'
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_вход-msk",name="Вход msk",type="HTTP"}'
+        values: '0x30'
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_прямой-путь",name="Прямой путь",type="HTTP"}'
+        values: '0x30'
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_главная",name="Главная",type="HTTP"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 4m
+        groupname: cord-entry
+        alertname: EntryWatchSilent
+        exp_alerts: []
+      - eval_time: 6m
+        groupname: cord-entry
+        alertname: EntryWatchSilent
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: 'Сторож входа msk молчит пять минут: свежих замеров путей нет (docker compose logs entry-watch)'
+      - eval_time: 12m
+        groupname: cord
+        alertname: SiteUnreachable
+        exp_alerts: []
+
+  # Исключение не задело остальные проверки: главная не проходит — SiteUnreachable горит только по ней.
+  - name: site-unreachable-other-checks
+    interval: 30s
+    input_series:
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_вход-msk",name="Вход msk",type="HTTP"}'
+        values: '0x30'
+      - series: 'gatus_results_endpoint_success{job="gatus",instance="127.0.0.1:8084",group="снаружи",key="снаружи_главная",name="Главная",type="HTTP"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 12m
+        groupname: cord
+        alertname: SiteUnreachable
+        exp_alerts:
+          - exp_labels: { job: gatus, instance: '127.0.0.1:8084', group: снаружи, key: снаружи_главная, name: Главная, type: HTTP, severity: page }
+            exp_annotations:
+              summary: 'Проверка «Главная» не проходит десять минут'
