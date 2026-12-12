@@ -43,16 +43,27 @@ public class TelegramController {
   static final String IDENTITY = "[A-Za-z0-9_-]{43}";
 
   /**
+   * Аватарка человека Telegram: путь картинки, которую служба скопировала и отдаёт со своего
+   * домена, — ключ в 22 знака base64url. Только этот образец, целиком: аватарку видят все во
+   * встрече, и адрес, куда пойдут их браузеры, не может быть чужим — ни схемы, ни хоста, ни выхода
+   * из каталога, ни строки запроса. Картинку data URI здесь не принимают: её ставит сам участник
+   * командой {@code profile.avatar}.
+   */
+  static final String AVATAR = "/api/v1/telegram/media/[A-Za-z0-9_-]{22}";
+
+  /**
    * Создать встречу беседы (§7.3): название ≤ 80 знаков, имя админа ≤ 40. {@code leave} — встреча,
    * из которой человек согласился выйти ({@code 409 ALREADY_IN_MEETING}), как {@code X-Cord-Leave}.
+   * {@code avatar} — путь фото человека ({@link #AVATAR}); нет поля — фото нет.
    */
   public record IdentityCreate(
       @NotNull UUID commandId,
       @NotNull @Pattern(regexp = IDENTITY) String identity,
       @NotBlank @Size(max = 80) String title,
       @NotBlank @Size(max = 40) String name,
-      UUID leave) {
-    /** Без личности: запись могут напечатать журнал или отладка. */
+      UUID leave,
+      @Pattern(regexp = AVATAR) String avatar) {
+    /** Без личности и без пути картинки: запись могут напечатать журнал или отладка. */
     @Override
     public String toString() {
       return "IdentityCreate[commandId=" + commandId + "]";
@@ -62,14 +73,16 @@ public class TelegramController {
   /**
    * Войти во встречу личностью (§7.2). {@code admit} — служба ручается членством в беседе места:
    * незнакомая личность входит новым участником сразу, без лобби; без него — только та, что уже
-   * связана с участником этой встречи.
+   * связана с участником этой встречи. {@code avatar} — путь фото человека ({@link #AVATAR}) на
+   * этот вход: нет поля — фото нет, и прежняя картинка участника снимается.
    */
   public record IdentityEnter(
       @NotNull UUID commandId,
       @NotNull @Pattern(regexp = IDENTITY) String identity,
       @NotBlank @Size(max = 40) String name,
       UUID leave,
-      boolean admit) {
+      boolean admit,
+      @Pattern(regexp = AVATAR) String avatar) {
     @Override
     public String toString() {
       return "IdentityEnter[commandId=" + commandId + ", admit=" + admit + "]";
@@ -123,6 +136,7 @@ public class TelegramController {
         () ->
             rooms.createByIdentity(
                 new Contracts.Create(request.commandId(), request.title(), request.name(), false),
+                new RoomService.Look("telegram", request.avatar()),
                 entrant(
                     http,
                     identity,
@@ -146,6 +160,7 @@ public class TelegramController {
                 roomId.toString(),
                 new Contracts.Rejoin(request.commandId(), request.name()),
                 request.admit(),
+                new RoomService.Look("telegram", request.avatar()),
                 entrant(
                     http,
                     identity,

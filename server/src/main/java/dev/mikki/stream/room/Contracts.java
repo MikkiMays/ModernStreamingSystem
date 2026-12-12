@@ -310,7 +310,15 @@ public final class Contracts {
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
           List<String> decodes,
-      boolean deafened) {}
+      boolean deafened,
+      /**
+       * Откуда человек: {@code "telegram"} — вошёл через службу Telegram, и {@code avatar} у него —
+       * путь картинки на своём домене ({@code /api/v1/telegram/media/<ключ>}), а не data URI. У
+       * остальных {@code null}, и поля в снимке нет.
+       */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String via) {}
 
   /**
    * Что комната смотрит вместе. {@code positionMs} верна в момент {@code anchorAt} по часам

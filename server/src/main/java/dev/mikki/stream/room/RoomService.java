@@ -164,7 +164,7 @@ public class RoomService {
    * входит в неё тем же участником-владельцем ({@link #enterByIdentity}). И только так: встреча
    * помечена созданной личностью ({@link RoomRepository#placeFounded}), и по пропуску комнаты её
    * создатель не возвращается ({@link #keepsOwnDoor}). Расписка — на личность: повтор того же
-   * {@code commandId} отдаёт ту же встречу.
+   * {@code commandId} отдаёт ту же встречу. Создатель получает облик двери ({@link Look}).
    *
    * <p>Предела открытых встреч на профиль (A1, {@link #openRooms}) у встречи места нет (Ruling 11):
    * она привязана к беседе, где служба проверила права админа, а создание и так ограничено часом —
@@ -172,19 +172,36 @@ public class RoomService {
    * админ трёх живых бесед не создал бы встречу третьей. Предел на адрес остаётся.
    */
   @Transactional
-  public Admission createByIdentity(Create request, Entrant entrant) {
+  public Admission createByIdentity(Create request, Look look, Entrant entrant) {
     var identity = Objects.requireNonNull(entrant.profileHash(), "identity");
+    Objects.requireNonNull(look, "look");
     return create(
         request,
         entrant,
         identityCreateScope(identity),
         true,
         (room, creator) -> {
+          creator.via = look.via();
+          creator.avatar = look.avatar();
           room.placeLocked = true;
           room.pinnedAt = now();
           linkIdentity(room.id, identity, creator.id);
           rooms.markPlaceFounded(room.id);
         });
+  }
+
+  /**
+   * Облик участника, каким его называет дверь службы (шаг 4а): {@code via} — откуда человек ({@code
+   * "telegram"}), {@code avatar} — путь его картинки на своём домене или {@code null}, если фото
+   * нет. Пометку ставит дверь, а не тело запроса: забыть её нельзя, подделать нечем. Образец пути
+   * проверяет ручка ({@code TelegramController.AVATAR}) — сюда доходит уже свой адрес.
+   */
+  public record Look(String via, String avatar) {
+    /** Без пути картинки: адрес с её ключом — и есть доступ к ней, в журнале ему не место. */
+    @Override
+    public String toString() {
+      return "Look[via=" + via + "]";
+    }
   }
 
   /** Повтор уже принятого создания встречи места тем же {@code commandId}: расписка есть. */
@@ -516,7 +533,7 @@ public class RoomService {
     rooms.lockGlobal();
     var room = lock(roomId);
     var previous = authenticate(room, credential, true);
-    return returnMember(room, previous, request, false, false, false, entrant);
+    return returnMember(room, previous, request, false, false, false, null, entrant);
   }
 
   @Transactional
@@ -531,13 +548,16 @@ public class RoomService {
     var room = lock(roomId);
     var member = room.members.get(memberId);
     if (member == null) throw Problem.forbidden();
-    return returnMember(room, member, request, true, false, false, entrant);
+    return returnMember(room, member, request, true, false, false, null, entrant);
   }
 
   /** Сколько вход личностью держит участника у предела строк ({@link #checkDoor}): spec §7.10. */
   static final long IDENTITY_KEEPS_MS = java.time.Duration.ofDays(7).toMillis();
 
-  /** Чем один вход личностью отличается от другого с тем же номером: тело без самой личности. */
+  /**
+   * Чем один вход личностью отличается от другого с тем же номером: тело без самой личности. Облик
+   * ({@link Look}) сюда не входит: повтор того же входа с уже сменившимся фото — тот же вход.
+   */
   record IdentityEntry(UUID commandId, String name, boolean admit) {}
 
   /**
@@ -548,15 +568,19 @@ public class RoomService {
    * сеанс на другом устройстве получает «сеанс заменён», закрытая встреча открывается. Не связана,
    * но служба ручается членством в беседе ({@code admit}), — новый участник, сразу допущенный:
    * членство в беседе — допуск, лобби и «щит» его не держат. Иначе {@code 403 IDENTITY_UNKNOWN}: в
-   * чужую встречу личность нового участника не заводит.
+   * чужую встречу личность нового участника не заводит. Вошедший — новый или вернувшийся — получает
+   * облик двери ({@link Look}) с каждым входом заново.
    *
    * <p>Расписка — на встречу и хэш личности, как у избранного на профиль: сеанс участника меняется
    * с каждым входом, а повтор того же {@code commandId} должен отдать тот же вход.
    */
   @Transactional
-  public Admission enterByIdentity(String roomId, Rejoin request, boolean admit, Entrant entrant) {
+  public Admission enterByIdentity(
+      String roomId, Rejoin request, boolean admit, Look look, Entrant entrant) {
     maintenance.requireOpenDoors();
     var identity = Objects.requireNonNull(entrant.profileHash(), "identity");
+    // Без облика вход личностью сошёл бы за возврат по пропуску (`returnMember`).
+    Objects.requireNonNull(look, "look");
     // Встреча — до общего замка: несуществующая отвечает 404, не вставая в очередь (R236 §6).
     read(roomId);
     rooms.lockGlobal();
@@ -568,13 +592,16 @@ public class RoomService {
         Admission.class,
         () -> {
           var known = linkedMember(room.id, identity).map(room.members::get).orElse(null);
-          if (known != null) return returnMember(room, known, request, true, admit, true, entrant);
+          if (known != null)
+            return returnMember(room, known, request, true, admit, true, look, entrant);
           if (!admit) throw new Problem(403, "IDENTITY_UNKNOWN", "Вы ещё не участник этой встречи");
           if (room.closedAt != null) reopen(room, identity);
           requireOpen(room);
           checkDoor(room);
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
+          member.via = look.via();
+          member.avatar = look.avatar();
           // Сразу во встречу, как служебный участник: допуск уже дала беседа.
           member.approved = true;
           member.status = JOINING;
@@ -653,7 +680,8 @@ public class RoomService {
    * Тот же человек возвращается новым сеансом. {@code reopens} — завершённую встречу можно открыть
    * (избранное, личность); {@code admitted} — допуск уже есть (членство в беседе), лобби не держит;
    * {@code service} — вход службы (личностью): закрытие местом ({@link #placeGate}) его не держит,
-   * он сам и есть дверь беседы.
+   * он сам и есть дверь беседы; {@code look} — облик, который назвала дверь службы, или {@code
+   * null} у возврата по пропуску и из избранного: тогда человек Telegram наследует прежний.
    */
   private Admission returnMember(
       RoomState room,
@@ -662,6 +690,7 @@ public class RoomService {
       boolean reopens,
       boolean admitted,
       boolean service,
+      Look look,
       Entrant entrant) {
     return receipt(
         "rejoin:" + room.id + ":" + previous.id,
@@ -703,6 +732,19 @@ public class RoomService {
           checkDoor(room);
           oneMeeting(room.id, who);
           var member = newMember(room, request.name(), previous.owner, request.commandId(), who);
+          /*
+           Облик (шаг 4а). Дверь службы называет его с каждым входом заново — и «фото убрано» тоже:
+           прежняя картинка не остаётся. Возврат по пропуску и из избранного облика не называет, и
+           человек Telegram остаётся собой: пометка и картинка переходят с прежней строки — его
+           устройство картинку не шлёт. У остальных, как раньше, картинку пришлёт клиент.
+          */
+          if (look != null) {
+            member.via = look.via();
+            member.avatar = look.avatar();
+          } else if (previous.via != null) {
+            member.via = previous.via;
+            member.avatar = previous.avatar;
+          }
           member.codeRequest = !admitted && previous.codeRequest;
           /*
            Исключение заканчивает встречу для человека, а не знакомство с комнатой.
@@ -1364,7 +1406,8 @@ public class RoomService {
                         m.screenStarted,
                         m.viewingScreenId,
                         m.decodes,
-                        Boolean.TRUE.equals(m.deafened)))
+                        Boolean.TRUE.equals(m.deafened),
+                        m.via))
             .toList();
     var messages =
         rooms

@@ -443,8 +443,22 @@ public class RoomState {
     public String id;
     public String name;
 
-    /** A small square image as a data URI, or null. Lives and dies with the room. */
+    /**
+     * A small square image as a data URI, or null. Lives and dies with the room.
+     *
+     * <p>У человека Telegram ({@link #via}) — не картинка, а путь к ней на своём домене ({@code
+     * /api/v1/telegram/media/<ключ>}): его называет только служба, входя личностью.
+     */
     public String avatar;
+
+    /**
+     * Откуда человек (шаг 4а): {@code "telegram"} — вошёл дверями службы Telegram ({@code
+     * /internal/telegram/*}); {@code "guest"} занято под шаг 4б. Ставит ядро по двери, а не запрос.
+     * {@code NON_NULL}: у остальных поля нет вовсе, комната пишется как раньше, а образ после
+     * отката поле пропустит ({@code ignoreUnknown} участника).
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String via;
 
     /**
      * «Звук встречи» выключен (R156): человек сейчас никого не слышит — остальные видят у него

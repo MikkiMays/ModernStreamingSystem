@@ -131,12 +131,18 @@ class RoomSocketDeliveryTest {
 
   Admission placeMeeting() {
     return rooms.createByIdentity(
-        new Create(UUID.randomUUID(), "Встреча беседы", "Организатор", false), identity());
+        new Create(UUID.randomUUID(), "Встреча беседы", "Организатор", false),
+        new RoomService.Look("telegram", null),
+        identity());
   }
 
   Admission enter(Admission meeting) {
     return rooms.enterByIdentity(
-        meeting.roomId(), new Rejoin(UUID.randomUUID(), "Участник беседы"), true, identity());
+        meeting.roomId(),
+        new Rejoin(UUID.randomUUID(), "Участник беседы"),
+        true,
+        new RoomService.Look("telegram", null),
+        identity());
   }
 
   void command(Admission by, String type, String text) {

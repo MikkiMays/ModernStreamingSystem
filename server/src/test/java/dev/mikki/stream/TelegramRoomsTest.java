@@ -361,7 +361,10 @@ class TelegramRoomsTest {
    * них — новых ключей в записи нет; запись прежнего образа читается и пишется обратно без
    * изменений; флаги лежат в самой комнате, где прежний образ неизвестное пропускает, и новым
    * образом читаются без потерь. То же у «кто сидел в момент закрытия» ({@code closedWith}, шаг
-   * 3.1): запись без него читается, пустое в запись не попадает, записанное переживает чтение.
+   * 3.1): запись без него читается, пустое в запись не попадает, записанное переживает чтение. И у
+   * пометки участника ({@code via}, шаг 4а): участник без неё читается, {@code null} в запись не
+   * попадает, а помеченный — в участнике, где прежний образ неизвестное пропускает, — переживает
+   * чтение.
    */
   @Test
   void oldImageReadsRoom() throws Exception {
@@ -370,6 +373,8 @@ class TelegramRoomsTest {
     assertThat(Json.tree(before).has("placeLocked")).isFalse();
     assertThat(Json.tree(before).has("pinnedAt")).isFalse();
     assertThat(Json.tree(before).has("closedWith")).isFalse();
+    assertThat(Json.tree(before).path("members").path(host.participantId()).has("via")).isFalse();
+    assertThat(Json.read(before, RoomState.class).members.get(host.participantId()).via).isNull();
     assertThat(Json.tree(Json.write(Json.read(before, RoomState.class))))
         .isEqualTo(Json.tree(before));
 
@@ -390,6 +395,16 @@ class TelegramRoomsTest {
         .containsExactly(host.participantId());
     assertThat(Json.tree(Json.write(Json.read(closed, RoomState.class))))
         .isEqualTo(Json.tree(closed));
+
+    // Вошедший дверью беседы помечен в самом участнике; такая запись читается и пишется так же.
+    var guest = admitted(enterAs(host().roomId(), identity(), true, PHOTO));
+    var marked = stored(guest.roomId());
+    assertThat(RoomState.Member.class.getAnnotation(JsonIgnoreProperties.class).ignoreUnknown())
+        .isTrue();
+    assertThat(Json.tree(marked).path("members").path(guest.participantId()).path("via").asText())
+        .isEqualTo("telegram");
+    assertThat(Json.tree(Json.write(Json.read(marked, RoomState.class))))
+        .isEqualTo(Json.tree(marked));
   }
 
   // Вход личностью (задача 2) -----------------------------------------------------------------
@@ -432,12 +447,25 @@ class TelegramRoomsTest {
 
   ResultActions createAs(String identity, String title, String ip, UUID commandId, String leave)
       throws Exception {
+    return createAs(identity, title, ip, commandId, leave, Map.of());
+  }
+
+  /** {@code extra} — что служба кладёт в тело сверх обязательного: {@code avatar}, новое поле. */
+  ResultActions createAs(
+      String identity,
+      String title,
+      String ip,
+      UUID commandId,
+      String leave,
+      Map<String, Object> extra)
+      throws Exception {
     var body = new LinkedHashMap<String, Object>();
     body.put("commandId", commandId);
     body.put("identity", identity);
     body.put("title", title);
     body.put("name", "Организатор");
     if (leave != null) body.put("leave", leave);
+    body.putAll(extra);
     return telegram(post("/internal/telegram/rooms"), body, ip);
   }
 
@@ -445,8 +473,25 @@ class TelegramRoomsTest {
     return createAs(identity, title, ip(), UUID.randomUUID(), null);
   }
 
+  /** Создать встречу человеком с фото: служба передаёт путь его картинки на своём домене. */
+  ResultActions createAs(String identity, String title, String avatar) throws Exception {
+    return createAs(identity, title, ip(), UUID.randomUUID(), null, Map.of("avatar", avatar));
+  }
+
   ResultActions enterAs(
       String roomId, String identity, boolean admit, String ip, UUID commandId, String leave)
+      throws Exception {
+    return enterAs(roomId, identity, admit, ip, commandId, leave, Map.of());
+  }
+
+  ResultActions enterAs(
+      String roomId,
+      String identity,
+      boolean admit,
+      String ip,
+      UUID commandId,
+      String leave,
+      Map<String, Object> extra)
       throws Exception {
     var body = new LinkedHashMap<String, Object>();
     body.put("commandId", commandId);
@@ -454,11 +499,18 @@ class TelegramRoomsTest {
     body.put("name", "Участник беседы");
     if (leave != null) body.put("leave", leave);
     body.put("admit", admit);
+    body.putAll(extra);
     return telegram(post("/internal/telegram/rooms/{id}/enter", roomId), body, ip);
   }
 
   ResultActions enterAs(String roomId, String identity, boolean admit) throws Exception {
     return enterAs(roomId, identity, admit, ip(), UUID.randomUUID(), null);
+  }
+
+  ResultActions enterAs(String roomId, String identity, boolean admit, String avatar)
+      throws Exception {
+    return enterAs(
+        roomId, identity, admit, ip(), UUID.randomUUID(), null, Map.of("avatar", avatar));
   }
 
   static Admission admitted(ResultActions result) throws Exception {
@@ -878,7 +930,12 @@ class TelegramRoomsTest {
     var roomId = created.roomId();
     var me = new Entrant(hashOf(identity()), null, null);
     for (int i = 0; i < 510; i++)
-      rooms.enterByIdentity(roomId, new Rejoin(UUID.randomUUID(), "Участник беседы"), i == 0, me);
+      rooms.enterByIdentity(
+          roomId,
+          new Rejoin(UUID.randomUUID(), "Участник беседы"),
+          i == 0,
+          new RoomService.Look("telegram", null),
+          me);
 
     var other = admitted(enterAs(roomId, identity(), true));
     var room = rooms.read(roomId);
@@ -1735,5 +1792,180 @@ class TelegramRoomsTest {
     command(host, "close", null);
     assertThat(storedTree(id).has("closedWith")).isFalse();
     assertThat(rooms.snapshot(id, guest.credential()).closedAt()).isNotNull();
+  }
+
+  // Облик Telegram во встрече (шаг 4а): пометка и аватарка участника от службы -----------------
+
+  /** Путь картинки человека, как его выдаёт служба: свой домен, ключ в 22 знака base64url. */
+  static final String PHOTO = "/api/v1/telegram/media/AAAAAAAAAAAAAAAAAAAAAA";
+
+  static final String OTHER_PHOTO = "/api/v1/telegram/media/Bk3_x-9aQzL0mNpRtUvWyZ";
+
+  /** Участник, каким его видят остальные: строка снимка встречи. */
+  Participant seen(Admission admission) {
+    return rooms.snapshot(rooms.read(admission.roomId())).participants().stream()
+        .filter(p -> p.id().equals(admission.participantId()))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /**
+   * Вошедший дверями службы выглядит как в Telegram: ядро само помечает его {@code via: "telegram"}
+   * — и создателя встречи беседы, и вошедшего в неё, — а аватарка — путь картинки на своём домене,
+   * который назвала служба. Фото нет — пометка есть, картинки нет.
+   */
+  @Test
+  void telegramEntrantsCarryViaAndAvatar() throws Exception {
+    var created =
+        admitted(
+            createAs(identity(), "Игры", PHOTO)
+                .andExpect(jsonPath("$.snapshot.participants[0].via").value("telegram"))
+                .andExpect(jsonPath("$.snapshot.participants[0].avatar").value(PHOTO)));
+    assertThat(member(created).via).isEqualTo("telegram");
+    assertThat(member(created).avatar).isEqualTo(PHOTO);
+
+    var second =
+        admitted(
+            enterAs(created.roomId(), identity(), true)
+                .andExpect(jsonPath("$.snapshot.participants[1].via").value("telegram"))
+                .andExpect(jsonPath("$.snapshot.participants[1].avatar").value((Object) null)));
+    assertThat(seen(second).via()).isEqualTo("telegram");
+    assertThat(seen(second).avatar()).isNull();
+    assertThat(seen(created).avatar()).isEqualTo(PHOTO);
+  }
+
+  /**
+   * Каждый вход личностью несёт облик заново: сменил человек фото — у участника новое, убрал — у
+   * участника картинки нет. Прежняя не остаётся ни от первого входа, ни от прошлого сеанса.
+   */
+  @Test
+  void reentryRefreshesAvatar() throws Exception {
+    var me = identity();
+    var roomId = host().roomId();
+    var first = admitted(enterAs(roomId, me, true, PHOTO));
+    assertThat(seen(first).avatar()).isEqualTo(PHOTO);
+
+    var second = admitted(enterAs(roomId, me, true, OTHER_PHOTO));
+    assertThat(second.participantId()).isNotEqualTo(first.participantId());
+    assertThat(seen(second).avatar()).isEqualTo(OTHER_PHOTO);
+    assertThat(seen(second).via()).isEqualTo("telegram");
+
+    var third = admitted(enterAs(roomId, me, true));
+    assertThat(seen(third).avatar()).isNull();
+    assertThat(seen(third).via()).isEqualTo("telegram");
+    assertThat(member(third).avatar).isNull();
+  }
+
+  /**
+   * Аватарка от службы — только путь её картинки на своём домене, строго по образцу: чужой адрес,
+   * data URI, выход из каталога, ключ не той длины, строка запроса — {@code 400 INVALID_REQUEST} в
+   * обеих дверях, и ни встречи, ни участника от такого запроса не появляется.
+   */
+  @Test
+  void avatarMustBeServicePath() throws Exception {
+    var host = host();
+    var foreign =
+        List.of(
+            "https://evil.example/x.jpg",
+            "data:image/png;base64,AAAA",
+            "/api/v1/telegram/media/../AAAAAAAAAAAAAAAAAAA",
+            "/api/v1/telegram/media/AAAAAAAAAAAAAAAAAAAAA",
+            "/api/v1/telegram/media/AAAAAAAAAAAAAAAAAAAAAAA",
+            PHOTO + "?x=1");
+    for (var avatar : foreign) {
+      createAs(identity(), "Игры", avatar)
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+      enterAs(host.roomId(), identity(), true, avatar)
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+    assertThat(jdbc.sql("SELECT COUNT(*) FROM rooms").query(Long.class).single()).isEqualTo(1);
+    assertThat(rooms.read(host.roomId()).members).hasSize(1);
+    assertThat(identities(host.roomId())).isZero();
+  }
+
+  /**
+   * Пометка — только у вошедших дверями службы. Создатель обычной встречи и вошедший по коду её не
+   * несут: поля нет ни в том, что уходит клиентам, ни в записи комнаты — она пишется как раньше.
+   */
+  @Test
+  void ordinaryEntrantsHaveNoVia() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = rooms.joinCode(new JoinCode(UUID.randomUUID(), rooms.read(id).code, "Гость"));
+
+    var participants =
+        Json.tree(
+                signed(guest, get("/api/v1/rooms/{id}", id))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString(StandardCharsets.UTF_8))
+            .path("participants");
+    assertThat(participants).hasSize(2).allSatisfy(p -> assertThat(p.has("via")).isFalse());
+    assertThat(Json.tree(Json.write(guest)).path("snapshot").path("participants"))
+        .hasSize(2)
+        .allSatisfy(p -> assertThat(p.has("via")).isFalse());
+    assertThat(storedTree(id).path("members"))
+        .hasSize(2)
+        .allSatisfy(m -> assertThat(m.has("via")).isFalse());
+  }
+
+  /**
+   * Команда участника {@code profile.avatar} по-прежнему принимает только картинку в data URI: путь
+   * службы из рук клиента — {@code 400 INVALID_AVATAR}. Адрес, куда пойдут браузеры остальных,
+   * называет только служба своим ключом.
+   */
+  @Test
+  void profileAvatarCommandTakesOnlyDataUri() throws Exception {
+    var created = admitted(createAs(identity(), "Игры", PHOTO));
+    var guest = admitted(enterAs(created.roomId(), identity(), true));
+
+    refused(
+        () ->
+            rooms.command(
+                guest.roomId(),
+                guest.credential(),
+                new Command(UUID.randomUUID(), "profile.avatar", OTHER_PHOTO, null, 0)),
+        400,
+        "INVALID_AVATAR");
+    assertThat(seen(guest).avatar()).isNull();
+    assertThat(seen(created).avatar()).isEqualTo(PHOTO);
+  }
+
+  /**
+   * Возврат по пропуску комнаты облика не называет — новая строка наследует его от прежней: человек
+   * Telegram остаётся помеченным и со своей картинкой (его устройство её не шлёт).
+   */
+  @Test
+  void viaSurvivesReturnByPass() throws Exception {
+    var created = admitted(createAs(identity(), "Игры", PHOTO));
+    flags(created.roomId(), false, false).andExpect(status().isNoContent());
+    leave(created);
+
+    var back =
+        rooms.rejoin(
+            created.roomId(), created.credential(), new Rejoin(UUID.randomUUID(), "Организатор"));
+    assertThat(back.participantId()).isNotEqualTo(created.participantId());
+    assertThat(member(back).via).isEqualTo("telegram");
+    assertThat(member(back).avatar).isEqualTo(PHOTO);
+    assertThat(seen(back).via()).isEqualTo("telegram");
+    assertThat(seen(back).avatar()).isEqualTo(PHOTO);
+  }
+
+  /**
+   * Двери личности пропускают незнакомое поле тела. На этом стоит откат ядра: прежний образ
+   * получает от новой службы поле {@code avatar}, которого не знает, — и должен впустить человека,
+   * а не ответить отказом.
+   */
+  @Test
+  void identityDoorsIgnoreUnknownFields() throws Exception {
+    Map<String, Object> future = Map.of("future", 1);
+    var created = admitted(createAs(identity(), "Игры", ip(), UUID.randomUUID(), null, future));
+    var entered =
+        admitted(
+            enterAs(created.roomId(), identity(), true, ip(), UUID.randomUUID(), null, future));
+    assertThat(rooms.read(created.roomId()).members).containsKey(entered.participantId());
   }
 }
