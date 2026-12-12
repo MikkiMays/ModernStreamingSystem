@@ -3468,6 +3468,7 @@
     "TG_RATE_LIMIT": "太频繁了。请稍后再试",
     "TG_SESSION": "你在 Telegram 中的 Cord 会话已结束。请从群聊重新打开 Cord",
     "TITLE_INVALID": "请输入会议名称",
+    "TITLE_LOCKED": "会议名称由 Telegram 群聊决定",
     "UNKNOWN_COMMAND": "服务器不认识此操作。请刷新页面",
     "UPLOAD_BUSY": "请等待当前上传完成",
     "UPLOAD_QUOTA_IP": "你的网络上传的文件太多。请稍后再试",

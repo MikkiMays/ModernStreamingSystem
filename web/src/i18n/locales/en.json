@@ -3502,6 +3502,7 @@
     "TG_RATE_LIMIT": "Too often. Try again a little later",
     "TG_SESSION": "Your Cord session in Telegram has ended. Open Cord from the chat again",
     "TITLE_INVALID": "Enter a meeting name",
+    "TITLE_LOCKED": "The meeting name is set by the Telegram chat",
     "UNKNOWN_COMMAND": "The server doesn't know this action. Reload the page",
     "UPLOAD_BUSY": "Wait for the current upload to finish",
     "UPLOAD_QUOTA_IP": "Too many files have been uploaded from your network. Try again later",

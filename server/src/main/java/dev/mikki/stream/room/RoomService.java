@@ -1053,6 +1053,32 @@ public class RoomService {
   }
 
   /**
+   * Служба Telegram: название встречи беседы — то, что у беседы или темы, к которой она привязана.
+   *
+   * <p>Служба присылает название при каждом открытии Cord в этом месте, поэтому повтор ничего не
+   * меняет: то же название — комната не переписывается и участников не будит. Новое — {@code
+   * room.changed}, и все во встрече перечитывают снимок, как после {@link #roomSettings}.
+   *
+   * <p>Завершённой встрече название тоже меняется — беседу переименовывают и тогда, когда во
+   * встрече никого, — но она от этого не открывается: в записи меняется только название. {@code
+   * emptySince}, {@code closedWith} и отметка последнего входа остаются как были, так что срок
+   * уборки от переименования не сдвигается; события нет — слушать его некому.
+   *
+   * <p>Правила названия — те же, что при создании ({@link Names#title}). Привязана ли встреча к
+   * месту, здесь не спрашивается: дверь открыта только ключу службы, и какие встречи называть,
+   * знает она.
+   */
+  @Transactional
+  public void telegramTitle(String roomId, String title) {
+    var room = lock(roomId);
+    var named = Names.title(title);
+    if (named.equals(room.title)) return;
+    room.title = named;
+    if (room.closedAt == null) emit(room, "room.changed", EventPayload.changed());
+    rooms.save(room, now());
+  }
+
+  /**
    * Название и режим входа встречи, которая уже идёт.
    *
    * <p>Ровно тот же порядок, что у настроек интеграций рядом: взять замок, узнать участника,
@@ -1068,7 +1094,12 @@ public class RoomService {
     requireOpen(room);
     // Проверка та же, что при создании: @NotBlank отсекает пустое и одни пробелы, @Size —
     // длину. Дублировать её здесь значило бы завести второе место, где она может разойтись.
-    room.title = Names.title(settings.title());
+    var title = Names.title(settings.title());
+    // Встреча привязана к беседе — называется как беседа или тема, и переименовывает её только
+    // служба (`telegramTitle`). То же название с другим режимом входа — не переименование.
+    if (Boolean.TRUE.equals(room.placeLocked) && !title.equals(room.title))
+      throw new Problem(409, "TITLE_LOCKED", "Название встречи задаёт беседа Telegram");
+    room.title = title;
     room.approvalRequired = settings.approvalRequired();
     emit(room, "room.changed", EventPayload.changed());
     rooms.save(room, now());
@@ -1222,7 +1253,8 @@ public class RoomService {
             current.board(),
             current.endReason(),
             current.mediaNode(),
-            current.mediaMoves());
+            current.mediaMoves(),
+            current.titleLocked());
     return new Admission(
         room.id,
         member.id,
@@ -1459,7 +1491,8 @@ public class RoomService {
         boardView(room),
         room.closedFor,
         nodes.resolve(room.mediaNode).id(),
-        room.mediaMoves == null ? 0 : room.mediaMoves);
+        room.mediaMoves == null ? 0 : room.mediaMoves,
+        Boolean.TRUE.equals(room.placeLocked) ? Boolean.TRUE : null);
   }
 
   /**
@@ -1592,7 +1625,9 @@ public class RoomService {
         // А почему встреча кончилась — видно: и у двери человек ждёт напрасно.
         current.endReason(),
         current.mediaNode(),
-        current.mediaMoves());
+        current.mediaMoves(),
+        // Чьё название — видно и из-за двери: оно само там видно.
+        current.titleLocked());
   }
 
   @Transactional

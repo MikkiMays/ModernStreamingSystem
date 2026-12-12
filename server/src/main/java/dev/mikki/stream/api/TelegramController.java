@@ -39,6 +39,18 @@ public class TelegramController {
    */
   public record RoomFlags(@NotNull Boolean placeLocked, @NotNull Boolean pinned) {}
 
+  /**
+   * Название встречи беседы — название беседы или темы, к которой она привязана: ≤ 80 знаков, как
+   * при создании. Служба сама приводит имя места к этому виду.
+   */
+  public record RoomTitle(@NotBlank @Size(max = 80) String title) {
+    /** Без названия: это имя беседы или темы, а запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "RoomTitle[]";
+    }
+  }
+
   /** Личность: 32 случайных байта службы в base64url без дополнения. */
   static final String IDENTITY = "[A-Za-z0-9_-]{43}";
 
@@ -116,6 +128,19 @@ public class TelegramController {
   public ResponseEntity<Void> flags(
       @PathVariable UUID roomId, @Valid @RequestBody RoomFlags flags) {
     rooms.telegramFlags(roomId.toString(), flags.placeLocked(), flags.pinned());
+    return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * Название встречи беседы задаёт место: служба присылает имя беседы или темы, когда встречу
+   * открывают из неё, — и больше название не меняет никто ({@code 409 TITLE_LOCKED} у {@code PUT
+   * /api/v1/rooms/{id}/settings}). Повтор того же названия ничего не делает; завершённая встреча от
+   * нового названия не открывается.
+   */
+  @PutMapping("/rooms/{roomId}/title")
+  public ResponseEntity<Void> title(
+      @PathVariable UUID roomId, @Valid @RequestBody RoomTitle title) {
+    rooms.telegramTitle(roomId.toString(), title.title());
     return ResponseEntity.noContent().build();
   }
 

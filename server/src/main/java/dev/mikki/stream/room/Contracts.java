@@ -288,6 +288,15 @@ public final class Contracts {
     }
   }
 
+  /**
+   * Участник глазами остальных.
+   *
+   * <p>{@code ignoreUnknown} — как у {@link Snapshot} и по той же причине: участники лежат в снимке
+   * расписки входа ({@code command_receipts.response}), и образ ядра, который нового поля участника
+   * ещё не знает, должен прочитать повтор входа, а не упасть на нём. Защищает откат на образы
+   * начиная с этого.
+   */
+  @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
   public record Participant(
       String id,
       String name,
@@ -428,7 +437,17 @@ public final class Contracts {
        */
       String mediaNode,
       /** Сколько раз встречу переселяли на другой узел; вырос — клиент переподключается туда. */
-      long mediaMoves) {}
+      long mediaMoves,
+      /**
+       * Название встречи задаёт беседа Telegram, к которой она привязана ({@link
+       * RoomState#placeLocked}): в Cord его не меняют — {@code PUT …/settings} с другим названием
+       * отвечает {@code 409 TITLE_LOCKED}, и вебу незачем показывать поле. У остальных встреч
+       * {@code null}, и поля в ответе нет: прежнее ядро его не шлёт, и новый веб с ним ведёт себя
+       * как раньше.
+       */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          Boolean titleLocked) {}
 
   /**
    * Открытая доска глазами участника: кто открыл, когда и кому рисовать ({@code all}/{@code host}).

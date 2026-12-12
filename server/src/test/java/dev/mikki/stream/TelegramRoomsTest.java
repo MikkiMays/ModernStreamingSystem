@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.mikki.stream.access.Blocks;
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.Identity;
@@ -1967,5 +1968,234 @@ class TelegramRoomsTest {
         admitted(
             enterAs(created.roomId(), identity(), true, ip(), UUID.randomUUID(), null, future));
     assertThat(rooms.read(created.roomId()).members).containsKey(entered.participantId());
+  }
+
+  // Название встречи беседы (шаг 4а): его задаёт только служба ---------------------------------
+
+  ResultActions title(String roomId, String body) throws Exception {
+    return mvc.perform(
+        put("/internal/telegram/rooms/{id}/title", roomId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(body)
+            .header("X-Service-Secret", serviceKey()));
+  }
+
+  ResultActions rename(String roomId, String title) throws Exception {
+    return title(roomId, Json.write(Map.of("title", title)));
+  }
+
+  /** Создатель меняет название и режим входа своей встречи — как из браузера. */
+  ResultActions settings(Admission by, String title, boolean approvalRequired) throws Exception {
+    return signed(
+        by,
+        put("/api/v1/rooms/{id}/settings", by.roomId())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(Json.write(Map.of("title", title, "approvalRequired", approvalRequired))));
+  }
+
+  /** Снимок встречи, каким его получает браузер участника. */
+  JsonNode snapshotOf(Admission who) throws Exception {
+    return Json.tree(
+        signed(who, get("/api/v1/rooms/{id}", who.roomId()))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * Беседу или тему переименовали — служба называет встречу так же: участники перечитывают снимок
+   * ({@code room.changed}). Повтор того же названия комнату не трогает и никого не будит. Дверь —
+   * только с ключом службы; название — по тем же правилам, что при создании.
+   */
+  @Test
+  void serviceRenamesPlaceMeeting() throws Exception {
+    var created = admitted(createAs(identity(), "Игры"));
+    var id = created.roomId();
+    long before = rooms.read(id).sequence;
+
+    rename(id, "ДОТА").andExpect(status().isNoContent());
+    assertThat(snapshotOf(created).path("title").asText()).isEqualTo("ДОТА");
+    long renamed = rooms.read(id).sequence;
+    assertThat(renamed).isGreaterThan(before);
+
+    var stored = stored(id);
+    rename(id, "ДОТА").andExpect(status().isNoContent());
+    // Невидимые знаки и лишние пробелы названия не меняют: это то же название.
+    rename(id, " ДОТА​ ").andExpect(status().isNoContent());
+    assertThat(rooms.read(id).sequence).isEqualTo(renamed);
+    assertThat(stored(id)).isEqualTo(stored);
+
+    // Секрет шлюза стоит на каждом запросе браузера — названия он не задаёт (SEC-005).
+    behindGateway(put("/internal/telegram/rooms/{id}/title", id), Map.of("title", "Чужое"), false)
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            put("/internal/telegram/rooms/{id}/title", id)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"Чужое\"}"))
+        .andExpect(status().isForbidden());
+
+    rename(UUID.randomUUID().toString(), "ДОТА")
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("ROOM_NOT_FOUND"));
+    for (var body : List.of("{}", "{\"title\":\"\"}", "{\"title\":\"   \"}"))
+      title(id, body)
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    rename(id, "я".repeat(81))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    // Одни невидимые знаки — не название: то же правило, что у создания встречи.
+    rename(id, "​")
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("TITLE_INVALID"));
+    assertThat(rooms.read(id).title).isEqualTo("ДОТА");
+    assertThat(rooms.read(id).sequence).isEqualTo(renamed);
+
+    rename(id, "я".repeat(80)).andExpect(status().isNoContent());
+    assertThat(rooms.read(id).title).isEqualTo("я".repeat(80));
+  }
+
+  /**
+   * Беседу переименовали, пока встреча закрыта (Review Focus 3): название догоняет, а встреча не
+   * открывается — в её записи меняется только название. Срок уборки, «кто сидел при закрытии» и
+   * отметка последнего входа остаются как были, и события участникам нет: во встрече никого.
+   */
+  @Test
+  void serviceRenamesClosedMeetingWithoutOpeningIt() throws Exception {
+    var empty = admitted(createAs(identity(), "Игры"));
+    emptied(empty);
+    // Вторая закрыта при сидящем создателе: у неё есть «кто сидел» — и он не должен пропасть.
+    var seated = admitted(createAs(identity(), "Кино"));
+    connected(seated);
+    command(seated, "close", null);
+    assertThat(storedTree(seated.roomId()).path("closedWith"))
+        .extracting(JsonNode::asText)
+        .containsExactly(seated.participantId());
+
+    now.addAndGet(DAY);
+    for (var meeting : List.of(empty, seated)) {
+      var id = meeting.roomId();
+      var before = (ObjectNode) storedTree(id);
+      long seenAt = lastSeenAt(id);
+      assertThat(before.path("closedAt").isNumber()).isTrue();
+
+      rename(id, "Новое имя темы").andExpect(status().isNoContent());
+
+      var after = storedTree(id);
+      assertThat(after.path("title").asText()).isEqualTo("Новое имя темы");
+      assertThat(after.path("closedAt")).isEqualTo(before.path("closedAt"));
+      assertThat(after.get("closedWith")).isEqualTo(before.get("closedWith"));
+      assertThat(after.get("emptySince")).isEqualTo(before.get("emptySince"));
+      assertThat(after.path("sequence")).isEqualTo(before.path("sequence"));
+      assertThat(lastSeenAt(id)).isEqualTo(seenAt);
+      // И ничего кроме названия: запись та же до последнего поля.
+      before.put("title", "Новое имя темы");
+      assertThat(after).isEqualTo(before);
+    }
+    // Уборка смотрит на закрытую встречу так же, как до переименования: она на месте (закреплена).
+    lifecycle.sweepRoom(empty.roomId());
+    assertThat(rooms.read(empty.roomId()).closedAt).isNotNull();
+  }
+
+  /**
+   * Встречу беседы создатель не переименует: название — то, что у беседы или темы ({@code 409
+   * TITLE_LOCKED}). Режим входа с прежним названием меняется как раньше, а снимок говорит вебу, что
+   * название закрыто ({@code titleLocked}), — поля для него там не будет.
+   */
+  @Test
+  void placeMeetingTitleIsLockedForItsOwner() throws Exception {
+    var created =
+        admitted(
+            createAs(identity(), "Игры").andExpect(jsonPath("$.snapshot.titleLocked").value(true)));
+    var id = created.roomId();
+    long before = rooms.read(id).sequence;
+
+    settings(created, "Моё", false)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("TITLE_LOCKED"));
+    // Отказ целиком: с чужим названием не проходит и режим входа.
+    settings(created, "Моё", true)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("TITLE_LOCKED"));
+    assertThat(rooms.read(id).title).isEqualTo("Игры");
+    assertThat(rooms.read(id).approvalRequired).isFalse();
+    assertThat(rooms.read(id).sequence).isEqualTo(before);
+
+    settings(created, "Игры", true)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.title").value("Игры"))
+        .andExpect(jsonPath("$.approvalRequired").value(true))
+        .andExpect(jsonPath("$.titleLocked").value(true));
+    // То же название с пробелом по краям — то же название, а не попытка переименовать.
+    settings(created, " Игры ", false).andExpect(status().isOk());
+    assertThat(rooms.read(id).title).isEqualTo("Игры");
+    assertThat(rooms.read(id).approvalRequired).isFalse();
+
+    assertThat(snapshotOf(created).path("titleLocked").asBoolean()).isTrue();
+    // Вошедший из беседы видит то же: и в ответе входа, и в снимке.
+    var guest =
+        admitted(
+            enterAs(id, identity(), true)
+                .andExpect(jsonPath("$.snapshot.titleLocked").value(true)));
+    assertThat(snapshotOf(guest).path("titleLocked").asBoolean()).isTrue();
+
+    // Служба переименовала — создатель и новое название сам не сменит.
+    rename(id, "ДОТА").andExpect(status().isNoContent());
+    settings(created, "Игры", false)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("TITLE_LOCKED"));
+    assertThat(rooms.read(id).title).isEqualTo("ДОТА");
+  }
+
+  /**
+   * Обычная встреча Cord переименовывается создателем как раньше, и в снимке нет {@code
+   * titleLocked} — ни в ответе входа, ни в записи комнаты. Привязали к беседе — название закрыто;
+   * отвязали — снова его.
+   */
+  @Test
+  void unlockedRoomRenamesAsBefore() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    assertThat(Json.tree(Json.write(host)).path("snapshot").has("titleLocked")).isFalse();
+
+    settings(host, "Планёрка", true)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.title").value("Планёрка"))
+        .andExpect(jsonPath("$.titleLocked").doesNotExist());
+    assertThat(snapshotOf(host).has("titleLocked")).isFalse();
+
+    flags(id, true, true).andExpect(status().isNoContent());
+    settings(host, "Летучка", true)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("TITLE_LOCKED"));
+    assertThat(snapshotOf(host).path("titleLocked").asBoolean()).isTrue();
+    assertThat(rooms.read(id).title).isEqualTo("Планёрка");
+
+    flags(id, false, false).andExpect(status().isNoContent());
+    settings(host, "Летучка", false)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.title").value("Летучка"))
+        .andExpect(jsonPath("$.titleLocked").doesNotExist());
+    assertThat(snapshotOf(host).has("titleLocked")).isFalse();
+  }
+
+  /**
+   * Снимок участника лежит в расписках входа, и прежний образ ядра должен прочитать повтор входа,
+   * записанный новым: незнакомое поле участника (как {@code via} для образа до шага 4а) не роняет
+   * разбор. Общий разборщик незнакомые поля не прощает — прощает сама запись.
+   */
+  @Test
+  void participantIgnoresUnknownFields() {
+    assertThat(Participant.class.getAnnotation(JsonIgnoreProperties.class).ignoreUnknown())
+        .isTrue();
+    var host = host();
+    var tree = (ObjectNode) Json.tree(Json.write(host));
+    ((ObjectNode) tree.path("snapshot").path("participants").get(0))
+        .put("future", "поле следующего шага");
+    var read = Json.read(tree.toString(), Admission.class);
+    assertThat(read.snapshot().participants())
+        .singleElement()
+        .satisfies(p -> assertThat(p.id()).isEqualTo(host.participantId()));
   }
 }

@@ -3536,6 +3536,7 @@
     "TG_RATE_LIMIT": "Demasiado seguido. Inténtalo un poco más tarde",
     "TG_SESSION": "Tu sesión de Cord en Telegram terminó. Vuelve a abrir Cord desde el chat",
     "TITLE_INVALID": "Escribe el nombre de la reunión",
+    "TITLE_LOCKED": "El nombre de la reunión lo define el chat de Telegram",
     "UNKNOWN_COMMAND": "El servidor no reconoce esta acción. Recarga la página",
     "UPLOAD_BUSY": "Espera a que termine la subida actual",
     "UPLOAD_QUOTA_IP": "Se han subido demasiados archivos desde tu red. Inténtalo más tarde",
