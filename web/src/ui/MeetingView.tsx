@@ -198,6 +198,20 @@ export function MeetingEnded({
   );
 }
 
+/**
+ * «Выйти» из встречи. Веб уходит на главную сразу: страница живёт, и запрос ухода доходит сам. Mini App Telegram
+ * (`onLeave`) закрывает WebView вместе с запросами страницы — ему отдаётся сам уход, и окно закроется после него.
+ */
+export function leaveThen(
+  meeting: Pick<Meeting, 'leave'>,
+  onHome: () => void,
+  onLeave?: (left: Promise<void>) => void,
+) {
+  const left = meeting.leave();
+  if (onLeave) onLeave(left);
+  else onHome();
+}
+
 /** Окна поверх встречи — одно за раз (S5). */
 type Layer = 'invite' | 'settings' | 'diagnostics' | 'meetingSettings';
 export function MeetingView({
@@ -209,6 +223,7 @@ export function MeetingView({
   onSectionClosed,
   onBackTarget,
   onReturn,
+  onLeave,
 }: {
   meeting: Meeting;
   onHome: () => void;
@@ -231,6 +246,11 @@ export function MeetingView({
    * конца предлагает «Вернуться во встречу» и «Закрыть» вместо «На главную».
    */
   onReturn?: () => void;
+  /**
+   * «Выйти» в Mini App Telegram: оболочка получает уход и закрывает окно после него (`leaveThen`). Нет — после
+   * «Выйти» сразу `onHome`.
+   */
+  onLeave?: (left: Promise<void>) => void;
 }) {
   const { t } = useTranslation();
   const snapshot = useStore(meeting.snapshot);
@@ -366,10 +386,7 @@ export function MeetingView({
   const [audioBlocked, setAudioBlocked] = useState(false);
   const audioNeedsGesture = useCallback(() => setAudioBlocked(true), []);
   const audioUnlocked = useCallback(() => setAudioBlocked(false), []);
-  const leaveMeeting = () => {
-    void meeting.leave();
-    onHome();
-  };
+  const leaveMeeting = () => leaveThen(meeting, onHome, onLeave);
   useCallInBackground(meeting, leaveMeeting);
   useEffect(() => {
     meeting.start();

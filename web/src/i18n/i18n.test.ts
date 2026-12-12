@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { applyLanguage, detectLanguage, errorText, i18next, locale, matchLanguage, t } from './index';
+import {
+  applyLanguage,
+  detectLanguage,
+  errorText,
+  i18next,
+  locale,
+  matchLanguage,
+  setHostLanguage,
+  t,
+} from './index';
 
 describe('языки', () => {
   afterEach(async () => {
@@ -27,6 +36,32 @@ describe('языки', () => {
     expect(detectLanguage(null, ['ja-JP', 'it-IT'])).toBe('it');
     expect(detectLanguage(null, ['ja-JP'])).toBe('ru');
     expect(detectLanguage('de', ['en-US'])).toBe('de');
+  });
+
+  /*
+    Mini App Telegram (шаг 3): язык — тот, что у человека в Telegram (`language_code` из параметров запуска), а не язык
+    устройства: Telegram на телефоне часто по-английски поверх русской системы и наоборот. Выбор в Cord важнее;
+    язык, на который Cord не переведён, — как прежде, по устройству.
+  */
+  it('язык окружения (Telegram) — раньше языка устройства, но после выбора человека', async () => {
+    try {
+      setHostLanguage('en');
+      expect(detectLanguage(null, ['ru-RU'])).toBe('en');
+      expect(detectLanguage('de', ['ru-RU'])).toBe('de');
+      setHostLanguage('pt-br');
+      expect(detectLanguage(null, ['ru-RU'])).toBe('pt-BR');
+      setHostLanguage('uk');
+      expect(detectLanguage(null, ['it-IT'])).toBe('it');
+      expect(detectLanguage(null, ['ja-JP'])).toBe('ru');
+      setHostLanguage('');
+      expect(detectLanguage(null, ['it-IT'])).toBe('it');
+      setHostLanguage('es');
+      expect(await applyLanguage(null)).toBe('es');
+      expect(document.documentElement.lang).toBe('es');
+    } finally {
+      setHostLanguage(null);
+    }
+    expect(detectLanguage(null, ['it-IT'])).toBe('it');
   });
 
   it('по-русски сразу, без ожидания загрузки', () => {

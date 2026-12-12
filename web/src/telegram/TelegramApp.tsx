@@ -30,6 +30,13 @@ const queryClient = new QueryClient({
 // Кинозал сам не повторяет ни отказ недоступной площадки, ни вышедший срок (R112), как в приложении.
 queryClient.setQueryDefaults(['cinema'], { retry: retryCatalog });
 
+/**
+ * Сколько «Выйти» ждёт ответа ядра на уход, прежде чем закрыть Mini App: Telegram закрывает WebView вместе с запросами
+ * страницы, и без ожидания человек оставался бы во встрече до обрыва сокета. Дольше держать человека нельзя — запрос
+ * ухода всё равно идёт с `keepalive` (`RoomApi.command`).
+ */
+const LEAVE_WAIT_MS = 1500;
+
 /** Вход во встречу места: служба отвечает пропуском; `leave` — встреча, из которой ядро выведет. */
 type Entry = (leave?: string) => Promise<Admission>;
 
@@ -152,6 +159,14 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     shell.back(null);
     shell.close();
   };
+  /** «Выйти» из встречи: закрыть Mini App, когда ядро приняло уход, но не позже чем через `LEAVE_WAIT_MS`. */
+  const leave = (left: Promise<void>) => {
+    // Вопрос при закрытии снят сразу: свайп во время ожидания не спросит «уйти?» у того, кто уже уходит.
+    shell.confirmClosing(false);
+    shell.back(null);
+    const ceiling = new Promise<void>((resolve) => setTimeout(resolve, LEAVE_WAIT_MS));
+    void Promise.race([left.catch(() => {}), ceiling]).then(close);
+  };
   /** Вернуться после конца встречи (обрыв дольше окна восстановления, вывели, закрыли) — снова через службу. */
   const comeback = (meeting: Meeting) => {
     const rejoin = meeting.context?.rejoin;
@@ -233,6 +248,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           <MeetingView
             meeting={step.meeting}
             onHome={close}
+            onLeave={leave}
             onReturn={() => comeback(step.meeting)}
             theme={theme}
             setTheme={setTheme}

@@ -277,7 +277,17 @@ export class RoomApi {
       post({ after: -1 }),
       this.credential,
     );
-  command = (command: Command) => request<Ack>(`${this.base}/commands`, post(command), this.credential);
+  /**
+   * Команда встречи. Уход (`leave`) — с `keepalive`: его шлют, закрывая вкладку, окно или Mini App Telegram (WebView
+   * закрывается вместе с запросами страницы), и до ядра он должен дойти. Тело — десятки байт: предел `keepalive`
+   * (64 КиБ на все такие запросы страницы) уходу не грозит; прочие команды идут как прежде.
+   */
+  command = (command: Command) =>
+    request<Ack>(
+      `${this.base}/commands`,
+      { ...post(command), ...(command.type === 'leave' ? { keepalive: true } : {}) },
+      this.credential,
+    );
   /**
    * Итог звонка для владельца сервера (docs/observability.md §15): шлётся уходя, поэтому `keepalive` —
    * запрос переживёт закрытие вкладки. Один на вход; ответ никому не нужен.

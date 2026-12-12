@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
 // Слой переводов — раньше всего остального, как в `main.tsx`.
-import { applyLanguage } from '../i18n';
+import { applyLanguage, setHostLanguage } from '../i18n';
 import '../app-styles';
 import './telegram.css';
 import { readPreferences } from '../core/preferences';
@@ -32,6 +32,8 @@ installScrollActivity();
 // Ошибки Mini App — в журнал и счётчик ядра, аналитика (R239) — как у приложения, но без профиля устройства.
 startReports();
 
+// Язык — как у человека в Telegram, если в Cord он язык не выбирал; на этот язык Cord не переведён — по устройству.
+setHostLanguage(shell?.language);
 void applyLanguage(readPreferences().language).then(() =>
   createRoot(document.getElementById('root')!).render(<TelegramApp shell={shell} />),
 );

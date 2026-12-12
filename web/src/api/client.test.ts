@@ -138,6 +138,18 @@ it('каждый вход во встречу несёт профиль, пов�
   expect(sent().headers['X-Cord-Profile']).toBeUndefined();
 });
 
+it('уход из встречи — с keepalive (переживёт закрытие вкладки и Mini App), прочие команды — без', async () => {
+  const room = new RoomApi({ roomId: 'room-2', credential: 'member.secret' } as never);
+  const init = () => (fetch as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls.at(-1)![1];
+  answer(200, {});
+  await room.command({ commandId: 'c1', type: 'leave' });
+  expect(init().keepalive).toBe(true);
+  // Тело — десятки байт: предел keepalive (64 КиБ на страницу) уходу не грозит.
+  expect(new Blob([String(init().body)]).size).toBeLessThan(1024);
+  await room.command({ commandId: 'c2', type: 'message.send', text: 'привет' });
+  expect(init().keepalive).toBeUndefined();
+});
+
 it('подробности отказа ядра (RFC 7807) доходят до интерфейса значениями', async () => {
   answer(409, {
     code: 'ALREADY_IN_MEETING',

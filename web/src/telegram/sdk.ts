@@ -28,6 +28,11 @@ export interface TelegramShell {
   /** Сырая строка `initData` — уходит на сервер как есть, на неё одну и можно опираться. */
   initData: string;
   platform: string;
+  /**
+   * Язык человека в Telegram (`user.language_code` параметров запуска, например `en`, `pt-br`); не назван — `null`.
+   * Только для языка интерфейса: службе он приходит в самом `initData`.
+   */
+  language: string | null;
   /** Кнопка «Назад» Telegram: обработчик — показать, `null` — спрятать. */
   back(handler: (() => void) | null): void;
   haptic(kind: Haptic): void;
@@ -63,9 +68,12 @@ export function launchedInTelegram(): boolean {
 export function startTelegram(): TelegramShell | null {
   if (!launchedInTelegram()) return null;
   let platform = 'unknown';
+  let language: string | null = null;
   try {
     init();
-    platform = retrieveLaunchParams().tgWebAppPlatform;
+    const params = retrieveLaunchParams();
+    platform = params.tgWebAppPlatform;
+    language = params.tgWebAppData?.user?.language_code || null;
   } catch {
     return null;
   }
@@ -123,6 +131,7 @@ export function startTelegram(): TelegramShell | null {
   return {
     initData: retrieveRawInitData() ?? '',
     platform,
+    language,
     back(handler) {
       if (backHandler) attempt(() => backButton.offClick.ifAvailable(backHandler!));
       backHandler = handler;

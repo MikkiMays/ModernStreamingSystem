@@ -63,11 +63,19 @@ const fake = vi.hoisted(() => ({
     choices: Record<string, unknown>;
     context: { mode: string; rejoin: (leave?: string) => Promise<unknown> } | null;
     disposed: boolean;
+    left: number;
   }[],
+  /** Уход из встречи (`Meeting.leave`): тест сам решает, когда ядро ответит. */
+  leaving: { done: () => {}, promise: Promise.resolve() } as { done: () => void; promise: Promise<void> },
 }));
 vi.mock('../core/meeting', () => ({
   Meeting: class {
     disposed = false;
+    left = 0;
+    leave() {
+      this.left += 1;
+      return fake.leaving.promise;
+    }
     constructor(
       readonly admission: { roomId: string },
       readonly choices: Record<string, unknown>,
@@ -85,8 +93,9 @@ vi.mock('../core/meeting', () => ({
 }));
 vi.mock('../ui/MeetingView', () => ({
   MeetingView: (props: {
-    meeting: { admission: { roomId: string } };
+    meeting: { admission: { roomId: string }; leave: () => Promise<void> };
     onHome: () => void;
+    onLeave?: (left: Promise<void>) => void;
     onReturn?: () => void;
     onBackTarget?: (close: (() => void) | null) => void;
   }) => (
@@ -94,6 +103,16 @@ vi.mock('../ui/MeetingView', () => ({
       <p>встреча {props.meeting.admission.roomId}</p>
       <button onClick={props.onReturn}>вернуться</button>
       <button onClick={props.onHome}>уйти</button>
+      {/* Как `leaveThen` настоящего экрана: уход — оболочке, если она его ждёт. */}
+      <button
+        onClick={() => {
+          const left = props.meeting.leave();
+          if (props.onLeave) props.onLeave(left);
+          else props.onHome();
+        }}
+      >
+        выйти
+      </button>
       <button onClick={() => props.onBackTarget?.(() => {})}>панель</button>
     </div>
   ),
@@ -107,6 +126,7 @@ function shell(): TelegramShell & { calls: string[] } {
     calls,
     initData: INIT,
     platform: 'ios',
+    language: 'ru',
     back: (handler) => calls.push(handler ? 'back:show' : 'back:hide'),
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
@@ -130,6 +150,8 @@ beforeEach(() => {
   asked.length = 0;
   everything.length = 0;
   fake.meetings.length = 0;
+  let done = () => {};
+  fake.leaving = { promise: new Promise<void>((resolve) => (done = resolve)), done: () => done() };
   for (const list of Object.values(answers)) list.length = 0;
   fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
@@ -333,6 +355,43 @@ describe('Mini App: возврат во встречу', () => {
     fireEvent.click(screen.getByText('уйти'));
     expect(fake.meetings[0]!.disposed).toBe(true);
     expect(tg.calls).toEqual(expect.arrayContaining(['closing:false', 'close']));
+  });
+
+  it('«Выйти» закрывает Mini App только после ухода: WebView закрывается вместе с запросом', async () => {
+    reply('session', () => json(session()));
+    reply('enter', () => json(admission()));
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    await screen.findByText(`встреча ${ROOM}`);
+    fireEvent.click(screen.getByText('выйти'));
+    expect(fake.meetings[0]!.left).toBe(1);
+    // Пока ядро не ответило, окно открыто; а вопрос при закрытии уже снят — свайп не спросит «уйти?».
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(tg.calls).toContain('closing:false');
+    expect(tg.calls).not.toContain('close');
+    expect(fake.meetings[0]!.disposed).toBe(false);
+    fake.leaving.done();
+    await waitFor(() => expect(tg.calls).toContain('close'));
+    expect(fake.meetings[0]!.disposed).toBe(true);
+  });
+
+  it('ядро молчит — Mini App закрывается по потолку в 1,5 с, а не висит', async () => {
+    reply('session', () => json(session()));
+    reply('enter', () => json(admission()));
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    await screen.findByText(`встреча ${ROOM}`);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByText('выйти'));
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(tg.calls).not.toContain('close');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(tg.calls).toContain('close');
+      expect(fake.meetings[0]!.disposed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -58,7 +58,8 @@ export type Translate = TFunction<'translation'>;
 export const t: Translate = i18next.t;
 
 /**
- * Поставить язык: сохранённый выбор, иначе язык браузера, иначе русский. Ждёт файл каталога, чтобы
+ * Поставить язык: сохранённый выбор, иначе язык окружения (Mini App — язык Telegram), иначе язык браузера, иначе
+ * русский. Ждёт файл каталога, чтобы
  * интерфейс не мигнул русским; файл не загрузился — остаётся русский, и это не ошибка.
  */
 export async function applyLanguage(saved: Language | null): Promise<Language> {

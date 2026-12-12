@@ -4,7 +4,7 @@ import type { Meeting } from '../core/meeting';
 import { Store } from '../core/store';
 import { t } from '../i18n';
 import type { MusicPlayerState } from '../media/music-player';
-import { ControlNotice, MediaUnlock, MeetingEnded } from './MeetingView';
+import { ControlNotice, leaveThen, MediaUnlock, MeetingEnded } from './MeetingView';
 
 afterEach(cleanup);
 
@@ -156,5 +156,28 @@ describe('конец встречи', () => {
     expect(back).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: t(($) => $.common.close) }));
     expect(home).toHaveBeenCalledOnce();
+  });
+});
+
+/*
+  «Выйти» из встречи. Веб уходит на главную сразу: страница живёт, и запрос ухода доходит сам. Mini App Telegram
+  закрывает WebView вместе с запросами страницы — ему отдаётся сам уход, чтобы закрыть окно только после него.
+*/
+describe('«Выйти»', () => {
+  it('в вебе — уход и сразу на главную', () => {
+    const leave = vi.fn(() => new Promise<void>(() => {}));
+    const home = vi.fn();
+    leaveThen({ leave }, home);
+    expect(leave).toHaveBeenCalledOnce();
+    expect(home).toHaveBeenCalledOnce();
+  });
+
+  it('в Mini App — уход отдаётся оболочке, на главную не уходит', () => {
+    const left = Promise.resolve();
+    const home = vi.fn();
+    const closeAfter = vi.fn();
+    leaveThen({ leave: () => left }, home, closeAfter);
+    expect(closeAfter).toHaveBeenCalledWith(left);
+    expect(home).not.toHaveBeenCalled();
   });
 });

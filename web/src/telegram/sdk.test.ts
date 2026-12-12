@@ -12,14 +12,14 @@ const RAW =
  * Что Mini App говорит Telegram при запуске — через подменённый мост SDK (`mockTelegramEnv`), без
  * настоящего клиента. Ответы клиента на запросы зон и окна приходят событиями, как у Telegram.
  */
-function launch(platform: string) {
+function launch(platform: string, data = RAW) {
   const calls: { name: string; params: unknown }[] = [];
   mockTelegramEnv({
     resetPostMessage: true,
     launchParams: {
       tgWebAppPlatform: platform,
       tgWebAppVersion: '9.1',
-      tgWebAppData: RAW,
+      tgWebAppData: data,
       tgWebAppStartParam: 'bLink',
       tgWebAppThemeParams: { bg_color: '#212d3b', text_color: '#ffffff', button_color: '#2481cc' },
     },
@@ -98,5 +98,18 @@ describe('запуск Mini App (sdk.ts)', () => {
       name: 'web_app_setup_closing_behavior',
       params: { need_confirmation: true },
     });
+  });
+
+  it('язык человека — из параметров запуска (`user.language_code`); не назван — его нет', () => {
+    launch('ios');
+    expect(startTelegram()?.language).toBeNull();
+    launch(
+      'ios',
+      RAW.replace(
+        '%22first_name%22%3A%22Ivan%22',
+        '%22first_name%22%3A%22Ivan%22%2C%22language_code%22%3A%22en%22',
+      ),
+    );
+    expect(startTelegram()?.language).toBe('en');
   });
 });

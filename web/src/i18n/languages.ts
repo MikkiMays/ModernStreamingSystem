@@ -43,18 +43,34 @@ export function matchLanguage(tag: string | undefined | null): Language | null {
   return LANGUAGES.find((language) => language.toLowerCase() === base) ?? null;
 }
 
+/** Язык, который назвало окружение страницы (`setHostLanguage`); `null` — не назвало. */
+let hostLanguage: string | null = null;
+
+/**
+ * Язык окружения — раньше языков браузера, но после выбора человека в Cord. Mini App Telegram называет здесь язык
+ * человека в Telegram (`language_code` из параметров запуска): он чаще совпадает с тем, что человек ждёт увидеть,
+ * чем язык устройства. Язык, на который Cord не переведён, пропускается — дальше, как прежде, языки браузера.
+ * Пустое или `null` — окружение языка не называет.
+ */
+export function setHostLanguage(tag: string | null | undefined) {
+  hostLanguage = tag || null;
+}
+
 function browserLanguages(): readonly string[] {
   if (typeof navigator === 'undefined') return [];
   return navigator.languages?.length ? navigator.languages : [navigator.language];
 }
 
-/** Выбор человека важнее языка браузера (если на него уже переведено, `TRANSLATED`); без обоих — русский. */
+/**
+ * Выбор человека важнее языка окружения (`setHostLanguage`), тот — языка браузера (если на него уже переведено,
+ * `TRANSLATED`); без всех — русский.
+ */
 export function detectLanguage(
   saved: Language | null,
   browser: readonly string[] = browserLanguages(),
 ): Language {
   if (saved) return saved;
-  for (const tag of browser) {
+  for (const tag of hostLanguage ? [hostLanguage, ...browser] : browser) {
     const match = matchLanguage(tag);
     if (match && TRANSLATED.includes(match)) return match;
   }
