@@ -415,3 +415,44 @@ test('a node passes the product name through to the core entry port with PROXY v
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+// Замер узла управления — по прямому имени (docs/architecture/russian-entry-msk.md §5): россиян гео отправляет на имя
+// продукта через вход `msk`, и оборот «до ядра» по `PUBLIC_URL` включал бы крюк через Москву — встречи европейцев
+// уезжали бы на `msk`. Поэтому в `strict` клиент меряет путь по `https://<RTC_HOST>` — его шлюз отвечает на
+// `/api/v1/ping` сам; в `simple` и `ip` (`RTC_HOST` = `APP_HOST`) отдельного имени нет — по-прежнему `PUBLIC_URL`.
+test('controlProbeUrlIsTheDirectName: the control node is measured by its direct name, not by the product name', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
+    const control = async () =>
+      JSON.parse(await readFile(join(directory, 'infra/generated/nodes/registry.json'), 'utf8')).nodes.find((n) => n.control);
+    const meet = ENV.replace(/^APP_HOST=.*$/m, 'APP_HOST=meet.example.test')
+      .replace(/^PUBLIC_URL=.*$/m, 'PUBLIC_URL=https://meet.example.test')
+      .replace(/^LIVEKIT_URL=.*$/m, 'LIVEKIT_URL=wss://meet.example.test');
+
+    await writeFile(join(directory, '.env'), meet.replace(/^RTC_HOST=.*$/m, 'RTC_HOST=rtc.example.test'), { mode: 0o600 });
+    const strict = run();
+    assert.equal(strict.status, 0, strict.stderr);
+    assert.equal((await control()).probeUrl, 'https://rtc.example.test');
+    // Сигналинг узла управления не меняется: замер — отдельно от подключения SDK.
+    assert.equal((await control()).rtcUrl, 'wss://meet.example.test');
+    // Медиаузел меряется, как прежде, по своему имени.
+    const hel = run('--node=hel', '--ip=203.0.113.7', '--app=hel.example.test', '--rtc=rtc-hel.example.test', '--turn=turn-hel.example.test');
+    assert.equal(hel.status, 0, hel.stderr);
+    assert.equal((await control()).probeUrl, 'https://rtc.example.test');
+
+    // `simple`: имя одно — замер по адресу продукта; поле пересчитывается при каждом запуске, а не помнится.
+    await writeFile(join(directory, '.env'), meet.replace(/^RTC_HOST=.*$/m, 'RTC_HOST=meet.example.test').replace(/^DEPLOY_MODE=.*$/m, 'DEPLOY_MODE=simple'), { mode: 0o600 });
+    const simple = run('--node=hel', '--refresh');
+    assert.equal(simple.status, 0, simple.stderr);
+    assert.equal((await control()).probeUrl, 'https://meet.example.test');
+
+    // `.env` без `RTC_HOST` — тоже адрес продукта.
+    await writeFile(join(directory, '.env'), meet.replace(/^RTC_HOST=.*\n/m, ''), { mode: 0o600 });
+    const old = run();
+    assert.equal(old.status, 0, old.stderr);
+    assert.equal((await control()).probeUrl, 'https://meet.example.test');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

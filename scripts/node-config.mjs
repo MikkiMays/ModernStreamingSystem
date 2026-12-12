@@ -105,7 +105,10 @@ Object.assign(control, {
   title: control.title ?? { ru: "Франкфурт", en: "Frankfurt" },
   ip: env.PUBLIC_IP,
   rtcUrl: env.LIVEKIT_URL,
-  probeUrl: env.PUBLIC_URL,
+  // Замер пути — по прямому имени узла (`docs/architecture/russian-entry-msk.md` §5): имя продукта у россиян ведёт
+  // через вход `msk`, и оборот «до ядра» включал бы крюк через Москву. Шлюз на `RTC_HOST` отвечает на `/api/v1/ping`
+  // сам (`infra/Caddyfile`, блок `@rtc`). В `simple` и `ip` имя одно — адрес продукта, как прежде.
+  probeUrl: env.RTC_HOST && env.RTC_HOST !== env.APP_HOST ? "https://" + env.RTC_HOST : env.PUBLIC_URL,
   stun: `stun:${env.TURN_HOST || env.PUBLIC_IP}:3478`,
   internalUrl: env.LIVEKIT_INTERNAL_URL || "http://127.0.0.1:7880",
   enabled: control.enabled ?? true,

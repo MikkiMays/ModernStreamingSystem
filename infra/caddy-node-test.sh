@@ -32,6 +32,11 @@
 # шлюз, ни ядро, ни SFU не спрошены. Запись (POST, PUT, DELETE), соседние пути и `..` файла не отдают; том тот же, что
 # у `gateway` в `compose.node.yaml`.
 #
+# У шлюза управления на имени RTC ещё пинг (12.12.2026, `docs/architecture/russian-entry-msk.md` §5): `probeUrl` узла
+# управления — `https://<RTC_HOST>`, и `GET /api/v1/ping` на этом имени — 200 с `{"serverTime":…,"node":…}`,
+# `Access-Control-Allow-Origin: *` и `Cache-Control: no-store`, как у шлюза узла; ответ — от самого шлюза, ни ядро, ни
+# SFU не спрошены. Прочие пути на имени RTC (`/`, соседние с пингом, `/api/v1/blob`) — 404, `/rtc` — как прежде.
+#
 #   bash infra/caddy-node-test.sh
 #   GATEWAY_IMAGE=caddy:2.11.4-alpine bash infra/caddy-node-test.sh       # образ обоих шлюзов
 #   CONTROL_GATEWAY_IMAGE=modern-streaming-gateway bash infra/caddy-node-test.sh   # шлюз управления — образ compose
@@ -72,7 +77,7 @@ chmod 644 "$work/probe/blob.bin"
 # Заглушки и клиент. Ядро и SFU — сырые сокеты: так видно ровно то, что пришло по проводу, и ядро можно «выключить»
 # (порт закрыт — отказ в соединении), «оборвать» (принять и закрыть) или «заморозить» (принять и молчать).
 cat >"$work/driver.py" <<'PY'
-import base64, gzip, hashlib, os, socket, sys, threading, time
+import base64, gzip, hashlib, json, os, socket, sys, threading, time
 
 kind, gw_port, core_port, host, rtc_host, secret, node = sys.argv[1:8]
 gw_port, core_port = int(gw_port), int(core_port)
@@ -554,6 +559,26 @@ else:
     case("имя RTC: ядро 403", {"status": 403}, req_host=rtc_host, checks=refused(403))
     case("имя RTC: не /rtc", None, path="/x", req_host=rtc_host, checks=[
         ("404 без тела", lambda r, c, s: r["status"] == 404 and r["body"] == b""), not_sfu])
+    # Замер узла управления — по прямому имени (12.12.2026, russian-entry-msk §5): `probeUrl` узла управления —
+    # `https://<RTC_HOST>`, и шлюз на этом имени отвечает на пинг сам, как шлюз узла: тем же телом и заголовками, без
+    # ядра и SFU (ядро включено и ответило бы 200 — видно, что его не спросили). Остальное на имени RTC — как прежде.
+    def ping_body(r):
+        body = json.loads(r["body"])
+        return body.get("node") == node and isinstance(body.get("serverTime"), int)
+
+    case("имя RTC: /api/v1/ping", {"status": 200}, path="/api/v1/ping", req_host=rtc_host, checks=[
+        ("200", lambda r, c, s: r["status"] == 200),
+        ("JSON с узлом и часами", lambda r, c, s: ping_body(r)),
+        ("Content-Type application/json", lambda r, c, s: h(r, "Content-Type") == "application/json"),
+        ("Access-Control-Allow-Origin *", lambda r, c, s: h(r, "Access-Control-Allow-Origin") == "*"),
+        ("Cache-Control no-store", lambda r, c, s: h(r, "Cache-Control") == "no-store"),
+        not_core, not_sfu,
+    ])
+    case("имя RTC: /api/v1/ping при выключенном ядре", None, path="/api/v1/ping", req_host=rtc_host, checks=[
+        ("200 и узел в теле", lambda r, c, s: r["status"] == 200 and ping_body(r)), not_sfu])
+    for odd in ("/", "/api/v1/ping/x", "/api/v1/pingx", "/api/v1/blob", "/api/v1/capabilities"):
+        case(f"имя RTC: не /rtc {odd}", {"status": 200}, path=odd, req_host=rtc_host, checks=[
+            ("404 без тела", lambda r, c, s: r["status"] == 404 and r["body"] == b""), not_core, not_sfu])
 
     # Служба Telegram (шаг 3, `@telegram_api`): `/api/v1/telegram/*` — к службе на 127.0.0.1:18400, а не к ядру. Шлюз
     # ставит свой секрет и настоящий адрес (служба верит X-Real-IP только с ним), срезает ключ службы и актора;

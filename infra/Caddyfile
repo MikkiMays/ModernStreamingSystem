@@ -29,7 +29,8 @@
 # (`frame-ancestors`, аргумент снипета).
 (csp) {
 	# `CSP_NODES` — имена медиаузлов (R195, `scripts/node-config.mjs --write-env`): к ним браузер ходит за
-	# сигналингом (`wss://rtc-<узел>`) и замером пути (`https://<узел>/api/v1/ping`). Пусто — один узел.
+	# сигналингом (`wss://rtc-<узел>`) и замером пути (`https://<узел>/api/v1/ping`). Пусто — один узел. Замер пути до
+	# самого узла управления — по `https://<RTC_HOST>` (блок `@rtc` ниже), это имя здесь разрешено и так.
 	# Совместный просмотр ничего здесь не просит, и это следствие того, как он устроен:
 	# видео достаёт сервер и отдаёт его со своего адреса, а страница играет обычный
 	# `<video>`. Чужих скриптов и рамок нет — значит, и послаблений не нужно.
@@ -354,6 +355,17 @@ http://:{$GATEWAY_PORT:8091} {
 	}
 	@rtc host {$RTC_HOST}
 	handle @rtc {
+		# Замер пути до узла управления (12.12.2026, docs/architecture/russian-entry-msk.md §5): `probeUrl` узла
+		# управления — это имя, а не имя продукта (`scripts/node-config.mjs`). Россиян гео отправляет на имя продукта
+		# через вход `msk`, и пинг по нему мерил бы крюк через Москву. Отвечает сам шлюз, без ядра, тем же телом и
+		# заголовками, что шлюз медиаузла (`infra/Caddyfile.node`). Открыто любому origin: ни куки, ни секретов, ни кэша.
+		# В `simple` и `ip` (`RTC_HOST` = `APP_HOST`) сюда не доходит: пинг там — ядра на имени приложения.
+		handle /api/v1/ping {
+			header Content-Type application/json
+			header Cache-Control no-store
+			header Access-Control-Allow-Origin *
+			respond `{"serverTime":{time.now.unix_ms},"node":"{$NODE_ID}"}` 200
+		}
 		import signaling
 		respond 404
 	}
