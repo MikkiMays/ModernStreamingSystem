@@ -35,14 +35,21 @@ const refusal = (
   extra: Record<string, unknown> = {},
 ) => json({ code, detail, ...extra }, status);
 
-type Route = 'session' | 'place' | 'enter' | 'create';
+type Route = 'session' | 'place' | 'enter' | 'create' | 'hub';
 const ROUTES: Record<string, Route> = {
   '/api/v1/telegram/app/session': 'session',
   '/api/v1/telegram/app/place': 'place',
   '/api/v1/telegram/app/enter': 'enter',
   '/api/v1/telegram/app/places/current/meeting': 'create',
+  '/api/v1/telegram/app/hub': 'hub',
 };
-const answers: Record<Route, (() => Response)[]> = { session: [], place: [], enter: [], create: [] };
+const answers: Record<Route, (() => Response)[]> = {
+  session: [],
+  place: [],
+  enter: [],
+  create: [],
+  hub: [],
+};
 /** Запросы к службе — по порядку; `everything` — все запросы страницы (и возможности сервера — их спрашивают работы). */
 const asked: { route: Route; headers: Record<string, string>; body: unknown }[] = [];
 const everything: { url: string; headers: Record<string, string> }[] = [];
@@ -135,16 +142,23 @@ function shell(): TelegramShell & {
   calls: string[];
   repaint: (scheme: Scheme) => void;
   listeners: Set<(scheme: Scheme) => void>;
+  /** Нажать кнопку «Назад» Telegram — если она сейчас показана. */
+  pressBack: () => void;
 } {
   const calls: string[] = [];
   const listeners = new Set<(scheme: Scheme) => void>();
   let scheme: Scheme = 'dark';
+  let backHandler: (() => void) | null = null;
   return {
     calls,
     listeners,
     repaint(next) {
       scheme = next;
       for (const listener of listeners) listener(next);
+    },
+    pressBack() {
+      if (!backHandler) throw new Error('кнопки «Назад» нет');
+      act(() => backHandler!());
     },
     initData: INIT,
     platform: 'ios',
@@ -154,7 +168,10 @@ function shell(): TelegramShell & {
       listeners.add(handler);
       return () => void listeners.delete(handler);
     },
-    back: (handler) => calls.push(handler ? 'back:show' : 'back:hide'),
+    back: (handler) => {
+      backHandler = handler;
+      calls.push(handler ? 'back:show' : 'back:hide');
+    },
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
     openExternal: (url) => calls.push('open:' + url),
@@ -318,14 +335,208 @@ describe('Mini App: дверь беседы', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
-  it('открыт не из беседы — «Откройте Cord из беседы» и «Закрыть»', async () => {
-    reply('session', () => json(session({ place: null, role: null, meeting: null })));
+  // Хаба человеку нет (шаг 5: до запуска — проверяющим и тем, кто уже открывал дверь): служба отвечает `hub: false`
+  // или, старше шага 5, поля не шлёт вовсе — прежний экран, и хаб не спрашивается.
+  it.each([
+    ['поля hub нет', {}],
+    ['hub: false', { hub: false }],
+  ])('открыт не из беседы, %s — «Откройте Cord из беседы» и «Закрыть»', async (_, extra) => {
+    reply('session', () => json(session({ place: null, role: null, meeting: null, ...extra })));
     const tg = shell();
     render(<TelegramApp shell={tg} />);
     expect(await screen.findByRole('heading', { name: 'Откройте Cord из беседы' })).toBeVisible();
+    expect(screen.queryByRole('navigation', { name: 'Разделы Cord' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
     expect(tg.calls).toContain('close');
     expect(routes()).toEqual(['session']);
+  });
+});
+
+/*
+  Шаг 5: хаб. Mini App открыт из лички бота (без места) и человеку хаб открыт (`hub: true`): вместо «Откройте Cord из
+  беседы» — хаб с панелью вкладок. Место из хаба открывается той же развилкой, что дверь беседы (`app/place {place}` →
+  встреча — вход, админ — создание, участник — «Встречи пока нет»), а «Закрыть», «Выйти» и «Назад» Telegram на
+  экранах места возвращают в хаб, не закрывая Mini App.
+*/
+describe('Mini App: хаб', () => {
+  const HUB_PLACE = 'pBBBBBBBBBBBBBBBBBBBBBB';
+  const hubPlace = {
+    ...place,
+    id: HUB_PLACE,
+    picture: null,
+    emoji: null,
+    color: '#6FB9F0',
+    meeting: true,
+    openedAt: '2026-12-12T18:03:11Z',
+  };
+  const hubSession = () =>
+    json(session({ session: 'hub-token', place: null, role: null, meeting: null, hub: true }));
+  const hubAnswer = () => json({ live: [], places: [hubPlace], friends: [] });
+  const atPlace = (extra: Record<string, unknown> = {}) =>
+    json(session({ session: 'place-token', place: { ...place, id: HUB_PLACE }, ...extra }));
+  const tabs = () => screen.findByRole('navigation', { name: 'Разделы Cord' });
+  const openHub = async () => {
+    reply('session', hubSession);
+    reply('hub', hubAnswer, hubAnswer, hubAnswer);
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    await tabs();
+    return tg;
+  };
+
+  it('без места и hub: true — хаб с панелью вкладок, экрана «Откройте Cord из беседы» нет', async () => {
+    reply('session', hubSession);
+    reply('hub', hubAnswer);
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    const nav = await tabs();
+    expect(nav.querySelectorAll('button')).toHaveLength(4);
+    expect(screen.queryByRole('heading', { name: 'Откройте Cord из беседы' })).toBeNull();
+    expect(routes()).toEqual(['session', 'hub']);
+    expect(asked[1]!.headers.Authorization).toBe('Session hub-token');
+    // Вкладки равны: кнопки «Назад» Telegram в хабе нет.
+    expect(tg.calls).not.toContain('back:show');
+    noDeviceProfile();
+  });
+
+  it('нажатие места со встречей — app/place {place}, затем app/enter: встреча открыта', async () => {
+    const tg = await openHub();
+    reply('place', () => atPlace());
+    reply('enter', () => json(admission()));
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(routes()).toEqual(['session', 'hub', 'place', 'enter']);
+    expect(asked[2]!.headers.Authorization).toBe('Session hub-token');
+    expect(asked[2]!.body).toEqual({ place: HUB_PLACE });
+    expect(asked[3]!.headers.Authorization).toBe('Session place-token');
+    expect(fake.meetings[0]!.choices).toMatchObject({ micOn: false, cameraOn: false });
+    expect(tg.calls).toEqual(expect.arrayContaining(['closing:true']));
+    noDeviceProfile();
+  });
+
+  it('«Выйти» из встречи в хабе — снова хаб после ухода; Mini App не закрыт, вопрос при закрытии снят', async () => {
+    const tg = await openHub();
+    reply('place', () => atPlace());
+    reply('enter', () => json(admission()));
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    await screen.findByText(`встреча ${ROOM}`);
+    fireEvent.click(screen.getByText('выйти'));
+    expect(fake.meetings[0]!.left).toBe(1);
+    fake.leaving.done();
+    await tabs();
+    expect(fake.meetings[0]!.disposed).toBe(true);
+    expect(tg.calls).toContain('closing:false');
+    expect(tg.calls).not.toContain('close');
+    // Хаб — свежий: вернулись — он спрошен снова, по сессии хаба.
+    await waitFor(() => expect(routes().at(-1)).toBe('hub'));
+    expect(asked.at(-1)!.headers.Authorization).toBe('Session hub-token');
+  });
+
+  it('«Закрыть» из встречи в хабе — хаб, а не закрытый Mini App', async () => {
+    const tg = await openHub();
+    reply('place', () => atPlace());
+    reply('enter', () => json(admission()));
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    await screen.findByText(`встреча ${ROOM}`);
+    fireEvent.click(screen.getByText('уйти'));
+    await tabs();
+    expect(fake.meetings[0]!.disposed).toBe(true);
+    expect(tg.calls).toContain('closing:false');
+    expect(tg.calls).not.toContain('close');
+  });
+
+  it('место без встречи у участника из хаба — «Встречи пока нет»; «Назад» Telegram и «Закрыть» возвращают в хаб', async () => {
+    const tg = await openHub();
+    reply(
+      'place',
+      () => atPlace({ meeting: null }),
+      () => atPlace({ meeting: null }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
+    expect(tg.calls.at(-1)).toBe('back:show');
+    tg.pressBack();
+    await tabs();
+    expect(tg.calls).toContain('haptic:tap');
+    expect(tg.calls.at(-1)).toBe('back:hide');
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    await tabs();
+    expect(tg.calls).not.toContain('close');
+    expect(routes()).toEqual(['session', 'hub', 'place', 'hub', 'place', 'hub']);
+  });
+
+  it('«Проверить снова» на экране места из хаба — по сессии места', async () => {
+    await openHub();
+    reply(
+      'place',
+      () => atPlace({ meeting: null }),
+      () => atPlace({ session: 'place-renewed' }),
+    );
+    reply('enter', () => json(admission()));
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить снова' }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(routes()).toEqual(['session', 'hub', 'place', 'place', 'enter']);
+    expect(asked[3]!.headers.Authorization).toBe('Session place-token');
+    expect(asked[3]!.body).toBeUndefined();
+    expect(asked[4]!.headers.Authorization).toBe('Session place-renewed');
+  });
+
+  it('админ без встречи из хаба — «Создать встречу» и «Закрыть», «Закрыть» возвращает в хаб', async () => {
+    const tg = await openHub();
+    reply('place', () => atPlace({ role: 'admin', meeting: null }));
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    expect(await screen.findByRole('button', { name: 'Создать встречу' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    await tabs();
+    expect(tg.calls).not.toContain('close');
+  });
+
+  it('отказ места из хаба (не участник) — экран отказа; «Закрыть» возвращает в хаб', async () => {
+    const tg = await openHub();
+    reply('place', () => refusal('TG_NOT_MEMBER', 403));
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    expect(await screen.findByRole('heading', { name: 'Только для участников беседы' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    await tabs();
+    expect(tg.calls).not.toContain('close');
+  });
+
+  // Сеанс кончился у места из хаба, а `initData` старше часа: сессии хаба тоже не выйти — в хаб незачем, там тот же
+  // «Сеанс закончился». «Закрыть» закрывает Mini App.
+  it('место из хаба: сеанс закончился — «Закрыть» закрывает Mini App, а не ведёт в мёртвый хаб', async () => {
+    const tg = await openHub();
+    reply('place', () => atPlace());
+    reply('enter', () => refusal('TG_SESSION', 401));
+    reply('session', () => refusal('TG_INIT_DATA', 401));
+    fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+    expect(await screen.findByRole('heading', { name: 'Сеанс закончился' })).toBeVisible();
+    expect(tg.calls.filter((call) => call === 'back:show')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    expect(tg.calls).toContain('close');
+  });
+
+  it('отказ первого запроса хаба — экран отказа; «Закрыть» закрывает Mini App', async () => {
+    reply('session', hubSession);
+    reply('hub', () => refusal('TG_OFF', 503));
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    expect(await screen.findByRole('heading', { name: 'Cord в Telegram не отвечает' })).toBeVisible();
+    expect(tg.calls).toContain('haptic:error');
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    expect(tg.calls).toContain('close');
+  });
+
+  it('«Повторить» после отказа первого запроса хаба — снова хаб', async () => {
+    reply('session', hubSession);
+    reply('hub', () => refusal('TG_OFF', 503), hubAnswer);
+    render(<TelegramApp shell={shell()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    await tabs();
+    expect(screen.getByRole('button', { name: /Север/ })).toBeVisible();
+    expect(routes()).toEqual(['session', 'hub', 'hub']);
   });
 });
 

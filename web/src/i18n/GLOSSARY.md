@@ -63,6 +63,9 @@
 | трек                              | track                          | canción              | titre                   | brano                   | 曲目         | Titel               | faixa                    |
 | избранное                         | Favorites                      | Favoritos            | Favoris                 | Preferiti               | 收藏         | Favoriten           | Favoritos                |
 | главная                           | Home                           | Inicio               | Accueil                 | Home                    | 首页         | Start               | Início                   |
+| друзья (хаб Telegram)             | Friends                        | Amigos               | Amis                    | Amici                   | 好友         | Freunde             | Amigos                   |
+| магазин (хаб Telegram)            | Shop                           | Tienda               | Boutique                | Negozio                 | 商店         | Shop                | Loja                     |
+| профиль (хаб Telegram)            | Profile                        | Perfil               | Profil                  | Profilo                 | 个人资料     | Profil              | Perfil                   |
 | настройки                         | Settings                       | Ajustes              | Paramètres              | Impostazioni            | 设置         | Einstellungen       | Configurações            |
 | оформление                        | Appearance                     | Apariencia           | Apparence               | Aspetto                 | 外观         | Darstellung         | Aparência                |
 | горячие клавиши                   | Keyboard shortcuts             | Atajos de teclado    | Raccourcis clavier      | Scorciatoie da tastiera | 快捷键       | Tastenkürzel        | Atalhos de teclado       |

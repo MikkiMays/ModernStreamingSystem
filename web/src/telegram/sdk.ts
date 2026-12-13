@@ -22,7 +22,8 @@ import { applyTheme, cordTheme, type TelegramTheme } from './theme';
  * Каждое действие — «если клиент умеет» (`ifAvailable`): старый Telegram без полного экрана или без
  * безопасных зон просто остаётся в окне, ошибкой это не становится.
  */
-export type Haptic = 'tap' | 'success' | 'error';
+/** `select` — смена вкладки хаба (шаг 5): щелчок выбора, как у переключателей самого Telegram. */
+export type Haptic = 'tap' | 'select' | 'success' | 'error';
 
 export interface TelegramShell {
   /** Сырая строка `initData` — уходит на сервер как есть, на неё одну и можно опираться. */
@@ -185,6 +186,7 @@ export function startTelegram(): TelegramShell | null {
     },
     haptic(kind) {
       if (kind === 'tap') attempt(() => hapticFeedback.impactOccurred.ifAvailable('light'));
+      else if (kind === 'select') attempt(() => hapticFeedback.selectionChanged.ifAvailable());
       else attempt(() => hapticFeedback.notificationOccurred.ifAvailable(kind));
     },
     confirmClosing(on) {

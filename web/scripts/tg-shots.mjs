@@ -26,6 +26,9 @@
 // (беседа и тема); кружок места — фото беседы со службы, у темы — эмодзи значком (фото вычищено — буква); отказ
 // создания — экран отказа с «Повторить»; настройки встречи беседы — название текстом и строка «из Telegram» (390 и
 // 1440); настройки Cord в Mini App — без «Профиля» и карточки профиля над поиском.
+// Шаг 5, задача 7: хаб — Mini App из лички бота (запуск без `start_param`, `app/session` с `hub: true`, `app/hub`
+// подменой): каркас с плавающей панелью вкладок, сцена на каждую вкладку (`hub-home`, `hub-friends`, `hub-shop`,
+// `hub-profile`) на 390 и 320. Названия мест — длинные: строка режется многоточием, а не уводит страницу вбок.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -55,20 +58,25 @@ const DAY = {
   button_color: '#3390ec',
   button_text_color: '#ffffff',
 };
-/** `initData`: человек Иван; `language` — его язык в Telegram (`language_code`), без него — не назван. */
-const data = (language) =>
+/**
+ * `initData`: человек Иван; `language` — его язык в Telegram (`language_code`), без него — не назван. `door: false` —
+ * Mini App открыт из лички бота (хаб, шаг 5): ни места, ни беседы в запуске нет.
+ */
+const data = (language, door = true) =>
   'auth_date=1760000000&hash=0000&signature=abc&user=' +
   encodeURIComponent(
     JSON.stringify({ id: 5, first_name: 'Ivan', ...(language ? { language_code: language } : {}) }),
   ) +
-  '&start_param=pAAAAAAAAAAAAAAAAAAAAAA&chat_type=supergroup&chat_instance=-42';
-const hash = (theme, language) =>
+  (door
+    ? '&start_param=pAAAAAAAAAAAAAAAAAAAAAA&chat_type=supergroup&chat_instance=-42'
+    : '&chat_type=sender');
+const hash = (theme, language, door = true) =>
   '#' +
   new URLSearchParams({
-    tgWebAppData: data(language),
+    tgWebAppData: data(language, door),
     tgWebAppVersion: '9.1',
     tgWebAppPlatform: 'ios',
-    tgWebAppStartParam: 'pAAAAAAAAAAAAAAAAAAAAAA',
+    ...(door ? { tgWebAppStartParam: 'pAAAAAAAAAAAAAAAAAAAAAA' } : {}),
     tgWebAppThemeParams: JSON.stringify(theme),
   }).toString();
 
@@ -203,7 +211,56 @@ const telegramPeople = {
   })),
 };
 
+// Шаг 5: хаб. Места — с длинными названиями (тема из 40 знаков, беседа длиннее строки), без картинок: каркасу важны
+// строки и панель, кружки мест рисует задача 8.
+const hubPlace = (id, chatTitle, topicName, extra = {}) => ({
+  id,
+  chatTitle,
+  topicName,
+  topic: topicName !== null,
+  picture: null,
+  emoji: null,
+  color: topicName ? '#6FB9F0' : null,
+  meeting: true,
+  openedAt: '2026-12-12T18:03:11Z',
+  ...extra,
+});
+const hubAnswer = {
+  live: [],
+  places: [
+    hubPlace(
+      'pBBBBBBBBBBBBBBBBBBBBBB',
+      'Игры по вечерам и выходным с друзьями',
+      'DOTA: вечерний состав и разбор матчей',
+    ),
+    hubPlace('pCCCCCCCCCCCCCCCCCCCCCC', 'Игры по вечерам и выходным с друзьями', 'Север'),
+    hubPlace('pDDDDDDDDDDDDDDDDDDDDDD', '🎮 Пятничный созвон', null, { meeting: false }),
+  ],
+  friends: [],
+};
+/** Хаб, открыт на вкладке `tab` (подпись в панели — по-русски). */
+const hubScene = (tab) => ({
+  door: false,
+  widths: [390, 320],
+  session: () => ({ json: welcome({ place: null, role: null, hub: true }) }),
+  hub: () => ({ json: hubAnswer }),
+  wait: '.tg-tabbar',
+  act: tab
+    ? async (page) => {
+        await page
+          .getByRole('navigation', { name: 'Разделы Cord' })
+          .getByRole('button', { name: tab })
+          .click();
+        await page.waitForTimeout(300);
+      }
+    : undefined,
+});
+
 const SCENES = {
+  'hub-home': hubScene(null),
+  'hub-friends': hubScene('Друзья'),
+  'hub-shop': hubScene('Магазин'),
+  'hub-profile': hubScene('Профиль'),
   // Мимо Telegram — объяснение и дорога в Cord.
   outside: { telegram: false },
   // Ссылка с `tgWebAppData` в обычном браузере (SEC-009): параметры запуска есть, моста нет — то же объяснение.
@@ -408,6 +465,7 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   await page.route('**/api/v1/telegram/app/places/current/meeting', (route) =>
     answer(route, scene.create ?? scene.enter),
   );
+  if (scene.hub) await page.route('**/api/v1/telegram/app/hub', (route) => answer(route, scene.hub));
   // Запросы к службе — по порядку (сцена `outside-address` проверяет, что их нет вовсе). Маршрут, поставленный
   // последним, Playwright спрашивает первым: этот записывает запрос и отдаёт его ответам выше.
   const service = [];
@@ -433,7 +491,9 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   await page.route(/\/api\/v1\/rooms\/[^/]+\/commands$/, (route) => route.fulfill({ json: { sequence: 3 } }));
   await page.route(/\/api\/v1\/rooms\/[^/]+\/media\/token$/, () => {});
   await page.routeWebSocket(/\/api\/v1\/events/, () => {});
-  await page.goto(`${base}/tg.html${scene.telegram === false ? '' : hash(theme ?? NIGHT, scene.language)}`);
+  await page.goto(
+    `${base}/tg.html${scene.telegram === false ? '' : hash(theme ?? NIGHT, scene.language, scene.door ?? true)}`,
+  );
   await page.locator('#cord-boot').waitFor({ state: 'detached', timeout: 15000 });
   await page
     .locator(scene.wait ?? 'h1')

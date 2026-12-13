@@ -3281,7 +3281,7 @@
       },
       "TG_SESSION": {
         "title": "La sesión terminó",
-        "body": "Cord estuvo abierto demasiado tiempo. Ciérralo y vuelve a abrirlo con el botón del chat."
+        "body": "Cord estuvo abierto demasiado tiempo. Ciérralo y vuelve a abrirlo."
       },
       "TG_NOT_MEMBER": {
         "title": "Solo para miembros del chat",
@@ -3329,6 +3329,16 @@
       "retry": "Reintentar",
       "refresh": "Actualizar",
       "enter": "Unirse a la reunión"
+    },
+    "hub": {
+      "nav": "Secciones de Cord",
+      "loading": "Abriendo Cord",
+      "tabs": {
+        "home": "Inicio",
+        "friends": "Amigos",
+        "shop": "Tienda",
+        "profile": "Perfil"
+      }
     }
   },
   "maintenance": {

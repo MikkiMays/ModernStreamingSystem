@@ -14,8 +14,9 @@ import { lazyPart } from '../ui/lazy-part';
 import { BootGate } from '../ui/loader/BootGate';
 import { bootPending, FullscreenLoader } from '../ui/loader';
 import { MaintenancePage, useMaintenance } from '../ui/MaintenancePage';
-import { TelegramApi, type TelegramPlace } from './api';
+import { TelegramApi, type TelegramPlace, type TelegramWelcome } from './api';
 import { Elsewhere, Refused } from './Errors';
+import { Hub } from './hub/Hub';
 import { CreateMeeting, NoMeeting, OpenFromChat } from './Place';
 import { Screen } from './Screen';
 import type { TelegramShell } from './sdk';
@@ -23,11 +24,15 @@ import type { TelegramShell } from './sdk';
 const MeetingView = lazyPart(() =>
   import('../ui/MeetingView').then((module) => ({ default: module.MeetingView })),
 );
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30000, retry: 1, refetchOnWindowFocus: false } },
-});
-// Кинозал сам не повторяет ни отказ недоступной площадки, ни вышедший срок (R112), как в приложении.
-queryClient.setQueryDefaults(['cinema'], { retry: retryCatalog });
+/** Запросы Mini App — свои на каждый запуск (в Telegram он один на страницу): хаб и встреча не делят кэш с прежним. */
+function telegramQueries(): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 30000, retry: 1, refetchOnWindowFocus: false } },
+  });
+  // Кинозал сам не повторяет ни отказ недоступной площадки, ни вышедший срок (R112), как в приложении.
+  client.setQueryDefaults(['cinema'], { retry: retryCatalog });
+  return client;
+}
 
 /**
  * Сколько «Выйти» ждёт ответа ядра на уход, прежде чем закрыть Mini App: Telegram закрывает WebView вместе с запросами
@@ -42,15 +47,29 @@ type Entry = (leave?: string) => Promise<Admission>;
 type Step =
   | { kind: 'opening' }
   | { kind: 'lobby' }
+  | { kind: 'hub' }
   | { kind: 'create'; place: TelegramPlace }
   | { kind: 'empty'; place: TelegramPlace }
   | { kind: 'elsewhere'; other: ElsewhereMeeting; entry: Entry }
-  | { kind: 'refused'; code: string; message: string; retry: () => void }
+  /**
+   * `whole` — отказ всего Mini App, а не места: хаб не открылся или сеанс закончился (новой сессии не выйти и у хаба).
+   * «Закрыть» тогда закрывает Mini App, как у двери.
+   */
+  | { kind: 'refused'; code: string; message: string; retry: () => void; whole?: boolean }
   | { kind: 'resume' }
   | { kind: 'room'; meeting: Meeting };
 
+/** Экраны места: открытое из хаба, на них «Закрыть» и «Назад» Telegram ведут в хаб. */
+const placeScreen = (step: Step) =>
+  step.kind === 'create' ||
+  step.kind === 'empty' ||
+  step.kind === 'elsewhere' ||
+  (step.kind === 'refused' && !step.whole);
+
 /**
- * Mini App Telegram (`tg.html`, шаг 3): дверь беседы → `initData` службе → встреча места.
+ * Mini App Telegram (`tg.html`, шаг 3): дверь беседы → `initData` службе → встреча места. Открыт из лички бота и
+ * человеку открыт хаб (шаг 5, `welcome.hub`) — хаб (`hub/Hub.tsx`): место из него открывается той же развилкой, что
+ * дверь, а «Закрыть», «Выйти» и «Назад» Telegram на экранах места возвращают в хаб, не закрывая Mini App.
  *
  * Служба проверяет подпись Telegram и членство и отвечает, кто человек, какое место и есть ли у него встреча
  * (`telegram/api.ts`). Есть — сразу вход через службу и встреча на весь экран (`MeetingView`), микрофон и камера
@@ -63,6 +82,7 @@ type Step =
  * Пока идёт первый запрос, на экране статичная загрузка `tg.html`.
  */
 export function TelegramApp({ shell }: { shell: TelegramShell | null }) {
+  const [queryClient] = useState(telegramQueries);
   return (
     <QueryClientProvider client={queryClient}>
       {shell ? <MiniApp shell={shell} /> : <Outside />}
@@ -75,6 +95,8 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   // Клиент службы — один на страницу: в нём, в памяти, живёт сессия службы.
   const [api] = useState(() => new TelegramApi(shell.initData));
   const [step, setStep] = useState<Step>({ kind: 'opening' });
+  // Mini App открыл хаб (шаг 5): экраны места и встреча возвращают в него, а не закрывают Mini App.
+  const [hubMode, setHubMode] = useState(false);
   // Тему ведёт Telegram (L2): схему и цвета у корня ставит оболочка, встреча только следует за ней — и когда ночной
   // режим переключили посреди встречи. Выбора темы у встречи беседы нет, `data-theme` Mini App не пишет.
   const theme = useSyncExternalStore(shell.onTheme, shell.theme);
@@ -82,13 +104,15 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   useEffect(() => api.keepFresh(), [api]);
 
   const refuse = useCallback(
-    (error: unknown, retry: () => void) => {
+    (error: unknown, retry: () => void, hub = false) => {
       shell.haptic('error');
+      const code = error instanceof ApiError ? error.code : '';
       setStep({
         kind: 'refused',
-        code: error instanceof ApiError ? error.code : '',
+        code,
         message: failureText(error, 'telegram'),
         retry,
+        whole: hub || code === 'TG_SESSION' || code === 'TG_INIT_DATA',
       });
     },
     [shell],
@@ -129,19 +153,60 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     [api, shell, refuse],
   );
 
+  /** Место ответило: встреча — вход, админ — создание, участник — «Встречи пока нет». Без места — хаб или лобби. */
+  const arrive = useCallback(
+    async (welcome: TelegramWelcome): Promise<void> => {
+      if (!welcome.place) {
+        if (welcome.hub) setHubMode(true);
+        setStep({ kind: welcome.hub ? 'hub' : 'lobby' });
+      } else if (welcome.meeting) await admit((leave) => api.enter(leave));
+      else if (welcome.role === 'admin') setStep({ kind: 'create', place: welcome.place });
+      else setStep({ kind: 'empty', place: welcome.place });
+    },
+    [api, admit],
+  );
+
   /** Дверь: спросить службу о месте и пойти туда, куда она ведёт. */
   const open = useCallback(async (): Promise<void> => {
     setStep({ kind: 'opening' });
     try {
-      const welcome = await api.open();
-      if (!welcome.place) setStep({ kind: 'lobby' });
-      else if (welcome.meeting) await admit((leave) => api.enter(leave));
-      else if (welcome.role === 'admin') setStep({ kind: 'create', place: welcome.place });
-      else setStep({ kind: 'empty', place: welcome.place });
+      await arrive(await api.open());
     } catch (error) {
       refuse(error, () => void open());
     }
-  }, [api, admit, refuse]);
+  }, [api, arrive, refuse]);
+
+  /** Хаб: открыть место (`app/place {place}` по сессии хаба) — дальше та же развилка, что у двери. */
+  const openPlace = useCallback(
+    async (place: string): Promise<void> => {
+      setStep({ kind: 'opening' });
+      try {
+        await arrive(await api.openAt(place));
+      } catch (error) {
+        refuse(error, () => void openPlace(place));
+      }
+    },
+    [api, arrive, refuse],
+  );
+
+  /** Назад в хаб: вопрос при закрытии снят, кнопки «Назад» нет, сессия места забыта. */
+  const home = useCallback(() => {
+    shell.confirmClosing(false);
+    shell.back(null);
+    api.leavePlace();
+    setStep({ kind: 'hub' });
+  }, [api, shell]);
+
+  // На экранах места, открытого из хаба, кнопка «Назад» Telegram ведёт в хаб; в самом хабе её нет — вкладки равны.
+  const backHome = hubMode && placeScreen(step);
+  useEffect(() => {
+    if (!backHome) return;
+    shell.back(() => {
+      shell.haptic('tap');
+      home();
+    });
+    return () => shell.back(null);
+  }, [backHome, home, shell]);
 
   useEffect(() => {
     void open();
@@ -152,16 +217,25 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     они завершили, остаётся своим экраном конца, остальное предлагает войти.
   */
   const closed = useMaintenance(() => {
-    if (step.kind !== 'room') setStep({ kind: 'resume' });
+    // Хаб после работ продолжает опрос сам — ему кнопка «Войти во встречу» не нужна.
+    if (step.kind !== 'room' && step.kind !== 'hub') setStep({ kind: 'resume' });
   });
 
+  /**
+   * «Закрыть»: закрыть Mini App. Открыт хаб — экран места и встреча возвращают в него (встреча освобождена); отказ
+   * всего Mini App (хаб не открылся, сеанс закончился) закрывает Mini App, как у двери.
+   */
   const close = () => {
     if (step.kind === 'room') step.meeting.dispose();
+    if (hubMode && !(step.kind === 'refused' && step.whole)) return home();
     shell.confirmClosing(false);
     shell.back(null);
     shell.close();
   };
-  /** «Выйти» из встречи: закрыть Mini App, когда ядро приняло уход, но не позже чем через `LEAVE_WAIT_MS`. */
+  /**
+   * «Выйти» из встречи: закрыть Mini App (из хаба — вернуться в него), когда ядро приняло уход, но не позже чем через
+   * `LEAVE_WAIT_MS`.
+   */
   const leave = (left: Promise<void>) => {
     // Вопрос при закрытии снят сразу: свайп во время ожидания не спросит «уйти?» у того, кто уже уходит.
     shell.confirmClosing(false);
@@ -206,8 +280,32 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
       return bootPending() ? null : <FullscreenLoader ready={false} label={t(($) => $.telegram.entering)} />;
     case 'lobby':
       return <OpenFromChat onClose={close} />;
+    case 'hub':
+      return (
+        <Hub
+          api={api}
+          shell={shell}
+          onOpenPlace={(place) => void openPlace(place)}
+          onFailed={(error, retry) =>
+            refuse(
+              error,
+              () => {
+                retry();
+                setStep({ kind: 'hub' });
+              },
+              true,
+            )
+          }
+        />
+      );
     case 'create':
-      return <CreateMeeting place={step.place} onCreate={() => admit((leave) => api.createMeeting(leave))} />;
+      return (
+        <CreateMeeting
+          place={step.place}
+          onCreate={() => admit((leave) => api.createMeeting(leave))}
+          onClose={hubMode ? close : undefined}
+        />
+      );
     case 'empty':
       return <NoMeeting place={step.place} onRefresh={() => void open()} onClose={close} />;
     case 'elsewhere':

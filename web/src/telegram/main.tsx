@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { applyLanguage, setHostLanguage } from '../i18n';
 import '../app-styles';
 import './telegram.css';
+import './hub/hub.css';
 import { readPreferences } from '../core/preferences';
 import { unlockNotificationAudio } from '../core/sounds';
 import { installDevicePixel } from '../ui/device-pixel';

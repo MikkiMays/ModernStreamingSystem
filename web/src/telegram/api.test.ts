@@ -283,3 +283,297 @@ describe('клиент службы Telegram', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+/*
+  Шаг 5: хаб — Mini App, открытый из лички бота (без `start_param`). Сессия хаба — без места; место, открытое из
+  хаба, получает свою сессию (`app/place {place}`), и клиент держит обе (Ruling 3): хаб, профиль и вход в место — по
+  сессии хаба, вход во встречу и экран места — по сессии места. Иначе новая сессия по `initData` после конца сессии
+  места — без места, и повтор входа получил бы `TG_PLACE_UNKNOWN`.
+*/
+const HUB_INIT = 'auth_date=1&hash=x';
+const PLACE = 'pBBBBBBBBBBBBBBBBBBBBBB';
+const hubWelcome = (session = 'hub-token') => ({
+  session,
+  user: { name: 'Иван', language: 'ru' },
+  place: null,
+  role: null,
+  meeting: null,
+  hub: true,
+});
+const placeWelcome = (session = 'place-token') => ({
+  ...welcome,
+  session,
+  place: { ...welcome.place, id: PLACE },
+  meeting: { roomId: 'r', title: 'Т' },
+});
+const hubAnswer = { live: [], places: [], friends: [] };
+const me = {
+  name: 'Иван Петров',
+  username: 'ivan',
+  avatar: null,
+  avatarOwn: false,
+  cordNo: '#CORD-51971',
+  invisible: false,
+};
+const body = (index: number) => {
+  const sent = fetchMock.mock.calls[index]![1]?.body;
+  return sent === undefined ? undefined : (JSON.parse(String(sent)) as unknown);
+};
+const method = (index: number) => fetchMock.mock.calls[index]![1]?.method ?? 'GET';
+
+describe('клиент службы Telegram: хаб (шаг 5)', () => {
+  it('сессия без места — хаб: ответ несёт hub, токена в ответе нет', async () => {
+    fetchMock.mockResolvedValueOnce(json(hubWelcome()));
+    const answer = await new TelegramApi(HUB_INIT).open();
+    expect(answer).toEqual({
+      user: { name: 'Иван', language: 'ru' },
+      place: null,
+      role: null,
+      meeting: null,
+      hub: true,
+    });
+  });
+
+  it('openAt шлёт app/place с {place} и сессией хаба, initData не уходит', async () => {
+    fetchMock.mockResolvedValueOnce(json(hubWelcome())).mockResolvedValueOnce(json(placeWelcome()));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.openAt(PLACE)).resolves.toEqual({
+      user: welcome.user,
+      place: { ...welcome.place, id: PLACE },
+      role: 'admin',
+      meeting: { roomId: 'r', title: 'Т' },
+    });
+    expect(urls()).toEqual(['/api/v1/telegram/app/session', '/api/v1/telegram/app/place']);
+    expect(method(1)).toBe('POST');
+    expect(headers(1).Authorization).toBe('Session hub-token');
+    expect(body(1)).toEqual({ place: PLACE });
+    expect(JSON.stringify(fetchMock.mock.calls[1])).not.toContain(HUB_INIT);
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain('place-token');
+  });
+
+  it('hub() — GET app/hub с сессией хаба, без тела', async () => {
+    fetchMock.mockResolvedValueOnce(json(hubWelcome())).mockResolvedValueOnce(json(hubAnswer));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.hub()).resolves.toEqual(hubAnswer);
+    expect(urls()[1]).toBe('/api/v1/telegram/app/hub');
+    expect(method(1)).toBe('GET');
+    expect(headers(1).Authorization).toBe('Session hub-token');
+    expect(body(1)).toBeUndefined();
+  });
+
+  it('TG_SESSION у hub() — новая сессия по initData и один повтор', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(expired, 401))
+      .mockResolvedValueOnce(json(hubWelcome('fresh-hub')))
+      .mockResolvedValueOnce(json(hubAnswer));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.hub()).resolves.toEqual(hubAnswer);
+    expect(urls()).toEqual([
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/hub',
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/hub',
+    ]);
+    expect(headers(2).Authorization).toBe(`tma ${HUB_INIT}`);
+    expect(headers(3).Authorization).toBe('Session fresh-hub');
+  });
+
+  it('TG_SESSION у hub() и устаревший initData — наружу TG_SESSION, повтора нет', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(expired, 401))
+      .mockResolvedValueOnce(json(stale, 401));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.hub()).rejects.toMatchObject({ status: 401, code: 'TG_SESSION' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('me() — GET app/me; updateMe — PATCH с телом как есть (avatar: null не теряется)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(me))
+      .mockResolvedValueOnce(json({ ...me, invisible: true }));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.me()).resolves.toEqual(me);
+    await expect(api.updateMe({ invisible: true, avatar: null })).resolves.toMatchObject({ invisible: true });
+    expect(urls().slice(1)).toEqual(['/api/v1/telegram/app/me', '/api/v1/telegram/app/me']);
+    expect(method(1)).toBe('GET');
+    expect(method(2)).toBe('PATCH');
+    expect(body(2)).toEqual({ invisible: true, avatar: null });
+    for (const index of [1, 2]) expect(headers(index).Authorization).toBe('Session hub-token');
+  });
+
+  it('eraseMe — DELETE app/me; сессии забыты: следующий запрос идёт по initData', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(json(hubWelcome('after-token')))
+      .mockResolvedValueOnce(json(hubAnswer));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.eraseMe()).resolves.toBeUndefined();
+    expect(urls()[1]).toBe('/api/v1/telegram/app/me');
+    expect(method(1)).toBe('DELETE');
+    expect(headers(1).Authorization).toBe('Session hub-token');
+    await api.hub();
+    expect(urls().slice(2)).toEqual(['/api/v1/telegram/app/session', '/api/v1/telegram/app/hub']);
+    expect(headers(2).Authorization).toBe(`tma ${HUB_INIT}`);
+    expect(headers(3).Authorization).toBe('Session after-token');
+  });
+
+  /*
+    Ruling 3: две сессии. Вход во встречу и экран места — по сессии места; хаб и профиль — по сессии хаба, даже когда
+    место открыто: сессия места к хабу отношения не имеет.
+  */
+  it('место из хаба: вход и экран места — по сессии места, хаб — по сессии хаба', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(placeWelcome()))
+      .mockResolvedValueOnce(json(admission))
+      .mockResolvedValueOnce(json(placeWelcome('place-renewed')))
+      .mockResolvedValueOnce(json(admission))
+      .mockResolvedValueOnce(json(hubAnswer));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await api.openAt(PLACE);
+    await api.enter();
+    // «Проверить снова», «Обновить» на экране места — app/place по сессии места, без тела.
+    await expect(api.open()).resolves.toMatchObject({ place: { id: PLACE } });
+    await api.createMeeting();
+    await api.hub();
+    expect(urls()).toEqual([
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/enter',
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/places/current/meeting',
+      '/api/v1/telegram/app/hub',
+    ]);
+    expect(headers(2).Authorization).toBe('Session place-token');
+    expect(headers(3).Authorization).toBe('Session place-token');
+    expect(body(3)).toBeUndefined();
+    expect(headers(4).Authorization).toBe('Session place-renewed');
+    expect(headers(5).Authorization).toBe('Session hub-token');
+  });
+
+  it('место из хаба: сессия места кончилась — новая сессия хаба по initData, снова app/place {place}, один повтор', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(placeWelcome()))
+      .mockResolvedValueOnce(json(expired, 401))
+      .mockResolvedValueOnce(json(hubWelcome('fresh-hub')))
+      .mockResolvedValueOnce(json(placeWelcome('fresh-place')))
+      .mockResolvedValueOnce(json(admission))
+      .mockResolvedValueOnce(json(hubAnswer));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await api.openAt(PLACE);
+    await expect(api.enter()).resolves.toEqual(admission);
+    expect(urls()).toEqual([
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/enter',
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/enter',
+    ]);
+    expect(headers(3).Authorization).toBe(`tma ${HUB_INIT}`);
+    expect(headers(4).Authorization).toBe('Session fresh-hub');
+    expect(body(4)).toEqual({ place: PLACE });
+    expect(headers(5).Authorization).toBe('Session fresh-place');
+    // Новая сессия хаба — и для хаба.
+    await api.hub();
+    expect(headers(6).Authorization).toBe('Session fresh-hub');
+  });
+
+  it('экран места из хаба: сессия места кончилась — open() снова входит в то же место, а не в хаб', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(placeWelcome()))
+      .mockResolvedValueOnce(json(expired, 401))
+      .mockResolvedValueOnce(json(hubWelcome('fresh-hub')))
+      .mockResolvedValueOnce(json(placeWelcome('fresh-place')));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await api.openAt(PLACE);
+    await expect(api.open()).resolves.toMatchObject({ place: { id: PLACE } });
+    expect(urls().slice(2)).toEqual([
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+    ]);
+    expect(body(4)).toEqual({ place: PLACE });
+  });
+
+  it('место из хаба не открылось (отказ app/place {place}) — open() («Обновить») спрашивает то же место снова', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json({ code: 'TG_BOT_NOT_ADMIN', detail: 'Cord не видит участников' }, 403))
+      .mockResolvedValueOnce(json(placeWelcome()));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.openAt(PLACE)).rejects.toMatchObject({ code: 'TG_BOT_NOT_ADMIN' });
+    await expect(api.open()).resolves.toMatchObject({ place: { id: PLACE } });
+    expect(headers(2).Authorization).toBe('Session hub-token');
+    expect(body(2)).toEqual({ place: PLACE });
+  });
+
+  it('вернулись в хаб — сессия места забыта: open() продлевает сессию хаба', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(placeWelcome()))
+      .mockResolvedValueOnce(json(hubWelcome('hub-renewed')));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await api.openAt(PLACE);
+    api.leavePlace();
+    await expect(api.open()).resolves.toMatchObject({ place: null, hub: true });
+    expect(headers(2).Authorization).toBe('Session hub-token');
+    expect(body(2)).toBeUndefined();
+  });
+
+  it('продление: обе сессии — хаба и места, каждая своей; вернулись в хаб — только хаба', async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(placeWelcome()))
+      // Продление — app/place по своей сессии: служба отвечает той же формой с новым токеном.
+      .mockImplementation(async (url, init) => {
+        const authorization = (init?.headers as Record<string, string>).Authorization;
+        if (url === '/api/v1/telegram/app/hub') return json(hubAnswer);
+        if (url === '/api/v1/telegram/app/enter') return json(admission);
+        if (authorization === 'Session place-token') return json(placeWelcome('place-renewed'));
+        if (authorization === 'Session hub-token') return json(hubWelcome('hub-renewed'));
+        return json(hubWelcome('hub-again'));
+      });
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await api.openAt(PLACE);
+    const stop = api.keepFresh();
+    await vi.advanceTimersByTimeAsync(6.5 * 3600_000);
+    const renewed = fetchMock.mock.calls
+      .slice(2)
+      .map(([url, init]) => `${url} ${(init?.headers as Record<string, string>).Authorization}`);
+    expect(renewed.sort()).toEqual([
+      '/api/v1/telegram/app/place Session hub-token',
+      '/api/v1/telegram/app/place Session place-token',
+    ]);
+    await api.enter();
+    await api.hub();
+    expect(headers(4).Authorization).toBe('Session place-renewed');
+    expect(headers(5).Authorization).toBe('Session hub-renewed');
+    // Вернулись в хаб: сессию места больше не продлеваем — продление пишет посещение месту, на которое не смотрят.
+    api.leavePlace();
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(6.5 * 3600_000);
+    expect(urls()).toEqual(['/api/v1/telegram/app/place']);
+    expect(headers(0).Authorization).toBe('Session hub-renewed');
+    stop();
+  });
+});

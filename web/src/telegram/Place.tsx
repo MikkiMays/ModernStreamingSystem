@@ -72,9 +72,18 @@ function createTitle(t: Translate, place: TelegramPlace): string {
 /**
  * Встречи нет, человек — админ беседы (§7.3): одна кнопка «Создать встречу». Встреча беседы называется как беседа
  * или тема и в Cord не переименовывается (шаг 4а, решение владельца 12.12): название ставит служба, поля нет.
- * Ответ — пропуск: админ сразу во встрече; отказ — экран отказа (`TelegramApp`).
+ * Ответ — пропуск: админ сразу во встрече; отказ — экран отказа (`TelegramApp`). Место открыто из хаба (шаг 5) —
+ * ещё «Закрыть» (`onClose`): назад в хаб; у двери беседы её нет, закрывает сам Telegram.
  */
-export function CreateMeeting({ place, onCreate }: { place: TelegramPlace; onCreate: () => Promise<void> }) {
+export function CreateMeeting({
+  place,
+  onCreate,
+  onClose,
+}: {
+  place: TelegramPlace;
+  onCreate: () => Promise<void>;
+  onClose?: () => void;
+}) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const create = async () => {
@@ -99,6 +108,11 @@ export function CreateMeeting({ place, onCreate }: { place: TelegramPlace; onCre
       <Button variant="primary" size="lg" icon={<Plus />} loading={busy} onClick={() => void create()}>
         {t(($) => $.telegram.create.submit)}
       </Button>
+      {onClose && (
+        <Button variant="secondary" size="lg" icon={<X />} onClick={onClose}>
+          {t(($) => $.common.close)}
+        </Button>
+      )}
     </Screen>
   );
 }
@@ -130,7 +144,10 @@ export function NoMeeting({
   );
 }
 
-/** Mini App открыт не дверью беседы (личка бота, меню): встречи живут в беседах. Хаб — следующий шаг. */
+/**
+ * Mini App открыт не дверью беседы (личка бота, меню), а хаба человеку нет (шаг 5: служба ответила `hub: false` или
+ * старше шага 5): встречи живут в беседах.
+ */
 export function OpenFromChat({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   return (

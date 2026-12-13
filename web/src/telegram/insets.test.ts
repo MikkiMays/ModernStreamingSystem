@@ -10,6 +10,7 @@ describe('безопасные зоны Mini App', () => {
       '--tg-inset-bottom': '34px',
       '--tg-inset-left': '0px',
       '--tg-inset-right': '0px',
+      '--tg-content-top': '46px',
     });
   });
 
@@ -20,6 +21,17 @@ describe('безопасные зоны Mini App', () => {
       '--tg-inset-bottom': '0px',
       '--tg-inset-left': '0px',
       '--tg-inset-right': '0px',
+      '--tg-content-top': '0px',
     });
+  });
+
+  /*
+    Шаг 5: в полном экране знак Cord встаёт в ряд плавающих кнопок Telegram — между «✕» и «⋯». Ряд — это верхняя зона
+    самого Telegram (\`contentSafeAreaInset.top\`) под зоной устройства: её высота и нужна отдельно от суммы.
+  */
+  it('--tg-content-top — верхняя зона кнопок Telegram, без зоны устройства', () => {
+    const zero = { top: 0, bottom: 0, left: 0, right: 0 };
+    expect(insetVariables({ ...zero, top: 59 }, { ...zero, top: 45.6 })['--tg-content-top']).toBe('46px');
+    expect(insetVariables({ ...zero, top: 59 }, zero)['--tg-content-top']).toBe('0px');
   });
 });

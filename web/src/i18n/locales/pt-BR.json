@@ -3281,7 +3281,7 @@
       },
       "TG_SESSION": {
         "title": "A sessão terminou",
-        "body": "O Cord ficou aberto por tempo demais. Feche e abra de novo pelo botão na conversa."
+        "body": "O Cord ficou aberto por tempo demais. Feche e abra de novo."
       },
       "TG_NOT_MEMBER": {
         "title": "Só para membros da conversa",
@@ -3329,6 +3329,16 @@
       "retry": "Tentar de novo",
       "refresh": "Atualizar",
       "enter": "Entrar na reunião"
+    },
+    "hub": {
+      "nav": "Seções do Cord",
+      "loading": "Abrindo o Cord",
+      "tabs": {
+        "home": "Início",
+        "friends": "Amigos",
+        "shop": "Loja",
+        "profile": "Perfil"
+      }
     }
   },
   "maintenance": {

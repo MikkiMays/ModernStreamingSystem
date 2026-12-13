@@ -6,11 +6,11 @@ import { t } from '../i18n';
  * Клиент службы Telegram для Mini App (шаг 3; ответы — `services/telegram/internal/api`, README службы).
  *
  * `initData` уходит один раз — в `app/session` (`Authorization: tma …`); дальше всё идёт с сессией службы
- * (`Authorization: Session …`, 12 ч, к человеку и месту). Экран места обновляется тоже по сессии (`app/place`, шаг
- * 3.1, M1): `initData` живёт час, а Mini App бывает открыт полдня. Каждый ответ места несёт продлённую сессию, а
- * открытая страница продлевает её сама ({@link TelegramApi.keepFresh}). Сессия живёт только в памяти этой страницы:
- * ни `localStorage`, ни `sessionStorage` — закрыли Mini App, и её нет. Профиль устройства сюда не идёт: вход во
- * встречу беседы — личностью человека, которую служба держит у себя.
+ * (`Authorization: Session …`, 12 ч, к человеку и месту; у хаба шага 5 — ещё сессия без места, см. класс). Экран места
+ * обновляется тоже по сессии (`app/place`, шаг 3.1, M1): `initData` живёт час, а Mini App бывает открыт полдня. Каждый
+ * ответ места несёт продлённую сессию, а открытая страница продлевает её сама ({@link TelegramApi.keepFresh}). Сессия
+ * живёт только в памяти этой страницы: ни `localStorage`, ни `sessionStorage` — закрыли Mini App, и её нет. Профиль
+ * устройства сюда не идёт: вход во встречу беседы — личностью человека, которую служба держит у себя.
  *
  * Отказы — `ApiError` из `api/client` с кодом службы (`TG_*`) или ядра как есть (`ALREADY_IN_MEETING` — с
  * `roomId` и `title` той встречи в `problem`); текст — на языке человека по реестру (`contracts/errors.json`).
@@ -46,6 +46,68 @@ export interface TelegramWelcome {
   role: TelegramRole | null;
   /** Встреча места; `null` — её пока нет. */
   meeting: { roomId: string; title: string } | null;
+  /**
+   * Шаг 5: у сессии без места — открыт ли человеку хаб (`false` — прежний экран «Откройте Cord из беседы»). У ответа
+   * с местом поля нет; служба старше шага 5 его не шлёт.
+   */
+  hub?: boolean;
+}
+
+/** Место в хабе (`GET app/hub`, шаг 5): поля места сессии и ещё цвет темы, есть ли встреча и когда открывал. */
+export type HubPlace = TelegramPlace & {
+  /** `#RRGGBB` значка темы Telegram; `null` — место беседы или цвета нет. */
+  color: string | null;
+  /** У места есть действующая встреча (идёт ли в ней кто-то — `live`). */
+  meeting: boolean;
+  /** Когда человек открывал это место (RFC 3339, UTC); `null` — не открывал, место пришло из `live` или `friends`. */
+  openedAt: string | null;
+};
+
+/** Лицо сидящего во встрече: имя и путь картинки службы или `null`. */
+export interface HubFace {
+  name: string;
+  avatar: string | null;
+}
+
+/** Идущая встреча места: сколько людей сидит (без «Невидимок») и до пяти лиц, кроме самого смотрящего. */
+export interface HubLive {
+  place: string;
+  people: number;
+  faces: HubFace[];
+}
+
+/** Друг — тот, с кем человек был во встрече; `place` — место идущей встречи, где он сейчас, или `null`. */
+export interface HubFriend {
+  /** Непрозрачный номер друга, стабильный для этого смотрящего (16 знаков). */
+  id: string;
+  name: string;
+  avatar: string | null;
+  place: string | null;
+}
+
+/** Ответ `GET app/hub`: идущие встречи, места и друзья. */
+export interface TelegramHub {
+  live: HubLive[];
+  places: HubPlace[];
+  friends: HubFriend[];
+}
+
+/** Профиль человека в хабе (`app/me`): имя из Telegram, своя картинка или его фото, номер Cord, «Невидимка». */
+export interface TelegramMe {
+  name: string;
+  username: string | null;
+  avatar: string | null;
+  /** Картинка — своя, выбранная в Cord (её можно вернуть на фото из Telegram). */
+  avatarOwn: boolean;
+  /** `#CORD-` и номер. */
+  cordNo: string;
+  invisible: boolean;
+}
+
+/** Правка профиля: поля нет — не трогать; `avatar: null` — вернуть фото из Telegram. */
+export interface TelegramMePatch {
+  invisible?: boolean;
+  avatar?: string | null;
 }
 
 /** Служба проверяет членство у Telegram (`getChatMember`): ответ дольше обычных 8 с ядра. */
@@ -66,6 +128,12 @@ const RENEW_CHECK_MS = 30 * 60_000;
 
 type Answer = TelegramWelcome & { session: string };
 
+/** Сессия службы и когда она выдана (`Date.now()`) — от этого момента считается тихое продление. */
+interface Held {
+  token: string;
+  issued: number;
+}
+
 /**
  * Сессии для `app/place` нет: кончилась (`TG_SESSION` — 12 ч без продления, служба сменила ключ, личности человека
  * у неё нет) или служба старше веба и `app/place` не знает (404 без кода службы). Тогда — `app/session` по
@@ -78,26 +146,54 @@ function lapsed(error: unknown): boolean {
   );
 }
 
+const sessionOver = (error: unknown) => error instanceof ApiError && error.code === 'TG_SESSION';
+
+/** «Сеанс закончился» — когда новой сессии не выйти: `initData` старше часа, Cord открыт слишком долго. */
+function sessionEnded(): ApiError {
+  return new ApiError(
+    401,
+    'TG_SESSION',
+    t(($) => $.errors.TG_SESSION),
+    { code: 'TG_SESSION' },
+  );
+}
+
+/**
+ * Две сессии (шаг 5, Ruling 3). Хаб (Mini App из лички, без места) держит сессию **без места** — по ней хаб, профиль
+ * и выбор места (`app/place {place}`). Место, открытое из хаба, отвечает своей сессией **на место** — по ней вход,
+ * создание встречи и обновление экрана места. Дверь беседы держит одну — сессию места. Обе продлеваются тихо
+ * (`keepFresh`); вернулись в хаб — сессия места забыта ({@link TelegramApi.leavePlace}).
+ */
 export class TelegramApi {
-  /** Сессия службы — только здесь, в памяти страницы. */
-  private token: string | null = null;
-  /** Когда служба выдала нынешнюю сессию (`Date.now()`) — от этого момента считается тихое продление. */
-  private issued = 0;
-  private renewing = false;
-  /** Сессия, которую служба продлить отказалась ({@link lapsed}): её тихо больше не продлеваем — до новой. */
-  private refused: string | null = null;
+  /** Сессия без места (`app/session` без `start_param`). Только здесь, в памяти страницы. */
+  private hubHeld: Held | null = null;
+  /** Сессия места: дверь беседы или место, открытое из хаба. */
+  private placeHeld: Held | null = null;
+  /**
+   * Место, открытое из хаба: его сессия кончилась — новая сессия по `initData` будет без места, и в место нужно
+   * войти снова (`app/place {place}`), иначе повтор входа получит `TG_PLACE_UNKNOWN`.
+   */
+  private target: string | null = null;
+  /** Сессии, которые сейчас продлеваются тихо. */
+  private renewing = new Set<string>();
+  /** Сессии, которые служба продлить отказалась ({@link lapsed}): их тихо больше не продлеваем — до новой. */
+  private refused = new Set<string>();
 
   constructor(private readonly initData: string) {}
 
   /**
    * Дверь: кто человек, какое место, есть ли встреча — и свежая сессия службы. Первый раз — `app/session` по
-   * `initData`; дальше («Проверить снова», «Обновить», «Войти во встречу» после отказа) — `app/place` по сессии,
-   * `initData` не уходит. Сессии нет — снова по `initData` ({@link lapsed}).
+   * `initData`; дальше («Проверить снова», «Обновить», «Войти во встречу» после отказа) — `app/place` по сессии
+   * места (в хабе без места — по сессии хаба), `initData` не уходит. Сессии нет — снова по `initData` ({@link lapsed});
+   * место было открыто из хаба — и снова в него.
    */
   async open(): Promise<TelegramWelcome> {
-    if (!this.token) return this.accept(await this.ask('/telegram/app/session', `tma ${this.initData}`));
+    // Место из хаба не открылось (отказ `app/place {place}`): «Обновить» спрашивает то же место, а не хаб.
+    if (!this.placeHeld && this.target) return this.openAt(this.target);
+    const held = this.placeHeld ?? this.hubHeld;
+    if (!held) return this.accept(await this.ask('/telegram/app/session', `tma ${this.initData}`));
     try {
-      return this.accept(await this.ask('/telegram/app/place', `Session ${this.token}`));
+      return this.accept(await this.ask('/telegram/app/place', `Session ${held.token}`));
     } catch (error) {
       if (!lapsed(error)) throw error;
       return this.reopen();
@@ -105,23 +201,71 @@ export class TelegramApi {
   }
 
   /**
-   * Тихо продлевать сессию, пока страница открыта: раз в 30 минут и при возврате страницы на экран, если сессии больше
-   * 6 часов, — `app/place`. Отказ ничего не меняет: его встретит действие человека (`open`, вход) и скажет экраном.
-   * Сбой сети или службы повторится через полчаса; сессию, которой у службы нет, тихо больше не спрашиваем.
-   * Возвращает отписку.
+   * Хаб: открыть место (`app/place {place}` по сессии хаба). Ответ — как у двери: место, роль, встреча и сессия на
+   * это место; дальше вход и создание идут по ней.
+   */
+  openAt(place: string): Promise<TelegramWelcome> {
+    this.target = place;
+    return this.withHub(async (token) =>
+      this.accept(await this.ask('/telegram/app/place', `Session ${token}`, { place })),
+    );
+  }
+
+  /** Вернулись в хаб: сессия места больше не нужна — и тихо продлевать её незачем (продление пишет посещение). */
+  leavePlace(): void {
+    this.placeHeld = null;
+    this.target = null;
+  }
+
+  /** Хаб: идущие встречи, места и друзья. */
+  hub(): Promise<TelegramHub> {
+    return this.withHub((token) => this.call<TelegramHub>('GET', '/telegram/app/hub', token));
+  }
+
+  /** Профиль человека в хабе. */
+  me(): Promise<TelegramMe> {
+    return this.withHub((token) => this.call<TelegramMe>('GET', '/telegram/app/me', token));
+  }
+
+  /** Правка профиля — тело как есть: `avatar: null` (вернуть фото из Telegram) не теряется. */
+  updateMe(patch: TelegramMePatch): Promise<TelegramMe> {
+    return this.withHub((token) => this.call<TelegramMe>('PATCH', '/telegram/app/me', token, patch));
+  }
+
+  /**
+   * «Удалить мои данные». Служба отзывает все сессии человека и прежний `initData`: после удачи клиент забывает свои,
+   * и следующий запрос идёт по `initData` — как у нового человека.
+   */
+  async eraseMe(): Promise<void> {
+    await this.withHub((token) => this.call<void>('DELETE', '/telegram/app/me', token));
+    this.hubHeld = null;
+    this.leavePlace();
+  }
+
+  /**
+   * Тихо продлевать сессии, пока страница открыта: раз в 30 минут и при возврате страницы на экран, если сессии больше
+   * 6 часов, — `app/place` по ней. Хаб с открытым местом держит две — продлеваются обе, каждая своей. Отказ ничего не
+   * меняет: его встретит действие человека (`open`, вход) и скажет экраном. Сбой сети или службы повторится через
+   * полчаса; сессию, которой у службы нет, тихо больше не спрашиваем. Возвращает отписку.
    */
   keepFresh(): () => void {
-    const check = () => {
-      const token = this.token;
-      if (!token || token === this.refused || this.renewing) return;
-      if (Date.now() - this.issued <= RENEW_AFTER_MS) return;
-      this.renewing = true;
-      void this.ask('/telegram/app/place', `Session ${token}`)
-        .then((answer) => this.accept(answer))
-        .catch((error: unknown) => {
-          if (lapsed(error)) this.refused = token;
+    const renew = (held: Held | null) => {
+      if (!held || this.refused.has(held.token) || this.renewing.has(held.token)) return;
+      if (Date.now() - held.issued <= RENEW_AFTER_MS) return;
+      this.renewing.add(held.token);
+      void this.ask('/telegram/app/place', `Session ${held.token}`)
+        .then((answer) => {
+          // Пока продлевали, место закрыли (вернулись в хаб) или сессию уже сменили — ответ не нужен.
+          if (held === this.hubHeld || held === this.placeHeld) this.accept(answer);
         })
-        .finally(() => (this.renewing = false));
+        .catch((error: unknown) => {
+          if (lapsed(error)) this.refused.add(held.token);
+        })
+        .finally(() => this.renewing.delete(held.token));
+    };
+    const check = () => {
+      renew(this.hubHeld);
+      renew(this.placeHeld);
     };
     const shown = () => {
       if (document.visibilityState === 'visible') check();
@@ -148,50 +292,76 @@ export class TelegramApi {
   }
 
   /**
-   * Запрос с сессией службы. Сессия кончилась (`TG_SESSION`: 12 ч без продления, служба сменила ключ) — новая по
-   * тому же `initData` и один повтор ({@link reopen}).
+   * Запрос с сессией места. Сессия кончилась (`TG_SESSION`: 12 ч без продления, служба сменила ключ) — новая по
+   * тому же `initData` (место из хаба — и снова в него) и один повтор ({@link reopen}).
    */
   private async withSession<T>(path: string, body: object): Promise<T> {
-    if (!this.token) await this.open();
+    if (!this.placeHeld) await this.open();
     try {
       return await this.send<T>(path, body);
     } catch (error) {
-      if (!(error instanceof ApiError) || error.code !== 'TG_SESSION') throw error;
+      if (!sessionOver(error)) throw error;
       await this.reopen();
       return this.send<T>(path, body);
     }
   }
 
-  /**
-   * Сессии нет — новая по `initData`. Тот старше часа, и служба его уже не примет (`TG_INIT_DATA`): для человека это
-   * не «вход не подтверждён», а «сеанс закончился» — Cord был открыт слишком долго, открыть его из беседы заново.
-   */
+  /** Запрос с сессией хаба; сессия кончилась — новая по `initData` и один повтор. */
+  private async withHub<T>(job: (token: string) => Promise<T>): Promise<T> {
+    if (!this.hubHeld) await this.fresh();
+    try {
+      return await job(this.hubToken());
+    } catch (error) {
+      if (!sessionOver(error)) throw error;
+      await this.fresh();
+      return job(this.hubToken());
+    }
+  }
+
+  private hubToken(): string {
+    // Сессии без места нет и по `initData` не выйти (Mini App открыт дверью беседы) — хаба здесь нет.
+    if (!this.hubHeld) throw sessionEnded();
+    return this.hubHeld.token;
+  }
+
+  /** Сессии нет — новая по `initData`; место было открыто из хаба — снова в него: новая сессия хаба без места. */
   private async reopen(): Promise<TelegramWelcome> {
+    const welcome = await this.fresh();
+    if (this.target && !welcome.place) return this.openAt(this.target);
+    return welcome;
+  }
+
+  /**
+   * Новая сессия по `initData`. Тот старше часа, и служба его уже не примет (`TG_INIT_DATA`): для человека это не
+   * «вход не подтверждён», а «сеанс закончился» — Cord был открыт слишком долго, открыть его заново.
+   */
+  private async fresh(): Promise<TelegramWelcome> {
     try {
       return this.accept(await this.ask('/telegram/app/session', `tma ${this.initData}`));
     } catch (error) {
       if (!(error instanceof ApiError) || error.code !== 'TG_INIT_DATA') throw error;
-      throw new ApiError(
-        401,
-        'TG_SESSION',
-        t(($) => $.errors.TG_SESSION),
-        { code: 'TG_SESSION' },
-      );
+      throw sessionEnded();
     }
   }
 
-  /** `app/session` (`tma …`) или `app/place` (`Session …`): ответ одной формы — место и новая сессия. */
-  private ask(path: string, authorization: string): Promise<Answer> {
+  /**
+   * `app/session` (`tma …`) или `app/place` (`Session …`, в хабе — с `{place}`): ответ одной формы — место и новая
+   * сессия.
+   */
+  private ask(path: string, authorization: string, body?: object): Promise<Answer> {
     return request<Answer>(path, {
       method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
       headers: { Authorization: authorization },
       signal: AbortSignal.timeout(SESSION_WAIT_MS),
     });
   }
 
+  /** Сессия места — у ответа с местом, сессия хаба — у ответа без него. */
   private accept({ session, ...welcome }: Answer): TelegramWelcome {
-    this.token = session;
-    this.issued = Date.now();
+    const held = { token: session, issued: Date.now() };
+    if (welcome.place) this.placeHeld = held;
+    else this.hubHeld = held;
     return welcome;
   }
 
@@ -199,8 +369,18 @@ export class TelegramApi {
     return request<T>(path, {
       method: 'POST',
       body: JSON.stringify(body),
-      headers: { Authorization: `Session ${this.token}` },
+      headers: { Authorization: `Session ${this.placeHeld?.token ?? ''}` },
       signal: AbortSignal.timeout(ENTRY_WAIT_MS),
+    });
+  }
+
+  /** Ручки хаба (`GET app/hub`, `app/me`): сессия хаба, тот же срок ожидания, что у сессии. */
+  private call<T>(method: string, path: string, token: string, body?: object): Promise<T> {
+    return request<T>(path, {
+      method,
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      headers: { Authorization: `Session ${token}` },
+      signal: AbortSignal.timeout(SESSION_WAIT_MS),
     });
   }
 }

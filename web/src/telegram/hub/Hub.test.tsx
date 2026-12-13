@@ -1,0 +1,276 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../api/client';
+import type { TelegramApi, TelegramHub } from '../api';
+import type { TelegramShell } from '../sdk';
+import { Hub } from './Hub';
+import css from './hub.css?raw';
+
+/*
+  Хаб Mini App (шаг 5, задача 7): каркас — панель вкладок «Главная», «Друзья», «Магазин», «Профиль» и первый запрос
+  хаба с опросом раз в 15 с (`useHub`, Ruling 12). Содержимое вкладок — заглушки до задач 8–9; «Главная» уже
+  перечисляет места, чтобы из хаба можно было войти в место.
+*/
+const place = (id: string, topicName: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  chatTitle: 'Игры по вечерам',
+  topicName,
+  topic: true,
+  picture: null,
+  emoji: null,
+  color: '#6FB9F0',
+  meeting: true,
+  openedAt: '2026-12-12T18:03:11Z',
+  ...extra,
+});
+const hub = (...places: ReturnType<typeof place>[]): TelegramHub => ({ live: [], places, friends: [] });
+
+function shell(): TelegramShell & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    initData: 'auth_date=1&hash=x',
+    platform: 'ios',
+    language: 'ru',
+    theme: () => 'dark',
+    onTheme: () => () => {},
+    back: (handler) => calls.push(handler ? 'back:show' : 'back:hide'),
+    haptic: (kind) => calls.push('haptic:' + kind),
+    confirmClosing: (on) => calls.push('closing:' + on),
+    openExternal: (url) => calls.push('open:' + url),
+    close: () => calls.push('close'),
+  };
+}
+
+function mount(answers: (() => Promise<TelegramHub>)[], tg = shell()) {
+  const ask = vi.fn(() => (answers.length > 1 ? answers.shift()! : answers[0]!)());
+  const api = { hub: ask } as unknown as TelegramApi;
+  const onOpenPlace = vi.fn();
+  const onFailed = vi.fn();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Hub api={api} shell={tg} onOpenPlace={onOpenPlace} onFailed={onFailed} />
+    </QueryClientProvider>,
+  );
+  return { ask, onOpenPlace, onFailed, tg, view };
+}
+
+beforeEach(() => {
+  document.getElementById('cord-boot')?.remove();
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe('хаб: панель вкладок', () => {
+  it('четыре вкладки в панели «Разделы Cord», активная — «Главная» с aria-current="page"', async () => {
+    mount([async () => hub(place('pA', 'DOTA'))]);
+    const nav = await screen.findByRole('navigation', { name: 'Разделы Cord' });
+    const tabs = within(nav).getAllByRole('button');
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['Главная', 'Друзья', 'Магазин', 'Профиль']);
+    expect(within(nav).getByRole('button', { name: 'Главная' })).toHaveAttribute('aria-current', 'page');
+    for (const name of ['Друзья', 'Магазин', 'Профиль'])
+      expect(within(nav).getByRole('button', { name })).not.toHaveAttribute('aria-current');
+    // Вкладку называет панель: заголовка страницы у вкладки нет.
+    expect(screen.queryByRole('heading', { name: 'Главная' })).toBeNull();
+  });
+
+  it('смена вкладки — haptic("select") и другое содержимое; нажатие на активную — ничего', async () => {
+    const { tg } = mount([async () => hub(place('pA', 'DOTA'))]);
+    const nav = await screen.findByRole('navigation', { name: 'Разделы Cord' });
+    const main = screen.getByRole('main');
+    expect(within(main).getByRole('button', { name: /DOTA/ })).toBeVisible();
+    fireEvent.click(within(nav).getByRole('button', { name: 'Главная' }));
+    expect(tg.calls).not.toContain('haptic:select');
+    fireEvent.click(within(nav).getByRole('button', { name: 'Друзья' }));
+    expect(tg.calls).toEqual(['haptic:select']);
+    expect(within(nav).getByRole('button', { name: 'Друзья' })).toHaveAttribute('aria-current', 'page');
+    expect(within(nav).getByRole('button', { name: 'Главная' })).not.toHaveAttribute('aria-current');
+    expect(within(screen.getByRole('main')).queryByRole('button', { name: /DOTA/ })).toBeNull();
+    expect(within(screen.getByRole('main')).getByText('Друзья')).toBeVisible();
+    fireEvent.click(within(nav).getByRole('button', { name: 'Профиль' }));
+    expect(tg.calls).toEqual(['haptic:select', 'haptic:select']);
+    expect(within(screen.getByRole('main')).getByText('Профиль')).toBeVisible();
+  });
+
+  it('место на «Главной» — onOpenPlace с его номером и лёгкий отклик', async () => {
+    const { onOpenPlace, tg } = mount([async () => hub(place('pA', 'DOTA'), place('pB', 'Север'))]);
+    fireEvent.click(await screen.findByRole('button', { name: /Север/ }));
+    expect(onOpenPlace).toHaveBeenCalledWith('pB');
+    expect(tg.calls).toContain('haptic:tap');
+  });
+
+  it('пока первый ответ хаба не пришёл — загрузка, панели нет', async () => {
+    let answer: (value: TelegramHub) => void = () => {};
+    mount([() => new Promise<TelegramHub>((resolve) => (answer = resolve))]);
+    expect(screen.queryByRole('navigation')).toBeNull();
+    act(() => answer(hub()));
+    expect(await screen.findByRole('navigation', { name: 'Разделы Cord' })).toBeVisible();
+  });
+});
+
+/*
+  Review Focus 5: панель вкладок не ложится на жестовую полосу, список не уходит под панель, первый ряд — не под
+  кнопками Telegram. Геометрию на кадрах меряет задача 10; здесь — что отступы взяты из зон (`--cord-inset-*`,
+  `telegram.css`), а не числами.
+*/
+describe('хаб: отступы — из безопасных зон', () => {
+  const rules = new Map<string, Record<string, string>>();
+  for (const [, selector, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const declared: Record<string, string> = {};
+    for (const line of body!.split(';')) {
+      const colon = line.indexOf(':');
+      if (colon > 0)
+        declared[line.slice(0, colon).trim()] = line
+          .slice(colon + 1)
+          .replace(/\s+/g, ' ')
+          .trim();
+    }
+    rules.set(selector!.trim(), { ...rules.get(selector!.trim()), ...declared });
+  }
+  const rule = (selector: string) => {
+    const found = rules.get(selector);
+    expect(found, selector).toBeDefined();
+    return found!;
+  };
+
+  it('панель плавает над нижней зоной: bottom — --cord-inset-bottom и зазор', () => {
+    const bar = rule('.tg-tabbar');
+    expect(bar.position).toBe('fixed');
+    expect(bar.bottom).toBe('calc(var(--cord-inset-bottom, 0px) + var(--space-3))');
+    expect(bar.height).toBe('var(--space-16)');
+  });
+
+  it('колонка: верх — под кнопками Telegram (--cord-inset-top), низ — панель, зона и запас', () => {
+    const page = rule('.tg-hub__page');
+    expect(page['padding-top']).toBe('calc(var(--cord-inset-top, 0px) + var(--space-3))');
+    expect(page['padding-bottom']).toBe(
+      'calc(var(--space-16) + var(--cord-inset-bottom, 0px) + var(--space-3) + var(--space-10))',
+    );
+    expect(page['padding-left']).toContain('var(--cord-inset-left, 0px)');
+    expect(page['padding-right']).toContain('var(--cord-inset-right, 0px)');
+  });
+
+  it('знак Cord — в ряду кнопок Telegram и только в полном экране', () => {
+    expect(rule('.tg-hub__mark').display).toBe('none');
+    const shown = rule(":root[data-telegram-fullscreen='true'] .tg-hub__mark");
+    expect(shown.display).toBe('grid');
+    expect(shown.top).toBe('calc(var(--cord-inset-top, 0px) - var(--tg-content-top, 0px))');
+    expect(shown.height).toBe('var(--tg-content-top, 0px)');
+  });
+
+  it('тосты хаба — над панелью вкладок, а не на ней', () => {
+    expect(rule(".ui-toast__viewport[data-place='hub']").bottom).toBe(
+      'calc(var(--cord-inset-bottom, 0px) + var(--space-3) + var(--space-16) + var(--space-2))',
+    );
+  });
+});
+
+/*
+  Review Focus 4: хаб открыт часами, ядро перезапускается, сеть моргнула. Неудавшийся опрос не стирает список и не
+  показывает экран отказа; отказ — только у первого запроса (нечего показать) и у конца сессии, которую уже не
+  продлить (`TG_SESSION` после неудачной новой сессии по `initData`).
+*/
+describe('хаб: опрос раз в 15 с', () => {
+  it('опрос идёт раз в 15 с и обновляет список', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ask } = mount([async () => hub(place('pA', 'DOTA')), async () => hub(place('pA', 'Север'))]);
+    expect(await screen.findByRole('button', { name: /DOTA/ })).toBeVisible();
+    expect(ask).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('button', { name: /Север/ })).toBeVisible();
+  });
+
+  it('опрос упал — список прежний, экрана отказа нет', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const failures = [
+      new ApiError(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен'),
+      new TypeError('Failed to fetch'),
+    ];
+    const { ask, onFailed } = mount([
+      async () => hub(place('pA', 'DOTA')),
+      async () => Promise.reject(failures[0]!),
+      async () => Promise.reject(failures[1]!),
+      async () => hub(place('pA', 'DOTA')),
+    ]);
+    expect(await screen.findByRole('button', { name: /DOTA/ })).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('button', { name: /DOTA/ })).toBeVisible();
+    expect(screen.getByRole('navigation', { name: 'Разделы Cord' })).toBeVisible();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('конец сессии посреди опроса (TG_SESSION) — в onFailed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const over = new ApiError(401, 'TG_SESSION', 'Сеанс закончился');
+    const { onFailed } = mount([async () => hub(place('pA', 'DOTA')), async () => Promise.reject(over)]);
+    await screen.findByRole('button', { name: /DOTA/ });
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
+    expect(onFailed.mock.calls[0]![0]).toBe(over);
+  });
+
+  it('отказ первого запроса — в onFailed, вместе с повтором', async () => {
+    const off = new ApiError(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен');
+    const { onFailed } = mount([async () => Promise.reject(off)]);
+    await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
+    expect(onFailed.mock.calls[0]![0]).toBe(off);
+    expect(typeof onFailed.mock.calls[0]![1]).toBe('function');
+  });
+});
+
+/*
+  Конец сессии — экраном всего Mini App, как у двери (`TelegramApp`): служба подменена на уровне `fetch`, сессия
+  хаба кончилась посреди опроса, а `initData` старше часа — новая сессия не выйдет.
+*/
+describe('хаб в Mini App: сеанс закончился', () => {
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const replies: Record<string, (() => Response)[]> = {};
+  const fetchMock = vi.fn(async (url: string) => {
+    const next = replies[String(url)]?.shift();
+    return next ? next() : json({});
+  });
+  beforeEach(() => {
+    for (const key of Object.keys(replies)) delete replies[key];
+    fetchMock.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('TG_SESSION и устаревший initData — экран «Сеанс закончился» без «кнопкой в беседе»; «Закрыть» закрывает Mini App', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    replies['/api/v1/telegram/app/session'] = [
+      () =>
+        json({
+          session: 'hub-token',
+          user: { name: 'Иван', language: 'ru' },
+          place: null,
+          role: null,
+          meeting: null,
+          hub: true,
+        }),
+      () => json({ code: 'TG_INIT_DATA', detail: 'Telegram не подтвердил вход' }, 401),
+    ];
+    replies['/api/v1/telegram/app/hub'] = [
+      () => json(hub(place('pA', 'DOTA'))),
+      () => json({ code: 'TG_SESSION', detail: 'Сеанс Cord в Telegram закончился' }, 401),
+    ];
+    const { TelegramApp } = await import('../TelegramApp');
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    expect(await screen.findByRole('button', { name: /DOTA/ })).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(await screen.findByRole('heading', { name: 'Сеанс закончился' })).toBeVisible();
+    expect(screen.getByText('Cord был открыт слишком долго. Закройте его и откройте снова.')).toBeVisible();
+    expect(screen.queryByRole('navigation', { name: 'Разделы Cord' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    expect(tg.calls).toContain('close');
+  });
+});

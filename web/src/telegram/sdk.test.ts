@@ -131,6 +131,25 @@ describe('запуск Mini App (sdk.ts)', () => {
     });
   });
 
+  // Шаг 5: смена вкладки хаба — лёгкий щелчок выбора, как у переключателей самого Telegram.
+  it("haptic('select') — selectionChanged", async () => {
+    const calls = launch('ios');
+    const shell = startTelegram()!;
+    await settle();
+    shell.haptic('select');
+    expect(calls).toContainEqual({
+      name: 'web_app_trigger_haptic_feedback',
+      params: { type: 'selection_change' },
+    });
+  });
+
+  it('зоны: в CSS — и верхняя зона кнопок Telegram отдельно (--tg-content-top)', async () => {
+    launch('ios');
+    startTelegram();
+    await settle();
+    expect(document.documentElement.style.getPropertyValue('--tg-content-top')).toBe('46px');
+  });
+
   it('язык человека — из параметров запуска (`user.language_code`); не назван — его нет', () => {
     launch('ios');
     expect(startTelegram()?.language).toBeNull();

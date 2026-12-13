@@ -21,8 +21,11 @@ export function ToastProvider({
   labels,
 }: {
   children: ReactNode;
-  /** Во встрече тосты встают над пультом звонка, а не на него (R142). */
-  place?: 'meeting';
+  /**
+   * Во встрече тосты встают над пультом звонка, а не на него (R142); в хабе Mini App Telegram — над панелью вкладок
+   * (`telegram/hub/hub.css`).
+   */
+  place?: 'meeting' | 'hub';
   labels?: ToastLabels;
 }) {
   const { t } = useTranslation();

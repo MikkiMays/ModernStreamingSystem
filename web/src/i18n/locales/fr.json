@@ -3281,7 +3281,7 @@
       },
       "TG_SESSION": {
         "title": "Session terminée",
-        "body": "Cord est resté ouvert trop longtemps. Fermez-le et rouvrez-le avec le bouton de la discussion."
+        "body": "Cord est resté ouvert trop longtemps. Fermez-le et rouvrez-le."
       },
       "TG_NOT_MEMBER": {
         "title": "Réservé aux membres de la discussion",
@@ -3329,6 +3329,16 @@
       "retry": "Réessayer",
       "refresh": "Actualiser",
       "enter": "Rejoindre la réunion"
+    },
+    "hub": {
+      "nav": "Rubriques de Cord",
+      "loading": "Ouverture de Cord",
+      "tabs": {
+        "home": "Accueil",
+        "friends": "Amis",
+        "shop": "Boutique",
+        "profile": "Profil"
+      }
     }
   },
   "maintenance": {

@@ -3247,7 +3247,7 @@
       },
       "TG_SESSION": {
         "title": "Session ended",
-        "body": "Cord was open for too long. Close it and open it again with the button in the chat."
+        "body": "Cord was open for too long. Close it and open it again."
       },
       "TG_NOT_MEMBER": {
         "title": "Chat members only",
@@ -3295,6 +3295,16 @@
       "retry": "Retry",
       "refresh": "Refresh",
       "enter": "Join meeting"
+    },
+    "hub": {
+      "nav": "Cord sections",
+      "loading": "Opening Cord",
+      "tabs": {
+        "home": "Home",
+        "friends": "Friends",
+        "shop": "Shop",
+        "profile": "Profile"
+      }
     }
   },
   "maintenance": {
