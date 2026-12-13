@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -15,7 +16,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1140,7 +1143,6 @@ func TestPickSize(t *testing.T) {
 }
 
 func TestSniff(t *testing.T) {
-	webp := []byte{'R', 'I', 'F', 'F', 0x24, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}
 	for _, c := range []struct {
 		name string
 		data []byte
@@ -1149,7 +1151,9 @@ func TestSniff(t *testing.T) {
 		{"JPEG", picture(t, 320, 1), "image/jpeg"},
 		{"JPEG 2048", jpegOf(t, 2048, 1), "image/jpeg"},
 		{"PNG", pngOf(t, 64, 32), "image/png"},
-		{"WebP", webp, "image/webp"},
+		{"WebP", webpOf(64, 1), "image/webp"},
+		{"WebP: подпись без картинки", []byte{'R', 'I', 'F', 'F', 0x24, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}, ""},
+		{"WebP: подпись, дальше мусор", append([]byte("RIFF\x00\x00\x00\x00WEBP"), []byte("<script>alert(1)</script>")...), ""},
 		{"JPEG шире 2048", jpegOf(t, 2049, 1), ""},
 		{"PNG выше 2048", pngOf(t, 1, 2049), ""},
 		{"JPEG-подпись, дальше мусор", append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte("<html>")...), ""},
@@ -1164,6 +1168,153 @@ func TestSniff(t *testing.T) {
 		got, ok := Sniff(c.data)
 		if got != c.want || ok != (c.want != "") {
 			t.Errorf("%s: Sniff = %q, %v; ждали %q", c.name, got, ok, c.want)
+		}
+	}
+}
+
+// Заголовки WebP трёх видов (спецификация контейнера WebP): простой с потерями (`VP8 `), простой без потерь (`VP8L`)
+// и расширенный (`VP8X`), у которого картинка — следующим куском.
+
+// riff — файл WebP из кусков chunks: `RIFF`, длина остатка, `WEBP`, куски подряд.
+func riff(chunks ...[]byte) []byte {
+	body := []byte("WEBP")
+	for _, c := range chunks {
+		body = append(body, c...)
+	}
+	return append(binary.LittleEndian.AppendUint32([]byte("RIFF"), uint32(len(body))), body...)
+}
+
+// chunk — кусок RIFF: имя из четырёх знаков, длина данных и данные, дополненные до чётной длины.
+func chunk(name string, data []byte) []byte {
+	out := binary.LittleEndian.AppendUint32([]byte(name), uint32(len(data)))
+	out = append(out, data...)
+	if len(data)%2 == 1 {
+		out = append(out, 0)
+	}
+	return out
+}
+
+// vp8 — данные куска `VP8 `: ключевой кадр w×h (метка кадра, стартовый код `9D 01 2A`, стороны по 14 бит) и хвост.
+func vp8(w, h int) []byte {
+	return []byte{0x10, 0x02, 0x00, 0x9D, 0x01, 0x2A, byte(w), byte(w >> 8), byte(h), byte(h >> 8), 0, 0, 0, 0}
+}
+
+// vp8l — данные куска `VP8L`: подпись `2F`, затем 14 бит «ширина − 1», 14 бит «высота − 1», бит альфы и версия 0.
+func vp8l(w, h int) []byte {
+	bits := uint32(w-1) | uint32(h-1)<<14
+	return append(binary.LittleEndian.AppendUint32([]byte{0x2F}, bits), 0, 0, 0)
+}
+
+// vp8x — данные куска `VP8X`: флаги, три байта запаса, «ширина − 1» и «высота − 1» холста по 24 бита.
+func vp8x(flags byte, w, h int) []byte {
+	return []byte{flags, 0, 0, 0, byte(w - 1), byte((w - 1) >> 8), byte((w - 1) >> 16), byte(h - 1), byte((h - 1) >> 8),
+		byte((h - 1) >> 16)}
+}
+
+// Флаги `VP8X`: есть альфа, есть анимация.
+const (
+	webpAlpha     = 0x10
+	webpAnimation = 0x02
+)
+
+func TestSniffWebPHeader(t *testing.T) {
+	// Свой аватар видит каждый участник встречи, а эмодзи темы — каждый в беседе: `RIFF….WEBP` с любым хвостом — не
+	// картинка. WebP принят, только если его заголовок разобран, вид — один из трёх, картинка неподвижна, а стороны
+	// (и холста, и самой картинки) — от 1 до 2048, как у JPEG и PNG.
+	alph := chunk("ALPH", []byte{0, 1, 2})
+	for _, c := range []struct {
+		name string
+		data []byte
+		ok   bool
+	}{
+		{"VP8 100×100", riff(chunk("VP8 ", vp8(100, 100))), true},
+		{"VP8 1×1", riff(chunk("VP8 ", vp8(1, 1))), true},
+		{"VP8 2048×2048", riff(chunk("VP8 ", vp8(2048, 2048))), true},
+		{"VP8 2049×1", riff(chunk("VP8 ", vp8(2049, 1))), false},
+		{"VP8 1×2049", riff(chunk("VP8 ", vp8(1, 2049))), false},
+		{"VP8 16383×16383", riff(chunk("VP8 ", vp8(16383, 16383))), false},
+		{"VP8 0×100", riff(chunk("VP8 ", vp8(0, 100))), false},
+		{"VP8 100×0", riff(chunk("VP8 ", vp8(100, 0))), false},
+		// Старшие два бита стороны — масштаб показа, не размер: 100 с масштабом 3 — те же 100.
+		{"VP8 со своим масштабом", riff(chunk("VP8 ", vp8(100|3<<14, 100|1<<14))), true},
+		{"VP8 без стартового кода", riff(chunk("VP8 ", append([]byte{0x10, 0x02, 0x00, 0x9D, 0x01, 0x2B}, vp8(100, 100)[6:]...))), false},
+		{"VP8 не с ключевого кадра", riff(chunk("VP8 ", append([]byte{0x11}, vp8(100, 100)[1:]...))), false},
+		{"VP8 обрезан на сторонах", riff(chunk("VP8 ", vp8(100, 100)))[:28], false},
+		{"VP8 обрезан на имени куска", riff(chunk("VP8 ", vp8(100, 100)))[:15], false},
+		{"VP8: кусок короче заголовка кадра", riff(chunk("VP8 ", vp8(100, 100)[:9])), false},
+
+		{"VP8L 100×100", riff(chunk("VP8L", vp8l(100, 100))), true},
+		{"VP8L 1×1", riff(chunk("VP8L", vp8l(1, 1))), true},
+		{"VP8L 2048×2048", riff(chunk("VP8L", vp8l(2048, 2048))), true},
+		{"VP8L 2049×2048", riff(chunk("VP8L", vp8l(2049, 2048))), false},
+		{"VP8L 2048×2049", riff(chunk("VP8L", vp8l(2048, 2049))), false},
+		{"VP8L 16383×16383", riff(chunk("VP8L", vp8l(16383, 16383))), false},
+		{"VP8L 16384×16384", riff(chunk("VP8L", vp8l(16384, 16384))), false},
+		{"VP8L без подписи", riff(chunk("VP8L", append([]byte{0x2E}, vp8l(100, 100)[1:]...))), false},
+		{"VP8L чужой версии", riff(chunk("VP8L", append(vp8l(100, 100)[:4], 0x20, 0, 0, 0))), false},
+		{"VP8L обрезан на сторонах", riff(chunk("VP8L", vp8l(100, 100)))[:23], false},
+		{"VP8L: кусок короче заголовка", riff(chunk("VP8L", vp8l(100, 100)[:4])), false},
+
+		{"VP8X с VP8", riff(chunk("VP8X", vp8x(0, 100, 100)), chunk("VP8 ", vp8(100, 100))), true},
+		{"VP8X с альфой и VP8", riff(chunk("VP8X", vp8x(webpAlpha, 100, 100)), alph, chunk("VP8 ", vp8(100, 100))), true},
+		{"VP8X с VP8L", riff(chunk("VP8X", vp8x(webpAlpha, 512, 512)), chunk("VP8L", vp8l(512, 512))), true},
+		{"VP8X с чужим куском до картинки", riff(chunk("VP8X", vp8x(0, 100, 100)), chunk("ICCP", []byte("профиль")),
+			chunk("VP8 ", vp8(100, 100))), true},
+		{"VP8X 2048×2048", riff(chunk("VP8X", vp8x(0, 2048, 2048)), chunk("VP8 ", vp8(2048, 2048))), true},
+		{"VP8X 2049×100", riff(chunk("VP8X", vp8x(0, 2049, 100)), chunk("VP8 ", vp8(100, 100))), false},
+		{"VP8X 100×2049", riff(chunk("VP8X", vp8x(0, 100, 2049)), chunk("VP8 ", vp8(100, 100))), false},
+		{"VP8X 16383×16383", riff(chunk("VP8X", vp8x(0, 16383, 16383)), chunk("VP8 ", vp8(16383, 16383))), false},
+		{"VP8X 16777216×16777216", riff(chunk("VP8X", vp8x(0, 1<<24, 1<<24)), chunk("VP8L", vp8l(100, 100))), false},
+		// Холст скромный, а картинка под ним — нет: меряются обе.
+		{"VP8X: холст 100, картинка 16383", riff(chunk("VP8X", vp8x(0, 100, 100)), chunk("VP8 ", vp8(16383, 16383))), false},
+		{"VP8X: холст 100, картинка VP8L 16384", riff(chunk("VP8X", vp8x(0, 100, 100)), chunk("VP8L", vp8l(16384, 16384))),
+			false},
+		{"VP8X без картинки", riff(chunk("VP8X", vp8x(0, 100, 100))), false},
+		{"VP8X: только альфа", riff(chunk("VP8X", vp8x(webpAlpha, 100, 100)), alph), false},
+		{"VP8X с анимацией", riff(chunk("VP8X", vp8x(webpAnimation, 100, 100)), chunk("ANIM", make([]byte, 6)),
+			chunk("ANMF", append(make([]byte, 16), chunk("VP8 ", vp8(100, 100))...))), false},
+		{"VP8X: кадры анимации без флага", riff(chunk("VP8X", vp8x(0, 100, 100)),
+			chunk("ANMF", append(make([]byte, 16), chunk("VP8 ", vp8(100, 100))...))), false},
+		{"VP8X обрезан на холсте", riff(chunk("VP8X", vp8x(0, 100, 100)), chunk("VP8 ", vp8(100, 100)))[:27], false},
+		{"VP8X: кусок короче заголовка", riff(chunk("VP8X", vp8x(0, 100, 100)[:9]), chunk("VP8 ", vp8(100, 100))), false},
+		{"VP8X: картинка обрезана", riff(chunk("VP8X", vp8x(0, 100, 100)), chunk("VP8 ", vp8(100, 100)))[:44], false},
+		{"VP8X: кусок длиннее файла", append(riff(chunk("VP8X", vp8x(webpAlpha, 100, 100))),
+			append([]byte("ALPH\xFF\xFF\xFF\x7F"), chunk("VP8 ", vp8(100, 100))...)...), false},
+
+		{"первый кусок — не картинка", riff(chunk("EXIF", []byte("II*\x00")), chunk("VP8 ", vp8(100, 100))), false},
+		{"кусок с чужим именем", riff(chunk("VP8Z", vp8(100, 100))), false},
+		{"только подпись", []byte("RIFF\x04\x00\x00\x00WEBP"), false},
+	} {
+		got, ok := Sniff(c.data)
+		if ok != c.ok || (ok && got != "image/webp") || (!ok && got != "") {
+			t.Errorf("%s: Sniff = %q, %v; ждали %v", c.name, got, ok, c.ok)
+		}
+	}
+}
+
+func TestSniffRealWebP(t *testing.T) {
+	// Файлы, собранные самим libwebp (тем же, чем Telegram собирает стикеры и миниатюры эмодзи), в размере эмодзи темы
+	// — 100×100: с потерями (`VP8 `), без потерь (`VP8L`), с потерями и прозрачностью (`VP8X` + `ALPH` + `VP8 `) —
+	// разбор заголовка их не отвергает; точка 1×1 — тоже. Анимированный WebP (`VP8X` с кадрами) — не картинка для
+	// аватара и значка темы.
+	for name, want := range map[string]bool{
+		"emoji-lossy.webp":    true,
+		"emoji-lossless.webp": true,
+		"emoji-alpha.webp":    true,
+		"one-pixel.webp":      true,
+		"animated.webp":       false,
+	} {
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := Sniff(data)
+		if ok != want || (ok && got != "image/webp") {
+			t.Errorf("%s: Sniff = %q, %v; ждали %v", name, got, ok, want)
+		}
+		// Обрезанный до середины заголовка картинки — уже нет.
+		if _, ok := Sniff(data[:20]); ok {
+			t.Errorf("%s, первые 20 байт: принят", name)
 		}
 	}
 }
@@ -1315,13 +1466,14 @@ func chatOf(id int64, stamp string) store.Chat {
 // chatRef — владелец картинки беседы в учёте: её номер текстом.
 func chatRef(id int64) string { return strconv.FormatInt(id, 10) }
 
-// webpOf — байты WebP: заголовок `RIFF….WEBP` и узор shade длиной n.
+// webpOf — байты WebP, как у эмодзи темы: простой файл с потерями 100×100 (заголовок кадра настоящий) и узор shade
+// длиной n вместо сжатых данных.
 func webpOf(n int, shade byte) []byte {
-	data := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), make([]byte, n)...)
-	for i := 16; i < len(data); i++ {
-		data[i] = byte(i) ^ shade
+	frame := append(vp8(100, 100)[:10], make([]byte, n)...)
+	for i := 10; i < len(frame); i++ {
+		frame[i] = byte(i) ^ shade
 	}
-	return data
+	return riff(chunk("VP8 ", frame))
 }
 
 // tgsOf — байты анимированного стикера `.tgs`: Lottie JSON в gzip.
