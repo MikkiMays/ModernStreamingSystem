@@ -87,6 +87,8 @@ function service(start: Partial<TelegramMe> = {}) {
     api: api as unknown as TelegramApi,
     calls,
     refuse,
+    /** Что сейчас в учёте службы. */
+    state: () => me,
     holdNext: () => {
       const door = gate();
       hold = door.opened;
@@ -144,7 +146,11 @@ describe('профиль: что на экране', () => {
   it('имя, номер Cord и подсказка «Берётся из Telegram» на месте, поля ввода имени нет', async () => {
     const { calls } = mount();
     await loaded();
-    expect(screen.getByText('#CORD-51971')).toBeVisible();
+    const number = screen.getByRole('button', { name: /#CORD-51971/ });
+    expect(number).toBeVisible();
+    // Моноширинные — только цифры: у `#CORD-` и дефиса ширина своя (иначе «#CORD - 51971»).
+    expect(number.querySelector('.tg-profile__digits')).toHaveTextContent(/^51971$/);
+    expect(number.textContent).toBe('#CORD-51971');
     const row = screen.getByText('Имя во встречах').closest('li')!;
     expect(within(row).getByText('Иван Петров')).toBeVisible();
     expect(within(row).getByText('Берётся из Telegram')).toBeVisible();
@@ -215,6 +221,64 @@ describe('«Невидимка»', () => {
   });
 });
 
+/*
+  Итоговая проверка шага 5 (Minor 1): служба одновременные правки не упорядочивает — последний ответ не обязательно
+  последняя запись. Быстрое двойное нажатие не должно оставить переключатель в том, чего в учёте нет: правки идут по
+  очереди, а промежуточный выбор не отправляется вовсе.
+*/
+describe('«Невидимка»: быстрые нажатия', () => {
+  const patches = (calls: { method: string; body?: TelegramMePatch }[]) =>
+    calls.filter((call) => call.method === 'PATCH').map((call) => call.body);
+
+  it('двойное нажатие до ответа — вторая правка уходит после ответа первой; на экране то, что в учёте', async () => {
+    const fake = service();
+    mount(fake);
+    await loaded();
+    const first = fake.holdNext();
+    fireEvent.click(invisible());
+    fireEvent.click(invisible());
+    expect(invisible()).not.toBeChecked();
+    // Пока служба не ответила на первую правку, вторая не уходит.
+    expect(patches(fake.calls)).toEqual([{ invisible: true }]);
+    await act(async () => first());
+    await waitFor(() => expect(patches(fake.calls)).toEqual([{ invisible: true }, { invisible: false }]));
+    await waitFor(() => expect(fake.state().invisible).toBe(false));
+    expect(invisible()).not.toBeChecked();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('три нажатия до ответа — промежуточный выбор не отправляется, итог — последний', async () => {
+    const fake = service();
+    mount(fake);
+    await loaded();
+    const first = fake.holdNext();
+    for (let tap = 0; tap < 3; tap++) fireEvent.click(invisible());
+    expect(invisible()).toBeChecked();
+    await act(async () => first());
+    await waitFor(() => expect(patches(fake.calls)).toEqual([{ invisible: true }, { invisible: true }]));
+    await waitFor(() => expect(fake.state().invisible).toBe(true));
+    expect(invisible()).toBeChecked();
+  });
+
+  it('последняя правка не удалась — переключатель показывает то, что записала прежняя', async () => {
+    const fake = service();
+    mount(fake);
+    await loaded();
+    const first = fake.holdNext();
+    fireEvent.click(invisible());
+    fireEvent.click(invisible());
+    const second = fake.holdNext();
+    await act(async () => first());
+    await waitFor(() => expect(patches(fake.calls)).toHaveLength(2));
+    fake.refuse.PATCH = refusal('TG_OFF', 503);
+    await act(async () => second());
+    // В учёте — «Невидимка» включена (первая правка), вторая отказала: на экране — включена, и причина под строкой.
+    expect(fake.state().invisible).toBe(true);
+    await waitFor(() => expect(invisible()).toBeChecked());
+    expect(screen.getByRole('alert')).toHaveTextContent('Отказ службы');
+  });
+});
+
 describe('фото', () => {
   const pick = async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Сменить фото' }));
@@ -230,6 +294,11 @@ describe('фото', () => {
     await loaded();
     await pick();
     const cropper = await screen.findByRole('dialog', { name: 'Что будет в кружке' });
+    // Пояснение — о профиле, а не «как показать себя комнате» окна кадра встречи.
+    expect(cropper).toHaveAccessibleDescription(
+      'Потяните картинку и приблизьте так, как вас увидят друзья и участники ваших бесед.',
+    );
+    expect(cropper).not.toHaveTextContent('комнате');
     fireEvent.click(within(cropper).getByRole('button', { name: 'Поставить' }));
     // Кадр 320 px с бюджетом хаба, а не 192 px с бюджетом комнаты.
     expect(encodeAvatar).toHaveBeenCalledWith(avatarMock.bitmap, expect.any(Object), hubAvatarLimits);
@@ -371,7 +440,7 @@ describe('«Удалить мои данные»', () => {
     expect(onErased).not.toHaveBeenCalled();
     // Профиль под диалогом — тот же (диалог прячет его от читалки, поэтому — по тексту).
     expect(screen.getByText('Иван Петров', { selector: 'h2' })).toBeInTheDocument();
-    expect(screen.getByText('#CORD-51971')).toBeInTheDocument();
+    expect(document.querySelector('.tg-profile__number')).toHaveTextContent('#CORD-51971');
   });
 });
 

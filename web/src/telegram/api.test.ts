@@ -428,6 +428,73 @@ describe('клиент службы Telegram: хаб (шаг 5)', () => {
   });
 
   /*
+    Итоговая проверка шага 5 (I-2): служба стирает данные до 40 с (ядро — до трёх попыток по 8 с), её сервер отвечает
+    не дольше 45 с. Обычные 15 с ручек хаба оборвали бы удаление, которое служба доведёт: человек увидел бы «не
+    получилось», а данные удалены.
+  */
+  it('eraseMe ждёт ответа дольше срока сервера службы (45 с), прочие ручки хаба — 15 с', async () => {
+    const waits: number[] = [];
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      waits.push(ms);
+      return timeout(ms);
+    });
+    try {
+      fetchMock
+        .mockResolvedValueOnce(json(hubWelcome()))
+        .mockResolvedValueOnce(json(hubAnswer))
+        .mockResolvedValueOnce(json(me))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const api = new TelegramApi(HUB_INIT);
+      await api.open();
+      await api.hub();
+      await api.me();
+      await api.eraseMe();
+      expect(method(3)).toBe('DELETE');
+      const [session, hub, profile, erase] = waits;
+      expect([session, hub, profile]).toEqual([15_000, 15_000, 15_000]);
+      expect(erase).toBeGreaterThan(45_000);
+      // Сигнал удаления — тот, что с этим сроком.
+      expect(fetchMock.mock.calls[3]![1]?.signal).toBe(vi.mocked(AbortSignal.timeout).mock.results[3]!.value);
+    } finally {
+      vi.mocked(AbortSignal.timeout).mockRestore();
+    }
+  });
+
+  it('eraseMe: служба ответила на 40-й секунде — удаление удалось, а не оборвалось', async () => {
+    vi.useFakeTimers();
+    // Сигнал удаления срабатывает по своему сроку на поддельных часах: так видно, оборвал бы он ответ службы или нет.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    try {
+      fetchMock.mockResolvedValueOnce(json(hubWelcome())).mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((resolve, reject) => {
+            const answer = setTimeout(() => resolve(new Response(null, { status: 204 })), 40_000);
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(answer);
+              reject(init.signal!.reason);
+            });
+          }),
+      );
+      const api = new TelegramApi(HUB_INIT);
+      await api.open();
+      const erased = api.eraseMe();
+      const outcome = erased.then(
+        () => 'удалено',
+        () => 'оборвано',
+      );
+      await vi.advanceTimersByTimeAsync(40_000);
+      await expect(outcome).resolves.toBe('удалено');
+    } finally {
+      vi.mocked(AbortSignal.timeout).mockRestore();
+    }
+  });
+
+  /*
     Ruling 3: две сессии. Вход во встречу и экран места — по сессии места; хаб и профиль — по сессии хаба, даже когда
     место открыто: сессия места к хабу отношения не имеет.
   */

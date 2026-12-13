@@ -111,7 +111,7 @@ describe('хаб: панель вкладок', () => {
     expect(
       await within(screen.getByRole('main')).findByRole('heading', { name: 'Иван Петров' }),
     ).toBeVisible();
-    expect(within(screen.getByRole('main')).getByText('#CORD-51971')).toBeVisible();
+    expect(within(screen.getByRole('main')).getByRole('button', { name: /#CORD-51971/ })).toBeVisible();
   });
 
   it('место на «Главной» — onOpenPlace с его номером и лёгкий отклик', async () => {

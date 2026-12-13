@@ -3355,7 +3355,8 @@
         "avatar": {
           "change": "Foto ändern",
           "pick": "Foto auswählen",
-          "telegram": "Telegram-Foto wiederherstellen"
+          "telegram": "Telegram-Foto wiederherstellen",
+          "crop": "Verschiebe und zoome das Bild so, wie Freunde und Mitglieder deiner Chats dich sehen sollen."
         },
         "support": "Support",
         "erase": {

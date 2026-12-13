@@ -3390,7 +3390,8 @@
         "avatar": {
           "change": "Cambiar foto",
           "pick": "Elegir foto",
-          "telegram": "Recuperar la foto de Telegram"
+          "telegram": "Recuperar la foto de Telegram",
+          "crop": "Arrastra y amplía la imagen como quieras que te vean tus amigos y los miembros de tus chats."
         },
         "support": "Soporte",
         "erase": {

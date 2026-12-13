@@ -3,7 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../../api/client';
 import type { TelegramApi, TelegramHub } from '../api';
 
-/** Как часто открытый хаб спрашивает службу: «где сейчас мои люди» должно быть свежим, а служба держит 120 за 10 мин. */
+/**
+ * Как часто открытый хаб спрашивает службу: «где сейчас мои люди» должно быть свежим, а служба держит 240 опросов хаба и
+ * спросов профиля на человека за 10 мин (три устройства с открытым хабом — 120).
+ */
 export const HUB_POLL_MS = 15_000;
 const HUB_KEY = ['telegram', 'hub'] as const;
 

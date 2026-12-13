@@ -3362,7 +3362,7 @@
         "where": "in {{place}}",
         "whereTopic": "in {{topic}} · {{chat}}",
         "join": "Partecipa",
-        "joinTo": "Raggiungi {{name}}",
+        "joinTo": "Partecipa alla riunione di {{name}}",
         "empty": {
           "title": "Ancora nessun amico",
           "body": "Qui compariranno le persone con cui hai partecipato alle riunioni delle chat.",
@@ -3390,7 +3390,8 @@
         "avatar": {
           "change": "Cambia foto",
           "pick": "Scegli foto",
-          "telegram": "Ripristina la foto di Telegram"
+          "telegram": "Ripristina la foto di Telegram",
+          "crop": "Trascina e ingrandisci l'immagine come vuoi che ti vedano gli amici e i membri delle tue chat."
         },
         "support": "Assistenza",
         "erase": {

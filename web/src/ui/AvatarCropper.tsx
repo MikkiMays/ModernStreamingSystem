@@ -20,12 +20,15 @@ const STAGE = 256;
 export function AvatarCropper({
   bitmap,
   limits,
+  description,
   onCancel,
   onSave,
 }: {
   bitmap: ImageBitmap;
   /** Бюджет готовой картинки; не назван — бюджет комнаты (`encodeAvatar`). Хаб Telegram — `hubAvatarLimits`. */
   limits?: AvatarLimits;
+  /** Пояснение под заголовком; не названо — «как показать себя комнате». Профиль хаба Telegram — своё. */
+  description?: string;
   onCancel: () => void;
   onSave: (avatar: string) => void;
 }) {
@@ -77,7 +80,7 @@ export function AvatarCropper({
         if (!open) onCancel();
       }}
       title={t(($) => $.avatar.cropper.title)}
-      description={t(($) => $.avatar.cropper.description)}
+      description={description ?? t(($) => $.avatar.cropper.description)}
     >
       <div className="avatar-crop">
         <canvas

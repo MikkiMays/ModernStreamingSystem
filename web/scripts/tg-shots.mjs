@@ -39,6 +39,8 @@
 // из Telegram»), без фото (буква и пятно цвета её пары), с включённой «Невидимкой», диалог «Удалить мои данные?», лист
 // «Поддержка» с контактом и экран «Данные удалены» после `DELETE app/me`; «Профиль» по-немецки и в дневной iOS;
 // «Магазин» — сцена «Скоро».
+// Итоговая проверка шага 5: смена темы iOS посреди встречи с открытым чатом (`theme-switch-ios`: день → ночь и ночь →
+// день) — у корня только переменные новой темы.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -79,6 +81,26 @@ const IOS_DAY = {
   button_color: '#007aff',
   button_text_color: '#ffffff',
 };
+/** Ночная iOS: фон чёрный, секция и вторичный фон — один цвет #1c1c1d. */
+const IOS_NIGHT = {
+  bg_color: '#000000',
+  secondary_bg_color: '#1c1c1d',
+  section_bg_color: '#1c1c1d',
+  text_color: '#ffffff',
+  hint_color: '#98989e',
+  link_color: '#3e88f7',
+  accent_text_color: '#3e88f7',
+  button_color: '#3e88f7',
+  button_text_color: '#ffffff',
+  destructive_text_color: '#eb5545',
+  section_separator_color: '#545458',
+};
+/**
+ * Дневная iOS целиком — с разделителем секций (#c8c7cc), как её присылает Telegram. SDK сливает новую тему с прежней
+ * (`theme_changed`): ключ, которого в новой теме нет, остаётся от прежней, — поэтому сцена смены темы шлёт полные
+ * палитры, а не урезанную `IOS_DAY`.
+ */
+const IOS_DAY_FULL = { ...IOS_DAY, section_separator_color: '#c8c7cc' };
 /**
  * `initData`: человек Иван; `language` — его язык в Telegram (`language_code`), без него — не назван. `door: false` —
  * Mini App открыт из лички бота (хаб, шаг 5): ни места, ни беседы в запуске нет.
@@ -606,6 +628,40 @@ const SCENES = {
         await page.getByRole('menuitem', { name: 'Чат' }).click();
       }
       await page.locator('.message-body').first().waitFor({ timeout: 15000 });
+    },
+  },
+  // Итоговая проверка шага 5 (I-1): ночной режим iOS включился посреди встречи с открытым чатом — день iOS → ночь
+  // iOS (`ios-day`) и обратно (`ios-night`). Чужие сообщения — второй слой (`--surface-2`): от прежней темы у корня не
+  // остаётся ни одной переменной, сообщения читаются в новой (прежде днём → ночью оставался светлый слой под белым
+  // текстом, 1,22:1). В строке кадра — переменные темы у корня после смены.
+  'theme-switch-ios': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: { ...admission, snapshot: chatting } }),
+    snapshot: chatting,
+    wait: '.meeting-header',
+    themes: { 'ios-day': IOS_DAY_FULL, 'ios-night': IOS_NIGHT },
+    act: async (page, theme) => {
+      const button = page.getByRole('button', { name: 'Чат', exact: true });
+      if (await button.isVisible()) await button.click();
+      else {
+        await page.getByRole('button', { name: 'Настройки и действия' }).click();
+        await page.getByRole('menuitem', { name: 'Чат' }).click();
+      }
+      await page.locator('.message-body').first().waitFor({ timeout: 15000 });
+      const next = theme === IOS_DAY_FULL ? IOS_NIGHT : IOS_DAY_FULL;
+      await page.evaluate(
+        (params) => window.Telegram.WebView.receiveEvent('theme_changed', { theme_params: params }),
+        next,
+      );
+      const scheme = next === IOS_DAY_FULL ? 'light' : 'dark';
+      await page.waitForFunction((want) => document.documentElement.dataset.theme === want, scheme);
+      const vars = await page.evaluate(() =>
+        [...document.documentElement.style]
+          .filter((name) => name.startsWith('--') && !name.startsWith('--cord-') && !name.startsWith('--tg-'))
+          .map((name) => `${name}: ${document.documentElement.style.getPropertyValue(name)}`)
+          .join('; '),
+      );
+      console.log(`  после смены темы у корня: ${vars}`);
     },
   },
   // Конец встречи (вход закончился после обрыва) — «Вернуться во встречу» и «Закрыть».

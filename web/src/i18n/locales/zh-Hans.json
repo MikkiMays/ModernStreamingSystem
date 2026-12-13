@@ -3320,7 +3320,8 @@
         "avatar": {
           "change": "更换照片",
           "pick": "选择照片",
-          "telegram": "恢复 Telegram 照片"
+          "telegram": "恢复 Telegram 照片",
+          "crop": "拖动并缩放图片，调整成你希望好友和群聊成员看到的样子。"
         },
         "support": "支持",
         "erase": {

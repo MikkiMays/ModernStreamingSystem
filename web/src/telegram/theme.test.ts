@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyTheme, BOOT_BACKGROUND, contrast, cordTheme } from './theme';
+import { applyTheme, BOOT_BACKGROUND, contrast, cordTheme, THEME_VARS, type TelegramTheme } from './theme';
 
 // Темы Telegram по умолчанию (Android, 2026): ночная и дневная — как их присылает `themeParams`.
 const NIGHT = {
@@ -34,6 +34,20 @@ const IOS_DAY = {
   link_color: '#007aff',
   button_color: '#007aff',
   button_text_color: '#ffffff',
+};
+/** Ночная iOS: фон чёрный, секция и вторичный фон — один цвет #1c1c1d. */
+const IOS_NIGHT = {
+  bg_color: '#000000',
+  secondary_bg_color: '#1c1c1d',
+  section_bg_color: '#1c1c1d',
+  text_color: '#ffffff',
+  hint_color: '#98989e',
+  link_color: '#3e88f7',
+  accent_text_color: '#3e88f7',
+  button_color: '#3e88f7',
+  button_text_color: '#ffffff',
+  destructive_text_color: '#eb5545',
+  section_separator_color: '#545458',
 };
 /** Светлая тема, где группы — #f0f0f0 прямо в `section_bg_color`. */
 const GREY_GROUPS = {
@@ -223,6 +237,65 @@ describe('тема Telegram → токены E16', () => {
     expect(cordTheme({ bg_color: 'red', text_color: '#fff' }).vars).toEqual({});
     expect(cordTheme({ bg_color: '#FFF', text_color: '#000' }).vars['--bg']).toBe('#ffffff');
     expect(cordTheme({ bg_color: '#fff', text_color: 'url(x)' }).vars['--text']).toBeUndefined();
+  });
+
+  /*
+    Итоговая проверка шага 5 (I-1): тема Telegram меняется при открытом Mini App (ночной режим iOS включается сам).
+    Переменная, которой новая тема не дала, должна вернуться к токену Cord, а не остаться от прежней: день iOS → ночь
+    iOS оставлял второй слой дня (#e8e8ed) под белым текстом — 1,22:1.
+  */
+  describe('смена темы на ходу — у корня только переменные последней темы', () => {
+    /** Переменные темы у корня — те, что из списка `cordTheme`. */
+    const applied = (root: HTMLElement) =>
+      Object.fromEntries(
+        THEME_VARS.map((name) => [name, root.style.getPropertyValue(name)] as const).filter(
+          ([, value]) => value,
+        ),
+      );
+
+    it.each([
+      ['iOS', IOS_DAY, IOS_NIGHT],
+      ['Android', DAY, NIGHT],
+      ['iOS день → Android ночь', IOS_DAY, NIGHT],
+    ] as [string, TelegramTheme, TelegramTheme][])('%s: день → ночь → день', (_name, day, night) => {
+      const root = document.createElement('div');
+      for (const params of [day, night, day, night, day]) {
+        const theme = cordTheme(params);
+        applyTheme(theme, root);
+        expect(root.dataset.theme).toBe(theme.scheme);
+        expect(applied(root)).toEqual(theme.vars);
+        // Текст читается на втором слое — тем, что страница возьмёт: переменной или токеном Cord своей схемы.
+        const text = theme.vars['--text'] ?? (theme.scheme === 'dark' ? '#eef0f4' : '#1b1f27');
+        expect(contrast(text, second(theme.vars, theme.scheme))).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(muted(theme.vars, theme.scheme), theme.vars['--bg']!)).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it('день iOS → ночь iOS: второй слой дня у корня не остаётся', () => {
+      const root = document.createElement('div');
+      applyTheme(cordTheme(IOS_DAY), root);
+      const daySecond = root.style.getPropertyValue('--surface-2');
+      expect(daySecond).not.toBe('');
+      applyTheme(cordTheme(IOS_NIGHT), root);
+      expect(root.style.getPropertyValue('--surface-2')).not.toBe(daySecond);
+      // Ночь iOS → день iOS: подсказка ночи (#98989e) на белом — 2,87:1 — у корня тоже не остаётся.
+      applyTheme(cordTheme(IOS_DAY), root);
+      expect(root.style.getPropertyValue('--muted')).not.toBe('#98989e');
+    });
+
+    it('тема без фона после темы Telegram — переменных Telegram у корня нет', () => {
+      const root = document.createElement('div');
+      applyTheme(cordTheme(IOS_DAY), root);
+      applyTheme(cordTheme({}), root);
+      expect(applied(root)).toEqual({});
+      expect(root.dataset.theme).toBe('dark');
+    });
+
+    it('cordTheme выставляет только переменные из THEME_VARS', () => {
+      for (const params of [NIGHT, DAY, IOS_DAY, IOS_NIGHT, GREY_GROUPS])
+        for (const name of Object.keys(cordTheme(params).vars))
+          expect(THEME_VARS as readonly string[]).toContain(name);
+    });
   });
 
   it('применяется к документу: схема, переменные, фон под страницей', () => {

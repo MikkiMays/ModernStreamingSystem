@@ -153,9 +153,34 @@ export function cordTheme(params: TelegramTheme): CordTheme {
   return { scheme, vars, background: bg };
 }
 
-/** Применить к документу: схема, переменные, фон под страницей (видно при перетягивании). */
+/**
+ * Все переменные, которые может выставить {@link cordTheme}. Тема Telegram меняется на ходу, и переменная, которой
+ * новая тема не дала (совпала с токеном Cord, не прошла проверку контраста), должна вернуться к токену Cord, а не
+ * остаться от прежней темы: иначе после смены дня на ночь на iOS второй слой оставался светлым под белым текстом.
+ */
+export const THEME_VARS = [
+  '--bg',
+  '--loader-bg',
+  '--text',
+  '--surface-1',
+  '--surface-2',
+  '--muted',
+  '--accent',
+  '--accent-fill',
+  '--accent-fill-hover',
+  '--accent-fill-active',
+  '--on-accent',
+  '--danger',
+  '--line',
+] as const;
+
+/**
+ * Применить к документу: схема, переменные, фон под страницей (видно при перетягивании). Переменные прежней темы, которых
+ * нет в новой, снимаются — у корня только переменные последней темы.
+ */
 export function applyTheme(theme: CordTheme, root: HTMLElement = document.documentElement) {
   root.dataset.theme = theme.scheme;
+  for (const name of THEME_VARS) if (!(name in theme.vars)) root.style.removeProperty(name);
   for (const [name, value] of Object.entries(theme.vars)) root.style.setProperty(name, value);
   // `tg.html` красит `html` и `body` тёмным до JS — оба и перекрашиваются.
   root.style.background = theme.background;

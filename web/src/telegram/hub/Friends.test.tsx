@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyLanguage, type Language } from '../../i18n';
 import type { HubFriend, HubPlace, TelegramHub } from '../api';
 import { Friends } from './Friends';
 
@@ -150,3 +151,29 @@ describe('«Друзья»', () => {
     expect(view.container.innerHTML).not.toContain('pDota');
   });
 });
+
+/*
+  WCAG 2.5.3 (итоговая проверка шага 5): видимая подпись «Зайти» входит в доступное имя кнопки на каждом из восьми
+  языков — голосовое управление называет то, что видит (it «Partecipa», pt-BR «Entrar» прежде не входили).
+*/
+describe.each(['ru', 'en', 'es', 'fr', 'it', 'zh-Hans', 'de', 'pt-BR'] as Language[])(
+  '«Зайти» на языке %s',
+  (language) => {
+    beforeEach(async () => {
+      await act(() => applyLanguage(language));
+    }, 60_000);
+    afterAll(async () => {
+      await act(() => applyLanguage('ru'));
+    });
+
+    it('видимая подпись кнопки — в её доступном имени, имя друга — тоже', () => {
+      mount(hub({ places: [place('pDota')], friends: [friend('f1', 'Маша', 'pDota')] }));
+      const join = within(screen.getByRole('listitem')).getByRole('button');
+      const visible = (join.textContent ?? '').replace(/\s+/g, ' ').trim();
+      const name = join.getAttribute('aria-label') ?? '';
+      expect(visible.length).toBeGreaterThan(0);
+      expect(name.toLocaleLowerCase(), name).toContain(visible.toLocaleLowerCase());
+      expect(name).toContain('Маша');
+    });
+  },
+);

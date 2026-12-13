@@ -137,24 +137,38 @@ function ProfileView({
     }
   };
 
-  // «Невидимка»: показывается то, что выбрал человек, пока служба не ответила; ответ — правда службы. Нажали снова до
-  // ответа — значит только последний выбор (прежний ответ правду всё равно запишет).
+  // «Невидимка»: показывается то, что выбрал человек, пока служба не ответила; ответ — правда службы. Правки идут по
+  // очереди: следующая уходит только после ответа на прежнюю — служба одновременные правки не упорядочивает, и
+  // последний ответ не обязательно был бы последней записью. Нажали снова до ответа — в очереди только последний
+  // выбор (промежуточный не отправляется). Ответы приходят в порядке записей, поэтому каждый ложится в кэш как самая
+  // свежая правда учёта: последняя правка не удалась — переключатель покажет то, что записала прежняя, а не то, что
+  // было до неё. Выбор человека виден, пока не ответили на последнюю правку.
   const [wanted, setWanted] = useState<boolean | null>(null);
   const [invisibleError, setInvisibleError] = useState('');
   const asked = useRef(0);
+  const latest = useRef(false);
+  const patching = useRef(false);
   const invisible = wanted ?? me.invisible;
-  const toggle = (next: boolean) => {
-    const mine = ++asked.current;
-    setWanted(next);
-    setInvisibleError('');
+  const send = (mine: number, next: boolean) => {
+    patching.current = true;
     api
       .updateMe({ invisible: next })
       .then(keep, (problem: unknown) => {
         if (mine === asked.current) setInvisibleError(failureText(problem, 'telegram'));
       })
       .finally(() => {
+        patching.current = false;
         if (mine === asked.current) setWanted(null);
+        // Пока правка шла, человек нажал ещё — теперь уходит его последний выбор.
+        else send(asked.current, latest.current);
       });
+  };
+  const toggle = (next: boolean) => {
+    const mine = ++asked.current;
+    latest.current = next;
+    setWanted(next);
+    setInvisibleError('');
+    if (!patching.current) send(mine, next);
   };
 
   /** Номер Cord — в буфер: им человек называет себя поддержке. */
@@ -170,6 +184,9 @@ function ProfileView({
       toast.add({ title: failureText(problem, 'telegram', cannot), type: 'danger' });
     }
   };
+
+  // Номер — `#CORD-` и цифры: моноширинные только цифры (`tg-profile__digits`), дефис остаётся узким.
+  const [, prefix = me.cordNo, digits = ''] = /^(.*?)(\d+)$/.exec(me.cordNo) ?? [];
 
   const [support, setSupport] = useState(false);
   // Поддержке — чем найти человека: номер Cord и @username, если он есть.
@@ -254,7 +271,10 @@ function ProfileView({
           title={t(($) => $.telegram.hub.profile.number.copy)}
           onClick={() => void copy()}
         >
-          <span id={numberId}>{me.cordNo}</span>
+          <span id={numberId}>
+            {prefix}
+            <span className="tg-profile__digits">{digits}</span>
+          </span>
           <Copy size={16} aria-hidden="true" />
         </button>
         {photoError && (
@@ -376,6 +396,7 @@ function ProfileView({
         <AvatarCropper
           bitmap={chosen}
           limits={hubAvatarLimits}
+          description={t(($) => $.telegram.hub.profile.avatar.crop)}
           onCancel={forget}
           onSave={(avatar) => {
             forget();

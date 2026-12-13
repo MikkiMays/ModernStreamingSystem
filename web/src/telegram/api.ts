@@ -118,6 +118,12 @@ const SESSION_WAIT_MS = 15_000;
  */
 const ENTRY_WAIT_MS = 35_000;
 /**
+ * «Удалить мои данные»: служба просит ядро забыть человека до трёх раз (по 8 с) и стирает учёт — до 40 с, а её сервер
+ * отвечает не дольше 45 с. Ждём дольше его срока: при медленном ядре человек иначе увидел бы «не получилось», а данные
+ * удалены, и повтор вёл бы на «Сеанс закончился» вместо экрана «Данные удалены».
+ */
+const ERASE_WAIT_MS = 50_000;
+/**
  * Сессия службы живёт 12 ч от последнего продления (`app/place`, не дальше 7 суток от входа по `initData`). Старше
  * 6 ч — открытая страница продлевает её тихо: экран «Встречи пока нет» или встреча на 13 часов не упрутся в конец
  * сессии, когда человек нажмёт «Проверить снова» или «Вернуться во встречу».
@@ -233,11 +239,14 @@ export class TelegramApi {
   }
 
   /**
-   * «Удалить мои данные». Служба отзывает все сессии человека и прежний `initData`: после удачи клиент забывает свои,
-   * и следующий запрос идёт по `initData` — как у нового человека.
+   * «Удалить мои данные» — ждёт ответа дольше прочих ручек ({@link ERASE_WAIT_MS}). Служба отзывает все сессии
+   * человека и прежний `initData`: после удачи клиент забывает свои сессии, а с прежним `initData` служба новую уже не
+   * выдаст — новым человеком он станет, только открыв Mini App заново.
    */
   async eraseMe(): Promise<void> {
-    await this.withHub((token) => this.call<void>('DELETE', '/telegram/app/me', token));
+    await this.withHub((token) =>
+      this.call<void>('DELETE', '/telegram/app/me', token, undefined, ERASE_WAIT_MS),
+    );
     this.hubHeld = null;
     this.leavePlace();
   }
@@ -380,13 +389,19 @@ export class TelegramApi {
     });
   }
 
-  /** Ручки хаба (`GET app/hub`, `app/me`): сессия хаба, тот же срок ожидания, что у сессии. */
-  private call<T>(method: string, path: string, token: string, body?: object): Promise<T> {
+  /** Ручки хаба (`GET app/hub`, `app/me`): сессия хаба; срок ожидания — как у сессии, если не назван свой. */
+  private call<T>(
+    method: string,
+    path: string,
+    token: string,
+    body?: object,
+    wait: number = SESSION_WAIT_MS,
+  ): Promise<T> {
     return request<T>(path, {
       method,
       ...(body ? { body: JSON.stringify(body) } : {}),
       headers: { Authorization: `Session ${token}` },
-      signal: AbortSignal.timeout(SESSION_WAIT_MS),
+      signal: AbortSignal.timeout(wait),
     });
   }
 }
