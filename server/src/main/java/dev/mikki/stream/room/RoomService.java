@@ -1154,8 +1154,8 @@ public class RoomService {
    * встречи без места входить из Telegram некуда, а создатель встречи беседы и так входит из неё.
    * Личность связана с другим участником этой встречи — он, если сидит, выходит, как по «Выйти»
    * (остальные видят это сразу), и строка переходит к создателю. Связана с создателем — ничего.
-   * Связать — значит и снять прежнюю «Это я» другой личности: организатором из Telegram входит
-   * только привязавший.
+   * Связать — значит и снять прежнюю «Это я» другой личности ({@link #unlinkCreator}):
+   * организатором из Telegram входит только привязавший.
    *
    * <p>Пропуск — до замков (R236 §6); затем общий замок и встреча, как у входа: новую строку
    * личности пишут только двери под общим замком, и забывание личности ({@link #forgetIdentity})
@@ -1172,28 +1172,27 @@ public class RoomService {
       throw hostUnavailable();
     var linked = linkedMember(room.id, identityHash).orElse(null);
     if (creator.id.equals(linked)) return;
+    boolean left = false;
     var seated = linked == null ? null : room.members.get(linked);
     if (seated != null && seated.human() && seated.occupiesSeat()) {
       depart(seated);
-      emit(room, "room.changed", EventPayload.changed());
-      rooms.save(room, now());
-      // Сокеты встречи узнают о выходе сразу после фиксации, а не на следующем проходе.
-      events.publishEvent(new RoomChanged(room.id));
+      left = true;
     }
-    rooms
-        .jdbc()
-        .sql("DELETE FROM room_identities WHERE room_id=? AND member_id=? AND identity_hash<>?")
-        .params(room.id, creator.id, identityHash)
-        .update();
+    var unlinked = unlinkCreator(room, creator.id, identityHash);
+    left |= unlinked.left();
+    if (left) emit(room, "room.changed", EventPayload.changed());
+    if (left || unlinked.changed()) rooms.save(room, now());
+    // Сокеты встречи узнают о выходе сразу после фиксации, а не на следующем проходе.
+    if (left) events.publishEvent(new RoomChanged(room.id));
     linkIdentity(room.id, identityHash, creator.id);
   }
 
   /**
-   * Служба Telegram: обратное «Это я» — строка личности создателя снята, и дверь беседы той
-   * личностью организатора больше не возвращает. Нет строки — ничего. Встрече, с которой место уже
-   * сняли, — тоже можно: строка осталась бы связью с создателем. У встречи, созданной личностью, —
-   * {@code 409 HOST_UNAVAILABLE}: эта строка — единственная дверь её создателя, по пропуску он не
-   * возвращается ({@link #keepsOwnDoor}).
+   * Служба Telegram: обратное «Это я» — строка личности создателя снята ({@link #unlinkCreator}), и
+   * дверь беседы той личностью организатора больше не возвращает. Нет строки — ничего. Встрече, с
+   * которой место уже сняли, — тоже можно: строка осталась бы связью с создателем. У встречи,
+   * созданной личностью, — {@code 409 HOST_UNAVAILABLE}: эта строка — единственная дверь её
+   * создателя, по пропуску он не возвращается ({@link #keepsOwnDoor}).
    */
   @Transactional
   public void telegramUnhost(String roomId, String credential) {
@@ -1201,11 +1200,64 @@ public class RoomService {
     var room = lock(roomId);
     var creator = seatedCreator(room, credential);
     if (rooms.placeFounded(room.id)) throw hostUnavailable();
-    rooms
-        .jdbc()
-        .sql("DELETE FROM room_identities WHERE room_id=? AND member_id=?")
-        .params(room.id, creator.id)
-        .update();
+    var unlinked = unlinkCreator(room, creator.id, null);
+    if (unlinked.left()) emit(room, "room.changed", EventPayload.changed());
+    if (unlinked.changed()) rooms.save(room, now());
+    if (unlinked.left()) events.publishEvent(new RoomChanged(room.id));
+  }
+
+  /**
+   * Что сняло {@link #unlinkCreator}: вышел ли кто-то из сидящих и изменилась ли запись встречи.
+   */
+  private record Unlinked(boolean left, boolean changed) {}
+
+  /**
+   * Снять строки личностей, связанных с создателем {@code creatorId}, кроме {@code keep} (её
+   * связывают заново), — так, чтобы забывание находило всё, как прежде. «Удалить мои данные»
+   * ({@link #forgetIdentity}) ищет встречи только по строкам «встреча + личность», а чистит хэш и
+   * пропуски в самих встречах: снятая строка не должна оставить во встрече хэша, который оно уже не
+   * найдёт.
+   *
+   * <p>Поэтому вместе со строкой уходит и хэш снятой личности из {@link RoomState#profiles}, а её
+   * сеансы — те, что несут этот хэш: выданные дверью беседы и возвраты из Mini App, наследующие
+   * его, — гаснут, как при забывании: сидящий выходит, как по «Выйти», пропуск получает новый
+   * случайный секрет. Пропуск, выданный входу из Telegram, после снятия «Это я» организатором не
+   * возвращает. Сеанс создателя в браузере несёт свой профиль устройства и не задет. Запись встречи
+   * и объявление — у вызывающего.
+   */
+  private Unlinked unlinkCreator(RoomState room, String creatorId, String keep) {
+    var dropped =
+        rooms
+            .jdbc()
+            .sql(
+                "SELECT identity_hash FROM room_identities WHERE room_id=? AND member_id=?"
+                    + " ORDER BY identity_hash")
+            .params(room.id, creatorId)
+            .query(String.class)
+            .list()
+            .stream()
+            .filter(hash -> !hash.equals(keep))
+            .toList();
+    boolean left = false;
+    boolean changed = false;
+    for (var hash : dropped) {
+      for (var member : room.members.values()) {
+        if (!hash.equals(room.profiles.get(member.id))) continue;
+        if (member.human() && member.occupiesSeat()) {
+          depart(member);
+          left = true;
+        }
+        member.secretHash = Secrets.hash(unknownSecret());
+        changed = true;
+      }
+      if (room.profiles.values().removeIf(hash::equals)) changed = true;
+      rooms
+          .jdbc()
+          .sql("DELETE FROM room_identities WHERE room_id=? AND identity_hash=?")
+          .params(room.id, hash)
+          .update();
+    }
+    return new Unlinked(left, changed);
   }
 
   /**

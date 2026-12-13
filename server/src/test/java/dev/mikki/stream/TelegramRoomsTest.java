@@ -2996,6 +2996,125 @@ class TelegramRoomsTest {
   }
 
   /**
+   * Обратное «Это я», когда привязавший уже входил из Telegram организатором (круг 1 ревью):
+   * забывание находит встречи только по строкам «встреча + личность», значит снятая строка не
+   * оставляет во встрече хэша этой личности, а пропуск, выданный дверью беседы, гаснет — его сеанс
+   * выходит, как по «Выйти». А: снимает сам организатор из Telegram. Б: создатель вернулся из
+   * избранного в браузере (своим профилем устройства) и снимает оттуда — его сеанс не задет, гаснет
+   * только сменённый сеанс из Telegram.
+   */
+  @Test
+  void unhostThenForgetLeavesNoHash() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    connected(host);
+    flags(id, true, true).andExpect(status().isNoContent());
+    var binder = identity();
+    var hash = hashOf(binder);
+    claim(host, binder).andExpect(status().isNoContent());
+    var back = admitted(enterAs(id, binder, false));
+    var pal = identity();
+    var friend = admitted(enterAs(id, pal, true));
+    present(back, friend);
+    assertThat(stored(id)).contains(hash);
+    published.clear();
+
+    unclaim(back).andExpect(status().isNoContent());
+
+    assertThat(stored(id)).doesNotContain(hash);
+    assertThat(linkedRows(hash)).isZero();
+    assertThat(member(back).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(published.stream(RoomChanged.class))
+        .extracting(RoomChanged::roomId)
+        .containsExactly(id);
+    assertThat(seat(id).seated()).containsExactly(hashOf(pal));
+    refused(() -> rooms.snapshot(id, back.credential()), 403, "FORBIDDEN");
+    refused(
+        () -> rooms.rejoin(id, back.credential(), new Rejoin(UUID.randomUUID(), "Организатор")),
+        403,
+        "FORBIDDEN");
+    rooms.forgetIdentity(hash);
+    assertThat(stored(id)).doesNotContain(hash);
+    assertThat(member(friend).status).isEqualTo(RoomState.Status.CONNECTED);
+
+    // Б: «Это я» снимают из браузера, куда создатель вернулся из избранного.
+    var room = host();
+    var rid = room.roomId();
+    connected(room);
+    var shelf = identity();
+    favorites.save(shelf, rid, room.credential());
+    flags(rid, true, true).andExpect(status().isNoContent());
+    var other = identity();
+    var otherHash = hashOf(other);
+    claim(room, other).andExpect(status().isNoContent());
+    var telegram = admitted(enterAs(rid, other, false));
+    var web =
+        favorites.join(
+            shelf,
+            rid,
+            new Rejoin(UUID.randomUUID(), "Организатор"),
+            new Entrant(hashOf(identity()), null));
+    assertThat(member(web).owner).isTrue();
+    assertThat(member(telegram).replacedBy).isEqualTo(web.participantId());
+    assertThat(stored(rid)).contains(otherHash);
+
+    unclaim(web).andExpect(status().isNoContent());
+
+    assertThat(stored(rid)).doesNotContain(otherHash);
+    assertThat(linkedRows(otherHash)).isZero();
+    assertThat(member(web).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(rooms.snapshot(rid, web.credential()).closedAt()).isNull();
+    refused(
+        () -> rooms.rejoin(rid, telegram.credential(), new Rejoin(UUID.randomUUID(), "Снова")),
+        403,
+        "FORBIDDEN");
+    rooms.forgetIdentity(otherHash);
+    assertThat(stored(rid)).doesNotContain(otherHash);
+    assertThat(member(web).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /**
+   * «Это я» для нового привязавшего, когда прежний уже входил из Telegram организатором (круг 1
+   * ревью): строка прежнего снята вместе с его хэшем во встрече и пропуском, выданным дверью
+   * беседы, — забывание прежнего здесь искать нечего и нечего оставить. Новый входит организатором.
+   */
+  @Test
+  void hostReplaceThenForgetLeavesNoHash() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    connected(host);
+    flags(id, true, true).andExpect(status().isNoContent());
+    var first = identity();
+    var firstHash = hashOf(first);
+    claim(host, first).andExpect(status().isNoContent());
+    var back = admitted(enterAs(id, first, false));
+    connected(back);
+    assertThat(stored(id)).contains(firstHash);
+    var next = identity();
+    published.clear();
+
+    claim(back, next).andExpect(status().isNoContent());
+
+    assertThat(stored(id)).doesNotContain(firstHash);
+    assertThat(linkedRows(firstHash)).isZero();
+    assertThat(linked(hashOf(next), id)).contains(back.participantId());
+    assertThat(member(back).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(published.stream(RoomChanged.class))
+        .extracting(RoomChanged::roomId)
+        .containsExactly(id);
+    refused(
+        () -> rooms.rejoin(id, back.credential(), new Rejoin(UUID.randomUUID(), "Организатор")),
+        403,
+        "FORBIDDEN");
+    rooms.forgetIdentity(firstHash);
+    assertThat(stored(id)).doesNotContain(firstHash);
+
+    var boss = admitted(enterAs(id, next, false));
+    assertThat(member(boss).owner).isTrue();
+    assertThat(linked(hashOf(next), id)).contains(boss.participantId());
+  }
+
+  /**
    * «Удалить мои данные» гасит и пропуски комнаты (Р11, Review Focus 3): у каждого сеанса забытой
    * личности новый случайный секрет, и прежний пропуск — {@code 403 FORBIDDEN}, как чужой: снимок,
    * возврат, «недавние» — и во встрече, с которой место потом сняли, где вышедший по пропуску
