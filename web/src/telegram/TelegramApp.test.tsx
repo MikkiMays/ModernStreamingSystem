@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { maintenance } from '../core/maintenance';
 import { startTelegram, type TelegramShell } from './sdk';
 
 /*
@@ -35,13 +36,14 @@ const refusal = (
   extra: Record<string, unknown> = {},
 ) => json({ code, detail, ...extra }, status);
 
-type Route = 'session' | 'place' | 'enter' | 'create' | 'hub';
+type Route = 'session' | 'place' | 'enter' | 'create' | 'hub' | 'me';
 const ROUTES: Record<string, Route> = {
   '/api/v1/telegram/app/session': 'session',
   '/api/v1/telegram/app/place': 'place',
   '/api/v1/telegram/app/enter': 'enter',
   '/api/v1/telegram/app/places/current/meeting': 'create',
   '/api/v1/telegram/app/hub': 'hub',
+  '/api/v1/telegram/app/me': 'me',
 };
 const answers: Record<Route, (() => Response)[]> = {
   session: [],
@@ -49,16 +51,22 @@ const answers: Record<Route, (() => Response)[]> = {
   enter: [],
   create: [],
   hub: [],
+  me: [],
 };
 /** Запросы к службе — по порядку; `everything` — все запросы страницы (и возможности сервера — их спрашивают работы). */
-const asked: { route: Route; headers: Record<string, string>; body: unknown }[] = [];
+const asked: { route: Route; method: string; headers: Record<string, string>; body: unknown }[] = [];
 const everything: { url: string; headers: Record<string, string> }[] = [];
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const headers = (init?.headers ?? {}) as Record<string, string>;
   everything.push({ url: String(url), headers });
   const route = ROUTES[String(url)];
   if (!route) return json({});
-  asked.push({ route, headers, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  asked.push({
+    route,
+    method: init?.method ?? 'GET',
+    headers,
+    body: init?.body ? JSON.parse(String(init.body)) : undefined,
+  });
   const next = answers[route].shift();
   return next ? next() : json({ code: 'NOT_STUBBED', detail: String(url) }, 500);
 });
@@ -537,6 +545,116 @@ describe('Mini App: хаб', () => {
     await tabs();
     expect(screen.getByRole('button', { name: /Север/ })).toBeVisible();
     expect(routes()).toEqual(['session', 'hub', 'hub']);
+  });
+
+  /*
+    Задача 9: «Удалить мои данные» в «Профиле» — служба стёрла человека и отозвала сессии, и Mini App больше нечего
+    показать, кроме итога: экран «Данные удалены» с «Закрыть», который закрывает Mini App (а не ведёт в хаб — его
+    сессии больше нет).
+  */
+  const me = () =>
+    json({
+      name: 'Иван Петров',
+      username: 'ivan',
+      avatar: null,
+      avatarOwn: false,
+      cordNo: '#CORD-51971',
+      invisible: false,
+    });
+  const openProfile = async () => {
+    const tg = await openHub();
+    reply('me', me);
+    fireEvent.click(within(await tabs()).getByRole('button', { name: 'Профиль' }));
+    await screen.findByRole('heading', { name: 'Иван Петров' });
+    return tg;
+  };
+
+  it('«Удалить мои данные» подтверждено — DELETE, экран «Данные удалены»; «Закрыть» закрывает Mini App', async () => {
+    const tg = await openProfile();
+    reply('me', () => new Response(null, { status: 204 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Удалить мои данные' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Удалить мои данные?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить мои данные' }));
+    expect(await screen.findByRole('heading', { name: 'Данные удалены' })).toBeVisible();
+    expect(screen.getByText('Когда вы откроете Cord снова, он начнёт с чистого листа.')).toBeVisible();
+    expect(screen.queryByRole('navigation', { name: 'Разделы Cord' })).toBeNull();
+    const erase = asked.find((request) => request.method === 'DELETE')!;
+    expect(erase.route).toBe('me');
+    expect(erase.headers.Authorization).toBe('Session hub-token');
+    // Кнопки «Назад» Telegram на итоге нет: возвращаться некуда.
+    expect(tg.calls.at(-1)).not.toBe('back:show');
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    expect(tg.calls).toContain('close');
+    // После удаления к службе больше никто не ходит: ни опрос хаба, ни профиль.
+    const after = asked.length;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(asked).toHaveLength(after);
+  });
+
+  /*
+    Ruling 27(4): работы кончились, пока был открыт экран места из хаба, — экран «Технические работы закончились» даёт
+    дорогу назад в хаб: «Назад» Telegram и «Закрыть», а не только «Войти во встречу».
+  */
+  describe('после технических работ', () => {
+    afterEach(() => {
+      act(() => maintenance.set(null));
+    });
+
+    const overWorks = () => {
+      act(() => maintenance.set({ endsAt: null, expiresAt: Date.now() + 600_000, endedMeeting: false }));
+      expect(screen.getByRole('heading', { name: 'Идут технические работы' })).toBeVisible();
+      act(() => maintenance.set(null));
+    };
+
+    it('место из хаба: «Закрыть» и «Назад» Telegram возвращают в хаб', async () => {
+      const tg = await openHub();
+      reply('place', () => atPlace({ meeting: null }));
+      fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+      expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
+      overWorks();
+      expect(
+        await screen.findByRole('heading', { name: 'Технические работы закончились. Можно входить' }),
+      ).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Войти во встречу' })).toBeVisible();
+      expect(tg.calls.at(-1)).toBe('back:show');
+      tg.pressBack();
+      await tabs();
+      expect(tg.calls).not.toContain('close');
+
+      reply('place', () => atPlace({ meeting: null }));
+      fireEvent.click(screen.getByRole('button', { name: /Север/ }));
+      expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
+      overWorks();
+      fireEvent.click(await screen.findByRole('button', { name: 'Закрыть' }));
+      await tabs();
+      expect(tg.calls).not.toContain('close');
+    });
+
+    it('дверь беседы — как было: только «Войти во встречу», без «Закрыть» и «Назад»', async () => {
+      reply('session', () => json(session({ meeting: null })));
+      const tg = shell();
+      render(<TelegramApp shell={tg} />);
+      expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
+      overWorks();
+      expect(
+        await screen.findByRole('heading', { name: 'Технические работы закончились. Можно входить' }),
+      ).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Закрыть' })).toBeNull();
+      expect(tg.calls).not.toContain('back:show');
+    });
+
+    it('после «Удалить мои данные» работы не возвращают на «Войти во встречу»', async () => {
+      await openProfile();
+      reply('me', () => new Response(null, { status: 204 }));
+      fireEvent.click(screen.getByRole('button', { name: 'Удалить мои данные' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Удалить мои данные?' });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить мои данные' }));
+      await screen.findByRole('heading', { name: 'Данные удалены' });
+      overWorks();
+      expect(await screen.findByRole('heading', { name: 'Данные удалены' })).toBeVisible();
+    });
   });
 });
 

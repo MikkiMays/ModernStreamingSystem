@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { avatarMaxLength, avatarSizes, avatarSource, cropRect, encodeAvatar, wholePicture } from './avatar';
+import {
+  avatarMaxLength,
+  avatarSizes,
+  avatarSource,
+  cropRect,
+  encodeAvatar,
+  hubAvatarLimits,
+  roomAvatarLimits,
+  wholePicture,
+} from './avatar';
 
 it('без приближения берёт вписанный квадрат по центру', () => {
   expect(cropRect(1000, 600, wholePicture)).toEqual({ side: 600, left: 200, top: 0 });
@@ -63,6 +72,42 @@ it('дорогому снимку уступает размером, а не о�
 it('без WebP уходит в JPEG, а не отдаёт PNG сверх бюджета', () => {
   pretendCanvas(0.2, false);
   expect(encodeAvatar(picture, wholePicture).startsWith('data:image/jpeg')).toBe(true);
+});
+
+/*
+  Шаг 5: свой аватар хаба Telegram живёт в хранилище службы (адрес, а не строка в записи комнаты), поэтому у него свой
+  бюджет — квадрат до 320 px и data URI до 52 000 знаков (≤ 38 982 байт: служба принимает до 40 960). Бюджет комнаты
+  без `limits` — прежний.
+*/
+describe('бюджет картинки', () => {
+  it('без limits — прежний бюджет комнаты 3500 и размеры 192…64', () => {
+    expect(roomAvatarLimits).toEqual({ maxLength: 3500, sizes: [192, 160, 128, 96, 64] });
+    // Снимок, который в 3500 не влезает ни на одном размере, — отказ, а не строка сверх бюджета.
+    const tried = pretendCanvas(5);
+    expect(() => encodeAvatar(picture)).toThrow();
+    expect([...new Set(tried.map((step) => step.size))]).toEqual([192, 160, 128, 96, 64]);
+    vi.restoreAllMocks();
+    const fits = pretendCanvas(0.2);
+    expect(encodeAvatar(picture).length).toBeLessThanOrEqual(3500);
+    expect(fits[0]?.size).toBe(192);
+  });
+
+  it('hubAvatarLimits — первая попытка 320 px, строка не длиннее 52 000', () => {
+    expect(hubAvatarLimits).toEqual({ maxLength: 52000, sizes: [320, 256, 192] });
+    const tried = pretendCanvas(0.4);
+    const encoded = encodeAvatar(picture, wholePicture, hubAvatarLimits);
+    expect(tried[0]?.size).toBe(320);
+    expect(encoded.length).toBeLessThanOrEqual(52000);
+    // 320 × 320 × 0,82 × 0,4 ≈ 33 600 знаков: влезает с первого раза, крупнее бюджета комнаты в десять раз.
+    expect(tried).toHaveLength(1);
+    expect(encoded.length).toBeGreaterThan(avatarMaxLength);
+  });
+
+  it('hubAvatarLimits уступает размером до 192, а не уходит ниже', () => {
+    const tried = pretendCanvas(5);
+    expect(() => encodeAvatar(picture, wholePicture, hubAvatarLimits)).toThrow();
+    expect([...new Set(tried.map((step) => step.size))]).toEqual([320, 256, 192]);
+  });
 });
 
 /*

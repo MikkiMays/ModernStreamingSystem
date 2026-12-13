@@ -147,6 +147,27 @@ describe('«Сообщить о проблеме» (R79)', () => {
   });
 });
 
+/*
+  Хаб Telegram (шаг 5): «Поддержка» в профиле открывает ту же форму, а поле «Как с вами связаться» уже заполнено —
+  номером Cord и @username: по ним поддержка найдёт человека, у которого нет почты в Cord.
+*/
+describe('«Сообщить о проблеме»: контакт заранее', () => {
+  const contact = () => screen.getByRole('textbox', { name: /Как с вами связаться/ });
+
+  it('contact подставлен в поле и уходит с обращением; без него поле пустое', async () => {
+    send.mockResolvedValue({ id: 'r', number: 'REPORT03' });
+    const view = render(<ReportForm contact="#CORD-51971 · @ivan" />);
+    expect(contact()).toHaveValue('#CORD-51971 · @ivan');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Не подключается' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+    await screen.findByText('Обращение REPORT03 отправлено');
+    expect(send.mock.calls[0]![0]).toMatchObject({ contact: '#CORD-51971 · @ivan' });
+    view.unmount();
+    render(<ReportForm />);
+    expect(contact()).toHaveValue('');
+  });
+});
+
 describe('поддержка вкладками (R38)', () => {
   it('три вкладки; вопрос, у которого застряли, раскрыт; форма начинается с его темы', () => {
     render(<HelpCenter faq="smartscreen" />);

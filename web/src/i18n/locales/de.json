@@ -3333,6 +3333,41 @@
           "body": "Hier erscheinen Personen, mit denen du in Chat-Meetings warst.",
           "action": "Zu den Chats"
         }
+      },
+      "shop": {
+        "title": "Shop",
+        "body": "Bald verfügbar."
+      },
+      "profile": {
+        "name": {
+          "label": "Name in Meetings",
+          "hint": "Aus Telegram übernommen"
+        },
+        "number": {
+          "copy": "Cord-Nummer kopieren",
+          "copied": "Nummer kopiert",
+          "failed": "Nummer konnte nicht kopiert werden"
+        },
+        "invisible": {
+          "label": "Unsichtbar",
+          "hint": "Freunde und Mitglieder deiner Chats sehen hier nicht, in welchem Meeting du bist. Im Meeting selbst bist du sichtbar."
+        },
+        "avatar": {
+          "change": "Foto ändern",
+          "pick": "Foto auswählen",
+          "telegram": "Telegram-Foto wiederherstellen"
+        },
+        "support": "Support",
+        "erase": {
+          "action": "Meine Daten löschen",
+          "title": "Meine Daten löschen?",
+          "body": "Cord in Telegram vergisst deinen Namen, dein Foto, deine Freunde und die Chats, in denen du Cord geöffnet hast. Du verlässt das Meeting, in dem du gerade bist. Deine Nachrichten in Meetings bleiben erhalten. Die Daten lassen sich nicht wiederherstellen.",
+          "keep": "Nicht löschen",
+          "done": {
+            "title": "Daten gelöscht",
+            "body": "Wenn du Cord wieder öffnest, beginnt es von vorn."
+          }
+        }
       }
     }
   },

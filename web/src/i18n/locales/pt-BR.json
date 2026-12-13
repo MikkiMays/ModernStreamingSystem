@@ -3368,6 +3368,41 @@
           "body": "Aqui vão aparecer as pessoas com quem você esteve em reuniões de conversas.",
           "action": "Ir para as conversas"
         }
+      },
+      "shop": {
+        "title": "Loja",
+        "body": "Em breve."
+      },
+      "profile": {
+        "name": {
+          "label": "Nome nas reuniões",
+          "hint": "Vem do Telegram"
+        },
+        "number": {
+          "copy": "Copiar número do Cord",
+          "copied": "Número copiado",
+          "failed": "Não foi possível copiar o número"
+        },
+        "invisible": {
+          "label": "Invisível",
+          "hint": "Amigos e membros das suas conversas não veem aqui em qual reunião você está. Na própria reunião, você aparece."
+        },
+        "avatar": {
+          "change": "Trocar foto",
+          "pick": "Escolher foto",
+          "telegram": "Voltar à foto do Telegram"
+        },
+        "support": "Suporte",
+        "erase": {
+          "action": "Apagar meus dados",
+          "title": "Apagar meus dados?",
+          "body": "O Cord no Telegram vai esquecer seu nome, sua foto, seus amigos e as conversas em que você abriu o Cord. Você vai sair da reunião em que está agora. Suas mensagens nas reuniões vão continuar lá. Não será possível recuperar os dados.",
+          "keep": "Não apagar",
+          "done": {
+            "title": "Dados apagados",
+            "body": "Quando você abrir o Cord de novo, ele vai começar do zero."
+          }
+        }
       }
     }
   },

@@ -68,6 +68,8 @@
 | друзья (хаб Telegram)             | Friends                        | Amigos               | Amis                    | Amici                   | 好友         | Freunde             | Amigos                   |
 | магазин (хаб Telegram)            | Shop                           | Tienda               | Boutique                | Negozio                 | 商店         | Shop                | Loja                     |
 | профиль (хаб Telegram)            | Profile                        | Perfil               | Profil                  | Profilo                 | 个人资料     | Profil              | Perfil                   |
+| Невидимка (хаб Telegram)          | Invisible                      | Invisible            | Invisible               | Invisibile              | 隐身         | Unsichtbar          | Invisível                |
+| номер Cord                        | Cord number                    | número de Cord       | numéro Cord             | numero Cord             | Cord 号      | Cord-Nummer         | número do Cord           |
 | настройки                         | Settings                       | Ajustes              | Paramètres              | Impostazioni            | 设置         | Einstellungen       | Configurações            |
 | оформление                        | Appearance                     | Apariencia           | Apparence               | Aspetto                 | 外观         | Darstellung         | Aparência                |
 | горячие клавиши                   | Keyboard shortcuts             | Atajos de teclado    | Raccourcis clavier      | Scorciatoie da tastiera | 快捷键       | Tastenkürzel        | Atalhos de teclado       |

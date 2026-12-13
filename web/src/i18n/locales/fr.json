@@ -3368,6 +3368,41 @@
           "body": "Les personnes avec qui vous avez été en réunion dans vos discussions apparaîtront ici.",
           "action": "Voir les discussions"
         }
+      },
+      "shop": {
+        "title": "Boutique",
+        "body": "Bientôt disponible."
+      },
+      "profile": {
+        "name": {
+          "label": "Nom dans les réunions",
+          "hint": "Repris de Telegram"
+        },
+        "number": {
+          "copy": "Copier le numéro Cord",
+          "copied": "Numéro copié",
+          "failed": "Impossible de copier le numéro"
+        },
+        "invisible": {
+          "label": "Invisible",
+          "hint": "Vos amis et les membres de vos discussions ne voient pas ici dans quelle réunion vous êtes. Dans la réunion elle-même, vous êtes visible."
+        },
+        "avatar": {
+          "change": "Changer de photo",
+          "pick": "Choisir une photo",
+          "telegram": "Reprendre la photo Telegram"
+        },
+        "support": "Assistance",
+        "erase": {
+          "action": "Supprimer mes données",
+          "title": "Supprimer mes données ?",
+          "body": "Cord dans Telegram oubliera votre nom, votre photo, vos amis et les discussions où vous avez ouvert Cord. Vous quitterez la réunion où vous êtes en ce moment. Vos messages dans les réunions resteront. Vos données ne pourront pas être récupérées.",
+          "keep": "Ne pas supprimer",
+          "done": {
+            "title": "Données supprimées",
+            "body": "Quand vous rouvrirez Cord, il repartira de zéro."
+          }
+        }
       }
     }
   },

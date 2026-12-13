@@ -18,6 +18,8 @@ import { ToggleChips } from './Chips';
 import { callReportSource, cameraLogSource } from './help';
 import { Attachment, Sent, type Receipt } from './parts';
 import { failureText } from '../../core/failure';
+// Стили формы — с ней самой: её открывают и без окна поддержки (лист «Поддержка» в профиле хаба Telegram).
+import './support.css';
 
 /**
  * «Сообщить о проблеме» (R79): что не так — чипами, подробности по желанию, отчёт о звонке — сам.
@@ -27,8 +29,11 @@ import { failureText } from '../../core/failure';
  * оборот, потери, джиттер, замирания — только числа и слова из перечислений) и то же окружение, что у
  * обычного обращения. Переключатель включён: ради отчёта человек сюда и пришёл, а под ним видно ровно
  * то, что уйдёт, — выключить можно одним нажатием. Вне встречи прикладывать нечего, кроме окружения.
+ *
+ * `contact` — чем поле «Как с вами связаться» заполнено заранее: хаб Telegram (шаг 5) кладёт туда номер Cord и имя
+ * человека в Telegram (`@username`) — почты в Cord у него нет, а по номеру поддержка его найдёт. Без него поле пустое.
  */
-export function ReportForm() {
+export function ReportForm({ contact: known = '' }: { contact?: string } = {}) {
   const { t } = useTranslation();
   const id = useId();
   const source = useStore(callReportSource);
@@ -45,7 +50,7 @@ export function ReportForm() {
   );
   const [issues, setIssues] = useState<Issue[]>([]);
   const [message, setMessage] = useState('');
-  const [contact, setContact] = useState('');
+  const [contact, setContact] = useState(known);
   const [consent, setConsent] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');

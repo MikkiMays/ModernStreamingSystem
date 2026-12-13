@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { RotateCcw } from 'lucide-react';
+import { CircleCheck, RotateCcw, X } from 'lucide-react';
 import { ApiError } from '../api/client';
 import type { Admission } from '../api/types';
 import { retryCatalog } from '../core/cinema/reach';
@@ -18,7 +18,7 @@ import { TelegramApi, type TelegramPlace, type TelegramWelcome } from './api';
 import { Elsewhere, Refused } from './Errors';
 import { Hub } from './hub/Hub';
 import { CreateMeeting, NoMeeting, OpenFromChat } from './Place';
-import { Screen } from './Screen';
+import { Screen, ScreenIcon } from './Screen';
 import type { TelegramShell } from './sdk';
 
 const MeetingView = lazyPart(() =>
@@ -57,13 +57,19 @@ type Step =
    */
   | { kind: 'refused'; code: string; message: string; retry: () => void; whole?: boolean }
   | { kind: 'resume' }
-  | { kind: 'room'; meeting: Meeting };
+  | { kind: 'room'; meeting: Meeting }
+  /** «Удалить мои данные» в профиле хаба удалось: сессий у человека больше нет, остаётся закрыть Mini App. */
+  | { kind: 'erased' };
 
-/** Экраны места: открытое из хаба, на них «Закрыть» и «Назад» Telegram ведут в хаб. */
+/**
+ * Экраны места: открытое из хаба, на них «Закрыть» и «Назад» Telegram ведут в хаб. Сюда же — «Технические работы
+ * закончились» (Ruling 27(4)): работы могли застать человека на экране места, и из хаба дорога назад нужна и после них.
+ */
 const placeScreen = (step: Step) =>
   step.kind === 'create' ||
   step.kind === 'empty' ||
   step.kind === 'elsewhere' ||
+  step.kind === 'resume' ||
   (step.kind === 'refused' && !step.whole);
 
 /**
@@ -217,8 +223,9 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     они завершили, остаётся своим экраном конца, остальное предлагает войти.
   */
   const closed = useMaintenance(() => {
-    // Хаб после работ продолжает опрос сам — ему кнопка «Войти во встречу» не нужна.
-    if (step.kind !== 'room' && step.kind !== 'hub') setStep({ kind: 'resume' });
+    // Хаб после работ продолжает опрос сам — ему кнопка «Войти во встречу» не нужна. После «Удалить мои данные» входить
+    // некому: сессии отозваны, и итог остаётся на экране.
+    if (step.kind !== 'room' && step.kind !== 'hub' && step.kind !== 'erased') setStep({ kind: 'resume' });
   });
 
   /**
@@ -252,6 +259,12 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     setStep({ kind: 'opening' });
     if (rejoin) void admit(rejoin);
     else void open();
+  };
+  /** Данные стёрты: Mini App закрывается совсем — хаба у человека больше нет, его сессия отозвана. */
+  const closeErased = () => {
+    shell.confirmClosing(false);
+    shell.back(null);
+    shell.close();
   };
   /** Кнопка «Назад» Telegram закрывает открытую панель встречи; без панели её нет. */
   const backTarget = useCallback(
@@ -296,6 +309,10 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
               true,
             )
           }
+          onErased={() => {
+            shell.haptic('success');
+            setStep({ kind: 'erased' });
+          }}
         />
       );
     case 'create':
@@ -334,6 +351,28 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
         <Screen title={t(($) => $.maintenance.over)}>
           <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={() => void open()}>
             {t(($) => $.telegram.actions.enter)}
+          </Button>
+          {/* Место было открыто из хаба — назад в хаб, как с прочих экранов места; у двери беседы — как было. */}
+          {hubMode && (
+            <Button size="lg" icon={<X />} onClick={close}>
+              {t(($) => $.common.close)}
+            </Button>
+          )}
+        </Screen>
+      );
+    case 'erased':
+      return (
+        <Screen
+          mark={
+            <ScreenIcon>
+              <CircleCheck size={24} />
+            </ScreenIcon>
+          }
+          title={t(($) => $.telegram.hub.profile.erase.done.title)}
+          body={t(($) => $.telegram.hub.profile.erase.done.body)}
+        >
+          <Button variant="primary" size="lg" icon={<X />} onClick={closeErased}>
+            {t(($) => $.common.close)}
           </Button>
         </Screen>
       );

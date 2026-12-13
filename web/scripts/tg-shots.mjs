@@ -35,6 +35,10 @@
 // встречах и все, пустые «Друзья»; «Главная» и «Друзья» по-немецки (`-de`: самые длинные подписи). Плюс «Главная» в
 // дневной теме iOS, где секции белые, как фон (`hub-home-ios`): группы и панель должны оставаться отличимы. Вычищенное
 // фото лица — буква, и адрес спрошен один раз на всю страницу (память неудач общая на лица и знаки мест).
+// Шаг 5, задача 9: «Профиль» (`app/me` подменой) — с фото из Telegram, со своим фото (в меню карандаша — «Вернуть фото
+// из Telegram»), без фото (буква и пятно цвета её пары), с включённой «Невидимкой», диалог «Удалить мои данные?», лист
+// «Поддержка» с контактом и экран «Данные удалены» после `DELETE app/me`; «Профиль» по-немецки и в дневной iOS;
+// «Магазин» — сцена «Скоро».
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -188,6 +192,8 @@ const PHOTOS = {
   Anna0aaaaaaaaaaaaaaaaa: photo('#c7795b', '#6d3b2c', '#e9b48f'),
 };
 const GONE = 'Gone0aaaaaaaaaaaaaaaaa';
+// Шаг 5, задача 9: своё фото человека в профиле хаба — тоже картинка службы.
+PHOTOS.Own00aaaaaaaaaaaaaaaaa = photo('#8b5cf6', '#2e1065', '#f6d2b8');
 const media = (key) => `/api/v1/telegram/media/${key}`;
 // Шаг 4а, задача 8: фото беседы (знак клана на градиенте) и эмодзи темы (пламя с прозрачными краями, как у
 // стикеров-эмодзи Telegram) — тоже со службы.
@@ -317,6 +323,21 @@ const hubAnswer = {
   ],
 };
 const emptyHub = { live: [], places: [], friends: [] };
+/** Профиль человека в хабе (`app/me`, задача 6): фото из Telegram, номер Cord, «Невидимка» выключена. */
+const me = (extra = {}) => ({
+  name: 'Иван Петров',
+  username: 'ivan',
+  avatar: media('Ivan0aaaaaaaaaaaaaaaaa'),
+  avatarOwn: false,
+  cordNo: '#CORD-51971',
+  invisible: false,
+  ...extra,
+});
+/** Открыть вкладку хаба по её подписи в панели. */
+const openTab = async (page, tab) => {
+  await page.locator('.tg-tabbar').getByRole('button', { name: tab }).click();
+  await page.waitForTimeout(300);
+};
 /** Хаб, открыт на вкладке `tab` (подпись в панели — по-русски); `answer` — ответ `app/hub`. */
 const hubScene = (tab, answer = hubAnswer, extra = {}) => ({
   door: false,
@@ -324,12 +345,7 @@ const hubScene = (tab, answer = hubAnswer, extra = {}) => ({
   session: () => ({ json: welcome({ place: null, role: null, hub: true }) }),
   hub: () => ({ json: answer }),
   wait: '.tg-tabbar',
-  act: tab
-    ? async (page) => {
-        await page.locator('.tg-tabbar').getByRole('button', { name: tab }).click();
-        await page.waitForTimeout(300);
-      }
-    : undefined,
+  act: tab ? (page) => openTab(page, tab) : undefined,
   ...extra,
 });
 
@@ -352,7 +368,68 @@ const SCENES = {
   'hub-home-de': hubScene(null, hubAnswer, { language: 'de' }),
   'hub-friends-de': hubScene('Freunde', hubAnswer, { language: 'de' }),
   'hub-shop': hubScene('Магазин'),
-  'hub-profile': hubScene('Профиль'),
+  'hub-profile': hubScene('Профиль', hubAnswer, { me: () => ({ json: me() }) }),
+  'hub-profile-own': hubScene('Профиль', hubAnswer, {
+    me: () => ({ json: me({ avatar: media('Own00aaaaaaaaaaaaaaaaa'), avatarOwn: true }) }),
+    act: async (page) => {
+      await openTab(page, 'Профиль');
+      // Меню карандаша: у своего фото — и «Вернуть фото из Telegram».
+      await page.getByRole('button', { name: 'Сменить фото' }).click();
+      await page.getByRole('menuitem', { name: 'Вернуть фото из Telegram' }).waitFor();
+      await page.waitForTimeout(300);
+    },
+  }),
+  'hub-profile-none': hubScene('Профиль', hubAnswer, { me: () => ({ json: me({ avatar: null }) }) }),
+  // Своё фото: файл выбран — окно кадра (то же, что в настройках Cord), готовая картинка уйдёт кадром 320 px.
+  'hub-profile-crop': hubScene('Профиль', hubAnswer, {
+    widths: [390],
+    me: () => ({ json: me() }),
+    act: async (page) => {
+      await openTab(page, 'Профиль');
+      await page.locator('.tg-profile input[type="file"]').setInputFiles('public/icon-512.png');
+      await page.getByRole('dialog').waitFor();
+      await page.waitForTimeout(500);
+    },
+  }),
+  'hub-profile-invisible': hubScene('Профиль', hubAnswer, {
+    me: () => ({ json: me({ invisible: true, username: null }) }),
+  }),
+  'hub-profile-erase': hubScene('Профиль', hubAnswer, {
+    me: () => ({ json: me() }),
+    act: async (page) => {
+      await openTab(page, 'Профиль');
+      await page.getByRole('button', { name: 'Удалить мои данные' }).click();
+      await page.getByRole('dialog', { name: 'Удалить мои данные?' }).waitFor();
+      await page.waitForTimeout(400);
+    },
+  }),
+  'hub-profile-support': hubScene('Профиль', hubAnswer, {
+    me: () => ({ json: me() }),
+    act: async (page) => {
+      await openTab(page, 'Профиль');
+      await page.getByRole('button', { name: 'Поддержка' }).click();
+      await page.getByRole('textbox', { name: /Как с вами связаться/ }).waitFor({ timeout: 15000 });
+      await page.waitForTimeout(500);
+    },
+  }),
+  'hub-erased': hubScene('Профиль', hubAnswer, {
+    me: () => ({ json: me() }),
+    // До удаления — хаб, после — экран итога.
+    wait: '.tg-tabbar, h1',
+    act: async (page) => {
+      await openTab(page, 'Профиль');
+      await page.getByRole('button', { name: 'Удалить мои данные' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Удалить мои данные?' });
+      await dialog.getByRole('button', { name: 'Удалить мои данные' }).click();
+      await page.getByRole('heading', { name: 'Данные удалены' }).waitFor();
+    },
+  }),
+  'hub-profile-de': hubScene('Profil', hubAnswer, { language: 'de', me: () => ({ json: me() }) }),
+  'hub-profile-ios': hubScene('Профиль', hubAnswer, {
+    widths: [390],
+    themes: { day: IOS_DAY },
+    me: () => ({ json: me() }),
+  }),
   // Мимо Telegram — объяснение и дорога в Cord.
   outside: { telegram: false },
   // Ссылка с `tgWebAppData` в обычном браузере (SEC-009): параметры запуска есть, моста нет — то же объяснение.
@@ -577,6 +654,13 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
     answer(route, scene.create ?? scene.enter),
   );
   if (scene.hub) await page.route('**/api/v1/telegram/app/hub', (route) => answer(route, scene.hub));
+  // Профиль хаба: `GET` и `PATCH` — профиль, `DELETE` — 204, как у службы.
+  if (scene.me)
+    await page.route('**/api/v1/telegram/app/me', (route) =>
+      route.request().method() === 'DELETE'
+        ? route.fulfill({ status: 204, body: '' })
+        : answer(route, scene.me),
+    );
   // Запросы к службе — по порядку (сцена `outside-address` проверяет, что их нет вовсе). Маршрут, поставленный
   // последним, Playwright спрашивает первым: этот записывает запрос и отдаёт его ответам выше.
   const service = [];

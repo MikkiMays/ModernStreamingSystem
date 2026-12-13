@@ -1,0 +1,388 @@
+import { Suspense, useId, useRef, useState, type CSSProperties } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { ChevronRight, CircleUser, Copy, ImageUp, Pencil, RotateCcw, Undo2 } from 'lucide-react';
+import { avatarTone, hubAvatarLimits, openPicture, usePicture } from '../../core/avatar';
+import { failureMessage, failureText, FriendlyError } from '../../core/failure';
+import { AvatarCropper } from '../../ui/AvatarCropper';
+import {
+  Button,
+  Dialog,
+  Drawer,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+  Switch,
+  useToast,
+} from '../../ui/kit';
+import { lazyPart } from '../../ui/lazy-part';
+import { Avatar } from '../../ui/primitives';
+import type { TelegramApi, TelegramMe } from '../api';
+import type { TelegramShell } from '../sdk';
+
+/** Профиль — свой запрос, не часть ответа хаба: он меняется только здесь, и опрашивать его незачем. */
+const ME_KEY = ['telegram', 'me'] as const;
+
+// Форма обращения — отдельным чанком: она нужна, только когда «Поддержку» нажали.
+const ReportForm = lazyPart(() =>
+  import('../../ui/support/ReportForm').then((module) => ({ default: module.ReportForm })),
+);
+
+/**
+ * «Профиль» хаба (шаг 5): кто я в Cord из Telegram и что Cord обо мне помнит.
+ *
+ * Шапка по центру — фото 96 px, за ней размытое пятно того же фото (без фото — цвет пары буквы): один личный штрих
+ * экрана. На фото — карандаш: выбрать своё фото (кадр 320 px, `hubAvatarLimits`) или вернуть фото из Telegram. Имя —
+ * из Telegram и только для чтения (своё имя — отдельным шагом, если понадобится). Номер Cord копируется нажатием: по
+ * нему поддержка найдёт человека, у которого нет почты.
+ *
+ * «Невидимка» переключается сразу, не дожидаясь службы; отказ возвращает переключатель и говорит почему под строкой.
+ * «Удалить мои данные» — только через диалог, где сказано, что сотрётся; удалось — `onErased` (экран итога Mini
+ * App), нет — диалог открыт и под кнопками причина.
+ */
+export function Profile({
+  api,
+  shell,
+  onErased,
+}: {
+  api: TelegramApi;
+  shell: TelegramShell;
+  /** Служба стёрла человека и отозвала его сессии — хабу больше нечего показать. */
+  onErased: () => void;
+}) {
+  const { t } = useTranslation();
+  const {
+    data: me,
+    error,
+    refetch,
+    isFetching,
+  } = useQuery({
+    queryKey: ME_KEY,
+    queryFn: () => api.me(),
+    // Открыл вкладку — свежий профиль: фото в Telegram могли сменить. Повтор — кнопкой.
+    staleTime: 0,
+    retry: false,
+  });
+  if (me) return <ProfileView me={me} api={api} shell={shell} onErased={onErased} />;
+  if (!error)
+    return (
+      <div className="tg-profile" aria-busy="true">
+        <div className="tg-profile__head">
+          <span className="tg-profile__placeholder" />
+        </div>
+      </div>
+    );
+  return (
+    <div className="tg-hub__empty">
+      <span className="tg-hub__empty-icon" aria-hidden="true">
+        <CircleUser size={24} />
+      </span>
+      <p role="alert">{failureMessage(error, 'telegram')}</p>
+      <Button
+        className="tg-hub__empty-action"
+        icon={<RotateCcw />}
+        loading={isFetching}
+        onClick={() => void refetch()}
+      >
+        {t(($) => $.telegram.actions.retry)}
+      </Button>
+    </div>
+  );
+}
+
+function ProfileView({
+  me,
+  api,
+  shell,
+  onErased,
+}: {
+  me: TelegramMe;
+  api: TelegramApi;
+  shell: TelegramShell;
+  onErased: () => void;
+}) {
+  const { t } = useTranslation();
+  const client = useQueryClient();
+  const toast = useToast();
+  const keep = (answer: TelegramMe) => client.setQueryData(ME_KEY, answer);
+  const copyLabel = useId();
+  const numberId = useId();
+
+  // Фото. Пока служба принимает выбранный кадр, в шапке уже он: человек видит, что выбрал, а не прежнее фото.
+  const file = useRef<HTMLInputElement>(null);
+  const [chosen, setChosen] = useState<ImageBitmap | null>(null);
+  const [sending, setSending] = useState<string | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState('');
+  const shown = sending ?? me.avatar;
+  const [picture, failed] = usePicture(shown);
+
+  const forget = () => {
+    chosen?.close();
+    setChosen(null);
+  };
+  /** Своё фото (data URI) или назад к фото из Telegram (`null`); отказ — прежнее фото и причина под шапкой. */
+  const changePhoto = async (avatar: string | null) => {
+    setPhotoError('');
+    setPhotoBusy(true);
+    setSending(avatar);
+    try {
+      keep(await api.updateMe({ avatar }));
+    } catch (problem) {
+      setPhotoError(failureText(problem, 'telegram'));
+    } finally {
+      setSending(null);
+      setPhotoBusy(false);
+    }
+  };
+
+  // «Невидимка»: показывается то, что выбрал человек, пока служба не ответила; ответ — правда службы. Нажали снова до
+  // ответа — значит только последний выбор (прежний ответ правду всё равно запишет).
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  const [invisibleError, setInvisibleError] = useState('');
+  const asked = useRef(0);
+  const invisible = wanted ?? me.invisible;
+  const toggle = (next: boolean) => {
+    const mine = ++asked.current;
+    setWanted(next);
+    setInvisibleError('');
+    api
+      .updateMe({ invisible: next })
+      .then(keep, (problem: unknown) => {
+        if (mine === asked.current) setInvisibleError(failureText(problem, 'telegram'));
+      })
+      .finally(() => {
+        if (mine === asked.current) setWanted(null);
+      });
+  };
+
+  /** Номер Cord — в буфер: им человек называет себя поддержке. */
+  const copy = async () => {
+    const cannot = t(($) => $.telegram.hub.profile.number.failed);
+    try {
+      // Буфера нет (старый WebView) — это не сбой Cord: сказать как есть, а не считать ошибкой кода.
+      if (!navigator.clipboard?.writeText) throw new FriendlyError(cannot, 'unsupported');
+      await navigator.clipboard.writeText(me.cordNo);
+      shell.haptic('success');
+      toast.add({ title: t(($) => $.telegram.hub.profile.number.copied) });
+    } catch (problem) {
+      toast.add({ title: failureText(problem, 'telegram', cannot), type: 'danger' });
+    }
+  };
+
+  const [support, setSupport] = useState(false);
+  // Поддержке — чем найти человека: номер Cord и @username, если он есть.
+  const contact = me.username ? `${me.cordNo} · @${me.username}` : me.cordNo;
+
+  const [asking, setAsking] = useState(false);
+  const [erasing, setErasing] = useState(false);
+  const [eraseError, setEraseError] = useState('');
+  const erase = async () => {
+    setEraseError('');
+    setErasing(true);
+    try {
+      await api.eraseMe();
+      onErased();
+      // Человека больше нет: ни его профиля, ни его хаба в памяти страницы (хаб уже уходит с экрана — спрашивать некому).
+      client.removeQueries({ queryKey: ['telegram'] });
+    } catch (problem) {
+      setEraseError(failureText(problem, 'telegram'));
+      setErasing(false);
+    }
+  };
+
+  return (
+    <div className="tg-profile">
+      <header className="tg-profile__head">
+        {/* Пятно за шапкой: то же фото, размытое, а без фото — цвет пары буквы. Только рисунок. */}
+        <span
+          className="tg-profile__glow"
+          aria-hidden="true"
+          style={{ '--glow': `var(--avatar-${avatarTone(me.name)}-bg)` } as CSSProperties}
+        >
+          {picture && (
+            <img
+              alt=""
+              // Адрес — только картинке в документе, как у `Avatar`: из выброшенной заготовки React запроса нет.
+              ref={(image) => {
+                if (image && image.getAttribute('src') !== picture) image.setAttribute('src', picture);
+              }}
+              onError={failed}
+            />
+          )}
+        </span>
+        <div className="tg-profile__photo">
+          <span className="tg-face tg-profile__face" aria-busy={photoBusy || undefined}>
+            <Avatar name={me.name} src={shown} />
+          </span>
+          <Menu>
+            <MenuTrigger
+              disabled={photoBusy}
+              render={
+                <button
+                  type="button"
+                  className="tg-profile__edit"
+                  aria-label={t(($) => $.telegram.hub.profile.avatar.change)}
+                  title={t(($) => $.telegram.hub.profile.avatar.change)}
+                >
+                  <Pencil size={16} aria-hidden="true" />
+                </button>
+              }
+            />
+            <MenuContent align="center">
+              <MenuItem icon={<ImageUp />} onClick={() => file.current?.click()}>
+                {t(($) => $.telegram.hub.profile.avatar.pick)}
+              </MenuItem>
+              {me.avatarOwn && (
+                <MenuItem icon={<Undo2 />} onClick={() => void changePhoto(null)}>
+                  {t(($) => $.telegram.hub.profile.avatar.telegram)}
+                </MenuItem>
+              )}
+            </MenuContent>
+          </Menu>
+          {photoBusy && <span className="ui-spinner tg-profile__busy" aria-hidden="true" />}
+        </div>
+        <h2 className="tg-profile__name">{me.name}</h2>
+        <span id={copyLabel} hidden>
+          {t(($) => $.telegram.hub.profile.number.copy)}
+        </span>
+        <button
+          type="button"
+          className="tg-profile__number"
+          aria-labelledby={`${copyLabel} ${numberId}`}
+          title={t(($) => $.telegram.hub.profile.number.copy)}
+          onClick={() => void copy()}
+        >
+          <span id={numberId}>{me.cordNo}</span>
+          <Copy size={16} aria-hidden="true" />
+        </button>
+        {photoError && (
+          <p className="tg-profile__alert" role="alert">
+            {photoError}
+          </p>
+        )}
+        <input
+          ref={file}
+          type="file"
+          accept="image/*"
+          hidden
+          aria-label={t(($) => $.telegram.hub.profile.avatar.pick)}
+          onChange={async (event) => {
+            const picked = event.target.files?.[0];
+            event.target.value = '';
+            if (!picked) return;
+            setPhotoError('');
+            try {
+              // Кадр выбирается после чтения файла: в кружок попадёт то, что человек увидит в рамке.
+              setChosen(await openPicture(picked));
+            } catch (problem) {
+              setPhotoError(
+                failureText(
+                  problem,
+                  'telegram',
+                  t(($) => $.avatar.errors.unreadable),
+                ),
+              );
+            }
+          }}
+        />
+      </header>
+
+      <ul className="tg-hub__group">
+        <li className="tg-profile__line">
+          <div className="tg-profile__pair">
+            <span className="tg-profile__label">{t(($) => $.telegram.hub.profile.name.label)}</span>
+            <span className="tg-profile__value">{me.name}</span>
+          </div>
+          <span className="tg-profile__hint">{t(($) => $.telegram.hub.profile.name.hint)}</span>
+        </li>
+        <li className="tg-profile__line">
+          <Switch
+            className="tg-profile__switch"
+            checked={invisible}
+            onCheckedChange={toggle}
+            label={t(($) => $.telegram.hub.profile.invisible.label)}
+            description={t(($) => $.telegram.hub.profile.invisible.hint)}
+          />
+          {invisibleError && (
+            <p className="tg-profile__alert" role="alert">
+              {invisibleError}
+            </p>
+          )}
+        </li>
+      </ul>
+
+      <ul className="tg-hub__group">
+        <li>
+          <button type="button" className="tg-hub__row tg-profile__go" onClick={() => setSupport(true)}>
+            <span className="tg-profile__label">{t(($) => $.telegram.hub.profile.support)}</span>
+            <ChevronRight size={20} aria-hidden="true" />
+          </button>
+        </li>
+      </ul>
+
+      <Button
+        variant="quiet"
+        className="tg-profile__erase"
+        onClick={() => {
+          setEraseError('');
+          setAsking(true);
+        }}
+      >
+        {t(($) => $.telegram.hub.profile.erase.action)}
+      </Button>
+
+      <Drawer
+        open={support}
+        onOpenChange={setSupport}
+        title={t(($) => $.telegram.hub.profile.support)}
+        height="85"
+        className="tg-profile-sheet"
+      >
+        <Suspense fallback={<div className="tg-profile__wait" aria-busy="true" />}>
+          <ReportForm contact={contact} />
+        </Suspense>
+      </Drawer>
+
+      <Dialog
+        open={asking}
+        onOpenChange={(open) => {
+          // Пока служба стирает, диалог не закрыть: итог — экран «Данные удалены» или причина отказа здесь же.
+          if (!erasing) setAsking(open);
+        }}
+        title={t(($) => $.telegram.hub.profile.erase.title)}
+        description={t(($) => $.telegram.hub.profile.erase.body)}
+        size="sm"
+        className="tg-profile-erase"
+        footer={
+          <>
+            <Button disabled={erasing} onClick={() => setAsking(false)}>
+              {t(($) => $.telegram.hub.profile.erase.keep)}
+            </Button>
+            <Button variant="danger" loading={erasing} onClick={() => void erase()}>
+              {t(($) => $.telegram.hub.profile.erase.action)}
+            </Button>
+            {eraseError && (
+              <p className="tg-profile__alert" role="alert">
+                {eraseError}
+              </p>
+            )}
+          </>
+        }
+      />
+
+      {chosen && (
+        <AvatarCropper
+          bitmap={chosen}
+          limits={hubAvatarLimits}
+          onCancel={forget}
+          onSave={(avatar) => {
+            forget();
+            void changePhoto(avatar);
+          }}
+        />
+      )}
+    </div>
+  );
+}

@@ -8,7 +8,9 @@ import type { TelegramApi } from '../api';
 import type { TelegramShell } from '../sdk';
 import { Friends } from './Friends';
 import { Home } from './Home';
-import { TAB_ICONS, TabBar, type HubTab } from './TabBar';
+import { Profile } from './Profile';
+import { Shop } from './Shop';
+import { TabBar, type HubTab } from './TabBar';
 import { useHub } from './useHub';
 
 /**
@@ -20,20 +22,23 @@ import { useHub } from './useHub';
  * снимается, когда он пришёл (`BootGate`). Отказ самого хаба — первый запрос или конец сессии — уходит в `onFailed`:
  * экран отказа всего Mini App, как у двери. Тосты хаба — свои, над панелью вкладок.
  *
- * «Главная» и «Друзья» — виды без запросов над ответом хаба (`Home`, `Friends`); «Магазин» и «Профиль» — заглушки
- * до задачи 9.
+ * «Главная» и «Друзья» — виды без запросов над ответом хаба (`Home`, `Friends`); «Магазин» — сцена «Скоро» (`Shop`);
+ * «Профиль» — свой запрос `app/me` (`Profile`): «Невидимка», своё фото, поддержка и «Удалить мои данные».
  */
 export function Hub({
   api,
   shell,
   onOpenPlace,
   onFailed,
+  onErased,
 }: {
   api: TelegramApi;
   shell: TelegramShell;
   /** Открыть место (`p…`): `TelegramApp` ведёт его той же развилкой, что дверь беседы. */
   onOpenPlace: (place: string) => void;
   onFailed: (error: unknown, retry: () => void) => void;
+  /** «Удалить мои данные» удалось: служба забыла человека и отозвала сессии — `TelegramApp` показывает итог. */
+  onErased: () => void;
 }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<HubTab>('home');
@@ -63,29 +68,13 @@ export function Hub({
           <div key={tab} className="tg-hub__view">
             {tab === 'home' && <Home hub={hub} onOpenPlace={open} />}
             {tab === 'friends' && <Friends hub={hub} onOpenPlace={open} onHome={() => choose('home')} />}
-            {(tab === 'shop' || tab === 'profile') && <DraftScene tab={tab} />}
+            {tab === 'shop' && <Shop />}
+            {tab === 'profile' && <Profile api={api} shell={shell} onErased={onErased} />}
           </div>
         </main>
         <TabBar tab={tab} onTab={choose} />
         <BootGate />
       </div>
     </ToastProvider>
-  );
-}
-
-/**
- * Заглушка раздела до задачи 9: значок раздела в тихом круге и его имя — строкой, не заголовком (вкладку называет
- * панель).
- */
-function DraftScene({ tab }: { tab: HubTab }) {
-  const { t } = useTranslation();
-  const Icon = TAB_ICONS[tab];
-  return (
-    <div className="tg-hub__empty">
-      <span className="tg-hub__empty-icon" aria-hidden="true">
-        <Icon size={24} />
-      </span>
-      <p>{t(($) => $.telegram.hub.tabs[tab])}</p>
-    </div>
   );
 }

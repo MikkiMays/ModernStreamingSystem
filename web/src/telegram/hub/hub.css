@@ -488,3 +488,245 @@
 .tg-hub__empty-action {
   margin-top: var(--space-3);
 }
+
+/*
+  «Профиль» (задача 9). Шапка по центру — фото 96, имя и номер Cord; за ней — размытое пятно того же фото (без фото —
+  цвет пары буквы): один личный штрих экрана, всё остальное — тихие группы, как на «Главной». Пятно выходит за поля
+  колонки до краёв экрана: иначе оно резалось бы о край поля ровной чертой.
+*/
+.tg-profile {
+  display: grid;
+  gap: var(--space-6);
+}
+.tg-profile__head {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  padding-top: var(--space-4);
+  text-align: center;
+}
+.tg-profile__glow {
+  --glow-size: 264px;
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  right: calc(-1 * (var(--space-4) + var(--cord-inset-right, 0px)));
+  bottom: 0;
+  left: calc(-1 * (var(--space-4) + var(--cord-inset-left, 0px)));
+  overflow: hidden;
+  pointer-events: none;
+  /*
+    Пятно проявляется сверху и уходит в ноль книзу: верх шапки — край полосы под кнопками Telegram (`.tg-hub__veil`), и
+    без проявления пятно резалось бы о неё ровной чертой.
+  */
+  -webkit-mask-image: linear-gradient(transparent, #000 var(--space-16), #000 45%, transparent);
+  mask-image: linear-gradient(transparent, #000 var(--space-16), #000 45%, transparent);
+}
+/* Пятно — круг за фото, по его середине: фото 96 под верхним полем шапки. */
+.tg-profile__glow::before,
+.tg-profile__glow > img {
+  content: '';
+  position: absolute;
+  top: calc(var(--space-4) + 48px - var(--glow-size) / 2);
+  left: 50%;
+  width: var(--glow-size);
+  height: var(--glow-size);
+  translate: -50% 0;
+  border-radius: var(--radius-full);
+  background: var(--glow);
+  object-fit: cover;
+  opacity: 0.35;
+  filter: blur(48px) saturate(1.3);
+}
+.tg-profile__glow > img {
+  z-index: 1;
+}
+.tg-profile__photo {
+  position: relative;
+  margin-bottom: var(--space-3);
+}
+.tg-profile__face {
+  --face: 96px;
+}
+.tg-profile__face[aria-busy='true'] {
+  opacity: 0.6;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+.tg-profile__placeholder {
+  width: 96px;
+  height: 96px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+}
+.tg-profile__busy {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+/*
+  Карандаш на фото — 28 (`--control-xs`, Ruling 4), обведён цветом фона, чтобы отделиться от фото; нажимается шире —
+  до 44 (`--touch-target`) невидимым полем вокруг.
+*/
+.tg-profile__edit {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: var(--control-xs);
+  height: var(--control-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--accent-fill);
+  box-shadow: 0 0 0 var(--hairline-strong) var(--bg);
+  color: var(--on-accent);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.tg-profile__edit::after {
+  content: '';
+  position: absolute;
+  inset: calc((var(--control-xs) - var(--touch-target)) / 2);
+}
+.tg-profile__edit > svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+.tg-profile__edit:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.tg-profile__edit:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+.tg-profile__name {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Номер Cord — тихо и табличными цифрами; нажатие копирует, значок говорит об этом. */
+.tg-profile__number {
+  min-height: var(--touch-target);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+.tg-profile__number > svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+.tg-profile__number:active {
+  background: var(--surface-active);
+}
+.tg-profile__number:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset-inset);
+}
+@media (hover: hover) {
+  .tg-profile__number:hover {
+    color: var(--text);
+  }
+}
+
+/* Строки групп профиля: подпись слева, значение или переключатель справа, пояснение — под подписью. */
+.tg-profile__line {
+  display: grid;
+  gap: var(--space-0-5);
+  padding: var(--space-3) var(--space-4);
+}
+.tg-profile__pair {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.tg-profile__label {
+  flex: none;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+.tg-profile__value {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tg-profile__hint,
+.tg-profile__switch .ui-switch-row__hint {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.tg-profile__switch .ui-switch-row__label {
+  font-size: var(--text-md);
+  line-height: var(--leading-tight);
+}
+.tg-profile__go {
+  justify-content: space-between;
+}
+.tg-profile__go > svg {
+  flex: none;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  color: var(--muted);
+}
+.tg-profile__alert {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+/* «Удалить мои данные» — тихая кнопка цветом опасного, текстом вровень со строками групп. */
+.tg-profile__erase {
+  --button-text: var(--danger);
+  justify-self: start;
+}
+
+/* Лист «Поддержка» и диалог удаления на телефоне — над жестовой полосой Telegram, а не под ней. */
+.tg-profile-sheet {
+  padding-bottom: var(--cord-inset-bottom, 0px);
+}
+.tg-profile__wait {
+  min-height: calc(var(--space-16) * 5);
+}
+/* Кнопки — отступом от текста; на узком телефоне каждая во всю ширину, причина отказа — строкой под ними. */
+.tg-profile-erase .ui-dialog__footer {
+  padding-top: var(--space-5);
+}
+.tg-profile-erase .ui-dialog__footer > .ui-button {
+  flex: 1 1 auto;
+}
+.tg-profile-erase .ui-dialog__footer > .tg-profile__alert {
+  flex-basis: 100%;
+}
+@media (max-width: 767px) {
+  .tg-profile-erase {
+    padding-bottom: var(--cord-inset-bottom, 0px);
+  }
+}

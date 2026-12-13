@@ -3298,6 +3298,41 @@
           "body": "在群聊会议中和你一起待过的人会显示在这里。",
           "action": "前往群聊"
         }
+      },
+      "shop": {
+        "title": "商店",
+        "body": "即将开放。"
+      },
+      "profile": {
+        "name": {
+          "label": "会议中的名字",
+          "hint": "取自 Telegram"
+        },
+        "number": {
+          "copy": "复制 Cord 号",
+          "copied": "号码已复制",
+          "failed": "无法复制号码"
+        },
+        "invisible": {
+          "label": "隐身",
+          "hint": "好友和你群聊中的成员在这里看不到你在哪个会议中。在会议里，大家仍能看到你。"
+        },
+        "avatar": {
+          "change": "更换照片",
+          "pick": "选择照片",
+          "telegram": "恢复 Telegram 照片"
+        },
+        "support": "支持",
+        "erase": {
+          "action": "删除我的数据",
+          "title": "删除我的数据？",
+          "body": "Telegram 中的 Cord 将忘记你的名字、照片、好友以及你打开过 Cord 的群聊。你将离开当前所在的会议。你在会议中的消息会保留。数据删除后无法恢复。",
+          "keep": "不删除",
+          "done": {
+            "title": "数据已删除",
+            "body": "下次打开 Cord 时，一切将从头开始。"
+          }
+        }
       }
     }
   },

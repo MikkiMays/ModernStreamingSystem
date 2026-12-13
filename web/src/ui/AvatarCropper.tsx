@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal, Slider } from './primitives';
-import { cropRect, encodeAvatar, type AvatarCrop } from '../core/avatar';
+import { cropRect, encodeAvatar, type AvatarCrop, type AvatarLimits } from '../core/avatar';
 import { failureText } from '../core/failure';
 
 /** Сторона окошка кадрирования в пикселях страницы. Реальный аватар меньше в четыре раза. */
@@ -19,10 +19,13 @@ const STAGE = 256;
  */
 export function AvatarCropper({
   bitmap,
+  limits,
   onCancel,
   onSave,
 }: {
   bitmap: ImageBitmap;
+  /** Бюджет готовой картинки; не назван — бюджет комнаты (`encodeAvatar`). Хаб Telegram — `hubAvatarLimits`. */
+  limits?: AvatarLimits;
   onCancel: () => void;
   onSave: (avatar: string) => void;
 }) {
@@ -134,7 +137,7 @@ export function AvatarCropper({
           className="button primary"
           onClick={() => {
             try {
-              onSave(encodeAvatar(bitmap, crop));
+              onSave(encodeAvatar(bitmap, crop, limits));
             } catch (problem) {
               setError(failureText(problem, 'profile'));
             }

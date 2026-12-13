@@ -110,6 +110,22 @@ export function usePicture(src: string | null | undefined): [shown: string | nul
 export const avatarSizes = [192, 160, 128, 96, 64] as const;
 export const avatarSize = avatarSizes[0];
 
+/** Бюджет картинки: сколько знаков в data URI и какие стороны квадрата пробовать, от самой подробной. */
+export interface AvatarLimits {
+  maxLength: number;
+  sizes: readonly number[];
+}
+
+/** Картинка профиля устройства: живёт строкой в записи комнаты, бюджет — комнаты. */
+export const roomAvatarLimits: AvatarLimits = { maxLength: avatarMaxLength, sizes: avatarSizes };
+
+/**
+ * Свой аватар в хабе Telegram (шаг 5): служба хранит его у себя, а во встречу идёт адрес, поэтому бюджет комнаты его не
+ * держит — квадрат до 320 px, как копия фото Telegram. 52 000 знаков data URI — это не больше 38 982 байт: служба
+ * принимает до 40 960 (`app/me`, то же число 52 000 — у неё).
+ */
+export const hubAvatarLimits: AvatarLimits = { maxLength: 52000, sizes: [320, 256, 192] };
+
 /**
  * Какой кусок снимка попадёт в кружок.
  *
@@ -158,9 +174,13 @@ export async function openPicture(file: File): Promise<ImageBitmap> {
  * раньше, чем шум внутри них.
  *
  * WebP пробуется первым: он вдвое экономнее JPEG на тех же пикселях, а бюджет здесь и есть
- * ограничение.
+ * ограничение. Бюджет — комнаты, если не назван другой (`limits`, свой аватар хаба Telegram).
  */
-export function encodeAvatar(bitmap: ImageBitmap, crop: AvatarCrop = wholePicture): string {
+export function encodeAvatar(
+  bitmap: ImageBitmap,
+  crop: AvatarCrop = wholePicture,
+  limits: AvatarLimits = roomAvatarLimits,
+): string {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new FriendlyError(t(($) => $.avatar.errors.noCanvas));
@@ -172,13 +192,13 @@ export function encodeAvatar(bitmap: ImageBitmap, crop: AvatarCrop = wholePictur
     ? ['image/webp', 'image/jpeg']
     : ['image/jpeg'];
   for (const type of types)
-    for (const size of avatarSizes) {
+    for (const size of limits.sizes) {
       canvas.width = canvas.height = size;
       context.clearRect(0, 0, size, size);
       context.drawImage(bitmap, left, top, side, side, 0, 0, size, size);
       for (const quality of [0.82, 0.7, 0.58, 0.45, 0.32]) {
         const encoded = canvas.toDataURL(type, quality);
-        if (encoded.startsWith(`data:${type}`) && encoded.length <= avatarMaxLength) return encoded;
+        if (encoded.startsWith(`data:${type}`) && encoded.length <= limits.maxLength) return encoded;
       }
     }
   throw new FriendlyError(t(($) => $.avatar.errors.tooDetailed));

@@ -10,7 +10,7 @@ import css from './hub.css?raw';
 /*
   Хаб Mini App (шаг 5, задача 7): каркас — панель вкладок «Главная», «Друзья», «Магазин», «Профиль» и первый запрос
   хаба с опросом раз в 15 с (`useHub`, Ruling 12). «Главная» и «Друзья» — задача 8 (`Home.test.tsx`,
-  `Friends.test.tsx`); «Магазин» и «Профиль» — заглушки до задачи 9.
+  `Friends.test.tsx`); «Магазин» и «Профиль» — задача 9 (`Profile.test.tsx`).
 */
 const place = (id: string, topicName: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -43,15 +43,24 @@ function shell(): TelegramShell & { calls: string[] } {
   };
 }
 
+const me = {
+  name: 'Иван Петров',
+  username: 'ivan',
+  avatar: null,
+  avatarOwn: false,
+  cordNo: '#CORD-51971',
+  invisible: false,
+};
+
 function mount(answers: (() => Promise<TelegramHub>)[], tg = shell()) {
   const ask = vi.fn(() => (answers.length > 1 ? answers.shift()! : answers[0]!)());
-  const api = { hub: ask } as unknown as TelegramApi;
+  const api = { hub: ask, me: async () => me } as unknown as TelegramApi;
   const onOpenPlace = vi.fn();
   const onFailed = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
-      <Hub api={api} shell={tg} onOpenPlace={onOpenPlace} onFailed={onFailed} />
+      <Hub api={api} shell={tg} onOpenPlace={onOpenPlace} onFailed={onFailed} onErased={vi.fn()} />
     </QueryClientProvider>,
   );
   return { ask, onOpenPlace, onFailed, tg, view };
@@ -92,9 +101,17 @@ describe('хаб: панель вкладок', () => {
     expect(within(screen.getByRole('main')).queryByRole('button', { name: /DOTA/ })).toBeNull();
     // «Друзья» (задача 8): друзей в этом ответе нет — пустое состояние вкладки.
     expect(within(screen.getByRole('main')).getByRole('heading', { name: 'Друзей пока нет' })).toBeVisible();
-    fireEvent.click(within(nav).getByRole('button', { name: 'Профиль' }));
+    fireEvent.click(within(nav).getByRole('button', { name: 'Магазин' }));
     expect(tg.calls).toEqual(['haptic:select', 'haptic:select']);
-    expect(within(screen.getByRole('main')).getByText('Профиль')).toBeVisible();
+    // «Магазин» (задача 9) — сцена «Скоро».
+    expect(within(screen.getByRole('main')).getByText('Скоро откроется.')).toBeVisible();
+    fireEvent.click(within(nav).getByRole('button', { name: 'Профиль' }));
+    expect(tg.calls).toEqual(['haptic:select', 'haptic:select', 'haptic:select']);
+    // «Профиль» (задача 9): человек и его номер Cord из `app/me`.
+    expect(
+      await within(screen.getByRole('main')).findByRole('heading', { name: 'Иван Петров' }),
+    ).toBeVisible();
+    expect(within(screen.getByRole('main')).getByText('#CORD-51971')).toBeVisible();
   });
 
   it('место на «Главной» — onOpenPlace с его номером и лёгкий отклик', async () => {

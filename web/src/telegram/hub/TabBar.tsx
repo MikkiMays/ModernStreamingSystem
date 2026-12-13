@@ -5,7 +5,7 @@ import { CircleUser, House, ShoppingBag, Users, type LucideIcon } from 'lucide-r
 /** Разделы хаба (шаг 5): вкладки равны, первая — «Главная». */
 export type HubTab = 'home' | 'friends' | 'shop' | 'profile';
 
-/** Значок каждого раздела — тот же в панели и в заглушке раздела. */
+/** Значок каждого раздела — тот же в панели и в сцене раздела («Магазин»). */
 export const TAB_ICONS: Record<HubTab, LucideIcon> = {
   home: House,
   friends: Users,

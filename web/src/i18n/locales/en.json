@@ -3333,6 +3333,41 @@
           "body": "People you’ve been in chat meetings with will appear here.",
           "action": "Go to chats"
         }
+      },
+      "shop": {
+        "title": "Shop",
+        "body": "Opening soon."
+      },
+      "profile": {
+        "name": {
+          "label": "Name in meetings",
+          "hint": "Taken from Telegram"
+        },
+        "number": {
+          "copy": "Copy Cord number",
+          "copied": "Number copied",
+          "failed": "Couldn't copy the number"
+        },
+        "invisible": {
+          "label": "Invisible",
+          "hint": "Friends and members of your chats can't see here which meeting you're in. In the meeting itself, you're visible."
+        },
+        "avatar": {
+          "change": "Change photo",
+          "pick": "Choose photo",
+          "telegram": "Restore Telegram photo"
+        },
+        "support": "Support",
+        "erase": {
+          "action": "Delete my data",
+          "title": "Delete my data?",
+          "body": "Cord in Telegram will forget your name, photo, friends, and the chats where you opened Cord. You'll leave the meeting you're in now. Your messages in meetings will stay. Your data can't be restored.",
+          "keep": "Don't delete",
+          "done": {
+            "title": "Data deleted",
+            "body": "When you open Cord again, it will start from scratch."
+          }
+        }
       }
     }
   },
