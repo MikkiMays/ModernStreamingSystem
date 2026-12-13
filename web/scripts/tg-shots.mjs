@@ -189,7 +189,8 @@ const telegramPeople = {
     { id: 'anna', name: 'Аня', avatar: media('Anna0aaaaaaaaaaaaaaaaa'), owner: false },
     // Фото вычистили, пока встреча шла: буква, как без картинки.
     { id: 'oleg', name: 'Олег', avatar: media(GONE), owner: false },
-    // Без фото (скрыто приватностью) и с длинным именем: знак после имени не отнимает у него ширину.
+    // Без фото (скрыто приватностью) и с длинным именем: на плитке сетки — имя целиком и знак после него; в полосе
+    // лиц над открытым списком знака в подписи нет — вся ширина у имени, значок стоит на лице в списке.
     { id: 'maria', name: 'Мария Константинопольская', avatar: '', owner: false },
   ].map((person) => ({
     recoveryDeadline: null,
@@ -237,10 +238,11 @@ const SCENES = {
   'create-topic-unnamed': {
     session: () => ({ json: welcome({ role: 'admin', place: { ...topic, topicName: null } }) }),
   },
-  // Ядро отказало в создании: поля больше нет (шаг 4а) — экран отказа с текстом ядра и «Повторить».
+  // Ядро отказало в создании: поля больше нет (шаг 4а) — экран отказа с текстом ядра и «Повторить». Отказ —
+  // нейтральный (занятое ядро): о названии на экране без поля говорить нечего.
   'create-refused': {
     session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
-    create: () => refusal(400, 'TITLE_INVALID', 'Введите название встречи'),
+    create: () => refusal(503, 'SERVER_BUSY', 'Сервер занят — попробуйте ещё раз'),
     act: async (page) => {
       await page.getByRole('button', { name: 'Создать встречу' }).click();
       await page.getByRole('button', { name: 'Повторить' }).waitFor({ timeout: 15000 });

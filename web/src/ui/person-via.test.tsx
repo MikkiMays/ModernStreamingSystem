@@ -7,7 +7,9 @@ import { Store } from '../core/store';
 
 vi.mock('../core/session', () => ({ serverInfo: async () => ({ maxParticipants: 10, fileMaxBytes: 1024 }) }));
 
+import { SHEET } from './breakpoints';
 import { PersonVia } from './person-via';
+import via from './person-via.css?raw';
 import { Avatar } from './primitives';
 import { Sidebar } from './Sidebar';
 import { Stage } from './Stage';
@@ -144,7 +146,8 @@ const people = [
   person('ann', 'Аня'),
 ];
 
-function fakeMeeting() {
+/** `pinned` — чья плитка закреплена: остальные уходят в полосу лиц под ней. */
+function fakeMeeting(pinned: string | null = null) {
   return {
     admission: { roomId: 'room', participantId: 'me', credential: 'token' },
     telegram: true,
@@ -163,7 +166,7 @@ function fakeMeeting() {
     draft: new Store(''),
     viewing: new Store(null),
     stageAway: new Store(null),
-    pinnedCamera: new Store(null),
+    pinnedCamera: new Store(pinned),
     cinema: new Store(null),
     cinemaAt: new Store(null),
     uploader: { state: new Store({ name: '', progress: 0, status: 'idle' }) },
@@ -228,5 +231,88 @@ describe('встреча беседы', () => {
       item.textContent?.startsWith('Аня'),
     )!;
     expect(plain.querySelector('.person-via')).toBeNull();
+  });
+});
+
+/**
+ * Селекторы правил `person-via.css`, которые прячут знак (`display: none`): `always` — вне `@media`, `phone` — внутри
+ * `@media SHEET`. CSS в тестах не применяется, поэтому правило читается текстом, а попадает ли под него знак —
+ * решает настоящая разметка сцены (`matches`).
+ */
+function hiders(css: string) {
+  const head = `@media ${SHEET} {`;
+  let always = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  let phone = '';
+  for (let at = always.indexOf(head); at >= 0; at = always.indexOf(head)) {
+    let depth = 1;
+    let end = at + head.length;
+    while (depth > 0 && end < always.length) {
+      if (always[end] === '{') depth += 1;
+      if (always[end] === '}') depth -= 1;
+      end += 1;
+    }
+    phone += always.slice(at + head.length, end - 1);
+    always = always.slice(0, at) + always.slice(end);
+  }
+  const pick = (part: string) =>
+    [...part.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, , body = '']) => /display:\s*none/.test(body))
+      .map(([, selector = '']) => selector.trim())
+      .join(', ');
+  return { always: pick(always), phone: pick(phone) };
+}
+
+/*
+  Итоговая проверка шага 4а: в полосе лиц (плитка ≤ 40 % ширины, подпись 10–12 px) знак после имени съедал ~20 px —
+  «Иван (Вы)» становился «Иван …». Там знак уходит: имя важнее пометки, а значок на лице в списке рядом остаётся.
+*/
+describe('знак в подписи не отнимает имя в узкой полосе лиц', () => {
+  const { always, phone } = hiders(via);
+  const mark = (name: string) => {
+    const caption = [...document.querySelectorAll<HTMLElement>('.person-caption')].find((item) =>
+      item.textContent?.startsWith(name),
+    )!;
+    return within(caption).getByRole('img', { name: 'Из Telegram' });
+  };
+
+  it('правила есть: полоса — всегда, лист панели — на телефоне', () => {
+    expect(always).not.toBe('');
+    expect(phone).not.toBe('');
+  });
+
+  it('сетка плиток: знак после имени виден', () => {
+    render(<Stage meeting={fakeMeeting()} />);
+    expect(mark('Иван').matches(always)).toBe(false);
+    expect(mark('Иван').matches(phone)).toBe(false);
+  });
+
+  it('полоса лиц под закреплённой плиткой: знака в подписи нет', () => {
+    render(<Stage meeting={fakeMeeting('ann')} />);
+    expect(mark('Иван').closest('.people-strip')).not.toBeNull();
+    expect(mark('Иван').matches(always)).toBe(true);
+  });
+
+  it('лист панели открыт: на телефоне знака в подписи нет, шире — есть; значок на лице в списке — везде', () => {
+    render(
+      <div className="meeting-body panel-open">
+        <Stage meeting={fakeMeeting()} />
+        <QueryClientProvider client={new QueryClient()}>
+          <Sidebar
+            meeting={fakeMeeting()}
+            panel="people"
+            setPanel={vi.fn()}
+            onClose={vi.fn()}
+            onInvite={vi.fn()}
+          />
+        </QueryClientProvider>
+      </div>,
+    );
+    expect(mark('Иван').matches(phone)).toBe(true);
+    // Шире телефона панель — колонка или полоса рядом со сценой, плитки остаются плитками.
+    expect(mark('Иван').matches(always)).toBe(false);
+    const face = document.querySelector<HTMLElement>(".participant-list .person-via[data-at='face']")!;
+    expect(face).not.toBeNull();
+    expect(face.matches(always)).toBe(false);
+    expect(face.matches(phone)).toBe(false);
   });
 });

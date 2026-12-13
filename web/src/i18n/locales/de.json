@@ -684,7 +684,7 @@
     "nodeFallback": "{{asked}} ist ausgelastet – das Meeting wurde auf {{got}} erstellt",
     "nodeMoved": "Das Meeting läuft jetzt auf {{node}}",
     "via": {
-      "telegram": "Über Telegram"
+      "telegram": "Aus Telegram"
     }
   },
   "chess": {
