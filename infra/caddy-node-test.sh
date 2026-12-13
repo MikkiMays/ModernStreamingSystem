@@ -19,7 +19,8 @@
 # адресом, без ключа службы и актора; тело — не больше 64 КиБ (срок тела — у службы: недошедшее тело она рвёт за 10 с,
 # клиенту — её отказ `400 INVALID_REQUEST`; POST без тела с долгим ответом службы и следующий запрос на том же
 # соединении проходят); ответ службы шлюз сжимает, как ответы ядра; картинку (шаг 4а, `/api/v1/telegram/media/<ключ>`)
-# отдаёт как есть — тип, кэш и защита службы, без сжатия. И запись пути (задача 3a, итоговая проверка шага
+# отдаёт как есть — тип, кэш и защита службы, без сжатия; ручки хаба (шаг 5: `GET app/hub`, `GET`, `PATCH`, `DELETE
+# app/me`) доходят до службы с тем же методом, путём, телом и сессией. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
 # параметром `;…` — на имени приложения шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро,
@@ -793,7 +794,8 @@ else:
             except socket.timeout:
                 expired = True
             body, complete = body[:length], len(body) >= length
-        state["requests"].append({"method": method, "target": target, "headers": headers, "body": len(body)})
+        state["requests"].append({"method": method, "target": target, "headers": headers, "body": len(body),
+                                  "data": body})
         if not complete:
             if expired:
                 refusal = b'{"code":"INVALID_REQUEST"}'
@@ -999,6 +1001,30 @@ else:
         ("Content-Type и длина — службы", lambda r, tg, c: hget(r["headers"], "Content-Type") == "image/jpeg"
          and hget(r["headers"], "Content-Length") == str(len(TELEGRAM_PICTURE))),
     ])
+    # Хаб Mini App (шаг 5, итоговая проверка): `GET app/hub`, `GET` / `PATCH` / `DELETE app/me` — к службе как есть.
+    # Шлюз ведёт `/api/v1/telegram/*` по пути, а не по методу: метод, путь, тело и сессия доходят без правок, заголовки
+    # шлюза — как у `app/session` (свой секрет и настоящий адрес, ключ службы и актор срезаны).
+    hub_tg = [line for line in forged_tg if not line.startswith("Authorization:")] + [
+        "Authorization: Session hub-session-token"]
+    for verb, path, payload in (("GET", "/api/v1/telegram/app/hub", None),
+                                ("GET", "/api/v1/telegram/app/me", None),
+                                ("PATCH", "/api/v1/telegram/app/me", b'{"invisible":true,"avatar":null}'),
+                                ("DELETE", "/api/v1/telegram/app/me", None)):
+        telegram_case(f"telegram: {verb} {path.removeprefix('/api/v1/telegram/')} — к службе как есть", path,
+                      method=verb, body=payload, extra=hub_tg, checks=[
+            ("ответ службы 200", lambda r, tg, c: r["status"] == 200 and r["body"] == b"telegram-says-200"),
+            ("служба спрошена один раз, метод и путь как есть", lambda r, tg, c, verb=verb, path=path: len(tg) == 1
+             and tg[0]["method"] == verb and tg[0]["target"] == path),
+            ("тело как есть", lambda r, tg, c, payload=payload: len(tg) == 1 and tg[0]["data"] == (payload or b"")),
+            ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
+            ("X-Internal-Secret — секрет шлюза", lambda r, tg, c: telegram_got(tg, "X-Internal-Secret") == secret),
+            ("X-Real-IP — настоящий адрес", lambda r, tg, c: telegram_got(tg, "X-Real-IP") == CLIENT_IP),
+            ("X-Service-Secret срезан", lambda r, tg, c: telegram_got(tg, "X-Service-Secret") is None),
+            ("X-Cord-Actor срезан", lambda r, tg, c: telegram_got(tg, "X-Cord-Actor") is None),
+            ("Authorization как есть", lambda r, tg, c: telegram_got(tg, "Authorization")
+             == "Session hub-session-token"),
+            ("Content-Type как есть", lambda r, tg, c: telegram_got(tg, "Content-Type") == "application/json"),
+        ])
     telegram_case("telegram: /api/v1/telegramx — ядру", "/api/v1/telegramx", checks=[
         ("ответ ядра", lambda r, tg, c: r["body"] == b"core-says-200" and len(c) == 1),
         ("служба не спрошена", lambda r, tg, c: len(tg) == 0),
