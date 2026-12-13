@@ -1675,6 +1675,9 @@ export interface components {
             leave?: string;
             name: string;
         };
+        IdentityForget: {
+            identity: string;
+        };
         Info: {
             /** Format: int64 */
             closedAt?: number;
@@ -1966,6 +1969,14 @@ export interface components {
             via?: string;
             viewingScreenId?: string | null;
         };
+        PlacePresence: {
+            joining?: string[];
+            /** Format: int32 */
+            people?: number;
+            roomId?: string;
+            seated?: string[];
+            state?: string;
+        };
         PlayerSummary: {
             /** Format: int32 */
             allIns: number;
@@ -2026,6 +2037,9 @@ export interface components {
             roomId?: string;
             state?: string;
             title?: string;
+        };
+        PresenceAsk: {
+            rooms: string[];
         };
         PresenceQuery: {
             rooms: components["schemas"]["PresenceRoom"][];

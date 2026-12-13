@@ -2448,6 +2448,18 @@
         ],
         "type": "object"
       },
+      "IdentityForget": {
+        "properties": {
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identity"
+        ],
+        "type": "object"
+      },
       "Info": {
         "properties": {
           "closedAt": {
@@ -3372,6 +3384,33 @@
         ],
         "type": "object"
       },
+      "PlacePresence": {
+        "properties": {
+          "joining": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "people": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "roomId": {
+            "type": "string"
+          },
+          "seated": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PlayerSummary": {
         "properties": {
           "allIns": {
@@ -3536,6 +3575,23 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "PresenceAsk": {
+        "properties": {
+          "rooms": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "rooms"
+        ],
         "type": "object"
       },
       "PresenceQuery": {
