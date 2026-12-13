@@ -3,6 +3,8 @@ package router
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,11 +19,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/api"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/bindcode"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 )
 
 const (
@@ -81,6 +87,8 @@ type harness struct {
 	answers    map[string]string
 	pressed    []*botapi.CallbackQuery
 	supportErr error
+	// places — служба мест роутера (withPlaces); nil — её нет.
+	places *places.Service
 }
 
 func newHarness(t *testing.T, cfg config.Config) *harness {
@@ -109,6 +117,7 @@ func (h *harness) withPlaces(cfg config.Config) *store.Store {
 		strconv.FormatInt(groupID, 10) + `,"type":"supergroup"}}`
 	log := slog.New(slog.NewJSONHandler(&h.journal, nil))
 	service := places.New(h.api, st, botapi.User{ID: botID, IsBot: true, Username: "cord_online_bot"}, log)
+	h.places = service
 	h.router = New(h.api, cfg, h.support, service, log)
 	return st
 }
@@ -984,5 +993,216 @@ func TestCordInGroupAnswersEphemerally(t *testing.T) {
 		if got := h.take(); len(got) != 0 {
 			t.Fatalf("%q — вызовы %v; ждали 0", text, got)
 		}
+	}
+}
+
+// Привязка по ссылке startgroup и выбор беседы (шаг 4б, задача 5).
+
+// internalSecret — INTERNAL_SECRET API Mini App в тестах роутера: из него ключи хэшей кодов и отзыва.
+const internalSecret = "router-test-internal-secret"
+
+// bindRoom — встреча Cord, которую привязывают кодом.
+const bindRoom = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+// withBinding — роутер со службой мест (withPlaces) привязывает встречи по `/start@бот k…` настоящим API Mini App
+// (api.API.Redeem) на том же учёте; ядра нет — флагов и названия встречи служба мест не ставит. Telegram о любом
+// человеке и о боте отвечает «администратор с правом закрепа». Возвращает учёт.
+func (h *harness) withBinding() *store.Store {
+	h.t.Helper()
+	st := h.withPlaces(testers())
+	h.answers["getChat"] = `{"id":` + strconv.FormatInt(groupID, 10) + `,"type":"supergroup","title":"` +
+		chatTitle + `","accent_color_id":1,"max_reaction_count":11}`
+	h.answers["getChatMember"] = `{"status":"administrator","user":{"id":` + strconv.FormatInt(botID, 10) +
+		`,"is_bot":true,"first_name":"Cord"},"can_be_edited":false,"can_pin_messages":true}`
+	app := api.New(api.Options{BotToken: config.Secret(token), InternalSecret: config.Secret(internalSecret),
+		Log: slog.New(slog.NewJSONHandler(&h.journal, nil))})
+	app.Attach(&api.Backend{Store: st, Members: webapp.NewMemberships(h.api, time.Now), Doors: h.places})
+	h.router.Binds(app)
+	return st
+}
+
+// issueCode — живой код привязки встречи bindRoom (10 минут): длинный, как его несёт ссылка startgroup.
+func issueCode(t *testing.T, st *store.Store) string {
+	t.Helper()
+	long, short := bindcode.New()
+	canon, _, _ := bindcode.Parse(short)
+	key := keys.Derive(internalSecret, keys.BindCode)
+	if _, err := st.IssueCode(t.Context(), bindRoom, "Планёрка", bindcode.Hash(key, long, true),
+		bindcode.Hash(key, canon, false), 10*time.Minute); err != nil {
+		t.Fatalf("IssueCode: %v", err)
+	}
+	return long
+}
+
+// startgroup — `/start@cord_online_bot <param>` от by в беседе, отправленное at.
+func startgroup(param string, by botapi.User, at time.Time) botapi.Update {
+	u := inGroup("/start@cord_online_bot "+param, by)
+	u.Message.Date = at.Unix()
+	return u
+}
+
+// methods — методы вызовов calls по порядку.
+func methods(calls []string) []string {
+	var out []string
+	for _, call := range calls {
+		method, _, _ := strings.Cut(call, " ")
+		out = append(out, method)
+	}
+	return out
+}
+
+func TestStartgroupBinds(t *testing.T) {
+	// Ссылка startgroup с длинным кодом: бота добавили, в беседу пришло `/start@бот k…` — раньше my_chat_member.
+	// Беседа учитывается по сообщению (дверь — единственное сообщение бота в беседе), затем Redeem: место беседы,
+	// способ `startgroup`, время доказательства — время сообщения. Ответа в беседу нет ни на удачу, ни на отказ.
+	// Человек удалил данные после отправки сообщения — отказ (TG_SESSION) молча; сообщение после удаления — привязка.
+	// Ядра в тесте нет: встреча не переименована, и дверь называет её названием из кода.
+	h := newHarness(t, testers())
+	st := h.withBinding()
+	long := issueCode(t, st)
+	erased := time.Now().Add(-time.Minute)
+	key := hmac.New(sha256.New, keys.Derive(internalSecret, keys.Revocation))
+	key.Write([]byte(strconv.FormatInt(tester.ID, 10)))
+	if err := st.Revoke(t.Context(), key.Sum(nil), erased); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.handle(startgroup(long, tester, erased.Add(-time.Minute))); err != nil {
+		t.Fatalf("Handle до удаления: %v", err)
+	}
+	place, found, err := st.PlaceOf(t.Context(), groupID, 0)
+	if err != nil || !found {
+		t.Fatalf("место беседы: %v, %v", found, err)
+	}
+	if _, bound, err := st.ActiveBinding(t.Context(), place.ID); err != nil || bound {
+		t.Fatalf("привязка по сообщению до удаления данных: %v, %v", bound, err)
+	}
+	if got := methods(h.take()); !slices.Equal(got, []string{"getChat", "getChatMember", "sendMessage",
+		"pinChatMessage", "getChatMember"}) {
+		t.Fatalf("учёт беседы и отказ — вызовы %v", got)
+	}
+	if !strings.Contains(h.journal.String(), `"code":"TG_SESSION"`) {
+		t.Fatalf("отказ не в журнале: %s", h.journal.String())
+	}
+
+	if err := h.handle(startgroup(long, tester, erased.Add(2*time.Second))); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	b, bound, err := st.ActiveBinding(t.Context(), place.ID)
+	if err != nil || !bound || b.RoomID != bindRoom || b.Method != store.BoundStartgroup || b.BoundBy != tester.ID ||
+		b.PriorTitle != "Планёрка" {
+		t.Fatalf("привязка %+v, %v, %v", b, bound, err)
+	}
+	calls := h.take()
+	if got := methods(calls); !slices.Equal(got, []string{"getChatMember", "editMessageText"}) ||
+		!strings.Contains(calls[1], "Встреча «Планёрка»") {
+		t.Fatalf("привязка — вызовы %v; ждали членство и правку двери, без сообщений в беседу", calls)
+	}
+	for _, secret := range []string{long, chatTitle, strconv.FormatInt(tester.ID, 10), bindRoom} {
+		if strings.Contains(h.journal.String(), secret) {
+			t.Fatalf("в журнале %q: %s", secret, h.journal.String())
+		}
+	}
+}
+
+func TestStartgroupWrongCodeIsSilent(t *testing.T) {
+	// Неверный код, код не админа, анонимный админ, команда другому боту, `cord` и не код — ни слова в беседу.
+	// Неверный код и не админ — отказ в журнал кодом (Redeem); не код и чужая команда — без Redeem и без строки журнала.
+	h := newHarness(t, testers())
+	st := h.withBinding()
+	if err := h.handle(membershipOf("supergroup", botapi.ChatMember{Status: "left"},
+		botapi.ChatMember{Status: "administrator", CanPinMessages: true}, tester)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	h.take()
+	long := issueCode(t, st)
+	now := time.Now()
+
+	wrong := "k" + strings.Repeat("A", 22)
+	if err := h.handle(startgroup(wrong, tester, now)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if got := methods(h.take()); !slices.Equal(got, []string{"getChatMember"}) {
+		t.Fatalf("неверный код — вызовы %v", got)
+	}
+	if !strings.Contains(h.journal.String(), `"code":"TG_CODE_INVALID"`) || strings.Contains(h.journal.String(), wrong) {
+		t.Fatalf("журнал неверного кода: %s", h.journal.String())
+	}
+
+	h.answers["getChatMember"] = `{"status":"member","user":{"id":2002,"is_bot":false,"first_name":"X"}}`
+	if err := h.handle(startgroup(long, other, now)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if got := methods(h.take()); !slices.Equal(got, []string{"getChatMember"}) {
+		t.Fatalf("не админ — вызовы %v", got)
+	}
+	if !strings.Contains(h.journal.String(), `"code":"TG_NOT_ADMIN"`) {
+		t.Fatalf("журнал не админа: %s", h.journal.String())
+	}
+
+	before := h.journal.Len()
+	anonymous := startgroup(long, botapi.User{ID: 1087968824, IsBot: true, FirstName: "Group"}, now)
+	anonymous.Message.SenderChat = &botapi.Chat{ID: groupID, Type: "supergroup"}
+	for _, u := range []botapi.Update{
+		anonymous,
+		startgroup("cord", tester, now),
+		startgroup("не-код", tester, now),
+		func() botapi.Update { u := inGroup("/start@other_bot "+long, tester); return u }(),
+	} {
+		if err := h.handle(u); err != nil {
+			t.Fatalf("Handle(%q): %v", u.Message.Text, err)
+		}
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("не код и чужая команда — вызовы %v", got)
+	}
+	if extra := h.journal.String()[before:]; extra != "" {
+		t.Fatalf("не код и чужая команда — в журнале: %s", extra)
+	}
+	place, _, err := st.PlaceOf(t.Context(), groupID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, bound, err := st.ActiveBinding(t.Context(), place.ID); err != nil || bound {
+		t.Fatalf("привязка после отказов: %v, %v", bound, err)
+	}
+}
+
+func TestChatSharedRecordsChoice(t *testing.T) {
+	// Беседу выбрали кнопкой request_chat (Mini App, «Привязать существующую» по QR): в личку приходит chat_shared —
+	// выбор записан тому, кто его просил, под его номером запроса; ответа нет. Чужой номер запроса не пишется;
+	// номер вне int32 — мимо.
+	h := newHarness(t, testers())
+	st := h.withBinding()
+	ctx := t.Context()
+	for _, person := range []botapi.User{tester, other} {
+		if err := st.UpsertPerson(ctx, store.Person{UserID: person.ID, FirstName: person.FirstName}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Choose(ctx, tester.ID, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Choose(ctx, other.ID, 6); err != nil {
+		t.Fatal(err)
+	}
+	shared := func(by botapi.User, request int64) botapi.Update {
+		u := private("", by)
+		u.Message.ChatShared = &botapi.ChatShared{RequestID: request, ChatID: groupID}
+		return u
+	}
+	for _, u := range []botapi.Update{shared(tester, 6), shared(tester, 1<<31), shared(tester, 5)} {
+		if err := h.handle(u); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("chat_shared — вызовы %v; ждали тишину", got)
+	}
+	if chat, ok, err := st.Choice(ctx, tester.ID, 5); err != nil || !ok || chat != groupID {
+		t.Fatalf("выбор = %d, %v, %v", chat, ok, err)
+	}
+	if chat, ok, err := st.Choice(ctx, other.ID, 6); err != nil || !ok || chat != 0 {
+		t.Fatalf("чужой запрос записан: %d, %v, %v", chat, ok, err)
 	}
 }

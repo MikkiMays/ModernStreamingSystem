@@ -10,7 +10,9 @@
 //
 // Шаг 4б: панель «Подключить Telegram» в Cord приходит с пропуском комнаты создателя (`Authorization: Bearer`,
 // withRoom, bind.go): код привязки, его отмена и опрос, отвязка и «Это я» (unbind.go); право создателя решает ядро.
-// Каталог (`catalog`) — без опознания. Админ беседы отвязывает встречу и смотрит лист «Встреча беседы» сессией.
+// Каталог (`catalog`) — без опознания. Админ беседы отвязывает встречу и смотрит лист «Встреча беседы» сессией;
+// возвращает дверь в беседу, смотрит и заводит темы (topics.go); человек выбирает беседу для привязки кнопкой
+// request_chat (`choose-chat`, `chosen`).
 //
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
 // действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки.
@@ -108,14 +110,20 @@ type Backend struct {
 // Doors — двери мест, названия и флаги их встреч (places.Service): Refresh — текст двери по привязке места, у темы с
 // встречей без двери — дверь в теме; Retitle — встреча места называется как беседа или тема (ядро, привязка, дверь);
 // BotUsername — имя бота из getMe: на нём ссылки кода привязки и каталог (шаг 4б). Шаг 4б, задача 4: SettleFlags —
-// флаги встречи беседы в ядре по учёту, под замком встречи (одним на привязку, отвязку и сверку, Ruling 32); Unbind —
-// отвязка места от встречи с доводкой (флаги, прежнее название, дверь) под замком места (Ruling 11).
+// флаги встречи беседы в ядре по учёту, под замком встречи (одним на привязку, отвязку и сверку, Ruling 32), и
+// привязана ли встреча (ошибка places.ErrLedger — учёт не ответил, ядро не спрошено); Unbind — отвязка места от
+// встречи с доводкой (флаги, прежнее название, дверь) под замком места (Ruling 11). Задача 5: Restore — «Вернуть
+// кнопку» (новая дверь места; places.ErrDoorPaused, places.ErrPlaceGone); NewTopic — новая тема форума (createForumTopic)
+// с её учётом и местом; ChatButton — кнопка выбора беседы человеку (savePreparedKeyboardButton).
 type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
 	Retitle(ctx context.Context, placeID string) error
 	BotUsername() string
-	SettleFlags(ctx context.Context, roomID string) error
+	SettleFlags(ctx context.Context, roomID string) (bool, error)
 	Unbind(ctx context.Context, placeID, roomID, reason string) (store.Binding, bool, error)
+	Restore(ctx context.Context, placeID string) error
+	NewTopic(ctx context.Context, chatID int64, name string) (store.Place, store.Topic, error)
+	ChatButton(ctx context.Context, userID int64, requestID int32, language string) (string, error)
 }
 
 // Pictures — картинки из Telegram (pictures.Service): ключ действующей картинки или пусто (её нет, Telegram не
@@ -184,6 +192,20 @@ const (
 	hostsPerRoom          = 5   // «Это я» и обратного на встречу в час
 )
 
+// Задача 5 (раздел 5 сверки, Ruling 33): «Вернуть кнопку» и новая тема спрашивают Telegram о человеке мимо кэша — их
+// попытки считаются до членства; список тем — свой предел на человека; выбор беседы — до Telegram; опрос выбора (раз в
+// 2 с до 2 минут) — с запасом на два выбора подряд. Возвращённые двери и новые темы тратит только удавшееся.
+const (
+	doorTriesPerPerson  = 20  // попыток «Вернуть кнопку» на человека за 10 минут
+	restoresPerPlace    = 3   // возвращённых дверей на место в час
+	topicReadsPerPerson = 60  // спросов списка тем на человека за 10 минут
+	topicTriesPerPerson = 20  // попыток завести тему на человека за 10 минут
+	topicsPerChat       = 3   // новых тем на беседу в час
+	topicsPerPerson     = 5   // новых тем на человека в час
+	choosesPerPerson    = 10  // кнопок выбора беседы на человека за 10 минут
+	chosenPerPerson     = 120 // опросов выбора беседы на человека за 10 минут
+)
+
 // retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
 // секунды.
 const retryPause = 500 * time.Millisecond
@@ -216,6 +238,10 @@ type API struct {
 	roomTries, roomPolls, roomPollsIP, roomCodes, ipCodes         *limiter
 	redeemTries, personMisses, chatMisses, shortMisses, chatBinds *limiter
 	unbindTries, hosts                                            *limiter
+	// Задача 5: попытки «Вернуть кнопку» (человек) и возвращённые двери (место); спросы списка тем, попытки и новые
+	// темы (человек; темы — и беседа); кнопки выбора беседы и опросы выбора (человек).
+	doorTries, restores, topicReads, topicTries, chatTopics, personTopics *limiter
+	chooses, chosenPolls                                                  *limiter
 	// bindKey — ключ HMAC кодов привязки в учёте (keys.BindCode); bindOff — привязка кодом выключена (Options.BindOff).
 	bindKey []byte
 	bindOff bool
@@ -271,6 +297,15 @@ func New(o Options) *API {
 		chatBinds:    newLimiter(bindsPerChat, time.Hour),
 		unbindTries:  newLimiter(unbindTriesPerPerson, 10*time.Minute),
 		hosts:        newLimiter(hostsPerRoom, time.Hour),
+
+		doorTries:    newLimiter(doorTriesPerPerson, 10*time.Minute),
+		restores:     newLimiter(restoresPerPlace, time.Hour),
+		topicReads:   newLimiter(topicReadsPerPerson, 10*time.Minute),
+		topicTries:   newLimiter(topicTriesPerPerson, 10*time.Minute),
+		chatTopics:   newLimiter(topicsPerChat, time.Hour),
+		personTopics: newLimiter(topicsPerPerson, time.Hour),
+		chooses:      newLimiter(choosesPerPerson, 10*time.Minute),
+		chosenPolls:  newLimiter(chosenPerPerson, 10*time.Minute),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -304,6 +339,12 @@ func New(o Options) *API {
 		a.ownerUnbind))
 	a.mux.HandleFunc("POST "+Prefix+"rooms/{id}/host", a.withRoom("host", roomWrite, a.host))
 	a.mux.HandleFunc("DELETE "+Prefix+"rooms/{id}/host", a.withRoom("unhost", roomWrite, a.unhost))
+	// «Вернуть кнопку», темы и выбор беседы (шаг 4б, задача 5) — topics.go.
+	a.mux.HandleFunc("POST "+Prefix+"app/door", a.withSession("door", a.restoreDoor))
+	a.mux.HandleFunc("GET "+Prefix+"app/topics", a.withSession("topics", a.topicsList))
+	a.mux.HandleFunc("POST "+Prefix+"app/topics", a.withSession("topic", a.newTopic))
+	a.mux.HandleFunc("POST "+Prefix+"app/choose-chat", a.withSession("choose-chat", a.chooseChat))
+	a.mux.HandleFunc("POST "+Prefix+"app/chosen", a.withSession("chosen", a.chosen))
 	return a
 }
 

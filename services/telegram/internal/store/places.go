@@ -467,6 +467,30 @@ func (s *Store) SetTopicClosed(ctx context.Context, chatID, threadID int64, clos
 	return nil
 }
 
+// ChatTopics — темы беседы chatID с известным именем (раздел «Темы» Mini App, шаг 4б): по имени, затем по номеру, не
+// больше limit. Тема без имени (создана до бота, имени служба ещё не видела) — мимо: показать её нечем. Тем нет —
+// пустой список, не nil.
+func (s *Store) ChatTopics(ctx context.Context, chatID int64, limit int) ([]Topic, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT chat_id, thread_id, name, icon_color, icon_custom_emoji_id, closed
+		FROM topics WHERE chat_id = $1 AND name <> '' ORDER BY name, thread_id LIMIT $2`, chatID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("темы беседы: %w", err)
+	}
+	topics, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Topic, error) {
+		var t Topic
+		err := row.Scan(&t.ChatID, &t.ThreadID, &t.Name, &t.IconColor, &t.IconCustomEmojiID, &t.Closed)
+		return t, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("темы беседы: %w", err)
+	}
+	if topics == nil {
+		topics = []Topic{}
+	}
+	return topics, nil
+}
+
 // Topic — тема по беседе и номеру; false — её нет в учёте.
 func (s *Store) Topic(ctx context.Context, chatID, threadID int64) (Topic, bool, error) {
 	var t Topic

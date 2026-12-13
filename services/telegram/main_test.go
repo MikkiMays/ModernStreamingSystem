@@ -1151,13 +1151,20 @@ func TestMiniAppHubFollowsTheGate(t *testing.T) {
 // namedDoors — двери мест бота с именем name (каталогу нужно только имя).
 type namedDoors struct{ name string }
 
-func (namedDoors) Refresh(context.Context, string) error     { return nil }
-func (namedDoors) Retitle(context.Context, string) error     { return nil }
-func (d namedDoors) BotUsername() string                     { return d.name }
-func (namedDoors) SettleFlags(context.Context, string) error { return nil }
+func (namedDoors) Refresh(context.Context, string) error { return nil }
+func (namedDoors) Retitle(context.Context, string) error { return nil }
+func (d namedDoors) BotUsername() string                 { return d.name }
+func (namedDoors) SettleFlags(context.Context, string) (bool, error) {
+	return false, nil
+}
 func (namedDoors) Unbind(context.Context, string, string, string) (store.Binding, bool, error) {
 	return store.Binding{}, false, nil
 }
+func (namedDoors) Restore(context.Context, string) error { return nil }
+func (namedDoors) NewTopic(context.Context, int64, string) (store.Place, store.Topic, error) {
+	return store.Place{}, store.Topic{}, nil
+}
+func (namedDoors) ChatButton(context.Context, int64, int32, string) (string, error) { return "", nil }
 
 func TestMiniAppBindOffFollowsConfig(t *testing.T) {
 	// TELEGRAM_BIND_OFF доходит до API (шаг 4б): каталог говорит панели Cord, что привязки нет, а имя бота остаётся —

@@ -201,6 +201,9 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	withDoors.Doors = placeService
 	app.Attach(&withDoors)
 	bot := router.New(api, cfg, support.Callback(kernel, api), placeService, slog.Default())
+	// Привязка встречи по ссылке startgroup (`/start@бот <код>` в беседе) и выбор беседы из лички (chat_shared) — тем же
+	// путём, что у Mini App (шаг 4б): Redeem и учёт выбора API.
+	bot.Binds(app)
 	p := poller.New(api, s, bot.Handle, slog.Default())
 	registry.MustRegister(p)
 	_ = p.Run(ctx)

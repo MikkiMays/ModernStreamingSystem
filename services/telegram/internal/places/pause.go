@@ -42,6 +42,13 @@ func (p *pauses) ready(placeID string, now time.Time) bool {
 	return !now.Before(p.list[placeID].until)
 }
 
+// left — сколько ещё ждать паузы двери места (0 — паузы нет или она вышла).
+func (p *pauses) left(placeID string, now time.Time) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return max(p.list[placeID].until.Sub(now), 0)
+}
+
 // fail — попытка двери места не удалась (err): пауза pauseFirst, с каждым отказом подряд вдвое, до pauseMax; Telegram
 // просит подождать дольше (429, retry_after) — столько. unsure — исход неизвестен: sendMessage мог дойти.
 func (p *pauses) fail(placeID string, err error, unsure bool, now time.Time) {

@@ -303,10 +303,10 @@ func (s *Service) pinDoor(ctx context.Context, chat store.Chat, place store.Plac
 // больше нет, человек вошёл во встречу темы, у которой нет двери.
 //
 // Дверь есть — правка текста: встреча есть — «Встреча «…»», нет — текст шага 2; та же кнопка на место
-// (editMessageText). Правки нет, если текст уже тот (учёт помнит, какую встречу называет дверь), место ушло, беседа
-// не `active`, или дверь в паузе после отказа Telegram (pause.go): тогда текст поправит событие беседы после паузы
-// (settle). Отказ Telegram — не ошибка (пауза и код в журнал), «сообщения нет» — дверь потеряна (lose); ошибка —
-// только сбой учёта.
+// (editMessageText). Правки нет, если текст уже тот (stale: учёт помнит, какую встречу называет дверь, а дверь темы
+// без встречи — и какое имя темы, Ruling 22 шага 4а), место ушло, беседа не `active`, или дверь в паузе после отказа
+// Telegram (pause.go): тогда текст поправит событие беседы после паузы (settle). Отказ Telegram — не ошибка (пауза и
+// код в журнал), «сообщения нет» — дверь потеряна (lose); ошибка — только сбой учёта.
 //
 // Двери нет у темы с встречей — дверь ставится в тему (topicDoor): у каждой темы своя дверь (spec §7.6), а settle
 // ведёт только место беседы. Дверь темы Telegram не принял — ошибка, как у settle (пауза двери уже стоит). Место
@@ -329,14 +329,32 @@ func (s *Service) Refresh(ctx context.Context, placeID string) error {
 		}
 		return s.topicDoor(ctx, place.ID)
 	}
-	if place.DoorTitle == place.Meeting {
-		return nil
+	if stale, err := s.stale(ctx, place); err != nil || !stale {
+		return err
 	}
 	chat, ready, err := s.doorChat(ctx, place)
 	if err != nil || !ready {
 		return err
 	}
 	return s.retext(ctx, chat, place)
+}
+
+// stale — текст двери места place (она есть) пора поправить: дверь называет не ту встречу (DoorTitle против Meeting)
+// или, у двери темы без встречи, не то имя темы (DoorTopic против имени из учёта тем; Ruling 22 шага 4а: тему
+// переименовали). Двери тем, поставленные до шага 4б (door_topic пуст, а имя темы учёт знает), так правятся один раз.
+// Ошибка — только сбой учёта.
+func (s *Service) stale(ctx context.Context, place store.Place) (bool, error) {
+	if place.DoorTitle != place.Meeting {
+		return true, nil
+	}
+	if place.Meeting != "" || place.ThreadID == 0 {
+		return false, nil
+	}
+	topic, _, err := s.st.Topic(ctx, place.ChatID, place.ThreadID)
+	if err != nil {
+		return false, fmt.Errorf("дверь: %w", err)
+	}
+	return place.DoorTopic != topic.Name, nil
 }
 
 // topicDoorDue — месту нужна дверь темы: оно живо, это тема, двери нет и она не потеряна, а у места есть встреча.
@@ -347,8 +365,8 @@ func topicDoorDue(place store.Place) bool {
 // topicDoor ставит дверь темы placeID (Refresh) — на языке добавившего бота, с закрепом, если можно (postDoor). API
 // зовёт Refresh одновременно (создание и вход, два входа), а «двери нет — ставится» без замка поставило бы две:
 // постановка идёт под замком места (posting), и под ним место перечитывается — дверь, что встала тем временем,
-// второй не ставится. Встала, но называет не ту встречу (встречу переименовали, пока дверь ставилась), — правка
-// текста (retext). Тема с потерянной дверью, без встречи, место ушло, беседа не `active`, канал, дверь в паузе после
+// второй не ставится. Встала, но её текст устарел (stale: встречу или тему переименовали, пока дверь ставилась), —
+// правка текста (retext). Тема с потерянной дверью, без встречи, место ушло, беседа не `active`, канал, дверь в паузе после
 // отказа Telegram — ничего. Telegram дверь не принял — ошибка, как у settle, и пауза двери: следующие входы в тему до
 // её конца Telegram не зовут.
 //
@@ -368,7 +386,12 @@ func (s *Service) topicDoor(ctx context.Context, placeID string) error {
 	if err != nil {
 		return fmt.Errorf("дверь: %w", err)
 	}
-	retitled := found && !place.Gone && place.DoorMessageID != 0 && place.DoorTitle != place.Meeting
+	retitled := false
+	if found && !place.Gone && place.DoorMessageID != 0 {
+		if retitled, err = s.stale(ctx, place); err != nil {
+			return err
+		}
+	}
 	if !retitled && (!found || !topicDoorDue(place)) {
 		return nil
 	}
@@ -446,7 +469,7 @@ func (s *Service) rewrite(ctx context.Context, chat store.Chat, place store.Plac
 
 // lose — Telegram ответил на правку или закреп двери места place, что её сообщения нет (doorGone): дверь удалили в
 // беседе, возможно намеренно. Дверь — потерянная (store.MarkDoorLost): ни settle, ни Refresh её больше не трогают и
-// новую не ставят, а вернёт её «Вернуть кнопку» Mini App (шаг 4). В журнал — вид беседы и код, без описания отказа.
+// новую не ставят, а вернёт её «Вернуть кнопку» Mini App (Restore, шаг 4б). В журнал — вид беседы и код, без описания отказа.
 func (s *Service) lose(ctx context.Context, chat store.Chat, place store.Place, refusal error) error {
 	s.log.Warn("дверь потеряна: её сообщения нет", "chat_type", chat.Type, "code", refusalCode(refusal))
 	s.paused.reset(place.ID)

@@ -177,16 +177,17 @@ func TestSettleFlagsCountsBindings(t *testing.T) {
 		room string
 		want string
 	}{{roomID, flags(roomID, true)}, {otherRoomID, flags(otherRoomID, false)}} {
-		if err := tg.service.SettleFlags(ctx, c.room); err != nil {
-			t.Fatalf("SettleFlags: %v", err)
+		bound, err := tg.service.SettleFlags(ctx, c.room)
+		if err != nil || bound != (c.room == roomID) {
+			t.Fatalf("SettleFlags: привязана %v, %v", bound, err)
 		}
 		if got := rooms.take(); !slices.Equal(got, []string{c.want}) {
 			t.Fatalf("ядру %q, ждали %q", got, c.want)
 		}
 	}
 	tg.unbind(place.ID, roomID)
-	if err := tg.service.SettleFlags(ctx, roomID); err != nil {
-		t.Fatalf("SettleFlags после отвязки: %v", err)
+	if bound, err := tg.service.SettleFlags(ctx, roomID); err != nil || bound {
+		t.Fatalf("SettleFlags после отвязки: привязана %v, %v", bound, err)
 	}
 	if got := rooms.take(); !slices.Equal(got, []string{flags(roomID, false)}) {
 		t.Fatalf("после отвязки ядру %q", got)
@@ -196,8 +197,8 @@ func TestSettleFlagsCountsBindings(t *testing.T) {
 	// Встречи в ядре больше нет.
 	tg.bindAs(place.ID, chatTitle)
 	rooms.set(func(f *fakeRooms) { f.gone[roomID] = true })
-	if err := tg.service.SettleFlags(ctx, roomID); !errors.Is(err, core.ErrRoomGone) {
-		t.Fatalf("встречи нет: %v, ждали core.ErrRoomGone", err)
+	if bound, err := tg.service.SettleFlags(ctx, roomID); !errors.Is(err, core.ErrRoomGone) || bound {
+		t.Fatalf("встречи нет: привязана %v, %v, ждали core.ErrRoomGone", bound, err)
 	}
 	if got := tg.reasons(place.ID); !slices.Equal(got, []string{store.RevokedAdmin, store.RevokedRoomGone}) {
 		t.Fatalf("причины снятия %q", got)
@@ -212,8 +213,9 @@ func TestSettleFlagsCountsBindings(t *testing.T) {
 		f.refuse[roomID] = &core.Error{Status: 409, Code: "SOMETHING"}
 	})
 	var refusal *core.Error
-	if err := tg.service.SettleFlags(ctx, roomID); !errors.As(err, &refusal) || refusal.Code != "SOMETHING" {
-		t.Fatalf("отказ ядра: %v", err)
+	if bound, err := tg.service.SettleFlags(ctx, roomID); !errors.As(err, &refusal) || refusal.Code != "SOMETHING" ||
+		!bound {
+		t.Fatalf("отказ ядра: привязана %v, %v", bound, err)
 	}
 	if _, found, _ := tg.st.ActiveBinding(ctx, place.ID); !found {
 		t.Fatal("отказ ядра снял привязку")
@@ -221,8 +223,21 @@ func TestSettleFlagsCountsBindings(t *testing.T) {
 
 	// Без ядра (Rooms не задан) — ничего.
 	bare := New(nil, tg.st, tg.service.bot, nil)
-	if err := bare.SettleFlags(ctx, roomID); err != nil {
-		t.Fatalf("без ядра: %v", err)
+	if bound, err := bare.SettleFlags(ctx, roomID); err != nil || bound {
+		t.Fatalf("без ядра: привязана %v, %v", bound, err)
+	}
+
+	// Учёт не ответил (Ruling 12): ошибка — ErrLedger, ядро не спрошено.
+	rooms.set(func(f *fakeRooms) { f.refuse = map[string]error{} })
+	rooms.take()
+	tg.exec("ALTER TABLE telegram.bindings RENAME TO bindings_away")
+	_, err := tg.service.SettleFlags(ctx, roomID)
+	tg.exec("ALTER TABLE telegram.bindings_away RENAME TO bindings")
+	if !errors.Is(err, ErrLedger) {
+		t.Fatalf("учёт не ответил: %v, ждали ErrLedger", err)
+	}
+	if got := rooms.take(); len(got) != 0 {
+		t.Fatalf("учёт не ответил, а ядру %q", got)
 	}
 }
 
@@ -249,7 +264,7 @@ func TestSettleFlagsOnePerMeeting(t *testing.T) {
 	})
 	ctx := t.Context()
 	results := make(chan error, 2)
-	go func() { results <- tg.service.SettleFlags(ctx, roomID) }()
+	go func() { _, err := tg.service.SettleFlags(ctx, roomID); results <- err }()
 	select {
 	case call := <-arrived:
 		if call != flags(roomID, false) {
@@ -259,7 +274,7 @@ func TestSettleFlagsOnePerMeeting(t *testing.T) {
 		t.Fatal("сверка не дошла до ядра")
 	}
 	tg.bindAs(place.ID, chatTitle)
-	go func() { results <- tg.service.SettleFlags(ctx, roomID) }()
+	go func() { _, err := tg.service.SettleFlags(ctx, roomID); results <- err }()
 	select {
 	case call := <-arrived:
 		close(release)
@@ -440,13 +455,18 @@ func TestUnboundRestoresPriorTitle(t *testing.T) {
 	}
 	tg.wantCalls("дверь без встречи", doorWithout(place.ID))
 
-	// Ядро недоступно.
+	// Ядро недоступно — переименование не пробуется (Ruling 12: оно не дойдёт, а привязана ли встреча снова,
+	// неизвестно).
 	rooms.set(func(f *fakeRooms) { f.titleRefusal, f.down = nil, true })
 	tg.bindCode(place.ID, roomID, chatTitle, "Планёрка")
 	tg.doorNaming(place.ID, chatTitle)
 	tg.take()
+	rooms.take()
 	if err := tg.service.Unbound(ctx, tg.unbind(place.ID, roomID)); err == nil {
 		t.Fatal("ядро недоступно, а Unbound без ошибки")
+	}
+	if got := rooms.take(); !slices.Equal(got, []string{flags(roomID, false)}) {
+		t.Fatalf("ядро недоступно — ядру %q, ждали только флаги", got)
 	}
 	tg.wantCalls("ядро недоступно, дверь — без встречи", doorWithout(place.ID))
 	for _, word := range []string{roomID, "Планёрка", chatTitle} {
@@ -454,6 +474,29 @@ func TestUnboundRestoresPriorTitle(t *testing.T) {
 			t.Fatalf("в журнале %q: %s", word, tg.journal.String())
 		}
 	}
+}
+
+func TestUnboundKeepsTitleOfRebound(t *testing.T) {
+	// Ruling 12: встречу, снятую с места, тем временем привязали снова (другое место — кодом) — флаги говорят
+	// «привязана», а прежнее название ей не возвращается: её называет новая привязка. Дверь отвязанного места — без
+	// встречи.
+	tg := newTelegram(t)
+	rooms := tg.rooms()
+	tg.chat(groupID, "administrator", true)
+	place := tg.place(groupID, 0)
+	other := tg.place(groupID-1, 0)
+	ctx := t.Context()
+	tg.bindCode(place.ID, roomID, chatTitle, "Планёрка")
+	tg.doorNaming(place.ID, chatTitle)
+	b := tg.unbind(place.ID, roomID)
+	tg.bindCode(other.ID, roomID, "Другая беседа", "Планёрка")
+	if err := tg.service.Unbound(ctx, b); err != nil {
+		t.Fatalf("Unbound: %v", err)
+	}
+	if got := rooms.take(); !slices.Equal(got, []string{flags(roomID, true)}) {
+		t.Fatalf("ядру %q, ждали только «привязана»", got)
+	}
+	tg.wantCalls("дверь без встречи", doorWithout(place.ID))
 }
 
 func TestUnboundCreatedKeepsTitle(t *testing.T) {

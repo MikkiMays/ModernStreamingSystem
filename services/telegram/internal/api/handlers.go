@@ -1047,13 +1047,15 @@ func (a *API) refreshDoor(ctx context.Context, b *Backend, action, place string)
 // закреплена), и уборка ядра удалит её через 7 суток после последнего входа — её держит строка room_identities
 // (`RoomRepository.saved`), а не «как любую пустую». Флаги — по учёту, под замком встречи (Doors.SettleFlags): у неё
 // привязки нет. Двери мест ещё нет (бот не назвался, службы мест в процессе нет — и флаги этой встречи никто больше не
-// ставит) — «нет» прямо ядру. Ядро не ответило или учёт — в журнал: встречу без привязки сверка не видит, и она
-// останется закреплённой, пока её не отвяжут в ядре.
+// ставит) или учёт не ответил (places.ErrLedger, Ruling 12: только что созданная встреча не может иметь ни кода, ни
+// привязки) — «нет» прямо ядру. Ядро не ответило — в журнал: встречу без привязки сверка не видит, и она останется
+// закреплённой, пока её не отвяжут в ядре.
 func (a *API) release(ctx context.Context, b *Backend, action, place, roomID string) {
 	var err error
 	if b.Doors != nil {
-		err = b.Doors.SettleFlags(ctx, roomID)
-	} else {
+		_, err = b.Doors.SettleFlags(ctx, roomID)
+	}
+	if b.Doors == nil || errors.Is(err, places.ErrLedger) {
 		err = b.Core.Flags(ctx, roomID, false, false)
 	}
 	if err != nil {

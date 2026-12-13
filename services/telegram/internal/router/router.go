@@ -12,6 +12,9 @@
 //   - `/start` и `/cord` в личке: проверяющему — приветствие с кнопкой Mini App и, второй строкой, ссылкой «Добавить
 //     Cord в беседу» (startgroup), прочим — «скоро», без кнопок. `/start` в беседе (`/start@<бот> cord` шлёт ссылка
 //     startgroup, когда бота добавили) — без ответа: дверь беседы ставит служба мест;
+//   - шаг 4б: `/start@<бот> <код привязки>` в беседе от человека (ссылка startgroup кода из Cord) — привязка встречи
+//     к месту беседы (Binder.Redeem, способ `startgroup`); любой исход — без сообщения в беседу, отказ — в журнал
+//     кодом. В личке выбор беседы кнопкой request_chat (chat_shared) — в учёт выбора (Binder.Chosen), без ответа;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
 //
@@ -26,15 +29,19 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/api"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/bindcode"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/gate"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
 
 // callWait — срок одного вызова Bot API. Опрос даёт обработчику 10 с (poller.handleWait): прощание и выход
@@ -43,6 +50,17 @@ const callWait = 4 * time.Second
 
 // supportPrefix — начало callback_data кнопок обращений поддержки (`support:<id>:open|done`).
 const supportPrefix = "support:"
+
+// redeemWait — срок привязки по `/start@бот <код>` (Ruling 27): своя, без отмены по сроку обработчика опроса (10 с), —
+// членство мимо кэша, учёт, флаги ядра и дверь; привязка может занять обработчик до стольких.
+const redeemWait = 8 * time.Second
+
+// Binder — привязка встречи кодом и выбор беседы (api.API): Redeem — общий путь всех способов привязки (предел
+// попыток, промахи, членство мимо кэша — внутри), Chosen — выбор беседы кнопкой request_chat в учёт.
+type Binder interface {
+	Redeem(ctx context.Context, ask api.RedeemAsk) (store.Binding, *api.Refusal, time.Duration)
+	Chosen(ctx context.Context, userID int64, requestID int32, chatID int64) (bool, error)
+}
 
 // CallbackHandler — обработчик нажатий кнопок поддержки (`support:…`); отвечает на нажатие сам.
 type CallbackHandler func(ctx context.Context, q *botapi.CallbackQuery) error
@@ -56,6 +74,8 @@ type Router struct {
 	log     *slog.Logger
 	// wait — срок одного вызова Bot API (callWait); тесты укорачивают его, чтобы не ждать.
 	wait time.Duration
+	// binder — привязка по `/start@бот <код>` и выбор беседы (Binds); nil — молча, как до шага 4б.
+	binder Binder
 }
 
 // New — роутер бота: вызовы Bot API через api, проверяющие и адрес Mini App — из cfg. support — обработчик кнопок
@@ -68,6 +88,10 @@ func New(api *botapi.Client, cfg config.Config, support CallbackHandler, ps *pla
 	}
 	return &Router{api: api, cfg: cfg, support: support, places: ps, log: log, wait: callWait}
 }
+
+// Binds — привязывать встречи по `/start@бот <код>` в беседе и записывать выбор беседы из лички через b (api.API).
+// Зовётся до опроса: после него Router не меняется. Без службы мест (New с nil) привязки нет: место беседы знает она.
+func (r *Router) Binds(b Binder) { r.binder = b }
 
 // Handle обрабатывает одно обновление — poller.Handler.
 func (r *Router) Handle(ctx context.Context, u botapi.Update) error {
@@ -145,14 +169,21 @@ func (r *Router) message(ctx context.Context, m *botapi.Message) error {
 			return nil
 		}
 		observed := r.places.Observe(ctx, m, m.From != nil && gate.Allowed(r.cfg, m.From.ID))
-		if !r.isCord(m.Text) {
-			return observed
+		if r.isCord(m.Text) {
+			// Сбой учёта ответу не помеха: человек ждёт кнопку, а беседа, что не учлась, ответа и так не получит (Cord).
+			return errors.Join(observed, r.places.Cord(ctx, m))
 		}
-		// Сбой учёта ответу не помеха: человек ждёт кнопку, а беседа, что не учлась, ответа и так не получит (Cord).
-		return errors.Join(observed, r.places.Cord(ctx, m))
+		if code, ok := r.startCode(m); ok {
+			// Учёт беседы — раньше: команда могла прийти раньше my_chat_member, и дверь беседы уже стоит.
+			return errors.Join(observed, r.startgroup(ctx, m, code))
+		}
+		return observed
 	}
 	if m.Chat.Type != "private" || m.From == nil {
 		return nil
+	}
+	if m.ChatShared != nil {
+		return r.chatShared(ctx, m)
 	}
 	// В личке `/cord` — как `/start`: человек открыл меню команд в чате с ботом.
 	if name, _ := command(m.Text); name != "/start" && name != "/cord" {
@@ -193,6 +224,64 @@ func command(text string) (name, bot string) {
 	}
 	name, bot, _ = strings.Cut(fields[0], "@")
 	return name, bot
+}
+
+// startCode — сообщение беседы m — `/start@<бот> <код привязки>` от человека (ссылка startgroup кода из Cord): код —
+// по образцу (bindcode.Parse; `cord` ссылки «Добавить Cord в беседу» и прочее — нет). Команда другому боту, без кода,
+// от анонимного админа или канала (человека не узнать) — нет. Без привязки (Binds) — нет.
+func (r *Router) startCode(m *botapi.Message) (string, bool) {
+	if r.binder == nil || m.From == nil || m.From.IsBot || m.SenderChat != nil {
+		return "", false
+	}
+	fields := strings.Fields(m.Text)
+	name, bot := command(m.Text)
+	if name != "/start" || (bot != "" && !strings.EqualFold(bot, r.places.BotUsername())) || len(fields) != 2 {
+		return "", false
+	}
+	if _, _, ok := bindcode.Parse(fields[1]); !ok {
+		return "", false
+	}
+	return fields[1], true
+}
+
+// startgroup — привязка встречи кода code к месту всей беседы сообщения m (places.ChatPlace: место заводится, если
+// команда пришла раньше my_chat_member) способом `startgroup`; время доказательства — время сообщения (по нему
+// привязка проверяет, не удалил ли человек данные после). Работа — redeemWait без отмены по сроку обработчика
+// (Ruling 27). Ответа в беседу нет ни на удачу, ни на отказ (бот пишет в ленту только дверь): отказ — в журнал кодом
+// (Redeem пишет и причину). Ошибка — только сбой учёта места.
+func (r *Router) startgroup(ctx context.Context, m *botapi.Message, code string) error {
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), redeemWait)
+	defer cancel()
+	placeID, err := r.places.ChatPlace(work, m.Chat.ID)
+	if err != nil {
+		return err
+	}
+	_, refusal, _ := r.binder.Redeem(work, api.RedeemAsk{UserID: m.From.ID, PlaceID: placeID, Code: code,
+		Method: store.BoundStartgroup, IssuedAt: time.Unix(m.Date, 0)})
+	if refusal != nil {
+		r.log.Info("привязка по ссылке startgroup не удалась", "chat_type", m.Chat.Type, "code", refusal.Code)
+		return nil
+	}
+	r.log.Info("встреча привязана по ссылке startgroup", "chat_type", m.Chat.Type)
+	return nil
+}
+
+// chatShared — в личке выбор беседы кнопкой request_chat (chat_shared): в учёт выбора человека под номером запроса
+// (Binder.Chosen: только в его выбор, не старше часа; чужой номер не пишется). Ответа нет: Mini App ждёт выбор сам
+// (`app/chosen`). Номер запроса вне int32 и без привязки (Binds) — мимо. Ошибка — сбой учёта.
+func (r *Router) chatShared(ctx context.Context, m *botapi.Message) error {
+	shared := m.ChatShared
+	if r.binder == nil || shared.RequestID <= 0 || shared.RequestID > math.MaxInt32 || shared.ChatID == 0 {
+		return nil
+	}
+	written, err := r.binder.Chosen(ctx, m.From.ID, int32(shared.RequestID), shared.ChatID)
+	if err != nil {
+		return err
+	}
+	if !written {
+		r.log.Info("выбор беседы не записан: такого запроса нет")
+	}
+	return nil
 }
 
 // isCord — текст беседы — команда `/cord` этому боту: без имени или с его именем (регистр Telegram не различает).

@@ -614,7 +614,7 @@ func (a *API) over(l *limiter, key string, spend bool, action, place string) (*R
 // перемешиваются, и последний говорит ядру то, что в учёте). Ядро не ответило по существу (uncertain) — один повтор
 // после retryPause: учёт тот же — тот же итог. ErrRoomGone (привязку служба мест уже сняла) — как есть.
 func (a *API) placeFlags(ctx context.Context, b *Backend, roomID string) error {
-	err := b.Doors.SettleFlags(ctx, roomID)
+	_, err := b.Doors.SettleFlags(ctx, roomID)
 	if err == nil || errors.Is(err, core.ErrRoomGone) || !uncertain(err) {
 		return err
 	}
@@ -623,5 +623,6 @@ func (a *API) placeFlags(ctx context.Context, b *Backend, roomID string) error {
 	case <-ctx.Done():
 		return err
 	}
-	return b.Doors.SettleFlags(ctx, roomID)
+	_, err = b.Doors.SettleFlags(ctx, roomID)
+	return err
 }

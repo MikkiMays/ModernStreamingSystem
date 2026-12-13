@@ -1,6 +1,7 @@
 package botapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -122,5 +123,76 @@ func TestMemberInChat(t *testing.T) {
 		if got := c.member.InChat(); got != c.want {
 			t.Errorf("InChat(%+v) = %v, ждали %v", c.member, got, c.want)
 		}
+	}
+}
+
+func TestMessageDateAndChatShared(t *testing.T) {
+	// Шаг 4б (Ruling 9): время сообщения — Unix-секунды (`date`), по нему привязка по `startgroup` проверяет отзыв;
+	// выбор беседы кнопкой request_chat приходит в личку служебным сообщением chat_shared — номер запроса и беседа
+	// (номер беседы — больше 32 бит). Название и фото выбранной беседы служба не читает.
+	var m Message
+	raw := `{"message_id":9,"date":1765630800,"chat":{"id":8000000002,"type":"private"},` +
+		`"from":{"id":8000000002,"is_bot":false,"first_name":"Анна"},` +
+		`"chat_shared":{"request_id":2147483647,"chat_id":-1009876543210,"title":"Тайная беседа"}}`
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if m.Date != 1765630800 {
+		t.Fatalf("date = %d", m.Date)
+	}
+	if m.ChatShared == nil || m.ChatShared.RequestID != 2147483647 || m.ChatShared.ChatID != -1009876543210 {
+		t.Fatalf("chat_shared = %+v", m.ChatShared)
+	}
+	var plain Message
+	if err := json.Unmarshal([]byte(`{"message_id":1,"date":1,"chat":{"id":1,"type":"private"}}`), &plain); err != nil ||
+		plain.ChatShared != nil {
+		t.Fatalf("сообщение без chat_shared = %+v, %v", plain, err)
+	}
+}
+
+func TestRequestChatButtonSerializesRequiredRights(t *testing.T) {
+	// Кнопка выбора беседы для savePreparedKeyboardButton: у ChatAdministratorRights обязательные поля уходят и
+	// ложными (Bot API их требует), необязательные права закрепа и тем — только когда заданы; chat_is_channel —
+	// обязателен и ложным.
+	rights := &ChatAdministratorRights{CanManageChat: true, CanPinMessages: true, CanManageTopics: true}
+	button := KeyboardButton{Text: "Выбрать беседу", RequestChat: &KeyboardButtonRequestChat{RequestID: 7,
+		UserAdministratorRights: rights, BotAdministratorRights: rights, RequestTitle: true}}
+	got, err := json.Marshal(button)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	const want = `{"text":"Выбрать беседу","request_chat":{"request_id":7,"chat_is_channel":false,` +
+		`"user_administrator_rights":{"is_anonymous":false,"can_manage_chat":true,"can_delete_messages":false,` +
+		`"can_manage_video_chats":false,"can_restrict_members":false,"can_promote_members":false,` +
+		`"can_change_info":false,"can_invite_users":false,"can_post_stories":false,"can_edit_stories":false,` +
+		`"can_delete_stories":false,"can_pin_messages":true,"can_manage_topics":true},` +
+		`"bot_administrator_rights":{"is_anonymous":false,"can_manage_chat":true,"can_delete_messages":false,` +
+		`"can_manage_video_chats":false,"can_restrict_members":false,"can_promote_members":false,` +
+		`"can_change_info":false,"can_invite_users":false,"can_post_stories":false,"can_edit_stories":false,` +
+		`"can_delete_stories":false,"can_pin_messages":true,"can_manage_topics":true},"request_title":true}}`
+	if string(got) != want {
+		t.Fatalf("кнопка:\n%s\nждали:\n%s", got, want)
+	}
+	var none ChatAdministratorRights
+	if raw, _ := json.Marshal(none); bytes.Contains(raw, []byte("can_pin_messages")) ||
+		bytes.Contains(raw, []byte("can_manage_topics")) {
+		t.Fatalf("необязательные права без значения ушли: %s", raw)
+	}
+}
+
+func TestForumTopicAndPreparedButton(t *testing.T) {
+	// Ответы createForumTopic и savePreparedKeyboardButton.
+	var topic ForumTopic
+	raw := `{"message_thread_id":77,"name":"ДОТА","icon_color":7322096,"icon_custom_emoji_id":"e1",` +
+		`"is_name_implicit":false}`
+	if err := json.Unmarshal([]byte(raw), &topic); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if want := (ForumTopic{MessageThreadID: 77, Name: "ДОТА", IconColor: 7322096, IconCustomEmojiID: "e1"}); topic != want {
+		t.Fatalf("тема = %+v, ждали %+v", topic, want)
+	}
+	var prepared PreparedKeyboardButton
+	if err := json.Unmarshal([]byte(`{"id":"prep-1"}`), &prepared); err != nil || prepared.ID != "prep-1" {
+		t.Fatalf("кнопка = %+v, %v", prepared, err)
 	}
 }

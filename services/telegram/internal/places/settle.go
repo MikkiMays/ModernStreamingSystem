@@ -46,45 +46,52 @@ const (
 	settleRetry = time.Minute
 )
 
+// ErrLedger — учёт не ответил, когда SettleFlags считал привязки встречи: флаги по учёту не поставлены, ядро не
+// спрошено. Встрече, что заведомо без привязки (только что создана и места не получила), вызывающий говорит «нет»
+// прямо ядру (Ruling 12).
+var ErrLedger = errors.New("учёт привязок не ответил")
+
 // SettleFlags ставит встрече roomID флаги встречи беседы по учёту: у неё есть действующая привязка — «закрыта местом»
 // и «закреплена», нет — ни того, ни другого. Под замком встречи (flagging): счёт привязок и запрос к ядру идут по
-// одному, и ядро получает то, что в учёте в миг запроса (не дольше flagsWait). Ядра нет (Rooms не задан) — ничего.
+// одному, и ядро получает то, что в учёте в миг запроса (не дольше flagsWait). bound — привязана ли встреча по учёту
+// в этот миг (Ruling 12: отвязка по нему знает, что встречу тем временем привязали снова). Ядра нет (Rooms не задан) —
+// ничего, false.
 //
-// Ядро не знает встречи — её привязка снята (`room_gone`), дверь места поправлена, ответ — core.ErrRoomGone (учёт не
-// снял привязку — ошибка учёта, без ErrRoomGone). Прочий отказ ядра — ошибка с *core.Error без фразы ядра; ядро
-// недоступно — ошибка без адреса запроса.
-func (s *Service) SettleFlags(ctx context.Context, roomID string) error {
+// Ядро не знает встречи — её привязка снята (`room_gone`), дверь места поправлена, ответ — false и core.ErrRoomGone
+// (учёт не снял привязку — ошибка учёта, без ErrRoomGone). Прочий отказ ядра — ошибка с *core.Error без фразы ядра;
+// ядро недоступно — ошибка без адреса запроса; учёт не ответил — ErrLedger, ядро не спрошено.
+func (s *Service) SettleFlags(ctx context.Context, roomID string) (bound bool, err error) {
 	if s.rooms == nil {
-		return nil
+		return false, nil
 	}
 	unlock, err := s.flagging.lock(ctx, roomID)
 	if err != nil {
-		return fmt.Errorf("флаги встречи: %w", err)
+		return false, fmt.Errorf("флаги встречи: %w", err)
 	}
 	defer unlock()
 	binding, bound, err := s.st.RoomBinding(ctx, roomID)
 	if err != nil {
-		return fmt.Errorf("флаги встречи: %w", err)
+		return false, fmt.Errorf("флаги встречи: %w: %w", ErrLedger, err)
 	}
 	call, cancel := context.WithTimeout(ctx, flagsWait)
 	err = s.rooms.Flags(call, roomID, bound, bound)
 	cancel()
 	switch {
 	case err == nil:
-		return nil
+		return bound, nil
 	case !errors.Is(err, core.ErrRoomGone):
-		return fmt.Errorf("флаги встречи: %w", err)
+		return bound, fmt.Errorf("флаги встречи: %w", err)
 	case !bound:
-		return core.ErrRoomGone
+		return false, core.ErrRoomGone
 	}
 	s.log.Warn("встречи места в ядре нет: привязка снята", "code", store.RevokedRoomGone)
 	if _, _, err := s.st.Unbind(ctx, binding.PlaceID, roomID, store.RevokedRoomGone); err != nil {
-		return fmt.Errorf("флаги встречи: встречи нет, а привязка не снята: %w", err)
+		return true, fmt.Errorf("флаги встречи: встречи нет, а привязка не снята: %w", err)
 	}
 	if err := s.Refresh(ctx, binding.PlaceID); err != nil {
-		return fmt.Errorf("флаги встречи: встречи нет, а дверь не поправлена: %w", err)
+		return false, fmt.Errorf("флаги встречи: встречи нет, а дверь не поправлена: %w", err)
 	}
-	return core.ErrRoomGone
+	return false, core.ErrRoomGone
 }
 
 // Unbind снимает действующую привязку места placeID к встрече roomID с причиной reason (store.Unbind: одна из
@@ -110,6 +117,10 @@ func (s *Service) Unbind(ctx context.Context, placeID, roomID, reason string) (s
 // встреча, привязанная кодом (PriorTitle не пуст), снова зовётся как до привязки (не дольше renameWait; отказ — только в
 // журнал); дверь места — снова без встречи (Refresh). Ядро не знает встречи — ни флагов, ни названия, и это не ошибка.
 // Ошибка — флаги не поставлены (их догонит сверка) или дверь не поправлена (сбой учёта).
+//
+// Ruling 12: прежнее название не возвращается, если встречу тем временем привязали снова (её называет новая привязка
+// — Retitle) и если ядро недоступно или учёт не ответил (переименование не дойдёт, а привязана ли встреча снова,
+// неизвестно). Отказ ядра по существу во флагах переименованию не помеха.
 func (s *Service) Unbound(ctx context.Context, b store.Binding) error {
 	unlock, err := s.titling.lock(ctx, b.PlaceID)
 	if err != nil {
@@ -121,10 +132,15 @@ func (s *Service) Unbound(ctx context.Context, b store.Binding) error {
 
 // unbound — Unbound под уже взятым замком места.
 func (s *Service) unbound(ctx context.Context, b store.Binding) error {
-	flagged := s.SettleFlags(ctx, b.RoomID)
-	if errors.Is(flagged, core.ErrRoomGone) {
+	bound, flagged := s.SettleFlags(ctx, b.RoomID)
+	switch {
+	case errors.Is(flagged, core.ErrRoomGone):
 		flagged = nil
-	} else if b.PriorTitle != "" && s.rooms != nil {
+	case bound:
+		s.log.Info("отвязанную встречу привязали снова: прежнее название не возвращается")
+	case flagged != nil && !refused(flagged):
+		// Ядро недоступно или учёт не ответил: переименование ждать некогда, а флаги догонит сверка.
+	case b.PriorTitle != "" && s.rooms != nil:
 		call, cancel := context.WithTimeout(ctx, renameWait)
 		err := s.rooms.Rename(call, b.RoomID, b.PriorTitle)
 		cancel()
@@ -212,7 +228,7 @@ func (s *Service) SettleAll(ctx context.Context) error {
 			}
 		}
 		asked = true
-		switch err := s.SettleFlags(ctx, room); {
+		switch _, err := s.SettleFlags(ctx, room); {
 		case err == nil, errors.Is(err, core.ErrRoomGone):
 		case refused(err):
 			s.log.Warn("сверка флагов: ядро отказало", "code", coreFailure(err))

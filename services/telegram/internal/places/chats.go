@@ -423,13 +423,24 @@ const (
 // Места тем — не здесь: дверь темы с встречей ставит Refresh (создание встречи, вход), раздел «Темы» — шаг 4.
 //
 // «Двери нет — ставится» однократно лишь при последовательной обработке: опрос один и отдаёт обновления по одному
-// (см. Service).
+// (см. Service). Шаг 4б: дверь места беседы ставит и «Вернуть кнопку» (Restore, API Mini App) — одновременно с
+// опросом, поэтому дверь здесь ведётся под тем же замком места (posting), и место перечитывается под ним: дверь, что
+// встала тем временем, второй не ставится, и прежняя (её Restore удаляет) не записывается поверх новой.
 func (s *Service) settle(ctx context.Context, chat store.Chat, event news) error {
 	if chat.Type == "channel" {
 		return nil
 	}
-	place, _, err := s.st.EnsurePlace(ctx, chat.ID, 0)
+	ensured, _, err := s.st.EnsurePlace(ctx, chat.ID, 0)
 	if err != nil {
+		return err
+	}
+	unlock, err := s.posting.lock(ctx, ensured.ID)
+	if err != nil {
+		return fmt.Errorf("дверь: %w", err)
+	}
+	defer unlock()
+	place, found, err := s.st.PlaceByID(ctx, ensured.ID)
+	if err != nil || !found {
 		return err
 	}
 	if place.DoorLost {
@@ -450,7 +461,6 @@ func (s *Service) settle(ctx context.Context, chat store.Chat, event news) error
 			if err := s.retext(ctx, chat, place); err != nil {
 				return err
 			}
-			var found bool
 			if place, found, err = s.st.PlaceByID(ctx, place.ID); err != nil || !found ||
 				!s.paused.ready(place.ID, s.now()) {
 				return err
@@ -463,6 +473,23 @@ func (s *Service) settle(ctx context.Context, chat store.Chat, event news) error
 		return err
 	}
 	return s.postDoor(ctx, chat, place, language)
+}
+
+// ChatPlace — номер места всей беседы chatID (тема 0): роутер привязывает к нему встречу по ссылке startgroup
+// (`/start@бот k…`), а команда могла прийти раньше my_chat_member — места тогда ещё нет, и оно заводится
+// (EnsurePlace, Ruling 27). Ушедшее место не оживает: его номер возвращается как есть, и привязка ответит, что места
+// нет (беседа не та). Ошибка — только сбой учёта.
+func (s *Service) ChatPlace(ctx context.Context, chatID int64) (string, error) {
+	place, found, err := s.st.PlaceOf(ctx, chatID, 0)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		if place, _, err = s.st.EnsurePlace(ctx, chatID, 0); err != nil {
+			return "", err
+		}
+	}
+	return place.ID, nil
 }
 
 // language — язык двери: language_code добавившего бота; добавивший неизвестен (0 или нет в people) — пусто, и

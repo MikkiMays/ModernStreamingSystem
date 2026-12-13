@@ -124,7 +124,13 @@ type fakeTelegram struct {
 	photos map[int64]string
 	files  map[string][]byte
 	during map[string]func()
+	// topics — сколько тем создано (createForumTopic: номер темы — firstTopic + topics); prepared — сколько кнопок
+	// выбора беседы подготовлено (savePreparedKeyboardButton).
+	topics, prepared int64
 }
+
+// firstTopic — номер первой темы, что Telegram вернёт на createForumTopic.
+const firstTopic int64 = 500
 
 // photo — у человека в Telegram фото unique с байтами data (одного размера, 320 точек).
 func (f *fakeTelegram) photo(user int64, unique string, data []byte) {
@@ -219,6 +225,20 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch method {
+	case "createForumTopic":
+		var params struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		thread := firstTopic + f.topics
+		f.topics++
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_thread_id":%d,"name":%q,"icon_color":7322096}}`,
+			thread, params.Name)
+		return
+	case "savePreparedKeyboardButton":
+		f.prepared++
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"id":"prepared-%d"}}`, f.prepared)
+		return
 	case "getUserProfilePhotos":
 		var params struct {
 			UserID int64 `json:"user_id"`
@@ -1398,6 +1418,34 @@ func TestCreateRaceLoserUnpinsItsRoom(t *testing.T) {
 	}
 	if b, _, _ := w.st.ActiveBinding(t.Context(), w.place.ID); b.RoomID != otherRoom {
 		t.Fatalf("привязка %+v, ждали победившую", b)
+	}
+}
+
+func TestCreateLedgerDownUnflagsItsRoom(t *testing.T) {
+	// Ruling 12: ядро создало встречу, а учёт не ответил (привязка не записана, и прочесть привязки нельзя) — флаги
+	// по учёту не поставить, и встрече «нет» говорится прямо ядру: только что созданная встреча не может иметь ни кода,
+	// ни привязки. Ответ — TG_OFF.
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Path == "/internal/telegram/rooms" {
+			dbExec(t, w.address, "ALTER TABLE telegram.bindings RENAME TO bindings_away")
+		}
+		return 0, ""
+	})
+	a := w.request("app/places/current/meeting", token, "{}", true)
+	dbExec(t, w.address, "ALTER TABLE telegram.bindings_away RENAME TO bindings")
+	if a.status != http.StatusServiceUnavailable || a.code() != "TG_OFF" {
+		t.Fatalf("учёт не ответил: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 2 || calls[1].Method != http.MethodPut ||
+		calls[1].Path != "/internal/telegram/rooms/"+newRoomID+"/flags" ||
+		canonical(calls[1].Raw) != `{"pinned":false,"placeLocked":false}` {
+		t.Fatalf("запросы к ядру: %+v", calls)
+	}
+	if strings.Contains(w.log.String(), "осталась закреплённой") {
+		t.Fatalf("в журнале — встреча осталась закреплённой: %s", w.log.String())
 	}
 }
 

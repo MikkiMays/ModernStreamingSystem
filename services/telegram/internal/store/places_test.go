@@ -732,6 +732,47 @@ func TestTopicRoundTrip(t *testing.T) {
 	}
 }
 
+func TestChatTopicsByName(t *testing.T) {
+	// Темы беседы для раздела «Темы» (шаг 4б): только с известным именем, по имени (затем по номеру), не больше
+	// limit; чужая беседа — мимо.
+	s := migrated(t)
+	ctx := t.Context()
+	for _, topic := range []store.Topic{
+		{ChatID: -100, ThreadID: 9, Name: "Кино", Closed: true},
+		{ChatID: -100, ThreadID: 5, Name: "ДОТА", IconColor: 0x6FB9F0, IconCustomEmojiID: "emoji-1"},
+		{ChatID: -100, ThreadID: 12, Name: "ДОТА"},
+		{ChatID: -100, ThreadID: 3},
+		{ChatID: -300, ThreadID: 4, Name: "Альфа"},
+	} {
+		if err := s.UpsertTopic(ctx, topic); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ChatTopics(ctx, -100, 100)
+	if err != nil {
+		t.Fatalf("ChatTopics: %v", err)
+	}
+	want := []store.Topic{
+		{ChatID: -100, ThreadID: 5, Name: "ДОТА", IconColor: 0x6FB9F0, IconCustomEmojiID: "emoji-1"},
+		{ChatID: -100, ThreadID: 12, Name: "ДОТА"},
+		{ChatID: -100, ThreadID: 9, Name: "Кино", Closed: true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("темы %+v, ждали %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("темы %+v, ждали %+v", got, want)
+		}
+	}
+	if got, err := s.ChatTopics(ctx, -100, 2); err != nil || len(got) != 2 || got[1].ThreadID != 12 {
+		t.Fatalf("две темы: %+v, %v", got, err)
+	}
+	if got, err := s.ChatTopics(ctx, -200, 100); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("беседа без тем: %#v, %v; ждали пустой список", got, err)
+	}
+}
+
 func TestChatLeftDropsPicture(t *testing.T) {
 	// Ruling 8: бот ушёл из беседы — её картинка снята той же транзакцией, что отметила выход: в хабе её нет, а по
 	// своему ключу она отдаётся ещё MediaKeep (идущая встреча держит адрес в снимке), потом её стирает чистка.

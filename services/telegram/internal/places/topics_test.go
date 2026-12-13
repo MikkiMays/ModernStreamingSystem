@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -336,4 +339,99 @@ func TestTopicEmojiAsksPicture(t *testing.T) {
 	tg.observe(reply(12, "ещё текст", "Старая", topicColor, topicEmoji))
 	wantEmoji("имя уже известно")
 	tg.wantCalls("эмодзи тем — без вызовов Bot API")
+}
+
+func TestTopicDoorFollowsRename(t *testing.T) {
+	// Ruling 22 шага 4а: дверь темы без встречи называет тему по имени (учёт помнит, какое, — door_topic). Тему
+	// переименовали — правка темы зовёт Refresh и у места без встречи, и дверь называет новое имя; правка только
+	// значка и повтор Refresh — без правки двери. Дверь, поставленная до шага 4б (door_topic пуст), правится один раз.
+	tg := newTelegram(t)
+	tg.forumWithDoor()
+	tg.observe(created(groupID, 7, topicName, topicColor, ""))
+	chat := tg.mustChat(groupID)
+	topic := tg.place(groupID, 7)
+	if err := tg.service.postDoor(t.Context(), chat, topic, adder.LanguageCode); err != nil {
+		t.Fatalf("postDoor: %v", err)
+	}
+	door := tg.reload(topic.ID).DoorMessageID
+	tg.take()
+	tg.wantDoorTopic(topic.ID, topicName)
+
+	tg.observe(edited(7, "Кино", nil))
+	renamed := editDoor(groupID, door, topic.ID, DoorText(adder.LanguageCode, "Кино", true), "Open Cord", "")
+	tg.wantCalls("тему переименовали", renamed)
+	tg.wantDoorTopic(topic.ID, "Кино")
+
+	icon := topicEmoji
+	tg.observe(edited(7, "", &icon))
+	tg.wantCalls("сменили только значок темы")
+	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	tg.wantCalls("дверь уже называет тему")
+
+	tg.exec("UPDATE telegram.places SET door_topic = '' WHERE id = $1", topic.ID)
+	for range 2 {
+		if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+			t.Fatalf("Refresh двери до шага 4б: %v", err)
+		}
+	}
+	tg.wantCalls("дверь до шага 4б — одна правка", renamed)
+	tg.wantDoorTopic(topic.ID, "Кино")
+}
+
+func TestTopicName(t *testing.T) {
+	// Имя новой темы — как название встречи: невидимые знаки уходят, пробелы — по одному; 1…128 знаков UTF-16
+	// (createForumTopic), длиннее или пусто — не имя.
+	long := strings.Repeat("я", 128)
+	for _, c := range []struct {
+		raw, want string
+		ok        bool
+	}{
+		{"  ДОТА  2 ", "ДОТА 2", true},
+		{"t.me/​x‮", "t.me/x", true},
+		{"​ ⁠", "", false},
+		{"", "", false},
+		{long, long, true},
+		{long + "я", "", false},
+		{strings.Repeat("😀", 64), strings.Repeat("😀", 64), true},
+		{strings.Repeat("😀", 65), "", false},
+	} {
+		if got, ok := TopicName(c.raw); got != c.want || ok != c.ok {
+			t.Errorf("TopicName(%q) = %q, %v; ждали %q, %v", c.raw, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestNewTopicCreatesTopicAndPlace(t *testing.T) {
+	// Новая тема: createForumTopic с именем, тема — в учёт (имя, цвет, эмодзи из ответа Telegram) и её место. Дверь
+	// тема без встречи не получает. Отказ Telegram — ошибка с отказом, учёт не тронут.
+	tg := newTelegram(t)
+	tg.forumChat(groupID, "administrator")
+	tg.answers["createForumTopic"] = `{"message_thread_id":77,"name":"Кино","icon_color":7322096}`
+	place, topic, err := tg.service.NewTopic(t.Context(), groupID, "Кино")
+	if err != nil {
+		t.Fatalf("NewTopic: %v", err)
+	}
+	tg.wantCalls("новая тема", `createForumTopic {"chat_id":`+strconv.FormatInt(groupID, 10)+`,"name":"Кино"}`)
+	want := store.Topic{ChatID: groupID, ThreadID: 77, Name: "Кино", IconColor: 7322096}
+	if topic != want {
+		t.Fatalf("тема %+v, ждали %+v", topic, want)
+	}
+	tg.wantTopic(want)
+	if place.ChatID != groupID || place.ThreadID != 77 || place.Gone || place.DoorMessageID != 0 ||
+		tg.placesOf(groupID)[77] != place.ID {
+		t.Fatalf("место темы %+v", place)
+	}
+
+	tg.refuse["createForumTopic"] = `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to ` +
+		`create a topic"}`
+	_, _, err = tg.service.NewTopic(t.Context(), groupID, "Ещё")
+	var refusal *botapi.Error
+	if !errors.As(err, &refusal) || refusal.Code != 400 {
+		t.Fatalf("отказ Telegram: %v", err)
+	}
+	if n := len(tg.placesOf(groupID)); n != 1 {
+		t.Fatalf("мест беседы %d после отказа, ждали 1", n)
+	}
 }
