@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,14 @@ func revoked(t *testing.T, s *store.Store, key []byte, issued time.Time) bool {
 		t.Fatalf("Revoked: %v", err)
 	}
 	return yes
+}
+
+// deadlockDetected — код Postgres «взаимная блокировка»: транзакцию сняли, чтобы разорвать круг ожидания.
+const deadlockDetected = "40P01"
+
+// at — часы, что всегда показывают moment.
+func at(moment time.Time) func() time.Time {
+	return func() time.Time { return moment }
 }
 
 // waitsForLock ждёт, пока какой-нибудь запрос в базе теста не встанет на замке: в тестах это вызов службы, которому
@@ -152,7 +161,7 @@ func TestEraseRemovesPersonAndRevokes(t *testing.T) {
 	chat := put(t, s, store.MediaChat, personRef, "AQADchat", "image/jpeg", jpeg)
 
 	now := time.Now().Truncate(time.Microsecond)
-	if err := s.Erase(ctx, annaID, annaKey, now); err != nil {
+	if err := s.Erase(ctx, annaID, annaKey, at(now)); err != nil {
 		t.Fatalf("Erase: %v", err)
 	}
 	if _, found, err := s.Person(ctx, annaID); err != nil || found {
@@ -215,13 +224,13 @@ func TestEraseUnknownPersonStillRevokes(t *testing.T) {
 	s, address := migratedAt(t)
 	ctx := t.Context()
 	now := time.Now().Truncate(time.Microsecond)
-	if err := s.Erase(ctx, annaID, annaKey, now); err != nil {
+	if err := s.Erase(ctx, annaID, annaKey, at(now)); err != nil {
 		t.Fatalf("Erase незнакомца: %v", err)
 	}
 	if !revoked(t, s, annaKey, now) {
 		t.Fatal("отзыв не записан")
 	}
-	if err := s.Erase(ctx, annaID, annaKey, now.Add(-time.Hour)); err != nil {
+	if err := s.Erase(ctx, annaID, annaKey, at(now.Add(-time.Hour))); err != nil {
 		t.Fatalf("повторный Erase: %v", err)
 	}
 	if !revoked(t, s, annaKey, now) {
@@ -232,7 +241,7 @@ func TestEraseUnknownPersonStillRevokes(t *testing.T) {
 	}
 	// Ключ не 32 байта — отказ, и человек не стёрт: без отзыва его прежние сессии жили бы дальше.
 	identified(t, s, store.Person{UserID: borisID, FirstName: "Борис"})
-	if err := s.Erase(ctx, borisID, borisKey[:16], now); err == nil {
+	if err := s.Erase(ctx, borisID, borisKey[:16], at(now)); err == nil {
 		t.Fatal("Erase с коротким ключом прошёл")
 	}
 	if _, found, err := s.Person(ctx, borisID); err != nil || !found {
@@ -258,7 +267,7 @@ func TestEraseWaitsForPictureInFlight(t *testing.T) {
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.Erase(ctx, annaID, annaKey, time.Now()) }()
+	go func() { done <- s.Erase(ctx, annaID, annaKey, time.Now) }()
 	waitsForLock(t, address)
 	select {
 	case err := <-done:
@@ -350,7 +359,7 @@ func TestEraseRace(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-start
-			eraseErr = stores[1].Erase(t.Context(), id, annaKey, time.Now())
+			eraseErr = stores[1].Erase(t.Context(), id, annaKey, time.Now)
 		})
 		close(start)
 		wg.Wait()
@@ -367,9 +376,11 @@ func TestEraseRace(t *testing.T) {
 }
 
 func TestEraseRetriesAfterDeadlock(t *testing.T) {
-	// Стирание столкнулось с чужой транзакцией до взаимной блокировки (чистка картинок, пара друзей на пределе) —
-	// Postgres снимает одну из двух; если сняло стирание, оно повторяется само: «Удалить мои данные» не должно
-	// кончаться ошибкой из-за соседа.
+	// Стирание столкнулось с чужой транзакцией до взаимной блокировки (чистка картинок, пара друзей на пределе).
+	// Postgres снимает одну из двух, и какую — решают сроки: deadlock_timeout отсчитывается от начала ожидания каждой,
+	// а круг замыкается, когда сосед встаёт в очередь. Тест принимает оба исхода — сняли стирание (оно повторяется
+	// само) или соседа — и проверяет итог: «Удалить мои данные» не кончилось ошибкой, человека и его картинок нет.
+	// Что стирание, снятое Postgres, повторяется, без сроков проверяет TestEraseRetriesItsDeadlockVictim.
 	s, address := migratedAt(t)
 	ctx := t.Context()
 	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
@@ -383,20 +394,30 @@ func TestEraseRetriesAfterDeadlock(t *testing.T) {
 		t.Fatalf("замок картинки: %s", code)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.Erase(ctx, annaID, annaKey, time.Now()) }()
+	go func() { done <- s.Erase(ctx, annaID, annaKey, time.Now) }()
 	// …стирание взяло строку человека и ждёт картинку…
 	waitsForLock(t, address)
-	// …а сосед теперь ждёт строку человека: круг. Postgres снимает стирание (оно ждёт дольше), сосед проходит.
-	if code := exec(t, conn, "SELECT 1 FROM telegram.people WHERE user_id = 8000000002 FOR KEY SHARE"); code != "" {
-		t.Fatalf("сосед снят вместо стирания: %s", code)
-	}
-	if code := exec(t, conn, "COMMIT"); code != "" {
-		t.Fatalf("COMMIT: %s", code)
+	// …а сосед теперь ждёт строку человека: круг.
+	switch code := exec(t, conn, "SELECT 1 FROM telegram.people WHERE user_id = 8000000002 FOR KEY SHARE"); code {
+	case "":
+		// Сняли стирание: сосед прошёл, а стирание повторится, когда он закончит.
+		t.Log("Postgres снял стирание")
+		if code := exec(t, conn, "COMMIT"); code != "" {
+			t.Fatalf("COMMIT: %s", code)
+		}
+	case deadlockDetected:
+		// Сняли соседа: его замки уходят с откатом, и стирание идёт дальше без повтора.
+		t.Log("Postgres снял соседа")
+		if code := exec(t, conn, "ROLLBACK"); code != "" {
+			t.Fatalf("ROLLBACK: %s", code)
+		}
+	default:
+		t.Fatalf("сосед: код %q, ждали удачу или взаимную блокировку", code)
 	}
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("Erase после взаимной блокировки: %v; ждали повтор и удачу", err)
+			t.Fatalf("Erase после взаимной блокировки: %v; ждали удачу", err)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("стирание не закончилось за 30 с")
@@ -406,5 +427,127 @@ func TestEraseRetriesAfterDeadlock(t *testing.T) {
 	}
 	if got := count(t, address, "SELECT count(*) FROM telegram.media"); got != 0 {
 		t.Fatalf("после стирания картинок %d, ждали 0", got)
+	}
+}
+
+func TestEraseRetriesItsDeadlockVictim(t *testing.T) {
+	// Postgres снял транзакцию стирания как жертву взаимной блокировки (40P01) — Erase повторяет её сам. Блокировка
+	// здесь — без сроков: запись отзыва в первой попытке отвечает 40P01 (триггер теста; счётчик — последовательность,
+	// её откат транзакции не возвращает), во второй проходит.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	put(t, s, store.MediaPerson, personRef, "AQADanna", "image/jpeg", jpeg)
+	run(t, address, "CREATE SEQUENCE telegram.erase_attempts")
+	run(t, address, `CREATE FUNCTION telegram.deadlock_once() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF nextval('telegram.erase_attempts') = 1 THEN
+				RAISE EXCEPTION 'взаимная блокировка (тест)' USING ERRCODE = '40P01';
+			END IF;
+			RETURN NEW;
+		END $$`)
+	run(t, address, `CREATE TRIGGER deadlock_once BEFORE INSERT ON telegram.revocations
+		FOR EACH ROW EXECUTE FUNCTION telegram.deadlock_once()`)
+
+	now := time.Now().Truncate(time.Microsecond)
+	if err := s.Erase(ctx, annaID, annaKey, at(now)); err != nil {
+		t.Fatalf("Erase, снятый как жертва взаимной блокировки: %v; ждали повтор и удачу", err)
+	}
+	if got := count(t, address, "SELECT last_value FROM telegram.erase_attempts"); got < 2 {
+		t.Fatalf("записей отзыва %d; ждали повтор транзакции", got)
+	}
+	if _, found, err := s.Person(ctx, annaID); err != nil || found {
+		t.Fatalf("человек после стирания: найден — %v, %v", found, err)
+	}
+	if got := count(t, address, "SELECT count(*) FROM telegram.media"); got != 0 {
+		t.Fatalf("после стирания картинок %d, ждали 0", got)
+	}
+	if !revoked(t, s, annaKey, now) {
+		t.Fatal("отзыв не записан")
+	}
+}
+
+func TestEraseRevokesAgainAfterCommit(t *testing.T) {
+	// Ruling 24 (1): стирание ждёт чужую запись (картинка в полёте держит строку человека), а второе устройство тем
+	// временем получает сессию — позже момента, с которым стирание началось. После фиксации Erase пишет отзыв ещё
+	// раз по часам службы: выданное до фиксации отозвано, выданное после — нет.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	start := time.Now().Truncate(time.Microsecond)
+	var elapsed atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+	conn := connect(t, address)
+	for _, sql := range []string{"BEGIN", "SELECT 1 FROM telegram.people WHERE user_id = 8000000002 FOR KEY SHARE"} {
+		if code := exec(t, conn, sql); code != "" {
+			t.Fatalf("%s: %s", sql, code)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Erase(ctx, annaID, annaKey, clock) }()
+	waitsForLock(t, address)
+	// Стирание ждёт: на втором устройстве выдана сессия, потом прошла ещё минута.
+	elapsed.Store(int64(time.Minute))
+	issued := clock()
+	elapsed.Store(int64(2 * time.Minute))
+	if code := exec(t, conn, "COMMIT"); code != "" {
+		t.Fatalf("COMMIT: %s", code)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Erase: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("стирание не закончилось за 20 с")
+	}
+	if !revoked(t, s, annaKey, start) {
+		t.Fatal("выданное до начала стирания не отозвано")
+	}
+	if !revoked(t, s, annaKey, issued) {
+		t.Fatal("сессия, выданная, пока стирание шло, не отозвана")
+	}
+	if revoked(t, s, annaKey, start.Add(3*time.Minute)) {
+		t.Fatal("отозвана сессия, выданная после стирания: открывший Cord заново — новый человек")
+	}
+}
+
+func TestEraseOfUnknownOnlyRevokes(t *testing.T) {
+	// Ruling 24 (2): человека в учёте нет (второе нажатие, второе устройство) — Erase пишет только отзыв и ничего не
+	// стирает. Тот, кто завёлся заново, пока шло такое стирание (открыл Cord ещё раз), — уже новый человек, и
+	// стирание, не нашедшее никого, его не уносит.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	conn := connect(t, address)
+	// Отзыв того же ключа в полёте (повтор с другого устройства) держит стирание после его поиска человека…
+	if code := exec(t, conn, "BEGIN"); code != "" {
+		t.Fatalf("BEGIN: %s", code)
+	}
+	if code := exec(t, conn, "INSERT INTO telegram.revocations (user_key, before) VALUES ($1, now())",
+		annaKey); code != "" {
+		t.Fatalf("отзыв в полёте: %s", code)
+	}
+	now := time.Now().Truncate(time.Microsecond)
+	done := make(chan error, 1)
+	go func() { done <- s.Erase(ctx, annaID, annaKey, at(now)) }()
+	waitsForLock(t, address)
+	// …а человек тем временем открыл Cord заново.
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	if code := exec(t, conn, "ROLLBACK"); code != "" {
+		t.Fatalf("ROLLBACK: %s", code)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Erase незнакомца: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("стирание не закончилось за 20 с")
+	}
+	if _, found, err := s.Person(ctx, annaID); err != nil || !found {
+		t.Fatalf("заведённый заново человек: найден — %v, %v; стирание, не нашедшее никого, его унесло", found, err)
+	}
+	if !revoked(t, s, annaKey, now) {
+		t.Fatal("отзыв не записан")
 	}
 }

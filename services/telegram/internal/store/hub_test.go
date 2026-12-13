@@ -428,7 +428,7 @@ func TestFriendsGoWithPerson(t *testing.T) {
 }
 
 func TestFriendsTableShape(t *testing.T) {
-	// Сам себе не друг; недавние друзья человека читаются по индексу.
+	// Сам себе не друг; недавние друзья человека читаются по индексу, строки, где он друг, — по своему.
 	s, address := migratedAt(t)
 	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
 	conn := connect(t, address)
@@ -445,6 +445,12 @@ func TestFriendsTableShape(t *testing.T) {
 		nil, &definition)
 	if !strings.HasSuffix(definition, "(user_id, last_at DESC)") {
 		t.Fatalf("индекс friends_recent: %q", definition)
+	}
+	// Стирание человека уносит каскадом и строки, где он — друг: по индексу, а не проходом всей таблицы.
+	scan(t, address, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'telegram' AND indexname = 'friends_friend'",
+		nil, &definition)
+	if !strings.HasSuffix(definition, "(friend_id)") {
+		t.Fatalf("индекс friends_friend: %q", definition)
 	}
 	if code := exec(t, conn, "UPDATE telegram.people SET cord_no = 9999 WHERE user_id = $1",
 		annaID); code != checkViolation {

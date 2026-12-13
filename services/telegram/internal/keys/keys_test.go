@@ -35,7 +35,8 @@ func TestEveryPurposeHasItsOwnKey(t *testing.T) {
 	if len(service) != 32 || len(actor) != 32 {
 		t.Fatalf("длины ключей %d и %d, ждали 32", len(service), len(actor))
 	}
-	// Ключи только этой службы: подпись сессии, отзыв сессий, предел опроса хаба.
+	// Ключи только этой службы: подпись сессии, отзыв сессий, номера друзей в ответе хаба (HMAC пары «смотрящий —
+	// друг»).
 	all := map[string][]byte{Service: service, Actor: actor}
 	for _, purpose := range []string{Session, Revocation, Hub} {
 		all[purpose] = Derive(secret, purpose)

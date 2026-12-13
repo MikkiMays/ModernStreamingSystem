@@ -621,7 +621,7 @@ func TestPutMediaNeedsPerson(t *testing.T) {
 	people(t, s, 8000000002)
 	put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
 	// Та же картинка у того, кого стёрли вместе с картинками: снова отказ.
-	if err := s.Erase(t.Context(), 8000000002, bytes.Repeat([]byte{7}, 32), time.Now()); err != nil {
+	if err := s.Erase(t.Context(), 8000000002, bytes.Repeat([]byte{7}, 32), time.Now); err != nil {
 		t.Fatalf("Erase: %v", err)
 	}
 	if key, err := s.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: personRef, Stamp: "AQADstamp1",
@@ -771,5 +771,64 @@ func TestRetireOrphanEmoji(t *testing.T) {
 	}
 	if got := current(t, s, store.MediaEmoji, orphan)[orphan]; got.Key != back {
 		t.Fatalf("вернувшийся эмодзи: действующая %v, ждали ключ %s", got, back)
+	}
+}
+
+func TestPutMediaReadCommittedWhateverTheDefault(t *testing.T) {
+	// Ruling 24 (6): повтор PutMedia опирается на READ COMMITTED — каждая команда видит, что сосед закрепил до неё.
+	// Транзакция задаёт уровень сама: база с умолчанием REPEATABLE READ (её настроил кто-то другой) не превращает
+	// встречу двух записей в отказ «could not serialize access».
+	s, address := migratedAt(t)
+	run(t, address, `DO $$ BEGIN
+		EXECUTE format('ALTER DATABASE %I SET default_transaction_isolation = %L', current_database(),
+			'repeatable read');
+	END $$`)
+	people(t, s, 8000000002)
+	// Новые соединения — уже с умолчанием REPEATABLE READ.
+	strict := open(t, address)
+	conn := connect(t, address)
+	var level string
+	if err := conn.QueryRow(t.Context(), "SHOW default_transaction_isolation").Scan(&level); err != nil ||
+		level != "repeatable read" {
+		t.Fatalf("умолчание базы %q, %v; ждали repeatable read", level, err)
+	}
+	// Сосед кладёт фото Telegram и ещё не закрепил его…
+	for _, sql := range []string{
+		"BEGIN",
+		"SELECT 1 FROM telegram.people WHERE user_id = 8000000002 FOR KEY SHARE",
+		`INSERT INTO telegram.media (key, kind, ref, stamp, content_type, bytes)
+			VALUES ('AAAAAAAAAAAAAAAAAAAAAA', 'person', '8000000002', 'AQADtelegram', 'image/jpeg', '\xFFD8FF')`,
+	} {
+		if code := exec(t, conn, sql); code != "" {
+			t.Fatalf("%s: %s", sql, code)
+		}
+	}
+	// …а человек ставит свою: вставка ждёт соседа, а после его фиксации своя заменяет его фото.
+	type result struct {
+		key string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		key, err := strict.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: personRef,
+			Stamp: store.MediaOwn + "1", ContentType: "image/webp", Bytes: webp})
+		done <- result{key, err}
+	}()
+	waitsForLock(t, address)
+	if code := exec(t, conn, "COMMIT"); code != "" {
+		t.Fatalf("COMMIT: %s", code)
+	}
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("PutMedia не закончился за 20 с")
+	}
+	if got.err != nil {
+		t.Fatalf("PutMedia при умолчании REPEATABLE READ: %v", got.err)
+	}
+	if mark := current(t, s, store.MediaPerson, personRef)[personRef]; mark != (store.MediaMark{Key: got.key,
+		Stamp: store.MediaOwn + "1"}) {
+		t.Fatalf("действующая %+v; ждали свою с ключом %s", mark, got.key)
 	}
 }

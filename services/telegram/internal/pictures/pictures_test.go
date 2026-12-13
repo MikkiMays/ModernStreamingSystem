@@ -1053,7 +1053,7 @@ func TestPersonFetchInFlightLosesToErase(t *testing.T) {
 	}
 	r.later(PersonFresh + time.Hour)
 	release := r.held(anna)
-	if err := r.st.Erase(t.Context(), anna, bytes.Repeat([]byte{7}, 32), r.now()); err != nil {
+	if err := r.st.Erase(t.Context(), anna, bytes.Repeat([]byte{7}, 32), r.now); err != nil {
 		t.Fatalf("Erase: %v", err)
 	}
 	release()
@@ -1983,5 +1983,60 @@ func TestPruneRetiresOrphanEmoji(t *testing.T) {
 		if strings.Contains(log, secret) {
 			t.Errorf("в журнале %q:\n%s", secret, log)
 		}
+	}
+}
+
+func TestPersonSameStampAnswersCurrent(t *testing.T) {
+	// Ruling 24 (7): у человека в учёте фото Telegram, а отметки сверки нет (её запись не прошла) — вход ждёт добычу.
+	// Пока добыча стоит у Telegram, человек ставит свою картинку; Telegram отвечает тем же фото. Ждущий получает ключ
+	// своей картинки, а не фото, которое она заменила.
+	r := newRig(t)
+	ctx := t.Context()
+	r.person(anna)
+	r.tg.photo(t, anna, "AgADanna1", 1, 320)
+	ref := strconv.FormatInt(anna, 10)
+	telegramKey, err := r.st.PutMedia(ctx, store.Media{Kind: store.MediaPerson, Ref: ref,
+		Stamp: stampOf("AgADanna1", 320), ContentType: "image/jpeg", Bytes: picture(t, 320, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	r.tg.set(func(f *telegram) { f.gate = gate })
+	answer := make(chan string, 1)
+	go func() { answer <- r.svc.Person(ctx, anna) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		r.tg.mu.Lock()
+		asking := r.tg.asking
+		r.tg.mu.Unlock()
+		if asking == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("добыча не дошла до Telegram за 20 с")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	own, err := r.st.PutMedia(ctx, store.Media{Kind: store.MediaPerson, Ref: ref, Stamp: store.MediaOwn + "1",
+		ContentType: "image/png", Bytes: pngOf(t, 64, 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	r.tg.set(func(f *telegram) { f.gate = nil })
+	select {
+	case got := <-answer:
+		if got != own {
+			t.Fatalf("ждущий добычу получил %q; ждали свою %q (фото Telegram — %q)", got, own, telegramKey)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Person не ответил за 20 с")
+	}
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getUserProfilePhotos" {
+		t.Fatalf("то же фото: вызовы %s", got)
+	}
+	if mark := r.current(anna); mark.Key != own {
+		t.Fatalf("действующая %+v, ждали свою", mark)
 	}
 }

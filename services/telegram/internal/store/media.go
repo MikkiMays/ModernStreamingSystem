@@ -120,7 +120,9 @@ func (s *Store) PutMedia(ctx context.Context, m Media) (string, error) {
 	fresh := newMediaKey()
 	// yields — кладут фото Telegram человеку: перед своей картинкой оно уступает.
 	yields := m.Kind == MediaPerson && !strings.HasPrefix(m.Stamp, MediaOwn)
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	// Уровень — явно READ COMMITTED, что бы ни стояло умолчанием базы: повтор ниже опирается на то, что каждая команда
+	// видит закреплённое соседом до неё (при REPEATABLE READ вставка, уступившая соседу, — отказ 40001).
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if m.Kind == MediaPerson {
 			// Ref — номер человека: это проверил check.
 			person, _ := strconv.ParseInt(m.Ref, 10, 64)

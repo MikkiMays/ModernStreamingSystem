@@ -72,7 +72,8 @@ func (s *Service) Person(ctx context.Context, userID int64) string {
 //
 // Пока добыча шла, человек мог поставить свою картинку или удалить данные (шаг 5) — mark к её концу устарел. Учёт
 // держит это сам: снимается только картинка с отпечатком mark (DropMediaIf), фото Telegram поверх своей не ложится, а
-// человеку, которого больше нет, не кладётся вовсе (PutMedia) — и это не неудача добычи.
+// человеку, которого больше нет, не кладётся вовсе (PutMedia) — и это не неудача добычи. Добыча без записи (фото нет
+// или то же) отвечает ключом картинки, действующей к её концу, а не ключом из mark.
 func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.MediaMark) (string, error) {
 	var photos userPhotos
 	err := s.call(ctx, "getUserProfilePhotos", map[string]int64{"user_id": userID, "limit": 1}, &photos)
@@ -87,12 +88,8 @@ func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.Medi
 			}
 		}
 		s.checkedPerson(ctx, userID)
-		// Ключ — той, что действует теперь: обычно её нет, но своя, поставленная тем временем, осталась.
-		now, _, _, err := s.st.PersonPicture(ctx, userID)
-		if err != nil {
-			return "", err
-		}
-		return now.Key, nil
+		// Обычно действующей теперь нет, но своя, поставленная тем временем, осталась.
+		return s.currentPerson(ctx, userID)
 	}
 	size, _ := pickSize(photos.Photos[0], personSide)
 	if size.FileID == "" || size.FileUniqueID == "" {
@@ -100,7 +97,9 @@ func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.Medi
 	}
 	if size.FileUniqueID == mark.Stamp {
 		s.checkedPerson(ctx, userID)
-		return mark.Key, nil
+		// Фото то же, но mark мог устареть, пока добыча стояла у Telegram: своя, поставленная тем временем, его
+		// заменила, и ждущий добычу должен получить её ключ, а не заменённый.
+		return s.currentPerson(ctx, userID)
 	}
 	data, err := s.file(ctx, size.FileID, MaxPicture)
 	if err != nil {
@@ -119,6 +118,16 @@ func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.Medi
 	}
 	s.checkedPerson(ctx, userID)
 	return key, nil
+}
+
+// currentPerson — ключ картинки человека, действующей сейчас (пусто — её нет или человека нет в учёте): итог добычи,
+// которая в учёт ничего не положила, — mark к её концу мог устареть.
+func (s *Service) currentPerson(ctx context.Context, userID int64) (string, error) {
+	now, _, _, err := s.st.PersonPicture(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	return now.Key, nil
 }
 
 // checkedPerson отмечает фото человека сверенным сейчас. Не отметилось — в журнал: картинка уже в учёте, а следующий

@@ -71,18 +71,27 @@ func (s *Store) PruneRevocations(ctx context.Context, before time.Time) error {
 }
 
 // Erase — «Удалить мои данные»: одной транзакцией стирает картинки человека userID (и действующую, и заменённые —
-// прежние адреса больше ничего не отдают), записывает отзыв под ключом userKey с before = now и стирает самого
-// человека; каскад уносит его посещения и друзей в обе стороны. Его номер без имени остаётся в привязках и у бесед,
-// которые он добавил. Человека нет в учёте — отзыв всё равно записан.
+// прежние адреса больше ничего не отдают), записывает отзыв под ключом userKey с before = clock() (часы берутся прямо
+// перед транзакцией) и стирает самого человека; каскад уносит его посещения и друзей в обе стороны. Его номер без
+// имени остаётся в привязках и у бесед, которые он добавил.
+//
+// После фиксации отзыв пишется ещё раз — с clock() на этот миг: стирание могло ждать чужую запись (замки ниже) и
+// повторяться, а второе устройство тем временем — получить сессию позже первого отзыва. Выданное до фиксации
+// отозвано целиком; открывший Cord после неё — новый человек. Часы — службы (те же, что подписывают сессии), а не
+// базы. Сорвалась вторая запись — ошибка: данные стёрты, а повтор нажатия допишет отзыв (человека уже нет).
+//
+// Человека нет в учёте (второе нажатие, второе устройство) — только отзыв, без стирания: строки нет — нет и её замка,
+// и DELETE после него унёс бы человека, заведённого заново, пока шло это стирание, — а он уже новый.
 //
 // Первым замком — строка человека FOR UPDATE (правило — у withPerson): запись его картинки в полёте (PutMedia)
 // кончается до стирания и стирается вместе со всем, а начатая после — получает отказ: картинки без владельца не
 // остаётся. Транзакцию, которую Postgres снял из-за взаимной блокировки с соседом (чистка картинок, пара друзей на
 // пределе FriendsKeep), Erase повторяет до eraseTries раз.
-func (s *Store) Erase(ctx context.Context, userID int64, userKey []byte, now time.Time) error {
+func (s *Store) Erase(ctx context.Context, userID int64, userKey []byte, clock func() time.Time) error {
 	if err := checkRevocationKey(userKey); err != nil {
 		return err
 	}
+	now := clock()
 	var err error
 	for try := range eraseTries {
 		if try > 0 {
@@ -96,7 +105,11 @@ func (s *Store) Erase(ctx context.Context, userID int64, userKey []byte, now tim
 		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			var one int
 			err := tx.QueryRow(ctx, "SELECT 1 FROM people WHERE user_id = $1 FOR UPDATE", userID).Scan(&one)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, pgx.ErrNoRows) {
+				_, err := tx.Exec(ctx, revokeSQL, userKey, now)
+				return err
+			}
+			if err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, "DELETE FROM media WHERE kind = $1 AND ref = $2", MediaPerson,
@@ -116,6 +129,9 @@ func (s *Store) Erase(ctx context.Context, userID int64, userKey []byte, now tim
 	}
 	if err != nil {
 		return fmt.Errorf("стирание данных: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, revokeSQL, userKey, clock()); err != nil {
+		return fmt.Errorf("стирание данных: отзыв после стирания: %w", err)
 	}
 	return nil
 }
