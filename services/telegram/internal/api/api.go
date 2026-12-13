@@ -25,6 +25,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/presence"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 )
@@ -76,13 +77,15 @@ type Options struct {
 // отвечает TG_OFF. Doors — с именем бота (getMe), позже прочего: до тех пор дверь после создания встречи не правится
 // сразу — дверь беседы поправит её событие (places.Service.settle сверяет дверь с привязкой), а дверь темы поставит
 // первый вход; встреча не переименовывается при открытии места. Pictures — картинки из Telegram (шаг 4а); nil —
-// картинок нет: в ответах avatar, picture и emoji null, ядру поле не идёт.
+// картинок нет: в ответах avatar, picture и emoji null, ядру поле не идёт. Presence — кто сидит во встречах мест
+// (снимок ядра, шаг 5); nil — как ядро, что не ответило: вход друзей не записывает.
 type Backend struct {
 	Store    *store.Store
 	Core     *core.Client
 	Members  *webapp.Memberships
 	Doors    Doors
 	Pictures Pictures
+	Presence *presence.Cache
 }
 
 // Doors — двери мест и названия их встреч (places.Service): Refresh — текст двери по привязке места, у темы с встречей

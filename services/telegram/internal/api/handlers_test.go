@@ -29,6 +29,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/presence"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
@@ -1419,14 +1420,34 @@ func TestSessionOverBudgetIsRateLimit(t *testing.T) {
 }
 
 func TestNoSecretsInLog(t *testing.T) {
-	// Журнал — только действие, код отказа и номер места: ни initData, ни сессии, ни личности, ни пропуска, ни
-	// номеров людей, ни имён и названий.
+	// Журнал — только действие, код отказа и номер места: ни initData, ни сессии, ни личности и её хэша, ни пропуска,
+	// ни номеров людей и встреч, ни имён и названий.
 	w := newWorld(t)
+	w.withPresence()
 	raw := opened(annaUser, w.place.ID)
+	w.open(borisUser, w.place.ID)
 	token, _ := w.open(annaUser, w.place.ID)
 	w.request("app/places/current/meeting", token, `{"title":"Планёрка"}`, true)
 	w.request("app/enter", token, "{}", true)
 	w.request("app/place", token, "", true)
+	// Снимок сидящих (шаг 5): вход при Борисе пишет друзей; снимок не удался (отказ ядра с хэшем и встречей в
+	// тексте) или учёт друзей отказал — предупреждение без хэшей и номера встречи.
+	annaHash, borisHash := w.hashOf(adminID), w.hashOf(memberID)
+	w.core.respond(sitting([]string{borisHash}, []string{annaHash}))
+	w.request("app/enter", token, "{}", true)
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Path == presencePath {
+			return http.StatusBadRequest, `{"code":"INVALID_REQUEST","detail":"` + borisHash + " " + newRoomID + `"}`
+		}
+		return 0, ""
+	})
+	w.request("app/enter", token, "{}", true)
+	dbExec(t, w.address, `CREATE FUNCTION telegram.test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'отказ %', NEW.friend_id USING ERRCODE = '40P01'; END $$`)
+	dbExec(t, w.address, `CREATE TRIGGER test_refuse BEFORE INSERT ON telegram.friends
+		FOR EACH ROW EXECUTE FUNCTION telegram.test_refuse()`)
+	w.core.respond(sitting([]string{borisHash}, []string{annaHash}))
+	w.request("app/enter", token, "{}", true)
 	w.core.respond(func(coreCall) (int, string) {
 		return http.StatusConflict, `{"code":"ALREADY_IN_MEETING","detail":"Вы уже во встрече «Другая»","roomId":"` +
 			otherRoom + `","title":"Другая"}`
@@ -1466,6 +1487,9 @@ func TestNoSecretsInLog(t *testing.T) {
 		"сессия":          strings.TrimPrefix(token, "Session "),
 		"личность":        base64.RawURLEncoding.EncodeToString(identity),
 		"личность hex":    hex.EncodeToString(identity),
+		"хэш личности":    annaHash,
+		"хэш друга":       borisHash,
+		"номер друга":     strconv.FormatInt(memberID, 10),
 		"пропуск":         pass,
 		"номер человека":  strconv.FormatInt(adminID, 10),
 		"номер чужого":    strconv.FormatInt(strangerID, 10),
@@ -2362,5 +2386,290 @@ func TestSessionCarriesPlacePictures(t *testing.T) {
 	}
 	if asks := w.pictures.placeAsks(); len(asks) != 0 {
 		t.Fatalf("Pictures nil, а спросили %v", asks)
+	}
+}
+
+// presencePath — дверь ядра «кто сидит во встречах мест» (шаг 5).
+const presencePath = "/internal/telegram/presence"
+
+// withPresence — у API снимки ядра о сидящих (Backend.Presence) над тем же подменным ядром и по часам мира. Без него
+// (как в прочих тестах) Presence нет — вход друзей не записывает (Ruling 16).
+func (w *world) withPresence() {
+	w.t.Helper()
+	b := *w.api.backend.Load()
+	b.Presence = presence.New(b.Core, w.clock)
+	w.api.Attach(&b)
+}
+
+// hashOf — хэш личности человека: так его называет ядро в снимке сидящих.
+func (w *world) hashOf(user int64) string {
+	w.t.Helper()
+	_, identity, found, err := w.st.Identity(w.t.Context(), user)
+	if err != nil || !found {
+		w.t.Fatalf("личность %d: %v, найдена %v", user, err, found)
+	}
+	return store.IdentityHash(identity)
+}
+
+// crowd — n людей Telegram в учёте, с личностями (номера с 8100000000 по возрастанию): их номера и хэши.
+func (w *world) crowd(n int) ([]int64, []string) {
+	w.t.Helper()
+	ids, hashes := make([]int64, n), make([]string, n)
+	for i := range n {
+		ids[i] = 8100000000 + int64(i)
+		identity, err := w.st.EnsureIdentity(w.t.Context(), store.Person{UserID: ids[i], FirstName: "Гость"})
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		hashes[i] = store.IdentityHash(identity)
+	}
+	return ids, hashes
+}
+
+// sitting — подменное ядро: в каждой спрошенной встрече на связи seated, подключаются joining; прочие запросы — как
+// обычно.
+func sitting(seated, joining []string) func(c coreCall) (int, string) {
+	return func(c coreCall) (int, string) {
+		if c.Path != presencePath {
+			return 0, ""
+		}
+		rooms, _ := c.Body["rooms"].([]any)
+		answer := []map[string]any{}
+		for _, room := range rooms {
+			answer = append(answer, map[string]any{"roomId": room, "state": "live", "people": len(seated),
+				"seated": append([]string{}, seated...), "joining": append([]string{}, joining...)})
+		}
+		return http.StatusOK, mustJSON(answer)
+	}
+}
+
+// presenceAsks — тела запросов снимка среди calls (канонически).
+func presenceAsks(calls []coreCall) []string {
+	var asks []string
+	for _, c := range calls {
+		if c.Path == presencePath {
+			asks = append(asks, c.Method+" "+canonical(c.Raw))
+		}
+	}
+	return asks
+}
+
+// friendsOf — номера друзей человека по учёту, от свежих к давним.
+func (w *world) friendsOf(user int64) []int64 {
+	w.t.Helper()
+	friends, err := w.st.Friends(w.t.Context(), user, store.FriendsKeep)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ids := []int64{}
+	for _, f := range friends {
+		ids = append(ids, f.UserID)
+	}
+	return ids
+}
+
+func TestEnterRecordsCompany(t *testing.T) {
+	// Во встрече сидит Борис, подключается «Невидимка», входит Анна — после ответа ядра служба спрашивает свежий снимок
+	// встречи (ключом службы, без адреса человека) и пишет пары: Анна — Борис и Анна — «Невидимка», по две строки
+	// (spec §7.8: «Невидимка» друзей получает). Ответ ядра браузеру — как есть.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	w.withPresence()
+	w.open(borisUser, w.place.ID)
+	ghosts, ghostHashes := w.crowd(1)
+	if err := w.st.SetInvisible(t.Context(), ghosts[0], true); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := w.open(annaUser, w.place.ID)
+	w.core.take()
+	w.core.respond(sitting([]string{w.hashOf(memberID)}, []string{w.hashOf(adminID), ghostHashes[0]}))
+	a := w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusOK || a.raw != admission(roomID, "Планёрка") {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	if len(calls) != 2 || calls[0].Path != "/internal/telegram/rooms/"+roomID+"/enter" {
+		t.Fatalf("запросы к ядру: %+v, ждали вход и снимок", calls)
+	}
+	if got, want := presenceAsks(calls), []string{"POST " + `{"rooms":["` + roomID + `"]}`}; !slices.Equal(got, want) {
+		t.Fatalf("снимок: %v, ждали %v", got, want)
+	}
+	h := calls[1].Header
+	if h.Get("X-Service-Secret") != keys.Text(secret, keys.Service) || h.Get("X-Real-IP") != "" ||
+		h.Get("X-Internal-Secret") != "" {
+		t.Fatalf("заголовки снимка: %v — ждали ключ службы без адреса человека", h)
+	}
+	if got := w.friendsOf(adminID); !slices.Equal(got, []int64{memberID, ghosts[0]}) {
+		t.Fatalf("друзья Анны: %v, ждали Бориса и «Невидимку»", got)
+	}
+	if got := w.friendsOf(memberID); !slices.Equal(got, []int64{adminID}) {
+		t.Fatalf("друзья Бориса: %v, ждали Анну", got)
+	}
+	if got := w.friendsOf(ghosts[0]); !slices.Equal(got, []int64{adminID}) {
+		t.Fatalf("друзья «Невидимки»: %v, ждали Анну", got)
+	}
+}
+
+func TestEnterAloneRecordsNothing(t *testing.T) {
+	// Во встрече только сам вошедший — ядро спрошено, друзей нет. Сидит тот, кого нет в учёте (хэш стёртого, чужой
+	// хэш), — тоже никого.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	w.withPresence()
+	token, _ := w.open(annaUser, w.place.ID)
+	own := w.hashOf(adminID)
+	stranger := strings.Repeat("ab", 32)
+	for name, room := range map[string][2][]string{
+		"один, подключается": {nil, {own}},
+		"один, уже на связи": {{own}, {own}},
+		"с тем, кого нет":    {{stranger}, {own}},
+	} {
+		w.core.take()
+		w.core.respond(sitting(room[0], room[1]))
+		if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+			t.Fatalf("%s: вход %d %s", name, a.status, a.raw)
+		}
+		if asks := presenceAsks(w.core.take()); len(asks) != 1 {
+			t.Fatalf("%s: снимков %d, ждали 1", name, len(asks))
+		}
+		if got := w.friendsOf(adminID); len(got) != 0 {
+			t.Fatalf("%s: друзья %v", name, got)
+		}
+	}
+}
+
+func TestEnterIntoCrowdRecordsNothing(t *testing.T) {
+	// Больше 30 других (сидят и подключаются, вместе) — эфир, а не компания: друзей нет, хотя снимок спрошен. Ровно
+	// 30 — пары со всеми.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	w.withPresence()
+	token, _ := w.open(annaUser, w.place.ID)
+	own := w.hashOf(adminID)
+	ids, hashes := w.crowd(31)
+	for _, c := range []struct {
+		name            string
+		seated, joining []string
+		want            []int64
+	}{
+		{"31 сидят", hashes, []string{own}, []int64{}},
+		{"25 сидят, 6 подключаются", hashes[:25], append([]string{own}, hashes[25:]...), []int64{}},
+		{"30: 20 сидят, 10 подключаются", hashes[:20], append([]string{own}, hashes[20:30]...), ids[:30]},
+	} {
+		w.core.take()
+		w.core.respond(sitting(c.seated, c.joining))
+		if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK {
+			t.Fatalf("%s: вход %d %s", c.name, a.status, a.raw)
+		}
+		if asks := presenceAsks(w.core.take()); len(asks) != 1 {
+			t.Fatalf("%s: снимков %d, ждали 1", c.name, len(asks))
+		}
+		if got := w.friendsOf(adminID); !slices.Equal(got, c.want) {
+			t.Fatalf("%s: друзей %d, ждали %d", c.name, len(got), len(c.want))
+		}
+	}
+}
+
+func TestEnterSurvivesPresenceFailure(t *testing.T) {
+	// Снимка нет — ядро на presence ответило 500, ещё без этой двери (404 без кода — образ до шага 5) или Presence у
+	// API нет вовсе (Ruling 16): вход — 200 с ответом ядра, друзей нет, в журнале — предупреждение без хэшей.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	w.open(borisUser, w.place.ID)
+	token, _ := w.open(annaUser, w.place.ID)
+	boris := w.hashOf(memberID)
+
+	// Presence нет — ядро о снимке не спрошено.
+	w.core.take()
+	w.core.respond(sitting([]string{boris}, nil))
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusOK ||
+		a.raw != admission(roomID, "Планёрка") {
+		t.Fatalf("без Presence: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 1 || len(presenceAsks(calls)) != 0 {
+		t.Fatalf("без Presence: запросы к ядру %+v, ждали только вход", calls)
+	}
+
+	w.withPresence()
+	for name, refusal := range map[string][2]any{
+		"500":          {http.StatusInternalServerError, `{"code":"","detail":"` + boris + `"}`},
+		"404 без кода": {http.StatusNotFound, `{"status":404,"detail":"Not Found"}`},
+	} {
+		w.core.take()
+		w.core.respond(func(c coreCall) (int, string) {
+			if c.Path == presencePath {
+				return refusal[0].(int), refusal[1].(string)
+			}
+			return 0, ""
+		})
+		quiet := w.log.String()
+		a := w.request("app/enter", token, "{}", true)
+		if a.status != http.StatusOK || a.raw != admission(roomID, "Планёрка") {
+			t.Fatalf("%s: вход %d %s", name, a.status, a.raw)
+		}
+		if asks := presenceAsks(w.core.take()); len(asks) != 1 {
+			t.Fatalf("%s: снимков %d, ждали 1", name, len(asks))
+		}
+		if got := w.friendsOf(adminID); len(got) != 0 {
+			t.Fatalf("%s: друзья %v", name, got)
+		}
+		journal := strings.TrimPrefix(w.log.String(), quiet)
+		if !strings.Contains(journal, `"level":"WARN"`) || !strings.Contains(journal, "друзья не записаны") {
+			t.Fatalf("%s: в журнале нет предупреждения: %s", name, journal)
+		}
+		if strings.Contains(journal, boris) || strings.Contains(journal, roomID) {
+			t.Fatalf("%s: в журнале хэш или номер встречи: %s", name, journal)
+		}
+	}
+}
+
+func TestEnterSurvivesFriendsFailure(t *testing.T) {
+	// Ruling 23: запись друзей сорвалась (взаимная блокировка на пределе FriendsKeep — здесь её изображает триггер с
+	// кодом 40P01) — вход 200, друзей нет, в журнале — предупреждение с кодом ошибки базы и без хэшей.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	w.withPresence()
+	w.open(borisUser, w.place.ID)
+	token, _ := w.open(annaUser, w.place.ID)
+	boris, anna := w.hashOf(memberID), w.hashOf(adminID)
+	dbExec(t, w.address, `CREATE FUNCTION telegram.test_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END $$`)
+	dbExec(t, w.address, `CREATE TRIGGER test_deadlock BEFORE INSERT ON telegram.friends
+		FOR EACH ROW EXECUTE FUNCTION telegram.test_deadlock()`)
+	w.core.respond(sitting([]string{boris}, []string{anna}))
+	quiet := w.log.String()
+	a := w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusOK || a.raw != admission(roomID, "Планёрка") {
+		t.Fatalf("вход: %d %s", a.status, a.raw)
+	}
+	if got := w.friendsOf(adminID); len(got) != 0 {
+		t.Fatalf("друзья %v", got)
+	}
+	journal := strings.TrimPrefix(w.log.String(), quiet)
+	if !strings.Contains(journal, `"level":"WARN"`) || !strings.Contains(journal, "40P01") {
+		t.Fatalf("в журнале нет предупреждения с кодом: %s", journal)
+	}
+	if strings.Contains(journal, boris) || strings.Contains(journal, anna) {
+		t.Fatalf("в журнале хэш: %s", journal)
+	}
+}
+
+func TestCreateRecordsNothing(t *testing.T) {
+	// Ruling 19: в только что созданной встрече никого нет — создание снимок не спрашивает и друзей не пишет, даже
+	// если ядро назвало бы кого-то сидящим.
+	w := newWorld(t)
+	w.withPresence()
+	w.open(borisUser, w.place.ID)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.core.take()
+	w.core.respond(sitting([]string{w.hashOf(memberID)}, []string{w.hashOf(adminID)}))
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("создание: %d %s", a.status, a.raw)
+	}
+	if asks := presenceAsks(w.core.take()); len(asks) != 0 {
+		t.Fatalf("создание спросило снимок: %v", asks)
+	}
+	if got := w.friendsOf(adminID); len(got) != 0 {
+		t.Fatalf("друзья создателя: %v", got)
 	}
 }

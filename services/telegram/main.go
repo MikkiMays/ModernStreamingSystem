@@ -34,6 +34,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/pictures"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/presence"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/router"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
@@ -170,7 +171,9 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Run чистит заменённые и держит фоновые добычи до остановки службы.
 	pics := pictures.New(api, s, time.Now, slog.Default())
 	background.Go(func() { pics.Run(ctx) })
-	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics}
+	// Кто сидит во встречах мест — снимок ядра с короткой памятью: хаб и вход (друзья). Он же у API с дверями ниже.
+	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics,
+		Presence: presence.New(kernel, time.Now)}
 	app.Attach(&backend)
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })

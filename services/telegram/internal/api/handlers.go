@@ -21,9 +21,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
@@ -44,6 +47,9 @@ const (
 	retitleWork = 10 * time.Second
 	// fallbackName — если имени нет (имя Telegram из одних пробелов): ядро пустых не принимает.
 	fallbackName = "Telegram"
+	// friendsCrowd — во встрече, где кроме вошедшего сидят и входят больше стольких людей Telegram, друзей вход не
+	// заводит: это эфир, а не компания, и один вход не пишет сотни строк.
+	friendsCrowd = 30
 )
 
 // refuseInvalid — тело запроса не разобрано: тот же код и фраза, что у ядра (`ApiErrors.java`), — веб его уже знает.
@@ -260,6 +266,9 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 //
 // У места темы двери нет и она не потеряна (встречу создали до шага 3.1, или дверь не встала при создании) — после
 // входа её ставит в тему Doors.Refresh (место он перечитывает сам: дверь, что встала тем временем, второй не будет).
+//
+// Вошедший — в друзья к тем, кто во встрече сидит или входит (company, шаг 5): после ответа ядра, до ответа
+// человеку; сбой — только в журнал, войти он не мешает.
 func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "enter"
 	address, ok := a.address(w, r, action, s.PlaceID)
@@ -337,6 +346,7 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 		a.coreRefused(w, action, place.ID, err)
 		return
 	}
+	a.company(work, b, action, place.ID, s.UserID, identity, binding.RoomID)
 	if place.ThreadID != 0 && place.DoorMessageID == 0 && !place.DoorLost {
 		a.refreshDoor(work, b, action, place.ID)
 	}
@@ -360,6 +370,9 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 // записалась (база): встреча без места не висит закреплённой навсегда. Удалит её уборка ядра не сразу, как пустую, а
 // через 7 суток после последнего входа: в неё входили личностью, и её держит строка room_identities
 // (`RoomRepository.saved`). У темы без двери дверь встаёт здесь же (refreshDoor).
+//
+// Друзей создание не записывает и снимок встречи не спрашивает (Ruling 19): в только что созданной встрече никого,
+// кроме создателя, нет — пары с ним запишут входы тех, кто придёт.
 func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "create"
 	address, ok := a.address(w, r, action, s.PlaceID)
@@ -481,6 +494,71 @@ func (a *API) address(w http.ResponseWriter, r *http.Request, action, place stri
 		return "", false
 	}
 	return address, true
+}
+
+// company — вошедший через службу человек userID (личность identity) пересёкся во встрече roomID с каждым, кто в ней
+// сидит или входит: свежий снимок ядра (Presence.Fresh — мимо памяти, и снимок запоминается: хаб видит встречу
+// идущей сразу), хэши без своего, люди учёта по ним (PeopleByHash, «Невидимки» тоже: друзей они получают) — пары в
+// друзья (Store.Met, по две строки). Отдельной истории «кто с кем сидел» нет: из двоих, кто пересёкся, второй входил
+// при сидящем первом. Больше friendsCrowd других — ничего.
+//
+// Снимка нет (Presence nil — как ядро, что не ответило, Ruling 16; ядро не ответило или отказало), учёт не ответил,
+// запись сорвалась (взаимная блокировка на пределе store.FriendsKeep) — предупреждение в журнал и дальше: войти это
+// не мешает. В журнале — действие, номер места и причина: ни хэшей, ни номеров людей и встречи (у ошибки базы — только
+// её код).
+func (a *API) company(ctx context.Context, b *Backend, action, place string, userID int64, identity []byte,
+	roomID string) {
+	if b.Presence == nil {
+		return
+	}
+	room, err := b.Presence.Fresh(ctx, roomID)
+	if err != nil {
+		a.log.Warn("Mini App: друзья не записаны", "action", action, "place", place, "reason", "снимок встречи",
+			"error", err.Error())
+		return
+	}
+	own := store.IdentityHash(identity)
+	seen := map[string]bool{own: true}
+	var others []string
+	for _, hash := range slices.Concat(room.Seated, room.Joining) {
+		if seen[hash] {
+			continue
+		}
+		seen[hash] = true
+		if others = append(others, hash); len(others) > friendsCrowd {
+			return
+		}
+	}
+	if len(others) == 0 {
+		return
+	}
+	people, err := b.Store.PeopleByHash(ctx, others)
+	if err != nil {
+		a.log.Warn("Mini App: друзья не записаны", "action", action, "place", place, "reason", "люди по хэшу",
+			"error", storeFailure(err))
+		return
+	}
+	met := make([]int64, 0, len(people))
+	for _, person := range people {
+		met = append(met, person.UserID)
+	}
+	if len(met) == 0 {
+		return
+	}
+	if err := b.Store.Met(ctx, userID, met); err != nil {
+		a.log.Warn("Mini App: друзья не записаны", "action", action, "place", place, "reason", "запись друзей",
+			"error", storeFailure(err))
+	}
+}
+
+// storeFailure — ошибка учёта для журнала без данных: у ошибки Postgres — только её код (SQLSTATE: 40P01 — взаимная
+// блокировка), а не текст (в нём бывают значения строк); прочие (сеть, срок) — текстом.
+func storeFailure(err error) string {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return "SQLSTATE " + pg.Code
+	}
+	return err.Error()
 }
 
 // avatar — адрес аватарки человека userID со своего домена (MediaPath) или пусто: картинок нет (Pictures nil) или
