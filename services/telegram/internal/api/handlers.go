@@ -1,7 +1,7 @@
 package api
 
 // Обработчики Mini App (шаг 3): сессия по двери беседы, вход во встречу места, создание встречи админом; обновление
-// места по сессии (шаг 3.1).
+// места по сессии (шаг 3.1); сессия хаба — Mini App открыт не дверью — и вход в место из хаба (шаг 5).
 //
 // Порядок проверок у каждого — от дешёвых к дорогим: адрес человека от шлюза (вход и создание идут в ядро от имени
 // человека), предел частоты на человека — до тела (медленное тело за пределом не читается, SEC-004) и до членства
@@ -50,6 +50,12 @@ const (
 	// friendsCrowd — во встрече, где кроме вошедшего сидят и входят больше стольких людей Telegram, друзей вход не
 	// заводит: это эфир, а не компания, и один вход не пишет сотни строк.
 	friendsCrowd = 30
+	// visitsWork — срок стирания посещений человека в беседе, откуда он ушёл (dropVisits): оно доводится до конца,
+	// даже если Mini App закрыли, но не дольше.
+	visitsWork = 5 * time.Second
+	// visitsPersonKey — внешний ключ посещения на человека (`0007_visits.sql`): его нарушение (23503) значит, что
+	// человека стёрли, пока шёл запрос (erasedMeanwhile).
+	visitsPersonKey = "visits_user_id_fkey"
 )
 
 // refuseInvalid — тело запроса не разобрано: тот же код и фраза, что у ядра (`ApiErrors.java`), — веб его уже знает.
@@ -58,14 +64,19 @@ var refuseInvalid = Refusal{http.StatusBadRequest, "INVALID_REQUEST", "Пров�
 // uuidText — номер встречи в виде UUID (так его принимает ядро в `leave`).
 var uuidText = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+// placeText — номер места, как его выдаёт учёт и несёт ссылка двери: `p` и 22 знака base64url.
+var placeText = regexp.MustCompile(`^p[A-Za-z0-9_-]{22}$`)
+
 // sessionAnswer — ответ `app/session` и `app/place`. Без места (Mini App открыт не дверью) place, role и meeting —
-// null.
+// null, а hub говорит, открыт ли человеку хаб (hubOpen): нет — Mini App покажет «Откройте Cord из беседы». У ответа с
+// местом поля hub нет вовсе.
 type sessionAnswer struct {
 	Session string         `json:"session"`
 	User    personAnswer   `json:"user"`
 	Place   *placeAnswer   `json:"place"`
 	Role    *webapp.Role   `json:"role"`
 	Meeting *meetingAnswer `json:"meeting"`
+	Hub     *bool          `json:"hub,omitempty"`
 }
 
 // personAnswer — человек: имя во встрече, язык Telegram и адрес аватарки со своего домена (MediaPath; null —
@@ -128,9 +139,12 @@ type admitted struct {
 // session — `POST app/session`: человек открыл Mini App. Дверью места — место и его беседа (в учёте, живые), членство,
 // личность человека (заводится при первом входе; имя, @username и язык — последние из Telegram), его аватарка
 // (Pictures: впервые — ожидание не дольше pictures.FirstWait), посещение места, встреча места и сессия к человеку и
-// месту. Не дверью (из лички, меню бота) — сессия только к человеку, без места, без аватарки и без записи человека в
-// учёт: Mini App покажет «Откройте Cord из беседы». Сессия выдана сейчас: продления (app/place) считают потолок от
-// этого момента.
+// месту. Сессия выдана сейчас: продления (app/place) считают потолок от этого момента.
+//
+// Не дверью (из лички, меню бота) — сессия только к человеку, без места; членство не спрашивается, посещений нет.
+// Хаб человеку открыт (hubOpen) — он записывается в учёт с личностью, как у двери (имя, @username и язык — из
+// initData), и ответ несёт его аватарку и `hub: true`. Закрыт — `hub: false` без записи в учёт и без аватарки: до
+// запуска посторонний не заводит профиль и не добывает картинку, Mini App покажет ему «Откройте Cord из беседы».
 func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data webapp.InitData) {
 	const action = "session"
 	user := data.User
@@ -141,13 +155,28 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 		Language: user.LanguageCode}}
 	issued := a.now()
 	s := webapp.Session{UserID: user.ID, Exp: issued.Add(webapp.SessionTTL), Origin: issued}
+	person := store.Person{UserID: user.ID, FirstName: user.FirstName, LastName: user.LastName,
+		Username: user.Username, LanguageCode: user.LanguageCode}
+	ctx := r.Context()
 	if data.StartParam == "" {
+		open, err := a.hubOpen(ctx, b, user.ID)
+		if err != nil {
+			a.failed(w, action, "", err)
+			return
+		}
+		if open {
+			if _, err := b.Store.EnsureIdentity(ctx, person); err != nil {
+				a.failed(w, action, "", err)
+				return
+			}
+			answer.User.Avatar = optional(avatar(ctx, b, user.ID))
+		}
+		answer.Hub = &open
 		answer.Session = webapp.Sign(a.sessionKey, s)
 		a.log.Info("Mini App", "action", action, "place", "")
 		writeJSON(w, http.StatusOK, answer)
 		return
 	}
-	ctx := r.Context()
 	place, chat, ok := a.placeOf(w, ctx, b, action, data.StartParam)
 	if !ok {
 		return
@@ -156,26 +185,54 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 	if !ok {
 		return
 	}
-	_, err := b.Store.EnsureIdentity(ctx, store.Person{UserID: user.ID, FirstName: user.FirstName,
-		LastName: user.LastName, Username: user.Username, LanguageCode: user.LanguageCode})
-	if err != nil {
+	if _, err := b.Store.EnsureIdentity(ctx, person); err != nil {
 		a.failed(w, action, place.ID, err)
 		return
 	}
 	answer.User.Avatar = optional(avatar(ctx, b, user.ID))
 	s.PlaceID = place.ID
-	a.answerAt(w, ctx, b, action, answer, s, place, chat, role)
+	a.answerAt(w, ctx, b, action, answer, s, place, chat, role, refuseInitData)
 }
 
-// reopen — `POST app/place` (сессия): Mini App обновляет экран места без initData — он живёт час, а Mini App бывает
-// открыт полдня («Проверить снова», «Обновить», «Вернуться во встречу»). Ответ — как у app/session, с продлённой
-// сессией: ещё 12 ч от сейчас, но не дальше 7 суток от выдачи по initData (webapp.Renewed). Человек — из учёта (имя и
-// язык — последние из Telegram; аватарка — Pictures, у места); его нет — стёрт или Mini App дверью ещё не открывал:
+// hubOpen — открыт ли человеку хаб: по настройкам (Options.Hub: до запуска — проверяющим) или он уже в учёте с
+// личностью — открывал Cord дверью беседы. Остальным до запуска — прежний экран «Откройте Cord из беседы». Цена —
+// участник беседы проверяющих, ни разу не нажавший дверь, хаба не увидит, пока не нажмёт.
+func (a *API) hubOpen(ctx context.Context, b *Backend, userID int64) (bool, error) {
+	if a.hub != nil && a.hub(userID) {
+		return true, nil
+	}
+	_, _, known, err := b.Store.Identity(ctx, userID)
+	return known, err
+}
+
+// reopen — `POST app/place` (сессия) `{place?}`: Mini App обновляет экран места без initData — он живёт час, а Mini
+// App бывает открыт полдня («Проверить снова», «Обновить», «Вернуться во встречу»). Ответ — как у app/session, с
+// продлённой сессией: ещё 12 ч от сейчас, но не дальше 7 суток от выдачи по initData (webapp.Renewed). Человек — из
+// учёта (имя и язык — последние из Telegram; аватарка — Pictures); его нет — стёрт или Cord ещё не открывал:
 // TG_SESSION, Mini App переспросит по initData. Членство — из кэша, как у входа, и проверяется при каждом продлении.
-// Сессия без места продлевается без места и без аватарки.
+//
+// Тело необязательно. С местом (`place` — номер места; не по образцу — INVALID_REQUEST) — вход в место из хаба:
+// сессия перевыпускается на это место (человек и время выдачи прежние, срок — как у продления), и дальше всё как у
+// двери — место и беседа, членство, посещение, встреча места. Номер места — тот же, что в ссылке двери, а сессия
+// доказывает человека не хуже initData; цена — сессия, выданная дверью одной беседы, открывает место другой беседы
+// человека (членство проверяется всё равно). Присланная сессия при этом остаётся какой была: Mini App держит две —
+// хаба и места.
+//
+// Без места в теле сессия продлевается к своему месту. Сессия без места (хаб) продлевается без места, без спроса
+// членства и без посещения — так Mini App тихо продлевает сессию хаба; ответ — с аватаркой и `hub: true`: продлить её
+// может только человек с личностью, а ему хаб открыт (hubOpen).
+//
+// Предел сессий — до чтения тела (SEC-004).
 func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "place"
 	if !a.within(w, a.sessions, personKey(s.UserID), action, s.PlaceID) {
+		return
+	}
+	var body struct {
+		Place *string `json:"place"`
+	}
+	if !decodeBody(r, &body) || (body.Place != nil && !placeText.MatchString(*body.Place)) {
+		a.refusedAt(w, action, s.PlaceID, refuseInvalid, "тело не разобрано")
 		return
 	}
 	ctx := r.Context()
@@ -191,7 +248,13 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 	answer := sessionAnswer{User: personAnswer{Name: participantName(person.FirstName, person.LastName),
 		Language: person.LanguageCode}}
 	s = webapp.Renewed(s, a.now())
+	if body.Place != nil {
+		s.PlaceID = *body.Place
+	}
 	if s.PlaceID == "" {
+		answer.User.Avatar = optional(avatar(ctx, b, s.UserID))
+		open := true
+		answer.Hub = &open
 		answer.Session = webapp.Sign(a.sessionKey, s)
 		a.log.Info("Mini App", "action", action, "place", "")
 		writeJSON(w, http.StatusOK, answer)
@@ -206,7 +269,7 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 		return
 	}
 	answer.User.Avatar = optional(avatar(ctx, b, s.UserID))
-	a.answerAt(w, ctx, b, action, answer, s, place, chat, role)
+	a.answerAt(w, ctx, b, action, answer, s, place, chat, role, refuseSession)
 }
 
 // answerAt — ответ сессии у места: посещение (для хаба), встреча места, место (с картинкой беседы и эмодзи темы —
@@ -214,12 +277,21 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 // картинок: без отпечатка фото — сверкой ChatOpened) и роль, сессия s (к этому месту). Посещение не записалось —
 // только в журнал: войти человеку это не мешает.
 //
+// Кроме одного случая: посещению не на кого сослаться (erasedMeanwhile) — человека стёрли («Удалить мои данные» на
+// другом устройстве), пока шёл этот запрос: проверка отзыва и личность были ещё до стирания. Сессии стёртому нет —
+// отказ erased: тот же, каким обёртка ответила бы на его отозванное доказательство (TG_INIT_DATA у app/session,
+// TG_SESSION у app/place), — и это не сбой базы.
+//
 // Встреча называется как тема или беседа (places.Title) — всегда, и в ответе тоже. Привязка названа иначе (беседу
 // переименовали, пока ядро не отвечало, или встречу создали до шага 4а со своим названием) — встреча переименовывается
 // тут же (Doors.Retitle); не вышло — только в журнал, название догонит следующее открытие.
 func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, action string, answer sessionAnswer,
-	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role) {
-	if err := b.Store.Visit(ctx, s.UserID, place.ID); err != nil {
+	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role, erased Refusal) {
+	switch err := b.Store.Visit(ctx, s.UserID, place.ID); {
+	case erasedMeanwhile(err):
+		a.refusedAt(w, action, place.ID, erased, "человек стёрт, пока шёл запрос")
+		return
+	case err != nil:
 		a.log.Warn("Mini App: посещение не записано", "action", action, "place", place.ID, "error", err.Error())
 	}
 	binding, bound, err := b.Store.ActiveBinding(ctx, place.ID)
@@ -551,6 +623,13 @@ func (a *API) company(ctx context.Context, b *Backend, action, place string, use
 	}
 }
 
+// erasedMeanwhile — запись посещения сослалась на человека, которого в учёте уже нет: Postgres отказал по внешнему
+// ключу посещения на человека (23503). Отказ по другому ключу (места не стираются) или иной сбой — не об этом.
+func erasedMeanwhile(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23503" && pg.ConstraintName == visitsPersonKey
+}
+
 // storeFailure — ошибка учёта для журнала без данных: у ошибки Postgres — только её код (SQLSTATE: 40P01 — взаимная
 // блокировка), а не текст (в нём бывают значения строк); прочие (сеть, срок) — текстом.
 func storeFailure(err error) string {
@@ -616,46 +695,126 @@ func (a *API) placeOf(w http.ResponseWriter, ctx context.Context, b *Backend, ac
 	return place, chat, true
 }
 
-// roleIn — роль человека в беседе места chat: участник или админ. Не участник — TG_NOT_MEMBER (без названий беседы и
-// встречи); бота в беседе нет — TG_PLACE_GONE; Telegram не ответил — TG_OFF. Спросить Telegram сейчас нельзя
-// (webapp.BusyError: бюджет спросов исчерпан или Telegram велел подождать, SEC-007) — TG_RATE_LIMIT с Retry-After не
-// меньше секунды: человек повторит.
+// standing — что известно о человеке в беседе после спроса членства (memberOf).
+type standing int
+
+const (
+	// standingMember — участник или админ беседы: роль — в membership.Role.
+	standingMember standing = iota
+	// standingNotMember — Telegram ответил «никто», и бот в беседе админ: ответу можно верить.
+	standingNotMember
+	// standingBotNotAdmin — бот в беседе не админ, а Telegram ответил «никто» или отказал о беседе: участников он
+	// боту может не показывать, о человеке это ничего не говорит.
+	standingBotNotAdmin
+	// standingChatGone — Telegram отказал о беседе при боте-админе: бота в ней нет или беседы под этим номером нет.
+	standingChatGone
+	// standingBusy — спросить Telegram сейчас нельзя: повтор через membership.RetryAfter.
+	standingBusy
+	// standingFailed — Telegram не ответил по существу: ошибка — в membership.Err.
+	standingFailed
+)
+
+// membership — разобранный ответ о членстве человека в беседе: вид (Standing) и то, что к нему относится — роль
+// (standingMember), отказал ли Telegram о беседе, а не ответил «никто» (ChatRefused у standingBotNotAdmin: живая
+// проверка бота без прав должна узнать, чем он отвечает), пауза (standingBusy) и ошибка (standingFailed).
+type membership struct {
+	Standing    standing
+	Role        webapp.Role
+	ChatRefused bool
+	RetryAfter  time.Duration
+	Err         error
+}
+
+// standingOf — разбор ответа Members.Check (роль и ошибка) при положении бота в беседе по учёту botStatus.
 //
-// Бот в беседе не админ (по учёту: bot_status не `administrator`, в том числе неизвестно) — Telegram может не
-// показывать ему участников (скрытые участники), и «никто» или отказ о беседе — TG_BOT_NOT_ADMIN («сделайте Cord
-// администратором»). Решает положение бота из учёта, а не текст Telegram: какими словами getChatMember отвечает при
-// скрытых участниках, неизвестно до живой проверки. Цена — посторонний с пересланной дверью такой беседы видит
-// «сделайте Cord администратором» вместо «только для участников» (названий это не раскрывает), а бота, удалённого
-// раньше, чем дошло событие, — тот же экран вместо «Cord больше нет в беседе».
-func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, action string, place store.Place,
-	chat store.Chat, userID int64, fresh bool) (webapp.Role, bool) {
-	role, err := b.Members.Check(ctx, chat.ID, userID, fresh)
-	unseen := errors.Is(err, webapp.ErrPlaceGone) || (err == nil && role == webapp.RoleNone)
+// Бот в беседе не админ (bot_status не `administrator`, в том числе неизвестно) — Telegram может не показывать ему
+// участников (скрытые участники), и «никто» или отказ о беседе — standingBotNotAdmin. Решает положение бота из учёта,
+// а не текст Telegram: какими словами getChatMember отвечает при скрытых участниках, неизвестно до живой проверки.
+// Цена — посторонний с пересланной дверью такой беседы видит «сделайте Cord администратором» вместо «только для
+// участников» (названий это не раскрывает), а бота, удалённого раньше, чем дошло событие, — тот же экран вместо «Cord
+// больше нет в беседе». «Спросить нельзя» (webapp.BusyError: бюджет спросов исчерпан или Telegram велел подождать,
+// SEC-007) — раньше прочего: о человеке и беседе оно ничего не говорит и при боте-неадмине.
+func standingOf(role webapp.Role, err error, botStatus string) membership {
+	gone := errors.Is(err, webapp.ErrPlaceGone)
+	unseen := gone || (err == nil && role == webapp.RoleNone)
 	var busy webapp.BusyError
 	switch {
 	case errors.As(err, &busy):
+		return membership{Standing: standingBusy, RetryAfter: busy.RetryAfter}
+	case unseen && botStatus != "administrator":
+		return membership{Standing: standingBotNotAdmin, ChatRefused: gone}
+	case gone:
+		return membership{Standing: standingChatGone}
+	case err != nil:
+		return membership{Standing: standingFailed, Err: err}
+	case role == webapp.RoleNone:
+		return membership{Standing: standingNotMember}
+	default:
+		return membership{Standing: standingMember, Role: role}
+	}
+}
+
+// memberOf — членство человека userID в беседе chat (Members.Check; fresh — мимо кэша), разобранное standingOf, без
+// ответа человеку: его пишет вызвавший — дверь (roleIn) своим отказом, хаб — своим списком.
+//
+// Одно правило на всех, кто спрашивает: «не участник» при боте-админе (standingNotMember) — посещения человека в
+// местах этой беседы стираются (dropVisits), беседа пропадает из его хаба при первом же отказе Telegram (Review
+// Focus 1). «Никто» из кэша не отвечается, так что это всегда свежий ответ Telegram. Прочие отказы посещений не
+// трогают: о человеке они ничего не говорят. action и place — для журнала.
+func (a *API) memberOf(ctx context.Context, b *Backend, action, place string, chat store.Chat, userID int64,
+	fresh bool) membership {
+	role, err := b.Members.Check(ctx, chat.ID, userID, fresh)
+	m := standingOf(role, err, chat.BotStatus)
+	if m.Standing == standingNotMember {
+		a.dropVisits(ctx, b, action, place, userID, chat.ID)
+	}
+	return m
+}
+
+// dropVisits стирает посещения человека в местах беседы chatID: он в ней больше не участник. Стирание доводится до
+// конца, даже если Mini App уже закрыли (не дольше visitsWork). Сбой — только в журнал (у ошибки базы — её код):
+// отказ человеку от этого не меняется, а посещения сотрёт следующий отказ Telegram.
+func (a *API) dropVisits(ctx context.Context, b *Backend, action, place string, userID, chatID int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), visitsWork)
+	defer cancel()
+	if err := b.Store.DropChatVisits(ctx, userID, chatID); err != nil {
+		a.log.Warn("Mini App: посещения беседы не стёрты", "action", action, "place", place,
+			"error", storeFailure(err))
+	}
+}
+
+// roleIn — роль человека в беседе места chat: участник или админ. Членство разбирает memberOf (он же стирает
+// посещения не участника); здесь — ответ двери на каждый вид отказа: не участник — TG_NOT_MEMBER (без названий
+// беседы и встречи); бот в беседе не админ — TG_BOT_NOT_ADMIN («сделайте Cord администратором»); бота в беседе нет —
+// TG_PLACE_GONE; Telegram не ответил — TG_OFF; спросить Telegram сейчас нельзя — TG_RATE_LIMIT с Retry-After не
+// меньше секунды: человек повторит.
+func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, action string, place store.Place,
+	chat store.Chat, userID int64, fresh bool) (webapp.Role, bool) {
+	m := a.memberOf(ctx, b, action, place.ID, chat, userID, fresh)
+	switch m.Standing {
+	case standingMember:
+		return m.Role, true
+	case standingBusy:
 		a.log.Info("Mini App: отказ", "action", action, "code", refuseRateLimit.Code, "place", place.ID,
 			"reason", "getChatMember: бюджет спросов исчерпан или Telegram велел подождать",
-			"retry_after", busy.RetryAfter.String())
-		refuse(w, refuseRateLimit, max(busy.RetryAfter, time.Second))
-	case unseen && chat.BotStatus != "administrator":
+			"retry_after", m.RetryAfter.String())
+		refuse(w, refuseRateLimit, max(m.RetryAfter, time.Second))
+	case standingBotNotAdmin:
 		// Причина различает ответ Telegram: живая проверка бота без прав (скрытые участники) должна узнать, чем он
 		// отвечает — «никто» или отказом о беседе.
 		reason := "бот не админ беседы: Telegram ответил «никто»"
-		if errors.Is(err, webapp.ErrPlaceGone) {
+		if m.ChatRefused {
 			reason = "бот не админ беседы: Telegram отказал о беседе"
 		}
 		a.refusedAt(w, action, place.ID, refuseBotNotAdmin, reason)
-	case errors.Is(err, webapp.ErrPlaceGone):
+	case standingChatGone:
 		a.refusedAt(w, action, place.ID, refusePlaceGone, "Telegram: бота в беседе нет")
-	case err != nil:
-		a.log.Warn("Mini App: Telegram не ответил о членстве", "action", action, "place", place.ID,
-			"error", err.Error())
-		refuse(w, refuseOff, 0)
-	case role == webapp.RoleNone:
+	case standingNotMember:
 		a.refusedAt(w, action, place.ID, refuseNotMember, "не участник беседы")
 	default:
-		return role, true
+		a.log.Warn("Mini App: Telegram не ответил о членстве", "action", action, "place", place.ID,
+			"error", m.Err.Error())
+		refuse(w, refuseOff, 0)
 	}
 	return webapp.RoleNone, false
 }

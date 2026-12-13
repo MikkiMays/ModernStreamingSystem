@@ -31,6 +31,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/gate"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/pictures"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
@@ -398,10 +399,12 @@ type health struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// miniApp — API Mini App службы (`internal/api`): токен бота проверяет initData, INTERNAL_SECRET — адрес от шлюза и
-// подпись сессий.
+// miniApp — API Mini App службы (`internal/api`): токен бота проверяет initData, INTERNAL_SECRET — адрес от шлюза,
+// подпись сессий и ключ их отзыва. Хаб по настройкам открыт тем же, кому открыт бот (gate.Allowed): до запуска —
+// проверяющим, после — всем.
 func miniApp(cfg config.Config) *httpapi.API {
-	return httpapi.New(httpapi.Options{BotToken: cfg.Token, InternalSecret: cfg.InternalSecret, Log: slog.Default()})
+	return httpapi.New(httpapi.Options{BotToken: cfg.Token, InternalSecret: cfg.InternalSecret, Log: slog.Default(),
+		Hub: func(userID int64) bool { return gate.Allowed(cfg, userID) }})
 }
 
 // handler — `/health`, `/metrics` и API Mini App app (`/api/v1/telegram/*`). down называет, почему служба не готова;

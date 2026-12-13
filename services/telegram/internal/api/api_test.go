@@ -14,6 +14,8 @@ import (
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp/webapptest"
 )
@@ -29,8 +31,8 @@ const vector2022 = "query_id=AAHdF6IQAAAAAN0XohDhrOrc&user=%7B%22id%22%3A2790583
 // now — часы API в тестах.
 var now = time.Unix(1765300000, 0)
 
-// newAPI — API на тестовом токене и секрете; ready — с подключённой «базой» (пустой Backend: обработчикам задачи 4
-// он не нужен).
+// newAPI — API на тестовом токене и секрете; ready — с подключённой «базой» (пустой Backend: до него доходит только
+// опознанный запрос — такому тесту нужен учёт, withLedger).
 func newAPI(t *testing.T, token string, ready bool) *API {
 	t.Helper()
 	a := New(Options{BotToken: config.Secret(token), InternalSecret: config.Secret(secret),
@@ -39,6 +41,21 @@ func newAPI(t *testing.T, token string, ready bool) *API {
 		a.Attach(&Backend{})
 	}
 	return a
+}
+
+// withLedger даёт API настоящий учёт (своя пустая база): запрос с годными initData или сессией проверяется на отзыв
+// (шаг 5) — без учёта до обработчика он не дойдёт.
+func withLedger(t *testing.T, a *API) {
+	t.Helper()
+	st, err := store.Open(t.Context(), storetest.Database(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a.Attach(&Backend{Store: st})
 }
 
 // problem — тело отказа API.
@@ -169,6 +186,7 @@ func TestInitDataRefusedAtTheDoor(t *testing.T) {
 		}
 	}
 	// Схема — без учёта регистра, как у любого Authorization. Проверенная строка доходит до обработчика.
+	withLedger(t, a)
 	h := a.withInitData("session", func(w http.ResponseWriter, _ *http.Request, _ *Backend, _ webapp.InitData) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -182,6 +200,7 @@ func TestInitDataRefusedAtTheDoor(t *testing.T) {
 
 func TestSessionRefusedWithoutToken(t *testing.T) {
 	a := newAPI(t, webapptest.Token, true)
+	withLedger(t, a)
 	good := webapp.Session{UserID: 8000000002, PlaceID: "pAAAAAAAAAAAAAAAAAAAAAA", Exp: now.Add(webapp.SessionTTL)}
 	expired := good
 	expired.Exp = now
@@ -219,6 +238,7 @@ func TestSessionRefusedWithoutToken(t *testing.T) {
 func TestHandlersGetCheckedData(t *testing.T) {
 	// Обработчик получает проверенное: человека из initData и сессию — с теми полями, что подписаны.
 	a := newAPI(t, webapptest.Token, true)
+	withLedger(t, a)
 	var gotData webapp.InitData
 	h := a.withInitData("session", func(w http.ResponseWriter, _ *http.Request, _ *Backend, data webapp.InitData) {
 		gotData = data
@@ -283,6 +303,7 @@ func TestStrangersKeyedByNetwork(t *testing.T) {
 func TestBodyIsLimited(t *testing.T) {
 	// Шлюз режет тело на 64 КиБ; служба держит тот же предел сама — на петлю можно прийти и мимо шлюза.
 	a := newAPI(t, webapptest.Token, true)
+	withLedger(t, a)
 	var readErr error
 	var read int
 	h := a.withSession("enter", func(w http.ResponseWriter, r *http.Request, _ *Backend, _ webapp.Session) {
@@ -366,9 +387,10 @@ func TestUnknownRoutes(t *testing.T) {
 func TestAPIPrintsNoSecrets(t *testing.T) {
 	a := newAPI(t, webapptest.Token, true)
 	key := base64.RawURLEncoding.EncodeToString(keys.Derive(secret, keys.Session))
+	revocation := base64.RawURLEncoding.EncodeToString(keys.Derive(secret, keys.Revocation))
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%x"} {
 		text := fmt.Sprintf(verb, a)
-		for _, leak := range []string{webapptest.Token, secret, key} {
+		for _, leak := range []string{webapptest.Token, secret, key, revocation} {
 			if strings.Contains(text, leak) {
 				t.Fatalf("%s: в выводе API виден секрет: %s", verb, text)
 			}

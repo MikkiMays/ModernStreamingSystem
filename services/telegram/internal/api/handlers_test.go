@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -101,12 +103,13 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// fakeTelegram — фальшивый Bot API: getChatMember — по статусу человека из roles (нет в roles — `left`),
-// sendMessage — сообщение с номером из sent (с topicDoorID), прочие методы — «да»; refuse — отказ метода. calls —
-// «метод тело».
+// fakeTelegram — фальшивый Bot API: getChatMember — по статусу человека из roles (нет в roles — `left`), а если
+// статус задан для самой беседы (chats, setIn) — по нему; sendMessage — сообщение с номером из sent (с topicDoorID),
+// прочие методы — «да»; refuse — отказ метода. calls — «метод тело».
 type fakeTelegram struct {
 	mu     sync.Mutex
 	roles  map[int64]string
+	chats  map[int64]map[int64]string
 	refuse map[string]string
 	calls  []string
 	sent   int64
@@ -132,10 +135,14 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if method == "getChatMember" {
 		var params struct {
+			ChatID int64 `json:"chat_id"`
 			UserID int64 `json:"user_id"`
 		}
 		_ = json.Unmarshal(raw, &params)
-		status := f.roles[params.UserID]
+		status := f.chats[params.ChatID][params.UserID]
+		if status == "" {
+			status = f.roles[params.UserID]
+		}
 		if status == "" {
 			status = "left"
 		}
@@ -171,6 +178,19 @@ func (f *fakeTelegram) set(user int64, status string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.roles[user] = status
+}
+
+// setIn — статус человека в одной беседе chat (в прочих — как в roles); пустой — снова как в roles.
+func (f *fakeTelegram) setIn(chat, user int64, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.chats == nil {
+		f.chats = map[int64]map[int64]string{}
+	}
+	if f.chats[chat] == nil {
+		f.chats[chat] = map[int64]string{}
+	}
+	f.chats[chat][user] = status
 }
 
 // coreCall — запрос службы к ядру.
@@ -296,7 +316,8 @@ func (p *fakePictures) take() []int64 {
 
 // world — служба с базой, фальшивыми Telegram и ядром: беседа «Тайная беседа», где Анна — админ (она и добавила
 // бота), Борис — участник, Вася — посторонний; место всей беседы с закреплённой дверью без встречи; картинки людей —
-// подменные, и ни у кого их нет, пока тест не задаст. Часы службы стоят на now, пока тест их не сдвинет (later).
+// подменные, и ни у кого их нет, пока тест не задаст. Часы службы стоят на now, пока тест их не сдвинет (later). Хаб
+// по настройкам (Options.Hub) не открыт никому, пока тест не назовёт проверяющих (tester).
 type world struct {
 	t        *testing.T
 	api      *API
@@ -310,6 +331,15 @@ type world struct {
 	doors   *places.Service
 	place   store.Place
 	elapsed atomic.Int64
+	// testers — кому хаб открыт по настройкам (Options.Hub).
+	testers sync.Map
+}
+
+// tester — людям ids хаб открыт по настройкам: они проверяющие до запуска (Options.Hub).
+func (w *world) tester(ids ...int64) {
+	for _, id := range ids {
+		w.testers.Store(id, true)
+	}
 }
 
 // clock — часы службы в тесте: now и сколько прошло (later).
@@ -357,7 +387,7 @@ func newWorld(t *testing.T) *world {
 	log := slog.New(slog.NewJSONHandler(w.log, nil))
 	bot := botapi.New(telegram.URL, webapptest.Token, telegram.Client())
 	w.api = New(Options{BotToken: config.Secret(webapptest.Token), InternalSecret: config.Secret(secret),
-		Now: w.clock, Log: log})
+		Now: w.clock, Log: log, Hub: func(id int64) bool { _, ok := w.testers.Load(id); return ok }})
 	w.api.retryPause = time.Millisecond
 	kernelClient := core.New(kernel.URL, secret, kernel.Client())
 	w.doors = places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)
@@ -566,12 +596,69 @@ func mustJSON(v any) string {
 	return string(raw)
 }
 
-func TestSessionPrivate(t *testing.T) {
-	// Mini App открыт не дверью (из лички, меню бота): места нет — экран «Откройте Cord из беседы». Сессия — только к
-	// человеку; членство не спрашивается.
+func TestSessionHubForTester(t *testing.T) {
+	// Mini App открыт не дверью (из лички, меню бота) проверяющим: хаб ему открыт — человек и его личность заводятся в
+	// учёте (имя, @username и язык — из initData), в ответе — путь его картинки и hub: true. Сессия — только к
+	// человеку: места, роли и встречи нет, членство не спрашивается, посещений нет.
 	w := newWorld(t)
+	w.tester(strangerID)
+	w.pictures.set(strangerID, borisPicture)
+	user := map[string]any{"id": strangerID, "first_name": "Вася", "last_name": "Пупкин", "username": "vasya",
+		"language_code": "ru"}
+	token, a := w.open(user, "")
+	want := `{"hub":true,"meeting":null,"place":null,"role":null,"session":"` + strings.TrimPrefix(token, "Session ") +
+		`","user":{"avatar":"/api/v1/telegram/media/` + borisPicture + `","language":"ru","name":"Вася Пупкин"}}`
+	if canonical(a.raw) != want {
+		t.Fatalf("ответ:\n%s\nждали:\n%s", canonical(a.raw), want)
+	}
+	s, err := webapp.Verify(keys.Derive(secret, keys.Session), strings.TrimPrefix(token, "Session "), now)
+	if err != nil || s.UserID != strangerID || s.PlaceID != "" || !s.Origin.Equal(now) ||
+		!s.Exp.Equal(now.Add(webapp.SessionTTL)) {
+		t.Fatalf("сессия = %+v, %v", s, err)
+	}
+	person, identity, found, err := w.st.Identity(t.Context(), strangerID)
+	if err != nil || !found || len(identity) != store.IdentitySize || person.FirstName != "Вася" ||
+		person.LastName != "Пупкин" || person.Username != "vasya" || person.LanguageCode != "ru" {
+		t.Fatalf("человек = %+v, личность %d байт, %v, %v", person, len(identity), found, err)
+	}
+	if asked := w.pictures.take(); !slices.Equal(asked, []int64{strangerID}) {
+		t.Fatalf("картинку спросили у %v, ждали самого человека", asked)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("членство без места: %v", calls)
+	}
+	if n := w.visits(strangerID); n != 0 {
+		t.Fatalf("посещений %d, ждали ни одного: место не открывали", n)
+	}
+	// Картинки у человека нет — null; открыл ещё раз — человек тот же: личность прежняя.
+	w.pictures.set(strangerID, "")
+	_, a = w.open(user, "")
+	if got := userOf(a); got != `{"avatar":null,"language":"ru","name":"Вася Пупкин"}` || a.body["hub"] != true {
+		t.Fatalf("без картинки: %s", a.raw)
+	}
+	if _, again, _, err := w.st.Identity(t.Context(), strangerID); err != nil || !bytes.Equal(again, identity) {
+		t.Fatalf("личность сменилась при втором открытии: %v", err)
+	}
+	// С такой сессией войти некуда: место выбирает app/place.
+	for _, route := range []string{"app/enter", "app/places/current/meeting"} {
+		if a := w.request(route, token, "{}", true); a.status != http.StatusNotFound || a.code() != "TG_PLACE_UNKNOWN" {
+			t.Fatalf("%s без места: %d %s", route, a.status, a.raw)
+		}
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("сессия хаба ходила в ядро: %+v", calls)
+	}
+}
+
+func TestSessionHubClosedForStranger(t *testing.T) {
+	// Mini App открыт не дверью тем, кому хаб не открыт (не проверяющий и Cord дверью беседы не открывал): прежний
+	// ответ — экран «Откройте Cord из беседы» — с hub: false. Человек в учёт не пишется, картинка не спрашивается,
+	// членство тоже.
+	w := newWorld(t)
+	w.tester(memberID) // чужой допуск постороннему хаб не открывает
+	w.pictures.set(strangerID, borisPicture)
 	token, a := w.open(vasyaUser, "")
-	want := `{"meeting":null,"place":null,"role":null,"session":"` + strings.TrimPrefix(token, "Session ") +
+	want := `{"hub":false,"meeting":null,"place":null,"role":null,"session":"` + strings.TrimPrefix(token, "Session ") +
 		`","user":{"avatar":null,"language":"","name":"Вася"}}`
 	if canonical(a.raw) != want {
 		t.Fatalf("ответ:\n%s\nждали:\n%s", canonical(a.raw), want)
@@ -580,14 +667,70 @@ func TestSessionPrivate(t *testing.T) {
 	if err != nil || s.UserID != strangerID || s.PlaceID != "" {
 		t.Fatalf("сессия = %+v, %v", s, err)
 	}
+	if _, found, err := w.st.Person(t.Context(), strangerID); err != nil || found {
+		t.Fatalf("посторонний записан в учёт: %v, %v", found, err)
+	}
+	if asked := w.pictures.take(); len(asked) != 0 {
+		t.Fatalf("у постороннего спросили картинку: %v", asked)
+	}
 	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
 		t.Fatalf("членство без места: %v", calls)
 	}
-	// С такой сессией войти некуда.
+	// Анну служба знает (она добавила бота), но Cord дверью она не открывала: личности нет — хаб закрыт, и личность
+	// не заводится.
+	_, a = w.open(annaUser, "")
+	if a.body["hub"] != false || userOf(a) != `{"avatar":null,"language":"ru","name":"Анна Смирнова"}` {
+		t.Fatalf("в учёте без личности: %s", a.raw)
+	}
+	if _, _, found, err := w.st.Identity(t.Context(), adminID); err != nil || found {
+		t.Fatalf("личность заведена при закрытом хабе: %v, %v", found, err)
+	}
+	// С такой сессией войти некуда, и место ею не выбрать: личности нет.
 	for _, route := range []string{"app/enter", "app/places/current/meeting"} {
 		if a := w.request(route, token, "{}", true); a.status != http.StatusNotFound || a.code() != "TG_PLACE_UNKNOWN" {
 			t.Fatalf("%s без места: %d %s", route, a.status, a.raw)
 		}
+	}
+	if a := w.request("app/place", token, placeBody(w.place.ID), true); a.status != http.StatusUnauthorized ||
+		a.code() != "TG_SESSION" {
+		t.Fatalf("место сессией без личности: %d %s, ждали 401 TG_SESSION", a.status, a.raw)
+	}
+	if n := w.visits(strangerID); n != 0 {
+		t.Fatalf("посещений %d", n)
+	}
+}
+
+func TestSessionHubForKnownPerson(t *testing.T) {
+	// Не проверяющий, но Cord дверью беседы уже открывал (в учёте с личностью): хаб ему открыт. Имя, @username и
+	// язык — последние из initData; личность прежняя; посещений открытие хаба не пишет.
+	w := newWorld(t)
+	w.pictures.set(memberID, borisPicture)
+	w.open(borisUser, w.place.ID)
+	identity := w.identity(memberID)
+	w.pictures.take()
+	w.tg.take()
+	renamed := map[string]any{"id": memberID, "first_name": "Боб", "username": "bob", "language_code": "ru"}
+	token, a := w.open(renamed, "")
+	want := `{"hub":true,"meeting":null,"place":null,"role":null,"session":"` + strings.TrimPrefix(token, "Session ") +
+		`","user":{"avatar":"/api/v1/telegram/media/` + borisPicture + `","language":"ru","name":"Боб"}}`
+	if canonical(a.raw) != want {
+		t.Fatalf("ответ:\n%s\nждали:\n%s", canonical(a.raw), want)
+	}
+	person, _, found, err := w.st.Identity(t.Context(), memberID)
+	if err != nil || !found || person.FirstName != "Боб" || person.Username != "bob" || person.LanguageCode != "ru" {
+		t.Fatalf("человек = %+v, %v, %v", person, found, err)
+	}
+	if got := w.identity(memberID); got != identity {
+		t.Fatal("личность сменилась при открытии хаба")
+	}
+	if asked := w.pictures.take(); !slices.Equal(asked, []int64{memberID}) {
+		t.Fatalf("картинку спросили у %v", asked)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("членство без места: %v", calls)
+	}
+	if n := w.visits(memberID); n != 1 {
+		t.Fatalf("посещений %d, ждали одно (дверь беседы)", n)
 	}
 }
 
@@ -1808,8 +1951,10 @@ func TestPlaceNotMemberAnymore(t *testing.T) {
 
 func TestPlacePrivateSession(t *testing.T) {
 	// Сессия из лички (Mini App открыт не дверью) продлевается без места: {session, user, place: null, role: null,
-	// meeting: null}; Telegram не спрашивается.
+	// meeting: null, hub}; Telegram не спрашивается, посещение не пишется. Так Mini App тихо продлевает сессию хаба
+	// (app/place без тела). Хаб человеку с личностью открыт — hub: true, и его картинка — в ответе (Ruling 5).
 	w := newWorld(t)
+	w.pictures.set(adminID, annaPicture)
 	token, _ := w.open(annaUser, "")
 	// Анну служба знает как добавившую бота, но Mini App дверью она ещё не открывала: личности нет, имени и языка из
 	// учёта не взять — TG_SESSION (Mini App переспросит по initData, ответ — тот же «Откройте Cord из беседы»).
@@ -1818,23 +1963,32 @@ func TestPlacePrivateSession(t *testing.T) {
 	}
 	w.open(annaUser, w.place.ID)
 	w.tg.take()
+	w.pictures.take()
 	w.later(time.Hour)
-	a := w.request("app/place", token, "", true)
-	if a.status != http.StatusOK {
-		t.Fatalf("app/place из лички: %d %s", a.status, a.raw)
-	}
-	want := `{"meeting":null,"place":null,"role":null,"user":{"avatar":null,"language":"ru","name":"Анна Смирнова"}}`
-	if got := withoutSession(a); got != want {
-		t.Fatalf("ответ:\n%s\nждали:\n%s", got, want)
-	}
-	if s := w.sessionIn(a); s.UserID != adminID || s.PlaceID != "" || !s.Exp.Equal(now.Add(time.Hour+webapp.SessionTTL)) {
-		t.Fatalf("сессия = %+v", s)
+	want := `{"hub":true,"meeting":null,"place":null,"role":null,"user":{"avatar":"/api/v1/telegram/media/` +
+		annaPicture + `","language":"ru","name":"Анна Смирнова"}}`
+	// Тела нет, пустой объект, место null — одно и то же: продление без места.
+	for i, body := range []string{"", "{}", `{"place":null}`} {
+		a := w.request("app/place", token, body, true)
+		if a.status != http.StatusOK {
+			t.Fatalf("app/place из лички, тело %q: %d %s", body, a.status, a.raw)
+		}
+		if got := withoutSession(a); got != want {
+			t.Fatalf("тело %q, ответ:\n%s\nждали:\n%s", body, got, want)
+		}
+		if s := w.sessionIn(a); s.UserID != adminID || s.PlaceID != "" || !s.Origin.Equal(now) ||
+			!s.Exp.Equal(now.Add(time.Hour+webapp.SessionTTL)) {
+			t.Fatalf("тело %q, сессия = %+v", body, s)
+		}
+		if asked := w.pictures.take(); !slices.Equal(asked, []int64{adminID}) {
+			t.Fatalf("запрос %d: картинку спросили у %v", i+1, asked)
+		}
 	}
 	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
 		t.Fatalf("членство без места: %v", calls)
 	}
 	if n := w.visits(adminID); n != 1 {
-		t.Fatalf("посещений %d, ждали одно (дверь беседы)", n)
+		t.Fatalf("посещений %d, ждали одно (дверь беседы): продление без места посещений не пишет", n)
 	}
 }
 
@@ -2123,7 +2277,8 @@ func userOf(a answer) string { return canonical(mustJSON(a.body["user"])) }
 
 func TestSessionCarriesAvatar(t *testing.T) {
 	// Ответ сессии несёт адрес аватарки человека со своего домена (`media/<ключ>`); картинки нет — null. Из лички (без
-	// места) — null, и картинка не спрашивается: человек в учёт не пишется. Не-участнику — отказ до картинки.
+	// места) тому, кому хаб не открыт, — null, и картинка не спрашивается: человек в учёт не пишется. Не-участнику —
+	// отказ до картинки.
 	w := newWorld(t)
 	w.pictures.set(adminID, annaPicture)
 	private, a := w.open(annaUser, "")
@@ -2148,7 +2303,8 @@ func TestSessionCarriesAvatar(t *testing.T) {
 	}
 	w.pictures.take()
 
-	// Продление у места — с картинкой; продление сессии из лички — без неё.
+	// Продление у места — с картинкой; продление сессии из лички — тоже: Анна открыла Cord дверью, хаб ей открыт
+	// (Ruling 5 шага 5).
 	a = w.request("app/place", token, "", true)
 	if a.status != http.StatusOK || userOf(a) != `{"avatar":"/api/v1/telegram/media/`+annaPicture+
 		`","language":"ru","name":"Анна Смирнова"}` {
@@ -2158,10 +2314,11 @@ func TestSessionCarriesAvatar(t *testing.T) {
 		t.Fatalf("app/place спросил %v", asked)
 	}
 	a = w.request("app/place", private, "", true)
-	if a.status != http.StatusOK || userOf(a) != `{"avatar":null,"language":"ru","name":"Анна Смирнова"}` {
+	if a.status != http.StatusOK || userOf(a) != `{"avatar":"/api/v1/telegram/media/`+annaPicture+
+		`","language":"ru","name":"Анна Смирнова"}` {
 		t.Fatalf("app/place из лички: %d %s", a.status, a.raw)
 	}
-	if asked := w.pictures.take(); len(asked) != 0 {
+	if asked := w.pictures.take(); !slices.Equal(asked, []int64{adminID}) {
 		t.Fatalf("app/place из лички спросил %v", asked)
 	}
 
@@ -2671,5 +2828,676 @@ func TestCreateRecordsNothing(t *testing.T) {
 	}
 	if got := w.friendsOf(adminID); len(got) != 0 {
 		t.Fatalf("друзья создателя: %v", got)
+	}
+}
+
+// Хаб (шаг 5): вход в место из хаба — app/place с местом — и отзыв сессий и initData.
+
+// otherChatID, otherChatTitle — вторая беседа мира (otherChat).
+const (
+	otherChatID    int64 = -1009876543210
+	otherChatTitle       = "Другая беседа"
+)
+
+// placeBody — тело app/place с местом id.
+func placeBody(id string) string { return `{"place":"` + id + `"}` }
+
+// otherChat — вторая беседа с ботом-админом и её место. Люди в ней — те же, что в первой, пока тест не задаст иное
+// (fakeTelegram.setIn).
+func (w *world) otherChat() store.Place {
+	w.t.Helper()
+	ctx := w.t.Context()
+	if err := w.st.UpsertChat(ctx, store.Chat{ID: otherChatID, Type: "supergroup", Title: otherChatTitle,
+		Status: store.ChatActive, BotStatus: "administrator"}); err != nil {
+		w.t.Fatal(err)
+	}
+	place, _, err := w.st.EnsurePlace(ctx, otherChatID, 0)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return place
+}
+
+// visitsIn — сколько мест беседы chat открывал человек.
+func (w *world) visitsIn(user, chat int64) int {
+	w.t.Helper()
+	var count int
+	scanOne(w.t, w.address, `SELECT count(*) FROM telegram.visits AS v JOIN telegram.places AS p ON p.id = v.place_id
+		WHERE v.user_id = $1 AND p.chat_id = `+strconv.FormatInt(chat, 10), user, &count)
+	return count
+}
+
+// openedAt — `tma <initData>` человека user, открывшего дверь места startParam в момент at.
+func openedAt(user map[string]any, startParam string, at time.Time) string {
+	return "tma " + webapptest.Door(webapptest.Token, at, user, startParam)
+}
+
+// revocationKeyOf — ключ отзыва человека по описанию, а не кодом API: HMAC-SHA256 десятичной записи его номера ключом
+// HKDF «telegram-revocation» из секрета установки.
+func revocationKeyOf(user int64) []byte {
+	h := hmac.New(sha256.New, keys.Derive(secret, keys.Revocation))
+	h.Write([]byte(strconv.FormatInt(user, 10)))
+	return h.Sum(nil)
+}
+
+// revoke — всё, что выдано человеку до момента before, отозвано (как после «Удалить мои данные»).
+func (w *world) revoke(user int64, before time.Time) {
+	w.t.Helper()
+	if err := w.st.Revoke(w.t.Context(), revocationKeyOf(user), before); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// sessionAt — сессия человека на месте place, выданная по initData в момент origin (действует 12 ч от него).
+func sessionAt(user int64, place string, origin time.Time) string {
+	return "Session " + sessionFor(webapp.Session{UserID: user, PlaceID: place, Origin: origin,
+		Exp: origin.Add(webapp.SessionTTL)})
+}
+
+// wantNoPeopleInLog — в журнале нет номеров людей ids и строк leaks (сессии и initData, со схемой заголовка или без).
+func (w *world) wantNoPeopleInLog(ids []int64, leaks ...string) {
+	w.t.Helper()
+	journal := w.log.String()
+	for _, id := range ids {
+		if strings.Contains(journal, strconv.FormatInt(id, 10)) {
+			w.t.Errorf("в журнале номер человека %d: %s", id, journal)
+		}
+	}
+	for _, leak := range leaks {
+		if raw := strings.TrimPrefix(strings.TrimPrefix(leak, "Session "), "tma "); strings.Contains(journal, raw) {
+			w.t.Errorf("в журнале сессия или initData: %s", journal)
+		}
+	}
+}
+
+func TestPlaceRetargetsSession(t *testing.T) {
+	// Вход в место из хаба: сессия без места и app/place {place} — та же дверь, что кнопка в беседе: место и беседа,
+	// членство, посещение, встреча места; новая сессия — к этому месту, человек и время выдачи прежние, срок — как у
+	// продления. Поля hub в ответе с местом нет. Сама сессия хаба остаётся без места — её продление посещений не пишет.
+	w := newWorld(t)
+	w.tester(memberID)
+	w.bind(w.place.ID)
+	w.pictures.set(memberID, borisPicture)
+	w.pictures.chats[chatID] = chatPicture
+	hub, first := w.open(borisUser, "")
+	if first.body["hub"] != true || w.visits(memberID) != 0 {
+		t.Fatalf("сессия хаба: %s, посещений %d", first.raw, w.visits(memberID))
+	}
+	w.tg.take()
+	w.pictures.placeAsks()
+
+	a := w.request("app/place", hub, placeBody(w.place.ID), true)
+	if a.status != http.StatusOK {
+		t.Fatalf("app/place {place}: %d %s", a.status, a.raw)
+	}
+	if _, has := a.body["hub"]; has {
+		t.Fatalf("у ответа с местом есть поле hub: %s", a.raw)
+	}
+	s := w.sessionIn(a)
+	if s.UserID != memberID || s.PlaceID != w.place.ID || !s.Origin.Equal(now) ||
+		!s.Exp.Equal(now.Add(webapp.SessionTTL)) {
+		t.Fatalf("сессия места = %+v; ждали это место, прежнюю выдачу и срок продления", s)
+	}
+	if n := w.visits(memberID); n != 1 {
+		t.Fatalf("посещений %d, ждали одно: место открыто из хаба", n)
+	}
+	// Членство спрошено (кэша ещё нет), картинка беседы — как при открытии места дверью (ChatOpened).
+	if calls := w.tg.take("getChatMember"); len(calls) != 1 {
+		t.Fatalf("getChatMember: %v, ждали один", calls)
+	}
+	if asks := w.pictures.placeAsks(); !slices.Equal(asks, []string{"chat " + strconv.FormatInt(chatID, 10) + " "}) {
+		t.Fatalf("картинку беседы спросили %v", asks)
+	}
+	// Ответ — тот же, что у двери этого места.
+	_, door := w.open(borisUser, w.place.ID)
+	if got, want := withoutSession(a), withoutSession(door); got != want {
+		t.Fatalf("ответ app/place {place}:\n%s\nждали как у двери:\n%s", got, want)
+	}
+	if door.body["role"] != "member" || canonical(mustJSON(door.body["meeting"])) !=
+		canonical(`{"roomId":"`+roomID+`","title":"`+chatTitle+`"}`) {
+		t.Fatalf("дверь: %s", door.raw)
+	}
+
+	// Через час: срок новой сессии — от сейчас, выдача прежняя; членство — снова из Telegram (кэш истёк); строк
+	// посещений не прибавилось.
+	w.later(time.Hour)
+	w.tg.take()
+	a = w.request("app/place", hub, placeBody(w.place.ID), true)
+	if a.status != http.StatusOK {
+		t.Fatalf("app/place {place} через час: %d %s", a.status, a.raw)
+	}
+	if s := w.sessionIn(a); s.PlaceID != w.place.ID || !s.Origin.Equal(now) ||
+		!s.Exp.Equal(now.Add(time.Hour+webapp.SessionTTL)) {
+		t.Fatalf("сессия места через час = %+v", s)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 1 {
+		t.Fatalf("getChatMember через час: %v, ждали один", calls)
+	}
+	if n := w.visits(memberID); n != 1 {
+		t.Fatalf("посещений %d, ждали одно", n)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("app/place ходил в ядро: %+v", calls)
+	}
+	// Сессией места человек входит во встречу.
+	place := "Session " + a.body["session"].(string)
+	if a := w.request("app/enter", place, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("вход сессией места: %d %s", a.status, a.raw)
+	}
+	if calls := w.core.take(); len(calls) != 1 || calls[0].Path != "/internal/telegram/rooms/"+roomID+"/enter" {
+		t.Fatalf("запросы к ядру: %+v", calls)
+	}
+	// Сессия хаба осталась без места: продление — без места, без посещения и без спроса о членстве; войти ею некуда.
+	w.tg.take()
+	a = w.request("app/place", hub, "", true)
+	if a.status != http.StatusOK || a.body["place"] != nil || a.body["hub"] != true {
+		t.Fatalf("продление сессии хаба: %d %s", a.status, a.raw)
+	}
+	if s := w.sessionIn(a); s.PlaceID != "" || !s.Origin.Equal(now) {
+		t.Fatalf("продлённая сессия хаба = %+v", s)
+	}
+	if n := w.visits(memberID); n != 1 {
+		t.Fatalf("продление сессии хаба записало посещение: %d", n)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("продление сессии хаба спросило членство: %v", calls)
+	}
+	if a := w.request("app/enter", hub, "{}", true); a.status != http.StatusNotFound || a.code() != "TG_PLACE_UNKNOWN" {
+		t.Fatalf("вход сессией хаба: %d %s", a.status, a.raw)
+	}
+}
+
+func TestPlaceRetargetFromAnotherPlace(t *testing.T) {
+	// Сессия, выданная дверью одного места, открывает другое место человека — тему той же беседы и место другой
+	// беседы: членство проверяется у каждого, посещение пишется каждому. Прежняя сессия остаётся на своём месте.
+	w := newWorld(t)
+	if err := w.st.UpsertTopic(t.Context(), store.Topic{ChatID: chatID, ThreadID: 7, Name: topicName}); err != nil {
+		t.Fatal(err)
+	}
+	topic, other := mustTopicPlace(t, w, 7), w.otherChat()
+	first, _ := w.open(borisUser, w.place.ID)
+	w.tg.take()
+
+	a := w.request("app/place", first, placeBody(topic.ID), true)
+	if a.status != http.StatusOK {
+		t.Fatalf("тема: %d %s", a.status, a.raw)
+	}
+	if got := canonical(mustJSON(a.body["place"])); got != canonical(mustJSON(map[string]any{"id": topic.ID,
+		"chatTitle": chatTitle, "topicName": topicName, "topic": true, "picture": nil, "emoji": nil})) {
+		t.Fatalf("место темы: %s", got)
+	}
+	if s := w.sessionIn(a); s.UserID != memberID || s.PlaceID != topic.ID || !s.Origin.Equal(now) {
+		t.Fatalf("сессия темы = %+v", s)
+	}
+	// Членство в той же беседе — из кэша двери.
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("тема той же беседы спросила Telegram: %v", calls)
+	}
+	second := "Session " + a.body["session"].(string)
+	a = w.request("app/place", second, placeBody(other.ID), true)
+	if a.status != http.StatusOK || a.body["role"] != "member" {
+		t.Fatalf("другая беседа: %d %s", a.status, a.raw)
+	}
+	if place := a.body["place"].(map[string]any); place["id"] != other.ID || place["chatTitle"] != otherChatTitle ||
+		place["topic"] != false {
+		t.Fatalf("место другой беседы: %s", a.raw)
+	}
+	if s := w.sessionIn(a); s.PlaceID != other.ID || !s.Origin.Equal(now) {
+		t.Fatalf("сессия другой беседы = %+v", s)
+	}
+	// О другой беседе Telegram спрошен: членство — своё у каждой беседы.
+	calls := w.tg.take("getChatMember")
+	if len(calls) != 1 || !strings.Contains(calls[0], strconv.FormatInt(otherChatID, 10)) {
+		t.Fatalf("getChatMember другой беседы: %v", calls)
+	}
+	if w.visitsIn(memberID, chatID) != 2 || w.visitsIn(memberID, otherChatID) != 1 {
+		t.Fatalf("посещений: %d в первой беседе и %d во второй; ждали 2 и 1", w.visitsIn(memberID, chatID),
+			w.visitsIn(memberID, otherChatID))
+	}
+	// Прежние сессии — на своих местах.
+	for token, placeID := range map[string]string{first: w.place.ID, second: topic.ID} {
+		a := w.request("app/place", token, "", true)
+		if a.status != http.StatusOK || a.body["place"].(map[string]any)["id"] != placeID {
+			t.Fatalf("прежняя сессия: %d %s, ждали место %s", a.status, a.raw, placeID)
+		}
+	}
+}
+
+func TestPlaceBadPlaceIsInvalid(t *testing.T) {
+	// Место в теле app/place — только номер места (`p` и 22 знака base64url): иное — 400 INVALID_REQUEST без спроса
+	// Telegram и без посещения. Номер по образцу, которого нет в учёте, — TG_PLACE_UNKNOWN, и в журнал он не идёт.
+	w := newWorld(t)
+	token, _ := w.open(borisUser, w.place.ID)
+	w.tg.take()
+	for name, body := range map[string]string{
+		"короткий":     `{"place":"x"}`,
+		"пустой":       `{"place":""}`,
+		"21 знак":      `{"place":"p` + strings.Repeat("A", 21) + `"}`,
+		"23 знака":     `{"place":"p` + strings.Repeat("A", 23) + `"}`,
+		"не с p":       `{"place":"k` + strings.Repeat("A", 22) + `"}`,
+		"чужой знак":   `{"place":"p` + strings.Repeat("A", 21) + `/"}`,
+		"перевод":      `{"place":"p` + strings.Repeat("A", 22) + `\n"}`,
+		"число":        `{"place":5}`,
+		"объект":       `{"place":{"id":"` + w.place.ID + `"}}`,
+		"не JSON":      `nope`,
+		"хвост":        placeBody(w.place.ID) + ` x`,
+		"тело-массив":  `["` + w.place.ID + `"]`,
+		"тело-строка":  `"` + w.place.ID + `"`,
+		"обрыв строки": `{"place":"` + w.place.ID,
+	} {
+		a := w.request("app/place", token, body, true)
+		if a.status != http.StatusBadRequest || a.code() != "INVALID_REQUEST" {
+			t.Errorf("%s: %d %s, ждали 400 INVALID_REQUEST", name, a.status, a.raw)
+		}
+		if strings.Contains(a.raw, `"session"`) {
+			t.Errorf("%s: отказ несёт сессию: %s", name, a.raw)
+		}
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("негодное место спросило Telegram: %v", calls)
+	}
+	if n := w.visits(memberID); n != 1 {
+		t.Fatalf("посещений %d, ждали одно (дверь)", n)
+	}
+	const unknown = "pZZZZZZZZZZZZZZZZZZZZZZ"
+	if a := w.request("app/place", token, placeBody(unknown), true); a.status != http.StatusNotFound ||
+		a.code() != "TG_PLACE_UNKNOWN" {
+		t.Fatalf("места нет в учёте: %d %s, ждали 404 TG_PLACE_UNKNOWN", a.status, a.raw)
+	}
+	if strings.Contains(w.log.String(), unknown) {
+		t.Fatalf("выдуманный номер места в журнале: %s", w.log.String())
+	}
+	// Место ушло (тему убрали) — TG_PLACE_GONE, как у двери.
+	gone := mustTopicPlace(t, w, 9)
+	dbExec(t, w.address, "UPDATE telegram.places SET gone_at = now() WHERE id = $1", gone.ID)
+	if a := w.request("app/place", token, placeBody(gone.ID), true); a.status != http.StatusGone ||
+		a.code() != "TG_PLACE_GONE" {
+		t.Fatalf("место ушло: %d %s, ждали 410 TG_PLACE_GONE", a.status, a.raw)
+	}
+	if n := w.visits(memberID); n != 1 {
+		t.Fatalf("после отказов посещений %d", n)
+	}
+}
+
+func TestPlaceLimitBeforeBody(t *testing.T) {
+	// SEC-004: предел сессий — до чтения тела app/place. Неразобранное тело тратит предел, а за пределом тело не
+	// читается вовсе.
+	w := newWorld(t)
+	token, _ := w.open(borisUser, w.place.ID)
+	for i := range sessionsPerPerson - 1 {
+		if a := w.request("app/place", token, "nope", true); a.status != http.StatusBadRequest ||
+			a.code() != "INVALID_REQUEST" {
+			t.Fatalf("запрос %d с мусором: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	read := &watchedBody{body: placeBody(w.place.ID)}
+	a := w.requestFrom("app/place", token, read, true)
+	if a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" {
+		t.Fatalf("за пределом сессий: %d %s, ждали 429 с Retry-After", a.status, a.raw)
+	}
+	if read.read.Load() {
+		t.Fatal("за пределом сессий тело прочитано")
+	}
+}
+
+func TestPlaceRetargetNotMember(t *testing.T) {
+	// Хаб открыт, а человек — не участник беседы места (номер места он узнал из пересланной двери): 403 TG_NOT_MEMBER
+	// без названий, сессии и встречи; посещения нет, ядро не спрошено. «Никто» не запоминается: вступил — входит.
+	w := newWorld(t)
+	w.tester(strangerID)
+	w.bind(w.place.ID)
+	hub, _ := w.open(vasyaUser, "")
+	a := w.request("app/place", hub, placeBody(w.place.ID), true)
+	if a.status != http.StatusForbidden || a.code() != "TG_NOT_MEMBER" {
+		t.Fatalf("не участник: %d %s, ждали 403 TG_NOT_MEMBER", a.status, a.raw)
+	}
+	for _, leak := range []string{chatTitle, roomID, `"session"`, w.place.ID} {
+		if strings.Contains(a.raw, leak) {
+			t.Fatalf("отказ раскрывает %q: %s", leak, a.raw)
+		}
+	}
+	if n := w.visits(strangerID); n != 0 {
+		t.Fatalf("посещений у не участника %d", n)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("ядро узнало о попытке: %+v", calls)
+	}
+	// Хаб у него по-прежнему открыт: сессия хаба продлевается.
+	if a := w.request("app/place", hub, "", true); a.status != http.StatusOK || a.body["hub"] != true {
+		t.Fatalf("сессия хаба после отказа: %d %s", a.status, a.raw)
+	}
+	w.tg.set(strangerID, "member")
+	a = w.request("app/place", hub, placeBody(w.place.ID), true)
+	if a.status != http.StatusOK || a.body["role"] != "member" || w.visits(strangerID) != 1 {
+		t.Fatalf("вступивший: %d %s, посещений %d", a.status, a.raw, w.visits(strangerID))
+	}
+}
+
+func TestPlaceNotMemberDropsVisits(t *testing.T) {
+	// Review Focus 1: Telegram ответил «не участник» при боте-администраторе — посещения человека в местах этой беседы
+	// стёрты (беседа пропадает из его хаба), в другой беседе — целы. Отказ, который о человеке ничего не говорит (бот
+	// не админ, беседы нет, Telegram не ответил, спросить нельзя), посещений не трогает.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	topic, other := mustTopicPlace(t, w, 7), w.otherChat()
+	gone := `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the supergroup chat"}`
+	down := `{"ok":false,"error_code":500,"description":"Internal Server Error"}`
+	busy := budgetFunc(func(int64, time.Time) (bool, time.Duration) { return false, 300 * time.Millisecond })
+	// visited — Борис снова участник обеих бесед и открыл дверью тему, другую беседу и саму беседу (сессия — на ней);
+	// бот — админ, Telegram отвечает.
+	visited := func(name string) string {
+		t.Helper()
+		w.botIs("administrator")
+		delete(w.tg.refuse, "getChatMember")
+		w.api.backend.Load().Members.Limit(nil)
+		w.tg.setIn(chatID, memberID, "member")
+		at := w.clock().Add(-time.Minute)
+		var token string
+		for _, placeID := range []string{topic.ID, other.ID, w.place.ID} {
+			a := w.request("app/session", openedAt(borisUser, placeID, at), "", true)
+			if a.status != http.StatusOK {
+				t.Fatalf("%s: дверь: %d %s", name, a.status, a.raw)
+			}
+			token = "Session " + a.body["session"].(string)
+		}
+		if w.visitsIn(memberID, chatID) != 2 || w.visitsIn(memberID, otherChatID) != 1 {
+			t.Fatalf("%s: до отказа посещений %d и %d", name, w.visitsIn(memberID, chatID),
+				w.visitsIn(memberID, otherChatID))
+		}
+		return token
+	}
+	for _, c := range []struct {
+		name, route, bot, refusal string
+		budget                    webapp.Budget
+		status                    int
+		code                      string
+		left                      int
+	}{
+		{"app/place, бот админ, Telegram: left", "app/place", "administrator", "", nil, 403, "TG_NOT_MEMBER", 0},
+		{"app/place {place}", "retarget", "administrator", "", nil, 403, "TG_NOT_MEMBER", 0},
+		{"app/enter", "app/enter", "administrator", "", nil, 403, "TG_NOT_MEMBER", 0},
+		{"создание", "app/places/current/meeting", "administrator", "", nil, 403, "TG_NOT_MEMBER", 0},
+		{"дверь", "app/session", "administrator", "", nil, 403, "TG_NOT_MEMBER", 0},
+		{"бот не админ, Telegram: left", "app/place", "member", "", nil, 403, "TG_BOT_NOT_ADMIN", 2},
+		{"бот не админ, отказ о беседе", "app/place", "member", gone, nil, 403, "TG_BOT_NOT_ADMIN", 2},
+		{"бот админ, беседы нет", "app/place", "administrator", gone, nil, 410, "TG_PLACE_GONE", 2},
+		{"Telegram не ответил", "app/place", "administrator", down, nil, 503, "TG_OFF", 2},
+		{"спросить нельзя", "app/place", "administrator", "", busy, 429, "TG_RATE_LIMIT", 2},
+	} {
+		token := visited(c.name)
+		// Его исключили из первой беседы; кэш членства истёк.
+		w.tg.setIn(chatID, memberID, "left")
+		w.later(webapp.CacheFor)
+		w.botIs(c.bot)
+		if c.refusal != "" {
+			w.tg.refuse["getChatMember"] = c.refusal
+		}
+		w.api.backend.Load().Members.Limit(c.budget)
+		var a answer
+		switch c.route {
+		case "app/session":
+			a = w.request("app/session", openedAt(borisUser, w.place.ID, w.clock().Add(-time.Minute)), "", true)
+		case "retarget":
+			a = w.request("app/place", sessionAt(memberID, other.ID, w.clock()), placeBody(topic.ID), true)
+		default:
+			a = w.request(c.route, token, "{}", true)
+		}
+		if a.status != c.status || a.code() != c.code {
+			t.Errorf("%s: %d %s, ждали %d %s", c.name, a.status, a.raw, c.status, c.code)
+		}
+		if got := w.visitsIn(memberID, chatID); got != c.left {
+			t.Errorf("%s: посещений в беседе %d, ждали %d", c.name, got, c.left)
+		}
+		if got := w.visitsIn(memberID, otherChatID); got != 1 {
+			t.Errorf("%s: посещений в другой беседе %d, ждали 1", c.name, got)
+		}
+	}
+	// Стереть посещения не вышло (учёт отказал, в тексте отказа — номер человека): отказ человеку тот же, в журнале —
+	// предупреждение с кодом ошибки базы, без её текста.
+	token := visited("учёт отказал")
+	dbExec(t, w.address, `CREATE FUNCTION telegram.test_keep_visits() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'отказ %', OLD.user_id USING ERRCODE = '40P01'; END $$`)
+	dbExec(t, w.address, `CREATE TRIGGER test_keep_visits BEFORE DELETE ON telegram.visits
+		FOR EACH ROW EXECUTE FUNCTION telegram.test_keep_visits()`)
+	w.tg.setIn(chatID, memberID, "left")
+	w.later(webapp.CacheFor)
+	if a := w.request("app/place", token, "", true); a.status != http.StatusForbidden || a.code() != "TG_NOT_MEMBER" {
+		t.Fatalf("учёт отказал: %d %s, ждали 403 TG_NOT_MEMBER", a.status, a.raw)
+	}
+	if got := w.visitsIn(memberID, chatID); got != 2 {
+		t.Fatalf("учёт отказал, а посещений %d", got)
+	}
+	if journal := w.log.String(); !strings.Contains(journal, "посещения беседы не стёрты") ||
+		!strings.Contains(journal, "SQLSTATE 40P01") {
+		t.Fatalf("в журнале нет предупреждения о посещениях с кодом ошибки базы: %s", journal)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("ядро узнало о попытках: %+v", calls)
+	}
+	w.wantNoPeopleInLog([]int64{memberID})
+}
+
+func TestRevokedSessionIsRefusedEverywhere(t *testing.T) {
+	// Review Focus 3: после «Удалить мои данные» (отзыв) сессия, выданная до него, не принимается нигде — 401
+	// TG_SESSION на app/place, входе и создании, до членства, учёта и ядра. Выданная в ту же секунду, что отзыв, —
+	// тоже отозвана (время выдачи — целые секунды, отзыв — с долями; Ruling 23). Выданная позже — проходит. Отзыв — у
+	// человека: чужие сессии того же времени действуют.
+	w := newWorld(t)
+	w.open(annaUser, w.place.ID)
+	w.open(borisUser, w.place.ID)
+	w.later(time.Minute)
+	before := now.Add(10*time.Second + 500*time.Millisecond)
+	w.revoke(adminID, before)
+	w.tg.take()
+	routes := []string{"app/place", "app/places/current/meeting", "app/enter"}
+	var refusedTokens []string
+	for name, origin := range map[string]time.Time{
+		"до отзыва":             now,
+		"за секунду до отзыва":  now.Add(9 * time.Second),
+		"в секунду отзыва":      now.Add(10 * time.Second),
+		"без времени выдачи":    {},
+		"продлённая до отзыва":  now.Add(-3 * 24 * time.Hour),
+		"на другом месте":       now.Add(5 * time.Second),
+		"сессия хаба до отзыва": now.Add(time.Second),
+	} {
+		place := w.place.ID
+		if name == "сессия хаба до отзыва" {
+			place = ""
+		}
+		s := webapp.Session{UserID: adminID, PlaceID: place, Origin: origin, Exp: w.clock().Add(time.Hour)}
+		token := "Session " + sessionFor(s)
+		refusedTokens = append(refusedTokens, token)
+		for _, route := range routes {
+			a := w.request(route, token, "{}", true)
+			if a.status != http.StatusUnauthorized || a.code() != "TG_SESSION" {
+				t.Errorf("%s, %s: %d %s, ждали 401 TG_SESSION", name, route, a.status, a.raw)
+			}
+			if strings.Contains(a.raw, chatTitle) || strings.Contains(a.raw, `"session"`) {
+				t.Errorf("%s, %s: отказ раскрывает беседу или несёт сессию: %s", name, route, a.raw)
+			}
+		}
+	}
+	if !strings.Contains(w.log.String(), `"reason":"сессия отозвана"`) {
+		t.Fatalf("в журнале нет причины «сессия отозвана»: %s", w.log.String())
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("отозванная сессия спросила Telegram: %v", calls)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("отозванная сессия дошла до ядра: %+v", calls)
+	}
+	// Отзыв в целую секунду: выданное в эту же секунду отозвано, секундой позже — нет.
+	w.revoke(adminID, now.Add(20*time.Second))
+	if a := w.request("app/place", sessionAt(adminID, w.place.ID, now.Add(20*time.Second)), "", true); a.status !=
+		http.StatusUnauthorized || a.code() != "TG_SESSION" {
+		t.Fatalf("выдана в миг отзыва: %d %s, ждали 401 TG_SESSION", a.status, a.raw)
+	}
+	// Выданная после отзыва — проходит всюду: место, создание встречи, вход.
+	later := sessionAt(adminID, w.place.ID, now.Add(21*time.Second))
+	for _, route := range routes {
+		if a := w.request(route, later, "{}", true); a.status != http.StatusOK {
+			t.Fatalf("выдана после отзыва, %s: %d %s, ждали 200", route, a.status, a.raw)
+		}
+	}
+	// Сессия Бориса выдана раньше отзыва Анны — и действует: отзыв — у человека.
+	for _, route := range []string{"app/place", "app/enter"} {
+		if a := w.request(route, sessionAt(memberID, w.place.ID, now), "{}", true); a.status != http.StatusOK {
+			t.Fatalf("чужая сессия, %s: %d %s, ждали 200", route, a.status, a.raw)
+		}
+	}
+	w.wantNoPeopleInLog([]int64{adminID, memberID}, append(refusedTokens, later)...)
+}
+
+func TestInitDataOlderThanRevocationIsRefused(t *testing.T) {
+	// Review Focus 3: initData, выданный Telegram до «Удалить мои данные», больше не принимается — 401 TG_INIT_DATA, и
+	// дверью, и из лички; выданный в ту же секунду — тоже; позже — человек открывает Cord заново и он новый.
+	w := newWorld(t)
+	w.tester(memberID)
+	w.open(borisUser, w.place.ID)
+	old := w.identity(memberID)
+	w.later(10 * time.Minute)
+	// «Удалить мои данные» в 10 минут и полсекунды: человек стёрт, отзыв записан часами службы.
+	erased := w.clock().Add(500 * time.Millisecond)
+	if err := w.st.Erase(t.Context(), memberID, revocationKeyOf(memberID), func() time.Time { return erased }); err != nil {
+		t.Fatal(err)
+	}
+	w.tg.take()
+	var refused []string
+	for name, at := range map[string]time.Time{
+		"до удаления":         now.Add(-time.Minute),
+		"за секунду":          w.clock().Add(-time.Second),
+		"в секунду удаления":  w.clock(),
+		"полчаса до удаления": w.clock().Add(-30 * time.Minute),
+	} {
+		for _, place := range []string{w.place.ID, ""} {
+			raw := openedAt(borisUser, place, at)
+			refused = append(refused, raw)
+			a := w.request("app/session", raw, "", true)
+			if a.status != http.StatusUnauthorized || a.code() != "TG_INIT_DATA" {
+				t.Errorf("%s, место %q: %d %s, ждали 401 TG_INIT_DATA", name, place, a.status, a.raw)
+			}
+		}
+	}
+	if !strings.Contains(w.log.String(), `"reason":"initData отозван"`) {
+		t.Fatalf("в журнале нет причины «initData отозван»: %s", w.log.String())
+	}
+	if _, found, err := w.st.Person(t.Context(), memberID); err != nil || found {
+		t.Fatalf("отозванный initData завёл человека: %v, %v", found, err)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("отозванный initData спросил Telegram: %v", calls)
+	}
+	// Чужой initData того же времени действует.
+	if a := w.request("app/session", openedAt(annaUser, w.place.ID, now.Add(-time.Minute)), "", true); a.status !=
+		http.StatusOK {
+		t.Fatalf("чужой initData: %d %s", a.status, a.raw)
+	}
+	// Открыл Cord заново секундой позже удаления: принят, и он — новый человек.
+	w.later(2 * time.Second)
+	for _, place := range []string{"", w.place.ID} {
+		a := w.request("app/session", openedAt(borisUser, place, erased.Add(time.Second).Truncate(time.Second)), "", true)
+		if a.status != http.StatusOK {
+			t.Fatalf("после удаления, место %q: %d %s, ждали 200", place, a.status, a.raw)
+		}
+		// Сессия нового человека выдана после отзыва — действует.
+		token := "Session " + a.body["session"].(string)
+		if a := w.request("app/place", token, "", true); a.status != http.StatusOK {
+			t.Fatalf("сессия после удаления, место %q: %d %s", place, a.status, a.raw)
+		}
+	}
+	if again := w.identity(memberID); again == old {
+		t.Fatal("после удаления данных личность прежняя")
+	}
+	w.wantNoPeopleInLog([]int64{memberID, adminID}, refused...)
+}
+
+func TestRevocationCheckFailureIsOff(t *testing.T) {
+	// Учёт отзывов не ответил — не «сессия годна» и не «сессия отозвана»: 503 TG_OFF на каждой ручке, и до членства,
+	// учёта человека и ядра дело не доходит.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(annaUser, w.place.ID)
+	w.tg.take()
+	dbExec(t, w.address, "ALTER TABLE telegram.revocations RENAME TO revocations_away")
+	for route, auth := range map[string]string{
+		"app/session":                opened(annaUser, w.place.ID),
+		"app/place":                  token,
+		"app/enter":                  token,
+		"app/places/current/meeting": token,
+	} {
+		a := w.request(route, auth, "{}", true)
+		if a.status != http.StatusServiceUnavailable || a.code() != "TG_OFF" {
+			t.Errorf("%s: %d %s, ждали 503 TG_OFF", route, a.status, a.raw)
+		}
+	}
+	if a := w.request("app/session", opened(vasyaUser, ""), "", true); a.status != http.StatusServiceUnavailable ||
+		a.code() != "TG_OFF" {
+		t.Errorf("app/session из лички: %d %s, ждали 503 TG_OFF", a.status, a.raw)
+	}
+	if calls := w.tg.take("getChatMember"); len(calls) != 0 {
+		t.Fatalf("без учёта отзывов спрошен Telegram: %v", calls)
+	}
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("без учёта отзывов спрошено ядро: %+v", calls)
+	}
+	if _, found, err := w.st.Person(t.Context(), strangerID); err != nil || found {
+		t.Fatalf("без учёта отзывов человек записан: %v, %v", found, err)
+	}
+	// Учёт вернулся — всё работает.
+	dbExec(t, w.address, "ALTER TABLE telegram.revocations_away RENAME TO revocations")
+	if a := w.request("app/place", token, "", true); a.status != http.StatusOK {
+		t.Fatalf("учёт вернулся: %d %s", a.status, a.raw)
+	}
+	w.wantNoPeopleInLog([]int64{adminID, strangerID}, token, opened(annaUser, w.place.ID))
+}
+
+func TestPlaceErasedMeanwhileIsRevoked(t *testing.T) {
+	// Ruling 24(8): человека стёрли, пока шёл его запрос (проверка отзыва и личность — уже позади): посещению не на кого
+	// сослаться (внешний ключ, 23503) — это отозванная сессия или initData, а не сбой базы и не ответ 200 с новой
+	// сессией стёртому. Стирание посреди запроса изображает триггер: запись посещения застаёт человека стёртым (отказ
+	// базы откатывает и само стирание — человек в учёте теста остаётся, и случай повторяется на каждой ручке).
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(borisUser, w.place.ID)
+	dbExec(t, w.address, `CREATE FUNCTION telegram.test_erase() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN DELETE FROM telegram.people WHERE user_id = NEW.user_id; RETURN NEW; END $$`)
+	dbExec(t, w.address, `CREATE TRIGGER test_erase BEFORE INSERT ON telegram.visits
+		FOR EACH ROW EXECUTE FUNCTION telegram.test_erase()`)
+	a := w.request("app/place", token, "", true)
+	if a.status != http.StatusUnauthorized || a.code() != "TG_SESSION" {
+		t.Fatalf("app/place стёртого: %d %s, ждали 401 TG_SESSION", a.status, a.raw)
+	}
+	if strings.Contains(a.raw, `"session"`) || strings.Contains(a.raw, chatTitle) {
+		t.Fatalf("отказ стёртому несёт сессию или беседу: %s", a.raw)
+	}
+	// Дверью: личность заведена, и тут же человека стёрли — отозван сам initData.
+	a = w.request("app/session", opened(borisUser, w.place.ID), "", true)
+	if a.status != http.StatusUnauthorized || a.code() != "TG_INIT_DATA" {
+		t.Fatalf("app/session стёртого: %d %s, ждали 401 TG_INIT_DATA", a.status, a.raw)
+	}
+	// Вход из хаба — так же.
+	w.tester(adminID)
+	hub, _ := w.open(annaUser, "")
+	a = w.request("app/place", hub, placeBody(w.place.ID), true)
+	if a.status != http.StatusUnauthorized || a.code() != "TG_SESSION" {
+		t.Fatalf("app/place {place} стёртого: %d %s, ждали 401 TG_SESSION", a.status, a.raw)
+	}
+	journal := w.log.String()
+	if !strings.Contains(journal, `"reason":"человек стёрт, пока шёл запрос"`) || strings.Contains(journal, "сбой учёта") {
+		t.Fatalf("журнал: ждали причину «человек стёрт, пока шёл запрос» и ни одного сбоя учёта: %s", journal)
+	}
+	w.wantNoPeopleInLog([]int64{memberID, adminID}, token, hub)
+	// Иной сбой записи посещения по-прежнему не мешает открыть место: только предупреждение в журнале.
+	dbExec(t, w.address, "DROP TRIGGER test_erase ON telegram.visits")
+	dbExec(t, w.address, `CREATE FUNCTION telegram.test_refuse_visit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'отказ' USING ERRCODE = '40P01'; END $$`)
+	dbExec(t, w.address, `CREATE TRIGGER test_refuse_visit BEFORE INSERT ON telegram.visits
+		FOR EACH ROW EXECUTE FUNCTION telegram.test_refuse_visit()`)
+	w.tg.set(strangerID, "member")
+	if _, a := w.open(vasyaUser, w.place.ID); a.body["role"] != "member" {
+		t.Fatalf("сбой записи посещения: %s", a.raw)
+	}
+	if !strings.Contains(w.log.String(), "посещение не записано") {
+		t.Fatalf("в журнале нет предупреждения о посещении: %s", w.log.String())
 	}
 }

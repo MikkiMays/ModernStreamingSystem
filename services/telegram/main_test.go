@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
+	httpapi "github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/api"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
@@ -1098,6 +1099,51 @@ func TestMiniAppIsServedNextToHealth(t *testing.T) {
 	// Прочих путей у сервера нет.
 	if code, _ := get(t, h, "/api/v1/rooms"); code != http.StatusNotFound {
 		t.Fatalf("/api/v1/rooms = %d, ждали 404", code)
+	}
+}
+
+func TestMiniAppHubFollowsTheGate(t *testing.T) {
+	// Хаб Mini App по настройкам открыт тем же, кому открыт бот: до запуска — проверяющим (TELEGRAM_TESTERS), после
+	// (TELEGRAM_PUBLIC) — всем. Mini App открыт не дверью: проверяющему — hub: true, и он записан в учёт; прочим до
+	// запуска — hub: false без записи.
+	const tester, stranger int64 = 8000000002, 8000000005
+	for _, c := range []struct {
+		name   string
+		public bool
+		user   int64
+		hub    bool
+	}{
+		{"до запуска, проверяющий", false, tester, true},
+		{"до запуска, посторонний", false, stranger, false},
+		{"после запуска, посторонний", true, stranger, true},
+	} {
+		st, err := store.Open(t.Context(), storetest.Database(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(st.Close)
+		if err := st.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.Config{Token: config.Secret(webapptest.Token), InternalSecret: "a-test-internal-secret-of-32-chars",
+			Testers: map[int64]bool{tester: true}, Public: c.public}
+		app := miniApp(cfg)
+		app.Attach(&httpapi.Backend{Store: st})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/telegram/app/session", nil)
+		r.Header.Set("Authorization", "tma "+webapptest.Door(cfg.Token.Reveal(), time.Now().Add(-time.Minute),
+			map[string]any{"id": c.user, "first_name": "Анна"}, ""))
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		var answer struct {
+			Hub *bool `json:"hub"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != http.StatusOK || answer.Hub == nil ||
+			*answer.Hub != c.hub {
+			t.Errorf("%s: %d %s, ждали 200 и hub: %v", c.name, w.Code, w.Body, c.hub)
+		}
+		if _, _, known, err := st.Identity(t.Context(), c.user); err != nil || known != c.hub {
+			t.Errorf("%s: человек в учёте с личностью — %v (%v), ждали %v", c.name, known, err, c.hub)
+		}
 	}
 }
 

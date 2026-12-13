@@ -3,12 +3,17 @@
 // (TG_OFF), кто пришёл — initData Telegram или сессия службы — и адрес человека от шлюза; ответы по существу — у
 // обработчиков. Картинки (`media/<ключ>`, media.go) — без опознания: доступ к картинке — сам адрес с её ключом.
 //
+// С шага 5 опознанный запрос ещё и не отозван: всё, что выдано человеку до его «Удалить мои данные» (сессия — по
+// времени выдачи, initData — по auth_date), не принимается ни одной ручкой — проверка стоит в обёртках, а не в
+// обработчиках (unrevoked).
+//
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
 // действие, код и причина отказа: ни initData, ни сессии, ни номера человека.
 package api
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -64,12 +69,15 @@ var (
 )
 
 // Options — настройки API: токен бота (им подписан initData; пусто — бота нет, API отвечает TG_OFF), INTERNAL_SECRET
-// (им шлюз доказывает X-Real-IP; из него же — ключ сессий), часы и журнал (nil — time.Now и slog.Default()).
+// (им шлюз доказывает X-Real-IP; из него же — ключи сессий и отзыва), часы и журнал (nil — time.Now и
+// slog.Default()). Hub — открыт ли человеку хаб по настройкам (до запуска — проверяющим, после — всем:
+// gate.Allowed); nil — никому. Кроме них хаб открыт тому, кто уже открывал Cord дверью беседы (hubOpen).
 type Options struct {
 	BotToken       config.Secret
 	InternalSecret config.Secret
 	Now            func() time.Time
 	Log            *slog.Logger
+	Hub            func(userID int64) bool
 }
 
 // Backend — то, без чего API по существу не отвечает: база службы, ядро, членство в беседах (Bot API —
@@ -127,10 +135,14 @@ type API struct {
 	token      string
 	gateway    [sha256.Size]byte
 	sessionKey []byte
-	now        func() time.Time
-	log        *slog.Logger
-	backend    atomic.Pointer[Backend]
-	mux        *http.ServeMux
+	// revocation — ключ HMAC номера человека в учёте отзыва (revocationKey).
+	revocation []byte
+	// hub — открыт ли человеку хаб по настройкам (Options.Hub); nil — никому.
+	hub     func(userID int64) bool
+	now     func() time.Time
+	log     *slog.Logger
+	backend atomic.Pointer[Backend]
+	mux     *http.ServeMux
 
 	sessions, entries, createTries, creates, chatCreates, strangers *limiter
 	// creating — создание встречи места идёт по одному на место.
@@ -146,6 +158,8 @@ func New(o Options) *API {
 		// Секрет шлюза сравнивается по SHA-256: за постоянное время и без утечки его длины.
 		gateway:    sha256.Sum256([]byte(o.InternalSecret.Reveal())),
 		sessionKey: keys.Derive(o.InternalSecret.Reveal(), keys.Session),
+		revocation: keys.Derive(o.InternalSecret.Reveal(), keys.Revocation),
+		hub:        o.Hub,
 		now:        o.Now,
 		log:        o.Log,
 		mux:        http.NewServeMux(),
@@ -180,7 +194,7 @@ func (a *API) Attach(b *Backend) { a.backend.Store(b) }
 // ServeHTTP — маршруты API; чужой путь — 404, чужой метод — 405.
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, r) }
 
-// Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключа сессий:
+// Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключей сессий и отзыва:
 // неэкспортированные поля fmt печатает отражением, мимо их методов.
 func (a *API) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "api.API(", Prefix, ")") }
 
@@ -215,7 +229,8 @@ type initDataHandler func(w http.ResponseWriter, r *http.Request, b *Backend, da
 type sessionHandler func(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session)
 
 // withInitData — ручка, куда Mini App приходит с initData: служба готова, тело не больше MaxBody, строка подписана
-// ботом и свежа. Иначе — TG_OFF или TG_INIT_DATA; причина — в журнал (без самой строки).
+// ботом, свежа и выдана Telegram после последнего «Удалить мои данные» человека (unrevoked). Иначе — TG_OFF или
+// TG_INIT_DATA; причина — в журнал (без самой строки).
 func (a *API) withInitData(action string, h initDataHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		b, ok := a.ready(w, r, action)
@@ -232,12 +247,16 @@ func (a *API) withInitData(action string, h initDataHandler) http.HandlerFunc {
 			a.stranger(w, r, action, refuseInitData, err.Error())
 			return
 		}
+		if !a.unrevoked(w, r, b, action, data.User.ID, data.AuthDate, refuseInitData, "initData отозван") {
+			return
+		}
 		h(w, r, b, data)
 	}
 }
 
 // withSession — ручка, куда Mini App приходит с сессией службы: служба готова, тело не больше MaxBody, сессия
-// подписана ключом службы и не истекла. Иначе — TG_OFF или TG_SESSION.
+// подписана ключом службы, не истекла и выдана по initData после последнего «Удалить мои данные» человека (unrevoked;
+// продление времени выдачи не меняет — продлённая отозвана вместе с первой). Иначе — TG_OFF или TG_SESSION.
 func (a *API) withSession(action string, h sessionHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		b, ok := a.ready(w, r, action)
@@ -254,8 +273,41 @@ func (a *API) withSession(action string, h sessionHandler) http.HandlerFunc {
 			a.stranger(w, r, action, refuseSession, err.Error())
 			return
 		}
+		if !a.unrevoked(w, r, b, action, s.UserID, s.Origin, refuseSession, "сессия отозвана") {
+			return
+		}
 		h(w, r, b, s)
 	}
+}
+
+// unrevoked — выданное человеку userID в момент issued (сессия — время её выдачи по initData, initData — auth_date)
+// не отозвано: человек не удалял данные после этого момента (store.Erase пишет отзыв; выданное в ту же секунду, что
+// удаление, тоже отозвано: issued — целые секунды, отзыв — с долями). Отозвано — отказ refusal (TG_SESSION или
+// TG_INIT_DATA) с причиной reason в журнале, по пределу отказов без опознания (stranger): человек, чьё доказательство
+// отозвано, не опознан. Учёт не ответил — TG_OFF: «не знаю» — не «годится».
+//
+// Проверка — запрос к базе по первичному ключу на каждый запрос Mini App, а не память службы: две службы в минуту
+// выкатки и перезапуск отзыв не теряют.
+func (a *API) unrevoked(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64,
+	issued time.Time, refusal Refusal, reason string) bool {
+	revoked, err := b.Store.Revoked(r.Context(), a.revocationKey(userID), issued)
+	switch {
+	case err != nil:
+		a.failed(w, action, "", err)
+	case revoked:
+		a.stranger(w, r, action, refusal, reason)
+	default:
+		return true
+	}
+	return false
+}
+
+// revocationKey — ключ человека userID в учёте отзыва (store.Revoked, store.Erase): HMAC-SHA256 десятичной записи
+// его номера ключом keys.Revocation — самого номера удалившего данные в базе нет. В журнал и наружу не идёт.
+func (a *API) revocationKey(userID int64) []byte {
+	h := hmac.New(sha256.New, a.revocation)
+	h.Write([]byte(strconv.FormatInt(userID, 10)))
+	return h.Sum(nil)
 }
 
 // ready — служба готова отвечать по существу: есть бот и подключена база. Заодно тело запроса ограничено MaxBody.
