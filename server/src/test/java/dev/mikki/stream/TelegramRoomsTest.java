@@ -18,6 +18,7 @@ import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.api.BlockGuard;
 import dev.mikki.stream.api.ClientAddress;
 import dev.mikki.stream.api.RequestGuard;
+import dev.mikki.stream.api.TelegramController;
 import dev.mikki.stream.attachment.AttachmentService;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
@@ -43,6 +44,8 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -68,6 +71,7 @@ import org.springframework.web.context.WebApplicationContext;
       "stream.files-root=./.local/test-uploads"
     })
 @ActiveProfiles("local")
+@RecordApplicationEvents
 class TelegramRoomsTest {
   static final long DAY = 86_400_000L;
 
@@ -86,6 +90,7 @@ class TelegramRoomsTest {
   @Autowired RoomRepository repository;
   @Autowired FavoriteService favorites;
   @Autowired AttachmentService files;
+  @Autowired ApplicationEvents published;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
   @MockitoBean Clock clock;
@@ -186,7 +191,7 @@ class TelegramRoomsTest {
             "INSERT INTO room_identities(identity_hash,room_id,member_id,linked_at,entered_at)"
                 + " VALUES(?,?,?,?,?)")
         .params(
-            Secrets.hash("identity:" + "личность-из-теста"),
+            hashOf("личность-из-теста"),
             member.roomId(),
             member.participantId(),
             now.get(),
@@ -419,9 +424,9 @@ class TelegramRoomsTest {
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
   }
 
-  /** То, что ядро хранит вместо личности. */
+  /** То, что ядро хранит вместо личности, — той же функцией, что у дверей службы. */
   static String hashOf(String identity) {
-    return Secrets.hash("identity:" + identity);
+    return TelegramController.identityHash(identity);
   }
 
   /**
@@ -1077,6 +1082,13 @@ class TelegramRoomsTest {
         .andExpect(status().isForbidden());
     behindGateway(post("/internal/telegram/rooms/{id}/enter", host.roomId()), entered, false)
         .andExpect(status().isForbidden());
+    // Двери хаба (шаг 5): кто сидит во встречах и «забыть личность» — тоже только ключу службы.
+    var asked = Map.<String, Object>of("rooms", List.of(host.roomId()));
+    var forgotten = Map.<String, Object>of("identity", identity());
+    behindGateway(post("/internal/telegram/presence"), asked, false)
+        .andExpect(status().isForbidden());
+    behindGateway(post("/internal/telegram/identities/forget"), forgotten, false)
+        .andExpect(status().isForbidden());
     var spellings =
         List.of(
             "/internal/%74elegram/rooms/" + host.roomId() + "/flags",
@@ -1100,6 +1112,20 @@ class TelegramRoomsTest {
     admitted(
         behindGateway(post("/internal/telegram/rooms/{id}/enter", place.roomId()), entered, true));
     assertThat(rooms.read(place.roomId()).members).hasSize(2);
+    behindGateway(post("/internal/telegram/presence"), asked, true)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].roomId").value(host.roomId()));
+    behindGateway(post("/internal/telegram/identities/forget"), forgotten, true)
+        .andExpect(status().isNoContent());
+    // Сто встреч на снимок — предел запроса: сто первая — отказ, а не молчаливый обрез.
+    var many = new ArrayList<String>();
+    for (int i = 0; i < 101; i++) many.add(UUID.randomUUID().toString());
+    behindGateway(post("/internal/telegram/presence"), Map.of("rooms", many), true)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    behindGateway(post("/internal/telegram/presence"), Map.of("rooms", many.subList(0, 100)), true)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(100));
 
     mvc.perform(
             get("/internal/services/{id}", host.roomId())
@@ -2198,5 +2224,321 @@ class TelegramRoomsTest {
     assertThat(read.snapshot().participants())
         .singleElement()
         .satisfies(p -> assertThat(p.id()).isEqualTo(host.participantId()));
+  }
+
+  // Шаг 5: кто сидит во встречах мест и «забыть личность» --------------------------------------
+
+  /** Общий образец со службой Telegram: личность — байты 0…31 в base64url. */
+  static final String SAMPLE_IDENTITY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+  List<PlacePresence> seats(String... roomIds) {
+    return rooms.identityPresence(List.of(roomIds));
+  }
+
+  PlacePresence seat(String roomId) {
+    return seats(roomId).getFirst();
+  }
+
+  ResultActions forget(String identity) throws Exception {
+    return telegram(
+        post("/internal/telegram/identities/forget"), Map.of("identity", identity), null);
+  }
+
+  long linkedRows(String identityHash) {
+    return jdbc.sql("SELECT COUNT(*) FROM room_identities WHERE identity_hash=?")
+        .param(identityHash)
+        .query(Long.class)
+        .single();
+  }
+
+  long updatedAt(String roomId) {
+    return jdbc.sql("SELECT updated_at FROM rooms WHERE id=?")
+        .param(roomId)
+        .query(Long.class)
+        .single();
+  }
+
+  /**
+   * Хэш личности считают ядро и служба, каждый у себя: служба по нему находит человека в ответе
+   * «кто сидит». Образец общий — разойдись формула, хаб перестал бы узнавать людей молча.
+   */
+  @Test
+  void identityHashVector() {
+    assertThat(TelegramController.identityHash(SAMPLE_IDENTITY))
+        .isEqualTo("af3a4a6e368bfbf94261dba894cf1ef0132f7b0aa46f016159c8886f8c1d41ea");
+  }
+
+  /**
+   * Снимок встречи места для хаба: сколько людей на связи и хэши личностей — сидящих и входящих
+   * отдельно. Вошедший ещё не на связи в число не входит; ушедшего в ответе нет вовсе.
+   */
+  @Test
+  void presenceNamesSeatedIdentities() throws Exception {
+    var me = identity();
+    var friend = identity();
+    var created = admitted(createAs(me, "Игры"));
+    var id = created.roomId();
+    connected(created);
+    var guest = admitted(enterAs(id, friend, true));
+
+    assertThat(seat(id))
+        .isEqualTo(new PlacePresence(id, "live", 1, List.of(hashOf(me)), List.of(hashOf(friend))));
+
+    present(created, guest);
+    var both = seat(id);
+    assertThat(both.state()).isEqualTo("live");
+    assertThat(both.people()).isEqualTo(2);
+    assertThat(both.seated()).containsExactlyInAnyOrder(hashOf(me), hashOf(friend));
+    assertThat(both.joining()).isEmpty();
+
+    // Так ответ видит служба: дверь с её ключом, поля — по именам записи.
+    telegram(post("/internal/telegram/presence"), Map.of("rooms", List.of(id)), null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].roomId").value(id))
+        .andExpect(jsonPath("$[0].state").value("live"))
+        .andExpect(jsonPath("$[0].people").value(2))
+        .andExpect(jsonPath("$[0].seated.length()").value(2))
+        .andExpect(jsonPath("$[0].joining.length()").value(0));
+
+    leave(guest);
+    assertThat(seat(id))
+        .isEqualTo(new PlacePresence(id, "live", 1, List.of(hashOf(me)), List.of()));
+  }
+
+  /**
+   * Встречи, где смотреть не на кого: открытая пустая — {@code open}, завершённая — {@code closed},
+   * несуществующая — {@code gone}; списки у них пусты. В обычной встрече Cord люди считаются, но
+   * личностей у них нет — и лиц в ответе нет. Ответ идёт в порядке запроса.
+   */
+  @Test
+  void presenceOfQuietRooms() throws Exception {
+    var empty = admitted(createAs(identity(), "Пустая"));
+    connected(empty);
+    leave(empty);
+    var closed = admitted(createAs(identity(), "Завершённая"));
+    emptied(closed);
+    assertThat(rooms.read(closed.roomId()).closedAt).isNotNull();
+    assertThat(rooms.read(empty.roomId()).closedAt).isNull();
+    var missing = UUID.randomUUID().toString();
+    var ordinary = host();
+    connected(ordinary);
+
+    assertThat(seats(ordinary.roomId(), missing, closed.roomId(), empty.roomId()))
+        .containsExactly(
+            new PlacePresence(ordinary.roomId(), "live", 1, List.of(), List.of()),
+            new PlacePresence(missing, "gone", 0, List.of(), List.of()),
+            new PlacePresence(closed.roomId(), "closed", 0, List.of(), List.of()),
+            new PlacePresence(empty.roomId(), "open", 0, List.of(), List.of()));
+    assertThat(seats()).isEmpty();
+  }
+
+  /**
+   * «Удалить мои данные» (Review Focus 3): личность сидит во встрече А и раньше была в Б. Ядро её
+   * забывает — из А человек выходит, как по «Выйти» (остальные узнают сразу), его картинки и хэша в
+   * записях встреч больше нет, строк «встреча + личность» — тоже. Прежний пропуск встречу беседы не
+   * читает; второй участник не задет.
+   */
+  @Test
+  void forgetIdentityLeavesMeetingsAndUnlinks() throws Exception {
+    var me = identity();
+    var hash = hashOf(me);
+    var host = identity();
+    // Б — своя встреча: её создала эта личность, потом вышла.
+    var b = admitted(createAs(me, "Б", PHOTO));
+    connected(b);
+    leave(b);
+    var a = admitted(createAs(host, "А"));
+    // В А она входила дважды: строка прежнего сеанса тоже несёт её хэш и картинку.
+    var earlier = admitted(enterAs(a.roomId(), me, true, PHOTO));
+    var mine = admitted(enterAs(a.roomId(), me, false, PHOTO));
+    assertThat(member(earlier).replacedBy).isEqualTo(mine.participantId());
+    assertThat(member(earlier).avatar).isEqualTo(PHOTO);
+    present(a, mine);
+    assertThat(seat(a.roomId()).seated()).containsExactlyInAnyOrder(hash, hashOf(host));
+    assertThat(stored(a.roomId())).contains(hash);
+    assertThat(stored(b.roomId())).contains(hash);
+    assertThat(rooms.snapshot(a.roomId(), mine.credential()).participants()).hasSize(2);
+    var generation = member(mine).generation;
+    var sequence = rooms.read(a.roomId()).sequence;
+    published.clear();
+
+    rooms.forgetIdentity(hash);
+
+    assertThat(member(mine).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(mine).generation).isGreaterThan(generation);
+    assertThat(member(mine).avatar).isNull();
+    assertThat(member(mine).name).isEqualTo("Участник беседы");
+    assertThat(storedTree(a.roomId()).path("profiles").has(mine.participantId())).isFalse();
+    assertThat(member(earlier).avatar).isNull();
+    assertThat(member(b).avatar).isNull();
+    // Хэша забытой личности в записях встреч нет нигде — ни у участника, ни в «кто создал».
+    assertThat(stored(a.roomId())).doesNotContain(hash);
+    assertThat(stored(b.roomId())).doesNotContain(hash);
+    assertThat(linkedRows(hash)).isZero();
+    refused(() -> rooms.snapshot(a.roomId(), mine.credential()), 403, "TELEGRAM_ONLY");
+
+    // Остальные во встрече узнают о выходе сразу: событие в ленте и объявление сокетам.
+    assertThat(rooms.read(a.roomId()).sequence).isGreaterThan(sequence);
+    assertThat(published.stream(RoomChanged.class))
+        .extracting(RoomChanged::roomId)
+        .containsExactly(a.roomId());
+
+    assertThat(seat(a.roomId()))
+        .isEqualTo(new PlacePresence(a.roomId(), "live", 1, List.of(hashOf(host)), List.of()));
+    assertThat(member(a).status).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(linked(hashOf(host), a.roomId())).contains(a.participantId());
+    assertThat(rooms.snapshot(a.roomId(), a.credential()).participants())
+        .extracting(Participant::id)
+        .containsExactly(a.participantId());
+  }
+
+  /**
+   * Забытая личность для ядра — незнакомая: без ручательства службы её не пускают, с ним она входит
+   * новым участником. Встречу создавала она же — и всё равно не создатель: прежний участник остался
+   * в записи ушедшим, связи с ним больше нет.
+   */
+  @Test
+  void forgottenIdentityReturnsAsStranger() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(me, "Моя беседа"));
+    var id = created.roomId();
+    connected(created);
+    assertThat(member(created).owner).isTrue();
+
+    rooms.forgetIdentity(hashOf(me));
+
+    enterAs(id, me, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("IDENTITY_UNKNOWN"));
+    assertThat(linkedRows(hashOf(me))).isZero();
+
+    var again = admitted(enterAs(id, me, true));
+    assertThat(again.participantId()).isNotEqualTo(created.participantId());
+    assertThat(member(again).owner).isFalse();
+    assertThat(member(again).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(member(created).owner).isTrue();
+    assertThat(member(created).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(created).replacedBy).isNull();
+    assertThat(linked(hashOf(me), id)).contains(again.participantId());
+  }
+
+  /**
+   * Служба повторяет «забыть» до трёх раз: второй вызов и вызов для личности, которой ядро не
+   * знает, ничего не делают — ни отказа, ни новой записи встречи, ни события.
+   */
+  @Test
+  void forgetIsIdempotent() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(me, "Беседа"));
+    var id = created.roomId();
+    var guest = admitted(enterAs(id, identity(), true));
+    present(created, guest);
+
+    rooms.forgetIdentity(hashOf(me));
+    assertThat(member(created).status).isEqualTo(RoomState.Status.LEFT);
+    var after = stored(id);
+    var written = updatedAt(id);
+    now.addAndGet(1_000);
+    published.clear();
+
+    rooms.forgetIdentity(hashOf(me));
+    rooms.forgetIdentity(hashOf(identity()));
+
+    assertThat(stored(id)).isEqualTo(after);
+    assertThat(updatedAt(id)).isEqualTo(written);
+    assertThat(published.stream(RoomChanged.class)).isEmpty();
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.CONNECTED);
+  }
+
+  /**
+   * Завершённой встрече забывание ничего не объявляет: слушать некому, и от него она не
+   * открывается. Срок уборки больше не держит строка личности — держат закреп и остальные.
+   */
+  @Test
+  void forgetLeavesClosedMeetingClosed() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(me, "Беседа", PHOTO));
+    var id = created.roomId();
+    emptied(created);
+    var closedAt = rooms.read(id).closedAt;
+    assertThat(closedAt).isNotNull();
+    var sequence = rooms.read(id).sequence;
+    var seen = lastSeenAt(id);
+    now.addAndGet(1_000);
+    published.clear();
+
+    rooms.forgetIdentity(hashOf(me));
+
+    var room = rooms.read(id);
+    assertThat(room.closedAt).isEqualTo(closedAt);
+    assertThat(room.sequence).isEqualTo(sequence);
+    assertThat(lastSeenAt(id)).isEqualTo(seen);
+    assertThat(published.stream(RoomChanged.class)).isEmpty();
+    assertThat(stored(id)).doesNotContain(hashOf(me));
+    assertThat(member(created).avatar).isNull();
+    assertThat(identities(id)).isZero();
+    assertThat(seat(id)).isEqualTo(new PlacePresence(id, "closed", 0, List.of(), List.of()));
+  }
+
+  /**
+   * Итог завершённой встречи беседы читают те, кто сидел в ней при закрытии. Забытая личность
+   * больше не из них: её прежний пропуск получает тот же отказ, что у любого вышедшего; остальные
+   * сидевшие читают итог, как раньше.
+   */
+  @Test
+  void forgottenIdentityDoesNotReadClosedMeeting() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(identity(), "Беседа"));
+    var id = created.roomId();
+    var mine = admitted(enterAs(id, me, true));
+    present(created, mine);
+    command(created, "close", null);
+    assertThat(rooms.snapshot(id, mine.credential()).closedAt()).isNotNull();
+
+    rooms.forgetIdentity(hashOf(me));
+
+    refused(() -> rooms.snapshot(id, mine.credential()), 403, "TELEGRAM_ONLY");
+    assertThat(rooms.snapshot(id, created.credential()).closedAt()).isNotNull();
+    assertThat(storedTree(id).path("closedWith"))
+        .extracting(JsonNode::asText)
+        .containsExactly(created.participantId());
+    assertThat(rooms.read(id).closedAt).isNotNull();
+  }
+
+  /**
+   * Дверь «забыть личность», как её зовёт служба: {@code 204} — и когда забывать было что, и
+   * повтором, и для личности, которой ядро не знает (успех у службы — только {@code 204}). Не
+   * личность — {@code 400}, и ничего не тронуто.
+   */
+  @Test
+  void forgetDoorAnswersNoContent() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(me, "Беседа"));
+    connected(created);
+
+    forget("не-личность")
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    forget(me + "A")
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    telegram(post("/internal/telegram/identities/forget"), Map.of(), null)
+        .andExpect(status().isBadRequest());
+    assertThat(member(created).status).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(linkedRows(hashOf(me))).isOne();
+
+    forget(me).andExpect(status().isNoContent()).andExpect(content().string(""));
+    assertThat(member(created).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(linkedRows(hashOf(me))).isZero();
+    forget(me).andExpect(status().isNoContent());
+    forget(identity()).andExpect(status().isNoContent());
+  }
+
+  /** Запись запроса «забыть» в журнале и отладке личности не несёт. */
+  @Test
+  void forgetRequestHidesIdentity() {
+    var me = identity();
+    assertThat(new TelegramController.IdentityForget(me).toString()).doesNotContain(me);
   }
 }

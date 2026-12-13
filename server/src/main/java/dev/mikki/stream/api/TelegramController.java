@@ -13,6 +13,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -98,6 +99,21 @@ public class TelegramController {
     @Override
     public String toString() {
       return "IdentityEnter[commandId=" + commandId + ", admit=" + admit + "]";
+    }
+  }
+
+  /**
+   * Встречи мест, о которых спрашивает хаб Mini App: не больше ста за раз — служба режет свой
+   * список на такие пачки. Сто первая — отказ, а не молчаливый обрез: ответ идёт в порядке запроса.
+   */
+  public record PresenceAsk(@NotNull @Size(max = 100) List<@NotNull UUID> rooms) {}
+
+  /** «Удалить мои данные»: личность, которую ядру пора забыть. */
+  public record IdentityForget(@NotNull @Pattern(regexp = IDENTITY) String identity) {
+    /** Без личности: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "IdentityForget[]";
     }
   }
 
@@ -194,6 +210,28 @@ public class TelegramController {
   }
 
   /**
+   * Кто сидит во встречах мест — снимком по запросу службы: хаб Mini App показывает «Сейчас идут» и
+   * лица сидящих. Событий «вошёл / вышел» ядро службе не шлёт: она спрашивает, когда хаб смотрят.
+   * Ответ — по строке на каждую названную встречу, в порядке запроса; встречи, которой нет, —
+   * {@code gone}.
+   */
+  @PostMapping("/presence")
+  public List<Contracts.PlacePresence> placePresence(@Valid @RequestBody PresenceAsk ask) {
+    return rooms.identityPresence(ask.rooms().stream().map(UUID::toString).toList());
+  }
+
+  /**
+   * «Удалить мои данные» (spec §7.10): ядро забывает личность — человек выходит из встреч, где
+   * сидит, и больше ни в одной не связан с прежним участником. Ответ {@code 204} и тогда, когда
+   * забывать нечего: служба повторяет запрос, пока не получит именно его.
+   */
+  @PostMapping("/identities/forget")
+  public ResponseEntity<Void> forgetIdentity(@Valid @RequestBody IdentityForget request) {
+    rooms.forgetIdentity(identityHash(request.identity()));
+    return ResponseEntity.noContent().build();
+  }
+
+  /**
    * Кто входит: личность на месте профиля, адрес человека из {@code X-Real-IP} службы. Блок
    * владельца по адресу ставит {@link BlockGuard}; блок профиля — здесь: профиль этой двери в теле,
    * а не в {@code X-Cord-Profile}. Без адреса человека людского предела входов нет — иначе все люди
@@ -209,8 +247,11 @@ public class TelegramController {
     return new Entrant(identity, leave == null ? null : leave.toString(), key);
   }
 
-  /** Ядро хранит не личность, а её хэш — как хэш профиля устройства. */
-  static String identityHash(String identity) {
+  /**
+   * Ядро хранит не личность, а её хэш — как хэш профиля устройства. Ту же формулу считает у себя
+   * служба: по хэшам из ответа «кто сидит» ({@link #placePresence}) она находит своих людей.
+   */
+  public static String identityHash(String identity) {
     return Secrets.hash("identity:" + identity);
   }
 }

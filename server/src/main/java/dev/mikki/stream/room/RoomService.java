@@ -17,6 +17,7 @@ import java.util.*;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -649,6 +650,36 @@ public class RoomService {
           .update();
   }
 
+  /** Строка «встреча + личность → участник». */
+  private record IdentityLink(String roomId, String identityHash, String memberId) {}
+
+  private static final RowMapper<IdentityLink> IDENTITY_LINK =
+      (rs, n) -> new IdentityLink(rs.getString(1), rs.getString(2), rs.getString(3));
+
+  /** Личности одной встречи — по хэшу: порядок от запроса к запросу один и о людях молчит. */
+  private List<IdentityLink> identitiesIn(String roomId) {
+    return rooms
+        .jdbc()
+        .sql(
+            "SELECT room_id, identity_hash, member_id FROM room_identities WHERE room_id=?"
+                + " ORDER BY identity_hash")
+        .param(roomId)
+        .query(IDENTITY_LINK)
+        .list();
+  }
+
+  /** Встречи одной личности — по номеру встречи: замки встреч берутся всегда в одном порядке. */
+  private List<IdentityLink> meetingsOf(String identityHash) {
+    return rooms
+        .jdbc()
+        .sql(
+            "SELECT room_id, identity_hash, member_id FROM room_identities WHERE identity_hash=?"
+                + " ORDER BY room_id")
+        .param(identityHash)
+        .query(IDENTITY_LINK)
+        .list();
+  }
+
   /**
    * Открыть завершённую встречу заново — из избранного и входом личностью ({@code opener} — профиль
    * того, кто открыл). Закрытую владельцем сервера — не раньше его срока.
@@ -1212,6 +1243,74 @@ public class RoomService {
   }
 
   /**
+   * Служба Telegram: забыть личность — «Удалить мои данные» (spec §7.10, шаг 5).
+   *
+   * <p>По каждой встрече, где личность связана с участником: он, если занимает место, выходит, как
+   * по кнопке «Выйти» ({@link #depart}) — остальные видят и слышат это как любой другой выход;
+   * картинка участника снята; хэша личности в записи встречи больше нет — ни у участника ({@link
+   * RoomState#profiles}, вместе с прежними сеансами той же личности), ни в «кто создал». В конце
+   * строки личности удалены: для ядра она снова незнакомая — войдёт новым участником и только с
+   * ручательством службы, создателем своей прежней встречи не станет.
+   *
+   * <p>Что остаётся: строка участника — ушедшим, с именем, как у любого вышедшего; его сообщения
+   * живут срок содержимого; расписки входов этой личностью доживают свой срок (срок сообщений).
+   * Прежний пропуск встречу беседы не читает — ни идущую, ни завершённую, где он сидел при
+   * закрытии, — и в неё не возвращает ({@link #reader}, {@link #placeGate}).
+   *
+   * <p>Общий замок — первым, как у входа: вход берёт его, затем встречу, затем чужие встречи
+   * ({@link #leaveFor}); без него забывание встало бы с входом крест-накрест. Под ним же новая
+   * строка этой личности появиться не может — её пишет только вход. Повтор и незнакомая личность
+   * ничего не делают: встречи не переписываются, события не идут. Завершённой встрече объявлять
+   * нечего и некому — в записи только убирается лишнее, срок её уборки не сдвигается.
+   */
+  @Transactional
+  public void forgetIdentity(String identityHash) {
+    rooms.lockGlobal();
+    for (var link : meetingsOf(identityHash)) {
+      var room = lock(link.roomId());
+      boolean left = false;
+      boolean dirty = false;
+      // Участник строки и прежние сеансы той же личности: их строки несут её хэш.
+      var sessions = new HashSet<String>();
+      for (var member : room.members.values()) {
+        if (!member.id.equals(link.memberId())
+            && !identityHash.equals(room.profiles.get(member.id))) continue;
+        sessions.add(member.id);
+        if (member.human() && member.occupiesSeat()) {
+          depart(member);
+          left = true;
+        }
+        if (member.avatar != null) {
+          member.avatar = null;
+          dirty = true;
+        }
+      }
+      if (room.profiles.remove(link.memberId()) != null) dirty = true;
+      if (room.profiles.values().removeIf(identityHash::equals)) dirty = true;
+      // Итог завершённой встречи читают сидевшие при закрытии (`reader`) — забытый больше не из
+      // них.
+      if (room.closedWith != null && room.closedWith.stream().anyMatch(sessions::contains)) {
+        var rest = room.closedWith.stream().filter(id -> !sessions.contains(id)).toList();
+        room.closedWith = rest.isEmpty() ? null : rest;
+        dirty = true;
+      }
+      if (identityHash.equals(room.createdBy)) {
+        room.createdBy = null;
+        dirty = true;
+      }
+      if (left) emit(room, "room.changed", EventPayload.changed());
+      if (left || dirty) rooms.save(room, now());
+      // Сокеты встречи узнают о выходе сразу после фиксации, а не на следующем проходе.
+      if (left) events.publishEvent(new RoomChanged(room.id));
+    }
+    rooms
+        .jdbc()
+        .sql("DELETE FROM room_identities WHERE identity_hash=?")
+        .param(identityHash)
+        .update();
+  }
+
+  /**
    * Человек ушёл сам: место свободно, показ и срок восстановления сняты, старые вызовы отсечены.
    */
   static void depart(RoomState.Member member) {
@@ -1559,20 +1658,65 @@ public class RoomService {
         var room = read(id);
         reader(room, item.credential(), true);
         var people =
-            (int)
-                room.members.values().stream()
-                    .filter(
-                        m ->
-                            m.human()
-                                && (m.status == RoomState.Status.CONNECTED
-                                    || m.status == RoomState.Status.RECOVERING))
-                    .count();
+            (int) room.members.values().stream().filter(m -> m.human() && onAir(m)).count();
         var state = room.closedAt != null ? "closed" : people > 0 ? "live" : "open";
         answers.add(new Contracts.Presence(id, state, people, room.title, room.code));
       } catch (Problem refused) {
         if (refused.status() == 404 || refused.status() == 410)
           answers.add(new Contracts.Presence(id, "gone", 0, null, null));
       }
+    }
+    return answers;
+  }
+
+  /** На связи: во встрече и слышен — или связь восстанавливается. Таких считают «люди на связи». */
+  private static boolean onAir(RoomState.Member member) {
+    return member.status == CONNECTED || member.status == RECOVERING;
+  }
+
+  /**
+   * Служба Telegram: кто сидит во встречах мест — снимок для хаба Mini App (шаг 5).
+   *
+   * <p>По каждой названной встрече — состояние, как у {@link #presence}, число людей на связи и
+   * хэши личностей: сидящих ({@code seated}) и вошедших, но ещё не подключившихся ({@code
+   * joining}). Хэши берутся из строк «встреча + личность», а не из {@link RoomState#profiles}: хэш
+   * профиля устройства службе не уходит, такой человек входит в число без лица. Ответ — в порядке
+   * запроса; встречи, которой нет, — {@code gone}, у неё и у завершённой списки пусты.
+   *
+   * <p>Без замков и без пропуска: дверь открыта только ключу службы, и о каких встречах спрашивать,
+   * знает она. Встреча и её строки читаются двумя запросами, не одним снимком: человек, который в
+   * этот миг входит заново, может не попасть ни в один список — до следующего запроса службы.
+   *
+   * <p>Снимок, а не события: учёт по событиям «вошёл / вышел» расходится после перезапуска любой из
+   * сторон. Цена — на каждый запрос ядро читает и разбирает запись каждой названной встречи (служба
+   * держит ответ 5 с и шлёт не больше ста встреч за раз).
+   */
+  public List<Contracts.PlacePresence> identityPresence(List<String> roomIds) {
+    var answers = new ArrayList<Contracts.PlacePresence>();
+    for (var id : roomIds) {
+      RoomState room;
+      try {
+        room = read(id);
+      } catch (Problem refused) {
+        if (refused.status() != 404) throw refused;
+        answers.add(new Contracts.PlacePresence(id, "gone", 0, List.of(), List.of()));
+        continue;
+      }
+      if (room.closedAt != null) {
+        answers.add(new Contracts.PlacePresence(id, "closed", 0, List.of(), List.of()));
+        continue;
+      }
+      var people = (int) room.members.values().stream().filter(m -> m.human() && onAir(m)).count();
+      var seated = new ArrayList<String>();
+      var joining = new ArrayList<String>();
+      for (var link : identitiesIn(id)) {
+        var member = room.members.get(link.memberId());
+        if (member == null || !member.human()) continue;
+        if (onAir(member)) seated.add(link.identityHash());
+        else if (member.status == JOINING) joining.add(link.identityHash());
+      }
+      answers.add(
+          new Contracts.PlacePresence(id, people > 0 ? "live" : "open", people, seated, joining));
     }
     return answers;
   }

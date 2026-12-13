@@ -109,6 +109,20 @@ public final class Contracts {
   public record Presence(String roomId, String state, int people, String title, String code) {}
 
   /**
+   * Встреча места для хаба Mini App — ответ службе Telegram ({@code POST
+   * /internal/telegram/presence}): идёт ли она, сколько людей на связи и кто из них пришёл дверью
+   * беседы.
+   *
+   * <p>{@code state} — как у {@link Presence}. {@code people} — люди на связи, все: и те, у кого
+   * личности нет. {@code seated} — хэши личностей тех, кто на связи, {@code joining} — тех, кто
+   * вошёл и ещё подключается; у {@code gone} и {@code closed} оба списка пусты. Хэши — только из
+   * строк «встреча + личность»: хэш профиля устройства службе не уходит, такой человек входит в
+   * число без лица. Наружу, за службу, хэши не выходят: по ним она находит своих людей.
+   */
+  public record PlacePresence(
+      String roomId, String state, int people, List<String> seated, List<String> joining) {}
+
+  /**
    * Что ведущий может поменять во встрече, которая уже идёт.
    *
    * <p>Название и режим входа записывались ровно один раз, при создании, и поменять их потом было
