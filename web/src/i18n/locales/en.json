@@ -3304,6 +3304,35 @@
         "friends": "Friends",
         "shop": "Shop",
         "profile": "Profile"
+      },
+      "live": {
+        "title": "Happening now",
+        "enter": "Join",
+        "people_one": "{{count}} person in the meeting",
+        "people_other": "{{count}} people in the meeting",
+        "more": "{{count}} more"
+      },
+      "places": {
+        "title": "My chats",
+        "noMeeting": "No meeting yet",
+        "topicUnnamed": "Topic",
+        "empty": {
+          "title": "Your chats will appear here",
+          "body": "Open Cord with the button in a Telegram chat or topic — it will appear here, and you can join it with one tap."
+        }
+      },
+      "friends": {
+        "now": "In meetings now",
+        "all": "All",
+        "where": "in {{place}}",
+        "whereTopic": "in {{topic}} · {{chat}}",
+        "join": "Join",
+        "joinTo": "Join {{name}}",
+        "empty": {
+          "title": "No friends yet",
+          "body": "People you’ve been in chat meetings with will appear here.",
+          "action": "Go to chats"
+        }
       }
     }
   },

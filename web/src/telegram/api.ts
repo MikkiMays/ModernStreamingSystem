@@ -300,7 +300,8 @@ export class TelegramApi {
     try {
       return await this.send<T>(path, body);
     } catch (error) {
-      if (!sessionOver(error)) throw error;
+      // Сессии места нет и после `open()` — новая сессия по `initData` места не даст: отказ как есть, без повтора.
+      if (!sessionOver(error) || !this.placeHeld) throw error;
       await this.reopen();
       return this.send<T>(path, body);
     }
@@ -365,11 +366,16 @@ export class TelegramApi {
     return welcome;
   }
 
+  /**
+   * Вход и создание — только по сессии места. Её нет и после `open()` (хаб без места, место уже закрыли) — «Сеанс
+   * закончился», как у ручек хаба без сессии хаба ({@link hubToken}), а не запрос с пустой сессией.
+   */
   private send<T>(path: string, body: object): Promise<T> {
+    if (!this.placeHeld) return Promise.reject(sessionEnded());
     return request<T>(path, {
       method: 'POST',
       body: JSON.stringify(body),
-      headers: { Authorization: `Session ${this.placeHeld?.token ?? ''}` },
+      headers: { Authorization: `Session ${this.placeHeld.token}` },
       signal: AbortSignal.timeout(ENTRY_WAIT_MS),
     });
   }

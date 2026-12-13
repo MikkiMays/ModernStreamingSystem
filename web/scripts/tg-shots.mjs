@@ -29,6 +29,12 @@
 // Шаг 5, задача 7: хаб — Mini App из лички бота (запуск без `start_param`, `app/session` с `hub: true`, `app/hub`
 // подменой): каркас с плавающей панелью вкладок, сцена на каждую вкладку (`hub-home`, `hub-friends`, `hub-shop`,
 // `hub-profile`) на 390 и 320. Названия мест — длинные: строка режется многоточием, а не уводит страницу вбок.
+// Шаг 5, задача 8: «Главная» — три идущие встречи (самая людная — карточкой с лицами в кольце «идёт» и «+N»,
+// остальные — строками) и «Мои беседы» (фото беседы, эмодзи темы, кружок цвета темы, тема без имени, «Встречи пока
+// нет»), она же прокрученная до конца (`hub-home-end`: последняя строка над панелью); пустая «Главная»; «Друзья» — во
+// встречах и все, пустые «Друзья»; «Главная» и «Друзья» по-немецки (`-de`: самые длинные подписи). Плюс «Главная» в
+// дневной теме iOS, где секции белые, как фон (`hub-home-ios`): группы и панель должны оставаться отличимы. Вычищенное
+// фото лица — буква, и адрес спрошен один раз на всю страницу (память неудач общая на лица и знаки мест).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -56,6 +62,17 @@ const DAY = {
   hint_color: '#707579',
   link_color: '#3390ec',
   button_color: '#3390ec',
+  button_text_color: '#ffffff',
+};
+/** Дневная iOS: секции белые, как фон; свои списки Telegram кладёт на вторичный фон #efeff4. */
+const IOS_DAY = {
+  bg_color: '#ffffff',
+  secondary_bg_color: '#efeff4',
+  section_bg_color: '#ffffff',
+  text_color: '#000000',
+  hint_color: '#8e8e93',
+  link_color: '#007aff',
+  button_color: '#007aff',
   button_text_color: '#ffffff',
 };
 /**
@@ -211,8 +228,7 @@ const telegramPeople = {
   })),
 };
 
-// Шаг 5: хаб. Места — с длинными названиями (тема из 40 знаков, беседа длиннее строки), без картинок: каркасу важны
-// строки и панель, кружки мест рисует задача 8.
+// Шаг 5: хаб. Места — с длинными названиями (тема из 40 знаков, беседа длиннее строки): строка режется многоточием.
 const hubPlace = (id, chatTitle, topicName, extra = {}) => ({
   id,
   chatTitle,
@@ -225,40 +241,97 @@ const hubPlace = (id, chatTitle, topicName, extra = {}) => ({
   openedAt: '2026-12-12T18:03:11Z',
   ...extra,
 });
-const hubAnswer = {
-  live: [],
-  places: [
-    hubPlace(
-      'pBBBBBBBBBBBBBBBBBBBBBB',
-      'Игры по вечерам и выходным с друзьями',
-      'DOTA: вечерний состав и разбор матчей',
-    ),
-    hubPlace('pCCCCCCCCCCCCCCCCCCCCCC', 'Игры по вечерам и выходным с друзьями', 'Север'),
-    hubPlace('pDDDDDDDDDDDDDDDDDDDDDD', '🎮 Пятничный созвон', null, { meeting: false }),
-  ],
-  friends: [],
+const GAMES = 'Игры по вечерам и выходным с друзьями';
+const P = {
+  dota: 'pBBBBBBBBBBBBBBBBBBBBBB',
+  north: 'pCCCCCCCCCCCCCCCCCCCCCC',
+  friday: 'pDDDDDDDDDDDDDDDDDDDDDD',
+  unnamed: 'pEEEEEEEEEEEEEEEEEEEEEE',
+  quiet: 'pFFFFFFFFFFFFFFFFFFFFFF',
+  south: 'pGGGGGGGGGGGGGGGGGGGGGG',
 };
-/** Хаб, открыт на вкладке `tab` (подпись в панели — по-русски). */
-const hubScene = (tab) => ({
+const hubPlaces = [
+  // Тема с эмодзи на фото беседы; идёт, самая людная.
+  hubPlace(P.dota, GAMES, 'DOTA: вечерний состав и разбор матчей', {
+    picture: media('Chat0aaaaaaaaaaaaaaaaa'),
+    emoji: media('Emoj0aaaaaaaaaaaaaaaaa'),
+    openedAt: '2026-12-12T20:10:00Z',
+  }),
+  // Тема без эмодзи: кружок её цвета с буквой; беседа без фото — буква беседы.
+  hubPlace(P.north, 'Северный клуб', 'Север', { color: '#FFD67E', openedAt: '2026-12-12T19:00:00Z' }),
+  // Беседа целиком, в названии эмодзи; идёт, но я её не открывал — в «Моих беседах» её нет.
+  hubPlace(P.friday, '🎮 Пятничный созвон', null, { openedAt: null }),
+  // Тема без имени (имя службе неизвестно) — «Тема», беседа под ней.
+  hubPlace(P.unnamed, 'Книжный клуб', null, {
+    topic: true,
+    color: '#CB86DB',
+    openedAt: '2026-12-11T09:00:00Z',
+  }),
+  // Встреча есть, никто не сидит — справа пусто.
+  hubPlace(P.quiet, 'Работа', 'Планёрка', { color: '#8EEE98', openedAt: '2026-12-10T08:30:00Z' }),
+  // Встречи нет — «Встречи пока нет».
+  hubPlace(P.south, 'Дача', null, { meeting: false, openedAt: '2026-12-09T12:00:00Z' }),
+];
+const face = (name, key = null) => ({ name, avatar: key ? media(key) : null });
+const hubAnswer = {
+  live: [
+    {
+      place: P.dota,
+      people: 7,
+      faces: [
+        face('Аня', 'Anna0aaaaaaaaaaaaaaaaa'),
+        face('Олег', GONE),
+        face('Маша'),
+        face('Иван Петров', 'Ivan0aaaaaaaaaaaaaaaaa'),
+        face('Пётр'),
+      ],
+    },
+    { place: P.north, people: 2, faces: [face('Лена'), face('Вика', 'Anna0aaaaaaaaaaaaaaaaa')] },
+    { place: P.friday, people: 3, faces: [face('Ира', GONE), face('Женя')] },
+  ],
+  places: hubPlaces,
+  friends: [
+    { id: 'aaaaaaaaaaaaaaa1', name: 'Маша', avatar: null, place: P.dota },
+    { id: 'aaaaaaaaaaaaaaa2', name: 'Олег', avatar: media(GONE), place: P.friday },
+    { id: 'aaaaaaaaaaaaaaa3', name: 'Аня', avatar: media('Anna0aaaaaaaaaaaaaaaaa'), place: null },
+    { id: 'aaaaaaaaaaaaaaa4', name: 'Мария Константинопольская-Ахматова', avatar: null, place: null },
+    { id: 'aaaaaaaaaaaaaaa5', name: 'Пётр', avatar: null, place: null },
+  ],
+};
+const emptyHub = { live: [], places: [], friends: [] };
+/** Хаб, открыт на вкладке `tab` (подпись в панели — по-русски); `answer` — ответ `app/hub`. */
+const hubScene = (tab, answer = hubAnswer, extra = {}) => ({
   door: false,
   widths: [390, 320],
   session: () => ({ json: welcome({ place: null, role: null, hub: true }) }),
-  hub: () => ({ json: hubAnswer }),
+  hub: () => ({ json: answer }),
   wait: '.tg-tabbar',
   act: tab
     ? async (page) => {
-        await page
-          .getByRole('navigation', { name: 'Разделы Cord' })
-          .getByRole('button', { name: tab })
-          .click();
+        await page.locator('.tg-tabbar').getByRole('button', { name: tab }).click();
         await page.waitForTimeout(300);
       }
     : undefined,
+  ...extra,
 });
 
 const SCENES = {
   'hub-home': hubScene(null),
+  // Конец «Моих бесед»: последняя строка встаёт над панелью вкладок, а не под ней.
+  'hub-home-end': hubScene(null, hubAnswer, {
+    act: async (page) => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await page.waitForTimeout(300);
+    },
+  }),
+  'hub-home-empty': hubScene(null, emptyHub),
+  // Дневная тема iOS: секции белые, как фон, — группы и панель на вторичном фоне Telegram.
+  'hub-home-ios': hubScene(null, hubAnswer, { widths: [390], themes: { day: IOS_DAY } }),
   'hub-friends': hubScene('Друзья'),
+  'hub-friends-empty': hubScene('Друзья', { ...hubAnswer, live: [], friends: [] }),
+  // Немецкий — самые длинные подписи из восьми языков: строки режутся многоточием, а не уводят страницу вбок.
+  'hub-home-de': hubScene(null, hubAnswer, { language: 'de' }),
+  'hub-friends-de': hubScene('Freunde', hubAnswer, { language: 'de' }),
   'hub-shop': hubScene('Магазин'),
   'hub-profile': hubScene('Профиль'),
   // Мимо Telegram — объяснение и дорога в Cord.
@@ -536,8 +609,8 @@ for (const [scene, setup] of Object.entries(SCENES)) {
     continue;
   }
   for (const width of setup.widths ?? [390]) {
-    await shot(browser, `tg-${scene}-night-${width}`, setup, NIGHT, 'dark', width);
-    await shot(browser, `tg-${scene}-day-${width}`, setup, DAY, 'dark', width);
+    for (const [mode, theme] of Object.entries(setup.themes ?? { night: NIGHT, day: DAY }))
+      await shot(browser, `tg-${scene}-${mode}-${width}`, setup, theme, 'dark', width);
   }
 }
 await browser.close();

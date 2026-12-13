@@ -2,8 +2,8 @@ import { Dialog } from '@base-ui/react/dialog';
 import { useTranslation } from 'react-i18next';
 import { isDesktop } from '../core/desktop';
 import { X } from 'lucide-react';
-import { useState, useSyncExternalStore, type ReactNode, type ButtonHTMLAttributes } from 'react';
-import { avatarSource } from '../core/avatar';
+import { useSyncExternalStore, type ReactNode, type ButtonHTMLAttributes } from 'react';
+import { avatarTone, usePicture } from '../core/avatar';
 import type { Store } from '../core/store';
 import { AppIcon } from './brand/Logo';
 import { Slider as KitSlider, type SliderProps } from './kit/Slider';
@@ -122,15 +122,6 @@ export function Modal({
     </Dialog.Root>
   );
 }
-/**
- * Адреса картинок, которые на этой странице не загрузились. Промах по картинке служба Telegram считает в общий
- * предел отказов с адреса человека (31-й за 10 минут — 429), а «картинки нет» не кэшируется: без этой памяти
- * каждая новая аватарка с тем же адресом — список закрыли и открыли, плитка ушла в ленту — спросила бы его снова.
- * Цена: если служба лишь ненадолго не отвечала, фото вернётся с новым адресом или перезагрузкой страницы, а до тех
- * пор — буква.
- */
-const unloaded = new Set<string>();
-
 export function Avatar({
   name,
   large = false,
@@ -141,14 +132,12 @@ export function Avatar({
   src?: string | null;
 }) {
   const { t } = useTranslation();
-  const color = [...name].reduce((a, c) => a + c.charCodeAt(0), 0) % 5;
+  const color = avatarTone(name);
   // Картинку называет другой участник через комнату: показывается только то, что пускает `avatarSource`
-  // (свой data URI или картинка службы Telegram со своего домена), а не любой адрес.
-  const picture = avatarSource(src);
-  // Не загрузилась (служба недоступна, картинку уже вычистили) — буква, как без картинки. Новый адрес — новая
-  // попытка; тот же — нет, и у новой аватарки тоже (`unloaded`).
-  const [failed, setFailed] = useState<string | null>(null);
-  const shown = picture && picture !== failed && !unloaded.has(picture) ? picture : null;
+  // (свой data URI или картинка службы Telegram со своего домена), а не любой адрес. Не загрузилась (служба
+  // недоступна, картинку уже вычистили) — буква, как без картинки; тот же адрес больше не просится и новой аватаркой
+  // — до возврата сети (`usePicture`, память неудач одна на лица и знаки мест).
+  const [shown, failed] = usePicture(src);
   return (
     <span className={`avatar avatar-${color} ${large ? 'avatar-large' : ''}`} aria-hidden="true">
       {shown ? (
@@ -161,10 +150,7 @@ export function Avatar({
           ref={(image) => {
             if (image && image.getAttribute('src') !== shown) image.setAttribute('src', shown);
           }}
-          onError={() => {
-            unloaded.add(shown);
-            setFailed(shown);
-          }}
+          onError={failed}
         />
       ) : (
         name.trim().slice(0, 1).toLocaleUpperCase() || t(($) => $.common.guestInitial)

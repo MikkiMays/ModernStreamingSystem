@@ -75,19 +75,56 @@
   max-width: 100%;
   margin-bottom: var(--space-1);
 }
+.tg-place > .tg-place__mark {
+  margin-bottom: var(--space-2);
+}
+/*
+  Знак места (`PlaceSign`) — один на дверь и хаб. Дверь — 64, буква цветом кнопок Telegram; строка хаба — 48, буква на
+  паре `--avatar-N-*` по названию беседы, как лицо человека (`Avatar`). Размеры знака и значка — переменными: значок
+  24 с эмодзи 20 у двери, 20 с эмодзи 16 в строке — ступени шкалы (R28) вместо 22 из плана.
+*/
 .tg-place__mark {
+  --sign: 64px;
+  --sign-badge: var(--icon-lg);
+  --sign-badge-inner: var(--icon-md);
   position: relative;
   display: grid;
+  flex: none;
   place-items: center;
-  width: 64px;
-  height: 64px;
-  margin-bottom: var(--space-2);
+  width: var(--sign);
+  height: var(--sign);
   border-radius: var(--radius-full);
   background: var(--accent-fill);
   color: var(--on-accent);
   font-size: 28px;
   font-weight: var(--weight-semibold);
   line-height: 1;
+}
+.tg-place__mark[data-size='48'] {
+  --sign: 48px;
+  --sign-badge: var(--icon-md);
+  --sign-badge-inner: var(--icon-sm);
+  font-size: var(--text-lg);
+}
+.tg-place__mark[data-tone='0'] {
+  background: var(--avatar-0-bg);
+  color: var(--avatar-0-fg);
+}
+.tg-place__mark[data-tone='1'] {
+  background: var(--avatar-1-bg);
+  color: var(--avatar-1-fg);
+}
+.tg-place__mark[data-tone='2'] {
+  background: var(--avatar-2-bg);
+  color: var(--avatar-2-fg);
+}
+.tg-place__mark[data-tone='3'] {
+  background: var(--avatar-3-bg);
+  color: var(--avatar-3-fg);
+}
+.tg-place__mark[data-tone='4'] {
+  background: var(--avatar-4-bg);
+  color: var(--avatar-4-fg);
 }
 /* Фото беседы — во весь кружок; пока грузится, под ним тот же цветной кружок, а не дыра. */
 .tg-place__picture {
@@ -97,9 +134,9 @@
   object-fit: cover;
 }
 /*
-  Эмодзи темы — значком на «4 часа» кружка, как пометка на лице человека (`person-via.css`): кружок цвета фона
-  экрана вырезает его из фото, и картинка эмодзи с прозрачными краями не сливается ни с фото, ни с буквой.
-  Значок 24 и эмодзи в нём 20 — ступени шкалы (R28) вместо 22 из плана.
+  Значок темы — на «4 часа» кружка, как пометка на лице человека (`person-via.css`): кольцо цвета того, на чём лежит
+  знак (`--sign-ring`: фон экрана у двери, группа строк в хабе), вырезает его из фото, и картинка эмодзи с прозрачными
+  краями не сливается ни с фото, ни с буквой.
 */
 .tg-place__emoji {
   position: absolute;
@@ -107,15 +144,31 @@
   bottom: calc(var(--space-0-5) * -1);
   display: grid;
   place-items: center;
-  width: var(--icon-lg);
-  height: var(--icon-lg);
+  width: var(--sign-badge);
+  height: var(--sign-badge);
   border-radius: var(--radius-full);
-  background: var(--bg);
+  background: var(--sign-ring, var(--bg));
 }
 .tg-place__emoji > img {
-  width: var(--icon-md);
-  height: var(--icon-md);
+  width: var(--sign-badge-inner);
+  height: var(--sign-badge-inner);
   object-fit: contain;
+}
+/*
+  Тема без эмодзи — кружок цвета её значка в Telegram с её буквой. Буква тёмная (`--palette-ink-950`): к шести цветам
+  тем Telegram контраст 7:1 и выше в любой теме клиента.
+*/
+.tg-place__topic {
+  display: grid;
+  place-items: center;
+  width: var(--sign-badge-inner);
+  height: var(--sign-badge-inner);
+  border-radius: var(--radius-full);
+  background: var(--topic);
+  color: var(--palette-ink-950);
+  font-size: calc(var(--sign-badge-inner) * 0.6);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
 }
 .tg-place__name {
   max-width: 100%;

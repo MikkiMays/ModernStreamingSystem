@@ -62,6 +62,8 @@
 | очередь (музыки)                  | queue                          | cola                 | file d'attente          | coda                    | 播放队列     | Warteschlange       | fila                     |
 | трек                              | track                          | canción              | titre                   | brano                   | 曲目         | Titel               | faixa                    |
 | избранное                         | Favorites                      | Favoritos            | Favoris                 | Preferiti               | 收藏         | Favoriten           | Favoritos                |
+| беседа (Telegram)                 | chat                           | chat                 | discussion              | chat                    | 群聊         | Chat                | conversa                 |
+| тема (форума Telegram)            | topic                          | tema                 | sujet                   | argomento               | 话题         | Thema               | tópico                   |
 | главная                           | Home                           | Inicio               | Accueil                 | Home                    | 首页         | Start               | Início                   |
 | друзья (хаб Telegram)             | Friends                        | Amigos               | Amis                    | Amici                   | 好友         | Freunde             | Amigos                   |
 | магазин (хаб Telegram)            | Shop                           | Tienda               | Boutique                | Negozio                 | 商店         | Shop                | Loja                     |

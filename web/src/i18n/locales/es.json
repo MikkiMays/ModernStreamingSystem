@@ -3338,6 +3338,36 @@
         "friends": "Amigos",
         "shop": "Tienda",
         "profile": "Perfil"
+      },
+      "live": {
+        "title": "En curso",
+        "enter": "Unirse",
+        "people_one": "{{count}} persona en la reunión",
+        "people_many": "{{count}} personas en la reunión",
+        "people_other": "{{count}} personas en la reunión",
+        "more": "{{count}} más"
+      },
+      "places": {
+        "title": "Mis chats",
+        "noMeeting": "Todavía no hay reunión",
+        "topicUnnamed": "Tema",
+        "empty": {
+          "title": "Aquí aparecerán tus chats",
+          "body": "Abre Cord con el botón de un chat o tema de Telegram: aparecerá aquí y podrás entrar con un toque."
+        }
+      },
+      "friends": {
+        "now": "Ahora en reuniones",
+        "all": "Todos",
+        "where": "en {{place}}",
+        "whereTopic": "en {{topic}} · {{chat}}",
+        "join": "Unirse",
+        "joinTo": "Unirse a {{name}}",
+        "empty": {
+          "title": "Todavía no tienes amigos",
+          "body": "Aquí aparecerán las personas con las que coincidiste en reuniones de chats.",
+          "action": "Ir a los chats"
+        }
       }
     }
   },

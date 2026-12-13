@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessagesSquare, Plus, RefreshCw, X } from 'lucide-react';
-import { avatarSource } from '../core/avatar';
+import { avatarTone, usePicture } from '../core/avatar';
 import type { Translate } from '../i18n';
 import { Button } from '../ui/kit';
 import type { TelegramPlace } from './api';
@@ -19,43 +19,84 @@ function initial(name: string): string {
   return (first ?? '#').toLocaleUpperCase();
 }
 
-/**
- * Картинка службы, которую можно показать: путь со своего домена (`avatarSource`, как у лиц людей) и ещё не
- * отказавший. Не загрузилась (служба недоступна, картинку вычистили) — `null`, и место рисуется без неё; новый
- * адрес — новая попытка.
- */
-function usePicture(src: string | null | undefined): [string | null, () => void] {
-  const picture = avatarSource(src);
-  const [failed, setFailed] = useState<string | null>(null);
-  return [picture === failed ? null : picture, () => setFailed(picture)];
+/** Беседа без названия называется «Cord» — как её встречу называет служба (`places/title.go`), а не пустой строкой. */
+function chatName(place: TelegramPlace): string {
+  return place.chatTitle.trim() || 'Cord';
 }
 
 /**
- * Место беседы, как его рисует сам Telegram: кружок с фото беседы (нет фото или не загрузилось — первая буква) и
- * имя. У темы — её имя и беседа под ним, а эмодзи темы — значком на «4 часа» кружка; так человек сразу видит, о
- * какой беседе или теме экран (одна дверь — одно место). `named={false}` — имя места уже в заголовке экрана: дважды
- * подряд его не пишем, остаётся кружок и беседа темы. Тема без известного имени в заголовке названа «этой темой» —
- * беседа под кружком говорит, чья она. Кружок — рисунок: имя и беседа сказаны текстом, читалке он не нужен.
+ * Название места в списке (хаб, шаг 5) — одно правило на «Главную» и «Друзей»: тема — её имя, тема без известного
+ * имени — «Тема», беседа целиком — её название; `chat` — беседа под названием, только у темы.
+ */
+export function placeTitle(t: Translate, place: TelegramPlace): { name: string; chat: string | null } {
+  if (place.topicName) return { name: place.topicName, chat: chatName(place) };
+  if (place.topic) return { name: t(($) => $.telegram.hub.places.topicUnnamed), chat: chatName(place) };
+  return { name: chatName(place), chat: null };
+}
+
+/** Цвет значка темы Telegram — только `#RRGGBB` (служба шлёт его так; иное — без значка). */
+const TOPIC_COLOR = /^#[0-9a-f]{6}$/i;
+
+/**
+ * Знак места — кружок, как его рисует сам Telegram: фото беседы, а без фото (или не загрузилось) — буква. У темы на
+ * «4 часа» кружка — значок: эмодзи темы, а без него — кружок цвета темы Telegram с её буквой (без цвета — значка нет).
+ * Один на дверь и хаб:
+ * - `64` — дверь беседы (`PlaceMark`), как с шага 3: буква места на цвете кнопок Telegram, значок 24 с эмодзи 20;
+ * - `48` — строка хаба: знак беседы — её буква на паре `--avatar-N-*` по её названию (у всех тем беседы один знак,
+ *   тему называет значок и строка), значок 20 с эмодзи 16 (Ruling 4: ступени шкалы).
+ * Картинка, которая не загрузилась, не просится снова — память неудач общая с лицами (`usePicture`). Знак — рисунок:
+ * место названо текстом рядом, читалке он не нужен.
+ */
+export function PlaceSign({
+  place,
+  size,
+}: {
+  place: TelegramPlace & { color?: string | null };
+  size: 48 | 64;
+}) {
+  const [picture, pictureFailed] = usePicture(place.picture);
+  const [emoji, emojiFailed] = usePicture(place.emoji);
+  const row = size === 48;
+  const letter = row ? initial(chatName(place)) : initial(place.topicName ?? place.chatTitle);
+  const color =
+    (place.topicName || place.topic) && place.color && TOPIC_COLOR.test(place.color) ? place.color : null;
+  return (
+    <span
+      className="tg-place__mark"
+      aria-hidden="true"
+      {...(row ? { 'data-size': size, 'data-tone': avatarTone(chatName(place)) } : {})}
+    >
+      {picture ? <img className="tg-place__picture" src={picture} alt="" onError={pictureFailed} /> : letter}
+      {emoji ? (
+        <span className="tg-place__emoji">
+          <img src={emoji} alt="" onError={emojiFailed} />
+        </span>
+      ) : (
+        color && (
+          <span className="tg-place__emoji">
+            <span className="tg-place__topic" style={{ '--topic': color } as CSSProperties}>
+              {place.topicName ? initial(place.topicName) : null}
+            </span>
+          </span>
+        )
+      )}
+    </span>
+  );
+}
+
+/**
+ * Место беседы на экранах двери, как его рисует сам Telegram: знак места ({@link PlaceSign}, 64) и имя. У темы — её
+ * имя и беседа под ним, а эмодзи темы — значком на «4 часа» кружка; так человек сразу видит, о какой беседе или теме
+ * экран (одна дверь — одно место). `named={false}` — имя места уже в заголовке экрана: дважды подряд его не пишем,
+ * остаётся кружок и беседа темы. Тема без известного имени в заголовке названа «этой темой» — беседа под кружком
+ * говорит, чья она.
  */
 export function PlaceMark({ place, named = true }: { place: TelegramPlace; named?: boolean }) {
   const name = place.topicName ?? place.chatTitle;
   const chat = place.topicName || (place.topic && !named) ? place.chatTitle : null;
-  const [picture, pictureFailed] = usePicture(place.picture);
-  const [emoji, emojiFailed] = usePicture(place.emoji);
   return (
     <div className="tg-place">
-      <span className="tg-place__mark" aria-hidden="true">
-        {picture ? (
-          <img className="tg-place__picture" src={picture} alt="" onError={pictureFailed} />
-        ) : (
-          initial(name)
-        )}
-        {emoji && (
-          <span className="tg-place__emoji">
-            <img src={emoji} alt="" onError={emojiFailed} />
-          </span>
-        )}
-      </span>
+      <PlaceSign place={place} size={64} />
       {named && <span className="tg-place__name">{name}</span>}
       {chat && <span className="tg-place__chat">{chat}</span>}
     </div>

@@ -3338,6 +3338,36 @@
         "friends": "Amis",
         "shop": "Boutique",
         "profile": "Profil"
+      },
+      "live": {
+        "title": "En cours",
+        "enter": "Rejoindre",
+        "people_one": "{{count}} personne dans la réunion",
+        "people_many": "{{count}} personnes dans la réunion",
+        "people_other": "{{count}} personnes dans la réunion",
+        "more": "{{count}} de plus"
+      },
+      "places": {
+        "title": "Mes discussions",
+        "noMeeting": "Pas encore de réunion",
+        "topicUnnamed": "Sujet",
+        "empty": {
+          "title": "Vos discussions apparaîtront ici",
+          "body": "Ouvrez Cord avec le bouton d’une discussion ou d’un sujet Telegram. Vous les retrouverez ici, à rejoindre d’une seule touche."
+        }
+      },
+      "friends": {
+        "now": "En réunion maintenant",
+        "all": "Tous",
+        "where": "dans {{place}}",
+        "whereTopic": "dans {{topic}} · {{chat}}",
+        "join": "Rejoindre",
+        "joinTo": "Rejoindre {{name}}",
+        "empty": {
+          "title": "Pas encore d’amis",
+          "body": "Les personnes avec qui vous avez été en réunion dans vos discussions apparaîtront ici.",
+          "action": "Voir les discussions"
+        }
       }
     }
   },

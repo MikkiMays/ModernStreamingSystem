@@ -60,6 +60,24 @@ export function contrast(a: string, b: string): number {
 
 /** Текст Cord по умолчанию в каждой схеме (`--text`): с ним сверяются поверхности без своего текста. */
 const CORD_TEXT = { light: '#1b1f27', dark: '#eef0f4' } as const;
+/** Второй план Cord (`--muted`) и его поверхности (`--surface-1`, `--surface-2`) в каждой схеме — `styles/tokens.css`. */
+const CORD_MUTED = { light: '#5f6878', dark: '#939daf' } as const;
+const CORD_SURFACE = { light: '#ffffff', dark: '#1a1f28' } as const;
+const CORD_SURFACE_2 = { light: '#eef0f5', dark: '#222834' } as const;
+/**
+ * Поверхность отличима от фона: группа строк хаба и панель вкладок — цветом, без рамки. 1,05:1 — самое тихое из тем
+ * Telegram и Cord (секция ночной темы Telegram на её фоне — 1,08:1, светлая Cord — 1,07:1); одинаковые цвета — 1:1.
+ */
+const DISTINCT = 1.05;
+
+/** Смесь `from` и `to` (`share` — доля `to`) — как `color-mix(in srgb, …)`. */
+function mix(from: string, to: string, share: number): string {
+  const channel = (at: number) =>
+    Math.round(
+      parseInt(from.slice(at, at + 2), 16) * (1 - share) + parseInt(to.slice(at, at + 2), 16) * share,
+    );
+  return '#' + [1, 3, 5].map((at) => channel(at).toString(16).padStart(2, '0')).join('');
+}
 
 export function cordTheme(params: TelegramTheme): CordTheme {
   const bg = hex(params.bg_color);
@@ -71,13 +89,39 @@ export function cordTheme(params: TelegramTheme): CordTheme {
   const text = readable(hex(params.text_color), bg);
   if (text) vars['--text'] = text;
   const ink = text ?? CORD_TEXT[scheme];
-  // Поверхности: карточки и панели — «секция» Telegram, второй слой — его вторичный фон.
-  const surface = readable(hex(params.section_bg_color) ?? hex(params.secondary_bg_color), ink);
-  if (surface) vars['--surface-1'] = surface;
+  // Поверхности: карточки, группы строк и панели — «секция» Telegram, второй слой — его вторичный фон. Секция бывает
+  // цвета фона (дневная iOS: обе белые) — тогда группа слилась бы с фоном; Telegram в этом случае кладёт свои списки на
+  // вторичный фон, и поверхностью становится он. Ни один цвет Telegram не годится — поверхность Cord своей схемы
+  // (первая или вторая — какая отличима от фона).
+  const surface =
+    [
+      hex(params.section_bg_color),
+      hex(params.secondary_bg_color),
+      CORD_SURFACE[scheme],
+      CORD_SURFACE_2[scheme],
+    ].find((color) => color && contrast(color, ink) >= AA && contrast(color, bg) >= DISTINCT) ??
+    CORD_SURFACE[scheme];
+  if (surface !== CORD_SURFACE[scheme]) vars['--surface-1'] = surface;
   const second = readable(hex(params.secondary_bg_color), ink);
   if (second) vars['--surface-2'] = second;
-  const muted = readable(hex(params.hint_color), bg);
-  if (muted) vars['--muted'] = muted;
+  // Второй план стоит и на фоне, и в группах, и на стекле панели (между ними): подсказка Telegram берётся, только если
+  // читается и там, и там. Иначе — второй план Cord; не читается и он — подсказка темнеет (светлеет) к тексту, пока не
+  // прочтётся (текст читается на обоих — шаг конечен).
+  const everywhere = (color: string | null) =>
+    color && contrast(color, bg) >= AA && contrast(color, surface) >= AA ? color : null;
+  const hint = hex(params.hint_color);
+  const muted = everywhere(hint) ?? everywhere(CORD_MUTED[scheme]);
+  if (muted && muted !== CORD_MUTED[scheme]) vars['--muted'] = muted;
+  if (!muted) {
+    const from = hint ?? CORD_MUTED[scheme];
+    for (let step = 1; step <= 20; step++) {
+      const closer = everywhere(mix(from, ink, step / 20));
+      if (closer) {
+        vars['--muted'] = closer;
+        break;
+      }
+    }
+  }
   const accent = readable(hex(params.accent_text_color) ?? hex(params.link_color), bg);
   if (accent) vars['--accent'] = accent;
   const button = hex(params.button_color);

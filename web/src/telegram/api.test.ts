@@ -538,6 +538,29 @@ describe('клиент службы Telegram: хаб (шаг 5)', () => {
     expect(body(2)).toBeUndefined();
   });
 
+  /*
+    Ruling 27(3): вход и создание идут только по сессии места. Места нет (хаб без места, место уже закрыли) — «Сеанс
+    закончился», как у ручек хаба без сессии хаба, а не запрос с пустым `Authorization: Session `.
+  */
+  it('вход без сессии места (в хабе без места) — TG_SESSION, запроса входа нет', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(hubWelcome()))
+      .mockResolvedValueOnce(json(hubWelcome('hub-renewed')))
+      .mockResolvedValueOnce(json(hubWelcome('hub-renewed-2')));
+    const api = new TelegramApi(HUB_INIT);
+    await api.open();
+    await expect(api.enter()).rejects.toMatchObject({ code: 'TG_SESSION', status: 401 });
+    await expect(api.createMeeting()).rejects.toMatchObject({ code: 'TG_SESSION' });
+    // Сессию места спрашивали `open()` (по сессии хаба — места не пришло); повтора по `initData` нет — он места не даст.
+    expect(urls()).toEqual([
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/place',
+    ]);
+    for (const index of fetchMock.mock.calls.keys())
+      expect(headers(index).Authorization).not.toBe('Session ');
+  });
+
   it('продление: обе сессии — хаба и места, каждая своей; вернулись в хаб — только хаба', async () => {
     vi.useFakeTimers();
     fetchMock

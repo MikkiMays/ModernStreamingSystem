@@ -7,6 +7,12 @@
   над жестовой полосой, список не уходит под панель (Review Focus 5; `Hub.test.tsx` сверяет эти правила).
 */
 .tg-hub {
+  /*
+    Заливка тихих элементов на карточке и в группе («+N», «Зайти»): поверхность с долей текста, как наведение кнопок
+    набора. Не `--surface-2`: в дневных темах Telegram вторичный фон и есть поверхность группы (`theme.ts`), и кружок
+    с кнопкой слились бы с ней.
+  */
+  --hub-tint: color-mix(in srgb, var(--surface-1), var(--text) 8%);
   min-height: var(--tg-viewport-stable-height, 100dvh);
   background: var(--bg);
   color: var(--text);
@@ -166,10 +172,170 @@
 }
 
 /*
-  Заглушки разделов до задач 8–9. Места — тихой группой строк, как в самом Telegram: имя места крупно, беседа темы —
-  мелко, волосок между строками — от начала текста.
+  Вкладки «Главная» и «Друзья» (задача 8). Разделы — столбцом; заголовок раздела — `--text-lg`, по левому краю, без
+  прописных и надзаголовков. Всё тихое, как списки самого Telegram, кроме одного: лиц в зелёном кольце «идёт».
+*/
+.tg-hub__sections {
+  display: grid;
+  gap: var(--space-8);
+}
+.tg-hub__section {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.tg-hub__title {
+  margin: 0;
+  padding-inline: var(--space-1);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+}
+/* Скрытый текст для читалки: имена в ряду лиц карточки. */
+.tg-hub__hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/*
+  Встреча идёт: точка (`--success`, 8 px) дышит — прозрачность 1 → 0,45 за 2,4 с; это единственное своё движение хаба.
+  При `prefers-reduced-motion` точка стоит. Число — цветом текста и табличными цифрами: зелёным только точка и кольцо.
+*/
+.tg-live-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-tight);
+}
+.tg-live-dot {
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--success);
+  animation: tg-live-breathe 2.4s ease-in-out infinite;
+}
+@keyframes tg-live-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tg-live-dot {
+    animation: none;
+  }
+}
+
+/*
+  Лица сидящих — главный знак хаба: кольцо «идёт», как кольцо голоса на плитке участника. Кольцо — зазор цвета
+  карточки и зелёная линия (`--hairline-strong` дважды, Ruling 4); лица внахлёст на четверть, зазор отделяет одно от
+  другого. Размер лица — `--face`: 40 в карточке, 24 в строке, 44 у друзей (без кольца: друг не обязательно во
+  встрече). Буква лица — от его размера.
+*/
+.tg-faces {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  /* Место кольцу: тень за краем не режется соседями. */
+  padding: calc(2 * var(--hairline-strong));
+}
+.tg-face {
+  --face: 40px;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--face);
+  height: var(--face);
+  border-radius: var(--radius-full);
+}
+.tg-faces > .tg-face {
+  box-shadow:
+    0 0 0 var(--hairline-strong) var(--surface-1),
+    0 0 0 calc(2 * var(--hairline-strong)) var(--success);
+}
+.tg-faces > .tg-face + .tg-face {
+  margin-inline-start: calc(var(--face) / -4);
+}
+.tg-faces--small > .tg-face {
+  --face: 24px;
+}
+.tg-face > .avatar {
+  width: var(--face);
+  height: var(--face);
+  min-width: var(--face);
+  font-size: calc(var(--face) * 0.4);
+}
+.tg-face--more {
+  background: var(--hub-tint);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+  Карточка самой людной идущей встречи: лица и число сверху, название места крупно (две строки, дальше многоточие),
+  беседа темы мелко и «Войти» во всю ширину.
+*/
+.tg-live {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-5);
+  border-radius: var(--radius-6);
+  background: var(--surface-1);
+}
+.tg-live__top {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.tg-live__name {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-display);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.tg-live__chat {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tg-live__enter {
+  margin-top: var(--space-4);
+}
+
+/*
+  Группа строк — как в самом Telegram: поверхность `--surface-1`, волосок между строками — от начала текста (`--lead` —
+  ширина знака и зазор). Значок темы на знаке вырезан кольцом цвета группы (`--sign-ring`).
 */
 .tg-hub__group {
+  --lead: 0px;
+  --sign-ring: var(--surface-1);
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -177,23 +343,31 @@
   background: var(--surface-1);
   list-style: none;
 }
+.tg-hub__group--places {
+  --lead: calc(48px + var(--space-3));
+}
+.tg-hub__group--people {
+  --lead: calc(44px + var(--space-3));
+}
 .tg-hub__group > li {
   position: relative;
 }
 .tg-hub__group > li + li::before {
   content: '';
   position: absolute;
+  z-index: 1;
   top: 0;
   right: 0;
-  left: var(--space-4);
+  left: calc(var(--space-4) + var(--lead));
   border-top: var(--hairline) solid var(--line);
 }
+/* Строка места — нажимается вся: знак, название и беседа, справа — что идёт. */
 .tg-hub__row {
   width: 100%;
   min-height: var(--control-touch);
-  display: grid;
-  align-content: center;
-  gap: var(--space-0-5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border: 0;
   background: transparent;
@@ -202,6 +376,7 @@
   text-align: left;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--motion-fast) var(--ease-standard);
 }
 .tg-hub__row:active {
   background: var(--surface-active);
@@ -209,6 +384,12 @@
 .tg-hub__row:focus-visible {
   outline: var(--focus-outline);
   outline-offset: var(--focus-offset-inset);
+}
+.tg-hub__row-text {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: var(--space-0-5);
 }
 .tg-hub__row-name,
 .tg-hub__row-chat {
@@ -226,7 +407,60 @@
   color: var(--muted);
   font-size: var(--text-sm);
 }
-.tg-hub__draft {
+.tg-hub__row-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.tg-hub__row-note {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* На самом узком телефоне лица в строке уступают место названию: число остаётся. */
+@media (max-width: 359px) {
+  .tg-hub__row-end > .tg-faces {
+    display: none;
+  }
+}
+
+/* Друг — строка 60: лицо 44, имя, во встрече — «где» с точкой «идёт» и «Зайти». */
+.tg-friend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+}
+.tg-friend > .tg-face {
+  --face: 44px;
+}
+.tg-friend__where {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.tg-friend__place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tg-friend__join {
+  --button-bg: var(--hub-tint);
+  --button-hover: color-mix(in srgb, var(--surface-1), var(--text) 14%);
+  --button-active: color-mix(in srgb, var(--surface-1), var(--text) 20%);
+  flex: none;
+}
+
+/*
+  Пустое состояние вкладки (и заглушки до задачи 9) — по центру: значок в тихом круге, что здесь будет и как сюда
+  попасть. Кнопка — только та, что есть («К беседам» у друзей).
+*/
+.tg-hub__empty {
   min-height: calc(var(--tg-viewport-stable-height, 100dvh) * 0.6);
   display: grid;
   align-content: center;
@@ -234,17 +468,32 @@
   gap: var(--space-3);
   text-align: center;
 }
-.tg-hub__draft-icon {
+.tg-hub__empty-icon {
   display: grid;
   place-items: center;
   width: var(--control-touch);
   height: var(--control-touch);
+  margin-bottom: var(--space-1);
   border-radius: var(--radius-full);
   background: var(--surface-2);
   color: var(--muted);
 }
-.tg-hub__draft > p {
+.tg-hub__empty > h2 {
   margin: 0;
-  color: var(--text-secondary);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  text-wrap: balance;
+}
+.tg-hub__empty > p {
+  max-width: 36ch;
+  margin: 0;
+  color: var(--muted);
   font-size: var(--text-base);
+  line-height: var(--leading-base);
+  text-wrap: pretty;
+}
+.tg-hub__empty-action {
+  margin-top: var(--space-3);
 }

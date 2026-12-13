@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Participant, Snapshot } from '../api/types';
@@ -116,6 +116,30 @@ describe('аватарка по адресу службы', () => {
     const { container } = render(<Avatar name="Иван" src={another('F')} />);
     expect(container.querySelector('img')).toHaveAttribute('src', another('F'));
     expect(connected).toEqual([true]);
+  });
+
+  /*
+    Шаг 5, Ruling 4: хаб открыт часами, сеть моргнула — без этого лица остались бы буквами до перезагрузки страницы.
+    Сеть вернулась (`online`) — память неудач забыта, и каждая аватарка спрашивает свой адрес ещё раз.
+  */
+  it('сеть вернулась (online) — тот же адрес снова <img>, и у уже открытой аватарки', () => {
+    const gone = another('G');
+    const { container } = render(<Avatar name="Иван" src={gone} />);
+    fireEvent.error(container.querySelector('img')!);
+    expect(container.querySelector('img')).toBeNull();
+    act(() => void window.dispatchEvent(new Event('online')));
+    expect(container.querySelector('img')).toHaveAttribute('src', gone);
+  });
+
+  /* Свой data URI сервер не спрашивает и в предел отказов не идёт: в общую память его не кладём — это строка в 3,5 КБ. */
+  it('data URI в память неудач не идёт: новая аватарка с ним — снова <img>', () => {
+    const own = 'data:image/webp;base64,UklGRg==';
+    const first = render(<Avatar name="Иван" src={own} />);
+    fireEvent.error(first.container.querySelector('img')!);
+    expect(first.container.querySelector('img')).toBeNull();
+    first.unmount();
+    const again = render(<Avatar name="Иван" src={own} />);
+    expect(again.container.querySelector('img')).toHaveAttribute('src', own);
   });
 
   it('новый адрес после ошибки — снова <img>', () => {

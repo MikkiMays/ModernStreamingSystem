@@ -24,6 +24,43 @@ const DAY = {
   button_color: '#3390ec',
   button_text_color: '#ffffff',
 };
+/** Дневная iOS: секции белые, как фон; списки Telegram лежат на вторичном фоне #efeff4. */
+const IOS_DAY = {
+  bg_color: '#ffffff',
+  secondary_bg_color: '#efeff4',
+  section_bg_color: '#ffffff',
+  text_color: '#000000',
+  hint_color: '#707579',
+  link_color: '#007aff',
+  button_color: '#007aff',
+  button_text_color: '#ffffff',
+};
+/** Светлая тема, где группы — #f0f0f0 прямо в `section_bg_color`. */
+const GREY_GROUPS = {
+  bg_color: '#ffffff',
+  secondary_bg_color: '#f0f0f0',
+  section_bg_color: '#f0f0f0',
+  text_color: '#000000',
+  hint_color: '#707579',
+};
+/** Токены Cord по умолчанию (`styles/tokens.css`): второй план и поверхность каждой схемы. */
+const CORD_MUTED = { light: '#5f6878', dark: '#939daf' } as const;
+const CORD_SURFACE = { light: '#ffffff', dark: '#1a1f28' } as const;
+/** Что страница возьмёт за второй план и за поверхность групп: цвет Telegram или токен Cord своей схемы. */
+const muted = (vars: Record<string, string>, scheme: 'light' | 'dark') =>
+  vars['--muted'] ?? CORD_MUTED[scheme];
+const surface = (vars: Record<string, string>, scheme: 'light' | 'dark') =>
+  vars['--surface-1'] ?? CORD_SURFACE[scheme];
+/** Смесь `a` с долей `share` поверх `b` — как `color-mix(in srgb, a share, b)`. */
+const mix = (a: string, b: string, share: number) =>
+  '#' +
+  [1, 3, 5]
+    .map((at) =>
+      Math.round(parseInt(a.slice(at, at + 2), 16) * share + parseInt(b.slice(at, at + 2), 16) * (1 - share))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('');
 
 describe('тема Telegram → токены E16', () => {
   it('ночная тема Telegram — тёмная схема Cord с цветами Telegram', () => {
@@ -46,8 +83,7 @@ describe('тема Telegram → токены E16', () => {
     const theme = cordTheme(DAY);
     expect(theme.scheme).toBe('light');
     expect(theme.vars['--text']).toBe('#000000');
-    // Подсказка #707579 на белом — 4,6:1, проходит; ссылка #3390ec — 3,6:1, нет.
-    expect(theme.vars['--muted']).toBe('#707579');
+    // Ссылка #3390ec на белом — 3,6:1: акцент остаётся синим Cord.
     expect(theme.vars['--accent']).toBeUndefined();
     // Белый текст на кнопке #3390ec — 3,6:1: кнопки остаются синими Cord.
     expect(theme.vars['--accent-fill']).toBeUndefined();
@@ -55,13 +91,104 @@ describe('тема Telegram → токены E16', () => {
   });
 
   it('каждый принятый цвет текста читается на своём фоне (4,5:1)', () => {
-    for (const params of [NIGHT, DAY]) {
+    for (const params of [NIGHT, DAY, IOS_DAY, GREY_GROUPS]) {
       const { vars } = cordTheme(params);
       for (const name of ['--text', '--muted', '--accent', '--danger'] as const)
         if (vars[name]) expect(contrast(vars[name], vars['--bg']!), name).toBeGreaterThanOrEqual(4.5);
       if (vars['--on-accent'])
         expect(contrast(vars['--on-accent'], vars['--accent-fill']!)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  /*
+    Хаб (шаг 5, Ruling 27): второй план (`--muted`) стоит не только на фоне, но и в группах строк и на стекле панели
+    вкладок (`--surface-1`). Подсказка дневной темы Telegram #707579 на белом — 4,66:1, а на сером #f0f0f0 — 4,09:1,
+    ниже AA: Telegram её даёт, но читать её в группе нельзя — вместо неё второй план Cord.
+  */
+  describe('второй план (hint_color) — читается и на фоне, и в группе', () => {
+    it.each([
+      ['дневная Android (группы #f0f0f0)', DAY],
+      ['группы #f0f0f0 названы прямо (section_bg_color)', GREY_GROUPS],
+      ['дневная iOS (группы белые, как фон)', IOS_DAY],
+      ['ночная', NIGHT],
+    ])('%s: --muted ≥ 4,5:1 на --bg и на --surface-1', (_name, params) => {
+      const { vars, scheme } = cordTheme(params);
+      const ink = muted(vars, scheme);
+      expect(contrast(ink, vars['--bg']!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(ink, surface(vars, scheme))).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it('подсказка Telegram, нечитаемая в группе #f0f0f0, — не берётся: второй план Cord', () => {
+      expect(contrast('#707579', '#f0f0f0')).toBeLessThan(4.5);
+      expect(cordTheme(GREY_GROUPS).vars['--muted']).toBeUndefined();
+      expect(cordTheme(DAY).vars['--muted']).toBeUndefined();
+    });
+
+    it('подсказка, читаемая и на фоне, и в группе, — берётся как есть', () => {
+      const { vars } = cordTheme({ ...GREY_GROUPS, hint_color: '#5e6266' });
+      expect(vars['--muted']).toBe('#5e6266');
+    });
+
+    it('ни подсказка, ни второй план Cord не читаются — подсказка темнеет к тексту, пока не прочтётся', () => {
+      // Фон и группы — серые: и #8a8f94, и второй план Cord (#5f6878) на #d8d8d8 ниже 4,5:1.
+      const params = {
+        bg_color: '#e4e4e4',
+        section_bg_color: '#d8d8d8',
+        text_color: '#000000',
+        hint_color: '#8a8f94',
+      };
+      const { vars } = cordTheme(params);
+      expect(vars['--muted']).toBeDefined();
+      expect(vars['--muted']).not.toBe('#8a8f94');
+      expect(contrast(vars['--muted']!, '#e4e4e4')).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(vars['--muted']!, '#d8d8d8')).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+
+  /*
+    Группы строк хаба и панель вкладок — цвет «секции» Telegram (`--surface-1`) на фоне (`--bg`). В дневных темах
+    Telegram секция часто белая, как и фон (iOS: section_bg_color = bg_color = #ffffff): группа слилась бы с фоном.
+    Тогда поверхность — вторичный фон Telegram (#efeff4), как у его собственных списков.
+  */
+  describe('группы и панель отличимы от фона', () => {
+    const DISTINCT = 1.05;
+
+    it('секция = фон (#ffffff) — поверхность — вторичный фон Telegram, отличимый от фона', () => {
+      const { vars } = cordTheme(IOS_DAY);
+      expect(vars['--surface-1']).toBe('#efeff4');
+      expect(contrast(vars['--surface-1']!, vars['--bg']!)).toBeGreaterThanOrEqual(DISTINCT);
+    });
+
+    it('группы #f0f0f0 на белом — как есть', () => {
+      expect(cordTheme(GREY_GROUPS).vars['--surface-1']).toBe('#f0f0f0');
+      expect(cordTheme(DAY).vars['--surface-1']).toBe('#f0f0f0');
+    });
+
+    it('ночная: секция #1d2733 на фоне #212d3b — своя, отличима', () => {
+      const { vars } = cordTheme(NIGHT);
+      expect(vars['--surface-1']).toBe('#1d2733');
+      expect(contrast(vars['--surface-1']!, vars['--bg']!)).toBeGreaterThanOrEqual(DISTINCT);
+    });
+
+    it('и секция, и вторичный фон — как фон: поверхность Cord, если она отличима; иначе — тоже не фон', () => {
+      const { vars, scheme } = cordTheme({
+        bg_color: '#ffffff',
+        section_bg_color: '#ffffff',
+        secondary_bg_color: '#ffffff',
+        text_color: '#000000',
+      });
+      expect(contrast(surface(vars, scheme), vars['--bg']!)).toBeGreaterThanOrEqual(DISTINCT);
+    });
+
+    it.each([
+      ['дневная Android', DAY],
+      ['дневная iOS', IOS_DAY],
+      ['ночная', NIGHT],
+    ])('%s: стекло панели (поверхность на 78 процентов над фоном) отличимо от фона', (_name, params) => {
+      const { vars, scheme } = cordTheme(params);
+      const glass = mix(surface(vars, scheme), vars['--bg']!, 0.78);
+      expect(contrast(glass, vars['--bg']!)).toBeGreaterThan(1.04);
+    });
   });
 
   it('без фона или с мусором — тёмная тема Cord и цвет загрузки', () => {

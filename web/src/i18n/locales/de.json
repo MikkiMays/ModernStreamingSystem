@@ -3304,6 +3304,35 @@
         "friends": "Freunde",
         "shop": "Shop",
         "profile": "Profil"
+      },
+      "live": {
+        "title": "Läuft gerade",
+        "enter": "Beitreten",
+        "people_one": "{{count}} Person im Meeting",
+        "people_other": "{{count}} Personen im Meeting",
+        "more": "{{count}} weitere"
+      },
+      "places": {
+        "title": "Meine Chats",
+        "noMeeting": "Noch kein Meeting",
+        "topicUnnamed": "Thema",
+        "empty": {
+          "title": "Hier erscheinen deine Chats",
+          "body": "Öffne Cord über die Schaltfläche in einem Chat oder Thema von Telegram. Dann findest du sie hier und trittst mit einem Tippen bei."
+        }
+      },
+      "friends": {
+        "now": "Gerade in Meetings",
+        "all": "Alle",
+        "where": "in {{place}}",
+        "whereTopic": "in {{topic}} · {{chat}}",
+        "join": "Beitreten",
+        "joinTo": "Dem Meeting mit {{name}} beitreten",
+        "empty": {
+          "title": "Noch keine Freunde",
+          "body": "Hier erscheinen Personen, mit denen du in Chat-Meetings warst.",
+          "action": "Zu den Chats"
+        }
       }
     }
   },

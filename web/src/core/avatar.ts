@@ -1,3 +1,4 @@
+import { useState, useSyncExternalStore } from 'react';
 import { t } from '../i18n';
 import { FriendlyError } from './failure';
 
@@ -27,6 +28,73 @@ const telegramMedia = /^\/api\/v1\/telegram\/media\/[A-Za-z0-9_-]{22}$/;
 export function avatarSource(src: string | null | undefined): string | null {
   if (!src) return null;
   return src.startsWith('data:image/') || telegramMedia.test(src) ? src : null;
+}
+
+/**
+ * Цвет буквы, когда картинки нет: одна из пяти пар `--avatar-N-*` по имени — у человека (`Avatar`) и у беседы (знак
+ * места в хабе, `PlaceSign`). Одно имя — всегда один цвет.
+ */
+export function avatarTone(name: string): number {
+  return [...name].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 5;
+}
+
+/**
+ * Адреса картинок службы, которые на этой странице не загрузились, — одна память на лица (`Avatar`) и знаки мест
+ * (`PlaceSign`, шаг 5, Ruling 4). Промах служба считает в общий предел отказов с адреса человека (31-й за 10 минут —
+ * 429), а «картинки нет» не кэшируется: без памяти каждая новая аватарка с тем же адресом — список закрыли и открыли,
+ * опрос хаба перерисовал строки — спросила бы его снова.
+ *
+ * Сеть вернулась (`online`) — память забыта, и каждая картинка спрашивается ещё раз: хаб бывает открыт часами, и одно
+ * моргание сети не должно оставлять его с буквами до перезагрузки. Свой data URI (картинка с устройства) сюда не идёт:
+ * сервер его не спрашивает, а строка в 3,5 КБ — не то, что стоит копить.
+ */
+const unloaded = new Set<string>();
+const watchers = new Set<() => void>();
+/** Номер состояния памяти: меняется с каждой неудачей и с каждым забыванием — подписчики перерисовываются. */
+let generation = 0;
+let listening = false;
+
+function changed() {
+  generation++;
+  for (const watcher of watchers) watcher();
+}
+
+function forgetUnloaded() {
+  if (!unloaded.size) return;
+  unloaded.clear();
+  changed();
+}
+
+function watch(watcher: () => void): () => void {
+  if (!listening && typeof window !== 'undefined') {
+    // Один слушатель на страницу и навсегда: забыть надо и тогда, когда картинок на экране в эту минуту нет.
+    window.addEventListener('online', forgetUnloaded);
+    listening = true;
+  }
+  watchers.add(watcher);
+  return () => void watchers.delete(watcher);
+}
+
+const current = () => generation;
+
+/**
+ * Картинка, которую можно показать, и что делать, если она не загрузилась. Показывается только то, что пускает
+ * {@link avatarSource}, и не то, что уже не загрузилось на этой странице. Адрес службы, не загрузившийся раз, помнят
+ * все картинки страницы до возврата сети; свой data URI — только эта (новый адрес — новая попытка).
+ */
+export function usePicture(src: string | null | undefined): [shown: string | null, failed: () => void] {
+  const picture = avatarSource(src);
+  useSyncExternalStore(watch, current, current);
+  const [ownFailed, setOwnFailed] = useState<string | null>(null);
+  const own = picture?.startsWith('data:') ?? false;
+  const shown = picture && !(own ? picture === ownFailed : unloaded.has(picture)) ? picture : null;
+  const failed = () => {
+    if (!shown) return;
+    if (own) return setOwnFailed(shown);
+    unloaded.add(shown);
+    changed();
+  };
+  return [shown, failed];
 }
 /**
  * Сколько пикселей в картинке профиля.

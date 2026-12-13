@@ -758,6 +758,8 @@ describe('Mini App: кружок места с картинкой', () => {
   const PICTURE = '/api/v1/telegram/media/Chat0aaaaaaaaaaaaaaaaa';
   const EMOJI = '/api/v1/telegram/media/Emoj0aaaaaaaaaaaaaaaaa';
   const mark = () => document.querySelector('.tg-place__mark')!;
+  // Память неудавшихся картинок — одна на страницу (Ruling 4): сеть «вернулась» — следующий тест начинает с чистой.
+  afterEach(() => act(() => void window.dispatchEvent(new Event('online'))));
   const open = async (extra: Record<string, unknown>) => {
     reply('session', () => json(session({ role: 'admin', meeting: null, place: { ...place, ...extra } })));
     render(<TelegramApp shell={shell()} />);
@@ -810,6 +812,25 @@ describe('Mini App: кружок места с картинкой', () => {
     expect(mark()).toHaveTextContent('С');
     expect(mark().querySelector('img')).toBeNull();
     expect(mark().querySelector('.tg-place__emoji')).toBeNull();
+  });
+
+  /*
+    Шаг 5, задача 8: кружок места вынесен в `PlaceSign` — один на дверь и хаб. Дверь не меняется: та же разметка, что
+    до выноса (снята с шага 4а), — кружок цветом кнопок Telegram, буква места, эмодзи темы значком.
+  */
+  it('экран места из двери рисует тот же кружок, что раньше', async () => {
+    await open({ picture: PICTURE, emoji: EMOJI });
+    expect(document.querySelector('.tg-place')!.outerHTML).toBe(
+      '<div class="tg-place"><span class="tg-place__mark" aria-hidden="true"><img class="tg-place__picture" alt="" ' +
+        `src="${PICTURE}"><span class="tg-place__emoji"><img alt="" src="${EMOJI}"></span></span>` +
+        '<span class="tg-place__chat">ДОТА</span></div>',
+    );
+    cleanup();
+    await open({ picture: null, emoji: null });
+    expect(document.querySelector('.tg-place')!.outerHTML).toBe(
+      '<div class="tg-place"><span class="tg-place__mark" aria-hidden="true">С</span>' +
+        '<span class="tg-place__chat">ДОТА</span></div>',
+    );
   });
 
   it('у участника без встречи — тот же кружок с фото', async () => {

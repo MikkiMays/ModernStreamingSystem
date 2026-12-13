@@ -9,8 +9,8 @@ import css from './hub.css?raw';
 
 /*
   Хаб Mini App (шаг 5, задача 7): каркас — панель вкладок «Главная», «Друзья», «Магазин», «Профиль» и первый запрос
-  хаба с опросом раз в 15 с (`useHub`, Ruling 12). Содержимое вкладок — заглушки до задач 8–9; «Главная» уже
-  перечисляет места, чтобы из хаба можно было войти в место.
+  хаба с опросом раз в 15 с (`useHub`, Ruling 12). «Главная» и «Друзья» — задача 8 (`Home.test.tsx`,
+  `Friends.test.tsx`); «Магазин» и «Профиль» — заглушки до задачи 9.
 */
 const place = (id: string, topicName: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -90,7 +90,8 @@ describe('хаб: панель вкладок', () => {
     expect(within(nav).getByRole('button', { name: 'Друзья' })).toHaveAttribute('aria-current', 'page');
     expect(within(nav).getByRole('button', { name: 'Главная' })).not.toHaveAttribute('aria-current');
     expect(within(screen.getByRole('main')).queryByRole('button', { name: /DOTA/ })).toBeNull();
-    expect(within(screen.getByRole('main')).getByText('Друзья')).toBeVisible();
+    // «Друзья» (задача 8): друзей в этом ответе нет — пустое состояние вкладки.
+    expect(within(screen.getByRole('main')).getByRole('heading', { name: 'Друзей пока нет' })).toBeVisible();
     fireEvent.click(within(nav).getByRole('button', { name: 'Профиль' }));
     expect(tg.calls).toEqual(['haptic:select', 'haptic:select']);
     expect(within(screen.getByRole('main')).getByText('Профиль')).toBeVisible();
