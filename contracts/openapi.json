@@ -2377,6 +2377,24 @@
         ],
         "type": "object"
       },
+      "HostLink": {
+        "properties": {
+          "credential": {
+            "maxLength": 512,
+            "minLength": 0,
+            "type": "string"
+          },
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential",
+          "identity"
+        ],
+        "type": "object"
+      },
       "IdentityCreate": {
         "properties": {
           "avatar": {
@@ -3283,6 +3301,23 @@
         },
         "type": "object"
       },
+      "OwnerAsk": {
+        "properties": {
+          "credential": {
+            "maxLength": 512,
+            "minLength": 0,
+            "type": "string"
+          },
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential"
+        ],
+        "type": "object"
+      },
       "Page": {
         "properties": {
           "items": {
@@ -3382,6 +3417,23 @@
           "service",
           "status"
         ],
+        "type": "object"
+      },
+      "PlaceOwner": {
+        "properties": {
+          "hosted": {
+            "type": "boolean"
+          },
+          "placeFounded": {
+            "type": "boolean"
+          },
+          "placeLocked": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "PlacePresence": {

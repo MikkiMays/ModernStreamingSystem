@@ -1655,6 +1655,10 @@ export interface components {
             title: string;
             value: string;
         };
+        HostLink: {
+            credential: string;
+            identity: string;
+        };
         IdentityCreate: {
             avatar?: string;
             /** Format: uuid */
@@ -1945,6 +1949,10 @@ export interface components {
             id?: string;
             text?: string;
         };
+        OwnerAsk: {
+            credential: string;
+            identity?: string;
+        };
         Page: {
             items?: components["schemas"]["Event"][];
             next?: string;
@@ -1968,6 +1976,12 @@ export interface components {
             status: "WAITING" | "JOINING" | "CONNECTED" | "RECOVERING" | "LEFT" | "EXPIRED" | "REMOVED";
             via?: string;
             viewingScreenId?: string | null;
+        };
+        PlaceOwner: {
+            hosted?: boolean;
+            placeFounded?: boolean;
+            placeLocked?: boolean;
+            title?: string;
         };
         PlacePresence: {
             joining?: string[];
