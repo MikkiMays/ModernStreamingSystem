@@ -23,6 +23,8 @@ const offsetKey = "offset"
 // ищет; готовность базы — Ready.
 type Store struct {
 	pool *pgxpool.Pool
+	// draw — случайный номер Cord из отрезка [lo, hi] (cordNoDraw; тесты подменяют).
+	draw func(lo, hi int) int
 }
 
 // Open — пул по адресу базы (`postgres://…`). `search_path` — только своя схема, что бы ни стояло в адресе.
@@ -44,7 +46,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: пул базы: %w", err)
 	}
-	return &Store{pool: pool}, nil
+	return &Store{pool: pool, draw: cordNoDraw}, nil
 }
 
 // Close закрывает соединения пула.

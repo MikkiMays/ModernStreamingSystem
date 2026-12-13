@@ -35,13 +35,19 @@ func TestEveryPurposeHasItsOwnKey(t *testing.T) {
 	if len(service) != 32 || len(actor) != 32 {
 		t.Fatalf("длины ключей %d и %d, ждали 32", len(service), len(actor))
 	}
-	session := Derive(secret, Session)
-	if bytes.Equal(service, actor) || bytes.Equal(session, service) || bytes.Equal(session, actor) {
-		t.Fatal("у назначений один ключ: зная один, получишь и соседний")
+	// Ключи только этой службы: подпись сессии, отзыв сессий, предел опроса хаба.
+	all := map[string][]byte{Service: service, Actor: actor}
+	for _, purpose := range []string{Session, Revocation, Hub} {
+		all[purpose] = Derive(secret, purpose)
 	}
-	for _, key := range [][]byte{service, actor, session} {
+	for purpose, key := range all {
 		if bytes.Contains(key, []byte(secret)) {
-			t.Fatal("в ключе виден сам секрет")
+			t.Fatalf("в ключе %s виден сам секрет", purpose)
+		}
+		for other, neighbour := range all {
+			if other != purpose && bytes.Equal(key, neighbour) {
+				t.Fatalf("у назначений %s и %s один ключ: зная один, получишь и соседний", purpose, other)
+			}
 		}
 	}
 	if Text(secret+"!", Service) == Text(secret, Service) {
@@ -56,4 +62,20 @@ func TestNoSecretNoKey(t *testing.T) {
 		}
 	}()
 	Derive("", Service)
+}
+
+func TestPurposeNames(t *testing.T) {
+	// Имя назначения — часть формулы: переименование молча меняет ключ, и выданное прежним перестаёт сходиться
+	// (сессии гаснут, отзывы теряют силу).
+	for got, want := range map[string]string{
+		Service:    "service",
+		Actor:      "actor",
+		Session:    "telegram-session",
+		Revocation: "telegram-revocation",
+		Hub:        "telegram-hub",
+	} {
+		if got != want {
+			t.Errorf("назначение %q, ждали %q", got, want)
+		}
+	}
 }

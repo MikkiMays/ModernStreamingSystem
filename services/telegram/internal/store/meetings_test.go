@@ -5,8 +5,10 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 )
 
 func TestIdentityIsKept(t *testing.T) {
@@ -277,5 +279,162 @@ func TestBoundPlacesAndPlaceOf(t *testing.T) {
 	}
 	if n := placesOf(t, address, -100); n != 5 {
 		t.Fatalf("мест беседы %d, ждали 5: PlaceOf не заводит", n)
+	}
+}
+
+// hashOf — хэш личности человека в учёте; пусто — NULL.
+func hashOf(t *testing.T, address string, userID int64) string {
+	t.Helper()
+	var hash string
+	scan(t, address, "SELECT coalesce(identity_hash, '') FROM telegram.people WHERE user_id = $1", []any{userID},
+		&hash)
+	return hash
+}
+
+func TestIdentityHashVector(t *testing.T) {
+	// Общий образец с ядром (`TelegramController.identityHash`): SHA-256 строки `identity:` + base64url личности без
+	// `=`, hex. По этому хэшу служба узнаёт своих людей в снимке присутствия ядра.
+	identity := make([]byte, store.IdentitySize)
+	for i := range identity {
+		identity[i] = byte(i)
+	}
+	const want = "af3a4a6e368bfbf94261dba894cf1ef0132f7b0aa46f016159c8886f8c1d41ea"
+	if got := store.IdentityHash(identity); got != want {
+		t.Fatalf("IdentityHash(0…31) = %s, ядро считает %s", got, want)
+	}
+}
+
+func TestMigrationBackfillsIdentityHash(t *testing.T) {
+	// Люди, заведённые до шага 5 (миграции до 0008): `0009` считает хэш тем же правилом, что служба, а посещениям
+	// ставит подтверждение членства временем последнего открытия.
+	address := storetest.Database(t)
+	s := open(t, address)
+	ctx := t.Context()
+	if err := s.MigrateUpTo(ctx, 8); err != nil {
+		t.Fatalf("миграции до 0008: %v", err)
+	}
+	if applied := versions(t, address); len(applied) != 8 {
+		t.Fatalf("применено %d миграций, ждали 8", len(applied))
+	}
+	identity := bytes.Repeat([]byte{0xFB, 0xFF, 0x3E}, 11)[:store.IdentitySize] // в base64 — и `+`, и `/`
+	conn := connect(t, address)
+	insert := func(sql string, args ...any) {
+		t.Helper()
+		if code := exec(t, conn, sql, args...); code != "" {
+			t.Fatalf("%s: %s", sql, code)
+		}
+	}
+	insert("INSERT INTO telegram.people (user_id, first_name, identity) VALUES (8000000002, 'Анна', $1)", identity)
+	insert("INSERT INTO telegram.people (user_id, first_name) VALUES (8000000003, 'Борис')")
+	insert("INSERT INTO telegram.places (id, chat_id, thread_id) VALUES ('pAAAAAAAAAAAAAAAAAAAAAA', -100, 0)")
+	insert(`INSERT INTO telegram.visits (user_id, place_id, first_at, last_at) VALUES (8000000002,
+		'pAAAAAAAAAAAAAAAAAAAAAA', now() - interval '3 days', now() - interval '2 days')`)
+
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if got, want := hashOf(t, address, 8000000002), store.IdentityHash(identity); got != want {
+		t.Fatalf("хэш после 0009 = %q, служба считает %q", got, want)
+	}
+	if got := hashOf(t, address, 8000000003); got != "" {
+		t.Fatalf("у человека без личности хэш %q, ждали NULL", got)
+	}
+	var last, member time.Time
+	scan(t, address, "SELECT last_at, member_at FROM telegram.visits WHERE user_id = 8000000002", nil, &last,
+		&member)
+	if !member.Equal(last) {
+		t.Fatalf("member_at прежнего посещения %s, ждали время последнего открытия %s", member, last)
+	}
+	// Заведённые после миграции получают столбцы по умолчанию: не «Невидимка», без номера Cord.
+	var invisible, numbered bool
+	scan(t, address, "SELECT invisible, cord_no IS NOT NULL FROM telegram.people WHERE user_id = 8000000002", nil,
+		&invisible, &numbered)
+	if invisible || numbered {
+		t.Fatalf("после 0009: invisible %v, номер Cord есть — %v; ждали false и NULL", invisible, numbered)
+	}
+}
+
+func TestEnsureIdentityWritesHash(t *testing.T) {
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	// Новый человек — хэш вместе с личностью.
+	anna, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Анна"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := hashOf(t, address, 8000000002), store.IdentityHash(anna); got != want {
+		t.Fatalf("хэш нового человека %q, ждали %q", got, want)
+	}
+	// Знакомый без личности (добавил бота) получает их вместе при первом входе.
+	if err := s.UpsertPerson(ctx, store.Person{UserID: 8000000003, FirstName: "Борис"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := hashOf(t, address, 8000000003); got != "" {
+		t.Fatalf("хэш у человека без личности: %q", got)
+	}
+	boris, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Борис"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := hashOf(t, address, 8000000003), store.IdentityHash(boris); got != want {
+		t.Fatalf("хэш знакомого %q, ждали %q", got, want)
+	}
+	// Личность есть, а хэша нет (человека завела служба до шага 5, пока шла выкатка): следующий вход его дописывает —
+	// от прежней личности, а не от новой.
+	conn := connect(t, address)
+	if code := exec(t, conn, "UPDATE telegram.people SET identity_hash = NULL WHERE user_id = 8000000002"); code != "" {
+		t.Fatalf("сброс хэша: %s", code)
+	}
+	again, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Аня"})
+	if err != nil || !bytes.Equal(again, anna) {
+		t.Fatalf("повторный вход: личность %x, %v; ждали прежнюю", again, err)
+	}
+	if got, want := hashOf(t, address, 8000000002), store.IdentityHash(anna); got != want {
+		t.Fatalf("пустой хэш не дописан: %q, ждали %q", got, want)
+	}
+	// Хэш на месте — повторный вход его не трогает.
+	if _, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Боря"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := hashOf(t, address, 8000000003), store.IdentityHash(boris); got != want {
+		t.Fatalf("хэш после повторного входа %q, ждали прежний %q", got, want)
+	}
+}
+
+func TestFillIdentityHashes(t *testing.T) {
+	// Служба до шага 5 при выкатке (и после отката) заводит людей с личностью, но без хэша: служба дозаполняет их при
+	// запуске — тем же кодом, что считает хэш всегда.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	identities := map[int64][]byte{}
+	for _, id := range []int64{8000000002, 8000000003, 8000000004} {
+		identity, err := s.EnsureIdentity(ctx, store.Person{UserID: id, FirstName: "Человек"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		identities[id] = identity
+	}
+	if err := s.UpsertPerson(ctx, store.Person{UserID: 8000000005, FirstName: "Вера"}); err != nil {
+		t.Fatal(err)
+	}
+	conn := connect(t, address)
+	if code := exec(t, conn, "UPDATE telegram.people SET identity_hash = NULL WHERE user_id <> 8000000004"); code != "" {
+		t.Fatalf("сброс хэшей: %s", code)
+	}
+
+	filled, err := s.FillIdentityHashes(ctx)
+	if err != nil || filled != 2 {
+		t.Fatalf("FillIdentityHashes = %d, %v; ждали двоих", filled, err)
+	}
+	for id, identity := range identities {
+		if got, want := hashOf(t, address, id), store.IdentityHash(identity); got != want {
+			t.Errorf("хэш после дозаполнения %q, ждали %q", got, want)
+		}
+	}
+	if got := hashOf(t, address, 8000000005); got != "" {
+		t.Fatalf("человеку без личности дописан хэш %q", got)
+	}
+	if filled, err := s.FillIdentityHashes(ctx); err != nil || filled != 0 {
+		t.Fatalf("повторный FillIdentityHashes = %d, %v; ждали 0", filled, err)
 	}
 }

@@ -329,7 +329,8 @@ func (p *Poller) down() {
 	p.up = false
 }
 
-// prune раз в сутки забывает отметки старше недели. Сбой — в журнал; следующая попытка — в следующем круге.
+// prune раз в сутки забывает отметки обновлений старше недели и отзывы сессий старше store.RevocationKeep (сессий,
+// что они отзывали, уже не бывает). Сбой — в журнал; следующая попытка — в следующем круге.
 func (p *Poller) prune(ctx context.Context) {
 	now := p.now()
 	if !p.pruned.IsZero() && now.Sub(p.pruned) < pruneEvery {
@@ -338,6 +339,12 @@ func (p *Poller) prune(ctx context.Context) {
 	if err := p.st.PruneHandled(ctx, now.Add(-keepHandled)); err != nil {
 		if ctx.Err() == nil {
 			p.log.Warn("старые отметки обновлений не вычищены, повтор в следующем круге", "error", err.Error())
+		}
+		return
+	}
+	if err := p.st.PruneRevocations(ctx, now.Add(-store.RevocationKeep)); err != nil {
+		if ctx.Err() == nil {
+			p.log.Warn("старые отзывы сессий не вычищены, повтор в следующем круге", "error", err.Error())
 		}
 		return
 	}

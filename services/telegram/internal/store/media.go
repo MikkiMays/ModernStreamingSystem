@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +24,16 @@ const (
 	MediaEmoji  = "emoji"  // эмодзи темы; Ref — custom_emoji_id
 )
 
+// MediaOwn — начало отпечатка своей картинки человека (шаг 5: он выбрал её сам, а не Telegram): `own:` и номер
+// содержимого. Такую картинку фото Telegram не заменяет (PutMedia) и добыча не спрашивает (`pictures.Person`).
+const MediaOwn = "own:"
+
+// ErrNoPerson — картинка человеку, которого нет в учёте (его данные стёрты): отказ без записи.
+var ErrNoPerson = errors.New("картинка: человека нет в учёте")
+
+// putTries — столько раз PutMedia кладёт картинку, если действующую между его командами сменил сосед.
+const putTries = 4
+
 // MediaKeep — столько живёт заменённая картинка: идущая встреча держит прежний адрес в снимке до следующего входа
 // человека. Цена — знающий адрес видит прежнее фото ещё неделю.
 const MediaKeep = 7 * 24 * time.Hour
@@ -31,8 +43,9 @@ const MediaKeep = 7 * 24 * time.Hour
 const MediaMaxBytes = 512 << 10
 
 // Media — картинка для PutMedia. Ref — владелец текстом (номер человека или беседы, custom_emoji_id); Stamp —
-// отпечаток источника (`file_unique_id` Telegram): тот же отпечаток — та же картинка. ContentType — `image/jpeg`,
-// `image/png` или `image/webp`, от вида не зависит. Key PutMedia не читает: ключ выдаёт он сам.
+// отпечаток источника (`file_unique_id` Telegram; у своей картинки человека — с началом MediaOwn): тот же отпечаток —
+// та же картинка. ContentType — `image/jpeg`, `image/png` или `image/webp`, от вида не зависит. Key PutMedia не
+// читает: ключ выдаёт он сам.
 type Media struct {
 	Key, Kind, Ref, Stamp, ContentType string
 	Bytes                              []byte
@@ -67,16 +80,28 @@ func (m Media) check() error {
 	if m.Ref == "" || m.Stamp == "" {
 		return errors.New("картинка: нет владельца или отпечатка источника")
 	}
+	if m.Kind == MediaPerson {
+		if _, err := strconv.ParseInt(m.Ref, 10, 64); err != nil {
+			return errors.New("картинка: владелец — не номер человека")
+		}
+	}
 	if len(m.Bytes) == 0 || len(m.Bytes) > MediaMaxBytes {
 		return fmt.Errorf("картинка: %d байт — ждали от 1 до %d", len(m.Bytes), MediaMaxBytes)
 	}
 	return nil
 }
 
-// PutMedia кладёт картинку владельца (m.Kind, m.Ref) и возвращает её ключ. Действующая с тем же отпечатком — та же
-// картинка: её ключ, без записи. Иначе в одной транзакции прежняя действующая становится заменённой (отдаётся по
-// своему ключу ещё MediaKeep), а новая получает новый ключ. Два процесса службы кладут картинку одного владельца разом
-// (перекрытие при выкатке) — побеждает одна, второй получает её ключ без ошибки.
+// PutMedia кладёт картинку владельца (m.Kind, m.Ref) и возвращает ключ его действующей картинки после вызова.
+// Действующая с тем же отпечатком — та же картинка: её ключ, без записи. Иначе в одной транзакции прежняя действующая
+// становится заменённой (отдаётся по своему ключу ещё MediaKeep), а новая получает новый ключ. Два процесса службы
+// кладут картинку одного владельца разом (перекрытие при выкатке) — ошибки нет ни у кого, действующая одна.
+//
+// У человека (MediaPerson) — два правила, оба — условием в самой записи, а не проверкой до неё (шаг 5):
+//   - человека нет в учёте — ErrNoPerson без записи. Его строка берётся FOR KEY SHARE на всю транзакцию (правило
+//     замков — у withPerson): «Удалить мои данные» (Erase) либо ждёт конца записи и стирает и эту картинку, либо
+//     кончается раньше — и тогда отказ. Добыча фото, начатая до стирания, строку без владельца не оставит;
+//   - свою картинку (отпечаток с началом MediaOwn) заменяет только своя: фото Telegram поверх неё не ложится, и
+//     PutMedia возвращает ключ своей — без записи и без ошибки. Добыча, начатая до своей картинки, её не затрёт.
 func (s *Store) PutMedia(ctx context.Context, m Media) (string, error) {
 	if err := m.check(); err != nil {
 		return "", err
@@ -93,30 +118,67 @@ func (s *Store) PutMedia(ctx context.Context, m Media) (string, error) {
 		return "", fmt.Errorf("картинка: %w", err)
 	}
 	fresh := newMediaKey()
+	// yields — кладут фото Telegram человеку: перед своей картинкой оно уступает.
+	yields := m.Kind == MediaPerson && !strings.HasPrefix(m.Stamp, MediaOwn)
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Действующая с тем же отпечатком (её только что положил сосед) остаётся: вставка ниже уступит ей.
-		_, err := tx.Exec(ctx, `
-			UPDATE media SET replaced_at = now()
-			WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL AND stamp <> $3`,
-			m.Kind, m.Ref, m.Stamp)
-		if err != nil {
-			return err
+		if m.Kind == MediaPerson {
+			// Ref — номер человека: это проверил check.
+			person, _ := strconv.ParseInt(m.Ref, 10, 64)
+			var one int
+			err := tx.QueryRow(ctx, "SELECT 1 FROM people WHERE user_id = $1 FOR KEY SHARE", person).Scan(&one)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNoPerson
+			}
+			if err != nil {
+				return err
+			}
 		}
-		// Столкновение на media_current — сосед успел раньше: вставка ждёт конца его транзакции и уступает.
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO media (key, kind, ref, stamp, content_type, bytes) VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (kind, ref) WHERE replaced_at IS NULL DO NOTHING`,
-			fresh, m.Kind, m.Ref, m.Stamp, m.ContentType, m.Bytes)
-		if err != nil {
-			return err
+		// Каждая команда видит то, что сосед закрепил до неё, но не то, что он закрепит между командами: вставка,
+		// уступившая чужой действующей, смотрит, чья та, и, если её можно заменить, повторяет всё сначала.
+		for range putTries {
+			// Действующая с тем же отпечатком (её только что положил сосед) остаётся: вставка ниже уступит ей. Своя
+			// картинка человека остаётся перед фото Telegram.
+			_, err := tx.Exec(ctx, `
+				UPDATE media SET replaced_at = now()
+				WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL AND stamp <> $3
+					AND NOT ($4::boolean AND starts_with(stamp, $5))`,
+				m.Kind, m.Ref, m.Stamp, yields, MediaOwn)
+			if err != nil {
+				return err
+			}
+			// Столкновение на media_current — действующая у владельца есть: вставка ждёт конца транзакции соседа и
+			// уступает.
+			tag, err := tx.Exec(ctx, `
+				INSERT INTO media (key, kind, ref, stamp, content_type, bytes) VALUES ($1, $2, $3, $4, $5, $6)
+				ON CONFLICT (kind, ref) WHERE replaced_at IS NULL DO NOTHING`,
+				fresh, m.Kind, m.Ref, m.Stamp, m.ContentType, m.Bytes)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 1 {
+				key = fresh
+				return nil
+			}
+			var current, stamp string
+			err = tx.QueryRow(ctx, "SELECT key, stamp FROM media WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL",
+				m.Kind, m.Ref).Scan(&current, &stamp)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Действующую сняли между вставкой и чтением.
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if stamp == m.Stamp || (yields && strings.HasPrefix(stamp, MediaOwn)) {
+				key = current
+				return nil
+			}
 		}
-		if tag.RowsAffected() == 1 {
-			key = fresh
-			return nil
-		}
-		return tx.QueryRow(ctx, "SELECT key FROM media WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL",
-			m.Kind, m.Ref).Scan(&key)
+		return errors.New("действующая меняется быстрее, чем кладётся новая")
 	})
+	if errors.Is(err, ErrNoPerson) {
+		return "", ErrNoPerson
+	}
 	if err != nil {
 		return "", fmt.Errorf("картинка: %w", err)
 	}
@@ -124,7 +186,8 @@ func (s *Store) PutMedia(ctx context.Context, m Media) (string, error) {
 }
 
 // DropMedia — действующей картинки у владельца больше нет (фото сняли): она становится заменённой и отдаётся по
-// своему ключу ещё MediaKeep. Нет действующей — ничего не меняется.
+// своему ключу ещё MediaKeep. Нет действующей — ничего не меняется. Снимает любую, и свою картинку человека тоже
+// («Вернуть фото из Telegram»); добыче — DropMediaIf.
 func (s *Store) DropMedia(ctx context.Context, kind, ref string) error {
 	_, err := s.pool.Exec(ctx,
 		"UPDATE media SET replaced_at = now() WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL", kind, ref)
@@ -134,8 +197,21 @@ func (s *Store) DropMedia(ctx context.Context, kind, ref string) error {
 	return nil
 }
 
+// DropMediaIf — DropMedia с условием: действующая картинка владельца снимается, только если её отпечаток — stamp;
+// true — снята. Так снимает добыча: фото в Telegram больше нет, а действующая — всё ещё та, с которой добыча началась.
+// Другая (человек тем временем поставил свою) остаётся.
+func (s *Store) DropMediaIf(ctx context.Context, kind, ref, stamp string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE media SET replaced_at = now() WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL AND stamp = $3`,
+		kind, ref, stamp)
+	if err != nil {
+		return false, fmt.Errorf("снятие картинки: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // EraseMedia стирает все картинки владельца сразу — и действующую, и заменённые: прежние адреса больше ничего не
-// отдают («Удалить мои данные», шаг 5).
+// отдают. Картинки человека при «Удалить мои данные» стирает не он, а Erase — в одной транзакции с самим человеком.
 func (s *Store) EraseMedia(ctx context.Context, kind, ref string) error {
 	if _, err := s.pool.Exec(ctx, "DELETE FROM media WHERE kind = $1 AND ref = $2", kind, ref); err != nil {
 		return fmt.Errorf("стирание картинок: %w", err)

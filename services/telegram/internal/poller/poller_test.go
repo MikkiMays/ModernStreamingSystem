@@ -677,3 +677,46 @@ func TestPrunesOldMarksDaily(t *testing.T) {
 		t.Fatal("через сутки старая отметка не вычищена")
 	}
 }
+
+func TestPrunesOldRevocationsDaily(t *testing.T) {
+	// Отзыв сессий нужен, пока живы сессии, что он отзывает (потолок — 7 суток): строки старше 8 суток чистятся в том
+	// же суточном круге, что отметки обновлений.
+	h := newHarness(t)
+	now := time.Now()
+	p := New(h.api, h.st, func(context.Context, botapi.Update) error { return nil },
+		slog.New(slog.NewJSONHandler(h, nil)))
+	p.now = func() time.Time { return now }
+	old, recent := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	oldAt, recentAt := now.Add(-8*24*time.Hour-time.Minute), now.Add(-8*24*time.Hour+time.Minute)
+	if err := h.st.Revoke(t.Context(), old, oldAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.Revoke(t.Context(), recent, recentAt); err != nil {
+		t.Fatal(err)
+	}
+	kept := func(key []byte, issued time.Time) bool {
+		t.Helper()
+		revoked, err := h.st.Revoked(t.Context(), key, issued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revoked
+	}
+
+	p.prune(t.Context())
+	if kept(old, oldAt) || !kept(recent, recentAt) {
+		t.Fatalf("после чистки: отзыв старше 8 суток — %v, моложе — %v; ждали, что останется только второй",
+			kept(old, oldAt), kept(recent, recentAt))
+	}
+	// Сутки не прошли — второй чистки нет; прошли — отзыв, что стал старше 8 суток, вычищен.
+	now = now.Add(23 * time.Hour)
+	p.prune(t.Context())
+	if !kept(recent, recentAt) {
+		t.Fatal("чистка отзывов раньше чем через сутки")
+	}
+	now = now.Add(time.Hour)
+	p.prune(t.Context())
+	if kept(recent, recentAt) {
+		t.Fatal("через сутки старый отзыв не вычищен")
+	}
+}

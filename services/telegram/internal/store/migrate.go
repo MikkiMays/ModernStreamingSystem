@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"math"
 	"path"
 	"sort"
 	"strconv"
@@ -58,7 +59,10 @@ func migrations() ([]migration, error) {
 // Migrate создаёт схему `telegram` и применяет недостающие миграции, каждую в своей транзакции. Повтор безопасен:
 // применённые пропускаются. Две службы разом (перекрытие при выкатке) не мешают друг другу: всё — под одним
 // замком транзакции, и вторая видит работу первой уже готовой.
-func (s *Store) Migrate(ctx context.Context) error {
+func (s *Store) Migrate(ctx context.Context) error { return s.migrate(ctx, math.MaxInt) }
+
+// migrate — Migrate до номера last включительно (всё — у Migrate; меньше — только у тестов).
+func (s *Store) migrate(ctx context.Context, last int) error {
 	list, err := migrations()
 	if err != nil {
 		return err
@@ -78,6 +82,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("схема %s: %w", Schema, err)
 	}
 	for _, m := range list {
+		if m.version > last {
+			break
+		}
 		err := s.locked(ctx, func(tx pgx.Tx) error {
 			var applied bool
 			err := tx.QueryRow(ctx,

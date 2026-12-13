@@ -931,7 +931,7 @@ func TestPersonOwnPictureIsNotReplaced(t *testing.T) {
 	r.person(anna)
 	r.tg.photo(t, anna, "AgADanna1", 1, 320)
 	own, err := r.st.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: strconv.FormatInt(anna, 10),
-		Stamp: "own:1", ContentType: "image/png", Bytes: pngOf(t, 64, 64)})
+		Stamp: store.MediaOwn + "1", ContentType: "image/png", Bytes: pngOf(t, 64, 64)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -948,6 +948,118 @@ func TestPersonOwnPictureIsNotReplaced(t *testing.T) {
 	r.settle()
 	if calls := r.tg.take(); len(calls) != 0 {
 		t.Fatalf("своя: вызовы %v", methods(calls))
+	}
+}
+
+// held — добыча человека дошла до Telegram и стоит там (gate): Person вернул прежний ключ, а getUserProfilePhotos
+// ждёт. Возвращает, как её отпустить.
+func (r *rig) held(user int64) (release func()) {
+	r.t.Helper()
+	gate := make(chan struct{})
+	r.tg.set(func(f *telegram) { f.gate = gate })
+	r.svc.Person(r.t.Context(), user)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		r.tg.mu.Lock()
+		asking := r.tg.asking
+		r.tg.mu.Unlock()
+		if asking == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatal("добыча не дошла до Telegram за 20 с")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return func() {
+		close(gate)
+		r.tg.set(func(f *telegram) { f.gate = nil })
+		r.settle()
+	}
+}
+
+func TestPersonFetchInFlightYieldsToOwn(t *testing.T) {
+	// Добыча фото из Telegram началась до того, как человек поставил свою картинку (шаг 5), а кончилась после: в учёте
+	// остаётся своя — добыча её не заменяет и не снимает.
+	r := newRig(t)
+	r.person(anna, boris)
+	ownOf := func(user int64) string {
+		t.Helper()
+		key, err := r.st.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: strconv.FormatInt(user, 10),
+			Stamp: store.MediaOwn + "1", ContentType: "image/png", Bytes: pngOf(t, 64, 64)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+
+	// У Анны в Telegram новое фото: добыча несёт его в учёт.
+	r.tg.photo(t, anna, "AgADanna1", 1, 320)
+	first := r.svc.Person(t.Context(), anna)
+	if !keyShape.MatchString(first) {
+		t.Fatalf("первая добыча: %q", first)
+	}
+	r.tg.photo(t, anna, "AgADanna2", 2, 320)
+	r.later(PersonFresh + time.Hour)
+	release := r.held(anna)
+	own := ownOf(anna)
+	release()
+	if mark := r.current(anna); mark != (store.MediaMark{Key: own, Stamp: store.MediaOwn + "1"}) {
+		t.Fatalf("после добычи действующая %+v, ждали свою", mark)
+	}
+	if got := r.rows(store.MediaPerson, strconv.FormatInt(anna, 10)); got != 2 {
+		t.Fatalf("картинок у человека %d, ждали две: прежнее фото и свою — новое фото Telegram в учёт не легло", got)
+	}
+	if got := r.svc.Person(t.Context(), anna); got != own {
+		t.Fatalf("после добычи: %q, ждали свою %q", got, own)
+	}
+
+	// У Бориса фото в Telegram больше нет: добыча снимает картинку — но только ту, с которой началась.
+	r.tg.photo(t, boris, "AgADboris1", 3, 320)
+	if got := r.svc.Person(t.Context(), boris); !keyShape.MatchString(got) {
+		t.Fatalf("первая добыча: %q", got)
+	}
+	r.tg.noPhoto(boris)
+	r.later(PersonFresh + time.Hour)
+	release = r.held(boris)
+	own = ownOf(boris)
+	release()
+	if mark := r.current(boris); mark.Key != own {
+		t.Fatalf("фото в Telegram сняли, а в учёте %+v; ждали свою с ключом %q", mark, own)
+	}
+	if strings.Contains(r.log.String(), "картинка не добыта") {
+		t.Fatalf("уступка своей картинке — в журнале как неудача:\n%s", r.log.String())
+	}
+}
+
+func TestPersonFetchInFlightLosesToErase(t *testing.T) {
+	// Добыча началась до «Удалить мои данные» (шаг 5), а кончилась после: человеку, которого уже нет в учёте, картинка
+	// не кладётся — строки без владельца не остаётся; и это не неудача добычи.
+	r := newRig(t)
+	r.person(anna)
+	r.tg.photo(t, anna, "AgADanna1", 1, 320)
+	if err := r.st.PhotoChecked(t.Context(), anna, base); err != nil {
+		t.Fatal(err)
+	}
+	r.later(PersonFresh + time.Hour)
+	release := r.held(anna)
+	if err := r.st.Erase(t.Context(), anna, bytes.Repeat([]byte{7}, 32), r.now()); err != nil {
+		t.Fatalf("Erase: %v", err)
+	}
+	release()
+	if got := r.rows(store.MediaPerson, strconv.FormatInt(anna, 10)); got != 0 {
+		t.Fatalf("у стёртого человека картинок %d, ждали 0", got)
+	}
+	if _, _, known, err := r.st.PersonPicture(t.Context(), anna); err != nil || known {
+		t.Fatalf("стёртый человек в учёте: %v, %v", known, err)
+	}
+	if strings.Contains(r.log.String(), "картинка не добыта") {
+		t.Fatalf("добыча стёртому — в журнале как неудача:\n%s", r.log.String())
+	}
+	// Он открыл Cord заново — добыча идёт как у нового, без паузы от прежней.
+	r.person(anna)
+	if got := r.svc.Person(t.Context(), anna); !keyShape.MatchString(got) {
+		t.Fatalf("новый человек после стирания: %q, ждали картинку", got)
 	}
 }
 
@@ -1116,6 +1228,7 @@ func TestRunPrunesReplaced(t *testing.T) {
 		}
 		return key
 	}
+	r.person(1, 2)
 	old := put("1", "a")
 	recent := put("2", "a")
 	live := put("1", "b")

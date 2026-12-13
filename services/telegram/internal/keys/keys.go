@@ -22,6 +22,12 @@ const (
 	// Session — подпись сессии Mini App (`internal/webapp`). Ключ только этой службы: ядро и службы Python его не
 	// выводят, общего образца у него нет.
 	Session = "telegram-session"
+	// Revocation — HMAC номера человека в учёте отзыва сессий (`store.Revoke`, шаг 5): номера удалившего данные в
+	// базе нет, а его прежние сессии и initData узнаются по этому ключу. Ключ только этой службы.
+	Revocation = "telegram-revocation"
+	// Hub — номера друзей в ответе хаба (шаг 5): наружу идёт не номер человека в Telegram, а HMAC пары «смотрящий —
+	// друг». Ключ только этой службы.
+	Hub = "telegram-hub"
 )
 
 const salt = "cord-internal-secret"

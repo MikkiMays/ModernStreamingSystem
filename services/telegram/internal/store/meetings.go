@@ -6,6 +6,9 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -37,25 +40,88 @@ type Binding struct {
 	BoundBy int64
 }
 
+// IdentityHash — хэш личности: hex SHA-256 строки `identity:` + base64url личности без `=`. Тем же правилом ядро
+// называет сидящих во встрече (`TelegramController.identityHash`, общий образец — в тестах обоих), а `0009` заполнила
+// хэши прежних людей; по нему служба узнаёт своих людей в снимке присутствия. Наружу и в журнал не выходит, как и
+// сама личность.
+func IdentityHash(identity []byte) string {
+	sum := sha256.Sum256([]byte("identity:" + base64.RawURLEncoding.EncodeToString(identity)))
+	return hex.EncodeToString(sum[:])
+}
+
 // EnsureIdentity — личность человека p, при нужде заведённая (crypto/rand), и его профиль из Telegram — последний
-// увиденный (имя, @username, язык). Личность, раз заведённая, не меняется: по ней ядро узнаёт участника.
+// увиденный (имя, @username, язык). Личность, раз заведённая, не меняется: по ней ядро узнаёт участника. Вместе с
+// личностью пишется её хэш (IdentityHash); личность есть, а хэша нет (человека завела служба до шага 5) — он
+// дописывается.
 func (s *Store) EnsureIdentity(ctx context.Context, p Person) ([]byte, error) {
 	fresh := make([]byte, IdentitySize)
 	// crypto/rand.Read с Go 1.24 не возвращает ошибку (при сбое источника падает весь процесс).
 	rand.Read(fresh)
 	var identity []byte
+	var hash *string
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO people (user_id, first_name, last_name, username, language_code, identity)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO people (user_id, first_name, last_name, username, language_code, identity, identity_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name,
 			username = excluded.username, language_code = excluded.language_code,
-			identity = coalesce(people.identity, excluded.identity), updated_at = now()
-		RETURNING identity`,
-		p.UserID, p.FirstName, p.LastName, p.Username, p.LanguageCode, fresh).Scan(&identity)
+			identity = coalesce(people.identity, excluded.identity),
+			identity_hash = CASE WHEN people.identity IS NULL THEN excluded.identity_hash
+				ELSE people.identity_hash END,
+			updated_at = now()
+		RETURNING identity, identity_hash`,
+		p.UserID, p.FirstName, p.LastName, p.Username, p.LanguageCode, fresh, IdentityHash(fresh)).
+		Scan(&identity, &hash)
 	if err != nil {
 		return nil, fmt.Errorf("личность: %w", err)
 	}
+	if hash == nil {
+		if err := s.fillIdentityHash(ctx, p.UserID, identity); err != nil {
+			return nil, err
+		}
+	}
 	return identity, nil
+}
+
+// fillIdentityHash дописывает человеку хэш его личности identity, если хэша ещё нет. Личность не меняется, так что
+// два процесса службы пишут одно и то же; человека успели стереть — ничего.
+func (s *Store) fillIdentityHash(ctx context.Context, userID int64, identity []byte) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE people SET identity_hash = $3 WHERE user_id = $1 AND identity = $2 AND identity_hash IS NULL`,
+		userID, identity, IdentityHash(identity))
+	if err != nil {
+		return fmt.Errorf("хэш личности: %w", err)
+	}
+	return nil
+}
+
+// FillIdentityHashes дописывает хэш личности всем, у кого личность есть, а хэша нет, и возвращает, скольким. Таких
+// заводит служба до шага 5: во время выкатки (её процесс ещё жив, а `0009` уже применена) и после отката. Зовётся при
+// запуске службы — хэш считает тот же код, что и всегда, а не ещё одна запись формулы в SQL. По строке на человека,
+// без общей транзакции: две службы разом не ждут друг друга.
+func (s *Store) FillIdentityHashes(ctx context.Context) (int, error) {
+	rows, err := s.pool.Query(ctx,
+		"SELECT user_id, identity FROM people WHERE identity IS NOT NULL AND identity_hash IS NULL")
+	if err != nil {
+		return 0, fmt.Errorf("хэши личностей: %w", err)
+	}
+	type bare struct {
+		userID   int64
+		identity []byte
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (bare, error) {
+		var b bare
+		err := row.Scan(&b.userID, &b.identity)
+		return b, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("хэши личностей: %w", err)
+	}
+	for _, b := range list {
+		if err := s.fillIdentityHash(ctx, b.userID, b.identity); err != nil {
+			return 0, err
+		}
+	}
+	return len(list), nil
 }
 
 // Identity — человек по номеру и его личность; false — человека нет или личности у него нет (Mini App не открывал).

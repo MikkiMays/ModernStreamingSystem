@@ -2,8 +2,10 @@ package store_test
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -74,6 +76,7 @@ func TestPutMediaReplacesCurrent(t *testing.T) {
 	// Новая картинка — новый ключ (по адресу всегда одни и те же байты), прежняя остаётся по своему ключу, пока её не
 	// вычистят: идущая встреча держит прежний адрес в снимке.
 	s, address := migratedAt(t)
+	people(t, s, 8000000002)
 	first := put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
 	second := put(t, s, store.MediaPerson, personRef, "AQADstamp2", "image/png", png)
 	if first == second {
@@ -134,13 +137,14 @@ func TestPutMediaSameStampKeepsKey(t *testing.T) {
 }
 
 func TestPutMediaRace(t *testing.T) {
-	// Два процесса службы (перекрытие при выкатке) кладут картинку одного человека разом: ошибки нет ни у кого,
-	// действующая одна, и каждый получил ключ, по которому картинка отдаётся.
+	// Два процесса службы (перекрытие при выкатке) кладут картинку одной беседы разом: ошибки нет ни у кого,
+	// действующая одна, и каждый получил ключ, по которому картинка отдаётся. У людей — ещё и своя гонка
+	// (TestOwnPictureRace).
 	address := migratedAddress(t)
 	stores := []*store.Store{open(t, address), open(t, address)}
 	for round, stamps := range [][2]string{{"same", "same"}, {"one", "other"}} {
 		for i := range 20 {
-			ref := personRef + "-" + stamps[1] + "-" + string(rune('a'+i))
+			ref := chatRef + "-" + stamps[1] + "-" + string(rune('a'+i))
 			start := make(chan struct{})
 			keys := make([]string, len(stores))
 			errs := make([]error, len(stores))
@@ -148,7 +152,7 @@ func TestPutMediaRace(t *testing.T) {
 			for n, s := range stores {
 				wg.Go(func() {
 					<-start
-					keys[n], errs[n] = s.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: ref,
+					keys[n], errs[n] = s.PutMedia(t.Context(), store.Media{Kind: store.MediaChat, Ref: ref,
 						Stamp: stamps[n], ContentType: "image/jpeg", Bytes: jpeg})
 				})
 			}
@@ -163,7 +167,7 @@ func TestPutMediaRace(t *testing.T) {
 				}
 			}
 			var live int
-			scan(t, address, `SELECT count(*) FROM telegram.media WHERE kind = 'person' AND ref = $1
+			scan(t, address, `SELECT count(*) FROM telegram.media WHERE kind = 'chat' AND ref = $1
 				AND replaced_at IS NULL`, []any{ref}, &live)
 			if live != 1 {
 				t.Fatalf("круг %d: действующих %d, ждали одну", round+1, live)
@@ -171,7 +175,7 @@ func TestPutMediaRace(t *testing.T) {
 			if stamps[0] == stamps[1] && keys[0] != keys[1] {
 				t.Fatalf("один stamp у обеих служб, а ключи разные: %s и %s", keys[0], keys[1])
 			}
-			mark := current(t, stores[0], store.MediaPerson, ref)[ref]
+			mark := current(t, stores[0], store.MediaChat, ref)[ref]
 			if mark.Key != keys[0] && mark.Key != keys[1] {
 				t.Fatalf("круг %d: действующая — ни одна из двух положенных", round+1)
 			}
@@ -189,6 +193,7 @@ func migratedAddress(t *testing.T) string {
 func TestDropMedia(t *testing.T) {
 	// Фото сняли: действующей больше нет, но прежний адрес жив, пока картинку не вычистят.
 	s, address := migratedAt(t)
+	people(t, s, 8000000002)
 	key := put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
 	other := put(t, s, store.MediaChat, personRef, "AQADchat", "image/jpeg", jpeg)
 	if err := s.DropMedia(t.Context(), store.MediaPerson, personRef); err != nil {
@@ -227,10 +232,12 @@ func TestDropMedia(t *testing.T) {
 }
 
 func TestEraseMedia(t *testing.T) {
-	// «Удалить мои данные» (шаг 5): и действующая, и заменённые стираются сразу — прежние адреса больше не отдают.
+	// И действующая, и заменённые стираются сразу — прежние адреса больше не отдают. «Удалить мои данные» (шаг 5)
+	// стирает картинки человека так же, но в одной транзакции с ним самим (Erase).
 	s, address := migratedAt(t)
+	people(t, s, 8000000002, 8000000003)
 	old := put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
-	live := put(t, s, store.MediaPerson, personRef, "own:1", "image/webp", webp)
+	live := put(t, s, store.MediaPerson, personRef, store.MediaOwn+"1", "image/webp", webp)
 	neighbour := put(t, s, store.MediaPerson, "8000000003", "AQADother", "image/jpeg", jpeg)
 	chat := put(t, s, store.MediaChat, personRef, "AQADchat", "image/jpeg", jpeg)
 	if err := s.EraseMedia(t.Context(), store.MediaPerson, personRef); err != nil {
@@ -260,6 +267,7 @@ func TestPruneMedia(t *testing.T) {
 		t.Fatalf("MediaKeep = %s, ждали 7 суток", store.MediaKeep)
 	}
 	s, address := migratedAt(t)
+	people(t, s, 8000000002)
 	old := put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
 	recent := put(t, s, store.MediaPerson, personRef, "AQADstamp2", "image/jpeg", jpeg)
 	live := put(t, s, store.MediaPerson, personRef, "AQADstamp3", "image/jpeg", jpeg)
@@ -293,18 +301,20 @@ func TestMediaRejectsBigOrForeignType(t *testing.T) {
 	// В базу идут только картинки трёх растровых типов не больше 512 КиБ: SVG — это документ со скриптами, а отдаётся
 	// хранимое со своего домена.
 	s, address := migratedAt(t)
+	people(t, s, 8000000002)
 	const limit = 524288
 	big := bytes.Repeat([]byte{0xFF}, limit+1)
 	for name, m := range map[string]store.Media{
-		"524 289 байт":  {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/jpeg", Bytes: big},
-		"пустая":        {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/jpeg"},
-		"image/svg+xml": {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/svg+xml", Bytes: jpeg},
-		"text/html":     {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "text/html", Bytes: jpeg},
-		"тип с хвостом": {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/jpeg; x=1", Bytes: jpeg},
-		"без типа":      {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", Bytes: jpeg},
-		"чужой вид":     {Kind: "sticker", Ref: personRef, Stamp: "s", ContentType: "image/jpeg", Bytes: jpeg},
-		"без владельца": {Kind: store.MediaPerson, Stamp: "s", ContentType: "image/jpeg", Bytes: jpeg},
-		"без отпечатка": {Kind: store.MediaPerson, Ref: personRef, ContentType: "image/jpeg", Bytes: jpeg},
+		"524 289 байт":       {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/jpeg", Bytes: big},
+		"пустая":             {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/jpeg"},
+		"image/svg+xml":      {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/svg+xml", Bytes: jpeg},
+		"text/html":          {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "text/html", Bytes: jpeg},
+		"тип с хвостом":      {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", ContentType: "image/jpeg; x=1", Bytes: jpeg},
+		"без типа":           {Kind: store.MediaPerson, Ref: personRef, Stamp: "s", Bytes: jpeg},
+		"чужой вид":          {Kind: "sticker", Ref: personRef, Stamp: "s", ContentType: "image/jpeg", Bytes: jpeg},
+		"без владельца":      {Kind: store.MediaPerson, Stamp: "s", ContentType: "image/jpeg", Bytes: jpeg},
+		"без отпечатка":      {Kind: store.MediaPerson, Ref: personRef, ContentType: "image/jpeg", Bytes: jpeg},
+		"человек — не номер": {Kind: store.MediaPerson, Ref: "anna", Stamp: "s", ContentType: "image/jpeg", Bytes: jpeg},
 	} {
 		key, err := s.PutMedia(t.Context(), m)
 		if err == nil || key != "" {
@@ -327,8 +337,8 @@ func TestMediaRejectsBigOrForeignType(t *testing.T) {
 		!bytes.Equal(data, edge) {
 		t.Fatalf("512 КиБ: %v, %q, %d байт", found, contentType, len(data))
 	}
-	put(t, s, store.MediaPerson, personRef, "own:1", "image/webp", webp)
-	put(t, s, store.MediaPerson, personRef, "own:2", "image/png", png)
+	put(t, s, store.MediaPerson, personRef, store.MediaOwn+"1", "image/webp", webp)
+	put(t, s, store.MediaPerson, personRef, store.MediaOwn+"2", "image/png", png)
 
 	// И мимо службы база держит то же: CHECK на вид, тип, размер и вид ключа.
 	conn := connect(t, address)
@@ -364,7 +374,7 @@ func TestCurrentMediaBatch(t *testing.T) {
 	if err := s.DropMedia(t.Context(), store.MediaChat, "-1003"); err != nil {
 		t.Fatal(err)
 	}
-	put(t, s, store.MediaPerson, "-1004", "AQADperson", "image/jpeg", jpeg)
+	put(t, s, store.MediaEmoji, "-1004", "AQADemoji", "image/webp", webp)
 	put(t, s, store.MediaChat, "-1005", "AQADunasked", "image/jpeg", jpeg)
 
 	want := map[string]store.MediaMark{
@@ -418,6 +428,7 @@ func TestPersonPicture(t *testing.T) {
 	}
 
 	// Картинка беседы с тем же номером и картинка соседа — не его.
+	people(t, s, 8000000003)
 	put(t, s, store.MediaChat, personRef, "AQADchat", "image/jpeg", jpeg)
 	put(t, s, store.MediaPerson, "8000000003", "AQADother", "image/jpeg", jpeg)
 	if mark, _, _ := picture(); mark != (store.MediaMark{}) {
@@ -484,5 +495,171 @@ func TestMediaStoredForServing(t *testing.T) {
 		&unique)
 	if !unique {
 		t.Error("media_current не уникален")
+	}
+}
+
+// people заводит людей в учёте: картинка человека кладётся только тому, кто в учёте есть.
+func people(t *testing.T, s *store.Store, ids ...int64) {
+	t.Helper()
+	for _, id := range ids {
+		if err := s.UpsertPerson(t.Context(), store.Person{UserID: id, FirstName: "Анна"}); err != nil {
+			t.Fatalf("UpsertPerson: %v", err)
+		}
+	}
+}
+
+func TestOwnPictureYieldsOnlyToOwn(t *testing.T) {
+	// Своя картинка человека (шаг 5, отпечаток `own:`): фото Telegram поверх неё не ложится — добыча, начатая до
+	// своей картинки, кладёт фото уже после неё. Заменяет свою только своя.
+	s, address := migratedAt(t)
+	people(t, s, 8000000002)
+	telegram := put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
+	own := put(t, s, store.MediaPerson, personRef, store.MediaOwn+"1", "image/webp", webp)
+	if own == telegram {
+		t.Fatalf("своя картинка получила ключ фото Telegram: %s", own)
+	}
+	want := map[string]store.MediaMark{personRef: {Key: own, Stamp: store.MediaOwn + "1"}}
+	if got := current(t, s, store.MediaPerson, personRef); !maps.Equal(got, want) {
+		t.Fatalf("своя поверх фото Telegram: %v, ждали %v", got, want)
+	}
+
+	// Фото Telegram — отказ без записи: ключ — действующей своей, строк не прибавилось.
+	if got := put(t, s, store.MediaPerson, personRef, "AQADstamp2", "image/jpeg", jpeg); got != own {
+		t.Fatalf("фото Telegram поверх своей: ключ %s, ждали ключ своей %s", got, own)
+	}
+	if got := current(t, s, store.MediaPerson, personRef); !maps.Equal(got, want) {
+		t.Fatalf("после фото Telegram действующая: %v, ждали свою %v", got, want)
+	}
+	if all, live := mediaRows(t, address); all != 2 || live != 1 {
+		t.Fatalf("строк %d, действующих %d; ждали 2 и 1", all, live)
+	}
+
+	// Свою заменяет своя.
+	second := put(t, s, store.MediaPerson, personRef, store.MediaOwn+"2", "image/png", png)
+	if second == own {
+		t.Fatalf("новая своя получила прежний ключ %s", own)
+	}
+	if got := current(t, s, store.MediaPerson, personRef)[personRef]; got != (store.MediaMark{Key: second,
+		Stamp: store.MediaOwn + "2"}) {
+		t.Fatalf("своя поверх своей: %v, ждали ключ %s", got, second)
+	}
+
+	// Правило — только о людях: у беседы отпечаток с тем же началом — обычный.
+	odd := put(t, s, store.MediaChat, chatRef, "own:odd", "image/jpeg", jpeg)
+	fresh := put(t, s, store.MediaChat, chatRef, "AQADchat", "image/jpeg", jpeg)
+	if fresh == odd {
+		t.Fatalf("фото беседы не заменило прежнее: ключ %s", fresh)
+	}
+}
+
+func TestOwnPictureRace(t *testing.T) {
+	// Своя картинка и фото Telegram кладутся разом (добыча в полёте, а человек ставит аватар; два процесса службы):
+	// кто бы ни успел первым, действующая — своя, и её ключ — тот, что получил положивший её.
+	address := migratedAddress(t)
+	stores := []*store.Store{open(t, address), open(t, address)}
+	for i := range 40 {
+		id := int64(8000001000 + i)
+		ref := strconv.FormatInt(id, 10)
+		people(t, stores[0], id)
+		if i%2 == 1 {
+			// Через раз у человека уже лежит фото Telegram: гонка идёт и за замену, и за первую вставку.
+			put(t, stores[0], store.MediaPerson, ref, "AQADbefore", "image/jpeg", jpeg)
+		}
+		stamps := []string{"AQADtelegram", store.MediaOwn + "1"}
+		start := make(chan struct{})
+		keys := make([]string, len(stores))
+		errs := make([]error, len(stores))
+		var wg sync.WaitGroup
+		for n, s := range stores {
+			wg.Go(func() {
+				<-start
+				keys[n], errs[n] = s.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: ref,
+					Stamp: stamps[n], ContentType: "image/jpeg", Bytes: jpeg})
+			})
+		}
+		close(start)
+		wg.Wait()
+		for n, err := range errs {
+			if err != nil {
+				t.Fatalf("круг %d, служба %d: %v", i+1, n+1, err)
+			}
+		}
+		mark := current(t, stores[0], store.MediaPerson, ref)[ref]
+		if mark.Stamp != store.MediaOwn+"1" || mark.Key != keys[1] {
+			t.Fatalf("круг %d: действующая с отпечатком %q; ждали свою, с ключом её положившего", i+1, mark.Stamp)
+		}
+		if _, _, found := served(t, stores[0], keys[0]); !found {
+			t.Fatalf("круг %d: по ключу добычи картинки нет", i+1)
+		}
+	}
+}
+
+func TestPutMediaNeedsPerson(t *testing.T) {
+	// Картинка человека кладётся только тому, кто есть в учёте: добыча, что кончилась после «Удалить мои данные», не
+	// оставляет строку без владельца. Беседам и эмодзи учёт людей не нужен.
+	if store.MediaOwn != "own:" {
+		t.Fatalf("MediaOwn = %q, ждали own:", store.MediaOwn)
+	}
+	s, address := migratedAt(t)
+	for _, stamp := range []string{"AQADstamp1", store.MediaOwn + "1"} {
+		key, err := s.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: personRef, Stamp: stamp,
+			ContentType: "image/jpeg", Bytes: jpeg})
+		if !errors.Is(err, store.ErrNoPerson) || key != "" {
+			t.Fatalf("картинка человеку не из учёта = %q, %v; ждали ErrNoPerson", key, err)
+		}
+		if strings.Contains(err.Error(), personRef) {
+			t.Fatalf("в ошибке номер человека: %v", err)
+		}
+	}
+	if all, _ := mediaRows(t, address); all != 0 {
+		t.Fatalf("после отказов в базе %d строк, ждали 0", all)
+	}
+	put(t, s, store.MediaChat, personRef, "AQADchat", "image/jpeg", jpeg)
+	put(t, s, store.MediaEmoji, personRef, "AQADemoji", "image/webp", webp)
+
+	// Человек без личности (его знают как добавившего бота) — в учёте: картинка кладётся.
+	people(t, s, 8000000002)
+	put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
+	// Та же картинка у того, кого стёрли вместе с картинками: снова отказ.
+	if err := s.Erase(t.Context(), 8000000002, bytes.Repeat([]byte{7}, 32), time.Now()); err != nil {
+		t.Fatalf("Erase: %v", err)
+	}
+	if key, err := s.PutMedia(t.Context(), store.Media{Kind: store.MediaPerson, Ref: personRef, Stamp: "AQADstamp1",
+		ContentType: "image/jpeg", Bytes: jpeg}); !errors.Is(err, store.ErrNoPerson) || key != "" {
+		t.Fatalf("картинка стёртому = %q, %v; ждали ErrNoPerson", key, err)
+	}
+}
+
+func TestDropMediaIf(t *testing.T) {
+	// Добыча снимает картинку, только если действующая — всё ещё та, с которой добыча началась: своя картинка,
+	// поставленная тем временем, остаётся.
+	s, _ := migratedAt(t)
+	ctx := t.Context()
+	people(t, s, 8000000002)
+	telegram := put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
+	own := put(t, s, store.MediaPerson, personRef, store.MediaOwn+"1", "image/webp", webp)
+	for _, stamp := range []string{"AQADstamp1", "AQADother", ""} {
+		if dropped, err := s.DropMediaIf(ctx, store.MediaPerson, personRef, stamp); err != nil || dropped {
+			t.Fatalf("DropMediaIf(%q) = %v, %v; действующая — другая, ждали «не снято»", stamp, dropped, err)
+		}
+	}
+	if got := current(t, s, store.MediaPerson, personRef)[personRef]; got.Key != own {
+		t.Fatalf("действующая %+v, ждали свою с ключом %s", got, own)
+	}
+	// Отпечаток тот же — снята; по своему ключу отдаётся до чистки, как и заменённая раньше.
+	if dropped, err := s.DropMediaIf(ctx, store.MediaPerson, personRef, store.MediaOwn+"1"); err != nil || !dropped {
+		t.Fatalf("DropMediaIf с отпечатком действующей = %v, %v; ждали «снято»", dropped, err)
+	}
+	if got := current(t, s, store.MediaPerson, personRef); len(got) != 0 {
+		t.Fatalf("после снятия действующая: %v", got)
+	}
+	for name, key := range map[string]string{"снятая": own, "заменённая": telegram} {
+		if _, _, found := served(t, s, key); !found {
+			t.Errorf("%s не отдаётся по своему ключу", name)
+		}
+	}
+	// Картинки нет вовсе и чужой вид — не ошибка.
+	if dropped, err := s.DropMediaIf(ctx, store.MediaChat, personRef, "AQADstamp1"); err != nil || dropped {
+		t.Fatalf("DropMediaIf без картинки = %v, %v", dropped, err)
 	}
 }

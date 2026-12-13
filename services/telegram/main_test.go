@@ -406,6 +406,47 @@ func TestServiceWaitsForTheDatabase(t *testing.T) {
 	}
 }
 
+func TestConnectFillsIdentityHashes(t *testing.T) {
+	// Человека с личностью, но без хэша (его завела служба до шага 5, пока шла выкатка) служба дозаполняет при
+	// подключении к базе — до того, как признаёт базу готовой.
+	address := storetest.Database(t)
+	s, err := store.Open(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := s.EnsureIdentity(t.Context(), store.Person{UserID: 8000000002, FirstName: "Анна"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(t.Context(), "UPDATE telegram.people SET identity_hash = NULL"); err != nil {
+		t.Fatal(err)
+	}
+
+	db := &database{}
+	defer db.close()
+	db.connect(t.Context(), address, 50*time.Millisecond, time.Second)
+	if db.ready.Load() == nil {
+		t.Fatal("база не признана готовой")
+	}
+	var hash string
+	if err := conn.QueryRow(t.Context(), "SELECT coalesce(identity_hash, '') FROM telegram.people").
+		Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if want := store.IdentityHash(identity); hash != want {
+		t.Fatalf("хэш личности после подключения %q, ждали %q", hash, want)
+	}
+}
+
 // telegramConfig — настройки службы на тестовую базу, фальшивый Bot API и фальшивое ядро с пустой очередью
 // обращений: с токеном служба пересылает обращения, и настоящее ядро этой машины тесты не трогают.
 func telegramConfig(t *testing.T, token, apiURL string) config.Config {
@@ -1112,6 +1153,10 @@ func TestPollPrunesReplacedPictures(t *testing.T) {
 	}
 	t.Cleanup(s.Close)
 	if err := s.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Картинка человека кладётся только тому, кто есть в учёте.
+	if err := s.UpsertPerson(t.Context(), store.Person{UserID: 8000000002, FirstName: "Анна"}); err != nil {
 		t.Fatal(err)
 	}
 	put := func(stamp string) string {

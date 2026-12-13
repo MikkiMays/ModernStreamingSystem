@@ -4,6 +4,7 @@ package pictures
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -12,9 +13,6 @@ import (
 
 // personSide — какой размер фото человека брать: плитка участника — до 160 точек, у экрана с плотностью 2 — 320.
 const personSide = 320
-
-// ownStamp — начало отпечатка своей картинки человека (шаг 5): её Telegram не заменяет.
-const ownStamp = "own:"
 
 // userPhotos — ответ `getUserProfilePhotos` (UserProfilePhotos): сколько фото у человека и запрошенные — каждое в
 // нескольких размерах.
@@ -41,14 +39,15 @@ func personItem(userID int64) string { return store.MediaPerson + ":" + strconv.
 // Сверено с Telegram меньше PersonFresh назад — ключ из учёта, без Telegram; давно — ключ из учёта сразу, а добыча в
 // фоне (новое фото — со следующего входа). Не сверялось никогда — Person ждёт добычу не дольше FirstWait и не
 // дольше ctx, а не дождался — пусто, добыча доводится в фоне. Одновременные спросы одного человека ждут одну добычу.
-// Своя картинка человека (отпечаток `own:`) — Telegram не спрашивается вовсе; человека нет в учёте — тоже.
+// Своя картинка человека (отпечаток с началом store.MediaOwn) — Telegram не спрашивается вовсе; человека нет в учёте
+// — тоже.
 func (s *Service) Person(ctx context.Context, userID int64) string {
 	mark, checked, known, err := s.st.PersonPicture(ctx, userID)
 	if err != nil {
 		s.unanswered(ctx, store.MediaPerson, err)
 		return ""
 	}
-	if !known || strings.HasPrefix(mark.Stamp, ownStamp) {
+	if !known || strings.HasPrefix(mark.Stamp, store.MediaOwn) {
 		return mark.Key
 	}
 	if !checked.IsZero() && s.now().Sub(checked) < PersonFresh {
@@ -70,6 +69,10 @@ func (s *Service) Person(ctx context.Context, userID int64) string {
 // его боту не показывает) — действующая снимается. Размер — pickSize с personSide; его отпечаток равен действующему
 // (mark) — фото то же, только отметка сверки. Иначе файл размера (`getFile` и скачивание) — только JPEG (фото
 // профиля Telegram отдаёт в JPEG; прочее — не то, что ждали) — ложится в учёт новой действующей картинкой.
+//
+// Пока добыча шла, человек мог поставить свою картинку или удалить данные (шаг 5) — mark к её концу устарел. Учёт
+// держит это сам: снимается только картинка с отпечатком mark (DropMediaIf), фото Telegram поверх своей не ложится, а
+// человеку, которого больше нет, не кладётся вовсе (PutMedia) — и это не неудача добычи.
 func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.MediaMark) (string, error) {
 	var photos userPhotos
 	err := s.call(ctx, "getUserProfilePhotos", map[string]int64{"user_id": userID, "limit": 1}, &photos)
@@ -78,11 +81,18 @@ func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.Medi
 	}
 	ref := strconv.FormatInt(userID, 10)
 	if len(photos.Photos) == 0 || len(photos.Photos[0]) == 0 {
-		if err := s.st.DropMedia(ctx, store.MediaPerson, ref); err != nil {
-			return "", err
+		if mark.Stamp != "" {
+			if _, err := s.st.DropMediaIf(ctx, store.MediaPerson, ref, mark.Stamp); err != nil {
+				return "", err
+			}
 		}
 		s.checkedPerson(ctx, userID)
-		return "", nil
+		// Ключ — той, что действует теперь: обычно её нет, но своя, поставленная тем временем, осталась.
+		now, _, _, err := s.st.PersonPicture(ctx, userID)
+		if err != nil {
+			return "", err
+		}
+		return now.Key, nil
 	}
 	size, _ := pickSize(photos.Photos[0], personSide)
 	if size.FileID == "" || size.FileUniqueID == "" {
@@ -101,6 +111,9 @@ func (s *Service) fetchPerson(ctx context.Context, userID int64, mark store.Medi
 	}
 	key, err := s.st.PutMedia(ctx, store.Media{Kind: store.MediaPerson, Ref: ref, Stamp: size.FileUniqueID,
 		ContentType: "image/jpeg", Bytes: data})
+	if errors.Is(err, store.ErrNoPerson) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}

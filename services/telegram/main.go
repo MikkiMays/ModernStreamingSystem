@@ -301,6 +301,19 @@ type database struct {
 	ready atomic.Pointer[store.Store]
 }
 
+// fillIdentityHashes дозаполняет хэши личностей тем, кого завела служба до шага 5 (во время выкатки, после отката):
+// без хэша человека не узнать среди сидящих во встрече. Сбой службу не держит — в журнал: такой человек получит хэш
+// сам, открыв Mini App (store.EnsureIdentity), а остальные — при следующем запуске.
+func fillIdentityHashes(ctx context.Context, s *store.Store) {
+	filled, err := s.FillIdentityHashes(ctx)
+	switch {
+	case err != nil && ctx.Err() == nil:
+		slog.Error("хэши личностей не дозаполнены", "error", err.Error())
+	case err == nil && filled > 0:
+		slog.Info("хэши личностей дозаполнены", "people", filled)
+	}
+}
+
 // connect подключается к базе и применяет миграции, повторяя раз в every, пока не выйдет или службу не остановят.
 // Ни отказ базы, ни ошибка миграции, ни неразобранный адрес службу не роняют и не оставляют молча с вечным 503: они
 // в журнале, а следующая попытка — через every. Ответа базы попытка ждёт не дольше wait. У миграций такого срока нет:
@@ -322,6 +335,7 @@ func (d *database) connect(ctx context.Context, dsn string, every, wait time.Dur
 		}
 		if err == nil {
 			if err = s.Migrate(ctx); err == nil {
+				fillIdentityHashes(ctx, s)
 				d.ready.Store(s)
 				slog.Info("база подключена, схема размечена", "schema", store.Schema)
 				return
