@@ -127,12 +127,6 @@ type createRequest struct {
 	Leave     string `json:"leave,omitempty"`
 }
 
-// flagsRequest — флаги встречи беседы (`TelegramController.RoomFlags`).
-type flagsRequest struct {
-	PlaceLocked bool `json:"placeLocked"`
-	Pinned      bool `json:"pinned"`
-}
-
 // admitted — из ответа ядра (Admission) служба читает только номер встречи; браузеру ответ уходит как есть. Название
 // встречи из ответа службе не указ: его задаёт Telegram (places.Title).
 type admitted struct {
@@ -335,7 +329,9 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 //
 // Встреча называется как тема или беседа (places.Title) — всегда, и в ответе тоже. Привязка названа иначе (беседу
 // переименовали, пока ядро не отвечало, или встречу создали до шага 4а со своим названием) — встреча переименовывается
-// тут же (Doors.Retitle); не вышло — только в журнал, название догонит следующее открытие.
+// тут же (Doors.Retitle); не вышло — только в журнал, название догонит следующее открытие. После переименования
+// привязка перечитывается: ядро могло ответить, что встречи нет (Retitle снял привязку, `room_gone`), — тогда в ответе
+// встречи нет (`meeting: null`), а не снятая.
 func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, action string, answer sessionAnswer,
 	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role, by proof) {
 	switch err := b.Store.Visit(ctx, s.UserID, place.ID, by.issue); {
@@ -358,12 +354,16 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 	answer.Session = webapp.Sign(a.sessionKey, s)
 	answer.Place = placeView(ctx, b, place, chat, topic)
 	answer.Role = &role
-	if bound {
-		title := places.Title(topic.Name, chat.Title)
-		answer.Meeting = &meetingAnswer{RoomID: binding.RoomID, Title: title}
-		if binding.Title != title {
-			a.retitle(ctx, b, action, place.ID)
+	title := places.Title(topic.Name, chat.Title)
+	if bound && binding.Title != title {
+		a.retitle(ctx, b, action, place.ID)
+		if binding, bound, err = b.Store.ActiveBinding(ctx, place.ID); err != nil {
+			a.failed(w, action, place.ID, err)
+			return
 		}
+	}
+	if bound {
+		answer.Meeting = &meetingAnswer{RoomID: binding.RoomID, Title: title}
 	}
 	a.log.Info("Mini App", "action", action, "place", place.ID)
 	writeJSON(w, http.StatusOK, answer)
@@ -596,7 +596,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 	_, err = b.Store.Bind(work, store.Binding{PlaceID: place.ID, RoomID: room.RoomID, Title: title,
 		Method: store.BoundCreated, BoundBy: s.UserID})
 	if err != nil {
-		a.release(work, b, address, action, place.ID, room.RoomID)
+		a.release(work, b, action, place.ID, room.RoomID)
 		if errors.Is(err, store.ErrBound) {
 			a.refusedAt(w, action, place.ID, refuseAlreadyBound, "место привязали раньше")
 		} else {
@@ -992,15 +992,28 @@ func (a *API) coreRefused(w http.ResponseWriter, action, place string, err error
 	writeJSON(w, refusal.Status, body)
 }
 
-// meetingGone — ядро не знает встречи привязки (удалили в Cord): привязка снята (room_gone), дверь — снова без
-// встречи, человеку — TG_MEETING_GONE.
+// meetingGone — ядро не знает встречи привязки (удалили в Cord): привязка снята (room_gone) и доведена, как любая
+// отвязка (Doors.Unbind: под замком места; флагов и названия у встречи, которой нет, служба мест не ставит), дверь —
+// снова без встречи, человеку — TG_MEETING_GONE. Двери мест ещё нет (бот не назвался) — снята только в учёте: дверь
+// беседы поправит её событие.
 func (a *API) meetingGone(w http.ResponseWriter, ctx context.Context, b *Backend, action string,
 	binding store.Binding) {
-	if _, err := b.Store.RevokeBinding(ctx, binding.PlaceID, binding.RoomID, store.RevokedRoomGone); err != nil {
+	var err error
+	if b.Doors == nil {
+		_, err = b.Store.RevokeBinding(ctx, binding.PlaceID, binding.RoomID, store.RevokedRoomGone)
+	} else {
+		var found bool
+		if _, found, err = b.Doors.Unbind(ctx, binding.PlaceID, binding.RoomID, store.RevokedRoomGone); found &&
+			err != nil {
+			a.log.Warn("Mini App: отвязка не доведена", "action", action, "place", binding.PlaceID,
+				"error", err.Error())
+			err = nil
+		}
+	}
+	if err != nil {
 		a.failed(w, action, binding.PlaceID, err)
 		return
 	}
-	a.refreshDoor(ctx, b, action, binding.PlaceID)
 	a.refusedAt(w, action, binding.PlaceID, refuseMeetingGone, "встречи в ядре нет — привязка снята")
 }
 
@@ -1032,11 +1045,17 @@ func (a *API) refreshDoor(ctx context.Context, b *Backend, action, place string)
 
 // release — встреча, созданная для места, места не получила: она становится обычной (не закрыта местом, не
 // закреплена), и уборка ядра удалит её через 7 суток после последнего входа — её держит строка room_identities
-// (`RoomRepository.saved`), а не «как любую пустую». Ядро не ответило — в журнал (закреплённая встреча без места
-// останется до шага с отвязкой).
-func (a *API) release(ctx context.Context, b *Backend, address, action, place, roomID string) {
-	_, err := a.toCore(ctx, b, address, http.MethodPut, "/internal/telegram/rooms/"+url.PathEscape(roomID)+"/flags",
-		flagsRequest{})
+// (`RoomRepository.saved`), а не «как любую пустую». Флаги — по учёту, под замком встречи (Doors.SettleFlags): у неё
+// привязки нет. Двери мест ещё нет (бот не назвался, службы мест в процессе нет — и флаги этой встречи никто больше не
+// ставит) — «нет» прямо ядру. Ядро не ответило или учёт — в журнал: встречу без привязки сверка не видит, и она
+// останется закреплённой, пока её не отвяжут в ядре.
+func (a *API) release(ctx context.Context, b *Backend, action, place, roomID string) {
+	var err error
+	if b.Doors != nil {
+		err = b.Doors.SettleFlags(ctx, roomID)
+	} else {
+		err = b.Core.Flags(ctx, roomID, false, false)
+	}
 	if err != nil {
 		code := "network"
 		var refusal *core.Error

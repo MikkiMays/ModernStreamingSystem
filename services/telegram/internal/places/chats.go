@@ -102,8 +102,16 @@ func (s *Service) learnPhoto(ctx context.Context, chat store.Chat, returned bool
 
 // Left — бота удалили из беседы или он вышел: беседа `left`, все её места ушедшие, картинка беседы снята (по ключу
 // отдаётся ещё store.MediaKeep). Беседы нет в учёте или она уже переехала — ничего (store.MarkChatLeft).
+//
+// Шаг 4б: привязки мест беседы сняты одной командой (`bot_removed`), затем каждая доведена (Unbound: встреча снова
+// обычная, привязанная кодом — с прежним названием). Ядро недоступно — привязки сняты всё равно, доводка обрывается
+// (флаги догонит сверка), ошибка — в ответ: опрос пишет её в журнал.
 func (s *Service) Left(ctx context.Context, chatID int64) error {
-	return s.st.MarkChatLeft(ctx, chatID)
+	if err := s.st.MarkChatLeft(ctx, chatID); err != nil {
+		return err
+	}
+	_, err := s.revokeGone(ctx, chatID)
+	return err
 }
 
 // Rights — положение бота в беседе сменилось, а сам он в ней (повысили, разжаловали, ограничили): права бота — в
@@ -353,7 +361,9 @@ func (s *Service) fetch(ctx context.Context, chatID int64) (store.Chat, bool, er
 
 // save записывает беседу chat, если она изменилась против учтённой stored (known — была в учёте): сообщения беседы
 // идут часто, а меняют её редко. Беседа новая или сменилось её фото — спрос картинки беседы (showChat). Темы
-// выключили — места тем ушедшие.
+// выключили — места тем ушедшие, их привязки сняты (`place_gone`) и доведены, как при уходе бота (revokeGone); доводка
+// не удалась (ядро недоступно) — только в журнал: учёт и дверь беседы событие доводит всё равно, а флаги догонит
+// сверка.
 func (s *Service) save(ctx context.Context, stored store.Chat, known bool, chat store.Chat) error {
 	if known && chat == stored {
 		return nil
@@ -365,7 +375,17 @@ func (s *Service) save(ctx context.Context, stored store.Chat, known bool, chat 
 		s.showChat(ctx, chat)
 	}
 	if known && stored.IsForum && !chat.IsForum {
-		return s.st.MarkTopicPlacesGone(ctx, chat.ID)
+		if err := s.st.MarkTopicPlacesGone(ctx, chat.ID); err != nil {
+			return err
+		}
+		revoked, err := s.st.RevokeGoneBindings(ctx, chat.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.unboundAll(ctx, revoked); err != nil {
+			s.log.Warn("места тем ушли, а отвязка их встреч не доведена", "chat_type", chat.Type,
+				"error", err.Error())
+		}
 	}
 	return nil
 }

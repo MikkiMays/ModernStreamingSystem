@@ -484,6 +484,7 @@ func TestStatusPollsOwnBucket(t *testing.T) {
 	// Ruling 2: панель опрашивает `GET rooms/{id}` раз в 3 с, пока на экране код, — быстрее среднего темпа предела
 	// записей (1 в 5 с). Опрос — свой предел: 300 за 10 минут на встречу и 600 на адрес. Одна и две панели разных
 	// встреч за одним адресом (две вкладки, NAT оператора) — без 429 часами; записи и опросы друг друга не тратят.
+	// Опрос встречи засчитывается, когда ядро приняло пропуск (polled, Ruling 9 задачи 3), и тоже упирается в предел.
 	a := newAPI(t, webapptest.Token, false)
 	start := now
 	for second := 0; second < 2*3600; second += 3 {
@@ -492,7 +493,20 @@ func TestStatusPollsOwnBucket(t *testing.T) {
 			if ok, wait := a.roomAllowed(roomPoll, "ip:"+personIP, room, at); !ok {
 				t.Fatalf("опрос встречи %s на %d с: 429 (%v)", room, second, wait)
 			}
+			a.polled(room, at)
 		}
+	}
+	// Встреча, которую опрашивают с разных адресов чаще раза в 2 с, упирается в свои 300 за 10 минут.
+	const busy = "busy-room"
+	for i := range roomPollsPerRoom {
+		if ok, _ := a.roomAllowed(roomPoll, "ip:10.0."+strconv.Itoa(i/200)+"."+strconv.Itoa(i%200), busy,
+			start); !ok {
+			t.Fatalf("опрос встречи %d — 429", i+1)
+		}
+		a.polled(busy, start)
+	}
+	if ok, _ := a.roomAllowed(roomPoll, "ip:10.9.9.9", busy, start); ok {
+		t.Fatal("301-й опрос встречи за 10 минут прошёл")
 	}
 	// Записи адреса исчерпаны — опрос идёт.
 	for range roomTriesPerIP {
@@ -1127,6 +1141,68 @@ func TestCatalog(t *testing.T) {
 
 // bindLeaks — что из привязки не должно попасть в журнал: коды (короткий как выдан, без дефиса и строчными,
 // длинный) и их хэши, пропуск комнаты.
+func TestStatusStrangerDoesNotDrainMeeting(t *testing.T) {
+	// Ruling 9 (б): знающий номер встречи, но не её пропуск, не гасит опрос её панели — предел опросов встречи тратит
+	// только опрос, чей пропуск ядро приняло. Предел адреса — до ядра, как прежде.
+	w := newWorld(t)
+	w.cordRooms(map[string]*cordRoom{otherRoom: {title: "Планёрка"}})
+	for i := range roomPollsPerRoom + 1 {
+		ip := "10." + strconv.Itoa(i/250) + "." + strconv.Itoa(i%250) + ".1"
+		if a := w.panel(http.MethodGet, "rooms/"+otherRoom, "guess-"+strconv.Itoa(i), ip); a.status !=
+			http.StatusForbidden {
+			t.Fatalf("чужой опрос %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	w.status(otherRoom)
+}
+
+func TestRedeemMissLimitsHoldUnderRace(t *testing.T) {
+	// Ruling 9 (а): промахи перепроверяются под замком места прямо перед поиском кода. Несколько неверных кодов разом
+	// от человека, у которого остался один промах, — все прошли первую проверку и ждали Telegram, но поиск кода
+	// получает только один, остальным — 429: предел не превышен на круг до Telegram.
+	w := newWorld(t)
+	anna, _ := w.open(annaUser, w.place.ID)
+	for i := range missesPerPerson - 1 {
+		if a := w.redeem(anna, wrongCode(i), ""); a.status != http.StatusNotFound {
+			t.Fatalf("промах %d: %d %s", i+1, a.status, a.raw)
+		}
+	}
+	w.tg.take()
+	unlock, err := w.api.creating.lock(t.Context(), w.place.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const racers = 4
+	answers := make([]answer, racers)
+	var wg sync.WaitGroup
+	for i := range racers {
+		wg.Go(func() { answers[i] = w.redeem(anna, wrongCode(10+i), "") })
+	}
+	asked, deadline := 0, time.Now().Add(10*time.Second)
+	for asked < racers && time.Now().Before(deadline) {
+		asked += len(w.tg.take("getChatMember"))
+		time.Sleep(10 * time.Millisecond)
+	}
+	if asked != racers {
+		unlock()
+		wg.Wait()
+		t.Fatalf("до Telegram дошли %d из %d", asked, racers)
+	}
+	time.Sleep(100 * time.Millisecond)
+	unlock()
+	wg.Wait()
+	var statuses []int
+	for _, a := range answers {
+		statuses = append(statuses, a.status)
+	}
+	slices.Sort(statuses)
+	want := []int{http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests,
+		http.StatusTooManyRequests}
+	if !slices.Equal(statuses, want) {
+		t.Fatalf("ответы %v, ждали %v", statuses, want)
+	}
+}
+
 func bindLeaks(codes []codeReply, extra ...string) map[string]string {
 	key := keys.Derive(secret, keys.BindCode)
 	leaks := map[string]string{"пропуск комнаты": roomPass, "секрет пропуска": "room-pass-do-not-log"}

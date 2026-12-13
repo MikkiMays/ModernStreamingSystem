@@ -9,8 +9,8 @@
 // обработчиках (unrevoked).
 //
 // Шаг 4б: панель «Подключить Telegram» в Cord приходит с пропуском комнаты создателя (`Authorization: Bearer`,
-// withRoom, bind.go): код привязки, его отмена и опрос; право создателя решает ядро. Каталог (`catalog`) — без
-// опознания.
+// withRoom, bind.go): код привязки, его отмена и опрос, отвязка и «Это я» (unbind.go); право создателя решает ядро.
+// Каталог (`catalog`) — без опознания. Админ беседы отвязывает встречу и смотрит лист «Встреча беседы» сессией.
 //
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
 // действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки.
@@ -105,13 +105,17 @@ type Backend struct {
 	Presence *presence.Cache
 }
 
-// Doors — двери мест и названия их встреч (places.Service): Refresh — текст двери по привязке места, у темы с встречей
-// без двери — дверь в теме; Retitle — встреча места называется как беседа или тема (ядро, привязка, дверь);
-// BotUsername — имя бота из getMe: на нём ссылки кода привязки и каталог (шаг 4б).
+// Doors — двери мест, названия и флаги их встреч (places.Service): Refresh — текст двери по привязке места, у темы с
+// встречей без двери — дверь в теме; Retitle — встреча места называется как беседа или тема (ядро, привязка, дверь);
+// BotUsername — имя бота из getMe: на нём ссылки кода привязки и каталог (шаг 4б). Шаг 4б, задача 4: SettleFlags —
+// флаги встречи беседы в ядре по учёту, под замком встречи (одним на привязку, отвязку и сверку, Ruling 32); Unbind —
+// отвязка места от встречи с доводкой (флаги, прежнее название, дверь) под замком места (Ruling 11).
 type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
 	Retitle(ctx context.Context, placeID string) error
 	BotUsername() string
+	SettleFlags(ctx context.Context, roomID string) error
+	Unbind(ctx context.Context, placeID, roomID, reason string) (store.Binding, bool, error)
 }
 
 // Pictures — картинки из Telegram (pictures.Service): ключ действующей картинки или пусто (её нет, Telegram не
@@ -152,12 +156,19 @@ const (
 )
 
 // Пределы привязки кодом (шаг 4б; план — «Данные, пределы, сроки»; Ruling 2). Запрос с пропуском комнаты — по адресу
-// человека от шлюза (/64): записи (выдача и отмена кода) — 120 за 10 минут, а опрос панели (`GET rooms/{id}`, раз в
-// 3 с, пока на экране код) — свой предел: 300 за 10 минут на встречу и 600 на адрес — одна и две панели за одним
-// адресом не получают 429 никогда. Отказ ядра «пропуск не тот» и «встречи нет» — ещё и в счёт записей адреса и отказов
-// без опознания. Выданные коды тратит только выданный. Код предъявляют: попытки — до тела (и до getChatMember у
-// роутера: предел — внутри Redeem); промахи — проверка до поиска, тратит только не найденный код; короткие промахи всей
-// службы — за пределом короткие коды 429, длинные (QR) идут; привязки по коду тратит удачная.
+// человека от шлюза (/64): записи (выдача и отмена кода, отвязка, «Это я») — 120 за 10 минут, а опрос панели (`GET
+// rooms/{id}`, раз в 3 с, пока на экране код) — свой предел: 600 за 10 минут на адрес (до ядра) и 300 на встречу
+// (проверка до ядра, засчитывает опрос, чей пропуск ядро приняло: знающий номер встречи без пропуска не гасит её
+// панель). Панель одной встречи и панели разных встреч за одним адресом (вкладки, NAT оператора) 429 не получают; две
+// вкладки одной встречи (2 опроса в 3 с) исчерпают её 300 примерно за 30 минут — веб молча ждёт Retry-After. Отказ
+// ядра «пропуск не тот» и «встречи нет» — ещё и в счёт отказов без опознания адреса, а у опроса — и в счёт записей
+// адреса (у записи он уже засчитан). Выданные коды тратит только выданный. Код предъявляют: попытки — до тела (и до
+// getChatMember у роутера: предел — внутри Redeem); промахи — проверка до Telegram и ещё раз под замком места перед
+// поиском, тратит только не найденный код; короткие промахи всей службы — за пределом короткие коды 429, длинные (QR)
+// идут; привязки по коду тратит удачная.
+//
+// Задача 4 (раздел 5 сверки): отвязка в Mini App — 20 попыток за 10 минут на человека, до членства (каждая — спрос
+// Telegram мимо кэша); лист «Встреча беседы» — в общем пределе хаба; «Это я» и обратное — 5 в час на встречу.
 const (
 	roomTriesPerIP        = 120 // записей и отказов ядра с пропуском комнаты на адрес за 10 минут
 	roomPollsPerRoom      = 300 // опросов панели на встречу за 10 минут
@@ -169,6 +180,8 @@ const (
 	missesPerChat         = 20  // неверных кодов на беседу за 10 минут
 	shortMissesPerService = 300 // неверных коротких кодов на всю службу за 10 минут
 	bindsPerChat          = 10  // привязок по коду на беседу в час
+	unbindTriesPerPerson  = 20  // попыток отвязать встречу в Mini App на человека за 10 минут
+	hostsPerRoom          = 5   // «Это я» и обратного на встречу в час
 )
 
 // retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
@@ -198,18 +211,19 @@ type API struct {
 	// Профиль (me.go): правки, смены аватара и попытки удалить данные — все на человека.
 	meEdits, meAvatars, meErases *limiter
 	// Шаг 4б: пропуск комнаты — записи и отказы ядра (адрес), опрос панели (встреча и адрес), выданные коды (встреча и
-	// адрес); код привязки — попытки и промахи (человек), промахи беседы, короткие промахи службы, привязки беседы.
+	// адрес); код привязки — попытки и промахи (человек), промахи беседы, короткие промахи службы, привязки беседы;
+	// попытки отвязки (человек) и «Это я» (встреча).
 	roomTries, roomPolls, roomPollsIP, roomCodes, ipCodes         *limiter
 	redeemTries, personMisses, chatMisses, shortMisses, chatBinds *limiter
+	unbindTries, hosts                                            *limiter
 	// bindKey — ключ HMAC кодов привязки в учёте (keys.BindCode); bindOff — привязка кодом выключена (Options.BindOff).
 	bindKey []byte
 	bindOff bool
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
-	// creating — создание встречи места и привязка к нему кодом идут по одному на место.
+	// creating — создание встречи места, привязка к нему кодом и отвязка идут по одному на место. Флаги встречи в ядре
+	// ставятся по одному на встречу замком службы мест (Doors.SettleFlags, Ruling 32), отвязка — под её замком места.
 	creating keyLocks
-	// flagging — флаги встречи беседы в ядре ставятся по одному на встречу (Ruling 32).
-	flagging keyLocks
 	// retryPause — пауза перед повтором к ядру (тесты — короче).
 	retryPause time.Duration
 }
@@ -255,6 +269,8 @@ func New(o Options) *API {
 		chatMisses:   newLimiter(missesPerChat, 10*time.Minute),
 		shortMisses:  newLimiter(shortMissesPerService, 10*time.Minute),
 		chatBinds:    newLimiter(bindsPerChat, time.Hour),
+		unbindTries:  newLimiter(unbindTriesPerPerson, 10*time.Minute),
+		hosts:        newLimiter(hostsPerRoom, time.Hour),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -281,6 +297,13 @@ func New(o Options) *API {
 	a.mux.HandleFunc("POST "+Prefix+"rooms/{id}/codes", a.withRoom("code", roomIssue, a.issueCode))
 	a.mux.HandleFunc("DELETE "+Prefix+"rooms/{id}/code", a.withRoom("code-cancel", roomWrite, a.cancelCode))
 	a.mux.HandleFunc("POST "+Prefix+"app/places/current/redeem", a.withSession("redeem", a.redeem))
+	// Отвязка, лист «Встреча беседы» и «Это я» (шаг 4б, задача 4) — unbind.go.
+	a.mux.HandleFunc("DELETE "+Prefix+"app/places/current/meeting", a.withSession("unbind", a.unbind))
+	a.mux.HandleFunc("GET "+Prefix+"app/places/current/meeting", a.withSession("meeting", a.placeMeeting))
+	a.mux.HandleFunc("DELETE "+Prefix+"rooms/{id}/places/{place}", a.withRoom("unbind-owner", roomWrite,
+		a.ownerUnbind))
+	a.mux.HandleFunc("POST "+Prefix+"rooms/{id}/host", a.withRoom("host", roomWrite, a.host))
+	a.mux.HandleFunc("DELETE "+Prefix+"rooms/{id}/host", a.withRoom("unhost", roomWrite, a.unhost))
 	return a
 }
 

@@ -1754,6 +1754,14 @@ func TestNoSecretsInLog(t *testing.T) {
 	}
 	codes = append(codes, w.issue(roomID))
 	w.panel(http.MethodDelete, "rooms/"+roomID+"/code", roomPass, personIP)
+	// Отвязка, «Это я» и лист «Встреча беседы» (задача 4) — и при ядре, что отказало во флагах с номером встречи в
+	// фразе: в журнале действие и код, без пропуска комнаты, номера встречи и названий.
+	w.call(http.MethodGet, "app/places/current/meeting", token, "")
+	w.panel(http.MethodPost, "rooms/"+otherRoom+"/host", roomPass, personIP)
+	w.panel(http.MethodDelete, "rooms/"+otherRoom+"/host", roomPass, personIP)
+	w.panel(http.MethodDelete, "rooms/"+otherRoom+"/places/"+w.place.ID, roomPass, personIP)
+	w.panel(http.MethodDelete, "rooms/"+otherRoom+"/places/"+w.place.ID, roomPass, personIP)
+	w.call(http.MethodDelete, "app/places/current/meeting?replace=1", token, "")
 	w.core.respond(nil)
 	// Картинка (шаг 4а): адрес с ключом — и есть доступ к ней. Удачная отдача не пишет в журнал ничего, промах — без
 	// ключа.

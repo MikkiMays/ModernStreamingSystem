@@ -5,8 +5,9 @@ package api
 // создателя решает ядро (`…/owner`); служба хранит только хэши кода (bindcode.Hash). Админ беседы предъявляет код в Mini
 // App (`app/places/current/redeem`) — и все пути привязки (ввод, QR, камера, `startgroup` у роутера) сходятся в Redeem.
 //
-// Привязка пишется в учёт первой, флаги ядра («закрыта местом», «закреплена») — следом (Р6): ядро не приняло их —
-// привязка снимается (`core_failed`). Название встречи — название места: в привязку пишется прежнее название
+// Привязка пишется в учёт первой, флаги ядра («закрыта местом», «закреплена») — следом (Р6), через службу мест
+// (Doors.SettleFlags: под замком встречи, общим с отвязкой и сверкой — Ruling 32): ядро не приняло их — привязка
+// снимается (`core_failed`). Название встречи — название места: в привязку пишется прежнее название
 // (Ruling 1: `Title = PriorTitle = код.Title`), и Retitle тут же переименовывает встречу в ядре, привязке и двери.
 //
 // В журнал — действие, код отказа, номер места и причина словами: ни кода (короткого, длинного), ни его хэша, ни
@@ -54,7 +55,7 @@ type roomKind int
 const (
 	// roomPoll — опрос панели (`GET rooms/{id}`): свой предел — встреча и адрес (Ruling 2).
 	roomPoll roomKind = iota
-	// roomWrite — запись (отмена кода; отвязка и «Это я» — шаг позже): предел записей адреса.
+	// roomWrite — запись (отмена кода, отвязка, «Это я»): предел записей адреса.
 	roomWrite
 	// roomIssue — выдача кода: запись, и только когда привязка не выключена и бот назвался.
 	roomIssue
@@ -81,7 +82,9 @@ type roomHandler func(w http.ResponseWriter, r *http.Request, b *Backend, room r
 // (roomAllowed) — всё до ядра. Затем действующая привязка встречи и её привязавший (учёт) и ядро: `owner` с пропуском и
 // личностью привязавшего — создатель ли это, и какова встреча. Отказ ядра — как есть (coreRefused: 404 без кода — ядро
 // без двери — TG_OFF); «пропуск не тот» (403) и «встречи нет» (404) — ещё и в счёт отказов без опознания адреса, а у
-// опроса — и в счёт записей адреса (у записи он уже засчитан). Ответы — `Cache-Control: no-store`: в них код и место.
+// опроса — и в счёт записей адреса (у записи он уже засчитан). Опрос встречи засчитывается только после того, как ядро
+// приняло пропуск (polled, Ruling 9): иначе знающий номер встречи гасил бы опрос её панели. Ответы — `Cache-Control:
+// no-store`: в них код и место.
 func (a *API) withRoom(action string, kind roomKind, h roomHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -143,6 +146,9 @@ func (a *API) withRoom(action string, kind roomKind, h roomHandler) http.Handler
 			a.coreRefused(w, action, room.Binding.PlaceID, err)
 			return
 		}
+		if kind == roomPoll {
+			a.polled(roomID, a.now())
+		}
 		h(w, r, b, room)
 	}
 }
@@ -162,23 +168,25 @@ func (a *API) issuing(w http.ResponseWriter, b *Backend, action string) bool {
 }
 
 // roomAllowed — пределы запроса с пропуском комнаты вида kind с адреса ip (ключ предела) о встрече roomID в момент
-// now, до ядра: опрос — встреча и адрес (оба или ни один: отказ одного не тратит другой), запись — записи адреса. Да —
-// запрос засчитан; нет — сколько ждать (в журнал не пишется: опрос за пределом веб повторит по Retry-After).
+// now, до ядра: опрос — встреча и адрес (проверка обоих: отказ одного не тратит другой; засчитан — только адрес,
+// встречу засчитает polled, когда ядро примет пропуск), запись — записи адреса. Да — запрос засчитан; нет — сколько
+// ждать (в журнал не пишется: опрос за пределом веб повторит по Retry-After).
 func (a *API) roomAllowed(kind roomKind, ip, roomID string, now time.Time) (bool, time.Duration) {
 	if kind != roomPoll {
 		ok, wait, _ := a.roomTries.take(ip, now)
 		return ok, wait
 	}
-	key := "room:" + roomID
-	roomOK, roomWait, _ := a.roomPolls.peek(key, now)
+	roomOK, roomWait, _ := a.roomPolls.peek("room:"+roomID, now)
 	ipOK, ipWait, _ := a.roomPollsIP.peek(ip, now)
 	if !roomOK || !ipOK {
 		return false, max(roomWait, ipWait)
 	}
-	a.roomPolls.take(key, now)
 	a.roomPollsIP.take(ip, now)
 	return true, 0
 }
+
+// polled — опрос встречи roomID в момент now засчитан в её предел: ядро приняло пропуск комнаты (Ruling 9 задачи 3).
+func (a *API) polled(roomID string, now time.Time) { a.roomPolls.take("room:"+roomID, now) }
 
 // statusAnswer — ответ опроса панели: место привязки (null — не привязана), кто, когда и как привязал (by — null, если
 // привязавший стёрт), «Это я» (`off`, `on`, `unavailable`) и живой код (null — нет).
@@ -204,9 +212,11 @@ type codeStatus struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-// roomStatus — `GET rooms/{id}`: что видит панель Cord. Место — из учёта (место ушло или беседы нет — null, привязка
-// остаётся видна); «Это я» недоступно у встречи без места, у созданной местом (`created`) или личностью
-// (placeFounded) и когда привязавший стёрт или без личности; иначе — `on`, если его личность связана с создателем.
+// roomStatus — `GET rooms/{id}`: что видит панель Cord. Место — из учёта, как бы оно ни ушло (ушедшее и беседа, откуда
+// ушёл бот, — тоже: их привязки снимает служба мест, а до тех пор панель видит, где встреча); места или беседы нет в
+// учёте — null, привязка остаётся видна. «Это я» недоступно у встречи без места, у созданной местом (`created`) или
+// личностью (placeFounded) и когда привязавший стёрт или без личности; иначе — `on`, если его личность связана с
+// создателем.
 func (a *API) roomStatus(w http.ResponseWriter, r *http.Request, b *Backend, room roomCall) {
 	const action = "status"
 	ctx := r.Context()
@@ -435,15 +445,18 @@ type RedeemAsk struct {
 // привязка (Title — название встречи, каким служба её называет: places.Title места) или отказ (уже в журнале) с
 // Retry-After у 429. Работает в ctx вызвавшего: ручка даёт срок coreWork без отмены по уходу Mini App, роутер — свой.
 //
-// Порядок — от дешёвых проверок к дорогим: привязка не выключена (TG_OFF) → попытка засчитана (10 за 10 минут на
-// человека; до getChatMember) → код по образцу (не код — 400 INVALID_REQUEST, промахом не считается) → промахи
-// человека и, у короткого, всей службы (проверка) → место и беседа → промахи беседы (проверка: беседа известна только
-// по месту) → членство мимо кэша → админ (TG_NOT_ADMIN) → замок места (creating) → у места нет встречи
-// (TG_ALREADY_BOUND) → код по хэшу: не найден — промах человеку, беседе и (у короткого) службе, TG_CODE_INVALID;
+// Порядок — от дешёвых проверок к дорогим: привязка не выключена и бот назвался (TG_OFF: флаги и дверь — у службы
+// мест) → попытка засчитана (10 за 10 минут на человека; до getChatMember) → код по образцу (не код — 400
+// INVALID_REQUEST, промахом не считается) → промахи человека и, у короткого, всей службы (проверка) → место и беседа →
+// промахи беседы (проверка: беседа известна только по месту) → членство мимо кэша → админ (TG_NOT_ADMIN) → замок места
+// (creating) → у места нет встречи (TG_ALREADY_BOUND) → промахи человека, беседы и службы ещё раз (Ruling 9: под
+// замком, прямо перед поиском — одновременные предъявления, прошедшие первую проверку, пока ждали Telegram, не
+// превысят предел) → код по хэшу: не найден — промах человеку, беседе и (у короткого) службе, TG_CODE_INVALID;
 // найден, но не жив (истёк, отменён, использован) — TG_CODE_EXPIRED без промаха (Ruling 14) → привязки беседы
-// (проверка) → BindByCode (прежнее название и название привязки — название кода, Ruling 1) → флаги ядра (не ответило —
-// один повтор; отказ — привязка снята `core_failed`, TG_OFF; встречи нет — `room_gone`, TG_MEETING_GONE) →
-// переименование (Retitle) и дверь (Refresh) → привязка беседы засчитана.
+// (проверка) → BindByCode (прежнее название и название привязки — название кода, Ruling 1) → флаги ядра
+// (Doors.SettleFlags; не ответило — один повтор; отказ — привязка снята `core_failed`, TG_OFF; встречи нет — привязку
+// сняла служба мест (`room_gone`), TG_MEETING_GONE) → переименование (Retitle) и дверь (Refresh) → привязка беседы
+// засчитана.
 //
 // Отказ BindByCode: код использовали тем временем (второй админ в другом месте) — TG_CODE_EXPIRED; место привязали
 // тем временем — TG_ALREADY_BOUND; встреча уже у другого места — TG_CODE_EXPIRED (код больше ничего не привяжет; база
@@ -457,6 +470,8 @@ func (a *API) Redeem(ctx context.Context, ask RedeemAsk) (store.Binding, *Refusa
 		return store.Binding{}, a.declined(action, ask.PlaceID, refuseOff, "бот не настроен или база не подключена"), 0
 	case a.bindOff:
 		return store.Binding{}, a.declined(action, ask.PlaceID, refuseOff, "привязка кодом выключена"), 0
+	case b.Doors == nil:
+		return store.Binding{}, a.declined(action, ask.PlaceID, refuseOff, "бот ещё не назвался"), 0
 	case ask.Method != store.BoundCode && ask.Method != store.BoundQR && ask.Method != store.BoundCamera &&
 		ask.Method != store.BoundStartgroup:
 		a.log.Error("Mini App: способ привязки не из способов кода", "action", action, "code", refuseOff.Code,
@@ -505,6 +520,9 @@ func (a *API) Redeem(ctx context.Context, ask RedeemAsk) (store.Binding, *Refusa
 			return store.Binding{}, a.broke(action, place.ID, err), 0
 		}
 		return store.Binding{}, a.declined(action, place.ID, refuseAlreadyBound, "у места уже есть встреча"), 0
+	}
+	if refusal, wait := a.missesLeft(person, chatLimit, long, action, place.ID); refusal != nil {
+		return store.Binding{}, refusal, wait
 	}
 	code, live, found, err := b.Store.CodeByHash(ctx, bindcode.Hash(a.bindKey, canon, long), long)
 	switch {
@@ -565,6 +583,22 @@ func (a *API) Redeem(ctx context.Context, ask RedeemAsk) (store.Binding, *Refusa
 	return binding, nil, 0
 }
 
+// missesLeft — у человека person, беседы chat и (у короткого кода, long false) всей службы ещё есть промахи (проверка,
+// без траты): за пределом — отказ TG_RATE_LIMIT и сколько ждать. Redeem зовёт её второй раз под замком места, прямо
+// перед поиском кода (Ruling 9).
+func (a *API) missesLeft(person, chat string, long bool, action, place string) (*Refusal, time.Duration) {
+	if refusal, wait := a.over(a.personMisses, person, false, action, place); refusal != nil {
+		return refusal, wait
+	}
+	if refusal, wait := a.over(a.chatMisses, chat, false, action, place); refusal != nil {
+		return refusal, wait
+	}
+	if !long {
+		return a.over(a.shortMisses, everyone, false, action, place)
+	}
+	return nil, 0
+}
+
 // over — предел l по ключу key сейчас: spend — take (засчитан), иначе peek. За пределом — отказ TG_RATE_LIMIT (в журнал
 // — первый подряд) и сколько ждать.
 func (a *API) over(l *limiter, key string, spend bool, action, place string) (*Refusal, time.Duration) {
@@ -575,16 +609,12 @@ func (a *API) over(l *limiter, key string, spend bool, action, place string) (*R
 	return a.throttled(first, action, place), wait
 }
 
-// placeFlags ставит встрече roomID флаги встречи беседы (закрыта местом, закреплена) — под замком встречи (flagging,
-// Ruling 32: флаги привязки и сверки одной встречи не перемешиваются). Ядро не ответило по существу (uncertain) — один
-// повтор после retryPause: те же флаги — тот же итог. ErrRoomGone — как есть.
+// placeFlags ставит встрече roomID флаги встречи беседы по учёту — только что привязанной: закрыта местом и закреплена
+// (Doors.SettleFlags — под замком встречи, общим с отвязкой и сверкой, Ruling 32: их запросы одной встречи не
+// перемешиваются, и последний говорит ядру то, что в учёте). Ядро не ответило по существу (uncertain) — один повтор
+// после retryPause: учёт тот же — тот же итог. ErrRoomGone (привязку служба мест уже сняла) — как есть.
 func (a *API) placeFlags(ctx context.Context, b *Backend, roomID string) error {
-	unlock, err := a.flagging.lock(ctx, roomID)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	err = b.Core.Flags(ctx, roomID, true, true)
+	err := b.Doors.SettleFlags(ctx, roomID)
 	if err == nil || errors.Is(err, core.ErrRoomGone) || !uncertain(err) {
 		return err
 	}
@@ -593,5 +623,5 @@ func (a *API) placeFlags(ctx context.Context, b *Backend, roomID string) error {
 	case <-ctx.Done():
 		return err
 	}
-	return b.Core.Flags(ctx, roomID, true, true)
+	return b.Doors.SettleFlags(ctx, roomID)
 }
