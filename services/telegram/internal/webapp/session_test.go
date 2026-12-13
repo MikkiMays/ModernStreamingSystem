@@ -183,8 +183,8 @@ func mustDecode(t *testing.T, encoded string) string {
 }
 
 func TestRenewedSlidesButNotPastMaxAge(t *testing.T) {
-	// Продление — ещё 12 ч от момента продления, но не дальше 7 суток от выдачи по initData: отзыва сессий нет, и
-	// потолок ограничивает жизнь украденного токена.
+	// Продление — ещё 12 ч от момента продления, но не дальше 7 суток от выдачи по initData: отозвать сессию можно
+	// только вместе со всеми сессиями человека («Удалить мои данные»), и потолок ограничивает жизнь украденного токена.
 	if SessionMaxAge != 7*24*time.Hour {
 		t.Fatalf("SessionMaxAge = %s, ждали 7 суток", SessionMaxAge)
 	}

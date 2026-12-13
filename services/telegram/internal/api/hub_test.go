@@ -673,6 +673,86 @@ func TestHubHidesPresenceWithoutFreshMembership(t *testing.T) {
 	w.wantNoPeopleInLog([]int64{adminID, memberID})
 }
 
+func TestHubForgetsChatUnconfirmedForAWeek(t *testing.T) {
+	// Ruling 38 (итоговая проверка, I-3): бота в беседе разжаловали — Telegram о человеке не отвечает никогда, и
+	// исключённый видел бы её нынешнее название и «есть ли встреча» без срока. Членство не подтверждалось 6 суток —
+	// беседа в хабе (без сидящих); 7 суток и минуту — её нет ни в местах, ни в «Сейчас идут», хотя посещения целы и
+	// хаб спрашивает о ней дальше. Бота снова сделали админом, человек — участник: беседа вернулась.
+	w := newWorld(t)
+	w.withPresence()
+	w.cast()
+	dota := w.topic(7, topicName, 0x6FB9F0, "")
+	w.visit(adminID, w.place.ID)
+	w.visit(adminID, dota.ID)
+	w.bind(w.place.ID)
+	w.core.respond(seats(map[string]presence.Room{roomID: seated(1, w.hashOf(memberID))}))
+	w.botIs("member")
+	w.tg.setIn(chatID, adminID, "left")
+	w.memberSince(adminID, chatID, 6*24*time.Hour)
+	w.tg.take()
+
+	reply, a := w.hubOf(adminID)
+	if len(reply.Live) != 0 || !slices.Equal(reply.placeIDs(), []string{dota.ID, w.place.ID}) {
+		t.Fatalf("не подтверждено 6 суток: %s — ждали места беседы без идущих", a.raw)
+	}
+	if got := w.asked(); !slices.Equal(got, []int64{chatID}) {
+		t.Fatalf("спросы: %v, ждали один о беседе", got)
+	}
+
+	w.memberSince(adminID, chatID, 7*24*time.Hour+time.Minute)
+	w.later(hubRetry)
+	reply, a = w.hubOf(adminID)
+	if len(reply.Places) != 0 || len(reply.Live) != 0 {
+		t.Fatalf("не подтверждено 7 суток и минуту: %s — ждали хаб без беседы", a.raw)
+	}
+	if strings.Contains(a.raw, chatTitle) || strings.Contains(a.raw, topicName) {
+		t.Fatalf("в ответе название неподтверждаемой беседы: %s", a.raw)
+	}
+	if got := w.asked(); !slices.Equal(got, []int64{chatID}) {
+		t.Fatalf("спросы: %v — хаб должен спрашивать о беседе и дальше", got)
+	}
+	if got := w.visitsIn(adminID, chatID); got != 2 {
+		t.Fatalf("посещений в беседе %d, ждали 2: без ответа Telegram о человеке они не стираются", got)
+	}
+
+	// Бота снова сделали админом, человек — участник: подтверждение этим же опросом возвращает беседу.
+	w.later(hubRetry)
+	w.botIs("administrator")
+	w.tg.setIn(chatID, adminID, "member")
+	reply, a = w.hubOf(adminID)
+	if !slices.Equal(reply.liveIDs(), []string{w.place.ID}) || !slices.Equal(reply.placeIDs(), []string{dota.ID, w.place.ID}) {
+		t.Fatalf("подтверждено снова: %s — ждали беседу и идущую встречу", a.raw)
+	}
+	w.wantNoPeopleInLog([]int64{adminID, memberID})
+}
+
+func TestHubUnconfirmedIsQuietInLog(t *testing.T) {
+	// Строки хаба уровня Info проверка выкатки считает сбоем: «членство не подтверждено» (бот не админ) и «не участник,
+	// беседа убрана» идут уровнем Debug — первое повторялось бы раз в 5 минут на пару «человек — беседа».
+	w := newWorld(t)
+	w.cast()
+	other := w.otherChat()
+	w.visit(adminID, w.place.ID)
+	w.visit(adminID, other.ID)
+	w.memberSince(adminID, chatID, 7*time.Hour)
+	w.memberSince(adminID, otherChatID, 7*time.Hour)
+	w.botIs("member")
+	w.tg.setIn(chatID, adminID, "left")
+	w.tg.setIn(otherChatID, adminID, "kicked")
+	w.tg.take()
+	before := w.log.String()
+	reply, a := w.hubOf(adminID)
+	if got := w.asked(); len(got) != 2 {
+		t.Fatalf("спросы: %v, ждали о двух беседах", got)
+	}
+	if !slices.Equal(reply.placeIDs(), []string{w.place.ID}) {
+		t.Fatalf("хаб: %s — ждали только беседу, где бот не админ", a.raw)
+	}
+	if after := w.log.String(); after != before {
+		t.Fatalf("неподтверждённое членство записано в журнал уровнем Info: %s", strings.TrimPrefix(after, before))
+	}
+}
+
 func TestHubDropsChatOfNonMember(t *testing.T) {
 	// Review Focus 1: Анну исключили из беседы, хаб у неё открыт. Членство давнее, Telegram отвечает «не участник»,
 	// бот — администратор: беседы нет ни в «Сейчас идут», ни в местах, посещения стёрты, друг, что сидит в её встрече,

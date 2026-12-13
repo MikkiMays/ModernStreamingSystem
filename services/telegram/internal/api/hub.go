@@ -20,6 +20,14 @@ package api
 // сверх общего бюджета getChatMember (AskBudget) — опрос хаба большой беседой не отнимает спросы у дверей. Цена
 // ошибки — в беседе на тысячи людей «Сейчас идут» у части людей появляется со второго-третьего опроса.
 //
+// Решение (Ruling 38: беседа, которую нельзя подтвердить): членство не подтверждалось дольше hubForget (7 суток от
+// последнего подтверждения — HubPlace.MemberAt, самое свежее visits.member_at беседы: дверь, app/place, сам хаб) и
+// не подтвердилось этим опросом — беседы нет в ответе вовсе, хотя её посещения целы. Бота разжаловали — Telegram о
+// человеке не отвечает никогда, и исключённый без срока видел бы нынешнее название беседы, имена открытых им тем, фото
+// и «есть ли встреча». Хаб спрашивает о такой беседе и дальше (раз в hubRetry): подтвердилось — она возвращается.
+// Цена ошибки — участник беседы, где бот не админ, через неделю после последнего открытия Cord в ней не видит её в
+// хабе, пока не откроет Cord дверью (дверь при этом просит сделать Cord администратором).
+//
 // Решение (спрос без ответа о человеке): бот в беседе не админ, беседы у Telegram нет, Telegram не ответил —
 // следующий спрос об этой паре «человек — беседа» хаб задаёт не раньше чем через hubRetry. Иначе беседы, которые
 // подтвердить нельзя, каждые 15 с занимали бы спросы опроса, и до прочих бесед очередь не доходила бы никогда. Цена
@@ -56,6 +64,9 @@ const (
 	// hubTrust — столько хаб верит подтверждению членства в беседе (дверь, app/place, сам хаб): моложе — показывает
 	// беседу и сидящих в её встречах, не спрашивая Telegram.
 	hubTrust = 6 * time.Hour
+	// hubForget — беседа, членство в которой не подтверждалось дольше этого и не подтвердилось опросом, в ответ хаба не
+	// идёт (Ruling 38).
+	hubForget = 7 * 24 * time.Hour
 	// hubAsksPerRequest — о стольких беседах с давним подтверждением один опрос хаба спрашивает Telegram.
 	hubAsksPerRequest = 4
 	// hubRetry — не раньше хаб повторяет спрос о паре «человек — беседа», на который не получил ответа о человеке.
@@ -232,8 +243,14 @@ func (a *API) hubView(w http.ResponseWriter, r *http.Request, b *Backend, s weba
 		return byName(x.Name, y.Name)
 	})
 
+	now := a.now()
 	for _, p := range places {
 		if trust[p.ChatID] == chatGone || (p.OpenedAt.IsZero() && !referenced[p.ID]) {
+			continue
+		}
+		// Ruling 38: членство давно не подтверждается (бот не админ, беседы нет, Telegram не отвечает) — беседы в хабе
+		// нет. Подтверждённое этим опросом — chatTrusted, и MemberAt уже не в счёт.
+		if trust[p.ChatID] != chatTrusted && now.Sub(p.MemberAt) > hubForget {
 			continue
 		}
 		answer.Places = append(answer.Places, placeOfHub(p))
@@ -472,15 +489,16 @@ func (a *API) confirm(ctx context.Context, b *Backend, action string, userID, ch
 		}
 		return chatTrusted
 	case standingNotMember:
-		a.log.Info("Mini App: хаб — не участник, беседа убрана из хаба", "action", action, "place", place)
+		// Уровень Debug, как и ниже: хаб опрашивают раз в 15 с, а проверка выкатки ждёт, что строк хаба уровня Info нет.
+		a.log.Debug("Mini App: хаб — не участник, беседа убрана из хаба", "action", action, "place", place)
 		return chatGone
 	case standingBusy:
 		return chatUnconfirmed
 	case standingBotNotAdmin:
-		a.log.Info("Mini App: хаб — членство не подтверждено", "action", action, "place", place,
+		a.log.Debug("Mini App: хаб — членство не подтверждено", "action", action, "place", place,
 			"reason", "бот не админ беседы")
 	case standingChatGone:
-		a.log.Info("Mini App: хаб — членство не подтверждено", "action", action, "place", place,
+		a.log.Debug("Mini App: хаб — членство не подтверждено", "action", action, "place", place,
 			"reason", "Telegram: бота в беседе нет")
 	default:
 		if ctx.Err() != nil {

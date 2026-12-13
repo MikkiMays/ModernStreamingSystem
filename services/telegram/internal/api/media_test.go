@@ -159,10 +159,16 @@ func TestMediaUnknownKey(t *testing.T) {
 		"ключ с пробелом":      key[:21] + "%20",
 		"ключ с хвостом":       key + "%0A",
 	}
+	// Промах до предела — уровнем Debug: в журнале уровня Info его нет (на экране хаба картинок десятки, а после «Удалить
+	// мои данные» промахи обычны; перебор ключей журнал видит первым отказом предела — ниже).
+	quiet := w.log.String()
 	for name, path := range misses {
 		wantMissing(t, name, fetch(w.api, http.MethodGet, path, personIP))
 	}
 	wantMissing(t, "HEAD", fetch(w.api, http.MethodHead, unknownKey, personIP))
+	if after := w.log.String(); after != quiet {
+		t.Fatalf("промах до предела записан уровнем Info: %s", strings.TrimPrefix(after, quiet))
+	}
 	// Сырой `..` до обработчика не доходит: маршрутизатор Go отвечает переадресацией на путь без точек (а шлюз такие
 	// пути отвергает сам, 400) — картинки в ответе нет.
 	if rec := fetch(w.api, http.MethodGet, "..", personIP); rec.Code == http.StatusOK ||
@@ -215,10 +221,10 @@ func TestMediaUnknownKey(t *testing.T) {
 	}
 	wantMissing(t, "соседняя сеть /64", fetch(w.api, http.MethodGet, unknownKey, "2001:db8:1:3::7"))
 
-	// Промах в журнале — без ключа: ни того, что спросили, ни настоящего.
+	// Промах в журнале — без ключа: ни того, что спросили, ни настоящего. Перебор виден отказом предела.
 	journal := w.log.String()
-	if !strings.Contains(journal, `"action":"media"`) {
-		t.Fatalf("промахи не видны в журнале: %s", journal)
+	if !strings.Contains(journal, `"action":"media"`) || !strings.Contains(journal, refuseRateLimit.Code) {
+		t.Fatalf("перебор ключей не виден в журнале: %s", journal)
 	}
 	for name, leak := range map[string]string{"ключ промаха": unknownKey, "ключ картинки": key,
 		"начало ключа": key[:20]} {

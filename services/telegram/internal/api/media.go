@@ -73,11 +73,12 @@ func (a *API) media(w http.ResponseWriter, r *http.Request) {
 // mediaMissing — картинки по такому адресу нет: 404 без тела. Промах — в счёт своего предела по адресу человека, у
 // IPv6 — по его сети /64 (mediaMissesPerIP): перебор ключей им ограничен, а корзину отказов без опознания промахи не
 // тратят (шаг 5: картинок на экране хаба десятки — пределы у api.go). За пределом — TG_RATE_LIMIT. В журнал — причина,
-// без ключа.
+// без ключа, уровнем Debug: после «Удалить мои данные» и смены фото промахи обычны и идут с каждого экрана хаба, а
+// перебор ключей журнал и так видит — первым отказом предела (уровень Info).
 func (a *API) mediaMissing(w http.ResponseWriter, r *http.Request, action, reason string) {
 	if !a.within(w, a.mediaMisses, "ip:"+network(a.ClientIP(r)), action, "") {
 		return
 	}
-	a.log.Info("Mini App: отказ", "action", action, "status", http.StatusNotFound, "reason", reason)
+	a.log.Debug("Mini App: отказ", "action", action, "status", http.StatusNotFound, "reason", reason)
 	w.WriteHeader(http.StatusNotFound)
 }
