@@ -11,6 +11,11 @@ export interface ShelfView {
   live?: Partial<Record<ShelfId, string>>;
   /** Какая соседняя группа мешает открыть эту — её имя. */
   blockedBy?: Partial<Record<ShelfId, string>>;
+  /**
+   * «Скоро», которая здесь уже готова: карточка — кнопка, как у готовых групп, на своём месте витрины (Telegram — за
+   * чертой; шаг 4б, `telegramOpens`).
+   */
+  opens?: Partial<Record<ShelfId, boolean>>;
   onOpen: (id: ShelfId) => void;
 }
 
@@ -20,10 +25,11 @@ export interface ShelfView {
  * Готовая карточка ведёт внутрь группы, поэтому справа у неё стрелка; занятая соседом — серая и
  * говорит, кем занята. «Скоро» не притворяется кнопкой: ни фокуса, ни нажатия, только что это будет.
  */
-export function IntegrationShelf({ hints = {}, live = {}, blockedBy = {}, onOpen }: ShelfView) {
+export function IntegrationShelf({ hints = {}, live = {}, blockedBy = {}, opens = {}, onOpen }: ShelfView) {
   const { t } = useTranslation();
-  const ready = SHELF.filter((item) => !item.soon);
-  const soon = SHELF.filter((item) => item.soon && !item.apart);
+  const isSoon = (item: ShelfItem) => item.soon && !opens[item.id];
+  const ready = SHELF.filter((item) => !item.apart && !isSoon(item));
+  const soon = SHELF.filter((item) => !item.apart && isSoon(item));
   const apart = SHELF.filter((item) => item.apart);
 
   const readyCard = (item: ShelfItem) => {
@@ -82,7 +88,7 @@ export function IntegrationShelf({ hints = {}, live = {}, blockedBy = {}, onOpen
         className="integration-shelf__soon integration-shelf__apart"
         aria-label={t(($) => $.integrations.apart)}
       >
-        {apart.map(soonCard)}
+        {apart.map((item) => (isSoon(item) ? soonCard(item) : <li key={item.id}>{readyCard(item)}</li>))}
       </ul>
     </div>
   );

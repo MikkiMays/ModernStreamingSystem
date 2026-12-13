@@ -287,8 +287,9 @@ export function Sidebar({
           <Tab value="services">{t(($) => $.sidebar.services)}</Tab>
         </TabList>
         <TabPanel value="people" className="panel-body people-panel">
-          {/* Встреча беседы Telegram: приглашение по коду и ссылке её не открывает (решение 14 шага 3). */}
-          {!meeting.telegram && (
+          {/* Встреча беседы Telegram: приглашение по коду и ссылке её не открывает (решение 14 шага 3) — как и встречу
+              Cord, привязанную к беседе (`titleLocked`, шаг 4б). */}
+          {!meeting.telegram && snapshot.titleLocked !== true && (
             <Button variant="secondary" full icon={<UserPlus />} onClick={onInvite}>
               {t(($) => $.sidebar.invite)}
             </Button>

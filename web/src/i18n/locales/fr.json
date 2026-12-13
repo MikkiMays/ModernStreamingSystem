@@ -2995,7 +2995,9 @@
         "hint": "Une toile commune : tout le monde dessine en même temps"
       },
       "telegram": {
-        "hint": "Réunions et musique depuis votre discussion Telegram"
+        "hint": "Réunions et musique depuis votre discussion Telegram",
+        "connect": "Lier la réunion à une discussion",
+        "bound": "Réunion liée à une discussion"
       },
       "any-game": {
         "name": "N'importe quel jeu",
@@ -3405,6 +3407,43 @@
           }
         }
       }
+    },
+    "connect": {
+      "consentTitle": "La réunion deviendra celle de la discussion",
+      "consentBody": "Le code ne laissera plus entrer d'inconnus ; les membres de la discussion entreront d'eux-mêmes, les invités recevront un pass.",
+      "renamed": "La réunion prendra le nom de la discussion.",
+      "get": "Obtenir le code",
+      "qr": "QR code de liaison",
+      "copy": "Copier",
+      "copied": "Copié",
+      "left": "Encore {{time}}",
+      "expired": "Code expiré",
+      "refresh": "Obtenir un nouveau code",
+      "stepChat": "Ouvrez la discussion dans Telegram",
+      "stepButtons": "« Open Cord » → « {{bind}} »",
+      "stepCode": "Scannez le QR code ou saisissez le code",
+      "existing": "Lier une réunion existante",
+      "waiting": "En attente de confirmation…",
+      "noBot": "Cord n'est pas encore dans la discussion ?",
+      "addBot": "Ajouter Cord à la discussion",
+      "bound": "Liée",
+      "unbound": "Dissociée",
+      "boundBy": "Liée par {{name}}, le {{date}}",
+      "boundAt": "Liée le {{date}}",
+      "unknownPlace": "Discussion Telegram",
+      "host": "C'est moi — rejoindre en tant qu'hôte depuis Telegram",
+      "hostTitle": "{{name}}, c'est vous ?",
+      "hostText": "{{name}} rejoindra cette réunion depuis Telegram en tant qu'hôte. Ensuite, cette fenêtre quittera la réunion ; vous pourrez y revenir depuis les Favoris.",
+      "hostConfirm": "Oui, c'est moi",
+      "hostOn": "{{name}} rejoint depuis Telegram en tant qu'hôte",
+      "hostOnHere": "Vous pouvez désactiver cela dans Cord, hors de Telegram",
+      "unhost": "Ne plus rejoindre en tant qu'hôte depuis Telegram",
+      "unbind": "Dissocier",
+      "unbindChat": "Dissocier la réunion de la discussion « {{name}} » ?",
+      "unbindTopic": "Dissocier la réunion du sujet « {{name}} » ?",
+      "unbindText": "Les membres de la discussion ne pourront plus entrer depuis Telegram. La réunion reste dans Cord ; les pass des invités expireront.",
+      "retry": "Réessayer",
+      "loading": "Chargement…"
     }
   },
   "maintenance": {

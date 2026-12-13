@@ -84,8 +84,14 @@ export function MeetingHeader({
     Встреча беседы Telegram (шаг 3, решение 14): ни кода, ни приглашения, ни звезды. Код и ссылка у неё не
     пускают (ядро отвечает `TELEGRAM_ONLY` или как на неверный код), избранного у неё нет, а профиля устройства,
     по которому живёт избранное, в Mini App нет вовсе. Гостевые пропуска — шаг 4.
+
+    Встреча Cord, привязанная к беседе (шаг 4б), открыта мимо Mini App (`titleLocked` без `telegram`): код и ссылка её
+    тоже больше не открывают — ни кода, ни приглашения. Звезда остаётся только у создателя: его избранное по-прежнему
+    возвращает его во встречу (и после «Это я» — туда же), а остальным оно ничего не даст.
   */
-  const shared = !meeting.telegram;
+  const bound = !meeting.telegram && snapshot.titleLocked === true;
+  const shared = !meeting.telegram && !bound;
+  const starred = !meeting.telegram && (!bound || self?.owner === true);
   /*
     Название встречи беседы задаёт Telegram (шаг 4а): карандаш у него обещал бы переименование, которого нет. Кнопка
     та же и ведёт туда же — в настройки встречи (вход, интеграции), — но со значком настроек.
@@ -176,7 +182,7 @@ export function MeetingHeader({
             </button>
           </div>
         )}
-        {shared && <FavoriteStar meeting={meeting} waiting={!self || self.status === 'WAITING'} />}
+        {starred && <FavoriteStar meeting={meeting} waiting={!self || self.status === 'WAITING'} />}
         {shared && (
           <IconButton label={t(($) => $.meeting.header.inviteAll)} onClick={onInvite}>
             <Link size={20} />

@@ -1,19 +1,23 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowLeft, Presentation } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import type { Meeting } from '../core/meeting';
+import { allowed } from '../core/permissions';
+import { TelegramLinkApi } from '../core/telegram-link';
 import { useStore } from './primitives';
 import { Button } from './kit';
 import { CinemaGroup } from './cinema/CinemaGroup';
 import { GamesGroup } from './GamesGroup';
 import { IntegrationIntro } from './IntegrationIntro';
 import { IntegrationShelf } from './IntegrationShelf';
-import { musicHint, shelfName, type ShelfId } from './integration-shelf';
+import { musicHint, shelfName, telegramOpens, type ShelfId } from './integration-shelf';
 import { MusicWidget } from './music/MusicWidget';
 import { useMusic } from './music/useMusic';
 import { gameActivity, musicActivity } from './services-status';
 import { backToStage } from './stage-context';
 import { failureText } from '../core/failure';
+import { ConnectTelegram } from './telegram/ConnectTelegram';
 
 /**
  * Панель интеграций встречи: витрина (`IntegrationShelf`) и внутри — группа.
@@ -21,6 +25,9 @@ import { failureText } from '../core/failure';
  * Музыка внутри — сразу плеер (R44): площадки и поиск — вкладками в нём самом (`MusicWidget`), а не
  * отдельным экраном выбора при каждом входе. Тот же плеер открывается и с мини-плеера над звонком
  * (R31). Состояние музыки, команды и права — общим хуком встречи (`useMusic`).
+ *
+ * Telegram — панель «Подключить Telegram» (шаг 4б): только создателю и только когда служба готова (`telegramOpens`);
+ * каталог службы спрашивается лишь у создателя — остальным карточка «Скоро» и без него.
  */
 type Group = 'cinema' | 'music' | 'games';
 const OPENS: readonly ShelfId[] = ['cinema', 'music', 'games'];
@@ -33,7 +40,7 @@ export function Services({ meeting }: { meeting: Meeting }) {
    * короткая анимация появления, иначе подмена содержимого читается как сбой, а не как шаг.
    */
   const { t } = useTranslation();
-  const [group, setGroup] = useState<Group | 'board' | null>(null);
+  const [group, setGroup] = useState<Group | 'board' | 'telegram' | null>(null);
   const snapshot = useStore(meeting.snapshot);
   const music = useMusic(meeting);
   const { can } = music;
@@ -64,6 +71,21 @@ export function Services({ meeting }: { meeting: Meeting }) {
   };
   const blockedBy = (group: Rival): Rival | null =>
     running[group] ? null : (RIVALS[group].find((rival) => running[rival]) ?? null);
+  const creator = allowed(snapshot, meeting.admission.participantId, 'telegram.link');
+  const link = useMemo(
+    () => new TelegramLinkApi(meeting.admission.roomId, meeting.admission.credential),
+    [meeting],
+  );
+  // Служба кэширует ответ каталога минуту — и здесь он свежий минуту: панель открывают и закрывают по многу раз.
+  const catalog = useQuery({
+    queryKey: ['telegram-catalog'],
+    queryFn: () => link.catalog(),
+    enabled: creator,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const bound = snapshot.titleLocked === true;
+  const telegram = telegramOpens(creator, catalog.data, bound);
   const [boardError, setBoardError] = useState('');
   const [bringing, setBringing] = useState(false);
   /**
@@ -96,6 +118,8 @@ export function Services({ meeting }: { meeting: Meeting }) {
   // Доску тем временем открыл кто-то другой — спрашивать уже не о чем: назад к витрине. Состояние
   // правится прямо при отрисовке (а не эффектом), чтобы шаг не мелькнул ещё раз.
   if (group === 'board' && snapshot.board) setGroup(null);
+  // Панель Telegram — только пока её можно открыть: право создателя ушло (встреча закончилась) — назад к витрине.
+  if (group === 'telegram' && !telegram) setGroup(null);
 
   if (!group || (group === 'board' && snapshot.board)) {
     const blocked = Object.fromEntries(
@@ -113,7 +137,15 @@ export function Services({ meeting }: { meeting: Meeting }) {
             ...(!snapshot.board && !can('board.open')
               ? { board: t(($) => $.services.music.enableLocked) }
               : {}),
+            ...(telegram
+              ? {
+                  telegram: bound
+                    ? t(($) => $.integrations.shelf.telegram.bound)
+                    : t(($) => $.integrations.shelf.telegram.connect),
+                }
+              : {}),
           }}
+          opens={{ telegram }}
           live={{
             cinema: running.cinema ? t(($) => $.services.cinemaLive) : undefined,
             music: musicStatus.active ? musicStatus.label : undefined,
@@ -124,6 +156,10 @@ export function Services({ meeting }: { meeting: Meeting }) {
           onOpen={(id) => {
             if (id === 'board') {
               openBoard();
+              return;
+            }
+            if (id === 'telegram') {
+              setGroup('telegram');
               return;
             }
             if (!(OPENS as readonly string[]).includes(id)) return;
@@ -172,6 +208,28 @@ export function Services({ meeting }: { meeting: Meeting }) {
         >
           <p>{t(($) => $.services.board.intro)}</p>
         </IntegrationIntro>
+      </div>
+    );
+
+  if (group === 'telegram')
+    return (
+      <div className="services-panel" key="telegram">
+        <Button
+          variant="quiet"
+          size="sm"
+          className="music-panel__back"
+          icon={<ArrowLeft />}
+          onClick={() => setGroup(null)}
+        >
+          {t(($) => $.services.music.back)}
+        </Button>
+        <ConnectTelegram
+          api={link}
+          bound={bound}
+          telegramSession={meeting.telegram}
+          now={() => meeting.serverNow()}
+          onGone={() => setGroup(null)}
+        />
       </div>
     );
 

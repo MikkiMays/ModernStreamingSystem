@@ -2933,7 +2933,9 @@
         "hint": "共享画布：所有人同时作画"
       },
       "telegram": {
-        "hint": "从你的 Telegram 群聊发起会议和音乐"
+        "hint": "从你的 Telegram 群聊发起会议和音乐",
+        "connect": "将会议关联到群聊",
+        "bound": "会议已关联到群聊"
       },
       "any-game": {
         "name": "任意游戏",
@@ -3335,6 +3337,43 @@
           }
         }
       }
+    },
+    "connect": {
+      "consentTitle": "此会议将成为群聊的会议",
+      "consentBody": "代码将不再让陌生人进入；群聊成员可自行加入，访客使用通行证。",
+      "renamed": "会议名称将改为群聊名称。",
+      "get": "获取代码",
+      "qr": "关联二维码",
+      "copy": "复制",
+      "copied": "已复制",
+      "left": "剩余 {{time}}",
+      "expired": "代码已过期",
+      "refresh": "获取新代码",
+      "stepChat": "在 Telegram 中打开群聊",
+      "stepButtons": "“Open Cord” → “{{bind}}”",
+      "stepCode": "扫描二维码或输入代码",
+      "existing": "关联现有会议",
+      "waiting": "正在等待确认…",
+      "noBot": "Cord 还不在群聊中？",
+      "addBot": "将 Cord 添加到群聊",
+      "bound": "已关联",
+      "unbound": "已解除关联",
+      "boundBy": "由 {{name}} 关联，{{date}}",
+      "boundAt": "关联于 {{date}}",
+      "unknownPlace": "Telegram 群聊",
+      "host": "这是我——从 Telegram 以主持人身份加入",
+      "hostTitle": "{{name}} 是你吗？",
+      "hostText": "{{name}} 将从 Telegram 以主持人身份加入此会议。之后此窗口将退出会议；你可以从收藏返回这里。",
+      "hostConfirm": "是的，是我",
+      "hostOn": "{{name}} 从 Telegram 以主持人身份加入",
+      "hostOnHere": "可以在 Telegram 之外的 Cord 中关闭此功能",
+      "unhost": "不再从 Telegram 以主持人身份加入",
+      "unbind": "解除关联",
+      "unbindChat": "要将会议与群聊“{{name}}”解除关联吗？",
+      "unbindTopic": "要将会议与话题“{{name}}”解除关联吗？",
+      "unbindText": "群聊成员将无法再从 Telegram 加入。会议仍保留在 Cord 中；访客通行证将失效。",
+      "retry": "重试",
+      "loading": "正在加载…"
     }
   },
   "maintenance": {

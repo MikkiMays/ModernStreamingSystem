@@ -2995,7 +2995,9 @@
         "hint": "Un lienzo compartido: todos dibujan a la vez"
       },
       "telegram": {
-        "hint": "Reuniones y música desde tu chat de Telegram"
+        "hint": "Reuniones y música desde tu chat de Telegram",
+        "connect": "Vincular la reunión a un chat",
+        "bound": "Reunión vinculada a un chat"
       },
       "any-game": {
         "name": "Cualquier juego",
@@ -3405,6 +3407,43 @@
           }
         }
       }
+    },
+    "connect": {
+      "consentTitle": "La reunión pasará a ser la reunión del chat",
+      "consentBody": "El código dejará de dejar entrar a desconocidos; los miembros del chat entrarán solos y los invitados recibirán pases.",
+      "renamed": "La reunión tomará el nombre del chat.",
+      "get": "Obtener código",
+      "qr": "Código QR de vinculación",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "left": "Quedan {{time}}",
+      "expired": "Código caducado",
+      "refresh": "Obtener un código nuevo",
+      "stepChat": "Abre el chat en Telegram",
+      "stepButtons": "«Open Cord» → «{{bind}}»",
+      "stepCode": "Escanea el QR o introduce el código",
+      "existing": "Vincular una reunión existente",
+      "waiting": "Esperando confirmación…",
+      "noBot": "¿Cord aún no está en el chat?",
+      "addBot": "Añadir Cord al chat",
+      "bound": "Vinculada",
+      "unbound": "Desvinculada",
+      "boundBy": "Vinculada por {{name}}, {{date}}",
+      "boundAt": "Vinculada el {{date}}",
+      "unknownPlace": "Chat de Telegram",
+      "host": "Soy yo: entrar como anfitrión desde Telegram",
+      "hostTitle": "¿Eres {{name}}?",
+      "hostText": "{{name}} entrará en esta reunión desde Telegram como anfitrión. Después, esta ventana saldrá de la reunión; puedes volver aquí desde Favoritos.",
+      "hostConfirm": "Sí, soy yo",
+      "hostOn": "{{name}} entra desde Telegram como anfitrión",
+      "hostOnHere": "Puedes desactivarlo en Cord fuera de Telegram",
+      "unhost": "Dejar de entrar como anfitrión desde Telegram",
+      "unbind": "Desvincular",
+      "unbindChat": "¿Desvincular la reunión del chat «{{name}}»?",
+      "unbindTopic": "¿Desvincular la reunión del tema «{{name}}»?",
+      "unbindText": "Los miembros del chat ya no entrarán desde Telegram. La reunión sigue en Cord; los pases de invitados caducarán.",
+      "retry": "Reintentar",
+      "loading": "Cargando…"
     }
   },
   "maintenance": {

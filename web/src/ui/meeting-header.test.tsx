@@ -244,3 +244,28 @@ it('обычная встреча — у названия карандаш', () 
   expect(button.querySelector('.lucide-pencil')).not.toBeNull();
   expect(button.querySelector('.lucide-settings-2')).toBeNull();
 });
+
+/*
+  Шаг 4б (задача 6): встреча Cord, привязанная к беседе, открыта мимо Mini App (`titleLocked`, `telegram` нет). Код и
+  ссылка её больше не открывают (ядро — как на неверный код), поэтому ни кода, ни «Пригласить» — ни у кого. Звезда
+  остаётся у создателя: его избранное по-прежнему возвращает его во встречу; у остальных её нет.
+*/
+it.each([
+  ['участник', false],
+  ['создатель', true],
+])(
+  'привязанная встреча в обычном вебе (%s): без кода и приглашения; звезда — только у создателя',
+  (_, owner) => {
+    show(
+      fakeMeeting({
+        titleLocked: true,
+        participants: [{ id: 'self', status: 'CONNECTED', service: null, owner }],
+      }),
+    );
+    expect(screen.getByRole('heading', { name: 'Планёрка' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Код встречи' })).toBeNull();
+    expect(screen.queryByRole('button', { name: t(($) => $.meeting.header.inviteAll) })).toBeNull();
+    expect(!!screen.queryByRole('button', { name: t(($) => $.meeting.header.save) })).toBe(owner);
+    if (!owner) expect(favoriteApi.list).not.toHaveBeenCalled();
+  },
+);

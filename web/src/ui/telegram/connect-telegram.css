@@ -1,0 +1,307 @@
+/*
+  Панель «Подключить Telegram» встречи Cord (шаг 4б, задача 6) — тихая, служебная: главное в ней сам код. Только
+  токены; цвет Telegram — у плашки знака и у одной кнопки «Получить код» (градиент на токенах знака, Ruling 22).
+  Выравнивание — влево, как у остальных групп панели интеграций.
+
+  Код читается с двух метров: 28 px, цифры одной ширины, разрядка 0,08em, без моноширинного шрифта. QR — на белой
+  плашке в обеих темах (так его читает любая камера), 168 px атрибутами `<img>` (Ruling 23). В узкой панели (и на
+  телефоне) код встаёт под QR; с 400 px ширины панели — рядом.
+*/
+.connect-telegram {
+  container-type: inline-size;
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.connect-telegram__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.connect-telegram__head h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+/* Плашка знака — как у карточки витрины (`service-group__icon`): цвет Telegram ставит `paint()`. */
+.connect-telegram__plate {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-lg);
+  height: var(--control-lg);
+  border-radius: var(--radius-3);
+  background: var(--platform, var(--accent-fill));
+  box-shadow: var(--brand-plate-edge);
+  color: var(--platform-ink, var(--on-accent));
+}
+
+/* «Привязано» / «Отвязано» — ответ на действие, одной строкой над тем, что стало. */
+.connect-telegram__done {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--success);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+/* ---------- согласие ---------- */
+.connect-telegram__consent {
+  display: grid;
+  gap: var(--space-2);
+}
+.connect-telegram__lead {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  text-wrap: balance;
+}
+.connect-telegram__text {
+  max-width: 46ch;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  text-wrap: pretty;
+}
+/* Смена названия — решение владельца: сказать до привязки. Отдельной строкой на подложке, а не мелким шрифтом. */
+.connect-telegram__rename {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.connect-telegram__rename > svg {
+  flex: none;
+  margin-top: 0.15em;
+  color: var(--muted);
+}
+/*
+  Единственное яркое место панели — «Получить код» цветом Telegram. Градиент — на токенах знака: `#1B8AD0 → #0F7BB3`
+  (не `#2AABEE → #229ED9` из плана: белая подпись там — 2,57–3,02:1). Подпись — крупная и полужирная (20 px ≥ 18,66):
+  для крупного текста хватает 3:1, а здесь 3,75–4,66:1 (`scripts/check-contrast.mjs`).
+*/
+.ui-button.connect-telegram__go {
+  --button-bg: linear-gradient(180deg, var(--palette-brand-telegram), var(--palette-brand-telegram-on-light));
+  --button-hover: var(--button-bg);
+  --button-active: var(--button-bg);
+  --button-text: var(--brand-telegram-ink);
+  margin-top: var(--space-1);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    var(--brand-plate-edge);
+}
+/* Наведение и нажатие — темнее, а не светлее: контраст белой подписи только растёт. */
+.ui-button.connect-telegram__go:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+.ui-button.connect-telegram__go:active:not(:disabled) {
+  filter: brightness(0.88);
+}
+
+/* ---------- код ---------- */
+.connect-telegram__pair {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+@container (width >= 400px) {
+  .connect-telegram__pair {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-4);
+  }
+}
+.connect-telegram__qr {
+  display: grid;
+  place-items: center;
+  width: calc(168px + 2 * var(--space-2));
+  aspect-ratio: 1;
+  padding: var(--space-2);
+  box-sizing: border-box;
+  border-radius: var(--radius-3);
+  background: var(--qr-bg);
+  box-shadow: var(--brand-plate-edge);
+}
+.connect-telegram__qr img {
+  display: block;
+}
+.connect-telegram__code {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* Код и «Скопировать», срок и «Обновить код» — парами в строку; в узкой панели пара переносится. */
+.connect-telegram__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+.connect-telegram__digits {
+  margin: 0;
+  font-size: 28px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+}
+.connect-telegram__left,
+.connect-telegram__expired {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.connect-telegram__left {
+  color: var(--text-secondary);
+}
+.connect-telegram__expired {
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
+/* Устаревший код остаётся на месте, но гаснет: вводить его уже незачем. */
+.connect-telegram__pair[data-expired] .connect-telegram__qr img,
+.connect-telegram__pair[data-expired] .connect-telegram__digits {
+  opacity: 0.3;
+}
+
+/* Как привязать — под чертой: шаги, ожидание и запасной путь, если Cord в беседе ещё нет. */
+.connect-telegram__how {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: var(--hairline) solid var(--line);
+}
+.connect-telegram__steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-inline-start: var(--space-5);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  list-style: decimal;
+}
+.connect-telegram__steps li::marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.connect-telegram__wait {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.connect-telegram__nobot {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.connect-telegram__nobot a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+}
+.connect-telegram__nobot a:hover {
+  text-decoration: underline;
+}
+
+/* ---------- привязано ---------- */
+/* Место — строкой, как в хабе: знак беседы (`PlaceSign`, 48), имя, беседа темы и кто привязал. */
+.connect-telegram__place {
+  --sign-ring: var(--surface-2);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-4);
+  background: var(--surface-2);
+}
+.connect-telegram__place-text {
+  display: grid;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.connect-telegram__place-text b {
+  overflow: hidden;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connect-telegram__place-text small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-base);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Кто и когда — переносится: имя с @именем бывает длинным. */
+.connect-telegram__place-text .connect-telegram__by {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.connect-telegram__host {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.connect-telegram__host > svg {
+  flex: none;
+  margin-top: 0.15em;
+  color: var(--success);
+}
+.connect-telegram__note {
+  margin: calc(var(--space-2) * -1) 0 0;
+  padding-inline-start: calc(var(--icon-sm) + var(--space-2));
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-base);
+}
+.connect-telegram__actions {
+  display: grid;
+  gap: var(--space-2);
+}
+/* Подписи действий длинные («Больше не входить организатором из Telegram») — переносятся, а не режутся. */
+.connect-telegram__actions .ui-button {
+  justify-content: flex-start;
+  height: auto;
+  min-height: var(--control-md);
+  padding-block: var(--space-2);
+  line-height: var(--leading-tight);
+  text-align: start;
+  white-space: normal;
+}
+.ui-button.connect-telegram__retry {
+  justify-self: start;
+}

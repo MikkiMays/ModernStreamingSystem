@@ -13,8 +13,8 @@ import type { BrandId } from './brands';
  * подключает его только создатель встречи.
  *
  * Карточка «Скоро» не нажимается: у неё нет действия, есть одна строка о том, что это будет.
- * Telegram — «Скоро» у всех: прежний бот и его привязка беседы сняты, а «Подключить Telegram» нового
- * бота придёт шагом 4 (`docs/superpowers/specs/2026-12-08-telegram-online-design.md`, 7.4).
+ * Telegram — «Скоро» по умолчанию, а готовой карточкой — только создателю, когда служба Telegram готова привязывать
+ * (шаг 4б, {@link telegramOpens}): карточка ведёт в панель «Подключить Telegram» (`ui/telegram/ConnectTelegram`).
  *
  * Здесь — только устройство витрины; имя и строка карточки — в каталоге (`integrations.shelf.<id>`):
  * {@link shelfName} и {@link shelfHint}.
@@ -38,8 +38,23 @@ export const SHELF: readonly ShelfItem[] = [
   { id: 'standup', icon: MicVocal, soon: true },
   // Доска (R159) — готова: открывается на сцене, как кинозал и игры.
   { id: 'board', icon: Presentation, soon: false, brand: 'board' },
+  // «Скоро», пока витрине не сказали иного (`IntegrationShelf` → `opens`): готова ли — решает {@link telegramOpens}.
   { id: 'telegram', icon: Send, soon: true, apart: true, brand: 'telegram' },
 ];
+
+/**
+ * Карточка Telegram ведёт в панель «Подключить Telegram» (шаг 4б): только создателю (`you.can` — `telegram.link`; не
+ * создателю служба всё равно откажет), когда служба Telegram есть (`catalog` не `null`) и готова привязывать
+ * (`ready`) — или встреча уже привязана: отвязать её создатель может и при выключенной привязке (`TELEGRAM_BIND_OFF`
+ * гасит только выдачу кода). Иначе — прежнее «Скоро».
+ */
+export function telegramOpens(
+  creator: boolean,
+  catalog: { ready: boolean } | null | undefined,
+  bound: boolean,
+): boolean {
+  return creator && !!catalog && (catalog.ready || bound);
+}
 
 /** Имя карточки. «Telegram» пишется латиницей на любом языке и в каталог не идёт. */
 export function shelfName(t: Translate, id: ShelfId): string {

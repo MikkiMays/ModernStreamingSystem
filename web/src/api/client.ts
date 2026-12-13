@@ -30,9 +30,20 @@ export class ApiError extends Error {
      * `FAVORITES_FULL`.
      */
     readonly problem: Record<string, unknown> = {},
+    /**
+     * Сколько секунд ждать до повтора — заголовок `Retry-After` отказа (`429` пределов служб); нет его —
+     * `undefined`. Панель «Подключить Telegram» по нему выжидает опрос молча, а не показывает ошибку.
+     */
+    readonly retryAfter?: number,
   ) {
     super(message);
   }
+}
+
+/** `Retry-After` в секундах — только целое неотрицательное число (дату HTTP наши службы не шлют). */
+function retryAfterOf(response: Response): number | undefined {
+  const value = response.headers?.get?.('Retry-After')?.trim();
+  return value && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 /**
  * Where the server session is kept. `sessionStorage` on purpose: the connection lasts as long
@@ -163,6 +174,7 @@ export async function request<T>(path: string, init: RequestInit = {}, credentia
         ? ownerUntil(body.code, body.until)
         : errorText(body.code, detailOf(body.detail)),
       body && typeof body === 'object' ? (body as Record<string, unknown>) : {},
+      retryAfterOf(response),
     );
   }
   const text = await response.text();

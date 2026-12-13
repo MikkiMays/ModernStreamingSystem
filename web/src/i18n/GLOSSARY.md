@@ -64,6 +64,9 @@
 | избранное                         | Favorites                      | Favoritos            | Favoris                 | Preferiti               | 收藏         | Favoriten           | Favoritos                |
 | беседа (Telegram)                 | chat                           | chat                 | discussion              | chat                    | 群聊         | Chat                | conversa                 |
 | тема (форума Telegram)            | topic                          | tema                 | sujet                   | argomento               | 话题         | Thema               | tópico                   |
+| привязать (встречу к беседе)      | link                           | vincular             | lier                    | collegare               | 关联         | verbinden           | vincular                 |
+| отвязать (встречу от беседы)      | unlink                         | desvincular          | dissocier               | scollegare              | 解除关联     | trennen             | desvincular              |
+| пропуск (гостя)                   | pass                           | pase                 | pass                    | pass                    | 通行证       | Pass                | passe                    |
 | главная                           | Home                           | Inicio               | Accueil                 | Home                    | 首页         | Start               | Início                   |
 | друзья (хаб Telegram)             | Friends                        | Amigos               | Amis                    | Amici                   | 好友         | Freunde             | Amigos                   |
 | магазин (хаб Telegram)            | Shop                           | Tienda               | Boutique                | Negozio                 | 商店         | Shop                | Loja                     |

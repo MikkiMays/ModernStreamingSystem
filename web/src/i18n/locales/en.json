@@ -2964,7 +2964,9 @@
         "hint": "A shared canvas: everyone draws at once"
       },
       "telegram": {
-        "hint": "Meetings and music from your Telegram chat"
+        "hint": "Meetings and music from your Telegram chat",
+        "connect": "Link the meeting to a chat",
+        "bound": "Meeting linked to a chat"
       },
       "any-game": {
         "name": "Any game",
@@ -3370,6 +3372,43 @@
           }
         }
       }
+    },
+    "connect": {
+      "consentTitle": "The meeting will become the chat’s meeting",
+      "consentBody": "The code will stop letting outsiders in; chat members will join on their own, and guests get passes.",
+      "renamed": "The meeting will take the chat’s name.",
+      "get": "Get code",
+      "qr": "Link QR code",
+      "copy": "Copy",
+      "copied": "Copied",
+      "left": "{{time}} left",
+      "expired": "Code expired",
+      "refresh": "Get a new code",
+      "stepChat": "Open the chat in Telegram",
+      "stepButtons": "“Open Cord” → “{{bind}}”",
+      "stepCode": "Scan the QR code or enter the code",
+      "existing": "Link existing meeting",
+      "waiting": "Waiting for confirmation…",
+      "noBot": "Cord isn’t in the chat yet?",
+      "addBot": "Add Cord to the chat",
+      "bound": "Linked",
+      "unbound": "Unlinked",
+      "boundBy": "Linked by {{name}}, {{date}}",
+      "boundAt": "Linked on {{date}}",
+      "unknownPlace": "Telegram chat",
+      "host": "That’s me — join as host from Telegram",
+      "hostTitle": "Is {{name}} you?",
+      "hostText": "{{name}} will join this meeting from Telegram as host. After that, this window will leave the meeting; you can come back here from Favorites.",
+      "hostConfirm": "Yes, that’s me",
+      "hostOn": "{{name}} joins from Telegram as host",
+      "hostOnHere": "You can turn this off in Cord outside Telegram",
+      "unhost": "Stop joining as host from Telegram",
+      "unbind": "Unlink",
+      "unbindChat": "Unlink the meeting from the chat “{{name}}”?",
+      "unbindTopic": "Unlink the meeting from the topic “{{name}}”?",
+      "unbindText": "Chat members will no longer join from Telegram. The meeting stays in Cord; guest passes will expire.",
+      "retry": "Retry",
+      "loading": "Loading…"
     }
   },
   "maintenance": {

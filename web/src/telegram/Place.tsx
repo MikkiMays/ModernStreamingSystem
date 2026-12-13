@@ -6,6 +6,8 @@ import type { Translate } from '../i18n';
 import { Button } from '../ui/kit';
 import type { TelegramPlace } from './api';
 import { Screen, ScreenIcon } from './Screen';
+// Стили знака — здесь, а не в `telegram.css`: знак рисует и обычный веб (панель «Подключить Telegram», Ruling 15).
+import './place.css';
 
 /** Первая буква (графема: эмодзи в названиях бесед — обычное дело) — для кружка места. */
 function initial(name: string): string {

@@ -2995,7 +2995,9 @@
         "hint": "Uma tela compartilhada: todos desenham ao mesmo tempo"
       },
       "telegram": {
-        "hint": "Reuniões e música a partir da sua conversa no Telegram"
+        "hint": "Reuniões e música a partir da sua conversa no Telegram",
+        "connect": "Vincular a reunião a uma conversa",
+        "bound": "Reunião vinculada a uma conversa"
       },
       "any-game": {
         "name": "Qualquer jogo",
@@ -3405,6 +3407,43 @@
           }
         }
       }
+    },
+    "connect": {
+      "consentTitle": "A reunião vai virar a reunião da conversa",
+      "consentBody": "O código não vai mais deixar estranhos entrarem; membros da conversa entram sozinhos, e convidados recebem passes.",
+      "renamed": "A reunião vai ganhar o nome da conversa.",
+      "get": "Gerar código",
+      "qr": "QR code de vinculação",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "left": "Restam {{time}}",
+      "expired": "Código expirado",
+      "refresh": "Gerar novo código",
+      "stepChat": "Abra a conversa no Telegram",
+      "stepButtons": "“Open Cord” → “{{bind}}”",
+      "stepCode": "Escaneie o QR code ou digite o código",
+      "existing": "Vincular reunião existente",
+      "waiting": "Aguardando confirmação…",
+      "noBot": "O Cord ainda não está na conversa?",
+      "addBot": "Adicionar o Cord à conversa",
+      "bound": "Vinculada",
+      "unbound": "Desvinculada",
+      "boundBy": "Vinculada por {{name}}, {{date}}",
+      "boundAt": "Vinculada em {{date}}",
+      "unknownPlace": "Conversa do Telegram",
+      "host": "Sou eu — entrar como anfitrião pelo Telegram",
+      "hostTitle": "Você é {{name}}?",
+      "hostText": "{{name}} vai entrar nesta reunião pelo Telegram como anfitrião. Depois disso, esta janela sai da reunião; você pode voltar aqui pelos Favoritos.",
+      "hostConfirm": "Sim, sou eu",
+      "hostOn": "{{name}} entra pelo Telegram como anfitrião",
+      "hostOnHere": "Você pode desativar isso no Cord fora do Telegram",
+      "unhost": "Parar de entrar como anfitrião pelo Telegram",
+      "unbind": "Desvincular",
+      "unbindChat": "Desvincular a reunião da conversa “{{name}}”?",
+      "unbindTopic": "Desvincular a reunião do tópico “{{name}}”?",
+      "unbindText": "Os membros da conversa não vão mais entrar pelo Telegram. A reunião continua no Cord; os passes de convidados vão expirar.",
+      "retry": "Tentar de novo",
+      "loading": "Carregando…"
     }
   },
   "maintenance": {

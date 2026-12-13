@@ -2964,7 +2964,9 @@
         "hint": "Eine gemeinsame Leinwand: Alle zeichnen gleichzeitig"
       },
       "telegram": {
-        "hint": "Meetings und Musik aus deinem Telegram-Chat"
+        "hint": "Meetings und Musik aus deinem Telegram-Chat",
+        "connect": "Meeting mit einem Chat verbinden",
+        "bound": "Meeting ist mit einem Chat verbunden"
       },
       "any-game": {
         "name": "Beliebiges Spiel",
@@ -3370,6 +3372,43 @@
           }
         }
       }
+    },
+    "connect": {
+      "consentTitle": "Das Meeting wird zum Meeting des Chats",
+      "consentBody": "Der Code lässt keine Fremden mehr herein; Chat-Mitglieder kommen selbst rein, Gäste bekommen einen Pass.",
+      "renamed": "Das Meeting bekommt den Namen des Chats.",
+      "get": "Code holen",
+      "qr": "QR-Code zum Verbinden",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "left": "Noch {{time}}",
+      "expired": "Code abgelaufen",
+      "refresh": "Neuen Code holen",
+      "stepChat": "Öffne den Chat in Telegram",
+      "stepButtons": "„Open Cord“ → „{{bind}}“",
+      "stepCode": "Scanne den QR-Code oder gib den Code ein",
+      "existing": "Bestehendes Meeting verbinden",
+      "waiting": "Warten auf Bestätigung…",
+      "noBot": "Cord ist noch nicht im Chat?",
+      "addBot": "Cord zum Chat hinzufügen",
+      "bound": "Verbunden",
+      "unbound": "Getrennt",
+      "boundBy": "Verbunden von {{name}}, {{date}}",
+      "boundAt": "Verbunden am {{date}}",
+      "unknownPlace": "Telegram-Chat",
+      "host": "Das bin ich — aus Telegram als Host beitreten",
+      "hostTitle": "Bist du {{name}}?",
+      "hostText": "{{name}} tritt diesem Meeting aus Telegram als Host bei. Danach verlässt dieses Fenster das Meeting; zurück kommst du über die Favoriten.",
+      "hostConfirm": "Ja, das bin ich",
+      "hostOn": "{{name}} tritt aus Telegram als Host bei",
+      "hostOnHere": "Ausschalten kannst du das in Cord außerhalb von Telegram",
+      "unhost": "Nicht mehr aus Telegram als Host beitreten",
+      "unbind": "Trennen",
+      "unbindChat": "Meeting vom Chat „{{name}}“ trennen?",
+      "unbindTopic": "Meeting vom Thema „{{name}}“ trennen?",
+      "unbindText": "Chat-Mitglieder treten nicht mehr aus Telegram bei. Das Meeting bleibt in Cord; Pässe von Gästen verfallen.",
+      "retry": "Erneut versuchen",
+      "loading": "Wird geladen…"
     }
   },
   "maintenance": {

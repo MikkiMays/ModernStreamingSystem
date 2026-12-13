@@ -56,8 +56,8 @@ describe('витрина', () => {
     expect(onOpen).toHaveBeenCalledWith('board');
   });
 
-  it('Telegram — «Скоро» у всех, без кнопки и без «подключит создатель»: привязки ещё нет', () => {
-    // Прежний бот и его привязка беседы сняты; «Подключить Telegram» придёт с новым ботом (шаг 4).
+  it('Telegram по умолчанию — «Скоро», без кнопки и без «подключит создатель»', () => {
+    // Готовой карточкой его делает только `opens` (шаг 4б: создателю при готовой службе — `telegramOpens`).
     render(<IntegrationShelf onOpen={() => {}} />);
     const telegram = screen.getByText('Telegram').closest('li')!;
     expect(telegram).not.toBeNull();
@@ -65,6 +65,25 @@ describe('витрина', () => {
     expect(within(telegram).queryByRole('button')).toBeNull();
     expect(screen.getByRole('list', { name: 'Связь с беседой' })).toContainElement(telegram);
     expect(screen.queryByText('Подключит создатель встречи')).toBeNull();
+  });
+
+  it('Telegram готов (opens) — кнопка за чертой, цветом Telegram и со своей строкой; ведёт в панель', () => {
+    const onOpen = vi.fn();
+    render(
+      <IntegrationShelf
+        onOpen={onOpen}
+        opens={{ telegram: true }}
+        hints={{ telegram: 'Привязать встречу к беседе' }}
+      />,
+    );
+    const apart = screen.getByRole('list', { name: 'Связь с беседой' });
+    const card = within(apart).getByRole('button', { name: /^Telegram/ });
+    expect(card).toHaveTextContent('Привязать встречу к беседе');
+    expect(within(apart).queryByText('Скоро')).toBeNull();
+    // Остальные «Скоро» — как были.
+    expect(screen.getAllByText('Скоро')).toHaveLength(1);
+    fireEvent.click(card);
+    expect(onOpen).toHaveBeenCalledWith('telegram');
   });
 
   it('занятую соседом группу не открыть, и видно, кем занята', () => {

@@ -41,6 +41,11 @@
 // «Магазин» — сцена «Скоро».
 // Итоговая проверка шага 5: смена темы iOS посреди встречи с открытым чатом (`theme-switch-ios`: день → ночь и ночь →
 // день) — у корня только переменные новой темы.
+// Шаг 4б, задача 6: панель «Подключить Telegram» в обычном вебе Cord (`web-*`, не Mini App): встреча открыта из
+// недавних этой вкладки (`/room/<id>` и её запись в sessionStorage), ядро и служба Telegram — подменой маршрутов
+// (`/api/v1/telegram/catalog`, `rooms/<id>`, `rooms/<id>/codes`). Состояния: витрина с готовой карточкой Telegram,
+// согласие, код с QR и отсчётом, устаревший код, отказ выдачи, привязанная встреча (в шапке ни кода, ни приглашения),
+// «Это я» включено, вопросы «Это я» и «Отвязать», служба не ответила. Ширины 390 и 1440, тема Cord — ночь и день.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -777,7 +782,263 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   await context.close();
 }
 
+// ---------- Шаг 4б, задача 6: панель «Подключить Telegram» в обычном вебе ----------
+
+/** Встреча Cord до привязки: код и приглашение есть, у создателя — право `telegram.link`. */
+const webMeeting = {
+  ...snapshot,
+  title: 'Планёрка по пятницам',
+  titleLocked: undefined,
+  you: {
+    can: [
+      'room.settings',
+      'room.close',
+      'participant.approve',
+      'telegram.link',
+      'integrations.use',
+      'music.view',
+      'music.enable',
+      'board.open',
+    ],
+  },
+};
+/** Та же встреча после привязки: название — беседы, ядро объявило `titleLocked`. */
+const webBound = { ...webMeeting, title: 'DOTA: вечерний состав', titleLocked: true };
+const BOT = 'cord_online_bot';
+const LONG = 'kQ3vN8mZx1Lr7TbYw2PcHs';
+/** Код привязки — как его выдаёт служба (`issueCode`); `life` — сколько ему жить, мс. */
+const linkCode = (life = 600_000) => ({
+  code: 'K7M4-QX9P',
+  link: `https://t.me/${BOT}?startapp=${LONG}&mode=fullscreen`,
+  startgroup: `https://t.me/${BOT}?startgroup=${LONG}&admin=pin_messages+manage_topics+manage_chat`,
+  expiresAt: new Date(Date.now() + life).toISOString(),
+  interval: 3,
+});
+const unboundStatus = { place: null, bound: null, host: 'unavailable', code: null };
+/** Привязано к теме «DOTA: вечерний состав» беседы с фото и эмодзи темы. */
+const boundStatus = (host = 'off') => ({
+  place: { ...pictured, topicName: 'DOTA: вечерний состав', chatTitle: GAMES },
+  bound: { by: { name: 'Иван Петров', username: 'ivan_petrov' }, at: '2026-12-13T12:01:00Z', method: 'qr' },
+  host,
+  code: null,
+});
+const panelButton = (page, name) =>
+  page.locator('.services-panel').getByRole('button', { name, exact: true });
+/** Панель интеграций: кнопка пульта, а на телефоне — пункт меню «Настройки и действия». */
+async function openIntegrations(page) {
+  const direct = page.getByRole('button', { name: 'Интеграции', exact: true });
+  if (await direct.isVisible()) await direct.click();
+  else {
+    await page.getByRole('button', { name: 'Настройки и действия' }).click();
+    await page.getByRole('menuitem', { name: 'Интеграции' }).click();
+  }
+  await page.locator('.services-panel').waitFor({ timeout: 15000 });
+}
+async function openTelegram(page) {
+  await openIntegrations(page);
+  await page
+    .locator('.services-panel')
+    .getByRole('button', { name: /^Telegram/ })
+    .click();
+  await page.locator('.connect-telegram').waitFor({ timeout: 15000 });
+}
+const WEB_SCENES = {
+  // Витрина: карточка Telegram — готовая, цветом Telegram, «Привязать встречу к беседе».
+  'web-shelf': { act: openIntegrations, wait: '.integration-shelf' },
+  // Согласие: что будет, смена названия — отдельной строкой; одна кнопка цветом Telegram.
+  'web-consent': { act: openTelegram, wait: '.connect-telegram__go' },
+  // Код: QR, короткий код, «Скопировать», отсчёт, «Обновить код», шаги, «Добавить Cord в беседу».
+  'web-code': {
+    act: async (page) => {
+      await openTelegram(page);
+      await panelButton(page, 'Получить код').click();
+      await page.locator('.connect-telegram__qr img').waitFor({ timeout: 15000 });
+    },
+    wait: '.connect-telegram__qr img',
+    // 320 — QR 168 px и код под ним без переполнения.
+    widths: [320, 390, 1440],
+  },
+  // Срок вышел — код гаснет, «Код устарел» и «Обновить код» главной кнопкой.
+  'web-expired': {
+    code: () => ({ json: linkCode(1500) }),
+    act: async (page) => {
+      await openTelegram(page);
+      await panelButton(page, 'Получить код').click();
+      await page.locator('.connect-telegram__expired').waitFor({ timeout: 15000 });
+    },
+    wait: '.connect-telegram__expired',
+  },
+  // Отказ выдачи (предел кодов встречи) — строкой под кнопкой, согласие остаётся.
+  'web-refused': {
+    code: () => refusal(429, 'TG_RATE_LIMIT', 'Слишком часто. Попробуйте чуть позже'),
+    act: async (page) => {
+      await openTelegram(page);
+      await panelButton(page, 'Получить код').click();
+      await page.locator('.connect-telegram [role="alert"]').waitFor({ timeout: 15000 });
+    },
+    wait: '.connect-telegram [role="alert"]',
+  },
+  // Служба не ответила — словами и «Повторить».
+  'web-failed': {
+    status: () => refusal(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен. Попробуйте позже'),
+    act: openTelegram,
+    wait: '.connect-telegram__retry',
+  },
+  // Привязано: знак места (фото беседы и эмодзи темы), кто и когда, «Это я», «Отвязать». В шапке ни кода, ни
+  // приглашения; звезда — у создателя.
+  'web-bound': {
+    snapshot: webBound,
+    status: () => ({ json: boundStatus('off') }),
+    act: openTelegram,
+    wait: '.connect-telegram__place',
+    widths: [320, 390, 1440],
+  },
+  // «Это я» включено: строка и «Больше не входить организатором из Telegram».
+  'web-host-on': {
+    snapshot: webBound,
+    status: () => ({ json: boundStatus('on') }),
+    act: openTelegram,
+    wait: '.connect-telegram__host',
+  },
+  // Вопрос «Это я» — с именем привязавшего.
+  'web-host-ask': {
+    snapshot: webBound,
+    status: () => ({ json: boundStatus('off') }),
+    act: async (page) => {
+      await openTelegram(page);
+      await page
+        .locator('.services-panel')
+        .getByRole('button', { name: /^Это я/ })
+        .click();
+      await page.getByRole('dialog').waitFor({ timeout: 15000 });
+    },
+    wait: '[role="dialog"]',
+  },
+  // Вопрос «Отвязать» — с названием темы; подтверждение цветом опасного.
+  'web-unbind-ask': {
+    snapshot: webBound,
+    status: () => ({ json: boundStatus('off') }),
+    act: async (page) => {
+      await openTelegram(page);
+      await panelButton(page, 'Отвязать').click();
+      await page.getByRole('dialog').waitFor({ timeout: 15000 });
+    },
+    wait: '[role="dialog"]',
+  },
+};
+
+/** Обычный веб Cord: встреча из недавних этой вкладки, ядро и служба Telegram — подменой. */
+async function webShot(browser, name, scene, scheme, width) {
+  const phone = width < 768;
+  const context = await browser.newContext({
+    viewport: { width, height: phone ? 844 : 1000 },
+    deviceScaleFactor: 2,
+    isMobile: phone,
+    hasTouch: phone,
+    locale: 'ru-RU',
+    colorScheme: scheme,
+  });
+  const page = await context.newPage();
+  const meeting = scene.snapshot ?? webMeeting;
+  const entry = { ...admission, inviteUrl: `${base}/join/123456789#invite`, snapshot: meeting };
+  await page.addInitScript(
+    ({ entry, theme }) => {
+      localStorage.setItem('cord:theme', theme);
+      localStorage.setItem(
+        'cord:onboarding:v1',
+        JSON.stringify({ tour: true, meeting: true, integrations: true }),
+      );
+      sessionStorage.setItem(
+        'cord:session:v1',
+        JSON.stringify({ token: 'server-session', expiresAt: 4102444800, name: '', passwordRequired: false }),
+      );
+      sessionStorage.setItem(
+        `cord:session:${entry.roomId}`,
+        JSON.stringify({ ...entry, visitedAt: Date.now() }),
+      );
+    },
+    { entry, theme: scheme },
+  );
+  const answer = async (route, make) => {
+    const { status = 200, json } = make();
+    await route.fulfill({ status, json, headers: { 'Content-Type': 'application/json' } });
+  };
+  await page.route('**/api/v1/capabilities', (route) => route.fulfill({ json: {} }));
+  await page.route(/\/api\/v1\/(t|client-errors)$/, (route) => route.fulfill({ status: 204 }));
+  await page.route(/\/api\/v1\/favorites/, (route) => route.fulfill({ json: [] }));
+  await page.route(/\/api\/v1\/services\/catalog$/, (route) =>
+    route.fulfill({
+      json: { services: [], sources: ['upload', 'youtube', 'soundcloud', 'yandex'], maxFileBytes: 1 },
+    }),
+  );
+  await page.route(/\/api\/v1\/services\/rooms\/[^/]+\/music/, (route) =>
+    route.fulfill({
+      json: {
+        roomId: ROOM,
+        enabled: false,
+        paused: false,
+        position: 0,
+        revision: 1,
+        status: 'disabled',
+        error: null,
+        participantId: null,
+        repeat: false,
+        queue: [],
+      },
+    }),
+  );
+  // Часы встречи — по `serverTime` снимка: «сейчас», иначе отсчёт кода ушёл бы на время прогона.
+  await page.route(/\/api\/v1\/rooms\/[^/]+$/, (route) =>
+    route.fulfill({ json: { ...meeting, serverTime: Date.now() } }),
+  );
+  await page.route(/\/api\/v1\/rooms\/[^/]+\/commands$/, (route) => route.fulfill({ json: { sequence: 3 } }));
+  await page.route(/\/api\/v1\/rooms\/[^/]+\/media\/token$/, () => {});
+  await page.routeWebSocket(/\/api\/v1\/events/, () => {});
+  // Служба Telegram: каталог, состояние привязки, код; отмена кода, отвязка и «Это я» — 204.
+  const service = [];
+  await page.route(/\/api\/v1\/telegram\/(catalog|rooms\/.*)$/, (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace(/^\/api\/v1\/telegram\//, '');
+    service.push(`${request.method()} ${path.replace(ROOM, ':id')}`);
+    if (path === 'catalog') return route.fulfill({ json: { username: BOT, ready: true } });
+    if (request.method() === 'GET') return answer(route, scene.status ?? (() => ({ json: unboundStatus })));
+    if (path.endsWith('/codes')) return answer(route, scene.code ?? (() => ({ json: linkCode() })));
+    return route.fulfill({ status: 204, body: '' });
+  });
+  await page.route(/\/api\/v1\/telegram\/media\/[^/]+$/, (route) => {
+    const key = new URL(route.request().url()).pathname.split('/').pop();
+    return PHOTOS[key]
+      ? route.fulfill({ body: PHOTOS[key], headers: { 'Content-Type': 'image/svg+xml' } })
+      : route.fulfill({ status: 404, body: '' });
+  });
+  await page.goto(`${base}/room/${ROOM}`);
+  await page.locator('.meeting-header').waitFor({ timeout: 20000 });
+  await scene.act(page);
+  await page.locator(scene.wait).first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(600);
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
+  await page.screenshot({ path: `${out}/${name}.png` });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  report.push({ name, overflow });
+  console.log(`${name}: переполнение ${overflow}px, служба: ${service.join(', ') || 'нет'}`);
+  await context.close();
+}
+
 const browser = await chromium.launch();
+for (const [scene, setup] of Object.entries(WEB_SCENES)) {
+  if (only && !only.includes(scene)) continue;
+  for (const width of setup.widths ?? [390, 1440])
+    for (const scheme of ['dark', 'light'])
+      await webShot(
+        browser,
+        `${scene}-${scheme === 'dark' ? 'night' : 'day'}-${width}`,
+        setup,
+        scheme,
+        width,
+      );
+}
 for (const [scene, setup] of Object.entries(SCENES)) {
   if (only && !only.includes(scene)) continue;
   // Вне Telegram темы Telegram нет: ночь и день — темой устройства.
