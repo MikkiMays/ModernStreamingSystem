@@ -193,7 +193,7 @@
 | --- | --- |
 | `Content-Type` | из строки картинки: `image/jpeg` у фото людей и бесед; `image/webp`, `image/png` или `image/jpeg` у эмодзи |
 | `Content-Length` | размер |
-| `Cache-Control` | `public, max-age=31536000, immutable` — по адресу всегда одни и те же байты |
+| `Cache-Control` | `private, max-age=604800, immutable` — по адресу всегда одни и те же байты; хранит их только браузер, 7 суток (столько же отдаётся заменённая), общие кэши (Cloudflare) — нет |
 | `X-Content-Type-Options` | `nosniff` |
 | `Content-Security-Policy` | `default-src 'none'; sandbox` — открытая как документ, картинка ничего не исполняет и не грузит |
 | `Cross-Origin-Resource-Policy` | `same-origin` — встроить её может только сам Cord (оверлей клиента Windows — страница оболочки со своим источником — рисует таких людей буквами) |
@@ -348,11 +348,12 @@
 
 То, на что опирается хаб. Меняется только с правкой этого раздела.
 
-- **Адрес картинки** — §3.5: `GET /api/v1/telegram/media/<ключ>`, ключ — 22 знака `[A-Za-z0-9_-]`, без опознания,
-  кэшируется навсегда (`immutable`) — у новой картинки новый ключ. Тип: `image/jpeg` у фото людей и бесед из
-  Telegram; `image/webp`, `image/png` или `image/jpeg` у эмодзи тем и у своей аватарки человека (шаг 5, `stamp`
-  `own:`) — ни таблица, ни отдача у `kind = person` JPEG не требуют, только JPEG берёт добыча из Telegram. Путь
-  собирает `api.MediaPath(key)`; в ответах службы картинка — путь или `null`.
+- **Адрес картинки** — §3.5: `GET /api/v1/telegram/media/<ключ>`, ключ — 22 знака `[A-Za-z0-9_-]`, без опознания;
+  по адресу всегда одни и те же байты (`immutable`) — у новой картинки новый ключ; кэширует только браузер и на
+  7 суток (`private, max-age=604800`). Тип: `image/jpeg` у фото людей и бесед из Telegram; `image/webp`, `image/png`
+  или `image/jpeg` у эмодзи тем и у своей аватарки человека (шаг 5, `stamp` `own:`) — ни таблица, ни отдача у
+  `kind = person` JPEG не требуют, только JPEG берёт добыча из Telegram. Путь собирает `api.MediaPath(key)`; в ответах
+  службы картинка — путь или `null`.
 - **Хранение:** `telegram.media (key, kind, ref, stamp, content_type, bytes, created_at, replaced_at)`; `kind` —
   `store.MediaPerson` (`person`, `ref` — номер человека текстом), `store.MediaChat` (`chat`, номер беседы),
   `store.MediaEmoji` (`emoji`, `custom_emoji_id`); действующая — `replaced_at IS NULL`, одна на (`kind`, `ref`);
@@ -373,7 +374,8 @@
   Шагу 5 — закрыть окно: добыча из Telegram, идущая в миг, когда человек ставит свою картинку, своим `PutMedia` её
   заменит — нужно условие в `UPDATE` (действующую `own:` картинкой из Telegram не заменять).
 - **«Удалить мои данные»:** `Store.EraseMedia(ctx, store.MediaPerson, <номер текстом>)` — все картинки человека
-  стираются сразу, адреса отвечают `404`; в идущих встречах — буквы.
+  стираются сразу, адреса отвечают `404`; в идущих встречах — буквы. Браузер, что уже показал картинку, держит её
+  до 7 суток (`private`); общие кэши её не хранят.
 - **Поля людей:** `people (user_id, first_name, last_name, username, language_code, identity, photo_checked_at)`; имя во
   встречах — `participantName(first, last)`; в ответе сессии — `user: {name, language, avatar}`. Сессия, открытая не
   дверью, человека в учёт пока не пишет и картинку не спрашивает (`avatar: null`) — хабу нужно писать
