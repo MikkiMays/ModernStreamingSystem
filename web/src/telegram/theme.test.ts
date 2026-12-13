@@ -46,11 +46,14 @@ const GREY_GROUPS = {
 /** Токены Cord по умолчанию (`styles/tokens.css`): второй план и поверхность каждой схемы. */
 const CORD_MUTED = { light: '#5f6878', dark: '#939daf' } as const;
 const CORD_SURFACE = { light: '#ffffff', dark: '#1a1f28' } as const;
+const CORD_SURFACE_2 = { light: '#eef0f5', dark: '#222834' } as const;
 /** Что страница возьмёт за второй план и за поверхность групп: цвет Telegram или токен Cord своей схемы. */
 const muted = (vars: Record<string, string>, scheme: 'light' | 'dark') =>
   vars['--muted'] ?? CORD_MUTED[scheme];
 const surface = (vars: Record<string, string>, scheme: 'light' | 'dark') =>
   vars['--surface-1'] ?? CORD_SURFACE[scheme];
+const second = (vars: Record<string, string>, scheme: 'light' | 'dark') =>
+  vars['--surface-2'] ?? CORD_SURFACE_2[scheme];
 /** Смесь `a` с долей `share` поверх `b` — как `color-mix(in srgb, a share, b)`. */
 const mix = (a: string, b: string, share: number) =>
   '#' +
@@ -111,11 +114,13 @@ describe('тема Telegram → токены E16', () => {
       ['группы #f0f0f0 названы прямо (section_bg_color)', GREY_GROUPS],
       ['дневная iOS (группы белые, как фон)', IOS_DAY],
       ['ночная', NIGHT],
-    ])('%s: --muted ≥ 4,5:1 на --bg и на --surface-1', (_name, params) => {
+    ])('%s: --muted ≥ 4,5:1 на --bg, --surface-1 и --surface-2', (_name, params) => {
       const { vars, scheme } = cordTheme(params);
       const ink = muted(vars, scheme);
       expect(contrast(ink, vars['--bg']!)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(ink, surface(vars, scheme))).toBeGreaterThanOrEqual(4.5);
+      // Подпись размера файла во встрече (`.file-row small`) — второй план на втором слое.
+      expect(contrast(ink, second(vars, scheme))).toBeGreaterThanOrEqual(4.5);
     });
 
     it('подсказка Telegram, нечитаемая в группе #f0f0f0, — не берётся: второй план Cord', () => {
@@ -178,6 +183,28 @@ describe('тема Telegram → токены E16', () => {
         text_color: '#000000',
       });
       expect(contrast(surface(vars, scheme), vars['--bg']!)).toBeGreaterThanOrEqual(DISTINCT);
+    });
+
+    /*
+      Второй слой (`--surface-2`) лежит на поверхности и на фоне: чужие сообщения, строки файлов и загрузка в листе
+      встречи, кнопки `secondary`, переключатели, тихие кружки экранов. Поверхностью стал вторичный фон Telegram (секция
+      цвета фона) — второй слой не может остаться тем же цветом: сообщения потеряли бы заливку.
+    */
+    it.each([
+      ['дневная iOS (секция = фон)', IOS_DAY],
+      ['группы #f0f0f0 в секции', GREY_GROUPS],
+      ['дневная Android (секции нет)', DAY],
+      ['ночная', NIGHT],
+    ])('%s: --surface-2 отличим и от --surface-1, и от --bg; текст на нём читается', (_name, params) => {
+      const { vars, scheme } = cordTheme(params);
+      const layer = second(vars, scheme);
+      expect(contrast(layer, surface(vars, scheme))).toBeGreaterThanOrEqual(DISTINCT);
+      expect(contrast(layer, vars['--bg']!)).toBeGreaterThanOrEqual(DISTINCT);
+      expect(contrast(vars['--text'] ?? '#000000', layer)).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it('ночная: вторичный фон Telegram отличим от секции — второй слой он и есть', () => {
+      expect(cordTheme(NIGHT).vars['--surface-2']).toBe('#151e27');
     });
 
     it.each([

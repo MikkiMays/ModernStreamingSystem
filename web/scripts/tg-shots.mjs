@@ -228,6 +228,24 @@ const telegramPeople = {
   })),
 };
 
+/** Встреча с перепиской: сообщения Ани и Олега и своё. */
+const chatting = {
+  ...snapshot,
+  messages: [
+    ['m1', 'anna', 'Аня', 'Привет! Заходите, начинаем через пять минут'],
+    ['m2', 'oleg', 'Олег', 'Я уже тут, жду остальных'],
+    ['m3', 'self', 'Иван', 'Иду, захвачу карту'],
+    ['m4', 'anna', 'Аня', 'Отлично'],
+  ].map(([id, participantId, name, text], index) => ({
+    id,
+    participantId,
+    name,
+    text,
+    createdAt: now - (300 - index * 60) * 1000,
+    expiresAt: now + 86_400_000,
+  })),
+};
+
 // Шаг 5: хаб. Места — с длинными названиями (тема из 40 знаков, беседа длиннее строки): строка режется многоточием.
 const hubPlace = (id, chatTitle, topicName, extra = {}) => ({
   id,
@@ -328,6 +346,7 @@ const SCENES = {
   // Дневная тема iOS: секции белые, как фон, — группы и панель на вторичном фоне Telegram.
   'hub-home-ios': hubScene(null, hubAnswer, { widths: [390], themes: { day: IOS_DAY } }),
   'hub-friends': hubScene('Друзья'),
+  'hub-friends-ios': hubScene('Друзья', hubAnswer, { widths: [390], themes: { day: IOS_DAY } }),
   'hub-friends-empty': hubScene('Друзья', { ...hubAnswer, live: [], friends: [] }),
   // Немецкий — самые длинные подписи из восьми языков: строки режутся многоточием, а не уводят страницу вбок.
   'hub-home-de': hubScene(null, hubAnswer, { language: 'de' }),
@@ -491,6 +510,25 @@ const SCENES = {
         await page.getByRole('menuitem', { name: 'Участники' }).click();
       }
       await page.locator('.participant-list .person-via').first().waitFor({ timeout: 15000 });
+    },
+  },
+  // Шаг 5, задача 8 (круг 1): чат встречи беседы в листе — чужие сообщения на втором слое (`--surface-2`) поверх
+  // листа (`--surface-1`). В дневной теме iOS секция белая, как фон: лист — вторичный фон Telegram, а сообщения не
+  // должны потерять заливку.
+  'meeting-chat': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: { ...admission, snapshot: chatting } }),
+    snapshot: chatting,
+    wait: '.meeting-header',
+    themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
+    act: async (page) => {
+      const button = page.getByRole('button', { name: 'Чат', exact: true });
+      if (await button.isVisible()) await button.click();
+      else {
+        await page.getByRole('button', { name: 'Настройки и действия' }).click();
+        await page.getByRole('menuitem', { name: 'Чат' }).click();
+      }
+      await page.locator('.message-body').first().waitFor({ timeout: 15000 });
     },
   },
   // Конец встречи (вход закончился после обрыва) — «Вернуться во встречу» и «Закрыть».

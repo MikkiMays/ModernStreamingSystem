@@ -102,13 +102,27 @@ export function cordTheme(params: TelegramTheme): CordTheme {
     ].find((color) => color && contrast(color, ink) >= AA && contrast(color, bg) >= DISTINCT) ??
     CORD_SURFACE[scheme];
   if (surface !== CORD_SURFACE[scheme]) vars['--surface-1'] = surface;
-  const second = readable(hex(params.secondary_bg_color), ink);
-  if (second) vars['--surface-2'] = second;
-  // Второй план стоит и на фоне, и в группах, и на стекле панели (между ними): подсказка Telegram берётся, только если
-  // читается и там, и там. Иначе — второй план Cord; не читается и он — подсказка темнеет (светлеет) к тексту, пока не
-  // прочтётся (текст читается на обоих — шаг конечен).
+  // Второй слой лежит и на поверхности, и на фоне: чужие сообщения и строки файлов в листе встречи, кнопки
+  // `secondary`, переключатели, тихие кружки экранов. Он — вторичный фон Telegram, если тот отличим от обоих; иначе
+  // (вторичный фон и стал поверхностью) — второй слой Cord, а не отличим и он — поверхность, на долю процента за
+  // шагом сдвинутая к тексту, ровно настолько, чтобы отличаться (как светлая Cord: второй слой на фоне — 1,06:1).
+  const layered = (color: string | null) =>
+    color &&
+    contrast(color, ink) >= AA &&
+    contrast(color, surface) >= DISTINCT &&
+    contrast(color, bg) >= DISTINCT;
+  const shifted = Array.from({ length: 20 }, (_, step) => mix(surface, ink, (step + 1) / 100));
+  const second =
+    [hex(params.secondary_bg_color), CORD_SURFACE_2[scheme], ...shifted].find(layered) ??
+    CORD_SURFACE_2[scheme];
+  if (second !== CORD_SURFACE_2[scheme]) vars['--surface-2'] = second;
+  // Второй план стоит на фоне, в группах, на стекле панели (между ними) и на втором слое (размер файла во встрече):
+  // подсказка Telegram берётся, только если читается везде. Иначе — второй план Cord; не читается и он — подсказка
+  // темнеет (светлеет) к тексту, пока не прочтётся (текст читается на всех трёх — шаг конечен).
   const everywhere = (color: string | null) =>
-    color && contrast(color, bg) >= AA && contrast(color, surface) >= AA ? color : null;
+    color && contrast(color, bg) >= AA && contrast(color, surface) >= AA && contrast(color, second) >= AA
+      ? color
+      : null;
   const hint = hex(params.hint_color);
   const muted = everywhere(hint) ?? everywhere(CORD_MUTED[scheme]);
   if (muted && muted !== CORD_MUTED[scheme]) vars['--muted'] = muted;

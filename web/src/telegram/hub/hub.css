@@ -7,12 +7,6 @@
   над жестовой полосой, список не уходит под панель (Review Focus 5; `Hub.test.tsx` сверяет эти правила).
 */
 .tg-hub {
-  /*
-    Заливка тихих элементов на карточке и в группе («+N», «Зайти»): поверхность с долей текста, как наведение кнопок
-    набора. Не `--surface-2`: в дневных темах Telegram вторичный фон и есть поверхность группы (`theme.ts`), и кружок
-    с кнопкой слились бы с ней.
-  */
-  --hub-tint: color-mix(in srgb, var(--surface-1), var(--text) 8%);
   min-height: var(--tg-viewport-stable-height, 100dvh);
   background: var(--bg);
   color: var(--text);
@@ -277,7 +271,7 @@
   font-size: calc(var(--face) * 0.4);
 }
 .tg-face--more {
-  background: var(--hub-tint);
+  background: var(--surface-2);
   color: var(--text);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
@@ -450,9 +444,6 @@
   text-overflow: ellipsis;
 }
 .tg-friend__join {
-  --button-bg: var(--hub-tint);
-  --button-hover: color-mix(in srgb, var(--surface-1), var(--text) 14%);
-  --button-active: color-mix(in srgb, var(--surface-1), var(--text) 20%);
   flex: none;
 }
 
