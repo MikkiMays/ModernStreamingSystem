@@ -170,9 +170,9 @@ func TestMediaUnknownKey(t *testing.T) {
 		t.Fatalf("сырой ..: %d %q, ждали не картинку", rec.Code, rec.Body)
 	}
 
-	// Перебор ключей — в счёт предела неопознанных: 30 промахов с адреса за 10 минут, 31-й — 429. Выше их уже
-	// len(misses) и HEAD; сырой `..` обработчик не видел.
-	for i := len(misses) + 1; i < strangersPerIP; i++ {
+	// Перебор ключей — в счёт своего предела промахов (Ruling 7): 120 промахов с адреса за 10 минут, 121-й — 429.
+	// Выше их уже len(misses) и HEAD; сырой `..` обработчик не видел.
+	for i := len(misses) + 1; i < mediaMissesPerIP; i++ {
 		wantMissing(t, "промах "+strconv.Itoa(i+1), fetch(w.api, http.MethodGet, unknownKey, personIP))
 	}
 	over := fetch(w.api, http.MethodGet, unknownKey, personIP)
@@ -180,7 +180,7 @@ func TestMediaUnknownKey(t *testing.T) {
 	_ = json.Unmarshal(over.Body.Bytes(), &p)
 	if over.Code != http.StatusTooManyRequests || p.Code != "TG_RATE_LIMIT" ||
 		over.Header().Get("Retry-After") == "" || over.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("31-й промах: %d %+v %v, ждали 429 TG_RATE_LIMIT с Retry-After и no-store", over.Code, p,
+		t.Fatalf("121-й промах: %d %+v %v, ждали 429 TG_RATE_LIMIT с Retry-After и no-store", over.Code, p,
 			over.Header())
 	}
 	// Предел — на промахи, а не на картинки: настоящая отдаётся и дальше, а с другого адреса промах — снова 404.
@@ -189,10 +189,31 @@ func TestMediaUnknownKey(t *testing.T) {
 		t.Fatalf("картинка после предела промахов: %d, ждали 200", rec.Code)
 	}
 	wantMissing(t, "другой адрес", fetch(w.api, http.MethodGet, unknownKey, "198.51.100.9"))
-	// Корзина — та же, что у отказов без опознания (initData, сессия).
-	if a := w.request("app/session", "tma garbage", "", true); a.status != http.StatusTooManyRequests {
-		t.Fatalf("отказ без опознания после 30 промахов: %d %s, ждали 429", a.status, a.raw)
+	// Корзина промахов — своя, не та, что у отказов без опознания (initData, сессия): на экране хаба картинок десятки,
+	// и после «Удалить мои данные» промахи обычны — они не запирают человеку (и всем за его NAT) вход в Mini App.
+	if a := w.request("app/session", "tma garbage", "", true); a.status != http.StatusUnauthorized ||
+		a.code() != "TG_INIT_DATA" {
+		t.Fatalf("отказ без опознания после 120 промахов: %d %s, ждали 401 TG_INIT_DATA", a.status, a.raw)
 	}
+	// И наоборот: отказы без опознания предела промахов не тратят. Один отказ с этого адреса уже был.
+	for i := 1; i < strangersPerIP; i++ {
+		if a := w.request("app/session", "tma garbage", "", true); a.status != http.StatusUnauthorized {
+			t.Fatalf("отказ без опознания %d: %d %s, ждали 401", i+1, a.status, a.raw)
+		}
+	}
+	if a := w.request("app/session", "tma garbage", "", true); a.status != http.StatusTooManyRequests {
+		t.Fatalf("31-й отказ без опознания: %d %s, ждали 429", a.status, a.raw)
+	}
+	other := "2001:db8:1:2::7"
+	wantMissing(t, "адрес IPv6", fetch(w.api, http.MethodGet, unknownKey, other))
+	// У IPv6 корзина промахов — на сеть /64, как у отказов без опознания (SEC-006).
+	for i := 1; i < mediaMissesPerIP; i++ {
+		wantMissing(t, "промах IPv6 "+strconv.Itoa(i+1), fetch(w.api, http.MethodGet, unknownKey, other))
+	}
+	if rec := fetch(w.api, http.MethodGet, unknownKey, "2001:db8:1:2:ffff::1"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("121-й промах из той же сети /64: %d, ждали 429", rec.Code)
+	}
+	wantMissing(t, "соседняя сеть /64", fetch(w.api, http.MethodGet, unknownKey, "2001:db8:1:3::7"))
 
 	// Промах в журнале — без ключа: ни того, что спросили, ни настоящего.
 	journal := w.log.String()

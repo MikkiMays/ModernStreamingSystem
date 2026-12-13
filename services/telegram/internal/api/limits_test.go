@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp/webapptest"
 )
 
 func TestLimiterBurstThenRate(t *testing.T) {
@@ -178,6 +180,47 @@ func TestAskBudgetValues(t *testing.T) {
 	}
 	if ok, _ := b.Take(-998, now.Add(50*time.Millisecond)); ok {
 		t.Fatal("через 50 мс прошли два спроса, ждали один")
+	}
+}
+
+func TestHubAndMediaLimitValues(t *testing.T) {
+	// Пределы шага 5: опрос хаба — 120 за 10 минут на человека; спросы членства хабом — 20 на беседу в минуту (сверх
+	// общего бюджета getChatMember); спрос, на который Telegram не ответил о человеке, хаб повторяет раз в 5 минут;
+	// промахи картинок — 120 на адрес за 10 минут, своя корзина (Ruling 7).
+	a := newAPI(t, webapptest.Token, false)
+	if a.mediaMisses == a.strangers {
+		t.Fatal("промахи картинок делят корзину с отказами без опознания")
+	}
+	for _, c := range []struct {
+		name   string
+		l      *limiter
+		count  int
+		window time.Duration
+	}{
+		{"опросы хаба", a.hubs, 120, 10 * time.Minute},
+		{"спросы членства хабом", a.hubAsks, 20, time.Minute},
+		{"повтор спроса хабом", a.hubRetries, 1, 5 * time.Minute},
+		{"промахи картинок", a.mediaMisses, 120, 10 * time.Minute},
+	} {
+		for i := range c.count {
+			if ok, _, _ := c.l.take("k", now); !ok {
+				t.Fatalf("%s: запрос %d отвергнут", c.name, i+1)
+			}
+		}
+		every := c.window / time.Duration(c.count)
+		if ok, wait, _ := c.l.take("k", now); ok || wait != every {
+			t.Fatalf("%s: запрос %d: ok %v, ждать %s; ждали отказ и %s", c.name, c.count+1, ok, wait, every)
+		}
+		if ok, _, _ := c.l.take("k", now.Add(every)); !ok {
+			t.Fatalf("%s: через %s — отказ", c.name, every)
+		}
+		if ok, _, _ := c.l.take("other", now); !ok {
+			t.Fatalf("%s: другой ключ отвергнут", c.name)
+		}
+	}
+	if hubsPerPerson != 120 || hubAsksPerChat != 20 || hubAsksPerRequest != 4 || hubTrust != 6*time.Hour ||
+		mediaMissesPerIP != 120 {
+		t.Fatal("пределы хаба и картинок разошлись с планом шага 5")
 	}
 }
 

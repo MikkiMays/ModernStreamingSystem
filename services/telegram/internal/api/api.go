@@ -1,7 +1,8 @@
 // Package api — API Mini App на сервере службы: `/api/v1/telegram/*`, куда шлюз ведёт браузер
 // (`infra/Caddyfile`, `@telegram_api`). Маршрутизатор проверяет то, что общее у всех ручек: готова ли служба
 // (TG_OFF), кто пришёл — initData Telegram или сессия службы — и адрес человека от шлюза; ответы по существу — у
-// обработчиков. Картинки (`media/<ключ>`, media.go) — без опознания: доступ к картинке — сам адрес с её ключом.
+// обработчиков (handlers.go; хаб — hub.go). Картинки (`media/<ключ>`, media.go) — без опознания: доступ к картинке —
+// сам адрес с её ключом.
 //
 // С шага 5 опознанный запрос ещё и не отозван: всё, что выдано человеку до его «Удалить мои данные» (сессия — по
 // времени выдачи, initData — по auth_date), не принимается ни одной ручкой — проверка стоит в обёртках, а не в
@@ -86,7 +87,7 @@ type Options struct {
 // сразу — дверь беседы поправит её событие (places.Service.settle сверяет дверь с привязкой), а дверь темы поставит
 // первый вход; встреча не переименовывается при открытии места. Pictures — картинки из Telegram (шаг 4а); nil —
 // картинок нет: в ответах avatar, picture и emoji null, ядру поле не идёт. Presence — кто сидит во встречах мест
-// (снимок ядра, шаг 5); nil — как ядро, что не ответило: вход друзей не записывает.
+// (снимок ядра, шаг 5); nil — как ядро, что не ответило: вход друзей не записывает, хаб отвечает без «Сейчас идут».
 type Backend struct {
 	Store    *store.Store
 	Core     *core.Client
@@ -117,13 +118,22 @@ type Pictures interface {
 // без опознания — адрес человека от шлюза, у IPv6 — его сеть /64 (без адреса — одна общая корзина). Пределы входа и
 // попыток создания — до чтения тела (SEC-004). Час созданий тратит только созданная встреча (L9): отказ ядра или базы
 // его не тратит, а попытки держит свой предел — иначе неудачи были бы бесплатным getChatMember мимо кэша.
+//
+// Шаг 5. Опрос хаба — раз в 15 с с каждого открытого Mini App: 120 за 10 минут — три устройства человека. Спросы
+// членства хабом — hub.go. Промахи картинок — своя корзина на адрес, а не корзина отказов без опознания: на экране
+// хаба картинок десятки, после «Удалить мои данные» промахи обычны, а за NAT оператора адрес общий — промахи не
+// должны запирать вход в Mini App. Цена — перебор ключей картинок получает 120 попыток вместо 30 (ключ — 128 бит:
+// перебор бессмыслен).
 const (
-	sessionsPerPerson    = 30 // сессий (app/session и app/place) на человека за 10 минут
-	entriesPerPerson     = 20 // входов на человека за 10 минут
-	createTriesPerPerson = 20 // попыток создать встречу на человека за 10 минут
-	createsPerPerson     = 5  // созданных встреч на человека в час
-	createsPerChat       = 10 // созданных встреч на беседу в час
-	strangersPerIP       = 30 // отказов без опознания (initData, сессия, служба не готова) на адрес за 10 минут
+	sessionsPerPerson    = 30  // сессий (app/session и app/place) на человека за 10 минут
+	entriesPerPerson     = 20  // входов на человека за 10 минут
+	createTriesPerPerson = 20  // попыток создать встречу на человека за 10 минут
+	createsPerPerson     = 5   // созданных встреч на человека в час
+	createsPerChat       = 10  // созданных встреч на беседу в час
+	strangersPerIP       = 30  // отказов без опознания (initData, сессия, служба не готова) на адрес за 10 минут
+	hubsPerPerson        = 120 // опросов хаба на человека за 10 минут
+	hubAsksPerChat       = 20  // спросов членства хабом на беседу в минуту
+	mediaMissesPerIP     = 120 // промахов картинок на адрес за 10 минут
 )
 
 // retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
@@ -137,6 +147,8 @@ type API struct {
 	sessionKey []byte
 	// revocation — ключ HMAC номера человека в учёте отзыва (revocationKey).
 	revocation []byte
+	// hubKey — ключ HMAC номеров друзей в ответе хаба (friendID).
+	hubKey []byte
 	// hub — открыт ли человеку хаб по настройкам (Options.Hub); nil — никому.
 	hub     func(userID int64) bool
 	now     func() time.Time
@@ -145,6 +157,11 @@ type API struct {
 	mux     *http.ServeMux
 
 	sessions, entries, createTries, creates, chatCreates, strangers *limiter
+	// Шаг 5: опросы хаба (человек), спросы членства хабом (беседа; пара «человек — беседа» — повтор спроса без ответа
+	// о человеке, hub.go) и промахи картинок (адрес).
+	hubs, hubAsks, hubRetries, mediaMisses *limiter
+	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
+	coreSilent atomic.Bool
 	// creating — создание встречи места идёт по одному на место.
 	creating keyLocks
 	// retryPause — пауза перед повтором к ядру (тесты — короче).
@@ -159,6 +176,7 @@ func New(o Options) *API {
 		gateway:    sha256.Sum256([]byte(o.InternalSecret.Reveal())),
 		sessionKey: keys.Derive(o.InternalSecret.Reveal(), keys.Session),
 		revocation: keys.Derive(o.InternalSecret.Reveal(), keys.Revocation),
+		hubKey:     keys.Derive(o.InternalSecret.Reveal(), keys.Hub),
 		hub:        o.Hub,
 		now:        o.Now,
 		log:        o.Log,
@@ -170,6 +188,10 @@ func New(o Options) *API {
 		creates:     newLimiter(createsPerPerson, time.Hour),
 		chatCreates: newLimiter(createsPerChat, time.Hour),
 		strangers:   newLimiter(strangersPerIP, 10*time.Minute),
+		hubs:        newLimiter(hubsPerPerson, 10*time.Minute),
+		hubAsks:     newLimiter(hubAsksPerChat, time.Minute),
+		hubRetries:  newLimiter(1, hubRetry),
+		mediaMisses: newLimiter(mediaMissesPerIP, 10*time.Minute),
 		retryPause:  retryPause,
 	}
 	if a.now == nil {
@@ -183,6 +205,8 @@ func New(o Options) *API {
 	a.mux.HandleFunc("POST "+Prefix+"app/place", a.withSession("place", a.reopen))
 	a.mux.HandleFunc("POST "+Prefix+"app/enter", a.withSession("enter", a.enter))
 	a.mux.HandleFunc("POST "+Prefix+"app/places/current/meeting", a.withSession("create", a.createMeeting))
+	// Хаб — hub.go.
+	a.mux.HandleFunc("GET "+Prefix+"app/hub", a.withSession("hub", a.hubView))
 	// Картинки — media.go: без опознания, `HEAD` — тем же маршрутом.
 	a.mux.HandleFunc("GET "+Prefix+"media/{key}", a.media)
 	return a
@@ -194,7 +218,7 @@ func (a *API) Attach(b *Backend) { a.backend.Store(b) }
 // ServeHTTP — маршруты API; чужой путь — 404, чужой метод — 405.
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, r) }
 
-// Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключей сессий и отзыва:
+// Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключей сессий, отзыва и хаба:
 // неэкспортированные поля fmt печатает отражением, мимо их методов.
 func (a *API) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "api.API(", Prefix, ")") }
 
