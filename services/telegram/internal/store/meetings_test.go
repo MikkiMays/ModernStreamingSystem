@@ -168,19 +168,19 @@ func TestDoorTitle(t *testing.T) {
 		t.Fatalf("дверь = %+v", p)
 	}
 	// Правка текста двери — только той двери, что правили: новая дверь не получает чужого текста.
-	if err := s.SetDoorText(ctx, place.ID, 41, true, "Старая"); err != nil {
+	if err := s.SetDoorText(ctx, place.ID, 41, true, "Старая", ""); err != nil {
 		t.Fatal(err)
 	}
 	if p, _, _ := s.PlaceByID(ctx, place.ID); p.DoorTitle != "Планёрка" || p.DoorHint {
 		t.Fatalf("правка чужой двери тронула эту: %+v", p)
 	}
-	if err := s.SetDoorText(ctx, place.ID, 42, true, ""); err != nil {
+	if err := s.SetDoorText(ctx, place.ID, 42, true, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if p, _, _ := s.PlaceByID(ctx, place.ID); p.DoorTitle != "" || !p.DoorHint || !p.DoorPinned {
 		t.Fatalf("после правки текста: %+v", p)
 	}
-	if err := s.SetDoorText(ctx, place.ID, 42, false, "Планёрка"); err != nil {
+	if err := s.SetDoorText(ctx, place.ID, 42, false, "Планёрка", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Потерянная дверь — без текста; ожившее место — тоже.

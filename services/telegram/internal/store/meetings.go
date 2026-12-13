@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,25 +20,72 @@ import (
 // IdentitySize — длина личности в байтах (ограничение таблицы people).
 const IdentitySize = 32
 
-// Способ привязки и причина снятия (bindings.method, bindings.revoke_reason).
+// Способ привязки (bindings.method).
 const (
 	// BoundCreated — админ создал встречу места в Mini App.
 	BoundCreated = "created"
-	// RevokedRoomGone — встречи в ядре больше нет (ядро ответило 404 на вход).
-	RevokedRoomGone = "room_gone"
+	// BoundCode — админ ввёл код привязки из Cord в Mini App (шаг 4б).
+	BoundCode = "code"
+	// BoundQR — сканер Mini App прочёл QR кода привязки.
+	BoundQR = "qr"
+	// BoundCamera — камера телефона прочла QR, Telegram открыл Mini App и попросил выбрать беседу (requestChat).
+	BoundCamera = "camera"
+	// BoundStartgroup — ссылка `startgroup` с кодом: Telegram добавил бота в беседу и прислал в ней `/start` с кодом.
+	BoundStartgroup = "startgroup"
 )
 
-// ErrBound — у места уже есть действующая привязка: вторая — отказ базы, а не тихая замена.
-var ErrBound = errors.New("привязка: у места уже есть встреча")
+// Причина снятия привязки (bindings.revoke_reason).
+const (
+	// RevokedRoomGone — встречи в ядре больше нет (ядро ответило 404 на вход).
+	RevokedRoomGone = "room_gone"
+	// RevokedAdmin — админ беседы отвязал встречу в Mini App.
+	RevokedAdmin = "admin"
+	// RevokedOwner — создатель встречи отвязал её в Cord (пропуском комнаты).
+	RevokedOwner = "owner"
+	// RevokedReplaced — админ сменил встречу места: прежнюю сняли ради новой.
+	RevokedReplaced = "replaced"
+	// RevokedBotRemoved — бота удалили из беседы места.
+	RevokedBotRemoved = "bot_removed"
+	// RevokedPlaceGone — место ушло при живой беседе: тему удалили, форум выключили.
+	RevokedPlaceGone = "place_gone"
+	// RevokedCoreFailed — ядро не приняло флаги встречи беседы сразу после привязки: привязка снята, а не оставлена
+	// наполовину.
+	RevokedCoreFailed = "core_failed"
+)
 
-// Binding — привязка места к встрече ядра: номер (ID), место, встреча и её название, способ, кто привязал.
+// revokeReasons — причины снятия, которые принимает Unbind.
+var revokeReasons = map[string]bool{RevokedRoomGone: true, RevokedAdmin: true, RevokedOwner: true,
+	RevokedReplaced: true, RevokedBotRemoved: true, RevokedPlaceGone: true, RevokedCoreFailed: true}
+
+var (
+	// ErrBound — у места уже есть действующая привязка: вторая — отказ базы, а не тихая замена.
+	ErrBound = errors.New("привязка: у места уже есть встреча")
+	// ErrRoomBound — встреча уже привязана к другому месту: одна встреча — одно место (шаг 4б), второе — отказ базы.
+	ErrRoomBound = errors.New("привязка: встреча уже у другого места")
+)
+
+// Binding — привязка места к встрече ядра: номер (ID), место, встреча и её название, прежнее название (PriorTitle:
+// каким встреча звалась в ядре до привязки кодом — его ей вернёт отвязка; пусто у встречи, созданной местом), способ,
+// кто привязал и когда (BoundAt — часы базы).
 type Binding struct {
-	ID      int64
-	PlaceID string
-	RoomID  string
-	Title   string
-	Method  string
-	BoundBy int64
+	ID         int64
+	PlaceID    string
+	RoomID     string
+	Title      string
+	PriorTitle string
+	Method     string
+	BoundBy    int64
+	BoundAt    time.Time
+}
+
+// bindingColumns — столбцы привязки (таблица — под именем b) в порядке scanBinding.
+const bindingColumns = "b.id, b.place_id, b.room_id, b.title, b.prior_title, b.method, b.bound_by, b.bound_at"
+
+// scanBinding читает привязку из строки с bindingColumns.
+func scanBinding(row pgx.Row) (Binding, error) {
+	var b Binding
+	err := row.Scan(&b.ID, &b.PlaceID, &b.RoomID, &b.Title, &b.PriorTitle, &b.Method, &b.BoundBy, &b.BoundAt)
+	return b, err
 }
 
 // IdentityHash — хэш личности: hex SHA-256 строки `identity:` + base64url личности без `=`. Тем же правилом ядро
@@ -152,11 +200,8 @@ func (s *Store) Identity(ctx context.Context, userID int64) (Person, []byte, boo
 
 // ActiveBinding — действующая привязка места; false — встречи у места нет.
 func (s *Store) ActiveBinding(ctx context.Context, placeID string) (Binding, bool, error) {
-	var b Binding
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, place_id, room_id, title, method, bound_by FROM bindings
-		WHERE place_id = $1 AND revoked_at IS NULL`, placeID).
-		Scan(&b.ID, &b.PlaceID, &b.RoomID, &b.Title, &b.Method, &b.BoundBy)
+	b, err := scanBinding(s.pool.QueryRow(ctx,
+		"SELECT "+bindingColumns+" FROM bindings AS b WHERE b.place_id = $1 AND b.revoked_at IS NULL", placeID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Binding{}, false, nil
 	}
@@ -166,21 +211,46 @@ func (s *Store) ActiveBinding(ctx context.Context, placeID string) (Binding, boo
 	return b, true, nil
 }
 
-// Bind заводит действующую привязку b (ID — из базы, время — её). У места уже есть встреча — ErrBound; без названия
-// привязка не заводится: его показывают дверь и Mini App.
+// Bind заводит действующую привязку b (ID и время — из базы). У места уже есть встреча — ErrBound, встреча уже у
+// другого места — ErrRoomBound; без названия привязка не заводится: его показывают дверь и Mini App.
 func (s *Store) Bind(ctx context.Context, b Binding) (Binding, error) {
-	if b.Title == "" {
-		return Binding{}, errors.New("привязка: без названия встречи")
-	}
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO bindings (place_id, room_id, title, method, bound_by) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		b.PlaceID, b.RoomID, b.Title, b.Method, b.BoundBy).Scan(&b.ID)
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "bindings_active_place" {
-		return Binding{}, ErrBound
+	b, err := insertBinding(ctx, s.pool, b)
+	if errors.Is(err, ErrBound) || errors.Is(err, ErrRoomBound) {
+		return Binding{}, err
 	}
 	if err != nil {
 		return Binding{}, fmt.Errorf("привязка: %w", err)
+	}
+	return b, nil
+}
+
+// rowQuerier — пул или транзакция: где выполнить запрос одной строки.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// insertBinding заводит привязку b в q и возвращает её с номером и временем из базы. Отказы базы — словами учёта:
+// место занято — ErrBound, встреча у другого места — ErrRoomBound (как есть, без обёртки). Внутри транзакции отказ
+// её обрывает: вызывающий возвращает его, и транзакция откатывается.
+func insertBinding(ctx context.Context, q rowQuerier, b Binding) (Binding, error) {
+	if b.Title == "" {
+		return Binding{}, errors.New("без названия встречи")
+	}
+	err := q.QueryRow(ctx, `
+		INSERT INTO bindings (place_id, room_id, title, prior_title, method, bound_by) VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, bound_at`,
+		b.PlaceID, b.RoomID, b.Title, b.PriorTitle, b.Method, b.BoundBy).Scan(&b.ID, &b.BoundAt)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" {
+		switch pg.ConstraintName {
+		case "bindings_active_place":
+			return Binding{}, ErrBound
+		case "bindings_one_place":
+			return Binding{}, ErrRoomBound
+		}
+	}
+	if err != nil {
+		return Binding{}, err
 	}
 	return b, nil
 }

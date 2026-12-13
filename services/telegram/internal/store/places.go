@@ -35,21 +35,24 @@ type Chat struct {
 // DoorMessageID 0 — двери нет; DoorHint — в тексте двери подсказка о праве закрепа; DoorLost — дверь потеряна
 // (Telegram ответил, что её сообщения нет: удалили в беседе), и служба сама новую не ставит; Gone — место ушедшее.
 // DoorTitle — какую встречу называет текст двери (пусто — без встречи); Meeting — название встречи действующей
-// привязки места (пусто — встречи нет). Разошлись — дверь пора поправить.
+// привязки места (пусто — встречи нет). Разошлись — дверь пора поправить. DoorTopic — какое имя темы называет текст
+// двери без встречи (пусто — дверь беседы, дверь со встречей или двери нет): тему переименовали — дверь тоже пора
+// поправить (Ruling 22 шага 4а).
 type Place struct {
 	ID                                   string
 	ChatID, ThreadID                     int64
 	DoorMessageID                        int64
 	DoorPinned, DoorHint, DoorLost, Gone bool
-	DoorTitle, Meeting                   string
+	DoorTitle, DoorTopic, Meeting        string
 }
 
 // Door — дверь места для SetDoor: номер сообщения (0 — двери нет), закреплена ли, есть ли в тексте подсказка о праве
-// закрепа (дверь ставили, когда боту нельзя было закреплять), какую встречу называет текст (пусто — без встречи).
+// закрепа (дверь ставили, когда боту нельзя было закреплять), какую встречу называет текст (пусто — без встречи) и
+// какое имя темы (Topic; пусто — текст беседы или встречи).
 type Door struct {
 	MessageID    int64
 	Pinned, Hint bool
-	Title        string
+	Title, Topic string
 }
 
 // Topic — тема форума. IconCustomEmojiID пусто — без своего эмодзи; Name пусто — имя ещё не известно.
@@ -290,14 +293,14 @@ func (s *Store) MigrateChat(ctx context.Context, from, to int64) error {
 // placeColumns — столбцы места в порядке scanPlace; встреча — название действующей привязки (поиск по частичному
 // уникальному индексу bindings_active_place).
 const placeColumns = "id, chat_id, thread_id, coalesce(door_message_id, 0), door_pinned, door_hint, door_lost, " +
-	"gone_at IS NOT NULL, door_title, coalesce((SELECT b.title FROM bindings AS b WHERE b.place_id = places.id " +
-	"AND b.revoked_at IS NULL), '')"
+	"gone_at IS NOT NULL, door_title, door_topic, coalesce((SELECT b.title FROM bindings AS b " +
+	"WHERE b.place_id = places.id AND b.revoked_at IS NULL), '')"
 
 // scanPlace читает место из строки с placeColumns.
 func scanPlace(row pgx.Row) (Place, error) {
 	var p Place
 	err := row.Scan(&p.ID, &p.ChatID, &p.ThreadID, &p.DoorMessageID, &p.DoorPinned, &p.DoorHint, &p.DoorLost,
-		&p.Gone, &p.DoorTitle, &p.Meeting)
+		&p.Gone, &p.DoorTitle, &p.DoorTopic, &p.Meeting)
 	return p, err
 }
 
@@ -333,7 +336,8 @@ func (s *Store) EnsurePlace(ctx context.Context, chatID, threadID int64) (Place,
 			door_pinned = places.door_pinned AND places.gone_at IS NULL,
 			door_hint = places.door_hint AND places.gone_at IS NULL,
 			door_lost = places.door_lost AND places.gone_at IS NULL,
-			door_title = CASE WHEN places.gone_at IS NULL THEN places.door_title ELSE '' END
+			door_title = CASE WHEN places.gone_at IS NULL THEN places.door_title ELSE '' END,
+			door_topic = CASE WHEN places.gone_at IS NULL THEN places.door_topic ELSE '' END
 		RETURNING `+placeColumns, id, chatID, threadID))
 	if err != nil {
 		return Place{}, false, fmt.Errorf("место: %w", err)
@@ -384,15 +388,19 @@ func (s *Store) BoundPlaces(ctx context.Context, chatID int64) ([]Place, error) 
 	return bound, nil
 }
 
-// SetDoor записывает дверь места целиком: номер сообщения (0 — двери нет), закреп, подсказку, встречу в тексте.
-// Отметку потерянной двери снимает: новая дверь (или забытая при переезде) — уже не та, что удалили. Места нет —
-// ошибка; закреп, подсказка или встреча без двери — тоже (ограничения таблицы).
+// SetDoor записывает дверь места целиком: номер сообщения (0 — двери нет), закреп, подсказку, встречу и имя темы в
+// тексте. Отметку потерянной двери снимает: новая дверь (или забытая при переезде) — уже не та, что удалили. Места
+// нет — ошибка; закреп, подсказка или встреча без двери — тоже (ограничения таблицы); имя темы без двери — тоже
+// ошибка (у таблицы этого ограничения нет: его не знает служба до шага 4б).
 func (s *Store) SetDoor(ctx context.Context, placeID string, door Door) error {
+	if door.Topic != "" && door.MessageID == 0 {
+		return errors.New("дверь места: имя темы без двери")
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE places SET door_message_id = nullif($2::bigint, 0), door_pinned = $3, door_hint = $4, door_lost = false,
-			door_title = $5
+			door_title = $5, door_topic = $6
 		WHERE id = $1`,
-		placeID, door.MessageID, door.Pinned, door.Hint, door.Title)
+		placeID, door.MessageID, door.Pinned, door.Hint, door.Title, door.Topic)
 	if err != nil {
 		return fmt.Errorf("дверь места: %w", err)
 	}
@@ -409,7 +417,7 @@ func (s *Store) SetDoor(ctx context.Context, placeID string, door Door) error {
 func (s *Store) MarkDoorLost(ctx context.Context, placeID string, messageID int64) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE places SET door_message_id = NULL, door_pinned = false, door_hint = false, door_lost = true,
-			door_title = ''
+			door_title = '', door_topic = ''
 		WHERE id = $1 AND door_message_id = $2`,
 		placeID, messageID)
 	if err != nil {
@@ -418,13 +426,14 @@ func (s *Store) MarkDoorLost(ctx context.Context, placeID string, messageID int6
 	return nil
 }
 
-// SetDoorText записывает, что теперь в тексте двери messageID места: подсказка о праве закрепа (hint) и встреча
-// (title; пусто — без встречи). Закреп не трогается. Дверь места уже другая (поставлена заново, потеряна) — ничего:
-// правили не её.
-func (s *Store) SetDoorText(ctx context.Context, placeID string, messageID int64, hint bool, title string) error {
+// SetDoorText записывает, что теперь в тексте двери messageID места: подсказка о праве закрепа (hint), встреча
+// (title; пусто — без встречи) и имя темы (topic; пусто — текст беседы или встречи). Закреп не трогается. Дверь места
+// уже другая (поставлена заново, потеряна) — ничего: правили не её.
+func (s *Store) SetDoorText(ctx context.Context, placeID string, messageID int64, hint bool, title,
+	topic string) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE places SET door_hint = $3, door_title = $4 WHERE id = $1 AND door_message_id = $2`,
-		placeID, messageID, hint, title)
+		UPDATE places SET door_hint = $3, door_title = $4, door_topic = $5 WHERE id = $1 AND door_message_id = $2`,
+		placeID, messageID, hint, title, topic)
 	if err != nil {
 		return fmt.Errorf("текст двери: %w", err)
 	}

@@ -67,8 +67,11 @@ func TestBindingOneActivePerPlace(t *testing.T) {
 	if code := bind(first.ID, "room-2"); code != uniqueViolation {
 		t.Fatalf("вторая действующая привязка места: код %q, ждали %s", code, uniqueViolation)
 	}
-	// Та же встреча в другом месте (тема того же форума) — можно.
-	if code := bind(second.ID, "room-1"); code != "" {
+	// Одна встреча — одно место (шаг 4б, 0010): та же встреча в другом месте (тема того же форума) — отказ базы.
+	if code := bind(second.ID, "room-1"); code != uniqueViolation {
+		t.Fatalf("та же встреча во втором месте: код %q, ждали %s", code, uniqueViolation)
+	}
+	if code := bind(second.ID, "room-5"); code != "" {
 		t.Fatalf("привязка другого места: %s", code)
 	}
 	// Снятая привязка остаётся историей и место не держит.

@@ -225,6 +225,7 @@ func TestPinDropsHint(t *testing.T) {
 	}
 	tg.take()
 	tg.wantHint(place.ID, true)
+	tg.wantDoorTopic(place.ID, topicName)
 
 	promoted := member
 	promoted.BotStatus, promoted.CanPin = "administrator", true
@@ -237,6 +238,7 @@ func TestPinDropsHint(t *testing.T) {
 	}
 	tg.wantDoor(place.ID, doorID, true)
 	tg.wantHint(place.ID, false)
+	tg.wantDoorTopic(place.ID, topicName)
 
 	// Второй раз — ни правки, ни закрепа.
 	if err := tg.service.pinDoor(t.Context(), promoted, tg.reload(place.ID)); err != nil {
@@ -371,6 +373,8 @@ func TestTopicDoorInItsTopic(t *testing.T) {
 	}
 	tg.wantDoor(topic.ID, doorID, true)
 	tg.wantDoor(nameless.ID, doorID+1, true)
+	tg.wantDoorTopic(topic.ID, topicName)
+	tg.wantDoorTopic(nameless.ID, "")
 }
 
 func TestDoorRefusedIsNotRecorded(t *testing.T) {

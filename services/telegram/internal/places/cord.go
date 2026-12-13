@@ -73,7 +73,7 @@ func (s *Service) Cord(ctx context.Context, m *botapi.Message) error {
 	} else if language, err = s.language(ctx, chat.AddedBy); err != nil {
 		return err
 	}
-	text, markup, err := s.door(ctx, place, language, true)
+	text, _, markup, err := s.door(ctx, place, language, true)
 	if err != nil {
 		return err
 	}

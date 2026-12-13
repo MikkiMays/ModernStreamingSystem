@@ -17,6 +17,8 @@ const (
 	meetingRU = "Встреча «Планёрка». Кнопка ниже открывает её прямо в Telegram, на весь экран."
 	meetingEN = "Meeting “Планёрка”. The button below opens it right in Telegram, full screen."
 	roomID    = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	// otherRoomID — встреча второго места теста: одна встреча — одно место (шаг 4б).
+	otherRoomID = "1f8fad5b-d9cb-469f-a165-70867728950e"
 )
 
 func TestMeetingDoorTextsExact(t *testing.T) {
@@ -92,10 +94,16 @@ func (tg *telegram) bind(placeID string) {
 	tg.bindAs(placeID, "Планёрка")
 }
 
-// bindAs — встреча с названием title привязана к месту.
+// bindAs — встреча roomID с названием title привязана к месту.
 func (tg *telegram) bindAs(placeID, title string) {
 	tg.t.Helper()
-	_, err := tg.st.Bind(tg.t.Context(), store.Binding{PlaceID: placeID, RoomID: roomID, Title: title,
+	tg.bindRoom(placeID, roomID, title)
+}
+
+// bindRoom — встреча room с названием title привязана к месту.
+func (tg *telegram) bindRoom(placeID, room, title string) {
+	tg.t.Helper()
+	_, err := tg.st.Bind(tg.t.Context(), store.Binding{PlaceID: placeID, RoomID: room, Title: title,
 		Method: store.BoundCreated, BoundBy: 1001})
 	if err != nil {
 		tg.t.Fatalf("Bind: %v", err)
@@ -108,6 +116,56 @@ func (tg *telegram) wantDoorTitle(placeID, title string) {
 	if got := tg.reload(placeID).DoorTitle; got != title {
 		tg.t.Fatalf("дверь называет встречу %q, ждали %q", got, title)
 	}
+}
+
+// wantDoorTopic — дверь места в учёте называет тему name (пусто — текст беседы или встречи).
+func (tg *telegram) wantDoorTopic(placeID, name string) {
+	tg.t.Helper()
+	if got := tg.reload(placeID).DoorTopic; got != name {
+		tg.t.Fatalf("дверь называет тему %q, ждали %q", got, name)
+	}
+}
+
+func TestDoorRemembersTopicName(t *testing.T) {
+	// Ruling 22 шага 4а (Ruling 3 шага 4б): учёт помнит, какое имя темы назвал текст двери без встречи, — по нему
+	// дверь поправят, когда тему переименуют. Дверь со встречей и дверь беседы темы не называют.
+	tg := newTelegram(t)
+	chat := tg.chat(groupID, "administrator", true)
+	chat.IsForum = true
+	if err := tg.st.UpsertChat(t.Context(), chat); err != nil {
+		t.Fatal(err)
+	}
+	tg.topic(groupID, 7, topicName)
+	topic := tg.place(groupID, 7)
+	general := tg.place(groupID, 0)
+	for _, place := range []store.Place{topic, general} {
+		if err := tg.service.postDoor(t.Context(), chat, place, "ru"); err != nil {
+			t.Fatalf("postDoor: %v", err)
+		}
+	}
+	tg.take()
+	tg.wantDoorTopic(topic.ID, topicName)
+	tg.wantDoorTopic(general.ID, "")
+
+	// Встреча в теме — дверь называет её, а не тему (retext).
+	tg.bindAs(topic.ID, "Планёрка")
+	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	tg.take()
+	tg.wantDoorTitle(topic.ID, "Планёрка")
+	tg.wantDoorTopic(topic.ID, "")
+
+	// Встречи больше нет — снова имя темы.
+	if _, err := tg.st.RevokeBinding(t.Context(), topic.ID, roomID, store.RevokedRoomGone); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.service.Refresh(t.Context(), topic.ID); err != nil {
+		t.Fatalf("Refresh после снятия: %v", err)
+	}
+	tg.take()
+	tg.wantDoorTitle(topic.ID, "")
+	tg.wantDoorTopic(topic.ID, topicName)
 }
 
 func TestRefreshNamesTheMeeting(t *testing.T) {
@@ -243,7 +301,7 @@ func TestRefreshLeavesLostAndMissingDoors(t *testing.T) {
 	tg.bind(place.ID)
 	tg.chat(groupID-1, "administrator", true)
 	doorless := tg.place(groupID-1, 0)
-	tg.bind(doorless.ID)
+	tg.bindRoom(doorless.ID, otherRoomID, "Планёрка")
 	bare := tg.place(groupID, 7)
 	lost := tg.place(groupID, 9)
 	if err := tg.st.SetDoor(t.Context(), lost.ID, store.Door{MessageID: 500}); err != nil {
@@ -252,7 +310,7 @@ func TestRefreshLeavesLostAndMissingDoors(t *testing.T) {
 	if err := tg.st.MarkDoorLost(t.Context(), lost.ID, 500); err != nil {
 		t.Fatal(err)
 	}
-	tg.bind(lost.ID)
+	tg.bindRoom(lost.ID, "2f8fad5b-d9cb-469f-a165-70867728950e", "Планёрка")
 	for what, id := range map[string]string{"места беседы без двери (его ведёт settle)": doorless.ID,
 		"темы без встречи": bare.ID, "темы с потерянной дверью": lost.ID, "неизвестного места": "pZZZZZZZZZZZZZZZZZZZZZZ"} {
 		if err := tg.service.Refresh(t.Context(), id); err != nil {
@@ -346,9 +404,9 @@ func TestCordAnswerNamesTheMeeting(t *testing.T) {
 	tg.chat(groupID, "administrator", true)
 	place := tg.place(groupID, 0)
 	tg.bind(place.ID)
-	text, _, err := tg.service.door(t.Context(), tg.reload(place.ID), "ru", true)
-	if err != nil || text != meetingRU {
-		t.Fatalf("текст двери %q, %v; ждали %q", text, err, meetingRU)
+	text, topic, _, err := tg.service.door(t.Context(), tg.reload(place.ID), "ru", true)
+	if err != nil || text != meetingRU || topic != "" {
+		t.Fatalf("текст двери %q, тема %q, %v; ждали %q без темы", text, topic, err, meetingRU)
 	}
 }
 
@@ -478,7 +536,7 @@ func TestTopicDoorDoesNotWaitForOtherPlaces(t *testing.T) {
 	_, slow := tg.topicWithMeeting("ru")
 	tg.topic(groupID, 78, "Кино")
 	quick := tg.place(groupID, 78)
-	tg.bindAs(quick.ID, "Кино")
+	tg.bindRoom(quick.ID, otherRoomID, "Кино")
 	arrived, release := tg.holdSends(77, nil)
 
 	slowDone := tg.refreshing(t.Context(), slow.ID)

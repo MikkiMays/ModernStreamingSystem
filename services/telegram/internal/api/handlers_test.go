@@ -2376,8 +2376,9 @@ func TestEnterTopicWithoutDoorRefreshes(t *testing.T) {
 	if err := w.st.MarkDoorLost(t.Context(), lost.ID, 500); err != nil {
 		t.Fatal(err)
 	}
-	w.bind(lost.ID)
-	w.bind(w.place.ID)
+	// Одна встреча — одно место (шаг 4б): у каждого места своя встреча.
+	w.bindAs(lost.ID, otherRoom, w.titleOf(lost.ID))
+	w.bindAs(w.place.ID, "26fd2706-8baf-433b-82eb-8c7fada847da", w.titleOf(w.place.ID))
 	if err := w.st.SetDoor(t.Context(), w.place.ID, store.Door{}); err != nil {
 		t.Fatal(err)
 	}
