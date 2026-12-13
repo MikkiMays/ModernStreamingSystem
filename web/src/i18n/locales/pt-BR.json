@@ -3533,6 +3533,7 @@
     "GARTIC_TEXT": "Digite um texto",
     "GARTIC_WORD": "Escolha uma palavra da lista",
     "HISTORY_EXPIRED": "O histórico da reunião foi excluído",
+    "HOST_UNAVAILABLE": "Entrar como anfitrião pelo Telegram só é possível em uma reunião do Cord ligada a uma conversa",
     "IDENTITY_UNKNOWN": "Você ainda não é participante desta reunião",
     "INSIGHT_NOT_FOUND": "Esse relatório de análise não existe",
     "INSIGHT_REQUEST": "Não foi possível gerar o relatório: verifique o período e as opções",

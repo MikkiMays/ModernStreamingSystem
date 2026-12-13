@@ -3533,6 +3533,7 @@
     "GARTIC_TEXT": "Inserisci un testo",
     "GARTIC_WORD": "Scegli una parola dall'elenco",
     "HISTORY_EXPIRED": "La cronologia della riunione è stata eliminata",
+    "HOST_UNAVAILABLE": "Entrare come host da Telegram è possibile solo in una riunione Cord collegata a una chat",
     "IDENTITY_UNKNOWN": "Non sei ancora un partecipante di questa riunione",
     "INSIGHT_NOT_FOUND": "Questo report di analisi non esiste",
     "INSIGHT_REQUEST": "Impossibile generare il report: controlla il periodo e le opzioni",

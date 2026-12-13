@@ -117,6 +117,32 @@ public class TelegramController {
     }
   }
 
+  /**
+   * Вопрос службы о встрече пропуском комнаты (шаг 4б): {@code credential} — пропуск, который
+   * человек предъявил панели «Подключить Telegram»; {@code identity} — личность привязавшего, если
+   * служба её знает: ответ скажет, входит ли она организатором. Тем же телом приходит и обратное
+   * «Это я» — ему личность не нужна.
+   */
+  public record OwnerAsk(
+      @NotBlank @Size(max = 512) String credential, @Pattern(regexp = IDENTITY) String identity) {
+    /** Без пропуска и личности: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "OwnerAsk[]";
+    }
+  }
+
+  /** «Это я» (шаг 4б): пропуск комнаты создателя и личность привязавшего — обе обязательны. */
+  public record HostLink(
+      @NotBlank @Size(max = 512) String credential,
+      @NotNull @Pattern(regexp = IDENTITY) String identity) {
+    /** Без пропуска и личности: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "HostLink[]";
+    }
+  }
+
   private final RoomService rooms;
   private final Entries entries;
   private final ClientAddress address;
@@ -228,6 +254,44 @@ public class TelegramController {
   @PostMapping("/identities/forget")
   public ResponseEntity<Void> forgetIdentity(@Valid @RequestBody IdentityForget request) {
     rooms.forgetIdentity(identityHash(request.identity()));
+    return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * Кто спрашивает о встрече — её создатель во встрече? (шаг 4б). Служба зовёт дверь перед кодом
+   * привязки и для панели «Подключить Telegram»: пропуск комнаты — от браузера человека, а решение
+   * — ядра (право {@code telegram.link}). Ответ — {@link Contracts.PlaceOwner}; отказы — как у
+   * настроек встречи; встречу дверь не меняет.
+   */
+  @PostMapping("/rooms/{roomId}/owner")
+  public Contracts.PlaceOwner roomOwner(
+      @PathVariable UUID roomId, @Valid @RequestBody OwnerAsk ask) {
+    return rooms.telegramOwner(
+        roomId.toString(),
+        ask.credential(),
+        ask.identity() == null ? null : identityHash(ask.identity()));
+  }
+
+  /**
+   * «Это я» (шаг 4б, Р10): создатель встречи Cord, привязанной к беседе, связывает с собой личность
+   * привязавшего — дальше дверь беседы этой личностью возвращает его организатором. У встречи без
+   * места и у созданной личностью — {@code 409 HOST_UNAVAILABLE}.
+   */
+  @PostMapping("/rooms/{roomId}/host")
+  public ResponseEntity<Void> hostByIdentity(
+      @PathVariable UUID roomId, @Valid @RequestBody HostLink link) {
+    rooms.telegramHost(roomId.toString(), link.credential(), identityHash(link.identity()));
+    return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * Обратное «Это я»: из Telegram организатором больше не входят. Тело — как у {@link #roomOwner}
+   * (личность не нужна); снимать нечего — тоже {@code 204}.
+   */
+  @PostMapping("/rooms/{roomId}/unhost")
+  public ResponseEntity<Void> unhostIdentity(
+      @PathVariable UUID roomId, @Valid @RequestBody OwnerAsk ask) {
+    rooms.telegramUnhost(roomId.toString(), ask.credential());
     return ResponseEntity.noContent().build();
   }
 

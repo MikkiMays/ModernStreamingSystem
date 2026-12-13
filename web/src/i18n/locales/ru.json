@@ -3612,6 +3612,7 @@
     "GARTIC_TEXT": "Введите текст",
     "GARTIC_WORD": "Выберите слово из списка",
     "HISTORY_EXPIRED": "История встречи удалена",
+    "HOST_UNAVAILABLE": "Вход организатором из Telegram есть только у встречи Cord, привязанной к беседе",
     "IDENTITY_UNKNOWN": "Вы ещё не участник этой встречи",
     "INSIGHT_NOT_FOUND": "…",
     "INSIGHT_REQUEST": "…",

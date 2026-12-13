@@ -3463,6 +3463,7 @@
     "GARTIC_TEXT": "请输入文字",
     "GARTIC_WORD": "请从列表中选择一个词",
     "HISTORY_EXPIRED": "会议记录已删除",
+    "HOST_UNAVAILABLE": "只有与群聊关联的 Cord 会议才能从 Telegram 以主持人身份加入",
     "IDENTITY_UNKNOWN": "你还不是此会议的参与者",
     "INSIGHT_NOT_FOUND": "没有这份分析报告",
     "INSIGHT_REQUEST": "无法生成报告：请检查时间范围和选项",

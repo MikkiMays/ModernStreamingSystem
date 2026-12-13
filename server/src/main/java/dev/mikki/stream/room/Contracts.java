@@ -123,6 +123,20 @@ public final class Contracts {
       String roomId, String state, int people, List<String> seated, List<String> joining) {}
 
   /**
+   * Встреча глазами её создателя — ответ службе Telegram ({@code POST
+   * /internal/telegram/rooms/{id}/owner}, шаг 4б): пропуск, с которым спросили, — создателя, и он
+   * во встрече. По этому ответу служба выдаёт код привязки и показывает панель «Подключить
+   * Telegram».
+   *
+   * <p>{@code title} — как встречу зовут сейчас; {@code placeLocked} — закрыта местом (привязана к
+   * беседе); {@code placeFounded} — создана личностью Telegram (у такой «Это я» нет: её создатель и
+   * так входит из беседы); {@code hosted} — названная в запросе личность связана с создателем и
+   * входит из Telegram организатором («Это я»), без личности в запросе — {@code false}.
+   */
+  public record PlaceOwner(
+      String title, boolean placeLocked, boolean placeFounded, boolean hosted) {}
+
+  /**
    * Что ведущий может поменять во встрече, которая уже идёт.
    *
    * <p>Название и режим входа записывались ровно один раз, при создании, и поменять их потом было

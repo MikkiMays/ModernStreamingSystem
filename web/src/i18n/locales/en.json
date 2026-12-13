@@ -3498,6 +3498,7 @@
     "GARTIC_TEXT": "Enter some text",
     "GARTIC_WORD": "Choose a word from the list",
     "HISTORY_EXPIRED": "The meeting history has been deleted",
+    "HOST_UNAVAILABLE": "Joining as host from Telegram is only available for a Cord meeting linked to a chat",
     "IDENTITY_UNKNOWN": "You aren't a participant of this meeting yet",
     "INSIGHT_NOT_FOUND": "No such analytics report",
     "INSIGHT_REQUEST": "The report cannot be built: check the period and options",

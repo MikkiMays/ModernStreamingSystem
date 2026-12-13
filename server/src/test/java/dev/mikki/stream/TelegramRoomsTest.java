@@ -34,6 +34,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -2336,8 +2337,8 @@ class TelegramRoomsTest {
   /**
    * «Удалить мои данные» (Review Focus 3): личность сидит во встрече А и раньше была в Б. Ядро её
    * забывает — из А человек выходит, как по «Выйти» (остальные узнают сразу), его картинки и хэша в
-   * записях встреч больше нет, строк «встреча + личность» — тоже. Прежний пропуск встречу беседы не
-   * читает; второй участник не задет.
+   * записях встреч больше нет, строк «встреча + личность» — тоже. Прежний пропуск мёртв (шаг 4б):
+   * не читает и не возвращает — {@code 403 FORBIDDEN}, как чужой; второй участник не задет.
    */
   @Test
   void forgetIdentityLeavesMeetingsAndUnlinks() throws Exception {
@@ -2376,7 +2377,7 @@ class TelegramRoomsTest {
     assertThat(stored(a.roomId())).doesNotContain(hash);
     assertThat(stored(b.roomId())).doesNotContain(hash);
     assertThat(linkedRows(hash)).isZero();
-    refused(() -> rooms.snapshot(a.roomId(), mine.credential()), 403, "TELEGRAM_ONLY");
+    refused(() -> rooms.snapshot(a.roomId(), mine.credential()), 403, "FORBIDDEN");
 
     // Остальные во встрече узнают о выходе сразу: событие в ленте и объявление сокетам.
     assertThat(rooms.read(a.roomId()).sequence).isGreaterThan(sequence);
@@ -2483,8 +2484,8 @@ class TelegramRoomsTest {
 
   /**
    * Итог завершённой встречи беседы читают те, кто сидел в ней при закрытии. Забытая личность
-   * больше не из них: её прежний пропуск получает тот же отказ, что у любого вышедшего; остальные
-   * сидевшие читают итог, как раньше.
+   * больше не из них — её нет в списке сидевших, а прежний пропуск мёртв (шаг 4б): {@code 403
+   * FORBIDDEN}, как чужой. Остальные сидевшие читают итог, как раньше.
    */
   @Test
   void forgottenIdentityDoesNotReadClosedMeeting() throws Exception {
@@ -2498,7 +2499,7 @@ class TelegramRoomsTest {
 
     rooms.forgetIdentity(hashOf(me));
 
-    refused(() -> rooms.snapshot(id, mine.credential()), 403, "TELEGRAM_ONLY");
+    refused(() -> rooms.snapshot(id, mine.credential()), 403, "FORBIDDEN");
     assertThat(rooms.snapshot(id, created.credential()).closedAt()).isNotNull();
     assertThat(storedTree(id).path("closedWith"))
         .extracting(JsonNode::asText)
@@ -2540,5 +2541,567 @@ class TelegramRoomsTest {
   void forgetRequestHidesIdentity() {
     var me = identity();
     assertThat(new TelegramController.IdentityForget(me).toString()).doesNotContain(me);
+  }
+
+  // Шаг 4б: право создателя для службы, флаги привязки, «Это я» -------------------------------
+
+  static final String HOST_UNAVAILABLE_TEXT =
+      "Вход организатором из Telegram есть только у встречи Cord, привязанной к беседе";
+
+  /** Служба спрашивает о встрече пропуском комнаты: кто предъявил — её создатель на связи? */
+  ResultActions owner(String roomId, String credential, String identity) throws Exception {
+    var body = new LinkedHashMap<String, Object>();
+    body.put("credential", credential);
+    if (identity != null) body.put("identity", identity);
+    return telegram(post("/internal/telegram/rooms/{id}/owner", roomId), body, null);
+  }
+
+  /** «Это я»: создатель связывает с собой личность привязавшего. */
+  ResultActions claim(Admission by, String identity) throws Exception {
+    return telegram(
+        post("/internal/telegram/rooms/{id}/host", by.roomId()),
+        Map.of("credential", by.credential(), "identity", identity),
+        null);
+  }
+
+  /** Обратное «Это я»: из Telegram организатором больше не входят. */
+  ResultActions unclaim(Admission by) throws Exception {
+    return telegram(
+        post("/internal/telegram/rooms/{id}/unhost", by.roomId()),
+        Map.of("credential", by.credential()),
+        null);
+  }
+
+  /**
+   * Дверь «кто создатель» (шаг 4б): код привязки и панель служба даёт только создателю встречи,
+   * который в ней сидит, — по его пропуску комнаты. Ответ — название, закрыта ли встреча местом,
+   * создана ли личностью и входит ли названная личность организатором; встреча при этом не
+   * меняется. Остальным — отказы двери настроек: участнику, ждущему в дверях, вышедшему создателю,
+   * чужому и выдуманному пропуску — {@code 403}; завершённой — то же, что ответили бы настройки;
+   * встречи нет — {@code 404}.
+   */
+  @Test
+  void ownerDoorAnswersCreatorOnly() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var code = rooms.read(id).code;
+    var guest = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Гость"));
+    settings(host, "Встреча беседы", true).andExpect(status().isOk());
+    var waiting = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Ждущий"));
+    assertThat(member(waiting).status).isEqualTo(RoomState.Status.WAITING);
+    present(host, guest);
+    var before = stored(id);
+
+    owner(id, host.credential(), null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.title").value("Встреча беседы"))
+        .andExpect(jsonPath("$.placeLocked").value(false))
+        .andExpect(jsonPath("$.placeFounded").value(false))
+        .andExpect(jsonPath("$.hosted").value(false));
+    owner(id, host.credential(), identity())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.hosted").value(false));
+    var other = host();
+    for (var credential :
+        List.of(
+            guest.credential(),
+            waiting.credential(),
+            other.credential(),
+            host.participantId() + ".выдуманный"))
+      owner(id, credential, null)
+          .andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    owner(UUID.randomUUID().toString(), host.credential(), null)
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("ROOM_NOT_FOUND"));
+    // Дверь только читает: запись встречи та же до последнего поля.
+    assertThat(stored(id)).isEqualTo(before);
+
+    flags(id, true, true).andExpect(status().isNoContent());
+    owner(id, host.credential(), null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.placeLocked").value(true))
+        .andExpect(jsonPath("$.placeFounded").value(false));
+    var founded = admitted(createAs(identity(), "Беседа"));
+    owner(founded.roomId(), founded.credential(), null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.title").value("Беседа"))
+        .andExpect(jsonPath("$.placeLocked").value(true))
+        .andExpect(jsonPath("$.placeFounded").value(true));
+
+    leave(host);
+    owner(id, host.credential(), null)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+    // Завершённая — как у настроек: тот же статус и тот же код.
+    var done = host();
+    command(done, "close", null);
+    var answer = settings(done, "Встреча беседы", false).andReturn().getResponse();
+    assertThat(answer.getStatus()).isGreaterThanOrEqualTo(400);
+    owner(done.roomId(), done.credential(), null)
+        .andExpect(status().is(answer.getStatus()))
+        .andExpect(
+            jsonPath("$.code")
+                .value(
+                    Json.tree(answer.getContentAsString(StandardCharsets.UTF_8))
+                        .path("code")
+                        .asText()));
+  }
+
+  /**
+   * Двери шага 4б — только ключу службы (SEC-005): секрет шлюза, который стоит на каждом запросе
+   * браузера, их не открывает, без заголовков — тоже. Тело проверяется: пропуск — непустой и не
+   * длиннее 512 знаков, личность — по образцу, у «Это я» — обязательна. Записи запросов не печатают
+   * ни пропуска, ни личности.
+   */
+  @Test
+  void ownerDoorNeedsServiceKey() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    flags(id, true, true).andExpect(status().isNoContent());
+    var me = identity();
+    var asked = Map.<String, Object>of("credential", host.credential());
+    var named = Map.<String, Object>of("credential", host.credential(), "identity", me);
+    behindGateway(post("/internal/telegram/rooms/{id}/owner", id), asked, false)
+        .andExpect(status().isForbidden());
+    behindGateway(post("/internal/telegram/rooms/{id}/host", id), named, false)
+        .andExpect(status().isForbidden());
+    behindGateway(post("/internal/telegram/rooms/{id}/unhost", id), asked, false)
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            post("/internal/telegram/rooms/{id}/owner", id)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(Json.write(asked)))
+        .andExpect(status().isForbidden());
+    assertThat(identities(id)).isZero();
+
+    behindGateway(post("/internal/telegram/rooms/{id}/owner", id), asked, true)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.hosted").value(false));
+    behindGateway(post("/internal/telegram/rooms/{id}/host", id), named, true)
+        .andExpect(status().isNoContent());
+    assertThat(linked(hashOf(me), id)).contains(host.participantId());
+    behindGateway(post("/internal/telegram/rooms/{id}/unhost", id), asked, true)
+        .andExpect(status().isNoContent());
+    assertThat(identities(id)).isZero();
+
+    for (var body :
+        List.<Map<String, Object>>of(
+            Map.of(),
+            Map.of("credential", ""),
+            Map.of("credential", "x".repeat(513)),
+            Map.of("credential", host.credential(), "identity", "не-личность"))) {
+      owner(id, (String) body.get("credential"), (String) body.get("identity"))
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+      telegram(post("/internal/telegram/rooms/{id}/unhost", id), body, null)
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+    telegram(post("/internal/telegram/rooms/{id}/host", id), asked, null)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    claim(host, me + "A")
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    assertThat(identities(id)).isZero();
+
+    var secret = host.credential().split("\\.", 2)[1];
+    for (var request :
+        List.<Record>of(
+            new TelegramController.OwnerAsk(host.credential(), me),
+            new TelegramController.HostLink(host.credential(), me)))
+      assertThat(request.toString()).doesNotContain(secret).doesNotContain(me);
+  }
+
+  /**
+   * Место отвязали от завершённой встречи (Review Focus 2): «кто сидел при закрытии» больше ни к
+   * чему — обычную встречу и так читает вышедший, — и список уходит из записи. Привязали снова —
+   * прежний сидевший итог не читает: встреча беседы открыта только сидящим. Список, который оставил
+   * прежний образ (он флаг снимает, а список — нет), догоняет повтор тех же флагов.
+   */
+  @Test
+  void flagsOffClearsClosedWith() throws Exception {
+    var created = admitted(createAs(identity(), "Беседа"));
+    var id = created.roomId();
+    var guest = admitted(enterAs(id, identity(), true));
+    present(created, guest);
+    command(created, "close", null);
+    assertThat(storedTree(id).path("closedWith"))
+        .extracting(JsonNode::asText)
+        .containsExactlyInAnyOrder(created.participantId(), guest.participantId());
+    assertThat(rooms.snapshot(id, guest.credential()).closedAt()).isNotNull();
+
+    flags(id, false, false).andExpect(status().isNoContent());
+    assertThat(rooms.read(id).closedWith).isNull();
+    assertThat(storedTree(id).has("closedWith")).isFalse();
+    assertThat(rooms.snapshot(id, guest.credential()).closedAt()).isNotNull();
+
+    flags(id, true, true).andExpect(status().isNoContent());
+    refused(() -> rooms.snapshot(id, guest.credential()), 403, "TELEGRAM_ONLY");
+
+    flags(id, false, false).andExpect(status().isNoContent());
+    var left = repository.get(id, false);
+    left.closedWith = List.of(guest.participantId());
+    repository.save(left, now.get());
+    flags(id, false, false).andExpect(status().isNoContent());
+    assertThat(storedTree(id).has("closedWith")).isFalse();
+  }
+
+  /**
+   * Привязали или отвязали место, пока во встрече сидят (Review Focus 2): сидящие остаются, а
+   * снимок у всех меняется — пропало или появилось «название задаёт беседа» ({@code titleLocked}).
+   * Поэтому смена флагов открытой встречи — {@code room.changed} в ленте и объявление сокетам после
+   * фиксации. Повтор тех же флагов (сверка службы) никого не будит и встречу не переписывает.
+   */
+  @Test
+  void flagsChangeAnnouncesToSeated() throws Exception {
+    var created = admitted(createAs(identity(), "Беседа"));
+    var id = created.roomId();
+    var guest = admitted(enterAs(id, identity(), true));
+    present(created, guest);
+    assertThat(snapshotOf(guest).path("titleLocked").asBoolean()).isTrue();
+    long before = rooms.read(id).sequence;
+    published.clear();
+
+    flags(id, false, true).andExpect(status().isNoContent());
+
+    assertThat(rooms.replay(id, guest.credential(), before).events())
+        .extracting(Event::type)
+        .containsExactly("room.changed");
+    assertThat(published.stream(RoomChanged.class))
+        .extracting(RoomChanged::roomId)
+        .containsExactly(id);
+    assertThat(snapshotOf(guest).has("titleLocked")).isFalse();
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(member(created).status).isEqualTo(RoomState.Status.CONNECTED);
+
+    var after = stored(id);
+    long sequence = rooms.read(id).sequence;
+    published.clear();
+    flags(id, false, true).andExpect(status().isNoContent());
+    assertThat(rooms.read(id).sequence).isEqualTo(sequence);
+    assertThat(published.stream(RoomChanged.class)).isEmpty();
+    assertThat(stored(id)).isEqualTo(after);
+
+    flags(id, true, true).andExpect(status().isNoContent());
+    assertThat(rooms.read(id).sequence).isEqualTo(sequence + 1);
+    assertThat(published.stream(RoomChanged.class)).hasSize(1);
+    assertThat(snapshotOf(guest).path("titleLocked").asBoolean()).isTrue();
+  }
+
+  /**
+   * Привязали готовую встречу Cord — флаги без отметки «создана личностью» (её привязка не ставит):
+   * создатель возвращается по своему пропуску организатором, как до привязки; участник по пропуску
+   * — {@code 403 TELEGRAM_ONLY}; код встречи отвечает как неверный.
+   */
+  @Test
+  void flagsOnExistingRoomKeepsCreatorDoor() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var code = rooms.read(id).code;
+    var guest = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Гость"));
+    present(host, guest);
+    leave(host);
+    leave(guest);
+
+    flags(id, true, true).andExpect(status().isNoContent());
+
+    assertThat(repository.placeFounded(id)).isFalse();
+    var back = rooms.rejoin(id, host.credential(), new Rejoin(UUID.randomUUID(), "Организатор"));
+    assertThat(member(back).owner).isTrue();
+    assertThat(member(back).status).isEqualTo(RoomState.Status.JOINING);
+    refused(
+        () -> rooms.rejoin(id, guest.credential(), new Rejoin(UUID.randomUUID(), "Гость")),
+        403,
+        "TELEGRAM_ONLY");
+    try {
+      refused(
+          () -> rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Посторонний")),
+          404,
+          "CODE_INVALID");
+    } finally {
+      rooms.forgetCodeMisses();
+    }
+    owner(id, back.credential(), null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.placeLocked").value(true))
+        .andExpect(jsonPath("$.placeFounded").value(false));
+  }
+
+  /**
+   * «Это я» (Р10): создатель обычной встречи Cord, привязанной к беседе, связывает с собой личность
+   * привязавшего — и только её. Дверь беседы этой личностью возвращает его организатором, а прежний
+   * сеанс в браузере получает «сеанс заменён». Повтор ничего не меняет; «Это я» для другой личности
+   * снимает прежнюю.
+   */
+  @Test
+  void hostLinksBinderToCreator() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    connected(host);
+    flags(id, true, true).andExpect(status().isNoContent());
+    var binder = identity();
+
+    claim(host, binder).andExpect(status().isNoContent()).andExpect(content().string(""));
+    assertThat(linked(hashOf(binder), id)).contains(host.participantId());
+    owner(id, host.credential(), binder)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.hosted").value(true));
+    owner(id, host.credential(), identity())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.hosted").value(false));
+    var written = stored(id);
+    claim(host, binder).andExpect(status().isNoContent());
+    assertThat(identities(id)).isOne();
+    assertThat(stored(id)).isEqualTo(written);
+
+    var back = admitted(enterAs(id, binder, false));
+    assertThat(member(back).owner).isTrue();
+    assertThat(member(host).owner).isFalse();
+    assertThat(member(host).replacedBy).isEqualTo(back.participantId());
+    refused(
+        () -> rooms.rejoin(id, host.credential(), new Rejoin(UUID.randomUUID(), "Организатор")),
+        409,
+        "SESSION_REPLACED");
+    owner(id, host.credential(), binder).andExpect(status().isForbidden());
+    owner(id, back.credential(), binder)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.hosted").value(true));
+
+    // Встречу привязал другой человек — «Это я» для него снимает прежнюю личность.
+    var next = identity();
+    claim(back, next).andExpect(status().isNoContent());
+    assertThat(linked(hashOf(next), id)).contains(back.participantId());
+    assertThat(linked(hashOf(binder), id)).isEmpty();
+    enterAs(id, binder, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("IDENTITY_UNKNOWN"));
+  }
+
+  /**
+   * «Это я», когда привязавший уже сидит во встрече рядовым участником (Review Focus 3): его
+   * рядовой сеанс выходит, как по «Выйти», — остальные видят выход сразу, — а дверь беседы той же
+   * личностью возвращает его организатором.
+   */
+  @Test
+  void hostRelinksSeatedBinder() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    flags(id, true, true).andExpect(status().isNoContent());
+    var binder = identity();
+    var seated = admitted(enterAs(id, binder, true));
+    var friend = admitted(enterAs(id, identity(), true));
+    present(host, seated, friend);
+    assertThat(member(seated).owner).isFalse();
+    long sequence = rooms.read(id).sequence;
+    published.clear();
+
+    claim(host, binder).andExpect(status().isNoContent());
+
+    assertThat(member(seated).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(rooms.read(id).sequence).isGreaterThan(sequence);
+    assertThat(published.stream(RoomChanged.class))
+        .extracting(RoomChanged::roomId)
+        .containsExactly(id);
+    assertThat(rooms.snapshot(id, friend.credential()).participants())
+        .extracting(Participant::id)
+        .containsExactlyInAnyOrder(host.participantId(), friend.participantId());
+    assertThat(linked(hashOf(binder), id)).contains(host.participantId());
+
+    var back = admitted(enterAs(id, binder, false));
+    assertThat(member(back).owner).isTrue();
+    assertThat(member(host).replacedBy).isEqualTo(back.participantId());
+    assertThat(rooms.snapshot(id, friend.credential()).participants())
+        .extracting(Participant::id)
+        .containsExactlyInAnyOrder(back.participantId(), friend.participantId());
+  }
+
+  /**
+   * «Это я» есть только у встречи Cord, привязанной к беседе ({@code 409 HOST_UNAVAILABLE}): у
+   * встречи без места входить из Telegram некуда, а создатель встречи, созданной личностью, и так
+   * входит из беседы — и обратное «Это я» его связь не снимает. Право создателя проверяется раньше:
+   * участнику — {@code 403}.
+   */
+  @Test
+  void hostUnavailable() throws Exception {
+    var plain = host();
+    claim(plain, identity())
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("HOST_UNAVAILABLE"))
+        .andExpect(jsonPath("$.detail").value(HOST_UNAVAILABLE_TEXT));
+    assertThat(identities(plain.roomId())).isZero();
+
+    var me = identity();
+    var founded = admitted(createAs(me, "Беседа"));
+    claim(founded, identity())
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("HOST_UNAVAILABLE"));
+    unclaim(founded)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("HOST_UNAVAILABLE"));
+    assertThat(linked(hashOf(me), founded.roomId())).contains(founded.participantId());
+    assertThat(identities(founded.roomId())).isOne();
+
+    var bound = host();
+    flags(bound.roomId(), true, true).andExpect(status().isNoContent());
+    var guest = admitted(enterAs(bound.roomId(), identity(), true));
+    claim(guest, identity())
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    unclaim(guest)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(identities(bound.roomId())).isOne();
+  }
+
+  /**
+   * Обратное «Это я» (Р10): строка личности создателя снята — дверь беседы той же личностью больше
+   * не возвращает организатора, а с ручательством службы впускает нового рядового участника. Повтор
+   * ничего не делает и чужих строк не трогает. Встрече, с которой место уже сняли, — тоже: строка
+   * осталась бы связью с создателем.
+   */
+  @Test
+  void unhostUnlinks() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    connected(host);
+    flags(id, true, true).andExpect(status().isNoContent());
+    var binder = identity();
+    claim(host, binder).andExpect(status().isNoContent());
+
+    unclaim(host).andExpect(status().isNoContent()).andExpect(content().string(""));
+
+    assertThat(linked(hashOf(binder), id)).isEmpty();
+    owner(id, host.credential(), binder).andExpect(jsonPath("$.hosted").value(false));
+    enterAs(id, binder, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("IDENTITY_UNKNOWN"));
+    var stranger = admitted(enterAs(id, binder, true));
+    assertThat(stranger.participantId()).isNotEqualTo(host.participantId());
+    assertThat(member(stranger).owner).isFalse();
+    assertThat(member(host).owner).isTrue();
+    assertThat(member(host).replacedBy).isNull();
+
+    unclaim(host).andExpect(status().isNoContent());
+    assertThat(linked(hashOf(binder), id)).contains(stranger.participantId());
+
+    var next = identity();
+    claim(host, next).andExpect(status().isNoContent());
+    flags(id, false, false).andExpect(status().isNoContent());
+    unclaim(host).andExpect(status().isNoContent());
+    assertThat(linked(hashOf(next), id)).isEmpty();
+    assertThat(linked(hashOf(binder), id)).contains(stranger.participantId());
+  }
+
+  /**
+   * «Удалить мои данные» гасит и пропуски комнаты (Р11, Review Focus 3): у каждого сеанса забытой
+   * личности новый случайный секрет, и прежний пропуск — {@code 403 FORBIDDEN}, как чужой: снимок,
+   * возврат, «недавние» — и во встрече, с которой место потом сняли, где вышедший по пропуску
+   * читает и возвращается. Создатель, вошедший из Telegram после «Это я», по пропуску того входа
+   * организатором больше не вернётся.
+   */
+  @Test
+  void forgetRotatesCredential() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    flags(id, true, true).andExpect(status().isNoContent());
+    var me = identity();
+    var mine = admitted(enterAs(id, me, true));
+    var binder = identity();
+    claim(host, binder).andExpect(status().isNoContent());
+    var boss = admitted(enterAs(id, binder, false));
+    present(boss, mine);
+    assertThat(member(boss).owner).isTrue();
+
+    rooms.forgetIdentity(hashOf(me));
+    rooms.forgetIdentity(hashOf(binder));
+
+    assertThat(member(mine).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(boss).status).isEqualTo(RoomState.Status.LEFT);
+    for (var gone : List.of(mine, boss)) {
+      refused(() -> rooms.snapshot(id, gone.credential()), 403, "FORBIDDEN");
+      refused(
+          () -> rooms.rejoin(id, gone.credential(), new Rejoin(UUID.randomUUID(), "Снова")),
+          403,
+          "FORBIDDEN");
+    }
+
+    flags(id, false, false).andExpect(status().isNoContent());
+    for (var gone : List.of(mine, boss)) {
+      refused(() -> rooms.snapshot(id, gone.credential()), 403, "FORBIDDEN");
+      refused(
+          () -> rooms.rejoin(id, gone.credential(), new Rejoin(UUID.randomUUID(), "Снова")),
+          403,
+          "FORBIDDEN");
+      signed(gone, get("/api/v1/rooms/{id}", id))
+          .andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+      assertThat(presence(gone)).isEmpty();
+    }
+    // Организатор у встречи остаётся — той строкой, к которой возвращаются из избранного (Р11).
+    assertThat(member(boss).owner).isTrue();
+  }
+
+  /**
+   * Уборка удалила встречу, пока «забыть личность» шло по списку её встреч: такой встречи нет — и
+   * забывать в ней нечего; остальные забываются, и забывание удаётся, а не отвечает {@code 404}
+   * (служба повторяла бы его без конца). Удаление вклинивается между чтением списка и замком
+   * встречи — первым обращением к часам после замка первой встречи.
+   */
+  @Test
+  void forgetSkipsVanishedRoom() throws Exception {
+    var me = identity();
+    var hash = hashOf(me);
+    var one = admitted(enterAs(host().roomId(), me, true));
+    leave(one);
+    var two = admitted(enterAs(host().roomId(), me, true));
+    // Порядок, в котором забывание обходит встречи, — тот же запрос, что у него.
+    var order =
+        jdbc.sql("SELECT room_id FROM room_identities WHERE identity_hash=? ORDER BY room_id")
+            .param(hash)
+            .query(String.class)
+            .list();
+    assertThat(order).containsExactlyInAnyOrder(one.roomId(), two.roomId());
+    var vanishing = order.getLast();
+    var kept = order.getFirst();
+    var vanished = new AtomicBoolean();
+    when(clock.millis())
+        .thenAnswer(
+            _ -> {
+              if (vanished.compareAndSet(false, true))
+                jdbc.sql("DELETE FROM rooms WHERE id=?").param(vanishing).update();
+              return now.get();
+            });
+
+    rooms.forgetIdentity(hash);
+
+    assertThat(vanished).isTrue();
+    assertThat(exists(vanishing)).isFalse();
+    assertThat(exists(kept)).isTrue();
+    assertThat(stored(kept)).doesNotContain(hash);
+    assertThat(linkedRows(hash)).isZero();
+  }
+
+  /**
+   * Встреча беседы закрылась, когда в ней сидел один человек, — и он удалил свои данные (отложенное
+   * шага 5): список сидевших пуст и уходит из записи целиком, а не остаётся пустым.
+   */
+  @Test
+  void forgetEmptiesClosedWith() throws Exception {
+    var me = identity();
+    var created = admitted(createAs(me, "Беседа"));
+    var id = created.roomId();
+    connected(created);
+    command(created, "close", null);
+    assertThat(storedTree(id).path("closedWith"))
+        .extracting(JsonNode::asText)
+        .containsExactly(created.participantId());
+
+    rooms.forgetIdentity(hashOf(me));
+
+    assertThat(rooms.read(id).closedWith).isNull();
+    assertThat(storedTree(id).has("closedWith")).isFalse();
   }
 }

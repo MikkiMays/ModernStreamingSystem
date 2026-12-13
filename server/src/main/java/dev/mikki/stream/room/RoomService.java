@@ -1053,11 +1053,19 @@ public class RoomService {
   /**
    * Служба Telegram: флаги встречи беседы — «закрыта местом» и «закреплена» (spec §10 пп. 2–3).
    *
-   * <p>Служба присылает оба флага целиком при каждой привязке и отвязке, поэтому повтор ничего не
-   * меняет: отметка закрепления ставится один раз и не сдвигается, а комната без изменений не
-   * переписывается. Завершённой встрече флаги тоже меняются — место отвязывают и тогда, когда во
-   * встрече никого. Снимок флагов не несёт, участникам объявлять нечего — {@code room.changed} не
-   * рассылается.
+   * <p>Служба присылает оба флага целиком при каждой привязке и отвязке и повторяет их сверкой,
+   * поэтому повтор ничего не меняет: отметка закрепления ставится один раз и не сдвигается, а
+   * комната без изменений не переписывается и никого не будит. Завершённой встрече флаги тоже
+   * меняются — место отвязывают и тогда, когда во встрече никого.
+   *
+   * <p>Смена флагов открытой встречи (шаг 4б) — {@code room.changed} и объявление сокетам после
+   * фиксации: снимок несёт «название задаёт беседа» ({@code titleLocked}), и у сидящих оно должно
+   * появиться или пропасть сразу, а не после перезагрузки. Сидящие при этом остаются во встрече.
+   *
+   * <p>Место снято — снят и список сидевших при закрытии ({@link RoomState#closedWith}): он нужен
+   * только встрече беседы, обычную вышедший и так читает. Иначе привязка заново вернула бы прежним
+   * сидевшим чтение итога по старому списку. Список, который оставил прежний образ (он снимает
+   * флаг, а список — нет), снимает и повтор тех же флагов.
    */
   @Transactional
   public void telegramFlags(String roomId, boolean placeLocked, boolean pinned) {
@@ -1065,7 +1073,10 @@ public class RoomService {
     // Снятый флаг — null, а не false: комната без места пишется ровно как до флагов (откат образа).
     Boolean locked = placeLocked ? Boolean.TRUE : null;
     Long pinnedAt = pinned ? (room.pinnedAt != null ? room.pinnedAt : now()) : null;
-    if (Objects.equals(room.placeLocked, locked) && Objects.equals(room.pinnedAt, pinnedAt)) return;
+    boolean changed =
+        !Objects.equals(room.placeLocked, locked) || !Objects.equals(room.pinnedAt, pinnedAt);
+    boolean stale = locked == null && room.closedWith != null;
+    if (!changed && !stale) return;
     /*
      Отвязка закреплённой засчитывается как последний вход (Ruling 6): срок сохранённой идёт от неё,
      а не от давнего ухода последнего человека — иначе месяц простоявшую закреплённой встречу уборка
@@ -1080,7 +1091,11 @@ public class RoomService {
       room.emptySince = Math.max(room.emptySince != null ? room.emptySince : 0, now());
     room.placeLocked = locked;
     room.pinnedAt = pinnedAt;
+    if (locked == null) room.closedWith = null;
+    boolean announce = changed && room.closedAt == null;
+    if (announce) emit(room, "room.changed", EventPayload.changed());
     rooms.save(room, now());
+    if (announce) events.publishEvent(new RoomChanged(room.id));
   }
 
   /**
@@ -1107,6 +1122,110 @@ public class RoomService {
     room.title = named;
     if (room.closedAt == null) emit(room, "room.changed", EventPayload.changed());
     rooms.save(room, now());
+  }
+
+  /**
+   * Служба Telegram: кто спрашивает о встрече пропуском комнаты — её создатель во встрече? (шаг
+   * 4б). Перед кодом привязки и для панели «Подключить Telegram»: решение о привязке — создателя
+   * (право {@code telegram.link}), и принимает его ядро, а не копия правила у службы.
+   *
+   * <p>Без замка и без записи. Отказы — те же, что у {@link #roomSettings}: встречи нет — {@code
+   * 404}, чужой или выдуманный пропуск, не создатель, создатель вне встречи и завершённая встреча —
+   * {@code 403} ({@link #seatedCreator}), истёкшая история — {@code 410}. {@code identityHash} —
+   * хэш личности привязавшего или {@code null}: ответ скажет, связана ли она с создателем («Это я»,
+   * {@link #telegramHost}).
+   */
+  public PlaceOwner telegramOwner(String roomId, String credential, String identityHash) {
+    var room = read(roomId);
+    var creator = seatedCreator(room, credential);
+    boolean hosted =
+        identityHash != null
+            && linkedMember(room.id, identityHash).filter(creator.id::equals).isPresent();
+    return new PlaceOwner(
+        room.title, Boolean.TRUE.equals(room.placeLocked), rooms.placeFounded(room.id), hosted);
+  }
+
+  /**
+   * Служба Telegram: «Это я» (шаг 4б, Р10) — создатель встречи Cord, привязанной к беседе,
+   * связывает с собой личность привязавшего: дверь беседы ({@link #enterByIdentity}) этой личностью
+   * возвращает его организатором, а прежний сеанс получает «сеанс заменён».
+   *
+   * <p>Только у встречи, закрытой местом и созданной не личностью ({@code 409 HOST_UNAVAILABLE}): у
+   * встречи без места входить из Telegram некуда, а создатель встречи беседы и так входит из неё.
+   * Личность связана с другим участником этой встречи — он, если сидит, выходит, как по «Выйти»
+   * (остальные видят это сразу), и строка переходит к создателю. Связана с создателем — ничего.
+   * Связать — значит и снять прежнюю «Это я» другой личности: организатором из Telegram входит
+   * только привязавший.
+   *
+   * <p>Пропуск — до замков (R236 §6); затем общий замок и встреча, как у входа: новую строку
+   * личности пишут только двери под общим замком, и забывание личности ({@link #forgetIdentity})
+   * между своим списком и концом её не пропустит.
+   */
+  @Transactional
+  public void telegramHost(String roomId, String credential, String identityHash) {
+    Objects.requireNonNull(identityHash, "identity");
+    verify(roomId, credential);
+    rooms.lockGlobal();
+    var room = lock(roomId);
+    var creator = seatedCreator(room, credential);
+    if (!Boolean.TRUE.equals(room.placeLocked) || rooms.placeFounded(room.id))
+      throw hostUnavailable();
+    var linked = linkedMember(room.id, identityHash).orElse(null);
+    if (creator.id.equals(linked)) return;
+    var seated = linked == null ? null : room.members.get(linked);
+    if (seated != null && seated.human() && seated.occupiesSeat()) {
+      depart(seated);
+      emit(room, "room.changed", EventPayload.changed());
+      rooms.save(room, now());
+      // Сокеты встречи узнают о выходе сразу после фиксации, а не на следующем проходе.
+      events.publishEvent(new RoomChanged(room.id));
+    }
+    rooms
+        .jdbc()
+        .sql("DELETE FROM room_identities WHERE room_id=? AND member_id=? AND identity_hash<>?")
+        .params(room.id, creator.id, identityHash)
+        .update();
+    linkIdentity(room.id, identityHash, creator.id);
+  }
+
+  /**
+   * Служба Telegram: обратное «Это я» — строка личности создателя снята, и дверь беседы той
+   * личностью организатора больше не возвращает. Нет строки — ничего. Встрече, с которой место уже
+   * сняли, — тоже можно: строка осталась бы связью с создателем. У встречи, созданной личностью, —
+   * {@code 409 HOST_UNAVAILABLE}: эта строка — единственная дверь её создателя, по пропуску он не
+   * возвращается ({@link #keepsOwnDoor}).
+   */
+  @Transactional
+  public void telegramUnhost(String roomId, String credential) {
+    verify(roomId, credential);
+    var room = lock(roomId);
+    var creator = seatedCreator(room, credential);
+    if (rooms.placeFounded(room.id)) throw hostUnavailable();
+    rooms
+        .jdbc()
+        .sql("DELETE FROM room_identities WHERE room_id=? AND member_id=?")
+        .params(room.id, creator.id)
+        .update();
+  }
+
+  /**
+   * Создатель, который сейчас во встрече, — для дверей службы с пропуском комнаты (шаг 4б). Порядок
+   * и отказы — как у {@link #roomSettings}: пропуск, право, открытая встреча. Вышедший создатель
+   * права не имеет ({@code 403}): пропуск остаётся у браузера и после выхода, а решать о привязке
+   * должен тот, кто во встрече.
+   */
+  private RoomState.Member seatedCreator(RoomState room, String credential) {
+    var member = authenticate(room, credential);
+    if (!member.occupiesSeat()) throw Problem.forbidden();
+    Permissions.require(room, member, Action.TELEGRAM_LINK);
+    requireOpen(room);
+    return member;
+  }
+
+  private static Problem hostUnavailable() {
+    return Problem.conflict(
+        "HOST_UNAVAILABLE",
+        "Вход организатором из Telegram есть только у встречи Cord, привязанной к беседе");
   }
 
   /**
@@ -1252,14 +1371,20 @@ public class RoomService {
    * строки личности удалены: для ядра она снова незнакомая — войдёт новым участником и только с
    * ручательством службы, создателем своей прежней встречи не станет.
    *
+   * <p>Пропуски комнаты всех этих сеансов гаснут (шаг 4б, Р11): у каждого новый случайный секрет, и
+   * прежний пропуск — {@code 403}, как чужой, в любой встрече и всегда: ни читать, ни вернуться — и
+   * тогда, когда место со встречи сняли и вышедший по пропуску снова читает и возвращается ({@link
+   * #reader}, {@link #placeGate}), и у создателя, вошедшего из Telegram после «Это я» ({@link
+   * #keepsOwnDoor}). Организатором такой создатель возвращается только из избранного.
+   *
    * <p>Что остаётся: строка участника — ушедшим, с именем, как у любого вышедшего; его сообщения
    * живут срок содержимого; расписки входов этой личностью доживают свой срок (срок сообщений).
-   * Прежний пропуск встречу беседы не читает — ни идущую, ни завершённую, где он сидел при
-   * закрытии, — и в неё не возвращает ({@link #reader}, {@link #placeGate}).
    *
    * <p>Общий замок — первым, как у входа: вход берёт его, затем встречу, затем чужие встречи
    * ({@link #leaveFor}); без него забывание встало бы с входом крест-накрест. Под ним же новая
-   * строка этой личности появиться не может — её пишет только вход. Повтор и незнакомая личность
+   * строка этой личности появиться не может — её пишут только двери под общим замком (вход и «Это
+   * я»). Встречу, которую уборка удалила между списком и замком, забывание пропускает: забывать в
+   * ней нечего, а отказ {@code 404} служба повторяла бы без конца. Повтор и незнакомая личность
    * ничего не делают: встречи не переписываются, события не идут. Завершённой встрече объявлять
    * нечего и некому — в записи только убирается лишнее, срок её уборки не сдвигается.
    */
@@ -1267,7 +1392,13 @@ public class RoomService {
   public void forgetIdentity(String identityHash) {
     rooms.lockGlobal();
     for (var link : meetingsOf(identityHash)) {
-      var room = lock(link.roomId());
+      RoomState room;
+      try {
+        room = lock(link.roomId());
+      } catch (Problem gone) {
+        if (gone.status() != 404) throw gone;
+        continue;
+      }
       boolean left = false;
       boolean dirty = false;
       // Участник строки и прежние сеансы той же личности: их строки несут её хэш.
@@ -1280,6 +1411,9 @@ public class RoomService {
           depart(member);
           left = true;
         }
+        // Пропуск сеанса — секрет, которого не знает никто: прежний больше ни с чем не сходится.
+        member.secretHash = Secrets.hash(unknownSecret());
+        dirty = true;
         if (member.avatar != null) {
           member.avatar = null;
           dirty = true;
@@ -1288,7 +1422,7 @@ public class RoomService {
       if (room.profiles.remove(link.memberId()) != null) dirty = true;
       if (room.profiles.values().removeIf(identityHash::equals)) dirty = true;
       // Итог завершённой встречи читают сидевшие при закрытии (`reader`) — забытый больше не из
-      // них.
+      // них. Сидел он один — список уходит из записи целиком, пустым не остаётся.
       if (room.closedWith != null && room.closedWith.stream().anyMatch(sessions::contains)) {
         var rest = room.closedWith.stream().filter(id -> !sessions.contains(id)).toList();
         room.closedWith = rest.isEmpty() ? null : rest;
@@ -1318,6 +1452,13 @@ public class RoomService {
     member.generation++;
     member.screen = false;
     member.recoveryDeadline = null;
+  }
+
+  /** 32 случайных байта, которых нет ни у кого: из них — секрет погашенного пропуска. */
+  private String unknownSecret() {
+    var bytes = new byte[32];
+    codeRandom.nextBytes(bytes);
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
   }
 
   private Admission admission(

@@ -9,7 +9,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Те же проверки на настоящем Postgres: миграции V20 и V21, каскад удаления строк личностей, запрос
  * «держит ли встречу кто-то» ({@code RoomRepository.saved}) и отметка «встречу создала личность»
- * ({@code RoomRepository.placeFounded}) — его.
+ * ({@code RoomRepository.placeFounded}) — его. Шаг 4б: замок пропущенной встречи, которую удалили
+ * посреди забывания личности, и строки личности, которые снимает «Это я».
  */
 @Testcontainers(disabledWithoutDocker = true)
 class TelegramRoomsPostgresTest extends TelegramRoomsTest {
