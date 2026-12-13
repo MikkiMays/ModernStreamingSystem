@@ -170,22 +170,98 @@ func (c *Client) Rename(ctx context.Context, roomID, title string) error {
 	body := struct {
 		Title string `json:"title"`
 	}{title}
-	err := c.Do(ctx, http.MethodPut, "/internal/telegram/rooms/"+url.PathEscape(roomID)+"/title", body, nil)
+	err := c.Do(ctx, http.MethodPut, roomPath(roomID, "title"), body, nil)
+	return gone(bare(err, "названия встречи"))
+}
+
+// Owner — ответ ядра «кто создатель» (`PlaceOwner`): название встречи сейчас, закрыта ли она местом, создана ли местом
+// (личностью — тогда «Это я» недоступно) и связана ли личность привязавшего с её создателем (Hosted).
+type Owner struct {
+	Title        string `json:"title"`
+	PlaceLocked  bool   `json:"placeLocked"`
+	PlaceFounded bool   `json:"placeFounded"`
+	Hosted       bool   `json:"hosted"`
+}
+
+// Owner спрашивает ядро о встрече roomID пропуском комнаты credential (`POST /internal/telegram/rooms/{id}/owner`,
+// ключом службы; шаг 4б): пропуск — создателя, что сидит во встрече, право `telegram.link`, встреча открыта. identity
+// — личность привязавшего (base64url; пусто — поля нет): ответ скажет, входит ли она организатором. Решение — ядра:
+// отказ (`403`, `404 ROOM_NOT_FOUND`, `410`; и 404 без кода — ядро без этой двери) — *Error со статусом и кодом, без
+// фразы ядра. Пропуск и личность — только в теле: ни в текст ошибки, ни в журнал они не идут.
+func (c *Client) Owner(ctx context.Context, roomID, credential, identity string) (Owner, error) {
+	body := struct {
+		Credential string `json:"credential"`
+		Identity   string `json:"identity,omitempty"`
+	}{credential, identity}
+	var owner Owner
+	if err := c.Do(ctx, http.MethodPost, roomPath(roomID, "owner"), body, &owner); err != nil {
+		return Owner{}, bare(err, "о создателе встречи")
+	}
+	return owner, nil
+}
+
+// Flags ставит встрече roomID флаги встречи беседы (`PUT /internal/telegram/rooms/{id}/flags`, ключом службы):
+// «закрыта местом» (locked: по коду и ссылке в неё не войти) и «закреплена» (pinned: уборка её не удаляет). Ядро
+// отвечает 204 и на те же флаги. ErrRoomGone — только `404 ROOM_NOT_FOUND`; прочее — как у Rename.
+func (c *Client) Flags(ctx context.Context, roomID string, locked, pinned bool) error {
+	body := struct {
+		PlaceLocked bool `json:"placeLocked"`
+		Pinned      bool `json:"pinned"`
+	}{locked, pinned}
+	return gone(bare(c.Do(ctx, http.MethodPut, roomPath(roomID, "flags"), body, nil), "флагов встречи"))
+}
+
+// Host — «Это я» (`POST /internal/telegram/rooms/{id}/host`, ключом службы; шаг 4б, Р10): создатель встречи (пропуск
+// комнаты credential) связывает с собой личность привязавшего identity. Успех — 204; у встречи без места и у созданной
+// личностью — отказ `409 HOST_UNAVAILABLE`. Отказ — *Error без фразы ядра; пропуск и личность — только в теле.
+func (c *Client) Host(ctx context.Context, roomID, credential, identity string) error {
+	body := struct {
+		Credential string `json:"credential"`
+		Identity   string `json:"identity"`
+	}{credential, identity}
+	return bare(c.Do(ctx, http.MethodPost, roomPath(roomID, "host"), body, nil), "«Это я»")
+}
+
+// Unhost — обратное «Это я» (`POST /internal/telegram/rooms/{id}/unhost`, ключом службы): из Telegram организатором
+// больше не входят. Снимать нечего — тоже 204. Отказы — как у Host.
+func (c *Client) Unhost(ctx context.Context, roomID, credential string) error {
+	body := struct {
+		Credential string `json:"credential"`
+	}{credential}
+	return bare(c.Do(ctx, http.MethodPost, roomPath(roomID, "unhost"), body, nil), "«больше не я»")
+}
+
+// roomPath — путь двери встречи roomID службы Telegram: `/internal/telegram/rooms/{id}/door`.
+func roomPath(roomID, door string) string {
+	return "/internal/telegram/rooms/" + url.PathEscape(roomID) + "/" + door
+}
+
+// bare — ошибка запроса к двери встречи без того, что уходить в журнал не должно: отказ — *Error только со статусом,
+// кодом и Retry-After (фраза ядра бывает с названием встречи); ядро недоступно — причина без адреса запроса (в нём
+// номер встречи); прочее (тело не собрано, ответ не разобран) — словами what. nil — nil.
+func bare(err error, what string) error {
 	if err == nil {
 		return nil
 	}
 	var refusal *Error
 	if errors.As(err, &refusal) {
-		if refusal.Status == http.StatusNotFound && refusal.Code == "ROOM_NOT_FOUND" {
-			return ErrRoomGone
-		}
 		return &Error{Status: refusal.Status, Code: refusal.Code, RetryAfter: refusal.RetryAfter}
 	}
 	var broken *url.Error
 	if errors.As(err, &broken) {
 		return fmt.Errorf("ядро недоступно: %w", broken.Err)
 	}
-	return errors.New("ядро: запрос названия встречи не собран")
+	return errors.New("ядро: запрос " + what + " не собран или ответ не разобран")
+}
+
+// gone — отказ `404 ROOM_NOT_FOUND` (после bare) — ErrRoomGone: встречи в ядре нет. 404 без кода — ядро без этой двери
+// (откат образа), и это обычный отказ.
+func gone(err error) error {
+	var refusal *Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "ROOM_NOT_FOUND" {
+		return ErrRoomGone
+	}
+	return err
 }
 
 // Forget — «забыть личность» identity (`POST /internal/telegram/identities/forget`, ключом службы; шаг 5, «Удалить

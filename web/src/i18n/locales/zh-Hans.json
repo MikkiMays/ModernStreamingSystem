@@ -3536,6 +3536,8 @@
     "TELEGRAM_ONLY": "此会议需从 Telegram 群聊中打开",
     "TG_ALREADY_BOUND": "此群聊已有会议",
     "TG_BOT_NOT_ADMIN": "Cord 看不到群聊成员。请将 Cord 设为群聊管理员",
+    "TG_CODE_EXPIRED": "代码已过期。请在 Cord 中获取新代码",
+    "TG_CODE_INVALID": "代码无效。请检查代码，或在 Cord 中获取新代码",
     "TG_INIT_DATA": "Telegram 未确认登录。请从群聊重新打开 Cord",
     "TG_MEETING_GONE": "群聊的会议已不存在",
     "TG_NOT_ADMIN": "只有群聊管理员可以执行此操作",

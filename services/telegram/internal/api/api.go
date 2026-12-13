@@ -8,8 +8,12 @@
 // времени выдачи, initData — по auth_date), не принимается ни одной ручкой — проверка стоит в обёртках, а не в
 // обработчиках (unrevoked).
 //
+// Шаг 4б: панель «Подключить Telegram» в Cord приходит с пропуском комнаты создателя (`Authorization: Bearer`,
+// withRoom, bind.go): код привязки, его отмена и опрос; право создателя решает ядро. Каталог (`catalog`) — без
+// опознания.
+//
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
-// действие, код и причина отказа: ни initData, ни сессии, ни номера человека.
+// действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки.
 package api
 
 import (
@@ -50,7 +54,7 @@ type Refusal struct {
 	Detail string
 }
 
-// Отказы API — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1).
+// Отказы API — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1; коды привязки — шаг 4б).
 var (
 	refuseInitData     = Refusal{401, "TG_INIT_DATA", "Telegram не подтвердил вход. Откройте Cord из беседы ещё раз"}
 	refuseSession      = Refusal{401, "TG_SESSION", "Сеанс Cord в Telegram закончился. Откройте Cord из беседы ещё раз"}
@@ -64,21 +68,25 @@ var (
 	refuseMeetingGone  = Refusal{410, "TG_MEETING_GONE", "Встречи беседы больше нет"}
 	refuseRateLimit    = Refusal{429, "TG_RATE_LIMIT", "Слишком часто. Попробуйте чуть позже"}
 	refuseOff          = Refusal{503, "TG_OFF", "Cord в Telegram сейчас недоступен. Попробуйте позже"}
+	refuseCodeInvalid  = Refusal{404, "TG_CODE_INVALID", "Код не подошёл. Проверьте его или получите новый в Cord"}
+	refuseCodeExpired  = Refusal{410, "TG_CODE_EXPIRED", "Код устарел. Получите новый в Cord"}
 	refusals           = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
 		refusePlaceUnknown, refusePlaceGone, refuseNoMeeting, refuseAlreadyBound, refuseMeetingGone, refuseRateLimit,
-		refuseOff}
+		refuseOff, refuseCodeInvalid, refuseCodeExpired}
 )
 
 // Options — настройки API: токен бота (им подписан initData; пусто — бота нет, API отвечает TG_OFF), INTERNAL_SECRET
 // (им шлюз доказывает X-Real-IP; из него же — ключи сессий и отзыва), часы и журнал (nil — time.Now и
 // slog.Default()). Hub — открыт ли человеку хаб по настройкам (до запуска — проверяющим, после — всем:
-// gate.Allowed); nil — никому. Кроме них хаб открыт тому, кто уже открывал Cord дверью беседы (hubOpen).
+// gate.Allowed); nil — никому. Кроме них хаб открыт тому, кто уже открывал Cord дверью беседы (hubOpen). BindOff —
+// привязка кодом выключена (TELEGRAM_BIND_OFF): выдача кода и Redeem — TG_OFF, отвязка и вход работают.
 type Options struct {
 	BotToken       config.Secret
 	InternalSecret config.Secret
 	Now            func() time.Time
 	Log            *slog.Logger
 	Hub            func(userID int64) bool
+	BindOff        bool
 }
 
 // Backend — то, без чего API по существу не отвечает: база службы, ядро, членство в беседах (Bot API —
@@ -98,10 +106,12 @@ type Backend struct {
 }
 
 // Doors — двери мест и названия их встреч (places.Service): Refresh — текст двери по привязке места, у темы с встречей
-// без двери — дверь в теме; Retitle — встреча места называется как беседа или тема (ядро, привязка, дверь).
+// без двери — дверь в теме; Retitle — встреча места называется как беседа или тема (ядро, привязка, дверь);
+// BotUsername — имя бота из getMe: на нём ссылки кода привязки и каталог (шаг 4б).
 type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
 	Retitle(ctx context.Context, placeID string) error
+	BotUsername() string
 }
 
 // Pictures — картинки из Telegram (pictures.Service): ключ действующей картинки или пусто (её нет, Telegram не
@@ -141,6 +151,26 @@ const (
 	meErasesPerPerson    = 3   // попыток «Удалить мои данные» на человека в час
 )
 
+// Пределы привязки кодом (шаг 4б; план — «Данные, пределы, сроки»; Ruling 2). Запрос с пропуском комнаты — по адресу
+// человека от шлюза (/64): записи (выдача и отмена кода) — 120 за 10 минут, а опрос панели (`GET rooms/{id}`, раз в
+// 3 с, пока на экране код) — свой предел: 300 за 10 минут на встречу и 600 на адрес — одна и две панели за одним
+// адресом не получают 429 никогда. Отказ ядра «пропуск не тот» и «встречи нет» — ещё и в счёт записей адреса и отказов
+// без опознания. Выданные коды тратит только выданный. Код предъявляют: попытки — до тела (и до getChatMember у
+// роутера: предел — внутри Redeem); промахи — проверка до поиска, тратит только не найденный код; короткие промахи всей
+// службы — за пределом короткие коды 429, длинные (QR) идут; привязки по коду тратит удачная.
+const (
+	roomTriesPerIP        = 120 // записей и отказов ядра с пропуском комнаты на адрес за 10 минут
+	roomPollsPerRoom      = 300 // опросов панели на встречу за 10 минут
+	roomPollsPerIP        = 600 // опросов панели на адрес за 10 минут
+	codesPerRoom          = 6   // выданных кодов на встречу в час
+	codesPerIP            = 10  // выданных кодов на адрес в час
+	redeemTriesPerPerson  = 10  // попыток предъявить код на человека за 10 минут
+	missesPerPerson       = 5   // неверных кодов на человека за 10 минут
+	missesPerChat         = 20  // неверных кодов на беседу за 10 минут
+	shortMissesPerService = 300 // неверных коротких кодов на всю службу за 10 минут
+	bindsPerChat          = 10  // привязок по коду на беседу в час
+)
+
 // retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
 // секунды.
 const retryPause = 500 * time.Millisecond
@@ -167,10 +197,19 @@ type API struct {
 	hubs, hubAsks, hubRetries, mediaMisses *limiter
 	// Профиль (me.go): правки, смены аватара и попытки удалить данные — все на человека.
 	meEdits, meAvatars, meErases *limiter
+	// Шаг 4б: пропуск комнаты — записи и отказы ядра (адрес), опрос панели (встреча и адрес), выданные коды (встреча и
+	// адрес); код привязки — попытки и промахи (человек), промахи беседы, короткие промахи службы, привязки беседы.
+	roomTries, roomPolls, roomPollsIP, roomCodes, ipCodes         *limiter
+	redeemTries, personMisses, chatMisses, shortMisses, chatBinds *limiter
+	// bindKey — ключ HMAC кодов привязки в учёте (keys.BindCode); bindOff — привязка кодом выключена (Options.BindOff).
+	bindKey []byte
+	bindOff bool
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
-	// creating — создание встречи места идёт по одному на место.
+	// creating — создание встречи места и привязка к нему кодом идут по одному на место.
 	creating keyLocks
+	// flagging — флаги встречи беседы в ядре ставятся по одному на встречу (Ruling 32).
+	flagging keyLocks
 	// retryPause — пауза перед повтором к ядру (тесты — короче).
 	retryPause time.Duration
 }
@@ -184,6 +223,8 @@ func New(o Options) *API {
 		sessionKey: keys.Derive(o.InternalSecret.Reveal(), keys.Session),
 		revocation: keys.Derive(o.InternalSecret.Reveal(), keys.Revocation),
 		hubKey:     keys.Derive(o.InternalSecret.Reveal(), keys.Hub),
+		bindKey:    keys.Derive(o.InternalSecret.Reveal(), keys.BindCode),
+		bindOff:    o.BindOff,
 		hub:        o.Hub,
 		now:        o.Now,
 		log:        o.Log,
@@ -203,6 +244,17 @@ func New(o Options) *API {
 		meAvatars:   newLimiter(meAvatarsPerPerson, time.Hour),
 		meErases:    newLimiter(meErasesPerPerson, time.Hour),
 		retryPause:  retryPause,
+
+		roomTries:    newLimiter(roomTriesPerIP, 10*time.Minute),
+		roomPolls:    newLimiter(roomPollsPerRoom, 10*time.Minute),
+		roomPollsIP:  newLimiter(roomPollsPerIP, 10*time.Minute),
+		roomCodes:    newLimiter(codesPerRoom, time.Hour),
+		ipCodes:      newLimiter(codesPerIP, time.Hour),
+		redeemTries:  newLimiter(redeemTriesPerPerson, 10*time.Minute),
+		personMisses: newLimiter(missesPerPerson, 10*time.Minute),
+		chatMisses:   newLimiter(missesPerChat, 10*time.Minute),
+		shortMisses:  newLimiter(shortMissesPerService, 10*time.Minute),
+		chatBinds:    newLimiter(bindsPerChat, time.Hour),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -223,6 +275,12 @@ func New(o Options) *API {
 	a.mux.HandleFunc("DELETE "+Prefix+"app/me", a.withSession("erase", a.eraseMe))
 	// Картинки — media.go: без опознания, `HEAD` — тем же маршрутом.
 	a.mux.HandleFunc("GET "+Prefix+"media/{key}", a.media)
+	// Привязка кодом (шаг 4б) — bind.go: каталог без опознания, панель Cord — пропуском комнаты, Mini App — сессией.
+	a.mux.HandleFunc("GET "+Prefix+"catalog", a.catalog)
+	a.mux.HandleFunc("GET "+Prefix+"rooms/{id}", a.withRoom("status", roomPoll, a.roomStatus))
+	a.mux.HandleFunc("POST "+Prefix+"rooms/{id}/codes", a.withRoom("code", roomIssue, a.issueCode))
+	a.mux.HandleFunc("DELETE "+Prefix+"rooms/{id}/code", a.withRoom("code-cancel", roomWrite, a.cancelCode))
+	a.mux.HandleFunc("POST "+Prefix+"app/places/current/redeem", a.withSession("redeem", a.redeem))
 	return a
 }
 
@@ -232,8 +290,8 @@ func (a *API) Attach(b *Backend) { a.backend.Store(b) }
 // ServeHTTP — маршруты API; чужой путь — 404, чужой метод — 405.
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, r) }
 
-// Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключей сессий, отзыва и хаба:
-// неэкспортированные поля fmt печатает отражением, мимо их методов.
+// Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключей сессий, отзыва, хаба и
+// кодов привязки: неэкспортированные поля fmt печатает отражением, мимо их методов.
 func (a *API) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "api.API(", Prefix, ")") }
 
 // ClientIP — адрес человека от шлюза: X-Real-IP, только если шлюз доказал себя секретом установки (X-Internal-Secret
@@ -400,12 +458,19 @@ func (a *API) limited(w http.ResponseWriter, ok bool, wait time.Duration, first 
 	if ok {
 		return true
 	}
+	refuse(w, *a.throttled(first, action, place), wait)
+	return false
+}
+
+// throttled — отказ TG_RATE_LIMIT по пределу частоты без ответа (его пишет вызвавший — с Retry-After); в журнал —
+// только первый подряд (first).
+func (a *API) throttled(first bool, action, place string) *Refusal {
 	if first {
 		a.log.Info("Mini App: отказ", "action", action, "code", refuseRateLimit.Code, "place", place,
 			"reason", "предел частоты")
 	}
-	refuse(w, refuseRateLimit, wait)
-	return false
+	limit := refuseRateLimit
+	return &limit
 }
 
 // refuse — ответ отказом: статус, `{code, detail}`; retryAfter > 0 — и Retry-After в целых секундах (вверх).

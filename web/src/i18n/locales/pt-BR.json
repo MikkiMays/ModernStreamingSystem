@@ -3606,6 +3606,8 @@
     "TELEGRAM_ONLY": "Esta reunião é aberta a partir de uma conversa no Telegram",
     "TG_ALREADY_BOUND": "Esta conversa já tem uma reunião",
     "TG_BOT_NOT_ADMIN": "O Cord não vê os membros da conversa. Torne o Cord administrador da conversa",
+    "TG_CODE_EXPIRED": "O código expirou. Gere um novo no Cord",
+    "TG_CODE_INVALID": "O código não funcionou. Confira ou gere um novo no Cord",
     "TG_INIT_DATA": "O Telegram não confirmou o acesso. Abra o Cord pela conversa de novo",
     "TG_MEETING_GONE": "A reunião da conversa não existe mais",
     "TG_NOT_ADMIN": "Só um administrador da conversa pode fazer isso",

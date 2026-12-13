@@ -59,6 +59,9 @@ const liveCode = "used_at IS NULL AND canceled_at IS NULL AND expires_at > now()
 // Пространство — своё (два ключа int4), с замком миграций (один ключ bigint) не пересекается.
 const codeLockSQL = "SELECT pg_advisory_xact_lock(hashtext('cord-telegram-bind-code'), hashtext($1))"
 
+// readCommitted — уровень транзакций выдачи и отмены кода: под замком встречи каждая команда — со свежим снимком.
+var readCommitted = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+
 // cancelCodeSQL — отмена живого кода встречи $1 (и истёкшего, ещё не отменённого: он держит свой хэш до чистки).
 const cancelCodeSQL = `
 	UPDATE bind_codes SET canceled_at = now() WHERE room_id = $1 AND used_at IS NULL AND canceled_at IS NULL`
@@ -71,11 +74,16 @@ func checkCodeHash(hash []byte) error {
 	return nil
 }
 
-// IssueCode выдаёт встрече roomID код с хэшами longHash и shortHash, живущий ttl (часы базы), и возвращает его;
-// title — название встречи в ядре сейчас. Одной транзакцией живой код встречи отменяется, новый заводится: у встречи
-// не бывает двух живых кодов. Две выдачи одной встрече разом идут по очереди (замок встречи), живым остаётся код
-// последней. Хэш совпал с хэшем живого кода (своего или чужой встречи) — ErrCodeClash, и ничего не меняется: прежний
-// код встречи жив, вызывающий выдаёт другой код.
+// IssueCode выдаёт встрече roomID код с хэшами longHash и shortHash, живущий ttl (часы базы; не дольше CodeKeep —
+// иначе чистка стёрла бы живой код), и возвращает его; title — название встречи в ядре сейчас. Одной транзакцией
+// живой код встречи отменяется, новый заводится: у встречи не бывает двух живых кодов. Две выдачи одной встрече разом
+// идут по очереди (замок встречи), живым остаётся код последней. Хэш совпал с хэшем живого кода другой встречи —
+// ErrCodeClash, и ничего не меняется: прежний код встречи жив, вызывающий выдаёт другой код. С прежним кодом своей
+// встречи хэш не сталкивается: отмена в той же транзакции освобождает его хэш раньше вставки.
+//
+// Уровень транзакции — READ COMMITTED явно (как и у CancelCode): под замком встречи каждая команда должна видеть,
+// что записал сосед, ждавший замка раньше. При REPEATABLE READ по умолчанию у базы снимок брался бы до замка — отмена
+// не видела бы код соседа, и вставка падала бы на уникальности живого кода встречи.
 //
 // Привязана ли встреча, IssueCode не проверяет (это делает вызывающий): код привязанной встречи не привяжет её второй
 // раз — BindByCode ответит ErrRoomBound.
@@ -88,6 +96,8 @@ func (s *Store) IssueCode(ctx context.Context, roomID, title string, longHash, s
 		return BindCode{}, errors.New("код привязки: без названия встречи")
 	case ttl < time.Microsecond:
 		return BindCode{}, errors.New("код привязки: без срока")
+	case ttl > CodeKeep:
+		return BindCode{}, errors.New("код привязки: срок дольше хранения строки")
 	}
 	for _, hash := range [][]byte{longHash, shortHash} {
 		if err := checkCodeHash(hash); err != nil {
@@ -95,7 +105,7 @@ func (s *Store) IssueCode(ctx context.Context, roomID, title string, longHash, s
 		}
 	}
 	var code BindCode
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, readCommitted, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, codeLockSQL, roomID); err != nil {
 			return err
 		}
@@ -133,10 +143,10 @@ func (s *Store) LiveCode(ctx context.Context, roomID string) (BindCode, bool, er
 	return code, true, nil
 }
 
-// CancelCode отменяет живой код встречи roomID («Отмена» в панели Cord); кода нет — ничего. Под замком выдачи: отмена
-// после выдачи гасит и только что выданный код.
+// CancelCode отменяет живой код встречи roomID («Отмена» в панели Cord); кода нет — ничего. Под замком выдачи и при
+// READ COMMITTED (как у IssueCode): отмена после выдачи гасит и только что выданный код.
 func (s *Store) CancelCode(ctx context.Context, roomID string) error {
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, readCommitted, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, codeLockSQL, roomID); err != nil {
 			return err
 		}

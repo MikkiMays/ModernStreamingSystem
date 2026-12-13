@@ -107,6 +107,9 @@ func TestDefaults(t *testing.T) {
 	if cfg.Public {
 		t.Error("Public = true, ждали false")
 	}
+	if cfg.BindOff {
+		t.Error("BindOff = true, ждали false: привязка кодом выключается только явным «да»")
+	}
 	if cfg.OwnerID != 0 {
 		t.Errorf("OwnerID = %d, ждали 0: без TELEGRAM_OWNER_ID набора эмодзи нет", cfg.OwnerID)
 	}
@@ -143,6 +146,24 @@ func TestPublicOnlyOnExplicitYes(t *testing.T) {
 		}
 		if cfg.Public != want {
 			t.Errorf("TELEGRAM_PUBLIC=%q → %v, ждали %v", value, cfg.Public, want)
+		}
+	}
+}
+
+func TestBindOffOnlyOnExplicitYes(t *testing.T) {
+	// TELEGRAM_BIND_OFF (шаг 4б, Р18): выдача кодов и привязка по коду гаснут без отката образа — только явным «да».
+	for value, want := range map[string]bool{
+		"yes": true, "1": true, "true": true, "on": true, " ON ": true,
+		"0": false, "нет": false, "": false, "false": false, "off": false,
+	} {
+		pairs := base()
+		pairs["TELEGRAM_BIND_OFF"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil {
+			t.Fatalf("%q: %v", value, err)
+		}
+		if cfg.BindOff != want {
+			t.Errorf("TELEGRAM_BIND_OFF=%q → %v, ждали %v", value, cfg.BindOff, want)
 		}
 	}
 }

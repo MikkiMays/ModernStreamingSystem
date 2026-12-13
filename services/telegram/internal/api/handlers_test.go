@@ -865,7 +865,8 @@ func TestSessionUnknownPlace(t *testing.T) {
 		code        string
 	}{
 		{"номера нет", "pZZZZZZZZZZZZZZZZZZZZZZ", 404, "TG_PLACE_UNKNOWN"},
-		{"не номер места", "k" + strings.Repeat("A", 22), 404, "TG_PLACE_UNKNOWN"},
+		// `k` и 22 знака — длинный код привязки (шаг 4б): с ним — ответ хаба (TestSessionWithCodeStartParam).
+		{"не номер места", "x" + strings.Repeat("A", 22), 404, "TG_PLACE_UNKNOWN"},
 	} {
 		a := w.request("app/session", opened(annaUser, c.place), "", true)
 		if a.status != c.status || a.code() != c.code {
@@ -1724,6 +1725,36 @@ func TestNoSecretsInLog(t *testing.T) {
 	w.request("app/session", opened(vasyaUser, w.place.ID), "", true)
 	w.request("app/enter", token+"x", "{}", true)
 	w.request("app/session", raw+"x", "", true)
+	// Привязка кодом (шаг 4б): выдача и опрос с пропуском комнаты (и с чужим), промахи короткого и длинного кода, не
+	// код, сессия по ссылке с кодом, привязка и отмена. В журнале — действие и код отказа: ни кода (короткого, длинного),
+	// ни его хэша, ни пропуска комнаты, ни номера встречи.
+	rooms := w.cordRooms(map[string]*cordRoom{otherRoom: {title: "Другая"}, roomID: {title: "Другая"}})
+	codes := []codeReply{w.issue(otherRoom)}
+	w.status(otherRoom)
+	w.panel(http.MethodGet, "rooms/"+otherRoom, roomPass+"x", personIP)
+	w.panel(http.MethodPost, "rooms/"+otherRoom+"/codes", "", personIP)
+	missed := []codeReply{{Code: wrongCode(1), Link: "https://t.me/" + botName + "?startapp=k" +
+		strings.Repeat("Z", 22)}}
+	w.redeem(token, missed[0].Code, "")
+	w.redeem(token, missed[0].long(), "qr")
+	w.redeem(token, "K7M4-QX9O", "")
+	w.request("app/session", opened(annaUser, codes[0].long()), "", true)
+	w.request("app/session", opened(annaUser, missed[0].long()), "", true)
+	if a := w.redeem(token, codes[0].Code, ""); a.status != http.StatusOK {
+		t.Fatalf("привязка: %d %s", a.status, a.raw)
+	}
+	// Ядро не приняло флаги (в его фразе — номер встречи): привязка снята, в журнале — код ядра без фразы.
+	codes = append(codes, w.issue(roomID))
+	rooms.mu.Lock()
+	rooms.flags = func(int) (int, string) { return http.StatusConflict, `{"code":"X","detail":"` + roomID + `"}` }
+	rooms.mu.Unlock()
+	topicToken, _ := w.open(annaUser, w.topic(7, topicName, 0, "").ID)
+	if a := w.redeem(topicToken, codes[1].Code, ""); a.status != http.StatusServiceUnavailable {
+		t.Fatalf("ядро отказало во флагах: %d %s", a.status, a.raw)
+	}
+	codes = append(codes, w.issue(roomID))
+	w.panel(http.MethodDelete, "rooms/"+roomID+"/code", roomPass, personIP)
+	w.core.respond(nil)
 	// Картинка (шаг 4а): адрес с ключом — и есть доступ к ней. Удачная отдача не пишет в журнал ничего, промах — без
 	// ключа.
 	picture := w.picture(store.MediaPerson, strconv.FormatInt(adminID, 10), "AQADstamp-do-not-log", "image/jpeg",
@@ -1776,7 +1807,7 @@ func TestNoSecretsInLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, leak := range map[string]string{
+	leaks := map[string]string{
 		"initData":        strings.TrimPrefix(raw, "tma "),
 		"hash initData":   fields.Get("hash"),
 		"сессия":          strings.TrimPrefix(token, "Session "),
@@ -1811,9 +1842,21 @@ func TestNoSecretsInLog(t *testing.T) {
 		"номер Cord":      "#CORD-",
 		"ключ отзыва":     hex.EncodeToString(revocationKeyOf(adminID)),
 		"ключ отзыва b64": base64.RawURLEncoding.EncodeToString(revocationKeyOf(adminID)),
-	} {
+	}
+	for name, leak := range bindLeaks(append(codes, missed...)) {
+		leaks[name] = leak
+	}
+	leaks["встреча привязки"] = roomID
+	leaks["имя темы"] = topicName
+	for name, leak := range leaks {
 		if strings.Contains(journal, leak) {
 			t.Errorf("в журнале %s: %s", name, journal)
+		}
+	}
+	for _, action := range []string{`"action":"code"`, `"action":"status"`, `"action":"redeem"`, "TG_CODE_INVALID",
+		"FORBIDDEN"} {
+		if !strings.Contains(journal, action) {
+			t.Errorf("в журнале нет %s: %s", action, journal)
 		}
 	}
 }

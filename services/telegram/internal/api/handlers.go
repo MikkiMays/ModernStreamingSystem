@@ -28,6 +28,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/bindcode"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
@@ -69,7 +70,8 @@ var placeText = regexp.MustCompile(`^p[A-Za-z0-9_-]{22}$`)
 
 // sessionAnswer — ответ `app/session` и `app/place`. Без места (Mini App открыт не дверью) place, role и meeting —
 // null, а hub говорит, открыт ли человеку хаб (hubOpen): нет — Mini App покажет «Откройте Cord из беседы». У ответа с
-// местом поля hub нет вовсе.
+// местом поля hub нет вовсе. Link — только у открытого хаба, открытого ссылкой с длинным кодом привязки (шаг 4б):
+// `{title}` живого кода или null (codeLink).
 type sessionAnswer struct {
 	Session string         `json:"session"`
 	User    personAnswer   `json:"user"`
@@ -77,6 +79,7 @@ type sessionAnswer struct {
 	Role    *webapp.Role   `json:"role"`
 	Meeting *meetingAnswer `json:"meeting"`
 	Hub     *bool          `json:"hub,omitempty"`
+	Link    codeLink       `json:"link,omitzero"`
 }
 
 // personAnswer — человек: имя во встрече, язык Telegram и адрес аватарки со своего домена (MediaPath; null —
@@ -148,6 +151,10 @@ type admitted struct {
 // Хаб человеку открыт (hubOpen) — он записывается в учёт с личностью, как у двери (имя, @username и язык — из
 // initData), и ответ несёт его аватарку и `hub: true`. Закрыт — `hub: false` без записи в учёт и без аватарки: до
 // запуска посторонний не заводит профиль и не добывает картинку, Mini App покажет ему «Откройте Cord из беседы».
+//
+// Шаг 4б: start_param — длинный код привязки (камера телефона прочла QR кода, Telegram открыл Mini App по ссылке
+// `startapp`) — ответ как у хаба, и у открытого хаба ещё `link` (codeLink): название встречи живого кода или null.
+// Место по такому параметру не ищется: это не номер места.
 func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data webapp.InitData) {
 	const action = "session"
 	user := data.User
@@ -162,7 +169,8 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 		Username: user.Username, LanguageCode: user.LanguageCode}
 	by := a.byInitData(data)
 	ctx := r.Context()
-	if data.StartParam == "" {
+	code, long, _ := bindcode.Parse(data.StartParam)
+	if data.StartParam == "" || long {
 		open, err := a.hubOpen(ctx, b, user.ID)
 		if err != nil {
 			a.failed(w, action, "", err)
@@ -174,6 +182,12 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 				return
 			}
 			answer.User.Avatar = optional(avatar(ctx, b, user.ID))
+			if long {
+				if answer.Link, err = a.codeLink(ctx, b, user.ID, code); err != nil {
+					a.failed(w, action, "", err)
+					return
+				}
+			}
 		}
 		answer.Hub = &open
 		answer.Session = webapp.Sign(a.sessionKey, s)
@@ -342,14 +356,7 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 		return
 	}
 	answer.Session = webapp.Sign(a.sessionKey, s)
-	answer.Place = &placeAnswer{ID: place.ID, ChatTitle: chat.Title, Topic: place.ThreadID != 0,
-		TopicName: optional(topic.Name)}
-	if b.Pictures != nil {
-		answer.Place.Picture = optional(MediaPath(b.Pictures.ChatOpened(ctx, chat)))
-		if topic.IconCustomEmojiID != "" {
-			answer.Place.Emoji = optional(MediaPath(b.Pictures.Emoji(ctx, topic.IconCustomEmojiID)))
-		}
-	}
+	answer.Place = placeView(ctx, b, place, chat, topic)
 	answer.Role = &role
 	if bound {
 		title := places.Title(topic.Name, chat.Title)
@@ -360,6 +367,21 @@ func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, a
 	}
 	a.log.Info("Mini App", "action", action, "place", place.ID)
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// placeView — место для ответа: номер, название беседы, тема и её имя, картинки со своего домена (MediaPath): фото
+// беседы (Pictures не ждёт Telegram: нет картинки — null, а добыча идёт в фоне; беседу без отпечатка фото сверяет
+// ChatOpened) и эмодзи темы. Без картинок (Pictures nil) — null.
+func placeView(ctx context.Context, b *Backend, place store.Place, chat store.Chat, topic store.Topic) *placeAnswer {
+	view := &placeAnswer{ID: place.ID, ChatTitle: chat.Title, Topic: place.ThreadID != 0,
+		TopicName: optional(topic.Name)}
+	if b.Pictures != nil {
+		view.Picture = optional(MediaPath(b.Pictures.ChatOpened(ctx, chat)))
+		if topic.IconCustomEmojiID != "" {
+			view.Emoji = optional(MediaPath(b.Pictures.Emoji(ctx, topic.IconCustomEmojiID)))
+		}
+	}
+	return view
 }
 
 // enter — `POST app/enter` `{leave?}`: человек беседы входит во встречу места. Членство — из кэша (5 мин); встречи нет
@@ -698,38 +720,42 @@ func optional(value string) *string {
 // TG_PLACE_UNKNOWN (номера нет: чужая или выдуманная ссылка) или TG_PLACE_GONE (бота удалили, тему убрали).
 func (a *API) placeOf(w http.ResponseWriter, ctx context.Context, b *Backend, action, placeID string) (store.Place,
 	store.Chat, bool) {
-	if placeID == "" {
-		a.refusedAt(w, action, "", refusePlaceUnknown, "сессия без места")
-		return store.Place{}, store.Chat{}, false
-	}
-	place, found, err := b.Store.PlaceByID(ctx, placeID)
-	if err != nil {
-		a.failed(w, action, "", err)
-		return store.Place{}, store.Chat{}, false
-	}
-	if !found {
-		// Номер из ссылки — не номер места из учёта: в журнал он не идёт.
-		a.refusedAt(w, action, "", refusePlaceUnknown, "места нет")
-		return store.Place{}, store.Chat{}, false
-	}
-	if place.Gone {
-		a.refusedAt(w, action, place.ID, refusePlaceGone, "место ушло")
-		return store.Place{}, store.Chat{}, false
-	}
-	chat, known, err := b.Store.ChatByID(ctx, place.ChatID)
-	if err != nil {
-		a.failed(w, action, place.ID, err)
-		return store.Place{}, store.Chat{}, false
-	}
-	if !known {
-		a.refusedAt(w, action, place.ID, refusePlaceUnknown, "беседы нет")
-		return store.Place{}, store.Chat{}, false
-	}
-	if chat.Status != store.ChatActive {
-		a.refusedAt(w, action, place.ID, refusePlaceGone, "беседа ушла")
+	place, chat, refusal := a.findPlace(ctx, b, action, placeID)
+	if refusal != nil {
+		refuse(w, *refusal, 0)
 		return store.Place{}, store.Chat{}, false
 	}
 	return place, chat, true
+}
+
+// findPlace — placeOf без ответа: отказ (уже в журнале) возвращается, ответ пишет вызвавший (Redeem — общий путь
+// ручки и роутера).
+func (a *API) findPlace(ctx context.Context, b *Backend, action, placeID string) (store.Place, store.Chat, *Refusal) {
+	if placeID == "" {
+		return store.Place{}, store.Chat{}, a.declined(action, "", refusePlaceUnknown, "сессия без места")
+	}
+	place, found, err := b.Store.PlaceByID(ctx, placeID)
+	if err != nil {
+		return store.Place{}, store.Chat{}, a.broke(action, "", err)
+	}
+	if !found {
+		// Номер из ссылки — не номер места из учёта: в журнал он не идёт.
+		return store.Place{}, store.Chat{}, a.declined(action, "", refusePlaceUnknown, "места нет")
+	}
+	if place.Gone {
+		return store.Place{}, store.Chat{}, a.declined(action, place.ID, refusePlaceGone, "место ушло")
+	}
+	chat, known, err := b.Store.ChatByID(ctx, place.ChatID)
+	if err != nil {
+		return store.Place{}, store.Chat{}, a.broke(action, place.ID, err)
+	}
+	if !known {
+		return store.Place{}, store.Chat{}, a.declined(action, place.ID, refusePlaceUnknown, "беседы нет")
+	}
+	if chat.Status != store.ChatActive {
+		return store.Place{}, store.Chat{}, a.declined(action, place.ID, refusePlaceGone, "беседа ушла")
+	}
+	return place, chat, nil
 }
 
 // standing — что известно о человеке в беседе после спроса членства (memberOf).
@@ -827,15 +853,27 @@ func (a *API) dropVisits(ctx context.Context, b *Backend, action, place string, 
 // меньше секунды: человек повторит.
 func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, action string, place store.Place,
 	chat store.Chat, userID int64, fresh bool) (webapp.Role, bool) {
+	role, refusal, wait := a.standing(ctx, b, action, place, chat, userID, fresh)
+	if refusal != nil {
+		refuse(w, *refusal, wait)
+		return webapp.RoleNone, false
+	}
+	return role, true
+}
+
+// standing — roleIn без ответа: отказ (уже в журнале) и Retry-After возвращаются, ответ пишет вызвавший (Redeem).
+func (a *API) standing(ctx context.Context, b *Backend, action string, place store.Place, chat store.Chat,
+	userID int64, fresh bool) (webapp.Role, *Refusal, time.Duration) {
 	m := a.memberOf(ctx, b, action, place.ID, chat, userID, fresh)
 	switch m.Standing {
 	case standingMember:
-		return m.Role, true
+		return m.Role, nil, 0
 	case standingBusy:
 		a.log.Info("Mini App: отказ", "action", action, "code", refuseRateLimit.Code, "place", place.ID,
 			"reason", "getChatMember: бюджет спросов исчерпан или Telegram велел подождать",
 			"retry_after", m.RetryAfter.String())
-		refuse(w, refuseRateLimit, max(m.RetryAfter, time.Second))
+		limit := refuseRateLimit
+		return webapp.RoleNone, &limit, max(m.RetryAfter, time.Second)
 	case standingBotNotAdmin:
 		// Причина различает ответ Telegram: живая проверка бота без прав (скрытые участники) должна узнать, чем он
 		// отвечает — «никто» или отказом о беседе.
@@ -843,17 +881,17 @@ func (a *API) roleIn(w http.ResponseWriter, ctx context.Context, b *Backend, act
 		if m.ChatRefused {
 			reason = "бот не админ беседы: Telegram отказал о беседе"
 		}
-		a.refusedAt(w, action, place.ID, refuseBotNotAdmin, reason)
+		return webapp.RoleNone, a.declined(action, place.ID, refuseBotNotAdmin, reason), 0
 	case standingChatGone:
-		a.refusedAt(w, action, place.ID, refusePlaceGone, "Telegram: бота в беседе нет")
+		return webapp.RoleNone, a.declined(action, place.ID, refusePlaceGone, "Telegram: бота в беседе нет"), 0
 	case standingNotMember:
-		a.refusedAt(w, action, place.ID, refuseNotMember, "не участник беседы")
+		return webapp.RoleNone, a.declined(action, place.ID, refuseNotMember, "не участник беседы"), 0
 	default:
 		a.log.Warn("Mini App: Telegram не ответил о членстве", "action", action, "place", place.ID,
 			"error", m.Err.Error())
-		refuse(w, refuseOff, 0)
+		off := refuseOff
+		return webapp.RoleNone, &off, 0
 	}
-	return webapp.RoleNone, false
 }
 
 // topicOf — тема места из учёта: имя (пусто — неизвестно) и эмодзи значка (пусто — без своего). Место всей беседы
@@ -1012,15 +1050,26 @@ func (a *API) release(ctx context.Context, b *Backend, address, action, place, r
 
 // refusedAt — отказ по существу: в журнал действие, код, номер места и причина — без данных человека.
 func (a *API) refusedAt(w http.ResponseWriter, action, place string, refusal Refusal, reason string) {
+	refuse(w, *a.declined(action, place, refusal, reason), 0)
+}
+
+// declined — refusedAt без ответа: отказ в журнале и возвращён, ответ пишет вызвавший.
+func (a *API) declined(action, place string, refusal Refusal, reason string) *Refusal {
 	a.log.Info("Mini App: отказ", "action", action, "code", refusal.Code, "place", place, "reason", reason)
-	refuse(w, refusal, 0)
+	return &refusal
 }
 
 // failed — сбой учёта (база): TG_OFF, в журнал — текст ошибки (ошибки store — без номеров и названий).
 func (a *API) failed(w http.ResponseWriter, action, place string, err error) {
+	refuse(w, *a.broke(action, place, err), 0)
+}
+
+// broke — failed без ответа: сбой в журнале, возвращён отказ TG_OFF.
+func (a *API) broke(action, place string, err error) *Refusal {
 	a.log.Error("Mini App: сбой учёта", "action", action, "code", refuseOff.Code, "place", place,
 		"error", err.Error())
-	refuse(w, refuseOff, 0)
+	off := refuseOff
+	return &off
 }
 
 // writeRaw — ответ ядра браузеру как есть (200, JSON).

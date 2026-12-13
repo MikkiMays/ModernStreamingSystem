@@ -25,6 +25,9 @@ CREATE TABLE bind_codes (
 CREATE UNIQUE INDEX bind_codes_live_room ON bind_codes (room_id) WHERE used_at IS NULL AND canceled_at IS NULL;
 CREATE UNIQUE INDEX bind_codes_live_long ON bind_codes (long_hash) WHERE used_at IS NULL AND canceled_at IS NULL;
 CREATE UNIQUE INDEX bind_codes_live_short ON bind_codes (short_hash) WHERE used_at IS NULL AND canceled_at IS NULL;
+-- Поиск кода по хэшу находит и мёртвые строки (неверный ввод отличается от устаревшего): свои индексы, без условия.
+CREATE INDEX bind_codes_long ON bind_codes (long_hash);
+CREATE INDEX bind_codes_short ON bind_codes (short_hash);
 
 -- Прежнее название встречи — каким оно было в ядре до привязки кодом: отвязка возвращает встрече его (название беседы
 -- ей больше не подходит). Пусто — встречу создало место (`created`): её название и есть название беседы.

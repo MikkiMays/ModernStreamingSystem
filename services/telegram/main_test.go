@@ -1148,6 +1148,29 @@ func TestMiniAppHubFollowsTheGate(t *testing.T) {
 	}
 }
 
+// namedDoors — двери мест бота с именем name (каталогу нужно только имя).
+type namedDoors struct{ name string }
+
+func (namedDoors) Refresh(context.Context, string) error { return nil }
+func (namedDoors) Retitle(context.Context, string) error { return nil }
+func (d namedDoors) BotUsername() string                 { return d.name }
+
+func TestMiniAppBindOffFollowsConfig(t *testing.T) {
+	// TELEGRAM_BIND_OFF доходит до API (шаг 4б): каталог говорит панели Cord, что привязки нет, а имя бота остаётся —
+	// хабу для «Добавить Cord в беседу».
+	for _, off := range []bool{false, true} {
+		cfg := config.Config{Token: config.Secret(webapptest.Token), InternalSecret: "a-test-internal-secret-of-32-chars",
+			BindOff: off}
+		app := miniApp(cfg)
+		app.Attach(&httpapi.Backend{Doors: namedDoors{"cord_online_bot"}})
+		code, body := get(t, app, "/api/v1/telegram/catalog")
+		want := fmt.Sprintf(`{"username":"cord_online_bot","ready":%v}`, !off)
+		if code != http.StatusOK || strings.TrimSpace(body) != want {
+			t.Errorf("TELEGRAM_BIND_OFF=%v: каталог %d %s, ждали %s", off, code, body, want)
+		}
+	}
+}
+
 func TestPollOpensMiniApp(t *testing.T) {
 	// Токен есть, база подключилась — Mini App отвечает по существу: проверенная дверь доходит до обработчика (места
 	// из двери в учёте нет — TG_PLACE_UNKNOWN), а не TG_OFF.

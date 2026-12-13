@@ -328,15 +328,15 @@ func TestBodyIsLimited(t *testing.T) {
 }
 
 func TestRefusalsAreTheContract(t *testing.T) {
-	// Коды и статусы — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1): веб показывает экран
-	// по коду.
+	// Коды и статусы — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1; коды привязки — шаг
+	// 4б): веб показывает экран по коду.
 	want := map[string]int{
 		"TG_INIT_DATA": 401, "TG_SESSION": 401, "TG_NOT_MEMBER": 403, "TG_NOT_ADMIN": 403, "TG_BOT_NOT_ADMIN": 403,
 		"TG_PLACE_UNKNOWN": 404, "TG_PLACE_GONE": 410, "TG_NO_MEETING": 404, "TG_ALREADY_BOUND": 409,
-		"TG_MEETING_GONE": 410, "TG_RATE_LIMIT": 429, "TG_OFF": 503,
+		"TG_MEETING_GONE": 410, "TG_RATE_LIMIT": 429, "TG_OFF": 503, "TG_CODE_INVALID": 404, "TG_CODE_EXPIRED": 410,
 	}
-	if len(want) != 12 {
-		t.Fatalf("в контракте %d отказов, ждали 12", len(want))
+	if len(want) != 14 {
+		t.Fatalf("в контракте %d отказов, ждали 14", len(want))
 	}
 	if len(refusals) != len(want) {
 		t.Fatalf("отказов %d, ждали %d", len(refusals), len(want))

@@ -394,3 +394,208 @@ func TestForgetIdentity(t *testing.T) {
 		t.Fatalf("ядро недоступно: %v — ждали ошибку без личности и адреса", err)
 	}
 }
+
+// roomDoor — фальшивое ядро для дверей встречи шага 4б: запоминает метод, путь, ключ и тело последнего запроса и
+// отвечает status с телом answer (с answer — как отказ ядра).
+type roomDoor struct {
+	method, path, key, body string
+	status                  int
+	answer                  string
+}
+
+func (d *roomDoor) serve(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	d.method, d.path, d.key, d.body = r.Method, r.URL.Path, r.Header.Get("X-Service-Secret"), string(raw)
+	if d.answer != "" {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(d.status)
+	_, _ = io.WriteString(w, d.answer)
+}
+
+// leaks — в тексте ошибки err нет ни одной из строк secrets (пропуск комнаты, личность, номер встречи, фраза ядра).
+func leaks(t *testing.T, what string, err error, secrets ...string) {
+	t.Helper()
+	for _, leak := range append(secrets, secret, serviceKey) {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("%s: в тексте ошибки %q: %s", what, leak, err)
+		}
+	}
+}
+
+func TestOwnerAsksCore(t *testing.T) {
+	// «Кто создатель» (шаг 4б): пропуск комнаты и личность привязавшего — только в теле, ответ — PlaceOwner. Личности
+	// нет — поля нет. 404 ROOM_NOT_FOUND и прочие отказы — *Error со статусом и кодом, без фразы ядра; ни пропуск, ни
+	// личность, ни номер встречи в текст ошибки не идут.
+	const (
+		room       = "0f8fad5b-d9cb-469f-a165-70867728950e"
+		credential = "5b1d7c4e-0000-4000-8000-000000000001.room-pass-do-not-log"
+		identity   = "aWRlbnRpdHktZG8tbm90LWxvZy0zMi1ieXRlcy14eHg"
+	)
+	door := &roomDoor{status: http.StatusOK,
+		answer: `{"title":"Планёрка","placeLocked":true,"placeFounded":false,"hosted":true}`}
+	core := httptest.NewServer(http.HandlerFunc(door.serve))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	owner, err := client.Owner(t.Context(), room, credential, identity)
+	if err != nil {
+		t.Fatalf("Owner: %v", err)
+	}
+	if want := (Owner{Title: "Планёрка", PlaceLocked: true, Hosted: true}); owner != want {
+		t.Fatalf("Owner = %+v, ждали %+v", owner, want)
+	}
+	if door.method != http.MethodPost || door.path != "/internal/telegram/rooms/"+room+"/owner" ||
+		door.key != serviceKey || door.body != `{"credential":"`+credential+`","identity":"`+identity+`"}` {
+		t.Fatalf("запрос %s %s ключом %q, тело %s", door.method, door.path, door.key, door.body)
+	}
+	door.answer = `{"title":"Кино","placeLocked":false,"placeFounded":true,"hosted":false}`
+	if owner, err = client.Owner(t.Context(), room, credential, ""); err != nil ||
+		owner != (Owner{Title: "Кино", PlaceFounded: true}) {
+		t.Fatalf("Owner без личности = %+v, %v", owner, err)
+	}
+	if door.body != `{"credential":"`+credential+`"}` {
+		t.Fatalf("тело без личности: %s", door.body)
+	}
+
+	for _, c := range []struct {
+		name, answer, code string
+		status             int
+	}{
+		{"не создатель", `{"status":403,"code":"FORBIDDEN","detail":"Доступ закрыт или отозван"}`, "FORBIDDEN",
+			http.StatusForbidden},
+		{"встречи нет", `{"status":404,"code":"ROOM_NOT_FOUND","detail":"Комната не найдена"}`, "ROOM_NOT_FOUND",
+			http.StatusNotFound},
+		{"404 без кода — ядро без двери", `{"status":404,"path":"/internal/telegram/rooms/` + room + `/owner"}`, "",
+			http.StatusNotFound},
+		{"завершена", `{"status":410,"code":"ROOM_CLOSED","detail":"Встреча завершена"}`, "ROOM_CLOSED",
+			http.StatusGone},
+	} {
+		door.status, door.answer = c.status, c.answer
+		_, err := client.Owner(t.Context(), room, credential, identity)
+		var refusal *Error
+		if !errors.As(err, &refusal) || errors.Is(err, ErrRoomGone) ||
+			*refusal != (Error{Status: c.status, Code: c.code}) {
+			t.Errorf("%s: %v, ждали отказ %d %s без фразы", c.name, err, c.status, c.code)
+			continue
+		}
+		leaks(t, c.name, err, room, credential, identity, "Доступ", "Комната", "Встреча")
+	}
+	door.status, door.answer = http.StatusOK, `{"title":`
+	if _, err := client.Owner(t.Context(), room, credential, identity); err == nil {
+		t.Fatal("неразобранный ответ — не ошибка")
+	} else {
+		leaks(t, "неразобранный ответ", err, room, credential, identity)
+	}
+
+	address := core.URL
+	core.Close()
+	_, err = New(address, secret, nil).Owner(t.Context(), room, credential, identity)
+	var refusal *Error
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("ядро недоступно: %v — ждали ошибку не-отказ", err)
+	}
+	leaks(t, "ядро недоступно", err, room, credential, identity)
+}
+
+func TestFlagsAsksCore(t *testing.T) {
+	// Флаги встречи беседы: `PUT …/flags {placeLocked, pinned}`, успех — 204. ErrRoomGone — только 404 ROOM_NOT_FOUND;
+	// прочие отказы — *Error без фразы; ядро недоступно — ошибка без номера встречи.
+	const room = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	door := &roomDoor{status: http.StatusNoContent}
+	core := httptest.NewServer(http.HandlerFunc(door.serve))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	if err := client.Flags(t.Context(), room, true, true); err != nil {
+		t.Fatalf("Flags: %v", err)
+	}
+	if door.method != http.MethodPut || door.path != "/internal/telegram/rooms/"+room+"/flags" ||
+		door.key != serviceKey || door.body != `{"placeLocked":true,"pinned":true}` {
+		t.Fatalf("запрос %s %s ключом %q, тело %s", door.method, door.path, door.key, door.body)
+	}
+	if err := client.Flags(t.Context(), room, false, false); err != nil ||
+		door.body != `{"placeLocked":false,"pinned":false}` {
+		t.Fatalf("снятие флагов: %v, тело %s", err, door.body)
+	}
+	door.status, door.answer = http.StatusNotFound, `{"status":404,"code":"ROOM_NOT_FOUND","detail":"Комната не найдена"}`
+	if err := client.Flags(t.Context(), room, true, true); !errors.Is(err, ErrRoomGone) {
+		t.Fatalf("404 ROOM_NOT_FOUND: %v, ждали ErrRoomGone", err)
+	}
+	for _, c := range []struct {
+		name, answer string
+		status       int
+	}{
+		{"404 без кода", `{"status":404}`, http.StatusNotFound},
+		{"ядро занято", `{"status":503,"code":"SERVER_BUSY","detail":"Встреча «Игры» занята"}`,
+			http.StatusServiceUnavailable},
+	} {
+		door.status, door.answer = c.status, c.answer
+		err := client.Flags(t.Context(), room, true, true)
+		var refusal *Error
+		if errors.Is(err, ErrRoomGone) || !errors.As(err, &refusal) || refusal.Status != c.status ||
+			refusal.Detail != "" {
+			t.Errorf("%s: %v, ждали отказ %d без фразы", c.name, err, c.status)
+			continue
+		}
+		leaks(t, c.name, err, room, "Игры")
+	}
+	address := core.URL
+	core.Close()
+	err := New(address, secret, nil).Flags(t.Context(), room, true, true)
+	if err == nil || errors.Is(err, ErrRoomGone) {
+		t.Fatalf("ядро недоступно: %v", err)
+	}
+	leaks(t, "ядро недоступно", err, room)
+}
+
+func TestHostAndUnhostAskCore(t *testing.T) {
+	// «Это я» и обратное (Ruling 13): пропуск и личность — только в теле, успех — 204, отказ — *Error без фразы
+	// (`409 HOST_UNAVAILABLE`).
+	const (
+		room       = "0f8fad5b-d9cb-469f-a165-70867728950e"
+		credential = "5b1d7c4e-0000-4000-8000-000000000001.room-pass-do-not-log"
+		identity   = "aWRlbnRpdHktZG8tbm90LWxvZy0zMi1ieXRlcy14eHg"
+	)
+	door := &roomDoor{status: http.StatusNoContent}
+	core := httptest.NewServer(http.HandlerFunc(door.serve))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	if err := client.Host(t.Context(), room, credential, identity); err != nil {
+		t.Fatalf("Host: %v", err)
+	}
+	if door.method != http.MethodPost || door.path != "/internal/telegram/rooms/"+room+"/host" ||
+		door.key != serviceKey || door.body != `{"credential":"`+credential+`","identity":"`+identity+`"}` {
+		t.Fatalf("Host: %s %s ключом %q, тело %s", door.method, door.path, door.key, door.body)
+	}
+	if err := client.Unhost(t.Context(), room, credential); err != nil {
+		t.Fatalf("Unhost: %v", err)
+	}
+	if door.method != http.MethodPost || door.path != "/internal/telegram/rooms/"+room+"/unhost" ||
+		door.body != `{"credential":"`+credential+`"}` {
+		t.Fatalf("Unhost: %s %s, тело %s", door.method, door.path, door.body)
+	}
+	door.status = http.StatusConflict
+	door.answer = `{"status":409,"code":"HOST_UNAVAILABLE","detail":"Вход организатором из Telegram есть только…"}`
+	for name, call := range map[string]func() error{
+		"Host":   func() error { return client.Host(t.Context(), room, credential, identity) },
+		"Unhost": func() error { return client.Unhost(t.Context(), room, credential) },
+	} {
+		err := call()
+		var refusal *Error
+		if !errors.As(err, &refusal) || *refusal != (Error{Status: http.StatusConflict, Code: "HOST_UNAVAILABLE"}) {
+			t.Errorf("%s: %v, ждали 409 HOST_UNAVAILABLE без фразы", name, err)
+			continue
+		}
+		leaks(t, name, err, room, credential, identity, "организатором")
+	}
+	address := core.URL
+	core.Close()
+	err := New(address, secret, nil).Host(t.Context(), room, credential, identity)
+	var refusal *Error
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("ядро недоступно: %v", err)
+	}
+	leaks(t, "ядро недоступно", err, room, credential, identity)
+}

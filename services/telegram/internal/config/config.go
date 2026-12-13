@@ -34,6 +34,9 @@ type Config struct {
 	Testers map[int64]bool
 	// Public — бот остаётся в любой беседе; включается только явным «да».
 	Public bool
+	// BindOff — привязка встречи Cord кодом выключена (TELEGRAM_BIND_OFF, шаг 4б): выдача кодов и привязка по коду
+	// отвечают TG_OFF, а отвязка и вход работают; включается только явным «да». Так привязку гасят без отката образа.
+	BindOff bool
 	// OwnerID — Telegram id владельца набора эмодзи Cord (набор Telegram заводит только на имя человека); 0 — набора
 	// нет, кнопки без иконки.
 	OwnerID int64
@@ -106,6 +109,7 @@ func Load(env func(string) string) (Config, error) {
 		DB:             db,
 		Testers:        testers,
 		Public:         yes(get("TELEGRAM_PUBLIC")),
+		BindOff:        yes(get("TELEGRAM_BIND_OFF")),
 		OwnerID:        owner,
 	}, nil
 }

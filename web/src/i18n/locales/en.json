@@ -3571,6 +3571,8 @@
     "TELEGRAM_ONLY": "This meeting opens from a Telegram chat",
     "TG_ALREADY_BOUND": "This chat already has a meeting",
     "TG_BOT_NOT_ADMIN": "Cord can't see the chat members. Make Cord a chat admin",
+    "TG_CODE_EXPIRED": "The code has expired. Get a new one in Cord",
+    "TG_CODE_INVALID": "The code didn’t work. Check it or get a new one in Cord",
     "TG_INIT_DATA": "Telegram didn’t confirm sign-in. Open Cord from the chat again",
     "TG_MEETING_GONE": "The chat’s meeting no longer exists",
     "TG_NOT_ADMIN": "Only a chat admin can do this",

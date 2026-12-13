@@ -3,6 +3,7 @@ package store_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -112,6 +113,18 @@ func TestBindingMigration(t *testing.T) {
 			t.Errorf("индекс %s не уникальный: %q", name, definition)
 		}
 	}
+	// Поиск кода по хэшу (CodeByHash) находит и мёртвые строки: свои индексы по хэшам, без условия «жив».
+	for name, want := range map[string]string{
+		"bind_codes_long":  "CREATE INDEX bind_codes_long ON telegram.bind_codes USING btree (long_hash)",
+		"bind_codes_short": "CREATE INDEX bind_codes_short ON telegram.bind_codes USING btree (short_hash)",
+	} {
+		var definition string
+		scan(t, address, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'telegram' AND indexname = $1",
+			[]any{name}, &definition)
+		if definition != want {
+			t.Errorf("индекс %s: %q, ждали %q", name, definition, want)
+		}
+	}
 	// Хэш кода — ровно 32 байта; выбор беседы — только своего человека и с номером запроса больше нуля.
 	conn := connect(t, address)
 	for _, size := range []int{0, 16, 31, 33} {
@@ -218,6 +231,11 @@ func TestIssueCodeReplacesLive(t *testing.T) {
 			return err
 		},
 		"без срока": func() error { _, err := s.IssueCode(ctx, roomMovie, "Кино", digest(8), digest(9), 0); return err },
+		// Код, переживший свою строку, чистка стёрла бы живым: срок — не дольше хранения строки.
+		"срок дольше хранения": func() error {
+			_, err := s.IssueCode(ctx, roomMovie, "Кино", digest(8), digest(9), store.CodeKeep+time.Second)
+			return err
+		},
 		"без встречи": func() error {
 			_, err := s.IssueCode(ctx, "", "Кино", digest(8), digest(9), codeTTL)
 			return err
@@ -274,6 +292,87 @@ func TestIssueCodeTwiceAtOnce(t *testing.T) {
 	if got := count(t, address, `SELECT count(*) FROM telegram.bind_codes WHERE used_at IS NULL
 		AND canceled_at IS NULL`); got != 1 {
 		t.Fatalf("живых кодов %d, ждали 1", got)
+	}
+}
+
+// neighbourCode — вставка живого кода встречи $1 «соседом» с хэшами digest(seed) и digest(seed+1).
+func neighbourCode(seed byte) string {
+	return fmt.Sprintf(`INSERT INTO telegram.bind_codes (room_id, long_hash, short_hash, title, expires_at)
+		VALUES ($1, '\x%x', '\x%x', 'Дота', now() + interval '10 minutes')`, digest(seed), digest(seed+1))
+}
+
+func TestIssueAndCancelReadCommitted(t *testing.T) {
+	// Выдача и отмена ждут замка встречи, а под ним должны видеть то, что успел записать сосед, — каждая команда со
+	// свежим снимком (READ COMMITTED). Базу с другим уровнем по умолчанию (REPEATABLE READ: снимок — до замка) это не
+	// ломает: уровень транзакции задан явно. Сосед — транзакция теста, что держит замок встречи и пишет свой код.
+	_, address := migratedAt(t)
+	var database string
+	scan(t, address, "SELECT current_database()", nil, &database)
+	run(t, address, "ALTER DATABASE "+database+" SET default_transaction_isolation = 'repeatable read'")
+	s := open(t, address)
+	ctx := t.Context()
+	var level string
+	scan(t, address, "SHOW default_transaction_isolation", nil, &level)
+	if level != "repeatable read" {
+		t.Fatalf("уровень по умолчанию %q", level)
+	}
+	const lockSQL = "SELECT pg_advisory_xact_lock(hashtext('cord-telegram-bind-code'), hashtext($1))"
+	// neighbour — сосед держит замок встречи, пока вызов службы call не встанет на нём, и пишет sql; вызов доходит
+	// после фиксации соседа.
+	neighbour := func(call func() error, statements ...string) error {
+		t.Helper()
+		tx, err := connect(t, address).Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, lockSQL, roomDota); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		waitsForLock(t, address)
+		for _, sql := range statements {
+			if _, err := tx.Exec(ctx, sql, roomDota); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(20 * time.Second):
+			t.Fatal("вызов службы не дошёл за 20 с")
+			return nil
+		}
+	}
+
+	// Пока выдача ждала, сосед выдал встрече свой код: он отменён, живым остаётся выданный выдачей.
+	var issued store.BindCode
+	err := neighbour(func() error {
+		var err error
+		issued, err = s.IssueCode(ctx, roomDota, "Дота", digest(1), digest(2), codeTTL)
+		return err
+	}, neighbourCode(5))
+	if err != nil {
+		t.Fatalf("выдача после соседа: %v", err)
+	}
+	if live, found, err := s.LiveCode(ctx, roomDota); err != nil || !found || live != issued {
+		t.Fatalf("LiveCode = %+v, %v, %v; ждали %+v", live, found, err, issued)
+	}
+	if _, live, found := lookup(t, s, digest(5), true); !found || live {
+		t.Fatalf("код соседа: жив %v, найден %v; ждали отменённым", live, found)
+	}
+
+	// Пока отмена ждала, сосед заменил код встречи своим: отмена гасит и его.
+	err = neighbour(func() error { return s.CancelCode(ctx, roomDota) }, `UPDATE telegram.bind_codes
+		SET canceled_at = now() WHERE room_id = $1 AND used_at IS NULL AND canceled_at IS NULL`, neighbourCode(7))
+	if err != nil {
+		t.Fatalf("отмена после соседа: %v", err)
+	}
+	if code, found, err := s.LiveCode(ctx, roomDota); err != nil || found {
+		t.Fatalf("после отмены жив код %+v (%v)", code, err)
 	}
 }
 
@@ -534,6 +633,15 @@ func TestBindByCodePlaceTaken(t *testing.T) {
 	free, _, _ := s.EnsurePlace(ctx, -200, 0)
 	if _, err := s.BindByCode(ctx, code.ID, byCode(free.ID), unrevoked()); err != nil {
 		t.Fatalf("тот же код в свободном месте: %v", err)
+	}
+	// Место занято, и встреча уже у другого места: база проверяет сперва место — ErrBound, а не ErrRoomBound. Ответ
+	// службы не держится за этот порядок (оба — отказ без привязки), тест его только называет.
+	again := issueCode(t, s, roomDota, "Дота", 3, 4)
+	if _, err := s.BindByCode(ctx, again.ID, byCode(place.ID), unrevoked()); !errors.Is(err, store.ErrBound) {
+		t.Fatalf("занятое место и привязанная встреча: %v, ждали ErrBound", err)
+	}
+	if _, live, _ := lookup(t, s, digest(3), true); !live {
+		t.Fatal("код после двойного отказа не жив")
 	}
 }
 

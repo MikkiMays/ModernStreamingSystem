@@ -194,7 +194,7 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Встреча беседы называется как беседа или тема: служба переименовывает её в ядре за Telegram.
 	placeService.Rooms(kernel)
 	// API Mini App правит дверь места, когда встречу создали или её больше нет, и переименовывает встречу при открытии
-	// места; членство (и его кэш) — прежнее.
+	// места; на имени бота — ссылки кода привязки и каталог (шаг 4б); членство (и его кэш) — прежнее.
 	withDoors := backend
 	withDoors.Doors = placeService
 	app.Attach(&withDoors)
@@ -400,11 +400,11 @@ type health struct {
 }
 
 // miniApp — API Mini App службы (`internal/api`): токен бота проверяет initData, INTERNAL_SECRET — адрес от шлюза,
-// подпись сессий и ключ их отзыва. Хаб по настройкам открыт тем же, кому открыт бот (gate.Allowed): до запуска —
-// проверяющим, после — всем.
+// подпись сессий, ключи их отзыва и кодов привязки. Хаб по настройкам открыт тем же, кому открыт бот (gate.Allowed):
+// до запуска — проверяющим, после — всем. TELEGRAM_BIND_OFF гасит выдачу кодов и привязку по коду (шаг 4б).
 func miniApp(cfg config.Config) *httpapi.API {
 	return httpapi.New(httpapi.Options{BotToken: cfg.Token, InternalSecret: cfg.InternalSecret, Log: slog.Default(),
-		Hub: func(userID int64) bool { return gate.Allowed(cfg, userID) }})
+		Hub: func(userID int64) bool { return gate.Allowed(cfg, userID) }, BindOff: cfg.BindOff})
 }
 
 // handler — `/health`, `/metrics` и API Mini App app (`/api/v1/telegram/*`). down называет, почему служба не готова;
