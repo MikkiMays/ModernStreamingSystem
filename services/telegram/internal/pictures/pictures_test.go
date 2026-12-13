@@ -521,6 +521,16 @@ func (r *rig) served(key string) (string, []byte, bool) {
 	return contentType, data, found
 }
 
+// topic — в учёте тема thread беседы topicChat с эмодзи customEmojiID (пусто — без своего). Картинку эмодзи держит
+// тема, что его носит: эмодзи без темы часовая чистка снимает (Ruling 8).
+func (r *rig) topic(thread int64, customEmojiID string) {
+	r.t.Helper()
+	if err := r.st.UpsertTopic(r.t.Context(), store.Topic{ChatID: topicChat, ThreadID: thread, Name: "Тема",
+		IconCustomEmojiID: customEmojiID}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func TestValues(t *testing.T) {
 	if PersonFresh != 24*time.Hour || FirstWait != 2500*time.Millisecond || FetchWait != 8*time.Second ||
 		MaxPicture != 512<<10 {
@@ -1538,11 +1548,12 @@ func TestChatFetchFailurePauses(t *testing.T) {
 	}
 }
 
-// Эмодзи тем: номера вымышленные.
+// Эмодзи тем и беседа их тем: номера вымышленные.
 const (
-	smile = "5312536423851630001"
-	heart = "5312536423851630002"
-	party = "5312536423851630003"
+	smile           = "5312536423851630001"
+	heart           = "5312536423851630002"
+	party           = "5312536423851630003"
+	topicChat int64 = -1009000000001
 )
 
 func TestEmojiStatic(t *testing.T) {
@@ -1550,6 +1561,7 @@ func TestEmojiStatic(t *testing.T) {
 	// файл; картинка ложится строкой `emoji` с типом WebP и отпечатком стикера. Дальше — ключ без Telegram, и через
 	// месяц тоже: эмодзи не меняется.
 	r := newRig(t)
+	r.topic(1, smile)
 	r.tg.sticker(smile, "AgADsmile", static, webpOf(2000, 1), nil)
 	if got := quick(t, "Emoji", func() string { return r.svc.Emoji(t.Context(), smile) }); got != "" {
 		t.Fatalf("до добычи: %q", got)
@@ -1589,6 +1601,8 @@ func TestEmojiStatic(t *testing.T) {
 func TestEmojiAnimatedUsesThumbnail(t *testing.T) {
 	// Анимированный (.tgs) и видео (.webm) эмодзи — берётся миниатюра (WebP или JPEG), а не сам стикер.
 	r := newRig(t)
+	r.topic(1, heart)
+	r.topic(2, party)
 	r.tg.sticker(heart, "AgADheart", animated, tgsOf(t), webpOf(1500, 2))
 	r.tg.sticker(party, "AgADparty", video, []byte("\x1aE\xdf\xa3webm"), jpegOf(t, 100, 100))
 	for _, c := range []struct {
@@ -1664,6 +1678,8 @@ func TestEmojiVideoWithoutThumbnail(t *testing.T) {
 func TestEmojiSharedAcrossTopics(t *testing.T) {
 	// Один эмодзи у многих тем: спросы, пока идёт добыча, ждут её же — одна добыча и одна строка в учёте.
 	r := newRig(t)
+	r.topic(1, smile)
+	r.topic(2, smile)
 	r.tg.sticker(smile, "AgADsmile", static, webpOf(2000, 1), nil)
 	gate := make(chan struct{})
 	r.tg.set(func(f *telegram) { f.gate = gate })
@@ -1891,6 +1907,79 @@ func TestChatOpenedCheckFailurePauses(t *testing.T) {
 		}
 	}
 	for _, secret := range []string{strconv.FormatInt(-groupChat, 10), token, "AgADchat1", "photos/"} {
+		if strings.Contains(log, secret) {
+			t.Errorf("в журнале %q:\n%s", secret, log)
+		}
+	}
+}
+
+func TestPruneRetiresOrphanEmoji(t *testing.T) {
+	// Ruling 8: часовая чистка снимает эмодзи, что не стоит ни у одной темы (админ сменил значок), и через MediaKeep
+	// стирает его; эмодзи темы остаётся. Значок вернули теме — эмодзи добывается у Telegram заново. В журнале — только
+	// число.
+	r := newRig(t)
+	ctx := t.Context()
+	// Часы службы — на настоящее время: время снятия пишет база (now()), а срок чистки отсчитывают часы службы.
+	r.later(time.Since(base))
+	r.topic(1, smile)
+	r.topic(2, heart)
+	r.tg.sticker(smile, "AgADsmile", static, webpOf(2000, 1), nil)
+	r.tg.sticker(heart, "AgADheart", static, webpOf(1500, 2), nil)
+	r.svc.Emoji(ctx, smile)
+	r.svc.Emoji(ctx, heart)
+	r.settle()
+	kept, gone := r.currentOf(store.MediaEmoji, smile), r.currentOf(store.MediaEmoji, heart)
+	if kept.Key == "" || gone.Key == "" {
+		t.Fatalf("эмодзи не добыты: %+v, %+v", kept, gone)
+	}
+	r.tg.take()
+
+	// Тема 2 сменила значок: эмодзи heart больше ни у кого.
+	r.topic(2, "")
+	r.svc.prune(ctx)
+	if mark := r.currentOf(store.MediaEmoji, heart); mark != (store.MediaMark{}) {
+		t.Fatalf("эмодзи без тем действует: %+v", mark)
+	}
+	if mark := r.currentOf(store.MediaEmoji, smile); mark != kept {
+		t.Fatalf("эмодзи темы %+v, ждали прежний %+v", mark, kept)
+	}
+	if _, _, found := r.served(gone.Key); !found {
+		t.Fatal("снятый эмодзи не отдаётся по своему ключу до чистки")
+	}
+	if log := r.log.String(); !strings.Contains(log, `"retired":1`) {
+		t.Fatalf("в журнале нет числа снятых эмодзи:\n%s", log)
+	}
+
+	// За час до срока снятый ещё отдаётся; через час после — стёрт, а эмодзи темы на месте.
+	r.later(store.MediaKeep - time.Hour)
+	r.svc.prune(ctx)
+	if _, _, found := r.served(gone.Key); !found {
+		t.Fatal("снятый эмодзи стёрт раньше срока")
+	}
+	r.later(2 * time.Hour)
+	r.svc.prune(ctx)
+	if _, _, found := r.served(gone.Key); found {
+		t.Fatal("снятый эмодзи отдаётся и после срока")
+	}
+	if _, _, found := r.served(kept.Key); !found {
+		t.Fatal("чистка стёрла эмодзи темы")
+	}
+
+	// Значок вернули теме: картинки нет — пусто сразу, добыча у Telegram заново, ключ новый.
+	r.topic(2, heart)
+	if got := quick(t, "Emoji", func() string { return r.svc.Emoji(ctx, heart) }); got != "" {
+		t.Fatalf("вернувшийся эмодзи до добычи: %q", got)
+	}
+	r.settle()
+	if got := strings.Join(methods(r.tg.take()), " "); got != "getCustomEmojiStickers getFile file" {
+		t.Fatalf("вернувшийся эмодзи: вызовы %s", got)
+	}
+	back := r.currentOf(store.MediaEmoji, heart)
+	if !keyShape.MatchString(back.Key) || back.Key == gone.Key {
+		t.Fatalf("вернувшийся эмодзи в учёте %+v (прежний ключ %q)", back, gone.Key)
+	}
+	log := r.log.String()
+	for _, secret := range []string{smile, heart, kept.Key, gone.Key, back.Key, "AgADheart"} {
 		if strings.Contains(log, secret) {
 			t.Errorf("в журнале %q:\n%s", secret, log)
 		}

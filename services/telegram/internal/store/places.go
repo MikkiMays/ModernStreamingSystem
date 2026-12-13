@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -160,20 +161,27 @@ func (s *Store) ChatByID(ctx context.Context, id int64) (Chat, bool, error) {
 	return c, true, nil
 }
 
-// MarkChatLeft отмечает выход бота: беседа `left` (время выхода — первого), все её места ушедшие. Беседу, что уже
-// переехала, состояние не меняет: отметка переезда (куда) важнее запоздалого выхода из старой группы, а её места уже
-// на новом номере. Беседы нет в учёте — ничего не делает.
+// MarkChatLeft отмечает выход бота: беседа `left` (время выхода — первого), все её места ушедшие, картинка беседы
+// снята (DropMedia: по своему ключу она отдаётся ещё MediaKeep, потом её стирает чистка; бот вернётся — её добудут
+// заново). Беседу, что уже переехала, состояние не меняет: отметка переезда (куда) важнее запоздалого выхода из
+// старой группы, а её места уже на новом номере. Беседы нет в учёте — ничего не делает.
+//
+// Картинка снимается той же транзакцией, а не вызовом после неё: ошибка обработчика опросом не повторяется, и
+// сорвавшийся второй вызов оставил бы картинку ушедшей беседы действующей навсегда.
 func (s *Store) MarkChatLeft(ctx context.Context, id int64) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Сначала места, потом беседа — тот же порядок замков, что у MigrateChat: иначе встречные транзакции
-		// ждали бы друг друга до взаимной блокировки.
+		// Сначала места, потом беседа, потом картинка — тот же порядок замков, что у MigrateChat: иначе встречные
+		// транзакции ждали бы друг друга до взаимной блокировки.
 		if _, err := tx.Exec(ctx,
 			"UPDATE places SET gone_at = now() WHERE chat_id = $1 AND gone_at IS NULL", id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			UPDATE chats SET status = 'left', left_at = coalesce(left_at, now()), updated_at = now()
-			WHERE id = $1 AND status <> 'migrated'`, id)
+			WHERE id = $1 AND status <> 'migrated'`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, dropMediaSQL, MediaChat, strconv.FormatInt(id, 10))
 		return err
 	})
 	if err != nil {
@@ -208,6 +216,7 @@ func (s *Store) MarkTopicPlacesGone(ctx context.Context, chatID int64) error {
 //   - Места и темы переезжают на to с прежними номерами. Место той же темы в новой беседе уже есть (завели до
 //     переезда) — остаётся оно, старое становится ушедшим на старом номере беседы: номер у места один на всю жизнь
 //     и другому месту не переходит. Тема-двойник остаётся на старом номере беседы.
+//   - Картинка беседы старого номера снята (DropMedia; по ключу отдаётся ещё MediaKeep): у нового номера своя.
 func (s *Store) MigrateChat(ctx context.Context, from, to int64) error {
 	if from == to {
 		return errors.New("переезд беседы: старый и новый номер совпадают")
@@ -264,6 +273,12 @@ func (s *Store) MigrateChat(ctx context.Context, from, to int64) error {
 			WHERE t.chat_id = $1
 				AND NOT EXISTS (SELECT 1 FROM topics AS n WHERE n.chat_id = $2 AND n.thread_id = t.thread_id)`,
 			from, to)
+		if err != nil {
+			return err
+		}
+		// Картинка старого номера больше никому не нужна: у нового своя (её добывает спрос с отпечатком, что переехал
+		// с беседой). Как у MarkChatLeft — той же транзакцией.
+		_, err = tx.Exec(ctx, dropMediaSQL, MediaChat, strconv.FormatInt(from, 10))
 		return err
 	})
 	if err != nil {

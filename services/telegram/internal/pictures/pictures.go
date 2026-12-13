@@ -57,7 +57,7 @@ const (
 	holdMax = 5 * time.Minute
 	// pausesMax — больше пауз в памяти нет: память контейнера мала.
 	pausesMax = 4096
-	// pruneEvery — как часто Run чистит заменённые картинки (старше store.MediaKeep).
+	// pruneEvery — как часто Run чистит картинки: снимает эмодзи без тем, стирает заменённые старше store.MediaKeep.
 	pruneEvery = time.Hour
 	// sideMax — больше сторона картинки не бывает: аватарка Telegram — до 640, своя (шаг 5) — до 1024.
 	sideMax = 2048
@@ -120,8 +120,9 @@ func New(tg Telegram, st *store.Store, now func() time.Time, log *slog.Logger) *
 		paused: pauses{until: map[string]time.Time{}}, checkedChats: pauses{until: map[string]time.Time{}}}
 }
 
-// Run чистит заменённые картинки старше store.MediaKeep — сразу и потом раз в pruneEvery, — пока ctx не отменён.
-// Затем новых добыч нет, идущие отменяются, и Run ждёт их конца: после него учёт службы никто не трогает.
+// Run чистит картинки — сразу и потом раз в pruneEvery, — пока ctx не отменён: снимает эмодзи, что не стоит ни у
+// одной темы, и стирает заменённые старше store.MediaKeep. Затем новых добыч нет, идущие отменяются, и Run ждёт их
+// конца: после него учёт службы никто не трогает.
 func (s *Service) Run(ctx context.Context) {
 	defer s.close()
 	ticker := time.NewTicker(pruneEvery)
@@ -139,8 +140,16 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// prune — одна чистка заменённых картинок.
+// prune — одна чистка: эмодзи без тем становятся заменёнными (store.RetireOrphanEmoji; стёрты будут через
+// store.MediaKeep), затем стираются заменённые старше store.MediaKeep. В журнал — только числа.
 func (s *Service) prune(ctx context.Context) {
+	retired, err := s.st.RetireOrphanEmoji(ctx)
+	switch {
+	case err != nil && ctx.Err() == nil:
+		s.log.Warn("картинки: эмодзи без тем не сняты", "error", err.Error())
+	case retired > 0:
+		s.log.Info("картинки: эмодзи без тем сняты", "retired", retired)
+	}
 	pruned, err := s.st.PruneMedia(ctx, s.now().Add(-store.MediaKeep))
 	switch {
 	case err != nil && ctx.Err() == nil:

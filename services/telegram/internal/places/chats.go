@@ -42,7 +42,8 @@ type chatInfo struct {
 // Joined — бота добавили в беседу или канал (вправе ли добавивший — решил роутер): беседа `active` с правами бота,
 // добавивший — в people, место всей беседы (тема 0) и его дверь на языке добавившего. Повтор события второй двери не
 // ставит; бот вернулся после удаления — место прежнее, дверь новая, пауза двери из прошлой жизни забыта. Канал —
-// только учёт, без места и двери. Беседа новая или вернулась — после двери отпечаток её фото (learnPhoto).
+// только учёт, без места и двери. Беседа новая или вернулась — после двери отпечаток её фото и спрос картинки
+// (learnPhoto).
 func (s *Service) Joined(ctx context.Context, m *botapi.ChatMemberUpdated) error {
 	stored, known, err := s.st.ChatByID(ctx, m.Chat.ID)
 	if err != nil {
@@ -69,14 +70,16 @@ func (s *Service) Joined(ctx context.Context, m *botapi.ChatMemberUpdated) error
 	if known && stored.Status == store.ChatActive {
 		return settled
 	}
-	return errors.Join(settled, s.learnPhoto(ctx, chat))
+	return errors.Join(settled, s.learnPhoto(ctx, chat, known))
 }
 
 // learnPhoto — отпечаток фото беседы chat из Telegram (getChat), только при картинках (Show) и не у канала: бот в
-// беседе впервые или вернулся, а my_chat_member фото не несёт — без отпечатка картинки беседы не было бы до первой
-// смены фото (new_chat_photo), а у вернувшейся остался бы отпечаток прошлой жизни. Зовётся после двери: она важнее,
-// а время обработчика общее. Отказ Telegram — не ошибка события: в журнал вид беседы и код; ошибка — только учёта.
-func (s *Service) learnPhoto(ctx context.Context, chat store.Chat) error {
+// беседе впервые или вернулся (returned), а my_chat_member фото не несёт — без отпечатка картинки беседы не было бы до
+// первой смены фото (new_chat_photo), а у вернувшейся остался бы отпечаток прошлой жизни. Отпечаток сменился — save
+// спрашивает картинку с новым. Вернувшейся с тем же фото картинку спрашивает сам learnPhoto: уход бота её снял
+// (store.MarkChatLeft), а save спрашивает только при смене. Зовётся после двери: она важнее, а время обработчика
+// общее. Отказ Telegram — не ошибка события: в журнал вид беседы и код; ошибка — только учёта.
+func (s *Service) learnPhoto(ctx context.Context, chat store.Chat, returned bool) error {
 	if s.pictures == nil || chat.Type == "channel" {
 		return nil
 	}
@@ -90,11 +93,15 @@ func (s *Service) learnPhoto(ctx context.Context, chat store.Chat) error {
 	if info.Photo != nil {
 		learned.PhotoFileUniqueID = info.Photo.BigFileUniqueID
 	}
+	if returned && learned == chat {
+		s.showChat(ctx, chat)
+		return nil
+	}
 	return s.save(ctx, chat, true, learned)
 }
 
-// Left — бота удалили из беседы или он вышел: беседа `left`, все её места ушедшие. Беседы нет в учёте или она уже
-// переехала — ничего (store.MarkChatLeft).
+// Left — бота удалили из беседы или он вышел: беседа `left`, все её места ушедшие, картинка беседы снята (по ключу
+// отдаётся ещё store.MediaKeep). Беседы нет в учёте или она уже переехала — ничего (store.MarkChatLeft).
 func (s *Service) Left(ctx context.Context, chatID int64) error {
 	return s.st.MarkChatLeft(ctx, chatID)
 }
@@ -107,7 +114,7 @@ func (s *Service) Left(ctx context.Context, chatID int64) error {
 // Права меняет любой админ, а не тот, кто вправе привести бота (allowed — решает роутер по автору события, как для
 // Observe), и бот, не сумевший выйти из беседы непроверяющего, не должен учесть её так. Поэтому беседа, которой нет в
 // учёте, — ничего (она появится через Joined или сообщение проверяющего), а ушедшая (`left`: бота удалили, потом
-// непроверяющий добавил снова, а leaveChat сорвался) оживает только от allowed.
+// непроверяющий добавил снова, а leaveChat сорвался) оживает только от allowed — и её картинку спрашивают снова.
 func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated, allowed bool) error {
 	if !m.NewChatMember.InChat() {
 		return s.Left(ctx, m.Chat.ID)
@@ -125,6 +132,10 @@ func (s *Service) Rights(ctx context.Context, m *botapi.ChatMemberUpdated, allow
 	chat.Status = store.ChatActive
 	if err := s.save(ctx, stored, true, chat); err != nil {
 		return err
+	}
+	if stored.Status == store.ChatLeft {
+		// Беседа ожила: уход бота снял её картинку (store.MarkChatLeft), а фото в учёте прежнее — save её не спросит.
+		s.showChat(ctx, chat)
 	}
 	return s.settle(ctx, chat, newRights)
 }

@@ -663,3 +663,113 @@ func TestDropMediaIf(t *testing.T) {
 		t.Fatalf("DropMediaIf без картинки = %v, %v", dropped, err)
 	}
 }
+
+func TestRetireOrphanEmoji(t *testing.T) {
+	// Ruling 8: эмодзи, что не стоит ни у одной темы (админ перебирал значки), становится заменённым: по своему ключу
+	// отдаётся ещё MediaKeep, потом его стирает обычная чистка. Эмодзи хоть одной темы остаётся действующим; снятый и
+	// возвращённый на тему кладётся заново — с новым ключом. Картинки людей и бесед этот проход не трогает.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	const (
+		kept   = "5368324170671202286" // у темы
+		orphan = "5368324170671202287" // тема с ним сменила значок
+		shared = "5368324170671202288" // у двух тем; одна из них сменила значок
+	)
+	topics := []store.Topic{
+		{ChatID: -100, ThreadID: 5, Name: "ДОТА", IconCustomEmojiID: kept},
+		{ChatID: -100, ThreadID: 6, Name: "CS", IconCustomEmojiID: shared},
+		{ChatID: -200, ThreadID: 7, Name: "Шахматы", IconCustomEmojiID: shared},
+		{ChatID: -200, ThreadID: 8, Name: "Тихая", IconCustomEmojiID: orphan},
+	}
+	for _, topic := range topics {
+		if err := s.UpsertTopic(ctx, topic); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keptKey := put(t, s, store.MediaEmoji, kept, "AQADkept", "image/webp", webp)
+	orphanKey := put(t, s, store.MediaEmoji, orphan, "AQADorphan", "image/webp", webp)
+	sharedKey := put(t, s, store.MediaEmoji, shared, "AQADshared", "image/webp", webp)
+	people(t, s, 8000000002)
+	personKey := put(t, s, store.MediaPerson, personRef, "AQADperson", "image/jpeg", jpeg)
+	chatKey := put(t, s, store.MediaChat, chatRef, "AQADchat", "image/jpeg", jpeg)
+	for _, topic := range []store.Topic{
+		{ChatID: -200, ThreadID: 7, Name: "Шахматы"},
+		{ChatID: -200, ThreadID: 8, Name: "Тихая", IconCustomEmojiID: "5368324170671202299"},
+	} {
+		if err := s.UpsertTopic(ctx, topic); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	retired, err := s.RetireOrphanEmoji(ctx)
+	if err != nil || retired != 1 {
+		t.Fatalf("RetireOrphanEmoji = %d, %v; ждали один снятый", retired, err)
+	}
+	if got := current(t, s, store.MediaEmoji, kept, orphan, shared); !maps.Equal(got, map[string]store.MediaMark{
+		kept: {Key: keptKey, Stamp: "AQADkept"}, shared: {Key: sharedKey, Stamp: "AQADshared"}}) {
+		t.Fatalf("действующие эмодзи %v; ждали эмодзи тем без снятого", got)
+	}
+	if _, _, found := served(t, s, orphanKey); !found {
+		t.Fatal("снятый эмодзи не отдаётся по своему ключу: идущая встреча держит его адрес ещё MediaKeep")
+	}
+	if got := current(t, s, store.MediaPerson, personRef)[personRef]; got.Key != personKey {
+		t.Fatalf("проход эмодзи задел картинку человека: %v", got)
+	}
+	if got := current(t, s, store.MediaChat, chatRef)[chatRef]; got.Key != chatKey {
+		t.Fatalf("проход эмодзи задел картинку беседы: %v", got)
+	}
+	var replaced time.Time
+	scan(t, address, "SELECT replaced_at FROM telegram.media WHERE key = $1", []any{orphanKey}, &replaced)
+
+	// Повтор — ничего, и время снятия он не освежает (иначе чистка откладывалась бы каждый час).
+	if retired, err := s.RetireOrphanEmoji(ctx); err != nil || retired != 0 {
+		t.Fatalf("повторный RetireOrphanEmoji = %d, %v; ждали 0", retired, err)
+	}
+	var again time.Time
+	scan(t, address, "SELECT replaced_at FROM telegram.media WHERE key = $1", []any{orphanKey}, &again)
+	if !again.Equal(replaced) {
+		t.Fatalf("повтор сдвинул время снятия: %s → %s", replaced, again)
+	}
+
+	// Обычная чистка (PruneMedia, MediaKeep назад от часов службы): за час до срока снятый на месте, через час после
+	// — стёрт; прочие — на месте.
+	prune := func(at time.Time) int64 {
+		t.Helper()
+		pruned, err := s.PruneMedia(ctx, at.Add(-store.MediaKeep))
+		if err != nil {
+			t.Fatalf("PruneMedia: %v", err)
+		}
+		return pruned
+	}
+	if pruned := prune(replaced.Add(store.MediaKeep - time.Hour)); pruned != 0 {
+		t.Fatalf("за час до срока вычищено %d", pruned)
+	}
+	if pruned := prune(replaced.Add(store.MediaKeep + time.Hour)); pruned != 1 {
+		t.Fatalf("через час после срока вычищено %d, ждали один снятый эмодзи", pruned)
+	}
+	if _, _, found := served(t, s, orphanKey); found {
+		t.Fatal("снятый эмодзи отдаётся и после срока")
+	}
+	for _, key := range []string{keptKey, sharedKey, personKey, chatKey} {
+		if _, _, found := served(t, s, key); !found {
+			t.Fatalf("чистка стёрла действующую картинку %s", key)
+		}
+	}
+
+	// Значок вернули теме: действующего нет — эмодзи кладётся заново (добыча берёт его у Telegram снова), с новым
+	// ключом, и проход его больше не снимает.
+	if err := s.UpsertTopic(ctx, store.Topic{ChatID: -200, ThreadID: 8, Name: "Тихая",
+		IconCustomEmojiID: orphan}); err != nil {
+		t.Fatal(err)
+	}
+	back := put(t, s, store.MediaEmoji, orphan, "AQADorphan", "image/webp", webp)
+	if back == orphanKey {
+		t.Fatalf("вернувшийся эмодзи получил прежний ключ %s", back)
+	}
+	if retired, err := s.RetireOrphanEmoji(ctx); err != nil || retired != 0 {
+		t.Fatalf("RetireOrphanEmoji после возврата = %d, %v; ждали 0", retired, err)
+	}
+	if got := current(t, s, store.MediaEmoji, orphan)[orphan]; got.Key != back {
+		t.Fatalf("вернувшийся эмодзи: действующая %v, ждали ключ %s", got, back)
+	}
+}

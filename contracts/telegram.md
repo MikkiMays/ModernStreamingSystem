@@ -357,7 +357,8 @@
 - **Хранение:** `telegram.media (key, kind, ref, stamp, content_type, bytes, created_at, replaced_at)`; `kind` —
   `store.MediaPerson` (`person`, `ref` — номер человека текстом), `store.MediaChat` (`chat`, номер беседы),
   `store.MediaEmoji` (`emoji`, `custom_emoji_id`); действующая — `replaced_at IS NULL`, одна на (`kind`, `ref`);
-  заменённая отдаётся ещё `store.MediaKeep` (7 суток), чистка — при запуске службы и раз в час. Предел —
+  заменённая отдаётся ещё `store.MediaKeep` (7 суток), чистка — при запуске службы и раз в час; эмодзи без тем
+  и картинка беседы, откуда бот ушёл или чей номер сменил переезд, снимаются (шаг 5). Предел —
   `store.MediaMaxBytes` (512 КиБ, он же CHECK базы). `PutMedia` сам проверяет вид, тип и размер и выдаёт ключ; тот
   же `stamp`, что у действующей, — её ключ без записи. `people.photo_checked_at` — когда человека последний раз
   сверяли с Telegram.

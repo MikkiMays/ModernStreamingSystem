@@ -185,13 +185,15 @@ func (s *Store) PutMedia(ctx context.Context, m Media) (string, error) {
 	return key, nil
 }
 
+// dropMediaSQL — снятие действующей картинки владельца ($1 — вид, $2 — владелец): она становится заменённой. Тем же
+// текстом снимают картинку беседы выход бота (MarkChatLeft) и переезд группы (MigrateChat) — в своих транзакциях.
+const dropMediaSQL = "UPDATE media SET replaced_at = now() WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL"
+
 // DropMedia — действующей картинки у владельца больше нет (фото сняли): она становится заменённой и отдаётся по
 // своему ключу ещё MediaKeep. Нет действующей — ничего не меняется. Снимает любую, и свою картинку человека тоже
 // («Вернуть фото из Telegram»); добыче — DropMediaIf.
 func (s *Store) DropMedia(ctx context.Context, kind, ref string) error {
-	_, err := s.pool.Exec(ctx,
-		"UPDATE media SET replaced_at = now() WHERE kind = $1 AND ref = $2 AND replaced_at IS NULL", kind, ref)
-	if err != nil {
+	if _, err := s.pool.Exec(ctx, dropMediaSQL, kind, ref); err != nil {
 		return fmt.Errorf("снятие картинки: %w", err)
 	}
 	return nil
@@ -225,6 +227,22 @@ func (s *Store) PruneMedia(ctx context.Context, before time.Time) (int64, error)
 	tag, err := s.pool.Exec(ctx, "DELETE FROM media WHERE replaced_at < $1", before)
 	if err != nil {
 		return 0, fmt.Errorf("чистка картинок: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// RetireOrphanEmoji снимает эмодзи, что не стоит ни у одной темы (topics.icon_custom_emoji_id; админ сменил или убрал
+// значок), и возвращает, сколько снято. Снятый — как заменённый: отдаётся по своему ключу ещё MediaKeep (идущая
+// встреча держит адрес), потом его стирает PruneMedia. Значок вернули теме — действующего нет, и добыча кладёт эмодзи
+// заново, с новым ключом (цена — одна добыча у Telegram). Без этого эмодзи не уходили бы никогда: картинка эмодзи по
+// номеру не меняется, и заменённой не становится. Зовётся часовой чисткой (pictures.Run) до PruneMedia.
+func (s *Store) RetireOrphanEmoji(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE media AS m SET replaced_at = now()
+		WHERE m.kind = $1 AND m.replaced_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM topics AS t WHERE t.icon_custom_emoji_id = m.ref)`, MediaEmoji)
+	if err != nil {
+		return 0, fmt.Errorf("эмодзи без тем: %w", err)
 	}
 	return tag.RowsAffected(), nil
 }

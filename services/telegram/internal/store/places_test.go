@@ -731,3 +731,74 @@ func TestTopicRoundTrip(t *testing.T) {
 		t.Fatalf("Topic после закрытия неизвестной = %+v, %v, %v; ждали %+v", got, found, err, want)
 	}
 }
+
+func TestChatLeftDropsPicture(t *testing.T) {
+	// Ruling 8: бот ушёл из беседы — её картинка снята той же транзакцией, что отметила выход: в хабе её нет, а по
+	// своему ключу она отдаётся ещё MediaKeep (идущая встреча держит адрес в снимке), потом её стирает чистка.
+	// Картинка другой беседы на месте; повторный выход время снятия не освежает.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	for _, id := range []int64{-100, -300} {
+		if err := s.UpsertChat(ctx, store.Chat{ID: id, Type: "supergroup", Title: "Беседа", Status: "active",
+			PhotoFileUniqueID: "photo-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := put(t, s, store.MediaChat, "-100", "photo-1", "image/jpeg", jpeg)
+	other := put(t, s, store.MediaChat, "-300", "photo-1", "image/jpeg", jpeg)
+
+	if err := s.MarkChatLeft(ctx, -100); err != nil {
+		t.Fatalf("MarkChatLeft: %v", err)
+	}
+	if got := current(t, s, store.MediaChat, "-100", "-300"); len(got) != 1 || got["-300"].Key != other {
+		t.Fatalf("после выхода действующие %v; ждали только картинку другой беседы", got)
+	}
+	if _, _, found := served(t, s, gone); !found {
+		t.Fatal("картинка ушедшей беседы не отдаётся по своему ключу до чистки")
+	}
+	var replaced time.Time
+	scan(t, address, "SELECT replaced_at FROM telegram.media WHERE key = $1", []any{gone}, &replaced)
+	if err := s.MarkChatLeft(ctx, -100); err != nil {
+		t.Fatalf("повторный MarkChatLeft: %v", err)
+	}
+	var again time.Time
+	scan(t, address, "SELECT replaced_at FROM telegram.media WHERE key = $1", []any{gone}, &again)
+	if !again.Equal(replaced) {
+		t.Fatalf("повторный выход сдвинул время снятия: %s → %s", replaced, again)
+	}
+	if pruned, err := s.PruneMedia(ctx, replaced.Add(time.Hour)); err != nil || pruned != 1 {
+		t.Fatalf("PruneMedia через MediaKeep = %d, %v; ждали стёртую картинку ушедшей беседы", pruned, err)
+	}
+	if _, _, found := served(t, s, other); !found {
+		t.Fatal("чистка стёрла картинку другой беседы")
+	}
+}
+
+func TestMigrateChatDropsOldPicture(t *testing.T) {
+	// Ruling 8: группа стала супергруппой — картинка прежнего номера снята той же транзакцией, что переезд (по ключу
+	// отдаётся ещё MediaKeep); у нового номера своя картинка (её кладёт добыча по спросу), и повтор переезда — второе
+	// событие пары — её не трогает.
+	s, _ := migratedAt(t)
+	ctx := t.Context()
+	if err := s.UpsertChat(ctx, store.Chat{ID: -100, Type: "group", Title: "Беседа", Status: "active",
+		PhotoFileUniqueID: "photo-1"}); err != nil {
+		t.Fatal(err)
+	}
+	old := put(t, s, store.MediaChat, "-100", "photo-1", "image/jpeg", jpeg)
+	if err := s.MigrateChat(ctx, -100, -200); err != nil {
+		t.Fatalf("MigrateChat: %v", err)
+	}
+	if got := current(t, s, store.MediaChat, "-100"); len(got) != 0 {
+		t.Fatalf("после переезда у прежнего номера действующая %v", got)
+	}
+	if _, _, found := served(t, s, old); !found {
+		t.Fatal("картинка прежнего номера не отдаётся по своему ключу до чистки")
+	}
+	fresh := put(t, s, store.MediaChat, "-200", mustChat(t, s, -200).PhotoFileUniqueID, "image/jpeg", jpeg)
+	if err := s.MigrateChat(ctx, -100, -200); err != nil {
+		t.Fatalf("повторный MigrateChat: %v", err)
+	}
+	if got := current(t, s, store.MediaChat, "-200")["-200"]; got != (store.MediaMark{Key: fresh, Stamp: "photo-1"}) {
+		t.Fatalf("у нового номера после повтора переезда %v; ждали картинку с ключом %s", got, fresh)
+	}
+}

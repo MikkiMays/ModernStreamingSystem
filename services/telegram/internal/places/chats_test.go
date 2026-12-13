@@ -1115,3 +1115,155 @@ func TestMigrationAsksPicture(t *testing.T) {
 		t.Fatalf("переезд: спросили %v", chats)
 	}
 }
+
+// keptPictures — подменные картинки, что «добывают» фото беседы сразу: спрос с отпечатком кладёт картинку беседы в
+// учёт, как удачная добыча pictures.Chat; спрос с пустым — снимает её. Спросы записываются, как у fakePictures.
+type keptPictures struct {
+	fakePictures
+	t  *testing.T
+	st *store.Store
+}
+
+func (p *keptPictures) Chat(ctx context.Context, chat store.Chat) string {
+	p.fakePictures.Chat(ctx, chat)
+	ref := strconv.FormatInt(chat.ID, 10)
+	if chat.PhotoFileUniqueID == "" {
+		if err := p.st.DropMedia(ctx, store.MediaChat, ref); err != nil {
+			p.t.Errorf("DropMedia: %v", err)
+		}
+		return ""
+	}
+	key, err := p.st.PutMedia(ctx, store.Media{Kind: store.MediaChat, Ref: ref, Stamp: chat.PhotoFileUniqueID,
+		ContentType: "image/jpeg", Bytes: []byte{0xFF, 0xD8, 0xFF, 0xE0}})
+	if err != nil {
+		p.t.Errorf("PutMedia: %v", err)
+	}
+	return key
+}
+
+// kept — служба мест показывает картинки через keptPictures.
+func (tg *telegram) kept() *keptPictures {
+	p := &keptPictures{t: tg.t, st: tg.st}
+	tg.service.Show(p)
+	return p
+}
+
+// chatPicture — действующая картинка беседы chatID в учёте (нулевая — её нет).
+func (tg *telegram) chatPicture(chatID int64) store.MediaMark {
+	tg.t.Helper()
+	ref := strconv.FormatInt(chatID, 10)
+	marks, err := tg.st.CurrentMedia(tg.t.Context(), store.MediaChat, []string{ref})
+	if err != nil {
+		tg.t.Fatal(err)
+	}
+	return marks[ref]
+}
+
+// servedKey — отдаётся ли картинка по ключу.
+func (tg *telegram) servedKey(key string) bool {
+	tg.t.Helper()
+	_, _, found, err := tg.st.MediaByKey(tg.t.Context(), key)
+	if err != nil {
+		tg.t.Fatal(err)
+	}
+	return found
+}
+
+func TestLeftDropsChatPicture(t *testing.T) {
+	// Ruling 8: бота удалили — картинка беседы снята: в хабе её нет, а прежний адрес отдаётся ещё MediaKeep (идущая
+	// встреча держит его в снимке), потом его стирает чистка. Картинка другой беседы на месте. Бота вернули (Joined)
+	// или беседа ожила (Rights от проверяющего) — фото в учёте прежнее, и картинку спрашивают снова: её снял уход.
+	tg := newTelegram(t)
+	pictures := tg.kept()
+	tg.answers["getChat"] = fullInfo(groupID, false)
+	added := change(supergroup(groupID), adder, outside, admin(true))
+	tg.joined(added)
+	tg.joined(change(supergroup(groupID-1), adder, outside, admin(true)))
+	first, other := tg.chatPicture(groupID), tg.chatPicture(groupID-1)
+	if first.Key == "" || other.Key == "" {
+		t.Fatalf("картинки бесед после добавления: %+v, %+v", first, other)
+	}
+	pictures.take()
+
+	if err := tg.service.Left(t.Context(), groupID); err != nil {
+		t.Fatalf("Left: %v", err)
+	}
+	if mark := tg.chatPicture(groupID); mark != (store.MediaMark{}) {
+		t.Fatalf("после ухода бота картинка беседы действует: %+v", mark)
+	}
+	if !tg.servedKey(first.Key) {
+		t.Fatal("картинка ушедшей беседы не отдаётся по своему ключу до чистки")
+	}
+	if mark := tg.chatPicture(groupID - 1); mark != other {
+		t.Fatalf("уход бота из одной беседы задел картинку другой: %+v", mark)
+	}
+
+	tg.joined(added)
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(groupID, "b-uniq")}) {
+		t.Fatalf("бота вернули: спросили %v", chats)
+	}
+	back := tg.chatPicture(groupID)
+	if back.Key == "" || back.Key == first.Key || back.Stamp != "b-uniq" {
+		t.Fatalf("бота вернули: картинка %+v (прежний ключ %q)", back, first.Key)
+	}
+
+	if err := tg.service.Left(t.Context(), groupID); err != nil {
+		t.Fatalf("Left: %v", err)
+	}
+	tg.rightsBy(change(supergroup(groupID), adder, plain, admin(true)), true)
+	if chats, _ := pictures.take(); !slices.Equal(chats, []string{asked(groupID, "b-uniq")}) {
+		t.Fatalf("беседа ожила: спросили %v", chats)
+	}
+	if mark := tg.chatPicture(groupID); mark.Key == "" || mark.Key == back.Key {
+		t.Fatalf("беседа ожила: картинка %+v (прежний ключ %q)", mark, back.Key)
+	}
+	// Права бота в живой беседе сменились — картинку не спрашивают.
+	tg.rights(change(supergroup(groupID), adder, admin(true), plain))
+	if chats, _ := pictures.take(); len(chats) != 0 {
+		t.Fatalf("смена прав в живой беседе: спросили %v", chats)
+	}
+}
+
+func TestMigrationDropsOldPicture(t *testing.T) {
+	// Ruling 8: группа стала супергруппой — картинка прежнего номера снята (по ключу отдаётся ещё MediaKeep), у нового
+	// номера — своя, по спросу с фото группы. Второе событие пары её не трогает.
+	group := botapi.Chat{ID: basicID, Type: "group", Title: chatTitle}
+	super := botapi.Chat{ID: superID, Type: "supergroup", Title: chatTitle, IsForum: true}
+	from := adder
+	movedTo := &botapi.Message{MessageID: 9, Chat: group, From: &from, MigrateToChatID: superID}
+	movedFrom := &botapi.Message{MessageID: 1, Chat: super, From: &from, MigrateFromChatID: basicID}
+	for _, c := range []struct {
+		name   string
+		events []*botapi.Message
+	}{
+		{"сначала migrate_to", []*botapi.Message{movedTo, movedFrom}},
+		{"сначала migrate_from", []*botapi.Message{movedFrom, movedTo}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tg := newTelegram(t)
+			tg.joined(change(group, adder, outside, admin(true)))
+			tg.kept()
+			tg.observe(&botapi.Message{MessageID: 3, Chat: group, From: &from,
+				NewChatPhoto: []botapi.PhotoSize{{FileUniqueID: "big"}}})
+			old := tg.chatPicture(basicID)
+			if old.Key == "" {
+				t.Fatal("у группы нет картинки")
+			}
+			tg.take()
+
+			tg.observe(c.events[0])
+			moved := tg.chatPicture(superID)
+			tg.observe(c.events[1])
+			if mark := tg.chatPicture(basicID); mark != (store.MediaMark{}) {
+				t.Fatalf("после переезда у прежнего номера действует картинка %+v", mark)
+			}
+			if !tg.servedKey(old.Key) {
+				t.Fatal("картинка прежнего номера не отдаётся по своему ключу до чистки")
+			}
+			if moved.Key == "" || moved.Stamp != "big" || tg.chatPicture(superID) != moved {
+				t.Fatalf("у нового номера картинка %+v, после второго события %+v; ждали фото группы",
+					moved, tg.chatPicture(superID))
+			}
+		})
+	}
+}
