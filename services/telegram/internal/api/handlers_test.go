@@ -30,6 +30,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/pictures"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/presence"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
@@ -106,6 +107,13 @@ func (b *syncBuffer) String() string {
 // fakeTelegram — фальшивый Bot API: getChatMember — по статусу человека из roles (нет в roles — `left`), а если
 // статус задан для самой беседы (chats, setIn) — по нему; sendMessage — сообщение с номером из sent (с topicDoorID),
 // прочие методы — «да»; refuse — отказ метода. calls — «метод тело».
+//
+// Для настоящей службы картинок (world.withPictures, шаг 5) он отдаёт и фото людей: getUserProfilePhotos — фото
+// человека из photos (нет — фото нет), getFile и сам файл (`/file/bot<токен>/<путь>`; в calls — «file путь»); getChat
+// — беседа без фото.
+//
+// during — что случается, пока служба ждёт ответа метода (один раз на метод): так тест ставит событие точно посреди
+// запроса человека — между проверкой отзыва в обёртке и записью в учёт.
 type fakeTelegram struct {
 	mu     sync.Mutex
 	roles  map[int64]string
@@ -113,17 +121,71 @@ type fakeTelegram struct {
 	refuse map[string]string
 	calls  []string
 	sent   int64
+	photos map[int64]string
+	files  map[string][]byte
+	during map[string]func()
 }
+
+// photo — у человека в Telegram фото unique с байтами data (одного размера, 320 точек).
+func (f *fakeTelegram) photo(user int64, unique string, data []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.photos == nil {
+		f.photos, f.files = map[int64]string{}, map[string][]byte{}
+	}
+	f.photos[user] = unique
+	f.files[photoPath(unique)] = data
+}
+
+// noPhoto — фото у человека в Telegram больше нет.
+func (f *fakeTelegram) noPhoto(user int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.photos, user)
+}
+
+// while — пока служба ждёт ответа метода method, случается do (один раз).
+func (f *fakeTelegram) while(method string, do func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.during == nil {
+		f.during = map[string]func(){}
+	}
+	f.during[method] = do
+}
+
+// photoID, photoPath — file_id и путь файла фото unique у подменного Telegram.
+func photoID(unique string) string   { return "AgACAgIAAxkB-" + unique }
+func photoPath(unique string) string { return "photos/file_" + unique + ".jpg" }
 
 // topicDoorID — номер первого сообщения, что Telegram вернёт на sendMessage: дверь темы.
 const topicDoorID int64 = 100
 
 func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
+	if file, ok := strings.CutPrefix(r.URL.Path, "/file/bot"+webapptest.Token+"/"); ok {
+		f.mu.Lock()
+		f.calls = append(f.calls, "file "+file)
+		data, found := f.files[file]
+		f.mu.Unlock()
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+		return
+	}
 	method := path.Base(r.URL.Path)
 	raw, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, method+" "+string(raw))
+	meanwhile := f.during[method]
+	delete(f.during, method)
+	f.mu.Unlock()
+	if meanwhile != nil {
+		meanwhile()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if refusal := f.refuse[method]; refusal != "" {
 		var code struct {
 			ErrorCode int `json:"error_code"`
@@ -154,6 +216,43 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":1,"chat":{"id":%d,"type":"supergroup"}}}`,
 			topicDoorID+f.sent, chatID)
 		f.sent++
+		return
+	}
+	switch method {
+	case "getUserProfilePhotos":
+		var params struct {
+			UserID int64 `json:"user_id"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		unique, ok := f.photos[params.UserID]
+		if !ok {
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"total_count":0,"photos":[]}}`)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"total_count":1,"photos":[[{"file_id":%q,"file_unique_id":%q,`+
+			`"width":320,"height":320,"file_size":%d}]]}}`, photoID(unique), unique, len(f.files[photoPath(unique)]))
+		return
+	case "getFile":
+		var params struct {
+			FileID string `json:"file_id"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		for _, unique := range f.photos {
+			if photoID(unique) == params.FileID {
+				_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"file_id":%q,"file_unique_id":%q,"file_size":%d,`+
+					`"file_path":%q}}`, params.FileID, unique, len(f.files[photoPath(unique)]), photoPath(unique))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: invalid file_id"}`)
+		return
+	case "getChat":
+		var params struct {
+			ChatID int64 `json:"chat_id"`
+		}
+		_ = json.Unmarshal(raw, &params)
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"id":%d,"type":"supergroup","title":"Беседа"}}`, params.ChatID)
 		return
 	}
 	_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
@@ -305,6 +404,27 @@ func (p *fakePictures) set(userID int64, key string) {
 	p.keys[userID] = key
 }
 
+// withPictures — картинки мира отныне настоящие (pictures.Service над подменным Bot API и учётом мира, часы — мира),
+// а не подменные: так проверяется то, что читает учёт картинок, — своя картинка перед фото Telegram, возврат фото,
+// адрес картинки во встрече (Ruling 6 шага 5). Служба работает до конца теста: он останавливает её и ждёт добычи.
+func (w *world) withPictures() {
+	w.t.Helper()
+	service := pictures.New(w.bot, w.st, w.clock, slog.New(slog.NewJSONHandler(w.log, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.Run(ctx)
+	}()
+	w.t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	b := *w.api.backend.Load()
+	b.Pictures = service
+	w.api.Attach(&b)
+}
+
 // take — о ком спрашивали с прошлого take.
 func (p *fakePictures) take() []int64 {
 	p.mu.Lock()
@@ -328,7 +448,9 @@ type world struct {
 	core     *fakeCore
 	pictures *fakePictures
 	// doors — служба мест мира: двери и названия встреч (Observe — события бесед, как их отдаёт опрос).
-	doors   *places.Service
+	doors *places.Service
+	// bot — клиент подменного Bot API: им же ходит настоящая служба картинок (withPictures).
+	bot     *botapi.Client
 	place   store.Place
 	elapsed atomic.Int64
 	// testers — кому хаб открыт по настройкам (Options.Hub).
@@ -386,6 +508,7 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(kernel.Close)
 	log := slog.New(slog.NewJSONHandler(w.log, nil))
 	bot := botapi.New(telegram.URL, webapptest.Token, telegram.Client())
+	w.bot = bot
 	w.api = New(Options{BotToken: config.Secret(webapptest.Token), InternalSecret: config.Secret(secret),
 		Now: w.clock, Log: log, Hub: func(id int64) bool { _, ok := w.testers.Load(id); return ok }})
 	w.api.retryPause = time.Millisecond
@@ -1564,7 +1687,7 @@ func TestSessionOverBudgetIsRateLimit(t *testing.T) {
 
 func TestNoSecretsInLog(t *testing.T) {
 	// Журнал — только действие, код отказа и номер места: ни initData, ни сессии, ни личности и её хэша, ни пропуска,
-	// ни номеров людей и встреч, ни имён и названий.
+	// ни номеров людей и встреч, ни имён и названий, ни data URI аватара, ни ключа картинки.
 	w := newWorld(t)
 	w.withPresence()
 	raw := opened(annaUser, w.place.ID)
@@ -1614,12 +1737,41 @@ func TestNoSecretsInLog(t *testing.T) {
 	}
 	fetch(w.api, http.MethodGet, unknownKey, personIP)
 	fetch(w.api, http.MethodGet, picture[:21], personIP)
+	// Профиль (шаг 5): правка со своей картинкой и «Невидимкой», отвергнутая картинка, спрос профиля, «Удалить мои
+	// данные» — при ядре, что не ответило, что отказало (с личностью в тексте отказа) и что забыло личность. В журнале
+	// — действие и код: ни data URI, ни ключа и отпечатка своей картинки, ни номера Cord, ни личности, ни ключа
+	// отзыва.
+	_, identity, _, _ := w.st.Identity(t.Context(), adminID)
+	edited := w.call(http.MethodPatch, "app/me", token, mustJSON(map[string]any{"invisible": true,
+		"avatar": dataURI("image/webp", tinyWebP)}))
+	own, _ := edited.body["avatar"].(string)
+	if edited.status != http.StatusOK || !strings.HasPrefix(own, Prefix+"media/") {
+		t.Fatalf("своя картинка: %d %s", edited.status, edited.raw)
+	}
+	own = strings.TrimPrefix(own, Prefix+"media/")
+	w.call(http.MethodPatch, "app/me", token, `{"avatar":"data:image/svg+xml;base64,PHN2Zy8+"}`)
+	w.call(http.MethodGet, "app/me", token, "")
+	w.core.respond(func(coreCall) (int, string) { return http.StatusBadGateway, "<html>Bad Gateway</html>" })
+	w.call(http.MethodDelete, "app/me", token, "")
+	w.core.respond(func(coreCall) (int, string) {
+		return http.StatusBadRequest, `{"code":"INVALID_REQUEST","detail":"identity ` +
+			base64.RawURLEncoding.EncodeToString(identity) + `"}`
+	})
+	w.call(http.MethodDelete, "app/me", token, "")
+	w.core.respond(nil)
+	if a := w.call(http.MethodDelete, "app/me", token, ""); a.status != http.StatusNoContent {
+		t.Fatalf("удаление: %d %s", a.status, a.raw)
+	}
 
 	journal := w.log.String()
 	if !strings.Contains(journal, w.place.ID) || !strings.Contains(journal, "TG_NOT_MEMBER") {
 		t.Fatalf("в журнале нет номера места или кода отказа: %s", journal)
 	}
-	_, identity, _, _ := w.st.Identity(t.Context(), adminID)
+	for _, action := range []string{"me-edit", "erase", "ядро не забыло личность", "аватар — не WebP, JPEG или PNG"} {
+		if !strings.Contains(journal, action) {
+			t.Fatalf("в журнале нет «%s»: %s", action, journal)
+		}
+	}
 	fields, err := url.ParseQuery(strings.TrimPrefix(raw, "tma "))
 	if err != nil {
 		t.Fatal(err)
@@ -1651,6 +1803,14 @@ func TestNoSecretsInLog(t *testing.T) {
 		"начало ключа":    picture[:21],
 		"ключ промаха":    unknownKey,
 		"отпечаток файла": "AQADstamp-do-not-log",
+		"data URI":        "data:image",
+		"байты аватара":   base64.StdEncoding.EncodeToString(tinyWebP),
+		"негодный аватар": "PHN2Zy8+",
+		"ключ своей":      own,
+		"отпечаток своей": strings.TrimPrefix(ownStamp(tinyWebP), store.MediaOwn),
+		"номер Cord":      "#CORD-",
+		"ключ отзыва":     hex.EncodeToString(revocationKeyOf(adminID)),
+		"ключ отзыва b64": base64.RawURLEncoding.EncodeToString(revocationKeyOf(adminID)),
 	} {
 		if strings.Contains(journal, leak) {
 			t.Errorf("в журнале %s: %s", name, journal)
@@ -2080,7 +2240,7 @@ func TestSessionBotNotAdmin(t *testing.T) {
 	// Вход и продление — тот же отказ; ядро о попытке не знает.
 	token := "Session " + sessionFor(webapp.Session{UserID: strangerID, PlaceID: w.place.ID, Origin: now,
 		Exp: now.Add(webapp.SessionTTL)})
-	if _, err := w.st.EnsureIdentity(t.Context(), store.Person{UserID: strangerID, FirstName: "Вася"}); err != nil {
+	if _, err := w.st.EnsureIdentity(t.Context(), store.Person{UserID: strangerID, FirstName: "Вася"}, unrevoked()); err != nil {
 		t.Fatal(err)
 	}
 	for _, route := range []string{"app/enter", "app/place"} {
@@ -2574,7 +2734,7 @@ func (w *world) crowd(n int) ([]int64, []string) {
 	ids, hashes := make([]int64, n), make([]string, n)
 	for i := range n {
 		ids[i] = 8100000000 + int64(i)
-		identity, err := w.st.EnsureIdentity(w.t.Context(), store.Person{UserID: ids[i], FirstName: "Гость"})
+		identity, err := w.st.EnsureIdentity(w.t.Context(), store.Person{UserID: ids[i], FirstName: "Гость"}, unrevoked())
 		if err != nil {
 			w.t.Fatal(err)
 		}

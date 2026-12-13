@@ -17,7 +17,7 @@ func TestIdentityIsKept(t *testing.T) {
 	anna := store.Person{UserID: 8000000002, FirstName: "Анна", LastName: "Смирнова", Username: "anna",
 		LanguageCode: "ru"}
 
-	first, err := s.EnsureIdentity(ctx, anna)
+	first, err := s.EnsureIdentity(ctx, anna, unrevoked())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestIdentityIsKept(t *testing.T) {
 	}
 	// Второй вход — та же личность, а имя, @username и язык — последние из Telegram.
 	anna.FirstName, anna.Username, anna.LanguageCode = "Аня", "anya", "en"
-	again, err := s.EnsureIdentity(ctx, anna)
+	again, err := s.EnsureIdentity(ctx, anna, unrevoked())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestIdentityIsKept(t *testing.T) {
 	}
 
 	// У другого человека — своя личность.
-	boris, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Борис"})
+	boris, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Борис"}, unrevoked())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestIdentityIsKept(t *testing.T) {
 	if _, _, found, err := s.Identity(ctx, 8000000004); err != nil || found {
 		t.Fatalf("личность у не открывавшего Mini App: найдено %v, %v", found, err)
 	}
-	if vera, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000004, FirstName: "Вера"}); err != nil ||
+	if vera, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000004, FirstName: "Вера"}, unrevoked()); err != nil ||
 		len(vera) != 32 {
 		t.Fatalf("EnsureIdentity для знакомого: %x, %v", vera, err)
 	}
@@ -358,7 +358,7 @@ func TestEnsureIdentityWritesHash(t *testing.T) {
 	s, address := migratedAt(t)
 	ctx := t.Context()
 	// Новый человек — хэш вместе с личностью.
-	anna, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Анна"})
+	anna, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Анна"}, unrevoked())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestEnsureIdentityWritesHash(t *testing.T) {
 	if got := hashOf(t, address, 8000000003); got != "" {
 		t.Fatalf("хэш у человека без личности: %q", got)
 	}
-	boris, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Борис"})
+	boris, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Борис"}, unrevoked())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestEnsureIdentityWritesHash(t *testing.T) {
 	if code := exec(t, conn, "UPDATE telegram.people SET identity_hash = NULL WHERE user_id = 8000000002"); code != "" {
 		t.Fatalf("сброс хэша: %s", code)
 	}
-	again, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Аня"})
+	again, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Аня"}, unrevoked())
 	if err != nil || !bytes.Equal(again, anna) {
 		t.Fatalf("повторный вход: личность %x, %v; ждали прежнюю", again, err)
 	}
@@ -393,7 +393,7 @@ func TestEnsureIdentityWritesHash(t *testing.T) {
 		t.Fatalf("пустой хэш не дописан: %q, ждали %q", got, want)
 	}
 	// Хэш на месте — повторный вход его не трогает.
-	if _, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Боря"}); err != nil {
+	if _, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000003, FirstName: "Боря"}, unrevoked()); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := hashOf(t, address, 8000000003), store.IdentityHash(boris); got != want {
@@ -408,7 +408,7 @@ func TestFillIdentityHashes(t *testing.T) {
 	ctx := t.Context()
 	identities := map[int64][]byte{}
 	for _, id := range []int64{8000000002, 8000000003, 8000000004} {
-		identity, err := s.EnsureIdentity(ctx, store.Person{UserID: id, FirstName: "Человек"})
+		identity, err := s.EnsureIdentity(ctx, store.Person{UserID: id, FirstName: "Человек"}, unrevoked())
 		if err != nil {
 			t.Fatal(err)
 		}

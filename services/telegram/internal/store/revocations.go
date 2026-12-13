@@ -30,6 +30,62 @@ const revokeSQL = `
 	INSERT INTO revocations (user_key, before) VALUES ($1, $2)
 	ON CONFLICT (user_key) DO UPDATE SET before = greatest(revocations.before, excluded.before)`
 
+// revokedSQL — отозвано ли выданное под ключом $1 в момент $2: есть отзыв с before не раньше него.
+const revokedSQL = "SELECT EXISTS (SELECT 1 FROM revocations WHERE user_key = $1 AND before >= $2)"
+
+// Issue — доказательство, по которому идёт запись от имени человека: ключ его отзыва (HMAC номера — keys.Revocation)
+// и момент выдачи (At: у сессии — время её выдачи по initData, у initData — auth_date).
+type Issue struct {
+	UserKey []byte
+	At      time.Time
+}
+
+// ErrRevoked — запись от имени человека отвергнута: доказательство, по которому она шла, выдано до его «Удалить мои
+// данные». Ничего не записано.
+var ErrRevoked = errors.New("отзыв: выдано до удаления данных")
+
+// unrevoked — последней командой транзакции записи: доказательство issue не отозвано к этому мигу; отозвано —
+// ErrRevoked, и транзакция откатывается вместе с записью.
+//
+// Проверка стоит после записи, а не до неё, и это существенно. Обёртка API проверяет отзыв в начале запроса, но
+// запрос живёт секунды (getChatMember), а стирание (Erase) успевает зафиксироваться между проверкой и записью — и
+// запись заново завела бы человека, которого только что стёрли. Запись и стирание встречаются на строке человека
+// (вставка и её внешний ключ ждут замка Erase): кто первым взял строку, тот первым и кончил. Запись раньше — её
+// сотрёт Erase. Erase раньше — запись дождалась его фиксации, а с нею и строки отзыва (она пишется той же
+// транзакцией): следующая команда на уровне READ COMMITTED видит её. Проверка до записи этого не видела бы: Erase,
+// ещё не зафиксированный в миг проверки, фиксируется, пока запись ждёт его замка.
+//
+// Остаток — два совпадения до мгновения, и оба оставляют только строку человека, заведённую самим запросом, без
+// прежних данных. Стирание человека, которого в учёте нет (Erase пишет один отзыв и строки человека не держит), с
+// записью по более раннему доказательству на строке не встречается. И доказательство, выданное, пока стирание ждало
+// замков (позже момента его первого отзыва), отзывает только вторая запись отзыва — после фиксации: запись,
+// попавшая между фиксацией и ею, проходит.
+func unrevoked(ctx context.Context, tx pgx.Tx, issue Issue) error {
+	var revoked bool
+	if err := tx.QueryRow(ctx, revokedSQL, issue.UserKey, issue.At).Scan(&revoked); err != nil {
+		return err
+	}
+	if revoked {
+		return ErrRevoked
+	}
+	return nil
+}
+
+// guarded выполняет запись write в транзакции и последней командой проверяет, что доказательство issue не отозвано
+// (unrevoked): отозвано — ErrRevoked как есть, без записи. Уровень — явно READ COMMITTED, что бы ни стояло
+// умолчанием базы: проверка должна видеть отзыв, зафиксированный, пока запись ждала замка.
+func (s *Store) guarded(ctx context.Context, issue Issue, write func(tx pgx.Tx) error) error {
+	if err := checkRevocationKey(issue.UserKey); err != nil {
+		return err
+	}
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		return unrevoked(ctx, tx, issue)
+	})
+}
+
 // checkRevocationKey — годится ли ключ отзыва базе: то же держит CHECK таблицы, но отказ здесь — с понятным текстом.
 func checkRevocationKey(userKey []byte) error {
 	if len(userKey) != revocationKeySize {
@@ -53,10 +109,7 @@ func (s *Store) Revoke(ctx context.Context, userKey []byte, before time.Time) er
 // в тот же миг, что отзыв, — отозвано).
 func (s *Store) Revoked(ctx context.Context, userKey []byte, issued time.Time) (bool, error) {
 	var revoked bool
-	err := s.pool.QueryRow(ctx,
-		"SELECT EXISTS (SELECT 1 FROM revocations WHERE user_key = $1 AND before >= $2)", userKey, issued).
-		Scan(&revoked)
-	if err != nil {
+	if err := s.pool.QueryRow(ctx, revokedSQL, userKey, issued).Scan(&revoked); err != nil {
 		return false, fmt.Errorf("отзыв: %w", err)
 	}
 	return revoked, nil

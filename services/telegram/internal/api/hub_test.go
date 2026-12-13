@@ -139,7 +139,7 @@ func (w *world) hubOf(user int64) (hubReply, answer) {
 func (w *world) person(id int64, first, last string) {
 	w.t.Helper()
 	if _, err := w.st.EnsureIdentity(w.t.Context(), store.Person{UserID: id, FirstName: first,
-		LastName: last}); err != nil {
+		LastName: last}, unrevoked()); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -155,7 +155,7 @@ func (w *world) cast() {
 // visit — человек открывал Cord в месте (и членство его подтверждено сейчас — по часам базы).
 func (w *world) visit(user int64, placeID string) {
 	w.t.Helper()
-	if err := w.st.Visit(w.t.Context(), user, placeID); err != nil {
+	if err := w.st.Visit(w.t.Context(), user, placeID, unrevoked()); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -1058,8 +1058,8 @@ func TestHubRevokedSession(t *testing.T) {
 }
 
 func TestHubRateLimited(t *testing.T) {
-	// Опрос хаба — 120 за 10 минут на человека (раз в 15 с с трёх устройств): 121-й — 429 TG_RATE_LIMIT с Retry-After;
-	// другому человеку это не мешает.
+	// Опрос хаба — 240 за 10 минут на человека (раз в 15 с с трёх устройств — 120, с запасом на профиль: Ruling 36):
+	// 241-й — 429 TG_RATE_LIMIT с Retry-After; другому человеку это не мешает.
 	w := newWorld(t)
 	w.cast()
 	w.visit(adminID, w.place.ID)
@@ -1072,15 +1072,18 @@ func TestHubRateLimited(t *testing.T) {
 	a := w.hubGet(auth)
 	if a.status != http.StatusTooManyRequests || a.code() != "TG_RATE_LIMIT" || a.header.Get("Retry-After") == "" ||
 		a.header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("121-й опрос: %d %s %v, ждали 429 TG_RATE_LIMIT с Retry-After", a.status, a.raw, a.header)
+		t.Fatalf("241-й опрос: %d %s %v, ждали 429 TG_RATE_LIMIT с Retry-After", a.status, a.raw, a.header)
 	}
 	if a := w.hubGet(sessionAt(memberID, "", w.clock())); a.status != http.StatusOK {
 		t.Fatalf("другой человек: %d %s", a.status, a.raw)
 	}
-	// Затем — один опрос в 5 с.
-	w.later(5 * time.Second)
+	// Затем — один опрос в 2,5 с.
+	w.later(2500 * time.Millisecond)
 	if a := w.hubGet(auth); a.status != http.StatusOK {
-		t.Fatalf("через 5 с: %d %s", a.status, a.raw)
+		t.Fatalf("через 2,5 с: %d %s", a.status, a.raw)
+	}
+	if a := w.hubGet(auth); a.status != http.StatusTooManyRequests {
+		t.Fatalf("второй опрос через 2,5 с: %d %s, ждали 429", a.status, a.raw)
 	}
 }
 

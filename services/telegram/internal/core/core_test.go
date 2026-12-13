@@ -326,3 +326,71 @@ func TestRenameRoom(t *testing.T) {
 		t.Fatalf("ядро недоступно: %v — ждали ошибку без номера встречи", err)
 	}
 }
+
+func TestForgetIdentity(t *testing.T) {
+	// «Удалить мои данные»: служба просит ядро забыть личность (`POST /internal/telegram/identities/forget`, ключом
+	// службы). Успех — только 204. 404 без кода — ядро до шага 5 без этой двери; 200, 202 — ответил не тот, кого
+	// спрашивали: по ним стирать учёт нельзя. Личность и фраза ядра в текст ошибки не идут: он уходит в журнал.
+	const identity = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	var method, path, key, body string
+	status, answer := http.StatusNoContent, ""
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		method, path, key, body = r.Method, r.URL.Path, r.Header.Get("X-Service-Secret"), string(raw)
+		if status >= 400 {
+			w.Header().Set("Content-Type", "application/problem+json")
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	if err := client.Forget(t.Context(), identity); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if method != http.MethodPost || path != "/internal/telegram/identities/forget" || key != serviceKey ||
+		body != `{"identity":"`+identity+`"}` {
+		t.Fatalf("запрос %s %s ключом %q, тело %s", method, path, key, body)
+	}
+	for _, c := range []struct {
+		name, answer string
+		status       int
+	}{
+		{"404 без кода — прежнее ядро", `{"status":404,"error":"Not Found","path":"/internal/telegram/identities/forget"}`,
+			http.StatusNotFound},
+		{"200 с телом", `{"forgotten":"` + identity + `"}`, http.StatusOK},
+		{"200 без тела", "", http.StatusOK},
+		{"202", "", http.StatusAccepted},
+		{"личность не по образцу", `{"status":400,"code":"INVALID_REQUEST","detail":"identity ` + identity + `"}`,
+			http.StatusBadRequest},
+		{"ядро занято", `{"status":503,"code":"SERVER_BUSY","detail":"Занято"}`, http.StatusServiceUnavailable},
+		{"прокси", "<html>Bad Gateway</html>", http.StatusBadGateway},
+	} {
+		status, answer = c.status, c.answer
+		err := client.Forget(t.Context(), identity)
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Status != c.status || refusal.Detail != "" {
+			t.Errorf("%s: %v, ждали отказ %d без фразы", c.name, err, c.status)
+			continue
+		}
+		for _, leak := range []string{identity, "Занято", secret, serviceKey} {
+			if strings.Contains(err.Error(), leak) {
+				t.Errorf("%s: в тексте ошибки %q: %s", c.name, leak, err)
+			}
+		}
+	}
+	status, answer = http.StatusServiceUnavailable, `{"status":503,"code":"SERVER_BUSY","detail":"Занято"}`
+	var refusal *Error
+	if err := client.Forget(t.Context(), identity); !errors.As(err, &refusal) || refusal.Code != "SERVER_BUSY" {
+		t.Fatalf("занятое ядро: %v, ждали код SERVER_BUSY", err)
+	}
+
+	address := core.URL
+	core.Close()
+	err := New(address, secret, nil).Forget(t.Context(), identity)
+	if err == nil || errors.As(err, &refusal) || strings.Contains(err.Error(), identity) ||
+		strings.Contains(err.Error(), "identities") {
+		t.Fatalf("ядро недоступно: %v — ждали ошибку без личности и адреса", err)
+	}
+}

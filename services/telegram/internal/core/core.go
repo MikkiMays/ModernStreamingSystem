@@ -94,17 +94,23 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 // службы ставится всегда свой, поверх заголовков вызова, а заголовок шлюза X-Internal-Secret не уходит никогда.
 // headers не меняются.
 func (c *Client) DoWith(ctx context.Context, method, path string, headers http.Header, body, out any) error {
+	_, err := c.send(ctx, method, path, headers, body, out)
+	return err
+}
+
+// send — DoWith, что называет и статус ответа 2xx (при ошибке — 0): кому важно, какой именно это успех (Forget).
+func (c *Client) send(ctx context.Context, method, path string, headers http.Header, body, out any) (int, error) {
 	var payload io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("ядро: тело %s %s не собрано: %w", method, path, err)
+			return 0, fmt.Errorf("ядро: тело %s %s не собрано: %w", method, path, err)
 		}
 		payload = bytes.NewReader(encoded)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.base+path, payload)
 	if err != nil {
-		return fmt.Errorf("ядро: запрос %s %s не собран: %w", method, path, err)
+		return 0, fmt.Errorf("ядро: запрос %s %s не собран: %w", method, path, err)
 	}
 	for name, values := range headers {
 		for _, value := range values {
@@ -118,7 +124,7 @@ func (c *Client) DoWith(ctx context.Context, method, path string, headers http.H
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return fmt.Errorf("ядро недоступно: %w", err)
+		return 0, fmt.Errorf("ядро недоступно: %w", err)
 	}
 	defer func() {
 		// Дочитать остаток — соединение вернётся в пул, а не закроется.
@@ -143,16 +149,16 @@ func (c *Client) DoWith(ctx context.Context, method, path string, headers http.H
 				refusal.RoomID, refusal.Title = problem.RoomID, problem.Title
 			}
 		}
-		return refusal
+		return 0, refusal
 	}
 	if out == nil {
-		return nil
+		return response.StatusCode, nil
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxAnswer)).Decode(out); err != nil &&
 		!errors.Is(err, io.EOF) {
-		return fmt.Errorf("ядро: ответ на %s %s не разобран: %w", method, path, err)
+		return 0, fmt.Errorf("ядро: ответ на %s %s не разобран: %w", method, path, err)
 	}
-	return nil
+	return response.StatusCode, nil
 }
 
 // Rename называет встречу roomID названием title (`PUT /internal/telegram/rooms/{id}/title`, ключом службы): встреча
@@ -180,4 +186,32 @@ func (c *Client) Rename(ctx context.Context, roomID, title string) error {
 		return fmt.Errorf("ядро недоступно: %w", broken.Err)
 	}
 	return errors.New("ядро: запрос названия встречи не собран")
+}
+
+// Forget — «забыть личность» identity (`POST /internal/telegram/identities/forget`, ключом службы; шаг 5, «Удалить
+// мои данные»): ядро выводит человека из встреч, где он сидит, и больше ни в одной не связывает его с прежним
+// участником. Успех — только 204, и когда забывать нечего. Всё прочее — отказ *Error со статусом и кодом, без фразы
+// ядра: и 404 без кода — ядро до шага 5 этой двери не знает, и «забыто» ему приписывать нельзя, — и другой 2xx —
+// ответил не тот, кого спрашивали. Ядро недоступно — ошибка с причиной без адреса запроса. Личность — только в теле:
+// ни в текст ошибки, ни в журнал она не идёт.
+func (c *Client) Forget(ctx context.Context, identity string) error {
+	body := struct {
+		Identity string `json:"identity"`
+	}{identity}
+	status, err := c.send(ctx, http.MethodPost, "/internal/telegram/identities/forget", nil, body, nil)
+	if err == nil {
+		if status == http.StatusNoContent {
+			return nil
+		}
+		return &Error{Status: status}
+	}
+	var refusal *Error
+	if errors.As(err, &refusal) {
+		return &Error{Status: refusal.Status, Code: refusal.Code, RetryAfter: refusal.RetryAfter}
+	}
+	var broken *url.Error
+	if errors.As(err, &broken) {
+		return fmt.Errorf("ядро недоступно: %w", broken.Err)
+	}
+	return errors.New("ядро: запрос «забыть личность» не собран")
 }

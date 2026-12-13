@@ -145,7 +145,7 @@ func TestEraseRemovesPersonAndRevokes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []int64{annaID, borisID} {
-		if err := s.Visit(ctx, id, place.ID); err != nil {
+		if err := s.Visit(ctx, id, place.ID, unrevoked()); err != nil {
 			t.Fatal(err)
 		}
 	}

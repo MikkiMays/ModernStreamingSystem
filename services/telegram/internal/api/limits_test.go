@@ -184,9 +184,11 @@ func TestAskBudgetValues(t *testing.T) {
 }
 
 func TestHubAndMediaLimitValues(t *testing.T) {
-	// Пределы шага 5: опрос хаба — 120 за 10 минут на человека; спросы членства хабом — 20 на беседу в минуту (сверх
-	// общего бюджета getChatMember); спрос, на который Telegram не ответил о человеке, хаб повторяет раз в 5 минут;
-	// промахи картинок — 120 на адрес за 10 минут, своя корзина (Ruling 7).
+	// Пределы шага 5: опрос хаба и спрос профиля — 240 за 10 минут на человека (три устройства с опросом раз в 15 с
+	// — это 120, и ровно столько давало бы им редкие 429: Ruling 36); спросы членства хабом — 20 на беседу в минуту
+	// (сверх общего бюджета getChatMember); спрос, на который Telegram не ответил о человеке, хаб повторяет раз в 5
+	// минут; промахи картинок — 120 на адрес за 10 минут, своя корзина (Ruling 7); правки профиля — 20 за 10 минут,
+	// смены аватара — 10 в час, попытки «Удалить мои данные» — 3 в час.
 	a := newAPI(t, webapptest.Token, false)
 	if a.mediaMisses == a.strangers {
 		t.Fatal("промахи картинок делят корзину с отказами без опознания")
@@ -197,10 +199,13 @@ func TestHubAndMediaLimitValues(t *testing.T) {
 		count  int
 		window time.Duration
 	}{
-		{"опросы хаба", a.hubs, 120, 10 * time.Minute},
+		{"опросы хаба и спросы профиля", a.hubs, 240, 10 * time.Minute},
 		{"спросы членства хабом", a.hubAsks, 20, time.Minute},
 		{"повтор спроса хабом", a.hubRetries, 1, 5 * time.Minute},
 		{"промахи картинок", a.mediaMisses, 120, 10 * time.Minute},
+		{"правки профиля", a.meEdits, 20, 10 * time.Minute},
+		{"смены аватара", a.meAvatars, 10, time.Hour},
+		{"попытки удалить данные", a.meErases, 3, time.Hour},
 	} {
 		for i := range c.count {
 			if ok, _, _ := c.l.take("k", now); !ok {
@@ -218,9 +223,18 @@ func TestHubAndMediaLimitValues(t *testing.T) {
 			t.Fatalf("%s: другой ключ отвергнут", c.name)
 		}
 	}
-	if hubsPerPerson != 120 || hubAsksPerChat != 20 || hubAsksPerRequest != 4 || hubTrust != 6*time.Hour ||
-		mediaMissesPerIP != 120 {
-		t.Fatal("пределы хаба и картинок разошлись с планом шага 5")
+	if hubsPerPerson != 240 || hubAsksPerChat != 20 || hubAsksPerRequest != 4 || hubTrust != 6*time.Hour ||
+		mediaMissesPerIP != 120 || meEditsPerPerson != 20 || meAvatarsPerPerson != 10 || meErasesPerPerson != 3 {
+		t.Fatal("пределы хаба, профиля и картинок разошлись с планом шага 5")
+	}
+	// Корзины профиля — свои: правка не тратит опросы хаба, а смена аватара — попытки удаления.
+	for name, l := range map[string]*limiter{"правки": a.meEdits, "аватары": a.meAvatars, "удаления": a.meErases} {
+		if l == a.hubs || l == a.sessions || l == a.strangers {
+			t.Fatalf("предел профиля (%s) делит корзину с чужим", name)
+		}
+	}
+	if a.meEdits == a.meAvatars || a.meAvatars == a.meErases || a.meEdits == a.meErases {
+		t.Fatal("пределы профиля делят одну корзину")
 	}
 }
 

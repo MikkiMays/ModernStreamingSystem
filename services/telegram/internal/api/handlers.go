@@ -141,6 +141,9 @@ type admitted struct {
 // (Pictures: впервые — ожидание не дольше pictures.FirstWait), посещение места, встреча места и сессия к человеку и
 // месту. Сессия выдана сейчас: продления (app/place) считают потолок от этого момента.
 //
+// Личность и посещение пишутся по предъявленному initData (proof): человек удалил данные, пока запрос ждал Telegram,
+// — отказ TG_INIT_DATA без записи, а не человек, заведённый заново (unwritten, шаг 5).
+//
 // Не дверью (из лички, меню бота) — сессия только к человеку, без места; членство не спрашивается, посещений нет.
 // Хаб человеку открыт (hubOpen) — он записывается в учёт с личностью, как у двери (имя, @username и язык — из
 // initData), и ответ несёт его аватарку и `hub: true`. Закрыт — `hub: false` без записи в учёт и без аватарки: до
@@ -157,6 +160,7 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 	s := webapp.Session{UserID: user.ID, Exp: issued.Add(webapp.SessionTTL), Origin: issued}
 	person := store.Person{UserID: user.ID, FirstName: user.FirstName, LastName: user.LastName,
 		Username: user.Username, LanguageCode: user.LanguageCode}
+	by := a.byInitData(data)
 	ctx := r.Context()
 	if data.StartParam == "" {
 		open, err := a.hubOpen(ctx, b, user.ID)
@@ -165,8 +169,8 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 			return
 		}
 		if open {
-			if _, err := b.Store.EnsureIdentity(ctx, person); err != nil {
-				a.failed(w, action, "", err)
+			if _, err := b.Store.EnsureIdentity(ctx, person, by.issue); err != nil {
+				a.unwritten(w, action, "", by, err)
 				return
 			}
 			answer.User.Avatar = optional(avatar(ctx, b, user.ID))
@@ -185,13 +189,43 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 	if !ok {
 		return
 	}
-	if _, err := b.Store.EnsureIdentity(ctx, person); err != nil {
-		a.failed(w, action, place.ID, err)
+	if _, err := b.Store.EnsureIdentity(ctx, person, by.issue); err != nil {
+		a.unwritten(w, action, place.ID, by, err)
 		return
 	}
 	answer.User.Avatar = optional(avatar(ctx, b, user.ID))
 	s.PlaceID = place.ID
-	a.answerAt(w, ctx, b, action, answer, s, place, chat, role, refuseInitData)
+	a.answerAt(w, ctx, b, action, answer, s, place, chat, role, by)
+}
+
+// proof — доказательство, с которым человек пришёл: по нему запись в учёт проверяет отзыв в своей транзакции
+// (store.Issue: ключ отзыва человека и момент выдачи — auth_date у initData, время выдачи у сессии), а отозванному
+// отвечают тем же отказом, что и обёртка: TG_INIT_DATA или TG_SESSION — по предъявленному (Ruling 31).
+type proof struct {
+	issue   store.Issue
+	refused Refusal
+}
+
+func (a *API) byInitData(data webapp.InitData) proof {
+	return proof{store.Issue{UserKey: a.revocationKey(data.User.ID), At: data.AuthDate}, refuseInitData}
+}
+
+func (a *API) bySession(s webapp.Session) proof {
+	return proof{store.Issue{UserKey: a.revocationKey(s.UserID), At: s.Origin}, refuseSession}
+}
+
+// erasedReason — причина отказа в журнале, когда человек удалил данные, пока шёл его запрос.
+const erasedReason = "человек стёрт, пока шёл запрос"
+
+// unwritten — запись в учёт от имени человека не прошла. Доказательство отозвано (store.ErrRevoked): он удалил
+// данные, пока шёл этот запрос, — проверка отзыва в обёртке была ещё до стирания, а запрос ждал Telegram. Это отказ
+// отозванному (by.refused), а не сбой базы, и в учёте от запроса ничего не осталось. Прочее — сбой учёта.
+func (a *API) unwritten(w http.ResponseWriter, action, place string, by proof, err error) {
+	if errors.Is(err, store.ErrRevoked) {
+		a.refusedAt(w, action, place, by.refused, erasedReason)
+		return
+	}
+	a.failed(w, action, place, err)
 }
 
 // hubOpen — открыт ли человеку хаб: по настройкам (Options.Hub: до запуска — проверяющим) или он уже в учёте с
@@ -247,6 +281,8 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 	}
 	answer := sessionAnswer{User: personAnswer{Name: participantName(person.FirstName, person.LastName),
 		Language: person.LanguageCode}}
+	// Доказательство — предъявленная сессия: продление и новое место времени её выдачи не меняют.
+	by := a.bySession(s)
 	s = webapp.Renewed(s, a.now())
 	if body.Place != nil {
 		s.PlaceID = *body.Place
@@ -269,7 +305,7 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 		return
 	}
 	answer.User.Avatar = optional(avatar(ctx, b, s.UserID))
-	a.answerAt(w, ctx, b, action, answer, s, place, chat, role, refuseSession)
+	a.answerAt(w, ctx, b, action, answer, s, place, chat, role, by)
 }
 
 // answerAt — ответ сессии у места: посещение (для хаба), встреча места, место (с картинкой беседы и эмодзи темы —
@@ -277,19 +313,20 @@ func (a *API) reopen(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 // картинок: без отпечатка фото — сверкой ChatOpened) и роль, сессия s (к этому месту). Посещение не записалось —
 // только в журнал: войти человеку это не мешает.
 //
-// Кроме одного случая: посещению не на кого сослаться (erasedMeanwhile) — человека стёрли («Удалить мои данные» на
-// другом устройстве), пока шёл этот запрос: проверка отзыва и личность были ещё до стирания. Сессии стёртому нет —
-// отказ erased: тот же, каким обёртка ответила бы на его отозванное доказательство (TG_INIT_DATA у app/session,
-// TG_SESSION у app/place), — и это не сбой базы.
+// Кроме одного случая: человека стёрли («Удалить мои данные» на другом устройстве), пока шёл этот запрос, — проверка
+// отзыва и личность были ещё до стирания. Тогда посещению не на кого сослаться (erasedMeanwhile) или, если человек
+// успел открыть Cord заново, запись отвергнута по отозванному доказательству by (store.ErrRevoked: он уже новый, и
+// посещение прежнего ему не пишется). Сессии стёртому нет — отказ by.refused: тот же, каким обёртка ответила бы на
+// его отозванное доказательство (TG_INIT_DATA у app/session, TG_SESSION у app/place), — и это не сбой базы.
 //
 // Встреча называется как тема или беседа (places.Title) — всегда, и в ответе тоже. Привязка названа иначе (беседу
 // переименовали, пока ядро не отвечало, или встречу создали до шага 4а со своим названием) — встреча переименовывается
 // тут же (Doors.Retitle); не вышло — только в журнал, название догонит следующее открытие.
 func (a *API) answerAt(w http.ResponseWriter, ctx context.Context, b *Backend, action string, answer sessionAnswer,
-	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role, erased Refusal) {
-	switch err := b.Store.Visit(ctx, s.UserID, place.ID); {
-	case erasedMeanwhile(err):
-		a.refusedAt(w, action, place.ID, erased, "человек стёрт, пока шёл запрос")
+	s webapp.Session, place store.Place, chat store.Chat, role webapp.Role, by proof) {
+	switch err := b.Store.Visit(ctx, s.UserID, place.ID, by.issue); {
+	case errors.Is(err, store.ErrRevoked), erasedMeanwhile(err):
+		a.refusedAt(w, action, place.ID, by.refused, erasedReason)
 		return
 	case err != nil:
 		a.log.Warn("Mini App: посещение не записано", "action", action, "place", place.ID, "error", err.Error())

@@ -53,24 +53,33 @@ func IdentityHash(identity []byte) string {
 // увиденный (имя, @username, язык). Личность, раз заведённая, не меняется: по ней ядро узнаёт участника. Вместе с
 // личностью пишется её хэш (IdentityHash); личность есть, а хэша нет (человека завела служба до шага 5) — он
 // дописывается.
-func (s *Store) EnsureIdentity(ctx context.Context, p Person) ([]byte, error) {
+//
+// Запись идёт по доказательству issue (initData человека) и в той же транзакции проверяет его отзыв (unrevoked):
+// человек удалил данные после выдачи — ErrRevoked, и ни строки, ни правки профиля не остаётся. Так запрос, что
+// прошёл проверку отзыва до стирания и ждал Telegram, не заводит стёртого заново.
+func (s *Store) EnsureIdentity(ctx context.Context, p Person, issue Issue) ([]byte, error) {
 	fresh := make([]byte, IdentitySize)
 	// crypto/rand.Read с Go 1.24 не возвращает ошибку (при сбое источника падает весь процесс).
 	rand.Read(fresh)
 	var identity []byte
 	var hash *string
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO people (user_id, first_name, last_name, username, language_code, identity, identity_hash)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name,
-			username = excluded.username, language_code = excluded.language_code,
-			identity = coalesce(people.identity, excluded.identity),
-			identity_hash = CASE WHEN people.identity IS NULL THEN excluded.identity_hash
-				ELSE people.identity_hash END,
-			updated_at = now()
-		RETURNING identity, identity_hash`,
-		p.UserID, p.FirstName, p.LastName, p.Username, p.LanguageCode, fresh, IdentityHash(fresh)).
-		Scan(&identity, &hash)
+	err := s.guarded(ctx, issue, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			INSERT INTO people (user_id, first_name, last_name, username, language_code, identity, identity_hash)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name,
+				username = excluded.username, language_code = excluded.language_code,
+				identity = coalesce(people.identity, excluded.identity),
+				identity_hash = CASE WHEN people.identity IS NULL THEN excluded.identity_hash
+					ELSE people.identity_hash END,
+				updated_at = now()
+			RETURNING identity, identity_hash`,
+			p.UserID, p.FirstName, p.LastName, p.Username, p.LanguageCode, fresh, IdentityHash(fresh)).
+			Scan(&identity, &hash)
+	})
+	if errors.Is(err, ErrRevoked) {
+		return nil, ErrRevoked
+	}
 	if err != nil {
 		return nil, fmt.Errorf("личность: %w", err)
 	}

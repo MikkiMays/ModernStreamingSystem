@@ -419,7 +419,8 @@ func TestConnectFillsIdentityHashes(t *testing.T) {
 	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := s.EnsureIdentity(t.Context(), store.Person{UserID: 8000000002, FirstName: "Анна"})
+	identity, err := s.EnsureIdentity(t.Context(), store.Person{UserID: 8000000002, FirstName: "Анна"},
+		store.Issue{UserKey: make([]byte, 32), At: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}

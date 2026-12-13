@@ -1,8 +1,8 @@
 // Package api — API Mini App на сервере службы: `/api/v1/telegram/*`, куда шлюз ведёт браузер
 // (`infra/Caddyfile`, `@telegram_api`). Маршрутизатор проверяет то, что общее у всех ручек: готова ли служба
 // (TG_OFF), кто пришёл — initData Telegram или сессия службы — и адрес человека от шлюза; ответы по существу — у
-// обработчиков (handlers.go; хаб — hub.go). Картинки (`media/<ключ>`, media.go) — без опознания: доступ к картинке —
-// сам адрес с её ключом.
+// обработчиков (handlers.go; хаб — hub.go; профиль — me.go). Картинки (`media/<ключ>`, media.go) — без опознания:
+// доступ к картинке — сам адрес с её ключом.
 //
 // С шага 5 опознанный запрос ещё и не отозван: всё, что выдано человеку до его «Удалить мои данные» (сессия — по
 // времени выдачи, initData — по auth_date), не принимается ни одной ручкой — проверка стоит в обёртках, а не в
@@ -119,11 +119,13 @@ type Pictures interface {
 // попыток создания — до чтения тела (SEC-004). Час созданий тратит только созданная встреча (L9): отказ ядра или базы
 // его не тратит, а попытки держит свой предел — иначе неудачи были бы бесплатным getChatMember мимо кэша.
 //
-// Шаг 5. Опрос хаба — раз в 15 с с каждого открытого Mini App: 120 за 10 минут — три устройства человека. Спросы
-// членства хабом — hub.go. Промахи картинок — своя корзина на адрес, а не корзина отказов без опознания: на экране
-// хаба картинок десятки, после «Удалить мои данные» промахи обычны, а за NAT оператора адрес общий — промахи не
-// должны запирать вход в Mini App. Цена — перебор ключей картинок получает 120 попыток вместо 30 (ключ — 128 бит:
-// перебор бессмыслен).
+// Шаг 5. Опрос хаба — раз в 15 с с каждого открытого Mini App, и тот же предел делит профиль (`GET app/me`): 240 за
+// 10 минут — три устройства человека (120 опросов) с запасом на профиль и возврат на экран; ровно 120 давали бы
+// человеку с тремя устройствами редкие 429 (Ruling 36). Правки профиля, смена аватара и «Удалить мои данные» — me.go.
+// Спросы членства хабом — hub.go. Промахи картинок — своя корзина на адрес, а не корзина отказов без опознания: на
+// экране хаба картинок десятки, после «Удалить мои данные» промахи обычны, а за NAT оператора адрес общий — промахи
+// не должны запирать вход в Mini App. Цена — перебор ключей картинок получает 120 попыток вместо 30 (ключ — 128
+// бит: перебор бессмыслен).
 const (
 	sessionsPerPerson    = 30  // сессий (app/session и app/place) на человека за 10 минут
 	entriesPerPerson     = 20  // входов на человека за 10 минут
@@ -131,9 +133,12 @@ const (
 	createsPerPerson     = 5   // созданных встреч на человека в час
 	createsPerChat       = 10  // созданных встреч на беседу в час
 	strangersPerIP       = 30  // отказов без опознания (initData, сессия, служба не готова) на адрес за 10 минут
-	hubsPerPerson        = 120 // опросов хаба на человека за 10 минут
+	hubsPerPerson        = 240 // опросов хаба и спросов профиля на человека за 10 минут
 	hubAsksPerChat       = 20  // спросов членства хабом на беседу в минуту
 	mediaMissesPerIP     = 120 // промахов картинок на адрес за 10 минут
+	meEditsPerPerson     = 20  // правок профиля на человека за 10 минут
+	meAvatarsPerPerson   = 10  // смен аватара (своя картинка или возврат фото Telegram) на человека в час
+	meErasesPerPerson    = 3   // попыток «Удалить мои данные» на человека в час
 )
 
 // retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
@@ -160,6 +165,8 @@ type API struct {
 	// Шаг 5: опросы хаба (человек), спросы членства хабом (беседа; пара «человек — беседа» — повтор спроса без ответа
 	// о человеке, hub.go) и промахи картинок (адрес).
 	hubs, hubAsks, hubRetries, mediaMisses *limiter
+	// Профиль (me.go): правки, смены аватара и попытки удалить данные — все на человека.
+	meEdits, meAvatars, meErases *limiter
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
 	// creating — создание встречи места идёт по одному на место.
@@ -192,6 +199,9 @@ func New(o Options) *API {
 		hubAsks:     newLimiter(hubAsksPerChat, time.Minute),
 		hubRetries:  newLimiter(1, hubRetry),
 		mediaMisses: newLimiter(mediaMissesPerIP, 10*time.Minute),
+		meEdits:     newLimiter(meEditsPerPerson, 10*time.Minute),
+		meAvatars:   newLimiter(meAvatarsPerPerson, time.Hour),
+		meErases:    newLimiter(meErasesPerPerson, time.Hour),
 		retryPause:  retryPause,
 	}
 	if a.now == nil {
@@ -207,6 +217,10 @@ func New(o Options) *API {
 	a.mux.HandleFunc("POST "+Prefix+"app/places/current/meeting", a.withSession("create", a.createMeeting))
 	// Хаб — hub.go.
 	a.mux.HandleFunc("GET "+Prefix+"app/hub", a.withSession("hub", a.hubView))
+	// Профиль — me.go.
+	a.mux.HandleFunc("GET "+Prefix+"app/me", a.withSession("me", a.me))
+	a.mux.HandleFunc("PATCH "+Prefix+"app/me", a.withSession("me-edit", a.editMe))
+	a.mux.HandleFunc("DELETE "+Prefix+"app/me", a.withSession("erase", a.eraseMe))
 	// Картинки — media.go: без опознания, `HEAD` — тем же маршрутом.
 	a.mux.HandleFunc("GET "+Prefix+"media/{key}", a.media)
 	return a

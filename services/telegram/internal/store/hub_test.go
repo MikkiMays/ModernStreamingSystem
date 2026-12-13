@@ -20,7 +20,7 @@ const (
 // identified заводит человека с личностью (первая сессия Mini App) и возвращает её.
 func identified(t *testing.T, s *store.Store, p store.Person) []byte {
 	t.Helper()
-	identity, err := s.EnsureIdentity(t.Context(), p)
+	identity, err := s.EnsureIdentity(t.Context(), p, unrevoked())
 	if err != nil {
 		t.Fatalf("EnsureIdentity: %v", err)
 	}
@@ -515,11 +515,11 @@ func TestHubPlaces(t *testing.T) {
 	// Анна открывала: «Север» — только что, DOTA — час назад, место всей беседы «Игры» — два часа назад, тему, что
 	// потом ушла, — три часа назад, ушедшую беседу — четыре. Борис открывал чужую для Анны беседу.
 	for _, p := range []store.Place{w.northPlace, w.dota, w.common, w.gone, w.leftPlace} {
-		if err := s.Visit(ctx, annaID, p.ID); err != nil {
+		if err := s.Visit(ctx, annaID, p.ID, unrevoked()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Visit(ctx, borisID, w.alien.ID); err != nil {
+	if err := s.Visit(ctx, borisID, w.alien.ID, unrevoked()); err != nil {
 		t.Fatal(err)
 	}
 	for placeID, hours := range map[string]int{w.dota.ID: 1, w.common.ID: 2, w.gone.ID: 3, w.leftPlace.ID: 4} {

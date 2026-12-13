@@ -16,11 +16,21 @@ import (
 // Visit отмечает, что человек userID открыл Cord в месте placeID: первое открытие — новая строка, следующие — только
 // last_at = now(). Открытие — и подтверждение членства (member_at = now()): место открывается только участнику
 // беседы. Человек и место — из учёта (внешние ключи): иначе — ошибка базы.
-func (s *Store) Visit(ctx context.Context, userID int64, placeID string) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO visits (user_id, place_id) VALUES ($1, $2)
-		ON CONFLICT (user_id, place_id) DO UPDATE SET last_at = now(), member_at = now()`,
-		userID, placeID)
+//
+// Запись идёт по доказательству issue (сессия или initData человека) и в той же транзакции проверяет его отзыв
+// (unrevoked): человек удалил данные после выдачи — ErrRevoked без записи. Иначе запрос, что ждал Telegram, пока шло
+// стирание, оставил бы посещение человеку, который за это время открыл Cord заново, — а он уже новый.
+func (s *Store) Visit(ctx context.Context, userID int64, placeID string, issue Issue) error {
+	err := s.guarded(ctx, issue, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO visits (user_id, place_id) VALUES ($1, $2)
+			ON CONFLICT (user_id, place_id) DO UPDATE SET last_at = now(), member_at = now()`,
+			userID, placeID)
+		return err
+	})
+	if errors.Is(err, ErrRevoked) {
+		return ErrRevoked
+	}
 	if err != nil {
 		return fmt.Errorf("посещение: %w", err)
 	}

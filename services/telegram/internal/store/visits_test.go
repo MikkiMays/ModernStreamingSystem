@@ -34,10 +34,10 @@ func TestVisitTouchesLastAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Анна"}); err != nil {
+	if _, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Анна"}, unrevoked()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Visit(ctx, 8000000002, chat.ID); err != nil {
+	if err := s.Visit(ctx, 8000000002, chat.ID, unrevoked()); err != nil {
 		t.Fatalf("Visit: %v", err)
 	}
 	first, last, found := visitAt(t, address, 8000000002, chat.ID)
@@ -51,7 +51,7 @@ func TestVisitTouchesLastAt(t *testing.T) {
 		last_at = last_at - interval '1 day'`); code != "" {
 		t.Fatalf("сдвиг отметки: %s", code)
 	}
-	if err := s.Visit(ctx, 8000000002, chat.ID); err != nil {
+	if err := s.Visit(ctx, 8000000002, chat.ID, unrevoked()); err != nil {
 		t.Fatalf("второй Visit: %v", err)
 	}
 	again, touched, _ := visitAt(t, address, 8000000002, chat.ID)
@@ -60,7 +60,7 @@ func TestVisitTouchesLastAt(t *testing.T) {
 			first.Add(-24*time.Hour), touched, last.Add(-24*time.Hour))
 	}
 	// Другое место — своя строка.
-	if err := s.Visit(ctx, 8000000002, topic.ID); err != nil {
+	if err := s.Visit(ctx, 8000000002, topic.ID, unrevoked()); err != nil {
 		t.Fatal(err)
 	}
 	var count int
@@ -70,12 +70,12 @@ func TestVisitTouchesLastAt(t *testing.T) {
 	}
 
 	// Человека или места нет в учёте — отказ базы, а не строка без хозяина.
-	if err := s.Visit(ctx, 8000000099, chat.ID); err == nil {
+	if err := s.Visit(ctx, 8000000099, chat.ID, unrevoked()); err == nil {
 		t.Fatal("посещение незнакомого человека записано")
 	} else if strings.Contains(err.Error(), "8000000099") {
 		t.Fatalf("в ошибке номер человека: %v", err)
 	}
-	if err := s.Visit(ctx, 8000000002, "pZZZZZZZZZZZZZZZZZZZZZZ"); err == nil {
+	if err := s.Visit(ctx, 8000000002, "pZZZZZZZZZZZZZZZZZZZZZZ", unrevoked()); err == nil {
 		t.Fatal("посещение места не из учёта записано")
 	}
 }
@@ -90,10 +90,10 @@ func TestVisitGoesWithPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, user := range []int64{8000000002, 8000000003} {
-		if _, err := s.EnsureIdentity(ctx, store.Person{UserID: user, FirstName: "X"}); err != nil {
+		if _, err := s.EnsureIdentity(ctx, store.Person{UserID: user, FirstName: "X"}, unrevoked()); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Visit(ctx, user, place.ID); err != nil {
+		if err := s.Visit(ctx, user, place.ID, unrevoked()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -154,10 +154,10 @@ func TestVisitTouchesMemberAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Анна"}); err != nil {
+	if _, err := s.EnsureIdentity(ctx, store.Person{UserID: 8000000002, FirstName: "Анна"}, unrevoked()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Visit(ctx, 8000000002, place.ID); err != nil {
+	if err := s.Visit(ctx, 8000000002, place.ID, unrevoked()); err != nil {
 		t.Fatalf("Visit: %v", err)
 	}
 	_, last, _ := visitAt(t, address, 8000000002, place.ID)
@@ -165,7 +165,7 @@ func TestVisitTouchesMemberAt(t *testing.T) {
 		t.Fatalf("первое открытие: member_at %s, ждали время открытия %s", at, last)
 	}
 	ageVisits(t, address)
-	if err := s.Visit(ctx, 8000000002, place.ID); err != nil {
+	if err := s.Visit(ctx, 8000000002, place.ID, unrevoked()); err != nil {
 		t.Fatalf("второй Visit: %v", err)
 	}
 	_, touched, _ := visitAt(t, address, 8000000002, place.ID)
@@ -188,11 +188,11 @@ func TestConfirmMemberTouchesWholeChat(t *testing.T) {
 		places[i] = place
 	}
 	for _, user := range []int64{8000000002, 8000000003} {
-		if _, err := s.EnsureIdentity(ctx, store.Person{UserID: user, FirstName: "Человек"}); err != nil {
+		if _, err := s.EnsureIdentity(ctx, store.Person{UserID: user, FirstName: "Человек"}, unrevoked()); err != nil {
 			t.Fatal(err)
 		}
 		for _, place := range places {
-			if err := s.Visit(ctx, user, place.ID); err != nil {
+			if err := s.Visit(ctx, user, place.ID, unrevoked()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -256,11 +256,11 @@ func TestDropChatVisits(t *testing.T) {
 		places[i] = place
 	}
 	for _, user := range []int64{8000000002, 8000000003} {
-		if _, err := s.EnsureIdentity(ctx, store.Person{UserID: user, FirstName: "Человек"}); err != nil {
+		if _, err := s.EnsureIdentity(ctx, store.Person{UserID: user, FirstName: "Человек"}, unrevoked()); err != nil {
 			t.Fatal(err)
 		}
 		for _, place := range places {
-			if err := s.Visit(ctx, user, place.ID); err != nil {
+			if err := s.Visit(ctx, user, place.ID, unrevoked()); err != nil {
 				t.Fatal(err)
 			}
 		}
