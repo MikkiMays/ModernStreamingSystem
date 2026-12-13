@@ -71,8 +71,8 @@ func mediaRows(t *testing.T, address string) (all, live int) {
 }
 
 func TestPutMediaReplacesCurrent(t *testing.T) {
-	// Новая картинка — новый ключ (адрес кэшируется навсегда), прежняя остаётся по своему ключу, пока её не вычистят:
-	// идущая встреча держит прежний адрес в снимке.
+	// Новая картинка — новый ключ (по адресу всегда одни и те же байты), прежняя остаётся по своему ключу, пока её не
+	// вычистят: идущая встреча держит прежний адрес в снимке.
 	s, address := migratedAt(t)
 	first := put(t, s, store.MediaPerson, personRef, "AQADstamp1", "image/jpeg", jpeg)
 	second := put(t, s, store.MediaPerson, personRef, "AQADstamp2", "image/png", png)

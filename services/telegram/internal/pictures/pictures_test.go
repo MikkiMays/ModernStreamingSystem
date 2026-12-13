@@ -613,15 +613,15 @@ func TestPersonStaleRefreshesInBackground(t *testing.T) {
 	}
 
 	// Ещё сутки, фото новое, Telegram отвечает не сразу: сразу — прежний ключ, добыча — в фоне; потом — новый, а
-	// прежний ещё отдаётся.
+	// прежний ещё отдаётся. Задержка с запасом против порога: под -race на занятой машине 200 мс против 300 мс мигали.
 	r.later(25 * time.Hour)
 	r.tg.photo(t, anna, "AgADanna2", 2, 160, 320, 640)
-	r.tg.set(func(f *telegram) { f.delay = 300 * time.Millisecond })
+	r.tg.set(func(f *telegram) { f.delay = 2 * time.Second })
 	started := time.Now()
 	if got := r.svc.Person(t.Context(), anna); got != first {
 		t.Fatalf("новое фото, до добычи: %q, ждали прежний %q", got, first)
 	}
-	if waited := time.Since(started); waited > 200*time.Millisecond {
+	if waited := time.Since(started); waited > time.Second {
 		t.Fatalf("давняя ждала добычу %s", waited)
 	}
 	r.settle()

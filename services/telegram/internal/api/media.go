@@ -2,7 +2,8 @@ package api
 
 // Картинки Telegram со своего домена (шаг 4а): фото людей и бесед, эмодзи тем, что служба положила в свою базу
 // (store.PutMedia). Браузер берёт их обычным `<img>`, без опознания: адрес с ключом — и есть доступ, ключ случайный
-// (16 байт) и у каждой новой картинки новый. Поэтому ответ кэшируется навсегда, а ключ не попадает в журнал.
+// (16 байт) и у каждой новой картинки новый. Поэтому по адресу всегда одни и те же байты (`immutable`), а ключ не
+// попадает в журнал.
 
 import (
 	"net/http"
@@ -55,8 +56,10 @@ func (a *API) media(w http.ResponseWriter, r *http.Request) {
 	header := w.Header()
 	header.Set("Content-Type", contentType)
 	header.Set("Content-Length", strconv.Itoa(len(data)))
-	// Ключ у каждой новой картинки новый — по этому адресу всегда одни и те же байты.
-	header.Set("Cache-Control", "public, max-age=31536000, immutable")
+	// Ключ у каждой новой картинки новый — по этому адресу всегда одни и те же байты (`immutable`). Но хранит их только
+	// браузер (`private`): общий кэш перед продуктом (Cloudflare) держал бы чужое фото и после «Удалить мои данные»
+	// (шаг 5). Срок — 7 суток, столько же служба отдаёт заменённую (store.MediaKeep): дольше браузеру и не нужно.
+	header.Set("Cache-Control", "private, max-age=604800, immutable")
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	header.Set("Cross-Origin-Resource-Policy", "same-origin")

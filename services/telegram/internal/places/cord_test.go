@@ -3,6 +3,7 @@ package places
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -146,6 +147,9 @@ func TestCordInGeneralUsesPlaceZero(t *testing.T) {
 	tg.wantDoor(general.ID, doorID, true)
 }
 
+// stamped — поле времени строки журнала JSON (`slog.NewJSONHandler`).
+var stamped = regexp.MustCompile(`"time":"[^"]*"`)
+
 func TestCordFallsBackToPlainReply(t *testing.T) {
 	// Telegram отверг эфемерный ответ (400, 403 — коды не обещаны: бот не админ, истекли 15 с на ответ, вышло
 	// иначе) — обычный ответ в ту же тему с той же дверью. В журнал — код отказа, без его текста; ответ на /cord — не
@@ -177,7 +181,8 @@ func TestCordFallsBackToPlainReply(t *testing.T) {
 				ephemeralDoor(groupID, 7, place.ID, topicEN, "Open Cord", cordIcon, adder.ID, c.ephemeral),
 				sendDoor(groupID, 7, place.ID, topicEN, "Open Cord", cordIcon))
 			tg.wantDoor(place.ID, 0, false)
-			journal := tg.journal.String()
+			// Метка времени — не в счёт: в её долях секунды бывает «1001», номер человека (тест так мигал).
+			journal := stamped.ReplaceAllString(tg.journal.String(), "")
 			if !strings.Contains(journal, `"code":"`+strconv.Itoa(c.code)+`"`) {
 				t.Fatalf("в журнале нет кода отказа: %s", journal)
 			}

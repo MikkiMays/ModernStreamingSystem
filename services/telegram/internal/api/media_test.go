@@ -57,7 +57,7 @@ func wantPicture(t *testing.T, name string, rec *httptest.ResponseRecorder, cont
 	want := map[string]string{
 		"Content-Type":                 contentType,
 		"Content-Length":               strconv.Itoa(length),
-		"Cache-Control":                "public, max-age=31536000, immutable",
+		"Cache-Control":                "private, max-age=604800, immutable",
 		"X-Content-Type-Options":       "nosniff",
 		"Content-Security-Policy":      "default-src 'none'; sandbox",
 		"Cross-Origin-Resource-Policy": "same-origin",

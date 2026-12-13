@@ -19,7 +19,7 @@
 # адресом, без ключа службы и актора; тело — не больше 64 КиБ (срок тела — у службы: недошедшее тело она рвёт за 10 с,
 # клиенту — её отказ `400 INVALID_REQUEST`; POST без тела с долгим ответом службы и следующий запрос на том же
 # соединении проходят); ответ службы шлюз сжимает, как ответы ядра; картинку (шаг 4а, `/api/v1/telegram/media/<ключ>`)
-# отдаёт как есть — тип, вечный кэш и защита службы, без сжатия. И запись пути (задача 3a, итоговая проверка шага
+# отдаёт как есть — тип, кэш и защита службы, без сжатия. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
 # параметром `;…` — на имени приложения шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро,
@@ -751,10 +751,11 @@ else:
                     ",".join(f'{{"id":"p{i}","name":"Участник {i}","status":"CONNECTED"}}' for i in range(60)) +
                     ']}}').encode()
 
-    # Картинка Telegram со своего домена (шаг 4а): служба отдаёт байты из своей базы с вечным кэшем и своей защитой.
+    # Картинка Telegram со своего домена (шаг 4а): служба отдаёт байты из своей базы со своим кэшем (только браузер,
+    # 7 суток) и своей защитой.
     # 4 КиБ, которые сжались бы в разы, — чтобы было видно, что шлюз картинку не сжимает.
     TELEGRAM_PICTURE = b"\xff\xd8\xff\xe0" + bytes(range(256)) * 16
-    TELEGRAM_PICTURE_HEADERS = [("Cache-Control", "public, max-age=31536000, immutable"),
+    TELEGRAM_PICTURE_HEADERS = [("Cache-Control", "private, max-age=604800, immutable"),
                                 ("X-Content-Type-Options", "nosniff"),
                                 ("Content-Security-Policy", "default-src 'none'; sandbox"),
                                 ("Cross-Origin-Resource-Policy", "same-origin")]
@@ -965,7 +966,7 @@ else:
         ("без Content-Encoding", lambda r, tg, c: hget(r["headers"], "Content-Encoding") is None),
     ])
     # Картинка (шаг 4а, `GET /api/v1/telegram/media/<ключ>`): браузер берёт её обычным `<img>`, без опознания. Шлюз
-    # ведёт запрос к службе и отдаёт её ответ как есть: тип и вечный кэш — службы, а сжимать картинку нечем и незачем
+    # ведёт запрос к службе и отдаёт её ответ как есть: тип и кэш — службы, а сжимать картинку нечем и незачем
     # (JPEG, PNG и WebP уже сжаты; `encode` их типы не трогает). Защита службы доходит до браузера: её политика
     # (`default-src 'none'; sandbox`) идёт вторым заголовком рядом с политикой сайта — браузер исполняет обе, то есть
     # строжайшую.
@@ -979,7 +980,7 @@ else:
         ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
         ("Content-Type службы", lambda r, tg, c: hget(r["headers"], "Content-Type") == "image/jpeg"),
         ("Cache-Control службы", lambda r, tg, c: hget(r["headers"], "Cache-Control")
-         == "public, max-age=31536000, immutable"),
+         == "private, max-age=604800, immutable"),
         ("без Content-Encoding", lambda r, tg, c: hget(r["headers"], "Content-Encoding") is None),
         ("Content-Length — длина картинки", lambda r, tg, c: hget(r["headers"], "Content-Length")
          == str(len(TELEGRAM_PICTURE))),
