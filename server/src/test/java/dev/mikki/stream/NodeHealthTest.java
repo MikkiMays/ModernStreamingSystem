@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -43,7 +44,23 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 class NodeHealthTest {
   final MediaNodes nodes = mock(MediaNodes.class);
   final MediaService media = mock(MediaService.class);
-  final LossReports losses = new LossReports();
+
+  /**
+   * Жалобы без слушателя. В работе {@code NodeHealth} подписывается на них и оценивает узел сразу,
+   * в своём потоке ({@code onReport}); здесь оценку зовёт сам тест, со своим временем ({@code
+   * reassess}). С подпиской каждая жалоба теста пускала фоновый поток, который звал подменный
+   * реестр узлов ({@code nodes.all()}) вперемешку с тестом, — и попадал между {@code when(...)} и
+   * {@code thenReturn(...)}: Mockito помнит последний вызов подмены один на все потоки, и заготовка
+   * ответа {@code isDown} ложилась на {@code all()} ({@code WrongTypeOfReturnValue}: «Boolean
+   * cannot be returned by all()»). В одиночном прогоне поток успевал раньше, в полном — нет: тест
+   * падал в двух прогонах из трёх.
+   */
+  final LossReports losses =
+      new LossReports() {
+        @Override
+        public void subscribe(Consumer<String> listener) {}
+      };
+
   final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   final AtomicLong now = new AtomicLong();
   final Clock clock = mock(Clock.class);
