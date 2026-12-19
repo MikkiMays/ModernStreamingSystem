@@ -3579,6 +3579,73 @@ class TelegramRoomsTest {
   }
 
   /**
+   * Решение ведущего старше пропуска: гостя, которого исключили из встречи, тот же пропуск обратно
+   * не пускает — {@code 410 GUEST_PASS_ENDED}, знает служба время его первого входа или нет. Отказ
+   * ничего не пишет: запись встречи та же, строка личности на месте, нового сеанса нет. Остальные
+   * гости и участники беседы входят, как входили.
+   */
+  @Test
+  void guestRemovedByHostDoesNotReturn() throws Exception {
+    var place = placeMeeting();
+    var id = place.roomId();
+    var me = identity();
+    var guest = admitted(guestAs(id, me, "Иван", null));
+    long enteredAt = now.get();
+    present(place, guest);
+    now.addAndGet(60_000);
+    command(place, "participant.remove", guest.participantId());
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.REMOVED);
+    var before = stored(id);
+    var updatedAt = updatedAt(id);
+
+    guestAs(id, me, "Иван", enteredAt)
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("GUEST_PASS_ENDED"))
+        .andExpect(jsonPath("$.detail").value(GUEST_ENDED_TEXT));
+    guestAs(id, me, "Иван", null)
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("GUEST_PASS_ENDED"));
+
+    assertThat(stored(id)).isEqualTo(before);
+    assertThat(updatedAt(id)).isEqualTo(updatedAt);
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.REMOVED);
+    assertThat(member(guest).replacedBy).isNull();
+    assertThat(linked(hashOf(me), id)).contains(guest.participantId());
+    assertThat(rooms.read(id).members).hasSize(2);
+
+    var other = admitted(guestAs(id, identity(), "Иван", null));
+    assertThat(member(other).status).isEqualTo(RoomState.Status.JOINING);
+    var person = admitted(enterAs(id, identity(), true));
+    assertThat(member(person).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /**
+   * Гость, который вышел сам, возвращается по своему пропуску, пока встреча идёт: тем же человеком,
+   * новым сеансом, сразу во встречу — в отличие от исключённого ведущим.
+   */
+  @Test
+  void guestWhoLeftReturns() throws Exception {
+    var place = placeMeeting();
+    var id = place.roomId();
+    var me = identity();
+    var guest = admitted(guestAs(id, me, "Иван", null));
+    long enteredAt = now.get();
+    present(place, guest);
+    now.addAndGet(60_000);
+    leave(guest);
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.LEFT);
+
+    var back = admitted(guestAs(id, me, "Иван", enteredAt));
+
+    assertThat(back.participantId()).isNotEqualTo(guest.participantId());
+    assertThat(member(guest).replacedBy).isEqualTo(back.participantId());
+    assertThat(member(back).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(member(back).approved).isTrue();
+    assertThat(member(back).via).isEqualTo("guest");
+    assertThat(linked(hashOf(me), id)).contains(back.participantId());
+  }
+
+  /**
    * У встречи беседы нет избранного — и у гостя тоже: сохранить её он не может ({@code 403
    * TELEGRAM_ONLY}), так что мимо пропуска, из избранного, не вернётся.
    */
