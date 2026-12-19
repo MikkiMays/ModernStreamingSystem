@@ -3,7 +3,10 @@
   min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
-  padding: var(--space-4);
+  /* Экран «Домой» (`viewport-fit=cover`): шапка — под строкой состояния, поля — мимо выреза в альбомной. */
+  padding: max(var(--space-4), env(safe-area-inset-top, 0px))
+    max(var(--space-4), env(safe-area-inset-right, 0px)) var(--space-4)
+    max(var(--space-4), env(safe-area-inset-left, 0px));
   font-family: var(--font-sans);
 }
 

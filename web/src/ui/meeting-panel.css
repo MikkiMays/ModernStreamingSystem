@@ -526,8 +526,8 @@ textarea.composer__input::placeholder {
 .meeting-fullscreen .side-panel {
   position: absolute;
   z-index: calc(var(--z-dock) + 1);
-  top: var(--space-3);
-  right: var(--space-3);
+  top: calc(var(--space-3) + var(--full-safe-top, 0px));
+  right: calc(var(--space-3) + var(--full-safe-right, 0px));
   bottom: calc(var(--dock-fullscreen-bottom) + var(--dock-height) + var(--space-3));
   width: min(var(--panel-width), calc(100% - 2 * var(--space-3)));
   margin: 0;

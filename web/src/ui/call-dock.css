@@ -193,6 +193,7 @@
 */
 .meeting-fullscreen .call-footer {
   bottom: var(--dock-fullscreen-bottom);
+  margin-inline: var(--full-safe-left, 0px) var(--full-safe-right, 0px);
   transition: opacity var(--motion-base) var(--ease-standard);
 }
 .meeting-fullscreen.controls-hidden .call-footer {
@@ -204,7 +205,7 @@
   position: absolute;
   z-index: calc(var(--z-dock) + 1);
   left: 50%;
-  bottom: var(--space-2);
+  bottom: calc(var(--space-2) + var(--full-safe-bottom, 0px));
   transform: translateX(-50%);
   display: flex;
   align-items: center;

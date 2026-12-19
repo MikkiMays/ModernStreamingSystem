@@ -1,0 +1,158 @@
+[
+  {
+    "name": "home-browser-390-light",
+    "scrollHeight": 720,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-browser-390-light",
+    "scrollHeight": 720,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-browser-390-light",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "home-notch-390-light",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-notch-390-light",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-notch-390-light",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "home-browser-390-dark",
+    "scrollHeight": 720,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-browser-390-dark",
+    "scrollHeight": 720,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-browser-390-dark",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "home-notch-390-dark",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-notch-390-dark",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-notch-390-dark",
+    "scrollHeight": 664,
+    "innerHeight": 664,
+    "overflowX": 0
+  },
+  {
+    "name": "home-browser-320-light",
+    "scrollHeight": 720,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-browser-320-light",
+    "scrollHeight": 720,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-browser-320-light",
+    "scrollHeight": 568,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "home-notch-320-light",
+    "scrollHeight": 663,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-notch-320-light",
+    "scrollHeight": 663,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-notch-320-light",
+    "scrollHeight": 568,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "home-browser-320-dark",
+    "scrollHeight": 720,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-browser-320-dark",
+    "scrollHeight": 720,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-browser-320-dark",
+    "scrollHeight": 568,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "home-notch-320-dark",
+    "scrollHeight": 663,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "drawer-notch-320-dark",
+    "scrollHeight": 663,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-notch-320-dark",
+    "scrollHeight": 568,
+    "innerHeight": 568,
+    "overflowX": 0
+  },
+  {
+    "name": "home-landscape-844-light",
+    "scrollHeight": 390,
+    "innerHeight": 390,
+    "overflowX": 0
+  },
+  {
+    "name": "meeting-landscape-844-light",
+    "scrollHeight": 390,
+    "innerHeight": 390,
+    "overflowX": 0
+  }
+]
