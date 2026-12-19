@@ -20,6 +20,7 @@ const saved = (n: number): Favorite[] =>
     savedAt: i,
     closed: false,
     canJoin: true,
+    owner: false,
     pinned: false,
   }));
 

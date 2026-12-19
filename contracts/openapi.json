@@ -1744,6 +1744,9 @@
               "null"
             ]
           },
+          "owner": {
+            "type": "boolean"
+          },
           "pinned": {
             "type": "boolean"
           },
@@ -1762,6 +1765,7 @@
           "canJoin",
           "closed",
           "code",
+          "owner",
           "pinned",
           "roomId",
           "savedAt",

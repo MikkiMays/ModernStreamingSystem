@@ -64,6 +64,7 @@ const saved = (roomId: string): Favorite => ({
   savedAt: 1,
   closed: false,
   canJoin: true,
+  owner: false,
   pinned: false,
 });
 

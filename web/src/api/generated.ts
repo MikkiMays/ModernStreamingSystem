@@ -1491,6 +1491,7 @@ export interface components {
             closed: boolean;
             code: string;
             groupId?: string | null;
+            owner: boolean;
             pinned: boolean;
             roomId: string;
             /** Format: int64 */

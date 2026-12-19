@@ -10,6 +10,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class FavoriteService {
+  /**
+   * Запись избранного, какой её видит профиль устройства. {@code canJoin} — участник записи ещё
+   * есть во встрече, по ней можно вернуться; {@code owner} — он её создатель (шаг 6, решение 23):
+   * по этому веб решает, каким входом войти вошедшему в аккаунт Telegram, у которого встреча на
+   * обеих полках, — создателем с полки устройства, а не рядовым из аккаунта. Участника нет — {@code
+   * false}.
+   */
   public record Favorite(
       String roomId,
       String title,
@@ -19,7 +26,8 @@ public class FavoriteService {
       boolean canJoin,
       String groupId,
       boolean pinned,
-      String alias) {}
+      String alias,
+      boolean owner) {}
 
   private final RoomRepository repository;
   private final RoomService rooms;
@@ -70,7 +78,8 @@ public class FavoriteService {
                   member != null,
                   rs.getString("group_id"),
                   rs.getBoolean("pinned"),
-                  rs.getString("alias"));
+                  rs.getString("alias"),
+                  member != null && member.owner);
             })
         .list();
   }

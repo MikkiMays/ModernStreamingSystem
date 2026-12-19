@@ -1395,6 +1395,40 @@ class RoomServiceTest {
         .isEqualTo(RoomState.Status.JOINING);
   }
 
+  /**
+   * Запись избранного говорит, создатель ли её участник (шаг 6, решение 23): по ней веб решает,
+   * каким входом войти вошедшему в аккаунт, у которого встреча на обеих полках. У создателя —
+   * {@code owner: true}, у гостя — {@code false}; участника в записи встречи уже нет — {@code
+   * false}, как и {@code canJoin}. Право переходит вместе с возвратом: запись ведёт на новый сеанс.
+   */
+  @Test
+  void favoriteCarriesOwner() {
+    var host = host();
+    var guest = guest(host);
+    var lost = guest(host);
+    String mine = "A".repeat(43), theirs = "B".repeat(43), gone = "C".repeat(43);
+    favorites.save(mine, host.roomId(), host.credential());
+    favorites.save(theirs, host.roomId(), guest.credential());
+    favorites.save(gone, host.roomId(), lost.credential());
+    var room = repository.get(host.roomId(), false);
+    room.members.remove(lost.participantId());
+    repository.save(room, now.get());
+
+    assertThat(favorites.list(mine))
+        .extracting(FavoriteService.Favorite::owner, FavoriteService.Favorite::canJoin)
+        .containsExactly(tuple(true, true));
+    assertThat(favorites.list(theirs))
+        .extracting(FavoriteService.Favorite::owner, FavoriteService.Favorite::canJoin)
+        .containsExactly(tuple(false, true));
+    assertThat(favorites.list(gone))
+        .extracting(FavoriteService.Favorite::owner, FavoriteService.Favorite::canJoin)
+        .containsExactly(tuple(false, false));
+
+    var back = favorites.join(mine, host.roomId(), new Rejoin(UUID.randomUUID(), "Организатор"));
+    assertThat(back.participantId()).isNotEqualTo(host.participantId());
+    assertThat(favorites.list(mine).getFirst().owner()).isTrue();
+  }
+
   /** А комната с подтверждением спрашивает ведущего снова: прежнее согласие не наследуется. */
   @Test
   void returningAfterRemovalWaitsForApprovalWhenTheRoomAsksForIt() {

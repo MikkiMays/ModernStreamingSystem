@@ -20,6 +20,7 @@ const room = (roomId: string, extra: Partial<SavedRoom> = {}): SavedRoom => ({
   savedAt: 1,
   closed: false,
   canJoin: true,
+  owner: false,
   groupId: null,
   pinned: false,
   alias: null,
@@ -37,6 +38,7 @@ describe('readRoom', () => {
       savedAt: 1,
       closed: false,
       canJoin: true,
+      owner: false,
       pinned: false,
     });
     expect(plain).toMatchObject({ groupId: null, pinned: false, alias: null });
