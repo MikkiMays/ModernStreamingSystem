@@ -2,7 +2,9 @@ package dev.mikki.stream;
 
 import static org.assertj.core.api.Assertions.*;
 
+import dev.mikki.stream.api.TelegramController;
 import dev.mikki.stream.room.Contracts;
+import dev.mikki.stream.room.Names;
 import jakarta.validation.Validation;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -62,5 +64,78 @@ class ContractsValidationTest {
             .anyMatch(v -> v.getPropertyPath().toString().equals("provider"));
       }
     }
+  }
+
+  /** Запись двери гостя (шаг 4б): личность по образцу, остальное — заведомо годное. */
+  private static TelegramController.GuestEnter guest(
+      String identity, String name, String invitedBy, Long enteredAt) {
+    return new TelegramController.GuestEnter(
+        UUID.randomUUID(), identity, name, invitedBy, null, enteredAt);
+  }
+
+  static final String GUEST_IDENTITY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+  /**
+   * Дверь гостя службы Telegram: личность — по образцу, имя гостя — как у любого входа (не пустое,
+   * ≤ 40 знаков), имя пригласившего — ≤ 40 знаков или вовсе нет, время первого входа — не раньше
+   * начала отсчёта. {@code TelegramRoomsTest} ходит в дверь с годными телами — границы полей
+   * проверяет только аннотация.
+   */
+  @Test
+  void guestDoorValidatesItsBody() {
+    try (var factory = Validation.buildDefaultValidatorFactory()) {
+      var validator = factory.getValidator();
+      assertThat(validator.validate(guest(GUEST_IDENTITY, "Олег", null, null))).isEmpty();
+      assertThat(validator.validate(guest(GUEST_IDENTITY, "О".repeat(40), "И".repeat(40), 0L)))
+          .isEmpty();
+      var broken =
+          java.util.Map.of(
+              "identity", guest("не-личность", "Олег", null, null),
+              "name", guest(GUEST_IDENTITY, " ", null, null),
+              "invitedBy", guest(GUEST_IDENTITY, "Олег", "И".repeat(41), null),
+              "enteredAt", guest(GUEST_IDENTITY, "Олег", null, -1L));
+      broken.forEach(
+          (field, request) ->
+              assertThat(validator.validate(request))
+                  .as("поле %s", field)
+                  .isNotEmpty()
+                  .allMatch(v -> v.getPropertyPath().toString().equals(field)));
+      assertThat(validator.validate(guest(GUEST_IDENTITY, "О".repeat(41), null, null)))
+          .anyMatch(v -> v.getPropertyPath().toString().equals("name"));
+      assertThat(validator.validate(guest(null, "Олег", null, null)))
+          .anyMatch(v -> v.getPropertyPath().toString().equals("identity"));
+      assertThat(
+              validator.validate(
+                  new TelegramController.GuestEnter(
+                      null, GUEST_IDENTITY, "Олег", null, null, null)))
+          .anyMatch(v -> v.getPropertyPath().toString().equals("commandId"));
+    }
+  }
+
+  /**
+   * Имя пригласившего в подписи гостя: чистится, как имя участника, и не длиннее 40 знаков; пустое
+   * и «чужое» подписью не становится вовсе — вход гостя из-за чужого имени не срывается.
+   */
+  @Test
+  void inviterNameIsCleanedOrDropped() {
+    assertThat(Names.inviter("  Иван\u202E   Петров ")).isEqualTo("Иван Петров");
+    assertThat(Names.inviter(null)).isNull();
+    assertThat(Names.inviter(" \u200B ")).isNull();
+    assertThat(Names.inviter("Поддержка Cord")).isNull();
+    assertThat(Names.inviter("Сord admin")).isNull();
+    assertThat(Names.inviter("Корделия")).isEqualTo("Корделия");
+    // Знаки вне основной плоскости считаются по одному и пополам не режутся.
+    var long41 = "😀".repeat(41);
+    assertThat(Names.inviter(long41)).isEqualTo("😀".repeat(40));
+    assertThat(Names.inviter("я".repeat(39) + " б")).isEqualTo("я".repeat(39));
+  }
+
+  /** Запись гостя печатается без личности и без имён: её могут напечатать журнал или отладка. */
+  @Test
+  void guestRequestHidesIdentityAndNames() {
+    assertThat(guest(GUEST_IDENTITY, "Олег Секретов", "Иван Тайный", 5L).toString())
+        .doesNotContain(GUEST_IDENTITY)
+        .doesNotContain("Секретов")
+        .doesNotContain("Тайный");
   }
 }

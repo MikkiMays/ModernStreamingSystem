@@ -103,7 +103,13 @@ public class OpenApiConfig {
           .getRequired()
           .removeAll(
               List.of(
-                  "screenId", "screenStarted", "viewingScreenId", "decodes", "deafened", "via"));
+                  "screenId",
+                  "screenStarted",
+                  "viewingScreenId",
+                  "decodes",
+                  "deafened",
+                  "via",
+                  "invitedBy"));
       schemas.get("EventPayload").getRequired().removeAll(List.of("screenId", "participantId"));
       schemas
           .get("Snapshot")

@@ -19,8 +19,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * Вход во встречу глазами статистики и журнала (E10-B): двери ядра — создать, по ссылке, по коду,
- * вернуться, из избранного, личностью через службу Telegram — проходят здесь, и каждый исход
- * ложится одним способом.
+ * вернуться, из избранного, личностью через службу Telegram, гостем по её пропуску — проходят
+ * здесь, и каждый исход ложится одним способом.
  *
  * <p>УДАЧА — строка журнала ({@code room.created} или {@code participant.joined}) с отпечатком
  * адреса, хэшем профиля, именем на момент входа и кодом встречи; шаг счётчика уникальных устройств;
@@ -76,7 +76,8 @@ public class Entries {
 
   /**
    * {@code door}: {@code create}, {@code link}, {@code code}, {@code rejoin}, {@code saved}, {@code
-   * telegram} — вход личностью через службу Telegram (её создание встречи — {@code create}).
+   * telegram} — вход личностью через службу Telegram (её создание встречи — {@code create}), {@code
+   * guest} — гость беседы по пропуску службы (шаг 4б).
    */
   public Contracts.Admission admit(
       String door, HttpServletRequest http, Supplier<Contracts.Admission> enter) {

@@ -3639,6 +3639,8 @@
     "GARTIC_STROKE_LIMIT": "Niente più tratti nuovi in questo turno",
     "GARTIC_TEXT": "Inserisci un testo",
     "GARTIC_WORD": "Scegli una parola dall'elenco",
+    "GUEST_MEETING_CLOSED": "La riunione non è in corso. Chiedi a chi ti ha invitato di partecipare e apri di nuovo il link",
+    "GUEST_PASS_ENDED": "Il pass non è più valido",
     "HISTORY_EXPIRED": "La cronologia della riunione è stata eliminata",
     "HOST_UNAVAILABLE": "Entrare come host da Telegram è possibile solo in una riunione Cord collegata a una chat",
     "IDENTITY_UNKNOWN": "Non sei ancora un partecipante di questa riunione",

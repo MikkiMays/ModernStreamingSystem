@@ -3569,6 +3569,8 @@
     "GARTIC_STROKE_LIMIT": "本轮的新笔画已用完",
     "GARTIC_TEXT": "请输入文字",
     "GARTIC_WORD": "请从列表中选择一个词",
+    "GUEST_MEETING_CLOSED": "会议当前未在进行。请让邀请你的人先加入，然后重新打开链接",
+    "GUEST_PASS_ENDED": "通行证已失效",
     "HISTORY_EXPIRED": "会议记录已删除",
     "HOST_UNAVAILABLE": "只有与群聊关联的 Cord 会议才能从 Telegram 以主持人身份加入",
     "IDENTITY_UNKNOWN": "你还不是此会议的参与者",

@@ -193,11 +193,23 @@ public class RoomService {
 
   /**
    * Облик участника, каким его называет дверь службы (шаг 4а): {@code via} — откуда человек ({@code
-   * "telegram"}), {@code avatar} — путь его картинки на своём домене или {@code null}, если фото
-   * нет. Пометку ставит дверь, а не тело запроса: забыть её нельзя, подделать нечем. Образец пути
-   * проверяет ручка ({@code TelegramController.AVATAR}) — сюда доходит уже свой адрес.
+   * "telegram"} или {@code "guest"} — гость по пропуску, шаг 4б), {@code avatar} — путь его
+   * картинки на своём домене или {@code null}, если фото нет. Пометку ставит дверь, а не тело
+   * запроса: забыть её нельзя, подделать нечем. Образец пути проверяет ручка ({@code
+   * TelegramController.AVATAR}) — сюда доходит уже свой адрес.
+   *
+   * <p>Облик проверяет себя сам: другой пометки нет, а у гостя нет картинки от службы — его
+   * личность служба завела пропуску, фото у неё взять неоткуда. Дверь, назвавшая иное, — ошибка в
+   * ядре, и участник с выдуманной пометкой во встречу не попадает.
    */
   public record Look(String via, String avatar) {
+    public Look {
+      if (!"telegram".equals(via) && !"guest".equals(via))
+        throw new IllegalArgumentException("Unknown look: " + via);
+      if ("guest".equals(via) && avatar != null)
+        throw new IllegalArgumentException("A guest has no service avatar");
+    }
+
     /** Без пути картинки: адрес с её ключом — и есть доступ к ней, в журнале ему не место. */
     @Override
     public String toString() {
@@ -210,7 +222,10 @@ public class RoomService {
     return receipted(identityCreateScope(identity), commandId);
   }
 
-  /** Повтор уже принятого входа личностью в эту встречу тем же {@code commandId}. */
+  /**
+   * Повтор уже принятого входа личностью в эту встречу тем же {@code commandId} — и входа гостя
+   * тоже: расписка у обеих дверей одна, на встречу и хэш личности.
+   */
   public boolean identityEntered(String roomId, String identity, UUID commandId) {
     return receipted(identityScope(roomId, identity), commandId);
   }
@@ -534,7 +549,7 @@ public class RoomService {
     rooms.lockGlobal();
     var room = lock(roomId);
     var previous = authenticate(room, credential, true);
-    return returnMember(room, previous, request, false, false, false, null, entrant);
+    return returnMember(room, previous, request, false, false, false, null, null, entrant);
   }
 
   @Transactional
@@ -549,7 +564,7 @@ public class RoomService {
     var room = lock(roomId);
     var member = room.members.get(memberId);
     if (member == null) throw Problem.forbidden();
-    return returnMember(room, member, request, true, false, false, null, entrant);
+    return returnMember(room, member, request, true, false, false, null, null, entrant);
   }
 
   /** Сколько вход личностью держит участника у предела строк ({@link #checkDoor}): spec §7.10. */
@@ -594,7 +609,7 @@ public class RoomService {
         () -> {
           var known = linkedMember(room.id, identity).map(room.members::get).orElse(null);
           if (known != null)
-            return returnMember(room, known, request, true, admit, true, look, entrant);
+            return returnMember(room, known, request, true, admit, true, look, null, entrant);
           if (!admit) throw new Problem(403, "IDENTITY_UNKNOWN", "Вы ещё не участник этой встречи");
           if (room.closedAt != null) reopen(room, identity);
           requireOpen(room);
@@ -614,6 +629,108 @@ public class RoomService {
           linkIdentity(room.id, identity, member.id);
           return admission(room, member, request.commandId(), null);
         });
+  }
+
+  /**
+   * Чем один вход гостя отличается от другого с тем же номером: тело без личности. Имя
+   * пригласившего и время первого входа сюда не входят: между попыткой и её повтором служба могла
+   * записать первый вход, а пригласивший — удалить свои данные, и это всё тот же вход.
+   */
+  record GuestEntry(UUID commandId, String name) {}
+
+  /**
+   * Служба Telegram: гость входит во встречу беседы по пропуску (шаг 4б).
+   *
+   * <p>Пропуск выдаёт и проверяет служба; ядру она называет личность гостя (её она завела пропуску)
+   * и время его первого удачного входа — {@code enteredAt}, {@code null} у первого входа. Пропуск —
+   * допуск: лобби и «щит» гостя не держат, закрытие местом тоже — это и есть дверь беседы для того,
+   * кто в беседе не состоит. Гость получает облик двери: пометку {@code "guest"} без картинки и имя
+   * пригласившего — как его назвала служба в этот раз ({@code invitedBy}).
+   *
+   * <p>Когда пропуск не пускает ({@link #guestGate}): встреча не закрыта местом — пропуска во
+   * встречу без беседы не бывает; встреча завершена — гость её не открывает; встречу открыли заново
+   * после его первого входа — это уже другая встреча, а пропуск жил до закрытия прежней.
+   *
+   * <p>Личность связана с участником — тот же человек возвращается новым сеансом ({@link
+   * #returnMember}), прежний получает «сеанс заменён»; встречу возврат не открывает. Не связана —
+   * новый участник, сразу допущенный, со строкой личности, как у {@link #enterByIdentity}: по ней
+   * гость возвращается, считается среди сидящих ({@link #identityPresence}) и по ней же его
+   * отзывают ({@link #forgetIdentity}). Вернуть дверь гостя может только гостя: личность, связанная
+   * с участником без пометки гостя, — {@code 403}; пропуск никого не делает организатором.
+   *
+   * <p>Расписка — как у входа личностью: на встречу и хэш личности.
+   */
+  @Transactional
+  public Admission enterGuest(
+      String roomId, Rejoin request, String invitedBy, Long enteredAt, Entrant entrant) {
+    maintenance.requireOpenDoors();
+    var identity = Objects.requireNonNull(entrant.profileHash(), "identity");
+    var look = new Look("guest", null);
+    var inviter = Names.inviter(invitedBy);
+    // Встреча и пропуск — до общего замка (R236 §6): погасший пропуск в очередь входов не встаёт.
+    // Повтор уже принятого входа идёт к своей расписке.
+    var seen = read(roomId);
+    if (!receipted(identityScope(seen.id, identity), request.commandId()))
+      guestGate(seen, enteredAt);
+    rooms.lockGlobal();
+    var room = lock(roomId);
+    return receipt(
+        identityScope(room.id, identity),
+        request.commandId(),
+        new GuestEntry(request.commandId(), request.name()),
+        Admission.class,
+        () -> {
+          guestGate(room, enteredAt);
+          var known = linkedMember(room.id, identity).map(room.members::get).orElse(null);
+          if (known != null) {
+            if (!"guest".equals(known.via) || known.owner) throw Problem.forbidden();
+            return returnMember(room, known, request, false, true, true, look, inviter, entrant);
+          }
+          requireOpen(room);
+          checkDoor(room);
+          oneMeeting(room.id, entrant);
+          var member = newMember(room, request.name(), false, request.commandId(), entrant);
+          member.via = look.via();
+          member.avatar = look.avatar();
+          member.invitedBy = inviter;
+          // Сразу во встречу, как участник беседы: допуск — сам пропуск.
+          member.approved = true;
+          member.status = JOINING;
+          member.recoveryDeadline = now() + config.joinSeconds() * 1000L;
+          seat(room, member, entrant.address());
+          room.emptySince = null;
+          emit(room, "room.changed", EventPayload.changed());
+          rooms.save(room, now());
+          linkIdentity(room.id, identity, member.id);
+          return admission(room, member, request.commandId(), null);
+        });
+  }
+
+  /**
+   * Действует ли гостевой пропуск для этой встречи (шаг 4б). {@code enteredAt} — когда гость
+   * впервые вошёл по нему, {@code null} — ещё не входил.
+   *
+   * <p>Не закрыта местом — {@code 410 GUEST_PASS_ENDED}: место сняли, пропуска погасли. Завершена,
+   * а гость ещё не входил, — {@code 409 GUEST_MEETING_CLOSED}: пропуск цел и пустит, когда встречу
+   * откроет участник беседы; сам гость её не открывает. Завершена после его входа или с тех пор
+   * открыта заново ({@link RoomState#openedAt} позже входа) — {@code 410 GUEST_PASS_ENDED}: пропуск
+   * жил до закрытия той встречи, в которую гость вошёл. Запись встречи проверка не меняет.
+   */
+  private static void guestGate(RoomState room, Long enteredAt) {
+    if (!Boolean.TRUE.equals(room.placeLocked)) throw guestPassEnded();
+    boolean closed = room.closedAt != null;
+    if (enteredAt == null) {
+      if (closed)
+        throw Problem.conflict(
+            "GUEST_MEETING_CLOSED",
+            "Встреча сейчас не идёт. Попросите пригласившего войти и откройте ссылку снова");
+      return;
+    }
+    if (closed || (room.openedAt != null && room.openedAt > enteredAt)) throw guestPassEnded();
+  }
+
+  private static Problem guestPassEnded() {
+    return new Problem(410, "GUEST_PASS_ENDED", "Пропуск больше не действует");
   }
 
   /** Участник, с которым связана личность в этой встрече, — если связана. */
@@ -712,7 +829,9 @@ public class RoomService {
    * (избранное, личность); {@code admitted} — допуск уже есть (членство в беседе), лобби не держит;
    * {@code service} — вход службы (личностью): закрытие местом ({@link #placeGate}) его не держит,
    * он сам и есть дверь беседы; {@code look} — облик, который назвала дверь службы, или {@code
-   * null} у возврата по пропуску и из избранного: тогда человек Telegram наследует прежний.
+   * null} у возврата по пропуску и из избранного: тогда человек Telegram и гость наследуют прежний;
+   * {@code invitedBy} — кто пригласил, как назвала дверь гостя в этот раз (у остальных дверей —
+   * {@code null}).
    */
   private Admission returnMember(
       RoomState room,
@@ -722,6 +841,7 @@ public class RoomService {
       boolean admitted,
       boolean service,
       Look look,
+      String invitedBy,
       Entrant entrant) {
     return receipt(
         "rejoin:" + room.id + ":" + previous.id,
@@ -768,6 +888,11 @@ public class RoomService {
            прежняя картинка не остаётся. Возврат по пропуску и из избранного облика не называет, и
            человек Telegram остаётся собой: пометка и картинка переходят с прежней строки — его
            устройство картинку не шлёт. У остальных, как раньше, картинку пришлёт клиент.
+
+           «Кто пригласил» (шаг 4б) не наследуется никогда: имя называет дверь гостя с каждым
+           входом, и нет его в этот раз — нет и пометки; из прежней строки оно уходит тоже.
+           Пригласивший мог удалить свои данные — тогда служба имени больше не шлёт, и следующий
+           вход гостя стирает его из записи встречи.
           */
           if (look != null) {
             member.via = look.via();
@@ -776,6 +901,8 @@ public class RoomService {
             member.via = previous.via;
             member.avatar = previous.avatar;
           }
+          member.invitedBy = invitedBy;
+          previous.invitedBy = null;
           member.codeRequest = !admitted && previous.codeRequest;
           /*
            Исключение заканчивает встречу для человека, а не знакомство с комнатой.
@@ -1213,17 +1340,19 @@ public class RoomService {
 
   /**
    * Снять строки личностей, связанных с создателем {@code creatorId}, кроме {@code keep} (её
-   * связывают заново), — так, чтобы забывание находило всё, как прежде. «Удалить мои данные»
-   * ({@link #forgetIdentity}) ищет встречи только по строкам «встреча + личность», а чистит хэш и
-   * пропуски в самих встречах: снятая строка не должна оставить во встрече хэша, который оно уже не
-   * найдёт.
+   * связывают заново), — так, чтобы забыванию после этого нечего было искать в этой встрече.
+   * «Удалить мои данные» ({@link #forgetIdentity}) находит встречи только по строкам «встреча +
+   * личность», а чистит в самих встречах: хэш, пропуски, картинку. Снятая строка не должна оставить
+   * во встрече ничего из этого — забывание эту встречу уже не найдёт.
    *
    * <p>Поэтому вместе со строкой уходит и хэш снятой личности из {@link RoomState#profiles}, а её
    * сеансы — те, что несут этот хэш: выданные дверью беседы и возвраты из Mini App, наследующие
    * его, — гаснут, как при забывании: сидящий выходит, как по «Выйти», пропуск получает новый
-   * случайный секрет. Пропуск, выданный входу из Telegram, после снятия «Это я» организатором не
-   * возвращает. Сеанс создателя в браузере несёт свой профиль устройства и не задет. Запись встречи
-   * и объявление — у вызывающего.
+   * случайный секрет, а облик Telegram — пометка и картинка — снят. Без этого создатель, вернувшись
+   * из избранного, унаследовал бы от погашенной строки и то и другое ({@link #returnMember}).
+   * Пропуск, выданный входу из Telegram, после снятия «Это я» организатором не возвращает. Сеанс
+   * создателя в браузере несёт свой профиль устройства и не задет. Запись встречи и объявление — у
+   * вызывающего.
    */
   private Unlinked unlinkCreator(RoomState room, String creatorId, String keep) {
     var dropped =
@@ -1248,6 +1377,8 @@ public class RoomService {
           left = true;
         }
         member.secretHash = Secrets.hash(unknownSecret());
+        member.via = null;
+        member.avatar = null;
         changed = true;
       }
       if (room.profiles.values().removeIf(hash::equals)) changed = true;
@@ -1418,7 +1549,8 @@ public class RoomService {
    *
    * <p>По каждой встрече, где личность связана с участником: он, если занимает место, выходит, как
    * по кнопке «Выйти» ({@link #depart}) — остальные видят и слышат это как любой другой выход;
-   * картинка участника снята; хэша личности в записи встречи больше нет — ни у участника ({@link
+   * картинка участника снята, у гостя — и имя пригласившего (так служба отзывает гостевой пропуск,
+   * шаг 4б); хэша личности в записи встречи больше нет — ни у участника ({@link
    * RoomState#profiles}, вместе с прежними сеансами той же личности), ни в «кто создал». В конце
    * строки личности удалены: для ядра она снова незнакомая — войдёт новым участником и только с
    * ручательством службы, создателем своей прежней встречи не станет.
@@ -1470,6 +1602,8 @@ public class RoomService {
           member.avatar = null;
           dirty = true;
         }
+        // Забытый гость: пропуск отозван или кончился — кто его приглашал, помнить незачем.
+        member.invitedBy = null;
       }
       if (room.profiles.remove(link.memberId()) != null) dirty = true;
       if (room.profiles.values().removeIf(identityHash::equals)) dirty = true;
@@ -1731,7 +1865,8 @@ public class RoomService {
                         m.viewingScreenId,
                         m.decodes,
                         Boolean.TRUE.equals(m.deafened),
-                        m.via))
+                        m.via,
+                        m.invitedBy))
             .toList();
     var messages =
         rooms

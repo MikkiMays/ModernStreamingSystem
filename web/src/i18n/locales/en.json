@@ -3604,6 +3604,8 @@
     "GARTIC_STROKE_LIMIT": "No more new strokes this turn",
     "GARTIC_TEXT": "Enter some text",
     "GARTIC_WORD": "Choose a word from the list",
+    "GUEST_MEETING_CLOSED": "The meeting isn't running right now. Ask the person who invited you to join, then open the link again",
+    "GUEST_PASS_ENDED": "This pass is no longer valid",
     "HISTORY_EXPIRED": "The meeting history has been deleted",
     "HOST_UNAVAILABLE": "Joining as host from Telegram is only available for a Cord meeting linked to a chat",
     "IDENTITY_UNKNOWN": "You aren't a participant of this meeting yet",

@@ -132,8 +132,8 @@ public class Participants implements RoomObserver {
 
   /**
    * Человек вошёл через дверь {@code door} ({@code create}, {@code link}, {@code code}, {@code
-   * rejoin}, {@code saved}, {@code telegram}) — после фиксации входа. Повтор той же расписки (тот
-   * же участник, строка ещё открыта) второй строки не даёт.
+   * rejoin}, {@code saved}, {@code telegram}, {@code guest}) — после фиксации входа. Повтор той же
+   * расписки (тот же участник, строка ещё открыта) второй строки не даёт.
    */
   public void joined(
       String door, Contracts.Admission admission, String ip, String profileHash, ClientKind kind) {

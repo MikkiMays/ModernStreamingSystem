@@ -12,6 +12,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
@@ -23,6 +24,10 @@ import org.springframework.web.bind.annotation.*;
  * {@code /internal/telegram/*} только ключ службы. Секрет шлюза, который открывает соседний {@link
  * ServiceController}, здесь не в счёт (SEC-005): шлюз ставит его на каждый запрос браузера, а за
  * этими дверями — вход любой личностью.
+ *
+ * <p>ГОСТЬ (шаг 4б). Человек не из беседы входит по пропуску, который выдал её участник: пропуск
+ * хранит и проверяет служба, а ядру называет личность, заведённую этому пропуску, — дальше всё, как
+ * у входа личностью, только пометка участника — «гость», а организатором он не становится никогда.
  *
  * <p>ВХОД ЛИЧНОСТЬЮ. Личность — постоянный случайный номер человека для Cord, который заводит и
  * хранит служба (spec §5); ядро держит только её хэш и по нему помнит участника каждой встречи. Хэш
@@ -143,6 +148,28 @@ public class TelegramController {
     }
   }
 
+  /**
+   * Гость входит по пропуску (шаг 4б): {@code identity} — личность, которую служба завела этому
+   * пропуску (по ней гость возвращается и по ней его отзывают, {@link IdentityForget}); {@code
+   * name} — как гость назвался, ≤ 40 знаков; {@code invitedBy} — имя выдавшего пропуск, ≤ 40
+   * знаков, или нет поля — подписи «кто пригласил» нет; {@code leave} — встреча, из которой гость
+   * согласился выйти; {@code enteredAt} — мс первого удачного входа по этому пропуску (его помнит
+   * служба), нет поля — это первый вход.
+   */
+  public record GuestEnter(
+      @NotNull UUID commandId,
+      @NotNull @Pattern(regexp = IDENTITY) String identity,
+      @NotBlank @Size(max = 40) String name,
+      @Size(max = 40) String invitedBy,
+      UUID leave,
+      @PositiveOrZero Long enteredAt) {
+    /** Без личности и без имён: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "GuestEnter[commandId=" + commandId + ", returning=" + (enteredAt != null) + "]";
+    }
+  }
+
   private final RoomService rooms;
   private final Entries entries;
   private final ClientAddress address;
@@ -228,6 +255,36 @@ public class TelegramController {
                 new Contracts.Rejoin(request.commandId(), request.name()),
                 request.admit(),
                 new RoomService.Look("telegram", request.avatar()),
+                entrant(
+                    http,
+                    identity,
+                    request.leave(),
+                    rooms.identityEntered(roomId.toString(), identity, request.commandId()))));
+  }
+
+  /**
+   * Гость беседы входит во встречу места по пропуску (шаг 4б): пропуск выдала и проверила служба,
+   * ядру она называет личность гостя, его имя, кто пригласил и когда он впервые вошёл. Вход —
+   * сразу, без лобби, с пометкой гостя; своя дверь в журнале участников и в статистике — {@code
+   * guest}. Отказы пропуска: {@code 409 GUEST_MEETING_CLOSED} — встреча завершена, гость её не
+   * открывает (пропуск цел); {@code 410 GUEST_PASS_ENDED} — пропуск погас: место сняли или встречу,
+   * в которую гость вошёл, закрыли. Гость входит из браузера — клиента ({@code X-Cord-Client})
+   * служба называет его, а не {@code telegram}.
+   */
+  @PostMapping("/rooms/{roomId}/guest")
+  public Contracts.Admission enterAsGuest(
+      @PathVariable UUID roomId, @Valid @RequestBody GuestEnter request, HttpServletRequest http) {
+    var identity = identityHash(request.identity());
+    return entries.admit(
+        "guest",
+        http,
+        identity,
+        () ->
+            rooms.enterGuest(
+                roomId.toString(),
+                new Contracts.Rejoin(request.commandId(), request.name()),
+                request.invitedBy(),
+                request.enteredAt(),
                 entrant(
                     http,
                     identity,

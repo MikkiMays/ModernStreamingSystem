@@ -117,7 +117,8 @@ public final class Contracts {
    * личности нет. {@code seated} — хэши личностей тех, кто на связи, {@code joining} — тех, кто
    * вошёл и ещё подключается; у {@code gone} и {@code closed} оба списка пусты. Хэши — только из
    * строк «встреча + личность»: хэш профиля устройства службе не уходит, такой человек входит в
-   * число без лица. Наружу, за службу, хэши не выходят: по ним она находит своих людей.
+   * число без лица. Гость по пропуску (шаг 4б) — тоже личность службы: его хэш здесь есть, а лицо
+   * ему служба не рисует. Наружу, за службу, хэши не выходят: по ним она находит своих людей.
    */
   public record PlacePresence(
       String roomId, String state, int people, List<String> seated, List<String> joining) {}
@@ -350,12 +351,21 @@ public final class Contracts {
       boolean deafened,
       /**
        * Откуда человек: {@code "telegram"} — вошёл через службу Telegram, и {@code avatar} у него —
-       * путь картинки на своём домене ({@code /api/v1/telegram/media/<ключ>}), а не data URI. У
-       * остальных {@code null}, и поля в снимке нет.
+       * путь картинки на своём домене ({@code /api/v1/telegram/media/<ключ>}), а не data URI;
+       * {@code "guest"} — гость беседы, вошёл по пропуску (шаг 4б), картинки от службы у него нет.
+       * У остальных {@code null}, и поля в снимке нет.
        */
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-          String via) {}
+          String via,
+      /**
+       * Кто пригласил гостя (шаг 4б): имя участника беседы, выдавшего пропуск. Только у гостя
+       * ({@code via: "guest"}), и то не у каждого: имени могли не назвать. У остальных {@code
+       * null}, и поля в снимке нет.
+       */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String invitedBy) {}
 
   /**
    * Что комната смотрит вместе. {@code positionMs} верна в момент {@code anchorAt} по часам

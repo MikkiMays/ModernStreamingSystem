@@ -61,11 +61,29 @@ public final class Names {
   public static String person(String value) {
     var name = clean(value);
     if (name.isEmpty()) throw new Problem(400, "NAME_INVALID", "Введите имя");
-    for (var word : WORDS.split(name.toLowerCase(Locale.ROOT)))
-      if (!word.isEmpty() && RESERVED_SKELETONS.contains(skeleton(word)))
-        throw new Problem(
-            400, "NAME_RESERVED", "Такое имя занято: так нельзя называть участника встречи");
+    if (reserved(name))
+      throw new Problem(
+          400, "NAME_RESERVED", "Такое имя занято: так нельзя называть участника встречи");
     return name;
+  }
+
+  /** В имени есть слово под Cord, администратора, модератора или поддержку. */
+  private static boolean reserved(String name) {
+    for (var word : WORDS.split(name.toLowerCase(Locale.ROOT)))
+      if (!word.isEmpty() && RESERVED_SKELETONS.contains(skeleton(word))) return true;
+    return false;
+  }
+
+  /**
+   * Чужое имя в подписи участника — кто пригласил гостя (шаг 4б): очищенное, не длиннее 40 знаков.
+   * Пустое и «чужое» ({@link #person}: «Поддержка Cord») — {@code null}: подписи нет, а вход гостя
+   * из-за имени другого человека не срывается.
+   */
+  public static String inviter(String value) {
+    var name = clean(value);
+    if (name.isEmpty() || reserved(name)) return null;
+    if (name.codePointCount(0, name.length()) <= 40) return name;
+    return name.substring(0, name.offsetByCodePoints(0, 40)).strip();
   }
 
   /** Название встречи: очищенное и не пустое. */

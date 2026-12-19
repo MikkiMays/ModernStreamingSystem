@@ -92,6 +92,7 @@ class TelegramRoomsTest {
   @Autowired FavoriteService favorites;
   @Autowired AttachmentService files;
   @Autowired ApplicationEvents published;
+  @Autowired io.micrometer.core.instrument.MeterRegistry registry;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
   @MockitoBean Clock clock;
@@ -3222,5 +3223,709 @@ class TelegramRoomsTest {
 
     assertThat(rooms.read(id).closedWith).isNull();
     assertThat(storedTree(id).has("closedWith")).isFalse();
+  }
+
+  // Дверь гостя (шаг 4б, волна 2): вход по пропуску службы ------------------------------------
+
+  static final String GUEST_CLOSED_TEXT =
+      "Встреча сейчас не идёт. Попросите пригласившего войти и откройте ссылку снова";
+
+  static final String GUEST_ENDED_TEXT = "Пропуск больше не действует";
+
+  /**
+   * Гость входит по пропуску: служба называет его личность (её она завела пропуску), имя, кто
+   * пригласил и когда он впервые вошёл по этому пропуску. Гость — из браузера, и служба называет
+   * клиента {@code web} (Ruling 19), а не {@code telegram}, как у входов личностью.
+   */
+  ResultActions guestAs(
+      String roomId,
+      String identity,
+      String invitedBy,
+      Long enteredAt,
+      String ip,
+      UUID commandId,
+      Map<String, Object> extra)
+      throws Exception {
+    var body = new LinkedHashMap<String, Object>();
+    body.put("commandId", commandId);
+    body.put("identity", identity);
+    body.put("name", "Олег");
+    if (invitedBy != null) body.put("invitedBy", invitedBy);
+    if (enteredAt != null) body.put("enteredAt", enteredAt);
+    body.putAll(extra);
+    var request =
+        post("/internal/telegram/rooms/{id}/guest", roomId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(Json.write(body))
+            .header("X-Service-Secret", serviceKey())
+            .header("X-Cord-Client", "web");
+    if (ip != null) request.header("X-Real-IP", ip);
+    return mvc.perform(request);
+  }
+
+  ResultActions guestAs(String roomId, String identity, String invitedBy, Long enteredAt)
+      throws Exception {
+    return guestAs(roomId, identity, invitedBy, enteredAt, ip(), UUID.randomUUID(), Map.of());
+  }
+
+  /** Встреча беседы, в которой сидит её организатор: создана личностью админа. */
+  Admission placeMeeting() throws Exception {
+    var created = admitted(createAs(identity(), "ДОТА"));
+    connected(created);
+    return created;
+  }
+
+  /** Строка участника в ответе, каким его получает служба (и браузер гостя). */
+  static JsonNode participant(JsonNode snapshot, String participantId) {
+    for (var one : snapshot.path("participants"))
+      if (one.path("id").asText().equals(participantId)) return one;
+    throw new AssertionError("участника нет в снимке");
+  }
+
+  double joins(String door, String result) {
+    var counter = registry.find("cord.joins").tag("door", door).tag("result", result).counter();
+    return counter == null ? 0 : counter.count();
+  }
+
+  /**
+   * Гость входит сразу (Review Focus 4): пропуск — допуск, лобби встречи «с подтверждением» его не
+   * держит. Остальные видят его гостем: {@code via: "guest"}, кто пригласил, аватарки нет. Его
+   * личность связана с участником, как у входа личностью, — по ней он вернётся и по ней же его
+   * отзовут; в записи встречи — только её хэш. Вход считается своей дверью ({@code guest}).
+   */
+  @Test
+  void guestEntersWithoutLobby() throws Exception {
+    var host = rooms.create(new Create(UUID.randomUUID(), "С лобби", "Ведущий", true));
+    var id = host.roomId();
+    connected(host);
+    flags(id, true, true).andExpect(status().isNoContent());
+    var me = identity();
+    var before = joins("guest", "ok");
+
+    var answer =
+        guestAs(id, me, "Иван", null)
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    var guest = Json.read(answer, Admission.class);
+
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(member(guest).approved).isTrue();
+    assertThat(member(guest).owner).isFalse();
+    assertThat(rooms.read(id).waitingFrom).isEmpty();
+    var seen = participant(Json.tree(answer).path("snapshot"), guest.participantId());
+    assertThat(seen.path("via").asText()).isEqualTo("guest");
+    assertThat(seen.path("invitedBy").asText()).isEqualTo("Иван");
+    assertThat(seen.path("avatar").isNull()).isTrue();
+    assertThat(seen.path("name").asText()).isEqualTo("Олег");
+    assertThat(member(guest).via).isEqualTo("guest");
+    assertThat(member(guest).invitedBy).isEqualTo("Иван");
+    assertThat(member(guest).avatar).isNull();
+    // И организатор видит его так же — в своём снимке.
+    var forHost = participant(snapshotOf(host), guest.participantId());
+    assertThat(forHost.path("via").asText()).isEqualTo("guest");
+    assertThat(forHost.path("invitedBy").asText()).isEqualTo("Иван");
+
+    assertThat(linked(hashOf(me), id)).contains(guest.participantId());
+    assertThat(rooms.read(id).profiles).containsEntry(guest.participantId(), hashOf(me));
+    assertThat(stored(id)).doesNotContain(me);
+    assertThat(joins("guest", "ok")).isEqualTo(before + 1);
+  }
+
+  /**
+   * Гость открыл ссылку снова на том же устройстве: второй вход той же личностью — тот же человек
+   * новым сеансом, прежний получает «сеанс заменён», строка личности одна. Кто пригласил — как
+   * назвала дверь: служба присылает имя с каждым входом, и пометка остаётся.
+   *
+   * <p>Имя пригласившего ядро само не переносит (Ruling 31): пригласивший удалил свои данные —
+   * служба имени больше не шлёт, и следующий вход гостя стирает его и у нового сеанса, и в строке
+   * прежнего. Повтор того же запроса — тот же вход, что бы ни изменилось в пометке.
+   */
+  @Test
+  void guestReturnsSameMember() throws Exception {
+    var place = placeMeeting();
+    var id = place.roomId();
+    var me = identity();
+    var first = admitted(guestAs(id, me, "Иван", null));
+    long enteredAt = now.get();
+    present(place, first);
+    now.addAndGet(60_000);
+
+    var command = UUID.randomUUID();
+    var second = admitted(guestAs(id, me, "Иван", enteredAt, ip(), command, Map.of()));
+
+    assertThat(second.participantId()).isNotEqualTo(first.participantId());
+    assertThat(member(first).replacedBy).isEqualTo(second.participantId());
+    assertThat(member(second).via).isEqualTo("guest");
+    assertThat(member(second).invitedBy).isEqualTo("Иван");
+    assertThat(member(second).approved).isTrue();
+    assertThat(linked(hashOf(me), id)).contains(second.participantId());
+    assertThat(identities(id)).isEqualTo(2);
+    assertThat(second.snapshot().participants())
+        .extracting(Participant::id)
+        .containsExactlyInAnyOrder(place.participantId(), second.participantId());
+    refused(
+        () -> rooms.rejoin(id, first.credential(), new Rejoin(UUID.randomUUID(), "Олег")),
+        409,
+        "SESSION_REPLACED");
+
+    // Повтор того же запроса — тот же вход: пометка и время первого входа в расписку не входят.
+    var repeat = admitted(guestAs(id, me, null, null, ip(), command, Map.of()));
+    assertThat(repeat.participantId()).isEqualTo(second.participantId());
+    assertThat(repeat.credential()).isEqualTo(second.credential());
+    assertThat(member(second).invitedBy).isEqualTo("Иван");
+
+    // Пригласивший удалил данные: служба имени не шлёт — и его больше нет нигде в записи встречи.
+    var third = admitted(guestAs(id, me, null, enteredAt));
+    assertThat(member(third).via).isEqualTo("guest");
+    assertThat(member(third).invitedBy).isNull();
+    assertThat(stored(id)).doesNotContain("Иван");
+    assertThat(storedTree(id).path("members").path(third.participantId()).has("invitedBy"))
+        .isFalse();
+  }
+
+  /**
+   * Завершённую встречу гость не открывает (Review Focus 4): первый вход по пропуску во встречу,
+   * где никого, — {@code 409 GUEST_MEETING_CLOSED}. Встреча остаётся завершённой, запись её не
+   * тронута, срок уборки не сдвинут, ни участника, ни строки личности не появилось — и пропуск у
+   * службы остаётся неиспользованным: откроет встречу участник беседы — гость войдёт.
+   */
+  @Test
+  void guestDoesNotOpenClosedMeeting() throws Exception {
+    var place = placeMeeting();
+    var id = place.roomId();
+    emptied(place);
+    var closedAt = rooms.read(id).closedAt;
+    assertThat(closedAt).isNotNull();
+    now.addAndGet(DAY);
+    var before = stored(id);
+    var seenAt = lastSeenAt(id);
+    var updatedAt = updatedAt(id);
+    var me = identity();
+
+    guestAs(id, me, "Иван", null)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("GUEST_MEETING_CLOSED"))
+        .andExpect(jsonPath("$.detail").value(GUEST_CLOSED_TEXT));
+
+    assertThat(rooms.read(id).closedAt).isEqualTo(closedAt);
+    assertThat(stored(id)).isEqualTo(before);
+    assertThat(lastSeenAt(id)).isEqualTo(seenAt);
+    assertThat(updatedAt(id)).isEqualTo(updatedAt);
+    assertThat(linked(hashOf(me), id)).isEmpty();
+    assertThat(identities(id)).isEqualTo(1);
+
+    // Участник беседы открыл встречу — тот же пропуск теперь пускает.
+    var opener = admitted(enterAs(id, identity(), true));
+    assertThat(rooms.read(id).closedAt).isNull();
+    var guest = admitted(guestAs(id, me, "Иван", null));
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(member(opener).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /**
+   * Пропуск живёт до закрытия встречи (Review Focus 4): гость вошёл, встреча закрылась — пропуск
+   * погас. Пока она завершена, гость её не открывает; участник беседы открыл её заново — это уже
+   * другая встреча, и прежнему гостю — {@code 410 GUEST_PASS_ENDED}, сколько бы он ни пробовал.
+   * Новый пропуск (гость, который ещё не входил) в открытую заново встречу пускает.
+   */
+  @Test
+  void guestPassEndsWithMeeting() throws Exception {
+    var place = placeMeeting();
+    var id = place.roomId();
+    var me = identity();
+    var guest = admitted(guestAs(id, me, "Иван", null));
+    long enteredAt = now.get();
+    present(place, guest);
+    now.addAndGet(60_000);
+    command(place, "close", null);
+    var closedAt = rooms.read(id).closedAt;
+    assertThat(closedAt).isNotNull();
+    var before = stored(id);
+
+    guestAs(id, me, "Иван", enteredAt)
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("GUEST_PASS_ENDED"))
+        .andExpect(jsonPath("$.detail").value(GUEST_ENDED_TEXT));
+    assertThat(rooms.read(id).closedAt).isEqualTo(closedAt);
+    assertThat(stored(id)).isEqualTo(before);
+
+    now.addAndGet(60_000);
+    var opener = admitted(enterAs(id, identity(), true));
+    assertThat(rooms.read(id).openedAt).isGreaterThan(enteredAt);
+    var members = rooms.read(id).members.size();
+
+    guestAs(id, me, "Иван", enteredAt)
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("GUEST_PASS_ENDED"));
+    assertThat(rooms.read(id).members).hasSize(members);
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(guest).replacedBy).isNull();
+    assertThat(seen(opener).via()).isEqualTo("telegram");
+
+    // Новый пропуск — новый гость: он входит и возвращается, пока идёт эта встреча.
+    var newcomer = identity();
+    var fresh = admitted(guestAs(id, newcomer, "Иван", null));
+    long freshAt = now.get();
+    now.addAndGet(60_000);
+    var again = admitted(guestAs(id, newcomer, "Иван", freshAt));
+    assertThat(member(fresh).replacedBy).isEqualTo(again.participantId());
+    assertThat(member(again).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /**
+   * Гостевой пропуск — только во встречу беседы: место сняли — пропуска больше нет ({@code 410
+   * GUEST_PASS_ENDED}), и первым входом, и возвратом; в обычную встречу Cord дверь гостя не ведёт
+   * вовсе. Нет встречи — {@code 404}. Дверь — только службе: без её ключа и с секретом шлюза —
+   * {@code 403}; личность и имя — по образцу.
+   */
+  @Test
+  void guestNeedsPlaceMeeting() throws Exception {
+    var ordinary = host();
+    connected(ordinary);
+    var stranger = identity();
+    guestAs(ordinary.roomId(), stranger, "Иван", null)
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("GUEST_PASS_ENDED"));
+    assertThat(rooms.read(ordinary.roomId()).members).hasSize(1);
+    assertThat(linked(hashOf(stranger), ordinary.roomId())).isEmpty();
+
+    var place = placeMeeting();
+    var id = place.roomId();
+    var me = identity();
+    var guest = admitted(guestAs(id, me, "Иван", null));
+    long enteredAt = now.get();
+    present(place, guest);
+    flags(id, false, false).andExpect(status().isNoContent());
+    // Сидящий гость остаётся во встрече; вернуться по пропуску гостя уже нельзя.
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.CONNECTED);
+    guestAs(id, me, "Иван", enteredAt)
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("GUEST_PASS_ENDED"));
+    guestAs(id, identity(), "Иван", null)
+        .andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("GUEST_PASS_ENDED"));
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(member(guest).replacedBy).isNull();
+
+    guestAs(UUID.randomUUID().toString(), identity(), "Иван", null)
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("ROOM_NOT_FOUND"));
+
+    var body =
+        Json.write(Map.of("commandId", UUID.randomUUID(), "identity", identity(), "name", "Олег"));
+    var bound = placeMeeting().roomId();
+    mvc.perform(
+            post("/internal/telegram/rooms/{id}/guest", bound)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            post("/internal/telegram/rooms/{id}/guest", bound)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body)
+                .header("X-Internal-Secret", config.internalSecret()))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            post("/internal/telegram/rooms/{id}/guest", bound)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body)
+                .header("X-Service-Secret", config.internalSecret()))
+        .andExpect(status().isForbidden());
+    guestAs(bound, "не-личность", "Иван", null)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    guestAs(bound, identity(), "И".repeat(41), null)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    guestAs(bound, identity(), "Иван", -1L)
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    assertThat(rooms.read(bound).members).hasSize(1);
+    assertThat(identities(bound)).isEqualTo(1);
+  }
+
+  /**
+   * Дверь гостя возвращает только гостя: личность, которой во встрече входит человек Telegram — её
+   * создатель или участник беседы, — пропуском гостя не подменить ({@code 403}), и его сеанс
+   * остаётся как был. Пропуск никого не делает организатором.
+   */
+  @Test
+  void guestDoorNeverReturnsOthers() throws Exception {
+    var owner = identity();
+    var place = admitted(createAs(owner, "ДОТА"));
+    var id = place.roomId();
+    connected(place);
+    var friend = identity();
+    var person = admitted(enterAs(id, friend, true));
+    present(place, person);
+    var before = stored(id);
+
+    for (var theirs : List.of(owner, friend)) {
+      guestAs(id, theirs, "Иван", null)
+          .andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+      guestAs(id, theirs, "Иван", now.get())
+          .andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
+
+    assertThat(stored(id)).isEqualTo(before);
+    assertThat(member(place).owner).isTrue();
+    assertThat(member(place).replacedBy).isNull();
+    assertThat(member(person).replacedBy).isNull();
+    assertThat(member(person).via).isEqualTo("telegram");
+  }
+
+  /**
+   * У встречи беседы нет избранного — и у гостя тоже: сохранить её он не может ({@code 403
+   * TELEGRAM_ONLY}), так что мимо пропуска, из избранного, не вернётся.
+   */
+  @Test
+  void guestCannotSaveFavorite() throws Exception {
+    var place = placeMeeting();
+    var guest = admitted(guestAs(place.roomId(), identity(), "Иван", null));
+    present(place, guest);
+
+    refused(
+        () -> favorites.save(identity(), guest.roomId(), guest.credential()), 403, "TELEGRAM_ONLY");
+    assertThat(
+            jdbc.sql("SELECT COUNT(*) FROM favorites WHERE room_id=?")
+                .param(guest.roomId())
+                .query(Long.class)
+                .single())
+        .isZero();
+  }
+
+  /**
+   * Пропуск отозвали (Review Focus 4): служба просит забыть личность гостя прежней дверью — гость
+   * выходит, как по «Выйти» (остальные узнают сразу), его пропуск комнаты мёртв — ни читать, ни
+   * вернуться, — хэша личности и имени пригласившего в записи встречи больше нет. Вернуться той же
+   * ссылкой ему не даёт служба: для ядра его личность теперь незнакомая, и связи с прежним
+   * участником у неё нет.
+   */
+  @Test
+  void guestForgottenLeavesAndCannotRejoin() throws Exception {
+    var owner = identity();
+    var place = admitted(createAs(owner, "ДОТА"));
+    var id = place.roomId();
+    var me = identity();
+    var hash = hashOf(me);
+    var guest = admitted(guestAs(id, me, "Иван", null));
+    present(place, guest);
+    assertThat(stored(id)).contains(hash);
+    assertThat(seat(id).seated()).containsExactlyInAnyOrder(hashOf(owner), hash);
+    published.clear();
+
+    forget(me).andExpect(status().isNoContent());
+
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(guest).invitedBy).isNull();
+    assertThat(published.stream(RoomChanged.class))
+        .extracting(RoomChanged::roomId)
+        .containsExactly(id);
+    assertThat(stored(id)).doesNotContain(hash).doesNotContain("Иван");
+    assertThat(linkedRows(hash)).isZero();
+    assertThat(seat(id))
+        .isEqualTo(new PlacePresence(id, "live", 1, List.of(hashOf(owner)), List.of()));
+    refused(() -> rooms.snapshot(id, guest.credential()), 403, "FORBIDDEN");
+    refused(
+        () -> rooms.rejoin(id, guest.credential(), new Rejoin(UUID.randomUUID(), "Олег")),
+        403,
+        "FORBIDDEN");
+    assertThat(member(place).status).isEqualTo(RoomState.Status.CONNECTED);
+
+    // Забытая личность — незнакомая: прежним участником она не станет никакой дверью.
+    enterAs(id, me, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("IDENTITY_UNKNOWN"));
+    assertThat(member(guest).replacedBy).isNull();
+  }
+
+  /**
+   * Гость на связи считается среди людей встречи, и хаб видит его хэш среди сидящих — по строке
+   * личности, как у людей Telegram; лица у него нет: аватарку дверь гостя не называет.
+   */
+  @Test
+  void guestCountsInPresenceWithoutFace() throws Exception {
+    var owner = identity();
+    var place = admitted(createAs(owner, "ДОТА", PHOTO));
+    var id = place.roomId();
+    connected(place);
+    var me = identity();
+    var guest = admitted(guestAs(id, me, "Иван", null));
+
+    assertThat(seat(id))
+        .isEqualTo(new PlacePresence(id, "live", 1, List.of(hashOf(owner)), List.of(hashOf(me))));
+
+    present(place, guest);
+    var both = seat(id);
+    assertThat(both.people()).isEqualTo(2);
+    assertThat(both.seated()).containsExactlyInAnyOrder(hashOf(owner), hashOf(me));
+    assertThat(both.joining()).isEmpty();
+    assertThat(seen(guest).avatar()).isNull();
+    assertThat(seen(guest).via()).isEqualTo("guest");
+    assertThat(seen(place).avatar()).isEqualTo(PHOTO);
+
+    leave(guest);
+    assertThat(seat(id))
+        .isEqualTo(new PlacePresence(id, "live", 1, List.of(hashOf(owner)), List.of()));
+  }
+
+  /**
+   * Пометку ставит дверь, а не тело запроса (отложенное шага 4а, Ruling 7): {@code via}, {@code
+   * invitedBy} и {@code avatar}, подложенные в тело чужой двери, ничего не значат. Вошедший
+   * личностью остаётся человеком Telegram без «кто пригласил»; гость остаётся гостем без картинки;
+   * вошедший по коду — обычным участником.
+   */
+  @Test
+  void viaCannotBeForgedInBody() throws Exception {
+    Map<String, Object> forged = Map.of("via", "guest", "invitedBy", "Поддельный");
+    var created = admitted(createAs(identity(), "ДОТА", ip(), UUID.randomUUID(), null, forged));
+    var id = created.roomId();
+    connected(created);
+    assertThat(member(created).via).isEqualTo("telegram");
+    assertThat(member(created).invitedBy).isNull();
+    var entered = admitted(enterAs(id, identity(), true, ip(), UUID.randomUUID(), null, forged));
+    assertThat(member(entered).via).isEqualTo("telegram");
+    assertThat(member(entered).invitedBy).isNull();
+
+    var guest =
+        admitted(
+            guestAs(
+                id,
+                identity(),
+                "Иван",
+                null,
+                ip(),
+                UUID.randomUUID(),
+                Map.of("via", "telegram", "avatar", PHOTO, "admit", true, "owner", true)));
+    assertThat(member(guest).via).isEqualTo("guest");
+    assertThat(member(guest).avatar).isNull();
+    assertThat(member(guest).owner).isFalse();
+
+    var ordinary = host();
+    var from = ip();
+    var joined =
+        Json.tree(
+            mvc.perform(
+                    from(post("/api/v1/rooms/join-by-code"), from)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header(ProofOfWork.HEADER, proof(from))
+                        .content(
+                            Json.write(
+                                Map.of(
+                                    "commandId",
+                                    UUID.randomUUID(),
+                                    "code",
+                                    rooms.read(ordinary.roomId()).code,
+                                    "name",
+                                    "По коду",
+                                    "via",
+                                    "guest",
+                                    "invitedBy",
+                                    "Поддельный"))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+    assertThat(joined.path("snapshot").path("participants"))
+        .hasSize(2)
+        .allSatisfy(
+            p -> {
+              assertThat(p.has("via")).isFalse();
+              assertThat(p.has("invitedBy")).isFalse();
+            });
+    assertThat(stored(ordinary.roomId())).doesNotContain("Поддельный");
+    assertThat(stored(id)).doesNotContain("Поддельный");
+  }
+
+  /**
+   * Возврат из избранного облика не называет (отложенное шага 4а, Ruling 7): человек Telegram
+   * остаётся помеченным и со своей картинкой, гость — гостем. Имя пригласившего при этом не
+   * переходит (Ruling 31): его называет только дверь гостя.
+   */
+  @Test
+  void joinSavedKeepsVia() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    connected(host);
+    var shelf = identity();
+    var person = admitted(enterAs(id, identity(), true, PHOTO));
+    present(host, person);
+    favorites.save(shelf, id, person.credential());
+    leave(person);
+
+    var back =
+        favorites.join(
+            shelf, id, new Rejoin(UUID.randomUUID(), "Участник беседы"), Entrant.UNKNOWN);
+    assertThat(back.participantId()).isNotEqualTo(person.participantId());
+    assertThat(seen(back).via()).isEqualTo("telegram");
+    assertThat(seen(back).avatar()).isEqualTo(PHOTO);
+    assertThat(member(back).invitedBy).isNull();
+
+    // Гость сидел во встрече беседы, место сняли — он сохранил её и вернулся из избранного.
+    var place = placeMeeting();
+    var guest = admitted(guestAs(place.roomId(), identity(), "Иван", null));
+    present(place, guest);
+    flags(place.roomId(), false, false).andExpect(status().isNoContent());
+    var pocket = identity();
+    favorites.save(pocket, place.roomId(), guest.credential());
+    leave(guest);
+    var again =
+        favorites.join(
+            pocket, place.roomId(), new Rejoin(UUID.randomUUID(), "Олег"), Entrant.UNKNOWN);
+    assertThat(seen(again).via()).isEqualTo("guest");
+    assertThat(seen(again).avatar()).isNull();
+    assertThat(seen(again).invitedBy()).isNull();
+    assertThat(stored(place.roomId())).doesNotContain("Иван");
+  }
+
+  /**
+   * Повтор того же запроса с другим обликом — тот же вход (отложенное шага 4а, Ruling 7): облик в
+   * расписку не входит, и участник остаётся с тем, с чем вошёл, — у создания, у входа личностью и у
+   * двери гостя.
+   */
+  @Test
+  void repeatCommandKeepsLook() throws Exception {
+    var owner = identity();
+    var create = UUID.randomUUID();
+    var from = ip();
+    Map<String, Object> photo = Map.of("avatar", PHOTO);
+    Map<String, Object> other = Map.of("avatar", OTHER_PHOTO);
+    var created = admitted(createAs(owner, "ДОТА", from, create, null, photo));
+    var recreated = admitted(createAs(owner, "ДОТА", from, create, null, other));
+    assertThat(recreated.participantId()).isEqualTo(created.participantId());
+    assertThat(recreated.credential()).isEqualTo(created.credential());
+    assertThat(seen(created).avatar()).isEqualTo(PHOTO);
+    var id = created.roomId();
+    connected(created);
+
+    var me = identity();
+    var enter = UUID.randomUUID();
+    var entered = admitted(enterAs(id, me, true, ip(), enter, null, photo));
+    var reentered = admitted(enterAs(id, me, true, ip(), enter, null, Map.of()));
+    assertThat(reentered.participantId()).isEqualTo(entered.participantId());
+    assertThat(reentered.credential()).isEqualTo(entered.credential());
+    assertThat(seen(entered).avatar()).isEqualTo(PHOTO);
+    assertThat(seen(entered).via()).isEqualTo("telegram");
+
+    var visitor = identity();
+    var pass = UUID.randomUUID();
+    var guest = admitted(guestAs(id, visitor, "Иван", null, ip(), pass, Map.of()));
+    var repeated = admitted(guestAs(id, visitor, "Пётр", now.get(), ip(), pass, Map.of()));
+    assertThat(repeated.participantId()).isEqualTo(guest.participantId());
+    assertThat(repeated.credential()).isEqualTo(guest.credential());
+    assertThat(seen(guest).invitedBy()).isEqualTo("Иван");
+    assertThat(rooms.read(id).members).hasSize(3);
+    // Другое имя гостя тем же номером запроса — уже другой запрос.
+    guestAs(id, visitor, "Иван", null, ip(), pass, Map.of("name", "Не Олег"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("COMMAND_REUSED"));
+  }
+
+  /**
+   * Облик проверяет себя сам (отложенное шага 4а, Ruling 7): откуда человек — только {@code
+   * telegram} или {@code guest}; у гостя картинки нет. Дверь, которая назвала бы иное, — ошибка в
+   * ядре, а не данные: участник с выдуманной пометкой во встречу не попадает.
+   */
+  @Test
+  void lookRejectsUnknownVia() {
+    assertThatThrownBy(() -> new RoomService.Look("web", null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new RoomService.Look(null, null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new RoomService.Look("Telegram", PHOTO))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new RoomService.Look("guest", PHOTO))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(new RoomService.Look("telegram", null).via()).isEqualTo("telegram");
+    assertThat(new RoomService.Look("telegram", PHOTO).avatar()).isEqualTo(PHOTO);
+    assertThat(new RoomService.Look("guest", null).via()).isEqualTo("guest");
+  }
+
+  /**
+   * «Кто пригласил» в снимке — только у гостя: у создателя, у человека Telegram и у гостя без имени
+   * пригласившего поля нет вовсе — ни в том, что уходит клиентам, ни в записи встречи. Имя
+   * пригласившего чистится, как имя участника; чужое («Поддержка Cord») пометкой не становится, а
+   * вход гостя из-за него не срывается.
+   */
+  @Test
+  void participantInvitedByAbsentForOthers() throws Exception {
+    var place = placeMeeting();
+    var id = place.roomId();
+    var person = admitted(enterAs(id, identity(), true));
+    var guest = admitted(guestAs(id, identity(), "  Иван‮  Петров ", null));
+    var nameless = admitted(guestAs(id, identity(), null, null));
+    var phished = admitted(guestAs(id, identity(), "Поддержка Cord", null));
+    present(place, person, guest, nameless, phished);
+
+    var snapshot = snapshotOf(place);
+    assertThat(participant(snapshot, guest.participantId()).path("invitedBy").asText())
+        .isEqualTo("Иван Петров");
+    for (var other : List.of(place, person, nameless, phished))
+      assertThat(participant(snapshot, other.participantId()).has("invitedBy")).isFalse();
+    assertThat(participant(snapshot, nameless.participantId()).path("via").asText())
+        .isEqualTo("guest");
+    assertThat(participant(snapshot, phished.participantId()).path("via").asText())
+        .isEqualTo("guest");
+    var members = storedTree(id).path("members");
+    assertThat(members.path(guest.participantId()).path("invitedBy").asText())
+        .isEqualTo("Иван Петров");
+    for (var other : List.of(place, person, nameless, phished))
+      assertThat(members.path(other.participantId()).has("invitedBy")).isFalse();
+    assertThat(stored(id)).doesNotContain("Поддержка");
+  }
+
+  /**
+   * Снятая «Это я» не оставляет создателю облика Telegram (Ruling 18): сеанс, который она гасит,
+   * теряет пометку и картинку — иначе создатель, вернувшись из избранного, унаследовал бы их от
+   * погашенной строки, а «Удалить мои данные» эту встречу уже не нашло бы.
+   */
+  @Test
+  void unhostStripsTelegramLook() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    connected(host);
+    var shelf = identity();
+    favorites.save(shelf, id, host.credential());
+    flags(id, true, true).andExpect(status().isNoContent());
+    var binder = identity();
+    claim(host, binder).andExpect(status().isNoContent());
+    var back = admitted(enterAs(id, binder, false, PHOTO));
+    connected(back);
+    assertThat(member(back).via).isEqualTo("telegram");
+    assertThat(stored(id)).contains(PHOTO);
+
+    unclaim(back).andExpect(status().isNoContent());
+
+    assertThat(member(back).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(back).via).isNull();
+    assertThat(member(back).avatar).isNull();
+    assertThat(stored(id)).doesNotContain(PHOTO);
+    var web =
+        favorites.join(
+            shelf,
+            id,
+            new Rejoin(UUID.randomUUID(), "Организатор"),
+            new Entrant(hashOf(identity()), null));
+    assertThat(member(web).owner).isTrue();
+    assertThat(seen(web).via()).isNull();
+    assertThat(seen(web).avatar()).isNull();
+
+    // Замена привязавшего гасит сеанс прежнего так же.
+    var room = host();
+    var rid = room.roomId();
+    connected(room);
+    flags(rid, true, true).andExpect(status().isNoContent());
+    var first = identity();
+    claim(room, first).andExpect(status().isNoContent());
+    var telegram = admitted(enterAs(rid, first, false, OTHER_PHOTO));
+    connected(telegram);
+    claim(telegram, identity()).andExpect(status().isNoContent());
+    assertThat(member(telegram).via).isNull();
+    assertThat(member(telegram).avatar).isNull();
+    assertThat(stored(rid)).doesNotContain(OTHER_PHOTO);
   }
 }
