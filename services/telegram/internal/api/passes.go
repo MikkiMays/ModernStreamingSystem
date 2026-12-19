@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
@@ -207,11 +208,14 @@ type passesAnswer struct {
 	Left   passesLeft `json:"left"`
 }
 
-// passItem — пропуск в списке: номер, состояние (`waiting` — ждёт гостя, `used` — забран), имя гостя (null — ещё не
-// забран), имя выдавшего (null — он удалил данные), свой ли он и срок первого входа.
+// passItem — пропуск в списке: номер, состояние (`waiting` — ждёт гостя, `used` — забран), вошёл ли по нему гость
+// (entered: ядро его впускало; забран, а не вошёл — ссылку открыли, а встреча не шла, имя не принято, ядро не
+// ответило), имя гостя (null — гость ещё не входил: имя ложится в учёт, только когда ядро его впустило, Ruling 22), имя
+// выдавшего (null — он удалил данные), свой ли он и срок первого входа.
 type passItem struct {
 	ID        string    `json:"id"`
 	State     string    `json:"state"`
+	Entered   bool      `json:"entered"`
 	Guest     *string   `json:"guest"`
 	Inviter   *string   `json:"inviter"`
 	Mine      bool      `json:"mine"`
@@ -266,7 +270,10 @@ func (a *API) passList(w http.ResponseWriter, r *http.Request, b *Backend, s web
 		item := passItem{ID: p.ID, State: "waiting", Inviter: optional(p.Inviter), Mine: p.IssuedBy == s.UserID,
 			ExpiresAt: p.ExpiresAt}
 		if p.Claimed() {
-			item.State, item.Guest = "used", &p.GuestName
+			item.State = "used"
+		}
+		if !p.EnteredAt.IsZero() {
+			item.Entered, item.Guest = true, optional(p.GuestName)
 		}
 		answer.Passes = append(answer.Passes, item)
 	}
@@ -411,8 +418,8 @@ func (a *API) passOf(w http.ResponseWriter, r *http.Request, b *Backend, action,
 	return store.Pass{}, false
 }
 
-// lookAnswer — билет гостя: кто приглашает (null — пригласивший удалил данные), название встречи (каким её называет
-// служба: тема или беседа) и забран ли пропуск этим устройством.
+// lookAnswer — билет гостя: кто приглашает (null — пригласивший удалил данные или его имя ядро в подписи не показало
+// бы, shownInviter), название встречи (каким её называет служба: тема или беседа) и забран ли пропуск этим устройством.
 type lookAnswer struct {
 	Inviter *string `json:"inviter"`
 	Title   string  `json:"title"`
@@ -474,8 +481,81 @@ func (a *API) passLook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.Info("Mini App", "action", action, "place", place.ID)
-	writeJSON(w, http.StatusOK, lookAnswer{Inviter: optional(pass.Inviter), Title: places.Title(topic.Name, chat.Title),
-		Claimed: pass.Claimed()})
+	writeJSON(w, http.StatusOK, lookAnswer{Inviter: shownInviter(pass.Inviter), Title: places.Title(topic.Name,
+		chat.Title), Claimed: pass.Claimed()})
+}
+
+// reservedNames — слова, которыми ядро не даёт называть участника (`Names.RESERVED`), в виде «скелета» (inviterSkeleton):
+// Cord, администратор, модератор, поддержка.
+var reservedNames = func() map[string]bool {
+	out := map[string]bool{}
+	for _, word := range []string{"cord", "корд", "admin", "administrator", "админ", "администратор", "администрация",
+		"moderator", "модератор", "support", "поддержка", "техподдержка"} {
+		out[inviterSkeleton(word)] = true
+	}
+	return out
+}()
+
+// lookalikes — кириллица, которую глазами не отличить от латиницы, и её латинская пара (`Names.LOOKALIKE_*`).
+var lookalikes = strings.NewReplacer("а", "a", "е", "e", "о", "o", "р", "p", "с", "c", "у", "y", "х", "x", "к", "k",
+	"м", "m", "т", "t", "н", "h", "в", "b", "і", "i", "ј", "j")
+
+// inviterSkeleton — слово в нижнем регистре, похожая на латиницу кириллица — латиницей (`Names.skeleton`): «Сord» —
+// это «cord».
+func inviterSkeleton(word string) string { return lookalikes.Replace(strings.ToLower(word)) }
+
+// hiddenInName — знак, который ядро из имени убирает (`Names.HIDDEN`): управляющие ASCII (`\p{Cntrl}` Java), метки и
+// переворот направления, знаки нулевой ширины, BOM и мягкий перенос.
+func hiddenInName(r rune) bool {
+	return r < 0x20 || r == 0x7f || r == 0xad || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) ||
+		(r >= 0x2060 && r <= 0x2069) || r == 0xfeff
+}
+
+// javaSpace — пробельный знак по `Character.isWhitespace` Java (им режет края `String.strip`): разделители Unicode,
+// кроме неразрывных, и управляющие пробелы ASCII.
+func javaSpace(r rune) bool {
+	switch r {
+	case 0xa0, 0x2007, 0x202f:
+		return false
+	case '\t', '\n', '\v', '\f', '\r', 0x1c, 0x1d, 0x1e, 0x1f:
+		return true
+	}
+	return unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp)
+}
+
+// shownInviter — имя пригласившего на билете гостя: то же правило, что у ядра в подписи участника «кто пригласил»
+// (`Names.inviter`, server/src/main/java/dev/mikki/stream/room/Names.java), — служба его повторяет, а не спрашивает
+// ядро. Без невидимых и переворачивающих знаков, пробелы — по одному, края обрезаны; пусто или в имени есть слово под
+// Cord, администратора, модератора или поддержку (целым словом, кириллица, похожая на латиницу, — латиницей) — null:
+// страница гостя не подписывает билет «Поддержка Cord приглашает вас…», раз ядро такую подпись не покажет. Не длиннее
+// 40 знаков. Отличие от ядра — без приведения к NFC (в Go его нет без новой зависимости): зарезервированные слова
+// составных букв не содержат, так что разложенная буква может лишь разбить слово — и подпись скорее снимется, чем
+// останется лишняя.
+func shownInviter(value string) *string {
+	name := strings.Map(func(r rune) rune {
+		if hiddenInName(r) {
+			return -1
+		}
+		return r
+	}, value)
+	// Пробелы `\s` Java, кроме самого пробела, — управляющие ASCII, их уже нет.
+	for strings.Contains(name, "  ") {
+		name = strings.ReplaceAll(name, "  ", " ")
+	}
+	if name = strings.TrimFunc(name, javaSpace); name == "" {
+		return nil
+	}
+	for _, word := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	}) {
+		if reservedNames[inviterSkeleton(word)] {
+			return nil
+		}
+	}
+	if runes := []rune(name); len(runes) > nameMax {
+		name = strings.TrimFunc(string(runes[:nameMax]), javaSpace)
+	}
+	return &name
 }
 
 // guestRequest — тело двери гостя ядра (`TelegramController.GuestEnter`). InvitedBy — имя выдавшего пропуск; пусто
@@ -494,18 +574,23 @@ type guestRequest struct {
 // ядра как есть. Без опознания: право — сам пропуск и ключ устройства.
 //
 // Порядок: начало дверей гостя (guestAsk: адрес от шлюза, гости не выключены, предел адреса) → тело (пропуск и ключ —
-// по образцу, имя — 1…40 знаков UTF-16 после сжатия пробелов, leave — UUID; иначе 400) → пропуск из учёта (нет —
+// по образцу, имя — 1…40 знаков UTF-16 после сжатия пробелов и без управляющих знаков — `\u0000` база не примет, а
+// прочие ядро всё равно вырежет; leave — UUID; иначе 400 до учёта и ядра) → пропуск из учёта (нет —
 // TG_PASS_UNKNOWN, промах адресу) → не закончен (TG_PASS_EXPIRED) → привязка действует (иначе пропуск закончен
 // `unbound`, TG_PASS_EXPIRED) → срок первого входа не вышел (иначе `expired`, TG_PASS_EXPIRED) → забран: ключ сходится,
-// иначе TG_PASS_USED; не забран: свежий снимок ядра (Presence.Fresh) — встреча завершена — TG_MEETING_IDLE без забора
+// иначе TG_PASS_USED; не забран: выдавший всё ещё в беседе (claimPass, иначе `issuer_left`, TG_PASS_EXPIRED), свежий
+// снимок ядра (Presence.Fresh) — встреча завершена — TG_MEETING_IDLE без забора
 // (гость завершённую встречу не открывает и пропуск на неё не тратит), встречи нет — привязка снята, TG_PASS_EXPIRED,
 // ядро не ответило — TG_OFF без забора; затем забор (store.ClaimPass) с новой личностью гостя — опередили: пропуск
 // читается заново, и тот же ключ (то же устройство нажало дважды) идёт дальше, чужой — TG_PASS_USED → дверь гостя ядра.
 //
 // Ответы ядра: удача — вход записан (store.PassEntered: время первого входа — один раз, по часам ядра из ответа,
-// enteredAt), Admission гостю; пропуск закончили, пока гость входил (отзыв), — ядро забывает личность,
-// TG_PASS_EXPIRED; GUEST_PASS_ENDED — встреча закрылась после входа гостя, организатор удалил гостя из встречи или ядро
-// не считает её встречей беседы: пропуск закончен (`closed`), TG_PASS_EXPIRED; GUEST_MEETING_CLOSED — TG_MEETING_IDLE,
+// enteredAt; имя гостя — только теперь, когда ядро его приняло), Admission гостю; пропуск закончили, пока гость входил
+// (отзыв), — ядро забывает личность, TG_PASS_EXPIRED; GUEST_PASS_ENDED — встреча закрылась после входа гостя,
+// организатор удалил гостя из встречи или ядро не считает её встречей беседы. Последнее бывает и у живой привязки, чьи
+// флаги ядро ещё не получило (Ruling 21: привязали, пока ядро было недоступно, — сверка догонит до часа), поэтому
+// сначала флаги по учёту (settleForGuest) и один повтор того же входа; и после него 410 — пропуск закончен (`closed`),
+// TG_PASS_EXPIRED; сверить не вышло — TG_OFF, пропуск не тронут. GUEST_MEETING_CLOSED — TG_MEETING_IDLE,
 // пропуск остаётся за этим устройством; ROOM_NOT_FOUND — привязка снята, TG_PASS_EXPIRED; прочее — как есть
 // (coreRefused: отказ имени — гость его поправит, ALREADY_IN_MEETING — со встречей; ядро не ответило — TG_OFF, и повтор
 // с тем же ключом входит: ответ, потерянный в пути, гостя не запирает).
@@ -530,7 +615,8 @@ func (a *API) passEnter(w http.ResponseWriter, r *http.Request) {
 	valid := decodeBody(r, &body)
 	name := strings.Join(strings.Fields(body.Name), " ")
 	if !valid || !passText.MatchString(body.Pass) || !guestKeyText.MatchString(body.Key) || name == "" ||
-		places.Clip(name, nameMax) != name || (body.Leave != "" && !uuidText.MatchString(body.Leave)) {
+		places.Clip(name, nameMax) != name || strings.ContainsFunc(name, unicode.IsControl) ||
+		(body.Leave != "" && !uuidText.MatchString(body.Leave)) {
 		a.refused(w, action, refuseInvalid, "тело не разобрано")
 		return
 	}
@@ -547,7 +633,7 @@ func (a *API) passEnter(w http.ResponseWriter, r *http.Request) {
 	}
 	if !pass.Claimed() {
 		var refusal *Refusal
-		if pass, refusal = a.claimPass(work, b, action, pass, keyHash, name); refusal != nil {
+		if pass, refusal = a.claimPass(work, b, action, pass, keyHash); refusal != nil {
 			refuse(w, *refusal, 0)
 			return
 		}
@@ -558,12 +644,19 @@ func (a *API) passEnter(w http.ResponseWriter, r *http.Request) {
 		entered := pass.EnteredAt.UnixMilli()
 		request.EnteredAt = &entered
 	}
-	raw, err := a.toCoreAs(work, b, address, guestClient, http.MethodPost,
-		"/internal/telegram/rooms/"+url.PathEscape(pass.RoomID)+"/guest", request)
+	raw, err := a.guestDoor(work, b, address, pass.RoomID, request)
+	if guestPassEnded(err) && pass.Bound {
+		var refusal *Refusal
+		if pass, refusal = a.settleForGuest(work, b, action, pass, keyHash); refusal != nil {
+			refuse(w, *refusal, 0)
+			return
+		}
+		raw, err = a.guestDoor(work, b, address, pass.RoomID, request)
+	}
 	var refusal *core.Error
 	if errors.As(err, &refusal) {
 		switch {
-		case refusal.Status == http.StatusGone && refusal.Code == coreGuestPassEnded:
+		case guestPassEnded(err):
 			a.endPass(work, b, action, pass, store.PassClosed)
 			a.refusedAt(w, action, pass.PlaceID, refusePassExpired, "встреча закрылась после входа гостя")
 			return
@@ -592,6 +685,54 @@ func (a *API) passEnter(w http.ResponseWriter, r *http.Request) {
 	}
 	a.log.Info("Mini App", "action", action, "place", pass.PlaceID)
 	writeRaw(w, raw)
+}
+
+// guestDoor — дверь гостя ядра (`POST …/rooms/{id}/guest`) встречи roomID с телом request: от имени гостя с адреса
+// address, клиентом `web` (toCoreAs: ядро не ответило — один повтор с тем же телом).
+func (a *API) guestDoor(ctx context.Context, b *Backend, address, roomID string, request guestRequest) (
+	json.RawMessage, error) {
+	return a.toCoreAs(ctx, b, address, guestClient, http.MethodPost,
+		"/internal/telegram/rooms/"+url.PathEscape(roomID)+"/guest", request)
+}
+
+// guestPassEnded — ядро ответило двери гостя `410 GUEST_PASS_ENDED`.
+func guestPassEnded(err error) bool {
+	var refusal *core.Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusGone && refusal.Code == coreGuestPassEnded
+}
+
+// settleForGuest — Ruling 21: дверь гостя ответила 410 GUEST_PASS_ENDED, а привязка пропуска pass по учёту жива. Ядро
+// отвечает так и встрече, у которой ещё нет флага «закрыта местом»: привязали, пока ядро было недоступно, и флаги
+// догонит сверка — до часа. Поэтому — флаги встречи по учёту (Doors.SettleFlags, под замком встречи, общим с привязкой,
+// отвязкой и сверкой) и пропуск из учёта заново (его могли закончить тем временем; годен ли — passUsable): годен —
+// вызывающий повторяет вход один раз, и только 410 и после этого кончает пропуск. Встречи в ядре нет — привязку уже
+// сняла сверка (и её пропуски закончила), TG_PASS_EXPIRED. Сверить не вышло (дверей мест ещё нет, ядро или учёт не
+// ответили) — TG_OFF, пропуск не тронут: конец пропуска необратим, а 410 мог быть о несверенных флагах.
+func (a *API) settleForGuest(ctx context.Context, b *Backend, action string, pass store.Pass, keyHash []byte) (
+	store.Pass, *Refusal) {
+	if b.Doors == nil {
+		return pass, a.declined(action, pass.PlaceID, refuseOff, "ядро: пропуск погас, а флагов встречи не сверить")
+	}
+	if _, err := b.Doors.SettleFlags(ctx, pass.RoomID); err != nil {
+		if errors.Is(err, core.ErrRoomGone) {
+			return pass, a.declined(action, pass.PlaceID, refusePassExpired, reasonPassRoomGone)
+		}
+		a.log.Warn("Mini App: флаги встречи гостя не сверены", "action", action, "code", refuseOff.Code,
+			"place", pass.PlaceID, "error", err.Error())
+		off := refuseOff
+		return pass, &off
+	}
+	again, found, err := b.Store.PassByID(ctx, pass.ID)
+	switch {
+	case err != nil:
+		return pass, a.broke(action, pass.PlaceID, err)
+	case !found:
+		return pass, a.declined(action, pass.PlaceID, refusePassExpired, reasonPassEnded)
+	}
+	if refusal := a.passUsable(ctx, b, action, again, keyHash); refusal != nil {
+		return pass, refusal
+	}
+	return again, nil
 }
 
 // enteredAt — время входа гостя по часам ядра: `snapshot.serverTime` ответа Admission (миллисекунды). Его служба
@@ -631,13 +772,17 @@ func (a *API) passUsable(ctx context.Context, b *Backend, action string, pass st
 	return nil
 }
 
-// claimPass забирает ещё не забранный пропуск pass за устройством с хэшем ключа keyHash под именем name и возвращает
-// его забранным. Прежде — свежий снимок ядра о встрече (Presence.Fresh): завершена — TG_MEETING_IDLE без забора; её
-// нет — привязка снята, TG_PASS_EXPIRED; ядро не ответило или снимков нет — TG_OFF без забора. Забор опередили —
-// пропуск читается заново: забран этим же устройством (оно нажало дважды разом) — он и возвращается; иначе отказ, как у
-// passUsable (чужой ключ — TG_PASS_USED).
-func (a *API) claimPass(ctx context.Context, b *Backend, action string, pass store.Pass, keyHash []byte,
-	name string) (store.Pass, *Refusal) {
+// claimPass забирает ещё не забранный пропуск pass за устройством с хэшем ключа keyHash и возвращает его забранным
+// (имя гостя забор не пишет — его пишет вход, принятый ядром). Прежде — выдавший всё ещё в беседе (issuerStays; нет —
+// пропуск закончен `issuer_left`, TG_PASS_EXPIRED), затем свежий снимок ядра о встрече (Presence.Fresh): завершена —
+// TG_MEETING_IDLE без забора; её нет — привязка снята, TG_PASS_EXPIRED; ядро не ответило или снимков нет — TG_OFF без
+// забора. Забор опередили — пропуск читается заново: забран этим же устройством (оно нажало дважды разом) — он и
+// возвращается; иначе отказ, как у passUsable (чужой ключ — TG_PASS_USED).
+func (a *API) claimPass(ctx context.Context, b *Backend, action string, pass store.Pass, keyHash []byte) (store.Pass,
+	*Refusal) {
+	if refusal := a.issuerStays(ctx, b, action, pass); refusal != nil {
+		return pass, refusal
+	}
 	if b.Presence == nil {
 		return pass, a.declined(action, pass.PlaceID, refuseOff, "снимков ядра нет")
 	}
@@ -656,12 +801,12 @@ func (a *API) claimPass(ctx context.Context, b *Backend, action string, pass sto
 		return pass, a.declined(action, pass.PlaceID, refusePassExpired, reasonPassRoomGone)
 	}
 	identity := random(store.IdentitySize)
-	claimed, err := b.Store.ClaimPass(ctx, pass.ID, identity, keyHash, name)
+	claimed, err := b.Store.ClaimPass(ctx, pass.ID, identity, keyHash)
 	if err != nil {
 		return pass, a.broke(action, pass.PlaceID, err)
 	}
 	if claimed {
-		pass.Identity, pass.KeyHash, pass.GuestName, pass.ClaimedAt = identity, keyHash, name, a.now()
+		pass.Identity, pass.KeyHash, pass.ClaimedAt = identity, keyHash, a.now()
 		return pass, nil
 	}
 	again, found, err := b.Store.PassByID(ctx, pass.ID)
@@ -679,6 +824,44 @@ func (a *API) claimPass(ctx context.Context, b *Backend, action string, pass sto
 		return pass, a.broke(action, pass.PlaceID, errors.New("пропуск: не забран без причины"))
 	}
 	return again, nil
+}
+
+// issuerStays — выдавший пропуск pass всё ещё в беседе его места (Ruling 24: проект — «исключили из беседы — вход
+// закрыт сразу», а событий об исключении служба не получает). Спрос — перед забором: забранный пропуск — уже гость во
+// встрече, его выводит отзыв. Членство — как у входа (memberOf): участник и админ помнятся 5 минут, «никто» не
+// помнится, и спрос Telegram идёт в общем бюджете спросов (за ним — TG_RATE_LIMIT без забора). Telegram ответил
+// «никто» при боте-админе — пропуск закончен (`issuer_left`), TG_PASS_EXPIRED: тот, кого исключили, своими ссылками
+// никого больше не впустит. Прочее — бот в беседе не админ (участников он может не видеть), Telegram отказал о беседе
+// или не ответил, места или беседы нет в учёте — TG_OFF без забора, пропуск не тронут: о выдавшем это ничего не
+// говорит. Сбой учёта — TG_OFF.
+func (a *API) issuerStays(ctx context.Context, b *Backend, action string, pass store.Pass) *Refusal {
+	place, chat, found, err := a.placeAndChat(ctx, b, pass.PlaceID)
+	switch {
+	case err != nil:
+		return a.broke(action, pass.PlaceID, err)
+	case !found:
+		return a.declined(action, pass.PlaceID, refuseOff, "места или беседы выдавшего нет в учёте")
+	}
+	m := a.memberOf(ctx, b, action, place.ID, chat, pass.IssuedBy, false)
+	switch m.Standing {
+	case standingMember:
+		return nil
+	case standingNotMember:
+		a.endPass(ctx, b, action, pass, store.PassIssuerLeft)
+		return a.declined(action, pass.PlaceID, refusePassExpired, "выдавшего больше нет в беседе")
+	case standingBusy:
+		return a.declined(action, pass.PlaceID, refuseRateLimit,
+			"getChatMember выдавшего: бюджет спросов исчерпан или Telegram велел подождать")
+	case standingBotNotAdmin:
+		return a.declined(action, pass.PlaceID, refuseOff, "бот не админ беседы: членство выдавшего не проверить")
+	case standingChatGone:
+		return a.declined(action, pass.PlaceID, refuseOff, "Telegram: бота в беседе нет — членство выдавшего не проверить")
+	default:
+		a.log.Warn("Mini App: Telegram не ответил о членстве выдавшего", "action", action, "place", pass.PlaceID,
+			"error", m.Err.Error())
+		off := refuseOff
+		return &off
+	}
 }
 
 // passRoomGone — ядро не знает встречи пропуска pass (её удалили в Cord): привязка снята (`room_gone`) и доведена, как

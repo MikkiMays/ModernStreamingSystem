@@ -406,7 +406,8 @@ func TestIssuePassDuringEraseIsRefused(t *testing.T) {
 
 func TestClaimPassOnce(t *testing.T) {
 	// Review Focus 4: пропуск забирает первый — и только один: из двадцати устройств, нажавших разом, true получает
-	// одно, и в учёте — его личность, хэш ключа и имя. Законченный, просроченный и пропуск снятой привязки не забрать.
+	// одно, и в учёте — его личность и хэш ключа, а имени нет (его пишет вход, принятый ядром, — Ruling 22).
+	// Законченный, просроченный и пропуск снятой привязки не забрать.
 	s, address := migratedAt(t)
 	ctx := t.Context()
 	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
@@ -421,7 +422,7 @@ func TestClaimPassOnce(t *testing.T) {
 	for i := range devices {
 		wg.Go(func() {
 			<-start
-			won[i], errs[i] = s.ClaimPass(ctx, passID(1), guestOf(i+1), guestOf(1000+i), fmt.Sprintf("Гость %d", i))
+			won[i], errs[i] = s.ClaimPass(ctx, passID(1), guestOf(i+1), guestOf(1000+i))
 		})
 	}
 	close(start)
@@ -443,7 +444,7 @@ func TestClaimPassOnce(t *testing.T) {
 	}
 	p := mustPass(t, s, 1)
 	if !p.Claimed() || !bytes.Equal(p.Identity, guestOf(winner+1)) || !bytes.Equal(p.KeyHash, guestOf(1000+winner)) ||
-		p.GuestName != fmt.Sprintf("Гость %d", winner) || !p.EnteredAt.IsZero() || p.Ended() {
+		p.GuestName != "" || !p.EnteredAt.IsZero() || p.Ended() {
 		t.Fatalf("забранный пропуск %+v, победитель %d", p, winner)
 	}
 	if byToken, found, err := s.PassByToken(ctx, tokenOf(1)); err != nil || !found || byToken.ID != p.ID ||
@@ -473,16 +474,16 @@ func TestClaimPassOnce(t *testing.T) {
 		t.Fatalf("пропуск снятой привязки Bound: %+v", p)
 	}
 	for name, n := range map[string]int{"законченный": 2, "просроченный": 3, "снятой привязки": 4, "незнакомый": 99} {
-		claimed, err := s.ClaimPass(ctx, passID(n), guestOf(50+n), guestOf(60+n), "Гость")
+		claimed, err := s.ClaimPass(ctx, passID(n), guestOf(50+n), guestOf(60+n))
 		if err != nil || claimed {
 			t.Errorf("%s пропуск: забран %v, %v", name, claimed, err)
 		}
 	}
 	issuePass(t, s, b, annaID, 5)
-	if _, err := s.ClaimPass(ctx, passID(5), guestOf(70)[:31], guestOf(71), "Гость"); err == nil {
+	if _, err := s.ClaimPass(ctx, passID(5), guestOf(70)[:31], guestOf(71)); err == nil {
 		t.Error("личность 31 байт принята")
 	}
-	if _, err := s.ClaimPass(ctx, passID(5), guestOf(70), guestOf(71)[:31], "Гость"); err == nil {
+	if _, err := s.ClaimPass(ctx, passID(5), guestOf(70), guestOf(71)[:31]); err == nil {
 		t.Error("хэш ключа 31 байт принят")
 	}
 }
@@ -499,8 +500,11 @@ func TestPassEnteredOnceAndEnded(t *testing.T) {
 	if err := s.PassEntered(ctx, passID(1), first, "Олег"); !errors.Is(err, store.ErrPassEnded) {
 		t.Fatalf("вход по не забранному пропуску: %v, ждали ErrPassEnded", err)
 	}
-	if claimed, err := s.ClaimPass(ctx, passID(1), guestOf(1), guestOf(2), "Олег"); err != nil || !claimed {
+	if claimed, err := s.ClaimPass(ctx, passID(1), guestOf(1), guestOf(2)); err != nil || !claimed {
 		t.Fatalf("ClaimPass: %v, %v", claimed, err)
+	}
+	if p := mustPass(t, s, 1); p.GuestName != "" {
+		t.Fatalf("забор записал имя %q: его пишет только вход", p.GuestName)
 	}
 	if err := s.PassEntered(ctx, passID(1), first, "Олег"); err != nil {
 		t.Fatal(err)
@@ -559,7 +563,7 @@ func TestPassesListAndBindingEnd(t *testing.T) {
 	}
 	issuePass(t, s, other, annaID, 6)
 	// 1 — забран и вошёл сутки назад (жив и после срока), 3 — отозван, 4 — просрочен.
-	if _, err := s.ClaimPass(ctx, passID(1), guestOf(1), guestOf(2), "Олег"); err != nil {
+	if _, err := s.ClaimPass(ctx, passID(1), guestOf(1), guestOf(2)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PassEntered(ctx, passID(1), time.Now(), "Олег"); err != nil {
@@ -629,7 +633,10 @@ func TestEraseEndsUnclaimedAndDropsInviter(t *testing.T) {
 	for n, by := range map[int]int64{1: annaID, 2: annaID, 3: annaID, 4: borisID} {
 		issuePass(t, s, b, by, n)
 	}
-	if _, err := s.ClaimPass(ctx, passID(2), guestOf(1), guestOf(2), "Олег"); err != nil {
+	if _, err := s.ClaimPass(ctx, passID(2), guestOf(1), guestOf(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PassEntered(ctx, passID(2), time.Now(), "Олег"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.EndPass(ctx, passID(3), store.PassRevoked); err != nil {
@@ -651,7 +658,7 @@ func TestEraseEndsUnclaimedAndDropsInviter(t *testing.T) {
 		t.Fatalf("забранный пропуск после стирания: %+v", p)
 	}
 	// Погашенный не забрать; повторное «Удалить» (человека уже нет) ничего не ломает.
-	if claimed, err := s.ClaimPass(ctx, passID(1), guestOf(3), guestOf(4), "Гость"); err != nil || claimed {
+	if claimed, err := s.ClaimPass(ctx, passID(1), guestOf(3), guestOf(4)); err != nil || claimed {
 		t.Fatalf("погашенный пропуск забран: %v, %v", claimed, err)
 	}
 	if err := s.Erase(ctx, annaID, annaKey, time.Now); err != nil {
@@ -673,7 +680,7 @@ func TestPassSweep(t *testing.T) {
 	issuePass(t, s, other, annaID, 7)
 	claim := func(n int) {
 		t.Helper()
-		if claimed, err := s.ClaimPass(ctx, passID(n), guestOf(n), guestOf(100+n), "Гость"); err != nil || !claimed {
+		if claimed, err := s.ClaimPass(ctx, passID(n), guestOf(n), guestOf(100+n)); err != nil || !claimed {
 			t.Fatalf("ClaimPass %d: %v, %v", n, claimed, err)
 		}
 	}

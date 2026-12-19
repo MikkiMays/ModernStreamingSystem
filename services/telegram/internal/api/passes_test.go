@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 )
 
 // Гостевые пропуски (шаг 4б, волна 2; задача 10): выдача участником беседы, «что за пропуск» без забора, забор первым
@@ -407,10 +408,10 @@ func TestIssuePassDayLimit(t *testing.T) {
 }
 
 func TestPassList(t *testing.T) {
-	// Список: участнику — свои пропуски, админу беседы — все; состояние, имя гостя у забранного, остаток суток — свой и
-	// встречи. Постороннему — отказ.
+	// Список: участнику — свои пропуски, админу беседы — все; состояние, вошёл ли гость и его имя (только у вошедшего:
+	// забранный, а не вошедший — без имени, Ruling 22), остаток суток — свой и встречи. Постороннему — отказ.
 	w := newWorld(t)
-	w.guests()
+	g := w.guests()
 	w.bind(w.place.ID)
 	anna, _ := w.open(annaUser, w.place.ID)
 	boris, _ := w.open(borisUser, w.place.ID)
@@ -424,10 +425,16 @@ func TestPassList(t *testing.T) {
 	if a := w.guestIn(first.token(), "Олег", guestKey(1)); a.status != http.StatusOK {
 		t.Fatalf("вход гостя: %d %s", a.status, a.raw)
 	}
+	// Второй пропуск забрали, а ядро гостя не впустило (встреча не шла): пропуск забран, гость не вошёл.
+	g.set(func(f *fakeGuests) { f.door = refusing(http.StatusConflict, "GUEST_MEETING_CLOSED") })
+	wantRefused(t, "встреча не идёт", w.guestIn(second.token(), "Мария", guestKey(2)), http.StatusConflict,
+		"TG_MEETING_IDLE")
+	g.set(func(f *fakeGuests) { f.door = nil })
 
 	type item struct {
 		ID        string    `json:"id"`
 		State     string    `json:"state"`
+		Entered   bool      `json:"entered"`
 		Guest     *string   `json:"guest"`
 		Inviter   *string   `json:"inviter"`
 		Mine      bool      `json:"mine"`
@@ -455,17 +462,21 @@ func TestPassList(t *testing.T) {
 		mine.Left.Mine != passesPerMember-2 || mine.Left.Meeting != passesPerMeeting-3 {
 		t.Fatalf("список Бориса: %+v", mine)
 	}
-	if waiting := mine.Passes[0]; waiting.State != "waiting" || waiting.Guest != nil || !waiting.Mine ||
-		text(waiting.Inviter) != "Борис" || !waiting.ExpiresAt.Equal(second.ExpiresAt) {
-		t.Fatalf("ждущий пропуск: %+v", waiting)
+	if claimed := mine.Passes[0]; claimed.State != "used" || claimed.Entered || claimed.Guest != nil ||
+		!claimed.Mine || text(claimed.Inviter) != "Борис" || !claimed.ExpiresAt.Equal(second.ExpiresAt) {
+		t.Fatalf("забранный, а не вошедший пропуск: %+v — ждали без имени гостя", claimed)
 	}
-	if used := mine.Passes[1]; used.State != "used" || text(used.Guest) != "Олег" || !used.Mine {
-		t.Fatalf("забранный пропуск: %+v", used)
+	if used := mine.Passes[1]; used.State != "used" || !used.Entered || text(used.Guest) != "Олег" || !used.Mine {
+		t.Fatalf("пропуск вошедшего гостя: %+v", used)
 	}
 	all := list(anna)
 	if len(all.Passes) != 3 || all.Passes[0].ID != third.ID || !all.Passes[0].Mine || all.Passes[1].Mine ||
 		all.Passes[2].Mine || all.Left.Mine != passesPerMember-1 || all.Left.Meeting != passesPerMeeting-3 {
 		t.Fatalf("список админа: %+v", all)
+	}
+	if waiting := all.Passes[0]; waiting.State != "waiting" || waiting.Entered || waiting.Guest != nil ||
+		text(waiting.Inviter) != "Анна Смирнова" || !waiting.ExpiresAt.Equal(third.ExpiresAt) {
+		t.Fatalf("ждущий пропуск: %+v", waiting)
 	}
 	if empty := list(w.member(veraID, "Вера")); len(empty.Passes) != 0 || empty.Passes == nil ||
 		empty.Left.Mine != passesPerMember {
@@ -474,7 +485,7 @@ func TestPassList(t *testing.T) {
 	wantRefused(t, "список постороннему", w.call(http.MethodGet, "app/passes",
 		sessionAt(strangerID, w.place.ID, now.Add(-time.Minute)), ""), http.StatusForbidden, "TG_NOT_MEMBER")
 	journal := w.log.String()
-	for name, leak := range map[string]string{"номер пропуска": first.ID, "имя гостя": "Олег"} {
+	for name, leak := range map[string]string{"номер пропуска": first.ID, "имя гостя": "Олег", "имя второго": "Мария"} {
 		if strings.Contains(journal, leak) {
 			t.Errorf("в журнале %s: %s", name, journal)
 		}
@@ -826,9 +837,9 @@ func TestPassMeetingIdle(t *testing.T) {
 }
 
 func TestPassEndsWhenCoreSaysEnded(t *testing.T) {
-	// Review Focus 4: встреча закрылась и открылась заново — пропуск погас: ядро отвечает гостю GUEST_PASS_ENDED,
-	// служба заканчивает пропуск (`closed`), забывает личность гостя в ядре и отвечает TG_PASS_EXPIRED — и дальше уже
-	// без ядра.
+	// Review Focus 4: встреча закрылась и открылась заново — пропуск погас: ядро отвечает гостю GUEST_PASS_ENDED. Служба
+	// сначала сверяет флаги встречи по учёту и повторяет вход тем же телом (Ruling 21), а когда ядро и тогда отвечает 410,
+	// заканчивает пропуск (`closed`), забывает личность гостя в ядре и отвечает TG_PASS_EXPIRED — и дальше уже без ядра.
 	w := newWorld(t)
 	g := w.guests()
 	w.bind(w.place.ID)
@@ -844,15 +855,154 @@ func TestPassEndsWhenCoreSaysEnded(t *testing.T) {
 	wantRefused(t, "встреча открыта заново", w.guestIn(invited.token(), "Олег", key), http.StatusGone,
 		"TG_PASS_EXPIRED")
 	calls := w.core.take()
-	if gone := forgets(calls); len(guestCalls(calls)) != 1 || len(gone) != 1 || gone[0].Body["identity"] != identity ||
-		w.reason(invited.ID) != store.PassClosed {
-		t.Fatalf("конец пропуска: запросы %d, забываний %d, причина %q", len(calls), len(gone), w.reason(invited.ID))
+	doors, flags := guestCalls(calls), flagCalls(calls)
+	if gone := forgets(calls); len(doors) != 2 || doors[0].Raw != doors[1].Raw || len(flags) != 1 ||
+		len(gone) != 1 || gone[0].Body["identity"] != identity || w.reason(invited.ID) != store.PassClosed {
+		t.Fatalf("конец пропуска: дверь гостя %d, флаги %d, забываний %d, причина %q", len(doors), len(flags), len(gone),
+			w.reason(invited.ID))
+	}
+	if flags[0].Body["placeLocked"] != true || flags[0].Body["pinned"] != true {
+		t.Fatalf("флаги по учёту: %s — ждали закрытой местом", flags[0].Raw)
 	}
 	g.set(func(f *fakeGuests) { f.door = nil })
 	wantRefused(t, "после конца", w.guestIn(invited.token(), "Олег", key), http.StatusGone, "TG_PASS_EXPIRED")
 	wantRefused(t, "look после конца", w.look(invited.token(), key), http.StatusGone, "TG_PASS_EXPIRED")
 	if calls := w.core.take(); len(calls) != 0 {
 		t.Fatalf("законченный пропуск дошёл до ядра: %d запросов", len(calls))
+	}
+}
+
+// flagCalls — запросы флагов встречи беседы среди calls.
+func flagCalls(calls []coreCall) []coreCall {
+	out := []coreCall{}
+	for _, c := range calls {
+		if strings.HasSuffix(c.Path, "/flags") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestPassEndedBeforeFlagsSettled(t *testing.T) {
+	// Ruling 21: GUEST_PASS_ENDED ядро отвечает и встрече живой привязки, чьих флагов оно ещё не получило (привязали,
+	// пока ядро было недоступно, — сверка догонит до часа). Служба видит свою живую привязку: сверяет флаги, повторяет
+	// вход тем же телом — гость входит, пропуск жив, личность гостя ядро не забывает. Сверить не вышло — TG_OFF, пропуск
+	// не тронут; ядро встречи не знает — привязка снята, TG_PASS_EXPIRED.
+	w := newWorld(t)
+	g := w.guests()
+	w.bind(w.place.ID)
+	anna, _ := w.open(annaUser, w.place.ID)
+	invited := w.invite(anna)
+	var mu sync.Mutex
+	refused := 0
+	g.set(func(f *fakeGuests) {
+		f.door = func(coreCall) (int, string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if refused < 1 {
+				refused++
+				return http.StatusGone, `{"code":"GUEST_PASS_ENDED","detail":"Пропуск больше не действует"}`
+			}
+			return 0, ""
+		}
+	})
+	w.core.take()
+	a := w.guestIn(invited.token(), "Олег", guestKey(1))
+	if a.status != http.StatusOK || a.raw != guestAdmission(roomID, coreTime) {
+		t.Fatalf("вход после сверки флагов: %d %s", a.status, a.raw)
+	}
+	calls := w.core.take()
+	doors, flags := guestCalls(calls), flagCalls(calls)
+	if len(doors) != 2 || doors[0].Raw != doors[1].Raw || len(flags) != 1 || len(forgets(calls)) != 0 {
+		t.Fatalf("дверь гостя %d, флаги %d, забываний %d — ждали два одинаковых входа, одну сверку и ни одного «забудь»",
+			len(doors), len(flags), len(forgets(calls)))
+	}
+	if row := w.passRow(invited.ID); row.Reason != nil || row.Entered == nil || row.Guest != "Олег" {
+		t.Fatalf("пропуск после сверки: %+v — ждали живым, с входом", row)
+	}
+
+	// Сверить не вышло (ядро не приняло флаги): TG_OFF, пропуск не тронут, повтора входа нет.
+	seated := w.invite(anna)
+	g.set(func(f *fakeGuests) { f.door = refusing(http.StatusGone, "GUEST_PASS_ENDED") })
+	w.core.respond(func(c coreCall) (int, string) {
+		if strings.HasSuffix(c.Path, "/flags") {
+			return http.StatusBadGateway, "<html>Bad Gateway</html>"
+		}
+		return g.answer(c)
+	})
+	w.core.take()
+	wantRefused(t, "флаги не сверены", w.guestIn(seated.token(), "Мария", guestKey(2)), http.StatusServiceUnavailable,
+		"TG_OFF")
+	calls = w.core.take()
+	if row := w.passRow(seated.ID); row.Reason != nil || row.Claimed == nil || len(guestCalls(calls)) != 1 ||
+		len(forgets(calls)) != 0 {
+		t.Fatalf("сверка не вышла: пропуск %+v, дверь гостя %d, забываний %d", row, len(guestCalls(calls)),
+			len(forgets(calls)))
+	}
+
+	// Ядро встречи не знает: сверка снимает привязку (`room_gone`) и гасит её пропуски — гостю TG_PASS_EXPIRED.
+	w.core.respond(func(c coreCall) (int, string) {
+		if strings.HasSuffix(c.Path, "/flags") {
+			return http.StatusNotFound, `{"code":"ROOM_NOT_FOUND","detail":"Встречи нет"}`
+		}
+		return g.answer(c)
+	})
+	wantRefused(t, "встречи нет", w.guestIn(seated.token(), "Мария", guestKey(2)), http.StatusGone, "TG_PASS_EXPIRED")
+	if _, bound := w.boundTo(w.place.ID); bound || w.reason(seated.ID) != store.PassUnbound {
+		t.Fatalf("встречи нет: привязка действует %v, причина пропуска %q", bound, w.reason(seated.ID))
+	}
+}
+
+func TestPassIssuerLeft(t *testing.T) {
+	// Ruling 24: выдавшего исключили из беседы — его пропуском больше не войти. Забор спрашивает членство выдавшего (как
+	// у входа: из кэша, «никто» не помнится): нет его в беседе — пропуск закончен (`issuer_left`), гостю TG_PASS_EXPIRED,
+	// ядро не спрошено. Выдавший в беседе — гость входит.
+	w := newWorld(t)
+	w.guests()
+	w.bind(w.place.ID)
+	boris, _ := w.open(borisUser, w.place.ID)
+	anna, _ := w.open(annaUser, w.place.ID)
+	left, stays := w.invite(boris), w.invite(anna)
+	w.tg.set(memberID, "kicked")
+	w.later(webapp.CacheFor + time.Second)
+	w.core.take()
+	w.tg.take()
+
+	wantRefused(t, "выдавшего исключили", w.guestIn(left.token(), "Олег", guestKey(1)), http.StatusGone,
+		"TG_PASS_EXPIRED")
+	if calls := w.core.take(); len(calls) != 0 {
+		t.Fatalf("пропуск исключённого дошёл до ядра: %d запросов", len(calls))
+	}
+	if asks := w.tg.take("getChatMember"); len(asks) != 1 || !strings.Contains(asks[0], strconv.FormatInt(memberID, 10)) {
+		t.Fatalf("спросы Telegram: %v — ждали одно о выдавшем", asks)
+	}
+	if row := w.passRow(left.ID); row.Reason == nil || *row.Reason != store.PassIssuerLeft || row.Claimed != nil {
+		t.Fatalf("пропуск исключённого: %+v — ждали законченным `issuer_left`, не забранным", row)
+	}
+	wantRefused(t, "look после конца", w.look(left.token(), ""), http.StatusGone, "TG_PASS_EXPIRED")
+	wantRefused(t, "вход после конца", w.guestIn(left.token(), "Олег", guestKey(1)), http.StatusGone, "TG_PASS_EXPIRED")
+	if asks := w.tg.take("getChatMember"); len(asks) != 0 {
+		t.Fatalf("законченный пропуск спросил Telegram: %v", asks)
+	}
+
+	// Выдавшая в беседе (кэш истёк — спрос Telegram): гость входит.
+	if a := w.guestIn(stays.token(), "Мария", guestKey(2)); a.status != http.StatusOK {
+		t.Fatalf("пропуск участницы беседы: %d %s", a.status, a.raw)
+	}
+	if asks := w.tg.take("getChatMember"); len(asks) != 1 {
+		t.Fatalf("спросы Telegram о выдавшей: %v", asks)
+	}
+	if w.reason(stays.ID) != "" {
+		t.Fatalf("пропуск участницы закончен: %q", w.reason(stays.ID))
+	}
+	// Telegram не ответил о выдавшем — пропуск не тронут, гостю TG_OFF.
+	waiting := w.invite(anna)
+	w.later(webapp.CacheFor + time.Second)
+	w.tg.refuse["getChatMember"] = `{"ok":false,"error_code":502,"description":"Bad Gateway"}`
+	wantRefused(t, "Telegram не ответил", w.guestIn(waiting.token(), "Пётр", guestKey(3)),
+		http.StatusServiceUnavailable, "TG_OFF")
+	if row := w.passRow(waiting.ID); row.Reason != nil || row.Claimed != nil {
+		t.Fatalf("Telegram не ответил: пропуск %+v — ждали нетронутым", row)
 	}
 }
 
@@ -909,6 +1059,10 @@ func TestPassEnterCoreRefusals(t *testing.T) {
 	if doors := guestCalls(w.core.take()); len(doors) != 1 {
 		t.Fatalf("отказ имени: запросов двери гостя %d — гостю запасного имени не дают", len(doors))
 	}
+	// Ruling 22: имя, которое ядро отвергло, в учёт не легло — пропуск забран за устройством, а имени у него нет.
+	if row := w.passRow(invited.ID); row.Claimed == nil || row.Guest != "" || row.Entered != nil {
+		t.Fatalf("после отказа имени: %+v — ждали забранным, без имени и входа", row)
+	}
 	if a := w.guestIn(invited.token(), "Олег", key); a.status != http.StatusOK {
 		t.Fatalf("вход с другим именем: %d %s", a.status, a.raw)
 	}
@@ -952,6 +1106,11 @@ func TestPassEnterBody(t *testing.T) {
 		"ключ не base64url": {"pass": token, "key": strings.Repeat("+", 43), "name": "Олег"},
 		"пропуск короче":    {"pass": token[:21], "key": key, "name": "Олег"},
 		"leave — не UUID":   {"pass": token, "key": key, "name": "Олег", "leave": "room"},
+		// Ruling 22: `\u0000` база не примет (был бы 5xx на каждый вход), прочие управляющие — тоже не имя.
+		"имя с \\u0000":  {"pass": token, "key": key, "name": "Олег\u0000"},
+		"имя с \\u0007":  {"pass": token, "key": key, "name": "Ол\u0007ег"},
+		"имя с \\u009b":  {"pass": token, "key": key, "name": "Олег\u009b"},
+		"имя из \\u0000": {"pass": token, "key": key, "name": "\u0000"},
 	} {
 		wantRefused(t, name, w.guestFrom(otherIP, "passes/enter", mustJSON(body)), http.StatusBadRequest,
 			"INVALID_REQUEST")
@@ -1062,10 +1221,11 @@ func TestPassRevokeKicksGuest(t *testing.T) {
 	if a.status != http.StatusNoContent || a.raw != "" {
 		t.Fatalf("отзыв: %d %s", a.status, a.raw)
 	}
+	// «Забудь» — ровно дважды: до конца пропуска (гость выходит) и после (вошедший между ними тоже выходит).
 	calls := w.core.take()
 	gone := forgets(calls)
-	if len(gone) == 0 || len(gone) != len(calls) {
-		t.Fatalf("отзыв: запросы к ядру %d, из них «забудь» %d", len(calls), len(gone))
+	if len(gone) != 2 || len(gone) != len(calls) {
+		t.Fatalf("отзыв: запросы к ядру %d, из них «забудь» %d — ждали ровно два «забудь»", len(calls), len(gone))
 	}
 	for _, c := range gone {
 		if c.Body["identity"] != identity || len(c.Body) != 1 {
@@ -1128,6 +1288,109 @@ func TestPassRevokedWhileEntering(t *testing.T) {
 	doors, gone := guestCalls(calls), forgets(calls)
 	if len(doors) != 1 || len(gone) != 1 || gone[0].Body["identity"] != doors[0].Body["identity"] {
 		t.Fatalf("запросов двери %d, «забудь» %d — ждали по одному и одну личность", len(doors), len(gone))
+	}
+}
+
+func TestPassClaimedWhileRevoking(t *testing.T) {
+	// Ruling 22, Review Focus 4: админ отзывает чужой ждущий пропуск, а гость забирает его, пока админа проверяет
+	// Telegram (getChatMember мимо кэша). Отзыв видел пропуск не забранным — до конца пропуска ядру «забудь» не шло; конец
+	// возвращает пропуск с личностью гостя — и ядро забывает её ровно один раз. Ядро тогда не ответило — TG_OFF: пропуск
+	// уже закончен (`revoked`), и повтор отзыва доводит вывод гостя.
+	for _, coreAnswers := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ядро отвечает %v", coreAnswers), func(t *testing.T) {
+			w := newWorld(t)
+			g := w.guests()
+			w.bind(w.place.ID)
+			anna, _ := w.open(annaUser, w.place.ID)
+			boris, _ := w.open(borisUser, w.place.ID)
+			invited := w.invite(boris)
+			raw := bytes.Repeat([]byte{9}, store.IdentitySize)
+			identity := base64.RawURLEncoding.EncodeToString(raw)
+			w.tg.while("getChatMember", func() {
+				if ok, err := w.st.ClaimPass(t.Context(), invited.ID, raw, hashed("guest-key:", guestKey(9))); err != nil ||
+					!ok {
+					t.Errorf("гость не забрал пропуск во время отзыва: %v, %v", ok, err)
+				}
+			})
+			if !coreAnswers {
+				g.set(func(f *fakeGuests) {
+					f.forgetting = func(coreCall) (int, string) { return http.StatusBadGateway, "<html>Bad Gateway</html>" }
+				})
+			}
+			w.core.take()
+			a := w.call(http.MethodDelete, "app/passes/"+invited.ID, anna, "")
+			calls := w.core.take()
+			gone := forgets(calls)
+			if coreAnswers {
+				if a.status != http.StatusNoContent || len(gone) != 1 || len(calls) != 1 ||
+					gone[0].Body["identity"] != identity {
+					t.Fatalf("отзыв забранного по ходу: %d %s, «забудь» %d из %d запросов", a.status, a.raw, len(gone),
+						len(calls))
+				}
+			} else {
+				wantRefused(t, "ядро не забыло гостя", a, http.StatusServiceUnavailable, "TG_OFF")
+				if len(gone) == 0 || gone[0].Body["identity"] != identity {
+					t.Fatalf("«забудь» не ушло ядру: %d", len(gone))
+				}
+			}
+			if w.reason(invited.ID) != store.PassRevoked {
+				t.Fatalf("причина %q, ждали revoked", w.reason(invited.ID))
+			}
+			if coreAnswers {
+				return
+			}
+			// Повтор отзыва — ядро ответило: личность забыта, 204.
+			g.set(func(f *fakeGuests) { f.forgetting = nil })
+			if a := w.call(http.MethodDelete, "app/passes/"+invited.ID, anna, ""); a.status != http.StatusNoContent {
+				t.Fatalf("повтор отзыва: %d %s", a.status, a.raw)
+			}
+			if gone := forgets(w.core.take()); len(gone) != 1 || gone[0].Body["identity"] != identity {
+				t.Fatalf("повтор отзыва: «забудь» %d", len(gone))
+			}
+		})
+	}
+}
+
+func TestShownInviter(t *testing.T) {
+	// Имя пригласившего на билете — по правилу ядра для подписи «кто пригласил» (`Names.inviter`): без невидимых и
+	// переворачивающих знаков, пробелы по одному; слово под Cord, администратора, модератора или поддержку (целиком, и
+	// кириллицей, похожей на латиницу) — подписи нет; не длиннее 40 знаков.
+	for value, want := range map[string]string{
+		"Анна Смирнова":                "Анна Смирнова",
+		"  Анна   Смирнова ":           "Анна Смирнова",
+		"Ан\u200bна\u202e":             "Анна",
+		"Корделия":                     "Корделия",
+		"Админка Пети":                 "Админка Пети",
+		"cordova":                      "cordova",
+		"Поддержка Cord":               "",
+		"Сord":                         "", // С — кириллица
+		"АДМИН":                        "",
+		"Тех-поддержка":                "",
+		"support_team":                 "",
+		"Анна (модератор)":             "",
+		"Cord2":                        "Cord2",
+		"\u200b \u00ad":                "",
+		"":                             "",
+		strings.Repeat("я", 45):        strings.Repeat("я", 40),
+		strings.Repeat("я", 39) + " б": strings.Repeat("я", 39),
+	} {
+		got := shownInviter(value)
+		if (want == "") != (got == nil) || (got != nil && *got != want) {
+			t.Errorf("shownInviter(%q) = %v, ждали %q", value, text(got), want)
+		}
+	}
+}
+
+func TestPassLookHidesReservedInviter(t *testing.T) {
+	// Билет не подписан именем, которого ядро в подписи участника не покажет: «Поддержка Cord приглашает вас…» — нет,
+	// «Вас приглашают во встречу …». А ядру при входе имя уходит как есть — решает оно.
+	w := newWorld(t)
+	w.guests()
+	w.bind(w.place.ID)
+	tricky := w.member(veraID, "Поддержка Cord")
+	invited := w.invite(tricky)
+	if ticket := w.ticket(w.look(invited.token(), "")); ticket.Inviter != nil || ticket.Title != chatTitle {
+		t.Fatalf("билет: пригласивший %v, название %q — ждали без подписи", text(ticket.Inviter), ticket.Title)
 	}
 }
 

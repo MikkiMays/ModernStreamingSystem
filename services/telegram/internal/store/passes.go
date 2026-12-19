@@ -39,11 +39,14 @@ const (
 	PassErased = "erased"
 	// PassExpired — за PassLife по пропуску никто не вошёл.
 	PassExpired = "expired"
+	// PassIssuerLeft — выдавшего больше нет в беседе (вышел, исключили), а пропуск ещё не забрали: при заборе служба
+	// спросила его членство (Ruling 24).
+	PassIssuerLeft = "issuer_left"
 )
 
 // passReasons — причины конца, которые принимают EndPass и EndBindingPasses.
 var passReasons = map[string]bool{PassRevoked: true, PassUnbound: true, PassClosed: true, PassErased: true,
-	PassExpired: true}
+	PassExpired: true, PassIssuerLeft: true}
 
 var (
 	// ErrPassBinding — пропуск не выдан: привязки, которой его выдают, нет или её сняли. Ничего не записано.
@@ -64,9 +67,9 @@ func (ErrPassLimit) Error() string {
 
 // Pass — гостевой пропуск в учёте. ID — номер для списка и отзыва; TokenHash — хэш пропуска; BindingID — привязка,
 // которой он выдан; IssuedBy и Inviter — кто выдал и его имя во встрече (пусто — выдавший удалил данные). Identity,
-// KeyHash, ClaimedAt и GuestName — у забранного: личность гостя, хэш ключа его устройства, когда забран и под каким
-// именем вошёл гость. EnteredAt — первый удачный вход; EndedAt и EndReason — конец (одна из Pass*). Нулевое время —
-// «ещё нет».
+// KeyHash и ClaimedAt — у забранного: личность гостя, хэш ключа его устройства и когда забран. EnteredAt и GuestName —
+// у вошедшего: первый удачный вход и имя, под которым ядро его впустило последним (до входа — пусто: имя, которое ядро
+// не приняло, в учёт не ложится, Ruling 22). EndedAt и EndReason — конец (одна из Pass*). Нулевое время — «ещё нет».
 //
 // При чтении из учёта: PlaceID и RoomID — место и встреча привязки, Bound — привязка действует, Overdue — срок первого
 // входа вышел (по часам базы), а входа не было.
@@ -281,11 +284,12 @@ func (s *Store) PassByID(ctx context.Context, id string) (Pass, bool, error) {
 	return s.onePass(ctx, "p.id = $1", id)
 }
 
-// ClaimPass забирает пропуск id за устройством гостя: личность identity, хэш ключа устройства keyHash, имя name.
-// Забирает только пропуск, что ещё не забран, не закончен, не просрочен и чья привязка действует, — и только один раз:
-// из двоих, нажавших разом, true получает один (вторая команда ждёт первую на строке и видит пропуск забранным). false
-// — не забран: почему, вызывающий узнаёт, прочитав пропуск заново.
-func (s *Store) ClaimPass(ctx context.Context, id string, identity, keyHash []byte, name string) (bool, error) {
+// ClaimPass забирает пропуск id за устройством гостя: личность identity и хэш ключа устройства keyHash. Имени гостя
+// забор не пишет — его пишет PassEntered, когда ядро гостя впустило (Ruling 22: имя, которое ядро отвергло, в списке
+// пропусков не лежит). Забирает только пропуск, что ещё не забран, не закончен, не просрочен и чья привязка действует, —
+// и только один раз: из двоих, нажавших разом, true получает один (вторая команда ждёт первую на строке и видит пропуск
+// забранным). false — не забран: почему, вызывающий узнаёт, прочитав пропуск заново.
+func (s *Store) ClaimPass(ctx context.Context, id string, identity, keyHash []byte) (bool, error) {
 	if err := checkPassHash("личность гостя", identity); err != nil {
 		return false, err
 	}
@@ -293,10 +297,10 @@ func (s *Store) ClaimPass(ctx context.Context, id string, identity, keyHash []by
 		return false, err
 	}
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE passes SET identity = $2, key_hash = $3, guest_name = $4, claimed_at = now()
+		UPDATE passes SET identity = $2, key_hash = $3, claimed_at = now()
 		WHERE id = $1 AND claimed_at IS NULL AND ended_at IS NULL AND expires_at > now()
 			AND EXISTS (SELECT 1 FROM bindings AS b WHERE b.id = passes.binding_id AND b.revoked_at IS NULL)`,
-		id, identity, keyHash, name)
+		id, identity, keyHash)
 	if err != nil {
 		return false, fmt.Errorf("забор пропуска: %w", err)
 	}

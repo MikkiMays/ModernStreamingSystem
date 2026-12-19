@@ -28,9 +28,11 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp/webapptest"
 )
 
@@ -1184,7 +1186,7 @@ func TestMiniAppBindOffFollowsConfig(t *testing.T) {
 
 func TestMiniAppGuestsOffFollowsConfig(t *testing.T) {
 	// TELEGRAM_GUESTS_OFF доходит до API (шаг 4б, волна 2): двери гостя отвечают TG_OFF до тела; без переключателя
-	// запрос доходит до разбора тела (пустое — 400). Адрес Mini App из настроек — начало ссылки гостевого пропуска.
+	// запрос доходит до разбора тела (пустое — 400). Адрес Mini App у выдачи пропуска — TestMiniAppGuestLinkFollowsConfig.
 	for _, off := range []bool{false, true} {
 		cfg := config.Config{Token: config.Secret(webapptest.Token), InternalSecret: "a-test-internal-secret-of-32-chars",
 			MiniAppURL: "https://stand.example/tg", GuestsOff: off}
@@ -1201,6 +1203,47 @@ func TestMiniAppGuestsOffFollowsConfig(t *testing.T) {
 		}
 		if rec.Code != want || !strings.Contains(rec.Body.String(), `"code":"`+code+`"`) {
 			t.Errorf("TELEGRAM_GUESTS_OFF=%v: %d %s, ждали %d %s", off, rec.Code, rec.Body.String(), want, code)
+		}
+	}
+}
+
+func TestMiniAppGuestLinkFollowsConfig(t *testing.T) {
+	// Ruling 22: адрес Mini App из настроек (TELEGRAM_MINIAPP_URL) доходит до выдачи пропуска (`POST app/passes`) — по
+	// нему служба строит ссылку гостя (`<схема>://<узел>/g#…`, TestGuestPage). Без адреса выдача отвечает TG_OFF до тела
+	// («адрес страницы гостя не настроен»); с ним запрос с сессией доходит до разбора тела (не JSON — 400). Выпади поле
+	// по дороге из настроек в API — каждая выдача отвечала бы 503.
+	st, err := store.Open(t.Context(), storetest.Database(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		address string
+		status  int
+		code    string
+	}{
+		{"https://stand.example/tg", http.StatusBadRequest, "INVALID_REQUEST"},
+		{"", http.StatusServiceUnavailable, "TG_OFF"},
+	} {
+		cfg := config.Config{Token: config.Secret(webapptest.Token), InternalSecret: "a-test-internal-secret-of-32-chars",
+			MiniAppURL: c.address}
+		app := miniApp(cfg)
+		app.Attach(&httpapi.Backend{Store: st, Doors: namedDoors{"cord_online_bot"}})
+		origin := time.Now().Add(-time.Minute)
+		session := webapp.Sign(keys.Derive(cfg.InternalSecret.Reveal(), keys.Session), webapp.Session{UserID: 8000000002,
+			PlaceID: "place-of-test", Origin: origin, Exp: origin.Add(webapp.SessionTTL)})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/telegram/app/passes", strings.NewReader("не JSON"))
+		r.Header.Set("Authorization", "Session "+session)
+		r.Header.Set("X-Internal-Secret", cfg.InternalSecret.Reveal())
+		r.Header.Set("X-Real-IP", "203.0.113.7")
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		if rec.Code != c.status || !strings.Contains(rec.Body.String(), `"code":"`+c.code+`"`) {
+			t.Errorf("TELEGRAM_MINIAPP_URL=%q: выдача %d %s, ждали %d %s", c.address, rec.Code, rec.Body.String(),
+				c.status, c.code)
 		}
 	}
 }

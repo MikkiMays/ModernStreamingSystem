@@ -112,7 +112,7 @@ func (tg *telegram) pass(b store.Binding, n int) {
 func (tg *telegram) claimed(n int, entered bool) {
 	tg.t.Helper()
 	ctx := tg.t.Context()
-	if ok, err := tg.st.ClaimPass(ctx, passNo(n), guestOf(n), guestOf(n), "Олег"); err != nil || !ok {
+	if ok, err := tg.st.ClaimPass(ctx, passNo(n), guestOf(n), guestOf(n)); err != nil || !ok {
 		tg.t.Fatalf("ClaimPass: %v, %v", ok, err)
 	}
 	if entered {
