@@ -7,6 +7,9 @@ import { Settings } from './Settings';
 import { HomeTour } from './onboarding/Onboarding';
 import type { Theme } from './primitives';
 import type { Destination } from '../core/invitation';
+import type { LoginResult } from '../core/telegram-account';
+import { AccountGreeting } from './account/AccountGreeting';
+import { ToastProvider } from './kit';
 export { formatCode, parseInvite, type Destination } from '../core/invitation';
 export { type Theme } from './primitives';
 interface HomeProps {
@@ -20,6 +23,9 @@ interface HomeProps {
   /** A settings section the host asked to open, and the way to say it has been closed. */
   section?: string;
   onSectionClosed?: () => void;
+  /** Итог возврата от Telegram (`?tg=`, шаг 6) — тостом на главной; `onLoginShown` — сказано, итог можно забыть. */
+  login?: LoginResult | null;
+  onLoginShown?: () => void;
 }
 export function Home(props: HomeProps) {
   const [settings, setSettings] = useState(false);
@@ -34,8 +40,9 @@ export function Home(props: HomeProps) {
     setSection(named);
     setSettings(true);
   };
+  // Тосты — на всю главную: и панель, и окно настроек («Выйти» в «Аккаунтах»), и итог входа через Telegram.
   return (
-    <>
+    <ToastProvider>
       {/* Оболочка со своей боковой панелью (WinUI) получает узкую главную; Electron — всю главную веба. */}
       {hasFeature('sidebar') ? (
         <DesktopHome onCreate={props.onCreate} onJoin={props.onJoin} onSettings={() => open()} />
@@ -62,6 +69,11 @@ export function Home(props: HomeProps) {
           }
         }}
       />
-    </>
+      <AccountGreeting
+        result={props.login ?? null}
+        paused={settings}
+        onShown={() => props.onLoginShown?.()}
+      />
+    </ToastProvider>
   );
 }

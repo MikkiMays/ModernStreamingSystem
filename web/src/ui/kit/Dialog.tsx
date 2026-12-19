@@ -1,6 +1,6 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconButton } from './IconButton';
 
@@ -23,6 +23,11 @@ export interface DialogProps {
   size?: 'sm' | 'md' | 'lg';
   closeLabel?: string;
   className?: string;
+  /**
+   * Куда встать фокусу при открытии; без него — первая кнопка окна (крестик). Вопрос с безопасным ответом ставит
+   * фокус на него («Оставить только здесь» у переноса полки на чужом компьютере).
+   */
+  initialFocus?: RefObject<HTMLElement | null>;
 }
 
 export function Dialog({
@@ -36,6 +41,7 @@ export function Dialog({
   size = 'md',
   closeLabel,
   className,
+  initialFocus,
 }: DialogProps) {
   const { t } = useTranslation();
   const classes = ['ui-dialog', `ui-dialog--${size}`, className].filter(Boolean).join(' ');
@@ -44,7 +50,7 @@ export function Dialog({
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="ui-dialog__backdrop" />
         <BaseDialog.Viewport className="ui-dialog__viewport">
-          <BaseDialog.Popup className={classes}>
+          <BaseDialog.Popup className={classes} initialFocus={initialFocus}>
             <header className="ui-dialog__head">
               {icon && (
                 <span className="ui-dialog__icon" aria-hidden="true">

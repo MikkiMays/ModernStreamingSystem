@@ -1,6 +1,6 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { Menu as MenuIcon, PanelLeft, Settings2, ShieldCheck, Star, X } from 'lucide-react';
-import { useState, type CSSProperties } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Admission } from '../../api/types';
 import type { Destination } from '../../core/invitation';
@@ -8,7 +8,7 @@ import { HOME_NAV_DOCKED } from '../breakpoints';
 import { HomeEntry } from '../HomeEntry';
 import { RecentMeetings } from './RecentMeetings';
 import { InstallHint } from '../InstallHint';
-import { IconButton, ResizeHandle, ToastProvider, usePanelCollapsed, usePanelWidth } from '../kit';
+import { IconButton, ResizeHandle, usePanelCollapsed, usePanelWidth } from '../kit';
 import { Logo } from '../brand/Logo';
 import { isDesktop } from '../../core/desktop';
 import { DownloadLink, useMediaQuery } from '../primitives';
@@ -16,6 +16,8 @@ import { ActiveMeetingNotice, useActiveMeetings } from './ActiveMeetingNotice';
 import { FavoritesNav } from './FavoritesNav';
 import { HelpButton } from '../support/HelpButton';
 import { Ping } from '../Ping';
+import { AccountRow } from '../account/AccountRow';
+import { LoginHint } from '../account/LoginHint';
 import './home.css';
 
 /**
@@ -28,6 +30,10 @@ import './home.css';
  *
  * Клиент Windows показывает избранное своей панелью, поэтому там эта главная не рисуется
  * (`DesktopHome`).
+ *
+ * Вход через Telegram (шаг 6, выбор владельца В1): строка аккаунта — первой в подвале панели, над «Настройками»;
+ * одноразовая подсказка — под «Недавними». На сайте без входа и в приложениях их нет (`useTelegramAccount`).
+ * Тосты главной (`ToastProvider`) — у `Home`: им пользуются и окно настроек, и итог входа.
  */
 export function HomeShell({
   onCreate,
@@ -49,6 +55,7 @@ export function HomeShell({
   /** Свёрнута — только у панели сбоку; выдвижная под бургером всегда целиком. */
   const collapsed = docked && folded;
   const [drawer, setDrawer] = useState(false);
+  const foot = useRef<HTMLDivElement>(null);
   const active = useActiveMeetings();
   const here = new Set(active.map((meeting) => meeting.roomId));
   const join = (destination: Destination) => {
@@ -96,7 +103,13 @@ export function HomeShell({
           <FavoritesNav onJoin={join} here={here} />
         )}
       </div>
-      <div className="home-nav__foot">
+      <div className="home-nav__foot" ref={foot}>
+        <AccountRow
+          collapsed={collapsed}
+          onSettings={onSettings}
+          onLeave={() => setDrawer(false)}
+          foot={foot}
+        />
         <button
           type="button"
           className="home-nav__link"
@@ -118,77 +131,76 @@ export function HomeShell({
     </>
   );
   return (
-    <ToastProvider>
-      <div
-        className="home-shell"
-        data-nav={collapsed ? 'collapsed' : undefined}
-        style={{ '--home-nav-width': `${width.width}px` } as CSSProperties}
-      >
-        {docked ? (
-          <>
-            <aside className="home-nav" aria-label={t(($) => $.home.shell.sidebar)}>
-              {nav(false)}
-            </aside>
-            {!collapsed && (
-              <ResizeHandle
-                className="home-nav__handle"
-                edge="start"
-                label={t(($) => $.home.shell.width)}
-                value={width.width}
-                min={width.min}
-                max={width.max}
-                onChange={width.setWidth}
-                onReset={width.reset}
-              />
-            )}
-          </>
-        ) : (
-          <>
-            <header className="home-bar">
-              <IconButton
-                label={t(($) => $.home.shell.openMenu)}
-                aria-expanded={drawer}
-                data-tour="menu"
-                onClick={() => setDrawer(true)}
-              >
-                <MenuIcon size={20} />
-              </IconButton>
-              <Logo />
-              <HelpButton className="home-bar__help" />
-            </header>
-            <BaseDialog.Root open={drawer} onOpenChange={setDrawer}>
-              <BaseDialog.Portal>
-                <BaseDialog.Backdrop className="home-drawer__backdrop" />
-                <BaseDialog.Popup className="home-nav home-drawer" aria-label={t(($) => $.home.shell.menu)}>
-                  {nav(true)}
-                </BaseDialog.Popup>
-              </BaseDialog.Portal>
-            </BaseDialog.Root>
-          </>
-        )}
-        <div className="home-stage">
-          {/* Клиент Windows: окно тащат за верхнюю полосу главной, как за шапку встречи (R130). */}
-          {isDesktop() && <div className="home-stage__drag" aria-hidden="true" />}
-          <main className="home-stage__main">
-            {active[0] && <ActiveMeetingNotice meeting={active[0]} onResume={onResume} />}
-            <HomeEntry onCreate={onCreate} onJoin={join} />
-            {/* Недавние (R148) — под входом; пустой список блока не рисует. */}
-            <RecentMeetings onCreate={onCreate} onJoin={join} />
-          </main>
-          <footer className="home-stage__foot">
-            <span className="home-privacy">
-              <ShieldCheck size={12} aria-hidden="true" /> {t(($) => $.home.shell.privacy)}
-            </span>
-            {/* PING — тихим текстом в подвале, а не плашкой поверх марки (R20). */}
-            <Ping />
-            {/* Номера версии здесь нет (T58): он только в «О программе», куда эта ссылка и ведёт. */}
-            <button type="button" className="home-about" onClick={() => onSettings('about')}>
-              {t(($) => $.home.shell.about)}
-            </button>
-          </footer>
-        </div>
-        <InstallHint />
+    <div
+      className="home-shell"
+      data-nav={collapsed ? 'collapsed' : undefined}
+      style={{ '--home-nav-width': `${width.width}px` } as CSSProperties}
+    >
+      {docked ? (
+        <>
+          <aside className="home-nav" aria-label={t(($) => $.home.shell.sidebar)}>
+            {nav(false)}
+          </aside>
+          {!collapsed && (
+            <ResizeHandle
+              className="home-nav__handle"
+              edge="start"
+              label={t(($) => $.home.shell.width)}
+              value={width.width}
+              min={width.min}
+              max={width.max}
+              onChange={width.setWidth}
+              onReset={width.reset}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <header className="home-bar">
+            <IconButton
+              label={t(($) => $.home.shell.openMenu)}
+              aria-expanded={drawer}
+              data-tour="menu"
+              onClick={() => setDrawer(true)}
+            >
+              <MenuIcon size={20} />
+            </IconButton>
+            <Logo />
+            <HelpButton className="home-bar__help" />
+          </header>
+          <BaseDialog.Root open={drawer} onOpenChange={setDrawer}>
+            <BaseDialog.Portal>
+              <BaseDialog.Backdrop className="home-drawer__backdrop" />
+              <BaseDialog.Popup className="home-nav home-drawer" aria-label={t(($) => $.home.shell.menu)}>
+                {nav(true)}
+              </BaseDialog.Popup>
+            </BaseDialog.Portal>
+          </BaseDialog.Root>
+        </>
+      )}
+      <div className="home-stage">
+        {/* Клиент Windows: окно тащат за верхнюю полосу главной, как за шапку встречи (R130). */}
+        {isDesktop() && <div className="home-stage__drag" aria-hidden="true" />}
+        <main className="home-stage__main">
+          {active[0] && <ActiveMeetingNotice meeting={active[0]} onResume={onResume} />}
+          <HomeEntry onCreate={onCreate} onJoin={join} />
+          {/* Недавние (R148) — под входом; пустой список блока не рисует. */}
+          <RecentMeetings onCreate={onCreate} onJoin={join} />
+          <LoginHint />
+        </main>
+        <footer className="home-stage__foot">
+          <span className="home-privacy">
+            <ShieldCheck size={12} aria-hidden="true" /> {t(($) => $.home.shell.privacy)}
+          </span>
+          {/* PING — тихим текстом в подвале, а не плашкой поверх марки (R20). */}
+          <Ping />
+          {/* Номера версии здесь нет (T58): он только в «О программе», куда эта ссылка и ведёт. */}
+          <button type="button" className="home-about" onClick={() => onSettings('about')}>
+            {t(($) => $.home.shell.about)}
+          </button>
+        </footer>
       </div>
-    </ToastProvider>
+      <InstallHint />
+    </div>
   );
 }

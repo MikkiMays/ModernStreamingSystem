@@ -269,6 +269,15 @@ PAIRS.light.push(
   ['--brand-telegram-ink', '--palette-brand-telegram', 3],
   ['--brand-telegram-ink', '--palette-brand-telegram-on-light', 3],
 );
+/*
+  «Войти через Telegram» (шаг 6): подпись обычного размера — порог 4,5, и в покое, и под указателем. Заливка одна в
+  обеих темах (`--brand-telegram-fill`).
+*/
+for (const scheme of ['light', 'dark'])
+  PAIRS[scheme].push(
+    ['--brand-telegram-ink', '--brand-telegram-fill', 4.5],
+    ['--brand-telegram-ink', '--brand-telegram-fill-hover', 4.5],
+  );
 
 /**
  * Цвета интеграций под белой подписью (вкладки и плашки кинозала, его сцены). Сами цвета живут в одном

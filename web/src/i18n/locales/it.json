@@ -200,7 +200,7 @@
       "account-telegram": {
         "label": "Telegram",
         "hint": "",
-        "keywords": "telegram bot"
+        "keywords": "telegram bot accedi account"
       },
       "server-current": {
         "label": "Server",
@@ -1411,6 +1411,44 @@
       "expired": "L'accesso non è stato completato. Ricomincia",
       "failed": "Non è stato possibile accedere con Telegram. Riprova",
       "closed": "L'accesso con Telegram non è ancora aperto a tutti"
+    },
+    "signIn": "Accedi con Telegram",
+    "opening": "Apertura di Telegram…",
+    "signedAs": "Accesso effettuato come {{name}}",
+    "signOut": "Esci",
+    "signedOut": "Sei uscito. Le riunioni di questo dispositivo restano qui",
+    "menu": "Account Telegram: {{name}}",
+    "settings": "Account",
+    "paused": "Il tuo account Telegram non è disponibile ora. Puoi comunque uscire",
+    "panel": {
+      "pitch": "Riunioni e chat su tutti i tuoi dispositivi",
+      "signedIn": "Accesso effettuato con Telegram",
+      "fromHome": "Puoi accedere dalla Home, fuori da una riunione"
+    },
+    "erase": {
+      "body": "Cord dimenticherà il tuo nome, la tua foto, i tuoi amici, le chat e le riunioni del tuo account, e chiuderà l'accesso con Telegram su tutti i dispositivi. Se sei in una riunione del tuo account, ne uscirai. I preferiti di questo dispositivo restano. Non potrai recuperare i dati.",
+      "done": "Dati eliminati. I preferiti di questo dispositivo restano qui"
+    },
+    "hint": {
+      "title": "Riunioni e chat su tutti i tuoi dispositivi",
+      "body": "Accedi con Telegram per avere riunioni salvate e chat a portata di mano in qualsiasi browser.",
+      "close": "Nascondi suggerimento"
+    },
+    "import": {
+      "title": "Preferiti di questo dispositivo",
+      "question_one": "Su questo dispositivo c'è {{count}} riunione nei Preferiti. Aggiungerla al tuo account?",
+      "question_many": "Su questo dispositivo ci sono {{count}} riunioni nei Preferiti. Aggiungerle al tuo account?",
+      "question_other": "Su questo dispositivo ci sono {{count}} riunioni nei Preferiti. Aggiungerle al tuo account?",
+      "note": "Saranno tue anche sugli altri dispositivi dove accedi con Telegram. Qui restano in ogni caso.",
+      "add": "Aggiungi",
+      "keep": "Tieni solo qui",
+      "added": "Aggiunte: {{count}}"
+    },
+    "remove": {
+      "title": "Togliere la riunione dal tuo account?",
+      "body": "Sei entrato in questa riunione dal tuo account Telegram: se la togli, uscirai subito dalla riunione.",
+      "keep": "Tieni",
+      "confirm": "Togli ed esci"
     }
   },
   "media": {

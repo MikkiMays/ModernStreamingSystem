@@ -200,7 +200,7 @@
       "account-telegram": {
         "label": "Telegram",
         "hint": "",
-        "keywords": "Telegram Bot"
+        "keywords": "Telegram Bot anmelden Konto"
       },
       "server-current": {
         "label": "Server",
@@ -1398,6 +1398,43 @@
       "expired": "Die Anmeldung wurde nicht abgeschlossen – starte sie noch einmal",
       "failed": "Die Anmeldung über Telegram hat nicht geklappt. Versuch es noch einmal",
       "closed": "Die Anmeldung über Telegram ist noch nicht für alle offen"
+    },
+    "signIn": "Mit Telegram anmelden",
+    "opening": "Telegram wird geöffnet…",
+    "signedAs": "Angemeldet als {{name}}",
+    "signOut": "Abmelden",
+    "signedOut": "Du hast dich abgemeldet. Die Meetings dieses Geräts bleiben hier",
+    "menu": "Telegram-Konto: {{name}}",
+    "settings": "Konto",
+    "paused": "Dein Telegram-Konto ist gerade nicht erreichbar. Abmelden kannst du dich trotzdem",
+    "panel": {
+      "pitch": "Meetings und Chats auf all deinen Geräten",
+      "signedIn": "Mit Telegram angemeldet",
+      "fromHome": "Anmelden kannst du dich auf der Startseite, außerhalb eines Meetings"
+    },
+    "erase": {
+      "body": "Cord vergisst deinen Namen, dein Foto, deine Freunde, Chats und die Meetings deines Kontos und meldet dich auf allen Geräten von Telegram ab. Bist du gerade in einem Meeting aus deinem Konto, verlässt du es. Die Favoriten dieses Geräts bleiben. Die Daten lassen sich nicht wiederherstellen.",
+      "done": "Daten gelöscht. Die Favoriten dieses Geräts bleiben hier"
+    },
+    "hint": {
+      "title": "Meetings und Chats auf all deinen Geräten",
+      "body": "Melde dich mit Telegram an – gespeicherte Meetings und Chats hast du dann in jedem Browser griffbereit.",
+      "close": "Hinweis ausblenden"
+    },
+    "import": {
+      "title": "Favoriten auf diesem Gerät",
+      "question_one": "Auf diesem Gerät ist {{count}} Meeting in den Favoriten. Zu deinem Konto hinzufügen?",
+      "question_other": "Auf diesem Gerät sind {{count}} Meetings in den Favoriten. Zu deinem Konto hinzufügen?",
+      "note": "Sie gehören dann auch auf anderen Geräten dir, auf denen du dich mit Telegram anmeldest. Hier bleiben sie auf jeden Fall.",
+      "add": "Hinzufügen",
+      "keep": "Nur hier behalten",
+      "added": "Hinzugefügt: {{count}}"
+    },
+    "remove": {
+      "title": "Meeting aus dem Konto entfernen?",
+      "body": "Du bist diesem Meeting über dein Telegram-Konto beigetreten – entfernst du es, verlässt du das Meeting sofort.",
+      "keep": "Behalten",
+      "confirm": "Entfernen und verlassen"
     }
   },
   "media": {

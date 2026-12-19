@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { Admission } from '../api/types';
 import { ApiError } from '../api/client';
@@ -34,7 +34,14 @@ const CATALOG_KEY = ['telegram-catalog'] as const;
 /** Опрос главной вошедшего — раз в 15 с, пока главная видна (решение плана). */
 export const HOME_POLL_MS = 15_000;
 
-export type AccountStatus = 'out' | 'in' | 'checking';
+/**
+ * `paused` — отметка «здесь входили» есть, а служба на «кто вошёл» ответила не «вошёл» и не «не вошёл» (`503 TG_OFF`
+ * — вход выключен ступенью, сбой, сеть). Cookie сессии при этом может быть жива: облик всё равно даёт «Выйти» (M9
+ * итоговой проверки волны А) — иначе на общем компьютере прежний человек вернулся бы, когда вход снова откроют.
+ */
+export type AccountStatus = 'out' | 'in' | 'checking' | 'paused';
+/** Пока вход приостановлен, служба спрашивается раз в минуту: ступень вернули — облик снова «вошёл» без перезагрузки. */
+const PAUSED_RETRY_MS = 60_000;
 
 /** Отметка «здесь входили» — живая: меняется и из соседней вкладки. */
 export function useSignedHint(): boolean {
@@ -84,11 +91,12 @@ function useAccountSession(): { status: AccountStatus; me: AccountMe | null } {
     queryFn: () => quietly(accountApi.me()),
     enabled: asked,
     retry: retryOnce,
+    refetchInterval: (query) => (query.state.status === 'error' ? PAUSED_RETRY_MS : false),
   });
   useGoneQuietly(asked && me.data === null);
   if (!asked || me.data === null) return { status: 'out', me: null };
   if (me.data) return { status: 'in', me: me.data };
-  return { status: me.isPending ? 'checking' : 'out', me: null };
+  return { status: me.isPending ? 'checking' : 'paused', me: null };
 }
 
 /**
@@ -107,8 +115,11 @@ export function useTelegramAccount() {
     staleTime: 60_000,
     retry: false,
   });
+  const preview = previewOn();
   return {
-    available: web && (catalog.data?.login === true || previewOn()),
+    available: web && (catalog.data?.login === true || preview),
+    /** Известно, открыт ли вход: не сайт (входа нет), каталог ответил или не ответил, устройство открыло показ. */
+    ready: !web || preview || !catalog.isPending,
     status: session.status,
     me: session.me,
     signIn: (returnTo: 'home' | 'settings' = 'home') => accountApi.login(returnTo),
@@ -120,6 +131,63 @@ export function useTelegramAccount() {
         if (!signedOutAnswer(error)) throw error;
       }
       signOutLocally(client);
+    },
+    /**
+     * «Удалить мои данные» — как в Mini App: служба стирает человека, закрывает его вход на всех устройствах и
+     * стирает cookie; здесь — то же «не вошёл», что после «Выйти». Полка устройства цела (решение 16).
+     */
+    async erase() {
+      try {
+        await accountApi.erase();
+      } catch (error) {
+        if (!signedOutAnswer(error)) throw error;
+      }
+      signOutLocally(client);
+    },
+  };
+}
+
+/**
+ * «Невидимка» вошедшего — как в Mini App (`telegram/hub/Profile.tsx`): переключатель показывает выбор человека, пока
+ * служба не ответила, правки уходят по очереди (следующая — после ответа на прежнюю, в очереди только последний
+ * выбор), ответ службы ложится в кэш профиля. Отказ возвращает переключатель и отдаётся `error`.
+ */
+export function useInvisible(me: AccountMe | null, onError?: (problem: unknown) => void) {
+  const client = useQueryClient();
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const asked = useRef(0);
+  const latest = useRef(false);
+  const patching = useRef(false);
+  const send = (mine: number, next: boolean) => {
+    patching.current = true;
+    accountApi
+      .editMe({ invisible: next })
+      .then(
+        (answer) => client.setQueryData(ME_KEY, answer),
+        (problem: unknown) => {
+          if (sessionGone(problem)) signOutLocally(client);
+          else if (mine === asked.current) {
+            setError(problem);
+            onError?.(problem);
+          }
+        },
+      )
+      .finally(() => {
+        patching.current = false;
+        if (mine === asked.current) setWanted(null);
+        else send(asked.current, latest.current);
+      });
+  };
+  return {
+    invisible: wanted ?? me?.invisible ?? false,
+    error,
+    toggle(next: boolean) {
+      const mine = ++asked.current;
+      latest.current = next;
+      setWanted(next);
+      setError(null);
+      if (!patching.current) send(mine, next);
     },
   };
 }
@@ -181,10 +249,18 @@ export function useSaved(roomId: string, deviceOnly = false) {
   };
   return {
     saved,
+    /** Встреча на полке аккаунта: снять звезду — «Убрать из аккаунта» (вошедший этой вкладкой из неё выйдет, I1). */
+    onAccount,
     limit,
     /** Полка устройства полна, а встреча идёт туда (не вошёл): звезда говорит почему, а не молчит. */
     full: !saved && !toAccount && (favorites.data?.length ?? 0) >= limit,
-    async toggle(admission: Pick<Admission, 'roomId' | 'credential'>) {
+    /**
+     * `owner` — нажавший звезду создатель встречи. Вошедшему создателю звезда пишет и избранное устройства (Ruling 19,
+     * I2 итоговой волны А; решение 23 — создателю путь ведущего): оно переживает «Удалить мои данные»
+     * (`forgetKeepsDeviceShelf`), и создатель возвращается ведущим. Полка устройства полна или ядро отказало —
+     * встреча всё равно в аккаунте: звезда не врёт, цена — у создателя с полной полкой этого пути нет.
+     */
+    async toggle(admission: Pick<Admission, 'roomId' | 'credential'>, owner = false) {
       try {
         if (saved) {
           if (onAccount) {
@@ -195,6 +271,7 @@ export function useSaved(roomId: string, deviceOnly = false) {
         } else if (toAccount) {
           const room = await accountApi.save(admission);
           shelve((shelf) => [room, ...shelf.filter((known) => known.roomId !== room.roomId)]);
+          if (owner && !onDevice) await membership.save(admission).catch(() => undefined);
         } else await membership.save(admission);
       } catch (error) {
         // Сессии нет — «не вошёл», а отказ словами службы («Войдите ещё раз») покажет звезда.

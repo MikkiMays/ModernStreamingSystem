@@ -4,17 +4,21 @@ import type { Preferences } from './preferences';
 /**
  * Реестр внешних сервисов для раздела «Аккаунты» (T33).
  *
- * «Аккаунты» в Cord — это не учётная запись (её нет и не будет), а подключённые внешние сервисы:
- * строка на сервис с состоянием и кнопкой «Подключить» / «Подключено» / «Сбросить». Раздел
- * `ui/settings/AccountsSection` перебирает записи и не меняется, когда запись добавляется.
+ * «Аккаунты» в Cord — подключённые внешние сервисы: строка на сервис с состоянием и кнопкой «Подключить» /
+ * «Подключено» / «Сбросить». Раздел `ui/settings/AccountsSection` перебирает записи и не меняется, когда запись
+ * добавляется. Учётной записи Cord по-прежнему нет: с шага 6 здесь же вход через Telegram (spec §7.12) — аккаунт
+ * Telegram, а не свой: кто вошёл, знает служба Telegram, а не ядро.
  *
  * ЗАЧЕМ РЕЕСТР. Токен Яндекс Музыки был первым сохранённым входом Cord и жил безымянным полем в
  * «Профиле» — среди имени и аватарки, а не среди входов. Следующему сервису нужно то же место:
  * имя, ключ в Preferences, подсказка и виды входа. Видов два (R39): по QR-коду (`device` — код
  * устройства Яндекса без встречи, токен приходит этому устройству один раз) и вставленный вручную
  * токен (`token`, с подсказкой «Где взять токен»). Каким бы путём ни пришёл токен, он хранится в
- * одном и том же месте — и при включении музыки во встрече подставляется сам. Сервис, который
- * объявлен, но ещё не подключается (Telegram до E09, П5), стоит в списке со значком «Скоро».
+ * одном и том же месте — и при включении музыки во встрече подставляется сам.
+ *
+ * Telegram — вход, а не токен (`login`): на сайте — «Войти через Telegram» (`ui/account/AccountPanel.tsx`), в
+ * приложениях Windows и Android — «Скоро», пока там нет входа по коду с экрана (шаг 6.1); на сайте «Скоро» стоит и
+ * тогда, когда служба вход не открыла (`catalog.login`, ступени `off`/`testers`).
  *
  * Слова записи — имя, подпись поля, подсказка — в каталоге (`accounts.<id>`, E14), здесь — устройство.
  */
@@ -27,7 +31,6 @@ type StringPreferenceKey = {
 
 export interface TokenAccount {
   readonly id: 'yandex-music';
-  readonly soon?: false;
   /** Ключ в Preferences, где живёт значение — тот же, что читает автоподключение службы. */
   readonly key: StringPreferenceKey;
   /** Виды входа в порядке вкладок: первый открыт сразу. */
@@ -37,12 +40,13 @@ export interface TokenAccount {
   readonly tokenPage?: string;
 }
 
-export interface SoonAccount {
+/** Вход через Telegram (шаг 6): облик и состояние — `ui/account/AccountPanel.tsx`, не здесь. */
+export interface LoginAccount {
   readonly id: 'telegram';
-  readonly soon: true;
+  readonly login: true;
 }
 
-export type AccountSpec = TokenAccount | SoonAccount;
+export type AccountSpec = TokenAccount | LoginAccount;
 
 export const ACCOUNTS: readonly AccountSpec[] = [
   {
@@ -56,9 +60,8 @@ export const ACCOUNTS: readonly AccountSpec[] = [
     tokenPage:
       'https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d',
   },
-  // Вход через Telegram на сайте — шаг 6 проекта от 08.12.2026
-  // (`docs/superpowers/specs/2026-12-08-telegram-online-design.md`, §7.12); до него — «Скоро».
-  { id: 'telegram', soon: true },
+  // Вход через Telegram на сайте — шаг 6 (`docs/superpowers/specs/2026-12-08-telegram-online-design.md`, §7.12).
+  { id: 'telegram', login: true },
 ];
 
 /** Как сервис называется в строке. */
@@ -74,7 +77,7 @@ export function tokenText(t: Translate, account: TokenAccount) {
   };
 }
 
-/** Подключён ли сервис на этом устройстве: для входа по токену — сохранён ли токен. */
+/** Подключён ли сервис на этом устройстве: для входа по токену — сохранён ли токен; вход — не токен. */
 export function connected(account: AccountSpec, preferences: Preferences): boolean {
-  return !account.soon && preferences[account.key].trim() !== '';
+  return !('login' in account) && preferences[account.key].trim() !== '';
 }

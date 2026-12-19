@@ -1,25 +1,15 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ExternalLink, KeyRound, Music, QrCode, Send, type LucideIcon } from 'lucide-react';
-import {
-  accountName,
-  ACCOUNTS,
-  connected,
-  tokenText,
-  type AccountSpec,
-  type TokenAccount,
-} from '../../core/accounts';
+import { ExternalLink, KeyRound, Music, QrCode } from 'lucide-react';
+import { accountName, ACCOUNTS, connected, tokenText, type TokenAccount } from '../../core/accounts';
 import type { Preferences } from '../../core/preferences';
 import { yandexDeviceApi } from '../../core/services';
-import { paint, type BrandId } from '../brands';
-import { Badge, Button, Soon, Tab, TabList, TabPanel, Tabs } from '../kit';
+import { TelegramAccountRow } from '../account/AccountPanel';
+import { paint } from '../brands';
+import { Badge, Button, Tab, TabList, TabPanel, Tabs } from '../kit';
 import { YandexDeviceLogin } from '../music/YandexDeviceLogin';
 import { SettingGroup } from './Row';
 import { rowDomId, type RowId } from './sections';
-
-const ICONS: Record<string, LucideIcon> = { 'yandex-music': Music, telegram: Send };
-/** Цвет плашки сервиса (`brands.ts`, R33). У «Скоро» плашка серая: сервиса ещё нет. */
-const BRAND: Record<string, BrandId> = { 'yandex-music': 'yandex', telegram: 'telegram' };
 
 /** Форма входа по токену: появляется под строкой по «Подключить» и уходит по «Отмена». */
 function TokenForm({
@@ -147,12 +137,13 @@ function AccountLogin({
   );
 }
 
-function AccountRow({
+/** Строка сервиса со входом по токену (Яндекс Музыка): «Подключить» — форма под строкой. */
+function TokenAccountRow({
   account,
   preferences,
   change,
 }: {
-  account: AccountSpec;
+  account: TokenAccount;
   preferences: Preferences;
   change: (patch: Partial<Preferences>) => Promise<void>;
 }) {
@@ -162,14 +153,9 @@ function AccountRow({
   // остаётся на строке сервиса, а не падает в начало страницы.
   const self = useRef<HTMLDivElement>(null);
   const settle = () => requestAnimationFrame(() => self.current?.focus({ preventScroll: true }));
-  const Icon = ICONS[account.id] ?? Music;
   const on = connected(account, preferences);
   const name = accountName(t, account);
-  const state = account.soon
-    ? null
-    : on
-      ? t(($) => $.settings.accounts.connected)
-      : t(($) => $.settings.accounts.disconnected);
+  const state = on ? t(($) => $.settings.accounts.connected) : t(($) => $.settings.accounts.disconnected);
   return (
     <div
       ref={self}
@@ -177,21 +163,19 @@ function AccountRow({
       className="setting-row setting-account"
       id={rowDomId(`account-${account.id}` as RowId)}
       data-service={account.id}
-      style={account.soon || !BRAND[account.id] ? undefined : paint(BRAND[account.id]!)}
+      style={paint('yandex')}
     >
       <div className="setting-account__who">
         <span className="setting-account__icon" aria-hidden="true">
-          <Icon size={20} />
+          <Music size={20} />
         </span>
         <div className="setting-row__text">
           <span className="setting-row__label">{name}</span>
-          {state && <span className="setting-row__hint">{state}</span>}
+          <span className="setting-row__hint">{state}</span>
         </div>
       </div>
       <div className="setting-row__control">
-        {account.soon ? (
-          <Soon />
-        ) : on ? (
+        {on ? (
           <>
             <Badge variant="success">{t(($) => $.settings.accounts.connected)}</Badge>
             <Button
@@ -219,7 +203,7 @@ function AccountRow({
           )
         )}
       </div>
-      {!account.soon && !on && editing && (
+      {!on && editing && (
         <div className="setting-row__below">
           <AccountLogin
             account={account}
@@ -241,21 +225,29 @@ function AccountRow({
 
 /**
  * «Аккаунты» (T33): подключённые внешние сервисы, по строке на сервис — значок, имя, состояние и
- * кнопка «Подключить» / «Подключено» / «Сбросить», как в списках интеграций FACEIT и Discord.
+ * кнопка «Подключить» / «Подключено» / «Сбросить», как в списках интеграций FACEIT и Discord. Telegram
+ * (шаг 6) — вход: «Войти через Telegram», у вошедшего — «Выйти» и панель аккаунта под строкой.
+ * `inMeeting` — настройки открыты во встрече: вход уводит страницу к Telegram, и кнопки входа там нет.
  */
 export function AccountsSection({
   preferences,
   change,
+  inMeeting = false,
 }: {
   preferences: Preferences;
   change: (patch: Partial<Preferences>) => Promise<void>;
+  inMeeting?: boolean;
 }) {
   const { t } = useTranslation();
   return (
     <SettingGroup title={t(($) => $.settings.accounts.services)}>
-      {ACCOUNTS.map((account) => (
-        <AccountRow key={account.id} account={account} preferences={preferences} change={change} />
-      ))}
+      {ACCOUNTS.map((account) =>
+        'login' in account ? (
+          <TelegramAccountRow key={account.id} inMeeting={inMeeting} />
+        ) : (
+          <TokenAccountRow key={account.id} account={account} preferences={preferences} change={change} />
+        ),
+      )}
     </SettingGroup>
   );
 }

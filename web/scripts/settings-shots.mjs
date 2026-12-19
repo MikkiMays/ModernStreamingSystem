@@ -10,9 +10,19 @@
 // «Приложить диагностику», X4). Сцена meeting — одна встреча на весь прогон (стенд пускает десять новых
 // встреч в час с адреса): диагностика (R47, R48), «Помощь» из неё (R49), настройки встречи (R53–R56).
 // Ширина и тема меняются у той же страницы. Код встречи и ссылки — под маской, имена выдуманные.
+//
+// Сцена account — вход через Telegram в настройках (шаг 6, задача 10; Ruling 18 сверки): на собранном вебе без
+// продукта и без Telegram, ядро и служба — подменой (`scripts/account-fakes.mjs`). «Аккаунты → Telegram»: не вошёл,
+// вошёл (панель «Невидимка» и «Удалить мои данные»), вход закрыт («Скоро»), вход приостановлен («Выйти» остаётся),
+// диалог «Удалить мои данные?»; «Профиль» — «Войти через Telegram» и «Вы вошли как …». Языки — `--langs`.
+//
+//   npm run build && npx vite preview --port 4317 &
+//   node scripts/settings-shots.mjs --base http://127.0.0.1:4317 --scenes account --langs ru,de \
+//     --widths 320,390,768,1280,1920 --out ../backlog/screens/telegram-6
 import { chromium } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fake, LONG_ME, ME, prepare } from './account-fakes.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, value, index, all) => {
@@ -30,6 +40,14 @@ const tag = args.tag ?? 'after';
 const widths = (args.widths ?? '1440,390').split(',').map(Number);
 const themes = (args.themes ?? 'light,dark').split(',');
 const scenes = (args.scenes ?? 'settings,spy,about,prejoin,support,meeting').split(',');
+const langs = (args.langs ?? 'ru').split(',');
+const LOCALES = { ru: 'ru-RU', de: 'de-DE', en: 'en-US' };
+/** Разделы настроек по-своему на каждом языке кадров. */
+const SECTIONS = {
+  ru: { accounts: 'Аккаунты', profile: 'Профиль' },
+  de: { accounts: 'Konten', profile: 'Profil' },
+  en: { accounts: 'Accounts', profile: 'Profile' },
+};
 const height = (width) => (width < 768 ? 844 : 900);
 mkdirSync(out, { recursive: true });
 
@@ -101,7 +119,94 @@ async function openSettings(page) {
 const nav = (page) => page.getByRole('navigation', { name: 'Разделы настроек' });
 const section = (page, name) => nav(page).getByRole('button', { name, exact: true }).first();
 
+/** Настройки собранного веба с подменой ядра и службы, открытые на разделе `section`. */
+async function accountSettings(lang, width, scene, section) {
+  const phone = width < 768;
+  const context = await browser.newContext({
+    viewport: { width, height: height(width) },
+    deviceScaleFactor: phone ? 2 : 1,
+    locale: LOCALES[lang] ?? lang,
+  });
+  await prepare(context, scene);
+  const page = await context.newPage();
+  const missed = [];
+  await fake(page, scene, missed);
+  await page.goto(base, { waitUntil: 'commit', timeout: 60_000 });
+  await page.locator('.home-shell').waitFor({ timeout: 30_000 });
+  if (width < 960) {
+    await page.locator('.home-bar [data-tour="menu"]').click();
+    await page.locator('.home-drawer').waitFor();
+    await page.waitForTimeout(400);
+  }
+  await page.locator('[data-tour="settings"]').filter({ visible: true }).first().click();
+  await page.locator('.settings-window').waitFor();
+  await page.waitForTimeout(500);
+  await page
+    .locator('.settings-nav')
+    .getByRole('button', { name: SECTIONS[lang][section], exact: true })
+    .first()
+    .click();
+  await page.waitForTimeout(900);
+  page.missed = missed;
+  return page;
+}
+async function closeAccount(page) {
+  if (page.missed.length) console.log('  без ответа:', [...new Set(page.missed)].join(', '));
+  await page.context().close();
+}
+
+async function accountScenes(lang, width) {
+  const at = (name) => `${name}-${lang}`;
+  const telegram = (page) => page.locator('[data-service="telegram"]');
+  for (const [name, scene] of [
+    ['tg6-accounts-out', { login: true, me: null }],
+    ['tg6-accounts-in', { login: true, me: ME }],
+  ]) {
+    const page = await accountSettings(lang, width, scene, 'accounts');
+    await telegram(page).locator('.ui-button').first().waitFor();
+    await telegram(page).scrollIntoViewIfNeeded();
+    await shoot(page, at(name));
+    if (name === 'tg6-accounts-in' && (width === 390 || width === 1280)) {
+      await telegram(page).locator('.account-panel__erase').click();
+      await page.getByRole('dialog').last().waitFor();
+      await page.waitForTimeout(600);
+      await shoot(page, at('tg6-erase'));
+    }
+    await closeAccount(page);
+  }
+  if (width === 390 || width === 1280) {
+    for (const [name, scene] of [
+      ['tg6-accounts-soon', { login: false, me: null }],
+      ['tg6-accounts-paused', { login: false, me: 'off' }],
+    ]) {
+      const page = await accountSettings(lang, width, scene, 'accounts');
+      await page.waitForTimeout(2200);
+      await shoot(page, at(name));
+      await closeAccount(page);
+    }
+  }
+  for (const [name, scene] of [
+    ['tg6-profile-out', { login: true, me: null }],
+    ['tg6-profile-in', { login: true, me: ME }],
+  ]) {
+    const page = await accountSettings(lang, width, scene, 'profile');
+    await page.locator('.account-line .ui-button').waitFor();
+    await shoot(page, at(name));
+    await closeAccount(page);
+  }
+  if (width === 320 || width === 1280)
+    // Длинное имя — многоточием в строке «Аккаунтов» и в «Вы вошли как …» «Профиля».
+    for (const section of ['accounts', 'profile']) {
+      const page = await accountSettings(lang, width, { login: true, me: LONG_ME }, section);
+      await page.locator('[data-service="telegram"] .ui-button, .account-line .ui-button').first().waitFor();
+      await shoot(page, at(`tg6-${section}-long`));
+      await closeAccount(page);
+    }
+}
+
 try {
+  if (scenes.includes('account'))
+    for (const lang of langs) for (const width of widths) await accountScenes(lang, width);
   for (const width of widths) {
     const phone = width < 768;
     if (scenes.includes('settings')) {

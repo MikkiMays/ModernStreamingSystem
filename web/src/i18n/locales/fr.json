@@ -200,7 +200,7 @@
       "account-telegram": {
         "label": "Telegram",
         "hint": "",
-        "keywords": "telegram bot"
+        "keywords": "telegram bot connexion compte"
       },
       "server-current": {
         "label": "Serveur",
@@ -1411,6 +1411,44 @@
       "expired": "La connexion n'a pas abouti — recommencez",
       "failed": "Impossible de se connecter via Telegram. Réessayez",
       "closed": "La connexion via Telegram n'est pas encore ouverte à tous"
+    },
+    "signIn": "Se connecter avec Telegram",
+    "opening": "Ouverture de Telegram…",
+    "signedAs": "Connecté en tant que {{name}}",
+    "signOut": "Se déconnecter",
+    "signedOut": "Vous êtes déconnecté. Les réunions de cet appareil restent ici",
+    "menu": "Compte Telegram : {{name}}",
+    "settings": "Compte",
+    "paused": "Votre compte Telegram est indisponible pour le moment. Vous pouvez quand même vous déconnecter",
+    "panel": {
+      "pitch": "Réunions et discussions sur tous vos appareils",
+      "signedIn": "Connecté avec Telegram",
+      "fromHome": "Vous pouvez vous connecter depuis l'accueil, hors réunion"
+    },
+    "erase": {
+      "body": "Cord oubliera votre nom, votre photo, vos amis, vos discussions et les réunions de votre compte, et vous déconnectera de Telegram sur tous vos appareils. Si vous êtes dans une réunion de votre compte, vous la quitterez. Les favoris de cet appareil restent. Vos données ne pourront pas être récupérées.",
+      "done": "Données supprimées. Les favoris de cet appareil restent ici"
+    },
+    "hint": {
+      "title": "Réunions et discussions sur tous vos appareils",
+      "body": "Connectez-vous avec Telegram pour garder vos réunions enregistrées et vos discussions à portée de main dans n'importe quel navigateur.",
+      "close": "Masquer l'astuce"
+    },
+    "import": {
+      "title": "Favoris de cet appareil",
+      "question_one": "Cet appareil a {{count}} réunion dans ses favoris. L'ajouter à votre compte ?",
+      "question_many": "Cet appareil a {{count}} réunions dans ses favoris. Les ajouter à votre compte ?",
+      "question_other": "Cet appareil a {{count}} réunions dans ses favoris. Les ajouter à votre compte ?",
+      "note": "Elles seront à vous aussi sur les autres appareils où vous vous connectez avec Telegram. Elles restent ici dans tous les cas.",
+      "add": "Ajouter",
+      "keep": "Garder seulement ici",
+      "added": "Ajoutées : {{count}}"
+    },
+    "remove": {
+      "title": "Retirer la réunion de votre compte ?",
+      "body": "Vous avez rejoint cette réunion depuis votre compte Telegram : si vous la retirez, vous quitterez aussitôt la réunion.",
+      "keep": "Garder",
+      "confirm": "Retirer et quitter"
     }
   },
   "media": {

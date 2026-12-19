@@ -15,10 +15,9 @@ import { forgetRecent } from './core/recent-meetings';
 import {
   accountApi,
   accountEntryOf,
-  loginResultText,
   markAccountEntry,
   onSignedOutElsewhere,
-  takeLoginResult,
+  takeLoginReturn,
   unmarkAccountEntry,
 } from './core/telegram-account';
 import { signOutLocally } from './ui/useTelegramAccount';
@@ -77,13 +76,19 @@ function Workspace() {
     initialDestination() ? 'prejoin' : 'home',
   );
   const [meeting, setMeeting] = useState<Meeting | null>(null);
-  // Итог входа через Telegram (`?tg=`, шаг 6) — одной фразой на главной; адрес чистится сразу.
-  const [error, setError] = useState(() => loginResultText(t, takeLoginResult()));
+  /*
+    Итог входа через Telegram (`?tg=`, шаг 6) — адрес чистится сразу, а фразу говорит главная (тостом, когда
+    сказать есть что: `AccountGreeting`). Итог живёт отдельно от строки ошибки: «Подключиться» (`Connect`) стирает
+    ошибку, а итог входа должен дожить до главной (правило 20, п. 5). Удачный вход из настроек (`open=accounts`)
+    открывает «Настройки → Аккаунты» (В-3 сверки).
+  */
+  const [login, setLogin] = useState(takeLoginReturn);
+  const [error, setError] = useState('');
   const [favoriteSettings, setFavoriteSettings] = useState<Favorite | null>(null);
   // «Перейти туда» (T52) ведёт на экран входа в другую встречу: он собирается заново, а не
   // донашивает имя команды и состояние прежнего.
   const [visit, setVisit] = useState(0);
-  const [section, setSection] = useState<string | undefined>(undefined);
+  const [section, setSection] = useState<string | undefined>(() => login.open ?? undefined);
   const connection = useStore(session);
   /*
     Работы кончились (R194). Страница уходит сама, а дальше — то же, что было, если оно ещё что-то
@@ -313,12 +318,13 @@ function Workspace() {
     });
   }, [page, meeting, theme, avatar, i18n.resolvedLanguage]);
   /**
-   * Открыть недавнюю встречу; `false` — открыть не вышло (ошибка уже показана). Встреча беседы, открытая во вкладке
-   * из аккаунта Telegram, — назад не пропуском, а через службу: экран входа с той же целью (Ruling 7).
+   * Открыть недавнюю встречу; `false` — открыть не вышло (ошибка уже показана). Встреча, открытая во вкладке из
+   * аккаунта Telegram, — назад не пропуском, а через службу: экран входа с той же целью (Ruling 7). Любой целью, не
+   * только `place` (M3 итоговой проверки волны А): встречу полки (`room`) могли привязать к беседе, и её пропуск
+   * ядро без ручательства уже не примет (`403 TELEGRAM_ONLY`), а служба войдёт дверью беседы.
    */
   const recent = async (id: string, restoring = false, quiet = false) => {
     const target = accountEntryOf(id);
-    const place = target && 'place' in target ? target : null;
     let title: string | null = null;
     try {
       const admission = getRecent(id);
@@ -330,18 +336,19 @@ function Workspace() {
         await enter(admission, { micOn: false, cameraOn: false });
       } else {
         setDestination(
-          place
-            ? { kind: 'account', target: place, title: admission.snapshot.title }
+          target
+            ? { kind: 'account', target, title: admission.snapshot.title }
             : { kind: 'recent', admission },
         );
         setPage('prejoin');
       }
       return true;
     } catch (e) {
-      // Пропуск встречи беседы отслужил (`403 TELEGRAM_ONLY`: вышел, связь пропала дольше окна) — через службу.
-      if (place && title !== null && e instanceof ApiError && e.status === 403) {
+      // Пропуск встречи из аккаунта отслужил (`403 TELEGRAM_ONLY`: встреча беседы или привязанная к беседе встреча
+      // полки; вышел, связь пропала дольше окна) — через службу.
+      if (target && title !== null && e instanceof ApiError && e.status === 403) {
         removeRecent(id);
-        setDestination({ kind: 'account', target: place, title });
+        setDestination({ kind: 'account', target, title });
         setPage('prejoin');
         return true;
       }
@@ -450,6 +457,8 @@ function Workspace() {
             rememberMeeting(admission);
             void recent(admission.roomId, true);
           }}
+          login={login.result}
+          onLoginShown={() => setLogin({ result: null, open: null })}
         />
       )}
       {page === 'prejoin' && (

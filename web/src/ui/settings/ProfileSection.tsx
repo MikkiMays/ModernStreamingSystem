@@ -9,6 +9,7 @@ import { Button } from '../kit';
 import { SettingGroup, SettingRow, useRowFlash } from './Row';
 import { rowDomId, rowText } from './sections';
 import { failureText } from '../../core/failure';
+import { ProfileAccountLine } from '../account/AccountPanel';
 
 type Change = (patch: Partial<Preferences>) => Promise<void>;
 
@@ -145,7 +146,8 @@ function ProfileCard({ preferences, change }: { preferences: Preferences; change
 }
 
 /**
- * «Профиль» устройства: учётных записей в Cord нет, имя и картинка живут здесь.
+ * «Профиль» устройства: учётной записи Cord нет, имя и картинка живут здесь. Под карточкой — вход через Telegram
+ * (шаг 6): «Войти через Telegram» или «Вы вошли как …» и «Выйти» (только на сайте; во встрече — без кнопки входа).
  *
  * Сверху — карточка (R140): крупный кружок, имя так, как его видят во встрече, и «Выбрать
  * картинку» рядом; ниже — поле имени обычной строкой. Поля те же, что и прежде, — переделан вид:
@@ -157,15 +159,18 @@ export function ProfileSection({
   preferences,
   change,
   avatar = true,
+  inMeeting = false,
 }: {
   preferences: Preferences;
   change: Change;
   avatar?: boolean;
+  inMeeting?: boolean;
 }) {
   const { t } = useTranslation();
   return (
     <SettingGroup title={t(($) => $.settings.profile.about)}>
       {avatar && <ProfileCard preferences={preferences} change={change} />}
+      {avatar && <ProfileAccountLine inMeeting={inMeeting} />}
       <SettingRow id="profile-name" stack>
         {(a11y) => (
           <input

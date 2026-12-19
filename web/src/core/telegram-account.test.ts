@@ -10,6 +10,9 @@ import {
   enteredByAccount,
   forgetAccountEntries,
   forgetAccountLocally,
+  hideLoginHint,
+  importAsked,
+  loginHintHidden,
   loginResultText,
   markAccountEntry,
   previewOn,
@@ -18,7 +21,9 @@ import {
   setLoginNavigation,
   setSignedHint,
   signedHint,
+  rememberImport,
   takeLoginResult,
+  takeLoginReturn,
   unmarkAccountEntry,
 } from './telegram-account';
 import { t } from '../i18n';
@@ -221,6 +226,21 @@ describe('итог входа в адресе главной', () => {
     expect(location.search).toBe('?x=1');
   });
 
+  it('раздел возврата (`open=accounts`) — только у своего `ok`: прочим итогам и подсунутой ссылке его нет (В-3)', () => {
+    localStorage.setItem('cord:tg-pending:v1', String(Date.now()));
+    history.replaceState(null, '', '/?tg=ok&open=accounts');
+    expect(takeLoginReturn()).toEqual({ result: 'ok', open: 'accounts' });
+    expect(location.search).toBe('');
+    history.replaceState(null, '', '/?tg=ok&open=accounts');
+    expect(takeLoginReturn()).toEqual({ result: null, open: null });
+    history.replaceState(null, '', '/?tg=failed&open=accounts');
+    expect(takeLoginReturn()).toEqual({ result: 'failed', open: null });
+    history.replaceState(null, '', '/?open=accounts');
+    expect(takeLoginReturn()).toEqual({ result: null, open: null });
+    // Чужой параметр без итога входа — не наш, адрес не трогаем.
+    expect(location.search).toBe('?open=accounts');
+  });
+
   it('tg-preview=1 ставит показ входа на устройстве, tg-preview=0 снимает', () => {
     history.replaceState(null, '', '/?tg-preview=1');
     expect(takeLoginResult()).toBeNull();
@@ -274,15 +294,27 @@ describe('вход во встречу из аккаунта — отметко�
     expect(getRecent('room-a')).toBeUndefined();
   });
 
-  it('выход на устройстве: отметки «здесь входили» и «вход начат» сняты, показ входа проверяющим остаётся', () => {
+  it('выход на устройстве: отметки «здесь входили» и «вход начат» сняты, отметки устройства остаются (В-4)', () => {
     setSignedHint(true);
     localStorage.setItem('cord:tg-pending:v1', String(Date.now()));
     localStorage.setItem('cord:tg-login-preview', '1');
+    rememberImport('kept');
+    hideLoginHint('signed');
     markAccountEntry('room-a', { place: 'pAAAA' });
     forgetAccountLocally();
     expect(signedHint()).toBe(false);
     expect(localStorage.getItem('cord:tg-pending:v1')).toBeNull();
-    expect(previewOn()).toBe(true);
     expect(accountEntryOf('room-a')).toBeNull();
+    // Показ входа, ответ о переносе полки и подсказка под «Недавними» — устройства, а не аккаунта.
+    expect(previewOn()).toBe(true);
+    expect(importAsked()).toBe(true);
+    expect(loginHintHidden()).toBe(true);
+  });
+
+  it('подсказку закрывают один раз: второй повод её не переписывает', () => {
+    expect(loginHintHidden()).toBe(false);
+    hideLoginHint('closed');
+    hideLoginHint('signed');
+    expect(localStorage.getItem('cord:tg-hint:v1')).toBe('closed');
   });
 });

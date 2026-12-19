@@ -1,11 +1,17 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError, publicApi } from '../api/client';
 import { cachedFavorites, favoriteApi, type Favorite } from '../core/favorites';
 import { Store } from '../core/store';
 import { savePreferences } from '../core/preferences';
-import { accountApi, setSignedHint, type AccountRoom } from '../core/telegram-account';
+import {
+  accountApi,
+  markAccountEntry,
+  setSignedHint,
+  unmarkAccountEntry,
+  type AccountRoom,
+} from '../core/telegram-account';
 import type { Meeting } from '../core/meeting';
 import { t } from '../i18n';
 import { unknownLink } from '../media/link-quality';
@@ -442,4 +448,85 @@ it('встреча уже в другом аккаунте Telegram — звез
   const reported = vi.mocked(meeting.media.report).mock.calls[0]![0] as ApiError;
   expect(reported.code).toBe('LINKED_ELSEWHERE');
   expect(reported.message).toBe('Эта встреча на этом устройстве уже связана с другим аккаунтом Telegram');
+});
+
+/*
+  I1 итоговой проверки волны А: снять звезду со встречи на полке аккаунта, в которую вкладка вошла из аккаунта, —
+  значит выйти из неё (ядро снимает связь и выводит сеанс). Сначала вопрос с последствием; без входа из аккаунта —
+  как прежде, сразу.
+*/
+it('I1: вошёл в эту встречу из аккаунта — снять звезду только после вопроса «Убрать встречу из аккаунта?»', async () => {
+  signIn();
+  vi.mocked(accountApi.home).mockResolvedValue({
+    me: { name: 'Ника', avatar: null },
+    live: [],
+    places: [],
+    friends: [],
+    shelf: [shelfRow],
+  });
+  markAccountEntry(roomId, { room: roomId });
+  const remove = vi.spyOn(accountApi, 'remove').mockResolvedValue(undefined);
+  show(fakeMeeting());
+  const star = await screen.findByRole('button', { name: 'Убрать комнату из избранного' });
+  await act(async () => star.click());
+  const dialog = await screen.findByRole('dialog', { name: 'Убрать встречу из аккаунта?' });
+  expect(dialog).toHaveTextContent('вы сразу из неё выйдете');
+  expect(remove).not.toHaveBeenCalled();
+  // Безопасный ответ — под фокусом.
+  await waitFor(() => expect(document.activeElement).toHaveTextContent('Оставить'));
+  fireEvent.click(screen.getByRole('button', { name: 'Оставить' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(remove).not.toHaveBeenCalled();
+  await act(async () => star.click());
+  fireEvent.click(
+    within(await screen.findByRole('dialog', { name: 'Убрать встречу из аккаунта?' })).getByRole('button', {
+      name: 'Убрать и выйти',
+    }),
+  );
+  await waitFor(() => expect(remove).toHaveBeenCalledWith(roomId));
+  unmarkAccountEntry(roomId);
+});
+
+it('I1: встреча на полке аккаунта, но вошёл не из аккаунта — звезда снимается сразу, без вопроса', async () => {
+  signIn();
+  vi.mocked(accountApi.home).mockResolvedValue({
+    me: { name: 'Ника', avatar: null },
+    live: [],
+    places: [],
+    friends: [],
+    shelf: [shelfRow],
+  });
+  const remove = vi.spyOn(accountApi, 'remove').mockResolvedValue(undefined);
+  show(fakeMeeting());
+  const star = await screen.findByRole('button', { name: 'Убрать комнату из избранного' });
+  await act(async () => star.click());
+  await waitFor(() => expect(remove).toHaveBeenCalledWith(roomId));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('I2: звезда вошедшего создателя — и в аккаунт, и в избранное устройства (путь ведущего после удаления данных)', async () => {
+  signIn();
+  const save = vi.spyOn(accountApi, 'save').mockResolvedValue({ ...shelfRow, owner: true });
+  const saveDevice = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined);
+  show(fakeMeeting({ participants: [{ id: 'self', status: 'CONNECTED', service: null, owner: true }] }));
+  await waitFor(() => expect(accountApi.home).toHaveBeenCalled());
+  await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ roomId }));
+  await waitFor(() => expect(saveDevice).toHaveBeenCalledOnce());
+});
+
+it('I2: полка устройства создателя полна — встреча всё равно в аккаунте, звезда не жалуется', async () => {
+  signIn();
+  vi.spyOn(accountApi, 'save').mockResolvedValue({ ...shelfRow, owner: true });
+  vi.spyOn(favoriteApi, 'save').mockRejectedValue(
+    new ApiError(409, 'FAVORITES_FULL', 'В избранном уже 10 комнат', { code: 'FAVORITES_FULL' }),
+  );
+  const meeting = fakeMeeting({
+    participants: [{ id: 'self', status: 'CONNECTED', service: null, owner: true }],
+  });
+  show(meeting);
+  await waitFor(() => expect(accountApi.home).toHaveBeenCalled());
+  await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
+  expect(await screen.findByRole('button', { name: 'Убрать комнату из избранного' })).toBeInTheDocument();
+  expect(meeting.media.report).not.toHaveBeenCalled();
 });

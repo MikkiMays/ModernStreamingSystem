@@ -22,6 +22,7 @@ const stubs = vi.hoisted(() => ({
     onJoin: (admission: unknown, choices: unknown) => Promise<void> | void;
   },
   lastView: null as null | { onReturn?: () => void },
+  lastHome: null as null | { login?: unknown; section?: string; onLoginShown?: () => void },
   meetings: [] as { admission: { roomId: string }; context: unknown; dispose: ReturnType<typeof vi.fn> }[],
 }));
 vi.mock('./api/client', async (original) => {
@@ -44,18 +45,43 @@ vi.mock('./core/session', async (original) => {
 });
 vi.mock('./ui/Home', async (original) => ({
   ...(await original<typeof import('./ui/Home')>()),
-  Home: ({ onJoin }: { onJoin: (destination: unknown) => void }) => (
-    <div>
-      главная
-      <button onClick={() => onJoin({ kind: 'account', target: { place: 'pAAAA' }, title: 'Семья' })}>
-        беседа из аккаунта
-      </button>
-      <button onClick={() => onJoin({ kind: 'account', target: { room: ROOM }, title: 'Планёрка' })}>
-        встреча из аккаунта
-      </button>
-    </div>
-  ),
+  Home: (props: {
+    onJoin: (destination: unknown) => void;
+    login?: unknown;
+    section?: string;
+    onLoginShown?: () => void;
+  }) => {
+    stubs.lastHome = props;
+    const { onJoin } = props;
+    return (
+      <div>
+        главная
+        <button onClick={() => onJoin({ kind: 'account', target: { place: 'pAAAA' }, title: 'Семья' })}>
+          беседа из аккаунта
+        </button>
+        <button onClick={() => onJoin({ kind: 'account', target: { room: ROOM }, title: 'Планёрка' })}>
+          встреча из аккаунта
+        </button>
+      </div>
+    );
+  },
 }));
+// «Подключиться» (сервер ещё не ответил): кнопка ставит сессию и зовёт `onConnected`, как настоящий экран.
+vi.mock('./ui/Connect', async () => {
+  const { session } = await import('./core/session');
+  return {
+    Connect: ({ onConnected }: { onConnected: () => void }) => (
+      <button
+        onClick={() => {
+          session.set({ token: 't', expiresAt: 4102444800, name: '', passwordRequired: false });
+          onConnected();
+        }}
+      >
+        подключиться
+      </button>
+    ),
+  };
+});
 vi.mock('./ui/Prejoin', () => ({
   Prejoin: (props: NonNullable<typeof stubs.lastPrejoin>) => {
     stubs.lastPrejoin = props;
@@ -117,6 +143,7 @@ beforeEach(() => {
   stubs.meetings.length = 0;
   stubs.lastPrejoin = null;
   stubs.lastView = null;
+  stubs.lastHome = null;
   stubs.capabilities.mockReset();
   stubs.capabilities.mockResolvedValue({});
   stubs.snapshot.mockReset();
@@ -213,20 +240,85 @@ it('«Выйти» в соседней вкладке, затем перезаг
   // Встреча идёт и после «Выйти» (решение 20) и снова пишет допуск вкладки (`Meeting.remember`).
   rememberMeeting(admission());
   cleanup();
-  // Перезагрузка: у страницы — только `sessionStorage` вкладки.
+  /*
+    Настоящая перезагрузка (правило 20, п. 6): модули страницы — заново, у новой страницы нет ничего из памяти прежней
+    (отметок `account-entries` в памяти модуля, кэша запросов), только `sessionStorage` вкладки и `localStorage`.
+    Без этого тест проходил и тогда, когда отметка «пропуск аккаунта» жила лишь в памяти страницы.
+  */
+  vi.resetModules();
+  const { default: Reloaded } = await import('./App');
   history.replaceState(null, '', `/room/${ROOM}`);
   stubs.snapshot.mockResolvedValue(admission().snapshot);
-  render(<App />);
+  render(<Reloaded />);
   await waitFor(() => expect(stubs.meetings).toHaveLength(2));
   expect(listRecent()).toEqual([]);
   expect(localStorage.getItem('cord:recent:v1') ?? '').not.toContain(`${ROOM}.secret`);
 });
 
-it('итог входа из адреса — одной фразой на главной, адрес чистый', async () => {
+it('M3: перезагрузка во встрече полки, вошедшей из аккаунта и привязанной к беседе, — назад через службу', async () => {
+  markAccountEntry(ROOM, { room: ROOM });
+  rememberMeeting(admission());
+  history.replaceState(null, '', `/room/${ROOM}`);
+  // Пропуск привязанной встречи без ручательства ядро не принимает.
+  stubs.snapshot.mockRejectedValue(
+    new ApiError(403, 'TELEGRAM_ONLY', 'Эта встреча открывается из беседы Telegram', {
+      code: 'TELEGRAM_ONLY',
+    }),
+  );
+  render(<App />);
+  await screen.findByText('предвход');
+  expect(stubs.lastPrejoin!.destination).toEqual({ kind: 'account', target: { room: ROOM }, title: 'Семья' });
+  expect(screen.queryByRole('alert')).toBeNull();
+  cleanup();
+  // Не сидит (вышел), пропуск жив — тоже через службу: она знает, какой дверью входить.
+  stubs.snapshot.mockReset();
+  stubs.snapshot.mockResolvedValue({ ...admission().snapshot, participants: [] });
+  rememberMeeting(admission());
+  history.replaceState(null, '', `/room/${ROOM}`);
+  render(<App />);
+  await waitFor(() =>
+    expect(stubs.lastPrejoin?.destination).toEqual({
+      kind: 'account',
+      target: { room: ROOM },
+      title: 'Семья',
+    }),
+  );
+});
+
+it('итог входа из адреса — главной, адрес чистый; строка ошибки им не занята', async () => {
   history.replaceState(null, '', '/?tg=expired');
   render(<App />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('Вход не завершён — начните ещё раз');
+  await screen.findByText('главная');
+  expect(stubs.lastHome!.login).toBe('expired');
   expect(location.pathname + location.search).toBe('/');
+  expect(screen.queryByRole('alert')).toBeNull();
+  // Сказано — забыть: вернувшись на главную, человек его не увидит снова.
+  act(() => stubs.lastHome!.onLoginShown!());
+  expect(stubs.lastHome!.login).toBeNull();
+});
+
+it('итог входа доживает до главной через «Подключиться» (правило 20, п. 5)', async () => {
+  const { session } = await import('./core/session');
+  session.set(null);
+  history.replaceState(null, '', '/?tg=failed');
+  render(<App />);
+  fireEvent.click(await screen.findByText('подключиться'));
+  await screen.findByText('главная');
+  expect(stubs.lastHome!.login).toBe('failed');
+});
+
+it('удачный вход из настроек (`&open=accounts`) открывает «Настройки → Аккаунты»; подсунутый — нет', async () => {
+  localStorage.setItem('cord:tg-pending:v1', String(Date.now()));
+  history.replaceState(null, '', '/?tg=ok&open=accounts');
+  render(<App />);
+  await screen.findByText('главная');
+  expect(stubs.lastHome).toMatchObject({ login: 'ok', section: 'accounts' });
+  cleanup();
+  // Вход здесь не начинали: `ok` в адресе — подсунутая ссылка, ни итога, ни раздела.
+  history.replaceState(null, '', '/?tg=ok&open=accounts');
+  render(<App />);
+  await screen.findByText('главная');
+  expect(stubs.lastHome).toMatchObject({ login: null, section: undefined });
 });
 
 it('«Выйти» в соседней вкладке — допуски встреч аккаунта этой вкладки стёрты, встречи устройства целы', async () => {

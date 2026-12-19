@@ -1,0 +1,247 @@
+/*
+  Вход через Telegram на сайте (шаг 6, выбор владельца В1). Облик — от нынешней главной и настроек: новых цветов
+  нет, цвет Telegram — только на залитой кнопке входа и на знаке у имени (`brands.ts`, `paint('telegram')` ставит
+  `--platform*`). Только токены `styles/tokens.css`.
+*/
+
+/* ---------- кнопка «Войти через Telegram» ----------
+   Заливка — тёмный вариант знака (`--brand-telegram-fill`): под белой подписью обычного размера знак Telegram даёт
+   3,8:1, а нужно 4,5 (`scripts/check-contrast.mjs`). Одна в обеих темах, как кнопки самого Telegram. */
+.ui-button.account-telegram {
+  --button-bg: var(--brand-telegram-fill);
+  --button-text: var(--platform-ink, var(--brand-telegram-ink));
+  --button-hover: var(--brand-telegram-fill-hover);
+  --button-active: var(--brand-telegram-fill-hover);
+}
+/* Страница уходит к Telegram: кнопка занята, но не «выключена» — цвет и подпись «Открываем Telegram…» остаются. */
+.ui-button.account-telegram[aria-busy='true'] {
+  opacity: 1;
+  cursor: progress;
+}
+.ui-button.account-telegram .account-telegram__spin {
+  position: static;
+}
+
+/* ---------- строка аккаунта в панели главной ---------- */
+/* Подвал панели — сетка: без нуля строка растянулась бы под длинное имя шире панели, а не резала бы его. */
+.account-row {
+  min-width: 0;
+}
+/* Самолётик тихой строки — цветом текста марки (4,5:1 на панели обеих тем), а не приглушённым, как у соседних. */
+.home-nav__link > svg.account-row__plane {
+  color: var(--platform-text);
+}
+.account-row[aria-busy='true'] {
+  cursor: progress;
+}
+.account-row[data-checking] {
+  cursor: default;
+}
+.account-row[data-checking]:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
+/* Вошёл: лицо 24 px в ряд значков 20 px — по оси, не выше строки. */
+.account-row__face {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+}
+.account-row__face > .avatar {
+  width: var(--icon-lg);
+  min-width: var(--icon-lg);
+  height: var(--icon-lg);
+  font-size: var(--text-xs);
+}
+.account-row__face--blank {
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+}
+.account-row__name {
+  color: var(--text);
+}
+/* Знак Telegram у имени — тот же самолётик, мельче; один на строку. */
+.account-row__mark {
+  flex: none;
+  color: var(--platform-text);
+}
+.home-nav__link > svg.account-row__mark {
+  color: var(--platform-text);
+}
+.account-row__chevron {
+  margin-left: auto;
+}
+.home-nav__link[data-popup-open].account-row {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+/* Свёрнутая панель: только знак — лицо видно (правило набора прячет подписи-`span`), шеврона и знака у имени нет. */
+.home-shell[data-nav='collapsed'] .home-nav__link.account-row > span.account-row__face {
+  position: static;
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+  overflow: visible;
+  clip-path: none;
+}
+.home-shell[data-nav='collapsed'] .account-row > :is(.account-row__chevron, .account-row__mark) {
+  display: none;
+}
+/* Меню строки — над ней и не уже неё. */
+.ui-menu.account-menu {
+  min-width: max(220px, var(--anchor-width, 0px));
+}
+.account-menu__note {
+  max-width: 280px;
+  padding: var(--space-2) var(--space-3);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+
+/* ---------- подсказка под «Недавними» ----------
+   Та же карточка, что «Недавние» и «Встреча в соседней вкладке»: поверхность с тенью вместо рамки, ширина входа. */
+.account-hint {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  width: min(100%, 1040px);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border-radius: var(--radius-4);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+  animation: home-entry-in var(--motion-slow) var(--ease-emphasized) both;
+}
+.account-hint__plate {
+  display: grid;
+  place-items: center;
+  width: var(--control-lg);
+  height: var(--control-lg);
+  border-radius: var(--radius-3);
+  background: var(--platform);
+  box-shadow: var(--brand-plate-edge);
+  color: var(--platform-ink);
+}
+.account-hint__text {
+  display: grid;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.account-hint__title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+}
+.account-hint__body {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.account-hint__close {
+  color: var(--text-secondary);
+}
+.account-hint__error {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+/* Узко: кнопка входа — своей строкой во всю ширину под текстом, крестик остаётся справа у заголовка. */
+@media (max-width: 600px) {
+  .account-hint {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  .account-hint__close {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .account-hint__go {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+  }
+  .account-hint__error {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---------- «Настройки → Аккаунты → Telegram» и строка «Профиля» ---------- */
+.account-setting__face {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-lg);
+  height: var(--control-lg);
+}
+.account-setting__face > .avatar {
+  width: var(--control-lg);
+  min-width: var(--control-lg);
+  height: var(--control-lg);
+  font-size: var(--text-base);
+}
+.account-setting__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+/* Длинное имя в узком разделе — двумя строками, а не «Констан…»: места по высоте у строки настроек хватает. */
+.account-setting__text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* Знак Telegram у имени — не сжимается вместе с ним. */
+.account-setting__name > svg {
+  flex: none;
+  color: var(--platform-text);
+}
+/* Панель вошедшего — подложкой под строкой, как форма входа Яндекс Музыки; на тёмной карточке настроек — ступенью
+   светлее (`--settings-card-control`), иначе подложка сливалась с карточкой. */
+.account-panel {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-3);
+  background: var(--settings-card-control, var(--surface-2));
+}
+.account-panel__foot {
+  display: flex;
+  padding-top: var(--space-2);
+  box-shadow: inset 0 var(--hairline) 0 var(--line);
+}
+.account-panel__erase {
+  --button-text: var(--danger);
+  margin-inline-start: calc(var(--space-3) * -1);
+}
+/* Узкий раздел: действие — своей строкой под подписью, кнопка входа — во всю ширину. */
+@container (max-width: 520px) {
+  .setting-row[data-stack] .account-telegram {
+    width: 100%;
+  }
+  .setting-row[data-stack].account-setting > .setting-row__control:empty {
+    display: none;
+  }
+}
+
+/* ---------- диалоги: перенос полки, «Убрать из аккаунта», удаление данных ---------- */
+.account-dialog__note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.account-dialog__error {
+  flex-basis: 100%;
+  justify-content: flex-end;
+}

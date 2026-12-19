@@ -111,6 +111,7 @@
   --palette-brand-telegram: #1b8ad0;
   --palette-brand-telegram-on-light: #0f7bb3;
   --palette-brand-telegram-on-dark: #6cc7f6;
+  --palette-brand-telegram-deep: #0c6a9b;
   --palette-brand-cinema: #0f97ab;
   --palette-brand-cinema-on-light: #0e7a8a;
   --palette-brand-cinema-on-dark: #4fd0e2;
@@ -354,6 +355,13 @@
   --brand-link-ink: var(--palette-white);
   --brand-telegram: var(--palette-brand-telegram);
   --brand-telegram-ink: var(--palette-white);
+  /*
+    Кнопка «Войти через Telegram» (шаг 6): белая подпись обычного размера на знаке Telegram (#1b8ad0) — 3,8:1, ниже
+    AA. Заливка кнопки — тёмный вариант знака, одинаковый в обеих темах, как кнопки самого Telegram (4,7:1 и 5,9:1 под
+    указателем; `scripts/check-contrast.mjs`).
+  */
+  --brand-telegram-fill: var(--palette-brand-telegram-on-light);
+  --brand-telegram-fill-hover: var(--palette-brand-telegram-deep);
   --brand-cinema: var(--palette-brand-cinema);
   --brand-cinema-ink: var(--palette-white);
   --brand-music: var(--palette-brand-music);

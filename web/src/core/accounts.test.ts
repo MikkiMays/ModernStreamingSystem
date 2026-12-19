@@ -17,17 +17,18 @@ it('describes the Yandex Music token under the same key and limits it had in «�
   expect(new URL(account.tokenPage!).hostname).toBe('oauth.yandex.ru');
 });
 
-it('держит Telegram в списке со значком «Скоро», пока E09 не включил привязку', () => {
+it('Telegram в списке — вход, а не токен (шаг 6): облик и «Скоро» решает строка «Аккаунтов» по клиенту и службе', () => {
   expect(ACCOUNTS.map((entry) => entry.id)).toEqual(['yandex-music', 'telegram']);
-  expect(ACCOUNTS.find((entry) => entry.id === 'telegram')?.soon).toBe(true);
+  expect(ACCOUNTS.find((entry) => entry.id === 'telegram')).toEqual({ id: 'telegram', login: true });
 });
 
 it('points every connectable service at a real, string-valued Preferences key', () => {
   const preferences = readPreferences();
-  for (const account of ACCOUNTS) if (!account.soon) expect(typeof preferences[account.key]).toBe('string');
+  for (const account of ACCOUNTS)
+    if (!('login' in account)) expect(typeof preferences[account.key]).toBe('string');
 });
 
-it('считает сервис подключённым, пока сохранён непустой токен; «Скоро» не подключён никогда', () => {
+it('считает сервис подключённым, пока сохранён непустой токен; вход через Telegram токеном не бывает', () => {
   const [yandex, telegram] = ACCOUNTS;
   const preferences = readPreferences();
   expect(connected(yandex!, preferences)).toBe(false);

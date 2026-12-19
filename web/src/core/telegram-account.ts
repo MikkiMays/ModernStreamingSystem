@@ -25,6 +25,9 @@ export { accountEntryOf, enteredByAccount, markAccountEntry, unmarkAccountEntry 
  * решение 19), «вход начат здесь» (`cord:tg-pending:v1`, 10 минут; без неё `?tg=ok` в адресе отметку не ставит —
  * Ruling 5 сверки), показ входа проверяющим (`cord:tg-login-preview`, решение 22) и входы во встречи из аккаунта
  * этой вкладки (`core/account-entries.ts`). Встречи и полка аккаунта в `localStorage` не кэшируются.
+ *
+ * Отметки самого устройства, а не аккаунта (В-4 сверки), — «Выйти» их не трогает: показ входа, ответ на вопрос о
+ * переносе полки (`cord:tg-import:v1`) и подсказка под «Недавними» (`cord:tg-hint:v1`, закрыта или здесь входили).
  */
 
 /** Профиль вошедшего — тот же, что у Mini App (`GET web/me` — прежний `app/me`). */
@@ -95,6 +98,10 @@ const TELEGRAM_LOGIN = { origin: 'https://oauth.telegram.org', path: '/auth' };
 const SIGNED_KEY = 'cord:tg-signed:v1';
 const PREVIEW_KEY = 'cord:tg-login-preview';
 const PENDING_KEY = 'cord:tg-pending:v1';
+/** Ответ на вопрос о переносе полки устройства — отметка устройства: «Выйти» её не стирает (В-4 сверки). */
+const IMPORT_KEY = 'cord:tg-import:v1';
+/** Подсказка «Войти через Telegram» под «Недавними» закрыта или здесь уже входили — отметка устройства. */
+const HINT_KEY = 'cord:tg-hint:v1';
 /** Сколько живёт отметка «вход начат здесь» — столько же, сколько попытка входа у службы (cookie якоря). */
 const PENDING_MS = 10 * 60_000;
 /** Смена отметки «здесь входили» в этой вкладке (соседние узнают о ней событием `storage`). */
@@ -259,16 +266,30 @@ function pendingFresh(): boolean {
  * cookie жила бы 30 суток без «Выйти» на экране, а следующий человек входил бы этим аккаунтом.
  */
 export function takeLoginResult(): LoginResult | null {
+  return takeLoginReturn().result;
+}
+
+/** Возврат от Telegram: итог и раздел, где вход начинали (`open=accounts` — «Настройки → Аккаунты»). */
+export interface LoginReturn {
+  result: LoginResult | null;
+  /** Открыть раздел настроек — только после своего удачного входа (`ok`), начатого в настройках. */
+  open: 'accounts' | null;
+}
+
+/** {@link takeLoginResult} вместе с разделом возврата (В-3 сверки): `open` служба ставит только после `ok` из настроек. */
+export function takeLoginReturn(): LoginReturn {
   const url = new URL(location.href);
   const params = url.searchParams;
   const tg = params.get('tg');
   const preview = params.get('tg-preview');
-  if (tg === null && preview === null) return null;
+  if (tg === null && preview === null) return { result: null, open: null };
   if (preview === '1') store(localStorage, PREVIEW_KEY, '1');
   else if (preview === '0') store(localStorage, PREVIEW_KEY, null);
   params.delete('tg-preview');
   let result: LoginResult | null = null;
+  let open: LoginReturn['open'] = null;
   if (tg !== null) {
+    const section = params.get('open');
     params.delete('tg');
     params.delete('open');
     const started = pendingFresh();
@@ -276,10 +297,30 @@ export function takeLoginResult(): LoginResult | null {
     if (known === 'ok') store(localStorage, PENDING_KEY, null);
     if (known === 'ok' && started) setSignedHint(true);
     result = known === 'ok' && !started ? null : known;
+    if (result === 'ok' && section === 'accounts') open = 'accounts';
   }
   const query = params.toString();
   history.replaceState(history.state, '', `${url.pathname}${query ? `?${query}` : ''}${url.hash}`);
-  return result;
+  return { result, open };
+}
+
+/** Чем кончился вопрос о переносе полки: добавили, оставили только здесь или переносить было нечего. */
+export type ImportAnswer = 'added' | 'kept' | 'empty';
+
+/** Вопрос о переносе полки устройства здесь уже был (один раз на устройство, после первого входа). */
+export function importAsked(): boolean {
+  return stored(localStorage, IMPORT_KEY) !== null;
+}
+export function rememberImport(answer: ImportAnswer) {
+  store(localStorage, IMPORT_KEY, answer);
+}
+
+/** Подсказку «Войти через Telegram» под «Недавними» закрыли — или на устройстве уже входили. */
+export function loginHintHidden(): boolean {
+  return stored(localStorage, HINT_KEY) !== null;
+}
+export function hideLoginHint(why: 'closed' | 'signed') {
+  if (!loginHintHidden()) store(localStorage, HINT_KEY, why);
 }
 
 /** Итог входа одной фразой для главной; `ok` и `null` — сказать нечего. */
@@ -308,8 +349,9 @@ export function forgetAccountEntries() {
 }
 
 /**
- * Всё, что аккаунт оставил на устройстве, кроме отметок самого устройства (показ входа, ответ о переносе полки):
- * «здесь входили», «вход начат» и входы вкладки во встречи вместе с допусками. Кэш запросов чистит вызывающий.
+ * Всё, что аккаунт оставил на устройстве, кроме отметок самого устройства (показ входа, ответ о переносе полки,
+ * подсказка под «Недавними»): «здесь входили», «вход начат» и входы вкладки во встречи вместе с допусками. Кэш
+ * запросов чистит вызывающий.
  */
 export function forgetAccountLocally() {
   setSignedHint(false);

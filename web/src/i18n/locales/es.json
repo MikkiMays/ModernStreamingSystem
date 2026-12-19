@@ -200,7 +200,7 @@
       "account-telegram": {
         "label": "Telegram",
         "hint": "",
-        "keywords": "telegram bot"
+        "keywords": "telegram bot iniciar sesión cuenta"
       },
       "server-current": {
         "label": "Servidor",
@@ -1411,6 +1411,44 @@
       "expired": "El inicio de sesión no se completó. Empieza de nuevo",
       "failed": "No se pudo iniciar sesión con Telegram. Inténtalo de nuevo",
       "closed": "El inicio de sesión con Telegram aún no está abierto a todos"
+    },
+    "signIn": "Iniciar sesión con Telegram",
+    "opening": "Abriendo Telegram…",
+    "signedAs": "Sesión iniciada como {{name}}",
+    "signOut": "Cerrar sesión",
+    "signedOut": "Has cerrado sesión. Las reuniones de este dispositivo siguen aquí",
+    "menu": "Cuenta de Telegram: {{name}}",
+    "settings": "Cuenta",
+    "paused": "Tu cuenta de Telegram no está disponible ahora. Aun así puedes cerrar sesión",
+    "panel": {
+      "pitch": "Reuniones y chats en todos tus dispositivos",
+      "signedIn": "Sesión iniciada con Telegram",
+      "fromHome": "Puedes iniciar sesión desde Inicio, fuera de una reunión"
+    },
+    "erase": {
+      "body": "Cord olvidará tu nombre, tu foto, tus amigos, tus chats y las reuniones de tu cuenta, y cerrará tu sesión de Telegram en todos los dispositivos. Si estás en una reunión de tu cuenta, saldrás de ella. Los favoritos de este dispositivo se quedan. No podrás recuperar los datos.",
+      "done": "Datos eliminados. Los favoritos de este dispositivo siguen aquí"
+    },
+    "hint": {
+      "title": "Reuniones y chats en todos tus dispositivos",
+      "body": "Inicia sesión con Telegram y tendrás tus reuniones guardadas y tus chats a mano en cualquier navegador.",
+      "close": "Ocultar consejo"
+    },
+    "import": {
+      "title": "Favoritos de este dispositivo",
+      "question_one": "En este dispositivo hay {{count}} reunión en Favoritos. ¿Añadirla a tu cuenta?",
+      "question_many": "En este dispositivo hay {{count}} reuniones en Favoritos. ¿Añadirlas a tu cuenta?",
+      "question_other": "En este dispositivo hay {{count}} reuniones en Favoritos. ¿Añadirlas a tu cuenta?",
+      "note": "Serán tuyas también en otros dispositivos donde inicies sesión con Telegram. Aquí se quedan en cualquier caso.",
+      "add": "Añadir",
+      "keep": "Dejar solo aquí",
+      "added": "Añadidas: {{count}}"
+    },
+    "remove": {
+      "title": "¿Quitar la reunión de tu cuenta?",
+      "body": "Entraste en esta reunión desde tu cuenta de Telegram: si la quitas, saldrás de la reunión enseguida.",
+      "keep": "Dejar",
+      "confirm": "Quitar y salir"
     }
   },
   "media": {

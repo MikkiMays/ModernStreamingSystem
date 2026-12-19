@@ -171,6 +171,9 @@ describe('кто вошёл', () => {
     cacheFavorites([favorite(DEVICE_ROOM)]);
     recordVisit(admission(DEVICE_ROOM));
     localStorage.setItem('cord:tg-login-preview', '1');
+    // Отметки устройства (В-4): ответ о переносе полки и закрытая подсказка «Выйти» не снимает.
+    localStorage.setItem('cord:tg-import:v1', 'kept');
+    localStorage.setItem('cord:tg-hint:v1', 'signed');
     setSignedHint(true);
     vi.mocked(accountApi.home).mockResolvedValue(home([row(ROOM)]));
     // Зашёл во встречу из аккаунта: допуск вкладки есть, в «Недавних» устройства её нет.
@@ -219,6 +222,22 @@ describe('кто вошёл', () => {
       window.dispatchEvent(new StorageEvent('storage', { key: 'cord:tg-signed:v1', newValue: null }));
     });
     expect(result.current.status).toBe('out');
+  });
+});
+
+describe('вход приостановлен (M9)', () => {
+  it('отметка есть, а «кто вошёл» отвечает 503 TG_OFF — «приостановлен», а не «не вошёл»: «Выйти» остаётся', async () => {
+    setSignedHint(true);
+    vi.mocked(accountApi.me).mockRejectedValue(
+      new ApiError(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен', { code: 'TG_OFF' }),
+    );
+    const { result } = renderHook(useTelegramAccount, { wrapper });
+    await waitFor(() => expect(result.current.status).toBe('paused'), { timeout: 3000 });
+    expect(signedHint()).toBe(true);
+    await act(() => result.current.signOut());
+    expect(accountApi.logout).toHaveBeenCalledOnce();
+    expect(result.current.status).toBe('out');
+    expect(signedHint()).toBe(false);
   });
 });
 

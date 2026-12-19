@@ -200,7 +200,7 @@
       "account-telegram": {
         "label": "Telegram",
         "hint": "",
-        "keywords": "telegram bot"
+        "keywords": "telegram bot sign in account"
       },
       "server-current": {
         "label": "Server",
@@ -1398,6 +1398,43 @@
       "expired": "Sign-in wasn't finished — start again",
       "failed": "Couldn't sign in with Telegram. Try again",
       "closed": "Signing in with Telegram isn't open to everyone yet"
+    },
+    "signIn": "Sign in with Telegram",
+    "opening": "Opening Telegram…",
+    "signedAs": "Signed in as {{name}}",
+    "signOut": "Sign out",
+    "signedOut": "You've signed out. This device's meetings stay here",
+    "menu": "Telegram account: {{name}}",
+    "settings": "Account",
+    "paused": "Your Telegram account is unavailable right now. You can still sign out",
+    "panel": {
+      "pitch": "Meetings and chats on all your devices",
+      "signedIn": "Signed in with Telegram",
+      "fromHome": "You can sign in from Home when you're not in a meeting"
+    },
+    "erase": {
+      "body": "Cord will forget your name, photo, friends, chats and account meetings, and sign you out of Telegram on all devices. If you're in a meeting from your account, you'll leave it. This device's Favorites stay. Your data can't be restored.",
+      "done": "Data deleted. This device's Favorites stay here"
+    },
+    "hint": {
+      "title": "Meetings and chats on all your devices",
+      "body": "Sign in with Telegram to keep saved meetings and chats at hand in any browser.",
+      "close": "Hide tip"
+    },
+    "import": {
+      "title": "Favorites on this device",
+      "question_one": "There's {{count}} meeting in Favorites on this device. Add it to your account?",
+      "question_other": "There are {{count}} meetings in Favorites on this device. Add them to your account?",
+      "note": "They'll be yours on other devices where you sign in with Telegram too. They'll stay here either way.",
+      "add": "Add",
+      "keep": "Keep only here",
+      "added": "Added: {{count}}"
+    },
+    "remove": {
+      "title": "Remove the meeting from your account?",
+      "body": "You joined this meeting from your Telegram account — if you remove it, you'll leave the meeting right away.",
+      "keep": "Keep",
+      "confirm": "Remove and leave"
     }
   },
   "media": {

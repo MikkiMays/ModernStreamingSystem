@@ -200,7 +200,7 @@
       "account-telegram": {
         "label": "Telegram",
         "hint": "",
-        "keywords": "telegram 机器人"
+        "keywords": "telegram 机器人 登录 账号"
       },
       "server-current": {
         "label": "服务器",
@@ -1385,6 +1385,42 @@
       "expired": "登录未完成，请重新开始",
       "failed": "无法通过 Telegram 登录。请重试",
       "closed": "通过 Telegram 登录尚未向所有人开放"
+    },
+    "signIn": "通过 Telegram 登录",
+    "opening": "正在打开 Telegram…",
+    "signedAs": "已登录：{{name}}",
+    "signOut": "退出登录",
+    "signedOut": "你已退出登录。此设备上的会议仍保留在这里",
+    "menu": "Telegram 账号：{{name}}",
+    "settings": "账号",
+    "paused": "你的 Telegram 账号暂时不可用。你仍可以退出登录",
+    "panel": {
+      "pitch": "在你所有设备上使用会议和群聊",
+      "signedIn": "已通过 Telegram 登录",
+      "fromHome": "不在会议中时，可在首页登录"
+    },
+    "erase": {
+      "body": "Cord 将忘记你的名字、照片、好友、群聊和账号中的会议，并在所有设备上退出 Telegram 登录。如果你正在账号中的某个会议里，你将离开该会议。此设备的收藏会保留。数据删除后无法恢复。",
+      "done": "数据已删除。此设备的收藏仍保留在这里"
+    },
+    "hint": {
+      "title": "在你所有设备上使用会议和群聊",
+      "body": "通过 Telegram 登录，在任何浏览器中都能随时找到已保存的会议和群聊。",
+      "close": "隐藏提示"
+    },
+    "import": {
+      "title": "此设备的收藏",
+      "question_other": "此设备的收藏中有 {{count}} 个会议。要添加到你的账号吗？",
+      "note": "在你用 Telegram 登录的其他设备上，它们也会归你所有。无论如何，它们都会保留在这里。",
+      "add": "添加",
+      "keep": "仅保留在这里",
+      "added": "已添加：{{count}}"
+    },
+    "remove": {
+      "title": "要从账号中移除此会议吗？",
+      "body": "你是从 Telegram 账号进入此会议的——移除后，你会立即离开会议。",
+      "keep": "保留",
+      "confirm": "移除并离开"
     }
   },
   "media": {

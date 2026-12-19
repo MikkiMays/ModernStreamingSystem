@@ -15,6 +15,7 @@ import { Logo } from './brand/Logo';
 import { Ping } from './Ping';
 import { useStore } from './primitives';
 import { useSaved } from './useTelegramAccount';
+import { RemoveFromAccountDialog, removingEjects } from './account/RemoveFromAccount';
 import './meeting-header.css';
 
 export interface HeaderStatus {
@@ -198,7 +199,12 @@ export function MeetingHeader({
           </div>
         )}
         {starred && (
-          <FavoriteStar meeting={meeting} bound={bound} waiting={!self || self.status === 'WAITING'} />
+          <FavoriteStar
+            meeting={meeting}
+            bound={bound}
+            owner={self?.owner === true}
+            waiting={!self || self.status === 'WAITING'}
+          />
         )}
         {sheet && (
           <IconButton label={t(($) => $.telegram.sheet.title)} onClick={() => place.open()}>
@@ -221,45 +227,72 @@ export function MeetingHeader({
 /**
  * Звезда избранного. Отдельно от шапки: избранное спрашивается (и профиль устройства заводится) только там, где
  * звезда есть, — у встречи беседы Telegram её нет. Вошедшему через Telegram — звезда обеих полок (`useSaved`).
+ *
+ * Снять звезду со встречи на полке аккаунта, в которую эта вкладка вошла из аккаунта, — значит выйти из неё (I1
+ * итоговой проверки волны А): сначала вопрос с последствием. Звезда вошедшего создателя пишет и избранное устройства
+ * (`owner`, I2): по нему создатель вернётся ведущим и после «Удалить мои данные».
  */
-function FavoriteStar({ meeting, bound, waiting }: { meeting: Meeting; bound: boolean; waiting: boolean }) {
+function FavoriteStar({
+  meeting,
+  bound,
+  owner,
+  waiting,
+}: {
+  meeting: Meeting;
+  bound: boolean;
+  owner: boolean;
+  waiting: boolean;
+}) {
   const { t } = useTranslation();
-  const star = useSaved(meeting.admission.roomId, bound);
+  const roomId = meeting.admission.roomId;
+  const star = useSaved(roomId, bound);
   const isFavorite = star.saved;
   // Предел избранного (П3): звезда «добавить» на десятой комнате неактивна и говорит почему —
   // теми же словами, что и отказ ядра, если до него всё же дойдёт. Вошедшего он не запирает (шаг 6).
   const { full, limit } = star;
   const [saving, setSaving] = useState(false);
+  const [asking, setAsking] = useState(false);
   const toggleFavorite = async () => {
     setSaving(true);
     try {
-      await star.toggle(meeting.admission);
+      await star.toggle(meeting.admission, owner);
     } catch (error) {
       meeting.media.report(error);
     } finally {
       setSaving(false);
+      setAsking(false);
     }
   };
   // На пределе кнопка не `disabled`, а `aria-disabled`: выключенная теряет фокус и подсказку, а здесь подсказка
   // и есть ответ на вопрос «почему не добавляется».
   return (
-    <IconButton
-      label={
-        full
-          ? t(($) => $.meeting.header.full, { count: limit })
-          : isFavorite
-            ? t(($) => $.meeting.header.unsave)
-            : t(($) => $.meeting.header.save)
-      }
-      pressed={isFavorite}
-      className="meeting-header__favorite"
-      aria-disabled={full || undefined}
-      disabled={saving || waiting}
-      onClick={() => {
-        if (!full) void toggleFavorite();
-      }}
-    >
-      <Star size={20} fill={isFavorite ? 'currentColor' : 'none'} />
-    </IconButton>
+    <>
+      <IconButton
+        label={
+          full
+            ? t(($) => $.meeting.header.full, { count: limit })
+            : isFavorite
+              ? t(($) => $.meeting.header.unsave)
+              : t(($) => $.meeting.header.save)
+        }
+        pressed={isFavorite}
+        className="meeting-header__favorite"
+        aria-disabled={full || undefined}
+        disabled={saving || waiting}
+        onClick={() => {
+          if (full) return;
+          if (isFavorite && star.onAccount && removingEjects(roomId)) setAsking(true);
+          else void toggleFavorite();
+        }}
+      >
+        <Star size={20} fill={isFavorite ? 'currentColor' : 'none'} />
+      </IconButton>
+      <RemoveFromAccountDialog
+        open={asking}
+        onOpenChange={setAsking}
+        busy={saving}
+        onConfirm={() => void toggleFavorite()}
+      />
+    </>
   );
 }

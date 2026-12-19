@@ -284,7 +284,9 @@ export function SettingsWindow({
       case 'sounds':
         return <SoundsSection preferences={preferences} change={change} />;
       case 'profile':
-        return <ProfileSection preferences={preferences} change={change} avatar={avatar} />;
+        return (
+          <ProfileSection preferences={preferences} change={change} avatar={avatar} inMeeting={!!meeting} />
+        );
       case 'appearance':
         return (
           <AppearanceSection
@@ -311,7 +313,7 @@ export function SettingsWindow({
       case 'overlay':
         return <OverlaySection preferences={preferences} change={change} />;
       case 'accounts':
-        return <AccountsSection preferences={preferences} change={change} />;
+        return <AccountsSection preferences={preferences} change={change} inMeeting={!!meeting} />;
       case 'server':
         return (
           <ServerSection

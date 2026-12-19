@@ -1,9 +1,26 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderUi, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readPreferences, savePreferences } from '../core/preferences';
 import { appVersion } from '../core/version';
 import { applyLanguage } from '../i18n';
+import { ToastProvider } from './kit';
 import { Settings } from './Settings';
+
+/**
+ * Окно настроек живёт в приложении — под кэшем запросов и тостами главной (вход через Telegram в «Профиле» и
+ * «Аккаунтах», шаг 6, спрашивает каталог службы и говорит тостом «Вы вышли»).
+ */
+function render(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ToastProvider>{children}</ToastProvider>
+    </QueryClientProvider>
+  );
+  return renderUi(ui, { wrapper });
+}
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
@@ -436,7 +453,10 @@ describe('«Аккаунты» (T33, R39)', () => {
   it('Подключить → по QR-коду сразу: код, шаги и страница входа; токеном — вторая вкладка', async () => {
     device();
     render(<Settings open section="accounts" onOpenChange={vi.fn()} />);
-    expect(screen.getByText('Telegram').closest('.setting-row')).toHaveTextContent('Скоро');
+    // Каталог службы не открыл вход (`login` нет) — «Скоро», когда он ответил, а не до ответа.
+    await waitFor(() =>
+      expect(screen.getByText('Telegram').closest('.setting-row')).toHaveTextContent('Скоро'),
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Подключить: Яндекс Музыка' }));
     expect(screen.getByRole('tab', { name: 'По QR-коду' })).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByText('ABCD-1234')).toBeInTheDocument();

@@ -18,9 +18,20 @@
 // по приглашению и снимает то же подменю и плитку телефона (стало). Поддельная камера Chromium зума не
 // умеет — для «стало» `getCapabilities` дополняется диапазоном зума 1…4, как у камеры телефона.
 // Код встречи и ссылки — под маской.
+//
+// Сцена account — вход через Telegram (шаг 6, задача 10, выбор владельца В1; Ruling 18 сверки): на собранном вебе без
+// продукта и без Telegram, ядро и служба — подменой (`scripts/account-fakes.mjs`). Строка аккаунта в панели (не
+// вошёл; вошёл и её меню; вход приостановлен; длинное имя; свёрнутая панель), подсказка под «Недавними» (и занятая
+// кнопка «Открываем Telegram…»), итог `?tg=ok` — тост и вопрос о переносе полки. Языки — `--langs` (ru, de: самые
+// длинные подписи).
+//
+//   npm run build && npx vite preview --port 4317 &
+//   node scripts/home-shots.mjs --base http://127.0.0.1:4317 --scenes account --langs ru,de \
+//     --widths 320,390,768,1280,1920 --out ../backlog/screens/telegram-6
 import { chromium } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DEVICE_SHELF, fake, LONG_ME, ME, prepare } from './account-fakes.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, value, index, all) => {
@@ -38,6 +49,9 @@ const tag = args.tag ?? 'after';
 const widths = (args.widths ?? '1440,390').split(',').map(Number);
 const themes = (args.themes ?? 'light,dark').split(',');
 const scenes = (args.scenes ?? 'home,desktop,low,rows,menu').split(',');
+const langs = (args.langs ?? 'ru').split(',');
+/** Язык браузера — язык интерфейса (выбора в настройках у кадров нет). */
+const LOCALES = { ru: 'ru-RU', de: 'de-DE', en: 'en-US' };
 const height = (width) => (width < 768 ? 844 : 900);
 mkdirSync(out, { recursive: true });
 
@@ -194,6 +208,116 @@ async function nav(page) {
   return list;
 }
 
+/** Страница сцены входа: контекст с языком, подмена ядра и службы, главная собранного веба. */
+async function accountPage(lang, width, scene, url = base) {
+  const phone = width < 768;
+  const context = await browser.newContext({
+    viewport: { width, height: height(width) },
+    deviceScaleFactor: phone ? 2 : 1,
+    locale: LOCALES[lang] ?? lang,
+    ...(phone ? { isMobile: true, hasTouch: true } : {}),
+  });
+  await prepare(context, scene);
+  const page = await context.newPage();
+  const missed = [];
+  await fake(page, scene, missed);
+  await page.goto(url, { waitUntil: 'commit', timeout: 60_000 });
+  await page.locator('.home-shell').waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(900);
+  page.missed = missed;
+  return page;
+}
+/** Строка аккаунта: на широком — в панели, на узком — в выдвижной панели под бургером. */
+async function accountRow(page) {
+  if (page.viewportSize().width < 960) {
+    await page.locator('.home-bar [data-tour="menu"]').click();
+    await page.locator('.home-drawer').waitFor();
+    await page.waitForTimeout(500);
+    return page.locator('.home-drawer .account-row:not([data-checking])');
+  }
+  // Пока служба отвечает (сбой повторяется через секунду), строка — заглушка «проверяем»; ждём настоящую.
+  return page.locator('.home-nav .account-row:not([data-checking])');
+}
+async function done(page) {
+  if (page.missed.length) console.log('  без ответа:', [...new Set(page.missed)].join(', '));
+  await page.context().close();
+}
+
+async function accountScenes(lang, width) {
+  const wide = width >= 960;
+  const at = (name) => `${name}-${lang}`;
+  // Не вошёл, вход открыт: главная с подсказкой под «Недавними» и строка «Войти через Telegram».
+  let page = await accountPage(lang, width, { login: true, me: null });
+  await page.locator('.account-hint').waitFor();
+  await shoot(page, at('tg6-home-out'));
+  if (!wide) {
+    await (await accountRow(page)).waitFor();
+    await shoot(page, at('tg6-drawer-out'));
+  }
+  await done(page);
+
+  // Вошёл: имя в строке, меню «Невидимка», «Аккаунт», «Выйти».
+  page = await accountPage(lang, width, { login: true, me: ME });
+  let row = await accountRow(page);
+  await row.waitFor();
+  await page.waitForTimeout(400);
+  await shoot(page, at('tg6-home-in'));
+  await row.click();
+  await page.locator('.account-menu').waitFor();
+  await page.waitForTimeout(500);
+  await shoot(page, at('tg6-menu-in'));
+  await done(page);
+
+  // Итог `?tg=ok`: тост «Вы вошли как …» и вопрос о переносе трёх встреч полки устройства.
+  page = await accountPage(
+    lang,
+    width,
+    { login: true, me: ME, pending: true, favorites: DEVICE_SHELF },
+    `${base}/?tg=ok`,
+  );
+  await page.locator('.ui-dialog').waitFor();
+  await page.waitForTimeout(600);
+  await shoot(page, at('tg6-import'));
+  await done(page);
+
+  if (width === 390 || width === 1280) {
+    // Вход приостановлен (`503 TG_OFF`, вход закрыт): строка и «Выйти» в меню остаются (M9).
+    page = await accountPage(lang, width, { login: false, me: 'off' });
+    row = await accountRow(page);
+    await row.waitFor({ timeout: 10_000 });
+    await row.click();
+    await page.locator('.account-menu').waitFor();
+    await page.waitForTimeout(500);
+    await shoot(page, at('tg6-menu-paused'));
+    await done(page);
+    // Длинное имя — многоточием.
+    page = await accountPage(lang, width, { login: true, me: LONG_ME });
+    await (await accountRow(page)).waitFor();
+    await page.waitForTimeout(400);
+    await shoot(page, at('tg6-home-long'));
+    await done(page);
+    // Нажали «Войти через Telegram» в подсказке — кнопка занята, пока страница уходит.
+    page = await accountPage(lang, width, { login: true, me: null });
+    await page.locator('.account-hint .account-telegram').click();
+    await page.waitForTimeout(400);
+    await shoot(page, at('tg6-hint-busy'));
+    await done(page);
+  }
+  if (width === 1280) {
+    // Свёрнутая панель: только знак — самолётик или лицо.
+    for (const [name, me] of [
+      ['tg6-collapsed-out', null],
+      ['tg6-collapsed-in', ME],
+    ]) {
+      page = await accountPage(lang, width, { login: true, me });
+      await page.locator('.home-nav__toggle').click();
+      await page.waitForTimeout(700);
+      await shoot(page, at(name));
+      await done(page);
+    }
+  }
+}
+
 try {
   for (const width of widths) {
     const phone = width < 768;
@@ -251,6 +375,9 @@ try {
       await page.context().close();
     }
   }
+
+  if (scenes.includes('account'))
+    for (const lang of langs) for (const width of widths) await accountScenes(lang, width);
 
   if (scenes.includes('desktop')) {
     // Клиент Windows (WinUI): вход без боковой панели, избранное — в его панели (`DesktopHome`).
