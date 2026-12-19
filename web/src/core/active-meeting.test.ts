@@ -11,6 +11,7 @@ import {
   type ActiveMeeting,
   type Channel,
 } from './active-meeting';
+import { accountEntryOf, unmarkAccountEntry } from './account-entries';
 
 /** Шина «вкладок» в одном процессе: как `BroadcastChannel`, без доставки самому себе. */
 function bus() {
@@ -95,6 +96,25 @@ it('moves the meeting here: the other tab hands over its admission and closes it
   const moved = requestHandover({ ...info, tab: 'tab-b' });
   await expect(moved).resolves.toEqual(admission);
   expect(handedOver).toHaveBeenCalledOnce();
+});
+
+/*
+  Шаг 6 (задача 7): встреча, в которую соседняя вкладка вошла из аккаунта Telegram, переезжает сюда вместе с целью
+  входа — иначе здесь она попала бы в «Недавние» устройства, а встреча беседы потеряла бы дорогу назад через службу.
+*/
+it('moves an account meeting together with its entry target', async () => {
+  unmarkAccountEntry('room-1');
+  announceMeeting(
+    info,
+    { admission: () => admission, account: () => ({ place: 'pAAAA' }), onHandedOver: () => {} },
+    'tab-b',
+  );
+  await expect(requestHandover({ ...info, tab: 'tab-b' })).resolves.toEqual(admission);
+  expect(accountEntryOf('room-1')).toEqual({ place: 'pAAAA' });
+  unmarkAccountEntry('room-1');
+  announceMeeting(info, { admission: () => admission, onHandedOver: () => {} }, 'tab-c');
+  await requestHandover({ ...info, tab: 'tab-c' });
+  expect(accountEntryOf('room-1')).toBeNull();
 });
 
 it('gives up with an explanation when the meeting tab does not answer', async () => {

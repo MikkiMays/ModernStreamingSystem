@@ -1,5 +1,6 @@
 import type { Admission } from '../api/types';
 import type { Favorite } from './favorites';
+import type { EnterTarget } from './telegram-account';
 import { t } from '../i18n';
 import { FriendlyError } from './failure';
 
@@ -7,7 +8,12 @@ export type Destination =
   | { kind: 'invite'; roomId: string; invite: string }
   | { kind: 'code'; code: string }
   | { kind: 'favorite'; favorite: Favorite }
-  | { kind: 'recent'; admission: Admission };
+  | { kind: 'recent'; admission: Admission }
+  /**
+   * Вход из аккаунта Telegram (шаг 6) — через службу: встреча полки (`room`) или встреча беседы (`place`, имя из
+   * Telegram). `title` — что написать на экране входа.
+   */
+  | { kind: 'account'; target: EnterTarget; title: string };
 
 export function formatCode(value: string) {
   return value

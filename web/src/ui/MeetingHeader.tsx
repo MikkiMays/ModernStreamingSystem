@@ -14,7 +14,7 @@ import { HelpButton } from './support/HelpButton';
 import { Logo } from './brand/Logo';
 import { Ping } from './Ping';
 import { useStore } from './primitives';
-import { useFavoriteMembership, useFavorites, useFavoritesLimit } from './useFavorites';
+import { useSaved } from './useTelegramAccount';
 import './meeting-header.css';
 
 export interface HeaderStatus {
@@ -89,6 +89,10 @@ export function MeetingHeader({
     Встреча Cord, привязанная к беседе (шаг 4б), открыта мимо Mini App (`titleLocked` без `telegram`): код и ссылка её
     тоже больше не открывают — ни кода, ни приглашения. Звезда остаётся только у создателя: его избранное по-прежнему
     возвращает его во встречу (и после «Это я» — туда же), а остальным оно ничего не даст.
+
+    Шаг 6 (решение 23, Ruling 8 сверки): звезда вошедшего через Telegram сохраняет встречу в аккаунт; у привязанной
+    встречи — всё равно полки устройства (в аккаунт её не положить). Вход из аккаунта во встречу беседы — встреча
+    беседы (`telegram`): звезды нет.
   */
   const bound = !meeting.telegram && snapshot.titleLocked === true;
   const shared = !meeting.telegram && !bound;
@@ -193,7 +197,9 @@ export function MeetingHeader({
             </button>
           </div>
         )}
-        {starred && <FavoriteStar meeting={meeting} waiting={!self || self.status === 'WAITING'} />}
+        {starred && (
+          <FavoriteStar meeting={meeting} bound={bound} waiting={!self || self.status === 'WAITING'} />
+        )}
         {sheet && (
           <IconButton label={t(($) => $.telegram.sheet.title)} onClick={() => place.open()}>
             <MessagesSquare size={20} />
@@ -214,23 +220,20 @@ export function MeetingHeader({
 
 /**
  * Звезда избранного. Отдельно от шапки: избранное спрашивается (и профиль устройства заводится) только там, где
- * звезда есть, — у встречи беседы Telegram её нет.
+ * звезда есть, — у встречи беседы Telegram её нет. Вошедшему через Telegram — звезда обеих полок (`useSaved`).
  */
-function FavoriteStar({ meeting, waiting }: { meeting: Meeting; waiting: boolean }) {
+function FavoriteStar({ meeting, bound, waiting }: { meeting: Meeting; bound: boolean; waiting: boolean }) {
   const { t } = useTranslation();
-  const favorites = useFavorites();
-  const membership = useFavoriteMembership();
-  const limit = useFavoritesLimit();
-  const isFavorite = !!favorites.data?.some((f) => f.roomId === meeting.admission.roomId);
+  const star = useSaved(meeting.admission.roomId, bound);
+  const isFavorite = star.saved;
   // Предел избранного (П3): звезда «добавить» на десятой комнате неактивна и говорит почему —
-  // теми же словами, что и отказ ядра, если до него всё же дойдёт.
-  const full = !isFavorite && (favorites.data?.length ?? 0) >= limit;
+  // теми же словами, что и отказ ядра, если до него всё же дойдёт. Вошедшего он не запирает (шаг 6).
+  const { full, limit } = star;
   const [saving, setSaving] = useState(false);
   const toggleFavorite = async () => {
     setSaving(true);
     try {
-      if (isFavorite) await membership.remove(meeting.admission.roomId);
-      else await membership.save(meeting.admission);
+      await star.toggle(meeting.admission);
     } catch (error) {
       meeting.media.report(error);
     } finally {

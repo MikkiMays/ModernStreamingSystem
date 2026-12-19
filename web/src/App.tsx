@@ -4,13 +4,24 @@ import { retryCatalog } from './core/cinema/reach';
 import { noteScreen } from './core/insight';
 import { useTranslation } from 'react-i18next';
 import type { Admission } from './api/types';
-import { RoomApi } from './api/client';
+import { ApiError, RoomApi } from './api/client';
 import { failureText, FriendlyError } from './core/failure';
-import type { Meeting } from './core/meeting';
+import type { Meeting, TelegramMeeting } from './core/meeting';
 import { Home, parseInvite, type Destination, type Theme } from './ui/Home';
 import { Prejoin } from './ui/Prejoin';
 import type { DeviceChoice } from './media/session';
 import { getRecent, rememberMeeting, removeRecent, recentMeetings } from './core/recent';
+import { forgetRecent } from './core/recent-meetings';
+import {
+  accountApi,
+  accountEntryOf,
+  loginResultText,
+  markAccountEntry,
+  onSignedOutElsewhere,
+  takeLoginResult,
+  unmarkAccountEntry,
+} from './core/telegram-account';
+import { signOutLocally } from './ui/useTelegramAccount';
 import { isDesktop, notifyDesktop, onDesktopCommand } from './core/desktop';
 import { desktopPageState } from './core/desktop-state';
 import { favoriteApi } from './core/favorites';
@@ -66,7 +77,8 @@ function Workspace() {
     initialDestination() ? 'prejoin' : 'home',
   );
   const [meeting, setMeeting] = useState<Meeting | null>(null);
-  const [error, setError] = useState('');
+  // Итог входа через Telegram (`?tg=`, шаг 6) — одной фразой на главной; адрес чистится сразу.
+  const [error, setError] = useState(() => loginResultText(t, takeLoginResult()));
   const [favoriteSettings, setFavoriteSettings] = useState<Favorite | null>(null);
   // «Перейти туда» (T52) ведёт на экран входа в другую встречу: он собирается заново, а не
   // донашивает имя команды и состояние прежнего.
@@ -105,20 +117,64 @@ function Workspace() {
     window.addEventListener('cord:preferences', refresh);
     return () => window.removeEventListener('cord:preferences', refresh);
   }, []);
+  /**
+   * Встреча, открытая из аккаунта Telegram целью `place` (шаг 6, Ruling 7 сверки), — встреча беседы: вернуться в неё
+   * (после обрыва, перезагрузки, конца) можно только через службу, пропуск ядро без ручательства не примет
+   * (`403 TELEGRAM_ONLY`). Листов Mini App («Встреча беседы», гостевые пропуски) у неё на сайте нет. Встреча полки
+   * (`room`) возвращается своим пропуском — без контекста.
+   */
+  const accountContext = (roomId: string): TelegramMeeting | null => {
+    const target = accountEntryOf(roomId);
+    if (!target || !('place' in target)) return null;
+    return {
+      mode: 'telegram',
+      rejoin: (leave) => accountApi.enter({ place: target.place }, '', crypto.randomUUID(), leave),
+    };
+  };
+  /**
+   * Войти во встречу. `from` — откуда пришли (экран входа): из аккаунта Telegram — пропуск аккаунта, в «Недавние»
+   * устройства он не пишется, а прежняя строка этой встречи оттуда уходит (решение 19, Ruling 7); с устройства —
+   * отметка аккаунта у встречи снимается. Без `from` (перезагрузка, соседняя вкладка) — как вошли раньше.
+   */
   const enter = async (
     admission: Admission,
     choices: DeviceChoice & { micOn: boolean; cameraOn: boolean; microphoneTrack?: MediaStreamTrack },
+    from?: Destination | null,
   ) => {
+    if (from?.kind === 'account') {
+      markAccountEntry(admission.roomId, from.target);
+      forgetRecent(admission.roomId);
+    } else if (from && from.kind !== 'recent') unmarkAccountEntry(admission.roomId);
     rememberMeeting(admission);
     sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
     const { Meeting } = await import('./core/meeting');
-    setMeeting(new Meeting(admission, choices));
+    setMeeting(new Meeting(admission, choices, accountContext(admission.roomId)));
     setPage('room');
     // Pushing gives Back a meaning inside the app: one step out of the meeting. Opening
     // /room/<id> directly is already that entry, so re-pushing it would make Back a no-op.
     const path = `/room/${admission.roomId}`;
     if (location.pathname === path) history.replaceState(null, '', path);
     else history.pushState(null, '', path);
+  };
+  /** «Вернуться во встречу» после конца встречи беседы, открытой из аккаунта, — снова через службу. */
+  const comeback = async (ended: Meeting) => {
+    const rejoin = ended.context?.rejoin;
+    if (!rejoin) return;
+    const target = accountEntryOf(ended.admission.roomId);
+    const title = ended.snapshot.get().title;
+    ended.dispose();
+    setMeeting(null);
+    try {
+      const admission = await rejoin();
+      await enter(
+        admission,
+        { micOn: false, cameraOn: false },
+        target ? { kind: 'account', target, title } : undefined,
+      );
+    } catch (e) {
+      home();
+      setError(failureText(e, 'join'));
+    }
   };
   const home = () => {
     meeting?.dispose();
@@ -256,21 +312,39 @@ function Workspace() {
       void navigate().catch((e) => setError(failureText(e, 'favorites')));
     });
   }, [page, meeting, theme, avatar, i18n.resolvedLanguage]);
-  /** Открыть недавнюю встречу; `false` — открыть не вышло (ошибка уже показана). */
+  /**
+   * Открыть недавнюю встречу; `false` — открыть не вышло (ошибка уже показана). Встреча беседы, открытая во вкладке
+   * из аккаунта Telegram, — назад не пропуском, а через службу: экран входа с той же целью (Ruling 7).
+   */
   const recent = async (id: string, restoring = false, quiet = false) => {
+    const target = accountEntryOf(id);
+    const place = target && 'place' in target ? target : null;
+    let title: string | null = null;
     try {
       const admission = getRecent(id);
       if (!admission) throw new FriendlyError(t(($) => $.app.noSession));
+      title = admission.snapshot.title;
       admission.snapshot = await new RoomApi(admission).snapshot();
       const self = admission.snapshot.participants.find((p) => p.id === admission.participantId);
       if (admission.snapshot.closedAt || (restoring && self && !sessionStorage.getItem(`cord:ended:${id}`))) {
         await enter(admission, { micOn: false, cameraOn: false });
       } else {
-        setDestination({ kind: 'recent', admission });
+        setDestination(
+          place
+            ? { kind: 'account', target: place, title: admission.snapshot.title }
+            : { kind: 'recent', admission },
+        );
         setPage('prejoin');
       }
       return true;
     } catch (e) {
+      // Пропуск встречи беседы отслужил (`403 TELEGRAM_ONLY`: вышел, связь пропала дольше окна) — через службу.
+      if (place && title !== null && e instanceof ApiError && e.status === 403) {
+        removeRecent(id);
+        setDestination({ kind: 'account', target: place, title });
+        setPage('prejoin');
+        return true;
+      }
       if (!quiet) setError(failureText(e, 'recent'));
       if (e instanceof Error && 'status' in e && [403, 404, 410].includes(Number(e.status))) removeRecent(id);
       return false;
@@ -314,6 +388,8 @@ function Workspace() {
     const match = /^\/room\/([0-9a-f-]{36})$/.exec(location.pathname);
     if (match?.[1]) void recent(match[1], true);
   }, []);
+  // «Выйти» (или конец сессии) в соседней вкладке — и здесь ничего от аккаунта: допуски его встреч, кэш (Ruling 7).
+  useEffect(() => onSignedOutElsewhere(() => signOutLocally(queryClient)), []);
   // The address bar is part of the state here. Previously it was rewritten but never read
   // back, so Back moved the URL while the view stayed put and the two disagreed. Leaving on
   // Back matches what the exit button in the meeting already does.
@@ -381,7 +457,7 @@ function Workspace() {
           key={visit}
           destination={destination}
           onBack={home}
-          onJoin={enter}
+          onJoin={(admission, choices) => enter(admission, choices, destination)}
           onElsewhere={goElsewhere}
         />
       )}{' '}
@@ -397,6 +473,7 @@ function Workspace() {
             key={meeting.admission.participantId}
             meeting={meeting}
             onHome={home}
+            onReturn={meeting.context ? () => void comeback(meeting) : undefined}
             theme={theme}
             setTheme={setTheme}
             section={section}
@@ -404,6 +481,12 @@ function Workspace() {
           />
         </Suspense>
       )}{' '}
+      {/* Встреча беседы из аккаунта: служба сажает снова («Вернуться во встречу»). */}
+      {page === 'room' && !meeting && (
+        <div role="status" className="loading-room">
+          {t(($) => $.app.opening)}
+        </div>
+      )}
       {error && (
         <div className="global-error" role="alert">
           <span>{error}</span>

@@ -1405,6 +1405,14 @@
       "name": "Telegram"
     }
   },
+  "account": {
+    "result": {
+      "cancelled": "Inicio de sesión cancelado",
+      "expired": "El inicio de sesión no se completó. Empieza de nuevo",
+      "failed": "No se pudo iniciar sesión con Telegram. Inténtalo de nuevo",
+      "closed": "El inicio de sesión con Telegram aún no está abierto a todos"
+    }
+  },
   "media": {
     "end": {
       "duplicate": "La reunión está abierta en otra ventana",
@@ -2801,6 +2809,7 @@
     "ready": "¿Listo para hablar?",
     "name": "Tu nombre",
     "namePlaceholder": "¿Cómo te llamamos?",
+    "nameFromTelegram": "Tu nombre se toma de Telegram",
     "title": "Nombre de la reunión",
     "titlePlaceholder": "Por ejemplo, Noche con amigos",
     "access": "Quién puede entrar",

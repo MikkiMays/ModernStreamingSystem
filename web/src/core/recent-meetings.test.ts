@@ -9,6 +9,8 @@ import {
   markEnded,
   recordVisit,
 } from './recent-meetings';
+import { rememberMeeting } from './recent';
+import { markAccountEntry, unmarkAccountEntry } from './account-entries';
 
 const admission = (roomId: string, extra: Partial<Admission['snapshot']> = {}, owner = false) =>
   ({
@@ -112,6 +114,27 @@ describe('недавние встречи на устройстве (R148)', () 
     expect(listRecent(now).map((entry) => entry.roomId)).toEqual(['b']);
     clearRecent();
     expect(listRecent(now)).toEqual([]);
+  });
+
+  /*
+    Шаг 6 (решение 19, Review Focus 1): встреча, в которую вошли из аккаунта Telegram, в «Недавние» устройства не
+    пишется — ни входом, ни правкой во встрече, ни выходом: её пропуск — аккаунта, и на чужом компьютере после
+    «Выйти» он остался бы на диске. Допуск вкладки (`cord:session:`) — пишется: перезагрузка возвращает во встречу.
+  */
+  it('accountEntryStaysOutOfRecents: допуск встречи, вошедшей из аккаунта, в cord:recent:v1 не пишется', () => {
+    sessionStorage.clear();
+    recordVisit(admission('device'), 1000);
+    markAccountEntry('account', { room: 'account' });
+    recordVisit(admission('account'), 2000);
+    rememberMeeting(admission('account'));
+    expect(listRecent(2000).map((entry) => entry.roomId)).toEqual(['device']);
+    expect(localStorage.getItem('cord:recent:v1')).not.toContain('account-member.secret');
+    expect(sessionStorage.getItem('cord:session:account')).toContain('account-member.secret');
+    // Та же встреча, открытая потом с устройства (отметку снял вход не из аккаунта), — снова в «Недавних».
+    unmarkAccountEntry('account');
+    recordVisit(admission('account'), 3000);
+    expect(listRecent(3000).map((entry) => entry.roomId)).toEqual(['account', 'device']);
+    sessionStorage.clear();
   });
 
   it('чужой профиль и битая запись — пустой список, а не ошибка', () => {

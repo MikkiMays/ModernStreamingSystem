@@ -1392,6 +1392,14 @@
       "name": "Telegram"
     }
   },
+  "account": {
+    "result": {
+      "cancelled": "Anmeldung abgebrochen",
+      "expired": "Die Anmeldung wurde nicht abgeschlossen – starte sie noch einmal",
+      "failed": "Die Anmeldung über Telegram hat nicht geklappt. Versuch es noch einmal",
+      "closed": "Die Anmeldung über Telegram ist noch nicht für alle offen"
+    }
+  },
   "media": {
     "end": {
       "duplicate": "Das Meeting ist in einem anderen Fenster geöffnet",
@@ -2771,6 +2779,7 @@
     "ready": "Bereit zum Reden?",
     "name": "Dein Name",
     "namePlaceholder": "Wie sollen wir dich nennen?",
+    "nameFromTelegram": "Dein Name kommt aus Telegram",
     "title": "Name des Meetings",
     "titlePlaceholder": "Zum Beispiel: Abend mit Freunden",
     "access": "Wer beitreten darf",

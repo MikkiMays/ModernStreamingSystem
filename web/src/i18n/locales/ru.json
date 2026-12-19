@@ -1418,6 +1418,14 @@
       "name": "Telegram"
     }
   },
+  "account": {
+    "result": {
+      "cancelled": "Вход отменён",
+      "expired": "Вход не завершён — начните ещё раз",
+      "failed": "Не получилось войти через Telegram. Попробуйте ещё раз",
+      "closed": "Вход через Telegram пока открыт не всем"
+    }
+  },
   "media": {
     "end": {
       "duplicate": "Встреча открыта в другом окне",
@@ -2875,6 +2883,7 @@
     "ready": "Готовы к разговору?",
     "name": "Ваше имя",
     "namePlaceholder": "Как к вам обращаться?",
+    "nameFromTelegram": "Имя — из Telegram",
     "title": "Название встречи",
     "titlePlaceholder": "Например, Вечер с друзьями",
     "access": "Кто может войти",

@@ -1405,6 +1405,14 @@
       "name": "Telegram"
     }
   },
+  "account": {
+    "result": {
+      "cancelled": "Accesso annullato",
+      "expired": "L'accesso non è stato completato. Ricomincia",
+      "failed": "Non è stato possibile accedere con Telegram. Riprova",
+      "closed": "L'accesso con Telegram non è ancora aperto a tutti"
+    }
+  },
   "media": {
     "end": {
       "duplicate": "La riunione è aperta in un'altra finestra",
@@ -2801,6 +2809,7 @@
     "ready": "Pronto a parlare?",
     "name": "Il tuo nome",
     "namePlaceholder": "Come ti chiamiamo?",
+    "nameFromTelegram": "Il tuo nome è preso da Telegram",
     "title": "Nome della riunione",
     "titlePlaceholder": "Ad esempio, Serata con gli amici",
     "access": "Chi può entrare",

@@ -23,6 +23,7 @@ import { Avatar, Logo, useStore } from './primitives';
 import { clearCreateTitle, readCreateTitle } from '../core/recent-meetings';
 import { readPreferences, savePreferences } from '../core/preferences';
 import { autoJoinEnabled, favoriteApi } from '../core/favorites';
+import { accountApi } from '../core/telegram-account';
 import { AudioFields, QualityFields } from './Settings';
 import { SettingGroup, SettingRow } from './settings/Row';
 import { audioCapture } from '../media/audio';
@@ -128,11 +129,19 @@ export function Prejoin({
     if (!destination) prepareHuman('create');
     else if (destination.kind === 'code') prepareHuman('code');
   }, [destination]);
+  /** Вход из аккаунта во встречу беседы (шаг 6): имя — из Telegram, поле имени закрыто. */
+  const nameFromTelegram = destination?.kind === 'account' && 'place' in destination.target;
   /**
    * Вход туда, куда человек собрался. Одна дверь на форму и на автовход: `leave` — встреча, из
    * которой ядро выведет в том же шаге, когда человек выбрал «Выйти оттуда и войти сюда» (T52).
+   * Вход из аккаунта Telegram (шаг 6) — через службу, с целью; имя встречи беседы служба берёт из Telegram.
    */
   const admit = (displayName: string, leave?: string) =>
+    destination?.kind === 'account'
+      ? accountApi.enter(destination.target, nameFromTelegram ? '' : displayName, commandId.current, leave)
+      : admitDirect(displayName, leave);
+  /** Вход прямо в ядро: избранное, недавняя встреча, код, приглашение или новая встреча. */
+  const admitDirect = (displayName: string, leave?: string) =>
     destination?.kind === 'favorite'
       ? favoriteApi.join(destination.favorite.roomId, displayName, commandId.current, leave)
       : destination?.kind === 'recent'
@@ -459,24 +468,32 @@ export function Prejoin({
               ? destination.favorite.title
               : destination?.kind === 'recent'
                 ? destination.admission.snapshot.title
-                : t(($) => $.prejoin.ready)}
+                : destination?.kind === 'account'
+                  ? destination.title
+                  : t(($) => $.prejoin.ready)}
           </h1>
-          <Field label={t(($) => $.prejoin.name)}>
-            <Input
-              id="display-name"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                savePreferences({ name: e.target.value.trim() });
-                commandId.current = crypto.randomUUID();
-              }}
-              maxLength={40}
-              placeholder={t(($) => $.prejoin.namePlaceholder)}
-              required
-              autoFocus
-              autoComplete="nickname"
-            />
-          </Field>
+          {nameFromTelegram ? (
+            <Field label={t(($) => $.prejoin.name)} description={t(($) => $.prejoin.nameFromTelegram)}>
+              <Input id="display-name" value="" disabled />
+            </Field>
+          ) : (
+            <Field label={t(($) => $.prejoin.name)}>
+              <Input
+                id="display-name"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  savePreferences({ name: e.target.value.trim() });
+                  commandId.current = crypto.randomUUID();
+                }}
+                maxLength={40}
+                placeholder={t(($) => $.prejoin.namePlaceholder)}
+                required
+                autoFocus
+                autoComplete="nickname"
+              />
+            </Field>
+          )}
           {!destination && (
             <>
               <Field label={t(($) => $.prejoin.title)}>

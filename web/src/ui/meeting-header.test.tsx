@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { publicApi } from '../api/client';
+import { ApiError, publicApi } from '../api/client';
 import { cachedFavorites, favoriteApi, type Favorite } from '../core/favorites';
 import { Store } from '../core/store';
 import { savePreferences } from '../core/preferences';
+import { accountApi, setSignedHint, type AccountRoom } from '../core/telegram-account';
 import type { Meeting } from '../core/meeting';
 import { t } from '../i18n';
 import { unknownLink } from '../media/link-quality';
@@ -323,4 +324,117 @@ it('«Встреча беседы»: гостю — нет', () => {
   }) as unknown as Meeting;
   show(meeting);
   expect(screen.queryByRole('button', { name: 'Встреча беседы' })).toBeNull();
+});
+
+/*
+  Шаг 6 (задача 7, решение 23, Ruling 8): звезда вошедшего через Telegram сохраняет встречу в аккаунт (`web/shelf`), а
+  не на профиль устройства, и предел полки устройства его не запирает. Встреча, привязанная к беседе, — звезда только
+  у создателя и всегда полки устройства (в аккаунт её не положить: ядро ответит `TELEGRAM_ONLY`); у встречи беседы
+  (Mini App, вход из аккаунта целью `place`) звезды нет вовсе.
+*/
+const shelfRow: AccountRoom = {
+  roomId,
+  title: 'Планёрка',
+  code: '333444555',
+  state: 'open',
+  people: 1,
+  owner: false,
+  bound: false,
+  pinned: false,
+  alias: null,
+  savedAt: '2026-12-19T10:00:00Z',
+  enteredAt: '2026-12-19T10:00:00Z',
+};
+function signIn() {
+  setSignedHint(true);
+  vi.spyOn(accountApi, 'me').mockResolvedValue({
+    name: 'Ника',
+    username: null,
+    avatar: null,
+    avatarOwn: false,
+    cordNo: '#CORD-1',
+    invisible: false,
+  });
+  vi.spyOn(accountApi, 'home').mockResolvedValue({
+    me: { name: 'Ника', avatar: null },
+    live: [],
+    places: [],
+    friends: [],
+    shelf: [],
+  });
+}
+
+it('вошедший — звезда зовёт accountApi.save, а не избранное устройства', async () => {
+  signIn();
+  const save = vi.spyOn(accountApi, 'save').mockResolvedValue(shelfRow);
+  const saveDevice = vi.spyOn(favoriteApi, 'save');
+  vi.mocked(favoriteApi.list).mockResolvedValue(saved(10));
+  show(fakeMeeting());
+  await waitFor(() => expect(accountApi.home).toHaveBeenCalled());
+  const star = await screen.findByRole('button', { name: 'Сохранить комнату в избранное' });
+  expect(star).not.toHaveAttribute('aria-disabled');
+  await act(async () => star.click());
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ roomId }));
+  expect(saveDevice).not.toHaveBeenCalled();
+  expect(await screen.findByRole('button', { name: 'Убрать комнату из избранного' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+});
+
+it('не вошедший — звезда зовёт favoriteApi.save', async () => {
+  const saveDevice = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined);
+  const save = vi.spyOn(accountApi, 'save');
+  show(fakeMeeting());
+  await waitFor(() => expect(favoriteApi.list).toHaveBeenCalled());
+  await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
+  expect(saveDevice).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('вошедший во встрече, привязанной к беседе (titleLocked): звезда только у создателя и — полки устройства', async () => {
+  signIn();
+  const saveDevice = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined);
+  const save = vi.spyOn(accountApi, 'save');
+  show(
+    fakeMeeting({
+      titleLocked: true,
+      participants: [{ id: 'self', status: 'CONNECTED', service: null, owner: true }],
+    }),
+  );
+  await waitFor(() => expect(favoriteApi.list).toHaveBeenCalled());
+  await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
+  expect(saveDevice).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  cleanup();
+  show(fakeMeeting({ titleLocked: true }));
+  expect(screen.queryByRole('button', { name: t(($) => $.meeting.header.save) })).toBeNull();
+});
+
+it('встреча беседы (вход из аккаунта целью place) — звезды нет и у вошедшего', () => {
+  signIn();
+  show(
+    Object.assign(fakeMeeting({ titleLocked: true }), {
+      telegram: true,
+      context: { mode: 'telegram', rejoin: vi.fn() },
+    }) as unknown as Meeting,
+  );
+  expect(screen.queryByRole('button', { name: t(($) => $.meeting.header.save) })).toBeNull();
+  expect(accountApi.home).not.toHaveBeenCalled();
+});
+
+it('встреча уже в другом аккаунте Telegram — звезда говорит это словами (LINKED_ELSEWHERE)', async () => {
+  signIn();
+  vi.spyOn(accountApi, 'save').mockRejectedValue(
+    new ApiError(403, 'LINKED_ELSEWHERE', 'Эта встреча уже сохранена в другом аккаунте Telegram', {
+      code: 'LINKED_ELSEWHERE',
+    }),
+  );
+  const meeting = fakeMeeting();
+  show(meeting);
+  await waitFor(() => expect(accountApi.home).toHaveBeenCalled());
+  await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
+  const reported = vi.mocked(meeting.media.report).mock.calls[0]![0] as ApiError;
+  expect(reported.code).toBe('LINKED_ELSEWHERE');
+  expect(reported.message).toBe('Эта встреча уже сохранена в другом аккаунте Telegram');
 });

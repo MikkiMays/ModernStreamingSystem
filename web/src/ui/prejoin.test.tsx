@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { publicApi } from '../api/client';
+import { ApiError, publicApi } from '../api/client';
+import { accountApi } from '../core/telegram-account';
 import { Prejoin } from './Prejoin';
 import { MANUAL_NODE_KEY, setManualNode } from '../core/node-choice';
 import { nodeProbe } from '../media/node-probe';
@@ -291,5 +292,84 @@ describe('предвход', () => {
     // Без «Чужого видео» и без подзаголовка про сохранение настроек.
     expect(within(dialog).queryByText(/сохраняются на этом устройстве/)).toBeNull();
     expect(within(dialog).queryByRole('combobox', { name: /Качество приёма/ })).toBeNull();
+  });
+});
+
+/*
+  Шаг 6 (задача 7): вход во встречу из аккаунта Telegram — через службу (`web/enter`), с целью: `room` — встреча
+  полки (имя — с экрана входа, как всегда), `place` — встреча беседы (имя из Telegram, поле закрыто). Отказ «вы уже
+  во встрече» — прежнее окно выбора; «Выйти оттуда и войти сюда» — тот же вход с `leave`.
+*/
+describe('предвход: вход из аккаунта Telegram', () => {
+  const ROOM = '00000000-0000-4000-8000-000000000001';
+  const admitted = { roomId: ROOM } as never;
+
+  it('цель room — accountApi.enter с целью, именем и commandId; название — встречи', async () => {
+    const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
+    const onJoin = vi.fn();
+    render(
+      <Prejoin
+        destination={{ kind: 'account', target: { room: ROOM }, title: 'Планёрка' }}
+        onBack={vi.fn()}
+        onJoin={onJoin}
+      />,
+    );
+    expect(screen.getByRole('heading', { level: 1, name: 'Планёрка' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Ваше имя')).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Войти во встречу' }));
+    });
+    expect(enter).toHaveBeenCalledWith({ room: ROOM }, 'Ника', expect.any(String), undefined);
+    expect(publicApi.joinCode).not.toHaveBeenCalled();
+    expect(publicApi.create).not.toHaveBeenCalled();
+    expect(onJoin).toHaveBeenCalledWith(admitted, expect.objectContaining({ micOn: false }));
+  });
+
+  it('цель place — поле имени закрыто и подписано «Имя — из Telegram»; имя службе не уходит', async () => {
+    const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
+    render(
+      <Prejoin
+        destination={{ kind: 'account', target: { place: 'pAAAA' }, title: 'Семья' }}
+        onBack={vi.fn()}
+        onJoin={vi.fn()}
+      />,
+    );
+    const name = screen.getByLabelText('Ваше имя');
+    expect(name).toBeDisabled();
+    expect(name).toHaveAccessibleDescription('Имя — из Telegram');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Войти во встречу' }));
+    });
+    expect(enter).toHaveBeenCalledWith({ place: 'pAAAA' }, '', expect.any(String), undefined);
+  });
+
+  it('отказ ALREADY_IN_MEETING — прежнее окно; «Выйти оттуда и войти сюда» — тот же вход с leave', async () => {
+    const enter = vi
+      .spyOn(accountApi, 'enter')
+      .mockRejectedValueOnce(
+        new ApiError(409, 'ALREADY_IN_MEETING', 'Вы уже во встрече', {
+          code: 'ALREADY_IN_MEETING',
+          roomId: 'other-room',
+          title: 'Вечер с друзьями',
+        }),
+      )
+      .mockResolvedValue(admitted);
+    const onJoin = vi.fn();
+    render(
+      <Prejoin
+        destination={{ kind: 'account', target: { room: ROOM }, title: 'Планёрка' }}
+        onBack={vi.fn()}
+        onJoin={onJoin}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Войти во встречу' }));
+    });
+    expect(await screen.findByRole('dialog', { name: 'Вы уже во встрече «Вечер с друзьями»' })).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Выйти оттуда и войти сюда' }));
+    });
+    expect(enter).toHaveBeenLastCalledWith({ room: ROOM }, 'Ника', expect.any(String), 'other-room');
+    expect(onJoin).toHaveBeenCalledOnce();
   });
 });

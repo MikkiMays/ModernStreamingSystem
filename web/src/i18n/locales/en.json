@@ -1392,6 +1392,14 @@
       "name": "Telegram"
     }
   },
+  "account": {
+    "result": {
+      "cancelled": "Sign-in cancelled",
+      "expired": "Sign-in wasn't finished — start again",
+      "failed": "Couldn't sign in with Telegram. Try again",
+      "closed": "Signing in with Telegram isn't open to everyone yet"
+    }
+  },
   "media": {
     "end": {
       "duplicate": "The meeting is open in another window",
@@ -2771,6 +2779,7 @@
     "ready": "Ready to talk?",
     "name": "Your name",
     "namePlaceholder": "What should we call you?",
+    "nameFromTelegram": "Your name comes from Telegram",
     "title": "Meeting name",
     "titlePlaceholder": "For example, Evening with friends",
     "access": "Who can join",

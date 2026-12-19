@@ -1,6 +1,8 @@
 import type { Admission } from '../api/types';
 import { t } from '../i18n';
 import { FriendlyError } from './failure';
+import { markAccountEntry, readTarget } from './account-entries';
+import type { EnterTarget } from './telegram-account';
 
 /**
  * Какая встреча идёт в соседней вкладке этого браузера (T52, П13).
@@ -36,7 +38,11 @@ type Message =
   | { type: 'here'; meeting: ActiveMeeting }
   | { type: 'gone'; tab: string }
   | { type: 'handover'; from: string; to: string; roomId: string }
-  | { type: 'handed'; to: string; roomId: string; admission: Admission };
+  /**
+   * `account` — с какой целью вкладка вошла во встречу из аккаунта Telegram (шаг 6): встреча переезжает вместе с ней,
+   * иначе здесь её пропуск лёг бы в «Недавние» устройства, а встреча беседы потеряла бы дорогу назад через службу.
+   */
+  | { type: 'handed'; to: string; roomId: string; admission: Admission; account?: EnterTarget };
 
 export interface Channel {
   postMessage(message: unknown): void;
@@ -73,7 +79,12 @@ const isMessage = (data: unknown): data is Message =>
  */
 export function announceMeeting(
   info: Omit<ActiveMeeting, 'tab'>,
-  handover: { admission: () => Admission; onHandedOver: () => void },
+  handover: {
+    admission: () => Admission;
+    /** Цель входа из аккаунта Telegram (шаг 6); нет или `null` — вошли не из аккаунта. */
+    account?: () => EnterTarget | null;
+    onHandedOver: () => void;
+  },
   /** Имя вкладки — своё только в тестах, где «соседняя вкладка» живёт в том же процессе. */
   tab = thisTab,
 ) {
@@ -87,7 +98,14 @@ export function announceMeeting(
     if (stopped || !isMessage(message)) return;
     if (message.type === 'who' && message.from !== tab) say({ type: 'here', meeting: current });
     if (message.type === 'handover' && message.to === tab && message.roomId === current.roomId) {
-      say({ type: 'handed', to: message.from, roomId: current.roomId, admission: handover.admission() });
+      const account = handover.account?.() ?? null;
+      say({
+        type: 'handed',
+        to: message.from,
+        roomId: current.roomId,
+        admission: handover.admission(),
+        ...(account ? { account } : {}),
+      });
       stop();
       handover.onHandedOver();
     }
@@ -207,7 +225,10 @@ export function findActiveMeeting(roomId: string, waitMs = ANSWER_MS): Promise<A
   });
 }
 
-/** Попросить вкладку со встречей отдать её сюда. Ответ — допуск, с которым можно войти. */
+/**
+ * Попросить вкладку со встречей отдать её сюда. Ответ — допуск, с которым можно войти; встречу, открытую там из
+ * аккаунта Telegram, эта вкладка тоже помнит открытой из аккаунта (`core/account-entries.ts`).
+ */
 export function requestHandover(meeting: ActiveMeeting, waitMs = HANDOVER_MS): Promise<Admission> {
   const channel = makeChannel();
   if (!channel) return Promise.reject(new FriendlyError(t(($) => $.meeting.handover.unsupported)));
@@ -222,6 +243,8 @@ export function requestHandover(meeting: ActiveMeeting, waitMs = HANDOVER_MS): P
       if (!isMessage(message) || message.type !== 'handed') return;
       if (message.to !== thisTab || message.roomId !== meeting.roomId) return;
       finish();
+      const account = readTarget(message.account);
+      if (account) markAccountEntry(message.roomId, account);
       resolve(message.admission);
     };
     const timer = setTimeout(() => {

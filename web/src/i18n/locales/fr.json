@@ -1405,6 +1405,14 @@
       "name": "Telegram"
     }
   },
+  "account": {
+    "result": {
+      "cancelled": "Connexion annulée",
+      "expired": "La connexion n'a pas abouti — recommencez",
+      "failed": "Impossible de se connecter via Telegram. Réessayez",
+      "closed": "La connexion via Telegram n'est pas encore ouverte à tous"
+    }
+  },
   "media": {
     "end": {
       "duplicate": "La réunion est ouverte dans une autre fenêtre",
@@ -2801,6 +2809,7 @@
     "ready": "Prêt à parler ?",
     "name": "Votre nom",
     "namePlaceholder": "Comment vous appeler ?",
+    "nameFromTelegram": "Votre nom est repris de Telegram",
     "title": "Nom de la réunion",
     "titlePlaceholder": "Par exemple, Soirée entre amis",
     "access": "Qui peut entrer",

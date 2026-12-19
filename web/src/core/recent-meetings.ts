@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { Admission } from '../api/types';
 import { request } from '../api/client';
 import { profileSecret } from './identity';
+import { enteredByAccount } from './account-entries';
 
 /**
  * Недавние встречи главной (R148, владелец 31.10.2026: «НЕДАВНИЕ ВСТРЕЧИ супер ВАЖНО»).
@@ -116,10 +117,14 @@ function write(entries: RecentEntry[], now = Date.now()) {
   window.dispatchEvent(new Event(CHANGED));
 }
 
-/** Записать вход или правку во встрече: сверху списка, название и состояние — из снимка. */
+/**
+ * Записать вход или правку во встрече: сверху списка, название и состояние — из снимка. Встреча, в которую вкладка
+ * вошла из аккаунта Telegram, сюда не пишется (шаг 6, решение 19): её пропуск — аккаунта, и после «Выйти» на чужом
+ * компьютере он остался бы на диске (`core/account-entries.ts`).
+ */
 export function recordVisit(admission: Admission, now = Date.now()) {
   const snapshot = admission.snapshot;
-  if (!snapshot?.code) return;
+  if (!snapshot?.code || enteredByAccount(admission.roomId)) return;
   const self = snapshot.participants.find((person) => person.id === admission.participantId);
   const previous = listRecent(now).find((entry) => entry.roomId === admission.roomId);
   const entry: RecentEntry = {

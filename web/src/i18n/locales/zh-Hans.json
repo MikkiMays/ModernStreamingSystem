@@ -1379,6 +1379,14 @@
       "name": "Telegram"
     }
   },
+  "account": {
+    "result": {
+      "cancelled": "登录已取消",
+      "expired": "登录未完成，请重新开始",
+      "failed": "无法通过 Telegram 登录。请重试",
+      "closed": "通过 Telegram 登录尚未向所有人开放"
+    }
+  },
   "media": {
     "end": {
       "duplicate": "会议已在另一个窗口中打开",
@@ -2741,6 +2749,7 @@
     "ready": "准备好开始了吗？",
     "name": "你的名字",
     "namePlaceholder": "怎么称呼你？",
+    "nameFromTelegram": "名字取自 Telegram",
     "title": "会议名称",
     "titlePlaceholder": "例如：朋友之夜",
     "access": "谁可以加入",
