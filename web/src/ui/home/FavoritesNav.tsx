@@ -202,15 +202,20 @@ export function FavoritesNav({
     setUnlinking({ ...target, ejects: removingEjects(target.roomId) });
     setUnlinkOpen(true);
   }
+  /*
+    С обеих полок — по очереди (M2 итоговой проверки волны Б): сначала аккаунт, избранное устройства — только после его
+    успеха. Разом аккаунт мог отказать, а запись устройства уже ушла бы: встреча осталась бы строкой аккаунта, а путь
+    этого устройства (создателю — путь ведущего) пропал бы молча.
+  */
   const unlink = async () => {
     if (!unlinking) return;
     setUnlinkBusy(true);
-    const [fromAccount, fromDevice] = await Promise.allSettled([
-      accountShelf.remove(unlinking.roomId),
-      unlinking.both ? shelf.removeRoom(unlinking.roomId) : Promise.resolve(),
-    ]);
-    if (fromAccount.status === 'rejected') failAccount(fromAccount.reason);
-    else if (fromDevice.status === 'rejected') fail(fromDevice.reason);
+    try {
+      await accountShelf.remove(unlinking.roomId);
+      if (unlinking.both) await shelf.removeRoom(unlinking.roomId).catch(fail);
+    } catch (error) {
+      failAccount(error);
+    }
     setUnlinkBusy(false);
     setUnlinkOpen(false);
   };

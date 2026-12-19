@@ -84,8 +84,10 @@ test('«Аккаунты»: подключить Яндекс Музыку то�
   await page.goto('/');
   await openSettings(page);
   await nav(page).getByRole('button', { name: 'Аккаунты', exact: true }).click();
-  // Telegram (шаг 6): вход открыт службой — «Войти через Telegram», нет (ступени off, testers) — «Скоро».
-  await expect(page.locator('[data-service="telegram"]')).toContainText(/Скоро|Войти через Telegram/);
+  // Telegram (шаг 6): вход открыт всем (ступень `on` с 19.12) — кнопка «Войти через Telegram», не «Скоро».
+  await expect(
+    page.locator('[data-service="telegram"]').getByRole('button', { name: 'Войти через Telegram' }),
+  ).toBeVisible();
 
   await page.getByRole('button', { name: 'Подключить: Яндекс Музыка' }).click();
   await expect(page.getByRole('tab', { name: 'По QR-коду' })).toHaveAttribute('aria-selected', 'true');

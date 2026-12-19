@@ -64,7 +64,6 @@ export function RemoveFromAccountDialog({
             : t(($) => $.account.remove.bodyAny)
       }
       size="sm"
-      className="account-dialog"
       initialFocus={keep}
       footer={
         <>

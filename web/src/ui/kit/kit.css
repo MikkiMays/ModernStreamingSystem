@@ -996,6 +996,11 @@
   gap: var(--space-2);
   padding: 0 var(--space-6) var(--space-5);
 }
+/* Окно-вопрос без тела (описание и сразу подвал): кнопки отступают от текста так же, как от тела окна
+   (`--space-4`); без этого на телефоне, где окно — нижний лист, они вставали вплотную под текст. */
+.ui-dialog__description + .ui-dialog__footer {
+  padding-top: var(--space-4);
+}
 @media (max-width: 767px) {
   .ui-dialog__viewport {
     place-items: end center;

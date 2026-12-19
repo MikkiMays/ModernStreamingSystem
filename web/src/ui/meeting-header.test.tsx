@@ -7,6 +7,7 @@ import { Store } from '../core/store';
 import { savePreferences } from '../core/preferences';
 import {
   accountApi,
+  forgetAccountLocally,
   markAccountEntry,
   setSignedHint,
   unmarkAccountEntry,
@@ -66,6 +67,8 @@ function show(meeting: Meeting) {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  unmarkAccountEntry(roomId);
   vi.spyOn(publicApi, 'capabilities').mockResolvedValue({} as never);
   vi.spyOn(favoriteApi, 'list').mockResolvedValue([]);
 });
@@ -529,4 +532,70 @@ it('I2: полка устройства создателя полна — вст
   await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
   expect(await screen.findByRole('button', { name: 'Убрать комнату из избранного' })).toBeInTheDocument();
   expect(meeting.media.report).not.toHaveBeenCalled();
+});
+
+/*
+  I1 итоговой проверки волны Б: пропуск встречи, открытой из аккаунта (`enteredByAccount`), в избранное устройства не
+  кладётся никогда — на чужом компьютере запись избранного пережила бы «Выйти» и вела бы во встречу без входа. Пока
+  звезда не может сохранить в аккаунт (служба ещё не ответила, вход приостановлен, вышли посреди встречи), её нет.
+*/
+const ACCOUNT_PASS = { credential: 'ACCOUNT-PASS' };
+function fromAccount(meeting: Meeting) {
+  markAccountEntry(roomId, { room: roomId });
+  Object.assign(meeting.admission, ACCOUNT_PASS);
+  return meeting;
+}
+
+it('I1 Б, путь 1: служба ещё не сказала, кто вошёл, — во встрече из аккаунта звезды нет, устройство не пишется', async () => {
+  setSignedHint(true);
+  vi.spyOn(accountApi, 'me').mockReturnValue(new Promise(() => {}));
+  const saveDevice = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined);
+  show(fromAccount(fakeMeeting()));
+  await waitFor(() => expect(favoriteApi.list).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.queryByRole('button', { name: 'Сохранить комнату в избранное' })).toBeNull();
+  expect(saveDevice).not.toHaveBeenCalled();
+});
+
+it('I1 Б, путь 2: вход приостановлен (503) — во встрече из аккаунта звезды нет', async () => {
+  setSignedHint(true);
+  vi.spyOn(accountApi, 'me').mockRejectedValue(
+    new ApiError(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен', { code: 'TG_OFF' }),
+  );
+  const saveDevice = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined);
+  show(fromAccount(fakeMeeting()));
+  // Сбой повторяется один раз (через секунду) — после него «приостановлен».
+  await waitFor(() => expect(accountApi.me).toHaveBeenCalledTimes(2), { timeout: 3000 });
+  await act(async () => {});
+  expect(screen.queryByRole('button', { name: 'Сохранить комнату в избранное' })).toBeNull();
+  expect(saveDevice).not.toHaveBeenCalled();
+});
+
+it('I1 Б, путь 3: «Выйти» посреди встречи из аккаунта — звезда уходит, а не становится звездой устройства', async () => {
+  signIn();
+  const saveDevice = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined);
+  show(fromAccount(fakeMeeting()));
+  await screen.findByRole('button', { name: 'Сохранить комнату в избранное' });
+  // «Выйти» в настройках во встрече: отметка снята, цели входов стёрты, «пропуск аккаунта» вкладки остаётся.
+  act(() => forgetAccountLocally());
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Сохранить комнату в избранное' })).toBeNull(),
+  );
+  expect(saveDevice).not.toHaveBeenCalled();
+});
+
+it('I1 Б, путь 4: создатель, вошедший из аккаунта, — звезда только в аккаунт, не в избранное устройства', async () => {
+  signIn();
+  const save = vi.spyOn(accountApi, 'save').mockResolvedValue({ ...shelfRow, owner: true });
+  const saveDevice = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined);
+  show(
+    fromAccount(
+      fakeMeeting({ participants: [{ id: 'self', status: 'CONNECTED', service: null, owner: true }] }),
+    ),
+  );
+  await waitFor(() => expect(accountApi.home).toHaveBeenCalled());
+  await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ roomId, credential: 'ACCOUNT-PASS' }));
+  expect(await screen.findByRole('button', { name: 'Убрать комнату из избранного' })).toBeInTheDocument();
+  expect(saveDevice).not.toHaveBeenCalled();
 });

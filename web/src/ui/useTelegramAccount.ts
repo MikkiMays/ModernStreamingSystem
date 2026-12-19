@@ -5,6 +5,7 @@ import { ApiError } from '../api/client';
 import { clientKind } from '../core/client-kind';
 import {
   accountApi,
+  enteredByAccount,
   forgetAccountLocally,
   previewOn,
   sessionGone,
@@ -294,11 +295,17 @@ export function useAccountShelf() {
  * его не запирает; снятие звезды убирает встречу с обеих полок. Не вошёл — избранное устройства, как прежде.
  * `deviceOnly` — встреча, привязанная к беседе (звезда — только у её создателя): всегда полка устройства — в аккаунт
  * такую встречу не положить (ядро ответит `TELEGRAM_ONLY`), а её строка аккаунта — это «Это я», её здесь не трогают.
+ *
+ * Пропуск встречи, открытой из аккаунта (`enteredByAccount`), — аккаунта, а не устройства: в избранное устройства он не
+ * кладётся никогда (I1 итоговой проверки волны Б) — на чужом компьютере запись пережила бы «Выйти» и вела бы во встречу
+ * без входа. Пока звезда такой встречи не может сохранить в аккаунт (служба ещё не сказала, кто вошёл, вход
+ * приостановлен, вышли посреди встречи, встреча привязана к беседе), её нет (`hidden`).
  */
 export function useSaved(roomId: string, deviceOnly = false) {
   const client = useQueryClient();
   const { status } = useAccountSession();
   const toAccount = status === 'in' && !deviceOnly;
+  const accountPass = enteredByAccount(roomId);
   const favorites = useFavorites();
   const membership = useFavoriteMembership();
   const limit = useFavoritesLimit();
@@ -316,6 +323,8 @@ export function useSaved(roomId: string, deviceOnly = false) {
   };
   return {
     saved,
+    /** Звезды нет: она положила бы пропуск аккаунта в избранное устройства (I1 волны Б). */
+    hidden: accountPass && !toAccount,
     /** Встреча на полке аккаунта: снять звезду — «Убрать из аккаунта» (вошедший этой вкладкой из неё выйдет, I1). */
     onAccount,
     limit,
@@ -323,9 +332,10 @@ export function useSaved(roomId: string, deviceOnly = false) {
     full: !saved && !toAccount && (favorites.data?.length ?? 0) >= limit,
     /**
      * `owner` — нажавший звезду создатель встречи. Вошедшему создателю звезда пишет и избранное устройства (Ruling 19,
-     * I2 итоговой волны А; решение 23 — создателю путь ведущего): оно переживает «Удалить мои данные»
-     * (`forgetKeepsDeviceShelf`), и создатель возвращается ведущим. Полка устройства полна или ядро отказало —
-     * встреча всё равно в аккаунте: звезда не врёт, цена — у создателя с полной полкой этого пути нет.
+     * I2 итоговой волны А; решение 23 — создателю путь ведущего), если встреча открыта с устройства: оно переживает
+     * «Удалить мои данные» (`forgetKeepsDeviceShelf`), и создатель возвращается ведущим. Открыта из аккаунта — нет:
+     * пропуск аккаунта на устройство не кладётся (I1 волны Б). Полка устройства полна или ядро отказало — встреча
+     * всё равно в аккаунте: звезда не врёт, цена — у создателя с полной полкой этого пути нет.
      */
     async toggle(admission: Pick<Admission, 'roomId' | 'credential'>, owner = false) {
       try {
@@ -338,8 +348,8 @@ export function useSaved(roomId: string, deviceOnly = false) {
         } else if (toAccount) {
           const room = await accountApi.save(admission);
           shelve((shelf) => [room, ...shelf.filter((known) => known.roomId !== room.roomId)]);
-          if (owner && !onDevice) await membership.save(admission).catch(() => undefined);
-        } else await membership.save(admission);
+          if (owner && !onDevice && !accountPass) await membership.save(admission).catch(() => undefined);
+        } else if (!accountPass) await membership.save(admission);
       } catch (error) {
         // Сессии нет — «не вошёл», а отказ словами службы («Войдите ещё раз») покажет звезда.
         if (toAccount && sessionGone(error)) signOutLocally(client);

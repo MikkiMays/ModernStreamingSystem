@@ -448,6 +448,28 @@ describe('панель вошедшего: «Беседы» и общее «Из
     expect(favoritesNav().querySelector(`[data-account-room-id="${id(2)}"]`)).toBeNull();
   });
 
+  it('M2: «Убрать» с обеих полок по очереди — аккаунт отказал, и избранное устройства цело (отказ виден)', async () => {
+    vi.mocked(favoriteApi.list).mockResolvedValue([device(2, 'Обе полки')]);
+    signedIn(answer({ shelf: [shelfRoom(2, 'Обе полки')] }));
+    const removeAccount = vi
+      .spyOn(accountApi, 'remove')
+      .mockRejectedValue(
+        new ApiError(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен', { code: 'TG_OFF' }),
+      );
+    const removeDevice = vi.spyOn(favoriteApi, 'remove').mockResolvedValue(undefined);
+    home();
+    await within(panel()).findByRole('navigation', { name: 'Беседы' });
+    await waitFor(() => expect(favoriteNames()).toEqual(['Обе полки']));
+    fireEvent.click(within(favoritesNav()).getByRole('button', { name: 'Действия с «Обе полки»' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Убрать из избранного/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Убрать «Обе полки» из избранного?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Убрать' }));
+    await waitFor(() => expect(removeAccount).toHaveBeenCalledWith(id(2)));
+    expect(await screen.findByText('Cord в Telegram сейчас недоступен')).toBeInTheDocument();
+    expect(removeDevice).not.toHaveBeenCalled();
+    expect(favoriteNames()).toEqual(['Обе полки']);
+  });
+
   it('Delete у встречи обеих полок — тот же вопрос; вкладка входила в неё из аккаунта — последствие I1 и «Убрать и выйти»', async () => {
     vi.mocked(favoriteApi.list).mockResolvedValue([device(2, 'Обе полки')]);
     signedIn(answer({ shelf: [shelfRoom(2, 'Обе полки')] }));
