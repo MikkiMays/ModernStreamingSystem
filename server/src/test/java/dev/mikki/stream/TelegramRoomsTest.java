@@ -2351,11 +2351,13 @@ class TelegramRoomsTest {
     connected(b);
     leave(b);
     var a = admitted(createAs(host, "А"));
-    // В А она входила дважды: строка прежнего сеанса тоже несёт её хэш и картинку.
+    // В А она входила дважды: строка прежнего сеанса тоже несёт её хэш. Картинки на сменённой
+    // строке уже нет (шаг 6): облик уходит с неё в момент замены.
     var earlier = admitted(enterAs(a.roomId(), me, true, PHOTO));
     var mine = admitted(enterAs(a.roomId(), me, false, PHOTO));
     assertThat(member(earlier).replacedBy).isEqualTo(mine.participantId());
-    assertThat(member(earlier).avatar).isEqualTo(PHOTO);
+    assertThat(member(earlier).avatar).isNull();
+    assertThat(rooms.read(a.roomId()).profiles).containsEntry(earlier.participantId(), hash);
     present(a, mine);
     assertThat(seat(a.roomId()).seated()).containsExactlyInAnyOrder(hash, hashOf(host));
     assertThat(stored(a.roomId())).contains(hash);
@@ -4002,6 +4004,9 @@ class TelegramRoomsTest {
   static final String OWN_PICTURE =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+  static final String LINKED_ELSEWHERE_TEXT =
+      "Эта встреча уже сохранена в другом аккаунте Telegram";
+
   /** Звезда вошедшего в аккаунт: служба передаёт ядру его личность и пропуск комнаты. */
   ResultActions link(String roomId, String identity, String credential, String avatar, String ip)
       throws Exception {
@@ -4309,9 +4314,9 @@ class TelegramRoomsTest {
   /**
    * У участника — не больше одной личности (Ruling 3). Общий компьютер: первый вошёл в аккаунт и
    * сохранил встречу, вышел из аккаунта; второй вошёл в свой и нажал звезду в той же вкладке — с
-   * пропуском первого. Он не становится тем же участником (и создателем): {@code 403 FORBIDDEN},
-   * строки нет, вход его личностью — {@code 403 IDENTITY_UNKNOWN}. Так же — с сеансом, вошедшим из
-   * аккаунта первого.
+   * пропуском первого. Он не становится тем же участником (и создателем): {@code 403
+   * LINKED_ELSEWHERE} — свой код, по нему веб объясняет человеку, в чём дело, — строки нет, вход
+   * его личностью — {@code 403 IDENTITY_UNKNOWN}. Так же — с сеансом, вошедшим из аккаунта первого.
    */
   @Test
   void secondIdentityCannotTakeLinkedMember() throws Exception {
@@ -4327,7 +4332,8 @@ class TelegramRoomsTest {
 
     link(host, second)
         .andExpect(status().isForbidden())
-        .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        .andExpect(jsonPath("$.code").value("LINKED_ELSEWHERE"))
+        .andExpect(jsonPath("$.detail").value(LINKED_ELSEWHERE_TEXT));
 
     assertThat(linkedRows(hashOf(second))).isZero();
     assertThat(identities(id)).isOne();
@@ -4340,7 +4346,7 @@ class TelegramRoomsTest {
     assertThat(member(account).owner).isTrue();
     link(account, second)
         .andExpect(status().isForbidden())
-        .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        .andExpect(jsonPath("$.code").value("LINKED_ELSEWHERE"));
     assertThat(linkedRows(hashOf(second))).isZero();
     // Рядовому участнику без личности звезда второго открыта — это его участник.
     link(guest, second).andExpect(status().isOk()).andExpect(jsonPath("$.owner").value(false));
@@ -4549,6 +4555,111 @@ class TelegramRoomsTest {
     refused(() -> rooms.snapshot(rid, entered.credential()), 403, "FORBIDDEN");
     assertThat(member(room).status).isEqualTo(RoomState.Status.CONNECTED);
     assertThat(rooms.snapshot(rid, room.credential()).closedAt()).isNull();
+  }
+
+  /**
+   * Облик не остаётся на сеансе, который сменила перезагрузка страницы (круг правок 1). Звезда
+   * пишет путь фото и пометку в сеанс со своим профилем устройства; возврат по пропуску переносит
+   * их на новый сеанс — и с прежнего снимает: сменённую строку не чистят ни «Убрать из аккаунта»,
+   * ни перенос связи, ни забывание (хэша личности она не несёт), а из записи обычной встречи она не
+   * уходит. А: звезда → перезагрузка → «Убрать из аккаунта» → забывание.
+   */
+  @Test
+  void unlinkAfterReloadLeavesNoLook() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = joined(host, "Гость", hashOf(identity()));
+    present(host, guest);
+    var me = identity();
+    link(guest, me, PHOTO).andExpect(status().isOk());
+    var again = rooms.rejoin(id, guest.credential(), new Rejoin(UUID.randomUUID(), "Гость"));
+    assertThat(member(again).via).isEqualTo("telegram");
+    assertThat(member(again).avatar).isEqualTo(PHOTO);
+    assertThat(member(guest).replacedBy).isEqualTo(again.participantId());
+    assertThat(member(guest).via).isNull();
+    assertThat(member(guest).avatar).isNull();
+    assertThat(linked(hashOf(me), id)).contains(again.participantId());
+
+    unlink(id, me).andExpect(status().isNoContent());
+
+    assertThat(stored(id)).doesNotContain(PHOTO).doesNotContain("\"via\"");
+    assertThat(member(again).occupiesSeat()).isTrue();
+    forget(me).andExpect(status().isNoContent());
+    assertThat(stored(id)).doesNotContain(PHOTO).doesNotContain("\"via\"");
+    assertThat(member(again).occupiesSeat()).isTrue();
+  }
+
+  /**
+   * Б: звезда → перезагрузка → перенос связи к создателю (решение 14) → забывание. У прежнего
+   * участника — ни у действующего сеанса, ни у сменённого — не остаётся ни пометки, ни пути фото;
+   * забывание, которое встречу находит, снимает фото и с создателя.
+   */
+  @Test
+  void moveAfterReloadLeavesNoLook() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = joined(host, "Гость", hashOf(identity()));
+    present(host, guest);
+    var me = identity();
+    link(guest, me, PHOTO).andExpect(status().isOk());
+    var again = rooms.rejoin(id, guest.credential(), new Rejoin(UUID.randomUUID(), "Гость"));
+
+    link(host, me, OTHER_PHOTO)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.owner").value(true));
+
+    assertThat(stored(id)).doesNotContain(PHOTO);
+    assertThat(member(guest).via).isNull();
+    assertThat(member(again).via).isNull();
+    assertThat(member(again).avatar).isNull();
+    assertThat(member(again).occupiesSeat()).isTrue();
+    assertThat(member(host).avatar).isEqualTo(OTHER_PHOTO);
+    forget(me).andExpect(status().isNoContent());
+    assertThat(stored(id)).doesNotContain(PHOTO).doesNotContain(OTHER_PHOTO);
+    assertThat(linkedRows(hashOf(me))).isZero();
+  }
+
+  /**
+   * В: звезда → перезагрузка → «Удалить мои данные». Забывание чистит действующий сеанс; сменённый
+   * к этому времени уже без облика — пути фото в записи встречи нет. Так же — у цепочки «вход из
+   * аккаунта, затем две перезагрузки»: сеансы, несущие хэш, гаснут, сменённые возвратом — пусты.
+   */
+  @Test
+  void forgetAfterReloadLeavesNoPhoto() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = joined(host, "Гость", hashOf(identity()));
+    present(host, guest);
+    var me = identity();
+    link(guest, me, PHOTO).andExpect(status().isOk());
+    var again = rooms.rejoin(id, guest.credential(), new Rejoin(UUID.randomUUID(), "Гость"));
+    assertThat(member(again).avatar).isEqualTo(PHOTO);
+
+    forget(me).andExpect(status().isNoContent());
+
+    assertThat(stored(id)).doesNotContain(PHOTO);
+    assertThat(member(guest).via).isNull();
+    assertThat(member(again).status).isEqualTo(RoomState.Status.LEFT);
+
+    // Вход из аккаунта, затем возврат по пропуску с устройства и ещё один.
+    var room = host();
+    var rid = room.roomId();
+    var visitor = joined(room, "Гость", hashOf(identity()));
+    var mine = identity();
+    link(visitor, mine).andExpect(status().isOk());
+    var account = admitted(enterAs(rid, mine, false, OTHER_PHOTO));
+    var device = new Entrant(hashOf(identity()), null);
+    var first =
+        rooms.rejoin(rid, account.credential(), new Rejoin(UUID.randomUUID(), "Гость"), device);
+    var second =
+        rooms.rejoin(rid, first.credential(), new Rejoin(UUID.randomUUID(), "Гость"), device);
+    assertThat(member(second).avatar).isEqualTo(OTHER_PHOTO);
+    assertThat(member(account).avatar).isNull();
+    assertThat(member(first).avatar).isNull();
+
+    forget(mine).andExpect(status().isNoContent());
+
+    assertThat(stored(rid)).doesNotContain(OTHER_PHOTO).doesNotContain(hashOf(mine));
   }
 
   /**

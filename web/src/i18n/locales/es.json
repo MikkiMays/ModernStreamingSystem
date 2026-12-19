@@ -3732,6 +3732,7 @@
     "INVALID_REQUEST": "Revisa lo que escribiste e inténtalo de nuevo",
     "INVITE_INVALID": "La invitación caducó o se revocó",
     "INVITE_LIMIT": "Demasiadas invitaciones",
+    "LINKED_ELSEWHERE": "Esta reunión ya está guardada en otra cuenta de Telegram",
     "MAINTENANCE": "El servidor se está actualizando: inténtalo de nuevo en dos minutos",
     "MAINTENANCE_WINDOW": "Mantenimiento en curso. Cord volverá pronto",
     "MAINTENANCE_WINDOW_EXISTS": "Ya hay una ventana de mantenimiento. Ciérrala primero",
