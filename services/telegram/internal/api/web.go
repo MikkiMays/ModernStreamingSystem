@@ -22,8 +22,8 @@ package api
 //     после проверки задачи 5). Cookie с этим префиксом браузер принимает только от самого `cord.online`: соседнее
 //     имя `*.cord.online` свою не подложит и чужую сессию человеку не подсунет (с `__Secure-` и `Domain=cord.online`
 //     могло бы). Цена пути `/` — cookie идёт с каждым запросом к сайту; чтобы её не видели ядро и прочие службы,
-//     шлюз вырезает обе из `Cookie` всюду, кроме пути службы (`infra/Caddyfile`, `site_cookies`). Запрос с двумя
-//     cookie одного имени — всё равно отказ (защита в глубину: браузер без поддержки префикса).
+//     шлюз вырезает обе из `Cookie` всюду, кроме пути службы (`infra/Caddyfile`, `@site_cookies_elsewhere`). Запрос
+//     с двумя cookie одного имени — всё равно отказ (защита в глубину: браузер без поддержки префикса).
 //   - Запросы с изменением — только со страницы Cord (решение 9): `Origin` ровно сайта и заголовок `X-Cord-Web: 1`.
 //     `SameSite=Lax` одной не хватает: `admin.cord.online` и узлы `<id>.cord.online` для браузера — тот же сайт.
 //   - Куда вернуть после входа — слово из списка, а не адрес; адрес возврата от Telegram — постоянная службы
@@ -86,7 +86,7 @@ const (
 const (
 	webLoginsPerIP        = 20 // начал входа на адрес за 10 минут
 	webCallbacksPerIP     = 20 // возвратов от Telegram со `state` и якорем по образцу на адрес за 10 минут
-	webCallbackNotesPerIP = 5  // строк журнала о возвратах без попытки на адрес за 10 минут
+	webCallbackNotesPerIP = 5  // строк журнала о возвратах без попытки и об отказах ступени на адрес за 10 минут
 	webLogoutsPerIP       = 30 // выходов с cookie по образцу на адрес за 10 минут
 	webExchangesPerMinute = 60 // обменов кода у Telegram на всю службу в минуту
 )
@@ -303,6 +303,8 @@ func (a *API) webCallback(w http.ResponseWriter, r *http.Request) {
 // Браузер пришёл с прежней сессией (человек входит ещё раз, тем же аккаунтом или другим) — её строка закрывается
 // перед открытием новой: значение прежней cookie перестаёт быть входом, и она не занимает одно из десяти устройств
 // человека ещё 30 суток. Закрывается только после проверенного токена: несостоявшийся вход прежнюю сессию не трогает.
+// Прежняя закрыта, а новая не открылась (сбой учёта, человека стёрли) — cookie прежней стирается тем же ответом: её
+// значение уже ничего не открывает (волна правок А).
 //
 // Фото человека спрашивается в фоне (решение 21: прежней добычей Bot API, адрес `picture` из токена не скачивается):
 // возврат его не ждёт.
@@ -391,15 +393,21 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 	if err == nil {
 		// Прежняя сессия этого браузера — до новой: так одиннадцатое устройство не вытесняет чужое, когда место
 		// освобождает сам входящий. Не закрылась — вход от этого не срывается: строка истечёт сама.
+		closed := false
 		if old, presented := oneCookie(r, sessionCookie); presented == cookieOne {
 			if closing := b.Store.CloseWebSession(ctx, webHash(old)); closing != nil {
 				a.log.Warn("Сайт: прежняя сессия браузера не закрыта", "action", action,
 					"error", storeFailure(closing))
+			} else {
+				closed = true
 			}
 		}
 		token := webSecret()
 		if err = b.Store.OpenWebSession(ctx, webHash(token), person.UserID, a.now(), issue); err == nil {
 			putCookie(w, sessionCookie, token, cookiePath, sessionCookieAge)
+		} else if closed {
+			// Прежняя закрыта, новой нет: мёртвая cookie браузеру ни к чему.
+			dropSessionCookie(w)
 		}
 	}
 	switch {
@@ -494,6 +502,9 @@ func (a *API) webLogout(w http.ResponseWriter, r *http.Request) {
 // адреса) → на ступени `testers` сессия не проверяющего — `503 TG_OFF` → сессия открыта после последнего «Удалить мои
 // данные» человека (unrevoked) → заход записан (не чаще раза в час) — cookie ставится заново, со сроком сессии.
 //
+// Отказ ступени (`off`, `testers` не проверяющему) — обычное состояние, а не событие: вкладка вошедшего опрашивает
+// службу раз в 15 секунд. В журнал о нём — не больше webCallbackNotesPerIP строк с адреса за 10 минут (stageRefused).
+//
 // Все ответы — `Cache-Control: no-store`.
 func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -503,7 +514,7 @@ func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 			return
 		}
 		if a.webStage == config.WebLoginOff {
-			a.refused(w, action, refuseOff, "вход на сайте выключен")
+			a.stageRefused(w, r, action, "вход на сайте выключен")
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !a.ownOrigin(r) {
@@ -533,7 +544,7 @@ func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 			return
 		}
 		if a.webStage == config.WebLoginTesters && (a.tester == nil || !a.tester(session.UserID)) {
-			a.refused(w, action, refuseOff, "вход на сайте — только проверяющим")
+			a.stageRefused(w, r, action, "вход на сайте — только проверяющим")
 			return
 		}
 		if !a.unrevoked(w, r, b, action, session.UserID, session.CreatedAt, refuseWebSession, "сессия отозвана") {
@@ -546,6 +557,17 @@ func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 		}
 		h(w, r, b, webapp.Session{UserID: session.UserID, Origin: session.CreatedAt, Exp: session.ExpiresAt})
 	}
+}
+
+// stageRefused — отказ ступени входа ручке сайта: `503 TG_OFF`. Строка журнала — через webNotes (не больше
+// webCallbackNotesPerIP с адреса за 10 минут): вкладки опрашивают службу, и при выключенном входе строка на каждый
+// запрос заливала бы журнал. Отказы без опознания адреса отказ ступени не тратит (их делит Mini App).
+func (a *API) stageRefused(w http.ResponseWriter, r *http.Request, action, reason string) {
+	if ok, _, _ := a.webNotes.take(a.addressKey(r), a.now()); ok {
+		a.refused(w, action, refuseOff, reason)
+		return
+	}
+	refuse(w, refuseOff, 0)
 }
 
 // webMe — `GET web/me`: профиль вошедшего на сайте — тот же, что у Mini App (`GET app/me`), и в том же пределе

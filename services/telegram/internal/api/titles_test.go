@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -396,6 +397,47 @@ func TestRetitleOnce(t *testing.T) {
 	}
 	if got := w.boundTitle(w.place.ID); got != "Игры" {
 		t.Fatalf("название привязки %q", got)
+	}
+}
+
+func TestEnterReboundDuringRetitle(t *testing.T) {
+	// Волна правок А: вход Mini App переименовывает встречу места до входа (название привязки отстало от беседы), и
+	// ядро на это ждут до 10 с. Пока ждали, встречу отвязали и привязали к месту другую — ручательство (`admit: true`)
+	// за прежнюю встречу не уходит: привязка перечитана прямо перед входом, отказ — `503 TG_OFF`, как при смене
+	// привязки во время входа с сайта; входа в ядро нет. Следующий вход идёт уже в новую встречу.
+	w := newWorld(t)
+	w.bind(w.place.ID)
+	token, _ := w.open(borisUser, w.place.ID)
+	w.titled("Игры") // беседу переименовали после открытия: название привязки отстало
+	w.core.take()
+	var once sync.Once
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Method == http.MethodPut && strings.HasSuffix(c.Path, "/title") {
+			once.Do(func() {
+				ctx := context.Background()
+				if revoked, err := w.st.RevokeBinding(ctx, w.place.ID, roomID, store.RevokedAdmin); err != nil || !revoked {
+					t.Errorf("отвязка: %v, %v", revoked, err)
+				}
+				if _, err := w.st.Bind(ctx, store.Binding{PlaceID: w.place.ID, RoomID: otherRoom, Title: "Игры",
+					Method: store.BoundCreated, BoundBy: adminID}); err != nil {
+					t.Errorf("привязка другой встречи: %v", err)
+				}
+			})
+		}
+		return 0, ""
+	})
+	if a := w.request("app/enter", token, "{}", true); a.status != http.StatusServiceUnavailable ||
+		a.code() != "TG_OFF" {
+		t.Fatalf("вход, пока привязку сменили: %d %s; ждали 503 TG_OFF", a.status, a.raw)
+	}
+	for _, c := range w.core.take() {
+		if strings.HasSuffix(c.Path, "/enter") {
+			t.Fatalf("вход ушёл в ядро: %s %s", c.Method, c.Path)
+		}
+	}
+	a := w.request("app/enter", token, "{}", true)
+	if a.status != http.StatusOK || a.raw != admission(otherRoom, "Планёрка") {
+		t.Fatalf("следующий вход: %d %s; ждали новую встречу места", a.status, a.raw)
 	}
 }
 

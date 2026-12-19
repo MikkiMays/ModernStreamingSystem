@@ -411,9 +411,12 @@ func cmpOr(value, fallback string) string {
 // ядра — как есть, со своим кодом и без его фразы: `403 LINKED_ELSEWHERE`, `403 TELEGRAM_ONLY`, `404 ROOM_NOT_FOUND`…)
 // → строка полки с названием и кодом от ядра (store.ShelfPut, по доказательству сессии сайта).
 //
-// Строка не записалась — связь снята (unshelved); ядро не ответило по существу — тоже (ответ мог потеряться уже
-// после связи). Работа после запроса к ядру доводится до конца и без страницы (не дольше coreWork): иначе связь
-// осталась бы без строки.
+// Строка не записалась — снята связь, которую завела эта звезда (ответ ядра `created`; unshelved). Связь, что была и
+// до неё, остаётся: она могла прийти дверью беседы во встрече, которую потом отвязали, и отмена выгнала бы человека из
+// встречи (сеанс Mini App) и убила бы его пропуск (волна правок А). Ядро не ответило по существу или ответило не той
+// встречей — завело ли оно связь, неизвестно, и отмены нет: без строки полки служба во встречу не ведёт, повтор звезды
+// связь дописывает, а «Убрать из аккаунта» и «Удалить мои данные» её снимают. Работа после запроса к ядру доводится
+// до конца и без страницы (не дольше coreWork): иначе связь осталась бы без строки.
 func (a *API) shelfPut(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "web-shelf-put"
 	address, ok := a.address(w, r, action, "")
@@ -456,27 +459,24 @@ func (a *API) shelfPut(w http.ResponseWriter, r *http.Request, b *Backend, s web
 
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
 	defer cancel()
-	// Связь — новая, если строки не было: её и снимать, если строка не запишется.
-	var fresh []string
-	if !had {
-		fresh = []string{room}
-	}
 	linked, err := b.Core.Link(work, address, room, identity, body.Credential, picture)
 	if err != nil {
-		// Ядро не ответило по существу (обрыв, срок, 5xx без отказа) — связать оно могло и успеть: отмена на всякий
-		// случай. Отказ по существу связи не оставил.
-		if uncertain(err) {
-			a.unlink(work, b, action, identity, fresh)
-		}
+		// Отказ по существу связи не оставил. Ядро не ответило по существу (обрыв, срок, 5xx без отказа) — связать оно
+		// могло и успеть, но и связь могла быть до звезды: отмены нет.
 		a.coreRefused(w, action, "", err)
 		return
 	}
 	if !strings.EqualFold(linked.RoomID, room) || linked.State == core.ShelfGone {
+		// Такому ответу не верят ни в чём, и в `created` тоже: отмены нет, как у ответа, которого не было.
 		a.log.Error(journal(action)+": ядро ответило на звезду не той встречей", "action", action,
 			"code", refuseOff.Code)
-		a.unlink(work, b, action, identity, fresh)
 		refuse(w, refuseOff, 0)
 		return
+	}
+	// Связь, которую завела эта звезда: её и снимать, если строка не запишется.
+	var fresh []string
+	if linked.Created {
+		fresh = []string{room}
 	}
 	rows, _, err := b.Store.ShelfPut(work, s.UserID,
 		[]store.ShelfSeen{{RoomID: room, Title: linked.Title, Code: linked.Code}}, a.now(), by.issue)
@@ -495,8 +495,8 @@ func (a *API) shelfPut(w http.ResponseWriter, r *http.Request, b *Backend, s web
 // unshelved — ядро связало личность identity со встречами, а запись на полку не прошла (сверка, Ruling 13): связи
 // сняты, человеку — отказ. Человека стёрли, пока шёл запрос (store.ErrRevoked), — сняты все связи запроса (all: у
 // стёртого полки нет) и отказ сессии by.refused; полка наполнилась тем временем (store.ErrShelfFull) — `409
-// TG_SHELF_FULL`; сбой учёта — TG_OFF. В двух последних случаях сняты только связи встреч, которых на полке до
-// запроса не было (fresh): связь лежавшей на полке встречи была и раньше.
+// TG_SHELF_FULL`; сбой учёта — TG_OFF. В двух последних случаях сняты только связи, которые завёл сам запрос (fresh: по
+// ответу ядра `created`): связь, что была до него, — с полки или дверью беседы, — не его, и отмена выгнала бы человека.
 func (a *API) unshelved(w http.ResponseWriter, ctx context.Context, b *Backend, action, identity string, by proof,
 	err error, fresh, all []string) {
 	switch {
@@ -638,8 +638,9 @@ type importAnswer struct {
 //
 // Порядок: адрес человека от шлюза → предел переносов (5 в час: перенос идёт под общим замком ядра) — до тела → тело
 // (INVALID_REQUEST) → на полке не больше ShelfMax − importRoom встреч (иначе `409 TG_SHELF_FULL` до ядра) → личность
-// → ядро (core.Import; отказы — как есть) → строки полки (store.ShelfPut). Строки не записались — связи сняты
-// (unshelved), кроме встреч, что лежали на полке и до переноса.
+// → ядро (core.Import; отказы — как есть) → строки полки (store.ShelfPut). Строки не записались — сняты связи, которые
+// завёл сам перенос (ответ ядра `created`; unshelved): ни встреч, что лежали на полке и до переноса, ни связей,
+// пришедших раньше дверью беседы, отмена не трогает (волна правок А).
 func (a *API) shelfImport(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "web-import"
 	address, ok := a.address(w, r, action, "")
@@ -657,18 +658,14 @@ func (a *API) shelfImport(w http.ResponseWriter, r *http.Request, b *Backend, s 
 		return
 	}
 	ctx, by := r.Context(), a.byWebSession(s)
-	before, err := b.Store.Shelf(ctx, s.UserID)
+	count, err := b.Store.ShelfCount(ctx, s.UserID)
 	if err != nil {
 		a.failed(w, action, "", err)
 		return
 	}
-	if len(before) > store.ShelfMax-importRoom {
+	if count > store.ShelfMax-importRoom {
 		a.refusedAt(w, action, "", refuseShelfFull, "на полке нет места переносу")
 		return
-	}
-	had := make(map[string]bool, len(before))
-	for _, row := range before {
-		had[row.RoomID] = true
 	}
 	_, identity, ok := a.identityOf(w, ctx, b, action, s.UserID, by)
 	if !ok {
@@ -694,7 +691,7 @@ func (a *API) shelfImport(w http.ResponseWriter, r *http.Request, b *Backend, s 
 		room.RoomID = id
 		states[id] = room
 		put = append(put, store.ShelfSeen{RoomID: id, Title: room.Title, Code: room.Code})
-		if all = append(all, id); !had[id] {
+		if all = append(all, id); room.Created {
 			fresh = append(fresh, id)
 		}
 	}

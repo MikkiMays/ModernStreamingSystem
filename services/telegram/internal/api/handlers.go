@@ -460,6 +460,11 @@ const (
 // создали до шага 4а со своим названием), — встреча переименовывается до входа в ядро (Doors.Retitle); не вышло —
 // только в журнал, вход идёт. Название из ответа ядра службе не указ.
 //
+// Перед самим входом действующая привязка места перечитывается (волна правок А): переименование ждёт ядро до 10 с, и
+// за это время встречу могли отвязать или привязать к месту другую. Ручательство — только за встречу действующей
+// привязки: сменилась — входа нет, отказ тот же, что при смене привязки во время спроса членства (`503 TG_OFF`), и
+// у Mini App, и у сайта.
+//
 // У места темы двери нет и она не потеряна (встречу создали до шага 3.1, или дверь не встала при создании) — после
 // входа её ставит в тему Doors.Refresh (место он перечитывает сам: дверь, что встала тем временем, второй не будет).
 //
@@ -514,6 +519,15 @@ func (a *API) enterPlace(w http.ResponseWriter, r *http.Request, b *Backend, act
 	defer cancel()
 	if binding.Title != places.Title(topic.Name, chat.Title) {
 		a.retitle(work, b, action, place.ID)
+	}
+	current, still, err := b.Store.ActiveBinding(work, place.ID)
+	if err != nil {
+		a.failed(w, action, place.ID, err)
+		return entryRefused
+	}
+	if !still || current.RoomID != binding.RoomID {
+		a.refusedAt(w, action, place.ID, refuseOff, "привязка встречи сменилась, пока шёл вход")
+		return entryRefused
 	}
 	command := e.commandID
 	if command == "" {

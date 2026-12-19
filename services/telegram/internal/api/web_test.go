@@ -1334,6 +1334,39 @@ func TestReloginClosesTheOldSession(t *testing.T) {
 	}
 }
 
+func TestFailedReloginDropsDeadCookie(t *testing.T) {
+	// Волна правок А: человек входит ещё раз в том же браузере, прежняя сессия уже закрыта, а новая не открылась (учёт
+	// не ответил). Значение прежней cookie больше ничего не открывает — ответ возврата её стирает, и браузер не носит
+	// мёртвую cookie до следующего запроса.
+	s := newSite(t, config.WebLoginOn)
+	b := s.browser()
+	b.enter(nina)
+	old := b.sessionValue()
+	dbExec(t, s.address, `CREATE FUNCTION telegram.test_refuse_session() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'отказ' USING ERRCODE = '57014'; END $$`)
+	dbExec(t, s.address, `CREATE TRIGGER test_refuse_session BEFORE INSERT ON telegram.web_sessions
+		FOR EACH ROW EXECUTE FUNCTION telegram.test_refuse_session()`)
+	callback, _ := s.tg.approve(b.start(""), nina)
+	r := b.get(callback)
+	if result, _ := landed(t, r); result != "failed" {
+		t.Fatalf("вход при сбое учёта: %q, ждали failed", result)
+	}
+	wantDropped(t, "несостоявшийся повторный вход", r)
+	if b.sessionValue() != "" {
+		t.Fatal("браузер остался с cookie закрытой сессии")
+	}
+	if rows := s.rows("SELECT count(*) FROM telegram.web_sessions WHERE token_hash = $1", hashOf(old)); rows != 0 {
+		t.Fatal("строка прежней сессии осталась в учёте")
+	}
+	// Несостоявшийся вход без прежней cookie — стирать нечего: ответ cookie сессии не трогает.
+	fresh := s.browser()
+	callback, _ = s.tg.approve(fresh.start(""), nina)
+	r = fresh.get(callback)
+	if result, _ := landed(t, r); result != "failed" || r.cookie(sessionCookieName) != nil {
+		t.Fatalf("вход без прежней сессии при сбое учёта: %q, cookie сессии %+v", result, r.cookie(sessionCookieName))
+	}
+}
+
 // probeMethods — методы, на которые probe вешает ручку под обёрткой.
 var probeMethods = []string{http.MethodPatch, http.MethodPost, http.MethodPut, http.MethodDelete}
 
@@ -1592,6 +1625,32 @@ func TestWebSessionSwitch(t *testing.T) {
 	s.stage(config.WebLoginOff)
 	if r := b.own(http.MethodPost, "web/logout", ""); r.status != http.StatusNoContent || s.sessions(ninaID) != 0 {
 		t.Fatalf("выход при выключенном входе: %d %s, сессий %d", r.status, r.raw, s.sessions(ninaID))
+	}
+}
+
+func TestStageRefusalsDoNotFloodTheLog(t *testing.T) {
+	// Волна правок А: ступень `off` (и `testers` для не проверяющего) — обычное состояние, а вкладка вошедшего
+	// опрашивает службу раз в 15 секунд. Отказ ступени — строка журнала не на каждый запрос: с адреса — не больше
+	// webCallbackNotesPerIP строк за 10 минут, как у дешёвых отказов возврата. Ответ при этом — тот же `503 TG_OFF`.
+	s := newSite(t, config.WebLoginOn)
+	b := s.browser()
+	b.enter(nina)
+	lines := func() int { return strings.Count(s.log.String(), "вход на сайте выключен") }
+	for _, stage := range []string{config.WebLoginOff, config.WebLoginTesters} {
+		s.stage(stage)
+		before := strings.Count(s.log.String(), `"code":"TG_OFF"`)
+		for n := range 4 * webCallbackNotesPerIP {
+			if r := b.me(); r.status != http.StatusServiceUnavailable || r.code() != "TG_OFF" {
+				t.Fatalf("%s, запрос %d: %d %s; ждали 503 TG_OFF", stage, n+1, r.status, r.raw)
+			}
+		}
+		if got := strings.Count(s.log.String(), `"code":"TG_OFF"`) - before; got < 1 || got > webCallbackNotesPerIP {
+			t.Fatalf("%s: строк журнала об отказе ступени %d на %d запросов; ждали от одной до %d", stage, got,
+				4*webCallbackNotesPerIP, webCallbackNotesPerIP)
+		}
+	}
+	if lines() == 0 {
+		t.Fatal("в журнале нет причины отказа ступени")
 	}
 }
 

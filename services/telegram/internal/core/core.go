@@ -305,15 +305,18 @@ func (c *Client) Forget(ctx context.Context, identity string) error {
 // связи есть люди, `open` — открыта и пуста, `closed` — завершена, `gone` — встречи нет или личность в ней не связана
 // с участником: прочие поля тогда пусты), название и код сейчас, сколько людей на связи, создатель ли связанный с
 // личностью участник и закрыта ли встреча местом (привязана к беседе: без ручательства службы личность в неё не
-// входит).
+// входит). Created — строку «встреча + личность» завёл именно этот вызов (звезда, перенос; волна правок А): только её
+// служба снимает, когда не запишет свою строку полки. Повтор, связь, что была раньше (дверью беседы, за другим
+// участником), ответ полки и ответ ядра без поля — false.
 type ShelfRoom struct {
-	RoomID string `json:"roomId"`
-	State  string `json:"state"`
-	Title  string `json:"title"`
-	Code   string `json:"code"`
-	People int    `json:"people"`
-	Owner  bool   `json:"owner"`
-	Bound  bool   `json:"bound"`
+	RoomID  string `json:"roomId"`
+	State   string `json:"state"`
+	Title   string `json:"title"`
+	Code    string `json:"code"`
+	People  int    `json:"people"`
+	Owner   bool   `json:"owner"`
+	Bound   bool   `json:"bound"`
+	Created bool   `json:"created"`
 }
 
 // ShelfGone — состояние встречи полки, которой нет или в которой личность не связана с участником.

@@ -901,19 +901,23 @@ func (w *world) wantErased(name string, pictures []string) {
 
 func TestEraseCallsCoreThenStore(t *testing.T) {
 	// «Удалить мои данные»: сначала ядро забывает личность человека (он выходит из встреч), потом учёт стирает его
-	// картинки, посещения, друзей и его самого и пишет отзыв. Ответ — 204 без тела. Прежние адреса картинок — 404.
+	// картинки, посещения, друзей и его самого и пишет отзыв, затем ядро забывает личность ещё раз (волна правок А,
+	// TestEraseForgetsAgainAfterStore). Ответ — 204 без тела. Прежние адреса картинок — 404.
 	w := newWorld(t)
 	token, _, pictures := w.settled()
 	identity := w.identity(memberID)
-	// Что в учёте в тот миг, когда ядро получает запрос: человек и его картинки ещё целы.
+	// Что в учёте в тот миг, когда ядро получает первый запрос: человек и его картинки ещё целы.
 	var atCore atomic.Int64
+	var first sync.Once
 	w.core.respond(func(c coreCall) (int, string) {
 		if c.Path == forgetPath {
-			var people, media int
-			scanOne(t, w.address, "SELECT count(*) FROM telegram.people WHERE user_id = $1", memberID, &people)
-			scanOne(t, w.address, "SELECT count(*) FROM telegram.media WHERE kind = 'person' AND ref = ($1::bigint)::text",
-				memberID, &media)
-			atCore.Store(int64(people*10 + media))
+			first.Do(func() {
+				var people, media int
+				scanOne(t, w.address, "SELECT count(*) FROM telegram.people WHERE user_id = $1", memberID, &people)
+				scanOne(t, w.address,
+					"SELECT count(*) FROM telegram.media WHERE kind = 'person' AND ref = ($1::bigint)::text", memberID, &media)
+				atCore.Store(int64(people*10 + media))
+			})
 		}
 		return 0, ""
 	})
@@ -922,13 +926,17 @@ func TestEraseCallsCoreThenStore(t *testing.T) {
 		t.Fatalf("удаление: %d %q %v, ждали 204 без тела", a.status, a.raw, a.header)
 	}
 	calls := w.core.take()
-	if len(calls) != 1 || calls[0].Method != http.MethodPost || calls[0].Path != forgetPath ||
-		canonical(calls[0].Raw) != `{"identity":"`+identity+`"}` {
-		t.Fatalf("запросы к ядру: %+v, ждали один «забыть личность» с личностью человека", calls)
+	if len(calls) != 2 {
+		t.Fatalf("запросы к ядру: %+v, ждали два «забыть личность» с личностью человека", calls)
 	}
-	if h := calls[0].Header; h.Get("X-Service-Secret") != keys.Text(secret, keys.Service) ||
-		h.Get("X-Internal-Secret") != "" {
-		t.Fatalf("заголовки запроса ядру: %v", h)
+	for _, c := range calls {
+		if c.Method != http.MethodPost || c.Path != forgetPath || canonical(c.Raw) != `{"identity":"`+identity+`"}` {
+			t.Fatalf("запросы к ядру: %+v, ждали два «забыть личность» с личностью человека", calls)
+		}
+		if h := c.Header; h.Get("X-Service-Secret") != keys.Text(secret, keys.Service) ||
+			h.Get("X-Internal-Secret") != "" {
+			t.Fatalf("заголовки запроса ядру: %v", h)
+		}
 	}
 	if got := atCore.Load(); got != 12 {
 		t.Fatalf("в миг запроса к ядру в учёте человек и картинки — %d; ждали 12: сначала ядро, потом учёт", got)
@@ -949,6 +957,80 @@ func TestEraseCallsCoreThenStore(t *testing.T) {
 		t.Fatalf("в журнале нет удаления: %s", journal)
 	}
 	w.wantNoPeopleInLog([]int64{memberID, adminID}, token)
+}
+
+func TestEraseForgetsAgainAfterStore(t *testing.T) {
+	// Волна правок А: пока ядро забывало личность и учёт ещё не стёр человека, в ядро могла прийти новая связь этой
+	// личности (звезда на сайте, вход дверью беседы — их сессии проверку уже прошли). Поэтому после стирания — второй
+	// такой же запрос «забыть личность»: забыть дважды — то же, что один раз, а связь, пришедшая в этом окне, удаление
+	// не переживает. Ко второму запросу человека в учёте уже нет.
+	w := newWorld(t)
+	token, _, pictures := w.settled()
+	identity := w.identity(memberID)
+	var mu sync.Mutex
+	var people []int // сколько строк человека в учёте в миг каждого «забыть личность»
+	var linked bool  // связь личности в подменном ядре
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Path != forgetPath {
+			return 0, ""
+		}
+		var rows int
+		scanOne(t, w.address, "SELECT count(*) FROM telegram.people WHERE user_id = $1", memberID, &rows)
+		mu.Lock()
+		defer mu.Unlock()
+		people = append(people, rows)
+		switch {
+		case len(people) == 1:
+			linked = true // ядро забыло, но тут же пришла новая связь этой личности
+		case c.Body["identity"] == identity:
+			linked = false // забыло и её
+		}
+		return 0, ""
+	})
+	if a := w.call(http.MethodDelete, "app/me", token, ""); a.status != http.StatusNoContent {
+		t.Fatalf("удаление: %d %s, ждали 204", a.status, a.raw)
+	}
+	calls := forgets(w.core.take())
+	if len(calls) != 2 || canonical(calls[0].Raw) != canonical(calls[1].Raw) ||
+		canonical(calls[1].Raw) != `{"identity":"`+identity+`"}` {
+		t.Fatalf("запросы «забыть личность»: %+v, ждали два одинаковых", calls)
+	}
+	mu.Lock()
+	order, left := slices.Clone(people), linked
+	mu.Unlock()
+	if !slices.Equal(order, []int{1, 0}) {
+		t.Fatalf("строк человека в учёте в миг запросов: %v; ждали 1, затем 0 — второй после стирания", order)
+	}
+	if left {
+		t.Fatal("связь, пришедшая между забыванием и стиранием, пережила удаление")
+	}
+	w.wantErased("после удаления", pictures)
+}
+
+func TestEraseSurvivesSecondForgetFailure(t *testing.T) {
+	// Волна правок А: второе «забыть личность» — после стирания, и данные уже стёрты. Ядро на него не ответило по
+	// существу (три попытки, как у первого) — человеку всё равно 204, в журнале — предупреждение без личности.
+	w := newWorld(t)
+	token, _, pictures := w.settled()
+	identity := w.identity(memberID)
+	var tries atomic.Int64
+	w.core.respond(func(c coreCall) (int, string) {
+		if c.Path == forgetPath && tries.Add(1) > 1 {
+			return http.StatusBadGateway, "<html>Bad Gateway</html>"
+		}
+		return 0, ""
+	})
+	if a := w.call(http.MethodDelete, "app/me", token, ""); a.status != http.StatusNoContent {
+		t.Fatalf("удаление: %d %s, ждали 204", a.status, a.raw)
+	}
+	if calls := forgets(w.core.take()); len(calls) != 1+forgetTries {
+		t.Fatalf("запросов «забыть личность» %d, ждали %d", len(calls), 1+forgetTries)
+	}
+	w.wantErased("второе забывание не прошло", pictures)
+	journal := w.log.String()
+	if !strings.Contains(journal, "ядро не забыло личность после стирания") || strings.Contains(journal, identity) {
+		t.Fatalf("журнал: ждали предупреждение без личности: %s", journal)
+	}
 }
 
 func TestEraseCoreDownKeepsEverything(t *testing.T) {
@@ -990,8 +1072,8 @@ func TestEraseCoreDownKeepsEverything(t *testing.T) {
 	if a := w.call(http.MethodDelete, "app/me", token, ""); a.status != http.StatusNoContent {
 		t.Fatalf("ядро ответило с третьей попытки: %d %s, ждали 204", a.status, a.raw)
 	}
-	if calls := forgets(w.core.take()); len(calls) != 3 {
-		t.Fatalf("попыток ядра %d, ждали три", len(calls))
+	if calls := forgets(w.core.take()); len(calls) != 4 {
+		t.Fatalf("запросов ядру %d, ждали четыре: три попытки и забывание после стирания", len(calls))
 	}
 	w.wantErased("ядро ответило с третьей попытки", pictures)
 	w.wantNoPeopleInLog([]int64{memberID}, token)
@@ -1052,8 +1134,9 @@ func TestEraseStoreFailureKeepsEverything(t *testing.T) {
 	if a := w.call(http.MethodDelete, "app/me", token, ""); a.status != http.StatusNoContent {
 		t.Fatalf("повтор: %d %s, ждали 204", a.status, a.raw)
 	}
-	if calls := forgets(w.core.take()); len(calls) != 1 || canonical(calls[0].Raw) != `{"identity":"`+identity+`"}` {
-		t.Fatalf("повтор: запросы ядру %+v", calls)
+	if calls := forgets(w.core.take()); len(calls) != 2 || canonical(calls[0].Raw) != `{"identity":"`+identity+`"}` ||
+		calls[1].Raw != calls[0].Raw {
+		t.Fatalf("повтор: запросы ядру %+v — ждали забывание до стирания и после", calls)
 	}
 	w.wantErased("повтор", pictures)
 }

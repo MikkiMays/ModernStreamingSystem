@@ -39,9 +39,10 @@ const identityUnknown = "Вы ещё не участник этой встреч
 
 // kernel — подменное ядро дверей полки аккаунта. linked — встречи, где личность человека связана с участником (о них
 // дверь `shelf` отвечает по существу, о прочих — `gone`); known — встречи, которые свяжет звезда (`link`); favorites —
-// встречи избранного устройства, которые свяжет перенос (`import`). refuse — отказ двери по её имени (`shelf`,
-// `link`, `unlink`, `import`, `enter`); during — что случается, пока дверь отвечает (один раз); other — ответ на
-// прочие запросы (снимок сидящих).
+// встречи избранного устройства, которые свяжет перенос (`import`). Звезда и перенос отвечают, завели ли они связь
+// (`created`), как ядро: да — встречи не было в linked. refuse — отказ двери по её имени (`shelf`, `link`, `unlink`,
+// `import`, `enter`); during — что случается, пока дверь отвечает (один раз); other — ответ на прочие запросы (снимок
+// сидящих).
 type kernel struct {
 	mu        sync.Mutex
 	linked    map[string]core.ShelfRoom
@@ -119,7 +120,9 @@ func (k *kernel) answer(c coreCall) (int, string) {
 		if !ok {
 			return http.StatusNotFound, `{"status":404,"code":"ROOM_NOT_FOUND","detail":"Комната не найдена"}`
 		}
+		_, had := k.linked[room]
 		k.linked[room] = found
+		found.Created = !had
 		return http.StatusOK, mustJSON(found)
 	case "unlink":
 		delete(k.linked, room)
@@ -127,8 +130,11 @@ func (k *kernel) answer(c coreCall) (int, string) {
 	case "import":
 		answers := []core.ShelfRoom{}
 		for _, id := range k.favorites {
+			_, had := k.linked[id]
 			k.linked[id] = k.known[id]
-			answers = append(answers, k.known[id])
+			linked := k.known[id]
+			linked.Created = !had
+			answers = append(answers, linked)
 		}
 		return http.StatusOK, mustJSON(answers)
 	}
@@ -788,13 +794,15 @@ func TestShelfPutLinksThenStores(t *testing.T) {
 	if got := asksOf(s.core.take()); !slices.Equal(got, []string{"link " + second.RoomID}) {
 		t.Fatalf("ядро без двери: запросы к ядру %v", got)
 	}
-	// Ядро не ответило по существу — «недоступно», строки нет; связать оно могло и успеть (ответ потерялся) — отмена.
-	// У встречи, уже лежащей на полке, связь была и раньше: её не отменяют.
+	// Ядро не ответило по существу — «недоступно», строки нет. Завело ли ядро связь, служба не знает: связь могла быть
+	// и до звезды (дверью беседы), и отмена выгнала бы человека из встречи и убила его пропуск. Отмены нет (волна
+	// правок А): связь без строки полки входа не даёт, повтор звезды её дописывает, «Убрать из аккаунта» и «Удалить мои
+	// данные» снимают. У встречи, уже лежащей на полке, — тем более.
 	k.set(func(k *kernel) { k.refuse["link"] = down })
 	wantCoded(t, "ядро упало", b.own(http.MethodPut, "web/shelf/"+second.RoomID, `{"credential":"`+pass+`"}`),
 		http.StatusServiceUnavailable, "TG_OFF")
-	if got := asksOf(s.core.take()); !slices.Equal(got, []string{"link " + second.RoomID, "unlink " + second.RoomID}) {
-		t.Fatalf("ядро упало: запросы к ядру %v — ждали звезду и её отмену", got)
+	if got := asksOf(s.core.take()); !slices.Equal(got, []string{"link " + second.RoomID}) {
+		t.Fatalf("ядро упало: запросы к ядру %v — отмены быть не должно", got)
 	}
 	wantCoded(t, "ядро упало, встреча на полке", b.own(http.MethodPut, "web/shelf/"+first.RoomID,
 		`{"credential":"`+pass+`"}`), http.StatusServiceUnavailable, "TG_OFF")
@@ -842,7 +850,10 @@ func TestShelfPutLinksThenStores(t *testing.T) {
 func TestShelfPutUndoesLinkWhenShelfFails(t *testing.T) {
 	// Сверка, Ruling 13: ядро связало личность, а строка полки не записалась — связь снимается (`unlink`), иначе она
 	// осталась бы в ядре без строки полки до конца жизни встречи. Человек удалил данные, пока ядро отвечало, — отказ
-	// сессии со стёртой cookie; полка наполнилась тем временем — `409 TG_SHELF_FULL`.
+	// сессии со стёртой cookie; полка наполнилась тем временем — `409 TG_SHELF_FULL`. Снимается только связь, которую
+	// завела эта звезда (ответ ядра `created`, волна правок А): связь, что была и до неё, — например дверью беседы во
+	// встрече, которую потом отвязали, — сбой записи не трогает; отмена выгнала бы человека из встречи (сеанс Mini App)
+	// и убила бы его пропуск. Человека стёрли — снимается и она: у стёртого связей быть не должно.
 	t.Run("человек стёрт, пока ядро отвечало", func(t *testing.T) {
 		s, k, b := signedIn(t)
 		k.know(meeting(1))
@@ -886,6 +897,51 @@ func TestShelfPutUndoesLinkWhenShelfFails(t *testing.T) {
 			t.Fatal("встреча сверх предела осталась на полке или связанной в ядре")
 		}
 	})
+	t.Run("связь была до звезды — сбой записи её не снимает", func(t *testing.T) {
+		// Вошла дверью беседы, встречу потом отвязали: связь в ядре есть, а на полке аккаунта встречи нет.
+		s, k, b := signedIn(t)
+		k.know(meeting(1))
+		k.link(meeting(1))
+		k.set(func(k *kernel) {
+			k.during["link"] = func() {
+				var bulk []store.ShelfSeen
+				for n := 100; n < 100+store.ShelfMax; n++ {
+					bulk = append(bulk, store.ShelfSeen{RoomID: room(n)})
+				}
+				if _, _, err := s.st.ShelfPut(context.Background(), ninaID, bulk, s.clock(), unrevoked()); err != nil {
+					t.Errorf("ShelfPut: %v", err)
+				}
+			}
+		})
+		wantCoded(t, "звезда на полную полку", b.own(http.MethodPut, "web/shelf/"+room(1), `{"credential":"`+pass+`"}`),
+			http.StatusConflict, "TG_SHELF_FULL")
+		if got := asksOf(s.core.take()); !slices.Equal(got, []string{"link " + room(1)}) {
+			t.Fatalf("запросы к ядру: %v — прежнюю связь снимать нельзя", got)
+		}
+		if !k.isLinked(room(1)) {
+			t.Fatal("сбой записи снял связь, которой звезда не заводила")
+		}
+	})
+	t.Run("человек стёрт — снята и прежняя связь", func(t *testing.T) {
+		s, k, b := signedIn(t)
+		k.know(meeting(1))
+		k.link(meeting(1))
+		k.set(func(k *kernel) {
+			k.during["link"] = func() {
+				if err := s.st.Erase(context.Background(), ninaID, s.api.revocationKey(ninaID), s.clock); err != nil {
+					t.Errorf("Erase: %v", err)
+				}
+			}
+		})
+		r := b.own(http.MethodPut, "web/shelf/"+room(1), `{"credential":"`+pass+`"}`)
+		wantCoded(t, "звезда стёртого", r, http.StatusUnauthorized, "TG_WEB_SESSION")
+		if got := asksOf(s.core.take()); !slices.Equal(got, []string{"link " + room(1), "unlink " + room(1)}) {
+			t.Fatalf("запросы к ядру: %v — ждали звезду и отмену", got)
+		}
+		if k.isLinked(room(1)) {
+			t.Fatal("связь стёртого человека осталась в ядре")
+		}
+	})
 	t.Run("повтор звезды связь не снимает", func(t *testing.T) {
 		// Строка уже лежала — связь была и до запроса: сбой записи её не трогает. Здесь сбоя нет — проверяется, что
 		// удачный повтор ядро об отмене не просит.
@@ -903,25 +959,29 @@ func TestShelfPutUndoesLinkWhenShelfFails(t *testing.T) {
 }
 
 func TestShelfPutWrongAnswerFromCore(t *testing.T) {
-	// Ядро ответило на звезду не той встречей или `gone` — строки нет, человеку «недоступно». Связь, которую запрос
-	// мог завести, снята; у встречи, уже лежавшей на полке, связь была и до запроса — её не трогают.
+	// Ядро ответило на звезду не той встречей или `gone` — строки нет, человеку «недоступно». Такому ответу служба не
+	// верит ни в чём, и в том, завела ли звезда связь, тоже: это неопределённый ответ, и отмены нет (волна правок А) —
+	// связь могла быть и до запроса. У встречи, уже лежавшей на полке, — тем более.
 	s, k, b := signedIn(t)
 	s.shelve(ninaID, meeting(2))
 	k.link(meeting(2))
-	for name, answer := range map[string]core.ShelfRoom{"другая встреча": meeting(9),
+	// Ответ к тому же называет связь новой: ему не верят и в этом.
+	other := meeting(9)
+	other.Created = true
+	for name, answer := range map[string]core.ShelfRoom{"другая встреча": other,
 		"gone": {RoomID: "", State: "gone"}} {
 		k.set(func(k *kernel) {
 			k.refuse["link"] = func() (int, string) {
 				if answer.RoomID == "" {
-					return http.StatusOK, `{"roomId":"` + room(1) + `","state":"gone","title":null,"code":null}`
+					return http.StatusOK, `{"roomId":"` + room(1) + `","state":"gone","title":null,"code":null,"created":true}`
 				}
 				return http.StatusOK, mustJSON(answer)
 			}
 		})
 		wantCoded(t, name+": новая", b.own(http.MethodPut, "web/shelf/"+room(1), `{"credential":"`+pass+`"}`),
 			http.StatusServiceUnavailable, "TG_OFF")
-		if got := asksOf(s.core.take()); !slices.Equal(got, []string{"link " + room(1), "unlink " + room(1)}) {
-			t.Fatalf("%s: запросы к ядру %v — ждали звезду и её отмену", name, got)
+		if got := asksOf(s.core.take()); !slices.Equal(got, []string{"link " + room(1)}) {
+			t.Fatalf("%s: запросы к ядру %v — отмены быть не должно", name, got)
 		}
 	}
 	k.set(func(k *kernel) {
@@ -1121,8 +1181,9 @@ func TestImportStoresWhatCoreLinked(t *testing.T) {
 
 func TestImportNearFullShelfAndUndo(t *testing.T) {
 	// Сверка, Ruling 13. Сколько встреч свяжет перенос, служба заранее не знает (ядро — до 50): на полке больше
-	// ShelfMax − 50 — `409 TG_SHELF_FULL` до ядра. Связанное ядром, но не записанное на полку, отвязывается — кроме
-	// встреч, что лежали на полке и до переноса.
+	// ShelfMax − 50 — `409 TG_SHELF_FULL` до ядра. Связанное ядром, но не записанное на полку, отвязывается — только
+	// то, что связал сам перенос (ответ ядра `created`, волна правок А): ни встречи, что лежали на полке и до
+	// переноса, ни связь, пришедшая раньше дверью беседы (встреча не на полке), отмена не трогает.
 	if importRoom != 50 {
 		t.Fatalf("запас переноса %d, ждали 50 — потолок строк переноса в ядре", importRoom)
 	}
@@ -1133,11 +1194,16 @@ func TestImportNearFullShelfAndUndo(t *testing.T) {
 	}
 	s.shelve(ninaID, bulk...)
 	k.know(meeting(1))
+	k.know(meeting(2))
 	k.know(meeting(100))
-	k.set(func(k *kernel) { k.favorites = []string{room(1), room(100)}; k.linked[room(100)] = meeting(100) })
+	k.set(func(k *kernel) {
+		k.favorites = []string{room(1), room(2), room(100)}
+		k.linked[room(2)] = meeting(2) // дверью беседы, на полке аккаунта её нет
+		k.linked[room(100)] = meeting(100)
+	})
 
-	// На полке ровно ShelfMax − 50: перенос идёт. Пока ядро отвечает, полка наполняется — новая встреча не помещается:
-	// её связь снята, а связь встречи, лежавшей на полке и раньше, цела.
+	// На полке ровно ShelfMax − 50: перенос идёт. Пока ядро отвечает, полка наполняется — новые встречи не помещаются:
+	// связь, заведённая переносом, снята, а связь встречи, лежавшей на полке, и связь, что была до переноса, целы.
 	k.set(func(k *kernel) {
 		k.during["import"] = func() {
 			var more []store.ShelfSeen
@@ -1154,8 +1220,9 @@ func TestImportNearFullShelfAndUndo(t *testing.T) {
 	if got := asksOf(s.core.take()); !slices.Equal(got, []string{"import", "unlink " + room(1)}) {
 		t.Fatalf("запросы к ядру: %v — ждали перенос и отмену одной новой связи", got)
 	}
-	if k.isLinked(room(1)) || !k.isLinked(room(100)) {
-		t.Fatalf("связи после отмены: новая %v, прежняя %v", k.isLinked(room(1)), k.isLinked(room(100)))
+	if k.isLinked(room(1)) || !k.isLinked(room(2)) || !k.isLinked(room(100)) {
+		t.Fatalf("связи после отмены: новая %v, дверью беседы %v, с полки %v", k.isLinked(room(1)), k.isLinked(room(2)),
+			k.isLinked(room(100)))
 	}
 	// Полка полна — перенос отказывает до ядра.
 	wantCoded(t, "перенос на полную полку", b.own(http.MethodPost, "web/shelf/import",
@@ -1529,6 +1596,38 @@ func TestEnterBoundRoomReboundMeanwhile(t *testing.T) {
 	}
 }
 
+func TestEnterBoundRoomReboundDuringRetitle(t *testing.T) {
+	// Волна правок А: между чтением привязки и ручательством служба переименовывает встречу (название привязки
+	// отстало от беседы; ядро она ждёт до 10 с). Встречу за это время отвязали и привязали к месту другую — привязка
+	// перечитана прямо перед входом, и ручательства нет: отказ тот же, что при смене привязки во время спроса членства
+	// (`503 TG_OFF`), входа в ядро нет, строка полки цела.
+	s, k, b := signedIn(t)
+	s.shelve(ninaID, core.ShelfRoom{RoomID: roomID, Title: chatTitle})
+	k.link(core.ShelfRoom{RoomID: roomID, State: "open", Title: chatTitle})
+	s.bindAs(s.place.ID, roomID, "Прежнее название")
+	s.world.tg.set(ninaID, "member")
+	k.set(func(k *kernel) {
+		k.during["title"] = func() {
+			ctx := context.Background()
+			if revoked, err := s.st.RevokeBinding(ctx, s.place.ID, roomID, store.RevokedAdmin); err != nil || !revoked {
+				t.Errorf("отвязка: %v, %v", revoked, err)
+			}
+			if _, err := s.st.Bind(ctx, store.Binding{PlaceID: s.place.ID, RoomID: otherRoom, Title: chatTitle,
+				Method: store.BoundCreated, BoundBy: adminID}); err != nil {
+				t.Errorf("привязка другой встречи: %v", err)
+			}
+		}
+	})
+	wantCoded(t, "привязку сменили во время переименования", b.webEnter(`{"room":"`+roomID+`","name":"Нина"}`, "web"),
+		http.StatusServiceUnavailable, "TG_OFF")
+	if got := asksOf(s.core.take()); !slices.Equal(got, []string{"title " + roomID}) {
+		t.Fatalf("запросы к ядру: %v — ждали только переименование, без входа", got)
+	}
+	if _, found := s.shelfRow(ninaID, roomID); !found {
+		t.Fatal("сменённая привязка стёрла строку полки")
+	}
+}
+
 func TestEnterGoneRoomDropsRow(t *testing.T) {
 	// Встречи в ядре больше нет (`404 ROOM_NOT_FOUND`) — строка полки стёрта, человеку — `410 TG_MEETING_GONE`.
 	s, k, b := signedIn(t)
@@ -1707,7 +1806,8 @@ func TestEnterLimitAndAddress(t *testing.T) {
 
 func TestWebEraseClearsCookie(t *testing.T) {
 	// «Удалить мои данные» с сайта: как в Mini App — ядро забывает личность, учёт стирает человека (с ним — сессии и
-	// полку), — и ещё стирает cookie этого браузера. Вход на другом устройстве гаснет тоже.
+	// полку), ядро забывает личность ещё раз (волна правок А), — и ещё стирает cookie этого браузера. Вход на другом
+	// устройстве гаснет тоже.
 	s, _, b := signedIn(t)
 	other := s.browser()
 	other.enter(nina)
@@ -1724,8 +1824,13 @@ func TestWebEraseClearsCookie(t *testing.T) {
 		t.Fatal("cookie сессии осталась в браузере")
 	}
 	calls := s.core.take()
-	if len(calls) != 1 || calls[0].Path != forgetPath || canonical(calls[0].Raw) != `{"identity":"`+identity+`"}` {
-		t.Fatalf("запросы к ядру: %+v — ждали «забыть личность»", calls)
+	if len(calls) != 2 {
+		t.Fatalf("запросы к ядру: %+v — ждали «забыть личность» до стирания и после", calls)
+	}
+	for _, c := range calls {
+		if c.Path != forgetPath || canonical(c.Raw) != `{"identity":"`+identity+`"}` {
+			t.Fatalf("запросы к ядру: %+v — ждали «забыть личность»", calls)
+		}
 	}
 	if n := s.sessions(ninaID); n != 0 {
 		t.Fatalf("сессий сайта после удаления %d", n)

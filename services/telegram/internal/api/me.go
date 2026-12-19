@@ -301,6 +301,11 @@ func ownAvatar(uri string) (picture store.Media, refusal string) {
 // данные с другого устройства, и стирать по этой сессии нечего: TG_SESSION. Без этой проверки запрос, начатый до
 // чужого удаления, стёр бы и нового человека, если тот успел открыть Cord заново.
 //
+// После стирания ядро забывает личность ещё раз (волна правок А): между первым запросом и стиранием в ядро могла
+// прийти новая связь этой личности — звезда на сайте или вход дверью беседы, чьи сессии проверку уже прошли. После
+// стирания сессии человека отвергнуты, и связь может принести только запрос, что уже был в пути; забыть дважды — то
+// же, что один раз. Ядро на второй запрос не ответило — только журнал: данные уже стёрты, и человеку — 204.
+//
 // Работа после нажатия идёт до конца и без Mini App (eraseWork): ядро личность уже забыло.
 func (a *API) eraseMe(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	if a.eraseProfile(w, r, b, "erase", s.UserID, a.bySession(s)) {
@@ -340,6 +345,12 @@ func (a *API) eraseProfile(w http.ResponseWriter, r *http.Request, b *Backend, a
 	if err := b.Store.Erase(work, userID, a.revocationKey(userID), a.now); err != nil {
 		a.failed(w, action, "", err)
 		return false
+	}
+	if found {
+		if err := a.forget(work, b, identity); err != nil {
+			a.log.Warn(journal(action)+": ядро не забыло личность после стирания", "action", action, "place", "",
+				"error", err.Error())
+		}
 	}
 	a.log.Info(journal(action), "action", action, "place", "")
 	return true

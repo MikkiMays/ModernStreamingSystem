@@ -662,18 +662,25 @@ var shelfRefusals = []struct {
 
 func TestLinkAsksCore(t *testing.T) {
 	// Звезда вошедшего (шаг 6): личность, пропуск комнаты и путь картинки — только в теле, адрес человека — в
-	// `X-Real-IP` (по нему ядро считает пределы звезды); ответ — встреча для полки. Картинки нет — поля нет. Отказы —
-	// *Error со статусом и кодом, без фразы ядра; ни пропуск, ни личность, ни номер встречи в текст ошибки не идут.
+	// `X-Real-IP` (по нему ядро считает пределы звезды); ответ — встреча для полки и завёл ли связь этот вызов
+	// (`created`; нет поля — не завёл). Картинки нет — поля нет. Отказы — *Error со статусом и кодом, без фразы ядра;
+	// ни пропуск, ни личность, ни номер встречи в текст ошибки не идут.
 	door := &shelfDoor{status: http.StatusOK, answer: `{"roomId":"` + shelfRoomID +
-		`","state":"live","title":"Планёрка","code":"ABCD-EFGH","people":3,"owner":true,"bound":false}`}
+		`","state":"live","title":"Планёрка","code":"ABCD-EFGH","people":3,"owner":true,"bound":false,"created":true}`}
 	core := httptest.NewServer(http.HandlerFunc(door.serve))
 	defer core.Close()
 	client := New(core.URL, secret, core.Client())
 
 	got, err := client.Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity, shelfCredential, shelfAvatar)
-	want := ShelfRoom{RoomID: shelfRoomID, State: "live", Title: "Планёрка", Code: "ABCD-EFGH", People: 3, Owner: true}
+	want := ShelfRoom{RoomID: shelfRoomID, State: "live", Title: "Планёрка", Code: "ABCD-EFGH", People: 3, Owner: true,
+		Created: true}
 	if err != nil || got != want {
 		t.Fatalf("Link = %+v, %v; ждали %+v", got, err, want)
+	}
+	door.answer = `{"roomId":"` + shelfRoomID + `","state":"live","title":"Планёрка","code":"ABCD-EFGH","people":3}`
+	old, err := client.Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity, shelfCredential, shelfAvatar)
+	if err != nil || old.Created {
+		t.Fatalf("ответ без created: %+v, %v; ждали «не завёл»", old, err)
 	}
 	c := door.last()
 	if c.method != http.MethodPost || c.path != "/internal/telegram/rooms/"+shelfRoomID+"/link" ||
@@ -773,13 +780,13 @@ func TestImportAsksCore(t *testing.T) {
 	// `X-Real-IP`; ответ — встречи, в которых личность теперь связана (пусто — `[]`). Секрет профиля в текст ошибки
 	// не идёт.
 	door := &shelfDoor{status: http.StatusOK, answer: `[{"roomId":"` + shelfRoomID +
-		`","state":"open","title":"Планёрка","code":"ABCD-EFGH","people":0,"owner":false,"bound":false}]`}
+		`","state":"open","title":"Планёрка","code":"ABCD-EFGH","people":0,"owner":false,"bound":false,"created":true}]`}
 	core := httptest.NewServer(http.HandlerFunc(door.serve))
 	defer core.Close()
 	client := New(core.URL, secret, core.Client())
 
 	got, err := client.Import(t.Context(), shelfAddress, shelfIdentity, shelfProfile, shelfAvatar)
-	want := ShelfRoom{RoomID: shelfRoomID, State: "open", Title: "Планёрка", Code: "ABCD-EFGH"}
+	want := ShelfRoom{RoomID: shelfRoomID, State: "open", Title: "Планёрка", Code: "ABCD-EFGH", Created: true}
 	if err != nil || len(got) != 1 || got[0] != want {
 		t.Fatalf("Import = %+v, %v; ждали %+v", got, err, want)
 	}
