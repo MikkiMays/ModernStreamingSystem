@@ -847,7 +847,7 @@ public class RoomService {
    * встреча, как у входа: новую строку личности пишут только двери под общим замком, и забывание
    * ({@link #forgetIdentity}) между своим списком и концом её не пропустит. Под замком всё
    * проверяется ещё раз. Ответ — встреча для полки ({@link ShelfRoom}) глазами того участника, за
-   * которым личность осталась.
+   * которым личность осталась, и завёл ли связь этот вызов ({@code created}).
    */
   @Transactional
   public ShelfRoom linkByPass(String roomId, String identityHash, String credential, Look look) {
@@ -860,9 +860,9 @@ public class RoomService {
     var member = authenticate(room, credential);
     if (!linkable(room, member)) throw Problem.forbidden();
     placeGate(room);
-    var holder = linkMember(room, identityHash, member, look);
-    if (holder == null) throw linkedElsewhere();
-    return shelfRoom(room, holder);
+    var linked = linkMember(room, identityHash, member, look);
+    if (linked == null) throw linkedElsewhere();
+    return shelfRoom(room, linked.holder(), linked.created());
   }
 
   /**
@@ -874,9 +874,18 @@ public class RoomService {
   }
 
   /**
+   * Итог связи ({@link #linkMember}): участник, за которым личность осталась, и завёл ли вызов
+   * новую строку «встреча + личность» — до него у личности в этой встрече строки не было.
+   */
+  private record Linked(RoomState.Member holder, boolean created) {}
+
+  /**
    * Связать личность с участником — общее у звезды ({@link #linkByPass}) и переноса полки ({@link
    * #importFavorites}); встреча уже под замком. Возвращает участника, за которым личность осталась,
-   * или {@code null} — связать нельзя, ничего не записано.
+   * и завёл ли этот вызов строку ({@link Linked}), или {@code null} — связать нельзя, ничего не
+   * записано. Строка новая, только если у личности в этой встрече не было никакой: повтор, перенос
+   * связи к создателю и связь, оставшаяся за прежним, — не новая (связь была и до вызова, и снимать
+   * её при сбое своей записи служба не должна).
    *
    * <p>Личность уже у этого участника — повтор: строка не трогается. У участника уже другая
    * личность — отказ ({@code null}; у звезды — {@link #linkedElsewhere}, Ruling 3): у участника не
@@ -891,14 +900,15 @@ public class RoomService {
    * снят. Изменилось видимое — {@code room.changed} и объявление сокетам после фиксации;
    * завершённой встрече объявлять некому, в записи только меняется облик.
    */
-  private RoomState.Member linkMember(
+  private Linked linkMember(
       RoomState room, String identityHash, RoomState.Member member, Look look) {
-    var holder = linkedMember(room.id, identityHash).map(room.members::get).orElse(null);
+    var row = linkedMember(room.id, identityHash);
+    var holder = row.map(room.members::get).orElse(null);
     boolean announce = false;
     boolean changed = false;
     if (holder != member) {
       if (linkedOtherwise(room.id, member.id, identityHash)) return null;
-      if (holder != null && !(member.owner && !holder.owner)) return holder;
+      if (holder != null && !(member.owner && !holder.owner)) return new Linked(holder, false);
       if (holder != null) {
         var dropped = dropIdentity(room, identityHash, holder, member);
         announce = dropped.announce();
@@ -916,17 +926,21 @@ public class RoomService {
       announce = true;
     }
     saveAndAnnounce(room, announce, changed);
-    return member;
+    return new Linked(member, row.isEmpty());
   }
 
   /**
    * Отказ звезде: участник уже связан с другой личностью (Ruling 3). Свой код, а не общий {@code
-   * FORBIDDEN}: веб по нему объясняет человеку, что встреча сохранена в другом аккаунте Telegram, —
-   * пропуск-то у него настоящий. О том, чей это аккаунт, отказ молчит.
+   * FORBIDDEN}: веб по нему объясняет человеку, что его участник этой встречи на этом устройстве
+   * уже связан с другим аккаунтом Telegram, — пропуск-то у него настоящий. Связан, а не «сохранён»:
+   * связь бывает и дверью беседы, не только звездой (волна правок А шага 6, Ruling 22). О том, чей
+   * это аккаунт, отказ молчит.
    */
   private static Problem linkedElsewhere() {
     return new Problem(
-        403, "LINKED_ELSEWHERE", "Эта встреча уже сохранена в другом аккаунте Telegram");
+        403,
+        "LINKED_ELSEWHERE",
+        "Эта встреча на этом устройстве уже связана с другим аккаунтом Telegram");
   }
 
   /** Есть ли у участника встречи другая личность, кроме названной. */
@@ -1025,15 +1039,17 @@ public class RoomService {
    *
    * <p>Ничего не делает, когда связи нет (повтор), встречи нет (уборка её уже унесла — отказ {@code
    * 404} служба повторяла бы зря) и когда встреча закрыта местом: там строка личности — дверь
-   * беседы и «Это я» ({@link #telegramHost}), их снимают свои двери. Общий замок — первым, как у
-   * входа и забывания.
+   * беседы и «Это я» ({@link #telegramHost}), их снимают свои двери. Встреча — до общего замка, как
+   * у входа личностью (R236 §6): несуществующая отвечает «снимать нечего», не вставая в очередь;
+   * затем общий замок — первым из замков, как у входа и забывания, — и встреча под ним ещё раз.
    */
   @Transactional
   public void unlinkIdentity(String roomId, String identityHash) {
     Objects.requireNonNull(identityHash, "identity");
-    rooms.lockGlobal();
     RoomState room;
     try {
+      read(roomId);
+      rooms.lockGlobal();
       room = lock(roomId);
     } catch (Problem gone) {
       if (gone.status() != 404) throw gone;
@@ -1084,7 +1100,8 @@ public class RoomService {
    * встреча, которой уже нет; участник, которого нет в записи встречи (не пережил предел строк);
    * встреча, закрытая местом (решение 15); участник исключённый, ждущий в лобби, гость по пропуску
    * беседы; участник, уже связанный с другой личностью (Ruling 3). Ответ — встречи, в которых
-   * личность после переноса связана, по номеру встречи; пропущенных в нём нет.
+   * личность после переноса связана, по номеру встречи, и у каждой — завёл ли связь сам перенос
+   * ({@code created}); пропущенных в нём нет.
    *
    * <p>Пустое избранное — ответ без единого замка. Иначе общий замок — первым, затем встречи по
    * номеру, как у забывания ({@link #forgetIdentity}); не больше {@link #IMPORT_LIMIT} записей.
@@ -1111,14 +1128,17 @@ public class RoomService {
           || member.status == REMOVED
           || member.replacedBy != null
           || !linkable(room, member)) continue;
-      var holder = linkMember(room, identityHash, member, look);
-      if (holder != null) answers.add(shelfRoom(room, holder));
+      var linked = linkMember(room, identityHash, member, look);
+      if (linked != null) answers.add(shelfRoom(room, linked.holder(), linked.created()));
     }
     return answers;
   }
 
-  /** Встреча для полки аккаунта глазами участника, с которым связана личность. */
-  private ShelfRoom shelfRoom(RoomState room, RoomState.Member member) {
+  /**
+   * Встреча для полки аккаунта глазами участника, с которым связана личность; {@code created} —
+   * строку связи завёл этот вызов.
+   */
+  private ShelfRoom shelfRoom(RoomState room, RoomState.Member member, boolean created) {
     boolean closed = room.closedAt != null;
     int people =
         closed
@@ -1131,7 +1151,8 @@ public class RoomService {
         room.code,
         people,
         member.owner,
-        Boolean.TRUE.equals(room.placeLocked));
+        Boolean.TRUE.equals(room.placeLocked),
+        created);
   }
 
   /**
@@ -2494,8 +2515,8 @@ public class RoomService {
       var member = room == null ? null : room.members.get(memberId);
       answers.add(
           member == null
-              ? new ShelfRoom(id, "gone", null, null, 0, false, false)
-              : shelfRoom(room, member));
+              ? new ShelfRoom(id, "gone", null, null, 0, false, false, false)
+              : shelfRoom(room, member, false));
     }
     return answers;
   }

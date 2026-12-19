@@ -238,6 +238,17 @@ class HardeningTest {
     assertThat(favorites.list(owner)).isEmpty();
   }
 
+  /**
+   * «Убрать из аккаунта» встречи, которой нет (шаг 6): служба зовёт эту дверь и без строки полки, и
+   * встречу уже могла унести уборка. Ответ «снимать нечего» приходит, не дойдя до общего замка
+   * системы, — как у входа личностью: в одну очередь со входами такой запрос не встаёт.
+   */
+  @Test
+  void unlinkOfMissingMeetingNeverReachesTheSystemLock() throws Throwable {
+    var identity = dev.mikki.stream.api.TelegramController.identityHash(profile());
+    whileLocked(repository::lockGlobal, () -> rooms.unlinkIdentity(id(), identity));
+  }
+
   /** Повтор уже принятого входа по ссылке получает свой вход, даже если приглашение отозвали. */
   @Test
   void aRepeatedJoinStillAnswersAfterTheInviteIsRevoked() {

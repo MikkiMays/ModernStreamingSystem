@@ -1493,8 +1493,11 @@ class TelegramRoomsTest {
   /**
    * Закрытие местом — только про новые входы публичными дверями: участник, уже сидящий во встрече
    * беседы, с действующим пропуском живёт как жил — обрыв и восстановление связи (RECOVERING),
-   * пропуск медиа, снимок, команды. Вход службы (личностью) закрытие не держит и без допуска, а
-   * прежнему сеансу сменённого участника отвечает «сеанс заменён», а не «только из Telegram».
+   * пропуск медиа, снимок, команды. Вход службы личностью с ручательством (членство в беседе)
+   * закрытие не держит, а прежнему сеансу сменённого участника отвечает «сеанс заменён», а не
+   * «только из Telegram». Без ручательства известная личность во встречу, закрытую местом, не
+   * входит — {@code 403 TELEGRAM_ONLY} (шаг 6, решение 15; {@link
+   * #knownIdentityWithoutVouchIsStoppedByPlaceLock}).
    */
   @Test
   void placeLockedKeepsLiveMembers() throws Exception {
@@ -4021,7 +4024,7 @@ class TelegramRoomsTest {
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
   static final String LINKED_ELSEWHERE_TEXT =
-      "Эта встреча уже сохранена в другом аккаунте Telegram";
+      "Эта встреча на этом устройстве уже связана с другим аккаунтом Telegram";
 
   /** Звезда вошедшего в аккаунт: служба передаёт ядру его личность и пропуск комнаты. */
   ResultActions link(String roomId, String identity, String credential, String avatar, String ip)
@@ -4368,6 +4371,64 @@ class TelegramRoomsTest {
     link(guest, second).andExpect(status().isOk()).andExpect(jsonPath("$.owner").value(false));
     assertThat(linked(hashOf(second), id)).contains(guest.participantId());
     assertThat(linked(hashOf(first), id)).contains(account.participantId());
+  }
+
+  /**
+   * Ответ звезды и переноса говорит, завёл ли этот вызов связь ({@code created}): сбой своей записи
+   * служба откатывает отвязкой только тогда, иначе выгнала бы человека, связанного до неё, —
+   * например дверью беседы (волна правок А шага 6). Новая строка «встреча + личность» — {@code
+   * true}. Повтор, связь, оставшаяся за прежним участником или перешедшая к создателю (решение 14),
+   * и связь, пришедшая дверью беседы до того, как встречу отвязали, — {@code false}: строка была и
+   * до вызова. Ответ полки связей не заводит — {@code false} всегда.
+   */
+  @Test
+  void linkSaysWhetherItCreatedTheLink() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = joined(host, "Гость");
+    var second = joined(host, "Второй");
+    present(host, guest, second);
+    var me = identity();
+
+    link(guest, me).andExpect(status().isOk()).andExpect(jsonPath("$.created").value(true));
+    link(guest, me).andExpect(status().isOk()).andExpect(jsonPath("$.created").value(false));
+    link(second, me)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.owner").value(false))
+        .andExpect(jsonPath("$.created").value(false));
+    link(host, me)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.owner").value(true))
+        .andExpect(jsonPath("$.created").value(false));
+    assertThat(linked(hashOf(me), id)).contains(host.participantId());
+    shelf(me, List.of(id, UUID.randomUUID().toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].state").value("live"))
+        .andExpect(jsonPath("$[0].created").value(false))
+        .andExpect(jsonPath("$[1].state").value("gone"))
+        .andExpect(jsonPath("$[1].created").value(false));
+
+    // Вошёл дверью беседы, встречу потом отвязали — звезда его сеанса связь только повторяет.
+    var place = placeMeeting();
+    var friend = identity();
+    var entered = admitted(enterAs(place.roomId(), friend, true));
+    present(place, entered);
+    flags(place.roomId(), false, false).andExpect(status().isNoContent());
+    link(entered, friend).andExpect(status().isOk()).andExpect(jsonPath("$.created").value(false));
+    assertThat(linked(hashOf(friend), place.roomId())).contains(entered.participantId());
+
+    // Перенос полки устройства — то же правило по каждой встрече.
+    var profile = identity();
+    var saved = host();
+    favorites.save(profile, saved.roomId(), saved.credential());
+    var mine = identity();
+    moveShelf(mine, profile, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].roomId").value(saved.roomId()))
+        .andExpect(jsonPath("$[0].created").value(true));
+    moveShelf(mine, profile, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].created").value(false));
   }
 
   /**
@@ -4986,6 +5047,40 @@ class TelegramRoomsTest {
         .andExpect(jsonPath("$[0].bound").value(true));
     var back = admitted(enterAs(id, me, true));
     assertThat(member(back).owner).isTrue();
+  }
+
+  /**
+   * Создатель обычной встречи Cord, которую он сохранил в аккаунт, а потом привязали к беседе
+   * (решение 15). Свой вход создателя цел — по пропуску своего устройства он возвращается, как до
+   * привязки (spec §4, {@code keepsOwnDoor}). А вход личностью с полки аккаунта без ручательства
+   * службы — {@code 403 TELEGRAM_ONLY}, и создателю тоже: его дверь с другого устройства — беседа,
+   * где служба спрашивает членство. Отказ ничего не пишет и сеанса не сменяет.
+   */
+  @Test
+  void ownerFromShelfWithoutVouchIsStoppedByPlaceLock() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    connected(host);
+    var me = identity();
+    link(host, me).andExpect(status().isOk()).andExpect(jsonPath("$.owner").value(true));
+    flags(id, true, true).andExpect(status().isNoContent());
+    leave(host);
+    var written = stored(id);
+    published.clear();
+
+    enterAs(id, me, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"))
+        .andExpect(jsonPath("$.detail").value(TELEGRAM_ONLY_TEXT));
+
+    assertThat(stored(id)).isEqualTo(written);
+    assertThat(member(host).replacedBy).isNull();
+    assertThat(linked(hashOf(me), id)).contains(host.participantId());
+    assertThat(published.stream(RoomChanged.class)).isEmpty();
+
+    // Свой вход создателя — по пропуску своего устройства: организатором, как до привязки.
+    var own = rooms.rejoin(id, host.credential(), new Rejoin(UUID.randomUUID(), "Организатор"));
+    assertThat(member(own).owner).isTrue();
   }
 
   /**
