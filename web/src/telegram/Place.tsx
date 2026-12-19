@@ -1,6 +1,6 @@
-import { useState, type CSSProperties } from 'react';
+import { useId, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MessagesSquare, Plus, RefreshCw, X } from 'lucide-react';
+import { CircleHelp, Link2, MessagesSquare, Plus, RefreshCw, X } from 'lucide-react';
 import { avatarTone, usePicture } from '../core/avatar';
 import type { Translate } from '../i18n';
 import { Button } from '../ui/kit';
@@ -113,22 +113,29 @@ function createTitle(t: Translate, place: TelegramPlace): string {
 }
 
 /**
- * Встречи нет, человек — админ беседы (§7.3): одна кнопка «Создать встречу». Встреча беседы называется как беседа
- * или тема и в Cord не переименовывается (шаг 4а, решение владельца 12.12): название ставит служба, поля нет.
- * Ответ — пропуск: админ сразу во встрече; отказ — экран отказа (`TelegramApp`). Место открыто из хаба (шаг 5) —
- * ещё «Закрыть» (`onClose`): назад в хаб; у двери беседы её нет, закрывает сам Telegram.
+ * Встречи нет, человек — админ беседы (§7.3): «Создать встречу» — новая, или «Привязать существующую» (шаг 4б) —
+ * встречу, которая уже идёт в Cord, по коду её создателя (`bind/Redeem.tsx`); «Как это работает» — пояснение под
+ * кнопками. Встреча беседы называется как беседа или тема и в Cord не переименовывается (шаг 4а, решение владельца
+ * 12.12): название ставит служба, поля нет. Ответ создания — пропуск: админ сразу во встрече; отказ — экран отказа
+ * (`TelegramApp`). Место открыто из хаба (шаг 5) — ещё «Закрыть» (`onClose`): назад в хаб; у двери беседы её нет,
+ * закрывает сам Telegram.
  */
 export function CreateMeeting({
   place,
   onCreate,
+  onBind,
   onClose,
 }: {
   place: TelegramPlace;
   onCreate: () => Promise<void>;
+  /** «Привязать существующую» — экран кода. */
+  onBind: () => void;
   onClose?: () => void;
 }) {
   const { t } = useTranslation();
+  const how = useId();
   const [busy, setBusy] = useState(false);
+  const [explained, setExplained] = useState(false);
   const create = async () => {
     if (busy) return;
     setBusy(true);
@@ -151,11 +158,27 @@ export function CreateMeeting({
       <Button variant="primary" size="lg" icon={<Plus />} loading={busy} onClick={() => void create()}>
         {t(($) => $.telegram.create.submit)}
       </Button>
+      {/* Подпись — та же, что во втором шаге панели Cord («Открыть Cord» → «Привязать существующую»), на всех языках. */}
+      <Button variant="secondary" size="lg" icon={<Link2 />} disabled={busy} onClick={onBind}>
+        {t(($) => $.telegram.connect.existing)}
+      </Button>
       {onClose && (
         <Button variant="secondary" size="lg" icon={<X />} onClick={onClose}>
           {t(($) => $.common.close)}
         </Button>
       )}
+      <Button
+        variant="quiet"
+        icon={<CircleHelp />}
+        aria-expanded={explained}
+        aria-controls={how}
+        onClick={() => setExplained((open) => !open)}
+      >
+        {t(($) => $.telegram.bind.how)}
+      </Button>
+      <p id={how} className="tg-bind-how" hidden={!explained}>
+        {t(($) => $.telegram.bind.howBody)}
+      </p>
     </Screen>
   );
 }

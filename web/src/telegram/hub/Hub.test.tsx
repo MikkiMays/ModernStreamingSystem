@@ -39,6 +39,9 @@ function shell(): TelegramShell & { calls: string[] } {
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
     openExternal: (url) => calls.push('open:' + url),
+    openTelegram: (url) => calls.push('tg:' + url),
+    scanQr: async () => null,
+    requestChat: async () => false,
     close: () => calls.push('close'),
   };
 }
@@ -52,9 +55,13 @@ const me = {
   invisible: false,
 };
 
-function mount(answers: (() => Promise<TelegramHub>)[], tg = shell()) {
+function mount(
+  answers: (() => Promise<TelegramHub>)[],
+  tg = shell(),
+  catalog: () => Promise<unknown> = async () => null,
+) {
   const ask = vi.fn(() => (answers.length > 1 ? answers.shift()! : answers[0]!)());
-  const api = { hub: ask, me: async () => me } as unknown as TelegramApi;
+  const api = { hub: ask, me: async () => me, catalog: vi.fn(catalog) } as unknown as TelegramApi;
   const onOpenPlace = vi.fn();
   const onFailed = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -290,5 +297,39 @@ describe('хаб в Mini App: сеанс закончился', () => {
     expect(screen.queryByRole('navigation', { name: 'Разделы Cord' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
     expect(tg.calls).toContain('close');
+  });
+});
+
+/*
+  Шаг 4б (задача 7): пустая «Главная» зовёт добавить бота в беседу — ссылкой `startgroup` внутри Telegram
+  (`openTelegram`, не внешний браузер). Имя бота — из каталога службы (П-Ruling 28: по `username`); каталог не ответил
+  — кнопки нет.
+*/
+describe('хаб: «Добавить Cord в беседу»', () => {
+  const empty: TelegramHub = { live: [], places: [], friends: [] };
+
+  it('каталог назвал бота — кнопка открывает startgroup внутри Telegram', async () => {
+    const { tg } = mount([async () => empty], shell(), async () => ({
+      username: 'cord_online_bot',
+      ready: false,
+    }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить Cord в беседу' }));
+    expect(tg.calls).toContain(
+      'tg:https://t.me/cord_online_bot?startgroup=cord&admin=pin_messages+manage_topics+manage_chat',
+    );
+    expect(tg.calls.some((call) => call.startsWith('open:'))).toBe(false);
+  });
+
+  it('каталог не ответил (службы нет, отказ) — кнопки нет', async () => {
+    mount([async () => empty]);
+    expect(await screen.findByRole('heading', { name: 'Здесь появятся ваши беседы' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Добавить Cord в беседу' })).toBeNull();
+    cleanup();
+    mount([async () => empty], shell(), async () => {
+      throw new ApiError(503, 'TG_OFF', 'Cord в Telegram сейчас недоступен');
+    });
+    expect(await screen.findByRole('heading', { name: 'Здесь появятся ваши беседы' })).toBeVisible();
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Добавить Cord в беседу' })).toBeNull();
   });
 });

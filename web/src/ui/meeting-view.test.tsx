@@ -47,6 +47,8 @@ describe('кнопка «Включить звук встречи»', () => {
     const meeting = {
       ended: new Store<string | null>(null),
       invite: new Store(null),
+      // Совет о фоне (`BackgroundNote`) смотрит, не привязана ли встреча к беседе (шаг 4б): у ссылки тогда нет смысла.
+      snapshot: new Store({ titleLocked: false }),
       media,
     } as unknown as Meeting;
     return { meeting, media };

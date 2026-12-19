@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { CircleCheck, RotateCcw, X } from 'lucide-react';
@@ -9,17 +9,22 @@ import { failureText } from '../core/failure';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import type { Meeting } from '../core/meeting';
 import { readPreferences } from '../core/preferences';
+import { TelegramLinkApi } from '../core/telegram-link';
+import { t as translate } from '../i18n';
 import { Button } from '../ui/kit';
 import { lazyPart } from '../ui/lazy-part';
 import { BootGate } from '../ui/loader/BootGate';
 import { bootPending, FullscreenLoader } from '../ui/loader';
 import { MaintenancePage, useMaintenance } from '../ui/MaintenancePage';
-import { TelegramApi, type TelegramPlace, type TelegramWelcome } from './api';
-import { Elsewhere, Refused } from './Errors';
+import { TelegramApi, type TelegramPlace, type TelegramRole, type TelegramWelcome } from './api';
+import { PickChat } from './bind/Pick';
+import { PlaceSheet } from './bind/PlaceSheet';
+import { Redeem } from './bind/Redeem';
+import { Elsewhere, Refused, Taken } from './Errors';
 import { Hub } from './hub/Hub';
 import { CreateMeeting, NoMeeting, OpenFromChat } from './Place';
 import { Screen, ScreenIcon } from './Screen';
-import type { TelegramShell } from './sdk';
+import { isPhone, type TelegramShell } from './sdk';
 
 const MeetingView = lazyPart(() =>
   import('../ui/MeetingView').then((module) => ({ default: module.MeetingView })),
@@ -44,11 +49,34 @@ const LEAVE_WAIT_MS = 1500;
 /** Вход во встречу места: служба отвечает пропуском; `leave` — встреча, из которой ядро выведет. */
 type Entry = (leave?: string) => Promise<Admission>;
 
+/**
+ * Отказы привязки, у которых свой экран (`Refused`): дальше ввод кода не поможет — сеанс кончился, человек больше не
+ * админ или не в беседе, места нет. Прочие (код не подошёл, устарел, «слишком часто», служба не ответила) говорит
+ * экран ввода под полем.
+ */
+const BIND_SCREENS = new Set([
+  'TG_SESSION',
+  'TG_INIT_DATA',
+  'TG_NOT_MEMBER',
+  'TG_NOT_ADMIN',
+  'TG_PLACE_UNKNOWN',
+  'TG_PLACE_GONE',
+]);
+
+/** Длинный код привязки, с которым Telegram открыл Mini App (`start_param` в `initData`). */
+const startParam = (initData: string) => new URLSearchParams(initData).get('start_param');
+
 type Step =
   | { kind: 'opening' }
   | { kind: 'lobby' }
   | { kind: 'hub' }
   | { kind: 'create'; place: TelegramPlace }
+  /** «Привязать существующую» (шаг 4б): сканер QR и поле кода. */
+  | { kind: 'redeem'; place: TelegramPlace }
+  /** Привязка не вышла: у места уже есть встреча — «Открыть её». */
+  | { kind: 'taken'; place: TelegramPlace }
+  /** Запуск по длинному коду (камера телефона): куда привязать встречу `title`. */
+  | { kind: 'pick'; title: string; code: string }
   | { kind: 'empty'; place: TelegramPlace }
   | { kind: 'elsewhere'; other: ElsewhereMeeting; entry: Entry }
   /**
@@ -57,7 +85,8 @@ type Step =
    */
   | { kind: 'refused'; code: string; message: string; retry: () => void; whole?: boolean }
   | { kind: 'resume' }
-  | { kind: 'room'; meeting: Meeting }
+  /** `here` — место встречи и роль в беседе: лист «Встреча беседы» (шаг 4б); нет — место неизвестно. */
+  | { kind: 'room'; meeting: Meeting; here: { place: TelegramPlace; role: TelegramRole } | null }
   /** «Удалить мои данные» в профиле хаба удалось: сессий у человека больше нет, остаётся закрыть Mini App. */
   | { kind: 'erased' };
 
@@ -67,6 +96,8 @@ type Step =
  */
 const placeScreen = (step: Step) =>
   step.kind === 'create' ||
+  step.kind === 'taken' ||
+  step.kind === 'pick' ||
   step.kind === 'empty' ||
   step.kind === 'elsewhere' ||
   step.kind === 'resume' ||
@@ -103,6 +134,16 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   const [step, setStep] = useState<Step>({ kind: 'opening' });
   // Mini App открыл хаб (шаг 5): экраны места и встреча возвращают в него, а не закрывают Mini App.
   const [hubMode, setHubMode] = useState(false);
+  // Лист «Встреча беседы» поверх встречи (шаг 4б): его открывает кнопка в шапке (`TelegramMeeting.place`).
+  const [sheet, setSheet] = useState(false);
+  /** Место последнего ответа места и роль в беседе — у встречи, в которую входят, для листа «Встреча беседы». */
+  const where = useRef<{ place: TelegramPlace; role: TelegramRole } | null>(null);
+  const remember = useCallback((welcome: TelegramWelcome): TelegramWelcome => {
+    if (welcome.place && welcome.role) where.current = { place: welcome.place, role: welcome.role };
+    return welcome;
+  }, []);
+  /** Кнопка «Назад» открытой панели встречи: лист закрылся — она снова её. */
+  const panelBack = useRef<(() => void) | null>(null);
   // Тему ведёт Telegram (L2): схему и цвета у корня ставит оболочка, встреча только следует за ней — и когда ночной
   // режим переключили посреди встречи. Выбора темы у встречи беседы нет, `data-theme` Mini App не пишет.
   const theme = useSyncExternalStore(shell.onTheme, shell.theme);
@@ -135,14 +176,21 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
         // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
         sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
         const { Meeting } = await import('../core/meeting');
+        const here = where.current;
         const meeting = new Meeting(
           admission,
           { ...readPreferences().devices, micOn: false, cameraOn: false },
-          { mode: 'telegram', rejoin: (away) => api.enter(away) },
+          {
+            mode: 'telegram',
+            rejoin: (away) => api.enter(away),
+            // Лист «Встреча беседы» (шаг 4б): кому его показать — решает шапка (админ, создатель встречи).
+            ...(here ? { place: { role: here.role, open: () => setSheet(true) } } : {}),
+          },
         );
         shell.haptic('success');
         shell.confirmClosing(true);
-        setStep({ kind: 'room', meeting });
+        setSheet(false);
+        setStep({ kind: 'room', meeting, here });
       } catch (error) {
         const other = alreadyInMeeting(error);
         if (other) {
@@ -159,17 +207,39 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     [api, shell, refuse],
   );
 
-  /** Место ответило: встреча — вход, админ — создание, участник — «Встречи пока нет». Без места — хаб или лобби. */
+  /**
+   * Место ответило: встреча — вход, админ — создание или привязка, участник — «Встречи пока нет». Без места — хаб или
+   * лобби; открыт ссылкой с длинным кодом (камера телефона, шаг 4б) — выбор беседы, а код не подошёл — «Код не
+   * подошёл».
+   */
   const arrive = useCallback(
     async (welcome: TelegramWelcome): Promise<void> => {
+      remember(welcome);
       if (!welcome.place) {
         if (welcome.hub) setHubMode(true);
+        const code = startParam(shell.initData);
+        if (welcome.hub && welcome.link !== undefined) {
+          if (welcome.link && code) setStep({ kind: 'pick', title: welcome.link.title, code });
+          else
+            refuse(
+              new ApiError(
+                404,
+                'TG_CODE_INVALID',
+                translate(($) => $.errors.TG_CODE_INVALID),
+                {
+                  code: 'TG_CODE_INVALID',
+                },
+              ),
+              () => setStep({ kind: 'hub' }),
+            );
+          return;
+        }
         setStep({ kind: welcome.hub ? 'hub' : 'lobby' });
       } else if (welcome.meeting) await admit((leave) => api.enter(leave));
       else if (welcome.role === 'admin') setStep({ kind: 'create', place: welcome.place });
       else setStep({ kind: 'empty', place: welcome.place });
     },
-    [api, admit],
+    [api, admit, refuse, remember, shell],
   );
 
   /** Дверь: спросить службу о месте и пойти туда, куда она ведёт. */
@@ -181,6 +251,34 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
       refuse(error, () => void open());
     }
   }, [api, arrive, refuse]);
+
+  /**
+   * Привязать к месту сессии встречу по коду (шаг 4б) и войти в неё. У места уже есть встреча — «Открыть её»;
+   * отказ, после которого код не поможет, — его экран; прочий отказ бросается: его говорит экран ввода.
+   */
+  const redeem = useCallback(
+    async (code: string, via?: 'qr' | 'camera'): Promise<void> => {
+      try {
+        await api.redeem(code, via);
+      } catch (error) {
+        const known = error instanceof ApiError ? error.code : '';
+        if (known === 'TG_ALREADY_BOUND' && where.current) {
+          shell.haptic('error');
+          setStep({ kind: 'taken', place: where.current.place });
+          return;
+        }
+        if (BIND_SCREENS.has(known)) {
+          refuse(error, () => void open());
+          return;
+        }
+        shell.haptic('error');
+        throw error;
+      }
+      setStep({ kind: 'opening' });
+      await admit((leave) => api.enter(leave));
+    },
+    [api, admit, open, refuse, shell],
+  );
 
   /** Хаб: открыть место (`app/place {place}` по сессии хаба) — дальше та же развилка, что у двери. */
   const openPlace = useCallback(
@@ -200,8 +298,21 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     shell.confirmClosing(false);
     shell.back(null);
     api.leavePlace();
+    // Место забыто вместе с его сессией: лист и привязка не возьмут прежнее.
+    where.current = null;
     setStep({ kind: 'hub' });
   }, [api, shell]);
+
+  // Экран кода: «Назад» Telegram — к выбору «Создать» или «Привязать существующую».
+  const redeemAt = step.kind === 'redeem' ? step.place : null;
+  useEffect(() => {
+    if (!redeemAt) return;
+    shell.back(() => {
+      shell.haptic('tap');
+      setStep({ kind: 'create', place: redeemAt });
+    });
+    return () => shell.back(null);
+  }, [redeemAt, shell]);
 
   // На экранах места, открытого из хаба, кнопка «Назад» Telegram ведёт в хаб; в самом хабе её нет — вкладки равны.
   const backHome = hubMode && placeScreen(step);
@@ -268,7 +379,8 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   };
   /** Кнопка «Назад» Telegram закрывает открытую панель встречи; без панели её нет. */
   const backTarget = useCallback(
-    (panel: (() => void) | null) =>
+    (panel: (() => void) | null) => {
+      panelBack.current = panel;
       shell.back(
         panel
           ? () => {
@@ -276,9 +388,54 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
               panel();
             }
           : null,
-      ),
+      );
+    },
     [shell],
   );
+  // Открыт лист «Встреча беседы» — «Назад» закрывает его; закрылся — снова панель встречи, если она открыта.
+  useEffect(() => {
+    if (!sheet) return;
+    shell.back(() => {
+      shell.haptic('tap');
+      setSheet(false);
+    });
+    return () => backTarget(panelBack.current);
+  }, [sheet, shell, backTarget]);
+
+  const meeting = step.kind === 'room' ? step.meeting : null;
+  // Создатель встречи, не админ беседы, видит лист по своему праву — пропуском комнаты (П-Ruling 5).
+  const link = useMemo(
+    () => (meeting ? new TelegramLinkApi(meeting.admission.roomId, meeting.admission.credential) : null),
+    [meeting],
+  );
+  /**
+   * Встречу отвязали (или сменили) из листа: выйти из неё и на экран места — админ увидит «Создать встречу» и
+   * «Привязать существующую». Ядро получает уход, как у «Выйти», не дольше `LEAVE_WAIT_MS`.
+   */
+  const toPlace = (left: Meeting) => {
+    setSheet(false);
+    shell.confirmClosing(false);
+    shell.back(null);
+    setStep({ kind: 'opening' });
+    const ceiling = new Promise<void>((resolve) => setTimeout(resolve, LEAVE_WAIT_MS));
+    void Promise.race([left.leave().catch(() => {}), ceiling]).then(() => {
+      left.dispose();
+      void open();
+    });
+  };
+  /**
+   * «Создать встречу» в другой теме из листа (шаг 4б): сессия того места, затем создание с выходом из этой встречи
+   * (`leave` — ядро переведёт в новую одним шагом). Место не открылось — отказ остаётся в листе.
+   */
+  const createIn = async (from: Meeting, place: string) => {
+    remember(await api.openAt(place));
+    setSheet(false);
+    from.dispose();
+    shell.confirmClosing(false);
+    shell.back(null);
+    setStep({ kind: 'opening' });
+    await admit((leave) => api.createMeeting(leave), from.admission.roomId);
+  };
 
   if (closed && step.kind !== 'room')
     return (
@@ -320,7 +477,42 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
         <CreateMeeting
           place={step.place}
           onCreate={() => admit((leave) => api.createMeeting(leave))}
+          onBind={() => setStep({ kind: 'redeem', place: step.place })}
           onClose={hubMode ? close : undefined}
+        />
+      );
+    case 'redeem':
+      return (
+        <Redeem
+          place={step.place}
+          scan={isPhone(shell.platform) ? shell.scanQr : undefined}
+          onRedeem={(code, via) => redeem(code, via)}
+          onBack={() => setStep({ kind: 'create', place: step.place })}
+        />
+      );
+    case 'taken':
+      return (
+        <Taken
+          place={step.place}
+          onOpen={() => {
+            setStep({ kind: 'opening' });
+            void admit((leave) => api.enter(leave));
+          }}
+          onClose={close}
+        />
+      );
+    case 'pick':
+      return (
+        <PickChat
+          api={api}
+          shell={shell}
+          title={step.title}
+          onOpen={async (place) => remember(await api.openAt(place))}
+          onBind={async (place) => {
+            if (where.current?.place.id !== place) remember(await api.openAt(place));
+            await redeem(step.code, 'camera');
+          }}
+          onClose={close}
         />
       );
     case 'empty':
@@ -387,6 +579,19 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
             theme={theme}
             onBackTarget={backTarget}
           />
+          {step.here && link && (
+            <PlaceSheet
+              open={sheet}
+              onOpenChange={setSheet}
+              api={api}
+              link={link}
+              role={step.here.role}
+              place={step.here.place}
+              now={() => step.meeting.serverNow()}
+              onUnbound={() => toPlace(step.meeting)}
+              onCreateIn={(place) => createIn(step.meeting, place)}
+            />
+          )}
           {closed && <MaintenancePage state={closed} />}
           <BootGate />
         </Suspense>

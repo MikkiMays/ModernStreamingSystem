@@ -85,3 +85,8 @@
   gap: var(--space-2);
   margin-top: var(--space-4);
 }
+/* Место без встречи (шаг 4б): «Как это работает» — пояснение под кнопками, раскрывается по нажатию. */
+.tg-screen__card .tg-bind-how {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+}

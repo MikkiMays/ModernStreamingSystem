@@ -110,6 +110,9 @@ function shell(): TelegramShell & { calls: string[] } {
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
     openExternal: (url) => calls.push('open:' + url),
+    openTelegram: (url) => calls.push('tg:' + url),
+    scanQr: async () => null,
+    requestChat: async () => false,
     close: () => calls.push('close'),
   };
 }

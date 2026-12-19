@@ -12,13 +12,13 @@ const RAW =
  * Что Mini App говорит Telegram при запуске — через подменённый мост SDK (`mockTelegramEnv`), без
  * настоящего клиента. Ответы клиента на запросы зон и окна приходят событиями, как у Telegram.
  */
-function launch(platform: string, data = RAW) {
+function launch(platform: string, data = RAW, version = '9.1') {
   const calls: { name: string; params: unknown }[] = [];
   mockTelegramEnv({
     resetPostMessage: true,
     launchParams: {
       tgWebAppPlatform: platform,
-      tgWebAppVersion: '9.1',
+      tgWebAppVersion: version,
       tgWebAppData: data,
       tgWebAppStartParam: 'bLink',
       tgWebAppThemeParams: { bg_color: '#212d3b', text_color: '#ffffff', button_color: '#2481cc' },
@@ -241,5 +241,77 @@ describe('запуск Mini App (sdk.ts)', () => {
     await settle();
     expect(shell.theme()).toBe('dark');
     expect(heard).toEqual(['light:light']);
+  });
+  /*
+    Шаг 4б, задача 7: сканер QR Telegram — только на телефоне (на Desktop и в Web Telegram его нет), выбор беседы
+    (`request_chat`, Mini Apps 9.6) — своим сообщением моста: в `@tma.js/sdk` 3.3.0 этого метода нет. Ссылка `t.me`
+    — внутри Telegram (`openTelegramLink`), а не во внешнем браузере.
+  */
+  it('scanQr на tdesktop отвечает null и сканер не просит', async () => {
+    const calls = launch('tdesktop');
+    const shell = startTelegram()!;
+    await expect(shell.scanQr('Наведите на QR-код')).resolves.toBeNull();
+    expect(calls.map((call) => call.name)).not.toContain('web_app_open_scan_qr_popup');
+  });
+
+  it('scanQr на телефоне: сканер с подписью; чужой QR пропускает, свой — забирает и закрывает сканер', async () => {
+    const calls = launch('ios');
+    const shell = startTelegram()!;
+    const scanned = shell.scanQr('Наведите на QR-код', (qr) => qr.startsWith('https://t.me/'));
+    await settle();
+    expect(calls).toContainEqual({
+      name: 'web_app_open_scan_qr_popup',
+      params: { text: 'Наведите на QR-код' },
+    });
+    emitEvent('qr_text_received', { data: 'https://example.com/чужой' });
+    emitEvent('qr_text_received', { data: 'https://t.me/cord_online_bot?startapp=k1' });
+    await expect(scanned).resolves.toBe('https://t.me/cord_online_bot?startapp=k1');
+    expect(calls.map((call) => call.name)).toContain('web_app_close_scan_qr_popup');
+  });
+
+  it('scanQr: сканер закрыли без кода — null', async () => {
+    launch('android');
+    const shell = startTelegram()!;
+    const scanned = shell.scanQr('Наведите на QR-код');
+    await settle();
+    emitEvent('scan_qr_popup_closed');
+    await expect(scanned).resolves.toBeNull();
+  });
+
+  it('requestChat: клиент старше 9.6 — false без сообщения моста', async () => {
+    const calls = launch('ios');
+    const shell = startTelegram()!;
+    await expect(shell.requestChat('btn-1')).resolves.toBe(false);
+    expect(calls.map((call) => call.name)).not.toContain('web_app_request_chat');
+  });
+
+  it('requestChat: 9.6 — web_app_request_chat с req_id; беседу отдали — true, отказались — false', async () => {
+    const calls = launch('ios', RAW, '9.6');
+    const shell = startTelegram()!;
+    const shared = shell.requestChat('btn-1');
+    expect(calls).toContainEqual({ name: 'web_app_request_chat', params: { req_id: 'btn-1' } });
+    emitEvent('requested_chat_sent', {});
+    await expect(shared).resolves.toBe(true);
+    const declined = shell.requestChat('btn-2');
+    emitEvent('requested_chat_failed', { error: 'USER_DECLINED' });
+    await expect(declined).resolves.toBe(false);
+  });
+
+  it('requestChat без моста (обычный браузер) — false', async () => {
+    launch('ios', RAW, '9.6');
+    const shell = startTelegram()!;
+    delete (window as unknown as Record<string, unknown>).TelegramWebviewProxy;
+    await expect(shell.requestChat('btn-1')).resolves.toBe(false);
+  });
+
+  it('openTelegram — ссылка t.me внутри Telegram (web_app_open_tg_link), не во внешнем браузере', async () => {
+    const calls = launch('ios');
+    const shell = startTelegram()!;
+    shell.openTelegram('https://t.me/cord_online_bot?startgroup=cord&admin=pin_messages+manage_topics');
+    expect(calls).toContainEqual({
+      name: 'web_app_open_tg_link',
+      params: { path_full: '/cord_online_bot?startgroup=cord&admin=pin_messages+manage_topics' },
+    });
+    expect(calls.map((call) => call.name)).not.toContain('web_app_open_link');
   });
 });

@@ -192,6 +192,13 @@ describe('«Главная»: мои беседы', () => {
     expect(screen.queryByRole('heading', { name: 'Мои беседы' })).toBeNull();
   });
 
+  it('пустая «Главная» с каталогом — кнопка «Добавить Cord в беседу» (шаг 4б)', () => {
+    const onAddCord = vi.fn();
+    render(<Home hub={hub()} onOpenPlace={vi.fn()} onAddCord={onAddCord} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить Cord в беседу' }));
+    expect(onAddCord).toHaveBeenCalledOnce();
+  });
+
   it('встречи идут, а своих бесед нет — «Сейчас идут» без пустого состояния', () => {
     mount(hub({ live: [live('pDota', 2)], places: [place('pDota', { openedAt: null })] }));
     expect(screen.getByRole('article', { name: 'DOTA' })).toBeVisible();

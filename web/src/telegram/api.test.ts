@@ -667,3 +667,195 @@ describe('клиент службы Telegram: хаб (шаг 5)', () => {
     stop();
   });
 });
+
+/*
+  Шаг 4б, задача 7: привязка существующей встречи и лист «Встреча беседы». Ручки места (`redeem`, отвязка, лист,
+  «Вернуть кнопку», темы) — по сессии места; выбор беседы камерой (`choose-chat`, `chosen`) — по сессии хаба: Mini
+  App открыт ссылкой с длинным кодом, места в нём нет. Другое место той же беседы (тема из листа) — `app/place
+  {place}` по сессии места: дверь беседы сессии хаба не даёт.
+*/
+describe('клиент службы Telegram: привязка (шаг 4б)', () => {
+  const ROOM = '11111111-2222-3333-4444-555555555555';
+  const TOPIC = 'pTTTTTTTTTTTTTTTTTTTTTT';
+
+  it('redeem — POST app/places/current/redeem {code, via} по сессии места; без via — только code', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(welcome))
+      .mockResolvedValueOnce(json({ meeting: { roomId: ROOM, title: 'Север' } }))
+      .mockResolvedValueOnce(json({ meeting: { roomId: ROOM, title: 'Север' } }));
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.redeem('k7m4-qx9p')).resolves.toEqual({ meeting: { roomId: ROOM, title: 'Север' } });
+    await api.redeem('kAAAAAAAAAAAAAAAAAAAAAA', 'qr');
+    expect(urls().slice(1)).toEqual([
+      '/api/v1/telegram/app/places/current/redeem',
+      '/api/v1/telegram/app/places/current/redeem',
+    ]);
+    expect(method(1)).toBe('POST');
+    expect(headers(1).Authorization).toBe('Session session-token');
+    expect(body(1)).toEqual({ code: 'k7m4-qx9p' });
+    expect(body(2)).toEqual({ code: 'kAAAAAAAAAAAAAAAAAAAAAA', via: 'qr' });
+  });
+
+  it('лист: placeMeeting — GET, unbind — DELETE (replace — ?replace=1), restoreDoor — POST app/door', async () => {
+    const sheet = {
+      roomId: ROOM,
+      title: 'Север',
+      method: 'code',
+      boundAt: '2026-12-13T12:01:00Z',
+      boundBy: { name: 'Иван', username: 'ivan' },
+      door: 'pinned',
+      canPin: true,
+      canTopics: true,
+      forum: true,
+    };
+    fetchMock
+      .mockResolvedValueOnce(json(welcome))
+      .mockResolvedValueOnce(json(sheet))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.placeMeeting()).resolves.toEqual(sheet);
+    await api.unbind();
+    await api.unbind(true);
+    await api.restoreDoor();
+    expect(urls().slice(1)).toEqual([
+      '/api/v1/telegram/app/places/current/meeting',
+      '/api/v1/telegram/app/places/current/meeting',
+      '/api/v1/telegram/app/places/current/meeting?replace=1',
+      '/api/v1/telegram/app/door',
+    ]);
+    expect([1, 2, 3, 4].map(method)).toEqual(['GET', 'DELETE', 'DELETE', 'POST']);
+    for (const index of [1, 2, 3, 4]) expect(headers(index).Authorization).toBe('Session session-token');
+    expect(body(1)).toBeUndefined();
+    expect(body(2)).toBeUndefined();
+  });
+
+  it('темы: служба шлёт встречу объектом и цвет числом RGB — веб сводит к «есть встреча» и #RRGGBB', async () => {
+    fetchMock.mockResolvedValueOnce(json(welcome)).mockResolvedValueOnce(
+      json({
+        general: { place: PLACE, meeting: { roomId: ROOM, title: 'ДОТА' } },
+        topics: [
+          { place: TOPIC, name: 'Юг', emoji: null, color: 0x6fb9f0, closed: false, meeting: null },
+          {
+            place: 'pUUUUUUUUUUUUUUUUUUUUUU',
+            name: 'Без цвета',
+            emoji: null,
+            color: 0,
+            closed: true,
+            meeting: null,
+          },
+        ],
+      }),
+    );
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.topics()).resolves.toEqual({
+      general: { place: PLACE, meeting: true },
+      topics: [
+        { place: TOPIC, name: 'Юг', emoji: null, color: '#6FB9F0', closed: false, meeting: false },
+        {
+          place: 'pUUUUUUUUUUUUUUUUUUUUUU',
+          name: 'Без цвета',
+          emoji: null,
+          color: null,
+          closed: true,
+          meeting: false,
+        },
+      ],
+    });
+  });
+
+  it('темы: topics — GET app/topics, newTopic — POST app/topics {name}', async () => {
+    const topics = { general: { place: PLACE, meeting: true }, topics: [] };
+    const created = { place: { id: TOPIC, chatTitle: 'ДОТА', topicName: 'Юг', topic: true } };
+    fetchMock
+      .mockResolvedValueOnce(json(welcome))
+      .mockResolvedValueOnce(json(topics))
+      .mockResolvedValueOnce(json(created));
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.topics()).resolves.toEqual(topics);
+    await expect(api.newTopic('Юг')).resolves.toEqual(created);
+    expect(urls().slice(1)).toEqual(['/api/v1/telegram/app/topics', '/api/v1/telegram/app/topics']);
+    expect([1, 2].map(method)).toEqual(['GET', 'POST']);
+    expect(body(2)).toEqual({ name: 'Юг' });
+    expect(headers(2).Authorization).toBe('Session session-token');
+  });
+
+  it('дверь беседы: другое место (тема из листа) — app/place {place} по сессии места, без initData', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(welcome))
+      .mockResolvedValueOnce(
+        json({ ...welcome, session: 'topic-token', place: { ...welcome.place, id: TOPIC } }),
+      )
+      .mockResolvedValueOnce(json(admission));
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.openAt(TOPIC)).resolves.toMatchObject({ place: { id: TOPIC } });
+    await api.createMeeting();
+    expect(urls()).toEqual([
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/places/current/meeting',
+    ]);
+    expect(headers(1).Authorization).toBe('Session session-token');
+    expect(body(1)).toEqual({ place: TOPIC });
+    expect(headers(2).Authorization).toBe('Session topic-token');
+  });
+
+  it('дверь беседы: сессия места кончилась при переходе к теме — новая по initData, затем снова app/place {тема}', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(welcome))
+      .mockResolvedValueOnce(json(expired, 401))
+      .mockResolvedValueOnce(json({ ...welcome, session: 'fresh-door' }))
+      .mockResolvedValueOnce(
+        json({ ...welcome, session: 'topic-token', place: { ...welcome.place, id: TOPIC } }),
+      );
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.openAt(TOPIC)).resolves.toMatchObject({ place: { id: TOPIC } });
+    expect(urls()).toEqual([
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+      '/api/v1/telegram/app/session',
+      '/api/v1/telegram/app/place',
+    ]);
+    expect(headers(3).Authorization).toBe('Session fresh-door');
+    expect(body(3)).toEqual({ place: TOPIC });
+  });
+
+  it('выбор беседы: chooseChat и chosen — по сессии хаба', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json({ ...hubWelcome(), link: { title: 'Планёрка' } }))
+      .mockResolvedValueOnce(json({ button: 'btn-1', request: 7 }))
+      .mockResolvedValueOnce(json({ state: 'waiting' }))
+      .mockResolvedValueOnce(json({ state: 'ready', place: PLACE, forum: true }));
+    const api = new TelegramApi(HUB_INIT);
+    await expect(api.open()).resolves.toMatchObject({ place: null, link: { title: 'Планёрка' } });
+    await expect(api.chooseChat()).resolves.toEqual({ button: 'btn-1', request: 7 });
+    await expect(api.chosen(7)).resolves.toEqual({ state: 'waiting' });
+    await expect(api.chosen(7)).resolves.toEqual({ state: 'ready', place: PLACE, forum: true });
+    expect(urls().slice(1)).toEqual([
+      '/api/v1/telegram/app/choose-chat',
+      '/api/v1/telegram/app/chosen',
+      '/api/v1/telegram/app/chosen',
+    ]);
+    expect([1, 2].map(method)).toEqual(['POST', 'POST']);
+    expect(body(2)).toEqual({ request: 7 });
+    for (const index of [1, 2, 3]) expect(headers(index).Authorization).toBe('Session hub-token');
+  });
+
+  it('catalog — GET /telegram/catalog без сессии; службы нет (404 без кода) — null', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json({ username: 'cord_online_bot', ready: true }))
+      .mockResolvedValueOnce(new Response('404 page not found', { status: 404 }));
+    const api = new TelegramApi(INIT);
+    await expect(api.catalog()).resolves.toEqual({ username: 'cord_online_bot', ready: true });
+    await expect(api.catalog()).resolves.toBeNull();
+    expect(urls()).toEqual(['/api/v1/telegram/catalog', '/api/v1/telegram/catalog']);
+    expect(headers(0).Authorization).toBeUndefined();
+  });
+});

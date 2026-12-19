@@ -2966,7 +2966,8 @@
       "telegram": {
         "hint": "Meetings and music from your Telegram chat",
         "connect": "Link the meeting to a chat",
-        "bound": "Meeting linked to a chat"
+        "bound": "Meeting linked to a chat",
+        "boundNote": "Meeting linked to a Telegram chat"
       },
       "any-game": {
         "name": "Any game",
@@ -3291,6 +3292,14 @@
         "title": "Cord in Telegram isn’t responding",
         "body": "Try again in a minute — if that doesn’t help, come back later."
       },
+      "TG_CODE_INVALID": {
+        "title": "The code didn’t work",
+        "body": "Check it or get a new one in Cord."
+      },
+      "TG_CODE_EXPIRED": {
+        "title": "The code has expired",
+        "body": "Get a new one in Cord."
+      },
       "failed": "Couldn’t join the meeting"
     },
     "actions": {
@@ -3375,7 +3384,7 @@
     },
     "connect": {
       "consentTitle": "The meeting will become the chat’s meeting",
-      "consentBody": "The code will stop letting outsiders in; chat members will join on their own, and guests get passes.",
+      "consentBody": "The code will stop letting outsiders in; chat members will join on their own.",
       "renamed": "The meeting will take the chat’s name.",
       "get": "Get code",
       "qr": "Link QR code",
@@ -3398,7 +3407,9 @@
       "unknownPlace": "Telegram chat",
       "host": "That’s me — join as host from Telegram",
       "hostTitle": "Is {{name}} you?",
-      "hostText": "{{name}} will join this meeting from Telegram as host. After that, this window will leave the meeting; you can come back here from Favorites.",
+      "hostText": "{{name}} will join this meeting from Telegram as host. After that, this window will leave the meeting.",
+      "hostSaved": "You can come back here from Favorites.",
+      "hostSave": "To come back here, save the room to Favorites.",
       "hostConfirm": "Yes, that’s me",
       "hostOn": "{{name}} joins from Telegram as host",
       "hostOnHere": "You can turn this off in Cord outside Telegram",
@@ -3406,9 +3417,66 @@
       "unbind": "Unlink",
       "unbindChat": "Unlink the meeting from the chat “{{name}}”?",
       "unbindTopic": "Unlink the meeting from the topic “{{name}}”?",
-      "unbindText": "Chat members will no longer join from Telegram. The meeting stays in Cord; guest passes will expire.",
+      "unbindText": "Chat members will no longer join from Telegram. The meeting stays in Cord.",
       "retry": "Retry",
       "loading": "Loading…"
+    },
+    "bind": {
+      "how": "How it works",
+      "howBody": "You can link a meeting that already exists in Cord. Its creator gets a code: “Integrations” → “Telegram” → “Get code”, and you enter it here or scan the QR code. Chat members will join it with this button, and the meeting will take the chat’s name.",
+      "back": "Back",
+      "redeem": {
+        "title": "Link an existing meeting",
+        "body": "The meeting’s creator gets the code in Cord: “Integrations” → “Telegram” → “Get code”.",
+        "scan": "Scan QR code",
+        "scanText": "Point the camera at the QR code in Cord",
+        "label": "Code from Cord",
+        "submit": "Link"
+      },
+      "taken": {
+        "titleChat": "This chat already has a meeting",
+        "titleTopic": "This topic already has a meeting",
+        "body": "Someone has just created or linked it. Join it.",
+        "open": "Open it"
+      },
+      "pick": {
+        "title": "Where should the meeting “{{title}}” be linked?",
+        "body": "Choose a chat where you’re an admin. Cord will become an admin there, and the meeting will become the chat’s meeting.",
+        "choose": "Choose a chat",
+        "waiting": "Waiting for the chat…",
+        "waitingBody": "Cord will appear in the chosen chat in a few seconds.",
+        "topics": "The chat has topics: choose a topic or the whole chat.",
+        "hint": "Open the chat and tap “Open Cord” there",
+        "hintBody": "Then tap “{{bind}}” and scan the QR code from Cord.",
+        "missed": "Cord didn’t see the chat",
+        "missedBody": "Choose it again: Cord needs to become an admin there."
+      },
+      "topics": {
+        "loading": "Loading topics…",
+        "whole": "Whole chat",
+        "has": "Has a meeting",
+        "create": "Create",
+        "createIn": "Create meeting: {{name}}",
+        "new": "New topic",
+        "newMeeting": "New topic with a meeting",
+        "name": "Topic name",
+        "createBind": "Create and link",
+        "createMeeting": "Create topic and meeting"
+      }
+    },
+    "sheet": {
+      "title": "Chat meeting",
+      "topics": "Topics",
+      "restore": "Put the button back in the chat",
+      "restored": "Button put back",
+      "lost": "The button was deleted from the chat",
+      "noPin": "Cord can’t pin the button: make it an admin of the chat",
+      "replace": "Change meeting",
+      "replaceChat": "Change the meeting of the chat “{{name}}”?",
+      "replaceTopic": "Change the meeting of the topic “{{name}}”?",
+      "replaceText": "This meeting stays in Cord, but chat members will no longer join it from Telegram. Next, create a new one or link another.",
+      "createdBy": "Created by {{name}}, {{date}}",
+      "createdAt": "Created on {{date}}"
     }
   },
   "maintenance": {

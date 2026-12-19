@@ -6,7 +6,7 @@ import type { MicGap } from '../media/background';
 import type { Platform } from '../media/platform';
 import { ADVICE_DELAY_MS, BackgroundNote } from './BackgroundNote';
 
-function fakeMeeting(platform: Platform, captured = true) {
+function fakeMeeting(platform: Platform, captured = true, titleLocked = false) {
   const media = {
     state: new Store({ status: 'connected', error: null as string | null }),
     captured: new Store(captured),
@@ -18,6 +18,7 @@ function fakeMeeting(platform: Platform, captured = true) {
       media,
       ended: new Store<string | null>(null),
       invite: new Store<string | null>(null),
+      snapshot: new Store({ titleLocked }),
     } as unknown as Meeting,
     media,
   };
@@ -117,5 +118,18 @@ describe('честная подсказка о фоне', () => {
     render(<BackgroundNote meeting={meeting} />);
     act(() => vi.advanceTimersByTime(ADVICE_DELAY_MS));
     expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  /*
+    Решение контролёра 13: встреча Cord, привязанная к беседе (`titleLocked`), по коду и ссылке больше не открывается —
+    ядро откажет. Совет остаётся, а ссылки, которая никуда не пустит, нет.
+  */
+  it('привязанная к беседе встреча — совет без «Скопировать ссылку»', () => {
+    const { meeting } = fakeMeeting(IOS_HOME, true, true);
+    render(<BackgroundNote meeting={meeting} />);
+    act(() => vi.advanceTimersByTime(ADVICE_DELAY_MS));
+    expect(screen.getByRole('note').textContent).toBe('В фоне разговор держит только Safari');
+    expect(screen.queryByRole('button', { name: 'Скопировать ссылку' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Скрыть подсказку' })).toBeTruthy();
   });
 });

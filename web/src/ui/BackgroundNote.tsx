@@ -46,6 +46,8 @@ export function BackgroundNote({ meeting }: { meeting: Meeting }) {
   const gap = useStore(meeting.media.micGap);
   const ended = useStore(meeting.ended);
   const invite = useStore(meeting.invite);
+  // Встреча Cord, привязанная к беседе (шаг 4б): код и ссылка её больше не открывают — ядро откажет.
+  const bound = useStore(meeting.snapshot).titleLocked === true;
   const [settled, setSettled] = useState(false);
   const [closed, setClosed] = useState<BackgroundAdvice>(null);
   const [copied, setCopied] = useState(false);
@@ -99,8 +101,9 @@ export function BackgroundNote({ meeting }: { meeting: Meeting }) {
           : t(($) => $.meeting.background.telegram)}
       </span>
       {/* Встреча беседы Telegram (шаг 3) — без ссылки: приглашение её не открывает (`TELEGRAM_ONLY`), а адрес
-          Mini App несёт в хэше `initData` — час открывать Cord от имени человека. */}
-      {!meeting.telegram && (
+          Mini App несёт в хэше `initData` — час открывать Cord от имени человека. Встреча Cord, привязанная к беседе
+          (шаг 4б, решение контролёра 13), — тоже: приглашение, которое ядро не примет, человеку ни к чему. */}
+      {!meeting.telegram && !bound && (
         <IconButton
           tone="stage"
           size="sm"

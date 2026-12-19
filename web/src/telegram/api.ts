@@ -1,5 +1,11 @@
 import { ApiError, request } from '../api/client';
 import type { Admission } from '../api/types';
+import {
+  telegramCatalog,
+  type TelegramBinder,
+  type TelegramBindMethod,
+  type TelegramCatalog,
+} from '../core/telegram-link';
 import { t } from '../i18n';
 
 /**
@@ -51,7 +57,78 @@ export interface TelegramWelcome {
    * с местом поля нет; служба старше шага 5 его не шлёт.
    */
   hub?: boolean;
+  /**
+   * Шаг 4б: Mini App открыт ссылкой с длинным кодом привязки (камера телефона навелась на QR в Cord) — название
+   * встречи живого кода; `null` — код не подошёл (устарел, отменён, использован). Поля нет — запуск не по коду (или
+   * хаб человеку закрыт: тогда ответ прежний).
+   */
+  link?: { title: string } | null;
 }
+
+/** Дверь места в беседе (лист «Встреча беседы»): закреплена, стоит без закрепа, её удалили или её нет. */
+export type TelegramDoor = 'pinned' | 'posted' | 'lost' | 'none';
+
+/** Лист «Встреча беседы» админу (`GET app/places/current/meeting`, шаг 4б). */
+export interface TelegramPlaceMeeting {
+  roomId: string;
+  title: string;
+  method: TelegramBindMethod;
+  /** RFC 3339: когда встречу привязали (у созданной местом — когда создали). */
+  boundAt: string;
+  /** `null` — привязавший удалил свои данные. */
+  boundBy: TelegramBinder | null;
+  door: TelegramDoor;
+  /** Cord может закреплять сообщения: иначе кнопка входа стоит незакреплённой. */
+  canPin: boolean;
+  /** Cord может заводить темы (форум, право `can_manage_topics`). */
+  canTopics: boolean;
+  /** В беседе темы. */
+  forum: boolean;
+}
+
+/** Тема форума в «Темах» (`GET app/topics`): её место, имя, значок и есть ли у неё встреча. */
+export interface TelegramTopic {
+  place: string;
+  name: string;
+  /** Эмодзи темы — путь службы или `null`. */
+  emoji: string | null;
+  /** `#RRGGBB` значка темы или `null`. */
+  color: string | null;
+  /** Тема закрыта в Telegram: дверь в ней не поставить. */
+  closed: boolean;
+  meeting: boolean;
+}
+
+/** «Темы»: место беседы целиком (General) и темы форума (до 100, по имени); не форум — `topics: []`. */
+export interface TelegramTopics {
+  general: { place: string; meeting: boolean };
+  topics: TelegramTopic[];
+}
+
+/**
+ * Ответ службы о темах как есть (`internal/api/topics.go`): встреча места — `{roomId, title}` или `null`, цвет значка —
+ * число RGB (или уже `#RRGGBB`). Веб сводит его к {@link TelegramTopics}.
+ */
+interface TopicsAnswer {
+  general: { place: string; meeting: unknown };
+  topics: (Omit<TelegramTopic, 'meeting' | 'color'> & { meeting: unknown; color: number | string | null })[];
+}
+
+/** Цвет значка темы: число RGB службы или `#RRGGBB` — в `#RRGGBB`; нет цвета (0, пусто, иное) — `null`. */
+function topicColor(color: number | string | null | undefined): string | null {
+  if (typeof color === 'number')
+    return color > 0 ? `#${(color & 0xffffff).toString(16).padStart(6, '0').toUpperCase()}` : null;
+  return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : null;
+}
+
+/** Подготовленная ботом кнопка выбора беседы (`savePreparedKeyboardButton`) и номер запроса. */
+export interface TelegramChatChoice {
+  button: string;
+  request: number;
+}
+
+/** Выбрал ли человек беседу: ждём или место беседы (`thread 0`) и форум ли она. */
+export type TelegramChosen = { state: 'waiting' } | { state: 'ready'; place: string; forum: boolean };
 
 /** Место в хабе (`GET app/hub`, шаг 5): поля места сессии и ещё цвет темы, есть ли встреча и когда открывал. */
 export type HubPlace = TelegramPlace & {
@@ -207,20 +284,39 @@ export class TelegramApi {
   }
 
   /**
-   * Хаб: открыть место (`app/place {place}` по сессии хаба). Ответ — как у двери: место, роль, встреча и сессия на
-   * это место; дальше вход и создание идут по ней.
+   * Открыть другое место: из хаба — по сессии хаба, из места — по его сессии (шаг 4б: тема из листа «Встреча
+   * беседы», беседа, выбранная камерой, — дверь беседы сессии хаба не даёт). Ответ — как у двери: место, роль,
+   * встреча и сессия на это место; дальше вход, создание и привязка идут по ней. Сессия места кончилась — новая по
+   * `initData` и снова сюда ({@link reopen}).
    */
-  openAt(place: string): Promise<TelegramWelcome> {
+  async openAt(place: string): Promise<TelegramWelcome> {
     this.target = place;
-    return this.withHub(async (token) =>
-      this.accept(await this.ask('/telegram/app/place', `Session ${token}`, { place })),
-    );
+    const held = this.placeHeld;
+    if (!held)
+      return this.withHub(async (token) =>
+        this.accept(await this.ask('/telegram/app/place', `Session ${token}`, { place })),
+      );
+    try {
+      return this.accept(await this.ask('/telegram/app/place', `Session ${held.token}`, { place }));
+    } catch (error) {
+      if (!lapsed(error)) throw error;
+      const welcome = await this.fresh();
+      if (welcome.place?.id === place) return welcome;
+      // Новая сессия — у двери (место по `initData`) или у хаба: переход — по ней, без второго круга.
+      const token = welcome.place ? this.placeHeld!.token : this.hubToken();
+      return this.accept(await this.ask('/telegram/app/place', `Session ${token}`, { place }));
+    }
   }
 
   /** Вернулись в хаб: сессия места больше не нужна — и тихо продлевать её незачем (продление пишет посещение). */
   leavePlace(): void {
     this.placeHeld = null;
     this.target = null;
+  }
+
+  /** Есть ли Cord в Telegram и как зовут бота (без сессии; служба кэширует ответ на минуту); `null` — службы нет. */
+  catalog(): Promise<TelegramCatalog | null> {
+    return telegramCatalog();
   }
 
   /** Хаб: идущие встречи, места и друзья. */
@@ -301,18 +397,82 @@ export class TelegramApi {
   }
 
   /**
+   * Привязать к месту существующую встречу Cord по коду (только админ беседы, шаг 4б): короткий код — как введён
+   * (служба сравнивает без учёта регистра), длинный — из QR. `via` — как код попал сюда: `qr` — сканер Mini App,
+   * `camera` — камера телефона (Mini App открыт ссылкой из QR); нет — введён руками. Ответ — встреча места; войти в
+   * неё — {@link enter}.
+   */
+  redeem(code: string, via?: 'qr' | 'camera'): Promise<{ meeting: { roomId: string; title: string } }> {
+    return this.withSession('/telegram/app/places/current/redeem', via ? { code, via } : { code });
+  }
+
+  /** Лист «Встреча беседы» (только админ беседы): кто и когда привязал, дверь, права Cord в беседе. */
+  placeMeeting(): Promise<TelegramPlaceMeeting> {
+    return this.withSession('/telegram/app/places/current/meeting', undefined, 'GET');
+  }
+
+  /**
+   * Отвязать встречу от места (админ беседы). `replace` — «Сменить встречу»: та же отвязка, в учёте — другой причиной;
+   * дальше админ создаёт новую или привязывает другую.
+   */
+  unbind(replace = false): Promise<void> {
+    return this.withSession(
+      `/telegram/app/places/current/meeting${replace ? '?replace=1' : ''}`,
+      undefined,
+      'DELETE',
+    );
+  }
+
+  /** «Вернуть кнопку в беседу»: служба ставит новую дверь и закрепляет её (админ беседы). */
+  restoreDoor(): Promise<void> {
+    return this.withSession('/telegram/app/door', {});
+  }
+
+  /** «Темы» беседы места (админ): General и темы форума с отметкой, есть ли встреча. */
+  async topics(): Promise<TelegramTopics> {
+    const answer = await this.withSession<TopicsAnswer>('/telegram/app/topics', undefined, 'GET');
+    return {
+      general: { place: answer.general.place, meeting: !!answer.general.meeting },
+      topics: answer.topics.map((topic) => ({
+        ...topic,
+        meeting: !!topic.meeting,
+        color: topicColor(topic.color),
+      })),
+    };
+  }
+
+  /** Новая тема форума (админ; Cord — с правом заводить темы): ответ — её место. Встречу в ней создаёт веб сам. */
+  newTopic(name: string): Promise<{ place: TelegramPlace }> {
+    return this.withSession('/telegram/app/topics', { name });
+  }
+
+  /** Выбор беседы камерой (сессия хаба): бот готовит кнопку `request_chat`, номер запроса — для {@link chosen}. */
+  chooseChat(): Promise<TelegramChatChoice> {
+    return this.withHub((token) =>
+      this.call<TelegramChatChoice>('POST', '/telegram/app/choose-chat', token, {}),
+    );
+  }
+
+  /** Выбрал ли человек беседу (сессия хаба): веб спрашивает раз в 2 с, пока бот не увидел её. */
+  chosen(request: number): Promise<TelegramChosen> {
+    return this.withHub((token) =>
+      this.call<TelegramChosen>('POST', '/telegram/app/chosen', token, { request }),
+    );
+  }
+
+  /**
    * Запрос с сессией места. Сессия кончилась (`TG_SESSION`: 12 ч без продления, служба сменила ключ) — новая по
    * тому же `initData` (место из хаба — и снова в него) и один повтор ({@link reopen}).
    */
-  private async withSession<T>(path: string, body: object): Promise<T> {
+  private async withSession<T>(path: string, body: object | undefined, method = 'POST'): Promise<T> {
     if (!this.placeHeld) await this.open();
     try {
-      return await this.send<T>(path, body);
+      return await this.send<T>(path, body, method);
     } catch (error) {
       // Сессии места нет и после `open()` — новая сессия по `initData` места не даст: отказ как есть, без повтора.
       if (!sessionOver(error) || !this.placeHeld) throw error;
       await this.reopen();
-      return this.send<T>(path, body);
+      return this.send<T>(path, body, method);
     }
   }
 
@@ -334,10 +494,15 @@ export class TelegramApi {
     return this.hubHeld.token;
   }
 
-  /** Сессии нет — новая по `initData`; место было открыто из хаба — снова в него: новая сессия хаба без места. */
+  /**
+   * Сессии нет — новая по `initData`; место было открыто из хаба (или тема — из листа у двери беседы) — снова в него:
+   * у хаба новая сессия без места, у двери — на место двери.
+   */
   private async reopen(): Promise<TelegramWelcome> {
     const welcome = await this.fresh();
-    if (this.target && !welcome.place) return this.openAt(this.target);
+    // Новая сессия — хаба: прежняя сессия места кончилась, и в место снова входим по хабу.
+    if (!welcome.place) this.placeHeld = null;
+    if (this.target && welcome.place?.id !== this.target) return this.openAt(this.target);
     return welcome;
   }
 
@@ -376,14 +541,14 @@ export class TelegramApi {
   }
 
   /**
-   * Вход и создание — только по сессии места. Её нет и после `open()` (хаб без места, место уже закрыли) — «Сеанс
-   * закончился», как у ручек хаба без сессии хаба ({@link hubToken}), а не запрос с пустой сессией.
+   * Вход, создание, привязка и лист — только по сессии места. Её нет и после `open()` (хаб без места, место уже
+   * закрыли) — «Сеанс закончился», как у ручек хаба без сессии хаба ({@link hubToken}), а не запрос с пустой сессией.
    */
-  private send<T>(path: string, body: object): Promise<T> {
+  private send<T>(path: string, body: object | undefined, method: string): Promise<T> {
     if (!this.placeHeld) return Promise.reject(sessionEnded());
     return request<T>(path, {
-      method: 'POST',
-      body: JSON.stringify(body),
+      method,
+      ...(body ? { body: JSON.stringify(body) } : {}),
       headers: { Authorization: `Session ${this.placeHeld.token}` },
       signal: AbortSignal.timeout(ENTRY_WAIT_MS),
     });

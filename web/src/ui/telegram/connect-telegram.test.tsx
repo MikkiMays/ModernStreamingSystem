@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { ApiError } from '../../api/client';
 import type { Participant, Snapshot } from '../../api/types';
 import type { Meeting } from '../../core/meeting';
+import { favoriteApi, type Favorite } from '../../core/favorites';
 import { MusicFeed } from '../../core/music-feed';
 import { readPreferences, type Preferences } from '../../core/preferences';
 import { MusicApi } from '../../core/services';
@@ -115,10 +116,9 @@ describe('панель «Подключить Telegram»', () => {
     const api = fakeApi();
     show(api);
     expect(await screen.findByText('Встреча станет встречей беседы')).toBeInTheDocument();
+    // Гостевых пропусков до волны 4б-2 нет — текст их не обещает (решение контролёра 13).
     expect(
-      screen.getByText(
-        'Код перестанет пускать посторонних; участники беседы войдут сами, гостям — пропуски.',
-      ),
+      screen.getByText('Код перестанет пускать посторонних; участники беседы войдут сами.'),
     ).toBeInTheDocument();
     expect(screen.getByText('Название встречи станет названием беседы.')).toBeInTheDocument();
     expect(api.issue).not.toHaveBeenCalled();
@@ -238,10 +238,12 @@ describe('панель «Подключить Telegram»', () => {
   });
 
   it('уход с живым кодом — cancel(); без кода — ничего', async () => {
-    const api = fakeApi();
+    const api = fakeApi(unbound, pending());
     const first = show(api);
     await press('Получить код');
     first.unmount();
+    // Отмена — после сверки, что живой код встречи — этот (решение контролёра 13).
+    await settle();
     expect(api.cancel).toHaveBeenCalledOnce();
     const again = fakeApi();
     const second = show(again);
@@ -265,7 +267,8 @@ describe('панель «Подключить Telegram»', () => {
     show(fakeApi(boundTo()), { bound: true });
     expect(await screen.findByText('ДОТА')).toBeInTheDocument();
     expect(screen.getByText('Игры')).toBeInTheDocument();
-    expect(screen.getByText('Привязал Иван (@ivan), 13 декабря')).toBeInTheDocument();
+    // Без рода: «Привязал» о любом имени было бы мужским (решение контролёра 13).
+    expect(screen.getByText('Привязано: Иван (@ivan), 13 декабря')).toBeInTheDocument();
     // «Привязано» — только когда привязали на глазах.
     expect(screen.queryByText('Привязано')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Получить код' })).toBeNull();
@@ -285,14 +288,57 @@ describe('панель «Подключить Telegram»', () => {
     await press('Это я\u00a0— входить организатором из Telegram');
     const dialog = screen.getByRole('dialog', { name: 'Иван\u00a0— это вы?' });
     expect(dialog).toHaveTextContent(
-      'Иван будет входить из Telegram организатором этой встречи. После такого входа это окно выйдет из ' +
-        'встречи; вернуться сюда можно из избранного.',
+      'Иван будет входить из Telegram организатором этой встречи. После такого входа это окно выйдет из встречи.',
     );
+    // Про избранное — только когда известно, в избранном ли встреча (`room`): здесь панель без него.
+    expect(dialog).not.toHaveTextContent('избранн');
     expect(api.host).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Да, это я' })));
     expect(api.host).toHaveBeenCalledOnce();
     expect(await screen.findByText('Иван входит из Telegram организатором')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Больше не входить организатором из Telegram' })).toBeVisible();
+  });
+
+  /*
+    Решение контролёра 13: «вернуться сюда можно из избранного» — только если встреча в избранном; иначе вопрос
+    предлагает сохранить её туда тут же.
+  */
+  it.each([
+    [true, 'Вернуться сюда можно из избранного.'],
+    [false, 'Чтобы вернуться сюда, сохраните комнату в избранное.'],
+  ])('«Это я»: в избранном — %s → «%s»', async (saved, line) => {
+    const favorite = {
+      roomId: 'room',
+      title: 'Планёрка',
+      code: '333444555',
+      savedAt: 1,
+      closed: false,
+      canJoin: true,
+      pinned: false,
+    } as Favorite;
+    vi.spyOn(favoriteApi, 'list').mockResolvedValue(saved ? [favorite] : []);
+    const save = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ConnectTelegram
+          api={fakeApi(boundTo('off')) as unknown as TelegramLinkApi}
+          bound
+          room={{ roomId: 'room', credential: 'token' }}
+          now={() => T0}
+          onGone={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    await press('Это я\u00a0— входить организатором из Telegram');
+    const dialog = screen.getByRole('dialog', { name: 'Иван\u00a0— это вы?' });
+    expect(await within(dialog).findByText(line)).toBeVisible();
+    const star = within(dialog).queryByRole('button', { name: 'Сохранить комнату в избранное' });
+    expect(!!star).toBe(!saved);
+    if (star) {
+      await act(async () => fireEvent.click(star));
+      expect(save).toHaveBeenCalledWith({ roomId: 'room', credential: 'token' });
+    }
   });
 
   it('«Больше не входить организатором из Telegram» зовёт unhost(); отказ ядра — словами', async () => {
@@ -328,8 +374,9 @@ describe('панель «Подключить Telegram»', () => {
     await press('Отвязать');
     const dialog = screen.getByRole('dialog', { name: 'Отвязать встречу от темы «ДОТА»?' });
     expect(dialog).toHaveTextContent(
-      'Участники беседы больше не войдут из Telegram. Встреча останется в Cord; пропуски гостей погаснут.',
+      'Участники беседы больше не войдут из Telegram. Встреча останется в Cord.',
     );
+    expect(dialog).not.toHaveTextContent('пропуск');
     expect(api.unbind).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Отвязать' })));
     expect(api.unbind).toHaveBeenCalledWith('pB');
@@ -362,6 +409,97 @@ describe('панель «Подключить Telegram»', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Cord в Telegram сейчас недоступен');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Повторить' })));
     expect(await screen.findByRole('button', { name: 'Получить код' })).toBeInTheDocument();
+  });
+
+  /* ---------- решение контролёра 13: правки панели после проверки задачи 6 ---------- */
+
+  it('429 при открытии панели — молча ждёт Retry-After и спрашивает снова, без «Повторить»', async () => {
+    const time = clock();
+    const limited = new ApiError(429, 'TG_RATE_LIMIT', 'Слишком часто', { code: 'TG_RATE_LIMIT' }, 20);
+    const api = fakeApi(limited, unbound);
+    show(api, { now: time.now });
+    await settle();
+    expect(api.status).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Загружаем…');
+    await time.pass(19_000);
+    expect(api.status).toHaveBeenCalledOnce();
+    await time.pass(1_000);
+    expect(api.status).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Получить код' })).toBeInTheDocument();
+  });
+
+  it('после размонтирования запросов статуса нет: опрос и ожидание Retry-After гаснут вместе с панелью', async () => {
+    const time = clock();
+    const api = fakeApi(unbound, pending());
+    const view = show(api, { now: time.now });
+    await settle();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Получить код' })));
+    await time.pass(3_000);
+    expect(api.status).toHaveBeenCalledTimes(2);
+    view.unmount();
+    // Уход с живым кодом — одна сверка «мой ли это код» перед отменой, и больше ничего.
+    await settle();
+    expect(api.status).toHaveBeenCalledTimes(3);
+    expect(api.cancel).toHaveBeenCalledOnce();
+    await time.pass(60_000);
+    expect(api.status).toHaveBeenCalledTimes(3);
+    // Панель, ждущая Retry-After при открытии, тоже молчит после ухода.
+    const limited = new ApiError(429, 'TG_RATE_LIMIT', 'Слишком часто', { code: 'TG_RATE_LIMIT' }, 5);
+    const waiting = fakeApi(limited, unbound);
+    const second = show(waiting, { now: time.now });
+    await settle();
+    second.unmount();
+    await time.pass(30_000);
+    expect(waiting.status).toHaveBeenCalledOnce();
+  });
+
+  it('скрытая страница — опрос стоит; вернулась на экран — спрашивает сразу', async () => {
+    const time = clock();
+    const api = fakeApi(unbound, pending());
+    show(api, { now: time.now });
+    await settle();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Получить код' })));
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await time.pass(30_000);
+    expect(api.status).toHaveBeenCalledOnce();
+    visibility.mockReturnValue('visible');
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+    expect(api.status).toHaveBeenCalledTimes(2);
+  });
+
+  it('отмена адресная: код сменили в другом окне — уход с панели не отменяет чужой код', async () => {
+    const api = fakeApi(unbound, pending('2026-12-13T12:12:00Z'));
+    const view = show(api);
+    await press('Получить код');
+    view.unmount();
+    await settle();
+    // Живой код встречи — другой (выдан в другом окне): отменять его не наше дело.
+    expect(api.status).toHaveBeenCalledTimes(2);
+    expect(api.cancel).not.toHaveBeenCalled();
+  });
+
+  it('срок кода сверяется точно: другой код с тем же сроком до секунды — уже не этот', async () => {
+    const time = clock();
+    const api = fakeApi(unbound, pending('2026-12-13T12:10:00.400Z'));
+    show(api, { now: time.now });
+    await settle();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Получить код' })));
+    await time.pass(3_000);
+    expect(screen.getByText('Код устарел')).toBeInTheDocument();
+  });
+
+  it('код, выданный, пока панель закрывали, отменяется', async () => {
+    const api = fakeApi(unbound, pending());
+    let answer: (code: TelegramLinkCode) => void = () => {};
+    api.issue.mockImplementationOnce(() => new Promise<TelegramLinkCode>((resolve) => (answer = resolve)));
+    const view = show(api);
+    await press('Получить код');
+    view.unmount();
+    await act(async () => answer(code()));
+    await settle();
+    expect(api.cancel).toHaveBeenCalledOnce();
   });
 
   it('у встречи уже есть место (привязали в другом окне) — «Получить код» показывает привязку', async () => {
@@ -475,12 +613,35 @@ describe('карточка Telegram на витрине', () => {
     expect(card).toHaveTextContent('Встреча привязана к беседе');
   });
 
-  it('службы нет (404 без кода) — «Скоро» и создателю', async () => {
+  it('службы нет (404 без кода) — «Скоро» и создателю; у привязанной — не «Скоро», а что она привязана', async () => {
     serve(null);
-    mount(meetingWith(['telegram.link'], { titleLocked: true }));
+    mount(meetingWith(['telegram.link']));
     await settle();
     await waitFor(() => expect(screen.getByText('Telegram').closest('li')).toHaveTextContent('Скоро'));
     expect(screen.queryByRole('button', { name: /^Telegram/ })).toBeNull();
+    cleanup();
+    serve(null);
+    mount(meetingWith(['telegram.link'], { titleLocked: true }));
+    await settle();
+    await waitFor(() =>
+      expect(screen.getByText('Telegram').closest('li')).toHaveTextContent(
+        'Встреча привязана к беседе Telegram',
+      ),
+    );
+    expect(screen.getByText('Telegram').closest('li')).not.toHaveTextContent('Скоро');
+    expect(screen.queryByRole('button', { name: /^Telegram/ })).toBeNull();
+  });
+
+  /* Решение контролёра 13: участник привязанной встречи видит не «Скоро», а то, что есть. */
+  it('не создателю у привязанной встречи — «Встреча привязана к беседе Telegram», без «Скоро» и без нажатия', async () => {
+    const fetchMock = serve({ username: 'cord_online_bot', ready: true });
+    mount(meetingWith([], { titleLocked: true }));
+    const card = screen.getByText('Telegram').closest('li')!;
+    expect(card).toHaveTextContent('Встреча привязана к беседе Telegram');
+    expect(within(card).queryByText('Скоро')).toBeNull();
+    expect(within(card).queryByRole('button')).toBeNull();
+    await settle();
+    expect(telegramCalls(fetchMock)).toEqual([]);
   });
 });
 

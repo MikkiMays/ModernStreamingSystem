@@ -2966,7 +2966,8 @@
       "telegram": {
         "hint": "Meetings und Musik aus deinem Telegram-Chat",
         "connect": "Meeting mit einem Chat verbinden",
-        "bound": "Meeting ist mit einem Chat verbunden"
+        "bound": "Meeting ist mit einem Chat verbunden",
+        "boundNote": "Meeting ist mit einem Telegram-Chat verbunden"
       },
       "any-game": {
         "name": "Beliebiges Spiel",
@@ -3291,6 +3292,14 @@
         "title": "Cord in Telegram antwortet nicht",
         "body": "Versuch es in einer Minute noch einmal – sonst später."
       },
+      "TG_CODE_INVALID": {
+        "title": "Der Code passt nicht",
+        "body": "Prüf ihn oder hol dir in Cord einen neuen."
+      },
+      "TG_CODE_EXPIRED": {
+        "title": "Der Code ist abgelaufen",
+        "body": "Hol dir in Cord einen neuen."
+      },
       "failed": "Beitritt zum Meeting fehlgeschlagen"
     },
     "actions": {
@@ -3375,7 +3384,7 @@
     },
     "connect": {
       "consentTitle": "Das Meeting wird zum Meeting des Chats",
-      "consentBody": "Der Code lässt keine Fremden mehr herein; Chat-Mitglieder kommen selbst rein, Gäste bekommen einen Pass.",
+      "consentBody": "Der Code lässt keine Fremden mehr herein; Chat-Mitglieder kommen selbst rein.",
       "renamed": "Das Meeting bekommt den Namen des Chats.",
       "get": "Code holen",
       "qr": "QR-Code zum Verbinden",
@@ -3398,7 +3407,9 @@
       "unknownPlace": "Telegram-Chat",
       "host": "Das bin ich — aus Telegram als Host beitreten",
       "hostTitle": "Bist du {{name}}?",
-      "hostText": "{{name}} tritt diesem Meeting aus Telegram als Host bei. Danach verlässt dieses Fenster das Meeting; zurück kommst du über die Favoriten.",
+      "hostText": "{{name}} tritt diesem Meeting aus Telegram als Host bei. Danach verlässt dieses Fenster das Meeting.",
+      "hostSaved": "Zurück kommst du über die Favoriten.",
+      "hostSave": "Um zurückzukommen, füge den Raum zu den Favoriten hinzu.",
       "hostConfirm": "Ja, das bin ich",
       "hostOn": "{{name}} tritt aus Telegram als Host bei",
       "hostOnHere": "Ausschalten kannst du das in Cord außerhalb von Telegram",
@@ -3406,9 +3417,66 @@
       "unbind": "Trennen",
       "unbindChat": "Meeting vom Chat „{{name}}“ trennen?",
       "unbindTopic": "Meeting vom Thema „{{name}}“ trennen?",
-      "unbindText": "Chat-Mitglieder treten nicht mehr aus Telegram bei. Das Meeting bleibt in Cord; Pässe von Gästen verfallen.",
+      "unbindText": "Chat-Mitglieder treten nicht mehr aus Telegram bei. Das Meeting bleibt in Cord.",
       "retry": "Erneut versuchen",
       "loading": "Wird geladen…"
+    },
+    "bind": {
+      "how": "So funktioniert es",
+      "howBody": "Du kannst ein Meeting verbinden, das es in Cord schon gibt. Wer es erstellt hat, holt sich einen Code: „Integrationen“ → „Telegram“ → „Code holen“ – und du gibst ihn hier ein oder scannst den QR-Code. Chat-Mitglieder treten dann über diese Schaltfläche bei, und das Meeting bekommt den Namen des Chats.",
+      "back": "Zurück",
+      "redeem": {
+        "title": "Bestehendes Meeting verbinden",
+        "body": "Den Code holt sich, wer das Meeting in Cord erstellt hat: „Integrationen“ → „Telegram“ → „Code holen“.",
+        "scan": "QR-Code scannen",
+        "scanText": "Richte die Kamera auf den QR-Code in Cord",
+        "label": "Code aus Cord",
+        "submit": "Verbinden"
+      },
+      "taken": {
+        "titleChat": "Der Chat hat schon ein Meeting",
+        "titleTopic": "Das Thema hat schon ein Meeting",
+        "body": "Es wurde gerade erstellt oder verbunden. Tritt ihm bei.",
+        "open": "Meeting öffnen"
+      },
+      "pick": {
+        "title": "Wohin soll das Meeting „{{title}}“ verbunden werden?",
+        "body": "Wähle einen Chat, in dem du Admin bist. Cord wird dort Admin, und das Meeting wird zum Meeting des Chats.",
+        "choose": "Chat wählen",
+        "waiting": "Warten auf den Chat…",
+        "waitingBody": "Cord erscheint in wenigen Sekunden im gewählten Chat.",
+        "topics": "Der Chat hat Themen: Wähle ein Thema oder den ganzen Chat.",
+        "hint": "Öffne den Chat und tippe dort auf „Open Cord“",
+        "hintBody": "Dann „{{bind}}“ und den QR-Code aus Cord.",
+        "missed": "Cord hat den Chat nicht gesehen",
+        "missedBody": "Wähle ihn noch einmal: Cord muss dort Admin werden."
+      },
+      "topics": {
+        "loading": "Themen werden geladen…",
+        "whole": "Ganzer Chat",
+        "has": "Hat ein Meeting",
+        "create": "Erstellen",
+        "createIn": "Meeting erstellen: {{name}}",
+        "new": "Neues Thema",
+        "newMeeting": "Neues Thema mit Meeting",
+        "name": "Name des Themas",
+        "createBind": "Erstellen und verbinden",
+        "createMeeting": "Thema und Meeting erstellen"
+      }
+    },
+    "sheet": {
+      "title": "Meeting des Chats",
+      "topics": "Themen",
+      "restore": "Schaltfläche wieder in den Chat setzen",
+      "restored": "Schaltfläche wieder da",
+      "lost": "Die Schaltfläche wurde aus dem Chat gelöscht",
+      "noPin": "Cord kann die Schaltfläche nicht anheften: Mach Cord zum Admin des Chats",
+      "replace": "Meeting wechseln",
+      "replaceChat": "Meeting des Chats „{{name}}“ wechseln?",
+      "replaceTopic": "Meeting des Themas „{{name}}“ wechseln?",
+      "replaceText": "Dieses Meeting bleibt in Cord, aber Chat-Mitglieder treten ihm nicht mehr aus Telegram bei. Danach erstellst du ein neues oder verbindest ein anderes.",
+      "createdBy": "Erstellt von {{name}}, {{date}}",
+      "createdAt": "Erstellt am {{date}}"
     }
   },
   "maintenance": {

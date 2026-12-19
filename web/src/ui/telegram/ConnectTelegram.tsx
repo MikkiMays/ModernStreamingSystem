@@ -9,23 +9,25 @@ import {
   Pencil,
   RotateCw,
   Send,
+  Star,
   Unlink,
   UserCheck,
   UserX,
 } from 'lucide-react';
 import { ApiError } from '../../api/client';
+import type { Admission } from '../../api/types';
 import { failureText } from '../../core/failure';
 import {
   retryAfter,
-  type TelegramBinder,
   type TelegramLinkApi,
   type TelegramLinkCode,
   type TelegramLinkStatus,
 } from '../../core/telegram-link';
-import { locale, type Translate } from '../../i18n';
+import { boundLine } from '../../telegram/bind/bound';
 import { PlaceSign, placeTitle } from '../../telegram/Place';
 import { paint } from '../brands';
 import { Button, Dialog } from '../kit';
+import { useFavoriteMembership, useFavorites } from '../useFavorites';
 import './connect-telegram.css';
 
 /**
@@ -36,11 +38,13 @@ import './connect-telegram.css';
  *   станет названием беседы (решение владельца — предупредить до привязки). Код служба выдаёт только по «Получить код»;
  * - **код** — QR (ссылка Mini App с длинным кодом) и короткий код, «Скопировать», обратный отсчёт по часам встречи,
  *   «Обновить код», шаги и «Добавить Cord в беседу» (`startgroup`). Пока код жив, панель раз в `interval` секунд
- *   спрашивает службу, не привязали ли (только пока страница на экране); `429` — молча ждёт `Retry-After`; `403` —
- *   права больше нет (окно сменили «Это я», Ruling 38) — панель закрывается без ошибки. Закрыли панель с живым
- *   кодом — код отменён;
- * - **привязано** — знак и имя места, кто и когда привязал; «Это я» (вторым шагом, с именем привязавшего) или «Больше
- *   не входить организатором из Telegram»; «Отвязать» — вторым шагом, с названием беседы или темы.
+ *   спрашивает службу, не привязали ли (только пока страница на экране); `429` — молча ждёт `Retry-After` (и при
+ *   открытии панели — без «Повторить»); `403` — права больше нет (окно сменили «Это я», Ruling 38) — панель
+ *   закрывается без ошибки. Закрыли панель с живым кодом (или код пришёл, когда её уже закрывали) — код отменён, но
+ *   адресно: только если живой код встречи у службы — этот (другое окно могло выдать свой);
+ * - **привязано** — знак и имя места, кто и когда привязал (без рода: «Привязано: Иван…»); «Это я» (вторым шагом, с
+ *   именем привязавшего; вернуться сюда из избранного — только если встреча в избранном, иначе — сохранить её туда)
+ *   или «Больше не входить организатором из Telegram»; «Отвязать» — вторым шагом, с названием беседы или темы.
  *
  * «Больше не входить организатором из Telegram» внутри Telegram не предлагается (Ruling 7): сеанс Mini App и есть вход
  * организатором из Telegram — снятие закрыло бы само это окно, а вернуться организатор смог бы только из избранного в
@@ -54,6 +58,11 @@ export interface ConnectTelegramProps {
   bound: boolean;
   /** Панель открыта в Mini App (встреча, вошедшая из Telegram). */
   telegramSession?: boolean;
+  /**
+   * Встреча этого окна — для избранного в вопросе «Это я»: после «Это я» окно выйдет из встречи, и вернуться сюда
+   * можно только из избранного. Нет (Mini App: избранного там нет) — про избранное вопрос молчит.
+   */
+  room?: Pick<Admission, 'roomId' | 'credential'>;
   /** Часы встречи (мс эпохи): срок кода — по часам службы, а не устройства. */
   now?: () => number;
   /** Права больше нет — панель закрывается. */
@@ -72,11 +81,11 @@ type Busy = 'issue' | 'host' | 'unhost' | 'unbind';
 const expiry = (code: { expiresAt: string }) => Date.parse(code.expiresAt);
 
 /**
- * Живой код встречи — этот же: срок в ответе выдачи и в учёте службы — одно значение, но может прийти с разной
- * точностью (доли секунды). Другой срок — код сменили в другом окне, и этот уже отменён.
+ * Живой код встречи — этот же: срок в ответе выдачи и в учёте службы — одно значение из базы (микросекунды; в мс —
+ * одинаково). Другой срок, хоть на долю секунды, — код сменили в другом окне, и этот уже отменён.
  */
 const sameCode = (live: TelegramLinkStatus['code'], mine: TelegramLinkCode) =>
-  !!live && Math.abs(expiry(live) - expiry(mine)) < 1000;
+  !!live && expiry(live) === expiry(mine);
 
 /** Отказ «нельзя»: не создатель, окно сменили, пропуск мёртв. */
 const forbidden = (error: unknown) => error instanceof ApiError && error.status === 403;
@@ -90,23 +99,51 @@ function countdown(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** «13 декабря» — и год, если не нынешний; пробелы внутри даты неразрывные: «13» не остаётся на строке без месяца. */
-function boundDate(t: Translate, at: string, now: number): string {
-  const date = new Date(at);
-  const year = date.getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' as const };
-  return new Intl.DateTimeFormat(locale(t), { day: 'numeric', month: 'long', ...year })
-    .format(date)
-    .replace(/ /g, '\u00a0');
+/**
+ * Вопрос «Это я»: после такого входа это окно выйдет из встречи — вернуться сюда можно из избранного. Встреча в
+ * избранном — так и сказано; нет — сохранить её туда тут же (звезда в шапке делает то же).
+ */
+function HostReturn({ room }: { room: Pick<Admission, 'roomId' | 'credential'> }) {
+  const { t } = useTranslation();
+  const favorites = useFavorites();
+  const membership = useFavoriteMembership();
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState('');
+  const saved = !!favorites.data?.some((favorite) => favorite.roomId === room.roomId);
+  if (saved) return <p className="connect-telegram__return">{t(($) => $.telegram.connect.hostSaved)}</p>;
+  return (
+    <div className="connect-telegram__return">
+      <p>{t(($) => $.telegram.connect.hostSave)}</p>
+      <Button
+        variant="secondary"
+        size="sm"
+        icon={<Star />}
+        loading={saving}
+        onClick={() => {
+          setSaving(true);
+          setFailed('');
+          membership
+            .save(room)
+            .catch((problem: unknown) => setFailed(failureText(problem, 'telegram')))
+            .finally(() => setSaving(false));
+        }}
+      >
+        {t(($) => $.meeting.header.save)}
+      </Button>
+      {failed && (
+        <p className="services-error" role="alert">
+          {failed}
+        </p>
+      )}
+    </div>
+  );
 }
-
-/** «Иван (@ivan)» — как человек подписан в Telegram. */
-const who = (binder: TelegramBinder) =>
-  binder.username ? `${binder.name} (@${binder.username})` : binder.name;
 
 export function ConnectTelegram({
   api,
   bound,
   telegramSession = false,
+  room,
   now = Date.now,
   onGone,
 }: ConnectTelegramProps) {
@@ -127,12 +164,27 @@ export function ConnectTelegram({
 
   const code = view.kind === 'code' ? view.code : null;
   const expired = view.kind === 'code' && (!!view.dead || expiry(view.code) <= at);
-  // Жив ли выданный здесь код — уйти с панели значит отменить его у службы.
-  const live = useRef(false);
-  live.current = !!code && !expired;
+  // Живой код, выданный здесь, — уйти с панели значит отменить его у службы.
+  const live = useRef<TelegramLinkCode | null>(null);
+  live.current = code && !expired ? code : null;
+  // Панель на экране: ответы, пришедшие после ухода, ничего не меняют, а выданный тогда код отменяется.
+  const mounted = useRef(true);
+  // Ожидание `Retry-After` при открытии панели — гаснет вместе с ней.
+  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  /**
+   * Отменить свой код — адресно: служба отменяет живой код встречи, а им мог стать код другого окна. Отмена — только
+   * если живой код у службы — этот же ({@link sameCode}). Сбой — тихо: код и так истечёт через 10 минут.
+   */
+  const cancelMine = (mine: TelegramLinkCode) =>
+    void api
+      .status()
+      .then((status) => (sameCode(status.code, mine) ? api.cancel() : undefined))
+      .catch(() => {});
 
   /** Состояние у службы. Свой живой код и «Отвязано» не сбрасываются: опрос и строка о них — свои. */
   const load = async () => {
+    clearTimeout(retry.current);
     try {
       const status = await api.status();
       if (status.bound) {
@@ -145,8 +197,15 @@ export function ConnectTelegram({
       }
       setView((was) => (was.kind === 'code' || was.kind === 'consent' ? was : { kind: 'consent' }));
     } catch (problem) {
+      if (!mounted.current) return;
       if (forbidden(problem)) {
         gone.current();
+        return;
+      }
+      // `429` (две вкладки, общий адрес) — не ошибка человека: тихо выждать, сколько сказала служба, и спросить снова.
+      const wait = retryAfter(problem);
+      if (wait !== null) {
+        retry.current = setTimeout(() => void load(), wait * 1000);
         return;
       }
       const message = failureText(problem, 'telegram');
@@ -160,12 +219,14 @@ export function ConnectTelegram({
   }, [api, bound]);
 
   // Ушли с живым кодом (назад к витрине, закрыли панель, кончилась встреча) — код больше не нужен.
-  useEffect(
-    () => () => {
-      if (live.current) void api.cancel().catch(() => {});
-    },
-    [api],
-  );
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(retry.current);
+      if (live.current) cancelMine(live.current);
+    };
+  }, [api]);
 
   // Обратный отсчёт — раз в секунду, пока код жив.
   useEffect(() => {
@@ -253,6 +314,11 @@ export function ConnectTelegram({
     run('issue', async () => {
       try {
         const next = await api.issue();
+        // Панель закрыли, пока код выдавался: он никому не нужен — отменить его (адресно).
+        if (!mounted.current) {
+          cancelMine(next);
+          return;
+        }
         setAt(clock.current());
         setCopied(false);
         setView({ kind: 'code', code: next });
@@ -425,7 +491,6 @@ export function ConnectTelegram({
     const { place, bound: binding, host: hosting } = view.status;
     const by = binding?.by ?? null;
     const named = place ? placeTitle(t, place) : null;
-    const date = binding ? boundDate(t, binding.at, clock.current()) : '';
     body = (
       <>
         {view.fresh && (
@@ -446,11 +511,7 @@ export function ConnectTelegram({
             <b>{named?.name ?? t(($) => $.telegram.connect.unknownPlace)}</b>
             {named?.chat && <small>{named.chat}</small>}
             {binding && (
-              <small className="connect-telegram__by">
-                {by
-                  ? t(($) => $.telegram.connect.boundBy, { name: who(by), date })
-                  : t(($) => $.telegram.connect.boundAt, { date })}
-              </small>
+              <small className="connect-telegram__by">{boundLine(t, binding, clock.current())}</small>
             )}
           </span>
         </div>
@@ -498,7 +559,10 @@ export function ConnectTelegram({
                 </Button>
               </>
             }
-          />
+          >
+            {/* Избранное — только в Cord вне Telegram: в Mini App его нет (профиля устройства нет). */}
+            {room && !telegramSession && confirm === 'host' ? <HostReturn room={room} /> : null}
+          </Dialog>
         )}
         {place && named && (
           <Dialog

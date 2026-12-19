@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, MonitorUp, MonitorX, Pencil, Settings2, Star } from 'lucide-react';
+import { Link, MessagesSquare, MonitorUp, MonitorX, Pencil, Settings2, Star } from 'lucide-react';
 import type { Meeting } from '../core/meeting';
+import { allowed } from '../core/permissions';
 import type { MediaState } from '../media/session';
 import type { Participant } from '../api/types';
 import { formatCode } from '../core/invitation';
@@ -97,6 +98,16 @@ export function MeetingHeader({
     та же и ведёт туда же — в настройки встречи (вход, интеграции), — но со значком настроек.
   */
   const titleLocked = snapshot.titleLocked === true || meeting.telegram;
+  /*
+    Лист «Встреча беседы» (шаг 4б): у встречи, открытой местом беседы, — админу беседы и создателю встречи
+    (`telegram.link`): кто и когда привязал, темы, «Вернуть кнопку», «Сменить встречу», «Отвязать». Рядовому участнику
+    беседы делать там нечего.
+  */
+  const place = meeting.context?.place;
+  const sheet =
+    !!place &&
+    !ended &&
+    (place.role === 'admin' || allowed(snapshot, meeting.admission.participantId, 'telegram.link'));
 
   return (
     <header className="meeting-header">
@@ -183,6 +194,11 @@ export function MeetingHeader({
           </div>
         )}
         {starred && <FavoriteStar meeting={meeting} waiting={!self || self.status === 'WAITING'} />}
+        {sheet && (
+          <IconButton label={t(($) => $.telegram.sheet.title)} onClick={() => place.open()}>
+            <MessagesSquare size={20} />
+          </IconButton>
+        )}
         {shared && (
           <IconButton label={t(($) => $.meeting.header.inviteAll)} onClick={onInvite}>
             <Link size={20} />

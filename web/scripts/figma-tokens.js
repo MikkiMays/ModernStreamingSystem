@@ -141,6 +141,7 @@ const N = [
     ['regular', 400],
     ['medium', 500],
     ['semibold', 600],
+    ['bold', 700],
   ].map(([k, v]) => [`font-weight/${k}`, `--weight-${k}`, ['FONT_WEIGHT'], v]),
   ['tile/ring-width', '--tile-ring-width', ['STROKE_FLOAT'], 3],
   ['tile/radius', '--tile-radius', ['CORNER_RADIUS'], 16],

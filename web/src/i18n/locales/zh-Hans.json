@@ -2935,7 +2935,8 @@
       "telegram": {
         "hint": "从你的 Telegram 群聊发起会议和音乐",
         "connect": "将会议关联到群聊",
-        "bound": "会议已关联到群聊"
+        "bound": "会议已关联到群聊",
+        "boundNote": "会议已关联到 Telegram 群聊"
       },
       "any-game": {
         "name": "任意游戏",
@@ -3257,6 +3258,14 @@
         "title": "Telegram 中的 Cord 没有响应",
         "body": "请一分钟后重试；如果仍不行，请稍后再来。"
       },
+      "TG_CODE_INVALID": {
+        "title": "代码无效",
+        "body": "请检查代码，或在 Cord 中获取新代码。"
+      },
+      "TG_CODE_EXPIRED": {
+        "title": "代码已过期",
+        "body": "请在 Cord 中获取新代码。"
+      },
       "failed": "无法加入会议"
     },
     "actions": {
@@ -3340,7 +3349,7 @@
     },
     "connect": {
       "consentTitle": "此会议将成为群聊的会议",
-      "consentBody": "代码将不再让陌生人进入；群聊成员可自行加入，访客使用通行证。",
+      "consentBody": "代码将不再让陌生人进入；群聊成员可自行加入。",
       "renamed": "会议名称将改为群聊名称。",
       "get": "获取代码",
       "qr": "关联二维码",
@@ -3363,7 +3372,9 @@
       "unknownPlace": "Telegram 群聊",
       "host": "这是我——从 Telegram 以主持人身份加入",
       "hostTitle": "{{name}} 是你吗？",
-      "hostText": "{{name}} 将从 Telegram 以主持人身份加入此会议。之后此窗口将退出会议；你可以从收藏返回这里。",
+      "hostText": "{{name}} 将从 Telegram 以主持人身份加入此会议。之后此窗口将退出会议。",
+      "hostSaved": "你可以从收藏返回这里。",
+      "hostSave": "要返回这里，请将房间加入收藏。",
       "hostConfirm": "是的，是我",
       "hostOn": "{{name}} 从 Telegram 以主持人身份加入",
       "hostOnHere": "可以在 Telegram 之外的 Cord 中关闭此功能",
@@ -3371,9 +3382,66 @@
       "unbind": "解除关联",
       "unbindChat": "要将会议与群聊“{{name}}”解除关联吗？",
       "unbindTopic": "要将会议与话题“{{name}}”解除关联吗？",
-      "unbindText": "群聊成员将无法再从 Telegram 加入。会议仍保留在 Cord 中；访客通行证将失效。",
+      "unbindText": "群聊成员将无法再从 Telegram 加入。会议仍保留在 Cord 中。",
       "retry": "重试",
       "loading": "正在加载…"
+    },
+    "bind": {
+      "how": "如何使用",
+      "howBody": "可以关联 Cord 中已有的会议。会议创建者在“集成” → “Telegram” → “获取代码”中拿到代码，你在这里输入或扫描二维码。群聊成员将通过此按钮加入，会议名称会变成群聊名称。",
+      "back": "返回",
+      "redeem": {
+        "title": "关联现有会议",
+        "body": "代码由会议创建者在 Cord 中获取：“集成” → “Telegram” → “获取代码”。",
+        "scan": "扫描二维码",
+        "scanText": "将摄像头对准 Cord 中的二维码",
+        "label": "Cord 中的代码",
+        "submit": "关联"
+      },
+      "taken": {
+        "titleChat": "该群聊已有会议",
+        "titleTopic": "该话题已有会议",
+        "body": "会议刚刚被创建或关联。直接加入吧。",
+        "open": "打开会议"
+      },
+      "pick": {
+        "title": "要将会议“{{title}}”关联到哪里？",
+        "body": "选择一个你担任管理员的群聊。Cord 会成为该群聊的管理员，会议将成为群聊会议。",
+        "choose": "选择群聊",
+        "waiting": "正在等待群聊…",
+        "waitingBody": "几秒钟后 Cord 会出现在所选群聊中。",
+        "topics": "该群聊有话题：选择一个话题或整个群聊。",
+        "hint": "打开群聊并点击其中的“Open Cord”",
+        "hintBody": "然后点击“{{bind}}”并扫描 Cord 中的二维码。",
+        "missed": "Cord 没有看到该群聊",
+        "missedBody": "请重新选择：Cord 需要成为该群聊的管理员。"
+      },
+      "topics": {
+        "loading": "正在加载话题…",
+        "whole": "整个群聊",
+        "has": "已有会议",
+        "create": "创建",
+        "createIn": "创建会议：{{name}}",
+        "new": "新话题",
+        "newMeeting": "新话题并创建会议",
+        "name": "话题名称",
+        "createBind": "创建并关联",
+        "createMeeting": "创建话题和会议"
+      }
+    },
+    "sheet": {
+      "title": "群聊会议",
+      "topics": "话题",
+      "restore": "将按钮放回群聊",
+      "restored": "按钮已放回",
+      "lost": "群聊中的按钮已被删除",
+      "noPin": "Cord 无法置顶按钮：请将其设为群聊管理员",
+      "replace": "更换会议",
+      "replaceChat": "要更换群聊“{{name}}”的会议吗？",
+      "replaceTopic": "要更换话题“{{name}}”的会议吗？",
+      "replaceText": "此会议仍保留在 Cord 中，但群聊成员将无法再从 Telegram 加入。接下来可以创建新会议或关联其他会议。",
+      "createdBy": "由 {{name}} 创建，{{date}}",
+      "createdAt": "创建于 {{date}}"
     }
   },
   "maintenance": {

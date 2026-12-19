@@ -187,6 +187,15 @@
 .service-group--soon b {
   color: var(--text-secondary);
 }
+/* То, что уже есть, но не нажимается (Telegram привязанной встречи): плашка цвета интеграции, имя — как у готовых. */
+.service-group--fact .service-group__icon {
+  background: var(--platform, var(--accent-fill));
+  box-shadow: var(--brand-plate-edge);
+  color: var(--platform-ink, var(--on-accent));
+}
+.service-group--fact b {
+  color: var(--text);
+}
 
 /* ---------- выбор площадки: кинозал и музыка (T59) ---------- */
 .platform-picker {

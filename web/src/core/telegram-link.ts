@@ -16,7 +16,7 @@ import { within } from './cinema/reach';
  * отвечает `null`, остальное — отказ `TG_OFF` («Cord в Telegram сейчас недоступен»). 404 с кодом — не «службы нет»:
  * ядро не знает встречи, код не подошёл.
  *
- * Тот же клиент берёт Mini App (задача 7: лист «Встреча беседы» создателю, который не админ беседы).
+ * Тот же клиент берёт Mini App (задача 7: лист «Встреча беседы» создателю, который не админ беседы, — П-Ruling 5).
  */
 export interface TelegramCatalog {
   /** Имя бота, когда он назвался; `null` — ещё нет. */
@@ -89,6 +89,19 @@ function unavailable(): ApiError {
   );
 }
 
+/**
+ * Есть ли Cord в Telegram и как зовут бота — без пропуска и без сессии (служба кэширует ответ на минуту); `null` —
+ * службы нет. Спрашивают панель Cord и хаб Mini App («Добавить Cord в беседу», шаг 4б, П-Ruling 28).
+ */
+export async function telegramCatalog(): Promise<TelegramCatalog | null> {
+  try {
+    return await request<TelegramCatalog>('/telegram/catalog', { signal: AbortSignal.timeout(WAIT_MS) });
+  } catch (error) {
+    if (serviceAbsent(error)) return null;
+    throw error;
+  }
+}
+
 export class TelegramLinkApi {
   private readonly room: string;
 
@@ -99,14 +112,9 @@ export class TelegramLinkApi {
     this.room = `/telegram/rooms/${encodeURIComponent(roomId)}`;
   }
 
-  /** Есть ли Cord в Telegram (без пропуска комнаты; служба кэширует ответ на минуту); `null` — службы нет. */
-  async catalog(): Promise<TelegramCatalog | null> {
-    try {
-      return await request<TelegramCatalog>('/telegram/catalog', { signal: AbortSignal.timeout(WAIT_MS) });
-    } catch (error) {
-      if (serviceAbsent(error)) return null;
-      throw error;
-    }
+  /** Есть ли Cord в Telegram (без пропуска комнаты): {@link telegramCatalog}. */
+  catalog(): Promise<TelegramCatalog | null> {
+    return telegramCatalog();
   }
 
   /** Состояние привязки; `signal` — оборвать опрос, когда панель закрыли. */

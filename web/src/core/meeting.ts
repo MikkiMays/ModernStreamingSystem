@@ -40,6 +40,7 @@ import { markJoinConnected, noteFeature, noteLeave } from './insight';
 import { IntegrationViews, activeIntegrations } from './insight-views';
 import { MusicFeed } from './music-feed';
 import { MusicApi } from './services';
+import type { TelegramRole } from '../telegram/api';
 
 /** Участник на связи (или входит, или переподключается) — для ядра он во встрече. */
 const LIVE: readonly string[] = ['JOINING', 'CONNECTED', 'RECOVERING'];
@@ -64,6 +65,15 @@ export interface TelegramMeeting {
    * `RoomApi.rejoin` с профилем. `leave` — встреча, из которой ядро выведет («Выйти оттуда и войти сюда»).
    */
   rejoin: (leave?: string) => Promise<Admission>;
+  /**
+   * Шаг 4б: место беседы, через которое вошли, — для листа «Встреча беседы» в шапке. `role` — роль человека в беседе
+   * (админу лист даёт привязку, темы и отвязку; создателю встречи, не админу, — только кто привязал и «Отвязать»),
+   * `open` — открыть лист (его рисует Mini App поверх встречи). Нет — встреча открыта не местом беседы.
+   *
+   * Контекст встреча хранит целиком ({@link Meeting.context}, П-Ruling 6): шапка и список людей читают его оттуда, а
+   * булево {@link Meeting.telegram} остаётся для прежних проверок.
+   */
+  place?: { role: TelegramRole; open(): void };
 }
 
 export class Meeting {

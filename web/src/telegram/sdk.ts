@@ -4,7 +4,12 @@ import {
   hapticFeedback,
   init,
   miniApp,
+  off,
+  on,
   openLink,
+  openTelegramLink,
+  postEvent,
+  qrScanner,
   retrieveLaunchParams,
   retrieveRawInitData,
   swipeBehavior,
@@ -49,11 +54,62 @@ export interface TelegramShell {
   confirmClosing(on: boolean): void;
   /** Ссылка во внешний браузер; только в ответ на действие человека. */
   openExternal(url: string): void;
+  /**
+   * Ссылка `t.me` — внутри Telegram (`openTelegramLink`; Mini App при этом закрывается, шаг 4б, Ruling 16): так
+   * открываются бот с `startgroup` и беседы. Без моста — новая вкладка.
+   */
+  openTelegram(url: string): void;
+  /**
+   * Сканер QR Telegram (шаг 4б) — только на телефоне ({@link isPhone}); на Desktop и в Web его нет — `null` сразу.
+   * `text` — подпись в сканере (до 64 знаков); `accept` — чей QR забрать: чужой сканер пропускает и ждёт дальше.
+   * Забрал — текст QR и сканер закрыт; закрыли без кода или клиент не умеет — `null`.
+   */
+  scanQr(text: string, accept?: (qr: string) => boolean): Promise<string | null>;
+  /**
+   * Выбор беседы Telegram (`request_chat`, Mini Apps 9.6) по кнопке, которую бот подготовил
+   * (`savePreparedKeyboardButton`): `true` — беседу выбрали, и Telegram отдал её боту; закрыли выбор, моста нет или
+   * клиент старше — `false`.
+   */
+  requestChat(buttonId: string): Promise<boolean>;
   close(): void;
 }
 
-/** Телефоны — сразу на весь экран; Desktop и Web отвечают `UNSUPPORTED` и остаются в окне. */
-const FULLSCREEN = new Set(['ios', 'android', 'android_x']);
+/**
+ * Телефоны: на весь экран сразу (Desktop и Web отвечают `UNSUPPORTED` и остаются в окне) и сканер QR — только у
+ * них.
+ */
+const PHONES = new Set(['ios', 'android', 'android_x']);
+
+/** Платформа Telegram — телефон: у него есть сканер QR и полный экран. */
+export const isPhone = (platform: string) => PHONES.has(platform);
+
+/** Выбор беседы (`web_app_request_chat`) — с Mini Apps 9.6 (`telegram-web-app.js`: `requestChat`). */
+const REQUEST_CHAT_SINCE = [9, 6];
+/**
+ * Сколько ждать ответа клиента на выбор беседы. Клиент, который назвался 9.6, но выбора не показал, иначе оставил бы
+ * человека на «Ждём беседу…» навсегда; две минуты — тот же срок, что веб ждёт беседу от бота.
+ */
+const REQUEST_CHAT_WAIT_MS = 120_000;
+
+/** Версия Mini Apps клиента (`tgWebAppVersion`, «9.1») — не ниже `since`. */
+function versionAtLeast(version: string, since: number[]): boolean {
+  const have = version.split('.').map((part) => Number.parseInt(part, 10) || 0);
+  for (let index = 0; index < since.length; index += 1) {
+    const mine = have[index] ?? 0;
+    if (mine !== since[index]) return mine > since[index]!;
+  }
+  return true;
+}
+
+/*
+  Выбор беседы — сообщением моста напрямую: в `@tma.js/sdk` 3.3.0 метода `requestChat` нет (П-Ruling 17), а
+  `postEvent` и `on` SDK шлют и слушают и незнакомые ему имена (`telegram-web-app.js`: `web_app_request_chat` с
+  `{req_id}`, ответы `requested_chat_sent` и `requested_chat_failed`). Подписи SDK знают только свои имена — отсюда
+  приведения.
+*/
+const postRaw = postEvent as unknown as (method: string, params: object) => void;
+const onRaw = on as unknown as (event: string, handler: () => void) => () => void;
+const offRaw = off as unknown as (event: string, handler: () => void) => void;
 
 function attempt(job: () => unknown) {
   try {
@@ -103,11 +159,13 @@ export function startTelegram(): TelegramShell | null {
   if (!launchedInTelegram() || !telegramBridge()) return null;
   let platform = 'unknown';
   let language: string | null = null;
+  let version = '0';
   try {
     init();
     const params = retrieveLaunchParams();
     platform = params.tgWebAppPlatform;
     language = params.tgWebAppData?.user?.language_code || null;
+    version = String(params.tgWebAppVersion ?? '0');
   } catch {
     return null;
   }
@@ -159,7 +217,7 @@ export function startTelegram(): TelegramShell | null {
         document.documentElement.dataset.telegramFullscreen = String(full);
       }),
     );
-    if (FULLSCREEN.has(platform) && !viewport.isFullscreen())
+    if (isPhone(platform) && !viewport.isFullscreen())
       attempt(() => viewport.requestFullscreen.ifAvailable());
   })();
 
@@ -199,6 +257,43 @@ export function startTelegram(): TelegramShell | null {
       } catch {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
+    },
+    openTelegram(url) {
+      try {
+        openTelegramLink(url);
+      } catch {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    },
+    async scanQr(text, accept = () => true) {
+      if (!isPhone(platform)) return null;
+      try {
+        if (!qrScanner.capture.isAvailable()) return null;
+        return (await qrScanner.capture({ text, capture: accept })) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    requestChat(buttonId) {
+      if (!telegramBridge() || !versionAtLeast(version, REQUEST_CHAT_SINCE)) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        const sent = () => finish(true);
+        const failed = () => finish(false);
+        const timer = setTimeout(failed, REQUEST_CHAT_WAIT_MS);
+        function finish(shared: boolean) {
+          clearTimeout(timer);
+          offRaw('requested_chat_sent', sent);
+          offRaw('requested_chat_failed', failed);
+          resolve(shared);
+        }
+        onRaw('requested_chat_sent', sent);
+        onRaw('requested_chat_failed', failed);
+        try {
+          postRaw('web_app_request_chat', { req_id: buttonId });
+        } catch {
+          finish(false);
+        }
+      });
     },
     close() {
       attempt(() => miniApp.close.ifAvailable());

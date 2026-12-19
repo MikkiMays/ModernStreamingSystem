@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MessagesSquare } from 'lucide-react';
+import { MessagesSquare, UserPlus } from 'lucide-react';
 import { Button } from '../../ui/kit';
 import type { HubLive, HubPlace, TelegramHub } from '../api';
 import { PlaceSign, placeTitle } from '../Place';
@@ -15,10 +15,20 @@ const ROW_FACES = 3;
  *
  * «Сейчас идут» — столбцом, а не каруселью (все видны сразу, без жеста вбок рядом с жестом «назад» iOS): самая людная
  * встреча — карточкой с лицами сидящих в кольце «идёт» и кнопкой «Войти», остальные — строками под ней. «Мои беседы» —
- * места, где человек открывал Cord, свежие сверху. Ни того, ни другого — как сюда попасть. Нажатие — `onOpenPlace`
- * с номером места; номеров людей и встреч в ответе хаба нет вовсе.
+ * места, где человек открывал Cord, свежие сверху. Ни того, ни другого — как сюда попасть и (шаг 4б) «Добавить Cord в
+ * беседу» (`onAddCord`: бот назвался — каталог службы ответил его именем). Нажатие — `onOpenPlace` с номером места;
+ * номеров людей и встреч в ответе хаба нет вовсе.
  */
-export function Home({ hub, onOpenPlace }: { hub: TelegramHub; onOpenPlace: (place: string) => void }) {
+export function Home({
+  hub,
+  onOpenPlace,
+  onAddCord,
+}: {
+  hub: TelegramHub;
+  onOpenPlace: (place: string) => void;
+  /** Добавить бота в беседу (`startgroup`); нет — каталог службы не ответил, и кнопки нет. */
+  onAddCord?: () => void;
+}) {
   const { t } = useTranslation();
   const places = new Map(hub.places.map((place) => [place.id, place]));
   // Служба шлёт идущие по убыванию числа; карточка — самая людная и без этого (сортировка устойчива).
@@ -35,7 +45,13 @@ export function Home({ hub, onOpenPlace }: { hub: TelegramHub; onOpenPlace: (pla
         icon={MessagesSquare}
         title={t(($) => $.telegram.hub.places.empty.title)}
         body={t(($) => $.telegram.hub.places.empty.body)}
-      />
+      >
+        {onAddCord && (
+          <Button variant="primary" size="lg" icon={<UserPlus />} onClick={onAddCord}>
+            {t(($) => $.telegram.connect.addBot)}
+          </Button>
+        )}
+      </Empty>
     );
   return (
     <div className="tg-hub__sections">

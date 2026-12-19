@@ -1,0 +1,231 @@
+/*
+  Привязка существующей встречи и лист «Встреча беседы» в Mini App (шаг 4б). Облик — прежний Mini App: экраны
+  `Screen`, кнопки и листы набора, группы строк хаба (`hub.css`); новых цветов нет — только токены и тема Telegram
+  (`theme.ts`). Единственное, что здесь крупно, — сам код: поле читается, как код в Cord (`connect-telegram.css`),
+  28 px, две группы по четыре.
+*/
+
+/* Ввод кода — во всю ширину карточки экрана: подпись, поле, отказ словами, «Привязать». */
+.tg-bind-code {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  margin-top: var(--space-2);
+}
+.tg-screen__card .tg-bind-code__label {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+/* Код — как в Cord: 28 px, цифры одной ширины, разрядка 0,08 em; заглавными только рисуется. */
+.tg-bind-code__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--space-16);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-4);
+  /*
+    Поле — рамкой на фоне экрана, а не плашкой: рядом серые кнопки, и плашку на дневной iOS путали с кнопкой. Рамка —
+    из цвета текста темы Telegram: `--line-strong` Cord на белом фоне iOS почти не видна.
+  */
+  background: var(--bg);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text) 35%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 28px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  line-height: var(--leading-tight);
+  text-align: center;
+  text-transform: uppercase;
+  transition: box-shadow var(--motion-fast) var(--ease-standard);
+}
+.tg-bind-code__input::placeholder {
+  color: var(--text-disabled);
+}
+.tg-bind-code__input:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--accent),
+    var(--field-halo);
+}
+.tg-bind-code__input[aria-invalid] {
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger);
+}
+.tg-screen__card .tg-bind-code__error {
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+/* Тихая строка: загрузка, отказ под списком или кнопкой. */
+.tg-bind-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.tg-bind-note--error {
+  color: var(--danger);
+}
+
+/* «Темы» — группа строк хаба: значок темы, имя, справа — «Встреча есть», «Создать встречу» или стрелка. */
+.tg-topics {
+  display: grid;
+  gap: var(--space-3);
+  width: 100%;
+  text-align: left;
+}
+.tg-topics__list {
+  --lead: calc(var(--icon-xl) + var(--space-3));
+}
+.tg-topics__row:disabled {
+  cursor: default;
+}
+.tg-topics__row:disabled:active {
+  background: transparent;
+}
+.tg-topics__chevron {
+  flex: none;
+  color: var(--muted);
+}
+.tg-topic-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--icon-xl);
+  height: var(--icon-xl);
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.tg-topic-icon > img {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+  object-fit: contain;
+}
+/* Тема без эмодзи — кружок цвета её значка в Telegram, буква тёмная: к шести цветам тем контраст 7:1 и выше. */
+.tg-topic-icon--letter {
+  background: var(--topic, var(--accent-fill));
+  color: var(--topic-ink, var(--palette-ink-950));
+}
+.tg-topic-icon--general {
+  background: var(--surface-2);
+}
+.tg-topics__new {
+  display: grid;
+  gap: var(--space-2);
+}
+.tg-topics__label {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* Лист «Встреча беседы»: место, кто и когда, предупреждения и действия; группы — на втором слое листа. */
+.tg-sheet .tg-hub__group {
+  --sign-ring: var(--surface-2);
+  background: var(--surface-2);
+}
+.tg-sheet .ui-drawer__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.tg-sheet__place {
+  --sign-ring: var(--surface-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.tg-sheet__text {
+  display: grid;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.tg-sheet__text > b,
+.tg-sheet__text > small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tg-sheet__text > b {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+.tg-sheet__text > small {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+/* «Привязано: …» — переносится: имя с ником и дата на 320 px не помещаются в строку. */
+.tg-sheet__text > .tg-sheet__by {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tg-sheet__warn,
+.tg-sheet__done {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.tg-sheet__warn > svg {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--warning);
+}
+.tg-sheet__done > svg {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--success);
+}
+.tg-sheet__actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+/*
+  «Сменить встречу» и «Отвязать» — рядом, а на узком телефоне (320) — друг под другом; у создателя, не админа,
+  «Отвязать» одна — во всю ширину.
+*/
+.tg-sheet__pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.tg-sheet__pair > .ui-button {
+  flex: 1 1 auto;
+}
+.tg-sheet__back {
+  justify-self: start;
+}
+/* Второй шаг опасного — вопрос с названием беседы и подтверждение; выравнивание — влево, как весь лист. */
+.tg-sheet__ask {
+  display: grid;
+  gap: var(--space-3);
+}
+.tg-sheet__ask > h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+.tg-sheet__ask > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+}

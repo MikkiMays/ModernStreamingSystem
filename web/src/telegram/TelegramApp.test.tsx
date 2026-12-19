@@ -36,12 +36,36 @@ const refusal = (
   extra: Record<string, unknown> = {},
 ) => json({ code, detail, ...extra }, status);
 
-type Route = 'session' | 'place' | 'enter' | 'create' | 'hub' | 'me';
+type Route =
+  | 'session'
+  | 'place'
+  | 'enter'
+  | 'create'
+  | 'hub'
+  | 'me'
+  | 'redeem'
+  | 'sheet'
+  | 'unbind'
+  | 'door'
+  | 'topics'
+  | 'topic'
+  | 'choose'
+  | 'chosen';
+/** Адрес — или «метод адрес», когда у одного адреса разные ручки (лист, отвязка и создание — одна дверь места). */
 const ROUTES: Record<string, Route> = {
   '/api/v1/telegram/app/session': 'session',
   '/api/v1/telegram/app/place': 'place',
   '/api/v1/telegram/app/enter': 'enter',
   '/api/v1/telegram/app/places/current/meeting': 'create',
+  'GET /api/v1/telegram/app/places/current/meeting': 'sheet',
+  'DELETE /api/v1/telegram/app/places/current/meeting': 'unbind',
+  'DELETE /api/v1/telegram/app/places/current/meeting?replace=1': 'unbind',
+  '/api/v1/telegram/app/places/current/redeem': 'redeem',
+  '/api/v1/telegram/app/door': 'door',
+  'GET /api/v1/telegram/app/topics': 'topics',
+  'POST /api/v1/telegram/app/topics': 'topic',
+  '/api/v1/telegram/app/choose-chat': 'choose',
+  '/api/v1/telegram/app/chosen': 'chosen',
   '/api/v1/telegram/app/hub': 'hub',
   '/api/v1/telegram/app/me': 'me',
 };
@@ -52,18 +76,28 @@ const answers: Record<Route, (() => Response)[]> = {
   create: [],
   hub: [],
   me: [],
+  redeem: [],
+  sheet: [],
+  unbind: [],
+  door: [],
+  topics: [],
+  topic: [],
+  choose: [],
+  chosen: [],
 };
 /** Запросы к службе — по порядку; `everything` — все запросы страницы (и возможности сервера — их спрашивают работы). */
-const asked: { route: Route; method: string; headers: Record<string, string>; body: unknown }[] = [];
+const asked: { route: Route; method: string; url: string; headers: Record<string, string>; body: unknown }[] =
+  [];
 const everything: { url: string; headers: Record<string, string> }[] = [];
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const headers = (init?.headers ?? {}) as Record<string, string>;
   everything.push({ url: String(url), headers });
-  const route = ROUTES[String(url)];
+  const route = ROUTES[`${init?.method ?? 'GET'} ${String(url)}`] ?? ROUTES[String(url)];
   if (!route) return json({});
   asked.push({
     route,
     method: init?.method ?? 'GET',
+    url: String(url),
     headers,
     body: init?.body ? JSON.parse(String(init.body)) : undefined,
   });
@@ -77,7 +111,11 @@ const fake = vi.hoisted(() => ({
   meetings: [] as {
     admission: { roomId: string };
     choices: Record<string, unknown>;
-    context: { mode: string; rejoin: (leave?: string) => Promise<unknown> } | null;
+    context: {
+      mode: string;
+      rejoin: (leave?: string) => Promise<unknown>;
+      place?: { role: string; open: () => void };
+    } | null;
     disposed: boolean;
     left: number;
   }[],
@@ -101,6 +139,9 @@ vi.mock('../core/meeting', () => ({
     }
     get telegram() {
       return this.context?.mode === 'telegram';
+    }
+    serverNow() {
+      return Date.parse('2026-12-13T12:00:00Z');
     }
     dispose() {
       this.disposed = true;
@@ -183,6 +224,9 @@ function shell(): TelegramShell & {
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
     openExternal: (url) => calls.push('open:' + url),
+    openTelegram: (url) => calls.push('tg:' + url),
+    scanQr: async () => null,
+    requestChat: async () => false,
     close: () => calls.push('close'),
   };
 }
@@ -238,7 +282,7 @@ describe('Mini App: дверь беседы', () => {
     Шаг 4а (решение владельца 12.12): встреча беседы называется как беседа или тема, и в Cord её не переименовать.
     Создать её — одна кнопка: поля названия нет, и служба названия не ждёт (запрос — без `title`).
   */
-  it('админ без встречи: одна кнопка «Создать встречу», поля ввода нет; запрос создания — без title', async () => {
+  it('админ без встречи видит обе кнопки — «Создать встречу» и «Привязать существующую»; поля ввода нет; запрос создания — без title', async () => {
     reply('session', () => json(session({ role: 'admin', meeting: null })));
     reply('create', () => json(admission()));
     render(<TelegramApp shell={shell()} />);
@@ -250,7 +294,17 @@ describe('Mini App: дверь беседы', () => {
       ),
     ).toBeVisible();
     expect(screen.queryByRole('textbox')).toBeNull();
-    expect(screen.getAllByRole('button')).toHaveLength(1);
+    // Шаг 4б: рядом — «Привязать существующую» и «Как это работает» (пояснение раскрывается по нажатию).
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Создать встречу',
+      'Привязать существующую',
+      'Как это работает',
+    ]);
+    const how = screen.getByRole('button', { name: 'Как это работает' });
+    expect(how).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(how);
+    expect(how).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/^Привязать можно встречу, которая уже есть в Cord\./)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Создать встречу' }));
     await screen.findByText(`встреча ${ROOM}`);
     expect(routes()).toEqual(['session', 'create']);
@@ -740,6 +794,8 @@ describe('Mini App: отказы — экранами, не алертами', (
         'TG_ALREADY_BOUND',
         'TG_RATE_LIMIT',
         'TG_OFF',
+        'TG_CODE_INVALID',
+        'TG_CODE_EXPIRED',
       ]) {
         const { title, body } = catalog.telegram.refused[code] as { title: string; body: string };
         const where = `${file} ${code}`;
@@ -872,6 +928,323 @@ describe('Mini App: отказы — экранами, не алертами', (
   служба отдаёт со своего домена (`/api/v1/telegram/media/<ключ>`) или не отдаёт вовсе (`null`); не загрузилась —
   буква, как без картинки. Чужой адрес не рисуется (`avatarSource`).
 */
+/*
+  Шаг 4б, задача 7: привязать существующую встречу. Админ места без встречи — «Создать встречу» или «Привязать
+  существующую»: код из Cord руками (как введён) или QR сканером Telegram (на телефоне; длинный код из ссылки, `qr`).
+  Отказы кода — на экране ввода; у места уже есть встреча — «Открыть её». Во встрече беседы — лист «Встреча беседы»:
+  отвязка выводит на экран места, «Сменить встречу» — та же отвязка с `replace`, «Темы» — новая тема со встречей тремя
+  запросами. Запуск по длинному коду (камера телефона) — выбор беседы, тема, привязка способом `camera`.
+*/
+const LONG = 'kAAAAAAAAAAAAAAAAAAAAAA';
+const QR = `https://t.me/cord_online_bot?startapp=${LONG}&mode=fullscreen`;
+const TOPIC = 'pTTTTTTTTTTTTTTTTTTTTTT';
+const CHAT = 'pCCCCCCCCCCCCCCCCCCCCCC';
+const sheetAnswer = (extra: Record<string, unknown> = {}) => ({
+  roomId: ROOM,
+  title: 'Север',
+  method: 'code',
+  boundAt: '2026-12-13T11:00:00Z',
+  boundBy: { name: 'Иван', username: 'ivan' },
+  door: 'pinned',
+  canPin: true,
+  canTopics: true,
+  forum: true,
+  ...extra,
+});
+const bodies = (route: Route) =>
+  asked.filter((request) => request.route === route).map((request) => request.body);
+
+/** Админ без встречи — на экране кода. */
+async function toRedeem(tg = shell()) {
+  reply('session', () => json(session({ role: 'admin', meeting: null })));
+  render(<TelegramApp shell={tg} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Привязать существующую' }));
+  await screen.findByRole('heading', { name: 'Привязать существующую встречу' });
+  return tg;
+}
+
+/** Админ во встрече беседы с открытым листом «Встреча беседы». */
+async function openSheet(answer = sheetAnswer(), role = 'admin') {
+  reply('session', () => json(session({ role })));
+  reply('enter', () => json(admission()));
+  reply('sheet', () => json(answer));
+  render(<TelegramApp shell={shell()} />);
+  await screen.findByText(`встреча ${ROOM}`);
+  const place = fake.meetings[0]!.context!.place!;
+  expect(place.role).toBe(role);
+  act(() => place.open());
+  return screen.findByRole('dialog', { name: 'Встреча беседы' });
+}
+
+describe('Mini App: привязать существующую встречу (шаг 4б)', () => {
+  it('участник — прежний экран: «Встречи пока нет», привязки нет', async () => {
+    reply('session', () => json(session({ meeting: null })));
+    render(<TelegramApp shell={shell()} />);
+    expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Привязать существующую' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Как это работает' })).toBeNull();
+  });
+
+  it('короткий код в любом регистре уходит как введён; успех — сразу вход', async () => {
+    await toRedeem();
+    const field = screen.getByRole('textbox', { name: 'Код из Cord' });
+    const submit = screen.getByRole('button', { name: 'Привязать' });
+    expect(submit).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'k7m4qX9p' } });
+    expect(field).toHaveValue('k7m4-qX9p');
+    reply('redeem', () => json({ meeting: { roomId: ROOM, title: 'Север' } }));
+    reply('enter', () => json(admission()));
+    fireEvent.click(submit);
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(routes()).toEqual(['session', 'redeem', 'enter']);
+    expect(bodies('redeem')).toEqual([{ code: 'k7m4-qX9p' }]);
+    expect(asked[1]!.headers.Authorization).toBe('Session session-token');
+  });
+
+  it('длинный код берётся из QR-ссылки (сканер Telegram), способ — qr; чужой QR сканер пропускает', async () => {
+    const tg = shell();
+    let accept: (qr: string) => boolean = () => false;
+    tg.scanQr = vi.fn(async (_text: string, take?: (qr: string) => boolean) => {
+      accept = take!;
+      return QR;
+    });
+    await toRedeem(tg);
+    reply('redeem', () => json({ meeting: { roomId: ROOM, title: 'Север' } }));
+    reply('enter', () => json(admission()));
+    fireEvent.click(screen.getByRole('button', { name: 'Сканировать QR' }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(tg.scanQr).toHaveBeenCalledWith('Наведите камеру на QR-код в Cord', expect.any(Function));
+    expect(bodies('redeem')).toEqual([{ code: LONG, via: 'qr' }]);
+    expect(accept(QR)).toBe(true);
+    expect(accept('https://example.com/?startapp=чужой')).toBe(false);
+    expect(accept('просто текст')).toBe(false);
+  });
+
+  it('TG_CODE_INVALID остаётся на экране ввода с текстом; код в поле не пропадает', async () => {
+    const tg = await toRedeem();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Код из Cord' }), { target: { value: 'K7M4QX9P' } });
+    reply('redeem', () =>
+      refusal('TG_CODE_INVALID', 404, 'Код не подошёл. Проверьте его или получите новый в Cord'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Код не подошёл. Проверьте его или получите новый в Cord',
+    );
+    expect(screen.getByRole('heading', { name: 'Привязать существующую встречу' })).toBeVisible();
+    expect(screen.getByRole('textbox', { name: 'Код из Cord' })).toHaveValue('K7M4-QX9P');
+    expect(screen.getByRole('textbox', { name: 'Код из Cord' })).toHaveAttribute('aria-invalid', 'true');
+    expect(tg.calls).toContain('haptic:error');
+    expect(routes()).toEqual(['session', 'redeem']);
+  });
+
+  it('на ПК сканера нет — только поле кода; «Назад» — к выбору', async () => {
+    await toRedeem({ ...shell(), platform: 'tdesktop' });
+    expect(screen.queryByRole('button', { name: 'Сканировать QR' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Код из Cord' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Назад' }));
+    expect(await screen.findByRole('button', { name: 'Привязать существующую' })).toBeVisible();
+  });
+
+  it('«Назад» Telegram с экрана кода — к выбору «Создать» или «Привязать»', async () => {
+    const tg = await toRedeem();
+    tg.pressBack();
+    expect(await screen.findByRole('button', { name: 'Создать встречу' })).toBeVisible();
+  });
+
+  it('TG_ALREADY_BOUND (второй админ успел раньше) — «У темы уже есть встреча» и «Открыть её»', async () => {
+    await toRedeem();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Код из Cord' }), { target: { value: 'K7M4QX9P' } });
+    reply('redeem', () => refusal('TG_ALREADY_BOUND', 409, 'У этой беседы уже есть встреча'));
+    fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
+    expect(await screen.findByRole('heading', { name: 'У темы уже есть встреча' })).toBeVisible();
+    reply('enter', () => json(admission()));
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть её' }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(routes()).toEqual(['session', 'redeem', 'enter']);
+  });
+
+  it('не админ больше (TG_NOT_ADMIN) — экран отказа, а не строка под полем', async () => {
+    await toRedeem();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Код из Cord' }), { target: { value: 'K7M4QX9P' } });
+    reply('redeem', () => refusal('TG_NOT_ADMIN', 403));
+    fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
+    expect(await screen.findByRole('heading', { name: 'Нужны права администратора' })).toBeVisible();
+  });
+});
+
+describe('Mini App: лист «Встреча беседы» (шаг 4б)', () => {
+  it('админу — кто и когда привязал и действия; Cord не может закреплять — предупреждение', async () => {
+    const sheet = await openSheet(sheetAnswer({ canPin: false, door: 'lost' }));
+    expect(await within(sheet).findByText('Привязано: Иван (@ivan), 13 декабря')).toBeVisible();
+    for (const name of ['Темы', 'Вернуть кнопку в беседу', 'Сменить встречу', 'Отвязать'])
+      expect(within(sheet).getByRole('button', { name })).toBeVisible();
+    expect(
+      within(sheet).getByText('Cord не может закрепить кнопку: сделайте его администратором беседы'),
+    ).toBeVisible();
+    expect(within(sheet).getByText('Кнопку в беседе удалили')).toBeVisible();
+    // Ruling 7: снять «Это я» изнутри Telegram нельзя — и предлагать нечего.
+    expect(within(sheet).queryByRole('button', { name: /организатором/ })).toBeNull();
+    expect(asked.find((request) => request.route === 'sheet')!.headers.Authorization).toBe(
+      'Session session-token',
+    );
+  });
+
+  it('«Отвязать» после подтверждения ведёт на экран места', async () => {
+    const sheet = await openSheet();
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'Отвязать' }));
+    expect(within(sheet).getByRole('heading', { name: 'Отвязать встречу от темы «Север»?' })).toBeVisible();
+    expect(routes()).not.toContain('unbind');
+    reply('unbind', () => new Response(null, { status: 204 }));
+    reply('place', () => json(session({ role: 'admin', meeting: null })));
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Отвязать' }));
+    await waitFor(() => expect(fake.meetings[0]!.left).toBe(1));
+    act(() => fake.leaving.done());
+    expect(await screen.findByRole('heading', { name: 'У темы «Север» пока нет встречи' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Привязать существующую' })).toBeVisible();
+    const unbind = asked.find((request) => request.route === 'unbind')!;
+    expect(unbind.method).toBe('DELETE');
+    expect(unbind.url).toBe('/api/v1/telegram/app/places/current/meeting');
+    expect(fake.meetings[0]!.disposed).toBe(true);
+  });
+
+  it('«Сменить встречу» шлёт replace', async () => {
+    const sheet = await openSheet();
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'Сменить встречу' }));
+    expect(within(sheet).getByRole('heading', { name: 'Сменить встречу темы «Север»?' })).toBeVisible();
+    reply('unbind', () => new Response(null, { status: 204 }));
+    reply('place', () => json(session({ role: 'admin', meeting: null })));
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Сменить встречу' }));
+    await waitFor(() => expect(fake.meetings[0]!.left).toBe(1));
+    act(() => fake.leaving.done());
+    await screen.findByRole('button', { name: 'Привязать существующую' });
+    const unbind = asked.find((request) => request.route === 'unbind')!;
+    expect(unbind.url).toBe('/api/v1/telegram/app/places/current/meeting?replace=1');
+    expect(unbind.method).toBe('DELETE');
+  });
+
+  it('новая тема — три запроса по порядку: тема, сессия её места, встреча (с выходом из этой)', async () => {
+    const sheet = await openSheet();
+    reply('topics', () =>
+      json({
+        general: { place: 'pAAAA', meeting: { roomId: ROOM, title: 'ДОТА' } },
+        topics: [{ place: TOPIC, name: 'Юг', emoji: null, color: 0x6fb9f0, closed: false, meeting: null }],
+      }),
+    );
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'Темы' }));
+    expect(await within(sheet).findByRole('button', { name: 'Создать встречу: Юг' })).toBeVisible();
+    expect(within(sheet).getByText('Вся беседа')).toBeVisible();
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Новая тема со встречей' }));
+    fireEvent.change(within(sheet).getByRole('textbox', { name: 'Название темы' }), {
+      target: { value: 'Запад' },
+    });
+    const westPlace = { ...place, id: 'pWWWWWWWWWWWWWWWWWWWWWW', topicName: 'Запад' };
+    reply('topic', () => json({ place: westPlace }));
+    reply('place', () =>
+      json(session({ session: 'west-token', role: 'admin', meeting: null, place: westPlace })),
+    );
+    reply('create', () => json(admission(OTHER)));
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Создать тему и встречу' }));
+    await screen.findByText(`встреча ${OTHER}`);
+    const order = asked.filter((request) => ['topic', 'place', 'create'].includes(request.route));
+    expect(order.map((request) => request.route)).toEqual(['topic', 'place', 'create']);
+    expect(order[0]!.body).toEqual({ name: 'Запад' });
+    expect(order[1]!.body).toEqual({ place: westPlace.id });
+    expect(order[1]!.headers.Authorization).toBe('Session session-token');
+    expect(order[2]!.headers.Authorization).toBe('Session west-token');
+    expect(order[2]!.body).toEqual({ leave: ROOM });
+    expect(fake.meetings[0]!.disposed).toBe(true);
+  });
+
+  it('«Вернуть кнопку в беседу» — POST app/door и «Кнопка возвращена»', async () => {
+    const sheet = await openSheet(sheetAnswer({ door: 'lost' }));
+    reply('door', () => new Response(null, { status: 204 }));
+    reply('sheet', () => json(sheetAnswer()));
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'Вернуть кнопку в беседу' }));
+    expect(await within(sheet).findByText('Кнопка возвращена')).toBeVisible();
+    await waitFor(() => expect(within(sheet).queryByText('Кнопку в беседе удалили')).toBeNull());
+  });
+});
+
+describe('Mini App: запуск по коду из камеры (шаг 4б)', () => {
+  const codeShell = (requestChat: (button: string) => Promise<boolean>) => ({
+    ...shell(),
+    initData: `auth_date=1&hash=x&start_param=${LONG}`,
+    requestChat: vi.fn(requestChat),
+  });
+  const linked = (link: { title: string } | null) =>
+    json(session({ place: null, role: null, meeting: null, hub: true, link }));
+
+  it('выбор беседы → тема → redeem с camera и вход', async () => {
+    const tg = codeShell(async () => true);
+    reply('session', () => linked({ title: 'Планёрка' }));
+    render(<TelegramApp shell={tg} />);
+    expect(await screen.findByRole('heading', { name: 'Куда привязать встречу «Планёрка»?' })).toBeVisible();
+    reply('choose', () => json({ button: 'btn-1', request: 7 }));
+    reply('chosen', () => json({ state: 'ready', place: CHAT, forum: true }));
+    reply('place', () =>
+      json(session({ session: 'chat-token', role: 'admin', meeting: null, place: { ...place, id: CHAT } })),
+    );
+    reply('topics', () =>
+      json({
+        general: { place: CHAT, meeting: null },
+        topics: [
+          { place: TOPIC, name: 'Север', emoji: null, color: 0xffd67e, closed: false, meeting: null },
+          {
+            place: 'pBUSYBUSYBUSYBUSYBUSYBU',
+            name: 'Занято',
+            emoji: null,
+            color: 0,
+            closed: false,
+            meeting: { roomId: OTHER, title: 'Занято' },
+          },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать беседу' }));
+    // Тема со встречей — не выбрать: второй встречи у места не бывает.
+    expect(await screen.findByRole('button', { name: /Занято/ })).toBeDisabled();
+    reply('place', () =>
+      json(session({ session: 'topic-token', role: 'admin', meeting: null, place: { ...place, id: TOPIC } })),
+    );
+    reply('redeem', () => json({ meeting: { roomId: ROOM, title: 'Север' } }));
+    reply('enter', () => json(admission()));
+    fireEvent.click(screen.getByRole('button', { name: /^Север/ }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(tg.requestChat).toHaveBeenCalledWith('btn-1');
+    expect(routes()).toEqual(['session', 'choose', 'chosen', 'place', 'topics', 'place', 'redeem', 'enter']);
+    expect(bodies('chosen')).toEqual([{ request: 7 }]);
+    expect(bodies('place')).toEqual([{ place: CHAT }, { place: TOPIC }]);
+    expect(bodies('redeem')).toEqual([{ code: LONG, via: 'camera' }]);
+    const redeem = asked.find((request) => request.route === 'redeem')!;
+    expect(redeem.headers.Authorization).toBe('Session topic-token');
+  });
+
+  it('requestChat не умеет — подсказка открыть беседу', async () => {
+    const tg = codeShell(async () => false);
+    reply('session', () => linked({ title: 'Планёрка' }));
+    reply('choose', () => json({ button: 'btn-1', request: 7 }));
+    render(<TelegramApp shell={tg} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Выбрать беседу' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Откройте беседу и нажмите «Открыть Cord» там' }),
+    ).toBeVisible();
+    // Имя кнопки — то же, что у кнопки экрана места и во втором шаге панели Cord.
+    expect(screen.getByText(/^Затем\s— «Привязать существующую» и QR-код из Cord\.$/)).toBeVisible();
+    expect(routes()).toEqual(['session', 'choose']);
+  });
+
+  it('код не подошёл (link: null) — «Код не подошёл», «Закрыть» — в хаб', async () => {
+    reply('session', () => linked(null));
+    reply('place', () => json(session({ place: null, role: null, meeting: null, hub: true })));
+    reply('hub', () => json({ live: [], places: [], friends: [] }));
+    render(<TelegramApp shell={codeShell(async () => true)} />);
+    expect(await screen.findByRole('heading', { name: 'Код не подошёл' })).toBeVisible();
+    expect(screen.getByText('Проверьте его или получите новый в Cord.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    expect(await screen.findByRole('navigation', { name: 'Разделы Cord' })).toBeVisible();
+  });
+});
+
 describe('Mini App: кружок места с картинкой', () => {
   const PICTURE = '/api/v1/telegram/media/Chat0aaaaaaaaaaaaaaaaa';
   const EMOJI = '/api/v1/telegram/media/Emoj0aaaaaaaaaaaaaaaaa';

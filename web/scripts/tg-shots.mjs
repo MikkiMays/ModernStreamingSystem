@@ -46,6 +46,12 @@
 // (`/api/v1/telegram/catalog`, `rooms/<id>`, `rooms/<id>/codes`). Состояния: витрина с готовой карточкой Telegram,
 // согласие, код с QR и отсчётом, устаревший код, отказ выдачи, привязанная встреча (в шапке ни кода, ни приглашения),
 // «Это я» включено, вопросы «Это я» и «Отвязать», служба не ответила. Ширины 390 и 1440, тема Cord — ночь и день.
+// Шаг 4б, задача 7: Mini App — место без встречи у админа («Создать встречу», «Привязать существующую», «Как это
+// работает»), ввод кода (телефон со сканером QR и ПК без него), отказ кода под полем, «У темы уже есть встреча»; лист
+// «Встреча беседы» у админа (дверь удалили, Cord не может закреплять) и у создателя встречи, не админа; второй шаг
+// «Отвязать»; «Темы»; запуск по коду из камеры (`pick-*`: выбор беседы, темы форума, подсказка без `requestChat`, код
+// не подошёл). Обычный веб: участник привязанной встречи видит, что она привязана, а не «Скоро» (`web-shelf-member`);
+// вопрос «Это я» — с избранным и без (`web-host-ask`, `web-host-ask-saved`).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -110,21 +116,29 @@ const IOS_DAY_FULL = { ...IOS_DAY, section_separator_color: '#c8c7cc' };
  * `initData`: человек Иван; `language` — его язык в Telegram (`language_code`), без него — не назван. `door: false` —
  * Mini App открыт из лички бота (хаб, шаг 5): ни места, ни беседы в запуске нет.
  */
-const data = (language, door = true) =>
+const data = (language, door = true, start = null) =>
   'auth_date=1760000000&hash=0000&signature=abc&user=' +
   encodeURIComponent(
     JSON.stringify({ id: 5, first_name: 'Ivan', ...(language ? { language_code: language } : {}) }),
   ) +
   (door
     ? '&start_param=pAAAAAAAAAAAAAAAAAAAAAA&chat_type=supergroup&chat_instance=-42'
-    : '&chat_type=sender');
-const hash = (theme, language, door = true) =>
+    : start
+      ? `&start_param=${start}&chat_type=sender`
+      : '&chat_type=sender');
+/**
+ * Хэш запуска Mini App. Шаг 4б: `launch.start` — длинный код привязки вместо места (камера телефона навелась на QR в
+ * Cord), `launch.platform` — платформа Telegram (`tdesktop` — без сканера QR), `launch.version` — версия Mini Apps
+ * (`9.6` — клиент умеет выбирать беседу, `requestChat`).
+ */
+const hash = (theme, language, door = true, launch = {}) =>
   '#' +
   new URLSearchParams({
-    tgWebAppData: data(language, door),
-    tgWebAppVersion: '9.1',
-    tgWebAppPlatform: 'ios',
+    tgWebAppData: data(language, door, launch.start),
+    tgWebAppVersion: launch.version ?? '9.1',
+    tgWebAppPlatform: launch.platform ?? 'ios',
     ...(door ? { tgWebAppStartParam: 'pAAAAAAAAAAAAAAAAAAAAAA' } : {}),
+    ...(launch.start ? { tgWebAppStartParam: launch.start } : {}),
     tgWebAppThemeParams: JSON.stringify(theme),
   }).toString();
 
@@ -146,6 +160,8 @@ const bridge = () => {
       if (name === 'web_app_request_content_safe_area')
         reply('content_safe_area_changed', { top: 46, bottom: 0, left: 0, right: 0 });
       if (name === 'web_app_request_fullscreen') reply('fullscreen_changed', { is_fullscreen: true });
+      // Шаг 4б: выбор беседы — человек выбрал её сразу, Telegram отдал её боту.
+      if (name === 'web_app_request_chat') reply('requested_chat_sent', {});
       void raw;
     },
   };
@@ -375,6 +391,67 @@ const hubScene = (tab, answer = hubAnswer, extra = {}) => ({
   act: tab ? (page) => openTab(page, tab) : undefined,
   ...extra,
 });
+
+// Шаг 4б, задача 7: длинный код из QR (камера телефона), лист «Встреча беседы» и «Темы» — ответы службы.
+const BIND_LONG = 'kQ3vN8mZx1Lr7TbYw2PcHsA';
+const codeWelcome = (link) => welcome({ place: null, role: null, meeting: null, hub: true, link });
+const placeSheet = (extra = {}) => ({
+  roomId: ROOM,
+  title: 'Север',
+  method: 'code',
+  boundAt: '2026-12-13T11:00:00Z',
+  boundBy: { name: 'Иван Петров', username: 'ivan_petrov' },
+  door: 'pinned',
+  canPin: true,
+  canTopics: true,
+  forum: true,
+  ...extra,
+});
+const topicsAnswer = {
+  general: { place: 'pAAAAAAAAAAAAAAAAAAAAAA', meeting: null },
+  topics: [
+    {
+      place: 'pHHHHHHHHHHHHHHHHHHHHHH',
+      name: 'DOTA: вечерний состав и разбор матчей',
+      emoji: media('Emoj0aaaaaaaaaaaaaaaaa'),
+      color: 0x6fb9f0,
+      closed: false,
+      meeting: { roomId: ROOM, title: 'DOTA' },
+    },
+    {
+      place: 'pIIIIIIIIIIIIIIIIIIIIII',
+      name: 'Север',
+      emoji: null,
+      color: 0xffd67e,
+      closed: false,
+      meeting: null,
+    },
+    {
+      place: 'pJJJJJJJJJJJJJJJJJJJJJJ',
+      name: 'Книжный клуб',
+      emoji: null,
+      color: 0xcb86db,
+      closed: false,
+      meeting: null,
+    },
+    {
+      place: 'pKKKKKKKKKKKKKKKKKKKKKK',
+      name: 'Архив',
+      emoji: null,
+      color: 0x8eee98,
+      closed: true,
+      meeting: null,
+    },
+  ],
+};
+/** Создатель встречи Cord, вошедший из Telegram «Это я», — у него право `telegram.link`, а в беседе он не админ. */
+const ownerSnapshot = { ...snapshot, you: { can: [...snapshot.you.can, 'telegram.link'] } };
+/** Лист «Встреча беседы» — кнопкой в шапке встречи. */
+async function openPlaceSheet(page) {
+  await page.getByRole('button', { name: 'Встреча беседы' }).click();
+  await page.getByRole('dialog', { name: 'Встреча беседы' }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(400);
+}
 
 const SCENES = {
   'hub-home': hubScene(null),
@@ -684,6 +761,163 @@ const SCENES = {
     room: () => refusal(403, 'TELEGRAM_ONLY', 'Эта встреча открывается из беседы Telegram'),
     wait: '.ended-stage',
   },
+  // ---------- Шаг 4б, задача 7: привязать существующую встречу, лист «Встреча беседы», «Темы», камера ----------
+  // Место без встречи у админа: «Создать встречу», «Привязать существующую» и раскрытое «Как это работает».
+  'bind-setup': {
+    session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
+    widths: [390, 320],
+    themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Как это работает' }).click();
+    },
+  },
+  // Ввод кода на телефоне: «Сканировать QR», поле с кодом (маска XXXX-XXXX, заглавными только рисуется), «Привязать».
+  'bind-redeem': {
+    session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
+    widths: [390, 320],
+    themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Привязать существующую' }).click();
+      await page.getByRole('textbox', { name: 'Код из Cord' }).fill('k7m4qx9p');
+    },
+  },
+  // На ПК (Telegram Desktop) сканера нет — только поле, «Привязать» — главная.
+  'bind-redeem-desktop': {
+    session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
+    launch: { platform: 'tdesktop' },
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Привязать существующую' }).click();
+    },
+  },
+  // Код не подошёл — строкой под полем, экран ввода остаётся.
+  'bind-refused': {
+    session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
+    redeem: () => refusal(404, 'TG_CODE_INVALID', 'Код не подошёл. Проверьте его или получите новый в Cord'),
+    widths: [390, 320],
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Привязать существующую' }).click();
+      await page.getByRole('textbox', { name: 'Код из Cord' }).fill('K7M4QX9Z');
+      await page.getByRole('button', { name: 'Привязать', exact: true }).click();
+      await page.getByRole('alert').waitFor({ timeout: 15000 });
+    },
+  },
+  // Второй админ успел раньше — «У темы уже есть встреча» и «Открыть её».
+  'bind-taken': {
+    session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
+    redeem: () => refusal(409, 'TG_ALREADY_BOUND', 'У этой беседы уже есть встреча'),
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Привязать существующую' }).click();
+      await page.getByRole('textbox', { name: 'Код из Cord' }).fill('K7M4QX9P');
+      await page.getByRole('button', { name: 'Привязать', exact: true }).click();
+      await page.getByRole('heading', { name: 'У темы уже есть встреча' }).waitFor({ timeout: 15000 });
+    },
+  },
+  // Лист «Встреча беседы» у админа: кто и когда, дверь удалили, Cord не может закреплять, действия.
+  'place-sheet': {
+    session: () => ({
+      json: welcome({ role: 'admin', place: pictured, meeting: { roomId: ROOM, title: 'Север' } }),
+    }),
+    enter: () => ({ json: admission }),
+    sheet: () => ({ json: placeSheet({ canPin: false, door: 'lost' }) }),
+    wait: '.meeting-header',
+    widths: [390, 320],
+    themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
+    act: openPlaceSheet,
+  },
+  // Лист создателю встречи, который не админ беседы: по своему праву — кто и когда и «Отвязать».
+  'place-sheet-owner': {
+    session: () => ({
+      json: welcome({ role: 'member', place: pictured, meeting: { roomId: ROOM, title: 'Север' } }),
+    }),
+    enter: () => ({ json: { ...admission, snapshot: ownerSnapshot } }),
+    snapshot: ownerSnapshot,
+    linkStatus: () => ({
+      json: {
+        place: pictured,
+        bound: {
+          by: { name: 'Мария Константинопольская', username: 'maria_k' },
+          at: '2026-12-13T12:01:00Z',
+          method: 'qr',
+        },
+        host: 'on',
+        code: null,
+      },
+    }),
+    wait: '.meeting-header',
+    widths: [390, 320],
+    act: openPlaceSheet,
+  },
+  // «Отвязать» — вторым шагом в самом листе: вопрос с названием темы, `--danger` — только у подтверждения.
+  'place-sheet-ask': {
+    session: () => ({
+      json: welcome({ role: 'admin', place: pictured, meeting: { roomId: ROOM, title: 'Север' } }),
+    }),
+    enter: () => ({ json: admission }),
+    sheet: () => ({ json: placeSheet() }),
+    wait: '.meeting-header',
+    act: async (page) => {
+      await openPlaceSheet(page);
+      await page.getByRole('dialog').getByRole('button', { name: 'Отвязать' }).click();
+      await page.getByRole('dialog').getByRole('heading', { level: 3 }).waitFor({ timeout: 15000 });
+    },
+  },
+  // «Темы» в листе: вся беседа, темы с эмодзи и цветом, «Создать встречу» у тем без встречи, «Новая тема со встречей».
+  topics: {
+    session: () => ({
+      json: welcome({ role: 'admin', place: pictured, meeting: { roomId: ROOM, title: 'Север' } }),
+    }),
+    enter: () => ({ json: admission }),
+    sheet: () => ({ json: placeSheet() }),
+    topics: () => ({ json: topicsAnswer }),
+    wait: '.meeting-header',
+    widths: [390, 320],
+    act: async (page) => {
+      await openPlaceSheet(page);
+      await page.getByRole('dialog').getByRole('button', { name: 'Темы' }).click();
+      await page.locator('.tg-topics__list').waitFor({ timeout: 15000 });
+    },
+  },
+  // Запуск по коду из камеры: «Куда привязать встречу «…»?» и «Выбрать беседу».
+  'pick-chat': {
+    door: false,
+    launch: { start: BIND_LONG, version: '9.6' },
+    session: () => ({ json: codeWelcome({ title: 'Планёрка по пятницам' }) }),
+    widths: [390, 320],
+  },
+  // Беседа выбрана, она — форум: тема для привязки (тема со встречей — не выбрать).
+  'pick-topics': {
+    door: false,
+    launch: { start: BIND_LONG, version: '9.6' },
+    session: () => ({ json: codeWelcome({ title: 'Планёрка по пятницам' }) }),
+    place: () => ({
+      json: welcome({ role: 'admin', place: { ...pictured, topicName: null, topic: false } }),
+    }),
+    choose: () => ({ json: { button: 'btn-1', request: 7 } }),
+    chosen: () => ({ json: { state: 'ready', place: 'pAAAAAAAAAAAAAAAAAAAAAA', forum: true } }),
+    topics: () => ({ json: topicsAnswer }),
+    widths: [390, 320],
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Выбрать беседу' }).click();
+      await page.locator('.tg-topics__list').waitFor({ timeout: 15000 });
+    },
+  },
+  // Клиент выбирать беседу не умеет — открыть беседу и «Открыть Cord» там.
+  'pick-hint': {
+    door: false,
+    launch: { start: BIND_LONG },
+    session: () => ({ json: codeWelcome({ title: 'Планёрка по пятницам' }) }),
+    choose: () => ({ json: { button: 'btn-1', request: 7 } }),
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Выбрать беседу' }).click();
+      await page.getByRole('heading', { name: /Откройте беседу/ }).waitFor({ timeout: 15000 });
+    },
+  },
+  // Код из камеры не подошёл (устарел, использован) — «Код не подошёл».
+  'pick-dead': {
+    door: false,
+    launch: { start: BIND_LONG },
+    session: () => ({ json: codeWelcome(null) }),
+  },
 };
 
 const report = [];
@@ -711,9 +945,29 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   await page.route('**/api/v1/telegram/app/session', (route) => answer(route, scene.session));
   await page.route('**/api/v1/telegram/app/place', (route) => answer(route, scene.place ?? scene.session));
   await page.route('**/api/v1/telegram/app/enter', (route) => answer(route, scene.enter));
-  await page.route('**/api/v1/telegram/app/places/current/meeting', (route) =>
-    answer(route, scene.create ?? scene.enter),
+  // Дверь места: создание — POST, лист «Встреча беседы» — GET (шаг 4б), отвязка — DELETE, 204.
+  await page.route('**/api/v1/telegram/app/places/current/meeting**', (route) => {
+    const method = route.request().method();
+    if (method === 'GET') return answer(route, scene.sheet);
+    if (method === 'DELETE') return route.fulfill({ status: 204, body: '' });
+    return answer(route, scene.create ?? scene.enter);
+  });
+  // Шаг 4б: привязка по коду, «Вернуть кнопку», «Темы», выбор беседы, каталог службы и лист создателя.
+  if (scene.redeem)
+    await page.route('**/api/v1/telegram/app/places/current/redeem', (route) => answer(route, scene.redeem));
+  await page.route('**/api/v1/telegram/app/door', (route) => route.fulfill({ status: 204, body: '' }));
+  if (scene.topics)
+    await page.route('**/api/v1/telegram/app/topics', (route) =>
+      answer(route, route.request().method() === 'GET' ? scene.topics : scene.topic),
+    );
+  if (scene.choose)
+    await page.route('**/api/v1/telegram/app/choose-chat', (route) => answer(route, scene.choose));
+  if (scene.chosen) await page.route('**/api/v1/telegram/app/chosen', (route) => answer(route, scene.chosen));
+  await page.route('**/api/v1/telegram/catalog', (route) =>
+    answer(route, scene.catalog ?? (() => ({ json: { username: 'cord_online_bot', ready: true } }))),
   );
+  if (scene.linkStatus)
+    await page.route(/\/api\/v1\/telegram\/rooms\/[^/]+$/, (route) => answer(route, scene.linkStatus));
   if (scene.hub) await page.route('**/api/v1/telegram/app/hub', (route) => answer(route, scene.hub));
   // Профиль хаба: `GET` и `PATCH` — профиль, `DELETE` — 204, как у службы.
   if (scene.me)
@@ -748,7 +1002,7 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   await page.route(/\/api\/v1\/rooms\/[^/]+\/media\/token$/, () => {});
   await page.routeWebSocket(/\/api\/v1\/events/, () => {});
   await page.goto(
-    `${base}/tg.html${scene.telegram === false ? '' : hash(theme ?? NIGHT, scene.language, scene.door ?? true)}`,
+    `${base}/tg.html${scene.telegram === false ? '' : hash(theme ?? NIGHT, scene.language, scene.door ?? true, scene.launch)}`,
   );
   await page.locator('#cord-boot').waitFor({ state: 'detached', timeout: 15000 });
   await page
@@ -914,6 +1168,37 @@ const WEB_SCENES = {
     },
     wait: '[role="dialog"]',
   },
+  // Решение контролёра 13: участник привязанной встречи — не «Скоро», а «Встреча привязана к беседе Telegram».
+  'web-shelf-member': {
+    snapshot: { ...webBound, you: { can: ['integrations.use', 'music.view', 'board.open'] } },
+    act: openIntegrations,
+    wait: '.service-group--fact',
+  },
+  // Вопрос «Это я», встреча уже в избранном — «Вернуться сюда можно из избранного».
+  'web-host-ask-saved': {
+    snapshot: webBound,
+    status: () => ({ json: boundStatus('off') }),
+    favorites: [
+      {
+        roomId: ROOM,
+        title: 'DOTA: вечерний состав',
+        code: '123456789',
+        savedAt: 1,
+        closed: false,
+        canJoin: true,
+        pinned: false,
+      },
+    ],
+    act: async (page) => {
+      await openTelegram(page);
+      await page
+        .locator('.services-panel')
+        .getByRole('button', { name: /^Это я/ })
+        .click();
+      await page.getByRole('dialog').waitFor({ timeout: 15000 });
+    },
+    wait: '[role="dialog"]',
+  },
   // Вопрос «Отвязать» — с названием темы; подтверждение цветом опасного.
   'web-unbind-ask': {
     snapshot: webBound,
@@ -965,7 +1250,9 @@ async function webShot(browser, name, scene, scheme, width) {
   };
   await page.route('**/api/v1/capabilities', (route) => route.fulfill({ json: {} }));
   await page.route(/\/api\/v1\/(t|client-errors)$/, (route) => route.fulfill({ status: 204 }));
-  await page.route(/\/api\/v1\/favorites/, (route) => route.fulfill({ json: [] }));
+  await page.route(/\/api\/v1\/favorites/, (route) =>
+    route.fulfill({ json: route.request().method() === 'GET' ? (scene.favorites ?? []) : {} }),
+  );
   await page.route(/\/api\/v1\/services\/catalog$/, (route) =>
     route.fulfill({
       json: { services: [], sources: ['upload', 'youtube', 'soundcloud', 'yandex'], maxFileBytes: 1 },

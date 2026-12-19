@@ -5,18 +5,21 @@ import {
   CloudOff,
   EyeOff,
   Hourglass,
+  KeyRound,
   LogIn,
   Lock,
   MessageCircleOff,
   RefreshCw,
   RotateCcw,
   ShieldX,
+  TimerOff,
   TriangleAlert,
   Video,
   VideoOff,
   X,
 } from 'lucide-react';
 import { Button } from '../ui/kit';
+import type { TelegramPlace } from './api';
 import { Screen, ScreenIcon } from './Screen';
 
 /** Отказы службы Telegram, у которых свой экран (`services/telegram/internal/api/api.go`). */
@@ -32,7 +35,9 @@ export type TelegramRefusal =
   | 'TG_MEETING_GONE'
   | 'TG_ALREADY_BOUND'
   | 'TG_RATE_LIMIT'
-  | 'TG_OFF';
+  | 'TG_OFF'
+  | 'TG_CODE_INVALID'
+  | 'TG_CODE_EXPIRED';
 
 /**
  * Что можно сделать после отказа: `close` — только закрыть (дальше — заново из беседы: подпись Telegram
@@ -55,6 +60,9 @@ const REFUSALS: Record<TelegramRefusal, { icon: ReactNode; way: Way }> = {
   TG_ALREADY_BOUND: { icon: <Video size={24} />, way: 'enter' },
   TG_RATE_LIMIT: { icon: <Hourglass size={24} />, way: 'retry' },
   TG_OFF: { icon: <CloudOff size={24} />, way: 'retry' },
+  // Код привязки (шаг 4б) из камеры телефона не подошёл или устарел: новый выдаёт Cord, отсюда — только закрыть.
+  TG_CODE_INVALID: { icon: <KeyRound size={24} />, way: 'close' },
+  TG_CODE_EXPIRED: { icon: <TimerOff size={24} />, way: 'close' },
 };
 
 const known = (code: string): code is TelegramRefusal => Object.hasOwn(REFUSALS, code);
@@ -140,6 +148,44 @@ export function Elsewhere({
     >
       <Button variant="primary" size="lg" icon={<LogIn />} onClick={onMove}>
         {t(($) => $.meeting.elsewhere.move)}
+      </Button>
+      <Button variant="secondary" size="lg" icon={<X />} onClick={onClose}>
+        {t(($) => $.common.close)}
+      </Button>
+    </Screen>
+  );
+}
+
+/**
+ * Привязать не вышло: у места уже есть встреча (`TG_ALREADY_BOUND` при привязке, шаг 4б) — второй админ успел раньше
+ * создать или привязать свою. «Открыть её» входит в неё (`app/enter`).
+ */
+export function Taken({
+  place,
+  onOpen,
+  onClose,
+}: {
+  place: TelegramPlace;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Screen
+      mark={
+        <ScreenIcon>
+          <Video size={24} />
+        </ScreenIcon>
+      }
+      title={
+        place.topicName || place.topic
+          ? t(($) => $.telegram.bind.taken.titleTopic)
+          : t(($) => $.telegram.bind.taken.titleChat)
+      }
+      body={t(($) => $.telegram.bind.taken.body)}
+    >
+      <Button variant="primary" size="lg" icon={<LogIn />} onClick={onOpen}>
+        {t(($) => $.telegram.bind.taken.open)}
       </Button>
       <Button variant="secondary" size="lg" icon={<X />} onClick={onClose}>
         {t(($) => $.common.close)}

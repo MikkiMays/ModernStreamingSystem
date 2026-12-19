@@ -16,6 +16,11 @@ export interface ShelfView {
    * чертой; шаг 4б, `telegramOpens`).
    */
   opens?: Partial<Record<ShelfId, boolean>>;
+  /**
+   * «Скоро», у которой здесь уже есть что сказать: строка о том, что есть, без «Скоро» и без нажатия (Telegram у
+   * привязанной встречи — тем, кому панель не открыть: «Встреча привязана к беседе Telegram», шаг 4б).
+   */
+  facts?: Partial<Record<ShelfId, string>>;
   onOpen: (id: ShelfId) => void;
 }
 
@@ -25,7 +30,14 @@ export interface ShelfView {
  * Готовая карточка ведёт внутрь группы, поэтому справа у неё стрелка; занятая соседом — серая и
  * говорит, кем занята. «Скоро» не притворяется кнопкой: ни фокуса, ни нажатия, только что это будет.
  */
-export function IntegrationShelf({ hints = {}, live = {}, blockedBy = {}, opens = {}, onOpen }: ShelfView) {
+export function IntegrationShelf({
+  hints = {},
+  live = {},
+  blockedBy = {},
+  opens = {},
+  facts = {},
+  onOpen,
+}: ShelfView) {
   const { t } = useTranslation();
   const isSoon = (item: ShelfItem) => item.soon && !opens[item.id];
   const ready = SHELF.filter((item) => !item.apart && !isSoon(item));
@@ -62,20 +74,39 @@ export function IntegrationShelf({ hints = {}, live = {}, blockedBy = {}, opens 
     );
   };
 
-  const soonCard = (item: ShelfItem) => (
-    <li key={item.id} className="service-group service-group--soon">
-      <span className="service-group__icon" aria-hidden="true">
-        <item.icon size={20} />
-      </span>
-      <span className="service-group__text">
-        <span className="service-group__name">
-          <b>{shelfName(t, item.id)}</b>
-          <Soon />
+  const soonCard = (item: ShelfItem) => {
+    const fact = facts[item.id];
+    if (fact)
+      return (
+        <li
+          key={item.id}
+          className="service-group service-group--soon service-group--fact"
+          style={item.brand ? paint(item.brand) : undefined}
+        >
+          <span className="service-group__icon" aria-hidden="true">
+            <item.icon size={20} />
+          </span>
+          <span className="service-group__text">
+            <b>{shelfName(t, item.id)}</b>
+            <small>{fact}</small>
+          </span>
+        </li>
+      );
+    return (
+      <li key={item.id} className="service-group service-group--soon">
+        <span className="service-group__icon" aria-hidden="true">
+          <item.icon size={20} />
         </span>
-        <small>{shelfHint(t, item.id)}</small>
-      </span>
-    </li>
-  );
+        <span className="service-group__text">
+          <span className="service-group__name">
+            <b>{shelfName(t, item.id)}</b>
+            <Soon />
+          </span>
+          <small>{shelfHint(t, item.id)}</small>
+        </span>
+      </li>
+    );
+  };
 
   return (
     <div className="integration-shelf">

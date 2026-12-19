@@ -2997,7 +2997,8 @@
       "telegram": {
         "hint": "Réunions et musique depuis votre discussion Telegram",
         "connect": "Lier la réunion à une discussion",
-        "bound": "Réunion liée à une discussion"
+        "bound": "Réunion liée à une discussion",
+        "boundNote": "Réunion liée à une discussion Telegram"
       },
       "any-game": {
         "name": "N'importe quel jeu",
@@ -3325,6 +3326,14 @@
         "title": "Cord dans Telegram ne répond pas",
         "body": "Réessayez dans une minute — sinon, revenez plus tard."
       },
+      "TG_CODE_INVALID": {
+        "title": "Ce code ne fonctionne pas",
+        "body": "Vérifiez-le ou obtenez-en un nouveau dans Cord."
+      },
+      "TG_CODE_EXPIRED": {
+        "title": "Ce code a expiré",
+        "body": "Obtenez-en un nouveau dans Cord."
+      },
       "failed": "Impossible de rejoindre la réunion"
     },
     "actions": {
@@ -3410,7 +3419,7 @@
     },
     "connect": {
       "consentTitle": "La réunion deviendra celle de la discussion",
-      "consentBody": "Le code ne laissera plus entrer d'inconnus ; les membres de la discussion entreront d'eux-mêmes, les invités recevront un pass.",
+      "consentBody": "Le code ne laissera plus entrer d'inconnus ; les membres de la discussion entreront d'eux-mêmes.",
       "renamed": "La réunion prendra le nom de la discussion.",
       "get": "Obtenir le code",
       "qr": "QR code de liaison",
@@ -3433,7 +3442,9 @@
       "unknownPlace": "Discussion Telegram",
       "host": "C'est moi — rejoindre en tant qu'hôte depuis Telegram",
       "hostTitle": "{{name}}, c'est vous ?",
-      "hostText": "{{name}} rejoindra cette réunion depuis Telegram en tant qu'hôte. Ensuite, cette fenêtre quittera la réunion ; vous pourrez y revenir depuis les Favoris.",
+      "hostText": "{{name}} rejoindra cette réunion depuis Telegram en tant qu'hôte. Ensuite, cette fenêtre quittera la réunion.",
+      "hostSaved": "Vous pourrez revenir ici depuis les Favoris.",
+      "hostSave": "Pour revenir ici, ajoutez la salle aux favoris.",
       "hostConfirm": "Oui, c'est moi",
       "hostOn": "{{name}} rejoint depuis Telegram en tant qu'hôte",
       "hostOnHere": "Vous pouvez désactiver cela dans Cord, hors de Telegram",
@@ -3441,9 +3452,66 @@
       "unbind": "Dissocier",
       "unbindChat": "Dissocier la réunion de la discussion « {{name}} » ?",
       "unbindTopic": "Dissocier la réunion du sujet « {{name}} » ?",
-      "unbindText": "Les membres de la discussion ne pourront plus entrer depuis Telegram. La réunion reste dans Cord ; les pass des invités expireront.",
+      "unbindText": "Les membres de la discussion ne pourront plus entrer depuis Telegram. La réunion reste dans Cord.",
       "retry": "Réessayer",
       "loading": "Chargement…"
+    },
+    "bind": {
+      "how": "Comment ça marche",
+      "howBody": "Vous pouvez lier une réunion qui existe déjà dans Cord. Son créateur obtient un code : « Intégrations » → « Telegram » → « Obtenir le code », et vous le saisissez ici ou scannez le QR code. Les membres de la discussion la rejoindront avec ce bouton, et la réunion prendra le nom de la discussion.",
+      "back": "Retour",
+      "redeem": {
+        "title": "Lier une réunion existante",
+        "body": "Le code est chez le créateur de la réunion dans Cord : « Intégrations » → « Telegram » → « Obtenir le code ».",
+        "scan": "Scanner le QR code",
+        "scanText": "Visez le QR code affiché dans Cord",
+        "label": "Code de Cord",
+        "submit": "Lier"
+      },
+      "taken": {
+        "titleChat": "Cette discussion a déjà une réunion",
+        "titleTopic": "Ce sujet a déjà une réunion",
+        "body": "Elle vient d’être créée ou liée. Rejoignez-la.",
+        "open": "L’ouvrir"
+      },
+      "pick": {
+        "title": "Où lier la réunion « {{title}} » ?",
+        "body": "Choisissez une discussion dont vous êtes administrateur. Cord y deviendra administrateur, et la réunion deviendra celle de la discussion.",
+        "choose": "Choisir une discussion",
+        "waiting": "En attente de la discussion…",
+        "waitingBody": "Cord apparaîtra dans la discussion choisie d’ici quelques secondes.",
+        "topics": "La discussion a des sujets : choisissez un sujet ou toute la discussion.",
+        "hint": "Ouvrez la discussion et touchez « Open Cord »",
+        "hintBody": "Puis « {{bind}} » et le QR code de Cord.",
+        "missed": "Cord n’a pas vu la discussion",
+        "missedBody": "Choisissez-la à nouveau : Cord doit y devenir administrateur."
+      },
+      "topics": {
+        "loading": "Chargement des sujets…",
+        "whole": "Toute la discussion",
+        "has": "Réunion existante",
+        "create": "Créer",
+        "createIn": "Créer la réunion : {{name}}",
+        "new": "Nouveau sujet",
+        "newMeeting": "Nouveau sujet avec réunion",
+        "name": "Nom du sujet",
+        "createBind": "Créer et lier",
+        "createMeeting": "Créer le sujet et la réunion"
+      }
+    },
+    "sheet": {
+      "title": "Réunion de la discussion",
+      "topics": "Sujets",
+      "restore": "Remettre le bouton dans la discussion",
+      "restored": "Bouton remis",
+      "lost": "Le bouton a été supprimé de la discussion",
+      "noPin": "Cord ne peut pas épingler le bouton : faites-en un administrateur de la discussion",
+      "replace": "Changer de réunion",
+      "replaceChat": "Changer la réunion de la discussion « {{name}} » ?",
+      "replaceTopic": "Changer la réunion du sujet « {{name}} » ?",
+      "replaceText": "Cette réunion reste dans Cord, mais les membres de la discussion ne pourront plus la rejoindre depuis Telegram. Ensuite, créez-en une nouvelle ou liez-en une autre.",
+      "createdBy": "Créée par {{name}}, le {{date}}",
+      "createdAt": "Créée le {{date}}"
     }
   },
   "maintenance": {

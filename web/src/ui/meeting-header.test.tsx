@@ -269,3 +269,44 @@ it.each([
     if (!owner) expect(favoriteApi.list).not.toHaveBeenCalled();
   },
 );
+
+/*
+  Шаг 4б (задача 7): у встречи беседы в Mini App в шапке — «Встреча беседы» (лист с привязкой, темами и отвязкой).
+  Он есть у админа беседы и у создателя встречи (`you.can` — `telegram.link`, П-Ruling 5); рядовому участнику беседы
+  листа нет. Контекст места Mini App кладёт во встречу (`TelegramMeeting.place`, П-Ruling 6).
+*/
+function placeMeeting(role: 'admin' | 'member', can: string[] = [], ended: string | null = null) {
+  const open = vi.fn();
+  const meeting = Object.assign(fakeMeeting({ titleLocked: true, you: { can } }), {
+    telegram: true,
+    context: { mode: 'telegram', rejoin: vi.fn(), place: { role, open } },
+  }) as unknown as Meeting;
+  meeting.ended.set(ended);
+  return { meeting, open };
+}
+
+it('«Встреча беседы»: админу беседы — кнопка в шапке, открывает лист', () => {
+  const { meeting, open } = placeMeeting('admin');
+  show(meeting);
+  fireEvent.click(screen.getByRole('button', { name: 'Встреча беседы' }));
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it('«Встреча беседы»: создателю встречи (telegram.link), не админу беседы — тоже', () => {
+  const { meeting } = placeMeeting('member', ['telegram.link']);
+  show(meeting);
+  expect(screen.getByRole('button', { name: 'Встреча беседы' })).toBeVisible();
+});
+
+it('«Встреча беседы»: участнику беседы — нет; после конца встречи — ни у кого', () => {
+  show(placeMeeting('member').meeting);
+  expect(screen.queryByRole('button', { name: 'Встреча беседы' })).toBeNull();
+  cleanup();
+  show(placeMeeting('admin', [], 'Встреча завершена').meeting);
+  expect(screen.queryByRole('button', { name: 'Встреча беседы' })).toBeNull();
+});
+
+it('«Встреча беседы»: обычный веб (контекста места нет) — нет', () => {
+  show(fakeMeeting({ titleLocked: true, you: { can: ['telegram.link'] } }));
+  expect(screen.queryByRole('button', { name: 'Встреча беседы' })).toBeNull();
+});
