@@ -85,6 +85,21 @@ export const PAGES = {
       { name: 'Языки', states: ['home-en', 'home-zh'] },
       { name: 'Активность сервера (владелец)', states: ['activity-login'] },
       { name: 'Витрина набора', states: ['kit'] },
+      // Шаг 6 — последним разделом: ссылки на разделы Figma идут по их номеру, новый раздел в середине их сдвинул бы.
+      {
+        name: 'Вход через Telegram (шаг 6)',
+        states: [
+          'home-tg-login',
+          'home-tg-account-menu',
+          'home-tg-greeting',
+          'home-tg-signed-empty',
+          'home-tg-signed',
+          'home-tg-chats',
+          'home-tg-shelf-menu',
+          'home-tg-shelf-remove',
+          'meeting-tg-unsave',
+        ],
+      },
     ],
   },
   Встреча: {
@@ -951,13 +966,14 @@ export const STATES = {
   },
   'settings-06': {
     title: 'Аккаунты',
-    what: 'Подключённые аккаунты: Яндекс Музыка.',
+    what: 'Подключённые аккаунты: Яндекс Музыка и Telegram — вход на сайте (шаг 6).',
     who: '«Настройки» → «Аккаунты».',
-    rules: '«Подключить» / «Подключено» (T33).',
-    tasks: 'T33',
-    kit: 'Card, Button',
-    src: 'ui/settings/AccountsSection.tsx, ui/YandexIntegration.tsx',
-    how: '«Настройки» → «Аккаунты».',
+    rules:
+      '«Подключить» / «Подключено» (T33). Telegram: «Войти через Telegram» или вошедший — «Невидимка», «Удалить мои данные» (через вопрос), «Выйти»; во встрече кнопки входа нет; в приложениях Windows и Android и на сайте без входа — «Скоро».',
+    tasks: 'T33, шаг 6 (задача 10)',
+    kit: 'Card, Button, Switch, Dialog',
+    src: 'ui/settings/AccountsSection.tsx, ui/YandexIntegration.tsx, ui/account/AccountPanel.tsx',
+    how: '«Настройки» → «Аккаунты»; кадры входа — `settings-shots.mjs --scenes account`.',
   },
   'settings-07': {
     title: 'Сервер',
@@ -1264,6 +1280,105 @@ export const STATES = {
     how: 'Главная на iPhone.',
   },
   // ---------------- E13, E14-B, E10-B, E01-B2 (сняты dev-сервером ветки: на стенде ещё нет) ----------------
+  'home-tg-login': {
+    title: 'Главная — «Войти через Telegram»',
+    what: 'Тихая строка «Войти через Telegram» первой в подвале панели и одноразовая подсказка под «Недавними» (В1).',
+    who: 'Сайт, вход через Telegram открыт (`catalog.login` или показ проверяющему), человек не вошёл и здесь не входил.',
+    rules:
+      'Строка — как соседние «Настройки», самолётик цветом марки; подсказка — карточка «Недавних», закрытие помнится (`cord:tg-hint:v1`); при первом заходе ждёт конца знакомства. Вход закрыт или приложение — ни строки, ни подсказки: главная как до шага 6.',
+    tasks: 'шаг 6, задача 10',
+    kit: 'Button, IconButton',
+    src: 'ui/account/AccountRow.tsx, ui/account/LoginHint.tsx, ui/account/TelegramButton.tsx',
+    how: 'Кадры: `home-shots.mjs --scenes account` (`tg6-home-out`, `tg6-drawer-out`; без входа — `tg6-home-off`).',
+  },
+  'home-tg-account-menu': {
+    title: 'Главная — меню аккаунта Telegram',
+    what: 'Вошедший: лицо, имя со знаком Telegram; меню «Невидимка», «Аккаунт», «Выйти».',
+    who: 'Вошёл через Telegram на этом устройстве; вход приостановлен — в меню только «Выйти».',
+    rules:
+      '«Выйти» — без вопроса, тост «Вы вышли. Встречи этого устройства остались здесь»; свёрнутая панель — только знак.',
+    tasks: 'шаг 6, задача 10',
+    kit: 'Menu, MenuSwitchItem',
+    src: 'ui/account/AccountRow.tsx, ui/account/actions.ts, ui/useTelegramAccount.ts',
+    how: 'Кадры: `home-shots.mjs --scenes account` (`tg6-menu-in`, `tg6-menu-paused`, `tg6-collapsed-in`).',
+  },
+  'home-tg-greeting': {
+    title: '«Вы вошли как …» и перенос полки устройства',
+    what: 'Возврат от Telegram с итогом `?tg=ok`: приветствие и вопрос «Добавить встречи этого устройства в аккаунт?».',
+    who: 'Первый вход на устройстве с непустым избранным; прочие итоги — одной фразой тостом.',
+    rules:
+      'Вопрос — один раз на устройство (`cord:tg-import:v1`); фокус на «Оставить только здесь» (чужой компьютер).',
+    tasks: 'шаг 6, задача 10',
+    kit: 'Dialog, Button, Toast',
+    src: 'ui/account/AccountGreeting.tsx, ui/account/ImportShelf.tsx',
+    how: 'Кадры: `home-shots.mjs --scenes account` (`tg6-import`).',
+  },
+  'home-tg-signed-empty': {
+    title: 'Главная вошедшего — пусто',
+    what: 'Вошёл, а бесед, идущих встреч и полки аккаунта нет: на сцене — вход, как без входа; в панели — «Беседы» с тем, как сюда попасть.',
+    who: 'Вошёл через Telegram, Cord ещё не открывал в беседах.',
+    rules:
+      '«Нажмите „Открыть Cord“ в беседе Telegram»; подвал — «Встречи не записываются.» без «Без аккаунта».',
+    tasks: 'шаг 6, задача 11',
+    kit: '—',
+    src: 'ui/home/HomeShell.tsx, ui/account/ChatsList.tsx',
+    how: 'Кадры: `home-shots.mjs --scenes shelf` (`tg6-home-empty`, `tg6-home-empty-drawer`).',
+  },
+  'home-tg-signed': {
+    title: 'Главная вошедшего — «Сейчас идут» и друзья',
+    what: 'Под входом — «Сейчас идут» (карточки: лица в зелёном кольце, число, место, «Войти») и «Друзья во встречах» («Зайти»).',
+    who: 'Вошёл через Telegram (выбор владельца П2); ответ `web/home` раз в 15 с.',
+    rules:
+      'До четырёх карточек, остальные — «Ещё N»; столбцы по ширине раздела (4 / 2 / 1). Друзья — только с местом («Невидимок» служба не шлёт). Вход — экраном входа с целью `place`. Ничего не идёт — разделов нет.',
+    tasks: 'шаг 6, задача 11',
+    kit: 'Button, Avatar',
+    src: 'ui/account/LiveNow.tsx, ui/account/FriendsNow.tsx, ui/people/Faces.tsx',
+    how: 'Кадры: `home-shots.mjs --scenes shelf` (`tg6-home-live`, `tg6-home-live-end`, `tg6-home-more`, `tg6-home-longnames`).',
+  },
+  'home-tg-chats': {
+    title: 'Панель вошедшего — «Беседы» и общее «Избранное»',
+    what: '«Беседы» над «Избранным»; «Избранное» — встречи устройства и аккаунта одним списком без повторов.',
+    who: 'Вошёл через Telegram; на телефоне — в выдвижной панели, в свёрнутой — значок «Бесед».',
+    rules:
+      'Беседа — знак места, тема крупно, беседа мелко, «идёт» с числом или «Встречи пока нет». Группы и порядок — у встреч устройства; встречи аккаунта — после них, без перетаскивания; у встречи только устройства — тихий знак. Счётчика «N из 10» нет.',
+    tasks: 'шаг 6, задача 11',
+    kit: 'Menu, Badge',
+    src: 'ui/account/ChatsList.tsx, ui/home/FavoritesNav.tsx, ui/account/AccountRoomRow.tsx, core/account-shelf.ts',
+    how: 'Кадры: `home-shots.mjs --scenes shelf` (`tg6-home-live-drawer`, `tg6-home-collapsed`).',
+  },
+  'home-tg-shelf-menu': {
+    title: 'Меню встречи аккаунта и встречи только устройства',
+    what: 'Встреча аккаунта: «Открыть», «Переименовать у себя», «Закрепить», «Скопировать код», «Убрать из аккаунта». Только устройства: прежнее меню и «Добавить в аккаунт…».',
+    who: 'Вошёл через Telegram: ПКМ, «…» или долгое касание по встрече в «Избранном».',
+    rules:
+      '«Добавить в аккаунт…» открывает вопрос о переносе всей полки устройства с числом встреч (одной встречи служба не берёт); у встречи и в аккаунте — ещё «Убрать из аккаунта».',
+    tasks: 'шаг 6, задача 11',
+    kit: 'Menu',
+    src: 'ui/account/AccountRoomRow.tsx, ui/home/RoomRow.tsx',
+    how: 'Кадры: `home-shots.mjs --scenes shelf` (`tg6-home-menu-shelf`, `tg6-home-menu-device`).',
+  },
+  'home-tg-shelf-remove': {
+    title: '«Убрать „…“ из аккаунта?»',
+    what: 'Вопрос перед тем, как встреча уйдёт с полки аккаунта на всех устройствах.',
+    who: 'Меню встречи аккаунта → «Убрать из аккаунта» или Delete на строке.',
+    rules:
+      'Фокус — на «Оставить»; текст говорит, что вошедший в неё из аккаунта (на другом устройстве, в соседней вкладке) из неё выйдет.',
+    tasks: 'шаг 6, задача 11',
+    kit: 'Dialog, Button',
+    src: 'ui/account/RemoveFromAccount.tsx, ui/home/FavoritesNav.tsx',
+    how: 'Кадры: `home-shots.mjs --scenes shelf` (`tg6-home-remove`).',
+  },
+  'meeting-tg-unsave': {
+    title: '«Убрать встречу из аккаунта?» во встрече',
+    what: 'Звезда в шапке встречи, в которую вкладка вошла из аккаунта: снять — только после вопроса «Убрать и выйти».',
+    who: 'Вошёл через Telegram и открыл встречу с полки аккаунта (I1 итоговой проверки волны А).',
+    rules:
+      'Фокус — на «Оставить»; кнопки отступают от текста, как от тела окна в наборе (на телефоне — лист снизу).',
+    tasks: 'шаг 6, задачи 10–11',
+    kit: 'Dialog, Button',
+    src: 'ui/MeetingHeader.tsx, ui/account/RemoveFromAccount.tsx',
+    how: 'Кадры: `home-shots.mjs --scenes account` (`tg6-unsave`).',
+  },
   'tour-create': {
     title: 'Знакомство — «Новая встреча»',
     what: 'Первый шаг знакомства: подсказка у главной кнопки.',
