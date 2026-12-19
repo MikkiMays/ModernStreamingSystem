@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -164,11 +165,21 @@ func contains(list []string, word string) bool {
 
 // number — целое из base64url без `=` (RFC 7518 §6: старший байт первым); пусто или не base64url — нет числа.
 func number(text string) (*big.Int, bool) {
-	raw, err := base64.RawURLEncoding.DecodeString(text)
-	if err != nil || len(raw) == 0 {
+	raw, ok := decode(text)
+	if !ok || len(raw) == 0 {
 		return nil, false
 	}
 	return new(big.Int).SetBytes(raw), true
+}
+
+// decode — байты из base64url без `=`, строго: знак не из алфавита, `=`, перевод строки (разбор Go по умолчанию их
+// молча пропускает) и лишние биты в последнем знаке — не запись. У одних и тех же байтов запись одна.
+func decode(text string) ([]byte, bool) {
+	if strings.ContainsAny(text, "\r\n") {
+		return nil, false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(text)
+	return raw, err == nil
 }
 
 // keyring — память ключей Telegram.
@@ -180,7 +191,12 @@ type keyring struct {
 	mu       sync.Mutex
 	keys     []key
 	loadedAt time.Time // когда набор прочитан; нулевое — ни разу
-	rereadAt time.Time // когда ключи последний раз перечитывали из-за незнакомого kid; нулевое — ни разу
+	// rereadAt — когда ключи последний раз перечитывали при свежем наборе: из-за незнакомого kid или несошедшейся
+	// подписи; нулевое — ни разу.
+	rereadAt time.Time
+	// set — номер прочитанного набора: растёт с каждым чтением; 0 — ни разу. По нему видно, сменился ли набор с тех
+	// пор, как его ключом не сошлась подпись.
+	set uint64
 }
 
 // Исходы поиска ключа в памяти.
@@ -191,13 +207,14 @@ const (
 	keyStale         // набора нет или он старше keysTTL
 )
 
-// pick ищет в памяти ключ для токена с заголовком (kid, alg). Токен без `kid` (о нём документация Telegram молчит)
-// сверяется с единственным ключом своего алгоритма (preflight шага 6, Ruling 17).
-func (r *keyring) pick(now time.Time, kid, alg string) (key, int, string) {
+// pick ищет в памяти ключ для токена с заголовком (kid, alg) и называет номер набора, в котором искал. Токен без
+// `kid` (о нём документация Telegram молчит) сверяется с единственным ключом своего алгоритма (preflight шага 6,
+// Ruling 17).
+func (r *keyring) pick(now time.Time, kid, alg string) (key, int, string, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.loadedAt.IsZero() || now.Sub(r.loadedAt) >= keysTTL || now.Before(r.loadedAt) {
-		return key{}, keyStale, ""
+		return key{}, keyStale, "", r.set
 	}
 	var fit []key
 	named := false
@@ -212,48 +229,69 @@ func (r *keyring) pick(now time.Time, kid, alg string) (key, int, string) {
 	}
 	switch {
 	case kid != "" && len(fit) > 0:
-		return fit[0], keyFound, ""
+		return fit[0], keyFound, "", r.set
 	case kid != "" && named:
-		return key{}, keyMisfit, "alg не подходит ключу с этим kid"
+		return key{}, keyMisfit, "alg не подходит ключу с этим kid", r.set
 	case kid != "":
-		return key{}, keyAbsent, "ключа с таким kid в наборе нет"
+		return key{}, keyAbsent, "ключа с таким kid в наборе нет", r.set
 	case len(fit) == 1:
-		return fit[0], keyFound, ""
+		return fit[0], keyFound, "", r.set
 	case len(fit) > 1:
-		return key{}, keyMisfit, "в токене нет kid, а ключей его alg в наборе несколько"
+		return key{}, keyMisfit, "в токене нет kid, а ключей его alg в наборе несколько", r.set
 	default:
-		return key{}, keyAbsent, "в токене нет kid, и ключа его alg в наборе нет"
+		return key{}, keyAbsent, "в токене нет kid, и ключа его alg в наборе нет", r.set
 	}
 }
 
-// key — ключ для токена с заголовком (kid, alg): из памяти, а если набора нет, он старше часа или такого ключа в нём
-// нет — из заново прочитанного набора. Ради незнакомого ключа набор перечитывается не чаще раза в минуту: дальше —
-// ErrToken без запроса. Ключи не прочитаны — ErrUnavailable; прежний набор при этом цел, пока ему нет часа, а
-// следующий вход спрашивает ключи заново (до этого места доходит только токен, который Telegram выдал на годный код, —
-// засыпать Telegram запросами ключей снаружи нельзя).
-func (c *Client) key(ctx context.Context, kid, alg string) (key, error) {
-	found, state, why := c.keys.pick(c.now(), kid, alg)
+// mismatch — причина отказа, когда подпись токена не сошлась ни с прежним ключом, ни с перечитанным.
+const mismatch = "подпись токена не сошлась"
+
+// key — ключ для токена с заголовком (kid, alg) и номер набора, из которого он взят: из памяти, а если набора нет,
+// он старше часа или такого ключа в нём нет — из заново прочитанного набора. Ради незнакомого ключа набор
+// перечитывается не чаще раза в минуту: дальше — ErrToken без запроса. Ключи не прочитаны — ErrUnavailable; прежний
+// набор при этом цел, пока ему нет часа, а следующий вход спрашивает ключи заново (до этого места доходит только
+// токен, который Telegram выдал на годный код, — засыпать Telegram запросами ключей снаружи нельзя).
+//
+// distrust — номер набора, ключом которого подпись этого токена не сошлась (0 — такого нет): Telegram мог сменить
+// ключ, оставив `kid`. Ключ из того же набора тогда — как незнакомый: стоит одного перечитывания в том же бюджете
+// «раз в минуту», а если набор с тех пор уже сменился (его перечитал соседний вход) — берётся ключ нового набора.
+//
+// Запрос ключей — один за раз, и очередь к нему ждёт не дольше срока запроса: когда Telegram о ключах молчит, входы
+// не копятся друг за другом, а отвечают «не получилось».
+func (c *Client) key(ctx context.Context, kid, alg string, distrust uint64) (key, uint64, error) {
+	pick := func(now time.Time) (key, int, string, uint64) {
+		found, state, why, set := c.keys.pick(now, kid, alg)
+		if state == keyFound && distrust != 0 && set == distrust {
+			return key{}, keyAbsent, mismatch, set
+		}
+		return found, state, why, set
+	}
+	found, state, why, set := pick(c.now())
 	switch state {
 	case keyFound:
-		return found, nil
+		return found, set, nil
 	case keyMisfit:
-		return key{}, rejected(why)
+		return key{}, set, rejected(why)
 	}
 
+	queue := time.NewTimer(c.wait)
+	defer queue.Stop()
 	select {
 	case c.keys.gate <- struct{}{}:
 		defer func() { <-c.keys.gate }()
+	case <-queue.C:
+		return key{}, set, unavailable("ключи: очередь к Telegram не дошла за срок запроса")
 	case <-ctx.Done():
-		return key{}, unavailable("ключи: запрос прерван")
+		return key{}, set, unavailable("ключи: " + cause(ctx, ctx.Err()))
 	}
 	// Пока ждали очереди, ключи мог прочитать другой вход.
 	now := c.now()
-	found, state, why = c.keys.pick(now, kid, alg)
+	found, state, why, set = pick(now)
 	switch state {
 	case keyFound:
-		return found, nil
+		return found, set, nil
 	case keyMisfit:
-		return key{}, rejected(why)
+		return key{}, set, rejected(why)
 	case keyAbsent:
 		c.keys.mu.Lock()
 		recent := !c.keys.rereadAt.IsZero() && now.Sub(c.keys.rereadAt) < rereadEvery && !now.Before(c.keys.rereadAt)
@@ -262,29 +300,31 @@ func (c *Client) key(ctx context.Context, kid, alg string) (key, error) {
 		}
 		c.keys.mu.Unlock()
 		if recent {
-			return key{}, rejected(why)
+			return key{}, set, rejected(why)
 		}
 	}
 
 	status, raw, err := c.ask(ctx, http.MethodGet, "/.well-known/jwks.json", nil)
 	if err != nil {
-		return key{}, err
+		return key{}, set, err
 	}
 	if status < 200 || status > 299 {
-		return key{}, unavailable(fmt.Sprintf("ключи: ответ %d", status))
+		return key{}, set, unavailable(fmt.Sprintf("ключи: ответ %d", status))
 	}
 	keys, err := parseKeys(raw)
 	if err != nil {
-		return key{}, err
+		return key{}, set, err
 	}
 	c.keys.mu.Lock()
 	c.keys.keys, c.keys.loadedAt = keys, now
+	c.keys.set++
 	c.keys.mu.Unlock()
 
-	found, state, why = c.keys.pick(now, kid, alg)
+	// Набор только что прочитан: недоверие к прежнему на него не переходит.
+	found, state, why, set = c.keys.pick(now, kid, alg)
 	if state != keyFound {
 		// Только что прочитанный набор ключа не дал: второй раз подряд его не читают.
-		return key{}, rejected(why)
+		return key{}, set, rejected(why)
 	}
-	return found, nil
+	return found, set, nil
 }

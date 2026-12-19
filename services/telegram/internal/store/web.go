@@ -6,8 +6,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,6 +50,26 @@ type WebLogin struct {
 	ExpiresAt                 time.Time
 }
 
+// String — попытка входа для журнала и ошибки: только куда вернуть и срок. Проверочной строки PKCE, одноразового слова
+// и хэшей в выводе нет: с проверочной строкой и перехваченным кодом вход закончил бы чужой.
+func (l WebLogin) String() string {
+	return fmt.Sprintf("WebLogin(return=%s, expires=%s)", l.ReturnTo, l.ExpiresAt.UTC().Format(time.RFC3339))
+}
+
+// Format — для любого глагола fmt, а не только `%v` и `%s`: при `%d`, `%x`, `%#v` fmt метода String не зовёт и печатает
+// поля отражением (так же устроен config.Secret).
+func (l WebLogin) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, l.String()) }
+
+// GoString — `%#v` у попытки внутри другой структуры.
+func (l WebLogin) GoString() string { return l.String() }
+
+// LogValue — slog видит попытку той же строкой.
+func (l WebLogin) LogValue() slog.Value { return slog.StringValue(l.String()) }
+
+// MarshalJSON — JSON-обработчик slog печатает структуру через encoding/json, мимо String и LogValue её полей. Попытку
+// в JSON никто не пишет: учёт читает и пишет её столбцами.
+func (l WebLogin) MarshalJSON() ([]byte, error) { return json.Marshal(l.String()) }
+
 // WebSession — сессия устройства: чья, когда открыта (CreatedAt — по нему обёртка сверяет отзыв) и когда кончится.
 // Renewed — этот заход записан и срок продлён: cookie пора поставить заново.
 type WebSession struct {
@@ -63,9 +86,10 @@ func checkWebHash(what string, value []byte) error {
 	return nil
 }
 
-// StartWebLogin заводит попытку входа login. Негодная (хэш не той длины, слово возврата не из списка, нет проверочной
-// строки, одноразового слова или срока) — ошибка без записи; вторая попытка с тем же `state` — отказ базы.
-func (s *Store) StartWebLogin(ctx context.Context, login WebLogin) error {
+// StartWebLogin заводит попытку входа login, начатую в момент now (часы службы). Негодная (хэш не той длины, слово
+// возврата не из списка, нет проверочной строки, одноразового слова или срока; срок не позже now или дальше WebLoginTTL
+// от него) — ошибка без записи; вторая попытка с тем же `state` — отказ базы.
+func (s *Store) StartWebLogin(ctx context.Context, login WebLogin, now time.Time) error {
 	if err := checkWebHash("хэш попытки", login.StateHash); err != nil {
 		return err
 	}
@@ -79,6 +103,8 @@ func (s *Store) StartWebLogin(ctx context.Context, login WebLogin) error {
 		return errors.New("вход на сайте: попытка без проверочной строки или одноразового слова")
 	case login.ExpiresAt.IsZero():
 		return errors.New("вход на сайте: попытка без срока")
+	case !login.ExpiresAt.After(now) || login.ExpiresAt.After(now.Add(WebLoginTTL)):
+		return errors.New("вход на сайте: срок попытки — не в пределах 10 минут от начала")
 	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO web_logins (state_hash, binding_hash, verifier, nonce, return_to, expires_at)

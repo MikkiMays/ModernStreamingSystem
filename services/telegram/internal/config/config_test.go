@@ -275,6 +275,85 @@ func TestOIDCIssuerMustBeSecure(t *testing.T) {
 	}
 }
 
+func TestOriginAndIssuerAreNormalised(t *testing.T) {
+	// Источник сверяется с заголовком Origin знак в знак, издатель — с `iss` токена: запись в настройках приводится к
+	// той, что пишут браузер и Telegram, — схема и узел строчными, порт по умолчанию (`:443` у https, `:80` у http)
+	// отброшен, косой черты в конце нет (Ruling 5 проверки задачи 3).
+	for value, want := range map[string]string{
+		"HTTPS://Cord.Online:443/":   "https://cord.online",
+		"https://cord.online:443":    "https://cord.online",
+		"https://cord.online:8443":   "https://cord.online:8443",
+		"https://CORD.online:0443":   "https://cord.online",
+		"https://cord.online:08443":  "https://cord.online:8443",
+		"https://[2001:DB8::1]:443/": "https://[2001:db8::1]",
+		"https://[2001:db8::1]:8443": "https://[2001:db8::1]:8443",
+	} {
+		pairs := base()
+		pairs["TELEGRAM_WEB_ORIGIN"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil || cfg.WebOrigin != want {
+			t.Errorf("TELEGRAM_WEB_ORIGIN=%q → %q, ошибка %v; ждали %q", value, cfg.WebOrigin, err, want)
+		}
+	}
+	for miniApp, want := range map[string]string{
+		"HTTPS://Cord.Online:443/tg": "https://cord.online",
+		"HTTP://127.0.0.1:80/tg":     "http://127.0.0.1",
+	} {
+		pairs := base()
+		pairs["TELEGRAM_MINIAPP_URL"] = miniApp
+		cfg, err := Load(env(pairs))
+		if err != nil || cfg.WebOrigin != want {
+			t.Errorf("TELEGRAM_MINIAPP_URL=%q → источник %q, ошибка %v; ждали %q", miniApp, cfg.WebOrigin, err, want)
+		}
+	}
+	for value, want := range map[string]string{
+		"HTTPS://OAuth.Telegram.org:443/":      "https://oauth.telegram.org",
+		"https://oauth.telegram.org:443":       "https://oauth.telegram.org",
+		"https://OAUTH.example.test:8443/OIDC": "https://oauth.example.test:8443/OIDC",
+		"https://oauth.example.test/oidc//":    "https://oauth.example.test/oidc",
+		"HTTP://LocalHost:80/":                 "http://localhost",
+	} {
+		pairs := base()
+		pairs["TELEGRAM_OIDC_ISSUER"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil || cfg.OIDCIssuer != want {
+			t.Errorf("TELEGRAM_OIDC_ISSUER=%q → %q, ошибка %v; ждали %q", value, cfg.OIDCIssuer, err, want)
+		}
+	}
+}
+
+func TestWebLoginNeedsHTTPSOrigin(t *testing.T) {
+	// Cookie входа — `Secure` и `__Host-`: с источника http браузер их не примет, вход молча не работал бы. Включённый
+	// вход с таким источником — ошибка запуска; выключенный службу не держит (стенд Mini App на http живёт как жил).
+	for _, stage := range []string{"testers", "on"} {
+		for name, pairs := range map[string]map[string]string{
+			"свой источник http":   {"TELEGRAM_WEB_ORIGIN": "http://cord.online"},
+			"свой источник, петля": {"TELEGRAM_WEB_ORIGIN": "http://127.0.0.1:5173"},
+			"HTTP прописными":      {"TELEGRAM_WEB_ORIGIN": "HTTP://cord.online"},
+			"из адреса Mini App":   {"TELEGRAM_MINIAPP_URL": "http://cord.online/tg"},
+		} {
+			all := base()
+			for key, value := range pairs {
+				all[key] = value
+			}
+			all["TELEGRAM_WEB_LOGIN"] = stage
+			if _, err := Load(env(all)); err == nil || !strings.Contains(err.Error(), "TELEGRAM_WEB_ORIGIN") {
+				t.Errorf("%s, вход %s: ошибка = %v, ждали с TELEGRAM_WEB_ORIGIN", name, stage, err)
+			}
+		}
+		pairs := base()
+		pairs["TELEGRAM_WEB_ORIGIN"], pairs["TELEGRAM_WEB_LOGIN"] = "https://cord.online", stage
+		if _, err := Load(env(pairs)); err != nil {
+			t.Errorf("источник https, вход %s: %v", stage, err)
+		}
+	}
+	pairs := base()
+	pairs["TELEGRAM_WEB_ORIGIN"] = "http://127.0.0.1:5173"
+	if cfg, err := Load(env(pairs)); err != nil || cfg.WebOrigin != "http://127.0.0.1:5173" {
+		t.Fatalf("источник http, вход выключен: %q, %v; ждали источник как есть и без ошибки", cfg.WebOrigin, err)
+	}
+}
+
 func TestBotIDIsTheTokenHead(t *testing.T) {
 	// Номер бота — часть токена до двоеточия (preflight, Ruling 17): Telegram называет его в `aud` токена входа.
 	// Токен не по образцу — номера нет.

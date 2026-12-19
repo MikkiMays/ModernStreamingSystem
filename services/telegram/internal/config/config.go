@@ -67,8 +67,9 @@ type Config struct {
 	// ключей, с ним сверяется `iss` токена. Только https — ему уходят секрет клиента и код; http — лишь у петли.
 	OIDCIssuer string
 	// WebOrigin — источник сайта, `схема://узел[:порт]` (TELEGRAM_WEB_ORIGIN; по умолчанию — схема и узел
-	// TELEGRAM_MINIAPP_URL): с ним сверяется `Origin` запросов сайта, от него адрес возврата от Telegram. Пусто —
-	// из адреса Mini App его не вывести; с включённым входом так служба не запускается.
+	// TELEGRAM_MINIAPP_URL), как его пишет браузер: строчными, без порта по умолчанию. С ним сверяется `Origin`
+	// запросов сайта, от него адрес возврата от Telegram. Пусто — из адреса Mini App его не вывести; с включённым
+	// входом служба не запускается ни без источника, ни с источником http (cookie входа — `Secure`).
 	WebOrigin string
 	// WebLogin — ступень входа на сайте: WebLoginOff, WebLoginTesters или WebLoginOn.
 	WebLogin string
@@ -176,6 +177,10 @@ func Load(env func(string) string) (Config, error) {
 		return Config{}, errors.New("TELEGRAM_WEB_ORIGIN: вход на сайте включён, а источника сайта нет — ни своего, " +
 			"ни из TELEGRAM_MINIAPP_URL")
 	}
+	// Cookie входа — `Secure` и `__Host-`: с источника http браузер их не примет, и вход молча не работал бы.
+	if login != WebLoginOff && !strings.HasPrefix(site, "https://") {
+		return Config{}, errors.New("TELEGRAM_WEB_ORIGIN: вход на сайте включён, а источник сайта — не https")
+	}
 	return Config{
 		Token:          Secret(get("CORD_ONLINE_TELEGRAM_BOT_TOKEN")),
 		CoreURL:        or("CORE_URL", "http://127.0.0.1:8080"),
@@ -210,14 +215,29 @@ func webLogin(value string) (string, error) {
 	return "", errors.New("TELEGRAM_WEB_LOGIN: ждали off, testers или on")
 }
 
-// origin — источник адреса, как его пишет браузер в заголовке Origin: `схема://узел[:порт]` строчными, без пути.
-// Не http(s) или без узла — пусто.
+// origin — источник адреса, как его пишет браузер в заголовке Origin: `схема://узел[:порт]` строчными, без пути и без
+// порта по умолчанию (`:443` у https, `:80` у http; порт — числом, без нулей впереди). Не http(s), без узла или с
+// портом не числом — пусто.
 func origin(address *url.URL) string {
-	scheme := strings.ToLower(address.Scheme)
-	if (scheme != "http" && scheme != "https") || address.Hostname() == "" {
+	scheme, host := strings.ToLower(address.Scheme), strings.ToLower(address.Hostname())
+	if (scheme != "http" && scheme != "https") || host == "" {
 		return ""
 	}
-	return scheme + "://" + strings.ToLower(address.Host)
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]" // адрес IPv6
+	}
+	text := address.Port()
+	if text == "" {
+		return scheme + "://" + host
+	}
+	port, err := strconv.Atoi(text)
+	if err != nil || port < 1 || port > 65535 {
+		return ""
+	}
+	if (scheme == "https" && port == 443) || (scheme == "http" && port == 80) {
+		return scheme + "://" + host
+	}
+	return scheme + "://" + host + ":" + strconv.Itoa(port)
 }
 
 // webOrigin — названный источник сайта: ровно источник, без имени с паролем, пути (кроме одной косой черты), запроса
@@ -238,7 +258,9 @@ func webOrigin(value string) (string, error) {
 
 // oidcIssuer — адрес издателя без косой черты в конце. Ему служба шлёт секрет клиента и код входа, поэтому адрес —
 // только https; http — лишь у петли (подменный издатель на этой же машине). Имени с паролем, запроса и якоря в
-// адресе нет: от него строятся адреса входа, обмена и ключей.
+// адресе нет: от него строятся адреса входа, обмена и ключей. Схема и узел — строчными и без порта по умолчанию, как
+// у источника (origin): с этим адресом знак в знак сверяется `iss` токена, а Telegram пишет себя именно так. Путь —
+// как есть: его регистр значим.
 func oidcIssuer(value string) (string, error) {
 	invalid := errors.New("TELEGRAM_OIDC_ISSUER: ждали адрес издателя — https://узел, без запроса")
 	parsed, err := url.Parse(value)
@@ -246,17 +268,18 @@ func oidcIssuer(value string) (string, error) {
 		parsed.Fragment != "" || strings.Contains(value, "#") || parsed.Hostname() == "" {
 		return "", invalid
 	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "https":
-	case "http":
-		host := parsed.Hostname()
+	site := origin(parsed)
+	switch {
+	case strings.HasPrefix(site, "https://"):
+	case strings.HasPrefix(site, "http://"):
+		host := strings.ToLower(parsed.Hostname())
 		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			return "", invalid
 		}
 	default:
 		return "", invalid
 	}
-	return strings.TrimRight(value, "/"), nil
+	return site + strings.TrimRight(parsed.EscapedPath(), "/"), nil
 }
 
 // database разбирает DATABASE_URL — как служба аналитики (`rust/insight/src/config.rs`). В `.env` адрес записан

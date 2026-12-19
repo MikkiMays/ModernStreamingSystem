@@ -739,7 +739,8 @@ func TestPrunesWebLoginsAndSessionsHourly(t *testing.T) {
 	login := func(n byte, left time.Duration) {
 		t.Helper()
 		if err := h.st.StartWebLogin(t.Context(), store.WebLogin{StateHash: hash(n), BindingHash: hash(n),
-			Verifier: "verifier", Nonce: "nonce", ReturnTo: "home", ExpiresAt: now.Add(left)}); err != nil {
+			Verifier: "verifier", Nonce: "nonce", ReturnTo: "home", ExpiresAt: now.Add(left)},
+			now.Add(left-store.WebLoginTTL)); err != nil {
 			t.Fatal(err)
 		}
 	}

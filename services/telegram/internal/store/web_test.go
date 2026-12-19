@@ -2,7 +2,11 @@ package store_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,10 +29,13 @@ func attempt(n int, now time.Time) store.WebLogin {
 		ReturnTo: "home", ExpiresAt: now.Add(store.WebLoginTTL)}
 }
 
-// startLogin заводит попытку входа; отказ роняет тест.
+// started — когда начата попытка login, если её срок — обычный (WebLoginTTL).
+func started(login store.WebLogin) time.Time { return login.ExpiresAt.Add(-store.WebLoginTTL) }
+
+// startLogin заводит попытку входа в момент её начала; отказ роняет тест.
 func startLogin(t *testing.T, s *store.Store, login store.WebLogin) {
 	t.Helper()
-	if err := s.StartWebLogin(t.Context(), login); err != nil {
+	if err := s.StartWebLogin(t.Context(), login, started(login)); err != nil {
 		t.Fatalf("StartWebLogin: %v", err)
 	}
 }
@@ -133,7 +140,7 @@ func TestWebLoginRefusesBadAttempt(t *testing.T) {
 	} {
 		login := attempt(1, now)
 		spoil(&login)
-		if err := s.StartWebLogin(t.Context(), login); err == nil {
+		if err := s.StartWebLogin(t.Context(), login, now); err == nil {
 			t.Errorf("%s: попытка принята", name)
 		}
 	}
@@ -149,11 +156,86 @@ func TestWebLoginRefusesBadAttempt(t *testing.T) {
 	}
 	// Вторая попытка с тем же `state` — отказ базы, первая цела.
 	startLogin(t, s, attempt(1, now))
-	if err := s.StartWebLogin(t.Context(), attempt(1, now)); err == nil {
+	if err := s.StartWebLogin(t.Context(), attempt(1, now), now); err == nil {
 		t.Error("вторая попытка с тем же state принята")
 	}
 	if _, found := takeLogin(t, s, 1, 1, now); !found {
 		t.Fatal("первая попытка пропала после отказа второй")
+	}
+}
+
+func TestStartWebLoginChecksExpiry(t *testing.T) {
+	// Срок попытки — позже «сейчас» и не дальше WebLoginTTL: попытка без будущего или на сутки вперёд — ошибка
+	// программы, и строки нет (preflight шага 6, Ruling 8 проверки задачи 4).
+	s, address := migratedAt(t)
+	now := moment()
+	for n, c := range []struct {
+		name    string
+		expires time.Time
+	}{
+		{"срок — сейчас", now},
+		{"срок в прошлом", now.Add(-time.Second)},
+		{"срок дальше 10 минут", now.Add(store.WebLoginTTL + time.Microsecond)},
+		{"срок через сутки", now.Add(24 * time.Hour)},
+		{"срок — начало счёта лет", time.Unix(0, 0)},
+	} {
+		login := attempt(n+1, now) // у каждой свой state: отказ — от срока, а не от повтора
+		login.ExpiresAt = c.expires
+		if err := s.StartWebLogin(t.Context(), login, now); err == nil {
+			t.Errorf("%s: попытка принята", c.name)
+		}
+	}
+	if rows := loginRows(t, address); rows != 0 {
+		t.Fatalf("попытки с негодным сроком оставили %d строк", rows)
+	}
+	// Края годного: через микросекунду и ровно через WebLoginTTL.
+	for n, expires := range []time.Time{now.Add(time.Microsecond), now.Add(store.WebLoginTTL)} {
+		login := attempt(n+10, now)
+		login.ExpiresAt = expires
+		if err := s.StartWebLogin(t.Context(), login, now); err != nil {
+			t.Errorf("срок %s от начала: %v", expires.Sub(now), err)
+		}
+	}
+}
+
+func TestWebLoginIsNotPrinted(t *testing.T) {
+	// Попытка входа, случайно напечатанная fmt, slog или encoding/json, не выдаёт ни проверочной строки PKCE, ни
+	// одноразового слова, ни хэшей: с проверочной строкой и перехваченным кодом вход заканчивает чужой.
+	login := store.WebLogin{StateHash: bytes.Repeat([]byte{0xA1}, 32), BindingHash: bytes.Repeat([]byte{0xB2}, 32),
+		Verifier: "verifier-VERIFIER-fake", Nonce: "nonce-NONCE-fake", ReturnTo: "settings",
+		ExpiresAt: time.Unix(1_800_000_000, 0).UTC()}
+	hidden := []string{login.Verifier, login.Nonce, "a1a1a1", "b2b2b2", "A1A1A1", "B2B2B2", "161 161", "178 178",
+		"oaGhoa", "srKysr"}
+	var texts []string
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x"} {
+		texts = append(texts, fmt.Sprintf(verb, login), fmt.Sprintf(verb, &login),
+			fmt.Sprintf(verb, struct{ Login store.WebLogin }{login}))
+	}
+	raw, err := json.Marshal(struct{ Login store.WebLogin }{login})
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts = append(texts, string(raw))
+	for _, handler := range []func(*bytes.Buffer) slog.Handler{
+		func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+		func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+	} {
+		var out bytes.Buffer
+		log := slog.New(handler(&out))
+		log.Info("попытка", "login", login, "pointer", &login, "any", any(login))
+		log.Info("попытка", slog.Any("group", struct{ Login store.WebLogin }{login}))
+		texts = append(texts, out.String())
+	}
+	for _, text := range texts {
+		for _, secret := range hidden {
+			if strings.Contains(text, secret) {
+				t.Fatalf("в выводе попытки входа видно скрываемое (%q): %s", secret, text)
+			}
+		}
+	}
+	// Что видно — куда вернуть и срок: по ним попытку узнают в журнале.
+	if text := fmt.Sprint(login); !strings.Contains(text, "settings") {
+		t.Fatalf("в выводе попытки нет слова возврата: %s", text)
 	}
 }
 

@@ -628,6 +628,16 @@ func TestUpsertPerson(t *testing.T) {
 	if found, ok, err := s.Person(ctx, 7); err != nil || !ok || found != person {
 		t.Fatalf("Person(7) = %+v, %v, %v; ждали %+v", found, ok, err, person)
 	}
+	// Пустой язык прежнего не затирает (как у EnsureIdentity): сообщение без `language_code` и вход на сайте языка
+	// не несут, а по нему пишутся двери и ответы бота.
+	person = store.Person{UserID: 7, FirstName: "Анна"}
+	if err := s.UpsertPerson(ctx, person); err != nil {
+		t.Fatalf("UpsertPerson без языка: %v", err)
+	}
+	person.LanguageCode = "en"
+	if found, ok, err := s.Person(ctx, 7); err != nil || !ok || found != person {
+		t.Fatalf("после UpsertPerson без языка: %+v, %v, %v; ждали %+v — прежний язык", found, ok, err, person)
+	}
 	if found, ok, err := s.Person(ctx, 8); err != nil || ok {
 		t.Fatalf("Person неизвестного = %+v, %v, %v; ждали «нет»", found, ok, err)
 	}

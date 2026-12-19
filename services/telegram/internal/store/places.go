@@ -71,12 +71,14 @@ const (
 	ChatMigrated = "migrated"
 )
 
-// UpsertPerson заводит человека или заменяет его поля: профиль Telegram — последний увиденный.
+// UpsertPerson заводит человека или заменяет его поля: профиль Telegram — последний увиденный. Пустой язык прежнего не
+// затирает, как у EnsureIdentity: событие без `language_code` не стирает язык, на котором человеку пишут двери.
 func (s *Store) UpsertPerson(ctx context.Context, p Person) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO people (user_id, first_name, last_name, username, language_code) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name,
-			username = excluded.username, language_code = excluded.language_code, updated_at = now()`,
+			username = excluded.username,
+			language_code = coalesce(nullif(excluded.language_code, ''), people.language_code), updated_at = now()`,
 		p.UserID, p.FirstName, p.LastName, p.Username, p.LanguageCode)
 	if err != nil {
 		return fmt.Errorf("человек: %w", err)

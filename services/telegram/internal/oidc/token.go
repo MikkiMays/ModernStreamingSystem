@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"math"
 	"strconv"
@@ -27,8 +26,9 @@ const (
 // по нему не называется.
 //
 // Поля: `iss` равен издателю; `aud` — Client ID или номер бота, строкой или массивом из одной строки; `exp` позже
-// «сейчас − 60 с»; `iat` не позже «сейчас + 60 с» и не старше 10 минут; `nonce`, если он есть, равен присланному
-// (решение 4: нет — не отказ); `id` — номер человека: целое больше нуля, числом JSON или строкой из одних цифр.
+// «сейчас − 60 с»; `iat` не позже «сейчас + 60 с» и не старше 10 минут; `nbf`, если он есть, не позже «сейчас +
+// 60 с»; `nonce`, если он есть, равен присланному (решение 4: нет — не отказ); `id` — номер человека: целое больше
+// нуля, числом JSON или строкой из одних цифр.
 func (c *Client) verify(ctx context.Context, token, nonce string) (Person, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -49,18 +49,24 @@ func (c *Client) verify(ctx context.Context, token, nonce string) (Person, error
 	if header.Alg != algRS256 && header.Alg != algES256 {
 		return Person{}, rejected("alg токена — не RS256 и не ES256")
 	}
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || len(signature) == 0 {
+	signature, ok := decode(parts[2])
+	if !ok || len(signature) == 0 {
 		return Person{}, rejected("подпись токена не разобрана")
 	}
-	signer, err := c.key(ctx, header.Kid, header.Alg)
+	signer, set, err := c.key(ctx, header.Kid, header.Alg, 0)
 	if err != nil {
 		return Person{}, err
 	}
 	// Подписаны сами знаки первых двух частей, как они пришли.
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if !signer.verify(digest[:], signature) {
-		return Person{}, rejected("подпись токена не сошлась")
+		// Telegram мог сменить ключ, оставив `kid`: ключи перечитываются (не чаще раза в минуту — тот же бюджет, что у
+		// незнакомого `kid`), и подпись сверяется с ключом нового набора. Не перечитали, ключа нет или подпись не
+		// сошлась и с ним — отказ один: о подписи.
+		signer, _, err = c.key(ctx, header.Kid, header.Alg, set)
+		if err != nil || !signer.verify(digest[:], signature) {
+			return Person{}, rejected(mismatch)
+		}
 	}
 
 	var claims map[string]json.RawMessage
@@ -90,6 +96,16 @@ func (c *Client) verify(ctx context.Context, token, nonce string) (Person, error
 	}
 	if now.Sub(iat) > maxAge {
 		return Person{}, rejected("iat: токен старше 10 минут")
+	}
+	// `nbf` в примере Telegram нет; если он есть — раньше него токен не действует (тот же запас на часы).
+	if raw, present := claims["nbf"]; present && !null(raw) {
+		nbf, ok := moment(raw)
+		if !ok {
+			return Person{}, rejected("nbf: не время")
+		}
+		if nbf.After(now.Add(skew)) {
+			return Person{}, rejected("nbf: токен ещё не действует")
+		}
 	}
 	// Решение 4: nonce шлём всегда; Telegram вернул его — он обязан совпасть, не вернул (или вернул null) — не отказ:
 	// токен пришёл службе напрямую по TLS в ответ на код с PKCE, nonce здесь — второй слой.
@@ -123,10 +139,11 @@ func (c *Client) verify(ctx context.Context, token, nonce string) (Person, error
 	return person, nil
 }
 
-// part разбирает часть токена — JSON в base64url без `=` — в out. Знак `=` и любой знак не из алфавита — не часть.
+// part разбирает часть токена — JSON в base64url без `=` — в out. Запись — строгая (decode): знак `=`, перевод
+// строки, любой знак не из алфавита и лишние биты в последнем знаке — не часть.
 func part(encoded string, out any) bool {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
+	raw, ok := decode(encoded)
+	if !ok {
 		return false
 	}
 	return json.Unmarshal(raw, out) == nil

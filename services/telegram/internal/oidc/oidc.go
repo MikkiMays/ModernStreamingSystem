@@ -109,6 +109,8 @@ type Client struct {
 	secret                               config.Secret
 	http                                 *http.Client
 	now                                  func() time.Time
+	// secure — издателю можно слать секрет клиента и код: его адрес — https (http — только у петли). Считается в New.
+	secure bool
 	// wait — срок одного запроса; меняют только тесты.
 	wait time.Duration
 	keys keyring
@@ -127,6 +129,7 @@ func New(cfg Config) *Client {
 		now = time.Now
 	}
 	return &Client{
+		secure:      secureIssuer(cfg.Issuer),
 		issuer:      strings.TrimRight(cfg.Issuer, "/"),
 		clientID:    cfg.ClientID,
 		botID:       cfg.BotID,
@@ -139,6 +142,10 @@ func New(cfg Config) *Client {
 	}
 }
 
+// budget — срок всего обмена (Exchange): два срока запроса. Обычный вход — два запроса (обмен и, на пустой памяти,
+// ключи); очередь за ключами и перечитывание делят тот же срок.
+func (c *Client) budget() time.Duration { return 2 * c.wait }
+
 // Format — клиент, случайно напечатанный fmt или slog (любым глаголом), показывает только издателя. Без него `%v`
 // вывел бы пару клиента: неэкспортированные поля fmt печатает отражением, мимо методов config.Secret.
 func (c *Client) Format(f fmt.State, _ rune) {
@@ -149,9 +156,30 @@ func (c *Client) Format(f fmt.State, _ rune) {
 	_, _ = fmt.Fprintf(f, "oidc.Client(%s)", issuer)
 }
 
-// Ready — пара клиента задана (и есть куда и откуда идти): без этого ни адрес входа, ни обмен не имеют смысла.
+// Ready — пара клиента задана, и есть куда и откуда идти: адрес возврата и издатель, которому можно слать секрет
+// клиента (secureIssuer). Без этого ни адрес входа, ни обмен не имеют смысла, и в сеть клиент не идёт.
 func (c *Client) Ready() bool {
-	return c.clientID != "" && c.secret != "" && c.issuer != "" && c.redirectURI != ""
+	return c.clientID != "" && c.secret != "" && c.secure && c.redirectURI != ""
+}
+
+// secureIssuer — адрес издателя годится: `https://узел`, а `http` — только у петли (подменный издатель на этой же
+// машине); без имени с паролем, запроса и якоря. То же правило держит разбор настроек (config, TELEGRAM_OIDC_ISSUER);
+// здесь оно — для клиента, собранного мимо него: издателю уходят секрет клиента, код входа и проверочная строка.
+func secureIssuer(issuer string) bool {
+	parsed, err := url.Parse(issuer)
+	if err != nil || parsed.User != nil || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || strings.Contains(issuer, "#") || parsed.Hostname() == "" {
+		return false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+		return true
+	case "http":
+		host := strings.ToLower(parsed.Hostname())
+		ip := net.ParseIP(host)
+		return host == "localhost" || (ip != nil && ip.IsLoopback())
+	}
+	return false
 }
 
 // Attempt — попытка входа: три случайных значения, каждое — 32 байта `crypto/rand`, base64url без `=` (43 знака).
@@ -210,18 +238,26 @@ type Person struct {
 }
 
 // Exchange меняет код возврата code на токен попытки a и проверяет его: один запрос обмена и, если ключи Telegram
-// не в памяти, один запрос ключей — каждый не дольше 8 с. Код у Telegram одноразов: повтор Exchange с тем же кодом
-// кончится ErrRefused.
+// не в памяти, один запрос ключей — каждый не дольше 8 с, а всё вместе, с очередью за ключами и их перечитыванием, —
+// не дольше 16 с (budget): у вызывающего своего срока может не быть. Код у Telegram одноразов: повтор Exchange с тем
+// же кодом кончится ErrRefused.
 //
 // Ошибки — ErrUnavailable, ErrRefused или ErrToken (errors.Is), причина для журнала — Reason.
 func (c *Client) Exchange(ctx context.Context, code string, a Attempt) (Person, error) {
-	// Без пары клиента в сеть идти не с чем; к тому же пустой Client ID «совпал» бы с пустым `aud`.
+	// Без пары клиента и безопасного издателя в сеть идти не с чем и некуда; к тому же пустой Client ID «совпал» бы с
+	// пустым `aud`.
 	if !c.Ready() {
-		return Person{}, unavailable("пара клиента не задана")
+		return Person{}, unavailable("пара клиента не задана или издатель не по https")
 	}
 	if code == "" {
 		return Person{}, refused("кода нет")
 	}
+	// Без проверочной строки обмен шёл бы без PKCE, без одноразового слова токен не сверить с попыткой.
+	if a.Verifier == "" || a.Nonce == "" {
+		return Person{}, refused("попытка без проверочной строки или одноразового слова")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.budget())
+	defer cancel()
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -309,15 +345,15 @@ func (c *Client) ask(ctx context.Context, method, path string, form url.Values) 
 }
 
 // cause — вид сетевого сбоя словами: журналу этого хватает, а текст ошибки net/http несёт адрес запроса. ctx —
-// контекст вызывающего: он прерван — так и сказано, иначе срок вышел у самого запроса.
+// контекст обмена: вызывающий его прервал — так и сказано; срок вышел — у запроса или у всего обмена — тайм-аут.
 func cause(ctx context.Context, err error) string {
 	var dns *net.DNSError
 	var certificate *tls.CertificateVerificationError
 	var network net.Error
 	switch {
-	case ctx.Err() != nil:
+	case errors.Is(ctx.Err(), context.Canceled):
 		return "запрос прерван"
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+	case ctx.Err() != nil, errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
 		return "тайм-аут"
 	case errors.As(err, &dns):
 		return "имя узла не найдено"
