@@ -720,3 +720,74 @@ func TestPrunesOldRevocationsDaily(t *testing.T) {
 		t.Fatal("через сутки старый отзыв не вычищен")
 	}
 }
+
+func TestPrunesWebLoginsAndSessionsHourly(t *testing.T) {
+	// Вход на сайте (шаг 6): истёкшие попытки входа (10 минут) и сессии устройств чистятся раз в час — своим кругом,
+	// не суточным: попытку заводит любой, кто нажал «Войти», и за сутки их набралось бы без счёта.
+	h := newHarness(t)
+	now := time.Now().Truncate(time.Microsecond)
+	p := New(h.api, h.st, func(context.Context, botapi.Update) error { return nil },
+		slog.New(slog.NewJSONHandler(h, nil)))
+	p.now = func() time.Time { return now }
+	const anna = 8000000002
+	if err := h.st.UpsertPerson(t.Context(), store.Person{UserID: anna, FirstName: "Анна"}); err != nil {
+		t.Fatal(err)
+	}
+	hash := func(n byte) []byte { return bytes.Repeat([]byte{n}, 32) }
+	free := store.Issue{UserKey: hash(0xEE), At: now}
+	// login, session — попытка входа, что истекает через left, и сессия, которой столько же осталось.
+	login := func(n byte, left time.Duration) {
+		t.Helper()
+		if err := h.st.StartWebLogin(t.Context(), store.WebLogin{StateHash: hash(n), BindingHash: hash(n),
+			Verifier: "verifier", Nonce: "nonce", ReturnTo: "home", ExpiresAt: now.Add(left)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := func(n byte, left time.Duration) {
+		t.Helper()
+		opened := now.Add(left - store.WebSessionIdle)
+		if err := h.st.OpenWebSession(t.Context(), hash(n), anna, opened, free); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func() (logins, sessions int) {
+		t.Helper()
+		conn, err := pgx.Connect(t.Context(), h.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+		err = conn.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM telegram.web_logins), "+
+			"(SELECT count(*) FROM telegram.web_sessions)").Scan(&logins, &sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return logins, sessions
+	}
+
+	session(1, 90*time.Minute)
+	session(2, 30*time.Minute)
+	login(1, -time.Second)
+	login(2, 30*time.Minute)
+	login(3, 90*time.Minute)
+	session(3, -time.Second)
+	p.prune(t.Context())
+	if logins, sessions := rows(); logins != 2 || sessions != 2 {
+		t.Fatalf("после чистки: %d попыток и %d сессий; ждали по две живые", logins, sessions)
+	}
+	// Час не прошёл — второй чистки нет; прошёл — истёкшее за это время вычищено.
+	now = now.Add(59 * time.Minute)
+	p.prune(t.Context())
+	if logins, sessions := rows(); logins != 2 || sessions != 2 {
+		t.Fatalf("чистка раньше чем через час: %d попыток и %d сессий", logins, sessions)
+	}
+	now = now.Add(time.Minute)
+	p.prune(t.Context())
+	if logins, sessions := rows(); logins != 1 || sessions != 1 {
+		t.Fatalf("через час: %d попыток и %d сессий; ждали по одной живой", logins, sessions)
+	}
+	// Суточный круг (отметки, отзывы) идёт своим чередом: через час после первой чистки он не повторялся.
+	if !p.pruned.Equal(now.Add(-time.Hour)) || !p.prunedWeb.Equal(now) {
+		t.Fatalf("суточная чистка была %s, часовая — %s; ждали %s и %s", p.pruned, p.prunedWeb, now.Add(-time.Hour), now)
+	}
+}

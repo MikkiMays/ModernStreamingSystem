@@ -49,6 +49,9 @@ const (
 	// хранит сутки: отметка старше уже не встретит повтора, неделя — с запасом.
 	pruneEvery  = 24 * time.Hour
 	keepHandled = 7 * 24 * time.Hour
+	// pruneWebEvery — раз в час стираются истёкшие попытки входа на сайте и сессии устройств (шаг 6). Не в суточном
+	// круге: попытку (10 минут жизни) заводит любой, кто нажал «Войти», — за сутки их набралось бы без счёта.
+	pruneWebEvery = time.Hour
 	// staleAfter — смещение, что не сдвигалось дольше, не отправляется: после недели без обновлений Telegram
 	// выбирает номер следующего наугад (Bot API, Update.update_id), и старое смещение «подтвердило» бы его, не
 	// показав. Шесть суток — с запасом до недели.
@@ -89,9 +92,11 @@ type Poller struct {
 	sleep func(ctx context.Context, d time.Duration) error
 	now   func() time.Time
 
-	// pruned — когда отметки чистились последний раз; up — последний getUpdates удался (для журнала переходов).
-	pruned time.Time
-	up     bool
+	// pruned — когда отметки чистились последний раз, prunedWeb — когда учёт входа на сайте; up — последний getUpdates
+	// удался (для журнала переходов).
+	pruned    time.Time
+	prunedWeb time.Time
+	up        bool
 
 	updates *prometheus.CounterVec
 	errors  *prometheus.CounterVec
@@ -330,9 +335,11 @@ func (p *Poller) down() {
 }
 
 // prune раз в сутки забывает отметки обновлений старше недели и отзывы сессий старше store.RevocationKeep (сессий,
-// что они отзывали, уже не бывает). Сбой — в журнал; следующая попытка — в следующем круге.
+// что они отзывали, уже не бывает), а раз в час — учёт входа на сайте (pruneWeb). Сбой — в журнал; следующая попытка
+// — в следующем круге.
 func (p *Poller) prune(ctx context.Context) {
 	now := p.now()
+	p.pruneWeb(ctx, now)
 	if !p.pruned.IsZero() && now.Sub(p.pruned) < pruneEvery {
 		return
 	}
@@ -349,6 +356,27 @@ func (p *Poller) prune(ctx context.Context) {
 		return
 	}
 	p.pruned = now
+}
+
+// pruneWeb раз в час стирает попытки входа на сайте и сессии устройств, срок которых вышел (шаг 6). Чтение и так их
+// не находит — чистка только убирает строки. Сбой — в журнал; следующая попытка — в следующем круге.
+func (p *Poller) pruneWeb(ctx context.Context, now time.Time) {
+	if !p.prunedWeb.IsZero() && now.Sub(p.prunedWeb) < pruneWebEvery {
+		return
+	}
+	if err := p.st.PruneWebLogins(ctx, now); err != nil {
+		if ctx.Err() == nil {
+			p.log.Warn("истёкшие попытки входа на сайте не вычищены, повтор в следующем круге", "error", err.Error())
+		}
+		return
+	}
+	if err := p.st.PruneWebSessions(ctx, now); err != nil {
+		if ctx.Err() == nil {
+			p.log.Warn("истёкшие сессии сайта не вычищены, повтор в следующем круге", "error", err.Error())
+		}
+		return
+	}
+	p.prunedWeb = now
 }
 
 // kindOf — вид обновления для метрики и журнала.

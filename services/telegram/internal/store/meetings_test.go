@@ -282,6 +282,46 @@ func TestBoundPlacesAndPlaceOf(t *testing.T) {
 	}
 }
 
+func TestEnsureIdentityKeepsLanguage(t *testing.T) {
+	// Вход на сайте (шаг 6) языка Telegram не знает: токен его не несёт, и человек приходит с пустым языком. Пустой
+	// язык прежнего не затирает — имя и @username при этом свежие; названный язык заменяет прежний, как раньше.
+	s, _ := migratedAt(t)
+	ctx := t.Context()
+	anna := store.Person{UserID: annaID, FirstName: "Анна", Username: "anna", LanguageCode: "ru"}
+	first := identified(t, s, anna)
+	person := func() store.Person {
+		t.Helper()
+		p, _, found, err := s.Identity(ctx, annaID)
+		if err != nil || !found {
+			t.Fatalf("Identity: %v, найдено %v", err, found)
+		}
+		return p
+	}
+
+	site := store.Person{UserID: annaID, FirstName: "Аня", LastName: "Смирнова", Username: "anya"}
+	if again := identified(t, s, site); !bytes.Equal(again, first) {
+		t.Fatal("вход на сайте дал другую личность")
+	}
+	want := site
+	want.LanguageCode = "ru"
+	if got := person(); got != want {
+		t.Fatalf("после входа на сайте: %+v; ждали свежее имя и прежний язык %+v", got, want)
+	}
+	// Mini App называет язык — он и остаётся; следующий вход на сайте его снова не трогает.
+	site.LanguageCode = "de"
+	identified(t, s, site)
+	site.LanguageCode = ""
+	identified(t, s, site)
+	if got := person(); got.LanguageCode != "de" {
+		t.Fatalf("язык после Mini App и входа на сайте: %q, ждали de", got.LanguageCode)
+	}
+	// Человек, впервые пришедший с сайта, — без языка.
+	identified(t, s, store.Person{UserID: borisID, FirstName: "Борис"})
+	if p, _, found, err := s.Identity(ctx, borisID); err != nil || !found || p.LanguageCode != "" {
+		t.Fatalf("новый человек с сайта: %+v, %v, %v; ждали пустой язык", p, found, err)
+	}
+}
+
 // hashOf — хэш личности человека в учёте; пусто — NULL.
 func hashOf(t *testing.T, address string, userID int64) string {
 	t.Helper()

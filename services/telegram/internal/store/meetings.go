@@ -98,9 +98,9 @@ func IdentityHash(identity []byte) string {
 }
 
 // EnsureIdentity — личность человека p, при нужде заведённая (crypto/rand), и его профиль из Telegram — последний
-// увиденный (имя, @username, язык). Личность, раз заведённая, не меняется: по ней ядро узнаёт участника. Вместе с
-// личностью пишется её хэш (IdentityHash); личность есть, а хэша нет (человека завела служба до шага 5) — он
-// дописывается.
+// увиденный (имя, @username, язык). Пустой язык прежнего не затирает: вход на сайте (шаг 6) языка Telegram не знает —
+// токен его не несёт. Личность, раз заведённая, не меняется: по ней ядро узнаёт участника. Вместе с личностью пишется
+// её хэш (IdentityHash); личность есть, а хэша нет (человека завела служба до шага 5) — он дописывается.
 //
 // Запись идёт по доказательству issue (initData человека) и в той же транзакции проверяет его отзыв (unrevoked):
 // человек удалил данные после выдачи — ErrRevoked, и ни строки, ни правки профиля не остаётся. Так запрос, что
@@ -116,7 +116,8 @@ func (s *Store) EnsureIdentity(ctx context.Context, p Person, issue Issue) ([]by
 			INSERT INTO people (user_id, first_name, last_name, username, language_code, identity, identity_hash)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name,
-				username = excluded.username, language_code = excluded.language_code,
+				username = excluded.username,
+				language_code = coalesce(nullif(excluded.language_code, ''), people.language_code),
 				identity = coalesce(people.identity, excluded.identity),
 				identity_hash = CASE WHEN people.identity IS NULL THEN excluded.identity_hash
 					ELSE people.identity_hash END,
