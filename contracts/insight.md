@@ -83,7 +83,7 @@ base64 от JSON `{algorithm, challenge, number, salt, signature}`; годитс
 
 | `type` | Кто шлёт | Поля |
 | --- | --- | --- |
-| `join` | ядро, вход удался | `room`, `profile`, `member`, `how`: `create` \| `link` \| `code` \| `saved` \| `rejoin` \| `telegram` — вход личностью через службу Telegram (встреча беседы; её создание — `create`, `profile` — псевдоним личности) \| `guest` — гость по пропуску службы Telegram (шаг 4б, волна 2: встреча беседы, `profile` — псевдоним личности, которую служба завела на пропуск, `client` — `web`), `node`, `client` |
+| `join` | ядро, вход удался | `room`, `profile`, `member`, `how`: `create` \| `link` \| `code` \| `saved` \| `rejoin` \| `telegram` — вход личностью через службу Telegram (встреча беседы; её создание — `create`, `profile` — псевдоним личности; с шага 6 — и вход с сайта, вошедшего через Telegram: во встречу беседы и с полки аккаунта в обычную встречу — его отличает `client`: `web`, `desktop` или `android`, а у Mini App — `telegram`; своей двери у входа с полки нет) \| `guest` — гость по пропуску службы Telegram (шаг 4б, волна 2: встреча беседы, `profile` — псевдоним личности, которую служба завела на пропуск, `client` — `web`), `node`, `client` |
 | `join_fail` | ядро, отказ двери | `profile`, `how`, `code` — код отказа |
 | `media_up` | ядро, участник соединился с узлом | `room`, `profile`, `member`, `node` |
 | `media_down` | ядро | `room`, `profile`, `member`, `reason`: `left` \| `lost` \| `removed` \| `ended` \| `moved` |

@@ -131,6 +131,15 @@ docker compose up -d
 в `.local/telegram-online.env` и пересоздание контейнера `telegram`: выдача кода и привязка гаснут, отвязка и вход
 работают.
 
+Вход через Telegram на сайте и полка аккаунта (шаг 6; `contracts/telegram.md` §10, README службы — «Вход на сайте»)
+— ступень `TELEGRAM_WEB_LOGIN` в `.local/telegram-online.env`: `off` (по умолчанию и без строки), `testers` (только
+`TELEGRAM_TESTERS`) или `on`; применяет пересоздание контейнера `telegram`. `off` — выключатель без отката образов:
+начало входа и ручки сайта отвечают `503 TG_OFF`, сессии целы. Там же пара клиента от BotFather —
+`TELEGRAM_OIDC_CLIENT_ID`, `TELEGRAM_OIDC_CLIENT_SECRET` (`backlog/OWNER-ACTIONS.md`, J.3; значения — ни в репозиторий,
+ни в журнал); дошла ли — строка запуска службы (`oidc: true`). Источник сайта (`TELEGRAM_WEB_ORIGIN`) и издатель
+(`TELEGRAM_OIDC_ISSUER`) по умолчанию верны для продукта. Cookie входа (`__Host-cord-tg`, `__Host-cord-tg-login`) шлюз
+отдаёт только службе Telegram, из `Cookie` прочих получателей вырезает (`infra/Caddyfile`, `@site_cookies_elsewhere`).
+
 Адрес Mini App — `PUBLIC_URL` + `/tg`: шлюз отдаёт там `tg.html` и только этому пути разрешает рамку
 `frame-ancestors https://web.telegram.org` (Telegram Web открывает Mini App в iframe); у всех остальных
 путей — `frame-ancestors 'none'` и `X-Frame-Options DENY`. Проверка — `bash infra/csp-check.sh`.

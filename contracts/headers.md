@@ -21,14 +21,19 @@
 задевает; возврат без `X-Cord-Profile` (старый клиент) наследует хэш личности прежнего сеанса из Telegram и при
 снятии «Это я» гаснет вместе с ним (`contracts/telegram.md` §7). Шаг 4б, волна 2: гость по пропуску тоже входит не
 профилем, а личностью, которую служба завела на его пропуск (дверь `…/guest`), — правило одной встречи для него
-считается по её хэшу; вход страницы гостя идёт через службу, и профиль устройства до ядра не доходит.
+считается по её хэшу; вход страницы гостя идёт через службу, и профиль устройства до ядра не доходит. Шаг 6, вход через
+Telegram на сайте: вход с полки аккаунта (`POST /api/v1/telegram/web/enter`) идёт через службу личностью, без
+`X-Cord-Profile`, — правило одной встречи для него считается по хэшу личности. Секрет профиля устройства сайт
+отдаёт службе только телом переноса полки (`POST /api/v1/telegram/web/shelf/import`, `{profile}`): служба передаёт
+ядру его в теле (`POST /internal/telegram/identities/import`), ядро берёт хэш — тот же ключ, что у избранного; ни
+служба, ни ядро секрет не хранят и в журнал не пишут (`contracts/telegram.md` §7, §10.7).
 
 ## `X-Cord-Client` — каким клиентом открыт Cord (R210, Р-126)
 
 | | |
 | --- | --- |
 | Значение | слово: `web` (браузер, в том числе браузер телефона), `desktop` (приложение для Windows), `android` (приложение для телефона), `telegram` (Mini App) |
-| Куда | во все запросы веба к ядру (`web/src/core/client-kind.ts`); служба Telegram ставит `telegram` во входы личностью (`/internal/telegram/*`), а в дверь гостя по пропуску (`POST /internal/telegram/rooms/{id}/guest`, шаг 4б, волна 2) — `web`: гость входит из браузера, и журнал участников и факт `join` называют его клиентом браузера |
+| Куда | во все запросы веба к ядру (`web/src/core/client-kind.ts`) и с шага 6 — к службе Telegram (`/api/v1/telegram/web/*`); служба Telegram ставит `telegram` во входы личностью из Mini App (`/internal/telegram/*`), в дверь гостя по пропуску (`POST /internal/telegram/rooms/{id}/guest`, шаг 4б, волна 2) — `web`: гость входит из браузера, и журнал участников и факт `join` называют его клиентом браузера; во вход с сайта (`POST /api/v1/telegram/web/enter` → `…/enter`, шаг 6, решение 18) — слово, которое прислал веб: `web`, `desktop` или `android`; иное, несколько значений и `telegram` — `web` |
 | Обязателен | нет. Без него или с чужим словом тип угадывается по `User-Agent`: `Electron` — `desktop`, иначе `web` |
 | Что хранит ядро | только слово типа и слово ОС из `User-Agent` (`windows`, `macos`, `linux`, `android`, `ios`, `other`) в журнале участников (`meeting_participants`, V18); слово типа уходит в факт `join` службы аналитики (`client`); строка агента не хранится нигде |
 | Разбор | `server/.../activity/ClientKind.java` |
@@ -75,17 +80,53 @@
 
 | | |
 | --- | --- |
-| `X-Service-Secret` | ставит служба (бот, музыка, кинозал, служба Telegram): ключ `service` — HKDF-SHA256 от `INTERNAL_SECRET`, соль `cord-internal-secret`, base64url без `=` (`server/.../access/InternalKeys.java`, `services/cord_services/keys.py`, `services/telegram/internal/keys`). Открывает `/internal/` (`/internal/telegram/*` — только он), проходит пароль сервера, делает `X-Cord-Actor` правдой и открывает `X-Real-IP` — на всех путях ядра (служба Telegram входит от имени человека и называет его адрес). Сам секрет в этом заголовке — `403` на `/internal/` и не служба. Только с ним служба Telegram называет встречу беседы — `PUT /internal/telegram/rooms/{id}/title` (`{"title"}`, ≤ 80 знаков, `204`; нет встречи — `404 ROOM_NOT_FOUND`): название встречи, привязанной к месту, — имя беседы или темы, в Cord его не меняют (`PUT /api/v1/rooms/{id}/settings` с другим названием — `409 TITLE_LOCKED`, снимок несёт `titleLocked`). Им же служба спрашивает, кто сидит во встречах мест (`POST /internal/telegram/presence`), и просит забыть личность при «Удалить мои данные» (`POST /internal/telegram/identities/forget`, `204`) — от себя, без `X-Real-IP` и `X-Cord-Client` (шаг 5, `contracts/telegram.md` §7). Шаг 4б: так же, от себя, служба спрашивает, создатель ли предъявил пропуск комнаты панели «Подключить Telegram» (`POST /internal/telegram/rooms/{id}/owner` `{credential, identity?}` → `200 {title, placeLocked, placeFounded, hosted}`, отказы — как у настроек встречи), и связывает с создателем личность привязавшего — «Это я» (`…/host` `{credential, identity}`, `…/unhost` `{credential}`, `204`; недоступно — `409 HOST_UNAVAILABLE`); пропуск и личность — только в теле. Волна 2: гостя по пропуску служба ведёт во встречу беседы дверью `POST /internal/telegram/rooms/{id}/guest` (`{commandId, identity, name, invitedBy?, leave?, enteredAt?}` → `Admission`; погасший пропуск — `410 GUEST_PASS_ENDED`, завершённая встреча до первого входа — `409 GUEST_MEETING_CLOSED`) — от имени гостя, с его `X-Real-IP` и `X-Cord-Client: web`; отзыв пропуска — тот же `identities/forget` с личностью гостя. Флаги `PUT …/flags` с шага 4б ставятся и снимаются по учёту привязок, их смена у открытой встречи объявляется сидящим (`room.changed`), а снятое место снимает и `closedWith` |
+| `X-Service-Secret` | ставит служба (бот, музыка, кинозал, служба Telegram): ключ `service` — HKDF-SHA256 от `INTERNAL_SECRET`, соль `cord-internal-secret`, base64url без `=` (`server/.../access/InternalKeys.java`, `services/cord_services/keys.py`, `services/telegram/internal/keys`). Открывает `/internal/` (`/internal/telegram/*` — только он), проходит пароль сервера, делает `X-Cord-Actor` правдой и открывает `X-Real-IP` — на всех путях ядра (служба Telegram входит от имени человека и называет его адрес). Сам секрет в этом заголовке — `403` на `/internal/` и не служба. Только с ним служба Telegram называет встречу беседы — `PUT /internal/telegram/rooms/{id}/title` (`{"title"}`, ≤ 80 знаков, `204`; нет встречи — `404 ROOM_NOT_FOUND`): название встречи, привязанной к месту, — имя беседы или темы, в Cord его не меняют (`PUT /api/v1/rooms/{id}/settings` с другим названием — `409 TITLE_LOCKED`, снимок несёт `titleLocked`). Им же служба спрашивает, кто сидит во встречах мест (`POST /internal/telegram/presence`), и просит забыть личность при «Удалить мои данные» (`POST /internal/telegram/identities/forget`, `204`) — от себя, без `X-Real-IP` и `X-Cord-Client` (шаг 5, `contracts/telegram.md` §7). Шаг 4б: так же, от себя, служба спрашивает, создатель ли предъявил пропуск комнаты панели «Подключить Telegram» (`POST /internal/telegram/rooms/{id}/owner` `{credential, identity?}` → `200 {title, placeLocked, placeFounded, hosted}`, отказы — как у настроек встречи), и связывает с создателем личность привязавшего — «Это я» (`…/host` `{credential, identity}`, `…/unhost` `{credential}`, `204`; недоступно — `409 HOST_UNAVAILABLE`); пропуск и личность — только в теле. Волна 2: гостя по пропуску служба ведёт во встречу беседы дверью `POST /internal/telegram/rooms/{id}/guest` (`{commandId, identity, name, invitedBy?, leave?, enteredAt?}` → `Admission`; погасший пропуск — `410 GUEST_PASS_ENDED`, завершённая встреча до первого входа — `409 GUEST_MEETING_CLOSED`) — от имени гостя, с его `X-Real-IP` и `X-Cord-Client: web`; отзыв пропуска — тот же `identities/forget` с личностью гостя. Флаги `PUT …/flags` с шага 4б ставятся и снимаются по учёту привязок, их смена у открытой встречи объявляется сидящим (`room.changed`), а снятое место снимает и `closedWith`. Шаг 6, полка аккаунта: звезда вошедшего на сайте — `POST /internal/telegram/rooms/{id}/link` (`{identity, credential, avatar?}` → `ShelfRoom`; участник связан с другим аккаунтом — `403 LINKED_ELSEWHERE`, встреча закрыта местом — `403 TELEGRAM_ONLY`), «Убрать из аккаунта» — `…/unlink` (`{identity}`, `204`), перенос полки устройства — `POST /internal/telegram/identities/import` (`{identity, profile, avatar?}` → `[ShelfRoom]`), что с встречами полки — `POST /internal/telegram/shelf` (`{identity, rooms}` ≤ 100 → `[ShelfRoom]`); звезда и перенос — с `X-Real-IP` человека, без `X-Cord-Client`, прочие — от себя. Вход с полки — та же дверь `…/enter` с `admit: false`: только связанная личность и не во встречу, закрытую местом (`contracts/telegram.md` §7) |
 | `X-Internal-Secret` | ставит только шлюз — сам `INTERNAL_SECRET` (Caddy ключей не выводит): «пришло через нашу дверь», открывает `/internal/` и `X-Real-IP`, но не пароль сервера, не актора и не двери личности `/internal/telegram/*` (SEC-005: шлюз ставит его на каждый запрос браузера). Путь ядро узнаёт так, как его сопоставит Spring (`api/RoutedPath.java`): `%`-коды и `;`-параметры сегментов не уводят мимо `/internal/`, пароля сервера и блоков владельца (шлюз отдаёт ядру путь `@api` сырым). Службы ядру его не шлют. Шлюз ставит его и в запросы к службам `insight` и `telegram` — только с ним они верят `X-Real-IP` |
 
 ## `X-Real-IP` — адрес человека
 
 | | |
 | --- | --- |
-| Ставит | шлюз — `{remote_host}` в маршрутах к ядру, `insight` и `telegram` (`infra/Caddyfile`), поверх того, что прислал браузер; служба Telegram — адрес человека, которого ведёт во встречу (`/internal/telegram/*`), с шага 4б (волна 2) — и гостя по пропуску |
+| Ставит | шлюз — `{remote_host}` в маршрутах к ядру, `insight` и `telegram` (`infra/Caddyfile`), поверх того, что прислал браузер; служба Telegram — адрес человека, которого ведёт во встречу (`/internal/telegram/*`), с шага 4б (волна 2) — и гостя по пропуску, с шага 6 — и вошедшего на сайте у звезды, переноса полки и входа |
 | Ядро верит | с верным `X-Internal-Secret` (шлюз) или с верным `X-Service-Secret` (служба), на всех путях; иначе пределы, блоки и журнал — по адресу сокета (`server/.../api/ClientAddress.java`) |
-| Служба Telegram верит | только с `X-Internal-Secret` = `INTERNAL_SECRET` от шлюза (`/api/v1/telegram/*`), сравнение за постоянное время; ключ службы здесь не в счёт. Без секрета адреса у службы нет — и в ядро она не идёт: вход и создание встречи, а с волны 2 шага 4б и двери гостя (`passes/look`, `passes/enter`) отвечают `503 TG_OFF` (иначе у дверей личности не было бы пределов по адресу). Отказы без опознания служба ограничивает по этому адресу (`services/telegram/internal/api`) |
+| Служба Telegram верит | только с `X-Internal-Secret` = `INTERNAL_SECRET` от шлюза (`/api/v1/telegram/*`), сравнение за постоянное время; ключ службы здесь не в счёт. Без секрета адреса у службы нет — и в ядро она не идёт: вход и создание встречи, а с волны 2 шага 4б и двери гостя (`passes/look`, `passes/enter`), с шага 6 — звезда, перенос и вход с сайта отвечают `503 TG_OFF` (иначе у дверей личности не было бы пределов по адресу). Отказы без опознания, а с шага 6 — начала входа, возвраты от Telegram и выходы на сайте служба ограничивает по этому адресу (`services/telegram/internal/api`) |
 | Служба `insight` верит | только с `X-Internal-Secret` от шлюза (`rust/insight/src/http.rs`) |
+
+## `X-Cord-Web` — запрос со страницы Cord (шаг 6)
+
+Не к ядру, а к службе Telegram: вход через Telegram на сайте (`contracts/telegram.md` §2, §10).
+
+| | |
+| --- | --- |
+| Значение | ровно `1` |
+| Кто шлёт | веб сайта — каждый запрос к `/api/v1/telegram/web/*` (`web/src/core/telegram-account.ts`), вместе с `credentials: 'same-origin'` и `X-Cord-Client` |
+| Где обязателен | у запросов с изменением: `POST web/login`, `POST web/logout` и у ручек под сессией сайта любой метод, кроме `GET` и `HEAD`. Вместе с ним заголовок `Origin` — один и ровно источник сайта (`TELEGRAM_WEB_ORIGIN`, знак в знак). Нет, их два, другое значение — `403 TG_WEB_ORIGIN`, в счёт отказов без опознания адреса |
+| Зачем | `SameSite=Lax` одной не хватает: `admin.cord.online` и узлы `<id>.cord.online` для браузера — тот же сайт. Свой заголовок чужая страница без согласия службы поставить не может — CORS служба не отвечает, предварительная проверка не проходит; `Origin` браузер ставит сам |
+| Шлюз | передаёт как есть; ядру не нужен и не читается |
+| Разбор | `services/telegram/internal/api/web.go` (`ownOrigin`) |
+
+## Cookie входа через Telegram (шаг 6)
+
+Две cookie службы Telegram на `cord.online` (`contracts/telegram.md` §2.3). Обе — `Path=/`, без `Domain`, `Secure`,
+`HttpOnly`, `SameSite=Lax`, срок — только `Max-Age`; значение — 32 случайных байта в base64url (43 знака), в учёте
+службы — только SHA-256. Веб их не видит и не хранит.
+
+| Cookie | Что | Срок |
+| --- | --- | --- |
+| `__Host-cord-tg` | сессия устройства — кто вошёл на сайте | `Max-Age=2592000` (30 суток без захода, не больше 180 от входа) |
+| `__Host-cord-tg-login` | якорь попытки входа: возврат от Telegram без него не принимается | `Max-Age=600` |
+
+- **Префикс `__Host-`**: такую cookie браузер принимает только от самого `cord.online` — соседнее имя `*.cord.online`
+  не подложит ни сессию, ни якорь (тихий вход человека в чужой аккаунт). Цена — путь `/`: браузер шлёт обе с каждым
+  запросом к сайту.
+- **Шлюз** (`infra/Caddyfile`, `@site_cookies_elsewhere` в начале блока имени приложения) вырезает из `Cookie` ровно
+  эти две пары у всех путей, кроме `/api/v1/telegram/*`: ядро (и его проверки `/rtc`, `/uploads`), службы, `insight`,
+  tusd и SFU их не получают; прочие cookie идут как есть, опустевший заголовок не идёт. Проверка —
+  `infra/caddy-node-test.sh`, «cookie сайта».
+- Две cookie одного имени — служба отвечает отказом (сессия — `401 TG_WEB_SESSION`, якорь — возврат `?tg=expired`) и
+  стирает cookie: какая из них чужая, она не знает.
+- Ядро о входе на сайте не знает и cookie не читает: вход проверяет служба, ядру она называет личность в теле
+  (`/internal/telegram/*`, ключом службы).
 
 ## `X-Cord-Probe` — свои проверки (R239)
 
