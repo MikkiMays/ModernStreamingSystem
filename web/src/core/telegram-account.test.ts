@@ -141,7 +141,9 @@ describe('клиент аккаунта', () => {
     const linked = await accountApi.save({ roomId: ROOM, credential: 'room-pass' }).catch((e: unknown) => e);
     expect(linked).toBeInstanceOf(ApiError);
     expect((linked as ApiError).code).toBe('LINKED_ELSEWHERE');
-    expect((linked as ApiError).message).toBe('Эта встреча уже сохранена в другом аккаунте Telegram');
+    expect((linked as ApiError).message).toBe(
+      'Эта встреча на этом устройстве уже связана с другим аккаунтом Telegram',
+    );
     fetchMock.mockResolvedValueOnce(
       json({ code: 'TG_WEB_SESSION', detail: 'Вход через Telegram закончился. Войдите ещё раз' }, 401),
     );

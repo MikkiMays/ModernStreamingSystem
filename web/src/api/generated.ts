@@ -2358,6 +2358,7 @@ export interface components {
         ShelfRoom: {
             bound?: boolean;
             code?: string;
+            created?: boolean;
             owner?: boolean;
             /** Format: int32 */
             people?: number;

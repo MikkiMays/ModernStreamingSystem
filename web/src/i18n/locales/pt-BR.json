@@ -3741,7 +3741,7 @@
     "INVALID_REQUEST": "Confira o que você digitou e tente de novo",
     "INVITE_INVALID": "O convite expirou ou foi revogado",
     "INVITE_LIMIT": "Convites demais",
-    "LINKED_ELSEWHERE": "Esta reunião já está salva em outra conta do Telegram",
+    "LINKED_ELSEWHERE": "Esta reunião neste dispositivo já está vinculada a outra conta do Telegram",
     "MAINTENANCE": "O servidor está sendo atualizado — tente novamente em dois minutos",
     "MAINTENANCE_WINDOW": "Manutenção em andamento. O Cord volta em breve",
     "MAINTENANCE_WINDOW_EXISTS": "Já existe uma janela de manutenção. Feche-a primeiro",

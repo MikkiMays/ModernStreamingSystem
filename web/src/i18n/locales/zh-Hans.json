@@ -3671,7 +3671,7 @@
     "INVALID_REQUEST": "请检查输入内容后重试",
     "INVITE_INVALID": "邀请已过期或已撤销",
     "INVITE_LIMIT": "邀请太多",
-    "LINKED_ELSEWHERE": "此会议已保存到另一个 Telegram 账号",
+    "LINKED_ELSEWHERE": "此设备上的此会议已关联到另一个 Telegram 账号",
     "MAINTENANCE": "服务器正在更新，请两分钟后再试",
     "MAINTENANCE_WINDOW": "正在进行技术维护，Cord 很快恢复",
     "MAINTENANCE_WINDOW_EXISTS": "维护时段已存在，请先关闭",

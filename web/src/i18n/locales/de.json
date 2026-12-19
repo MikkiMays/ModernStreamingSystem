@@ -3706,7 +3706,7 @@
     "INVALID_REQUEST": "Prüfe deine Eingabe und versuch es noch einmal",
     "INVITE_INVALID": "Die Einladung ist abgelaufen oder wurde widerrufen",
     "INVITE_LIMIT": "Zu viele Einladungen",
-    "LINKED_ELSEWHERE": "Dieses Meeting ist bereits in einem anderen Telegram-Konto gespeichert",
+    "LINKED_ELSEWHERE": "Dieses Meeting ist auf diesem Gerät bereits mit einem anderen Telegram-Konto verbunden",
     "MAINTENANCE": "Der Server wird aktualisiert – versuchen Sie es in zwei Minuten erneut",
     "MAINTENANCE_WINDOW": "Wartungsarbeiten laufen. Cord ist bald wieder da",
     "MAINTENANCE_WINDOW_EXISTS": "Es gibt bereits ein Wartungsfenster. Schließe es zuerst",

@@ -426,9 +426,14 @@ it('встреча беседы (вход из аккаунта целью place
 it('встреча уже в другом аккаунте Telegram — звезда говорит это словами (LINKED_ELSEWHERE)', async () => {
   signIn();
   vi.spyOn(accountApi, 'save').mockRejectedValue(
-    new ApiError(403, 'LINKED_ELSEWHERE', 'Эта встреча уже сохранена в другом аккаунте Telegram', {
-      code: 'LINKED_ELSEWHERE',
-    }),
+    new ApiError(
+      403,
+      'LINKED_ELSEWHERE',
+      'Эта встреча на этом устройстве уже связана с другим аккаунтом Telegram',
+      {
+        code: 'LINKED_ELSEWHERE',
+      },
+    ),
   );
   const meeting = fakeMeeting();
   show(meeting);
@@ -436,5 +441,5 @@ it('встреча уже в другом аккаунте Telegram — звез
   await act(async () => screen.getByRole('button', { name: 'Сохранить комнату в избранное' }).click());
   const reported = vi.mocked(meeting.media.report).mock.calls[0]![0] as ApiError;
   expect(reported.code).toBe('LINKED_ELSEWHERE');
-  expect(reported.message).toBe('Эта встреча уже сохранена в другом аккаунте Telegram');
+  expect(reported.message).toBe('Эта встреча на этом устройстве уже связана с другим аккаунтом Telegram');
 });

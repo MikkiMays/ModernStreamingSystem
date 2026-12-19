@@ -3706,7 +3706,7 @@
     "INVALID_REQUEST": "Check what you entered and try again",
     "INVITE_INVALID": "The invite has expired or was revoked",
     "INVITE_LIMIT": "Too many invites",
-    "LINKED_ELSEWHERE": "This meeting is already saved to another Telegram account",
+    "LINKED_ELSEWHERE": "This meeting on this device is already linked to another Telegram account",
     "MAINTENANCE": "The server is being updated — try again in two minutes",
     "MAINTENANCE_WINDOW": "Maintenance in progress. Cord will be back soon",
     "MAINTENANCE_WINDOW_EXISTS": "A maintenance window already exists. Close it first",
