@@ -56,6 +56,16 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   return next ? next() : json({ code: 'NOT_STUBBED' }, 500);
 });
 const reply = (route: Route, ...responses: (() => Response)[]) => answers[route].push(...responses);
+/** Ключи гостя, что лежат на устройстве (`localStorage`, `cord.guest.*`). */
+const storedKeys = () =>
+  Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!)
+    .filter((name) => name.startsWith('cord.guest.'))
+    .map((name) => localStorage.getItem(name)!);
+/** Имя записи ключа пропуска: `cord.guest.` и первые 8 знаков SHA-256 пропуска (hex). */
+async function slotOf(pass: string) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pass)));
+  return 'cord.guest.' + [...digest.slice(0, 4)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 
 const fake = vi.hoisted(() => ({
   meetings: [] as {
@@ -263,6 +273,55 @@ describe('страница гостя', () => {
     reply('look', () => refusal('TG_PASS_UNKNOWN', 404));
     await open();
     expect(await screen.findByRole('heading', { name: 'Такого пропуска нет' })).toBeInTheDocument();
+  });
+
+  it('окончательный отказ входа (TG_PASS_EXPIRED) стирает ключ этого пропуска с устройства', async () => {
+    reply('look', () => json(ticket()));
+    reply('enter', () => refusal('TG_PASS_EXPIRED', 410));
+    await open();
+    await enterAs('Ольга');
+    const first = asked.find((request) => request.route === 'enter')!;
+    expect(first.stored).toEqual([first.body.key]);
+    expect(await screen.findByRole('heading', { name: 'Пропуск больше не действует' })).toBeInTheDocument();
+    await waitFor(() => expect(storedKeys()).toEqual([]));
+  });
+
+  it('TG_PASS_USED и TG_PASS_UNKNOWN на look стирают сохранённый ключ, ключи других пропусков остаются', async () => {
+    const other = 'cord.guest.0badc0de';
+    for (const [code, status] of [
+      ['TG_PASS_USED', 410],
+      ['TG_PASS_UNKNOWN', 404],
+    ] as const) {
+      localStorage.setItem(await slotOf(PASS), 'S'.repeat(43));
+      localStorage.setItem(other, 'O'.repeat(43));
+      reply('look', () => refusal(code, status));
+      await open();
+      await screen.findByRole('heading', {
+        name: code === 'TG_PASS_USED' ? 'Пропуск уже использован' : 'Такого пропуска нет',
+      });
+      await waitFor(() => expect(localStorage.getItem(other)).toBe('O'.repeat(43)));
+      await waitFor(() => expect(storedKeys()).toEqual(['O'.repeat(43)]));
+      cleanup();
+    }
+  });
+
+  it('отказ не окончательный (встреча не идёт, служба не ответила) — ключ остаётся', async () => {
+    // Свой пропуск: память страницы общая на файл, и ключ прошлых случаев сюда не попадёт.
+    window.location.hash = '#NoNtErMiNaLpAsSnOnTe90';
+    reply('look', () => json(ticket()));
+    reply(
+      'enter',
+      () => refusal('TG_MEETING_IDLE', 409),
+      () => refusal('TG_OFF', 503),
+    );
+    await open();
+    await enterAs('Ольга');
+    await screen.findByRole('heading', { name: 'Встреча сейчас не идёт' });
+    const key = asked.find((request) => request.route === 'enter')!.body.key;
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Проверить снова' })));
+    await waitFor(() => expect(asked.filter((request) => request.route === 'enter')).toHaveLength(2));
+    await act(async () => {});
+    expect(storedKeys()).toEqual([key]);
   });
 
   it('TG_MEETING_IDLE — «Проверить снова» повторяет вход тем же именем и ключом', async () => {

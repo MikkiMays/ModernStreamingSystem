@@ -1495,7 +1495,7 @@ describe('Mini App: «Пригласить гостя» (шаг 4б, волна 
   };
   const passes = (mine: number) => ({ passes: [], left: { mine, meeting: 40 } });
 
-  it('участнику беседы: лист из списка людей — выдача по сессии места, билет со ссылкой; «Назад» закрывает', async () => {
+  it('участнику беседы: лист из списка людей — открытие только читает список, «Создать ссылку» выдаёт по сессии места; «Назад» закрывает', async () => {
     const tg = shell();
     reply('session', () => json(session()));
     reply('enter', () => json(admission()));
@@ -1510,6 +1510,10 @@ describe('Mini App: «Пригласить гостя» (шаг 4б, волна 
     const guests = fake.meetings[0]!.context!.guests!;
     act(() => guests.open());
     const sheet = await screen.findByRole('dialog', { name: 'Пригласить гостя' });
+    // Ruling 23: открытие листа пропуск не выдаёт — только список.
+    expect(await within(sheet).findByText('осталось 10 из 10')).toBeVisible();
+    expect(routes()).toEqual(['session', 'enter', 'passes']);
+    await act(async () => fireEvent.click(within(sheet).getByRole('button', { name: 'Создать ссылку' })));
     expect(await within(sheet).findByText(issued.url)).toBeVisible();
     expect(within(sheet).getByText('осталось 9 из 10')).toBeVisible();
     // Название на билете — как его увидит гость: тема.

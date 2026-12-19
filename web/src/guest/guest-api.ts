@@ -12,7 +12,10 @@ import type { Admission } from '../api/types';
  * забирает пропуск за ним (служба хранит только хэш ключа), и дальше по пропуску пускает только этот ключ. Поэтому
  * ключ заводится **до** первого входа и сразу сохраняется (`localStorage`, `cord.guest.<8 знаков SHA-256 пропуска>`):
  * ответ, потерянный в пути, гостя не запирает — повтор несёт тот же ключ. Хранилище недоступно (приватный режим,
- * запрет сайта) — ключ живёт в памяти страницы: закроют вкладку — с этого устройства пропуск уже не открыть.
+ * запрет сайта) — ключ живёт в памяти страницы: закроют вкладку — с этого устройства пропуск уже не открыть. Хранилище
+ * — у браузера, а не у устройства: встроенный браузер Telegram и обычный браузер телефона ключа друг друга не видят.
+ * Окончательный отказ по пропуску (его нет, он погас, его забрало другое устройство) ключ стирает (`dropKey`): больше
+ * он ни к чему не подходит.
  */
 
 /** Билет гостя: кто приглашает (`null` — он удалил свои данные), название встречи, забран ли пропуск этим ключом. */
@@ -61,6 +64,8 @@ export function enter(pass: string, name: string, key: string, leave?: string): 
 
 /** Ключи этой страницы — по имени записи (без `crypto.subtle` — по самому пропуску): и когда хранилища нет. */
 const memory = new Map<string, string>();
+/** Ключи, которые заводятся прямо сейчас, — по пропуску: второй вызов ждёт первый, а не заводит свой. */
+const pending = new Map<string, Promise<string>>();
 
 const hex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 const base64url = (bytes: Uint8Array) =>
@@ -102,9 +107,21 @@ export async function heldKey(pass: string): Promise<string | undefined> {
 
 /**
  * Ключ для входа: заведённый или новый — 32 байта `crypto.getRandomValues` (не `Math.random` и не из пропуска: по
- * нему служба отличает это устройство от любого другого со ссылкой). Новый сохраняется до того, как уйдёт.
+ * нему служба отличает это устройство от любого другого со ссылкой). Новый сохраняется до того, как уйдёт. Одно
+ * обещание на пропуск: два вызова внахлёст (двойное нажатие, «Войти» и «Вернуться» разом) получают один ключ — иначе
+ * второй затёр бы первый, и устройство, чей первый вход забрал пропуск, само себя заперло бы.
  */
-export async function guestKey(pass: string): Promise<string> {
+export function guestKey(pass: string): Promise<string> {
+  let key = pending.get(pass);
+  if (!key) {
+    key = makeKey(pass).finally(() => pending.delete(pass));
+    pending.set(pass, key);
+  }
+  return key;
+}
+
+/** Заведённый ключ пропуска или новый, сохранённый до ответа. */
+async function makeKey(pass: string): Promise<string> {
   const held = await heldKey(pass);
   if (held) return held;
   const key = base64url(crypto.getRandomValues(new Uint8Array(KEY_BYTES)));
@@ -117,4 +134,20 @@ export async function guestKey(pass: string): Promise<string> {
       // Хранилище закрыто — ключ остаётся в памяти страницы.
     }
   return key;
+}
+
+/**
+ * Стереть ключ пропуска `pass` с устройства — из памяти страницы и из `localStorage`: отказ по пропуску окончательный
+ * (`TG_PASS_UNKNOWN`, `TG_PASS_USED`, `TG_PASS_EXPIRED`), и ключ больше ни к чему не подходит. Хранилище закрыто — нечего
+ * стирать.
+ */
+export async function dropKey(pass: string): Promise<void> {
+  const slot = await keySlot(pass);
+  memory.delete(slot ?? pass);
+  if (!slot) return;
+  try {
+    localStorage.removeItem(slot);
+  } catch {
+    // Хранилище закрыто — ключ и не лежал в нём.
+  }
 }

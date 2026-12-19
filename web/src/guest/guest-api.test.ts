@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { enter, guestKey, heldKey, keySlot, look, passFromHash } from './guest-api';
+import { dropKey, enter, guestKey, heldKey, keySlot, look, passFromHash } from './guest-api';
 
 /*
   Дверь гостя (шаг 4б, волна 2) со стороны страницы `/g#<пропуск>`: пропуск живёт во фрагменте адреса и уходит
@@ -130,6 +130,34 @@ describe('ключ гостя', () => {
     expect(await heldKey(THIRD)).toBe(key);
     // У другого пропуска — свой ключ.
     expect(await guestKey(FOURTH)).not.toBe(key);
+  });
+
+  it('два вызова внахлёст — один ключ: одно обещание на пропуск', async () => {
+    const pass = 'OvErLaPoVeRlApOvErLa12';
+    const random = vi.spyOn(crypto, 'getRandomValues');
+    const [first, second, third] = await Promise.all([guestKey(pass), guestKey(pass), guestKey(pass)]);
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(random).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(await slotOf(pass))).toBe(first);
+    // И после того, как обещание исполнилось, — тот же ключ.
+    expect(await guestKey(pass)).toBe(first);
+  });
+
+  it('dropKey стирает ключ пропуска из хранилища и памяти; чужие ключи не трогает', async () => {
+    const pass = 'DrOpKeYdRoPkEyDrOpKe56';
+    const key = await guestKey(pass);
+    const slot = await slotOf(pass);
+    const neighbour = 'NeIgHbOuRnEiGhBoUrNe78';
+    const other = await guestKey(neighbour);
+    expect(localStorage.getItem(slot)).toBe(key);
+    await dropKey(pass);
+    expect(localStorage.getItem(slot)).toBeNull();
+    expect(await heldKey(pass)).toBeUndefined();
+    expect(await heldKey(neighbour)).toBe(other);
+    expect(localStorage.getItem(await slotOf(neighbour))).toBe(other);
+    // Пропуск, ключ которого стёрт, — новый ключ.
+    expect(await guestKey(pass)).not.toBe(key);
   });
 
   it('ключ из прошлого визита — тот же (запись в localStorage)', async () => {

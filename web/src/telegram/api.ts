@@ -132,12 +132,14 @@ export interface TelegramPassIssued {
 }
 
 /**
- * Пропуск в списке (`GET app/passes`): ждёт гостя (`waiting`) или забран (`used`) — тогда с именем гостя; `inviter` —
- * кто выдал (`null` — он удалил данные), `mine` — выдал смотрящий, `expiresAt` — срок первого входа.
+ * Пропуск в списке (`GET app/passes`): ждёт гостя (`waiting`) или забран (`used`); `entered` — гость по нему входил,
+ * `guest` — имя, под которым ядро его впустило (`null` — гость ещё не входил: имя служба пишет только после входа);
+ * `inviter` — кто выдал (`null` — он удалил данные), `mine` — выдал смотрящий, `expiresAt` — срок первого входа.
  */
 export interface TelegramPass {
   id: string;
   state: 'waiting' | 'used';
+  entered: boolean;
   guest: string | null;
   inviter: string | null;
   mine: boolean;

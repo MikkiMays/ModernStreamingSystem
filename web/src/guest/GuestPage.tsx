@@ -28,7 +28,7 @@ import { lazyPart } from '../ui/lazy-part';
 import { BootGate } from '../ui/loader/BootGate';
 import { bootPending, FullscreenLoader } from '../ui/loader';
 import { MaintenancePage, useMaintenance } from '../ui/MaintenancePage';
-import { enter, guestKey, heldKey, look, passFromHash, type GuestTicket } from './guest-api';
+import { dropKey, enter, guestKey, heldKey, look, passFromHash, type GuestTicket } from './guest-api';
 import { TicketCard } from './TicketCard';
 import './guest.css';
 
@@ -43,8 +43,9 @@ const NAME_MAX = 40;
 type GuestRefusal =
   'TG_PASS_UNKNOWN' | 'TG_PASS_USED' | 'TG_PASS_EXPIRED' | 'TG_MEETING_IDLE' | 'TG_RATE_LIMIT' | 'TG_OFF';
 /**
- * Что можно сделать: `none` — ничего, кроме попросить новый пропуск (пропуска нет, он чужой или погас); `again` —
- * «Проверить снова» (встреча не идёт); `retry` — «Повторить» (часто, служба не ответила, прочее).
+ * Что можно сделать: `none` — ничего, кроме попросить новый пропуск (пропуска нет, он чужой или погас): отказ
+ * окончательный, и ключ этого пропуска стирается с устройства; `again` — «Проверить снова» (встреча не идёт); `retry` —
+ * «Повторить» (часто, служба не ответила, прочее).
  */
 const REFUSALS: Record<GuestRefusal, { icon: ReactNode; way: 'none' | 'again' | 'retry' }> = {
   TG_PASS_UNKNOWN: { icon: <TicketX size={24} />, way: 'none' },
@@ -129,9 +130,10 @@ function Guest() {
     return () => window.removeEventListener('hashchange', changed);
   }, []);
 
-  /** Отказ — экраном; `retry` — то, что повторить. */
-  const refuse = useCallback((error: unknown, retry: () => void) => {
+  /** Отказ по пропуску `current` — экраном; `retry` — то, что повторить. Окончательный — ещё и стирает ключ пропуска. */
+  const refuse = useCallback((current: string, error: unknown, retry: () => void) => {
     const code = error instanceof ApiError ? error.code : '';
+    if (known(code) && REFUSALS[code].way === 'none') void dropKey(current);
     setStep({ kind: 'refused', code, message: failureText(error, 'telegram'), retry });
   }, []);
 
@@ -143,7 +145,7 @@ function Guest() {
         const ticket = await look(current, await heldKey(current));
         setStep({ kind: 'ticket', ticket });
       } catch (error) {
-        refuse(error, () => void open(current));
+        refuse(current, error, () => void open(current));
       }
     },
     [refuse],
@@ -186,7 +188,7 @@ function Guest() {
         if (other) setStep({ kind: 'elsewhere', other, name: who });
         else if (error instanceof ApiError && NAME_REFUSALS.has(error.code))
           setNameError(failureText(error, 'telegram'));
-        else refuse(error, () => void admit(current, who, leave));
+        else refuse(current, error, () => void admit(current, who, leave));
       } finally {
         setBusy(false);
       }
@@ -207,7 +209,7 @@ function Guest() {
     setStep({ kind: 'looking' });
     void rejoin().then(
       (admission) => seat(admission, rejoin),
-      (error: unknown) => refuse(error, () => void open(pass)),
+      (error: unknown) => refuse(pass, error, () => void open(pass)),
     );
   };
 

@@ -57,12 +57,15 @@
 // встреча», лист, второй шаг «Отвязать», «Темы» и выбор беседы с телефона. Все сцены шага 4б — одним прогоном, чтобы
 // report.json покрывал каждую: четвёртым аргументом `step4b` (`web-*`, `bind-*`, `place-sheet*`, `topics*`, `pick-*`
 // и пустая «Главная»).
-// Шаг 4б, волна 2 (задача 11): гостевые пропуски. Mini App — лист «Пригласить гостя» (`invite-guest*`: билет со
-// ссылкой, остаток «из 10», список с «Отозвать», второй шаг отзыва, предел), его кнопка первой в листе «Встреча беседы»
-// (`place-sheet*` — те же сцены), гость в списке людей и на плитке (`people-guest*`). Обычный веб — страница гостя
-// `/g#<пропуск>` (`guest-*`): билет с полем имени, второе устройство («Пропуск уже использован»), пропуск погас,
-// встреча не идёт, ссылка неполная, «вы уже в другой встрече» и сама встреча гостя; служба (`passes/look`,
-// `passes/enter`) и ядро — подменой. Все они входят в `step4b`.
+// Шаг 4б, волна 2 (задача 11): гостевые пропуски. Mini App — лист «Пригласить гостя» (`invite-guest*`: лист до выдачи
+// — только список и «Создать ссылку», Ruling 23; билет со ссылкой после «Создать ссылку», остаток «из 10», список с
+// «Отозвать» — вошедший гость, забранный без входа и ждущий, второй шаг отзыва, предел), его кнопка первой в листе
+// «Встреча беседы» (`place-sheet*` — те же сцены), гость в списке людей и на плитке (`people-guest*`). Обычный веб —
+// страница гостя `/g#<пропуск>` (`guest-*`): билет с полем имени, второе устройство («Пропуск уже использован»), пропуск
+// погас, встреча не идёт, ссылка неполная, «вы уже в другой встрече» и сама встреча гостя; служба (`passes/look`,
+// `passes/enter`) и ядро — подменой. Проверка утечки — по каждому запросу страницы (`page.on('request')`, и
+// навигации, и сокеты): ни пропуска, ни ключа гостя в адресе (фрагмент браузер не отправляет — он не в счёт). Все они
+// входят в `step4b`.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -473,21 +476,31 @@ const passUntil = (hours = 24) => new Date(Date.now() + hours * 3600_000).toISOS
 const passItem = (id, state, extra = {}) => ({
   id,
   state,
+  entered: false,
   guest: null,
   inviter: 'Иван Петров',
   mine: true,
   expiresAt: passUntil(),
   ...extra,
 });
-const passList = (mine = 7, extra = []) => ({
+/**
+ * Пропуски встречи: выданный только что (`fresh` — после «Создать ссылку»), вошедшая Ольга, забранный без входа (имени
+ * служба не знает) и ждущий.
+ */
+const passList = (mine = 7, extra = [], fresh = true) => ({
   passes: [
-    passItem('pass-new-0000001', 'waiting', { expiresAt: passUntil() }),
-    passItem('pass-used-000001', 'used', { guest: 'Ольга' }),
+    ...(fresh ? [passItem('pass-new-0000001', 'waiting', { expiresAt: passUntil() })] : []),
+    passItem('pass-used-000001', 'used', { entered: true, guest: 'Ольга' }),
+    passItem('pass-took-000001', 'used', { expiresAt: passUntil(20) }),
     passItem('pass-wait-000001', 'waiting', { expiresAt: passUntil(5) }),
     ...extra,
   ],
   left: { mine, meeting: 40 },
 });
+/** Список листа: до «Создать ссылку» — без нового пропуска и с остатком на один больше. */
+const passesBefore =
+  (mine = 6, extra = []) =>
+  (issued) => ({ json: issued ? passList(mine, extra) : passList(mine + 1, extra, false) });
 /** Встреча беседы с гостями: двое из Telegram, гость с пригласившим, гость без него (тот удалил данные) и длинный. */
 const guestPeople = {
   ...snapshot,
@@ -524,15 +537,25 @@ async function openPeople(page, labels = { people: 'Участники', more: '
   await page.locator('.participant-list').waitFor({ timeout: 15000 });
 }
 /** Лист «Пригласить гостя» — кнопкой в списке людей; дождаться билета (или строки предела). */
+/**
+ * Лист «Пригласить гостя» из списка людей: открытие только читает список; `create` — подпись «Создать ссылку» на языке
+ * сцены: нажать её и дождаться билета.
+ */
 async function openInvite(
   page,
   labels = { people: 'Участники', more: 'Настройки и действия' },
   invite = 'Пригласить гостя',
+  create = null,
 ) {
   await openPeople(page, labels);
   await page.locator('.people-panel').getByRole('button', { name: invite }).click();
-  await page.getByRole('dialog', { name: invite }).waitFor({ timeout: 15000 });
-  await page.locator('.tg-invite .ticket, .tg-invite__limit').first().waitFor({ timeout: 15000 });
+  const dialog = page.getByRole('dialog', { name: invite });
+  await dialog.waitFor({ timeout: 15000 });
+  await page.locator('.tg-invite__passes').waitFor({ timeout: 15000 });
+  if (create) {
+    await dialog.getByRole('button', { name: create }).click();
+    await page.locator('.tg-invite .ticket').waitFor({ timeout: 15000 });
+  }
   await page.waitForTimeout(400);
 }
 
@@ -1004,44 +1027,55 @@ const SCENES = {
 };
 
 Object.assign(SCENES, {
-  // Лист «Пригласить гостя» участнику беседы: билет с только что выданной ссылкой (корешок — до какого времени войти),
-  // «Скопировать ссылку», «одна ссылка — один гость», остаток «из 10», свои пропуски с «Отозвать».
-  'invite-guest': {
+  // Лист «Пригласить гостя» до выдачи (Ruling 23): открытие только читает список — вошедшая Ольга, забранный без входа,
+  // ждущий, остаток «из 10» — и «Создать ссылку» наверху; пропуск не выдан.
+  'invite-guest-list': {
     session: () => ({ json: welcome({ place: pictured, meeting: { roomId: ROOM, title: 'Север' } }) }),
     enter: () => ({ json: admission }),
-    passes: () => ({ json: passList(6) }),
+    passes: passesBefore(),
     pass: () => ({ json: { id: 'pass-new-0000001', url: passUrl, expiresAt: passUntil() } }),
     wait: '.meeting-header',
     widths: [390, 320],
     themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
     act: (page) => openInvite(page),
   },
+  // После «Создать ссылку»: билет с только что выданной ссылкой (корешок — до какого времени войти), «Скопировать
+  // ссылку», «одна ссылка — один гость», остаток «из 10», свои пропуски с «Отозвать».
+  'invite-guest': {
+    session: () => ({ json: welcome({ place: pictured, meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    passes: passesBefore(),
+    pass: () => ({ json: { id: 'pass-new-0000001', url: passUrl, expiresAt: passUntil() } }),
+    wait: '.meeting-header',
+    widths: [390, 320],
+    themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
+    act: (page) => openInvite(page, undefined, undefined, 'Создать ссылку'),
+  },
   // «Скопировать ссылку» — корешок «оторван», «Ссылка скопирована».
   'invite-guest-copied': {
     permissions: ['clipboard-read', 'clipboard-write'],
     session: () => ({ json: welcome({ place: pictured, meeting: { roomId: ROOM, title: 'Север' } }) }),
     enter: () => ({ json: admission }),
-    passes: () => ({ json: passList(6) }),
+    passes: passesBefore(),
     pass: () => ({ json: { id: 'pass-new-0000001', url: passUrl, expiresAt: passUntil() } }),
     wait: '.meeting-header',
     act: async (page) => {
-      await openInvite(page);
+      await openInvite(page, undefined, undefined, 'Создать ссылку');
       await page.getByRole('dialog').getByRole('button', { name: 'Скопировать ссылку' }).click();
       await page.locator('.ticket[data-torn]').waitFor({ timeout: 15000 });
       await page.waitForTimeout(400);
     },
   },
-  // Админ беседы: все пропуски встречи, у чужих — кто приглашает; второй шаг «Отозвать» с именем гостя.
+  // Админ беседы открыл лист ради отзыва (пропуск не выдан): все пропуски встречи, у чужих — кто приглашает; второй шаг
+  // «Отозвать» с именем гостя.
   'invite-guest-revoke': {
     session: () => ({
       json: welcome({ role: 'admin', place: pictured, meeting: { roomId: ROOM, title: 'Север' } }),
     }),
     enter: () => ({ json: admission }),
-    passes: () => ({
-      json: passList(6, [
-        passItem('pass-anna-000001', 'used', { guest: 'Лев', mine: false, inviter: 'Аня' }),
-      ]),
-    }),
+    passes: passesBefore(6, [
+      passItem('pass-anna-000001', 'used', { entered: true, guest: 'Лев', mine: false, inviter: 'Аня' }),
+    ]),
     pass: () => ({ json: { id: 'pass-new-0000001', url: passUrl, expiresAt: passUntil() } }),
     wait: '.meeting-header',
     widths: [390, 320],
@@ -1137,7 +1171,12 @@ Object.assign(SCENES, {
   'pick-chat-de': german('pick-chat'),
   // Волна 2: лист «Пригласить гостя» и гости в списке людей по-немецки.
   'invite-guest-de': german('invite-guest', (page) =>
-    openInvite(page, { people: 'Teilnehmer', more: 'Einstellungen und Aktionen' }, 'Gast einladen'),
+    openInvite(
+      page,
+      { people: 'Teilnehmer', more: 'Einstellungen und Aktionen' },
+      'Gast einladen',
+      'Link erstellen',
+    ),
   ),
   'people-guest-de': german('people-guest', async (page) => {
     await openPeople(page, { people: 'Teilnehmer', more: 'Einstellungen und Aktionen' });
@@ -1193,13 +1232,17 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   await page.route('**/api/v1/telegram/catalog', (route) =>
     answer(route, scene.catalog ?? (() => ({ json: { username: 'cord_online_bot', ready: true } }))),
   );
-  // Волна 2: пропуски гостей — список (GET) и выдача (POST); отзыв — 204.
-  if (scene.passes)
+  // Волна 2: пропуски гостей — список (GET; после выдачи на этой странице — с новым пропуском) и выдача (POST); отзыв —
+  // 204.
+  if (scene.passes) {
+    let issued = false;
     await page.route(/\/api\/v1\/telegram\/app\/passes(\/[^/]+)?$/, (route) => {
       const method = route.request().method();
       if (method === 'DELETE') return route.fulfill({ status: 204, body: '' });
-      return answer(route, method === 'GET' ? scene.passes : scene.pass);
+      if (method === 'POST') issued = true;
+      return answer(route, method === 'GET' ? () => scene.passes(issued) : scene.pass);
     });
+  }
   if (scene.linkStatus)
     await page.route(/\/api\/v1\/telegram\/rooms\/[^/]+$/, (route) => answer(route, scene.linkStatus));
   if (scene.hub) await page.route('**/api/v1/telegram/app/hub', (route) => answer(route, scene.hub));
@@ -1721,13 +1764,19 @@ async function guestShot(browser, name, scene, scheme, width) {
     await route.fulfill({ status, json, headers: { 'Content-Type': 'application/json' } });
   };
   const service = [];
+  // Каждый запрос страницы — навигация, служба, ядро, картинки, шрифты, сокеты: пропуск и ключ гостя ходят только
+  // телом, в адресе их быть не должно. Ключи гостя — из тел запросов (окончательный отказ стирает их с устройства).
+  const urls = [];
+  const keys = new Set();
+  page.on('request', (request) => urls.push(request.url()));
+  page.on('websocket', (socket) => urls.push(socket.url()));
   await page.route('**/api/v1/capabilities', (route) => route.fulfill({ json: {} }));
   await page.route(/\/api\/v1\/(t|client-errors)$/, (route) => route.fulfill({ status: 204 }));
   await page.route(/\/api\/v1\/telegram\/passes\/(look|enter)$/, (route) => {
     const path = new URL(route.request().url()).pathname;
     service.push(path.replace(/^\/api\/v1\/telegram\//, ''));
-    // Пропуск — только телом: в адресе его быть не должно.
-    if (route.request().url().includes(GUEST_PASS)) service.push('ПРОПУСК В АДРЕСЕ');
+    const { key } = route.request().postDataJSON() ?? {};
+    if (typeof key === 'string') keys.add(key);
     return answer(route, path.endsWith('/look') ? scene.look : scene.enter);
   });
   await page.route(/\/api\/v1\/services\/catalog$/, (route) =>
@@ -1772,10 +1821,23 @@ async function guestShot(browser, name, scene, scheme, width) {
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
+  for (const key of await page.evaluate(() =>
+    Object.keys(localStorage)
+      .filter((slot) => slot.startsWith('cord.guest.'))
+      .map((slot) => localStorage.getItem(slot)),
+  ))
+    keys.add(key);
+  // Фрагмент браузер не отправляет — его не смотрим; остальное — целиком, с путём и параметрами.
+  const secrets = [GUEST_PASS, ...keys];
+  const leaks = urls
+    .map((url) => url.split('#')[0])
+    .filter((url) => secrets.some((secret) => url.includes(secret)));
   // Без фрагмента служба не спрашивается вовсе.
-  const leaked = (scene.hash === '' && service.length > 0) || service.includes('ПРОПУСК В АДРЕСЕ');
-  report.push({ name, overflow, ...(leaked ? { service } : {}) });
-  console.log(`${name}: переполнение ${overflow}px, служба: ${service.join(', ') || 'нет'}`);
+  const leaked = (scene.hash === '' && service.length > 0) || leaks.length > 0;
+  report.push({ name, overflow, ...(leaked ? { service, leaks } : {}) });
+  console.log(
+    `${name}: переполнение ${overflow}px, служба: ${service.join(', ') || 'нет'}, запросов ${urls.length}, ключей ${keys.size}, утечек ${leaks.length}`,
+  );
   await context.close();
 }
 
@@ -1825,7 +1887,7 @@ for (const [scene, setup] of Object.entries(SCENES)) {
 }
 await browser.close();
 writeFileSync(`${out}/report.json`, JSON.stringify(report, null, 2) + '\n');
-const bad = report.filter((row) => row.overflow > 0 || row.profile || row.service || row.asked);
+const bad = report.filter((row) => row.overflow > 0 || row.profile || row.service || row.leaks || row.asked);
 if (bad.length) {
   console.error('Плохие кадры:', bad);
   process.exitCode = 1;

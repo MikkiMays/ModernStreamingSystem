@@ -1,6 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, LoaderCircle, RotateCw, Share2, Ticket, TicketPlus, UserCheck } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  LoaderCircle,
+  RotateCw,
+  Share2,
+  Ticket,
+  TicketCheck,
+  TicketPlus,
+  UserCheck,
+} from 'lucide-react';
 import { ApiError } from '../../api/client';
 import { failureText, FriendlyError } from '../../core/failure';
 import { TicketCard } from '../../guest/TicketCard';
@@ -18,6 +28,15 @@ type Data =
 /** Сколько ещё можно выдать: свой остаток, но не больше остатка всей встречи. */
 const leftOf = (list: TelegramPasses) => Math.max(0, Math.min(list.left.mine, list.left.meeting));
 
+/**
+ * Пропуск в списке: ждёт гостя, забран без входа (ссылку открыли, а ядро гостя не впускало — встреча не шла, имя не
+ * приняли) или гость вошёл — только тогда «Имя, во встрече». Имени до входа служба не знает.
+ */
+function stateOf(pass: TelegramPass): 'waiting' | 'claimed' | 'entered' {
+  if (pass.state === 'waiting') return 'waiting';
+  return pass.entered && pass.guest ? 'entered' : 'claimed';
+}
+
 /** Срок пропуска: время, а не сегодня — ещё и день («14 дек.»). Часы — встречи (`now`), язык — каталога. */
 function deadline(t: Translate, at: string, now: number): { time: string; day: string | null } {
   const date = new Date(at);
@@ -32,14 +51,16 @@ function deadline(t: Translate, at: string, now: number): { time: string; day: s
  * Лист «Пригласить гостя» (шаг 4б, волна 2) — из списка людей встречи беседы и из листа «Встреча беседы». Пропуск
  * выдаёт любой участник беседы: 10 на участника и 50 на встречу за сутки.
  *
- * Открыли — сначала список (остаток суток), затем сразу выдача: нажатие «Пригласить гостя» и значит «дайте ссылку для
- * гостя». Ссылку служба отдаёт один раз (у неё — только хэш), поэтому выданная, пока её не забрали, живёт в листе до
- * конца встречи: открыли лист снова — та же ссылка, новый пропуск не тратится; второму гостю — «Ещё пропуск».
+ * Открыли — только список (остаток суток, свои пропуски и «Отозвать»): открыть лист ради списка или отзыва суточный
+ * предел не тратит (Ruling 23). Пропуск выдаёт явная кнопка «Создать ссылку» наверху листа. Ссылку служба отдаёт один
+ * раз (у неё — только хэш), поэтому выданная, пока её не забрали, живёт в листе до конца встречи: открыли лист снова —
+ * та же ссылка; второму гостю — «Ещё пропуск».
  *
  * Билет — `TicketCard`: «Пропуск во встречу «…»» и ссылка, на корешке — до какого времени войти. «Поделиться» —
  * системным листом (`navigator.share`, нет — кнопки нет), «Скопировать ссылку» — в буфер; то и другое «отрывает»
- * корешок. Ниже — свои пропуски (админу беседы — все, с тем, кто приглашает) и «Отозвать» вторым шагом с именем гостя
- * в вопросе; `--danger` — только у подтверждения.
+ * корешок. Ниже — свои пропуски (админу беседы — все, с тем, кто приглашает): ждёт гостя, забран без входа (имени
+ * гостя служба не знает, пока ядро его не впустило) или «Имя, во встрече» — только у вошедшего; «Отозвать» — вторым
+ * шагом с именем гостя в вопросе; `--danger` — только у подтверждения.
  */
 export function InviteGuest({
   open,
@@ -100,7 +121,8 @@ export function InviteGuest({
     }
   };
 
-  // Открыли лист — список заново (гость мог войти, пропуск — истечь); живой выданной ссылки нет — выдать.
+  // Открыли лист — список заново (гость мог войти, пропуск — истечь); выданная ссылка остаётся, пока её не забрали.
+  // Пропуск открытие не выдаёт: его выдаёт «Создать ссылку».
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -110,14 +132,12 @@ export function InviteGuest({
     setTorn(false);
     setData((now) => (now.kind === 'ready' ? now : { kind: 'loading' }));
     void api.passes().then(
-      async (list) => {
+      (list) => {
         if (!live) return;
         setData({ kind: 'ready', list });
         const waiting =
           issued && list.passes.some((pass) => pass.id === issued.id && pass.state === 'waiting');
-        if (waiting) return;
-        setIssued(null);
-        if (leftOf(list) > 0) await issue();
+        if (!waiting) setIssued(null);
       },
       (problem: unknown) => {
         if (live) setData({ kind: 'failed', message: failureText(problem, 'telegram') });
@@ -197,16 +217,19 @@ export function InviteGuest({
   const clock = now();
   let body;
   if (asking) {
+    const kind = stateOf(asking);
     const name = asking.guest ?? '';
     body = (
       <section className="tg-sheet__ask" aria-labelledby={ask}>
         <h3 id={ask}>
-          {asking.state === 'used'
+          {kind === 'entered'
             ? t(($) => $.telegram.guests.askUsed, { name })
-            : t(($) => $.telegram.guests.askWaiting)}
+            : kind === 'claimed'
+              ? t(($) => $.telegram.guests.askClaimed)
+              : t(($) => $.telegram.guests.askWaiting)}
         </h3>
         <p>
-          {asking.state === 'used'
+          {kind === 'entered'
             ? t(($) => $.telegram.guests.askUsedText, { name })
             : t(($) => $.telegram.guests.askWaitingText)}
         </p>
@@ -288,11 +311,20 @@ export function InviteGuest({
             <p className="tg-invite__single">{t(($) => $.telegram.guests.single)}</p>
           </>
         ) : (
-          busy === 'issue' && (
-            <p className="tg-bind-note" role="status">
-              <LoaderCircle size={16} className="spin" aria-hidden="true" />{' '}
-              {t(($) => $.telegram.connect.loading)}
-            </p>
+          left > 0 && (
+            <>
+              <Button
+                variant="primary"
+                size="lg"
+                full
+                icon={<TicketPlus />}
+                loading={busy === 'issue'}
+                onClick={() => void issue()}
+              >
+                {t(($) => $.telegram.guests.create)}
+              </Button>
+              <p className="tg-invite__single">{t(($) => $.telegram.guests.single)}</p>
+            </>
           )
         )}
         {note && (
@@ -319,16 +351,25 @@ export function InviteGuest({
               {data.list.passes.map((pass) => {
                 const { time, day } = deadline(t, pass.expiresAt, clock);
                 const when = day ? `${day}, ${time}` : time;
+                const kind = stateOf(pass);
                 return (
                   <li key={pass.id} className="tg-invite__row">
                     <span className="tg-invite__sign" aria-hidden="true">
-                      {pass.state === 'used' ? <UserCheck size={16} /> : <Ticket size={16} />}
+                      {kind === 'entered' ? (
+                        <UserCheck size={16} />
+                      ) : kind === 'claimed' ? (
+                        <TicketCheck size={16} />
+                      ) : (
+                        <Ticket size={16} />
+                      )}
                     </span>
                     <span className="tg-invite__text">
                       <b>
-                        {pass.state === 'used'
+                        {kind === 'entered'
                           ? t(($) => $.telegram.guests.used, { name: pass.guest ?? '' })
-                          : t(($) => $.telegram.guests.waiting, { time: when })}
+                          : kind === 'claimed'
+                            ? t(($) => $.telegram.guests.claimed)
+                            : t(($) => $.telegram.guests.waiting, { time: when })}
                       </b>
                       {!pass.mine && pass.inviter && (
                         <small>{t(($) => $.telegram.guests.from, { name: pass.inviter })}</small>
@@ -337,9 +378,11 @@ export function InviteGuest({
                     <Button
                       size="sm"
                       aria-label={
-                        pass.state === 'used'
+                        kind === 'entered'
                           ? t(($) => $.telegram.guests.revokeUsed, { name: pass.guest ?? '' })
-                          : t(($) => $.telegram.guests.revokeWaiting, { time: when })
+                          : kind === 'claimed'
+                            ? t(($) => $.telegram.guests.revokeClaimed)
+                            : t(($) => $.telegram.guests.revokeWaiting, { time: when })
                       }
                       onClick={() => {
                         setNote('');
@@ -354,15 +397,16 @@ export function InviteGuest({
               })}
             </ul>
           )}
-          {left > 0 && busy !== 'issue' && (
+          {issued && left > 0 && (
             <Button
-              variant={issued ? 'quiet' : 'primary'}
+              variant="quiet"
               size="lg"
               icon={<TicketPlus />}
               className="tg-invite__more"
+              loading={busy === 'issue'}
               onClick={() => void issue()}
             >
-              {issued ? t(($) => $.telegram.guests.more) : t(($) => $.telegram.guests.invite)}
+              {t(($) => $.telegram.guests.more)}
             </Button>
           )}
         </section>

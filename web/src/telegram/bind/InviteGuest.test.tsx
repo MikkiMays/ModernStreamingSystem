@@ -6,15 +6,17 @@ import { InviteGuest } from './InviteGuest';
 import { PlaceSheet } from './PlaceSheet';
 
 /*
-  Лист «Пригласить гостя» (шаг 4б, волна 2): участник беседы выдаёт пропуск — билет с только что выданной ссылкой
-  (`…/g#<пропуск>`), «Поделиться» (если браузер умеет) и «Скопировать ссылку», остаток на сутки «из 10» и список
-  пропусков с «Отозвать» вторым шагом. Служба — подмена `TelegramApi` (ответы — `internal/api/passes.go`).
+  Лист «Пригласить гостя» (шаг 4б, волна 2): открытие только читает список (Ruling 23: предел суток не тратится), пропуск
+  выдаёт «Создать ссылку» — билет с только что выданной ссылкой (`…/g#<пропуск>`), «Поделиться» (если браузер умеет) и
+  «Скопировать ссылку», остаток на сутки «из 10» и список пропусков с «Отозвать» вторым шагом. Служба — подмена
+  `TelegramApi` (ответы — `internal/api/passes.go`).
 */
 const NOW = Date.parse('2026-12-13T12:00:00Z');
 const URL_ = 'https://cord.online/g#AbCdEfGhIjKlMnOpQrStUv';
 const waiting = (id: string, extra: Partial<TelegramPass> = {}): TelegramPass => ({
   id,
   state: 'waiting',
+  entered: false,
   guest: null,
   inviter: 'Иван',
   mine: true,
@@ -24,9 +26,12 @@ const waiting = (id: string, extra: Partial<TelegramPass> = {}): TelegramPass =>
 const used = (id: string, guest: string, extra: Partial<TelegramPass> = {}): TelegramPass => ({
   ...waiting(id),
   state: 'used',
+  entered: true,
   guest,
   ...extra,
 });
+/** Забран, а гость не входил: имени служба не знает. */
+const claimed = (id: string): TelegramPass => ({ ...waiting(id), state: 'used' });
 const list = (passes: TelegramPass[], mine = 7, meeting = 40): TelegramPasses => ({
   passes,
   left: { mine, meeting },
@@ -61,12 +66,56 @@ function show(
   return api;
 }
 const sheet = () => screen.findByRole('dialog', { name: 'Пригласить гостя' });
+/** «Создать ссылку» — выдать пропуск и дождаться билета. */
+async function create(dialog: HTMLElement) {
+  await act(async () =>
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Создать ссылку' })),
+  );
+  await within(dialog).findByText(URL_);
+}
 
 describe('лист «Пригласить гостя»', () => {
-  it('выдача показывает билет и ссылку с #; осталось «из 10»', async () => {
+  it('открытие только читает список: пропуск не выдан, есть «Создать ссылку»', async () => {
+    const api = show([list([waiting('pass-wait-00001')], 7)]);
+    const dialog = await sheet();
+    expect(await within(dialog).findByRole('button', { name: 'Создать ссылку' })).toBeVisible();
+    expect(within(dialog).getByText('осталось 7 из 10')).toBeVisible();
+    expect(within(dialog).getAllByText(/^ждёт гостя, до /).length).toBe(1);
+    expect(api.issuePass).not.toHaveBeenCalled();
+    expect(api.passes).toHaveBeenCalledOnce();
+    expect(dialog.querySelector('.ticket')).toBeNull();
+  });
+
+  it('открыли и закрыли лист трижды — ни одного пропуска; отозвать можно без выдачи', async () => {
+    const revoke = vi.fn(async () => {});
+    const api = {
+      issuePass: vi.fn(async () => ({ id: 'pass-new-000001', url: URL_, expiresAt: '2026-12-14T12:00:00Z' })),
+      passes: vi.fn(async () => list([waiting('pass-wait-00001')], 7)),
+      revokePass: revoke,
+    };
+    const view = (open: boolean) => (
+      <InviteGuest open={open} onOpenChange={() => {}} api={api} title="ДОТА" role="member" now={() => NOW} />
+    );
+    const { rerender } = render(view(true));
+    for (let round = 0; round < 2; round++) {
+      await within(await sheet()).findByRole('button', { name: 'Создать ссылку' });
+      rerender(view(false));
+      rerender(view(true));
+    }
+    const dialog = await sheet();
+    fireEvent.click(
+      await within(dialog).findByRole('button', { name: /^Отозвать неиспользованный пропуск до / }),
+    );
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Отозвать' })));
+    expect(revoke).toHaveBeenCalledWith('pass-wait-00001');
+    expect(api.issuePass).not.toHaveBeenCalled();
+    expect(api.passes).toHaveBeenCalledTimes(3);
+  });
+
+  it('«Создать ссылку» показывает билет и ссылку с #; осталось «из 10»', async () => {
     const api = show([list([]), list([waiting('pass-new-000001')], 6)]);
     const dialog = await sheet();
-    expect(await within(dialog).findByText(URL_)).toBeVisible();
+    await create(dialog);
     expect(api.issuePass).toHaveBeenCalledOnce();
     const card = dialog.querySelector('.ticket')!;
     expect(card).not.toBeNull();
@@ -83,7 +132,7 @@ describe('лист «Пригласить гостя»', () => {
     give('clipboard', { writeText });
     show([list([]), list([waiting('pass-new-000001')], 6)]);
     const dialog = await sheet();
-    await within(dialog).findByText(URL_);
+    await create(dialog);
     await act(async () =>
       fireEvent.click(within(dialog).getByRole('button', { name: 'Скопировать ссылку' })),
     );
@@ -95,14 +144,14 @@ describe('лист «Пригласить гостя»', () => {
   it('«Поделиться» — только если браузер умеет: navigator.share со ссылкой', async () => {
     show([list([]), list([waiting('pass-new-000001')], 6)]);
     let dialog = await sheet();
-    await within(dialog).findByText(URL_);
+    await create(dialog);
     expect(within(dialog).queryByRole('button', { name: 'Поделиться' })).toBeNull();
     cleanup();
     const share = vi.fn(async () => {});
     give('share', share);
     show([list([]), list([waiting('pass-new-000001')], 6)]);
     dialog = await sheet();
-    await within(dialog).findByText(URL_);
+    await create(dialog);
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Поделиться' })));
     expect(share).toHaveBeenCalledWith(expect.objectContaining({ url: URL_ }));
     expect(dialog.querySelector('.ticket')).toHaveAttribute('data-torn');
@@ -115,6 +164,7 @@ describe('лист «Пригласить гостя»', () => {
     expect(within(dialog).getByText('Пропуски на эти сутки кончились — новые появятся позже.')).toBeVisible();
     expect(api.issuePass).not.toHaveBeenCalled();
     expect(dialog.querySelector('.ticket')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'Создать ссылку' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Ещё пропуск' })).toBeNull();
   });
 
@@ -130,18 +180,28 @@ describe('лист «Пригласить гостя»', () => {
     });
     const api = show([list([], 1), list([], 0)], { issue });
     const dialog = await sheet();
+    await act(async () =>
+      fireEvent.click(await within(dialog).findByRole('button', { name: 'Создать ссылку' })),
+    );
     expect(await within(dialog).findByText('осталось 0 из 10')).toBeVisible();
     expect(within(dialog).getByText('Пропуски на эти сутки кончились — новые появятся позже.')).toBeVisible();
     expect(api.passes).toHaveBeenCalledTimes(2);
   });
 
-  it('список: забранный — «Ольга, во встрече», ждущий — «ждёт гостя, до …»; у каждого «Отозвать»', async () => {
-    // Остатка нет — лист не выдаёт новый пропуск, список — как пришёл.
-    show([list([used('pass-used-00001', 'Ольга'), waiting('pass-wait-00001')], 0)]);
+  it('список: вошедший — «Ольга, во встрече», забранный без входа — без имени, ждущий — «ждёт гостя, до …»', async () => {
+    show([
+      list([used('pass-used-00001', 'Ольга'), claimed('pass-took-00001'), waiting('pass-wait-00001')], 0),
+    ]);
     const dialog = await sheet();
     expect(await within(dialog).findByText('Ольга, во встрече')).toBeVisible();
     expect(within(dialog).getByRole('button', { name: 'Отозвать пропуск: Ольга' })).toBeVisible();
+    expect(within(dialog).getByText('пропуск забран, входа ещё не было')).toBeVisible();
+    expect(within(dialog).getAllByText(/во встрече/)).toHaveLength(1);
     expect(within(dialog).getAllByText(/^ждёт гостя, до /).length).toBeGreaterThan(0);
+    // Забранный без входа — вопрос без имени: имени служба не знает.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отозвать забранный пропуск' }));
+    expect(within(dialog).getByRole('heading', { name: 'Отозвать забранный пропуск?' })).toBeVisible();
+    expect(within(dialog).getByText('Ссылка перестанет открывать встречу.')).toBeVisible();
   });
 
   it('«Отозвать» после подтверждения с именем гостя убирает строку; «Отменить» — ничего не делает', async () => {
@@ -198,7 +258,7 @@ describe('лист «Пригласить гостя»', () => {
     );
     api.passes.mockResolvedValueOnce(list([], 7));
     const { rerender } = render(view(true));
-    await within(await sheet()).findByText(URL_);
+    await create(await sheet());
     rerender(view(false));
     rerender(view(true));
     expect(await within(await sheet()).findByText(URL_)).toBeVisible();
