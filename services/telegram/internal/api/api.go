@@ -12,10 +12,12 @@
 // withRoom, bind.go): код привязки, его отмена и опрос, отвязка и «Это я» (unbind.go); право создателя решает ядро.
 // Каталог (`catalog`) — без опознания. Админ беседы отвязывает встречу и смотрит лист «Встреча беседы» сессией;
 // возвращает дверь в беседу, смотрит и заводит темы (topics.go); человек выбирает беседу для привязки кнопкой
-// request_chat (`choose-chat`, `chosen`).
+// request_chat (`choose-chat`, `chosen`). Гостевые пропуски (passes.go): участник беседы выдаёт, смотрит и отзывает их
+// сессией; гость смотрит пропуск и входит по нему без опознания (`passes/look`, `passes/enter`).
 //
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
-// действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки.
+// действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки,
+// ни гостевого пропуска и ключа гостя.
 package api
 
 import (
@@ -56,7 +58,8 @@ type Refusal struct {
 	Detail string
 }
 
-// Отказы API — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1; коды привязки — шаг 4б).
+// Отказы API — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1; коды привязки и гостевые
+// пропуска — шаг 4б).
 var (
 	refuseInitData     = Refusal{401, "TG_INIT_DATA", "Telegram не подтвердил вход. Откройте Cord из беседы ещё раз"}
 	refuseSession      = Refusal{401, "TG_SESSION", "Сеанс Cord в Telegram закончился. Откройте Cord из беседы ещё раз"}
@@ -72,16 +75,25 @@ var (
 	refuseOff          = Refusal{503, "TG_OFF", "Cord в Telegram сейчас недоступен. Попробуйте позже"}
 	refuseCodeInvalid  = Refusal{404, "TG_CODE_INVALID", "Код не подошёл. Проверьте его или получите новый в Cord"}
 	refuseCodeExpired  = Refusal{410, "TG_CODE_EXPIRED", "Код устарел. Получите новый в Cord"}
-	refusals           = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
+	refusePassUnknown  = Refusal{404, "TG_PASS_UNKNOWN", "Такого пропуска нет"}
+	refusePassUsed     = Refusal{410, "TG_PASS_USED", "Пропуск уже использован"}
+	refusePassExpired  = Refusal{410, "TG_PASS_EXPIRED", "Пропуск больше не действует"}
+	refuseMeetingIdle  = Refusal{409, "TG_MEETING_IDLE",
+		"Встреча сейчас не идёт. Попросите пригласившего войти и откройте ссылку снова"}
+	refusals = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
 		refusePlaceUnknown, refusePlaceGone, refuseNoMeeting, refuseAlreadyBound, refuseMeetingGone, refuseRateLimit,
-		refuseOff, refuseCodeInvalid, refuseCodeExpired}
+		refuseOff, refuseCodeInvalid, refuseCodeExpired, refusePassUnknown, refusePassUsed, refusePassExpired,
+		refuseMeetingIdle}
 )
 
 // Options — настройки API: токен бота (им подписан initData; пусто — бота нет, API отвечает TG_OFF), INTERNAL_SECRET
 // (им шлюз доказывает X-Real-IP; из него же — ключи сессий и отзыва), часы и журнал (nil — time.Now и
 // slog.Default()). Hub — открыт ли человеку хаб по настройкам (до запуска — проверяющим, после — всем:
 // gate.Allowed); nil — никому. Кроме них хаб открыт тому, кто уже открывал Cord дверью беседы (hubOpen). BindOff —
-// привязка кодом выключена (TELEGRAM_BIND_OFF): выдача кода и Redeem — TG_OFF, отвязка и вход работают.
+// привязка кодом выключена (TELEGRAM_BIND_OFF): выдача кода и Redeem — TG_OFF, отвязка и вход работают. GuestsOff —
+// гостевые пропуски выключены (TELEGRAM_GUESTS_OFF): выдача пропуска и двери гостя — TG_OFF, отзыв и список работают.
+// MiniAppURL — адрес Mini App (TELEGRAM_MINIAPP_URL): с его начала (`схема://узел`) строится ссылка пропуска
+// `…/g#<пропуск>`; пусто или не адрес — пропуска не выдаются (TG_OFF).
 type Options struct {
 	BotToken       config.Secret
 	InternalSecret config.Secret
@@ -89,6 +101,8 @@ type Options struct {
 	Log            *slog.Logger
 	Hub            func(userID int64) bool
 	BindOff        bool
+	GuestsOff      bool
+	MiniAppURL     string
 }
 
 // Backend — то, без чего API по существу не отвечает: база службы, ядро, членство в беседах (Bot API —
@@ -245,6 +259,11 @@ type API struct {
 	// bindKey — ключ HMAC кодов привязки в учёте (keys.BindCode); bindOff — привязка кодом выключена (Options.BindOff).
 	bindKey []byte
 	bindOff bool
+	// Гостевые пропуски (passes.go): попытки выдать и отозвать (человек), запросы гостя (адрес); guestsOff — пропуски
+	// выключены (Options.GuestsOff); guestURL — адрес страницы гостя (guestPage; пусто — пропуска не выдаются).
+	passTries, passRevokeTries, guestAsks *limiter
+	guestsOff                             bool
+	guestURL                              string
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
 	// creating — создание встречи места, привязка к нему кодом и отвязка идут по одному на место. Флаги встречи в ядре
@@ -265,6 +284,8 @@ func New(o Options) *API {
 		hubKey:     keys.Derive(o.InternalSecret.Reveal(), keys.Hub),
 		bindKey:    keys.Derive(o.InternalSecret.Reveal(), keys.BindCode),
 		bindOff:    o.BindOff,
+		guestsOff:  o.GuestsOff,
+		guestURL:   guestPage(o.MiniAppURL),
 		hub:        o.Hub,
 		now:        o.Now,
 		log:        o.Log,
@@ -306,6 +327,10 @@ func New(o Options) *API {
 		personTopics: newLimiter(topicsPerPerson, time.Hour),
 		chooses:      newLimiter(choosesPerPerson, 10*time.Minute),
 		chosenPolls:  newLimiter(chosenPerPerson, 10*time.Minute),
+
+		passTries:       newLimiter(passTriesPerPerson, 10*time.Minute),
+		passRevokeTries: newLimiter(passRevokeTriesPerPerson, 10*time.Minute),
+		guestAsks:       newLimiter(guestAsksPerIP, 10*time.Minute),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -345,6 +370,13 @@ func New(o Options) *API {
 	a.mux.HandleFunc("POST "+Prefix+"app/topics", a.withSession("topic", a.newTopic))
 	a.mux.HandleFunc("POST "+Prefix+"app/choose-chat", a.withSession("choose-chat", a.chooseChat))
 	a.mux.HandleFunc("POST "+Prefix+"app/chosen", a.withSession("chosen", a.chosen))
+	// Гостевые пропуски (шаг 4б, волна 2) — passes.go: выдача, список и отзыв — сессией места; двери гостя — без
+	// опознания (право — сам пропуск и ключ устройства).
+	a.mux.HandleFunc("POST "+Prefix+"app/passes", a.withSession("pass", a.issuePass))
+	a.mux.HandleFunc("GET "+Prefix+"app/passes", a.withSession("passes", a.passList))
+	a.mux.HandleFunc("DELETE "+Prefix+"app/passes/{id}", a.withSession("pass-revoke", a.revokePass))
+	a.mux.HandleFunc("POST "+Prefix+"passes/look", a.passLook)
+	a.mux.HandleFunc("POST "+Prefix+"passes/enter", a.passEnter)
 	return a
 }
 

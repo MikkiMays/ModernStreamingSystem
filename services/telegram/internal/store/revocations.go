@@ -33,6 +33,12 @@ const revokeSQL = `
 // revokedSQL — отозвано ли выданное под ключом $1 в момент $2: есть отзыв с before не раньше него.
 const revokedSQL = "SELECT EXISTS (SELECT 1 FROM revocations WHERE user_key = $1 AND before >= $2)"
 
+// erasePassesSQL — «Удалить мои данные» гасит ($2 — причина `erased`) пропуски человека $1, которые ещё никто не
+// забрал; забранные живут дальше — гость удалившего данные досиживает и возвращается до конца встречи.
+const erasePassesSQL = `
+	UPDATE passes SET ended_at = now(), end_reason = $2
+	WHERE issued_by = $1 AND claimed_at IS NULL AND ended_at IS NULL`
+
 // Issue — доказательство, по которому идёт запись от имени человека: ключ его отзыва (HMAC номера — keys.Revocation)
 // и момент выдачи (At: у сессии — время её выдачи по initData, у initData — auth_date).
 type Issue struct {
@@ -128,6 +134,12 @@ func (s *Store) PruneRevocations(ctx context.Context, before time.Time) error {
 // перед транзакцией) и стирает самого человека; каскад уносит его посещения и друзей в обе стороны. Его номер без
 // имени остаётся в привязках и у бесед, которые он добавил.
 //
+// Гостевые пропуски (шаг 4б) — той же транзакцией: те, что он выдал и никто ещё не забрал, гаснут (`erased`), а его имя
+// (inviter) стирается у всех его пропусков — и у забранных: следующий вход гостя снимет имя и во встрече. Выдача
+// пропуска в полёте (IssuePass держит строку человека FOR KEY SHARE) кончается до стирания и гаснет вместе со всеми, а
+// начатая после — получает ErrRevoked. Конец пропусков привязки разом (EndBindingPasses) берёт те же строки пропусков
+// в своём порядке: круг ожидания с ним Postgres снимает, и Erase свою транзакцию повторяет.
+//
 // После фиксации отзыв пишется ещё раз — с clock() на этот миг: стирание могло ждать чужую запись (замки ниже) и
 // повторяться, а второе устройство тем временем — получить сессию позже первого отзыва. Выданное до фиксации
 // отозвано целиком; открывший Cord после неё — новый человек. Часы — службы (те же, что подписывают сессии), а не
@@ -167,6 +179,13 @@ func (s *Store) Erase(ctx context.Context, userID int64, userKey []byte, clock f
 			}
 			if _, err := tx.Exec(ctx, "DELETE FROM media WHERE kind = $1 AND ref = $2", MediaPerson,
 				strconv.FormatInt(userID, 10)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, erasePassesSQL, userID, PassErased); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE passes SET inviter = '' WHERE issued_by = $1 AND inviter <> ''",
+				userID); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, revokeSQL, userKey, now); err != nil {

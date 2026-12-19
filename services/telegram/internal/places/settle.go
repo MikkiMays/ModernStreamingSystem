@@ -11,7 +11,7 @@ package places
 // названием беседы.
 //
 // Сверка (SettleAll) — при запуске службы и раз в час (Run): флаги ядра догоняют учёт после сбоя и перезапуска (Review
-// Focus 2).
+// Focus 2). Тем же проходом — уборка гостевых пропусков (passes.go).
 //
 // Порядок замков: creating (API, место) → titling (место) → flagging (встреча) → posting (место). Под flagging никто не
 // берёт titling: SettleFlags не переименовывает.
@@ -88,6 +88,11 @@ func (s *Service) SettleFlags(ctx context.Context, roomID string) (bound bool, e
 	if _, _, err := s.st.Unbind(ctx, binding.PlaceID, roomID, store.RevokedRoomGone); err != nil {
 		return true, fmt.Errorf("флаги встречи: встречи нет, а привязка не снята: %w", err)
 	}
+	// Гостевые пропуски снятой привязки гаснут и здесь: эта отвязка идёт мимо Unbound. Не вышло — их закончит уборка
+	// (SweepPasses), а вход по пропуску снятой привязки не пускает и так.
+	if err := s.st.EndBindingPasses(ctx, binding.ID, store.PassUnbound); err != nil {
+		s.log.Warn("пропуски снятой привязки не закончены: их закончит уборка", "error", err.Error())
+	}
 	if err := s.Refresh(ctx, binding.PlaceID); err != nil {
 		return false, fmt.Errorf("флаги встречи: встречи нет, а дверь не поправлена: %w", err)
 	}
@@ -118,6 +123,10 @@ func (s *Service) Unbind(ctx context.Context, placeID, roomID, reason string) (s
 // журнал); дверь места — снова без встречи (Refresh). Ядро не знает встречи — ни флагов, ни названия, и это не ошибка.
 // Ошибка — флаги не поставлены (их догонит сверка) или дверь не поправлена (сбой учёта).
 //
+// Гостевые пропуски привязки гаснут первым делом (store.EndBindingPasses, `unbound` — и забранные): по пропуску
+// отвязанной встречи больше не войти. Гость, что сидит во встрече, досиживает (Р15: выводит его только отзыв). Сбой
+// учёта здесь — в ошибке доводки; пропуска тогда закончит уборка (SweepPasses), а вход по ним не пускает и так.
+//
 // Ruling 12: прежнее название не возвращается, если встречу тем временем привязали снова (её называет новая привязка
 // — Retitle) и если ядро недоступно или учёт не ответил (переименование не дойдёт, а привязана ли встреча снова,
 // неизвестно). Отказ ядра по существу во флагах переименованию не помеха.
@@ -132,6 +141,7 @@ func (s *Service) Unbound(ctx context.Context, b store.Binding) error {
 
 // unbound — Unbound под уже взятым замком места.
 func (s *Service) unbound(ctx context.Context, b store.Binding) error {
+	passes := s.st.EndBindingPasses(ctx, b.ID, store.PassUnbound)
 	bound, flagged := s.SettleFlags(ctx, b.RoomID)
 	switch {
 	case errors.Is(flagged, core.ErrRoomGone):
@@ -148,7 +158,7 @@ func (s *Service) unbound(ctx context.Context, b store.Binding) error {
 			s.log.Warn("встрече не вернули прежнее название", "code", coreFailure(err))
 		}
 	}
-	return errors.Join(flagged, s.Refresh(ctx, b.PlaceID))
+	return errors.Join(passes, flagged, s.Refresh(ctx, b.PlaceID))
 }
 
 // revokeGone снимает привязки ушедших мест беседы chatID одной командой (store.RevokeGoneBindings: бот ушёл —
@@ -280,10 +290,10 @@ func (s *Service) sweepGone(ctx context.Context) ([]string, error) {
 	return settled, nil
 }
 
-// Run сверяет флаги встреч (SettleAll) и чистит учёт привязки (store.PruneBinding: коды и выборы беседы) — сразу и
-// потом раз в settleEvery, пока ctx не отменён (Ruling 10). Проход, что оборвало ядро (служба запустилась раньше него),
-// повторяется через settleRetry, с каждым обрывом подряд — вдвое, но не реже settleEvery. В журнал — обрыв и сбой
-// чистки, без номеров.
+// Run сверяет флаги встреч (SettleAll), чистит учёт привязки (store.PruneBinding: коды и выборы беседы) и убирает
+// гостевые пропуски (SweepPasses) — сразу и потом раз в settleEvery, пока ctx не отменён (Ruling 10). Проход, что
+// оборвало ядро (служба запустилась раньше него), повторяется через settleRetry, с каждым обрывом подряд — вдвое, но не
+// реже settleEvery. В журнал — обрыв и сбой чистки, без номеров.
 func (s *Service) Run(ctx context.Context) {
 	retry := settleRetry
 	for {
@@ -299,6 +309,9 @@ func (s *Service) Run(ctx context.Context) {
 		}
 		if err := s.st.PruneBinding(ctx, s.now()); err != nil && ctx.Err() == nil {
 			s.log.Warn("чистка кодов привязки не удалась", "error", err.Error())
+		}
+		if err := s.SweepPasses(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("уборка гостевых пропусков не доведена, повтор в следующий проход", "error", err.Error())
 		}
 		if idle(ctx, wait) != nil {
 			return

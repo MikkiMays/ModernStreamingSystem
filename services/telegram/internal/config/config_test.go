@@ -110,6 +110,9 @@ func TestDefaults(t *testing.T) {
 	if cfg.BindOff {
 		t.Error("BindOff = true, ждали false: привязка кодом выключается только явным «да»")
 	}
+	if cfg.GuestsOff {
+		t.Error("GuestsOff = true, ждали false: гостевые пропуски выключаются только явным «да»")
+	}
 	if cfg.OwnerID != 0 {
 		t.Errorf("OwnerID = %d, ждали 0: без TELEGRAM_OWNER_ID набора эмодзи нет", cfg.OwnerID)
 	}
@@ -164,6 +167,26 @@ func TestBindOffOnlyOnExplicitYes(t *testing.T) {
 		}
 		if cfg.BindOff != want {
 			t.Errorf("TELEGRAM_BIND_OFF=%q → %v, ждали %v", value, cfg.BindOff, want)
+		}
+	}
+}
+
+func TestGuestsOffOnlyOnExplicitYes(t *testing.T) {
+	// TELEGRAM_GUESTS_OFF (шаг 4б, Р18): выдача гостевых пропусков и вход гостя гаснут без отката образа — только
+	// явным «да»; переключатель привязки от него не зависит.
+	for value, want := range map[string]bool{
+		"yes": true, "1": true, "true": true, "on": true, " ON ": true,
+		"0": false, "нет": false, "": false, "false": false, "off": false,
+	} {
+		pairs := base()
+		pairs["TELEGRAM_GUESTS_OFF"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil {
+			t.Fatalf("%q: %v", value, err)
+		}
+		if cfg.GuestsOff != want || cfg.BindOff {
+			t.Errorf("TELEGRAM_GUESTS_OFF=%q → GuestsOff %v (ждали %v), BindOff %v", value, cfg.GuestsOff, want,
+				cfg.BindOff)
 		}
 	}
 }

@@ -37,6 +37,10 @@ type Config struct {
 	// BindOff — привязка встречи Cord кодом выключена (TELEGRAM_BIND_OFF, шаг 4б): выдача кодов и привязка по коду
 	// отвечают TG_OFF, а отвязка и вход работают; включается только явным «да». Так привязку гасят без отката образа.
 	BindOff bool
+	// GuestsOff — гостевые пропуски выключены (TELEGRAM_GUESTS_OFF, шаг 4б): выдача пропуска и вход гостя отвечают
+	// TG_OFF, а отзыв пропусков и вход участников беседы работают; включается только явным «да». Так гостей гасят без
+	// отката образа.
+	GuestsOff bool
 	// OwnerID — Telegram id владельца набора эмодзи Cord (набор Telegram заводит только на имя человека); 0 — набора
 	// нет, кнопки без иконки.
 	OwnerID int64
@@ -110,6 +114,7 @@ func Load(env func(string) string) (Config, error) {
 		Testers:        testers,
 		Public:         yes(get("TELEGRAM_PUBLIC")),
 		BindOff:        yes(get("TELEGRAM_BIND_OFF")),
+		GuestsOff:      yes(get("TELEGRAM_GUESTS_OFF")),
 		OwnerID:        owner,
 	}, nil
 }

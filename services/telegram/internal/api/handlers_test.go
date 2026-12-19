@@ -57,6 +57,8 @@ const (
 	personIP = "203.0.113.7"
 	// pass — пропуск сеанса из ответа ядра: в журнал службы он не попадает.
 	pass = "CRED-do-not-log-4f1c2a9e"
+	// miniAppURL — адрес Mini App мира (TELEGRAM_MINIAPP_URL): с его начала строится ссылка гостевого пропуска.
+	miniAppURL = "https://cord.example/tg"
 )
 
 // Тексты двери: шага 2 (без встречи) и шага 3 (с встречей) — дословно. Встреча места беседы называется как беседа
@@ -475,6 +477,8 @@ type world struct {
 	elapsed atomic.Int64
 	// testers — кому хаб открыт по настройкам (Options.Hub).
 	testers sync.Map
+	// options — настройки API мира: с ними же тест поднимает службу заново (restart, passes_test.go).
+	options Options
 }
 
 // tester — людям ids хаб открыт по настройкам: они проверяющие до запуска (Options.Hub).
@@ -529,8 +533,10 @@ func newWorld(t *testing.T) *world {
 	log := slog.New(slog.NewJSONHandler(w.log, nil))
 	bot := botapi.New(telegram.URL, webapptest.Token, telegram.Client())
 	w.bot = bot
-	w.api = New(Options{BotToken: config.Secret(webapptest.Token), InternalSecret: config.Secret(secret),
-		Now: w.clock, Log: log, Hub: func(id int64) bool { _, ok := w.testers.Load(id); return ok }})
+	w.options = Options{BotToken: config.Secret(webapptest.Token), InternalSecret: config.Secret(secret),
+		Now: w.clock, Log: log, Hub: func(id int64) bool { _, ok := w.testers.Load(id); return ok },
+		MiniAppURL: miniAppURL}
+	w.api = New(w.options)
 	w.api.retryPause = time.Millisecond
 	kernelClient := core.New(kernel.URL, secret, kernel.Client())
 	w.doors = places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)
@@ -1811,6 +1817,10 @@ func TestNoSecretsInLog(t *testing.T) {
 	w.panel(http.MethodDelete, "rooms/"+otherRoom+"/places/"+w.place.ID, roomPass, personIP)
 	w.call(http.MethodDelete, "app/places/current/meeting?replace=1", token, "")
 	w.core.respond(nil)
+	// Гостевые пропуски (шаг 4б, волна 2): выдача, билет, вход гостя, чужое устройство, промахи, отказы ядра с личностью
+	// гостя во фразе, отзыв и отвязка. В журнале — действие и код: ни пропуска, ни его номера и хэша, ни ключа гостя, ни
+	// его личности и имени.
+	guestLeaks := w.passJourney(token)
 	// Картинка (шаг 4а): адрес с ключом — и есть доступ к ней. Удачная отдача не пишет в журнал ничего, промах — без
 	// ключа.
 	picture := w.picture(store.MediaPerson, strconv.FormatInt(adminID, 10), "AQADstamp-do-not-log", "image/jpeg",
@@ -1904,13 +1914,17 @@ func TestNoSecretsInLog(t *testing.T) {
 	}
 	leaks["встреча привязки"] = roomID
 	leaks["имя темы"] = topicName
+	for name, leak := range guestLeaks {
+		leaks[name] = leak
+	}
 	for name, leak := range leaks {
 		if strings.Contains(journal, leak) {
 			t.Errorf("в журнале %s: %s", name, journal)
 		}
 	}
 	for _, action := range []string{`"action":"code"`, `"action":"status"`, `"action":"redeem"`, "TG_CODE_INVALID",
-		"FORBIDDEN"} {
+		"FORBIDDEN", `"action":"pass"`, `"action":"pass-look"`, `"action":"pass-enter"`, `"action":"pass-revoke"`,
+		"TG_PASS_USED", "TG_PASS_UNKNOWN", "TG_PASS_EXPIRED", "NAME_RESERVED", "ядро не забыло личность гостя"} {
 		if !strings.Contains(journal, action) {
 			t.Errorf("в журнале нет %s: %s", action, journal)
 		}

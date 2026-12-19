@@ -172,9 +172,10 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Run чистит заменённые и держит фоновые добычи до остановки службы.
 	pics := pictures.New(api, s, time.Now, slog.Default())
 	background.Go(func() { pics.Run(ctx) })
-	// Кто сидит во встречах мест — снимок ядра с короткой памятью: хаб и вход (друзья). Он же у API с дверями ниже.
-	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics,
-		Presence: presence.New(kernel, time.Now)}
+	// Кто сидит во встречах мест — снимок ядра с короткой памятью: хаб, вход (друзья) и гость по пропуску. Он же у API
+	// с дверями ниже и у уборки гостевых пропусков.
+	seats := presence.New(kernel, time.Now)
+	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics, Presence: seats}
 	app.Attach(&backend)
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
@@ -192,8 +193,10 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Учёт мест спрашивает картинку беседы (сменилось фото) и эмодзи темы — их добыча идёт в фоне той же службой.
 	placeService.Show(pics)
 	// Встреча беседы называется как беседа или тема: служба переименовывает её в ядре за Telegram и ставит ей флаги
-	// встречи беседы. Сверка флагов с учётом и чистка кодов привязки — при запуске и раз в час (шаг 4б).
+	// встречи беседы. Сверка флагов с учётом, чистка кодов привязки и уборка гостевых пропусков (снимки встреч и
+	// «забыть личность гостя» — у ядра) — при запуске и раз в час (шаг 4б).
 	placeService.Rooms(kernel)
+	placeService.Guests(seats, kernel)
 	background.Go(func() { placeService.Run(ctx) })
 	// API Mini App правит дверь места, когда встречу создали или её больше нет, и переименовывает встречу при открытии
 	// места; на имени бота — ссылки кода привязки и каталог (шаг 4б); членство (и его кэш) — прежнее.
@@ -406,10 +409,13 @@ type health struct {
 
 // miniApp — API Mini App службы (`internal/api`): токен бота проверяет initData, INTERNAL_SECRET — адрес от шлюза,
 // подпись сессий, ключи их отзыва и кодов привязки. Хаб по настройкам открыт тем же, кому открыт бот (gate.Allowed):
-// до запуска — проверяющим, после — всем. TELEGRAM_BIND_OFF гасит выдачу кодов и привязку по коду (шаг 4б).
+// до запуска — проверяющим, после — всем. TELEGRAM_BIND_OFF гасит выдачу кодов и привязку по коду, TELEGRAM_GUESTS_OFF
+// — выдачу гостевых пропусков и вход гостя (шаг 4б); ссылка пропуска строится от адреса Mini App
+// (TELEGRAM_MINIAPP_URL).
 func miniApp(cfg config.Config) *httpapi.API {
 	return httpapi.New(httpapi.Options{BotToken: cfg.Token, InternalSecret: cfg.InternalSecret, Log: slog.Default(),
-		Hub: func(userID int64) bool { return gate.Allowed(cfg, userID) }, BindOff: cfg.BindOff})
+		Hub: func(userID int64) bool { return gate.Allowed(cfg, userID) }, BindOff: cfg.BindOff,
+		GuestsOff: cfg.GuestsOff, MiniAppURL: cfg.MiniAppURL})
 }
 
 // handler — `/health`, `/metrics` и API Mini App app (`/api/v1/telegram/*`). down называет, почему служба не готова;

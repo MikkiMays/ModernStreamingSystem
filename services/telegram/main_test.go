@@ -1182,6 +1182,29 @@ func TestMiniAppBindOffFollowsConfig(t *testing.T) {
 	}
 }
 
+func TestMiniAppGuestsOffFollowsConfig(t *testing.T) {
+	// TELEGRAM_GUESTS_OFF доходит до API (шаг 4б, волна 2): двери гостя отвечают TG_OFF до тела; без переключателя
+	// запрос доходит до разбора тела (пустое — 400). Адрес Mini App из настроек — начало ссылки гостевого пропуска.
+	for _, off := range []bool{false, true} {
+		cfg := config.Config{Token: config.Secret(webapptest.Token), InternalSecret: "a-test-internal-secret-of-32-chars",
+			MiniAppURL: "https://stand.example/tg", GuestsOff: off}
+		app := miniApp(cfg)
+		app.Attach(&httpapi.Backend{Doors: namedDoors{"cord_online_bot"}})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/telegram/passes/look", strings.NewReader("{}"))
+		r.Header.Set("X-Internal-Secret", cfg.InternalSecret.Reveal())
+		r.Header.Set("X-Real-IP", "203.0.113.7")
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		want, code := http.StatusBadRequest, "INVALID_REQUEST"
+		if off {
+			want, code = http.StatusServiceUnavailable, "TG_OFF"
+		}
+		if rec.Code != want || !strings.Contains(rec.Body.String(), `"code":"`+code+`"`) {
+			t.Errorf("TELEGRAM_GUESTS_OFF=%v: %d %s, ждали %d %s", off, rec.Code, rec.Body.String(), want, code)
+		}
+	}
+}
+
 func TestPollOpensMiniApp(t *testing.T) {
 	// Токен есть, база подключилась — Mini App отвечает по существу: проверенная дверь доходит до обработчика (места
 	// из двери в учёте нет — TG_PLACE_UNKNOWN), а не TG_OFF.

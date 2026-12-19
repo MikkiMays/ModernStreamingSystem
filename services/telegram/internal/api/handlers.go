@@ -909,7 +909,14 @@ func (a *API) topicOf(ctx context.Context, b *Backend, place store.Place) (store
 // «занят») — один повтор с тем же телом: тот же commandId — ядро отдаёт тот же вход, а не второй.
 func (a *API) toCore(ctx context.Context, b *Backend, address, method, path string, body any) (json.RawMessage,
 	error) {
-	headers := http.Header{"X-Real-IP": {address}, "X-Cord-Client": {"telegram"}}
+	return a.toCoreAs(ctx, b, address, "telegram", method, path, body)
+}
+
+// toCoreAs — toCore с клиентом client в `X-Cord-Client`: гость по пропуску входит из браузера (`web`), а не из
+// Telegram (шаг 4б, Ruling 19).
+func (a *API) toCoreAs(ctx context.Context, b *Backend, address, client, method, path string, body any) (
+	json.RawMessage, error) {
+	headers := http.Header{"X-Real-IP": {address}, "X-Cord-Client": {client}}
 	var raw json.RawMessage
 	err := b.Core.DoWith(ctx, method, path, headers, body, &raw)
 	if !uncertain(err) {
@@ -992,29 +999,32 @@ func (a *API) coreRefused(w http.ResponseWriter, action, place string, err error
 	writeJSON(w, refusal.Status, body)
 }
 
-// meetingGone — ядро не знает встречи привязки (удалили в Cord): привязка снята (room_gone) и доведена, как любая
-// отвязка (Doors.Unbind: под замком места; флагов и названия у встречи, которой нет, служба мест не ставит), дверь —
-// снова без встречи, человеку — TG_MEETING_GONE. Двери мест ещё нет (бот не назвался) — снята только в учёте: дверь
-// беседы поправит её событие.
+// meetingGone — ядро не знает встречи привязки (удалили в Cord): привязка снята и доведена (dropGone), дверь — снова
+// без встречи, человеку — TG_MEETING_GONE.
 func (a *API) meetingGone(w http.ResponseWriter, ctx context.Context, b *Backend, action string,
 	binding store.Binding) {
-	var err error
-	if b.Doors == nil {
-		_, err = b.Store.RevokeBinding(ctx, binding.PlaceID, binding.RoomID, store.RevokedRoomGone)
-	} else {
-		var found bool
-		if _, found, err = b.Doors.Unbind(ctx, binding.PlaceID, binding.RoomID, store.RevokedRoomGone); found &&
-			err != nil {
-			a.log.Warn("Mini App: отвязка не доведена", "action", action, "place", binding.PlaceID,
-				"error", err.Error())
-			err = nil
-		}
-	}
-	if err != nil {
+	if err := a.dropGone(ctx, b, action, binding.PlaceID, binding.RoomID); err != nil {
 		a.failed(w, action, binding.PlaceID, err)
 		return
 	}
 	a.refusedAt(w, action, binding.PlaceID, refuseMeetingGone, "встречи в ядре нет — привязка снята")
+}
+
+// dropGone снимает привязку места placeID к встрече roomID, которой ядро не знает (`room_gone`), и доводит отвязку, как
+// любую (Doors.Unbind: под замком места; флагов и названия у встречи, которой нет, служба мест не ставит; гостевые
+// пропуски привязки гаснут). Двери мест ещё нет (бот не назвался) — снята только в учёте: дверь беседы поправит её
+// событие. Доводка не удалась — в журнал, это не ошибка; ошибка — привязка не снята (сбой учёта).
+func (a *API) dropGone(ctx context.Context, b *Backend, action, placeID, roomID string) error {
+	if b.Doors == nil {
+		_, err := b.Store.RevokeBinding(ctx, placeID, roomID, store.RevokedRoomGone)
+		return err
+	}
+	_, found, err := b.Doors.Unbind(ctx, placeID, roomID, store.RevokedRoomGone)
+	if found && err != nil {
+		a.log.Warn("Mini App: отвязка не доведена", "action", action, "place", placeID, "error", err.Error())
+		return nil
+	}
+	return err
 }
 
 // retitle — встреча места названа не так, как место (Doors.Retitle): ядро, привязка и дверь — не дольше retitleWork.
