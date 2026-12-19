@@ -8,6 +8,7 @@ import { favoriteGroupApi } from '../../core/favorite-groups';
 import { markSeen, replayOnboarding } from '../../core/onboarding';
 import {
   accountApi,
+  markAccountEntry,
   setSignedHint,
   type AccountHome,
   type AccountMe,
@@ -319,21 +320,33 @@ describe('панель вошедшего: «Беседы» и общее «Из
     expect(within(list).queryByText(/из 10/)).toBeNull();
   });
 
-  it('встреча только этого устройства — тихий знак и «Добавить в аккаунт…»: вопрос о переносе полки устройства', async () => {
-    vi.mocked(favoriteApi.list).mockResolvedValue([device(1, 'Только здесь'), device(2, 'Обе полки')]);
-    signedIn(answer({ shelf: [shelfRoom(2, 'Обе полки')] }));
+  it('встреча только этого устройства — тихий знак и «Добавить встречи устройства в аккаунт…»: вопрос о том, что правда добавится', async () => {
+    vi.mocked(favoriteApi.list).mockResolvedValue([
+      device(1, 'Только здесь'),
+      device(2, 'Обе полки'),
+      // Встреча беседы её создателя (путь ведущего) и встреча, забывшая участника, — перенос их не берёт.
+      device(90, 'DOTA создателя', { owner: true }),
+      device(3, 'Забыла меня', { canJoin: false }),
+    ]);
+    signedIn(
+      answer({
+        places: [place(P.dota, { topicName: 'DOTA', topic: true, roomId: id(90) })],
+        shelf: [shelfRoom(2, 'Обе полки')],
+      }),
+    );
     const importDevice = vi.spyOn(accountApi, 'importDevice').mockResolvedValue({ added: 1, rooms: [] });
     home();
-    await waitFor(() => expect(favoriteNames()).toHaveLength(2));
+    await waitFor(() => expect(favoriteNames()).toHaveLength(4));
     const only = favoritesNav().querySelector(`[data-room-id="${id(1)}"]`) as HTMLElement;
     const both = favoritesNav().querySelector(`[data-room-id="${id(2)}"]`) as HTMLElement;
     // Знак — когда пришёл ответ службы: до него неизвестно, какие встречи и в аккаунте.
     expect(await within(only).findByText('Только на этом устройстве')).toBeInTheDocument();
     expect(within(both).queryByText('Только на этом устройстве')).toBeNull();
     fireEvent.click(within(only).getByRole('button', { name: 'Действия с «Только здесь»' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Добавить в аккаунт…' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Добавить встречи устройства в аккаунт…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Избранное этого устройства' });
-    expect(dialog).toHaveTextContent('На этом устройстве 2 встречи в избранном. Добавить их в аккаунт?');
+    // Добавится одна: «Обе полки» уже в аккаунте, встречу беседы и забывшую участника перенос не берёт.
+    expect(dialog).toHaveTextContent('1 встреча этого устройства ещё не в аккаунте. Добавить её?');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Добавить' }));
     await waitFor(() => expect(importDevice).toHaveBeenCalledOnce());
   });
@@ -347,7 +360,9 @@ describe('панель вошедшего: «Беседы» и общее «Из
     let menu = await screen.findByRole('menu');
     expect(within(menu).getByRole('menuitem', { name: 'Убрать из аккаунта' })).toBeInTheDocument();
     expect(within(menu).getByRole('menuitem', { name: /^Убрать из избранного/ })).toBeInTheDocument();
-    expect(within(menu).queryByRole('menuitem', { name: 'Добавить в аккаунт…' })).toBeNull();
+    expect(
+      within(menu).queryByRole('menuitem', { name: 'Добавить встречи устройства в аккаунт…' }),
+    ).toBeNull();
     fireEvent.keyDown(menu, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 
@@ -410,6 +425,65 @@ describe('панель вошедшего: «Беседы» и общее «Из
     await waitFor(() => expect(favoriteNames()).toEqual([]));
   });
 
+  it('«Убрать из избранного» у встречи обеих полок — вопрос и уход с обеих полок (меню); строкой аккаунта она не возвращается', async () => {
+    vi.mocked(favoriteApi.list).mockResolvedValue([device(2, 'Обе полки')]);
+    signedIn(answer({ shelf: [shelfRoom(2, 'Обе полки')] }));
+    const removeAccount = vi.spyOn(accountApi, 'remove').mockResolvedValue(undefined);
+    const removeDevice = vi.spyOn(favoriteApi, 'remove').mockResolvedValue(undefined);
+    home();
+    // Полка аккаунта пришла (панель вошедшего — с «Беседами»): до неё встреча — только устройства.
+    await within(panel()).findByRole('navigation', { name: 'Беседы' });
+    await waitFor(() => expect(favoriteNames()).toEqual(['Обе полки']));
+    fireEvent.click(within(favoritesNav()).getByRole('button', { name: 'Действия с «Обе полки»' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Убрать из избранного/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Убрать «Обе полки» из избранного?' });
+    expect(dialog).toHaveTextContent(
+      'Встреча пропадёт и из избранного здесь, и из аккаунта — на всех ваших устройствах.',
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Убрать' }));
+    await waitFor(() => expect(removeAccount).toHaveBeenCalledWith(id(2)));
+    expect(removeDevice).toHaveBeenCalledWith(id(2));
+    vi.mocked(favoriteApi.list).mockResolvedValue([]);
+    await waitFor(() => expect(favoriteNames()).toEqual([]));
+    expect(favoritesNav().querySelector(`[data-account-room-id="${id(2)}"]`)).toBeNull();
+  });
+
+  it('Delete у встречи обеих полок — тот же вопрос; вкладка входила в неё из аккаунта — последствие I1 и «Убрать и выйти»', async () => {
+    vi.mocked(favoriteApi.list).mockResolvedValue([device(2, 'Обе полки')]);
+    signedIn(answer({ shelf: [shelfRoom(2, 'Обе полки')] }));
+    const removeAccount = vi.spyOn(accountApi, 'remove').mockResolvedValue(undefined);
+    const removeDevice = vi.spyOn(favoriteApi, 'remove').mockResolvedValue(undefined);
+    markAccountEntry(id(2), { room: id(2) });
+    home();
+    // Полка аккаунта пришла (панель вошедшего — с «Беседами»): до неё встреча — только устройства.
+    await within(panel()).findByRole('navigation', { name: 'Беседы' });
+    await waitFor(() => expect(favoriteNames()).toEqual(['Обе полки']));
+    fireEvent.keyDown(within(favoritesNav()).getByRole('button', { name: /^Обе полки/ }), { key: 'Delete' });
+    const dialog = await screen.findByRole('dialog', { name: 'Убрать «Обе полки» из избранного?' });
+    expect(dialog).toHaveTextContent(
+      'Вы вошли в эту встречу из аккаунта Telegram — если убрать её, вы сразу из неё выйдете.',
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Убрать и выйти' }));
+    await waitFor(() => expect(removeAccount).toHaveBeenCalledWith(id(2)));
+    expect(removeDevice).toHaveBeenCalledWith(id(2));
+  });
+
+  it('запись избранного создателя встречи беседы — без знака «только здесь» и без «Добавить…»: перенос её не берёт', async () => {
+    vi.mocked(favoriteApi.list).mockResolvedValue([device(90, 'DOTA создателя', { owner: true })]);
+    signedIn(answer({ places: [place(P.dota, { topicName: 'DOTA', topic: true, roomId: id(90) })] }));
+    home();
+    await within(panel()).findByRole('navigation', { name: 'Беседы' });
+    await waitFor(() => expect(favoriteNames()).toEqual(['DOTA создателя']));
+    const row = favoritesNav().querySelector(`[data-room-id="${id(90)}"]`) as HTMLElement;
+    expect(within(row).queryByText('Только на этом устройстве')).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'Действия с «DOTA создателя»' }));
+    const menu = await screen.findByRole('menu');
+    expect(
+      within(menu).queryByRole('menuitem', { name: 'Добавить встречи устройства в аккаунт…' }),
+    ).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: 'Убрать из аккаунта' })).toBeNull();
+  });
+
   it('порядок полки устройства (Alt+↓) — без строк аккаунта: в запрос порядка они не идут', async () => {
     vi.mocked(favoriteApi.list).mockResolvedValue([device(1, 'Первая'), device(2, 'Вторая')]);
     signedIn(answer({ shelf: [shelfRoom(4, 'Только в аккаунте')] }));
@@ -443,14 +517,36 @@ describe('панель вошедшего: «Беседы» и общее «Из
     await waitFor(() => expect(favoriteNames()).toEqual(['Планёрка']));
   });
 
-  it('клавиатура: беседа и строка аккаунта — кнопки в порядке Tab, меню строки открывается своей кнопкой', async () => {
-    signedIn(richHome());
+  it('клавиатура: порядок Tab — беседы, затем «Избранное», у строки аккаунта — она, «Закрепить», «…»; меню — с клавиатуры своей кнопкой', async () => {
+    vi.mocked(favoriteApi.list).mockResolvedValue([device(1, 'Только здесь')]);
+    signedIn({ ...richHome(), shelf: [shelfRoom(4, 'Только в аккаунте')] });
     home();
     const chats = await within(panel()).findByRole('navigation', { name: 'Беседы' });
-    for (const button of within(chats).getAllByRole('button')) {
-      expect(button.tagName).toBe('BUTTON');
-      expect(button).not.toHaveAttribute('tabindex', '-1');
-    }
+    await waitFor(() => expect(favoriteNames()).toHaveLength(2));
+    // Что достаётся Tab, по порядку документа: кнопки, не выключенные и не вынутые из обхода.
+    const order = [...panel().querySelectorAll<HTMLElement>('button, a[href], input, [tabindex]')].filter(
+      (element) => element.tabIndex >= 0 && !element.hasAttribute('disabled'),
+    );
+    const at = (element: HTMLElement) => order.indexOf(element);
+    const chatRows = within(chats).getAllByRole('button');
+    expect(chatRows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('DOTA'),
+      expect.stringContaining('Дача'),
+    ]);
+    // Беседы — подряд и раньше «Избранного».
+    expect(at(chatRows[1]!)).toBe(at(chatRows[0]!) + 1);
+    const list = favoritesNav();
+    const open = within(list).getByRole('button', { name: /^Только в аккаунте/ });
+    const pin = within(list).getByRole('button', { name: 'Закрепить «Только в аккаунте»' });
+    const more = within(list).getByRole('button', { name: 'Действия с «Только в аккаунте»' });
+    expect(at(chatRows[1]!)).toBeLessThan(at(open));
+    expect([at(pin), at(more)]).toEqual([at(open) + 1, at(open) + 2]);
+    // Меню строки — с клавиатуры, кнопкой «…»: стрелка вниз открывает его на первом пункте.
+    more.focus();
+    fireEvent.keyDown(more, { key: 'ArrowDown' });
+    const menu = await screen.findByRole('menu');
+    await waitFor(() => expect(document.activeElement).toBe(within(menu).getAllByRole('menuitem')[0]));
+    expect(document.activeElement).toHaveTextContent('Открыть');
   });
 
   it('свёрнутая панель — значок «Беседы» разворачивает её', async () => {
@@ -461,6 +557,61 @@ describe('панель вошедшего: «Беседы» и общее «Из
     expect(within(panel()).queryByRole('navigation', { name: 'Беседы' })).toBeNull();
     fireEvent.click(within(panel()).getByRole('button', { name: 'Беседы' }));
     expect(await within(panel()).findByRole('navigation', { name: 'Беседы' })).toBeInTheDocument();
+  });
+});
+
+describe('узкий экран: «Беседы» и на сцене (Ruling 33.4)', () => {
+  /** Узко: панель — выдвижная под бургером (`HOME_NAV_DOCKED` не совпадает). */
+  const narrow = () =>
+    vi.stubGlobal(
+      'matchMedia',
+      (query: string) =>
+        ({
+          matches: false,
+          media: query,
+          addEventListener() {},
+          removeEventListener() {},
+        }) as unknown as MediaQueryList,
+    );
+
+  it('вошёл, беседы есть — раздел «Беседы» на сцене, после «Сейчас идут»; нажатие — вход с целью place', async () => {
+    narrow();
+    signedIn(richHome());
+    const { onJoin } = home();
+    const region = await screen.findByRole('region', { name: 'Беседы' });
+    const live = screen.getByRole('region', { name: 'Сейчас идут' });
+    expect(live.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const rows = within(region).getAllByRole('listitem');
+    expect(rows.map((row) => row.querySelector('.home-room__name')?.textContent)).toEqual(['DOTA', 'Дача']);
+    expect(rows[1]).toHaveTextContent('Встречи пока нет');
+    fireEvent.click(within(region).getByRole('button', { name: /^DOTA/ }));
+    expect(onJoin).toHaveBeenCalledWith({ kind: 'account', target: { place: P.dota }, title: 'DOTA' });
+  });
+
+  it('вошёл, бесед нет — на сцене раздела нет (как сюда попасть, говорит панель)', async () => {
+    narrow();
+    signedIn(answer({ live: [live(P.dota, 2)], places: [place(P.dota, { openedAt: null })] }));
+    home();
+    await screen.findByRole('region', { name: 'Сейчас идут' });
+    expect(screen.queryByRole('region', { name: 'Беседы' })).toBeNull();
+  });
+
+  it('широкий экран — «Беседы» только в панели', async () => {
+    signedIn(richHome());
+    home();
+    await within(panel()).findByRole('navigation', { name: 'Беседы' });
+    await screen.findByRole('region', { name: 'Сейчас идут' });
+    expect(screen.queryByRole('region', { name: 'Беседы' })).toBeNull();
+  });
+
+  it('не вошёл на узком экране — главная прежняя: «Бесед» на сцене нет', async () => {
+    narrow();
+    const ask = vi.spyOn(accountApi, 'home').mockResolvedValue(richHome());
+    home();
+    await screen.findByRole('button', { name: 'Открыть меню' });
+    await act(async () => {});
+    expect(ask).not.toHaveBeenCalled();
+    expect(screen.queryByRole('region', { name: 'Беседы' })).toBeNull();
   });
 });
 

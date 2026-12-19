@@ -17,10 +17,12 @@ export function removingEjects(roomId: string): boolean {
 /**
  * Вопрос перед «Убрать из аккаунта» с последствием; безопасный ответ «Оставить» — под фокусом.
  *
- * `ejects` — эта вкладка сидит во встрече, вошедшей из аккаунта (звезда в шапке): «вы сразу из неё выйдете» и «Убрать
- * и выйти». Без него — пункт меню на главной (задача 11): эта вкладка ни в какой встрече не сидит, но сидеть в ней из
- * аккаунта можно на другом устройстве или в соседней вкладке — текст говорит и об этом, а кнопка — просто «Убрать».
- * `name` — название встречи в заголовке, как у «Убрать из избранного?».
+ * `ejects` — эта вкладка вошла в эту встречу из аккаунта (звезда в шапке встречи; на главной — `removingEjects`):
+ * «вы сразу из неё выйдете» и «Убрать и выйти». Без него — пункт меню на главной (задача 11): сидеть в ней из аккаунта
+ * можно на другом устройстве или в соседней вкладке — текст говорит и об этом, а кнопка — просто «Убрать».
+ * `name` — название встречи в заголовке, как у «Убрать из избранного?». `both` — «Убрать из избранного» у встречи
+ * обеих полок (круг правок 1): она уходит и с полки устройства, и из аккаунта (решение 23) — заголовок «Убрать «…» из
+ * избранного?», текст — об обеих полках. Вкладка входила в неё из аккаунта (`ejects`) — текст I1 и «Убрать и выйти».
  */
 export function RemoveFromAccountDialog({
   open,
@@ -28,6 +30,7 @@ export function RemoveFromAccountDialog({
   onConfirm,
   busy = false,
   ejects = true,
+  both = false,
   name,
 }: {
   open: boolean;
@@ -35,6 +38,7 @@ export function RemoveFromAccountDialog({
   onConfirm: () => void;
   busy?: boolean;
   ejects?: boolean;
+  both?: boolean;
   name?: string;
 }) {
   const { t } = useTranslation();
@@ -48,9 +52,17 @@ export function RemoveFromAccountDialog({
       title={
         name === undefined
           ? t(($) => $.account.remove.title)
-          : t(($) => $.account.remove.titleNamed, { name })
+          : both
+            ? t(($) => $.favorites.nav.removeTitle, { name })
+            : t(($) => $.account.remove.titleNamed, { name })
       }
-      description={ejects ? t(($) => $.account.remove.body) : t(($) => $.account.remove.bodyAny)}
+      description={
+        ejects
+          ? t(($) => $.account.remove.body)
+          : both
+            ? t(($) => $.account.remove.bodyBoth)
+            : t(($) => $.account.remove.bodyAny)
+      }
       size="sm"
       className="account-dialog"
       initialFocus={keep}

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AccountHome, AccountPlace } from '../../core/telegram-account';
 import { PlaceSign, placeTitle } from '../../telegram/Place';
@@ -10,24 +11,46 @@ import './account.css';
  * его беседа). Строка — как встреча избранного: знак места 28 (фото беседы или буква, у темы — значок), тема крупно,
  * беседа мелко; идёт — точка и число справа; встречи нет — «Встречи пока нет», и строка не открывается (создают
  * встречу беседы в Telegram). Нажатие — экран входа с целью `place`. Бесед нет — как сюда попасть.
+ *
+ * `stage` — те же строки на сцене главной (круг правок 1, Ruling 33.4: владелец с телефона не видел встреч бесед — на
+ * узком экране панель спрятана под бургером): раздел «Беседы» карточкой-списком, как «Недавние», после «Сейчас идут» —
+ * порядок хаба Mini App на телефоне («Сейчас идут», затем «Мои беседы»). Бесед нет — на сцене раздела нет (как сюда
+ * попасть, говорит панель).
  */
-export function ChatsList({ home, onEnter }: { home: AccountHome; onEnter: (place: AccountPlace) => void }) {
+export function ChatsList({
+  home,
+  onEnter,
+  stage = false,
+}: {
+  home: AccountHome;
+  onEnter: (place: AccountPlace) => void;
+  stage?: boolean;
+}) {
   const { t } = useTranslation();
+  const title = useId();
   const people = new Map(home.live.map((live) => [live.place, live.people]));
   const mine = home.places
     .filter((place) => place.openedAt)
     .sort((a, b) => Date.parse(b.openedAt!) - Date.parse(a.openedAt!));
+  const rows = mine.map((place) => (
+    <ChatRow key={place.id} place={place} people={people.get(place.id) ?? 0} onEnter={onEnter} />
+  ));
+  if (stage)
+    return mine.length ? (
+      <section className="home-chats" aria-labelledby={title}>
+        <h2 id={title} className="home-live__title">
+          {t(($) => $.account.home.chats.title)}
+        </h2>
+        <ul className="home-nav__rooms home-chats__list">{rows}</ul>
+      </section>
+    ) : null;
   return (
     <nav className="home-nav__chats" aria-label={t(($) => $.account.home.chats.title)}>
       <div className="home-nav__heading">
         <h2 className="home-nav__title">{t(($) => $.account.home.chats.title)}</h2>
       </div>
       {mine.length ? (
-        <ul className="home-nav__rooms">
-          {mine.map((place) => (
-            <ChatRow key={place.id} place={place} people={people.get(place.id) ?? 0} onEnter={onEnter} />
-          ))}
-        </ul>
+        <ul className="home-nav__rooms">{rows}</ul>
       ) : (
         <p className="home-nav__note home-chats__empty">{t(($) => $.account.home.chats.empty)}</p>
       )}

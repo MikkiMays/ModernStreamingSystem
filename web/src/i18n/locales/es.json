@@ -1453,7 +1453,8 @@
       "confirm": "Quitar y salir",
       "titleNamed": "¿Quitar «{{name}}» de tu cuenta?",
       "bodyAny": "La reunión desaparecerá de tu cuenta en todos tus dispositivos. Si estás en ella ahora y entraste desde la cuenta, saldrás de ella.",
-      "confirmPlain": "Quitar"
+      "confirmPlain": "Quitar",
+      "bodyBoth": "La reunión desaparecerá de Favoritos aquí y de tu cuenta en todos tus dispositivos. Si estás en ella ahora y entraste desde la cuenta, saldrás de ella."
     },
     "home": {
       "live": {
@@ -1468,8 +1469,11 @@
       },
       "shelf": {
         "deviceOnly": "Solo en este dispositivo",
-        "add": "Añadir a la cuenta…",
-        "remove": "Quitar de la cuenta"
+        "add": "Añadir las reuniones del dispositivo a la cuenta…",
+        "remove": "Quitar de la cuenta",
+        "question_one": "{{count}} reunión de este dispositivo aún no está en tu cuenta. ¿Añadirla?",
+        "question_many": "{{count}} reuniones de este dispositivo aún no están en tu cuenta. ¿Añadirlas?",
+        "question_other": "{{count}} reuniones de este dispositivo aún no están en tu cuenta. ¿Añadirlas?"
       }
     }
   },

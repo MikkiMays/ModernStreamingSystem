@@ -1453,7 +1453,8 @@
       "confirm": "Togli ed esci",
       "titleNamed": "Togliere «{{name}}» dal tuo account?",
       "bodyAny": "La riunione sparirà dal tuo account su tutti i tuoi dispositivi. Se ci sei adesso e sei entrato dall’account, ne uscirai.",
-      "confirmPlain": "Togli"
+      "confirmPlain": "Togli",
+      "bodyBoth": "La riunione sparirà dai Preferiti qui e dal tuo account su tutti i tuoi dispositivi. Se ci sei adesso e sei entrato dall’account, ne uscirai."
     },
     "home": {
       "live": {
@@ -1468,8 +1469,11 @@
       },
       "shelf": {
         "deviceOnly": "Solo su questo dispositivo",
-        "add": "Aggiungi all’account…",
-        "remove": "Togli dall’account"
+        "add": "Aggiungi le riunioni del dispositivo all’account…",
+        "remove": "Togli dall’account",
+        "question_one": "{{count}} riunione di questo dispositivo non è ancora nell’account. Aggiungerla?",
+        "question_many": "{{count}} riunioni di questo dispositivo non sono ancora nell’account. Aggiungerle?",
+        "question_other": "{{count}} riunioni di questo dispositivo non sono ancora nell’account. Aggiungerle?"
       }
     }
   },

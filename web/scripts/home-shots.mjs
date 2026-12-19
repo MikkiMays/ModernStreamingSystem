@@ -33,8 +33,10 @@
 // вошёл со всем — «Сейчас идут» (четыре карточки и «Ещё 1»), «Друзья во встречах», «Беседы» в панели и общее
 // «Избранное» (встреча обеих полок, только устройства — с тихим знаком, только аккаунта — закреплённая, идущая и без
 // ответа ядра), она же до конца сцены и в выдвижной панели; «Ещё» раскрыто; длинные названия; меню встречи только
-// устройства («Добавить в аккаунт…») и встречи аккаунта, вопрос «Убрать из аккаунта?»; свёрнутая панель со значком
-// «Бесед»; первый заход — знакомство без подсказки входа под ним.
+// устройства («Добавить встречи устройства в аккаунт…») и встречи аккаунта, вопрос «Убрать из аккаунта?»; свёрнутая панель со значком
+// «Бесед»; первый заход — знакомство без подсказки входа под ним. Круг правок 1: вопрос о переносе из меню
+// (`tg6-home-import`), «Убрать из избранного» у встречи обеих полок (`tg6-home-remove-both`); на узком экране «Беседы» —
+// и на сцене (`tg6-home-live-end`).
 //
 //   node scripts/home-shots.mjs --base http://127.0.0.1:4317 --scenes shelf --langs ru,de \
 //     --widths 320,390,768,1280,1920 --out ../backlog/screens/telegram-6
@@ -435,7 +437,7 @@ async function shelfScenes(lang, width) {
       }
       return target.locator(wide ? '.home-nav' : '.home-drawer');
     };
-    // Встреча только этого устройства: тихий знак и «Добавить в аккаунт…».
+    // Встреча только этого устройства: тихий знак и «Добавить встречи устройства в аккаунт…».
     page = await signed(HOME_RICH);
     let list = await nav(page);
     let row = list.locator('[data-room-id="00000000-0000-4000-8000-000000000002"]');
@@ -444,6 +446,23 @@ async function shelfScenes(lang, width) {
     await page.locator('.ui-menu').waitFor();
     await page.waitForTimeout(500);
     await shoot(page, at('tg6-home-menu-device'));
+    // …и вопрос о переносе: число — только то, что правда добавится (две встречи устройства, «Команда» уже в аккаунте).
+    await page.locator('.ui-menu [role="menuitem"]').filter({ hasText: '…' }).click();
+    await page.locator('.ui-dialog').waitFor();
+    await page.waitForTimeout(600);
+    await shoot(page, at('tg6-home-import'));
+    await done(page);
+    // Встреча обеих полок («Команда»): «Убрать из избранного» — вопрос об обеих полках.
+    page = await signed(HOME_RICH);
+    list = await nav(page);
+    row = list.locator('[data-room-id="00000000-0000-4000-8000-000000000001"]');
+    await row.hover();
+    await row.locator('.home-room__more').click();
+    await page.locator('.ui-menu').waitFor();
+    await page.locator('.ui-menu [role="menuitem"]').last().click();
+    await page.locator('.ui-dialog').waitFor();
+    await page.waitForTimeout(600);
+    await shoot(page, at('tg6-home-remove-both'));
     await done(page);
     // Встреча аккаунта: «Закрепить», «Переименовать у себя», «Скопировать код», «Убрать из аккаунта».
     page = await signed(HOME_RICH);

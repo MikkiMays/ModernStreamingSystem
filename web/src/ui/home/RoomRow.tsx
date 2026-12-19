@@ -51,7 +51,8 @@ export interface RoomActions {
 
 /**
  * На какой полке встреча устройства, когда человек вошёл через Telegram (задача 11): `device` — только здесь (тихий
- * знак и «Добавить в аккаунт…»), `both` — и в аккаунте («Убрать из аккаунта»). Не вошёл — `undefined`: строка прежняя.
+ * знак и «Добавить встречи устройства в аккаунт…»), `both` — и в аккаунте («Убрать из аккаунта»; «Убрать из избранного» —
+ * с обеих полок). Встреча беседы её создателя — без них (перенос её не берёт). Не вошёл — `undefined`: строка прежняя.
  */
 export type RoomShelf = 'device' | 'both';
 
@@ -115,9 +116,14 @@ function RoomMenuItems({
         {t(($) => $.favorites.room.copy)}
       </MenuItem>
       {/* Одной встречи служба в аккаунт не берёт (ей нужен пропуск участника, а у избранного его нет), только всю
-          полку устройства (`web/shelf/import`): пункт открывает тот же вопрос, что после первого входа, — с числом. */}
-      {shelf === 'device' && actions.addToAccount && (
-        <MenuItem icon={<CloudUpload size={16} />} onClick={() => actions.addToAccount?.(room)}>
+          полку устройства (`web/shelf/import`): пункт открывает вопрос о переносе — с числом того, что правда
+          добавится. Встреча, которая забыла участника, не переносится — пункта у неё нет. */}
+      {shelf === 'device' && room.canJoin && actions.addToAccount && (
+        <MenuItem
+          icon={<CloudUpload size={16} />}
+          className="home-room__to-account"
+          onClick={() => actions.addToAccount?.(room)}
+        >
           {t(($) => $.account.home.shelf.add)}
         </MenuItem>
       )}

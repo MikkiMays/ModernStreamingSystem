@@ -1453,7 +1453,8 @@
       "confirm": "Remover e sair",
       "titleNamed": "Remover “{{name}}” da sua conta?",
       "bodyAny": "A reunião vai sumir da sua conta em todos os seus dispositivos. Se você está nela agora e entrou pela conta, vai sair dela.",
-      "confirmPlain": "Remover"
+      "confirmPlain": "Remover",
+      "bodyBoth": "A reunião vai sumir dos Favoritos aqui e da sua conta em todos os seus dispositivos. Se você está nela agora e entrou pela conta, vai sair dela."
     },
     "home": {
       "live": {
@@ -1468,8 +1469,11 @@
       },
       "shelf": {
         "deviceOnly": "Só neste dispositivo",
-        "add": "Adicionar à conta…",
-        "remove": "Remover da conta"
+        "add": "Adicionar as reuniões do dispositivo à conta…",
+        "remove": "Remover da conta",
+        "question_one": "{{count}} reunião deste dispositivo ainda não está na sua conta. Adicionar?",
+        "question_many": "{{count}} reuniões deste dispositivo ainda não estão na sua conta. Adicionar?",
+        "question_other": "{{count}} reuniões deste dispositivo ainda não estão na sua conta. Adicionar?"
       }
     }
   },

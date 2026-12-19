@@ -1439,7 +1439,8 @@
       "confirm": "Entfernen und verlassen",
       "titleNamed": "„{{name}}“ aus dem Konto entfernen?",
       "bodyAny": "Das Meeting verschwindet auf all deinen Geräten aus dem Konto. Bist du gerade drin und über das Konto beigetreten, verlässt du es.",
-      "confirmPlain": "Entfernen"
+      "confirmPlain": "Entfernen",
+      "bodyBoth": "Das Meeting verschwindet hier aus den Favoriten und auf all deinen Geräten aus dem Konto. Bist du gerade drin und über das Konto beigetreten, verlässt du es."
     },
     "home": {
       "live": {
@@ -1454,8 +1455,10 @@
       },
       "shelf": {
         "deviceOnly": "Nur auf diesem Gerät",
-        "add": "Zum Konto hinzufügen…",
-        "remove": "Aus dem Konto entfernen"
+        "add": "Meetings dieses Geräts zum Konto hinzufügen…",
+        "remove": "Aus dem Konto entfernen",
+        "question_one": "{{count}} Meeting auf diesem Gerät ist noch nicht im Konto. Hinzufügen?",
+        "question_other": "{{count}} Meetings auf diesem Gerät sind noch nicht im Konto. Hinzufügen?"
       }
     }
   },

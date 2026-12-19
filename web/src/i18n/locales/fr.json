@@ -1453,7 +1453,8 @@
       "confirm": "Retirer et quitter",
       "titleNamed": "Retirer « {{name}} » de votre compte ?",
       "bodyAny": "La réunion disparaîtra de votre compte sur tous vos appareils. Si vous y êtes en ce moment et l’avez rejointe depuis votre compte, vous la quitterez.",
-      "confirmPlain": "Retirer"
+      "confirmPlain": "Retirer",
+      "bodyBoth": "La réunion disparaîtra des favoris ici et de votre compte sur tous vos appareils. Si vous y êtes en ce moment et l’avez rejointe depuis votre compte, vous la quitterez."
     },
     "home": {
       "live": {
@@ -1468,8 +1469,11 @@
       },
       "shelf": {
         "deviceOnly": "Uniquement sur cet appareil",
-        "add": "Ajouter au compte…",
-        "remove": "Retirer du compte"
+        "add": "Ajouter les réunions de l’appareil au compte…",
+        "remove": "Retirer du compte",
+        "question_one": "{{count}} réunion de cet appareil n’est pas encore dans votre compte. L’ajouter ?",
+        "question_many": "{{count}} réunions de cet appareil ne sont pas encore dans votre compte. Les ajouter ?",
+        "question_other": "{{count}} réunions de cet appareil ne sont pas encore dans votre compte. Les ajouter ?"
       }
     }
   },

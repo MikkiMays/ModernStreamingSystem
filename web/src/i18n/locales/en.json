@@ -1439,7 +1439,8 @@
       "confirm": "Remove and leave",
       "titleNamed": "Remove “{{name}}” from your account?",
       "bodyAny": "The meeting will disappear from your account on all your devices. If you’re in it now and joined from your account, you’ll leave it.",
-      "confirmPlain": "Remove"
+      "confirmPlain": "Remove",
+      "bodyBoth": "The meeting will disappear from Favorites here and from your account on all your devices. If you’re in it now and joined from your account, you’ll leave it."
     },
     "home": {
       "live": {
@@ -1454,8 +1455,10 @@
       },
       "shelf": {
         "deviceOnly": "Only on this device",
-        "add": "Add to account…",
-        "remove": "Remove from account"
+        "add": "Add this device’s meetings to account…",
+        "remove": "Remove from account",
+        "question_one": "{{count}} meeting on this device isn’t in your account yet. Add it?",
+        "question_other": "{{count}} meetings on this device aren’t in your account yet. Add them?"
       }
     }
   },

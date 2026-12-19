@@ -20,11 +20,14 @@ import './account.css';
 export function ImportShelf({
   count,
   title,
+  question,
   open,
   onDone,
 }: {
   count: number;
   title?: string;
+  /** Свой вопрос — пункт «Добавить встречи устройства в аккаунт…» называет то, что правда добавится. */
+  question?: string;
   open: boolean;
   onDone: () => void;
 }) {
@@ -71,7 +74,7 @@ export function ImportShelf({
         if (!next && !busy) stay();
       }}
       title={title ?? t(($) => $.account.import.title)}
-      description={t(($) => $.account.import.question, { count })}
+      description={question ?? t(($) => $.account.import.question, { count })}
       size="sm"
       initialFocus={keep}
       footer={

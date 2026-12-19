@@ -278,6 +278,7 @@
    второстепенная кнопка, синяя плита «Новая встреча» остаётся единственным главным действием. Разделы появляются тем
    же событием загрузки, что вход, — больше ничего само не движется, кроме точки «идёт». */
 .home-live,
+.home-chats,
 .home-friends {
   width: min(100%, 1040px);
   min-width: 0;
@@ -402,6 +403,38 @@
 }
 .home-live__more {
   justify-self: start;
+}
+
+/* «Добавить встречи устройства в аккаунт…» — самый длинный пункт меню встречи: переносится на вторую строку, а не
+   режется многоточием посередине слова («…в а…», на телефоне по-русски и по-немецки). */
+.ui-menu__item.home-room__to-account {
+  padding-top: var(--space-1);
+  padding-bottom: var(--space-1);
+}
+.ui-menu__item.home-room__to-account .ui-menu__label {
+  line-height: var(--leading-tight);
+  white-space: normal;
+  text-wrap: balance;
+}
+
+/*
+  «Беседы» на сцене узкого экрана (панель — под бургером): те же строки, что в панели, карточкой-списком «Недавних» —
+  и её ритмом: строка 56, поле слева как у «Друзей во встречах», волосок между строками.
+*/
+/* Весомее `.home-nav__rooms` панели (поле 0, зазор между строками): файлы стилей могут прийти в любом порядке. */
+.home-nav__rooms.home-chats__list {
+  gap: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius-4);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+}
+.home-chats__list .home-room__open {
+  min-height: 56px;
+  padding-inline: var(--space-3);
+}
+.home-chats__list > .home-room + .home-room {
+  box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--line);
 }
 
 /* «Друзья во встречах» — список-карточка, как «Недавние»: строка 56, лицо 32 без кольца (кольцо — у сидящих в

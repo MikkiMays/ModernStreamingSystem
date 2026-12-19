@@ -38,12 +38,20 @@ import { useFavoriteShelf } from '../useFavoriteShelf';
 import { useAccountShelf } from '../useTelegramAccount';
 import { AccountRoomRow, entryName, type AccountRoomActions } from '../account/AccountRoomRow';
 import { ImportShelf } from '../account/ImportShelf';
-import { RemoveFromAccountDialog } from '../account/RemoveFromAccount';
+import { RemoveFromAccountDialog, removingEjects } from '../account/RemoveFromAccount';
 import { InlineName } from './InlineName';
 import { RoomRow, type DragHandlers, type RoomActions } from './RoomRow';
 import { failureText } from '../../core/failure';
 
 const DRAG_THRESHOLD = 5;
+
+/** Вопрос «Убрать из аккаунта?»: встреча, её имя, с обеих ли полок и выйдет ли из неё эта вкладка (I1). */
+interface Unlinking {
+  roomId: string;
+  name: string;
+  both: boolean;
+  ejects: boolean;
+}
 
 interface DragState {
   roomId: string;
@@ -64,9 +72,10 @@ interface DragState {
  * и аккаунта одним списком без повторов (`mergeShelves`). Группы и ручной порядок — только у встреч устройства (Ruling
  * задачи 11 сверки): встречи только аккаунта стоят после них — закреплённые в «Закреплено», прочие в общем списке, по
  * последнему входу, — не перетаскиваются и в запрос порядка (`PUT /favorites/order`) не идут. Встреча обеих полок —
- * строкой устройства (её группа и место), а входит аккаунтом (решение 23); у встречи только устройства — тихий знак и
- * «Добавить в аккаунт…». Встреча, которую главная показывает беседой, здесь не повторяется. Счётчика «N из 10» нет:
- * звезда вошедшего кладёт в аккаунт, без предела. Не вошёл — список прежний.
+ * строкой устройства (её группа и место), а входит аккаунтом (решение 23), и «Убрать из избранного» убирает её с обеих
+ * полок; у встречи только устройства — тихий знак и «Добавить встречи устройства в аккаунт…». Встреча, которую главная
+ * показывает беседой, здесь не повторяется. Счётчика «N из 10» нет: звезда вошедшего кладёт в аккаунт, без предела. Не
+ * вошёл — список прежний.
  */
 export function FavoritesNav({
   onJoin,
@@ -89,8 +98,11 @@ export function FavoritesNav({
   const [removing, setRemoving] = useState<SavedRoom | null>(null);
   const accountShelf = useAccountShelf();
   const [importing, setImporting] = useState(false);
-  /** Встреча вопроса «Убрать из аккаунта?»; после ответа помнится, пока окно уходит, — заголовок не меняется. */
-  const [unlinking, setUnlinking] = useState<{ roomId: string; name: string } | null>(null);
+  /**
+   * Встреча вопроса «Убрать из аккаунта?» (`both` — «Убрать из избранного» у встречи обеих полок: уходит с обеих, решение
+   * 23); после ответа помнится, пока окно уходит, — заголовок не меняется.
+   */
+  const [unlinking, setUnlinking] = useState<Unlinking | null>(null);
   const [unlinkOpen, setUnlinkOpen] = useState(false);
   const [unlinkBusy, setUnlinkBusy] = useState(false);
   const [drag, setDrag] = useState<DragState | null>(null);
@@ -124,6 +136,16 @@ export function FavoritesNav({
   /** Общая полка вошедшего; не вошёл — `null`, и список строится как прежде. */
   const entries = account ? mergeShelves(shelf.rooms, account.shelf, account.places) : null;
   const entryOf = new Map(entries?.map((entry) => [entry.roomId, entry]));
+  /**
+   * Встречи бесед: запись избранного их создателя в общей полке остаётся (путь ведущего), но в аккаунт перенос её не
+   * берёт (встреча закрыта местом) — у такой строки нет ни знака «только здесь», ни «Добавить…» (Ruling 33.2).
+   */
+  const chatRooms = new Set(account?.places.flatMap((place) => (place.roomId ? [place.roomId] : [])));
+  /** Сколько встреч устройства перенос правда добавит: только устройства, не беседы, и встреча помнит участника. */
+  const addable =
+    entries?.filter(
+      (entry) => entry.source === 'device' && !chatRooms.has(entry.roomId) && entry.device?.canJoin,
+    ).length ?? 0;
   const copy = (code: string) =>
     void navigator.clipboard
       .writeText(formatCode(code))
@@ -145,7 +167,12 @@ export function FavoritesNav({
     copyCode: (room) => copy(room.code),
     autojoin: (room) => autoJoinEnabled(room.roomId),
     setAutojoin: (room, enabled) => setAutoJoin(room.roomId, enabled),
-    remove: (room) => setRemoving(room),
+    // Встреча и в аккаунте: «Убрать из избранного» (и Delete) убирает её с обеих полок — иначе она тут же вернулась бы
+    // строкой аккаунта (решение 23: снятие звезды — с обеих).
+    remove: (room) =>
+      entryOf.get(room.roomId)?.source === 'both'
+        ? ask({ roomId: room.roomId, name: roomName(room), both: true })
+        : setRemoving(room),
     nudge: (room, step) => {
       const placement = nudge(shelf.rooms, shelf.groups, room.roomId, step);
       if (!placement) return;
@@ -161,30 +188,31 @@ export function FavoritesNav({
       run(shelf.placeRoom(room.roomId, section.key, index));
     },
     addToAccount: () => setImporting(true),
-    removeFromAccount: (room) => ask({ roomId: room.roomId, name: roomName(room) }),
+    removeFromAccount: (room) => ask({ roomId: room.roomId, name: roomName(room), both: false }),
   };
   const accountActions: AccountRoomActions = {
     open: (entry) => onJoin(destinationOf(entry)),
     rename: (entry, alias) => void accountShelf.edit(entry.roomId, { alias }).catch(failAccount),
     togglePin: (entry) => void accountShelf.edit(entry.roomId, { pinned: !entry.pinned }).catch(failAccount),
     copyCode: (entry) => copy(entry.code),
-    remove: (entry) => ask({ roomId: entry.roomId, name: entryName(entry) }),
+    remove: (entry) => ask({ roomId: entry.roomId, name: entryName(entry), both: false }),
   };
-  function ask(target: { roomId: string; name: string }) {
-    setUnlinking(target);
+  function ask(target: Omit<Unlinking, 'ejects'>) {
+    // Вкладка входила в эту встречу из аккаунта — последствие I1: «вы сразу из неё выйдете».
+    setUnlinking({ ...target, ejects: removingEjects(target.roomId) });
     setUnlinkOpen(true);
   }
   const unlink = async () => {
     if (!unlinking) return;
     setUnlinkBusy(true);
-    try {
-      await accountShelf.remove(unlinking.roomId);
-    } catch (error) {
-      failAccount(error);
-    } finally {
-      setUnlinkBusy(false);
-      setUnlinkOpen(false);
-    }
+    const [fromAccount, fromDevice] = await Promise.allSettled([
+      accountShelf.remove(unlinking.roomId),
+      unlinking.both ? shelf.removeRoom(unlinking.roomId) : Promise.resolve(),
+    ]);
+    if (fromAccount.status === 'rejected') failAccount(fromAccount.reason);
+    else if (fromDevice.status === 'rejected') fail(fromDevice.reason);
+    setUnlinkBusy(false);
+    setUnlinkOpen(false);
   };
 
   /* Перетаскивание. Только мышь и перо: на касании палец листает список, а переносят там через
@@ -296,7 +324,7 @@ export function FavoritesNav({
             drag={dragHandlers}
             dragging={drag?.active === true && drag.roomId === room.roomId}
             insertion={insertionFor(section, room)}
-            {...(entry
+            {...(entry && !chatRooms.has(entry.roomId)
               ? {
                   shelf: entry.source === 'device' ? 'device' : 'both',
                   people: entry.state === 'live' ? entry.people : 0,
@@ -483,13 +511,20 @@ export function FavoritesNav({
         <>
           <RemoveFromAccountDialog
             open={unlinkOpen}
-            ejects={false}
+            ejects={unlinking?.ejects ?? false}
+            both={unlinking?.both ?? false}
             name={unlinking?.name ?? ''}
             busy={unlinkBusy}
             onOpenChange={setUnlinkOpen}
             onConfirm={() => void unlink()}
           />
-          <ImportShelf count={rooms.length} open={importing} onDone={() => setImporting(false)} />
+          {/* Вопрос — о том, что перенос правда добавит (Ruling 33.1), а не обо всём избранном устройства. */}
+          <ImportShelf
+            count={addable}
+            question={t(($) => $.account.home.shelf.question, { count: addable })}
+            open={importing}
+            onDone={() => setImporting(false)}
+          />
         </>
       )}
     </nav>
