@@ -52,6 +52,11 @@
 // «Отвязать»; «Темы»; запуск по коду из камеры (`pick-*`: выбор беседы, темы форума, подсказка без `requestChat`, код
 // не подошёл). Обычный веб: участник привязанной встречи видит, что она привязана, а не «Скоро» (`web-shelf-member`);
 // вопрос «Это я» — с избранным и без (`web-host-ask`, `web-host-ask-saved`).
+// Итоговая проверка волны 4б-1: те же панель Cord и привязка в Mini App по-немецки (`-de`, ночь, 390: самые длинные
+// подписи) — согласие, код, привязанная встреча и вопрос «Это я»; место без встречи, ввод кода, отказ, «уже есть
+// встреча», лист, второй шаг «Отвязать», «Темы» и выбор беседы с телефона. Все сцены шага 4б — одним прогоном, чтобы
+// report.json покрывал каждую: четвёртым аргументом `step4b` (`web-*`, `bind-*`, `place-sheet*`, `topics*`, `pick-*`
+// и пустая «Главная»).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -446,10 +451,10 @@ const topicsAnswer = {
 };
 /** Создатель встречи Cord, вошедший из Telegram «Это я», — у него право `telegram.link`, а в беседе он не админ. */
 const ownerSnapshot = { ...snapshot, you: { can: [...snapshot.you.can, 'telegram.link'] } };
-/** Лист «Встреча беседы» — кнопкой в шапке встречи. */
-async function openPlaceSheet(page) {
-  await page.getByRole('button', { name: 'Встреча беседы' }).click();
-  await page.getByRole('dialog', { name: 'Встреча беседы' }).waitFor({ timeout: 15000 });
+/** Лист «Встреча беседы» — кнопкой в шапке встречи; `name` — подпись кнопки и листа на языке сцены. */
+async function openPlaceSheet(page, name = 'Встреча беседы') {
+  await page.getByRole('button', { name }).click();
+  await page.getByRole('dialog', { name }).waitFor({ timeout: 15000 });
   await page.waitForTimeout(400);
 }
 
@@ -822,7 +827,7 @@ const SCENES = {
     wait: '.meeting-header',
     widths: [390, 320],
     themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
-    act: openPlaceSheet,
+    act: (page) => openPlaceSheet(page),
   },
   // Лист создателю встречи, который не админ беседы: по своему праву — кто и когда и «Отвязать».
   'place-sheet-owner': {
@@ -845,7 +850,7 @@ const SCENES = {
     }),
     wait: '.meeting-header',
     widths: [390, 320],
-    act: openPlaceSheet,
+    act: (page) => openPlaceSheet(page),
   },
   // «Отвязать» — вторым шагом в самом листе: вопрос с названием темы, `--danger` — только у подтверждения.
   'place-sheet-ask': {
@@ -919,6 +924,58 @@ const SCENES = {
     session: () => ({ json: codeWelcome(null) }),
   },
 };
+
+// Итоговая проверка волны 4б-1: привязка в Mini App по-немецки — ночь, 390. Подписи, по которым сцены нажимают, — из
+// каталога `de`.
+const DE = {
+  how: 'So funktioniert es',
+  existing: 'Bestehendes Meeting verbinden',
+  field: 'Code aus Cord',
+  submit: 'Verbinden',
+  taken: 'Das Thema hat schon ein Meeting',
+  sheet: 'Meeting des Chats',
+  unbind: 'Trennen',
+  topics: 'Themen',
+  choose: 'Chat wählen',
+};
+/** Сцена `scene` по-немецки (Telegram с `language_code: de`), ночь, 390; `act` — её действия немецкими подписями. */
+const german = (scene, act) => ({
+  ...SCENES[scene],
+  language: 'de',
+  widths: [390],
+  themes: { night: NIGHT },
+  ...(act ? { act } : {}),
+});
+const redeemDe = async (page, code) => {
+  await page.getByRole('button', { name: DE.existing }).click();
+  await page.getByRole('textbox', { name: DE.field }).fill(code);
+};
+Object.assign(SCENES, {
+  'bind-setup-de': german('bind-setup', (page) => page.getByRole('button', { name: DE.how }).click()),
+  'bind-redeem-de': german('bind-redeem', (page) => redeemDe(page, 'k7m4qx9p')),
+  'bind-refused-de': german('bind-refused', async (page) => {
+    await redeemDe(page, 'K7M4QX9Z');
+    await page.getByRole('button', { name: DE.submit, exact: true }).click();
+    await page.getByRole('alert').waitFor({ timeout: 15000 });
+  }),
+  'bind-taken-de': german('bind-taken', async (page) => {
+    await redeemDe(page, 'K7M4QX9P');
+    await page.getByRole('button', { name: DE.submit, exact: true }).click();
+    await page.getByRole('heading', { name: DE.taken }).waitFor({ timeout: 15000 });
+  }),
+  'place-sheet-de': german('place-sheet', (page) => openPlaceSheet(page, DE.sheet)),
+  'place-sheet-ask-de': german('place-sheet-ask', async (page) => {
+    await openPlaceSheet(page, DE.sheet);
+    await page.getByRole('dialog').getByRole('button', { name: DE.unbind }).click();
+    await page.getByRole('dialog').getByRole('heading', { level: 3 }).waitFor({ timeout: 15000 });
+  }),
+  'topics-de': german('topics', async (page) => {
+    await openPlaceSheet(page, DE.sheet);
+    await page.getByRole('dialog').getByRole('button', { name: DE.topics }).click();
+    await page.locator('.tg-topics__list').waitFor({ timeout: 15000 });
+  }),
+  'pick-chat-de': german('pick-chat'),
+});
 
 const report = [];
 
@@ -1078,18 +1135,31 @@ const boundStatus = (host = 'off') => ({
 });
 const panelButton = (page, name) =>
   page.locator('.services-panel').getByRole('button', { name, exact: true });
+/** Подписи веба Cord, по которым сцены нажимают: по-русски и по-немецки (`-de`). */
+const WEB_RU = {
+  integrations: 'Интеграции',
+  more: 'Настройки и действия',
+  get: 'Получить код',
+  host: /^Это я/,
+};
+const WEB_DE = {
+  integrations: 'Integrationen',
+  more: 'Einstellungen und Aktionen',
+  get: 'Code holen',
+  host: /^Das bin ich/,
+};
 /** Панель интеграций: кнопка пульта, а на телефоне — пункт меню «Настройки и действия». */
-async function openIntegrations(page) {
-  const direct = page.getByRole('button', { name: 'Интеграции', exact: true });
+async function openIntegrations(page, labels = WEB_RU) {
+  const direct = page.getByRole('button', { name: labels.integrations, exact: true });
   if (await direct.isVisible()) await direct.click();
   else {
-    await page.getByRole('button', { name: 'Настройки и действия' }).click();
-    await page.getByRole('menuitem', { name: 'Интеграции' }).click();
+    await page.getByRole('button', { name: labels.more }).click();
+    await page.getByRole('menuitem', { name: labels.integrations }).click();
   }
   await page.locator('.services-panel').waitFor({ timeout: 15000 });
 }
-async function openTelegram(page) {
-  await openIntegrations(page);
+async function openTelegram(page, labels = WEB_RU) {
+  await openIntegrations(page, labels);
   await page
     .locator('.services-panel')
     .getByRole('button', { name: /^Telegram/ })
@@ -1212,6 +1282,29 @@ const WEB_SCENES = {
   },
 };
 
+// Итоговая проверка волны 4б-1: панель по-немецки (браузер `de-DE`) — ночь, 390.
+const webGerman = (scene, act) => ({
+  ...WEB_SCENES[scene],
+  locale: 'de-DE',
+  widths: [390],
+  schemes: ['dark'],
+  act,
+});
+Object.assign(WEB_SCENES, {
+  'web-consent-de': webGerman('web-consent', (page) => openTelegram(page, WEB_DE)),
+  'web-code-de': webGerman('web-code', async (page) => {
+    await openTelegram(page, WEB_DE);
+    await panelButton(page, WEB_DE.get).click();
+    await page.locator('.connect-telegram__qr img').waitFor({ timeout: 15000 });
+  }),
+  'web-bound-de': webGerman('web-bound', (page) => openTelegram(page, WEB_DE)),
+  'web-host-ask-de': webGerman('web-host-ask', async (page) => {
+    await openTelegram(page, WEB_DE);
+    await page.locator('.services-panel').getByRole('button', { name: WEB_DE.host }).click();
+    await page.getByRole('dialog').waitFor({ timeout: 15000 });
+  }),
+});
+
 /** Обычный веб Cord: встреча из недавних этой вкладки, ядро и служба Telegram — подменой. */
 async function webShot(browser, name, scene, scheme, width) {
   const phone = width < 768;
@@ -1220,7 +1313,7 @@ async function webShot(browser, name, scene, scheme, width) {
     deviceScaleFactor: 2,
     isMobile: phone,
     hasTouch: phone,
-    locale: 'ru-RU',
+    locale: scene.locale ?? 'ru-RU',
     colorScheme: scheme,
   });
   const page = await context.newPage();
@@ -1313,11 +1406,15 @@ async function webShot(browser, name, scene, scheme, width) {
   await context.close();
 }
 
+/** Сцены шага 4б — четвёртый аргумент `step4b`. */
+const step4b = (scene) => /^(web-|bind-|place-sheet|topics|pick-)/.test(scene) || scene === 'hub-home-empty';
+const skip = (scene) => only !== null && !only.includes(scene) && !(only.includes('step4b') && step4b(scene));
+
 const browser = await chromium.launch();
 for (const [scene, setup] of Object.entries(WEB_SCENES)) {
-  if (only && !only.includes(scene)) continue;
+  if (skip(scene)) continue;
   for (const width of setup.widths ?? [390, 1440])
-    for (const scheme of ['dark', 'light'])
+    for (const scheme of setup.schemes ?? ['dark', 'light'])
       await webShot(
         browser,
         `${scene}-${scheme === 'dark' ? 'night' : 'day'}-${width}`,
@@ -1327,7 +1424,7 @@ for (const [scene, setup] of Object.entries(WEB_SCENES)) {
       );
 }
 for (const [scene, setup] of Object.entries(SCENES)) {
-  if (only && !only.includes(scene)) continue;
+  if (skip(scene)) continue;
   // Вне Telegram темы Telegram нет: ночь и день — темой устройства.
   if (setup.telegram !== undefined) {
     await shot(browser, `tg-${scene}-night-390`, setup, undefined, 'dark');

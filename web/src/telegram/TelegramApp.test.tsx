@@ -1107,6 +1107,29 @@ describe('Mini App: лист «Встреча беседы» (шаг 4б)', () =
     expect(fake.meetings[0]!.disposed).toBe(true);
   });
 
+  it('отвязка при открытой панели встречи не оставляет мёртвую «Назад» Telegram', async () => {
+    // Итоговая проверка 4б-1: лист закрылся — «Назад» возвращалась к панели встречи, которой уже нет.
+    const tg = shell();
+    reply('session', () => json(session({ role: 'admin' })));
+    reply('enter', () => json(admission()));
+    reply('sheet', () => json(sheetAnswer()));
+    render(<TelegramApp shell={tg} />);
+    await screen.findByText(`встреча ${ROOM}`);
+    fireEvent.click(screen.getByText('панель'));
+    expect(tg.calls.at(-1)).toBe('back:show');
+    act(() => fake.meetings[0]!.context!.place!.open());
+    const sheet = await screen.findByRole('dialog', { name: 'Встреча беседы' });
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'Отвязать' }));
+    reply('unbind', () => new Response(null, { status: 204 }));
+    reply('place', () => json(session({ role: 'admin', meeting: null })));
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Отвязать' }));
+    await waitFor(() => expect(fake.meetings[0]!.left).toBe(1));
+    act(() => fake.leaving.done());
+    expect(await screen.findByRole('heading', { name: 'У темы «Север» пока нет встречи' })).toBeVisible();
+    expect(tg.calls.at(-1)).toBe('back:hide');
+    expect(() => tg.pressBack()).toThrow('кнопки «Назад» нет');
+  });
+
   it('«Сменить встречу» шлёт replace', async () => {
     const sheet = await openSheet();
     fireEvent.click(await within(sheet).findByRole('button', { name: 'Сменить встречу' }));

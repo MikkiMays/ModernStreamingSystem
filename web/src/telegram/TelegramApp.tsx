@@ -410,9 +410,11 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   );
   /**
    * Встречу отвязали (или сменили) из листа: выйти из неё и на экран места — админ увидит «Создать встречу» и
-   * «Привязать существующую». Ядро получает уход, как у «Выйти», не дольше `LEAVE_WAIT_MS`.
+   * «Привязать существующую». Ядро получает уход, как у «Выйти», не дольше `LEAVE_WAIT_MS`. Панели встречи больше
+   * нет — закрытие листа не возвращает «Назад» к ней.
    */
   const toPlace = (left: Meeting) => {
+    panelBack.current = null;
     setSheet(false);
     shell.confirmClosing(false);
     shell.back(null);
@@ -429,6 +431,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
    */
   const createIn = async (from: Meeting, place: string) => {
     remember(await api.openAt(place));
+    panelBack.current = null;
     setSheet(false);
     from.dispose();
     shell.confirmClosing(false);
