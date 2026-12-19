@@ -1648,6 +1648,17 @@ export interface components {
         GroupTitle: {
             title: string;
         };
+        GuestEnter: {
+            /** Format: uuid */
+            commandId: string;
+            /** Format: int64 */
+            enteredAt?: number;
+            identity: string;
+            invitedBy?: string;
+            /** Format: uuid */
+            leave?: string;
+            name: string;
+        };
         Highlight: {
             hint: string;
             id: string;
@@ -1964,6 +1975,7 @@ export interface components {
             /** Format: int64 */
             generation: number;
             id: string;
+            invitedBy?: string;
             name: string;
             owner: boolean;
             /** Format: int64 */

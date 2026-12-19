@@ -2350,6 +2350,43 @@
         ],
         "type": "object"
       },
+      "GuestEnter": {
+        "properties": {
+          "commandId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enteredAt": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          },
+          "invitedBy": {
+            "maxLength": 40,
+            "minLength": 0,
+            "type": "string"
+          },
+          "leave": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 40,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "commandId",
+          "identity",
+          "name"
+        ],
+        "type": "object"
+      },
       "Highlight": {
         "properties": {
           "hint": {
@@ -3351,6 +3388,9 @@
             "type": "integer"
           },
           "id": {
+            "type": "string"
+          },
+          "invitedBy": {
             "type": "string"
           },
           "name": {
