@@ -134,9 +134,18 @@ func (a *API) profile(w http.ResponseWriter, r *http.Request, b *Backend, action
 // прежняя «Невидимка» ему не достаются: TG_SESSION без записи. Цена остатка — проверка и запись не одна транзакция:
 // чтобы запись прошла мимо, удаление и новое открытие Cord должны оба уложиться между ними (доли миллисекунды).
 func (a *API) editMe(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
-	const action = "me-edit"
+	a.editProfile(w, r, b, "me-edit", s.UserID, a.bySession(s), true)
+}
+
+// editProfile — правка профиля человека userID для действия action: Mini App (`PATCH app/me`) и сайта (`PATCH
+// web/me`, account.go) — в одном пределе правок. by — чем человек доказал себя: по его моменту второй раз сверяется
+// отзыв, его отказом отвечают стёртому (TG_SESSION у Mini App, TG_WEB_SESSION у сайта). avatars — правится ли аватар:
+// с сайта — нет (свой аватар с сайта — вне шага 6, он меняется в Mini App): тело с полем `avatar` — INVALID_REQUEST
+// без записи.
+func (a *API) editProfile(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64, by proof,
+	avatars bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !a.within(w, a.meEdits, personKey(s.UserID), action, "") {
+	if !a.within(w, a.meEdits, personKey(userID), action, "") {
 		return
 	}
 	var body struct {
@@ -147,23 +156,27 @@ func (a *API) editMe(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 		a.refusedAt(w, action, "", refuseInvalid, "тело не разобрано")
 		return
 	}
+	if !avatars && len(body.Avatar) != 0 {
+		a.refusedAt(w, action, "", refuseInvalid, "аватар с сайта не правится")
+		return
+	}
 	change, reason := avatarChange(body.Avatar)
 	if reason != "" {
 		a.refusedAt(w, action, "", refuseInvalid, reason)
 		return
 	}
-	if !a.unrevoked(w, r, b, action, s.UserID, s.Origin, refuseSession, "сессия отозвана") {
+	if !a.unrevoked(w, r, b, action, userID, by.issue.At, by.refused, "сессия отозвана") {
 		return
 	}
 	ctx := r.Context()
-	profile, ok := a.profileOf(w, ctx, b, action, s.UserID, refuseSession)
+	profile, ok := a.profileOf(w, ctx, b, action, userID, by.refused)
 	if !ok {
 		return
 	}
-	if change.touched() && !a.within(w, a.meAvatars, personKey(s.UserID), action, "") {
+	if change.touched() && !a.within(w, a.meAvatars, personKey(userID), action, "") {
 		return
 	}
-	ref := strconv.FormatInt(s.UserID, 10)
+	ref := strconv.FormatInt(userID, 10)
 	switch {
 	case change.picture != nil:
 		picture := *change.picture
@@ -171,7 +184,7 @@ func (a *API) editMe(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 		_, err := b.Store.PutMedia(ctx, picture)
 		if errors.Is(err, store.ErrNoPerson) {
 			// Человека стёрли между профилем и записью: картинка без владельца не остаётся (store.PutMedia).
-			a.refusedAt(w, action, "", refuseSession, "личности нет")
+			a.refusedAt(w, action, "", by.refused, "личности нет")
 			return
 		}
 		if err != nil {
@@ -185,24 +198,24 @@ func (a *API) editMe(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 				return
 			}
 		}
-		if err := b.Store.PhotoChecked(ctx, s.UserID, time.Time{}); err != nil {
+		if err := b.Store.PhotoChecked(ctx, userID, time.Time{}); err != nil {
 			a.failed(w, action, "", err)
 			return
 		}
 		if b.Pictures != nil {
-			b.Pictures.Person(ctx, s.UserID)
+			b.Pictures.Person(ctx, userID)
 		}
 	}
 	if body.Invisible != nil {
-		if err := b.Store.SetInvisible(ctx, s.UserID, *body.Invisible); err != nil {
+		if err := b.Store.SetInvisible(ctx, userID, *body.Invisible); err != nil {
 			a.failed(w, action, "", err)
 			return
 		}
 	}
-	if profile, ok = a.profileOf(w, ctx, b, action, s.UserID, refuseSession); !ok {
+	if profile, ok = a.profileOf(w, ctx, b, action, userID, by.refused); !ok {
 		return
 	}
-	a.log.Info("Mini App", "action", action, "place", "")
+	a.log.Info(journal(action), "action", action, "place", "")
 	writeJSON(w, http.StatusOK, meOf(profile))
 }
 
@@ -290,36 +303,46 @@ func ownAvatar(uri string) (picture store.Media, refusal string) {
 //
 // Работа после нажатия идёт до конца и без Mini App (eraseWork): ядро личность уже забыло.
 func (a *API) eraseMe(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
-	const action = "erase"
-	w.Header().Set("Cache-Control", "no-store")
-	if !a.within(w, a.meErases, personKey(s.UserID), action, "") {
-		return
+	if a.eraseProfile(w, r, b, "erase", s.UserID, a.bySession(s)) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	_, identity, found, err := b.Store.Identity(r.Context(), s.UserID)
+}
+
+// eraseProfile — «Удалить мои данные» человека userID для действия action: Mini App (`DELETE app/me`) и сайта (`DELETE
+// web/me`, account.go) — в одном пределе попыток. by — чем человек доказал себя: по его моменту отзыв сверяется перед
+// стиранием, его отказом отвечают отозванному. true — данные стёрты, и ответ `204` пишет вызвавший (сайт перед ним
+// стирает cookie); false — отказ уже написан.
+func (a *API) eraseProfile(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64,
+	by proof) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	if !a.within(w, a.meErases, personKey(userID), action, "") {
+		return false
+	}
+	_, identity, found, err := b.Store.Identity(r.Context(), userID)
 	if err != nil {
 		a.failed(w, action, "", err)
-		return
+		return false
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), eraseWork)
 	defer cancel()
 	if found {
 		if err := a.forget(work, b, identity); err != nil {
 			// Ошибки core.Forget — без личности, фразы ядра и адреса запроса.
-			a.log.Warn("Mini App: ядро не забыло личность", "action", action, "code", refuseOff.Code, "place", "",
-				"error", err.Error())
+			a.log.Warn(journal(action)+": ядро не забыло личность", "action", action, "code", refuseOff.Code,
+				"place", "", "error", err.Error())
 			refuse(w, refuseOff, 0)
-			return
+			return false
 		}
 	}
-	if !a.unrevoked(w, r.WithContext(work), b, action, s.UserID, s.Origin, refuseSession, "сессия отозвана") {
-		return
+	if !a.unrevoked(w, r.WithContext(work), b, action, userID, by.issue.At, by.refused, "сессия отозвана") {
+		return false
 	}
-	if err := b.Store.Erase(work, s.UserID, a.revocationKey(s.UserID), a.now); err != nil {
+	if err := b.Store.Erase(work, userID, a.revocationKey(userID), a.now); err != nil {
 		a.failed(w, action, "", err)
-		return
+		return false
 	}
-	a.log.Info("Mini App", "action", action, "place", "")
-	w.WriteHeader(http.StatusNoContent)
+	a.log.Info(journal(action), "action", action, "place", "")
+	return true
 }
 
 // forget — ядро забывает личность identity (core.Forget: успех — только 204). Ядро не ответило по существу (обрыв,

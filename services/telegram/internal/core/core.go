@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,11 @@ const (
 	maxAnswer = 4 << 20
 	// maxRefusal — из тела отказа нужны только code, detail и встреча.
 	maxRefusal = 64 << 10
+	// shelfBatch — больше встреч полки за раз ядро не принимает (`ShelfAsk`, @Size 100).
+	shelfBatch = 100
+	// shelfTimeout — срок одного запроса о полке аккаунта: главная вошедшего опрашивает службу раз в 15 с и ядро
+	// дольше не ждёт — без него она отвечает из учёта.
+	shelfTimeout = 2 * time.Second
 )
 
 // ErrRoomGone — ядро не знает встречи (`404 ROOM_NOT_FOUND`): её удалили в Cord.
@@ -40,6 +46,8 @@ type Client struct {
 	// key — ключ службы, а не сам секрет: секрет клиенту после New не нужен и в нём не хранится.
 	key  string
 	http *http.Client
+	// shelfWait — срок одного запроса о полке (shelfTimeout; тесты — короче).
+	shelfWait time.Duration
 }
 
 // New — клиент ядра по адресу baseURL (CORE_URL). hc — свой http.Client (тесты) или nil — тогда с тайм-аутом 8 с.
@@ -52,9 +60,10 @@ func New(baseURL, internalSecret string, hc *http.Client) *Client {
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
-		base: strings.TrimRight(baseURL, "/"),
-		key:  keys.Text(internalSecret, keys.Service),
-		http: &client,
+		base:      strings.TrimRight(baseURL, "/"),
+		key:       keys.Text(internalSecret, keys.Service),
+		http:      &client,
+		shelfWait: shelfTimeout,
 	}
 }
 
@@ -290,4 +299,116 @@ func (c *Client) Forget(ctx context.Context, identity string) error {
 		return fmt.Errorf("ядро недоступно: %w", broken.Err)
 	}
 	return errors.New("ядро: запрос «забыть личность» не собран")
+}
+
+// ShelfRoom — встреча полки аккаунта, как её называет ядро (`Contracts.ShelfRoom`, шаг 6): состояние (`live` — на
+// связи есть люди, `open` — открыта и пуста, `closed` — завершена, `gone` — встречи нет или личность в ней не связана
+// с участником: прочие поля тогда пусты), название и код сейчас, сколько людей на связи, создатель ли связанный с
+// личностью участник и закрыта ли встреча местом (привязана к беседе: без ручательства службы личность в неё не
+// входит).
+type ShelfRoom struct {
+	RoomID string `json:"roomId"`
+	State  string `json:"state"`
+	Title  string `json:"title"`
+	Code   string `json:"code"`
+	People int    `json:"people"`
+	Owner  bool   `json:"owner"`
+	Bound  bool   `json:"bound"`
+}
+
+// ShelfGone — состояние встречи полки, которой нет или в которой личность не связана с участником.
+const ShelfGone = "gone"
+
+// entrant — заголовки двери, что считает пределы по адресу человека address (`X-Real-IP`: ему ядро верит только с
+// ключом службы); адреса нет — без заголовка.
+func entrant(address string) http.Header {
+	if address == "" {
+		return nil
+	}
+	return http.Header{"X-Real-IP": {address}}
+}
+
+// Link — звезда вошедшего в аккаунт (`POST /internal/telegram/rooms/{id}/link`, ключом службы; шаг 6): ядро связывает
+// личность identity (base64url) с участником, чей пропуск комнаты credential человек предъявил, и отвечает встречей
+// для полки. address — адрес человека от шлюза: по нему и по личности ядро считает пределы звезды. avatar — путь фото
+// человека; пусто — поля нет. Решение — ядра: отказ (`403` — чужой пропуск, гость, ждущий; `403 LINKED_ELSEWHERE`;
+// `403 TELEGRAM_ONLY` — встреча беседы; `404 ROOM_NOT_FOUND`; 404 без кода — ядро без этой двери; `429`) — *Error со
+// статусом, кодом и Retry-After, без фразы ядра. Ответ без встречи — ошибка. Пропуск и личность — только в теле: ни в
+// текст ошибки, ни в журнал они не идут, как и номер встречи.
+func (c *Client) Link(ctx context.Context, address, roomID, identity, credential, avatar string) (ShelfRoom, error) {
+	body := struct {
+		Identity   string `json:"identity"`
+		Credential string `json:"credential"`
+		Avatar     string `json:"avatar,omitempty"`
+	}{identity, credential, avatar}
+	var room ShelfRoom
+	err := c.DoWith(ctx, http.MethodPost, roomPath(roomID, "link"), entrant(address), body, &room)
+	if err != nil {
+		return ShelfRoom{}, bare(err, "звезды аккаунта")
+	}
+	if room.RoomID == "" {
+		return ShelfRoom{}, errors.New("ядро: в ответе на звезду аккаунта нет встречи")
+	}
+	return room, nil
+}
+
+// Unlink — «Убрать из аккаунта» (`POST /internal/telegram/rooms/{id}/unlink`, ключом службы): связи личности identity
+// с участником встречи roomID больше нет. Успех — только 204 — и когда снимать нечего (связи или встречи нет, встреча
+// закрыта местом). Прочее — *Error со статусом и кодом, без фразы ядра: и 404 без кода — ядро без этой двери, — и
+// другой 2xx — ответил не тот, кого спрашивали. Личность — только в теле.
+func (c *Client) Unlink(ctx context.Context, roomID, identity string) error {
+	body := struct {
+		Identity string `json:"identity"`
+	}{identity}
+	status, err := c.send(ctx, http.MethodPost, roomPath(roomID, "unlink"), nil, body, nil)
+	if err != nil {
+		return bare(err, "«убрать из аккаунта»")
+	}
+	if status != http.StatusNoContent {
+		return &Error{Status: status}
+	}
+	return nil
+}
+
+// Import — перенос полки устройства в аккаунт (`POST /internal/telegram/identities/import`, ключом службы): ядро
+// связывает личность identity с участником каждой записи избранного профиля устройства (profile — его секрет, как в
+// `X-Cord-Profile`; служба передаёт и не хранит) и отвечает встречами, в которых личность теперь связана; что звезда
+// не приняла бы, пропущено. address и avatar — как у Link. Отказ — *Error со статусом, кодом и Retry-After, без фразы
+// ядра. Секрет профиля и личность — только в теле: ни в текст ошибки, ни в журнал они не идут.
+func (c *Client) Import(ctx context.Context, address, identity, profile, avatar string) ([]ShelfRoom, error) {
+	body := struct {
+		Identity string `json:"identity"`
+		Profile  string `json:"profile"`
+		Avatar   string `json:"avatar,omitempty"`
+	}{identity, profile, avatar}
+	var rooms []ShelfRoom
+	err := c.DoWith(ctx, http.MethodPost, "/internal/telegram/identities/import", entrant(address), body, &rooms)
+	if err != nil {
+		return nil, bare(err, "переноса полки")
+	}
+	return rooms, nil
+}
+
+// Shelf — что с встречами rooms полки аккаунта личности identity (`POST /internal/telegram/shelf`, ключом службы): по
+// строке на встречу, в порядке запроса; встречи нет или личность в ней не связана — ShelfGone. Пачками по shelfBatch
+// (больше ядро не принимает), у каждой — срок shelfTimeout; повтора нет — главная спросит следующим опросом. Пустой
+// список — без запроса. Отказ или молчание любой пачки — ошибка целиком («ядро молчит» — не «встреч нет»): отказ —
+// *Error со статусом и кодом, без фразы ядра; личность и номера встреч — только в теле.
+func (c *Client) Shelf(ctx context.Context, identity string, rooms []string) ([]ShelfRoom, error) {
+	answers := make([]ShelfRoom, 0, len(rooms))
+	for chunk := range slices.Chunk(rooms, shelfBatch) {
+		body := struct {
+			Identity string   `json:"identity"`
+			Rooms    []string `json:"rooms"`
+		}{identity, chunk}
+		var answered []ShelfRoom
+		asked, cancel := context.WithTimeout(ctx, c.shelfWait)
+		err := c.Do(asked, http.MethodPost, "/internal/telegram/shelf", body, &answered)
+		cancel()
+		if err != nil {
+			return nil, bare(err, "о полке аккаунта")
+		}
+		answers = append(answers, answered...)
+	}
+	return answers, nil
 }

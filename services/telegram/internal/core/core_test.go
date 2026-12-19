@@ -599,3 +599,333 @@ func TestHostAndUnhostAskCore(t *testing.T) {
 	}
 	leaks(t, "ядро недоступно", err, room, credential, identity)
 }
+
+// shelfDoor — фальшивое ядро дверей полки аккаунта (шаг 6): запоминает каждый запрос (метод, путь, ключ, адрес
+// человека, тело) и отвечает status с телом answer; reply, если задан, решает ответ по запросу.
+type shelfDoor struct {
+	calls  []shelfCall
+	status int
+	answer string
+	reply  func(c shelfCall) (int, string)
+}
+
+type shelfCall struct {
+	method, path, key, address, body string
+}
+
+func (d *shelfDoor) serve(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	c := shelfCall{r.Method, r.URL.Path, r.Header.Get("X-Service-Secret"), r.Header.Get("X-Real-IP"), string(raw)}
+	d.calls = append(d.calls, c)
+	status, answer := d.status, d.answer
+	if d.reply != nil {
+		status, answer = d.reply(c)
+	}
+	if answer != "" {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, answer)
+}
+
+// last — последний запрос к двери.
+func (d *shelfDoor) last() shelfCall { return d.calls[len(d.calls)-1] }
+
+// Образцы дверей полки: встреча, личность, пропуск комнаты, секрет профиля устройства, путь картинки, адрес человека.
+const (
+	shelfRoomID     = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	shelfIdentity   = "aWRlbnRpdHktZG8tbm90LWxvZy0zMi1ieXRlcy14eHg"
+	shelfCredential = "5b1d7c4e-0000-4000-8000-000000000001.room-pass-do-not-log"
+	shelfProfile    = "cHJvZmlsZS1zZWNyZXQtZG8tbm90LWxvZy0zMi1ieXQ"
+	shelfAvatar     = "/api/v1/telegram/media/AAAAAAAAAAAAAAAAAAAAAA"
+	shelfAddress    = "203.0.113.7"
+)
+
+// shelfRefusals — отказы ядра дверям полки: служба передаёт статус и код, фразу ядра — нет.
+var shelfRefusals = []struct {
+	name, answer, code string
+	status             int
+}{
+	{"чужой пропуск", `{"status":403,"code":"FORBIDDEN","detail":"Доступ закрыт или отозван"}`, "FORBIDDEN",
+		http.StatusForbidden},
+	{"участник связан с другой личностью", `{"status":403,"code":"LINKED_ELSEWHERE","detail":"Встреча связана"}`,
+		"LINKED_ELSEWHERE", http.StatusForbidden},
+	{"встреча беседы", `{"status":403,"code":"TELEGRAM_ONLY","detail":"Встреча — только из беседы"}`, "TELEGRAM_ONLY",
+		http.StatusForbidden},
+	{"встречи нет", `{"status":404,"code":"ROOM_NOT_FOUND","detail":"Комната не найдена"}`, "ROOM_NOT_FOUND",
+		http.StatusNotFound},
+	{"404 без кода — ядро без двери", `{"status":404,"path":"/internal/telegram/rooms/` + shelfRoomID + `/link"}`, "",
+		http.StatusNotFound},
+	{"ядро занято", `{"status":503,"code":"SERVER_BUSY","detail":"Занято"}`, "SERVER_BUSY",
+		http.StatusServiceUnavailable},
+}
+
+func TestLinkAsksCore(t *testing.T) {
+	// Звезда вошедшего (шаг 6): личность, пропуск комнаты и путь картинки — только в теле, адрес человека — в
+	// `X-Real-IP` (по нему ядро считает пределы звезды); ответ — встреча для полки. Картинки нет — поля нет. Отказы —
+	// *Error со статусом и кодом, без фразы ядра; ни пропуск, ни личность, ни номер встречи в текст ошибки не идут.
+	door := &shelfDoor{status: http.StatusOK, answer: `{"roomId":"` + shelfRoomID +
+		`","state":"live","title":"Планёрка","code":"ABCD-EFGH","people":3,"owner":true,"bound":false}`}
+	core := httptest.NewServer(http.HandlerFunc(door.serve))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	got, err := client.Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity, shelfCredential, shelfAvatar)
+	want := ShelfRoom{RoomID: shelfRoomID, State: "live", Title: "Планёрка", Code: "ABCD-EFGH", People: 3, Owner: true}
+	if err != nil || got != want {
+		t.Fatalf("Link = %+v, %v; ждали %+v", got, err, want)
+	}
+	c := door.last()
+	if c.method != http.MethodPost || c.path != "/internal/telegram/rooms/"+shelfRoomID+"/link" ||
+		c.key != serviceKey || c.address != shelfAddress || c.body != `{"identity":"`+shelfIdentity+
+		`","credential":"`+shelfCredential+`","avatar":"`+shelfAvatar+`"}` {
+		t.Fatalf("запрос %+v", c)
+	}
+	if _, err := client.Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity, shelfCredential, ""); err != nil {
+		t.Fatal(err)
+	}
+	if c := door.last(); c.body != `{"identity":"`+shelfIdentity+`","credential":"`+shelfCredential+`"}` {
+		t.Fatalf("тело без картинки: %s", c.body)
+	}
+
+	for _, r := range shelfRefusals {
+		door.status, door.answer = r.status, r.answer
+		_, err := client.Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity, shelfCredential, shelfAvatar)
+		var refusal *Error
+		if !errors.As(err, &refusal) || *refusal != (Error{Status: r.status, Code: r.code}) {
+			t.Errorf("%s: %v, ждали отказ %d %s без фразы", r.name, err, r.status, r.code)
+			continue
+		}
+		leaks(t, r.name, err, shelfRoomID, shelfCredential, shelfIdentity, shelfAvatar, "Доступ", "Комната", "Встреча")
+	}
+	// Отказ «подождите» несёт срок: служба передаёт его человеку.
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"status":429,"code":"RATE_LIMITED","detail":"Слишком часто"}`)
+	}))
+	defer limited.Close()
+	_, err = New(limited.URL, secret, limited.Client()).Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity,
+		shelfCredential, "")
+	var refusal *Error
+	if !errors.As(err, &refusal) ||
+		*refusal != (Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", RetryAfter: 7 * time.Second}) {
+		t.Fatalf("предел ядра: %v", err)
+	}
+	// Ответ не разобран или ядро назвало не встречу — ошибка, а не пустая строка полки.
+	for name, answer := range map[string]string{"обрыв": `{"roomId":`, "без встречи": `{"state":"open"}`, "пусто": ""} {
+		door.status, door.answer = http.StatusOK, answer
+		if got, err := client.Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity, shelfCredential, ""); err == nil {
+			t.Errorf("%s: Link = %+v без ошибки", name, got)
+		} else {
+			leaks(t, name, err, shelfRoomID, shelfCredential, shelfIdentity)
+		}
+	}
+
+	address := core.URL
+	core.Close()
+	_, err = New(address, secret, nil).Link(t.Context(), shelfAddress, shelfRoomID, shelfIdentity, shelfCredential, "")
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("ядро недоступно: %v — ждали ошибку не-отказ", err)
+	}
+	leaks(t, "ядро недоступно", err, shelfRoomID, shelfCredential, shelfIdentity)
+}
+
+func TestUnlinkAsksCore(t *testing.T) {
+	// «Убрать из аккаунта»: личность — только в теле, адреса человека нет (пределов адреса у этой двери нет). Успех —
+	// только 204: 404 без кода — ядро без этой двери, другой 2xx — ответил не тот, кого спрашивали.
+	door := &shelfDoor{status: http.StatusNoContent}
+	core := httptest.NewServer(http.HandlerFunc(door.serve))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	if err := client.Unlink(t.Context(), shelfRoomID, shelfIdentity); err != nil {
+		t.Fatalf("Unlink: %v", err)
+	}
+	c := door.last()
+	if c.method != http.MethodPost || c.path != "/internal/telegram/rooms/"+shelfRoomID+"/unlink" ||
+		c.key != serviceKey || c.address != "" || c.body != `{"identity":"`+shelfIdentity+`"}` {
+		t.Fatalf("запрос %+v", c)
+	}
+	for name, status := range map[string]int{"200": http.StatusOK, "202": http.StatusAccepted,
+		"404 без кода": http.StatusNotFound, "прокси": http.StatusBadGateway} {
+		door.status = status
+		err := client.Unlink(t.Context(), shelfRoomID, shelfIdentity)
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Status != status || refusal.Detail != "" {
+			t.Errorf("%s: %v, ждали отказ %d", name, err, status)
+			continue
+		}
+		leaks(t, name, err, shelfRoomID, shelfIdentity)
+	}
+	address := core.URL
+	core.Close()
+	err := New(address, secret, nil).Unlink(t.Context(), shelfRoomID, shelfIdentity)
+	var refusal *Error
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("ядро недоступно: %v — ждали ошибку не-отказ", err)
+	}
+	leaks(t, "ядро недоступно", err, shelfRoomID, shelfIdentity)
+}
+
+func TestImportAsksCore(t *testing.T) {
+	// Перенос полки устройства: личность, секрет профиля и путь картинки — только в теле, адрес человека — в
+	// `X-Real-IP`; ответ — встречи, в которых личность теперь связана (пусто — `[]`). Секрет профиля в текст ошибки
+	// не идёт.
+	door := &shelfDoor{status: http.StatusOK, answer: `[{"roomId":"` + shelfRoomID +
+		`","state":"open","title":"Планёрка","code":"ABCD-EFGH","people":0,"owner":false,"bound":false}]`}
+	core := httptest.NewServer(http.HandlerFunc(door.serve))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	got, err := client.Import(t.Context(), shelfAddress, shelfIdentity, shelfProfile, shelfAvatar)
+	want := ShelfRoom{RoomID: shelfRoomID, State: "open", Title: "Планёрка", Code: "ABCD-EFGH"}
+	if err != nil || len(got) != 1 || got[0] != want {
+		t.Fatalf("Import = %+v, %v; ждали %+v", got, err, want)
+	}
+	c := door.last()
+	if c.method != http.MethodPost || c.path != "/internal/telegram/identities/import" || c.key != serviceKey ||
+		c.address != shelfAddress || c.body != `{"identity":"`+shelfIdentity+`","profile":"`+shelfProfile+
+		`","avatar":"`+shelfAvatar+`"}` {
+		t.Fatalf("запрос %+v", c)
+	}
+	door.answer = `[]`
+	if got, err := client.Import(t.Context(), shelfAddress, shelfIdentity, shelfProfile, ""); err != nil ||
+		len(got) != 0 {
+		t.Fatalf("пустой перенос: %+v, %v", got, err)
+	}
+	if c := door.last(); c.body != `{"identity":"`+shelfIdentity+`","profile":"`+shelfProfile+`"}` {
+		t.Fatalf("тело без картинки: %s", c.body)
+	}
+	for _, r := range shelfRefusals {
+		door.status, door.answer = r.status, r.answer
+		_, err := client.Import(t.Context(), shelfAddress, shelfIdentity, shelfProfile, shelfAvatar)
+		var refusal *Error
+		if !errors.As(err, &refusal) || *refusal != (Error{Status: r.status, Code: r.code}) {
+			t.Errorf("%s: %v, ждали отказ %d %s без фразы", r.name, err, r.status, r.code)
+			continue
+		}
+		leaks(t, r.name, err, shelfProfile, shelfIdentity, shelfAvatar, "Доступ", "Комната", "Встреча")
+	}
+	door.status, door.answer = http.StatusOK, `[{"roomId":`
+	if _, err := client.Import(t.Context(), shelfAddress, shelfIdentity, shelfProfile, ""); err == nil {
+		t.Fatal("неразобранный ответ — не ошибка")
+	} else {
+		leaks(t, "неразобранный ответ", err, shelfProfile, shelfIdentity)
+	}
+	address := core.URL
+	core.Close()
+	_, err = New(address, secret, nil).Import(t.Context(), shelfAddress, shelfIdentity, shelfProfile, "")
+	var refusal *Error
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("ядро недоступно: %v — ждали ошибку не-отказ", err)
+	}
+	leaks(t, "ядро недоступно", err, shelfProfile, shelfIdentity)
+}
+
+func TestShelfAsksCoreInBatches(t *testing.T) {
+	// Что с встречами полки: личность и номера встреч — в теле, пачками по 100 (больше ядро не принимает), ответ — в
+	// порядке запроса. Пустой список — без запроса. Отказ любой пачки — ошибка: «ядро молчит» — не «встреч нет».
+	// Повтора нет: главная спросит следующим опросом.
+	room := func(n int) string {
+		return "00000000-0000-4000-8000-" + strings.Repeat("0", 9) + string(rune('0'+n/100)) +
+			string(rune('0'+n/10%10)) + string(rune('0'+n%10))
+	}
+	door := &shelfDoor{}
+	door.reply = func(c shelfCall) (int, string) {
+		var ask struct {
+			Identity string   `json:"identity"`
+			Rooms    []string `json:"rooms"`
+		}
+		if json.Unmarshal([]byte(c.body), &ask) != nil || ask.Identity != shelfIdentity {
+			return http.StatusBadRequest, `{"status":400,"code":"INVALID_REQUEST","detail":"identity"}`
+		}
+		if len(ask.Rooms) > 100 {
+			return http.StatusBadRequest, `{"status":400,"code":"INVALID_REQUEST","detail":"rooms"}`
+		}
+		answers := []ShelfRoom{}
+		for _, id := range ask.Rooms {
+			answers = append(answers, ShelfRoom{RoomID: id, State: "open", Title: "Встреча " + id[len(id)-3:]})
+		}
+		raw, _ := json.Marshal(answers)
+		return http.StatusOK, string(raw)
+	}
+	core := httptest.NewServer(http.HandlerFunc(door.serve))
+	defer core.Close()
+	client := New(core.URL, secret, core.Client())
+
+	if got, err := client.Shelf(t.Context(), shelfIdentity, nil); err != nil || len(got) != 0 || len(door.calls) != 0 {
+		t.Fatalf("пустая полка: %+v, %v, запросов %d", got, err, len(door.calls))
+	}
+	rooms := make([]string, 230)
+	for i := range rooms {
+		rooms[i] = room(i)
+	}
+	got, err := client.Shelf(t.Context(), shelfIdentity, rooms)
+	if err != nil || len(got) != len(rooms) {
+		t.Fatalf("Shelf: %d встреч, %v; ждали %d", len(got), err, len(rooms))
+	}
+	for i, answer := range got {
+		if answer.RoomID != rooms[i] || answer.State != "open" {
+			t.Fatalf("ответ %d: %+v, ждали встречу %s", i, answer, rooms[i])
+		}
+	}
+	if len(door.calls) != 3 {
+		t.Fatalf("запросов %d, ждали три пачки", len(door.calls))
+	}
+	for _, c := range door.calls {
+		if c.method != http.MethodPost || c.path != "/internal/telegram/shelf" || c.key != serviceKey ||
+			c.address != "" {
+			t.Fatalf("запрос %s %s ключом %q, адрес %q", c.method, c.path, c.key, c.address)
+		}
+	}
+	// `gone` — без названия и кода (`null` у ядра): пустые строки, а не ошибка.
+	door.reply = func(shelfCall) (int, string) {
+		return http.StatusOK, `[{"roomId":"` + shelfRoomID +
+			`","state":"gone","title":null,"code":null,"people":0,"owner":false,"bound":false}]`
+	}
+	if got, err := client.Shelf(t.Context(), shelfIdentity, []string{shelfRoomID}); err != nil || len(got) != 1 ||
+		got[0] != (ShelfRoom{RoomID: shelfRoomID, State: "gone"}) {
+		t.Fatalf("gone: %+v, %v", got, err)
+	}
+	// Вторая пачка отказала — ошибка целиком, третьей не спрашивают, повтора нет.
+	door.calls = nil
+	door.reply = func(shelfCall) (int, string) {
+		if len(door.calls) == 2 {
+			return http.StatusServiceUnavailable, `{"status":503,"code":"SERVER_BUSY","detail":"Занято"}`
+		}
+		return http.StatusOK, `[]`
+	}
+	_, err = client.Shelf(t.Context(), shelfIdentity, rooms)
+	var refusal *Error
+	if !errors.As(err, &refusal) || *refusal != (Error{Status: http.StatusServiceUnavailable, Code: "SERVER_BUSY"}) ||
+		len(door.calls) != 2 {
+		t.Fatalf("отказ второй пачки: %v, запросов %d", err, len(door.calls))
+	}
+	leaks(t, "отказ пачки", err, shelfIdentity, rooms[0], "Занято")
+}
+
+func TestShelfDoesNotWaitLong(t *testing.T) {
+	// Срок запроса о полке — 2 с: главная вошедшего не ждёт ядро дольше (без него она отвечает из учёта).
+	if shelfTimeout != 2*time.Second || shelfBatch != 100 {
+		t.Fatalf("срок %s и пачка %d, ждали 2 с и 100", shelfTimeout, shelfBatch)
+	}
+	release := make(chan struct{})
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer core.Close()
+	defer close(release)
+	client := New(core.URL, secret, core.Client())
+	client.shelfWait = 50 * time.Millisecond
+	started := time.Now()
+	_, err := client.Shelf(t.Context(), shelfIdentity, []string{shelfRoomID})
+	var refusal *Error
+	if err == nil || errors.As(err, &refusal) || time.Since(started) > 5*time.Second {
+		t.Fatalf("молчащее ядро: %v за %s — ждали ошибку не-отказ по сроку", err, time.Since(started))
+	}
+	leaks(t, "молчащее ядро", err, shelfIdentity, shelfRoomID)
+}

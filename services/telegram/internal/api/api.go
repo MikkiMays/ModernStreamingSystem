@@ -16,11 +16,13 @@
 // сессией; гость смотрит пропуск и входит по нему без опознания (`passes/look`, `passes/enter`).
 //
 // Шаг 6: вход через Telegram на сайте (web.go) — `web/login`, `web/callback`, `web/logout` и ручки сайта под cookie
-// сессии устройства (withWebSession): `web/me`. Каталог говорит, открыт ли вход (`login`).
+// сессии устройства (withWebSession): профиль `web/me`, главная `web/home`, полка аккаунта `web/shelf/*` и вход во
+// встречу `web/enter` (account.go). Каталог говорит, открыт ли вход (`login`).
 //
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
 // действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки,
-// ни гостевого пропуска и ключа гостя, ни кода входа, `state` и значений cookie сайта.
+// ни гостевого пропуска и ключа гостя, ни кода входа, `state` и значений cookie сайта, ни номера встречи полки и
+// секрета профиля устройства.
 package api
 
 import (
@@ -65,7 +67,7 @@ type Refusal struct {
 // Отказы API — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1; коды привязки и гостевые
 // пропуска — шаг 4б) и с сайтом (шаг 6): TG_WEB_SESSION — cookie сессии сайта не принята (веб тихо становится «не
 // вошёл»; ответ всегда несёт стёртую cookie — refuse), TG_WEB_ORIGIN — запрос с изменением пришёл не со страницы
-// Cord, TG_SHELF_FULL — полка аккаунта полна (её двери — задача 6).
+// Cord, TG_SHELF_FULL — полка аккаунта полна (её двери — account.go).
 var (
 	refuseInitData     = Refusal{401, "TG_INIT_DATA", "Telegram не подтвердил вход. Откройте Cord из беседы ещё раз"}
 	refuseSession      = Refusal{401, "TG_SESSION", "Сеанс Cord в Telegram закончился. Откройте Cord из беседы ещё раз"}
@@ -239,6 +241,15 @@ const (
 	chosenPerPerson     = 120 // опросов выбора беседы на человека за 10 минут
 )
 
+// Пределы аккаунта на сайте (шаг 6, задача 6; account.go). Правки полки — звезда, «Убрать из аккаунта», закрепление и
+// своё название — в одном пределе на человека; перенос полки устройства — в своём: он идёт под общим замком ядра.
+// Главная и профиль сайта делят предел опросов хаба (hubsPerPerson), вход во встречу с сайта — предел входов Mini App
+// (entriesPerPerson): человек один, откуда бы он ни пришёл.
+const (
+	shelfEditsPerPerson   = 60 // правок полки аккаунта на человека за 10 минут
+	shelfImportsPerPerson = 5  // переносов полки устройства на человека в час
+)
+
 // retryPause — пауза перед повтором запроса к ядру, что не ответил: ядро на этой же машине, перезапуск или замок —
 // секунды.
 const retryPause = 500 * time.Millisecond
@@ -290,6 +301,11 @@ type API struct {
 	tester                                            func(userID int64) bool
 	webLogins, webCallbacks, webLogouts, webExchanges *limiter
 	webNotes                                          *limiter
+	// Аккаунт на сайте (account.go): правки полки и переносы полки устройства (человек); что ядро сказало о полке
+	// человека — на homeRemember; shelfSilent — ядро не ответило о полке: в журнал — первый отказ подряд.
+	shelfEdits, shelfImports *limiter
+	shelves                  shelfMemory
+	shelfSilent              atomic.Bool
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
 	// creating — создание встречи места, привязка к нему кодом и отвязка идут по одному на место. Флаги встречи в ядре
@@ -367,6 +383,9 @@ func New(o Options) *API {
 		webLogouts:   newLimiter(webLogoutsPerIP, 10*time.Minute),
 		webExchanges: newLimiter(webExchangesPerMinute, time.Minute),
 		webNotes:     newLimiter(webCallbackNotesPerIP, 10*time.Minute),
+
+		shelfEdits:   newLimiter(shelfEditsPerPerson, 10*time.Minute),
+		shelfImports: newLimiter(shelfImportsPerPerson, time.Hour),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -419,6 +438,17 @@ func New(o Options) *API {
 	a.mux.HandleFunc("GET "+Prefix+"web/callback", a.webCallback)
 	a.mux.HandleFunc("POST "+Prefix+"web/logout", a.webLogout)
 	a.mux.HandleFunc("GET "+Prefix+"web/me", a.withWebSession("web-me", a.webMe))
+	// Аккаунт на сайте (шаг 6, задача 6) — account.go: профиль, главная, полка аккаунта, перенос полки устройства и
+	// вход во встречу. Все — под cookie сессии устройства; изменяющие — только со страницы Cord (проверка — в
+	// обёртке).
+	a.mux.HandleFunc("PATCH "+Prefix+"web/me", a.withWebSession("web-me-edit", a.webEditMe))
+	a.mux.HandleFunc("DELETE "+Prefix+"web/me", a.withWebSession("web-erase", a.webEraseMe))
+	a.mux.HandleFunc("GET "+Prefix+"web/home", a.withWebSession("web-home", a.webHome))
+	a.mux.HandleFunc("PUT "+Prefix+"web/shelf/{room}", a.withWebSession("web-shelf-put", a.shelfPut))
+	a.mux.HandleFunc("PATCH "+Prefix+"web/shelf/{room}", a.withWebSession("web-shelf-edit", a.shelfEdit))
+	a.mux.HandleFunc("DELETE "+Prefix+"web/shelf/{room}", a.withWebSession("web-shelf-drop", a.shelfDrop))
+	a.mux.HandleFunc("POST "+Prefix+"web/shelf/import", a.withWebSession("web-import", a.shelfImport))
+	a.mux.HandleFunc("POST "+Prefix+"web/enter", a.withWebSession("web-enter", a.webEnter))
 	return a
 }
 

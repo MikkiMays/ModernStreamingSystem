@@ -106,11 +106,19 @@ type hubFaceAnswer struct {
 // hubPlaceAnswer — место в списке хаба: поля места из ответа сессии (placeAnswer) и ещё цвет значка темы (`#RRGGBB`;
 // null — место беседы или цвета нет), есть ли у места действующая встреча и когда человек открывал его последний раз
 // (RFC 3339, UTC; null — не открывал: место пришло из-за идущей встречи).
+//
+// RoomID — встреча места; в ответе Mini App поля нет вовсе, его ставит только главная сайта (`web/home`, account.go;
+// решение контролёра 11 шага 6: по нему веб не повторяет встречу беседы строкой избранного устройства). room и
+// trusted наружу не идут: встреча действующей привязки места и подтверждено ли членство человека в его беседе.
 type hubPlaceAnswer struct {
 	placeAnswer
 	Color    *string `json:"color"`
 	Meeting  bool    `json:"meeting"`
 	OpenedAt *string `json:"openedAt"`
+	RoomID   *string `json:"roomId,omitempty"`
+
+	room    string
+	trusted bool
 }
 
 // hubFriendAnswer — друг: номер для этого смотрящего (friendID), имя, картинка и место идущей встречи, где он сейчас
@@ -122,38 +130,48 @@ type hubFriendAnswer struct {
 	Place  *string `json:"place"`
 }
 
-// hubView — `GET app/hub` (сессия; место сессии не важно — хаб у человека один). Ответ не кэшируется.
-//
-// Порядок: предел опросов на человека; человек — с личностью в учёте (иначе TG_SESSION: стёрт или Cord не открывал —
-// Mini App переспросит сессию по initData); места его бесед (store.HubPlaces); кто сидит в их встречах (seatedIn);
-// свежесть членства по беседам (membersOf); люди по хэшам сидящих показанных встреч; «Сейчас идут», друзья, места.
-// Картинки хаб только читает из учёта — Telegram о них не спрашивает.
-//
-// Ядро не ответило о сидящих — не отказ: ответ без «Сейчас идут» (Review Focus 4). Учёт не ответил — TG_OFF, как у
-// прочих ручек: Mini App оставит на экране прежний список.
+// hubView — `GET app/hub` (сессия; место сессии не важно — хаб у человека один). Ответ не кэшируется. Предел опросов
+// на человека — здесь, сам ответ — hubAnswerOf. Удачный опрос — в журнал уровнем Debug.
 func (a *API) hubView(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "hub"
 	w.Header().Set("Cache-Control", "no-store")
 	if !a.within(w, a.hubs, personKey(s.UserID), action, "") {
 		return
 	}
-	ctx := r.Context()
-	_, identity, found, err := b.Store.Identity(ctx, s.UserID)
-	if err != nil {
-		a.failed(w, action, "", err)
+	answer, refusal := a.hubAnswerOf(r.Context(), b, action, s.UserID, a.bySession(s))
+	if refusal != nil {
+		refuse(w, *refusal, 0)
 		return
+	}
+	a.log.Debug(journal(action), "action", action)
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// hubAnswerOf — ответ хаба человеку userID: общий для Mini App (`GET app/hub`) и главной сайта (`GET web/home`,
+// account.go). Отказ (уже в журнале) возвращается, ответ пишет вызвавший; предел опросов — тоже у него.
+//
+// Порядок: человек — с личностью в учёте (иначе отказ by.refused: стёрт или Cord не открывал — Mini App переспросит
+// сессию по initData, сайт тихо станет «не вошёл»); места его бесед (store.HubPlaces); кто сидит в их встречах
+// (seatedIn); свежесть членства по беседам (membersOf); люди по хэшам сидящих показанных встреч; «Сейчас идут»,
+// друзья, места. Картинки хаб только читает из учёта — Telegram о них не спрашивает.
+//
+// Ядро не ответило о сидящих — не отказ: ответ без «Сейчас идут» (Review Focus 4). Учёт не ответил — TG_OFF, как у
+// прочих ручек: Mini App и сайт оставят на экране прежний список.
+func (a *API) hubAnswerOf(ctx context.Context, b *Backend, action string, userID int64, by proof) (hubAnswer,
+	*Refusal) {
+	_, identity, found, err := b.Store.Identity(ctx, userID)
+	if err != nil {
+		return hubAnswer{}, a.broke(action, "", err)
 	}
 	if !found {
-		a.refusedAt(w, action, "", refuseSession, "личности нет")
-		return
+		return hubAnswer{}, a.declined(action, "", by.refused, "личности нет")
 	}
-	places, err := b.Store.HubPlaces(ctx, s.UserID)
+	places, err := b.Store.HubPlaces(ctx, userID)
 	if err != nil {
-		a.failed(w, action, "", err)
-		return
+		return hubAnswer{}, a.broke(action, "", err)
 	}
 	rooms := a.seatedIn(ctx, b, action, places)
-	trust := a.membersOf(ctx, b, action, s.UserID, places, rooms)
+	trust := a.membersOf(ctx, b, action, userID, places, rooms)
 
 	// Сидящие показанных встреч — люди учёта по хэшу личности, одним запросом.
 	var hashes []string
@@ -165,17 +183,15 @@ func (a *API) hubView(w http.ResponseWriter, r *http.Request, b *Backend, s weba
 	slices.Sort(hashes)
 	seated, err := b.Store.PeopleByHash(ctx, slices.Compact(hashes))
 	if err != nil {
-		a.failed(w, action, "", err)
-		return
+		return hubAnswer{}, a.broke(action, "", err)
 	}
 	people := make(map[string]store.Seated, len(seated))
 	for _, p := range seated {
 		people[p.Hash] = p
 	}
-	friends, err := b.Store.Friends(ctx, s.UserID, hubFriends)
+	friends, err := b.Store.Friends(ctx, userID, hubFriends)
 	if err != nil {
-		a.failed(w, action, "", err)
-		return
+		return hubAnswer{}, a.broke(action, "", err)
 	}
 	mine := make(map[int64]bool, len(friends))
 	for _, f := range friends {
@@ -220,7 +236,7 @@ func (a *API) hubView(w http.ResponseWriter, r *http.Request, b *Backend, s weba
 	}
 
 	for _, f := range friends {
-		item := hubFriendAnswer{ID: a.friendID(s.UserID, f.UserID), Name: participantName(f.FirstName, f.LastName),
+		item := hubFriendAnswer{ID: a.friendID(userID, f.UserID), Name: participantName(f.FirstName, f.LastName),
 			Avatar: optional(MediaPath(f.Picture))}
 		// where — только видимые сидящие; «Невидимка» проверяется ещё раз: её «где сейчас» не выходит ни при каком
 		// рассогласовании двух чтений учёта.
@@ -253,10 +269,11 @@ func (a *API) hubView(w http.ResponseWriter, r *http.Request, b *Backend, s weba
 		if trust[p.ChatID] != chatTrusted && now.Sub(p.MemberAt) > hubForget {
 			continue
 		}
-		answer.Places = append(answer.Places, placeOfHub(p))
+		place := placeOfHub(p)
+		place.trusted = trust[p.ChatID] == chatTrusted
+		answer.Places = append(answer.Places, place)
 	}
-	a.log.Debug("Mini App", "action", action)
-	writeJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 // running — встреча идёт: на связи есть люди.
@@ -317,7 +334,7 @@ func byName(x, y string) int {
 func placeOfHub(p store.HubPlace) hubPlaceAnswer {
 	place := hubPlaceAnswer{placeAnswer: placeAnswer{ID: p.ID, ChatTitle: p.ChatTitle, TopicName: optional(p.TopicName),
 		Topic: p.ThreadID != 0, Picture: optional(MediaPath(p.ChatPicture)), Emoji: optional(MediaPath(p.TopicEmoji))},
-		Meeting: p.RoomID != ""}
+		Meeting: p.RoomID != "", room: p.RoomID}
 	if p.ThreadID != 0 && p.TopicColor != 0 {
 		place.Color = optional(fmt.Sprintf("#%06X", p.TopicColor&0xFFFFFF))
 	}
@@ -366,7 +383,7 @@ func (a *API) seatedIn(ctx context.Context, b *Backend, action string,
 		// Ушёл сам спросивший (Mini App свернули) — о ядре это ничего не говорит.
 		return nil
 	case a.coreSilent.CompareAndSwap(false, true):
-		a.log.Warn("Mini App: ядро не ответило о сидящих — хаб без «Сейчас идут»", "action", action,
+		a.log.Warn(journal(action)+": ядро не ответило о сидящих — хаб без «Сейчас идут»", "action", action,
 			"error", err.Error())
 	}
 	return rooms
@@ -472,7 +489,7 @@ const chatUnanswered chatTrust = -1
 func (a *API) confirm(ctx context.Context, b *Backend, action string, userID, chatID int64, place string) chatTrust {
 	chat, known, err := b.Store.ChatByID(ctx, chatID)
 	if err != nil {
-		a.log.Warn("Mini App: хаб — беседа не прочитана", "action", action, "place", place,
+		a.log.Warn(journal(action)+": хаб — беседа не прочитана", "action", action, "place", place,
 			"error", storeFailure(err))
 		return chatUnconfirmed
 	}
@@ -484,28 +501,28 @@ func (a *API) confirm(ctx context.Context, b *Backend, action string, userID, ch
 	case standingMember:
 		if err := b.Store.ConfirmMember(ctx, userID, chatID); err != nil {
 			// Telegram подтвердил членство — встречи показываются; время подтверждения запишет следующий опрос.
-			a.log.Warn("Mini App: хаб — подтверждение членства не записано", "action", action, "place", place,
+			a.log.Warn(journal(action)+": хаб — подтверждение членства не записано", "action", action, "place", place,
 				"error", storeFailure(err))
 		}
 		return chatTrusted
 	case standingNotMember:
 		// Уровень Debug, как и ниже: хаб опрашивают раз в 15 с, а проверка выкатки ждёт, что строк хаба уровня Info нет.
-		a.log.Debug("Mini App: хаб — не участник, беседа убрана из хаба", "action", action, "place", place)
+		a.log.Debug(journal(action)+": хаб — не участник, беседа убрана из хаба", "action", action, "place", place)
 		return chatGone
 	case standingBusy:
 		return chatUnconfirmed
 	case standingBotNotAdmin:
-		a.log.Debug("Mini App: хаб — членство не подтверждено", "action", action, "place", place,
+		a.log.Debug(journal(action)+": хаб — членство не подтверждено", "action", action, "place", place,
 			"reason", "бот не админ беседы")
 	case standingChatGone:
-		a.log.Debug("Mini App: хаб — членство не подтверждено", "action", action, "place", place,
+		a.log.Debug(journal(action)+": хаб — членство не подтверждено", "action", action, "place", place,
 			"reason", "Telegram: бота в беседе нет")
 	default:
 		if ctx.Err() != nil {
 			// Ушёл сам спросивший — о Telegram это ничего не говорит, повтор не откладывается.
 			return chatUnconfirmed
 		}
-		a.log.Warn("Mini App: Telegram не ответил о членстве", "action", action, "place", place,
+		a.log.Warn(journal(action)+": Telegram не ответил о членстве", "action", action, "place", place,
 			"error", m.Err.Error())
 	}
 	return chatUnanswered

@@ -208,7 +208,7 @@ func (a *API) session(w http.ResponseWriter, r *http.Request, b *Backend, data w
 
 // proof — доказательство, с которым человек пришёл: по нему запись в учёт проверяет отзыв в своей транзакции
 // (store.Issue: ключ отзыва человека и момент выдачи — auth_date у initData, время выдачи у сессии), а отозванному
-// отвечают тем же отказом, что и обёртка: TG_INIT_DATA или TG_SESSION — по предъявленному (Ruling 31).
+// отвечают тем же отказом, что и обёртка: TG_INIT_DATA, TG_SESSION или TG_WEB_SESSION — по предъявленному (Ruling 31).
 type proof struct {
 	issue   store.Issue
 	refused Refusal
@@ -220,6 +220,13 @@ func (a *API) byInitData(data webapp.InitData) proof {
 
 func (a *API) bySession(s webapp.Session) proof {
 	return proof{store.Issue{UserKey: a.revocationKey(s.UserID), At: s.Origin}, refuseSession}
+}
+
+// byWebSession — доказательство ручки сайта (шаг 6): сессия устройства, момент — время её открытия; отозванному и
+// стёртому — отказ сайта TG_WEB_SESSION (веб тихо становится «не вошёл», refuse стирает cookie), а не TG_SESSION Mini
+// App (сверка, Ruling 12).
+func (a *API) byWebSession(s webapp.Session) proof {
+	return proof{store.Issue{UserKey: a.revocationKey(s.UserID), At: s.Origin}, refuseWebSession}
 }
 
 // erasedReason — причина отказа в журнале, когда человек удалил данные, пока шёл его запрос.
@@ -384,22 +391,8 @@ func placeView(ctx context.Context, b *Backend, place store.Place, chat store.Ch
 	return view
 }
 
-// enter — `POST app/enter` `{leave?}`: человек беседы входит во встречу места. Членство — из кэша (5 мин); встречи нет
-// — TG_NO_MEETING; ядро впускает личность сразу (`admit`: членство — допуск), ответ ядра (Admission) — браузеру как
-// есть. С входом ядру идёт адрес аватарки человека (Pictures; нет — без поля). Имя из Telegram ядро не приняло — один
-// повтор с запасным (spareName) и новым commandId, с той же аватаркой: тело другое, а отвергнутый вход ядро не
-// запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие
-// отказы ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти сюда» — повтор с leave).
-//
-// Привязка названа не так, как место (places.Title: беседу или тему переименовали, пока ядро не отвечало; встречу
-// создали до шага 4а со своим названием), — встреча переименовывается до входа в ядро (Doors.Retitle); не вышло —
-// только в журнал, вход идёт. Название из ответа ядра службе не указ.
-//
-// У места темы двери нет и она не потеряна (встречу создали до шага 3.1, или дверь не встала при создании) — после
-// входа её ставит в тему Doors.Refresh (место он перечитывает сам: дверь, что встала тем временем, второй не будет).
-//
-// Вошедший — в друзья к тем, кто во встрече сидит или входит (company, шаг 5): после ответа ядра, до ответа
-// человеку; сбой — только в журнал, войти он не мешает.
+// enter — `POST app/enter` `{leave?}`: человек беседы входит во встречу места своей сессии (enterPlace). Имя — из
+// Telegram, клиент для ядра — `telegram`, номер команды — свой.
 func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
 	const action = "enter"
 	address, ok := a.address(w, r, action, s.PlaceID)
@@ -416,39 +409,102 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 		a.refusedAt(w, action, s.PlaceID, refuseInvalid, "тело не разобрано")
 		return
 	}
+	a.enterPlace(w, r, b, action, placeEntry{userID: s.UserID, placeID: s.PlaceID, address: address,
+		client: "telegram", leave: body.Leave, by: a.bySession(s)})
+}
+
+// placeEntry — вход человека во встречу места: кто (userID) и куда (placeID), его адрес от шлюза (address), слово
+// клиента для ядра (client: `telegram` у Mini App, слово клиента сайта у сайта — решение 18 шага 6), встреча, из
+// которой он согласился выйти (leave; пусто — нет), номер команды от клиента (commandID; пусто — свой: повтор того же
+// запроса сайта ядро узнаёт по нему), и чем он доказал себя (by: человеку без личности — его отказ).
+//
+// room — встреча, в которую шли (вход с полки аккаунта в привязанную встречу); пусто — та, что у места сейчас. Место
+// привязано уже к другой встрече или ни к какой (привязку сменили, пока шёл запрос) — входа нет: человек шёл не туда.
+type placeEntry struct {
+	userID    int64
+	placeID   string
+	address   string
+	client    string
+	leave     string
+	commandID string
+	room      string
+	by        proof
+}
+
+// Исход входа в место (enterPlace): ответ человеку уже написан при любом.
+type entryOutcome int
+
+const (
+	// entryRefused — входа нет: отказ или сбой.
+	entryRefused entryOutcome = iota
+	// entryDone — человек вошёл: ответ ядра ушёл браузеру.
+	entryDone
+	// entryGone — ядро не знает встречи: привязка снята, человеку — TG_MEETING_GONE.
+	entryGone
+)
+
+// enterPlace — человек беседы входит во встречу места: общий путь двери Mini App (`POST app/enter`) и сайта (`POST
+// web/enter`, account.go). Предел входов и тело — у вызвавшего.
+//
+// Членство — из кэша (5 мин); встречи нет — TG_NO_MEETING; ядро впускает личность сразу (`admit`: членство — допуск),
+// ответ ядра (Admission) — браузеру как есть. Ручательство `admit: true` уходит ядру только отсюда — после спроса
+// членства этого человека в беседе этого места и только во встречу действующей привязки места (решение контролёра 10
+// шага 6): с ним ядро заводит участником и незнакомую личность, без лобби и кода.
+//
+// С входом ядру идёт адрес аватарки человека (Pictures; нет — без поля). Имя — из Telegram; ядро его не приняло —
+// один повтор с запасным (spareName) и новым commandId, с той же аватаркой: тело другое, а отвергнутый вход ядро не
+// запомнило. Ядро не знает встречи — привязка снята (room_gone), дверь снова без встречи, TG_MEETING_GONE. Прочие
+// отказы ядра — как есть (`409 ALREADY_IN_MEETING` — с той встречей: «Выйти оттуда и войти сюда» — повтор с leave).
+//
+// Привязка названа не так, как место (places.Title: беседу или тему переименовали, пока ядро не отвечало; встречу
+// создали до шага 4а со своим названием), — встреча переименовывается до входа в ядро (Doors.Retitle); не вышло —
+// только в журнал, вход идёт. Название из ответа ядра службе не указ.
+//
+// У места темы двери нет и она не потеряна (встречу создали до шага 3.1, или дверь не встала при создании) — после
+// входа её ставит в тему Doors.Refresh (место он перечитывает сам: дверь, что встала тем временем, второй не будет).
+//
+// Вошедший — в друзья к тем, кто во встрече сидит или входит (company, шаг 5): после ответа ядра, до ответа
+// человеку; сбой — только в журнал, войти он не мешает.
+func (a *API) enterPlace(w http.ResponseWriter, r *http.Request, b *Backend, action string,
+	e placeEntry) entryOutcome {
 	ctx := r.Context()
-	place, chat, ok := a.placeOf(w, ctx, b, action, s.PlaceID)
+	place, chat, ok := a.placeOf(w, ctx, b, action, e.placeID)
 	if !ok {
-		return
+		return entryRefused
 	}
-	if _, ok := a.roleIn(w, ctx, b, action, place, chat, s.UserID, false); !ok {
-		return
+	if _, ok := a.roleIn(w, ctx, b, action, place, chat, e.userID, false); !ok {
+		return entryRefused
 	}
 	binding, bound, err := b.Store.ActiveBinding(ctx, place.ID)
 	if err != nil {
 		a.failed(w, action, place.ID, err)
-		return
+		return entryRefused
+	}
+	if e.room != "" && (!bound || binding.RoomID != e.room) {
+		a.refusedAt(w, action, place.ID, refuseOff, "привязка встречи сменилась, пока шёл вход")
+		return entryRefused
 	}
 	if !bound {
 		a.refusedAt(w, action, place.ID, refuseNoMeeting, "встречи у места нет")
-		return
+		return entryRefused
 	}
-	person, identity, found, err := b.Store.Identity(ctx, s.UserID)
+	person, identity, found, err := b.Store.Identity(ctx, e.userID)
 	if err != nil {
 		a.failed(w, action, place.ID, err)
-		return
+		return entryRefused
 	}
 	if !found {
-		// Сессия выдана вместе с личностью; личности нет — человека стёрли: пусть откроет Mini App заново.
-		a.refusedAt(w, action, place.ID, refuseSession, "личности нет")
-		return
+		// Сессия выдана вместе с личностью; личности нет — человека стёрли: пусть откроет Mini App (войдёт на сайте)
+		// заново.
+		a.refusedAt(w, action, place.ID, e.by.refused, "личности нет")
+		return entryRefused
 	}
 	topic, err := a.topicOf(ctx, b, place)
 	if err != nil {
 		a.failed(w, action, place.ID, err)
-		return
+		return entryRefused
 	}
-	picture := avatar(ctx, b, s.UserID)
+	picture := avatar(ctx, b, e.userID)
 	if b.Pictures != nil {
 		// Вход — тоже открытие места: беседу без отпечатка фото сверяют (ответ ядру картинку беседы не несёт).
 		b.Pictures.ChatOpened(ctx, chat)
@@ -459,30 +515,40 @@ func (a *API) enter(w http.ResponseWriter, r *http.Request, b *Backend, s webapp
 	if binding.Title != places.Title(topic.Name, chat.Title) {
 		a.retitle(work, b, action, place.ID)
 	}
-	request := enterRequest{CommandID: newCommandID(), Identity: base64.RawURLEncoding.EncodeToString(identity),
-		Name: participantName(person.FirstName, person.LastName), Avatar: picture, Leave: body.Leave, Admit: true}
-	path := "/internal/telegram/rooms/" + url.PathEscape(binding.RoomID) + "/enter"
-	raw, err := a.toCore(work, b, address, http.MethodPost, path, request)
-	if nameRefused(err) {
-		a.log.Info("Mini App: ядро не приняло имя — запасное", "action", action, "place", place.ID)
-		request.CommandID, request.Name = newCommandID(), spareName(person)
-		raw, err = a.toCore(work, b, address, http.MethodPost, path, request)
+	command := e.commandID
+	if command == "" {
+		command = newCommandID()
 	}
-	var refusal *core.Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "ROOM_NOT_FOUND" {
+	request := enterRequest{CommandID: command, Identity: base64.RawURLEncoding.EncodeToString(identity),
+		Name: participantName(person.FirstName, person.LastName), Avatar: picture, Leave: e.leave, Admit: true}
+	path := "/internal/telegram/rooms/" + url.PathEscape(binding.RoomID) + "/enter"
+	raw, err := a.toCoreAs(work, b, e.address, e.client, http.MethodPost, path, request)
+	if nameRefused(err) {
+		a.log.Info(journal(action)+": ядро не приняло имя — запасное", "action", action, "place", place.ID)
+		request.CommandID, request.Name = newCommandID(), spareName(person)
+		raw, err = a.toCoreAs(work, b, e.address, e.client, http.MethodPost, path, request)
+	}
+	if roomGone(err) {
 		a.meetingGone(w, work, b, action, binding)
-		return
+		return entryGone
 	}
 	if err != nil {
 		a.coreRefused(w, action, place.ID, err)
-		return
+		return entryRefused
 	}
-	a.company(work, b, action, place.ID, s.UserID, identity, binding.RoomID)
+	a.company(work, b, action, place.ID, e.userID, identity, binding.RoomID)
 	if place.ThreadID != 0 && place.DoorMessageID == 0 && !place.DoorLost {
 		a.refreshDoor(work, b, action, place.ID)
 	}
-	a.log.Info("Mini App", "action", action, "place", place.ID)
+	a.log.Info(journal(action), "action", action, "place", place.ID)
 	writeRaw(w, raw)
+	return entryDone
+}
+
+// roomGone — ядро не знает встречи: отказ `404 ROOM_NOT_FOUND` (404 без кода — ядро без этой двери, это не о встрече).
+func roomGone(err error) bool {
+	var refusal *core.Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "ROOM_NOT_FOUND"
 }
 
 // createMeeting — `POST app/places/current/meeting` `{leave?}`: админ беседы создаёт встречу места. Права — свежие
@@ -619,7 +685,7 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 func (a *API) address(w http.ResponseWriter, r *http.Request, action, place string) (string, bool) {
 	address := a.ClientIP(r)
 	if address == "" {
-		a.log.Warn("Mini App: отказ", "action", action, "code", refuseOff.Code, "place", place,
+		a.log.Warn(journal(action)+": отказ", "action", action, "code", refuseOff.Code, "place", place,
 			"reason", "нет адреса человека от шлюза")
 		refuse(w, refuseOff, 0)
 		return "", false
@@ -644,7 +710,7 @@ func (a *API) company(ctx context.Context, b *Backend, action, place string, use
 	}
 	room, err := b.Presence.Fresh(ctx, roomID)
 	if err != nil {
-		a.log.Warn("Mini App: друзья не записаны", "action", action, "place", place, "reason", "снимок встречи",
+		a.log.Warn(journal(action)+": друзья не записаны", "action", action, "place", place, "reason", "снимок встречи",
 			"error", err.Error())
 		return
 	}
@@ -665,7 +731,7 @@ func (a *API) company(ctx context.Context, b *Backend, action, place string, use
 	}
 	people, err := b.Store.PeopleByHash(ctx, others)
 	if err != nil {
-		a.log.Warn("Mini App: друзья не записаны", "action", action, "place", place, "reason", "люди по хэшу",
+		a.log.Warn(journal(action)+": друзья не записаны", "action", action, "place", place, "reason", "люди по хэшу",
 			"error", storeFailure(err))
 		return
 	}
@@ -677,7 +743,7 @@ func (a *API) company(ctx context.Context, b *Backend, action, place string, use
 		return
 	}
 	if err := b.Store.Met(ctx, userID, met); err != nil {
-		a.log.Warn("Mini App: друзья не записаны", "action", action, "place", place, "reason", "запись друзей",
+		a.log.Warn(journal(action)+": друзья не записаны", "action", action, "place", place, "reason", "запись друзей",
 			"error", storeFailure(err))
 	}
 }
@@ -841,7 +907,7 @@ func (a *API) dropVisits(ctx context.Context, b *Backend, action, place string, 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), visitsWork)
 	defer cancel()
 	if err := b.Store.DropChatVisits(ctx, userID, chatID); err != nil {
-		a.log.Warn("Mini App: посещения беседы не стёрты", "action", action, "place", place,
+		a.log.Warn(journal(action)+": посещения беседы не стёрты", "action", action, "place", place,
 			"error", storeFailure(err))
 	}
 }
@@ -869,7 +935,7 @@ func (a *API) standing(ctx context.Context, b *Backend, action string, place sto
 	case standingMember:
 		return m.Role, nil, 0
 	case standingBusy:
-		a.log.Info("Mini App: отказ", "action", action, "code", refuseRateLimit.Code, "place", place.ID,
+		a.log.Info(journal(action)+": отказ", "action", action, "code", refuseRateLimit.Code, "place", place.ID,
 			"reason", "getChatMember: бюджет спросов исчерпан или Telegram велел подождать",
 			"retry_after", m.RetryAfter.String())
 		limit := refuseRateLimit
@@ -887,7 +953,7 @@ func (a *API) standing(ctx context.Context, b *Backend, action string, place sto
 	case standingNotMember:
 		return webapp.RoleNone, a.declined(action, place.ID, refuseNotMember, "не участник беседы"), 0
 	default:
-		a.log.Warn("Mini App: Telegram не ответил о членстве", "action", action, "place", place.ID,
+		a.log.Warn(journal(action)+": Telegram не ответил о членстве", "action", action, "place", place.ID,
 			"error", m.Err.Error())
 		off := refuseOff
 		return webapp.RoleNone, &off, 0
@@ -982,11 +1048,11 @@ func (a *API) coreRefused(w http.ResponseWriter, action, place string, err error
 		} else if refusal != nil {
 			reason += ": " + strconv.Itoa(refusal.Status)
 		}
-		a.log.Warn("Mini App: ядро", "action", action, "code", refuseOff.Code, "place", place, "reason", reason)
+		a.log.Warn(journal(action)+": ядро", "action", action, "code", refuseOff.Code, "place", place, "reason", reason)
 		refuse(w, refuseOff, 0)
 		return
 	}
-	a.log.Info("Mini App: отказ ядра", "action", action, "code", refusal.Code, "status", refusal.Status,
+	a.log.Info(journal(action)+": отказ ядра", "action", action, "code", refusal.Code, "status", refusal.Status,
 		"place", place)
 	body := map[string]string{"code": refusal.Code, "detail": refusal.Detail}
 	if refusal.RoomID != "" {
@@ -1021,7 +1087,7 @@ func (a *API) dropGone(ctx context.Context, b *Backend, action, placeID, roomID 
 	}
 	_, found, err := b.Doors.Unbind(ctx, placeID, roomID, store.RevokedRoomGone)
 	if found && err != nil {
-		a.log.Warn("Mini App: отвязка не доведена", "action", action, "place", placeID, "error", err.Error())
+		a.log.Warn(journal(action)+": отвязка не доведена", "action", action, "place", placeID, "error", err.Error())
 		return nil
 	}
 	return err
@@ -1037,7 +1103,8 @@ func (a *API) retitle(ctx context.Context, b *Backend, action, place string) {
 	ctx, cancel := context.WithTimeout(ctx, retitleWork)
 	defer cancel()
 	if err := b.Doors.Retitle(ctx, place); err != nil {
-		a.log.Warn("Mini App: встреча не переименована", "action", action, "place", place, "error", err.Error())
+		a.log.Warn(journal(action)+": встреча не переименована", "action", action, "place", place,
+			"error", err.Error())
 	}
 }
 
@@ -1049,7 +1116,7 @@ func (a *API) refreshDoor(ctx context.Context, b *Backend, action, place string)
 		return
 	}
 	if err := b.Doors.Refresh(ctx, place); err != nil {
-		a.log.Warn("Mini App: дверь не поправлена", "action", action, "place", place, "error", err.Error())
+		a.log.Warn(journal(action)+": дверь не поправлена", "action", action, "place", place, "error", err.Error())
 	}
 }
 

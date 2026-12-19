@@ -191,6 +191,35 @@ func TestShelfPutIsIdempotentAndCapped(t *testing.T) {
 	}
 }
 
+func TestShelfPutKeepsKnownTitle(t *testing.T) {
+	// Решение контролёра 8: повтор звезды без названия или кода (ядро его не назвало) известных не стирает — главная
+	// без ядра показывает полку по последним известным. Названное — заменяет; у новой строки пустое — пусто.
+	s, _ := migratedAt(t)
+	ctx := t.Context()
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	start := moment()
+	if _, _, err := s.ShelfPut(ctx, annaID, []store.ShelfSeen{seen(1), seen(2)}, start, unrevoked()); err != nil {
+		t.Fatal(err)
+	}
+	rows, added, err := s.ShelfPut(ctx, annaID, []store.ShelfSeen{{RoomID: room(1)},
+		{RoomID: room(2), Title: "Новое название"}, {RoomID: room(3)}}, start.Add(time.Hour), unrevoked())
+	if err != nil || added != 1 || len(rows) != 3 {
+		t.Fatalf("повтор без названий: %+v, %d, %v", rows, added, err)
+	}
+	if rows[0].Title != "Встреча 1" || rows[0].Code != "код-1" {
+		t.Fatalf("пустые название и код стёрли известные: %+v", rows[0])
+	}
+	if rows[1].Title != "Новое название" || rows[1].Code != "код-2" {
+		t.Fatalf("названное заменяет, неназванное остаётся: %+v", rows[1])
+	}
+	if rows[2].Title != "" || rows[2].Code != "" {
+		t.Fatalf("новая строка без названия: %+v", rows[2])
+	}
+	if row := edit(t, s, annaID, room(1), nil, nil); row.Title != "Встреча 1" || row.Code != "код-1" {
+		t.Fatalf("в учёте: %+v", row)
+	}
+}
+
 func TestShelfPutRevoked(t *testing.T) {
 	// Запись на полку идёт по доказательству (сессия сайта). Человек удалил данные позже его выдачи — ErrRevoked без
 	// записи; человека в учёте нет — тот же отказ, а не сбой внешнего ключа.

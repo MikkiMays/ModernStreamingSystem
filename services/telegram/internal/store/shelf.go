@@ -98,7 +98,9 @@ func shelfSeen(rooms []ShelfSeen) (ids, titles, codes []string, valid bool) {
 
 // ShelfPut кладёт встречи rooms на полку человека userID в момент now и возвращает их строки в порядке запроса (без
 // повторов) и сколько из них новых. Новая строка сохранена и «посещена» сейчас; уже лежащая остаётся как есть (время,
-// закреп, своё название) и узнаёт название и код из запроса. Запись идёт по доказательству issue (сессия сайта).
+// закреп, своё название) и узнаёт название и код из запроса — названные: пустое название или код известных не
+// стирает (главная без ядра показывает полку по последним известным). Запись идёт по доказательству issue (сессия
+// сайта).
 //
 // Одной транзакцией, по порядку. Строка человека — под замок FOR NO KEY UPDATE (правило замков человека — у
 // withPerson): записи одного человека идут по очереди, и счёт встреч точен; «Удалить мои данные» (Erase) либо ждёт
@@ -139,7 +141,8 @@ func (s *Store) ShelfPut(ctx context.Context, userID int64, rooms []ShelfSeen, n
 			INSERT INTO shelf (user_id, room_id, saved_at, entered_at, title, code)
 			SELECT $1::bigint, n.room::uuid, $5::timestamptz, $5::timestamptz, nullif(n.title, ''), nullif(n.code, '')
 			FROM unnest($2::text[], $3::text[], $4::text[]) AS n(room, title, code)
-			ON CONFLICT (user_id, room_id) DO UPDATE SET title = excluded.title, code = excluded.code
+			ON CONFLICT (user_id, room_id) DO UPDATE
+				SET title = coalesce(excluded.title, shelf.title), code = coalesce(excluded.code, shelf.code)
 			RETURNING `+shelfColumns, userID, ids, titles, codes, now)
 		if err != nil {
 			return err
