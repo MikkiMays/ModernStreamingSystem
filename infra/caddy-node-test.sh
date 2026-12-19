@@ -20,7 +20,9 @@
 # клиенту — её отказ `400 INVALID_REQUEST`; POST без тела с долгим ответом службы и следующий запрос на том же
 # соединении проходят); ответ службы шлюз сжимает, как ответы ядра; картинку (шаг 4а, `/api/v1/telegram/media/<ключ>`)
 # отдаёт как есть — тип, кэш и защита службы, без сжатия; ручки хаба (шаг 5: `GET app/hub`, `GET`, `PATCH`, `DELETE
-# app/me`) доходят до службы с тем же методом, путём, телом и сессией. И запись пути (задача 3a, итоговая проверка шага
+# app/me`) доходят до службы с тем же методом, путём, телом и сессией, а ручки привязки (шаг 4б: `GET catalog`, панель
+# Cord `GET rooms/<uuid>`, `POST …/codes`, `DELETE …/code` с пропуском комнаты, `GET` и `POST app/topics`) — с тем же
+# методом, путём, телом и опознанием, мимо ядра. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
 # параметром `;…` — на имени приложения шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро,
@@ -1023,6 +1025,38 @@ else:
             ("X-Cord-Actor срезан", lambda r, tg, c: telegram_got(tg, "X-Cord-Actor") is None),
             ("Authorization как есть", lambda r, tg, c: telegram_got(tg, "Authorization")
              == "Session hub-session-token"),
+            ("Content-Type как есть", lambda r, tg, c: telegram_got(tg, "Content-Type") == "application/json"),
+        ])
+    # Привязка существующей встречи (шаг 4б, итоговая проверка волны 1): каталог и панель «Подключить Telegram» в Cord
+    # (`GET catalog` без опознания; `GET rooms/<uuid>`, `POST rooms/<uuid>/codes`, `DELETE rooms/<uuid>/code` —
+    # пропуском комнаты `Bearer`) и «Темы» листа «Встреча беседы» в Mini App (`GET` / `POST app/topics` — сессией).
+    # Тот же маршрут `@telegram_api`: к службе как есть — метод, путь, тело, опознание; ядро не спрошено (номер встречи
+    # в пути не уводит к его `/api/v1/rooms/…`); заголовки шлюза — как у прочих ручек службы.
+    panel_room = "16fd2706-8baf-433b-82eb-8c7fada847da"
+    panel_tg = [line for line in forged_tg if not line.startswith("Authorization:")] + [
+        f"Authorization: Bearer {panel_room}.room-pass-test"]
+    anonymous_tg = [line for line in forged_tg if not line.startswith("Authorization:")]
+    for verb, path, payload, extra, auth in (
+            ("GET", "/api/v1/telegram/catalog", None, anonymous_tg, None),
+            ("GET", f"/api/v1/telegram/rooms/{panel_room}", None, panel_tg, f"Bearer {panel_room}.room-pass-test"),
+            ("POST", f"/api/v1/telegram/rooms/{panel_room}/codes", None, panel_tg,
+             f"Bearer {panel_room}.room-pass-test"),
+            ("DELETE", f"/api/v1/telegram/rooms/{panel_room}/code", None, panel_tg,
+             f"Bearer {panel_room}.room-pass-test"),
+            ("GET", "/api/v1/telegram/app/topics", None, hub_tg, "Session hub-session-token"),
+            ("POST", "/api/v1/telegram/app/topics", '{"name":"Юг"}'.encode(), hub_tg, "Session hub-session-token")):
+        telegram_case(f"telegram: {verb} {path.removeprefix('/api/v1/telegram/')} — к службе как есть", path,
+                      method=verb, body=payload, extra=extra, checks=[
+            ("ответ службы 200", lambda r, tg, c: r["status"] == 200 and r["body"] == b"telegram-says-200"),
+            ("служба спрошена один раз, метод и путь как есть", lambda r, tg, c, verb=verb, path=path: len(tg) == 1
+             and tg[0]["method"] == verb and tg[0]["target"] == path),
+            ("тело как есть", lambda r, tg, c, payload=payload: len(tg) == 1 and tg[0]["data"] == (payload or b"")),
+            ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
+            ("X-Internal-Secret — секрет шлюза", lambda r, tg, c: telegram_got(tg, "X-Internal-Secret") == secret),
+            ("X-Real-IP — настоящий адрес", lambda r, tg, c: telegram_got(tg, "X-Real-IP") == CLIENT_IP),
+            ("X-Service-Secret срезан", lambda r, tg, c: telegram_got(tg, "X-Service-Secret") is None),
+            ("X-Cord-Actor срезан", lambda r, tg, c: telegram_got(tg, "X-Cord-Actor") is None),
+            ("Authorization как есть", lambda r, tg, c, auth=auth: telegram_got(tg, "Authorization") == auth),
             ("Content-Type как есть", lambda r, tg, c: telegram_got(tg, "Content-Type") == "application/json"),
         ])
     telegram_case("telegram: /api/v1/telegramx — ядру", "/api/v1/telegramx", checks=[
