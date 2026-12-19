@@ -1427,7 +1427,8 @@
     },
     "erase": {
       "body": "O Cord vai esquecer seu nome, sua foto, seus amigos, suas conversas e as reuniões da sua conta, e vai encerrar o login pelo Telegram em todos os dispositivos. Se você estiver em uma reunião da sua conta, vai sair dela. Os favoritos deste dispositivo continuam. Não será possível recuperar os dados.",
-      "done": "Dados apagados. Os favoritos deste dispositivo continuam aqui"
+      "done": "Dados apagados. Os favoritos deste dispositivo continuam aqui",
+      "again": "Seu login pelo Telegram aqui já terminou. Entre de novo para apagar seus dados"
     },
     "hint": {
       "title": "Reuniões e conversas em todos os seus dispositivos",
@@ -1442,7 +1443,8 @@
       "note": "Elas vão ser suas também em outros dispositivos onde você entrar com o Telegram. Aqui elas continuam de qualquer forma.",
       "add": "Adicionar",
       "keep": "Manter só aqui",
-      "added": "Adicionadas: {{count}}"
+      "added": "Adicionadas: {{count}}",
+      "none": "Nada novo — essas reuniões já estão na sua conta ou não podem ser transferidas"
     },
     "remove": {
       "title": "Remover a reunião da sua conta?",

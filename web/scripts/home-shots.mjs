@@ -31,7 +31,7 @@
 import { chromium } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DEVICE_SHELF, fake, LONG_ME, ME, prepare } from './account-fakes.mjs';
+import { DEVICE_SHELF, fake, LONG_ME, ME, prepare, ROOM } from './account-fakes.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, value, index, all) => {
@@ -209,7 +209,7 @@ async function nav(page) {
 }
 
 /** Страница сцены входа: контекст с языком, подмена ядра и службы, главная собранного веба. */
-async function accountPage(lang, width, scene, url = base) {
+async function accountPage(lang, width, scene, url = base, ready = '.home-shell') {
   const phone = width < 768;
   const context = await browser.newContext({
     viewport: { width, height: height(width) },
@@ -222,7 +222,7 @@ async function accountPage(lang, width, scene, url = base) {
   const missed = [];
   await fake(page, scene, missed);
   await page.goto(url, { waitUntil: 'commit', timeout: 60_000 });
-  await page.locator('.home-shell').waitFor({ timeout: 30_000 });
+  await page.locator(ready).waitFor({ timeout: 30_000 });
   await page.waitForTimeout(900);
   page.missed = missed;
   return page;
@@ -246,6 +246,18 @@ async function done(page) {
 async function accountScenes(lang, width) {
   const wide = width >= 960;
   const at = (name) => `${name}-${lang}`;
+  // Ступень off (вход закрыт, здесь не входили): главная — ровно как до шага 6, ни строки, ни подсказки.
+  const off = await accountPage(lang, width, { login: false, me: null });
+  await off.waitForTimeout(600);
+  await shoot(off, at('tg6-home-off'));
+  if (!wide) {
+    await off.locator('.home-bar [data-tour="menu"]').click();
+    await off.locator('.home-drawer').waitFor();
+    await off.waitForTimeout(500);
+    await shoot(off, at('tg6-drawer-off'));
+  }
+  await done(off);
+
   // Не вошёл, вход открыт: главная с подсказкой под «Недавними» и строка «Войти через Telegram».
   let page = await accountPage(lang, width, { login: true, me: null });
   await page.locator('.account-hint').waitFor();
@@ -280,7 +292,7 @@ async function accountScenes(lang, width) {
   await shoot(page, at('tg6-import'));
   await done(page);
 
-  if (width === 390 || width === 1280) {
+  if (width === 320 || width === 390 || width === 1280) {
     // Вход приостановлен (`503 TG_OFF`, вход закрыт): строка и «Выйти» в меню остаются (M9).
     page = await accountPage(lang, width, { login: false, me: 'off' });
     row = await accountRow(page);
@@ -302,6 +314,23 @@ async function accountScenes(lang, width) {
     await page.waitForTimeout(400);
     await shoot(page, at('tg6-hint-busy'));
     await done(page);
+  }
+  if (width === 390 || width === 1280) {
+    // I1: во встрече, вошедшей из аккаунта, снять звезду — сначала вопрос «Убрать встречу из аккаунта?».
+    const meeting = await accountPage(
+      lang,
+      width,
+      { login: true, me: ME, meeting: true },
+      `${base}/room/${ROOM}`,
+      '.meeting-header',
+    );
+    const star = meeting.locator('.meeting-header__favorite[aria-pressed="true"]');
+    await star.waitFor({ timeout: 15_000 });
+    await star.click();
+    await meeting.locator('.ui-dialog').waitFor();
+    await meeting.waitForTimeout(600);
+    await shoot(meeting, at('tg6-unsave'));
+    await done(meeting);
   }
   if (width === 1280) {
     // Свёрнутая панель: только знак — самолётик или лицо.

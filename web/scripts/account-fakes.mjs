@@ -3,7 +3,8 @@
 // Пользуются `home-shots.mjs` и `settings-shots.mjs` (сцены `account`).
 //
 // `scene`: `login` — открыт ли вход (`catalog.login`); `me` — профиль вошедшего (`null` — не вошёл; `'off'` — отметка
-// «здесь входили» есть, а служба отвечает `503 TG_OFF`); `favorites` — полка устройства. Имена и встречи выдуманы.
+// «здесь входили» есть, а служба отвечает `503 TG_OFF`); `favorites` — полка устройства; `meeting` — вкладка сидит во
+// встрече, вошедшей из аккаунта (она же на полке аккаунта). Имена и встречи выдуманы.
 
 /** Ответ ядра на `capabilities` — как у тестов главной (`ui/home.test.tsx`). */
 const CAPABILITIES = {
@@ -53,10 +54,77 @@ export const DEVICE_SHELF = ['Команда', 'Ужин по пятницам',
   alias: null,
 }));
 
+/** Обычная встреча, в которую вкладка вошла из аккаунта (цель `room`) — кадр вопроса «Убрать встречу из аккаунта?». */
+export const ROOM = '0b7c2f1e-5d4a-4c3b-9a8e-7f6d5c4b3a21';
+const started = Date.now();
+const MEETING = {
+  id: ROOM,
+  mediaNode: 'main',
+  mediaMoves: 0,
+  title: 'Планёрка по пятницам',
+  code: '123456789',
+  sequence: 3,
+  createdAt: started - 600_000,
+  startedAt: started - 425_000,
+  closedAt: null,
+  approvalRequired: false,
+  integrationsAllowed: true,
+  participants: [
+    { id: 'self', name: 'Майя', owner: false },
+    { id: 'anna', name: 'Аня', owner: true },
+  ].map((person) => ({
+    avatar: '',
+    status: 'CONNECTED',
+    generation: 0,
+    recoveryDeadline: null,
+    screen: false,
+    service: null,
+    ...person,
+  })),
+  messages: [],
+  watch: null,
+  poker: null,
+  durak: null,
+  pokerGamesAt: 0,
+  durakGamesAt: 0,
+  you: { can: [] },
+};
+/** Строка полки аккаунта с этой встречей (`web/home`). */
+export const SHELF_ROOM = {
+  roomId: ROOM,
+  title: MEETING.title,
+  code: MEETING.code,
+  state: 'live',
+  people: 2,
+  owner: false,
+  bound: false,
+  pinned: false,
+  alias: null,
+  savedAt: '2026-12-19T10:00:00Z',
+  enteredAt: '2026-12-19T10:00:00Z',
+};
+
 /** Сессия сервера во вкладке и отметки устройства — до загрузки страницы. */
 export async function prepare(context, scene) {
   await context.addInitScript(
-    ({ signed, pending }) => {
+    ({ signed, pending, meeting }) => {
+      if (meeting) {
+        // Вкладка вошла в эту встречу из аккаунта: допуск вкладки, цель входа и «пропуск аккаунта».
+        sessionStorage.setItem(
+          `cord:session:${meeting.id}`,
+          JSON.stringify({
+            roomId: meeting.id,
+            participantId: 'self',
+            credential: 'credential',
+            inviteUrl: null,
+            recoverySeconds: 60,
+            snapshot: { ...meeting, serverTime: Date.now() },
+            visitedAt: Date.now(),
+          }),
+        );
+        sessionStorage.setItem('cord:tg-entered:v1', JSON.stringify({ [meeting.id]: { room: meeting.id } }));
+        sessionStorage.setItem('cord:tg-passes:v1', JSON.stringify([meeting.id]));
+      }
       sessionStorage.setItem(
         'cord:session:v1',
         JSON.stringify({ token: 'server-session', expiresAt: 4102444800, name: '', passwordRequired: false }),
@@ -74,7 +142,11 @@ export async function prepare(context, scene) {
         localStorage.setItem('cord:tg-pending:v1', String(Date.now()));
       }
     },
-    { signed: scene.me !== null && scene.me !== undefined, pending: !!scene.pending },
+    {
+      signed: scene.me !== null && scene.me !== undefined,
+      pending: !!scene.pending,
+      meeting: scene.meeting ? MEETING : null,
+    },
   );
 }
 
@@ -94,6 +166,25 @@ export async function fake(page, scene, missed = []) {
     if (path === 'favorites/groups') return json(route, []);
     if (path.startsWith('favorites')) return route.fulfill({ status: 204, body: '' });
     if (path === 'rooms/presence') return json(route, []);
+    // Встреча (кадр I1): снимок по часам «сейчас», команды принимаются, медиа не подключается.
+    if (path === `rooms/${ROOM}`) return json(route, { ...MEETING, serverTime: Date.now() });
+    if (path === `rooms/${ROOM}/commands`) return json(route, { sequence: 3 });
+    if (path === `rooms/${ROOM}/media/token`) return new Promise(() => {});
+    if (path === 'services/catalog')
+      return json(route, { services: [], sources: ['upload', 'youtube'], maxFileBytes: 1 });
+    if (path.startsWith('services/rooms/'))
+      return json(route, {
+        roomId: ROOM,
+        enabled: false,
+        paused: false,
+        position: 0,
+        revision: 1,
+        status: 'disabled',
+        error: null,
+        participantId: null,
+        repeat: false,
+        queue: [],
+      });
     if (path === 'telegram/catalog')
       return json(route, { username: 'cord_online_bot', ready: true, login: scene.login !== false });
     if (path === 'telegram/web/me' && method === 'GET') {
@@ -111,7 +202,7 @@ export async function fake(page, scene, missed = []) {
             live: [],
             places: [],
             friends: [],
-            shelf: [],
+            shelf: scene.meeting ? [SHELF_ROOM] : [],
           })
         : json(route, { code: 'TG_WEB_SESSION', detail: 'Войдите ещё раз' }, 401);
     if (path === 'telegram/web/logout') return route.fulfill({ status: 204, body: '' });

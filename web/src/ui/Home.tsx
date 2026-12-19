@@ -69,11 +69,10 @@ export function Home(props: HomeProps) {
           }
         }}
       />
-      <AccountGreeting
-        result={props.login ?? null}
-        paused={settings}
-        onShown={() => props.onLoginShown?.()}
-      />
+      {/* Только с итогом входа в адресе: иначе ему нечего сказать, а избранное он спросил бы и в клиенте Windows. */}
+      {props.login && (
+        <AccountGreeting result={props.login} paused={settings} onShown={() => props.onLoginShown?.()} />
+      )}
     </ToastProvider>
   );
 }

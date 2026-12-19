@@ -41,12 +41,13 @@
   background: transparent;
   color: var(--text-secondary);
 }
-/* Вошёл: лицо 24 px в ряд значков 20 px — по оси, не выше строки. */
+/* Вошёл: лицо 24 px в гнезде значка 20 px (выступает на 2 px с боков) — подпись начинается там же, где у соседних
+   «Настроек» и «Поддержки», и ось строки та же. */
 .account-row__face {
   display: grid;
   flex: none;
   place-items: center;
-  width: var(--icon-lg);
+  width: var(--icon-md);
   height: var(--icon-lg);
 }
 .account-row__face > .avatar {
@@ -80,7 +81,7 @@
 /* Свёрнутая панель: только знак — лицо видно (правило набора прячет подписи-`span`), шеврона и знака у имени нет. */
 .home-shell[data-nav='collapsed'] .home-nav__link.account-row > span.account-row__face {
   position: static;
-  width: var(--icon-lg);
+  width: var(--icon-md);
   height: var(--icon-lg);
   overflow: visible;
   clip-path: none;
@@ -88,12 +89,14 @@
 .home-shell[data-nav='collapsed'] .account-row > :is(.account-row__chevron, .account-row__mark) {
   display: none;
 }
-/* Меню строки — над ней и не уже неё. */
+/* Меню строки — над ней и ровно её ширины (в свёрнутой панели — не уже 220 px): за край панели не выходит, длинное
+   пояснение переносится. */
 .ui-menu.account-menu {
-  min-width: max(220px, var(--anchor-width, 0px));
+  width: max(220px, var(--anchor-width, 0px));
+  min-width: 0;
+  max-width: max(220px, var(--anchor-width, 0px));
 }
 .account-menu__note {
-  max-width: 280px;
   padding: var(--space-2) var(--space-3);
   color: var(--muted);
   font-size: var(--text-sm);
@@ -170,6 +173,27 @@
     grid-column: 1 / -1;
   }
 }
+/* Телефон: заголовок — рядом с плашкой, пояснение — под обоими во всю ширину карточки (иначе на 320 px колонка
+   текста шла в шесть строк). */
+@media (max-width: 480px) {
+  .account-hint {
+    align-items: center;
+  }
+  .account-hint__text {
+    display: contents;
+  }
+  .account-hint__title {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .account-hint__body {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .account-hint__go {
+    grid-row: 3;
+  }
+}
 
 /* ---------- «Настройки → Аккаунты → Telegram» и строка «Профиля» ---------- */
 .account-setting__face {
@@ -191,15 +215,12 @@
   gap: var(--space-1);
   min-width: 0;
 }
-/* Длинное имя в узком разделе — двумя строками, а не «Констан…»: места по высоте у строки настроек хватает. */
+/* Длинное имя — одной строкой с многоточием (полное — в `title`), знак Telegram сразу за ним, а не у края колонки. */
 .account-setting__text {
-  display: -webkit-box;
   min-width: 0;
   overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* Знак Telegram у имени — не сжимается вместе с ним. */
 .account-setting__name > svg {

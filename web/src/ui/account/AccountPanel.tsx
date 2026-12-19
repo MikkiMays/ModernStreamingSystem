@@ -22,10 +22,12 @@ import './account.css';
  *   Mini App) и «Удалить мои данные» — только через диалог, где сказано, что сотрётся.
  * - Вход приостановлен (`paused`: отметка «здесь входили» есть, а служба не отвечает «вошёл») — «Выйти» всё равно
  *   есть (M9).
- * - Входа нет (сайт закрыт для входа, приложения Windows и Android) — «Скоро».
+ * - Входа нет (сайт закрыт для входа, приложения Windows и Android) — «Скоро», плашка серая, как до шага 6.
+ * - Каталог ещё не ответил (до 15 с, чаще во встрече) — плашка серая и без действия: ни синего, ни «Скоро» до ответа.
  *
- * Нажатое исчезает («Выйти», удаление) — фокус остаётся на строке, а не падает в начало окна. В узком окне под
- * подпись уходит только длинная кнопка входа (`data-stack`); короткое «Выйти» остаётся справа, как «Сбросить».
+ * Цвет Telegram у строки — только когда она предлагает вход кнопкой или называет вошедшего (знак у имени). Нажатое
+ * исчезает («Выйти», удаление) — фокус остаётся на строке, а не падает в начало окна. В узком окне под подпись уходит
+ * только длинная кнопка входа (`data-stack`); «Скоро» и короткое «Выйти» остаются справа, как «Подключить» соседа.
  */
 export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean }) {
   const { t } = useTranslation();
@@ -46,9 +48,12 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
     setEraseError('');
     setErasing(true);
     try {
-      await account.erase();
+      const outcome = await account.erase();
       setAsking(false);
-      toast.add({ title: t(($) => $.account.erase.done) });
+      // Служба ответила «не вошёл» — стирать было нечем: сказать это, а не «Данные удалены».
+      toast.add({
+        title: outcome === 'erased' ? t(($) => $.account.erase.done) : t(($) => $.account.erase.again),
+      });
       settle();
     } catch (problem) {
       setEraseError(failureText(problem, 'telegram'));
@@ -57,7 +62,10 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
     }
   };
 
-  const soon = !account.ready ? false : status === 'out' && !account.available;
+  /** Кнопка входа есть на самом деле: вход открыт, человек не вошёл и не во встрече. */
+  const offering = status === 'out' && account.available && !inMeeting;
+  const soon = account.ready && status === 'out' && !account.available;
+  const painted = offering || status === 'in' || status === 'paused';
   const hint =
     status === 'in'
       ? t(($) => $.account.panel.signedIn)
@@ -75,10 +83,10 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
       className="setting-row setting-account account-setting"
       id={rowDomId('account-telegram')}
       data-service="telegram"
-      data-stack={status === 'out' ? '' : undefined}
+      data-stack={offering ? '' : undefined}
       data-state={status}
       aria-busy={status === 'checking' || (status === 'out' && !account.ready) || undefined}
-      style={soon ? undefined : paint('telegram')}
+      style={painted ? paint('telegram') : undefined}
     >
       <div className="setting-account__who">
         {status === 'in' && me ? (
@@ -108,9 +116,7 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
             {t(($) => $.account.signOut)}
           </Button>
         ) : (
-          status === 'out' &&
-          account.available &&
-          !inMeeting && <TelegramButton size="sm" busy={signIn.busy} onClick={() => void signIn.start()} />
+          offering && <TelegramButton size="sm" busy={signIn.busy} onClick={() => void signIn.start()} />
         )}
       </div>
       {signIn.error && (

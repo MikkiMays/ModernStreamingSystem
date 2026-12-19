@@ -134,15 +134,21 @@ export function useTelegramAccount() {
     },
     /**
      * «Удалить мои данные» — как в Mini App: служба стирает человека, закрывает его вход на всех устройствах и
-     * стирает cookie; здесь — то же «не вошёл», что после «Выйти». Полка устройства цела (решение 16).
+     * стирает cookie; здесь — то же «не вошёл», что после «Выйти». Полка устройства цела (решение 16). Служба
+     * ответила «не вошёл» (`401 TG_WEB_SESSION`, 404 без кода: сессия кончилась, её вытеснило одиннадцатое устройство,
+     * закрыли в другой вкладке) — ничего не стёрто: здесь тоже «не вошёл», а ответ `signedOut` — облик скажет, что
+     * для удаления надо войти снова.
      */
-    async erase() {
+    async erase(): Promise<'erased' | 'signedOut'> {
+      let outcome: 'erased' | 'signedOut' = 'erased';
       try {
         await accountApi.erase();
       } catch (error) {
         if (!signedOutAnswer(error)) throw error;
+        outcome = 'signedOut';
       }
       signOutLocally(client);
+      return outcome;
     },
   };
 }

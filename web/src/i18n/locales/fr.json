@@ -1427,7 +1427,8 @@
     },
     "erase": {
       "body": "Cord oubliera votre nom, votre photo, vos amis, vos discussions et les réunions de votre compte, et vous déconnectera de Telegram sur tous vos appareils. Si vous êtes dans une réunion de votre compte, vous la quitterez. Les favoris de cet appareil restent. Vos données ne pourront pas être récupérées.",
-      "done": "Données supprimées. Les favoris de cet appareil restent ici"
+      "done": "Données supprimées. Les favoris de cet appareil restent ici",
+      "again": "Votre connexion via Telegram a déjà pris fin ici. Reconnectez-vous pour supprimer vos données"
     },
     "hint": {
       "title": "Réunions et discussions sur tous vos appareils",
@@ -1442,7 +1443,8 @@
       "note": "Elles seront à vous aussi sur les autres appareils où vous vous connectez avec Telegram. Elles restent ici dans tous les cas.",
       "add": "Ajouter",
       "keep": "Garder seulement ici",
-      "added": "Ajoutées : {{count}}"
+      "added": "Ajoutées : {{count}}",
+      "none": "Rien de nouveau — ces réunions sont déjà dans votre compte ou ne peuvent pas être transférées"
     },
     "remove": {
       "title": "Retirer la réunion de votre compte ?",

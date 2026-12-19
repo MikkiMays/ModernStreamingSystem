@@ -174,7 +174,7 @@ async function accountScenes(lang, width) {
     }
     await closeAccount(page);
   }
-  if (width === 390 || width === 1280) {
+  if (width === 320 || width === 390 || width === 1280) {
     for (const [name, scene] of [
       ['tg6-accounts-soon', { login: false, me: null }],
       ['tg6-accounts-paused', { login: false, me: 'off' }],

@@ -44,7 +44,12 @@ export function ImportShelf({
     try {
       const { added } = await accountApi.importDevice();
       rememberImport('added');
-      toast.add({ title: t(($) => $.account.import.added, { count: added }), type: 'success' });
+      // Всё уже в аккаунте (или не переносится: встреча закрыта беседой, связана с другим аккаунтом) — не «Добавлено: 0».
+      toast.add(
+        added > 0
+          ? { title: t(($) => $.account.import.added, { count: added }), type: 'success' }
+          : { title: t(($) => $.account.import.none) },
+      );
       void client.invalidateQueries({ queryKey: ACCOUNT_QUERY });
       onDone();
     } catch (problem) {

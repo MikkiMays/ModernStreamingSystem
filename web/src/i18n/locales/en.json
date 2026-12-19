@@ -1414,7 +1414,8 @@
     },
     "erase": {
       "body": "Cord will forget your name, photo, friends, chats and account meetings, and sign you out of Telegram on all devices. If you're in a meeting from your account, you'll leave it. This device's Favorites stay. Your data can't be restored.",
-      "done": "Data deleted. This device's Favorites stay here"
+      "done": "Data deleted. This device's Favorites stay here",
+      "again": "Your Telegram sign-in here has already ended. Sign in again to delete your data"
     },
     "hint": {
       "title": "Meetings and chats on all your devices",
@@ -1428,7 +1429,8 @@
       "note": "They'll be yours on other devices where you sign in with Telegram too. They'll stay here either way.",
       "add": "Add",
       "keep": "Keep only here",
-      "added": "Added: {{count}}"
+      "added": "Added: {{count}}",
+      "none": "Nothing new — these meetings are already in your account or can't be moved"
     },
     "remove": {
       "title": "Remove the meeting from your account?",

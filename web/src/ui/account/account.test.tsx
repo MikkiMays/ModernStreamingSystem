@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, publicApi } from '../../api/client';
 import { setChannelFactory, type Channel } from '../../core/active-meeting';
 import * as clientKind from '../../core/client-kind';
+import * as desktop from '../../core/desktop';
 import { favoriteApi, type Favorite } from '../../core/favorites';
 import { favoriteGroupApi } from '../../core/favorite-groups';
 import {
@@ -327,6 +328,27 @@ describe('итог возврата от Telegram и вопрос о перен�
     expect(screen.queryByRole('button', { name: 'Оставить только здесь' })).toBeNull();
   });
 
+  it('«Добавить», а нового нет (всё уже в аккаунте) — не «Добавлено: 0»', async () => {
+    signedIn();
+    vi.mocked(favoriteApi.list).mockResolvedValue([favorite(1)]);
+    vi.spyOn(accountApi, 'importDevice').mockResolvedValue({ added: 0, rooms: [] });
+    home({ login: 'ok' });
+    const dialog = await screen.findByRole('dialog', { name: 'Вы вошли как Ника Сорокина' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Добавить' }));
+    expect(
+      await screen.findByText('Ничего нового — эти встречи уже в аккаунте или не переносятся'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Добавлено: 0')).toBeNull();
+  });
+
+  it('без итога входа в адресе главная ничего лишнего не спрашивает — и избранное в клиенте Windows (WinUI) тоже', async () => {
+    vi.spyOn(desktop, 'hasFeature').mockImplementation((name) => name === 'sidebar');
+    home();
+    await act(async () => {});
+    await act(async () => {});
+    expect(favoriteApi.list).not.toHaveBeenCalled();
+  });
+
   it('пустая полка устройства — вопроса нет никогда, и позже с избранным тоже', async () => {
     signedIn();
     const shown = vi.fn();
@@ -370,6 +392,33 @@ describe('«Настройки → Аккаунты → Telegram»', () => {
     fireEvent.click(button);
     expect(login).toHaveBeenCalledWith('settings');
     expect(await screen.findByRole('button', { name: 'Открываем Telegram…' })).toBeDisabled();
+  });
+
+  it('ступень off (вход закрыт): «Скоро» справа, как до шага 6 — плашка серая, строка не раскладывается в столбик', async () => {
+    catalog(false);
+    settings('accounts');
+    await waitFor(() => expect(row()).toHaveTextContent('Скоро'));
+    expect(row()).not.toHaveAttribute('data-stack');
+    expect((row() as HTMLElement).style.getPropertyValue('--platform')).toBe('');
+  });
+
+  it('каталог ещё не ответил — плашка серая, ни синего, ни кнопки, ни «Скоро»', async () => {
+    vi.mocked(link.telegramCatalog).mockReturnValue(new Promise(() => {}));
+    settings('accounts');
+    await waitFor(() => expect(link.telegramCatalog).toHaveBeenCalled());
+    await act(async () => {});
+    expect((row() as HTMLElement).style.getPropertyValue('--platform')).toBe('');
+    expect(row()).not.toHaveAttribute('data-stack');
+    expect(row()).toHaveAttribute('aria-busy', 'true');
+    expect(row()).not.toHaveTextContent('Скоро');
+    expect(screen.queryByRole('button', { name: 'Войти через Telegram' })).toBeNull();
+  });
+
+  it('вход открыт — синяя плашка и кнопка, в узком окне кнопка под подписью (`data-stack`)', async () => {
+    settings('accounts');
+    await screen.findByRole('button', { name: 'Войти через Telegram' });
+    expect(row()).toHaveAttribute('data-stack');
+    expect((row() as HTMLElement).style.getPropertyValue('--platform')).toBe('var(--brand-telegram)');
   });
 
   it('вход закрыт — «Скоро»; в приложении Windows — тоже «Скоро», без запроса каталога', async () => {
@@ -423,6 +472,28 @@ describe('«Настройки → Аккаунты → Telegram»', () => {
     expect(
       await screen.findByText('Данные удалены. Избранное этого устройства осталось здесь'),
     ).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Войти через Telegram' })).toBeInTheDocument();
+    expect(signedHint()).toBe(false);
+  });
+
+  it('«Удалить мои данные», а сессии уже нет (401 TG_WEB_SESSION) — не «Данные удалены», а «войдите снова»', async () => {
+    signedIn();
+    vi.spyOn(accountApi, 'erase').mockRejectedValue(
+      new ApiError(401, 'TG_WEB_SESSION', 'Войдите ещё раз', { code: 'TG_WEB_SESSION' }),
+    );
+    settings('accounts');
+    fireEvent.click(await screen.findByRole('button', { name: 'Удалить мои данные' }));
+    fireEvent.click(
+      within(await screen.findByRole('dialog', { name: 'Удалить мои данные?' })).getByRole('button', {
+        name: 'Удалить мои данные',
+      }),
+    );
+    expect(
+      await screen.findByText(
+        'Вход через Telegram здесь уже закончился. Войдите снова, чтобы удалить данные',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Данные удалены/)).toBeNull();
     expect(await screen.findByRole('button', { name: 'Войти через Telegram' })).toBeInTheDocument();
     expect(signedHint()).toBe(false);
   });

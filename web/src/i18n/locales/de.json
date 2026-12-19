@@ -1414,7 +1414,8 @@
     },
     "erase": {
       "body": "Cord vergisst deinen Namen, dein Foto, deine Freunde, Chats und die Meetings deines Kontos und meldet dich auf allen Geräten von Telegram ab. Bist du gerade in einem Meeting aus deinem Konto, verlässt du es. Die Favoriten dieses Geräts bleiben. Die Daten lassen sich nicht wiederherstellen.",
-      "done": "Daten gelöscht. Die Favoriten dieses Geräts bleiben hier"
+      "done": "Daten gelöscht. Die Favoriten dieses Geräts bleiben hier",
+      "again": "Deine Anmeldung über Telegram ist hier schon abgelaufen. Melde dich erneut an, um deine Daten zu löschen"
     },
     "hint": {
       "title": "Meetings und Chats auf all deinen Geräten",
@@ -1428,7 +1429,8 @@
       "note": "Sie gehören dann auch auf anderen Geräten dir, auf denen du dich mit Telegram anmeldest. Hier bleiben sie auf jeden Fall.",
       "add": "Hinzufügen",
       "keep": "Nur hier behalten",
-      "added": "Hinzugefügt: {{count}}"
+      "added": "Hinzugefügt: {{count}}",
+      "none": "Nichts Neues – diese Meetings sind schon in deinem Konto oder lassen sich nicht übertragen"
     },
     "remove": {
       "title": "Meeting aus dem Konto entfernen?",
