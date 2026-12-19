@@ -116,6 +116,14 @@ func TestDefaults(t *testing.T) {
 	if cfg.OwnerID != 0 {
 		t.Errorf("OwnerID = %d, ждали 0: без TELEGRAM_OWNER_ID набора эмодзи нет", cfg.OwnerID)
 	}
+	// Вход на сайте (шаг 6): без своих переменных он выключен, пары клиента нет, издатель — Telegram, источник сайта —
+	// начало адреса Mini App.
+	if cfg.WebLogin != WebLoginOff || cfg.OIDCClientID != "" || cfg.OIDCClientSecret != "" ||
+		cfg.OIDCIssuer != "https://oauth.telegram.org" || cfg.WebOrigin != "https://cord.online" {
+		t.Errorf("вход на сайте: web_login %q, издатель %q, источник %q, пара клиента задана — %v; ждали off, "+
+			"https://oauth.telegram.org, https://cord.online, нет", cfg.WebLogin, cfg.OIDCIssuer, cfg.WebOrigin,
+			cfg.OIDCClientID != "" || cfg.OIDCClientSecret != "")
+	}
 }
 
 func TestOwnValuesComeFromTheEnvironment(t *testing.T) {
@@ -133,6 +141,165 @@ func TestOwnValuesComeFromTheEnvironment(t *testing.T) {
 		cfg.APIURL != "http://127.0.0.1:9999" || cfg.MiniAppURL != "https://example.test/tg" {
 		t.Fatalf("настройки не из окружения: listen %q, core %q, api %q, miniapp %q",
 			cfg.Listen, cfg.CoreURL, cfg.APIURL, cfg.MiniAppURL)
+	}
+}
+
+func TestWebLoginValuesComeFromTheEnvironment(t *testing.T) {
+	// Имена переменных входа на сайте (шаг 6). Значения — вымышленные: настоящая пара клиента лежит в
+	// `.local/telegram-online.env` и в тесты не попадает.
+	pairs := base()
+	pairs["TELEGRAM_OIDC_CLIENT_ID"] = " 700100 "
+	pairs["TELEGRAM_OIDC_CLIENT_SECRET"] = " client-secret-xyz "
+	pairs["TELEGRAM_OIDC_ISSUER"] = "https://oauth.example.test/"
+	pairs["TELEGRAM_WEB_ORIGIN"] = "https://site.example.test"
+	pairs["TELEGRAM_WEB_LOGIN"] = "testers"
+	cfg, err := Load(env(pairs))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OIDCClientID != "700100" || cfg.OIDCClientSecret.Reveal() != "client-secret-xyz" ||
+		cfg.OIDCIssuer != "https://oauth.example.test" || cfg.WebOrigin != "https://site.example.test" ||
+		cfg.WebLogin != WebLoginTesters {
+		t.Fatalf("настройки входа не из окружения: издатель %q, источник %q, web_login %q", cfg.OIDCIssuer,
+			cfg.WebOrigin, cfg.WebLogin)
+	}
+}
+
+func TestWebLoginStages(t *testing.T) {
+	// Решение 22: три ступени, пусто — выключено; иное слово — ошибка запуска, а не молчаливое «выключено»: опечатка
+	// в `on` иначе выглядела бы как включённый вход, которого нет.
+	for value, want := range map[string]string{
+		"": WebLoginOff, "  ": WebLoginOff, "off": WebLoginOff, "testers": WebLoginTesters, "on": WebLoginOn,
+		" ON ": WebLoginOn, "Testers": WebLoginTesters,
+	} {
+		pairs := base()
+		pairs["TELEGRAM_WEB_LOGIN"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil {
+			t.Fatalf("TELEGRAM_WEB_LOGIN=%q: %v", value, err)
+		}
+		if cfg.WebLogin != want {
+			t.Errorf("TELEGRAM_WEB_LOGIN=%q → %q, ждали %q", value, cfg.WebLogin, want)
+		}
+	}
+	for _, value := range []string{"maybe", "yes", "1", "true", "да", "on,testers"} {
+		pairs := base()
+		pairs["TELEGRAM_WEB_LOGIN"] = value
+		_, err := Load(env(pairs))
+		if err == nil || !strings.Contains(err.Error(), "TELEGRAM_WEB_LOGIN") {
+			t.Errorf("TELEGRAM_WEB_LOGIN=%q: ошибка = %v, ждали с именем переменной", value, err)
+		}
+	}
+}
+
+func TestWebOriginDefaultsToTheMiniAppSite(t *testing.T) {
+	// По умолчанию источник сайта — схема и узел TELEGRAM_MINIAPP_URL: путь, запрос и якорь отброшены.
+	for miniApp, want := range map[string]string{
+		"https://cord.online/tg":              "https://cord.online",
+		"https://Example.Test:8443/tg/?a=1#b": "https://example.test:8443",
+		"http://127.0.0.1:5173/tg":            "http://127.0.0.1:5173",
+	} {
+		pairs := base()
+		pairs["TELEGRAM_MINIAPP_URL"] = miniApp
+		cfg, err := Load(env(pairs))
+		if err != nil {
+			t.Fatalf("TELEGRAM_MINIAPP_URL=%q: %v", miniApp, err)
+		}
+		if cfg.WebOrigin != want {
+			t.Errorf("TELEGRAM_MINIAPP_URL=%q → источник %q, ждали %q", miniApp, cfg.WebOrigin, want)
+		}
+	}
+	// Свой TELEGRAM_WEB_ORIGIN старше адреса Mini App; косая черта в конце — не часть источника.
+	pairs := base()
+	pairs["TELEGRAM_WEB_ORIGIN"] = "https://Site.Example.Test/"
+	cfg, err := Load(env(pairs))
+	if err != nil || cfg.WebOrigin != "https://site.example.test" {
+		t.Fatalf("TELEGRAM_WEB_ORIGIN: источник %q, ошибка %v; ждали https://site.example.test", cfg.WebOrigin, err)
+	}
+}
+
+func TestWebOriginMustBeAnOrigin(t *testing.T) {
+	// Названный источник — ровно `схема://узел[:порт]`: с ним сверяется заголовок Origin и из него строится адрес
+	// возврата от Telegram. Путь, запрос, имя с паролем — ошибка запуска, а не источник «примерно такой».
+	for _, value := range []string{
+		"cord.online", "https://cord.online/tg", "https://cord.online?a=1", "https://u:p@cord.online",
+		"ftp://cord.online", "https://", "https://cord.online#x", "//cord.online",
+	} {
+		pairs := base()
+		pairs["TELEGRAM_WEB_ORIGIN"] = value
+		_, err := Load(env(pairs))
+		if err == nil || !strings.Contains(err.Error(), "TELEGRAM_WEB_ORIGIN") {
+			t.Errorf("TELEGRAM_WEB_ORIGIN=%q: ошибка = %v, ждали с именем переменной", value, err)
+		}
+	}
+	// Адрес Mini App, из которого источник не вывести, службу не роняет (бот и Mini App живут как жили), пока вход
+	// выключен: источника просто нет. Включённый вход без источника — ошибка запуска.
+	pairs := base()
+	pairs["TELEGRAM_MINIAPP_URL"] = "tg-miniapp"
+	cfg, err := Load(env(pairs))
+	if err != nil || cfg.WebOrigin != "" {
+		t.Fatalf("адрес Mini App без узла, вход выключен: источник %q, ошибка %v; ждали пусто и без ошибки",
+			cfg.WebOrigin, err)
+	}
+	pairs["TELEGRAM_WEB_LOGIN"] = "on"
+	if _, err := Load(env(pairs)); err == nil || !strings.Contains(err.Error(), "TELEGRAM_WEB_ORIGIN") {
+		t.Fatalf("вход включён, источника нет: ошибка = %v, ждали с TELEGRAM_WEB_ORIGIN", err)
+	}
+}
+
+func TestOIDCIssuerMustBeSecure(t *testing.T) {
+	// Издателю уходят секрет клиента и код входа: адрес — только https; http — лишь у петли (стенд на этой же машине).
+	for _, value := range []string{
+		"http://oauth.example.test", "oauth.telegram.org", "https://", "https://u:p@oauth.example.test",
+		"https://oauth.example.test?a=1", "https://oauth.example.test#x", "ftp://oauth.example.test",
+	} {
+		pairs := base()
+		pairs["TELEGRAM_OIDC_ISSUER"] = value
+		_, err := Load(env(pairs))
+		if err == nil || !strings.Contains(err.Error(), "TELEGRAM_OIDC_ISSUER") {
+			t.Errorf("TELEGRAM_OIDC_ISSUER=%q: ошибка = %v, ждали с именем переменной", value, err)
+		}
+	}
+	for value, want := range map[string]string{
+		"http://127.0.0.1:9000":           "http://127.0.0.1:9000",
+		"http://localhost:9000/":          "http://localhost:9000",
+		"http://[::1]:9000":               "http://[::1]:9000",
+		"https://oauth.example.test/oidc": "https://oauth.example.test/oidc",
+	} {
+		pairs := base()
+		pairs["TELEGRAM_OIDC_ISSUER"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil || cfg.OIDCIssuer != want {
+			t.Errorf("TELEGRAM_OIDC_ISSUER=%q → %q, ошибка %v; ждали %q", value, cfg.OIDCIssuer, err, want)
+		}
+	}
+}
+
+func TestBotIDIsTheTokenHead(t *testing.T) {
+	// Номер бота — часть токена до двоеточия (preflight, Ruling 17): Telegram называет его в `aud` токена входа.
+	// Токен не по образцу — номера нет.
+	for token, want := range map[string]string{
+		"700100:AAbb-cc_dd": "700100", "": "", "без-двоеточия": "", ":AAbb": "", "70x100:AAbb": "", "-700100:AAbb": "",
+	} {
+		cfg := Config{Token: Secret(token)}
+		if got := cfg.BotID(); got != want {
+			t.Errorf("BotID при токене вида %q = %q, ждали %q", strings.SplitN(token, ":", 2)[0], got, want)
+		}
+	}
+	// Client ID от BotFather совпал с номером бота — строка запуска скажет об этом словом, без значений.
+	same := Config{Token: "700100:AAbb", OIDCClientID: "700100"}
+	other := Config{Token: "700100:AAbb", OIDCClientID: "cord-client"}
+	none := Config{Token: "700100:AAbb"}
+	noBot := Config{OIDCClientID: "700100"}
+	if !same.OIDCClientIsBot() || other.OIDCClientIsBot() || none.OIDCClientIsBot() || noBot.OIDCClientIsBot() {
+		t.Fatalf("OIDCClientIsBot: совпал — %v, иной — %v, нет Client ID — %v, нет токена — %v; ждали true, false, "+
+			"false, false", same.OIDCClientIsBot(), other.OIDCClientIsBot(), none.OIDCClientIsBot(),
+			noBot.OIDCClientIsBot())
+	}
+	// Пара клиента задана — только когда есть и Client ID, и Client Secret.
+	if (Config{OIDCClientID: "a"}).OIDCReady() || (Config{OIDCClientSecret: "s"}).OIDCReady() ||
+		!(Config{OIDCClientID: "a", OIDCClientSecret: "s"}).OIDCReady() {
+		t.Fatal("OIDCReady: ждали true только при обоих значениях пары")
 	}
 }
 
@@ -275,10 +442,14 @@ func TestConnStringHasSchema(t *testing.T) {
 
 func TestSecretsAreNotPrinted(t *testing.T) {
 	const token, internal, password = "123456:bot-token-xyz", "internal-secret-xyz", "db-password-xyz"
+	// Секрет клиента входа на сайте (шаг 6) — того же типа: вымышленное значение.
+	const clientSecret = "oidc-client-secret-xyz"
 	pairs := base()
 	pairs["CORD_ONLINE_TELEGRAM_BOT_TOKEN"] = token
 	pairs["INTERNAL_SECRET"] = internal
 	pairs["DATABASE_PASSWORD"] = password
+	pairs["TELEGRAM_OIDC_CLIENT_ID"] = "cord-client"
+	pairs["TELEGRAM_OIDC_CLIENT_SECRET"] = clientSecret
 	cfg, err := Load(env(pairs))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -304,7 +475,7 @@ func TestSecretsAreNotPrinted(t *testing.T) {
 		"slog text": text.String(),
 	}
 	for place, printed := range places {
-		for _, secret := range []string{token, internal, password} {
+		for _, secret := range []string{token, internal, password, clientSecret} {
 			if strings.Contains(printed, secret) {
 				t.Errorf("%s: секрет напечатан: %s", place, printed)
 			}
@@ -314,7 +485,8 @@ func TestSecretsAreNotPrinted(t *testing.T) {
 		}
 	}
 	// Настоящее значение — только явным Reveal: заголовок ядра, адрес Bot API, строка подключения.
-	if cfg.Token.Reveal() != token || cfg.InternalSecret.Reveal() != internal || cfg.DB.Password.Reveal() != password {
+	if cfg.Token.Reveal() != token || cfg.InternalSecret.Reveal() != internal || cfg.DB.Password.Reveal() != password ||
+		cfg.OIDCClientSecret.Reveal() != clientSecret {
 		t.Fatal("Reveal не отдаёт настоящее значение")
 	}
 	if !strings.Contains(cfg.DB.ConnString("telegram"), password) {

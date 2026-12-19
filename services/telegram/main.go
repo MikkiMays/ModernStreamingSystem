@@ -138,9 +138,18 @@ func run() int {
 // announce — строка журнала о запуске: где слушает, есть ли бот и кому он открыт — сколько проверяющих и включён ли
 // TELEGRAM_PUBLIC. Так по журналу видно, что `.local/telegram-online.env` дошёл до службы. Самих id проверяющих в
 // журнале нет: это люди.
+//
+// Вход на сайте (шаг 6): ступень (`web_login`), дошла ли пара клиента (`oidc`) и совпал ли Client ID с номером бота
+// (`oidc_client_is_bot` — документация Telegram называет получателем токена «Bot ID»). Пара так проверяется без
+// чтения файла; ни Client ID, ни секрета, ни номера бота в строке нет.
 func announce(log *slog.Logger, cfg config.Config, listen string) {
+	webLogin := cfg.WebLogin
+	if webLogin == "" {
+		webLogin = config.WebLoginOff
+	}
 	log.Info("служба запущена", "listen", listen, "bot", cfg.Token != "", "testers", len(cfg.Testers),
-		"public", cfg.Public)
+		"public", cfg.Public, "web_login", webLogin, "oidc", cfg.OIDCReady(),
+		"oidc_client_is_bot", cfg.OIDCClientIsBot())
 }
 
 // poll — бот до остановки службы, если у службы есть токен: пересылка обращений поддержки — сразу, а API Mini App,

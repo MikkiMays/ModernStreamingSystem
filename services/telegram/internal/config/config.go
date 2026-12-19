@@ -1,7 +1,8 @@
 // Package config — настройки службы из окружения: те же переменные `.env`, что читает ядро, плюс свои.
 //
-// Токен бота, INTERNAL_SECRET и пароль базы держит тип Secret: печатается он как «[скрыто]», настоящее значение —
-// только явным Reveal. Ни значение, ни адрес базы с паролем не попадают и в текст ошибки — она уходит в журнал.
+// Токен бота, INTERNAL_SECRET, пароль базы и секрет клиента входа на сайте держит тип Secret: печатается он как
+// «[скрыто]», настоящее значение — только явным Reveal. Ни значение, ни адрес базы с паролем не попадают и в текст
+// ошибки — она уходит в журнал.
 package config
 
 import (
@@ -19,6 +20,19 @@ import (
 // DefaultListen — где служба слушает `/health` и `/metrics`, если TELEGRAM_LISTEN не задан. Им же пользуется
 // `cord-telegram healthcheck`, которому остальные настройки не нужны.
 const DefaultListen = "127.0.0.1:18400"
+
+// Ступени включения входа на сайте (TELEGRAM_WEB_LOGIN, шаг 6, решение 22).
+const (
+	// WebLoginOff — входа нет; так и без переменной.
+	WebLoginOff = "off"
+	// WebLoginTesters — вход только проверяющим (TELEGRAM_TESTERS).
+	WebLoginTesters = "testers"
+	// WebLoginOn — вход всем.
+	WebLoginOn = "on"
+)
+
+// DefaultOIDCIssuer — издатель токенов входа через Telegram, как он назван в его документации и в `iss` токена.
+const DefaultOIDCIssuer = "https://oauth.telegram.org"
 
 // Config — всё, что служба берёт из окружения.
 type Config struct {
@@ -44,7 +58,43 @@ type Config struct {
 	// OwnerID — Telegram id владельца набора эмодзи Cord (набор Telegram заводит только на имя человека); 0 — набора
 	// нет, кнопки без иконки.
 	OwnerID int64
+	// OIDCClientID, OIDCClientSecret — пара клиента входа через Telegram на сайте (TELEGRAM_OIDC_CLIENT_ID,
+	// TELEGRAM_OIDC_CLIENT_SECRET; шаг 6): выдаёт BotFather. Без пары входа нет. В журнал не идёт ни то ни другое —
+	// строка запуска называет только, есть ли пара.
+	OIDCClientID     string
+	OIDCClientSecret Secret
+	// OIDCIssuer — издатель (TELEGRAM_OIDC_ISSUER), без косой черты в конце: от него адреса входа, обмена кода и
+	// ключей, с ним сверяется `iss` токена. Только https — ему уходят секрет клиента и код; http — лишь у петли.
+	OIDCIssuer string
+	// WebOrigin — источник сайта, `схема://узел[:порт]` (TELEGRAM_WEB_ORIGIN; по умолчанию — схема и узел
+	// TELEGRAM_MINIAPP_URL): с ним сверяется `Origin` запросов сайта, от него адрес возврата от Telegram. Пусто —
+	// из адреса Mini App его не вывести; с включённым входом так служба не запускается.
+	WebOrigin string
+	// WebLogin — ступень входа на сайте: WebLoginOff, WebLoginTesters или WebLoginOn.
+	WebLogin string
 }
+
+// OIDCReady — пара клиента входа на сайте задана целиком.
+func (c Config) OIDCReady() bool { return c.OIDCClientID != "" && c.OIDCClientSecret != "" }
+
+// BotID — номер бота: часть токена до двоеточия (`123456:AA…` — так токен устроен в Bot API); токена нет или он не
+// такого вида — пусто. Документация входа называет получателем токена (`aud`) именно «Bot ID», а совпадает ли он с
+// Client ID от BotFather, не говорит — вход принимает оба (preflight шага 6, Ruling 17).
+func (c Config) BotID() string {
+	head, _, found := strings.Cut(c.Token.Reveal(), ":")
+	if !found || head == "" || len(head) > 19 {
+		return ""
+	}
+	for _, sign := range head {
+		if sign < '0' || sign > '9' {
+			return ""
+		}
+	}
+	return head
+}
+
+// OIDCClientIsBot — Client ID совпал с номером бота: строка запуска говорит это словом, без значений.
+func (c Config) OIDCClientIsBot() bool { return c.OIDCClientID != "" && c.OIDCClientID == c.BotID() }
 
 // DBConfig — адрес общей базы продукта.
 type DBConfig struct {
@@ -103,12 +153,35 @@ func Load(env func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	miniApp := or("TELEGRAM_MINIAPP_URL", "https://cord.online/tg")
+	login, err := webLogin(get("TELEGRAM_WEB_LOGIN"))
+	if err != nil {
+		return Config{}, err
+	}
+	issuer, err := oidcIssuer(or("TELEGRAM_OIDC_ISSUER", DefaultOIDCIssuer))
+	if err != nil {
+		return Config{}, err
+	}
+	// Источник сайта: названный — обязан быть источником; не названный — начало адреса Mini App, а если из него
+	// источника не вывести, входа просто нет (бот и Mini App от этого не зависят).
+	site, named := "", get("TELEGRAM_WEB_ORIGIN")
+	if named != "" {
+		if site, err = webOrigin(named); err != nil {
+			return Config{}, err
+		}
+	} else if parsed, err := url.Parse(miniApp); err == nil {
+		site = origin(parsed)
+	}
+	if site == "" && login != WebLoginOff {
+		return Config{}, errors.New("TELEGRAM_WEB_ORIGIN: вход на сайте включён, а источника сайта нет — ни своего, " +
+			"ни из TELEGRAM_MINIAPP_URL")
+	}
 	return Config{
 		Token:          Secret(get("CORD_ONLINE_TELEGRAM_BOT_TOKEN")),
 		CoreURL:        or("CORE_URL", "http://127.0.0.1:8080"),
 		Listen:         or("TELEGRAM_LISTEN", DefaultListen),
 		APIURL:         or("TELEGRAM_API_URL", "https://api.telegram.org"),
-		MiniAppURL:     or("TELEGRAM_MINIAPP_URL", "https://cord.online/tg"),
+		MiniAppURL:     miniApp,
 		InternalSecret: Secret(secret),
 		DB:             db,
 		Testers:        testers,
@@ -116,7 +189,74 @@ func Load(env func(string) string) (Config, error) {
 		BindOff:        yes(get("TELEGRAM_BIND_OFF")),
 		GuestsOff:      yes(get("TELEGRAM_GUESTS_OFF")),
 		OwnerID:        owner,
+
+		OIDCClientID:     get("TELEGRAM_OIDC_CLIENT_ID"),
+		OIDCClientSecret: Secret(get("TELEGRAM_OIDC_CLIENT_SECRET")),
+		OIDCIssuer:       issuer,
+		WebOrigin:        site,
+		WebLogin:         login,
 	}, nil
+}
+
+// webLogin — ступень входа на сайте: пусто — выключен. Иное слово — ошибка запуска, а не «выключен»: опечатка в
+// `on` иначе молча оставила бы вход закрытым. Само слово в ошибку не идёт — как у прочих переменных.
+func webLogin(value string) (string, error) {
+	switch stage := strings.ToLower(value); stage {
+	case "":
+		return WebLoginOff, nil
+	case WebLoginOff, WebLoginTesters, WebLoginOn:
+		return stage, nil
+	}
+	return "", errors.New("TELEGRAM_WEB_LOGIN: ждали off, testers или on")
+}
+
+// origin — источник адреса, как его пишет браузер в заголовке Origin: `схема://узел[:порт]` строчными, без пути.
+// Не http(s) или без узла — пусто.
+func origin(address *url.URL) string {
+	scheme := strings.ToLower(address.Scheme)
+	if (scheme != "http" && scheme != "https") || address.Hostname() == "" {
+		return ""
+	}
+	return scheme + "://" + strings.ToLower(address.Host)
+}
+
+// webOrigin — названный источник сайта: ровно источник, без имени с паролем, пути (кроме одной косой черты), запроса
+// и якоря. С ним сверяется Origin и из него строится адрес возврата от Telegram — «примерно источник» здесь не годится.
+func webOrigin(value string) (string, error) {
+	invalid := errors.New("TELEGRAM_WEB_ORIGIN: ждали источник сайта — https://узел, без пути и запроса")
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.User != nil || parsed.Opaque != "" || (parsed.Path != "" && parsed.Path != "/") ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(value, "#") {
+		return "", invalid
+	}
+	site := origin(parsed)
+	if site == "" {
+		return "", invalid
+	}
+	return site, nil
+}
+
+// oidcIssuer — адрес издателя без косой черты в конце. Ему служба шлёт секрет клиента и код входа, поэтому адрес —
+// только https; http — лишь у петли (подменный издатель на этой же машине). Имени с паролем, запроса и якоря в
+// адресе нет: от него строятся адреса входа, обмена и ключей.
+func oidcIssuer(value string) (string, error) {
+	invalid := errors.New("TELEGRAM_OIDC_ISSUER: ждали адрес издателя — https://узел, без запроса")
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.User != nil || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || strings.Contains(value, "#") || parsed.Hostname() == "" {
+		return "", invalid
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+	case "http":
+		host := parsed.Hostname()
+		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", invalid
+		}
+	default:
+		return "", invalid
+	}
+	return strings.TrimRight(value, "/"), nil
 }
 
 // database разбирает DATABASE_URL — как служба аналитики (`rust/insight/src/config.rs`). В `.env` адрес записан

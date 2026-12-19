@@ -99,6 +99,49 @@ func TestStartLogNamesTestersCountAndPublic(t *testing.T) {
 	}
 }
 
+func TestStartLogNamesWebLoginWithoutValues(t *testing.T) {
+	// Шаг 6: по строке запуска видно, на какой ступени вход на сайте (`web_login`), дошла ли до службы пара клиента
+	// (`oidc`) и совпал ли Client ID с номером бота (`oidc_client_is_bot`; preflight, Ruling 17) — так пару проверяют,
+	// не открывая `.local/telegram-online.env`. Самих значений в журнале нет. Значения здесь вымышленные.
+	start := func(cfg config.Config) (map[string]any, string) {
+		t.Helper()
+		var journal bytes.Buffer
+		announce(slog.New(slog.NewJSONHandler(&journal, nil)), cfg, "127.0.0.1:18400")
+		var line map[string]any
+		if err := json.Unmarshal(journal.Bytes(), &line); err != nil {
+			t.Fatalf("строка запуска не JSON: %v\n%s", err, journal.String())
+		}
+		return line, journal.String()
+	}
+
+	line, text := start(config.Config{Token: "700100900:SECRET-token", OIDCClientID: "700100900",
+		OIDCClientSecret: "client-SECRET-xyz", OIDCIssuer: "https://oauth.telegram.org",
+		WebOrigin: "https://cord.online", WebLogin: config.WebLoginTesters})
+	if line["web_login"] != "testers" || line["oidc"] != true || line["oidc_client_is_bot"] != true {
+		t.Fatalf("строка запуска %s, ждали web_login=testers, oidc=true, oidc_client_is_bot=true", text)
+	}
+	for _, hidden := range []string{"700100900", "SECRET-token", "client-SECRET-xyz"} {
+		if strings.Contains(text, hidden) {
+			t.Fatalf("в строке запуска %q: %s", hidden, text)
+		}
+	}
+
+	line, text = start(config.Config{Token: "700100900:SECRET-token", OIDCClientID: "cord-client-id",
+		OIDCClientSecret: "client-SECRET-xyz", WebLogin: config.WebLoginOn})
+	if line["web_login"] != "on" || line["oidc"] != true || line["oidc_client_is_bot"] != false {
+		t.Fatalf("строка запуска %s, ждали web_login=on, oidc=true, oidc_client_is_bot=false", text)
+	}
+	if strings.Contains(text, "cord-client-id") || strings.Contains(text, "client-SECRET-xyz") {
+		t.Fatalf("в строке запуска пара клиента: %s", text)
+	}
+
+	// Без пары клиента и без слова о входе: вход выключен, а не «пусто».
+	line, text = start(config.Config{OIDCClientID: "cord-client-id"})
+	if line["web_login"] != "off" || line["oidc"] != false || line["oidc_client_is_bot"] != false {
+		t.Fatalf("строка запуска %s, ждали web_login=off, oidc=false, oidc_client_is_bot=false", text)
+	}
+}
+
 func TestHealthcheckFollowsTheAnswer(t *testing.T) {
 	for status, want := range map[int]int{http.StatusOK: 0, http.StatusServiceUnavailable: 1} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
