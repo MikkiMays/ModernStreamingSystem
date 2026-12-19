@@ -172,4 +172,41 @@ test.describe('home screen with a notch', () => {
       PHONES[0]!.height - NOTCH.bottom,
     );
   });
+
+  /*
+    Во весь экран на iPhone (полного экрана для элементов там нет — встреча ложится на всё окно сама,
+    `core/fullscreen.ts`): сцена — от края до края, без полос фона страницы; плитки, пульт и кнопка под ним — вне
+    строки состояния и жеста «домой».
+  */
+  test('the fullscreen meeting covers the screen edge to edge, its controls clear the notch', async ({
+    context,
+    page,
+  }) => {
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true });
+      Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: () => false });
+    });
+    await notch(context, page);
+    await open(context, page, `/room/${ROOM}`, { meeting: true });
+    await page.getByRole('button', { name: 'Настройки и действия' }).click();
+    await page.getByRole('menuitem', { name: 'Полноэкранный режим' }).click();
+    await expect(page.locator('.meeting-page[data-full="true"]')).toBeVisible();
+    const { width, height } = PHONES[0]!;
+    const stage = await box(page, '.stage-wrap');
+    expect([stage.x, stage.y, stage.width, stage.height], 'сцена во весь экран').toEqual([
+      0,
+      0,
+      width,
+      height,
+    ]);
+    // Кадр — до нижнего края; сверху плитки (и «…» верхней) — ниже строки состояния: там её не нажать.
+    const tile = await box(page, '.person-tile');
+    expect(tile.y, 'плитки ниже выреза').toBeGreaterThanOrEqual(NOTCH.top);
+    for (const selector of ['.call-footer', '.controls-toggle']) {
+      const control = await box(page, selector);
+      expect(control.y + control.height, `${selector} над жестом «домой»`).toBeLessThanOrEqual(
+        height - NOTCH.bottom,
+      );
+    }
+  });
 });
