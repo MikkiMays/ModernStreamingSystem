@@ -522,6 +522,18 @@ class AbuseLimitsTest {
     return "10." + r.nextInt(256) + "." + r.nextInt(256) + "." + (1 + r.nextInt(250));
   }
 
+  /**
+   * Следующая миллисекунда настенных часов. «Самый старый» сокет ядро выбирает по времени открытия
+   * ({@code System.currentTimeMillis()}), и сокеты, открытые в одну миллисекунду, для него
+   * ровесники: кого из них закрыть, решает порядок обхода. В работе вкладки одного человека так
+   * близко не открываются, а цикл теста укладывался в миллисекунду — и раз в несколько десятков
+   * прогонов закрывался не первый сокет.
+   */
+  static void nextMillisecond() {
+    long at = System.currentTimeMillis();
+    while (System.currentTimeMillis() == at) Thread.onSpinWait();
+  }
+
   /** Четвёртый сокет одного участника закрывает самый старый; остальные живут. */
   @Test
   void aFourthSocketOfOneMemberClosesTheOldest() throws Exception {
@@ -531,6 +543,7 @@ class AbuseLimitsTest {
       var session = open(ip());
       auth(session, host);
       sessions.add(session);
+      nextMillisecond();
     }
     verify(sessions.getFirst()).close(CloseStatus.POLICY_VIOLATION);
     for (var session : sessions.subList(1, 4))
