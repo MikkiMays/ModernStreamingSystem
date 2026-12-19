@@ -859,3 +859,34 @@ describe('клиент службы Telegram: привязка (шаг 4б)', ()
     expect(headers(0).Authorization).toBeUndefined();
   });
 });
+
+describe('клиент службы Telegram: гостевые пропуски (шаг 4б, волна 2)', () => {
+  it('issuePass — POST app/passes {}, passes — GET, revokePass — DELETE app/passes/{id}; всё по сессии места', async () => {
+    const issued = {
+      id: 'AbCdEfGhIjKlMnOp',
+      url: 'https://cord.online/g#AbCdEfGhIjKlMnOpQrStUv',
+      expiresAt: '2026-12-14T12:00:00Z',
+    };
+    const list = { passes: [], left: { mine: 9, meeting: 49 } };
+    fetchMock
+      .mockResolvedValueOnce(json(welcome))
+      .mockResolvedValueOnce(json(issued))
+      .mockResolvedValueOnce(json(list))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = new TelegramApi(INIT);
+    await api.open();
+    await expect(api.issuePass()).resolves.toEqual(issued);
+    await expect(api.passes()).resolves.toEqual(list);
+    await api.revokePass('AbCdEfGhIjKlMnOp');
+    expect(urls().slice(1)).toEqual([
+      '/api/v1/telegram/app/passes',
+      '/api/v1/telegram/app/passes',
+      '/api/v1/telegram/app/passes/AbCdEfGhIjKlMnOp',
+    ]);
+    expect([1, 2, 3].map(method)).toEqual(['POST', 'GET', 'DELETE']);
+    for (const index of [1, 2, 3]) expect(headers(index).Authorization).toBe('Session session-token');
+    expect(body(1)).toEqual({});
+    expect(body(2)).toBeUndefined();
+    expect(body(3)).toBeUndefined();
+  });
+});

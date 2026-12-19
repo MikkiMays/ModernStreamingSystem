@@ -14,6 +14,7 @@ import {
   Play,
   Presentation,
   Send,
+  Ticket,
   UserPlus,
   UserX,
   X,
@@ -124,6 +125,9 @@ export function Sidebar({
   // Предел файла — тоже от сервера (`stream.file-max-bytes`); пока ответа нет — прежние 100 МиБ.
   const fileMaxBytes = capabilities?.fileMaxBytes ?? DEFAULT_FILE_MAX_BYTES;
   const self = snapshot.participants.find((p) => p.id === meeting.admission.participantId);
+  // «Пригласить гостя» (шаг 4б, волна 2): лист выдачи пропусков даёт Mini App встрече, открытой местом беседы; гостю —
+  // никогда, даже если контекст его несёт.
+  const guests = meeting.context?.guest ? undefined : meeting.context?.guests;
   const writable = !ended && self && self.status !== 'WAITING';
   const timeline = [
     ...snapshot.messages
@@ -294,6 +298,13 @@ export function Sidebar({
               {t(($) => $.sidebar.invite)}
             </Button>
           )}
+          {/* Встреча беседы в Mini App (шаг 4б, волна 2): постороннего зовут гостевым пропуском — лист «Пригласить
+              гостя» рисует Mini App (`TelegramMeeting.guests`). У гостя его нет: пропуск выдаёт участник беседы. */}
+          {guests && (
+            <Button variant="secondary" full icon={<Ticket />} onClick={() => guests.open()}>
+              {t(($) => $.telegram.guests.invite)}
+            </Button>
+          )}
           <input
             type="search"
             className="people-search"
@@ -318,17 +329,27 @@ export function Sidebar({
                       {p.name}
                       {p.id === self?.id ? t(($) => $.sidebar.you) : ''}
                     </strong>
-                    <small>
-                      {p.status === 'WAITING'
-                        ? t(($) => $.sidebar.waiting)
-                        : p.status === 'JOINING'
-                          ? t(($) => $.sidebar.joining)
-                          : p.status === 'RECOVERING'
-                            ? t(($) => $.sidebar.recovering)
-                            : p.owner
-                              ? t(($) => $.sidebar.owner)
-                              : t(($) => $.sidebar.member)}
-                    </small>
+                    {/* Гость по пропуску (шаг 4б, волна 2): вместо «Участник» — кто его привёл; выдавший удалил
+                        данные — просто «гость». Переход (входит, переподключается) важнее — он и остаётся. */}
+                    {p.via === 'guest' && p.status === 'CONNECTED' ? (
+                      <small className="participant-guest">
+                        {p.invitedBy
+                          ? t(($) => $.meeting.guest.invitedBy, { name: p.invitedBy })
+                          : t(($) => $.meeting.guest.plain)}
+                      </small>
+                    ) : (
+                      <small>
+                        {p.status === 'WAITING'
+                          ? t(($) => $.sidebar.waiting)
+                          : p.status === 'JOINING'
+                            ? t(($) => $.sidebar.joining)
+                            : p.status === 'RECOVERING'
+                              ? t(($) => $.sidebar.recovering)
+                              : p.owner
+                                ? t(($) => $.sidebar.owner)
+                                : t(($) => $.sidebar.member)}
+                      </small>
+                    )}
                   </div>
                   {allowed(snapshot, meeting.admission.participantId, 'participant.remove') && !p.owner ? (
                     <>

@@ -121,6 +121,36 @@ function topicColor(color: number | string | null | undefined): string | null {
   return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : null;
 }
 
+/**
+ * Только что выданный гостевой пропуск (`POST app/passes`, шаг 4б, волна 2): номер (по нему его отзывают), ссылка гостю
+ * `…/g#<пропуск>` и срок первого входа (RFC 3339). Ссылку служба больше не покажет: у неё — только хэш пропуска.
+ */
+export interface TelegramPassIssued {
+  id: string;
+  url: string;
+  expiresAt: string;
+}
+
+/**
+ * Пропуск в списке (`GET app/passes`): ждёт гостя (`waiting`) или забран (`used`) — тогда с именем гостя; `inviter` —
+ * кто выдал (`null` — он удалил данные), `mine` — выдал смотрящий, `expiresAt` — срок первого входа.
+ */
+export interface TelegramPass {
+  id: string;
+  state: 'waiting' | 'used';
+  guest: string | null;
+  inviter: string | null;
+  mine: boolean;
+  expiresAt: string;
+}
+
+/** Пропуски встречи места — участнику свои, админу беседы все — и сколько ещё можно выдать за сутки. */
+export interface TelegramPasses {
+  passes: TelegramPass[];
+  /** Остаток суток: свой (из 10) и всей встречи (из 50). */
+  left: { mine: number; meeting: number };
+}
+
 /** Подготовленная ботом кнопка выбора беседы (`savePreparedKeyboardButton`) и номер запроса. */
 export interface TelegramChatChoice {
   button: string;
@@ -458,6 +488,27 @@ export class TelegramApi {
     return this.withHub((token) =>
       this.call<TelegramChosen>('POST', '/telegram/app/chosen', token, { request }),
     );
+  }
+
+  /**
+   * Выдать гостевой пропуск во встречу места (участник беседы, шаг 4б, волна 2): 10 на участника и 50 на встречу за
+   * сутки — за пределом `TG_RATE_LIMIT`.
+   */
+  issuePass(): Promise<TelegramPassIssued> {
+    return this.withSession('/telegram/app/passes', {});
+  }
+
+  /** Пропуски встречи места: участнику — свои, админу беседы — все; и остаток суток. */
+  passes(): Promise<TelegramPasses> {
+    return this.withSession('/telegram/app/passes', undefined, 'GET');
+  }
+
+  /**
+   * Отозвать пропуск (выдавший или админ беседы): забранный — гость выходит из встречи и по нему не вернётся. Уже
+   * законченный — тоже удача.
+   */
+  revokePass(id: string): Promise<void> {
+    return this.withSession(`/telegram/app/passes/${encodeURIComponent(id)}`, undefined, 'DELETE');
   }
 
   /**

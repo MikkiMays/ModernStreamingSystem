@@ -1,0 +1,114 @@
+/*
+  Билет гостевого пропуска (шаг 4б, «Облик экранов»): две части одного цвета без зазора; на линии отрыва у каждой —
+  четверть круга вырезана маской (`radial-gradient` по углам у шва), вместе — два полукруглых выреза; пунктир отрыва —
+  рамкой корешка. Тень маска бы срезала — билет отделяется от фона цветом слоя (`--ticket-bg`). Цвета — токены темы:
+  в Mini App их ведёт Telegram (`theme.ts`), на странице гостя — тема Cord. Числа — шкалой (R28).
+*/
+.ticket {
+  /* Радиус выреза; кромка — на полпикселя мягче, без лесенки. */
+  --ticket-notch: var(--space-2);
+  --ticket-edge: calc(var(--ticket-notch) + 0.5px);
+  --ticket-bg: var(--surface-2);
+  --ticket-line: color-mix(in srgb, var(--text) 30%, transparent);
+  display: flex;
+  min-width: 0;
+  color: var(--text);
+}
+.ticket__main,
+.ticket__aside {
+  box-sizing: border-box;
+  min-width: 0;
+  background: var(--ticket-bg);
+}
+.ticket__main {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: center;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border-radius: var(--radius-4) 0 0 var(--radius-4);
+  -webkit-mask:
+    radial-gradient(circle at 100% 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 100% 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) bottom /
+      100% 51% no-repeat;
+  mask:
+    radial-gradient(circle at 100% 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 100% 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) bottom /
+      100% 51% no-repeat;
+}
+.ticket__aside {
+  display: grid;
+  flex: none;
+  align-content: center;
+  gap: var(--space-0-5);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-3);
+  border-left: var(--hairline) dashed var(--ticket-line);
+  border-radius: 0 var(--radius-4) var(--radius-4) 0;
+  -webkit-mask:
+    radial-gradient(circle at 0 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 0 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) bottom / 100%
+      51% no-repeat;
+  mask:
+    radial-gradient(circle at 0 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 0 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) bottom / 100%
+      51% no-repeat;
+  /* Движение — только ответом на действие: «Скопировать» и «Поделиться» отрывают корешок. */
+  transition:
+    translate 180ms var(--ease-standard),
+    opacity 180ms var(--ease-standard);
+}
+.ticket[data-torn] .ticket__aside {
+  translate: 6px 0;
+  opacity: 0.5;
+}
+
+/* Корешок снизу: страница гостя — отрыв горизонтальный, вырезы слева и справа. */
+.ticket[data-along='column'] {
+  flex-direction: column;
+}
+.ticket[data-along='column'] .ticket__main {
+  border-radius: var(--radius-4) var(--radius-4) 0 0;
+  -webkit-mask:
+    radial-gradient(circle at 0 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) left / 51%
+      100% no-repeat,
+    radial-gradient(circle at 100% 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) right / 51%
+      100% no-repeat;
+  mask:
+    radial-gradient(circle at 0 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) left / 51%
+      100% no-repeat,
+    radial-gradient(circle at 100% 100%, transparent var(--ticket-notch), #000 var(--ticket-edge)) right / 51%
+      100% no-repeat;
+}
+.ticket[data-along='column'] .ticket__aside {
+  padding: var(--space-4);
+  border-top: var(--hairline) dashed var(--ticket-line);
+  border-left: 0;
+  border-radius: 0 0 var(--radius-4) var(--radius-4);
+  -webkit-mask:
+    radial-gradient(circle at 0 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) left / 51% 100%
+      no-repeat,
+    radial-gradient(circle at 100% 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) right / 51%
+      100% no-repeat;
+  mask:
+    radial-gradient(circle at 0 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) left / 51% 100%
+      no-repeat,
+    radial-gradient(circle at 100% 0, transparent var(--ticket-notch), #000 var(--ticket-edge)) right / 51%
+      100% no-repeat;
+}
+.ticket[data-along='column'][data-torn] .ticket__aside {
+  translate: 0 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticket__aside {
+    transition: none;
+  }
+  .ticket[data-torn] .ticket__aside,
+  .ticket[data-along='column'][data-torn] .ticket__aside {
+    translate: none;
+  }
+}

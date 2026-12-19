@@ -17,6 +17,7 @@ import { BootGate } from '../ui/loader/BootGate';
 import { bootPending, FullscreenLoader } from '../ui/loader';
 import { MaintenancePage, useMaintenance } from '../ui/MaintenancePage';
 import { TelegramApi, type TelegramPlace, type TelegramRole, type TelegramWelcome } from './api';
+import { InviteGuest } from './bind/InviteGuest';
 import { PickChat } from './bind/Pick';
 import { PlaceSheet } from './bind/PlaceSheet';
 import { Redeem } from './bind/Redeem';
@@ -136,6 +137,8 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   const [hubMode, setHubMode] = useState(false);
   // Лист «Встреча беседы» поверх встречи (шаг 4б): его открывает кнопка в шапке (`TelegramMeeting.place`).
   const [sheet, setSheet] = useState(false);
+  // Лист «Пригласить гостя» (шаг 4б, волна 2): из списка людей (`TelegramMeeting.guests`) и из листа «Встреча беседы».
+  const [guests, setGuests] = useState(false);
   /** Место последнего ответа места и роль в беседе — у встречи, в которую входят, для листа «Встреча беседы». */
   const where = useRef<{ place: TelegramPlace; role: TelegramRole } | null>(null);
   const remember = useCallback((welcome: TelegramWelcome): TelegramWelcome => {
@@ -183,13 +186,20 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           {
             mode: 'telegram',
             rejoin: (away) => api.enter(away),
-            // Лист «Встреча беседы» (шаг 4б): кому его показать — решает шапка (админ, создатель встречи).
-            ...(here ? { place: { role: here.role, open: () => setSheet(true) } } : {}),
+            // Лист «Встреча беседы» (шаг 4б): кому его показать — решает шапка (админ, создатель встречи). Гостевой
+            // пропуск выдаёт любой участник беседы (волна 2) — нужна только сессия места.
+            ...(here
+              ? {
+                  place: { role: here.role, open: () => setSheet(true) },
+                  guests: { open: () => setGuests(true) },
+                }
+              : {}),
           },
         );
         shell.haptic('success');
         shell.confirmClosing(true);
         setSheet(false);
+        setGuests(false);
         setStep({ kind: 'room', meeting, here });
       } catch (error) {
         const other = alreadyInMeeting(error);
@@ -392,15 +402,18 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     },
     [shell],
   );
-  // Открыт лист «Встреча беседы» — «Назад» закрывает его; закрылся — снова панель встречи, если она открыта.
+  // Открыт лист «Встреча беседы» или «Пригласить гостя» — «Назад» закрывает его; закрылся — снова панель встречи, если
+  // она открыта.
+  const layered = sheet || guests;
   useEffect(() => {
-    if (!sheet) return;
+    if (!layered) return;
     shell.back(() => {
       shell.haptic('tap');
       setSheet(false);
+      setGuests(false);
     });
     return () => backTarget(panelBack.current);
-  }, [sheet, shell, backTarget]);
+  }, [layered, shell, backTarget]);
 
   const meeting = step.kind === 'room' ? step.meeting : null;
   // Создатель встречи, не админ беседы, видит лист по своему праву — пропуском комнаты (П-Ruling 5).
@@ -416,6 +429,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   const toPlace = (left: Meeting) => {
     panelBack.current = null;
     setSheet(false);
+    setGuests(false);
     shell.confirmClosing(false);
     shell.back(null);
     setStep({ kind: 'opening' });
@@ -433,6 +447,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     remember(await api.openAt(place));
     panelBack.current = null;
     setSheet(false);
+    setGuests(false);
     from.dispose();
     shell.confirmClosing(false);
     shell.back(null);
@@ -593,6 +608,23 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
               now={() => step.meeting.serverNow()}
               onUnbound={() => toPlace(step.meeting)}
               onCreateIn={(place) => createIn(step.meeting, place)}
+              onInvite={() => {
+                setSheet(false);
+                setGuests(true);
+              }}
+            />
+          )}
+          {/* Своя встреча — свой лист: выданная, ещё не забранная ссылка живёт в нём до конца встречи. */}
+          {step.here && (
+            <InviteGuest
+              key={step.meeting.admission.roomId}
+              open={guests}
+              onOpenChange={setGuests}
+              api={api}
+              // Название, каким его видит гость (`passes/look`): тема, иначе беседа.
+              title={step.here.place.topicName ?? step.here.place.chatTitle}
+              role={step.here.role}
+              now={() => step.meeting.serverNow()}
             />
           )}
           {closed && <MaintenancePage state={closed} />}

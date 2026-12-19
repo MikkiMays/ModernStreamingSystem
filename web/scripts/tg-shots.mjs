@@ -57,6 +57,12 @@
 // встреча», лист, второй шаг «Отвязать», «Темы» и выбор беседы с телефона. Все сцены шага 4б — одним прогоном, чтобы
 // report.json покрывал каждую: четвёртым аргументом `step4b` (`web-*`, `bind-*`, `place-sheet*`, `topics*`, `pick-*`
 // и пустая «Главная»).
+// Шаг 4б, волна 2 (задача 11): гостевые пропуски. Mini App — лист «Пригласить гостя» (`invite-guest*`: билет со
+// ссылкой, остаток «из 10», список с «Отозвать», второй шаг отзыва, предел), его кнопка первой в листе «Встреча беседы»
+// (`place-sheet*` — те же сцены), гость в списке людей и на плитке (`people-guest*`). Обычный веб — страница гостя
+// `/g#<пропуск>` (`guest-*`): билет с полем имени, второе устройство («Пропуск уже использован»), пропуск погас,
+// встреча не идёт, ссылка неполная, «вы уже в другой встрече» и сама встреча гостя; служба (`passes/look`,
+// `passes/enter`) и ядро — подменой. Все они входят в `step4b`.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -455,6 +461,78 @@ const ownerSnapshot = { ...snapshot, you: { can: [...snapshot.you.can, 'telegram
 async function openPlaceSheet(page, name = 'Встреча беседы') {
   await page.getByRole('button', { name }).click();
   await page.getByRole('dialog', { name }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(400);
+}
+
+// ---------- Шаг 4б, волна 2: гостевые пропуски ----------
+/** Пропуск гостя — во фрагменте страницы `/g`, выдуманный. */
+const GUEST_PASS = 'GsTpAsSgStPaSsGsTpAsS1';
+const passUrl = `https://cord.online/g#${GUEST_PASS}`;
+/** Срок пропуска: через сутки от «сейчас» прогона — на корешке и в списке день и время. */
+const passUntil = (hours = 24) => new Date(Date.now() + hours * 3600_000).toISOString();
+const passItem = (id, state, extra = {}) => ({
+  id,
+  state,
+  guest: null,
+  inviter: 'Иван Петров',
+  mine: true,
+  expiresAt: passUntil(),
+  ...extra,
+});
+const passList = (mine = 7, extra = []) => ({
+  passes: [
+    passItem('pass-new-0000001', 'waiting', { expiresAt: passUntil() }),
+    passItem('pass-used-000001', 'used', { guest: 'Ольга' }),
+    passItem('pass-wait-000001', 'waiting', { expiresAt: passUntil(5) }),
+    ...extra,
+  ],
+  left: { mine, meeting: 40 },
+});
+/** Встреча беседы с гостями: двое из Telegram, гость с пригласившим, гость без него (тот удалил данные) и длинный. */
+const guestPeople = {
+  ...snapshot,
+  participants: [
+    { id: 'self', name: 'Иван', avatar: media('Ivan0aaaaaaaaaaaaaaaaa'), owner: true, via: 'telegram' },
+    { id: 'anna', name: 'Аня', avatar: media('Anna0aaaaaaaaaaaaaaaaa'), owner: false, via: 'telegram' },
+    { id: 'olga', name: 'Ольга', avatar: '', owner: false, via: 'guest', invitedBy: 'Иван Петров' },
+    { id: 'lev', name: 'Лев', avatar: '', owner: false, via: 'guest' },
+    {
+      id: 'maria',
+      name: 'Мария-Антуанетта Гостевая',
+      avatar: '',
+      owner: false,
+      via: 'guest',
+      invitedBy: 'Константин Константинопольский',
+    },
+  ].map((person) => ({
+    recoveryDeadline: null,
+    screen: false,
+    service: null,
+    status: 'CONNECTED',
+    generation: 0,
+    ...person,
+  })),
+};
+/** Список людей встречи: кнопка «Участники» пульта или пункт меню на телефоне. */
+async function openPeople(page, labels = { people: 'Участники', more: 'Настройки и действия' }) {
+  const button = page.getByRole('button', { name: labels.people, exact: true });
+  if (await button.isVisible()) await button.click();
+  else {
+    await page.getByRole('button', { name: labels.more }).click();
+    await page.getByRole('menuitem', { name: labels.people }).click();
+  }
+  await page.locator('.participant-list').waitFor({ timeout: 15000 });
+}
+/** Лист «Пригласить гостя» — кнопкой в списке людей; дождаться билета (или строки предела). */
+async function openInvite(
+  page,
+  labels = { people: 'Участники', more: 'Настройки и действия' },
+  invite = 'Пригласить гостя',
+) {
+  await openPeople(page, labels);
+  await page.locator('.people-panel').getByRole('button', { name: invite }).click();
+  await page.getByRole('dialog', { name: invite }).waitFor({ timeout: 15000 });
+  await page.locator('.tg-invite .ticket, .tg-invite__limit').first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(400);
 }
 
@@ -925,6 +1003,88 @@ const SCENES = {
   },
 };
 
+Object.assign(SCENES, {
+  // Лист «Пригласить гостя» участнику беседы: билет с только что выданной ссылкой (корешок — до какого времени войти),
+  // «Скопировать ссылку», «одна ссылка — один гость», остаток «из 10», свои пропуски с «Отозвать».
+  'invite-guest': {
+    session: () => ({ json: welcome({ place: pictured, meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    passes: () => ({ json: passList(6) }),
+    pass: () => ({ json: { id: 'pass-new-0000001', url: passUrl, expiresAt: passUntil() } }),
+    wait: '.meeting-header',
+    widths: [390, 320],
+    themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
+    act: (page) => openInvite(page),
+  },
+  // «Скопировать ссылку» — корешок «оторван», «Ссылка скопирована».
+  'invite-guest-copied': {
+    permissions: ['clipboard-read', 'clipboard-write'],
+    session: () => ({ json: welcome({ place: pictured, meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    passes: () => ({ json: passList(6) }),
+    pass: () => ({ json: { id: 'pass-new-0000001', url: passUrl, expiresAt: passUntil() } }),
+    wait: '.meeting-header',
+    act: async (page) => {
+      await openInvite(page);
+      await page.getByRole('dialog').getByRole('button', { name: 'Скопировать ссылку' }).click();
+      await page.locator('.ticket[data-torn]').waitFor({ timeout: 15000 });
+      await page.waitForTimeout(400);
+    },
+  },
+  // Админ беседы: все пропуски встречи, у чужих — кто приглашает; второй шаг «Отозвать» с именем гостя.
+  'invite-guest-revoke': {
+    session: () => ({
+      json: welcome({ role: 'admin', place: pictured, meeting: { roomId: ROOM, title: 'Север' } }),
+    }),
+    enter: () => ({ json: admission }),
+    passes: () => ({
+      json: passList(6, [
+        passItem('pass-anna-000001', 'used', { guest: 'Лев', mine: false, inviter: 'Аня' }),
+      ]),
+    }),
+    pass: () => ({ json: { id: 'pass-new-0000001', url: passUrl, expiresAt: passUntil() } }),
+    wait: '.meeting-header',
+    widths: [390, 320],
+    act: async (page) => {
+      await openInvite(page);
+      await page.getByRole('dialog').getByRole('button', { name: 'Отозвать пропуск: Ольга' }).click();
+      await page.getByRole('dialog').getByRole('heading', { level: 3 }).waitFor({ timeout: 15000 });
+    },
+  },
+  // Суточный предел: билета нет, «осталось 0 из 10» и строка предела; список остаётся.
+  'invite-guest-limit': {
+    session: () => ({ json: welcome({ place: pictured, meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: admission }),
+    passes: () => ({ json: passList(0) }),
+    wait: '.meeting-header',
+    act: (page) => openInvite(page),
+  },
+  // Гости во встрече беседы: список людей — кружок «Гость» на лице и «гость · приглашает …» вместо «Участник».
+  'people-guest': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: { ...admission, snapshot: guestPeople } }),
+    snapshot: guestPeople,
+    wait: '.meeting-header',
+    widths: [390, 320, 1440],
+    themes: { night: NIGHT, day: DAY, 'ios-day': IOS_DAY },
+    act: async (page) => {
+      await openPeople(page);
+      await page
+        .locator(".participant-list .person-via[data-via='guest']")
+        .first()
+        .waitFor({ timeout: 15000 });
+    },
+  },
+  // Плитки: билет после имени гостя, рядом со знаком Telegram у людей беседы.
+  'people-guest-tiles': {
+    session: () => ({ json: welcome({ meeting: { roomId: ROOM, title: 'Север' } }) }),
+    enter: () => ({ json: { ...admission, snapshot: guestPeople } }),
+    snapshot: guestPeople,
+    wait: '.person-tile',
+    widths: [390, 320, 1440],
+  },
+});
+
 // Итоговая проверка волны 4б-1: привязка в Mini App по-немецки — ночь, 390. Подписи, по которым сцены нажимают, — из
 // каталога `de`.
 const DE = {
@@ -975,6 +1135,14 @@ Object.assign(SCENES, {
     await page.locator('.tg-topics__list').waitFor({ timeout: 15000 });
   }),
   'pick-chat-de': german('pick-chat'),
+  // Волна 2: лист «Пригласить гостя» и гости в списке людей по-немецки.
+  'invite-guest-de': german('invite-guest', (page) =>
+    openInvite(page, { people: 'Teilnehmer', more: 'Einstellungen und Aktionen' }, 'Gast einladen'),
+  ),
+  'people-guest-de': german('people-guest', async (page) => {
+    await openPeople(page, { people: 'Teilnehmer', more: 'Einstellungen und Aktionen' });
+    await page.locator(".participant-list .person-via[data-via='guest']").first().waitFor({ timeout: 15000 });
+  }),
 });
 
 const report = [];
@@ -992,6 +1160,8 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
     deviceScaleFactor: 2,
     locale: 'ru-RU',
     colorScheme: scheme,
+    // Волна 2: «Скопировать ссылку» — буфер обмена страница получает только с разрешением.
+    ...(scene.permissions ? { permissions: scene.permissions } : {}),
   });
   const page = await context.newPage();
   if (scene.telegram === undefined) await page.addInitScript(bridge);
@@ -1023,6 +1193,13 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   await page.route('**/api/v1/telegram/catalog', (route) =>
     answer(route, scene.catalog ?? (() => ({ json: { username: 'cord_online_bot', ready: true } }))),
   );
+  // Волна 2: пропуски гостей — список (GET) и выдача (POST); отзыв — 204.
+  if (scene.passes)
+    await page.route(/\/api\/v1\/telegram\/app\/passes(\/[^/]+)?$/, (route) => {
+      const method = route.request().method();
+      if (method === 'DELETE') return route.fulfill({ status: 204, body: '' });
+      return answer(route, method === 'GET' ? scene.passes : scene.pass);
+    });
   if (scene.linkStatus)
     await page.route(/\/api\/v1\/telegram\/rooms\/[^/]+$/, (route) => answer(route, scene.linkStatus));
   if (scene.hub) await page.route('**/api/v1/telegram/app/hub', (route) => answer(route, scene.hub));
@@ -1406,8 +1583,206 @@ async function webShot(browser, name, scene, scheme, width) {
   await context.close();
 }
 
+// ---------- Шаг 4б, волна 2: страница гостя `/g#<пропуск>` в обычном вебе ----------
+
+/** Билет: пригласивший с длинным именем и тема с длинным названием — на 320 px строки переносятся, а не режутся. */
+const guestTicket = (extra = {}) => ({
+  inviter: 'Иван Петров',
+  title: 'DOTA: вечерний состав и разбор матчей',
+  claimed: false,
+  ...extra,
+});
+/** Встреча гостя: он — Ольга, гость Ивана; в шапке ни кода, ни приглашения, ни «Встречи беседы». */
+const guestMeeting = {
+  ...guestPeople,
+  title: 'DOTA: вечерний состав и разбор матчей',
+  you: { can: ['integrations.use', 'music.view', 'board.open'] },
+};
+const guestAdmission = { ...admission, participantId: 'olga', snapshot: guestMeeting };
+/** Подписи страницы гостя, по которым сцены нажимают: по-русски и по-немецки. */
+const GUEST_RU = {
+  name: 'Ваше имя',
+  enter: 'Войти гостем',
+  people: 'Участники',
+  more: 'Настройки и действия',
+};
+const GUEST_DE = {
+  name: 'Dein Name',
+  enter: 'Als Gast beitreten',
+  people: 'Teilnehmer',
+  more: 'Einstellungen und Aktionen',
+};
+/** Ввести имя и нажать «Войти гостем»; `wait` — чего ждать после. */
+const enterAsGuest =
+  (wait, labels = GUEST_RU) =>
+  async (page) => {
+    await page.getByRole('textbox', { name: labels.name }).fill('Ольга');
+    await page.getByRole('button', { name: labels.enter }).click();
+    await page.locator(wait).first().waitFor({ timeout: 15000 });
+  };
+const GUEST_SCENES = {
+  // Билет: «Иван Петров приглашает вас во встречу «…»», за линией отрыва — имя и «Войти гостем»; под билетом — что
+  // пропуск личный.
+  'guest-page': {
+    look: () => ({ json: guestTicket() }),
+    act: (page) => page.getByRole('textbox', { name: GUEST_RU.name }).fill('Ольга'),
+    wait: '.guest-page .ticket',
+    widths: [390, 320, 1440],
+  },
+  // Пригласивший удалил данные — «Вас приглашают во встречу «…»».
+  'guest-page-anonymous': {
+    look: () => ({ json: guestTicket({ inviter: null, title: 'Север' }) }),
+    wait: '.guest-page .ticket',
+    widths: [390],
+  },
+  // Второе устройство с той же ссылкой: «Пропуск уже использован» — без названия встречи и имени пригласившего.
+  'guest-used': {
+    look: () => refusal(410, 'TG_PASS_USED', 'Пропуск уже использован'),
+    wait: '.guest-page__card',
+    widths: [390, 320],
+  },
+  // Пропуск погас (отозван, встреча закрылась, сутки без входа).
+  'guest-ended': {
+    look: () => refusal(410, 'TG_PASS_EXPIRED', 'Пропуск больше не действует'),
+    wait: '.guest-page__card',
+    widths: [390, 320],
+  },
+  // Встреча не идёт: «Проверить снова».
+  'guest-idle': {
+    look: () => ({ json: guestTicket() }),
+    enter: () =>
+      refusal(
+        409,
+        'TG_MEETING_IDLE',
+        'Встреча сейчас не идёт. Попросите пригласившего войти и откройте ссылку снова',
+      ),
+    act: enterAsGuest('.guest-page__card'),
+    wait: '.guest-page__card',
+    widths: [390, 320],
+  },
+  // Ссылка без пропуска — «Ссылка неполная», запросов к службе нет.
+  'guest-incomplete': { hash: '', wait: '.guest-page__card', widths: [390] },
+  // Уже в другой встрече — «Выйти оттуда и войти сюда».
+  'guest-elsewhere': {
+    look: () => ({ json: guestTicket() }),
+    enter: () =>
+      refusal(409, 'ALREADY_IN_MEETING', 'Вы уже во встрече «Планёрка»', {
+        roomId: OTHER,
+        title: 'Планёрка',
+      }),
+    act: enterAsGuest('.guest-page__card'),
+    wait: '.guest-page__card',
+    widths: [390],
+  },
+  // Гость во встрече: в шапке ни кода, ни приглашения, ни «Встречи беседы»; в списке людей нет «Пригласить гостя», у
+  // него самого — «гость · приглашает Иван Петров».
+  'guest-meeting': {
+    look: () => ({ json: guestTicket() }),
+    enter: () => ({ json: guestAdmission }),
+    act: async (page) => {
+      await enterAsGuest('.meeting-header')(page);
+      await openPeople(page, GUEST_RU);
+    },
+    wait: '.participant-list',
+    widths: [390, 1440],
+  },
+};
+// Страница гостя по-немецки (браузер `de-DE`) — ночь, 390: самые длинные подписи.
+const guestGerman = (scene, act) => ({
+  ...GUEST_SCENES[scene],
+  locale: 'de-DE',
+  widths: [390],
+  schemes: ['dark'],
+  ...(act ? { act } : {}),
+});
+Object.assign(GUEST_SCENES, {
+  'guest-page-de': guestGerman('guest-page', (page) =>
+    page.getByRole('textbox', { name: GUEST_DE.name }).fill('Ольга'),
+  ),
+  'guest-used-de': guestGerman('guest-used'),
+  'guest-idle-de': guestGerman('guest-idle', enterAsGuest('.guest-page__card', GUEST_DE)),
+});
+
+/** Страница гостя: обычный веб без сессии и профиля; служба (`passes/*`) и ядро — подменой. */
+async function guestShot(browser, name, scene, scheme, width) {
+  const phone = width < 768;
+  const context = await browser.newContext({
+    viewport: { width, height: phone ? 844 : 1000 },
+    deviceScaleFactor: 2,
+    isMobile: phone,
+    hasTouch: phone,
+    locale: scene.locale ?? 'ru-RU',
+    colorScheme: scheme,
+  });
+  const page = await context.newPage();
+  await page.addInitScript((theme) => localStorage.setItem('cord:theme', theme), scheme);
+  const answer = async (route, make) => {
+    const { status = 200, json } = make();
+    await route.fulfill({ status, json, headers: { 'Content-Type': 'application/json' } });
+  };
+  const service = [];
+  await page.route('**/api/v1/capabilities', (route) => route.fulfill({ json: {} }));
+  await page.route(/\/api\/v1\/(t|client-errors)$/, (route) => route.fulfill({ status: 204 }));
+  await page.route(/\/api\/v1\/telegram\/passes\/(look|enter)$/, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    service.push(path.replace(/^\/api\/v1\/telegram\//, ''));
+    // Пропуск — только телом: в адресе его быть не должно.
+    if (route.request().url().includes(GUEST_PASS)) service.push('ПРОПУСК В АДРЕСЕ');
+    return answer(route, path.endsWith('/look') ? scene.look : scene.enter);
+  });
+  await page.route(/\/api\/v1\/services\/catalog$/, (route) =>
+    route.fulfill({ json: { services: [], sources: ['upload', 'youtube'], maxFileBytes: 1 } }),
+  );
+  await page.route(/\/api\/v1\/services\/rooms\/[^/]+\/music/, (route) =>
+    route.fulfill({
+      json: {
+        roomId: ROOM,
+        enabled: false,
+        paused: false,
+        position: 0,
+        revision: 1,
+        status: 'disabled',
+        error: null,
+        participantId: null,
+        repeat: false,
+        queue: [],
+      },
+    }),
+  );
+  await page.route(/\/api\/v1\/rooms\/[^/]+$/, (route) =>
+    route.fulfill({ json: { ...guestMeeting, serverTime: Date.now() } }),
+  );
+  await page.route(/\/api\/v1\/rooms\/[^/]+\/commands$/, (route) => route.fulfill({ json: { sequence: 3 } }));
+  await page.route(/\/api\/v1\/rooms\/[^/]+\/media\/token$/, () => {});
+  await page.routeWebSocket(/\/api\/v1\/events/, () => {});
+  await page.route(/\/api\/v1\/telegram\/media\/[^/]+$/, (route) => {
+    const key = new URL(route.request().url()).pathname.split('/').pop();
+    return PHOTOS[key]
+      ? route.fulfill({ body: PHOTOS[key], headers: { 'Content-Type': 'image/svg+xml' } })
+      : route.fulfill({ status: 404, body: '' });
+  });
+  await page.goto(`${base}/g${scene.hash ?? `#${GUEST_PASS}`}`);
+  await page.locator('#cord-boot').waitFor({ state: 'detached', timeout: 15000 });
+  await page.locator('.guest-page, .meeting-header').first().waitFor({ timeout: 15000 });
+  if (scene.act) await scene.act(page);
+  await page.locator(scene.wait).first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(600);
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
+  await page.screenshot({ path: `${out}/${name}.png` });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  // Без фрагмента служба не спрашивается вовсе.
+  const leaked = (scene.hash === '' && service.length > 0) || service.includes('ПРОПУСК В АДРЕСЕ');
+  report.push({ name, overflow, ...(leaked ? { service } : {}) });
+  console.log(`${name}: переполнение ${overflow}px, служба: ${service.join(', ') || 'нет'}`);
+  await context.close();
+}
+
 /** Сцены шага 4б — четвёртый аргумент `step4b`. */
-const step4b = (scene) => /^(web-|bind-|place-sheet|topics|pick-)/.test(scene) || scene === 'hub-home-empty';
+const step4b = (scene) =>
+  /^(web-|bind-|place-sheet|topics|pick-|guest-|invite-guest|people-guest)/.test(scene) ||
+  scene === 'hub-home-empty';
 const skip = (scene) => only !== null && !only.includes(scene) && !(only.includes('step4b') && step4b(scene));
 
 const browser = await chromium.launch();
@@ -1416,6 +1791,18 @@ for (const [scene, setup] of Object.entries(WEB_SCENES)) {
   for (const width of setup.widths ?? [390, 1440])
     for (const scheme of setup.schemes ?? ['dark', 'light'])
       await webShot(
+        browser,
+        `${scene}-${scheme === 'dark' ? 'night' : 'day'}-${width}`,
+        setup,
+        scheme,
+        width,
+      );
+}
+for (const [scene, setup] of Object.entries(GUEST_SCENES)) {
+  if (skip(scene)) continue;
+  for (const width of setup.widths ?? [390, 320])
+    for (const scheme of setup.schemes ?? ['dark', 'light'])
+      await guestShot(
         browser,
         `${scene}-${scheme === 'dark' ? 'night' : 'day'}-${width}`,
         setup,

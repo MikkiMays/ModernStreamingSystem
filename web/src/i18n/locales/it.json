@@ -685,7 +685,12 @@
     "nodeFallback": "{{asked}} è occupato: la riunione è stata creata su {{got}}",
     "nodeMoved": "La riunione ora è su {{node}}",
     "via": {
-      "telegram": "Da Telegram"
+      "telegram": "Da Telegram",
+      "guest": "Ospite"
+    },
+    "guest": {
+      "invitedBy": "ospite · invito di {{name}}",
+      "plain": "ospite"
     }
   },
   "chess": {
@@ -3419,7 +3424,7 @@
     },
     "connect": {
       "consentTitle": "La riunione diventerà la riunione della chat",
-      "consentBody": "Il codice non farà più entrare estranei; i membri della chat entreranno da soli.",
+      "consentBody": "Il codice non farà più entrare estranei; i membri della chat entreranno da soli, gli ospiti riceveranno un pass.",
       "renamed": "La riunione prenderà il nome della chat.",
       "get": "Ottieni il codice",
       "qr": "Codice QR di collegamento",
@@ -3452,7 +3457,7 @@
       "unbind": "Scollega",
       "unbindChat": "Scollegare la riunione dalla chat «{{name}}»?",
       "unbindTopic": "Scollegare la riunione dall'argomento «{{name}}»?",
-      "unbindText": "I membri della chat non entreranno più da Telegram. La riunione resta in Cord.",
+      "unbindText": "I membri della chat non entreranno più da Telegram. La riunione resta in Cord; i pass degli ospiti scadranno.",
       "retry": "Riprova",
       "loading": "Caricamento…"
     },
@@ -3512,7 +3517,76 @@
       "replaceText": "Questa riunione resta in Cord, ma i membri della chat non entreranno più da Telegram. Poi crea una nuova riunione o collegane un’altra.",
       "createdBy": "Creata da {{name}}, {{date}}",
       "createdAt": "Creata il {{date}}"
+    },
+    "guests": {
+      "invite": "Invita un ospite",
+      "passTo": "Pass per la riunione",
+      "quoted": "«{{title}}»",
+      "until": "entra entro",
+      "share": "Condividi",
+      "copy": "Copia il link",
+      "copied": "Link copiato",
+      "copyFailed": "Impossibile copiare il link",
+      "single": "Un link, un ospite: chi entra per primo prende il pass.",
+      "more": "Un altro pass",
+      "mine": "I miei pass",
+      "all": "Pass della riunione",
+      "left": "disponibili: {{left}} su {{total}}",
+      "limit": "Per ora i pass sono finiti: ne arriveranno di nuovi più tardi.",
+      "used": "{{name}}, nella riunione",
+      "waiting": "in attesa di un ospite, entro {{time}}",
+      "from": "invito di {{name}}",
+      "revoke": "Revoca",
+      "revokeUsed": "Revoca pass: {{name}}",
+      "revokeWaiting": "Revoca il pass non usato (entro {{time}})",
+      "askUsed": "Revocare il pass: {{name}}?",
+      "askUsedText": "{{name}} uscirà dalla riunione e non potrà più entrare con questo link.",
+      "askWaiting": "Revocare il pass non usato?",
+      "askWaitingText": "Il link non aprirà più la riunione.",
+      "revoked": "Pass revocato"
     }
+  },
+  "guest": {
+    "title": "{{inviter}} ti invita alla riunione «{{title}}»",
+    "anonymous": "Ti invitano alla riunione «{{title}}»",
+    "name": "Il tuo nome",
+    "enter": "Entra come ospite",
+    "personal": "Il pass è personale: dopo l'ingresso il link funziona solo su questo dispositivo.",
+    "loading": "Apertura del pass",
+    "incomplete": {
+      "title": "Link incompleto",
+      "body": "Copia il link completo dall'invito e aprilo di nuovo."
+    },
+    "refused": {
+      "TG_PASS_UNKNOWN": {
+        "title": "Questo pass non esiste",
+        "body": "Controlla di aver aperto il link completo o chiedine uno nuovo a chi ti ha invitato."
+      },
+      "TG_PASS_USED": {
+        "title": "Il pass è già stato usato",
+        "body": "Il pass è personale ed è già stato usato su un altro dispositivo. Chiedine uno nuovo a chi ti ha invitato."
+      },
+      "TG_PASS_EXPIRED": {
+        "title": "Il pass non è più valido",
+        "body": "È stato revocato, la riunione è finita o è passato un giorno senza ingressi. Chiedine uno nuovo a chi ti ha invitato."
+      },
+      "TG_MEETING_IDLE": {
+        "title": "La riunione non è in corso",
+        "body": "Chiedi a chi ti ha invitato di partecipare e apri di nuovo il link."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Troppi tentativi",
+        "body": "Aspetta un momento e riprova."
+      },
+      "TG_OFF": {
+        "title": "Cord su Telegram non risponde",
+        "body": "Riprova tra un minuto; se non funziona, torna più tardi."
+      },
+      "failed": "Impossibile entrare nella riunione"
+    },
+    "again": "Controlla di nuovo",
+    "retry": "Riprova",
+    "back": "Indietro"
   },
   "maintenance": {
     "title": "Manutenzione in corso",

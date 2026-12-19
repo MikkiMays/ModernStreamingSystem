@@ -310,3 +310,16 @@ it('«Встреча беседы»: обычный веб (контекста �
   show(fakeMeeting({ titleLocked: true, you: { can: ['telegram.link'] } }));
   expect(screen.queryByRole('button', { name: 'Встреча беседы' })).toBeNull();
 });
+
+/*
+  Шаг 4б, волна 2: гость по пропуску входит со страницы `/g` встречей беседы (`{mode: 'telegram', guest: true}`) —
+  листа «Встреча беседы» у него нет, даже если контекст по ошибке несёт место, а право — `telegram.link`.
+*/
+it('«Встреча беседы»: гостю — нет', () => {
+  const meeting = Object.assign(fakeMeeting({ titleLocked: true, you: { can: ['telegram.link'] } }), {
+    telegram: true,
+    context: { mode: 'telegram', guest: true, rejoin: vi.fn(), place: { role: 'admin', open: vi.fn() } },
+  }) as unknown as Meeting;
+  show(meeting);
+  expect(screen.queryByRole('button', { name: 'Встреча беседы' })).toBeNull();
+});

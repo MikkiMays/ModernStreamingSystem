@@ -685,7 +685,12 @@
     "nodeFallback": "{{asked}} est saturé — la réunion a été créée sur {{got}}",
     "nodeMoved": "La réunion est maintenant sur {{node}}",
     "via": {
-      "telegram": "Depuis Telegram"
+      "telegram": "Depuis Telegram",
+      "guest": "Invité"
+    },
+    "guest": {
+      "invitedBy": "invité · invitation de {{name}}",
+      "plain": "invité"
     }
   },
   "chess": {
@@ -3419,7 +3424,7 @@
     },
     "connect": {
       "consentTitle": "La réunion deviendra celle de la discussion",
-      "consentBody": "Le code ne laissera plus entrer d'inconnus ; les membres de la discussion entreront d'eux-mêmes.",
+      "consentBody": "Le code ne laissera plus entrer d'inconnus ; les membres de la discussion entreront d'eux-mêmes, les invités recevront un pass.",
       "renamed": "La réunion prendra le nom de la discussion.",
       "get": "Obtenir le code",
       "qr": "QR code de liaison",
@@ -3452,7 +3457,7 @@
       "unbind": "Dissocier",
       "unbindChat": "Dissocier la réunion de la discussion « {{name}} » ?",
       "unbindTopic": "Dissocier la réunion du sujet « {{name}} » ?",
-      "unbindText": "Les membres de la discussion ne pourront plus entrer depuis Telegram. La réunion reste dans Cord.",
+      "unbindText": "Les membres de la discussion ne pourront plus entrer depuis Telegram. La réunion reste dans Cord ; les pass des invités expireront.",
       "retry": "Réessayer",
       "loading": "Chargement…"
     },
@@ -3512,7 +3517,76 @@
       "replaceText": "Cette réunion reste dans Cord, mais les membres de la discussion ne pourront plus la rejoindre depuis Telegram. Ensuite, créez-en une nouvelle ou liez-en une autre.",
       "createdBy": "Créée par {{name}}, le {{date}}",
       "createdAt": "Créée le {{date}}"
+    },
+    "guests": {
+      "invite": "Ajouter un invité",
+      "passTo": "Pass pour la réunion",
+      "quoted": "« {{title}} »",
+      "until": "entrée avant",
+      "share": "Partager",
+      "copy": "Copier le lien",
+      "copied": "Lien copié",
+      "copyFailed": "Impossible de copier le lien",
+      "single": "Un lien, un invité : la première personne qui entre prend le pass.",
+      "more": "Un autre pass",
+      "mine": "Mes pass",
+      "all": "Pass de la réunion",
+      "left": "il en reste {{left}} sur {{total}}",
+      "limit": "Plus de pass pour l'instant : de nouveaux arriveront plus tard.",
+      "used": "{{name}}, dans la réunion",
+      "waiting": "en attente d'un invité, jusqu'à {{time}}",
+      "from": "invitation de {{name}}",
+      "revoke": "Révoquer",
+      "revokeUsed": "Révoquer le pass : {{name}}",
+      "revokeWaiting": "Révoquer le pass inutilisé (jusqu'à {{time}})",
+      "askUsed": "Révoquer le pass : {{name}} ?",
+      "askUsedText": "{{name}} quittera la réunion et ne pourra plus entrer avec ce lien.",
+      "askWaiting": "Révoquer le pass inutilisé ?",
+      "askWaitingText": "Le lien n'ouvrira plus la réunion.",
+      "revoked": "Pass révoqué"
     }
+  },
+  "guest": {
+    "title": "{{inviter}} vous invite à la réunion « {{title}} »",
+    "anonymous": "Invitation à la réunion « {{title}} »",
+    "name": "Votre nom",
+    "enter": "Rejoindre en tant qu'invité",
+    "personal": "Le pass est personnel : après votre entrée, le lien ne fonctionne que sur cet appareil.",
+    "loading": "Ouverture du pass",
+    "incomplete": {
+      "title": "Lien incomplet",
+      "body": "Copiez le lien complet de l'invitation et ouvrez-le à nouveau."
+    },
+    "refused": {
+      "TG_PASS_UNKNOWN": {
+        "title": "Ce pass est introuvable",
+        "body": "Vérifiez que le lien a été ouvert en entier ou demandez-en un nouveau à la personne qui vous a invité."
+      },
+      "TG_PASS_USED": {
+        "title": "Ce pass a déjà été utilisé",
+        "body": "Le pass est personnel et a déjà servi sur un autre appareil. Demandez-en un nouveau à la personne qui vous a invité."
+      },
+      "TG_PASS_EXPIRED": {
+        "title": "Le pass n'est plus valable",
+        "body": "Il a été révoqué, la réunion est terminée ou une journée s'est écoulée sans entrée. Demandez-en un nouveau à la personne qui vous a invité."
+      },
+      "TG_MEETING_IDLE": {
+        "title": "La réunion n'est pas en cours",
+        "body": "Demandez à la personne qui vous a invité de la rejoindre, puis rouvrez le lien."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Trop de tentatives",
+        "body": "Patientez un instant et réessayez."
+      },
+      "TG_OFF": {
+        "title": "Cord dans Telegram ne répond pas",
+        "body": "Réessayez dans une minute — sinon, revenez plus tard."
+      },
+      "failed": "Impossible de rejoindre la réunion"
+    },
+    "again": "Vérifier à nouveau",
+    "retry": "Réessayer",
+    "back": "Retour"
   },
   "maintenance": {
     "title": "Maintenance en cours",

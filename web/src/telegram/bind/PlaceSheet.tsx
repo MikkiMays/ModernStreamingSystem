@@ -9,6 +9,7 @@ import {
   PinOff,
   Replace,
   RotateCw,
+  Ticket,
   TriangleAlert,
   Unlink,
 } from 'lucide-react';
@@ -48,6 +49,9 @@ const alreadyUnbound = (error: unknown) => error instanceof ApiError && error.co
  * Отвязали (или сменили встречу) — `onUnbound`: Mini App выводит из встречи на экран места. «Темы» — второй страницей
  * листа: «Создать встречу» у темы без встречи и «Новая тема со встречей» (`onCreateIn` — место, где её создать).
  * «Больше не входить организатором из Telegram» здесь не предлагается вовсе (Ruling 7).
+ *
+ * Шаг 4б, волна 2: первой кнопкой — «Пригласить гостя» (`onInvite`): лист закрывается, Mini App открывает лист выдачи
+ * пропусков. Пропуск выдаёт любой участник беседы — и админ, и создатель встречи.
  */
 export function PlaceSheet({
   open,
@@ -59,6 +63,7 @@ export function PlaceSheet({
   now,
   onUnbound,
   onCreateIn,
+  onInvite,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -70,6 +75,8 @@ export function PlaceSheet({
   now: () => number;
   onUnbound: () => void;
   onCreateIn: (place: string) => Promise<void>;
+  /** «Пригласить гостя»; нет — кнопки нет. */
+  onInvite?: () => void;
 }) {
   const { t } = useTranslation();
   const ask = useId();
@@ -252,6 +259,11 @@ export function PlaceSheet({
           </p>
         )}
         <div className="tg-sheet__actions">
+          {onInvite && (
+            <Button full size="lg" icon={<Ticket />} onClick={onInvite}>
+              {t(($) => $.telegram.guests.invite)}
+            </Button>
+          )}
           {admin?.forum && (
             <Button full size="lg" icon={<Hash />} onClick={() => setPage('topics')}>
               {t(($) => $.telegram.sheet.topics)}

@@ -50,7 +50,9 @@ type Route =
   | 'topics'
   | 'topic'
   | 'choose'
-  | 'chosen';
+  | 'chosen'
+  | 'pass'
+  | 'passes';
 /** Адрес — или «метод адрес», когда у одного адреса разные ручки (лист, отвязка и создание — одна дверь места). */
 const ROUTES: Record<string, Route> = {
   '/api/v1/telegram/app/session': 'session',
@@ -68,6 +70,8 @@ const ROUTES: Record<string, Route> = {
   '/api/v1/telegram/app/chosen': 'chosen',
   '/api/v1/telegram/app/hub': 'hub',
   '/api/v1/telegram/app/me': 'me',
+  'POST /api/v1/telegram/app/passes': 'pass',
+  'GET /api/v1/telegram/app/passes': 'passes',
 };
 const answers: Record<Route, (() => Response)[]> = {
   session: [],
@@ -84,6 +88,8 @@ const answers: Record<Route, (() => Response)[]> = {
   topic: [],
   choose: [],
   chosen: [],
+  pass: [],
+  passes: [],
 };
 /** Запросы к службе — по порядку; `everything` — все запросы страницы (и возможности сервера — их спрашивают работы). */
 const asked: { route: Route; method: string; url: string; headers: Record<string, string>; body: unknown }[] =
@@ -115,6 +121,7 @@ const fake = vi.hoisted(() => ({
       mode: string;
       rejoin: (leave?: string) => Promise<unknown>;
       place?: { role: string; open: () => void };
+      guests?: { open: () => void };
     } | null;
     disposed: boolean;
     left: number;
@@ -1472,5 +1479,56 @@ describe('Mini App вне Telegram', () => {
     expect(screen.getByRole('heading', { name: 'Откройте Cord из Telegram' })).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  Шаг 4б, волна 2: «Пригласить гостя». Встреча, открытая местом беседы, несёт лист выдачи пропусков любому участнику
+  беседы (`TelegramMeeting.guests`; кнопка — в списке людей) и первой кнопкой листа «Встреча беседы». Открыли — список,
+  сразу выдача и билет со ссылкой; «Назад» Telegram закрывает лист.
+*/
+describe('Mini App: «Пригласить гостя» (шаг 4б, волна 2)', () => {
+  const issued = {
+    id: 'AbCdEfGhIjKlMnOp',
+    url: 'https://cord.online/g#AbCdEfGhIjKlMnOpQrStUv',
+    expiresAt: '2026-12-14T12:00:00Z',
+  };
+  const passes = (mine: number) => ({ passes: [], left: { mine, meeting: 40 } });
+
+  it('участнику беседы: лист из списка людей — выдача по сессии места, билет со ссылкой; «Назад» закрывает', async () => {
+    const tg = shell();
+    reply('session', () => json(session()));
+    reply('enter', () => json(admission()));
+    reply(
+      'passes',
+      () => json(passes(10)),
+      () => json(passes(9)),
+    );
+    reply('pass', () => json(issued));
+    render(<TelegramApp shell={tg} />);
+    await screen.findByText(`встреча ${ROOM}`);
+    const guests = fake.meetings[0]!.context!.guests!;
+    act(() => guests.open());
+    const sheet = await screen.findByRole('dialog', { name: 'Пригласить гостя' });
+    expect(await within(sheet).findByText(issued.url)).toBeVisible();
+    expect(within(sheet).getByText('осталось 9 из 10')).toBeVisible();
+    // Название на билете — как его увидит гость: тема.
+    expect(sheet.querySelector('.ticket')).toHaveTextContent('«Север»');
+    expect(routes()).toEqual(['session', 'enter', 'passes', 'pass', 'passes']);
+    const pass = asked.find((request) => request.route === 'pass')!;
+    expect(pass.method).toBe('POST');
+    expect(pass.headers.Authorization).toBe('Session session-token');
+    tg.pressBack();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Пригласить гостя' })).toBeNull());
+  });
+
+  it('из листа «Встреча беседы» — «Пригласить гостя» закрывает его и открывает лист выдачи', async () => {
+    const sheet = await openSheet();
+    reply('passes', () => json(passes(0)));
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'Пригласить гостя' }));
+    const invite = await screen.findByRole('dialog', { name: 'Пригласить гостя' });
+    expect(await within(invite).findByText('осталось 0 из 10')).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Встреча беседы' })).toBeNull());
+    expect(routes()).not.toContain('pass');
   });
 });

@@ -684,7 +684,12 @@
     "nodeFallback": "{{asked}} ist ausgelastet – das Meeting wurde auf {{got}} erstellt",
     "nodeMoved": "Das Meeting läuft jetzt auf {{node}}",
     "via": {
-      "telegram": "Aus Telegram"
+      "telegram": "Aus Telegram",
+      "guest": "Gast"
+    },
+    "guest": {
+      "invitedBy": "Gast · eingeladen von {{name}}",
+      "plain": "Gast"
     }
   },
   "chess": {
@@ -3384,7 +3389,7 @@
     },
     "connect": {
       "consentTitle": "Das Meeting wird zum Meeting des Chats",
-      "consentBody": "Der Code lässt keine Fremden mehr herein; Chat-Mitglieder kommen selbst rein.",
+      "consentBody": "Der Code lässt keine Fremden mehr herein; Chat-Mitglieder kommen selbst rein, Gäste bekommen einen Pass.",
       "renamed": "Das Meeting bekommt den Namen des Chats.",
       "get": "Code holen",
       "qr": "QR-Code zum Verbinden",
@@ -3417,7 +3422,7 @@
       "unbind": "Trennen",
       "unbindChat": "Meeting vom Chat „{{name}}“ trennen?",
       "unbindTopic": "Meeting vom Thema „{{name}}“ trennen?",
-      "unbindText": "Chat-Mitglieder treten nicht mehr aus Telegram bei. Das Meeting bleibt in Cord.",
+      "unbindText": "Chat-Mitglieder treten nicht mehr aus Telegram bei. Das Meeting bleibt in Cord; Pässe von Gästen verfallen.",
       "retry": "Erneut versuchen",
       "loading": "Wird geladen…"
     },
@@ -3477,7 +3482,76 @@
       "replaceText": "Dieses Meeting bleibt in Cord, aber Chat-Mitglieder treten ihm nicht mehr aus Telegram bei. Danach erstellst du ein neues oder verbindest ein anderes.",
       "createdBy": "Erstellt von {{name}}, {{date}}",
       "createdAt": "Erstellt am {{date}}"
+    },
+    "guests": {
+      "invite": "Gast einladen",
+      "passTo": "Pass für das Meeting",
+      "quoted": "„{{title}}“",
+      "until": "Eintritt bis",
+      "share": "Teilen",
+      "copy": "Link kopieren",
+      "copied": "Link kopiert",
+      "copyFailed": "Link konnte nicht kopiert werden",
+      "single": "Ein Link, ein Gast: Wer zuerst beitritt, bekommt den Pass.",
+      "more": "Noch ein Pass",
+      "mine": "Meine Pässe",
+      "all": "Pässe des Meetings",
+      "left": "noch {{left}} von {{total}}",
+      "limit": "Gerade sind keine Pässe mehr übrig – später gibt es neue.",
+      "used": "{{name}}, im Meeting",
+      "waiting": "wartet auf einen Gast, bis {{time}}",
+      "from": "eingeladen von {{name}}",
+      "revoke": "Widerrufen",
+      "revokeUsed": "Pass von {{name}} widerrufen",
+      "revokeWaiting": "Ungenutzten Pass widerrufen (bis {{time}})",
+      "askUsed": "Pass von {{name}} widerrufen?",
+      "askUsedText": "{{name}} verlässt das Meeting und kann mit diesem Link nicht mehr beitreten.",
+      "askWaiting": "Ungenutzten Pass widerrufen?",
+      "askWaitingText": "Der Link öffnet das Meeting dann nicht mehr.",
+      "revoked": "Pass widerrufen"
     }
+  },
+  "guest": {
+    "title": "{{inviter}} lädt dich zum Meeting „{{title}}“ ein",
+    "anonymous": "Du bist zum Meeting „{{title}}“ eingeladen",
+    "name": "Dein Name",
+    "enter": "Als Gast beitreten",
+    "personal": "Der Pass ist persönlich: Nach dem Beitritt funktioniert der Link nur auf diesem Gerät.",
+    "loading": "Pass wird geöffnet",
+    "incomplete": {
+      "title": "Unvollständiger Link",
+      "body": "Kopiere den ganzen Link aus der Einladung und öffne ihn erneut."
+    },
+    "refused": {
+      "TG_PASS_UNKNOWN": {
+        "title": "Diesen Pass gibt es nicht",
+        "body": "Prüfe, ob der Link vollständig geöffnet wurde, oder bitte die Person, die dich eingeladen hat, um einen neuen."
+      },
+      "TG_PASS_USED": {
+        "title": "Der Pass wurde bereits verwendet",
+        "body": "Der Pass ist persönlich und wurde schon auf einem anderen Gerät verwendet. Bitte die Person, die dich eingeladen hat, um einen neuen."
+      },
+      "TG_PASS_EXPIRED": {
+        "title": "Der Pass ist nicht mehr gültig",
+        "body": "Er wurde widerrufen, das Meeting ist vorbei oder ein Tag verging ohne Beitritt. Bitte die Person, die dich eingeladen hat, um einen neuen."
+      },
+      "TG_MEETING_IDLE": {
+        "title": "Das Meeting läuft gerade nicht",
+        "body": "Bitte die Person, die dich eingeladen hat, beizutreten, und öffne den Link erneut."
+      },
+      "TG_RATE_LIMIT": {
+        "title": "Zu viele Versuche",
+        "body": "Warte kurz und versuch es noch einmal."
+      },
+      "TG_OFF": {
+        "title": "Cord in Telegram antwortet nicht",
+        "body": "Versuch es in einer Minute noch einmal – sonst später."
+      },
+      "failed": "Beitritt zum Meeting fehlgeschlagen"
+    },
+    "again": "Erneut prüfen",
+    "retry": "Erneut versuchen",
+    "back": "Zurück"
   },
   "maintenance": {
     "title": "Wartungsarbeiten laufen",

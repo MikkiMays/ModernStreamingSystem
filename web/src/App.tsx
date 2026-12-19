@@ -48,6 +48,10 @@ const SupportPage = lazyPart(() =>
 const Activity = lazyPart(() =>
   import('./ui/activity/Activity').then((module) => ({ default: module.Activity })),
 );
+// Страница гостя по пропуску из беседы Telegram (шаг 4б, волна 2) — своим чанком: без сессии сервера и профиля.
+const GuestPage = lazyPart(() =>
+  import('./guest/GuestPage').then((module) => ({ default: module.GuestPage })),
+);
 function initialDestination() {
   try {
     return parseInvite(location.href);
@@ -455,6 +459,13 @@ export default function App() {
       <Suspense fallback={null}>
         <Activity />
         <BootGate />
+      </Suspense>
+    );
+  // Гость по пропуску (`/g#<пропуск>`): пропуск — во фрагменте адреса, страница — своя дверь, без рабочего места.
+  if (location.pathname === '/g')
+    return (
+      <Suspense fallback={null}>
+        <GuestPage />
       </Suspense>
     );
   if (location.pathname === '/kit')

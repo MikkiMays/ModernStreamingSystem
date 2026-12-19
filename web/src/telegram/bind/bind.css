@@ -229,3 +229,135 @@
   font-size: var(--text-base);
   line-height: var(--leading-base);
 }
+
+/*
+  Лист «Пригласить гостя» (шаг 4б, волна 2): сверху — билет (`guest/ticket.css`, единственное украшение шага) и его
+  действия, ниже — тихий список пропусков: строка хаба без рамок, «Отозвать» — обычной кнопкой, `--danger` — только у
+  подтверждения. Выравнивание — влево, как весь лист.
+*/
+.tg-invite__ticket {
+  --ticket-bg: var(--surface-2);
+}
+.tg-invite__what {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.tg-invite__title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Ссылка — для глаза, что пропуск выдан: одной строкой с многоточием; целиком её берут кнопки. */
+.tg-invite__link {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tg-invite__ticket .ticket__aside {
+  min-width: var(--space-16);
+  text-align: center;
+}
+.tg-invite__ticket .ticket__aside > small {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-tight);
+}
+.tg-invite__time {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-tight);
+}
+.tg-invite__single {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.tg-invite__passes {
+  display: grid;
+  gap: var(--space-2);
+}
+.tg-invite__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+}
+.tg-invite__head > h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+.tg-invite__head > span {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.tg-invite__limit {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.tg-invite__list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tg-invite__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-touch);
+}
+.tg-invite__sign {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+}
+.tg-invite__text {
+  display: grid;
+  flex: 1 1 auto;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.tg-invite__text > small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Главная строка переносится: на 320 px «ждёт гостя, до 20 дек., 05:17» иначе теряла бы само время. */
+.tg-invite__text > b {
+  min-width: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+.tg-invite__text > small {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.tg-invite__row > .ui-button {
+  flex: none;
+}
+.tg-invite__more {
+  justify-self: start;
+}

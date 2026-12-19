@@ -1,0 +1,95 @@
+/*
+  Страница гостя `/g#<пропуск>` (шаг 4б, волна 2). Облик — от Cord: графит и синий, Inter, токены темы; знак Cord
+  сверху, по центру — билет (`ticket.css`) с тем, кто приглашает и куда, а за линией отрыва — имя и «Войти гостем».
+  Центр — только здесь и на экранах Mini App («Облик экранов», принцип 5); внутри билета текст влево. Экраны отказа —
+  тот же каркас без билета: тихий круг со знаком, заголовок, пояснение и одно действие.
+*/
+.guest-page {
+  box-sizing: border-box;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-6);
+  min-height: 100dvh;
+  padding: max(var(--space-8), env(safe-area-inset-top)) var(--space-4)
+    max(var(--space-8), env(safe-area-inset-bottom));
+  background: var(--bg);
+  color: var(--text);
+}
+.guest-page__logo {
+  height: var(--space-6);
+  color: var(--text);
+}
+.guest-page__ticket {
+  display: grid;
+  gap: var(--space-3);
+  width: min(100%, 400px);
+}
+.guest-page__ticket .ticket {
+  --ticket-bg: var(--surface-1);
+  --ticket-notch: var(--space-3);
+}
+.guest-page__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.guest-page__form {
+  display: grid;
+  gap: var(--space-4);
+}
+.guest-page__note {
+  margin: 0;
+  padding-inline: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  text-align: center;
+  text-wrap: balance;
+}
+.guest-page__card {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  width: min(100%, 400px);
+  text-align: center;
+}
+.guest-page__card > h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.guest-page__card > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  text-wrap: pretty;
+}
+.guest-page__icon {
+  display: grid;
+  place-items: center;
+  width: var(--space-16);
+  height: var(--space-16);
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+}
+.guest-page__actions {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  margin-top: var(--space-2);
+}
+@media (max-width: 359px) {
+  .guest-page__title,
+  .guest-page__card > h1 {
+    font-size: var(--text-lg);
+  }
+}

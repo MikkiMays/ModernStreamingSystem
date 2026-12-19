@@ -116,9 +116,11 @@ describe('панель «Подключить Telegram»', () => {
     const api = fakeApi();
     show(api);
     expect(await screen.findByText('Встреча станет встречей беседы')).toBeInTheDocument();
-    // Гостевых пропусков до волны 4б-2 нет — текст их не обещает (решение контролёра 13).
+    // Волна 4б-2: гостевые пропуски есть — текст плана снова говорит о них (до неё — без них, решение контролёра 13).
     expect(
-      screen.getByText('Код перестанет пускать посторонних; участники беседы войдут сами.'),
+      screen.getByText(
+        'Код перестанет пускать посторонних; участники беседы войдут сами, гостям — пропуски.',
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText('Название встречи станет названием беседы.')).toBeInTheDocument();
     expect(api.issue).not.toHaveBeenCalled();
@@ -374,9 +376,8 @@ describe('панель «Подключить Telegram»', () => {
     await press('Отвязать');
     const dialog = screen.getByRole('dialog', { name: 'Отвязать встречу от темы «ДОТА»?' });
     expect(dialog).toHaveTextContent(
-      'Участники беседы больше не войдут из Telegram. Встреча останется в Cord.',
+      'Участники беседы больше не войдут из Telegram. Встреча останется в Cord; пропуски гостей погаснут.',
     );
-    expect(dialog).not.toHaveTextContent('пропуск');
     expect(api.unbind).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Отвязать' })));
     expect(api.unbind).toHaveBeenCalledWith('pB');

@@ -49,9 +49,44 @@ describe('пометка «Из Telegram»', () => {
     expect(mark.querySelector('svg')).not.toBeNull();
   });
 
-  it.each([['guest'], [undefined], [''], ['whatsapp']])('via %s — ничего', (via) => {
+  it.each([[undefined], [''], ['whatsapp']])('via %s — ничего', (via) => {
     const { container } = render(<PersonVia via={via} at="face" />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+/*
+  Шаг 4б, волна 2: гость по пропуску — тем же значком источника, но без цвета бренда: нейтральный кружок с маленьким
+  билетом. Он не из Telegram — его привёл участник беседы, и вторая строка в списке людей говорит кто.
+*/
+describe('пометка «Гость»', () => {
+  it('guest на лице — кружок «Гость» с билетом', () => {
+    render(<PersonVia via="guest" at="face" />);
+    const mark = screen.getByRole('img', { name: 'Гость' });
+    expect(mark).toHaveClass('person-via');
+    expect(mark).toHaveAttribute('data-at', 'face');
+    expect(mark).toHaveAttribute('data-via', 'guest');
+    expect(mark).toHaveAttribute('title', 'Гость');
+    expect(mark.querySelector('svg.lucide-ticket')).not.toBeNull();
+  });
+
+  it('в подписи плитки — тот же знак', () => {
+    render(<PersonVia via="guest" at="caption" />);
+    const mark = screen.getByRole('img', { name: 'Гость' });
+    expect(mark).toHaveAttribute('data-at', 'caption');
+    expect(mark.querySelector('svg.lucide-ticket')).not.toBeNull();
+  });
+
+  it('кружок гостя — нейтральный: фон --surface-3, знак цветом текста; у Telegram — цвет бренда', () => {
+    /** Тело правила `selector {…}` в person-via.css (CSS в тестах не применяется — читается текстом). */
+    const rule = (selector: string) => {
+      const at = via.indexOf(`${selector} {`);
+      return at < 0 ? '' : via.slice(at, via.indexOf('}', at));
+    };
+    const guest = rule(".person-via[data-via='guest'][data-at='face']");
+    expect(guest).toMatch(/background:\s*var\(--surface-3\)/);
+    expect(guest).toMatch(/color:\s*var\(--text\)/);
+    expect(rule(".person-via[data-at='face']")).toMatch(/background:\s*var\(--brand-telegram\)/);
   });
 });
 
@@ -171,13 +206,18 @@ const people = [
 ];
 
 /** `pinned` — чья плитка закреплена: остальные уходят в полосу лиц под ней. */
-function fakeMeeting(pinned: string | null = null) {
+function fakeMeeting(
+  pinned: string | null = null,
+  participants: Participant[] = people,
+  context: Record<string, unknown> | null = { mode: 'telegram', rejoin: vi.fn() },
+) {
   return {
     admission: { roomId: 'room', participantId: 'me', credential: 'token' },
     telegram: true,
+    context,
     snapshot: new Store({
       id: 'room',
-      participants: people,
+      participants,
       messages: [],
       integrationsAllowed: true,
       watch: null,
@@ -213,6 +253,80 @@ function fakeMeeting(pinned: string | null = null) {
     refresh: vi.fn(),
   } as unknown as Meeting;
 }
+
+/** Список людей встречи `meeting`: строка человека — по началу имени. */
+function peopleList(meeting: Meeting) {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Sidebar meeting={meeting} panel="people" setPanel={vi.fn()} onClose={vi.fn()} onInvite={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  return (name: string) =>
+    [...document.querySelectorAll<HTMLElement>('.participant-row')].find((item) =>
+      item.querySelector('.participant-info strong')?.textContent?.startsWith(name),
+    )!;
+}
+
+/*
+  Шаг 4б, волна 2: гость по пропуску в списке людей — значок «Гость» на лице и вторая строка «гость · приглашает
+  Иван» вместо «Участник» (ядро присылает имя выдавшего пропуск в `invitedBy`). Выдавший удалил свои данные — имени
+  нет, остаётся «гость». Человеку из Telegram такой строки не бывает, даже если поле пришло.
+*/
+describe('гость в списке людей', () => {
+  const guests = [
+    person('me', 'Майя', { owner: true, via: 'telegram' }),
+    person('olga', 'Ольга', { via: 'guest', invitedBy: 'Иван Петров' }),
+    person('lev', 'Лев', { via: 'guest' }),
+    person('ivan', 'Иван', { via: 'telegram', invitedBy: 'Кто-то' }),
+  ];
+
+  it('вторая строка гостя — с именем пригласившего и без него', () => {
+    const row = peopleList(fakeMeeting(null, guests));
+    expect(row('Ольга').querySelector('.participant-info small')).toHaveTextContent(
+      'гость · приглашает Иван Петров',
+    );
+    expect(row('Лев').querySelector('.participant-info small')).toHaveTextContent(/^гость$/);
+    expect(
+      within(row('Ольга').querySelector('.voice-avatar')!).getByRole('img', { name: 'Гость' }),
+    ).toBeVisible();
+  });
+
+  it('у человека Telegram строки гостя нет — «Участник», как прежде', () => {
+    const row = peopleList(fakeMeeting(null, guests));
+    expect(row('Иван').querySelector('.participant-info small')).toHaveTextContent(/^Участник$/);
+    expect(row('Иван')).not.toHaveTextContent('гость');
+  });
+
+  it('строка гостя режется многоточием, а не переносится', () => {
+    const row = peopleList(fakeMeeting(null, guests));
+    expect(row('Ольга').querySelector('.participant-info small')).toHaveClass('participant-guest');
+    const css = via.slice(via.indexOf('.participant-guest {'));
+    expect(css).toMatch(/text-overflow:\s*ellipsis/);
+    expect(css).toMatch(/white-space:\s*nowrap/);
+  });
+
+  it('«Пригласить гостя» — в списке людей встречи беседы, если Mini App её даёт; открывает лист', () => {
+    const open = vi.fn();
+    peopleList(fakeMeeting(null, guests, { mode: 'telegram', rejoin: vi.fn(), guests: { open } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Пригласить гостя' }));
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it('гостю «Пригласить гостя» нет, даже если контекст её несёт; без контекста — тоже нет', () => {
+    peopleList(
+      fakeMeeting(null, guests, {
+        mode: 'telegram',
+        guest: true,
+        rejoin: vi.fn(),
+        guests: { open: vi.fn() },
+      }),
+    );
+    expect(screen.queryByRole('button', { name: 'Пригласить гостя' })).toBeNull();
+    cleanup();
+    peopleList(fakeMeeting(null, guests));
+    expect(screen.queryByRole('button', { name: 'Пригласить гостя' })).toBeNull();
+  });
+});
 
 describe('встреча беседы', () => {
   it('список: у участника из Telegram значок внутри .voice-avatar, у обычного — нет', () => {

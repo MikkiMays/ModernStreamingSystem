@@ -683,7 +683,12 @@
     "nodeFallback": "{{asked}}已满——会议已在{{got}}创建",
     "nodeMoved": "会议现在位于{{node}}",
     "via": {
-      "telegram": "来自 Telegram"
+      "telegram": "来自 Telegram",
+      "guest": "访客"
+    },
+    "guest": {
+      "invitedBy": "访客 · {{name}} 邀请",
+      "plain": "访客"
     }
   },
   "chess": {
@@ -3349,7 +3354,7 @@
     },
     "connect": {
       "consentTitle": "此会议将成为群聊的会议",
-      "consentBody": "代码将不再让陌生人进入；群聊成员可自行加入。",
+      "consentBody": "代码将不再让陌生人进入；群聊成员可自行加入，访客使用通行证。",
       "renamed": "会议名称将改为群聊名称。",
       "get": "获取代码",
       "qr": "关联二维码",
@@ -3382,7 +3387,7 @@
       "unbind": "解除关联",
       "unbindChat": "要将会议与群聊“{{name}}”解除关联吗？",
       "unbindTopic": "要将会议与话题“{{name}}”解除关联吗？",
-      "unbindText": "群聊成员将无法再从 Telegram 加入。会议仍保留在 Cord 中。",
+      "unbindText": "群聊成员将无法再从 Telegram 加入。会议仍保留在 Cord 中；访客通行证将失效。",
       "retry": "重试",
       "loading": "正在加载…"
     },
@@ -3442,7 +3447,76 @@
       "replaceText": "此会议仍保留在 Cord 中，但群聊成员将无法再从 Telegram 加入。接下来可以创建新会议或关联其他会议。",
       "createdBy": "由 {{name}} 创建，{{date}}",
       "createdAt": "创建于 {{date}}"
+    },
+    "guests": {
+      "invite": "邀请访客",
+      "passTo": "会议通行证",
+      "quoted": "“{{title}}”",
+      "until": "入场截止",
+      "share": "分享",
+      "copy": "复制链接",
+      "copied": "链接已复制",
+      "copyFailed": "无法复制链接",
+      "single": "一个链接仅限一人：第一个进入的人领取通行证。",
+      "more": "再发一张",
+      "mine": "我的通行证",
+      "all": "本会议的通行证",
+      "left": "剩余 {{left}}/{{total}}",
+      "limit": "通行证暂时用完了，稍后会有新的。",
+      "used": "{{name}}，在会议中",
+      "waiting": "等待访客，{{time}} 前有效",
+      "from": "{{name}} 邀请",
+      "revoke": "撤销",
+      "revokeUsed": "撤销通行证：{{name}}",
+      "revokeWaiting": "撤销未使用的通行证（{{time}} 前有效）",
+      "askUsed": "撤销通行证：{{name}}？",
+      "askUsedText": "{{name}} 将离开会议，且无法再通过此链接加入。",
+      "askWaiting": "撤销这张未使用的通行证？",
+      "askWaitingText": "该链接将无法再打开会议。",
+      "revoked": "通行证已撤销"
     }
+  },
+  "guest": {
+    "title": "{{inviter}} 邀请你加入会议“{{title}}”",
+    "anonymous": "邀请你加入会议“{{title}}”",
+    "name": "你的名字",
+    "enter": "以访客身份加入",
+    "personal": "通行证仅限本人：进入后，链接只在此设备上有效。",
+    "loading": "正在打开通行证",
+    "incomplete": {
+      "title": "链接不完整",
+      "body": "请完整复制邀请中的链接后重新打开。"
+    },
+    "refused": {
+      "TG_PASS_UNKNOWN": {
+        "title": "没有这个通行证",
+        "body": "请确认链接是完整打开的，或请邀请你的人重新发一个。"
+      },
+      "TG_PASS_USED": {
+        "title": "通行证已被使用",
+        "body": "通行证仅限本人，已在另一台设备上使用。请邀请你的人重新发一张。"
+      },
+      "TG_PASS_EXPIRED": {
+        "title": "通行证已失效",
+        "body": "它已被撤销、会议已结束，或一天内无人使用。请邀请你的人重新发一张。"
+      },
+      "TG_MEETING_IDLE": {
+        "title": "会议当前未在进行",
+        "body": "请让邀请你的人先加入，然后重新打开链接。"
+      },
+      "TG_RATE_LIMIT": {
+        "title": "尝试次数过多",
+        "body": "请稍等片刻再试。"
+      },
+      "TG_OFF": {
+        "title": "Telegram 中的 Cord 没有响应",
+        "body": "请一分钟后重试；如果仍不行，请稍后再来。"
+      },
+      "failed": "无法加入会议"
+    },
+    "again": "再次检查",
+    "retry": "重试",
+    "back": "返回"
   },
   "maintenance": {
     "title": "正在进行技术维护",

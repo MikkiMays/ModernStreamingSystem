@@ -101,9 +101,9 @@ export function MeetingHeader({
   /*
     Лист «Встреча беседы» (шаг 4б): у встречи, открытой местом беседы, — админу беседы и создателю встречи
     (`telegram.link`): кто и когда привязал, темы, «Вернуть кнопку», «Сменить встречу», «Отвязать». Рядовому участнику
-    беседы делать там нечего.
+    беседы делать там нечего. Гостю по пропуску (шаг 4б, волна 2) — тоже нет, даже если контекст несёт место.
   */
-  const place = meeting.context?.place;
+  const place = meeting.context?.guest ? undefined : meeting.context?.place;
   const sheet =
     !!place &&
     !ended &&
