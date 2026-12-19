@@ -5,6 +5,7 @@ import { ApiError } from '../../api/client';
 import type { Participant, Snapshot } from '../../api/types';
 import type { Meeting } from '../../core/meeting';
 import { favoriteApi, type Favorite } from '../../core/favorites';
+import { markAccountEntry, unmarkAccountEntry } from '../../core/account-entries';
 import { MusicFeed } from '../../core/music-feed';
 import { readPreferences, type Preferences } from '../../core/preferences';
 import { MusicApi } from '../../core/services';
@@ -340,6 +341,41 @@ describe('панель «Подключить Telegram»', () => {
     if (star) {
       await act(async () => fireEvent.click(star));
       expect(save).toHaveBeenCalledWith({ roomId: 'room', credential: 'token' });
+    }
+  });
+
+  /*
+    I1 итоговой проверки волны Б: пропуск встречи, открытой из аккаунта, в избранное устройства не кладётся никогда —
+    и здесь. Создатель обычной встречи вошёл в неё из аккаунта на чужом компьютере: сохранить её «сюда» вопрос не
+    предлагает (запись пережила бы «Выйти»). С устройства — как прежде (тест выше).
+  */
+  it('«Это я» во встрече, открытой из аккаунта: сохранить её в избранное устройства вопрос не предлагает', async () => {
+    vi.spyOn(favoriteApi, 'list').mockResolvedValue([]);
+    const save = vi.spyOn(favoriteApi, 'save').mockResolvedValue(undefined as never);
+    markAccountEntry('room', { room: 'room' });
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <ConnectTelegram
+            api={fakeApi(boundTo('off')) as unknown as TelegramLinkApi}
+            bound
+            room={{ roomId: 'room', credential: 'ACCOUNT-PASS' }}
+            now={() => T0}
+            onGone={() => {}}
+          />
+        </QueryClientProvider>,
+      );
+      await press('Это я\u00a0— входить организатором из Telegram');
+      const dialog = screen.getByRole('dialog', { name: 'Иван\u00a0— это вы?' });
+      await waitFor(() => expect(favoriteApi.list).toHaveBeenCalled());
+      await act(async () => {});
+      expect(within(dialog).queryByRole('button', { name: 'Сохранить комнату в избранное' })).toBeNull();
+      expect(dialog).not.toHaveTextContent('Чтобы вернуться сюда, сохраните комнату в избранное.');
+      expect(within(dialog).getByRole('button', { name: 'Да, это я' })).toBeVisible();
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      unmarkAccountEntry('room');
     }
   });
 

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../../api/client';
 import type { Admission } from '../../api/types';
+import { enteredByAccount } from '../../core/account-entries';
 import { failureText } from '../../core/failure';
 import {
   retryAfter,
@@ -101,7 +102,9 @@ function countdown(ms: number): string {
 
 /**
  * Вопрос «Это я»: после такого входа это окно выйдет из встречи — вернуться сюда можно из избранного. Встреча в
- * избранном — так и сказано; нет — сохранить её туда тут же (звезда в шапке делает то же).
+ * избранном — так и сказано; нет — сохранить её туда тут же (звезда в шапке делает то же). Встреча открыта из
+ * аккаунта (`enteredByAccount`) — сохранить не предлагается: пропуск аккаунта в избранное устройства не кладётся
+ * никогда (I1 итоговой проверки волны Б), на чужом компьютере запись пережила бы «Выйти».
  */
 function HostReturn({ room }: { room: Pick<Admission, 'roomId' | 'credential'> }) {
   const { t } = useTranslation();
@@ -111,6 +114,7 @@ function HostReturn({ room }: { room: Pick<Admission, 'roomId' | 'credential'> }
   const [failed, setFailed] = useState('');
   const saved = !!favorites.data?.some((favorite) => favorite.roomId === room.roomId);
   if (saved) return <p className="connect-telegram__return">{t(($) => $.telegram.connect.hostSaved)}</p>;
+  if (enteredByAccount(room.roomId)) return null;
   return (
     <div className="connect-telegram__return">
       <p>{t(($) => $.telegram.connect.hostSave)}</p>
