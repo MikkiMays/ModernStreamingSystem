@@ -28,7 +28,8 @@
 # `POST web/login`, `POST web/logout`, `GET web/callback?code=…&state=…`) — `Cookie`, `Origin` и `X-Cord-Web` доходят до
 # службы, строка запроса возврата — тоже, а `Set-Cookie` и `303` службы — до клиента как есть; cookie сайта
 # (`__Host-cord-tg`, `__Host-cord-tg-login`) шлюз отдаёт только службе Telegram, а из `Cookie` всех прочих получателей
-# (ядро, службы, `insight`, tusd, SFU) вырезает ровно эти две пары — остальные cookie целы, пустой заголовок не идёт; страница гостя `/g` —
+# (ядро, службы, `insight`, tusd, SFU — и по ветке ошибок сигналинга, когда ядро не ответило) вырезает ровно эти две
+# пары — остальные cookie целы, пустой заголовок не идёт; страница гостя `/g` —
 # оболочка SPA (`index.html`, `Cache-Control: no-cache`), получатели не спрошены. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
@@ -1360,6 +1361,17 @@ else:
                  extra=[f"Cookie: a=1; {site_session}; b=2"], checks=[
         ("ядро спрошено без Cookie", lambda r, got: len(got["ядро"]) == 1 and hget(got["ядро"][0]["headers"], "Cookie") is None),
     ])
+    # Ветка ошибок сигналинга (`signaling_errors`: ядро не ответило — `handle_errors` ведёт к SFU сам, своим
+    # `reverse_proxy`). Запрос туда приходит уже с правками заголовков блока `@app`: cookie сайта до SFU не доходят и
+    # этой дорогой, остальные cookie — как есть, опустевший заголовок не идёт (волна правок А шага 6).
+    for ws in (False, True):
+        for label, sent, want in (("с чужими cookie", f"a=1; {site_session}; {site_anchor}; b=2", "a=1; b=2"),
+                                  ("только cookie сайта", f"{site_session}; {site_anchor}", None)):
+            case(f"cookie сайта: /rtc, ядро выключено (handle_errors → SFU){', WS' if ws else ''} — {label}", None,
+                 ws=ws, extra=[f"Cookie: {sent}"], checks=(ws_reached(True) if ws else reached_sfu(True)) + [
+                     (f"SFU получил Cookie {want!r}", lambda r, c, s, want=want:
+                      len(s) == 1 and hget(s[0]["headers"], "Cookie") == want),
+                 ])
     # Службе Telegram — весь `Cookie` как есть, на любом её пути; ядро не спрошено.
     for path in ("/api/v1/telegram/web/me", "/api/v1/telegram/web/callback?code=c&state=" + "t" * 43,
                  "/api/v1/telegram/app/hub", "/api/v1/telegram/catalog"):
