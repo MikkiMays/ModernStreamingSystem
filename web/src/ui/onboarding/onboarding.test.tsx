@@ -84,6 +84,30 @@ describe('знакомство на главной', () => {
     expect(await step('Новая встреча')).toHaveTextContent('1 из 3');
   });
 
+  /*
+    Владелец, 19.12: «при входе с телефона страница листается вниз». Фокус на «Далее» без `preventScroll`
+    браузер телефона доводит прокруткой — страница едет сама. Фокус остаётся (с клавиатуры шаг идёт дальше
+    Enter), но прокрутки не просит.
+  */
+  it('фокус на «Далее» не прокручивает страницу', async () => {
+    const calls: { target: Element; options?: FocusOptions }[] = [];
+    const focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      calls.push({ target: this, options });
+      focus.call(this, options);
+    };
+    try {
+      render(<Home />);
+      await step('Новая встреча');
+      const next = screen.getByRole('button', { name: 'Далее' });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+      expect(document.activeElement).toBe(next);
+      expect(calls.filter((call) => call.options?.preventScroll !== true)).toEqual([]);
+    } finally {
+      HTMLElement.prototype.focus = focus;
+    }
+  });
+
   it('«Пропустить» закрывает его насовсем', async () => {
     render(<Home />);
     await step('Новая встреча');

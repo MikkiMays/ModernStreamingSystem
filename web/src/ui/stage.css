@@ -27,6 +27,11 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  /* Экран «Домой» iPhone (`viewport-fit=cover`, `black-translucent`): шапка — под строкой состояния и вырезом, пульт —
+     над жестом «домой». В браузере на компьютере и в клиенте Windows `env()` — ноль; в Mini App поля свои
+     (`telegram.css`, `--cord-inset-*`) и заменяют эти целиком. */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
   background: var(--bg);
 }
 .meeting-body {

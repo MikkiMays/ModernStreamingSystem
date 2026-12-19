@@ -46,6 +46,15 @@ export function Coachmark({
   onDismiss,
 }: CoachmarkProps) {
   const primary = useRef<HTMLButtonElement>(null);
+  /*
+    Фокус — на главное действие, чтобы шаг шёл с клавиатуры, но без прокрутки. Base UI ставит его `focus()` без
+    `preventScroll`, и браузер телефона доводит страницу до подсказки — главная «листается вниз» сама (владелец,
+    19.12). Поэтому фокус ставится здесь, тем же кадром позже, что у Base UI, а Base UI отвечаем «не фокусировать».
+  */
+  const settle = () => {
+    requestAnimationFrame(() => primary.current?.focus({ preventScroll: true }));
+    return false;
+  };
   useEffect(() => {
     if (!anchor) return;
     anchor.setAttribute('data-coachmark-target', '');
@@ -69,7 +78,7 @@ export function Coachmark({
           sideOffset={12}
           collisionPadding={12}
         >
-          <Popover.Popup className="ui-coachmark" initialFocus={primary} finalFocus={false}>
+          <Popover.Popup className="ui-coachmark" initialFocus={settle} finalFocus={false}>
             <Popover.Arrow className="ui-coachmark__arrow" />
             {progress && <span className="ui-coachmark__progress">{progress}</span>}
             <Popover.Title className="ui-coachmark__title">{title}</Popover.Title>
