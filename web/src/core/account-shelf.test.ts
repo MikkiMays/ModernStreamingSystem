@@ -90,6 +90,17 @@ describe('общая полка', () => {
     expect(entries.map((entry) => entry.roomId).sort()).toEqual([id(6), id(8)]);
   });
 
+  it('создатель встречи, показанной беседой, сохраняет свою запись избранного — вход ведущим (решение 23)', () => {
+    const entries = mergeShelves(
+      [device(5, { owner: true })],
+      [account(5, { owner: true, bound: true })],
+      [place('pAAAA', id(5))],
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ roomId: id(5), source: 'device', by: 'device', account: null });
+    expect(destinationOf(entries[0]!).kind).toBe('favorite');
+  });
+
   it('порядок — закреплённые, затем по последнему входу', () => {
     const entries = mergeShelves(
       [device(1), device(9, { pinned: true }), device(3)],

@@ -195,12 +195,17 @@ export const accountApi = {
     ),
 };
 
-/** Сессии больше нет (`401 TG_WEB_SESSION`) или нет службы шага 6 (404 вовсе без кода) — тихо «не вошёл». */
+/**
+ * Сессии больше нет (`401 TG_WEB_SESSION`) — тихо «не вошёл». 404 без кода «не вошёл» значит только в ответ на «кто
+ * вошёл» и главную ({@link signedOutAnswer}): у правки строки полки это «такой строки нет» (решение контролёра 13).
+ */
 export function sessionGone(error: unknown): boolean {
-  return (
-    (error instanceof ApiError && error.status === 401 && error.code === 'TG_WEB_SESSION') ||
-    serviceAbsent(error)
-  );
+  return error instanceof ApiError && error.status === 401 && error.code === 'TG_WEB_SESSION';
+}
+
+/** Ответ `web/me` или `web/home` значит «не вошёл»: сессии нет или нет службы шага 6 (404 вовсе без кода). */
+export function signedOutAnswer(error: unknown): boolean {
+  return sessionGone(error) || serviceAbsent(error);
 }
 
 function stored(storage: Storage, key: string): string | null {
@@ -248,6 +253,10 @@ function pendingFresh(): boolean {
  * параметра (и раздел возврата `open`) уходят из адреса. `ok` ставит отметку «здесь входили», только если вход начат
  * на этом устройстве (Ruling 5): иначе это подсунутая ссылка — `null`, и служба о входе не спрашивается. Прочие итоги
  * — как есть: человеку нужна одна понятная фраза и при повторно открытом возврате.
+ *
+ * Отметку «вход начат» снимает только `ok`, прочие итоги оставляют её до срока: вход, начатый в двух вкладках, —
+ * первая получает `expired` (якорь второй затёр её), вторая следом `ok`, и её сессия обязана стать видимой — иначе
+ * cookie жила бы 30 суток без «Выйти» на экране, а следующий человек входил бы этим аккаунтом.
  */
 export function takeLoginResult(): LoginResult | null {
   const url = new URL(location.href);
@@ -263,8 +272,8 @@ export function takeLoginResult(): LoginResult | null {
     params.delete('tg');
     params.delete('open');
     const started = pendingFresh();
-    store(localStorage, PENDING_KEY, null);
     const known = RESULTS.find((value) => value === tg) ?? null;
+    if (known === 'ok') store(localStorage, PENDING_KEY, null);
     if (known === 'ok' && started) setSignedHint(true);
     result = known === 'ok' && !started ? null : known;
   }
@@ -289,7 +298,10 @@ export function loginResultText(translate: Translate, result: LoginResult | null
   }
 }
 
-/** Забыть входы вкладки во встречи из аккаунта — вместе с их допусками (`core/recent.ts`). */
+/**
+ * Забыть входы вкладки во встречи из аккаунта — цели входа и допуски этих встреч (`core/recent.ts`). Отметка «пропуск
+ * аккаунта» остаётся до закрытия вкладки: идущая встреча после «Выйти» в «Недавние» не попадёт.
+ */
 export function forgetAccountEntries() {
   for (const roomId of accountEntryIds()) removeRecent(roomId);
   clearAccountEntries();

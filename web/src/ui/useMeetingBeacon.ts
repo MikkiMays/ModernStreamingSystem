@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { announceMeeting } from '../core/active-meeting';
-import { accountEntryOf } from '../core/account-entries';
+import { accountEntryOf, enteredByAccount } from '../core/account-entries';
 import type { Meeting } from '../core/meeting';
 
 /**
@@ -31,8 +31,10 @@ export function useMeetingBeacon(meeting: Meeting | null, onHandedOver: () => vo
         last = key;
         beacon = announceMeeting(next, {
           admission: () => ({ ...meeting.admission, snapshot: meeting.snapshot.get() }),
-          // Встреча, открытая здесь из аккаунта Telegram, переезжает с целью входа (шаг 6).
+          // Встреча, открытая здесь из аккаунта Telegram, переезжает с целью входа и отметкой «пропуск аккаунта» —
+          // и после «Выйти», когда цели уже нет (шаг 6).
           account: () => accountEntryOf(meeting.admission.roomId),
+          accountPass: () => enteredByAccount(meeting.admission.roomId),
           onHandedOver: () => {
             beacon = null;
             handedOver.current();

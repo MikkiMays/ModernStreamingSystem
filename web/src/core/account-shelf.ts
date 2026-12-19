@@ -8,8 +8,10 @@ import type { AccountPlace, AccountRoom, AccountRoomState } from './telegram-acc
  *
  * Встреча на обеих полках — одна строка; входит в неё вошедший аккаунтом, кроме случая «на устройстве создатель
  * (`Favorite.owner`), в аккаунте нет» — тогда устройством: только так он вернётся ведущим. Встреча, которую главная
- * уже показывает беседой (место из `places` называет её встречу), здесь не повторяется — она в беседах. Порядок —
- * закреплённые, затем по последнему входу; групп и ручного порядка у общего списка нет (они — у полки устройства).
+ * уже показывает беседой (место из `places` называет её встречу), здесь не повторяется — она в беседах; кроме
+ * записи избранного её создателя: беседой он вошёл бы участником, а избранным — ведущим (решение контролёра 13).
+ * Порядок — закреплённые, затем по последнему входу; групп и ручного порядка у общего списка нет (они — у полки
+ * устройства).
  */
 export interface ShelfEntry {
   roomId: string;
@@ -77,8 +79,11 @@ export function mergeShelves(
   for (const room of account)
     rooms.set(room.roomId, { device: rooms.get(room.roomId)?.device ?? null, account: room });
   return [...rooms.entries()]
-    .filter(([roomId]) => !chats.has(roomId))
-    .map(([, pair]) => entry(pair.device, pair.account))
+    .flatMap(([roomId, pair]) => {
+      if (!chats.has(roomId)) return [entry(pair.device, pair.account)];
+      // Создатель встречи, показанной беседой, сохраняет путь ведущего — свою запись избранного (решение 23).
+      return pair.device?.owner === true ? [entry(pair.device, null)] : [];
+    })
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastAt - a.lastAt);
 }
 

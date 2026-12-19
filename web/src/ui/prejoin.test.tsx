@@ -343,6 +343,36 @@ describe('предвход: вход из аккаунта Telegram', () => {
     expect(enter).toHaveBeenCalledWith({ place: 'pAAAA' }, '', expect.any(String), undefined);
   });
 
+  it('цель place на устройстве без сохранённого имени — «Войти во встречу» нажимается', async () => {
+    localStorage.removeItem('cord:name');
+    const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
+    const onJoin = vi.fn();
+    render(
+      <Prejoin
+        destination={{ kind: 'account', target: { place: 'pAAAA' }, title: 'Семья' }}
+        onBack={vi.fn()}
+        onJoin={onJoin}
+      />,
+    );
+    const join = screen.getByRole('button', { name: 'Войти во встречу' });
+    expect(join).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(join);
+    });
+    expect(enter).toHaveBeenCalledWith({ place: 'pAAAA' }, '', expect.any(String), undefined);
+    expect(onJoin).toHaveBeenCalledOnce();
+    // Цель room без имени — по-прежнему ждёт имя.
+    cleanup();
+    render(
+      <Prejoin
+        destination={{ kind: 'account', target: { room: ROOM }, title: 'Планёрка' }}
+        onBack={vi.fn()}
+        onJoin={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Войти во встречу' })).toBeDisabled();
+  });
+
   it('отказ ALREADY_IN_MEETING — прежнее окно; «Выйти оттуда и войти сюда» — тот же вход с leave', async () => {
     const enter = vi
       .spyOn(accountApi, 'enter')

@@ -317,6 +317,19 @@ describe('звезда обеих полок', () => {
     expect(accountApi.home).not.toHaveBeenCalled();
   });
 
+  it('404 без кода у звезды — не конец сессии: вошедший остаётся вошедшим (решение контролёра 13)', async () => {
+    setSignedHint(true);
+    vi.mocked(accountApi.home).mockResolvedValue(home([row(ROOM)]));
+    vi.spyOn(accountApi, 'remove').mockRejectedValue(new ApiError(404, 'REQUEST_FAILED', 'нет', {}));
+    const { result } = renderHook(() => ({ star: useSaved(ROOM), account: useTelegramAccount() }), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.star.saved).toBe(true));
+    await act(() => expect(result.current.star.toggle(admission(ROOM))).rejects.toThrow());
+    expect(signedHint()).toBe(true);
+    expect(result.current.account.status).toBe('in');
+  });
+
   it('сессию стёрли, пока шла звезда — «не вошёл», отказ словами службы', async () => {
     setSignedHint(true);
     vi.spyOn(accountApi, 'save').mockRejectedValue(sessionEnded());

@@ -1,7 +1,7 @@
 import type { Admission } from '../api/types';
 import { t } from '../i18n';
 import { FriendlyError } from './failure';
-import { markAccountEntry, readTarget } from './account-entries';
+import { markAccountEntry, markAccountPass, readTarget } from './account-entries';
 import type { EnterTarget } from './telegram-account';
 
 /**
@@ -41,8 +41,16 @@ type Message =
   /**
    * `account` — с какой целью вкладка вошла во встречу из аккаунта Telegram (шаг 6): встреча переезжает вместе с ней,
    * иначе здесь её пропуск лёг бы в «Недавние» устройства, а встреча беседы потеряла бы дорогу назад через службу.
+   * `accountPass` — пропуск аккаунта, хотя цель входа там уже стёрта («Выйти»): в «Недавние» его не писать и здесь.
    */
-  | { type: 'handed'; to: string; roomId: string; admission: Admission; account?: EnterTarget };
+  | {
+      type: 'handed';
+      to: string;
+      roomId: string;
+      admission: Admission;
+      account?: EnterTarget;
+      accountPass?: boolean;
+    };
 
 export interface Channel {
   postMessage(message: unknown): void;
@@ -81,8 +89,10 @@ export function announceMeeting(
   info: Omit<ActiveMeeting, 'tab'>,
   handover: {
     admission: () => Admission;
-    /** Цель входа из аккаунта Telegram (шаг 6); нет или `null` — вошли не из аккаунта. */
+    /** Цель входа из аккаунта Telegram (шаг 6); нет или `null` — вошли не из аккаунта или уже вышли из него. */
     account?: () => EnterTarget | null;
+    /** Пропуск встречи — аккаунта (шаг 6), есть ли ещё цель входа или нет. */
+    accountPass?: () => boolean;
     onHandedOver: () => void;
   },
   /** Имя вкладки — своё только в тестах, где «соседняя вкладка» живёт в том же процессе. */
@@ -99,12 +109,14 @@ export function announceMeeting(
     if (message.type === 'who' && message.from !== tab) say({ type: 'here', meeting: current });
     if (message.type === 'handover' && message.to === tab && message.roomId === current.roomId) {
       const account = handover.account?.() ?? null;
+      const accountPass = handover.accountPass?.() === true;
       say({
         type: 'handed',
         to: message.from,
         roomId: current.roomId,
         admission: handover.admission(),
         ...(account ? { account } : {}),
+        ...(accountPass ? { accountPass } : {}),
       });
       stop();
       handover.onHandedOver();
@@ -245,6 +257,7 @@ export function requestHandover(meeting: ActiveMeeting, waitMs = HANDOVER_MS): P
       finish();
       const account = readTarget(message.account);
       if (account) markAccountEntry(message.roomId, account);
+      else if (message.accountPass === true) markAccountPass(message.roomId);
       resolve(message.admission);
     };
     const timer = setTimeout(() => {

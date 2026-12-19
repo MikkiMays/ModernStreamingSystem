@@ -3,6 +3,7 @@ import type { Admission } from '../api/types';
 import { ApiError } from '../api/client';
 import { PROFILE_KEY } from './identity';
 import { getRecent, rememberMeeting } from './recent';
+import { listRecent } from './recent-meetings';
 import {
   accountApi,
   accountEntryOf,
@@ -13,6 +14,7 @@ import {
   markAccountEntry,
   previewOn,
   sessionGone,
+  signedOutAnswer,
   setLoginNavigation,
   setSignedHint,
   signedHint,
@@ -145,13 +147,19 @@ describe('клиент аккаунта', () => {
     );
     const gone = await accountApi.home().catch((e: unknown) => e);
     expect(sessionGone(gone)).toBe(true);
-    // Служба без шага 6: 404 вовсе без кода — тоже «не вошёл», тихо.
+    expect(signedOutAnswer(gone)).toBe(true);
+    // Служба без шага 6: 404 вовсе без кода — «не вошёл» только в ответ на «кто вошёл» и главную; у правки строки
+    // полки тот же 404 — «такой строки нет», а не конец сессии (решение контролёра 13).
     fetchMock.mockResolvedValueOnce(new Response('404 page not found', { status: 404 }));
-    expect(sessionGone(await accountApi.me().catch((e: unknown) => e))).toBe(true);
+    const absent = await accountApi.me().catch((e: unknown) => e);
+    expect(signedOutAnswer(absent)).toBe(true);
+    expect(sessionGone(absent)).toBe(false);
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    expect(sessionGone(await accountApi.edit(ROOM, { pinned: true }).catch((e: unknown) => e))).toBe(false);
     fetchMock.mockResolvedValueOnce(
       json({ code: 'TG_OFF', detail: 'Cord в Telegram сейчас недоступен' }, 503),
     );
-    expect(sessionGone(await accountApi.home().catch((e: unknown) => e))).toBe(false);
+    expect(signedOutAnswer(await accountApi.home().catch((e: unknown) => e))).toBe(false);
   });
 });
 
@@ -187,6 +195,21 @@ describe('итог входа в адресе главной', () => {
     history.replaceState(null, '', '/?tg=ok');
     expect(takeLoginResult()).toBeNull();
     expect(signedHint()).toBe(false);
+    expect(localStorage.getItem('cord:tg-pending:v1')).toBeNull();
+  });
+
+  it('вход в двух вкладках: первая — expired, вторая следом — ok, и отметка «здесь входили» стоит', async () => {
+    fetchMock.mockImplementation(async () => json({ url: LOGIN_URL }));
+    void accountApi.login('home');
+    void accountApi.login('home');
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
+    // Человек подтвердил первую вкладку — её якорь вторая затёрла.
+    history.replaceState(null, '', '/?tg=expired');
+    expect(takeLoginResult()).toBe('expired');
+    expect(localStorage.getItem('cord:tg-pending:v1')).not.toBeNull();
+    history.replaceState(null, '', '/?tg=ok');
+    expect(takeLoginResult()).toBe('ok');
+    expect(signedHint()).toBe(true);
     expect(localStorage.getItem('cord:tg-pending:v1')).toBeNull();
   });
 
@@ -238,8 +261,15 @@ describe('вход во встречу из аккаунта — отметко�
     expect(getRecent('room-d')).toBeDefined();
     expect(sessionStorage.getItem('cord:tg-entered:v1')).toBeNull();
     expect(accountEntryOf('room-a')).toBeNull();
-    // Встреча уже идёт на этой странице — её уход «Недавние» устройства не пишет и после выхода (Review Focus 1).
+    // Встреча может идти и после «Выйти» (решение 20): её допуск вкладки пишется снова, но в «Недавние» устройства
+    // пропуск аккаунта не попадает, пока жива вкладка, — и после перезагрузки (Review Focus 1).
     expect(enteredByAccount('room-a')).toBe(true);
+    expect(sessionStorage.getItem('cord:tg-passes:v1')).toContain('room-a');
+    rememberMeeting(admission('room-a'));
+    expect(listRecent().map((entry) => entry.roomId)).toEqual(['room-d']);
+    // Второй «Выйти» стирает и этот допуск вкладки.
+    forgetAccountEntries();
+    expect(getRecent('room-a')).toBeUndefined();
   });
 
   it('выход на устройстве: отметки «здесь входили» и «вход начат» сняты, показ входа проверяющим остаётся', () => {

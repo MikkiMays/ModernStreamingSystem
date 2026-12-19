@@ -11,7 +11,7 @@ import {
   type ActiveMeeting,
   type Channel,
 } from './active-meeting';
-import { accountEntryOf, unmarkAccountEntry } from './account-entries';
+import { accountEntryOf, enteredByAccount, unmarkAccountEntry } from './account-entries';
 
 /** Шина «вкладок» в одном процессе: как `BroadcastChannel`, без доставки самому себе. */
 function bus() {
@@ -115,6 +115,20 @@ it('moves an account meeting together with its entry target', async () => {
   announceMeeting(info, { admission: () => admission, onHandedOver: () => {} }, 'tab-c');
   await requestHandover({ ...info, tab: 'tab-c' });
   expect(accountEntryOf('room-1')).toBeNull();
+  expect(enteredByAccount('room-1')).toBe(false);
+});
+
+it('after «sign out» there the meeting still moves as an account pass: never into this device’s recents', async () => {
+  unmarkAccountEntry('room-1');
+  announceMeeting(
+    info,
+    { admission: () => admission, account: () => null, accountPass: () => true, onHandedOver: () => {} },
+    'tab-d',
+  );
+  await requestHandover({ ...info, tab: 'tab-d' });
+  expect(accountEntryOf('room-1')).toBeNull();
+  expect(enteredByAccount('room-1')).toBe(true);
+  unmarkAccountEntry('room-1');
 });
 
 it('gives up with an explanation when the meeting tab does not answer', async () => {

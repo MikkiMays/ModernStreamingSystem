@@ -9,6 +9,7 @@ import {
   previewOn,
   sessionGone,
   signedHint,
+  signedOutAnswer,
   subscribeSignedHint,
   type AccountHome,
   type AccountMe,
@@ -49,12 +50,15 @@ export function signOutLocally(client: QueryClient) {
   client.removeQueries({ queryKey: ACCOUNT_QUERY });
 }
 
-/** Ответ службы — или `null`, если сессии больше нет (тогда «не вошёл» наводит {@link useGoneQuietly}). */
+/**
+ * Ответ `web/me` или `web/home` — или `null`, если сессии больше нет или нет службы шага 6 (тогда «не вошёл» наводит
+ * {@link useGoneQuietly}).
+ */
 async function quietly<T>(work: Promise<T>): Promise<T | null> {
   try {
     return await work;
   } catch (error) {
-    if (sessionGone(error)) return null;
+    if (signedOutAnswer(error)) return null;
     throw error;
   }
 }
@@ -112,7 +116,8 @@ export function useTelegramAccount() {
       try {
         await accountApi.logout();
       } catch (error) {
-        if (!sessionGone(error)) throw error;
+        // Сессии уже нет или нет службы шага 6 — закрывать у неё нечего.
+        if (!signedOutAnswer(error)) throw error;
       }
       signOutLocally(client);
     },

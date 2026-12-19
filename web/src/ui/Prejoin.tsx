@@ -568,7 +568,8 @@ export function Prejoin({
               size="lg"
               full
               loading={busy}
-              disabled={!name.trim()}
+              // У встречи беседы имя — из Telegram: пустое имя устройства вход не запирает.
+              disabled={!nameFromTelegram && !name.trim()}
               icon={<ArrowRight size={24} />}
             >
               {busy

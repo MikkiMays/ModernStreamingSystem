@@ -198,6 +198,30 @@ it('accountEntryDropsStaleRecent: вход из аккаунта убирает 
   expect(getRecent(ROOM)?.credential).toBe(`${ROOM}.secret`);
 });
 
+it('«Выйти» в соседней вкладке, затем перезагрузка во встрече полки из аккаунта — пропуск в «Недавние» не попадает', async () => {
+  setSignedHint(true);
+  render(<App />);
+  fireEvent.click(await screen.findByText('встреча из аккаунта'));
+  await screen.findByText('предвход');
+  await act(() => stubs.lastPrejoin!.onJoin(admission(), { micOn: false, cameraOn: false }));
+  await screen.findByText('встреча идёт');
+  localStorage.removeItem('cord:tg-signed:v1');
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: 'cord:tg-signed:v1', newValue: null }));
+  });
+  expect(getRecent(ROOM)).toBeUndefined();
+  // Встреча идёт и после «Выйти» (решение 20) и снова пишет допуск вкладки (`Meeting.remember`).
+  rememberMeeting(admission());
+  cleanup();
+  // Перезагрузка: у страницы — только `sessionStorage` вкладки.
+  history.replaceState(null, '', `/room/${ROOM}`);
+  stubs.snapshot.mockResolvedValue(admission().snapshot);
+  render(<App />);
+  await waitFor(() => expect(stubs.meetings).toHaveLength(2));
+  expect(listRecent()).toEqual([]);
+  expect(localStorage.getItem('cord:recent:v1') ?? '').not.toContain(`${ROOM}.secret`);
+});
+
 it('итог входа из адреса — одной фразой на главной, адрес чистый', async () => {
   history.replaceState(null, '', '/?tg=expired');
   render(<App />);
