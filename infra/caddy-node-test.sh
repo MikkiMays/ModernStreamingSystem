@@ -22,7 +22,10 @@
 # отдаёт как есть — тип, кэш и защита службы, без сжатия; ручки хаба (шаг 5: `GET app/hub`, `GET`, `PATCH`, `DELETE
 # app/me`) доходят до службы с тем же методом, путём, телом и сессией, а ручки привязки (шаг 4б: `GET catalog`, панель
 # Cord `GET rooms/<uuid>`, `POST …/codes`, `DELETE …/code` с пропуском комнаты, `GET` и `POST app/topics`) — с тем же
-# методом, путём, телом и опознанием, мимо ядра. И запись пути (задача 3a, итоговая проверка шага
+# методом, путём, телом и опознанием, мимо ядра; так же гостевые пропуски (шаг 4б, волна 2): двери гостя без опознания
+# (`POST passes/look`, `POST passes/enter` — их пределы держатся на настоящем `X-Real-IP` шлюза), выдача, список и
+# отзыв (`POST`, `GET app/passes`, `DELETE app/passes/<номер>`); страница гостя `/g` — оболочка SPA (`index.html`,
+# `Cache-Control: no-cache`), получатели не спрошены. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
 # параметром `;…` — на имени приложения шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро,
@@ -83,6 +86,7 @@ printf 'cord-test-asset' >"$work/srv/assets/index-B9x_Qz1-.js"
 printf 'cord-test-dots' >"$work/srv/assets/app.v1..2.js"
 printf 'cord-test-cyrillic' >"$work/srv/assets/шрифт-Ab_9.woff2"
 printf 'cord-test-miniapp' >"$work/srv/tg.html"
+printf 'cord-test-spa' >"$work/srv/index.html"
 chmod -R a+rX "$work/srv"
 # Том `./probe` узла: объект для замера пути — 262144 случайных байта, как его кладёт `node.sh deploy`.
 mkdir -p "$work/probe"
@@ -1030,12 +1034,17 @@ else:
     # Привязка существующей встречи (шаг 4б, итоговая проверка волны 1): каталог и панель «Подключить Telegram» в Cord
     # (`GET catalog` без опознания; `GET rooms/<uuid>`, `POST rooms/<uuid>/codes`, `DELETE rooms/<uuid>/code` —
     # пропуском комнаты `Bearer`) и «Темы» листа «Встреча беседы» в Mini App (`GET` / `POST app/topics` — сессией).
+    # Гостевые пропуски (шаг 4б, волна 2; итоговая проверка волны, I-4): двери гостя `POST passes/look` и `POST
+    # passes/enter` — единственные двери службы без опознания, их пределы держатся на настоящем `X-Real-IP` от шлюза, а
+    # пропуск и ключ гостя — только в теле; выдача, список и отзыв пропусков (`POST`, `GET app/passes`, `DELETE
+    # app/passes/<номер>`) — сессией Mini App.
     # Тот же маршрут `@telegram_api`: к службе как есть — метод, путь, тело, опознание; ядро не спрошено (номер встречи
     # в пути не уводит к его `/api/v1/rooms/…`); заголовки шлюза — как у прочих ручек службы.
     panel_room = "16fd2706-8baf-433b-82eb-8c7fada847da"
     panel_tg = [line for line in forged_tg if not line.startswith("Authorization:")] + [
         f"Authorization: Bearer {panel_room}.room-pass-test"]
     anonymous_tg = [line for line in forged_tg if not line.startswith("Authorization:")]
+    guest_pass, guest_key = "GsTpAsSgStPaSsGsTpAsS1", "k" * 43
     for verb, path, payload, extra, auth in (
             ("GET", "/api/v1/telegram/catalog", None, anonymous_tg, None),
             ("GET", f"/api/v1/telegram/rooms/{panel_room}", None, panel_tg, f"Bearer {panel_room}.room-pass-test"),
@@ -1044,7 +1053,13 @@ else:
             ("DELETE", f"/api/v1/telegram/rooms/{panel_room}/code", None, panel_tg,
              f"Bearer {panel_room}.room-pass-test"),
             ("GET", "/api/v1/telegram/app/topics", None, hub_tg, "Session hub-session-token"),
-            ("POST", "/api/v1/telegram/app/topics", '{"name":"Юг"}'.encode(), hub_tg, "Session hub-session-token")):
+            ("POST", "/api/v1/telegram/app/topics", '{"name":"Юг"}'.encode(), hub_tg, "Session hub-session-token"),
+            ("POST", "/api/v1/telegram/passes/look", f'{{"pass":"{guest_pass}"}}'.encode(), anonymous_tg, None),
+            ("POST", "/api/v1/telegram/passes/enter",
+             f'{{"pass":"{guest_pass}","name":"Ольга","key":"{guest_key}"}}'.encode(), anonymous_tg, None),
+            ("GET", "/api/v1/telegram/app/passes", None, hub_tg, "Session hub-session-token"),
+            ("POST", "/api/v1/telegram/app/passes", b"{}", hub_tg, "Session hub-session-token"),
+            ("DELETE", "/api/v1/telegram/app/passes/AbCdEfGhIjKl_-12", None, hub_tg, "Session hub-session-token")):
         telegram_case(f"telegram: {verb} {path.removeprefix('/api/v1/telegram/')} — к службе как есть", path,
                       method=verb, body=payload, extra=extra, checks=[
             ("ответ службы 200", lambda r, tg, c: r["status"] == 200 and r["body"] == b"telegram-says-200"),
@@ -1210,6 +1225,15 @@ else:
                       ("/tg", b"cord-test-miniapp")):
         gateway_case(f"точка в пути, обычный путь: {odd} — файл сборки", odd, checks=[
             ("200 и файл", lambda r, got, body=body: r["status"] == 200 and r["body"] == body),
+            ("получатели не спрошены", nobody),
+        ])
+    # Страница гостя (шаг 4б, волна 2): `/g` — путь SPA, файла нет — оболочка `index.html` общим правилом `@spa`, без
+    # кэша (она называет хэши текущей сборки); пропуск — во фрагменте, до шлюза он не доходит. Ни служба, ни ядро не
+    # спрошены.
+    for page in ("/g", "/g/"):
+        gateway_case(f"страница гостя: {page} — оболочка SPA без кэша", page, checks=[
+            ("200 и index.html", lambda r, got: r["status"] == 200 and r["body"] == b"cord-test-spa"),
+            ("Cache-Control no-cache", lambda r, got: hget(r["headers"], "Cache-Control") == "no-cache"),
             ("получатели не спрошены", nobody),
         ])
     for state, port, handler in upstreams().values():
