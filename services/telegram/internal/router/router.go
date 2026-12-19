@@ -14,7 +14,9 @@
 //     startgroup, когда бота добавили) — без ответа: дверь беседы ставит служба мест;
 //   - шаг 4б: `/start@<бот> <код привязки>` в беседе от человека (ссылка startgroup кода из Cord) — привязка встречи
 //     к месту беседы (Binder.Redeem, способ `startgroup`); любой исход — без сообщения в беседу, отказ — в журнал
-//     кодом. В личке выбор беседы кнопкой request_chat (chat_shared) — в учёт выбора (Binder.Chosen), без ответа;
+//     кодом. Команду с кодом видят участники беседы: код из любой `/start … <код>`, которая встречу не привязала
+//     (отказ, анонимный админ, лишние слова, сбой учёта, команда другому боту), сразу гаснет (Binder.Burn). В личке
+//     выбор беседы кнопкой request_chat (chat_shared) — в учёт выбора (Binder.Chosen), без ответа;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
 //
@@ -55,10 +57,16 @@ const supportPrefix = "support:"
 // членство мимо кэша, учёт, флаги ядра и дверь; привязка может занять обработчик до стольких.
 const redeemWait = 8 * time.Second
 
+// burnWait — срок гашения кода из команды в беседе: свой, без отмены по сроку обработчика и привязки (истёкший срок
+// привязки мог и быть причиной отказа), — одна запись в учёт.
+const burnWait = 2 * time.Second
+
 // Binder — привязка встречи кодом и выбор беседы (api.API): Redeem — общий путь всех способов привязки (предел
-// попыток, промахи, членство мимо кэша — внутри), Chosen — выбор беседы кнопкой request_chat в учёт.
+// попыток, промахи, членство мимо кэша — внутри), Burn — гашение кода по его хэшу (только этот код и только живой),
+// Chosen — выбор беседы кнопкой request_chat в учёт.
 type Binder interface {
 	Redeem(ctx context.Context, ask api.RedeemAsk) (store.Binding, *api.Refusal, time.Duration)
+	Burn(ctx context.Context, code string) (bool, error)
 	Chosen(ctx context.Context, userID int64, requestID int32, chatID int64) (bool, error)
 }
 
@@ -74,6 +82,8 @@ type Router struct {
 	log     *slog.Logger
 	// wait — срок одного вызова Bot API (callWait); тесты укорачивают его, чтобы не ждать.
 	wait time.Duration
+	// redeem — срок привязки по `/start@бот <код>` (redeemWait); тесты укорачивают его, чтобы не ждать.
+	redeem time.Duration
 	// binder — привязка по `/start@бот <код>` и выбор беседы (Binds); nil — молча, как до шага 4б.
 	binder Binder
 }
@@ -86,7 +96,7 @@ func New(api *botapi.Client, cfg config.Config, support CallbackHandler, ps *pla
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Router{api: api, cfg: cfg, support: support, places: ps, log: log, wait: callWait}
+	return &Router{api: api, cfg: cfg, support: support, places: ps, log: log, wait: callWait, redeem: redeemWait}
 }
 
 // Binds — привязывать встречи по `/start@бот <код>` в беседе и записывать выбор беседы из лички через b (api.API).
@@ -173,9 +183,17 @@ func (r *Router) message(ctx context.Context, m *botapi.Message) error {
 			// Сбой учёта ответу не помеха: человек ждёт кнопку, а беседа, что не учлась, ответа и так не получит (Cord).
 			return errors.Join(observed, r.places.Cord(ctx, m))
 		}
-		if code, ok := r.startCode(m); ok {
-			// Учёт беседы — раньше: команда могла прийти раньше my_chat_member, и дверь беседы уже стоит.
-			return errors.Join(observed, r.startgroup(ctx, m, code))
+		if code, binds := r.startCode(m); code != "" {
+			// Учёт беседы — раньше: команда могла прийти раньше my_chat_member, и дверь беседы уже стоит. Гасить ли код,
+			// решает только исход: всё, кроме удачной привязки, его гасит (итоговая проверка 4б-1, C-1).
+			bound, err := false, error(nil)
+			if binds {
+				bound, err = r.startgroup(ctx, m, code)
+			}
+			if !bound {
+				r.burn(ctx, m, code)
+			}
+			return errors.Join(observed, err)
 		}
 		return observed
 	}
@@ -226,44 +244,75 @@ func command(text string) (name, bot string) {
 	return name, bot
 }
 
-// startCode — сообщение беседы m — `/start@<бот> <код привязки>` от человека (ссылка startgroup кода из Cord): код —
-// по образцу (bindcode.Parse; `cord` ссылки «Добавить Cord в беседу» и прочее — нет). Команда другому боту, без кода,
-// от анонимного админа или канала (человека не узнать) — нет. Без привязки (Binds) — нет.
-func (r *Router) startCode(m *botapi.Message) (string, bool) {
-	if r.binder == nil || m.From == nil || m.From.IsBot || m.SenderChat != nil {
-		return "", false
-	}
-	fields := strings.Fields(m.Text)
+// startCode — код привязки из сообщения беседы m: команда `/start` (с именем любого бота или без) и за ней код по
+// образцу (bindcode.Parse) — первым словом или, короткий, набранный с пробелом, двумя; `cord` ссылки «Добавить Cord в
+// беседу», прочее и без привязки (Binds) — пусто. Код из такой команды видят участники беседы, поэтому он нужен и
+// там, где команда не привязывает. binds — привязка ли это (ссылка startgroup кода из Cord): от человека (не от
+// анонимного админа, канала или бота — их не узнать), этому боту или без имени, код — первым словом и без лишних слов.
+func (r *Router) startCode(m *botapi.Message) (code string, binds bool) {
 	name, bot := command(m.Text)
-	if name != "/start" || (bot != "" && !strings.EqualFold(bot, r.places.BotUsername())) || len(fields) != 2 {
+	fields := strings.Fields(m.Text)
+	if r.binder == nil || name != "/start" || len(fields) < 2 {
 		return "", false
 	}
-	if _, _, ok := bindcode.Parse(fields[1]); !ok {
-		return "", false
+	if isCode(fields[1]) {
+		person := m.From != nil && !m.From.IsBot && m.SenderChat == nil
+		ours := bot == "" || strings.EqualFold(bot, r.places.BotUsername())
+		return fields[1], person && ours && len(fields) == 2
 	}
-	return fields[1], true
+	// Короткий код, набранный с пробелом (`XXXX XXXX`), — два слова: привязкой это не было, но код в беседе виден.
+	if len(fields) >= 3 {
+		if code = fields[1] + " " + fields[2]; isCode(code) {
+			return code, false
+		}
+	}
+	return "", false
+}
+
+// isCode — text — код привязки по образцу (bindcode.Parse).
+func isCode(text string) bool {
+	_, _, ok := bindcode.Parse(text)
+	return ok
 }
 
 // startgroup — привязка встречи кода code к месту всей беседы сообщения m (places.ChatPlace: место заводится, если
 // команда пришла раньше my_chat_member) способом `startgroup`; время доказательства — время сообщения (по нему
 // привязка проверяет, не удалил ли человек данные после). Работа — redeemWait без отмены по сроку обработчика
 // (Ruling 27). Ответа в беседу нет ни на удачу, ни на отказ (бот пишет в ленту только дверь): отказ — в журнал кодом
-// (Redeem пишет и причину). Ошибка — только сбой учёта места.
-func (r *Router) startgroup(ctx context.Context, m *botapi.Message, code string) error {
-	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), redeemWait)
+// (Redeem пишет и причину). bound — встреча привязана (иначе код гасит вызывающий); ошибка — только сбой учёта места.
+func (r *Router) startgroup(ctx context.Context, m *botapi.Message, code string) (bound bool, err error) {
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.redeem)
 	defer cancel()
 	placeID, err := r.places.ChatPlace(work, m.Chat.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, refusal, _ := r.binder.Redeem(work, api.RedeemAsk{UserID: m.From.ID, PlaceID: placeID, Code: code,
 		Method: store.BoundStartgroup, IssuedAt: time.Unix(m.Date, 0)})
 	if refusal != nil {
 		r.log.Info("привязка по ссылке startgroup не удалась", "chat_type", m.Chat.Type, "code", refusal.Code)
-		return nil
+		return false, nil
 	}
 	r.log.Info("встреча привязана по ссылке startgroup", "chat_type", m.Chat.Type)
-	return nil
+	return true, nil
+}
+
+// burn гасит код code из команды в беседе m, которая встречу не привязала, если он ещё жив (Binder.Burn: только этот
+// код, по его хэшу, а не живой код его встречи — им мог стать уже другой). Команду видят участники беседы: иначе код
+// ещё до 10 минут мог бы привязать встречу создателя к чужой беседе. Срок — свой (burnWait), без отмены по сроку
+// обработчика и привязки. Ответа в беседу нет; в журнал — что код погашен или что учёт не ответил, без кода, хэша и
+// номеров.
+func (r *Router) burn(ctx context.Context, m *botapi.Message, code string) {
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), burnWait)
+	defer cancel()
+	burned, err := r.binder.Burn(work, code)
+	switch {
+	case err != nil:
+		r.log.Warn("код привязки из команды в беседе не погашен: учёт не ответил", "chat_type", m.Chat.Type,
+			"error", err.Error())
+	case burned:
+		r.log.Info("код привязки из команды в беседе погашен: встречу он не привязал", "chat_type", m.Chat.Type)
+	}
 }
 
 // chatShared — в личке выбор беседы кнопкой request_chat (chat_shared): в учёт выбора человека под номером запроса

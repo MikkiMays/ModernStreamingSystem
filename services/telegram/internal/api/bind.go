@@ -583,6 +583,24 @@ func (a *API) Redeem(ctx context.Context, ask RedeemAsk) (store.Binding, *Refusa
 	return binding, nil, 0
 }
 
+// Burn гасит код привязки code (как прислан: длинный или короткий), если он ещё жив, и говорит, погасил ли. Роутер
+// гасит так код из команды `/start@бот <код>` в беседе, которая встречу не привязала: команду видят участники беседы.
+// Гаснет именно этот код — по его хэшу (store.BurnCode), а не живой код его встречи: им мог стать уже другой. Без
+// пределов и промахов и без ответа человеку (в беседу бот не пишет — оракула нет): погасить код может только тот, кто
+// его знает, — тот же, кто мог бы им привязать. Не код по образцу — false без ошибки. В журнал Burn не пишет — пишет
+// роутер, без кода. Ошибка — учёт не подключён или не ответил.
+func (a *API) Burn(ctx context.Context, code string) (bool, error) {
+	canon, long, ok := bindcode.Parse(code)
+	if !ok {
+		return false, nil
+	}
+	b := a.backend.Load()
+	if b == nil {
+		return false, errors.New("гашение кода привязки: база не подключена")
+	}
+	return b.Store.BurnCode(ctx, bindcode.Hash(a.bindKey, canon, long), long)
+}
+
 // missesLeft — у человека person, беседы chat и (у короткого кода, long false) всей службы ещё есть промахи (проверка,
 // без траты): за пределом — отказ TG_RATE_LIMIT и сколько ждать. Redeem зовёт её второй раз под замком места, прямо
 // перед поиском кода (Ruling 9).

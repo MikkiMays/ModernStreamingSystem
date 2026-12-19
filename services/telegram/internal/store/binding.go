@@ -159,6 +159,34 @@ func (s *Store) CancelCode(ctx context.Context, roomID string) error {
 	return nil
 }
 
+// BurnCode гасит (отменяет) код с хэшем hash — длинного (long) или короткого, — только если он жив, и говорит, погасил
+// ли: так роутер гасит код из команды `/start@бот <код>` в беседе, которая встречу не привязала (команду видят
+// участники беседы). Гасится именно этот код, а не живой код его встречи, как у CancelCode: им мог стать уже другой
+// («Обновить код» в Cord после команды) — его гашение не трогает. Живой код с одним хэшем один (уникальные индексы
+// живых), так что гасится не больше одной строки; истёкший, использованный и отменённый — false, ничего не меняется.
+// Привязка этим кодом разом (BindByCode) и гашение берут одну строку: решает первый, второй видит её итог —
+// использованный код не гасится, погашенный не привязывает. Уровень — READ COMMITTED явно (как у CancelCode): при
+// умолчании базы REPEATABLE READ гашение, ждавшее привязку, падало бы с 40001, а не видело её итог.
+func (s *Store) BurnCode(ctx context.Context, hash []byte, long bool) (bool, error) {
+	if err := checkCodeHash(hash); err != nil {
+		return false, err
+	}
+	column := "short_hash"
+	if long {
+		column = "long_hash"
+	}
+	var burned bool
+	err := pgx.BeginTxFunc(ctx, s.pool, readCommitted, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "UPDATE bind_codes SET canceled_at = now() WHERE "+column+" = $1 AND "+liveCode, hash)
+		burned = tag.RowsAffected() > 0
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("гашение кода привязки: %w", err)
+	}
+	return burned, nil
+}
+
 // CodeByHash — код по хэшу: длинного (long) или короткого. Строк с одним хэшем бывает несколько (уникален он только
 // среди живых: тот же код может достаться другой встрече после использования прежнего) — берётся самая свежая; живой
 // код всегда самый свежий из своих. found false — такого кода за срок хранения (CodeKeep) не выдавали; live false —

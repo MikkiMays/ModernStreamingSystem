@@ -434,6 +434,92 @@ func TestCodeByHashExpired(t *testing.T) {
 	}
 }
 
+func TestBurnCode(t *testing.T) {
+	// Гашение кода из команды в беседе (итоговая проверка 4б-1, C-1): гаснет только живой код с этим хэшем — длинным
+	// или коротким, своим столбцом, — а не живой код его встречи. Погашенный не привязывает; повтор, отменённый,
+	// использованный, истёкший и незнакомый хэш — false, и в учёте ничего не меняется.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	burn := func(hash []byte, long bool) bool {
+		t.Helper()
+		burned, err := s.BurnCode(ctx, hash, long)
+		if err != nil {
+			t.Fatalf("BurnCode: %v", err)
+		}
+		return burned
+	}
+	canceled := func(id int64) bool {
+		t.Helper()
+		var canceled bool
+		scan(t, address, "SELECT canceled_at IS NOT NULL FROM telegram.bind_codes WHERE id = $1", []any{id}, &canceled)
+		return canceled
+	}
+
+	// Длинный хэш: код погашен и не привязывает; повтор — false.
+	dota := issueCode(t, s, roomDota, "Дота", 1, 2)
+	if !burn(digest(1), true) {
+		t.Fatal("живой код по длинному хэшу не погашен")
+	}
+	if _, live, found := lookup(t, s, digest(1), true); !found || live || !canceled(dota.ID) {
+		t.Fatalf("погашенный код: жив %v, найден %v, отменён %v", live, found, canceled(dota.ID))
+	}
+	if burn(digest(1), true) {
+		t.Fatal("погашенный код погашен второй раз")
+	}
+	place, _, _ := s.EnsurePlace(ctx, -100, 0)
+	if _, err := s.BindByCode(ctx, dota.ID, byCode(place.ID), unrevoked()); !errors.Is(err, store.ErrCodeSpent) {
+		t.Fatalf("привязка погашенным кодом: %v, ждали ErrCodeSpent", err)
+	}
+
+	// Короткий хэш — свой столбец: хэш не того столбца кода не гасит.
+	short := issueCode(t, s, roomDota, "Дота", 3, 4)
+	if burn(digest(3), false) || burn(digest(4), true) || canceled(short.ID) {
+		t.Fatal("хэш не того столбца погасил код")
+	}
+	if !burn(digest(4), false) || !canceled(short.ID) {
+		t.Fatal("живой код по короткому хэшу не погашен")
+	}
+
+	// Прежний код встречи (его отменило «Обновить код») гасится впустую: живой код той же встречи — другой, он не
+	// тронут. Не тронут и живой код другой встречи.
+	issueCode(t, s, roomQuake, "Квейк", 5, 6)
+	fresh := issueCode(t, s, roomQuake, "Квейк", 7, 8)
+	chess := issueCode(t, s, roomChess, "Шахматы", 9, 10)
+	if burn(digest(5), true) || burn(digest(6), false) {
+		t.Fatal("отменённый прежний код погашен")
+	}
+	if live, found, err := s.LiveCode(ctx, roomQuake); err != nil || !found || live != fresh {
+		t.Fatalf("живой код той же встречи: %+v, %v, %v; ждали %+v", live, found, err, fresh)
+	}
+	if !burn(digest(7), true) {
+		t.Fatal("живой код встречи не погашен")
+	}
+	if live, found, err := s.LiveCode(ctx, roomChess); err != nil || !found || live != chess {
+		t.Fatalf("живой код другой встречи: %+v, %v, %v; ждали %+v", live, found, err, chess)
+	}
+
+	// Использованный код не гасится: отмена не ложится поверх использования. Истёкший — не жив: тоже false.
+	movie := issueCode(t, s, roomMovie, "Кино", 11, 12)
+	if _, err := s.BindByCode(ctx, movie.ID, byCode(place.ID), unrevoked()); err != nil {
+		t.Fatalf("BindByCode: %v", err)
+	}
+	if burn(digest(11), true) || burn(digest(12), false) || !codeUsed(t, address, movie.ID) || canceled(movie.ID) {
+		t.Fatal("использованный код погашен")
+	}
+	run(t, address, "UPDATE telegram.bind_codes SET expires_at = now() - interval '1 second' WHERE id = $1", chess.ID)
+	if burn(digest(9), true) || canceled(chess.ID) {
+		t.Fatal("истёкший код погашен")
+	}
+
+	// Незнакомый хэш — false; негодный — ошибка программы.
+	if burn(digest(99), true) || burn(digest(99), false) {
+		t.Fatal("незнакомый хэш что-то погасил")
+	}
+	if _, err := s.BurnCode(ctx, digest(1)[:31], true); err == nil {
+		t.Fatal("хэш 31 байт: ждали ошибку")
+	}
+}
+
 func TestBindByCodeOnce(t *testing.T) {
 	// Код работает один раз: привязка заведена, код использован; второй вызов — ErrCodeSpent, привязка одна. Встреча,
 	// уже привязанная, второго места не получает и новым кодом — ErrRoomBound, а код остаётся живым.

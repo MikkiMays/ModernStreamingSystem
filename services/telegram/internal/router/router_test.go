@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -28,6 +30,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -89,6 +92,8 @@ type harness struct {
 	supportErr error
 	// places — служба мест роутера (withPlaces); nil — её нет.
 	places *places.Service
+	// address — база учёта (withPlaces); пусто — её нет.
+	address string
 }
 
 func newHarness(t *testing.T, cfg config.Config) *harness {
@@ -105,7 +110,8 @@ func newHarness(t *testing.T, cfg config.Config) *harness {
 // sendMessage отвечает сообщением doorID.
 func (h *harness) withPlaces(cfg config.Config) *store.Store {
 	h.t.Helper()
-	st, err := store.Open(h.t.Context(), storetest.Database(h.t))
+	h.address = storetest.Database(h.t)
+	st, err := store.Open(h.t.Context(), h.address)
 	if err != nil {
 		h.t.Fatalf("Open: %v", err)
 	}
@@ -1024,14 +1030,22 @@ func (h *harness) withBinding() *store.Store {
 // issueCode — живой код привязки встречи bindRoom (10 минут): длинный, как его несёт ссылка startgroup.
 func issueCode(t *testing.T, st *store.Store) string {
 	t.Helper()
-	long, short := bindcode.New()
+	long, _ := issueFor(t, st, bindRoom)
+	return long
+}
+
+// issueFor — живой код привязки встречи room (10 минут): длинный и короткий, как их показывает панель Cord. Прежний
+// живой код встречи отменён (IssueCode).
+func issueFor(t *testing.T, st *store.Store, room string) (long, short string) {
+	t.Helper()
+	long, short = bindcode.New()
 	canon, _, _ := bindcode.Parse(short)
 	key := keys.Derive(internalSecret, keys.BindCode)
-	if _, err := st.IssueCode(t.Context(), bindRoom, "Планёрка", bindcode.Hash(key, long, true),
+	if _, err := st.IssueCode(t.Context(), room, "Планёрка", bindcode.Hash(key, long, true),
 		bindcode.Hash(key, canon, false), 10*time.Minute); err != nil {
 		t.Fatalf("IssueCode: %v", err)
 	}
-	return long
+	return long, short
 }
 
 // startgroup — `/start@cord_online_bot <param>` от by в беседе, отправленное at.
@@ -1084,8 +1098,13 @@ func TestStartgroupBinds(t *testing.T) {
 	if !strings.Contains(h.journal.String(), `"code":"TG_SESSION"`) {
 		t.Fatalf("отказ не в журнале: %s", h.journal.String())
 	}
+	// Отказ гасит код из команды (C-1): создатель берёт новый.
+	if alive(t, st, long) || h.burned() != 1 {
+		t.Fatalf("код после отказа: жив %v, гашений %d", alive(t, st, long), h.burned())
+	}
+	again := issueCode(t, st)
 
-	if err := h.handle(startgroup(long, tester, erased.Add(2*time.Second))); err != nil {
+	if err := h.handle(startgroup(again, tester, erased.Add(2*time.Second))); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
 	b, bound, err := st.ActiveBinding(t.Context(), place.ID)
@@ -1098,16 +1117,22 @@ func TestStartgroupBinds(t *testing.T) {
 		!strings.Contains(calls[1], "Встреча «Планёрка»") {
 		t.Fatalf("привязка — вызовы %v; ждали членство и правку двери, без сообщений в беседу", calls)
 	}
-	for _, secret := range []string{long, chatTitle, strconv.FormatInt(tester.ID, 10), bindRoom} {
+	// Удача кода не гасит: он использован, гашений по-прежнему одно.
+	if alive(t, st, again) || h.burned() != 1 {
+		t.Fatalf("код после привязки: жив %v, гашений %d", alive(t, st, again), h.burned())
+	}
+	for _, secret := range []string{long, again, chatTitle, strconv.FormatInt(tester.ID, 10), bindRoom} {
 		if strings.Contains(h.journal.String(), secret) {
 			t.Fatalf("в журнале %q: %s", secret, h.journal.String())
 		}
 	}
+	h.noLeaks(long, again)
 }
 
 func TestStartgroupWrongCodeIsSilent(t *testing.T) {
 	// Неверный код, код не админа, анонимный админ, команда другому боту, `cord` и не код — ни слова в беседу.
-	// Неверный код и не админ — отказ в журнал кодом (Redeem); не код и чужая команда — без Redeem и без строки журнала.
+	// Неверный код и не админ — отказ в журнал кодом (Redeem); не код и чужая команда — без Redeem и без строки журнала
+	// (код не админа его отказ уже погасил — гасить нечего; гашение живого кода — TestStartgroup…Burns…).
 	h := newHarness(t, testers())
 	st := h.withBinding()
 	if err := h.handle(membershipOf("supergroup", botapi.ChatMember{Status: "left"},
@@ -1166,6 +1191,299 @@ func TestStartgroupWrongCodeIsSilent(t *testing.T) {
 	if _, bound, err := st.ActiveBinding(t.Context(), place.ID); err != nil || bound {
 		t.Fatalf("привязка после отказов: %v, %v", bound, err)
 	}
+}
+
+// Гашение кода из команды в беседе (итоговая проверка 4б-1, C-1; Ruling 15).
+
+// secondRoom — вторая встреча Cord: её код предъявляют месту, у которого встреча уже есть.
+const secondRoom = "1f8fad5b-d9cb-469f-a165-70867728950e"
+
+// burnedLine — строка журнала роутера: код из команды в беседе погашен.
+const burnedLine = "код привязки из команды в беседе погашен"
+
+// alive — код code (как в команде) жив в учёте: панель Cord его показывает, и он ещё привязывает.
+func alive(t *testing.T, st *store.Store, code string) bool {
+	t.Helper()
+	canon, long, ok := bindcode.Parse(code)
+	if !ok {
+		t.Fatalf("не код: %q", code)
+	}
+	_, live, _, err := st.CodeByHash(t.Context(), bindcode.Hash(keys.Derive(internalSecret, keys.BindCode), canon,
+		long), long)
+	if err != nil {
+		t.Fatalf("CodeByHash: %v", err)
+	}
+	return live
+}
+
+// burned — сколько раз роутер написал, что погасил код.
+func (h *harness) burned() int { return strings.Count(h.journal.String(), burnedLine) }
+
+// noLeaks — строки журнала о гашении несут только вид беседы, а во всём журнале нет ни кодов codes (как в команде и
+// без дефиса), ни их хэшей, ни встреч, ни номера и названия беседы.
+func (h *harness) noLeaks(codes ...string) {
+	h.t.Helper()
+	journal := h.journal.String()
+	for line := range strings.SplitSeq(strings.TrimSpace(journal), "\n") {
+		if !strings.Contains(line, "из команды в беседе") {
+			continue
+		}
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			h.t.Fatalf("строка журнала %q: %v", line, err)
+		}
+		for key := range fields {
+			if key != "time" && key != "level" && key != "msg" && key != "chat_type" {
+				h.t.Fatalf("в строке гашения поле %q: %s", key, line)
+			}
+		}
+	}
+	key := keys.Derive(internalSecret, keys.BindCode)
+	leaks := []string{bindRoom, secondRoom, chatTitle, strconv.FormatInt(groupID, 10)}
+	for _, code := range codes {
+		canon, long, _ := bindcode.Parse(code)
+		hash := bindcode.Hash(key, canon, long)
+		leaks = append(leaks, code, canon, hex.EncodeToString(hash), base64.StdEncoding.EncodeToString(hash),
+			base64.RawURLEncoding.EncodeToString(hash))
+	}
+	for _, leak := range leaks {
+		if strings.Contains(journal, leak) {
+			h.t.Fatalf("в журнале %q: %s", leak, journal)
+		}
+	}
+}
+
+// boundGroup — беседа с ботом-админом в учёте (бота добавил проверяющий) и её место; вызовы Telegram забыты.
+func (h *harness) boundGroup(st *store.Store) store.Place {
+	h.t.Helper()
+	if err := h.handle(membershipOf("supergroup", botapi.ChatMember{Status: "left"},
+		botapi.ChatMember{Status: "administrator", CanPinMessages: true}, tester)); err != nil {
+		h.t.Fatalf("Handle: %v", err)
+	}
+	h.take()
+	place, found, err := st.PlaceOf(h.t.Context(), groupID, 0)
+	if err != nil || !found {
+		h.t.Fatalf("место беседы: %v, %v", found, err)
+	}
+	return place
+}
+
+func TestStartgroupRefusalBurnsCode(t *testing.T) {
+	// Любой отказ привязки по `/start@бот <код>` гасит код из команды — её видят участники беседы, — и панель Cord
+	// после этого видит, что живого кода нет: не админ, место уже привязано, срок привязки истёк (Telegram молчит о
+	// членстве — гашение идёт в своём сроке). Погашенный код не привязывает и админу. Удача кода не гасит: он
+	// использован. Ни слова в беседу; в журнале — ни кода, ни хэша, ни номеров.
+	h := newHarness(t, testers())
+	st := h.withBinding()
+	place := h.boundGroup(st)
+	admin := h.answers["getChatMember"]
+	now := time.Now()
+
+	// Не админ: отказ после getChatMember — код погашен; админ им уже не привяжет.
+	long, short := issueFor(t, st, bindRoom)
+	h.mu.Lock()
+	h.answers["getChatMember"] = `{"status":"member","user":{"id":2002,"is_bot":false,"first_name":"X"}}`
+	h.mu.Unlock()
+	if err := h.handle(startgroup(long, other, now)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if got := methods(h.take()); !slices.Equal(got, []string{"getChatMember"}) {
+		t.Fatalf("не админ — вызовы %v", got)
+	}
+	if !strings.Contains(h.journal.String(), `"code":"TG_NOT_ADMIN"`) || alive(t, st, long) || h.burned() != 1 {
+		t.Fatalf("не админ: код жив %v, гашений %d; журнал %s", alive(t, st, long), h.burned(), h.journal.String())
+	}
+	if _, found, err := st.LiveCode(t.Context(), bindRoom); err != nil || found {
+		t.Fatalf("панель видит живой код: %v, %v", found, err)
+	}
+	h.mu.Lock()
+	h.answers["getChatMember"] = admin
+	h.mu.Unlock()
+	if err := h.handle(startgroup(long, tester, now)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	h.take()
+	if !strings.Contains(h.journal.String(), `"code":"TG_CODE_EXPIRED"`) || h.burned() != 1 {
+		t.Fatalf("погашенный код админа: гашений %d; журнал %s", h.burned(), h.journal.String())
+	}
+	if _, bound, err := st.ActiveBinding(t.Context(), place.ID); err != nil || bound {
+		t.Fatalf("погашенный код привязал: %v, %v", bound, err)
+	}
+
+	// Удача: код использован, не погашен — гашений не прибавилось.
+	again := issueCode(t, st)
+	if err := h.handle(startgroup(again, tester, now)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	h.take()
+	if b, bound, err := st.ActiveBinding(t.Context(), place.ID); err != nil || !bound || b.RoomID != bindRoom {
+		t.Fatalf("привязка: %+v, %v, %v", b, bound, err)
+	}
+	if alive(t, st, again) || h.burned() != 1 {
+		t.Fatalf("удача: код жив %v, гашений %d", alive(t, st, again), h.burned())
+	}
+
+	// Место уже привязано: код другой встречи погашен, её панель живого кода не видит.
+	taken, takenShort := issueFor(t, st, secondRoom)
+	if err := h.handle(startgroup(taken, tester, now)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	h.take()
+	if !strings.Contains(h.journal.String(), `"code":"TG_ALREADY_BOUND"`) || alive(t, st, taken) || h.burned() != 2 {
+		t.Fatalf("место занято: код жив %v, гашений %d", alive(t, st, taken), h.burned())
+	}
+
+	// Срок привязки истёк, пока Telegram молчал о членстве: отказ — и код гаснет в своём сроке, не в истёкшем.
+	late, lateShort := issueFor(t, st, secondRoom)
+	h.router.redeem = 300 * time.Millisecond
+	h.mu.Lock()
+	h.stall["getChatMember"] = true
+	h.mu.Unlock()
+	if err := h.handle(startgroup(late, tester, now)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	h.take()
+	if !strings.Contains(h.journal.String(), `"code":"TG_OFF"`) || alive(t, st, late) || h.burned() != 3 {
+		t.Fatalf("срок истёк: код жив %v, гашений %d; журнал %s", alive(t, st, late), h.burned(), h.journal.String())
+	}
+	if _, found, err := st.LiveCode(t.Context(), secondRoom); err != nil || found {
+		t.Fatalf("панель второй встречи видит живой код: %v, %v", found, err)
+	}
+	if b, bound, err := st.ActiveBinding(t.Context(), place.ID); err != nil || !bound || b.RoomID != bindRoom {
+		t.Fatalf("привязка места после отказов: %+v, %v, %v", b, bound, err)
+	}
+	h.noLeaks(long, short, again, taken, takenShort, late, lateShort)
+}
+
+func TestStartgroupNonBindBurnsCode(t *testing.T) {
+	// Команду с кодом, которую роутер привязкой не считает, видят те же участники беседы — код из неё гаснет сразу,
+	// без Redeem и без Telegram: анонимный админ (так выглядит админ с «анонимностью», нажавший ссылку startgroup),
+	// бот, лишнее слово после кода, команда другому боту, короткий код, набранный с пробелом. Гаснет только код из
+	// команды: прежний код встречи (его уже сменило «Обновить код») гасится впустую, живой код встречи — другой, он
+	// не тронут. Гашение не зависит от срока обработчика: он уже истёк — код всё равно гаснет.
+	h := newHarness(t, testers())
+	st := h.withBinding()
+	place := h.boundGroup(st)
+	now := time.Now()
+
+	anonymous := func(code string) botapi.Update {
+		u := startgroup(code, botapi.User{ID: 1087968824, IsBot: true, FirstName: "Group"}, now)
+		u.Message.SenderChat = &botapi.Chat{ID: groupID, Type: "supergroup"}
+		return u
+	}
+	bot := botapi.User{ID: 3003, IsBot: true, FirstName: "Другой бот"}
+	var codes []string
+	for name, command := range map[string]func(long, short string) botapi.Update{
+		"анонимный админ": func(long, _ string) botapi.Update { return anonymous(long) },
+		"бот":             func(long, _ string) botapi.Update { return startgroup(long, bot, now) },
+		"лишнее слово":    func(long, _ string) botapi.Update { return startgroup(long+" спасибо", tester, now) },
+		"другому боту":    func(long, _ string) botapi.Update { return inGroup("/start@other_bot "+long, tester) },
+		"короткий":        func(_, short string) botapi.Update { return startgroup(short+" ещё", tester, now) },
+		"короткий пробелом": func(_, short string) botapi.Update {
+			return inGroup("/start "+strings.Replace(short, "-", " ", 1), tester)
+		},
+	} {
+		long, short := issueFor(t, st, bindRoom)
+		codes = append(codes, long, short)
+		before := h.burned()
+		if err := h.handle(command(long, short)); err != nil {
+			t.Fatalf("%s: Handle: %v", name, err)
+		}
+		if got := h.take(); len(got) != 0 {
+			t.Fatalf("%s: вызовы %v; ждали тишину", name, got)
+		}
+		if alive(t, st, long) || h.burned() != before+1 {
+			t.Fatalf("%s: код жив %v, гашений %d (было %d)", name, alive(t, st, long), h.burned(), before)
+		}
+	}
+	if strings.Contains(h.journal.String(), `"code":"TG_`) {
+		t.Fatalf("не привязки дошли до Redeem: %s", h.journal.String())
+	}
+
+	// Прежний код встречи гасится впустую: живой — другой, его не трогают.
+	old, _ := issueFor(t, st, bindRoom)
+	fresh, freshShort := issueFor(t, st, bindRoom)
+	codes = append(codes, old, fresh, freshShort)
+	before := h.burned()
+	if err := h.handle(anonymous(old)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if !alive(t, st, fresh) || h.burned() != before {
+		t.Fatalf("прежний код погасил живой: жив %v, гашений %d (было %d)", alive(t, st, fresh), h.burned(), before)
+	}
+
+	// Срок обработчика уже истёк: учёт беседы не ответил, а код всё равно погашен — у гашения свой срок.
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := h.router.Handle(done, anonymous(fresh)); err == nil {
+		t.Fatal("учёт беседы ответил в отменённом сроке")
+	}
+	if alive(t, st, fresh) || h.burned() != before+1 {
+		t.Fatalf("истёкший обработчик: код жив %v, гашений %d", alive(t, st, fresh), h.burned())
+	}
+	if _, bound, err := st.ActiveBinding(t.Context(), place.ID); err != nil || bound {
+		t.Fatalf("привязка без привязки: %v, %v", bound, err)
+	}
+	h.noLeaks(codes...)
+}
+
+func TestStartgroupLedgerFailureBurnsCode(t *testing.T) {
+	// Учёт мест не ответил (ChatPlace — ошибка обработчика): до Redeem и Telegram дело не дошло, а код из команды всё
+	// равно погашен — у гашения своя запись в учёт кодов.
+	h := newHarness(t, testers())
+	st := h.withBinding()
+	long := issueCode(t, st)
+	conn, err := pgx.Connect(t.Context(), h.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(t.Context(), "ALTER TABLE telegram.places RENAME TO places_gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.handle(startgroup(long, other, time.Now())); err == nil {
+		t.Fatal("учёт мест без таблицы ответил")
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("вызовы %v; ждали тишину", got)
+	}
+	if alive(t, st, long) || h.burned() != 1 {
+		t.Fatalf("сбой учёта мест: код жив %v, гашений %d", alive(t, st, long), h.burned())
+	}
+	h.noLeaks(long)
+}
+
+func TestStartgroupEleventhAttemptBurnsCode(t *testing.T) {
+	// Попыток предъявить код — 10 за 10 минут на человека, и у пути роутера тоже: одиннадцатая `/start@бот k…`
+	// останавливается до getChatMember (TG_RATE_LIMIT) — и её код погашен.
+	h := newHarness(t, testers())
+	st := h.withBinding()
+	h.boundGroup(st)
+	h.mu.Lock()
+	h.answers["getChatMember"] = `{"status":"member","user":{"id":2002,"is_bot":false,"first_name":"X"}}`
+	h.mu.Unlock()
+	now := time.Now()
+	first := issueCode(t, st)
+	for i := range 10 {
+		if err := h.handle(startgroup(first, other, now)); err != nil {
+			t.Fatalf("попытка %d: %v", i+1, err)
+		}
+		if got := methods(h.take()); !slices.Equal(got, []string{"getChatMember"}) {
+			t.Fatalf("попытка %d — вызовы %v", i+1, got)
+		}
+	}
+	last := issueCode(t, st)
+	if err := h.handle(startgroup(last, other, now)); err != nil {
+		t.Fatalf("11-я попытка: %v", err)
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("11-я попытка — вызовы %v; ждали остановку до Telegram", got)
+	}
+	if !strings.Contains(h.journal.String(), `"code":"TG_RATE_LIMIT"`) || alive(t, st, last) || h.burned() != 2 {
+		t.Fatalf("11-я попытка: код жив %v, гашений %d; журнал %s", alive(t, st, last), h.burned(),
+			h.journal.String())
+	}
+	h.noLeaks(first, last)
 }
 
 func TestChatSharedRecordsChoice(t *testing.T) {

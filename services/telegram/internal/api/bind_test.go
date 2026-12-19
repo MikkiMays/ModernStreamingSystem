@@ -824,6 +824,99 @@ func TestRedeemExpiredCanceledUsed(t *testing.T) {
 	}
 }
 
+func TestBurnOnlyThisCode(t *testing.T) {
+	// Гашение кода из команды в беседе (итоговая проверка 4б-1, C-1): длинный и короткий (как выдан, без дефиса,
+	// строчными) гасят именно свой код — по его хэшу, а не живой код встречи; панель после этого видит `code: null`.
+	// Повтор, прежний код встречи, которой тем временем «Обновили код», использованный код и не код — false, и ничего не
+	// меняется. Пределов у гашения нет, и попыток и промахов оно не тратит. В журнал Burn не пишет.
+	w := newWorld(t)
+	w.cordRooms(map[string]*cordRoom{otherRoom: {title: "Планёрка"}})
+	burn := func(code string) bool {
+		t.Helper()
+		burned, err := w.api.Burn(t.Context(), code)
+		if err != nil {
+			t.Fatalf("Burn: %v", err)
+		}
+		return burned
+	}
+	var codes []codeReply
+
+	long := w.issue(otherRoom)
+	codes = append(codes, long)
+	if !burn(long.long()) {
+		t.Fatal("живой код по длинному не погашен")
+	}
+	if got := w.status(otherRoom).Code; got != nil {
+		t.Fatalf("панель видит погашенный код: %+v", got)
+	}
+	if used, canceled := w.codeRow(long.Code); used || !canceled {
+		t.Fatalf("погашенный код: использован %v, отменён %v", used, canceled)
+	}
+	if burn(long.long()) || burn(long.Code) {
+		t.Fatal("погашенный код погашен второй раз")
+	}
+
+	// Выдач у встречи — 6 в час: короткий проверяется в трёх видах.
+	for name, typed := range map[string]func(string) string{
+		"как выдан":            func(c string) string { return c },
+		"без дефиса строчными": func(c string) string { return strings.ToLower(strings.ReplaceAll(c, "-", "")) },
+		"с пробелом":           func(c string) string { return strings.ReplaceAll(c, "-", " ") },
+	} {
+		short := w.issue(otherRoom)
+		codes = append(codes, short)
+		if !burn(typed(short.Code)) {
+			t.Fatalf("короткий %s не погашен", name)
+		}
+		if used, canceled := w.codeRow(short.Code); used || !canceled || w.status(otherRoom).Code != nil {
+			t.Fatalf("короткий %s: использован %v, отменён %v", name, used, canceled)
+		}
+	}
+
+	// «Обновить код» после команды: прежний код гасится впустую, живой код встречи — другой, он не тронут.
+	old := w.issue(otherRoom)
+	fresh := w.issue(otherRoom)
+	codes = append(codes, old, fresh)
+	if burn(old.long()) || burn(old.Code) {
+		t.Fatal("прежний код встречи погашен")
+	}
+	if used, canceled := w.codeRow(fresh.Code); used || canceled || w.status(otherRoom).Code == nil {
+		t.Fatalf("живой код встречи тронут: использован %v, отменён %v", used, canceled)
+	}
+
+	// Ни пределов, ни трат: двадцать гашений неверных кодов — промахи человека и беседы целы (неверный код — 404, а не
+	// 429), а следом живой код привязывает. Использованный код не гасится.
+	for i := range 20 {
+		if burn(wrongCode(i)) {
+			t.Fatalf("неверный код %d погашен", i)
+		}
+	}
+	for _, text := range []string{"", "cord", "k-short", "K7M4-QX9O", fresh.long() + " ещё"} {
+		if burn(text) {
+			t.Fatalf("не код %q погашен", text)
+		}
+	}
+	anna, _ := w.open(annaUser, w.place.ID)
+	if a := w.redeem(anna, wrongCode(30), ""); a.status != http.StatusNotFound || a.code() != "TG_CODE_INVALID" {
+		t.Fatalf("неверный код после гашений: %d %s", a.status, a.raw)
+	}
+	if a := w.redeem(anna, fresh.Code, ""); a.status != http.StatusOK {
+		t.Fatalf("живой код после гашений: %d %s", a.status, a.raw)
+	}
+	if burn(fresh.long()) || burn(fresh.Code) {
+		t.Fatal("использованный код погашен")
+	}
+	if used, canceled := w.codeRow(fresh.Code); !used || canceled {
+		t.Fatalf("использованный код: использован %v, отменён %v", used, canceled)
+	}
+
+	journal := w.log.String()
+	for name, leak := range bindLeaks(codes, otherRoom) {
+		if strings.Contains(journal, leak) {
+			t.Fatalf("в журнале %s: %s", name, journal)
+		}
+	}
+}
+
 func TestRedeemMissLimits(t *testing.T) {
 	// Неверные коды: 5 на человека и 20 на беседу за 10 минут — проверка до Telegram, тратит только промах. 6-й промах
 	// человека и 21-й беседы — 429, и верный код после предела — тоже 429.
