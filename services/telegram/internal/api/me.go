@@ -75,16 +75,17 @@ func meOf(p store.Profile) meAnswer {
 }
 
 // profileOf — профиль человека из учёта (store.Profile: первый спрос присваивает номер Cord). Профиля нет — человек
-// стёрт или Cord ещё не открывал: TG_SESSION, Mini App переспросит сессию по initData. Учёт не ответил — TG_OFF.
+// стёрт или Cord ещё не открывал: отказ gone — TG_SESSION у Mini App (он переспросит сессию по initData),
+// TG_WEB_SESSION у сайта (он тихо станет «не вошёл»). Учёт не ответил — TG_OFF.
 func (a *API) profileOf(w http.ResponseWriter, ctx context.Context, b *Backend, action string,
-	userID int64) (store.Profile, bool) {
+	userID int64, gone Refusal) (store.Profile, bool) {
 	profile, found, err := b.Store.Profile(ctx, userID)
 	if err != nil {
 		a.failed(w, action, "", err)
 		return store.Profile{}, false
 	}
 	if !found {
-		a.refusedAt(w, action, "", refuseSession, "личности нет")
+		a.refusedAt(w, action, "", gone, "личности нет")
 		return store.Profile{}, false
 	}
 	return profile, true
@@ -94,12 +95,17 @@ func (a *API) profileOf(w http.ResponseWriter, ctx context.Context, b *Backend, 
 // с того же экрана. Только учёт: Telegram ручка не зовёт — картинка та, что уже лежит (её освежает сессия). Удачный
 // ответ пишется в журнал уровнем Debug, как опрос хаба.
 func (a *API) me(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
-	const action = "me"
+	a.profile(w, r, b, "me", s.UserID, refuseSession)
+}
+
+// profile — ответ профиля человека userID для действия action: Mini App (`GET app/me`) и сайта (`GET web/me`, web.go) —
+// один и тот же, в одном пределе опросов; gone — чем отказать, если профиля нет (profileOf).
+func (a *API) profile(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64, gone Refusal) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !a.within(w, a.hubs, personKey(s.UserID), action, "") {
+	if !a.within(w, a.hubs, personKey(userID), action, "") {
 		return
 	}
-	profile, ok := a.profileOf(w, r.Context(), b, action, s.UserID)
+	profile, ok := a.profileOf(w, r.Context(), b, action, userID, gone)
 	if !ok {
 		return
 	}
@@ -150,7 +156,7 @@ func (a *API) editMe(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 		return
 	}
 	ctx := r.Context()
-	profile, ok := a.profileOf(w, ctx, b, action, s.UserID)
+	profile, ok := a.profileOf(w, ctx, b, action, s.UserID, refuseSession)
 	if !ok {
 		return
 	}
@@ -193,7 +199,7 @@ func (a *API) editMe(w http.ResponseWriter, r *http.Request, b *Backend, s webap
 			return
 		}
 	}
-	if profile, ok = a.profileOf(w, ctx, b, action, s.UserID); !ok {
+	if profile, ok = a.profileOf(w, ctx, b, action, s.UserID, refuseSession); !ok {
 		return
 	}
 	a.log.Info("Mini App", "action", action, "place", "")

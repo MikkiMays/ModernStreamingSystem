@@ -1210,15 +1210,16 @@ func TestBindOffSwitch(t *testing.T) {
 
 func TestCatalog(t *testing.T) {
 	// Каталог для панели Cord и хаба — без опознания и из памяти: имя бота, когда он назвался; ready — бот назвался, база
-	// подключена и привязка не выключена. Кэшируется минуту.
+	// подключена и привязка не выключена. Кэшируется минуту. `login` (шаг 6) — открыт ли вход на сайте всем: без
+	// настроек входа — нет (TestCatalogNamesLogin).
 	for name, c := range map[string]struct {
 		api  func(t *testing.T) *API
 		want string
 	}{
-		"без бота":            {func(t *testing.T) *API { return newAPI(t, "", false) }, `{"ready":false,"username":null}`},
-		"без базы":            {func(t *testing.T) *API { return newAPI(t, webapptest.Token, false) }, `{"ready":false,"username":null}`},
-		"бот ещё не назвался": {func(t *testing.T) *API { return newAPI(t, webapptest.Token, true) }, `{"ready":false,"username":null}`},
-		"готово":              {func(t *testing.T) *API { return newWorld(t).api }, `{"ready":true,"username":"` + botName + `"}`},
+		"без бота":            {func(t *testing.T) *API { return newAPI(t, "", false) }, `{"login":false,"ready":false,"username":null}`},
+		"без базы":            {func(t *testing.T) *API { return newAPI(t, webapptest.Token, false) }, `{"login":false,"ready":false,"username":null}`},
+		"бот ещё не назвался": {func(t *testing.T) *API { return newAPI(t, webapptest.Token, true) }, `{"login":false,"ready":false,"username":null}`},
+		"готово":              {func(t *testing.T) *API { return newWorld(t).api }, `{"login":false,"ready":true,"username":"` + botName + `"}`},
 	} {
 		a := c.api(t)
 		r := httptest.NewRequest(http.MethodGet, Prefix+"catalog", nil)

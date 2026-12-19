@@ -278,3 +278,47 @@ func TestKeyLocksOneAtATime(t *testing.T) {
 		t.Fatal("замок взят, хотя занят")
 	}
 }
+
+func TestWebLimitValues(t *testing.T) {
+	// Пределы входа на сайте (шаг 6): начала входа — 20 с адреса за 10 минут (план называл 10; раздел 5 сверки: за
+	// NAT оператора это на грани, прецедент 4б — 20 у дверей гостя); возвраты от Telegram — 20 с адреса за 10 минут;
+	// выходы с cookie по образцу — 30 с адреса за 10 минут; обмены кода — 60 в минуту на всю службу (Ruling 15
+	// сверки: с нашей парой клиента Telegram засыпать нельзя). Корзины — свои.
+	a := newAPI(t, webapptest.Token, false)
+	for _, c := range []struct {
+		name   string
+		l      *limiter
+		count  int
+		window time.Duration
+	}{
+		{"начала входа", a.webLogins, 20, 10 * time.Minute},
+		{"возвраты от Telegram", a.webCallbacks, 20, 10 * time.Minute},
+		{"выходы", a.webLogouts, 30, 10 * time.Minute},
+		{"обмены кода", a.webExchanges, 60, time.Minute},
+	} {
+		for i := range c.count {
+			if ok, _, _ := c.l.take("k", now); !ok {
+				t.Fatalf("%s: запрос %d отвергнут", c.name, i+1)
+			}
+		}
+		every := c.window / time.Duration(c.count)
+		if ok, wait, _ := c.l.take("k", now); ok || wait != every {
+			t.Fatalf("%s: запрос %d: ok %v, ждать %s; ждали отказ и %s", c.name, c.count+1, ok, wait, every)
+		}
+		if ok, _, _ := c.l.take("other", now); !ok {
+			t.Fatalf("%s: другой ключ отвергнут", c.name)
+		}
+	}
+	if webLoginsPerIP != 20 || webCallbacksPerIP != 20 || webLogoutsPerIP != 30 || webExchangesPerMinute != 60 {
+		t.Fatal("пределы входа на сайте разошлись с планом шага 6 и его сверкой")
+	}
+	seen := map[*limiter]string{}
+	for name, l := range map[string]*limiter{"начала входа": a.webLogins, "возвраты": a.webCallbacks,
+		"выходы": a.webLogouts, "обмены": a.webExchanges, "отказы без опознания": a.strangers,
+		"опросы хаба": a.hubs, "запросы гостя": a.guestAsks} {
+		if other, taken := seen[l]; taken {
+			t.Fatalf("пределы «%s» и «%s» делят одну корзину", name, other)
+		}
+		seen[l] = name
+	}
+}

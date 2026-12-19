@@ -24,8 +24,10 @@
 # Cord `GET rooms/<uuid>`, `POST …/codes`, `DELETE …/code` с пропуском комнаты, `GET` и `POST app/topics`) — с тем же
 # методом, путём, телом и опознанием, мимо ядра; так же гостевые пропуски (шаг 4б, волна 2): двери гостя без опознания
 # (`POST passes/look`, `POST passes/enter` — их пределы держатся на настоящем `X-Real-IP` шлюза), выдача, список и
-# отзыв (`POST`, `GET app/passes`, `DELETE app/passes/<номер>`); страница гостя `/g` — оболочка SPA (`index.html`,
-# `Cache-Control: no-cache`), получатели не спрошены. И запись пути (задача 3a, итоговая проверка шага
+# отзыв (`POST`, `GET app/passes`, `DELETE app/passes/<номер>`); вход через Telegram на сайте (шаг 6: `GET web/me`,
+# `POST web/login`, `POST web/logout`, `GET web/callback?code=…&state=…`) — `Cookie`, `Origin` и `X-Cord-Web` доходят до
+# службы, строка запроса возврата — тоже, а `Set-Cookie` и `303` службы — до клиента как есть; страница гостя `/g` —
+# оболочка SPA (`index.html`, `Cache-Control: no-cache`), получатели не спрошены. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
 # параметром `;…` — на имени приложения шлюз отвергает сам (400) раньше всех блоков, и ни один получатель (ядро,
@@ -767,6 +769,13 @@ else:
                                 ("Content-Security-Policy", "default-src 'none'; sandbox"),
                                 ("Cross-Origin-Resource-Policy", "same-origin")]
 
+    # Cookie входа на сайте (шаг 6), как их ставит служба: сессия устройства — на пути службы, якорь попытки —
+    # `__Host-` на пути `/`; обе `HttpOnly; Secure; SameSite=Lax`, без `Domain`.
+    TELEGRAM_SESSION_COOKIE = ("__Secure-cord-tg=" + "s" * 43
+                               + "; Path=/api/v1/telegram/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax")
+    TELEGRAM_LOGIN_COOKIE = "__Host-cord-tg-login=" + "a" * 43 + "; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax"
+    TELEGRAM_LOGIN_DROPPED = "__Host-cord-tg-login=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
+
     def telegram_handler(state, conn):
         deadline = time.monotonic() + SERVICE_READ_TIMEOUT
         conn.settimeout(SERVICE_READ_TIMEOUT)
@@ -811,13 +820,25 @@ else:
         conn.settimeout(None)
         if "?slow=" in target:  # долгий ответ службы (вход: ядро до 30 с)
             time.sleep(float(target.split("?slow=", 1)[1]))
-        payload, kind, more = b"telegram-says-200", "text/plain", ""
+        payload, kind, more, status = b"telegram-says-200", "text/plain", "", "200 OK"
         if target.endswith("?big=1"):  # ответ со снимком встречи — JSON в несколько КиБ
             payload, kind = TELEGRAM_BIG, "application/json"
         if target.startswith("/api/v1/telegram/media/"):  # картинка: заголовки — как у службы (`internal/api/media.go`)
             payload, kind = TELEGRAM_PICTURE, "image/jpeg"
             more = "".join(f"{name}: {value}\r\n" for name, value in TELEGRAM_PICTURE_HEADERS)
-        conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{more}Connection: close\r\n".encode()
+        # Вход на сайте (шаг 6, `internal/api/web.go`): ответы `web/*` — без кэша и с cookie службы. Возврат от Telegram
+        # — переход `303` на главную с итогом, cookie сессии и стёртой cookie попытки; начало входа — cookie попытки;
+        # прочие (заход с продлением, выход) — cookie сессии.
+        if target.startswith("/api/v1/telegram/web/callback"):
+            payload, status = b"", "303 See Other"
+            more = ("Location: https://cord.online/?tg=ok\r\nCache-Control: no-store\r\n"
+                    "Referrer-Policy: no-referrer\r\n"
+                    + "".join(f"Set-Cookie: {cookie}\r\n" for cookie in (TELEGRAM_SESSION_COOKIE, TELEGRAM_LOGIN_DROPPED)))
+        elif target.startswith("/api/v1/telegram/web/login"):
+            more = f"Cache-Control: no-store\r\nSet-Cookie: {TELEGRAM_LOGIN_COOKIE}\r\n"
+        elif target.startswith("/api/v1/telegram/web/"):
+            more = f"Cache-Control: no-store\r\nSet-Cookie: {TELEGRAM_SESSION_COOKIE}\r\n"
+        conn.sendall(f"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{more}Connection: close\r\n".encode()
                      + f"Content-Length: {len(payload)}\r\n\r\n".encode() + (b"" if method == "HEAD" else payload))
 
     def telegram_case(name, path, checks, **req):
@@ -1074,6 +1095,54 @@ else:
             ("Authorization как есть", lambda r, tg, c, auth=auth: telegram_got(tg, "Authorization") == auth),
             ("Content-Type как есть", lambda r, tg, c: telegram_got(tg, "Content-Type") == "application/json"),
         ])
+    # Вход через Telegram на сайте (шаг 6): тот же маршрут `@telegram_api`. Вход держится на трёх вещах, которые шлюз
+    # обязан пронести без правок. `Cookie` — до службы (сессия устройства и якорь попытки). `Set-Cookie` службы — до
+    # браузера, каждая своей строкой и со всеми атрибутами. Адрес возврата от Telegram — со строкой запроса (`code`,
+    # `state`), а ответ на него — `303` службы как есть: шлюз по `Location` сам не идёт. `Origin` и `X-Cord-Web`, по
+    # которым служба отличает страницу Cord от соседнего имени, — тоже как есть. Заголовки шлюза — как у прочих ручек
+    # службы: свой секрет и настоящий адрес (на нём пределы входа), ключ службы и актор срезаны.
+    site_cookie = "__Secure-cord-tg=" + "s" * 43 + "; __Host-cord-tg-login=" + "a" * 43
+    site_tg = [line for line in forged_tg if not line.startswith("Authorization:")] + [
+        f"Cookie: {site_cookie}", "X-Cord-Web: 1"]
+
+    def set_cookies(r):
+        return [value for name, value in r["headers"] if name.lower() == "set-cookie"]
+
+    def site_checks(verb, path, payload, cookies, status=200):
+        return [
+            (f"ответ службы {status}", lambda r, tg, c: r["status"] == status
+             and r["body"] == (b"telegram-says-200" if status == 200 else b"")),
+            ("служба спрошена один раз, метод, путь и строка запроса как есть", lambda r, tg, c: len(tg) == 1
+             and tg[0]["method"] == verb and tg[0]["target"] == path),
+            ("тело как есть", lambda r, tg, c: len(tg) == 1 and tg[0]["data"] == (payload or b"")),
+            ("ядро не спрошено", lambda r, tg, c: len(c) == 0),
+            ("Cookie как есть", lambda r, tg, c: telegram_got(tg, "Cookie") == site_cookie),
+            ("Origin как есть", lambda r, tg, c: telegram_got(tg, "Origin") == PUBLIC_URL),
+            ("X-Cord-Web как есть", lambda r, tg, c: telegram_got(tg, "X-Cord-Web") == "1"),
+            ("X-Internal-Secret — секрет шлюза", lambda r, tg, c: telegram_got(tg, "X-Internal-Secret") == secret),
+            ("X-Real-IP — настоящий адрес", lambda r, tg, c: telegram_got(tg, "X-Real-IP") == CLIENT_IP),
+            ("X-Service-Secret срезан", lambda r, tg, c: telegram_got(tg, "X-Service-Secret") is None),
+            ("X-Cord-Actor срезан", lambda r, tg, c: telegram_got(tg, "X-Cord-Actor") is None),
+            ("Set-Cookie службы дошли до клиента как есть", lambda r, tg, c: set_cookies(r) == cookies),
+            ("Cache-Control службы — no-store", lambda r, tg, c: hget(r["headers"], "Cache-Control") == "no-store"),
+        ]
+
+    for verb, path, payload, cookies in (
+            ("GET", "/api/v1/telegram/web/me", None, [TELEGRAM_SESSION_COOKIE]),
+            ("POST", "/api/v1/telegram/web/login", b'{"return":"settings"}', [TELEGRAM_LOGIN_COOKIE]),
+            ("POST", "/api/v1/telegram/web/logout", None, [TELEGRAM_SESSION_COOKIE])):
+        telegram_case(f"telegram: {verb} {path.removeprefix('/api/v1/telegram/')} — cookie к службе и от службы", path,
+                      method=verb, body=payload, extra=site_tg, checks=site_checks(verb, path, payload, cookies))
+    site_callback = "/api/v1/telegram/web/callback?code=auth-code%2B1%2F2&state=" + "t" * 43
+    telegram_case("telegram: GET web/callback — строка запроса к службе, 303 и cookie службы клиенту", site_callback,
+                  extra=site_tg, checks=site_checks("GET", site_callback, None,
+                                                    [TELEGRAM_SESSION_COOKIE, TELEGRAM_LOGIN_DROPPED], status=303) + [
+        ("Location службы как есть", lambda r, tg, c: hget(r["headers"], "Location") == "https://cord.online/?tg=ok"),
+        # Шлюз ставит `Referrer-Policy: no-referrer` всем ответам сам, служба возврату — тоже: значение одно, сколько бы
+        # раз оно ни пришло. Адрес с кодом и `state` дальше страницы не уходит.
+        ("Referrer-Policy — только no-referrer", lambda r, tg, c: {value for name, value in r["headers"]
+                                                                  if name.lower() == "referrer-policy"} == {"no-referrer"}),
+    ])
     telegram_case("telegram: /api/v1/telegramx — ядру", "/api/v1/telegramx", checks=[
         ("ответ ядра", lambda r, tg, c: r["body"] == b"core-says-200" and len(c) == 1),
         ("служба не спрошена", lambda r, tg, c: len(tg) == 0),

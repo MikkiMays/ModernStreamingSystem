@@ -15,9 +15,12 @@
 // request_chat (`choose-chat`, `chosen`). Гостевые пропуски (passes.go): участник беседы выдаёт, смотрит и отзывает их
 // сессией; гость смотрит пропуск и входит по нему без опознания (`passes/look`, `passes/enter`).
 //
+// Шаг 6: вход через Telegram на сайте (web.go) — `web/login`, `web/callback`, `web/logout` и ручки сайта под cookie
+// сессии устройства (withWebSession): `web/me`. Каталог говорит, открыт ли вход (`login`).
+//
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
 // действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки,
-// ни гостевого пропуска и ключа гостя.
+// ни гостевого пропуска и ключа гостя, ни кода входа, `state` и значений cookie сайта.
 package api
 
 import (
@@ -39,6 +42,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/oidc"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/presence"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
@@ -59,7 +63,9 @@ type Refusal struct {
 }
 
 // Отказы API — контракт с Mini App (план шага 3, задача 4; TG_BOT_NOT_ADMIN — шаг 3.1; коды привязки и гостевые
-// пропуска — шаг 4б).
+// пропуска — шаг 4б) и с сайтом (шаг 6): TG_WEB_SESSION — cookie сессии сайта не принята (веб тихо становится «не
+// вошёл»; ответ всегда несёт стёртую cookie — refuse), TG_WEB_ORIGIN — запрос с изменением пришёл не со страницы
+// Cord, TG_SHELF_FULL — полка аккаунта полна (её двери — задача 6).
 var (
 	refuseInitData     = Refusal{401, "TG_INIT_DATA", "Telegram не подтвердил вход. Откройте Cord из беседы ещё раз"}
 	refuseSession      = Refusal{401, "TG_SESSION", "Сеанс Cord в Telegram закончился. Откройте Cord из беседы ещё раз"}
@@ -80,10 +86,13 @@ var (
 	refusePassExpired  = Refusal{410, "TG_PASS_EXPIRED", "Пропуск больше не действует"}
 	refuseMeetingIdle  = Refusal{409, "TG_MEETING_IDLE",
 		"Встреча сейчас не идёт. Попросите пригласившего войти и откройте ссылку снова"}
-	refusals = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
+	refuseWebSession = Refusal{401, "TG_WEB_SESSION", "Вход через Telegram закончился. Войдите ещё раз"}
+	refuseWebOrigin  = Refusal{403, "TG_WEB_ORIGIN", "Запрос пришёл не со страницы Cord"}
+	refuseShelfFull  = Refusal{409, "TG_SHELF_FULL", "В аккаунте уже 500 встреч. Уберите одну, чтобы добавить эту"}
+	refusals         = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
 		refusePlaceUnknown, refusePlaceGone, refuseNoMeeting, refuseAlreadyBound, refuseMeetingGone, refuseRateLimit,
 		refuseOff, refuseCodeInvalid, refuseCodeExpired, refusePassUnknown, refusePassUsed, refusePassExpired,
-		refuseMeetingIdle}
+		refuseMeetingIdle, refuseWebSession, refuseWebOrigin, refuseShelfFull}
 )
 
 // Options — настройки API: токен бота (им подписан initData; пусто — бота нет, API отвечает TG_OFF), INTERNAL_SECRET
@@ -94,6 +103,12 @@ var (
 // гостевые пропуски выключены (TELEGRAM_GUESTS_OFF): выдача пропуска и двери гостя — TG_OFF, отзыв и список работают.
 // MiniAppURL — адрес Mini App (TELEGRAM_MINIAPP_URL): с его начала (`схема://узел`) строится ссылка пропуска
 // `…/g#<пропуск>`; пусто или не адрес — пропуска не выдаются (TG_OFF).
+//
+// Вход на сайте (шаг 6, web.go). OIDC — клиент входа через Telegram (nil или без пары клиента — входа нет). WebLogin —
+// ступень (TELEGRAM_WEB_LOGIN: config.WebLoginOff, WebLoginTesters, WebLoginOn; иное и пусто — выключено). WebOrigin —
+// источник сайта, как его пишет браузер (config.Config.WebOrigin): с ним знак в знак сверяется `Origin` запросов с
+// изменением, на его главную ведёт возврат от Telegram; пусто — запросы сайта не принимаются. Tester — проверяющий
+// ли человек (TELEGRAM_TESTERS): только им вход открыт на ступени `testers`; nil — никому.
 type Options struct {
 	BotToken       config.Secret
 	InternalSecret config.Secret
@@ -103,6 +118,10 @@ type Options struct {
 	BindOff        bool
 	GuestsOff      bool
 	MiniAppURL     string
+	OIDC           *oidc.Client
+	WebLogin       string
+	WebOrigin      string
+	Tester         func(userID int64) bool
 }
 
 // Backend — то, без чего API по существу не отвечает: база службы, ядро, членство в беседах (Bot API —
@@ -264,6 +283,12 @@ type API struct {
 	passTries, passRevokeTries, guestAsks *limiter
 	guestsOff                             bool
 	guestURL                              string
+	// Вход на сайте (web.go): клиент входа через Telegram, ступень (webStage), источник сайта и его узел (cookieHost),
+	// проверяющие; начала входа, возвраты и выходы (адрес), обмены кода (вся служба).
+	oidc                                              *oidc.Client
+	webStage, webOrigin, cookieDomain                 string
+	tester                                            func(userID int64) bool
+	webLogins, webCallbacks, webLogouts, webExchanges *limiter
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
 	// creating — создание встречи места, привязка к нему кодом и отвязка идут по одному на место. Флаги встречи в ядре
@@ -331,6 +356,16 @@ func New(o Options) *API {
 		passTries:       newLimiter(passTriesPerPerson, 10*time.Minute),
 		passRevokeTries: newLimiter(passRevokeTriesPerPerson, 10*time.Minute),
 		guestAsks:       newLimiter(guestAsksPerIP, 10*time.Minute),
+
+		oidc:         o.OIDC,
+		webStage:     webStage(o.WebLogin),
+		webOrigin:    o.WebOrigin,
+		cookieDomain: cookieHost(o.WebOrigin),
+		tester:       o.Tester,
+		webLogins:    newLimiter(webLoginsPerIP, 10*time.Minute),
+		webCallbacks: newLimiter(webCallbacksPerIP, 10*time.Minute),
+		webLogouts:   newLimiter(webLogoutsPerIP, 10*time.Minute),
+		webExchanges: newLimiter(webExchangesPerMinute, time.Minute),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -377,6 +412,12 @@ func New(o Options) *API {
 	a.mux.HandleFunc("DELETE "+Prefix+"app/passes/{id}", a.withSession("pass-revoke", a.revokePass))
 	a.mux.HandleFunc("POST "+Prefix+"passes/look", a.passLook)
 	a.mux.HandleFunc("POST "+Prefix+"passes/enter", a.passEnter)
+	// Вход через Telegram на сайте (шаг 6) — web.go: начало входа и выход — со страницы Cord, возврат от Telegram —
+	// переходом, ручки сайта — cookie сессии устройства.
+	a.mux.HandleFunc("POST "+Prefix+"web/login", a.webLoginStart)
+	a.mux.HandleFunc("GET "+Prefix+"web/callback", a.webCallback)
+	a.mux.HandleFunc("POST "+Prefix+"web/logout", a.webLogout)
+	a.mux.HandleFunc("GET "+Prefix+"web/me", a.withWebSession("web-me", a.webMe))
 	return a
 }
 
@@ -387,7 +428,7 @@ func (a *API) Attach(b *Backend) { a.backend.Store(b) }
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, r) }
 
 // Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключей сессий, отзыва, хаба и
-// кодов привязки: неэкспортированные поля fmt печатает отражением, мимо их методов.
+// кодов привязки, ни пары клиента входа на сайте: неэкспортированные поля fmt печатает отражением, мимо их методов.
 func (a *API) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "api.API(", Prefix, ")") }
 
 // ClientIP — адрес человека от шлюза: X-Real-IP, только если шлюз доказал себя секретом установки (X-Internal-Secret
@@ -569,8 +610,13 @@ func (a *API) throttled(first bool, action, place string) *Refusal {
 	return &limit
 }
 
-// refuse — ответ отказом: статус, `{code, detail}`; retryAfter > 0 — и Retry-After в целых секундах (вверх).
+// refuse — ответ отказом: статус, `{code, detail}`; retryAfter > 0 — и Retry-After в целых секундах (вверх). Отказ
+// TG_WEB_SESSION — откуда бы он ни вышел, из обёртки или из обработчика, — несёт ещё и стёртую cookie сессии сайта:
+// значение, которое службе больше ничего не говорит, в браузере не остаётся (сверка шага 6, Ruling 12).
 func refuse(w http.ResponseWriter, refusal Refusal, retryAfter time.Duration) {
+	if refusal.Code == refuseWebSession.Code {
+		dropSessionCookie(w)
+	}
 	if retryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
 	}

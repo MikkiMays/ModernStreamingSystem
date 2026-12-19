@@ -1220,10 +1220,88 @@ func TestMiniAppBindOffFollowsConfig(t *testing.T) {
 		app := miniApp(cfg)
 		app.Attach(&httpapi.Backend{Doors: namedDoors{"cord_online_bot"}})
 		code, body := get(t, app, "/api/v1/telegram/catalog")
-		want := fmt.Sprintf(`{"username":"cord_online_bot","ready":%v}`, !off)
+		want := fmt.Sprintf(`{"username":"cord_online_bot","ready":%v,"login":false}`, !off)
 		if code != http.StatusOK || strings.TrimSpace(body) != want {
 			t.Errorf("TELEGRAM_BIND_OFF=%v: каталог %d %s, ждали %s", off, code, body, want)
 		}
+	}
+}
+
+func TestMiniAppWebLoginFollowsConfig(t *testing.T) {
+	// Настройки входа на сайте доходят до API (шаг 6): ступень, источник сайта, пара клиента и проверяющие. Адрес
+	// возврата собирается из источника сайта, пути API и `web/callback` — ровно тот, что внесён в BotFather. Значения
+	// пары — вымышленные; к Telegram тест не ходит: начало входа только строит адрес.
+	st, err := store.Open(t.Context(), storetest.Database(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	base := config.Config{Token: "700100900:AAfake", InternalSecret: "a-test-internal-secret-of-32-chars",
+		OIDCClientID: "cord-client-FAKE", OIDCClientSecret: "client-SECRET-fake", OIDCIssuer: config.DefaultOIDCIssuer,
+		WebOrigin: "https://cord.online", WebLogin: config.WebLoginOn, Testers: map[int64]bool{8000000002: true}}
+	start := func(cfg config.Config) (int, string, string) {
+		t.Helper()
+		app := miniApp(cfg)
+		app.Attach(&httpapi.Backend{Store: st})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/telegram/web/login", strings.NewReader("{}"))
+		r.Header.Set("Origin", "https://cord.online")
+		r.Header.Set("X-Cord-Web", "1")
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		_, catalog := get(t, app, "/api/v1/telegram/catalog")
+		return w.Code, w.Body.String(), catalog
+	}
+
+	code, body, catalog := start(base)
+	var answer struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || code != http.StatusOK {
+		t.Fatalf("начало входа: %d %s", code, body)
+	}
+	address, err := url.Parse(answer.URL)
+	if err != nil || !strings.HasPrefix(answer.URL, "https://oauth.telegram.org/auth?") {
+		t.Fatalf("адрес входа ведёт не к издателю из настроек")
+	}
+	if got := address.Query().Get("redirect_uri"); got != "https://cord.online/api/v1/telegram/web/callback" {
+		t.Fatalf("адрес возврата %q, ждали https://cord.online/api/v1/telegram/web/callback", got)
+	}
+	if address.Query().Get("client_id") != "cord-client-FAKE" || strings.Contains(answer.URL, "client-SECRET-fake") {
+		t.Fatal("в адресе входа не тот Client ID или виден секрет клиента")
+	}
+	if !strings.Contains(catalog, `"login":true`) {
+		t.Fatalf("каталог при включённом входе: %s", catalog)
+	}
+
+	// Ступень testers: начать вход можно (кто входит, до возврата неизвестно), а каталог кнопку всем не показывает.
+	testers := base
+	testers.WebLogin = config.WebLoginTesters
+	if code, body, catalog := start(testers); code != http.StatusOK || !strings.Contains(catalog, `"login":false`) {
+		t.Fatalf("ступень testers: %d %s, каталог %s", code, body, catalog)
+	}
+	// Выключено (так и по умолчанию), нет пары клиента или источника сайта — входа нет.
+	for name, edit := range map[string]func(*config.Config){
+		"ступень off":        func(c *config.Config) { c.WebLogin = config.WebLoginOff },
+		"ступень не названа": func(c *config.Config) { c.WebLogin = "" },
+		"нет Client ID":      func(c *config.Config) { c.OIDCClientID = "" },
+		"нет секрета":        func(c *config.Config) { c.OIDCClientSecret = "" },
+	} {
+		cfg := base
+		edit(&cfg)
+		code, body, catalog := start(cfg)
+		if code != http.StatusServiceUnavailable || !strings.Contains(body, "TG_OFF") ||
+			!strings.Contains(catalog, `"login":false`) {
+			t.Errorf("%s: %d %s, каталог %s; ждали 503 TG_OFF и login: false", name, code, body, catalog)
+		}
+	}
+	bare := base
+	bare.WebOrigin = ""
+	if code, body, catalog := start(bare); code != http.StatusForbidden || !strings.Contains(body, "TG_WEB_ORIGIN") ||
+		!strings.Contains(catalog, `"login":false`) {
+		t.Errorf("нет источника сайта: %d %s, каталог %s; ждали 403 TG_WEB_ORIGIN и login: false", code, body, catalog)
 	}
 }
 

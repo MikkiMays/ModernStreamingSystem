@@ -334,19 +334,25 @@ func (a *API) cancelCode(w http.ResponseWriter, r *http.Request, b *Backend, roo
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// catalog — `GET catalog`: есть ли Cord в Telegram для панели Cord и хаба — без опознания, из памяти, кэшируется
-// минуту. username — имя бота, когда он назвался (иначе null: хаб прячет «Добавить Cord в беседу»); ready — бот
-// назвался, база подключена и привязка кодом не выключена (иначе панель Cord — прежнее «Скоро», Ruling 28).
+// catalog — `GET catalog`: есть ли Cord в Telegram для панели Cord, хаба и сайта — без опознания, из памяти,
+// кэшируется минуту. username — имя бота, когда он назвался (иначе null: хаб прячет «Добавить Cord в беседу»); ready —
+// бот назвался, база подключена и привязка кодом не выключена (иначе панель Cord — прежнее «Скоро», Ruling 28).
+// login (шаг 6) — вход через Telegram на сайте открыт всем: ступень `on`, пара клиента задана, служба готова; от
+// выключателя привязки и от имени бота он не зависит. На ступени `testers` — false: кнопку входа показывает только
+// устройство проверяющего.
 func (a *API) catalog(w http.ResponseWriter, _ *http.Request) {
 	answer := struct {
 		Username *string `json:"username"`
 		Ready    bool    `json:"ready"`
+		Login    bool    `json:"login"`
 	}{}
-	if b := a.backend.Load(); a.token != "" && b != nil && b.Doors != nil {
+	b := a.backend.Load()
+	if a.token != "" && b != nil && b.Doors != nil {
 		if name := b.Doors.BotUsername(); name != "" {
 			answer.Username, answer.Ready = &name, !a.bindOff
 		}
 	}
+	answer.Login = a.token != "" && b != nil && a.loginForAll()
 	w.Header().Set("Cache-Control", "max-age=60")
 	writeJSON(w, http.StatusOK, answer)
 }

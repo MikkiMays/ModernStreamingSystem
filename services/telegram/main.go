@@ -32,6 +32,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/gate"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/oidc"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/pictures"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/poller"
@@ -421,10 +422,28 @@ type health struct {
 // до запуска — проверяющим, после — всем. TELEGRAM_BIND_OFF гасит выдачу кодов и привязку по коду, TELEGRAM_GUESTS_OFF
 // — выдачу гостевых пропусков и вход гостя (шаг 4б); ссылка пропуска строится от адреса Mini App
 // (TELEGRAM_MINIAPP_URL).
+//
+// Вход на сайте (шаг 6): клиент входа через Telegram (signIn), ступень TELEGRAM_WEB_LOGIN и источник сайта. На
+// ступени `testers` вход открыт только TELEGRAM_TESTERS — не тем, кому открыт бот: TELEGRAM_PUBLIC ступень не снимает.
 func miniApp(cfg config.Config) *httpapi.API {
 	return httpapi.New(httpapi.Options{BotToken: cfg.Token, InternalSecret: cfg.InternalSecret, Log: slog.Default(),
 		Hub: func(userID int64) bool { return gate.Allowed(cfg, userID) }, BindOff: cfg.BindOff,
-		GuestsOff: cfg.GuestsOff, MiniAppURL: cfg.MiniAppURL})
+		GuestsOff: cfg.GuestsOff, MiniAppURL: cfg.MiniAppURL,
+		OIDC: signIn(cfg), WebLogin: cfg.WebLogin, WebOrigin: cfg.WebOrigin,
+		Tester: func(userID int64) bool { return cfg.Testers[userID] }})
+}
+
+// signIn — клиент входа через Telegram на сайте (`internal/oidc`): издатель и пара клиента — из настроек, номер бота —
+// из токена бота (Telegram называет получателем токена входа «Bot ID»). Адрес возврата — постоянная службы: источник
+// сайта, путь API и `web/callback`; из запроса он не берётся никогда и должен точно совпасть с внесённым в BotFather.
+// Источника сайта нет — нет и адреса возврата: клиент не готов, входа нет. Пары клиента нет — так же.
+func signIn(cfg config.Config) *oidc.Client {
+	redirect := ""
+	if cfg.WebOrigin != "" {
+		redirect = cfg.WebOrigin + httpapi.Prefix + "web/callback"
+	}
+	return oidc.New(oidc.Config{Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID,
+		ClientSecret: cfg.OIDCClientSecret, BotID: cfg.BotID(), RedirectURI: redirect})
 }
 
 // handler — `/health`, `/metrics` и API Mini App app (`/api/v1/telegram/*`). down называет, почему служба не готова;
