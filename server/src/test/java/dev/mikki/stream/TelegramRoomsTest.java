@@ -3128,14 +3128,17 @@ class TelegramRoomsTest {
   void forgetRotatesCredential() throws Exception {
     var host = host();
     var id = host.roomId();
+    var shelf = identity();
+    favorites.save(shelf, id, host.credential());
     flags(id, true, true).andExpect(status().isNoContent());
     var me = identity();
     var mine = admitted(enterAs(id, me, true));
     var binder = identity();
     claim(host, binder).andExpect(status().isNoContent());
-    var boss = admitted(enterAs(id, binder, true));
+    var boss = admitted(enterAs(id, binder, true, PHOTO));
     present(boss, mine);
     assertThat(member(boss).owner).isTrue();
+    assertThat(member(boss).via).isEqualTo("telegram");
 
     rooms.forgetIdentity(hashOf(me));
     rooms.forgetIdentity(hashOf(binder));
@@ -3164,6 +3167,19 @@ class TelegramRoomsTest {
     }
     // Организатор у встречи остаётся — той строкой, к которой возвращаются из избранного (Р11).
     assertThat(member(boss).owner).isTrue();
+    // И возвращается без облика Telegram (шаг 6, Ruling 4): забытая личность не оставляет ни
+    // пометки, ни картинки, которые возврат из избранного унаследовал бы от погашенной строки.
+    assertThat(member(boss).via).isNull();
+    assertThat(stored(id)).doesNotContain(PHOTO);
+    var web =
+        favorites.join(
+            shelf,
+            id,
+            new Rejoin(UUID.randomUUID(), "Организатор"),
+            new Entrant(hashOf(identity()), null));
+    assertThat(member(web).owner).isTrue();
+    assertThat(seen(web).via()).isNull();
+    assertThat(seen(web).avatar()).isNull();
   }
 
   /**
@@ -5134,7 +5150,7 @@ class TelegramRoomsTest {
         .doesNotContain(room.toString());
   }
 
-  // Шаг 6: вход без ручательства ----------------------------------------------------------------
+  // Шаг 6: вход без ручательства и забывание в обычной встрече ---------------------------------
 
   /**
    * Встречу с полки аккаунта потом привязали к беседе (Review Focus 4, решение 15). Личность в ней
@@ -5194,5 +5210,242 @@ class TelegramRoomsTest {
     assertThat(rooms.read(id).closedAt).isNull();
     assertThat(linked(hashOf(me), id)).contains(free.participantId());
     assertThat(member(free).status).isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /**
+   * «Удалить мои данные», пока человек сидит в обычной встрече, вошедшей с полки аккаунта (Review
+   * Focus 3, решение 16): правило то же, что у встречи беседы. Он выходит, как по «Выйти», —
+   * остальные видят это сразу; его пропуск мёртв — ни снимка, ни возврата; прежний сеанс на первом
+   * устройстве остаётся сменённым. Строки личности нет: без ручательства службы она незнакомая.
+   */
+  @Test
+  void forgetInOrdinaryRoomKillsPass() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = joined(host, "Гость", hashOf(identity()));
+    present(host, guest);
+    var me = identity();
+    var hash = hashOf(me);
+    link(guest, me, PHOTO).andExpect(status().isOk());
+    var mine = admitted(enterAs(id, me, false, PHOTO));
+    present(host, mine);
+    assertThat(member(guest).replacedBy).isEqualTo(mine.participantId());
+    assertThat(rooms.snapshot(id, host.credential()).participants()).hasSize(2);
+    var generation = member(mine).generation;
+    var sequence = rooms.read(id).sequence;
+    published.clear();
+
+    forget(me).andExpect(status().isNoContent());
+
+    assertThat(member(mine).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(mine).generation).isGreaterThan(generation);
+    assertThat(rooms.read(id).sequence).isGreaterThan(sequence);
+    assertThat(published.stream(RoomChanged.class))
+        .extracting(RoomChanged::roomId)
+        .containsExactly(id);
+    assertThat(rooms.snapshot(id, host.credential()).participants())
+        .extracting(Participant::id)
+        .containsExactly(host.participantId());
+    assertThat(member(host).status).isEqualTo(RoomState.Status.CONNECTED);
+
+    refused(() -> rooms.snapshot(id, mine.credential()), 403, "FORBIDDEN");
+    refused(
+        () -> rooms.rejoin(id, mine.credential(), new Rejoin(UUID.randomUUID(), "Снова")),
+        403,
+        "FORBIDDEN");
+    signed(mine, get("/api/v1/rooms/{id}", id))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(presence(mine)).isEmpty();
+    // Пропуск первого устройства сменён входом из аккаунта — и вернуться им по-прежнему нельзя.
+    refused(() -> rooms.snapshot(id, guest.credential()), 403, "FORBIDDEN");
+    refused(
+        () -> rooms.rejoin(id, guest.credential(), new Rejoin(UUID.randomUUID(), "Снова")),
+        409,
+        "SESSION_REPLACED");
+
+    assertThat(linkedRows(hash)).isZero();
+    assertThat(identities(id)).isZero();
+    assertThat(stored(id)).doesNotContain(hash).doesNotContain(PHOTO).doesNotContain("\"via\"");
+    enterAs(id, me, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("IDENTITY_UNKNOWN"));
+    shelf(me, List.of(id)).andExpect(jsonPath("$[0].state").value("gone"));
+  }
+
+  /**
+   * «Удалить мои данные» полку устройства не трогает (Review Focus 3, решение 16, Ruling 4). Гость
+   * вошёл по коду со своим профилем устройства, сохранил встречу в избранное устройства и звездой —
+   * в аккаунт. Забывание выводит его из встречи и гасит пропуск, но запись избранного цела: по ней
+   * он возвращается тем же участником — уже без пометки Telegram и без картинки службы. Профиль
+   * устройства, который забывание сняло с участника (Р-4), возврат ставит заново.
+   */
+  @Test
+  void forgetKeepsDeviceShelf() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var device = identity();
+    var profile = Identity.profileHash(device);
+    var guest = joined(host, "Гость", profile);
+    present(host, guest);
+    favorites.save(device, id, guest.credential());
+    var me = identity();
+    link(guest, me, PHOTO).andExpect(status().isOk());
+    assertThat(seen(guest).via()).isEqualTo("telegram");
+    assertThat(seen(guest).avatar()).isEqualTo(PHOTO);
+
+    forget(me).andExpect(status().isNoContent());
+
+    assertThat(member(guest).status).isEqualTo(RoomState.Status.LEFT);
+    assertThat(member(guest).via).isNull();
+    assertThat(member(guest).avatar).isNull();
+    assertThat(stored(id)).doesNotContain(PHOTO).doesNotContain("\"via\"");
+    refused(() -> rooms.snapshot(id, guest.credential()), 403, "FORBIDDEN");
+    assertThat(favorites.list(device))
+        .extracting(FavoriteService.Favorite::roomId, FavoriteService.Favorite::canJoin)
+        .containsExactly(tuple(id, true));
+
+    var back =
+        Json.read(
+            mvc.perform(
+                    from(post("/api/v1/favorites/{id}/join", id), ip())
+                        .header("Authorization", "Bearer " + device)
+                        .header(Identity.PROFILE, device)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                            Json.write(Map.of("commandId", UUID.randomUUID(), "name", "Гость"))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8),
+            Admission.class);
+
+    assertThat(back.participantId()).isNotEqualTo(guest.participantId());
+    assertThat(member(guest).replacedBy).isEqualTo(back.participantId());
+    assertThat(member(back).status).isEqualTo(RoomState.Status.JOINING);
+    assertThat(member(back).owner).isFalse();
+    assertThat(member(back).via).isNull();
+    assertThat(member(back).avatar).isNull();
+    var row = participant(snapshotOf(back), back.participantId());
+    assertThat(row.has("via")).isFalse();
+    assertThat(row.hasNonNull("avatar")).isFalse();
+    assertThat(rooms.read(id).profiles).containsEntry(back.participantId(), profile);
+    assertThat(stored(id)).doesNotContain(hashOf(me)).doesNotContain("\"via\"");
+    // Аккаунту встреча больше не знакома: связи нет, пока человек не сохранит её заново.
+    assertThat(identities(id)).isZero();
+    assertThat(favorites.list(device)).hasSize(1);
+  }
+
+  /**
+   * Запись встречи, как она хранилась до шага 6: возврат оставлял пометку и путь фото и на
+   * сменённой строке. Нынешние двери такого уже не пишут — строки правятся прямо в записи.
+   */
+  void legacyLook(String roomId, String photo, Admission... replaced) {
+    var room = repository.get(roomId, false);
+    for (var one : replaced) {
+      var row = room.members.get(one.participantId());
+      assertThat(row.replacedBy).isNotNull();
+      row.via = "telegram";
+      row.avatar = photo;
+    }
+    repository.save(room, now.get());
+  }
+
+  /**
+   * Облик в цепочке сменённых сеансов, записанный до шага 6 (решение контролёра 6). Тогда возврат
+   * по пропуску и из избранного оставлял пометку и путь фото на сменённой строке, а такие записи
+   * встреч уже лежат в базе. Забывание идёт по всей цепочке «сеанс заменён» каждого сеанса
+   * личности, а не только по действующему и тем, что несут её хэш: сменённый сеанс со своим
+   * профилем устройства — посередине цепочки — тоже остаётся без пометки и картинки.
+   */
+  @Test
+  void forgetStripsLookAlongLegacyChain() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var visitor = joined(host, "Гость", hashOf(identity()));
+    var me = identity();
+    var hash = hashOf(me);
+    link(visitor, me).andExpect(status().isOk());
+    var account = admitted(enterAs(id, me, false, PHOTO));
+    var device = new Entrant(hashOf(identity()), null);
+    var first =
+        rooms.rejoin(id, account.credential(), new Rejoin(UUID.randomUUID(), "Гость"), device);
+    var second =
+        rooms.rejoin(id, first.credential(), new Rejoin(UUID.randomUUID(), "Гость"), device);
+    present(host, second);
+    legacyLook(id, PHOTO, visitor, account, first);
+    assertThat(rooms.read(id).profiles).containsEntry(account.participantId(), hash);
+    assertThat(rooms.read(id).profiles.get(first.participantId())).isNotEqualTo(hash);
+    assertThat(linked(hash, id)).contains(second.participantId());
+
+    forget(me).andExpect(status().isNoContent());
+
+    assertThat(member(second).status).isEqualTo(RoomState.Status.LEFT);
+    for (var row : List.of(visitor, account, first, second)) {
+      assertThat(member(row).via).isNull();
+      assertThat(member(row).avatar).isNull();
+    }
+    assertThat(stored(id)).doesNotContain(PHOTO).doesNotContain("\"via\"").doesNotContain(hash);
+    // Чужая цепочка не задета: организатор сидит, как сидел.
+    assertThat(member(host).status).isEqualTo(RoomState.Status.CONNECTED);
+  }
+
+  /**
+   * То же — когда личность уходит из встречи мимо забывания: «Убрать из аккаунта» и «Больше не я»
+   * снимают строку, и забывание эту встречу потом не найдёт. Облик, оставшийся до шага 6 на
+   * сменённых строках цепочки, уходит вместе со строкой; сидящий со своего устройства остаётся во
+   * встрече — без пометки и картинки службы.
+   */
+  @Test
+  void unlinkStripsLookAlongLegacyChain() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var visitor = joined(host, "Гость", hashOf(identity()));
+    var me = identity();
+    link(visitor, me).andExpect(status().isOk());
+    var account = admitted(enterAs(id, me, false, PHOTO));
+    var device = new Entrant(hashOf(identity()), null);
+    var first =
+        rooms.rejoin(id, account.credential(), new Rejoin(UUID.randomUUID(), "Гость"), device);
+    var second =
+        rooms.rejoin(id, first.credential(), new Rejoin(UUID.randomUUID(), "Гость"), device);
+    present(host, second);
+    legacyLook(id, PHOTO, visitor, account, first);
+
+    unlink(id, me).andExpect(status().isNoContent());
+
+    assertThat(member(second).status).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(stored(id))
+        .doesNotContain(PHOTO)
+        .doesNotContain("\"via\"")
+        .doesNotContain(hashOf(me));
+    assertThat(linkedRows(hashOf(me))).isZero();
+
+    // «Больше не я»: создатель входил из Telegram, вернулся из избранного и перезагрузил страницу.
+    var room = host();
+    var rid = room.roomId();
+    var shelf = identity();
+    favorites.save(shelf, rid, room.credential());
+    flags(rid, true, true).andExpect(status().isNoContent());
+    var binder = identity();
+    claim(room, binder).andExpect(status().isNoContent());
+    var telegram = admitted(enterAs(rid, binder, true, OTHER_PHOTO));
+    var browser = new Entrant(hashOf(identity()), null);
+    var web = favorites.join(shelf, rid, new Rejoin(UUID.randomUUID(), "Организатор"), browser);
+    var again =
+        rooms.rejoin(rid, web.credential(), new Rejoin(UUID.randomUUID(), "Организатор"), browser);
+    connected(again);
+    legacyLook(rid, OTHER_PHOTO, telegram, web);
+    assertThat(member(again).avatar).isEqualTo(OTHER_PHOTO);
+
+    unclaim(again).andExpect(status().isNoContent());
+
+    assertThat(member(again).status).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(member(again).owner).isTrue();
+    assertThat(stored(rid))
+        .doesNotContain(OTHER_PHOTO)
+        .doesNotContain("\"via\"")
+        .doesNotContain(hashOf(binder));
+    assertThat(linkedRows(hashOf(binder))).isZero();
   }
 }

@@ -969,16 +969,20 @@ public class RoomService {
    * записи больше нет. Участник строки ({@code holder}) со своим профилем устройства — связан
    * звездой, личностью не входил, или вернулся в браузере из избранного — остаётся во встрече со
    * своим пропуском и теряет только пометку и картинку службы: свою картинку (data URI) он ставил
-   * сам. {@code keep} — участник, к которому связь переходит: его не трогают. Строку, запись
-   * встречи и объявление делает вызывающий.
+   * сам. Сменённые сеансы той же цепочки остаются без облика ({@link #bareChain}). {@code keep} —
+   * участник, к которому связь переходит: его не трогают. Строку, запись встречи и объявление
+   * делает вызывающий.
    */
   private Unlinked dropIdentity(
       RoomState room, String identityHash, RoomState.Member holder, RoomState.Member keep) {
     boolean announce = false;
     boolean changed = false;
+    var sessions = new HashSet<String>();
+    if (holder != null && holder != keep) sessions.add(holder.id);
     for (var member : room.members.values()) {
       if (member == keep) continue;
       if (identityHash.equals(room.profiles.get(member.id))) {
+        sessions.add(member.id);
         if (member.human() && member.occupiesSeat()) {
           depart(member);
           announce = true;
@@ -998,6 +1002,10 @@ public class RoomService {
         }
       }
     }
+    // Сменённые строки той же цепочки: облик, записанный до шага 6, забывание уже не найдёт.
+    var chained = bareChain(room, sessions, keep);
+    announce |= chained.announce();
+    changed |= chained.changed();
     if (room.profiles
         .entrySet()
         .removeIf(
@@ -1896,6 +1904,15 @@ public class RoomService {
    * #reader}, {@link #placeGate}), и у создателя, вошедшего из Telegram после «Это я» ({@link
    * #keepsOwnDoor}). Организатором такой создатель возвращается только из избранного.
    *
+   * <p>Облика Telegram забытая личность не оставляет (шаг 6): пометка {@code via: "telegram"} и
+   * картинка сняты у её сеансов и по всей цепочке сеансов, которые они сменили и которые сменили их
+   * ({@link #bareChain}), — в записях, сделанных до шага 6, облик лежит и на сменённых строках.
+   *
+   * <p>Правило одно для встречи беседы и для обычной встречи, сохранённой в аккаунт (шаг 6, решение
+   * 16): участник, связанный звездой со своего устройства, тоже выходит, и его пропуск гаснет. С
+   * него снят и хэш профиля устройства; запись избранного устройства цела — по ней человек
+   * возвращается тем же участником, без пометки, и профиль возврат ставит заново.
+   *
    * <p>Что остаётся: строка участника — ушедшим, с именем, как у любого вышедшего; его сообщения
    * живут срок содержимого; расписки входов этой личностью доживают свой срок (срок сообщений).
    *
@@ -1918,7 +1935,7 @@ public class RoomService {
         if (gone.status() != 404) throw gone;
         continue;
       }
-      boolean left = false;
+      boolean announce = false;
       boolean dirty = false;
       // Участник строки и прежние сеансы той же личности: их строки несут её хэш.
       var sessions = new HashSet<String>();
@@ -1928,18 +1945,22 @@ public class RoomService {
         sessions.add(member.id);
         if (member.human() && member.occupiesSeat()) {
           depart(member);
-          left = true;
+          announce = true;
         }
         // Пропуск сеанса — секрет, которого не знает никто: прежний больше ни с чем не сходится.
         member.secretHash = Secrets.hash(unknownSecret());
+        member.avatar = null;
+        // Пометка «Telegram» — тоже (шаг 6): вернувшись из избранного устройства, человек не
+        // унаследует её от погашенной строки. Пометка гостя остаётся: это строка ушедшего гостя.
+        if ("telegram".equals(member.via)) member.via = null;
         dirty = true;
-        if (member.avatar != null) {
-          member.avatar = null;
-          dirty = true;
-        }
         // Забытый гость: пропуск отозван или кончился — кто его приглашал, помнить незачем.
         member.invitedBy = null;
       }
+      // И по всей цепочке «сеанс заменён» этих сеансов: облик, записанный до шага 6.
+      var chained = bareChain(room, sessions, null);
+      announce |= chained.announce();
+      dirty |= chained.changed();
       if (room.profiles.remove(link.memberId()) != null) dirty = true;
       if (room.profiles.values().removeIf(identityHash::equals)) dirty = true;
       // Итог завершённой встречи читают сидевшие при закрытии (`reader`) — забытый больше не из
@@ -1953,16 +1974,75 @@ public class RoomService {
         room.createdBy = null;
         dirty = true;
       }
-      if (left) emit(room, "room.changed", EventPayload.changed());
-      if (left || dirty) rooms.save(room, now());
+      if (announce) emit(room, "room.changed", EventPayload.changed());
+      if (announce || dirty) rooms.save(room, now());
       // Сокеты встречи узнают о выходе сразу после фиксации, а не на следующем проходе.
-      if (left) events.publishEvent(new RoomChanged(room.id));
+      if (announce) events.publishEvent(new RoomChanged(room.id));
     }
     rooms
         .jdbc()
         .sql("DELETE FROM room_identities WHERE identity_hash=?")
         .param(identityHash)
         .update();
+  }
+
+  /**
+   * Все строки участников, связанные с {@code sessions} цепочкой «сеанс заменён» ({@link
+   * RoomState.Member#replacedBy}) в любую сторону: те, кого они сменили, и те, кто сменил их. Это
+   * строки одного человека — каждая замена в цепочке была его возвратом ({@link #returnMember}).
+   */
+  private static Set<String> chain(RoomState room, Set<String> sessions) {
+    var chain = new HashSet<>(sessions);
+    boolean grew = true;
+    while (grew) {
+      grew = false;
+      for (var member : room.members.values()) {
+        if (member.replacedBy == null) continue;
+        boolean mine = chain.contains(member.id);
+        if (mine == chain.contains(member.replacedBy)) continue;
+        chain.add(mine ? member.replacedBy : member.id);
+        grew = true;
+      }
+    }
+    return chain;
+  }
+
+  /**
+   * Снять облик с остальных строк цепочки «сеанс заменён» сеансов личности ({@link #chain}) — когда
+   * личность уходит из встречи: забыта ({@link #forgetIdentity}) или снята с участника ({@link
+   * #dropIdentity}). Сами сеансы личности — действующий и несущие её хэш — чистит вызывающий; здесь
+   * то, чего он не видит.
+   *
+   * <p>Возврат по пропуску и из избранного переносит пометку и картинку на новый сеанс, а до шага 6
+   * оставлял их и на сменённом. Такие записи встреч уже лежат в базе: сменённая строка со своим
+   * профилем устройства хэша личности не несёт и участником строки не является, а путь фото
+   * человека в ней есть. Сменённая строка остаётся без облика вовсе — как с шага 6 её оставляет сам
+   * возврат ({@link #returnMember}). Действующая строка цепочки, которая сеансом личности не
+   * считается, теряет только то, что дала служба; сидит — остальные узнают об этом. {@code keep} —
+   * участник, к которому связь переходит: его не трогают.
+   */
+  private static Unlinked bareChain(RoomState room, Set<String> sessions, RoomState.Member keep) {
+    boolean announce = false;
+    boolean changed = false;
+    var chain = chain(room, sessions);
+    for (var member : room.members.values()) {
+      if (member == keep || !chain.contains(member.id)) continue;
+      boolean replaced = member.replacedBy != null;
+      if (!replaced && sessions.contains(member.id)) continue;
+      boolean stripped = false;
+      if (member.avatar != null && (replaced || Look.fromService(member.avatar))) {
+        member.avatar = null;
+        stripped = true;
+      }
+      if (replaced ? member.via != null : "telegram".equals(member.via)) {
+        member.via = null;
+        stripped = true;
+      }
+      if (!stripped) continue;
+      changed = true;
+      if (member.occupiesSeat()) announce = true;
+    }
+    return new Unlinked(announce, changed);
   }
 
   /**
