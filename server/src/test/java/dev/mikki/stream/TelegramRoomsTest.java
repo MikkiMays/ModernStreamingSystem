@@ -625,7 +625,7 @@ class TelegramRoomsTest {
   void identityReentersSameMember() throws Exception {
     var me = identity();
     var first = admitted(createAs(me, "Встреча беседы"));
-    var second = admitted(enterAs(first.roomId(), me, false));
+    var second = admitted(enterAs(first.roomId(), me, true));
 
     var room = rooms.read(first.roomId());
     assertThat(room.members.get(first.participantId()).replacedBy)
@@ -717,7 +717,7 @@ class TelegramRoomsTest {
     assertThat(rooms.read(created.roomId()).closedAt).isNotNull();
 
     now.addAndGet(DAY);
-    var back = admitted(enterAs(created.roomId(), me, false));
+    var back = admitted(enterAs(created.roomId(), me, true));
     var room = rooms.read(created.roomId());
     assertThat(room.closedAt).isNull();
     assertThat(room.openedAt).isEqualTo(now.get());
@@ -729,13 +729,13 @@ class TelegramRoomsTest {
     assertThat(rooms.read(created.roomId()).closedAt).isNull();
     assertThat(member(guest).owner).isFalse();
 
-    var again = admitted(enterAs(created.roomId(), me, false));
+    var again = admitted(enterAs(created.roomId(), me, true));
     assertThat(member(again).owner).isTrue();
     command(again, "close", null);
     var closed = repository.get(created.roomId(), false);
     closed.closedByServer = now.get() + DAY;
     repository.save(closed, now.get());
-    enterAs(created.roomId(), me, false)
+    enterAs(created.roomId(), me, true)
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("CLOSED_BY_SERVER"));
     enterAs(created.roomId(), identity(), true)
@@ -896,7 +896,7 @@ class TelegramRoomsTest {
     var me = identity();
     var entries = new ArrayList<Admission>();
     entries.add(admitted(enterAs(roomId, me, true)));
-    for (int i = 1; i < 6; i++) entries.add(admitted(enterAs(roomId, me, false)));
+    for (int i = 1; i < 6; i++) entries.add(admitted(enterAs(roomId, me, true)));
 
     var room = rooms.read(roomId);
     assertThat(room.members.keySet())
@@ -941,7 +941,7 @@ class TelegramRoomsTest {
       rooms.enterByIdentity(
           roomId,
           new Rejoin(UUID.randomUUID(), "Участник беседы"),
-          i == 0,
+          true,
           new RoomService.Look("telegram", null),
           me);
 
@@ -968,7 +968,7 @@ class TelegramRoomsTest {
     var room = rooms.read(roomId);
     assertThat(room.members).containsKey(created.participantId()).hasSizeLessThan(500);
 
-    var back = admitted(enterAs(roomId, me, false));
+    var back = admitted(enterAs(roomId, me, true));
     assertThat(member(back).owner).isTrue();
   }
 
@@ -1227,8 +1227,8 @@ class TelegramRoomsTest {
     var back = ip();
     for (int i = 0; i < minute.count() - 1; i++) limits.hit("admission:" + back, minute);
     var enter = UUID.randomUUID();
-    var in = admitted(enterAs(first.roomId(), me, false, back, enter, null));
-    var repeat = admitted(enterAs(first.roomId(), me, false, back, enter, null));
+    var in = admitted(enterAs(first.roomId(), me, true, back, enter, null));
+    var repeat = admitted(enterAs(first.roomId(), me, true, back, enter, null));
     assertThat(repeat.participantId()).isEqualTo(in.participantId());
     assertThat(repeat.credential()).isEqualTo(in.credential());
     assertThat(member(in).replacedBy).isNull();
@@ -1534,7 +1534,7 @@ class TelegramRoomsTest {
     assertThat(replay.events()).isNotEmpty();
     assertThat(member(guest).replacedBy).isNull();
 
-    var again = admitted(enterAs(created.roomId(), friend, false));
+    var again = admitted(enterAs(created.roomId(), friend, true));
     assertThat(member(again).owner).isFalse();
     assertThat(member(again).status).isEqualTo(RoomState.Status.JOINING);
     refused(
@@ -1637,7 +1637,7 @@ class TelegramRoomsTest {
     assertThat(member(created).owner).isTrue();
     assertThat(rooms.read(created.roomId()).members).hasSize(rows);
 
-    var back = admitted(enterAs(created.roomId(), me, false));
+    var back = admitted(enterAs(created.roomId(), me, true));
     assertThat(member(back).owner).isTrue();
     assertThat(member(created).replacedBy).isEqualTo(back.participantId());
   }
@@ -1723,7 +1723,7 @@ class TelegramRoomsTest {
     assertThat(member(guest).occupiesSeat()).isFalse();
     refused(() -> rooms.snapshot(guest.roomId(), guest.credential()), 403, "TELEGRAM_ONLY");
 
-    var back = admitted(enterAs(created.roomId(), friend, false));
+    var back = admitted(enterAs(created.roomId(), friend, true));
     assertThat(rooms.snapshot(back.roomId(), back.credential()).participants())
         .extracting(Participant::id)
         .contains(back.participantId());
@@ -1789,7 +1789,7 @@ class TelegramRoomsTest {
         .extracting(JsonNode::asText)
         .containsExactlyInAnyOrder(created.participantId(), guest.participantId());
 
-    var back = admitted(enterAs(id, friend, false));
+    var back = admitted(enterAs(id, friend, true));
     assertThat(rooms.read(id).closedAt).isNull();
     assertThat(storedTree(id).has("closedWith")).isFalse();
     assertThat(rooms.snapshot(id, back.credential()).closedAt()).isNull();
@@ -2354,7 +2354,7 @@ class TelegramRoomsTest {
     // В А она входила дважды: строка прежнего сеанса тоже несёт её хэш. Картинки на сменённой
     // строке уже нет (шаг 6): облик уходит с неё в момент замены.
     var earlier = admitted(enterAs(a.roomId(), me, true, PHOTO));
-    var mine = admitted(enterAs(a.roomId(), me, false, PHOTO));
+    var mine = admitted(enterAs(a.roomId(), me, true, PHOTO));
     assertThat(member(earlier).replacedBy).isEqualTo(mine.participantId());
     assertThat(member(earlier).avatar).isNull();
     assertThat(rooms.read(a.roomId()).profiles).containsEntry(earlier.participantId(), hash);
@@ -2860,7 +2860,7 @@ class TelegramRoomsTest {
     assertThat(identities(id)).isOne();
     assertThat(stored(id)).isEqualTo(written);
 
-    var back = admitted(enterAs(id, binder, false));
+    var back = admitted(enterAs(id, binder, true));
     assertThat(member(back).owner).isTrue();
     assertThat(member(host).owner).isFalse();
     assertThat(member(host).replacedBy).isEqualTo(back.participantId());
@@ -2913,7 +2913,7 @@ class TelegramRoomsTest {
         .containsExactlyInAnyOrder(host.participantId(), friend.participantId());
     assertThat(linked(hashOf(binder), id)).contains(host.participantId());
 
-    var back = admitted(enterAs(id, binder, false));
+    var back = admitted(enterAs(id, binder, true));
     assertThat(member(back).owner).isTrue();
     assertThat(member(host).replacedBy).isEqualTo(back.participantId());
     assertThat(rooms.snapshot(id, friend.credential()).participants())
@@ -3015,7 +3015,7 @@ class TelegramRoomsTest {
     var binder = identity();
     var hash = hashOf(binder);
     claim(host, binder).andExpect(status().isNoContent());
-    var back = admitted(enterAs(id, binder, false));
+    var back = admitted(enterAs(id, binder, true));
     var pal = identity();
     var friend = admitted(enterAs(id, pal, true));
     present(back, friend);
@@ -3050,7 +3050,7 @@ class TelegramRoomsTest {
     var other = identity();
     var otherHash = hashOf(other);
     claim(room, other).andExpect(status().isNoContent());
-    var telegram = admitted(enterAs(rid, other, false));
+    var telegram = admitted(enterAs(rid, other, true));
     var web =
         favorites.join(
             shelf,
@@ -3090,7 +3090,7 @@ class TelegramRoomsTest {
     var first = identity();
     var firstHash = hashOf(first);
     claim(host, first).andExpect(status().isNoContent());
-    var back = admitted(enterAs(id, first, false));
+    var back = admitted(enterAs(id, first, true));
     connected(back);
     assertThat(stored(id)).contains(firstHash);
     var next = identity();
@@ -3112,7 +3112,7 @@ class TelegramRoomsTest {
     rooms.forgetIdentity(firstHash);
     assertThat(stored(id)).doesNotContain(firstHash);
 
-    var boss = admitted(enterAs(id, next, false));
+    var boss = admitted(enterAs(id, next, true));
     assertThat(member(boss).owner).isTrue();
     assertThat(linked(hashOf(next), id)).contains(boss.participantId());
   }
@@ -3133,7 +3133,7 @@ class TelegramRoomsTest {
     var mine = admitted(enterAs(id, me, true));
     var binder = identity();
     claim(host, binder).andExpect(status().isNoContent());
-    var boss = admitted(enterAs(id, binder, false));
+    var boss = admitted(enterAs(id, binder, true));
     present(boss, mine);
     assertThat(member(boss).owner).isTrue();
 
@@ -3962,7 +3962,7 @@ class TelegramRoomsTest {
     flags(id, true, true).andExpect(status().isNoContent());
     var binder = identity();
     claim(host, binder).andExpect(status().isNoContent());
-    var back = admitted(enterAs(id, binder, false, PHOTO));
+    var back = admitted(enterAs(id, binder, true, PHOTO));
     connected(back);
     assertThat(member(back).via).isEqualTo("telegram");
     assertThat(stored(id)).contains(PHOTO);
@@ -3990,7 +3990,7 @@ class TelegramRoomsTest {
     flags(rid, true, true).andExpect(status().isNoContent());
     var first = identity();
     claim(room, first).andExpect(status().isNoContent());
-    var telegram = admitted(enterAs(rid, first, false, OTHER_PHOTO));
+    var telegram = admitted(enterAs(rid, first, true, OTHER_PHOTO));
     connected(telegram);
     claim(telegram, identity()).andExpect(status().isNoContent());
     assertThat(member(telegram).via).isNull();
@@ -4968,7 +4968,7 @@ class TelegramRoomsTest {
         .andExpect(jsonPath("$[0].state").value("live"))
         .andExpect(jsonPath("$[0].owner").value(true))
         .andExpect(jsonPath("$[0].bound").value(true));
-    var back = admitted(enterAs(id, me, false));
+    var back = admitted(enterAs(id, me, true));
     assertThat(member(back).owner).isTrue();
   }
 
@@ -5132,5 +5132,67 @@ class TelegramRoomsTest {
     assertThat(new TelegramController.ShelfAsk(me, List.of(room)).toString())
         .doesNotContain(me)
         .doesNotContain(room.toString());
+  }
+
+  // Шаг 6: вход без ручательства ----------------------------------------------------------------
+
+  /**
+   * Встречу с полки аккаунта потом привязали к беседе (Review Focus 4, решение 15). Личность в ней
+   * известна, но без ручательства службы дверь личности в закрытую местом встречу не возвращает:
+   * {@code 403 TELEGRAM_ONLY}, во встрече ничего не меняется, завершённая — не открывается. С
+   * ручательством (членство в беседе) — тот же участник; место сняли — снова без ручательства.
+   * Незнакомой личности отвечают, как прежде; повтор входа, принятого до привязки, отдаёт тот же
+   * вход.
+   */
+  @Test
+  void knownIdentityWithoutVouchIsStoppedByPlaceLock() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var guest = joined(host, "Гость");
+    present(host, guest);
+    var me = identity();
+    link(guest, me).andExpect(status().isOk());
+    var accepted = UUID.randomUUID();
+    var address = ip();
+    var before = admitted(enterAs(id, me, false, address, accepted, null));
+    present(host, before);
+    flags(id, true, true).andExpect(status().isNoContent());
+    var written = stored(id);
+    published.clear();
+
+    enterAs(id, me, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"))
+        .andExpect(jsonPath("$.detail").value(TELEGRAM_ONLY_TEXT));
+
+    assertThat(stored(id)).isEqualTo(written);
+    assertThat(member(before).replacedBy).isNull();
+    assertThat(member(before).status).isEqualTo(RoomState.Status.CONNECTED);
+    assertThat(linked(hashOf(me), id)).contains(before.participantId());
+    assertThat(published.stream(RoomChanged.class)).isEmpty();
+    enterAs(id, identity(), false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("IDENTITY_UNKNOWN"));
+    assertThat(admitted(enterAs(id, me, false, address, accepted, null)).participantId())
+        .isEqualTo(before.participantId());
+
+    var vouched = admitted(enterAs(id, me, true));
+    assertThat(member(before).replacedBy).isEqualTo(vouched.participantId());
+    assertThat(linked(hashOf(me), id)).contains(vouched.participantId());
+
+    // Завершённую встречу беседы вход без ручательства не будит.
+    command(vouched, "leave", null);
+    command(host, "close", null);
+    long closedAt = rooms.read(id).closedAt;
+    enterAs(id, me, false)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("TELEGRAM_ONLY"));
+    assertThat(rooms.read(id).closedAt).isEqualTo(closedAt);
+
+    flags(id, false, false).andExpect(status().isNoContent());
+    var free = admitted(enterAs(id, me, false));
+    assertThat(rooms.read(id).closedAt).isNull();
+    assertThat(linked(hashOf(me), id)).contains(free.participantId());
+    assertThat(member(free).status).isEqualTo(RoomState.Status.JOINING);
   }
 }
