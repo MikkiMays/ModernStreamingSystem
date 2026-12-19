@@ -203,6 +203,16 @@ public class RoomService {
    * ядре, и участник с выдуманной пометкой во встречу не попадает.
    */
   public record Look(String via, String avatar) {
+    /**
+     * Образец пути картинки службы — один на ядро: его проверяет ручка ({@code
+     * TelegramController.AVATAR}), и по нему же ядро отличает картинку службы от той, что участник
+     * поставил себе сам (data URI команды {@code profile.avatar}).
+     */
+    public static final String SERVICE_AVATAR = "/api/v1/telegram/media/[A-Za-z0-9_-]{22}";
+
+    private static final java.util.regex.Pattern SERVICE_PATH =
+        java.util.regex.Pattern.compile(SERVICE_AVATAR);
+
     public Look {
       if (!"telegram".equals(via) && !"guest".equals(via))
         throw new IllegalArgumentException("Unknown look: " + via);
@@ -214,6 +224,11 @@ public class RoomService {
     @Override
     public String toString() {
       return "Look[via=" + via + "]";
+    }
+
+    /** Картинка от службы — путь на своём домене, а не своя картинка участника. */
+    static boolean fromService(String avatar) {
+      return avatar != null && SERVICE_PATH.matcher(avatar).matches();
     }
   }
 
@@ -803,6 +818,292 @@ public class RoomService {
   }
 
   /**
+   * Служба Telegram: звезда вошедшего в аккаунт (шаг 6) — связать личность с участником, чей
+   * пропуск комнаты предъявлен. Дальше дверь личности ({@link #enterByIdentity}) и без ручательства
+   * службы возвращает этого участника — с любого устройства; сам он остаётся во встрече со своим
+   * пропуском: связь — не вход.
+   *
+   * <p>Кому можно — тому же, кому избранное ({@code FavoriteService.save}): участнику с действующим
+   * пропуском, которого встреча приняла. Сменённый сеанс, исключённый и ждущий в лобби — {@code
+   * 403}; бот и гость по пропуску беседы (шаг 4б) — тоже: личность гостя служба завела его
+   * пропуску, и живёт она, пока жив он. Встреча, закрытая местом, — {@code 403 TELEGRAM_ONLY}
+   * ({@link #placeGate}, решение 15): на полку аккаунта она не кладётся, её дверь — беседа.
+   * Участник уже связан с другой личностью — {@code 403} ({@link #linkMember}).
+   *
+   * <p>Пропуск — до замков (R236 §6): чужой или выдуманный в очередь не встаёт. Затем общий замок и
+   * встреча, как у входа: новую строку личности пишут только двери под общим замком, и забывание
+   * ({@link #forgetIdentity}) между своим списком и концом её не пропустит. Под замком всё
+   * проверяется ещё раз. Ответ — встреча для полки ({@link ShelfRoom}) глазами того участника, за
+   * которым личность осталась.
+   */
+  @Transactional
+  public ShelfRoom linkByPass(String roomId, String identityHash, String credential, Look look) {
+    Objects.requireNonNull(identityHash, "identity");
+    Objects.requireNonNull(look, "look");
+    var seen = read(roomId);
+    if (!linkable(seen, authenticate(seen, credential))) throw Problem.forbidden();
+    rooms.lockGlobal();
+    var room = lock(roomId);
+    var member = authenticate(room, credential);
+    if (!linkable(room, member)) throw Problem.forbidden();
+    placeGate(room);
+    var holder = linkMember(room, identityHash, member, look);
+    if (holder == null) throw Problem.forbidden();
+    return shelfRoom(room, holder);
+  }
+
+  /**
+   * Можно ли связать личность с этим участником: встреча его приняла ({@link #historyAllowed}), он
+   * человек и не гость по пропуску беседы.
+   */
+  private boolean linkable(RoomState room, RoomState.Member member) {
+    return historyAllowed(room, member) && member.human() && !"guest".equals(member.via);
+  }
+
+  /**
+   * Связать личность с участником — общее у звезды ({@link #linkByPass}) и переноса полки ({@link
+   * #importFavorites}); встреча уже под замком. Возвращает участника, за которым личность осталась,
+   * или {@code null} — связать нельзя, ничего не записано.
+   *
+   * <p>Личность уже у этого участника — повтор: строка не трогается. У участника уже другая
+   * личность — отказ (Ruling 3): у участника не больше одной личности, иначе второй вошедший на
+   * общем компьютере, нажав звезду во вкладке чужой встречи, навсегда стал бы тем же участником — и
+   * создателем. Личность уже у другого участника этой встречи (решение 14): создатель побеждает
+   * не-создателя, иначе остаётся прежний — и за ним ответ. Перенос связи идёт по правилу «Больше не
+   * я» ({@link #dropIdentity}): прежний участник больше не «человек Telegram», а его сеансы,
+   * вошедшие этой личностью, гаснут.
+   *
+   * <p>Связанный участник помечен сразу (решение 17): {@code via: "telegram"} и картинка службы —
+   * только если своей картинки у него нет; новый путь службы заменяет прежний, а нет пути — прежний
+   * снят. Изменилось видимое — {@code room.changed} и объявление сокетам после фиксации;
+   * завершённой встрече объявлять некому, в записи только меняется облик.
+   */
+  private RoomState.Member linkMember(
+      RoomState room, String identityHash, RoomState.Member member, Look look) {
+    var holder = linkedMember(room.id, identityHash).map(room.members::get).orElse(null);
+    boolean announce = false;
+    boolean changed = false;
+    if (holder != member) {
+      if (linkedOtherwise(room.id, member.id, identityHash)) return null;
+      if (holder != null && !(member.owner && !holder.owner)) return holder;
+      if (holder != null) {
+        var dropped = dropIdentity(room, identityHash, holder, member);
+        announce = dropped.announce();
+        changed = dropped.changed();
+      }
+      linkIdentity(room.id, identityHash, member.id);
+    }
+    if (!"telegram".equals(member.via)) {
+      member.via = "telegram";
+      announce = true;
+    }
+    if ((member.avatar == null || Look.fromService(member.avatar))
+        && !Objects.equals(member.avatar, look.avatar())) {
+      member.avatar = look.avatar();
+      announce = true;
+    }
+    saveAndAnnounce(room, announce, changed);
+    return member;
+  }
+
+  /** Есть ли у участника встречи другая личность, кроме названной. */
+  private boolean linkedOtherwise(String roomId, String memberId, String identityHash) {
+    return rooms
+            .jdbc()
+            .sql(
+                "SELECT COUNT(*) FROM room_identities WHERE room_id=? AND member_id=? AND"
+                    + " identity_hash<>?")
+            .params(roomId, memberId, identityHash)
+            .query(Long.class)
+            .single()
+        > 0;
+  }
+
+  /**
+   * Записать встречу после правки связи личности: {@code announce} — изменилось то, что видят
+   * остальные (кто-то вышел, у кого-то сменился облик), {@code changed} — изменилась только запись.
+   * Событие и объявление сокетам после фиксации — у открытой встречи; завершённой объявлять нечего
+   * и некому.
+   */
+  private void saveAndAnnounce(RoomState room, boolean announce, boolean changed) {
+    boolean open = announce && room.closedAt == null;
+    if (open) emit(room, "room.changed", EventPayload.changed());
+    if (announce || changed) rooms.save(room, now());
+    if (open) events.publishEvent(new RoomChanged(room.id));
+  }
+
+  /**
+   * Снять личность с участника встречи так, чтобы забыванию после этого нечего было искать в этой
+   * встрече, — правило «Больше не я» шага 4б ({@link #unlinkCreator}), общее для всех, кто снимает
+   * или переносит строку «встреча + личность» мимо забывания: «Убрать из аккаунта» ({@link
+   * #unlinkIdentity}) и перенос связи к создателю ({@link #linkMember}) — тоже. «Удалить мои
+   * данные» ({@link #forgetIdentity}) находит встречи только по строкам, а чистит в самих встречах:
+   * хэш, пропуски, картинку. Снятая строка не должна оставить во встрече ничего из этого.
+   *
+   * <p>Сеансы, несущие хэш этой личности в {@link RoomState#profiles}, — выданные дверью личности и
+   * возвраты, наследующие его, — гаснут, как при забывании: сидящий выходит, как по «Выйти»,
+   * пропуск получает новый случайный секрет, облик Telegram — пометка и картинка — снят, хэша в
+   * записи больше нет. Участник строки ({@code holder}) со своим профилем устройства — связан
+   * звездой, личностью не входил, или вернулся в браузере из избранного — остаётся во встрече со
+   * своим пропуском и теряет только пометку и картинку службы: свою картинку (data URI) он ставил
+   * сам. {@code keep} — участник, к которому связь переходит: его не трогают. Строку, запись
+   * встречи и объявление делает вызывающий.
+   */
+  private Unlinked dropIdentity(
+      RoomState room, String identityHash, RoomState.Member holder, RoomState.Member keep) {
+    boolean announce = false;
+    boolean changed = false;
+    for (var member : room.members.values()) {
+      if (member == keep) continue;
+      if (identityHash.equals(room.profiles.get(member.id))) {
+        if (member.human() && member.occupiesSeat()) {
+          depart(member);
+          announce = true;
+        }
+        member.secretHash = Secrets.hash(unknownSecret());
+        member.via = null;
+        member.avatar = null;
+        changed = true;
+      } else if (member == holder) {
+        if ("telegram".equals(member.via)) {
+          member.via = null;
+          announce = true;
+        }
+        if (Look.fromService(member.avatar)) {
+          member.avatar = null;
+          announce = true;
+        }
+      }
+    }
+    if (room.profiles
+        .entrySet()
+        .removeIf(
+            entry ->
+                identityHash.equals(entry.getValue())
+                    && (keep == null || !keep.id.equals(entry.getKey())))) changed = true;
+    return new Unlinked(announce, changed || announce);
+  }
+
+  /**
+   * Служба Telegram: «Убрать из аккаунта» (шаг 6) — снять связь личности с участником обычной
+   * встречи. Строки больше нет: дверь личности без ручательства службы отвечает {@code 403
+   * IDENTITY_UNKNOWN}, а на полке встреча — {@code gone}. Что остаётся во встрече — по правилу
+   * {@link #dropIdentity}: участник, связанный звездой, сидит дальше со своего устройства без
+   * пометки и картинки службы; сеанс, вошедший из аккаунта, выходит, и его пропуск гаснет. Хэша
+   * личности в записи встречи после этого нет — и в «кто создал» тоже.
+   *
+   * <p>Ничего не делает, когда связи нет (повтор), встречи нет (уборка её уже унесла — отказ {@code
+   * 404} служба повторяла бы зря) и когда встреча закрыта местом: там строка личности — дверь
+   * беседы и «Это я» ({@link #telegramHost}), их снимают свои двери. Общий замок — первым, как у
+   * входа и забывания.
+   */
+  @Transactional
+  public void unlinkIdentity(String roomId, String identityHash) {
+    Objects.requireNonNull(identityHash, "identity");
+    rooms.lockGlobal();
+    RoomState room;
+    try {
+      room = lock(roomId);
+    } catch (Problem gone) {
+      if (gone.status() != 404) throw gone;
+      return;
+    }
+    if (Boolean.TRUE.equals(room.placeLocked)) return;
+    var linked = linkedMember(room.id, identityHash).orElse(null);
+    if (linked == null) return;
+    var dropped = dropIdentity(room, identityHash, room.members.get(linked), null);
+    boolean changed = dropped.changed();
+    if (identityHash.equals(room.createdBy)) {
+      room.createdBy = null;
+      changed = true;
+    }
+    rooms
+        .jdbc()
+        .sql("DELETE FROM room_identities WHERE room_id=? AND identity_hash=?")
+        .params(room.id, identityHash)
+        .update();
+    saveAndAnnounce(room, dropped.announce(), changed);
+  }
+
+  /** Сколько записей избранного переносится в аккаунт за раз: полка устройства — десять встреч. */
+  static final int IMPORT_LIMIT = 50;
+
+  /** Запись избранного для переноса: встреча и участник, которым профиль в неё возвращается. */
+  private record Saved(String roomId, String memberId) {}
+
+  /** Избранное профиля — по номеру встречи: замки встреч берутся всегда в одном порядке. */
+  private List<Saved> savedBy(String profileHash) {
+    return rooms
+        .jdbc()
+        .sql(
+            "SELECT room_id, member_id FROM favorites WHERE profile_hash=? ORDER BY room_id LIMIT "
+                + IMPORT_LIMIT)
+        .param(profileHash)
+        .query((rs, n) -> new Saved(rs.getString(1), rs.getString(2)))
+        .list();
+  }
+
+  /**
+   * Служба Telegram: перенос полки устройства в аккаунт (шаг 6) — связать личность с участником
+   * каждой записи избранного профиля. Секрет профиля человек предъявил службе сам; ядру она
+   * называет его хэш — тот же ключ, что у избранного. Избранное устройства при этом не меняется.
+   *
+   * <p>По каждой записи — то же, что звезда с пропуском её участника ({@link #linkByPass}, {@link
+   * #linkMember}), только без отказов: запись, которую звезда не приняла бы, пропускается. Это
+   * встреча, которой уже нет; участник, которого нет в записи встречи (не пережил предел строк);
+   * встреча, закрытая местом (решение 15); участник исключённый, ждущий в лобби, гость по пропуску
+   * беседы; участник, уже связанный с другой личностью (Ruling 3). Ответ — встречи, в которых
+   * личность после переноса связана, по номеру встречи; пропущенных в нём нет.
+   *
+   * <p>Пустое избранное — ответ без единого замка. Иначе общий замок — первым, затем встречи по
+   * номеру, как у забывания ({@link #forgetIdentity}); не больше {@link #IMPORT_LIMIT} записей.
+   */
+  @Transactional
+  public List<ShelfRoom> importFavorites(String identityHash, String profileHash, Look look) {
+    Objects.requireNonNull(identityHash, "identity");
+    Objects.requireNonNull(profileHash, "profile");
+    Objects.requireNonNull(look, "look");
+    if (savedBy(profileHash).isEmpty()) return List.of();
+    rooms.lockGlobal();
+    var answers = new ArrayList<ShelfRoom>();
+    for (var saved : savedBy(profileHash)) {
+      RoomState room;
+      try {
+        room = lock(saved.roomId());
+      } catch (Problem gone) {
+        if (gone.status() != 404) throw gone;
+        continue;
+      }
+      var member = room.members.get(saved.memberId());
+      if (member == null
+          || Boolean.TRUE.equals(room.placeLocked)
+          || member.status == REMOVED
+          || member.replacedBy != null
+          || !linkable(room, member)) continue;
+      var holder = linkMember(room, identityHash, member, look);
+      if (holder != null) answers.add(shelfRoom(room, holder));
+    }
+    return answers;
+  }
+
+  /** Встреча для полки аккаунта глазами участника, с которым связана личность. */
+  private ShelfRoom shelfRoom(RoomState room, RoomState.Member member) {
+    boolean closed = room.closedAt != null;
+    int people =
+        closed
+            ? 0
+            : (int) room.members.values().stream().filter(m -> m.human() && onAir(m)).count();
+    return new ShelfRoom(
+        room.id,
+        closed ? "closed" : people > 0 ? "live" : "open",
+        room.title,
+        room.code,
+        people,
+        member.owner,
+        Boolean.TRUE.equals(room.placeLocked));
+  }
+
+  /**
    * Открыть завершённую встречу заново — из избранного и входом личностью ({@code opener} — профиль
    * того, кто открыл). Закрытую владельцем сервера — не раньше его срока.
    */
@@ -1311,7 +1612,7 @@ public class RoomService {
       left = true;
     }
     var unlinked = unlinkCreator(room, creator.id, identityHash);
-    left |= unlinked.left();
+    left |= unlinked.announce();
     if (left) emit(room, "room.changed", EventPayload.changed());
     if (left || unlinked.changed()) rooms.save(room, now());
     // Сокеты встречи узнают о выходе сразу после фиксации, а не на следующем проходе.
@@ -1333,15 +1634,17 @@ public class RoomService {
     var creator = seatedCreator(room, credential);
     if (rooms.placeFounded(room.id)) throw hostUnavailable();
     var unlinked = unlinkCreator(room, creator.id, null);
-    if (unlinked.left()) emit(room, "room.changed", EventPayload.changed());
+    if (unlinked.announce()) emit(room, "room.changed", EventPayload.changed());
     if (unlinked.changed()) rooms.save(room, now());
-    if (unlinked.left()) events.publishEvent(new RoomChanged(room.id));
+    if (unlinked.announce()) events.publishEvent(new RoomChanged(room.id));
   }
 
   /**
-   * Что сняло {@link #unlinkCreator}: вышел ли кто-то из сидящих и изменилась ли запись встречи.
+   * Что сняла личность с участников встречи ({@link #dropIdentity}): {@code announce} — изменилось
+   * то, что видят остальные (кто-то из сидящих вышел, у оставшегося сменился облик), {@code
+   * changed} — изменилась запись встречи.
    */
-  private record Unlinked(boolean left, boolean changed) {}
+  private record Unlinked(boolean announce, boolean changed) {}
 
   /**
    * Снять строки личностей, связанных с создателем {@code creatorId}, кроме {@code keep} (её
@@ -1356,8 +1659,10 @@ public class RoomService {
    * случайный секрет, а облик Telegram — пометка и картинка — снят. Без этого создатель, вернувшись
    * из избранного, унаследовал бы от погашенной строки и то и другое ({@link #returnMember}).
    * Пропуск, выданный входу из Telegram, после снятия «Это я» организатором не возвращает. Сеанс
-   * создателя в браузере несёт свой профиль устройства и не задет. Запись встречи и объявление — у
-   * вызывающего.
+   * создателя в браузере несёт свой профиль устройства: он остаётся во встрече со своим пропуском и
+   * теряет только пометку и картинку службы — они у него от звезды в аккаунт (шаг 6: её строка — та
+   * же «Это я») или унаследованы от входа из Telegram. Правило общее с «Убрать из аккаунта» —
+   * {@link #dropIdentity}. Запись встречи и объявление — у вызывающего.
    */
   private Unlinked unlinkCreator(RoomState room, String creatorId, String keep) {
     var dropped =
@@ -1372,28 +1677,19 @@ public class RoomService {
             .stream()
             .filter(hash -> !hash.equals(keep))
             .toList();
-    boolean left = false;
+    boolean announce = false;
     boolean changed = false;
     for (var hash : dropped) {
-      for (var member : room.members.values()) {
-        if (!hash.equals(room.profiles.get(member.id))) continue;
-        if (member.human() && member.occupiesSeat()) {
-          depart(member);
-          left = true;
-        }
-        member.secretHash = Secrets.hash(unknownSecret());
-        member.via = null;
-        member.avatar = null;
-        changed = true;
-      }
-      if (room.profiles.values().removeIf(hash::equals)) changed = true;
+      var one = dropIdentity(room, hash, room.members.get(creatorId), null);
+      announce |= one.announce();
+      changed |= one.changed();
       rooms
           .jdbc()
           .sql("DELETE FROM room_identities WHERE room_id=? AND identity_hash=?")
           .params(room.id, hash)
           .update();
     }
-    return new Unlinked(left, changed);
+    return new Unlinked(announce, changed);
   }
 
   /**
@@ -2050,6 +2346,42 @@ public class RoomService {
       }
       answers.add(
           new Contracts.PlacePresence(id, people > 0 ? "live" : "open", people, seated, joining));
+    }
+    return answers;
+  }
+
+  /**
+   * Служба Telegram: что с встречами полки аккаунта (шаг 6) — по строке на каждую названную
+   * встречу, в порядке запроса. Встречи, которой нет, и встречи, где личность не связана с
+   * участником из записи встречи, — {@code gone}, без названия и кода: о встречах, в которых
+   * человека нет, полка не рассказывает, и номера встреч наугад ничего не дают. Остальные — как у
+   * {@link #identityPresence}: состояние и люди на связи, а ещё создатель ли связанный участник и
+   * закрыта ли встреча местом ({@link ShelfRoom}).
+   *
+   * <p>Без замков и без пропуска: дверь открыта только ключу службы, а право — строка «встреча +
+   * личность». Строки личности читаются одним запросом, запись встречи — только у связанных: чужие
+   * и выдуманные номера разбора записей не стоят. Ничего не пишет: строку, по которой ядро ответило
+   * {@code gone}, служба стирает у себя сама.
+   */
+  public List<ShelfRoom> shelf(String identityHash, List<String> roomIds) {
+    var linked = new HashMap<String, String>();
+    for (var link : meetingsOf(identityHash)) linked.put(link.roomId(), link.memberId());
+    var answers = new ArrayList<ShelfRoom>();
+    for (var id : roomIds) {
+      var memberId = linked.get(id);
+      RoomState room = null;
+      if (memberId != null) {
+        try {
+          room = read(id);
+        } catch (Problem refused) {
+          if (refused.status() != 404) throw refused;
+        }
+      }
+      var member = room == null ? null : room.members.get(memberId);
+      answers.add(
+          member == null
+              ? new ShelfRoom(id, "gone", null, null, 0, false, false)
+              : shelfRoom(room, member));
     }
     return answers;
   }

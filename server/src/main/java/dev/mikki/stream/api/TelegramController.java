@@ -2,6 +2,7 @@ package dev.mikki.stream.api;
 
 import dev.mikki.stream.access.Blocks;
 import dev.mikki.stream.access.Entrant;
+import dev.mikki.stream.access.Identity;
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.config.StreamProperties;
@@ -35,6 +36,12 @@ import org.springframework.web.bind.annotation.*;
  * пределы и «кто создал» работают по нему, как по профилю. Адрес человека служба передаёт в {@code
  * X-Real-IP} — с ключом службы ядро ему верит ({@link ClientAddress}), и пределы и блоки адреса
  * стоят у этой двери, как у остальных. Сама личность и пропуск в журнал не попадают.
+ *
+ * <p>ПОЛКА АККАУНТА (шаг 6). Человек вошёл на сайте через Telegram — вход проверяет служба, ядро о
+ * нём не знает. Ей оно отвечает четырьмя дверями: связать личность с участником по его пропуску
+ * комнаты (звезда), снять связь («Убрать из аккаунта»), перенести избранное профиля устройства и
+ * сказать, что с встречами полки. Право войти во встречу с полки — та же строка «встреча + личность
+ * → участник», по которой входят люди беседы.
  */
 @RestController
 @RequestMapping("/internal/telegram")
@@ -67,7 +74,7 @@ public class TelegramController {
    * из каталога, ни строки запроса. Картинку data URI здесь не принимают: её ставит сам участник
    * командой {@code profile.avatar}.
    */
-  static final String AVATAR = "/api/v1/telegram/media/[A-Za-z0-9_-]{22}";
+  static final String AVATAR = RoomService.Look.SERVICE_AVATAR;
 
   /**
    * Создать встречу беседы (§7.3): название ≤ 80 знаков, имя админа ≤ 40. {@code leave} — встреча,
@@ -167,6 +174,70 @@ public class TelegramController {
     @Override
     public String toString() {
       return "GuestEnter[commandId=" + commandId + ", returning=" + (enteredAt != null) + "]";
+    }
+  }
+
+  /** Секрет профиля устройства — как в {@code X-Cord-Profile}: 43 знака base64url. */
+  static final String PROFILE = "[A-Za-z0-9_-]{43}";
+
+  /** Записей полки аккаунта с одного адреса в минуту — как у избранного: за NAT бывает офис. */
+  static final int SHELF_PER_ADDRESS = 120;
+
+  /** Записей полки аккаунта одной личности в минуту — как у избранного на профиль. */
+  static final int SHELF_PER_IDENTITY = 60;
+
+  /**
+   * Звезда вошедшего в аккаунт (шаг 6): {@code identity} — личность человека, {@code credential} —
+   * пропуск комнаты, с которым он сидит во встрече (его прислал браузер, служба передаёт и не
+   * хранит); {@code avatar} — путь его фото ({@link #AVATAR}), нет поля — фото нет.
+   */
+  public record IdentityLink(
+      @NotNull @Pattern(regexp = IDENTITY) String identity,
+      @NotBlank @Size(max = 512) String credential,
+      @Pattern(regexp = AVATAR) String avatar) {
+    /** Без личности, пропуска и пути картинки: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "IdentityLink[]";
+    }
+  }
+
+  /** «Убрать из аккаунта» (шаг 6): личность, которую пора отвязать от участника встречи. */
+  public record IdentityUnlink(@NotNull @Pattern(regexp = IDENTITY) String identity) {
+    /** Без личности: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "IdentityUnlink[]";
+    }
+  }
+
+  /**
+   * Перенос полки устройства в аккаунт (шаг 6): {@code identity} — личность человека, {@code
+   * profile} — секрет профиля устройства ({@link #PROFILE}), который он предъявил службе (служба
+   * передаёт и не хранит); {@code avatar} — путь его фото, как у {@link IdentityLink}.
+   */
+  public record IdentityImport(
+      @NotNull @Pattern(regexp = IDENTITY) String identity,
+      @NotNull @Pattern(regexp = PROFILE) String profile,
+      @Pattern(regexp = AVATAR) String avatar) {
+    /** Без личности, секрета профиля и пути картинки: запись могут напечатать журнал. */
+    @Override
+    public String toString() {
+      return "IdentityImport[]";
+    }
+  }
+
+  /**
+   * Встречи полки аккаунта, о которых спрашивает служба (шаг 6): не больше ста за раз, как у {@link
+   * PresenceAsk}, — сто первая — отказ, а не молчаливый обрез: ответ идёт в порядке запроса.
+   */
+  public record ShelfAsk(
+      @NotNull @Pattern(regexp = IDENTITY) String identity,
+      @NotNull @Size(max = 100) List<@NotNull UUID> rooms) {
+    /** Без личности и номеров встреч: запись могут напечатать журнал или отладка. */
+    @Override
+    public String toString() {
+      return "ShelfAsk[rooms=" + (rooms == null ? 0 : rooms.size()) + "]";
     }
   }
 
@@ -350,6 +421,75 @@ public class TelegramController {
       @PathVariable UUID roomId, @Valid @RequestBody OwnerAsk ask) {
     rooms.telegramUnhost(roomId.toString(), ask.credential());
     return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * Звезда вошедшего в аккаунт (шаг 6): личность связана с участником, чей пропуск комнаты человек
+   * предъявил, — дальше {@link #enterByIdentity} без ручательства возвращает его с любого
+   * устройства. Ответ — встреча для полки ({@link Contracts.ShelfRoom}). Отказы: чужой пропуск,
+   * сменённый сеанс, ждущий в лобби, бот, гость, участник с другой личностью — {@code 403}; встреча
+   * беседы — {@code 403 TELEGRAM_ONLY}; встречи нет — {@code 404}.
+   */
+  @PostMapping("/rooms/{roomId}/link")
+  public Contracts.ShelfRoom linkIdentity(
+      @PathVariable UUID roomId, @Valid @RequestBody IdentityLink link, HttpServletRequest http) {
+    var identity = identityHash(link.identity());
+    shelfCaller(http, identity);
+    return rooms.linkByPass(
+        roomId.toString(),
+        identity,
+        link.credential(),
+        new RoomService.Look("telegram", link.avatar()));
+  }
+
+  /**
+   * «Убрать из аккаунта» (шаг 6): связи личности с участником обычной встречи больше нет. Ответ
+   * {@code 204} и тогда, когда снимать нечего — связи или самой встречи нет — и когда встреча
+   * закрыта местом (её строки — дверь беседы): служба зовёт дверь и для отмены своей записи.
+   */
+  @PostMapping("/rooms/{roomId}/unlink")
+  public ResponseEntity<Void> unlinkIdentity(
+      @PathVariable UUID roomId, @Valid @RequestBody IdentityUnlink request) {
+    rooms.unlinkIdentity(roomId.toString(), identityHash(request.identity()));
+    return ResponseEntity.noContent().build();
+  }
+
+  /**
+   * Перенос полки устройства в аккаунт (шаг 6): личность связывается с участником каждой записи
+   * избранного профиля — по правилам звезды; что звезда не приняла бы, пропускается. Ответ —
+   * встречи, в которых личность теперь связана. Избранное устройства не меняется.
+   */
+  @PostMapping("/identities/import")
+  public List<Contracts.ShelfRoom> importShelf(
+      @Valid @RequestBody IdentityImport request, HttpServletRequest http) {
+    var identity = identityHash(request.identity());
+    shelfCaller(http, identity);
+    return rooms.importFavorites(
+        identity,
+        Identity.profileHash(request.profile()),
+        new RoomService.Look("telegram", request.avatar()));
+  }
+
+  /**
+   * Что с встречами полки аккаунта (шаг 6): по строке на каждую названную встречу, в порядке
+   * запроса; встречи нет или личность в ней не связана — {@code gone}, без названия.
+   */
+  @PostMapping("/shelf")
+  public List<Contracts.ShelfRoom> accountShelf(@Valid @RequestBody ShelfAsk ask) {
+    return rooms.shelf(
+        identityHash(ask.identity()), ask.rooms().stream().map(UUID::toString).toList());
+  }
+
+  /**
+   * Пределы звезды и переноса — как у записей избранного ({@code FavoriteController.caller}): адрес
+   * человека, если служба его назвала, затем сама личность. Обе двери идут под общим замком
+   * системы, и частить ими не должен ни один адрес и ни один человек; у запроса службы без адреса
+   * человека людского предела адреса нет.
+   */
+  private void shelfCaller(HttpServletRequest http, String identity) {
+    var from = address.entrant(http);
+    if (from != null) limits.address("shelf-ip:" + from, SHELF_PER_ADDRESS);
+    limits.member("shelf:" + identity, SHELF_PER_IDENTITY);
   }
 
   /**

@@ -124,6 +124,29 @@ public final class Contracts {
       String roomId, String state, int people, List<String> seated, List<String> joining) {}
 
   /**
+   * Встреча полки аккаунта — ответ службе Telegram (шаг 6): на звезду вошедшего ({@code POST
+   * /internal/telegram/rooms/{id}/link}), на перенос полки устройства ({@code POST
+   * /internal/telegram/identities/import}) и на вопрос о встречах полки ({@code POST
+   * /internal/telegram/shelf}).
+   *
+   * <p>{@code state}: {@code gone} — встречи нет или личность в ней не связана с участником из
+   * записи встречи; тогда прочие поля пусты ({@code null}, {@code 0}, {@code false}) — название
+   * чужой встречи не раскрывается. {@code closed}, {@code live}, {@code open} — как у {@link
+   * PlacePresence}. {@code title} и {@code code} — как встречу зовут сейчас и её код: служба помнит
+   * их, чтобы главная жила и без ядра. {@code people} — люди на связи, все; {@code owner} —
+   * связанный с личностью участник — создатель; {@code bound} — встреча закрыта местом (привязана к
+   * беседе): без ручательства службы личность в неё не входит.
+   */
+  public record ShelfRoom(
+      String roomId,
+      String state,
+      String title,
+      String code,
+      int people,
+      boolean owner,
+      boolean bound) {}
+
+  /**
    * Встреча глазами её создателя — ответ службе Telegram ({@code POST
    * /internal/telegram/rooms/{id}/owner}, шаг 4б): пропуск, с которым спросили, — создателя, и он
    * во встрече. По этому ответу служба выдаёт код привязки и показывает панель «Подключить
