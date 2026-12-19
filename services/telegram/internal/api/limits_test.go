@@ -294,6 +294,7 @@ func TestWebLimitValues(t *testing.T) {
 		{"начала входа", a.webLogins, 20, 10 * time.Minute},
 		{"возвраты от Telegram", a.webCallbacks, 20, 10 * time.Minute},
 		{"выходы", a.webLogouts, 30, 10 * time.Minute},
+		{"строки журнала о возвратах без попытки", a.webNotes, 5, 10 * time.Minute},
 		{"обмены кода", a.webExchanges, 60, time.Minute},
 	} {
 		for i := range c.count {
@@ -309,13 +310,15 @@ func TestWebLimitValues(t *testing.T) {
 			t.Fatalf("%s: другой ключ отвергнут", c.name)
 		}
 	}
-	if webLoginsPerIP != 20 || webCallbacksPerIP != 20 || webLogoutsPerIP != 30 || webExchangesPerMinute != 60 {
+	if webLoginsPerIP != 20 || webCallbacksPerIP != 20 || webLogoutsPerIP != 30 || webExchangesPerMinute != 60 ||
+		webCallbackNotesPerIP != 5 {
 		t.Fatal("пределы входа на сайте разошлись с планом шага 6 и его сверкой")
 	}
 	seen := map[*limiter]string{}
 	for name, l := range map[string]*limiter{"начала входа": a.webLogins, "возвраты": a.webCallbacks,
-		"выходы": a.webLogouts, "обмены": a.webExchanges, "отказы без опознания": a.strangers,
-		"опросы хаба": a.hubs, "запросы гостя": a.guestAsks} {
+		"выходы": a.webLogouts, "обмены": a.webExchanges, "строки журнала": a.webNotes,
+		"отказы без опознания": a.strangers,
+		"опросы хаба":          a.hubs, "запросы гостя": a.guestAsks} {
 		if other, taken := seen[l]; taken {
 			t.Fatalf("пределы «%s» и «%s» делят одну корзину", name, other)
 		}

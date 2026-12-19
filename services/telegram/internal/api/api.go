@@ -283,12 +283,13 @@ type API struct {
 	passTries, passRevokeTries, guestAsks *limiter
 	guestsOff                             bool
 	guestURL                              string
-	// Вход на сайте (web.go): клиент входа через Telegram, ступень (webStage), источник сайта и его узел (cookieHost),
-	// проверяющие; начала входа, возвраты и выходы (адрес), обмены кода (вся служба).
+	// Вход на сайте (web.go): клиент входа через Telegram, ступень (webStage), источник сайта, проверяющие; начала
+	// входа, возвраты и выходы (адрес), строки журнала о возвратах без попытки (адрес), обмены кода (вся служба).
 	oidc                                              *oidc.Client
-	webStage, webOrigin, cookieDomain                 string
+	webStage, webOrigin                               string
 	tester                                            func(userID int64) bool
 	webLogins, webCallbacks, webLogouts, webExchanges *limiter
+	webNotes                                          *limiter
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
 	// creating — создание встречи места, привязка к нему кодом и отвязка идут по одному на место. Флаги встречи в ядре
@@ -360,12 +361,12 @@ func New(o Options) *API {
 		oidc:         o.OIDC,
 		webStage:     webStage(o.WebLogin),
 		webOrigin:    o.WebOrigin,
-		cookieDomain: cookieHost(o.WebOrigin),
 		tester:       o.Tester,
 		webLogins:    newLimiter(webLoginsPerIP, 10*time.Minute),
 		webCallbacks: newLimiter(webCallbacksPerIP, 10*time.Minute),
 		webLogouts:   newLimiter(webLogoutsPerIP, 10*time.Minute),
 		webExchanges: newLimiter(webExchangesPerMinute, time.Minute),
+		webNotes:     newLimiter(webCallbackNotesPerIP, 10*time.Minute),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -561,9 +562,18 @@ func credential(r *http.Request, scheme string) (string, bool) {
 	return value, ok && strings.EqualFold(got, scheme) && value != ""
 }
 
+// journal — чьим именем действие action пишется в журнал: ручки сайта (`web-…`, web.go) — «Сайт», прочие — «Mini
+// App». По строке журнала видно, откуда отказ или сбой, и без разбора поля action.
+func journal(action string) string {
+	if strings.HasPrefix(action, "web-") {
+		return "Сайт"
+	}
+	return "Mini App"
+}
+
 // refused отвечает отказом и пишет в журнал действие, код и причину — без данных человека.
 func (a *API) refused(w http.ResponseWriter, action string, refusal Refusal, reason string) {
-	a.log.Info("Mini App: отказ", "action", action, "code", refusal.Code, "reason", reason)
+	a.log.Info(journal(action)+": отказ", "action", action, "code", refusal.Code, "reason", reason)
 	refuse(w, refusal, 0)
 }
 
@@ -603,7 +613,7 @@ func (a *API) limited(w http.ResponseWriter, ok bool, wait time.Duration, first 
 // только первый подряд (first).
 func (a *API) throttled(first bool, action, place string) *Refusal {
 	if first {
-		a.log.Info("Mini App: отказ", "action", action, "code", refuseRateLimit.Code, "place", place,
+		a.log.Info(journal(action)+": отказ", "action", action, "code", refuseRateLimit.Code, "place", place,
 			"reason", "предел частоты")
 	}
 	limit := refuseRateLimit

@@ -1086,7 +1086,7 @@ func (a *API) refusedAt(w http.ResponseWriter, action, place string, refusal Ref
 
 // declined — refusedAt без ответа: отказ в журнале и возвращён, ответ пишет вызвавший.
 func (a *API) declined(action, place string, refusal Refusal, reason string) *Refusal {
-	a.log.Info("Mini App: отказ", "action", action, "code", refusal.Code, "place", place, "reason", reason)
+	a.log.Info(journal(action)+": отказ", "action", action, "code", refusal.Code, "place", place, "reason", reason)
 	return &refusal
 }
 
@@ -1097,7 +1097,7 @@ func (a *API) failed(w http.ResponseWriter, action, place string, err error) {
 
 // broke — failed без ответа: сбой в журнале, возвращён отказ TG_OFF.
 func (a *API) broke(action, place string, err error) *Refusal {
-	a.log.Error("Mini App: сбой учёта", "action", action, "code", refuseOff.Code, "place", place,
+	a.log.Error(journal(action)+": сбой учёта", "action", action, "code", refuseOff.Code, "place", place,
 		"error", err.Error())
 	off := refuseOff
 	return &off

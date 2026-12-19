@@ -17,10 +17,13 @@ package api
 //     возврата и возврат в другом браузере кончаются ничем.
 //   - Сессия устройства — 32 случайных байта в cookie, в учёте — их SHA-256 (решение 7): «Выйти» гасит и украденную
 //     копию. Срок — 30 суток без захода, 180 всего.
-//   - Cookie — `HttpOnly; Secure; SameSite=Lax`, без `Domain`. Сессия — `__Secure-cord-tg` на пути службы; якорь
-//     попытки — `__Host-cord-tg-login` на пути `/` (сверка шага 6, П-5): префикс `__Host-` соседнее имя
-//     `*.cord.online` подложить не может, а `__Secure-` — может (`Domain=cord.online`). Поэтому запрос с двумя cookie
-//     одного имени — отказ: какая из них подложена, служба не знает.
+//   - Cookie — `HttpOnly; Secure; SameSite=Lax`, без `Domain`, обе с префиксом `__Host-` на пути `/`: сессия —
+//     `__Host-cord-tg`, якорь попытки — `__Host-cord-tg-login` (сверка шага 6, П-5; сессия — решение контролёра 12
+//     после проверки задачи 5). Cookie с этим префиксом браузер принимает только от самого `cord.online`: соседнее
+//     имя `*.cord.online` свою не подложит и чужую сессию человеку не подсунет (с `__Secure-` и `Domain=cord.online`
+//     могло бы). Цена пути `/` — cookie идёт с каждым запросом к сайту; чтобы её не видели ядро и прочие службы,
+//     шлюз вырезает обе из `Cookie` всюду, кроме пути службы (`infra/Caddyfile`, `site_cookies`). Запрос с двумя
+//     cookie одного имени — всё равно отказ (защита в глубину: браузер без поддержки префикса).
 //   - Запросы с изменением — только со страницы Cord (решение 9): `Origin` ровно сайта и заголовок `X-Cord-Web: 1`.
 //     `SameSite=Lax` одной не хватает: `admin.cord.online` и узлы `<id>.cord.online` для браузера — тот же сайт.
 //   - Куда вернуть после входа — слово из списка, а не адрес; адрес возврата от Telegram — постоянная службы
@@ -44,7 +47,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
 	"time"
 
@@ -56,11 +58,13 @@ import (
 
 // Cookie входа на сайте.
 const (
-	// sessionCookie — сессия устройства: значение — 32 случайных байта в base64url, путь — вся служба.
-	sessionCookie = "__Secure-cord-tg"
-	// loginCookie — якорь браузера попытки входа. Префикс `__Host-` требует пути `/` и запрещает `Domain`: такую
-	// cookie ставит только сам `cord.online`.
+	// sessionCookie — сессия устройства: значение — 32 случайных байта в base64url.
+	sessionCookie = "__Host-cord-tg"
+	// loginCookie — якорь браузера попытки входа.
 	loginCookie = "__Host-cord-tg-login"
+	// cookiePath — путь обеих cookie. Префикс `__Host-` требует пути `/` и запрещает `Domain`: такую cookie ставит
+	// только сам `cord.online`.
+	cookiePath = "/"
 	// sessionCookieAge, loginCookieAge — сроки cookie в секундах: 30 суток и 10 минут, как сроки учёта.
 	sessionCookieAge = int(store.WebSessionIdle / time.Second)
 	loginCookieAge   = int(store.WebLoginTTL / time.Second)
@@ -74,9 +78,15 @@ const (
 // Обмены кода — на всю службу (сверка, Ruling 15): каждый — запрос к Telegram с нашей парой клиента, и с тысячи
 // адресов их набралась бы тысяча в минуту; до обмена доходит только возврат со своей попыткой и своим якорем.
 // Выходы с cookie по образцу — запись в учёт от неопознанного: свой предел на адрес.
+//
+// Предел возвратов тратит только возврат, который идёт в учёт, — со `state` и якорем по образцу. Возврат без cookie
+// попытки дешёв и предела не тратит: иначе любая страница сожгла бы человеку его возвраты запросами картинок на
+// адрес возврата (cookie `SameSite=Lax` с ними не идёт), и он не смог бы войти. Чтобы такие запросы не заливали
+// журнал, о дешёвых отказах адреса пишется не больше пяти строк за 10 минут.
 const (
 	webLoginsPerIP        = 20 // начал входа на адрес за 10 минут
-	webCallbacksPerIP     = 20 // возвратов от Telegram на адрес за 10 минут
+	webCallbacksPerIP     = 20 // возвратов от Telegram со `state` и якорем по образцу на адрес за 10 минут
+	webCallbackNotesPerIP = 5  // строк журнала о возвратах без попытки на адрес за 10 минут
 	webLogoutsPerIP       = 30 // выходов с cookie по образцу на адрес за 10 минут
 	webExchangesPerMinute = 60 // обменов кода у Telegram на всю службу в минуту
 )
@@ -95,7 +105,7 @@ const (
 	codeMax = 2048
 	// photoWait — срок фонового спроса фото вошедшего (сам спрос ждёт не дольше pictures.FirstWait).
 	photoWait = 10 * time.Second
-	// logoutCookies — столько cookie сессии закрывает один выход (в запросе их больше одной — П-5).
+	// logoutCookies — столько cookie сессии закрывает один выход (в запросе их больше одной — защита в глубину).
 	logoutCookies = 4
 )
 
@@ -122,37 +132,24 @@ func putCookie(w http.ResponseWriter, name, value, path string, maxAge int) {
 		SameSite: http.SameSiteLaxMode})
 }
 
-// dropCookie стирает cookie name на пути path (`Max-Age=0`). domain пуст — свою; не пуст — подложенную с этим
-// `Domain`.
-func dropCookie(w http.ResponseWriter, name, path, domain string) {
-	http.SetCookie(w, &http.Cookie{Name: name, Path: path, Domain: domain, MaxAge: -1, HttpOnly: true, Secure: true,
+// dropCookie стирает cookie службы name: те же путь и атрибуты, `Max-Age=0`.
+func dropCookie(w http.ResponseWriter, name string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Path: cookiePath, MaxAge: -1, HttpOnly: true, Secure: true,
 		SameSite: http.SameSiteLaxMode})
 }
 
 // dropSessionCookie стирает cookie сессии этого браузера.
-func dropSessionCookie(w http.ResponseWriter) { dropCookie(w, sessionCookie, Prefix, "") }
+func dropSessionCookie(w http.ResponseWriter) { dropCookie(w, sessionCookie) }
 
 // dropLoginCookie стирает cookie попытки.
-func dropLoginCookie(w http.ResponseWriter) { dropCookie(w, loginCookie, "/", "") }
-
-// dropPlanted стирает cookie сессии, подложенную соседним именем (`Domain=<узел сайта>`), — насколько это возможно:
-// стереть cookie можно, только назвав её `Domain` и `Path`, а путь выбирал подложивший. Называются два очевидных: путь
-// службы и `/`. Не угадали — запросы и дальше приходят с двумя cookie и получают отказ; чужой сессией человек при
-// этом не входит.
-func (a *API) dropPlanted(w http.ResponseWriter) {
-	if a.cookieDomain == "" {
-		return
-	}
-	dropCookie(w, sessionCookie, Prefix, a.cookieDomain)
-	dropCookie(w, sessionCookie, "/", a.cookieDomain)
-}
+func dropLoginCookie(w http.ResponseWriter) { dropCookie(w, loginCookie) }
 
 // Сколько cookie одного имени пришло в запросе.
 const (
 	cookieNone    = iota // ни одной
 	cookieOne            // одна, по образцу
 	cookieBroken         // одна, не по образцу
-	cookieSeveral        // больше одной: одна из них подложена (П-5)
+	cookieSeveral        // больше одной: при `__Host-` так быть не должно — какая из них чужая, служба не знает
 )
 
 // oneCookie — значение cookie name, если она в запросе одна и по образцу webToken.
@@ -167,15 +164,6 @@ func oneCookie(r *http.Request, name string) (string, int) {
 		return "", cookieBroken
 	}
 	return found[0].Value, cookieOne
-}
-
-// cookieHost — узел источника сайта: его `Domain` несла бы cookie, подложенная соседним именем. Не источник — пусто.
-func cookieHost(origin string) string {
-	parsed, err := url.Parse(origin)
-	if err != nil {
-		return ""
-	}
-	return parsed.Hostname()
 }
 
 // webStage — ступень входа из настроек: незнакомое слово и пусто — выключено.
@@ -261,7 +249,7 @@ func (a *API) webLoginStart(w http.ResponseWriter, r *http.Request) {
 		a.failed(w, action, "", err)
 		return
 	}
-	putCookie(w, loginCookie, anchor, "/", loginCookieAge)
+	putCookie(w, loginCookie, anchor, cookiePath, loginCookieAge)
 	a.log.Info("Сайт", "action", action)
 	writeJSON(w, http.StatusOK, struct {
 		URL string `json:"url"`
@@ -271,14 +259,22 @@ func (a *API) webLoginStart(w http.ResponseWriter, r *http.Request) {
 // webCallback — `GET web/callback?code=…&state=…`: возврат от Telegram. Ответ — всегда `303` на главную сайта с
 // итогом `?tg=<итог>` (после входа из настроек — ещё `&open=accounts`): это переход человека, и ни JSON, ни `500`, ни
 // 429 он увидеть не должен. Без кэша и с `Referrer-Policy: no-referrer` — адрес с кодом не уходит дальше.
+//
+// Только `GET`: под маршрут `GET` подходит и `HEAD` (предпросмотр ссылки, проверка адреса), а он забрал бы попытку,
+// не показав человеку ничего, — ему `405`.
 func (a *API) webCallback(w http.ResponseWriter, r *http.Request) {
+	header := w.Header()
+	header.Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		header.Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	result, returnTo := a.finishLogin(w, r)
 	target := a.webOrigin + "/?tg=" + result
 	if result == loginOK && returnTo == store.WebReturnSettings {
 		target += "&open=accounts"
 	}
-	header := w.Header()
-	header.Set("Cache-Control", "no-store")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Location", target)
 	w.WriteHeader(http.StatusSeeOther)
@@ -286,12 +282,16 @@ func (a *API) webCallback(w http.ResponseWriter, r *http.Request) {
 
 // finishLogin — возврат от Telegram по существу: итог входа и куда вернуть (у итога `ok`). Cookie сессии ставит сам.
 //
-// Порядок и итоги: предел возвратов с адреса (`failed`) → служба готова, ступень не `off`, пара клиента задана
-// (`failed`) → `state` по образцу и якорь в cookie (`expired`) → попытка забрана из учёта одной командой — по хэшам
+// Порядок и итоги: служба готова, ступень не `off`, пара клиента задана (`failed`) → `state` по образцу и якорь в
+// cookie (`expired`) → предел возвратов с адреса (`failed`) → попытка забрана из учёта одной командой — по хэшам
 // `state` и якоря разом и только живая (`expired`) → якорь и `state` сверены ещё раз за постоянное время (`expired`)
 // → код есть (`cancelled`) → предел обменов на службу (`failed`) → обмен кода и проверка токена (`failed`) → ступень
 // `testers` и человек не проверяющий (`closed`) → человек в учёте с личностью (`failed`) → сессия устройства
 // (`failed`) → cookie сессии → `ok`.
+//
+// Предел возвратов стоит после дешёвых проверок, а не первым: его тратит только возврат, идущий в учёт (см.
+// пределы). О дешёвых отказах (служба не готова, нет `state` или якоря) в журнал — не больше webCallbackNotesPerIP
+// строк с адреса за 10 минут.
 //
 // Cookie попытки стирает возврат, который попытку забрал (и тот, чья cookie не годится: не по образцу или их две).
 // Возврат, не нашедший своей попытки, cookie не трогает: она — другой попытки этого браузера (вход начат в двух
@@ -300,25 +300,30 @@ func (a *API) webCallback(w http.ResponseWriter, r *http.Request) {
 // Запись человека и сессии идёт по доказательству входа — моменту выдачи токена (`iat`), а не «сейчас»: человек
 // удалил данные, пока шёл возврат, — отзыв новее токена, и вход не заводит его заново (store.ErrRevoked).
 //
+// Браузер пришёл с прежней сессией (человек входит ещё раз, тем же аккаунтом или другим) — её строка закрывается
+// перед открытием новой: значение прежней cookie перестаёт быть входом, и она не занимает одно из десяти устройств
+// человека ещё 30 суток. Закрывается только после проверенного токена: несостоявшийся вход прежнюю сессию не трогает.
+//
 // Фото человека спрашивается в фоне (решение 21: прежней добычей Bot API, адрес `picture` из токена не скачивается):
 // возврат его не ждёт.
 func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, returnTo string) {
 	const action = "web-callback"
+	ctx, now := r.Context(), a.now()
 	fail := func(level slog.Level, result, reason string, more ...any) (string, string) {
-		a.log.Log(r.Context(), level, "Сайт: вход не состоялся",
+		a.log.Log(ctx, level, "Сайт: вход не состоялся",
 			append([]any{"action", action, "result", result, "reason", reason}, more...)...)
 		return result, ""
 	}
-	ctx, now := r.Context(), a.now()
-	if ok, _, first := a.webCallbacks.take(a.addressKey(r), now); !ok {
-		if first {
-			return fail(slog.LevelInfo, loginFailed, "предел возвратов с адреса")
+	// cheap — отказ, до учёта не дошедший: такие запросы шлёт кто угодно и сколько угодно.
+	cheap := func(result, reason string) (string, string) {
+		if ok, _, _ := a.webNotes.take(a.addressKey(r), now); ok {
+			return fail(slog.LevelInfo, result, reason)
 		}
-		return loginFailed, ""
+		return result, ""
 	}
 	b := a.backend.Load()
 	if a.token == "" || b == nil || !a.loginOpen() {
-		return fail(slog.LevelInfo, loginFailed, "служба не готова, вход выключен или пара клиента не задана")
+		return cheap(loginFailed, "служба не готова, вход выключен или пара клиента не задана")
 	}
 	query := r.URL.Query()
 	states := query["state"]
@@ -328,11 +333,17 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 	}
 	switch {
 	case len(states) != 1 || !webToken.MatchString(states[0]):
-		return fail(slog.LevelInfo, loginExpired, "state нет или он не по образцу")
+		return cheap(loginExpired, "state нет или он не по образцу")
 	case held == cookieSeveral:
-		return fail(slog.LevelWarn, loginExpired, "две cookie попытки в запросе")
+		return cheap(loginExpired, "две cookie попытки в запросе")
 	case held != cookieOne:
-		return fail(slog.LevelInfo, loginExpired, "cookie попытки нет или она не по образцу")
+		return cheap(loginExpired, "cookie попытки нет или она не по образцу")
+	}
+	if ok, _, first := a.webCallbacks.take(a.addressKey(r), now); !ok {
+		if first {
+			return fail(slog.LevelInfo, loginFailed, "предел возвратов с адреса")
+		}
+		return loginFailed, ""
 	}
 	state := states[0]
 	stateHash, bindingHash := webHash(state), webHash(anchor)
@@ -378,9 +389,17 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 	_, err = b.Store.EnsureIdentity(ctx, store.Person{UserID: person.UserID, FirstName: person.First,
 		LastName: person.Last, Username: person.Username}, issue)
 	if err == nil {
+		// Прежняя сессия этого браузера — до новой: так одиннадцатое устройство не вытесняет чужое, когда место
+		// освобождает сам входящий. Не закрылась — вход от этого не срывается: строка истечёт сама.
+		if old, presented := oneCookie(r, sessionCookie); presented == cookieOne {
+			if closing := b.Store.CloseWebSession(ctx, webHash(old)); closing != nil {
+				a.log.Warn("Сайт: прежняя сессия браузера не закрыта", "action", action,
+					"error", storeFailure(closing))
+			}
+		}
 		token := webSecret()
 		if err = b.Store.OpenWebSession(ctx, webHash(token), person.UserID, a.now(), issue); err == nil {
-			putCookie(w, sessionCookie, token, Prefix, sessionCookieAge)
+			putCookie(w, sessionCookie, token, cookiePath, sessionCookieAge)
 		}
 	}
 	switch {
@@ -425,8 +444,8 @@ func exchangeKind(err error) string {
 // осталось на нём. Учёт не ответил или предел исчерпан — `503 TG_OFF` или `429`: строка сессии могла остаться (она
 // истечёт сама), и страница это видит.
 //
-// В запросе две cookie сессии (одна подложена соседним именем, П-5) — закрываются обе названные сессии: своя закрыта
-// наверняка, а закрытие чужой человеку не вредит.
+// В запросе две cookie сессии (при `__Host-` так быть не должно — защита в глубину) — закрываются обе названные
+// сессии: своя закрыта наверняка, а закрытие чужой человеку не вредит.
 func (a *API) webLogout(w http.ResponseWriter, r *http.Request) {
 	const action = "web-logout"
 	w.Header().Set("Cache-Control", "no-store")
@@ -436,9 +455,6 @@ func (a *API) webLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	found := r.CookiesNamed(sessionCookie)
 	dropSessionCookie(w)
-	if len(found) > 1 {
-		a.dropPlanted(w)
-	}
 	var tokens []string
 	for _, c := range found {
 		if webToken.MatchString(c.Value) && len(tokens) < logoutCookies {
@@ -471,7 +487,8 @@ func (a *API) webLogout(w http.ResponseWriter, r *http.Request) {
 // ручки Mini App — сессией службы: человек, время открытия (по нему пишутся и сверяются отзывы) и срок; места у
 // сессии сайта нет.
 //
-// Порядок: служба готова и вход не выключен (`503 TG_OFF`; сессии при этом целы — сверка, Ruling 16) → у метода,
+// Порядок: служба готова и вход не выключен (`503 TG_OFF`; сессии при этом целы — сверка, Ruling 16; отказ
+// выключенного входа не тратит отказы без опознания адреса: их делит Mini App, а сайт опрашивает службу сам) → у метода,
 // кроме `GET` и `HEAD`, запрос со страницы Cord (`403 TG_WEB_ORIGIN`) → cookie одна и по образцу, сессия в учёте
 // жива (иначе `401 TG_WEB_SESSION` и стёртая cookie — сайт тихо становится «не вошёл»; в счёт отказов без опознания
 // адреса) → на ступени `testers` сессия не проверяющего — `503 TG_OFF` → сессия открыта после последнего «Удалить мои
@@ -486,7 +503,7 @@ func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 			return
 		}
 		if a.webStage == config.WebLoginOff {
-			a.stranger(w, r, action, refuseOff, "вход на сайте выключен")
+			a.refused(w, action, refuseOff, "вход на сайте выключен")
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !a.ownOrigin(r) {
@@ -502,7 +519,6 @@ func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 			a.stranger(w, r, action, refuseWebSession, "cookie сессии не по образцу")
 			return
 		case cookieSeveral:
-			a.dropPlanted(w)
 			a.stranger(w, r, action, refuseWebSession, "две cookie сессии в запросе")
 			return
 		}
@@ -526,7 +542,7 @@ func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 		if session.Renewed {
 			// Срок cookie — срок сессии: 30 суток от захода, а под потолок 180 суток — сколько осталось.
 			left := int(math.Ceil(session.ExpiresAt.Sub(now).Seconds()))
-			putCookie(w, sessionCookie, token, Prefix, max(1, min(left, sessionCookieAge)))
+			putCookie(w, sessionCookie, token, cookiePath, max(1, min(left, sessionCookieAge)))
 		}
 		h(w, r, b, webapp.Session{UserID: session.UserID, Origin: session.CreatedAt, Exp: session.ExpiresAt})
 	}

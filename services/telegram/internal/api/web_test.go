@@ -42,8 +42,9 @@ const (
 	siteClientSecret = "site-client-SECRET-fake-xyz"
 	// ninaID — человек, входящий на сайте; в учёте мира его нет, пока не войдёт.
 	ninaID int64 = 8000000077
-	// Имена cookie и их пути — как в Global Constraints плана и решении сверки П-5 (якорь — `__Host-`).
-	sessionCookieName = "__Secure-cord-tg"
+	// Имена cookie. Обе — `__Host-` на пути `/` (якорь — сверка П-5, сессия — решение контролёра 12 после проверки
+	// задачи 5): cookie с этим префиксом ставит только сам сайт, соседнее имя `*.cord.online` свою не подложит.
+	sessionCookieName = "__Host-cord-tg"
 	loginCookieName   = "__Host-cord-tg-login"
 )
 
@@ -251,18 +252,27 @@ type reply struct {
 	set []*http.Cookie
 }
 
-// cookie — cookie name из ответа без атрибута Domain (свою служба ставит только так); nil — такой нет.
+// cookie — cookie name из ответа; nil — такой нет. Одну cookie ответ ставит один раз, и всегда без Domain: и то и
+// другое проверяется здесь же, на каждом ответе каждого теста.
 func (r reply) cookie(name string) *http.Cookie {
+	var found *http.Cookie
 	for _, c := range r.set {
-		if c.Name == name && c.Domain == "" {
-			return c
+		if c.Domain != "" {
+			panic("служба поставила cookie с Domain: " + c.Name)
 		}
+		if c.Name != name {
+			continue
+		}
+		if found != nil {
+			panic("служба поставила cookie дважды в одном ответе: " + name)
+		}
+		found = c
 	}
-	return nil
+	return found
 }
 
 // browser — браузер человека: помнит cookie службы и шлёт их обратно по пути, как настоящий. planted — cookie,
-// подложенные мимо службы (соседнее имя `*.cord.online` с `Domain=cord.online`): уходят с каждым запросом.
+// оказавшиеся в запросе мимо службы (второе значение того же имени, мусор, чужое): уходят с каждым запросом.
 type browser struct {
 	s       *site
 	ip      string
@@ -298,9 +308,6 @@ func (b *browser) send(method, target, body string, headers ...string) reply {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out.body)
 	out.set = rec.Result().Cookies()
 	for _, c := range out.set {
-		if c.Domain != "" {
-			continue // так служба стирает подложенное; своей cookie это не касается
-		}
 		if c.MaxAge < 0 {
 			delete(b.jar, c.Name)
 			continue
@@ -432,11 +439,12 @@ func wantCookie(t *testing.T, c *http.Cookie, name, path string, maxAge int) {
 	}
 }
 
-// wantDropped — ответ стёр cookie сессии этого браузера (свою: без Domain, на пути службы).
+// wantDropped — ответ стёр cookie сессии этого браузера: то же имя и путь `/`, без Domain.
 func wantDropped(t *testing.T, what string, r reply) {
 	t.Helper()
 	c := r.cookie(sessionCookieName)
-	if c == nil || c.MaxAge >= 0 || c.Value != "" || c.Path != Prefix || !c.HttpOnly || !c.Secure {
+	if c == nil || c.MaxAge >= 0 || c.Value != "" || c.Path != "/" || c.Domain != "" || !c.HttpOnly || !c.Secure ||
+		c.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("%s: cookie сессии не стёрта: %+v", what, c)
 	}
 }
@@ -724,9 +732,9 @@ func TestCallbackHappy(t *testing.T) {
 	if r.header.Get("Location") != siteOrigin+"/?tg=ok" {
 		t.Fatalf("возврат ведёт на %q, ждали %s/?tg=ok", r.header.Get("Location"), siteOrigin)
 	}
-	// Cookie сессии — путь службы, 30 суток.
+	// Cookie сессии — `__Host-`, путь `/`, 30 суток.
 	session := r.cookie(sessionCookieName)
-	wantCookie(t, session, sessionCookieName, "/api/v1/telegram/", 2592000)
+	wantCookie(t, session, sessionCookieName, "/", 2592000)
 	if len(r.set) != 2 {
 		t.Fatalf("возврат поставил %d cookie, ждали две: сессия и стёртая попытка", len(r.set))
 	}
@@ -1143,24 +1151,56 @@ func TestCallbackWhenOff(t *testing.T) {
 
 func TestCallbackLimits(t *testing.T) {
 	// Возвратов — 20 с адреса за 10 минут: сверх — тот же `303` с `failed` (не 429 и не JSON: это переход человека),
-	// без обращения к учёту и Telegram. Обменов кода — не больше 60 в минуту на всю службу (Ruling 15 сверки): с
-	// нашей парой клиента Telegram засыпать нельзя.
+	// без обращения к учёту и Telegram. Предел тратит только возврат, дошедший до учёта: со `state` и якорем по
+	// образцу. Возврат без cookie попытки его не тратит — иначе любая страница сожгла бы человеку его 20 возвратов
+	// картинками `<img src=…/web/callback>` (cookie `SameSite=Lax` с ними не идёт), и он не смог бы войти. Обменов
+	// кода — не больше 60 в минуту на всю службу (Ruling 15 сверки): с нашей парой клиента Telegram засыпать нельзя.
 	s := newSite(t, config.WebLoginOn)
 	junk := Prefix + "web/callback?code=x&state=" + strings.Repeat("a", 43)
-	for n := range webCallbacksPerIP {
-		if result, _ := landed(t, s.browser().get(junk)); result != "expired" {
-			t.Fatalf("возврат %d: %q, ждали expired", n+1, result)
+	for n := range 3 * webCallbacksPerIP {
+		target := junk
+		if n%2 == 1 {
+			target = Prefix + "web/callback?code=x&state=short" // и state не по образцу — так же даром
+		}
+		if result, _ := landed(t, s.browser().get(target)); result != "expired" {
+			t.Fatalf("возврат без cookie %d: %q, ждали expired", n+1, result)
 		}
 	}
 	b := s.browser()
+	b.enter(nina)
+	if s.sessions(ninaID) != 1 {
+		t.Fatal("после шестидесяти возвратов без cookie с того же адреса человек не вошёл")
+	}
+	// Журнал такими возвратами не заливается: о дешёвых отказах адреса — не больше пяти строк за 10 минут.
+	cheap := strings.Count(s.log.String(), `"reason":"cookie попытки нет или она не по образцу"`) +
+		strings.Count(s.log.String(), `"reason":"state нет или он не по образцу"`)
+	if cheap != webCallbackNotesPerIP {
+		t.Fatalf("строк журнала о возвратах без попытки — %d, ждали %d", cheap, webCallbackNotesPerIP)
+	}
+
+	// Возврат по образцу (state и якорь есть, попытки такой нет) доходит до учёта и предел тратит.
+	s = newSite(t, config.WebLoginOn)
+	for n := range webCallbacksPerIP {
+		guess := s.browser()
+		guess.planted = []*http.Cookie{{Name: loginCookieName, Value: rawURL(bytes.Repeat([]byte{byte(n)}, 32))}}
+		if result, _ := landed(t, guess.get(junk)); result != "expired" {
+			t.Fatalf("возврат %d: %q, ждали expired", n+1, result)
+		}
+	}
+	b = s.browser()
 	b.ip = "198.51.100.20"
 	callback, _ := s.tg.approve(b.start(""), nina)
 	b.ip = personIP
 	if result, _ := landed(t, b.get(callback)); result != "failed" {
 		t.Fatalf("возврат сверх предела адреса: %q, ждали failed", result)
 	}
-	if asks, _ := s.tg.asks(); asks != 0 || s.sessions(ninaID) != 0 {
-		t.Fatal("возврат сверх предела дошёл до Telegram или открыл сессию")
+	if asks, _ := s.tg.asks(); asks != 0 || s.sessions(ninaID) != 0 || s.logins() != 1 {
+		t.Fatalf("возврат сверх предела дошёл до Telegram, открыл сессию или тронул попытку (попыток %d)", s.logins())
+	}
+	// Предел — адреса, а не службы: с другого адреса та же попытка заканчивается входом.
+	b.ip = "198.51.100.21"
+	if result, _ := landed(t, b.get(callback)); result != "ok" {
+		t.Fatalf("тот же возврат с другого адреса: %q, ждали ok", result)
 	}
 
 	// Предел обменов — на службу: с разных адресов.
@@ -1183,14 +1223,130 @@ func TestCallbackLimits(t *testing.T) {
 	}
 }
 
-// probe вешает на API мира ручку `PATCH web/probe` под withWebSession: она отдаёт, с чем обёртка пустила запрос.
-// Своих изменяющих ручек под обёрткой в задаче 5 нет (они — в задаче 6), а правило источника у обёртки — есть.
+func TestCallbackCodeLength(t *testing.T) {
+	// Код возврата длиннее 2048 знаков к Telegram не уходит (у него код — десятки знаков): `failed` без обмена, а
+	// попытка погашена. Код ровно в 2048 — уходит (и Telegram его отвергает: такого он не выдавал).
+	s := newSite(t, config.WebLoginOn)
+	for _, c := range []struct {
+		length, asks int
+	}{{2049, 0}, {64 << 8, 0}, {2048, 1}} {
+		b := s.browser()
+		state := b.start("").Query().Get("state")
+		target := Prefix + "web/callback?state=" + state + "&code=" + strings.Repeat("c", c.length)
+		r := b.get(target)
+		if result, _ := landed(t, r); result != "failed" || r.cookie(sessionCookieName) != nil || !anchorDropped(r) {
+			t.Fatalf("код в %d знаков: %q; ждали failed без сессии, cookie попытки стёрта", c.length, result)
+		}
+		if asks, _ := s.tg.asks(); asks != c.asks {
+			t.Fatalf("код в %d знаков: обменов %d, ждали %d", c.length, asks, c.asks)
+		}
+	}
+	if s.logins() != 0 {
+		t.Fatalf("попыток в учёте %d: возврат с негодным кодом попытку не погасил", s.logins())
+	}
+}
+
+func TestCallbackIsGetOnly(t *testing.T) {
+	// Возврат — переход `GET`. `HEAD` (предпросмотр ссылки, проверка адреса) под маршрут `GET` тоже подходит и забрал
+	// бы попытку, не показав человеку ничего: ему — `405`, попытка цела, и следом `GET` входит.
+	s := newSite(t, config.WebLoginOn)
+	b := s.browser()
+	callback, _ := s.tg.approve(b.start(""), nina)
+	r := b.send(http.MethodHead, callback, "")
+	if r.status != http.StatusMethodNotAllowed || r.header.Get("Allow") != "GET" || len(r.set) != 0 ||
+		r.header.Get("Location") != "" || r.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("HEAD возврата: %d, Allow %q, cookie %d, Location %q; ждали 405, Allow: GET, без cookie и перехода",
+			r.status, r.header.Get("Allow"), len(r.set), r.header.Get("Location"))
+	}
+	if asks, _ := s.tg.asks(); asks != 0 || s.logins() != 1 {
+		t.Fatalf("HEAD возврата дошёл до Telegram (%d) или забрал попытку (осталось %d)", asks, s.logins())
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		if r := b.send(method, callback, "", ownHeaders...); r.status != http.StatusMethodNotAllowed {
+			t.Fatalf("%s возврата: %d, ждали 405", method, r.status)
+		}
+	}
+	if result, _ := landed(t, b.get(callback)); result != "ok" {
+		t.Fatalf("GET после HEAD: %q, ждали ok", result)
+	}
+}
+
+func TestReloginClosesTheOldSession(t *testing.T) {
+	// Человек вошёл ещё раз в том же браузере (другим аккаунтом или тем же): прежняя сессия этого браузера закрыта —
+	// иначе её строка жила бы ещё 30 суток и занимала одно из десяти устройств, а значение прежней cookie оставалось
+	// бы входом. Другие устройства не тронуты.
+	s := newSite(t, config.WebLoginOn)
+	b, home := s.browser(), s.browser()
+	b.enter(nina)
+	home.enter(nina)
+	old := b.sessionValue()
+	b.enter(nina)
+	if b.sessionValue() == old {
+		t.Fatal("повторный вход оставил прежнее значение cookie")
+	}
+	if rows := s.rows("SELECT count(*) FROM telegram.web_sessions WHERE token_hash = $1", hashOf(old)); rows != 0 {
+		t.Fatal("строка прежней сессии браузера после повторного входа осталась в учёте")
+	}
+	if s.sessions(ninaID) != 2 {
+		t.Fatalf("сессий %d, ждали две: новая этого браузера и второе устройство", s.sessions(ninaID))
+	}
+	replay := s.browser()
+	replay.planted = []*http.Cookie{{Name: sessionCookieName, Value: old}}
+	if r := replay.me(); r.status != http.StatusUnauthorized {
+		t.Fatalf("прежняя cookie после повторного входа: %d, ждали 401", r.status)
+	}
+	if me := home.me(); me.status != http.StatusOK {
+		t.Fatalf("второе устройство после повторного входа первого: %d %s", me.status, me.raw)
+	}
+	// Вошёл другой человек — прежняя сессия браузера (чужая для него) закрыта так же: браузер её больше не держит.
+	other := map[string]any{"id": int64(8000000099), "given_name": "Олег"}
+	current := b.sessionValue()
+	b.enter(other)
+	if s.sessions(ninaID) != 1 || s.sessions(8000000099) != 1 {
+		t.Fatalf("после входа другого человека: у прежнего %d сессий, у нового %d; ждали по одной", s.sessions(ninaID),
+			s.sessions(8000000099))
+	}
+	if rows := s.rows("SELECT count(*) FROM telegram.web_sessions WHERE token_hash = $1", hashOf(current)); rows != 0 {
+		t.Fatal("сессия прежнего человека в этом браузере не закрыта")
+	}
+	// Несостоявшийся вход прежнюю сессию не трогает: человек остаётся вошедшим.
+	kept := b.sessionValue()
+	s.tg.set(func(i *fakeIssuer) { i.keysDown = true })
+	s.later(2 * time.Hour) // ключи Telegram в памяти службы — час
+	callback, _ := s.tg.approve(b.start(""), nina)
+	if result, _ := landed(t, b.get(callback)); result != "failed" {
+		t.Fatalf("вход при молчащих ключах: %q, ждали failed", result)
+	}
+	if b.sessionValue() != kept || s.sessions(8000000099) != 1 {
+		t.Fatal("несостоявшийся вход закрыл прежнюю сессию браузера")
+	}
+	if me := b.me(); me.status != http.StatusOK || me.body["name"] != "Олег" {
+		t.Fatalf("web/me после несостоявшегося входа: %d %s", me.status, me.raw)
+	}
+	// Мусор и две cookie сессии входу не мешают — закрывать по ним нечего.
+	s.tg.set(func(i *fakeIssuer) { i.keysDown = false })
+	odd := s.browser()
+	odd.planted = []*http.Cookie{{Name: sessionCookieName, Value: "garbage"}, {Name: sessionCookieName, Value: kept}}
+	callback, _ = s.tg.approve(odd.start(""), nina)
+	if result, _ := landed(t, odd.get(callback)); result != "ok" || s.sessions(8000000099) != 1 {
+		t.Fatalf("вход с двумя cookie сессии в запросе: %q (сессий Олега %d); ждали ok, чужая сессия цела", result,
+			s.sessions(8000000099))
+	}
+}
+
+// probeMethods — методы, на которые probe вешает ручку под обёрткой.
+var probeMethods = []string{http.MethodPatch, http.MethodPost, http.MethodPut, http.MethodDelete}
+
+// probe вешает на API мира ручку `web/probe` под withWebSession на каждый изменяющий метод: она отдаёт, с чем обёртка
+// пустила запрос. Своих изменяющих ручек под обёрткой в задаче 5 нет (они — в задаче 6), а правило источника — есть.
 func (s *site) probe() {
-	s.api.mux.HandleFunc("PATCH "+Prefix+"web/probe", s.api.withWebSession("web-probe",
-		func(w http.ResponseWriter, _ *http.Request, _ *Backend, session webapp.Session) {
-			writeJSON(w, http.StatusOK, map[string]any{"user": session.UserID, "place": session.PlaceID,
-				"origin": session.Origin.UnixMicro(), "exp": session.Exp.UnixMicro()})
-		}))
+	for _, method := range probeMethods {
+		s.api.mux.HandleFunc(method+" "+Prefix+"web/probe", s.api.withWebSession("web-probe",
+			func(w http.ResponseWriter, _ *http.Request, _ *Backend, session webapp.Session) {
+				writeJSON(w, http.StatusOK, map[string]any{"user": session.UserID, "place": session.PlaceID,
+					"origin": session.Origin.UnixMicro(), "exp": session.Exp.UnixMicro()})
+			}))
+	}
 }
 
 func TestWebSessionGuards(t *testing.T) {
@@ -1244,21 +1400,29 @@ func TestWebSessionGuards(t *testing.T) {
 	refused++
 
 	// Изменяющий запрос — только со страницы Cord (решение 9): без источника — `403 TG_WEB_ORIGIN`, и с действующей
-	// сессией тоже; `GET` источника не требует.
-	for name, headers := range map[string][]string{
-		"без Origin":     {"X-Cord-Web: 1"},
-		"соседнее имя":   {"Origin: https://admin.cord.online", "X-Cord-Web: 1"},
-		"без X-Cord-Web": {"Origin: " + siteOrigin},
-	} {
-		r := signed.send(http.MethodPatch, Prefix+"web/probe", "{}", headers...)
-		refused++
-		if r.status != http.StatusForbidden || r.code() != "TG_WEB_ORIGIN" || r.cookie(sessionCookieName) != nil {
-			t.Fatalf("PATCH %s: %d %s; ждали 403 TG_WEB_ORIGIN, cookie не тронута", name, r.status, r.raw)
+	// сессией тоже — у каждого метода, кроме `GET` и `HEAD`.
+	for _, method := range probeMethods {
+		for name, headers := range map[string][]string{
+			"без Origin":     {"X-Cord-Web: 1"},
+			"соседнее имя":   {"Origin: https://admin.cord.online", "X-Cord-Web: 1"},
+			"без X-Cord-Web": {"Origin: " + siteOrigin},
+		} {
+			r := signed.send(method, Prefix+"web/probe", "{}", headers...)
+			refused++
+			if r.status != http.StatusForbidden || r.code() != "TG_WEB_ORIGIN" || r.cookie(sessionCookieName) != nil {
+				t.Fatalf("%s %s: %d %s; ждали 403 TG_WEB_ORIGIN, cookie не тронута", method, name, r.status, r.raw)
+			}
+		}
+		if r := signed.own(method, "web/probe", "{}"); r.status != http.StatusOK || r.body["user"] != float64(ninaID) {
+			t.Fatalf("%s со страницы Cord: %d %s; ждали 200", method, r.status, r.raw)
 		}
 	}
 	if me := signed.me(); me.status != http.StatusOK || me.cookie(sessionCookieName) != nil {
 		t.Fatalf("GET web/me без Origin: %d %s (cookie заново: %v); ждали 200 без новой cookie", me.status, me.raw,
 			me.cookie(sessionCookieName) != nil)
+	}
+	if head := signed.send(http.MethodHead, Prefix+"web/me", ""); head.status != http.StatusOK {
+		t.Fatalf("HEAD web/me без Origin: %d; ждали 200", head.status)
 	}
 
 	// 31-й отказ без опознания с адреса — 429; действующая сессия того же адреса при этом работает.
@@ -1304,7 +1468,7 @@ func TestWebSessionLifetime(t *testing.T) {
 		t.Fatalf("заход через час: %d %s", me.status, me.raw)
 	}
 	renewed := me.cookie(sessionCookieName)
-	wantCookie(t, renewed, sessionCookieName, "/api/v1/telegram/", 2592000)
+	wantCookie(t, renewed, sessionCookieName, "/", 2592000)
 	if renewed.Value != value {
 		t.Fatal("продление сменило значение cookie: сессия та же")
 	}
@@ -1340,21 +1504,20 @@ func TestWebSessionLifetime(t *testing.T) {
 	}
 }
 
-func TestPlantedSessionCookieIsRefused(t *testing.T) {
-	// П-5 (раздел 5 сверки, п. 6): префикс `__Secure-` не мешает соседнему имени `*.cord.online` поставить cookie
-	// сессии с `Domain=cord.online`. Запрос с двумя cookie сессии — отказ: какая из них подложена, служба не знает, и
-	// жертва не должна оказаться в аккаунте нападающего. Обе стираются: своя — и подложенная по имени сайта.
+func TestTwoSessionCookiesAreRefused(t *testing.T) {
+	// Cookie сессии — `__Host-`: соседнее имя `*.cord.online` свою не подложит (раздел 5 сверки, п. 6; решение
+	// контролёра 12). Защита в глубину осталась: если в запросе всё же две cookie сессии (браузер без поддержки
+	// префикса), это отказ — какая из них чужая, служба не знает, и человек не должен оказаться в чужом аккаунте.
 	s := newSite(t, config.WebLoginOn)
 	attacker, victim := s.browser(), s.browser()
 	attacker.enter(map[string]any{"id": int64(8000000666), "given_name": "Мэллори"})
 	victim.enter(nina)
-	planted := &http.Cookie{Name: sessionCookieName, Value: attacker.sessionValue()}
+	foreign := attacker.sessionValue()
 	for name, order := range map[string]func(b *browser){
-		// Подложенная cookie — после своей и перед ней: порядок в заголовке выбирает нападающий (путём cookie).
-		"подложена после своей": func(b *browser) { b.planted = []*http.Cookie{planted} },
-		"подложена перед своей": func(b *browser) {
+		"чужая после своей": func(b *browser) { b.planted = []*http.Cookie{{Name: sessionCookieName, Value: foreign}} },
+		"чужая перед своей": func(b *browser) {
 			b.planted = []*http.Cookie{{Name: sessionCookieName, Value: b.sessionValue()}}
-			b.jar[sessionCookieName] = &http.Cookie{Name: sessionCookieName, Value: planted.Value, Path: Prefix}
+			b.jar[sessionCookieName] = &http.Cookie{Name: sessionCookieName, Value: foreign, Path: "/"}
 		},
 	} {
 		b := s.browser()
@@ -1368,23 +1531,14 @@ func TestPlantedSessionCookieIsRefused(t *testing.T) {
 			t.Fatalf("%s: ответ назвал человека: %s", name, r.raw)
 		}
 		wantDropped(t, name, r)
-		// Подложенная стирается по имени сайта: `Domain=cord.online` на пути службы и на `/`.
-		paths := map[string]bool{}
-		for _, c := range r.set {
-			if c.Name == sessionCookieName && c.Domain == "cord.online" && c.MaxAge < 0 && c.Value == "" {
-				paths[c.Path] = true
-			}
-		}
-		if !paths["/"] || !paths[Prefix] {
-			t.Fatalf("%s: подложенную cookie не стирали (Domain=cord.online, пути %v)", name, paths)
+		if len(r.set) != 1 {
+			t.Fatalf("%s: ответ поставил %d cookie, ждали одну — стёртую сессию (без Domain)", name, len(r.set))
 		}
 	}
 	// Обе сессии в учёте целы: отказ — запросу, а не людям.
 	if s.sessions(ninaID) != 1 || s.sessions(8000000666) != 1 {
 		t.Fatal("отказ запросу с двумя cookie стёр сессию из учёта")
 	}
-	// Одна подложенная cookie без своей — сессия нападающего как она есть: служба её не отличит. От этого закрывает
-	// веб (отметка «здесь входили» — только после входа, начатого сайтом): без отметки сайт службу не спрашивает.
 }
 
 func TestWebSessionSwitch(t *testing.T) {
@@ -1403,6 +1557,21 @@ func TestWebSessionSwitch(t *testing.T) {
 		if r.status != http.StatusServiceUnavailable || r.code() != "TG_OFF" || r.cookie(sessionCookieName) != nil {
 			t.Fatalf("вход выключен, %s: %d %s; ждали 503 TG_OFF, cookie не тронута", name, r.status, r.raw)
 		}
+	}
+	// Отказ выключенного входа не тратит отказы без опознания адреса (их 30 на адрес, общие с Mini App): вкладки
+	// сайта, опрашивающие службу при выключенном входе, не запирают людям того же адреса вход в Mini App.
+	for n := range 2 * strangersPerIP {
+		if r := b.me(); r.status != http.StatusServiceUnavailable || r.code() != "TG_OFF" {
+			t.Fatalf("вход выключен, запрос %d: %d %s; ждали 503 TG_OFF", n+1, r.status, r.raw)
+		}
+	}
+	if ok, _, _ := s.api.strangers.peek("ip:"+personIP, s.clock()); !ok {
+		t.Fatal("отказы выключенного входа исчерпали отказы без опознания адреса")
+	}
+	if r := s.browser().send(http.MethodGet, Prefix+"app/me", ""); r.status != http.StatusUnauthorized ||
+		r.code() != "TG_SESSION" {
+		t.Fatalf("Mini App с того же адреса после отказов выключенного входа: %d %s; ждали 401 TG_SESSION", r.status,
+			r.raw)
 	}
 	s.stage(config.WebLoginTesters)
 	if r := b.me(); r.status != http.StatusServiceUnavailable || r.code() != "TG_OFF" ||
@@ -1584,19 +1753,18 @@ func TestLogoutClosesOnlyThisDevice(t *testing.T) {
 	}
 }
 
-func TestLogoutWithPlantedCookieClosesOwn(t *testing.T) {
-	// П-5: в запросе выхода две cookie сессии (одна подложена). Выход закрывает обе названные сессии: своя закрыта
-	// наверняка, в каком бы порядке они ни пришли (порядок выбирает подложивший — путём cookie), а подложенная — не
-	// вход жертвы, её закрытие вреда не несёт.
+func TestLogoutWithTwoCookiesClosesOwn(t *testing.T) {
+	// В запросе выхода две cookie сессии (при `__Host-` такого быть не должно — защита в глубину). Выход закрывает обе
+	// названные сессии: своя закрыта наверняка, в каком бы порядке они ни пришли, а закрытие чужой человеку не вредит.
 	s := newSite(t, config.WebLoginOn)
 	attacker := s.browser()
 	attacker.enter(map[string]any{"id": int64(8000000666), "given_name": "Мэллори"})
-	planted := attacker.sessionValue()
+	foreign := attacker.sessionValue()
 	for name, order := range map[string]func(b *browser){
-		"подложена после своей": func(b *browser) { b.planted = []*http.Cookie{{Name: sessionCookieName, Value: planted}} },
-		"подложена перед своей": func(b *browser) {
+		"чужая после своей": func(b *browser) { b.planted = []*http.Cookie{{Name: sessionCookieName, Value: foreign}} },
+		"чужая перед своей": func(b *browser) {
 			b.planted = []*http.Cookie{{Name: sessionCookieName, Value: b.sessionValue()}}
-			b.jar[sessionCookieName] = &http.Cookie{Name: sessionCookieName, Value: planted, Path: Prefix}
+			b.jar[sessionCookieName] = &http.Cookie{Name: sessionCookieName, Value: foreign, Path: "/"}
 		},
 	} {
 		victim := s.browser()
@@ -1608,18 +1776,11 @@ func TestLogoutWithPlantedCookieClosesOwn(t *testing.T) {
 			t.Fatalf("%s: выход %d %s", name, r.status, r.raw)
 		}
 		wantDropped(t, name, r)
+		if len(r.set) != 1 {
+			t.Fatalf("%s: выход поставил %d cookie, ждали одну — стёртую сессию (без Domain)", name, len(r.set))
+		}
 		if rows := s.rows("SELECT count(*) FROM telegram.web_sessions WHERE token_hash = $1", hashOf(own)); rows != 0 {
 			t.Fatalf("%s: своя сессия после выхода осталась в учёте", name)
-		}
-		// Подложенная стирается по имени сайта — как у обёртки.
-		domains := 0
-		for _, c := range r.set {
-			if c.Name == sessionCookieName && c.Domain == "cord.online" && c.MaxAge < 0 {
-				domains++
-			}
-		}
-		if domains != 2 {
-			t.Fatalf("%s: подложенную cookie стирали %d раз, ждали два пути", name, domains)
 		}
 	}
 	if s.sessions(ninaID) != 0 {
@@ -1660,6 +1821,9 @@ func TestLogoutLimitAndLedgerFailure(t *testing.T) {
 		t.Fatalf("выход при молчащем учёте: %d %s; ждали 503 TG_OFF", r.status, r.raw)
 	}
 	wantDropped(t, "выход при молчащем учёте", r)
+	if log := s.log.String(); !strings.Contains(log, `"msg":"Сайт: сбой учёта"`) || strings.Contains(log, "Mini App") {
+		t.Fatalf("сбой учёта у ручки сайта подписан в журнале не «Сайт»: %s", log)
+	}
 }
 
 func TestWebRefusalsDropTheCookie(t *testing.T) {
@@ -1668,7 +1832,7 @@ func TestWebRefusalsDropTheCookie(t *testing.T) {
 	rec := httptest.NewRecorder()
 	refuse(rec, refuseWebSession, 0)
 	dropped := rec.Result().Cookies()
-	if len(dropped) != 1 || dropped[0].Name != sessionCookieName || dropped[0].MaxAge >= 0 || dropped[0].Path != Prefix ||
+	if len(dropped) != 1 || dropped[0].Name != sessionCookieName || dropped[0].MaxAge >= 0 || dropped[0].Path != "/" ||
 		dropped[0].Domain != "" || !dropped[0].Secure || !dropped[0].HttpOnly {
 		t.Fatalf("отказ TG_WEB_SESSION: cookie %+v; ждали стёртую cookie сессии", dropped)
 	}
@@ -1801,6 +1965,16 @@ func TestNothingSecretInLog(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Errorf("в журнале нет %s", want)
 		}
+	}
+	// Строки ручек сайта подписаны «Сайт», а не «Mini App»: по журналу видно, откуда отказ.
+	for _, want := range []string{`"msg":"Сайт: отказ"`, `"msg":"Сайт: вход"`, `"msg":"Сайт: вход не состоялся"`,
+		`"msg":"Сайт"`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("в журнале нет строки %s", want)
+		}
+	}
+	if strings.Contains(log, "Mini App") {
+		t.Error("строки ручек сайта подписаны в журнале «Mini App»")
 	}
 	// API, напечатанный целиком, не выдаёт пары клиента.
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {

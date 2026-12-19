@@ -26,7 +26,9 @@
 # (`POST passes/look`, `POST passes/enter` — их пределы держатся на настоящем `X-Real-IP` шлюза), выдача, список и
 # отзыв (`POST`, `GET app/passes`, `DELETE app/passes/<номер>`); вход через Telegram на сайте (шаг 6: `GET web/me`,
 # `POST web/login`, `POST web/logout`, `GET web/callback?code=…&state=…`) — `Cookie`, `Origin` и `X-Cord-Web` доходят до
-# службы, строка запроса возврата — тоже, а `Set-Cookie` и `303` службы — до клиента как есть; страница гостя `/g` —
+# службы, строка запроса возврата — тоже, а `Set-Cookie` и `303` службы — до клиента как есть; cookie сайта
+# (`__Host-cord-tg`, `__Host-cord-tg-login`) шлюз отдаёт только службе Telegram, а из `Cookie` всех прочих получателей
+# (ядро, службы, `insight`, tusd, SFU) вырезает ровно эти две пары — остальные cookie целы, пустой заголовок не идёт; страница гостя `/g` —
 # оболочка SPA (`index.html`, `Cache-Control: no-cache`), получатели не спрошены. И запись пути (задача 3a, итоговая проверка шага
 # 3.1): `/%61pi/v1/…` шлюз отдаёт ядру как `@api`, сырым, с заголовками шлюза; прямой `/internal/*` (сырой или с
 # %-кодами) ни в один блок ядра не ведёт; сегмент `.` или `..` в любой записи — сырой, `%2e`, через `%2f`, с
@@ -769,10 +771,9 @@ else:
                                 ("Content-Security-Policy", "default-src 'none'; sandbox"),
                                 ("Cross-Origin-Resource-Policy", "same-origin")]
 
-    # Cookie входа на сайте (шаг 6), как их ставит служба: сессия устройства — на пути службы, якорь попытки —
-    # `__Host-` на пути `/`; обе `HttpOnly; Secure; SameSite=Lax`, без `Domain`.
-    TELEGRAM_SESSION_COOKIE = ("__Secure-cord-tg=" + "s" * 43
-                               + "; Path=/api/v1/telegram/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax")
+    # Cookie входа на сайте (шаг 6), как их ставит служба: сессия устройства и якорь попытки — обе `__Host-` на пути
+    # `/`, `HttpOnly; Secure; SameSite=Lax`, без `Domain`.
+    TELEGRAM_SESSION_COOKIE = "__Host-cord-tg=" + "s" * 43 + "; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"
     TELEGRAM_LOGIN_COOKIE = "__Host-cord-tg-login=" + "a" * 43 + "; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax"
     TELEGRAM_LOGIN_DROPPED = "__Host-cord-tg-login=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
 
@@ -1101,7 +1102,7 @@ else:
     # `state`), а ответ на него — `303` службы как есть: шлюз по `Location` сам не идёт. `Origin` и `X-Cord-Web`, по
     # которым служба отличает страницу Cord от соседнего имени, — тоже как есть. Заголовки шлюза — как у прочих ручек
     # службы: свой секрет и настоящий адрес (на нём пределы входа), ключ службы и актор срезаны.
-    site_cookie = "__Secure-cord-tg=" + "s" * 43 + "; __Host-cord-tg-login=" + "a" * 43
+    site_cookie = "other=1; __Host-cord-tg=" + "s" * 43 + "; __Host-cord-tg-login=" + "a" * 43 + "; cid=device-7"
     site_tg = [line for line in forged_tg if not line.startswith("Authorization:")] + [
         f"Cookie: {site_cookie}", "X-Cord-Web: 1"]
 
@@ -1191,9 +1192,9 @@ else:
              for name, port in (("службы", 18100), ("insight", 18300), ("tusd", 1080))}
 
     def plain_handler(state, conn):
-        first, _, _ = read_head(conn)
+        first, headers, _ = read_head(conn)
         method, target, _ = first.split(" ", 2)
-        state["requests"].append({"method": method, "target": target})
+        state["requests"].append({"method": method, "target": target, "headers": headers})
         payload = b"upstream-says-200"
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
                      + f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
@@ -1305,6 +1306,71 @@ else:
             ("Cache-Control no-cache", lambda r, got: hget(r["headers"], "Cache-Control") == "no-cache"),
             ("получатели не спрошены", nobody),
         ])
+    # Cookie сайта (шаг 6, решение контролёра 12 после проверки задачи 5). Сессия входа через Telegram и якорь попытки
+    # — `__Host-` на пути `/`: браузер шлёт их с каждым запросом к сайту. Шлюз отдаёт их только службе Telegram, а из
+    # `Cookie` всех прочих получателей — ядра (и его проверок `/rtc` и `/uploads`), служб, `insight`, tusd, SFU —
+    # вырезает ровно эти две пары: остальные cookie идут как есть (у `insight` своя), порядок и разделители целы,
+    # а опустевший заголовок не идёт вовсе. Похожие имена (`__Host-cord-tg-other`, `x__Host-cord-tg`, прежнее
+    # `__Secure-cord-tg`) — не они. Проверяется на настоящем Caddy: регулярная замена заголовка и порядок правок.
+    site_session, site_anchor = "__Host-cord-tg=" + "s" * 43, "__Host-cord-tg-login=" + "a" * 43
+    lookalikes = "__Host-cord-tg-other=1; x__Host-cord-tg=2; __Secure-cord-tg=3; cord-tg=4; __Host-cord-tg-loginx=5"
+    cookie_cases = (
+        ("в середине", f"a=1; {site_session}; b=2", "a=1; b=2"),
+        ("якорь в середине", f"a=1; {site_anchor}; b=2", "a=1; b=2"),
+        ("обе подряд в начале", f"{site_session}; {site_anchor}; b=2", "b=2"),
+        ("обе подряд в середине", f"a=1; {site_anchor}; {site_session}; b=2", "a=1; b=2"),
+        ("в конце", f"a=1; {site_anchor}", "a=1"),
+        ("обе вразбивку", f"{site_session}; a=1; {site_anchor}", "a=1"),
+        ("без пробелов", f"a=1;{site_session};b=2", "a=1;b=2"),
+        ("только сессия", site_session, None),
+        ("только обе", f"{site_session}; {site_anchor}", None),
+        ("пустое значение", "__Host-cord-tg=; a=1", "a=1"),
+        ("похожие имена", lookalikes, lookalikes),
+        ("похожие рядом с настоящей", f"{lookalikes}; {site_session}", lookalikes),
+        ("чужие cookie", "a=1; cid=device-7", "a=1; cid=device-7"),
+        ("без cookie", None, None),
+    )
+    cookie_targets = (("/api/v1/ping", ("ядро",)),
+                      ("/api/v1/rooms/0f8fad5b-d9cb-469f-a165-70867728950e/favorite", ("ядро",)),
+                      ("/api/v1/services/music/covers/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", ("службы",)),
+                      ("/api/v1/t", ("insight",)),
+                      ("/uploads/0f8fad5bd9cb469fa16570867728950e", ("ядро", "tusd")),  # ядро — проверка `forward_auth`
+                      (RTC_PATH, ("SFU",)))  # ядру в проверке `/rtc` заголовок `Cookie` не идёт вовсе
+
+    def cookies_seen(got, roles):
+        """Заголовок Cookie каждого запроса названных получателей; прочие получатели не спрошены."""
+        others = [role for role, reqs in got.items() if reqs and role not in roles and not (role == "ядро" and "SFU" in roles)]
+        if others:
+            raise AssertionError("спрошены лишние: " + ", ".join(others))
+        missing = [role for role in roles if not got[role]]
+        if missing:
+            raise AssertionError("не спрошены: " + ", ".join(missing))
+        return [hget(q["headers"], "Cookie") for role in roles for q in got[role]]
+
+    for path, roles in cookie_targets:
+        for label, sent, want in cookie_cases:
+            gateway_case(f"cookie сайта: {path.split('?')[0]} ({', '.join(roles)}) — {label}", path,
+                         extra=[f"Cookie: {sent}"] if sent is not None else [], checks=[
+                ("ответ получателя 200", lambda r, got: r["status"] == 200),
+                (f"получателю — Cookie {want!r}", lambda r, got, roles=roles, want=want:
+                 set(cookies_seen(got, roles)) == {want}),
+            ])
+    # Проверке `/rtc` ядро `Cookie` не получает ни в каком виде (как и прежде).
+    gateway_case("cookie сайта: /rtc — ядру в проверке Cookie не идёт", RTC_PATH,
+                 extra=[f"Cookie: a=1; {site_session}; b=2"], checks=[
+        ("ядро спрошено без Cookie", lambda r, got: len(got["ядро"]) == 1 and hget(got["ядро"][0]["headers"], "Cookie") is None),
+    ])
+    # Службе Telegram — весь `Cookie` как есть, на любом её пути; ядро не спрошено.
+    for path in ("/api/v1/telegram/web/me", "/api/v1/telegram/web/callback?code=c&state=" + "t" * 43,
+                 "/api/v1/telegram/app/hub", "/api/v1/telegram/catalog"):
+        for label, sent, _ in cookie_cases:
+            if sent is None:
+                continue
+            gateway_case(f"cookie сайта: {path.split('?')[0]} (telegram) — {label}: как есть", path,
+                         extra=[f"Cookie: {sent}"], checks=[
+                ("служба Telegram получила Cookie как есть", lambda r, got, sent=sent:
+                 cookies_seen(got, ("telegram",)) == [sent]),
+            ])
     for state, port, handler in upstreams().values():
         if state is not CORE and state is not SFU:
             listening(state, port, handler, False)

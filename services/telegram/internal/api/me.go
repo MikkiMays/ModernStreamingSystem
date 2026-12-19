@@ -109,7 +109,7 @@ func (a *API) profile(w http.ResponseWriter, r *http.Request, b *Backend, action
 	if !ok {
 		return
 	}
-	a.log.Debug("Mini App", "action", action, "place", "")
+	a.log.Debug(journal(action), "action", action, "place", "")
 	writeJSON(w, http.StatusOK, meOf(profile))
 }
 

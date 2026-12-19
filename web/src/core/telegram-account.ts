@@ -15,7 +15,7 @@ export { accountEntryOf, enteredByAccount, markAccountEntry, unmarkAccountEntry 
  * Аккаунт Telegram на сайте (шаг 6, задача 7) — клиент службы Telegram (`services/telegram/internal/api/web.go`,
  * `account.go`; маршруты `/api/v1/telegram/web/*`).
  *
- * Кто вошёл — знает только служба: сессия — cookie `__Secure-cord-tg` (`HttpOnly`, путь службы), её ставит возврат от
+ * Кто вошёл — знает только служба: сессия — cookie `__Host-cord-tg` (`HttpOnly`, путь `/`), её ставит возврат от
  * Telegram, и веб её не видит, не читает и не хранит. Каждый запрос — `credentials: 'same-origin'`, `X-Cord-Web: 1`
  * (решение 9: изменяющие запросы служба принимает только со страницы Cord) и слово клиента (`X-Cord-Client`, решение
  * 18). Отказы — `ApiError` с кодом службы (`TG_WEB_SESSION`, `TG_WEB_ORIGIN`, `TG_SHELF_FULL`, `TG_*`) или ядра как

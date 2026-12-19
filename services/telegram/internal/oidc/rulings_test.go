@@ -69,41 +69,76 @@ func TestKeysQueueIsBounded(t *testing.T) {
 }
 
 func TestExchangeIsBoundedAsAWhole(t *testing.T) {
-	// У обмена свой крайний срок, а не только сроки отдельных запросов: вызывающий без срока (обработчик возврата)
-	// не висит дольше двух сроков запроса, что бы ни шло внутри — обмен, очередь, ключи.
+	// У обмена свой крайний срок — два срока запроса, — а не только сроки отдельных запросов: вызывающий без срока
+	// (обработчик возврата) не ждёт дольше, что бы ни шло внутри. Видно это на третьем запросе обмена: Telegram
+	// медленно ответил на код (0,7 срока), медленно отдал ключи (ещё 0,7), подпись не сошлась — ключи перечитываются, и
+	// этому запросу остаётся уже не целый срок, а остаток срока всего обмена (0,6). Без общего срока третий запрос
+	// получил бы свой полный срок, и обмен тянулся бы до 2,4 срока.
+	const wait = 2 * time.Second
+	keys := testKeys()
 	i := newIssuer(t)
+	// Токен подписан другим ключом под тем же kid: первая сверка не сходится и ведёт к перечитыванию ключей.
+	i.give(mint(map[string]any{"alg": "RS256", "kid": "rsa-1"}, i.claims(nil), byRSA(keys.rsaOther)))
+	var mu sync.Mutex
+	asked := map[string]int{}
+	i.server.Config.Handler = func(inner http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			asked[r.URL.Path]++
+			slow := r.URL.Path == "/token" || asked[r.URL.Path] == 1
+			mu.Unlock()
+			if slow {
+				select {
+				case <-time.After(wait * 7 / 10):
+				case <-r.Context().Done():
+				}
+			}
+			inner.ServeHTTP(w, r)
+		})
+	}(i.server.Config.Handler)
 	client := i.client()
-	client.wait = time.Second
-	seen := make(chan time.Duration, 1)
-	i.answerWith(func(w http.ResponseWriter, r *http.Request) { i.hang(w, r) })
+	client.wait = wait
+	if got := client.budget(); got != 2*wait {
+		t.Fatalf("срок всего обмена %v, ждали два срока запроса", got)
+	}
+	var left []time.Duration
 	inner := client.http.Transport
 	if inner == nil {
 		inner = http.DefaultTransport
 	}
 	client.http.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
-		// Срок запроса обмена — меньший из срока запроса и срока всего обмена: он задан и не дальше секунды.
-		if deadline, ok := r.Context().Deadline(); ok {
-			select {
-			case seen <- time.Until(deadline):
-			default:
-			}
+		deadline, ok := r.Context().Deadline()
+		if !ok {
+			t.Error("запрос к издателю ушёл без срока")
 		}
+		mu.Lock()
+		left = append(left, time.Until(deadline))
+		mu.Unlock()
 		return inner.RoundTrip(r)
 	})
-	if got := client.budget(); got != 2*time.Second {
-		t.Fatalf("срок всего обмена %v, ждали два срока запроса", got)
-	}
+	started := time.Now()
 	_, err := client.Exchange(context.Background(), testCode, testAttempt)
-	if !errors.Is(err, ErrUnavailable) || !strings.Contains(Reason(err), "тайм-аут") {
-		t.Fatalf("ошибка = %v, ждали ErrUnavailable о тайм-ауте", err)
+	if !errors.Is(err, ErrToken) || !strings.Contains(Reason(err), "подпись") {
+		t.Fatalf("ошибка = %v, ждали ErrToken о подписи", err)
 	}
-	select {
-	case left := <-seen:
-		if left > time.Second {
-			t.Fatalf("срок запроса обмена %v, ждали не дальше секунды", left)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(left) != 3 {
+		t.Fatalf("запросов к издателю %d, ждали три: обмен, ключи, перечитывание ключей", len(left))
+	}
+	// Первым двум — целый срок запроса; третьему — остаток срока всего обмена: около 0,6 срока. Порог — 0,8: без
+	// общего срока запросу достался бы целый срок, а задержки ответов под нагрузкой остаток только уменьшают.
+	for n, got := range left[:2] {
+		if got > wait || got < wait*9/10 {
+			t.Fatalf("запросу %d отведено %v, ждали срок запроса %v", n+1, got, wait)
 		}
-	default:
-		t.Fatal("запрос обмена ушёл без срока")
+	}
+	if left[2] > wait*8/10 {
+		t.Fatalf("третьему запросу отведено %v — целый срок запроса: общего срока обмена нет (ждали остаток, около %v)",
+			left[2], wait*6/10)
+	}
+	if took := time.Since(started); took > 2*wait+wait/2 {
+		t.Fatalf("обмен шёл %v — дольше своего срока %v", took, 2*wait)
 	}
 }
 
