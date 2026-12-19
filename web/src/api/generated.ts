@@ -1693,6 +1693,19 @@ export interface components {
         IdentityForget: {
             identity: string;
         };
+        IdentityImport: {
+            avatar?: string;
+            identity: string;
+            profile: string;
+        };
+        IdentityLink: {
+            avatar?: string;
+            credential: string;
+            identity: string;
+        };
+        IdentityUnlink: {
+            identity: string;
+        };
         Info: {
             /** Format: int64 */
             closedAt?: number;
@@ -2336,6 +2349,20 @@ export interface components {
         };
         Settings: {
             enabled?: boolean;
+        };
+        ShelfAsk: {
+            identity: string;
+            rooms: string[];
+        };
+        ShelfRoom: {
+            bound?: boolean;
+            code?: string;
+            owner?: boolean;
+            /** Format: int32 */
+            people?: number;
+            roomId?: string;
+            state?: string;
+            title?: string;
         };
         Snapshot: {
             approvalRequired: boolean;

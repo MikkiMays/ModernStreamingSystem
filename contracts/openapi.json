@@ -2515,6 +2515,61 @@
         ],
         "type": "object"
       },
+      "IdentityImport": {
+        "properties": {
+          "avatar": {
+            "pattern": "/api/v1/telegram/media/[A-Za-z0-9_-]{22}",
+            "type": "string"
+          },
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          },
+          "profile": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identity",
+          "profile"
+        ],
+        "type": "object"
+      },
+      "IdentityLink": {
+        "properties": {
+          "avatar": {
+            "pattern": "/api/v1/telegram/media/[A-Za-z0-9_-]{22}",
+            "type": "string"
+          },
+          "credential": {
+            "maxLength": 512,
+            "minLength": 0,
+            "type": "string"
+          },
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential",
+          "identity"
+        ],
+        "type": "object"
+      },
+      "IdentityUnlink": {
+        "properties": {
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identity"
+        ],
+        "type": "object"
+      },
       "Info": {
         "properties": {
           "closedAt": {
@@ -4526,6 +4581,55 @@
         "properties": {
           "enabled": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ShelfAsk": {
+        "properties": {
+          "identity": {
+            "pattern": "[A-Za-z0-9_-]{43}",
+            "type": "string"
+          },
+          "rooms": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "identity",
+          "rooms"
+        ],
+        "type": "object"
+      },
+      "ShelfRoom": {
+        "properties": {
+          "bound": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "boolean"
+          },
+          "people": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "roomId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "type": "object"
