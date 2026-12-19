@@ -28,10 +28,30 @@
 //   npm run build && npx vite preview --port 4317 &
 //   node scripts/home-shots.mjs --base http://127.0.0.1:4317 --scenes account --langs ru,de \
 //     --widths 320,390,768,1280,1920 --out ../backlog/screens/telegram-6
+//
+// Сцена shelf — главная вошедшего (шаг 6, задача 11, выбор владельца П2), так же подменой: вошёл, а ничего нет;
+// вошёл со всем — «Сейчас идут» (четыре карточки и «Ещё 1»), «Друзья во встречах», «Беседы» в панели и общее
+// «Избранное» (встреча обеих полок, только устройства — с тихим знаком, только аккаунта — закреплённая, идущая и без
+// ответа ядра), она же до конца сцены и в выдвижной панели; «Ещё» раскрыто; длинные названия; меню встречи только
+// устройства («Добавить в аккаунт…») и встречи аккаунта, вопрос «Убрать из аккаунта?»; свёрнутая панель со значком
+// «Бесед»; первый заход — знакомство без подсказки входа под ним.
+//
+//   node scripts/home-shots.mjs --base http://127.0.0.1:4317 --scenes shelf --langs ru,de \
+//     --widths 320,390,768,1280,1920 --out ../backlog/screens/telegram-6
 import { chromium } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DEVICE_SHELF, fake, LONG_ME, ME, prepare, ROOM } from './account-fakes.mjs';
+import {
+  DEVICE_SHELF,
+  fake,
+  HOME_EMPTY,
+  HOME_LONG,
+  HOME_RICH,
+  LONG_ME,
+  ME,
+  prepare,
+  ROOM,
+} from './account-fakes.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, value, index, all) => {
@@ -169,15 +189,15 @@ async function recent(page) {
   );
 }
 
-/** Снимок в каждой теме; код встречи и ссылки — под маской. */
-async function shoot(page, name, { target, suffix = tag } = {}) {
+/** Снимок в каждой теме; код встречи и ссылки — под маской. `full` — страница целиком (телефон: сцена ниже экрана). */
+async function shoot(page, name, { target, suffix = tag, full = false } = {}) {
   for (const theme of themes) {
     await page.evaluate((value) => (document.documentElement.dataset.theme = value), theme);
     await page.waitForTimeout(500);
     const file = `${name}-${suffix}-${page.viewportSize().width}-${theme}.png`;
     const mask = [page.locator('.meeting-header__code'), page.locator('input[readonly]')];
     if (target) await target.screenshot({ path: path.join(out, file), mask });
-    else await page.screenshot({ path: path.join(out, file), mask });
+    else await page.screenshot({ path: path.join(out, file), mask, fullPage: full });
     const overflowX = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
@@ -347,6 +367,118 @@ async function accountScenes(lang, width) {
   }
 }
 
+/** Главная вошедшего (задача 11): сцена `shelf`. */
+async function shelfScenes(lang, width) {
+  const wide = width >= 960;
+  const at = (name) => `${name}-${lang}`;
+  const signed = (home, extra = {}) =>
+    accountPage(lang, width, { login: true, me: ME, home, favorites: DEVICE_SHELF, quiet: true, ...extra });
+  /** Конец сцены: на ПК она прокручивается своей колонкой, на телефоне — страница целиком. */
+  const end = async (page, name) => {
+    if (wide) {
+      await page.evaluate(() => {
+        const stage = document.querySelector('.home-stage');
+        if (stage) stage.scrollTop = stage.scrollHeight;
+      });
+      await page.waitForTimeout(400);
+      await shoot(page, at(name));
+    } else await shoot(page, at(name), { full: true });
+  };
+  /** Выдвижная панель на узком экране — «Беседы» и «Избранное» там. */
+  const drawer = async (page, name) => {
+    if (wide) return;
+    await page.locator('.home-bar [data-tour="menu"]').click();
+    await page.locator('.home-drawer .home-nav__chats').waitFor();
+    await page.waitForTimeout(500);
+    await shoot(page, at(name));
+  };
+
+  // Вошёл, а ничего нет: на сцене — вход, как без входа; в панели — «Беседы» с тем, как сюда попасть.
+  let page = await accountPage(lang, width, { login: true, me: ME, home: HOME_EMPTY, quiet: true });
+  await page.locator('.home-nav__chats, .home-bar').first().waitFor();
+  await page.waitForTimeout(600);
+  await shoot(page, at('tg6-home-empty'));
+  await drawer(page, 'tg6-home-empty-drawer');
+  await done(page);
+
+  // Вошёл со всем: «Сейчас идут», «Друзья во встречах», «Беседы» и общее «Избранное».
+  page = await signed(HOME_RICH);
+  await page.locator('.home-live').waitFor();
+  await page.waitForTimeout(600);
+  await shoot(page, at('tg6-home-live'));
+  await end(page, 'tg6-home-live-end');
+  await drawer(page, 'tg6-home-live-drawer');
+  await done(page);
+
+  if (width === 320 || width === 390 || width === 1280) {
+    // «Ещё 1» раскрыто — пятая карточка.
+    page = await signed(HOME_RICH);
+    await page.locator('.home-live__more').click();
+    await page.waitForTimeout(400);
+    await page.locator('.home-live').scrollIntoViewIfNeeded();
+    await shoot(page, at('tg6-home-more'), { target: page.locator('.home-live') });
+    await done(page);
+    // Длинные названия — многоточием, страница не уходит вбок.
+    page = await signed(HOME_LONG);
+    await page.locator('.home-live').waitFor();
+    await page.waitForTimeout(600);
+    await end(page, 'tg6-home-longnames');
+    await drawer(page, 'tg6-home-longnames-drawer');
+    await done(page);
+  }
+  if (width === 390 || width === 1280) {
+    const nav = async (target) => {
+      if (!wide) {
+        await target.locator('.home-bar [data-tour="menu"]').click();
+        await target.locator('.home-drawer .home-nav__chats').waitFor();
+        await target.waitForTimeout(500);
+      }
+      return target.locator(wide ? '.home-nav' : '.home-drawer');
+    };
+    // Встреча только этого устройства: тихий знак и «Добавить в аккаунт…».
+    page = await signed(HOME_RICH);
+    let list = await nav(page);
+    let row = list.locator('[data-room-id="00000000-0000-4000-8000-000000000002"]');
+    await row.hover();
+    await row.locator('.home-room__more').click();
+    await page.locator('.ui-menu').waitFor();
+    await page.waitForTimeout(500);
+    await shoot(page, at('tg6-home-menu-device'));
+    await done(page);
+    // Встреча аккаунта: «Закрепить», «Переименовать у себя», «Скопировать код», «Убрать из аккаунта».
+    page = await signed(HOME_RICH);
+    list = await nav(page);
+    row = list.locator('[data-account-room-id="00000000-0000-4000-8000-0000000000c2"]');
+    await row.hover();
+    await row.locator('.home-room__more').click();
+    const menu = page.locator('.ui-menu');
+    await menu.waitFor();
+    await page.waitForTimeout(500);
+    await shoot(page, at('tg6-home-menu-shelf'));
+    // …и вопрос «Убрать из аккаунта?».
+    await menu.locator('[role="menuitem"]').last().click();
+    await page.locator('.ui-dialog').waitFor();
+    await page.waitForTimeout(600);
+    await shoot(page, at('tg6-home-remove'));
+    await done(page);
+    // Первый заход: знакомство идёт — подсказки входа под «Недавними» нет, пузырь «1 из …» её не закрывает.
+    page = await accountPage(lang, width, { login: true, me: null, tour: true, quiet: true });
+    await page.locator('.ui-coachmark').waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(600);
+    await shoot(page, at('tg6-home-tour'));
+    await done(page);
+  }
+  if (width === 1280) {
+    // Свёрнутая панель: значки «Бесед» и «Избранного».
+    page = await signed(HOME_RICH);
+    await page.locator('.home-nav__chats').waitFor();
+    await page.locator('.home-nav__toggle').click();
+    await page.waitForTimeout(700);
+    await shoot(page, at('tg6-home-collapsed'));
+    await done(page);
+  }
+}
+
 try {
   for (const width of widths) {
     const phone = width < 768;
@@ -407,6 +539,8 @@ try {
 
   if (scenes.includes('account'))
     for (const lang of langs) for (const width of widths) await accountScenes(lang, width);
+  if (scenes.includes('shelf'))
+    for (const lang of langs) for (const width of widths) await shelfScenes(lang, width);
 
   if (scenes.includes('desktop')) {
     // Клиент Windows (WinUI): вход без боковой панели, избранное — в его панели (`DesktopHome`).

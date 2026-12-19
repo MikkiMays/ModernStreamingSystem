@@ -186,97 +186,10 @@
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-tight);
 }
-/* Скрытый текст для читалки: имена в ряду лиц карточки. */
-.tg-hub__hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 /*
-  Встреча идёт: точка (`--success`, 8 px) дышит — прозрачность 1 → 0,45 за 2,4 с; это единственное своё движение хаба.
-  При `prefers-reduced-motion` точка стоит. Число — цветом текста и табличными цифрами: зелёным только точка и кольцо.
+  Знак «идёт» с числом и ряд лиц в кольце «идёт» — общие с главной сайта (шаг 6): `ui/people/people.css`. Размер лица
+  здесь — 40 в карточке, 24 в строке, 44 у друзей (без кольца: друг не обязательно во встрече), 96 в профиле.
 */
-.tg-live-count {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  line-height: var(--leading-tight);
-}
-.tg-live-dot {
-  flex: none;
-  width: var(--space-2);
-  height: var(--space-2);
-  border-radius: var(--radius-full);
-  background: var(--success);
-  animation: tg-live-breathe 2.4s ease-in-out infinite;
-}
-@keyframes tg-live-breathe {
-  50% {
-    opacity: 0.45;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tg-live-dot {
-    animation: none;
-  }
-}
-
-/*
-  Лица сидящих — главный знак хаба: кольцо «идёт», как кольцо голоса на плитке участника. Кольцо — зазор цвета
-  карточки и зелёная линия (`--hairline-strong` дважды, Ruling 4); лица внахлёст на четверть, зазор отделяет одно от
-  другого. Размер лица — `--face`: 40 в карточке, 24 в строке, 44 у друзей (без кольца: друг не обязательно во
-  встрече). Буква лица — от его размера.
-*/
-.tg-faces {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  /* Место кольцу: тень за краем не режется соседями. */
-  padding: calc(2 * var(--hairline-strong));
-}
-.tg-face {
-  --face: 40px;
-  position: relative;
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: var(--face);
-  height: var(--face);
-  border-radius: var(--radius-full);
-}
-.tg-faces > .tg-face {
-  box-shadow:
-    0 0 0 var(--hairline-strong) var(--surface-1),
-    0 0 0 calc(2 * var(--hairline-strong)) var(--success);
-}
-.tg-faces > .tg-face + .tg-face {
-  margin-inline-start: calc(var(--face) / -4);
-}
-.tg-faces--small > .tg-face {
-  --face: 24px;
-}
-.tg-face > .avatar {
-  width: var(--face);
-  height: var(--face);
-  min-width: var(--face);
-  font-size: calc(var(--face) * 0.4);
-}
-.tg-face--more {
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-}
 
 /*
   Карточка самой людной идущей встречи: лица и число сверху, название места крупно (две строки, дальше многоточие),
@@ -420,7 +333,7 @@
 }
 /* На самом узком телефоне лица в строке уступают место названию: число остаётся. */
 @media (max-width: 359px) {
-  .tg-hub__row-end > .tg-faces {
+  .tg-hub__row-end > .people-faces {
     display: none;
   }
 }
@@ -432,7 +345,7 @@
   gap: var(--space-3);
   padding: var(--space-2) var(--space-4);
 }
-.tg-friend > .tg-face {
+.tg-friend > .people-face {
   --face: 44px;
 }
 .tg-friend__where {
@@ -550,7 +463,8 @@
   position: relative;
   margin-bottom: var(--space-3);
 }
-.tg-profile__face {
+/* Сильнее правила общих частей (`.people-face`): файлы стилей могут прийти в любом порядке. */
+.people-face.tg-profile__face {
   --face: 96px;
 }
 .tg-profile__face[aria-busy='true'] {

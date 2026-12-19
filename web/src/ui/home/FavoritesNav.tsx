@@ -9,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { destinationOf, mergeShelves, type ShelfEntry } from '../../core/account-shelf';
 import { autoJoinEnabled, setAutoJoin } from '../../core/favorites';
 import {
   GROUPS_MAX,
@@ -20,6 +21,7 @@ import {
   type SectionKey,
 } from '../../core/favorite-groups';
 import { formatCode, type Destination } from '../../core/invitation';
+import type { AccountHome } from '../../core/telegram-account';
 import {
   Button,
   Dialog,
@@ -33,6 +35,10 @@ import {
 } from '../kit';
 import { useFavoritesLimit } from '../useFavorites';
 import { useFavoriteShelf } from '../useFavoriteShelf';
+import { useAccountShelf } from '../useTelegramAccount';
+import { AccountRoomRow, entryName, type AccountRoomActions } from '../account/AccountRoomRow';
+import { ImportShelf } from '../account/ImportShelf';
+import { RemoveFromAccountDialog } from '../account/RemoveFromAccount';
 import { InlineName } from './InlineName';
 import { RoomRow, type DragHandlers, type RoomActions } from './RoomRow';
 import { failureText } from '../../core/failure';
@@ -53,14 +59,25 @@ interface DragState {
  * Избранное в боковой панели главной (T40): закреплённые, группы и остальные комнаты, как проекты
  * и чаты в ChatGPT. ПКМ и «…» — управление комнатой и группой, перетаскивание мышью — перенос между
  * группами и порядок, Alt+↑/↓ — то же с клавиатуры. Счётчик «N из 10» виден всегда (П3).
+ *
+ * Вошедший через Telegram (шаг 6, задача 11, выбор владельца П2; `account` — ответ `web/home`): встречи устройства
+ * и аккаунта одним списком без повторов (`mergeShelves`). Группы и ручной порядок — только у встреч устройства (Ruling
+ * задачи 11 сверки): встречи только аккаунта стоят после них — закреплённые в «Закреплено», прочие в общем списке, по
+ * последнему входу, — не перетаскиваются и в запрос порядка (`PUT /favorites/order`) не идут. Встреча обеих полок —
+ * строкой устройства (её группа и место), а входит аккаунтом (решение 23); у встречи только устройства — тихий знак и
+ * «Добавить в аккаунт…». Встреча, которую главная показывает беседой, здесь не повторяется. Счётчика «N из 10» нет:
+ * звезда вошедшего кладёт в аккаунт, без предела. Не вошёл — список прежний.
  */
 export function FavoritesNav({
   onJoin,
   here,
+  account = null,
 }: {
   onJoin: (destination: Destination) => void;
   /** Комнаты, где встреча идёт в соседней вкладке (T52). */
   here: ReadonlySet<string>;
+  /** Главная вошедшего (`web/home`); `null` — не вошёл или ответа ещё нет. */
+  account?: AccountHome | null;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -70,6 +87,12 @@ export function FavoritesNav({
   const [drafting, setDrafting] = useState<{ moveRoomId?: string } | null>(null);
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const [removing, setRemoving] = useState<SavedRoom | null>(null);
+  const accountShelf = useAccountShelf();
+  const [importing, setImporting] = useState(false);
+  /** Встреча вопроса «Убрать из аккаунта?»; после ответа помнится, пока окно уходит, — заголовок не меняется. */
+  const [unlinking, setUnlinking] = useState<{ roomId: string; name: string } | null>(null);
+  const [unlinkOpen, setUnlinkOpen] = useState(false);
+  const [unlinkBusy, setUnlinkBusy] = useState(false);
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const justDragged = useRef(false);
@@ -98,18 +121,28 @@ export function FavoritesNav({
     });
   const run = (work: Promise<unknown>) => void work.catch(fail);
 
+  /** Общая полка вошедшего; не вошёл — `null`, и список строится как прежде. */
+  const entries = account ? mergeShelves(shelf.rooms, account.shelf, account.places) : null;
+  const entryOf = new Map(entries?.map((entry) => [entry.roomId, entry]));
+  const copy = (code: string) =>
+    void navigator.clipboard
+      .writeText(formatCode(code))
+      .then(() => toast.add({ title: t(($) => $.favorites.nav.copied), type: 'success' }))
+      .catch(() => toast.add({ title: t(($) => $.favorites.nav.copyFailed), type: 'danger' }));
+  const failAccount = (error: unknown) =>
+    toast.add({ title: failureText(error, 'telegram'), type: 'danger' });
+
   const actions: RoomActions = {
-    open: (room) => onJoin({ kind: 'favorite', favorite: room }),
+    open: (room) => {
+      const entry = entryOf.get(room.roomId);
+      onJoin(entry ? destinationOf(entry) : { kind: 'favorite', favorite: room });
+    },
     rename: (room, alias) => run(shelf.updateRoom(room.roomId, { alias })),
     togglePin: (room) => run(shelf.updateRoom(room.roomId, { pinned: !room.pinned })),
     // Группа и закрепление — разные вещи (R86): «Группа ›» меняет группу и закрепления не снимает.
     moveTo: (room, groupId) => run(shelf.updateRoom(room.roomId, { groupId })),
     newGroupWith: (room) => setDrafting({ moveRoomId: room.roomId }),
-    copyCode: (room) =>
-      void navigator.clipboard
-        .writeText(formatCode(room.code))
-        .then(() => toast.add({ title: t(($) => $.favorites.nav.copied), type: 'success' }))
-        .catch(() => toast.add({ title: t(($) => $.favorites.nav.copyFailed), type: 'danger' })),
+    copyCode: (room) => copy(room.code),
     autojoin: (room) => autoJoinEnabled(room.roomId),
     setAutojoin: (room, enabled) => setAutoJoin(room.roomId, enabled),
     remove: (room) => setRemoving(room),
@@ -127,6 +160,31 @@ export function FavoritesNav({
       }, 1000);
       run(shelf.placeRoom(room.roomId, section.key, index));
     },
+    addToAccount: () => setImporting(true),
+    removeFromAccount: (room) => ask({ roomId: room.roomId, name: roomName(room) }),
+  };
+  const accountActions: AccountRoomActions = {
+    open: (entry) => onJoin(destinationOf(entry)),
+    rename: (entry, alias) => void accountShelf.edit(entry.roomId, { alias }).catch(failAccount),
+    togglePin: (entry) => void accountShelf.edit(entry.roomId, { pinned: !entry.pinned }).catch(failAccount),
+    copyCode: (entry) => copy(entry.code),
+    remove: (entry) => ask({ roomId: entry.roomId, name: entryName(entry) }),
+  };
+  function ask(target: { roomId: string; name: string }) {
+    setUnlinking(target);
+    setUnlinkOpen(true);
+  }
+  const unlink = async () => {
+    if (!unlinking) return;
+    setUnlinkBusy(true);
+    try {
+      await accountShelf.remove(unlinking.roomId);
+    } catch (error) {
+      failAccount(error);
+    } finally {
+      setUnlinkBusy(false);
+      setUnlinkOpen(false);
+    }
   };
 
   /* Перетаскивание. Только мышь и перо: на касании палец листает список, а переносят там через
@@ -204,21 +262,55 @@ export function FavoritesNav({
   };
 
   const rooms = shelf.favorites.data ?? [];
-  const total = rooms.length;
+  /*
+    Вошедший: встречи устройства — те, что остались в общей полке (беседой показанная ушла в «Беседы»), встречи только
+    аккаунта — после них, закреплённые и прочие (их порядок — `mergeShelves`: по последнему входу).
+  */
+  const shown = (room: Pick<SavedRoom, 'roomId'>) => !entries || entryOf.has(room.roomId);
+  const onlyAccount = entries?.filter((entry) => entry.source === 'account') ?? [];
+  const extra = (section: Section): ShelfEntry[] =>
+    section.kind === 'pinned'
+      ? onlyAccount.filter((entry) => entry.pinned)
+      : section.kind === 'loose'
+        ? onlyAccount.filter((entry) => !entry.pinned)
+        : [];
+  const sectionList: Section[] = shelf.sections.map((section) =>
+    entries ? { ...section, rooms: section.rooms.filter(shown) } : section,
+  );
+  if (onlyAccount.some((entry) => entry.pinned) && sectionList[0]?.kind !== 'pinned')
+    sectionList.unshift({ key: 'pinned', kind: 'pinned', rooms: [], pinned: 0 });
+  const total = entries ? rooms.filter(shown).length + onlyAccount.length : rooms.length;
   const groupsFull = shelf.groups.length >= GROUPS_MAX;
 
   const renderRooms = (section: Section) => (
     <ul className="home-nav__rooms" id={`${id}-${section.key}`}>
-      {section.rooms.map((room) => (
-        <RoomRow
-          key={room.roomId}
-          room={room}
-          groups={shelf.groups}
-          here={here.has(room.roomId)}
-          actions={actions}
-          drag={dragHandlers}
-          dragging={drag?.active === true && drag.roomId === room.roomId}
-          insertion={insertionFor(section, room)}
+      {section.rooms.map((room) => {
+        const entry = entryOf.get(room.roomId);
+        return (
+          <RoomRow
+            key={room.roomId}
+            room={room}
+            groups={shelf.groups}
+            here={here.has(room.roomId)}
+            actions={actions}
+            drag={dragHandlers}
+            dragging={drag?.active === true && drag.roomId === room.roomId}
+            insertion={insertionFor(section, room)}
+            {...(entry
+              ? {
+                  shelf: entry.source === 'device' ? 'device' : 'both',
+                  people: entry.state === 'live' ? entry.people : 0,
+                }
+              : {})}
+          />
+        );
+      })}
+      {extra(section).map((entry) => (
+        <AccountRoomRow
+          key={entry.roomId}
+          entry={entry}
+          here={here.has(entry.roomId)}
+          actions={accountActions}
         />
       ))}
     </ul>
@@ -232,14 +324,16 @@ export function FavoritesNav({
     >
       <div className="home-nav__heading" data-tour="favorites">
         <h2 className="home-nav__title">{t(($) => $.favorites.nav.title)}</h2>
-        <span
-          className="home-nav__count"
-          data-full={total >= limit || undefined}
-          aria-label={t(($) => $.favorites.nav.countLabel, { n: total, count: limit })}
-          title={t(($) => $.favorites.nav.countLabel, { n: total, count: limit })}
-        >
-          {t(($) => $.favorites.nav.count, { n: total, max: limit })}
-        </span>
+        {!entries && (
+          <span
+            className="home-nav__count"
+            data-full={total >= limit || undefined}
+            aria-label={t(($) => $.favorites.nav.countLabel, { n: total, count: limit })}
+            title={t(($) => $.favorites.nav.countLabel, { n: total, count: limit })}
+          >
+            {t(($) => $.favorites.nav.count, { n: total, max: limit })}
+          </span>
+        )}
         <button
           type="button"
           className="home-nav__new-group"
@@ -278,14 +372,14 @@ export function FavoritesNav({
         </div>
       )}
 
-      {shelf.sections.map((section) => {
+      {sectionList.map((section) => {
         if (section.kind === 'pinned')
-          return (
+          return section.rooms.length || extra(section).length ? (
             <section key={section.key} className="home-nav__section" data-drop={section.key}>
               <h3 className="home-nav__label">{t(($) => $.favorites.nav.pinned)}</h3>
               {renderRooms(section)}
             </section>
-          );
+          ) : null;
         if (section.kind === 'group' && section.group)
           return (
             <GroupSection
@@ -315,7 +409,8 @@ export function FavoritesNav({
               {renderRooms(section)}
             </GroupSection>
           );
-        if (!section.rooms.length && !(drag?.active && shelf.groups.length)) return null;
+        if (!section.rooms.length && !extra(section).length && !(drag?.active && shelf.groups.length))
+          return null;
         return (
           <section
             key={section.key}
@@ -323,7 +418,7 @@ export function FavoritesNav({
             data-drop={section.key}
             data-dropping={(drag?.active && drag.target === section.key) || undefined}
           >
-            {(shelf.groups.length > 0 || shelf.sections[0]?.kind === 'pinned') && (
+            {(shelf.groups.length > 0 || sectionList[0]?.kind === 'pinned') && (
               <h3 className="home-nav__label">{t(($) => $.favorites.nav.loose)}</h3>
             )}
             {renderRooms(section)}
@@ -384,6 +479,19 @@ export function FavoritesNav({
           </>
         }
       />
+      {entries && (
+        <>
+          <RemoveFromAccountDialog
+            open={unlinkOpen}
+            ejects={false}
+            name={unlinking?.name ?? ''}
+            busy={unlinkBusy}
+            onOpenChange={setUnlinkOpen}
+            onConfirm={() => void unlink()}
+          />
+          <ImportShelf count={rooms.length} open={importing} onDone={() => setImporting(false)} />
+        </>
+      )}
     </nav>
   );
 }

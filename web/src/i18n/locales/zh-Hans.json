@@ -1422,7 +1422,27 @@
       "title": "要从账号中移除此会议吗？",
       "body": "你是从 Telegram 账号进入此会议的——移除后，你会立即离开会议。",
       "keep": "保留",
-      "confirm": "移除并离开"
+      "confirm": "移除并离开",
+      "titleNamed": "要从账号中移除“{{name}}”吗？",
+      "bodyAny": "此会议将从你所有设备上的账号中消失。如果你现在正通过账号在会议中，你会离开会议。",
+      "confirmPlain": "移除"
+    },
+    "home": {
+      "live": {
+        "enter": "加入{{name}}",
+        "more": "还有 {{count}} 个",
+        "less": "收起"
+      },
+      "friends": "会议中的好友",
+      "chats": {
+        "title": "群聊",
+        "empty": "在 Telegram 群聊中点按“Open Cord”按钮"
+      },
+      "shelf": {
+        "deviceOnly": "仅在此设备上",
+        "add": "添加到账号…",
+        "remove": "从账号中移除"
+      }
     }
   },
   "media": {
@@ -2738,6 +2758,7 @@
       "menu": "菜单",
       "settings": "设置",
       "privacy": "无需账号。会议不会被录制。",
+      "privacySignedIn": "会议不会被录制。",
       "about": "关于",
       "help": "帮助"
     },

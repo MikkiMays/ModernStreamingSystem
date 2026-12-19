@@ -266,3 +266,196 @@
   flex-basis: 100%;
   justify-content: flex-end;
 }
+/* «Убрать встречу из аккаунта?» — вопрос без тела: кнопки отступают от текста, как от тела окна в наборе
+   (`.ui-dialog__body` — `--space-4` снизу); без этого на телефоне они вставали вплотную под текст листа. */
+.account-dialog .ui-dialog__description + .ui-dialog__footer {
+  padding-top: var(--space-4);
+}
+
+/* ---------- главная вошедшего: «Сейчас идут» и «Друзья во встречах» (задача 11, выбор владельца П2) ----------
+   Под входом, той же ширины, что вход и «Недавние», и тем же языком: поверхность с тенью вместо рамки, заголовок
+   раздела — как у «Недавних». Одно яркое место — лица в зелёном кольце «идёт» (`ui/people/people.css`); «Войти» —
+   второстепенная кнопка, синяя плита «Новая встреча» остаётся единственным главным действием. Разделы появляются тем
+   же событием загрузки, что вход, — больше ничего само не движется, кроме точки «идёт». */
+.home-live,
+.home-friends {
+  width: min(100%, 1040px);
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+  animation: home-entry-in var(--motion-slow) var(--ease-emphasized) both;
+}
+.home-live {
+  container: home-live / inline-size;
+}
+.home-live__title {
+  margin: 0;
+  padding-inline: var(--space-2);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+/*
+  Карточки — по ширине самого раздела (`@container`), а не окна: четыре в ряд, когда раздел шире 760 (ПК), две —
+  от 440 (планшет), иначе столбиком. Ровно четыре видно сразу — ряд «три и одна под ними» не выходит ни на одной
+  ширине. Меньше четырёх — слева, своей шириной, а не растянутые на весь вход.
+*/
+.home-live__cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+@container home-live (min-width: 440px) {
+  .home-live__cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container home-live (min-width: 760px) {
+  .home-live__cards {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.home-live__cards > li {
+  display: grid;
+  min-width: 0;
+}
+.home-live__card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4);
+  border-radius: var(--radius-4);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+}
+/* Лица и число сверху; лицо — 28 (в хабе 40): в карточке четверти ширины входа четыре лица, «+N» и число — в ряд. */
+.home-live__top {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-md);
+  margin-bottom: var(--space-3);
+}
+.home-live__top .people-face {
+  --face: var(--control-xs);
+}
+.home-live__text {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-0-5);
+  margin-bottom: var(--space-4);
+}
+/* Место — крупно, две строки, дальше многоточие (тема из 40 знаков не раздвигает карточку). */
+.home-live__name {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.home-live__chat {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* «Войти» — внизу карточки: в ряду карточек с названием в одну и в две строки кнопки стоят на одной линии. */
+.home-live__enter {
+  margin-top: auto;
+}
+/*
+  Столбиком (телефон) карточка ниже: «Войти» — справа от места, а не строкой под ним. Четыре карточки занимают на
+  треть меньше высоты, и «Друзья во встречах» не уезжают на третий экран. На самом узком (320) — снова под местом:
+  рядом с кнопкой длинное название темы сжималось до слова.
+*/
+@container home-live (340px <= width < 440px) {
+  .home-live__card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--space-3);
+  }
+  .home-live__top {
+    grid-column: 1 / -1;
+  }
+  .home-live__text {
+    margin-bottom: 0;
+  }
+  .home-live__enter.ui-button--full {
+    width: auto;
+    margin-top: 0;
+  }
+}
+.home-live__more {
+  justify-self: start;
+}
+
+/* «Друзья во встречах» — список-карточка, как «Недавние»: строка 56, лицо 32 без кольца (кольцо — у сидящих в
+   «Сейчас идут»), имя, «где» с точкой «идёт» и «Зайти» справа. */
+.home-friends__list {
+  margin: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius-4);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+  list-style: none;
+}
+.home-friend {
+  min-width: 0;
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border-radius: var(--radius-3);
+}
+.home-friend + .home-friend {
+  box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--line);
+}
+.home-friend > .people-face {
+  --face: 32px;
+}
+.home-friend__text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-0-5);
+}
+.home-friend__name,
+.home-friend__place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-friend__name {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+.home-friend__where {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.home-friend__join {
+  flex: none;
+}

@@ -1450,7 +1450,27 @@
       "title": "Retirer la réunion de votre compte ?",
       "body": "Vous avez rejoint cette réunion depuis votre compte Telegram : si vous la retirez, vous quitterez aussitôt la réunion.",
       "keep": "Garder",
-      "confirm": "Retirer et quitter"
+      "confirm": "Retirer et quitter",
+      "titleNamed": "Retirer « {{name}} » de votre compte ?",
+      "bodyAny": "La réunion disparaîtra de votre compte sur tous vos appareils. Si vous y êtes en ce moment et l’avez rejointe depuis votre compte, vous la quitterez.",
+      "confirmPlain": "Retirer"
+    },
+    "home": {
+      "live": {
+        "enter": "Rejoindre {{name}}",
+        "more": "{{count}} de plus",
+        "less": "Voir moins"
+      },
+      "friends": "Amis en réunion",
+      "chats": {
+        "title": "Discussions",
+        "empty": "Utilisez le bouton « Open Cord » dans une discussion Telegram"
+      },
+      "shelf": {
+        "deviceOnly": "Uniquement sur cet appareil",
+        "add": "Ajouter au compte…",
+        "remove": "Retirer du compte"
+      }
     }
   },
   "media": {
@@ -2798,6 +2818,7 @@
       "menu": "Menu",
       "settings": "Paramètres",
       "privacy": "Sans compte. Les réunions ne sont pas enregistrées.",
+      "privacySignedIn": "Les réunions ne sont pas enregistrées.",
       "about": "À propos",
       "help": "Aide"
     },

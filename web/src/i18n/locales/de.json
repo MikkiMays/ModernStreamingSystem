@@ -1436,7 +1436,27 @@
       "title": "Meeting aus dem Konto entfernen?",
       "body": "Du bist diesem Meeting über dein Telegram-Konto beigetreten – entfernst du es, verlässt du das Meeting sofort.",
       "keep": "Behalten",
-      "confirm": "Entfernen und verlassen"
+      "confirm": "Entfernen und verlassen",
+      "titleNamed": "„{{name}}“ aus dem Konto entfernen?",
+      "bodyAny": "Das Meeting verschwindet auf all deinen Geräten aus dem Konto. Bist du gerade drin und über das Konto beigetreten, verlässt du es.",
+      "confirmPlain": "Entfernen"
+    },
+    "home": {
+      "live": {
+        "enter": "{{name}} beitreten",
+        "more": "{{count}} weitere",
+        "less": "Weniger anzeigen"
+      },
+      "friends": "Freunde in Meetings",
+      "chats": {
+        "title": "Chats",
+        "empty": "Nutze die Schaltfläche „Open Cord“ in einem Telegram-Chat"
+      },
+      "shelf": {
+        "deviceOnly": "Nur auf diesem Gerät",
+        "add": "Zum Konto hinzufügen…",
+        "remove": "Aus dem Konto entfernen"
+      }
     }
   },
   "media": {
@@ -2768,6 +2788,7 @@
       "menu": "Menü",
       "settings": "Einstellungen",
       "privacy": "Ohne Konto. Meetings werden nicht aufgezeichnet.",
+      "privacySignedIn": "Meetings werden nicht aufgezeichnet.",
       "about": "Über Cord",
       "help": "Hilfe"
     },

@@ -45,7 +45,9 @@ const TOPIC_COLOR = /^#[0-9a-f]{6}$/i;
  * Один на дверь и хаб:
  * - `64` — дверь беседы (`PlaceMark`), как с шага 3: буква места на цвете кнопок Telegram, значок 24 с эмодзи 20;
  * - `48` — строка хаба: знак беседы — её буква на паре `--avatar-N-*` по её названию (у всех тем беседы один знак,
- *   тему называет значок и строка), значок 20 с эмодзи 16 (Ruling 4: ступени шкалы).
+ *   тему называет значок и строка), значок 20 с эмодзи 16 (Ruling 4: ступени шкалы);
+ * - `28` — строка «Бесед» в панели главной сайта (шаг 6): та же буква, что у строки хаба, ростом с плитку встречи
+ *   избранного; значок 16 с эмодзи 12.
  * Картинка, которая не загрузилась, не просится снова — память неудач общая с лицами (`usePicture`). Знак — рисунок:
  * место названо текстом рядом, читалке он не нужен.
  */
@@ -54,11 +56,11 @@ export function PlaceSign({
   size,
 }: {
   place: TelegramPlace & { color?: string | null };
-  size: 48 | 64;
+  size: 28 | 48 | 64;
 }) {
   const [picture, pictureFailed] = usePicture(place.picture);
   const [emoji, emojiFailed] = usePicture(place.emoji);
-  const row = size === 48;
+  const row = size !== 64;
   const letter = row ? initial(chatName(place)) : initial(place.topicName ?? place.chatTitle);
   const color =
     (place.topicName || place.topic) && place.color && TOPIC_COLOR.test(place.color) ? place.color : null;

@@ -20,6 +20,8 @@ import { lazyPart } from '../../ui/lazy-part';
 import { Avatar } from '../../ui/primitives';
 import type { TelegramApi, TelegramMe } from '../api';
 import type { TelegramShell } from '../sdk';
+// Лицо — класс общих частей (`ui/people/people.css`), размер 96 — `hub.css`.
+import '../../ui/people/people.css';
 
 /** Профиль — свой запрос, не часть ответа хаба: он меняется только здесь, и опрашивать его незачем. */
 const ME_KEY = ['telegram', 'me'] as const;
@@ -230,7 +232,7 @@ function ProfileView({
           )}
         </span>
         <div className="tg-profile__photo">
-          <span className="tg-face tg-profile__face" aria-busy={photoBusy || undefined}>
+          <span className="people-face tg-profile__face" aria-busy={photoBusy || undefined}>
             <Avatar name={me.name} src={shown} />
           </span>
           <Menu>

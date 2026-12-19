@@ -978,3 +978,45 @@ input.home-inline-name:focus-visible {
     padding-inline: var(--space-4);
   }
 }
+
+/* ---------- вошедший через Telegram: «Беседы» и общее «Избранное» (шаг 6, задача 11) ----------
+   «Беседы» — над «Избранным», строки того же облика, что встречи избранного: знак места 28 вместо плитки, тема крупно,
+   беседа мелко. Идёт — точка и число справа, мельче, чем на сцене. Беседа без встречи не открывается — тише. */
+.home-nav__chats {
+  margin-bottom: var(--space-3);
+}
+.home-chat .tg-place__mark {
+  --sign-ring: var(--surface-1);
+}
+.home-room.home-chat .home-room__open[aria-disabled='true'] {
+  cursor: default;
+}
+.home-room.home-chat .home-room__open[aria-disabled='true'] .home-room__name {
+  color: var(--text-secondary);
+}
+.home-chat__sub {
+  font-variant-numeric: normal;
+}
+.home-chats__empty {
+  line-height: var(--leading-base);
+}
+/* Строка беседы и встречи — число сидящих справа, как «вы здесь». */
+.home-room .people-live-count {
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+}
+/* Тихий знак встречи только этого устройства — у кода, цветом кода; словами — диктору и подсказкой. */
+.home-room__device {
+  display: inline-flex;
+  margin-inline-start: var(--space-1);
+  color: var(--muted);
+  vertical-align: middle;
+}
+.home-room__hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

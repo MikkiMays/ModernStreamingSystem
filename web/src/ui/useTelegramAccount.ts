@@ -15,6 +15,7 @@ import {
   type AccountMe,
   type AccountRoom,
 } from '../core/telegram-account';
+import { serviceAbsent } from '../core/telegram-link';
 import { useFavoriteMembership, useFavorites, useFavoritesLimit } from './useFavorites';
 
 /**
@@ -226,6 +227,66 @@ function useHomeQuery(enabled: boolean, poll: boolean) {
 export function useAccountHome() {
   const { status } = useAccountSession();
   return useHomeQuery(status === 'in', true);
+}
+
+/**
+ * Правки полки аккаунта с главной (задача 11): закрепить, своё название (`alias: ''` снимает), «Убрать из аккаунта».
+ * Сначала — на экране (кэш `web/home`), затем служба; её ответ ложится строкой. Отказ — главная перечитывается, ошибка
+ * уходит вызывающему (скажет словами). Сессии нет — тихо «не вошёл», без ошибки; 404 без кода у правки — «такой строки
+ * нет» (решение контролёра 13): строка уходит, тоже без ошибки.
+ */
+export function useAccountShelf() {
+  const client = useQueryClient();
+  const rewrite = (roomId: string, next: (room: AccountRoom) => AccountRoom | null) =>
+    client.setQueryData<AccountHome | null>(HOME_KEY, (known) =>
+      known
+        ? {
+            ...known,
+            shelf: known.shelf.flatMap((room) => {
+              if (room.roomId !== roomId) return [room];
+              const changed = next(room);
+              return changed ? [changed] : [];
+            }),
+          }
+        : known,
+    );
+  const attempt = async (roomId: string, optimistic: () => void, request: () => Promise<void>) => {
+    // Опрос, ушедший до правки, принёс бы строку без неё — его ответ не ждём.
+    await client.cancelQueries({ queryKey: HOME_KEY });
+    optimistic();
+    try {
+      await request();
+    } catch (error) {
+      if (sessionGone(error)) return signOutLocally(client);
+      if (serviceAbsent(error)) rewrite(roomId, () => null);
+      void client.invalidateQueries({ queryKey: HOME_KEY });
+      if (!serviceAbsent(error)) throw error;
+    }
+  };
+  return {
+    edit(roomId: string, patch: { pinned?: boolean; alias?: string }) {
+      return attempt(
+        roomId,
+        () =>
+          rewrite(roomId, (room) => ({
+            ...room,
+            ...(patch.pinned === undefined ? {} : { pinned: patch.pinned }),
+            ...(patch.alias === undefined ? {} : { alias: patch.alias || null }),
+          })),
+        async () => {
+          const answer = await accountApi.edit(roomId, patch);
+          rewrite(roomId, () => answer);
+        },
+      );
+    },
+    remove(roomId: string) {
+      return attempt(
+        roomId,
+        () => rewrite(roomId, () => null),
+        () => accountApi.remove(roomId),
+      );
+    },
+  };
 }
 
 /**

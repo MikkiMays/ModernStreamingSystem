@@ -21,6 +21,7 @@ import { forgetPanelWidths, ToastProvider } from '../kit';
 import { AccountsSection } from '../settings/AccountsSection';
 import { ProfileSection } from '../settings/ProfileSection';
 import { readPreferences } from '../../core/preferences';
+import { markSeen } from '../../core/onboarding';
 
 /*
   Облик входа через Telegram (шаг 6, задача 10, выбор владельца В1): строка аккаунта внизу панели главной, подсказка
@@ -97,6 +98,8 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   forgetPanelWidths();
+  // Знакомство пройдено: до его конца подсказка под «Недавними» ждёт (задача 11).
+  markSeen('tour');
   requests.length = 0;
   const silent: Channel = {
     postMessage() {},

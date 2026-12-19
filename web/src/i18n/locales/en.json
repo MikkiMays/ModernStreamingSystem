@@ -1436,7 +1436,27 @@
       "title": "Remove the meeting from your account?",
       "body": "You joined this meeting from your Telegram account — if you remove it, you'll leave the meeting right away.",
       "keep": "Keep",
-      "confirm": "Remove and leave"
+      "confirm": "Remove and leave",
+      "titleNamed": "Remove “{{name}}” from your account?",
+      "bodyAny": "The meeting will disappear from your account on all your devices. If you’re in it now and joined from your account, you’ll leave it.",
+      "confirmPlain": "Remove"
+    },
+    "home": {
+      "live": {
+        "enter": "Join {{name}}",
+        "more": "{{count}} more",
+        "less": "Show less"
+      },
+      "friends": "Friends in meetings",
+      "chats": {
+        "title": "Chats",
+        "empty": "Use the “Open Cord” button in a Telegram chat"
+      },
+      "shelf": {
+        "deviceOnly": "Only on this device",
+        "add": "Add to account…",
+        "remove": "Remove from account"
+      }
     }
   },
   "media": {
@@ -2768,6 +2788,7 @@
       "menu": "Menu",
       "settings": "Settings",
       "privacy": "No account. Meetings aren’t recorded.",
+      "privacySignedIn": "Meetings aren’t recorded.",
       "about": "About",
       "help": "Help"
     },

@@ -5,6 +5,8 @@ import { Avatar } from '../../ui/primitives';
 import type { HubFriend, HubPlace, TelegramHub } from '../api';
 import { placeTitle } from '../Place';
 import { Empty, Section } from './parts';
+// Лицо и точка «идёт» — классы общих частей (`ui/people/people.css`): их файл подключает «Главная» хаба.
+import '../../ui/people/people.css';
 
 /**
  * «Друзья» хаба (шаг 5): люди, с которыми человек был во встречах бесед. Вид без запросов — ответ хаба готов.
@@ -75,14 +77,14 @@ function FriendRow({
   const title = place && placeTitle(t, place);
   return (
     <li className="tg-friend">
-      <span className="tg-face">
+      <span className="people-face">
         <Avatar name={friend.name} src={friend.avatar} />
       </span>
       <span className="tg-hub__row-text">
         <span className="tg-hub__row-name">{friend.name}</span>
         {title && (
           <span className="tg-hub__row-chat tg-friend__where">
-            <span className="tg-live-dot" aria-hidden="true" />
+            <span className="people-live-dot" aria-hidden="true" />
             <span className="tg-friend__place">
               {title.chat
                 ? t(($) => $.telegram.hub.friends.whereTopic, { topic: title.name, chat: title.chat })

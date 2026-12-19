@@ -4,7 +4,8 @@ import { MessagesSquare, UserPlus } from 'lucide-react';
 import { Button } from '../../ui/kit';
 import type { HubLive, HubPlace, TelegramHub } from '../api';
 import { PlaceSign, placeTitle } from '../Place';
-import { Empty, Faces, LiveCount, Section } from './parts';
+import { Faces, LiveCount } from '../../ui/people/Faces';
+import { Empty, Section } from './parts';
 
 /** Лиц в карточке самой людной встречи и в строке остальных. */
 const CARD_FACES = 5;

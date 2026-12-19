@@ -2,6 +2,8 @@ import { ContextMenu } from '@base-ui/react/context-menu';
 import {
   ArrowRight,
   Check,
+  CloudOff,
+  CloudUpload,
   Copy,
   FolderInput,
   FolderPlus,
@@ -27,6 +29,7 @@ import {
   MenuSwitchItem,
   MenuTrigger,
 } from '../kit';
+import { LiveCount } from '../people/Faces';
 import { InlineName } from './InlineName';
 
 export interface RoomActions {
@@ -40,7 +43,17 @@ export interface RoomActions {
   setAutojoin: (room: SavedRoom, enabled: boolean) => void;
   remove: (room: SavedRoom) => void;
   nudge: (room: SavedRoom, step: -1 | 1) => void;
+  /** Вошедший через Telegram (задача 11): встреча только этого устройства — перенести полку устройства в аккаунт. */
+  addToAccount?: (room: SavedRoom) => void;
+  /** Вошедший: встреча и на полке аккаунта — убрать её оттуда (на устройстве она остаётся). */
+  removeFromAccount?: (room: SavedRoom) => void;
 }
+
+/**
+ * На какой полке встреча устройства, когда человек вошёл через Telegram (задача 11): `device` — только здесь (тихий
+ * знак и «Добавить в аккаунт…»), `both` — и в аккаунте («Убрать из аккаунта»). Не вошёл — `undefined`: строка прежняя.
+ */
+export type RoomShelf = 'device' | 'both';
 
 /**
  * Меню комнаты — одно и то же на ПКМ, на долгом касании и на «…» (образец — меню ChatGPT,
@@ -50,11 +63,13 @@ function RoomMenuItems({
   room,
   groups,
   actions,
+  shelf,
   onRename,
 }: {
   room: SavedRoom;
   groups: FavoriteGroup[];
   actions: RoomActions;
+  shelf?: RoomShelf;
   onRename: () => void;
 }) {
   const { t } = useTranslation();
@@ -99,6 +114,13 @@ function RoomMenuItems({
       <MenuItem icon={<Copy size={16} />} onClick={() => actions.copyCode(room)}>
         {t(($) => $.favorites.room.copy)}
       </MenuItem>
+      {/* Одной встречи служба в аккаунт не берёт (ей нужен пропуск участника, а у избранного его нет), только всю
+          полку устройства (`web/shelf/import`): пункт открывает тот же вопрос, что после первого входа, — с числом. */}
+      {shelf === 'device' && actions.addToAccount && (
+        <MenuItem icon={<CloudUpload size={16} />} onClick={() => actions.addToAccount?.(room)}>
+          {t(($) => $.account.home.shelf.add)}
+        </MenuItem>
+      )}
       {/* Да или нет — переключателем в меню (X4, R70): состояние видно по нему, значок постоянный.
           Щелчок меню не закрывает — видно, что переключилось; закрывают Esc или щелчок мимо. «?» у подписи
           (R173) — что автоподключение входит с включённым микрофоном. */}
@@ -114,6 +136,11 @@ function RoomMenuItems({
         {t(($) => $.favorites.room.autojoin)}
       </MenuSwitchItem>
       <MenuSeparator />
+      {shelf === 'both' && actions.removeFromAccount && (
+        <MenuItem icon={<CloudOff size={16} />} destructive onClick={() => actions.removeFromAccount?.(room)}>
+          {t(($) => $.account.home.shelf.remove)}
+        </MenuItem>
+      )}
       <MenuItem icon={<Trash2 size={16} />} shortcut="Del" destructive onClick={() => actions.remove(room)}>
         {t(($) => $.favorites.room.remove)}
       </MenuItem>
@@ -138,6 +165,8 @@ export function RoomRow({
   drag,
   dragging,
   insertion,
+  shelf,
+  people = 0,
 }: {
   room: SavedRoom;
   groups: FavoriteGroup[];
@@ -147,6 +176,10 @@ export function RoomRow({
   drag: DragHandlers;
   dragging: boolean;
   insertion: 'before' | 'after' | null;
+  /** Вошедший через Telegram: на какой полке встреча (задача 11); не вошёл — нет. */
+  shelf?: RoomShelf;
+  /** Сколько людей сидит — по ответу ядра службе (у встречи и в аккаунте); 0 — не идёт или неизвестно. */
+  people?: number;
 }) {
   const { t } = useTranslation();
   const [renaming, setRenaming] = useState(false);
@@ -206,12 +239,21 @@ export function RoomRow({
             {/* Закреплённая из группы стоит в «Закреплено» одна, без копии в группе (R86): своя
                 группа видна здесь, а открепление вернёт её туда. */}
             {group && <span className="home-room__group"> · {group.title}</span>}
+            {/* Тихий знак встречи только этого устройства — у вошедшего, рядом с кодом; словами — диктору и в `title`. */}
+            {shelf === 'device' && (
+              <span className="home-room__device" title={t(($) => $.account.home.shelf.deviceOnly)}>
+                <CloudOff size={12} aria-hidden="true" />
+                <span className="home-room__hidden">{t(($) => $.account.home.shelf.deviceOnly)}</span>
+              </span>
+            )}
           </span>
         </span>
-        {here && (
+        {here ? (
           <Badge variant="accent" className="home-room__here">
             {t(($) => $.favorites.room.here)}
           </Badge>
+        ) : (
+          people > 0 && <LiveCount people={people} />
         )}
       </button>
     );
@@ -262,6 +304,7 @@ export function RoomRow({
                   room={room}
                   groups={groups}
                   actions={actions}
+                  shelf={shelf}
                   onRename={() => setRenaming(true)}
                 />
               </MenuContent>
@@ -272,7 +315,13 @@ export function RoomRow({
       <ContextMenu.Portal>
         <ContextMenu.Positioner className="ui-menu__positioner">
           <ContextMenu.Popup className="ui-menu">
-            <RoomMenuItems room={room} groups={groups} actions={actions} onRename={() => setRenaming(true)} />
+            <RoomMenuItems
+              room={room}
+              groups={groups}
+              actions={actions}
+              shelf={shelf}
+              onRename={() => setRenaming(true)}
+            />
           </ContextMenu.Popup>
         </ContextMenu.Positioner>
       </ContextMenu.Portal>

@@ -14,17 +14,28 @@ export function removingEjects(roomId: string): boolean {
   return accountEntryOf(roomId) !== null;
 }
 
-/** Вопрос перед «Убрать из аккаунта» с последствием; безопасный ответ «Оставить» — под фокусом. */
+/**
+ * Вопрос перед «Убрать из аккаунта» с последствием; безопасный ответ «Оставить» — под фокусом.
+ *
+ * `ejects` — эта вкладка сидит во встрече, вошедшей из аккаунта (звезда в шапке): «вы сразу из неё выйдете» и «Убрать
+ * и выйти». Без него — пункт меню на главной (задача 11): эта вкладка ни в какой встрече не сидит, но сидеть в ней из
+ * аккаунта можно на другом устройстве или в соседней вкладке — текст говорит и об этом, а кнопка — просто «Убрать».
+ * `name` — название встречи в заголовке, как у «Убрать из избранного?».
+ */
 export function RemoveFromAccountDialog({
   open,
   onOpenChange,
   onConfirm,
   busy = false,
+  ejects = true,
+  name,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
   busy?: boolean;
+  ejects?: boolean;
+  name?: string;
 }) {
   const { t } = useTranslation();
   const keep = useRef<HTMLButtonElement>(null);
@@ -34,9 +45,14 @@ export function RemoveFromAccountDialog({
       onOpenChange={(next) => {
         if (!busy) onOpenChange(next);
       }}
-      title={t(($) => $.account.remove.title)}
-      description={t(($) => $.account.remove.body)}
+      title={
+        name === undefined
+          ? t(($) => $.account.remove.title)
+          : t(($) => $.account.remove.titleNamed, { name })
+      }
+      description={ejects ? t(($) => $.account.remove.body) : t(($) => $.account.remove.bodyAny)}
       size="sm"
+      className="account-dialog"
       initialFocus={keep}
       footer={
         <>
@@ -44,7 +60,7 @@ export function RemoveFromAccountDialog({
             {t(($) => $.account.remove.keep)}
           </Button>
           <Button variant="danger" loading={busy} onClick={onConfirm}>
-            {t(($) => $.account.remove.confirm)}
+            {ejects ? t(($) => $.account.remove.confirm) : t(($) => $.account.remove.confirmPlain)}
           </Button>
         </>
       }

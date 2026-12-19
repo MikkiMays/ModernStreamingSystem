@@ -1,9 +1,11 @@
 import { Send, X } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { onboarding } from '../../core/onboarding';
 import { hideLoginHint, loginHintHidden } from '../../core/telegram-account';
 import { paint } from '../brands';
 import { IconButton } from '../kit';
+import { useStore } from '../primitives';
 import { useTelegramAccount } from '../useTelegramAccount';
 import { TelegramButton, useSignIn } from './TelegramButton';
 import './account.css';
@@ -13,12 +15,16 @@ import './account.css';
  * бургером). Видна и при пустых «Недавних» — только когда вход открыт, человек не вошёл и на этом устройстве ещё не
  * входили; закрытие помнится (`cord:tg-hint:v1`), после первого входа не возвращается — та же отметка устройства,
  * «Выйти» её не снимает.
+ *
+ * Первый заход: подсказка ждёт конца знакомства (`HomeTour`, «Готово» или «Пропустить») — его пузырь «1 из 5» у
+ * «Новой встречи» ложился на её карточку (задача 11).
  */
 export function LoginHint() {
   const { t } = useTranslation();
   const account = useTelegramAccount();
   const signIn = useSignIn('home');
   const [hidden, setHidden] = useState(loginHintHidden);
+  const toured = useStore(onboarding).tour;
   const title = useId();
   const signedIn = account.status === 'in';
   useEffect(() => {
@@ -27,7 +33,7 @@ export function LoginHint() {
       setHidden(true);
     }
   }, [signedIn]);
-  if (hidden || account.status !== 'out' || !account.available) return null;
+  if (hidden || !toured || account.status !== 'out' || !account.available) return null;
   return (
     <section className="account-hint" aria-labelledby={title} style={paint('telegram')}>
       <span className="account-hint__plate" aria-hidden="true">

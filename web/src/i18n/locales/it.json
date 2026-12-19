@@ -1450,7 +1450,27 @@
       "title": "Togliere la riunione dal tuo account?",
       "body": "Sei entrato in questa riunione dal tuo account Telegram: se la togli, uscirai subito dalla riunione.",
       "keep": "Tieni",
-      "confirm": "Togli ed esci"
+      "confirm": "Togli ed esci",
+      "titleNamed": "Togliere «{{name}}» dal tuo account?",
+      "bodyAny": "La riunione sparirà dal tuo account su tutti i tuoi dispositivi. Se ci sei adesso e sei entrato dall’account, ne uscirai.",
+      "confirmPlain": "Togli"
+    },
+    "home": {
+      "live": {
+        "enter": "Partecipa a {{name}}",
+        "more": "Altri {{count}}",
+        "less": "Mostra meno"
+      },
+      "friends": "Amici in riunione",
+      "chats": {
+        "title": "Chat",
+        "empty": "Usa il pulsante «Open Cord» in una chat di Telegram"
+      },
+      "shelf": {
+        "deviceOnly": "Solo su questo dispositivo",
+        "add": "Aggiungi all’account…",
+        "remove": "Togli dall’account"
+      }
     }
   },
   "media": {
@@ -2798,6 +2818,7 @@
       "menu": "Menu",
       "settings": "Impostazioni",
       "privacy": "Senza account. Le riunioni non vengono registrate.",
+      "privacySignedIn": "Le riunioni non vengono registrate.",
       "about": "Informazioni",
       "help": "Aiuto"
     },

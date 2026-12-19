@@ -1450,7 +1450,27 @@
       "title": "Remover a reunião da sua conta?",
       "body": "Você entrou nesta reunião pela sua conta do Telegram — se removê-la, vai sair da reunião na hora.",
       "keep": "Manter",
-      "confirm": "Remover e sair"
+      "confirm": "Remover e sair",
+      "titleNamed": "Remover “{{name}}” da sua conta?",
+      "bodyAny": "A reunião vai sumir da sua conta em todos os seus dispositivos. Se você está nela agora e entrou pela conta, vai sair dela.",
+      "confirmPlain": "Remover"
+    },
+    "home": {
+      "live": {
+        "enter": "Entrar em {{name}}",
+        "more": "Mais {{count}}",
+        "less": "Ver menos"
+      },
+      "friends": "Amigos em reuniões",
+      "chats": {
+        "title": "Conversas",
+        "empty": "Use o botão “Open Cord” em uma conversa do Telegram"
+      },
+      "shelf": {
+        "deviceOnly": "Só neste dispositivo",
+        "add": "Adicionar à conta…",
+        "remove": "Remover da conta"
+      }
     }
   },
   "media": {
@@ -2798,6 +2818,7 @@
       "menu": "Menu",
       "settings": "Configurações",
       "privacy": "Sem conta. As reuniões não são gravadas.",
+      "privacySignedIn": "As reuniões não são gravadas.",
       "about": "Sobre",
       "help": "Ajuda"
     },

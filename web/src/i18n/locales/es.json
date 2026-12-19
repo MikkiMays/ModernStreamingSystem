@@ -1450,7 +1450,27 @@
       "title": "¿Quitar la reunión de tu cuenta?",
       "body": "Entraste en esta reunión desde tu cuenta de Telegram: si la quitas, saldrás de la reunión enseguida.",
       "keep": "Dejar",
-      "confirm": "Quitar y salir"
+      "confirm": "Quitar y salir",
+      "titleNamed": "¿Quitar «{{name}}» de tu cuenta?",
+      "bodyAny": "La reunión desaparecerá de tu cuenta en todos tus dispositivos. Si estás en ella ahora y entraste desde la cuenta, saldrás de ella.",
+      "confirmPlain": "Quitar"
+    },
+    "home": {
+      "live": {
+        "enter": "Unirse a {{name}}",
+        "more": "{{count}} más",
+        "less": "Ver menos"
+      },
+      "friends": "Amigos en reuniones",
+      "chats": {
+        "title": "Chats",
+        "empty": "Usa el botón «Open Cord» en un chat de Telegram"
+      },
+      "shelf": {
+        "deviceOnly": "Solo en este dispositivo",
+        "add": "Añadir a la cuenta…",
+        "remove": "Quitar de la cuenta"
+      }
     }
   },
   "media": {
@@ -2798,6 +2818,7 @@
       "menu": "Menú",
       "settings": "Ajustes",
       "privacy": "Sin cuenta. Las reuniones no se graban.",
+      "privacySignedIn": "Las reuniones no se graban.",
       "about": "Acerca de",
       "help": "Ayuda"
     },

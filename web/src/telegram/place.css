@@ -18,8 +18,8 @@
   margin-bottom: var(--space-2);
 }
 /*
-  Знак места (`PlaceSign`) — один на дверь и хаб. Дверь — 64, буква цветом кнопок Telegram; строка хаба — 48, буква на
-  паре `--avatar-N-*` по названию беседы, как лицо человека (`Avatar`). Размеры знака и значка — переменными: значок
+  Знак места (`PlaceSign`) — один на дверь, хаб и панель главной сайта. Дверь — 64, буква цветом кнопок Telegram; строка
+  хаба — 48, строка «Бесед» сайта — 28, буква на паре `--avatar-N-*` по названию беседы, как лицо человека (`Avatar`). Размеры знака и значка — переменными: значок
   24 с эмодзи 20 у двери, 20 с эмодзи 16 в строке — ступени шкалы (R28) вместо 22 из плана.
 */
 .tg-place__mark {
@@ -44,6 +44,12 @@
   --sign-badge: var(--icon-md);
   --sign-badge-inner: var(--icon-sm);
   font-size: var(--text-lg);
+}
+.tg-place__mark[data-size='28'] {
+  --sign: 28px;
+  --sign-badge: var(--icon-sm);
+  --sign-badge-inner: var(--icon-xs);
+  font-size: var(--text-sm);
 }
 .tg-place__mark[data-tone='0'] {
   background: var(--avatar-0-bg);

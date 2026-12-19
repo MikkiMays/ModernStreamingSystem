@@ -1,0 +1,98 @@
+/*
+  Люди во встрече (`Faces.tsx`) — общие для хаба Mini App и главной вошедшего на сайте. Свой файл и импорт из самого
+  компонента: `hub.css` подключает только вход Mini App, а части рисует и сайт. Только токены — в Mini App их задаёт
+  тема Telegram, на сайте тема Cord.
+*/
+
+/* Скрытый текст для читалки: имена в ряду лиц карточки. */
+.people-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/*
+  Встреча идёт: точка (`--success`, 8 px) дышит — прозрачность 1 → 0,45 за 2,4 с; это единственное своё движение и
+  хаба, и «Сейчас идут». При `prefers-reduced-motion` точка стоит. Число — цветом текста и табличными цифрами: зелёным
+  только точка и кольцо.
+*/
+.people-live-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-tight);
+}
+.people-live-dot {
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--success);
+  animation: people-live-breathe 2.4s ease-in-out infinite;
+}
+@keyframes people-live-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .people-live-dot {
+    animation: none;
+  }
+}
+
+/*
+  Лица сидящих — кольцо «идёт», как кольцо голоса на плитке участника. Кольцо — зазор цвета того, на чём лежит ряд
+  (`--face-gap`, по умолчанию `--surface-1`: карточка и группа хаба, карточка сайта), и зелёная линия
+  (`--hairline-strong` дважды, Ruling 4 шага 5); лица внахлёст на четверть, зазор отделяет одно от другого. Размер
+  лица — `--face`: 40 по умолчанию, 24 в строке (`--small`); места задают своё. Буква лица — от его размера.
+*/
+.people-faces {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  /* Место кольцу: тень за краем не режется соседями. */
+  padding: calc(2 * var(--hairline-strong));
+}
+.people-face {
+  --face: 40px;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--face);
+  height: var(--face);
+  border-radius: var(--radius-full);
+}
+.people-faces > .people-face {
+  box-shadow:
+    0 0 0 var(--hairline-strong) var(--face-gap, var(--surface-1)),
+    0 0 0 calc(2 * var(--hairline-strong)) var(--success);
+}
+.people-faces > .people-face + .people-face {
+  margin-inline-start: calc(var(--face) / -4);
+}
+.people-faces--small > .people-face {
+  --face: 24px;
+}
+.people-face > .avatar {
+  width: var(--face);
+  height: var(--face);
+  min-width: var(--face);
+  font-size: calc(var(--face) * 0.4);
+}
+.people-face--more {
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
