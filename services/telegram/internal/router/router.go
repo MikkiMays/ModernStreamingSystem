@@ -15,8 +15,9 @@
 //   - шаг 4б: `/start@<бот> <код привязки>` в беседе от человека (ссылка startgroup кода из Cord) — привязка встречи
 //     к месту беседы (Binder.Redeem, способ `startgroup`); любой исход — без сообщения в беседу, отказ — в журнал
 //     кодом. Команду с кодом видят участники беседы: код из любой `/start … <код>`, которая встречу не привязала
-//     (отказ, анонимный админ, лишние слова, сбой учёта, команда другому боту), сразу гаснет (Binder.Burn). В личке
-//     выбор беседы кнопкой request_chat (chat_shared) — в учёт выбора (Binder.Chosen), без ответа;
+//     (отказ, анонимный админ, лишние слова, сбой учёта, команда другому боту), сразу гаснет (Binder.Burn; учёт не
+//     ответил — один повтор позже, в фоне). В личке выбор беседы кнопкой request_chat (chat_shared) — в учёт выбора
+//     (Binder.Chosen), без ответа;
 //   - нажатие кнопки поддержки (`support:…`) — обработчику поддержки, прочие нажатия — ответ без текста;
 //   - всё остальное — молча.
 //
@@ -34,6 +35,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/api"
@@ -53,13 +55,26 @@ const callWait = 4 * time.Second
 // supportPrefix — начало callback_data кнопок обращений поддержки (`support:<id>:open|done`).
 const supportPrefix = "support:"
 
-// redeemWait — срок привязки по `/start@бот <код>` (Ruling 27): своя, без отмены по сроку обработчика опроса (10 с), —
-// членство мимо кэша, учёт, флаги ядра и дверь; привязка может занять обработчик до стольких.
+// redeemWait — срок привязки по `/start@бот <код>` (Ruling 27): свой, без отмены по сроку обработчика опроса (10 с), —
+// членство мимо кэша, учёт, флаги ядра и дверь. Обработчик такого сообщения в худшем случае идёт дольше 10 с опроса:
+// учёт беседы (places.Observe — под сроком обработчика), затем привязка — до redeemWait, затем гашение кода — до
+// burnWait; ни привязку, ни гашение срок обработчика не обрывает (обе идут в своём контексте), а опрос всё это время
+// ждёт — следующее обновление задерживается. Цена принята: команда с кодом — редкость, и предел попыток стоит до
+// Telegram.
 const redeemWait = 8 * time.Second
 
 // burnWait — срок гашения кода из команды в беседе: свой, без отмены по сроку обработчика и привязки (истёкший срок
 // привязки мог и быть причиной отказа), — одна запись в учёт.
 const burnWait = 2 * time.Second
+
+// burnRetryAfter — через сколько повторить гашение кода, которое сорвалось (учёт не ответил): один раз и в фоне —
+// обработчик не ждёт. Код из команды видят участники беседы, и без повтора он жил бы до своего срока (10 минут).
+// Повтор тоже сорвался — код погаснет сам по сроку.
+const burnRetryAfter = 15 * time.Second
+
+// burnRetryMax — столько отложенных гашений ждут повтора разом; сверх того повтор не откладывается (в журнал): память
+// службы не копит коды, пока учёт лежит.
+const burnRetryMax = 16
 
 // Binder — привязка встречи кодом и выбор беседы (api.API): Redeem — общий путь всех способов привязки (предел
 // попыток, промахи, членство мимо кэша — внутри), Burn — гашение кода по его хэшу (только этот код и только живой),
@@ -73,7 +88,8 @@ type Binder interface {
 // CallbackHandler — обработчик нажатий кнопок поддержки (`support:…`); отвечает на нажатие сам.
 type CallbackHandler func(ctx context.Context, q *botapi.CallbackQuery) error
 
-// Router — обработчик обновлений бота. Безопасен для одновременных вызовов: после New не меняется.
+// Router — обработчик обновлений бота. Безопасен для одновременных вызовов: после New (и Binds) не меняется, кроме
+// счётчика отложенных гашений (retries).
 type Router struct {
 	api     *botapi.Client
 	cfg     config.Config
@@ -86,6 +102,10 @@ type Router struct {
 	redeem time.Duration
 	// binder — привязка по `/start@бот <код>` и выбор беседы (Binds); nil — молча, как до шага 4б.
 	binder Binder
+	// burnRetry — через сколько повторяется сорвавшееся гашение кода (burnRetryAfter); тесты укорачивают его.
+	burnRetry time.Duration
+	// retries — сколько отложенных гашений ждут повтора сейчас (не больше burnRetryMax).
+	retries atomic.Int32
 }
 
 // New — роутер бота: вызовы Bot API через api, проверяющие и адрес Mini App — из cfg. support — обработчик кнопок
@@ -96,7 +116,8 @@ func New(api *botapi.Client, cfg config.Config, support CallbackHandler, ps *pla
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Router{api: api, cfg: cfg, support: support, places: ps, log: log, wait: callWait, redeem: redeemWait}
+	return &Router{api: api, cfg: cfg, support: support, places: ps, log: log, wait: callWait, redeem: redeemWait,
+		burnRetry: burnRetryAfter}
 }
 
 // Binds — привязывать встречи по `/start@бот <код>` в беседе и записывать выбор беседы из лички через b (api.API).
@@ -301,7 +322,7 @@ func (r *Router) startgroup(ctx context.Context, m *botapi.Message, code string)
 // код, по его хэшу, а не живой код его встречи — им мог стать уже другой). Команду видят участники беседы: иначе код
 // ещё до 10 минут мог бы привязать встречу создателя к чужой беседе. Срок — свой (burnWait), без отмены по сроку
 // обработчика и привязки. Ответа в беседу нет; в журнал — что код погашен или что учёт не ответил, без кода, хэша и
-// номеров.
+// номеров. Учёт не ответил — гашение повторяется один раз позже, в фоне (burnLater).
 func (r *Router) burn(ctx context.Context, m *botapi.Message, code string) {
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), burnWait)
 	defer cancel()
@@ -310,9 +331,36 @@ func (r *Router) burn(ctx context.Context, m *botapi.Message, code string) {
 	case err != nil:
 		r.log.Warn("код привязки из команды в беседе не погашен: учёт не ответил", "chat_type", m.Chat.Type,
 			"error", err.Error())
+		r.burnLater(m.Chat.Type, code)
 	case burned:
 		r.log.Info("код привязки из команды в беседе погашен: встречу он не привязал", "chat_type", m.Chat.Type)
 	}
+}
+
+// burnLater откладывает повтор гашения кода code, которое сорвалось: один раз, через burnRetry, в фоне и в своём сроке
+// (burnWait) — ни обработчик, ни опрос его не ждут. Отложенных разом — не больше burnRetryMax: сверх того повтора нет,
+// и код погаснет сам по сроку (10 минут). Код до повтора живёт только в памяти службы; в журнал — исход без кода.
+// Остановка службы до повтора его отменяет: код тогда тоже гаснет по сроку.
+func (r *Router) burnLater(chatType, code string) {
+	if r.retries.Add(1) > burnRetryMax {
+		r.retries.Add(-1)
+		r.log.Warn("код привязки из команды в беседе не погашен: повторов уже ждёт слишком много",
+			"chat_type", chatType)
+		return
+	}
+	time.AfterFunc(r.burnRetry, func() {
+		defer r.retries.Add(-1)
+		work, cancel := context.WithTimeout(context.Background(), burnWait)
+		defer cancel()
+		burned, err := r.binder.Burn(work, code)
+		switch {
+		case err != nil:
+			r.log.Warn("код привязки из команды в беседе не погашен и повтором: погаснет сам по сроку",
+				"chat_type", chatType, "error", err.Error())
+		case burned:
+			r.log.Info("код привязки из команды в беседе погашен: встречу он не привязал", "chat_type", chatType)
+		}
+	})
 }
 
 // chatShared — в личке выбор беседы кнопкой request_chat (chat_shared): в учёт выбора человека под номером запроса

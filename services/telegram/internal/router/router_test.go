@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1522,5 +1523,132 @@ func TestChatSharedRecordsChoice(t *testing.T) {
 	}
 	if chat, ok, err := st.Choice(ctx, other.ID, 6); err != nil || !ok || chat != 0 {
 		t.Fatalf("чужой запрос записан: %d, %v, %v", chat, ok, err)
+	}
+}
+
+// flakyBinder — привязка, у которой гашение кода срывается (учёт не ответил) первые fail раз, а дальше идёт настоящим
+// API; burns — сколько раз гашение спросили.
+type flakyBinder struct {
+	Binder
+	fail  atomic.Int32
+	burns atomic.Int32
+}
+
+func (f *flakyBinder) Burn(ctx context.Context, code string) (bool, error) {
+	f.burns.Add(1)
+	if f.fail.Add(-1) >= 0 {
+		return false, errors.New("гашение кода привязки: учёт не ответил")
+	}
+	return f.Binder.Burn(ctx, code)
+}
+
+// flaky — роутер с привязкой (withBinding), чьё гашение срывается первые fail раз; повтор гашения — через retry.
+func (h *harness) flaky(fail int32, retry time.Duration) (*store.Store, *flakyBinder) {
+	h.t.Helper()
+	st := h.withBinding()
+	binder := &flakyBinder{Binder: h.router.binder}
+	binder.fail.Store(fail)
+	h.router.Binds(binder)
+	h.router.burnRetry = retry
+	return st, binder
+}
+
+// settled ждёт, пока отложенные гашения роутера не кончатся (не дольше 20 с): после этого журнал можно читать.
+func (h *harness) settled() {
+	h.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for h.router.retries.Load() != 0 {
+		if time.Now().After(deadline) {
+			h.t.Fatal("отложенные гашения не кончились за 20 с")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStartgroupBurnRetriedOnce(t *testing.T) {
+	// Повторная проверка волны 4б-1 (Ruling 18): гашение кода из команды сорвалось (учёт не ответил) — код не остаётся
+	// живым на все 10 минут: гашение повторяется один раз позже, в фоне, и обработчик его не ждёт. Повтор тоже
+	// сорвался — третьего раза нет, код погаснет сам по сроку. В журнале — ни кода, ни хэша.
+	h := newHarness(t, testers())
+	st, binder := h.flaky(1, 50*time.Millisecond)
+	h.boundGroup(st)
+	h.mu.Lock()
+	h.answers["getChatMember"] = `{"status":"member","user":{"id":2002,"is_bot":false,"first_name":"X"}}`
+	h.mu.Unlock()
+	long := issueCode(t, st)
+	started := time.Now()
+	if err := h.handle(startgroup(long, other, started)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	// Обработчик вернулся, не дожидаясь повтора: первое гашение сорвалось, код ещё жив.
+	if got := binder.burns.Load(); got < 1 || !alive(t, st, long) && got == 1 {
+		t.Fatalf("после обработчика: гашений %d, код жив %v", got, alive(t, st, long))
+	}
+	h.settled()
+	if alive(t, st, long) || binder.burns.Load() != 2 || h.burned() != 1 {
+		t.Fatalf("после повтора: код жив %v, гашений спрошено %d, погашено %d; журнал %s", alive(t, st, long),
+			binder.burns.Load(), h.burned(), h.journal.String())
+	}
+	if !strings.Contains(h.journal.String(), "не погашен: учёт не ответил") {
+		t.Fatalf("сорвавшееся гашение не в журнале: %s", h.journal.String())
+	}
+
+	// Повтор тоже сорвался: больше гашение не повторяется.
+	again := issueCode(t, st)
+	binder.fail.Store(2)
+	binder.burns.Store(0)
+	if err := h.handle(startgroup(again, other, time.Now())); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	h.settled()
+	time.Sleep(200 * time.Millisecond)
+	h.settled()
+	if !alive(t, st, again) || binder.burns.Load() != 2 {
+		t.Fatalf("после сорвавшегося повтора: код жив %v, гашений спрошено %d — ждали ровно два", alive(t, st, again),
+			binder.burns.Load())
+	}
+	if !strings.Contains(h.journal.String(), "не погашен и повтором") {
+		t.Fatalf("сорвавшийся повтор не в журнале: %s", h.journal.String())
+	}
+	key := keys.Derive(internalSecret, keys.BindCode)
+	for _, code := range []string{long, again} {
+		canon, isLong, _ := bindcode.Parse(code)
+		for _, leak := range []string{code, hex.EncodeToString(bindcode.Hash(key, canon, isLong))} {
+			if strings.Contains(h.journal.String(), leak) {
+				t.Fatalf("в журнале код или его хэш: %s", h.journal.String())
+			}
+		}
+	}
+}
+
+func TestStartgroupBurnRetriesBounded(t *testing.T) {
+	// Учёт лежит, а команды с кодами идут: отложенных гашений разом — не больше burnRetryMax, сверх того повтор не
+	// откладывается — память службы коды не копит.
+	h := newHarness(t, testers())
+	st, binder := h.flaky(1000, 3*time.Second)
+	h.boundGroup(st)
+	// Анонимный админ: привязки нет, код только гасится — Telegram и предел попыток не при деле.
+	anonymous := func(code string) botapi.Update {
+		u := startgroup(code, other, time.Now())
+		u.Message.SenderChat = &botapi.Chat{ID: groupID, Type: "supergroup"}
+		return u
+	}
+	const commands = burnRetryMax + 5
+	for range commands {
+		long, _ := bindcode.New()
+		if err := h.handle(anonymous(long)); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+	}
+	if waiting := h.router.retries.Load(); waiting != burnRetryMax {
+		t.Fatalf("отложенных гашений %d, ждали %d", waiting, burnRetryMax)
+	}
+	h.settled()
+	if got := binder.burns.Load(); got != commands+burnRetryMax {
+		t.Fatalf("гашений спрошено %d, ждали %d: по одному на команду и по одному повтору на отложенное", got,
+			commands+burnRetryMax)
+	}
+	if got := strings.Count(h.journal.String(), "повторов уже ждёт слишком много"); got != commands-burnRetryMax {
+		t.Fatalf("отказов отложить %d, ждали %d", got, commands-burnRetryMax)
 	}
 }
