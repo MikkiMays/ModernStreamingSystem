@@ -234,7 +234,7 @@ describe('окно настроек (T26)', () => {
     expect(screen.queryByRole('radiogroup', { name: 'Экран: частота кадров' })).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        'Ниже этого качества Cord не передаёт. В браузере показ идёт в режиме «Чёткость» — до 15 fps. «Плавность» и выбор частоты — в приложении Cord для Windows',
+        'Cord не опускает показ ниже выбранного качества. В браузере показ идёт в режиме «Чёткость» — до 15 fps. «Плавность» и выбор частоты — в приложении Cord для Windows',
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Этот сервер допускает/)).not.toBeInTheDocument();
@@ -281,7 +281,7 @@ describe('окно настроек (T26)', () => {
         }),
       ).toHaveAttribute('aria-disabled', 'true');
       expect(readPreferences().screen).toMatchObject({ mode: 'smooth', fps: 30 });
-      expect(screen.getByText('Ниже этого качества Cord не передаёт')).toBeInTheDocument();
+      expect(screen.getByText('Cord не опускает показ ниже выбранного качества')).toBeInTheDocument();
     } finally {
       delete (window as { cordDesktop?: unknown }).cordDesktop;
     }

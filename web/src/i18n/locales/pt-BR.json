@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "Foto de perfil",
-        "hint": "Os participantes da reunião a veem",
+        "hint": "Os participantes da reunião veem seu nome e sua imagem",
         "keywords": "avatar foto imagem"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "Auto",
       "voiceGroup": "Voz e microfone",
-      "floorNote": "O Cord nunca envia abaixo desta qualidade",
+      "floorNote": "O Cord nunca envia abaixo da qualidade escolhida",
       "webScreen": "No navegador, a tela é compartilhada no modo “Nitidez”, até {{fps}} fps. O modo “Fluidez” e a escolha da taxa de quadros estão no app Cord para Windows"
     },
     "profile": {
@@ -2637,7 +2637,7 @@
     "passwordPlaceholder": "Peça a quem convidou você",
     "connecting": "Conectando…",
     "connect": "Conectar",
-    "connected": "Conectado!",
+    "connected": "Conectado",
     "notConnected": "Não conectado"
   },
   "avatar": {

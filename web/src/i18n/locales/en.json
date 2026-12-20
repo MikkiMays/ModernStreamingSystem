@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "Profile picture",
-        "hint": "Visible to meeting participants",
+        "hint": "Meeting participants see your name and picture",
         "keywords": "avatar photo picture"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "Auto",
       "voiceGroup": "Voice and microphone",
-      "floorNote": "Cord never sends below this quality",
+      "floorNote": "Cord never sends below the quality you choose",
       "webScreen": "In the browser, screen sharing runs in Sharp mode at up to {{fps}} fps. Smooth mode and frame rate choice are in the Cord app for Windows"
     },
     "profile": {
@@ -2607,7 +2607,7 @@
     "passwordPlaceholder": "Ask the person who invited you",
     "connecting": "Connecting…",
     "connect": "Connect",
-    "connected": "Connected!",
+    "connected": "Connected",
     "notConnected": "Not connected"
   },
   "avatar": {

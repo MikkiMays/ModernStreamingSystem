@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "头像",
-        "hint": "会议参与者可以看到",
+        "hint": "会议参与者会看到你的名字和头像",
         "keywords": "头像 照片 图片"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "自动",
       "voiceGroup": "语音和麦克风",
-      "floorNote": "Cord 不会以低于此画质发送",
+      "floorNote": "Cord 不会以低于所选画质发送",
       "webScreen": "在浏览器中，屏幕共享使用“清晰”模式，最高 {{fps}} fps。“流畅”模式和帧率选择请使用 Windows 版 Cord 应用"
     },
     "profile": {
@@ -2577,7 +2577,7 @@
     "passwordPlaceholder": "向邀请你的人索取",
     "connecting": "正在连接…",
     "connect": "连接",
-    "connected": "已连接！",
+    "connected": "已连接",
     "notConnected": "未连接"
   },
   "avatar": {
