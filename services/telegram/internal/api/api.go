@@ -308,10 +308,11 @@ type API struct {
 	shelfEdits, shelfImports *limiter
 	shelves                  shelfMemory
 	// Вход в приложениях по коду (шаг 6.1, device.go): ключ HMAC кодов (keys.DeviceCode); выдачи и опросы (адрес),
-	// темп опроса (код).
-	deviceKey                             []byte
-	deviceStarts, devicePolls, devicePace *limiter
-	shelfSilent                           atomic.Bool
+	// темп опроса (код); спросы, решения и промахи (человек), промахи коротких кодов (вся служба).
+	deviceKey                                    []byte
+	deviceStarts, devicePolls, devicePace        *limiter
+	deviceTries, deviceMisses, deviceShortMisses *limiter
+	shelfSilent                                  atomic.Bool
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
 	// creating — создание встречи места, привязка к нему кодом и отвязка идут по одному на место. Флаги встречи в ядре
@@ -397,6 +398,10 @@ func New(o Options) *API {
 		deviceStarts: newLimiter(deviceStartsPerIP, 10*time.Minute),
 		devicePolls:  newLimiter(devicePollsPerIP, 10*time.Minute),
 		devicePace:   newLimiter(devicePaceCount, devicePaceWindow),
+		deviceTries:  newLimiter(deviceTriesPerPerson, 10*time.Minute),
+		deviceMisses: newLimiter(deviceMissesPerPerson, 10*time.Minute),
+
+		deviceShortMisses: newLimiter(deviceShortMissesPerService, 10*time.Minute),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -464,6 +469,10 @@ func New(o Options) *API {
 	a.mux.HandleFunc("POST "+Prefix+"web/device", a.deviceStart)
 	a.mux.HandleFunc("POST "+Prefix+"web/device/poll", a.devicePoll)
 	a.mux.HandleFunc("POST "+Prefix+"web/device/cancel", a.deviceCancel)
+	a.mux.HandleFunc("POST "+Prefix+"web/device/look", a.withWebSession("web-device-look", a.webDeviceLook))
+	a.mux.HandleFunc("POST "+Prefix+"web/device/confirm", a.withWebSession("web-device-confirm", a.webDeviceConfirm))
+	a.mux.HandleFunc("POST "+Prefix+"app/device/look", a.withInitData("device-look", a.appDeviceLook))
+	a.mux.HandleFunc("POST "+Prefix+"app/device/confirm", a.withInitData("device-confirm", a.appDeviceConfirm))
 	return a
 }
 

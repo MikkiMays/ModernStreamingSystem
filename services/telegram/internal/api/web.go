@@ -231,7 +231,8 @@ func (a *API) webLoginStart(w http.ResponseWriter, r *http.Request) {
 	}
 	returnTo := store.WebReturnHome
 	if body.Return != nil {
-		if returnTo = *body.Return; returnTo != store.WebReturnHome && returnTo != store.WebReturnSettings {
+		if returnTo = *body.Return; returnTo != store.WebReturnHome && returnTo != store.WebReturnSettings &&
+			returnTo != store.WebReturnDevice {
 			a.refused(w, action, refuseInvalid, "куда вернуть — не из списка")
 			return
 		}
@@ -271,7 +272,12 @@ func (a *API) webCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, returnTo := a.finishLogin(w, r)
-	target := a.webOrigin + "/?tg=" + result
+	path := "/"
+	if returnTo == store.WebReturnDevice {
+		// Вход начат со страницы подтверждения входа приложения (шаг 6.1): туда же — с любым итогом.
+		path = "/device"
+	}
+	target := a.webOrigin + path + "?tg=" + result
 	if result == loginOK && returnTo == store.WebReturnSettings {
 		target += "&open=accounts"
 	}
@@ -311,10 +317,12 @@ func (a *API) webCallback(w http.ResponseWriter, r *http.Request) {
 func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, returnTo string) {
 	const action = "web-callback"
 	ctx, now := r.Context(), a.now()
+	// taken — куда вернуть по забранной попытке: отказ после неё ведёт туда же, где вход начинали (`/device`).
+	taken := ""
 	fail := func(level slog.Level, result, reason string, more ...any) (string, string) {
 		a.log.Log(ctx, level, "Сайт: вход не состоялся",
 			append([]any{"action", action, "result", result, "reason", reason}, more...)...)
-		return result, ""
+		return result, taken
 	}
 	// cheap — отказ, до учёта не дошедший: такие запросы шлёт кто угодно и сколько угодно.
 	cheap := func(result, reason string) (string, string) {
@@ -358,6 +366,7 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 	}
 	// Попытка забрана: её cookie больше ничего не значит.
 	dropLoginCookie(w)
+	taken = login.ReturnTo
 	// Учёт уже сверил оба хэша условием запроса; вторая сверка — за постоянное время и на случай ошибки в запросе.
 	if subtle.ConstantTimeCompare(login.StateHash, stateHash) != 1 ||
 		subtle.ConstantTimeCompare(login.BindingHash, bindingHash) != 1 {

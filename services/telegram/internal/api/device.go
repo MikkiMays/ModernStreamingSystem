@@ -22,6 +22,7 @@ package api
 // cookie, ни номера человека.
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -31,6 +32,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/devicecode"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
 )
 
 // Пределы входа по коду. Адрес — от шлюза (у IPv6 — его сеть /64).
@@ -43,6 +45,17 @@ const (
 	deviceStartsPerIP = 20  // выданных кодов на адрес за 10 минут
 	devicePollsPerIP  = 600 // опросов и отмен на адрес за 10 минут
 	devicePaceCount   = 3   // опросов одного кода за devicePaceWindow, сверх — slow_down
+)
+
+// Пределы подтверждения — на человека (номер Telegram из сессии сайта или initData), как у кода привязки: спросы и
+// решения — 30 за 10 минут (страница спрашивает один раз и решает один раз), промахи — 10 за 10 минут, промахи
+// короткого кода всей службой — 300 за 10 минут (перебор с многих аккаунтов: 30⁸ кодов, живых — единицы; за пределом
+// короткие коды получают 429, ссылочные — 128 бит, их перебор бессмыслен — идут). Промах тратит только код, которого
+// нет (или он истёк); «не код» промахом не считается: подобрать им нечего.
+const (
+	deviceTriesPerPerson        = 30  // спросов и решений кода на человека за 10 минут
+	deviceMissesPerPerson       = 10  // промахов кода на человека за 10 минут
+	deviceShortMissesPerService = 300 // промахов короткого кода на всю службу за 10 минут
 )
 
 // devicePaceWindow — окно темпа опроса одного кода.
@@ -294,4 +307,165 @@ func (a *API) deviceCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deviceInfoAnswer — ответ спроса кода: какое приложение, система словом, когда выдан код и сколько ему осталось (в
+// секундах) — то, что человек видит перед «Подтвердить».
+type deviceInfoAnswer struct {
+	Client    string `json:"client"`
+	Platform  string `json:"platform"`
+	CreatedAt string `json:"createdAt"`
+	ExpiresIn int    `json:"expiresIn"`
+}
+
+// deviceAsk — тело спроса и решения: код (короткий или ссылочный) и у решения — одобрил ли человек.
+type deviceAsk struct {
+	Code    string `json:"code"`
+	Approve *bool  `json:"approve"`
+}
+
+// deviceFind — живой ждущий код из тела запроса человека userID: спрос (decide false) и решение (decide true). false —
+// отказ уже отправлен.
+//
+// Порядок: предел спросов и решений человека (`429`) → тело (у решения — с `approve`; `400 INVALID_REQUEST`) → код
+// (`devicecode.Parse`; не код — `404 TG_CODE_INVALID`, промахом не считается) → пределы промахов — человека и, у
+// короткого кода, всей службы — без траты (`429`) → учёт: кода нет или истёк — промах (тратит оба предела) и `404
+// TG_CODE_INVALID`; решён — `410 TG_CODE_EXPIRED`.
+func (a *API) deviceFind(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64,
+	decide bool) (deviceAsk, store.DeviceLogin, []byte, bool, bool) {
+	person := personKey(userID)
+	var ask deviceAsk
+	if !a.within(w, a.deviceTries, person, action, "") {
+		return ask, store.DeviceLogin{}, nil, false, false
+	}
+	if !decodeBody(r, &ask) || (decide && ask.Approve == nil) {
+		a.refused(w, action, refuseInvalid, "тело не разобрано")
+		return ask, store.DeviceLogin{}, nil, false, false
+	}
+	canon, link, ok := devicecode.Parse(ask.Code)
+	if !ok {
+		a.refused(w, action, refuseCodeInvalid, "не код")
+		return ask, store.DeviceLogin{}, nil, false, false
+	}
+	if !a.fits(w, a.deviceMisses, person, action, "") ||
+		(!link && !a.fits(w, a.deviceShortMisses, "all", action, "")) {
+		return ask, store.DeviceLogin{}, nil, false, false
+	}
+	hash := devicecode.Hash(a.deviceKey, canon, link)
+	login, found, err := b.Store.DeviceByCode(r.Context(), hash, link, a.now())
+	switch {
+	case err != nil:
+		a.failed(w, action, "", err)
+	case !found:
+		now := a.now()
+		a.deviceMisses.take(person, now)
+		if !link {
+			a.deviceShortMisses.take("all", now)
+		}
+		a.refused(w, action, refuseCodeInvalid, "кода нет или он истёк")
+	case login.State != store.DevicePending:
+		a.refused(w, action, refuseCodeExpired, "код уже решён")
+	default:
+		return ask, login, hash, link, true
+	}
+	return ask, store.DeviceLogin{}, nil, false, false
+}
+
+// deviceLook — спрос кода человеком userID: описание устройства для экрана подтверждения (deviceInfoAnswer).
+func (a *API) deviceLook(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64) {
+	_, login, _, _, ok := a.deviceFind(w, r, b, action, userID, false)
+	if !ok {
+		return
+	}
+	left := int(login.ExpiresAt.Sub(a.now()).Seconds())
+	writeJSON(w, http.StatusOK, deviceInfoAnswer{Client: login.Client, Platform: login.Platform,
+		CreatedAt: login.CreatedAt.UTC().Format(time.RFC3339), ExpiresIn: max(0, left)})
+}
+
+// deviceDecide — решение человека userID по коду: «Подтвердить» (вход по доказательству by: в proof_at ложится его
+// момент) или «Отклонить». Ответ — `204`. Перед одобрением — enroll (Mini App заводит человека по initData: сессии
+// сайта у него может не быть, а одобрение ссылается на строку человека); nil — не нужно. Человек удалил данные, пока
+// шёл запрос, — отказ его доказательства (by.refused); код решили тем временем — `410 TG_CODE_EXPIRED`.
+func (a *API) deviceDecide(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64, by proof,
+	enroll func(ctx context.Context) error) {
+	ask, login, hash, link, ok := a.deviceFind(w, r, b, action, userID, true)
+	if !ok {
+		return
+	}
+	ctx, approve := r.Context(), *ask.Approve
+	var err error
+	if approve && enroll != nil {
+		err = enroll(ctx)
+	}
+	if err == nil {
+		if approve {
+			err = b.Store.ApproveDeviceLogin(ctx, hash, link, userID, by.issue, a.now())
+		} else {
+			err = b.Store.DenyDeviceLogin(ctx, hash, link, a.now())
+		}
+	}
+	switch {
+	case errors.Is(err, store.ErrDeviceGone):
+		a.refused(w, action, refuseCodeExpired, "код решили, пока шёл запрос")
+		return
+	case err != nil:
+		a.unwritten(w, action, "", by, err)
+		return
+	}
+	result := store.DeviceApproved
+	if !approve {
+		result = store.DeviceDenied
+	}
+	a.log.Info(journal(action)+": вход по коду", "action", action, "result", result, "client", login.Client)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// webDeviceLook — `POST web/device/look {"code"}` со страницы `/device` сайта под сессией сайта (withWebSession:
+// ступень, источник, сессия).
+func (a *API) webDeviceLook(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
+	a.deviceLook(w, r, b, "web-device-look", s.UserID)
+}
+
+// webDeviceConfirm — `POST web/device/confirm {"code", "approve"}` со страницы `/device` сайта; доказательство —
+// сессия сайта (момент её открытия), отозванному — `TG_WEB_SESSION`.
+func (a *API) webDeviceConfirm(w http.ResponseWriter, r *http.Request, b *Backend, s webapp.Session) {
+	a.deviceDecide(w, r, b, "web-device-confirm", s.UserID, a.byWebSession(s), nil)
+}
+
+// deviceDoor — дверь Mini App открыта человеку userID: вход по коду не выключен, а на ступени `testers` он
+// проверяющий (как у сессий сайта: войти через приложение — тот же вход). Иначе — `503 TG_OFF`.
+func (a *API) deviceDoor(w http.ResponseWriter, r *http.Request, action string, userID int64) bool {
+	switch {
+	case !a.deviceOpen():
+		a.stageRefused(w, r, action, "вход на сайте выключен")
+	case a.webStage == config.WebLoginTesters && (a.tester == nil || !a.tester(userID)):
+		a.stageRefused(w, r, action, "вход на сайте — только проверяющим")
+	default:
+		return true
+	}
+	return false
+}
+
+// appDeviceLook — `POST app/device/look {"code"}` из Mini App, открытого ссылкой входа (`startapp=d…`), с initData
+// (withInitData: подпись бота, свежесть, отзыв).
+func (a *API) appDeviceLook(w http.ResponseWriter, r *http.Request, b *Backend, data webapp.InitData) {
+	const action = "device-look"
+	if a.deviceDoor(w, r, action, data.User.ID) {
+		a.deviceLook(w, r, b, action, data.User.ID)
+	}
+}
+
+// appDeviceConfirm — `POST app/device/confirm {"code", "approve"}` из Mini App: доказательство — initData (auth_date).
+// Одобряющий, которого нет в учёте (впервые в Cord), заводится с личностью по initData — как дверью беседы.
+func (a *API) appDeviceConfirm(w http.ResponseWriter, r *http.Request, b *Backend, data webapp.InitData) {
+	const action = "device-confirm"
+	if !a.deviceDoor(w, r, action, data.User.ID) {
+		return
+	}
+	user, by := data.User, a.byInitData(data)
+	a.deviceDecide(w, r, b, action, user.ID, by, func(ctx context.Context) error {
+		_, err := b.Store.EnsureIdentity(ctx, store.Person{UserID: user.ID, FirstName: user.FirstName,
+			LastName: user.LastName, Username: user.Username, LanguageCode: user.LanguageCode}, by.issue)
+		return err
+	})
 }

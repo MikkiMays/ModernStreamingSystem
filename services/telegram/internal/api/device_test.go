@@ -418,3 +418,251 @@ func TestDeviceNothingSecretInLog(t *testing.T) {
 		t.Fatalf("в журнале нет действий входа по коду:\n%s", journal)
 	}
 }
+
+// ask — спрос или решение кода со страницы `/device` сайта (браузер с сессией сайта).
+func (b *browser) ask(route, body string) reply {
+	b.s.t.Helper()
+	return b.own(http.MethodPost, "web/device/"+route, body)
+}
+
+// codeBody — тело спроса и решения: код и (у решения) одобрил ли.
+func codeBody(code string, approve ...bool) string {
+	if len(approve) == 0 {
+		return `{"code":"` + code + `"}`
+	}
+	if approve[0] {
+		return `{"code":"` + code + `","approve":true}`
+	}
+	return `{"code":"` + code + `","approve":false}`
+}
+
+func TestDeviceLookAndApproveOnSite(t *testing.T) {
+	s := newSite(t, config.WebLoginOn)
+	desktop := s.app(store.DeviceAndroid, androidAgent)
+	code := desktop.start()
+	site := s.browser()
+	site.enter(nina)
+	for _, typed := range []string{code.code, strings.ToLower(strings.ReplaceAll(code.code, "-", " ")), code.linkCode} {
+		r := site.ask("look", codeBody(typed))
+		if r.status != http.StatusOK || r.body["client"] != store.DeviceAndroid || r.body["platform"] != "Android 14" ||
+			r.header.Get("Cache-Control") != "no-store" || len(r.body) != 4 {
+			t.Fatalf("спрос %q: %d %s", typed, r.status, r.raw)
+		}
+		created, _ := r.body["createdAt"].(string)
+		if at, err := time.Parse(time.RFC3339, created); err != nil || !at.Equal(s.clock().Truncate(time.Second)) &&
+			at.Sub(s.clock()).Abs() > time.Second {
+			t.Fatalf("время выдачи %q", created)
+		}
+		if left, _ := r.body["expiresIn"].(float64); left < 590 || left > 600 {
+			t.Fatalf("осталось %v с", r.body["expiresIn"])
+		}
+	}
+	if r := site.ask("confirm", codeBody(code.linkCode, true)); r.status != http.StatusNoContent {
+		t.Fatalf("подтверждение: %d %s", r.status, r.raw)
+	}
+	if status, _, _ := desktop.poll(code.device); status != "ok" {
+		t.Fatalf("опрос после подтверждения на сайте: %q", status)
+	}
+	if me := desktop.me(); me.body["name"] != "Нина Ильина" {
+		t.Fatalf("приложение вошло не Ниной: %s", me.raw)
+	}
+}
+
+func TestDeviceDenyOnSite(t *testing.T) {
+	s := newSite(t, config.WebLoginOn)
+	desktop := s.app(store.DeviceDesktop, windowsAgent)
+	code := desktop.start()
+	site := s.browser()
+	site.enter(nina)
+	if r := site.ask("confirm", codeBody(code.code, false)); r.status != http.StatusNoContent {
+		t.Fatalf("отказ: %d %s", r.status, r.raw)
+	}
+	if status, _, r := desktop.poll(code.device); status != "denied" || r.cookie(sessionCookieName) != nil {
+		t.Fatalf("опрос после отказа: %q %s", status, r.raw)
+	}
+}
+
+func TestDeviceConfirmTwice(t *testing.T) {
+	// Review Focus 3: решённый код второй раз не решается — ни тем же человеком, ни другим, ни отказом.
+	s := newSite(t, config.WebLoginOn)
+	desktop := s.app(store.DeviceDesktop, windowsAgent)
+	code := desktop.start()
+	site := s.browser()
+	site.enter(nina)
+	if r := site.ask("confirm", codeBody(code.code, true)); r.status != http.StatusNoContent {
+		t.Fatalf("подтверждение: %d %s", r.status, r.raw)
+	}
+	for _, body := range []string{codeBody(code.code, true), codeBody(code.linkCode, false)} {
+		if r := site.ask("confirm", body); r.status != http.StatusGone || r.code() != refuseCodeExpired.Code {
+			t.Fatalf("второе решение %s: %d %s", body, r.status, r.raw)
+		}
+	}
+	if r := site.ask("look", codeBody(code.code)); r.status != http.StatusGone || r.code() != refuseCodeExpired.Code {
+		t.Fatalf("спрос решённого: %d %s", r.status, r.raw)
+	}
+}
+
+func TestDeviceLookNeedsSession(t *testing.T) {
+	s := newSite(t, config.WebLoginOn)
+	code := s.app(store.DeviceDesktop, windowsAgent).start()
+	stranger := s.browser()
+	for _, route := range []string{"look", "confirm"} {
+		if r := stranger.ask(route, codeBody(code.code, true)); r.status != http.StatusUnauthorized ||
+			r.code() != refuseWebSession.Code {
+			t.Fatalf("%s без сессии: %d %s", route, r.status, r.raw)
+		}
+	}
+	site := s.browser()
+	site.enter(nina)
+	if r := site.send(http.MethodPost, Prefix+"web/device/confirm", codeBody(code.code, true)); r.status !=
+		http.StatusForbidden || r.code() != refuseWebOrigin.Code {
+		t.Fatalf("подтверждение не со страницы Cord: %d %s", r.status, r.raw)
+	}
+	if r := site.ask("confirm", codeBody(code.code)); r.status != http.StatusBadRequest {
+		t.Fatalf("решение без approve: %d %s", r.status, r.raw)
+	}
+	if status, _, _ := s.app(store.DeviceDesktop, windowsAgent).poll(code.device); status != "pending" {
+		t.Fatalf("после отказов код не ждёт: %q", status)
+	}
+}
+
+func TestDeviceMisses(t *testing.T) {
+	// Перебор короткого кода: промахи человека — 10 за 10 минут, дальше 429 и без учёта. «Не код» промахом не
+	// считается: подобрать им нечего.
+	s := newSite(t, config.WebLoginOn)
+	code := s.app(store.DeviceDesktop, windowsAgent).start()
+	site := s.browser()
+	site.enter(nina)
+	for range 3 {
+		if r := site.ask("look", codeBody("не код")); r.status != http.StatusNotFound ||
+			r.code() != refuseCodeInvalid.Code {
+			t.Fatalf("не код: %d %s", r.status, r.raw)
+		}
+	}
+	wrongLink, wrongShort := devicecode.New()
+	for i := range deviceMissesPerPerson {
+		typed := wrongShort
+		if i%2 == 0 {
+			typed = wrongLink
+		}
+		if r := site.ask("look", codeBody(typed)); r.status != http.StatusNotFound ||
+			r.code() != refuseCodeInvalid.Code {
+			t.Fatalf("промах %d: %d %s", i+1, r.status, r.raw)
+		}
+	}
+	if r := site.ask("look", codeBody(code.code)); r.status != http.StatusTooManyRequests ||
+		r.code() != refuseRateLimit.Code || r.header.Get("Retry-After") == "" {
+		t.Fatalf("сверх промахов: %d %s", r.status, r.raw)
+	}
+	// Промахи — у человека: другой человек код находит.
+	other := s.browser()
+	other.ip = "198.51.100.9"
+	other.enter(map[string]any{"id": memberID, "given_name": "Борис"})
+	if r := other.ask("look", codeBody(code.code)); r.status != http.StatusOK {
+		t.Fatalf("другой человек: %d %s", r.status, r.raw)
+	}
+	// Через 10 минут промахи прощены, но код уже истёк — снова «не подошёл».
+	s.later(10 * time.Minute)
+	if r := site.ask("look", codeBody(code.code)); r.status != http.StatusNotFound {
+		t.Fatalf("через 10 минут: %d %s", r.status, r.raw)
+	}
+}
+
+func TestDeviceTries(t *testing.T) {
+	// Спросы и решения человека — 30 за 10 минут, удачные тоже: страница не крутит спрос без конца.
+	s := newSite(t, config.WebLoginOn)
+	code := s.app(store.DeviceDesktop, windowsAgent).start()
+	site := s.browser()
+	site.enter(nina)
+	for i := range deviceTriesPerPerson {
+		if r := site.ask("look", codeBody(code.code)); r.status != http.StatusOK {
+			t.Fatalf("спрос %d: %d %s", i+1, r.status, r.raw)
+		}
+	}
+	if r := site.ask("confirm", codeBody(code.code, true)); r.status != http.StatusTooManyRequests {
+		t.Fatalf("сверх попыток: %d %s", r.status, r.raw)
+	}
+}
+
+// miniApp — человек user в Mini App, открытом ссылкой входа по коду минуту назад: `Authorization: tma …`.
+func (s *site) miniApp(route string, user map[string]any, body string) answer {
+	s.t.Helper()
+	return s.request("app/device/"+route, opened(user, ""), body, true)
+}
+
+func TestDeviceMiniAppApprove(t *testing.T) {
+	// Подтверждает человек, которого в учёте ещё нет: Mini App заводит его по initData, приложение входит им.
+	s := newSite(t, config.WebLoginOn)
+	desktop := s.app(store.DeviceDesktop, windowsAgent)
+	code := desktop.start()
+	vera := map[string]any{"id": int64(8000000099), "first_name": "Вера", "last_name": "Котова", "language_code": "ru"}
+	look := s.miniApp("look", vera, codeBody(code.linkCode))
+	if look.status != http.StatusOK || look.body["client"] != store.DeviceDesktop || look.body["platform"] != "Windows" {
+		t.Fatalf("спрос в Mini App: %d %s", look.status, look.raw)
+	}
+	if a := s.miniApp("confirm", vera, codeBody(code.linkCode, true)); a.status != http.StatusNoContent {
+		t.Fatalf("подтверждение в Mini App: %d %s", a.status, a.raw)
+	}
+	if status, _, _ := desktop.poll(code.device); status != "ok" {
+		t.Fatalf("опрос после Mini App: %q", status)
+	}
+	if me := desktop.me(); me.body["name"] != "Вера Котова" {
+		t.Fatalf("приложение вошло не Верой: %s", me.raw)
+	}
+	// Без initData — 401 TG_INIT_DATA.
+	if a := s.request("app/device/look", "", codeBody(code.linkCode), true); a.status != http.StatusUnauthorized ||
+		a.code() != refuseInitData.Code {
+		t.Fatalf("без initData: %d %s", a.status, a.raw)
+	}
+}
+
+func TestDeviceMiniAppDeny(t *testing.T) {
+	s := newSite(t, config.WebLoginOn)
+	desktop := s.app(store.DeviceDesktop, windowsAgent)
+	code := desktop.start()
+	if a := s.miniApp("confirm", borisUser, codeBody(code.code, false)); a.status != http.StatusNoContent {
+		t.Fatalf("отказ в Mini App: %d %s", a.status, a.raw)
+	}
+	if status, _, _ := desktop.poll(code.device); status != "denied" {
+		t.Fatalf("опрос после отказа в Mini App: %q", status)
+	}
+}
+
+func TestDeviceMiniAppStages(t *testing.T) {
+	s := newSite(t, config.WebLoginTesters)
+	desktop := s.app(store.DeviceDesktop, windowsAgent)
+	code := desktop.start()
+	if a := s.miniApp("confirm", borisUser, codeBody(code.code, true)); a.status != http.StatusServiceUnavailable ||
+		a.code() != refuseOff.Code {
+		t.Fatalf("непроверяющий на ступени testers: %d %s", a.status, a.raw)
+	}
+	s.tester(memberID)
+	if a := s.miniApp("confirm", borisUser, codeBody(code.code, true)); a.status != http.StatusNoContent {
+		t.Fatalf("проверяющий на ступени testers: %d %s", a.status, a.raw)
+	}
+	s.stage(config.WebLoginOff)
+	if a := s.miniApp("look", borisUser, codeBody(code.code)); a.status != http.StatusServiceUnavailable {
+		t.Fatalf("ступень off: %d %s", a.status, a.raw)
+	}
+}
+
+func TestLoginReturnsToDevice(t *testing.T) {
+	// Review Focus 5: вход начат со страницы `/device` — возврат ведёт туда же, и при удаче, и при отказе после
+	// забранной попытки.
+	s := newSite(t, config.WebLoginOn)
+	site := s.browser()
+	callback, _ := s.tg.approve(site.start(store.WebReturnDevice), nina)
+	r := site.get(callback)
+	if r.status != http.StatusSeeOther || r.header.Get("Location") != siteOrigin+"/device?tg=ok" {
+		t.Fatalf("возврат после входа с /device: %d %q", r.status, r.header.Get("Location"))
+	}
+	if site.sessionValue() == "" {
+		t.Fatal("сессии нет")
+	}
+	auth := s.browser()
+	start := auth.start(store.WebReturnDevice)
+	r = auth.get(Prefix + "web/callback?state=" + start.Query().Get("state") + "&error=access_denied")
+	if r.status != http.StatusSeeOther || r.header.Get("Location") != siteOrigin+"/device?tg=cancelled" {
+		t.Fatalf("отказ у Telegram со входа с /device: %d %q", r.status, r.header.Get("Location"))
+	}
+}

@@ -1220,7 +1220,7 @@ func TestMiniAppBindOffFollowsConfig(t *testing.T) {
 		app := miniApp(cfg)
 		app.Attach(&httpapi.Backend{Doors: namedDoors{"cord_online_bot"}})
 		code, body := get(t, app, "/api/v1/telegram/catalog")
-		want := fmt.Sprintf(`{"username":"cord_online_bot","ready":%v,"login":false}`, !off)
+		want := fmt.Sprintf(`{"username":"cord_online_bot","ready":%v,"login":false,"device":false}`, !off)
 		if code != http.StatusOK || strings.TrimSpace(body) != want {
 			t.Errorf("TELEGRAM_BIND_OFF=%v: каталог %d %s, ждали %s", off, code, body, want)
 		}
