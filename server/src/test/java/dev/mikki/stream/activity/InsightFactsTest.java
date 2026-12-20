@@ -275,4 +275,112 @@ class InsightFactsTest {
     assertThat(sent.get(1).has("loss")).isFalse();
     assertThat(sent.get(1).has("relay")).isFalse();
   }
+
+  /**
+   * Итог звонка — фактом {@code call} (М1, расследование замираний 20.12.2026): строка на вход в
+   * аналитике вместо суммы на встречу. Путь, кодеки, оборот, потери долей, джиттер, замирания, род
+   * клиента и сессия аналитики — по ней служба находит платформу; разрезы — плоскими полями. Чего
+   * клиент не прислал, того в факте нет.
+   */
+  @Test
+  void theCallFactCarriesTheWholeSummaryOfOneEntry() {
+    var facts = facts();
+    var detail = new ClientQuality.Detail(5, 1, null, 2, 3, null, 1, 4, 9, null, 2, 1);
+    facts.call(
+        "room-1",
+        "profile-hash",
+        "telegram",
+        new ClientQuality.Report(
+            1800,
+            310,
+            0.4,
+            28,
+            900,
+            6,
+            7,
+            3,
+            "direct-tcp",
+            "h264",
+            "h265",
+            "pX9aQ2mK7vB4nL1cD8eF0g",
+            detail));
+    facts.call(
+        "room-1",
+        null,
+        "web",
+        new ClientQuality.Report(60, null, null, null, null, 0, 0, 0, "unknown", null));
+    facts.flush();
+    var sent = factsOf(posted.getFirst());
+    var full = sent.get(0);
+    assertThat(full.path("type").asText()).isEqualTo("call");
+    assertThat(full.path("room").asText()).isEqualTo("room-1");
+    assertThat(full.path("profile").asText()).isEqualTo(facts.pseudonym("profile-hash"));
+    assertThat(full.path("client").asText()).isEqualTo("telegram");
+    assertThat(full.path("sid").asText()).isEqualTo("pX9aQ2mK7vB4nL1cD8eF0g");
+    assertThat(full.path("seconds").asInt()).isEqualTo(1800);
+    assertThat(full.path("path").asText()).isEqualTo("direct-tcp");
+    assertThat(full.path("codec").asText()).isEqualTo("h264");
+    assertThat(full.path("publish_codec").asText()).isEqualTo("h265");
+    assertThat(full.path("rtt").asInt()).isEqualTo(310);
+    // Потери — долей, как в факте quality, а не процентами итога.
+    assertThat(full.path("loss").asDouble()).isEqualTo(0.004);
+    assertThat(full.path("jitter").asInt()).isEqualTo(28);
+    assertThat(full.path("bitrate").asInt()).isEqualTo(900);
+    assertThat(full.path("freezes").asInt()).isEqualTo(6);
+    assertThat(full.path("freeze_s").asInt()).isEqualTo(7);
+    assertThat(full.path("lossy_s").asInt()).isEqualTo(3);
+    assertThat(full.path("freezes_camera").asInt()).isEqualTo(5);
+    assertThat(full.path("freezes_screen").asInt()).isEqualTo(1);
+    assertThat(full.has("freezes_cinema")).isFalse();
+    assertThat(full.path("freeze_le_300").asInt()).isEqualTo(2);
+    assertThat(full.path("freeze_le_1s").asInt()).isEqualTo(3);
+    assertThat(full.has("freeze_le_3s")).isFalse();
+    assertThat(full.path("freeze_gt_3s").asInt()).isEqualTo(1);
+    assertThat(full.path("pauses").asInt()).isEqualTo(4);
+    assertThat(full.path("pause_s").asInt()).isEqualTo(9);
+    assertThat(full.has("retries_recovered")).isFalse();
+    assertThat(full.path("retries_unchanged").asInt()).isEqualTo(2);
+    assertThat(full.path("retries_skipped").asInt()).isEqualTo(1);
+    // Прежний веб: ни сессии, ни разрезов, ни измерений — только то, что есть.
+    var bare = sent.get(1);
+    assertThat(bare.path("client").asText()).isEqualTo("web");
+    assertThat(bare.path("path").asText()).isEqualTo("unknown");
+    assertThat(bare.has("sid")).isFalse();
+    assertThat(bare.has("rtt")).isFalse();
+    assertThat(bare.has("loss")).isFalse();
+    assertThat(bare.has("codec")).isFalse();
+    assertThat(bare.has("pauses")).isFalse();
+    assertThat(bare.path("profile").isNull()).isTrue();
+  }
+
+  /**
+   * Итог человека уходит фактом и тогда, когда строки встречи нет (звонил один): аналитике важен
+   * вход, а не встреча. Итог бота музыки фактом не становится — он не человек.
+   */
+  @Test
+  void aHumanReportBecomesACallFactEvenWithoutAMeetingRow() {
+    var facts = facts();
+    var quality = new ClientQuality(null, registry, facts);
+    var room = new dev.mikki.stream.room.RoomState();
+    room.id = "room-9";
+    var person = new dev.mikki.stream.room.RoomState.Member();
+    person.id = "m1";
+    room.profiles.put("m1", "profile-hash");
+    var bot = new dev.mikki.stream.room.RoomState.Member();
+    bot.id = "m2";
+    bot.service = "music";
+    var report = new ClientQuality.Report(120, 30, 0.0, 5, 700, 1, 0, 0, "direct-udp", "vp9");
+    assertThat(quality.record(room, person, report, "desktop")).isFalse();
+    assertThat(quality.record(room, bot, report, "other")).isFalse();
+    facts.flush();
+    var sent = factsOf(posted.getFirst());
+    assertThat(sent).hasSize(1);
+    assertThat(sent.getFirst().path("type").asText()).isEqualTo("call");
+    assertThat(sent.getFirst().path("room").asText()).isEqualTo("room-9");
+    assertThat(sent.getFirst().path("client").asText()).isEqualTo("desktop");
+    assertThat(sent.getFirst().path("profile").asText()).isEqualTo(facts.pseudonym("profile-hash"));
+    // Метры итога считаются по-прежнему.
+    assertThat(registry.counter("cord.client.reports", "path", "direct-udp").count())
+        .isEqualTo(2.0);
+  }
 }

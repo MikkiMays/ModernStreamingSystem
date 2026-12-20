@@ -4,6 +4,7 @@ import dev.mikki.stream.room.RoomState;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -39,6 +40,36 @@ public class ClientQuality {
   /** Кодеки картинки, которые клиент называет по имени; остальное — {@code other}. */
   public static final String CODECS = "vp8|vp9|h264|h265|av1|other";
 
+  /** Сессия аналитики страницы ({@code contracts/insight.md} §1): 16–64 знака base64url. */
+  public static final String SID = "^[A-Za-z0-9_-]{16,64}$";
+
+  /**
+   * Разрезы качества (М1, М2 — расследование замираний камеры 20.12.2026) — одним объектом и в
+   * сводке приёма раз в десять секунд ({@link RxQuality.Net}), и в итоге звонка ({@link Report}):
+   * замирания по источнику видео и по длительности, паузы видео от SFU, исходы попыток сторожа
+   * пути. Каждое поле необязательно: {@code null} — не было или клиент не считал.
+   */
+  public record Detail(
+      /** Замираний чужих камер, показа экрана и видео служебного участника (кинозал). */
+      @Min(0) @Max(100_000) Integer freezesCamera,
+      @Min(0) @Max(100_000) Integer freezesScreen,
+      @Min(0) @Max(100_000) Integer freezesCinema,
+      /** Замираний не длиннее 0,3 с, 1 с, 3 с и длиннее трёх секунд. */
+      @Min(0) @Max(100_000) Integer freezeLe300,
+      @Min(0) @Max(100_000) Integer freezeLe1s,
+      @Min(0) @Max(100_000) Integer freezeLe3s,
+      @Min(0) @Max(100_000) Integer freezeGt3s,
+      /** Сколько раз SFU ставил чужое видео на паузу и сколько секунд не слал. */
+      @Min(0) @Max(100_000) Integer pauses,
+      @Min(0) @Max(86_400) Integer pauseSeconds,
+      /**
+       * Попытки сторожа пути (перезапуск ICE): путь наладился, остался плохим, попытку отменила
+       * проба UDP.
+       */
+      @Min(0) @Max(1_000) Integer retriesRecovered,
+      @Min(0) @Max(1_000) Integer retriesUnchanged,
+      @Min(0) @Max(1_000) Integer retriesSkipped) {}
+
   /**
    * Итог звонка одного входа. {@code null} — величины не было (браузер её не отдаёт или звонок без
    * приёма). Пределы — с запасом над тем, что бывает, и ниже того, что могло бы испортить средние.
@@ -58,7 +89,43 @@ public class ClientQuality {
        * Кодек своей отдачи — тот, которым ушло больше всего (R152); {@code null} — видео не
        * публиковали или веб старее ядра.
        */
-      @Pattern(regexp = CODECS) String publishCodec) {
+      @Pattern(regexp = CODECS) String publishCodec,
+      /**
+       * Сессия аналитики страницы (М1): по ней служба {@code insight} находит платформу входа. Ядро
+       * её не хранит — только передаёт с фактом {@code call}. {@code null} — веб старее ядра или
+       * аналитика на странице не шла.
+       */
+      @Pattern(regexp = SID) String sid,
+      /** Разрезы за весь звонок; {@code null} — веб старее ядра или сказать нечего. */
+      @Valid Detail detail) {
+    public Report(
+        int seconds,
+        Integer rttMs,
+        Double lossPercent,
+        Integer jitterMs,
+        Integer bitrateKbps,
+        int freezes,
+        int freezeSeconds,
+        int lossySeconds,
+        String path,
+        String codec,
+        String publishCodec) {
+      this(
+          seconds,
+          rttMs,
+          lossPercent,
+          jitterMs,
+          bitrateKbps,
+          freezes,
+          freezeSeconds,
+          lossySeconds,
+          path,
+          codec,
+          publishCodec,
+          null,
+          null);
+    }
+
     public Report(
         int seconds,
         Integer rttMs,
@@ -81,24 +148,34 @@ public class ClientQuality {
           lossySeconds,
           path,
           codec,
+          null,
+          null,
           null);
     }
   }
 
   private final JdbcClient jdbc;
   private final MeterRegistry registry;
+  private final InsightFacts facts;
 
-  public ClientQuality(JdbcClient jdbc, MeterRegistry registry) {
+  public ClientQuality(JdbcClient jdbc, MeterRegistry registry, InsightFacts facts) {
     this.jdbc = jdbc;
     this.registry = registry;
+    this.facts = facts;
   }
 
   /**
    * Засчитать итог входа {@code member} во встречу комнаты. {@code false} — встречи не было (один
-   * человек, вход из прошлой встречи) или её строки нет: итог принят и забыт.
+   * человек, вход из прошлой встречи) или её строки нет: в сумму встречи итог не лёг.
+   *
+   * <p>СТРОКОЙ НА ВХОД (М1). Сумма на встречу не отвечает на вопрос «у кого замирало»: путь, кодек
+   * и замирания одного входа в ней растворяются. Поэтому итог человека уходит ещё и фактом {@code
+   * call} службе аналитики ({@link InsightFacts#call}) — с родом клиента {@code client} ({@link
+   * ClientKind}) и, если встречи не было, тоже: аналитике важен вход, а не встреча.
    */
-  public boolean record(RoomState room, RoomState.Member member, Report report) {
+  public boolean record(RoomState room, RoomState.Member member, Report report, String client) {
     meter(report);
+    if (member.human()) facts.call(room.id, room.profiles.get(member.id), client, report);
     if (room.startedAt == null || !member.human()) return false;
     if (room.openedAt != null && member.joinedAt < room.openedAt) return false;
     boolean relay = report.path().startsWith("relay");

@@ -350,7 +350,7 @@ public class ApiController {
     var room = rooms.read(id.toString());
     var member = rooms.authenticate(room, credential);
     limits.member("client-report:" + room.id + ":" + member.id, ONE_REPORT);
-    quality.record(room, member, report);
+    quality.record(room, member, report, dev.mikki.stream.activity.ClientKind.of(http).client());
   }
 
   @PostMapping("/rooms/{id}/media/token")
