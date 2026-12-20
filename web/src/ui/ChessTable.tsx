@@ -129,8 +129,14 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
     }
     previousPly.current = table.ply;
   }, [table.ply, table.phase, connection]);
+  /*
+    Свежий ход — в конце списка ходов, и прокручивается только сам список. `scrollIntoView` двигал и всю
+    доску (`.chess` прокручивается на телефоне): после первого же хода строка соперника над доской уезжала
+    за шапку стола (20.12.2026).
+  */
   useEffect(() => {
-    if (live) notation.current?.lastElementChild?.scrollIntoView?.({ block: 'nearest' });
+    const list = notation.current;
+    if (live && list) list.scrollTop = list.scrollHeight;
   }, [table.ply, live]);
 
   async function send(
