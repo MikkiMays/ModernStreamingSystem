@@ -5,6 +5,7 @@
 //   node scripts/shots.mjs --base http://127.0.0.1:5173 --screens kit-integrations --themes light
 //   node scripts/shots.mjs --screens settings --scrollbars 1   # полосы прокрутки как у человека
 //   node scripts/shots.mjs --screens settings --widths 1280 --height 720   # низкое окно (R101)
+//   node scripts/shots.mjs --base https://callcord.ru --dev 127.0.0.1:5443   # невыкаченный веб (stand-dev.mjs)
 //
 // Для каждого экрана, ширины и темы — PNG и строка в report.json: на сколько пикселей страница
 // шире окна (`scrollWidth - clientWidth`) и какие элементы вылезают за правый край. Скрипт лежит
@@ -454,9 +455,17 @@ async function overflow(page) {
 }
 
 mkdirSync(out, { recursive: true });
+// `--dev 127.0.0.1:5443` — невыкаченный веб из этого каталога под именем цели (`scripts/stand-dev.mjs`), как у
+// `meeting-shots.mjs` и `settings-shots.mjs`: «до» — сама цель, «после» — тот же адрес через dev-сервер.
 const browser = await chromium.launch({
   ignoreDefaultArgs: scrollbars ? ['--hide-scrollbars'] : [],
-  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+  args: [
+    '--use-fake-device-for-media-stream',
+    '--use-fake-ui-for-media-stream',
+    ...(args.dev
+      ? [`--host-resolver-rules=MAP ${new URL(base).hostname}:443 ${args.dev}`, '--ignore-certificate-errors']
+      : []),
+  ],
 });
 const report = [];
 for (const [screen, open] of Object.entries(SCREENS)) {
@@ -471,11 +480,33 @@ for (const [screen, open] of Object.entries(SCREENS)) {
         permissions: ['camera', 'microphone'],
         // Экраны ищутся по русским подписям; без языка Chromium взял бы en-US, и Cord — английский.
         locale: 'ru-RU',
+        ignoreHTTPSErrors: !!args.dev,
       });
       await context.addInitScript((value) => localStorage.setItem('cord:theme', value), theme);
       const page = await context.newPage();
       const shoot = async (name, element, options = {}) => {
         const file = path.join(out, `${name}-${size(width)}-${theme}.png`);
+        // Статичная заставка (`#cord-boot`) гаснет 200–400 мс после первого кадра React: снятый раньше кадр
+        // выходит выцветшим, с эмблемой поверх экрана. Ждём, пока узел уйдёт из DOM.
+        await page
+          .locator('#cord-boot')
+          .waitFor({ state: 'detached', timeout: 5000 })
+          .catch(() => {});
+        // Окна и листы въезжают анимацией (настройки на телефоне — 250+ мс): кадр посреди въезда полупрозрачен.
+        // Ждём конечные анимации страницы (бесконечные — индикаторы — не ждём), не дольше 2 с.
+        await page
+          .evaluate(() =>
+            Promise.race([
+              Promise.all(
+                document
+                  .getAnimations()
+                  .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+                  .map((animation) => animation.finished.catch(() => undefined)),
+              ),
+              new Promise((resolve) => setTimeout(resolve, 2000)),
+            ]),
+          )
+          .catch(() => {});
         // Элемент — целиком, даже если он выше окна; без элемента — окно, как его видит человек
         // (`fullPage` — вся страница по высоте: разделы пульта длиннее окна).
         if (element) await element.screenshot({ path: file });
