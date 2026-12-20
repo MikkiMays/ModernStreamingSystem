@@ -219,6 +219,12 @@ OTLP из Spring Boot 4; VictoriaMetrics принимает OTLP-метрики.
 | `cord_cinema_upstream_retries_total` | counter | — | повторы запроса за сегментом/плейлистом после сбоя сети или 5xx (3× через 200/400/800 мс) |
 | `cord_host_soft_lockups_total`, `cord_host_soft_lockups_day` | counter, gauge | — | textfile node_exporter из `infra/host/soft-lockups.sh` (cron владельца, R10) |
 
+Метка `kind` у `cord_rx_*` — класс дорожки, а не вид цели: метка цели `kind: local|remote` (`infra/monitoring/scrape.yml`)
+вытесняла его в `exported_kind`, и панели «по классу» показывали одну строку `local`. С 20.12.2026 задание `core`
+возвращает класс в `kind` только у этих рядов (`metric_relabel_configs`); у остальных рядов ядра всё по-прежнему:
+`kind` — цель, одноимённая метка ряда — `exported_kind` (её читает пульт). Ряды до правки остались с `exported_kind`.
+Новым метрам ядра метку `kind` не давать.
+
 **Оценка MOS** на дашборде — упрощённая E-модель (ITU-T G.107) из куратора, не наука, а «стало хуже»
 графиком: задержка `d = оборот/2 + джиттер + 60 мс`, `Id = 0,024·d + 0,11·(d − 177,3)⁺`,
 `Ie-eff = 95·Ppl/(Ppl + 10)` (Opus с RED), `R = 93,2 − Id − Ie-eff`,

@@ -23,6 +23,13 @@ scrape_configs:
   - job_name: core
     metrics_path: /actuator/prometheus
     static_configs: [{ targets: ['127.0.0.1:8080'], labels: { machine: main, kind: local } }]
+    # Класс дорожки сводок приёма (`cord_rx_*`: conversation|media|video) ядро кладёт в метку `kind`, а метка цели с
+    # тем же именем вытесняла его в `exported_kind` — панели «по классу» показывали одну строку `local` (М4,
+    # 20.12.2026). Возвращаем класс в `kind` только у этих рядов: у остальных рядов ядра `kind` цели и `exported_kind`
+    # читает пульт (`services/fleet/fleet/metrics.py`), поэтому ни переименования метки цели, ни общего правила.
+    metric_relabel_configs:
+      - { source_labels: [__name__, exported_kind], regex: 'cord_rx_.+;(.+)', target_label: kind, replacement: '$1' }
+      - { source_labels: [__name__], regex: 'cord_rx_.+', target_label: exported_kind, replacement: '' }
 
   # SFU: комнаты, участники (боты считаются — людей говорит ядро), пакеты, потери.
   - job_name: livekit

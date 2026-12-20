@@ -103,3 +103,28 @@ test("медиаузлы и SFU флота — как в scrape.yml (file_sd, с
   const hub = await read("scrape.hub.yml");
   for (const name of ["nodes", "nodes-sfu"]) assert.equal(pick(hub, name), pick(one, name), name);
 });
+
+// М4 (замирания камеры, 20.12.2026): метка цели `kind` вытесняла класс дорожки сводок приёма (`cord_rx_*`:
+// `conversation|media|video`) в `exported_kind`, и панели «по классу» показывали одну строку `local`. Метку цели не
+// трогаем (на ней стоит пульт) — класс возвращается в `kind` только у рядов `cord_rx_*`.
+test("у задания core в обеих ролях класс дорожки cord_rx возвращён в метку kind", async () => {
+  for (const file of ["scrape.yml", "scrape.hub.yml"]) {
+    const text = await read(file);
+    const at = text.indexOf("- job_name: core\n");
+    assert.ok(at >= 0, `${file}: нет задания core`);
+    const job = text.slice(at, text.indexOf("- job_name:", at + 1));
+    assert.match(job, /metric_relabel_configs:/, `${file}: у core нет metric_relabel_configs`);
+    assert.match(
+      job,
+      /source_labels: \[__name__, exported_kind\], regex: 'cord_rx_\.\+;\(\.\+\)', target_label: kind, replacement: '\$1'/,
+      `${file}: класс дорожки не переносится в kind`,
+    );
+    assert.match(
+      job,
+      /source_labels: \[__name__\], regex: 'cord_rx_\.\+', target_label: exported_kind, replacement: ''/,
+      `${file}: exported_kind у cord_rx не снят`,
+    );
+    // Правило точечное: остальным рядам ядра (`cord_integrations_active`…) пульт читает `exported_kind`.
+    assert.doesNotMatch(job, /honor_labels/, `${file}: honor_labels сломал бы запросы пульта`);
+  }
+});
