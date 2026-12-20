@@ -6,6 +6,16 @@
 #   CORD_DEPLOY_FORCE=1 backlog/bin/deploy.sh services   # выкатить, даже если идут встречи
 #   backlog/bin/deploy.sh --drain core services          # дренаж: закрыть новые встречи, дождаться
 #                                                        # конца идущих (до 15 мин), потом собрать
+#   backlog/bin/deploy.sh --build-only core              # только собрать (метка cord.build = HEAD), без подъёма
+#   backlog/bin/deploy.sh [--drain] --prebuilt core      # поднять готовые образы, без сборки
+#
+# Сборка отдельно от подъёма (ядро в Москве, 20.12.2026): собирать рядом с живым SFU продукта нельзя — сборка душит
+# звонки. Машина сборки (Hetzner) делает `--build-only`: образ получает метку `cord.build` с коммитом HEAD, встречи не
+# спрашиваются, ничего не поднимается. Образы уезжают на ядро (`backlog/bin/ship.sh`), а там `--prebuilt` поднимает
+# их без сборки — только если метка каждого равна HEAD ядра: образ не из того кода, что лежит рядом, не поднимается.
+#
+# Встречи спрашиваются у той среды, которую выкатывают: `CORD_ENV` из `.env` установки (нет — prod). На машине
+# стенда (`CORD_ENV=dev`) `deploy.sh` выкатывает стенд и спрашивает про стенд; продукт выкатывает `ship.sh`.
 #
 # Дренаж (W1b, docs/resilience.md): рычагом владельца (`POST /api/v1/admin/maintenance`, пароль
 # `ADMIN_PASSWORD` из .env) ядро перестаёт создавать встречи — `503 MAINTENANCE`, главная говорит
@@ -22,9 +32,41 @@ REPO=$(cd "$BIN/../.." && pwd)
 LOCK=$REPO/backlog/.deploy.lock
 cd "$REPO"
 
-DRAIN=0
-if [[ ${1:-} == --drain ]]; then DRAIN=1; shift; fi
+DRAIN=0 MODE=deploy
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --drain) DRAIN=1 ;;
+    --build-only | --prebuilt)
+      [[ $MODE == deploy ]] || { echo "--build-only и --prebuilt вместе: собрать или поднять готовое?" >&2; exit 2; }
+      MODE=${1#--} ;;
+    *) echo "Неизвестный ключ $1 (есть --drain, --build-only, --prebuilt)" >&2; exit 2 ;;
+  esac
+  shift
+done
+if ((DRAIN)) && [[ $MODE == build-only ]]; then
+  echo "--drain с --build-only: сборка ничего не поднимает, дренировать нечего." >&2
+  exit 2
+fi
 (($#)) || { echo "Какие службы? Например: $0 gateway core" >&2; exit 2; }
+
+# Среда этой установки — о ней и спрашиваем встречи (`active-meetings.sh --env`).
+HERE_ENV=$(sed -n 's/^CORD_ENV=//p' .env 2>/dev/null | head -1)
+HERE_ENV=${HERE_ENV:-prod}
+meetings() { "$BIN/active-meetings.sh" --env "$HERE_ENV"; }
+
+head=$(git rev-parse --short HEAD)
+
+# Готовые образы — только из кода, что лежит рядом: метка `cord.build` каждого равна HEAD. До любого вопроса и подъёма.
+if [[ $MODE == prebuilt ]]; then
+  for service in "$@"; do
+    label=$(docker image inspect -f '{{index .Config.Labels "cord.build"}}' "modern-streaming-$service:latest" 2>/dev/null || true)
+    if [[ $label != "$head" ]]; then
+      echo "Образ $service собран из «${label:-без метки}», а здесь HEAD $head — не поднимаю. Образ — ship.sh с машины сборки." >&2
+      exit 1
+    fi
+  done
+  echo "== готовые образы $* — из $head"
+fi
 
 # Сколько ждать, пока встречи кончатся сами (секунды), и как часто смотреть.
 DRAIN_WAIT=${CORD_DRAIN_WAIT:-900}
@@ -54,13 +96,15 @@ maintenance() {
     -d "{\"on\":$([[ $state == on ]] && echo true || echo false)}"
 }
 
-if ((DRAIN)); then
+if [[ $MODE == build-only ]]; then
+  : # Только сборка: встречи не спрашиваются, ничего не поднимается.
+elif ((DRAIN)); then
   echo "== дренаж: обслуживание включено $(date -Is) — новые встречи не создаются"
   maintenance on || exit 1
   # Снять флаг при любом исходе: после перезапуска ядра его уже нет, и это не ошибка.
   trap 'maintenance off >/dev/null 2>&1 && echo "== обслуживание выключено $(date -Is)" || echo "== обслуживание снято перезапуском ядра"' EXIT
   waited=0
-  while ! "$BIN/active-meetings.sh"; do
+  while ! meetings; do
     if ((waited >= DRAIN_WAIT)); then
       if [[ ${CORD_DEPLOY_FORCE:-0} != 1 ]]; then
         echo "Встречи не кончились за $((DRAIN_WAIT / 60)) мин — выкатка отложена (CORD_DEPLOY_FORCE=1, чтобы всё равно)." >&2
@@ -73,7 +117,7 @@ if ((DRAIN)); then
     waited=$((waited + DRAIN_POLL))
   done
   echo "== дренаж: встреч нет, ждали $((waited / 60)) мин $((waited % 60)) с"
-elif ! "$BIN/active-meetings.sh"; then
+elif ! meetings; then
   if [[ ${CORD_DEPLOY_FORCE:-0} != 1 ]]; then
     echo "Идут встречи — выкатка отложена (CORD_DEPLOY_FORCE=1, чтобы всё равно; --drain, чтобы дождаться)." >&2
     exit 1
@@ -81,7 +125,6 @@ elif ! "$BIN/active-meetings.sh"; then
   echo "Идут встречи, но CORD_DEPLOY_FORCE=1 — выкатываю." >&2
 fi
 
-head=$(git rev-parse --short HEAD)
 dirty=$(git status --porcelain --untracked-files=no -- . ':!backlog' | head -1)
 [[ -z $dirty ]] || echo "Внимание: в рабочем дереве есть незакоммиченные правки — образ не равен HEAD." >&2
 
@@ -91,15 +134,21 @@ flock -w 1800 9 || { echo "Другая выкатка держит $LOCK дол
 # Без bake: compose 2.x отдаёт сборку BuildKit-у через bake, и под нагрузкой тот теряет задание
 # («NotFound: forwarding Ping: no such job») — сборка падает на ровном месте.
 export COMPOSE_BAKE=false
-echo "== сборка $* (коммит $head)"
-# Сеть хоста время от времени рвётся посреди загрузки (Maven, Go, npm — 19–20.10.2026); слои,
-# собранные до обрыва, остаются в кэше, поэтому повтор стоит минут, а не часа.
-for attempt in 1 2 3; do
-  CORD_BUILD=$head docker compose build "$@" && break
-  ((attempt < 3)) || { echo "Сборка не удалась трижды" >&2; exit 1; }
-  echo "== сборка упала (попытка $attempt) — повтор через 30 с" >&2
-  sleep 30
-done
+if [[ $MODE != prebuilt ]]; then
+  echo "== сборка $* (коммит $head)"
+  # Сеть хоста время от времени рвётся посреди загрузки (Maven, Go, npm — 19–20.10.2026); слои,
+  # собранные до обрыва, остаются в кэше, поэтому повтор стоит минут, а не часа.
+  for attempt in 1 2 3; do
+    CORD_BUILD=$head docker compose build "$@" && break
+    ((attempt < 3)) || { echo "Сборка не удалась трижды" >&2; exit 1; }
+    echo "== сборка упала (попытка $attempt) — повтор через 30 с" >&2
+    sleep 30
+  done
+fi
+if [[ $MODE == build-only ]]; then
+  echo "== собраны $* с меткой cord.build=$head; подъём — deploy.sh --prebuilt на машине установки (ship.sh)"
+  exit 0
+fi
 # Ядро — первым и отдельно: шлюз и службы ждут его здоровья (`depends_on: service_healthy`) даже
 # при `--no-deps`, если оно в той же команде, а на перегруженной машине Spring поднимается и за 14
 # минут. Каждая служба поднимается и ждётся по очереди.

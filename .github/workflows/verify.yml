@@ -250,6 +250,12 @@ jobs:
       # подъём сам поднимает остановленную базу до её замены. Ловушки вместо docker и ssh.
       - name: Verify the standby scripts
         run: bash infra/standby/standby-test.sh
+      # Выкатка двух сред (стенд callcord.ru на машине сборки, продукт на ядре): вопрос о встречах называет среду,
+      # сборка отдельно от подъёма, готовые образы — только с меткой коммита ядра, `ship.sh` — по одному ssh на образ.
+      - name: Verify the deploy scripts
+        run: |
+          bash backlog/bin/active-meetings-test.sh
+          bash backlog/bin/deploy-test.sh
       # Пульт флота (R207, профиль `admin`): служба `fleet` тем же образом, что идёт на A, без сети; compose с
       # профилем; настройщик `.local/fleet.env`.
       - name: Verify the fleet console service
