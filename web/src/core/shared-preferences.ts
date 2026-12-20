@@ -60,8 +60,6 @@ export const SHARED_KEYS = [
   'camera',
   'pokerHints',
   'pokerFeed',
-  // Отметка выбора ленты (лента — только по выбору, 20.12.2026): без неё `pokerFeed` прежних записей не действует.
-  'pokerFeedChosen',
   'showPing',
   'cinemaLinks',
   'lastPlatform',
@@ -85,7 +83,16 @@ export const SECRET_KEYS = ['yandexMusicToken'] as const satisfies readonly (key
 /** Устройства: общие по названию, у сервера — свои `deviceId`. */
 export const DEVICE_KEY = 'devices' as const satisfies keyof Preferences;
 /** Поля настроек, которые остаются у сервера (или вовсе не настройки человека). */
-export const LOCAL_KEYS = ['showIntegrationPanel'] as const satisfies readonly (keyof Preferences)[];
+/*
+  Отметка выбора ленты покера (`pokerFeedChosen`, 20.12.2026) — пока своя у сервера: оболочка клиента Windows
+  отказывает всему `preferences.changed` за незнакомый ключ (`contracts/desktop-bridge.v2.schema.json`), и общий
+  ключ без новой версии контракта и оболочки сломал бы ей всю синхронизацию. На другом сервере лента поэтому
+  выключена, пока её не включат и там.
+*/
+export const LOCAL_KEYS = [
+  'showIntegrationPanel',
+  'pokerFeedChosen',
+] as const satisfies readonly (keyof Preferences)[];
 /**
  * Ключи хранилища, которые принадлежат серверу и не переезжают: избранное, автовход, недавние
  * встречи, сессия, пароль и адрес сервера, громкости участников, кеш возможностей, вход владельца,

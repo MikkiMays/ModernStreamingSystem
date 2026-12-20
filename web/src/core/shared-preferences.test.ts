@@ -133,8 +133,10 @@ describe('что общее, а что у сервера своё (R146)', () =>
     expect(SHARED_KEYS).not.toContain('yandexMusicToken');
     // «Звук встречи» — состояние встречи, а не человека (R161): между серверами не переезжает.
     expect(SHARED_KEYS).not.toContain('deafened');
-    // Лента покера переезжает вместе с отметкой выбора: без неё на другом сервере она снова выключена.
-    expect(SHARED_KEYS).toEqual(expect.arrayContaining(['pokerFeed', 'pokerFeedChosen']));
+    // Отметка выбора ленты покера — своя у сервера: оболочка Windows отказывает всему сообщению за чужой ключ.
+    expect(SHARED_KEYS).toContain('pokerFeed');
+    expect(SHARED_KEYS).not.toContain('pokerFeedChosen');
+    expect(LOCAL_KEYS).toContain('pokerFeedChosen');
   });
 
   it('свои у сервера: избранное, автовход, недавние, сессия, пароль сервера, громкости участников, кеш, вход владельца, встреча', () => {
