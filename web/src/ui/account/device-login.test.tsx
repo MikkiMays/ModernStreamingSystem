@@ -6,6 +6,7 @@ import { signedHint } from '../../core/telegram-account';
 import { onDeviceSignIn, type DevicePoll, type DeviceStart } from '../../core/telegram-device';
 import { ToastProvider } from '../kit';
 import { DeviceLoginDialog } from './DeviceLogin';
+import { ScreenSharing } from './sharing';
 
 /*
   Окно входа через Telegram в приложениях (шаг 6.1): приложение заводит код, показывает QR (ссылка Mini App), короткий
@@ -84,6 +85,15 @@ beforeEach(() => {
       requests.push({ route, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (route === '/device') return json(starts.shift() ?? issued(2));
       if (route === '/device/poll') return json(polls.shift() ?? { status: 'pending', interval: 5 });
+      if (route === '/me')
+        return json({
+          name: 'Нина Ильина',
+          username: 'nina',
+          avatar: null,
+          avatarOwn: false,
+          cordNo: '#1',
+          invisible: false,
+        });
       return new Response(null, { status: 204 });
     }),
   );
@@ -113,7 +123,7 @@ describe('окно входа по коду — Windows', () => {
     expect(routes()).toEqual(['/device']);
   });
 
-  it('опрос раз в 5 с; одобрили — «здесь входили», главная узнаёт, окно закрывается', async () => {
+  it('опрос раз в 5 с; одобрили — «здесь входили», главная узнаёт, в окне «Вы вошли как …», «Готово» закрывает', async () => {
     const heard = vi.fn();
     const stop = onDeviceSignIn(heard);
     const closed = vi.fn();
@@ -125,9 +135,13 @@ describe('окно входа по коду — Windows', () => {
     await tick(1_000);
     expect(requests[1]).toEqual({ route: '/device/poll', body: { device: SECRET } });
     await tick(5_000);
-    await waitFor(() => expect(closed).toHaveBeenCalled());
+    // Заметно, кем вошли (ревью): окно не исчезает молча, а называет аккаунт.
+    expect(await screen.findByText('Вы вошли как Нина Ильина')).toBeInTheDocument();
     expect(signedHint()).toBe(true);
     expect(heard).toHaveBeenCalledTimes(1);
+    expect(closed).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Готово' }));
+    await waitFor(() => expect(closed).toHaveBeenCalled());
     // Решение забрано: отменять у службы нечего.
     expect(routes()).not.toContain('/device/cancel');
     stop();
@@ -182,7 +196,7 @@ describe('окно входа по коду — Windows', () => {
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    await waitFor(() => expect(routes()).toEqual(['/device', '/device/poll']));
+    await waitFor(() => expect(routes().slice(0, 2)).toEqual(['/device', '/device/poll']));
     await waitFor(() => expect(signedHint()).toBe(true));
   });
 
@@ -218,5 +232,28 @@ describe('окно входа по коду — Android', () => {
     expect(within(dialog).queryByRole('link', { name: 'Войти через браузер' })).toBeNull();
     expect(within(dialog).getByRole('link', { name: 'Открыть Telegram' })).toHaveAttribute('href', MINI_APP);
     expect(dialog).toHaveTextContent('cord.online/device');
+  });
+});
+
+describe('окно входа по коду во время показа экрана', () => {
+  it('QR и код скрыты, пока идёт показ экрана во встрече: их увидели бы зрители', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ToastProvider>
+          <ScreenSharing.Provider value={true}>
+            <Harness />
+          </ScreenSharing.Provider>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByRole('dialog', { name: 'Вход через Telegram' });
+    expect(
+      await within(dialog).findByText(
+        'Код скрыт, пока вы показываете экран. Остановите показ, чтобы увидеть его.',
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText('ABCD-EFGH')).toBeNull();
+    expect(within(dialog).queryByRole('img')).toBeNull();
   });
 });

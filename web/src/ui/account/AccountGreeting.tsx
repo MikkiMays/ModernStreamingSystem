@@ -27,10 +27,13 @@ import { ImportShelf } from './ImportShelf';
  */
 export function AccountGreeting({
   result,
+  quiet = false,
   paused,
   onShown,
 }: {
   result: LoginResult | null;
+  /** Приветствие уже сказано (окно входа по коду, шаг 6.1): без тоста и без заголовка-приветствия у вопроса. */
+  quiet?: boolean;
   /** Открыто окно настроек: вопрос о переносе подождёт его закрытия. */
   paused: boolean;
   onShown: () => void;
@@ -40,7 +43,7 @@ export function AccountGreeting({
   const account = useTelegramAccount();
   const favorites = useFavorites();
   const handled = useRef<LoginResult | null>(null);
-  const greeted = useRef(false);
+  const greeted = useRef(quiet);
   const [asking, setAsking] = useState<{ count: number; name: string } | null>(null);
   const { status, me, ready, available } = account;
   const count = favorites.data?.length;

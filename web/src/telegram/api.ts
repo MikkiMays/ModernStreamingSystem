@@ -305,8 +305,13 @@ export class TelegramApi {
     return this.byInitData<DeviceInfo>('/telegram/app/device/look', { code });
   }
 
-  deviceConfirm(code: string, approve: boolean): Promise<void> {
-    return this.byInitData<void>('/telegram/app/device/confirm', { code, approve });
+  /** «Подтвердить» по ссылке — с кодом `pick`, выбранным со своего экрана (ревью безопасности шага 6.1). */
+  deviceConfirm(code: string, approve: boolean, pick?: string): Promise<void> {
+    return this.byInitData<void>('/telegram/app/device/confirm', {
+      code,
+      approve,
+      ...(pick ? { pick } : {}),
+    });
   }
 
   private byInitData<T>(path: string, body: object): Promise<T> {

@@ -150,3 +150,70 @@ describe('страница /device: решение отказали', () => {
     expect(sessionStorage.getItem('cord:tg-device:v1')).toBe(LINK_CODE);
   });
 });
+
+describe('страница /device: правки ревью безопасности', () => {
+  const linked: DeviceInfo = { ...windows, choices: ['KMNP-QRST', 'ABCD-EFGH', 'WXYZ-2345'] };
+
+  it('по ссылке — выбор кода со своего экрана; «Подтвердить» — только после выбора и с ним', async () => {
+    vi.mocked(deviceApi.look).mockResolvedValue(linked);
+    history.replaceState(null, '', `/device?code=${LINK_CODE}`);
+    render(<DevicePage />);
+    expect(
+      await screen.findByText(
+        'Выберите код, который показан на экране вашего приложения. Если вход начали не вы — отклоните.',
+      ),
+    ).toBeInTheDocument();
+    const confirm = screen.getByRole('button', { name: 'Подтвердить' });
+    expect(confirm).toBeDisabled();
+    const group = screen.getByRole('radiogroup', { name: 'Код на экране приложения' });
+    for (const code of linked.choices!) expect(group).toHaveTextContent(code);
+    fireEvent.click(screen.getByRole('radio', { name: 'ABCD-EFGH' }));
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(await screen.findByRole('heading', { name: 'Вход подтверждён' })).toBeInTheDocument();
+    expect(deviceApi.confirm).toHaveBeenCalledWith(LINK_CODE, true, 'ABCD-EFGH');
+    // Итог — живой областью: его слышит и читалка экрана.
+    expect(screen.getByRole('status')).toHaveTextContent('Вернитесь в приложение');
+  });
+
+  it('выбрали не тот код — вход отклонён фразой службы, решать больше нечего', async () => {
+    vi.mocked(deviceApi.look).mockResolvedValue(linked);
+    vi.mocked(deviceApi.confirm).mockRejectedValue(
+      new ApiError(
+        409,
+        'TG_CODE_MISMATCH',
+        'Код не совпал с экраном приложения. Вход отклонён — получите в приложении новый код',
+        {
+          code: 'TG_CODE_MISMATCH',
+        },
+      ),
+    );
+    history.replaceState(null, '', `/device?code=${LINK_CODE}`);
+    render(<DevicePage />);
+    fireEvent.click(await screen.findByRole('radio', { name: 'KMNP-QRST' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    expect(await screen.findByText(/Код не совпал с экраном приложения/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Подтвердить' })).toBeNull();
+  });
+
+  it('временный сбой спроса — «Повторить», код не забыт', async () => {
+    vi.mocked(deviceApi.look)
+      .mockRejectedValueOnce(
+        new ApiError(429, 'TG_RATE_LIMIT', 'Слишком часто. Попробуйте чуть позже', { code: 'TG_RATE_LIMIT' }),
+      )
+      .mockResolvedValueOnce(windows);
+    history.replaceState(null, '', `/device?code=${LINK_CODE}`);
+    render(<DevicePage />);
+    expect(await screen.findByText('Слишком часто. Попробуйте чуть позже')).toBeInTheDocument();
+    expect(sessionStorage.getItem('cord:tg-device:v1')).toBe(LINK_CODE);
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByRole('heading', { name: 'Войти в Cord для Windows?' })).toBeInTheDocument();
+    expect(deviceApi.look).toHaveBeenCalledTimes(2);
+  });
+
+  it('пока узнаём, кто вошёл, у страницы есть заголовок', async () => {
+    vi.mocked(accountApi.me).mockReturnValue(new Promise(() => {}));
+    render(<DevicePage />);
+    expect(screen.getByRole('region', { name: 'Вход в приложении Cord' })).toBeInTheDocument();
+  });
+});

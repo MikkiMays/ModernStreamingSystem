@@ -29,7 +29,8 @@ type View =
 /** Дверь сайта: спрос и решение под сессией сайта. */
 const siteDoor: DeviceDoorApi = {
   look: (code) => deviceApi.look(code),
-  confirm: (code, approve) => deviceApi.confirm(code, approve),
+  confirm: (code, approve, pick) =>
+    pick ? deviceApi.confirm(code, approve, pick) : deviceApi.confirm(code, approve),
 };
 
 /**
@@ -101,24 +102,35 @@ export function DevicePage() {
     }
   };
 
+  const title = (
+    <h1 id={heading} className="device-page__title">
+      {t(($) => $.account.approve.page)}
+    </h1>
+  );
   let body;
   if (view.kind === 'checking')
-    body = <p className="device-page__note">{t(($) => $.account.approve.checking)}</p>;
+    body = (
+      <>
+        {title}
+        <p className="device-page__note" role="status">
+          {t(($) => $.account.approve.checking)}
+        </p>
+      </>
+    );
   else if (view.kind === 'failed')
     body = (
       <>
+        {title}
         <p className="device-page__problem" role="alert">
           {view.message}
         </p>
-        <Button onClick={() => void check(code)}>{t(($) => $.account.approve.next)}</Button>
+        <Button onClick={() => void check(code)}>{t(($) => $.account.approve.retry)}</Button>
       </>
     );
   else if (view.kind === 'out')
     body = (
       <>
-        <h1 id={heading} className="device-page__title">
-          {t(($) => $.account.approve.page)}
-        </h1>
+        {title}
         {result && (
           <p className="device-page__problem" role="status">
             {loginResultText(t, result)}
@@ -136,9 +148,7 @@ export function DevicePage() {
   else if (view.kind === 'enter')
     body = (
       <>
-        <h1 id={heading} className="device-page__title">
-          {t(($) => $.account.approve.page)}
-        </h1>
+        {title}
         <form
           className="device-page__form"
           onSubmit={(event) => {

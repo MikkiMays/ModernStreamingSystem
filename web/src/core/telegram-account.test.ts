@@ -16,6 +16,7 @@ import {
   loginResultText,
   markAccountEntry,
   previewOn,
+  enablePreview,
   sessionGone,
   signedOutAnswer,
   setLoginNavigation,
@@ -316,5 +317,14 @@ describe('вход во встречу из аккаунта — отметко�
     hideLoginHint('closed');
     hideLoginHint('signed');
     expect(localStorage.getItem('cord:tg-hint:v1')).toBe('closed');
+  });
+});
+
+describe('показ входа проверяющему в приложении (шаг 6.1)', () => {
+  it('ссылка cord://settings/tgpreview включает тот же показ, что ?tg-preview=1 на сайте', () => {
+    expect(previewOn()).toBe(false);
+    enablePreview();
+    expect(previewOn()).toBe(true);
+    expect(localStorage.getItem('cord:tg-login-preview')).toBe('1');
   });
 });

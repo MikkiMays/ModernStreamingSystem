@@ -184,3 +184,67 @@
   color: var(--muted);
   text-wrap: balance;
 }
+
+/* ---------- выбор кода со своего экрана (ревью безопасности шага 6.1) ---------- */
+/* Три кода — как на экране приложения: крупно, моноширинно по цифрам, в строку; выбранный — рамкой акцента. */
+.device-approve__choose {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}
+.device-approve__pick {
+  margin: 0;
+  font-weight: var(--weight-medium);
+  text-wrap: balance;
+}
+.device-approve__choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.device-approve__choice {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 48px;
+  padding: var(--space-2);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line-strong);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.device-approve__choice input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.device-approve__choice:has(input:checked) {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 calc(var(--hairline) * 2) var(--accent);
+}
+.device-approve__choice:has(input:focus-visible) {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+/* Узко (телефон) — коды столбиком во всю ширину: три в строку не помещаются, а касаться удобнее крупной строки. */
+@container (width < 440px) {
+  .device-approve__choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.device-approve--stuck {
+  gap: var(--space-3);
+}
+.device-approve__outcome {
+  display: grid;
+  gap: var(--space-2);
+}
+.device-approve__title:focus {
+  outline: none;
+}

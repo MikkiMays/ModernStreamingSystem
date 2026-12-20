@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, ExternalLink, LoaderCircle, RotateCw, Send } from 'lucide-react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, EyeOff, LoaderCircle, RotateCw, Send } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +10,9 @@ import { setSignedHint } from '../../core/telegram-account';
 import { announceDeviceSignIn, deviceApi, type DeviceStart } from '../../core/telegram-device';
 import { paint } from '../brands';
 import { Button, Dialog } from '../kit';
-import { ACCOUNT_QUERY } from '../useTelegramAccount';
+import { Avatar } from '../primitives';
+import { ACCOUNT_QUERY, useTelegramAccount } from '../useTelegramAccount';
+import { ScreenSharing } from './sharing';
 import './device-login.css';
 
 /** Что на экране окна: код выдаётся, код жив (до `deadline` по своим часам) или всё (отказ, срок, сбой выдачи). */
@@ -52,6 +54,8 @@ function pageName(link: string): string {
 export function DeviceLogin({ onSignedIn }: { onSignedIn: () => void }) {
   const { t } = useTranslation();
   const phone = clientKind() === 'android';
+  // Идёт показ экрана во встрече — QR и код прячутся: их увидели бы зрители показа (ревью безопасности).
+  const sharing = useContext(ScreenSharing);
   const [view, setView] = useState<View>({ kind: 'starting' });
   const [qr, setQr] = useState('');
   const [copied, setCopied] = useState(false);
@@ -101,7 +105,7 @@ export function DeviceLogin({ onSignedIn }: { onSignedIn: () => void }) {
   const target = code ? (code.code.telegram ?? code.code.link) : null;
   useEffect(() => {
     setQr('');
-    if (!target || phone) return;
+    if (!target || phone || sharing) return;
     let active = true;
     void QRCode.toString(target, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }).then((svg) => {
       if (active) setQr(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
@@ -109,7 +113,7 @@ export function DeviceLogin({ onSignedIn }: { onSignedIn: () => void }) {
     return () => {
       active = false;
     };
-  }, [target, phone]);
+  }, [target, phone, sharing]);
 
   // Обратный отсчёт — раз в секунду; срок вышел по своим часам — код устарел без вопроса службе.
   useEffect(() => {
@@ -215,6 +219,28 @@ export function DeviceLogin({ onSignedIn }: { onSignedIn: () => void }) {
       <span className="ui-button__label">{t(($) => $.account.device.openTelegram)}</span>
     </a>
   ) : null;
+  if (sharing)
+    // Показ экрана: QR и код не рисуются вовсе; войти можно кнопками — ссылки на экран показа не попадают.
+    return (
+      <div className="device-login" data-client={phone ? 'android' : 'desktop'} data-sharing="">
+        <p className="device-login__hidden" role="note">
+          <EyeOff size={16} aria-hidden="true" />
+          <span>{t(($) => $.account.device.hidden)}</span>
+        </p>
+        <div className="device-login__ways">
+          {telegram}
+          {!phone && (
+            <a className="device-login__browser" href={issued.link} target="_blank" rel="noopener noreferrer">
+              {t(($) => $.account.device.openBrowser)}
+              <ExternalLink size={16} aria-hidden="true" />
+            </a>
+          )}
+        </div>
+        <p className="device-login__wait" role="status">
+          <LoaderCircle size={16} className="spin" aria-hidden="true" /> {t(($) => $.account.device.waiting)}
+        </p>
+      </div>
+    );
   return (
     <div className="device-login" data-client={phone ? 'android' : 'desktop'}>
       <div className="device-login__pair">
@@ -277,8 +303,8 @@ export function DeviceLogin({ onSignedIn }: { onSignedIn: () => void }) {
 
 /**
  * Окно «Вход через Telegram» в приложении (шаг 6.1). Вошли — отметка «здесь входили» (служба спрашивается, кто вошёл),
- * запросы аккаунта перечитываются, главная здоровается и спрашивает о переносе полки (как после входа на сайте), окно
- * закрывается.
+ * запросы аккаунта перечитываются, главная узнаёт о входе (вопрос о переносе полки, как после входа на сайте), а окно
+ * не исчезает молча: называет, кем вошли (ревью безопасности — чужой аккаунт виден сразу), и закрывается по «Готово».
  */
 export function DeviceLoginDialog({
   open,
@@ -289,25 +315,58 @@ export function DeviceLoginDialog({
 }) {
   const { t } = useTranslation();
   const client = useQueryClient();
+  const [signed, setSigned] = useState(false);
   return (
     <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next) setSigned(false);
+        onOpenChange(next);
+      }}
       title={t(($) => $.account.device.title)}
       icon={<Send />}
       size="md"
       className="device-login-dialog"
     >
-      {open && (
-        <DeviceLogin
-          onSignedIn={() => {
-            setSignedHint(true);
-            void client.invalidateQueries({ queryKey: ACCOUNT_QUERY });
-            announceDeviceSignIn();
-            onOpenChange(false);
-          }}
-        />
-      )}
+      {open &&
+        (signed ? (
+          <SignedIn
+            onDone={() => {
+              setSigned(false);
+              onOpenChange(false);
+            }}
+          />
+        ) : (
+          <DeviceLogin
+            onSignedIn={() => {
+              setSignedHint(true);
+              void client.invalidateQueries({ queryKey: ACCOUNT_QUERY });
+              announceDeviceSignIn();
+              setSigned(true);
+            }}
+          />
+        ))}
     </Dialog>
+  );
+}
+
+/** Итог входа в окне: лицо и «Вы вошли как …» (пока служба не назвала — «Вы вошли через Telegram»), «Готово». */
+function SignedIn({ onDone }: { onDone: () => void }) {
+  const { t } = useTranslation();
+  const { me } = useTelegramAccount();
+  const done = useRef<HTMLButtonElement>(null);
+  useEffect(() => done.current?.focus(), []);
+  return (
+    <div className="device-login device-login--signed" role="status">
+      <span className="device-login__face" aria-hidden="true">
+        {me ? <Avatar name={me.name} src={me.avatar} large /> : <Check size={24} />}
+      </span>
+      <p className="device-login__signed">
+        {me ? t(($) => $.account.signedAs, { name: me.name }) : t(($) => $.account.panel.signedIn)}
+      </p>
+      <Button ref={done} variant="primary" onClick={onDone}>
+        {t(($) => $.account.device.done)}
+      </Button>
+    </div>
   );
 }

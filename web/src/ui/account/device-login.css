@@ -132,3 +132,48 @@
     animation: none;
   }
 }
+
+/* Показ экрана во встрече: вместо QR и кода — тихая плашка (ревью безопасности шага 6.1). */
+.device-login__hidden {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.device-login__hidden > svg {
+  margin-top: 2px;
+}
+
+/* Вошли: лицо, «Вы вошли как …» и «Готово» — по центру окна. */
+.device-login--signed {
+  justify-items: center;
+  gap: var(--space-3);
+  text-align: center;
+}
+.device-login__face {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--brand-telegram-fill);
+  color: var(--brand-telegram-ink);
+}
+.device-login__face .avatar {
+  width: 64px;
+  height: 64px;
+  font-size: var(--text-xl);
+}
+.device-login__signed {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}

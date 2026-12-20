@@ -38,6 +38,7 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
   const settle = () => requestAnimationFrame(() => self.current?.focus({ preventScroll: true }));
   const signIn = useSignIn('settings');
   const signOut = useSignOut(settle);
+  const signOutAll = useSignOut(settle, true);
   const invisible = useInvisible(account.me);
   const [asking, setAsking] = useState(false);
   const [erasing, setErasing] = useState(false);
@@ -144,6 +145,15 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
                 {failureText(invisible.error, 'telegram')}
               </p>
             )}
+            <div className="account-panel__everywhere">
+              <div className="setting-row__text">
+                <span className="setting-row__label">{t(($) => $.account.signOutAll)}</span>
+                <span className="setting-row__hint">{t(($) => $.account.signOutAllHint)}</span>
+              </div>
+              <Button size="sm" loading={signOutAll.busy} onClick={() => void signOutAll.run()}>
+                {t(($) => $.account.signOutAll)}
+              </Button>
+            </div>
             <div className="account-panel__foot">
               <Button
                 size="sm"

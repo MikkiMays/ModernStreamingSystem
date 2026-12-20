@@ -26,7 +26,8 @@ import { currentPlatform } from '../../media/platform';
 import { readPreferences, savePreferences, type Preferences } from '../../core/preferences';
 import { Store } from '../../core/store';
 import { SHEET } from '../breakpoints';
-import { Avatar, useMediaQuery, useStore, type Theme } from '../primitives';
+import { Avatar, useMediaQuery, useStore, useStoreValue, type Theme } from '../primitives';
+import { ScreenSharing } from '../account/sharing';
 import { IconButton } from '../kit';
 import { SettingsTargetContext, type SettingsTarget } from './Row';
 import {
@@ -65,6 +66,9 @@ import { closeHelp } from '../support/help';
 import { DesktopSection } from './DesktopSection';
 import { OverlaySection } from './OverlaySection';
 import './settings.css';
+
+/** Вне встречи показа экрана нет. */
+const notSharing = new Store({ screen: false });
 
 const ICONS: Record<SectionId, ComponentType<LucideProps>> = {
   profile: User,
@@ -124,6 +128,11 @@ export function SettingsWindow({
   const { t } = useTranslation();
   const saved = useMemo(() => new Store(readPreferences()), []);
   const preferences = useStore(meeting?.media.preferences ?? saved);
+  // Идёт показ экрана — окно входа по коду прячет QR и код (шаг 6.1): их видят зрители показа.
+  const sharing = useStoreValue(
+    (meeting?.media.state ?? notSharing) as Store<{ screen: boolean }>,
+    (s) => s.screen,
+  );
   const phone = useMediaQuery(SHEET);
   const [place, setPlace] = useState<Place>(() => reachable(placeFor(section)));
   const [target, setTarget] = useState<SettingsTarget>({ nonce: 0 });
@@ -285,7 +294,9 @@ export function SettingsWindow({
         return <SoundsSection preferences={preferences} change={change} />;
       case 'profile':
         return (
-          <ProfileSection preferences={preferences} change={change} avatar={avatar} inMeeting={!!meeting} />
+          <ScreenSharing.Provider value={sharing}>
+            <ProfileSection preferences={preferences} change={change} avatar={avatar} inMeeting={!!meeting} />
+          </ScreenSharing.Provider>
         );
       case 'appearance':
         return (
@@ -313,7 +324,11 @@ export function SettingsWindow({
       case 'overlay':
         return <OverlaySection preferences={preferences} change={change} />;
       case 'accounts':
-        return <AccountsSection preferences={preferences} change={change} inMeeting={!!meeting} />;
+        return (
+          <ScreenSharing.Provider value={sharing}>
+            <AccountsSection preferences={preferences} change={change} inMeeting={!!meeting} />
+          </ScreenSharing.Provider>
+        );
       case 'server':
         return (
           <ServerSection

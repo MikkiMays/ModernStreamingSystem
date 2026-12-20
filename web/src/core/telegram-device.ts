@@ -41,6 +41,12 @@ export interface DeviceInfo {
   platform: string;
   createdAt: string;
   expiresIn: number;
+  /**
+   * Пришли по ссылке (QR, «Войти через браузер», Mini App): три коротких кода — настоящий и два ложных. Человек
+   * выбирает тот, что на экране его приложения (RFC 8628 §3.3.1): чужая ссылка без экрана с кодом не подтвердится.
+   * Набравшему код руками выбора нет.
+   */
+  choices?: string[];
 }
 
 /** Опрос и спрос службы — с её походом в учёт; ждём не дольше обычного аккаунта. */
@@ -54,8 +60,9 @@ export const deviceApi = {
   cancel: (device: string) => webCall<void>('POST', '/device/cancel', { device }),
   /** Страница `/device`: что за приложение просит войти. */
   look: (code: string) => webCall<DeviceInfo>('POST', '/device/look', { code }),
-  /** Страница `/device`: «Подтвердить» или «Отклонить». */
-  confirm: (code: string, approve: boolean) => webCall<void>('POST', '/device/confirm', { code, approve }),
+  /** Страница `/device`: «Подтвердить» (по ссылке — с выбранным кодом `pick`) или «Отклонить». */
+  confirm: (code: string, approve: boolean, pick?: string) =>
+    webCall<void>('POST', '/device/confirm', { code, approve, ...(pick ? { pick } : {}) }),
 };
 
 /** Здесь вход — по коду: приложение Windows или Android, а не сайт и не Mini App. */

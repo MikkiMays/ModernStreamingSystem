@@ -197,6 +197,8 @@ export const accountApi = {
   },
   /** Выйти на этом устройстве: служба стирает сессию и cookie (и без сессии отвечает 204). */
   logout: () => call<void>('POST', '/logout'),
+  /** «Выйти везде» (шаг 6.1): закрыть все сессии человека — сайт в любых браузерах и приложения. */
+  logoutAll: () => call<void>('POST', '/logout-all'),
   me: () => call<AccountMe>('GET', '/me'),
   editMe: (patch: AccountMePatch) => call<AccountMe>('PATCH', '/me', patch),
   /** «Удалить мои данные» — как в Mini App; служба заодно стирает cookie. */
@@ -267,6 +269,14 @@ export function setSignedHint(on: boolean) {
 /** Устройство открыло `?tg-preview=1`: вход показан, пока служба пускает только проверяющих (решение 22). */
 export function previewOn(): boolean {
   return stored(localStorage, PREVIEW_KEY) === '1';
+}
+
+/**
+ * Показ входа проверяющему в приложении Windows (шаг 6.1): адреса с `?tg-preview=1` у оболочки нет, поэтому показ
+ * включает ссылка `cord://settings/tgpreview` (оболочка передаёт её странице как раздел настроек).
+ */
+export function enablePreview() {
+  store(localStorage, PREVIEW_KEY, '1');
 }
 
 function markPending() {

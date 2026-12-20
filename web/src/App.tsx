@@ -18,6 +18,8 @@ import {
   markAccountEntry,
   onSignedOutElsewhere,
   takeLoginReturn,
+  enablePreview,
+  type LoginReturn,
   unmarkAccountEntry,
 } from './core/telegram-account';
 import { onDeviceSignIn } from './core/telegram-device';
@@ -86,10 +88,10 @@ function Workspace() {
     ошибку, а итог входа должен дожить до главной (правило 20, п. 5). Удачный вход из настроек (`open=accounts`)
     открывает «Настройки → Аккаунты» (В-3 сверки).
   */
-  const [login, setLogin] = useState(takeLoginReturn);
-  // Приложение вошло по коду (шаг 6.1, окно «Вход через Telegram»): главная здоровается и спрашивает о переносе полки
-  // так же, как после возврата `?tg=ok` на сайте.
-  useEffect(() => onDeviceSignIn(() => setLogin({ result: 'ok', open: null })), []);
+  const [login, setLogin] = useState<LoginReturn & { quiet?: boolean }>(takeLoginReturn);
+  // Приложение вошло по коду (шаг 6.1, окно «Вход через Telegram»): главная спрашивает о переносе полки так же, как
+  // после возврата `?tg=ok` на сайте, а «Вы вошли как …» уже сказало само окно (`quiet`).
+  useEffect(() => onDeviceSignIn(() => setLogin({ result: 'ok', open: null, quiet: true })), []);
   const [error, setError] = useState('');
   const [favoriteSettings, setFavoriteSettings] = useState<Favorite | null>(null);
   // «Перейти туда» (T52) ведёт на экран входа в другую встречу: он собирается заново, а не
@@ -268,6 +270,13 @@ function Workspace() {
         return;
       }
       if (command.type === 'settings.open') {
+        // Показ входа через Telegram проверяющему в приложении (шаг 6.1, ступень testers): адреса с `?tg-preview=1`
+        // у оболочки нет — его заменяет ссылка `cord://settings/tgpreview`.
+        if (command.tab === 'tgpreview') {
+          enablePreview();
+          setSection('accounts');
+          return;
+        }
         setSection(typeof command.tab === 'string' ? command.tab : 'profile');
         return;
       }
@@ -465,6 +474,7 @@ function Workspace() {
             void recent(admission.roomId, true);
           }}
           login={login.result}
+          loginQuiet={login.quiet}
           onLoginShown={() => setLogin({ result: null, open: null })}
         />
       )}

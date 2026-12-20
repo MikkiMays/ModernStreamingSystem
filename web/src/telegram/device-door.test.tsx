@@ -53,6 +53,7 @@ beforeEach(() => {
           platform: 'Windows',
           createdAt: '2026-12-20T14:05:00Z',
           expiresIn: 500,
+          choices: ['KMNP-QRST', 'ABCD-EFGH', 'WXYZ-2345'],
         });
       if (String(url).endsWith('/device/confirm')) return new Response(null, { status: 204 });
       return json({ code: 'TG_PLACE_UNKNOWN', detail: 'нет' }, 404);
@@ -74,12 +75,15 @@ describe('Mini App: вход приложения по коду (шаг 6.1)', (
     expect(requests).toEqual([
       { url: '/api/v1/telegram/app/device/look', auth: `tma ${INIT}`, body: { code: LINK_CODE } },
     ]);
+    // По ссылке — выбор кода со своего экрана (ревью безопасности): без него «Подтвердить» не нажать.
+    expect(screen.getByRole('button', { name: 'Подтвердить' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('radio', { name: 'ABCD-EFGH' }));
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
     expect(await screen.findByRole('heading', { name: 'Вход подтверждён' })).toBeInTheDocument();
     expect(requests[1]).toEqual({
       url: '/api/v1/telegram/app/device/confirm',
       auth: `tma ${INIT}`,
-      body: { code: LINK_CODE, approve: true },
+      body: { code: LINK_CODE, approve: true, pick: 'ABCD-EFGH' },
     });
     expect(requests.some((r) => r.url.includes('/app/session'))).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));

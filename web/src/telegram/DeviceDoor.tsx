@@ -46,7 +46,7 @@ export function DeviceDoor({ shell, code }: { shell: TelegramShell; code: string
     const api = new TelegramApi(shell.initData);
     return {
       look: (value) => api.deviceLook(value),
-      confirm: (value, approve) => api.deviceConfirm(value, approve),
+      confirm: (value, approve, pick) => api.deviceConfirm(value, approve, pick),
     };
   });
   const [who] = useState(() => whoOf(shell.initData));

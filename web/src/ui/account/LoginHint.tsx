@@ -33,7 +33,8 @@ export function LoginHint() {
       setHidden(true);
     }
   }, [signedIn]);
-  if (hidden || !toured || account.status !== 'out' || !account.available) return null;
+  // Окно входа по коду (приложения, шаг 6.1) живёт и после входа — до «Готово», когда подсказки уже нет.
+  if (hidden || !toured || account.status !== 'out' || !account.available) return signIn.dialog;
   return (
     <section className="account-hint" aria-labelledby={title} style={paint('telegram')}>
       <span className="account-hint__plate" aria-hidden="true">
