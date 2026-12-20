@@ -1,0 +1,14 @@
+# Стенд разработки, НТ и ПСИ `callcord.ru` на машине пульта (Hetzner, 20.12.2026): наложение на `compose.yaml`, которое
+# включает `.env` стенда строкой `COMPOSE_FILE=compose.yaml:compose.stand.yaml` (`scripts/stand.mjs env`).
+#
+# Своя база, свои вложения и данные служб: в прежних томах установки (`modern-streaming_*`) лежит устаревшая копия
+# продукта на момент переезда ядра в Москву — данные людей на стенд не попадают, а удалить копию можно только словом
+# владельца. Сертификаты общие (edge один на пульт `admin.cord.online` и стенд), тома пульта и мониторинга — прежние.
+# Без наложения (продукт, аварийный подъём `infra/standby/promote.sh`) — прежние тома. Проверка — `infra/stand/compose-test.sh`.
+volumes:
+  database:
+    name: cord-stand-database
+  uploads:
+    name: cord-stand-uploads
+  services-data:
+    name: cord-stand-services-data
