@@ -31,6 +31,7 @@ const phoneSizes = [
   [360, 780],
   [430, 932],
   [844, 390],
+  [932, 430],
 ];
 const deskSizes = [
   [1280, 800],
@@ -88,12 +89,37 @@ async function measure(page, felt) {
     const r = node.getBoundingClientRect();
     const visibleW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
     const visibleH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+    // Наложения, которых быть не должно: лист на лотке хода, лента на полосе или лотке, ставка нижнего места на
+    // банке; и цели нажатия меньше 44 px на сцене (на телефоне — касание).
+    const box = (selector) => {
+      const node = document.querySelector(selector);
+      if (!node || !node.getClientRects().length) return null;
+      const rect = node.getBoundingClientRect();
+      return rect.width && rect.height ? rect : null;
+    };
+    const overlap = (a, b) =>
+      !!a && !!b && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    const tray = box('.poker-under');
+    const stage = document.querySelector('.stage[data-stage-layer]:not([data-away])');
+    const small = stage
+      ? [...stage.querySelectorAll('button, summary, select, [role="switch"], input[type="range"]')].filter(
+          (el) => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && (rect.width < 44 || rect.height < 44);
+          },
+        ).length
+      : 0;
     return {
       vw,
       vh,
       felt: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
       share: Math.round(((visibleW * visibleH) / (vw * vh)) * 100) / 100,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      header: !!box('.meeting-header'),
+      sheetOverTray: overlap(box('.poker-sheet'), tray),
+      feedOverBar: overlap(box('.poker-log'), box('.poker-bar')) || overlap(box('.poker-log'), tray),
+      betOverPot: overlap(box(".poker-seat[data-side='bottom'] .poker-bet"), box('.poker-pot')),
+      small,
     };
   }, felt);
 }
@@ -209,8 +235,28 @@ try {
       if (await raise.count()) {
         await raise.click();
         await shootPhone(phone, 'poker-raise', '.poker-felt');
+        await phone
+          .locator('.poker-sizer-row .button.ghost')
+          .click({ timeout: 3000 })
+          .catch(() => {});
       }
     }
+    // Зритель у стола и лента на телефоне: лист настроек не ложится на лоток, лента — на полосу и лоток.
+    const watcher = await join(invite, 'Зритель', 1280, 800, false);
+    await phone.locator('.people-strip .person-tile').first().waitFor({ timeout: 20000 });
+    const settings = phone.locator('.poker-bar').getByRole('button', { name: 'Настройки игры' });
+    await settings.click();
+    const feed = phone.locator('.poker-sheet').getByRole('switch', { name: /Лента игры/ });
+    if ((await feed.getAttribute('aria-checked')) !== 'true') await feed.click();
+    const watchSizes = [
+      [390, 844],
+      [844, 390],
+      [932, 430],
+    ];
+    await shootPhone(phone, 'poker-watch-sheet', '.poker-felt', watchSizes);
+    await settings.click();
+    await shootPhone(phone, 'poker-watch', '.poker-felt', watchSizes);
+    await watcher.context().close();
     await closeTable(host, '.poker');
   }
   if (games.has('durak')) {
