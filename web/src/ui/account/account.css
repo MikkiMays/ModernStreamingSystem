@@ -487,3 +487,17 @@
 .home-friend__join {
   flex: none;
 }
+
+/* «Выйти везде» (шаг 6.1) — строкой в панели вошедшего: что сделает и кнопка справа; в узком окне кнопка — под
+   пояснением. */
+.account-panel__everywhere {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+.account-panel__everywhere > .setting-row__text {
+  flex: 1 1 16rem;
+  min-width: 0;
+}

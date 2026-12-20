@@ -73,6 +73,10 @@ type Config struct {
 	WebOrigin string
 	// WebLogin — ступень входа на сайте: WebLoginOff, WebLoginTesters или WebLoginOn.
 	WebLogin string
+	// DeviceLogin — ступень входа в приложениях по коду (шаг 6.1, TELEGRAM_DEVICE_LOGIN): те же слова, что у WebLogin,
+	// по умолчанию — выключен. Сессия приложения — сессия сайта, поэтому вход по коду работает, только пока и вход на
+	// сайте не `off`.
+	DeviceLogin string
 }
 
 // OIDCReady — пара клиента входа на сайте задана целиком.
@@ -159,6 +163,10 @@ func Load(env func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	device, err := stage("TELEGRAM_DEVICE_LOGIN", get("TELEGRAM_DEVICE_LOGIN"))
+	if err != nil {
+		return Config{}, err
+	}
 	issuer, err := oidcIssuer(or("TELEGRAM_OIDC_ISSUER", DefaultOIDCIssuer))
 	if err != nil {
 		return Config{}, err
@@ -181,6 +189,10 @@ func Load(env func(string) string) (Config, error) {
 	if login != WebLoginOff && !strings.HasPrefix(site, "https://") {
 		return Config{}, errors.New("TELEGRAM_WEB_ORIGIN: вход на сайте включён, а источник сайта — не https")
 	}
+	// Вход по коду ставит ту же cookie сессии сайта и строит ссылки подтверждения от источника сайта.
+	if device != WebLoginOff && !strings.HasPrefix(site, "https://") {
+		return Config{}, errors.New("TELEGRAM_WEB_ORIGIN: вход в приложениях включён, а источника сайта нет или он не https")
+	}
 	return Config{
 		Token:          Secret(get("CORD_ONLINE_TELEGRAM_BOT_TOKEN")),
 		CoreURL:        or("CORE_URL", "http://127.0.0.1:8080"),
@@ -200,19 +212,24 @@ func Load(env func(string) string) (Config, error) {
 		OIDCIssuer:       issuer,
 		WebOrigin:        site,
 		WebLogin:         login,
+		DeviceLogin:      device,
 	}, nil
 }
 
 // webLogin — ступень входа на сайте: пусто — выключен. Иное слово — ошибка запуска, а не «выключен»: опечатка в
 // `on` иначе молча оставила бы вход закрытым. Само слово в ошибку не идёт — как у прочих переменных.
-func webLogin(value string) (string, error) {
-	switch stage := strings.ToLower(value); stage {
+func webLogin(value string) (string, error) { return stage("TELEGRAM_WEB_LOGIN", value) }
+
+// stage — ступень `off`, `testers` или `on` из переменной name (вход на сайте, вход в приложениях): пусто —
+// выключено, регистр не важен, иное слово — ошибка с именем переменной (само слово в ошибку не идёт).
+func stage(name, value string) (string, error) {
+	switch word := strings.ToLower(value); word {
 	case "":
 		return WebLoginOff, nil
 	case WebLoginOff, WebLoginTesters, WebLoginOn:
-		return stage, nil
+		return word, nil
 	}
-	return "", errors.New("TELEGRAM_WEB_LOGIN: ждали off, testers или on")
+	return "", errors.New(name + ": ждали off, testers или on")
 }
 
 // origin — источник адреса, как его пишет браузер в заголовке Origin: `схема://узел[:порт]` строчными, без пути и без

@@ -176,12 +176,6 @@ const ALLOWED: { file: string; selector: string; rule: string; why: string }[] =
     why: 'подсветка цели шага знакомства, а не фокус',
   },
   {
-    file: 'ui/shell.css',
-    selector: 'summary::after',
-    rule: 'толщина линии',
-    why: 'треугольник «раскрыть» нарисован рамкой',
-  },
-  {
     file: 'ui/home/home.css',
     selector: '.home-here__pulse',
     rule: 'кольцо тенью',

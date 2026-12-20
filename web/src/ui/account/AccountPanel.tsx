@@ -22,7 +22,8 @@ import './account.css';
  *   Mini App) и «Удалить мои данные» — только через диалог, где сказано, что сотрётся.
  * - Вход приостановлен (`paused`: отметка «здесь входили» есть, а служба не отвечает «вошёл») — «Выйти» всё равно
  *   есть (M9).
- * - Входа нет (сайт закрыт для входа, приложения Windows и Android) — «Скоро», плашка серая, как до шага 6.
+ * - Входа нет (сайт закрыт для входа; в приложениях Windows и Android — служба без входа по коду, шаг 6.1) —
+ *   «Скоро», плашка серая, как до шага 6. В приложениях кнопка открывает окно входа по коду — и во встрече тоже.
  * - Каталог ещё не ответил (до 15 с, чаще во встрече) — плашка серая и без действия: ни синего, ни «Скоро» до ответа.
  *
  * Цвет Telegram у строки — только когда она предлагает вход кнопкой или называет вошедшего (знак у имени). Нажатое
@@ -37,6 +38,7 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
   const settle = () => requestAnimationFrame(() => self.current?.focus({ preventScroll: true }));
   const signIn = useSignIn('settings');
   const signOut = useSignOut(settle);
+  const signOutAll = useSignOut(settle, true);
   const invisible = useInvisible(account.me);
   const [asking, setAsking] = useState(false);
   const [erasing, setErasing] = useState(false);
@@ -62,8 +64,11 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
     }
   };
 
-  /** Кнопка входа есть на самом деле: вход открыт, человек не вошёл и не во встрече. */
-  const offering = status === 'out' && account.available && !inMeeting;
+  /**
+   * Кнопка входа есть на самом деле: вход открыт, человек не вошёл и не во встрече — кроме приложений (шаг 6.1): там
+   * вход — окно с кодом, а не уход страницы, и разговор он не обрывает.
+   */
+  const offering = status === 'out' && account.available && (!inMeeting || !account.leaves);
   const soon = account.ready && status === 'out' && !account.available;
   const painted = offering || status === 'in' || status === 'paused';
   const hint =
@@ -72,7 +77,7 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
       : status === 'paused'
         ? t(($) => $.account.paused)
         : status === 'out' && account.available
-          ? inMeeting
+          ? inMeeting && account.leaves
             ? t(($) => $.account.panel.fromHome)
             : t(($) => $.account.panel.pitch)
           : null;
@@ -124,6 +129,7 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
           {signIn.error}
         </p>
       )}
+      {signIn.dialog}
       {status === 'in' && me && (
         <div className="setting-row__below">
           <div className="account-panel">
@@ -139,6 +145,15 @@ export function TelegramAccountRow({ inMeeting = false }: { inMeeting?: boolean 
                 {failureText(invisible.error, 'telegram')}
               </p>
             )}
+            <div className="account-panel__everywhere">
+              <div className="setting-row__text">
+                <span className="setting-row__label">{t(($) => $.account.signOutAll)}</span>
+                <span className="setting-row__hint">{t(($) => $.account.signOutAllHint)}</span>
+              </div>
+              <Button size="sm" loading={signOutAll.busy} onClick={() => void signOutAll.run()}>
+                {t(($) => $.account.signOutAll)}
+              </Button>
+            </div>
             <div className="account-panel__foot">
               <Button
                 size="sm"
@@ -195,7 +210,7 @@ export function ProfileAccountLine({ inMeeting = false }: { inMeeting?: boolean 
   const signIn = useSignIn('settings');
   const signOut = useSignOut(() => requestAnimationFrame(() => self.current?.focus({ preventScroll: true })));
   const { status, me } = account;
-  const out = status === 'out' && account.available && !inMeeting;
+  const out = status === 'out' && account.available && (!inMeeting || !account.leaves);
   if (!out && status !== 'in' && status !== 'paused') return null;
   return (
     <div
@@ -234,6 +249,7 @@ export function ProfileAccountLine({ inMeeting = false }: { inMeeting?: boolean 
           {signIn.error}
         </p>
       )}
+      {signIn.dialog}
     </div>
   );
 }

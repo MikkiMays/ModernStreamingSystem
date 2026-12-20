@@ -80,6 +80,10 @@ case $meetings in
   *) echo "Неизвестно, идут ли встречи продукта — выкатка отложена." >&2; exit 1 ;;
 esac
 head=$(git rev-parse --short HEAD)
+# Сверка — полным хешем: длину короткого git выбирает по числу объектов своей репы, и у ядра тот же коммит мог
+# зваться длиннее (79b6d0e0 здесь, 79b6d0e03 там — 20.12.2026). Метка образа короткая — сверяется префиксом.
+head_full=$(git rev-parse HEAD)
+same_commit() { [[ ${#1} -ge 7 && $head_full == "$1"* ]]; }
 if [[ -n $(git status --porcelain --untracked-files=no -- . ':!backlog' | head -1) ]]; then
   echo "В рабочем дереве правки отслеживаемых файлов — образ был бы не из $head. Сначала коммит." >&2
   exit 1
@@ -91,7 +95,7 @@ if ((BUILD && !DRY)); then
 fi
 for service in "$@"; do
   label=$(docker image inspect -f '{{index .Config.Labels "cord.build"}}' "modern-streaming-$service:latest" 2>/dev/null || true)
-  if [[ $label != "$head" ]]; then
+  if ! same_commit "$label"; then
     if ((DRY)); then dry "образ $service здесь — из «${label:-без метки}», HEAD $head: выкатка пересобрала бы его"
     else echo "Образ $service здесь собран из «${label:-без метки}», а HEAD — $head. Без --no-build он соберётся сам." >&2; exit 1
     fi
@@ -99,19 +103,19 @@ for service in "$@"; do
 done
 
 # ── 3. Код ядра ───────────────────────────────────────────────────────────────────────────────────────────────────
-core_head=$(at_core "git rev-parse --short HEAD")
-if [[ $core_head != "$head" ]]; then
+core_head=$(at_core "git rev-parse HEAD")
+if [[ $core_head != "$head_full" ]]; then
   if ((DRY)); then
-    dry "код ядра $core_head → $head: пакет git и перемотка"
+    dry "код ядра ${core_head:0:9} → $head: пакет git и перемотка"
   else
-    say "код ядра $core_head → $head"
+    say "код ядра ${core_head:0:9} → $head"
     bundle=$(mktemp)
     trap 'rm -f "$bundle"' EXIT
     git bundle create -q "$bundle" HEAD
     "${SSH[@]}" "$host" "cat > /tmp/cord-ship.bundle" <"$bundle"
     at_core "git fetch -q /tmp/cord-ship.bundle HEAD && git merge --ff-only FETCH_HEAD >/dev/null; rc=\$?; rm -f /tmp/cord-ship.bundle; exit \$rc" </dev/null || true
-    core_head=$(at_core "git rev-parse --short HEAD")
-    [[ $core_head == "$head" ]] || { echo "Ядро не перемоталось до $head (там $core_head): свои коммиты на ядре? Стоп." >&2; exit 1; }
+    core_head=$(at_core "git rev-parse HEAD")
+    [[ $core_head == "$head_full" ]] || { echo "Ядро не перемоталось до $head (там ${core_head:0:9}): свои коммиты на ядре? Стоп." >&2; exit 1; }
   fi
 fi
 

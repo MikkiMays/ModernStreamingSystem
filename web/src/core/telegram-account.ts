@@ -126,19 +126,42 @@ function worded(error: unknown): unknown {
   return text ? new ApiError(error.status, error.code, text, error.problem, error.retryAfter) : error;
 }
 
-async function call<T>(method: string, path: string, body?: object, wait = WAIT_MS): Promise<T> {
+/** Сигнал, что срабатывает по первому из двух: `AbortSignal.any` есть не во всех WebView Android. */
+function either(a: AbortSignal, b: AbortSignal): AbortSignal {
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([a, b]);
+  const both = new AbortController();
+  for (const one of [a, b]) {
+    if (one.aborted) both.abort(one.reason);
+    else one.addEventListener('abort', () => both.abort(one.reason), { once: true });
+  }
+  return both.signal;
+}
+
+/**
+ * Запрос к ручкам сайта службы (`/telegram/web…`): cookie того же источника, `X-Cord-Web: 1` и слово клиента; срок —
+ * `wait`, а `signal` вызывающего (окно входа по коду закрыли) обрывает запрос раньше. Отказ без фразы — словами каталога.
+ */
+export async function webCall<T>(
+  method: string,
+  path: string,
+  body?: object,
+  wait = WAIT_MS,
+  signal?: AbortSignal,
+): Promise<T> {
+  const timeout = AbortSignal.timeout(wait);
   try {
     return await request<T>(`${BASE}${path}`, {
       method,
       credentials: 'same-origin',
       ...(body ? { body: JSON.stringify(body) } : {}),
       headers: { ...clientHeaders(), [WEB_HEADER]: '1' },
-      signal: AbortSignal.timeout(wait),
+      signal: signal ? either(timeout, signal) : timeout,
     });
   } catch (error) {
     throw worded(error);
   }
 }
+const call = webCall;
 
 /** Уход страницы к Telegram; свой — только в тестах (jsdom не уходит со страницы). */
 let navigate = (url: string) => location.assign(url);
@@ -165,7 +188,7 @@ export const accountApi = {
    * (решение 6). Перед уходом — отметка «вход начат здесь»: только с ней возврат `?tg=ok` ставит «здесь входили».
    * Обещание не исполняется — страница уходит; отказ («вход выключен», предел) — виден, не уходя.
    */
-  async login(returnTo: 'home' | 'settings'): Promise<never> {
+  async login(returnTo: 'home' | 'settings' | 'device'): Promise<never> {
     const { url } = await call<{ url: string }>('POST', '/login', { return: returnTo });
     if (!isTelegramLogin(url)) throw new FriendlyError(t(($) => $.account.result.failed));
     markPending();
@@ -174,6 +197,8 @@ export const accountApi = {
   },
   /** Выйти на этом устройстве: служба стирает сессию и cookie (и без сессии отвечает 204). */
   logout: () => call<void>('POST', '/logout'),
+  /** «Выйти везде» (шаг 6.1): закрыть все сессии человека — сайт в любых браузерах и приложения. */
+  logoutAll: () => call<void>('POST', '/logout-all'),
   me: () => call<AccountMe>('GET', '/me'),
   editMe: (patch: AccountMePatch) => call<AccountMe>('PATCH', '/me', patch),
   /** «Удалить мои данные» — как в Mini App; служба заодно стирает cookie. */
@@ -244,6 +269,14 @@ export function setSignedHint(on: boolean) {
 /** Устройство открыло `?tg-preview=1`: вход показан, пока служба пускает только проверяющих (решение 22). */
 export function previewOn(): boolean {
   return stored(localStorage, PREVIEW_KEY) === '1';
+}
+
+/**
+ * Показ входа проверяющему в приложении Windows (шаг 6.1): адреса с `?tg-preview=1` у оболочки нет, поэтому показ
+ * включает ссылка `cord://settings/tgpreview` (оболочка передаёт её странице как раздел настроек).
+ */
+export function enablePreview() {
+  store(localStorage, PREVIEW_KEY, '1');
 }
 
 function markPending() {

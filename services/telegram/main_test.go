@@ -116,8 +116,10 @@ func TestStartLogNamesWebLoginWithoutValues(t *testing.T) {
 
 	line, text := start(config.Config{Token: "700100900:SECRET-token", OIDCClientID: "700100900",
 		OIDCClientSecret: "client-SECRET-xyz", OIDCIssuer: "https://oauth.telegram.org",
-		WebOrigin: "https://cord.online", WebLogin: config.WebLoginTesters})
-	if line["web_login"] != "testers" || line["oidc"] != true || line["oidc_client_is_bot"] != true {
+		WebOrigin: "https://cord.online", WebLogin: config.WebLoginTesters, DeviceLogin: config.WebLoginTesters})
+	// Шаг 6.1: ступень входа в приложениях по коду — своим словом.
+	if line["web_login"] != "testers" || line["device_login"] != "testers" || line["oidc"] != true ||
+		line["oidc_client_is_bot"] != true {
 		t.Fatalf("строка запуска %s, ждали web_login=testers, oidc=true, oidc_client_is_bot=true", text)
 	}
 	for _, hidden := range []string{"700100900", "SECRET-token", "client-SECRET-xyz"} {
@@ -137,7 +139,7 @@ func TestStartLogNamesWebLoginWithoutValues(t *testing.T) {
 
 	// Без пары клиента и без слова о входе: вход выключен, а не «пусто».
 	line, text = start(config.Config{OIDCClientID: "cord-client-id"})
-	if line["web_login"] != "off" || line["oidc"] != false || line["oidc_client_is_bot"] != false {
+	if line["web_login"] != "off" || line["device_login"] != "off" || line["oidc"] != false || line["oidc_client_is_bot"] != false {
 		t.Fatalf("строка запуска %s, ждали web_login=off, oidc=false, oidc_client_is_bot=false", text)
 	}
 }
@@ -1220,7 +1222,7 @@ func TestMiniAppBindOffFollowsConfig(t *testing.T) {
 		app := miniApp(cfg)
 		app.Attach(&httpapi.Backend{Doors: namedDoors{"cord_online_bot"}})
 		code, body := get(t, app, "/api/v1/telegram/catalog")
-		want := fmt.Sprintf(`{"username":"cord_online_bot","ready":%v,"login":false}`, !off)
+		want := fmt.Sprintf(`{"username":"cord_online_bot","ready":%v,"login":false,"device":false}`, !off)
 		if code != http.StatusOK || strings.TrimSpace(body) != want {
 			t.Errorf("TELEGRAM_BIND_OFF=%v: каталог %d %s, ждали %s", off, code, body, want)
 		}

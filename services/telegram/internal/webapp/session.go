@@ -35,6 +35,8 @@ type Session struct {
 	PlaceID string
 	Exp     time.Time
 	Origin  time.Time
+	// Ceiling — только у сессии сайта (шаг 6.1): дальше какого мига заходы её не продлят. В токен Mini App не пишется.
+	Ceiling time.Time
 }
 
 // Renewed — сессия s, продлённая в момент now: ещё SessionTTL от now, но не дальше SessionMaxAge от выдачи. Человек,

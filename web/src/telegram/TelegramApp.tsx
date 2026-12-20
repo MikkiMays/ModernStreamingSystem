@@ -21,6 +21,7 @@ import { InviteGuest } from './bind/InviteGuest';
 import { PickChat } from './bind/Pick';
 import { PlaceSheet } from './bind/PlaceSheet';
 import { Redeem } from './bind/Redeem';
+import { DeviceDoor, deviceCodeOf } from './DeviceDoor';
 import { Elsewhere, Refused, Taken } from './Errors';
 import { Hub } from './hub/Hub';
 import { CreateMeeting, NoMeeting, OpenFromChat } from './Place';
@@ -123,9 +124,18 @@ export function TelegramApp({ shell }: { shell: TelegramShell | null }) {
   const [queryClient] = useState(telegramQueries);
   return (
     <QueryClientProvider client={queryClient}>
-      {shell ? <MiniApp shell={shell} /> : <Outside />}
+      {shell ? <Door shell={shell} /> : <Outside />}
     </QueryClientProvider>
   );
+}
+
+/**
+ * Куда ведёт запуск: ссылка кода входа приложения (`startapp=d…`, шаг 6.1) — вопрос о входе приложения, без сессии
+ * службы и места; всё прочее — прежний поток места и хаба.
+ */
+function Door({ shell }: { shell: TelegramShell }) {
+  const [code] = useState(() => deviceCodeOf(shell.initData));
+  return code ? <DeviceDoor shell={shell} code={code} /> : <MiniApp shell={shell} />;
 }
 
 function MiniApp({ shell }: { shell: TelegramShell }) {

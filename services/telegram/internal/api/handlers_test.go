@@ -542,7 +542,7 @@ func newWorld(t *testing.T) *world {
 	w.doors = places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)
 	w.doors.Rooms(kernelClient)
 	w.api.Attach(&Backend{Store: st, Core: kernelClient, Members: webapp.NewMemberships(bot, w.clock),
-		Doors: w.doors, Pictures: w.pictures})
+		Doors: w.doors, Pictures: w.pictures, Bot: bot})
 	return w
 }
 

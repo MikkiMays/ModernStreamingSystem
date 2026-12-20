@@ -25,6 +25,8 @@ interface HomeProps {
   onSectionClosed?: () => void;
   /** Итог возврата от Telegram (`?tg=`, шаг 6) — тостом на главной; `onLoginShown` — сказано, итог можно забыть. */
   login?: LoginResult | null;
+  /** Вход по коду в приложении (шаг 6.1): «Вы вошли как …» уже сказало окно входа — главная только спросит о полке. */
+  loginQuiet?: boolean;
   onLoginShown?: () => void;
 }
 export function Home(props: HomeProps) {
@@ -71,7 +73,12 @@ export function Home(props: HomeProps) {
       />
       {/* Только с итогом входа в адресе: иначе ему нечего сказать, а избранное он спросил бы и в клиенте Windows. */}
       {props.login && (
-        <AccountGreeting result={props.login} paused={settings} onShown={() => props.onLoginShown?.()} />
+        <AccountGreeting
+          result={props.login}
+          quiet={props.loginQuiet}
+          paused={settings}
+          onShown={() => props.onLoginShown?.()}
+        />
       )}
     </ToastProvider>
   );

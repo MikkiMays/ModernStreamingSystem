@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "Foto de perfil",
-        "hint": "Os participantes da reunião a veem",
+        "hint": "Os participantes da reunião veem seu nome e sua imagem",
         "keywords": "avatar foto imagem"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "Auto",
       "voiceGroup": "Voz e microfone",
-      "floorNote": "O Cord nunca envia abaixo desta qualidade",
+      "floorNote": "O Cord nunca envia abaixo da qualidade escolhida",
       "webScreen": "No navegador, a tela é compartilhada no modo “Nitidez”, até {{fps}} fps. O modo “Fluidez” e a escolha da taxa de quadros estão no app Cord para Windows"
     },
     "profile": {
@@ -1419,6 +1419,9 @@
     "opening": "Abrindo o Telegram…",
     "signedAs": "Você entrou como {{name}}",
     "signOut": "Sair",
+    "signOutAll": "Sair em todos os lugares",
+    "signedOutAll": "Você saiu em todos os dispositivos",
+    "signOutAllHint": "Encerra a entrada com o Telegram em todos os seus dispositivos, inclusive aqui",
     "signedOut": "Você saiu. As reuniões deste dispositivo continuam aqui",
     "menu": "Conta do Telegram: {{name}}",
     "settings": "Conta",
@@ -1478,6 +1481,53 @@
         "question_many": "{{count}} reuniões deste dispositivo ainda não estão na sua conta. Adicionar?",
         "question_other": "{{count}} reuniões deste dispositivo ainda não estão na sua conta. Adicionar?"
       }
+    },
+    "device": {
+      "title": "Entrar com o Telegram",
+      "starting": "Preparando o código…",
+      "scan": "Aponte a câmera do celular para o QR code — o Telegram vai abrir. Confirme a entrada e o Cord entra sozinho.",
+      "phone": "Abra o Telegram e confirme a entrada. Depois volte ao Cord — ele entra sozinho.",
+      "openTelegram": "Abrir o Telegram",
+      "openBrowser": "Entrar pelo navegador",
+      "qr": "QR code para entrar com o Telegram",
+      "code": "Código",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "left": "Código válido por mais {{time}}",
+      "elsewhere": "Ou abra {{page}} em qualquer dispositivo e digite o código.",
+      "waiting": "Aguardando confirmação…",
+      "expired": "O código expirou. Pegue um novo",
+      "denied": "Entrada recusada. Se foi você, pegue um código novo",
+      "refresh": "Código novo",
+      "done": "Pronto",
+      "hidden": "O código fica oculto enquanto você compartilha a tela. Pare o compartilhamento para vê-lo."
+    },
+    "approve": {
+      "page": "Entrar no app do Cord",
+      "enter": "Digite o código que aparece no app",
+      "field": "Código do app",
+      "next": "Continuar",
+      "checking": "Verificando o código…",
+      "signInFirst": "Para confirmar a entrada no app, entre aqui com o Telegram",
+      "question": "Entrar no {{app}}?",
+      "apps": {
+        "desktop": "Cord para Windows",
+        "android": "Cord para Android"
+      },
+      "requested": "Solicitado às {{time}}",
+      "as": "O app vai entrar como {{name}}",
+      "warning": "Confirme só se foi você quem começou esta entrada. Se outra pessoa mandou o código ou o link, recuse — senão ela terá acesso à sua conta do Cord.",
+      "confirm": "Confirmar",
+      "deny": "Recusar",
+      "approvedTitle": "Entrada confirmada",
+      "approved": "Volte ao app — ele entra sozinho.",
+      "deniedTitle": "Entrada recusada",
+      "denied": "O app não vai entrar. Se foi você, pegue um código novo no app.",
+      "close": "Fechar",
+      "home": "Ir para o início",
+      "pick": "Escolha o código que aparece na tela do seu app. Se não foi você quem começou esta entrada, recuse.",
+      "pickLabel": "Código na tela do app",
+      "retry": "Tentar de novo"
     }
   },
   "media": {
@@ -2637,7 +2687,7 @@
     "passwordPlaceholder": "Peça a quem convidou você",
     "connecting": "Conectando…",
     "connect": "Conectar",
-    "connected": "Conectado!",
+    "connected": "Conectado",
     "notConnected": "Não conectado"
   },
   "avatar": {
@@ -3876,6 +3926,7 @@
     "TG_BOT_NOT_ADMIN": "O Cord não vê os membros da conversa. Torne o Cord administrador da conversa",
     "TG_CODE_EXPIRED": "O código expirou. Gere um novo no Cord",
     "TG_CODE_INVALID": "O código não funcionou. Confira ou gere um novo no Cord",
+    "TG_CODE_MISMATCH": "O código não confere com a tela do app. Entrada recusada — pegue um código novo no app",
     "TG_INIT_DATA": "O Telegram não confirmou o acesso. Abra o Cord pela conversa de novo",
     "TG_MEETING_GONE": "A reunião da conversa não existe mais",
     "TG_MEETING_IDLE": "A reunião não está acontecendo agora. Peça a quem convidou você para entrar e abra o link novamente",

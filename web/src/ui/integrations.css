@@ -1008,6 +1008,11 @@ input.music-search__input:focus-visible {
   .ui-icon-button.music-queue__more {
     opacity: 1;
   }
+  /* 16 px: мельче iOS увеличивает страницу при фокусе в поле (аудит 20.12); рост — до пальца. */
+  input.music-search__input {
+    min-height: var(--touch-target);
+    font-size: var(--text-md);
+  }
 }
 
 /* очередь */

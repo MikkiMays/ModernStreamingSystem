@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "Profilbild",
-        "hint": "Für Teilnehmer des Meetings sichtbar",
+        "hint": "Teilnehmer des Meetings sehen deinen Namen und dein Bild",
         "keywords": "Avatar Foto Bild"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "Auto",
       "voiceGroup": "Stimme und Mikrofon",
-      "floorNote": "Unter dieser Qualität sendet Cord nie",
+      "floorNote": "Unter die gewählte Qualität geht Cord nie",
       "webScreen": "Im Browser läuft die Bildschirmfreigabe im Modus „Scharf“ mit bis zu {{fps}} fps. Der Modus „Flüssig“ und die Wahl der Bildrate gibt es in der Cord-App für Windows"
     },
     "profile": {
@@ -1406,6 +1406,9 @@
     "opening": "Telegram wird geöffnet…",
     "signedAs": "Angemeldet als {{name}}",
     "signOut": "Abmelden",
+    "signOutAll": "Überall abmelden",
+    "signedOutAll": "Du bist auf allen Geräten abgemeldet",
+    "signOutAllHint": "Beendet die Telegram-Anmeldung auf allen deinen Geräten, auch hier",
     "signedOut": "Du hast dich abgemeldet. Die Meetings dieses Geräts bleiben hier",
     "menu": "Telegram-Konto: {{name}}",
     "settings": "Konto",
@@ -1463,6 +1466,53 @@
         "question_one": "{{count}} Meeting auf diesem Gerät ist noch nicht im Konto. Hinzufügen?",
         "question_other": "{{count}} Meetings auf diesem Gerät sind noch nicht im Konto. Hinzufügen?"
       }
+    },
+    "device": {
+      "title": "Mit Telegram anmelden",
+      "starting": "Code wird erstellt…",
+      "scan": "Richte die Handykamera auf den QR-Code – Telegram öffnet sich. Bestätige die Anmeldung, und Cord meldet sich von selbst an.",
+      "phone": "Öffne Telegram und bestätige die Anmeldung. Kehr dann zu Cord zurück – es meldet sich von selbst an.",
+      "openTelegram": "Telegram öffnen",
+      "openBrowser": "Im Browser anmelden",
+      "qr": "QR-Code für die Anmeldung mit Telegram",
+      "code": "Code",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "left": "Code noch {{time}} gültig",
+      "elsewhere": "Oder öffne {{page}} auf einem beliebigen Gerät und gib den Code ein.",
+      "waiting": "Warte auf Bestätigung…",
+      "expired": "Der Code ist abgelaufen. Hol dir einen neuen",
+      "denied": "Anmeldung abgelehnt. Wenn du es warst, hol dir einen neuen Code",
+      "refresh": "Neuer Code",
+      "done": "Fertig",
+      "hidden": "Der Code ist ausgeblendet, solange du deinen Bildschirm teilst. Beende die Freigabe, um ihn zu sehen."
+    },
+    "approve": {
+      "page": "Anmeldung in der Cord-App",
+      "enter": "Gib den Code aus der App ein",
+      "field": "Code aus der App",
+      "next": "Weiter",
+      "checking": "Code wird geprüft…",
+      "signInFirst": "Um die Anmeldung in der App zu bestätigen, melde dich hier mit Telegram an",
+      "question": "Bei {{app}} anmelden?",
+      "apps": {
+        "desktop": "Cord für Windows",
+        "android": "Cord für Android"
+      },
+      "requested": "Angefordert um {{time}}",
+      "as": "Die App meldet sich als {{name}} an",
+      "warning": "Bestätige nur, wenn du diese Anmeldung selbst gestartet hast. Wenn dir jemand anderes den Code oder Link geschickt hat, lehne ab – sonst bekommt diese Person Zugriff auf dein Cord-Konto.",
+      "confirm": "Bestätigen",
+      "deny": "Ablehnen",
+      "approvedTitle": "Anmeldung bestätigt",
+      "approved": "Kehr zur App zurück – sie meldet sich von selbst an.",
+      "deniedTitle": "Anmeldung abgelehnt",
+      "denied": "Die App meldet sich nicht an. Wenn du es warst, hol dir in der App einen neuen Code.",
+      "close": "Schließen",
+      "home": "Zur Startseite",
+      "pick": "Wähle den Code, der auf dem Bildschirm deiner App angezeigt wird. Wenn du diese Anmeldung nicht gestartet hast, lehne ab.",
+      "pickLabel": "Code auf dem App-Bildschirm",
+      "retry": "Erneut versuchen"
     }
   },
   "media": {
@@ -2607,7 +2657,7 @@
     "passwordPlaceholder": "Frag die Person, die dich eingeladen hat",
     "connecting": "Verbinden…",
     "connect": "Verbinden",
-    "connected": "Verbunden!",
+    "connected": "Verbunden",
     "notConnected": "Nicht verbunden"
   },
   "avatar": {
@@ -3839,6 +3889,7 @@
     "TG_BOT_NOT_ADMIN": "Cord sieht die Chatmitglieder nicht. Mach Cord zum Admin des Chats",
     "TG_CODE_EXPIRED": "Der Code ist abgelaufen. Hol dir in Cord einen neuen",
     "TG_CODE_INVALID": "Der Code passt nicht. Prüf ihn oder hol dir in Cord einen neuen",
+    "TG_CODE_MISMATCH": "Der Code stimmt nicht mit dem App-Bildschirm überein. Anmeldung abgelehnt – hol dir in der App einen neuen Code",
     "TG_INIT_DATA": "Telegram hat die Anmeldung nicht bestätigt. Öffne Cord noch einmal aus dem Chat",
     "TG_MEETING_GONE": "Das Meeting des Chats gibt es nicht mehr",
     "TG_MEETING_IDLE": "Das Meeting läuft gerade nicht. Bitte die Person, die dich eingeladen hat, beizutreten, und öffne den Link erneut",

@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "头像",
-        "hint": "会议参与者可以看到",
+        "hint": "会议参与者会看到你的名字和头像",
         "keywords": "头像 照片 图片"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "自动",
       "voiceGroup": "语音和麦克风",
-      "floorNote": "Cord 不会以低于此画质发送",
+      "floorNote": "Cord 不会以低于所选画质发送",
       "webScreen": "在浏览器中，屏幕共享使用“清晰”模式，最高 {{fps}} fps。“流畅”模式和帧率选择请使用 Windows 版 Cord 应用"
     },
     "profile": {
@@ -1393,6 +1393,9 @@
     "opening": "正在打开 Telegram…",
     "signedAs": "已登录：{{name}}",
     "signOut": "退出登录",
+    "signOutAll": "在所有设备上退出",
+    "signedOutAll": "你已在所有设备上退出登录",
+    "signOutAllHint": "结束你在所有设备上的 Telegram 登录，包括这台设备",
     "signedOut": "你已退出登录。此设备上的会议仍保留在这里",
     "menu": "Telegram 账号：{{name}}",
     "settings": "账号",
@@ -1448,6 +1451,53 @@
         "remove": "从账号中移除",
         "question_other": "此设备上有 {{count}} 个会议还不在账号中。要添加吗？"
       }
+    },
+    "device": {
+      "title": "通过 Telegram 登录",
+      "starting": "正在生成代码…",
+      "scan": "用手机相机扫描二维码，Telegram 会打开。确认登录后，Cord 会自动登录。",
+      "phone": "打开 Telegram 并确认登录，然后回到 Cord，它会自动登录。",
+      "openTelegram": "打开 Telegram",
+      "openBrowser": "通过浏览器登录",
+      "qr": "通过 Telegram 登录的二维码",
+      "code": "代码",
+      "copy": "复制",
+      "copied": "已复制",
+      "left": "代码还剩 {{time}} 有效",
+      "elsewhere": "或在任意设备上打开 {{page}} 并输入代码。",
+      "waiting": "正在等待确认…",
+      "expired": "代码已过期。请获取新代码",
+      "denied": "登录已被拒绝。如果是你本人，请获取新代码",
+      "refresh": "新代码",
+      "done": "完成",
+      "hidden": "共享屏幕时代码已隐藏。停止共享即可查看。"
+    },
+    "approve": {
+      "page": "登录 Cord 应用",
+      "enter": "输入应用中显示的代码",
+      "field": "应用中的代码",
+      "next": "继续",
+      "checking": "正在检查代码…",
+      "signInFirst": "要确认应用登录，请先在这里通过 Telegram 登录",
+      "question": "登录 {{app}}？",
+      "apps": {
+        "desktop": "Cord Windows 版",
+        "android": "Cord Android 版"
+      },
+      "requested": "请求时间 {{time}}",
+      "as": "应用将以 {{name}} 的身份登录",
+      "warning": "只有在你本人发起此次登录时才确认。如果代码或链接是别人发给你的，请拒绝，否则对方将获得你的 Cord 账号。",
+      "confirm": "确认",
+      "deny": "拒绝",
+      "approvedTitle": "登录已确认",
+      "approved": "回到应用，它会自动登录。",
+      "deniedTitle": "登录已被拒绝",
+      "denied": "应用不会登录。如果是你本人，请在应用中获取新代码。",
+      "close": "关闭",
+      "home": "返回首页",
+      "pick": "请选择应用屏幕上显示的代码。如果不是你本人发起的登录，请拒绝。",
+      "pickLabel": "应用屏幕上的代码",
+      "retry": "重试"
     }
   },
   "media": {
@@ -2577,7 +2627,7 @@
     "passwordPlaceholder": "向邀请你的人索取",
     "connecting": "正在连接…",
     "connect": "连接",
-    "connected": "已连接！",
+    "connected": "已连接",
     "notConnected": "未连接"
   },
   "avatar": {
@@ -3802,6 +3852,7 @@
     "TG_BOT_NOT_ADMIN": "Cord 看不到群聊成员。请将 Cord 设为群聊管理员",
     "TG_CODE_EXPIRED": "代码已过期。请在 Cord 中获取新代码",
     "TG_CODE_INVALID": "代码无效。请检查代码，或在 Cord 中获取新代码",
+    "TG_CODE_MISMATCH": "代码与应用屏幕上的不一致。登录已被拒绝，请在应用中获取新代码",
     "TG_INIT_DATA": "Telegram 未确认登录。请从群聊重新打开 Cord",
     "TG_MEETING_GONE": "群聊的会议已不存在",
     "TG_MEETING_IDLE": "会议当前未在进行。请让邀请你的人先加入，然后重新打开链接",

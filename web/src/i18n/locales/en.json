@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "Profile picture",
-        "hint": "Visible to meeting participants",
+        "hint": "Meeting participants see your name and picture",
         "keywords": "avatar photo picture"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "Auto",
       "voiceGroup": "Voice and microphone",
-      "floorNote": "Cord never sends below this quality",
+      "floorNote": "Cord never sends below the quality you choose",
       "webScreen": "In the browser, screen sharing runs in Sharp mode at up to {{fps}} fps. Smooth mode and frame rate choice are in the Cord app for Windows"
     },
     "profile": {
@@ -1406,6 +1406,9 @@
     "opening": "Opening Telegram…",
     "signedAs": "Signed in as {{name}}",
     "signOut": "Sign out",
+    "signOutAll": "Sign out everywhere",
+    "signedOutAll": "You signed out on all devices",
+    "signOutAllHint": "Ends your Telegram sign-in on all your devices, including this one",
     "signedOut": "You've signed out. This device's meetings stay here",
     "menu": "Telegram account: {{name}}",
     "settings": "Account",
@@ -1463,6 +1466,53 @@
         "question_one": "{{count}} meeting on this device isn’t in your account yet. Add it?",
         "question_other": "{{count}} meetings on this device aren’t in your account yet. Add them?"
       }
+    },
+    "device": {
+      "title": "Sign in with Telegram",
+      "starting": "Getting a code…",
+      "scan": "Point your phone camera at the QR code — Telegram will open. Confirm the sign-in and Cord signs in by itself.",
+      "phone": "Open Telegram and confirm the sign-in. Then come back to Cord — it signs in by itself.",
+      "openTelegram": "Open Telegram",
+      "openBrowser": "Sign in with a browser",
+      "qr": "QR code to sign in with Telegram",
+      "code": "Code",
+      "copy": "Copy",
+      "copied": "Copied",
+      "left": "Code valid for {{time}}",
+      "elsewhere": "Or open {{page}} on any device and enter the code.",
+      "waiting": "Waiting for confirmation…",
+      "expired": "The code has expired. Get a new one",
+      "denied": "Sign-in declined. If it was you, get a new code",
+      "refresh": "New code",
+      "done": "Done",
+      "hidden": "The code is hidden while you're sharing your screen. Stop sharing to see it."
+    },
+    "approve": {
+      "page": "Sign in to the Cord app",
+      "enter": "Enter the code shown in the app",
+      "field": "Code from the app",
+      "next": "Continue",
+      "checking": "Checking the code…",
+      "signInFirst": "To confirm the sign-in in the app, sign in with Telegram here",
+      "question": "Sign in to {{app}}?",
+      "apps": {
+        "desktop": "Cord for Windows",
+        "android": "Cord for Android"
+      },
+      "requested": "Requested at {{time}}",
+      "as": "The app will sign in as {{name}}",
+      "warning": "Confirm only if you started this sign-in yourself. If someone else sent you the code or link, decline — otherwise they get access to your Cord account.",
+      "confirm": "Confirm",
+      "deny": "Decline",
+      "approvedTitle": "Sign-in confirmed",
+      "approved": "Go back to the app — it signs in by itself.",
+      "deniedTitle": "Sign-in declined",
+      "denied": "The app won't sign in. If it was you, get a new code in the app.",
+      "close": "Close",
+      "home": "Go to the home page",
+      "pick": "Choose the code shown on your app's screen. If you didn't start this sign-in, decline.",
+      "pickLabel": "Code on the app screen",
+      "retry": "Try again"
     }
   },
   "media": {
@@ -2607,7 +2657,7 @@
     "passwordPlaceholder": "Ask the person who invited you",
     "connecting": "Connecting…",
     "connect": "Connect",
-    "connected": "Connected!",
+    "connected": "Connected",
     "notConnected": "Not connected"
   },
   "avatar": {
@@ -3839,6 +3889,7 @@
     "TG_BOT_NOT_ADMIN": "Cord can't see the chat members. Make Cord a chat admin",
     "TG_CODE_EXPIRED": "The code has expired. Get a new one in Cord",
     "TG_CODE_INVALID": "The code didn’t work. Check it or get a new one in Cord",
+    "TG_CODE_MISMATCH": "The code didn't match the app screen. Sign-in declined — get a new code in the app",
     "TG_INIT_DATA": "Telegram didn’t confirm sign-in. Open Cord from the chat again",
     "TG_MEETING_GONE": "The chat’s meeting no longer exists",
     "TG_MEETING_IDLE": "The meeting isn't running right now. Ask the person who invited you to join, then open the link again",

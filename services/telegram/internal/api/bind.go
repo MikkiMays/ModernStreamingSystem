@@ -339,12 +339,14 @@ func (a *API) cancelCode(w http.ResponseWriter, r *http.Request, b *Backend, roo
 // бот назвался, база подключена и привязка кодом не выключена (иначе панель Cord — прежнее «Скоро», Ruling 28).
 // login (шаг 6) — вход через Telegram на сайте открыт всем: ступень `on`, пара клиента задана, служба готова; от
 // выключателя привязки и от имени бота он не зависит. На ступени `testers` — false: кнопку входа показывает только
-// устройство проверяющего.
+// устройство проверяющего. device (шаг 6.1) — вход в приложениях по коду открыт всем: ступень `on`, источник сайта
+// известен, служба готова (пары клиента не требует: Mini App подтверждает без неё).
 func (a *API) catalog(w http.ResponseWriter, _ *http.Request) {
 	answer := struct {
 		Username *string `json:"username"`
 		Ready    bool    `json:"ready"`
 		Login    bool    `json:"login"`
+		Device   bool    `json:"device"`
 	}{}
 	b := a.backend.Load()
 	if a.token != "" && b != nil && b.Doors != nil {
@@ -353,6 +355,7 @@ func (a *API) catalog(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	answer.Login = a.token != "" && b != nil && a.loginForAll()
+	answer.Device = a.token != "" && b != nil && a.deviceForAll()
 	w.Header().Set("Cache-Control", "max-age=60")
 	writeJSON(w, http.StatusOK, answer)
 }

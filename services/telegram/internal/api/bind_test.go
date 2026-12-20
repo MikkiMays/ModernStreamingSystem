@@ -1216,10 +1216,10 @@ func TestCatalog(t *testing.T) {
 		api  func(t *testing.T) *API
 		want string
 	}{
-		"без бота":            {func(t *testing.T) *API { return newAPI(t, "", false) }, `{"login":false,"ready":false,"username":null}`},
-		"без базы":            {func(t *testing.T) *API { return newAPI(t, webapptest.Token, false) }, `{"login":false,"ready":false,"username":null}`},
-		"бот ещё не назвался": {func(t *testing.T) *API { return newAPI(t, webapptest.Token, true) }, `{"login":false,"ready":false,"username":null}`},
-		"готово":              {func(t *testing.T) *API { return newWorld(t).api }, `{"login":false,"ready":true,"username":"` + botName + `"}`},
+		"без бота":            {func(t *testing.T) *API { return newAPI(t, "", false) }, `{"device":false,"login":false,"ready":false,"username":null}`},
+		"без базы":            {func(t *testing.T) *API { return newAPI(t, webapptest.Token, false) }, `{"device":false,"login":false,"ready":false,"username":null}`},
+		"бот ещё не назвался": {func(t *testing.T) *API { return newAPI(t, webapptest.Token, true) }, `{"device":false,"login":false,"ready":false,"username":null}`},
+		"готово":              {func(t *testing.T) *API { return newWorld(t).api }, `{"device":false,"login":false,"ready":true,"username":"` + botName + `"}`},
 	} {
 		a := c.api(t)
 		r := httptest.NewRequest(http.MethodGet, Prefix+"catalog", nil)

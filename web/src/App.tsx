@@ -18,8 +18,11 @@ import {
   markAccountEntry,
   onSignedOutElsewhere,
   takeLoginReturn,
+  enablePreview,
+  type LoginReturn,
   unmarkAccountEntry,
 } from './core/telegram-account';
+import { onDeviceSignIn } from './core/telegram-device';
 import { signOutLocally } from './ui/useTelegramAccount';
 import { isDesktop, notifyDesktop, onDesktopCommand } from './core/desktop';
 import { desktopPageState } from './core/desktop-state';
@@ -62,6 +65,9 @@ const Activity = lazyPart(() =>
 const GuestPage = lazyPart(() =>
   import('./guest/GuestPage').then((module) => ({ default: module.GuestPage })),
 );
+const DevicePage = lazyPart(() =>
+  import('./ui/account/DevicePage').then((module) => ({ default: module.DevicePage })),
+);
 function initialDestination() {
   try {
     return parseInvite(location.href);
@@ -82,7 +88,10 @@ function Workspace() {
     ошибку, а итог входа должен дожить до главной (правило 20, п. 5). Удачный вход из настроек (`open=accounts`)
     открывает «Настройки → Аккаунты» (В-3 сверки).
   */
-  const [login, setLogin] = useState(takeLoginReturn);
+  const [login, setLogin] = useState<LoginReturn & { quiet?: boolean }>(takeLoginReturn);
+  // Приложение вошло по коду (шаг 6.1, окно «Вход через Telegram»): главная спрашивает о переносе полки так же, как
+  // после возврата `?tg=ok` на сайте, а «Вы вошли как …» уже сказало само окно (`quiet`).
+  useEffect(() => onDeviceSignIn(() => setLogin({ result: 'ok', open: null, quiet: true })), []);
   const [error, setError] = useState('');
   const [favoriteSettings, setFavoriteSettings] = useState<Favorite | null>(null);
   // «Перейти туда» (T52) ведёт на экран входа в другую встречу: он собирается заново, а не
@@ -261,6 +270,13 @@ function Workspace() {
         return;
       }
       if (command.type === 'settings.open') {
+        // Показ входа через Telegram проверяющему в приложении (шаг 6.1, ступень testers): адреса с `?tg-preview=1`
+        // у оболочки нет — его заменяет ссылка `cord://settings/tgpreview`.
+        if (command.tab === 'tgpreview') {
+          enablePreview();
+          setSection('accounts');
+          return;
+        }
         setSection(typeof command.tab === 'string' ? command.tab : 'profile');
         return;
       }
@@ -458,6 +474,7 @@ function Workspace() {
             void recent(admission.roomId, true);
           }}
           login={login.result}
+          loginQuiet={login.quiet}
           onLoginShown={() => setLogin({ result: null, open: null })}
         />
       )}
@@ -551,6 +568,13 @@ export default function App() {
       <Suspense fallback={null}>
         <Activity />
         <BootGate />
+      </Suspense>
+    );
+  // Подтверждение входа приложения Cord по коду (шаг 6.1): своя дверь, без рабочего места и сессии ядра.
+  if (location.pathname === '/device')
+    return (
+      <Suspense fallback={null}>
+        <DevicePage />
       </Suspense>
     );
   // Гость по пропуску (`/g#<пропуск>`): пропуск — во фрагменте адреса, страница — своя дверь, без рабочего места.

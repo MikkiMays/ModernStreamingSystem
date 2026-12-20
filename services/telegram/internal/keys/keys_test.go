@@ -36,9 +36,9 @@ func TestEveryPurposeHasItsOwnKey(t *testing.T) {
 		t.Fatalf("длины ключей %d и %d, ждали 32", len(service), len(actor))
 	}
 	// Ключи только этой службы: подпись сессии, отзыв сессий, номера друзей в ответе хаба (HMAC пары «смотрящий —
-	// друг»), хэши кодов привязки.
+	// друг»), хэши кодов привязки и кодов входа устройств (шаг 6.1).
 	all := map[string][]byte{Service: service, Actor: actor}
-	for _, purpose := range []string{Session, Revocation, Hub, BindCode} {
+	for _, purpose := range []string{Session, Revocation, Hub, BindCode, DeviceCode, DeviceShort} {
 		all[purpose] = Derive(secret, purpose)
 	}
 	for purpose, key := range all {
@@ -75,6 +75,9 @@ func TestPurposeNames(t *testing.T) {
 		Revocation: "telegram-revocation",
 		Hub:        "telegram-hub",
 		BindCode:   "telegram-bind-code",
+		DeviceCode: "telegram-device-code",
+
+		DeviceShort: "telegram-device-short",
 	} {
 		if got != want {
 			t.Errorf("назначение %q, ждали %q", got, want)

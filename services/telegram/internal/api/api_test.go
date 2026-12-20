@@ -336,10 +336,10 @@ func TestRefusalsAreTheContract(t *testing.T) {
 		"TG_PLACE_UNKNOWN": 404, "TG_PLACE_GONE": 410, "TG_NO_MEETING": 404, "TG_ALREADY_BOUND": 409,
 		"TG_MEETING_GONE": 410, "TG_RATE_LIMIT": 429, "TG_OFF": 503, "TG_CODE_INVALID": 404, "TG_CODE_EXPIRED": 410,
 		"TG_PASS_UNKNOWN": 404, "TG_PASS_USED": 410, "TG_PASS_EXPIRED": 410, "TG_MEETING_IDLE": 409,
-		"TG_WEB_SESSION": 401, "TG_WEB_ORIGIN": 403, "TG_SHELF_FULL": 409,
+		"TG_WEB_SESSION": 401, "TG_WEB_ORIGIN": 403, "TG_SHELF_FULL": 409, "TG_CODE_MISMATCH": 409,
 	}
-	if len(want) != 18+3 {
-		t.Fatalf("в контракте %d отказов, ждали 21: 18 до шага 6 и три его", len(want))
+	if len(want) != 18+3+1 {
+		t.Fatalf("в контракте %d отказов, ждали 22: 18 до шага 6, три его и один шага 6.1", len(want))
 	}
 	if len(refusals) != len(want) {
 		t.Fatalf("отказов %d, ждали %d", len(refusals), len(want))

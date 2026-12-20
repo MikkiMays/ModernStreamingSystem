@@ -33,6 +33,8 @@ const (
 	WebReturnHome = "home"
 	// WebReturnSettings — в «Настройки → Аккаунты».
 	WebReturnSettings = "settings"
+	// WebReturnDevice — на страницу подтверждения входа приложения `/device` (шаг 6.1, device.go).
+	WebReturnDevice = "device"
 )
 
 // webSeenEvery — заход в сессию записывается не чаще: запись на каждый запрос сайта базе не нужна.
@@ -70,13 +72,17 @@ func (l WebLogin) LogValue() slog.Value { return slog.StringValue(l.String()) }
 // в JSON никто не пишет: учёт читает и пишет её столбцами.
 func (l WebLogin) MarshalJSON() ([]byte, error) { return json.Marshal(l.String()) }
 
-// WebSession — сессия устройства: чья, когда открыта (CreatedAt — по нему обёртка сверяет отзыв) и когда кончится.
+// WebSession — сессия устройства: чья, когда открыта (CreatedAt — по нему обёртка сверяет отзыв), когда кончится и
+// дальше какого мига заходы её не продлят (Ceiling: вход + WebSessionMax или потолок одобрившей сессии — шаг 6.1).
 // Renewed — этот заход записан и срок продлён: cookie пора поставить заново.
 type WebSession struct {
-	UserID               int64
-	CreatedAt, ExpiresAt time.Time
-	Renewed              bool
+	UserID                        int64
+	CreatedAt, ExpiresAt, Ceiling time.Time
+	Renewed                       bool
 }
+
+// ErrSessionCeiling — сессию не открыть: её потолок (потолок одобрившей сессии) уже наступил.
+var ErrSessionCeiling = errors.New("сессия сайта: потолок срока уже наступил")
 
 // checkWebHash — годится ли хэш базе: то же держит CHECK таблицы, но отказ здесь — с понятным текстом и без значения.
 func checkWebHash(what string, value []byte) error {
@@ -97,7 +103,7 @@ func (s *Store) StartWebLogin(ctx context.Context, login WebLogin, now time.Time
 		return err
 	}
 	switch {
-	case login.ReturnTo != WebReturnHome && login.ReturnTo != WebReturnSettings:
+	case login.ReturnTo != WebReturnHome && login.ReturnTo != WebReturnSettings && login.ReturnTo != WebReturnDevice:
 		return errors.New("вход на сайте: куда вернуть — не из списка")
 	case login.Verifier == "" || login.Nonce == "":
 		return errors.New("вход на сайте: попытка без проверочной строки или одноразового слова")
@@ -162,8 +168,26 @@ func (s *Store) PruneWebLogins(ctx context.Context, now time.Time) error {
 // доказательства (ErrRevoked; правило — у unrevoked). Любая ошибка откатывает всё: отозванный вход прежних устройств
 // не вытесняет.
 func (s *Store) OpenWebSession(ctx context.Context, tokenHash []byte, userID int64, now time.Time, issue Issue) error {
+	return s.OpenWebSessionUntil(ctx, tokenHash, userID, now, issue, time.Time{})
+}
+
+// OpenWebSessionUntil — OpenWebSession с потолком срока ceiling (шаг 6.1): сессия приложения, вошедшего по коду,
+// который одобрила сессия сайта, живёт не дольше одобрившей. Нулевой или дальше now + WebSessionMax — обычные 180
+// суток; не позже now — ErrSessionCeiling без записи. Потолок пишется столбцом (`max_at`): заходы его не двигают.
+func (s *Store) OpenWebSessionUntil(ctx context.Context, tokenHash []byte, userID int64, now time.Time, issue Issue,
+	ceiling time.Time) error {
 	if err := checkWebHash("хэш сессии", tokenHash); err != nil {
 		return err
+	}
+	if limit := now.Add(WebSessionMax); ceiling.IsZero() || ceiling.After(limit) {
+		ceiling = limit
+	}
+	if !ceiling.After(now) {
+		return ErrSessionCeiling
+	}
+	expires := now.Add(WebSessionIdle)
+	if expires.After(ceiling) {
+		expires = ceiling
 	}
 	err := s.guarded(ctx, issue, func(tx pgx.Tx) error {
 		var one int
@@ -179,8 +203,8 @@ func (s *Store) OpenWebSession(ctx context.Context, tokenHash []byte, userID int
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO web_sessions (token_hash, user_id, created_at, seen_at, expires_at)
-			VALUES ($1, $2, $3, $3, $4)`, tokenHash, userID, now, now.Add(WebSessionIdle)); err != nil {
+			INSERT INTO web_sessions (token_hash, user_id, created_at, seen_at, expires_at, max_at)
+			VALUES ($1, $2, $3, $3, $4, $5)`, tokenHash, userID, now, expires, ceiling); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `
@@ -213,10 +237,11 @@ func (s *Store) WebSession(ctx context.Context, tokenHash []byte, now time.Time)
 	var session WebSession
 	var seen time.Time
 	read := func() (bool, error) {
+		// Потолок: свой столбец, а у строк прежней службы (NULL) — вход + WebSessionMax.
 		err := s.pool.QueryRow(ctx, `
-			SELECT user_id, created_at, seen_at, expires_at FROM web_sessions
-			WHERE token_hash = $1 AND expires_at > $2`, tokenHash, now).
-			Scan(&session.UserID, &session.CreatedAt, &seen, &session.ExpiresAt)
+			SELECT user_id, created_at, seen_at, expires_at, COALESCE(max_at, created_at + $3::interval)
+			FROM web_sessions WHERE token_hash = $1 AND expires_at > $2`, tokenHash, now, WebSessionMax).
+			Scan(&session.UserID, &session.CreatedAt, &seen, &session.ExpiresAt, &session.Ceiling)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -233,8 +258,8 @@ func (s *Store) WebSession(ctx context.Context, tokenHash []byte, now time.Time)
 		return session, true, nil
 	}
 	expires := now.Add(WebSessionIdle)
-	if limit := session.CreatedAt.Add(WebSessionMax); expires.After(limit) {
-		expires = limit
+	if expires.After(session.Ceiling) {
+		expires = session.Ceiling
 	}
 	err = s.pool.QueryRow(ctx, `
 		UPDATE web_sessions SET seen_at = $2, expires_at = $3
@@ -278,6 +303,38 @@ func (s *Store) PruneWebSessions(ctx context.Context, now time.Time) error {
 			SELECT token_hash FROM web_sessions WHERE expires_at <= $1 FOR UPDATE SKIP LOCKED)`, now)
 	if err != nil {
 		return fmt.Errorf("чистка сессий сайта: %w", err)
+	}
+	return nil
+}
+
+// CloseAllWebSessions — «Выйти везде» человека userID в момент at (шаг 6.1): одной транзакцией отзыв всего, что выдано
+// ему до этого мига (ключ отзыва userKey: сессии Mini App, initData, доказательства одобрений кода — правило у
+// unrevoked), все его сессии сайта и приложений и одобренные, но не забранные коды входа. Людей и их данных не трогает;
+// человека нет — только отзыв.
+func (s *Store) CloseAllWebSessions(ctx context.Context, userID int64, userKey []byte, at time.Time) error {
+	if err := checkRevocationKey(userKey); err != nil {
+		return err
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Первым замком — строка человека FOR UPDATE (правило — у withPerson; как у Erase): вход в полёте
+		// (OpenWebSession под FOR NO KEY UPDATE — опрос кода, возврат от Telegram) кончается раньше, и его сессия уходит
+		// вместе с прочими; начатый после — видит отзыв и сессии не открывает. Человека нет — только отзыв.
+		var one int
+		err := tx.QueryRow(ctx, "SELECT 1 FROM people WHERE user_id = $1 FOR UPDATE", userID).Scan(&one)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Exec(ctx, revokeSQL, userKey, at); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM device_logins WHERE user_id = $1", userID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM web_sessions WHERE user_id = $1", userID)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("выход везде: %w", err)
 	}
 	return nil
 }

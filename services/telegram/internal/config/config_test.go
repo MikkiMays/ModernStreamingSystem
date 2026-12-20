@@ -192,6 +192,36 @@ func TestWebLoginStages(t *testing.T) {
 	}
 }
 
+func TestDeviceLoginStages(t *testing.T) {
+	// Шаг 6.1: вход в приложениях по коду — своя ступень, по умолчанию выключена; иное слово — ошибка запуска.
+	for value, want := range map[string]string{
+		"": WebLoginOff, "off": WebLoginOff, "testers": WebLoginTesters, " ON ": WebLoginOn, "Testers": WebLoginTesters,
+	} {
+		pairs := base()
+		pairs["TELEGRAM_DEVICE_LOGIN"] = value
+		cfg, err := Load(env(pairs))
+		if err != nil {
+			t.Fatalf("TELEGRAM_DEVICE_LOGIN=%q: %v", value, err)
+		}
+		if cfg.DeviceLogin != want {
+			t.Errorf("TELEGRAM_DEVICE_LOGIN=%q → %q, ждали %q", value, cfg.DeviceLogin, want)
+		}
+	}
+	for _, value := range []string{"maybe", "1", "true", "да"} {
+		pairs := base()
+		pairs["TELEGRAM_DEVICE_LOGIN"] = value
+		if _, err := Load(env(pairs)); err == nil || !strings.Contains(err.Error(), "TELEGRAM_DEVICE_LOGIN") {
+			t.Errorf("TELEGRAM_DEVICE_LOGIN=%q: ошибка = %v, ждали с именем переменной", value, err)
+		}
+	}
+	// Источник сайта не https — вход по коду не включить: его сессия — та же cookie `__Host-` сайта.
+	pairs := base()
+	pairs["TELEGRAM_DEVICE_LOGIN"], pairs["TELEGRAM_WEB_ORIGIN"] = "on", "http://site.example.test"
+	if _, err := Load(env(pairs)); err == nil {
+		t.Fatal("вход по коду с источником http принят")
+	}
+}
+
 func TestWebOriginDefaultsToTheMiniAppSite(t *testing.T) {
 	// По умолчанию источник сайта — схема и узел TELEGRAM_MINIAPP_URL: путь, запрос и якорь отброшены.
 	for miniApp, want := range map[string]string{

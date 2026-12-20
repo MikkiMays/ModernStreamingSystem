@@ -1,4 +1,4 @@
-import { ChevronsUpDown, EyeOff, LogOut, Send, UserRound } from 'lucide-react';
+import { ChevronsUpDown, EyeOff, LogOut, MonitorSmartphone, Send, UserRound } from 'lucide-react';
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { failureText } from '../../core/failure';
@@ -30,32 +30,49 @@ import './account.css';
  * (`paused`: вход выключен ступенью, сбой) — строка остаётся, и в меню есть «Выйти» (M9).
  *
  * Свёрнутая панель — только знак (лицо или самолётик) с подсказкой `title`; выдвижная (под бургером) закрывается перед
- * «Аккаунтом». Входа нет (сайт закрыт для входа, приложение Windows или Android) и человек не вошёл — строки нет.
+ * «Аккаунтом». Входа нет (сайт закрыт для входа, служба без входа в приложениях) и человек не вошёл — строки нет. В
+ * приложении Windows или Android (шаг 6.1) строка открывает окно входа по коду.
  * `foot` — подвал панели: после «Выйти» нажатое пропадает вместе с меню, и фокус встаёт на первую кнопку подвала —
  * «Войти через Telegram», если вход открыт, иначе «Настройки».
  */
-export function AccountRow({
-  collapsed,
-  onSettings,
-  onLeave,
-  foot,
-}: {
+export function AccountRow(props: AccountRowProps) {
+  const toast = useToast();
+  const signIn = useSignIn('home', (text) => toast.add({ title: text, type: 'danger' }));
+  // Окно входа по коду (приложения, шаг 6.1) — рядом со строкой, а не в ней: оно живёт и после входа, до «Готово»,
+  // когда строка уже «вошёл».
+  return (
+    <>
+      <AccountRowLine {...props} signIn={signIn} />
+      {signIn.dialog}
+    </>
+  );
+}
+
+interface AccountRowProps {
   collapsed: boolean;
   onSettings: (section?: string) => void;
   /** Закрыть выдвижную панель: «Аккаунт» открывает настройки поверх главной. */
   onLeave: () => void;
   foot: RefObject<HTMLElement | null>;
-}) {
+}
+
+function AccountRowLine({
+  collapsed,
+  onSettings,
+  onLeave,
+  foot,
+  signIn,
+}: AccountRowProps & { signIn: ReturnType<typeof useSignIn> }) {
   const { t } = useTranslation();
   const toast = useToast();
   const account = useTelegramAccount();
-  const signIn = useSignIn('home', (text) => toast.add({ title: text, type: 'danger' }));
   const invisible = useInvisible(account.me, (problem) =>
     toast.add({ title: failureText(problem, 'telegram'), type: 'danger' }),
   );
-  const signOut = useSignOut(() =>
-    requestAnimationFrame(() => foot.current?.querySelector<HTMLElement>('button, a[href]')?.focus()),
-  );
+  const settle = () =>
+    requestAnimationFrame(() => foot.current?.querySelector<HTMLElement>('button, a[href]')?.focus());
+  const signOut = useSignOut(settle);
+  const signOutAll = useSignOut(settle, true);
 
   const { status, me } = account;
   if (status === 'out') {
@@ -141,6 +158,15 @@ export function AccountRow({
         <MenuItem icon={<LogOut />} disabled={signOut.busy} onClick={() => void signOut.run()}>
           {t(($) => $.account.signOut)}
         </MenuItem>
+        {status === 'in' && (
+          <MenuItem
+            icon={<MonitorSmartphone />}
+            disabled={signOutAll.busy}
+            onClick={() => void signOutAll.run()}
+          >
+            {t(($) => $.account.signOutAll)}
+          </MenuItem>
+        )}
       </MenuContent>
     </Menu>
   );
