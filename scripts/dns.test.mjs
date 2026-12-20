@@ -88,4 +88,9 @@ test("файл зон в репозитории разворачивается: 
   assert.ok(names("cord.online").includes("rtc-msk.cord.online"));
   // С 06.12.2026 пульт живёт на машине ядра продукта.
   assert.ok(names("cord.online").includes("admin.cord.online"));
+  // С 20.12.2026 имена msk — у московского сервера (ядро в Москве); прежний адрес msk — чужая машина, его нет нигде.
+  const a = (name) => zones["cord.online"].filter((r) => r.type === "A" && r.name === name).map((r) => r.content);
+  for (const name of ["msk.cord.online", "rtc-msk.cord.online", "turn-msk.cord.online"])
+    assert.deepEqual(a(name), ["168.113.197.166"], name);
+  assert.doesNotMatch(JSON.stringify(zones), /157\.22\.241\.114/);
 });

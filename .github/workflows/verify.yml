@@ -243,6 +243,10 @@ jobs:
       # только Telegram и SoundCloud, только CONNECT на 443, только с паролем.
       - name: Verify the exit proxy
         run: bash infra/exit-proxy/test.sh
+      # Страховка (холодный резерв продукта): источник и каталог копии — только файлом или окружением, без умолчаний;
+      # подъём сам поднимает остановленную базу до её замены. Ловушки вместо docker и ssh.
+      - name: Verify the standby scripts
+        run: bash infra/standby/standby-test.sh
       # Пульт флота (R207, профиль `admin`): служба `fleet` тем же образом, что идёт на A, без сети; compose с
       # профилем; настройщик `.local/fleet.env`.
       - name: Verify the fleet console service
