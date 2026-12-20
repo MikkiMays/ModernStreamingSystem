@@ -208,6 +208,10 @@ OTLP из Spring Boot 4; VictoriaMetrics принимает OTLP-метрики.
 | `cord_rx_target_ms`, `cord_rx_delay_ms` | histogram 60…2500 мс | `kind` | запас буфера, который просит клиент, и его фактическая задержка |
 | `cord_rx_concealment_events_total` | counter | `kind` | **слышимые провалы**: начала заглушки; на дашборде — в минуту |
 | `cord_rx_packets_lost_total`, `cord_rx_samples_total`, `cord_rx_concealed_samples_total`, `cord_rx_reports_total` | counter | `kind` / — | потери, отсчёты, сводки |
+| `cord_rx_freezes_total` | counter | `source=camera\|screen\|cinema` | **замирания принятого видео по источнику** (М2, 20.12.2026): чужая камера, показ экрана, видео служебного участника (кинозал) — из объекта `net.detail` той же сводки (`ClientQuality.QualityDetail`). Прежнее число замираний всех дорожек разом не отличало камеру от застывшего показа (статичный экран браузер тоже считает замиранием) |
+| `cord_rx_freeze_lengths_total` | counter | `length=le300ms\|le1s\|le3s\|gt3s` | замирания по длительности: до 0,3 с, до 1 с, до 3 с и дольше. Несколько замираний за один опрос делят длительность поровну; браузер без `totalFreezesDuration` в корзины не попадает |
+| `cord_rx_video_pauses_total`, `cord_rx_video_pause_seconds_total` | counter | — | паузы чужого видео от SFU (`TrackStreamStateChanged`): сколько раз и сколько секунд зрителю не слали картинку. Считается каждая, а не только дошедшая до надписи |
+| `cord_client_path_retries_total` | counter | `outcome=recovered\|unchanged\|skipped` | попытки сторожа пути (`path-retry.ts`, перезапуск ICE на упорядоченном пути или при голодной отдаче): путь наладился, через 20 с остался плохим, попытку отменила проба UDP |
 | `cord_client_publish_seconds_total` | counter, с | `source=camera\|screen`, `codec=vp8\|vp9\|h264\|h265\|av1\|other`, `hw=hw\|sw\|unknown` | своя отдача в той же 10-секундной сводке (`tx`, R152): сколько секунд каким кодеком и в железе ли — доли кодеков и HW/SW на «Cord — медиа» (`docs/codecs.md`) |
 | `cord_client_tx_limited_seconds_total` | counter, с | `source`, `reason=cpu\|bandwidth\|other` | секунды, когда кодировщик отдачи ограничивали процессор, канал или прочее (`qualityLimitationDurations` верхнего слоя) |
 | `cord_client_codec_switch_total` | counter | `source`, `from`, `to`, `reason=cpu\|encode-time\|software\|restore\|viewers\|level` | смены кодека отдачи: сторож, возврат, состав зрителей, смена уровня человеком |
@@ -620,6 +624,16 @@ Alertmanager 0.34.1, Grafana OSS 13.2.4, node/postgres/redis-экспортер�
   (П7) — его итог принят и забыт. С R152 в итоге и кодек своей отдачи (`publishCodec`) — он ложится в
   те же слова кодеков встречи. Метры `cord_client_reports_total{path}`, `cord_client_rtt_seconds`,
   `cord_client_jitter_seconds`, `cord_client_loss{path}`, `cord_client_freezes_total`.
+  **Итог строкой на вход (М1, 20.12.2026).** Сумма на встречу не отвечает на вопрос «у кого замирало и на каком
+  пути»: расследование замираний камеры смогло разрезать 81 час камеры только по встречам. Итог человека ядро
+  передаёт ещё и службе аналитики фактом `call` (`contracts/insight.md` §2) — строка `insight.an_calls`: человек,
+  псевдоним встречи, род клиента, путь, кодеки, оборот, потери, джиттер, замирания и их разрезы (`detail` итога:
+  по источнику и длительности, паузы SFU, исходы сторожа пути), платформа сессии аналитики (`sid` итога → ОС,
+  браузер, класс устройства, страна, сеть, VPN). Пример: `SELECT path, client, os, browser, vpn, count(*),
+  sum(freezes_camera) * 3600.0 / sum(seconds) FROM insight.an_calls WHERE day >= current_date - 14 GROUP BY 1, 2, 3,
+  4, 5`. События сторожа камеры `camera-stalled`, `camera-starved`, `camera-muted` несут в аналитику подробность
+  `bwe=<кбит/с|na> lim=<причина тесноты> vis=<0|1> src=<flowing|stopped|unknown>` (`an_events`, `props.detail`):
+  по ней видно, встала камера или кодировщику не дали полосы.
 - «Активность» → «Качество» (`GET /api/v1/admin/quality?from&to&tz`): средний и худший оборот, потери, доля
   времени с потерями > 5 %, джиттер, приём, замирания в час, доля TURN; оборот по дням, кодеки, последние
   встречи с итогами. Переподключений и оборота LiveKit здесь нет — они в Grafana.

@@ -225,6 +225,16 @@ const dashboards = [
     series('Слышимые провалы в минуту (сводки приёма)', [['sum by (kind) (rate(cord_rx_concealment_events_total[5m])) * 60', '{{kind}}']]),
     series('Доля заглушки за 10 с, p90 по классу', [['histogram_quantile(0.9, sum by (kind, le) (rate(cord_rx_conceal_ratio_bucket[10m])))', '{{kind}}']], 'percentunit'),
     series('Запас буфера приёма, медиана по классу', [['histogram_quantile(0.5, sum by (kind, le) (rate(cord_rx_target_ms_bucket[10m])))', '{{kind}}']], 'ms'),
+    // Замирания камеры (расследование 20.12.2026, М2): что замирало и надолго ли, паузы видео от SFU, сторож пути,
+    // итоги звонков по пути. Одного числа замираний всех дорожек не хватило, чтобы отличить камеру от показа.
+    series('Замирания видео в минуту по источнику (сводки приёма)', [['sum by (source) (rate(cord_rx_freezes_total[5m])) * 60', '{{source}}']]),
+    series('Замирания видео в минуту по длительности', [['sum by (length) (rate(cord_rx_freeze_lengths_total[5m])) * 60', '{{length}}']]),
+    series('Паузы видео от SFU за час: число и секунды', [
+      ['sum(increase(cord_rx_video_pauses_total[1h]))', 'пауз'],
+      ['sum(increase(cord_rx_video_pause_seconds_total[1h]))', 'секунд без видео'],
+    ]),
+    series('Сторож пути: попытки перезапуска ICE за час по исходу', [['sum by (outcome) (increase(cord_client_path_retries_total[1h]))', '{{outcome}}']]),
+    series('Итоги звонков за сутки по пути (доля TCP — признак VPN или закрытого UDP)', [['sum by (path) (increase(cord_client_reports_total[1d]))', '{{path}}']]),
     series('Музыка: голодание, перезапуски, переподключения за час', [
       ['sum(increase(cord_music_underrun_total[1h]))', 'голодание'],
       ['sum(increase(cord_music_decoder_restarts_total[1h]))', 'перезапуски декодера'],
