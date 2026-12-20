@@ -33,6 +33,17 @@
 #
 # ЗАЩИТА. Замена базы — уничтожение того, что в ней было. Скрипт отказывается работать, если
 # эта установка уже называется именем продукта: тогда база здесь — уже настоящая.
+#
+# МАШИНА СТЕНДА (с 20.12.2026 на Hetzner — стенд `callcord.ru`, `CORD_ENV=dev`). В `.env` этой установки — ключи стенда,
+# а не продукта, и база стенда живёт в своих томах (`compose.stand.yaml`). Поэтому `--go` здесь сначала отводит стенд в
+# сторону: его `.env` и порождённые файлы — в `.local/stand/` (0600), его службы останавливаются, его тома `cord-stand-*`
+# не трогаются; `.env` продукта собирается из копии (`config/env`: ключи продукта) с ключами этой машины — адрес,
+# пульт, память (`scripts/stand.mjs product-env`); `.local/product-ssh` убирается. Продукт поднимается на прежних томах
+# установки `modern-streaming_*` — там лежит копия на момент переезда ядра 20.12.2026, её заменяет свежий дамп (так
+# подъём заменял базу резерва всегда). Имена RTC и TURN — резерва продукта (`rtc-de`, `turn-de.cord.online`, переменные
+# `CORD_PROMOTE_RTC`/`CORD_PROMOTE_TURN`): имена продукта — в зоне продукта. `--data` на машине стенда нет: её база —
+# база стенда. Пока продукт здесь, стенда нет; вернуть его — `.env` из `.local/stand/env.<время>` и `docker compose up -d`
+# (после того как продукт уедет обратно).
 set -euo pipefail
 umask 077
 
@@ -59,10 +70,25 @@ if [[ "$here" == "$PRODUCT_HOST" ]]; then
   say "Эта установка уже называется $PRODUCT_HOST — база здесь настоящая. Отказ."
   exit 1
 fi
+stand=0
+[[ "$(env_of CORD_ENV)" != dev ]] || stand=1
+if (( stand )); then
+  if [[ "$mode" == --data ]]; then
+    say "Здесь стенд $here: его база — база стенда, данными продукта её не обновляют. Подъём продукта — --go."
+    exit 1
+  fi
+  [[ -s "$DEST/config/env" ]] || {
+    say "Нет $DEST/config/env — копии .env продукта: ключей продукта на машине стенда больше нигде нет. Отказ."
+    exit 1
+  }
+fi
 dump="$(ls -1 "$DEST/pg"/streaming-*.dump 2>/dev/null | sort | tail -1 || true)"
 [[ -n "$dump" && -s "$dump" ]] || { say 'Нет ни одного дампа — сначала infra/standby/pull.sh'; exit 1; }
 age_min=$(( ($(date +%s) - $(stat -c %Y "$dump")) / 60 ))
-ip="$(env_of PUBLIC_IP)"; rtc="$(env_of RTC_HOST)"; turn="$(env_of TURN_HOST)"
+ip="$(env_of PUBLIC_IP)"; rtc="$(env_of RTC_HOST)"; turn="$(env_of TURN_HOST)"; admin="$(env_of ADMIN_HOST)"
+if (( stand )); then
+  rtc="${CORD_PROMOTE_RTC:-rtc-de.cord.online}"; turn="${CORD_PROMOTE_TURN:-turn-de.cord.online}"
+fi
 
 say "Резерв: $here на $ip. Последний дамп: $(basename "$dump"), возраст $age_min мин."
 if (( age_min > MAX_AGE_MIN )) && [[ "${CORD_STANDBY_STALE_OK:-}" != 1 ]]; then
@@ -71,9 +97,34 @@ if (( age_min > MAX_AGE_MIN )) && [[ "${CORD_STANDBY_STALE_OK:-}" != 1 ]]; then
   [[ "$mode" == --check ]] || exit 1
 fi
 if [[ "$mode" == --check ]]; then
-  say 'Проверка: ничего не изменено. --data обновит данные резерва, --go сделает его продуктом:'
-  say "  имя $here → $PRODUCT_HOST (RTC $rtc, TURN $turn остаются), затем переключить DNS $PRODUCT_HOST → $ip."
+  if (( stand )); then
+    say 'Проверка: ничего не изменено. Здесь стенд — --go сделает эту машину продуктом:'
+    say "  стенд $here остановится: его .env — в .local/stand/env.<время>, тома cord-stand-* не тронуты; стенда нет,"
+    say "    пока продукт здесь;"
+    say "  .env продукта — из копии $DEST/config/env (ключи продукта) с адресом, пультом и памятью этой машины;"
+    say "  база и файлы продукта — на томах modern-streaming_* (там копия на 20.12.2026 — её заменит дамп);"
+    say "  имя $PRODUCT_HOST, RTC $rtc, TURN $turn, пульт ${admin:-нет}; затем DNS $PRODUCT_HOST → $ip."
+  else
+    say 'Проверка: ничего не изменено. --data обновит данные резерва, --go сделает его продуктом:'
+    say "  имя $here → $PRODUCT_HOST (RTC $rtc, TURN $turn остаются), затем переключить DNS $PRODUCT_HOST → $ip."
+  fi
   exit 0
+fi
+
+if (( stand )); then
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  say "0. Отвожу стенд $here в сторону…"
+  mkdir -p .local/stand
+  install -m 600 .env ".local/stand/env.$stamp"
+  mkdir -p ".local/stand/generated.$stamp"
+  cp -a infra/generated/. ".local/stand/generated.$stamp/" 2>/dev/null || true
+  # Всё стенда, что держит его тома и порты; edge, пульт и мониторинг поднимутся заново с .env продукта.
+  docker compose stop core services insight telegram gateway tusd sniffer probe livekit postgres redis \
+    postgres-exporter redis-exporter >/dev/null 2>&1
+  node scripts/stand.mjs product-env --from="$DEST/config/env" --out=.env.product >/dev/null
+  mv .env.product .env
+  rm -f .local/product-ssh
+  say "   .env стенда — .local/stand/env.$stamp; .env продукта — из копии с ключами этой машины."
 fi
 
 # `telegram` — тоже: её схема в той же базе, и служба, нашедшая пустую базу, завела бы схему раньше `pg_restore`.
@@ -97,12 +148,17 @@ fi
 say '   Заменяю базу последним дампом…'
 docker exec "$pg" sh -c 'psql -q -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""'
 docker exec -i "$pg" sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$dump"
+# Пароль роли — из .env этой установки: тома могли завести с другим (на машине стенда — копия до переезда). Пароль идёт
+# в psql через stdin встроенным printf оболочки контейнера, а не строкой команды.
+docker exec "$pg" sh -c 'printf "ALTER ROLE \"%s\" PASSWORD '"'"'%s'"'"';\n" "$POSTGRES_USER" "$POSTGRES_PASSWORD" | psql -q -U "$POSTGRES_USER" -d postgres' >/dev/null
 docker exec "$pg" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F " | " -c "select schemaname, count(*), sum(n_live_tup) from pg_stat_user_tables group by 1 order by 1"' | sed 's/^/   /'
 
-fill_volume() { # <имя тома> <каталог копии>
+fill_volume() { # <имя тома> <каталог копии> [merge — дополнить, не стирая]
   [[ -d "$2" ]] || return 0
+  local wipe='rm -rf /to/* /to/.[!.]* 2>/dev/null; '
+  [[ "${3:-}" != merge ]] || wipe=''
   docker run --rm -v "modern-streaming_$1:/to" -v "$2:/from:ro" alpine:3.22 \
-    sh -c 'rm -rf /to/* /to/.[!.]* 2>/dev/null; cp -a /from/. /to/'
+    sh -c "${wipe}cp -a /from/. /to/"
 }
 say '   тома служб и вложений…'
 fill_volume services-data "$DEST/volumes/services-data"
@@ -115,8 +171,10 @@ if [[ "$mode" == --data ]]; then
 fi
 
 say "3. Возвращаю имя продукта $PRODUCT_HOST…"
-fill_volume certificates "$DEST/volumes/certificates"
-node scripts/configure.mjs --refresh --mode=strict --app="$PRODUCT_HOST" --rtc="$rtc" --turn="$turn" --ip="$ip" | tail -2
+# Сертификаты — дополнить: в томе и сертификат пульта этой машины, его стирать незачем.
+fill_volume certificates "$DEST/volumes/certificates" merge
+node scripts/configure.mjs --refresh --mode=strict --app="$PRODUCT_HOST" --rtc="$rtc" --turn="$turn" --ip="$ip" \
+  ${admin:+--admin="$admin"} | tail -2
 
 say '4. Включаю Telegram-бота…'
 [[ -f "$DEST/local/telegram-online.env" ]] &&
@@ -128,3 +186,7 @@ docker compose restart edge livekit >/dev/null 2>&1
 say ''
 say "ГОТОВО. Осталось одно действие: запись DNS $PRODUCT_HOST → $ip (срок жизни записи — минута)."
 say "Проверка до переключения: curl --resolve $PRODUCT_HOST:443:$ip https://$PRODUCT_HOST/api/v1/ping"
+if (( stand )); then
+  say "Стенд остановлен (.env — .local/stand/env.$stamp, тома cord-stand-* целы). Копия резерва больше не нужна, её источник"
+  say "мёртв: systemctl disable --now cord-standby-pull.timer. Пульт: машина de — теперь ядро продукта (.local/fleet.env)."
+fi
