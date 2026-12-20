@@ -419,6 +419,27 @@ docker tag $TAG-insight:latest modern-streaming-insight:latest && docker compose
 Образы с этой волны и новее сами пропускают незнакомые им миграции (`set_ignore_missing`), и откат с них такого
 шага не требует.
 
+### Медиа-волна 2: SFU 1.13.11 и слои камеры (Р-163, Р-164)
+
+Три шага, каждый — отдельно и только без встреч на продукте; между шагами — наблюдение (замирания, `livekit_keyframe_total`,
+отдача SFU, жалобы).
+
+1. **Код без слоёв.** `ship.sh core gateway`; в `.env` продукта строки `CAMERA_LAYERS` нет или она пуста (умолчание
+   ядра — пусто, слоёв нет). Затем SFU: `active-meetings.sh` пуст → `docker compose up -d --no-deps livekit` (образ
+   `v1.13.11` из `compose.yaml`; не скачивается с Docker Hub из Москвы — `docker save livekit/livekit-server:v1.13.11 |
+   ssh cord-ru docker load` с Hetzner и сверка digest). Откат SFU — прежний образ `v1.13.6@sha256:e37d68f1…` в
+   `compose.yaml` и тот же подъём; метка отката SFU не нужна — образ закреплён digest'ом.
+2. **Слои в Chrome и Edge** — после суток на 1.13.11 без беды: `CAMERA_LAYERS=chromium` в `.env` ядра →
+   `docker compose up -d --no-deps core` (не `restart`: он `.env` не перечитывает). Перед пересозданием — проверить
+   строку: `grep '^CAMERA_LAYERS=' .env`; после — `curl -s https://cord.online/api/v1/capabilities | jq .quality.cameraLayers`.
+3. **Остальные классы** (`safari`, `mobile`, `telegram`, `firefox`, `windows`) — по одному, после проверки на
+   устройствах владельца; `windows` — после проверки сессий NVENC на его видеокарте (камера AV1 + показ + третий из
+   Safari, «Диагностика»: кодировщик аппаратный).
+
+Откат флага — `CAMERA_LAYERS=` (пусто) и тот же `docker compose up -d --no-deps core`, веб не выкатывается. Браузер
+держит прежний флаг в `localStorage['cord:quality:v1']` до следующего `serverInfo()` (загрузка страницы, экран
+подключения), камера идущего звонка — до своей следующей публикации (выключить и включить).
+
 ## 6. Другие серверы
 
 С Hetzner на `cord-ru` ходят по ключу `/root/.ssh/cord_core` (ssh-алиас `cord-ru`); с `cord-ru` на Hetzner входа нет.
