@@ -3,6 +3,7 @@
 #
 #   backlog/bin/active-meetings.sh              # выход 0 — пусто, 1 — идут встречи (список), 2 — не знаю
 #   backlog/bin/active-meetings.sh --node hel   # только встречи, чей узел медиа — hel (R195)
+#   backlog/bin/active-meetings.sh --env dev    # среда: prod — продукт, dev — стенд (или CORD_TARGET=prod|dev)
 #
 # Смотрит в базу ядра: открытые комнаты, где есть живой человек (не бот) в статусе JOINING,
 # CONNECTED или RECOVERING. Сборка на той же машине, что и SFU, душит звонки, поэтому перед
@@ -21,6 +22,15 @@
 # `/opt/ModernStreamingSystem`) — велит спросить продукт: `ssh <цель> "cd <каталог> && backlog/bin/active-meetings.sh
 # <те же аргументы>"`, без пароля и с тайм-аутом. Выходы 0/1/2 продукта — как есть; ssh не достучался или любой другой
 # код — «не знаю», выход 2. Локальный docker тогда не спрашивается вовсе. Пустой файл — прежний локальный вопрос.
+#
+# Две среды на одной машине (стенд `callcord.ru` на машине пульта, 20.12.2026): у машины пульта своя база — уже не
+# остановленная копия, а база стенда, где идут e2e. Вопрос «идут ли встречи» теперь называет среду: `--env prod|dev`
+# (или `CORD_TARGET`, если флага нет). Среда установки — `CORD_ENV` в её `.env` (нет — `prod`). Правила:
+#   • `.local/product-ssh` есть — продукт там: `--env prod` идёт к нему по ssh (и он сам сверяет, что он — продукт),
+#     `--env dev` — к своей базе, только если установка — стенд (`CORD_ENV=dev`), иначе «не знаю»;
+#   • файла нет — своя база отвечает только за свою среду; чужая — «не знаю» (стенд не знает, где продукт);
+#   • без выбора — как прежде: есть файл — продукт (продукт не получит ложное «встреч нет»), нет — своя база.
+# `deploy.sh` всегда называет среду той установки, которую выкатывает.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -42,22 +52,57 @@ if [[ ! -f $INSTALL/.env ]]; then
 fi
 cd "$INSTALL" || exit 2
 
+# Среда вопроса: `--env X` или `--env=X` вынимается, остальные аргументы идут дальше как были.
+target=${CORD_TARGET:-}
+rest=()
+while (($#)); do
+  case $1 in
+    --env) target=${2:-}; shift 2 || shift ;;
+    --env=*) target=${1#--env=}; shift ;;
+    *) rest+=("$1"); shift ;;
+  esac
+done
+set -- ${rest[@]+"${rest[@]}"}
+if [[ -n $target && $target != prod && $target != dev ]]; then
+  echo "Не знаю, идут ли встречи: среда — prod или dev, а не «$target»." >&2
+  exit 2
+fi
+here=$(sed -n 's/^CORD_ENV=//p' .env | head -n 1)
+here=${here:-prod}
+
 product=$(head -n 1 .local/product-ssh 2>/dev/null | tr -d '[:space:]')
+if [[ -n $product && $target == dev ]]; then
+  if [[ $here != dev ]]; then
+    echo "Не знаю, идут ли встречи: стенда здесь нет ($INSTALL — CORD_ENV=$here), а продукт — $product." >&2
+    exit 2
+  fi
+  product=
+elif [[ -z $product && -n $target && $target != "$here" ]]; then
+  if [[ $target == prod ]]; then
+    echo "Не знаю, идут ли встречи продукта: здесь стенд ($INSTALL), а где продукт — не сказано (.local/product-ssh)." >&2
+  else
+    echo "Не знаю, идут ли встречи стенда: стенда здесь нет ($INSTALL — CORD_ENV=$here)." >&2
+  fi
+  exit 2
+fi
 if [[ -n $product ]]; then
-  target=${product%%:*} dir=/opt/ModernStreamingSystem
+  host=${product%%:*} dir=/opt/ModernStreamingSystem
   [[ $product != *:* ]] || dir=${product#*:}
-  if [[ ! $target =~ ^([A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+$ || ! $dir =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+  if [[ ! $host =~ ^([A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+$ || ! $dir =~ ^/[A-Za-z0-9._/-]+$ ]]; then
     echo "Не знаю, идут ли встречи: в $INSTALL/.local/product-ssh ждали «<цель ssh>[:<каталог>]», а там «$product»." >&2
     exit 2
   fi
-  echo "Спрашиваю продукт: $target ($dir)." >&2
+  echo "Спрашиваю продукт: $host ($dir)." >&2
+  [[ -n $target || $here != dev ]] || echo "Среда не названа — отвечает продукт; стенд здесь — --env dev." >&2
   remote="cd $(printf '%q' "$dir") && backlog/bin/active-meetings.sh"
   (($# == 0)) || remote+=" $(printf '%q ' "$@")"
+  # Продукт сам сверяет, что он — продукт: ошибочный product-ssh на стенд дал бы «не знаю», а не чужой ответ.
+  [[ $target != prod ]] || remote+=" --env prod"
   # -n: не читать stdin вызывающего (deploy.sh и node.sh зовут скрипт в цикле).
-  ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$target" "$remote"
+  ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$host" "$remote"
   rc=$?
   case $rc in 0 | 1 | 2) exit "$rc" ;; esac
-  echo "Не знаю, идут ли встречи: $target не ответил (ssh, код $rc)." >&2
+  echo "Не знаю, идут ли встречи: $host не ответил (ssh, код $rc)." >&2
   exit 2
 fi
 

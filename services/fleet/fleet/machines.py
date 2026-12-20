@@ -84,6 +84,11 @@ class Machine:
     metrics_kinds: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
+    def env(self) -> str:
+        """Среда машины для скриптов установки (`active-meetings.sh --env`): `dev` — стенд с пультом, иначе `prod`."""
+        return "dev" if self.role == "dev+admin" else "prod"
+
+    @property
     def local(self) -> bool:
         return self.host in ("127.0.0.1", "localhost") or not self.ssh
 
