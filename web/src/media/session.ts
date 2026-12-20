@@ -2897,8 +2897,10 @@ export class MediaSession {
     try {
       // Обработку звука могли поменять на предвходе уже после захвата.
       if (handed) await track.applyConstraints(audioProcessing(audio));
-      // Обработчику нужен контекст звука, а LiveKit даёт его дорожке только при публикации.
-      if (this.audioContext) track.setAudioContext(this.audioContext);
+      // Обработчику нужен контекст звука, а LiveKit даёт его дорожке только при публикации. С 2.26 это обещание
+      // (контекст ставится под замком дорожки): ждём — иначе шумодав собирался бы раньше контекста, а отказ уходил
+      // бы мимо `try` необработанным.
+      if (this.audioContext) await track.setAudioContext(this.audioContext);
       if (needsAudioProcessor(audio)) await track.setProcessor(new CordAudioProcessor(audio));
     } catch (error) {
       failed = error;

@@ -15,7 +15,13 @@ import { CODECS, codecMime, isCodec, type Codec } from './codec-policy';
  */
 const PROBE = { width: 1920, height: 1080, bitrate: 6_000_000, framerate: 30 };
 
-export async function decodableCodecs(mobile: boolean): Promise<Codec[]> {
+export async function decodableCodecs(
+  mobile: boolean,
+  userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+): Promise<Codec[]> {
+  // AV1 у Firefox LiveKit 1.13.11 выключает в обе стороны (#5015, `clientconfiguration`): подписка на AV1 ему не
+  // достанется, смотреть он будет копию H.264. Сказать издателю «декодирую AV1» значило бы солгать его политике.
+  const firefox = /\bFirefox\//.test(userAgent);
   const listed = new Set(
     (globalThis.RTCRtpReceiver?.getCapabilities?.('video')?.codecs ?? []).map((c) =>
       c.mimeType.toLowerCase(),
@@ -24,6 +30,7 @@ export async function decodableCodecs(mobile: boolean): Promise<Codec[]> {
   const result: Codec[] = [];
   for (const codec of CODECS) {
     if (!listed.has(codecMime[codec].toLowerCase())) continue;
+    if (codec === 'av1' && firefox) continue;
     // VP8 и H.264 WebRTC декодирует всегда, где они перечислены.
     if (codec === 'vp8' || codec === 'h264') {
       result.push(codec);

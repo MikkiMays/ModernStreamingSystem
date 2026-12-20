@@ -47,6 +47,18 @@ describe('что декодирует этот браузер (R152)', () => {
     expect(await decodableCodecs(false)).toEqual(['av1', 'vp9', 'h264', 'vp8']);
   });
 
+  it('Firefox — и без AV1: LiveKit 1.13.11 выключает ему AV1 в обе стороны (#5015), смотреть он будет копию', async () => {
+    stub(['video/VP8', 'video/VP9', 'video/AV1', 'video/H264'], {
+      'video/AV1': { supported: true, smooth: true },
+      'video/VP9': { supported: true, smooth: true },
+    });
+    const firefox = 'Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0';
+    expect(await decodableCodecs(false, firefox)).toEqual(['vp9', 'h264', 'vp8']);
+    expect(
+      await decodableCodecs(true, 'Mozilla/5.0 (Android 16; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0'),
+    ).toEqual(['vp9', 'h264', 'vp8']);
+  });
+
   it('телефон: AV1 и H.265 — только в железе; программный AV1 1080p телефону не по силам', async () => {
     stub(['video/VP8', 'video/H264', 'video/VP9', 'video/AV1', 'video/H265'], {
       'video/AV1': { supported: true, smooth: true, powerEfficient: false },

@@ -534,6 +534,36 @@ describe('микрофон: один захват на встречу (R160)', (
     }
   });
 
+  /*
+    livekit-client 2.26: `setAudioContext` асинхронный (берёт замок дорожки и только потом ставит контекст). Обработчик
+    шумодава собирается на этом контексте — значит, после него; отказ — как отказ обработчика: микрофон без него.
+  */
+  it('контекст звука дорожке — до шумодава и с ожиданием; отказ — микрофон всё равно включается (ревью, L9)', async () => {
+    for (const refuse of [false, true]) {
+      const { media, local, track, order } = micSession();
+      try {
+        (media as unknown as { audioContext: unknown }).audioContext = {
+          state: 'running',
+          close: async () => {},
+        };
+        Object.assign(track, {
+          setAudioContext: vi.fn(async () => {
+            await Promise.resolve();
+            await Promise.resolve();
+            order.push('context');
+            if (refuse) throw new Error('context lock');
+          }),
+        });
+        await media.toggle('microphone');
+        expect(local.publishTrack).toHaveBeenCalledOnce();
+        expect(order).toEqual(refuse ? ['context', 'publish'] : ['context', 'processor', 'publish']);
+      } finally {
+        media.dispose();
+        localStorage.clear();
+      }
+    }
+  });
+
   it('каждое переключение — один сигнал: свой TrackMuted не звучит вторым «выключен»', async () => {
     const { media } = micSession({ suppression: 'browser' });
     try {
