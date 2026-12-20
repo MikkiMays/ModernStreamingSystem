@@ -13,6 +13,7 @@ import {
   type ProbeAnswers,
   type Scalability,
 } from './codec-policy';
+import type { LayerClass } from './capabilities';
 import { currentPlatform, type Platform } from './platform';
 
 /**
@@ -25,6 +26,32 @@ export function policyPlatform(platform: Platform = currentPlatform()): PolicyPl
   if (platform.telegram) return 'telegram';
   if (platform.mobile || platform.app) return 'mobile';
   return desktopShell() === 'electron' ? 'electron' : 'desktop';
+}
+
+/**
+ * Класс клиента для флага слоёв камеры (`capabilities.quality.cameraLayers`, медиа-волна 2): Mini App, телефон
+ * (и приложение для Android), клиент Windows, Safari и Firefox на ПК; всё прочее на ПК — Chromium (Chrome, Edge,
+ * Opera, Яндекс). Клиент Windows флагом не управляется — слоями всегда (Р-36).
+ */
+export function layerClassOf(
+  platform: Platform = currentPlatform(),
+  userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+  shell: ReturnType<typeof desktopShell> = desktopShell(),
+): LayerClass | 'electron' {
+  if (platform.telegram) return 'telegram';
+  if (platform.mobile || platform.app) return 'mobile';
+  if (shell === 'electron') return 'electron';
+  if (platform.desktopSafari) return 'safari';
+  return /\bFirefox\//.test(userAgent) ? 'firefox' : 'chromium';
+}
+
+/**
+ * Читает ли браузер несколько слоёв VP9/AV1 как SVC, а не как simulcast (`usesLegacySVCEncodings` в
+ * livekit-client 2.26): WebKit — Safari на ПК и любой браузер iOS, Mini App на iPhone тоже. Там LiveKit
+ * публикует VP9/AV1 одним потоком, и решение не должно обещать слоёв по rid.
+ */
+export function legacySvcEncodings(platform: Platform = currentPlatform()): boolean {
+  return platform.os === 'ios' || platform.desktopSafari;
 }
 
 /**

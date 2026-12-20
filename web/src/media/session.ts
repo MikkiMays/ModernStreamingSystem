@@ -45,7 +45,15 @@ import {
   type PlannerAction,
   type PublishSource,
 } from './codec-planner';
-import { gpuHint, policyPlatform, probeEncoders, sendableCodecs, watchCpuPressure } from './codec-probe';
+import {
+  gpuHint,
+  layerClassOf,
+  legacySvcEncodings,
+  policyPlatform,
+  probeEncoders,
+  sendableCodecs,
+  watchCpuPressure,
+} from './codec-probe';
 import { CameraLoad, cameraLoadLadder, cameraLoadSignal } from './camera-load';
 import { rememberLayout, retune } from './retune';
 import {
@@ -58,7 +66,7 @@ import {
 } from './camera-guard';
 import { CameraLog } from './camera-log';
 import { pageCodecMemory } from './codec-memory';
-import { allowedScreen, settleMs } from './capabilities';
+import { allowedScreen, qualityRules, settleMs, type LayerClass } from './capabilities';
 import { readScreenSample, ScreenReadiness } from './screen-ready';
 import { reconnectAction, type ReconnectTrigger } from './reconnect-plan';
 import {
@@ -750,8 +758,13 @@ export class MediaSession {
   private readonly codecs = new CodecPlanner(undefined, pageCodecMemory());
   /** Решение для камеры перед первой публикацией — одно на сессию, пока уровень тот же. */
   private cameraPlanned?: Promise<CodecDecision>;
-  /** Что о машине нужно политике (платформа, видеокарта, ядра) — спрашивается один раз. */
-  private codecEnv?: Promise<Omit<PlanInput, 'source' | 'level' | 'probe' | 'svcSimulcast'>>;
+  /** Что о машине нужно политике (платформа, видеокарта, ядра, класс для флага слоёв) — спрашивается один раз. */
+  private codecEnv?: Promise<
+    Omit<PlanInput, 'source' | 'level' | 'probe' | 'svcSimulcast' | 'cameraLayers'> & {
+      layerClass: LayerClass | 'electron';
+      legacySvc: boolean;
+    }
+  >;
   /** Последний отчёт отдачи по источнику: от него разности для сторожа и сводки. */
   private upstreamReadings = new Map<PublishSource, UpstreamReading>();
   private stopCpuWatch: () => void = () => {};
@@ -1953,6 +1966,9 @@ export class MediaSession {
         gpu,
         cores: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined,
         sendable: sendableCodecs(),
+        // Слои камеры (медиа-волна 2): класс этого клиента во флаге сервера; WebKit VP9/AV1 по rid не раскладывает.
+        layerClass: layerClassOf(),
+        legacySvc: legacySvcEncodings(),
       };
     })();
     return this.codecEnv;
@@ -1973,17 +1989,26 @@ export class MediaSession {
    * что могут уйти в сеть (`probeQueries`), с тем же кадром, частотой и битрейтом.
    */
   private async planCodec(kind: PublishSource, profile: ScreenProfile, initial: boolean) {
-    const env = await this.codecEnvironment();
+    const { layerClass, legacySvc, ...env } = await this.codecEnvironment();
     const source = policySourceOf(kind, profile);
     const level = policyLevel(kind, profile);
+    // Флаг сервера — при каждом решении: правила запоминаются с ответа `capabilities` и могут прийти позже входа.
+    const cameraLayers = layerClass !== 'electron' && qualityRules().cameraLayers.includes(layerClass);
     const probe = await probeEncoders(
-      probeQueries({ source, platform: env.platform }),
+      probeQueries({ source, platform: env.platform, cameraLayers }),
       level,
       (env.gpu as { identity?: string } | null)?.identity ?? '',
     );
     const decision = this.codecs.plan(
       kind,
-      { ...env, source, level, probe, svcSimulcast: svcSimulcastServer(this.room.serverInfo?.version) },
+      {
+        ...env,
+        source,
+        level,
+        probe,
+        cameraLayers,
+        svcSimulcast: svcSimulcastServer(this.room.serverInfo?.version) && !legacySvc,
+      },
       initial,
     );
     console.info('[cord] codec', kind, {

@@ -5628,3 +5628,84 @@ describe('упорядоченный путь, которому плохо: по
     }
   });
 });
+
+/**
+ * Слои камеры по флагу сервера (медиа-волна 2): Chromium на ПК, которому флаг разрешил слои, публикует камеру
+ * simulcast; без флага — одним слоем, как до волны (Р-32).
+ */
+describe('слои камеры браузера по флагу сервера', () => {
+  afterEach(() => localStorage.clear());
+
+  /** Chromium на ПК: H.264 в железе, восемь ядер; правила сервера — с флагом или без. */
+  function chromiumCamera(cameraLayers: string[] | undefined) {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    vi.stubGlobal('RTCRtpSender', {
+      getCapabilities: () => ({
+        codecs: ['video/VP8', 'video/H264'].map((mimeType) => ({ mimeType, clockRate: 90000 })),
+      }),
+    });
+    const encodingInfo = vi.fn(async (config: MediaEncodingConfiguration) => ({
+      supported: true,
+      smooth: true,
+      powerEfficient: (config.video as VideoConfiguration).contentType.startsWith('video/H264'),
+    }));
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+      hardwareConcurrency: 8,
+      maxTouchPoints: 0,
+      mediaCapabilities: { encodingInfo },
+    });
+    localStorage.setItem(
+      'cord:quality:v1',
+      JSON.stringify({
+        default: { resolution: 720, fps: 30 },
+        ceiling: { resolution: 1080, fps: 30 },
+        settleMs: 4000,
+        ...(cameraLayers ? { cameraLayers } : {}),
+      }),
+    );
+    const { media, room } = fixture();
+    const local = (room as unknown as { localParticipant: Record<string, unknown> }).localParticipant;
+    const setCameraEnabled = vi.fn(async (enabled: boolean, _capture?: unknown, _options?: unknown) => {
+      local.isCameraEnabled = enabled;
+    });
+    local.setCameraEnabled = setCameraEnabled;
+    return { media, setCameraEnabled };
+  }
+  const publishedWith = (call: unknown[] | undefined) =>
+    call?.[2] as { videoCodec?: string; simulcast?: boolean; videoSimulcastLayers?: unknown[] } | undefined;
+
+  it('флаг называет Chromium — камера H.264 слоями', async () => {
+    const { media, setCameraEnabled } = chromiumCamera(['chromium']);
+    try {
+      await media.toggle('camera');
+      await vi.waitFor(() => expect(setCameraEnabled).toHaveBeenCalled());
+      expect(publishedWith(setCameraEnabled.mock.calls[0])).toMatchObject({
+        videoCodec: 'h264',
+        simulcast: true,
+      });
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('флага нет или в нём другой класс — одним слоем, как до волны', async () => {
+    for (const flag of [undefined, ['safari', 'mobile']]) {
+      const { media, setCameraEnabled } = chromiumCamera(flag);
+      try {
+        await media.toggle('camera');
+        await vi.waitFor(() => expect(setCameraEnabled).toHaveBeenCalled());
+        expect(publishedWith(setCameraEnabled.mock.calls[0])).toMatchObject({
+          videoCodec: 'h264',
+          simulcast: false,
+        });
+      } finally {
+        media.dispose();
+        localStorage.clear();
+        vi.unstubAllGlobals();
+      }
+    }
+  });
+});

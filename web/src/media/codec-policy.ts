@@ -84,8 +84,17 @@ export interface PolicyInput {
   health?: PolicyHealth;
   /** `navigator.hardwareConcurrency`; нет — считаем, что запаса нет. */
   cores?: number;
-  /** SFU раскладывает VP9/AV1 simulcast по rid (LiveKit новее 1.13.6, `svcSimulcastServer`). */
+  /**
+   * VP9/AV1 simulcast по rid раскладывают и SFU (LiveKit новее 1.13.6, `svcSimulcastServer`), и браузер: WebKit
+   * (Safari, любой браузер iOS) читает несколько слоёв VP9/AV1 как SVC (`legacySvcEncodings`), и LiveKit тогда
+   * публикует один поток.
+   */
   svcSimulcast?: boolean;
+  /**
+   * Камере этой платформы слои разрешены флагом сервера (`capabilities.quality.cameraLayers`, медиа-волна 2).
+   * Клиенту Windows не нужен: он публикует слоями всегда (Р-36). Показ в браузере — одним слоем и с флагом.
+   */
+  cameraLayers?: boolean;
   /** Кодеки, которые браузер вообще умеет отдавать (`RTCRtpSender.getCapabilities`). */
   sendable?: readonly Codec[];
 }
@@ -200,10 +209,34 @@ const MOBILE: readonly Rung[] = [hw('h264'), hw('vp9'), sw('vp8')];
 const svc = (codec: Codec) => codec === 'vp9' || codec === 'av1';
 const ladderOf = (input: Pick<PolicyInput, 'platform' | 'source'>) =>
   input.platform === 'mobile' || input.platform === 'telegram' ? MOBILE : DESKTOP[input.source];
-/** Слоями (simulcast) публикует только клиент Windows: телефон и веб — одним слоем (Р-32). */
-const layered = (input: Pick<PolicyInput, 'platform'>) => input.platform === 'electron';
+/**
+ * Слоями (simulcast) публикует клиент Windows — всё (Р-36), а камера браузера и телефона — когда это разрешил флаг
+ * сервера (медиа-волна 2; до неё — одним слоем, Р-32). Показ в браузере — всегда одним слоем (Р-84, Р-88).
+ */
+const layered = (input: Pick<PolicyInput, 'platform' | 'source' | 'cameraLayers'>) =>
+  input.platform === 'electron' || (input.source === 'camera' && !!input.cameraLayers);
 /** K-SVC — только когда кодирует и так процессор и ему есть чем (Р-47 п. 5). */
 const KSVC_CORES = 8;
+/**
+ * Программные H.264/VP8 слоями — от четырёх ядер и когда процессору не тесно: три кодировщика на 720p — это
+ * примерно 1,3 одного (площади 1 + 1/4 + 1/16). Так публикует любой клиент LiveKit по умолчанию.
+ */
+const SOFTWARE_LAYER_CORES = 4;
+const softwareLayers = (input: Pick<PolicyInput, 'cores' | 'health'>) =>
+  !input.health?.cpuTight && (input.cores ?? 0) >= SOFTWARE_LAYER_CORES;
+
+/**
+ * Идёт ли ступень слоями. H.265 — никогда (у Chromium нет ни временных слоёв, ни simulcast). VP9/AV1 — только в
+ * железе и только по rid из `L1T3`/`L1T1`, когда раскладывают SFU и браузер; K-SVC `L3T3_KEY` — уже слои, одним
+ * потоком. H.264 и VP8: в железе — да (каждый слой — своя сессия кодировщика); программно — только у браузера и
+ * телефона (клиент Windows — как был, Р-47) и только когда процессору есть чем.
+ */
+function simulcastOf(rung: Rung, mode: Scalability | undefined, input: PolicyInput): boolean {
+  if (!layered(input) || rung.codec === 'h265') return false;
+  if (svc(rung.codec)) return rung.hw && !!input.svcSimulcast && mode !== 'L3T3_KEY';
+  if (rung.hw) return true;
+  return input.platform !== 'electron' && softwareLayers(input);
+}
 
 /**
  * Какие режимы слоёв пробовать для ступени — в порядке предпочтения.
@@ -213,7 +246,10 @@ const KSVC_CORES = 8;
  * `L1T3`, а если железо умеет только один слой — `L1T1`: аппаратный AV1 без временных слоёв лучше
  * программного. Программный VP9 камеры на ПК при восьми и больше ядрах — K-SVC `L3T3_KEY`.
  */
-function modesFor(rung: Rung, input: Pick<PolicyInput, 'platform' | 'source' | 'cores' | 'health'>) {
+function modesFor(
+  rung: Rung,
+  input: Pick<PolicyInput, 'platform' | 'source' | 'cameraLayers' | 'cores' | 'health'>,
+) {
   if (!svc(rung.codec)) return ['L1T1'] as const;
   if (input.source !== 'camera') return ['L1T3'] as const;
   if (!rung.hw && layered(input) && (input.cores ?? 0) >= KSVC_CORES && !input.health?.cpuTight)
@@ -226,7 +262,7 @@ function modesFor(rung: Rung, input: Pick<PolicyInput, 'platform' | 'source' | '
  * для запасного кодека. Отвечать надо ровно на эти вопросы: решение берёт режим только из них.
  */
 export function probeQueries(
-  input: Pick<PolicyInput, 'platform' | 'source'> & { cores?: number },
+  input: Pick<PolicyInput, 'platform' | 'source' | 'cameraLayers'> & { cores?: number },
 ): { codec: Codec; mode: Scalability }[] {
   const seen = new Set<string>();
   const queries: { codec: Codec; mode: Scalability }[] = [];
@@ -354,10 +390,7 @@ export function decideCodec(input: PolicyInput): CodecDecision {
       skip('viewers');
       continue;
     }
-    const simulcast =
-      layered(input) &&
-      rung.hw &&
-      (rung.codec === 'h264' || (svc(rung.codec) && !!input.svcSimulcast && mode !== 'L3T3_KEY'));
+    const simulcast = simulcastOf(rung, mode, input);
     return {
       source: input.source,
       codec: rung.codec,
@@ -375,7 +408,8 @@ export function decideCodec(input: PolicyInput): CodecDecision {
     source: input.source,
     codec,
     hw: false,
-    simulcast: false,
+    // Вслепую железо неизвестно — как у программной ступени: слоями, если процессору есть чем.
+    simulcast: simulcastOf({ codec, hw: false }, undefined, input),
     backup: codec === 'h264' ? 'vp8' : false,
     backupActive: false,
     reason: 'baseline',
@@ -402,9 +436,9 @@ export function sameShape(a: PublishShape | undefined, b: PublishShape | undefin
 }
 
 /**
- * Раскладывает ли SFU VP9/AV1 simulcast по rid. livekit-client 2.22 считает, что LiveKit 1.13.6 и
+ * Раскладывает ли SFU VP9/AV1 simulcast по rid. livekit-client 2.22–2.26 считает, что LiveKit 1.13.6 и
  * старше — нет (`isSVCSimulcastSupportedByServer`), и тогда публикует один поток SVC: решение должно
- * говорить о том же, что уйдёт в сеть.
+ * говорить о том же, что уйдёт в сеть. С 1.13.7 раскладывает (#4830).
  */
 export function svcSimulcastServer(version: string | undefined): boolean {
   if (!version) return false;

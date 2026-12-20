@@ -360,3 +360,106 @@ describe('сторож и вопросы кодировщику', () => {
     expect(svcSimulcastServer(undefined)).toBe(false);
   });
 });
+
+describe('слои камеры в браузерах и на телефонах по флагу сервера (медиа-волна 2)', () => {
+  /** Браузер на ПК, которому флаг сервера разрешил слои камеры. */
+  const browser = (patch: Partial<PolicyInput>) =>
+    input({ platform: 'desktop', cameraLayers: true, svcSimulcast: true, ...patch });
+
+  it('H.264 в железе — simulcast', () => {
+    expect(decideCodec(browser({ probe: intel, svcSimulcast: false }))).toMatchObject({
+      codec: 'vp9',
+      simulcast: false,
+    });
+    const h264 = decideCodec(browser({ probe: { ...software, ...probe(['h264', 'L1T1', 'hw']) }, cores: 6 }));
+    expect(h264).toMatchObject({ codec: 'h264', hw: true, simulcast: true });
+  });
+
+  it('H.264 программно — simulcast, если процессору есть чем: от четырёх ядер и не тесно', () => {
+    const sw = probe(['h264', 'L1T1', 'sw']);
+    expect(decideCodec(browser({ probe: sw, cores: 4 }))).toMatchObject({ codec: 'h264', simulcast: true });
+    expect(decideCodec(browser({ probe: sw, cores: 2 }))).toMatchObject({ codec: 'h264', simulcast: false });
+    expect(decideCodec(browser({ probe: sw, cores: 8, health: { cpuTight: true } })).simulcast).toBe(false);
+  });
+
+  it('VP9/AV1 в железе — по rid из L1T3, только когда раскладывают и SFU, и браузер', () => {
+    const vp9 = decideCodec(browser({ probe: intel }));
+    expect(vp9).toMatchObject({ codec: 'vp9', hw: true, scalabilityMode: 'L1T3', simulcast: true });
+    expect(decideCodec(browser({ probe: intel, svcSimulcast: false })).simulcast).toBe(false);
+    const av1 = decideCodec(browser({ probe: rtx40, gpu: gpu('nvidia') }));
+    expect(av1).toMatchObject({ codec: 'av1', scalabilityMode: 'L1T3', simulcast: true, backup: 'h264' });
+  });
+
+  it('H.265 — всегда один слой', () => {
+    expect(decideCodec(browser({ probe: rtx30, gpu: gpu('nvidia') }))).toMatchObject({
+      codec: 'h265',
+      simulcast: false,
+    });
+  });
+
+  it('VP9 программно при восьми ядрах — K-SVC L3T3_KEY одним потоком, как у клиента Windows', () => {
+    expect(decideCodec(browser({ cores: 8 }))).toMatchObject({
+      codec: 'vp9',
+      scalabilityMode: 'L3T3_KEY',
+      simulcast: false,
+    });
+    expect(probeQueries({ source: 'camera', platform: 'desktop', cameraLayers: true })).toContainEqual({
+      codec: 'vp9',
+      mode: 'L3T3_KEY',
+    });
+  });
+
+  it('телефон и Telegram с флагом: H.264 в железе и программный VP8 — simulcast; VP9 у WebKit — одним потоком', () => {
+    for (const platform of ['mobile', 'telegram'] as const) {
+      const phone = (patch: Partial<PolicyInput>) => input({ platform, cameraLayers: true, ...patch });
+      expect(decideCodec(phone({ probe: probe(['h264', 'L1T1', 'hw']) }))).toMatchObject({
+        codec: 'h264',
+        simulcast: true,
+      });
+      expect(decideCodec(phone({ probe: probe(['h264', 'L1T1', 'sw']) }))).toMatchObject({
+        codec: 'vp8',
+        simulcast: true,
+      });
+      expect(
+        decideCodec(
+          phone({ probe: probe(['h264', 'L1T1', 'sw'], ['vp9', 'L1T3', 'hw']), svcSimulcast: false }),
+        ),
+      ).toMatchObject({ codec: 'vp9', simulcast: false });
+    }
+  });
+
+  it('без флага — как до волны: браузер и телефон одним слоем (Р-32)', () => {
+    for (const platform of ['desktop', 'mobile', 'telegram'] as const)
+      expect(
+        decideCodec(
+          input({ platform, probe: { ...intel, ...probe(['h264', 'L1T1', 'hw']) }, svcSimulcast: true }),
+        ).simulcast,
+      ).toBe(false);
+  });
+
+  it('показ в браузере — одним слоем и с флагом камеры', () => {
+    expect(
+      decideCodec(browser({ source: 'screen-smooth', level: level1080x60, probe: intel })),
+    ).toMatchObject({ codec: 'h264', simulcast: false });
+    expect(
+      decideCodec(browser({ source: 'screen-sharp', level: level1080x15, probe: intel })).simulcast,
+    ).toBe(false);
+  });
+
+  it('клиент Windows — как было: программный H.264 одним слоем, флаг его не касается', () => {
+    const sw = probe(['h264', 'L1T1', 'sw']);
+    expect(decideCodec(input({ probe: sw, cores: 2 })).simulcast).toBe(false);
+    expect(decideCodec(input({ probe: sw, cores: 16, cameraLayers: false })).simulcast).toBe(false);
+    expect(decideCodec(input({ probe: rtx30, gpu: gpu('nvidia', 'intel') })).codec).toBe('h265');
+  });
+
+  it('вслепую (браузер не знает `type: webrtc`) с флагом — H.264 слоями, если процессору есть чем', () => {
+    expect(decideCodec(browser({ probe: {}, cores: 8 }))).toMatchObject({
+      codec: 'h264',
+      reason: 'baseline',
+      simulcast: true,
+    });
+    expect(decideCodec(browser({ probe: {}, cores: 2 })).simulcast).toBe(false);
+    expect(decideCodec(input({ probe: {}, cores: 8 })).simulcast).toBe(false);
+  });
+});

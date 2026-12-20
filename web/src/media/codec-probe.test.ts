@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseShellGpu, policyPlatform, probeEncoders, vendorOf } from './codec-probe';
+import {
+  layerClassOf,
+  legacySvcEncodings,
+  parseShellGpu,
+  policyPlatform,
+  probeEncoders,
+  vendorOf,
+} from './codec-probe';
+import { detectPlatform } from './platform';
 import { probeKey } from './codec-policy';
 
 afterEach(() => {
@@ -136,5 +144,55 @@ describe('видеокарта и платформа', () => {
     expect(policyPlatform({ ...base, os: 'android', mobile: true })).toBe('mobile');
     expect(policyPlatform({ ...base, app: true })).toBe('mobile');
     expect(policyPlatform(base)).toBe('desktop');
+  });
+});
+
+describe('класс клиента для флага слоёв камеры (медиа-волна 2)', () => {
+  const ua = {
+    chrome:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+    edge: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0',
+    yandex:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 YaBrowser/26.1.0.0 Safari/537.36',
+    safari:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.1 Safari/605.1.15',
+    firefox: 'Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0',
+    iphone:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 19_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.1 Mobile/15E148 Safari/604.1',
+    android:
+      'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36',
+  };
+  const platformOf = (userAgent: string, extra: { telegram?: boolean; maxTouchPoints?: number } = {}) =>
+    detectPlatform({
+      userAgent,
+      maxTouchPoints: extra.maxTouchPoints ?? 0,
+      displayStandalone: false,
+      nativeBridge: false,
+      telegram: extra.telegram,
+    });
+
+  it('Chromium ПК (Chrome, Edge, Яндекс) — chromium; Safari macOS — safari; Firefox — firefox', () => {
+    for (const name of ['chrome', 'edge', 'yandex'] as const)
+      expect(layerClassOf(platformOf(ua[name]), ua[name], null), name).toBe('chromium');
+    expect(layerClassOf(platformOf(ua.safari), ua.safari, null)).toBe('safari');
+    expect(layerClassOf(platformOf(ua.firefox), ua.firefox, null)).toBe('firefox');
+  });
+
+  it('телефон — mobile, Mini App — telegram, клиент Windows — electron', () => {
+    expect(layerClassOf(platformOf(ua.iphone), ua.iphone, null)).toBe('mobile');
+    expect(layerClassOf(platformOf(ua.android), ua.android, null)).toBe('mobile');
+    expect(layerClassOf(platformOf(ua.iphone, { telegram: true }), ua.iphone, null)).toBe('telegram');
+    // iPad, назвавшийся Mac, — телефон по касанию, а не настольный Safari.
+    expect(layerClassOf(platformOf(ua.safari, { maxTouchPoints: 5 }), ua.safari, null)).toBe('mobile');
+    expect(layerClassOf(platformOf(ua.chrome), ua.chrome, 'electron')).toBe('electron');
+  });
+
+  it('VP9/AV1 по rid не раскладывает WebKit: Safari macOS и любой браузер iOS (`usesLegacySVCEncodings`)', () => {
+    expect(legacySvcEncodings(platformOf(ua.safari))).toBe(true);
+    expect(legacySvcEncodings(platformOf(ua.iphone))).toBe(true);
+    expect(legacySvcEncodings(platformOf(ua.iphone, { telegram: true }))).toBe(true);
+    expect(legacySvcEncodings(platformOf(ua.chrome))).toBe(false);
+    expect(legacySvcEncodings(platformOf(ua.android))).toBe(false);
+    expect(legacySvcEncodings(platformOf(ua.firefox))).toBe(false);
   });
 });
