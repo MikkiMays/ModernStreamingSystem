@@ -1445,6 +1445,47 @@
         "remove": "从账号中移除",
         "question_other": "此设备上有 {{count}} 个会议还不在账号中。要添加吗？"
       }
+    },
+    "device": {
+      "title": "通过 Telegram 登录",
+      "starting": "正在生成代码…",
+      "scan": "用手机相机扫描二维码，Telegram 会打开。确认登录后，Cord 会自动登录。",
+      "phone": "打开 Telegram 并确认登录，然后回到 Cord，它会自动登录。",
+      "openTelegram": "打开 Telegram",
+      "openBrowser": "通过浏览器登录",
+      "qr": "通过 Telegram 登录的二维码",
+      "code": "代码",
+      "copy": "复制",
+      "copied": "已复制",
+      "left": "代码还剩 {{time}} 有效",
+      "elsewhere": "或在任意设备上打开 {{page}} 并输入代码。",
+      "waiting": "正在等待确认…",
+      "expired": "代码已过期。请获取新代码",
+      "denied": "登录已被拒绝。如果是你本人，请获取新代码",
+      "refresh": "新代码"
+    },
+    "approve": {
+      "page": "登录 Cord 应用",
+      "enter": "输入应用中显示的代码",
+      "field": "应用中的代码",
+      "next": "继续",
+      "signInFirst": "要确认应用登录，请先在这里通过 Telegram 登录",
+      "question": "登录 {{app}}？",
+      "apps": {
+        "desktop": "Cord Windows 版",
+        "android": "Cord Android 版"
+      },
+      "requested": "请求时间 {{time}}",
+      "as": "应用将以 {{name}} 的身份登录",
+      "warning": "只有在你本人发起此次登录时才确认。如果代码或链接是别人发给你的，请拒绝，否则对方将获得你的 Cord 账号。",
+      "confirm": "确认",
+      "deny": "拒绝",
+      "approvedTitle": "登录已确认",
+      "approved": "回到应用，它会自动登录。",
+      "deniedTitle": "登录已被拒绝",
+      "denied": "应用不会登录。如果是你本人，请在应用中获取新代码。",
+      "close": "关闭",
+      "home": "返回首页"
     }
   },
   "media": {

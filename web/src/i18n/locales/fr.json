@@ -1475,6 +1475,47 @@
         "question_many": "{{count}} réunions de cet appareil ne sont pas encore dans votre compte. Les ajouter ?",
         "question_other": "{{count}} réunions de cet appareil ne sont pas encore dans votre compte. Les ajouter ?"
       }
+    },
+    "device": {
+      "title": "Connexion avec Telegram",
+      "starting": "Préparation du code…",
+      "scan": "Pointez l'appareil photo de votre téléphone vers le QR code : Telegram s'ouvrira. Confirmez la connexion, et Cord se connectera tout seul.",
+      "phone": "Ouvrez Telegram et confirmez la connexion. Revenez ensuite dans Cord : il se connectera tout seul.",
+      "openTelegram": "Ouvrir Telegram",
+      "openBrowser": "Se connecter dans le navigateur",
+      "qr": "QR code pour se connecter avec Telegram",
+      "code": "Code",
+      "copy": "Copier",
+      "copied": "Copié",
+      "left": "Code valable encore {{time}}",
+      "elsewhere": "Ou ouvrez {{page}} sur n'importe quel appareil et saisissez le code.",
+      "waiting": "En attente de confirmation…",
+      "expired": "Le code a expiré. Obtenez-en un nouveau",
+      "denied": "Connexion refusée. Si c'était vous, obtenez un nouveau code",
+      "refresh": "Nouveau code"
+    },
+    "approve": {
+      "page": "Connexion à l'application Cord",
+      "enter": "Saisissez le code affiché dans l'application",
+      "field": "Code de l'application",
+      "next": "Continuer",
+      "signInFirst": "Pour confirmer la connexion dans l'application, connectez-vous ici avec Telegram",
+      "question": "Se connecter à {{app}} ?",
+      "apps": {
+        "desktop": "Cord pour Windows",
+        "android": "Cord pour Android"
+      },
+      "requested": "Demandée à {{time}}",
+      "as": "L'application se connectera en tant que {{name}}",
+      "warning": "Ne confirmez que si vous avez lancé cette connexion vous-même. Si quelqu'un d'autre vous a envoyé le code ou le lien, refusez : sinon, il aura accès à votre compte Cord.",
+      "confirm": "Confirmer",
+      "deny": "Refuser",
+      "approvedTitle": "Connexion confirmée",
+      "approved": "Revenez dans l'application : elle se connectera toute seule.",
+      "deniedTitle": "Connexion refusée",
+      "denied": "L'application ne se connectera pas. Si c'était vous, obtenez un nouveau code dans l'application.",
+      "close": "Fermer",
+      "home": "Aller à l'accueil"
     }
   },
   "media": {

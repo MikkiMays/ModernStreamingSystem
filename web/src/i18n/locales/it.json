@@ -1475,6 +1475,47 @@
         "question_many": "{{count}} riunioni di questo dispositivo non sono ancora nell’account. Aggiungerle?",
         "question_other": "{{count}} riunioni di questo dispositivo non sono ancora nell’account. Aggiungerle?"
       }
+    },
+    "device": {
+      "title": "Accedi con Telegram",
+      "starting": "Prepariamo il codice…",
+      "scan": "Inquadra il codice QR con la fotocamera del telefono: si aprirà Telegram. Conferma l’accesso e Cord entrerà da solo.",
+      "phone": "Apri Telegram e conferma l’accesso. Poi torna su Cord: entrerà da solo.",
+      "openTelegram": "Apri Telegram",
+      "openBrowser": "Accedi dal browser",
+      "qr": "Codice QR per accedere con Telegram",
+      "code": "Codice",
+      "copy": "Copia",
+      "copied": "Copiato",
+      "left": "Il codice vale ancora {{time}}",
+      "elsewhere": "Oppure apri {{page}} su qualsiasi dispositivo e inserisci il codice.",
+      "waiting": "In attesa di conferma…",
+      "expired": "Il codice è scaduto. Prendine uno nuovo",
+      "denied": "Accesso rifiutato. Se eri tu, prendi un nuovo codice",
+      "refresh": "Nuovo codice"
+    },
+    "approve": {
+      "page": "Accesso all’app Cord",
+      "enter": "Inserisci il codice mostrato dall’app",
+      "field": "Codice dall’app",
+      "next": "Continua",
+      "signInFirst": "Per confermare l’accesso nell’app, accedi qui con Telegram",
+      "question": "Accedere a {{app}}?",
+      "apps": {
+        "desktop": "Cord per Windows",
+        "android": "Cord per Android"
+      },
+      "requested": "Richiesto alle {{time}}",
+      "as": "L’app accederà come {{name}}",
+      "warning": "Conferma solo se hai avviato tu questo accesso. Se il codice o il link te l’ha mandato qualcun altro, rifiuta: altrimenti avrà accesso al tuo account Cord.",
+      "confirm": "Conferma",
+      "deny": "Rifiuta",
+      "approvedTitle": "Accesso confermato",
+      "approved": "Torna all’app: entrerà da sola.",
+      "deniedTitle": "Accesso rifiutato",
+      "denied": "L’app non accederà. Se eri tu, prendi un nuovo codice nell’app.",
+      "close": "Chiudi",
+      "home": "Vai alla home"
     }
   },
   "media": {

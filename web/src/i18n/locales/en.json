@@ -1460,6 +1460,47 @@
         "question_one": "{{count}} meeting on this device isn’t in your account yet. Add it?",
         "question_other": "{{count}} meetings on this device aren’t in your account yet. Add them?"
       }
+    },
+    "device": {
+      "title": "Sign in with Telegram",
+      "starting": "Getting a code…",
+      "scan": "Point your phone camera at the QR code — Telegram will open. Confirm the sign-in and Cord signs in by itself.",
+      "phone": "Open Telegram and confirm the sign-in. Then come back to Cord — it signs in by itself.",
+      "openTelegram": "Open Telegram",
+      "openBrowser": "Sign in with a browser",
+      "qr": "QR code to sign in with Telegram",
+      "code": "Code",
+      "copy": "Copy",
+      "copied": "Copied",
+      "left": "Code valid for {{time}}",
+      "elsewhere": "Or open {{page}} on any device and enter the code.",
+      "waiting": "Waiting for confirmation…",
+      "expired": "The code has expired. Get a new one",
+      "denied": "Sign-in declined. If it was you, get a new code",
+      "refresh": "New code"
+    },
+    "approve": {
+      "page": "Sign in to the Cord app",
+      "enter": "Enter the code shown in the app",
+      "field": "Code from the app",
+      "next": "Continue",
+      "signInFirst": "To confirm the sign-in in the app, sign in with Telegram here",
+      "question": "Sign in to {{app}}?",
+      "apps": {
+        "desktop": "Cord for Windows",
+        "android": "Cord for Android"
+      },
+      "requested": "Requested at {{time}}",
+      "as": "The app will sign in as {{name}}",
+      "warning": "Confirm only if you started this sign-in yourself. If someone else sent you the code or link, decline — otherwise they get access to your Cord account.",
+      "confirm": "Confirm",
+      "deny": "Decline",
+      "approvedTitle": "Sign-in confirmed",
+      "approved": "Go back to the app — it signs in by itself.",
+      "deniedTitle": "Sign-in declined",
+      "denied": "The app won't sign in. If it was you, get a new code in the app.",
+      "close": "Close",
+      "home": "Go to the home page"
     }
   },
   "media": {

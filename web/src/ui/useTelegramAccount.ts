@@ -16,14 +16,15 @@ import {
   type AccountMe,
   type AccountRoom,
 } from '../core/telegram-account';
+import { deviceLoginHere } from '../core/telegram-device';
 import { serviceAbsent } from '../core/telegram-link';
 import { useFavoriteMembership, useFavorites, useFavoritesLimit } from './useFavorites';
 
 /**
  * Аккаунт Telegram на сайте — слой данных для облика (шаг 6, задача 7; облик — задачи 10 и 11).
  *
- * Кто вошёл, служба спрашивается только при отметке «здесь входили» (решение 19) и только на сайте (`clientKind()`
- * `web`: в приложениях вход — шаг 6.1). Сессии нет (`401 TG_WEB_SESSION`: вышел на другом устройстве, «Удалить мои
+ * Кто вошёл, служба спрашивается только при отметке «здесь входили» (решение 19) — на сайте и в приложениях Windows и
+ * Android (шаг 6.1: там вход — по коду устройства, а сессия — та же cookie сайта), но не в Mini App. Сессии нет (`401 TG_WEB_SESSION`: вышел на другом устройстве, «Удалить мои
  * данные» в Mini App, срок) или нет службы шага 6 (404 без кода) — тихо «не вошёл»: ни ошибки, ни тоста, а с
  * устройства уходит всё, что от аккаунта было (Review Focus 3). Запросы аккаунта живут в кэше под одним ключом —
  * «Выйти» убирает их разом.
@@ -87,7 +88,7 @@ const retryOnce = (count: number, error: unknown) =>
 /** Кто вошёл — без каталога: его спрашивают только там, где показывают вход. */
 function useAccountSession(): { status: AccountStatus; me: AccountMe | null } {
   const hint = useSignedHint();
-  const asked = clientKind() === 'web' && hint;
+  const asked = clientKind() !== 'telegram' && hint;
   const me = useQuery({
     queryKey: ME_KEY,
     queryFn: () => quietly(accountApi.me()),
@@ -102,26 +103,31 @@ function useAccountSession(): { status: AccountStatus; me: AccountMe | null } {
 }
 
 /**
- * Вход через Telegram: `available` — сайт, и служба открыла вход всем (`catalog.login`) или это устройство открыло
- * показ для проверяющих (`?tg-preview=1`); `signIn` уходит к Telegram; `signOut` — «Выйти» на этом устройстве.
+ * Вход через Telegram: `available` — на сайте служба открыла вход всем (`catalog.login`), в приложении Windows или
+ * Android — вход по коду (`catalog.device`, шаг 6.1), или это устройство открыло показ для проверяющих
+ * (`?tg-preview=1`); `signIn` уходит к Telegram (только сайт: приложение открывает окно с кодом — `useSignIn`);
+ * `leaves` — вход уводит страницу (сайт): во встрече его не предлагают. `signOut` — «Выйти» на этом устройстве.
  * Служба выход не подтвердила (сеть) — отказ, и человек остаётся вошедшим: может нажать ещё раз.
  */
 export function useTelegramAccount() {
   const client = useQueryClient();
   const session = useAccountSession();
   const web = clientKind() === 'web';
+  const app = deviceLoginHere();
   const catalog = useQuery({
     queryKey: CATALOG_KEY,
     queryFn: () => accountApi.catalog(),
-    enabled: web,
+    enabled: web || app,
     staleTime: 60_000,
     retry: false,
   });
   const preview = previewOn();
+  const open = web ? catalog.data?.login === true : app && catalog.data?.device === true;
   return {
-    available: web && (catalog.data?.login === true || preview),
-    /** Известно, открыт ли вход: не сайт (входа нет), каталог ответил или не ответил, устройство открыло показ. */
-    ready: !web || preview || !catalog.isPending,
+    available: (web || app) && (open || preview),
+    /** Известно, открыт ли вход: входа нет вовсе (Mini App), каталог ответил или не ответил, устройство открыло показ. */
+    ready: !(web || app) || preview || !catalog.isPending,
+    leaves: web,
     status: session.status,
     me: session.me,
     signIn: (returnTo: 'home' | 'settings' = 'home') => accountApi.login(returnTo),

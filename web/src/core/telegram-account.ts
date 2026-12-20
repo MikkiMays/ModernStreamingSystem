@@ -126,19 +126,42 @@ function worded(error: unknown): unknown {
   return text ? new ApiError(error.status, error.code, text, error.problem, error.retryAfter) : error;
 }
 
-async function call<T>(method: string, path: string, body?: object, wait = WAIT_MS): Promise<T> {
+/** Сигнал, что срабатывает по первому из двух: `AbortSignal.any` есть не во всех WebView Android. */
+function either(a: AbortSignal, b: AbortSignal): AbortSignal {
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([a, b]);
+  const both = new AbortController();
+  for (const one of [a, b]) {
+    if (one.aborted) both.abort(one.reason);
+    else one.addEventListener('abort', () => both.abort(one.reason), { once: true });
+  }
+  return both.signal;
+}
+
+/**
+ * Запрос к ручкам сайта службы (`/telegram/web…`): cookie того же источника, `X-Cord-Web: 1` и слово клиента; срок —
+ * `wait`, а `signal` вызывающего (окно входа по коду закрыли) обрывает запрос раньше. Отказ без фразы — словами каталога.
+ */
+export async function webCall<T>(
+  method: string,
+  path: string,
+  body?: object,
+  wait = WAIT_MS,
+  signal?: AbortSignal,
+): Promise<T> {
+  const timeout = AbortSignal.timeout(wait);
   try {
     return await request<T>(`${BASE}${path}`, {
       method,
       credentials: 'same-origin',
       ...(body ? { body: JSON.stringify(body) } : {}),
       headers: { ...clientHeaders(), [WEB_HEADER]: '1' },
-      signal: AbortSignal.timeout(wait),
+      signal: signal ? either(timeout, signal) : timeout,
     });
   } catch (error) {
     throw worded(error);
   }
 }
+const call = webCall;
 
 /** Уход страницы к Telegram; свой — только в тестах (jsdom не уходит со страницы). */
 let navigate = (url: string) => location.assign(url);
@@ -165,7 +188,7 @@ export const accountApi = {
    * (решение 6). Перед уходом — отметка «вход начат здесь»: только с ней возврат `?tg=ok` ставит «здесь входили».
    * Обещание не исполняется — страница уходит; отказ («вход выключен», предел) — виден, не уходя.
    */
-  async login(returnTo: 'home' | 'settings'): Promise<never> {
+  async login(returnTo: 'home' | 'settings' | 'device'): Promise<never> {
     const { url } = await call<{ url: string }>('POST', '/login', { return: returnTo });
     if (!isTelegramLogin(url)) throw new FriendlyError(t(($) => $.account.result.failed));
     markPending();

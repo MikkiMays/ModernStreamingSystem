@@ -1,10 +1,12 @@
 import { Send } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { failureText } from '../../core/failure';
+import { deviceLoginHere } from '../../core/telegram-device';
 import { paint } from '../brands';
 import { Button } from '../kit';
 import { useTelegramAccount } from '../useTelegramAccount';
+import { DeviceLoginDialog } from './DeviceLogin';
 import './account.css';
 
 /**
@@ -12,9 +14,17 @@ import './account.css';
  * уходит, кнопка занята («Открываем Telegram…»); отказ службы (вход выключен, предел) — фразой, без ухода. Вернулись
  * назад из Telegram и браузер поднял страницу из памяти (`pageshow` с `persisted`) — кнопка снова свободна, а не
  * «открывает» вечно.
+ *
+ * В приложении Windows или Android (шаг 6.1) страница никуда не уходит: `start` открывает окно входа по коду, а
+ * вызывающий рисует его — `dialog` (на сайте — `null`).
  */
-export function useSignIn(returnTo: 'home' | 'settings', onError?: (text: string) => void) {
+export function useSignIn(
+  returnTo: 'home' | 'settings',
+  onError?: (text: string) => void,
+): { busy: boolean; error: string; start: () => Promise<void>; dialog: ReactNode } {
   const { signIn } = useTelegramAccount();
+  const here = deviceLoginHere();
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -27,8 +37,13 @@ export function useSignIn(returnTo: 'home' | 'settings', onError?: (text: string
   return {
     busy,
     error,
+    dialog: here ? <DeviceLoginDialog open={open} onOpenChange={setOpen} /> : null,
     async start() {
       setError('');
+      if (here) {
+        setOpen(true);
+        return;
+      }
       setBusy(true);
       try {
         await signIn(returnTo);

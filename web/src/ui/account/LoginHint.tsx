@@ -62,6 +62,7 @@ export function LoginHint() {
           {signIn.error}
         </p>
       )}
+      {signIn.dialog}
     </section>
   );
 }

@@ -30,7 +30,8 @@ import './account.css';
  * (`paused`: вход выключен ступенью, сбой) — строка остаётся, и в меню есть «Выйти» (M9).
  *
  * Свёрнутая панель — только знак (лицо или самолётик) с подсказкой `title`; выдвижная (под бургером) закрывается перед
- * «Аккаунтом». Входа нет (сайт закрыт для входа, приложение Windows или Android) и человек не вошёл — строки нет.
+ * «Аккаунтом». Входа нет (сайт закрыт для входа, служба без входа в приложениях) и человек не вошёл — строки нет. В
+ * приложении Windows или Android (шаг 6.1) строка открывает окно входа по коду.
  * `foot` — подвал панели: после «Выйти» нажатое пропадает вместе с меню, и фокус встаёт на первую кнопку подвала —
  * «Войти через Telegram», если вход открыт, иначе «Настройки».
  */
@@ -62,18 +63,21 @@ export function AccountRow({
     if (!account.available) return null;
     const label = signIn.busy ? t(($) => $.account.opening) : t(($) => $.account.signIn);
     return (
-      <button
-        type="button"
-        className="home-nav__link account-row"
-        style={paint('telegram')}
-        title={collapsed ? label : undefined}
-        aria-busy={signIn.busy || undefined}
-        disabled={signIn.busy}
-        onClick={() => void signIn.start()}
-      >
-        <Send size={20} aria-hidden="true" className="account-row__plane" />
-        <span className="home-nav__text">{label}</span>
-      </button>
+      <>
+        <button
+          type="button"
+          className="home-nav__link account-row"
+          style={paint('telegram')}
+          title={collapsed ? label : undefined}
+          aria-busy={signIn.busy || undefined}
+          disabled={signIn.busy}
+          onClick={() => void signIn.start()}
+        >
+          <Send size={20} aria-hidden="true" className="account-row__plane" />
+          <span className="home-nav__text">{label}</span>
+        </button>
+        {signIn.dialog}
+      </>
     );
   }
   if (status === 'checking')

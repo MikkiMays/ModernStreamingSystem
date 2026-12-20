@@ -1475,6 +1475,47 @@
         "question_many": "{{count}} reuniões deste dispositivo ainda não estão na sua conta. Adicionar?",
         "question_other": "{{count}} reuniões deste dispositivo ainda não estão na sua conta. Adicionar?"
       }
+    },
+    "device": {
+      "title": "Entrar com o Telegram",
+      "starting": "Preparando o código…",
+      "scan": "Aponte a câmera do celular para o QR code — o Telegram vai abrir. Confirme a entrada e o Cord entra sozinho.",
+      "phone": "Abra o Telegram e confirme a entrada. Depois volte ao Cord — ele entra sozinho.",
+      "openTelegram": "Abrir o Telegram",
+      "openBrowser": "Entrar pelo navegador",
+      "qr": "QR code para entrar com o Telegram",
+      "code": "Código",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "left": "Código válido por mais {{time}}",
+      "elsewhere": "Ou abra {{page}} em qualquer dispositivo e digite o código.",
+      "waiting": "Aguardando confirmação…",
+      "expired": "O código expirou. Pegue um novo",
+      "denied": "Entrada recusada. Se foi você, pegue um código novo",
+      "refresh": "Código novo"
+    },
+    "approve": {
+      "page": "Entrar no app do Cord",
+      "enter": "Digite o código que aparece no app",
+      "field": "Código do app",
+      "next": "Continuar",
+      "signInFirst": "Para confirmar a entrada no app, entre aqui com o Telegram",
+      "question": "Entrar no {{app}}?",
+      "apps": {
+        "desktop": "Cord para Windows",
+        "android": "Cord para Android"
+      },
+      "requested": "Solicitado às {{time}}",
+      "as": "O app vai entrar como {{name}}",
+      "warning": "Confirme só se foi você quem começou esta entrada. Se outra pessoa mandou o código ou o link, recuse — senão ela terá acesso à sua conta do Cord.",
+      "confirm": "Confirmar",
+      "deny": "Recusar",
+      "approvedTitle": "Entrada confirmada",
+      "approved": "Volte ao app — ele entra sozinho.",
+      "deniedTitle": "Entrada recusada",
+      "denied": "O app não vai entrar. Se foi você, pegue um código novo no app.",
+      "close": "Fechar",
+      "home": "Ir para o início"
     }
   },
   "media": {

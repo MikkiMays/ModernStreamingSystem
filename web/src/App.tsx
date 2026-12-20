@@ -20,6 +20,7 @@ import {
   takeLoginReturn,
   unmarkAccountEntry,
 } from './core/telegram-account';
+import { onDeviceSignIn } from './core/telegram-device';
 import { signOutLocally } from './ui/useTelegramAccount';
 import { isDesktop, notifyDesktop, onDesktopCommand } from './core/desktop';
 import { desktopPageState } from './core/desktop-state';
@@ -83,6 +84,9 @@ function Workspace() {
     открывает «Настройки → Аккаунты» (В-3 сверки).
   */
   const [login, setLogin] = useState(takeLoginReturn);
+  // Приложение вошло по коду (шаг 6.1, окно «Вход через Telegram»): главная здоровается и спрашивает о переносе полки
+  // так же, как после возврата `?tg=ok` на сайте.
+  useEffect(() => onDeviceSignIn(() => setLogin({ result: 'ok', open: null })), []);
   const [error, setError] = useState('');
   const [favoriteSettings, setFavoriteSettings] = useState<Favorite | null>(null);
   // «Перейти туда» (T52) ведёт на экран входа в другую встречу: он собирается заново, а не

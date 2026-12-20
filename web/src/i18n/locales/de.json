@@ -1460,6 +1460,47 @@
         "question_one": "{{count}} Meeting auf diesem Gerät ist noch nicht im Konto. Hinzufügen?",
         "question_other": "{{count}} Meetings auf diesem Gerät sind noch nicht im Konto. Hinzufügen?"
       }
+    },
+    "device": {
+      "title": "Mit Telegram anmelden",
+      "starting": "Code wird erstellt…",
+      "scan": "Richte die Handykamera auf den QR-Code – Telegram öffnet sich. Bestätige die Anmeldung, und Cord meldet sich von selbst an.",
+      "phone": "Öffne Telegram und bestätige die Anmeldung. Kehr dann zu Cord zurück – es meldet sich von selbst an.",
+      "openTelegram": "Telegram öffnen",
+      "openBrowser": "Im Browser anmelden",
+      "qr": "QR-Code für die Anmeldung mit Telegram",
+      "code": "Code",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "left": "Code noch {{time}} gültig",
+      "elsewhere": "Oder öffne {{page}} auf einem beliebigen Gerät und gib den Code ein.",
+      "waiting": "Warte auf Bestätigung…",
+      "expired": "Der Code ist abgelaufen. Hol dir einen neuen",
+      "denied": "Anmeldung abgelehnt. Wenn du es warst, hol dir einen neuen Code",
+      "refresh": "Neuer Code"
+    },
+    "approve": {
+      "page": "Anmeldung in der Cord-App",
+      "enter": "Gib den Code aus der App ein",
+      "field": "Code aus der App",
+      "next": "Weiter",
+      "signInFirst": "Um die Anmeldung in der App zu bestätigen, melde dich hier mit Telegram an",
+      "question": "Bei {{app}} anmelden?",
+      "apps": {
+        "desktop": "Cord für Windows",
+        "android": "Cord für Android"
+      },
+      "requested": "Angefordert um {{time}}",
+      "as": "Die App meldet sich als {{name}} an",
+      "warning": "Bestätige nur, wenn du diese Anmeldung selbst gestartet hast. Wenn dir jemand anderes den Code oder Link geschickt hat, lehne ab – sonst bekommt diese Person Zugriff auf dein Cord-Konto.",
+      "confirm": "Bestätigen",
+      "deny": "Ablehnen",
+      "approvedTitle": "Anmeldung bestätigt",
+      "approved": "Kehr zur App zurück – sie meldet sich von selbst an.",
+      "deniedTitle": "Anmeldung abgelehnt",
+      "denied": "Die App meldet sich nicht an. Wenn du es warst, hol dir in der App einen neuen Code.",
+      "close": "Schließen",
+      "home": "Zur Startseite"
     }
   },
   "media": {

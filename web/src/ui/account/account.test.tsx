@@ -246,17 +246,38 @@ describe('строка аккаунта в панели главной', () => {
     );
   });
 
-  it('в клиенте Windows строки входа нет — и службу о входе там не спрашивают', async () => {
+  it('в клиенте Windows (шаг 6.1) строка входа — по каталогу `device`; без него строки нет', async () => {
     vi.spyOn(clientKind, 'clientKind').mockReturnValue('desktop');
-    setSignedHint(true);
-    const ask = vi.spyOn(accountApi, 'me');
-    home();
-    await within(panel()).findByRole('button', { name: 'Настройки' });
+    // Каталог службы до шага 6.1: `login` есть, `device` нет — вход сайта в приложении не работает.
+    const view = home();
+    await waitFor(() => expect(link.telegramCatalog).toHaveBeenCalled());
     await act(async () => {});
     expect(within(panel()).queryByRole('button', { name: 'Войти через Telegram' })).toBeNull();
-    expect(within(panel()).queryByRole('button', { name: /^Аккаунт Telegram/ })).toBeNull();
-    expect(ask).not.toHaveBeenCalled();
-    expect(link.telegramCatalog).not.toHaveBeenCalled();
+    view.unmount();
+    clients.splice(0).forEach((client) => client.clear());
+    vi.spyOn(link, 'telegramCatalog').mockResolvedValue({
+      username: 'cord_online_bot',
+      ready: true,
+      login: true,
+      device: true,
+    });
+    const login = vi.spyOn(accountApi, 'login');
+    home();
+    fireEvent.click(await within(panel()).findByRole('button', { name: 'Войти через Telegram' }));
+    // Страница никуда не уходит: окно с кодом.
+    expect(await screen.findByRole('dialog', { name: 'Вход через Telegram' })).toBeInTheDocument();
+    expect(login).not.toHaveBeenCalled();
+    expect(requests).toContain('POST /api/v1/telegram/web/device');
+  });
+
+  it('в клиенте Windows вошедший (шаг 6.1) — имя и меню, служба о входе спрашивается', async () => {
+    vi.spyOn(clientKind, 'clientKind').mockReturnValue('desktop');
+    signedIn();
+    home();
+    expect(
+      await within(panel()).findByRole('button', { name: 'Аккаунт Telegram: Ника Сорокина' }),
+    ).toBeInTheDocument();
+    expect(accountApi.me).toHaveBeenCalled();
   });
 });
 
@@ -424,17 +445,31 @@ describe('«Настройки → Аккаунты → Telegram»', () => {
     expect((row() as HTMLElement).style.getPropertyValue('--platform')).toBe('var(--brand-telegram)');
   });
 
-  it('вход закрыт — «Скоро»; в приложении Windows — тоже «Скоро», без запроса каталога', async () => {
+  it('вход закрыт — «Скоро»; в приложении Windows без `device` в каталоге — тоже «Скоро»', async () => {
     catalog(false);
     const view = settings('accounts');
     await waitFor(() => expect(row()).toHaveTextContent('Скоро'));
     expect(screen.queryByRole('button', { name: 'Войти через Telegram' })).toBeNull();
     view.unmount();
-    vi.mocked(link.telegramCatalog).mockClear();
     vi.spyOn(clientKind, 'clientKind').mockReturnValue('desktop');
+    catalog(true);
     settings('accounts');
-    expect(row()).toHaveTextContent('Скоро');
-    expect(link.telegramCatalog).not.toHaveBeenCalled();
+    await waitFor(() => expect(row()).toHaveTextContent('Скоро'));
+    expect(screen.queryByRole('button', { name: 'Войти через Telegram' })).toBeNull();
+  });
+
+  it('в приложении Windows с `device` (шаг 6.1) — «Войти через Telegram» и во встрече: окно с кодом', async () => {
+    vi.spyOn(clientKind, 'clientKind').mockReturnValue('desktop');
+    vi.spyOn(link, 'telegramCatalog').mockResolvedValue({
+      username: 'cord_online_bot',
+      ready: true,
+      login: true,
+      device: true,
+    });
+    settings('accounts', true);
+    fireEvent.click(await screen.findByRole('button', { name: 'Войти через Telegram' }));
+    expect(await screen.findByRole('dialog', { name: 'Вход через Telegram' })).toBeInTheDocument();
+    expect(row()).not.toHaveTextContent('Скоро');
   });
 
   it('во встрече кнопки входа нет — вход увёл бы страницу от разговора', async () => {
