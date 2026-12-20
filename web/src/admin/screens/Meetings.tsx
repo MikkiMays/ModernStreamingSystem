@@ -5,6 +5,7 @@ import { Button, Field, Input, Switch, Tab, TabList, TabPanel, Tabs } from '../k
 import { text } from '../../i18n/admin/ru';
 import {
   fleet,
+  type Environment,
   type LiveRoom,
   type MeetingParticipant,
   type Now,
@@ -12,6 +13,7 @@ import {
   type Summary,
 } from '../api';
 import type { Console } from '../AdminApp';
+import { environmentOf } from '../environment';
 import { Confirm, Empty, ErrorLine, Panel, Pill, Skeleton, Stat, Stats, duration, when } from '../parts';
 import { streams } from './Live';
 import { POLL } from '../polling';
@@ -24,7 +26,7 @@ export function Meetings({ console }: { console: Console }) {
   const machine = console.machine;
   const [tab, setTab] = useState('now');
   const [code, setCode] = useState('');
-  if (!machine) return <Empty>{text.overview.noCore}</Empty>;
+  if (!machine) return <Empty>{text.env.noCore}</Empty>;
   return (
     <Tabs value={tab} onValueChange={(value) => setTab(String(value))} variant="line" className="admin-tabs">
       <TabList>
@@ -35,7 +37,8 @@ export function Meetings({ console }: { console: Console }) {
       <TabPanel value="now">
         <LiveMeetings
           id={machine.id}
-          title={machine.product ?? machine.title}
+          title={machine.product ?? text.env.sites[environmentOf(machine)]}
+          environment={environmentOf(machine)}
           onPeople={(room) => {
             setCode(room);
             setTab('participants');
@@ -55,10 +58,12 @@ export function Meetings({ console }: { console: Console }) {
 function LiveMeetings({
   id,
   title,
+  environment,
   onPeople,
 }: {
   id: string;
   title: string;
+  environment: Environment;
   onPeople: (code: string) => void;
 }) {
   const client = useQueryClient();
@@ -190,6 +195,7 @@ function LiveMeetings({
         title={`${text.meetings.closeTitle} ${closing?.code ?? ''}`}
         warning={`${text.meetings.closeWarning} ${text.meetings.humans}: ${closing?.humans ?? 0}.`}
         confirmLabel={text.meetings.close}
+        environment={environment}
         busy={close.isPending}
         error={close.error}
         onConfirm={() => closing && close.mutate(closing)}

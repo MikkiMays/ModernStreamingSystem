@@ -2,12 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { text } from '../../i18n/admin/ru';
-import { fleet } from '../api';
+import { fleet, type Environment } from '../api';
 import type { Console } from '../AdminApp';
-import { coreOf, useEnvironment } from '../environment';
 import { DASHBOARDS, dashboardUrl, NEW_TAB } from '../grafana';
 import { Segmented } from '../kit';
-import { CodeName, EnvironmentChoice, ErrorLine, Panel, Skeleton, plural } from '../parts';
+import { CodeName, ErrorLine, Panel, Skeleton, plural } from '../parts';
 import {
   BarList,
   Block,
@@ -83,7 +82,7 @@ function firstDay(days: { day: string; value: number }[]): string | null {
  * указателем; пустой ряд — словами, а не плоской линией. Долгие ряды машин — в Grafana (ссылки внизу).
  */
 export function Charts({ console }: { console: Console }) {
-  const [environment, setEnvironment, environments] = useEnvironment(console.machines);
+  const environment = console.environment;
   const [span, setSpanState] = useState<Span>(readSpan);
   const setSpan = (next: Span) => {
     setSpanState(next);
@@ -93,7 +92,7 @@ export function Charts({ console }: { console: Console }) {
     const query = params.toString();
     history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
   };
-  const core = coreOf(console.machines, environment);
+  const core = console.machine;
   // Те же параметры, что у «Аналитики»: отчёты делят кэш, переход между разделами не спрашивает службу заново.
   const params = {
     env: environment,
@@ -126,7 +125,6 @@ export function Charts({ console }: { console: Console }) {
       <div className="charts-bar">
         <p className="charts-bar__lead">{t.lead}</p>
         <div className="charts-bar__controls">
-          <EnvironmentChoice value={environment} onChange={setEnvironment} available={environments} />
           <Segmented<Span>
             size="sm"
             aria-label={text.analytics.period}
@@ -179,7 +177,7 @@ export function Charts({ console }: { console: Console }) {
           </Group>
         </>
       )}
-      <GrafanaLinks />
+      <GrafanaLinks environment={environment} />
     </div>
   );
 }
@@ -602,9 +600,14 @@ function RetentionCharts({ data }: { data: Retention }) {
 }
 
 /** Grafana пульта — компактным рядом ссылок: долгие ряды машин и журналы живут там. */
-function GrafanaLinks() {
+/** Дашборды Grafana — только продукта: на стенде это сказано в описании панели (источник отсекает `env="dev"`). */
+function GrafanaLinks({ environment }: { environment: Environment }) {
   return (
-    <Panel title={text.grafana.title} description={t.grafana} className="charts-grafana">
+    <Panel
+      title={text.grafana.title}
+      description={environment === 'dev' ? text.env.grafanaDevPanel : t.grafana}
+      className="charts-grafana"
+    >
       <ul className="admin-links admin-links--row">
         {DASHBOARDS.map((uid) => (
           <li key={uid}>

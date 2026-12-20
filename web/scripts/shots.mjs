@@ -311,7 +311,11 @@ async function admin(page, shoot) {
     dispatchEvent(new PopStateEvent('popstate'));
   });
   await settle();
-  await page.getByText('7F3A91C2').first().click();
+  // Обращение продукта или стенда — смотря по среде пульта (`CORD_SHOTS_ADMIN_ENV`): ящик показывает только её.
+  await page
+    .getByText(/^(7F3A91C2|5DA27F19)$/)
+    .first()
+    .click();
   await page.getByRole('dialog').waitFor();
   await page.waitForTimeout(600);
   await shoot('admin-ticket');
@@ -483,6 +487,12 @@ for (const [screen, open] of Object.entries(SCREENS)) {
         ignoreHTTPSErrors: !!args.dev,
       });
       await context.addInitScript((value) => localStorage.setItem('cord:theme', value), theme);
+      // CORD_SHOTS_ADMIN_ENV=dev — пульт в среде стенда (переключатель «Прод / Дев» помнит выбор в этом ключе).
+      if (process.env.CORD_SHOTS_ADMIN_ENV)
+        await context.addInitScript(
+          (value) => localStorage.setItem('cord:admin:environment', value),
+          process.env.CORD_SHOTS_ADMIN_ENV,
+        );
       const page = await context.newPage();
       const shoot = async (name, element, options = {}) => {
         const file = path.join(out, `${name}-${size(width)}-${theme}.png`);

@@ -96,11 +96,13 @@ function when(ms: number | null): string {
 }
 
 /**
- * «Обращения» (R215): все обращения людей со всей системы — ядро каждой машины отдаёт свой ящик, пульт склеивает.
- * Вкладки-статусы со счётчиками, фильтры и поиск, SLA, назначение, лента заметок и ответов, архив.
+ * «Обращения» (R215): обращения людей выбранной среды — ядро каждой её машины отдаёт свой ящик, пульт склеивает
+ * (`/support?env=`): обращения стенда — тестовые, с продуктовыми не смешиваются. Вкладки-статусы со счётчиками,
+ * фильтры и поиск, SLA, назначение, лента заметок и ответов, архив.
  */
 export function Support({ console }: { console: Console }) {
-  const cores = console.machines.filter((m) => m.core?.credential);
+  const environment = console.environment;
+  const cores = console.scope.filter((m) => m.core?.credential);
   const [tab, setTab] = useState<Tab>('INBOX');
   const [machine, setMachine] = useState('');
   const [topic, setTopic] = useState('');
@@ -116,8 +118,10 @@ export function Support({ console }: { console: Console }) {
     return () => clearTimeout(timer);
   }, [typed]);
   const filters = {
+    env: environment,
     status: tab === 'INBOX' ? undefined : tab,
-    machine: machine || undefined,
+    // Выбор машины другой среды не переживает смену среды: служба ответила бы отказом.
+    machine: cores.some((m) => m.id === machine) ? machine : undefined,
     topic: topic || undefined,
     priority: priority || undefined,
     assignee: assignee || undefined,
@@ -135,16 +139,19 @@ export function Support({ console }: { console: Console }) {
     refetchInterval: 30_000,
   });
   const counts = useQuery({
-    queryKey: ['support-counts'],
+    queryKey: ['support-counts', environment],
     queryFn: () =>
-      fleet.get<{ total: SupportCounts; machines: Record<string, Boxed<SupportCounts>> }>('/support/counts'),
+      fleet.get<{ total: SupportCounts; machines: Record<string, Boxed<SupportCounts>> }>('/support/counts', {
+        env: environment,
+      }),
     refetchInterval: POLL.supportCounts,
   });
   const stats = useQuery({
-    queryKey: ['support-stats'],
+    queryKey: ['support-stats', environment],
     queryFn: () =>
       fleet.get<{ days: number; machines: Record<string, Boxed<SupportStats>> }>('/support/stats', {
         days: 30,
+        env: environment,
       }),
     staleTime: 60_000,
   });

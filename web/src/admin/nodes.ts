@@ -8,7 +8,7 @@ import { fleet, type Machine, type NodesView } from './api';
   Поэтому «ядра нет» у узла — не беда, а показывать надо его связь с ядром: состояние в реестре ядра и магистраль.
 */
 
-/** Ядро продукта: машина-ядро с учётными данными пульта; продукт — в первую очередь. */
+/** Ядро среды: машина-ядро с учётными данными пульта среди машин среды; ядро продукта — в первую очередь. */
 export function productCore(machines: Machine[]): Machine | null {
   const withCore = machines.filter((m) => m.core?.credential);
   return withCore.find((m) => m.role === 'product-core') ?? withCore[0] ?? null;
@@ -55,7 +55,7 @@ export function nodeStates(view: NodesView | undefined): Map<string, NodeState> 
   return states;
 }
 
-/** Реестр и ступени узлов ядра продукта — тот же запрос и тот же кэш, что у раздела «Узлы». */
+/** Реестр и ступени узлов ядра среды (машины среды — `console.scope`) — тот же запрос и кэш, что у «Узлов». */
 export function useProductNodes(machines: Machine[]) {
   const core = productCore(machines);
   const view = useQuery({

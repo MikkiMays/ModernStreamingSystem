@@ -202,12 +202,14 @@ class StateTest(unittest.TestCase):
         self.assertEqual((got["product"]["machines"], got["product"]["online"]), (2, 2))
 
     def test_alert_belongs_to_the_environment_of_its_machine(self):
-        got = self.state([alert("HostStalled", "warn", "fra"), alert("SiteUnreachable", "page")])
-        # Метка `fra` — машина продукта; оповещение без машины — стенд, где стоит мониторинг.
-        self.assertEqual(got["product"]["level"], "warn")
-        self.assertEqual(got["product"]["reason"], "HostStalled")
-        self.assertEqual(got["dev"]["level"], "bad")
-        self.assertEqual(got["dev"]["problems"][0]["kind"], "alert")
+        got = self.state([alert("HostStalled", "warn", "a"), alert("SiteUnreachable", "page")])
+        # Метка `a` — машина стенда; оповещение без машины — продукта: с 20.12.2026 правила vmalert спрашивают только
+        # ряды продукта (`extra_filters env!="dev"`), хотя мониторинг стоит на машине стенда.
+        self.assertEqual(got["dev"]["level"], "warn")
+        self.assertEqual(got["dev"]["reason"], "HostStalled")
+        self.assertEqual(got["product"]["level"], "bad")
+        self.assertEqual(got["product"]["problems"][0]["kind"], "alert")
+        self.assertIsNone(got["product"]["problems"][0]["machine"])
 
     def test_worst_and_earliest_problem_is_the_reason(self):
         got = self.state(

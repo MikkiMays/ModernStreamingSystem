@@ -1,9 +1,11 @@
 import { text } from '../i18n/admin/ru';
+import { activeEnvironment } from './environment';
 
 /**
  * Запросы к службе `fleet` (`/api/fleet/*`, docs/architecture/admin-panel.md §6.5). Сессия — в
- * `HttpOnly`-куке, браузер шлёт её сам; изменяющие запросы несут `X-Fleet-Request: 1` (CSRF, Р-113).
- * Отказы — RFC 7807 `{status, code, detail}` → `FleetError`.
+ * `HttpOnly`-куке, браузер шлёт её сам; изменяющие запросы несут `X-Fleet-Request: 1` (CSRF, Р-113) и среду, которая
+ * на экране (`X-Fleet-Environment`): машина другой среды — отказ службы `ENVIRONMENT_MISMATCH`, а не выкатка продукта
+ * из вкладки «Дев». Отказы — RFC 7807 `{status, code, detail}` → `FleetError`.
  */
 export class FleetError extends Error {
   constructor(
@@ -40,7 +42,10 @@ async function send<T>(
   for (const [key, value] of Object.entries(params ?? {}))
     if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
   const headers: Record<string, string> = { Accept: 'application/json' };
-  if (method !== 'GET') headers['X-Fleet-Request'] = '1';
+  if (method !== 'GET') {
+    headers['X-Fleet-Request'] = '1';
+    headers['X-Fleet-Environment'] = activeEnvironment();
+  }
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(url, {
     method,
@@ -93,6 +98,8 @@ export type Machine = {
   nodeId: string | null;
   product: string | null;
   core: { url: string; credential: 'password' | 'key' | null } | null;
+  /** Среда машины (служба с 20.12.2026; у прежней поля нет — среда по роли, `environmentOf`). */
+  environment?: Environment;
 };
 
 export type Problem = { status: number; code: string; detail: string; [key: string]: unknown };
@@ -364,21 +371,25 @@ export type LiveMachine = Machine & {
   now: Boxed<Now> | null;
 };
 
+export type LiveTotals = {
+  meetings: number;
+  waiting: number;
+  humans: number;
+  screens: number;
+  bots: number;
+  integrations: number;
+  netInMbps: number;
+  netOutMbps: number;
+  busiest: { machine: string; cpu: number } | null;
+};
+
 export type Live = {
   serverTime: number;
   error: string | null;
   machines: LiveMachine[];
-  totals: {
-    meetings: number;
-    waiting: number;
-    humans: number;
-    screens: number;
-    bots: number;
-    integrations: number;
-    netInMbps: number;
-    netOutMbps: number;
-    busiest: { machine: string; cpu: number } | null;
-  };
+  totals: LiveTotals;
+  /** Сводка каждой среды отдельно (Р-149): продукт и стенд не складываются. У прежней службы поля нет. */
+  totalsByEnvironment?: Record<Environment, LiveTotals>;
 };
 
 export type Point = [number, number | null];

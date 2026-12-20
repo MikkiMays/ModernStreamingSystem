@@ -1,6 +1,7 @@
 import { within, act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AdminApp, parseRoute } from './AdminApp';
+import { AdminApp, parseRoute, queryClient } from './AdminApp';
+import { adminEnvironment } from './environment';
 import { FleetError, failureText } from './api';
 import { text } from '../i18n/admin/ru';
 
@@ -262,6 +263,8 @@ describe('пульт флота', () => {
     signedIn = false;
     history.replaceState(null, '', '/');
     localStorage.clear();
+    adminEnvironment.set('product');
+    queryClient.clear();
   });
   afterEach(() => {
     cleanup();
@@ -306,14 +309,18 @@ describe('пульт флота', () => {
     expect(
       within(machine).getByRole('button', { name: new RegExp(text.map.neighbours) }),
     ).toBeInTheDocument();
-    // Выбора машины-контекста на обзоре нет: он — у разделов ядра.
+    // Выбора машины-контекста нет: ядро раздела — ядро выбранной среды (по умолчанию — прод).
     expect(screen.queryByRole('combobox')).toBeNull();
     fireEvent.click(screen.getByRole('link', { name: text.nav.meetings }));
-    // Выбор машины-контекста — только машины с учётными данными ядра.
-    const picker = await screen.findByRole('combobox', {}, { timeout: 10_000 });
-    expect(picker).toHaveDisplayValue('a · стенд и пульт');
-    expect(screen.queryByRole('option', { name: 'meet · ядро продукта · cord.online' })).toBeNull();
-  });
+    // У ядра продукта нет учётных данных пульта — разделу ядра показывать нечего, и он так и говорит.
+    expect(await screen.findByText(text.env.noCore, {}, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    // «Дев» — встречи ядра стенда.
+    fireEvent.click(screen.getByRole('radio', { name: /Дев/ }));
+    expect(
+      await screen.findByText(`${text.meetings.now} — callcord.ru`, {}, { timeout: 10_000 }),
+    ).toBeInTheDocument();
+  }, 30_000);
 
   it('экран задачи показывает план сухого прогона и опрашивает хвост', async () => {
     signedIn = true;
