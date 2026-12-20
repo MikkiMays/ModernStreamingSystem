@@ -63,8 +63,9 @@ SEVERITY = {"page": "bad", "critical": "bad", "warn": "warn", "warning": "warn"}
 
 
 def environment(machine: Machine) -> str:
-    """Среда машины: стенд разработки с пультом или продукт. Числа сред не складываются (Р-149)."""
-    return "dev" if machine.role == "dev+admin" else "product"
+    """Среда машины в API пульта: `dev` (стенд) или `product`. Числа сред не складываются (Р-149). Явная среда
+    машины (`env` в `FLEET_MACHINES`) старше роли."""
+    return "dev" if machine.env == "dev" else "product"
 
 
 def group_of(name: str) -> str:

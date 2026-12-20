@@ -122,10 +122,13 @@ SNAPSHOT_TTL = 2.0
 
 
 def source_of(labels: dict[str, str]) -> str | None:
-    """Вид источника строки: по `kind` у туннелей, по `job` у целей этой машины."""
+    """Вид источника строки: по `kind` у туннелей, по `job` у целей этой машины. Стенд на машине пульта (20.12.2026)
+    — задания `dev-<задание>` с меткой `env="dev"` (`scrape.hub.yml`): вид — по заданию без приставки."""
     job = labels.get("job", "")
     if job == "nodes":
         return TUNNEL_KINDS.get(labels.get("kind", ""))
+    if labels.get("env") == "dev" and job.startswith("dev-"):
+        job = job[len("dev-") :]
     return LOCAL_JOBS.get(job)
 
 

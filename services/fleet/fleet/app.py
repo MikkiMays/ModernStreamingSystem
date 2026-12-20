@@ -571,7 +571,26 @@ def create_app(state: App | None = None) -> FastAPI:
             view = {**machine.view(), **snapshot["machines"][machine.id]}
             view["now"] = now_by_id.get(machine.id)
             views.append(view)
-        return {"serverTime": int(time.time()), "error": snapshot["error"], "machines": views, "totals": live_totals(views)}
+        # Сводка по средам (Р-149): продукт и стенд не складываются — переключатель «Прод / Дев» берёт свою.
+        by_env = {env: live_totals([v for v in views if v["environment"] == env]) for env in ("product", "dev")}
+        return {
+            "serverTime": int(time.time()),
+            "error": snapshot["error"],
+            "machines": views,
+            "totals": live_totals(views),
+            "totalsByEnvironment": by_env,
+        }
+
+    @app.get(PREFIX + "/environments")
+    async def environments(actor: Actor = Depends(current)):
+        """Среды пульта: продукт и стенд — их машины и ядро (машина с ядром и учётными данными пульта)."""
+        allow(actor, "read")
+        out = []
+        for env, title in (("product", "Прод"), ("dev", "Дев")):
+            members = [m for m in state.machines if environment(m) == env]
+            core = next((m.id for m in members if m.core and m.core.kind), None)
+            out.append({"id": env, "title": title, "machines": [m.id for m in members], "core": core})
+        return {"environments": out}
 
     @app.get(PREFIX + "/live/history")
     async def live_history(minutes: int = Query(default=30, ge=5, le=360), actor: Actor = Depends(current)):
