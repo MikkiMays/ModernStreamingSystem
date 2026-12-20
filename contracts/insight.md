@@ -91,6 +91,7 @@ base64 от JSON `{algorithm, challenge, number, salt, signature}`; годитс
 | `meeting_open` | ядро | `room`, `node`, `profile` — кто создал |
 | `meeting_close` | ядро | `room`, `reason`: `empty` \| `owner` \| `limit` \| `admin` \| `maintenance`, `peak` |
 | `quality` | ядро, из 10-секундной сводки клиента | `room`, `profile`, `mic_s`, `cam_s`, `screen_s`, `bytes_up`, `bytes_down`, `loss`, `rtt`, `freezes`, `relay`: bool, `reconnects` |
+| `call` | ядро, из итога звонка одного входа (`POST /rooms/{id}/client-report`), только от человека | `room`, `profile`, `client` — род клиента по `X-Cord-Client`, `sid` — сессия аналитики страницы (§1), `seconds`, `path`: `direct-udp` \| `direct-tcp` \| `relay-udp` \| `relay-tcp` \| `relay-tls` \| `unknown`, `codec`, `publish_codec`, `rtt`, `loss`, `jitter`, `bitrate`, `freezes`, `freeze_s`, `lossy_s`; разрезы: `freezes_camera`, `freezes_screen`, `freezes_cinema`, `freeze_le_300`, `freeze_le_1s`, `freeze_le_3s`, `freeze_gt_3s`, `pauses`, `pause_s`, `retries_recovered`, `retries_unchanged`, `retries_skipped` |
 | `integration_open` | ядро | `room`, `run` — id запуска, `kind`, `variant`, `profile` — кто открыл |
 | `integration_close` | ядро | `room`, `run`, `reason`: `closed` \| `replaced` \| `ended` \| `error` |
 | `integration_error` | ядро или службы | `room`, `run`, `kind`, `variant`, `code` |
@@ -166,6 +167,13 @@ base64 от JSON `{algorithm, challenge, number, salt, signature}`; годитс
   участнику засчитывается не больше 90 с.
 - Человек считается «не один», пока на связи двое и больше участников встречи — с любым `profile`, в том числе `null`.
 - `quality`: `loss` — доля потерянных пакетов от 0 до 1, `rtt` — мс; остальное — за 10 секунд сводки.
+- `call` (М1, 20.12.2026) — итог звонка строкой на вход, таблица `an_calls` (миграция `0002_calls.sql`): `loss` —
+  доля от 0 до 1, `rtt` и `jitter` — мс, `bitrate` — кбит/с приёма; чего браузер не измерил, того в факте нет, и в
+  строке это `NULL`, а не ноль. `freeze_le_*` — замирания не длиннее 0,3 с, 1 с, 3 с, `freeze_gt_3s` — длиннее;
+  `pauses` и `pause_s` — паузы чужого видео от SFU; `retries_*` — исходы попыток сторожа пути (перезапуск ICE).
+  Платформу (`os`, `browser`, `class`, `country`, `asn`, `net`, `vpn`) служба переписывает в строку из своей сессии
+  `sid` при записи: сессии живут 90 дней, строки итогов — как сводные. Присутствие и встречу факт не трогает.
+  Служба старее ядра факт отбрасывает молча (незнакомый `type`).
 - `usage` принимается для всех четырёх видов (`cinema`, `music`, `game`, `board`) и прибавляется к идущему запуску
   этого вида в этой встрече; запуска нет — отбрасывается со счётчиком.
 - `integration_error` попадает в группу ошибок с областью, равной виду интеграции; `refusal` — с областью `guard`;

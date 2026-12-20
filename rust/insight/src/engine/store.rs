@@ -20,6 +20,7 @@ pub enum Col {
     Big(Vec<i64>),
     OptBig(Vec<Option<i64>>),
     Bool(Vec<bool>),
+    OptNum(Vec<Option<f64>>),
     Json(Vec<Value>),
 }
 
@@ -31,6 +32,7 @@ impl Col {
             Col::Time(_) => "timestamptz[]",
             Col::Big(_) | Col::OptBig(_) => "bigint[]",
             Col::Bool(_) => "boolean[]",
+            Col::OptNum(_) => "double precision[]",
             Col::Json(_) => "jsonb[]",
         }
     }
@@ -44,6 +46,7 @@ impl Col {
             Col::Big(v) => v.len(),
             Col::OptBig(v) => v.len(),
             Col::Bool(v) => v.len(),
+            Col::OptNum(v) => v.len(),
             Col::Json(v) => v.len(),
         }
     }
@@ -107,6 +110,7 @@ pub async fn write(
             Col::Big(v) => query.bind(v),
             Col::OptBig(v) => query.bind(v),
             Col::Bool(v) => query.bind(v),
+            Col::OptNum(v) => query.bind(v),
             Col::Json(v) => query.bind(v),
         };
     }
@@ -207,6 +211,31 @@ pub struct SessionUpdate {
 }
 
 /// Всё, что накоплено с прошлой записи.
+/// Строка итога звонка одного входа (`an_calls`, факт `call`).
+pub struct CallRow {
+    pub at: DateTime<Utc>,
+    pub day: NaiveDate,
+    /// Псевдоним встречи.
+    pub room: String,
+    pub person: Option<i64>,
+    pub sid: String,
+    pub client: String,
+    pub seconds: i64,
+    pub path: String,
+    pub codec: String,
+    pub publish_codec: String,
+    pub rtt_ms: Option<i64>,
+    pub loss: Option<f64>,
+    pub jitter_ms: Option<i64>,
+    pub bitrate_kbps: Option<i64>,
+    pub freezes: i64,
+    pub freeze_s: i64,
+    pub lossy_s: i64,
+    /// Разрезы в порядке столбцов: замирания камеры, показа и кинозала; корзины до 0,3 / 1 / 3 с и дольше;
+    /// паузы SFU и их секунды; исходы сторожа пути — наладился, остался, отменён.
+    pub detail: [i64; 12],
+}
+
 #[derive(Default)]
 pub struct Pending {
     pub events: Vec<EventRow>,
@@ -225,6 +254,8 @@ pub struct Pending {
     /// (день, вид, площадка, человек) → секунды, застои, мс застоев.
     pub integration_days: HashMap<(NaiveDate, String, String, i64), [i64; 3]>,
     pub sessions: HashMap<String, SessionUpdate>,
+    /// Итоги звонков — строкой на вход (`an_calls`).
+    pub calls: Vec<CallRow>,
     pub fact_ids: Vec<(String, DateTime<Utc>)>,
     /// Сколько строк событий выброшено из-за переполнения памяти.
     pub lost_events: u64,
@@ -241,6 +272,7 @@ impl Pending {
             && self.errors.is_empty()
             && self.integration_days.is_empty()
             && self.sessions.is_empty()
+            && self.calls.is_empty()
             && self.fact_ids.is_empty()
     }
 
@@ -279,7 +311,74 @@ impl Pending {
         self.write_events(conn).await?;
         self.write_days(conn, now).await?;
         self.write_errors(conn).await?;
-        self.write_rest(conn).await
+        self.write_rest(conn).await?;
+        self.write_calls(conn).await
+    }
+
+    /// Итоги звонков (`an_calls`) и платформа их сессий. Сессии к этому моменту уже в базе: строку сессии
+    /// служба пишет, когда та становится человеком, а итог приходит в конце звонка.
+    async fn write_calls(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let c = &self.calls;
+        if c.is_empty() {
+            return Ok(());
+        }
+        let text = |f: fn(&CallRow) -> &str| Col::Text(c.iter().map(|r| f(r).to_owned()).collect());
+        let big = |f: fn(&CallRow) -> i64| Col::Big(c.iter().map(f).collect());
+        let opt = |f: fn(&CallRow) -> Option<i64>| Col::OptBig(c.iter().map(f).collect());
+        let columns = [
+            ("at", Col::Time(c.iter().map(|r| r.at).collect())),
+            ("day", Col::Date(c.iter().map(|r| r.day).collect())),
+            ("room", text(|r| &r.room)),
+            ("person_id", opt(|r| r.person)),
+            ("sid", text(|r| &r.sid)),
+            ("client", text(|r| &r.client)),
+            ("seconds", big(|r| r.seconds)),
+            ("path", text(|r| &r.path)),
+            ("codec", text(|r| &r.codec)),
+            ("publish_codec", text(|r| &r.publish_codec)),
+            ("rtt_ms", opt(|r| r.rtt_ms)),
+            ("loss", Col::OptNum(c.iter().map(|r| r.loss).collect())),
+            ("jitter_ms", opt(|r| r.jitter_ms)),
+            ("bitrate_kbps", opt(|r| r.bitrate_kbps)),
+            ("freezes", big(|r| r.freezes)),
+            ("freeze_s", big(|r| r.freeze_s)),
+            ("lossy_s", big(|r| r.lossy_s)),
+            ("freezes_camera", big(|r| r.detail[0])),
+            ("freezes_screen", big(|r| r.detail[1])),
+            ("freezes_cinema", big(|r| r.detail[2])),
+            ("freeze_le_300", big(|r| r.detail[3])),
+            ("freeze_le_1s", big(|r| r.detail[4])),
+            ("freeze_le_3s", big(|r| r.detail[5])),
+            ("freeze_gt_3s", big(|r| r.detail[6])),
+            ("pauses", big(|r| r.detail[7])),
+            ("pause_s", big(|r| r.detail[8])),
+            ("retries_recovered", big(|r| r.detail[9])),
+            ("retries_unchanged", big(|r| r.detail[10])),
+            ("retries_skipped", big(|r| r.detail[11])),
+        ];
+        write(conn, "an_calls", &columns, Conflict::None).await?;
+        // Платформа — из сессии аналитики этого входа: сессии живут меньше, чем строки итогов.
+        let sids: Vec<String> = c
+            .iter()
+            .filter(|r| !r.sid.is_empty())
+            .map(|r| r.sid.clone())
+            .collect();
+        let Some(since) = c.iter().map(|r| r.at).min() else {
+            return Ok(());
+        };
+        if sids.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE an_calls c SET os = s.os, browser = s.browser, class = s.class, country = s.country, \
+               asn = s.asn, net = s.net, vpn = s.vpn \
+             FROM an_sessions s WHERE s.sid = c.sid AND c.sid = ANY($1) AND c.at >= $2",
+        )
+        .bind(&sids)
+        .bind(since)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     async fn write_events(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {

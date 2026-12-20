@@ -1,8 +1,8 @@
 //! Сроки хранения (§7 проекта): сырые события живут недолго, итоги — долго.
 //!
-//! События и сессии — 90 дней; строки «человек × день», встречи, запуски интеграций и ошибки — 400 дней;
-//! люди — 400 дней от последнего появления (вместе с устройствами и профилями). Суточный трафик и суточные
-//! счётчики бессрочны: в них нет ничего о человеке. Сроки — из окружения (`config::Retention`).
+//! События и сессии — 90 дней; строки «человек × день», встречи, итоги звонков, запуски интеграций и ошибки —
+//! 400 дней; люди — 400 дней от последнего появления (вместе с устройствами и профилями). Суточный трафик и
+//! суточные счётчики бессрочны: в них нет ничего о человеке. Сроки — из окружения (`config::Retention`).
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -61,6 +61,7 @@ pub async fn sweep(
     for sql in [
         "DELETE FROM an_person_days WHERE day < $1",
         "DELETE FROM an_meetings WHERE day < $1",
+        "DELETE FROM an_calls WHERE day < $1",
         "DELETE FROM an_integration_runs WHERE day < $1",
         "DELETE FROM an_integration_days WHERE day < $1",
         "DELETE FROM an_error_days WHERE day < $1",

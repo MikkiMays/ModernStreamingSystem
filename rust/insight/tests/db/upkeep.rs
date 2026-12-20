@@ -24,6 +24,16 @@ async fn old_events_sessions_rollups_and_people_are_removed_on_their_own_terms()
             json!([{"type": "refusal", "code": "RATE_LIMITED", "count": 1}]),
         )
         .await;
+    // Итог звонка июльской сессии: строка живёт как сводная, дольше самой сессии.
+    let regular_profile = regular.pseudonym(&world).unwrap();
+    world
+        .facts(
+            at("2026-07-15 10:30:00"),
+            json!([{"type": "call", "room": "r1", "profile": regular_profile, "client": "web", "sid": sid("r1"),
+                    "seconds": 600, "path": "direct-tcp"}]),
+        )
+        .await;
+    world.flush(at("2026-07-15 10:31:00")).await;
     world.engine.sweep(at("2026-07-15 12:00:00"));
     regular
         .arrive(&mut world, &sid("r2"), at("2026-11-11 10:00:00"))
@@ -34,6 +44,13 @@ async fn old_events_sessions_rollups_and_people_are_removed_on_their_own_terms()
             &sid("r2"),
             at("2026-11-11 10:00:30"),
             json!([{"n": "error", "p": {"code": "TypeError", "scope": "app"}}]),
+        )
+        .await;
+    world
+        .facts(
+            at("2026-11-05 10:00:00"),
+            json!([{"type": "call", "room": "r1", "profile": regular_profile, "client": "web", "sid": sid("r1"),
+                    "seconds": 30, "path": "direct-udp"}]),
         )
         .await;
     world.flush(at("2026-11-11 10:01:00")).await;
@@ -67,6 +84,13 @@ async fn old_events_sessions_rollups_and_people_are_removed_on_their_own_terms()
             .text("SELECT day::text FROM an_person_days ORDER BY day")
             .await,
         "2026-07-15\n2026-11-11"
+    );
+    // Итог звонка 120-дневной давности остаётся (срок — 400), и платформа в нём цела, хотя сессии уже нет.
+    assert_eq!(
+        world
+            .text("SELECT concat_ws('|', day, path, browser <> '', os <> '') FROM an_calls ORDER BY day")
+            .await,
+        "2026-07-15|direct-tcp|t|t\n2026-11-05|direct-udp|t|t"
     );
     // Давний человек ушёл вместе с устройством и профилем; недавний цел.
     assert_eq!(world.number("SELECT count(*) FROM an_persons").await, 1);
@@ -110,6 +134,10 @@ async fn old_events_sessions_rollups_and_people_are_removed_on_their_own_terms()
     assert_eq!(
         world.text("SELECT key FROM an_errors").await,
         "TypeError~app~1.4"
+    );
+    assert_eq!(
+        world.text("SELECT day::text FROM an_calls").await,
+        "2026-11-05"
     );
     assert_eq!(world.number("SELECT count(*) FROM an_events").await, 3);
 }

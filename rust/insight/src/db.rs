@@ -36,13 +36,22 @@ pub fn pool(database: &Database) -> PgPool {
 
 /// Миграции вшиты в файл службы. Применённую миграцию править нельзя: sqlx сверяет её отпечаток.
 fn migrator() -> Migrator {
-    let mut migrator = Migrator::with_migrations(vec![Migration::new(
-        1,
-        "init".into(),
-        MigrationType::Simple,
-        include_str!("../migrations/0001_init.sql").into_sql_str(),
-        false,
-    )]);
+    let mut migrator = Migrator::with_migrations(vec![
+        Migration::new(
+            1,
+            "init".into(),
+            MigrationType::Simple,
+            include_str!("../migrations/0001_init.sql").into_sql_str(),
+            false,
+        ),
+        Migration::new(
+            2,
+            "calls".into(),
+            MigrationType::Simple,
+            include_str!("../migrations/0002_calls.sql").into_sql_str(),
+            false,
+        ),
+    ]);
     migrator.create_schema(SCHEMA);
     migrator
 }
