@@ -1,7 +1,7 @@
 import { peerRules } from "./turn-guard.mjs";
 
 /**
- * Конфигурация SFU (LiveKit 1.13.11) — одна функция для стенда (`configure.mjs`) и для медиаузлов
+ * Конфигурация SFU (LiveKit 1.14.1) — одна функция для стенда (`configure.mjs`) и для медиаузлов
  * (`node-config.mjs`), чтобы узел B не разъезжался со стендом ни одним ключом.
  *
  * Чем узел отличается от стенда — только аргументами: `nodeIp`, тройка имён, куда слать вебхуки,
@@ -85,7 +85,7 @@ export function createLivekit({
       // Буфер пакетов звука на SFU — 400 вместо 200 (docs/research §2.8): при RTT 60–120 мс и NACK
       // прежнего не хватало с запасом; видео — 500 по умолчанию.
       packet_buffer_size_audio: 400,
-      // Явно, а не по умолчанию: в 1.13.6–1.13.11 `allow_pause` по умолчанию выключен, а решение владельца —
+      // Явно, а не по умолчанию: в 1.13.6–1.14.1 `allow_pause` по умолчанию выключен, а решение владельца —
       // пауза видео только у того зрителя, чей канал не тянет, защищает его речь и музыку; отправка у
       // стримящего при этом не деградирует (X10) — DECISIONS.md. До 1.13.11 видео после паузы могло не
       // вернуться вовсе (livekit/livekit#5009: проба копировала пакеты, уже перезаписанные в буфере, и слала
@@ -102,7 +102,7 @@ export function createLivekit({
       // её можно было вернуть одной строкой.
       allow_tcp_fallback: false,
     },
-    // RED (RFC 2198) для Opus на отрезке SFU → слушатель. ВНИМАНИЕ: в LiveKit 1.13.6–1.13.11 к дорожке на
+    // RED (RFC 2198) для Opus на отрезке SFU → слушатель. ВНИМАНИЕ: в LiveKit 1.13.6–1.14.1 к дорожке на
     // чистом Opus этот ключ не применяется — SFU записывает кодек дорожки по первому пакету и дальше
     // считает «RED у издателя выключен» (`IsRedEnabled`, `WrappedReceiver.DisableRed`; разбор —
     // services/publisher/red.go). Поэтому избыточность делают сами издатели: браузеры — своим RED
@@ -119,7 +119,7 @@ export function createLivekit({
       domain: turn,
       udp_port: 3478,
       // TURN/TLS — только в strict: edge снимает TLS с `turn.*` на 443 и отдаёт его сюда, на 5349.
-      // LiveKit 1.13 объявляет `turns:<domain>:443` при любом включённом TLS — в simple/ip это был бы
+      // LiveKit 1.13–1.14 объявляет `turns:<domain>:443` при любом включённом TLS — в simple/ip это был бы
       // мёртвый кандидат на HTTPS-edge (живой `join` стенда, 01.11.2026), поэтому там TLS нет вовсе.
       ...(turnTlsPort ? { tls_port: turnTlsPort, external_tls: externalTls } : {}),
       // Квота relay на человека. С LiveKit 1.14 (#5335) её ключ — ключ API + комната + identity, а не SID: перезаход
@@ -136,7 +136,7 @@ export function createLivekit({
     },
     webhook: { api_key: key, urls: [webhookUrl] },
     logging: { level: "warn" },
-    // Метрики SFU для профиля `monitoring` — только с паролем: LiveKit 1.13 слушает этот порт на тех же
+    // Метрики SFU для профиля `monitoring` — только с паролем: LiveKit 1.13–1.14 слушает этот порт на тех же
     // `bind_addresses`, что и сигналинг (0.0.0.0), отдельной привязки к 127.0.0.1 у него нет. Без пароля
     // блока нет вовсе, и порт не открывается (docs/observability.md §3).
     ...(metricsPassword ? { prometheus: { port: 6789, username: "metrics", password: metricsPassword } } : {}),

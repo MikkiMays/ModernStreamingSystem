@@ -16,7 +16,7 @@ function Get-NativeTool([string]$Name, [string]$Url, [string]$Hash, [string]$Alg
     }
     return $binary
 }
-$livekit = Get-NativeTool 'livekit' 'https://github.com/livekit/livekit/releases/download/v1.13.6/livekit_1.13.6_windows_amd64.zip' '9DF299B6C6C32F1BE88D3D106A9A63F8F921B424B353CC59F57D6B84532A4475' 'SHA256' 'livekit-server.exe'
+$livekit = Get-NativeTool 'livekit-1.14.1' 'https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_windows_amd64.zip' 'E97E314CDE8907ED0A99AEBCA43F569F9E1DDB0A04E995C37BD04C4ACF202734' 'SHA256' 'livekit-server.exe'
 $tusd = Get-NativeTool 'tusd' 'https://github.com/tus/tusd/releases/download/v2.10.0/tusd_windows_amd64.zip' '4DF52E9090A58612828ADB7050C8D5D3DDDB63D7EF00BBA983419E940BC5F784' 'SHA256' 'tusd_windows_amd64/tusd.exe'
 $caddy = Get-NativeTool 'caddy' 'https://github.com/caddyserver/caddy/releases/download/v2.11.4/caddy_2.11.4_windows_amd64.zip' 'CD5CCFD86A4B40732CF715890D0DCA5BF3F63ADEFEC5A7914DE85ADF240C60CE7E5D2791631B88EF9758E46B23BB1730E020B9C5D696889740B284FFD4788E35' 'SHA512' 'caddy.exe'
 $env:JAVA_HOME = $JavaHome

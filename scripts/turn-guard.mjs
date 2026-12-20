@@ -3,7 +3,7 @@
  *
  * ЗАЧЕМ. Встроенный TURN LiveKit нужен ровно для одного: довести медиа участника, которому сеть не даёт
  * UDP напрямую, до SFU этой же машины. Учётку TURN получает каждый вошедший во встречу, и без правил она
- * пересылает UDP куда угодно в интернет с адреса сервера — бесплатный анонимайзер. LiveKit 1.13 сам не
+ * пересылает UDP куда угодно в интернет с адреса сервера — бесплатный анонимайзер. LiveKit 1.13–1.14 сам не
  * пускает к «закрытым» адресам (loopback, link-local, multicast, частные сети, CGNAT, `0.0.0.0/8` —
  * `pkg/service/turn.go`, `permissionHandler`), но публичные адреса открыты все.
  *
@@ -37,7 +37,7 @@ function contains([start, length], n) {
   return n >= start && n < start + size;
 }
 
-// Что LiveKit 1.13.11 считает «закрытым» для IPv4 (`isRestrictedPeerIP`, `pkg/service/turnrelay.go`): предикаты Go
+// Что LiveKit 1.13.11–1.14.1 считает «закрытым» для IPv4 (`isRestrictedPeerIP`, `pkg/service/turnrelay.go`): предикаты Go
 // IsLoopback, IsLinkLocalUnicast, IsLinkLocalMulticast, IsMulticast, IsPrivate, IsUnspecified и с 1.13.10 (#4992) —
 // «эта» сеть `0.0.0.0/8`, CGNAT `100.64.0.0/10`, сети замеров `198.18.0.0/15`, зарезервированные `240.0.0.0/4`.
 const RESTRICTED_V4 = [
@@ -114,7 +114,7 @@ export function peerRules(nodeIp) {
 }
 
 /**
- * Пустит ли LiveKit 1.13.11 relay к адресу `peer` при таких полях `turn` (порядок — как в `turn.go`:
+ * Пустит ли LiveKit 1.13.11–1.14.1 relay к адресу `peer` при таких полях `turn` (порядок — как в `turn.go`:
  * «закрытый» — только из `allow_restricted_peer_cidrs`, затем любой из `deny_peer_cidrs` — отказ).
  * «Закрытость» IPv6 проверяется грубо: loopback, link-local, multicast, ULA, `::` и NAT64 `64:ff9b::/96`,
  * `64:ff9b:1::/48`.
