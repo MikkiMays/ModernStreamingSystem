@@ -2302,7 +2302,8 @@ public class RoomService {
                         m.decodes,
                         Boolean.TRUE.equals(m.deafened),
                         m.via,
-                        m.invitedBy))
+                        m.invitedBy,
+                        m.heldCamera()))
             .toList();
     var messages =
         rooms
@@ -2574,6 +2575,9 @@ public class RoomService {
         current.titleLocked());
   }
 
+  /** Причины остановки камеры, которые издатель может назвать командой {@code camera.hold}. */
+  static final java.util.Set<String> CAMERA_HOLDS = java.util.Set.of("link", "device");
+
   @Transactional
   public Ack command(String roomId, String credential, Command command) {
     return command(roomId, credential, command, null);
@@ -2623,6 +2627,15 @@ public class RoomService {
                 member.deafened = deafened;
                 emit(room, "room.changed", EventPayload.changed());
               }
+            }
+            // Причина остановки своей камеры (К4): кодировщику не дали полосы (`link`) или камера
+            // переподключается (`device`); любой другой текст пометку снимает. Собственное
+            // состояние, как «звук встречи»: ни прав, ни правил. Поколение ставит ядро — пометка
+            // не переживает переподключения (`Member.heldCamera`).
+            case "camera.hold" -> {
+              var hold = CAMERA_HOLDS.contains(command.text()) ? command.text() : null;
+              member.cameraHold = hold;
+              member.cameraHoldGeneration = hold == null ? null : member.generation;
             }
             case "close" -> {
               Permissions.require(room, member, Action.ROOM_CLOSE);

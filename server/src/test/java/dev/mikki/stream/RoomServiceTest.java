@@ -138,6 +138,70 @@ class RoomServiceTest {
         .isEqualTo(false);
   }
 
+  /**
+   * К4 (замирания камеры, 20.12.2026): издатель сам говорит, почему его камера не отдаёт кадры, —
+   * зритель видит причину, а не застывший кадр без слов. Это его собственное состояние, как «звук
+   * встречи»: {@code link} — кодировщику не дали полосы, {@code device} — камера переподключается.
+   * Пометка живёт, только пока участник на связи в том же поколении: упавший издатель её не снимет
+   * сам, и после его возврата она не должна висеть поверх живой камеры.
+   */
+  @Test
+  void cameraHoldIsOwnStateEveryoneSeesWhileThePublisherStaysConnected() {
+    var host = host();
+    var guest = guest(host);
+    connected(guest);
+    java.util.function.Supplier<String> seen =
+        () ->
+            rooms.snapshot(host.roomId(), host.credential()).participants().stream()
+                .filter(p -> p.id().equals(guest.participantId()))
+                .findFirst()
+                .orElseThrow()
+                .cameraHold();
+    assertThat(seen.get()).isNull();
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "camera.hold", "link", null, 0));
+    assertThat(seen.get()).isEqualTo("link");
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "camera.hold", "device", null, 0));
+    assertThat(seen.get()).isEqualTo("device");
+    // Чужое слово — не причина: пометка снимается, а не придумывается.
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "camera.hold", "что-то ещё", null, 0));
+    assertThat(seen.get()).isNull();
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "camera.hold", "link", null, 0));
+    assertThat(seen.get()).isEqualTo("link");
+    // Издатель потерял связь, не сняв пометку: пока он не на связи, у зрителей её нет…
+    var member = rooms.read(guest.roomId()).members.get(guest.participantId());
+    command(guest, "media.lost", null, member.generation);
+    assertThat(seen.get()).isNull();
+    // …и после возврата (новое поколение) она не висит поверх живой камеры.
+    command(guest, "media.restored", null, member.generation);
+    assertThat(rooms.read(guest.roomId()).members.get(guest.participantId()).status)
+        .isEqualTo(dev.mikki.stream.room.RoomState.Status.CONNECTED);
+    assertThat(seen.get()).isNull();
+    // Пустой текст снимает пометку.
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "camera.hold", "link", null, 0));
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "camera.hold", "", null, 0));
+    assertThat(seen.get()).isNull();
+    // Откат образа ядра: у остальных участников поля в записи комнаты нет вовсе.
+    assertThat(rooms.read(host.roomId()).members.get(host.participantId()).cameraHold).isNull();
+  }
+
   @Test
   void olderPublishersAreDiscoveredOnceWithoutReplayingStartOnReconnect() {
     var host = host();

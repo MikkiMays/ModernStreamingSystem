@@ -477,6 +477,20 @@ public class RoomState {
         com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public Boolean deafened;
 
+    /**
+     * Почему камера участника сейчас не отдаёт кадры (К4): {@code "link"} или {@code "device"} — по
+     * его команде {@code camera.hold}. Действует, только пока участник на связи в поколении {@link
+     * #cameraHoldGeneration}: упавший издатель пометку не снимет, и после возврата она не должна
+     * висеть поверх живой камеры ({@link #cameraHold()}). {@code NON_NULL}: у остальных полей нет
+     * вовсе, комната пишется как раньше (откат).
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String cameraHold;
+
+    /** Поколение участника, в котором сказано {@link #cameraHold}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Long cameraHoldGeneration;
+
     public String secretHash;
     public boolean owner;
     public String service;
@@ -513,6 +527,19 @@ public class RoomState {
      */
     public boolean human() {
       return service == null;
+    }
+
+    /**
+     * Причина остановки камеры, которую сейчас видят остальные: слово участника, пока он на связи в
+     * том же поколении; иначе {@code null}. В запись комнаты не идёт — это вычисление, не поле.
+     */
+    public String heldCamera() {
+      return cameraHold != null
+              && status == Status.CONNECTED
+              && cameraHoldGeneration != null
+              && cameraHoldGeneration == generation
+          ? cameraHold
+          : null;
     }
 
     public boolean occupiesSeat() {
