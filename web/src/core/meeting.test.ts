@@ -244,8 +244,35 @@ it('итог звонка уходит владельцу один раз, ух�
   const [, init] = sent()[0]! as [string, RequestInit];
   expect(init.keepalive).toBe(true);
   expect(init.method).toBe('POST');
-  expect(JSON.parse(String(init.body))).toEqual({ seconds: 600, rttMs: 40, path: 'direct-udp' });
+  // Сессия аналитики к этому времени заведена событиями встречи — итог несёт её (М1).
+  expect(JSON.parse(String(init.body))).toEqual({
+    seconds: 600,
+    rttMs: 40,
+    path: 'direct-udp',
+    sid: expect.stringMatching(/^[A-Za-z0-9_-]{16,64}$/),
+  });
   expect((init.headers as Record<string, string>).Authorization).toBe('Bearer guest.secret');
+  callReport.value = null;
+});
+it('итог звонка несёт сессию аналитики, если она есть: по ней служба находит платформу входа (М1)', async () => {
+  const sid = 'pX9aQ2mK7vB4nL1cD8eF0g';
+  sessionStorage.setItem(
+    'cord:insight:session:v1',
+    JSON.stringify({ id: sid, since: Date.now(), seen: Date.now() }),
+  );
+  callReport.value = { seconds: 600, rttMs: 40, path: 'direct-tcp', freezesCamera: 3 };
+  meeting.dispose();
+  const [, init] = fetchMock.mock.calls.find(([url]) =>
+    String(url).endsWith('/rooms/room/client-report'),
+  )! as [string, RequestInit];
+  expect(JSON.parse(String(init.body))).toEqual({
+    seconds: 600,
+    rttMs: 40,
+    path: 'direct-tcp',
+    freezesCamera: 3,
+    sid,
+  });
+  sessionStorage.removeItem('cord:insight:session:v1');
   callReport.value = null;
 });
 it('stays quiet when this device asked for no notification sounds', async () => {

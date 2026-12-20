@@ -8,6 +8,7 @@ import {
   noteScreen,
   referrerHost,
   resetInsightForTest,
+  sessionId,
   startInsight,
   track,
 } from './insight';
@@ -217,4 +218,14 @@ it('откуда вошёл и откуда пришёл — словами, б�
   expect(referrerHost('https://cord.online/room/1', 'cord.online')).toBeUndefined();
   expect(referrerHost('', 'cord.online')).toBeUndefined();
   expect(referrerHost('not a url', 'cord.online')).toBeUndefined();
+});
+
+it('сессия аналитики для итога звонка (М1): та же, что в пачках событий, и не заводится чтением', async () => {
+  // До первого события сессии нет — и чтение её не создаёт: итог уйдёт без неё.
+  expect(sessionId()).toBeUndefined();
+  expect(sessionStorage.length).toBe(0);
+  startInsight();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(sessionId()).toBe(batches()[0]!.sid);
+  expect(sessionId()).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
 });

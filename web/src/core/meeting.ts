@@ -36,7 +36,7 @@ import {
 } from './desktop-notify';
 import { t } from '../i18n';
 import { meetingEnded, meetingStarted } from './live-meetings';
-import { markJoinConnected, noteFeature, noteLeave } from './insight';
+import { markJoinConnected, noteFeature, noteLeave, sessionId } from './insight';
 import { IntegrationViews, activeIntegrations } from './insight-views';
 import { MusicFeed } from './music-feed';
 import { MusicApi } from './services';
@@ -992,7 +992,9 @@ export class Meeting {
     const summary = this.media.callReport();
     if (!summary) return;
     this.reported = true;
-    void this.api.clientReport(summary).catch(() => {});
+    // Сессия аналитики — чтобы служба нашла платформу этого входа (М1); нет её — итог уходит без поля.
+    const sid = sessionId();
+    void this.api.clientReport(sid ? { ...summary, sid } : summary).catch(() => {});
   };
   dispose() {
     this.report();

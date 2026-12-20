@@ -132,6 +132,15 @@ function session(now = Date.now()): { session: Session; fresh: boolean } {
   return { session: created, fresh: true };
 }
 
+/**
+ * Сессия аналитики этой страницы — для итога звонка (`media/call-quality.ts`, М1): по ней служба находит платформу
+ * входа. Только чтение: сессию заводит первое событие, а не вопрос о ней; нет её — итог уходит без поля.
+ */
+export function sessionId(): string | undefined {
+  const id = readSession()?.id;
+  return id && /^[A-Za-z0-9_-]{16,64}$/.test(id) ? id : undefined;
+}
+
 /** Положить событие в очередь. Пустые и `undefined` поля не уходят. */
 export function track(name: InsightEvent, props: Props = {}): void {
   if (typeof window === 'undefined') return;
