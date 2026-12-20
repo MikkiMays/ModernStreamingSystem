@@ -335,7 +335,9 @@ services:
     tmpfs: [/tmp]
     volumes:
       - fleet-data:/data
-      - ./infra/generated/nodes:/nodes:ro
+      # Реестр узлов. Машина пульта без ядра (с 21.12.2026 — Германия) читает реестр ядра из копии резерва:
+      # `FLEET_NODES_DIR=/opt/cord-standby/ru/config/generated/nodes` (infra/standby/pull.sh).
+      - ${FLEET_NODES_DIR:-./infra/generated/nodes}:/nodes:ro
       - ${FLEET_KEYS_DIR:-./.local/fleet-keys}:/keys:ro
     mem_limit: 256m
     pids_limit: 128
@@ -376,6 +378,10 @@ services:
   # только на 127.0.0.1: наружу не смотрит ни один порт, стена sniffer и CSP шлюза не тронуты. Grafana —
   # через SSH-туннель (`ssh -L 3000:127.0.0.1:3000 <сервер>`), не через шлюз. Память — под потолками
   # mem_limit, своя ≈ 410 МиБ в простое (замер E10-A на этой машине).
+  # `exporters` — только экспортёры и куратор: машина ядра без своего хранилища метрик (ядро в Москве, 20.12.2026,
+  # `COMPOSE_PROFILES=exporters`); их опрашивает VictoriaMetrics машины пульта через туннель ядра
+  # (`infra/hub/core-tunnel.sh`, адрес петли `127.0.0.12`). Машина пульта без ядра — `monitoring` и переменные
+  # `MONITORING_*`, `HUB_MACHINE`: цели `infra/monitoring/scrape.hub.yml`, проверки Gatus — по адресу ядра.
   victoriametrics:
     profiles: [monitoring]
     logging: *default-logging
@@ -391,12 +397,18 @@ services:
     # Пароль метрик LiveKit подставляется в scrape.yml как %{LIVEKIT_METRICS_PASSWORD}.
     environment:
       LIVEKIT_METRICS_PASSWORD: ${LIVEKIT_METRICS_PASSWORD:-}
-      # Пароль метрик LiveKit продукта — для SFU машин флота (задание nodes-sfu в scrape.yml). Пульт на машине ядра
-      # продукта (с 06.12.2026): пароль продукта — свой, и SFU msk через туннель отвечал 401 без него.
+      # Машина пульта без ядра (`MONITORING_SCRAPE=scrape.hub.yml`): цели ядра — `%{CORE_ADDR}:<порт>` (туннель ядра
+      # на `127.0.0.12`), метка своих целей — `machine: %{HUB_MACHINE}`. `scrape.yml` их не читает.
+      CORE_ADDR: ${MONITORING_CORE_ADDR:-127.0.0.1}
+      HUB_MACHINE: ${HUB_MACHINE:-hub}
+      # Пароль метрик LiveKit продукта — для SFU машин флота (задание nodes-sfu в scrape.yml) и SFU ядра за туннелем
+      # (задание livekit в scrape.hub.yml). Пульт на машине ядра продукта (с 06.12.2026): пароль продукта — свой. Машина
+      # пульта со своей установкой и своими секретами (стенд) задаёт его в .env отдельно.
       PRODUCT_LIVEKIT_METRICS_PASSWORD: ${PRODUCT_LIVEKIT_METRICS_PASSWORD:-${LIVEKIT_METRICS_PASSWORD:-}}
     volumes:
       - metrics:/storage
-      - ./infra/monitoring/scrape.yml:/etc/vm/scrape.yml:ro
+      # Файл целей: `scrape.yml` — ядро на этой же машине; `scrape.hub.yml` — машина пульта, ядро за туннелем.
+      - ./infra/monitoring/${MONITORING_SCRAPE:-scrape.yml}:/etc/vm/scrape.yml:ro
       # Цели медиаузлов через магистраль (R195): по файлу на узел, пишет `scripts/node-config.mjs`.
       - ./infra/generated/scrape-nodes:/etc/vm/nodes:ro
       - ./infra/generated/scrape-sfu:/etc/vm/sfu:ro
@@ -495,7 +507,7 @@ services:
     mem_limit: 384m
     restart: unless-stopped
   node-exporter:
-    profiles: [monitoring]
+    profiles: [monitoring, exporters]
     logging: *default-logging
     image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
     network_mode: host
@@ -518,7 +530,7 @@ services:
   # второй слушает; потери, джиттер и оборот — на 127.0.0.1:9402 (`cord_probe_*`, алерт `ProbeLoss`).
   # Токены подписывает сам ключом SFU из .env; ядру комната неизвестна и в «Активности» не видна.
   probe:
-    profiles: [monitoring]
+    profiles: [monitoring, exporters]
     logging: *default-logging
     build: { context: ., dockerfile: services/Dockerfile }
     network_mode: host
@@ -533,7 +545,7 @@ services:
     depends_on:
       livekit: { condition: service_started }
   postgres-exporter:
-    profiles: [monitoring]
+    profiles: [monitoring, exporters]
     logging: *default-logging
     image: prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e
     network_mode: host
@@ -547,7 +559,7 @@ services:
     mem_limit: 64m
     restart: unless-stopped
   redis-exporter:
-    profiles: [monitoring]
+    profiles: [monitoring, exporters]
     logging: *default-logging
     image: oliver006/redis_exporter:v1.94.0@sha256:0842ef7110e62b40bbde2d5c11f38c6fbd99f7100c75e3866637c1b335a1eff7
     network_mode: host
@@ -566,14 +578,22 @@ services:
     network_mode: host
     environment:
       GATUS_CONFIG_PATH: /config/config.yaml
-      PUBLIC_URL: ${PUBLIC_URL:-}
-      # Проверки выходов (группа `выходы` в gatus.yml) идут через те же прокси, что у служб: из .env — только эти три
+      # Машина пульта без ядра смотрит на продукт, а не на своё имя резерва: `MONITORING_PUBLIC_URL`.
+      PUBLIC_URL: ${MONITORING_PUBLIC_URL:-${PUBLIC_URL:-}}
+      # Проверки группы `внутри` — по адресу ядра: эта машина или туннель ядра (`127.0.0.12`).
+      CORE_ADDR: ${MONITORING_CORE_ADDR:-127.0.0.1}
+      # SFU по TCP: 7881 SFU держит на 0.0.0.0, поэтому туннель ядра приносит его на 17881 (сдвиг +10000,
+      # infra/hub/core-tunnel.sh) — иначе на машине пульта со своим SFU проверка ответила бы им. Сдвиг — сам, когда
+      # задан `MONITORING_CORE_ADDR` (только на машине пульта без ядра): `${…:+1}` дописывает «1» перед 7881.
+      CORE_SFU_TCP: ${MONITORING_CORE_ADDR:-127.0.0.1}:${MONITORING_CORE_ADDR:+1}7881
+      # Проверки выходов (группа `выходы` в gatus.yml) идут через те же прокси, что у служб: из .env — только эти
       # адреса с паролями, без `env_file`. Без значения — заведомо несуществующий адрес, и проверка краснеет; пустой
       # `proxy-url` означал бы прямой путь в обход прокси. Адрес — только со схемой `http://…`: адрес, который Gatus
-      # 5.37.0 не разберёт (без схемы, с неверным `%`), он пишет с паролем в журнал и идёт напрямую — зелёный.
-      CINEMA_PROXY_YOUTUBE: ${CINEMA_PROXY_YOUTUBE:-http://proxy-not-set.invalid:1}
-      CINEMA_PROXY_IVI: ${CINEMA_PROXY_IVI:-http://proxy-not-set.invalid:1}
-      CINEMA_PROXY_YANDEX: ${CINEMA_PROXY_YANDEX:-http://proxy-not-set.invalid:1}
+      # 5.37.0 не разберёт (без схемы, с неверным `%`), он пишет с паролем в журнал и идёт напрямую — зелёный. На машине
+      # пульта без ядра — те же прокси ядра через его туннель (`MONITORING_PROXY_*`): путь проверки — путь служб.
+      CINEMA_PROXY_YOUTUBE: ${MONITORING_PROXY_YOUTUBE:-${CINEMA_PROXY_YOUTUBE:-http://proxy-not-set.invalid:1}}
+      # Выход ядра в России к Telegram и SoundCloud (squid за stunnel, `infra/exit-proxy/`).
+      EXIT_PROXY: ${MONITORING_PROXY_EXIT:-http://proxy-not-set.invalid:1}
     volumes: [./infra/monitoring/gatus.yml:/config/config.yaml:ro]
     read_only: true
     cap_drop: [ALL]

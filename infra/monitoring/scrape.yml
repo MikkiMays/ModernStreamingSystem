@@ -12,8 +12,12 @@ global:
 
 # Метка `machine` — у каждой цели (R208): `main` — эта машина (с 06.12.2026 — ядро продукта cord.online, основной
 # медиаузел и пульт; до переезда здесь была `a`, стенд с пультом), удалённые — из
-# `infra/generated/scrape-nodes/fleet-*.json` (msk). Пульт узнаёт свои цели по `kind: local`, а не по имени; дашборды
+# `infra/generated/scrape-nodes/fleet-*.json`. Пульт узнаёт свои цели по `kind: local`, а не по имени; дашборды
 # и оповещения подписывают машину этой меткой.
+#
+# Это файл установки «ядро и мониторинг на одной машине». Машина пульта без ядра (ядро в Москве, 20.12.2026) берёт
+# `scrape.hub.yml` (`MONITORING_SCRAPE` в .env): те же задания, цели ядра — через туннель. Задание здесь — задание и
+# там (`scripts/scrape-roles.test.mjs`). Сторож российского входа через msk снят вместе с msk.
 scrape_configs:
   # Ядро: встречи, люди, входы, отказы, блоки (cord_*), JVM, HTTP, пул базы.
   - job_name: core
@@ -67,12 +71,6 @@ scrape_configs:
 
   - job_name: redis
     static_configs: [{ targets: ['127.0.0.1:9121'], labels: { machine: main, kind: local } }]
-
-  # Сторож российского входа (`scripts/entry-watch.mjs`, служба `entry-watch` профиля `entry`): оба пути — через msk и
-  # прямо, вердикт, российский сигнал (`cord_entry_*`, docs/architecture/russian-entry-msk.md §8). Только у установки
-  # со сторожем — у продукта он есть; без профиля `entry` цель просто `down`.
-  - job_name: entry-watch
-    static_configs: [{ targets: ['127.0.0.1:9403'], labels: { machine: main, kind: local } }]
 
   # Проверки «как видно снаружи»: главная по внешнему имени, срок сертификата.
   - job_name: gatus

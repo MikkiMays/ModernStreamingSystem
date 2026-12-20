@@ -1,0 +1,101 @@
+# Тест правила связи машины пульта с ядром (`CoreLinkDown`, группа `cord` в infra/monitoring/rules/cord.yml; ядро в
+# Москве, 20.12.2026). Машина пульта собирает метрики ядра через SSH-туннель (`infra/hub/core-tunnel.sh`, цели
+# `kind: remote` в `scrape.hub.yml`). Туннель оборван — молчат разом все цели ядра; продукт снаружи при этом жив. Тогда
+# горит одно понятное `CoreLinkDown` (warn), а `CoreDown`, `SfuDown` и прочие «…Down» гасит Alertmanager
+# (`inhibit_rules` в scripts/configure.mjs). Продукт лежит и снаружи — это авария, а не связь: `CoreLinkDown` молчит,
+# срочные «…Down» приходят как есть. У установки «всё на одной машине» (`kind: local`) правило не горит никогда.
+# Лежит вне `rules/`: маска vmalert `-rule='…/*.yml'` его не берёт. Запуск — как в CI
+# (.github/workflows/verify.yml, «Validate the monitoring profile»):
+#
+#   docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" \
+#     -v "$PWD/infra/monitoring/tests:/tests:ro" victoriametrics/vmalert-tool:v1.154.0@sha256:… \
+#     unittest --files=/tests/cord-core-link.test.yml
+rule_files:
+  - /rules/cord.yml
+evaluation_interval: 1m
+tests:
+  # Туннель оборван: цели ядра молчат двадцать минут, главная снаружи отвечает.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="core",instance="127.0.0.12:8080",machine="main",kind="remote"}'
+        values: '0x20'
+      - series: 'up{job="node",instance="127.0.0.12:9100",machine="main",kind="remote"}'
+        values: '0x20'
+      - series: 'up{job="gateway",instance="127.0.0.12:2019",machine="main",kind="remote"}'
+        values: '0x20'
+      # Своя машина пульта жива.
+      - series: 'up{job="node",instance="127.0.0.1:9100",machine="de",kind="local"}'
+        values: '1x20'
+      - series: 'gatus_results_endpoint_success{group="снаружи",name="Главная"}'
+        values: '1x20'
+    alert_rule_test:
+      # Ещё рано: max_over_time 5m + for 5m.
+      - eval_time: 3m
+        groupname: cord
+        alertname: CoreLinkDown
+        exp_alerts: []
+      - eval_time: 12m
+        groupname: cord
+        alertname: CoreLinkDown
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: 'Машина пульта не достаёт до ядра по туннелю, а продукт снаружи отвечает: systemctl status cord-core-tunnel'
+      - eval_time: 12m
+        groupname: cord
+        alertname: SiteUnreachable
+        exp_alerts: []
+  # Продукт лежит и снаружи: это не связь, а авария — CoreLinkDown молчит, CoreDown приходит как есть.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="core",instance="127.0.0.12:8080",machine="main",kind="remote"}'
+        values: '0x20'
+      - series: 'up{job="node",instance="127.0.0.12:9100",machine="main",kind="remote"}'
+        values: '0x20'
+      - series: 'up{job="gateway",instance="127.0.0.12:2019",machine="main",kind="remote"}'
+        values: '0x20'
+      - series: 'gatus_results_endpoint_success{group="снаружи",name="Главная"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        groupname: cord
+        alertname: CoreLinkDown
+        exp_alerts: []
+      - eval_time: 12m
+        groupname: cord
+        alertname: CoreDown
+        exp_alerts:
+          - exp_labels: { severity: page, job: core, instance: '127.0.0.12:8080', machine: main, kind: remote }
+            exp_annotations: { summary: 'Ядро Cord не отвечает десять минут: встречи не создаются и не открываются' }
+  # Установка «всё на одной машине»: те же цели с `kind: local` — правило связи не для неё.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="core",instance="127.0.0.1:8080",machine="main",kind="local"}'
+        values: '0x20'
+      - series: 'up{job="node",instance="127.0.0.1:9100",machine="main",kind="local"}'
+        values: '0x20'
+      - series: 'up{job="gateway",instance="127.0.0.1:2019",machine="main",kind="local"}'
+        values: '0x20'
+      - series: 'gatus_results_endpoint_success{group="снаружи",name="Главная"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        groupname: cord
+        alertname: CoreLinkDown
+        exp_alerts: []
+  # Молчат две цели ядра из многих — это они сами (их «…Down»), а не туннель.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="core",instance="127.0.0.12:8080",machine="main",kind="remote"}'
+        values: '0x20'
+      - series: 'up{job="probe",instance="127.0.0.12:9402",machine="main",kind="remote"}'
+        values: '0x20'
+      - series: 'up{job="node",instance="127.0.0.12:9100",machine="main",kind="remote"}'
+        values: '1x20'
+      - series: 'gatus_results_endpoint_success{group="снаружи",name="Главная"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        groupname: cord
+        alertname: CoreLinkDown
+        exp_alerts: []

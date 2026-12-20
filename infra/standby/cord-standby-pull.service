@@ -1,7 +1,7 @@
 [Unit]
-# Страховочная копия продукта со старой машины на время переезда.
+# Страховочная копия действующего продукта на этой машине (холодный резерв).
 # Что забирается и чего здесь нет — в шапке самого скрипта.
-Description=Cord standby — pull a fresh copy of the product from the old host
+Description=Cord standby — pull a fresh copy of the product
 Documentation=file:@CORD_ROOT@/infra/standby/pull.sh
 Requires=docker.service
 After=docker.service network-online.target
@@ -10,8 +10,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=@CORD_ROOT@
+# Источник и каталог копии (CORD_STANDBY_SRC, CORD_STANDBY_SRC_ROOT, CORD_STANDBY_DEST) — файлом, а не правкой юнита.
+# Нет файла — скрипт сам отказывает: умолчаний источника у него нет.
+EnvironmentFile=-/etc/cord/standby.env
 ExecStart=/usr/bin/env bash @CORD_ROOT@/infra/standby/pull.sh
-# Старая машина замирает на минуты: проход, не уложившийся в десять, обрывается, а не копится.
+# Машина продукта или канал до неё замирают на минуты: проход, не уложившийся в десять, обрывается, а не копится.
 TimeoutStartSec=10min
 # Журнал отдельным файлом: «когда была последняя удачная копия» читается задним числом.
 StandardOutput=append:/var/log/cord-standby.log

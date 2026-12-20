@@ -425,11 +425,19 @@ await writeFile(
           source_matchers: ['alertname="HostStalled"'],
           target_matchers: ['alertname=~"JoinFailures|GatewayErrors5xx"'],
         },
-        // Так же замирание машины российского входа гасит «вход msk не отвечает» (docs/architecture/russian-entry-msk.md
-        // §8): сторож меряет путь через неё, и в замирание вход отвечает с перебоями. Отказы других машин вход не гасят.
+        // Машина пульта без ядра (ядро в Москве, 20.12.2026) видит ядро через один SSH-туннель. Туннель оборван —
+        // молчат разом все цели ядра, проверки Gatus «внутри» и выходы через туннель: одно `CoreLinkDown` вместо
+        // россыпи срочных «…Down». Продукт для людей проверяется снаружи, не через туннель, — `SiteUnreachable` группы
+        // `снаружи` не гасится, а лежащий снаружи продукт не даёт `CoreLinkDown` загореться (infra/monitoring/rules).
         {
-          source_matchers: ['alertname="HostStalled"', 'machine="msk"'],
-          target_matchers: ['alertname="EntryDown"'],
+          source_matchers: ['alertname="CoreLinkDown"'],
+          target_matchers: [
+            'alertname=~"CoreDown|SfuDown|GatewayDown|ServicesDown|PostgresDown|RedisDown|TelegramNotPolling|ProbeFailing"',
+          ],
+        },
+        {
+          source_matchers: ['alertname="CoreLinkDown"'],
+          target_matchers: ['alertname=~"SiteUnreachable|ExitDown"', 'group=~"внутри|выходы"'],
         },
       ],
       receivers: [owner, watchdog],

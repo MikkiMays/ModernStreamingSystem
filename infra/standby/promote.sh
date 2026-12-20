@@ -6,15 +6,20 @@
 #   sudo bash infra/standby/promote.sh --data      только обновить данные резерва свежей копией
 #   sudo bash infra/standby/promote.sh --go        резерв становится продуктом
 #
-# ЗАЧЕМ. Старая машина продукта выключалась гипервизором без предупреждения на часы.
-# Когда это случится снова, решать «что делать» будет некогда: порядок записан здесь и
-# проверен заранее. Этим же порядком идёт плановый переезд (`docs/architecture/
-# migration-2026-12.md`, шаг 5) — с той разницей, что там старое ядро сначала останавливают
-# и снимают последнюю копию руками (`pull.sh`), а здесь берётся последняя снятая таймером.
+# Каталог копии — `CORD_STANDBY_DEST` (тот же, что у `pull.sh`, обычно `/opt/cord-standby/ru`), обязательно: прежнее
+# умолчание вело к старой копии s1 (переезд 06.12), и забытая переменная подняла бы её давнюю базу.
+#
+# ЗАЧЕМ. Продукт живёт на одной машине (с 20.12.2026 — ядро в Москве, один диск без RAID), здесь — её
+# холодный резерв: копия не старше 15 минут (`pull.sh`), база остановлена. Когда машина продукта
+# умрёт, решать «что делать» будет некогда: порядок записан здесь и проверен заранее. Этим же
+# порядком шёл плановый переезд 06.12 (`docs/architecture/migration-2026-12.md`, шаг 5) — с той
+# разницей, что там старое ядро сначала останавливали и снимали последнюю копию руками (`pull.sh`),
+# а здесь берётся последняя снятая таймером.
 #
 # ЧТО ДЕЛАЕТ `--go`.
 #   1. Останавливает здесь всё, что пишет в базу.
-#   2. Заменяет базу резерва последним дампом; кладёт тома служб и сертификатов.
+#   2. Поднимает остановленную базу резерва и ждёт её готовности (до `CORD_STANDBY_PG_WAIT`, 60 с);
+#      заменяет её последним дампом; кладёт тома служб и сертификатов.
 #   3. Возвращает настройкам имя продукта (`configure.mjs --refresh --app=<имя продукта>`):
 #      секреты те же, что на старой машине, поэтому профили устройств остаются действительными.
 #   4. Включает Telegram-бота: кладёт токен `.local/telegram-online.env` (в резерве его нет — служба `telegram`
@@ -31,14 +36,19 @@
 set -euo pipefail
 umask 077
 
-DEST="${CORD_STANDBY_DEST:-/opt/cord-standby/s1}"
+DEST="${CORD_STANDBY_DEST:-}"
 PRODUCT_HOST="${CORD_PRODUCT_HOST:-cord.online}"
 MAX_AGE_MIN="${CORD_STANDBY_MAX_AGE_MIN:-30}"
+PG_WAIT="${CORD_STANDBY_PG_WAIT:-60}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 mode="${1:-}"
 case "$mode" in --check|--data|--go) ;; *) sed -n '3,7p' "$0" | sed 's/^# \?//'; exit 2 ;; esac
+[[ "$DEST" == /* ]] || {
+  echo "Не задан CORD_STANDBY_DEST — каталог копии (/etc/cord/standby.env, обычно /opt/cord-standby/ru)." >&2
+  exit 2
+}
 
 say() { printf '%s\n' "$*"; }
 env_of() { sed -n "s/^$1=//p" .env | head -1; }
@@ -71,8 +81,20 @@ writers=(core services insight telegram gateway tusd)
 say '1. Останавливаю всё, что пишет в базу…'
 docker compose stop "${writers[@]}" >/dev/null 2>&1
 
-say '2. Заменяю базу последним дампом…'
 pg=modern-streaming-postgres-1
+# На холодном резерве база остановлена: без неё `psql` ниже упал бы, а писатели уже стоят.
+say "2. Поднимаю базу резерва (готовность — до $PG_WAIT с)…"
+docker compose up -d postgres >/dev/null 2>&1
+ready=0
+for _ in $(seq "$PG_WAIT"); do
+  docker exec "$pg" sh -c 'pg_isready -q -U "$POSTGRES_USER"' >/dev/null 2>&1 && { ready=1; break; }
+  sleep 1
+done
+if (( ! ready )); then
+  say "   база резерва не готова за $PG_WAIT с: docker compose logs postgres. Писатели остановлены, база не тронута."
+  exit 1
+fi
+say '   Заменяю базу последним дампом…'
 docker exec "$pg" sh -c 'psql -q -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""'
 docker exec -i "$pg" sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$dump"
 docker exec "$pg" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F " | " -c "select schemaname, count(*), sum(n_live_tup) from pg_stat_user_tables group by 1 order by 1"' | sed 's/^/   /'

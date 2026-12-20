@@ -102,6 +102,17 @@ class LabelTest(unittest.TestCase):
         # До R212 у A метки нет, а `machine` в ряду node_uname_info — архитектура, не машина.
         self.assertEqual(machine_label({"job": "node", "machine": "x86_64"}), "@local")
 
+    def test_remote_core_rows_follow_machine_label(self):
+        # Ядро на другой машине (ядро в Москве, 20.12.2026): цели за туннелем ядра — `kind="remote"` (`scrape.hub.yml`),
+        # и их ряды — машины из метки `machine`, а не машины пульта.
+        self.assertEqual(machine_label({"job": "core", "kind": "remote", "machine": "main"}), "main")
+        self.assertEqual(machine_label({"job": "node", "kind": "remote"}), "@nobody")
+        self.assertEqual(machine_label({"job": "node", "kind": "local", "machine": "de"}), "@local")
+        self.assertEqual(source_of({"job": "livekit", "kind": "remote", "machine": "main"}), "sfu")
+        self.assertEqual(source_of({"job": "cadvisor", "kind": "remote", "machine": "main"}), "containers")
+        # Прочие `kind` у целей этой машины (старые ряды) — по-прежнему машины пульта.
+        self.assertEqual(machine_label({"job": "node", "kind": "music", "machine": "main"}), "@local")
+
 
 class LiveSnapshotTest(unittest.TestCase):
     def check(self, local):

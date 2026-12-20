@@ -165,7 +165,7 @@ jobs:
         with:
           node-version: '24.11.1'
       - run: node scripts/configure.mjs --app=app.example.test --rtc=rtc.example.test --turn=turn.example.test --ip=192.0.2.1
-      - run: node --test scripts/alerts-chat.test.mjs scripts/configure.test.mjs scripts/edge-config.test.mjs scripts/entry-watch.test.mjs scripts/node-config.test.mjs scripts/product-voice.test.mjs scripts/sign-catalog.test.mjs scripts/turn-guard.test.mjs mobile/scripts/set-server.test.mjs
+      - run: node --test scripts/alerts-chat.test.mjs scripts/configure.test.mjs scripts/edge-config.test.mjs scripts/entry-watch.test.mjs scripts/node-config.test.mjs scripts/product-voice.test.mjs scripts/scrape-roles.test.mjs scripts/sign-catalog.test.mjs scripts/turn-guard.test.mjs mobile/scripts/set-server.test.mjs
       # TURN — не открытый relay (A12): одноразовый LiveKit образа compose с порождённой конфигурацией —
       # relay только к SFU; та же без правил — проверка видит открытый relay.
       - name: Verify TURN is not an open relay
@@ -184,16 +184,24 @@ jobs:
       - name: Validate the monitoring profile
         run: |
           docker compose --profile monitoring config --quiet
+          # Роли машин: ядро с профилем `exporters` и машина пульта с мониторингом чужого ядра (переменные `.env`), её
+          # туннель к ядру (порты на 127.0.0.12, сдвиг портов SFU).
+          bash infra/monitoring/roles-test.sh
+          bash infra/hub/core-tunnel-test.sh
           node scripts/configure.mjs --refresh --monitoring
           image() { docker compose --profile monitoring config --images "$1"; }
           docker run --rm -e LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.yml:/s.yml:ro" \
             "$(image victoriametrics)" -promscrape.config=/s.yml -dryRun
+          # Цели машины пульта без ядра (ядро за туннелем на 127.0.0.12, `MONITORING_SCRAPE=scrape.hub.yml`).
+          docker run --rm -e CORE_ADDR=127.0.0.12 -e HUB_MACHINE=de -e LIVEKIT_METRICS_PASSWORD=ci \
+            -e PRODUCT_LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.hub.yml:/s.yml:ro" \
+            "$(image victoriametrics)" -promscrape.config=/s.yml -dryRun
           docker run --rm -v "$PWD/infra/monitoring/rules:/r:ro" "$(image vmalert)" -rule='/r/*.yml' -dryRun
-          # Тесты правил входа и выходов (infra/monitoring/tests, вне маски vmalert); vmalert-tool: версия = vmalert в
-          # compose.yaml.
+          # Тесты правил связи с ядром и выходов (infra/monitoring/tests, вне маски vmalert); vmalert-tool: версия =
+          # vmalert в compose.yaml.
           docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" -v "$PWD/infra/monitoring/tests:/tests:ro" \
             victoriametrics/vmalert-tool:v1.154.0@sha256:f7625a4441ab53a08c7aed5464149ce962fe00f91b5da75c911df56c09e3c2e7 \
-            unittest --files=/tests/cord-entry.test.yml --files=/tests/cord-exits.test.yml
+            unittest --files=/tests/cord-core-link.test.yml --files=/tests/cord-exits.test.yml
           docker run --rm --user 0:0 --entrypoint /bin/amtool \
             -v "$PWD/infra/generated/alertmanager.yml:/a.yml:ro" "$(image alertmanager)" check-config /a.yml
           node infra/monitoring/grafana/dashboards.mjs
@@ -231,6 +239,14 @@ jobs:
       # имён контейнера (NET_ADMIN — только внутри него, вместо iptables — ловушка). Хост не меняется.
       - name: Verify the page player's subnet rules
         run: bash infra/sniffer-subnet-test.sh
+      # Выход наружу для ядра в России (`infra/exit-proxy/`): разбор squid и его правила доступа живым squid без сети —
+      # только Telegram и SoundCloud, только CONNECT на 443, только с паролем.
+      - name: Verify the exit proxy
+        run: bash infra/exit-proxy/test.sh
+      # Страховка (холодный резерв продукта): источник и каталог копии — только файлом или окружением, без умолчаний;
+      # подъём сам поднимает остановленную базу до её замены. Ловушки вместо docker и ssh.
+      - name: Verify the standby scripts
+        run: bash infra/standby/standby-test.sh
       # Пульт флота (R207, профиль `admin`): служба `fleet` тем же образом, что идёт на A, без сети; compose с
       # профилем; настройщик `.local/fleet.env`.
       - name: Verify the fleet console service

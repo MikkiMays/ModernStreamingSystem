@@ -1,0 +1,109 @@
+# Что собирает VictoriaMetrics машины пульта без ядра (ядро в Москве, 20.12.2026; `MONITORING_SCRAPE=scrape.hub.yml`
+# в .env, compose.yaml → служба `victoriametrics`).
+#
+# Ядро и его службы живут на другой машине. Их порты приходят сюда одним SSH-туннелем (`infra/hub/core-tunnel.sh`,
+# служба `cord-core-tunnel`) на отдельный адрес петли `CORE_ADDR` (`127.0.0.12`) с теми же номерами — поэтому у
+# заданий ядра те же имена и порты, что в `scrape.yml`, а меняется только адрес и метка `kind: remote`. Исключение —
+# метрики SFU: 6789 SFU держит на 0.0.0.0, и на машине пульта со своим SFU номер занят, — они приходят на 16789
+# (сдвиг +10000, шапка core-tunnel.sh). Дашборды и
+# правила держатся на именах заданий (`job="core"`…) и на `machine="main"` — они работают как были; пульт по
+# `kind: remote` относит ряды ядра его машине, а не себе (`services/fleet/fleet/metrics.py`).
+#
+# Своё — у самой машины пульта: машина (`node`), контейнеры (`cadvisor`), Gatus и сам мониторинг; метка
+# `machine: %{HUB_MACHINE}` (имя машины пульта в пульте, `FLEET_MACHINES`), `kind: local`. У `node` и `cadvisor` по две группы целей в одном задании: имя
+# задания держит дашборды и правила (`HostStalled`, `DiskAlmostFull`, `MemoryLow` — по каждой машине).
+#
+# `%{…}` VictoriaMetrics подставляет из своего окружения (compose.yaml): адрес ядра, имя машины, пароли метрик SFU.
+# Задание здесь — задание в `scrape.yml` (`scripts/scrape-roles.test.mjs`). Обрыв туннеля — оповещение `CoreLinkDown`,
+# а не россыпь «…Down» (infra/monitoring/rules/cord.yml).
+global:
+  scrape_interval: 30s
+  # Ядро — через границу (Германия → Москва): запас против резки одиночных потоков канала (Ruling 5 переезда).
+  scrape_timeout: 10s
+
+scrape_configs:
+  # ── Ядро продукта за туннелем ──────────────────────────────────────────────────────────────────────────────────────
+  # Ядро: встречи, люди, входы, отказы, блоки (cord_*), JVM, HTTP, пул базы.
+  - job_name: core
+    metrics_path: /actuator/prometheus
+    static_configs: [{ targets: ['%{CORE_ADDR}:8080'], labels: { machine: main, kind: remote } }]
+
+  # SFU ядра (узел `main`): 6789 ядра — на 16789 туннеля (сдвиг, шапка файла). Пароль метрик LiveKit — продукта
+  # (`PRODUCT_LIVEKIT_METRICS_PASSWORD`, по умолчанию свой из .env): у машины пульта со своей установкой (стенд) свои
+  # секреты, и её пароль SFU продукта не примет.
+  - job_name: livekit
+    static_configs: [{ targets: ['%{CORE_ADDR}:16789'], labels: { machine: main, kind: remote } }]
+    basic_auth:
+      username: metrics
+      password: '%{PRODUCT_LIVEKIT_METRICS_PASSWORD}'
+
+  # Шлюз Caddy продукта. Свой шлюз пульта (admin.cord.online) здесь не собирается: `GatewayDown` и `GatewayErrors5xx`
+  # — о продукте.
+  - job_name: gateway
+    static_configs: [{ targets: ['%{CORE_ADDR}:2019'], labels: { machine: main, kind: remote } }]
+
+  - job_name: tusd
+    static_configs: [{ targets: ['%{CORE_ADDR}:1080'], labels: { machine: main, kind: remote } }]
+
+  - job_name: services
+    static_configs: [{ targets: ['%{CORE_ADDR}:18100'], labels: { machine: main, kind: remote } }]
+
+  - job_name: telegram
+    static_configs: [{ targets: ['%{CORE_ADDR}:18400'], labels: { machine: main, kind: remote } }]
+
+  - job_name: insight
+    static_configs: [{ targets: ['%{CORE_ADDR}:18300'], labels: { machine: main, kind: remote } }]
+
+  # Куратор: синтетический звонок через SFU ядра раз в минуту (профиль `exporters` на машине ядра).
+  - job_name: probe
+    static_configs: [{ targets: ['%{CORE_ADDR}:9402'], labels: { machine: main, kind: remote } }]
+
+  - job_name: postgres
+    static_configs: [{ targets: ['%{CORE_ADDR}:9187'], labels: { machine: main, kind: remote } }]
+
+  - job_name: redis
+    static_configs: [{ targets: ['%{CORE_ADDR}:9121'], labels: { machine: main, kind: remote } }]
+
+  # ── Машины: ядро за туннелем и сама машина пульта ────────────────────────────────────────────────────────────────
+  # Контейнеры (cAdvisor из infra/fleet/install-agents.sh, только loopback). Нет агента — цель `down`.
+  - job_name: cadvisor
+    static_configs:
+      - { targets: ['%{CORE_ADDR}:19101'], labels: { machine: main, kind: remote } }
+      - { targets: ['127.0.0.1:19101'], labels: { machine: '%{HUB_MACHINE}', kind: local } }
+
+  # Машина: ЦП, память, диск, сеть; textfile-метрики хоста. На машине ядра — node-exporter профиля `exporters`.
+  - job_name: node
+    static_configs:
+      - { targets: ['%{CORE_ADDR}:9100'], labels: { machine: main, kind: remote } }
+      - { targets: ['127.0.0.1:9100'], labels: { machine: '%{HUB_MACHINE}', kind: local } }
+
+  # ── Мониторинг этой машины ───────────────────────────────────────────────────────────────────────────────────────
+  # Проверки «как видно снаружи» и «внутри» (по адресу ядра) — Gatus здесь.
+  - job_name: gatus
+    static_configs: [{ targets: ['127.0.0.1:8084'], labels: { machine: '%{HUB_MACHINE}', kind: local } }]
+
+  - job_name: victoriametrics
+    static_configs: [{ targets: ['127.0.0.1:8428'], labels: { machine: '%{HUB_MACHINE}', kind: local } }]
+  - job_name: vmalert
+    static_configs: [{ targets: ['127.0.0.1:8880'], labels: { machine: '%{HUB_MACHINE}', kind: local } }]
+  - job_name: alertmanager
+    static_configs: [{ targets: ['127.0.0.1:9093'], labels: { machine: '%{HUB_MACHINE}', kind: local } }]
+
+  # Медиаузлы (R195): SFU, машина, шлюз-лайт и куратор каждого узла — через магистраль на локальных портах
+  # узла управления (`infra/generated/scrape-nodes/<узел>.json`, метки `node` и `role`). Пароль метрик SFU —
+  # общий на все узлы; остальные цели пароля не имеют, но и снаружи не видны.
+  - job_name: nodes
+    file_sd_configs: [{ files: ['/etc/vm/nodes/*.json'] }]
+    basic_auth:
+      username: metrics
+      password: '%{LIVEKIT_METRICS_PASSWORD}'
+
+  # SFU машин продукта (R208, R209): через туннели пульта (`infra/fleet/tunnels.sh`, цель 3 → 6789), со своим паролем —
+  # паролем метрик LiveKit продукта, не стенда. `job` переименовывается в `nodes`: «Флот — live» узнаёт удалённую
+  # машину по нему, а вид — по `kind=livekit`.
+  - job_name: nodes-sfu
+    file_sd_configs: [{ files: ['/etc/vm/sfu/*.json'] }]
+    basic_auth:
+      username: metrics
+      password: '%{PRODUCT_LIVEKIT_METRICS_PASSWORD}'
+    relabel_configs: [{ target_label: job, replacement: nodes }]
