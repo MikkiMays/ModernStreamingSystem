@@ -1063,6 +1063,55 @@ button.watch-stream.is-stop:hover {
     margin-inline-end: var(--game-aside-room);
   }
 }
+/*
+  Зрители у столов на телефоне (20.12.2026): стол там всегда большой, а лицо зрителя узнаётся и в
+  миниатюре — строка лиц 52 px стоя (было 67) и колонка 64 px боком (было 104).
+*/
+@media (max-width: 700px) and (max-aspect-ratio: 1 / 1) {
+  .stage:is([data-stage-layer='durak'], [data-stage-layer='poker']) > .people-strip {
+    height: 52px;
+  }
+  /* Поле карточки игры в светлой теме (R175) на телефоне — вполовину: 8 px с каждой стороны забирали у
+     стола на 360 px почти пять процентов ширины. В тёмной поля нет и так. */
+  .stage.media-stage:is(
+      [data-stage-layer='poker'],
+      [data-stage-layer='durak'],
+      [data-stage-layer='chess'],
+      [data-stage-layer='gartic']
+    ) {
+    padding: calc(var(--call-layer-pad) / 2);
+  }
+}
+@media (max-height: 500px) and (pointer: coarse) {
+  .stage:is([data-stage-layer='durak'], [data-stage-layer='poker']):has(> .people-strip) {
+    --game-aside: 64px;
+  }
+}
+/*
+  Телефон боком, на сцене игра (20.12.2026): шапка встречи уступает место столу — из 390 px высоты она
+  забирала 52, а сукну оставалось 60–100. Название и время встречи возвращаются вместе с участниками
+  («Все участники» в шапке игры) и в любой момент — с выходом стола со сцены. Пульт звонка остаётся:
+  микрофон нужен всегда. В клиенте Windows шапка — это заголовок окна, там она не прячется; в Telegram её
+  поле под кнопками Telegram переходит к сцене.
+*/
+@media (max-height: 500px) and (pointer: coarse) {
+  :root:not([data-desktop='true'])
+    .meeting-page:has(
+      .stage:is(
+          [data-stage-layer='poker'],
+          [data-stage-layer='durak'],
+          [data-stage-layer='chess'],
+          [data-stage-layer='gartic']
+        ):not([data-away])
+    ) {
+    & .meeting-header {
+      display: none;
+    }
+    & .stage-wrap {
+      padding-top: calc(var(--space-2) + var(--cord-inset-top, 0px));
+    }
+  }
+}
 
 /* ---------- полный экран ---------- */
 /*
