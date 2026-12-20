@@ -302,7 +302,9 @@ describe('мини-плеер', () => {
     const widget = await openWidget();
     const before = needleOf(widget);
     expect(before).toBeGreaterThanOrEqual(30);
-    expect(before).toBeLessThan(30.5);
+    // Граница — от прошедшего на деле, а не 0,5 с: под нагрузкой полного прогона открытие виджета дольше полсекунды
+    // (30,526 при пороге 30,5). Не вычтенная фора издателя (≈ 0,8 с) всё равно выходит за эту границу.
+    expect(before).toBeLessThan(30 + (Date.now() - started) / 1000 + 0.1);
     server = 1_000_000 + (Date.now() - started);
     await waitFor(() => expect(needleOf(widget)).not.toBe(before), { timeout: 2000 });
     expect(Math.abs(needleOf(widget) - before)).toBeLessThan(0.5);
