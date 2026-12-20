@@ -70,13 +70,13 @@ func Short(key []byte, link string) string {
 	return out.String()
 }
 
-// Decoys — n ложных коротких кодов, не равных real и друг другу: их показывают рядом с настоящим, когда человек
+// Decoys — n ложных коротких кодов, не равных genuine и друг другу: их показывают рядом с настоящим, когда человек
 // пришёл по ссылке. Случайные (crypto/rand), каждый раз новые.
-func Decoys(real string, n int) []string {
+func Decoys(genuine string, n int) []string {
 	out := make([]string, 0, n)
 	for len(out) < n {
 		_, candidate := bindcode.New()
-		if candidate == real || slices.Contains(out, candidate) {
+		if candidate == genuine || slices.Contains(out, candidate) {
 			continue
 		}
 		out = append(out, candidate)

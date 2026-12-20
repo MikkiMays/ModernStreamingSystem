@@ -436,8 +436,8 @@ func (a *API) deviceLook(w http.ResponseWriter, r *http.Request, b *Backend, act
 	answer := deviceInfoAnswer{Client: login.Client, Platform: login.Platform,
 		CreatedAt: login.CreatedAt.UTC().Format(time.RFC3339), ExpiresIn: max(0, left)}
 	if link {
-		real := devicecode.Short(a.deviceShortKey, strings.TrimSpace(ask.Code))
-		answer.Choices = append(devicecode.Decoys(real, deviceDecoys), real)
+		genuine := devicecode.Short(a.deviceShortKey, strings.TrimSpace(ask.Code))
+		answer.Choices = append(devicecode.Decoys(genuine, deviceDecoys), genuine)
 		mathrand.Shuffle(len(answer.Choices), func(i, j int) {
 			answer.Choices[i], answer.Choices[j] = answer.Choices[j], answer.Choices[i]
 		})
@@ -460,8 +460,8 @@ func (a *API) deviceDecide(w http.ResponseWriter, r *http.Request, b *Backend, a
 	// отклоняется (приложение злоумышленника получит `denied`), человеку — промах в пределе и отказ.
 	if approve && link {
 		canon, _, _ := devicecode.Parse(ask.Pick)
-		real, _, _ := devicecode.Parse(devicecode.Short(a.deviceShortKey, strings.TrimSpace(ask.Code)))
-		if subtle.ConstantTimeCompare([]byte(canon), []byte(real)) != 1 {
+		genuine, _, _ := devicecode.Parse(devicecode.Short(a.deviceShortKey, strings.TrimSpace(ask.Code)))
+		if subtle.ConstantTimeCompare([]byte(canon), []byte(genuine)) != 1 {
 			a.deviceMisses.take(personKey(userID), a.now())
 			if err := b.Store.DenyDeviceLogin(ctx, hash, link, a.now()); err != nil &&
 				!errors.Is(err, store.ErrDeviceGone) {
