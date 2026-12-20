@@ -591,6 +591,30 @@ input.settings-search__input {
   min-height: var(--control-md);
   font-size: var(--text-base);
 }
+/*
+  Касание (аудит 20.12): правило выше по весу (0,2,0) перебивало касательное `.ui-input { min-height: 44px }` набора, и
+  списки устройств и поле имени на телефоне были по 36 px — ниже «Проверить» рядом с ними. Бегунок переключателя
+  40 × 24 нажимается только сам (подпись строки — не `<label>`): невидимая рамка добирает зону до 44 px. Текст полей —
+  16 px: мельче iOS увеличивает страницу, как только фокус приходит в поле.
+*/
+@media (pointer: coarse) {
+  .setting-select.ui-input,
+  .setting-text.ui-input {
+    min-height: var(--touch-target);
+    font-size: var(--text-md);
+  }
+  .settings-search {
+    height: var(--touch-target);
+  }
+  input.settings-search__input {
+    font-size: var(--text-md);
+  }
+  .setting-row__control > .ui-switch::before {
+    content: '';
+    position: absolute;
+    inset: calc((var(--switch-h) - var(--touch-target)) / 2) calc(var(--space-2) * -1);
+  }
+}
 .setting-slider {
   display: flex;
   align-items: center;
@@ -680,6 +704,12 @@ input.settings-search__input {
 .setting-chip:hover:not(:disabled) {
   background: var(--surface-active);
   color: var(--text);
+}
+/* «Прослушать» на касании — до пальца (аудит 20.12): 32 px ниже кнопок набора рядом. */
+@media (pointer: coarse) {
+  .setting-chip {
+    height: var(--touch-target);
+  }
 }
 .setting-keys {
   display: inline-flex;

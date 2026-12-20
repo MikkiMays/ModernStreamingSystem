@@ -828,6 +828,11 @@ input.home-inline-name:focus-visible {
 .home-about:hover {
   color: var(--text);
 }
+@media (pointer: coarse) {
+  .home-about {
+    min-height: var(--touch-target);
+  }
+}
 
 /* ---------- встреча в соседней вкладке (T52) ---------- */
 .home-here {

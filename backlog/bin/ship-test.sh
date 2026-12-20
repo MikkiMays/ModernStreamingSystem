@@ -52,6 +52,7 @@ cat >"$bin/git" <<'SH'
 echo "local git $*" >>"$FAKE_LOG"
 case "$*" in
   "rev-parse --short HEAD") echo abc1234 ;;
+  "rev-parse HEAD") echo abc1234000000000000000000000000000000000 ;;
   "status --porcelain"*) printf '%s' "${FAKE_DIRTY-}" ;;
   "bundle create "*) echo bundle >"$3" ;;
 esac
@@ -64,8 +65,9 @@ cat >"$bin/ssh" <<'SH'
 cmd=${*: -1}
 echo "ssh $cmd" >>"$FAKE_LOG"
 case "$cmd" in
-  *"git rev-parse --short HEAD"*)
-    if [[ -f $STATE/merged ]]; then echo abc1234; else echo "${FAKE_RHEAD-abc1234}"; fi ;;
+  # Ядро отвечает полным хешем (ship.sh сверяет полный: короткий у разных реп разной длины).
+  *"git rev-parse HEAD"*)
+    if [[ -f $STATE/merged ]]; then echo abc1234000000000000000000000000000000000; else echo "${FAKE_RHEAD-abc1234}000000000000000000000000000000000"; fi ;;
   *"git merge"*) [[ -n ${FAKE_NO_MERGE-} ]] || touch "$STATE/merged"; cat >/dev/null ;;
   *"cat >"*) cat >/dev/null ;;
   *"docker load"*)

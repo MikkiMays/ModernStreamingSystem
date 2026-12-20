@@ -465,6 +465,11 @@ textarea.composer__input::placeholder {
   textarea.composer__input {
     font-size: var(--text-md);
   }
+  /* Поиск участника — та же причина: 14 px iOS увеличивал бы страницу при фокусе; рост — до пальца. */
+  input.people-search {
+    min-height: var(--touch-target);
+    font-size: var(--text-md);
+  }
 }
 .composer-refusal {
   flex: none;
@@ -517,6 +522,22 @@ textarea.composer__input::placeholder {
   /* «Сообщения и файлы исчезнут…» — на телефоне не место пояснениям над лентой (R27, правило W3). */
   .retention-note {
     display: none;
+  }
+}
+/*
+  Телефон боком (низкое окно на касании): карточка панели — около 250 px ростом, и заголовок, вкладки, пояснение о
+  хранении и поле чата съедали её целиком — лента сообщений сжималась в полоску, сообщений не было видно (аудит
+  20.12, 844 × 390). Пояснения нет — как у телефона стоя (R27, W3); заголовок и отступ под вкладками — плотнее.
+*/
+@media (max-height: 500px) and (pointer: coarse) {
+  .retention-note {
+    display: none;
+  }
+  .panel-heading {
+    min-height: var(--control-lg);
+  }
+  .panel-tabs.ui-tabs__list {
+    margin-bottom: var(--space-2);
   }
 }
 /* Во весь экран панель — поверх кадра у правого края и кончается над пультом; сцена — во всю ширину. */

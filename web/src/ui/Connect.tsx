@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, Server, TriangleAlert } from 'lucide-react';
+import { Check, Server, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Capabilities } from '../api/types';
 import { DownloadLink, Logo } from './primitives';
@@ -109,6 +109,7 @@ export function Connect({ onConnected }: { onConnected: () => void }) {
 
   const name = saved.name.trim() || info?.name || serverLabel({ url: here, name: '' });
   const waiting = !info && !attempt;
+  const host = new URL(here).host;
   return (
     <div className="shell-page">
       <header className="shell-header">
@@ -127,7 +128,8 @@ export function Connect({ onConnected }: { onConnected: () => void }) {
           </span>
           <div className="connect-card__heading">
             <h1 id="connect-title">{waiting ? t(($) => $.connect.searching) : name}</h1>
-            <p>{new URL(here).host}</p>
+            {/* Сервер без имени (не ответил) зовётся адресом — второй строкой тот же адрес не повторяется. */}
+            {(waiting || name !== host) && <p>{host}</p>}
           </div>
           <form
             className="connect-card__form"
@@ -149,15 +151,7 @@ export function Connect({ onConnected }: { onConnected: () => void }) {
                 />
               </Field>
             )}
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              full
-              loading={busy}
-              disabled={waiting}
-              icon={busy ? undefined : <ArrowRight size={24} />}
-            >
+            <Button type="submit" variant="primary" size="lg" full loading={busy} disabled={waiting}>
               {busy ? t(($) => $.connect.connecting) : t(($) => $.connect.connect)}
             </Button>
           </form>
@@ -170,22 +164,24 @@ export function Connect({ onConnected }: { onConnected: () => void }) {
   );
 }
 
-/** Small, green when it worked; red with the reason folded away when it did not. */
+/**
+ * Итог попытки под кнопкой: зелёное «Подключено» или причина отказа — сразу словами. Причина раньше пряталась под
+ * раскрывашкой «Не подключено», и «Пароль не подошёл» человек видел, только если догадывался нажать на стрелку
+ * (аудит 20.12). Тексты причин — человеческие (`connect.failure.*`), прятать нечего.
+ */
 export function ConnectionStatus({ attempt }: { attempt: Attempt | null }) {
   const { t } = useTranslation();
   if (!attempt) return <span className="connection-status" />;
   if (attempt.ok)
     return (
       <span className="connection-status connected" role="status">
-        <Check size={12} /> {t(($) => $.connect.connected)}
+        <Check size={12} aria-hidden="true" /> {t(($) => $.connect.connected)}
       </span>
     );
   return (
-    <details className="connection-status failed">
-      <summary role="status">
-        <TriangleAlert size={12} /> {t(($) => $.connect.notConnected)}
-      </summary>
-      <small>{attempt.detail}</small>
-    </details>
+    <p className="connection-status failed" role="alert">
+      <TriangleAlert size={12} aria-hidden="true" />
+      <span>{attempt.detail || t(($) => $.connect.notConnected)}</span>
+    </p>
   );
 }

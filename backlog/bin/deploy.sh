@@ -55,12 +55,15 @@ HERE_ENV=${HERE_ENV:-prod}
 meetings() { "$BIN/active-meetings.sh" --env "$HERE_ENV"; }
 
 head=$(git rev-parse --short HEAD)
+# Метки `cord.build` короткие и пришли с машины сборки, где git мог выбрать другую длину — сверка префиксом полного хеша.
+head_full=$(git rev-parse HEAD)
+same_commit() { [[ ${#1} -ge 7 && $head_full == "$1"* ]]; }
 
 # Готовые образы — только из кода, что лежит рядом: метка `cord.build` каждого равна HEAD. До любого вопроса и подъёма.
 if [[ $MODE == prebuilt ]]; then
   for service in "$@"; do
     label=$(docker image inspect -f '{{index .Config.Labels "cord.build"}}' "modern-streaming-$service:latest" 2>/dev/null || true)
-    if [[ $label != "$head" ]]; then
+    if ! same_commit "$label"; then
       echo "Образ $service собран из «${label:-без метки}», а здесь HEAD $head — не поднимаю. Образ — ship.sh с машины сборки." >&2
       exit 1
     fi
@@ -178,7 +181,8 @@ done
 
 # Коммит вшит в страницу (`<meta name="cord-build">`, web/vite.config.ts); человеку он не показывается.
 if [[ " $* " == *" gateway "* ]]; then
-  if docker compose exec -T gateway sh -c "grep -q 'name=\"cord-build\" content=\"$head\"' /srv/index.html"; then
+  built=$(docker compose exec -T gateway sh -c "grep -o 'name=\"cord-build\" content=\"[^\"]*\"' /srv/index.html" | sed -n 's/.*content="\([^"]*\)".*/\1/p')
+  if same_commit "$built"; then
     echo "== gateway: бандл собран из $head"
   else
     echo "== gateway: в бандле нет $head — образ не из HEAD" >&2; exit 1

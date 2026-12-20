@@ -79,7 +79,7 @@
       },
       "profile-avatar": {
         "label": "Profilbild",
-        "hint": "Für Teilnehmer des Meetings sichtbar",
+        "hint": "Teilnehmer des Meetings sehen deinen Namen und dein Bild",
         "keywords": "Avatar Foto Bild"
       },
       "appearance-theme": {
@@ -439,7 +439,7 @@
       },
       "auto": "Auto",
       "voiceGroup": "Stimme und Mikrofon",
-      "floorNote": "Unter dieser Qualität sendet Cord nie",
+      "floorNote": "Unter die gewählte Qualität geht Cord nie",
       "webScreen": "Im Browser läuft die Bildschirmfreigabe im Modus „Scharf“ mit bis zu {{fps}} fps. Der Modus „Flüssig“ und die Wahl der Bildrate gibt es in der Cord-App für Windows"
     },
     "profile": {
@@ -2657,7 +2657,7 @@
     "passwordPlaceholder": "Frag die Person, die dich eingeladen hat",
     "connecting": "Verbinden…",
     "connect": "Verbinden",
-    "connected": "Verbunden!",
+    "connected": "Verbunden",
     "notConnected": "Nicht verbunden"
   },
   "avatar": {

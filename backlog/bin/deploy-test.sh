@@ -63,6 +63,7 @@ cat >"$bin/git" <<'SH'
 #!/bin/bash
 case "$*" in
   "rev-parse --short HEAD") echo abc1234 ;;
+  "rev-parse HEAD") echo abc1234000000000000000000000000000000000 ;;
 esac
 exit 0
 SH

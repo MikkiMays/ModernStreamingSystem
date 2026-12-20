@@ -1,14 +1,4 @@
-import {
-  ArrowLeft,
-  Mic,
-  MicOff,
-  Video,
-  VideoOff,
-  ArrowRight,
-  LoaderCircle,
-  Settings2,
-  Sparkles,
-} from 'lucide-react';
+import { ArrowLeft, Mic, MicOff, Video, VideoOff, LoaderCircle, Settings2, Sparkles } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { nodeCountry, nodeProbe } from '../media/node-probe';
@@ -570,7 +560,6 @@ export function Prejoin({
               loading={busy}
               // У встречи беседы имя — из Telegram: пустое имя устройства вход не запирает.
               disabled={!nameFromTelegram && !name.trim()}
-              icon={<ArrowRight size={24} />}
             >
               {busy
                 ? t(($) => $.prejoin.connecting)

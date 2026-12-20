@@ -109,6 +109,9 @@ export function Shell({
           <input
             value={query}
             autoFocus
+            // Клавиатура телефона: «Найти» вместо «Ввод», без подсказок автозаполнения поверх каталога.
+            enterKeyHint="search"
+            autoComplete="off"
             placeholder={placeholder}
             maxLength={maxLength}
             onPaste={(event) => {

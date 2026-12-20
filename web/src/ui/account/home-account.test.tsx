@@ -282,7 +282,7 @@ describe('панель вошедшего: «Беседы» и общее «Из
     signedIn(answer());
     home();
     const chats = await within(panel()).findByRole('navigation', { name: 'Беседы' });
-    expect(chats).toHaveTextContent('Нажмите „Открыть Cord“ в беседе Telegram');
+    expect(chats).toHaveTextContent('Нажмите «Открыть Cord» в беседе Telegram');
   });
 
   it('три источника без повторов: беседа не повторяется в «Избранном», встреча обеих полок — одной строкой', async () => {

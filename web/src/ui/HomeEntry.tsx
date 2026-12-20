@@ -108,6 +108,8 @@ export function HomeEntry({
                   setError('');
                 }}
                 placeholder="123-456-789"
+                // Клавиатура телефона: «Перейти» вместо «Ввод» — Enter и есть вход по коду.
+                enterKeyHint="go"
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}

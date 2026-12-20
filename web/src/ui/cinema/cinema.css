@@ -127,6 +127,12 @@
 .cinema-search input:focus {
   outline: none;
 }
+/* Касание: 16 px — мельче iOS увеличивает страницу при фокусе в поле (аудит 20.12). */
+@media (pointer: coarse) {
+  .cinema-search input {
+    font-size: var(--text-md);
+  }
+}
 .cinema-heading {
   margin: 4px 0 0;
   font-size: var(--text-xs);
