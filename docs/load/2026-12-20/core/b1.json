@@ -1,0 +1,20 @@
+{
+ "label": "b1",
+ "rooms": 5,
+ "members": 10,
+ "people": 50,
+ "presenceMs": 33,
+ "opsMs": 2000,
+ "pres_out_per_s": 1503,
+ "pres_in_per_s": 13528,
+ "ops_out_per_s": 24.2,
+ "ops_in_per_s": 217,
+ "pres_ms_p50": 4,
+ "pres_ms_p95": 38,
+ "pres_ms_p99": 72,
+ "ops_ms_p50": 12,
+ "ops_ms_p95": 40,
+ "ops_ms_p99": 85,
+ "closes": {},
+ "errors": {}
+}
