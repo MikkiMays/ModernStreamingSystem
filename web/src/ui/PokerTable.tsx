@@ -636,9 +636,14 @@ function GameSettings({
 }) {
   const { t } = useTranslation();
   const preferences = useStore(meeting.media.preferences);
-  // Вид стола — своё у каждого, поэтому пишется в настройки устройства, а не в комнату.
+  // Вид стола — своё у каждого, поэтому пишется в настройки устройства, а не в комнату. Лента — с
+  // отметкой выбора: без неё она выключена у всех (`preferences.ts`).
   const toggle = (key: 'pokerHints' | 'pokerFeed') =>
-    savePreferences({ ...readPreferences(), [key]: !preferences[key] });
+    savePreferences({
+      ...readPreferences(),
+      [key]: !preferences[key],
+      ...(key === 'pokerFeed' ? { pokerFeedChosen: true } : {}),
+    });
   return (
     <Sheet
       label={t(($) => $.poker.settings.title)}

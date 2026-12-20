@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PokerSeat, PokerTable } from '../api/types';
 import type { Meeting } from '../core/meeting';
+import { readPreferences, type Preferences } from '../core/preferences';
 import { Store } from '../core/store';
 import { VoiceLevels } from '../media/levels';
 import PokerScene, { Slide } from './PokerTable';
@@ -166,6 +167,24 @@ it('offers the fairness check inside the game settings', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Настройки игры' }));
   const sheet = container.querySelector<HTMLElement>('.poker-sheet')!;
   expect(within(sheet).getByRole('button', { name: /Проверить раздачу/ })).toBeVisible();
+});
+
+/** Лента игры — только по выбору (20.12.2026): включает её сам человек в «Настройках игры». */
+it('keeps the game feed off until the player turns it on in the game settings', () => {
+  localStorage.clear();
+  const meeting = room();
+  (meeting.media.preferences as Store<Preferences>).set(readPreferences());
+  const log = [{ amount: 75, at: 2000, kind: 'win', name: 'Игрок 1', seat: 1, text: 'Игрок 1 забирает 75' }];
+  const { container } = render(<PokerScene meeting={meeting} table={table({ log })} />);
+  expect(container.querySelector('.poker-log')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Настройки игры' }));
+  const feed = screen.getByRole('switch', { name: /Лента игры/ });
+  expect(feed).toHaveAttribute('aria-checked', 'false');
+  fireEvent.click(feed);
+  expect(readPreferences()).toMatchObject({ pokerFeed: true, pokerFeedChosen: true });
+  act(() => (meeting.media.preferences as Store<Preferences>).set(readPreferences()));
+  expect(container.querySelector('.poker-log li')).toHaveTextContent('забирает');
+  localStorage.clear();
 });
 
 /** R110: кольцо хода у покера то же, что у дурака, — от меток ядра. */

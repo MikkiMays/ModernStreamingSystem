@@ -60,6 +60,8 @@ export const SHARED_KEYS = [
   'camera',
   'pokerHints',
   'pokerFeed',
+  // Отметка выбора ленты (лента — только по выбору, 20.12.2026): без неё `pokerFeed` прежних записей не действует.
+  'pokerFeedChosen',
   'showPing',
   'cinemaLinks',
   'lastPlatform',
