@@ -22,7 +22,7 @@ jobs:
       # клиент переводит отказ. Секунда, поэтому раньше сборки.
       - name: Verify the error code registry matches the core
         run: python3 scripts/errors_registry.py --check
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '25.0.2+10.0.LTS'
@@ -54,12 +54,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '25.0.2+10.0.LTS'
           cache: maven
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.11.1'
           cache: npm
@@ -161,11 +161,11 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24.11.1'
       - run: node scripts/configure.mjs --app=app.example.test --rtc=rtc.example.test --turn=turn.example.test --ip=192.0.2.1
-      - run: node --test scripts/alerts-chat.test.mjs scripts/configure.test.mjs scripts/edge-config.test.mjs scripts/entry-watch.test.mjs scripts/node-config.test.mjs scripts/product-voice.test.mjs scripts/scrape-roles.test.mjs scripts/sign-catalog.test.mjs scripts/turn-guard.test.mjs mobile/scripts/set-server.test.mjs
+      - run: node --test scripts/alerts-chat.test.mjs scripts/configure.test.mjs scripts/edge-config.test.mjs scripts/entry-watch.test.mjs scripts/node-config.test.mjs scripts/product-voice.test.mjs scripts/scrape-roles.test.mjs scripts/sign-catalog.test.mjs scripts/stand.test.mjs scripts/turn-guard.test.mjs mobile/scripts/set-server.test.mjs
       # TURN — не открытый relay (A12): одноразовый LiveKit образа compose с порождённой конфигурацией —
       # relay только к SFU; та же без правил — проверка видит открытый relay.
       - name: Verify TURN is not an open relay
@@ -188,6 +188,9 @@ jobs:
           # туннель к ядру (порты на 127.0.0.12, сдвиг портов SFU).
           bash infra/monitoring/roles-test.sh
           bash infra/hub/core-tunnel-test.sh
+          # Стенд callcord.ru на машине пульта: свои тома базы и файлов поверх compose.yaml.
+          bash infra/stand/compose-test.sh
+          bash infra/stand/door-test.sh
           node scripts/configure.mjs --refresh --monitoring
           image() { docker compose --profile monitoring config --images "$1"; }
           docker run --rm -e LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.yml:/s.yml:ro" \
@@ -201,7 +204,7 @@ jobs:
           # vmalert в compose.yaml.
           docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" -v "$PWD/infra/monitoring/tests:/tests:ro" \
             victoriametrics/vmalert-tool:v1.154.0@sha256:f7625a4441ab53a08c7aed5464149ce962fe00f91b5da75c911df56c09e3c2e7 \
-            unittest --files=/tests/cord-core-link.test.yml --files=/tests/cord-exits.test.yml
+            unittest --files=/tests/cord-core-link.test.yml --files=/tests/cord-exits.test.yml --files=/tests/cord-stand.test.yml
           docker run --rm --user 0:0 --entrypoint /bin/amtool \
             -v "$PWD/infra/generated/alertmanager.yml:/a.yml:ro" "$(image alertmanager)" check-config /a.yml
           node infra/monitoring/grafana/dashboards.mjs
@@ -247,6 +250,13 @@ jobs:
       # подъём сам поднимает остановленную базу до её замены. Ловушки вместо docker и ssh.
       - name: Verify the standby scripts
         run: bash infra/standby/standby-test.sh
+      # Выкатка двух сред (стенд callcord.ru на машине сборки, продукт на ядре): вопрос о встречах называет среду,
+      # сборка отдельно от подъёма, готовые образы — только с меткой коммита ядра, `ship.sh` — по одному ssh на образ.
+      - name: Verify the deploy scripts
+        run: |
+          bash backlog/bin/active-meetings-test.sh
+          bash backlog/bin/deploy-test.sh
+          bash backlog/bin/ship-test.sh
       # Пульт флота (R207, профиль `admin`): служба `fleet` тем же образом, что идёт на A, без сети; compose с
       # профилем; настройщик `.local/fleet.env`.
       - name: Verify the fleet console service

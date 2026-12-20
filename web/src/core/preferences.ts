@@ -195,7 +195,14 @@ export interface Preferences {
    * мешает думать; одному лента событий, другому чистый стол. Комната об этом не знает.
    */
   pokerHints: boolean;
+  /**
+   * Лента игры у покерного стола — только по выбору (владелец, 20.12.2026: «в покере по дефолту выключать
+   * ленту»). Прежние версии дописывали в запись `pokerFeed: true` всем, поэтому само поле выбором не
+   * считается: лента включена, только если человек включил её в «Настройках игры» (`pokerFeedChosen`).
+   */
   pokerFeed: boolean;
+  /** Переключатель ленты нажимали (см. {@link pokerFeed}): без отметки лента выключена. Своё у сервера (`LOCAL_KEYS`). */
+  pokerFeedChosen: boolean;
   /**
    * Язык интерфейса (E14), или `null` — как в браузере. Своё у каждого устройства, как тема: один
    * и тот же человек на рабочем компьютере и дома может хотеть разного.
@@ -266,7 +273,8 @@ export function parsePreferences(source: unknown, storedName: string | null = nu
         ? Math.max(0, Math.min(100, Math.round(data.outputVolume)))
         : 100,
     pokerHints: data.pokerHints !== false,
-    pokerFeed: data.pokerFeed !== false,
+    pokerFeed: data.pokerFeedChosen === true && data.pokerFeed === true,
+    pokerFeedChosen: data.pokerFeedChosen === true,
     language: isLanguage(data.language) ? data.language : null,
     // Переключателя «Боты справа от встречи» больше нет (R21, R30): интеграции видны всегда, и
     // выключенное раньше не прячет их навсегда. Поле уберёт сцена встречи (W3).

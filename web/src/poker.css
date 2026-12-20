@@ -22,6 +22,9 @@
   /* Полоса и стол. Своя рука — не третья строка, а часть стола: она стоит сразу под сукном
      (`.poker-under`), и оба центрируются одной группой. */
   grid-template-rows: auto minmax(0, 1fr);
+  /* Колонка — ширина сцены, а не самой длинной строки полосы: иначе на телефоне полоса без переносов
+     раздвигала стол шире экрана, и сцена уезжала вбок (ставка на 390, 20.12.2026). */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   height: 100%;
   min-height: 0;
@@ -1412,8 +1415,8 @@
 
   Строкой под кнопками она читалась как бегущий текст: «Алекс уравнивает 200» и «Флоп»
   выглядели одинаково, а найти в ней нужное было нельзя. Теперь это список у края стола: знак
-  события, текст и сумма отдельным столбцом, раздачи и улицы выделены цветом. Включается в
-  меню «Вид» — тем, кому она не нужна, стол остаётся чистым.
+  события, текст и сумма отдельным столбцом, раздачи и улицы выделены цветом. По умолчанию
+  выключена (20.12.2026): включается в «Настройках игры» — тем, кому она не нужна, стол чистый.
 */
 .poker-log {
   position: absolute;
@@ -1994,45 +1997,43 @@
   position: fixed;
   inset: 0;
   z-index: var(--z-loader);
-  padding: var(--space-2);
+  /* Во весь экран — мимо выреза и жеста «домой» (iPhone, экран «Домой»), и под кнопками Telegram. */
+  padding: max(var(--space-2), env(safe-area-inset-top, 0px), var(--cord-inset-top, 0px))
+    max(var(--space-2), env(safe-area-inset-right, 0px), var(--cord-inset-right, 0px))
+    max(var(--space-2), env(safe-area-inset-bottom, 0px), var(--cord-inset-bottom, 0px))
+    max(var(--space-2), env(safe-area-inset-left, 0px), var(--cord-inset-left, 0px));
   background: var(--stage-bg);
 }
 .poker[data-full='true'] .poker-felt-wrap {
   padding-bottom: 4px;
 }
-@media (max-width: 700px) {
-  /* Ради этого полный экран и нужен: в нём столу достаётся вся ширина, а не остаток от
-     шапки встречи и ленты зрителей. */
-  .poker[data-full='true'] .poker-felt {
-    width: min(94cqw, calc(var(--poker-play) * 0.72));
-  }
-}
-
 /* --- Узкий экран ------------------------------------------------------------------------ */
 
 /*
-  На телефоне стол разворачивается: экран там выше, чем шире, и ландшафтный овал оставлял под
-  собой пустую половину. Пропорции меняются вместе с направлением полёта карт — иначе они
-  летели бы мимо центра. Борт и дорожка становятся тоньше: на трёхстах девяноста пикселях
-  каждый процент ширины на счету. Телефон боком (R129) — не разворачивается: там экран шире, чем
-  выше, и портретный овал на 667×375 был ростом с палец.
+  Телефон стоя: стол всегда большой (владелец, 20.12.2026: «если с телефона заходить, то ужасно маленький
+  стол, его практически не видно»).
+
+  Сукно занимает всё, что осталось между полосой стола и лотком хода: по ширине — почти всю сцену, по
+  высоте — сколько есть, но не длиннее 1,62 ширины (дальше овал становится дорожкой). Раньше стол стоял
+  в пропорции 5/7 и упирался в 84 % ширины, а высота простаивала: над сукном лежало полторы сотни пустых
+  пикселей. Пропорция теперь живая, поэтому направление полёта карт к центру (`--felt-ratio`) ставит сам
+  стол по замеру (`PokerTable.tsx`). Места сидят на борту, наполовину снаружи, — по краям под них остаётся
+  по проценту ширины и поле сцены. Телефон боком (R129) — ниже, своим блоком: там сукно ложится по высоте.
 */
 @media (max-width: 700px) and (max-aspect-ratio: 1 / 1) {
-  /* Узкий стол стоит портретом, и лоток под ним на всю ширину: иначе кнопки хода не влезают.
-     Верхний ряд портретного овала сидит внутри сукна, запас над ним не нужен. */
   .poker-under {
     width: 100%;
   }
   .poker-felt-wrap {
-    padding-top: 6px;
+    padding: 4px 0 0;
+    /* Под нижним местом — только зазор: имя своего места на высоком сукне лежит внутри овала. */
+    --under-gap: 6px;
   }
   .poker-felt {
-    /* Места сидят на борту, то есть наполовину снаружи сукна: на узком экране столу нужно
-       оставить по краям место под них, иначе крайние стулья срезает рамкой. */
-    width: min(84cqw, calc(var(--poker-play) * 0.7));
-    aspect-ratio: 5 / 7;
-    --felt-ratio: 1.4;
-    --seat-face: clamp(40px, 17cqw, 74px);
+    width: min(98cqw, calc(var(--poker-play) * 0.74));
+    height: min(var(--poker-play), calc(min(98cqw, calc(var(--poker-play) * 0.74)) * 1.62));
+    aspect-ratio: auto;
+    --seat-face: clamp(40px, 16cqw, 72px);
     --card-w: clamp(18px, 6cqw, 32px);
     --board-w: clamp(26px, 9cqw, 44px);
     --oval: 42% / 46%;
@@ -2058,6 +2059,18 @@
   }
   .poker-mark-sign {
     width: 12.4cqw;
+  }
+  /* Имя места не шире полутора лиц: у крайних мест оно иначе уходило за край экрана. */
+  .poker-name {
+    max-width: calc(var(--seat-face) * 1.5);
+  }
+  /* Комбинация на вскрытии — не шире имени места, в две-три строки: у боковых мест она в одну строку уходила
+     за край экрана. */
+  .poker-combo {
+    max-width: calc(var(--seat-face) * 1.7);
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
   }
 }
 @media (max-width: 860px) {
@@ -2096,14 +2109,28 @@
   .poker-log {
     display: none;
   }
+  /* На узком экране панель занимает всю сцену: стол за ней всё равно не разглядеть. */
+  .poker-sheet {
+    left: 4px;
+    right: 4px;
+    width: auto;
+  }
+  .poker-sheet[data-wide] {
+    width: auto;
+  }
 }
 /*
   Телефон.
 
-  Полоса стола здесь перестаёт быть строкой: режим и блайнды слева, число мест и настройки
-  дальше — всё переносится, и это нормально. А вот что было не нормально: нижняя панель на
-  390 пикселях занимала треть экрана, отбирая её у самого стола. Свои карты ужимаются, подписи
-  уходят, кнопки хода остаются крупными — нажимают только их.
+  Полоса стола — одна строка (40–44 px): название с блайндами сокращается многоточием, состояние стола
+  между раздачами и часы своего хода стоят в той же строке. Раньше полоса разваливалась на пять строк
+  («Дружеская / игра / Блайнды / 25/50 · / раздача №1»), а состояние стола уходило своей строкой — и стол
+  менял размер на каждой раздаче.
+
+  Лоток хода — две строки постоянной высоты: свои карты и стек сверху, кнопки хода снизу, поровну. Не своя
+  очередь — та же высота («Встать из-за стола» по центру), ставка — шаги на месте карт и ползунок на месте
+  кнопок: стол не прыгает ни на своём ходу, ни на ставке. Раньше лоток был одной строкой шире экрана, и
+  «Повысить» обрезалась краем.
 */
 @media (max-width: 560px) {
   .poker {
@@ -2118,58 +2145,183 @@
   }
   .poker-bar {
     flex-wrap: nowrap;
-    padding: 5px 8px;
+    min-height: 44px;
+    padding: 4px 6px 4px 10px;
+    gap: var(--space-1);
     font-size: var(--text-xs);
   }
-  /* Состояние стола между раздачами — своей строкой под полосой (R46): в одну строку с режимом и
-     кнопками ведущего оно на телефоне не помещается и выдавливало полосу за край экрана. */
-  .poker-bar:has(.poker-status) {
-    flex-wrap: wrap;
+  .poker-mode {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--space-2);
+    white-space: nowrap;
   }
-  .poker-bar .poker-status {
-    order: 1;
-    flex: 1 0 100%;
-    min-height: 26px;
-    padding: 2px 8px;
+  .poker-mode b,
+  .poker-mode small {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
+  /* Сокращаются сначала блайнды, потом название. */
   .poker-mode b {
+    flex: 0 1 auto;
     font-size: var(--text-sm);
   }
+  .poker-mode small {
+    flex: 0 100 auto;
+  }
+  /* Между раздачами строка говорит, что со столом (R46): это важнее названия, и стоит оно на его месте —
+     в той же строке, а не своей строкой под полосой (стол менял размер на каждой раздаче). */
+  .poker-bar:has(.poker-status) .poker-mode {
+    display: none;
+  }
+  .poker-bar .poker-status {
+    order: -1;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 30px;
+    margin-inline: 0;
+    padding: 2px 8px;
+    justify-content: flex-start;
+  }
+  .poker-bar .poker-status strong {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  /* Свой ход — часами: кольцо на месте и золотой лоток говорят «ваш ход», полосе остаются секунды. */
+  .poker-bar .game-turn[data-active] {
+    flex: none;
+    margin-inline: 0;
+    min-height: 30px;
+    padding: 2px 10px;
+  }
+  .poker-bar .game-turn[data-active] strong {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Кнопки ведущего сжимаются последними, а вторая из них («Раздать» рядом с «Продолжить») — значком:
+     строка у полосы одна и на 360 px. Имя кнопки остаётся текстом — для диктора. */
   .poker-host-actions {
     width: auto;
-    flex: 1;
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    min-width: 0;
     margin-left: 0;
+  }
+  .poker-host-actions .button {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .poker-host-actions .button.secondary {
+    flex: none;
+    gap: 0;
+    padding-inline: 8px;
+    font-size: 0;
   }
   .poker-view {
     padding: 6px 9px;
   }
   .poker-controls {
-    padding: 7px 8px;
-    gap: var(--space-2);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+    padding: 5px;
   }
   .poker-mine {
+    min-width: 0;
+    min-height: 44px;
     gap: var(--space-2);
+    padding-inline: 4px;
+  }
+  .poker-mine-cards {
+    flex: none;
   }
   .poker-mine-cards .playing-card {
-    width: 34px;
-    height: 48px;
+    width: 32px;
+    height: 44px;
+  }
+  .poker-mine-stack {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
   }
   .poker-mine-stack b {
     font-size: var(--text-base);
   }
-  .poker-mine-stack small,
+  .poker-mine-stack small {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   .poker-mine-stack .chip-columns {
     display: none;
   }
+  .poker-actions,
+  .poker-idle {
+    min-height: 48px;
+  }
+  .poker-actions {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
   .poker-action {
-    min-height: 46px;
+    min-width: 0;
+    min-height: 48px;
+    padding: 0 6px;
     font-size: var(--text-base);
   }
+  .poker-action span {
+    text-align: center;
+  }
+  /* Ставка: шаги — на месте своих карт, ползунок с «Повысить до…» — на месте кнопок хода. */
+  .poker-sizer {
+    display: contents;
+  }
+  .poker-controls:has(> .poker-sizer) > .poker-mine {
+    display: none;
+  }
   .poker-steps {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--space-1);
+    min-height: 44px;
   }
   .poker-step {
-    padding: 4px 8px;
+    min-width: 0;
+    justify-items: center;
+    align-content: center;
+    padding: 4px 2px;
+  }
+  .poker-step :is(b, small) {
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .poker-sizer-row {
+    min-height: 48px;
+  }
+  .poker-sizer-row .slider {
+    min-width: 0;
+  }
+  .poker-sizer-row .button {
+    min-height: var(--control-touch);
+    white-space: nowrap;
+  }
+  .poker-sizer-row .button.ghost {
+    width: 48px;
+    padding: 0;
+    justify-content: center;
   }
   .poker-idle {
     gap: var(--space-1);
@@ -2191,30 +2343,66 @@
   }
 }
 /*
-  Низкое окно — телефон боком (R129). Полоса стола переносилась на три-четыре строки («Пауза» во всю
-  ширину, состояние стола отдельно), и сукну не оставалось ни пикселя, а кнопки хода уезжали под пульт
-  звонка. Здесь полоса — одна строка: подписи кнопок уходят к диктору, «чей ход» сокращается
-  многоточием. Запасы над сукном и под ним те же: места сидят на борту, наполовину снаружи.
+  Низкое окно — телефон боком (R129). Раньше полоса стола (55 px), лоток хода (80) и шапка встречи (52)
+  стояли строками над пультом и оставляли сукну 60–100 px: места наползали друг на друга, играть было
+  нельзя. Теперь сукно — во всю высоту сцены слева, а полоса стола и лоток — колонкой справа
+  (`--poker-tray`): строка полосы сверху, свои карты, кнопки хода столбиком снизу. Шапку встречи на это
+  время прячет `stage.css`. Пропорция сукна живая — от 2/1 до 8/5, сколько позволит ширина.
 */
-@media (max-height: 500px) and (min-width: 561px) {
+@media (max-height: 500px) and (min-width: 561px) and (max-width: 960px),
+  (max-height: 500px) and (min-width: 561px) and (pointer: fine) {
+  /* Сетка — сам стол: сукно слева во все строки, справа полоса стола над лотком. Обёртка сукна здесь
+     не коробка (`display: contents`), и размеры сукна считаются от стола целиком. */
   .poker {
-    gap: var(--space-1);
+    --poker-tray: var(--game-side);
+    container: poker-low / size;
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) var(--poker-tray);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: var(--space-1) var(--space-2);
+  }
+  /* Зрители колонкой справа (`stage.css`): стол отдаёт им поле целиком — и сукно, и колонку. Во весь
+     экран зрителей не видно — поле не нужно. */
+  .poker {
+    --poker-aside: 0px;
+  }
+  .stage:has(> .people-strip) > .poker-main > .poker:not([data-full='true']) {
+    --poker-aside: var(--game-aside-room, 0px);
+    padding-inline-end: var(--poker-aside);
   }
   .poker-bar {
-    flex-wrap: nowrap;
-    gap: var(--space-1) var(--space-2);
-    padding: 4px 8px;
-  }
-  .poker-bar:has(.poker-status) {
-    flex-wrap: nowrap;
+    grid-column: 2;
+    grid-row: 1;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    padding: 4px 6px 4px 10px;
   }
   .poker-view-label,
   .poker-seated,
   .poker-level {
     display: none;
   }
+  /* Название — первой строкой колонки, кнопки — второй; блайнды сокращаются многоточием. */
+  .poker-mode {
+    flex: 1 0 100%;
+    min-width: 0;
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--space-2);
+    white-space: nowrap;
+  }
+  .poker-mode b,
   .poker-mode small {
-    display: none;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .poker-mode b {
+    flex: 0 1 auto;
+    font-size: var(--text-sm);
+  }
+  .poker-mode small {
+    flex: 0 100 auto;
   }
   .poker-host-actions {
     width: auto;
@@ -2225,11 +2413,16 @@
   .poker-host-actions .button {
     flex: none;
   }
+  /* «Чей ход» и состояние стола — строкой во всю колонку под названием, кнопки — строкой под ними. */
+  .poker-mode {
+    order: -2;
+  }
   .poker-bar .game-turn {
-    order: 0;
-    flex: 0 1 auto;
+    order: -1;
+    flex: 1 0 100%;
     min-width: 0;
     min-height: 30px;
+    margin-inline: 0;
     padding: 2px 10px;
     overflow: hidden;
   }
@@ -2258,16 +2451,148 @@
     padding: 0;
     justify-content: center;
   }
-}
-@media (max-width: 860px) {
-  /* На узком экране панель занимает всю сцену: стол за ней всё равно не разглядеть. */
-  .poker-sheet {
-    left: 4px;
-    right: 4px;
-    width: auto;
+  /* Сукно — левая колонка во всю высоту; лоток — правая, под полосой стола. */
+  .poker-felt-wrap {
+    display: contents;
   }
-  .poker-sheet[data-wide] {
+  .poker-felt {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    place-self: center;
+    width: min(calc(100cqw - var(--poker-tray) - var(--space-2)), calc(100cqh * 2));
+    height: min(
+      100cqh,
+      calc(min(calc(100cqw - var(--poker-tray) - var(--space-2)), calc(100cqh * 2)) * 0.625)
+    );
+    aspect-ratio: auto;
+    --seat-face: clamp(36px, 7cqw, 56px);
+    --card-w: clamp(18px, 3.4cqw, 30px);
+    --board-w: clamp(26px, 5cqw, 44px);
+  }
+  .poker-under {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: end;
+    width: 100%;
+    max-height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .poker-under > .game-seat-action {
+    min-width: 0;
+    width: 100%;
+  }
+  .poker-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+    padding: 6px;
+  }
+  .poker-mine {
+    min-width: 0;
+    gap: var(--space-2);
+  }
+  .poker-mine-cards {
+    flex: none;
+  }
+  .poker-mine-cards .playing-card {
+    width: 32px;
+    height: 45px;
+  }
+  .poker-mine-stack {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .poker-mine-stack b {
+    font-size: var(--text-base);
+  }
+  .poker-mine-stack small {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .poker-mine-stack .chip-columns {
+    display: none;
+  }
+  /* Кнопки хода — две в ряд, третья во всю ширину: столбик из трёх не помещался под полосой. */
+  .poker-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+  .poker-action {
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 6px;
+  }
+  .poker-action:nth-child(odd):last-child {
+    grid-column: 1 / -1;
+  }
+  .poker-action span {
+    text-align: center;
+  }
+  .poker-sizer {
+    gap: var(--space-1);
+  }
+  .poker-steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+  .poker-step {
+    justify-items: center;
+    padding: 2px;
+  }
+  .poker-controls:has(> .poker-sizer) > .poker-mine {
+    display: none;
+  }
+  /* Ползунок и «отменить» — строкой, «Повысить до…» — во всю колонку под ними; ползунок на касании —
+     своей высоты 44 px (кит), не ниже. */
+  .poker-sizer-row {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+  .poker-sizer-row .slider {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+  }
+  .poker-sizer-row .button {
+    min-height: var(--touch-target);
+  }
+  .poker-sizer-row .button.ghost {
+    order: 1;
+    width: var(--touch-target);
+    padding: 0;
+    justify-content: center;
+  }
+  .poker-sizer-row .button.primary {
+    order: 2;
+    flex: 1 0 100%;
+    justify-content: center;
+  }
+  /* Лист поверх стола — на сукне, а не на лотке и не на колонке зрителей: кнопки хода под ним остаются
+     нажимаемыми. */
+  .poker-sheet {
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    right: calc(var(--poker-tray) + var(--space-2) + 4px + var(--poker-aside));
     width: auto;
+    max-height: none;
+  }
+  /* Ставка нижнего места — слева от него, а не над ним: на низком сукне над ним лежит банк. */
+  .poker-seat[data-side='bottom'] .poker-bet {
+    bottom: auto;
+    top: 50%;
+    right: calc(100% + 6px);
+    transform: translateY(-50%);
+  }
+  /* Ленте игры боком места нет — как и на узком экране (до 860 px она скрыта): справа полоса и лоток.
+     Подсказки клавиш на кнопках хода телефону ни к чему. */
+  .poker-log,
+  .poker-action kbd {
+    display: none;
   }
 }
 /* Раздача, перелёты, праздник и лист при reduced-motion гаснут общим правилом `styles.css`;

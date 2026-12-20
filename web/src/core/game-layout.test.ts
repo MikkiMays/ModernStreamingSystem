@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { occupiedSeatLayout } from './game-layout';
+import { occupiedSeatLayout, pullSeats } from './game-layout';
 
 describe('occupied ellipse layout', () => {
   for (const count of [2, 3, 4, 5, 6, 10])
@@ -30,4 +30,22 @@ describe('occupied ellipse layout', () => {
     expect(occupiedSeatLayout([], null)).toEqual([]);
     expect(occupiedSeatLayout([9, 1, 4, 4], null).map((s) => s.index)).toEqual([1, 4, 9]);
   });
+});
+
+/** Телефон (20.12.2026): верхние и нижние места садятся внутрь сукна в самих местах — по ним летят фишки. */
+it('pulls top and bottom seats inside the felt by pixels of its height, sides stay', () => {
+  const spots = occupiedSeatLayout([0, 1, 2, 3], 0, 1.6);
+  const pulled = pullSeats(spots, 31, 310);
+  for (const [index, spot] of spots.entries()) {
+    const moved = pulled[index]!;
+    expect(moved.x).toBe(spot.x);
+    if (spot.side === 'top') expect(moved.y).toBeCloseTo(spot.y + 10);
+    else if (spot.side === 'bottom') expect(moved.y).toBeCloseTo(spot.y - 10);
+    else expect(moved.y).toBe(spot.y);
+  }
+  expect(pulled.some((spot) => spot.side === 'top')).toBe(true);
+  expect(pulled.some((spot) => spot.side === 'bottom')).toBe(true);
+  // На ПК и до первого замера сукна — без сдвига.
+  expect(pullSeats(spots, 0, 310)).toBe(spots);
+  expect(pullSeats(spots, 31, 0)).toBe(spots);
 });

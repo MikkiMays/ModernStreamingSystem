@@ -149,7 +149,8 @@ def _active_meetings(machine: Machine, args: dict[str, Any]) -> list[list[str]]:
     command = ["backlog/bin/active-meetings.sh"]
     if args.get("node"):
         command += ["--node", node_id(args)]
-    return [command]
+    # Среда — машины: на машине стенда с пультом вопрос без неё ушёл бы продукту (`.local/product-ssh`).
+    return [command + ["--env", machine.env]]
 
 
 def _deploy(machine: Machine, args: dict[str, Any]) -> list[list[str]]:

@@ -35,6 +35,9 @@ services:
       dockerfile: infra/Dockerfile.web
       # Пустой по умолчанию: сборка без него остаётся сборкой, просто без номера коммита.
       args: { CORD_BUILD: '${CORD_BUILD:-}' }
+      # Метка коммита образа (`deploy.sh --build-only`): ядро без своей сборки (`--prebuilt`) поднимает образ, только
+      # если она равна его HEAD. У всех собираемых образов — та же строка.
+      labels: { cord.build: '${CORD_BUILD:-}' }
     network_mode: host
     env_file: .env
     restart: unless-stopped
@@ -46,7 +49,7 @@ services:
       tusd: { condition: service_started }
   core:
     logging: *default-logging
-    build: { context: ., dockerfile: infra/Dockerfile.server }
+    build: { context: ., dockerfile: infra/Dockerfile.server, labels: { cord.build: '${CORD_BUILD:-}' } }
     network_mode: host
     env_file: .env
     environment:
@@ -81,7 +84,7 @@ services:
       retries: 12
   services:
     logging: *default-logging
-    build: { context: ., dockerfile: services/Dockerfile }
+    build: { context: ., dockerfile: services/Dockerfile, labels: { cord.build: '${CORD_BUILD:-}' } }
     network_mode: host
     env_file: .env
     # Плеер страниц кинозала — соседний контейнер `sniffer` на своём порту хоста.
@@ -130,7 +133,7 @@ services:
   # одним путём. `init` не нужен: tini запускает `entry.py` сам, уже без секрета.
   sniffer:
     logging: *default-logging
-    build: { context: ., dockerfile: services/sniffer/Dockerfile, target: sniffer }
+    build: { context: ., dockerfile: services/sniffer/Dockerfile, target: sniffer, labels: { cord.build: '${CORD_BUILD:-}' } }
     networks: [sniffer]
     ports: ['127.0.0.1:18103:8080']
     environment:
@@ -162,7 +165,7 @@ services:
   # них служба работает, страна и сеть — «неизвестно».
   insight:
     logging: *default-logging
-    build: { context: ., dockerfile: infra/Dockerfile.insight }
+    build: { context: ., dockerfile: infra/Dockerfile.insight, labels: { cord.build: '${CORD_BUILD:-}' } }
     network_mode: host
     env_file: .env
     restart: unless-stopped
@@ -195,7 +198,7 @@ services:
   # обращения ждут в очереди ядра.
   telegram:
     logging: *default-logging
-    build: { context: ., dockerfile: services/telegram/Dockerfile }
+    build: { context: ., dockerfile: services/telegram/Dockerfile, labels: { cord.build: '${CORD_BUILD:-}' } }
     network_mode: host
     env_file:
       - path: .local/telegram-online.env
@@ -316,7 +319,7 @@ services:
   fleet:
     profiles: [admin]
     logging: *default-logging
-    build: { context: ., dockerfile: services/fleet/Dockerfile, target: fleet }
+    build: { context: ., dockerfile: services/fleet/Dockerfile, target: fleet, labels: { cord.build: '${CORD_BUILD:-}' } }
     network_mode: host
     env_file:
       - path: .local/fleet.env
@@ -532,7 +535,7 @@ services:
   probe:
     profiles: [monitoring, exporters]
     logging: *default-logging
-    build: { context: ., dockerfile: services/Dockerfile }
+    build: { context: ., dockerfile: services/Dockerfile, labels: { cord.build: '${CORD_BUILD:-}' } }
     network_mode: host
     env_file: .env
     entrypoint: [cord-publisher]

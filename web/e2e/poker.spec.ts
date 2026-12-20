@@ -46,6 +46,20 @@ test('two browsers play a hand of poker with private cards and a verifiable deal
     await expect(host.locator('.poker-felt')).toBeVisible();
     await expect(guest.locator('.poker-felt')).toBeVisible({ timeout: 10000 });
 
+    // Лента игры по умолчанию выключена (20.12.2026): ведущий включает её себе в «Настройках игры».
+    await expect(host.locator('.poker-log')).toHaveCount(0);
+    const settings = host.locator('.poker-bar').getByRole('button', { name: /Настройки игры/ });
+    await settings.click();
+    await host
+      .locator('.poker-sheet')
+      .getByRole('switch', { name: /Лента игры/ })
+      .click();
+    await expect(host.locator('.poker-sheet').getByRole('switch', { name: /Лента игры/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await settings.click();
+
     await host.locator('.game-seat-action').first().click();
     await guest.locator('.game-seat-action').first().click();
     await expect(host.locator('.poker-seat[data-mine]')).toBeVisible();
@@ -73,7 +87,7 @@ test('two browsers play a hand of poker with private cards and a verifiable deal
     await expect(host.locator('.poker[data-phase="showdown"]')).toBeVisible({ timeout: 15000 });
     // На вскрытии карты открыты у обоих, и у каждой руки есть имя.
     await expect(host.locator('.poker-combo').first()).toBeVisible();
-    // Лента — отдельная панель у края стола, и её можно выключить в меню «Вид».
+    // Лента — отдельная панель у края стола; включённая в «Настройках игры», она рассказывает раздачу.
     await expect(host.locator('.poker-log li').first()).toContainText('забирает');
 
     // Раздача проверяема: браузер пересобирает колоду из зерна и сверяет её с отпечатком. Кнопка —

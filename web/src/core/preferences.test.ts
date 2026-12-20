@@ -408,3 +408,35 @@ it('«звук встречи» — не настройка (R161): выключ
   savePreferences({ soundVolume: 50 });
   expect(JSON.parse(localStorage.getItem('cord:preferences:v1')!)).not.toHaveProperty('deafened');
 });
+
+describe('лента игры у покерного стола — только по выбору (20.12.2026)', () => {
+  const key = 'cord:preferences:v1';
+
+  it('новый человек — без ленты, подсказки остаются', () => {
+    expect(readPreferences()).toMatchObject({ pokerFeed: false, pokerFeedChosen: false, pokerHints: true });
+  });
+
+  it('прежняя запись с `pokerFeed: true` без отметки — не выбор: прежние версии дописывали его всем', () => {
+    localStorage.setItem(key, JSON.stringify({ pokerFeed: true, pokerHints: false }));
+    expect(readPreferences()).toMatchObject({ pokerFeed: false, pokerFeedChosen: false, pokerHints: false });
+  });
+
+  it('включённая в «Настройках игры» лента помнится и переживает сохранение других настроек', () => {
+    savePreferences({ ...readPreferences(), pokerFeed: true, pokerFeedChosen: true });
+    savePreferences({ outputVolume: 40 });
+    expect(readPreferences()).toMatchObject({ pokerFeed: true, pokerFeedChosen: true });
+    // Выключенная после выбора — выключена, отметка остаётся.
+    savePreferences({ ...readPreferences(), pokerFeed: false, pokerFeedChosen: true });
+    expect(readPreferences()).toMatchObject({ pokerFeed: false, pokerFeedChosen: true });
+  });
+
+  it('невыбранное умолчание не застывает: сохранение других настроек не включает ленту', () => {
+    localStorage.setItem(key, JSON.stringify({ pokerFeed: true }));
+    savePreferences({ outputVolume: 40 });
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      pokerFeed: false,
+      pokerFeedChosen: false,
+    });
+    expect(readPreferences().pokerFeed).toBe(false);
+  });
+});

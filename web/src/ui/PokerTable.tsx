@@ -1,5 +1,5 @@
 import '../game-polish.css';
-import { occupiedSeatLayout } from '../core/game-layout';
+import { occupiedSeatLayout, pullSeats } from '../core/game-layout';
 import { CardMotion, GameTurn, useTableRatio } from './GamePresentation';
 import {
   useEffect,
@@ -95,6 +95,16 @@ import { failureText } from '../core/failure';
 /** Какой лист лежит поверх сукна. Одновременно — ровно один. */
 type SheetKind = 'settings' | 'help' | 'results' | null;
 
+/**
+ * Телефон — стоя и боком (те же условия, что у блоков `poker.css`): сукно там во всю сцену, и места на
+ * борту уходили краем под полосу стола и под пульт. Боком — только телефон: планшет с клавиатурой тоже
+ * низкий, но широкий.
+ */
+const PHONE_TABLE =
+  '(max-width: 700px) and (max-aspect-ratio: 1 / 1), (max-height: 500px) and (min-width: 561px) and (max-width: 960px), (max-height: 500px) and (min-width: 561px) and (pointer: fine)';
+/** На сколько пикселей верхние и нижние места на телефоне садятся внутрь сукна (`pullSeats`). */
+const SEAT_PULL = 30;
+
 export default function PokerTable({ meeting, table }: { meeting: Meeting; table: Table }) {
   const { t } = useTranslation();
   const tracks = useStore(meeting.media.tracks);
@@ -104,10 +114,19 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
   const you = table.you;
   const mySeat = you ? you.seat : null;
   const tableGeometry = useTableRatio();
-  const spots = occupiedSeatLayout(
-    table.seats.filter((seat) => seat.memberId).map((seat) => seat.index),
-    mySeat,
-    tableGeometry.ratio,
+  const phoneTable = useMediaQuery(PHONE_TABLE);
+  const occupied = table.seats
+    .filter((seat) => seat.memberId)
+    .map((seat) => seat.index)
+    .join(',');
+  const spots = useMemo(
+    () =>
+      pullSeats(
+        occupiedSeatLayout(occupied ? occupied.split(',').map(Number) : [], mySeat, tableGeometry.ratio),
+        phoneTable ? SEAT_PULL : 0,
+        tableGeometry.height,
+      ),
+    [occupied, mySeat, tableGeometry.ratio, tableGeometry.height, phoneTable],
   );
   const dealer = allowed({ ...snapshot, poker: table }, me, 'poker.manage');
   const cheer = celebration(t, table.result);
@@ -251,7 +270,15 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
         )}
       </TableBar>
       <div className="poker-felt-wrap" ref={play}>
-        <div className="poker-felt" ref={tableGeometry.ref}>
+        {/*
+          Пропорция сукна на телефоне живая (стол занимает всё место между полосой и лотком), поэтому
+          «во сколько раз высота меньше ширины» для полёта карт к центру (`--felt-ratio`) — из замера, а не из CSS.
+        */}
+        <div
+          className="poker-felt"
+          ref={tableGeometry.ref}
+          style={{ '--felt-ratio': (1 / tableGeometry.ratio).toFixed(4) } as CSSProperties}
+        >
           <CardMotion meeting={meeting} events={table.visualEvents} spots={spots} />
           {/* Борт, дорожка и сукно — три слоя одного стола, как у настоящего. */}
           <div className="poker-rail" aria-hidden="true" />
@@ -636,9 +663,14 @@ function GameSettings({
 }) {
   const { t } = useTranslation();
   const preferences = useStore(meeting.media.preferences);
-  // Вид стола — своё у каждого, поэтому пишется в настройки устройства, а не в комнату.
+  // Вид стола — своё у каждого, поэтому пишется в настройки устройства, а не в комнату. Лента — с
+  // отметкой выбора: без неё она выключена у всех (`preferences.ts`).
   const toggle = (key: 'pokerHints' | 'pokerFeed') =>
-    savePreferences({ ...readPreferences(), [key]: !preferences[key] });
+    savePreferences({
+      ...readPreferences(),
+      [key]: !preferences[key],
+      ...(key === 'pokerFeed' ? { pokerFeedChosen: true } : {}),
+    });
   return (
     <Sheet
       label={t(($) => $.poker.settings.title)}

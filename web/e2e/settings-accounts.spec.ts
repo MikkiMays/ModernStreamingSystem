@@ -84,10 +84,16 @@ test('«Аккаунты»: подключить Яндекс Музыку то�
   await page.goto('/');
   await openSettings(page);
   await nav(page).getByRole('button', { name: 'Аккаунты', exact: true }).click();
-  // Telegram (шаг 6): вход открыт всем (ступень `on` с 19.12) — кнопка «Войти через Telegram», не «Скоро».
-  await expect(
-    page.locator('[data-service="telegram"]').getByRole('button', { name: 'Войти через Telegram' }),
-  ).toBeVisible();
+  // Telegram (шаг 6): кнопка «Войти через Telegram» — там, где служба открыла вход (`catalog.login`, на продукте
+  // ступень `on` с 19.12). У установки без бота (CI, стенд без токена) входа нет — кнопки быть не должно. Сценарий
+  // спрашивает установку, а не помнит продукт: с 19.12 он ронял CI, где токена бота нет и не будет.
+  const catalog = await page.request.get('/api/v1/telegram/catalog');
+  const login = catalog.ok() ? ((await catalog.json()) as { login?: boolean }).login === true : false;
+  const signIn = page
+    .locator('[data-service="telegram"]')
+    .getByRole('button', { name: 'Войти через Telegram' });
+  if (login) await expect(signIn).toBeVisible();
+  else await expect(signIn).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Подключить: Яндекс Музыка' }).click();
   await expect(page.getByRole('tab', { name: 'По QR-коду' })).toHaveAttribute('aria-selected', 'true');

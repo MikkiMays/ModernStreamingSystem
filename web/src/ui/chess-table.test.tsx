@@ -231,6 +231,33 @@ it('does not replay initial, missed or recovery moves but animates a fresh conse
   expect(container.querySelectorAll('.chess-moving-piece')).toHaveLength(1);
 });
 
+/** Свежий ход прокручивает только список ходов, а не доску со строкой соперника (20.12.2026). */
+it('scrolls only the move list to a fresh move, not the board around it', () => {
+  const scrolled = vi.fn();
+  const had = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  Element.prototype.scrollIntoView = scrolled;
+  try {
+    const session = room();
+    const { container } = render(<ChessTable meeting={session.meeting} />);
+    const list = container.querySelector<HTMLElement>('.chess-notation')!;
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 480 });
+    update(
+      session,
+      state({
+        fen: afterE4,
+        ply: 1,
+        turn: 'black',
+        moves: [{ ply: 1, uci: 'e2e4', san: 'e4', fen: afterE4, at: now }],
+      }),
+    );
+    expect(list.scrollTop).toBe(480);
+    expect(scrolled).not.toHaveBeenCalled();
+  } finally {
+    if (had) Object.defineProperty(Element.prototype, 'scrollIntoView', had);
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
+});
+
 it('respects reduced motion and computes clocks from server time', () => {
   vi.useFakeTimers();
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));

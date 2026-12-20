@@ -19,28 +19,33 @@ GitHub **публичные** — только ради CI (приватным �
 
 Точные версии — только из манифестов (`pom.xml`, `web/package.json`, `services/requirements.lock`, `rust/Cargo.toml`).
 
-## Домены и машины (08.12.2026)
+## Домены и машины (20.12.2026)
 
 | Имя | Что это |
 | --- | --- |
-| **`cord.online`** | продукт — единственный адрес для людей; пульт — `admin.cord.online`. Узлы: `<id>.cord.online`, `rtc-<id>`, `turn-<id>` |
-| `callcord.ru`, `cordcam.ru`, `nikg.tech` | прежние имена — выведены (`callcord.ru`, прежний стенд и пульт, — 08.12.2026); в код, настройки и текущие документы не возвращать |
+| **`cord.online`** | продукт — единственный адрес для людей; RTC и TURN — `rtc-msk`, `turn-msk.cord.online`; пульт — `admin.cord.online`. Имена узлов: `<id>.cord.online`, `rtc-<id>`, `turn-<id>` |
+| `de`, `rtc-de`, `turn-de.cord.online` | имена холодного резерва на Hetzner (`infra/standby/promote.sh`) |
+| `callcord.ru`, `rtc.callcord.ru`, `turn.callcord.ru` | стенд разработки, НТ и ПСИ на Hetzner (среда dev, с 20.12.2026): свои секреты, чистая база, дверь закрыта паролем — e2e открывают её `infra/stand/door.sh open` |
+| `cordcam.ru`, `nikg.tech` | прежние имена — выведены; в код, настройки и текущие документы не возвращать |
 
 DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`); зоны у Cloudflare, все записи — серое облако.
+Апекс в файле ещё не выровнен с переездом: до правки `apply` не запускать.
 
 | Машина | Где | Роль |
 | --- | --- | --- |
-| 94.130.65.206 | Германия, выделенный | **эта машина — продукт**: ядро, база, шлюз, службы, медиаузел `main` (`rtc-de`, `turn-de`), пульт, мониторинг; установка — `/opt/ModernStreamingSystem`. Стенда нет |
-| msk 157.22.241.114 | Москва | российский вход, ретранслятор, медиаузел `msk`, выход кинозала к ivi |
-| s1 (meet) 108.165.32.23 | Франкфурт | прежний продукт; Cord снят 07.12.2026 (архив — `/root/cord-archive/s1-20261207/`); на машине чужие проекты — не трогать |
-| s2 (A) 108.165.32.75 | Франкфурт | только выход к YouTube (`infra/youtube-proxy/`, решение владельца 07.12.2026) — не гасить; прежний стенд на ней остановлен и выведен |
-| B 152.234.227.199 | Хельсинки | недоступна с 07.12.2026; узел `hel` убран из реестра и DNS |
+| **`cord-ru`** (ssh-алиас) | Москва, выделенный: i7-9700K 8 ядер, 16 ГБ, NVMe без RAID, 1 Гбит/с | **продукт** с 20.12.2026: ядро, база, шлюз, службы, бот, единственный медиаузел `main` («Москва»), экспортёры; установка — `/opt/ModernStreamingSystem`. Пульта и мониторинга на ней нет |
+| Hetzner | Германия, выделенный | **стенд `callcord.ru`** (среда dev), пульт, мониторинг (ядро продукта — через SSH-туннель на `127.0.0.12`, стенд — задания `dev-*` с `env="dev"`), выход к Telegram и SoundCloud (`infra/exit-proxy/`), холодный резерв (`/opt/cord-standby/ru`, копия каждые 15 мин), сборка образов и `ship.sh`, рабочее место агентов. `/opt/ModernStreamingSystem` здесь — установка стенда и пульта (`CORD_ENV=dev`, тома `cord-stand-*`): ключей продукта в ней нет, `docker compose up -d` поднимает стенд |
+| s1 (meet) | Франкфурт | выход к YouTube (`infra/youtube-proxy/`) с 20.12.2026; Cord снят 07.12.2026 (архив — `/root/cord-archive/s1-20261207/`); на машине чужие проекты — не трогать |
+| s2 (A) | Франкфурт | недоступна с 15.12.2026; выход к YouTube перенесён на s1 |
+| прежний `msk` | Москва | недоступен с 14.12.2026, выведен; имена `msk`, `rtc-msk`, `turn-msk` отданы `cord-ru` |
+| B | Хельсинки | недоступна с 07.12.2026; узел `hel` убран из реестра и DNS |
 
-Прежние машины meet и A замирали целиком на секунды и минуты (`soft lockup` — провайдер, не код); эта — выделенный
-сервер, но любую «странность» всё равно сначала сверять с `journalctl -k | grep 'soft lockup'`.
+Устройство после переезда — `docs/architecture/core-ru-2026-12.md`. Прежние машины meet и A замирали целиком на
+секунды и минуты (`soft lockup` — провайдер, не код); нынешние — выделенные серверы, но любую «странность» всё равно
+сначала сверять с `journalctl -k | grep 'soft lockup'`.
 
-Выкатка: продукт — `backlog/bin/deploy.sh <службы>` из `/opt/ModernStreamingSystem`; медиаузлы — `backlog/bin/node.sh`;
-только без идущих встреч (`backlog/bin/active-meetings.sh`). Порядок — `docs/RELEASE.md`.
+Выкатка: стенд — `backlog/bin/deploy.sh <службы>` на Hetzner; продукт — `backlog/bin/ship.sh <службы>` на Hetzner
+(сборка здесь, готовые образы на `cord-ru`, подъём там без встреч). Порядок — `docs/RELEASE.md` §5.0 и §5.
 
 ## Куда смотреть в этой волне
 
@@ -94,16 +99,22 @@ DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`);
 в конце каждой порции изменений кода — `main` обеих реп локально и на GitHub, выкатка на прод,
 релиз Windows, если менялся его код, и проверка здоровья. Порядок по шагам — `docs/RELEASE.md`.
 
-- `cd "$CORD_ROOT/ModernStreamingSystem" && backlog/bin/deploy.sh <службы>`. Веб собирается **внутрь
-  `gateway`**; проверки и правила — `core`; кинозал и музыка — `services`, бот Telegram — `telegram`. Сборка `services` долгая — в фоне.
-- Перед сборкой — **нет ли идущих встреч**: сборка на той же машине душит SFU (на старом
-  сервере были задержки 32–48 с). `deploy.sh` спрашивает `backlog/bin/active-meetings.sh` сам и держит
-  `backlog/.deploy.lock` — одна выкатка за раз.
+- Сначала стенд: `backlog/bin/deploy.sh <службы>` в `/opt/ModernStreamingSystem` Hetzner, затем `infra/stand/door.sh
+  open`, e2e против `https://callcord.ru`, `door.sh close` (`docs/RELEASE.md` §5.0).
+- Продукт — на `cord-ru`, сборка — на Hetzner (сборка рядом с живым SFU душит звонки): `backlog/bin/ship.sh <службы>`
+  (`--dry-run` — холостой прогон, `--drain` — дождаться конца встреч): встречи продукта, сборка здесь с меткой
+  `cord.build`, код ядра пакетом git, метки отката, образы по одному ssh на образ, сверка, `deploy.sh --prebuilt` на
+  ядре. Руками `deploy.sh` на `cord-ru` не запускать. Подробно — `docs/RELEASE.md` §5.
+- Веб собирается **внутрь `gateway`**; проверки и правила — `core`; кинозал и музыка — `services`, бот Telegram —
+  `telegram`.
+- Встречи: `backlog/bin/active-meetings.sh --env prod` на Hetzner спрашивает продукт по ssh (`.local/product-ssh`; без
+  флага — тоже продукт), `--env dev` — стенд; не ответил или среда не та — выход 2, «не знаю».
 - Windows: пуш в `main` репы Windows с новым номером в `desktop/package.json` — CI выпускает `desktop-vX.Y.Z`;
-  затем зеркало `/download` и канал обновлений: `backlog/bin/publish-windows.sh --desktop X.Y.Z` на A и перенос на meet
-  (`docs/RELEASE.md` → «Зеркало»).
-- После выкатки: `docker compose ps` против HEAD, коммит в `<meta name="cord-build">` страницы (в интерфейсе его нет), e2e против прода.
-- CI и релизы — `gh` (на A он авторизован владельцем); токен в файлы и команды не вписывать.
+  затем зеркало: `backlog/bin/publish-windows.sh --desktop X.Y.Z` на Hetzner и `rsync` каталога
+  `.local/windows-releases/` на `cord-ru` (`docs/RELEASE.md` → «Зеркало»).
+- После выкатки: `docker compose ps` на `cord-ru`, коммит в `<meta name="cord-build">` страницы (в интерфейсе его нет),
+  `smoke.mjs`, e2e тронутого против прода (полный набор — на стенде).
+- CI и релизы — `gh` на Hetzner; токен в файлы и команды не вписывать.
 
 ## Жёсткие границы
 

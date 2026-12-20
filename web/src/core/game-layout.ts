@@ -54,3 +54,20 @@ export function occupiedSeatLayout(
     };
   });
 }
+
+/**
+ * Верхние и нижние места — на `pull` пикселей внутрь сукна высотой `height` (телефон, 20.12.2026: сукно
+ * там во всю сцену, и места на борту уходили краем под полосу стола и под пульт). Сдвиг — в самих местах, а
+ * не в CSS: по ним же летят карты, фишки и праздник, и прилетать они должны туда, где место нарисовано.
+ */
+export function pullSeats(spots: GameSeatSpot[], pull: number, height: number): GameSeatSpot[] {
+  if (!pull || height <= 0) return spots;
+  const shift = (pull / height) * 100;
+  return spots.map((spot) =>
+    spot.side === 'top'
+      ? { ...spot, y: spot.y + shift }
+      : spot.side === 'bottom'
+        ? { ...spot, y: spot.y - shift }
+        : spot,
+  );
+}

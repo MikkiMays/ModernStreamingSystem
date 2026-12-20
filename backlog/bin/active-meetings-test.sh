@@ -149,6 +149,58 @@ check "product-ssh: мусор в файле — не знаю, ssh не зва�
 check "product-ssh пуст — прежний локальный вопрос" 0 "Живых встреч нет." "$product" FAKE_SSH_RC=255 FAKE_PS="$STACK"
 [[ ! -s $work/ssh.log ]] || { results[-1]="  FAIL  product-ssh пуст — ssh зван"; fails=$((fails + 1)); }
 
+# ── Среды (стенд callcord.ru на машине пульта, 20.12.2026): --env prod|dev или CORD_TARGET ─────────────────────────────
+# Среда установки — `CORD_ENV` в её `.env` (нет — prod). `.local/product-ssh` значит «продукт — там»: `--env prod` всегда
+# идёт туда, `--env dev` — к своей базе, только если установка — стенд. Без выбора — продукт, как прежде.
+no_ssh() { # <имя случая>: ssh не зван
+  [[ ! -s $work/ssh.log ]] || { results[-1]="  FAIL  $1 — ssh зван: $(head -1 "$work/ssh.log")"; fails=$((fails + 1)); }
+}
+layout 0 1
+echo CORD_ENV=dev >"$product/.env"
+echo cord-ru >"$product/.local/product-ssh"
+ARGS=(--env dev)
+check "стенд: --env dev — своя база, не продукт" 0 "Живых встреч нет." "$product" FAKE_PS="$STACK" FAKE_SSH_RC=255
+no_ssh "стенд: --env dev — своя база, не продукт"
+check "стенд: --env dev — встреча стенда видна" 1 "$MEETING" "$product" FAKE_PS="$STACK" FAKE_PSQL="$MEETING"
+ARGS=(--env=dev)
+check "стенд: --env=dev — то же" 0 "Живых встреч нет." "$product" FAKE_PS="$STACK" FAKE_SSH_RC=255
+ARGS=(--env prod)
+check_ssh "стенд: --env prod — продукт по ssh и сам продукт сверяет среду" 0 "" "backlog/bin/active-meetings.sh --env prod" \
+  FAKE_SSH_RC=0
+ARGS=()
+check_ssh "стенд: без выбора — продукт, и сказано, как спросить стенд" 0 "--env dev" "cord-ru" FAKE_SSH_RC=0
+check "стенд: CORD_TARGET=dev без флага — своя база" 0 "Живых встреч нет." "$product" CORD_TARGET=dev FAKE_PS="$STACK" \
+  FAKE_SSH_RC=255
+no_ssh "стенд: CORD_TARGET=dev без флага — своя база"
+ARGS=(--node de --env dev)
+check "стенд: --node вместе с --env — вопрос об узле своей базы" 0 "Живых встреч нет на узле de." "$product" FAKE_PS="$STACK"
+ARGS=(--env qa)
+check "неизвестная среда — не знаю, никого не спросив" 2 "prod или dev" - FAKE_SSH_RC=0
+no_ssh "неизвестная среда — не знаю, никого не спросив"
+ARGS=(--env)
+check "--env без значения — не знаю, а не молчаливый продукт" 2 "prod или dev" - FAKE_SSH_RC=0
+no_ssh "--env без значения — не знаю, а не молчаливый продукт"
+# Машина пульта до стенда: `product-ssh` есть, `CORD_ENV` нет — своей среды «dev» у неё нет.
+: >"$product/.env"
+ARGS=(--env dev)
+check "пульт без стенда: --env dev — стенда здесь нет, не знаю" 2 "стенда" - FAKE_SSH_RC=0
+no_ssh "пульт без стенда: --env dev — стенда здесь нет, не знаю"
+ARGS=(--env prod)
+check_ssh "пульт без стенда: --env prod — продукт, а не остановленная копия" 0 "" "cord-ru" FAKE_SSH_RC=0
+# Машина продукта: ни `product-ssh`, ни `CORD_ENV`.
+rm -f "$product/.local/product-ssh"
+check "продукт: --env prod — своя база" 0 "Живых встреч нет." "$product" FAKE_PS="$STACK"
+ARGS=(--env dev)
+check "продукт: --env dev — стенда здесь нет, не знаю" 2 "стенда" - FAKE_SSH_RC=0
+# Стенд без `product-ssh`: где продукт — неизвестно.
+echo CORD_ENV=dev >"$product/.env"
+ARGS=(--env prod)
+check "стенд без product-ssh: --env prod — не знаю" 2 "product-ssh" - FAKE_SSH_RC=0
+no_ssh "стенд без product-ssh: --env prod — не знаю"
+ARGS=()
+check "стенд без product-ssh: без выбора — своя база" 0 "Живых встреч нет." "$product" FAKE_PS="$STACK"
+ARGS=()
+
 printf '%s\n' "${results[@]}"
 echo "active-meetings: случаев ${#results[@]}, не сошлось $fails"
 ((fails == 0))

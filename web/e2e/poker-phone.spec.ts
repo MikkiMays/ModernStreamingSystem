@@ -32,6 +32,27 @@ test('стол на телефоне: панели не выезжают за э
     // На телефоне панель интеграций занимает экран целиком: пока она открыта, стола не видно.
     await page.getByRole('button', { name: 'Закрыть панель' }).click();
     await expect(page.locator('.poker-felt')).toBeVisible();
+    // Стол всегда большой (20.12.2026): стоя сукно — больше половины экрана, а не треть.
+    const share = async () => {
+      const felt = (await page.locator('.poker-felt').boundingBox())!;
+      const view = page.viewportSize()!;
+      return { share: (felt.width * felt.height) / (view.width * view.height), height: felt.height };
+    };
+    await expect.poll(async () => (await share()).share).toBeGreaterThan(0.5);
+    // Полоса стола — одна строка и не шире экрана: у ведущего в ней ещё и «Раздать».
+    const bar = await page.locator('.poker-bar').evaluate((node) => ({
+      overflow: node.scrollWidth - node.clientWidth,
+      height: node.getBoundingClientRect().height,
+    }));
+    expect(bar.overflow).toBeLessThanOrEqual(0);
+    expect(bar.height).toBeLessThan(56);
+    // Боком шапка встречи уступает место столу, сукно — во всю высоту сцены (было 60–100 px).
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator('.meeting-header')).toBeHidden();
+    await expect.poll(async () => (await share()).height).toBeGreaterThan(250);
+    expect((await share()).share).toBeGreaterThan(0.4);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('.meeting-header')).toBeVisible();
     await page
       .locator('.poker-bar')
       .getByRole('button', { name: /Настройки игры/ })

@@ -128,3 +128,54 @@ test("у задания core в обеих ролях класс дорожки 
     assert.doesNotMatch(job, /honor_labels/, `${file}: honor_labels сломал бы запросы пульта`);
   }
 });
+
+// Стенд `callcord.ru` на машине пульта (20.12.2026): своё ядро, SFU, службы и база — свои задания `dev-<задание>` с
+// меткой `env: dev`. Правила и Grafana продукта держатся на именах `job="core"`… и на рядах без среды: ряды стенда в
+// них попадать не должны, иначе падение стенда будило бы владельца как падение продукта.
+const STAND_JOBS = ["core", "livekit", "gateway", "tusd", "services", "telegram", "insight", "probe", "postgres", "redis"];
+const block = (text, name) => {
+  const at = text.indexOf(`- job_name: ${name}\n`);
+  assert.ok(at >= 0, `нет задания ${name}`);
+  const rest = text.slice(at + 1);
+  const end = rest.search(/\n\s*(#|- job_name:)/);
+  return end < 0 ? rest : rest.slice(0, end);
+};
+
+test("стенд на машине пульта — задания dev-* на петле, метка env: dev, порт и путь как у продукта", async () => {
+  const oneText = await read("scrape.yml");
+  const hubText = await read("scrape.hub.yml");
+  const one = jobs(oneText);
+  const hub = jobs(hubText);
+  for (const name of STAND_JOBS) {
+    const stand = hub.get(`dev-${name}`);
+    assert.ok(stand, `в scrape.hub.yml нет задания dev-${name}`);
+    assert.deepEqual(stand.targets, [`127.0.0.1:${port(one.get(name).targets[0])}`], `dev-${name}: цель`);
+    assert.match(stand.labels[0], /^machine: '%\{HUB_MACHINE\}', kind: local, env: dev$/, `dev-${name}: метки`);
+    const path = block(oneText, name).match(/metrics_path: (\S+)/)?.[1];
+    assert.equal(block(hubText, `dev-${name}`).match(/metrics_path: (\S+)/)?.[1], path, `dev-${name}: путь метрик`);
+  }
+  const extra = [...hub.keys()].filter((n) => n.startsWith("dev-") && !STAND_JOBS.includes(n.slice(4)));
+  assert.deepEqual(extra, []);
+  assert.ok(![...one.keys()].some((n) => n.startsWith("dev-")), "в scrape.yml заданий стенда нет");
+  // Каждая цель с env: dev — только в заданиях dev-*.
+  for (const [name, { labels }] of hub)
+    if (!name.startsWith("dev-")) for (const l of labels) assert.doesNotMatch(l, /env: dev/, `${name}: env: dev`);
+});
+
+test("SFU стенда — паролем метрик своей установки", async () => {
+  assert.match(block(await read("scrape.hub.yml"), "dev-livekit"), /password: '%\{LIVEKIT_METRICS_PASSWORD\}'/);
+});
+
+test("правила продукта стенд не видят: у каждой группы — фильтр env!=\"dev\"", async () => {
+  const rules = await read("rules/cord.yml");
+  const groups = rules.split(/\n(?=  - name: )/).slice(1);
+  assert.ok(groups.length >= 4);
+  for (const g of groups)
+    assert.match(g, /\n    params:\n      extra_filters: \['\{env!="dev"\}'\]\n/, `группа ${g.match(/name: (\S+)/)[1]}`);
+});
+
+test("Grafana продукта не видит стенда: источник по умолчанию с тем же фильтром", async () => {
+  const ds = await read("grafana/provisioning/datasources/victoriametrics.yml");
+  assert.match(ds, /customQueryParameters: 'extra_filters%5B%5D=%7Benv%21%3D%22dev%22%7D'/);
+  assert.equal(decodeURIComponent("extra_filters%5B%5D=%7Benv%21%3D%22dev%22%7D"), 'extra_filters[]={env!="dev"}');
+});

@@ -80,10 +80,33 @@ test("тело запроса: CAA — полями, TXT — в кавычках
   assert.equal(payload({ type: "A", name: "c.example", content: "192.0.2.1", ttl: 60, proxied: false }).proxied, false);
 });
 
-test("файл зон в репозитории разворачивается: одна зона — продукт и пульт на cord.online", async () => {
+test("TTL имён hosts — полем hostsTtl зоны (имена стенда переключают при отказе, как апекс)", () => {
+  const records = expand("stand.example", { apex: ["192.0.2.1"], apexTtl: 60, hosts: { rtc: "192.0.2.1" }, hostsTtl: 60 });
+  assert.deepEqual(records.map((r) => [r.name, r.ttl]), [["stand.example", 60], ["rtc.stand.example", 60]]);
+  assert.equal(expand("stand.example", { hosts: { rtc: "192.0.2.1" } })[0].ttl, 1);
+});
+
+test("зона стенда callcord.ru: апекс, rtc и turn на машине пульта (TTL 60), без www и admin, почта закрыта", async () => {
+  const zone = (await load())["callcord.ru"];
+  assert.ok(zone, "в infra/dns/zones.json нет зоны callcord.ru");
+  assert.deepEqual(
+    zone.filter((r) => r.type === "A").map((r) => [r.name, r.content, r.ttl]),
+    [
+      ["callcord.ru", "94.130.65.206", 60],
+      ["rtc.callcord.ru", "94.130.65.206", 60],
+      ["turn.callcord.ru", "94.130.65.206", 60],
+    ],
+  );
+  const keys = zone.map(key);
+  for (const want of ["MX callcord.ru .", "TXT callcord.ru v=spf1 -all", 'CAA callcord.ru 0 issue "letsencrypt.org"',
+    'CAA callcord.ru 0 issue "sectigo.com"', 'CAA callcord.ru 0 issuewild ";"'])
+    assert.ok(keys.includes(want), want);
+});
+
+test("файл зон в репозитории разворачивается: продукт и пульт на cord.online, стенд на callcord.ru", async () => {
   const zones = await load();
-  // Прежний стенд выведен 08.12.2026: его зоны в файле нет, и скрипт её не трогает (сверяет только зоны файла).
-  assert.deepEqual(Object.keys(zones), ["cord.online"]);
+  // Прежний стенд выведен 08.12.2026; с 20.12.2026 стенд разработки — callcord.ru на машине пульта.
+  assert.deepEqual(Object.keys(zones), ["cord.online", "callcord.ru"]);
   const names = (zone) => zones[zone].filter((record) => record.type === "A").map((record) => record.name);
   assert.ok(names("cord.online").includes("rtc-msk.cord.online"));
   // С 06.12.2026 пульт живёт на машине ядра продукта.

@@ -1736,6 +1736,222 @@ button.gartic-album-option:hover:not(:disabled) {
     font-size: 0;
   }
 }
+/*
+  Телефон (20.12.2026): угадывающий пишет ответ, не уезжая от холста. Догадки — сразу под холстом (стоя) или
+  первыми в колонке (боком), поле ответа — над лентой догадок; список игроков — после. Раньше поле стояло
+  под игроками и лентой, ниже сгиба: чтобы ответить, рисунок приходилось прокручивать из виду.
+*/
+@media (max-width: 700px),
+  (max-height: 500px) and (min-width: 561px) and (max-width: 960px),
+  (max-height: 500px) and (min-width: 561px) and (pointer: fine) {
+  .gartic-sidebar > .gartic-guesses {
+    order: -1;
+    flex: none;
+    min-height: 0;
+  }
+  .gartic-guesses > h3 {
+    order: -2;
+  }
+  .gartic-guesses > form {
+    order: -1;
+    margin-bottom: var(--space-2);
+  }
+  .gartic-guesses ol {
+    max-height: 112px;
+    margin: 0;
+  }
+}
+/*
+  Телефон боком (20.12.2026): шапка Gartic, строка хода и лента лиц внизу забирали 390 px высоты почти
+  целиком, и от холста оставалась верхняя полоса — рисунок был под сгибом. Здесь шапка — одна строка
+  значков (имена кнопок — у диктора), строка хода тоньше, лента лиц уходит (те же люди с камерами — в
+  списке «Игроки» справа), а холст встаёт по высоте оставшегося места, как на ПК (`.gartic-drawing` —
+  контейнер по размеру; бумага держит 8:5, чтобы касание и чернила совпадали).
+*/
+@media (max-height: 500px) and (min-width: 561px) and (max-width: 960px),
+  (max-height: 500px) and (min-width: 561px) and (pointer: fine) {
+  /* Сетка Gartic: шапка | строка хода над игроками; холст — во всю высоту слева; игроки и «Стать
+     зрителем» — колонкой справа. Обёртка игры здесь не коробка (`display: contents`). */
+  .gartic {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 240px;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: var(--space-2) var(--space-3);
+    padding: 6px 8px;
+  }
+  .gartic-header {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    gap: var(--space-2);
+  }
+  .gartic > .game-turn {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+  }
+  .gartic > :is(.gartic-connection, .gartic-error) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .gartic > :is(.gartic-lobby, .gartic-reveal, .gartic-finish) {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  .gartic-play {
+    display: contents;
+  }
+  .gartic-workspace {
+    grid-column: 1;
+    grid-row: 3 / -1;
+  }
+  .gartic-sidebar {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .gartic-footer {
+    grid-column: 2;
+    grid-row: 4;
+  }
+  .gartic-heading h2 {
+    font-size: var(--text-md);
+  }
+  .gartic-heading span {
+    display: none;
+  }
+  .gartic-round {
+    padding: 2px 8px;
+    font-size: var(--text-xs);
+  }
+  .gartic-header .music-offer[data-placement='bar'] .music-offer__label,
+  .gartic-header .stage-exit--bar .stage-exit__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .gartic-header .music-offer[data-placement='bar'] .music-offer__chip {
+    padding: 0 var(--space-2);
+  }
+  .gartic-header .music-mini[data-placement='bar'] :is(.music-mini__text, .music-mini__step) {
+    display: none;
+  }
+  .gartic-header .stage-exit.stage-exit--bar {
+    width: var(--touch-target);
+    padding: 0;
+    justify-content: center;
+  }
+  /* «Правила» — значком, но под палец: 44 px, как кнопки рядом. */
+  .gartic-rules summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    padding: 0;
+    font-size: 0;
+  }
+  .gartic .game-turn {
+    min-height: 32px;
+    padding: 2px 12px;
+  }
+  .gartic-workspace {
+    min-height: 0;
+    gap: var(--space-1);
+  }
+  .gartic-word {
+    min-height: 28px;
+    padding: 2px;
+  }
+  .gartic-word strong {
+    font-size: var(--text-lg);
+  }
+  .gartic-word small {
+    flex-basis: auto;
+  }
+  /*
+    Художник: палитра — колонкой слева от холста, карандаш, ластик, кисть, отмена и очистка — справа. Строкой
+    над холстом они забирали половину высоты; все цели здесь — под палец (44 px), палитра — 3 × 4.
+  */
+  .gartic-drawing {
+    container-type: size;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-1) var(--space-2);
+    flex: 1;
+    min-height: 120px;
+  }
+  .gartic-tools {
+    display: contents;
+  }
+  .gartic-drawing > .gartic-paper {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    justify-self: center;
+    width: min(100%, max(160px, calc(160cqh - 8px)));
+  }
+  .gartic-drawing > :not(.gartic-tools, .gartic-paper) {
+    grid-column: 2;
+  }
+  .gartic-palette {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3, var(--touch-target));
+    gap: var(--space-1);
+    padding: 0;
+    /* На совсем низком окне (шапка встречи на месте) палитра прокручивается, а не срезается. */
+    max-height: 100cqh;
+    overflow-y: auto;
+  }
+  .gartic-palette button {
+    width: var(--touch-target);
+    height: var(--touch-target);
+  }
+  .gartic-palette button[aria-pressed='true'] {
+    margin: 0;
+  }
+  .gartic-tool-group {
+    grid-column: 3;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    width: calc(2 * var(--touch-target) + var(--space-1));
+  }
+  .gartic-tool {
+    min-width: var(--touch-target);
+    height: var(--touch-target);
+  }
+  .gartic-brush select {
+    width: calc(2 * var(--touch-target) + var(--space-1));
+    min-height: var(--touch-target);
+  }
+  .gartic-sidebar {
+    min-height: 0;
+    overflow-y: auto;
+    gap: var(--space-3);
+  }
+  .gartic-footer {
+    margin-top: 0;
+    min-width: 0;
+  }
+  /* Лица внизу уходят только в раунде (они же — в списке игроков справа); в лобби и в итогах подвал — во
+     всю ширину, с лицами. */
+  .gartic:has(> .gartic-play) .gartic-footer .game-people {
+    display: none;
+  }
+  .gartic:not(:has(> .gartic-play)) > .gartic-footer {
+    grid-column: 1 / -1;
+  }
+  /* Вне раунда строки — своей высоты, и прокручивается весь Gartic: лобби выше экрана, и в строке «остатка»
+     оно ложилось бы на подвал с лицами. */
+  .gartic:not(:has(> .gartic-play)) {
+    grid-template-rows: auto auto auto auto;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .gartic-reveal-entry {
     animation: none;

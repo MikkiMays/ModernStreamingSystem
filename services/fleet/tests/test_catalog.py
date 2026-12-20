@@ -34,6 +34,15 @@ class CatalogTest(unittest.TestCase):
                 self.assertTrue(all(isinstance(part, str) for part in step), kind)
                 self.assertNotIn("sh", step[:1], kind)
 
+    def test_active_meetings_names_the_environment_of_the_machine(self):
+        # Стенд и пульт на одной машине (20.12.2026): без среды скрипт там отвечал бы о продукте, а не о стенде.
+        stand = Machine(id="de", role="dev+admin", host="127.0.0.1", install_dir="/opt/ModernStreamingSystem")
+        self.assertEqual(catalog.plan("active-meetings", stand, {}), [["backlog/bin/active-meetings.sh", "--env", "dev"]])
+        self.assertEqual(
+            catalog.plan("active-meetings", MEET, {"node": "msk"}),
+            [["backlog/bin/active-meetings.sh", "--node", "msk", "--env", "prod"]],
+        )
+
     def test_deploy_plan(self):
         steps = catalog.plan("deploy", MEET, {"services": ["core", "gateway"], "drain": True, "ref": "release/1.2"})
         self.assertEqual(
