@@ -51,6 +51,7 @@ const capabilities = {
     ceiling: { resolution: 1080, fps: 60 },
     settleMs: 4000,
     cameraYieldsToScreen: false,
+    cameraLayers: ['chromium'],
   },
   recoverySeconds: 20,
   region: 'local',

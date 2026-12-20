@@ -2193,6 +2193,7 @@ export interface components {
             startedAt?: number;
         };
         QualityRules: {
+            cameraLayers: string[];
             cameraYieldsToScreen: boolean;
             ceiling: components["schemas"]["Level"];
             default: components["schemas"]["Level"];

@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Name;
 import org.springframework.validation.annotation.Validated;
@@ -208,7 +209,33 @@ public record StreamProperties(
         /**
          * Устарело (R08): камера показу больше не уступает, клиент поле игнорирует — всегда false.
          */
-        boolean cameraYieldsToScreen) {
+        boolean cameraYieldsToScreen,
+        // Чья камера публикуется слоями (simulcast, у VP9/AV1 — по rid из L1T3), медиа-волна 2:
+        // классы клиентов из CAMERA_LAYER_CLASSES. Клиент Windows — слоями всегда (Р-36), его здесь
+        // нет. Пусто — слоями только он, как до волны.
+        List<String> cameraLayers) {
+      /** Классы клиентов, которые знает веб ({@code media/capabilities.ts → LAYER_CLASSES}). */
+      public static final List<String> CAMERA_LAYER_CLASSES =
+          List.of("chromium", "safari", "firefox", "mobile", "telegram");
+
+      /** Флаг, как его отдают клиентам: без пробелов и регистра, без значения — пусто. */
+      public List<String> cameraLayersOrNone() {
+        if (cameraLayers == null) return List.of();
+        return cameraLayers.stream()
+            .map(value -> value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT))
+            .filter(value -> !value.isEmpty())
+            .distinct()
+            .toList();
+      }
+
+      /** Опечатка во флаге — отказ при старте, а не молча «слоёв нет» у тех, кому их включали. */
+      @AssertTrue(
+          message =
+              "stream.media.quality.camera-layers: only chromium, safari, firefox, mobile, telegram")
+      public boolean isCameraLayersKnown() {
+        return CAMERA_LAYER_CLASSES.containsAll(cameraLayersOrNone());
+      }
+
       @AssertTrue(
           message =
               "stream.media.quality: default must not exceed ceiling in resolution or frame rate")

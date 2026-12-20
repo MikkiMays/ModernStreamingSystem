@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.mikki.stream.config.Level;
 import dev.mikki.stream.config.StreamProperties;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -57,9 +58,33 @@ class LevelTest {
     assertThat(quality("720p30", "1080p60", Duration.ofMinutes(2)).isSettleSane()).isFalse();
   }
 
+  /**
+   * Слои камеры по классам клиентов (медиа-волна 2): опечатка в {@code CAMERA_LAYERS} — отказ при
+   * старте, а не молча «слоёв нет» у тех, кому их включали.
+   */
+  @Test
+  void cameraLayersNameOnlyKnownClients() {
+    assertThat(layers(List.of()).isCameraLayersKnown()).isTrue();
+    assertThat(layers(null).isCameraLayersKnown()).isTrue();
+    assertThat(
+            layers(List.of("chromium", "safari", "firefox", "mobile", "telegram"))
+                .isCameraLayersKnown())
+        .isTrue();
+    assertThat(layers(List.of("chromium", "nokia")).isCameraLayersKnown()).isFalse();
+    assertThat(layers(List.of("electron")).isCameraLayersKnown()).isFalse();
+    assertThat(layers(null).cameraLayersOrNone()).isEmpty();
+    assertThat(layers(List.of(" Chromium ", "safari")).cameraLayersOrNone())
+        .containsExactly("chromium", "safari");
+  }
+
+  private static StreamProperties.Media.Quality layers(List<String> classes) {
+    return new StreamProperties.Media.Quality(
+        Level.parse("720p30"), Level.parse("1080p30"), Duration.ofSeconds(4), false, classes);
+  }
+
   private static StreamProperties.Media.Quality quality(
       String initial, String ceiling, Duration settle) {
     return new StreamProperties.Media.Quality(
-        Level.parse(initial), Level.parse(ceiling), settle, false);
+        Level.parse(initial), Level.parse(ceiling), settle, false, List.of("chromium"));
   }
 }

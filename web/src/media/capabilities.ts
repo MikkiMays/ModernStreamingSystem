@@ -20,6 +20,15 @@ export interface Level {
   resolution: Resolution;
   fps: FrameRate;
 }
+/**
+ * Классы клиентов для флага слоёв камеры (медиа-волна 2): браузер на Chromium (Chrome, Edge, Opera, Яндекс) и
+ * Safari на ПК, Firefox, телефон или планшет (и приложение для Android), Mini App Telegram. Клиент Windows
+ * публикует камеру слоями всегда (Р-36) — его во флаге нет. Тот же список — в ядре
+ * (`StreamProperties.Media.Quality.CAMERA_LAYER_CLASSES`).
+ */
+export type LayerClass = 'chromium' | 'safari' | 'firefox' | 'mobile' | 'telegram';
+export const LAYER_CLASSES: readonly LayerClass[] = ['chromium', 'safari', 'firefox', 'mobile', 'telegram'];
+
 export interface QualityRules {
   /** С чего начинает каждый, пока не выбрал иначе. */
   default: Level;
@@ -27,6 +36,11 @@ export interface QualityRules {
   ceiling: Level;
   /** Окно разгона полосы после публикации, миллисекунды. */
   settleMs: number;
+  /**
+   * Чья камера публикуется слоями (флаг сервера `stream.media.quality.camera-layers`). Ядро без флага — пусто:
+   * слоями, как до волны, только клиент Windows.
+   */
+  cameraLayers: LayerClass[];
 }
 
 /** Шкала показа и правил сервера. Камера — своя (`CAMERA_RESOLUTIONS`). */
@@ -67,6 +81,7 @@ export const builtinRules: QualityRules = {
   default: { resolution: 1080, fps: 30 },
   ceiling: { resolution: 1080, fps: 30 },
   settleMs: 4000,
+  cameraLayers: [],
 };
 
 /**
@@ -128,6 +143,9 @@ export function readRules(raw: unknown): QualityRules | null {
       typeof value.settleMs === 'number' && Number.isFinite(value.settleMs)
         ? Math.max(0, Math.min(60000, value.settleMs))
         : builtinRules.settleMs,
+    cameraLayers: Array.isArray(value.cameraLayers)
+      ? LAYER_CLASSES.filter((layer) => (value.cameraLayers as unknown[]).includes(layer))
+      : [],
   };
 }
 

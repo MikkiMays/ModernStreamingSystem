@@ -78,7 +78,12 @@ public class ApiController {
       /**
        * Устарело (R08): камера показу больше не уступает, клиент поле игнорирует — всегда false.
        */
-      boolean cameraYieldsToScreen) {}
+      boolean cameraYieldsToScreen,
+      /**
+       * Чья камера публикуется слоями (медиа-волна 2): {@code chromium}, {@code safari}, {@code
+       * firefox}, {@code mobile}, {@code telegram}. Клиент Windows — всегда (Р-36).
+       */
+      List<String> cameraLayers) {}
 
   public record Screen(@NotNull UUID commandId, boolean enabled) {}
 
@@ -166,7 +171,8 @@ public class ApiController {
             quality.initial(),
             quality.ceiling(),
             quality.settle().toMillis(),
-            quality.cameraYieldsToScreen()),
+            quality.cameraYieldsToScreen(),
+            quality.cameraLayersOrNone()),
         config.favorites().maxSaved(),
         maintenance.on(),
         maintenance.notice(),

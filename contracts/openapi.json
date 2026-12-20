@@ -4031,6 +4031,12 @@
       },
       "QualityRules": {
         "properties": {
+          "cameraLayers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "cameraYieldsToScreen": {
             "type": "boolean"
           },
@@ -4046,6 +4052,7 @@
           }
         },
         "required": [
+          "cameraLayers",
           "cameraYieldsToScreen",
           "ceiling",
           "default",

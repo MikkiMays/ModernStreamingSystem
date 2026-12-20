@@ -113,6 +113,11 @@ stream:
       settle: ${QUALITY_SETTLE:4 seconds}
       # Ужимать ли камеру до маленького слоя на время демонстрации экрана. По умолчанию — нет.
       camera-yields-to-screen: ${CAMERA_YIELDS_TO_SCREEN:false}
+      # Чья камера публикуется слоями (simulcast; у VP9/AV1 — по rid из L1T3), медиа-волна 2: через
+      # запятую из chromium (Chrome, Edge, Opera, Яндекс на ПК), safari (macOS), firefox, mobile
+      # (телефоны и планшеты, приложение Android), telegram (Mini App). Клиент Windows — слоями всегда
+      # (Р-36). Пусто — слоями только он. Начало — Chromium на ПК (шаг 2а docs/architecture/migration-2026-12.md).
+      camera-layers: ${CAMERA_LAYERS:chromium}
   favorites:
     # Сколько встреч профиль устройства хранит в избранном — во всех группах вместе (T06, П3).
     # Одиннадцатая не добавляется: ядро отвечает `409 FAVORITES_FULL` с этим числом.

@@ -245,6 +245,18 @@ class MaintenanceControllerTest {
     assertThat(status).isEqualTo(429);
   }
 
+  /**
+   * Слои камеры — по флагу сервера (медиа-волна 2): по умолчанию только браузеры на Chromium ПК
+   * («сначала Chrome и Edge», шаг 2а плана переезда).
+   */
+  @Test
+  void capabilitiesNameTheClientsWhoseCameraPublishesLayers() throws Exception {
+    mvc.perform(get("/api/v1/capabilities"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.quality.cameraLayers.length()").value(1))
+        .andExpect(jsonPath("$.quality.cameraLayers[0]").value("chromium"));
+  }
+
   /** Окно идёт: наружу — отказ с кодом и сроком; возможности говорят о нём без пароля. */
   @Test
   void clientsSeeTheWindowThroughTheOpenEndpointsOnly() throws Exception {

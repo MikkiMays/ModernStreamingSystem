@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  LAYER_CLASSES,
   builtinRules,
   nearestLevel,
   qualityLevels,
@@ -51,6 +52,29 @@ describe('правила качества с сервера', () => {
     expect(readRules({ ...base, settleMs: -5 })?.settleMs).toBe(0);
     expect(readRules({ ...base, settleMs: 999999 })?.settleMs).toBe(60000);
     expect(readRules({ ...base })?.settleMs).toBe(4000);
+  });
+});
+
+describe('слои камеры по флагу сервера (медиа-волна 2)', () => {
+  const base = { default: { resolution: 720, fps: 30 }, ceiling: { resolution: 1080, fps: 30 } };
+
+  it('берёт из правил только знакомые классы клиентов', () => {
+    expect(readRules({ ...base, cameraLayers: ['chromium', 'nokia', 'mobile', 7] })?.cameraLayers).toEqual([
+      'chromium',
+      'mobile',
+    ]);
+    expect(LAYER_CLASSES).toEqual(['chromium', 'safari', 'firefox', 'mobile', 'telegram']);
+  });
+
+  it('ядро без флага (старее волны) — слоёв в браузерах нет, как до волны', () => {
+    expect(readRules(base)?.cameraLayers).toEqual([]);
+    expect(readRules({ ...base, cameraLayers: 'chromium' })?.cameraLayers).toEqual([]);
+    expect(builtinRules.cameraLayers).toEqual([]);
+  });
+
+  it('запоминает флаг вместе с правилами', () => {
+    rememberQuality({ quality: { ...base, settleMs: 4000, cameraLayers: ['chromium', 'safari'] } });
+    expect(qualityRules().cameraLayers).toEqual(['chromium', 'safari']);
   });
 });
 
