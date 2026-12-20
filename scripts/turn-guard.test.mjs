@@ -58,10 +58,28 @@ test('узел в локальной сети разрешён один — ин
   assert.equal(permits(rules, '8.8.8.8'), false);
 });
 
-test('«закрытые» адреса — как у Go в LiveKit', () => {
+test('«закрытые» адреса — как у Go в LiveKit 1.13.11 (`isRestrictedPeerIP`, `turnrelay.go`)', () => {
   for (const peer of ['127.0.0.1', '10.1.2.3', '172.31.255.255', '192.168.0.1', '169.254.1.1', '224.0.0.1', '0.0.0.0'])
     assert.equal(restricted(peer), true, peer);
-  for (const peer of ['8.8.8.8', '172.32.0.1', '100.64.0.1', '192.0.2.1']) assert.equal(restricted(peer), false, peer);
+  // С 1.13.10 (#4992): «эта» сеть, CGNAT, сети для замеров и зарезервированные — тоже закрыты.
+  for (const peer of ['0.1.2.3', '100.64.0.1', '100.127.255.254', '198.18.0.1', '198.19.255.255', '240.0.0.1', '255.255.255.255'])
+    assert.equal(restricted(peer), true, peer);
+  for (const peer of ['8.8.8.8', '172.32.0.1', '100.128.0.1', '198.20.0.1', '192.0.2.1', '203.0.113.2'])
+    assert.equal(restricted(peer), false, peer);
+});
+
+test('узел за CGNAT (100.64.0.0/10, например Tailscale) разрешён один — 1.13.11 считает такой адрес закрытым', () => {
+  const rules = peerRules('100.64.5.6');
+  assert.deepEqual(rules.allow_restricted_peer_cidrs, ['100.64.5.6/32']);
+  assert.equal(permits(rules, '100.64.5.6'), true);
+  assert.equal(permits(rules, '100.64.5.7'), false);
+});
+
+test('NAT64 (64:ff9b::/96) — закрыт: через него LiveKit видит закрытые IPv4', () => {
+  const rules = peerRules('2001:db8:85a3::8a2e:370:7334');
+  assert.equal(permits(rules, '64:ff9b::a00:1'), false);
+  assert.equal(permits({ deny_peer_cidrs: [] }, '64:ff9b::808:808'), false);
+  assert.equal(permits({ deny_peer_cidrs: [] }, '2606:4700::1111'), true);
 });
 
 test('узел на IPv6: весь IPv4 закрыт, IPv6 — всё, кроме узла', () => {

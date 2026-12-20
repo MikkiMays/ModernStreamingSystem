@@ -203,6 +203,10 @@ const dashboards = [
       ['sum(rate(livekit_nack_total[5m]))', 'NACK'],
       ['sum(rate(livekit_pli_total[5m]))', 'PLI'],
     ]),
+    // С LiveKit 1.13.11 (#5060): `incoming` — ключевые кадры от издателей, `outgoing` — пересланные зрителям (на
+    // каждого). Рост `outgoing` при ровном `incoming` — PLI зрителей, которые SFU гасит сам; рост обоих — издатели
+    // по просьбам зрителей кодируют ключевые кадры (замирания, потери, смена слоя).
+    series('Ключевые кадры, в секунду', [['sum by (direction) (rate(livekit_keyframe_total[5m]))', '{{direction}}']]),
     series('Переподключения клиентов (ядро)', [['sum(increase(cord_joins_total{door="rejoin"}[1h]))', 'возвраты за час']]),
   ]),
   dashboard('cord-media', 'Cord — медиа', 'Куратор через SFU, что слышат люди (сводки приёма), сторож музыки, площадки, кодеки отдачи (R152). W1b, docs/observability.md §4–5, docs/codecs.md.', [

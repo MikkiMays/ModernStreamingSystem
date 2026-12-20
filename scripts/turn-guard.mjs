@@ -4,7 +4,7 @@
  * ЗАЧЕМ. Встроенный TURN LiveKit нужен ровно для одного: довести медиа участника, которому сеть не даёт
  * UDP напрямую, до SFU этой же машины. Учётку TURN получает каждый вошедший во встречу, и без правил она
  * пересылает UDP куда угодно в интернет с адреса сервера — бесплатный анонимайзер. LiveKit 1.13 сам не
- * пускает к «закрытым» адресам (loopback, link-local, multicast, частные сети, `0.0.0.0` —
+ * пускает к «закрытым» адресам (loopback, link-local, multicast, частные сети, CGNAT, `0.0.0.0/8` —
  * `pkg/service/turn.go`, `permissionHandler`), но публичные адреса открыты все.
  *
  * ЧТО ДЕЛАЕМ. `turn.deny_peer_cidrs` — дополнение адреса узла (`node_ip`) до всего IPv4: 32 сети, которые
@@ -37,9 +37,21 @@ function contains([start, length], n) {
   return n >= start && n < start + size;
 }
 
-// Что LiveKit 1.13.6 считает «закрытым» для IPv4 (Go: IsLoopback, IsLinkLocalUnicast, IsLinkLocalMulticast,
-// IsMulticast, IsPrivate, IsUnspecified).
-const RESTRICTED_V4 = ['127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/4', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
+// Что LiveKit 1.13.11 считает «закрытым» для IPv4 (`isRestrictedPeerIP`, `pkg/service/turnrelay.go`): предикаты Go
+// IsLoopback, IsLinkLocalUnicast, IsLinkLocalMulticast, IsMulticast, IsPrivate, IsUnspecified и с 1.13.10 (#4992) —
+// «эта» сеть `0.0.0.0/8`, CGNAT `100.64.0.0/10`, сети замеров `198.18.0.0/15`, зарезервированные `240.0.0.0/4`.
+const RESTRICTED_V4 = [
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '224.0.0.0/4',
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '0.0.0.0/8',
+  '100.64.0.0/10',
+  '198.18.0.0/15',
+  '240.0.0.0/4',
+];
 
 export function restricted(text) {
   const n = ipv4(text);
@@ -102,9 +114,10 @@ export function peerRules(nodeIp) {
 }
 
 /**
- * Пустит ли LiveKit 1.13.6 relay к адресу `peer` при таких полях `turn` (порядок — как в `turn.go`:
+ * Пустит ли LiveKit 1.13.11 relay к адресу `peer` при таких полях `turn` (порядок — как в `turn.go`:
  * «закрытый» — только из `allow_restricted_peer_cidrs`, затем любой из `deny_peer_cidrs` — отказ).
- * «Закрытость» IPv6 проверяется грубо: loopback, link-local, multicast, ULA и `::`.
+ * «Закрытость» IPv6 проверяется грубо: loopback, link-local, multicast, ULA, `::` и NAT64 `64:ff9b::/96`,
+ * `64:ff9b:1::/48`.
  */
 export function permits(turn, peer) {
   const n = ipv4(peer);
@@ -119,7 +132,8 @@ export function permits(turn, peer) {
         const shift = BigInt(128 - Number(length));
         return v6 >> shift === start >> shift;
       });
-    const closed = v6 <= 1n || v6 >> 118n === 0x3fan || v6 >> 120n === 0xffn || v6 >> 121n === 0x7en;
+    const nat64 = v6 >> 32n === 0x64ff9b0000000000000000n || v6 >> 80n === 0x64ff9b0001n;
+    const closed = v6 <= 1n || v6 >> 118n === 0x3fan || v6 >> 120n === 0xffn || v6 >> 121n === 0x7en || nat64;
     if (closed && !inside6(turn.allow_restricted_peer_cidrs)) return false;
     return !inside6(turn.deny_peer_cidrs);
   }
