@@ -3,6 +3,7 @@ package devicecode
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,7 +99,7 @@ func TestDecoysDifferFromTheCode(t *testing.T) {
 	for range 200 {
 		link := New()
 		real := Short(key, link)
-		decoys := Decoys(real, 2)
+		decoys := Decoys(key, real, 2)
 		if len(decoys) != 2 || decoys[0] == decoys[1] || decoys[0] == real || decoys[1] == real {
 			t.Fatalf("ложные коды %v при настоящем %s", decoys, real)
 		}
@@ -107,5 +108,22 @@ func TestDecoysDifferFromTheCode(t *testing.T) {
 				t.Fatalf("ложный код %q не по образцу", decoy)
 			}
 		}
+	}
+}
+
+func TestDecoysAreStable(t *testing.T) {
+	// Повторное ревью шага 6.1 (M1): тот же настоящий код — те же ложные, в любом виде записи; другой ключ — другие.
+	key, other := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{8}, 32)
+	genuine := Short(key, New())
+	first := Decoys(key, genuine, 2)
+	canon, _, _ := Parse(genuine)
+	if again := Decoys(key, strings.ToLower(canon), 2); !slices.Equal(first, again) {
+		t.Fatalf("ложные коды разные: %v и %v", first, again)
+	}
+	if slices.Equal(first, Decoys(other, genuine, 2)) {
+		t.Fatal("другой ключ — те же ложные коды")
+	}
+	if Format(canon) != genuine {
+		t.Fatalf("Format(%q) = %q, ждали %q", canon, Format(canon), genuine)
 	}
 }

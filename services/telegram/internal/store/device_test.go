@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
@@ -422,5 +425,44 @@ func TestStartDeviceLoginSweepsExpired(t *testing.T) {
 	startDevice(t, s, 102, now)
 	if rows := deviceRows(t, address); rows != 2 {
 		t.Fatalf("после выдачи строк %d, ждали две живые", rows)
+	}
+}
+
+func TestCloseAllWaitsForThePerson(t *testing.T) {
+	// Повторное ревью (L1): «Выйти везде» берёт строку человека FOR UPDATE первой командой — вход, что держит её (опрос
+	// открывает сессию под FOR NO KEY UPDATE), кончается раньше, и его сессия уходит вместе с прочими, а не переживает
+	// «Выйти везде».
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	now := moment()
+	conn, err := pgx.Connect(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM telegram.people WHERE user_id = $1 FOR NO KEY UPDATE", annaID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.CloseAllWebSessions(ctx, annaID, annaKey, now) }()
+	waitsForLock(t, address)
+	// Вход в полёте дописывает сессию и кончается — «Выйти везде» ждало его и унесёт и её.
+	if _, err := tx.Exec(ctx, `INSERT INTO telegram.web_sessions (token_hash, user_id, created_at, seen_at, expires_at)
+		VALUES ($1, $2, $3, $3, $4)`, tokenOf(120), annaID, now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("CloseAllWebSessions: %v", err)
+	}
+	if n := sessionRows(t, address, annaID); n != 0 {
+		t.Fatalf("сессия входа в полёте пережила «Выйти везде»: %d", n)
 	}
 }

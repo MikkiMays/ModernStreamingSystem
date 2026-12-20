@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,12 +46,12 @@ func TestDeviceStageIsItsOwn(t *testing.T) {
 	code := s.app(store.DeviceDesktop, windowsAgent).start()
 	site := s.browser()
 	site.enter(nina)
-	if r := site.ask("confirm", codeBody(code.code, true)); r.status != http.StatusServiceUnavailable ||
+	if r := site.ask("confirm", pickBody(code.code, code.code)); r.status != http.StatusServiceUnavailable ||
 		r.code() != refuseOff.Code {
 		t.Fatalf("непроверяющий подтверждает на ступени testers: %d %s", r.status, r.raw)
 	}
 	s.tester(ninaID)
-	if r := site.ask("confirm", codeBody(code.code, true)); r.status != http.StatusNoContent {
+	if r := site.ask("confirm", pickBody(code.code, code.code)); r.status != http.StatusNoContent {
 		t.Fatalf("проверяющий на ступени testers: %d %s", r.status, r.raw)
 	}
 	// Вход на сайте выключен — вход по коду тоже: сессия приложения — сессия сайта.
@@ -65,7 +66,7 @@ func TestDeviceStageIsItsOwn(t *testing.T) {
 
 func TestDeviceLinkLookOffersChoices(t *testing.T) {
 	// Пришедшему по ссылке (QR, «Войти через браузер») служба показывает три кода: настоящий (выведен из ссылочного) и
-	// два ложных, каждый раз в своём порядке. Набравшему короткий код руками выбор не нужен.
+	// два ложных.
 	s := newSite(t, config.WebLoginOn)
 	code := s.app(store.DeviceDesktop, windowsAgent).start()
 	if want := devicecode.Short(s.api.deviceShortKey, code.linkCode); code.code != want {
@@ -89,8 +90,9 @@ func TestDeviceLinkLookOffersChoices(t *testing.T) {
 	if !seen[code.code] {
 		t.Fatalf("настоящего кода %s нет среди %v", code.code, choices)
 	}
-	if r := site.ask("look", codeBody(code.code)); r.body["choices"] != nil {
-		t.Fatalf("набравшему код руками — выбор: %s", r.raw)
+	// С повторного ревью (H1) выбор — и набравшему код руками: тот же набор (TestDeviceChoicesAreStable).
+	if r := site.ask("look", codeBody(code.code)); r.body["choices"] == nil {
+		t.Fatalf("набравшему код руками — без выбора: %s", r.raw)
 	}
 }
 
@@ -107,7 +109,7 @@ func TestDeviceLinkConfirmNeedsTheRightPick(t *testing.T) {
 		}
 	}
 	// Чужой код со «своего экрана» — вход отклонён (опрос — denied) и промах в пределе.
-	wrong := devicecode.Decoys(code.code, 1)[0]
+	wrong := devicecode.Decoys(s.api.deviceShortKey, code.code, 1)[0]
 	if r := site.ask("confirm", pickBody(code.linkCode, wrong)); r.status != http.StatusConflict ||
 		r.code() != refuseCodeMismatch.Code {
 		t.Fatalf("неверный выбор: %d %s", r.status, r.raw)
@@ -138,7 +140,8 @@ func TestDeviceMismatchCountsAsMiss(t *testing.T) {
 	site.enter(nina)
 	for i := range deviceMissesPerPerson {
 		code := desktop.start()
-		if r := site.ask("confirm", pickBody(code.linkCode, devicecode.Decoys(code.code, 1)[0])); r.status !=
+		wrong := devicecode.Decoys(s.api.deviceShortKey, code.code, 1)[0]
+		if r := site.ask("confirm", pickBody(code.linkCode, wrong)); r.status !=
 			http.StatusConflict {
 			t.Fatalf("неверный выбор %d: %d %s", i+1, r.status, r.raw)
 		}
@@ -211,7 +214,7 @@ func TestDeviceSessionCeilingIsTheApprovers(t *testing.T) {
 	}
 	desktop := s.app(store.DeviceDesktop, windowsAgent)
 	code := desktop.start()
-	if r := site.ask("confirm", codeBody(code.code, true)); r.status != http.StatusNoContent {
+	if r := site.ask("confirm", pickBody(code.code, code.code)); r.status != http.StatusNoContent {
 		t.Fatalf("подтверждение: %d %s", r.status, r.raw)
 	}
 	if status, _, _ := desktop.poll(code.device); status != "ok" {
@@ -321,13 +324,13 @@ func TestSignOutEverywhere(t *testing.T) {
 	there.enter(nina)
 	desktop := s.app(store.DeviceDesktop, windowsAgent)
 	first := desktop.start()
-	if r := here.ask("confirm", codeBody(first.code, true)); r.status != http.StatusNoContent {
+	if r := here.ask("confirm", pickBody(first.code, first.code)); r.status != http.StatusNoContent {
 		t.Fatal(r.raw)
 	}
 	desktop.poll(first.device)
 	pending := s.app(store.DeviceAndroid, androidAgent)
 	waiting := pending.start()
-	if r := here.ask("confirm", codeBody(waiting.code, true)); r.status != http.StatusNoContent {
+	if r := here.ask("confirm", pickBody(waiting.code, waiting.code)); r.status != http.StatusNoContent {
 		t.Fatal(r.raw)
 	}
 	boris := s.browser()
@@ -386,7 +389,7 @@ func TestDeviceShortMissesServiceCap(t *testing.T) {
 		b := s.browser()
 		b.ip = "198.51.100.1" + string(rune('0'+i))
 		b.enter(who)
-		wrong := devicecode.Decoys(code.code, 1)[0]
+		wrong := devicecode.Decoys(s.api.deviceShortKey, code.code, 1)[0]
 		if r := b.ask("look", codeBody(wrong)); r.status != http.StatusNotFound {
 			t.Fatalf("промах %d: %d %s", i+1, r.status, r.raw)
 		}
@@ -416,4 +419,91 @@ func sessionCeiling(t *testing.T, s *site, value string) time.Time {
 		t.Fatalf("потолок сессии: %v", err)
 	}
 	return ceiling
+}
+
+// choicesOf — коды на выбор из ответа спроса, по порядку.
+func choicesOf(t *testing.T, r reply) []string {
+	t.Helper()
+	raw, _ := r.body["choices"].([]any)
+	out := make([]string, 0, len(raw))
+	for _, c := range raw {
+		text, _ := c.(string)
+		out = append(out, text)
+	}
+	if r.status != http.StatusOK || len(out) != 3 {
+		t.Fatalf("спрос: %d %s; ждали три кода на выбор", r.status, r.raw)
+	}
+	return out
+}
+
+func TestDeviceShortCodeNeedsPickToo(t *testing.T) {
+	// Повторное ревью (H1): короткий код в адресе обходил выбор. Выбор из трёх — для любого кода: и пришедшему по
+	// ссылке, и набравшему код руками; обход невозможен по построению, а не по честности страницы.
+	s := newSite(t, config.WebLoginOn)
+	desktop := s.app(store.DeviceDesktop, windowsAgent)
+	code := desktop.start()
+	site := s.browser()
+	site.enter(nina)
+	if choices := choicesOf(t, site.ask("look", codeBody(code.code))); !slices.Contains(choices, code.code) {
+		t.Fatalf("настоящего кода %s нет среди %v", code.code, choices)
+	}
+	if r := site.ask("confirm", codeBody(code.code, true)); r.status != http.StatusBadRequest {
+		t.Fatalf("подтверждение короткого кода без выбора: %d %s", r.status, r.raw)
+	}
+	if status, _, _ := desktop.poll(code.device); status != "pending" {
+		t.Fatalf("код без выбора не должен решиться: %q", status)
+	}
+	if r := site.ask("confirm", pickBody(code.code, code.code)); r.status != http.StatusNoContent {
+		t.Fatalf("короткий код с выбором: %d %s", r.status, r.raw)
+	}
+	if status, _, _ := desktop.poll(code.device); status != "ok" {
+		t.Fatalf("опрос: %q", status)
+	}
+}
+
+func TestDeviceChoicesAreStable(t *testing.T) {
+	// Повторное ревью (M1): ложные коды — из ссылочного кода, а не новые на каждый спрос, — иначе пересечение двух
+	// спросов выдаёт настоящий. Набор и порядок одни и те же: на сайте, в Mini App, по ссылке и по короткому коду.
+	s := newSite(t, config.WebLoginOn)
+	code := s.app(store.DeviceDesktop, windowsAgent).start()
+	site := s.browser()
+	site.enter(nina)
+	first := choicesOf(t, site.ask("look", codeBody(code.linkCode)))
+	for name, again := range map[string][]string{
+		"сайт ещё раз":   choicesOf(t, site.ask("look", codeBody(code.linkCode))),
+		"короткий код":   choicesOf(t, site.ask("look", codeBody(code.code))),
+		"Mini App":       choicesOf(t, reply{answer: s.miniApp("look", borisUser, code.linkCode, codeBody(code.linkCode))}),
+		"Mini App снова": choicesOf(t, reply{answer: s.miniApp("look", borisUser, code.linkCode, codeBody(code.linkCode))}),
+	} {
+		if !slices.Equal(again, first) {
+			t.Fatalf("%s: %v, а первый спрос — %v", name, again, first)
+		}
+	}
+	if !slices.IsSorted(first) {
+		t.Fatalf("коды не по порядку: %v", first)
+	}
+}
+
+func TestDevicePollFollowsDeviceStage(t *testing.T) {
+	// Ступень входа по коду выключили — уже одобренные коды сессий не открывают: опрос `503 TG_OFF`.
+	s := newSite(t, config.WebLoginOn)
+	s.person(ninaID, "Нина", "")
+	desktop := s.app(store.DeviceDesktop, windowsAgent)
+	code := desktop.start()
+	s.approveInLedger(code.code, ninaID)
+	s.options.DeviceLogin = config.WebLoginOff
+	s.restart()
+	if _, _, r := desktop.poll(code.device); r.status != http.StatusServiceUnavailable || r.code() != refuseOff.Code {
+		t.Fatalf("опрос при входе по коду off: %d %s", r.status, r.raw)
+	}
+	if n := s.sessions(ninaID); n != 0 {
+		t.Fatalf("сессий %d", n)
+	}
+}
+
+func TestDeviceStartsServiceCapIsHigh(t *testing.T) {
+	// Повторное ревью (L2): общий потолок выдач не закрывается горсткой адресов — сотни адресов по 20 выдач.
+	if deviceStartsPerService < 500*deviceStartsPerIP {
+		t.Fatalf("общий потолок %d закрывают %d адресов", deviceStartsPerService, deviceStartsPerService/deviceStartsPerIP)
+	}
 }

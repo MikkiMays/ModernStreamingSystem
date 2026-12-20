@@ -16,7 +16,9 @@ package api
 //   - `POST web/device/cancel` — окно входа закрыли: код стёрт, подтвердить его уже нельзя.
 //
 // Запросы приложения — только со страницы Cord (`ownOrigin`, как у входа на сайте): чужой сайт не заведёт код от имени
-// человека и не узнает решения. Ступень — та же `TELEGRAM_WEB_LOGIN`: `off` закрывает и выдачу, и опрос.
+// человека и не узнает решения (заголовки вне браузера подделываются — поэтому подтверждение всегда требует выбрать код
+// со своего экрана). Ступень — своя, `TELEGRAM_DEVICE_LOGIN`, и вход на сайте не `off`: иначе закрыты и выдача, и опрос
+// (deviceOpen).
 //
 // В журнале — действие, итог или код отказа и причина словом: ни секрета опроса, ни кодов, ни их хэшей, ни значения
 // cookie, ни номера человека.
@@ -26,9 +28,9 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	mathrand "math/rand/v2"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,11 +50,11 @@ import (
 // пределе. Темп одного кода — 3 за 10 с: опрос, вернувшийся из фона (человек подтвердил в Telegram и вернулся в
 // приложение), спрашивает сразу и `slow_down` не получает (Review Focus 1), а клиент, что спрашивает чаще, — получает.
 const (
-	deviceStartsPerIP      = 20  // выданных кодов на адрес за 10 минут
-	deviceStartsPerService = 600 // выданных кодов на всю службу за 10 минут (ревью безопасности: потолок учёта)
-	devicePollsPerIP       = 600 // опросов и отмен на адрес за 10 минут
-	devicePaceCount        = 3   // опросов одного кода за devicePaceWindow, сверх — slow_down
-	webLogoutAllsPerPerson = 10  // «Выйти везде» на человека в час
+	deviceStartsPerIP      = 20    // выданных кодов на адрес за 10 минут
+	deviceStartsPerService = 20000 // выданных кодов на всю службу за 10 минут (ревью безопасности: потолок учёта)
+	devicePollsPerIP       = 600   // опросов и отмен на адрес за 10 минут
+	devicePaceCount        = 3     // опросов одного кода за devicePaceWindow, сверх — slow_down
+	webLogoutAllsPerPerson = 10    // «Выйти везде» на человека в час
 )
 
 // Пределы подтверждения — на человека (номер Telegram из сессии сайта или initData), как у кода привязки: спросы и
@@ -179,8 +181,10 @@ func (a *API) deviceStart(w http.ResponseWriter, r *http.Request) {
 		a.refused(w, action, refuseOff, "вход по коду или на сайте выключен, или источник сайта не задан")
 		return
 	}
-	// Общий потолок выдач на службу — после ступени: выключенный вход его не тратит. Поток с тысячи адресов иначе
-	// заводил бы тысячи строк учёта за 10 минут; цена — такой поток закрывает выдачу всем до конца окна.
+	// Общий потолок выдач на службу — после ступени: выключенный вход его не тратит. Потолок учёта, а не предел
+	// частоты: 20 000 за 10 минут — тысяча адресов по 20 выдач (повторное ревью: 600 закрывали 30 адресов IPv4).
+	// Строка — сотни байт и живёт 10 минут, выдача стирает истёкшие: в худшем случае — десятки тысяч строк, мегабайты.
+	// Цена — поток с тысячи адресов закрывает выдачу всем до конца окна.
 	if !a.within(w, a.deviceStartsAll, "all", action, "") {
 		return
 	}
@@ -259,8 +263,9 @@ func (a *API) devicePoll(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if a.webStage == config.WebLoginOff {
-		a.stageRefused(w, r, action, "вход на сайте выключен")
+	// Ступень входа по коду — и у опроса: выключили — и уже одобренные коды сессий не открывают (решение ждёт до срока).
+	if !a.deviceOpen() {
+		a.stageRefused(w, r, action, "вход по коду или на сайте выключен")
 		return
 	}
 	device, ok := a.deviceSecret(w, r, action)
@@ -340,8 +345,9 @@ func (a *API) deviceCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // deviceInfoAnswer — ответ спроса кода: какое приложение, система словом, когда выдан код и сколько ему осталось (в
-// секундах) — то, что человек видит перед «Подтвердить». Choices — у спроса по ссылочному коду: настоящий короткий
-// код и два ложных в случайном порядке; человек выбирает тот, что на экране его приложения (RFC 8628 §3.3.1).
+// секундах) — то, что человек видит перед «Подтвердить». Choices — у любого спроса: настоящий короткий код и два
+// ложных (выведенных из настоящего), по порядку знаков; человек выбирает тот, что на экране его приложения (RFC 8628
+// §3.3.1). Набор и порядок у кода одни и те же при каждом спросе — пересечение спросов настоящий не выдаёт.
 type deviceInfoAnswer struct {
 	Client    string   `json:"client"`
 	Platform  string   `json:"platform"`
@@ -350,8 +356,8 @@ type deviceInfoAnswer struct {
 	Choices   []string `json:"choices,omitempty"`
 }
 
-// deviceAsk — тело спроса и решения: код (короткий или ссылочный), у решения — одобрил ли человек, а у одобрения по
-// ссылочному коду — какой короткий код он выбрал со своего экрана (Pick).
+// deviceAsk — тело спроса и решения: код (короткий или ссылочный), у решения — одобрил ли человек, а у одобрения — какой
+// короткий код он выбрал со своего экрана (Pick).
 type deviceAsk struct {
 	Code    string `json:"code"`
 	Approve *bool  `json:"approve"`
@@ -390,10 +396,12 @@ func (a *API) deviceFind(w http.ResponseWriter, r *http.Request, b *Backend, act
 		a.refused(w, action, refuseCodeInvalid, "код не из ссылки запуска Mini App")
 		return ask, store.DeviceLogin{}, nil, false, false
 	}
-	// Одобрение по ссылочному коду — с выбранным коротким кодом по образцу.
-	if decide && *ask.Approve && link {
+	// Одобрение — с выбранным коротким кодом по образцу, у любого кода (повторное ревью, H1): короткий код в адресе
+	// страницы иначе одобрялся бы одной кнопкой. Выбор всегда — обход невозможен по построению, а не по честности
+	// страницы.
+	if decide && *ask.Approve {
 		if _, pickLink, picked := devicecode.Parse(ask.Pick); !picked || pickLink {
-			a.refused(w, action, refuseInvalid, "одобрение по ссылке без выбранного кода")
+			a.refused(w, action, refuseInvalid, "одобрение без выбранного кода")
 			return ask, store.DeviceLogin{}, nil, false, false
 		}
 	}
@@ -433,16 +441,23 @@ func (a *API) deviceLook(w http.ResponseWriter, r *http.Request, b *Backend, act
 		return
 	}
 	left := int(login.ExpiresAt.Sub(a.now()).Seconds())
-	answer := deviceInfoAnswer{Client: login.Client, Platform: login.Platform,
-		CreatedAt: login.CreatedAt.UTC().Format(time.RFC3339), ExpiresIn: max(0, left)}
+	genuine := devicecode.Format(a.genuineShort(ask.Code, link))
+	choices := append(devicecode.Decoys(a.deviceShortKey, genuine, deviceDecoys), genuine)
+	// По порядку знаков: порядок, как и набор, у каждого спроса один и тот же и о настоящем ничего не говорит.
+	slices.Sort(choices)
+	writeJSON(w, http.StatusOK, deviceInfoAnswer{Client: login.Client, Platform: login.Platform,
+		CreatedAt: login.CreatedAt.UTC().Format(time.RFC3339), ExpiresIn: max(0, left), Choices: choices})
+}
+
+// genuineShort — настоящий короткий код (8 знаков, как из devicecode.Parse) для кода из тела: у ссылочного —
+// выведенный из него, у короткого — он сам.
+func (a *API) genuineShort(code string, link bool) string {
+	text := strings.TrimSpace(code)
 	if link {
-		genuine := devicecode.Short(a.deviceShortKey, strings.TrimSpace(ask.Code))
-		answer.Choices = append(devicecode.Decoys(genuine, deviceDecoys), genuine)
-		mathrand.Shuffle(len(answer.Choices), func(i, j int) {
-			answer.Choices[i], answer.Choices[j] = answer.Choices[j], answer.Choices[i]
-		})
+		text = devicecode.Short(a.deviceShortKey, text)
 	}
-	writeJSON(w, http.StatusOK, answer)
+	canon, _, _ := devicecode.Parse(text)
+	return canon
 }
 
 // deviceDecide — решение человека userID по коду: «Подтвердить» (вход по доказательству by: в proof_at ложится его
@@ -456,12 +471,12 @@ func (a *API) deviceDecide(w http.ResponseWriter, r *http.Request, b *Backend, a
 		return
 	}
 	ctx, approve := r.Context(), *ask.Approve
-	// По ссылке — выбор кода со своего экрана. Не тот — это, скорее всего, чужая ссылка (удалённый фишинг): код
-	// отклоняется (приложение злоумышленника получит `denied`), человеку — промах в пределе и отказ.
-	if approve && link {
+	// Выбор кода со своего экрана — у любого одобрения. Не тот — это, скорее всего, чужая ссылка или чужой код
+	// (удалённый фишинг): код отклоняется (приложение злоумышленника получит `denied`), человеку — промах в пределе и
+	// отказ.
+	if approve {
 		canon, _, _ := devicecode.Parse(ask.Pick)
-		genuine, _, _ := devicecode.Parse(devicecode.Short(a.deviceShortKey, strings.TrimSpace(ask.Code)))
-		if subtle.ConstantTimeCompare([]byte(canon), []byte(genuine)) != 1 {
+		if subtle.ConstantTimeCompare([]byte(canon), []byte(a.genuineShort(ask.Code, link))) != 1 {
 			a.deviceMisses.take(personKey(userID), a.now())
 			if err := b.Store.DenyDeviceLogin(ctx, hash, link, a.now()); err != nil &&
 				!errors.Is(err, store.ErrDeviceGone) {

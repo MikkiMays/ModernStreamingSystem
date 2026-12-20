@@ -316,13 +316,21 @@ func (s *Store) CloseAllWebSessions(ctx context.Context, userID int64, userKey [
 		return err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Первым замком — строка человека FOR UPDATE (правило — у withPerson; как у Erase): вход в полёте
+		// (OpenWebSession под FOR NO KEY UPDATE — опрос кода, возврат от Telegram) кончается раньше, и его сессия уходит
+		// вместе с прочими; начатый после — видит отзыв и сессии не открывает. Человека нет — только отзыв.
+		var one int
+		err := tx.QueryRow(ctx, "SELECT 1 FROM people WHERE user_id = $1 FOR UPDATE", userID).Scan(&one)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		if _, err := tx.Exec(ctx, revokeSQL, userKey, at); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM device_logins WHERE user_id = $1", userID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "DELETE FROM web_sessions WHERE user_id = $1", userID)
+		_, err = tx.Exec(ctx, "DELETE FROM web_sessions WHERE user_id = $1", userID)
 		return err
 	})
 	if err != nil {

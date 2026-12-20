@@ -451,11 +451,8 @@ func TestDeviceLookAndApproveOnSite(t *testing.T) {
 	site.enter(nina)
 	for _, typed := range []string{code.code, strings.ToLower(strings.ReplaceAll(code.code, "-", " ")), code.linkCode} {
 		r := site.ask("look", codeBody(typed))
-		// По ссылочному коду — ещё и три кода на выбор (choices).
-		fields := 4
-		if typed == code.linkCode {
-			fields = 5
-		}
+		// У любого спроса — ещё и три кода на выбор (choices; повторное ревью, H1).
+		fields := 5
 		if r.status != http.StatusOK || r.body["client"] != store.DeviceAndroid || r.body["platform"] != "Android 14" ||
 			r.header.Get("Cache-Control") != "no-store" || len(r.body) != fields {
 			t.Fatalf("спрос %q: %d %s", typed, r.status, r.raw)
@@ -501,10 +498,10 @@ func TestDeviceConfirmTwice(t *testing.T) {
 	code := desktop.start()
 	site := s.browser()
 	site.enter(nina)
-	if r := site.ask("confirm", codeBody(code.code, true)); r.status != http.StatusNoContent {
+	if r := site.ask("confirm", pickBody(code.code, code.code)); r.status != http.StatusNoContent {
 		t.Fatalf("подтверждение: %d %s", r.status, r.raw)
 	}
-	for _, body := range []string{codeBody(code.code, true), codeBody(code.linkCode, false)} {
+	for _, body := range []string{pickBody(code.code, code.code), codeBody(code.linkCode, false)} {
 		if r := site.ask("confirm", body); r.status != http.StatusGone || r.code() != refuseCodeExpired.Code {
 			t.Fatalf("второе решение %s: %d %s", body, r.status, r.raw)
 		}
@@ -552,7 +549,7 @@ func TestDeviceMisses(t *testing.T) {
 		}
 	}
 	wrongLink := devicecode.New()
-	wrongShort := devicecode.Decoys(code.code, 1)[0]
+	wrongShort := devicecode.Decoys(s.api.deviceShortKey, code.code, 1)[0]
 	for i := range deviceMissesPerPerson {
 		typed := wrongShort
 		if i%2 == 0 {
