@@ -1793,9 +1793,10 @@
   боком: стол слева, своё справа. Обёртка стола здесь не коробка (`display: contents`): сукно и лоток —
   ячейки сетки самого стола.
 */
-@media (max-height: 500px) and (min-width: 561px) {
+@media (max-height: 500px) and (min-width: 561px) and (max-width: 960px),
+  (max-height: 500px) and (min-width: 561px) and (pointer: fine) {
   .durak.durak-refined[data-phase] {
-    --durak-side: clamp(208px, 28vw, 280px);
+    --durak-side: var(--game-side);
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--durak-side);
     grid-template-rows: auto minmax(0, 1fr);
@@ -1900,6 +1901,11 @@
   position: fixed;
   inset: 0;
   z-index: var(--z-loader);
+  /* Мимо выреза и жеста «домой» (экран «Домой» iPhone) и под кнопками Telegram. */
+  padding: max(0px, env(safe-area-inset-top, 0px), var(--cord-inset-top, 0px))
+    max(0px, env(safe-area-inset-right, 0px), var(--cord-inset-right, 0px))
+    max(0px, env(safe-area-inset-bottom, 0px), var(--cord-inset-bottom, 0px))
+    max(0px, env(safe-area-inset-left, 0px), var(--cord-inset-left, 0px));
   border-radius: 0;
   background: var(--stage-bg);
 }
