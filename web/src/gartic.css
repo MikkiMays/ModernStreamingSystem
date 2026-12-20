@@ -1845,8 +1845,9 @@ button.gartic-album-option:hover:not(:disabled) {
   }
   /* «Правила» — значком, но под палец: 44 px, как кнопки рядом. */
   .gartic-rules summary {
-    display: grid;
-    place-items: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     min-width: var(--touch-target);
     min-height: var(--touch-target);
     padding: 0;
@@ -1941,6 +1942,11 @@ button.gartic-album-option:hover:not(:disabled) {
   }
   .gartic:not(:has(> .gartic-play)) > .gartic-footer {
     grid-column: 1 / -1;
+  }
+  /* Вне раунда строки — своей высоты, и прокручивается весь Gartic: лобби выше экрана, и в строке «остатка»
+     оно ложилось бы на подвал с лицами. */
+  .gartic:not(:has(> .gartic-play)) {
+    grid-template-rows: auto auto auto auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {

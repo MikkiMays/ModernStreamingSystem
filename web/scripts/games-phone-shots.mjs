@@ -292,6 +292,9 @@ try {
         .click({ timeout: 3000 })
         .catch(() => {});
     await phone.locator('.gartic-paper').waitFor({ timeout: 20000 });
+    // Художник боком — палитра и инструменты рядом с холстом; рисует тот, у кого инструменты.
+    const artist = (await phone.locator('.gartic-tools').count()) ? phone : host;
+    await shootPhone(artist, 'gartic-artist', '.gartic-paper', [[844, 390]]);
     await shootPhone(phone, 'gartic-round', '.gartic-paper');
     await closeTable(host, '.gartic');
   }
