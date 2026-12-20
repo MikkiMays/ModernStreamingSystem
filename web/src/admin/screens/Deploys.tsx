@@ -4,6 +4,7 @@ import { Button, Field, Input, Switch } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type Job, type Machine, type Now } from '../api';
 import type { Console } from '../AdminApp';
+import { environmentOf } from '../environment';
 import { Rocket } from 'lucide-react';
 import { Confirm, DryRunNote, Empty, ErrorLine, MachineName, Panel, Skeleton, plural, when } from '../parts';
 import { JobsTable } from './Jobs';
@@ -20,16 +21,20 @@ export function servedBuild(doc: Document = document): string | null {
 
 const servesConsole = (m: Machine) => m.host === '127.0.0.1' || m.host === 'localhost';
 
-/** Выкатки и откаты (§8.6): по машине — что стоит (из последнего `status`), история, выкатить/откатить. */
+/**
+ * Выкатки и откаты (§8.6): машины выбранной среды — что стоит (из последнего `status`), история, выкатить/откатить.
+ * Вживую на продукте главная кнопка ждёт, пока напечатан его сайт (`Confirm guard`).
+ */
 export function Deploys({ console }: { console: Console }) {
   const client = useQueryClient();
+  const environment = console.environment;
   const history = useQuery({
-    queryKey: ['jobs', 'deploy'],
-    queryFn: () => fleet.get<Job[]>('/jobs', { kind: 'deploy', limit: 50 }),
+    queryKey: ['jobs', 'deploy', environment],
+    queryFn: () => fleet.get<Job[]>('/jobs', { kind: 'deploy', limit: 50, env: environment }),
   });
   const rollbacks = useQuery({
-    queryKey: ['jobs', 'rollback'],
-    queryFn: () => fleet.get<Job[]>('/jobs', { kind: 'rollback', limit: 50 }),
+    queryKey: ['jobs', 'rollback', environment],
+    queryFn: () => fleet.get<Job[]>('/jobs', { kind: 'rollback', limit: 50, env: environment }),
   });
   const [target, setTarget] = useState<{ machine: Machine; mode: 'deploy' | 'rollback' } | null>(null);
   const [ref, setRef] = useState('');
@@ -50,7 +55,7 @@ export function Deploys({ console }: { console: Console }) {
       console.go(`/jobs/${job.id}`);
     },
   });
-  const machines = console.machines.filter((m) => m.role !== 'media-node');
+  const machines = console.scope.filter((m) => m.role !== 'media-node');
   const build = servedBuild();
   const now = useQuery({
     queryKey: ['now', target?.machine.id ?? ''],
@@ -161,6 +166,8 @@ export function Deploys({ console }: { console: Console }) {
               }`
         }
         danger={!!target && live(target.machine)}
+        environment={target ? environmentOf(target.machine) : undefined}
+        guard={!!target && live(target.machine)}
         confirmWord={target && live(target.machine) && force ? target.machine.id : undefined}
         confirmLabel={target && live(target.machine) ? text.app.live : text.app.dryRun}
         dryRun={target && live(target.machine) ? () => start.mutate(true) : undefined}

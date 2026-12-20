@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AdminApp } from './AdminApp';
+import { AdminApp, queryClient } from './AdminApp';
+import { adminEnvironment, setAdminEnvironment } from './environment';
 import { text } from '../i18n/admin/ru';
 import { contactLink, slaText } from './screens/Support';
 import { streams } from './screens/Live';
@@ -408,6 +409,10 @@ function routes(url: URL, init: RequestInit) {
 describe('экраны пульта R209/R210/R215', () => {
   beforeEach(() => {
     localStorage.clear();
+    // Среда пульта — общее хранилище модуля: каждый тест начинает с продукта, как пульт без сохранённого выбора.
+    adminEnvironment.set('product');
+    // Кэш запросов — тоже: свежий `me` прошлого теста (staleTime 5 с) подменил бы ответ этого.
+    queryClient.clear();
   });
   afterEach(() => {
     cleanup();
@@ -419,7 +424,7 @@ describe('экраны пульта R209/R210/R215', () => {
     history.replaceState(null, '', '/live');
     const calls = serve(routes);
     render(<AdminApp />);
-    await screen.findByText(text.live.totals, {}, { timeout: 10_000 });
+    await screen.findByText(`${text.live.totals} — cord.online`, {}, { timeout: 10_000 });
     const card = await screen.findByRole('region', { name: 'Продукт' }, { timeout: 10_000 });
     expect(within(card).getByText(/6 ядер/)).toBeInTheDocument();
     expect(within(card).getByText(/KVM · Red Hat/)).toBeInTheDocument();
@@ -433,6 +438,65 @@ describe('экраны пульта R209/R210/R215', () => {
     expect(rows[1]).toHaveTextContent(String(8 * 7 + 7));
     expect(within(card).getByText(text.live.containersEmpty, { exact: false })).toBeInTheDocument();
     expect(calls.some((c) => c.path.startsWith('/api/fleet/live/history?minutes=30'))).toBe(true);
+  }, 30_000);
+
+  it('«Флот — live» на «Дев»: только машины стенда и сводка стенда, а не всего флота', async () => {
+    setAdminEnvironment('dev');
+    history.replaceState(null, '', '/live');
+    const both = {
+      ...live,
+      machines: [
+        ...live.machines,
+        { ...live.machines[0]!, id: 'a', title: 'Стенд', role: 'dev+admin', environment: 'dev', now: null },
+      ],
+      totalsByEnvironment: {
+        product: live.totals,
+        dev: { ...live.totals, meetings: 7, busiest: null },
+      },
+    };
+    serve((url, init) =>
+      url.pathname === '/api/fleet/live' ? { status: 200, body: both } : routes(url, init),
+    );
+    render(<AdminApp />);
+    await screen.findByRole('region', { name: 'Стенд' }, { timeout: 10_000 });
+    expect(screen.queryByRole('region', { name: 'Продукт' })).toBeNull();
+    const meetings = screen.getAllByText(text.live.meetings)[0]!.closest('.admin-stat')!;
+    expect(meetings).toHaveTextContent('7');
+  }, 30_000);
+
+  it('«Выкатки» вживую на проде: диалог называет среду, кнопка ждёт напечатанного cord.online', async () => {
+    history.replaceState(null, '', '/deploys');
+    const calls = serve((url, init) =>
+      url.pathname === '/api/fleet/auth/me'
+        ? { status: 200, body: { ...me, executor: { mode: 'ssh', sshMachines: ['meet'] } } }
+        : url.pathname === '/api/fleet/jobs' && init.method === 'POST'
+          ? { status: 200, body: { id: 'j9', kind: 'deploy', machine: 'meet', args: {}, status: 'queued' } }
+          : routes(url, init),
+    );
+    render(<AdminApp />);
+    // На проде — только машины продукта: стенда `a` в таблице нет.
+    const deploy = await screen.findByRole('button', { name: text.deploys.deploy }, { timeout: 10_000 });
+    expect(screen.queryByText('/opt')).toBeNull();
+    fireEvent.click(deploy);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.querySelector('.admin-envtag[data-env="product"]')).not.toBeNull();
+    const go = within(dialog).getByRole('button', { name: text.app.live });
+    expect(go).toBeDisabled();
+    const field = within(dialog).getByLabelText(text.env.confirmProduct('cord.online'));
+    fireEvent.change(field, { target: { value: 'callcord.ru' } });
+    expect(go).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'cord.online' } });
+    expect(go).toBeEnabled();
+    fireEvent.click(go);
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'POST' && c.path === '/api/fleet/jobs')).toBe(true),
+    );
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/api/fleet/jobs')!;
+    expect(post.headers['X-Fleet-Environment']).toBe('product');
+    expect(post.body).toMatchObject({ kind: 'deploy', machine: 'meet', dryRun: false });
+    expect(calls.some((c) => c.path.startsWith('/api/fleet/jobs?') && c.path.includes('env=product'))).toBe(
+      true,
+    );
   }, 30_000);
 
   it('«Аналитика»: каждый раздел рисуется по образцу службы; период, вид и строгий счёт уходят в запрос; ошибка открывается', async () => {
@@ -536,7 +600,22 @@ describe('экраны пульта R209/R210/R215', () => {
     ).toHaveAttribute('target', '_blank');
   }, 30_000);
 
+  it('«Графики» на «Дев»: отчёты стенда, а Grafana честно подписана — только продукт', async () => {
+    setAdminEnvironment('dev');
+    history.replaceState(null, '', '/charts');
+    const calls = serve(routes);
+    render(<AdminApp />);
+    expect(await screen.findByText(text.env.grafanaDevPanel, {}, { timeout: 10_000 })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.path.startsWith('/api/fleet/insight/engagement?') && c.path.includes('env=dev')),
+      ).toBe(true),
+    );
+  }, 30_000);
+
   it('«Тех. работы»: окно — календарём и временем по Москве, проверка, быстрые отрезки; «сейчас» называет встречи', async () => {
+    // Ядро `a` — стенд: окно работ стенда открывают в среде «Дев».
+    setAdminEnvironment('dev');
     history.replaceState(null, '', '/maintenance');
     const calls = serve(routes);
     render(<AdminApp />);
@@ -578,9 +657,16 @@ describe('экраны пульта R209/R210/R215', () => {
     fireEvent.click(await screen.findByRole('button', { name: text.maintenance.now }));
     const now = await screen.findByRole('dialog');
     expect(now).toHaveTextContent('2 встречи');
+    // Диалог называет среду; на стенде имя продукта печатать не нужно.
+    expect(now.querySelector('.admin-envtag[data-env="dev"]')).not.toBeNull();
+    expect(within(now).queryByLabelText(text.env.confirmProduct('cord.online'))).toBeNull();
     expect(
       within(now).getByRole('button', { name: text.maintenance.confirmNowLive('2 встречи') }),
     ).toBeEnabled();
+    // Изменяющий запрос несёт среду на экране — служба сверит её со средой машины.
+    expect(calls.find((c) => c.path === '/api/fleet/core/a/maintenance/schedule')!.headers).toMatchObject({
+      'X-Fleet-Environment': 'dev',
+    });
   }, 30_000);
 
   it('«Выкатки»: без SSH — «Пробная выкатка…» и плашка о пробном прогоне до нажатия', async () => {
@@ -630,6 +716,11 @@ describe('экраны пульта R209/R210/R215', () => {
     expect(screen.getByText(/msk: Ядро msk не отвечает/)).toBeInTheDocument();
     expect(screen.getByText(/просрочено/)).toBeInTheDocument();
     await screen.findByText(text.support.stats);
+    // Ящик, счётчики и статистика — выбранной среды.
+    for (const path of ['/api/fleet/support?', '/api/fleet/support/counts?', '/api/fleet/support/stats?'])
+      await waitFor(() =>
+        expect(calls.some((c) => c.path.startsWith(path) && c.path.includes('env=product'))).toBe(true),
+      );
 
     fireEvent.click(screen.getByText('AAAAAAAA'));
     const take = await screen.findByRole('button', { name: text.support.take }, { timeout: 10_000 });

@@ -309,11 +309,17 @@ class Store:
         row = self.db.execute("SELECT * FROM jobs WHERE id = ?", (id,)).fetchone()
         return self._job(row) if row else None
 
-    def jobs(self, *, machine: str | None = None, kind: str | None = None, limit: int = 50) -> list[Job]:
+    def jobs(
+        self, *, machine: str | None = None, machines: list[str] | None = None, kind: str | None = None, limit: int = 50
+    ) -> list[Job]:
+        """Последние задачи; `machines` — только задачи этих машин (среда пульта), пустой список — ни одной."""
         where, params = ["1=1"], []
         if machine:
             where.append("machine = ?")
             params.append(machine)
+        if machines is not None:
+            where.append(f"machine IN ({', '.join('?' * len(machines))})" if machines else "0")
+            params.extend(machines)
         if kind:
             where.append("kind = ?")
             params.append(kind)

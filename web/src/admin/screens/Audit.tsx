@@ -41,7 +41,7 @@ function FleetAudit({ console }: { console: Console }) {
   return (
     <Panel
       title={text.audit.title}
-      description={text.audit.hint}
+      description={`${text.audit.hint} ${text.audit.shared}`}
       flush
       actions={
         <Button
@@ -177,10 +177,13 @@ function CoreAudit({ console }: { console: Console }) {
     queryFn: () => fleet.get<CoreAuditPage>(`/core/${id}/audit`, { limit: 100 }),
     enabled: !!id,
   });
-  if (!id) return <Empty>{text.overview.noCore}</Empty>;
+  if (!id) return <Empty>{text.env.noCore}</Empty>;
   const events = rows.data?.items ?? [];
   return (
-    <Panel title={`${text.audit.core} — ${console.machine!.product ?? console.machine!.title}`} flush>
+    <Panel
+      title={`${text.audit.core} — ${console.machine!.product ?? text.env.sites[console.environment]}`}
+      flush
+    >
       <ErrorLine error={rows.error} onRetry={() => void rows.refetch()} />
       {rows.isPending && <Skeleton />}
       {rows.data && events.length === 0 && <Empty icon={<BookOpen />}>{text.audit.empty}</Empty>}

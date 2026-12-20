@@ -7,8 +7,7 @@ import type { Console } from '../AdminApp';
 import { BarList, Block, DataTable, Kpi, Kpis, fmt, type Column } from '../analytics/charts';
 import { word } from '../analytics/sections';
 import type { Quality, Report, Traffic } from '../analytics/types';
-import { coreOf, useEnvironment } from '../environment';
-import { CodeName, Empty, ErrorLine, Skeleton, duration, EnvironmentChoice } from '../parts';
+import { CodeName, Empty, ErrorLine, Skeleton, duration } from '../parts';
 import { isoDay } from './Analytics';
 import '../analytics/charts.css';
 import './overview.css';
@@ -45,9 +44,9 @@ const DAYS = 7;
  * к нам помимо людей. Числа недели — из аналитики (`insight`), блокировки и щит — из ядра выбранной среды.
  */
 export function Security({ console }: { console: Console }) {
-  const [environment, setEnvironment, environments] = useEnvironment(console.machines);
+  const environment = console.environment;
   const client = useQueryClient();
-  const core = coreOf(console.machines, environment);
+  const core = console.machine;
   const to = new Date();
   const from = new Date(to.getTime() - (DAYS - 1) * 86_400_000);
   const period = { env: environment, from: isoDay(from), to: isoDay(to), compare: 1 };
@@ -79,11 +78,9 @@ export function Security({ console }: { console: Console }) {
     mutationFn: (id: string) => fleet.delete(`/core/${core!.id}/blocks/${id}`),
     onSettled: () => client.invalidateQueries({ queryKey: ['security'] }),
   });
-  const choice = <EnvironmentChoice value={environment} onChange={setEnvironment} available={environments} />;
   if (!core)
     return (
       <div className="an">
-        <div className="an-bar">{choice}</div>
         <Empty>{text.analytics.noCore}</Empty>
       </div>
     );
@@ -133,7 +130,6 @@ export function Security({ console }: { console: Console }) {
   return (
     <div className="an">
       <div className="an-bar">
-        {choice}
         <span className="an-bar__meta">{t.period(DAYS)}</span>
       </div>
       {server.error && <ErrorLine error={server.error} onRetry={() => void server.refetch()} />}

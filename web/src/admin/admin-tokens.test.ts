@@ -73,6 +73,26 @@ describe('admin-tokens.css', () => {
     expect(failed).toEqual([]);
   });
 
+  it('цвет стенда (20.12.2026): фиолетовый, а не красный, янтарный, зелёный или синий действий; читается в обеих темах и в рельсе', () => {
+    const channels = (color: string) =>
+      [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)) as [number, number, number];
+    const rail = declarations(admin, (s) => s === ":root[data-app='admin']");
+    for (const name of ['light', 'dark'] as const) {
+      const all = { ...vars(name), ...rail };
+      for (const token of ['--env-dev', '--env-dev-fill', '--rail-env-dev', '--rail-env-dev-fill']) {
+        const [r, g, b] = channels(value(all, token));
+        // Фиолетовый: синего больше всего, красного заметно больше зелёного — не синий акцента и не красный беды.
+        expect(b, `${token} (${name})`).toBeGreaterThan(r);
+        expect(r, `${token} (${name})`).toBeGreaterThan(g * 1.25);
+      }
+      // Слово «Дев» цвета стенда на панели и белое на заливке стенда — как текст (4,5:1).
+      expect(contrast(value(all, '--env-dev'), value(all, '--surface-1'))).toBeGreaterThanOrEqual(4.5);
+      expect(contrast('#ffffff', value(all, '--env-dev-fill'))).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(rail['--rail-env-dev']!, rail['--rail-bg']!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast('#ffffff', rail['--rail-env-dev-fill']!)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it('рельс: подписи и метка выбранного раздела читаются на графите', () => {
     const rail = declarations(admin, (s) => s === ":root[data-app='admin']");
     expect(contrast(rail['--rail-text']!, rail['--rail-bg']!)).toBeGreaterThanOrEqual(4.5);

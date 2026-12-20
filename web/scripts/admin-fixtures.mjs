@@ -47,6 +47,7 @@ export function fleetData(now = Date.now()) {
       nodeId: null,
       product: null,
       core: { url: 'http://127.0.0.1:8080', credential: 'password' },
+      environment: 'dev',
     },
     {
       id: 'meet',
@@ -58,6 +59,7 @@ export function fleetData(now = Date.now()) {
       nodeId: 'fra',
       product: 'cord.online',
       core: { url: 'http://127.0.0.1:28080', credential: 'key' },
+      environment: 'product',
     },
     {
       id: 'b',
@@ -69,6 +71,7 @@ export function fleetData(now = Date.now()) {
       nodeId: 'hel',
       product: null,
       core: null,
+      environment: 'product',
     },
     {
       id: 'msk',
@@ -80,6 +83,7 @@ export function fleetData(now = Date.now()) {
       nodeId: 'msk',
       product: null,
       core: null,
+      environment: 'product',
     },
   ];
   const rooms = [
@@ -113,15 +117,16 @@ export function fleetData(now = Date.now()) {
     screens: 1,
     rooms,
   };
+  // Стенд: идёт прогон e2e — одна встреча на двоих.
   const nowA = {
     serverTime: now,
-    live: 0,
+    live: 1,
     waiting: 0,
-    humans: 0,
-    connected: 0,
+    humans: 2,
+    connected: 2,
     bots: 0,
     screens: 0,
-    rooms: [],
+    rooms: [room('d1', '905 112 640', 2, 0, [], 3, 'main')],
   };
   const maintenanceNone = { phase: 'none', window: null, closed: null, now: new Date(now).toISOString() };
   const maintenanceScheduled = {
@@ -281,6 +286,31 @@ export function fleetData(now = Date.now()) {
       netOutMbps: 214.7,
       busiest: { machine: 'meet', cpu: 0.64 },
     },
+    // Сводки по средам (Р-149): продукт и стенд не складываются — переключатель «Прод / Дев» берёт свою.
+    totalsByEnvironment: {
+      product: {
+        meetings: 3,
+        waiting: 1,
+        humans: 12,
+        screens: 1,
+        bots: 1,
+        integrations: 2,
+        netInMbps: 54.9,
+        netOutMbps: 205.7,
+        busiest: { machine: 'meet', cpu: 0.64 },
+      },
+      dev: {
+        meetings: 1,
+        waiting: 0,
+        humans: 2,
+        screens: 0,
+        bots: 0,
+        integrations: 0,
+        netInMbps: 2.1,
+        netOutMbps: 3.2,
+        busiest: { machine: 'a', cpu: 0.18 },
+      },
+    },
     machines: [
       {
         ...machines[1],
@@ -354,14 +384,14 @@ export function fleetData(now = Date.now()) {
         }),
         containers: [],
         core: {
-          live: 0,
+          live: 1,
           waiting: 0,
-          humans: 0,
-          connected: 0,
+          humans: 2,
+          connected: 2,
           bots: 0,
           screens: 0,
           integrations: {},
-          joinsPerMin: 0,
+          joinsPerMin: 0.4,
           failuresPerMin: 0,
           clientErrorsPerMin: 0,
           loadLevel: 0,
@@ -369,7 +399,7 @@ export function fleetData(now = Date.now()) {
           version: '1.3.0',
           nodes: [],
         },
-        sfu: { rooms: 0, participants: 0, inMbps: 0, outMbps: 0, lossPercent: null, rttMs: null },
+        sfu: { rooms: 1, participants: 2, inMbps: 1.8, outMbps: 2.9, lossPercent: 0, rttMs: 4 },
         gateway: { rps: 1.1, inFlight: 0, errorsPerSec: 0 },
         now: { data: nowA, error: null },
       },
@@ -577,7 +607,7 @@ export function fleetData(now = Date.now()) {
         4,
         8,
         { cpu: 0.18, steal: 0.01, memUsed: 0.63, diskUsed: 0.66, netInMbps: 1, netOutMbps: 2 },
-        { live: 0, people: 0 },
+        { live: 1, people: 2 },
         [
           box('modern-streaming-core-1', 'core', 0.12, 930, 2048),
           box('modern-streaming-postgres-1', 'postgres', 0.03, 60, null, {
@@ -920,6 +950,18 @@ export function fleetAnswer(data, url, method = 'GET') {
   if (path === '/auth/me') return ok(data.me);
   if (path === '/auth/sessions') return ok(data.sessions);
   if (path === '/machines') return ok(data.machines);
+  // Среды пульта (20.12.2026): продукт и стенд — их машины и ядро; `env` — фильтр ящика, счётчиков и задач.
+  const inEnv = (id) => {
+    const env = q.get('env');
+    return !env || data.machines.find((m) => m.id === id)?.environment === env;
+  };
+  if (path === '/environments')
+    return ok({
+      environments: [
+        { id: 'product', title: 'Прод', machines: ['meet', 'b', 'msk'], core: 'meet' },
+        { id: 'dev', title: 'Дев', machines: ['a'], core: 'a' },
+      ],
+    });
   if (path === '/overview') return ok(data.overview);
   if (path === '/live') return ok(data.live);
   if (path === '/live/history') return ok(data.liveHistory);
@@ -933,11 +975,22 @@ export function fleetAnswer(data, url, method = 'GET') {
           : ['cpu', 'steal', 'memUsed', 'netOutMbps', 'netInMbps'],
       ),
     );
-  if (path === '/support') return ok({ tickets: data.tickets, more: false, errors: [], skipped: [] });
+  if (path === '/support')
+    return ok({
+      tickets: data.tickets.filter((t) => inEnv(t.machine)),
+      more: false,
+      errors: [],
+      skipped: [],
+    });
+  const zero = { fresh: 0, open: 0, waiting: 0, done: 0, archived: 0, breached: 0, unassigned: 0 };
   if (path === '/support/counts')
-    return ok({ total: data.counts, machines: { meet: { data: data.counts, error: null } } });
+    return ok(
+      inEnv('meet')
+        ? { total: data.counts, machines: { meet: { data: data.counts, error: null } } }
+        : { total: zero, machines: { a: { data: zero, error: null } } },
+    );
   if (path === '/support/stats')
-    return ok({ days: 30, machines: { meet: { data: data.stats, error: null } } });
+    return ok({ days: 30, machines: inEnv('meet') ? { meet: { data: data.stats, error: null } } : {} });
   const ticket = /^\/support\/([^/]+)\/([^/]+)$/.exec(path);
   if (ticket) {
     const found = data.tickets.find((t) => t.id === ticket[2]) ?? data.tickets[0];
@@ -1017,7 +1070,7 @@ export function fleetAnswer(data, url, method = 'GET') {
   }
   if (path === '/jobs') {
     const kind = q.get('kind');
-    return ok(kind ? data.jobs.filter((j) => j.kind === kind) : data.jobs);
+    return ok(data.jobs.filter((j) => (!kind || j.kind === kind) && inEnv(j.machine)));
   }
   if (/^\/jobs\/[^/]+$/.test(path)) {
     // Как служба: только строки после `after` — экран задачи дописывает хвост.
