@@ -24,8 +24,12 @@ trap cleanup EXIT
 docker run -d --name "$NAME" --tmpfs /var/lib/postgresql \
   -e POSTGRES_USER=streaming -e POSTGRES_PASSWORD=check -e POSTGRES_DB=streaming \
   -v "$(dirname "$dump"):/b:ro" "$PG_IMAGE" >/dev/null
-for _ in $(seq 1 60); do
-  docker exec "$NAME" pg_isready -q -U streaming -d streaming && break
+# Образ postgres при первом запуске поднимает временный сервер (только сокет), создаёт базу и перезапускается:
+# `pg_isready` отвечает и временному серверу — до CREATE DATABASE или в миг перезапуска, и восстановление падало
+# («database does not exist», «No such file or directory» у сокета; 20.12.2026). Ждём строку конца инициализации.
+for _ in $(seq 1 90); do
+  docker logs "$NAME" 2>&1 | grep -q 'PostgreSQL init process complete' &&
+    docker exec "$NAME" pg_isready -q -U streaming -d streaming && break
   sleep 1
 done
 
