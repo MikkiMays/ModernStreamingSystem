@@ -14,6 +14,9 @@ import { devices, expect, test, type Browser, type Page } from '@playwright/test
   кадр мельче крупного.
 */
 
+// Три браузера и настоящий SFU — только против выкаченной установки, не против пустого dev-сервера.
+test.skip(!process.env.PLAYWRIGHT_BASE_URL, 'живой замер: PLAYWRIGHT_BASE_URL=https://callcord.ru');
+
 /** Перехват `RTCPeerConnection` до загрузки страницы: LiveKit соединения наружу не отдаёт. */
 async function collectPeers(
   browser: Browser,
