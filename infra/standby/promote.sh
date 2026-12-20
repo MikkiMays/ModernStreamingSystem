@@ -113,6 +113,9 @@ fi
 
 if (( stand )); then
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  # .env продукта — до остановки стенда: копия не продукта (или сбой сборки) — отказ, пока стенд ещё работает.
+  node scripts/stand.mjs product-env --from="$DEST/config/env" --out=.env.product >/dev/null ||
+    { rm -f .env.product; say "Не собрать .env продукта из $DEST/config/env — стенд не тронут. Отказ."; exit 1; }
   say "0. Отвожу стенд $here в сторону…"
   mkdir -p .local/stand
   install -m 600 .env ".local/stand/env.$stamp"
@@ -121,7 +124,6 @@ if (( stand )); then
   # Всё стенда, что держит его тома и порты; edge, пульт и мониторинг поднимутся заново с .env продукта.
   docker compose stop core services insight telegram gateway tusd sniffer probe livekit postgres redis \
     postgres-exporter redis-exporter >/dev/null 2>&1
-  node scripts/stand.mjs product-env --from="$DEST/config/env" --out=.env.product >/dev/null
   mv .env.product .env
   rm -f .local/product-ssh
   say "   .env стенда — .local/stand/env.$stamp; .env продукта — из копии с ключами этой машины."

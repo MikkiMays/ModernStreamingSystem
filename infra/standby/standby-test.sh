@@ -168,6 +168,17 @@ expect_rc "стенд: нет .env продукта в копии — выход
 quiet "стенд: нет .env продукта — ни одного вызова"
 printf 'APP_HOST=cord.online\nPUBLIC_IP=198.51.100.7\nRTC_HOST=rtc-msk.cord.online\nINTERNAL_SECRET=prod-internal\nDATABASE_PASSWORD=prod-db\nCOMPOSE_PROFILES=exporters\nACCESS_PASSWORD=\n' >"$dest/config/env"
 
+# Копия .env — не продукта (чужое имя): отказ до остановки стенда, а не стенд стоит, а продукта нет.
+cp "$dest/config/env" "$work/env.product"
+sed -i 's/^APP_HOST=.*/APP_HOST=de.cord.online/' "$dest/config/env"
+standify
+before=$(fingerprint)
+run promote.sh --go -- CORD_STANDBY_DEST="$dest" CORD_STANDBY_STALE_OK=1
+expect_rc "стенд: копия .env не продукта — выход 1" 1
+quiet "стенд: копия .env не продукта — стенд не остановлен"
+[[ $(fingerprint) == "$before" ]] && pass "стенд: копия .env не продукта — файлы целы" || fail "стенд: копия не продукта — файлы целы" "изменены"
+cp "$work/env.product" "$dest/config/env"
+
 run promote.sh --go -- CORD_STANDBY_DEST="$dest" CORD_STANDBY_STALE_OK=1
 expect_rc "стенд: --go — выход 0" 0
 envline() { sed -n "s/^$1=//p" "$install/.env" | head -1; }

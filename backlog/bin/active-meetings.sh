@@ -54,16 +54,18 @@ cd "$INSTALL" || exit 2
 
 # Среда вопроса: `--env X` или `--env=X` вынимается, остальные аргументы идут дальше как были.
 target=${CORD_TARGET:-}
+named=0
 rest=()
 while (($#)); do
   case $1 in
-    --env) target=${2:-}; shift 2 || shift ;;
-    --env=*) target=${1#--env=}; shift ;;
+    --env) target=${2:-}; named=1; shift 2 || shift ;;
+    --env=*) target=${1#--env=}; named=1; shift ;;
     *) rest+=("$1"); shift ;;
   esac
 done
 set -- ${rest[@]+"${rest[@]}"}
-if [[ -n $target && $target != prod && $target != dev ]]; then
+# Названная среда — только prod или dev: пустой `--env` не должен тихо стать «без выбора».
+if ((named)) && [[ -z $target ]] || [[ -n $target && $target != prod && $target != dev ]]; then
   echo "Не знаю, идут ли встречи: среда — prod или dev, а не «$target»." >&2
   exit 2
 fi
