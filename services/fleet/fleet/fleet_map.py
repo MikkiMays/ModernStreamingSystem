@@ -17,8 +17,9 @@
 
 СОСТОЯНИЕ СРЕДЫ. Одно слово и одна причина на среду («продукт», «стенд») — считается здесь, а не тремя способами в
 экранах. Служебные оповещения (`severity: none|info`, вечный `Watchdog`) в него не входят; `page` — сбой, `warn` —
-внимание. Среды не складываются: оповещение относится к среде своей машины, без машины — к среде машины пульта (на
-ней стоит сам мониторинг). «На связи» — машина, у которой отвечает ядро или хоть один источник метрик.
+внимание. Среды не складываются: оповещение относится к среде своей машины, без машины — к продукту: правила vmalert
+спрашивают только ряды продукта (`extra_filters env!="dev"`, 20.12.2026), а пульт с мониторингом живёт на машине стенда.
+«На связи» — машина, у которой отвечает ядро или хоть один источник метрик.
 """
 
 from __future__ import annotations
@@ -268,7 +269,9 @@ def environment_state(
 ) -> dict[str, Any]:
     """Состояние каждой среды: уровень (`ok`, `warn`, `bad`), причина и перечень того, из чего он сложился.
 
-    Оповещение без машины (или с меткой, которой нет во флоте) — машины пульта: на ней стоит сам мониторинг."""
+    Оповещение без машины (или с меткой, которой нет во флоте) — продукта: стенд не оповещает (`cord-stand.test.yml`).
+    Машина подписи у него — машина пульта, если она в продукте (до 20.12 пульт жил на машине ядра продукта); на машине
+    стенда — никакая: имя стенда под оповещением продукта путало бы."""
     # Метка оповещения — прежде всего метка рядов машины (`machine` в VictoriaMetrics), затем её имя в пульте и
     # только потом узел: у стенда и у продукта узел управления зовётся одинаково (`fra`).
     by_label: dict[str, Machine] = {}
@@ -278,7 +281,7 @@ def environment_state(
             if label:
                 by_label.setdefault(label, machine)
     problems: dict[str, list[dict[str, Any]]] = {"product": [], "dev": []}
-    panel = next((m for m in machines if m.local), None)
+    panel = next((m for m in machines if m.local and environment(m) == "product"), None)
 
     def add(env: str, level: str, kind: str, summary: str, machine: Machine | None = None, since: str | None = None):
         problems[env].append(
@@ -298,7 +301,7 @@ def environment_state(
             continue
         machine = by_label.get(alert.get("node") or "") or panel
         add(
-            environment(machine) if machine else "dev",
+            environment(machine) if machine else "product",
             level,
             "alert",
             alert.get("summary") or alert.get("name") or "Оповещение",

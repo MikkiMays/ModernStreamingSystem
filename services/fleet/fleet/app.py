@@ -25,6 +25,7 @@ from .core_link import CoreLink
 from .errors import (
     AUTH_DISABLED,
     CSRF_REJECTED,
+    ENVIRONMENT_MISMATCH,
     FORBIDDEN,
     MACHINE_NO_CORE,
     NOT_FOUND,
@@ -43,6 +44,9 @@ from .store import Store
 log = logging.getLogger("fleet")
 PREFIX = "/api/fleet"
 GRAFANA_TTL = 30.0
+# Среды пульта (Р-149, 20.12.2026): имена API и подписи переключателя «Прод / Дев».
+Env = Literal["product", "dev"]
+ENV_TITLES = {"product": "Прод", "dev": "Дев"}
 
 
 class Login(BaseModel):
@@ -327,6 +331,38 @@ def create_app(state: App | None = None) -> FastAPI:
     def record(actor: Actor, action: str, outcome: str, **fields: Any) -> None:
         state.store.audit(actor.kind, action, outcome, session_id=actor.session_id, ip=actor.ip, **fields)
 
+    # ── Среда, на которой открыт пульт (20.12.2026) ──────────────────────────────────────────────
+    # Изменяющий запрос пульта несёт `X-Fleet-Environment` — среду, которую человек видит на экране. Машина другой среды —
+    # отказ до ядра и до задачи: вкладка «Дев» не выкатит продукт, даже если в соседней вкладке выбран «Прод». Без
+    # заголовка (ключ агента, вкладка до выкатки) — как прежде.
+    def chosen_environment(request: Request) -> str | None:
+        raw = (request.headers.get("x-fleet-environment") or "").strip()
+        if not raw:
+            return None
+        if raw not in ENV_TITLES:
+            raise Problem(400, OPERATION_INVALID, "Среда пульта — product или dev")
+        return raw
+
+    def same_environment(actor: Actor, request: Request, machine: Machine) -> None:
+        chosen, actual = chosen_environment(request), environment(machine)
+        if chosen and chosen != actual:
+            detail = (
+                f"Машина {machine.id} — в среде «{ENV_TITLES[actual]}», а пульт открыт на «{ENV_TITLES[chosen]}». "
+                "Переключите среду и повторите."
+            )
+            record(actor, "environment.mismatch", "refused", target=machine.id, args={"chosen": chosen, "path": request.url.path}, detail=detail)
+            raise Problem(409, ENVIRONMENT_MISMATCH, detail, environment=actual)
+
+    def acting(request: Request, actor: Actor = Depends(current)) -> Actor:
+        """Вход рычага над машиной из пути (`/core/{machine}/…`, `/support/{machine}/…`, `/nodes/{machine}/…`)."""
+        machine = request.path_params.get("machine")
+        if machine:
+            same_environment(actor, request, state.machines.get(machine))
+        return actor
+
+    def env_members(env: str | None) -> list[Machine] | None:
+        return None if env is None else [m for m in state.machines if environment(m) == env]
+
     def set_cookie(response: Response, token: str) -> None:
         response.set_cookie(
             settings.cookie_name,
@@ -502,35 +538,35 @@ def create_app(state: App | None = None) -> FastAPI:
         return result if result is not None else Response(status_code=204)
 
     @app.post(PREFIX + "/core/{machine}/maintenance/now")
-    async def maintenance_now(machine: str, body: MaintenanceNow, actor: Actor = Depends(current)):
+    async def maintenance_now(machine: str, body: MaintenanceNow, actor: Actor = Depends(acting)):
         allow(actor, "maintenance")
         payload = body.model_dump(exclude_none=True)
         return await lever(actor, machine, "maintenance.now", state.core(machine).post("/api/v1/admin/maintenance/window/now", payload), args=payload)
 
     @app.post(PREFIX + "/core/{machine}/maintenance/schedule")
-    async def maintenance_schedule(machine: str, body: MaintenanceSchedule, actor: Actor = Depends(current)):
+    async def maintenance_schedule(machine: str, body: MaintenanceSchedule, actor: Actor = Depends(acting)):
         allow(actor, "maintenance")
         payload = body.model_dump(exclude_none=True)
         return await lever(actor, machine, "maintenance.schedule", state.core(machine).post("/api/v1/admin/maintenance/window/schedule", payload), args=payload)
 
     @app.post(PREFIX + "/core/{machine}/maintenance/extend")
-    async def maintenance_extend(machine: str, body: MaintenanceExtend, actor: Actor = Depends(current)):
+    async def maintenance_extend(machine: str, body: MaintenanceExtend, actor: Actor = Depends(acting)):
         allow(actor, "maintenance")
         payload = body.model_dump()
         return await lever(actor, machine, "maintenance.extend", state.core(machine).post("/api/v1/admin/maintenance/window/extend", payload), args=payload)
 
     @app.delete(PREFIX + "/core/{machine}/maintenance")
-    async def maintenance_finish(machine: str, actor: Actor = Depends(current)):
+    async def maintenance_finish(machine: str, actor: Actor = Depends(acting)):
         allow(actor, "maintenance")
         return await lever(actor, machine, "maintenance.finish", state.core(machine).delete("/api/v1/admin/maintenance/window"))
 
     @app.post(PREFIX + "/core/{machine}/drain")
-    async def drain(machine: str, body: Drain, actor: Actor = Depends(current)):
+    async def drain(machine: str, body: Drain, actor: Actor = Depends(acting)):
         allow(actor, "drain")
         return await lever(actor, machine, "drain.on" if body.on else "drain.off", state.core(machine).post("/api/v1/admin/maintenance", {"on": body.on}), args={"on": body.on})
 
     @app.post(PREFIX + "/core/{machine}/rooms/{room}/close")
-    async def close_room(machine: str, room: str, body: CloseRoom, actor: Actor = Depends(current)):
+    async def close_room(machine: str, room: str, body: CloseRoom, actor: Actor = Depends(acting)):
         allow(actor, "abuse")
         if len(room) != 36:
             raise Problem(400, NOT_FOUND, "Код встречи — UUID")
@@ -538,20 +574,20 @@ def create_app(state: App | None = None) -> FastAPI:
         return await lever(actor, machine, "room.close", state.core(machine).post(f"/api/v1/admin/rooms/{room}/close", payload), target=f"{machine}:{room}", args=payload)
 
     @app.post(PREFIX + "/core/{machine}/blocks")
-    async def add_block(machine: str, body: Block, actor: Actor = Depends(current)):
+    async def add_block(machine: str, body: Block, actor: Actor = Depends(acting)):
         allow(actor, "abuse")
         payload = body.model_dump(exclude_none=True)
         return await lever(actor, machine, "block.add", state.core(machine).post("/api/v1/admin/blocks", payload), args=payload)
 
     @app.delete(PREFIX + "/core/{machine}/blocks/{id}")
-    async def lift_block(machine: str, id: str, actor: Actor = Depends(current)):
+    async def lift_block(machine: str, id: str, actor: Actor = Depends(acting)):
         allow(actor, "abuse")
         if len(id) > 64:
             raise Problem(400, NOT_FOUND, "Код блока слишком длинный")
         return await lever(actor, machine, "block.lift", state.core(machine).delete(f"/api/v1/admin/blocks/{id}"), target=f"{machine}:{id}")
 
     @app.delete(PREFIX + "/core/{machine}/shield")
-    async def clear_shield(machine: str, actor: Actor = Depends(current)):
+    async def clear_shield(machine: str, actor: Actor = Depends(acting)):
         allow(actor, "abuse")
         return await lever(actor, machine, "shield.clear", state.core(machine).delete("/api/v1/admin/shield"))
 
@@ -639,14 +675,16 @@ def create_app(state: App | None = None) -> FastAPI:
     SUPPORT_FILTERS = ("status", "topic", "q", "assignee", "priority", "overdue", "sort", "before", "limit")
     PRIORITY_RANK = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 
-    def support_cores(machine: str | None) -> list[Machine]:
+    def support_cores(machine: str | None, env: str | None = None) -> list[Machine]:
         cores = state.with_core()
         if machine:
             found = state.machines.get(machine)
+            if env and environment(found) != env:
+                raise Problem(409, ENVIRONMENT_MISMATCH, f"Машина {machine} — не в среде «{ENV_TITLES[env]}»")
             if found not in cores:
                 raise Problem(409, MACHINE_NO_CORE, f"У машины {machine} нет ядра с учётными данными пульта")
             return [found]
-        return cores
+        return [m for m in cores if env is None or environment(m) == env]
 
     def tag(machine: Machine, item: dict[str, Any]) -> dict[str, Any]:
         return {**item, "machine": machine.id, "machineTitle": machine.title or machine.id, "product": machine.product or None}
@@ -657,8 +695,13 @@ def create_app(state: App | None = None) -> FastAPI:
         return id
 
     @app.get(PREFIX + "/support")
-    async def support_inbox(request: Request, machine: str | None = Query(default=None, max_length=16), actor: Actor = Depends(current)):
-        """Ящик всей системы: ядро каждой машины спрашивается с теми же фильтрами, ответы склеиваются."""
+    async def support_inbox(
+        request: Request,
+        machine: str | None = Query(default=None, max_length=16),
+        env: Env | None = None,
+        actor: Actor = Depends(current),
+    ):
+        """Ящик всей системы (или среды `env`): ядро каждой машины спрашивается с теми же фильтрами, ответы склеиваются."""
         allow(actor, "read")
         params = {k: v for k, v in request.query_params.items() if k in SUPPORT_FILTERS}
         try:
@@ -667,7 +710,7 @@ def create_app(state: App | None = None) -> FastAPI:
             raise Problem(400, OPERATION_INVALID, "limit — число") from None
         if "limit" in params:
             params["limit"] = str(limit)
-        cores = support_cores(machine)
+        cores = support_cores(machine, env)
         boxes = await asyncio.gather(*(safe(state.core(m.id).get("/api/v1/admin/support", params)) for m in cores))
         tickets: list[dict[str, Any]] = []
         errors = []
@@ -688,15 +731,17 @@ def create_app(state: App | None = None) -> FastAPI:
             tickets.sort(key=lambda t: (PRIORITY_RANK.get(t.get("priority"), 2), t.get("createdAt") or 0, t["id"]))
         else:
             tickets.sort(key=lambda t: (-(t.get("createdAt") or 0), t["id"]))
-        skipped = [m.id for m in state.machines if m.core and not m.core.kind] if not machine else []
+        members = env_members(env)
+        pool = list(state.machines) if members is None else members
+        skipped = [m.id for m in pool if m.core and not m.core.kind] if not machine else []
         return {"tickets": tickets[:limit], "more": full or len(tickets) > limit, "errors": errors, "skipped": skipped}
 
     COUNT_KEYS = ("fresh", "open", "waiting", "done", "archived", "breached", "unassigned")
 
     @app.get(PREFIX + "/support/counts")
-    async def support_counts(actor: Actor = Depends(current)):
+    async def support_counts(env: Env | None = None, actor: Actor = Depends(current)):
         allow(actor, "read")
-        cores = state.with_core()
+        cores = support_cores(None, env)
         boxes = await asyncio.gather(*(safe(state.core(m.id).get("/api/v1/admin/support/counts")) for m in cores))
         total = dict.fromkeys(COUNT_KEYS, 0)
         machines: dict[str, Any] = {}
@@ -707,9 +752,9 @@ def create_app(state: App | None = None) -> FastAPI:
         return {"total": total, "machines": machines}
 
     @app.get(PREFIX + "/support/stats")
-    async def support_stats(days: int = Query(default=30, ge=1, le=365), actor: Actor = Depends(current)):
+    async def support_stats(days: int = Query(default=30, ge=1, le=365), env: Env | None = None, actor: Actor = Depends(current)):
         allow(actor, "read")
-        cores = state.with_core()
+        cores = support_cores(None, env)
         boxes = await asyncio.gather(*(safe(state.core(m.id).get("/api/v1/admin/support/stats", {"days": days})) for m in cores))
         return {"days": days, "machines": {m.id: box for m, box in zip(cores, boxes)}}
 
@@ -724,14 +769,14 @@ def create_app(state: App | None = None) -> FastAPI:
         return {"X-Cord-Admin-Actor": "agent" if actor.kind == AGENT else "owner"}
 
     @app.put(PREFIX + "/support/{machine}/{id}/status")
-    async def support_status(machine: str, id: str, body: SupportStatus, actor: Actor = Depends(current)):
+    async def support_status(machine: str, id: str, body: SupportStatus, actor: Actor = Depends(acting)):
         allow(actor, "support")
         m = support_cores(machine)[0]
         call = state.core(m.id).put(f"/api/v1/admin/support/{ticket_id(id)}/status", body.model_dump(), headers=as_actor(actor))
         return await lever(actor, m.id, "support.status", call, target=f"{m.id}:{id}", args=body.model_dump())
 
     @app.put(PREFIX + "/support/{machine}/{id}")
-    async def support_update(machine: str, id: str, body: SupportUpdate, actor: Actor = Depends(current)):
+    async def support_update(machine: str, id: str, body: SupportUpdate, actor: Actor = Depends(acting)):
         allow(actor, "support")
         m = support_cores(machine)[0]
         payload = body.model_dump(exclude_none=True)
@@ -741,7 +786,7 @@ def create_app(state: App | None = None) -> FastAPI:
         return await lever(actor, m.id, "support.update", call, target=f"{m.id}:{id}", args=payload)
 
     @app.post(PREFIX + "/support/{machine}/{id}/notes")
-    async def support_note(machine: str, id: str, body: SupportNote, actor: Actor = Depends(current)):
+    async def support_note(machine: str, id: str, body: SupportNote, actor: Actor = Depends(acting)):
         allow(actor, "support")
         m = support_cores(machine)[0]
         call = state.core(m.id).post(f"/api/v1/admin/support/{ticket_id(id)}/notes", body.model_dump(), headers=as_actor(actor))
@@ -770,7 +815,7 @@ def create_app(state: App | None = None) -> FastAPI:
     NODE_ACTIONS = {"drain": "node.drain", "undrain": "node.undrain", "check": "node.check", "deploy": "node.deploy", "update": "node.update", "remove": "node.remove", "logs": "node.logs"}
 
     @app.post(PREFIX + "/nodes/{machine}/add")
-    async def node_add(machine: str, body: NodeAdd, actor: Actor = Depends(current)):
+    async def node_add(machine: str, body: NodeAdd, actor: Actor = Depends(acting)):
         allow(actor, "nodes")
         m = state.machines.get(machine)
         fields = catalog.node_add_args(body.form)
@@ -793,7 +838,7 @@ def create_app(state: App | None = None) -> FastAPI:
         return result
 
     @app.post(PREFIX + "/nodes/{machine}/{node}/{action}")
-    async def node_action(machine: str, node: str, action: str, request: Request, actor: Actor = Depends(current)):
+    async def node_action(machine: str, node: str, action: str, request: Request, actor: Actor = Depends(acting)):
         kind = NODE_ACTIONS.get(action)
         if not kind:
             raise Problem(404, NOT_FOUND, f"Действия «{action}» у узла нет")
@@ -820,19 +865,23 @@ def create_app(state: App | None = None) -> FastAPI:
         return job.view()
 
     @app.post(PREFIX + "/jobs")
-    async def create_job(body: JobRequest, actor: Actor = Depends(current)):
+    async def create_job(body: JobRequest, request: Request, actor: Actor = Depends(current)):
         allow(actor, catalog.operation(body.kind).group)
+        same_environment(actor, request, state.machines.get(body.machine))
         return start_job(actor, body.kind, body.machine, body.args, body.dryRun)
 
     @app.get(PREFIX + "/jobs")
     async def list_jobs(
         machine: str | None = Query(default=None, max_length=16),
         kind: str | None = Query(default=None, max_length=40),
+        env: Env | None = None,
         limit: int = Query(default=50, ge=1, le=500),
         actor: Actor = Depends(current),
     ):
         allow(actor, "read")
-        return [j.view() for j in state.store.jobs(machine=machine, kind=kind, limit=limit)]
+        members = env_members(env)
+        machines = None if members is None else [m.id for m in members]
+        return [j.view() for j in state.store.jobs(machine=machine, machines=machines, kind=kind, limit=limit)]
 
     @app.get(PREFIX + "/jobs/{id}")
     async def job(id: str, after: int = Query(default=0, ge=0), actor: Actor = Depends(current)):
@@ -843,8 +892,11 @@ def create_app(state: App | None = None) -> FastAPI:
         return {"job": found.view(), "lines": state.store.lines(id, after)}
 
     @app.post(PREFIX + "/jobs/{id}/cancel", status_code=204)
-    async def cancel_job(id: str, actor: Actor = Depends(current)):
+    async def cancel_job(id: str, request: Request, actor: Actor = Depends(current)):
         assert state.jobs
+        found = state.store.job(id)
+        if found and any(m.id == found.machine for m in state.machines):
+            same_environment(actor, request, state.machines.get(found.machine))
         job = state.jobs.cancel(id)
         record(actor, "job.cancel", "ok", target=job.machine, job_id=id)
         return Response(status_code=204)
