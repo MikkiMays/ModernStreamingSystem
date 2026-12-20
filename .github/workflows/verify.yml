@@ -184,8 +184,10 @@ jobs:
       - name: Validate the monitoring profile
         run: |
           docker compose --profile monitoring config --quiet
-          # Роли машин: ядро с профилем `exporters` и машина пульта с мониторингом чужого ядра (переменные `.env`).
+          # Роли машин: ядро с профилем `exporters` и машина пульта с мониторингом чужого ядра (переменные `.env`), её
+          # туннель к ядру (порты на 127.0.0.12, сдвиг портов SFU).
           bash infra/monitoring/roles-test.sh
+          bash infra/hub/core-tunnel-test.sh
           node scripts/configure.mjs --refresh --monitoring
           image() { docker compose --profile monitoring config --images "$1"; }
           docker run --rm -e LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.yml:/s.yml:ro" \

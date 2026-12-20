@@ -1,0 +1,18 @@
+# Постоянный SSH-туннель машины пульта к ядру продукта (ядро в Москве, 20.12.2026): метрики, админ-API ядра, проверки
+# Gatus и выходы — на отдельном адресе петли машины пульта (`127.0.0.12`). Переменные — /etc/cord/core-tunnel.env (HOST,
+# KEY, FORWARDS — список -L), их пишет infra/hub/core-tunnel.sh. Образец — infra/fleet/cord-fleet-tunnel@.service.
+[Unit]
+Description=Cord: туннель машины пульта к ядру продукта
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/cord/core-tunnel.env
+ExecStart=/usr/bin/ssh -N -T -i ${KEY} -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+  -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/cord/known_hosts $FORWARDS root@${HOST}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -3,7 +3,9 @@
 #
 # Ядро и его службы живут на другой машине. Их порты приходят сюда одним SSH-туннелем (`infra/hub/core-tunnel.sh`,
 # служба `cord-core-tunnel`) на отдельный адрес петли `CORE_ADDR` (`127.0.0.12`) с теми же номерами — поэтому у
-# заданий ядра те же имена и порты, что в `scrape.yml`, а меняется только адрес и метка `kind: remote`. Дашборды и
+# заданий ядра те же имена и порты, что в `scrape.yml`, а меняется только адрес и метка `kind: remote`. Исключение —
+# метрики SFU: 6789 SFU держит на 0.0.0.0, и на машине пульта со своим SFU номер занят, — они приходят на 16789
+# (сдвиг +10000, шапка core-tunnel.sh). Дашборды и
 # правила держатся на именах заданий (`job="core"`…) и на `machine="main"` — они работают как были; пульт по
 # `kind: remote` относит ряды ядра его машине, а не себе (`services/fleet/fleet/metrics.py`).
 #
@@ -26,9 +28,9 @@ scrape_configs:
     metrics_path: /actuator/prometheus
     static_configs: [{ targets: ['%{CORE_ADDR}:8080'], labels: { machine: main, kind: remote } }]
 
-  # SFU ядра (узел `main`); пароль метрик LiveKit — продукта: у машины пульта своего SFU нет.
+  # SFU ядра (узел `main`): 6789 ядра — на 16789 туннеля (сдвиг, шапка файла). Пароль метрик LiveKit — продукта.
   - job_name: livekit
-    static_configs: [{ targets: ['%{CORE_ADDR}:6789'], labels: { machine: main, kind: remote } }]
+    static_configs: [{ targets: ['%{CORE_ADDR}:16789'], labels: { machine: main, kind: remote } }]
     basic_auth:
       username: metrics
       password: '%{LIVEKIT_METRICS_PASSWORD}'

@@ -33,6 +33,9 @@ const port = (target) => target.split(":").pop();
 
 // Задания, чьи цели — службы машины ядра.
 const CORE_JOBS = ["core", "livekit", "gateway", "tusd", "services", "telegram", "insight", "probe", "cadvisor", "node", "postgres", "redis"];
+// Порты SFU на адресе туннеля — со сдвигом +10000 (`infra/hub/core-tunnel.sh`): SFU держит их на 0.0.0.0, и на машине
+// пульта со своим SFU тот же номер на 127.0.0.12 занят, а свободный ответил бы чужим SFU.
+const SHIFT = { livekit: 10000 };
 // Задания самой машины пульта.
 const HUB_JOBS = ["node", "cadvisor", "gatus", "victoriametrics", "vmalert", "alertmanager"];
 
@@ -58,7 +61,8 @@ test("цели ядра у пульта — тот же порт на адрес
     assert.ok(local, `в scrape.yml нет задания ${name}`);
     const remote = hub.get(name).targets.filter((t) => t.startsWith("%{CORE_ADDR}:"));
     assert.equal(remote.length, 1, `${name}: цель %{CORE_ADDR}:<порт>`);
-    assert.equal(port(remote[0]), port(local.targets[0]), `${name}: порт как в scrape.yml`);
+    const want = Number(port(local.targets[0])) + (SHIFT[name] ?? 0);
+    assert.equal(Number(port(remote[0])), want, `${name}: порт как в scrape.yml${SHIFT[name] ? " со сдвигом" : ""}`);
     const index = hub.get(name).targets.indexOf(remote[0]);
     assert.match(hub.get(name).labels[index], /^machine: main, kind: remote$/, `${name}: метки цели ядра`);
   }

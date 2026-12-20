@@ -84,6 +84,7 @@ expect "без переменных: HUB_MACHINE — hub" \
   "$(envof "$plain" victoriametrics HUB_MACHINE)" hub
 expect "без переменных: CORE_ADDR Gatus — 127.0.0.1" \
   "$(envof "$plain" gatus CORE_ADDR)" 127.0.0.1
+expect "без переменных: SFU по TCP — 127.0.0.1:7881" "$(envof "$plain" gatus CORE_SFU_TCP)" 127.0.0.1:7881
 expect "без переменных: Gatus смотрит PUBLIC_URL" \
   "$(envof "$plain" gatus PUBLIC_URL)" https://cord.example
 expect "без переменных: выход Gatus — заведомо несуществующий прокси" \
@@ -108,6 +109,7 @@ expect "пульт: CORE_ADDR VictoriaMetrics" \
   "$(envof "$hub" victoriametrics CORE_ADDR)" 127.0.0.12
 expect "пульт: HUB_MACHINE" "$(envof "$hub" victoriametrics HUB_MACHINE)" de
 expect "пульт: CORE_ADDR Gatus" "$(envof "$hub" gatus CORE_ADDR)" 127.0.0.12
+expect "пульт: SFU по TCP — порт туннеля со сдвигом" "$(envof "$hub" gatus CORE_SFU_TCP)" 127.0.0.12:17881
 expect "пульт: Gatus смотрит продукт, а не своё имя" \
   "$(envof "$hub" gatus PUBLIC_URL)" https://cord.example
 expect "пульт: YouTube Gatus — через туннель ядра" \

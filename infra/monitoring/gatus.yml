@@ -62,9 +62,10 @@ endpoints:
     conditions:
       - '[STATUS] == 200'
 
+  # 7881 ядра; на машине пульта без ядра — 17881 туннеля (`CORE_SFU_TCP` в compose.yaml, сдвиг — infra/hub/core-tunnel.sh).
   - name: SFU по TCP
     group: внутри
-    url: tcp://${CORE_ADDR}:7881
+    url: tcp://${CORE_SFU_TCP}
     interval: 1m
     conditions:
       - '[CONNECTED] == true'
