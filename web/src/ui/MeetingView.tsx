@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
+import { currentPlatform } from '../media/platform';
 import type { MediaState } from '../media/session';
 import { useMediaQuery, useStore, useStoreValue } from './primitives';
 import { Stage, AudioLayer } from './Stage';
@@ -66,13 +67,26 @@ const Diagnostics = lazyPart(() => import('./Diagnostics'));
  * ЗАЧЕМ (задача 7, 06.12.2026). Во время удержания статус — «на связи», а переключения микрофона, камеры и показа
  * ждут очереди сигнала: человек говорит, его не слышат, и ничто на экране этого не объясняет. Если при этом
  * восстанавливается и сокет событий, строка удержания говорит за обоих (`signalHeldAll`).
+ *
+ * ПОДСКАЗКА О ПУТИ (К2, 20.12.2026). Связь идёт по TCP — напрямую или внутри VPN, — и на этом пути видна беда
+ * (`media/ordered-path.ts`): видео подвисает, а человек думает на Cord или на собеседника. Та же тихая строка
+ * говорит, что происходит и что можно сделать; младше удержания и восстановления сокета, появляется ненадолго,
+ * закрывается кнопкой — и когда всё хорошо, её нет. В Telegram совет другой: VPN там нужен самому Telegram.
  */
 export function ControlNotice({
   media,
   control,
+  pathHint = false,
+  telegram = false,
+  onDismissPathHint,
 }: {
   media: Pick<MediaState, 'status' | 'signalHeld' | 'holdNotice'>;
   control: string;
+  /** Путь упорядоченный, и ему плохо (`MediaSession.pathHint`). */
+  pathHint?: boolean;
+  /** Встреча открыта в Telegram Mini App. */
+  telegram?: boolean;
+  onDismissPathHint?: () => void;
 }) {
   const { t } = useTranslation();
   if (media.status !== 'connected') return null;
@@ -84,10 +98,21 @@ export function ControlNotice({
           : t(($) => $.meeting.view.signalHeld)}
       </div>
     );
-  if (control !== 'recovering') return null;
+  if (control === 'recovering')
+    return (
+      <div className="control-banner media-stage" role="status">
+        {t(($) => $.meeting.view.controlRecovering)}
+      </div>
+    );
+  if (!pathHint) return null;
   return (
-    <div className="control-banner media-stage" role="status">
-      {t(($) => $.meeting.view.controlRecovering)}
+    <div className="control-banner control-banner--path media-stage" role="status" data-path-hint="">
+      <span>{telegram ? t(($) => $.meeting.view.pathHintTelegram) : t(($) => $.meeting.view.pathHint)}</span>
+      {onDismissPathHint && (
+        <button type="button" className="control-banner__dismiss" onClick={onDismissPathHint}>
+          {t(($) => $.meeting.view.pathHintDismiss)}
+        </button>
+      )}
     </div>
   );
 }
@@ -304,6 +329,7 @@ export function MeetingView({
     return () => clearInterval(timer);
   }, [fullscreen, controlsCollapsed]);
   const media = useStore(meeting.media.state);
+  const pathHint = useStore(meeting.media.pathHint);
   const tracks = useStore(meeting.media.tracks);
   /** Телефон: часть кнопок не прячется, а переезжает в меню, и это решает разметка. */
   const compact = useMediaQuery(COMPACT);
@@ -590,7 +616,15 @@ export function MeetingView({
               </div>
             )}
             {!ended && <PresenceAsk snapshot={snapshot} presence={presence} />}
-            {!ended && <ControlNotice media={media} control={control} />}
+            {!ended && (
+              <ControlNotice
+                media={media}
+                control={control}
+                pathHint={pathHint}
+                telegram={currentPlatform().telegram}
+                onDismissPathHint={() => meeting.media.dismissPathHint()}
+              />
+            )}
             {ended ? (
               <MeetingEnded
                 reason={ended}

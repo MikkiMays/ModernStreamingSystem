@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   EncoderHealth,
+  encoderStarved,
   readUpstream,
   SLEEPING_LAYER_BPS,
+  STARVED_BPS,
   softwareEncoder,
   upstreamDelta,
   upstreamWatched,
@@ -242,6 +244,9 @@ describe('смотрят ли камеру — по отчёту и параме
     dormant: false,
     layers: 1,
     top: null,
+    sourceFrames: null,
+    availableBps: null,
+    targetBps: null,
     ...over,
   });
 
@@ -300,5 +305,61 @@ describe('смотрят ли камеру — по отчёту и параме
     expect(SLEEPING_LAYER_BPS).toBe(1_000);
     expect(upstreamWatched(reading(), [{ maxBitrate: SLEEPING_LAYER_BPS - 1 }], false)).toBe(false);
     expect(upstreamWatched(reading(), [{ maxBitrate: SLEEPING_LAYER_BPS }], false)).toBe(true);
+  });
+});
+
+describe('полоса отправителя и кадры источника (К4, М2)', () => {
+  /** Отчёт отправителя: слои, источник кадров и выбранная пара кандидатов. */
+  const withTransport = (layers: Record<string, unknown>[], extra: Record<string, unknown>[]) => {
+    const stats = report(layers) as unknown as Map<string, Record<string, unknown>>;
+    for (const stat of extra) stats.set(String(stat.id), stat);
+    return stats as unknown as RTCStatsReport;
+  };
+
+  it('кадры источника, оценка полосы выбранной пары и цель кодировщика читаются из того же отчёта', () => {
+    const reading = readUpstream(
+      withTransport(
+        [
+          { frameWidth: 1280, framesEncoded: 300, targetBitrate: 900_000 },
+          { frameWidth: 320, framesEncoded: 300, targetBitrate: 100_000 },
+        ],
+        [
+          { id: 'SV1', type: 'media-source', kind: 'video', frames: 412 },
+          { id: 'SA1', type: 'media-source', kind: 'audio' },
+          { id: 'T1', type: 'transport', selectedCandidatePairId: 'CP2' },
+          { id: 'CP1', type: 'candidate-pair', state: 'succeeded', availableOutgoingBitrate: 5_000_000 },
+          { id: 'CP2', type: 'candidate-pair', state: 'succeeded', availableOutgoingBitrate: 640_000 },
+        ],
+      ),
+    );
+    expect(reading).toMatchObject({ sourceFrames: 412, availableBps: 640_000, targetBps: 1_000_000 });
+  });
+
+  it('браузер этих полей не отдаёт — «не знаем», а не ноль', () => {
+    expect(readUpstream(report([{ frameWidth: 1280, framesEncoded: 300 }]))).toMatchObject({
+      sourceFrames: null,
+      availableBps: null,
+      targetBps: null,
+    });
+  });
+
+  it('кодировщику не дали полосы: по замеру (цель — ноль, полосы меньше слоя) или только по слову браузера', () => {
+    const none = { limitation: 'none', availableBps: null, targetBps: null };
+    // Замер — сильное свидетельство: распределитель дал ноль или оценка полосы ниже самого скромного слоя.
+    expect(encoderStarved({ ...none, availableBps: STARVED_BPS - 1 })).toBe('measured');
+    expect(encoderStarved({ ...none, limitation: 'unknown', targetBps: 0 })).toBe('measured');
+    expect(encoderStarved({ ...none, limitation: 'bandwidth', availableBps: 50_000 })).toBe('measured');
+    // Одно слово браузера (`qualityLimitationReason`) — слабое: оно бывает и при полосе на полслоя.
+    expect(encoderStarved({ ...none, limitation: 'bandwidth' })).toBe('named');
+    expect(
+      encoderStarved({ ...none, limitation: 'bandwidth', availableBps: 900_000, targetBps: 400_000 }),
+    ).toBe('named');
+    // Полоса есть и причина не названа (Safari) — не голод; процессор — тоже не полоса.
+    expect(encoderStarved({ ...none, limitation: 'unknown', availableBps: 900_000 })).toBe(false);
+    expect(
+      encoderStarved({ ...none, limitation: 'cpu', availableBps: STARVED_BPS, targetBps: 300_000 }),
+    ).toBe(false);
+    // Ничего не известно — не голод: придержать перезахват можно только по свидетельству.
+    expect(encoderStarved(none)).toBe(false);
   });
 });

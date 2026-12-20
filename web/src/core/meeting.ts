@@ -36,7 +36,7 @@ import {
 } from './desktop-notify';
 import { t } from '../i18n';
 import { meetingEnded, meetingStarted } from './live-meetings';
-import { markJoinConnected, noteFeature, noteLeave } from './insight';
+import { markJoinConnected, noteFeature, noteLeave, sessionId } from './insight';
 import { IntegrationViews, activeIntegrations } from './insight-views';
 import { MusicFeed } from './music-feed';
 import { MusicApi } from './services';
@@ -51,6 +51,12 @@ const CLOCK_MEMORY = 10 * 60_000;
 const CLOCK_SAMPLES = 32;
 /** Скачок своих часов (сон, синхронизация времени), после которого прежние замеры неверны. */
 const CLOCK_JUMP = 1000;
+
+/** Первый повтор `camera.hold`, на который ядро не ответило; дальше пауза вдвое, до {@link CAMERA_HOLD_RETRY_MAX_MS}. */
+export const CAMERA_HOLD_RETRY_MS = 5_000;
+const CAMERA_HOLD_RETRY_MAX_MS = 60_000;
+/** Снимок разошёлся с принятой ядром пометкой — через столько посмотреть ещё раз и, если так и есть, сказать снова. */
+export const CAMERA_HOLD_RESYNC_MS = 5_000;
 
 /**
  * Встреча беседы Telegram (Mini App, шаг 3): человек вошёл личностью через службу Telegram, профиля устройства
@@ -271,6 +277,8 @@ export class Meeting {
       this.chatOpen.subscribe(this.attend),
       // «Звук встречи» (R156): остальные видят наушники — ядро узнаёт о каждом переключении.
       this.media.deafened.subscribe(this.tellDeafened),
+      // Причина остановки своей камеры (К4): зрители видят её на плитке вместо застывшего кадра без слов.
+      this.media.cameraHold.subscribe(() => this.tellCameraHold()),
       // Показ, который мы смотрим, снят с публикации — просмотр закрывается сразу, не по снимку (R81).
       this.media.screenGone.subscribe(() => {
         const gone = this.media.screenGone.get();
@@ -422,9 +430,15 @@ export class Meeting {
       // Боты музыки — отдельно: пока музыка с устройства, молчит любой из них (и вошедший под новым номером).
       snapshot.participants.filter((person) => person.service === 'music').map((person) => person.id),
     );
+    // Кого сторож чужих камер не трогает: кто переподключается и чья камера стоит по слову самого издателя
+    // (`cameraHold`, К4) — переподписка там ничего не вернёт, только мигнёт плиткой.
     this.media.setRecoveringPeople(
-      snapshot.participants.filter((person) => person.status === 'RECOVERING').map((person) => person.id),
+      snapshot.participants
+        .filter((person) => person.status === 'RECOVERING' || !!person.cameraHold)
+        .map((person) => person.id),
     );
+    // Своё поколение могло смениться (переподключение): действующую пометку о камере ядру нужно сказать заново.
+    this.tellCameraHold();
     // Зрители своей камеры и показа — люди на связи, кроме себя; у кого `decodes` нет, тот ещё не
     // сообщил (его прикроет запасной кодек).
     this.media.setViewerDecodes(
@@ -665,8 +679,9 @@ export class Meeting {
       targetId,
       ...extra,
     });
-    // Аналитика (R239): чем пользуются — группой команды; служебные (`leave`) и поток штрихов не считаются.
-    if (type !== 'leave' && type !== 'gartic.draw')
+    // Аналитика (R239): чем пользуются — группой команды; служебные (`leave`, `camera.hold` — её шлёт сторож камеры,
+    // а не человек) и поток штрихов не считаются.
+    if (type !== 'leave' && type !== 'gartic.draw' && type !== 'camera.hold')
       noteFeature(type === 'message.send' ? 'chat' : type.split('.')[0]!);
     if (type === 'invite.create' && ack.value) this.invite.set(ack.value);
     if (type === 'invite.revoke') this.invite.set(null);
@@ -899,6 +914,101 @@ export class Meeting {
     this.musicStopped = true;
     this.music.dispose();
   }
+  /**
+   * Что о своей камере ядро **приняло** и в каком поколении участника: то же второй раз не шлётся. Пишется только
+   * после ответа ядра — потерянная команда иначе считалась бы сказанной, и пометка у зрителей висела бы навсегда.
+   */
+  private cameraHoldTold: { hold: 'link' | 'device' | null; generation: number } = {
+    hold: null,
+    generation: 0,
+  };
+  /**
+   * Ядро хоть раз приняло `camera.hold`. Только тогда снимок без пометки — повод сказать снова: старое ядро поля не
+   * знает, и сверка со снимком дала бы повтор на каждом снимке.
+   */
+  private cameraHoldKnown = false;
+  /** Команда в пути: следующая — только после ответа на неё, иначе опоздавшая прежняя легла бы поверх новой. */
+  private cameraHoldSending = false;
+  /** Отложенный повтор: после отказа (`retry`, пауза растёт) или после расхождения со снимком (`resync`). */
+  private cameraHoldTimer?: { kind: 'retry' | 'resync'; id: ReturnType<typeof setTimeout> };
+  private cameraHoldBackoff = 0;
+  /** Сколько раз подряд снимок расходился с принятой пометкой: пауза перед новой сверкой растёт вдвое. */
+  private cameraHoldDrifts = 0;
+  /**
+   * Сказать ядру, почему своя камера не отдаёт кадры (`MediaSession.cameraHold`, К4), — на каждую смену и после
+   * каждого снимка. Пометка у ядра живёт в одном поколении участника: после переподключения действующая говорится
+   * заново, снятая — нет (ядро её и так уже не показывает).
+   *
+   * Надёжность (ревью волны 20.12.2026): команды идут по одной — пока прежняя в пути (сокет ждёт 2,5 с и повторяет
+   * запросом), новая ждёт, а после ответа уходит последнее слово; отказ — повтор с растущей паузой; ядро приняло, а
+   * снимок того же поколения показывает другое — через паузу сказать снова. Ядро без команды её отвергнет —
+   * причины у зрителей просто не будет, а повторы пойдут не чаще раза в минуту и только пока камера стоит.
+   */
+  private tellCameraHold = (resync = false) => {
+    if (this.disposed || this.cameraHoldSending) return;
+    const timer = this.cameraHoldTimer;
+    // Ждём повтора после отказа — раньше срока не шлём ничего.
+    if (timer?.kind === 'retry' && !resync) return;
+    const hold = this.media.cameraHold.get();
+    const self = this.snapshot.get().participants.find((p) => p.id === this.admission.participantId);
+    const generation = self?.generation ?? 0;
+    const told = this.cameraHoldTold;
+    const changed = hold !== told.hold || (hold !== null && generation !== told.generation);
+    // Ядро сказанное приняло, а снимок того же поколения показывает другое: ответ лёг не в том порядке или пропал.
+    const drifted =
+      !changed &&
+      this.cameraHoldKnown &&
+      self?.status === 'CONNECTED' &&
+      generation === told.generation &&
+      (self.cameraHold ?? null) !== hold;
+    if (!changed && !drifted) {
+      if (timer) clearTimeout(timer.id);
+      this.cameraHoldTimer = undefined;
+      this.cameraHoldDrifts = 0;
+      return;
+    }
+    if (!changed && !resync) {
+      // Снимок мог просто отстать: посмотреть ещё раз через паузу; расходится снова и снова — реже.
+      if (!timer)
+        this.scheduleCameraHold(
+          'resync',
+          Math.min(CAMERA_HOLD_RETRY_MAX_MS, CAMERA_HOLD_RESYNC_MS * 2 ** this.cameraHoldDrifts),
+        );
+      return;
+    }
+    if (!changed) this.cameraHoldDrifts++;
+    if (timer) clearTimeout(timer.id);
+    this.cameraHoldTimer = undefined;
+    this.cameraHoldSending = true;
+    this.command('camera.hold', hold ?? '')
+      .then(
+        () => {
+          this.cameraHoldTold = { hold, generation };
+          this.cameraHoldKnown = true;
+          this.cameraHoldBackoff = 0;
+        },
+        () => {
+          this.cameraHoldBackoff = Math.min(
+            CAMERA_HOLD_RETRY_MAX_MS,
+            this.cameraHoldBackoff ? this.cameraHoldBackoff * 2 : CAMERA_HOLD_RETRY_MS,
+          );
+          this.scheduleCameraHold('retry', this.cameraHoldBackoff);
+        },
+      )
+      .finally(() => {
+        this.cameraHoldSending = false;
+        // Пока команда шла, слово могло смениться: сказать последнее.
+        if (!this.cameraHoldTimer) this.tellCameraHold();
+      });
+  };
+  private scheduleCameraHold(kind: 'retry' | 'resync', ms: number) {
+    if (this.disposed) return;
+    const id = setTimeout(() => {
+      this.cameraHoldTimer = undefined;
+      this.tellCameraHold(true);
+    }, ms);
+    this.cameraHoldTimer = { kind, id };
+  }
   private tellDeafened = () => {
     if (this.disposed) return;
     void this.command('self.deafen', String(this.media.deafened.get())).catch(() => {
@@ -992,13 +1102,16 @@ export class Meeting {
     const summary = this.media.callReport();
     if (!summary) return;
     this.reported = true;
-    void this.api.clientReport(summary).catch(() => {});
+    // Сессия аналитики — чтобы служба нашла платформу этого входа (М1); нет её — итог уходит без поля.
+    const sid = sessionId();
+    void this.api.clientReport(sid ? { ...summary, sid } : summary).catch(() => {});
   };
   dispose() {
     this.report();
     if (!this.disposed) meetingEnded();
     this.disposed = true;
     clearInterval(this.syncTimer);
+    if (this.cameraHoldTimer) clearTimeout(this.cameraHoldTimer.id);
     this.stopViews();
     clearTimeout(this.ownScreenGone);
     window.removeEventListener('online', this.refreshOnReturn);

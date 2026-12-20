@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CallQuality, codecOf } from './call-quality';
 import { unknownLink, type LinkState } from './link-quality';
+import type { RxObservation } from './rx-quality';
 
 const link = (patch: Partial<LinkState>): LinkState => ({ ...unknownLink, ...patch });
 
@@ -84,5 +85,77 @@ describe('итог звонка (client-report)', () => {
     expect(codecOf('video/x-my-camera')).toBe('other');
     expect(codecOf('audio/opus')).toBeNull();
     expect(codecOf(undefined)).toBeNull();
+  });
+});
+
+describe('разрезы итога звонка (М1)', () => {
+  const video = (
+    id: string,
+    source: RxObservation['source'],
+    freezeCount: number,
+    totalFreezesDuration?: number,
+  ): RxObservation => ({
+    id,
+    kind: 'video',
+    source,
+    sample: { timestamp: 0, freezeCount, totalFreezesDuration },
+    targetMs: 0,
+  });
+  /** Звонок на 20 с, чтобы итог был. */
+  function call() {
+    const quality = new CallQuality();
+    quality.observe(link({ rttMs: 30, path: 'direct-tcp' }), [], 0);
+    quality.observe(link({ rttMs: 30, path: 'direct-tcp' }), [], 10_000);
+    quality.observe(link({ rttMs: 30, path: 'direct-tcp' }), [], 20_000);
+    return quality;
+  }
+
+  it('замирания по источнику и длительности копятся за весь звонок', () => {
+    const quality = call();
+    quality.observeVideo([video('TR_cam', 'camera', 1, 0.2), video('TR_scr', 'screen', 0, 0)]);
+    quality.observeVideo([video('TR_cam', 'camera', 3, 1.8), video('TR_scr', 'screen', 1, 4)]);
+    // Дорожку переподписали: счётчики пошли заново — прежнее не теряется и не вычитается.
+    quality.observeVideo([video('TR_cam2', 'camera', 0, 0)]);
+    quality.observeVideo([video('TR_cam2', 'camera', 1, 0.1)]);
+    expect(quality.summary()?.detail).toEqual({
+      freezesCamera: 3,
+      freezesScreen: 1,
+      freezeLe300: 1,
+      freezeLe1s: 2,
+      freezeGt3s: 1,
+    });
+  });
+
+  it('паузы SFU и исходы сторожа пути суммируются; секунды пауз — не дольше звонка', () => {
+    const quality = call();
+    quality.notePauses({ count: 2, seconds: 3.6 });
+    quality.notePauses({ count: 1, seconds: 500 });
+    quality.noteRetries(['unchanged', 'skipped']);
+    quality.noteRetries(['unchanged']);
+    expect(quality.summary()?.detail).toEqual({
+      pauses: 3,
+      pauseSeconds: 20,
+      retriesUnchanged: 2,
+      retriesSkipped: 1,
+    });
+  });
+
+  it('без событий новых полей в итоге нет: прежнее ядро и прежние отчёты видят то же, что раньше', () => {
+    const summary = call().summary();
+    expect(Object.keys(summary ?? {}).sort()).toEqual(
+      [
+        'bitrateKbps',
+        'codec',
+        'freezeSeconds',
+        'freezes',
+        'jitterMs',
+        'lossPercent',
+        'lossySeconds',
+        'path',
+        'publishCodec',
+        'rttMs',
+        'seconds',
+      ].sort(),
+    );
   });
 });

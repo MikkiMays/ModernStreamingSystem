@@ -372,3 +372,20 @@ describe('контроллер запаса', () => {
     expect(late.receiver.jitterBufferTarget).toBe(600);
   });
 });
+
+describe('замеры дорожек для сводки и сторожа пути', () => {
+  it('у замера — чья это дорожка (`group`): замирания камер считаются по людям (К2)', async () => {
+    const controller = new PlayoutController();
+    const camera = {
+      ...track('TR_cam', 'video', () =>
+        statsOf([...path('tcp'), { ...inbound(1), kind: 'video', freezeCount: 2 }]),
+      ),
+      source: 'camera' as const,
+      group: 'ann:camera',
+    };
+    await controller.tick([camera], 0);
+    expect(controller.samples).toEqual([
+      expect.objectContaining({ id: 'TR_cam', kind: 'video', source: 'camera', group: 'ann:camera' }),
+    ]);
+  });
+});

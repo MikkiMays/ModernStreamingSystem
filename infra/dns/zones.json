@@ -20,6 +20,24 @@
         "letsencrypt.org",
         "sectigo.com"
       ]
+    },
+    "callcord.ru": {
+      "role": "стенд разработки, НТ и ПСИ на машине пульта (с 20.12.2026); пульт один на обе среды — admin.cord.online, поэтому admin и www здесь нет",
+      "apex": [
+        "94.130.65.206"
+      ],
+      "apexTtl": 60,
+      "www": false,
+      "hosts": {
+        "rtc": "94.130.65.206",
+        "turn": "94.130.65.206"
+      },
+      "hostsTtl": 60,
+      "mail": "none",
+      "caa": [
+        "letsencrypt.org",
+        "sectigo.com"
+      ]
     }
   }
 }

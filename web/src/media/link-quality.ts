@@ -33,8 +33,13 @@ export interface LinkState {
   /** Путь доставляет пакеты по порядку и переспрашивает потерянные: TCP или TLS. */
   ordered: boolean;
   rttMs: number | null;
-  /** Наибольший джиттер приёма за последнее время, а не мгновенный. */
+  /** Наибольший джиттер приёма за последнее время, а не мгновенный: по нему набирается буфер. */
   jitterMs: number | null;
+  /**
+   * Джиттер приёма этого опроса как есть, без пика. Им судят о беде пути (`ordered-path.ts`): пик, затухая по 0,8
+   * за опрос, растягивает один всплеск на три замера. `null` — в отчёте нет входящих дорожек.
+   */
+  jitterNowMs: number | null;
   lossPercent: number | null;
   grade: LinkGrade;
   ice: IceState;
@@ -45,6 +50,7 @@ export const unknownLink: LinkState = {
   ordered: false,
   rttMs: null,
   jitterMs: null,
+  jitterNowMs: null,
   lossPercent: null,
   grade: 'unknown',
   ice: 'unknown',
@@ -186,6 +192,7 @@ export class LinkMonitor {
       ordered: isOrdered(path),
       rttMs: rtt === null ? null : rtt * 1000,
       jitterMs: jitter === null && this.peakJitterMs === 0 ? null : this.peakJitterMs,
+      jitterNowMs: jitter,
       lossPercent: lost + received > 0 ? (lost / (lost + received)) * 100 : null,
       ice: readIce(report),
     };

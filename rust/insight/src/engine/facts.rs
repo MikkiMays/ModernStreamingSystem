@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use super::store::{ErrorDims, EventRow};
+use super::store::{CallRow, ErrorDims, EventRow};
 use super::{Engine, ErrorNote, Evidence, Who, note_error};
 use crate::classify::{Class, reason};
 use crate::days::{from_ms, local_day, split_days};
@@ -428,6 +428,44 @@ impl Engine {
                     delta.add("cam_s", seconds[1]);
                     delta.add("screen_s", seconds[2]);
                 }
+            }
+            // Итог звонка одного входа — строкой (`an_calls`, М1): по сумме на встречу не видно, у кого и на
+            // каком пути замирало. Встречу и человека в памяти не трогает: это не присутствие, а отчёт.
+            "call" => {
+                const DETAIL: [&str; 12] = [
+                    "freezes_camera",
+                    "freezes_screen",
+                    "freezes_cinema",
+                    "freeze_le_300",
+                    "freeze_le_1s",
+                    "freeze_le_3s",
+                    "freeze_gt_3s",
+                    "pauses",
+                    "pause_s",
+                    "retries_recovered",
+                    "retries_unchanged",
+                    "retries_skipped",
+                ];
+                self.pending.calls.push(CallRow {
+                    at,
+                    day,
+                    room: room.clone().unwrap_or_default(),
+                    person: who.as_ref().map(|w| w.person),
+                    sid: f.word("sid"),
+                    client: f.word("client"),
+                    seconds: f.int("seconds"),
+                    path: f.word("path"),
+                    codec: f.word("codec"),
+                    publish_codec: f.word("publish_codec"),
+                    rtt_ms: f.maybe_int("rtt"),
+                    loss: f.maybe_num("loss").map(|loss| loss.min(1.0)),
+                    jitter_ms: f.maybe_int("jitter"),
+                    bitrate_kbps: f.maybe_int("bitrate"),
+                    freezes: f.int("freezes"),
+                    freeze_s: f.int("freeze_s"),
+                    lossy_s: f.int("lossy_s"),
+                    detail: DETAIL.map(|key| f.int(key)),
+                });
             }
             "integration_open" => {
                 let (Some(room), Some(run)) = (&room, f.text("run")) else {

@@ -25,7 +25,7 @@ GitHub **публичные** — только ради CI (приватным �
 | --- | --- |
 | **`cord.online`** | продукт — единственный адрес для людей; RTC и TURN — `rtc-msk`, `turn-msk.cord.online`; пульт — `admin.cord.online`. Имена узлов: `<id>.cord.online`, `rtc-<id>`, `turn-<id>` |
 | `de`, `rtc-de`, `turn-de.cord.online` | имена холодного резерва на Hetzner (`infra/standby/promote.sh`) |
-| `callcord.ru` | будущий стенд разработки, НТ и ПСИ на Hetzner (слово владельца 20.12.2026); записи DNS смотрят на Hetzner, стенд ещё не поднят |
+| `callcord.ru`, `rtc.callcord.ru`, `turn.callcord.ru` | стенд разработки, НТ и ПСИ на Hetzner (среда dev, с 20.12.2026): свои секреты, чистая база, дверь закрыта паролем — e2e открывают её `infra/stand/door.sh open` |
 | `cordcam.ru`, `nikg.tech` | прежние имена — выведены; в код, настройки и текущие документы не возвращать |
 
 DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`); зоны у Cloudflare, все записи — серое облако.
@@ -34,7 +34,7 @@ DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`);
 | Машина | Где | Роль |
 | --- | --- | --- |
 | **`cord-ru`** (ssh-алиас) | Москва, выделенный: i7-9700K 8 ядер, 16 ГБ, NVMe без RAID, 1 Гбит/с | **продукт** с 20.12.2026: ядро, база, шлюз, службы, бот, единственный медиаузел `main` («Москва»), экспортёры; установка — `/opt/ModernStreamingSystem`. Пульта и мониторинга на ней нет |
-| Hetzner | Германия, выделенный | пульт, мониторинг (ядро — через SSH-туннель на `127.0.0.12`), выход к Telegram и SoundCloud (`infra/exit-proxy/`), холодный резерв (`/opt/cord-standby/ru`, копия каждые 15 мин), сборка образов, рабочее место агентов. `/opt/ModernStreamingSystem` здесь — установка пульта и резерва (`de.cord.online`): ядро, база и SFU остановлены, **`docker compose up -d` — только со списком служб** |
+| Hetzner | Германия, выделенный | **стенд `callcord.ru`** (среда dev), пульт, мониторинг (ядро продукта — через SSH-туннель на `127.0.0.12`, стенд — задания `dev-*` с `env="dev"`), выход к Telegram и SoundCloud (`infra/exit-proxy/`), холодный резерв (`/opt/cord-standby/ru`, копия каждые 15 мин), сборка образов и `ship.sh`, рабочее место агентов. `/opt/ModernStreamingSystem` здесь — установка стенда и пульта (`CORD_ENV=dev`, тома `cord-stand-*`): ключей продукта в ней нет, `docker compose up -d` поднимает стенд |
 | s1 (meet) | Франкфурт | выход к YouTube (`infra/youtube-proxy/`) с 20.12.2026; Cord снят 07.12.2026 (архив — `/root/cord-archive/s1-20261207/`); на машине чужие проекты — не трогать |
 | s2 (A) | Франкфурт | недоступна с 15.12.2026; выход к YouTube перенесён на s1 |
 | прежний `msk` | Москва | недоступен с 14.12.2026, выведен; имена `msk`, `rtc-msk`, `turn-msk` отданы `cord-ru` |
@@ -44,9 +44,8 @@ DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`);
 секунды и минуты (`soft lockup` — провайдер, не код); нынешние — выделенные серверы, но любую «странность» всё равно
 сначала сверять с `journalctl -k | grep 'soft lockup'`.
 
-Выкатка: сборка на Hetzner, образы — на `cord-ru` (`docker save | ssh cord-ru docker load`), подъём там —
-`docker compose up -d --no-deps <служба>`; только без идущих встреч (`backlog/bin/active-meetings.sh`). Порядок —
-`docs/RELEASE.md` §5.
+Выкатка: стенд — `backlog/bin/deploy.sh <службы>` на Hetzner; продукт — `backlog/bin/ship.sh <службы>` на Hetzner
+(сборка здесь, готовые образы на `cord-ru`, подъём там без встреч). Порядок — `docs/RELEASE.md` §5.0 и §5.
 
 ## Куда смотреть в этой волне
 
@@ -100,20 +99,21 @@ DNS — файлом `infra/dns/zones.json` (`node scripts/dns.mjs plan|apply`);
 в конце каждой порции изменений кода — `main` обеих реп локально и на GitHub, выкатка на прод,
 релиз Windows, если менялся его код, и проверка здоровья. Порядок по шагам — `docs/RELEASE.md`.
 
-- Продукт — на `cord-ru`, сборка — на Hetzner (там нет встреч; сборка рядом с живым SFU душит звонки):
-  `CORD_BUILD=<HEAD> docker compose build <служба>` в `/opt/ModernStreamingSystem` Hetzner → метка отката и
-  `docker save modern-streaming-<служба>:latest | ssh cord-ru docker load` → на `cord-ru` тот же коммит и при пустом
-  `backlog/bin/active-meetings.sh` — `docker compose up -d --no-deps <служба>`. `deploy.sh` на `cord-ru` не
-  запускать — он собирает на месте. Пакет Б (`ship.sh`) сведёт это к одной команде. Подробно — `docs/RELEASE.md` §5.
+- Сначала стенд: `backlog/bin/deploy.sh <службы>` в `/opt/ModernStreamingSystem` Hetzner, затем `infra/stand/door.sh
+  open`, e2e против `https://callcord.ru`, `door.sh close` (`docs/RELEASE.md` §5.0).
+- Продукт — на `cord-ru`, сборка — на Hetzner (сборка рядом с живым SFU душит звонки): `backlog/bin/ship.sh <службы>`
+  (`--dry-run` — холостой прогон, `--drain` — дождаться конца встреч): встречи продукта, сборка здесь с меткой
+  `cord.build`, код ядра пакетом git, метки отката, образы по одному ssh на образ, сверка, `deploy.sh --prebuilt` на
+  ядре. Руками `deploy.sh` на `cord-ru` не запускать. Подробно — `docs/RELEASE.md` §5.
 - Веб собирается **внутрь `gateway`**; проверки и правила — `core`; кинозал и музыка — `services`, бот Telegram —
   `telegram`.
-- Встречи: `backlog/bin/active-meetings.sh` на Hetzner спрашивает продукт по ssh (`.local/product-ssh`); не ответил —
-  выход 2, «не знаю».
+- Встречи: `backlog/bin/active-meetings.sh --env prod` на Hetzner спрашивает продукт по ssh (`.local/product-ssh`; без
+  флага — тоже продукт), `--env dev` — стенд; не ответил или среда не та — выход 2, «не знаю».
 - Windows: пуш в `main` репы Windows с новым номером в `desktop/package.json` — CI выпускает `desktop-vX.Y.Z`;
   затем зеркало: `backlog/bin/publish-windows.sh --desktop X.Y.Z` на Hetzner и `rsync` каталога
   `.local/windows-releases/` на `cord-ru` (`docs/RELEASE.md` → «Зеркало»).
 - После выкатки: `docker compose ps` на `cord-ru`, коммит в `<meta name="cord-build">` страницы (в интерфейсе его нет),
-  `smoke.mjs`, e2e против прода.
+  `smoke.mjs`, e2e тронутого против прода (полный набор — на стенде).
 - CI и релизы — `gh` на Hetzner; токен в файлы и команды не вписывать.
 
 ## Жёсткие границы

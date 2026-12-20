@@ -121,6 +121,21 @@ describe('накопление по отчётам', () => {
     monitor.observe(report([pair(), candidate('local'), candidate('remote'), inbound({ jitter: 0 })]));
     expect(monitor.current.jitterMs).toBeCloseTo(40, 5);
   });
+  /*
+    Пик нужен буферу, а не суждению о беде пути (`ordered-path.ts`, ревью 20.12.2026): один всплеск под 95 мс,
+    затухая по 0,8 за опрос, держался выше 60 мс три опроса — три «плохих» замера подряд из одного события.
+  */
+  it('рядом с пиком — джиттер этого опроса как есть: всплеск не тянется на следующие опросы', () => {
+    const monitor = new LinkMonitor();
+    const at = (jitter: number) =>
+      monitor.observe(report([pair(), candidate('local'), candidate('remote'), inbound({ jitter })]));
+    expect(at(0.095).jitterNowMs).toBeCloseTo(95, 5);
+    const after = at(0.02);
+    expect(after.jitterMs).toBeCloseTo(76, 5);
+    expect(after.jitterNowMs).toBeCloseTo(20, 5);
+    // Отчёт без входящих дорожек — джиттера этого опроса нет, а не ноль.
+    expect(monitor.observe(report([pair(), candidate('local'), candidate('remote')])).jitterNowMs).toBeNull();
+  });
   it('потери считаются за интервал, а перезапуск счётчиков не выдаёт всплеска', () => {
     const monitor = new LinkMonitor();
     const stats = (received: number, lost: number) =>

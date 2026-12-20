@@ -13,3 +13,6 @@ datasources:
     jsonData:
       timeInterval: 30s
       prometheusType: Prometheus
+      # Стенд `callcord.ru` на машине пульта (20.12.2026) пишет ряды сюда же с меткой `env="dev"`: дашборды продукта их
+      # не видят — VictoriaMetrics добавляет к каждому запросу `extra_filters[]={env!="dev"}` (ряды без среды проходят).
+      customQueryParameters: 'extra_filters%5B%5D=%7Benv%21%3D%22dev%22%7D'

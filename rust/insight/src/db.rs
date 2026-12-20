@@ -36,14 +36,28 @@ pub fn pool(database: &Database) -> PgPool {
 
 /// Миграции вшиты в файл службы. Применённую миграцию править нельзя: sqlx сверяет её отпечаток.
 fn migrator() -> Migrator {
-    let mut migrator = Migrator::with_migrations(vec![Migration::new(
-        1,
-        "init".into(),
-        MigrationType::Simple,
-        include_str!("../migrations/0001_init.sql").into_sql_str(),
-        false,
-    )]);
+    let mut migrator = Migrator::with_migrations(vec![
+        Migration::new(
+            1,
+            "init".into(),
+            MigrationType::Simple,
+            include_str!("../migrations/0001_init.sql").into_sql_str(),
+            false,
+        ),
+        Migration::new(
+            2,
+            "calls".into(),
+            MigrationType::Simple,
+            include_str!("../migrations/0002_calls.sql").into_sql_str(),
+            false,
+        ),
+    ]);
     migrator.create_schema(SCHEMA);
+    // Откат образа: база уже несёт миграцию новее этой сборки. Без этого sqlx отвечает `VersionMissing`, и прежний
+    // образ не поднимается, пока руками не убрать строку из `_sqlx_migrations`. Миграции только добавляют таблицы и
+    // столбцы, так что прежняя сборка на новой схеме работает (ревью волны 20.12.2026). Помогает откату со следующей
+    // волны; откат этой — на образ без этой строки — шагом `docs/RELEASE.md` §5 «Откат».
+    migrator.set_ignore_missing(true);
     migrator
 }
 

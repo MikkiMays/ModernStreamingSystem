@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MusicReport } from './music-player';
 import type { PlayoutSample } from './playout';
-import { INTERVAL_MS, RxQuality, type RxObservation } from './rx-quality';
+import { INTERVAL_MS, MAX_WINDOW_PAUSE_SECONDS, RxQuality, type RxObservation } from './rx-quality';
 
 const sample = (patch: Partial<PlayoutSample>): PlayoutSample => ({ timestamp: 0, ...patch });
 
@@ -227,6 +227,8 @@ describe('сводка приёма раз в 10 с (rooms/{id}/quality)', () =>
       freezes: 2,
       reconnects: 1,
       micSeconds: 2,
+      // Замер видео без названного источника — камера (М2).
+      detail: { freezesCamera: 2 },
     });
     // Новое окно без замеров пути: поля нет вовсе, а не нули.
     rx.observe([video(2_980, 30, 3)], INTERVAL_MS + 2_000);
@@ -311,5 +313,89 @@ describe('музыка в сводке', () => {
     for (const why of ['unsupported', 'clock', 'no-url', 'format', 'stalled', 'blocked', 'feed'])
       expect(fallback(why)).toEqual({ mode: 'live', stalls: 0, fallback: why });
     expect(fallback('platform')).toEqual({ mode: 'live', stalls: 0 });
+  });
+});
+
+describe('разрезы замираний, паузы SFU и сторож пути в сводке (М2)', () => {
+  const video = (
+    id: string,
+    source: RxObservation['source'],
+    freezeCount: number,
+    totalFreezesDuration?: number,
+  ): RxObservation => ({
+    id,
+    kind: 'video',
+    source,
+    sample: sample({ packetsReceived: 100, freezeCount, totalFreezesDuration }),
+    targetMs: 0,
+  });
+
+  it('замирания — по источнику и по длительности; прежнее поле остаётся суммой', () => {
+    const rx = new RxQuality();
+    rx.observe(
+      [video('TR_cam', 'camera', 0, 0), video('TR_scr', 'screen', 0, 0), video('TR_cin', 'cinema', 5, 9)],
+      0,
+    );
+    // Камера: два замирания за 0,4 с — по 0,2 с; показ: одно на 5 с; кинозал стоит на прежних счётчиках.
+    rx.observe(
+      [video('TR_cam', 'camera', 2, 0.4), video('TR_scr', 'screen', 1, 5), video('TR_cin', 'cinema', 5, 9)],
+      2_000,
+    );
+    // Камера: ещё одно на 0,8 с.
+    rx.observe(
+      [
+        video('TR_cam', 'camera', 3, 1.2),
+        video('TR_scr', 'screen', 1, 5),
+        video('TR_cin', 'cinema', 6, 11.5),
+      ],
+      4_000,
+    );
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({
+      freezes: 5,
+      detail: {
+        freezesCamera: 3,
+        freezesScreen: 1,
+        freezesCinema: 1,
+        freezeLe300: 2,
+        freezeLe1s: 1,
+        freezeLe3s: 1,
+        freezeGt3s: 1,
+      },
+    });
+  });
+
+  it('браузер без длительности замираний: источник посчитан, корзин нет', () => {
+    const rx = new RxQuality();
+    rx.observe([video('TR_cam', 'camera', 0)], 0);
+    rx.observe([video('TR_cam', 'camera', 4)], 2_000);
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ freezes: 4, detail: { freezesCamera: 4 } });
+  });
+
+  it('паузы SFU и исходы сторожа пути копятся за окно и начинаются заново', () => {
+    const rx = new RxQuality();
+    rx.observe([], 0);
+    rx.notePauses({ count: 1, seconds: 2.4 });
+    rx.notePauses({ count: 2, seconds: 1.4 });
+    rx.noteRetries(['skipped', 'recovered', 'unchanged', 'unchanged']);
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({
+      detail: { pauses: 3, pauseSeconds: 4, retriesRecovered: 1, retriesUnchanged: 2, retriesSkipped: 1 },
+    });
+    expect(rx.flush(2 * INTERVAL_MS)).toBeNull();
+  });
+
+  /*
+    Секунды пауз — сумма по дорожкам: двенадцать камер на паузе всё десятисекундное окно — уже 120 с, а пропущенные
+    опросы растягивают окно. Прежний потолок в 60 с (ревью волны 20.12.2026) срезал такие окна молча; план — 600.
+  */
+  it('секунды пауз — сумма по дорожкам: окно в 10 с даёт и 120 с; потолок — 600, дальше — сбой часов', () => {
+    const rx = new RxQuality();
+    rx.observe([], 0);
+    rx.notePauses({ count: 12, seconds: 120 });
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ detail: { pauses: 12, pauseSeconds: 120 } });
+    rx.notePauses({ count: 1, seconds: 5_000 });
+    expect(rx.flush(2 * INTERVAL_MS)?.net).toEqual({
+      detail: { pauses: 1, pauseSeconds: MAX_WINDOW_PAUSE_SECONDS },
+    });
+    expect(MAX_WINDOW_PAUSE_SECONDS).toBe(600);
   });
 });

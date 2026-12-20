@@ -73,6 +73,8 @@ export const KINDS = [
   'camera-silenced',
   'camera-missing',
   'camera-stalled',
+  // Кадры стоят, потому что кодировщику не дали полосы: камеру не перезахватывали (К4).
+  'camera-starved',
   'camera-healed',
   'camera-heal-failed',
   'camera-denied',
@@ -318,8 +320,28 @@ export function noteFailure(place: Place, code: string, error?: unknown): void {
   trackError({
     code,
     scope: SCOPES[place] ?? 'app',
-    detail: error instanceof Error || error instanceof DOMException ? error.name : undefined,
+    detail:
+      error instanceof Error || error instanceof DOMException
+        ? error.name
+        : place === 'camera' && EVIDENCE_CODES.has(code) && isCameraEvidence(error)
+          ? error
+          : undefined,
   });
+}
+
+/** События камеры, у которых подробность — свидетели сторожа (`cameraEvidence` в `media/camera-guard.ts`, М2). */
+const EVIDENCE_CODES: ReadonlySet<string> = new Set(['camera-stalled', 'camera-starved', 'camera-muted']);
+const CAMERA_EVIDENCE =
+  /^bwe=(?:\d{1,9}|na) lim=(?:none|cpu|bandwidth|other|unknown) vis=[01] src=(?:flowing|stopped|unknown)$/;
+
+/**
+ * Подробность события камеры для аналитики — ровно свидетели сторожа: `bwe=84 lim=bandwidth vis=1 src=flowing`.
+ * Только числа и слова из перечислений: ни текста ошибки браузера или библиотеки (там бывают адреса и имена
+ * устройств), ни слов человека (`contracts/insight.md`). Любая другая строка в аналитику не уходит (ревью волны
+ * 20.12.2026: прежде проходила любая латинская строка любого места).
+ */
+export function isCameraEvidence(detail: unknown): detail is string {
+  return typeof detail === 'string' && CAMERA_EVIDENCE.test(detail);
 }
 
 const GAME_RULE = /^(DURAK|POKER|CHESS|GARTIC|GAME)_/;

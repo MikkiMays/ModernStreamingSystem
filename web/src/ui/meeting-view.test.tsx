@@ -130,6 +130,62 @@ describe('строка удержания над сценой', () => {
 });
 
 /*
+  Подсказка о пути (К2, 20.12.2026): связь идёт через VPN или по TCP, и видео от этого подвисает. Та же тихая
+  строка, что удержание, — не тревога и не баннер: что происходит и что можно сделать. Её можно закрыть.
+*/
+describe('подсказка о пути над сценой', () => {
+  const media = { status: 'connected' as const, signalHeld: false, holdNotice: false };
+
+  it('путь бедствует — тихая строка с советом и кнопкой «Скрыть»', () => {
+    const dismiss = vi.fn();
+    render(<ControlNotice media={media} control="connected" pathHint onDismissPathHint={dismiss} />);
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent(t(($) => $.meeting.view.pathHint));
+    expect(notice).toHaveClass('control-banner');
+    expect(notice).toHaveAttribute('data-path-hint');
+    expect(notice.querySelector('svg')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: t(($) => $.meeting.view.pathHintDismiss) }));
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it('в Telegram совет другой: VPN там нужен самому Telegram — открыть встречу в браузере', () => {
+    render(<ControlNotice media={media} control="connected" pathHint telegram />);
+    expect(screen.getByRole('status')).toHaveTextContent(t(($) => $.meeting.view.pathHintTelegram));
+    expect(t(($) => $.meeting.view.pathHintTelegram)).not.toBe(t(($) => $.meeting.view.pathHint));
+  });
+
+  /*
+    Ревью волны (20.12.2026): ядро с 20.12 в Москве, и большинству людей VPN для Cord уже не нужен, но у кого-то без
+    него не открываются другие сервисы. Совет — попробовать, а не приказ «выключите».
+  */
+  it('совет мягкий: «попробуйте», а не «выключите»', () => {
+    for (const text of [t(($) => $.meeting.view.pathHint), t(($) => $.meeting.view.pathHintTelegram)]) {
+      expect(text).toMatch(/попробуйте/i);
+      expect(text).not.toMatch(/выключите|отключите/i);
+    }
+  });
+
+  it('пути хорошо — строки нет', () => {
+    render(<ControlNotice media={media} control="connected" />);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('удержание и восстановление сокета старше: строка одна, и она не про путь', () => {
+    render(
+      <ControlNotice media={{ ...media, signalHeld: true, holdNotice: true }} control="connected" pathHint />,
+    );
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByRole('status')).not.toHaveAttribute('data-path-hint');
+    cleanup();
+    render(<ControlNotice media={media} control="recovering" pathHint />);
+    expect(screen.getByRole('status')).toHaveTextContent(t(($) => $.meeting.view.controlRecovering));
+    cleanup();
+    render(<ControlNotice media={{ ...media, status: 'recovering' }} control="connected" pathHint />);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+/*
   Конец встречи. В вебе — «На главную»: оттуда «Недавние» возвращают через `RoomApi.rejoin` с профилем. У встречи
   беседы Telegram (шаг 3) главной нет, а вернуться можно только через службу — «Вернуться во встречу» (её вход
   и есть возврат) и «Закрыть» вместо «На главную».

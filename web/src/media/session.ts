@@ -48,7 +48,14 @@ import {
 import { gpuHint, policyPlatform, probeEncoders, sendableCodecs, watchCpuPressure } from './codec-probe';
 import { CameraLoad, cameraLoadLadder, cameraLoadSignal } from './camera-load';
 import { rememberLayout, retune } from './retune';
-import { CameraGuard, type CameraKind, type HealRequest } from './camera-guard';
+import {
+  cameraEvidence,
+  CameraGuard,
+  captureState,
+  type CameraKind,
+  type CameraLook,
+  type HealRequest,
+} from './camera-guard';
 import { CameraLog } from './camera-log';
 import { pageCodecMemory } from './codec-memory';
 import { allowedScreen, settleMs } from './capabilities';
@@ -88,14 +95,22 @@ import {
   type ScreenAudioEvent,
   type ScreenAudioSource,
 } from './capture';
-import { readUpstream, upstreamDelta, upstreamWatched, type UpstreamReading } from './encoder-health';
+import {
+  encoderStarved,
+  readUpstream,
+  upstreamDelta,
+  upstreamWatched,
+  type UpstreamReading,
+} from './encoder-health';
 import { LiveHealth } from './live-health';
 import { VideoPauses } from './video-pause';
+import { PauseMeter, videoSourceOf } from './freeze-stats';
+import { CameraFreezes, cameraStep, OrderedPath, PathHint } from './ordered-path';
 import { VideoSilence } from './video-silence';
 import { CameraWatch, type CameraAction } from './camera-watch';
 import { videoPool } from './video-pool';
 import { linkChanged, unknownLink, type LinkState } from './link-quality';
-import { PathRetry, starvedUplink } from './path-retry';
+import { PathRetry, RetryLog, starvedUplink } from './path-retry';
 import { LocalNetworks } from './local-networks';
 import { SilenceWatch, transportKeepalives } from './silence-watch';
 import { udpOpen, type IceServerLike } from './udp-probe';
@@ -703,6 +718,23 @@ export class MediaSession {
   private lastNudge = -Infinity;
   /** Медиа застряло на TCP или в узком канале — когда пробовать путь лучше (`path-retry.ts`). */
   private pathRetry = new PathRetry();
+  /** Чем кончались попытки сторожа пути — в сводку приёма и итог звонка (М2). */
+  private retryLog = new RetryLog();
+  /** Паузы чужого видео от SFU: сколько и сколько секунд — туда же (М2). */
+  private pauseMeter = new PauseMeter();
+  /** Упорядоченный путь, которому плохо (К2): своя камера ступенью ниже и тихая подсказка человеку. */
+  private orderedPath = new OrderedPath();
+  private cameraFreezes = new CameraFreezes();
+  private pathHintPolicy = new PathHint();
+  /**
+   * Показать тихую строку «связь идёт через VPN или запасным путём» (`ui/MeetingView.tsx`, К2). Только пока путь
+   * упорядоченный и на нём видна беда; закрытая человеком — до конца встречи не возвращается.
+   */
+  readonly pathHint = new Store(false);
+  dismissPathHint() {
+    this.pathHintPolicy.dismiss();
+    if (this.pathHint.get()) this.pathHint.set(false);
+  }
   private localNetworks = new LocalNetworks();
   /**
    * Камеру в этой встрече уже включали или выбирали руками (переворот, список, предвход). Пока нет —
@@ -779,10 +811,21 @@ export class MediaSession {
    * Своя камера на время лечения и без фона (R189, И6): своя плитка показывает «Камера переподключается…»
    * и «Фон отключён»; кнопка остаётся «включена». Зрителям ничего не говорится.
    */
-  readonly cameraNote = new Store<{ healing: boolean; backgroundOff: boolean }>({
+  readonly cameraNote = new Store<{ healing: boolean; backgroundOff: boolean; starving?: boolean }>({
     healing: false,
     backgroundOff: false,
   });
+  /**
+   * Почему своя камера сейчас не отдаёт кадры — зрителям (К4): `device` — сторож лечит захват, `link` — кодировщику
+   * не дали полосы. `core/meeting.ts` передаёт это ядру, оно — остальным: у зрителя на плитке причина, а не
+   * застывший кадр без слов. `null` — камера идёт.
+   */
+  readonly cameraHold = new Store<'link' | 'device' | null>(null);
+  private syncCameraHold() {
+    const note = this.cameraNote.get();
+    const hold = note.healing ? 'device' : note.starving ? 'link' : null;
+    if (this.cameraHold.get() !== hold) this.cameraHold.set(hold);
+  }
   /** Журнал камеры (И7): в «Диагностику» и обращение. */
   readonly cameraLog = new CameraLog();
   /** Журнал микрофона (R191): что задержало включение. В «Диагностику» и обращение, человеку ничего. */
@@ -795,7 +838,16 @@ export class MediaSession {
    * Safari не хватало, выключенный dynacast слой сходил у них за вставший кодировщик. Выключен хотя бы
    * один слой — «не смотрят»: счётчик кадров здесь — верхнего слоя, а он засыпает первым.
    */
-  private cameraStats: { frames: number | null; watched: boolean; at: number } | null = null;
+  private cameraStats: {
+    frames: number | null;
+    watched: boolean;
+    at: number;
+    /** Свидетели остановки (К4): идут ли кадры от источника и дали ли кодировщику полосу. */
+    capture: CameraLook['capture'];
+    starved: CameraLook['starved'];
+    availableBps: number | null;
+    limitation: string;
+  } | null = null;
   private cameraTimer?: ReturnType<typeof setInterval>;
   /** Когда тёплая камера отдаётся системе (R201). */
   private cameraWarmTimer?: ReturnType<typeof setTimeout>;
@@ -804,7 +856,14 @@ export class MediaSession {
     look: () => {
       const track = this.room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
       if (!(track instanceof LocalVideoTrack))
-        return { raw: null, silenced: false, framesEncoded: null, watched: false };
+        return {
+          raw: null,
+          silenced: false,
+          framesEncoded: null,
+          watched: false,
+          capture: 'unknown',
+          starved: false,
+        };
       const stats =
         this.cameraStats && performance.now() - this.cameraStats.at < 10_000 ? this.cameraStats : null;
       return {
@@ -812,6 +871,8 @@ export class MediaSession {
         silenced: track.isMuted,
         framesEncoded: stats?.frames ?? null,
         watched: stats?.watched ?? false,
+        capture: stats?.capture ?? 'unknown',
+        starved: stats?.starved ?? false,
       };
     },
     wanted: () => !this.disposed && this.wanted.camera,
@@ -830,6 +891,11 @@ export class MediaSession {
       this.cameraNote.update((note) => ({ ...note, healing: active }));
       // Кнопка читает `state.camera` (И6): пересчитать сейчас, а не ждать события SDK.
       this.refreshTracks();
+      this.syncCameraHold();
+    },
+    starving: (active) => {
+      this.cameraNote.update((note) => ({ ...note, starving: active }));
+      this.syncCameraHold();
     },
   });
   private liveSampling = false;
@@ -1037,9 +1103,13 @@ export class MediaSession {
       .on(RoomEvent.TrackStreamStateChanged, (publication, state) => {
         if (this.disposed || publication.kind !== Track.Kind.Video) return;
         console.debug('[cord] stream state', publication.source, publication.trackSid, state);
-        if (state === Track.StreamState.Paused)
+        if (state === Track.StreamState.Paused) {
           this.pauses.pause(publication.trackSid, this.playout.targetFor(publication.trackSid));
-        else this.pauses.resume(publication.trackSid);
+          this.pauseMeter.begin(publication.trackSid, Date.now());
+        } else {
+          this.pauses.resume(publication.trackSid);
+          this.pauseMeter.end(publication.trackSid, Date.now());
+        }
       })
       .on(RoomEvent.TrackSubscriptionFailed, (trackSid, _participant, reason) => {
         if (this.disposed) return;
@@ -1171,6 +1241,14 @@ export class MediaSession {
         tracks.push({
           id: publication.trackSid,
           kind: this.playoutKind(participant.identity, publication.source, track.kind),
+          // Чьё видео — для разреза замираний (М2): камера, показ или служебный участник (кинозал).
+          source:
+            track.kind === Track.Kind.Video
+              ? videoSourceOf({
+                  service: this.serviceParticipants.has(participant.identity),
+                  screen: publication.source === Track.Source.ScreenShare,
+                })
+              : undefined,
           group: this.playoutGroup(participant.identity, publication.source),
           receiver: track.receiver,
           muted: () => publication.isMuted,
@@ -1289,7 +1367,15 @@ export class MediaSession {
           else void this.resetLivePair(found.identity, found.publication.source, true, MEDIA_RESET_GAP_MS);
         }
       this.callQuality.observe(this.playout.link, this.playout.reports, Date.now());
+      this.callQuality.observeVideo(this.playout.samples);
       this.rxQuality.observe(this.playout.samples, Date.now());
+      // Паузы видео от SFU и исходы сторожа пути — и в сводку раз в 10 с, и в итог звонка (М2).
+      const paused = this.pauseMeter.take(Date.now());
+      this.rxQuality.notePauses(paused);
+      this.callQuality.notePauses(paused);
+      const outcomes = this.retryLog.take();
+      this.rxQuality.noteRetries(outcomes);
+      this.callQuality.noteRetries(outcomes);
       // Путь до узла и микрофон — в ту же сводку: из них аналитика считает качество по узлам (R239).
       const link = this.playout.link;
       this.rxQuality.observeLink(
@@ -1328,6 +1414,49 @@ export class MediaSession {
       // Здесь, а не в `watchNetworks`: тот не зовётся на опросе, где сторож пути перезапускает ICE.
       this.followNetworkChange();
       const sending = this.outbound.get();
+      const starved = starvedUplink(sending);
+      // Упорядоченный путь, которому плохо (К2): камера ступенью ниже (`observeCameraLoad`) и тихая подсказка.
+      // Замер без отчёта дорожек пропускается: путь в нём прежний, а замираний «ноль» — не свидетельство.
+      if (read && this.playout.link.ice === 'connected') {
+        // Скрытая страница кадров не рисует, и счётчик замираний у неё растёт сам: такие замирания — не беда
+        // пути. Счётчик при этом читается, чтобы накопленное скрытой страницей не засчиталось после возврата.
+        const cameras = this.cameraFreezes.take(this.playout.samples);
+        const hidden = typeof document !== 'undefined' && document.hidden;
+        this.orderedPath.observe(
+          {
+            path: this.playout.link.path,
+            rttMs: this.playout.link.rttMs,
+            // Джиттер этого опроса, а не пик: пик растягивает один всплеск на три «плохих» замера.
+            jitterMs: this.playout.link.jitterNowMs,
+            frozenPeople: hidden ? 0 : cameras.people,
+            playingPeople: cameras.playing,
+            starved,
+          },
+          Date.now(),
+        );
+        this.retryLog.observe(this.playout.link.ordered || starved, Date.now());
+      } else if (!read) {
+        // Принимать нечего. Один во встрече (рядом разве что службы) — ступень ниже и подсказка о пути никому не
+        // нужны (К2). Люди есть, но ничего не шлют, а смотрят нас — о пути говорят оборот и своя отдача.
+        const alone = [...this.room.remoteParticipants.keys()].every((id) =>
+          this.serviceParticipants.has(id),
+        );
+        if (alone) this.orderedPath.idle(Date.now());
+        else if (this.playout.link.ice === 'connected')
+          this.orderedPath.observe(
+            {
+              path: this.playout.link.path,
+              rttMs: this.playout.link.rttMs,
+              jitterMs: null,
+              frozenPeople: 0,
+              playingPeople: 0,
+              starved,
+            },
+            Date.now(),
+          );
+      }
+      const hinted = this.pathHintPolicy.observe(this.orderedPath.troubled, Date.now());
+      if (hinted !== this.pathHint.get()) this.pathHint.set(hinted);
       // Пока встреча держится без сигнала (`signalLost`), сторожа пути не спрашиваем (05.12.2026): новый раунд
       // ICE без сигнала не согласовать, и `restartIce` выданную попытку отбрасывал — она сгорала впустую, одна
       // из четырёх на эпизод, а с ней и пробуждение по смене сети. Вернётся сигнал — сторож продолжит с того же
@@ -1338,7 +1467,7 @@ export class MediaSession {
           {
             connected: this.playout.link.ice === 'connected',
             ordered: this.playout.link.ordered,
-            starved: starvedUplink(sending),
+            starved,
           },
           Date.now(),
         );
@@ -2102,10 +2231,17 @@ export class MediaSession {
     this.cameraLoad.reset();
     this.cameraLoadApplied = 0;
   }
-  /** Частота, которую кодировщик должен держать сейчас: ступень нагрузки её могла снизить. */
+  /**
+   * Ступень камеры сейчас: ступень нагрузки процессора (R192) и ещё одна ниже, пока путь упорядоченный и ему
+   * плохо (К2, `ordered-path.ts` — отступление от X10 только для TCP/TLS). Глубже лестницы не бывает.
+   */
+  private cameraStepNow(ladder = cameraLoadLadder(this.cameraProfile)) {
+    return cameraStep(this.cameraLoad.step, this.orderedPath.troubled, ladder.length - 1);
+  }
+  /** Частота, которую кодировщик должен держать сейчас: ступень её могла снизить. */
   private cameraFpsNow() {
     const ladder = cameraLoadLadder(this.cameraProfile);
-    return ladder[Math.min(this.cameraLoad.step, ladder.length - 1)]!.fps;
+    return ladder[this.cameraStepNow(ladder)]!.fps;
   }
   private observeCameraLoad(
     track: LocalVideoTrack,
@@ -2121,11 +2257,15 @@ export class MediaSession {
     const ladder = cameraLoadLadder(this.cameraProfile);
     const signal = cameraLoadSignal({ limitation, encodeMs, fps: this.cameraFpsNow(), software });
     this.cameraLoad.observe(signal, ladder.length - 1);
-    const step = Math.min(this.cameraLoad.step, ladder.length - 1);
+    const step = this.cameraStepNow(ladder);
     // Камера занята или выключена — ступень применится на следующем такте, а не потеряется.
     if (step === this.cameraLoadApplied || this.deviceBusy.has('camera') || track.isMuted) return;
     this.cameraLoadApplied = step;
-    this.cameraLog.note('camera-load', `${ladder[step]!.resolution}p${ladder[step]!.fps}`);
+    // В журнале — чья это ступень: пути (К2) или процессора (R192).
+    this.cameraLog.note(
+      this.orderedPath.troubled ? 'camera-path' : 'camera-load',
+      `${ladder[step]!.resolution}p${ladder[step]!.fps}`,
+    );
     void this.retuneCamera(track, { ...this.cameraProfile, ...ladder[step]! })
       .catch(() => false)
       .then((done) => {
@@ -2485,10 +2625,12 @@ export class MediaSession {
     // На TCP перезапуск только при открытом UDP: на закрытом он роняет видео на минуты (`udp-probe.ts`).
     if (ordered && !(await udpOpen(this.room.engine?.latestJoinResponse?.iceServers ?? []))) {
       console.info('[cord] UDP до сервера закрыт — путь не трогаем', { path });
+      this.retryLog.skipped();
       return;
     }
     if (this.disposed || this.room.state !== 'connected') return;
     console.info('[cord] ищем путь лучше — перезапуск ICE', { path });
+    this.retryLog.started(Date.now());
     void this.room.engine?.pcManager?.triggerIceRestart().catch(() => {});
   }
   /**
@@ -2894,6 +3036,8 @@ export class MediaSession {
     this.videoSilence.clear();
     // Застывшее у всех объясняет плашка восстановления, а не «слабая связь» на каждой плитке.
     this.pauses.suspend();
+    // Связь пересобирается: дорожки будут новые, о паузе SFU скажет заново — счёт пауз на этом закрыт.
+    this.pauseMeter.endAll(Date.now());
     // Счётчики приёма новой сессии начнутся с нуля: разности со старыми — не сводка.
     this.rxQuality.reset();
     const fresh = this.deadlineTimer === undefined;
@@ -3066,11 +3210,11 @@ export class MediaSession {
     this.room.remoteParticipants.forEach(collect);
     this.tracks.set(tiles);
     // Отписка, снятие дорожки, уход участника — конец паузы этой дорожки: надпись не переживает видео.
-    this.pauses.retain(
-      new Set(
-        tiles.filter((tile) => !tile.local && tile.track.kind === Track.Kind.Video).map((tile) => tile.id),
-      ),
+    const remoteVideo = new Set(
+      tiles.filter((tile) => !tile.local && tile.track.kind === Track.Kind.Video).map((tile) => tile.id),
     );
+    this.pauses.retain(remoteVideo);
+    this.pauseMeter.retain(remoteVideo, Date.now());
     const local = this.room.localParticipant;
     const published = local.getTrackPublication(Track.Source.Microphone)?.track;
     const mic = !published
@@ -3627,8 +3771,22 @@ export class MediaSession {
   }
   /** Событие камеры — в журнал камеры, журнал браузера и счётчик ядра (И7); человеку — ничего. */
   private noteCamera(kind: CameraKind | 'background-stalled' | 'background-dropped', detail?: string) {
+    // Остановке кадров — свидетели (М2): полоса отправителя, причина тесноты, видимость страницы, источник кадров.
+    // По ним и видно, встала камера или кодировщику не дали полосы.
+    if (!detail && (kind === 'camera-stalled' || kind === 'camera-starved' || kind === 'camera-muted'))
+      detail = this.cameraEvidence();
     this.cameraLog.note(kind, detail);
     noteFailure('camera', kind, detail);
+  }
+  private cameraEvidence() {
+    const stats =
+      this.cameraStats && performance.now() - this.cameraStats.at < 10_000 ? this.cameraStats : null;
+    return cameraEvidence({
+      availableBps: stats?.availableBps ?? null,
+      limitation: stats?.limitation ?? 'unknown',
+      visible: typeof document === 'undefined' || !document.hidden,
+      capture: stats?.capture ?? 'unknown',
+    });
   }
   /**
    * Вылечить камеру в той же публикации (R189, И4). `missing` — публикации нет: публикуем заново, как
@@ -4249,7 +4407,8 @@ export class MediaSession {
         if (this.disposed || cycle !== this.connectionCycle) return;
         if (!report) continue;
         const reading = readUpstream(report);
-        const delta = upstreamDelta(this.upstreamReadings.get(source), reading);
+        const before = this.upstreamReadings.get(source);
+        const delta = upstreamDelta(before, reading);
         this.upstreamReadings.set(source, reading);
         // Сторожу камеры: кодируются ли кадры и смотрит ли кто-то (спящий слой dynacast — не смотрит).
         // С 05.12.2026 «спит ли слой» спрашиваем и у параметров отправителя: Firefox и Safari в отчёте
@@ -4259,6 +4418,10 @@ export class MediaSession {
             frames: reading.top?.frames ?? null,
             watched: upstreamWatched(reading, encodingsOf(track), track.isUpstreamPaused),
             at: performance.now(),
+            capture: captureState(before?.sourceFrames ?? null, reading.sourceFrames),
+            starved: encoderStarved(reading),
+            availableBps: reading.availableBps,
+            limitation: reading.limitation,
           };
         const targetFps = source === 'screen' ? screenFps(this.profile) : this.cameraFpsNow();
         if (index === 0 && reading.width)

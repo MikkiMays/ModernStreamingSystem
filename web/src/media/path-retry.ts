@@ -190,3 +190,49 @@ export class PathRetry {
     return true;
   }
 }
+
+/** Чем кончилась попытка сторожа пути: путь наладился, остался плохим — или её отменила проба UDP. */
+export type RetryOutcome = 'recovered' | 'unchanged' | 'skipped';
+
+/** Сколько после перезапуска ICE ждать вердикта: новая пара выбирается за секунды, дольше — уже не от него. */
+export const RETRY_VERDICT_MS = 20_000;
+
+/**
+ * Попытки сторожа пути и их исход — в сводку приёма и итог звонка (М2, расследование замираний 20.12.2026).
+ *
+ * ЗАЧЕМ. Сторож перезапускает ICE, пока путь упорядоченный или отдачу душит канал, но никто не считал, сколько
+ * раз и помогло ли. Отсюда и неотвеченный вопрос расследования: не уходит ли перезапуск на закрытый UDP там, где
+ * оператор пропускает порт пробы (3478), но не медиапорты. Исход `unchanged` на упорядоченном пути — ответ.
+ *
+ * Здесь только счёт: `started` — ICE перезапущен, `skipped` — проба UDP сказала «закрыт» и перезапуска не было,
+ * `observe` — очередной замер пути (плохой — упорядоченный или душит канал).
+ */
+export class RetryLog {
+  private pendingSince: number | null = null;
+  private outcomes: RetryOutcome[] = [];
+
+  skipped() {
+    this.outcomes.push('skipped');
+  }
+
+  started(now: number) {
+    // Прежняя попытка вердикта не дождалась, а путь всё ещё просит новую — значит, не помогла.
+    if (this.pendingSince !== null) this.outcomes.push('unchanged');
+    this.pendingSince = now;
+  }
+
+  observe(bad: boolean, now: number) {
+    if (this.pendingSince === null) return;
+    if (!bad) this.outcomes.push('recovered');
+    else if (now - this.pendingSince >= RETRY_VERDICT_MS) this.outcomes.push('unchanged');
+    else return;
+    this.pendingSince = null;
+  }
+
+  /** Исходы с прошлого вызова. */
+  take(): RetryOutcome[] {
+    const taken = this.outcomes;
+    this.outcomes = [];
+    return taken;
+  }
+}

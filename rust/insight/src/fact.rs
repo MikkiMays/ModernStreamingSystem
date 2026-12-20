@@ -17,6 +17,7 @@ pub const TYPES: &[&str] = &[
     "meeting_open",
     "meeting_close",
     "quality",
+    "call",
     "integration_open",
     "integration_close",
     "integration_error",
@@ -57,6 +58,19 @@ impl Fact {
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 0.0)
             .unwrap_or(0.0)
+    }
+
+    /// Неотрицательное целое или «не было»: поля нет, оно `null` или не число.
+    pub fn maybe_int(&self, key: &str) -> Option<i64> {
+        self.maybe_num(key).map(|n| n.round() as i64)
+    }
+
+    /// Неотрицательное число или «не было».
+    pub fn maybe_num(&self, key: &str) -> Option<f64> {
+        self.fields
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
     }
 
     pub fn flag(&self, key: &str) -> bool {
@@ -185,6 +199,17 @@ mod tests {
                 quality.int("freezes")
             ),
             (0.013, true, 0)
+        );
+        // «Не было» отличается от нуля: поля нет, оно отрицательное или не число — `None`.
+        assert_eq!(
+            (
+                quality.maybe_int("mic_s"),
+                quality.maybe_num("loss"),
+                quality.maybe_int("freezes"),
+                quality.maybe_int("rtt"),
+                quality.maybe_num("relay"),
+            ),
+            (Some(10), Some(0.013), None, None, None)
         );
         assert_eq!(
             parsed.facts[2].members(),

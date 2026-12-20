@@ -111,7 +111,9 @@ public class RxQuality {
    * Путь до медиаузла и свой микрофон за окно (R239) — только для факта {@code quality} аналитики:
    * доля потерянных пакетов приёма, оборот, шёл ли звонок через TURN, замирания принятого видео,
    * переподключения и секунды включённого микрофона. Каждое поле необязательно: чего клиент не
-   * измерил, того в факте нет.
+   * измерил, того в факте нет. {@code detail} (М2) — разрезы за окно: что замирало и надолго ли,
+   * паузы SFU, исходы сторожа пути; они ложатся в метры ({@link #detail}), а в факт не идут —
+   * строкой на вход их несёт итог звонка ({@link InsightFacts#call}).
    */
   public record Net(
       @DecimalMin("0") @DecimalMax("1") Double loss,
@@ -119,7 +121,18 @@ public class RxQuality {
       Boolean relay,
       @Min(0) @Max(100_000) Integer freezes,
       @Min(0) @Max(1_000) Integer reconnects,
-      @DecimalMin("0") @DecimalMax("60") Double micSeconds) {}
+      @DecimalMin("0") @DecimalMax("60") Double micSeconds,
+      @Valid ClientQuality.QualityDetail detail) {
+    public Net(
+        Double loss,
+        Integer rttMs,
+        Boolean relay,
+        Integer freezes,
+        Integer reconnects,
+        Double micSeconds) {
+      this(loss, rttMs, relay, freezes, reconnects, micSeconds, null);
+    }
+  }
 
   /**
    * Как слушатель играет музыку встречи ({@code media/music-player.ts}): файлом по общим часам или
@@ -266,6 +279,63 @@ public class RxQuality {
             .register(registry)
             .increment();
     if (summary.music() != null) music(summary.music());
+    if (summary.net() != null && summary.net().detail() != null) detail(summary.net().detail());
+  }
+
+  /**
+   * Разрезы качества за окно (М2): замирания по источнику видео и по длительности, паузы видео от
+   * SFU, исходы сторожа пути. Метки {@code kind} у этих метров нет намеренно: одноимённую метку
+   * цели сбор ставит поверх ({@code infra/monitoring/scrape.yml}, М4).
+   */
+  private void detail(ClientQuality.QualityDetail detail) {
+    labelled(
+        "cord.rx.freezes",
+        "Замирания принятого видео по источнику (сводки приёма)",
+        "source",
+        "camera",
+        detail.freezesCamera());
+    labelled(
+        "cord.rx.freezes",
+        "Замирания принятого видео по источнику (сводки приёма)",
+        "source",
+        "screen",
+        detail.freezesScreen());
+    labelled(
+        "cord.rx.freezes",
+        "Замирания принятого видео по источнику (сводки приёма)",
+        "source",
+        "cinema",
+        detail.freezesCinema());
+    var lengths = "Замирания принятого видео по длительности (сводки приёма)";
+    labelled("cord.rx.freeze.lengths", lengths, "length", "le300ms", detail.freezeLe300());
+    labelled("cord.rx.freeze.lengths", lengths, "length", "le1s", detail.freezeLe1s());
+    labelled("cord.rx.freeze.lengths", lengths, "length", "le3s", detail.freezeLe3s());
+    labelled("cord.rx.freeze.lengths", lengths, "length", "gt3s", detail.freezeGt3s());
+    plain("cord.rx.video.pauses", "Паузы чужого видео от SFU (сводки приёма)", detail.pauses());
+    plain(
+        "cord.rx.video.pause.seconds",
+        "Секунды, когда SFU не слал зрителю видео (сводки приёма)",
+        detail.pauseSeconds());
+    var retries = "Попытки сторожа пути (перезапуск ICE) по исходу";
+    labelled(
+        "cord.client.path.retries", retries, "outcome", "recovered", detail.retriesRecovered());
+    labelled(
+        "cord.client.path.retries", retries, "outcome", "unchanged", detail.retriesUnchanged());
+    labelled("cord.client.path.retries", retries, "outcome", "skipped", detail.retriesSkipped());
+  }
+
+  private void labelled(String name, String description, String tag, String value, Integer amount) {
+    if (amount == null || amount <= 0) return;
+    Counter.builder(name)
+        .description(description)
+        .tag(tag, value)
+        .register(registry)
+        .increment(amount);
+  }
+
+  private void plain(String name, String description, Integer amount) {
+    if (amount == null || amount <= 0) return;
+    Counter.builder(name).description(description).register(registry).increment(amount);
   }
 
   /**

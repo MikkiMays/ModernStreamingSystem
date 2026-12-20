@@ -88,6 +88,7 @@ public class ClientErrors {
           "camera-silenced",
           "camera-missing",
           "camera-stalled",
+          "camera-starved",
           "camera-healed",
           "camera-heal-failed",
           "camera-denied",

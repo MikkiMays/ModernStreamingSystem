@@ -1,4 +1,7 @@
+import { emptyTally, freezeFields, tallyFreezes, type PauseCount } from './freeze-stats';
 import type { LinkPath, LinkState } from './link-quality';
+import type { RetryOutcome } from './path-retry';
+import { pathFields, type QualityDetail, type RxObservation } from './rx-quality';
 
 /**
  * Итог звонка для владельца сервера (`POST /rooms/{id}/client-report`, docs/observability.md §15).
@@ -12,6 +15,11 @@ import type { LinkPath, LinkState } from './link-quality';
  * (`PlayoutController.tick`): путь, оборот, потери и джиттер — `LinkState`, байты, кодек и замирания —
  * `inbound-rtp` тех же отчётов. Своего опроса getStats здесь нет; кодек отдачи приносит опрос
  * отдачи (`notePublished`).
+ *
+ * РАЗРЕЗЫ (М1, 20.12.2026). Расследованию замираний не хватило итога по человеку: ядро складывало итоги в сумму на
+ * встречу, а сам итог не говорил, что замирало (камера, показ, кинозал), надолго ли, сколько раз видео ставил на
+ * паузу SFU и чем кончались попытки сторожа пути. Теперь это поля итога — те же, что в сводке раз в десять секунд
+ * (`rx-quality.ts`), но за весь звонок; ядро передаёт итог службе аналитики строкой на вход.
  */
 export type VideoCodec = 'vp8' | 'vp9' | 'h264' | 'h265' | 'av1' | 'other';
 
@@ -32,6 +40,13 @@ export interface CallReport {
    * Старое ядро поле пропускает.
    */
   publishCodec?: VideoCodec | null;
+  /**
+   * Сессия аналитики этой страницы (`core/insight.ts`) — по ней служба аналитики находит платформу входа: ОС,
+   * браузер, страну и сеть (М1). Ядро её не хранит, только передаёт вместе с итогом.
+   */
+  sid?: string;
+  /** Разрезы за весь звонок (М1): что замирало и надолго ли, паузы SFU, исходы сторожа пути. */
+  detail?: QualityDetail;
 }
 
 /** Короче этого — не звонок, а заглянул и ушёл: итог не шлётся. */
@@ -70,10 +85,44 @@ export class CallQuality {
   private codecs = new Map<VideoCodec, number>();
   private sent = new Map<VideoCodec, number>();
   private paths = new Map<LinkPath, number>();
+  /** Счётчики замираний дорожек на прошлом опросе — для разрезов; по `trackSid`, а не по номеру отчёта. */
+  private frozen = new Map<string, { count: number; seconds: number }>();
+  private tally = emptyTally();
+  private pauses: PauseCount = { count: 0, seconds: 0 };
+  private retries: Record<RetryOutcome, number> = { recovered: 0, unchanged: 0, skipped: 0 };
 
   /** Своя отдача за интервал: кодек и байты (`MediaSession.sampleUpstream`). */
   notePublished(codec: VideoCodec, bytes: number) {
     if (bytes > 0) this.sent.set(codec, (this.sent.get(codec) ?? 0) + bytes);
+  }
+
+  /**
+   * Замеры принятого видео с источником (`PlayoutController.samples`) — для разрезов замираний. Первый замер
+   * дорожки — точка отсчёта; счётчик пошёл заново — тоже: разность не вычитается.
+   */
+  observeVideo(observations: readonly RxObservation[]) {
+    for (const { id, kind, source, sample } of observations) {
+      if (kind !== 'video') continue;
+      const now = {
+        count: finite(sample.freezeCount) ?? 0,
+        seconds: finite(sample.totalFreezesDuration) ?? 0,
+      };
+      const before = this.frozen.get(id);
+      this.frozen.set(id, now);
+      if (!before || now.count < before.count) continue;
+      tallyFreezes(this.tally, source ?? 'camera', now.count - before.count, now.seconds - before.seconds);
+    }
+  }
+
+  /** Паузы видео от SFU с прошлого опроса (`PauseMeter.take`). */
+  notePauses(paused: PauseCount) {
+    this.pauses.count += Math.max(0, paused.count);
+    this.pauses.seconds += Math.max(0, paused.seconds);
+  }
+
+  /** Чем кончились попытки сторожа пути (`RetryLog.take`). */
+  noteRetries(outcomes: readonly RetryOutcome[]) {
+    for (const outcome of outcomes) this.retries[outcome]++;
   }
 
   /** Один опрос: состояние канала и отчёты getStats подписанных дорожек. */
@@ -137,6 +186,10 @@ export class CallQuality {
         (best, entry) => (!best || entry[1] > best[1] ? entry : best),
         null,
       )?.[0] ?? null;
+    const detail: QualityDetail = {
+      ...freezeFields(this.tally),
+      ...pathFields(this.pauses, this.retries, seconds),
+    };
     return {
       seconds,
       rttMs: median === null ? null : Math.min(60_000, Math.round(median)),
@@ -152,6 +205,7 @@ export class CallQuality {
       path: most(this.paths) ?? 'unknown',
       codec: most(this.codecs),
       publishCodec: most(this.sent),
+      ...(Object.keys(detail).length ? { detail } : {}),
     };
   }
 }

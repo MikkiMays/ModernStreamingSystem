@@ -121,6 +121,67 @@ describe('пауза камеры на плитке', () => {
     expect(tileOf('Аня').getAttribute('data-paused')).toBeNull();
   });
 
+  /*
+    К4 (20.12.2026): камера встала у самого издателя, и он сказал почему (`cameraHold` участника из ядра). Зритель
+    видит причину сразу и её словами — а не застывший кадр без слов и не «слабая связь» про собственный канал.
+  */
+  it('издатель сказал, что его камере не дали полосы, — у остановки на его плитке причина, главнее догадок зрителя', () => {
+    const HELD = 'Камера на паузе: у собеседника слабая связь';
+    const meeting = fakeMeeting({
+      people: [person('me', 'Я'), person('ann', 'Аня', { cameraHold: 'link' })],
+    });
+    render(<Stage meeting={meeting} />);
+    // Ревью волны (20.12.2026): пока сам зритель остановки не видит (кадры идут — другой слой, пометка устарела),
+    // надписи нет: она легла бы на живую картинку.
+    expect(screen.queryByText(HELD)).toBeNull();
+    expect(tileOf('Аня').getAttribute('data-paused')).toBeNull();
+    // Свои наблюдения зрителя («картинка не обновляется», пауза SFU) причину издателя не перебивают.
+    act(() => meeting.media.videoPaused.set({ TR_cam: 'silent' }));
+    expect(within(tileOf('Аня')).getByText(HELD)).toBeVisible();
+    expect(tileOf('Аня').getAttribute('data-paused')).toBe('held');
+    expect(screen.queryByText('Картинка не обновляется')).toBeNull();
+    act(() => meeting.media.videoPaused.set({ TR_cam: 'sfu' }));
+    expect(within(tileOf('Аня')).getByText(HELD)).toBeVisible();
+    expect(screen.queryByText(PAUSED)).toBeNull();
+    // Кадр под надписью остаётся.
+    expect(tileOf('Аня').querySelector('video.camera-video')).not.toBeNull();
+    // Кадры пошли — надпись гаснет, хотя пометка ещё не снята.
+    act(() => meeting.media.videoPaused.set({}));
+    expect(screen.queryByText(HELD)).toBeNull();
+  });
+
+  it('камера издателя переподключается — свои слова; незнакомое слово ядра причиной не становится', () => {
+    const meeting = fakeMeeting({
+      people: [person('me', 'Я'), person('ann', 'Аня', { cameraHold: 'device' })],
+    });
+    meeting.media.videoPaused.set({ TR_cam: 'silent' });
+    const view = render(<Stage meeting={meeting} />);
+    expect(within(tileOf('Аня')).getByText('Камера собеседника переподключается…')).toBeVisible();
+    view.unmount();
+    const odd = fakeMeeting({
+      people: [person('me', 'Я'), person('ann', 'Аня', { cameraHold: 'что-то новое' })],
+    });
+    odd.media.videoPaused.set({ TR_cam: 'silent' });
+    render(<Stage meeting={odd} />);
+    expect(tileOf('Аня').getAttribute('data-paused')).toBe('silent');
+  });
+
+  it('пометка есть, а камера выключена или участник переподключается — причины остановки не видно', () => {
+    const off = fakeMeeting({
+      people: [person('me', 'Я'), person('ann', 'Аня', { cameraHold: 'link' })],
+      tracks: [video('TR_cam', 'ann', Track.Source.Camera, true)],
+    });
+    const view = render(<Stage meeting={off} />);
+    expect(tileOf('Аня').getAttribute('data-paused')).toBeNull();
+    view.unmount();
+    const lost = fakeMeeting({
+      people: [person('me', 'Я'), person('ann', 'Аня', { status: 'RECOVERING', cameraHold: 'link' })],
+    });
+    render(<Stage meeting={lost} />);
+    expect(within(tileOf('Аня')).getByText('Восстанавливаем связь…')).toBeVisible();
+    expect(tileOf('Аня').getAttribute('data-paused')).toBeNull();
+  });
+
   it('«Готовится показ…» — на плитке показа (R183), пауза камеры — на плитке человека', () => {
     const meeting = fakeMeeting({
       people: [

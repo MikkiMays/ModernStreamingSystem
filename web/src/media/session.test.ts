@@ -31,7 +31,7 @@ import type { RoomApi } from '../api/client';
 import type { CaptureAdapter, ScreenAudioEvent, ScreenAudioSource } from './capture';
 import { fakeCameraTrack } from './fake-track';
 import { STALL_MS } from './camera-guard';
-import { unknownLink } from './link-quality';
+import { unknownLink, type LinkState } from './link-quality';
 import { CordAudioProcessor } from './audio';
 import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
@@ -1456,7 +1456,15 @@ function pathFixture(random?: () => number) {
    * Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE, путь по TCP;
    * `silent` — отчётов дорожек на этом опросе нет вовсе (пропущенное чтение).
    */
-  const stats = { rtp: 0, keepalives: 0, ice: 'connected', ordered: false, silent: false };
+  const stats = {
+    rtp: 0,
+    keepalives: 0,
+    ice: 'connected',
+    ordered: false,
+    silent: false,
+    /** Что ещё известно о пути: сам путь, оборот, джиттер (К2). */
+    link: {} as Partial<LinkState>,
+  };
   const report = () =>
     new Map<string, object>([
       ['T', { type: 'transport', selectedCandidatePairId: 'P' }],
@@ -1466,7 +1474,7 @@ function pathFixture(random?: () => number) {
   vi.spyOn(inner.playout, 'tick').mockResolvedValue([]);
   Object.defineProperty(inner.playout, 'reports', { get: () => (stats.silent ? [] : [report()]) });
   Object.defineProperty(inner.playout, 'link', {
-    get: () => ({ ...unknownLink, ice: stats.ice, ordered: stats.ordered }),
+    get: () => ({ ...unknownLink, ice: stats.ice, ordered: stats.ordered, ...stats.link }),
   });
   const changed = vi.spyOn(inner.localNetworks, 'changed').mockResolvedValue(false);
   const wake = vi.spyOn(inner.pathRetry, 'wake');
@@ -5412,6 +5420,209 @@ describe('сторож камеры: выключенный dynacast слой �
       await pass(STALL_MS * 2);
       expect(restartTrack).toHaveBeenCalledOnce();
       expect(media.cameraLog.events.get()[0]?.kind).toBe('camera-stalled');
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
+/*
+  К2 и М2 (20.12.2026): проводка в опросе статистики. Сами решения — в `ordered-path.test.ts`, `path-retry.test.ts`
+  и `freeze-stats.test.ts`; здесь — что сессия их спрашивает и куда кладёт ответ.
+*/
+describe('упорядоченный путь, которому плохо: подсказка и исходы сторожа пути в сводке', () => {
+  const tcp = (rttMs: number): Partial<LinkState> => ({ path: 'direct-tcp', rttMs });
+
+  it('TCP с большим оборотом — подсказка появляется; закрыл — больше не возвращается', async () => {
+    const { media, stats, polls } = pathFixture();
+    try {
+      stats.ordered = true;
+      stats.link = tcp(400);
+      await polls(2, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      await polls(1, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(true);
+      media.dismissPathHint();
+      expect(media.pathHint.get()).toBe(false);
+      await polls(400, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('здоровый TCP и плохой UDP подсказки не дают: когда всё хорошо, её нет, а на UDP канал кадр не трогает', async () => {
+    const { media, stats, polls } = pathFixture();
+    try {
+      stats.ordered = true;
+      stats.link = tcp(30);
+      await polls(60, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      stats.ordered = false;
+      stats.link = { path: 'direct-udp', rttMs: 900, jitterMs: 300 };
+      await polls(60, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  /*
+    Замирания чужих камер — признак беды пути, но только пока страница видна: скрытая вкладка кадров не рисует, и
+    счётчик замираний у неё растёт сам по себе. Иначе свернувший окно получал бы ступень ниже и подсказку ни за что.
+  */
+  /** Камеры собеседников в замерах сессии: `who` — их люди; замирания и кадры растут, как скажет тест. */
+  function cameras(inner: unknown, who: string[]) {
+    const counts = { frozen: 0, frames: 0 };
+    Object.defineProperty((inner as { playout: object }).playout, 'samples', {
+      get: () =>
+        who.map((person) => ({
+          id: `TR_${person}`,
+          kind: 'video',
+          source: 'camera',
+          group: `${person}:camera`,
+          sample: { timestamp: 0, freezeCount: counts.frozen, framesDecoded: counts.frames },
+          targetMs: 0,
+        })),
+    });
+    return counts;
+  }
+
+  it('замирания камер всех собеседников разом на TCP дают подсказку, а у скрытой страницы — нет', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    const counts = cameras(inner, ['ann', 'bob']);
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    /** Столько опросов, и перед каждым у чужих камер ещё одно замирание. */
+    const freezing = async (count: number) => {
+      for (let i = 0; i < count; i++) {
+        counts.frozen += 1;
+        counts.frames += 30;
+        await polls(1, { rtp: 1_000 });
+      }
+    };
+    try {
+      stats.ordered = true;
+      stats.link = tcp(30);
+      hidden.mockReturnValue(true);
+      await freezing(5);
+      expect(media.pathHint.get()).toBe(false);
+      await freezing(25);
+      expect(media.pathHint.get()).toBe(false);
+      hidden.mockReturnValue(false);
+      // Первый видимый опрос — замирания, накопленные скрытой страницей, не в счёт.
+      await polls(2, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      await freezing(3);
+      expect(media.pathHint.get()).toBe(true);
+    } finally {
+      hidden.mockRestore();
+      media.dispose();
+    }
+  });
+
+  /*
+    Ревью волны (20.12.2026): замирания камеры одного собеседника — чаще беда его отдачи, а не нашего пути. Здоровый
+    TCP и один такой собеседник держали свою камеру ступенью ниже почти весь час и советовали «выключить VPN».
+  */
+  it('здоровый TCP и один собеседник с замираниями — ни подсказки, ни ступени', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    const counts = cameras(inner, ['ann']);
+    try {
+      stats.ordered = true;
+      stats.link = tcp(40);
+      for (let i = 0; i < 60; i++) {
+        counts.frozen += 1;
+        counts.frames += 30;
+        await polls(1, { rtp: 1_000 });
+        expect(media.pathHint.get()).toBe(false);
+        expect((inner as unknown as { orderedPath: { troubled: boolean } }).orderedPath.troubled).toBe(false);
+      }
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('пик джиттера держится после одного всплеска, а судит джиттер опроса — подсказки нет', async () => {
+    const { media, stats, polls } = pathFixture();
+    try {
+      stats.ordered = true;
+      // Всплеск 95 мс на одном опросе: пик затухает 95 → 76 → 61, джиттер опроса — снова 20.
+      stats.link = { ...tcp(40), jitterMs: 95, jitterNowMs: 95 };
+      await polls(1, { rtp: 1_000 });
+      stats.link = { ...tcp(40), jitterMs: 76, jitterNowMs: 20 };
+      await polls(1, { rtp: 1_000 });
+      stats.link = { ...tcp(40), jitterMs: 61, jitterNowMs: 20 };
+      await polls(1, { rtp: 1_000 });
+      stats.link = { ...tcp(40), jitterMs: 49, jitterNowMs: 20 };
+      await polls(30, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      // А три опроса подряд с джиттером 95 — беда, и подсказка есть.
+      stats.link = { ...tcp(40), jitterMs: 95, jitterNowMs: 95 };
+      await polls(3, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(true);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('один во встрече (принимать нечего) — беда пути снимается: ступень и подсказка никому не нужны', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    const troubled = () => (inner as unknown as { orderedPath: { troubled: boolean } }).orderedPath.troubled;
+    try {
+      stats.ordered = true;
+      stats.link = tcp(400);
+      await polls(3, { rtp: 1_000 });
+      expect(troubled()).toBe(true);
+      expect(media.pathHint.get()).toBe(true);
+      stats.silent = true;
+      await polls(5);
+      expect(troubled()).toBe(false);
+      expect(media.pathHint.get()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('собеседник есть, но принимать от него нечего — о пути судят оборот и своя отдача', async () => {
+    const { media, inner, room, stats, polls } = pathFixture();
+    const troubled = () => (inner as unknown as { orderedPath: { troubled: boolean } }).orderedPath.troubled;
+    (room.remoteParticipants as Map<string, unknown>).set('peer', {
+      identity: 'peer',
+      trackPublications: new Map(),
+      audioTrackPublications: new Map(),
+      videoTrackPublications: new Map(),
+    });
+    try {
+      stats.ordered = true;
+      stats.silent = true;
+      stats.link = tcp(400);
+      await polls(30);
+      expect(troubled()).toBe(true);
+      stats.link = tcp(40);
+      await polls(31);
+      expect(troubled()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сторож пути перезапустил ICE, а путь остался TCP — исход `unchanged` уходит в сводку и в итог звонка', async () => {
+    const { media, room, stats, polls } = pathFixture();
+    const restart = vi.fn(async () => {});
+    Object.assign(room, { engine: { pcManager: { triggerIceRestart: restart } } });
+    const sent = vi.fn();
+    media.onRxQuality = sent;
+    try {
+      stats.ordered = true;
+      stats.link = tcp(30);
+      // Первая попытка — на 22-й секунде, вердикт — через 20 с после неё, сводка — раз в 10 с.
+      await polls(11, { rtp: 1_000 });
+      expect(restart).toHaveBeenCalledTimes(1);
+      await polls(16, { rtp: 1_000 });
+      const nets = sent.mock.calls.map(([summary]) => (summary as RxSummary).net);
+      expect(nets.filter((net) => net?.detail?.retriesUnchanged === 1)).toHaveLength(1);
+      expect(nets.some((net) => net?.detail?.retriesRecovered || net?.detail?.retriesSkipped)).toBe(false);
+      expect(media.callReport()?.detail).toEqual({ retriesUnchanged: 1 });
     } finally {
       media.dispose();
     }

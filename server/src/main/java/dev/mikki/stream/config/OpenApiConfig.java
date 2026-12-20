@@ -109,7 +109,8 @@ public class OpenApiConfig {
                   "decodes",
                   "deafened",
                   "via",
-                  "invitedBy"));
+                  "invitedBy",
+                  "cameraHold"));
       schemas.get("EventPayload").getRequired().removeAll(List.of("screenId", "participantId"));
       schemas
           .get("Snapshot")

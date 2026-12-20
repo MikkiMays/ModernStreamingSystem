@@ -1,4 +1,5 @@
 import type { FailReason } from './codec-policy';
+import { readCandidatePair } from './link-quality';
 
 /**
  * Сторож одного кодировщика (камеры или показа — у каждого свой, R152): когда отступить на ступень
@@ -176,6 +177,12 @@ export interface UpstreamReading {
   /** Слоёв в отчёте — simulcast виден их числом. */
   layers: number;
   top: TopLayer | null;
+  /** Кадров отдал сам источник (`media-source.frames`): стоит — встал захват, а не кодировщик. `null` — не знаем. */
+  sourceFrames: number | null;
+  /** Оценка полосы отправителя, бит/с (`availableOutgoingBitrate` выбранной пары); `null` — браузер не отдаёт. */
+  availableBps: number | null;
+  /** Что распределитель полосы дал кодировщику, бит/с (сумма `targetBitrate` слоёв); `null` — не знаем. */
+  targetBps: number | null;
 }
 
 const finite = (value: unknown): number | null =>
@@ -192,10 +199,17 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
     dormant: false,
     layers: 0,
     top: null,
+    sourceFrames: null,
+    availableBps: null,
+    targetBps: null,
   };
   let named = false;
+  if (report) reading.availableBps = finite(readCandidatePair(report)?.availableOutgoingBitrate);
   report?.forEach((stat) => {
+    if (stat.type === 'media-source' && stat.kind === 'video') reading.sourceFrames = finite(stat.frames);
     if (stat.type !== 'outbound-rtp' || (stat.kind ?? stat.mediaType) !== 'video') return;
+    const target = finite(stat.targetBitrate);
+    if (target !== null) reading.targetBps = (reading.targetBps ?? 0) + target;
     reading.layers++;
     if (typeof stat.qualityLimitationReason === 'string') named = true;
     if (typeof stat.qualityLimitationReason === 'string' && stat.qualityLimitationReason !== 'none')
@@ -231,6 +245,38 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
   });
   if (!named && reading.layers) reading.limitation = 'unknown';
   return reading;
+}
+
+/**
+ * Полоса отправителя, бит/с, ниже которой кодировать нечем: самый скромный наш слой — 100 кбит/с (`profiles.ts`).
+ */
+export const STARVED_BPS = 100_000;
+
+/**
+ * Насколько уверенно кодировщику не дали полосы: `measured` — по замеру (распределитель дал ноль, оценка полосы ниже
+ * самого скромного слоя), `named` — только по слову браузера (`qualityLimitationReason === 'bandwidth'`), `false` —
+ * свидетельства нет.
+ */
+export type Starved = false | 'named' | 'measured';
+
+/**
+ * Кодировщику не дали полосы (К4, 20.12.2026): распределитель дал кодировщику ноль, оценка полосы ниже самого
+ * скромного слоя или браузер сам назвал причину. На пути TCP так и бывает: очередь отправки стоит за потерянным
+ * сегментом, оценка проваливается, кодировщик перестаёт выдавать кадры — а захват при этом исправен. Сторож камеры
+ * (`camera-guard.ts`) по этому признаку придерживает перезахват: перезахват тут ничего не лечит, а зрителям даёт ещё
+ * одну паузу. Ничего не известно — не голод: придержать лечение можно только по свидетельству.
+ *
+ * Сила свидетельства (ревью волны 20.12.2026): слово браузера `bandwidth` бывает и при полосе на полслоя, когда
+ * кадры всё же идут, — по нему одному придержка короткая; долгая — только по замеру.
+ */
+export function encoderStarved(sample: {
+  limitation: string;
+  availableBps: number | null;
+  targetBps: number | null;
+}): Starved {
+  if (sample.targetBps !== null && sample.targetBps <= 0) return 'measured';
+  if (sample.availableBps !== null && sample.availableBps < STARVED_BPS) return 'measured';
+  return sample.limitation === 'bandwidth' ? 'named' : false;
 }
 
 /**

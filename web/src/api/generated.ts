@@ -1214,7 +1214,7 @@ export interface components {
             targetId?: string;
             text?: string;
             /** @enum {string} */
-            type: "leave" | "close" | "invite.create" | "invite.revoke" | "participant.remove" | "participant.approve" | "message.send" | "media.lost" | "media.restored" | "media.stall" | "screen.started" | "screen.preview" | "view.open" | "view.close" | "view.playing" | "microphone.mute" | "media.decode" | "profile.avatar" | "watch.open" | "watch.play" | "watch.pause" | "watch.seek" | "watch.close" | "poker.open" | "poker.close" | "poker.sit" | "poker.stand" | "poker.deal" | "poker.next" | "poker.act" | "poker.settings" | "poker.rebuy" | "poker.reveal" | "durak.open" | "durak.close" | "durak.sit" | "durak.stand" | "durak.deal" | "durak.act" | "durak.settings" | "durak.react" | "chess.open" | "chess.close" | "chess.sit" | "chess.stand" | "chess.start" | "chess.settings" | "chess.move" | "chess.act" | "gartic.open" | "gartic.close" | "gartic.join" | "gartic.leave" | "gartic.settings" | "gartic.start" | "gartic.choose" | "gartic.draw" | "gartic.canvas" | "gartic.guess" | "gartic.submit" | "gartic.reveal" | "presence.confirm" | "self.deafen" | "board.open" | "board.close" | "board.settings" | "board.clear";
+            type: "leave" | "close" | "invite.create" | "invite.revoke" | "participant.remove" | "participant.approve" | "message.send" | "media.lost" | "media.restored" | "media.stall" | "screen.started" | "screen.preview" | "view.open" | "view.close" | "view.playing" | "microphone.mute" | "media.decode" | "profile.avatar" | "watch.open" | "watch.play" | "watch.pause" | "watch.seek" | "watch.close" | "poker.open" | "poker.close" | "poker.sit" | "poker.stand" | "poker.deal" | "poker.next" | "poker.act" | "poker.settings" | "poker.rebuy" | "poker.reveal" | "durak.open" | "durak.close" | "durak.sit" | "durak.stand" | "durak.deal" | "durak.act" | "durak.settings" | "durak.react" | "chess.open" | "chess.close" | "chess.sit" | "chess.stand" | "chess.start" | "chess.settings" | "chess.move" | "chess.act" | "gartic.open" | "gartic.close" | "gartic.join" | "gartic.leave" | "gartic.settings" | "gartic.start" | "gartic.choose" | "gartic.draw" | "gartic.canvas" | "gartic.guess" | "gartic.submit" | "gartic.reveal" | "presence.confirm" | "self.deafen" | "camera.hold" | "board.open" | "board.close" | "board.settings" | "board.clear";
             under?: string;
         };
         Connect: {
@@ -1889,6 +1889,7 @@ export interface components {
             stalls?: number;
         };
         Net: {
+            detail?: components["schemas"]["QualityDetail"];
             /** Format: int32 */
             freezes?: number;
             /** Format: double */
@@ -1984,6 +1985,7 @@ export interface components {
         };
         Participant: {
             avatar: string;
+            cameraHold?: string;
             deafened?: boolean;
             decodes?: string[];
             /** Format: int64 */
@@ -2146,6 +2148,32 @@ export interface components {
             /** Format: int32 */
             rttMs?: number;
         };
+        QualityDetail: {
+            /** Format: int32 */
+            freezeGt3s?: number;
+            /** Format: int32 */
+            freezeLe1s?: number;
+            /** Format: int32 */
+            freezeLe3s?: number;
+            /** Format: int32 */
+            freezeLe300?: number;
+            /** Format: int32 */
+            freezesCamera?: number;
+            /** Format: int32 */
+            freezesCinema?: number;
+            /** Format: int32 */
+            freezesScreen?: number;
+            /** Format: int32 */
+            pauses?: number;
+            /** Format: int32 */
+            pauseSeconds?: number;
+            /** Format: int32 */
+            retriesRecovered?: number;
+            /** Format: int32 */
+            retriesSkipped?: number;
+            /** Format: int32 */
+            retriesUnchanged?: number;
+        };
         QualityMeeting: {
             code?: string;
             /** Format: int32 */
@@ -2189,6 +2217,7 @@ export interface components {
             /** Format: int32 */
             bitrateKbps?: number;
             codec?: string;
+            detail?: components["schemas"]["QualityDetail"];
             /** Format: int32 */
             freezes?: number;
             /** Format: int32 */
@@ -2205,6 +2234,7 @@ export interface components {
             rttMs?: number;
             /** Format: int32 */
             seconds?: number;
+            sid?: string;
         };
         Request: {
             consent?: boolean;

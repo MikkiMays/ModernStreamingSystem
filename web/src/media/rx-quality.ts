@@ -1,6 +1,16 @@
 import type { CodecSwitch, PublishSource } from './codec-planner';
 import type { VideoCodec } from './call-quality';
+import {
+  emptyTally,
+  freezeFields,
+  MAX_FREEZES,
+  tallyFreezes,
+  type FreezeFields,
+  type PauseCount,
+  type VideoSource,
+} from './freeze-stats';
 import type { MusicReport } from './music-player';
+import type { RetryOutcome } from './path-retry';
 import { measuredDelayMs, type PlayoutClass, type PlayoutSample } from './playout';
 
 /**
@@ -117,13 +127,42 @@ export interface RxNet {
   rttMs?: number;
   /** Звонок шёл через TURN хотя бы в одном замере окна. */
   relay?: boolean;
-  /** Замираний принятого видео. */
+  /** Замираний принятого видео — всех источников; разрезы — в {@link RxNet.detail}. */
   freezes?: number;
   /** Сколько раз соединение пересобиралось. */
   reconnects?: number;
   /** Секунд с включённым микрофоном. */
   micSeconds?: number;
+  /** Разрезы за окно (М2): что замирало и надолго ли, паузы SFU, исходы сторожа пути. Нечего сказать — поля нет. */
+  detail?: QualityDetail;
 }
+
+/**
+ * Разрезы качества (М2) — одним объектом и в сводке приёма раз в 10 с, и в итоге звонка (`ClientQuality.QualityDetail`
+ * у ядра): замирания по источнику и длительности, паузы SFU, исходы сторожа пути. Прежнее ядро объект пропускает.
+ */
+export type QualityDetail = FreezeFields & PathFields;
+
+/** Паузы видео от SFU и исходы сторожа пути (М2). Поля нет — не было. */
+export interface PathFields {
+  /** Сколько раз SFU ставил чужое видео на паузу (`TrackStreamStateChanged`) и сколько секунд не слал. */
+  pauses?: number;
+  pauseSeconds?: number;
+  /** Попытки сторожа пути (`path-retry.ts`): путь наладился, остался плохим, попытка отменена пробой UDP. */
+  retriesRecovered?: number;
+  retriesUnchanged?: number;
+  retriesSkipped?: number;
+}
+
+/** Пределы ядра (`ClientQuality.QualityDetail`): секунды пауз (сутки — потолок итога звонка) и исходы сторожа. */
+export const MAX_PAUSE_SECONDS = 86_400;
+/**
+ * Потолок секунд пауз SFU в одной сводке. Секунды — сумма по дорожкам, а не время окна: двенадцать камер на паузе
+ * всё десятисекундное окно — уже 120 с, пропущенные опросы растягивают окно ещё. 600 — шестьдесят дорожек на паузе
+ * всё окно; больше — сбой часов, а не паузы.
+ */
+export const MAX_WINDOW_PAUSE_SECONDS = 600;
+export const MAX_RETRIES = 1_000;
 
 /** Что известно о пути и микрофоне в момент опроса. */
 export interface LinkObservation {
@@ -159,6 +198,8 @@ export const MAX_BYTES = 100_000_000_000;
 export interface RxObservation {
   id: string;
   kind: PlayoutClass;
+  /** Чьё это видео (М2); у звука поля нет, видео без него считается камерой. */
+  source?: VideoSource;
   sample: PlayoutSample;
   targetMs: number;
 }
@@ -187,6 +228,26 @@ const received = (sample: PlayoutSample) => {
   return finite(stat.bytesReceived) + finite(stat.headerBytesReceived);
 };
 
+/** Паузы SFU и исходы сторожа — полями: нулевых нет, секунды пауз — целые, всё не выше пределов ядра. */
+export function pathFields(
+  pauses: PauseCount,
+  retries: Readonly<Record<RetryOutcome, number>>,
+  maxPauseSeconds = MAX_PAUSE_SECONDS,
+): PathFields {
+  const fields: PathFields = {};
+  const put = (key: keyof PathFields, value: number, max: number) => {
+    if (value > 0) fields[key] = Math.min(max, Math.round(value));
+  };
+  put('pauses', pauses.count, MAX_FREEZES);
+  // Секунды — целые: пауза короче полсекунды даёт ноль рядом со своим счётом, а идущая — секунды без счёта.
+  if (pauses.count > 0 || pauses.seconds > 0)
+    fields.pauseSeconds = Math.min(maxPauseSeconds, Math.round(pauses.seconds));
+  put('retriesRecovered', retries.recovered, MAX_RETRIES);
+  put('retriesUnchanged', retries.unchanged, MAX_RETRIES);
+  put('retriesSkipped', retries.skipped, MAX_RETRIES);
+  return fields;
+}
+
 export class RxQuality {
   private previous = new Map<string, PlayoutSample>();
   private window = new Map<PlayoutClass, Window>();
@@ -197,7 +258,9 @@ export class RxQuality {
   private bytesDown = 0;
   private packetsLost = 0;
   private packetsReceived = 0;
-  private freezes = 0;
+  private freezes = emptyTally();
+  private pauses: PauseCount = { count: 0, seconds: 0 };
+  private retries: Record<RetryOutcome, number> = { recovered: 0, unchanged: 0, skipped: 0 };
   private rtts: number[] = [];
   private relay: boolean | null = null;
   private reconnects = 0;
@@ -242,6 +305,17 @@ export class RxQuality {
     this.reconnects += 1;
   }
 
+  /** Паузы видео от SFU с прошлого опроса (`PauseMeter.take`). */
+  notePauses(paused: PauseCount) {
+    this.pauses.count += Math.max(0, paused.count);
+    this.pauses.seconds += Math.max(0, paused.seconds);
+  }
+
+  /** Чем кончились попытки сторожа пути (`RetryLog.take`). */
+  noteRetries(outcomes: readonly RetryOutcome[]) {
+    for (const outcome of outcomes) this.retries[outcome]++;
+  }
+
   /** Смены кодека отдачи (`CodecPlanner.takeSwitches`). */
   noteSwitches(switches: readonly CodecSwitch[]) {
     this.switches.push(...switches);
@@ -251,7 +325,7 @@ export class RxQuality {
   observe(observations: readonly RxObservation[], now: number) {
     if (this.since === null) this.since = now;
     const live = new Set<string>();
-    for (const { id, kind, sample, targetMs } of observations) {
+    for (const { id, kind, source, sample, targetMs } of observations) {
       live.add(id);
       const before = this.previous.get(id);
       this.previous.set(id, sample);
@@ -264,7 +338,13 @@ export class RxQuality {
         this.packetsLost += delta(sample, before, 'packetsLost');
         this.packetsReceived += delta(sample, before, 'packetsReceived');
       }
-      this.freezes += delta(sample, before, 'freezeCount');
+      if (kind === 'video')
+        tallyFreezes(
+          this.freezes,
+          source ?? 'camera',
+          delta(sample, before, 'freezeCount'),
+          delta(sample, before, 'totalFreezesDuration'),
+        );
       const entry = this.window.get(kind) ?? {
         concealed: 0,
         total: 0,
@@ -348,17 +428,26 @@ export class RxQuality {
   /** Путь за окно; счётчики окна начинаются заново. Ничего не измерено — `null`. */
   private takeNet(): RxNet | null {
     const packets = this.packetsLost + this.packetsReceived;
+    const frozen = this.freezes.camera + this.freezes.screen + this.freezes.cinema;
+    const detail: QualityDetail = {
+      ...freezeFields(this.freezes),
+      ...pathFields(this.pauses, this.retries, MAX_WINDOW_PAUSE_SECONDS),
+    };
     const net: RxNet = {
       ...(packets > 0 ? { loss: Math.round((this.packetsLost / packets) * 10_000) / 10_000 } : {}),
       ...(this.rtts.length
         ? { rttMs: Math.min(60_000, Math.round(this.rtts.reduce((sum, v) => sum + v, 0) / this.rtts.length)) }
         : {}),
       ...(this.relay !== null ? { relay: this.relay } : {}),
-      ...(this.freezes > 0 ? { freezes: Math.min(100_000, Math.round(this.freezes)) } : {}),
+      ...(frozen > 0 ? { freezes: Math.min(MAX_FREEZES, Math.round(frozen)) } : {}),
       ...(this.reconnects > 0 ? { reconnects: Math.min(1_000, this.reconnects) } : {}),
       ...(this.micSeconds > 0 ? { micSeconds: Math.round(Math.min(60, this.micSeconds) * 10) / 10 } : {}),
+      ...(Object.keys(detail).length ? { detail } : {}),
     };
-    this.packetsLost = this.packetsReceived = this.freezes = this.reconnects = this.micSeconds = 0;
+    this.packetsLost = this.packetsReceived = this.reconnects = this.micSeconds = 0;
+    this.freezes = emptyTally();
+    this.pauses = { count: 0, seconds: 0 };
+    this.retries = { recovered: 0, unchanged: 0, skipped: 0 };
     this.rtts = [];
     this.relay = null;
     return Object.keys(net).length ? net : null;

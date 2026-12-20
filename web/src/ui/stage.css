@@ -603,8 +603,12 @@ button.watch-stream.is-stop:hover {
 .recovery-banner[data-reason='blocked'] {
   max-width: min(36rem, calc(100% - var(--space-8)));
 }
-/* «Подробнее» — в «Диагностику», где техника пути (R180): единственное на плашке, что нажимается. */
-.recovery-banner__more {
+/*
+  «Подробнее» — в «Диагностику», где техника пути (R180): единственное на плашке, что нажимается. Тем же видом —
+  «Скрыть» у подсказки о пути (`control-banner--path`).
+*/
+.recovery-banner__more,
+.control-banner__dismiss {
   flex: none;
   align-self: flex-end;
   pointer-events: auto;
@@ -616,7 +620,8 @@ button.watch-stream.is-stop:hover {
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
-.recovery-banner__more:hover {
+.recovery-banner__more:hover,
+.control-banner__dismiss:hover {
   background: color-mix(in srgb, var(--stage-text) 10%, transparent);
 }
 .recovery-banner b {
@@ -634,6 +639,19 @@ button.watch-stream.is-stop:hover {
 /* Строка удержания (`holdNotice`) — две фразы: не шире удобной для чтения, как «сеть не пропускает звонок». */
 .control-banner--hold {
   max-width: min(34rem, calc(100% - var(--space-8)));
+}
+/*
+  Подсказка о пути (К2): две фразы и «Скрыть» в одну строку; на узком экране текст переносится, кнопка остаётся
+  справа. Нажимается только кнопка — сама строка, как и прежде, сцену не заслоняет от нажатий.
+*/
+.control-banner--path {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(38rem, calc(100% - var(--space-8)));
+}
+.control-banner__dismiss {
+  align-self: center;
 }
 /* Запросы на вход — кнопка ведущему: акцентом, сверху посередине. */
 .admission-banner {

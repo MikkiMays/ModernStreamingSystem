@@ -788,6 +788,7 @@
               "gartic.reveal",
               "presence.confirm",
               "self.deafen",
+              "camera.hold",
               "board.open",
               "board.close",
               "board.settings",
@@ -3136,6 +3137,9 @@
       },
       "Net": {
         "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/QualityDetail"
+          },
           "freezes": {
             "format": "int32",
             "maximum": 100000,
@@ -3431,6 +3435,9 @@
       "Participant": {
         "properties": {
           "avatar": {
+            "type": "string"
+          },
+          "cameraHold": {
             "type": "string"
           },
           "deafened": {
@@ -3906,6 +3913,83 @@
         },
         "type": "object"
       },
+      "QualityDetail": {
+        "properties": {
+          "freezeGt3s": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "freezeLe1s": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "freezeLe300": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "freezeLe3s": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "freezesCamera": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "freezesCinema": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "freezesScreen": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pauses": {
+            "format": "int32",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pauseSeconds": {
+            "format": "int32",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retriesRecovered": {
+            "format": "int32",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retriesSkipped": {
+            "format": "int32",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retriesUnchanged": {
+            "format": "int32",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "QualityMeeting": {
         "properties": {
           "code": {
@@ -4039,6 +4123,9 @@
             "pattern": "vp8|vp9|h264|h265|av1|other",
             "type": "string"
           },
+          "detail": {
+            "$ref": "#/components/schemas/QualityDetail"
+          },
           "freezes": {
             "format": "int32",
             "maximum": 100000,
@@ -4088,6 +4175,10 @@
             "maximum": 86400,
             "minimum": 0,
             "type": "integer"
+          },
+          "sid": {
+            "pattern": "^[A-Za-z0-9_-]{16,64}$",
+            "type": "string"
           }
         },
         "required": [

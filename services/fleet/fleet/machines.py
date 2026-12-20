@@ -31,6 +31,9 @@ from .errors import MACHINE_UNKNOWN, Problem
 
 ID = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 ROLES = ("dev+admin", "product-core", "media-node")
+# Среды (20.12.2026: продукт `cord.online` на `cord-ru`, стенд `callcord.ru` на машине пульта). Поле `env` машины —
+# явная среда; без него — по роли, как прежде: `dev+admin` — стенд, остальное — продукт.
+ENVS = ("prod", "dev")
 
 
 def _loopback_http(url: str) -> bool:
@@ -82,6 +85,13 @@ class Machine:
     # Метки по видам источников («Флот — live», Р-125), если соглашение `kind_selector` не подходит:
     # {"containers": {"job": "cadvisor"}, "core": {"job": "core"}, "sfu": {"job": "livekit"}}.
     metrics_kinds: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Явная среда (`"env": "prod"|"dev"` в `FLEET_MACHINES`); пусто — по роли.
+    env_name: str = ""
+
+    @property
+    def env(self) -> str:
+        """Среда машины (`prod`|`dev`) — и для скриптов установки (`active-meetings.sh --env`): явная или по роли."""
+        return self.env_name or ("dev" if self.role == "dev+admin" else "prod")
 
     @property
     def local(self) -> bool:
@@ -98,6 +108,8 @@ class Machine:
             "nodeId": self.node_id or None,
             "product": self.product or None,
             "core": {"url": self.core.url, "credential": self.core.kind or None} if self.core else None,
+            # Имена сред API пульта — `product` и `dev` (Р-149, `fleet_map.environment`).
+            "environment": "dev" if self.env == "dev" else "product",
         }
 
 
@@ -123,6 +135,9 @@ def parse(source: str, credentials: dict[str, str]) -> list[Machine]:
         role = item.get("role", "")
         if role not in ROLES:
             raise ValueError(f"FLEET_MACHINES: роль {role!r} у {id}; ожидается одна из {', '.join(ROLES)}")
+        env_name = str(item.get("env", "") or "")
+        if env_name and env_name not in ENVS:
+            raise ValueError(f"FLEET_MACHINES: среда {env_name!r} у {id}; ожидается одна из {', '.join(ENVS)}")
         core_raw = item.get("core")
         core = None
         if core_raw:
@@ -148,6 +163,7 @@ def parse(source: str, credentials: dict[str, str]) -> list[Machine]:
                     str(kind): {str(k): str(v) for k, v in (labels or {}).items()}
                     for kind, labels in (item.get("metricsKinds") or {}).items()
                 },
+                env_name=env_name,
             )
         )
     return machines

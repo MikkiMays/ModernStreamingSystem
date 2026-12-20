@@ -396,3 +396,77 @@ async fn errors_are_grouped_by_code_scope_and_version_with_a_cause_and_the_peopl
     world.flush(now + Duration::seconds(90)).await;
     assert_eq!(world.text("SELECT concat_ws('|', count, sessions, persons) FROM an_errors WHERE key = 'TypeError~app~1.4'").await, "1|1|1");
 }
+
+/// М1 (расследование замираний камеры, 20.12.2026): итог звонка — строкой на вход, а не суммой на встречу.
+/// По сумме не видно, у кого замирало и на каком пути; строка несёт путь, кодеки, оборот, потери, замирания
+/// и их разрезы, человека и платформу его сессии.
+#[tokio::test]
+async fn a_call_report_becomes_a_row_per_entry_with_its_person_and_session() {
+    let mut world = world().await;
+    let (_, _, anna, boris) = two_people(&mut world, "2026-11-12 10:00:00").await;
+    let t0 = at("2026-11-12 10:40:00");
+    let batch = json!([
+        {"id": "call-1", "type": "call", "room": "r1", "profile": anna, "client": "telegram", "sid": sid("anna"),
+         "seconds": 1800, "path": "direct-tcp", "codec": "h264", "publish_codec": "h265", "rtt": 310, "loss": 0.004,
+         "jitter": 28, "bitrate": 900, "freezes": 6, "freeze_s": 7, "lossy_s": 3,
+         "freezes_camera": 5, "freezes_screen": 1, "freeze_le_300": 2, "freeze_le_1s": 3, "freeze_gt_3s": 1,
+         "pauses": 4, "pause_s": 9, "retries_unchanged": 2, "retries_skipped": 1},
+        {"id": "call-2", "type": "call", "room": "r1", "profile": boris, "client": "web", "sid": sid("boris"),
+         "seconds": 1790, "path": "direct-udp", "codec": "h265", "rtt": 24, "loss": 0.0, "jitter": 4,
+         "bitrate": 1500, "freezes": 0, "freeze_s": 0, "lossy_s": 0},
+        // Прежний веб и человек без профиля: ни сессии, ни измерений — строка всё равно есть.
+        {"id": "call-3", "type": "call", "room": "r2", "profile": null, "client": "web", "seconds": 60, "path": "unknown"},
+    ]);
+    world.facts(t0, batch.clone()).await;
+    // Ядро не дождалось ответа и повторило пачку до записи и после неё: строк не прибавляется.
+    world.facts(t0, batch.clone()).await;
+    world.flush(t0 + Duration::seconds(5)).await;
+    world.facts(t0 + Duration::seconds(6), batch).await;
+    world.flush(t0 + Duration::seconds(10)).await;
+
+    assert_eq!(world.number("SELECT count(*) FROM an_calls").await, 3);
+    assert_eq!(
+        world
+            .number("SELECT count(DISTINCT person_id) FROM an_calls WHERE person_id IS NOT NULL")
+            .await,
+        2
+    );
+    let tcp = world
+        .text(
+            "SELECT concat_ws('|', client, seconds, path, codec, publish_codec, rtt_ms, round(loss::numeric, 3), \
+               jitter_ms, bitrate_kbps, freezes, freeze_s, lossy_s, freezes_camera, freezes_screen, freezes_cinema, \
+               freeze_le_300, freeze_le_1s, freeze_le_3s, freeze_gt_3s, pauses, pause_s, retries_recovered, \
+               retries_unchanged, retries_skipped, day) FROM an_calls WHERE path = 'direct-tcp'",
+        )
+        .await;
+    assert_eq!(
+        tcp,
+        "telegram|1800|direct-tcp|h264|h265|310|0.004|28|900|6|7|3|5|1|0|2|3|0|1|4|9|0|2|1|2026-11-12"
+    );
+    // Чего клиент не измерил, того в строке нет — `NULL`, а не ноль: средние по строкам не врут.
+    let bare = world
+        .text(
+            "SELECT concat_ws('|', client, seconds, path, codec = '', rtt_ms IS NULL, loss IS NULL, \
+               jitter_ms IS NULL, bitrate_kbps IS NULL, person_id IS NULL, sid = '', os = '', freezes) \
+             FROM an_calls WHERE path = 'unknown'",
+        )
+        .await;
+    assert_eq!(bare, "web|60|unknown|t|t|t|t|t|t|t|t|0");
+    // Платформа — из сессии аналитики этого входа: и соединением, и записанная в саму строку (сессии живут
+    // 90 дней, строки итогов — дольше).
+    let joined = world
+        .text(
+            "SELECT concat_ws('|', c.path, s.browser = c.browser, s.os = c.os, s.class = c.class, c.browser <> '', \
+               c.os <> '', c.net = s.net, c.vpn = s.vpn) \
+             FROM an_calls c JOIN an_sessions s ON s.sid = c.sid ORDER BY c.path",
+        )
+        .await;
+    assert_eq!(joined, "direct-tcp|t|t|t|t|t|t|t\ndirect-udp|t|t|t|t|t|t|t");
+    // Встреча — псевдонимом, как везде в аналитике: по строке итога встречу не открыть.
+    assert_eq!(
+        world
+            .number("SELECT count(*) FROM an_calls WHERE room IN ('r1', 'r2') OR room = ''")
+            .await,
+        0
+    );
+}

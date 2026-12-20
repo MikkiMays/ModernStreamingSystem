@@ -352,6 +352,54 @@ public class InsightFacts {
     fact.publish();
   }
 
+  /**
+   * Факт {@code call} из итога звонка одного входа ({@link ClientQuality.Report}, М1): путь, кодеки
+   * приёма и отдачи, оборот, потери (долей, как в {@code quality}), джиттер, битрейт приёма,
+   * замирания и их секунды, секунды с большими потерями, род клиента, сессия аналитики страницы — и
+   * разрезы {@link ClientQuality.QualityDetail} плоскими полями. Служба кладёт его строкой на вход
+   * ({@code an_calls}): по сумме на встречу не видно, у кого и на каком пути замирало. Чего клиент
+   * не прислал, того в факте нет.
+   */
+  public void call(String roomId, String profileHash, String client, ClientQuality.Report report) {
+    if (!enabled) return;
+    var fact =
+        fact("call")
+            .put("room", roomId)
+            .profile(profileHash)
+            .put("client", client)
+            .put("sid", report.sid())
+            .put("seconds", report.seconds())
+            .put("path", report.path())
+            .put("codec", report.codec())
+            .put("publish_codec", report.publishCodec())
+            .put("rtt", report.rttMs())
+            .put(
+                "loss",
+                report.lossPercent() == null
+                    ? null
+                    : Math.round(report.lossPercent() * 100) / 10_000.0)
+            .put("jitter", report.jitterMs())
+            .put("bitrate", report.bitrateKbps())
+            .put("freezes", report.freezes())
+            .put("freeze_s", report.freezeSeconds())
+            .put("lossy_s", report.lossySeconds());
+    var detail = report.detail();
+    if (detail != null)
+      fact.put("freezes_camera", detail.freezesCamera())
+          .put("freezes_screen", detail.freezesScreen())
+          .put("freezes_cinema", detail.freezesCinema())
+          .put("freeze_le_300", detail.freezeLe300())
+          .put("freeze_le_1s", detail.freezeLe1s())
+          .put("freeze_le_3s", detail.freezeLe3s())
+          .put("freeze_gt_3s", detail.freezeGt3s())
+          .put("pauses", detail.pauses())
+          .put("pause_s", detail.pauseSeconds())
+          .put("retries_recovered", detail.retriesRecovered())
+          .put("retries_unchanged", detail.retriesUnchanged())
+          .put("retries_skipped", detail.retriesSkipped());
+    fact.publish();
+  }
+
   // ── Отказы защиты ────────────────────────────────────────────────────────────────────────────
 
   /** Отказ защиты ли это: любой предел ({@code 429}), блок или не пройденная задача «не робот». */
