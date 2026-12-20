@@ -1419,6 +1419,9 @@
     "opening": "Apertura di Telegram…",
     "signedAs": "Accesso effettuato come {{name}}",
     "signOut": "Esci",
+    "signOutAll": "Esci ovunque",
+    "signedOutAll": "Sei uscito da tutti i dispositivi",
+    "signOutAllHint": "Chiude l’accesso con Telegram su tutti i tuoi dispositivi, anche qui",
     "signedOut": "Sei uscito. Le riunioni di questo dispositivo restano qui",
     "menu": "Account Telegram: {{name}}",
     "settings": "Account",
@@ -1495,7 +1498,9 @@
       "waiting": "In attesa di conferma…",
       "expired": "Il codice è scaduto. Prendine uno nuovo",
       "denied": "Accesso rifiutato. Se eri tu, prendi un nuovo codice",
-      "refresh": "Nuovo codice"
+      "refresh": "Nuovo codice",
+      "done": "Fatto",
+      "hidden": "Il codice è nascosto mentre condividi lo schermo. Interrompi la condivisione per vederlo."
     },
     "approve": {
       "page": "Accesso all’app Cord",
@@ -1519,7 +1524,10 @@
       "deniedTitle": "Accesso rifiutato",
       "denied": "L’app non accederà. Se eri tu, prendi un nuovo codice nell’app.",
       "close": "Chiudi",
-      "home": "Vai alla home"
+      "home": "Vai alla home",
+      "pick": "Scegli il codice mostrato sullo schermo della tua app. Se l’accesso non l’hai avviato tu, rifiuta.",
+      "pickLabel": "Codice sullo schermo dell’app",
+      "retry": "Riprova"
     }
   },
   "media": {
@@ -3918,6 +3926,7 @@
     "TG_BOT_NOT_ADMIN": "Cord non vede i membri della chat. Rendi Cord amministratore della chat",
     "TG_CODE_EXPIRED": "Il codice è scaduto. Ottienine uno nuovo in Cord",
     "TG_CODE_INVALID": "Il codice non va bene. Controllalo o ottienine uno nuovo in Cord",
+    "TG_CODE_MISMATCH": "Il codice non corrisponde allo schermo dell’app. Accesso rifiutato: prendi un nuovo codice nell’app",
     "TG_INIT_DATA": "Telegram non ha confermato l’accesso. Riapri Cord dalla chat",
     "TG_MEETING_GONE": "La riunione della chat non esiste più",
     "TG_MEETING_IDLE": "La riunione non è in corso. Chiedi a chi ti ha invitato di partecipare e apri di nuovo il link",

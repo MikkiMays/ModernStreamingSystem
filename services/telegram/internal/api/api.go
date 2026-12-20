@@ -92,10 +92,13 @@ var (
 	refuseWebSession = Refusal{401, "TG_WEB_SESSION", "Вход через Telegram закончился. Войдите ещё раз"}
 	refuseWebOrigin  = Refusal{403, "TG_WEB_ORIGIN", "Запрос пришёл не со страницы Cord"}
 	refuseShelfFull  = Refusal{409, "TG_SHELF_FULL", "В аккаунте уже 500 встреч. Уберите одну, чтобы добавить эту"}
-	refusals         = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
+	// refuseCodeMismatch — шаг 6.1: подтверждая вход по ссылке, человек выбрал не тот код, что на экране приложения.
+	refuseCodeMismatch = Refusal{409, "TG_CODE_MISMATCH",
+		"Код не совпал с экраном приложения. Вход отклонён — получите в приложении новый код"}
+	refusals = []Refusal{refuseInitData, refuseSession, refuseNotMember, refuseNotAdmin, refuseBotNotAdmin,
 		refusePlaceUnknown, refusePlaceGone, refuseNoMeeting, refuseAlreadyBound, refuseMeetingGone, refuseRateLimit,
 		refuseOff, refuseCodeInvalid, refuseCodeExpired, refusePassUnknown, refusePassUsed, refusePassExpired,
-		refuseMeetingIdle, refuseWebSession, refuseWebOrigin, refuseShelfFull}
+		refuseMeetingIdle, refuseWebSession, refuseWebOrigin, refuseShelfFull, refuseCodeMismatch}
 )
 
 // Options — настройки API: токен бота (им подписан initData; пусто — бота нет, API отвечает TG_OFF), INTERNAL_SECRET
@@ -125,6 +128,9 @@ type Options struct {
 	WebLogin       string
 	WebOrigin      string
 	Tester         func(userID int64) bool
+	// DeviceLogin — ступень входа в приложениях по коду (шаг 6.1, TELEGRAM_DEVICE_LOGIN): те же слова, что у WebLogin;
+	// иное и пусто — выключено.
+	DeviceLogin string
 }
 
 // Backend — то, без чего API по существу не отвечает: база службы, ядро, членство в беседах (Bot API —
@@ -141,6 +147,13 @@ type Backend struct {
 	Doors    Doors
 	Pictures Pictures
 	Presence *presence.Cache
+	// Bot — вызов Bot API (botapi.Client): шаг 6.1 пишет им человеку о новом входе по коду; nil — не пишет.
+	Bot BotCaller
+}
+
+// BotCaller — вызов метода Bot API (botapi.Client.Call).
+type BotCaller interface {
+	Call(ctx context.Context, method string, params, out any) error
 }
 
 // Doors — двери мест, названия и флаги их встреч (places.Service): Refresh — текст двери по привязке места, у темы с
@@ -307,9 +320,12 @@ type API struct {
 	// человека — на homeRemember; shelfSilent — ядро не ответило о полке: в журнал — первый отказ подряд.
 	shelfEdits, shelfImports *limiter
 	shelves                  shelfMemory
-	// Вход в приложениях по коду (шаг 6.1, device.go): ключ HMAC кодов (keys.DeviceCode); выдачи и опросы (адрес),
-	// темп опроса (код); спросы, решения и промахи (человек), промахи коротких кодов (вся служба).
-	deviceKey                                    []byte
+	// Вход в приложениях по коду (шаг 6.1, device.go): ключи HMAC кодов и вывода короткого кода (keys.DeviceCode,
+	// keys.DeviceShort), ступень (deviceStage); выдачи и опросы (адрес), выдачи всей службы, темп опроса (код); спросы,
+	// решения и промахи (человек), промахи коротких кодов (вся служба); «Выйти везде» (человек).
+	deviceKey, deviceShortKey                    []byte
+	deviceStage                                  string
+	deviceStartsAll, webLogoutAlls               *limiter
 	deviceStarts, devicePolls, devicePace        *limiter
 	deviceTries, deviceMisses, deviceShortMisses *limiter
 	shelfSilent                                  atomic.Bool
@@ -333,13 +349,16 @@ func New(o Options) *API {
 		hubKey:     keys.Derive(o.InternalSecret.Reveal(), keys.Hub),
 		bindKey:    keys.Derive(o.InternalSecret.Reveal(), keys.BindCode),
 		deviceKey:  keys.Derive(o.InternalSecret.Reveal(), keys.DeviceCode),
-		bindOff:    o.BindOff,
-		guestsOff:  o.GuestsOff,
-		guestURL:   guestPage(o.MiniAppURL),
-		hub:        o.Hub,
-		now:        o.Now,
-		log:        o.Log,
-		mux:        http.NewServeMux(),
+
+		deviceShortKey: keys.Derive(o.InternalSecret.Reveal(), keys.DeviceShort),
+		deviceStage:    webStage(o.DeviceLogin),
+		bindOff:        o.BindOff,
+		guestsOff:      o.GuestsOff,
+		guestURL:       guestPage(o.MiniAppURL),
+		hub:            o.Hub,
+		now:            o.Now,
+		log:            o.Log,
+		mux:            http.NewServeMux(),
 
 		sessions:    newLimiter(sessionsPerPerson, 10*time.Minute),
 		entries:     newLimiter(entriesPerPerson, 10*time.Minute),
@@ -398,8 +417,11 @@ func New(o Options) *API {
 		deviceStarts: newLimiter(deviceStartsPerIP, 10*time.Minute),
 		devicePolls:  newLimiter(devicePollsPerIP, 10*time.Minute),
 		devicePace:   newLimiter(devicePaceCount, devicePaceWindow),
-		deviceTries:  newLimiter(deviceTriesPerPerson, 10*time.Minute),
-		deviceMisses: newLimiter(deviceMissesPerPerson, 10*time.Minute),
+
+		deviceStartsAll: newLimiter(deviceStartsPerService, 10*time.Minute),
+		webLogoutAlls:   newLimiter(webLogoutAllsPerPerson, time.Hour),
+		deviceTries:     newLimiter(deviceTriesPerPerson, 10*time.Minute),
+		deviceMisses:    newLimiter(deviceMissesPerPerson, 10*time.Minute),
 
 		deviceShortMisses: newLimiter(deviceShortMissesPerService, 10*time.Minute),
 	}
@@ -469,6 +491,7 @@ func New(o Options) *API {
 	a.mux.HandleFunc("POST "+Prefix+"web/device", a.deviceStart)
 	a.mux.HandleFunc("POST "+Prefix+"web/device/poll", a.devicePoll)
 	a.mux.HandleFunc("POST "+Prefix+"web/device/cancel", a.deviceCancel)
+	a.mux.HandleFunc("POST "+Prefix+"web/logout-all", a.withWebSession("web-logout-all", a.webLogoutAll))
 	a.mux.HandleFunc("POST "+Prefix+"web/device/look", a.withWebSession("web-device-look", a.webDeviceLook))
 	a.mux.HandleFunc("POST "+Prefix+"web/device/confirm", a.withWebSession("web-device-confirm", a.webDeviceConfirm))
 	a.mux.HandleFunc("POST "+Prefix+"app/device/look", a.withInitData("device-look", a.appDeviceLook))

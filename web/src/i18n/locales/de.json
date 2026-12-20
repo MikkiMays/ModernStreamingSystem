@@ -1406,6 +1406,9 @@
     "opening": "Telegram wird geöffnet…",
     "signedAs": "Angemeldet als {{name}}",
     "signOut": "Abmelden",
+    "signOutAll": "Überall abmelden",
+    "signedOutAll": "Du bist auf allen Geräten abgemeldet",
+    "signOutAllHint": "Beendet die Telegram-Anmeldung auf allen deinen Geräten, auch hier",
     "signedOut": "Du hast dich abgemeldet. Die Meetings dieses Geräts bleiben hier",
     "menu": "Telegram-Konto: {{name}}",
     "settings": "Konto",
@@ -1480,7 +1483,9 @@
       "waiting": "Warte auf Bestätigung…",
       "expired": "Der Code ist abgelaufen. Hol dir einen neuen",
       "denied": "Anmeldung abgelehnt. Wenn du es warst, hol dir einen neuen Code",
-      "refresh": "Neuer Code"
+      "refresh": "Neuer Code",
+      "done": "Fertig",
+      "hidden": "Der Code ist ausgeblendet, solange du deinen Bildschirm teilst. Beende die Freigabe, um ihn zu sehen."
     },
     "approve": {
       "page": "Anmeldung in der Cord-App",
@@ -1504,7 +1509,10 @@
       "deniedTitle": "Anmeldung abgelehnt",
       "denied": "Die App meldet sich nicht an. Wenn du es warst, hol dir in der App einen neuen Code.",
       "close": "Schließen",
-      "home": "Zur Startseite"
+      "home": "Zur Startseite",
+      "pick": "Wähle den Code, der auf dem Bildschirm deiner App angezeigt wird. Wenn du diese Anmeldung nicht gestartet hast, lehne ab.",
+      "pickLabel": "Code auf dem App-Bildschirm",
+      "retry": "Erneut versuchen"
     }
   },
   "media": {
@@ -3881,6 +3889,7 @@
     "TG_BOT_NOT_ADMIN": "Cord sieht die Chatmitglieder nicht. Mach Cord zum Admin des Chats",
     "TG_CODE_EXPIRED": "Der Code ist abgelaufen. Hol dir in Cord einen neuen",
     "TG_CODE_INVALID": "Der Code passt nicht. Prüf ihn oder hol dir in Cord einen neuen",
+    "TG_CODE_MISMATCH": "Der Code stimmt nicht mit dem App-Bildschirm überein. Anmeldung abgelehnt – hol dir in der App einen neuen Code",
     "TG_INIT_DATA": "Telegram hat die Anmeldung nicht bestätigt. Öffne Cord noch einmal aus dem Chat",
     "TG_MEETING_GONE": "Das Meeting des Chats gibt es nicht mehr",
     "TG_MEETING_IDLE": "Das Meeting läuft gerade nicht. Bitte die Person, die dich eingeladen hat, beizutreten, und öffne den Link erneut",

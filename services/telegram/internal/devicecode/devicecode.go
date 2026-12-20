@@ -4,6 +4,10 @@
 // `XXXX-XXXX` — алфавит и вид кода привязки (`bindcode`: 30⁸, 39 бит) — для ввода руками; перебор короткого держат
 // пределы промахов службы.
 //
+// Короткий код выводится из ссылочного (Short: HMAC ключом `keys.DeviceShort`), а не берётся наугад: пришедшему по
+// ссылке служба показывает настоящий короткий код среди ложных (Decoys) и просит выбрать тот, что на экране его
+// приложения (RFC 8628 §3.3.1, ревью безопасности шага 6.1: удалённый фишинг ссылкой).
+//
 // В учёте кода нет — только его хэш (Hash: HMAC ключом `keys.DeviceCode`). Сам код не печатается: ни в журнал, ни в
 // текст ошибки.
 package devicecode
@@ -14,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/bindcode"
@@ -26,14 +31,57 @@ const linkBytes = 16
 // (`p…`) и длинным кодом привязки (`k…`) в `startapp` Mini App.
 var linkText = regexp.MustCompile(`^d[A-Za-z0-9_-]{22}$`)
 
-// New — новый код из crypto/rand: ссылочный (`d…`) и короткий в виде для экрана (`XXXX-XXXX`).
-func New() (link, short string) {
+// New — новый ссылочный код (`d…`) из crypto/rand; короткий к нему — Short.
+func New() string {
 	raw := make([]byte, linkBytes)
 	// crypto/rand.Read с Go 1.24 не возвращает ошибку (при сбое источника падает весь процесс).
 	rand.Read(raw)
-	// Короткий — тем же генератором, что код привязки (отбор без перекоса); его длинная часть здесь не нужна.
-	_, short = bindcode.New()
-	return "d" + base64.RawURLEncoding.EncodeToString(raw), short
+	return "d" + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// shortSize — знаков короткого кода без дефиса.
+const shortSize = 8
+
+// fair — байты меньше него делятся на длину алфавита без перекоса (240 = 8·30), как у кода привязки.
+var fair = 256 - 256%len(bindcode.Alphabet)
+
+// Short — короткий код ссылочного link в виде для экрана (`XXXX-XXXX`): знаки алфавита кода привязки из потока
+// HMAC-SHA256(key, `short:` + link + номер блока) с отбором без перекоса. Один ссылочный и ключ — один короткий; без
+// ключа (`keys.DeviceShort`) короткий по ссылочному не вывести.
+func Short(key []byte, link string) string {
+	var out strings.Builder
+	for block := byte(0); out.Len() < shortSize+1; block++ {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte("short:" + link))
+		h.Write([]byte{block})
+		for _, b := range h.Sum(nil) {
+			if int(b) >= fair {
+				continue
+			}
+			if out.Len() == shortSize/2 {
+				out.WriteByte('-')
+			}
+			out.WriteByte(bindcode.Alphabet[int(b)%len(bindcode.Alphabet)])
+			if out.Len() == shortSize+1 {
+				break
+			}
+		}
+	}
+	return out.String()
+}
+
+// Decoys — n ложных коротких кодов, не равных real и друг другу: их показывают рядом с настоящим, когда человек
+// пришёл по ссылке. Случайные (crypto/rand), каждый раз новые.
+func Decoys(real string, n int) []string {
+	out := make([]string, 0, n)
+	for len(out) < n {
+		_, candidate := bindcode.New()
+		if candidate == real || slices.Contains(out, candidate) {
+			continue
+		}
+		out = append(out, candidate)
+	}
+	return out
 }
 
 // Parse — код из присланного текста: canon — как его хэширует Hash, link — ссылочный ли. Ссылочный — по образцу `d` +

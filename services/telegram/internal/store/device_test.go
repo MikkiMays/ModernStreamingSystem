@@ -87,7 +87,7 @@ func TestDeviceLoginLifecycle(t *testing.T) {
 	}
 	proof := now.Add(-time.Hour)
 	if err := s.ApproveDeviceLogin(ctx, linkOf(1), true, annaID, store.Issue{UserKey: annaKey, At: proof},
-		now.Add(2*time.Minute)); err != nil {
+		now.Add(2*time.Minute), time.Time{}); err != nil {
 		t.Fatalf("ApproveDeviceLogin: %v", err)
 	}
 	got, found := poll(t, s, 1, now.Add(3*time.Minute))
@@ -131,7 +131,7 @@ func TestDeviceLoginExpiry(t *testing.T) {
 	if _, found := poll(t, s, 3, end); found {
 		t.Fatal("опрос нашёл истёкший код")
 	}
-	if err := s.ApproveDeviceLogin(ctx, shortOf(3), false, annaID, unrevoked(), end); !errors.Is(err,
+	if err := s.ApproveDeviceLogin(ctx, shortOf(3), false, annaID, unrevoked(), end, time.Time{}); !errors.Is(err,
 		store.ErrDeviceGone) {
 		t.Fatalf("одобрение истёкшего: %v", err)
 	}
@@ -151,10 +151,10 @@ func TestDeviceDecideOnce(t *testing.T) {
 	identified(t, s, store.Person{UserID: borisID, FirstName: "Борис"})
 	now := moment()
 	startDevice(t, s, 4, now)
-	if err := s.ApproveDeviceLogin(ctx, shortOf(4), false, annaID, unrevoked(), now); err != nil {
+	if err := s.ApproveDeviceLogin(ctx, shortOf(4), false, annaID, unrevoked(), now, time.Time{}); err != nil {
 		t.Fatalf("первое одобрение: %v", err)
 	}
-	if err := s.ApproveDeviceLogin(ctx, shortOf(4), false, borisID, unrevoked(), now); !errors.Is(err,
+	if err := s.ApproveDeviceLogin(ctx, shortOf(4), false, borisID, unrevoked(), now, time.Time{}); !errors.Is(err,
 		store.ErrDeviceGone) {
 		t.Fatalf("второе одобрение: %v; ждали ErrDeviceGone", err)
 	}
@@ -190,7 +190,7 @@ func TestDeviceApproveRevoked(t *testing.T) {
 	startDevice(t, s, 8, now)
 	// Человека нет в учёте — ErrRevoked, строка ждёт.
 	if err := s.ApproveDeviceLogin(ctx, shortOf(8), false, annaID, store.Issue{UserKey: annaKey, At: now},
-		now); !errors.Is(err, store.ErrRevoked) {
+		now, time.Time{}); !errors.Is(err, store.ErrRevoked) {
 		t.Fatalf("одобрение без человека: %v; ждали ErrRevoked", err)
 	}
 	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
@@ -198,7 +198,8 @@ func TestDeviceApproveRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.ApproveDeviceLogin(ctx, shortOf(8), false, annaID,
-		store.Issue{UserKey: annaKey, At: now.Add(-time.Minute)}, now); !errors.Is(err, store.ErrRevoked) {
+		store.Issue{UserKey: annaKey, At: now.Add(-time.Minute)}, now, time.Time{}); !errors.Is(err,
+		store.ErrRevoked) {
 		t.Fatalf("одобрение отозванным доказательством: %v; ждали ErrRevoked", err)
 	}
 	if got, found, _ := s.DeviceByCode(ctx, shortOf(8), false, now); !found || got.State != store.DevicePending {
@@ -217,7 +218,7 @@ func TestDeviceEraseCascades(t *testing.T) {
 	now := moment()
 	startDevice(t, s, 9, now)
 	startDevice(t, s, 10, now)
-	if err := s.ApproveDeviceLogin(ctx, shortOf(9), false, annaID, unrevoked(), now); err != nil {
+	if err := s.ApproveDeviceLogin(ctx, shortOf(9), false, annaID, unrevoked(), now, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Erase(ctx, annaID, annaKey, at(now.Add(time.Second))); err != nil {
@@ -317,5 +318,109 @@ func TestDeviceLoginStringHidesHashes(t *testing.T) {
 		if strings.Contains(text, fmt.Sprint(annaID)) {
 			t.Fatalf("в выводе номер человека: %s", text)
 		}
+	}
+}
+
+func TestSessionCeilingDoesNotGrow(t *testing.T) {
+	// Ревью безопасности шага 6.1: сессия, открытая по одобрению сессией сайта, живёт не дольше одобрившей — иначе
+	// вход по коду продлевал бы вход без Telegram сверх 180 суток цепочкой «одобрил сам себе».
+	s, _ := migratedAt(t)
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	now := moment()
+	ceiling := now.Add(10 * day)
+	if err := s.OpenWebSessionUntil(t.Context(), tokenOf(70), annaID, now, unrevoked(), ceiling); err != nil {
+		t.Fatalf("OpenWebSessionUntil: %v", err)
+	}
+	got, found := session(t, s, 70, now)
+	if !found || !got.ExpiresAt.Equal(ceiling) || !got.Ceiling.Equal(ceiling) {
+		t.Fatalf("сессия под потолком: %v %+v; ждали срок и потолок %s", found, got, ceiling)
+	}
+	// Заходы продлевают — но не дальше потолка.
+	for at := now.Add(2 * time.Hour); at.Before(ceiling); at = at.Add(day) {
+		got, found = session(t, s, 70, at)
+		if !found || got.ExpiresAt.After(ceiling) {
+			t.Fatalf("заход %s продлил сессию за потолок: %+v", at, got)
+		}
+	}
+	if _, found := session(t, s, 70, ceiling); found {
+		t.Fatal("сессия жива на потолке")
+	}
+	// Потолок в прошлом — сессии нет вовсе.
+	if err := s.OpenWebSessionUntil(t.Context(), tokenOf(71), annaID, now, unrevoked(), now); !errors.Is(err,
+		store.ErrSessionCeiling) {
+		t.Fatalf("сессия с потолком в прошлом: %v", err)
+	}
+	// Без потолка — прежние 180 суток.
+	openSession(t, s, annaID, 72, now)
+	if got, _ := session(t, s, 72, now); !got.Ceiling.Equal(now.Add(store.WebSessionMax)) {
+		t.Fatalf("потолок обычной сессии %s", got.Ceiling)
+	}
+}
+
+func TestDeviceApprovalCarriesCeiling(t *testing.T) {
+	s, _ := migratedAt(t)
+	ctx := t.Context()
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	now := moment()
+	startDevice(t, s, 80, now)
+	startDevice(t, s, 81, now)
+	ceiling := now.Add(3 * day)
+	if err := s.ApproveDeviceLogin(ctx, shortOf(80), false, annaID, unrevoked(), now, ceiling); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := poll(t, s, 80, now); !got.Ceiling.Equal(ceiling) {
+		t.Fatalf("потолок одобрения %s, ждали %s", got.Ceiling, ceiling)
+	}
+	// Одобрение свежим доказательством (Mini App) — без потолка.
+	if err := s.ApproveDeviceLogin(ctx, shortOf(81), false, annaID, unrevoked(), now, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := poll(t, s, 81, now); !got.Ceiling.IsZero() {
+		t.Fatalf("у свежего одобрения потолок %s", got.Ceiling)
+	}
+}
+
+func TestCloseAllWebSessions(t *testing.T) {
+	// «Выйти везде»: все сессии человека закрыты, одобренный, но не забранный код — тоже, и выданное до этого мига
+	// (сессии Mini App, initData, доказательства одобрения) отозвано. Чужое цело.
+	s, address := migratedAt(t)
+	ctx := t.Context()
+	identified(t, s, store.Person{UserID: annaID, FirstName: "Анна"})
+	identified(t, s, store.Person{UserID: borisID, FirstName: "Борис"})
+	now := moment()
+	openSession(t, s, annaID, 90, now)
+	openSession(t, s, annaID, 91, now)
+	openSession(t, s, borisID, 92, now)
+	startDevice(t, s, 93, now)
+	if err := s.ApproveDeviceLogin(ctx, shortOf(93), false, annaID, unrevoked(), now, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(time.Second)
+	if err := s.CloseAllWebSessions(ctx, annaID, annaKey, at); err != nil {
+		t.Fatalf("CloseAllWebSessions: %v", err)
+	}
+	if n := sessionRows(t, address, annaID); n != 0 {
+		t.Fatalf("у Анны осталось %d сессий", n)
+	}
+	if n := sessionRows(t, address, borisID); n != 1 {
+		t.Fatalf("у Бориса %d сессий, ждали одну", n)
+	}
+	if _, found := poll(t, s, 93, at); found {
+		t.Fatal("одобренный код пережил «Выйти везде»")
+	}
+	if !revoked(t, s, annaKey, now) || revoked(t, s, annaKey, at.Add(time.Second)) {
+		t.Fatal("отзыв «Выйти везде» не тот")
+	}
+}
+
+func TestStartDeviceLoginSweepsExpired(t *testing.T) {
+	// Выдача кода стирает истёкшие коды той же командой: таблицу не раздувает поток выдач между часовыми чистками.
+	s, address := migratedAt(t)
+	now := moment()
+	startDevice(t, s, 100, now.Add(-store.DeviceLoginTTL-time.Second))
+	startDevice(t, s, 101, now.Add(-time.Minute))
+	startDevice(t, s, 102, now)
+	if rows := deviceRows(t, address); rows != 2 {
+		t.Fatalf("после выдачи строк %d, ждали две живые", rows)
 	}
 }

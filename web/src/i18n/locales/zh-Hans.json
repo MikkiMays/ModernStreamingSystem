@@ -1393,6 +1393,9 @@
     "opening": "正在打开 Telegram…",
     "signedAs": "已登录：{{name}}",
     "signOut": "退出登录",
+    "signOutAll": "在所有设备上退出",
+    "signedOutAll": "你已在所有设备上退出登录",
+    "signOutAllHint": "结束你在所有设备上的 Telegram 登录，包括这台设备",
     "signedOut": "你已退出登录。此设备上的会议仍保留在这里",
     "menu": "Telegram 账号：{{name}}",
     "settings": "账号",
@@ -1465,7 +1468,9 @@
       "waiting": "正在等待确认…",
       "expired": "代码已过期。请获取新代码",
       "denied": "登录已被拒绝。如果是你本人，请获取新代码",
-      "refresh": "新代码"
+      "refresh": "新代码",
+      "done": "完成",
+      "hidden": "共享屏幕时代码已隐藏。停止共享即可查看。"
     },
     "approve": {
       "page": "登录 Cord 应用",
@@ -1489,7 +1494,10 @@
       "deniedTitle": "登录已被拒绝",
       "denied": "应用不会登录。如果是你本人，请在应用中获取新代码。",
       "close": "关闭",
-      "home": "返回首页"
+      "home": "返回首页",
+      "pick": "请选择应用屏幕上显示的代码。如果不是你本人发起的登录，请拒绝。",
+      "pickLabel": "应用屏幕上的代码",
+      "retry": "重试"
     }
   },
   "media": {
@@ -3844,6 +3852,7 @@
     "TG_BOT_NOT_ADMIN": "Cord 看不到群聊成员。请将 Cord 设为群聊管理员",
     "TG_CODE_EXPIRED": "代码已过期。请在 Cord 中获取新代码",
     "TG_CODE_INVALID": "代码无效。请检查代码，或在 Cord 中获取新代码",
+    "TG_CODE_MISMATCH": "代码与应用屏幕上的不一致。登录已被拒绝，请在应用中获取新代码",
     "TG_INIT_DATA": "Telegram 未确认登录。请从群聊重新打开 Cord",
     "TG_MEETING_GONE": "群聊的会议已不存在",
     "TG_MEETING_IDLE": "会议当前未在进行。请让邀请你的人先加入，然后重新打开链接",

@@ -401,7 +401,7 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 	_, err = b.Store.EnsureIdentity(ctx, store.Person{UserID: person.UserID, FirstName: person.First,
 		LastName: person.Last, Username: person.Username}, issue)
 	if err == nil {
-		err = a.openWebSession(w, r, b, action, person.UserID, issue)
+		err = a.openWebSession(w, r, b, action, person.UserID, issue, time.Time{})
 	}
 	switch {
 	case errors.Is(err, store.ErrRevoked):
@@ -414,8 +414,8 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 }
 
 // openWebSession — человеку userID в этом браузере открывается сессия сайта по доказательству issue: возврат от
-// Telegram (момент выдачи токена) и опрос входа по коду (момент доказательства одобрившего, device.go). Cookie сессии
-// ставит сам; фото человека спрашивает в фоне (решение 21): вход его не ждёт. Ошибка — store.ErrRevoked (человек
+// Telegram (момент выдачи токена; ceiling нулевой — 180 суток) и опрос входа по коду (момент доказательства
+// одобрившего, ceiling — потолок одобрившей сессии сайта, device.go). Cookie сессии ставит сам — со сроком сессии; фото человека спрашивает в фоне (решение 21): вход его не ждёт. Ошибка — store.ErrRevoked (человек
 // удалил данные после доказательства) или сбой учёта; тогда новой сессии нет.
 //
 // Браузер пришёл с прежней сессией (человек входит ещё раз, тем же аккаунтом или другим) — её строка закрывается
@@ -424,7 +424,7 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 // закрылась — вход от этого не срывается: строка истечёт сама. Прежняя закрыта, а новая не открылась — cookie прежней
 // стирается тем же ответом: её значение уже ничего не открывает (волна правок А).
 func (a *API) openWebSession(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64,
-	issue store.Issue) error {
+	issue store.Issue, ceiling time.Time) error {
 	ctx := r.Context()
 	closed := false
 	if old, presented := oneCookie(r, sessionCookie); presented == cookieOne {
@@ -436,13 +436,17 @@ func (a *API) openWebSession(w http.ResponseWriter, r *http.Request, b *Backend,
 		}
 	}
 	token := webSecret()
-	if err := b.Store.OpenWebSession(ctx, webHash(token), userID, a.now(), issue); err != nil {
+	if err := b.Store.OpenWebSessionUntil(ctx, webHash(token), userID, a.now(), issue, ceiling); err != nil {
 		if closed {
 			dropSessionCookie(w)
 		}
 		return err
 	}
-	putCookie(w, sessionCookie, token, cookiePath, sessionCookieAge)
+	age := sessionCookieAge
+	if !ceiling.IsZero() {
+		age = max(1, min(age, int(math.Ceil(ceiling.Sub(a.now()).Seconds()))))
+	}
+	putCookie(w, sessionCookie, token, cookiePath, age)
 	if pictures := b.Pictures; pictures != nil {
 		background := context.WithoutCancel(ctx)
 		go func() {
@@ -581,7 +585,8 @@ func (a *API) withWebSession(action string, h sessionHandler) http.HandlerFunc {
 			left := int(math.Ceil(session.ExpiresAt.Sub(now).Seconds()))
 			putCookie(w, sessionCookie, token, cookiePath, max(1, min(left, sessionCookieAge)))
 		}
-		h(w, r, b, webapp.Session{UserID: session.UserID, Origin: session.CreatedAt, Exp: session.ExpiresAt})
+		h(w, r, b, webapp.Session{UserID: session.UserID, Origin: session.CreatedAt, Exp: session.ExpiresAt,
+			Ceiling: session.Ceiling})
 	}
 }
 

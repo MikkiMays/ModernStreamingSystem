@@ -59,6 +59,9 @@ type DeviceLogin struct {
 	State                          string
 	UserID                         int64
 	ProofAt                        time.Time
+	// Ceiling — потолок сессии, которую откроет опрос (шаг 6.1): потолок одобрившей сессии сайта; нулевой — одобрили
+	// свежим доказательством Telegram, и сессия получит свои 180 суток.
+	Ceiling time.Time
 }
 
 // String — код для журнала и ошибки: приложение, состояние и срок. Хэшей и номера человека в выводе нет: хэш
@@ -82,20 +85,23 @@ func (l DeviceLogin) MarshalJSON() ([]byte, error) { return json.Marshal(l.Strin
 
 // deviceColumns — столбцы строки кода в порядке scanDevice.
 const deviceColumns = `device_hash, code_hash, link_hash, client, platform, created_at, expires_at, state, user_id,
-	proof_at`
+	proof_at, ceiling_at`
 
 // scanDevice — строка кода; у нерешённого и отказанного UserID — 0, ProofAt — нулевое время.
 func scanDevice(row pgx.Row) (DeviceLogin, error) {
 	var l DeviceLogin
 	var user *int64
-	var proof *time.Time
+	var proof, ceiling *time.Time
 	err := row.Scan(&l.DeviceHash, &l.CodeHash, &l.LinkHash, &l.Client, &l.Platform, &l.CreatedAt, &l.ExpiresAt,
-		&l.State, &user, &proof)
+		&l.State, &user, &proof, &ceiling)
 	if user != nil {
 		l.UserID = *user
 	}
 	if proof != nil {
 		l.ProofAt = *proof
+	}
+	if ceiling != nil {
+		l.Ceiling = *ceiling
 	}
 	return l, err
 }
@@ -131,11 +137,14 @@ func (s *Store) StartDeviceLogin(ctx context.Context, login DeviceLogin, now tim
 	case !login.ExpiresAt.After(now) || login.ExpiresAt.After(now.Add(DeviceLoginTTL)):
 		return errors.New("вход по коду: срок — не в пределах 10 минут от выдачи")
 	}
+	// Истёкшие коды стираются той же командой (по индексу срока): поток выдач между часовыми чистками таблицу не
+	// раздувает, а хэш истёкшего кода не мешает новому.
 	_, err := s.pool.Exec(ctx, `
+		WITH swept AS (DELETE FROM device_logins WHERE expires_at <= $8)
 		INSERT INTO device_logins (device_hash, code_hash, link_hash, client, platform, created_at, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		login.DeviceHash, login.CodeHash, login.LinkHash, login.Client, login.Platform, login.CreatedAt,
-		login.ExpiresAt)
+		login.ExpiresAt, now)
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" {
 		return ErrDeviceTaken
@@ -165,13 +174,14 @@ func (s *Store) DeviceByCode(ctx context.Context, hash []byte, link bool, now ti
 
 // ApproveDeviceLogin — человек userID одобрил вход по коду (хэш hash короткого или ссылочного кода) в момент now; его
 // доказательство — issue (время открытия сессии сайта или auth_date initData): оно ложится в proof_at, и по нему опрос
-// откроет сессию.
+// откроет сессию. ceiling — потолок одобрившей сессии сайта (сессия приложения не переживёт её); нулевой — одобрили
+// свежим доказательством Telegram.
 //
 // Одной транзакцией: строка человека — под замок FOR KEY SHARE (правило замков человека — у withPerson: так ставят
 // внешний ключ IssuePass и PutMedia), её нет — ErrRevoked; затем код — только живой и ждущий (иначе ErrDeviceGone);
 // последней командой — отзыв доказательства (ErrRevoked; guarded). Ошибка откатывает всё: код остаётся ждущим.
 func (s *Store) ApproveDeviceLogin(ctx context.Context, hash []byte, link bool, userID int64, issue Issue,
-	now time.Time) error {
+	now, ceiling time.Time) error {
 	if err := checkWebHash("хэш кода", hash); err != nil {
 		return err
 	}
@@ -184,9 +194,14 @@ func (s *Store) ApproveDeviceLogin(ctx context.Context, hash []byte, link bool, 
 		if err != nil {
 			return err
 		}
+		var limit *time.Time
+		if !ceiling.IsZero() {
+			limit = &ceiling
+		}
 		tag, err := tx.Exec(ctx, `
-			UPDATE device_logins SET state = 'approved', user_id = $2, proof_at = $3
-			WHERE `+codeColumn(link)+` = $1 AND state = 'pending' AND expires_at > $4`, hash, userID, issue.At, now)
+			UPDATE device_logins SET state = 'approved', user_id = $2, proof_at = $3, ceiling_at = $5
+			WHERE `+codeColumn(link)+` = $1 AND state = 'pending' AND expires_at > $4`, hash, userID, issue.At, now,
+			limit)
 		if err != nil {
 			return err
 		}

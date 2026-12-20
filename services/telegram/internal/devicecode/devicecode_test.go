@@ -13,10 +13,13 @@ var (
 )
 
 func TestNewShapes(t *testing.T) {
-	// Ссылочный код — `d` и 16 случайных байт в base64url, короткий — вид кода привязки `XXXX-XXXX`; повторов нет.
+	// Ссылочный код — `d` и 16 случайных байт в base64url, короткий — вид кода привязки `XXXX-XXXX`, выведенный из
+	// ссылочного; повторов нет.
+	key := bytes.Repeat([]byte{7}, 32)
 	links, shorts := map[string]bool{}, map[string]bool{}
 	for range 1000 {
-		link, short := New()
+		link := New()
+		short := Short(key, link)
 		if !linkShape.MatchString(link) {
 			t.Fatalf("ссылочный код %q не по образцу", link)
 		}
@@ -31,7 +34,7 @@ func TestNewShapes(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
-	link, _ := New()
+	link := New()
 	for text, want := range map[string]struct {
 		canon    string
 		link, ok bool
@@ -70,5 +73,39 @@ func TestHashSeparatesKinds(t *testing.T) {
 	}
 	if !bytes.Equal(short, Hash(key, "ABCDEFGH", false)) {
 		t.Fatal("хэш одного кода разный")
+	}
+}
+
+func TestShortComesFromTheLink(t *testing.T) {
+	// Ремедиация удалённого фишинга (шаг 6.1): по ссылочному коду служба сама знает короткий — и может спросить
+	// человека, какой код у него на экране. Один ссылочный и ключ — один короткий; другой ключ — другой короткий.
+	key, other := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{8}, 32)
+	link := New()
+	if first, again := Short(key, link), Short(key, link); first != again {
+		t.Fatal("короткий код одного ссылочного — разный")
+	}
+	if Short(key, link) == Short(other, link) {
+		t.Fatal("другой ключ — тот же короткий код")
+	}
+	canon, isLink, ok := Parse(Short(key, link))
+	if !ok || isLink || len(canon) != 8 {
+		t.Fatalf("выведенный короткий код не разбирается: %q %v %v", canon, isLink, ok)
+	}
+}
+
+func TestDecoysDifferFromTheCode(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	for range 200 {
+		link := New()
+		real := Short(key, link)
+		decoys := Decoys(real, 2)
+		if len(decoys) != 2 || decoys[0] == decoys[1] || decoys[0] == real || decoys[1] == real {
+			t.Fatalf("ложные коды %v при настоящем %s", decoys, real)
+		}
+		for _, decoy := range decoys {
+			if !shortShape.MatchString(decoy) {
+				t.Fatalf("ложный код %q не по образцу", decoy)
+			}
+		}
 	}
 }

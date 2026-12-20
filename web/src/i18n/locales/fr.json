@@ -1419,6 +1419,9 @@
     "opening": "Ouverture de Telegram…",
     "signedAs": "Connecté en tant que {{name}}",
     "signOut": "Se déconnecter",
+    "signOutAll": "Se déconnecter partout",
+    "signedOutAll": "Vous êtes déconnecté sur tous les appareils",
+    "signOutAllHint": "Met fin à la connexion Telegram sur tous vos appareils, y compris celui-ci",
     "signedOut": "Vous êtes déconnecté. Les réunions de cet appareil restent ici",
     "menu": "Compte Telegram : {{name}}",
     "settings": "Compte",
@@ -1495,7 +1498,9 @@
       "waiting": "En attente de confirmation…",
       "expired": "Le code a expiré. Obtenez-en un nouveau",
       "denied": "Connexion refusée. Si c'était vous, obtenez un nouveau code",
-      "refresh": "Nouveau code"
+      "refresh": "Nouveau code",
+      "done": "Terminé",
+      "hidden": "Le code est masqué pendant le partage d'écran. Arrêtez le partage pour le voir."
     },
     "approve": {
       "page": "Connexion à l'application Cord",
@@ -1519,7 +1524,10 @@
       "deniedTitle": "Connexion refusée",
       "denied": "L'application ne se connectera pas. Si c'était vous, obtenez un nouveau code dans l'application.",
       "close": "Fermer",
-      "home": "Aller à l'accueil"
+      "home": "Aller à l'accueil",
+      "pick": "Choisissez le code affiché sur l'écran de votre application. Si vous n'avez pas lancé cette connexion, refusez.",
+      "pickLabel": "Code sur l'écran de l'application",
+      "retry": "Réessayer"
     }
   },
   "media": {
@@ -3918,6 +3926,7 @@
     "TG_BOT_NOT_ADMIN": "Cord ne voit pas les membres de la discussion. Nommez Cord administrateur de la discussion",
     "TG_CODE_EXPIRED": "Ce code a expiré. Obtenez-en un nouveau dans Cord",
     "TG_CODE_INVALID": "Ce code ne fonctionne pas. Vérifiez-le ou obtenez-en un nouveau dans Cord",
+    "TG_CODE_MISMATCH": "Le code ne correspond pas à l'écran de l'application. Connexion refusée : obtenez un nouveau code dans l'application",
     "TG_INIT_DATA": "Telegram n’a pas confirmé la connexion. Rouvrez Cord depuis la discussion",
     "TG_MEETING_GONE": "La réunion de la discussion n’existe plus",
     "TG_MEETING_IDLE": "La réunion n'est pas en cours. Demandez à la personne qui vous a invité de la rejoindre, puis rouvrez le lien",

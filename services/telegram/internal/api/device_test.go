@@ -15,6 +15,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/devicecode"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp/webapptest"
 )
 
 const (
@@ -91,7 +92,7 @@ func (s *site) approveInLedger(code string, userID int64) {
 		s.t.Fatalf("код %q не разобран", code)
 	}
 	err := s.st.ApproveDeviceLogin(s.t.Context(), devicecode.Hash(s.api.deviceKey, canon, link), link, userID,
-		store.Issue{UserKey: s.api.revocationKey(userID), At: s.clock()}, s.clock())
+		store.Issue{UserKey: s.api.revocationKey(userID), At: s.clock()}, s.clock(), time.Time{})
 	if err != nil {
 		s.t.Fatalf("одобрение в учёте: %v", err)
 	}
@@ -425,6 +426,12 @@ func (b *browser) ask(route, body string) reply {
 	return b.own(http.MethodPost, "web/device/"+route, body)
 }
 
+// pickBody — «Подтвердить» по ссылочному коду: человек выбрал короткий код pick со своего экрана (ремедиация
+// удалённого фишинга, ревью шага 6.1).
+func pickBody(code, pick string) string {
+	return `{"code":"` + code + `","approve":true,"pick":"` + pick + `"}`
+}
+
 // codeBody — тело спроса и решения: код и (у решения) одобрил ли.
 func codeBody(code string, approve ...bool) string {
 	if len(approve) == 0 {
@@ -444,8 +451,13 @@ func TestDeviceLookAndApproveOnSite(t *testing.T) {
 	site.enter(nina)
 	for _, typed := range []string{code.code, strings.ToLower(strings.ReplaceAll(code.code, "-", " ")), code.linkCode} {
 		r := site.ask("look", codeBody(typed))
+		// По ссылочному коду — ещё и три кода на выбор (choices).
+		fields := 4
+		if typed == code.linkCode {
+			fields = 5
+		}
 		if r.status != http.StatusOK || r.body["client"] != store.DeviceAndroid || r.body["platform"] != "Android 14" ||
-			r.header.Get("Cache-Control") != "no-store" || len(r.body) != 4 {
+			r.header.Get("Cache-Control") != "no-store" || len(r.body) != fields {
 			t.Fatalf("спрос %q: %d %s", typed, r.status, r.raw)
 		}
 		created, _ := r.body["createdAt"].(string)
@@ -457,7 +469,7 @@ func TestDeviceLookAndApproveOnSite(t *testing.T) {
 			t.Fatalf("осталось %v с", r.body["expiresIn"])
 		}
 	}
-	if r := site.ask("confirm", codeBody(code.linkCode, true)); r.status != http.StatusNoContent {
+	if r := site.ask("confirm", pickBody(code.linkCode, code.code)); r.status != http.StatusNoContent {
 		t.Fatalf("подтверждение: %d %s", r.status, r.raw)
 	}
 	if status, _, _ := desktop.poll(code.device); status != "ok" {
@@ -539,7 +551,8 @@ func TestDeviceMisses(t *testing.T) {
 			t.Fatalf("не код: %d %s", r.status, r.raw)
 		}
 	}
-	wrongLink, wrongShort := devicecode.New()
+	wrongLink := devicecode.New()
+	wrongShort := devicecode.Decoys(code.code, 1)[0]
 	for i := range deviceMissesPerPerson {
 		typed := wrongShort
 		if i%2 == 0 {
@@ -584,10 +597,11 @@ func TestDeviceTries(t *testing.T) {
 	}
 }
 
-// miniApp — человек user в Mini App, открытом ссылкой входа по коду минуту назад: `Authorization: tma …`.
-func (s *site) miniApp(route string, user map[string]any, body string) answer {
+// miniApp — человек user в Mini App, открытом ссылкой входа по коду start минуту назад: `Authorization: tma …`.
+func (s *site) miniApp(route string, user map[string]any, start, body string) answer {
 	s.t.Helper()
-	return s.request("app/device/"+route, opened(user, ""), body, true)
+	return s.request("app/device/"+route, "tma "+webapptest.Door(webapptest.Token, s.clock().Add(-time.Minute), user,
+		start), body, true)
 }
 
 func TestDeviceMiniAppApprove(t *testing.T) {
@@ -596,11 +610,12 @@ func TestDeviceMiniAppApprove(t *testing.T) {
 	desktop := s.app(store.DeviceDesktop, windowsAgent)
 	code := desktop.start()
 	vera := map[string]any{"id": int64(8000000099), "first_name": "Вера", "last_name": "Котова", "language_code": "ru"}
-	look := s.miniApp("look", vera, codeBody(code.linkCode))
+	look := s.miniApp("look", vera, code.linkCode, codeBody(code.linkCode))
 	if look.status != http.StatusOK || look.body["client"] != store.DeviceDesktop || look.body["platform"] != "Windows" {
 		t.Fatalf("спрос в Mini App: %d %s", look.status, look.raw)
 	}
-	if a := s.miniApp("confirm", vera, codeBody(code.linkCode, true)); a.status != http.StatusNoContent {
+	if a := s.miniApp("confirm", vera, code.linkCode, pickBody(code.linkCode, code.code)); a.status !=
+		http.StatusNoContent {
 		t.Fatalf("подтверждение в Mini App: %d %s", a.status, a.raw)
 	}
 	if status, _, _ := desktop.poll(code.device); status != "ok" {
@@ -620,7 +635,8 @@ func TestDeviceMiniAppDeny(t *testing.T) {
 	s := newSite(t, config.WebLoginOn)
 	desktop := s.app(store.DeviceDesktop, windowsAgent)
 	code := desktop.start()
-	if a := s.miniApp("confirm", borisUser, codeBody(code.code, false)); a.status != http.StatusNoContent {
+	if a := s.miniApp("confirm", borisUser, code.linkCode, codeBody(code.linkCode, false)); a.status !=
+		http.StatusNoContent {
 		t.Fatalf("отказ в Mini App: %d %s", a.status, a.raw)
 	}
 	if status, _, _ := desktop.poll(code.device); status != "denied" {
@@ -632,16 +648,19 @@ func TestDeviceMiniAppStages(t *testing.T) {
 	s := newSite(t, config.WebLoginTesters)
 	desktop := s.app(store.DeviceDesktop, windowsAgent)
 	code := desktop.start()
-	if a := s.miniApp("confirm", borisUser, codeBody(code.code, true)); a.status != http.StatusServiceUnavailable ||
+	if a := s.miniApp("confirm", borisUser, code.linkCode, pickBody(code.linkCode, code.code)); a.status !=
+		http.StatusServiceUnavailable ||
 		a.code() != refuseOff.Code {
 		t.Fatalf("непроверяющий на ступени testers: %d %s", a.status, a.raw)
 	}
 	s.tester(memberID)
-	if a := s.miniApp("confirm", borisUser, codeBody(code.code, true)); a.status != http.StatusNoContent {
+	if a := s.miniApp("confirm", borisUser, code.linkCode, pickBody(code.linkCode, code.code)); a.status !=
+		http.StatusNoContent {
 		t.Fatalf("проверяющий на ступени testers: %d %s", a.status, a.raw)
 	}
 	s.stage(config.WebLoginOff)
-	if a := s.miniApp("look", borisUser, codeBody(code.code)); a.status != http.StatusServiceUnavailable {
+	if a := s.miniApp("look", borisUser, code.linkCode, codeBody(code.linkCode)); a.status !=
+		http.StatusServiceUnavailable {
 		t.Fatalf("ступень off: %d %s", a.status, a.raw)
 	}
 }

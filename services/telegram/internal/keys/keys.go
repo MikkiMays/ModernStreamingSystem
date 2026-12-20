@@ -34,6 +34,9 @@ const (
 	// DeviceCode — HMAC кодов входа устройств (`store.StartDeviceLogin`, шаг 6.1): в базе — только хэши короткого и
 	// ссылочного кода, и база в чужих руках не даёт подтвердить чужой вход. Ключ только этой службы.
 	DeviceCode = "telegram-device-code"
+	// DeviceShort — вывод короткого кода входа из ссылочного (`devicecode.Short`, ревью безопасности шага 6.1): по
+	// ссылке служба знает короткий код и просит человека выбрать его со своего экрана. Ключ только этой службы.
+	DeviceShort = "telegram-device-short"
 )
 
 const salt = "cord-internal-secret"

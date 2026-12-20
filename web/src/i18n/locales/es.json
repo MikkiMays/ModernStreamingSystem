@@ -1419,6 +1419,9 @@
     "opening": "Abriendo Telegram…",
     "signedAs": "Sesión iniciada como {{name}}",
     "signOut": "Cerrar sesión",
+    "signOutAll": "Cerrar sesión en todas partes",
+    "signedOutAll": "Cerraste sesión en todos los dispositivos",
+    "signOutAllHint": "Cierra la sesión de Telegram en todos tus dispositivos, también aquí",
     "signedOut": "Has cerrado sesión. Las reuniones de este dispositivo siguen aquí",
     "menu": "Cuenta de Telegram: {{name}}",
     "settings": "Cuenta",
@@ -1495,7 +1498,9 @@
       "waiting": "Esperando la confirmación…",
       "expired": "El código ha caducado. Consigue uno nuevo",
       "denied": "Inicio de sesión rechazado. Si fuiste tú, consigue un código nuevo",
-      "refresh": "Código nuevo"
+      "refresh": "Código nuevo",
+      "done": "Listo",
+      "hidden": "El código está oculto mientras compartes la pantalla. Deja de compartir para verlo."
     },
     "approve": {
       "page": "Iniciar sesión en la app de Cord",
@@ -1519,7 +1524,10 @@
       "deniedTitle": "Inicio de sesión rechazado",
       "denied": "La app no iniciará sesión. Si fuiste tú, consigue un código nuevo en la app.",
       "close": "Cerrar",
-      "home": "Ir al inicio"
+      "home": "Ir al inicio",
+      "pick": "Elige el código que aparece en la pantalla de tu app. Si no empezaste tú este inicio de sesión, recházalo.",
+      "pickLabel": "Código en la pantalla de la app",
+      "retry": "Reintentar"
     }
   },
   "media": {
@@ -3918,6 +3926,7 @@
     "TG_BOT_NOT_ADMIN": "Cord no ve a los miembros del chat. Haz que Cord sea administrador del chat",
     "TG_CODE_EXPIRED": "El código ha caducado. Obtén uno nuevo en Cord",
     "TG_CODE_INVALID": "El código no funciona. Revísalo u obtén uno nuevo en Cord",
+    "TG_CODE_MISMATCH": "El código no coincide con la pantalla de la app. Inicio de sesión rechazado: consigue un código nuevo en la app",
     "TG_INIT_DATA": "Telegram no confirmó el acceso. Vuelve a abrir Cord desde el chat",
     "TG_MEETING_GONE": "La reunión del chat ya no existe",
     "TG_MEETING_IDLE": "La reunión no está en curso ahora. Pide a quien te invitó que entre y abre el enlace de nuevo",

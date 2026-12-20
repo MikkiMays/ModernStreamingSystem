@@ -1419,6 +1419,9 @@
     "opening": "Abrindo o Telegram…",
     "signedAs": "Você entrou como {{name}}",
     "signOut": "Sair",
+    "signOutAll": "Sair em todos os lugares",
+    "signedOutAll": "Você saiu em todos os dispositivos",
+    "signOutAllHint": "Encerra a entrada com o Telegram em todos os seus dispositivos, inclusive aqui",
     "signedOut": "Você saiu. As reuniões deste dispositivo continuam aqui",
     "menu": "Conta do Telegram: {{name}}",
     "settings": "Conta",
@@ -1495,7 +1498,9 @@
       "waiting": "Aguardando confirmação…",
       "expired": "O código expirou. Pegue um novo",
       "denied": "Entrada recusada. Se foi você, pegue um código novo",
-      "refresh": "Código novo"
+      "refresh": "Código novo",
+      "done": "Pronto",
+      "hidden": "O código fica oculto enquanto você compartilha a tela. Pare o compartilhamento para vê-lo."
     },
     "approve": {
       "page": "Entrar no app do Cord",
@@ -1519,7 +1524,10 @@
       "deniedTitle": "Entrada recusada",
       "denied": "O app não vai entrar. Se foi você, pegue um código novo no app.",
       "close": "Fechar",
-      "home": "Ir para o início"
+      "home": "Ir para o início",
+      "pick": "Escolha o código que aparece na tela do seu app. Se não foi você quem começou esta entrada, recuse.",
+      "pickLabel": "Código na tela do app",
+      "retry": "Tentar de novo"
     }
   },
   "media": {
@@ -3918,6 +3926,7 @@
     "TG_BOT_NOT_ADMIN": "O Cord não vê os membros da conversa. Torne o Cord administrador da conversa",
     "TG_CODE_EXPIRED": "O código expirou. Gere um novo no Cord",
     "TG_CODE_INVALID": "O código não funcionou. Confira ou gere um novo no Cord",
+    "TG_CODE_MISMATCH": "O código não confere com a tela do app. Entrada recusada — pegue um código novo no app",
     "TG_INIT_DATA": "O Telegram não confirmou o acesso. Abra o Cord pela conversa de novo",
     "TG_MEETING_GONE": "A reunião da conversa não existe mais",
     "TG_MEETING_IDLE": "A reunião não está acontecendo agora. Peça a quem convidou você para entrar e abra o link novamente",

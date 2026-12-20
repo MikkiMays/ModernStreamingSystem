@@ -1406,6 +1406,9 @@
     "opening": "Opening Telegram…",
     "signedAs": "Signed in as {{name}}",
     "signOut": "Sign out",
+    "signOutAll": "Sign out everywhere",
+    "signedOutAll": "You signed out on all devices",
+    "signOutAllHint": "Ends your Telegram sign-in on all your devices, including this one",
     "signedOut": "You've signed out. This device's meetings stay here",
     "menu": "Telegram account: {{name}}",
     "settings": "Account",
@@ -1480,7 +1483,9 @@
       "waiting": "Waiting for confirmation…",
       "expired": "The code has expired. Get a new one",
       "denied": "Sign-in declined. If it was you, get a new code",
-      "refresh": "New code"
+      "refresh": "New code",
+      "done": "Done",
+      "hidden": "The code is hidden while you're sharing your screen. Stop sharing to see it."
     },
     "approve": {
       "page": "Sign in to the Cord app",
@@ -1504,7 +1509,10 @@
       "deniedTitle": "Sign-in declined",
       "denied": "The app won't sign in. If it was you, get a new code in the app.",
       "close": "Close",
-      "home": "Go to the home page"
+      "home": "Go to the home page",
+      "pick": "Choose the code shown on your app's screen. If you didn't start this sign-in, decline.",
+      "pickLabel": "Code on the app screen",
+      "retry": "Try again"
     }
   },
   "media": {
@@ -3881,6 +3889,7 @@
     "TG_BOT_NOT_ADMIN": "Cord can't see the chat members. Make Cord a chat admin",
     "TG_CODE_EXPIRED": "The code has expired. Get a new one in Cord",
     "TG_CODE_INVALID": "The code didn’t work. Check it or get a new one in Cord",
+    "TG_CODE_MISMATCH": "The code didn't match the app screen. Sign-in declined — get a new code in the app",
     "TG_INIT_DATA": "Telegram didn’t confirm sign-in. Open Cord from the chat again",
     "TG_MEETING_GONE": "The chat’s meeting no longer exists",
     "TG_MEETING_IDLE": "The meeting isn't running right now. Ask the person who invited you to join, then open the link again",

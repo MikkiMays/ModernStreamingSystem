@@ -142,14 +142,18 @@ func run() int {
 //
 // Вход на сайте (шаг 6): ступень (`web_login`), дошла ли пара клиента (`oidc`) и совпал ли Client ID с номером бота
 // (`oidc_client_is_bot` — документация Telegram называет получателем токена «Bot ID»). Пара так проверяется без
-// чтения файла; ни Client ID, ни секрета, ни номера бота в строке нет.
+// чтения файла; ни Client ID, ни секрета, ни номера бота в строке нет. Шаг 6.1 — ступень входа в приложениях по коду
+// (`device_login`).
 func announce(log *slog.Logger, cfg config.Config, listen string) {
-	webLogin := cfg.WebLogin
+	webLogin, deviceLogin := cfg.WebLogin, cfg.DeviceLogin
 	if webLogin == "" {
 		webLogin = config.WebLoginOff
 	}
+	if deviceLogin == "" {
+		deviceLogin = config.WebLoginOff
+	}
 	log.Info("служба запущена", "listen", listen, "bot", cfg.Token != "", "testers", len(cfg.Testers),
-		"public", cfg.Public, "web_login", webLogin, "oidc", cfg.OIDCReady(),
+		"public", cfg.Public, "web_login", webLogin, "device_login", deviceLogin, "oidc", cfg.OIDCReady(),
 		"oidc_client_is_bot", cfg.OIDCClientIsBot())
 }
 
@@ -185,7 +189,8 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Кто сидит во встречах мест — снимок ядра с короткой памятью: хаб, вход (друзья) и гость по пропуску. Он же у API
 	// с дверями ниже и у уборки гостевых пропусков.
 	seats := presence.New(kernel, time.Now)
-	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics, Presence: seats}
+	// Bot — сообщение человеку о новом входе по коду (шаг 6.1).
+	backend := httpapi.Backend{Store: s, Core: kernel, Members: members, Pictures: pics, Presence: seats, Bot: api}
 	app.Attach(&backend)
 	// Оформление — рядом с опросом, а не перед ним: отказ Telegram (429 на имя — на часы) не оставляет бота глухим.
 	background.Go(func() { decorate(ctx, api, s, profile.Desired(cfg.MiniAppURL), profileRetry) })
@@ -429,7 +434,7 @@ func miniApp(cfg config.Config) *httpapi.API {
 	return httpapi.New(httpapi.Options{BotToken: cfg.Token, InternalSecret: cfg.InternalSecret, Log: slog.Default(),
 		Hub: func(userID int64) bool { return gate.Allowed(cfg, userID) }, BindOff: cfg.BindOff,
 		GuestsOff: cfg.GuestsOff, MiniAppURL: cfg.MiniAppURL,
-		OIDC: signIn(cfg), WebLogin: cfg.WebLogin, WebOrigin: cfg.WebOrigin,
+		OIDC: signIn(cfg), WebLogin: cfg.WebLogin, WebOrigin: cfg.WebOrigin, DeviceLogin: cfg.DeviceLogin,
 		Tester: func(userID int64) bool { return cfg.Testers[userID] }})
 }
 

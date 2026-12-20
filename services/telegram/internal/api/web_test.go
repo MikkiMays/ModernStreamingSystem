@@ -230,7 +230,8 @@ func newSite(t *testing.T, stage string, edit ...func(*Options)) *site {
 	w.options.OIDC = oidc.New(oidc.Config{Issuer: tg.server.URL, ClientID: siteClientID,
 		ClientSecret: config.Secret(siteClientSecret), RedirectURI: siteOrigin + Prefix + "web/callback",
 		HTTP: tg.server.Client(), Now: w.clock})
-	w.options.WebLogin, w.options.WebOrigin = stage, siteOrigin
+	// Вход в приложениях по коду (шаг 6.1) — своя ступень; в мире сайта она по умолчанию та же, что у входа на сайте.
+	w.options.WebLogin, w.options.DeviceLogin, w.options.WebOrigin = stage, stage, siteOrigin
 	w.options.Tester = func(id int64) bool { _, ok := w.testers.Load(id); return ok }
 	for _, change := range edit {
 		change(&w.options)
