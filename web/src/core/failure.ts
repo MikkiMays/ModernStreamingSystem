@@ -73,6 +73,8 @@ export const KINDS = [
   'camera-silenced',
   'camera-missing',
   'camera-stalled',
+  // Кадры стоят, потому что кодировщику не дали полосы: камеру не перезахватывали (К4).
+  'camera-starved',
   'camera-healed',
   'camera-heal-failed',
   'camera-denied',
@@ -318,9 +320,21 @@ export function noteFailure(place: Place, code: string, error?: unknown): void {
   trackError({
     code,
     scope: SCOPES[place] ?? 'app',
-    detail: error instanceof Error || error instanceof DOMException ? error.name : undefined,
+    detail:
+      error instanceof Error || error instanceof DOMException
+        ? error.name
+        : typeof error === 'string' && MACHINE_DETAIL.test(error)
+          ? error
+          : undefined,
   });
 }
+
+/**
+ * Машинная подробность события (сторож камеры: `bwe=84 lim=bandwidth vis=1 src=flowing`, М2): латиница, цифры и
+ * знаки — уходит в аналитику как есть. Слова для человека сюда не попадают (`contracts/insight.md`: «без слов
+ * человека»).
+ */
+const MACHINE_DETAIL = /^[A-Za-z0-9 _.,:=+-]{1,200}$/;
 
 const GAME_RULE = /^(DURAK|POKER|CHESS|GARTIC|GAME)_/;
 

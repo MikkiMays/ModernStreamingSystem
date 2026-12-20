@@ -34,6 +34,19 @@
  * одно для всех браузеров: выключен хотя бы один слой — «не смотрят». Отсюда и граница сторожа: кадры,
  * вставшие по-настоящему, пока какой-то слой спит, он не лечит — в Chromium так было всегда. Выключенным
  * считается и слой с потолком в 10 бит/с: так LiveKit гасит его в Firefox (`SLEEPING_LAYER_BPS`).
+ *
+ * 20.12.2026 (К4) — кадры стоят не только от камеры. 18.12 один iPhone в Telegram дал семь `camera-stalled` за пять
+ * минут при нулевых потерях: путь шёл по TCP через VPN, кодировщику не давали полосы, он шесть секунд не выдавал
+ * кадров — и сторож перезахватывал исправную камеру, каждый раз добавляя зрителям паузу. Теперь у остановки два
+ * свидетеля ({@link CameraLook.capture}, {@link CameraLook.starved}):
+ * - источник кадров молчит — захват встал: перезахват, как прежде;
+ * - источник идёт, а полосы кодировщику не дали — лечить нечего: перезахвата нет, запись `camera-starved` и знак
+ *   зрителям ({@link GuardDeps.starving}), пока кадры не пойдут;
+ * - полосы нет, а об источнике браузер молчит — придержка не дольше {@link STARVED_PATIENCE_MS}, потом перезахват:
+ *   свидетельство одно, и оно могло ошибиться;
+ * - полоса есть — перезахват, как прежде (завис кодировщик или захват).
+ * Цена ошибки: захват встал одновременно с голодной полосой, а браузер не отдаёт счёт кадров источника — камера
+ * стоит до 30 с вместо 6.
  */
 export type HealReason = 'ended' | 'muted' | 'silenced' | 'missing' | 'stalled';
 
@@ -44,6 +57,7 @@ export type CameraKind =
   | 'camera-silenced'
   | 'camera-missing'
   | 'camera-stalled'
+  | 'camera-starved'
   | 'camera-healed'
   | 'camera-heal-failed'
   | 'camera-denied';
@@ -62,6 +76,13 @@ export interface CameraLook {
    * Спит и слой с потолком битрейта ниже 1 кбит/с: так LiveKit гасит его в Firefox, оставляя «включённым».
    */
   watched: boolean;
+  /**
+   * Идут ли кадры от самого источника (`media-source.frames` между двумя замерами отдачи): `stopped` — встал
+   * захват, `flowing` — захват исправен, `unknown` — браузер счёта не отдаёт или замер один.
+   */
+  capture: 'flowing' | 'stopped' | 'unknown';
+  /** Кодировщику не дали полосы (`encoderStarved`): причина названа, цель — ноль или полосы меньше слоя. */
+  starved: boolean;
 }
 
 export interface HealRequest {
@@ -87,11 +108,15 @@ export interface GuardDeps {
   note: (kind: CameraKind, detail?: string) => void;
   /** Идёт лечение — своя плитка показывает «Камера переподключается…». */
   healing: (active: boolean) => void;
+  /** Кадры стоят, потому что кодировщику не дали полосы: камеру не трогаем, зрителям — причина (К4). */
+  starving: (active: boolean) => void;
   now?: () => number;
 }
 
 export const MUTED_FOR_MS = 3_000;
 export const STALL_MS = 6_000;
+/** Сколько голодная полоса придерживает перезахват, когда о самом источнике кадров ничего не известно. */
+export const STARVED_PATIENCE_MS = 30_000;
 export const ENDED_GRACE_MS = 500;
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 export const OWN_DEVICE_TRIES = 3;
@@ -104,10 +129,36 @@ export function permissionDenied(error: unknown): boolean {
   );
 }
 
+/** Идут ли кадры от источника: счётчик `media-source.frames` на прошлом и на этом замере отдачи. */
+export function captureState(previous: number | null, current: number | null): CameraLook['capture'] {
+  if (previous === null || current === null) return 'unknown';
+  // Меньше прежнего — счётчик пошёл заново с новым захватом: кадры идут.
+  return current === previous ? 'stopped' : 'flowing';
+}
+
+const LIMITATIONS = new Set(['none', 'cpu', 'bandwidth', 'other', 'unknown']);
+
+/**
+ * Подробность события камеры для журнала и аналитики (М2): оценка полосы отправителя в кбит/с, причина тесноты
+ * кодировщика, видна ли страница и идут ли кадры от источника. Машинная строка — без слов человека.
+ */
+export function cameraEvidence(seen: {
+  availableBps: number | null;
+  limitation: string;
+  visible: boolean;
+  capture: CameraLook['capture'];
+}): string {
+  const bwe = seen.availableBps === null ? 'na' : String(Math.round(seen.availableBps / 1000));
+  const limitation = LIMITATIONS.has(seen.limitation) ? seen.limitation : 'other';
+  return `bwe=${bwe} lim=${limitation} vis=${seen.visible ? 1 : 0} src=${seen.capture}`;
+}
+
 export class CameraGuard {
   private mutedSince: number | null = null;
   private endedSince: number | null = null;
   private stalledSince: number | null = null;
+  /** Кадры стоят из-за полосы: запись сделана, зрителям сказано — до первого кадра или перезахвата. */
+  private starving = false;
   private lastFrames: number | null = null;
   private restarting = false;
   /** Эпизод лечения открыт: обнаружение уже записано, идут попытки. */
@@ -132,7 +183,7 @@ export class CameraGuard {
     this.stopped = false;
     this.mutedSince = null;
     this.endedSince = null;
-    this.stalledSince = null;
+    this.clearStall();
     this.lastFrames = null;
   }
 
@@ -148,7 +199,7 @@ export class CameraGuard {
       if (this.episode) this.closeEpisode();
       this.mutedSince = null;
       this.endedSince = null;
-      this.stalledSince = null;
+      this.clearStall();
       return;
     }
     if (this.restarting || this.deps.busy()) return;
@@ -182,7 +233,7 @@ export class CameraGuard {
       });
       this.confirming = true;
       this.lastFrames = null;
-      this.stalledSince = null;
+      this.clearStall();
       this.mutedSince = null;
       this.endedSince = null;
     } catch (error) {
@@ -218,12 +269,12 @@ export class CameraGuard {
     if (!look.raw) {
       this.mutedSince = null;
       this.endedSince = null;
-      this.stalledSince = null;
+      this.clearStall();
       return this.deps.connected() ? 'missing' : null;
     }
     if (look.raw.readyState !== 'live') {
       this.mutedSince = null;
-      this.stalledSince = null;
+      this.clearStall();
       // Льгота у `ended` — чтобы не наложиться на свой же перезапуск (смена устройства, качество), который
       // останавливает захват до нового `getUserMedia`; у `silenced` льготы нет.
       if (look.silenced) return 'silenced';
@@ -233,24 +284,45 @@ export class CameraGuard {
     this.endedSince = null;
     if (look.silenced) return 'silenced';
     if (look.raw.muted) {
-      this.stalledSince = null;
+      this.clearStall();
       this.mutedSince ??= now;
       return now - this.mutedSince >= MUTED_FOR_MS && this.deps.visible() ? 'muted' : null;
     }
     this.mutedSince = null;
     if (look.framesEncoded === null || !look.watched) {
-      this.stalledSince = null;
+      this.clearStall();
       this.lastFrames = look.framesEncoded;
       return null;
     }
     if (this.lastFrames !== null && look.framesEncoded === this.lastFrames) {
       this.stalledSince ??= now;
-      if (now - this.stalledSince >= STALL_MS) return 'stalled';
+      const stalledFor = now - this.stalledSince;
+      if (stalledFor >= STALL_MS) {
+        // Захват исправен (или о нём не известно), а полосы нет — перезахват ничего не вылечит (К4).
+        const held =
+          look.starved &&
+          (look.capture === 'flowing' || (look.capture === 'unknown' && stalledFor < STARVED_PATIENCE_MS));
+        this.starve(held);
+        if (!held) return 'stalled';
+      }
     } else {
-      this.stalledSince = null;
+      this.clearStall();
     }
     this.lastFrames = look.framesEncoded;
     return null;
+  }
+
+  /** Кадры пошли или остановка больше не про полосу: отсчёт заново, знак зрителям снят. */
+  private clearStall() {
+    this.stalledSince = null;
+    this.starve(false);
+  }
+
+  private starve(active: boolean) {
+    if (active === this.starving) return;
+    this.starving = active;
+    if (active) this.deps.note('camera-starved');
+    this.deps.starving(active);
   }
 
   private now() {

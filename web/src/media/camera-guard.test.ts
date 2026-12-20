@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKOFF_MS,
   CameraGuard,
+  cameraEvidence,
+  captureState,
   ENDED_GRACE_MS,
   MUTED_FOR_MS,
   OWN_DEVICE_TRIES,
   STALL_MS,
+  STARVED_PATIENCE_MS,
   type CameraKind,
   type CameraLook,
   type HealRequest,
@@ -17,10 +20,13 @@ function harness(overrides: Partial<CameraLook> = {}) {
     silenced: false,
     framesEncoded: 0,
     watched: true,
+    capture: 'unknown',
+    starved: false,
     ...overrides,
   };
   const notes: { kind: CameraKind; detail?: string }[] = [];
   const healing: boolean[] = [];
+  const starving: boolean[] = [];
   const heals: HealRequest[] = [];
   const state = { wanted: true, busy: false, connected: true, visible: true };
   const heal = vi.fn(async (request: HealRequest) => {
@@ -39,6 +45,7 @@ function harness(overrides: Partial<CameraLook> = {}) {
     denied,
     note: (kind, detail) => notes.push({ kind, detail }),
     healing: (active) => healing.push(active),
+    starving: (active) => starving.push(active),
     now: () => Date.now(),
   });
   /** Прошло `ms` по такту раз в секунду, как в сессии. */
@@ -48,7 +55,7 @@ function harness(overrides: Partial<CameraLook> = {}) {
       await guard.check();
     }
   };
-  return { guard, look, notes, healing, heals, heal, denied, state, ticks, tries };
+  return { guard, look, notes, healing, starving, heals, heal, denied, state, ticks, tries };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -258,5 +265,106 @@ describe('сторож камеры (R189, И4)', () => {
     expect(h.heal).toHaveBeenCalledOnce();
     finish();
     await first;
+  });
+});
+
+/**
+ * К4 (20.12.2026). 18.12 один iPhone в Telegram дал семь `camera-stalled` за пять минут при нулевых потерях: кадры
+ * не кодировались шесть секунд, сторож перезахватывал камеру — у зрителей каждый раз новая пауза. Часть таких
+ * остановок — не камера: кодировщику на пути TCP просто не дали полосы, и перезахват тут ничего не лечит.
+ */
+describe('кадры стоят: захват встал или кодировщику не дали полосы (К4)', () => {
+  it('источник кадров молчит — захват встал: перезахват, как прежде, даже при голодной полосе', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'stopped', starved: true });
+    await h.ticks(STALL_MS + 2000);
+    expect(h.heals).toEqual([{ reason: 'stalled', failures: 0, anyDevice: false }]);
+    expect(h.notes).toEqual([{ kind: 'camera-stalled', detail: undefined }]);
+    expect(h.starving).toEqual([]);
+  });
+
+  it('источник идёт, а полосы нет — не перезахватываем вовсе: одна запись и знак зрителям', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+    await h.ticks(STALL_MS + 2000);
+    expect(h.heal).not.toHaveBeenCalled();
+    expect(h.notes).toEqual([{ kind: 'camera-starved', detail: undefined }]);
+    expect(h.starving).toEqual([true]);
+    expect(h.healing).toEqual([]);
+    // Хоть десять минут: захват исправен, лечить нечего.
+    await h.ticks(600_000);
+    expect(h.heal).not.toHaveBeenCalled();
+    expect(h.notes).toHaveLength(1);
+    expect(h.guard.active).toBe(false);
+  });
+
+  it('кадры пошли — знак зрителям снят; следующая остановка — новая запись', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+    await h.ticks(STALL_MS + 2000);
+    h.look.framesEncoded = 130;
+    await h.ticks(1000);
+    expect(h.starving).toEqual([true, false]);
+    await h.ticks(STALL_MS + 2000);
+    expect(h.starving).toEqual([true, false, true]);
+    expect(h.notes.map((note) => note.kind)).toEqual(['camera-starved', 'camera-starved']);
+    expect(h.heal).not.toHaveBeenCalled();
+  });
+
+  it('полосы нет, а об источнике неизвестно — придержка не дольше `STARVED_PATIENCE_MS`, потом перезахват', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'unknown', starved: true });
+    await h.ticks(STARVED_PATIENCE_MS);
+    expect(h.heal).not.toHaveBeenCalled();
+    expect(h.starving).toEqual([true]);
+    await h.ticks(3000);
+    expect(h.heals.map((request) => request.reason)).toEqual(['stalled']);
+    // Перезахват начался — пометка «нет полосы» снята: зрителям теперь говорит эпизод лечения.
+    expect(h.starving).toEqual([true, false]);
+    expect(h.notes.map((note) => note.kind).slice(0, 2)).toEqual(['camera-starved', 'camera-stalled']);
+  });
+
+  it('полоса есть, источник идёт, а кадры стоят — кодировщик завис: перезахват, как прежде', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: false });
+    await h.ticks(STALL_MS + 2000);
+    expect(h.heals.map((request) => request.reason)).toEqual(['stalled']);
+    expect(h.starving).toEqual([]);
+  });
+
+  it('полосу вернули, а кадры всё стоят — придержка кончилась: перезахват', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+    await h.ticks(STALL_MS + 2000);
+    h.look.starved = false;
+    await h.ticks(1000);
+    expect(h.heals.map((request) => request.reason)).toEqual(['stalled']);
+    expect(h.starving).toEqual([true, false]);
+  });
+
+  it('камеру выключили во время придержки — знак зрителям снят', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+    await h.ticks(STALL_MS + 2000);
+    h.state.wanted = false;
+    await h.ticks(1000);
+    expect(h.starving).toEqual([true, false]);
+  });
+});
+
+describe('свидетели остановки камеры: источник кадров и подробность события (К4, М2)', () => {
+  it('источник кадров между двумя замерами отдачи: идёт, стоит или неизвестно', () => {
+    expect(captureState(100, 190)).toBe('flowing');
+    expect(captureState(190, 190)).toBe('stopped');
+    // Счётчик пошёл заново (новый захват) — не остановка.
+    expect(captureState(190, 12)).toBe('flowing');
+    expect(captureState(null, 190)).toBe('unknown');
+    expect(captureState(190, null)).toBe('unknown');
+  });
+
+  it('подробность события — машинной строкой: полоса в кбит/с, причина, видимость, источник', () => {
+    expect(
+      cameraEvidence({ availableBps: 84_400, limitation: 'bandwidth', visible: true, capture: 'flowing' }),
+    ).toBe('bwe=84 lim=bandwidth vis=1 src=flowing');
+    expect(
+      cameraEvidence({ availableBps: null, limitation: 'unknown', visible: false, capture: 'unknown' }),
+    ).toBe('bwe=na lim=unknown vis=0 src=unknown');
+    // Причину называет браузер: чужое слово в аналитику не уходит.
+    expect(
+      cameraEvidence({ availableBps: 0, limitation: 'что-то новое', visible: true, capture: 'stopped' }),
+    ).toBe('bwe=0 lim=other vis=1 src=stopped');
   });
 });

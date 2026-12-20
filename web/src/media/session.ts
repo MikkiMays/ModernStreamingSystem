@@ -48,7 +48,14 @@ import {
 import { gpuHint, policyPlatform, probeEncoders, sendableCodecs, watchCpuPressure } from './codec-probe';
 import { CameraLoad, cameraLoadLadder, cameraLoadSignal } from './camera-load';
 import { rememberLayout, retune } from './retune';
-import { CameraGuard, type CameraKind, type HealRequest } from './camera-guard';
+import {
+  cameraEvidence,
+  CameraGuard,
+  captureState,
+  type CameraKind,
+  type CameraLook,
+  type HealRequest,
+} from './camera-guard';
 import { CameraLog } from './camera-log';
 import { pageCodecMemory } from './codec-memory';
 import { allowedScreen, settleMs } from './capabilities';
@@ -88,7 +95,13 @@ import {
   type ScreenAudioEvent,
   type ScreenAudioSource,
 } from './capture';
-import { readUpstream, upstreamDelta, upstreamWatched, type UpstreamReading } from './encoder-health';
+import {
+  encoderStarved,
+  readUpstream,
+  upstreamDelta,
+  upstreamWatched,
+  type UpstreamReading,
+} from './encoder-health';
 import { LiveHealth } from './live-health';
 import { VideoPauses } from './video-pause';
 import { VideoSilence } from './video-silence';
@@ -779,10 +792,21 @@ export class MediaSession {
    * Своя камера на время лечения и без фона (R189, И6): своя плитка показывает «Камера переподключается…»
    * и «Фон отключён»; кнопка остаётся «включена». Зрителям ничего не говорится.
    */
-  readonly cameraNote = new Store<{ healing: boolean; backgroundOff: boolean }>({
+  readonly cameraNote = new Store<{ healing: boolean; backgroundOff: boolean; starving?: boolean }>({
     healing: false,
     backgroundOff: false,
   });
+  /**
+   * Почему своя камера сейчас не отдаёт кадры — зрителям (К4): `device` — сторож лечит захват, `link` — кодировщику
+   * не дали полосы. `core/meeting.ts` передаёт это ядру, оно — остальным: у зрителя на плитке причина, а не
+   * застывший кадр без слов. `null` — камера идёт.
+   */
+  readonly cameraHold = new Store<'link' | 'device' | null>(null);
+  private syncCameraHold() {
+    const note = this.cameraNote.get();
+    const hold = note.healing ? 'device' : note.starving ? 'link' : null;
+    if (this.cameraHold.get() !== hold) this.cameraHold.set(hold);
+  }
   /** Журнал камеры (И7): в «Диагностику» и обращение. */
   readonly cameraLog = new CameraLog();
   /** Журнал микрофона (R191): что задержало включение. В «Диагностику» и обращение, человеку ничего. */
@@ -795,7 +819,16 @@ export class MediaSession {
    * Safari не хватало, выключенный dynacast слой сходил у них за вставший кодировщик. Выключен хотя бы
    * один слой — «не смотрят»: счётчик кадров здесь — верхнего слоя, а он засыпает первым.
    */
-  private cameraStats: { frames: number | null; watched: boolean; at: number } | null = null;
+  private cameraStats: {
+    frames: number | null;
+    watched: boolean;
+    at: number;
+    /** Свидетели остановки (К4): идут ли кадры от источника и дали ли кодировщику полосу. */
+    capture: CameraLook['capture'];
+    starved: boolean;
+    availableBps: number | null;
+    limitation: string;
+  } | null = null;
   private cameraTimer?: ReturnType<typeof setInterval>;
   /** Когда тёплая камера отдаётся системе (R201). */
   private cameraWarmTimer?: ReturnType<typeof setTimeout>;
@@ -804,7 +837,14 @@ export class MediaSession {
     look: () => {
       const track = this.room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
       if (!(track instanceof LocalVideoTrack))
-        return { raw: null, silenced: false, framesEncoded: null, watched: false };
+        return {
+          raw: null,
+          silenced: false,
+          framesEncoded: null,
+          watched: false,
+          capture: 'unknown',
+          starved: false,
+        };
       const stats =
         this.cameraStats && performance.now() - this.cameraStats.at < 10_000 ? this.cameraStats : null;
       return {
@@ -812,6 +852,8 @@ export class MediaSession {
         silenced: track.isMuted,
         framesEncoded: stats?.frames ?? null,
         watched: stats?.watched ?? false,
+        capture: stats?.capture ?? 'unknown',
+        starved: stats?.starved ?? false,
       };
     },
     wanted: () => !this.disposed && this.wanted.camera,
@@ -830,6 +872,11 @@ export class MediaSession {
       this.cameraNote.update((note) => ({ ...note, healing: active }));
       // Кнопка читает `state.camera` (И6): пересчитать сейчас, а не ждать события SDK.
       this.refreshTracks();
+      this.syncCameraHold();
+    },
+    starving: (active) => {
+      this.cameraNote.update((note) => ({ ...note, starving: active }));
+      this.syncCameraHold();
     },
   });
   private liveSampling = false;
@@ -3627,8 +3674,22 @@ export class MediaSession {
   }
   /** Событие камеры — в журнал камеры, журнал браузера и счётчик ядра (И7); человеку — ничего. */
   private noteCamera(kind: CameraKind | 'background-stalled' | 'background-dropped', detail?: string) {
+    // Остановке кадров — свидетели (М2): полоса отправителя, причина тесноты, видимость страницы, источник кадров.
+    // По ним и видно, встала камера или кодировщику не дали полосы.
+    if (!detail && (kind === 'camera-stalled' || kind === 'camera-starved' || kind === 'camera-muted'))
+      detail = this.cameraEvidence();
     this.cameraLog.note(kind, detail);
     noteFailure('camera', kind, detail);
+  }
+  private cameraEvidence() {
+    const stats =
+      this.cameraStats && performance.now() - this.cameraStats.at < 10_000 ? this.cameraStats : null;
+    return cameraEvidence({
+      availableBps: stats?.availableBps ?? null,
+      limitation: stats?.limitation ?? 'unknown',
+      visible: typeof document === 'undefined' || !document.hidden,
+      capture: stats?.capture ?? 'unknown',
+    });
   }
   /**
    * Вылечить камеру в той же публикации (R189, И4). `missing` — публикации нет: публикуем заново, как
@@ -4249,7 +4310,8 @@ export class MediaSession {
         if (this.disposed || cycle !== this.connectionCycle) return;
         if (!report) continue;
         const reading = readUpstream(report);
-        const delta = upstreamDelta(this.upstreamReadings.get(source), reading);
+        const before = this.upstreamReadings.get(source);
+        const delta = upstreamDelta(before, reading);
         this.upstreamReadings.set(source, reading);
         // Сторожу камеры: кодируются ли кадры и смотрит ли кто-то (спящий слой dynacast — не смотрит).
         // С 05.12.2026 «спит ли слой» спрашиваем и у параметров отправителя: Firefox и Safari в отчёте
@@ -4259,6 +4321,10 @@ export class MediaSession {
             frames: reading.top?.frames ?? null,
             watched: upstreamWatched(reading, encodingsOf(track), track.isUpstreamPaused),
             at: performance.now(),
+            capture: captureState(before?.sourceFrames ?? null, reading.sourceFrames),
+            starved: encoderStarved(reading),
+            availableBps: reading.availableBps,
+            limitation: reading.limitation,
           };
         const targetFps = source === 'screen' ? screenFps(this.profile) : this.cameraFpsNow();
         if (index === 0 && reading.width)

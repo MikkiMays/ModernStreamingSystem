@@ -174,6 +174,35 @@ describe('учёт', () => {
     resetInsightForTest();
   });
 
+  it('машинная подробность события камеры уходит в аналитику как есть; слова для человека — нет (М2)', async () => {
+    const sent = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', sent);
+    resetInsightForTest();
+    noteFailure('camera', 'camera-stalled', 'bwe=84 lim=bandwidth vis=1 src=flowing');
+    noteFailure('camera', 'camera-starved', 'Камера не отвечает');
+    noteFailure('camera', 'camera-heal-failed', dom('NotReadableError'));
+    await flushInsight();
+    const details = sent.mock.calls
+      .filter(([url]) => url === '/api/v1/t')
+      .flatMap(
+        ([, init]) =>
+          (
+            JSON.parse(String(init?.body)) as {
+              events: { n: string; p: { code?: string; detail?: string } }[];
+            }
+          ).events,
+      )
+      .filter((event) => event.n === 'error')
+      .map((event) => [event.p.code, event.p.detail]);
+    expect(details).toEqual([
+      ['camera-stalled', 'bwe=84 lim=bandwidth vis=1 src=flowing'],
+      ['camera-starved', undefined],
+      ['camera-heal-failed', 'NotReadableError'],
+    ]);
+    vi.unstubAllGlobals();
+    resetInsightForTest();
+  });
+
   it('незнакомый код — `other`: метка счётчика только из известного списка', () => {
     noteFailure('board', 'SOMETHING_NEW');
     noteFailure('board', 'free text with spaces');
