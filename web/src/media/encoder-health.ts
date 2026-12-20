@@ -150,6 +150,8 @@ export function softwareEncoder(stat: { powerEfficientEncoder?: unknown; encoder
 /** Самый крупный слой отдачи — по нему судим о кодировщике. */
 export interface TopLayer {
   id: string;
+  /** Слой не спит (dynacast): по отчёту и по параметрам отправителя. */
+  active: boolean;
   /** `video/AV1`; `null` — браузер не связал слой с кодеком. */
   mime: string | null;
   /** `sdpFmtpLine` кодека: профиль H.264/H.265/VP9. */
@@ -176,6 +178,11 @@ export interface UpstreamReading {
   dormant: boolean;
   /** Слоёв в отчёте — simulcast виден их числом. */
   layers: number;
+  /**
+   * Сколько слоёв не спит — по отчёту (`active`) и по параметрам отправителя (`readUpstream(report, encodings)`):
+   * Safari и Firefox `active` в отчёт не пишут. Ноль — никто ничего не смотрит.
+   */
+  awake: number;
   top: TopLayer | null;
   /** Кадров отдал сам источник (`media-source.frames`): стоит — встал захват, а не кодировщик. `null` — не знаем. */
   sourceFrames: number | null;
@@ -188,7 +195,19 @@ export interface UpstreamReading {
 const finite = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
 
-export function readUpstream(report: RTCStatsReport | undefined): UpstreamReading {
+/** Параметры одного слоя отправителя: `rid` связывает его со строкой отчёта. */
+type SenderLayer = { rid?: string; active?: boolean; maxBitrate?: number };
+
+/**
+ * Отчёт отдачи одного источника. «Что мы отдаём» (`top`, размер, частота) — самый крупный слой, **который не спит**
+ * (ревью волны 2, L12, M2): dynacast усыпляет верхний слой первым, когда крупно никто не смотрит, и его стоящие
+ * счётчики раньше выдавали «камера встала» или прятали перегрузку. Спят все — самый крупный, как раньше, с `active: false`.
+ * `encodings` — параметры отправителя: по ним спящий слой виден и в Safari и Firefox (`rid`; один слой — без него).
+ */
+export function readUpstream(
+  report: RTCStatsReport | undefined,
+  encodings?: readonly SenderLayer[] | null,
+): UpstreamReading {
   const reading: UpstreamReading = {
     width: 0,
     height: 0,
@@ -198,6 +217,7 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
     limitation: 'none',
     dormant: false,
     layers: 0,
+    awake: 0,
     top: null,
     sourceFrames: null,
     availableBps: null,
@@ -216,10 +236,20 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
       reading.limitation = stat.qualityLimitationReason;
     reading.bytes += Number(stat.bytesSent ?? 0);
     reading.at = Math.max(reading.at, Number(stat.timestamp ?? 0));
-    if (stat.active === false) reading.dormant = true;
-    // Слоёв может быть несколько; «что мы отдаём» — это самый крупный из них.
+    const params =
+      typeof stat.rid === 'string' && stat.rid
+        ? encodings?.find((encoding) => encoding.rid === stat.rid)
+        : encodings?.length === 1
+          ? encodings[0]
+          : undefined;
+    const active = stat.active !== false && !(params && layerOff(params));
+    if (!active) reading.dormant = true;
+    else reading.awake++;
+    // Слоёв может быть несколько; «что мы отдаём» — самый крупный из бодрствующих, а спят все — самый крупный.
     const frame = Number(stat.frameWidth ?? 0);
-    if (frame < reading.width || (frame === 0 && reading.top)) return;
+    const topActive = reading.top?.active ?? false;
+    if (topActive && !active) return;
+    if (active === topActive && (frame < reading.width || (frame === 0 && reading.top))) return;
     reading.width = frame;
     reading.height = Number(stat.frameHeight ?? 0);
     reading.fps = Number(stat.framesPerSecond ?? 0);
@@ -227,6 +257,7 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
     const durations = stat.qualityLimitationDurations as Record<string, unknown> | undefined;
     reading.top = {
       id: String(stat.id),
+      active,
       mime: typeof codec?.mimeType === 'string' ? codec.mimeType : null,
       fmtp: typeof codec?.sdpFmtpLine === 'string' && codec.sdpFmtpLine ? codec.sdpFmtpLine : null,
       scalabilityMode: typeof stat.scalabilityMode === 'string' ? stat.scalabilityMode : null,
@@ -313,12 +344,11 @@ function layerOff(encoding: { active?: boolean; maxBitrate?: number }) {
  * Выключенный слой — `active: false` или потолок битрейта ниже {@link SLEEPING_LAYER_BPS}: так LiveKit
  * гасит слой в Firefox, где `active` в параметрах может остаться `true`.
  *
- * ПОЧЕМУ «ХОТЯ БЫ ОДИН», А НЕ «ВСЕ». Так же считает `dormant`: его ставит любой слой с `active: false`,
- * и два правила для одного вопроса разошлись бы по браузерам. И счётчик кадров сторож камеры берёт у
- * самого крупного слоя (`top`), а dynacast усыпляет его первым: при правиле «смотрят, пока включён хоть
- * один» кадры спящего верхнего слоя стояли бы при «живом подписчике» — тот самый ложный перезахват.
- * Цена, принятая сознательно: настоящий отказ кодировщика, пока какой-то слой выключен, сам не лечится —
- * как в Chromium и до этой правки.
+ * СМОТРЯТ, ПОКА НЕ СПИТ ХОТЬ ОДИН СЛОЙ (ревью волны 2, L12). Раньше «не смотрят» ставил любой выключенный слой:
+ * сторож брал счётчик кадров у самого крупного, а его dynacast усыпляет первым. Но со слоями камеры в браузерах
+ * верхний слой спит почти всегда, когда крупно никто не смотрит, — и сторож был слеп к настоящему отказу. Теперь
+ * счётчик — у верхнего из бодрствующих (`readUpstream`), и правило «хоть один не спит» безопасно: спящий слой его
+ * не даёт.
  *
  * `encodings` — `sender.getParameters().encodings`; `null` или пустой список — параметров нет (нет
  * отправителя, браузер бросил исключение): судим по одному отчёту, как раньше. Слой без поля `active`
@@ -329,8 +359,8 @@ export function upstreamWatched(
   encodings: readonly { active?: boolean; maxBitrate?: number }[] | null,
   paused: boolean,
 ): boolean {
-  if (paused || reading.layers === 0 || reading.dormant) return false;
-  return !encodings?.some(layerOff);
+  if (paused || reading.layers === 0 || reading.awake === 0) return false;
+  return !encodings?.length || encodings.some((encoding) => !layerOff(encoding));
 }
 
 /** Разница двух отчётов одного источника: замер для сторожа и секунды для сводки отдачи. */

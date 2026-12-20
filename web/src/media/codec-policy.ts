@@ -218,10 +218,10 @@ const layered = (input: Pick<PolicyInput, 'platform' | 'source' | 'cameraLayers'
 /** K-SVC — только когда кодирует и так процессор и ему есть чем (Р-47 п. 5). */
 const KSVC_CORES = 8;
 /**
- * Программные H.264/VP8 слоями — от четырёх ядер и когда процессору не тесно: три кодировщика на 720p — это
- * примерно 1,3 одного (площади 1 + 1/4 + 1/16). Так публикует любой клиент LiveKit по умолчанию.
+ * Программные H.264/VP8 слоями — от восьми ядер, как K-SVC, и когда процессору не тесно (ревью волны 2, M2): три
+ * кодировщика на 720p — примерно 1,3 одного (площади 1 + 1/4 + 1/16), а вживую на слабой машине это не проверено.
  */
-const SOFTWARE_LAYER_CORES = 4;
+const SOFTWARE_LAYER_CORES = KSVC_CORES;
 const softwareLayers = (input: Pick<PolicyInput, 'cores' | 'health'>) =>
   !input.health?.cpuTight && (input.cores ?? 0) >= SOFTWARE_LAYER_CORES;
 

@@ -376,10 +376,11 @@ describe('слои камеры в браузерах и на телефонах
     expect(h264).toMatchObject({ codec: 'h264', hw: true, simulcast: true });
   });
 
-  it('H.264 программно — simulcast, если процессору есть чем: от четырёх ядер и не тесно', () => {
+  it('H.264 программно — simulcast, если процессору есть чем: от восьми ядер, как K-SVC, и не тесно (ревью, M2)', () => {
     const sw = probe(['h264', 'L1T1', 'sw']);
-    expect(decideCodec(browser({ probe: sw, cores: 4 }))).toMatchObject({ codec: 'h264', simulcast: true });
-    expect(decideCodec(browser({ probe: sw, cores: 2 }))).toMatchObject({ codec: 'h264', simulcast: false });
+    expect(decideCodec(browser({ probe: sw, cores: 8 }))).toMatchObject({ codec: 'h264', simulcast: true });
+    expect(decideCodec(browser({ probe: sw, cores: 6 }))).toMatchObject({ codec: 'h264', simulcast: false });
+    expect(decideCodec(browser({ probe: sw, cores: 4 }))).toMatchObject({ codec: 'h264', simulcast: false });
     expect(decideCodec(browser({ probe: sw, cores: 8, health: { cpuTight: true } })).simulcast).toBe(false);
   });
 
@@ -460,7 +461,7 @@ describe('слои камеры в браузерах и на телефонах
       reason: 'baseline',
       simulcast: true,
     });
-    expect(decideCodec(browser({ probe: {}, cores: 2 })).simulcast).toBe(false);
+    expect(decideCodec(browser({ probe: {}, cores: 4 })).simulcast).toBe(false);
     expect(decideCodec(input({ probe: {}, cores: 8 })).simulcast).toBe(false);
   });
 });

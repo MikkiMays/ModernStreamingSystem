@@ -4436,7 +4436,7 @@ export class MediaSession {
         const report = await track.getRTCStatsReport().catch(() => undefined);
         if (this.disposed || cycle !== this.connectionCycle) return;
         if (!report) continue;
-        const reading = readUpstream(report);
+        const reading = readUpstream(report, encodingsOf(track));
         const before = this.upstreamReadings.get(source);
         const delta = upstreamDelta(before, reading);
         this.upstreamReadings.set(source, reading);
@@ -4484,7 +4484,9 @@ export class MediaSession {
             otherSeconds: delta.limited.other,
           });
         }
-        if (source === 'camera' && !reading.dormant)
+        // Ступень нагрузки — по верхнему бодрствующему слою (ревью волны 2, M2): со слоями dynacast почти всегда
+        // усыпляет какой-то из них, и пропускать такие такты значило бы не замечать перегрузку вовсе.
+        if (source === 'camera' && reading.top.active)
           this.observeCameraLoad(
             track as LocalVideoTrack,
             reading.limitation,

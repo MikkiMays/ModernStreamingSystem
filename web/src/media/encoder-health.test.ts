@@ -194,6 +194,30 @@ describe('отчёт отдачи', () => {
     expect(readUpstream(undefined)).toMatchObject({ layers: 0, top: null, limitation: 'none' });
   });
 
+  it('верхний слой спит (dynacast) — «что мы отдаём» и счётчики — у верхнего из бодрствующих (ревью волны 2, L12, M2)', () => {
+    const layers = [
+      { rid: 'q', frameWidth: 320, frameHeight: 180, framesPerSecond: 30, framesEncoded: 900, active: true },
+      { rid: 'h', frameWidth: 640, frameHeight: 360, framesPerSecond: 30, framesEncoded: 880, active: true },
+      { rid: 'f', frameWidth: 1280, frameHeight: 720, framesPerSecond: 0, framesEncoded: 300, active: false },
+    ];
+    const reading = readUpstream(report(layers));
+    expect(reading).toMatchObject({ width: 640, height: 360, fps: 30, layers: 3, awake: 2, dormant: true });
+    expect(reading.top).toMatchObject({ frames: 880, active: true });
+    // Safari и Firefox `active` в отчёте не пишут: что спит, говорят параметры отправителя (по rid).
+    const silent = layers.map(({ active: _active, ...layer }) => layer);
+    const params = [
+      { rid: 'q', active: true },
+      { rid: 'h', active: true },
+      { rid: 'f', active: false },
+    ];
+    expect(readUpstream(report(silent), params)).toMatchObject({ width: 640, awake: 2, dormant: true });
+    expect(readUpstream(report(silent), params).top).toMatchObject({ frames: 880, active: true });
+    // Спят все — верхний остаётся «что мы отдаём», но он не бодрствует: сторож и ступень нагрузки его не судят.
+    const asleep = readUpstream(report(layers.map((layer) => ({ ...layer, active: false }))));
+    expect(asleep).toMatchObject({ width: 1280, awake: 0 });
+    expect(asleep.top?.active).toBe(false);
+  });
+
   it('разности: мс на кадр, секунды ограничений; другой верхний слой — счётчики заново', () => {
     const at = (timestamp: number, encodeTime: number, frames: number, cpu: number, id = 'OT0') =>
       readUpstream(
@@ -243,6 +267,7 @@ describe('смотрят ли камеру — по отчёту и параме
     limitation: 'none',
     dormant: false,
     layers: 1,
+    awake: 1,
     top: null,
     sourceFrames: null,
     availableBps: null,
@@ -253,8 +278,23 @@ describe('смотрят ли камеру — по отчёту и параме
   it('слой выключен в параметрах отправителя — не смотрят, даже если отчёт об этом молчит', () => {
     expect(upstreamWatched(reading(), [{ active: false }], false)).toBe(false);
   });
-  it('часть слоёв выключена — не смотрят, как в Chromium: счётчик кадров берётся у слоя, который спит', () => {
-    expect(upstreamWatched(reading({ layers: 2 }), [{ active: false }, { active: true }], false)).toBe(false);
+  it('часть слоёв выключена — смотрят тот, что включён: счётчик кадров — у верхнего из бодрствующих (ревью волны 2)', () => {
+    expect(
+      upstreamWatched(
+        reading({ layers: 2, awake: 1, dormant: true }),
+        [{ active: false }, { active: true }],
+        false,
+      ),
+    ).toBe(true);
+  });
+  it('все слои выключены — не смотрят', () => {
+    expect(
+      upstreamWatched(
+        reading({ layers: 2, awake: 0, dormant: true }),
+        [{ active: false }, { active: false }],
+        false,
+      ),
+    ).toBe(false);
   });
   it('все слои включены — смотрят', () => {
     expect(upstreamWatched(reading({ layers: 2 }), [{ active: true }, { active: true }], false)).toBe(true);
@@ -262,8 +302,8 @@ describe('смотрят ли камеру — по отчёту и параме
   it('отдача приостановлена SDK — не смотрят', () => {
     expect(upstreamWatched(reading(), [{ active: true }], true)).toBe(false);
   });
-  it('отчёт называет спящий слой — не смотрят (как раньше)', () => {
-    expect(upstreamWatched(reading({ dormant: true }), null, false)).toBe(false);
+  it('отчёт называет единственный слой спящим — не смотрят (как раньше)', () => {
+    expect(upstreamWatched(reading({ dormant: true, awake: 0 }), null, false)).toBe(false);
   });
   it('параметров нет, отчёт без спящих слоёв — смотрят (как раньше)', () => {
     expect(upstreamWatched(reading(), null, false)).toBe(true);
@@ -287,12 +327,13 @@ describe('смотрят ли камеру — по отчёту и параме
   it('обычный потолок битрейта — смотрят', () => {
     expect(upstreamWatched(reading(), [{ active: true, maxBitrate: 1_200_000 }], false)).toBe(true);
   });
-  it('Firefox: один из двух слоёв погашен потолком — не смотрят, как и при `active: false`', () => {
+  it('Firefox: один из двух слоёв погашен потолком — смотрят второй, как и при `active: false`', () => {
     const encodings = [
       { active: true, maxBitrate: 10 },
       { active: true, maxBitrate: 750_000 },
     ];
-    expect(upstreamWatched(reading({ layers: 2 }), encodings, false)).toBe(false);
+    expect(upstreamWatched(reading({ layers: 2 }), encodings, false)).toBe(true);
+    expect(upstreamWatched(reading({ layers: 2 }), [encodings[0]!, encodings[0]!], false)).toBe(false);
   });
   it('потолка нет вовсе — смотрят', () => {
     expect(upstreamWatched(reading(), [{ active: true }], false)).toBe(true);
