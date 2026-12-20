@@ -363,19 +363,24 @@ impl Pending {
             .filter(|r| !r.sid.is_empty())
             .map(|r| r.sid.clone())
             .collect();
-        let Some(since) = c.iter().map(|r| r.at).min() else {
+        let (Some(since), Some(since_day)) =
+            (c.iter().map(|r| r.at).min(), c.iter().map(|r| r.day).min())
+        else {
             return Ok(());
         };
         if sids.is_empty() {
             return Ok(());
         }
+        // Условие по `day` — ради индекса `an_calls_day`: строки итогов живут 400 дней, и без него каждая запись
+        // проходила бы таблицу целиком (ревью волны 20.12.2026). Только что вставленные строки — не раньше этого дня.
         sqlx::query(
             "UPDATE an_calls c SET os = s.os, browser = s.browser, class = s.class, country = s.country, \
                asn = s.asn, net = s.net, vpn = s.vpn \
-             FROM an_sessions s WHERE s.sid = c.sid AND c.sid = ANY($1) AND c.at >= $2",
+             FROM an_sessions s WHERE s.sid = c.sid AND c.sid = ANY($1) AND c.day >= $3 AND c.at >= $2",
         )
         .bind(&sids)
         .bind(since)
+        .bind(since_day)
         .execute(&mut *conn)
         .await?;
         Ok(())
