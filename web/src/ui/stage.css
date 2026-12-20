@@ -1012,6 +1012,10 @@ button.watch-stream.is-stop:hover {
   min-width: 38px;
   font-size: var(--text-lg);
 }
+/* Лента ниже 90 px заглушки: без этого кружок центровался по заглушке, а не по плитке, и съезжал под подпись. */
+.people-strip .person-placeholder {
+  min-height: 0;
+}
 .people-strip .watch-stream {
   min-height: var(--control-sm);
   padding: var(--space-1) var(--space-2);
@@ -1305,11 +1309,18 @@ button.watch-stream.is-stop:hover {
     margin: 0;
     aspect-ratio: auto;
   }
+  /*
+    Кружок — 28 px, как у ленты лиц на телефоне, и по центру самой плитки: заглушка держала `min-height: 90px` и в
+    плитке 74 px опускала кружок на 8 px, под подпись с именем (аудит 20.12, кадр чата на 390).
+  */
+  .meeting-body.panel-open .stage .person-placeholder {
+    min-height: 0;
+  }
   .meeting-body.panel-open .stage .avatar-large {
-    width: 35px;
-    height: 35px;
-    min-width: 35px;
-    font-size: var(--text-md);
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    font-size: var(--text-base);
   }
   .meeting-body.panel-open .person-caption {
     bottom: var(--space-1);
