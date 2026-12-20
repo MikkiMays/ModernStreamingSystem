@@ -1,0 +1,134 @@
+{
+  "label": "review-h264",
+  "cores": 8,
+  "codecs": "h264,vp8",
+  "device": "desktop",
+  "at": "2026-12-20T22:47:38.267Z",
+  "build": "d4c54e8f",
+  "decision": [
+    "[cord] codec camera {codec: h264, hw: false, mode: null, simulcast: true, backup: vp8}"
+  ],
+  "host": {
+    "outbound": [
+      {
+        "rid": "h",
+        "width": 640,
+        "height": 360,
+        "fps": 19,
+        "active": true,
+        "kbps": 214,
+        "retransmitKbps": 0,
+        "headerKbps": 9,
+        "targetKbps": 525,
+        "codec": "video/H264",
+        "mode": "L1T1",
+        "encoder": "OpenH264",
+        "limitation": "none"
+      },
+      {
+        "rid": "q",
+        "width": 320,
+        "height": 180,
+        "fps": 20,
+        "active": true,
+        "kbps": 646,
+        "retransmitKbps": 0,
+        "headerKbps": 25,
+        "targetKbps": 150,
+        "codec": "video/H264",
+        "mode": "L1T1",
+        "encoder": "OpenH264",
+        "limitation": "none"
+      },
+      {
+        "rid": "f",
+        "width": 1280,
+        "height": 720,
+        "fps": 19,
+        "active": true,
+        "kbps": 421,
+        "retransmitKbps": 0,
+        "headerKbps": 15,
+        "targetKbps": 2500,
+        "codec": "video/H264",
+        "mode": "L1T1",
+        "encoder": "OpenH264",
+        "limitation": "none"
+      }
+    ],
+    "inbound": [],
+    "params": [
+      {
+        "rid": "q",
+        "active": true,
+        "maxBitrate": 200000,
+        "maxFramerate": 30,
+        "scale": 4
+      },
+      {
+        "rid": "h",
+        "active": true,
+        "maxBitrate": 700000,
+        "maxFramerate": 30,
+        "scale": 2
+      },
+      {
+        "rid": "f",
+        "active": true,
+        "maxBitrate": 2500000,
+        "maxFramerate": 30,
+        "scale": 1
+      }
+    ]
+  },
+  "big": {
+    "tile": {
+      "css": [
+        942,
+        460
+      ],
+      "video": [
+        1280,
+        720
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 1280,
+        "height": 720,
+        "fps": 20,
+        "kbps": 424,
+        "codec": "video/H264",
+        "freezes": 0
+      }
+    ],
+    "params": []
+  },
+  "small": {
+    "tile": {
+      "css": [
+        228,
+        112
+      ],
+      "video": [
+        320,
+        180
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 320,
+        "height": 180,
+        "fps": 20,
+        "kbps": 108,
+        "codec": "video/H264",
+        "freezes": 0
+      }
+    ],
+    "params": []
+  }
+}

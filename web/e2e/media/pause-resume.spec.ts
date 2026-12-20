@@ -18,11 +18,28 @@ import { expect, test, type Browser } from '@playwright/test';
 */
 test.skip(!process.env.PAUSE_DIR, 'живой замер в netns: PAUSE_DIR=…, см. шапку');
 const DIR = process.env.PAUSE_DIR!;
-async function side(browser: Browser) {
+async function side(browser: Browser, codecs?: string[]) {
   const context = await browser.newContext({
     viewport: { width: 1366, height: 900 },
     permissions: ['camera', 'microphone'],
   });
+  // `PAUSE_CODECS=h264,vp8`: издатель «умеет отдавать» только эти кодеки — на машине без видеокарты так камера идёт
+  // H.264 программно слоями, а не VP9 K-SVC (ревью волны 2, M3).
+  if (codecs)
+    await context.addInitScript((allowed) => {
+      const native = RTCRtpSender.getCapabilities.bind(RTCRtpSender);
+      RTCRtpSender.getCapabilities = (kind: string) => {
+        const caps = native(kind);
+        if (!caps || kind !== 'video') return caps;
+        return {
+          ...caps,
+          codecs: caps.codecs.filter((codec) => {
+            const name = codec.mimeType.split('/')[1]!.toLowerCase();
+            return allowed.includes(name) || ['rtx', 'red', 'ulpfec', 'flexfec-03'].includes(name);
+          }),
+        };
+      };
+    }, codecs);
   await context.addInitScript(() => {
     const Native = window.RTCPeerConnection;
     if (!Native) return;
@@ -41,7 +58,7 @@ async function side(browser: Browser) {
 }
 test('видео возвращается после паузы SFU', async ({ browser }) => {
   test.setTimeout(240000);
-  const host = await side(browser);
+  const host = await side(browser, process.env.PAUSE_CODECS?.split(','));
   const viewer = await side(browser);
   try {
     await host.page.goto('/');
@@ -71,8 +88,7 @@ test('видео возвращается после паузы SFU', async ({ b
       viewer.page.evaluate(async () => {
         let frames = 0,
           height = 0,
-          bytes = 0,
-          pauses = 0;
+          bytes = 0;
         for (const pc of (window as unknown as { __pcs: RTCPeerConnection[] }).__pcs) {
           if (pc.connectionState === 'closed') continue;
           (await pc.getStats()).forEach((r) => {
@@ -81,11 +97,10 @@ test('видео возвращается после паузы SFU', async ({ b
               frames += Number(s.framesDecoded ?? 0);
               height = Math.max(height, Number(s.frameHeight ?? 0));
               bytes += Number(s.bytesReceived ?? 0);
-              pauses += Number(s.pauseCount ?? 0);
             }
           });
         }
-        return { frames, height, bytes, pauses };
+        return { frames, height, bytes };
       });
     const timeline: unknown[] = [];
     const t0 = Date.now();
@@ -101,7 +116,6 @@ test('видео возвращается после паузы SFU', async ({ b
         fps: now.frames - prev.frames,
         kbps: Math.round(((now.bytes - prev.bytes) * 8) / 1000),
         height: now.height,
-        pauses: now.pauses,
         shaped: existsSync(`${DIR}/shape-start`) && !existsSync(`${DIR}/shape-end`),
       });
       prev = now;

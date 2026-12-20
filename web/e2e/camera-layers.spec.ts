@@ -36,6 +36,24 @@ async function collectPeers(
     await context.addInitScript((value) => {
       Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => value });
     }, cores);
+  // `LAYERS_CODECS=h264,vp8` (только у издателя, вместе с `LAYERS_CORES`): он «умеет отдавать» лишь эти кодеки — так камера идёт
+  // H.264 программно слоями, а не VP9 K-SVC (программные слои — от восьми ядер, Р-163).
+  const codecs = process.env.LAYERS_CODECS?.split(',');
+  if (codecs && cores)
+    await context.addInitScript((allowed) => {
+      const native = RTCRtpSender.getCapabilities.bind(RTCRtpSender);
+      RTCRtpSender.getCapabilities = (kind: string) => {
+        const caps = native(kind);
+        if (!caps || kind !== 'video') return caps;
+        return {
+          ...caps,
+          codecs: caps.codecs.filter((codec) => {
+            const name = codec.mimeType.split('/')[1]!.toLowerCase();
+            return allowed.includes(name) || ['rtx', 'red', 'ulpfec', 'flexfec-03'].includes(name);
+          }),
+        };
+      };
+    }, codecs);
   await context.addInitScript(() => {
     const Native = window.RTCPeerConnection;
     if (!Native) return;
@@ -60,6 +78,11 @@ interface Outbound {
   fps: number | null;
   active: boolean | null;
   kbps: number;
+  /** Повторы (NACK) и заголовки RTP — кбит/с за тот же отрезок: без них «полоса слоя» лжёт (ревью волны 2, L3). */
+  retransmitKbps: number;
+  headerKbps: number;
+  /** Что распределитель полосы дал слою, кбит/с. */
+  targetKbps: number | null;
   codec: string | null;
   mode: string | null;
   encoder: string | null;
@@ -119,6 +142,9 @@ async function videoStats(page: Page) {
       fps: (r.framesPerSecond as number) ?? null,
       active: (r.active as boolean) ?? null,
       kbps: kbps(r, 'bytesSent'),
+      retransmitKbps: kbps(r, 'retransmittedBytesSent'),
+      headerKbps: kbps(r, 'headerBytesSent'),
+      targetKbps: typeof r.targetBitrate === 'number' ? Math.round(r.targetBitrate / 1000) : null,
       codec: (r.codec as string) ?? null,
       mode: (r.scalabilityMode as string) ?? null,
       encoder: (r.encoderImplementation as string) ?? null,
@@ -134,7 +160,23 @@ async function videoStats(page: Page) {
       codec: (r.codec as string) ?? null,
       freezes: (r.freezeCount as number) ?? null,
     }));
-  return { outbound, inbound };
+  // Параметры слоёв отправителя — то, что Cord попросил у кодировщика: потолки битрейта и частоты по rid.
+  const params = await page.evaluate(() =>
+    ((window as unknown as { __pcs: RTCPeerConnection[] }).__pcs ?? [])
+      .filter((pc) => pc.connectionState !== 'closed')
+      .flatMap((pc) => pc.getSenders())
+      .filter((sender) => sender.track?.kind === 'video')
+      .flatMap((sender) =>
+        (sender.getParameters().encodings ?? []).map((e) => ({
+          rid: e.rid ?? null,
+          active: e.active ?? null,
+          maxBitrate: e.maxBitrate ?? null,
+          maxFramerate: e.maxFramerate ?? null,
+          scale: e.scaleResolutionDownBy ?? null,
+        })),
+      ),
+  );
+  return { outbound, inbound, params };
 }
 
 /** Размер плитки камеры издателя у зрителя — то, что `adaptiveStream` сообщает SFU (в пикселях CSS). */
@@ -225,6 +267,7 @@ test('камера издателя слоями; зритель получае�
     const result = {
       label,
       cores: cores ?? null,
+      codecs: process.env.LAYERS_CODECS ?? null,
       device: phone ? 'phone' : 'desktop',
       at: new Date().toISOString(),
       build: serverVersion,
@@ -241,6 +284,9 @@ test('камера издателя слоями; зритель получае�
     if (process.env.LAYERS_EXPECT === '1') {
       const sent = result.host.outbound.filter((o) => o.kbps > 0);
       expect(sent.length, 'издатель шлёт больше одного слоя').toBeGreaterThan(1);
+      // Подпорки — на той же частоте, что верхний слой (Р-163): у камеры по rid потолки частоты равны.
+      const rates = new Set(result.host.params.filter((p) => p.rid).map((p) => p.maxFramerate));
+      expect([...rates], 'частота подпорок — как у верхнего слоя').toHaveLength(1);
       const height = (r: { inbound: Inbound[] }) => Math.max(...r.inbound.map((i) => i.height ?? 0));
       expect(height(result.small), 'маленькое окно получает кадр мельче крупного').toBeLessThan(
         height(result.big),
