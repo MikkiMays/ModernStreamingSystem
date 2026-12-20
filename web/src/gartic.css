@@ -1741,7 +1741,9 @@ button.gartic-album-option:hover:not(:disabled) {
   первыми в колонке (боком), поле ответа — над лентой догадок; список игроков — после. Раньше поле стояло
   под игроками и лентой, ниже сгиба: чтобы ответить, рисунок приходилось прокручивать из виду.
 */
-@media (max-width: 700px), (max-height: 500px) and (min-width: 561px) {
+@media (max-width: 700px),
+  (max-height: 500px) and (min-width: 561px) and (max-width: 960px),
+  (max-height: 500px) and (min-width: 561px) and (pointer: fine) {
   .gartic-sidebar > .gartic-guesses {
     order: -1;
     flex: none;
@@ -1766,7 +1768,8 @@ button.gartic-album-option:hover:not(:disabled) {
   списке «Игроки» справа), а холст встаёт по высоте оставшегося места, как на ПК (`.gartic-drawing` —
   контейнер по размеру; бумага держит 8:5, чтобы касание и чернила совпадали).
 */
-@media (max-height: 500px) and (min-width: 561px) {
+@media (max-height: 500px) and (min-width: 561px) and (max-width: 960px),
+  (max-height: 500px) and (min-width: 561px) and (pointer: fine) {
   /* Сетка Gartic: шапка | строка хода над игроками; холст — во всю высоту слева; игроки и «Стать
      зрителем» — колонкой справа. Обёртка игры здесь не коробка (`display: contents`). */
   .gartic {
@@ -1836,12 +1839,17 @@ button.gartic-album-option:hover:not(:disabled) {
     display: none;
   }
   .gartic-header .stage-exit.stage-exit--bar {
-    width: var(--control-md);
+    width: var(--touch-target);
     padding: 0;
     justify-content: center;
   }
+  /* «Правила» — значком, но под палец: 44 px, как кнопки рядом. */
   .gartic-rules summary {
-    padding: 6px;
+    display: grid;
+    place-items: center;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    padding: 0;
     font-size: 0;
   }
   .gartic .game-turn {
@@ -1862,52 +1870,60 @@ button.gartic-album-option:hover:not(:disabled) {
   .gartic-word small {
     flex-basis: auto;
   }
-  /* Инструменты художника — колонкой слева от холста: строкой над ним они забирали половину высоты. */
+  /*
+    Художник: палитра — колонкой слева от холста, карандаш, ластик, кисть, отмена и очистка — справа. Строкой
+    над холстом они забирали половину высоты; все цели здесь — под палец (44 px), палитра — 3 × 4.
+  */
   .gartic-drawing {
     container-type: size;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
     align-items: start;
     gap: var(--space-1) var(--space-2);
     flex: 1;
     min-height: 120px;
   }
+  .gartic-tools {
+    display: contents;
+  }
   .gartic-drawing > .gartic-paper {
     grid-column: 2;
-    grid-row: 1;
+    grid-row: 1 / -1;
     justify-self: center;
-    width: min(100%, max(160px, calc(160cqh - 16px)));
+    width: min(100%, max(160px, calc(160cqh - 8px)));
   }
   .gartic-drawing > :not(.gartic-tools, .gartic-paper) {
     grid-column: 2;
   }
-  .gartic-tools {
+  .gartic-palette {
     grid-column: 1;
     grid-row: 1 / -1;
-    flex-direction: column;
-    flex-wrap: nowrap;
-    align-items: stretch;
-    gap: var(--space-2);
-    width: 156px;
+    display: grid;
+    grid-template-columns: repeat(3, var(--touch-target));
+    gap: var(--space-1);
     padding: 0;
   }
-  .gartic-palette {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    justify-items: center;
-    gap: var(--space-1);
-    padding: 2px;
-  }
   .gartic-palette button {
-    width: 22px;
-    height: 22px;
+    width: var(--touch-target);
+    height: var(--touch-target);
   }
   .gartic-palette button[aria-pressed='true'] {
     margin: 0;
   }
   .gartic-tool-group {
+    grid-column: 3;
     flex-wrap: wrap;
+    gap: var(--space-1);
+    width: calc(2 * var(--touch-target) + var(--space-1));
+  }
+  .gartic-tool {
+    min-width: var(--touch-target);
+    height: var(--touch-target);
+  }
+  .gartic-brush select {
+    width: calc(2 * var(--touch-target) + var(--space-1));
+    min-height: var(--touch-target);
   }
   .gartic-sidebar {
     min-height: 0;
@@ -1918,8 +1934,13 @@ button.gartic-album-option:hover:not(:disabled) {
     margin-top: 0;
     min-width: 0;
   }
-  .gartic-footer .game-people {
+  /* Лица внизу уходят только в раунде (они же — в списке игроков справа); в лобби и в итогах подвал — во
+     всю ширину, с лицами. */
+  .gartic:has(> .gartic-play) .gartic-footer .game-people {
     display: none;
+  }
+  .gartic:not(:has(> .gartic-play)) > .gartic-footer {
+    grid-column: 1 / -1;
   }
 }
 @media (prefers-reduced-motion: reduce) {

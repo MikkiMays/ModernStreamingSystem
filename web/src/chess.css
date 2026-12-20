@@ -695,7 +695,8 @@
   Играть чёрными» в несколько пикселей). Обёртки раскладки здесь не коробки (`display: contents`): доска,
   строки игроков и колонка — ячейки одной сетки, а высота доски — от высоты стола.
 */
-@media (max-height: 500px) and (min-width: 561px) {
+@media (max-height: 500px) and (min-width: 561px) and (max-width: 960px),
+  (max-height: 500px) and (min-width: 561px) and (pointer: fine) {
   .chess {
     container-type: size;
     display: grid;
@@ -728,11 +729,6 @@
   .chess-heading h2 {
     font-size: var(--text-md);
   }
-  .chess-header-actions .icon-button {
-    width: var(--control-md);
-    min-width: var(--control-md);
-    height: var(--control-md);
-  }
   .chess-header .music-offer[data-placement='bar'] .music-offer__label,
   .chess-header .stage-exit--bar .stage-exit__label {
     position: absolute;
@@ -749,7 +745,7 @@
     display: none;
   }
   .chess-header .stage-exit.stage-exit--bar {
-    width: var(--control-md);
+    width: var(--touch-target);
     padding: 0;
     justify-content: center;
   }
