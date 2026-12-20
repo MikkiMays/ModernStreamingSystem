@@ -90,6 +90,8 @@ export class PlayoutController {
     id: string;
     kind: PlayoutClass;
     source?: VideoSource;
+    /** Чья дорожка (`PlayoutTrack.group`): замирания камер сторож пути считает по людям (`ordered-path.ts`). */
+    group?: string;
     sample: PlayoutSample;
     targetMs: number;
   }[] = [];
@@ -116,6 +118,7 @@ export class PlayoutController {
     id: string;
     kind: PlayoutClass;
     source?: VideoSource;
+    group?: string;
     sample: PlayoutSample;
     targetMs: number;
   }[] {
@@ -240,7 +243,14 @@ export class PlayoutController {
         if (applied) entry.appliedMs = targetMs;
       }
       result.push({ ...decision, targetMs, id: track.id, kind: track.kind, applied });
-      this.lastSamples.push({ id: track.id, kind: track.kind, source: track.source, sample, targetMs });
+      this.lastSamples.push({
+        id: track.id,
+        kind: track.kind,
+        source: track.source,
+        group: track.group,
+        sample,
+        targetMs,
+      });
     }
     return result;
   }

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { LinkMonitor } from './link-quality';
 import {
   CALM_MS,
   CameraFreezes,
   cameraStep,
   DIRECT_MS,
+  FORGIVE_MS,
   HINT_REPEAT_MS,
   HINT_SHOW_MS,
   MAX_CALM_MS,
@@ -13,6 +15,8 @@ import {
   TROUBLE_JITTER_MS,
   TROUBLE_RTT_MS,
   TROUBLE_WINDOW_MS,
+  UNEVEN_JITTER_MS,
+  UNEVEN_RTT_MS,
   type PathSample,
 } from './ordered-path';
 
@@ -20,11 +24,13 @@ const sample = (patch: Partial<PathSample> = {}): PathSample => ({
   path: 'direct-tcp',
   rttMs: 30,
   jitterMs: 5,
-  cameraFreezes: 0,
+  frozenPeople: 0,
+  playingPeople: 2,
   starved: false,
   ...patch,
 });
-const frozen = sample({ cameraFreezes: 2 });
+/** Камеры всех, кого принимаем, замерли разом — подпись своего пути. */
+const frozen = sample({ frozenPeople: 2, playingPeople: 2 });
 const calm = sample();
 const udp = sample({ path: 'direct-udp' });
 
@@ -36,18 +42,18 @@ function feed(path: OrderedPath, what: PathSample, from: number, count: number) 
 }
 
 describe('признаки беды на упорядоченном пути (К2)', () => {
-  it('беда — только на TCP/TLS: большой оборот, джиттер, замирания чужих камер или голодная отдача', () => {
+  it('беда — только на TCP/TLS: большой оборот, джиттер, замирания камер разом или голодная отдача', () => {
     expect(pathTroubled(calm)).toBe(false);
     expect(pathTroubled(sample({ rttMs: TROUBLE_RTT_MS }))).toBe(true);
     expect(pathTroubled(sample({ jitterMs: TROUBLE_JITTER_MS }))).toBe(true);
     expect(pathTroubled(frozen)).toBe(true);
     expect(pathTroubled(sample({ starved: true }))).toBe(true);
-    expect(pathTroubled(sample({ path: 'relay-tls', cameraFreezes: 1 }))).toBe(true);
+    expect(pathTroubled(sample({ path: 'relay-tls', frozenPeople: 2 }))).toBe(true);
     expect(pathTroubled(sample({ path: 'relay-tcp', rttMs: null, jitterMs: null }))).toBe(false);
   });
 
   it('на UDP канал кадр не трогает, как бы плохо ни было (X10 в силе)', () => {
-    const bad = { rttMs: 800, jitterMs: 200, cameraFreezes: 9, starved: true };
+    const bad = { rttMs: 800, jitterMs: 200, frozenPeople: 9, playingPeople: 9, starved: true };
     expect(pathTroubled(sample({ ...bad, path: 'direct-udp' }))).toBe(false);
     expect(pathTroubled(sample({ ...bad, path: 'relay-udp' }))).toBe(false);
     expect(pathTroubled(sample({ ...bad, path: 'unknown' }))).toBe(false);
@@ -107,7 +113,7 @@ describe('когда путь считается бедствующим и ко�
     feed(path, sample({ path: 'unknown', rttMs: null, jitterMs: null }), now, 300);
     expect(path.troubled).toBe(true);
     const fresh = new OrderedPath();
-    feed(fresh, sample({ path: 'unknown', cameraFreezes: 5 }), 0, 300);
+    feed(fresh, sample({ path: 'unknown', frozenPeople: 5, playingPeople: 5 }), 0, 300);
     expect(fresh.troubled).toBe(false);
   });
 
@@ -133,36 +139,209 @@ describe('когда путь считается бедствующим и ко�
   });
 });
 
-describe('замирания чужих камер с прошлого замера (К2)', () => {
-  const video = (id: string, source: 'camera' | 'screen' | 'cinema' | undefined, freezeCount?: number) => ({
+describe('чьи камеры замирали с прошлого замера (К2)', () => {
+  const video = (
+    id: string,
+    source: 'camera' | 'screen' | 'cinema' | undefined,
+    freezeCount?: number,
+    framesDecoded?: number,
+    group?: string,
+  ) => ({
     id,
     kind: 'video' as const,
     source,
-    sample: { timestamp: 0, freezeCount },
+    group,
+    sample: { timestamp: 0, freezeCount, framesDecoded },
   });
 
   it('считается только камера: показ и кинозал — не признак пути; первый замер дорожки — точка отсчёта', () => {
     const freezes = new CameraFreezes();
-    expect(freezes.take([video('TR_a', 'camera', 7), video('TR_s', 'screen', 3)])).toBe(0);
+    expect(freezes.take([video('TR_a', 'camera', 7, 100), video('TR_s', 'screen', 3, 10)])).toEqual({
+      people: 0,
+      playing: 0,
+    });
     expect(
-      freezes.take([video('TR_a', 'camera', 9), video('TR_s', 'screen', 30), video('TR_c', 'cinema', 4)]),
-    ).toBe(2);
-    expect(freezes.take([video('TR_a', 'camera', 9), video('TR_b', undefined, 5)])).toBe(0);
-    expect(freezes.take([video('TR_a', 'camera', 10), video('TR_b', undefined, 6)])).toBe(2);
+      freezes.take([
+        video('TR_a', 'camera', 9, 150),
+        video('TR_s', 'screen', 30, 20),
+        video('TR_c', 'cinema', 4, 5),
+      ]),
+    ).toEqual({ people: 1, playing: 1 });
+    expect(freezes.take([video('TR_a', 'camera', 9, 200), video('TR_b', undefined, 5, 10)])).toEqual({
+      people: 0,
+      playing: 1,
+    });
+    expect(freezes.take([video('TR_a', 'camera', 10, 250), video('TR_b', undefined, 6, 20)])).toEqual({
+      people: 2,
+      playing: 2,
+    });
+  });
+
+  it('счёт — по людям, а не по дорожкам: две дорожки одного человека — один человек', () => {
+    const freezes = new CameraFreezes();
+    freezes.take([
+      video('TR_a1', 'camera', 1, 10, 'ann:camera'),
+      video('TR_a2', 'camera', 1, 10, 'ann:camera'),
+    ]);
+    expect(
+      freezes.take([
+        video('TR_a1', 'camera', 2, 20, 'ann:camera'),
+        video('TR_a2', 'camera', 3, 20, 'ann:camera'),
+      ]),
+    ).toEqual({ people: 1, playing: 1 });
+  });
+
+  it('камера без новых кадров (пауза SFU, спящий слой) не играет: «половина» считается от играющих', () => {
+    const freezes = new CameraFreezes();
+    freezes.take([video('TR_a', 'camera', 1, 10), video('TR_b', 'camera', 1, 10)]);
+    expect(freezes.take([video('TR_a', 'camera', 2, 20), video('TR_b', 'camera', 1, 10)])).toEqual({
+      people: 1,
+      playing: 1,
+    });
   });
 
   it('счётчик пошёл заново или браузер его не отдаёт (Firefox) — не замирания', () => {
     const freezes = new CameraFreezes();
-    freezes.take([video('TR_a', 'camera', 9), video('TR_f', 'camera')]);
-    expect(freezes.take([video('TR_a', 'camera', 1), video('TR_f', 'camera')])).toBe(0);
-    expect(freezes.take([video('TR_a', 'camera', 2)])).toBe(1);
+    freezes.take([video('TR_a', 'camera', 9, 10), video('TR_f', 'camera')]);
+    expect(freezes.take([video('TR_a', 'camera', 1, 20), video('TR_f', 'camera')]).people).toBe(0);
+    expect(freezes.take([video('TR_a', 'camera', 2, 30)]).people).toBe(1);
   });
 
   it('звук в счёт не идёт', () => {
     const freezes = new CameraFreezes();
     const audio = { id: 'TR_m', kind: 'conversation' as const, sample: { timestamp: 0, freezeCount: 1 } };
     freezes.take([audio]);
-    expect(freezes.take([{ ...audio, sample: { timestamp: 0, freezeCount: 5 } }])).toBe(0);
+    expect(freezes.take([{ ...audio, sample: { timestamp: 0, freezeCount: 5 } }])).toEqual({
+      people: 0,
+      playing: 0,
+    });
+  });
+});
+
+/*
+  Ревью волны (20.12.2026): К2 срабатывал от чужих бед. Здоровый TCP (оборот 40 мс) и один собеседник со слабой
+  отдачей, у которого пачка замираний раз в 90 с, держали свою камеру ступенью ниже 99 % часа и раз в 10 минут
+  советовали человеку без VPN «выключить VPN». Замирание камеры одного человека — чаще беда его отдачи, а не нашего
+  пути; подпись своего пути — когда замирают все, кого принимаем, или когда неровен сам путь.
+*/
+describe('чужие беды — не беда своего пути (К2)', () => {
+  it('здоровый TCP и один собеседник с пачкой замираний раз в 90 с — час без ступени и без подсказки', () => {
+    const path = new OrderedPath();
+    const hint = new PathHint();
+    let lowered = 0;
+    let hinted = 0;
+    for (let t = 0; t < 3600; t += 2) {
+      const k = t % 90;
+      const frozenPeople = k === 0 || k === 2 || k === 4 ? 1 : 0;
+      path.observe(
+        sample({ path: 'relay-tcp', rttMs: 40, jitterMs: 20, frozenPeople, playingPeople: 1 }),
+        t * 1000,
+      );
+      if (path.troubled) lowered++;
+      if (hint.observe(path.troubled, t * 1000)) hinted++;
+    }
+    expect(lowered).toBe(0);
+    expect(hinted).toBe(0);
+  });
+
+  it('всплеск джиттера 95 мс разово — один плохой замер, а не три: ни ступени, ни подсказки', () => {
+    // Путь relay-tcp, оборот 40 мс; джиттер входящей дорожки 20 мс, на одном опросе — 95.
+    const report = (jitter: number, n: number) => {
+      const stats = [
+        { id: 'T', type: 'transport', selectedCandidatePairId: 'P', iceState: 'connected' },
+        {
+          id: 'P',
+          type: 'candidate-pair',
+          state: 'succeeded',
+          nominated: true,
+          localCandidateId: 'L',
+          remoteCandidateId: 'R',
+          currentRoundTripTime: 0.04,
+        },
+        { id: 'L', type: 'local-candidate', candidateType: 'relay', protocol: 'udp', relayProtocol: 'tcp' },
+        { id: 'R', type: 'remote-candidate', candidateType: 'host', protocol: 'udp' },
+        { id: 'V', type: 'inbound-rtp', kind: 'video', jitter, packetsReceived: 1000 * n, packetsLost: 0 },
+      ];
+      return new Map(stats.map((stat) => [stat.id, stat])) as unknown as RTCStatsReport;
+    };
+    for (const spike of [0.095, 0.12, 0.3]) {
+      const link = new LinkMonitor();
+      const path = new OrderedPath();
+      const hint = new PathHint();
+      for (let i = 0; i < 60; i++) {
+        const state = link.observe(report(i === 3 ? spike : 0.02, i));
+        path.observe(
+          {
+            path: state.path,
+            rttMs: state.rttMs,
+            jitterMs: state.jitterNowMs,
+            frozenPeople: 0,
+            playingPeople: 1,
+            starved: false,
+          },
+          i * 2000,
+        );
+        expect(path.troubled).toBe(false);
+        expect(hint.observe(path.troubled, i * 2000)).toBe(false);
+      }
+    }
+  });
+
+  it('камеры всех, кого принимаем, замирают разом — подпись своего пути; двое из восьми — ещё нет', () => {
+    expect(pathTroubled(sample({ frozenPeople: 2, playingPeople: 2 }))).toBe(true);
+    expect(pathTroubled(sample({ frozenPeople: 2, playingPeople: 3 }))).toBe(true);
+    expect(pathTroubled(sample({ frozenPeople: 2, playingPeople: 8 }))).toBe(false);
+    expect(pathTroubled(sample({ frozenPeople: 4, playingPeople: 8 }))).toBe(true);
+    // Один человек — даже если он единственный, кого принимаем.
+    expect(pathTroubled(sample({ frozenPeople: 1, playingPeople: 1 }))).toBe(false);
+  });
+
+  it('замирает один, а свой путь неровный (джиттер или оборот выше обычного) — засчитывается', () => {
+    expect(pathTroubled(sample({ frozenPeople: 1, playingPeople: 1, jitterMs: UNEVEN_JITTER_MS }))).toBe(
+      true,
+    );
+    expect(pathTroubled(sample({ frozenPeople: 1, playingPeople: 1, rttMs: UNEVEN_RTT_MS }))).toBe(true);
+    expect(pathTroubled(sample({ frozenPeople: 1, playingPeople: 1, starved: true }))).toBe(true);
+    // Неровный путь сам по себе, без замираний, — ещё не беда.
+    expect(pathTroubled(sample({ jitterMs: UNEVEN_JITTER_MS, rttMs: UNEVEN_RTT_MS }))).toBe(false);
+    expect(UNEVEN_JITTER_MS).toBeLessThan(TROUBLE_JITTER_MS);
+    expect(UNEVEN_RTT_MS).toBeLessThan(TROUBLE_RTT_MS);
+  });
+
+  it('после десяти минут без беды терпение снова минута: давний срыв не держит ступень вечно', () => {
+    const path = new OrderedPath();
+    let now = feed(path, frozen, 0, 3);
+    now = feed(path, calm, now, CALM_MS / 2000 + 1);
+    // Срыв сразу после возврата — терпение вдвое.
+    now = feed(path, frozen, now, 3);
+    now = feed(path, calm, now, CALM_MS / 2000 + 1);
+    expect(path.troubled).toBe(true);
+    now = feed(path, calm, now, CALM_MS / 2000);
+    expect(path.troubled).toBe(false);
+    // Десять минут тишины — и новая беда снова отпускает через минуту.
+    now = feed(path, calm, now, FORGIVE_MS / 2000 + 1);
+    now = feed(path, frozen, now, 3);
+    expect(path.troubled).toBe(true);
+    feed(path, calm, now, CALM_MS / 2000 + 1);
+    expect(path.troubled).toBe(false);
+  });
+
+  it('принимать нечего (один во встрече) — через несколько секунд не бедствует: ступень и подсказка никому', () => {
+    const path = new OrderedPath();
+    const now = feed(path, frozen, 0, 3);
+    expect(path.troubled).toBe(true);
+    expect(path.idle(now)).toBe(false);
+    expect(path.idle(now + DIRECT_MS - 2000)).toBe(false);
+    expect(path.troubled).toBe(true);
+    expect(path.idle(now + DIRECT_MS)).toBe(true);
+    expect(path.troubled).toBe(false);
+    // Замер с дорожками между пустыми начинает отсчёт заново.
+    const again = new OrderedPath();
+    let at = feed(again, frozen, 0, 3);
+    again.idle(at);
+    again.observe(calm, (at += 2000));
+    expect(again.idle(at + DIRECT_MS - 2000)).toBe(false);
+    expect(again.troubled).toBe(true);
   });
 });
 

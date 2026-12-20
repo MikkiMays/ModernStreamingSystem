@@ -5471,25 +5471,32 @@ describe('упорядоченный путь, которому плохо: по
     Замирания чужих камер — признак беды пути, но только пока страница видна: скрытая вкладка кадров не рисует, и
     счётчик замираний у неё растёт сам по себе. Иначе свернувший окно получал бы ступень ниже и подсказку ни за что.
   */
-  it('замирания чужих камер на TCP дают подсказку, а у скрытой страницы — нет', async () => {
-    const { media, inner, stats, polls } = pathFixture();
-    let frozen = 0;
-    Object.defineProperty(inner.playout, 'samples', {
-      get: () => [
-        {
-          id: 'TR_cam',
+  /** Камеры собеседников в замерах сессии: `who` — их люди; замирания и кадры растут, как скажет тест. */
+  function cameras(inner: unknown, who: string[]) {
+    const counts = { frozen: 0, frames: 0 };
+    Object.defineProperty((inner as { playout: object }).playout, 'samples', {
+      get: () =>
+        who.map((person) => ({
+          id: `TR_${person}`,
           kind: 'video',
           source: 'camera',
-          sample: { timestamp: 0, freezeCount: frozen },
+          group: `${person}:camera`,
+          sample: { timestamp: 0, freezeCount: counts.frozen, framesDecoded: counts.frames },
           targetMs: 0,
-        },
-      ],
+        })),
     });
+    return counts;
+  }
+
+  it('замирания камер всех собеседников разом на TCP дают подсказку, а у скрытой страницы — нет', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    const counts = cameras(inner, ['ann', 'bob']);
     const hidden = vi.spyOn(document, 'hidden', 'get');
-    /** Столько опросов, и перед каждым у чужой камеры ещё одно замирание. */
+    /** Столько опросов, и перед каждым у чужих камер ещё одно замирание. */
     const freezing = async (count: number) => {
       for (let i = 0; i < count; i++) {
-        frozen += 1;
+        counts.frozen += 1;
+        counts.frames += 30;
         await polls(1, { rtp: 1_000 });
       }
     };
@@ -5509,6 +5516,92 @@ describe('упорядоченный путь, которому плохо: по
       expect(media.pathHint.get()).toBe(true);
     } finally {
       hidden.mockRestore();
+      media.dispose();
+    }
+  });
+
+  /*
+    Ревью волны (20.12.2026): замирания камеры одного собеседника — чаще беда его отдачи, а не нашего пути. Здоровый
+    TCP и один такой собеседник держали свою камеру ступенью ниже почти весь час и советовали «выключить VPN».
+  */
+  it('здоровый TCP и один собеседник с замираниями — ни подсказки, ни ступени', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    const counts = cameras(inner, ['ann']);
+    try {
+      stats.ordered = true;
+      stats.link = tcp(40);
+      for (let i = 0; i < 60; i++) {
+        counts.frozen += 1;
+        counts.frames += 30;
+        await polls(1, { rtp: 1_000 });
+        expect(media.pathHint.get()).toBe(false);
+        expect((inner as unknown as { orderedPath: { troubled: boolean } }).orderedPath.troubled).toBe(false);
+      }
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('пик джиттера держится после одного всплеска, а судит джиттер опроса — подсказки нет', async () => {
+    const { media, stats, polls } = pathFixture();
+    try {
+      stats.ordered = true;
+      // Всплеск 95 мс на одном опросе: пик затухает 95 → 76 → 61, джиттер опроса — снова 20.
+      stats.link = { ...tcp(40), jitterMs: 95, jitterNowMs: 95 };
+      await polls(1, { rtp: 1_000 });
+      stats.link = { ...tcp(40), jitterMs: 76, jitterNowMs: 20 };
+      await polls(1, { rtp: 1_000 });
+      stats.link = { ...tcp(40), jitterMs: 61, jitterNowMs: 20 };
+      await polls(1, { rtp: 1_000 });
+      stats.link = { ...tcp(40), jitterMs: 49, jitterNowMs: 20 };
+      await polls(30, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      // А три опроса подряд с джиттером 95 — беда, и подсказка есть.
+      stats.link = { ...tcp(40), jitterMs: 95, jitterNowMs: 95 };
+      await polls(3, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(true);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('один во встрече (принимать нечего) — беда пути снимается: ступень и подсказка никому не нужны', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    const troubled = () => (inner as unknown as { orderedPath: { troubled: boolean } }).orderedPath.troubled;
+    try {
+      stats.ordered = true;
+      stats.link = tcp(400);
+      await polls(3, { rtp: 1_000 });
+      expect(troubled()).toBe(true);
+      expect(media.pathHint.get()).toBe(true);
+      stats.silent = true;
+      await polls(5);
+      expect(troubled()).toBe(false);
+      expect(media.pathHint.get()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('собеседник есть, но принимать от него нечего — о пути судят оборот и своя отдача', async () => {
+    const { media, inner, room, stats, polls } = pathFixture();
+    const troubled = () => (inner as unknown as { orderedPath: { troubled: boolean } }).orderedPath.troubled;
+    (room.remoteParticipants as Map<string, unknown>).set('peer', {
+      identity: 'peer',
+      trackPublications: new Map(),
+      audioTrackPublications: new Map(),
+      videoTrackPublications: new Map(),
+    });
+    try {
+      stats.ordered = true;
+      stats.silent = true;
+      stats.link = tcp(400);
+      await polls(30);
+      expect(troubled()).toBe(true);
+      stats.link = tcp(40);
+      await polls(31);
+      expect(troubled()).toBe(false);
+    } finally {
       media.dispose();
     }
   });

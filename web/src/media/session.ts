@@ -1420,19 +1420,40 @@ export class MediaSession {
       if (read && this.playout.link.ice === 'connected') {
         // Скрытая страница кадров не рисует, и счётчик замираний у неё растёт сам: такие замирания — не беда
         // пути. Счётчик при этом читается, чтобы накопленное скрытой страницей не засчиталось после возврата.
-        const frozen = this.cameraFreezes.take(this.playout.samples);
+        const cameras = this.cameraFreezes.take(this.playout.samples);
         const hidden = typeof document !== 'undefined' && document.hidden;
         this.orderedPath.observe(
           {
             path: this.playout.link.path,
             rttMs: this.playout.link.rttMs,
-            jitterMs: this.playout.link.jitterMs,
-            cameraFreezes: hidden ? 0 : frozen,
+            // Джиттер этого опроса, а не пик: пик растягивает один всплеск на три «плохих» замера.
+            jitterMs: this.playout.link.jitterNowMs,
+            frozenPeople: hidden ? 0 : cameras.people,
+            playingPeople: cameras.playing,
             starved,
           },
           Date.now(),
         );
         this.retryLog.observe(this.playout.link.ordered || starved, Date.now());
+      } else if (!read) {
+        // Принимать нечего. Один во встрече (рядом разве что службы) — ступень ниже и подсказка о пути никому не
+        // нужны (К2). Люди есть, но ничего не шлют, а смотрят нас — о пути говорят оборот и своя отдача.
+        const alone = [...this.room.remoteParticipants.keys()].every((id) =>
+          this.serviceParticipants.has(id),
+        );
+        if (alone) this.orderedPath.idle(Date.now());
+        else if (this.playout.link.ice === 'connected')
+          this.orderedPath.observe(
+            {
+              path: this.playout.link.path,
+              rttMs: this.playout.link.rttMs,
+              jitterMs: null,
+              frozenPeople: 0,
+              playingPeople: 0,
+              starved,
+            },
+            Date.now(),
+          );
       }
       const hinted = this.pathHintPolicy.observe(this.orderedPath.troubled, Date.now());
       if (hinted !== this.pathHint.get()) this.pathHint.set(hinted);
