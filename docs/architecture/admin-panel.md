@@ -157,6 +157,10 @@ SQLite (`sessions`: id, hash, создана, последняя активно�
 Изменяющие запросы (`POST/PUT/DELETE`) обязаны нести `X-Fleet-Request: 1` и `Origin`, равный `https://ADMIN_HOST`;
 иначе `403`. Ключ агента (`X-Fleet-Agent`) — только с 127.0.0.1 (без `X-Real-IP` от шлюза), без куки и без CSRF.
 
+С 20.12.2026 пульт несёт и среду, которая на экране (`X-Fleet-Environment: product|dev`, переключатель «Прод / Дев»):
+рычаг ядра, обращения, узла, задача и отмена задачи над машиной другой среды — `409 ENVIRONMENT_MISMATCH` до ядра и до
+задачи, строка журнала `environment.mismatch`. Без заголовка (ключ агента, вкладка до выкатки) — как прежде.
+
 ### 4.4. Второй этап (не сейчас)
 
 - Клиентский сертификат на edge (`caddyl4` → `tls client_auth`) для имени пульта `ADMIN_HOST` — тогда §4.1 остаётся
@@ -271,8 +275,9 @@ POST   /core/{machine}/blocks {…}                              DELETE /core/{m
 GET    /core/{machine}/maintenance                             POST /core/{machine}/maintenance/now|schedule|extend
 DELETE /core/{machine}/maintenance
 
-GET    /live | /live/history?minutes      → «Флот — live» (R209, admin-analytics.md §3)
-GET    /support?…&machine | /support/counts | /support/stats | /support/{machine}/{id}
+GET    /live | /live/history?minutes      → «Флот — live» (R209, admin-analytics.md §3); сводки — `totalsByEnvironment`
+GET    /environments | /state | /map      → среды с машинами и ядром, состояние каждой среды, карта (core-ru-2026-12.md §8.3)
+GET    /support?…&machine&env | /support/counts?env | /support/stats?env | /support/{machine}/{id}
 PUT    /support/{machine}/{id}/status | /support/{machine}/{id}   POST /support/{machine}/{id}/notes
                                            → обращения всей системы (R215, admin-analytics.md §4)
 
@@ -280,7 +285,7 @@ GET    /nodes/{machine}         → реестр машины (registry.json п�
 POST   /nodes/{machine}/{id}/drain | undrain | check | deploy | update | remove      → Job
 POST   /nodes/{machine}/add     {форма §8.3, dryRun}                                 → {plan:[…], dns:[…], job?}
 
-POST   /jobs {kind, machine, args, dryRun}   → Job        GET /jobs?machine&kind&limit   → [Job]
+POST   /jobs {kind, machine, args, dryRun}   → Job        GET /jobs?machine&kind&env&limit   → [Job]
 GET    /jobs/{id}?after=N                    → {job, lines:[…]}   (опрос раз в секунду, пока running)
 POST   /jobs/{id}/cancel                     → 204
 
