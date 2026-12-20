@@ -8,17 +8,18 @@ import { useMediaQuery, useStore } from './primitives';
 
 export function useTableRatio() {
   const ref = useRef<HTMLDivElement>(null);
-  const [ratio, setRatio] = useState(2);
+  const [size, setSize] = useState({ ratio: 2, height: 0 });
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.height > 0) setRatio(entry.contentRect.width / entry.contentRect.height);
+      const { width, height } = entry?.contentRect ?? { width: 0, height: 0 };
+      if (height > 0) setSize({ ratio: width / height, height });
     });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  return { ref, ratio };
+  return { ref, ratio: size.ratio, height: size.height };
 }
 
 export function GameTurn({
