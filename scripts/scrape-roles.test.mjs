@@ -84,6 +84,13 @@ test("свои цели пульта — на 127.0.0.1 с меткой свое
     for (const t of targets) assert.match(t, /^(%\{CORE_ADDR\}|127\.0\.0\.1):\d+$/, `${name}: цель ${t}`);
 });
 
+test("SFU ядра у пульта — с паролем метрик продукта, а не своей установки (у стенда свои секреты)", async () => {
+  const hub = await read("scrape.hub.yml");
+  const at = hub.indexOf("- job_name: livekit\n");
+  const job = hub.slice(at, hub.indexOf("- job_name:", at + 1));
+  assert.match(job, /password: '%\{PRODUCT_LIVEKIT_METRICS_PASSWORD\}'/);
+});
+
 test("медиаузлы и SFU флота — как в scrape.yml (file_sd, свои пароли)", async () => {
   const pick = (text, name) => {
     const at = text.indexOf(`- job_name: ${name}\n`);

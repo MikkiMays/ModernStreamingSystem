@@ -28,12 +28,14 @@ scrape_configs:
     metrics_path: /actuator/prometheus
     static_configs: [{ targets: ['%{CORE_ADDR}:8080'], labels: { machine: main, kind: remote } }]
 
-  # SFU ядра (узел `main`): 6789 ядра — на 16789 туннеля (сдвиг, шапка файла). Пароль метрик LiveKit — продукта.
+  # SFU ядра (узел `main`): 6789 ядра — на 16789 туннеля (сдвиг, шапка файла). Пароль метрик LiveKit — продукта
+  # (`PRODUCT_LIVEKIT_METRICS_PASSWORD`, по умолчанию свой из .env): у машины пульта со своей установкой (стенд) свои
+  # секреты, и её пароль SFU продукта не примет.
   - job_name: livekit
     static_configs: [{ targets: ['%{CORE_ADDR}:16789'], labels: { machine: main, kind: remote } }]
     basic_auth:
       username: metrics
-      password: '%{LIVEKIT_METRICS_PASSWORD}'
+      password: '%{PRODUCT_LIVEKIT_METRICS_PASSWORD}'
 
   # Шлюз Caddy продукта. Свой шлюз пульта (admin.cord.online) здесь не собирается: `GatewayDown` и `GatewayErrors5xx`
   # — о продукте.

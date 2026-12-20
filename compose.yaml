@@ -401,8 +401,9 @@ services:
       # на `127.0.0.12`), метка своих целей — `machine: %{HUB_MACHINE}`. `scrape.yml` их не читает.
       CORE_ADDR: ${MONITORING_CORE_ADDR:-127.0.0.1}
       HUB_MACHINE: ${HUB_MACHINE:-hub}
-      # Пароль метрик LiveKit продукта — для SFU машин флота (задание nodes-sfu в scrape.yml). Пульт на машине ядра
-      # продукта (с 06.12.2026): пароль продукта — свой, и SFU msk через туннель отвечал 401 без него.
+      # Пароль метрик LiveKit продукта — для SFU машин флота (задание nodes-sfu в scrape.yml) и SFU ядра за туннелем
+      # (задание livekit в scrape.hub.yml). Пульт на машине ядра продукта (с 06.12.2026): пароль продукта — свой. Машина
+      # пульта со своей установкой и своими секретами (стенд) задаёт его в .env отдельно.
       PRODUCT_LIVEKIT_METRICS_PASSWORD: ${PRODUCT_LIVEKIT_METRICS_PASSWORD:-${LIVEKIT_METRICS_PASSWORD:-}}
     volumes:
       - metrics:/storage
