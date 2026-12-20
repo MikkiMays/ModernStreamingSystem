@@ -5,8 +5,10 @@
 [deployment.md](deployment.md), установка с нуля — в [INSTALL.md](INSTALL.md). Здесь — только что и в каком
 порядке делать.
 
-Пути — от `$CORD_ROOT`: каталога, где рядом лежат `ModernStreamingSystem` и `ModernStreamingSystem.Windows`. На
-машине продукта это `/opt`. Стенда нет (прежний выведен 08.12.2026): выкатки и живые проверки идут на продукте.
+Пути — от `$CORD_ROOT`: каталога, где рядом лежат `ModernStreamingSystem` и `ModernStreamingSystem.Windows`. На обеих
+машинах — `cord-ru` (Москва, продукт) и Hetzner (сборка, пульт, мониторинг, резерв) — это `/opt`. Стенда нет (прежний
+выведен 08.12.2026, будущий — `callcord.ru` на Hetzner): выкатки и живые проверки идут на продукте. Устройство машин —
+[architecture/core-ru-2026-12.md](architecture/core-ru-2026-12.md).
 
 ## Коротко
 
@@ -14,9 +16,10 @@
 2. Работа — в своём worktree от свежего `origin/main` (§2).
 3. Точечные проверки тронутого, контракты, переводы (§3).
 4. CI ветки зелёный → fast-forward в `main` (§4).
-5. Продукт (эта машина): нет встреч → `backlog/bin/deploy.sh <службы>` → проверки и осторожные e2e (§5).
+5. Продукт (`cord-ru`): сборка на Hetzner → образы на `cord-ru` → нет встреч → `docker compose up -d --no-deps
+   <службы>` там → проверки и осторожные e2e (§5).
 6. Другие серверы — тот, у кого есть ssh: `./update.sh` после проверки встреч (§6).
-7. Клиент Windows: пуш `main` репы Windows → релиз `desktop-vX.Y.Z` → зеркало на продукте (§7).
+7. Клиент Windows: пуш `main` репы Windows → релиз `desktop-vX.Y.Z` → зеркало на Hetzner и `cord-ru` (§7).
 8. APK — артефакт CI (§8).
 9. Журнал, статус, Grafana (§9).
 
@@ -53,8 +56,9 @@ git diff --stat
 
 ## 2. Ветки и рабочие каталоги
 
-- `/opt/ModernStreamingSystem` — каталог установки продукта: там `.env`, `infra/generated`, `.local`, оттуда
-  выкатывает `deploy.sh`. Он стоит на `main`, код в нём не правят.
+- `/opt/ModernStreamingSystem` на `cord-ru` — каталог установки продукта: там `.env`, `infra/generated`, `.local`
+  ядра. `/opt/ModernStreamingSystem` на Hetzner — установка пульта и холодного резерва (`de.cord.online`): ядро, база и
+  SFU в ней остановлены, отсюда собираются образы. Оба стоят на `main`, код в них не правят.
 - Работа — в своём worktree:
 
 ```bash
@@ -176,12 +180,17 @@ git push origin HEAD:main                    # только fast-forward
   `gh run rerun <id> --failed -R MikkiMays/ModernStreamingSystem`.
 - Отказ `push HEAD:main` — `main` ушёл вперёд: `git fetch`, `git rebase origin/main`, снова CI.
 
-## 5. Выкатка на продукт (эта машина)
+## 5. Выкатка на продукт (`cord-ru`, Москва)
 
-Продукт — эта машина с 06.12.2026: `cord.online`, каталог `/opt/ModernStreamingSystem`. Режим `strict`:
-`cord.online`, `rtc-de.cord.online`, `turn-de.cord.online` (TURN/TLS на 443, Р-50, Р-52); пульт
-`admin.cord.online` (профиль `admin`) и мониторинг (профиль `monitoring`) — здесь же. Стенда нет (прежний выведен
-08.12.2026), поэтому всё ниже идёт по живому продукту: только без идущих встреч.
+Продукт с 20.12.2026 — `cord-ru` (ssh-алиас), каталог `/opt/ModernStreamingSystem`: ядро, база, шлюз, службы, бот и
+единственный медиаузел `main` («Москва»). Режим `strict`: `cord.online`, `rtc-msk.cord.online`, `turn-msk.cord.online`
+(TURN/TLS на 443, Р-50, Р-52). Пульт `admin.cord.online` и мониторинг — на Hetzner. Образы собираются на Hetzner: там
+встреч нет, а сборка рядом с живым SFU душит звонки. Стенда нет, поэтому всё ниже идёт по живому продукту: только без
+идущих встреч.
+
+Пока нет `backlog/bin/ship.sh` (пакет Б плана `docs/superpowers/plans/2026-12-20-core-to-ru.md`), выкатка — руками,
+командами ниже. `backlog/bin/deploy.sh` на `cord-ru` **не запускать** — он собирает образы на месте; на Hetzner он
+годится только для служб пульта (`fleet`, мониторинг): `deploy.sh core` поднял бы там второе ядро.
 
 ### Какая служба что везёт
 
@@ -189,12 +198,13 @@ git push origin HEAD:main                    # только fast-forward
 | --- | --- |
 | `web/**`, `infra/Dockerfile.web`, `infra/Caddyfile` | `gateway` (веб собирается внутрь него) |
 | `server/**`, `pom.xml`, `infra/Dockerfile.server` | `core` (права, проверки, правила игр, миграции) |
-| `services/**` | `services`; `services/sniffer/**` — и `sniffer` |
-| протокол ядро ↔ службы (`/internal/*`, ключи из `INTERNAL_SECRET`) | `core services` одной командой |
-| `scripts/configure.mjs`, `scripts/edge-config.mjs`, `scripts/turn-guard.mjs`, `STREAM_MAX_PARTICIPANTS` | перевыпуск конфигурации SFU (ниже) |
-| `compose.yaml` | службы, у которых поменялась конфигурация: `docker compose up -d --no-deps <служба>`; `edge`, `livekit`, `postgres`, `redis`, `tusd` — только без встреч |
-| `infra/sniffer-firewall.sh`, `infra/cord-sniffer-*` | `sudo bash infra/sniffer-firewall.sh --install` (root, §11) |
-| `infra/monitoring/**` | дашборды Grafana перечитывает сама раз в минуту; правила — `docker compose up -d --no-deps --force-recreate vmalert`, если профиль запущен |
+| `services/**` | `services`; `services/sniffer/**` — и `sniffer`; `services/telegram/**` — `telegram` |
+| протокол ядро ↔ службы (`/internal/*`, ключи из `INTERNAL_SECRET`) | `core services` одной выкаткой |
+| `scripts/configure.mjs`, `scripts/edge-config.mjs`, `scripts/turn-guard.mjs`, `STREAM_MAX_PARTICIPANTS` | перевыпуск конфигурации SFU на `cord-ru` (ниже) |
+| `compose.yaml` | на `cord-ru` — службы, у которых поменялась конфигурация: `docker compose up -d --no-deps <служба>`; `edge`, `livekit`, `postgres`, `redis`, `tusd` — только без встреч. На Hetzner — службы пульта по именам |
+| `infra/sniffer-firewall.sh`, `infra/cord-sniffer-*` | на `cord-ru`: `sudo bash infra/sniffer-firewall.sh --install` (root, §11) |
+| `infra/monitoring/**` | на Hetzner: дашборды Grafana перечитывает сама раз в минуту; правила — `docker compose up -d --no-deps --force-recreate vmalert` |
+| `services/fleet/**` | на Hetzner: `backlog/bin/deploy.sh fleet` |
 | `mobile/**` | на сервере ничего — APK собирает CI (§8) |
 | `docs/**`, `backlog/**` | ничего |
 
@@ -202,46 +212,52 @@ git push origin HEAD:main                    # только fast-forward
 
 ### Порядок
 
+На Hetzner — код и сборка:
+
 ```bash
 cd /opt/ModernStreamingSystem
 git status -sb                  # ## main...origin/main без «ahead» и без своих правок
 git pull --ff-only
-git log -1 --oneline            # тот коммит, что прошёл CI
-backlog/bin/active-meetings.sh  # 0 — встреч нет, 1 — идут (список), 2 — база не ответила
+H=$(git rev-parse --short HEAD); git log -1 --oneline    # тот коммит, что прошёл CI
+CORD_BUILD=$H docker compose build core gateway          # только сборка: контейнеры Hetzner она не трогает
+backlog/bin/active-meetings.sh  # спрашивает продукт по ssh: 0 — встреч нет, 1 — идут (список), 2 — не знаю
 ```
 
 `ahead` в `git status` — чьи-то коммиты в каталоге установки, ещё не в `origin/main`: не сбрасывать, сначала выяснить, чьи они.
+Сборка ядра и служб идёт до получаса: запускать в фоне, не под `timeout`.
 
-Метки отката — до сборки (`deploy.sh` их не ставит; имя то же, что у `update.sh`, суточная уборка держит
-последний набор):
+На `cord-ru` — тот же коммит и метки отката до переноса (имя то же, что у `update.sh`, суточная уборка держит последний
+набор):
 
 ```bash
-TAG=cord-rollback-$(date +%Y%m%d-%H%M%S)
-for s in core gateway; do docker tag modern-streaming-$s:latest $TAG-$s:latest; done   # те службы, что выкатываются
+ssh cord-ru "cd /opt/ModernStreamingSystem && git pull --ff-only && git rev-parse --short HEAD"   # = $H
+TAG=cord-rollback-$(date -u +%Y%m%d-%H%M%S)
+for s in core gateway; do ssh cord-ru "docker tag modern-streaming-$s:latest $TAG-$s:latest"; done
 echo $TAG
 ```
 
-Выкатка:
+Перенос образов (по одному потоку на образ, параллельно: канал в Москву режет одиночные потоки TCP) и сверка:
 
 ```bash
-backlog/bin/deploy.sh core gateway
+for s in core gateway; do docker save modern-streaming-$s:latest | ssh cord-ru docker load & done; wait
+for s in core gateway; do docker image inspect -f '{{.Id}}' modern-streaming-$s:latest
+  ssh cord-ru "docker image inspect -f '{{.Id}}' modern-streaming-$s:latest"; done       # попарно равны
 ```
 
-`deploy.sh` сам спрашивает `active-meetings.sh` и при встречах (и при коде 2) откладывает выкатку с кодом 1.
-Дальше — блокировка `backlog/.deploy.lock`, сборка с `CORD_BUILD=<HEAD>` (до трёх попыток), подъём по одной
-службе (ядро первым), ожидание здоровья до 20 минут, а у `gateway` — сверка `<meta name="cord-build">` в бандле
-с HEAD. Сборка ядра и служб идёт до получаса: запускать в фоне, не под `timeout`. Незакоммиченные правки в
-каталоге — предупреждение «образ не равен HEAD».
+Большие образы (`services`) — со сжатием: `docker save … | zstd -T0 | ssh cord-ru 'zstd -dc | docker load'`.
 
-Если идут встречи:
+Подъём на `cord-ru` — ядро первым, остальные после его здоровья:
 
-- подождать и повторить;
-- `backlog/bin/deploy.sh --drain core gateway` (`--drain` — первым аргументом): рычаг владельца закрывает
-  создание новых встреч (`503 MAINTENANCE`), идущие доигрывают; скрипт ждёт до 15 минут (`CORD_DRAIN_WAIT`,
-  секунды) и снимает флаг на выходе. Нужен `ADMIN_PASSWORD` в `.env`;
-- `CORD_DEPLOY_FORCE=1 backlog/bin/deploy.sh …` — только когда в «встречах» нет людей (например, свои e2e).
+```bash
+ssh cord-ru "cd /opt/ModernStreamingSystem && backlog/bin/active-meetings.sh && docker compose up -d --no-deps core"
+ssh cord-ru "cd /opt/ModernStreamingSystem && docker compose ps core"           # (healthy); с миграцией — минуты
+ssh cord-ru "cd /opt/ModernStreamingSystem && docker compose up -d --no-deps gateway"
+```
 
-**Миграции.** Flyway применяет их при старте ядра. Проверка:
+Если идут встречи — подождать и повторить; срочное — окном техработ (ниже). `CORD_DEPLOY_FORCE` здесь нет: решение
+«людей нет» принимает исполнитель по списку `active-meetings.sh`.
+
+**Миграции.** Flyway применяет их при старте ядра. Проверка — на `cord-ru`:
 
 ```bash
 docker compose exec -T postgres psql -U streaming -d streaming -At \
@@ -249,10 +265,11 @@ docker compose exec -T postgres psql -U streaming -d streaming -At \
 docker compose logs --since 30m core | grep -i flyway
 ```
 
-**Конфигурация SFU.** `infra/generated/*` в git нет: правка генератора до сервера сама не доезжает. `deploy.sh`
-LiveKit не перезапускает — даже названный в списке, он не пересоздаётся, если поменялись только файлы.
+**Конфигурация SFU.** `infra/generated/*` в git нет: правка генератора до сервера сама не доезжает. Перевыпуск — на
+`cord-ru`, там же, где живёт SFU:
 
 ```bash
+ssh cord-ru
 cd /opt/ModernStreamingSystem
 BACKUP=infra/generated.before-$(date +%Y%m%d-%H%M%S); cp -a infra/generated "$BACKUP"
 node scripts/configure.mjs --refresh --check  # что перевыпуск сделает с .env; ничего не пишет (выход 3 — см. ниже)
@@ -268,18 +285,17 @@ backlog/bin/active-meetings.sh && docker compose restart livekit                
 ### После выкатки
 
 ```bash
-git rev-parse --short HEAD
+git rev-parse --short HEAD                                                     # на Hetzner
 curl -s https://cord.online/ | grep -o 'name="cord-build" content="[^"]*"'    # = HEAD
 curl -fsS https://cord.online/api/v1/ping
 curl -fsS https://cord.online/api/v1/load                                      # {"level":1..4,"state":…}
-node scripts/smoke.mjs                                                            # PASS: … (через шлюз, по .env)
-docker compose ps
+ssh cord-ru "cd /opt/ModernStreamingSystem && node scripts/smoke.mjs && docker compose ps"   # PASS: … (через шлюз, по .env)
 ```
 
-Трогали SFU, edge или генератор — ещё путь TURN/TLS на 443:
+Трогали SFU, edge или генератор — ещё путь TURN/TLS на 443 (на `cord-ru`):
 
 ```bash
-node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn-de.cord.online:443 --transport=tls
+node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn-msk.cord.online:443 --transport=tls
 ```
 
 Коммит человеку не показывается нигде — только в `<meta name="cord-build">` (решение владельца 29.10.2026).
@@ -308,6 +324,7 @@ PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/<тронуты�
 конца встреч сама (`deploy.sh --drain`).
 
 ```bash
+ssh cord-ru
 cd /opt/ModernStreamingSystem
 # Заранее, например с 4 до 5 утра по Москве:
 backlog/bin/maintenance.sh schedule 2026-11-10T04:00:00+03:00 --until 2026-11-10T05:00:00+03:00 --reason "Обновление"
@@ -322,6 +339,8 @@ backlog/bin/maintenance.sh finish                      # отменить или
 страницу работ, а когда окно закроется — приложение вернётся само, без перезагрузки. До начала окна ничего не видно: данные о
 предстоящем окне клиент получает, но не показывает (владелец: «пока что никак нигде не отображать»).
 
+Команды `maintenance.sh` — на `cord-ru`: скрипт говорит с ядром на `127.0.0.1:8080`.
+
 Окно хранится в Postgres, поэтому переживает перезапуск ядра — ту самую выкатку, ради которой открыто. Забытое закроется само: через
 час после обещанного конца и не позже шести часов от начала. Проверка окна: `.claude/skills/cord-live-call` не нужен, хватает
 `status` и страницы в браузере.
@@ -329,7 +348,9 @@ backlog/bin/maintenance.sh finish                      # отменить или
 ### Откат
 
 ```bash
+ssh cord-ru
 cd /opt/ModernStreamingSystem
+TAG=cord-rollback-<время>                   # метка из «Порядка»
 for s in core gateway; do docker tag $TAG-$s:latest modern-streaming-$s:latest; done
 backlog/bin/active-meetings.sh && docker compose up -d --no-deps core gateway
 ```
@@ -342,16 +363,17 @@ backlog/bin/active-meetings.sh && docker compose up -d --no-deps core gateway
 
 ## 6. Другие серверы
 
-С машины продукта на узел `msk` ходят по ключу `/root/.ssh/cord_core`. Пароли root в работе не используются.
+С Hetzner на `cord-ru` ходят по ключу `/root/.ssh/cord_core` (ssh-алиас `cord-ru`); с `cord-ru` на Hetzner входа нет.
+Пароли root в работе не используются.
 
-| Машина | Адрес | Что на ней | Каталог |
-| --- | --- | --- | --- |
-| эта машина | 94.130.65.206 | **продукт `cord.online`** (с 06.12.2026): ядро, база, шлюз, службы, служба аналитики, медиаузел `main`; режим `strict` (`cord.online`, `rtc-de.cord.online`, `turn-de.cord.online`); пульт `admin.cord.online`, мониторинг | `/opt/ModernStreamingSystem` |
-| msk | 157.22.241.114 | медиаузел `msk` (`msk.cord.online`, `rtc-msk`, `turn-msk`), российский вход, выход кинозала к ivi | `/opt/cord/node` |
-| s1 (meet) | 108.165.32.23 | прежний продукт; Cord снят 07.12.2026, на машине чужие проекты — не трогать | — |
-| s2 (A) | 108.165.32.75 | только выход к YouTube (`infra/youtube-proxy/`, решение владельца 07.12.2026); прежний стенд остановлен и выведен | — |
+| Машина | Что на ней | Каталог |
+| --- | --- | --- |
+| `cord-ru` (Москва) | **продукт `cord.online`** (с 20.12.2026): ядро, база, шлюз, службы, аналитика, бот, медиаузел `main`; режим `strict` (`cord.online`, `rtc-msk.cord.online`, `turn-msk.cord.online`); экспортёры | `/opt/ModernStreamingSystem` |
+| Hetzner (Германия) | пульт `admin.cord.online`, мониторинг, выход к Telegram и SoundCloud (`/opt/cord/exit-proxy`), холодный резерв (`/opt/cord-standby/ru`), сборка образов; установка `de.cord.online` с остановленными ядром, базой и SFU — `docker compose up -d` только со списком служб | `/opt/ModernStreamingSystem` |
+| s1 (meet) | выход к YouTube (`infra/youtube-proxy/`) с 20.12.2026; Cord снят 07.12.2026, на машине чужие проекты — не трогать | `/opt/cord/youtube-proxy` |
 
-Узел `hel` (152.234.227.199) недоступен с 07.12.2026 и убран из реестра и DNS.
+s2 (A) недоступна с 15.12.2026, прежний `msk` — с 14.12.2026 (выведен, его имена отданы `cord-ru`), узел `hel` — с
+07.12.2026 (убран из реестра и DNS).
 
 Что выкачено, видно снаружи с любой машины:
 
@@ -360,8 +382,8 @@ curl -s https://cord.online/ | grep -o 'cord-build" content="[^"]*'
 curl -s https://cord.online/downloads/windows/download.json | head -c 120; echo
 ```
 
-Продукт выкатывается здесь же — §5; медиаузлы — `backlog/bin/node.sh <узел> deploy`. Порядок ниже — для прочих
-установок, которые обновляются `update.sh`.
+Продукт выкатывается по §5; медиаузлов, кроме `main` на самом `cord-ru`, сейчас нет (`backlog/bin/node.sh <узел>
+deploy` — для будущих). Порядок ниже — для прочих установок, которые обновляются `update.sh`.
 
 Первое обновление сервера на `main` с Р-52 (`7dfae28`, TURN/TLS только в `strict`) перевыпускает конфигурацию
 SFU и пересоздаёт `edge` и `livekit` — звонки оборвутся. Строку cron `turn-cert.sh` прежних установок можно
@@ -420,13 +442,13 @@ curl -s https://<домен>/ | grep -o 'name="cord-build" content="[^"]*"'
 curl -fsS https://<домен>/api/v1/ping && curl -fsS https://<домен>/api/v1/load
 node scripts/smoke.mjs                          # нужен Node 20+ на хосте
 node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 \
-  --turn="$(sed -n 's/^TURN_HOST=//p' .env):443" --transport=tls   # strict; у продукта это turn-de.cord.online
+  --turn="$(sed -n 's/^TURN_HOST=//p' .env):443" --transport=tls   # strict; у продукта это turn-msk.cord.online
 python3 scripts/cohost-cutover.py               # только meet: проверка совместного 443 с соседним проектом, без --apply ничего не меняет
 ```
 
 С этой машины — e2e (`PLAYWRIGHT_BASE_URL=https://<домен>`, тот же предел 10 встреч в час) и внешняя проверка
 DNS и TLS трёх имён (имена — `APP_HOST`, `RTC_HOST`, `TURN_HOST` сервера; у продукта — `cord.online`,
-`rtc-de.cord.online`, `turn-de.cord.online`):
+`rtc-msk.cord.online`, `turn-msk.cord.online`):
 
 ```bash
 node scripts/network-audit.mjs --app=<домен> --rtc=rtc.<домен> --turn=turn.<домен> --ip=<IP>
@@ -579,17 +601,21 @@ gh release view desktop-vX.Y.Z -R MikkiMays/ModernStreamingSystem.Windows --json
 
 GitHub клиент не видит: и `/download`, и обновление при запуске читают только зеркало сервера
 (`/downloads/windows/download.json` и канал `/downloads/windows/desktop/`). Клиент основной сборки обновляется с
-`CORD_DEFAULT_SERVER` — с 1.4.0 это продукт `cord.online`; выпуск кладётся **на продукт** (эта машина с 06.12.2026)
+`CORD_DEFAULT_SERVER` — с 1.4.0 это продукт `cord.online`; выпуск кладётся **на продукт** (`cord-ru` с 20.12.2026)
 — для всех клиентов. Клиенты 1.3.1 и старше смотрели на
 прежние имена, которых больше нет (владелец, 12.11.2026: «оставляй только cord.online»), — их переустанавливают
 установщиком с `https://cord.online/download`. Пока выпуск не выложен, его не видит никто.
 
 ```bash
-cd /opt/ModernStreamingSystem
+cd /opt/ModernStreamingSystem                                          # на Hetzner: там gh и ключи
 backlog/bin/publish-windows.sh --desktop X.Y.Z
+rsync -a --delete .local/windows-releases/ cord-ru:/opt/ModernStreamingSystem/.local/windows-releases/
 curl -s https://cord.online/downloads/windows/download.json            # "version": "X.Y.Z", "path": "desktop/"
 curl -s https://cord.online/downloads/windows/desktop/latest.yml | head -3
 ```
+
+`publish-windows.sh` выкладывает в `.local/windows-releases` Hetzner; людям зеркало отдаёт шлюз `cord-ru`, поэтому
+без `rsync` новую версию не видит никто (пакет Б добавит его в сам скрипт).
 
 Скрипт берёт релиз через `gh`, а `scripts/publish-windows-release.py --desktop` сверяет размеры и дайджесты с
 GitHub, версию и имя в `latest.yml`, вид подписи; отказывается понижать версию и брать черновик или
@@ -653,9 +679,12 @@ gh run download <id> -R MikkiMays/ModernStreamingSystem -n cord-android-debug -D
 ## 10. Ловушки
 
 - **Не тот каталог.** Всё, что зовёт `docker compose` (`deploy.sh`, тесты служб через compose), в worktree падает — там нет `.env`; а в каталоге установки `docker compose build` из
-  ветки подменил бы образ, которым живёт продукт. Выкатка — только из `/opt/ModernStreamingSystem` и только `main`.
-- **Голый `docker compose up -d` на продукте** поднимет и профиль `monitoring` (он в `COMPOSE_PROFILES`) и
-  пересоздаст всё, у чего поменялась конфигурация. Только `deploy.sh` или `up -d --no-deps <служба>`.
+  ветки подменил бы образ, которым живёт продукт. Сборка — только из `/opt/ModernStreamingSystem` Hetzner и только
+  `main`; подъём — в `/opt/ModernStreamingSystem` на `cord-ru`.
+- **Голый `docker compose up -d` на Hetzner** поднимет второе ядро на остановленной копии базы (ядро, база и SFU
+  там — в той же установке). Только список служб пульта или `up -d --no-deps <служба>`. На `cord-ru` голый `up -d`
+  пересоздаст всё, у чего поменялась конфигурация, — тоже только `up -d --no-deps <служба>`.
+- **`deploy.sh` на `cord-ru`** соберёт образы рядом с живым SFU — не запускать; образы приходят с Hetzner (§5).
 - **LiveKit после `--refresh`** сам не перезапускается — ни `deploy.sh`, ни `up -d`; нужен
   `docker compose restart livekit`.
 - **`update.sh` встреч не проверяет** — сначала `active-meetings.sh`.
