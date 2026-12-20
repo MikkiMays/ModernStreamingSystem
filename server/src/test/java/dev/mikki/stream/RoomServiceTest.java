@@ -202,6 +202,28 @@ class RoomServiceTest {
     assertThat(rooms.read(host.roomId()).members.get(host.participantId()).cameraHold).isNull();
   }
 
+  /**
+   * {@code camera.hold} без текста — снятие пометки, а не падение (ревью волны 20.12.2026): {@code
+   * Set.of(...).contains(null)} бросает NPE, а по сокету его никто не ловит — сокет закрывался бы.
+   */
+  @Test
+  void cameraHoldWithoutTextClearsTheMarkInsteadOfFailing() {
+    var host = host();
+    var guest = guest(host);
+    connected(guest);
+    rooms.command(
+        guest.roomId(),
+        guest.credential(),
+        new Command(UUID.randomUUID(), "camera.hold", "link", null, 0));
+    var ack =
+        rooms.command(
+            guest.roomId(),
+            guest.credential(),
+            new Command(UUID.randomUUID(), "camera.hold", null, null, 0));
+    assertThat(ack.ok()).isTrue();
+    assertThat(rooms.read(guest.roomId()).members.get(guest.participantId()).cameraHold).isNull();
+  }
+
   @Test
   void olderPublishersAreDiscoveredOnceWithoutReplayingStartOnReconnect() {
     var host = host();

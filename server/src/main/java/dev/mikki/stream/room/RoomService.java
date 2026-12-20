@@ -2633,7 +2633,12 @@ public class RoomService {
             // состояние, как «звук встречи»: ни прав, ни правил. Поколение ставит ядро — пометка
             // не переживает переподключения (`Member.heldCamera`).
             case "camera.hold" -> {
-              var hold = CAMERA_HOLDS.contains(command.text()) ? command.text() : null;
+              // Без текста — снятие: `Set.of(...).contains(null)` бросает NPE, а сокет его не
+              // ловит.
+              var hold =
+                  command.text() != null && CAMERA_HOLDS.contains(command.text())
+                      ? command.text()
+                      : null;
               member.cameraHold = hold;
               member.cameraHoldGeneration = hold == null ? null : member.generation;
             }
