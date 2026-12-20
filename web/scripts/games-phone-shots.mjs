@@ -227,13 +227,26 @@ try {
   if (games.has('chess')) {
     await openGame(host, /Шахматы/);
     await phone.locator('.chess').waitFor({ timeout: 20000 });
-    await shootPhone(phone, 'chess', '.chess-board, .chess');
+    // Мерить доску, а не стол: `.chess` во всю сцену давал 0,65 там, где доски не было вовсе.
+    await shootPhone(phone, 'chess', '.chess-board-frame');
     await closeTable(host, '.chess');
   }
   if (games.has('gartic')) {
     await openGame(host, /Gartic/);
     await phone.locator('.gartic').waitFor({ timeout: 20000 });
     await shootPhone(phone, 'gartic', '.gartic');
+    // Раунд «Рисуй и угадывай»: телефон садится, хозяин начинает; слово выбирает тот, кому выпало. Мерится холст.
+    await phone.getByRole('button', { name: 'Присоединиться' }).click();
+    await host.getByRole('button', { name: 'Начать игру' }).click();
+    await phone.waitForTimeout(1500);
+    for (const page of [host, phone])
+      await page
+        .locator('.gartic-choose button')
+        .first()
+        .click({ timeout: 3000 })
+        .catch(() => {});
+    await phone.locator('.gartic-paper').waitFor({ timeout: 20000 });
+    await shootPhone(phone, 'gartic-round', '.gartic-paper');
     await closeTable(host, '.gartic');
   }
 } finally {
