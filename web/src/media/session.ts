@@ -2108,7 +2108,9 @@ export class MediaSession {
     if (remembered) delete remembered.zoom;
   }
   private cameraOptionsNow() {
-    return cameraOptions(this.cameraProfile, this.codecs.current('camera'));
+    // Короткая сторона того, что камера умеет (`getCapabilities`): подпорки — от неё, если она меньше уровня (L6).
+    const { width, height } = this.cameraCaptureNow().resolution;
+    return cameraOptions(this.cameraProfile, this.codecs.current('camera'), Math.min(width, height));
   }
   private screenOptionsNow(profile = this.profile) {
     return screenOptions(profile, this.codecs.current('screen'));

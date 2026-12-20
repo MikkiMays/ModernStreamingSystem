@@ -401,3 +401,27 @@ describe('VP9/AV1 по rid — два слоя, не три (ревью волн
     expect(backup).toHaveLength(2);
   });
 });
+
+describe('подпорки — от короткой стороны захвата, если она меньше уровня (ревью волны 2, L6)', () => {
+  it('веб-камера 640×480 при выбранных 720p — подпорка 240 (половина кадра), а не 180 и 360 от 720', () => {
+    expect(cameraHelpers({ resolution: 720, fps: 30 }, 480)).toEqual(
+      cameraHelpers({ resolution: 480, fps: 30 }),
+    );
+    expect(
+      cameraOptions({ resolution: 720, fps: 30 }, { ...h264, simulcast: true }, 480).videoSimulcastLayers,
+    ).toEqual([{ width: 426, height: 240, encoding: { maxBitrate: 350_000, maxFramerate: 30 } }]);
+  });
+
+  it('нестандартный захват 800×600 — подпорка 300, битрейт между 270 и 360 по таблице', () => {
+    expect(cameraHelpers({ resolution: 720, fps: 30 }, 600)).toEqual([
+      { width: 533, height: 300, encoding: { maxBitrate: 533_333, maxFramerate: 30 } },
+    ]);
+  });
+
+  it('захват крупнее уровня или неизвестен — от уровня', () => {
+    expect(cameraHelpers({ resolution: 720, fps: 30 }, 1080)).toEqual(
+      cameraHelpers({ resolution: 720, fps: 30 }),
+    );
+    expect(cameraHelpers({ resolution: 720, fps: 30 }, undefined)).toHaveLength(2);
+  });
+});

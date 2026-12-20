@@ -341,12 +341,16 @@ export function cameraRateSatisfied(
  * кадра, и SFU, сравнивающий высоты, выбирает слой по её размеру. Какую форму брать, решает `codec-policy.ts`;
  * здесь — только опции LiveKit из неё.
  */
-export function cameraOptions(profile: ScreenProfile, shape: PublishShape = BASELINE): TrackPublishOptions {
+export function cameraOptions(
+  profile: ScreenProfile,
+  shape: PublishShape = BASELINE,
+  captureShort?: number,
+): TrackPublishOptions {
   return {
     // Подпорки — свои, по короткой стороне и с выбранной частотой (`cameraHelpers`): умолчания LiveKit — h180/h360
     // на 20 кадров, тот самый «360p15/20» из Р-32. Их же берёт запасной кодек (LiveKit копирует опции).
     ...(shape.simulcast
-      ? { videoSimulcastLayers: helpersFor(profile, shape) as unknown as VideoPreset[] }
+      ? { videoSimulcastLayers: helpersFor(profile, shape, captureShort) as unknown as VideoPreset[] }
       : {}),
     videoCodec: shape.codec,
     // Запасной кодек — по той же таблице: без `encoding` LiveKit взял бы свой пресет, не связанный с выбранным уровнем (R193).
@@ -377,13 +381,22 @@ export interface HelperPreset {
  * — ×0,6, как у верхнего слоя (`cameraBitrates`: 720p15 — 1,5 против 2,5). Скидки за кодек нет: копию H.264
  * LiveKit публикует с теми же подпорками, а маленький слой новым кодекам почти не дешевле.
  */
-const helperBitrates: Readonly<Record<number, number>> = {
-  180: 0.2,
-  240: 0.35,
-  270: 0.45,
-  360: 0.7,
-  540: 1.2,
-};
+const HELPER_BITRATES: readonly [number, number][] = [
+  [180, 0.2],
+  [240, 0.35],
+  [270, 0.45],
+  [360, 0.7],
+  [540, 1.2],
+  [720, 2.5],
+];
+/** Битрейт подпорки по её короткой стороне, Мбит/с на 30 кадров: точка таблицы или прямая между соседними. */
+function helperBitrate(side: number): number {
+  const upper = HELPER_BITRATES.findIndex(([at]) => at >= side);
+  if (upper <= 0) return HELPER_BITRATES[Math.max(0, upper)]?.[1] ?? HELPER_BITRATES.at(-1)![1];
+  const [low, lowRate] = HELPER_BITRATES[upper - 1]!;
+  const [high, highRate] = HELPER_BITRATES[upper]!;
+  return lowRate + ((side - low) / (high - low)) * (highRate - lowRate);
+}
 /**
  * Подпорки камеры под уровень — снизу вверх (медиа-волна 2, пересмотр Р-32).
  *
@@ -395,15 +408,22 @@ const helperBitrates: Readonly<Record<number, number>> = {
  * ЧАСТОТА — ВЫБРАННАЯ. Р-32 убрал подпорки, потому что зритель получал «640p · 15 fps» при выставленных 720p30.
  * Подпорка — меньше кадр, но не меньше кадров: слабому зрителю SFU отдаёт её вместо паузы, и движение остаётся.
  */
-export function cameraHelpers(level: Pick<ScreenProfile, 'resolution' | 'fps'>): HelperPreset[] {
+export function cameraHelpers(
+  level: Pick<ScreenProfile, 'resolution' | 'fps'>,
+  captureShort?: number,
+): HelperPreset[] {
   const share = level.fps <= 15 ? 0.6 : 1;
-  return [level.resolution / 4, level.resolution / 2]
-    .filter((side) => side >= 180 && helperBitrates[side] !== undefined)
+  // Камера отдаёт меньше выбранного (веб-камера 640×480 при 720p) — подпорки от её кадра (ревью волны 2, L6): иначе
+  // LiveKit взял бы четверть уровня, 180, вместо половины кадра.
+  const base = Math.min(level.resolution, captureShort && captureShort > 0 ? captureShort : level.resolution);
+  return [base / 4, base / 2]
+    .map((side) => Math.floor(side / 2) * 2)
+    .filter((side) => side >= 180 && side <= HELPER_BITRATES.at(-1)![0])
     .map((side) => ({
       width: Math.floor((side * 16) / 9),
       height: side,
       encoding: {
-        maxBitrate: Math.round(helperBitrates[side]! * share * 1_000_000),
+        maxBitrate: Math.round(helperBitrate(side) * share * 1_000_000),
         maxFramerate: level.fps,
       },
     }));
@@ -413,8 +433,12 @@ export function cameraHelpers(level: Pick<ScreenProfile, 'resolution' | 'fps'>):
  * своя сессия аппаратного кодировщика, и копия H.264 рядом берёт те же подпорки: два слоя вместо трёх — четыре
  * сессии вместо шести у камеры с копией.
  */
-function helpersFor(level: Pick<ScreenProfile, 'resolution' | 'fps'>, shape: PublishShape): HelperPreset[] {
-  const helpers = cameraHelpers(level);
+function helpersFor(
+  level: Pick<ScreenProfile, 'resolution' | 'fps'>,
+  shape: PublishShape,
+  captureShort?: number,
+): HelperPreset[] {
+  const helpers = cameraHelpers(level, captureShort);
   return shape.codec === 'vp9' || shape.codec === 'av1' ? helpers.slice(-1) : helpers;
 }
 /** Слой simulcast так, как он был опубликован: короткая сторона кадра, битрейт и частота. */
