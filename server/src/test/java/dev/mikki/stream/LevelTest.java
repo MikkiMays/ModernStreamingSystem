@@ -67,7 +67,7 @@ class LevelTest {
     assertThat(layers(List.of()).isCameraLayersKnown()).isTrue();
     assertThat(layers(null).isCameraLayersKnown()).isTrue();
     assertThat(
-            layers(List.of("chromium", "safari", "firefox", "mobile", "telegram"))
+            layers(List.of("chromium", "safari", "firefox", "mobile", "telegram", "windows"))
                 .isCameraLayersKnown())
         .isTrue();
     assertThat(layers(List.of("chromium", "nokia")).isCameraLayersKnown()).isFalse();

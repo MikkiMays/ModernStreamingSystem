@@ -360,11 +360,7 @@ describe('подпорки камеры по короткой стороне (Р
   it('VP9/AV1 по rid: у каждого слоя свой L1T3; запасной H.264 — те же подпорки', async () => {
     const options = cameraOptions({ resolution: 720, fps: 30 }, { ...av1, simulcast: true });
     const layers = await sdkEncodings(1280, 720, options);
-    expect(layers.map((e) => (e as { scalabilityMode?: string }).scalabilityMode)).toEqual([
-      'L1T3',
-      'L1T3',
-      'L1T3',
-    ]);
+    expect(layers.map((e) => (e as { scalabilityMode?: string }).scalabilityMode)).toEqual(['L1T3', 'L1T3']);
     const backup = await sdkEncodings(1280, 720, {
       ...options,
       videoCodec: 'h264',
@@ -372,9 +368,36 @@ describe('подпорки камеры по короткой стороне (Р
       videoEncoding: (options.backupCodec as { encoding: unknown }).encoding,
     });
     expect(backup.map((e) => [e.scaleResolutionDownBy, e.maxBitrate])).toEqual([
-      [4, 200_000],
       [2, 700_000],
       [1, 2_500_000],
     ]);
+  });
+});
+
+describe('VP9/AV1 по rid — два слоя, не три (ревью волны 2, H1)', () => {
+  it('камера VP9/AV1 слоями — одна подпорка (половина кадра): у каждого слоя по rid своя сессия кодировщика', () => {
+    expect(
+      cameraOptions({ resolution: 720, fps: 30 }, { ...av1, simulcast: true }).videoSimulcastLayers,
+    ).toEqual([{ width: 640, height: 360, encoding: { maxBitrate: 700_000, maxFramerate: 30 } }]);
+    // H.264 — как было: две подпорки.
+    expect(
+      cameraOptions({ resolution: 720, fps: 30 }, { ...h264, simulcast: true }).videoSimulcastLayers,
+    ).toHaveLength(2);
+  });
+
+  it('LiveKit публикует VP9/AV1 по rid двумя слоями: q — 360p, h — 720p; копия H.264 — тоже двумя', async () => {
+    const options = cameraOptions({ resolution: 720, fps: 30 }, { ...av1, simulcast: true });
+    const layers = await sdkEncodings(1280, 720, options);
+    expect(layers.map((e) => [e.rid, e.scaleResolutionDownBy])).toEqual([
+      ['q', 2],
+      ['h', 1],
+    ]);
+    const backup = await sdkEncodings(1280, 720, {
+      ...options,
+      videoCodec: 'h264',
+      scalabilityMode: undefined,
+      videoEncoding: (options.backupCodec as { encoding: unknown }).encoding,
+    });
+    expect(backup).toHaveLength(2);
   });
 });

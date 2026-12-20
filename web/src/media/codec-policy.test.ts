@@ -5,6 +5,7 @@ import {
   probeKey,
   probeQueries,
   rungKey,
+  layerSwitches,
   sameShape,
   svcSimulcastServer,
   type Codec,
@@ -461,5 +462,93 @@ describe('слои камеры в браузерах и на телефонах
     });
     expect(decideCodec(browser({ probe: {}, cores: 2 })).simulcast).toBe(false);
     expect(decideCodec(input({ probe: {}, cores: 8 })).simulcast).toBe(false);
+  });
+});
+
+describe('слои по флагу: клиент Windows и показ (ревью волны 2, H1)', () => {
+  it('VP9/AV1 по rid у клиента Windows — только с классом `windows` во флаге; H.264 — как было', () => {
+    const off = layerSwitches({
+      layerClass: 'windows',
+      flag: ['chromium'],
+      serverVersion: '1.13.11',
+      legacySvc: false,
+    });
+    expect(off).toEqual({ cameraLayers: false, svcSimulcast: false });
+    const on = layerSwitches({
+      layerClass: 'windows',
+      flag: ['windows'],
+      serverVersion: '1.13.11',
+      legacySvc: false,
+    });
+    expect(on).toEqual({ cameraLayers: false, svcSimulcast: true });
+    // Без класса `windows` камера AV1 клиента Windows — одним потоком L1T3, как до подъёма SFU.
+    expect(decideCodec(input({ probe: rtx40, gpu: gpu('nvidia'), ...off }))).toMatchObject({
+      codec: 'av1',
+      scalabilityMode: 'L1T3',
+      simulcast: false,
+    });
+    expect(decideCodec(input({ probe: rtx40, gpu: gpu('nvidia'), ...on })).simulcast).toBe(true);
+    // H.264 в железе у клиента Windows — слоями всегда (Р-36), флаг не нужен.
+    expect(
+      decideCodec(
+        input({
+          probe: { ...software, ...probe(['h264', 'L1T1', 'hw']) },
+          gpu: gpu('intel'),
+          ...off,
+          cores: 4,
+        }),
+      ),
+    ).toMatchObject({ codec: 'h264', hw: true, simulcast: true });
+  });
+
+  it('браузер: слои камеры — по своему классу, VP9/AV1 по rid — ещё и SFU новее 1.13.6 и не WebKit', () => {
+    expect(
+      layerSwitches({
+        layerClass: 'chromium',
+        flag: ['chromium'],
+        serverVersion: '1.13.11',
+        legacySvc: false,
+      }),
+    ).toEqual({
+      cameraLayers: true,
+      svcSimulcast: true,
+    });
+    expect(
+      layerSwitches({
+        layerClass: 'chromium',
+        flag: ['chromium'],
+        serverVersion: '1.13.6',
+        legacySvc: false,
+      }),
+    ).toEqual({
+      cameraLayers: true,
+      svcSimulcast: false,
+    });
+    expect(
+      layerSwitches({ layerClass: 'safari', flag: ['safari'], serverVersion: '1.13.11', legacySvc: true }),
+    ).toEqual({
+      cameraLayers: true,
+      svcSimulcast: false,
+    });
+    expect(
+      layerSwitches({
+        layerClass: 'firefox',
+        flag: ['chromium'],
+        serverVersion: '1.13.11',
+        legacySvc: false,
+      }),
+    ).toEqual({
+      cameraLayers: false,
+      svcSimulcast: false,
+    });
+  });
+
+  it('показ VP9/AV1 по rid не раскладывается никогда — одним слоем L1T3, и у клиента Windows', () => {
+    for (const source of ['screen-sharp', 'screen-smooth'] as const)
+      expect(
+        decideCodec(
+          input({ source, level: level1080x30, probe: rtx40, gpu: gpu('nvidia'), svcSimulcast: true }),
+        ),
+      ).toMatchObject({ codec: 'av1', scalabilityMode: 'L1T3', simulcast: false });
   });
 });

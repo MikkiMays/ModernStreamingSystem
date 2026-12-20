@@ -63,7 +63,7 @@ describe('слои камеры по флагу сервера (медиа-во�
       'chromium',
       'mobile',
     ]);
-    expect(LAYER_CLASSES).toEqual(['chromium', 'safari', 'firefox', 'mobile', 'telegram']);
+    expect(LAYER_CLASSES).toEqual(['chromium', 'safari', 'firefox', 'mobile', 'telegram', 'windows']);
   });
 
   it('ядро без флага (старее волны) — слоёв в браузерах нет, как до волны', () => {

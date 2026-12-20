@@ -22,12 +22,19 @@ export interface Level {
 }
 /**
  * Классы клиентов для флага слоёв камеры (медиа-волна 2): браузер на Chromium (Chrome, Edge, Opera, Яндекс) и
- * Safari на ПК, Firefox, телефон или планшет (и приложение для Android), Mini App Telegram. Клиент Windows
- * публикует камеру слоями всегда (Р-36) — его во флаге нет. Тот же список — в ядре
- * (`StreamProperties.Media.Quality.CAMERA_LAYER_CLASSES`).
+ * Safari на ПК, Firefox, телефон или планшет (и приложение для Android), Mini App Telegram — их камера идёт слоями.
+ * `windows` — клиент Windows: его H.264 слоями всегда (Р-36), а класс включает ему VP9/AV1 по rid (ревью волны 2,
+ * H1). Тот же список — в ядре (`StreamProperties.Media.Quality.CAMERA_LAYER_CLASSES`).
  */
-export type LayerClass = 'chromium' | 'safari' | 'firefox' | 'mobile' | 'telegram';
-export const LAYER_CLASSES: readonly LayerClass[] = ['chromium', 'safari', 'firefox', 'mobile', 'telegram'];
+export type LayerClass = 'chromium' | 'safari' | 'firefox' | 'mobile' | 'telegram' | 'windows';
+export const LAYER_CLASSES: readonly LayerClass[] = [
+  'chromium',
+  'safari',
+  'firefox',
+  'mobile',
+  'telegram',
+  'windows',
+];
 
 export interface QualityRules {
   /** С чего начинает каждый, пока не выбрал иначе. */

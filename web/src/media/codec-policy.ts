@@ -226,14 +226,17 @@ const softwareLayers = (input: Pick<PolicyInput, 'cores' | 'health'>) =>
   !input.health?.cpuTight && (input.cores ?? 0) >= SOFTWARE_LAYER_CORES;
 
 /**
- * Идёт ли ступень слоями. H.265 — никогда (у Chromium нет ни временных слоёв, ни simulcast). VP9/AV1 — только в
- * железе и только по rid из `L1T3`/`L1T1`, когда раскладывают SFU и браузер; K-SVC `L3T3_KEY` — уже слои, одним
- * потоком. H.264 и VP8: в железе — да (каждый слой — своя сессия кодировщика); программно — только у браузера и
+ * Идёт ли ступень слоями. H.265 — никогда (у Chromium нет ни временных слоёв, ни simulcast). VP9/AV1 — только камера,
+ * только в железе и только по rid из `L1T3`/`L1T1`, когда раскладывают SFU и браузер (у клиента Windows — ещё и класс
+ * `windows` во флаге, `layerSwitches`); K-SVC `L3T3_KEY` — уже слои, одним потоком. H.264 и VP8: в железе — да (каждый слой — своя сессия кодировщика); программно — только у браузера и
  * телефона (клиент Windows — как был, Р-47) и только когда процессору есть чем.
  */
 function simulcastOf(rung: Rung, mode: Scalability | undefined, input: PolicyInput): boolean {
   if (!layered(input) || rung.codec === 'h265') return false;
-  if (svc(rung.codec)) return rung.hw && !!input.svcSimulcast && mode !== 'L3T3_KEY';
+  // Показ VP9/AV1 по rid — никогда (ревью волны 2): каждый слой — своя сессия кодировщика, а показу хватает временных
+  // слоёв `L1T3` одного потока.
+  if (svc(rung.codec))
+    return input.source === 'camera' && rung.hw && !!input.svcSimulcast && mode !== 'L3T3_KEY';
   if (rung.hw) return true;
   return input.platform !== 'electron' && softwareLayers(input);
 }
@@ -445,6 +448,29 @@ export function svcSimulcastServer(version: string | undefined): boolean {
   const parts = version.split('.').map((part) => Number.parseInt(part, 10) || 0);
   const [major = 0, minor = 0, patch = 0] = parts;
   return major > 1 || (major === 1 && (minor > 13 || (minor === 13 && patch > 6)));
+}
+
+/**
+ * Переключатели слоёв для политики (медиа-волна 2) — из класса клиента, флага сервера, версии SFU и браузера.
+ *
+ * `cameraLayers` — камере браузера или телефона слои разрешены флагом (`chromium`, `safari`, `firefox`, `mobile`,
+ * `telegram`). Клиенту Windows не нужен: его H.264 слоями всегда (Р-36).
+ * `svcSimulcast` — VP9/AV1 по rid: класс во флаге, SFU новее 1.13.6 и браузер не WebKit; у клиента Windows это
+ * класс `windows` (ревью волны 2, H1): иначе подъём SFU сам переводил бы его камеру AV1/VP9 в три сессии кодировщика, рядом —
+ * копию H.264 и показ, до 9 сессий NVENC при пределе 5–8, и откатить это можно было бы только откатом SFU.
+ */
+export function layerSwitches(input: {
+  layerClass: string;
+  flag: readonly string[];
+  serverVersion: string | undefined;
+  legacySvc: boolean;
+}): { cameraLayers: boolean; svcSimulcast: boolean } {
+  const flagged = input.flag.includes(input.layerClass);
+  const windows = input.layerClass === 'windows';
+  return {
+    cameraLayers: !windows && flagged,
+    svcSimulcast: svcSimulcastServer(input.serverVersion) && !input.legacySvc && flagged,
+  };
 }
 
 /** MIME кодека в статистике и в `encodingInfo`. */

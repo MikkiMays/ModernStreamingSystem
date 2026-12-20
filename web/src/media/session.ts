@@ -37,7 +37,7 @@ import {
   policySourceOf,
   type ScreenProfile,
 } from './profiles';
-import { probeQueries, sameShape, svcSimulcastServer, type CodecDecision, type Codec } from './codec-policy';
+import { layerSwitches, probeQueries, sameShape, type CodecDecision, type Codec } from './codec-policy';
 import {
   CodecPlanner,
   type CodecInfo,
@@ -761,7 +761,7 @@ export class MediaSession {
   /** Что о машине нужно политике (платформа, видеокарта, ядра, класс для флага слоёв) — спрашивается один раз. */
   private codecEnv?: Promise<
     Omit<PlanInput, 'source' | 'level' | 'probe' | 'svcSimulcast' | 'cameraLayers'> & {
-      layerClass: LayerClass | 'electron';
+      layerClass: LayerClass;
       legacySvc: boolean;
     }
   >;
@@ -1993,7 +1993,12 @@ export class MediaSession {
     const source = policySourceOf(kind, profile);
     const level = policyLevel(kind, profile);
     // Флаг сервера — при каждом решении: правила запоминаются с ответа `capabilities` и могут прийти позже входа.
-    const cameraLayers = layerClass !== 'electron' && qualityRules().cameraLayers.includes(layerClass);
+    const { cameraLayers, svcSimulcast } = layerSwitches({
+      layerClass,
+      flag: qualityRules().cameraLayers,
+      serverVersion: this.room.serverInfo?.version,
+      legacySvc,
+    });
     const probe = await probeEncoders(
       probeQueries({ source, platform: env.platform, cameraLayers }),
       level,
@@ -2007,7 +2012,7 @@ export class MediaSession {
         level,
         probe,
         cameraLayers,
-        svcSimulcast: svcSimulcastServer(this.room.serverInfo?.version) && !legacySvc,
+        svcSimulcast,
       },
       initial,
     );

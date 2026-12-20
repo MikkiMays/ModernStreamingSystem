@@ -246,15 +246,16 @@ class MaintenanceControllerTest {
   }
 
   /**
-   * Слои камеры — по флагу сервера (медиа-волна 2): по умолчанию только браузеры на Chromium ПК
-   * («сначала Chrome и Edge», шаг 2а плана переезда).
+   * Слои камеры — по флагу сервера (медиа-волна 2). По умолчанию флаг пуст (ревью волны 2): первая
+   * выкатка SFU 1.13.11 идёт без слоёв, включают их отдельным шагом — {@code
+   * CAMERA_LAYERS=chromium}.
    */
   @Test
-  void capabilitiesNameTheClientsWhoseCameraPublishesLayers() throws Exception {
+  void capabilitiesNameNoLayeredClientsByDefault() throws Exception {
     mvc.perform(get("/api/v1/capabilities"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.quality.cameraLayers.length()").value(1))
-        .andExpect(jsonPath("$.quality.cameraLayers[0]").value("chromium"));
+        .andExpect(jsonPath("$.quality.cameraLayers").isArray())
+        .andExpect(jsonPath("$.quality.cameraLayers.length()").value(0));
   }
 
   /** Окно идёт: наружу — отказ с кодом и сроком; возможности говорят о нём без пароля. */

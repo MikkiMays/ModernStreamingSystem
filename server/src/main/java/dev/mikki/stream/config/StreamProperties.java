@@ -211,12 +211,12 @@ public record StreamProperties(
          */
         boolean cameraYieldsToScreen,
         // Чья камера публикуется слоями (simulcast, у VP9/AV1 — по rid из L1T3), медиа-волна 2:
-        // классы клиентов из CAMERA_LAYER_CLASSES. Клиент Windows — слоями всегда (Р-36), его здесь
-        // нет. Пусто — слоями только он, как до волны.
+        // классы клиентов из CAMERA_LAYER_CLASSES. `windows` — клиенту Windows VP9/AV1 по rid (его
+        // H.264 слоями всегда, Р-36). Пусто — как до волны.
         List<String> cameraLayers) {
       /** Классы клиентов, которые знает веб ({@code media/capabilities.ts → LAYER_CLASSES}). */
       public static final List<String> CAMERA_LAYER_CLASSES =
-          List.of("chromium", "safari", "firefox", "mobile", "telegram");
+          List.of("chromium", "safari", "firefox", "mobile", "telegram", "windows");
 
       /** Флаг, как его отдают клиентам: без пробелов и регистра, без значения — пусто. */
       public List<String> cameraLayersOrNone() {
@@ -231,7 +231,8 @@ public record StreamProperties(
       /** Опечатка во флаге — отказ при старте, а не молча «слоёв нет» у тех, кому их включали. */
       @AssertTrue(
           message =
-              "stream.media.quality.camera-layers: only chromium, safari, firefox, mobile, telegram")
+              "stream.media.quality.camera-layers: only chromium, safari, firefox, mobile, telegram,"
+                  + " windows")
       public boolean isCameraLayersKnown() {
         return CAMERA_LAYER_CLASSES.containsAll(cameraLayersOrNone());
       }

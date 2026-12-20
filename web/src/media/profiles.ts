@@ -345,7 +345,9 @@ export function cameraOptions(profile: ScreenProfile, shape: PublishShape = BASE
   return {
     // Подпорки — свои, по короткой стороне и с выбранной частотой (`cameraHelpers`): умолчания LiveKit — h180/h360
     // на 20 кадров, тот самый «360p15/20» из Р-32. Их же берёт запасной кодек (LiveKit копирует опции).
-    ...(shape.simulcast ? { videoSimulcastLayers: cameraHelpers(profile) as unknown as VideoPreset[] } : {}),
+    ...(shape.simulcast
+      ? { videoSimulcastLayers: helpersFor(profile, shape) as unknown as VideoPreset[] }
+      : {}),
     videoCodec: shape.codec,
     // Запасной кодек — по той же таблице: без `encoding` LiveKit взял бы свой пресет, не связанный с выбранным уровнем (R193).
     ...(shape.backup
@@ -405,6 +407,15 @@ export function cameraHelpers(level: Pick<ScreenProfile, 'resolution' | 'fps'>):
         maxFramerate: level.fps,
       },
     }));
+}
+/**
+ * Подпорки под форму публикации: у VP9/AV1 по rid — только половина кадра (ревью волны 2, H1). Каждый слой по rid —
+ * своя сессия аппаратного кодировщика, и копия H.264 рядом берёт те же подпорки: два слоя вместо трёх — четыре
+ * сессии вместо шести у камеры с копией.
+ */
+function helpersFor(level: Pick<ScreenProfile, 'resolution' | 'fps'>, shape: PublishShape): HelperPreset[] {
+  const helpers = cameraHelpers(level);
+  return shape.codec === 'vp9' || shape.codec === 'av1' ? helpers.slice(-1) : helpers;
 }
 /** Слой simulcast так, как он был опубликован: короткая сторона кадра, битрейт и частота. */
 export interface LayerShape {

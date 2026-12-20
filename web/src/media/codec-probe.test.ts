@@ -178,13 +178,13 @@ describe('класс клиента для флага слоёв камеры (�
     expect(layerClassOf(platformOf(ua.firefox), ua.firefox, null)).toBe('firefox');
   });
 
-  it('телефон — mobile, Mini App — telegram, клиент Windows — electron', () => {
+  it('телефон — mobile, Mini App — telegram, клиент Windows — windows', () => {
     expect(layerClassOf(platformOf(ua.iphone), ua.iphone, null)).toBe('mobile');
     expect(layerClassOf(platformOf(ua.android), ua.android, null)).toBe('mobile');
     expect(layerClassOf(platformOf(ua.iphone, { telegram: true }), ua.iphone, null)).toBe('telegram');
     // iPad, назвавшийся Mac, — телефон по касанию, а не настольный Safari.
     expect(layerClassOf(platformOf(ua.safari, { maxTouchPoints: 5 }), ua.safari, null)).toBe('mobile');
-    expect(layerClassOf(platformOf(ua.chrome), ua.chrome, 'electron')).toBe('electron');
+    expect(layerClassOf(platformOf(ua.chrome), ua.chrome, 'electron')).toBe('windows');
   });
 
   it('VP9/AV1 по rid не раскладывает WebKit: Safari macOS и любой браузер iOS (`usesLegacySVCEncodings`)', () => {

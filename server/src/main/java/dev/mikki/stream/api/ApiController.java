@@ -81,7 +81,8 @@ public class ApiController {
       boolean cameraYieldsToScreen,
       /**
        * Чья камера публикуется слоями (медиа-волна 2): {@code chromium}, {@code safari}, {@code
-       * firefox}, {@code mobile}, {@code telegram}. Клиент Windows — всегда (Р-36).
+       * firefox}, {@code mobile}, {@code telegram}; {@code windows} — VP9/AV1 по rid клиенту
+       * Windows (его H.264 слоями всегда, Р-36).
        */
       List<String> cameraLayers) {}
 
