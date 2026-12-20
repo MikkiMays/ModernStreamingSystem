@@ -31,6 +31,9 @@ const (
 	// BindCode — HMAC кода привязки в учёте кодов (`store.IssueCode`, шаг 4б): в базе — только хэши короткого и
 	// длинного кода, и база в чужих руках не даёт привязать чужую встречу. Ключ только этой службы.
 	BindCode = "telegram-bind-code"
+	// DeviceCode — HMAC кодов входа устройств (`store.StartDeviceLogin`, шаг 6.1): в базе — только хэши короткого и
+	// ссылочного кода, и база в чужих руках не даёт подтвердить чужой вход. Ключ только этой службы.
+	DeviceCode = "telegram-device-code"
 )
 
 const salt = "cord-internal-secret"
