@@ -61,7 +61,7 @@ export function DeviceDoor({ shell, code }: { shell: TelegramShell; code: string
       <Screen
         mark={
           <ScreenIcon>
-            <CircleAlert size={28} />
+            <CircleAlert size={24} />
           </ScreenIcon>
         }
         title={refused}

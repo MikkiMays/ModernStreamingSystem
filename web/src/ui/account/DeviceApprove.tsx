@@ -104,7 +104,7 @@ export function DeviceApprove({
     return (
       <div className="device-approve device-approve--done" data-approved={state.approved || undefined}>
         <span className="device-approve__result" aria-hidden="true">
-          {state.approved ? <CircleCheck size={28} /> : <CircleX size={28} />}
+          {state.approved ? <CircleCheck size={32} /> : <CircleX size={32} />}
         </span>
         <h1 className="device-approve__title">
           {state.approved
@@ -129,7 +129,7 @@ export function DeviceApprove({
     <div className="device-approve">
       <div className="device-approve__pair" aria-hidden="true">
         <span className="device-approve__device">
-          {info.client === 'android' ? <Smartphone size={28} /> : <Monitor size={28} />}
+          {info.client === 'android' ? <Smartphone size={32} /> : <Monitor size={32} />}
         </span>
         <span className="device-approve__link" />
         <span className="device-approve__face">
@@ -143,7 +143,7 @@ export function DeviceApprove({
       </p>
       {who && <p className="device-approve__who">{t(($) => $.account.approve.as, { name: who.name })}</p>}
       <p className="device-approve__warning">
-        <ShieldAlert size={18} aria-hidden="true" />
+        <ShieldAlert size={16} aria-hidden="true" />
         <span>{t(($) => $.account.approve.warning)}</span>
       </p>
       <div className="device-approve__actions">

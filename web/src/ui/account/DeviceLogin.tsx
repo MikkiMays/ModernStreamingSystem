@@ -237,7 +237,7 @@ export function DeviceLogin({ onSignedIn }: { onSignedIn: () => void }) {
                 rel="noopener noreferrer"
               >
                 {t(($) => $.account.device.openBrowser)}
-                <ExternalLink size={14} aria-hidden="true" />
+                <ExternalLink size={16} aria-hidden="true" />
               </a>
             )}
           </div>

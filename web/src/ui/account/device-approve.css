@@ -117,7 +117,7 @@
 .device-approve__link {
   width: var(--space-8);
   height: 0;
-  border-top: 2px dashed var(--line-strong);
+  border-top: var(--hairline) dashed var(--line-strong);
 }
 
 .device-approve__meta {
