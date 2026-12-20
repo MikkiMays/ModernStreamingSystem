@@ -5481,9 +5481,9 @@ describe('упорядоченный путь, которому плохо: по
       expect(restart).toHaveBeenCalledTimes(1);
       await polls(16, { rtp: 1_000 });
       const nets = sent.mock.calls.map(([summary]) => (summary as RxSummary).net);
-      expect(nets.filter((net) => net?.retriesUnchanged === 1)).toHaveLength(1);
-      expect(nets.some((net) => net?.retriesRecovered || net?.retriesSkipped)).toBe(false);
-      expect(media.callReport()).toMatchObject({ retriesUnchanged: 1 });
+      expect(nets.filter((net) => net?.detail?.retriesUnchanged === 1)).toHaveLength(1);
+      expect(nets.some((net) => net?.detail?.retriesRecovered || net?.detail?.retriesSkipped)).toBe(false);
+      expect(media.callReport()?.detail).toEqual({ retriesUnchanged: 1 });
     } finally {
       media.dispose();
     }

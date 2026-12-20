@@ -117,15 +117,13 @@ describe('разрезы итога звонка (М1)', () => {
     // Дорожку переподписали: счётчики пошли заново — прежнее не теряется и не вычитается.
     quality.observeVideo([video('TR_cam2', 'camera', 0, 0)]);
     quality.observeVideo([video('TR_cam2', 'camera', 1, 0.1)]);
-    expect(quality.summary()).toMatchObject({
+    expect(quality.summary()?.detail).toEqual({
       freezesCamera: 3,
       freezesScreen: 1,
       freezeLe300: 1,
       freezeLe1s: 2,
       freezeGt3s: 1,
     });
-    expect(quality.summary()).not.toHaveProperty('freezesCinema');
-    expect(quality.summary()).not.toHaveProperty('freezeLe3s');
   });
 
   it('паузы SFU и исходы сторожа пути суммируются; секунды пауз — не дольше звонка', () => {
@@ -134,13 +132,12 @@ describe('разрезы итога звонка (М1)', () => {
     quality.notePauses({ count: 1, seconds: 500 });
     quality.noteRetries(['unchanged', 'skipped']);
     quality.noteRetries(['unchanged']);
-    expect(quality.summary()).toMatchObject({
+    expect(quality.summary()?.detail).toEqual({
       pauses: 3,
       pauseSeconds: 20,
       retriesUnchanged: 2,
       retriesSkipped: 1,
     });
-    expect(quality.summary()).not.toHaveProperty('retriesRecovered');
   });
 
   it('без событий новых полей в итоге нет: прежнее ядро и прежние отчёты видят то же, что раньше', () => {

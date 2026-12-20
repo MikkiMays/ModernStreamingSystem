@@ -225,10 +225,10 @@ describe('сводка приёма раз в 10 с (rooms/{id}/quality)', () =>
       rttMs: 100,
       relay: true,
       freezes: 2,
-      // Замер видео без названного источника — камера (М2).
-      freezesCamera: 2,
       reconnects: 1,
       micSeconds: 2,
+      // Замер видео без названного источника — камера (М2).
+      detail: { freezesCamera: 2 },
     });
     // Новое окно без замеров пути: поля нет вовсе, а не нули.
     rx.observe([video(2_980, 30, 3)], INTERVAL_MS + 2_000);
@@ -352,13 +352,15 @@ describe('разрезы замираний, паузы SFU и сторож пу
     );
     expect(rx.flush(INTERVAL_MS)?.net).toEqual({
       freezes: 5,
-      freezesCamera: 3,
-      freezesScreen: 1,
-      freezesCinema: 1,
-      freezeLe300: 2,
-      freezeLe1s: 1,
-      freezeLe3s: 1,
-      freezeGt3s: 1,
+      detail: {
+        freezesCamera: 3,
+        freezesScreen: 1,
+        freezesCinema: 1,
+        freezeLe300: 2,
+        freezeLe1s: 1,
+        freezeLe3s: 1,
+        freezeGt3s: 1,
+      },
     });
   });
 
@@ -366,7 +368,7 @@ describe('разрезы замираний, паузы SFU и сторож пу
     const rx = new RxQuality();
     rx.observe([video('TR_cam', 'camera', 0)], 0);
     rx.observe([video('TR_cam', 'camera', 4)], 2_000);
-    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ freezes: 4, freezesCamera: 4 });
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ freezes: 4, detail: { freezesCamera: 4 } });
   });
 
   it('паузы SFU и исходы сторожа пути копятся за окно и начинаются заново', () => {
@@ -376,19 +378,15 @@ describe('разрезы замираний, паузы SFU и сторож пу
     rx.notePauses({ count: 2, seconds: 1.4 });
     rx.noteRetries(['skipped', 'recovered', 'unchanged', 'unchanged']);
     expect(rx.flush(INTERVAL_MS)?.net).toEqual({
-      pauses: 3,
-      pauseSeconds: 4,
-      retriesRecovered: 1,
-      retriesUnchanged: 2,
-      retriesSkipped: 1,
+      detail: { pauses: 3, pauseSeconds: 4, retriesRecovered: 1, retriesUnchanged: 2, retriesSkipped: 1 },
     });
     expect(rx.flush(2 * INTERVAL_MS)).toBeNull();
   });
 
-  it('секунды пауз за окно не выше потолка ядра', () => {
+  it('секунды пауз за окно не больше минуты: окно — десять секунд, остальное — сбой часов', () => {
     const rx = new RxQuality();
     rx.observe([], 0);
     rx.notePauses({ count: 1, seconds: 5_000 });
-    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ pauses: 1, pauseSeconds: 600 });
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ detail: { pauses: 1, pauseSeconds: 60 } });
   });
 });

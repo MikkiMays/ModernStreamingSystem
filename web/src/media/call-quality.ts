@@ -1,7 +1,7 @@
-import { emptyTally, freezeFields, tallyFreezes, type FreezeFields, type PauseCount } from './freeze-stats';
+import { emptyTally, freezeFields, tallyFreezes, type PauseCount } from './freeze-stats';
 import type { LinkPath, LinkState } from './link-quality';
 import type { RetryOutcome } from './path-retry';
-import { pathFields, type PathFields, type RxObservation } from './rx-quality';
+import { pathFields, type QualityDetail, type RxObservation } from './rx-quality';
 
 /**
  * Итог звонка для владельца сервера (`POST /rooms/{id}/client-report`, docs/observability.md §15).
@@ -23,7 +23,7 @@ import { pathFields, type PathFields, type RxObservation } from './rx-quality';
  */
 export type VideoCodec = 'vp8' | 'vp9' | 'h264' | 'h265' | 'av1' | 'other';
 
-export interface CallReport extends FreezeFields, PathFields {
+export interface CallReport {
   seconds: number;
   rttMs: number | null;
   lossPercent: number | null;
@@ -45,6 +45,8 @@ export interface CallReport extends FreezeFields, PathFields {
    * браузер, страну и сеть (М1). Ядро её не хранит, только передаёт вместе с итогом.
    */
   sid?: string;
+  /** Разрезы за весь звонок (М1): что замирало и надолго ли, паузы SFU, исходы сторожа пути. */
+  detail?: QualityDetail;
 }
 
 /** Короче этого — не звонок, а заглянул и ушёл: итог не шлётся. */
@@ -184,6 +186,10 @@ export class CallQuality {
         (best, entry) => (!best || entry[1] > best[1] ? entry : best),
         null,
       )?.[0] ?? null;
+    const detail: QualityDetail = {
+      ...freezeFields(this.tally),
+      ...pathFields(this.pauses, this.retries, seconds),
+    };
     return {
       seconds,
       rttMs: median === null ? null : Math.min(60_000, Math.round(median)),
@@ -199,8 +205,7 @@ export class CallQuality {
       path: most(this.paths) ?? 'unknown',
       codec: most(this.codecs),
       publishCodec: most(this.sent),
-      ...freezeFields(this.tally),
-      ...pathFields(this.pauses, this.retries, seconds),
+      ...(Object.keys(detail).length ? { detail } : {}),
     };
   }
 }

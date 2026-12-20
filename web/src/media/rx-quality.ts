@@ -120,25 +120,30 @@ function musicOf(report: MusicReport | null): RxMusic | null {
  * Путь до медиаузла за окно — для факта `quality` аналитики (`contracts/insight.md` §2): в разделе «Качество»
  * из этого складываются потери, оборот, доля звонков через TURN, замирания и переподключения по узлам.
  */
-export interface RxNet extends FreezeFields, PathFields {
+export interface RxNet {
   /** Доля потерянных пакетов приёма, 0…1. */
   loss?: number;
   /** Средний оборот до узла, мс. */
   rttMs?: number;
   /** Звонок шёл через TURN хотя бы в одном замере окна. */
   relay?: boolean;
-  /** Замираний принятого видео — всех источников; разрезы — `freezesCamera`… и корзины длительности (М2). */
+  /** Замираний принятого видео — всех источников; разрезы — в {@link RxNet.detail}. */
   freezes?: number;
   /** Сколько раз соединение пересобиралось. */
   reconnects?: number;
   /** Секунд с включённым микрофоном. */
   micSeconds?: number;
+  /** Разрезы за окно (М2): что замирало и надолго ли, паузы SFU, исходы сторожа пути. Нечего сказать — поля нет. */
+  detail?: QualityDetail;
 }
 
 /**
- * Паузы видео от SFU и исходы сторожа пути (М2) — полями сводки приёма и итога звонка; имена общие с ядром и
- * службой аналитики. Поля нет — не было.
+ * Разрезы качества (М2) — одним объектом и в сводке приёма раз в 10 с, и в итоге звонка (`ClientQuality.Detail`
+ * у ядра): замирания по источнику и длительности, паузы SFU, исходы сторожа пути. Прежнее ядро объект пропускает.
  */
+export type QualityDetail = FreezeFields & PathFields;
+
+/** Паузы видео от SFU и исходы сторожа пути (М2). Поля нет — не было. */
 export interface PathFields {
   /** Сколько раз SFU ставил чужое видео на паузу (`TrackStreamStateChanged`) и сколько секунд не слал. */
   pauses?: number;
@@ -149,8 +154,8 @@ export interface PathFields {
   retriesSkipped?: number;
 }
 
-/** Пределы ядра (`RxQuality.Net`): секунды пауз за окно и исходы сторожа. */
-export const MAX_PAUSE_SECONDS = 600;
+/** Пределы ядра (`ClientQuality.Detail`): секунды пауз (сутки — потолок итога звонка) и исходы сторожа. */
+export const MAX_PAUSE_SECONDS = 86_400;
 export const MAX_RETRIES = 1_000;
 
 /** Что известно о пути и микрофоне в момент опроса. */
@@ -418,6 +423,11 @@ export class RxQuality {
   private takeNet(): RxNet | null {
     const packets = this.packetsLost + this.packetsReceived;
     const frozen = this.freezes.camera + this.freezes.screen + this.freezes.cinema;
+    // Окно — десять секунд: пауз в нём не бывает дольше минуты и при пропущенных опросах.
+    const detail: QualityDetail = {
+      ...freezeFields(this.freezes),
+      ...pathFields(this.pauses, this.retries, 60),
+    };
     const net: RxNet = {
       ...(packets > 0 ? { loss: Math.round((this.packetsLost / packets) * 10_000) / 10_000 } : {}),
       ...(this.rtts.length
@@ -425,10 +435,9 @@ export class RxQuality {
         : {}),
       ...(this.relay !== null ? { relay: this.relay } : {}),
       ...(frozen > 0 ? { freezes: Math.min(MAX_FREEZES, Math.round(frozen)) } : {}),
-      ...freezeFields(this.freezes),
       ...(this.reconnects > 0 ? { reconnects: Math.min(1_000, this.reconnects) } : {}),
       ...(this.micSeconds > 0 ? { micSeconds: Math.round(Math.min(60, this.micSeconds) * 10) / 10 } : {}),
-      ...pathFields(this.pauses, this.retries),
+      ...(Object.keys(detail).length ? { detail } : {}),
     };
     this.packetsLost = this.packetsReceived = this.reconnects = this.micSeconds = 0;
     this.freezes = emptyTally();

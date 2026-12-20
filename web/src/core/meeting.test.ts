@@ -260,7 +260,7 @@ it('итог звонка несёт сессию аналитики, если �
     'cord:insight:session:v1',
     JSON.stringify({ id: sid, since: Date.now(), seen: Date.now() }),
   );
-  callReport.value = { seconds: 600, rttMs: 40, path: 'direct-tcp', freezesCamera: 3 };
+  callReport.value = { seconds: 600, rttMs: 40, path: 'direct-tcp', detail: { freezesCamera: 3 } };
   meeting.dispose();
   const [, init] = fetchMock.mock.calls.find(([url]) =>
     String(url).endsWith('/rooms/room/client-report'),
@@ -269,7 +269,7 @@ it('итог звонка несёт сессию аналитики, если �
     seconds: 600,
     rttMs: 40,
     path: 'direct-tcp',
-    freezesCamera: 3,
+    detail: { freezesCamera: 3 },
     sid,
   });
   sessionStorage.removeItem('cord:insight:session:v1');
