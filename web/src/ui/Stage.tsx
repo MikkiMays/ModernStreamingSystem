@@ -414,10 +414,11 @@ export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: 
       связи, а сторож зависаний не трогает дорожку на паузе.
     */
     const recovering = person.status === 'RECOVERING';
-    // Издатель сам сказал, почему его камера стоит (К4), — это главнее того, что видит зритель.
-    const held = camera && !recovering && !mine ? heldCause(person.cameraHold) : undefined;
-    const pause: StillCause | undefined =
-      held ?? (camera && !recovering ? pausedVideo[camera.id] : undefined);
+    const seen = camera && !recovering ? pausedVideo[camera.id] : undefined;
+    // Издатель сам сказал, почему его камера стоит (К4), — это главнее догадок зрителя, но только у остановки, которую
+    // зритель видит сам: кадры к нему идут (другой слой, пометка устарела) — надписи на живой картинке не место.
+    const held = seen && !mine ? heldCause(person.cameraHold) : undefined;
+    const pause: StillCause | undefined = held ?? seen;
     return (
       <ParticipantMenu
         meeting={meeting}

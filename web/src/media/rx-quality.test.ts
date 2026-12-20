@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MusicReport } from './music-player';
 import type { PlayoutSample } from './playout';
-import { INTERVAL_MS, RxQuality, type RxObservation } from './rx-quality';
+import { INTERVAL_MS, MAX_WINDOW_PAUSE_SECONDS, RxQuality, type RxObservation } from './rx-quality';
 
 const sample = (patch: Partial<PlayoutSample>): PlayoutSample => ({ timestamp: 0, ...patch });
 
@@ -383,10 +383,19 @@ describe('разрезы замираний, паузы SFU и сторож пу
     expect(rx.flush(2 * INTERVAL_MS)).toBeNull();
   });
 
-  it('секунды пауз за окно не больше минуты: окно — десять секунд, остальное — сбой часов', () => {
+  /*
+    Секунды пауз — сумма по дорожкам: двенадцать камер на паузе всё десятисекундное окно — уже 120 с, а пропущенные
+    опросы растягивают окно. Прежний потолок в 60 с (ревью волны 20.12.2026) срезал такие окна молча; план — 600.
+  */
+  it('секунды пауз — сумма по дорожкам: окно в 10 с даёт и 120 с; потолок — 600, дальше — сбой часов', () => {
     const rx = new RxQuality();
     rx.observe([], 0);
+    rx.notePauses({ count: 12, seconds: 120 });
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ detail: { pauses: 12, pauseSeconds: 120 } });
     rx.notePauses({ count: 1, seconds: 5_000 });
-    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ detail: { pauses: 1, pauseSeconds: 60 } });
+    expect(rx.flush(2 * INTERVAL_MS)?.net).toEqual({
+      detail: { pauses: 1, pauseSeconds: MAX_WINDOW_PAUSE_SECONDS },
+    });
+    expect(MAX_WINDOW_PAUSE_SECONDS).toBe(600);
   });
 });

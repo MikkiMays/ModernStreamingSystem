@@ -156,6 +156,12 @@ export interface PathFields {
 
 /** Пределы ядра (`ClientQuality.QualityDetail`): секунды пауз (сутки — потолок итога звонка) и исходы сторожа. */
 export const MAX_PAUSE_SECONDS = 86_400;
+/**
+ * Потолок секунд пауз SFU в одной сводке. Секунды — сумма по дорожкам, а не время окна: двенадцать камер на паузе
+ * всё десятисекундное окно — уже 120 с, пропущенные опросы растягивают окно ещё. 600 — шестьдесят дорожек на паузе
+ * всё окно; больше — сбой часов, а не паузы.
+ */
+export const MAX_WINDOW_PAUSE_SECONDS = 600;
 export const MAX_RETRIES = 1_000;
 
 /** Что известно о пути и микрофоне в момент опроса. */
@@ -423,10 +429,9 @@ export class RxQuality {
   private takeNet(): RxNet | null {
     const packets = this.packetsLost + this.packetsReceived;
     const frozen = this.freezes.camera + this.freezes.screen + this.freezes.cinema;
-    // Окно — десять секунд: пауз в нём не бывает дольше минуты и при пропущенных опросах.
     const detail: QualityDetail = {
       ...freezeFields(this.freezes),
-      ...pathFields(this.pauses, this.retries, 60),
+      ...pathFields(this.pauses, this.retries, MAX_WINDOW_PAUSE_SECONDS),
     };
     const net: RxNet = {
       ...(packets > 0 ? { loss: Math.round((this.packetsLost / packets) * 10_000) / 10_000 } : {}),
