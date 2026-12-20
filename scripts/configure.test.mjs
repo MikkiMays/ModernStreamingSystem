@@ -49,6 +49,9 @@ test('configuration keeps media internal, shares external 443, and cannot overwr
     assert.equal(permits(sfu.turn, '192.0.2.1'), true);
     for (const peer of ['8.8.8.8', '192.0.2.2', '127.0.0.1', '10.0.0.1', '169.254.169.254', '100.64.0.1'])
       assert.equal(permits(sfu.turn, peer), false, peer);
+    // Квота relay с LiveKit 1.14 — на человека через перезаходы, а не на сессию: 24 — около трёх сессий
+    // (выделения оборванной живут до 10 минут). 12 оставляли третий вход за 10 минут без TURN.
+    assert.equal(sfu.turn.per_user_relay_allocation_limit, 24);
     assert.deepEqual(edge.apps.layer4.servers.main.listen, [':443']);
     assert.equal(edge.apps.layer4.servers.main.routes[1].handle[1].proxy_protocol, 'v2');
     assert.match(env, /SESSION_SECRET=[a-f0-9]{64}/);

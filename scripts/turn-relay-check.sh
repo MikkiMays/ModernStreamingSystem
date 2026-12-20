@@ -5,7 +5,8 @@
 # TEST-NET-3), поднимает одноразовый LiveKit того же образа, что в compose, в своей изолированной сети
 # Docker (`--internal`: наружу из неё не выйти) и гоняет `scripts/turn-relay-check.mjs`:
 #   1) с порождёнными правилами — relay только к SFU, всё остальное отклонено;
-#   2) те же настройки без `deny_peer_cidrs` — relay в интернет открыт: проверка умеет видеть дыру.
+#   2) те же настройки без `deny_peer_cidrs` — relay в интернет открыт: проверка умеет видеть дыру;
+#   3) квота relay на человека (`per_user_relay_allocation_limit`) держится через перезаходы и не меньше трёх сессий.
 #
 #   bash scripts/turn-relay-check.sh
 #
@@ -82,3 +83,8 @@ echo "== порождённая конфигурация (configure.mjs)"
 run closed
 echo "== та же без deny_peer_cidrs — проверка обязана увидеть открытый relay"
 run open --expect-open
+# Квота relay на человека — та, что в порождённой конфигурации; с LiveKit 1.14 она общая на перезаходы (#5335).
+limit="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).turn.per_user_relay_allocation_limit)' \
+  "$work/livekit-closed.json")"
+echo "== квота TURN: $limit relay на человека через три входа"
+run closed --quota="$limit"

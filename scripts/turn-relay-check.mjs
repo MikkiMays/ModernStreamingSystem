@@ -232,9 +232,8 @@ export function turnCredentials(buffer, depth = 0) {
   return null;
 }
 
-async function credentials(signal, key, secret) {
-  const room = `turn-check-${randomBytes(4).toString('hex')}`;
-  const url = `${signal}/rtc?access_token=${token(key, secret, room, 'turn-check')}&auto_subscribe=0&sdk=js&protocol=15`;
+async function credentials(signal, key, secret, room = `turn-check-${randomBytes(4).toString('hex')}`, identity = 'turn-check') {
+  const url = `${signal}/rtc?access_token=${token(key, secret, room, identity)}&auto_subscribe=0&sdk=js&protocol=15`;
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
@@ -269,6 +268,76 @@ export const FORBIDDEN = [
   ['100.64.0.1', 'CGNAT', false],
 ];
 
+/**
+ * Квота relay на человека (`--quota=N`, LiveKit 1.14, #5335). С 1.14 `turn.per_user_relay_allocation_limit` считается
+ * по ключу API + комнате + identity, а не по SID: перезаход её не обнуляет, а выделения оборванной сессии живут до
+ * истечения (до 10 минут). Браузер с двумя PC, двумя адресами TURN и двумя сетями (VPN) держит 8 выделений, поэтому
+ * проверка — три входа одной identity в одну комнату (каждый — новый SID, прежний вытесняется как дубликат), в каждом
+ * N/3 выделений с новых сокетов UDP без освобождения: все N должны пройти, следующее — `486`. Выделения
+ * освобождаются в конце (`Refresh` с `LIFETIME 0`).
+ */
+async function quota({ signal, key, secret, host, port, limit, check }) {
+  const transport = [ATTR.REQUESTED_TRANSPORT, Buffer.from([17, 0, 0, 0])];
+  const room = `turn-quota-${randomBytes(4).toString('hex')}`;
+  const held = [];
+  const allocate = async (creds) => {
+    const socket = createSocket('udp4');
+    const anonymous = await exchange(socket, host, port, request(METHOD.ALLOCATE, [transport]));
+    const realm = anonymous.attributes.get(ATTR.REALM);
+    const nonce = anonymous.attributes.get(ATTR.NONCE);
+    const longTerm = createHash('md5').update(`${creds.username}:${realm}:${creds.credential}`).digest();
+    const auth = [
+      [ATTR.USERNAME, Buffer.from(creds.username)],
+      [ATTR.REALM, realm],
+      [ATTR.NONCE, nonce],
+    ];
+    const answer = await exchange(socket, host, port, request(METHOD.ALLOCATE, [transport, ...auth], longTerm));
+    held.push({ socket, auth, longTerm, live: answer.success });
+    return answer;
+  };
+  const sessions = 3;
+  let done = 0;
+  let live = 0;
+  let creds;
+  try {
+    for (let session = 0; session < sessions; session++) {
+      creds = await credentials(signal, key, secret, room, 'turn-quota');
+      const count = Math.ceil((limit - done) / (sessions - session));
+      let granted = 0;
+      let refused = null;
+      for (let i = 0; i < count; i++) {
+        const answer = await allocate(creds);
+        if (answer.success) granted++;
+        else refused ??= answer.error;
+      }
+      done += count;
+      live += granted;
+      check(
+        `вход ${session + 1} той же identity: ${granted} из ${count} relay`,
+        granted === count,
+        refused ? `отказ ${refused}, у человека живых выделений — ${live}` : '',
+      );
+    }
+    const extra = await allocate(creds);
+    check(
+      `relay ${limit + 1} на человека отклонён квотой`,
+      !extra.success && extra.error === 486,
+      extra.success ? 'выдан: квота не держится через перезаход' : `ответ ${extra.error}`,
+    );
+  } finally {
+    for (const { socket, auth, longTerm, live } of held) {
+      if (live)
+        await exchange(
+          socket,
+          host,
+          port,
+          request(METHOD.REFRESH, [[ATTR.LIFETIME, Buffer.from([0, 0, 0, 0])], ...auth], longTerm),
+        ).catch(() => {});
+      socket.close();
+    }
+  }
+}
+
 async function main() {
   const args = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--/, '').split('=')));
   const env = args.env
@@ -289,12 +358,21 @@ async function main() {
   if (args.transport && !['udp', 'tls'].includes(args.transport)) throw new Error('--transport — udp или tls');
   if (!key || !secret || !peer) throw new Error('Нужны --key, --secret и --peer (или --env=.env)');
 
-  const socket = tls ? await tlsSocket(host, Number(port), args.sni ?? host) : createSocket('udp4');
   const results = [];
   const check = (name, ok, detail) => {
     results.push(ok);
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
   };
+  if ('quota' in args) {
+    const limit = Number(args.quota);
+    if (tls || !Number.isInteger(limit) || limit < 3) throw new Error('--quota=<N ≥ 3> — только по UDP');
+    await quota({ signal, key, secret, host, port: Number(port), limit, check });
+    if (results.some((ok) => !ok)) process.exit(1);
+    console.log(`Квота TURN — ${limit} relay на человека, через перезаходы.`);
+    return;
+  }
+
+  const socket = tls ? await tlsSocket(host, Number(port), args.sni ?? host) : createSocket('udp4');
   const transport = [ATTR.REQUESTED_TRANSPORT, Buffer.from([17, 0, 0, 0])];
   try {
     const anonymous = await exchange(socket, host, Number(port), request(METHOD.ALLOCATE, [transport]));

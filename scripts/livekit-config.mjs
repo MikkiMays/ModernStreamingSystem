@@ -122,7 +122,13 @@ export function createLivekit({
       // LiveKit 1.13 объявляет `turns:<domain>:443` при любом включённом TLS — в simple/ip это был бы
       // мёртвый кандидат на HTTPS-edge (живой `join` стенда, 01.11.2026), поэтому там TLS нет вовсе.
       ...(turnTlsPort ? { tls_port: turnTlsPort, external_tls: externalTls } : {}),
-      per_user_relay_allocation_limit: 12,
+      // Квота relay на человека. С LiveKit 1.14 (#5335) её ключ — ключ API + комната + identity, а не SID: перезаход
+      // квоту не обнуляет, а выделения оборванной сессии живут до истечения (до 10 минут). Браузер с двумя PC, двумя
+      // адресами TURN и двумя сетями (VPN) держит 8 выделений; прежние 12 (умолчание 1.13) оставляли второй вход за
+      // 10 минут с половиной relay, третий — без relay вовсе (`turn-relay-check.mjs --quota`, журнал 21.12.2026).
+      // 24 — новое умолчание LiveKit, «около трёх сессий». Число разных адресов на выделение
+      // (`per_allocation_permission_limit`, 32) не задаём: relay и так ведёт только к SFU этой машины.
+      per_user_relay_allocation_limit: 24,
       // Relay — только к SFU этой машины, не в интернет (A12, `turn-guard.mjs`): иначе учётка TURN любого
       // вошедшего пересылала бы UDP куда угодно с адреса сервера. Проверка живым LiveKit —
       // `scripts/turn-relay-check.sh`.
