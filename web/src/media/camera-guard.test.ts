@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isCameraEvidence } from '../core/failure';
 import {
   BACKOFF_MS,
   CameraGuard,
@@ -376,6 +377,16 @@ describe('свидетели остановки камеры: источник �
     expect(captureState(190, 12)).toBe('flowing');
     expect(captureState(null, 190)).toBe('unknown');
     expect(captureState(190, null)).toBe('unknown');
+  });
+
+  it('любые свидетели сторожа — в том виде, что пропускает аналитика (`isCameraEvidence`)', () => {
+    for (const availableBps of [null, 0, 84_400, 2_500_000_000])
+      for (const limitation of ['none', 'cpu', 'bandwidth', 'other', 'unknown', 'странное'])
+        for (const visible of [true, false])
+          for (const capture of ['flowing', 'stopped', 'unknown'] as const)
+            expect(isCameraEvidence(cameraEvidence({ availableBps, limitation, visible, capture }))).toBe(
+              true,
+            );
   });
 
   it('подробность события — машинной строкой: полоса в кбит/с, причина, видимость, источник', () => {

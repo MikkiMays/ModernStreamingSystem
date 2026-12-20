@@ -181,6 +181,12 @@ describe('учёт', () => {
     noteFailure('camera', 'camera-stalled', 'bwe=84 lim=bandwidth vis=1 src=flowing');
     noteFailure('camera', 'camera-starved', 'Камера не отвечает');
     noteFailure('camera', 'camera-heal-failed', dom('NotReadableError'));
+    // Ревью волны (20.12.2026): подробность — только свидетели сторожа камеры, а не любая латинская строка. Текст
+    // ошибки браузера или библиотеки («Failed to fetch», адрес, имя файла) в аналитику не уходит.
+    noteFailure('board', 'SOMETHING_NEW', 'Failed to fetch');
+    noteFailure('camera', 'camera-heal-failed', 'NotReadableError: Could not start video source');
+    noteFailure('camera', 'camera-stalled', 'device camera0 lost');
+    noteFailure('camera', 'background-stalled', 'bwe=84 lim=bandwidth vis=1 src=flowing');
     await flushInsight();
     const details = sent.mock.calls
       .filter(([url]) => url === '/api/v1/t')
@@ -198,6 +204,10 @@ describe('учёт', () => {
       ['camera-stalled', 'bwe=84 lim=bandwidth vis=1 src=flowing'],
       ['camera-starved', undefined],
       ['camera-heal-failed', 'NotReadableError'],
+      ['SOMETHING_NEW', undefined],
+      ['camera-heal-failed', undefined],
+      ['camera-stalled', undefined],
+      ['background-stalled', undefined],
     ]);
     vi.unstubAllGlobals();
     resetInsightForTest();
