@@ -10,6 +10,7 @@
  *   4. CreatePermission к адресу узла (SFU) — должен пройти: учётка рабочая, медиа до SFU доходит.
  *   5. CreatePermission к публичным адресам интернета, к loopback, к частным сетям, к метаданным облака и
  *      CGNAT — каждый должен получить отказ.
+ *   С `--quota=N` вместо этого — квота relay на человека через перезаходы (LiveKit 1.14, `quota()` ниже).
  *
  * Запуск: `node scripts/turn-relay-check.mjs --signal=ws://127.0.0.1:7880 --turn=127.0.0.1:3478 \
  *   --peer=<адрес узла> --key=<LIVEKIT_API_KEY> --secret=<LIVEKIT_API_SECRET>` (ключи можно взять из
