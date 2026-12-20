@@ -844,7 +844,7 @@ export class MediaSession {
     at: number;
     /** Свидетели остановки (К4): идут ли кадры от источника и дали ли кодировщику полосу. */
     capture: CameraLook['capture'];
-    starved: boolean;
+    starved: CameraLook['starved'];
     availableBps: number | null;
     limitation: string;
   } | null = null;

@@ -343,11 +343,17 @@ describe('полоса отправителя и кадры источника (
     });
   });
 
-  it('кодировщику не дали полосы: причина названа, цель — ноль или полосы меньше самого скромного слоя', () => {
+  it('кодировщику не дали полосы: по замеру (цель — ноль, полосы меньше слоя) или только по слову браузера', () => {
     const none = { limitation: 'none', availableBps: null, targetBps: null };
-    expect(encoderStarved({ ...none, limitation: 'bandwidth' })).toBe(true);
-    expect(encoderStarved({ ...none, availableBps: STARVED_BPS - 1 })).toBe(true);
-    expect(encoderStarved({ ...none, limitation: 'unknown', targetBps: 0 })).toBe(true);
+    // Замер — сильное свидетельство: распределитель дал ноль или оценка полосы ниже самого скромного слоя.
+    expect(encoderStarved({ ...none, availableBps: STARVED_BPS - 1 })).toBe('measured');
+    expect(encoderStarved({ ...none, limitation: 'unknown', targetBps: 0 })).toBe('measured');
+    expect(encoderStarved({ ...none, limitation: 'bandwidth', availableBps: 50_000 })).toBe('measured');
+    // Одно слово браузера (`qualityLimitationReason`) — слабое: оно бывает и при полосе на полслоя.
+    expect(encoderStarved({ ...none, limitation: 'bandwidth' })).toBe('named');
+    expect(
+      encoderStarved({ ...none, limitation: 'bandwidth', availableBps: 900_000, targetBps: 400_000 }),
+    ).toBe('named');
     // Полоса есть и причина не названа (Safari) — не голод; процессор — тоже не полоса.
     expect(encoderStarved({ ...none, limitation: 'unknown', availableBps: 900_000 })).toBe(false);
     expect(

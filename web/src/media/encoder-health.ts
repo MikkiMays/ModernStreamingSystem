@@ -253,20 +253,30 @@ export function readUpstream(report: RTCStatsReport | undefined): UpstreamReadin
 export const STARVED_BPS = 100_000;
 
 /**
- * Кодировщику не дали полосы (К4, 20.12.2026): браузер сам назвал причину, распределитель дал кодировщику ноль
- * или оценка полосы ниже самого скромного слоя. На пути TCP так и бывает: очередь отправки стоит за потерянным
+ * Насколько уверенно кодировщику не дали полосы: `measured` — по замеру (распределитель дал ноль, оценка полосы ниже
+ * самого скромного слоя), `named` — только по слову браузера (`qualityLimitationReason === 'bandwidth'`), `false` —
+ * свидетельства нет.
+ */
+export type Starved = false | 'named' | 'measured';
+
+/**
+ * Кодировщику не дали полосы (К4, 20.12.2026): распределитель дал кодировщику ноль, оценка полосы ниже самого
+ * скромного слоя или браузер сам назвал причину. На пути TCP так и бывает: очередь отправки стоит за потерянным
  * сегментом, оценка проваливается, кодировщик перестаёт выдавать кадры — а захват при этом исправен. Сторож камеры
- * (`camera-guard.ts`) по этому признаку не перезахватывает камеру: перезахват тут ничего не лечит, а зрителям даёт
- * ещё одну паузу. Ничего не известно — не голод: придержать лечение можно только по свидетельству.
+ * (`camera-guard.ts`) по этому признаку придерживает перезахват: перезахват тут ничего не лечит, а зрителям даёт ещё
+ * одну паузу. Ничего не известно — не голод: придержать лечение можно только по свидетельству.
+ *
+ * Сила свидетельства (ревью волны 20.12.2026): слово браузера `bandwidth` бывает и при полосе на полслоя, когда
+ * кадры всё же идут, — по нему одному придержка короткая; долгая — только по замеру.
  */
 export function encoderStarved(sample: {
   limitation: string;
   availableBps: number | null;
   targetBps: number | null;
-}): boolean {
-  if (sample.limitation === 'bandwidth') return true;
-  if (sample.targetBps !== null && sample.targetBps <= 0) return true;
-  return sample.availableBps !== null && sample.availableBps < STARVED_BPS;
+}): Starved {
+  if (sample.targetBps !== null && sample.targetBps <= 0) return 'measured';
+  if (sample.availableBps !== null && sample.availableBps < STARVED_BPS) return 'measured';
+  return sample.limitation === 'bandwidth' ? 'named' : false;
 }
 
 /**

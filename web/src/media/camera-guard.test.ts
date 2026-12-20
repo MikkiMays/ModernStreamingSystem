@@ -9,6 +9,7 @@ import {
   OWN_DEVICE_TRIES,
   STALL_MS,
   STARVED_PATIENCE_MS,
+  STARVED_SAFETY_MS,
   type CameraKind,
   type CameraLook,
   type HealRequest,
@@ -275,29 +276,51 @@ describe('сторож камеры (R189, И4)', () => {
  */
 describe('кадры стоят: захват встал или кодировщику не дали полосы (К4)', () => {
   it('источник кадров молчит — захват встал: перезахват, как прежде, даже при голодной полосе', async () => {
-    const h = harness({ framesEncoded: 100, capture: 'stopped', starved: true });
+    const h = harness({ framesEncoded: 100, capture: 'stopped', starved: 'measured' });
     await h.ticks(STALL_MS + 2000);
     expect(h.heals).toEqual([{ reason: 'stalled', failures: 0, anyDevice: false }]);
     expect(h.notes).toEqual([{ kind: 'camera-stalled', detail: undefined }]);
     expect(h.starving).toEqual([]);
   });
 
-  it('источник идёт, а полосы нет — не перезахватываем вовсе: одна запись и знак зрителям', async () => {
-    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+  it('источник идёт, а полосы нет по замеру — перезахвата нет до страховочного срока: запись и знак зрителям', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: 'measured' });
     await h.ticks(STALL_MS + 2000);
     expect(h.heal).not.toHaveBeenCalled();
     expect(h.notes).toEqual([{ kind: 'camera-starved', detail: undefined }]);
     expect(h.starving).toEqual([true]);
     expect(h.healing).toEqual([]);
-    // Хоть десять минут: захват исправен, лечить нечего.
-    await h.ticks(600_000);
+    // Захват исправен, лечить нечего — почти две минуты.
+    await h.ticks(STARVED_SAFETY_MS - STALL_MS - 4000);
     expect(h.heal).not.toHaveBeenCalled();
     expect(h.notes).toHaveLength(1);
     expect(h.guard.active).toBe(false);
   });
 
+  /*
+    Ревью волны (20.12.2026): «бессрочно» держало камеру стоящей, если свидетели ошиблись (захват встал, а счёт кадров
+    источника браузер отдаёт неверно). Сильному свидетельству — страховочный перезахват около двух минут.
+  */
+  it('полосы нет по замеру и источник идёт — через `STARVED_SAFETY_MS` всё же страховочный перезахват', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: 'measured' });
+    await h.ticks(STARVED_SAFETY_MS);
+    expect(h.heal).not.toHaveBeenCalled();
+    await h.ticks(3000);
+    expect(h.heals.map((request) => request.reason)).toEqual(['stalled']);
+    expect(h.starving).toEqual([true, false]);
+  });
+
+  it('о голоде сказал только браузер (`bandwidth`), а замер полосу видит — придержка не дольше 30 с, как «неизвестно»', async () => {
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: 'named' });
+    await h.ticks(STARVED_PATIENCE_MS);
+    expect(h.heal).not.toHaveBeenCalled();
+    expect(h.starving).toEqual([true]);
+    await h.ticks(3000);
+    expect(h.heals.map((request) => request.reason)).toEqual(['stalled']);
+  });
+
   it('кадры пошли — знак зрителям снят; следующая остановка — новая запись', async () => {
-    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: 'measured' });
     await h.ticks(STALL_MS + 2000);
     h.look.framesEncoded = 130;
     await h.ticks(1000);
@@ -309,7 +332,7 @@ describe('кадры стоят: захват встал или кодировщ
   });
 
   it('полосы нет, а об источнике неизвестно — придержка не дольше `STARVED_PATIENCE_MS`, потом перезахват', async () => {
-    const h = harness({ framesEncoded: 100, capture: 'unknown', starved: true });
+    const h = harness({ framesEncoded: 100, capture: 'unknown', starved: 'measured' });
     await h.ticks(STARVED_PATIENCE_MS);
     expect(h.heal).not.toHaveBeenCalled();
     expect(h.starving).toEqual([true]);
@@ -328,7 +351,7 @@ describe('кадры стоят: захват встал или кодировщ
   });
 
   it('полосу вернули, а кадры всё стоят — придержка кончилась: перезахват', async () => {
-    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: 'measured' });
     await h.ticks(STALL_MS + 2000);
     h.look.starved = false;
     await h.ticks(1000);
@@ -337,7 +360,7 @@ describe('кадры стоят: захват встал или кодировщ
   });
 
   it('камеру выключили во время придержки — знак зрителям снят', async () => {
-    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: true });
+    const h = harness({ framesEncoded: 100, capture: 'flowing', starved: 'measured' });
     await h.ticks(STALL_MS + 2000);
     h.state.wanted = false;
     await h.ticks(1000);
