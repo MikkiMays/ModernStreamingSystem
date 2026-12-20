@@ -1785,6 +1785,116 @@
   }
 }
 
+/*
+  Телефон боком (20.12.2026): сукно — левая колонка во всю высоту, справа колонкой шапка стола, рука и
+  кнопка хода. С рукой под сукном (как было) столу оставалась полоса 716×158 — пропорция 4,5:1, доля
+  экрана 0,34, — а пары боя мельчали до 34 px. Колонкой рука уже, но веер встаёт в неё нахлёстом (угол с
+  номиналом виден у каждой карты), а сукно получает всю высоту сцены — та же раскладка, что у покера
+  боком: стол слева, своё справа. Обёртка стола здесь не коробка (`display: contents`): сукно и лоток —
+  ячейки сетки самого стола.
+*/
+@media (max-height: 500px) and (min-width: 561px) {
+  .durak.durak-refined[data-phase] {
+    --durak-side: clamp(208px, 28vw, 280px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--durak-side);
+    grid-template-rows: auto minmax(0, 1fr);
+    column-gap: var(--space-2);
+
+    & .durak-bar {
+      grid-column: 2;
+      grid-row: 1;
+      flex-wrap: wrap;
+      gap: var(--space-1);
+      min-height: 0;
+      padding: 6px 4px 4px 8px;
+      border-bottom: 0;
+    }
+    & .durak-mode {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    & .durak-turn {
+      order: 3;
+      flex: 1 0 100%;
+      max-width: none;
+      min-width: 0;
+    }
+    & .durak-bar-tools {
+      gap: 0;
+    }
+    & .durak-table {
+      display: contents;
+    }
+    & .durak-arena {
+      grid-column: 1;
+      grid-row: 1 / -1;
+      margin: 12px 0 6px 6px;
+    }
+    & .durak-tray,
+    & .durak-tray[data-hand] {
+      grid-column: 2;
+      grid-row: 2;
+      align-self: end;
+      --hand-w: clamp(44px, 7vw, 64px);
+      /* Веер — во всю колонку без полей руки. */
+      --hand-room: (var(--durak-side) - 16px);
+      grid-template-columns: minmax(0, 1fr);
+      min-height: 0;
+    }
+    & .durak-tray[data-hand] .durak-hand-band,
+    & .durak-hand-band {
+      height: calc(var(--hand-w) * 1.42 + 18px);
+      border-top: 0;
+    }
+    & .durak-tray[data-hand] .durak-hand,
+    & .durak-hand {
+      padding: 12px 8px 4px;
+    }
+    & .durak-tray[data-hand] .durak-dock,
+    & .durak-dock {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        'note note'
+        'main aside';
+      justify-items: center;
+      min-height: 0;
+      padding: 2px 0 2px;
+      row-gap: 2px;
+    }
+    & .durak-dock-note {
+      justify-self: center;
+      max-width: 100%;
+      min-height: 1.35em;
+      font-size: var(--text-xs);
+      text-align: center;
+    }
+    & .durak-actions {
+      justify-self: stretch;
+    }
+    & .durak-act {
+      flex: 1;
+      min-width: 0;
+      min-height: var(--touch-target);
+      padding: 0 12px;
+      font-size: var(--text-base);
+    }
+    & .durak-aside-act[data-kind='cancel'] {
+      justify-content: center;
+      width: var(--touch-target);
+      padding: 0;
+    }
+    & .durak-aside-act[data-kind='cancel'] > span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+}
+
 /* Стол во весь экран там, где настоящего полного экрана нет (iPhone): та же замена, что у покера. */
 .durak.durak-refined[data-full='true'] {
   position: fixed;
