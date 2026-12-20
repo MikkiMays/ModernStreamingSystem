@@ -5686,6 +5686,10 @@ describe('слои камеры браузера по флагу сервера'
         videoCodec: 'h264',
         simulcast: true,
       });
+      // Камера по умолчанию — 480p30: одна подпорка 240 на тех же 30 кадрах (`cameraHelpers`).
+      expect(publishedWith(setCameraEnabled.mock.calls[0])?.videoSimulcastLayers).toEqual([
+        { width: 426, height: 240, encoding: { maxBitrate: 350_000, maxFramerate: 30 } },
+      ]);
     } finally {
       media.dispose();
     }

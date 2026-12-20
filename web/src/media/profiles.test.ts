@@ -3,6 +3,7 @@ import { BackupCodecPolicy } from 'livekit-client';
 import type { PublishShape } from './codec-policy';
 import {
   cameraCapture,
+  cameraHelpers,
   cameraOptions,
   captureConstraints,
   defaultScreenMode,
@@ -289,4 +290,91 @@ describe('cameraCapture — зум (R36)', () => {
 it('политика запасного кодека — то же число, что BackupCodecPolicy.SIMULCAST в SDK', () => {
   // Своё число вместо значения из SDK держит livekit-client вне загрузки главной (profiles читают настройки).
   expect(SIMULCAST_BACKUP).toBe(BackupCodecPolicy.SIMULCAST);
+});
+
+/**
+ * Как LiveKit превращает опции камеры в слои отправителя — его же функцией из исходника пакета (в точки входа
+ * она не вынесена). Так тест сверяет не наши ожидания о LiveKit, а сам LiveKit той версии, что стоит.
+ */
+async function sdkEncodings(width: number, height: number, options: unknown) {
+  const path = '../../node_modules/livekit-client/src/room/participant/publishUtils.ts';
+  const sdk = (await import(/* @vite-ignore */ path)) as {
+    computeVideoEncodings: (screen: boolean, w: number, h: number, o: unknown) => RTCRtpEncodingParameters[];
+  };
+  return sdk.computeVideoEncodings(false, width, height, options);
+}
+
+describe('подпорки камеры по короткой стороне (Р-32 → медиа-волна 2)', () => {
+  it('720p30: подпорки 180 и 360 с той же частотой, битрейт — как у libwebrtc', () => {
+    expect(cameraHelpers({ resolution: 720, fps: 30 })).toEqual([
+      { width: 320, height: 180, encoding: { maxBitrate: 200_000, maxFramerate: 30 } },
+      { width: 640, height: 360, encoding: { maxBitrate: 700_000, maxFramerate: 30 } },
+    ]);
+  });
+
+  it('480p30 — одна подпорка 240: две LiveKit берёт только при длинной стороне от 960', () => {
+    expect(cameraHelpers({ resolution: 480, fps: 30 })).toEqual([
+      { width: 426, height: 240, encoding: { maxBitrate: 350_000, maxFramerate: 30 } },
+    ]);
+  });
+
+  it('15 кадров — подпорки тоже 15, битрейт ×0,6', () => {
+    expect(cameraHelpers({ resolution: 720, fps: 15 }).map((p) => p.encoding)).toEqual([
+      { maxBitrate: 120_000, maxFramerate: 15 },
+      { maxBitrate: 420_000, maxFramerate: 15 },
+    ]);
+  });
+
+  it('подпорки — только когда политика решила слои', () => {
+    expect(cameraOptions({ resolution: 720, fps: 30 }, h264).videoSimulcastLayers).toBeUndefined();
+    expect(
+      cameraOptions({ resolution: 720, fps: 30 }, { ...h264, simulcast: true }).videoSimulcastLayers,
+    ).toEqual(cameraHelpers({ resolution: 720, fps: 30 }));
+  });
+
+  it('LiveKit делит кадр по короткой стороне: ноутбук 720p — 180/360/720, все по 30 кадров', async () => {
+    const layers = await sdkEncodings(
+      1280,
+      720,
+      cameraOptions({ resolution: 720, fps: 30 }, { ...h264, simulcast: true }),
+    );
+    expect(layers.map((e) => [e.rid, e.scaleResolutionDownBy, e.maxBitrate, e.maxFramerate])).toEqual([
+      ['q', 4, 200_000, 30],
+      ['h', 2, 700_000, 30],
+      ['f', 1, 2_500_000, 30],
+    ]);
+  });
+
+  it('телефон стоя 480×854 — подпорка 240×427 и полный кадр, а не «360p15» по высоте', async () => {
+    const layers = await sdkEncodings(
+      480,
+      854,
+      cameraOptions({ resolution: 480, fps: 30 }, { ...h264, simulcast: true }),
+    );
+    expect(layers.map((e) => [e.rid, e.scaleResolutionDownBy, e.maxFramerate])).toEqual([
+      ['q', 2, 30],
+      ['h', 1, 30],
+    ]);
+  });
+
+  it('VP9/AV1 по rid: у каждого слоя свой L1T3; запасной H.264 — те же подпорки', async () => {
+    const options = cameraOptions({ resolution: 720, fps: 30 }, { ...av1, simulcast: true });
+    const layers = await sdkEncodings(1280, 720, options);
+    expect(layers.map((e) => (e as { scalabilityMode?: string }).scalabilityMode)).toEqual([
+      'L1T3',
+      'L1T3',
+      'L1T3',
+    ]);
+    const backup = await sdkEncodings(1280, 720, {
+      ...options,
+      videoCodec: 'h264',
+      scalabilityMode: undefined,
+      videoEncoding: (options.backupCodec as { encoding: unknown }).encoding,
+    });
+    expect(backup.map((e) => [e.scaleResolutionDownBy, e.maxBitrate])).toEqual([
+      [4, 200_000],
+      [2, 700_000],
+      [1, 2_500_000],
+    ]);
+  });
 });

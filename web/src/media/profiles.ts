@@ -1,4 +1,4 @@
-import type { BackupCodecPolicy, TrackPublishOptions } from 'livekit-client';
+import type { BackupCodecPolicy, TrackPublishOptions, VideoPreset } from 'livekit-client';
 
 /**
  * `BackupCodecPolicy.SIMULCAST` числом. Значение из SDK притянуло бы `livekit-client` (≈140 КБ) в загрузку
@@ -335,11 +335,17 @@ export function cameraRateSatisfied(
  * 31.10.2026 это simulcast из слоёв `L1T3`/`L1T1`, каждый — отдельная аппаратная сессия, а не K-SVC
  * `L3T3_KEY`: пространственных слоёв Media Foundation не кодирует вовсе («MediaFoundation does not
  * support spatial layer encoding»), и `L3T3_KEY` молча уходил в libvpx → `cpu` → H.264. K-SVC остался
- * только там, где кодирует и так процессор и ядер хватает. Телефон и веб — одним слоем (Р-32). Какую
- * форму брать, решает `codec-policy.ts`; здесь — только опции LiveKit из неё.
+ * только там, где кодирует и так процессор и ядер хватает. Телефон и веб — с медиа-волны 2 (20.12.2026) слоями
+ * по флагу сервера (`capabilities.quality.cameraLayers`), а подпорки — свои, по короткой стороне и с выбранной
+ * частотой (`cameraHelpers`): портрет телефона больше не уходит в «360p15», а плитка Cord принимает пропорции
+ * кадра, и SFU, сравнивающий высоты, выбирает слой по её размеру. Какую форму брать, решает `codec-policy.ts`;
+ * здесь — только опции LiveKit из неё.
  */
 export function cameraOptions(profile: ScreenProfile, shape: PublishShape = BASELINE): TrackPublishOptions {
   return {
+    // Подпорки — свои, по короткой стороне и с выбранной частотой (`cameraHelpers`): умолчания LiveKit — h180/h360
+    // на 20 кадров, тот самый «360p15/20» из Р-32. Их же берёт запасной кодек (LiveKit копирует опции).
+    ...(shape.simulcast ? { videoSimulcastLayers: cameraHelpers(profile) as unknown as VideoPreset[] } : {}),
     videoCodec: shape.codec,
     // Запасной кодек — по той же таблице: без `encoding` LiveKit взял бы свой пресет, не связанный с выбранным уровнем (R193).
     ...(shape.backup
@@ -356,6 +362,49 @@ export function cameraOptions(profile: ScreenProfile, shape: PublishShape = BASE
     simulcast: shape.simulcast,
     ...(shape.scalabilityMode ? { scalabilityMode: shape.scalabilityMode } : {}),
   };
+}
+/** Подпорка simulcast так, как её читает LiveKit (`VideoPreset`): кадр, потолок битрейта и частоты. */
+export interface HelperPreset {
+  width: number;
+  height: number;
+  encoding: { maxBitrate: number; maxFramerate: number };
+}
+/**
+ * Битрейт подпорки, Мбит/с на 30 кадров, по короткой стороне — таблица libwebrtc (`media/engine/simulcast.cc`,
+ * `kSimulcastFormats`: 180 → 0,2, 270 → 0,45, 360 → 0,7, 540 → 1,2; 240 — между 180 и 270 по площади). На 15 кадров
+ * — ×0,6, как у верхнего слоя (`cameraBitrates`: 720p15 — 1,5 против 2,5). Скидки за кодек нет: копию H.264
+ * LiveKit публикует с теми же подпорками, а маленький слой новым кодекам почти не дешевле.
+ */
+const helperBitrates: Readonly<Record<number, number>> = {
+  180: 0.2,
+  240: 0.35,
+  270: 0.45,
+  360: 0.7,
+  540: 1.2,
+};
+/**
+ * Подпорки камеры под уровень — снизу вверх (медиа-волна 2, пересмотр Р-32).
+ *
+ * ПО КОРОТКОЙ СТОРОНЕ. Половина и четверть выбранного уровня (четверть — если не мельче 180): 720p — 180 и 360, 480p —
+ * 240, 1080p — 270 и 540. LiveKit делит кадр на них по короткой стороне (`encodingsFromPresets`: отношение меньших
+ * сторон), поэтому телефон стоя получает 240×427 и 480×854, а не «360p» по высоте. Сколько слоёв уйдёт, решает
+ * LiveKit по длинной стороне кадра: от 960 — три, от 480 — два, меньше — один.
+ *
+ * ЧАСТОТА — ВЫБРАННАЯ. Р-32 убрал подпорки, потому что зритель получал «640p · 15 fps» при выставленных 720p30.
+ * Подпорка — меньше кадр, но не меньше кадров: слабому зрителю SFU отдаёт её вместо паузы, и движение остаётся.
+ */
+export function cameraHelpers(level: Pick<ScreenProfile, 'resolution' | 'fps'>): HelperPreset[] {
+  const share = level.fps <= 15 ? 0.6 : 1;
+  return [level.resolution / 4, level.resolution / 2]
+    .filter((side) => side >= 180 && helperBitrates[side] !== undefined)
+    .map((side) => ({
+      width: Math.floor((side * 16) / 9),
+      height: side,
+      encoding: {
+        maxBitrate: Math.round(helperBitrates[side]! * share * 1_000_000),
+        maxFramerate: level.fps,
+      },
+    }));
 }
 /** Слой simulcast так, как он был опубликован: короткая сторона кадра, битрейт и частота. */
 export interface LayerShape {
