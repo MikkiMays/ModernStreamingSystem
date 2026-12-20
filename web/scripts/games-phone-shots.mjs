@@ -5,7 +5,8 @@
 //
 // Хозяин — ПК (открывает игры и раздаёт), гость «Телефон» — 390×844 с касанием, третий — ПК, чтобы за столом
 // покера было трое. Снимается то, что видит телефон: портрет 360/390/430 и ландшафт 844×390, обе темы; отчёт —
-// `games-phone.json` (переполнение, размер сукна и его доля в экране — главный признак «стол маленький»).
+// `games-phone.json` (переполнение, размер сукна и его доля в экране — главный признак «стол маленький»). Покер и
+// дурак снимаются и у хозяина на ПК — 1280/1440/1920/2560 (`--desk 0` — без них): облик там меняться не должен.
 import { chromium } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -24,11 +25,18 @@ if (!base) {
 const out = path.resolve(args.out ?? 'shots');
 const themes = (args.themes ?? 'dark,light').split(',');
 const games = new Set((args.games ?? 'poker,durak,chess,gartic').split(','));
+const desk = args.desk !== '0';
 const phoneSizes = [
   [390, 844],
   [360, 780],
   [430, 932],
   [844, 390],
+];
+const deskSizes = [
+  [1280, 800],
+  [1440, 900],
+  [1920, 1080],
+  [2560, 1440],
 ];
 mkdirSync(out, { recursive: true });
 
@@ -90,8 +98,8 @@ async function measure(page, felt) {
   }, felt);
 }
 
-async function shootPhone(page, name, felt) {
-  for (const [w, h] of phoneSizes) {
+async function shootPhone(page, name, felt, sizes = phoneSizes) {
+  for (const [w, h] of sizes) {
     await page.setViewportSize({ width: w, height: h });
     await page.waitForTimeout(700);
     for (const theme of themes) {
@@ -104,7 +112,20 @@ async function shootPhone(page, name, felt) {
       console.log('shot', file, JSON.stringify(m));
     }
   }
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({
+    width: sizes[0][0] < 700 ? 390 : 1440,
+    height: sizes[0][0] < 700 ? 844 : 900,
+  });
+}
+
+/** Тот же стол у хозяина на ПК: панель интеграций закрыта, чтобы сцена была целиком. */
+async function shootDesk(page, name, felt) {
+  if (!desk) return;
+  await page
+    .getByRole('button', { name: 'Закрыть панель' })
+    .click({ timeout: 2000 })
+    .catch(() => {});
+  await shootPhone(page, `desk-${name}`, felt, deskSizes);
 }
 
 async function openGame(page, game, mode) {
@@ -119,9 +140,17 @@ async function openGame(page, game, mode) {
   await page.getByRole('button', { name: /Открыть (стол|доску|Gartic)/ }).click();
 }
 
+/** Убрать игру со сцены её способом: у столов — из «Настроек игры», у шахмат и Gartic — кнопкой в шапке. */
 async function closeTable(page, root) {
-  await page.locator(root).getByRole('button', { name: 'Настройки игры' }).click();
-  await page.getByRole('button', { name: /Убрать стол из встречи/ }).click();
+  if (root === '.chess') {
+    await page.locator(root).getByRole('button', { name: 'Закрыть шахматы' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Закрыть шахматы' }).click();
+  } else if (root === '.gartic') {
+    await page.locator(root).getByRole('button', { name: 'Закрыть Gartic' }).click();
+  } else {
+    await page.locator(root).getByRole('button', { name: 'Настройки игры' }).click();
+    await page.getByRole('button', { name: /Убрать стол из встречи/ }).click();
+  }
   await page.locator(root).waitFor({ state: 'detached', timeout: 15000 });
 }
 
@@ -164,6 +193,7 @@ try {
       .click()
       .catch(() => {});
     await shootPhone(phone, 'poker-hand', '.poker-felt');
+    await shootDesk(host, 'poker-hand', '.poker-felt');
     // Ход телефона — с кнопками действий: доводим до него, ходя за остальных.
     for (let step = 0; step < 30; step++) {
       if (await phone.locator('.poker-controls[data-turn]').count()) break;
@@ -172,8 +202,15 @@ try {
           await page.locator('.poker-action.is-call, .poker-action.is-check').first().click();
       await phone.waitForTimeout(300);
     }
-    if (await phone.locator('.poker-controls[data-turn]').count())
+    if (await phone.locator('.poker-controls[data-turn]').count()) {
       await shootPhone(phone, 'poker-my-turn', '.poker-felt');
+      // Ставка открыта: шаги, ползунок и «Повысить до…» — самая широкая строка лотка.
+      const raise = phone.locator('.poker-action.is-raise');
+      if (await raise.count()) {
+        await raise.click();
+        await shootPhone(phone, 'poker-raise', '.poker-felt');
+      }
+    }
     await closeTable(host, '.poker');
   }
   if (games.has('durak')) {
@@ -184,19 +221,20 @@ try {
     await host.locator('.durak').getByRole('button', { name: 'Раздать', exact: true }).first().click();
     await phone.locator('.durak[data-phase="bout"]').waitFor({ timeout: 20000 });
     await shootPhone(phone, 'durak-bout', '.durak-felt');
+    await shootDesk(host, 'durak-bout', '.durak-felt');
     await closeTable(host, '.durak');
   }
   if (games.has('chess')) {
     await openGame(host, /Шахматы/);
     await phone.locator('.chess').waitFor({ timeout: 20000 });
     await shootPhone(phone, 'chess', '.chess-board, .chess');
-    await closeTable(host, '.chess').catch((error) => console.log('chess close', error.message));
+    await closeTable(host, '.chess');
   }
   if (games.has('gartic')) {
     await openGame(host, /Gartic/);
     await phone.locator('.gartic').waitFor({ timeout: 20000 });
     await shootPhone(phone, 'gartic', '.gartic');
-    await closeTable(host, '.gartic').catch((error) => console.log('gartic close', error.message));
+    await closeTable(host, '.gartic');
   }
 } finally {
   writeFileSync(path.join(out, 'games-phone.json'), JSON.stringify(report, null, 2) + '\n');
