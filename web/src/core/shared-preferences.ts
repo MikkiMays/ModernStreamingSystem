@@ -78,6 +78,13 @@ export type SharedKey = (typeof SHARED_KEYS)[number];
 function field(prefs: Preferences, key: string): unknown {
   return (prefs as unknown as Record<string, unknown>)[key];
 }
+/**
+ * Общее значение поля. Лента покера — только выбранная (`pokerFeedChosen`, 20.12.2026): невыбранное
+ * умолчание этого сервера не должно гасить ленту, выбранную на другом.
+ */
+function sharedField(prefs: Preferences, key: string): unknown {
+  return key === 'pokerFeed' && !prefs.pokerFeedChosen ? undefined : field(prefs, key);
+}
 /** Секрет: только оболочке клиента Windows, никогда — во фрагмент адреса. */
 export const SECRET_KEYS = ['yandexMusicToken'] as const satisfies readonly (keyof Preferences)[];
 /** Устройства: общие по названию, у сервера — свои `deviceId`. */
@@ -183,7 +190,7 @@ function same(a: unknown, b: unknown) {
 export function sharedValues(prefs: Preferences): Values {
   const values: Values = {};
   for (const key of ALL_SHARED) {
-    const value = shareable(key, field(prefs, key));
+    const value = shareable(key, sharedField(prefs, key));
     if (value !== undefined) values[key] = value;
   }
   return values;
@@ -197,11 +204,16 @@ export function sharedValues(prefs: Preferences): Values {
  * сервер «зажимал» бы желаемое другого.
  */
 export function changedShared(before: Preferences, after: Preferences, known: Values): Values {
-  const base = parsePreferences(known, typeof known.name === 'string' ? known.name : null);
+  // Лента у оболочки — уже чей-то выбор: сводить её как невыбранное умолчание значило бы считать любое
+  // «выключить» уже известным, и выключенная лента возвращалась бы с оболочкой после перезагрузки.
+  const base = parsePreferences(
+    { ...known, pokerFeedChosen: true },
+    typeof known.name === 'string' ? known.name : null,
+  );
   const changed: Values = {};
   for (const key of [...ALL_SHARED, ...SECRET_KEYS]) {
-    const value = shareable(key, field(after, key));
-    if (value === undefined || same(value, shareable(key, field(before, key)))) continue;
+    const value = shareable(key, sharedField(after, key));
+    if (value === undefined || same(value, shareable(key, sharedField(before, key)))) continue;
     if (key in known && same(value, shareable(key, field(base, key)))) continue;
     changed[key] = value;
   }
@@ -517,12 +529,18 @@ export function takePrefsFragment(): CarriedPreferences | null {
   const data = raw as Values;
   const allowed: Values = {};
   for (const key of ALL_SHARED) if (key in data) allowed[key] = data[key];
-  const parsed = parsePreferences(allowed, typeof allowed.name === 'string' ? allowed.name : null);
+  // Ленту фрагмент несёт, только если её выбирали (`sharedValues`): это выбор, и он переезжает с отметкой.
+  const feed = 'pokerFeed' in allowed;
+  const parsed = parsePreferences(
+    { ...allowed, pokerFeedChosen: feed },
+    typeof allowed.name === 'string' ? allowed.name : null,
+  );
   const patch: Partial<Preferences> = {};
   for (const key of Object.keys(allowed)) {
     const value = field(parsed, key);
     if (value !== undefined) (patch as Values)[key] = value;
   }
+  if (feed) patch.pokerFeedChosen = true;
   const theme = typeof data.theme === 'string' && THEMES.includes(data.theme) ? data.theme : null;
   if (!Object.keys(patch).length && !theme) return null;
   return { patch, theme };

@@ -192,6 +192,29 @@ describe('изменилось ли общее (R146)', () => {
     expect(changedShared(before, readPreferences(), { name: 'Ника', yandexMusicToken: TOKEN })).toEqual({});
   });
 
+  /*
+    Лента покера (20.12.2026): у оболочки она — уже чей-то выбор (или прежнее умолчание `true`). Выключить
+    выбранную ленту — изменение, иначе после перезагрузки оболочка вернула бы `true`, и лента загорелась бы.
+  */
+  it('лента покера: вкл → выкл и выкл → вкл уходят оболочке, невыбранное умолчание — нет', () => {
+    const feed = (on: boolean) =>
+      savePreferences({ ...readPreferences(), pokerFeed: on, pokerFeedChosen: true });
+    // Не выбирали — ленты в общем нет вовсе: ни при сохранении, ни в засеве оболочки.
+    let before = readPreferences();
+    savePreferences({ outputVolume: 40 });
+    expect(changedShared(before, readPreferences(), { pokerFeed: true })).toEqual({ outputVolume: 40 });
+    expect(sharedValues(readPreferences())).not.toHaveProperty('pokerFeed');
+    before = readPreferences();
+    feed(true);
+    expect(changedShared(before, readPreferences(), { pokerFeed: false })).toEqual({ pokerFeed: true });
+    expect(changedShared(before, readPreferences(), { pokerFeed: true }), 'оболочка уже знает').toEqual({});
+    expect(sharedValues(readPreferences())).toHaveProperty('pokerFeed', true);
+    before = readPreferences();
+    feed(false);
+    expect(changedShared(before, readPreferences(), { pokerFeed: true })).toEqual({ pokerFeed: false });
+    expect(changedShared(before, readPreferences(), { pokerFeed: false })).toEqual({});
+  });
+
   it('пачки не больше предела оболочки: аватар и ссылки кинозала не роняют сообщение', () => {
     const avatar = 'data:image/png;base64,' + 'A'.repeat(3478);
     const links = Array.from({ length: 10 }, (_, i) => `https://example.com/${i}/` + 'a'.repeat(1900));
@@ -396,6 +419,34 @@ describe('браузер: «Сменить сервер» несёт настр�
     expect(location.hash).toBe('');
     expect(location.pathname + location.search).toBe('/room/abc?x=1');
     expect(carried).toEqual({ patch: { name: 'Ника', outputVolume: 33, layout: 'grid' }, theme: 'dark' });
+  });
+
+  it('лента покера едет во фрагменте только выбранной — и с отметкой выбора; невыбранная не гасит чужую', () => {
+    const decode = (fragment: string) =>
+      JSON.parse(
+        new TextDecoder().decode(
+          Uint8Array.from(atob(fragment.slice(12).replace(/-/g, '+').replace(/_/g, '/')), (c) =>
+            c.charCodeAt(0),
+          ),
+        ),
+      );
+    const take = (values: Record<string, unknown>) => {
+      const encoded = btoa(JSON.stringify(values)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      history.replaceState(null, '', `/#cord-prefs=${encoded}`);
+      return takePrefsFragment();
+    };
+    expect(decode(prefsFragment(readPreferences(), null))).not.toHaveProperty('pokerFeed');
+    savePreferences({ ...readPreferences(), pokerFeed: false, pokerFeedChosen: true });
+    expect(decode(prefsFragment(readPreferences(), null))).toHaveProperty('pokerFeed', false);
+    expect(take({ pokerFeed: true })).toEqual({
+      patch: { pokerFeed: true, pokerFeedChosen: true },
+      theme: null,
+    });
+    expect(take({ pokerFeed: false })).toEqual({
+      patch: { pokerFeed: false, pokerFeedChosen: true },
+      theme: null,
+    });
+    expect(take({ outputVolume: 20 })?.patch).not.toHaveProperty('pokerFeed');
   });
 
   it('испорченный фрагмент — тоже стирается, и ничего не принимается', () => {
