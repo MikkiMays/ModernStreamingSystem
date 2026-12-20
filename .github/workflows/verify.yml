@@ -190,6 +190,7 @@ jobs:
           bash infra/hub/core-tunnel-test.sh
           # Стенд callcord.ru на машине пульта: свои тома базы и файлов поверх compose.yaml.
           bash infra/stand/compose-test.sh
+          bash infra/stand/door-test.sh
           node scripts/configure.mjs --refresh --monitoring
           image() { docker compose --profile monitoring config --images "$1"; }
           docker run --rm -e LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.yml:/s.yml:ro" \
