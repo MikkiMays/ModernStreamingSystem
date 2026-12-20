@@ -4,7 +4,9 @@
 выводится из роли, как раньше), ряды метрик стенда (`dev-*`, `env="dev"`) — его машине, встречи и сводки — по средам
 без сложения, список сред с их ядрами."""
 
+import asyncio
 import json
+import re
 import unittest
 
 import httpx
@@ -53,6 +55,34 @@ class StandSeriesTest(unittest.TestCase):
     def test_dev_prefix_without_env_is_not_a_source(self):
         self.assertIsNone(source_of({"job": "dev-core", "kind": "local"}))
         self.assertEqual(source_of({"job": "core", "kind": "local"}), "core")
+
+
+def vector(*rows):
+    return {"status": "success", "data": {"resultType": "vector", "result": [{"metric": m, "value": [1, str(v)]} for m, v in rows]}}
+
+
+class ProjectingVictoria:
+    """Как настоящая VictoriaMetrics: `max by (…) (up)` оставляет у ряда только названные метки."""
+
+    def __init__(self, series):
+        self.series = series
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        match = re.fullmatch(r"max by \(([^)]*)\) \(up\)", request.url.params.get("query", ""))
+        if not match:
+            return httpx.Response(200, json=vector())
+        keep = [name.strip() for name in match.group(1).split(",")]
+        return httpx.Response(200, json=vector(*(({k: v for k, v in labels.items() if k in keep}, value) for labels, value in self.series)))
+
+
+class StandLiveTest(unittest.TestCase):
+    def test_stand_core_is_a_source_of_its_machine_after_grouping(self):
+        # Живой снимок группирует ряды; метка среды должна пережить группировку, иначе `dev-core` — ничей источник.
+        fake = ProjectingVictoria([({"job": "dev-core", "env": "dev", "kind": "local", "machine": "de", "instance": "127.0.0.1:8080"}, 1)])
+        metrics = Metrics("http://vm", "", client=httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)))
+        machine = one(metrics={"machine": "de"})
+        snapshot = asyncio.run(metrics.live([machine]))
+        self.assertIs(snapshot["machines"]["de"]["sources"]["core"], True)
 
 
 class EnvironmentsApiTest(unittest.TestCase):

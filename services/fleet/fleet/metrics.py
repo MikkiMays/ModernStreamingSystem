@@ -31,7 +31,9 @@ from .machines import Machine
 
 NET = 'device!~"lo|docker.*|veth.*|br-.*"'
 DISK = 'device!~"loop.*|ram.*|dm-.*"'
-GROUP = "machine, job, kind"
+# `env` — среда цели (стенд на машине пульта: задания `dev-*` с `env="dev"`): без неё в группе `source_of` не узнал бы
+# ряды стенда. У целей продукта метки нет — группа та же, что прежде.
+GROUP = "machine, job, kind, env"
 
 # Вид источника по `job` у целей этой машины и по `kind` у целей туннелей.
 LOCAL_JOBS = {"node": "node", "cadvisor": "containers", "core": "core", "livekit": "sfu", "gateway": "gateway"}
