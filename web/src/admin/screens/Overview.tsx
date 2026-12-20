@@ -27,7 +27,7 @@ import {
   type StateProblem,
   type SupportCounts,
 } from '../api';
-import { environmentOf, useEnvironment } from '../environment';
+import { environmentOf } from '../environment';
 import type { Console } from '../AdminApp';
 import {
   FleetMap,
@@ -37,7 +37,7 @@ import {
   type MapPath,
   type MapTint,
 } from '../fleet-map/FleetMap';
-import { Empty, ErrorLine, Skeleton, duration, iso, plural, when, EnvironmentChoice } from '../parts';
+import { Empty, ErrorLine, Skeleton, duration, iso, plural, when } from '../parts';
 import './overview.css';
 import { LIVE_HISTORY_KEY, POLL } from '../polling';
 
@@ -46,7 +46,7 @@ import { LIVE_HISTORY_KEY, POLL } from '../polling';
  *
  * Один экран без прокрутки отвечает на три вопроса: всё ли работает (состояние среды с причиной), кто что
  * потребляет (карта флота «машина → контейнер» с провалом) и что требует владельца (оповещения, обращения,
- * сбои задач). Среды «Продукт» и «Стенд» не складываются: приборы и список считаются по выбранной.
+ * сбои задач). Среды «Прод» и «Дев» не складываются: приборы, карта, обращения и список — выбранной в рельсе.
  */
 const t = text.pulse;
 const m = text.map;
@@ -137,7 +137,7 @@ export function attentionOf(
   state: FleetState | undefined,
   counts: SupportCounts | undefined,
   jobs: Job[] | undefined,
-  machines: { id: string; role: string; title?: string }[],
+  machines: { id: string; role: string; environment?: Environment }[],
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const [i, problem] of (state?.environments[environment].problems ?? []).entries())
@@ -149,7 +149,7 @@ export function attentionOf(
       meta: problem.since ? iso(problem.since) : undefined,
     });
   const mine = new Set(
-    machines.filter((machine) => environmentOf(machine.role) === environment).map((machine) => machine.id),
+    machines.filter((machine) => environmentOf(machine) === environment).map((machine) => machine.id),
   );
   for (const job of jobs ?? [])
     if (job.status === 'failed' && !job.dryRun && mine.has(job.machine))
@@ -161,8 +161,8 @@ export function attentionOf(
         meta: job.summary ?? undefined,
         to: `/jobs/${job.id}`,
       });
-  // Ящик обращений — общий на среду продукта: стенд обращений людей не принимает.
-  if (environment === 'product' && counts) {
+  // Счётчики — ящика выбранной среды (`/support/counts?env=`): обращения стенда — его, а не продукта.
+  if (counts) {
     if (counts.breached)
       items.push({
         key: 'breached',
@@ -279,7 +279,7 @@ function people(machines: LiveMachine[]): number | null {
 }
 
 export function Overview({ console }: { console: Console }) {
-  const [environment, setEnvironment, environments] = useEnvironment(console.machines);
+  const environment = console.environment;
   const [metric, setMetric] = useState<MapMetric>('mem');
   const [tint, setTint] = useState<MapTint>('load');
   const [path, setPathState] = useState<MapPath>(readPath);
@@ -291,7 +291,7 @@ export function Overview({ console }: { console: Console }) {
   const state = useQuery({
     queryKey: ['state'],
     queryFn: () => fleet.get<FleetState>('/state'),
-    refetchInterval: 10_000,
+    refetchInterval: POLL.state,
   });
   const map = useQuery({
     queryKey: ['map'],
@@ -310,20 +310,32 @@ export function Overview({ console }: { console: Console }) {
   });
   // Тот же ключ и та же форма ответа, что у счётчика обращений в навигации: один запрос на двоих.
   const counts = useQuery({
-    queryKey: ['support-counts'],
-    queryFn: () => fleet.get<{ total: SupportCounts; machines: Record<string, unknown> }>('/support/counts'),
+    queryKey: ['support-counts', environment],
+    queryFn: () =>
+      fleet.get<{ total: SupportCounts; machines: Record<string, unknown> }>('/support/counts', {
+        env: environment,
+      }),
     refetchInterval: POLL.supportCounts,
     select: (answer) => answer.total,
   });
   const jobs = useQuery({
-    queryKey: ['jobs', 'recent'],
-    queryFn: () => fleet.get<Job[]>('/jobs', { limit: 10 }),
+    queryKey: ['jobs', 'recent', environment],
+    queryFn: () => fleet.get<Job[]>('/jobs', { limit: 10, env: environment }),
     refetchInterval: 30_000,
   });
 
   const mine = useMemo(
-    () => (live.data?.machines ?? []).filter((machine) => environmentOf(machine.role) === environment),
+    () => (live.data?.machines ?? []).filter((machine) => environmentOf(machine) === environment),
     [live.data, environment],
+  );
+  // Карта — машин выбранной среды: на стенде не видно контейнеров продукта, и наоборот.
+  const mapView = useMemo(
+    () =>
+      map.data && {
+        ...map.data,
+        machines: map.data.machines.filter((machine) => environmentOf(machine) === environment),
+      },
+    [map.data, environment],
   );
   const current = state.data?.environments[environment];
   const joins = sum(mine.map((machine) => machine.core?.joinsPerMin));
@@ -341,7 +353,7 @@ export function Overview({ console }: { console: Console }) {
   }, [mine, series.data]);
   const rooms = mine.flatMap((machine) => machine.now?.data?.rooms ?? []).filter((room) => room.startedAt);
   const attention = attentionOf(environment, state.data, counts.data, jobs.data, console.machines);
-  const opened = map.data?.machines.find((machine) => machine.id === path.machine);
+  const opened = mapView?.machines.find((machine) => machine.id === path.machine);
   const level = current?.level ?? 'ok';
 
   return (
@@ -357,7 +369,6 @@ export function Overview({ console }: { console: Console }) {
             </span>
           )}
         </span>
-        <EnvironmentChoice value={environment} onChange={setEnvironment} available={environments} />
       </header>
       {state.error && <ErrorLine error={state.error} onRetry={() => void state.refetch()} />}
 
@@ -416,8 +427,8 @@ export function Overview({ console }: { console: Console }) {
           </header>
           {map.error && <ErrorLine error={map.error} onRetry={() => void map.refetch()} />}
           {map.data?.error && <p className="pulse__hint">{map.data.error}</p>}
-          {map.data ? (
-            <FleetMap data={map.data} metric={metric} tint={tint} path={path} onPath={setPath} />
+          {mapView ? (
+            <FleetMap data={mapView} metric={metric} tint={tint} path={path} onPath={setPath} />
           ) : (
             map.isPending && <Skeleton rows={6} />
           )}
@@ -435,6 +446,7 @@ export function Overview({ console }: { console: Console }) {
               <section aria-label={t.attention}>
                 <h2>{t.attention}</h2>
                 {!attention.length && <Empty>{t.calm}</Empty>}
+                {environment === 'dev' && <p className="pulse__hint">{text.env.alertsProduct}</p>}
                 <ul className="pulse__attention">
                   {attention.map((item) => (
                     <li key={item.key} data-level={item.level}>

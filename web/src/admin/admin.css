@@ -2,13 +2,18 @@
   Пульт флота (R207 → R220). Значения — токены набора (`styles/tokens.css`) и красный слой пульта
   (`admin-tokens.css`); компоненты — `ui/kit`. Устройство страницы:
 
-  ┌ рельс (графит) ┬ шапка: раздел · ядро ▾ · исполнитель · Grafana ┐
-  │ Пульт          │ содержимое раздела                              │
-  │ Сейчас …       │                                                 │
-  └ тема · выйти   ┴─────────────────────────────────────────────────┘
+  ┌ рельс (графит) ┬ шапка: раздел · ядро ▾ · среда · исполнитель · Grafana ┐
+  │ Пульт          │ содержимое раздела                                      │
+  │ [Прод | Дев]   │                                                         │
+  │ Сейчас …       │                                                         │
+  └ тема · выйти   ┴─────────────────────────────────────────────────────────┘
 
-  На телефоне рельса нет: шапка с названием раздела, внизу — полоса из четырёх частых разделов и «Ещё» (лист со всеми
-  разделами, Grafana, темой и выходом). Таблицы на телефоне складываются в строки «подпись — значение».
+  На телефоне рельса нет: шапка с названием раздела, под ней — переключатель среды, внизу — полоса из четырёх частых
+  разделов и «Ещё» (лист со всеми разделами, Grafana, темой и выходом). Таблицы на телефоне складываются в строки
+  «подпись — значение».
+
+  Среда «Дев» (стенд `callcord.ru`) перекрашивает пульт в цвет стенда: знак, метку раздела, кромку шапки, метку среды
+  и значок вкладки. Прод выглядит как прежде и подписан словом.
 */
 
 /* ── Каркас ─────────────────────────────────────────────────────────────────────────────────── */
@@ -377,6 +382,194 @@
   display: none;
 }
 
+/* ── Среда: «Прод · cord.online» / «Дев · callcord.ru» (20.12.2026) ─────────────────────────────── */
+/* На стенде пульт меняет свой знак: плитка и метка выбранного раздела — цвета стенда, а не продукта. */
+.admin-page[data-env='dev'] {
+  --admin-mark: var(--env-dev-fill);
+  --rail-mark: var(--rail-env-dev);
+}
+
+.admin-rail__env {
+  padding: var(--space-3);
+  border-bottom: var(--hairline) solid var(--rail-line);
+}
+
+/* Две клетки: имя среды и её сайт. Выбранная — светлее (прод) или цвета стенда (дев); стрелки переключают. */
+.admin-env {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-3);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+
+.admin-env__option {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-0-5);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-2);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.admin-env__option:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.admin-env__option:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset-inset);
+}
+
+.admin-env__name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+}
+
+.admin-env__site {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-env__option[data-checked] {
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+  color: var(--text);
+}
+
+.admin-env__option[data-checked][data-env='dev'] {
+  background: var(--env-dev-fill);
+  box-shadow: none;
+  color: #fff;
+}
+
+.admin-env__option[data-checked][data-env='dev'] .admin-env__site {
+  color: rgb(255 255 255 / 0.82);
+}
+
+/* Точка состояния невыбранной среды: на стенде видно, что на продукте горит (и наоборот). */
+.admin-env__alarm {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--state-warn);
+}
+
+.admin-env__alarm[data-level='bad'] {
+  background: var(--state-bad);
+}
+
+/* В графитовом рельсе — свои цвета: рельс тёмный в обеих темах. */
+.admin-rail .admin-env {
+  background: rgb(255 255 255 / 0.05);
+  box-shadow: inset 0 0 0 var(--hairline) var(--rail-line);
+}
+
+.admin-rail .admin-env__option {
+  color: var(--rail-text);
+}
+
+.admin-rail .admin-env__option:hover {
+  background: var(--rail-hover);
+  color: var(--rail-strong);
+}
+
+.admin-rail .admin-env__site {
+  color: var(--rail-muted);
+}
+
+.admin-rail .admin-env__option:focus-visible {
+  outline-color: var(--rail-mark);
+}
+
+.admin-rail .admin-env__option[data-checked] {
+  background: rgb(255 255 255 / 0.13);
+  box-shadow: none;
+  color: var(--rail-strong);
+}
+
+.admin-rail .admin-env__option[data-checked][data-env='dev'] {
+  background: var(--rail-env-dev-fill);
+  color: #fff;
+}
+
+/* Телефон: строка под шапкой, клетки — имя и сайт в одну строку. */
+.admin-env-row {
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.admin-env[data-variant='row'] .admin-env__option {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-md);
+  align-content: center;
+}
+
+/* Метка среды в шапке раздела и в диалоге: прод — словом на контуре, дев — на заливке цвета стенда. */
+.admin-envtag {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-full);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 28px;
+  white-space: nowrap;
+}
+
+.admin-envtag strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.admin-envtag[data-env='dev'] {
+  background: var(--env-dev-fill);
+  box-shadow: none;
+  color: rgb(255 255 255 / 0.82);
+}
+
+.admin-envtag[data-env='dev'] strong {
+  color: #fff;
+}
+
+/* Первая строка диалога подтверждения: в какой среде действие. */
+.admin-confirm__env {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
 /* ── Шапка ──────────────────────────────────────────────────────────────────────────────────── */
 .admin-bar {
   position: sticky;
@@ -390,6 +583,12 @@
   border-bottom: var(--hairline) solid var(--line);
   background: color-mix(in srgb, var(--bg) 90%, transparent);
   backdrop-filter: blur(12px);
+}
+
+/* Кромка шапки стенда — цветом стенда: видна на любом разделе и при прокрутке (шапка липкая). */
+.admin-page[data-env='dev'] .admin-bar {
+  border-bottom-color: var(--env-dev);
+  box-shadow: inset 0 -1px 0 var(--env-dev);
 }
 
 .admin-bar__title {

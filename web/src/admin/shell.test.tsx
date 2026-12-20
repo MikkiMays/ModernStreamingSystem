@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AdminApp, sectionPath } from './AdminApp';
+import { AdminApp, queryClient, sectionPath } from './AdminApp';
+import { activeEnvironment, adminEnvironment, setAdminEnvironment } from './environment';
 import { attentionOf } from './screens/Overview';
 import { DASHBOARDS, dashboardUrl, MAIN_DASHBOARD } from './grafana';
 import { nodeStates } from './nodes';
@@ -178,6 +179,8 @@ function routes(path: string): { status: number; body?: unknown } {
 describe('каркас пульта R220', () => {
   beforeEach(() => {
     localStorage.clear();
+    adminEnvironment.set('product');
+    queryClient.clear();
     delete document.documentElement.dataset.theme;
   });
   afterEach(() => {
@@ -210,7 +213,7 @@ describe('каркас пульта R220', () => {
     await waitFor(() => expect(executor).toHaveTextContent(`${text.app.executorLive}: meet, b`));
   });
 
-  it('переход по разделу: адрес, заголовок вкладки и фокус на заголовок раздела; выбор ядра — только у разделов ядра', async () => {
+  it('переход по разделу: адрес, заголовок вкладки и фокус на заголовок раздела; одно ядро среды — без выбора', async () => {
     serve(routes);
     render(<AdminApp />);
     await screen.findByRole('navigation', { name: text.app.menu }, { timeout: 10_000 });
@@ -219,7 +222,9 @@ describe('каркас пульта R220', () => {
     await waitFor(() => expect(location.pathname).toBe(sectionPath('meetings')));
     expect(document.title).toBe(`${text.nav.meetings} — ${text.app.title}`);
     expect(screen.getByRole('heading', { level: 1, name: text.nav.meetings })).toHaveFocus();
-    expect(await screen.findByRole('combobox')).toHaveDisplayValue('meet · ядро продукта · cord.online');
+    // Ядро в среде одно — его выбирает среда, выбора машины в шапке нет.
+    expect(await screen.findByText(`${text.meetings.now} — cord.online`)).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).toBeNull();
   });
 
   it('тема пульта: три значка, выбор ставит data-theme и помнится', async () => {
@@ -254,6 +259,107 @@ describe('каркас пульта R220', () => {
       'target',
       '_blank',
     );
+  });
+});
+
+describe('среды «Прод / Дев» (20.12.2026)', () => {
+  const stand = {
+    id: 'de',
+    title: 'Германия: стенд callcord.ru',
+    role: 'dev+admin',
+    host: '127.0.0.1',
+    installDir: '/opt/ModernStreamingSystem',
+    ssh: false,
+    nodeId: null,
+    product: null,
+    core: { url: 'http://127.0.0.1:8080', credential: 'password' },
+    environment: 'dev',
+  };
+  const both = [...machines.map((m) => ({ ...m, environment: 'product' })), stand];
+  const state = {
+    serverTime: 1,
+    environments: {
+      product: {
+        level: 'bad',
+        reason: 'Ядро на meet не отвечает пульту',
+        since: null,
+        problems: [],
+        machines: 2,
+        online: 1,
+      },
+      dev: { level: 'ok', reason: null, since: null, problems: [], machines: 1, online: 1 },
+    },
+    monitoring: { error: null, alerts: null },
+  };
+  const envRoutes = (path: string) => {
+    if (path === '/api/fleet/machines') return { status: 200, body: both };
+    if (path === '/api/fleet/state') return { status: 200, body: state };
+    if (path === '/api/fleet/core/de/now')
+      return { status: 200, body: { ...overview.machines[0]!.now!.data, rooms: [] } };
+    return routes(path);
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    adminEnvironment.set('product');
+    queryClient.clear();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    history.replaceState(null, '', '/');
+  });
+
+  it('по умолчанию — Прод; «Дев» перекрашивает пульт, подписывает вкладку, помнится и ведёт разделы ядра к стенду', async () => {
+    const calls = serve(envRoutes);
+    render(<AdminApp />);
+    const group = await screen.findByRole('radiogroup', { name: text.env.label }, { timeout: 10_000 });
+    const prod = within(group).getByRole('radio', { name: /Прод/ });
+    expect(prod).toHaveAttribute('aria-checked', 'true');
+    expect(prod).toHaveTextContent('cord.online');
+    expect(within(group).getByRole('radio', { name: /Дев/ })).toHaveTextContent('callcord.ru');
+    const page = document.querySelector('.admin-page')!;
+    expect(page).toHaveAttribute('data-env', 'product');
+    // Шапка раздела называет среду словом и сайтом.
+    expect(document.querySelector('.admin-bar .admin-envtag')).toHaveTextContent(/Прод\s*cord\.online/);
+    await waitFor(() => expect(document.querySelector('.admin-executor')).toHaveTextContent('meet, b'));
+
+    fireEvent.click(within(group).getByRole('radio', { name: /Дев/ }));
+    await waitFor(() => expect(page).toHaveAttribute('data-env', 'dev'));
+    expect(localStorage.getItem('cord:admin:environment')).toBe('dev');
+    expect(document.title).toBe(`${text.env.tabPrefix}: ${text.nav.overview} — ${text.app.title}`);
+    expect(document.querySelector('.admin-bar .admin-envtag')).toHaveAttribute('data-env', 'dev');
+    // Со стенда видно, что на продукте сбой: у «Прод» — точка и слово для диктора.
+    await waitFor(() =>
+      expect(
+        within(group).getByRole('radio', { name: new RegExp(`Прод.*${text.env.state.bad}`) }),
+      ).toBeInTheDocument(),
+    );
+    // Исполнитель — только машины стенда: «Вживую: meet» на стенде путал бы.
+    expect(document.querySelector('.admin-executor')).not.toHaveTextContent('meet');
+    // Grafana честно подписана: только продукт.
+    expect(screen.getByRole('link', { name: new RegExp(text.env.grafanaDev) })).toHaveAttribute(
+      'title',
+      text.env.grafanaDevHint,
+    );
+    fireEvent.click(screen.getByRole('link', { name: text.nav.meetings }));
+    expect(
+      await screen.findByText(`${text.meetings.now} — callcord.ru`, {}, { timeout: 10_000 }),
+    ).toBeInTheDocument();
+    expect(calls.some((c) => c.path === '/api/fleet/core/de/now')).toBe(true);
+    expect(calls.some((c) => c.path === '/api/fleet/support/counts?env=dev')).toBe(true);
+  }, 30_000);
+
+  it('одна среда — переключателя нет; выбор «Дев» на пульте без стенда показывает продукт и называет его службе', async () => {
+    setAdminEnvironment('dev');
+    serve(routes);
+    render(<AdminApp />);
+    await screen.findByRole('navigation', { name: text.app.menu }, { timeout: 10_000 });
+    await waitFor(() => expect(document.querySelector('.admin-page')).toHaveAttribute('data-env', 'product'));
+    expect(screen.queryByRole('radiogroup', { name: text.env.label })).toBeNull();
+    expect(activeEnvironment()).toBe('product');
+    // Выбор человека не стёрт: стенд вернётся — вернётся и «Дев».
+    expect(localStorage.getItem('cord:admin:environment')).toBe('dev');
   });
 });
 

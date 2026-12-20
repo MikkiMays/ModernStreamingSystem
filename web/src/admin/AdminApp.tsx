@@ -40,11 +40,21 @@ import {
   PHONE_QUERY,
 } from './kit';
 import { text } from '../i18n/admin/ru';
-import { FleetError, fleet, type Machine, type Me, type SupportCounts } from './api';
+import {
+  FleetError,
+  fleet,
+  type Environment,
+  type FleetState,
+  type Machine,
+  type Me,
+  type SupportCounts,
+} from './api';
 import { Login } from './Login';
 import { Skeleton, machineLabel } from './parts';
 import { dashboardUrl, NEW_TAB } from './grafana';
 import { adminTheme, setAdminTheme, type AdminTheme } from './theme';
+import { environmentOf, markActiveEnvironment, useEnvironment } from './environment';
+import { EnvironmentSwitch, EnvironmentTag } from './EnvironmentSwitch';
 
 import { POLL } from './polling';
 
@@ -119,7 +129,8 @@ export function sectionPath(section: Section): string {
   return section === 'overview' ? '/' : `/${section}`;
 }
 
-const queryClient = new QueryClient({
+/** Кэш запросов пульта; экспорт — для тестов, которые меняют ответ `me` между собой (`queryClient.clear()`). */
+export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: (count, error) => !(error instanceof FleetError) && count < 2,
@@ -142,18 +153,27 @@ export function AdminApp() {
   );
 }
 
-/** Контекст пульта для экранов: кто вошёл, машины, выбранная машина-ядро, переход между разделами. */
+/** Контекст пульта для экранов: кто вошёл, среда, её машины и ядро, переход между разделами. */
 export type Console = {
   me: Me;
   machines: Machine[];
-  /** Машина-контекст для разделов ядра (встречи, окно работ, безопасность). */
+  /** Среда на экране (переключатель «Прод / Дев»): каждый экран показывает только её. */
+  environment: Environment;
+  /** Среды, у которых на пульте есть машины; одна — переключателя нет. */
+  environments: Environment[];
+  /** Машины выбранной среды. */
+  scope: Machine[];
+  /** Машина-контекст для разделов ядра (встречи, окно работ, безопасность) — ядро выбранной среды. */
   machine: Machine | null;
   setMachine: (id: string) => void;
   go: (path: string) => void;
   signOut: () => void;
 };
 
-/** Знак пульта: красная плитка с тремя полосами — тот же, что во вкладке браузера (`icon.svg`). */
+/**
+ * Знак пульта: плитка с тремя полосами — тот же, что во вкладке браузера (`icon.svg`). Цвет — `--admin-mark`: на
+ * стенде он цвета стенда, как и значок вкладки (`useEnvironmentIcon`).
+ */
 export function ConsoleMark({ size = 28 }: { size?: number }) {
   return (
     <svg
@@ -164,7 +184,7 @@ export function ConsoleMark({ size = 28 }: { size?: number }) {
       aria-hidden="true"
       focusable="false"
     >
-      <rect width="48" height="48" rx="11" fill="var(--accent-fill)" />
+      <rect width="48" height="48" rx="11" fill="var(--admin-mark, var(--accent-fill))" />
       <g fill="#fff" transform="translate(9 9)">
         <rect x="2" y="6" width="6" height="18" rx="3" transform="rotate(-15 5 15)" />
         <rect x="12" y="0.5" width="6" height="29" rx="3" transform="rotate(-15 15 15)" />
@@ -224,11 +244,24 @@ function Shell({ me }: { me: Me }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const moved = useRef(false);
   const machines = useQuery({ queryKey: ['machines'], queryFn: () => fleet.get<Machine[]>('/machines') });
-  // Счётчик обращений в навигации: новые и просроченные видны из любого раздела.
+  const [environment, setEnvironment, environments] = useEnvironment(machines.data);
+  // Заголовок изменяющих запросов — среда, которая на экране (а не выбор, которого на пульте может не быть).
+  markActiveEnvironment(environment);
+  // Счётчик обращений в навигации — выбранной среды: новые и просроченные видны из любого раздела.
   const counts = useQuery({
-    queryKey: ['support-counts'],
-    queryFn: () => fleet.get<{ total: SupportCounts; machines: Record<string, unknown> }>('/support/counts'),
+    queryKey: ['support-counts', environment],
+    queryFn: () =>
+      fleet.get<{ total: SupportCounts; machines: Record<string, unknown> }>('/support/counts', {
+        env: environment,
+      }),
     refetchInterval: POLL.supportCounts,
+  });
+  // Состояние обеих сред — точкой у невыбранной в переключателе: со стенда видно, что на продукте сбой.
+  const state = useQuery({
+    queryKey: ['state'],
+    queryFn: () => fleet.get<FleetState>('/state'),
+    refetchInterval: POLL.state,
+    enabled: environments.length > 1,
   });
   const [machineId, setMachineId] = useState<string | null>(() => {
     try {
@@ -243,10 +276,15 @@ function Shell({ me }: { me: Me }) {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
   useEffect(() => {
-    document.title = `${text.nav[route.section]} — ${text.app.title}`;
+    // Вкладка стенда подписана с начала: в узкой вкладке браузера видно «Дев:», а не только «Обзор — …».
+    const prefix = environment === 'dev' ? `${text.env.tabPrefix}: ` : '';
+    document.title = `${prefix}${text.nav[route.section]} — ${text.app.title}`;
+  }, [route, environment]);
+  useEffect(() => {
     // Переход по навигации — фокус на заголовок раздела: диктор называет новый раздел, Tab идёт от него.
     if (moved.current) heading.current?.focus({ preventScroll: true });
   }, [route]);
+  useEnvironmentIcon(environment);
   const go = useCallback((path: string) => {
     history.pushState(null, '', path);
     moved.current = true;
@@ -263,7 +301,8 @@ function Shell({ me }: { me: Me }) {
       await client.invalidateQueries({ queryKey: ['me'] });
     }
   }, [client]);
-  const withCore = (machines.data ?? []).filter((m) => m.core?.credential);
+  const scope = (machines.data ?? []).filter((m) => environmentOf(m) === environment);
+  const withCore = scope.filter((m) => m.core?.credential);
   const machine = withCore.find((m) => m.id === machineId) ?? withCore[0] ?? null;
   const setMachine = (id: string) => {
     setMachineId(id);
@@ -273,7 +312,17 @@ function Shell({ me }: { me: Me }) {
       /* без памяти выбора */
     }
   };
-  const console: Console = { me, machines: machines.data ?? [], machine, setMachine, go, signOut };
+  const console: Console = {
+    me,
+    machines: machines.data ?? [],
+    environment,
+    environments,
+    scope,
+    machine,
+    setMachine,
+    go,
+    signOut,
+  };
   const live = me.executor.mode === 'ssh' && me.executor.sshMachines.length > 0;
   const total = counts.data?.total;
   const supportBadge = total ? total.fresh + total.breached : 0;
@@ -326,12 +375,14 @@ function Shell({ me }: { me: Me }) {
 
   // Исполнитель по машинам: где команды идут вживую, а где — только пробный прогон (у `main` пульт живёт на той же
   // машине, SSH к себе нет). Раньше метка «Вживую: msk» молчала про `main`, и «Выкатить» на нём казалось настоящим.
-  const liveIds = live ? me.executor.sshMachines : [];
-  const dryIds = (machines.data ?? []).map((m) => m.id).filter((id) => !liveIds.includes(id));
+  // Только машины выбранной среды: «Вживую: main» на стенде путал бы, где сработает кнопка.
+  const scopeIds = scope.map((m) => m.id);
+  const liveIds = live ? me.executor.sshMachines.filter((id) => scopeIds.includes(id)) : [];
+  const dryIds = scopeIds.filter((id) => !liveIds.includes(id));
   const executor = (
     <span
       className="admin-executor"
-      data-live={live || undefined}
+      data-live={liveIds.length > 0 || undefined}
       title={[
         liveIds.length ? `${text.app.executorLiveHint} ${liveIds.join(', ')}.` : '',
         dryIds.length || !live ? text.app.executorHint : '',
@@ -340,7 +391,7 @@ function Shell({ me }: { me: Me }) {
         .join(' ')}
     >
       <span className="admin-executor__dot" aria-hidden="true" />
-      {live ? (
+      {liveIds.length > 0 ? (
         <span>
           {text.app.executorLive}: {liveIds.join(', ')}
           {dryIds.length > 0 && (
@@ -356,18 +407,21 @@ function Shell({ me }: { me: Me }) {
     </span>
   );
 
-  // Ссылка — только когда Grafana пульта отвечает (`me.grafana`): иначе она вела на чужой вход или в пустоту.
+  // Ссылка — только когда Grafana пульта отвечает (`me.grafana`): иначе она вела на чужой вход или в пустоту. Grafana
+  // показывает только продукт (источник отсекает `env="dev"`) — на стенде это сказано на самой кнопке.
   const grafana = me.grafana ? (
     <a
       className="ui-button ui-button--secondary ui-button--sm admin-grafana"
       href={dashboardUrl()}
       {...NEW_TAB}
-      title={text.app.grafanaHint}
+      title={environment === 'dev' ? text.env.grafanaDevHint : text.app.grafanaHint}
     >
       <span className="ui-button__icon" aria-hidden="true">
         <LineChart />
       </span>
-      <span className="ui-button__label">{text.app.grafana}</span>
+      <span className="ui-button__label">
+        {environment === 'dev' ? text.env.grafanaDev : text.app.grafana}
+      </span>
       <ExternalLink className="admin-grafana__out" aria-hidden="true" />
     </a>
   ) : null;
@@ -386,8 +440,9 @@ function Shell({ me }: { me: Me }) {
     </div>
   );
 
+  // Выбор ядра — только когда в среде их несколько: одно ядро среды выбирает сам переключатель среды.
   const context =
-    CORE_SECTIONS.has(route.section) && withCore.length > 0 ? (
+    CORE_SECTIONS.has(route.section) && withCore.length > 1 ? (
       <label className="admin-context" title={text.app.coreHint}>
         <span className="admin-context__label">{text.app.core}</span>
         <Select value={machine?.id ?? ''} onChange={(event) => setMachine(event.target.value)}>
@@ -401,9 +456,18 @@ function Shell({ me }: { me: Me }) {
     ) : null;
 
   const jobCrumb = route.section === 'jobs' && route.rest[0];
+  const switcher = (variant: 'rail' | 'row') => (
+    <EnvironmentSwitch
+      variant={variant}
+      value={environment}
+      onChange={setEnvironment}
+      available={environments}
+      states={state.data?.environments}
+    />
+  );
 
   return (
-    <div className="admin-page" data-phone={phone || undefined}>
+    <div className="admin-page" data-phone={phone || undefined} data-env={environment}>
       <a className="admin-skip" href="#admin-main">
         {text.app.skip}
       </a>
@@ -414,6 +478,7 @@ function Shell({ me }: { me: Me }) {
             <div className="admin-rail__brand">
               <Brand />
             </div>
+            {environments.length > 1 && <div className="admin-rail__env">{switcher('rail')}</div>}
             <div className="admin-rail__scroll">{nav('rail')}</div>
             <div className="admin-rail__foot">{account}</div>
           </div>
@@ -443,10 +508,12 @@ function Shell({ me }: { me: Me }) {
           </div>
           {!phone && context}
           <div className="admin-bar__end">
+            {!phone && <EnvironmentTag environment={environment} />}
             {executor}
             {!phone && grafana}
           </div>
         </header>
+        {phone && environments.length > 1 && <div className="admin-env-row">{switcher('row')}</div>}
         {phone && context && <div className="admin-context-row">{context}</div>}
         <main className="admin-main" id="admin-main" tabIndex={-1}>
           <Suspense fallback={<Skeleton rows={4} />}>
@@ -489,6 +556,36 @@ function Shell({ me }: { me: Me }) {
       )}
     </div>
   );
+}
+
+/** Значок стенда для вкладки: та же плитка, цвета стенда (`--env-dev-fill` светлой темы). */
+const DEV_ICON =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#8b2fc9"/><g fill="#fff" transform="translate(9 9)"><rect x="2" y="6" width="6" height="18" rx="3" transform="rotate(-15 5 15)"/><rect x="12" y="0.5" width="6" height="29" rx="3" transform="rotate(-15 15 15)"/><rect x="22" y="4" width="6" height="22" rx="3" transform="rotate(-15 25 15)"/></g></svg>',
+  );
+const DEV_THEME_COLOR = { light: '#6f24a8', dark: '#35124f' } as const;
+
+/**
+ * Вкладка и полоса браузера стенда — цвета стенда: две вкладки пульта (прод и дев) различаются ещё до того, как на них
+ * посмотрели. На продукте — прежние значок и цвет из `admin.html`.
+ */
+function useEnvironmentIcon(environment: Environment) {
+  useEffect(() => {
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    const colors = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];
+    if (!icon && !colors.length) return;
+    const original = { icon: icon?.href, colors: colors.map((meta) => meta.content) };
+    if (environment === 'dev') {
+      if (icon) icon.href = DEV_ICON;
+      for (const meta of colors)
+        meta.content = meta.media.includes('dark') ? DEV_THEME_COLOR.dark : DEV_THEME_COLOR.light;
+    }
+    return () => {
+      if (icon && original.icon) icon.href = original.icon;
+      colors.forEach((meta, i) => (meta.content = original.colors[i]!));
+    };
+  }, [environment]);
 }
 
 const THEME_ICONS: Record<AdminTheme, ReactNode> = {

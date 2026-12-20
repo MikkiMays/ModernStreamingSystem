@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { Flag, PHONE_QUERY, Switch, useMediaQuery } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type Live as LiveData, type LiveHistory, type LiveMachine, type LiveRoom } from '../api';
+import { environmentOf } from '../environment';
 import { Meter, Sparkline } from '../charts';
 import {
   Dot,
@@ -27,9 +28,10 @@ import { LIVE_HISTORY_KEY, POLL } from '../polling';
 const t = text.live;
 
 /**
- * «Флот — live» (R209): весь флот одним экраном раз в 5 с — железо и нагрузка каждой машины, ядро Cord, SFU,
+ * «Флот — live» (R209): машины выбранной среды одним экраном раз в 5 с — железо и нагрузка каждой, ядро Cord, SFU,
  * шлюз, контейнеры, встречи и кто нагружает сеть; ряды за 30 минут — раз в 30 с. Источник упал — данные
- * прошлого обновления остаются с пометкой времени (§7 admin-panel.md).
+ * прошлого обновления остаются с пометкой времени (§7 admin-panel.md). Сводка — своей среды
+ * (`totalsByEnvironment`): продукт и стенд не складываются.
  */
 export function Live({ console }: { console: Console }) {
   const [paused, setPaused] = useState(false);
@@ -44,9 +46,15 @@ export function Live({ console }: { console: Console }) {
     queryFn: () => fleet.get<LiveHistory>('/live/history', { minutes: 30 }),
     refetchInterval: paused ? false : POLL.liveHistory,
   });
-  const data = live.data;
-  // Ядро продукта — по `/machines` (учётные данные пульта); `core` у машины в `/live` — это метрики ядра.
-  const { core: productMachine, states } = useProductNodes(console.machines);
+  const environment = console.environment;
+  const data = live.data && {
+    ...live.data,
+    machines: live.data.machines.filter((m) => environmentOf(m) === environment),
+    // Прежняя служба сводки по средам не давала — тогда сводка всего флота.
+    totals: live.data.totalsByEnvironment?.[environment] ?? live.data.totals,
+  };
+  // Ядро среды — по `/machines` (учётные данные пульта); `core` у машины в `/live` — это метрики ядра.
+  const { core: productMachine, states } = useProductNodes(console.scope);
   const productLive = data?.machines.find((m) => m.id === productMachine?.id) ?? null;
   const busiest = data?.totals.busiest
     ? data.machines.find((m) => m.id === data.totals.busiest!.machine)
@@ -60,7 +68,7 @@ export function Live({ console }: { console: Console }) {
   return (
     <div className="admin-stack">
       <Panel
-        title={t.totals}
+        title={`${t.totals} — ${text.env.sites[environment]}`}
         actions={
           <div className="admin-live-bar">
             <span className="admin-hint" aria-live="polite">

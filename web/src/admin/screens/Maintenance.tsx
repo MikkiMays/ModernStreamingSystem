@@ -5,6 +5,7 @@ import { Button, Field, Input, Switch } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type MaintenanceStatus, type Now } from '../api';
 import type { Console } from '../AdminApp';
+import { environmentOf } from '../environment';
 import {
   Confirm,
   DangerZone,
@@ -137,7 +138,8 @@ export function Maintenance({ console }: { console: Console }) {
     },
   });
 
-  if (!machine) return <Empty>{text.overview.noCore}</Empty>;
+  if (!machine) return <Empty>{text.env.noCore}</Empty>;
+  const environment = environmentOf(machine);
   const live = now.data?.live ?? 0;
   const humans = now.data?.humans ?? 0;
   const liveText = now.data
@@ -237,6 +239,7 @@ export function Maintenance({ console }: { console: Console }) {
         title={t.drainConfirmTitle}
         warning={`${t.drainWarning} ${liveText}`}
         confirmLabel={t.drainConfirm}
+        environment={environment}
         danger={false}
         busy={toggleDrain.isPending}
         error={toggleDrain.error}
@@ -272,6 +275,8 @@ export function Maintenance({ console }: { console: Console }) {
                   : t.finish
         }
         danger={mode === 'now'}
+        environment={environment}
+        guard={mode === 'now'}
         busy={lever.isPending}
         error={lever.error}
         disabled={mode !== 'finish' && problem !== null}

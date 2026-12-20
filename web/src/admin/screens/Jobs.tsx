@@ -5,7 +5,12 @@ import { Button, useToast } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type Job, type JobLine } from '../api';
 import type { Console } from '../AdminApp';
-import { Empty, ErrorLine, Panel, Pill, Skeleton, type Tone, when } from '../parts';
+import { environmentOf } from '../environment';
+import { EnvironmentTag } from '../EnvironmentSwitch';
+import { Confirm, Empty, ErrorLine, Panel, Pill, Skeleton, type Tone, when } from '../parts';
+
+/** Задачи, повтор которых вживую трогает людей: на продукте повтор ждёт напечатанного сайта (`Confirm guard`). */
+const DANGEROUS = new Set(['deploy', 'rollback', 'node.deploy', 'node.update', 'node.remove', 'node.add']);
 
 const TONE: Record<Job['status'], Tone> = {
   queued: 'neutral',
@@ -85,16 +90,17 @@ function argsText(args: Record<string, unknown>): string {
     .join(' ');
 }
 
-/** Список задач и экран одной задачи (§8.5): живой вывод опросом `after=N` раз в секунду. */
+/** Задачи выбранной среды и экран одной задачи (§8.5): живой вывод опросом `after=N` раз в секунду. */
 export function Jobs({ console, jobId }: { console: Console; jobId?: string }) {
   if (jobId) return <JobView id={jobId} console={console} />;
   return <JobList console={console} />;
 }
 
 function JobList({ console }: { console: Console }) {
+  const environment = console.environment;
   const jobs = useQuery({
-    queryKey: ['jobs'],
-    queryFn: () => fleet.get<Job[]>('/jobs', { limit: 100 }),
+    queryKey: ['jobs', 'list', environment],
+    queryFn: () => fleet.get<Job[]>('/jobs', { limit: 100, env: environment }),
     refetchInterval: 15_000,
   });
   return (
@@ -122,6 +128,8 @@ export function JobView({ id, console }: { id: string; console: Console }) {
   const toast = useToast();
   const [lines, setLines] = useState<JobLine[]>([]);
   const [cancelError, setCancelError] = useState<unknown>(null);
+  const [asking, setAsking] = useState(false);
+  const [repeating, setRepeating] = useState(false);
   const detail = useQuery({
     queryKey: ['job', id, lines.length ? lines[lines.length - 1]!.n : 0],
     queryFn: async () => {
@@ -147,6 +155,7 @@ export function JobView({ id, console }: { id: string; console: Console }) {
   };
   const repeat = async () => {
     if (!job) return;
+    setRepeating(true);
     try {
       const next = await fleet.post<Job>('/jobs', {
         kind: job.kind,
@@ -154,12 +163,18 @@ export function JobView({ id, console }: { id: string; console: Console }) {
         args: job.args,
         dryRun: job.dryRun,
       });
+      setAsking(false);
       void client.invalidateQueries({ queryKey: ['jobs'] });
       console.go(`/jobs/${next.id}`);
     } catch (failure) {
       setCancelError(failure);
+    } finally {
+      setRepeating(false);
     }
   };
+  // Машина задачи и её среда: ссылка на задачу могла прийти из другой среды, чем выбрана в рельсе.
+  const owner = job ? console.machines.find((m) => m.id === job.machine) : undefined;
+  const environment = owner ? environmentOf(owner) : undefined;
   const copy = async () => {
     await navigator.clipboard?.writeText(lines.map((l) => l.text).join('\n'));
     toast.add({ title: text.app.copied });
@@ -190,7 +205,8 @@ export function JobView({ id, console }: { id: string; console: Console }) {
                   variant="secondary"
                   size="sm"
                   icon={<RotateCcw size={16} />}
-                  onClick={() => void repeat()}
+                  // Пробный прогон повторяется сразу; настоящая задача — через подтверждение со средой.
+                  onClick={() => (job.dryRun ? void repeat() : setAsking(true))}
                 >
                   {text.jobs.repeat}
                 </Button>
@@ -208,6 +224,14 @@ export function JobView({ id, console }: { id: string; console: Console }) {
           <dl className="admin-dl">
             <dt>{text.jobs.machine}</dt>
             <dd>{job.machine}</dd>
+            {environment && (
+              <>
+                <dt>{text.env.target}</dt>
+                <dd>
+                  <EnvironmentTag environment={environment} />
+                </dd>
+              </>
+            )}
             <dt>{text.jobs.actor}</dt>
             <dd>{job.actor === 'owner' ? text.app.owner : text.app.agent}</dd>
             {job.summary && (
@@ -240,6 +264,18 @@ export function JobView({ id, console }: { id: string; console: Console }) {
           ))}
         </pre>
       </Panel>
+      <Confirm
+        open={asking}
+        onOpenChange={setAsking}
+        title={job ? `${text.jobs.repeat}: ${job.kind} · ${job.machine}` : ''}
+        confirmLabel={text.app.live}
+        danger={!!job && DANGEROUS.has(job.kind)}
+        environment={environment}
+        guard={!!job && DANGEROUS.has(job.kind)}
+        busy={repeating}
+        error={cancelError}
+        onConfirm={() => void repeat()}
+      />
     </div>
   );
 }

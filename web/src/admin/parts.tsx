@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertTriangle, FlaskConical, RefreshCw } from 'lucide-react';
-import { Button, Dialog, Field, Input, Segmented } from './kit';
+import { Button, Dialog, Field, Input } from './kit';
 import type { Environment, Machine } from './api';
 import { text } from '../i18n/admin/ru';
 import { failureText } from './api';
+import { EnvironmentTag } from './EnvironmentSwitch';
 
 /*
   Детали пульта (R220): один набор на все разделы — панель, ряд величин, плашка состояния, строка отказа, пустое
@@ -191,6 +192,8 @@ export function Confirm({
   busy,
   error,
   disabled,
+  environment,
+  guard,
   onConfirm,
 }: {
   open: boolean;
@@ -207,13 +210,25 @@ export function Confirm({
   error?: unknown;
   /** Ввод в диалоге неверен — главная кнопка недоступна (почему — сказано в самом диалоге). */
   disabled?: boolean;
+  /** Среда машины, над которой действие: первой строкой диалога — какая это среда. */
+  environment?: Environment;
+  /**
+   * Опасное действие вживую (выкатка, откат, обновление и удаление узла, работы сейчас): на продукте главная кнопка
+   * ждёт, пока напечатан его сайт, — выкатку продукта не нажать, думая, что это стенд.
+   */
+  guard?: boolean;
   onConfirm: () => void;
 }) {
   const [typed, setTyped] = useState('');
+  const [typedSite, setTypedSite] = useState('');
   useEffect(() => {
-    if (!open) setTyped('');
+    if (!open) {
+      setTyped('');
+      setTypedSite('');
+    }
   }, [open]);
-  const ready = !confirmWord || typed.trim() === confirmWord;
+  const site = guard && environment === 'product' ? text.env.sites.product : undefined;
+  const ready = (!confirmWord || typed.trim() === confirmWord) && (!site || typedSite.trim() === site);
   return (
     <Dialog
       open={open}
@@ -244,6 +259,12 @@ export function Confirm({
       }
     >
       <div className="admin-confirm">
+        {environment && (
+          <p className="admin-confirm__env" data-env={environment}>
+            <EnvironmentTag environment={environment} />
+            <span>{text.env.about[environment]}</span>
+          </p>
+        )}
         {warning && (
           <p className="admin-warning">
             <AlertTriangle size={16} aria-hidden="true" />
@@ -254,6 +275,16 @@ export function Confirm({
         {confirmWord && (
           <Field label={`${text.nodes.confirmName}: ${confirmWord}`}>
             <Input value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" />
+          </Field>
+        )}
+        {site && (
+          <Field label={text.env.confirmProduct(site)}>
+            <Input
+              value={typedSite}
+              onChange={(event) => setTypedSite(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
           </Field>
         )}
         <ErrorLine error={error} />
@@ -329,31 +360,6 @@ export function duration(seconds: number): string {
       ? `${hours} ${text.units.hours} ${minutes % 60} ${text.units.minutes}`
       : `${hours} ${text.units.hours}`;
   return minutes ? `${minutes} ${text.units.minutes}` : text.units.underMinute;
-}
-
-/** Выбор среды — только когда сред на машине пульта две (стенда с 06.12.2026 нет, и переключатель не показывается). */
-export function EnvironmentChoice({
-  value,
-  onChange,
-  available,
-}: {
-  value: Environment;
-  onChange: (next: Environment) => void;
-  available: Environment[];
-}) {
-  if (available.length < 2) return null;
-  return (
-    <Segmented<Environment>
-      size="sm"
-      aria-label={text.analytics.environment}
-      value={value}
-      onValueChange={onChange}
-      options={available.map((environment) => ({
-        value: environment,
-        label: text.pulse.environments[environment],
-      }))}
-    />
-  );
 }
 
 /** Короткое имя машины для выбора и подписей: «main · ядро продукта». Полное название — подсказкой. */

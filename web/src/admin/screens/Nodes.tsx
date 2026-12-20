@@ -5,6 +5,7 @@ import { Button, Dialog, Field, Flag, Input, Switch, useToast } from '../kit';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type AddServerPlan, type Job, type NodesView, type RegistryNode } from '../api';
 import type { Console } from '../AdminApp';
+import { environmentOf } from '../environment';
 import {
   Address,
   Confirm,
@@ -84,7 +85,7 @@ export function Nodes({ console }: { console: Console }) {
       console.go(`/jobs/${job.id}`);
     },
   });
-  if (!machine) return <Empty>{text.overview.noCore}</Empty>;
+  if (!machine) return <Empty>{text.env.noCore}</Empty>;
   const live = console.me.executor.mode === 'ssh' && console.me.executor.sshMachines.includes(machine.id);
   const data = nodes.data;
   const levels = new Map((data?.levels.data ?? []).map((l) => [l.id, l]));
@@ -261,6 +262,8 @@ export function Nodes({ console }: { console: Console }) {
         confirmWord={pending?.action === 'remove' ? pending.node.id : undefined}
         confirmLabel={live ? text.app.live : text.app.dryRun}
         danger={pending?.action === 'remove' || pending?.action === 'update'}
+        environment={environmentOf(machine)}
+        guard={live && (pending?.action === 'remove' || pending?.action === 'update')}
         dryRun={live && pending ? () => act.mutate({ ...pending, dryRun: true }) : undefined}
         busy={act.isPending}
         error={act.error}
