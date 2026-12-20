@@ -251,7 +251,15 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
         )}
       </TableBar>
       <div className="poker-felt-wrap" ref={play}>
-        <div className="poker-felt" ref={tableGeometry.ref}>
+        {/*
+          Пропорция сукна на телефоне живая (стол занимает всё место между полосой и лотком), поэтому
+          «во сколько раз высота меньше ширины» для полёта карт к центру (`--felt-ratio`) — из замера, а не из CSS.
+        */}
+        <div
+          className="poker-felt"
+          ref={tableGeometry.ref}
+          style={{ '--felt-ratio': (1 / tableGeometry.ratio).toFixed(4) } as CSSProperties}
+        >
           <CardMotion meeting={meeting} events={table.visualEvents} spots={spots} />
           {/* Борт, дорожка и сукно — три слоя одного стола, как у настоящего. */}
           <div className="poker-rail" aria-hidden="true" />
