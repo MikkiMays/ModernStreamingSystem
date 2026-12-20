@@ -225,6 +225,8 @@ describe('сводка приёма раз в 10 с (rooms/{id}/quality)', () =>
       rttMs: 100,
       relay: true,
       freezes: 2,
+      // Замер видео без названного источника — камера (М2).
+      freezesCamera: 2,
       reconnects: 1,
       micSeconds: 2,
     });
@@ -311,5 +313,82 @@ describe('музыка в сводке', () => {
     for (const why of ['unsupported', 'clock', 'no-url', 'format', 'stalled', 'blocked', 'feed'])
       expect(fallback(why)).toEqual({ mode: 'live', stalls: 0, fallback: why });
     expect(fallback('platform')).toEqual({ mode: 'live', stalls: 0 });
+  });
+});
+
+describe('разрезы замираний, паузы SFU и сторож пути в сводке (М2)', () => {
+  const video = (
+    id: string,
+    source: RxObservation['source'],
+    freezeCount: number,
+    totalFreezesDuration?: number,
+  ): RxObservation => ({
+    id,
+    kind: 'video',
+    source,
+    sample: sample({ packetsReceived: 100, freezeCount, totalFreezesDuration }),
+    targetMs: 0,
+  });
+
+  it('замирания — по источнику и по длительности; прежнее поле остаётся суммой', () => {
+    const rx = new RxQuality();
+    rx.observe(
+      [video('TR_cam', 'camera', 0, 0), video('TR_scr', 'screen', 0, 0), video('TR_cin', 'cinema', 5, 9)],
+      0,
+    );
+    // Камера: два замирания за 0,4 с — по 0,2 с; показ: одно на 5 с; кинозал стоит на прежних счётчиках.
+    rx.observe(
+      [video('TR_cam', 'camera', 2, 0.4), video('TR_scr', 'screen', 1, 5), video('TR_cin', 'cinema', 5, 9)],
+      2_000,
+    );
+    // Камера: ещё одно на 0,8 с.
+    rx.observe(
+      [
+        video('TR_cam', 'camera', 3, 1.2),
+        video('TR_scr', 'screen', 1, 5),
+        video('TR_cin', 'cinema', 6, 11.5),
+      ],
+      4_000,
+    );
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({
+      freezes: 5,
+      freezesCamera: 3,
+      freezesScreen: 1,
+      freezesCinema: 1,
+      freezeLe300: 2,
+      freezeLe1s: 1,
+      freezeLe3s: 1,
+      freezeGt3s: 1,
+    });
+  });
+
+  it('браузер без длительности замираний: источник посчитан, корзин нет', () => {
+    const rx = new RxQuality();
+    rx.observe([video('TR_cam', 'camera', 0)], 0);
+    rx.observe([video('TR_cam', 'camera', 4)], 2_000);
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ freezes: 4, freezesCamera: 4 });
+  });
+
+  it('паузы SFU и исходы сторожа пути копятся за окно и начинаются заново', () => {
+    const rx = new RxQuality();
+    rx.observe([], 0);
+    rx.notePauses({ count: 1, seconds: 2.4 });
+    rx.notePauses({ count: 2, seconds: 1.4 });
+    rx.noteRetries(['skipped', 'recovered', 'unchanged', 'unchanged']);
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({
+      pauses: 3,
+      pauseSeconds: 4,
+      retriesRecovered: 1,
+      retriesUnchanged: 2,
+      retriesSkipped: 1,
+    });
+    expect(rx.flush(2 * INTERVAL_MS)).toBeNull();
+  });
+
+  it('секунды пауз за окно не выше потолка ядра', () => {
+    const rx = new RxQuality();
+    rx.observe([], 0);
+    rx.notePauses({ count: 1, seconds: 5_000 });
+    expect(rx.flush(INTERVAL_MS)?.net).toEqual({ pauses: 1, pauseSeconds: 600 });
   });
 });

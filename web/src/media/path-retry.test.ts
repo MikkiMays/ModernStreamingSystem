@@ -4,6 +4,8 @@ import {
   MAX_ATTEMPTS,
   ORDERED_RETRY_MS,
   PathRetry,
+  RETRY_VERDICT_MS,
+  RetryLog,
   STARVED_RETRY_MS,
   starvedUplink,
   WAKE_GAP_MS,
@@ -314,5 +316,47 @@ describe('путь плохой — следим, не появилась ли �
     expect(retry.troubled).toBe(true);
     retry.observe(udp, 2000 + EPISODE_END_MS);
     expect(retry.troubled).toBe(false);
+  });
+});
+
+describe('чем кончилась попытка сторожа пути (М2)', () => {
+  it('путь стал хорошим после перезапуска — recovered, один раз', () => {
+    const log = new RetryLog();
+    log.started(0);
+    log.observe(true, 2_000);
+    expect(log.take()).toEqual([]);
+    log.observe(false, 4_000);
+    log.observe(false, 6_000);
+    expect(log.take()).toEqual(['recovered']);
+    expect(log.take()).toEqual([]);
+  });
+
+  it('путь всё ещё плохой через срок вердикта — unchanged', () => {
+    const log = new RetryLog();
+    log.started(0);
+    log.observe(true, RETRY_VERDICT_MS - 1);
+    expect(log.take()).toEqual([]);
+    log.observe(true, RETRY_VERDICT_MS);
+    expect(log.take()).toEqual(['unchanged']);
+    // Позже путь наладился сам — к той попытке это уже не относится.
+    log.observe(false, RETRY_VERDICT_MS + 60_000);
+    expect(log.take()).toEqual([]);
+  });
+
+  it('новая попытка закрывает прежнюю как unchanged; проба UDP «закрыт» — skipped', () => {
+    const log = new RetryLog();
+    log.started(0);
+    log.started(5_000);
+    log.skipped();
+    expect(log.take()).toEqual(['unchanged', 'skipped']);
+    log.observe(false, 6_000);
+    expect(log.take()).toEqual(['recovered']);
+  });
+
+  it('без попытки замеры ничего не дают', () => {
+    const log = new RetryLog();
+    log.observe(false, 0);
+    log.observe(true, 2_000);
+    expect(log.take()).toEqual([]);
   });
 });

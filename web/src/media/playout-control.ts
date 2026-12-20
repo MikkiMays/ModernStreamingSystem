@@ -23,11 +23,14 @@ import {
   type PlayoutDecision,
   type PlayoutSample,
 } from './playout';
+import type { VideoSource } from './freeze-stats';
 
 export interface PlayoutTrack {
   /** Устойчивый идентификатор дорожки: trackSid публикации. */
   id: string;
   kind: PlayoutClass;
+  /** Чьё это видео — для разреза замираний в сводке приёма и итоге звонка (`freeze-stats.ts`); у звука нет. */
+  source?: VideoSource;
   /**
    * Что с чем показывается вместе: камера с микрофоном, экран со звуком экрана.
    *
@@ -83,7 +86,13 @@ export class PlayoutController {
   private lastTransports: readonly TransportStats[] = [];
   /** Номер эпохи опросов: растёт, когда идущий опрос бросили (`abandon`). */
   private turn = 0;
-  private lastSamples: { id: string; kind: PlayoutClass; sample: PlayoutSample; targetMs: number }[] = [];
+  private lastSamples: {
+    id: string;
+    kind: PlayoutClass;
+    source?: VideoSource;
+    sample: PlayoutSample;
+    targetMs: number;
+  }[] = [];
 
   get link() {
     return this.linkState;
@@ -103,7 +112,13 @@ export class PlayoutController {
   }
 
   /** Отчёты inbound-rtp последнего опроса по дорожкам с их запасом — для сводки приёма (`rx-quality.ts`). */
-  get samples(): readonly { id: string; kind: PlayoutClass; sample: PlayoutSample; targetMs: number }[] {
+  get samples(): readonly {
+    id: string;
+    kind: PlayoutClass;
+    source?: VideoSource;
+    sample: PlayoutSample;
+    targetMs: number;
+  }[] {
     return this.lastSamples;
   }
 
@@ -225,7 +240,7 @@ export class PlayoutController {
         if (applied) entry.appliedMs = targetMs;
       }
       result.push({ ...decision, targetMs, id: track.id, kind: track.kind, applied });
-      this.lastSamples.push({ id: track.id, kind: track.kind, sample, targetMs });
+      this.lastSamples.push({ id: track.id, kind: track.kind, source: track.source, sample, targetMs });
     }
     return result;
   }
