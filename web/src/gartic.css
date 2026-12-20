@@ -1773,7 +1773,7 @@ button.gartic-album-option:hover:not(:disabled) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 240px;
     grid-template-rows: auto auto minmax(0, 1fr) auto;
-    gap: 6px var(--space-3);
+    gap: var(--space-2) var(--space-3);
     padding: 6px 8px;
   }
   .gartic-header {
@@ -1850,7 +1850,7 @@ button.gartic-album-option:hover:not(:disabled) {
   }
   .gartic-workspace {
     min-height: 0;
-    gap: 4px;
+    gap: var(--space-1);
   }
   .gartic-word {
     min-height: 28px;
@@ -1869,7 +1869,7 @@ button.gartic-album-option:hover:not(:disabled) {
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
     align-items: start;
-    gap: 4px var(--space-2);
+    gap: var(--space-1) var(--space-2);
     flex: 1;
     min-height: 120px;
   }
@@ -1896,7 +1896,7 @@ button.gartic-album-option:hover:not(:disabled) {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     justify-items: center;
-    gap: 4px;
+    gap: var(--space-1);
     padding: 2px;
   }
   .gartic-palette button {

@@ -2212,14 +2212,26 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+  /* Кнопки ведущего сжимаются последними, а вторая из них («Раздать» рядом с «Продолжить») — значком:
+     строка у полосы одна и на 360 px. Имя кнопки остаётся текстом — для диктора. */
   .poker-host-actions {
     width: auto;
-    flex: none;
+    flex: 0 1 auto;
     flex-wrap: nowrap;
+    min-width: 0;
     margin-left: 0;
   }
   .poker-host-actions .button {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .poker-host-actions .button.secondary {
     flex: none;
+    gap: 0;
+    padding-inline: 8px;
+    font-size: 0;
   }
   .poker-view {
     padding: 6px 9px;
@@ -2227,7 +2239,7 @@
   .poker-controls {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 5px;
+    gap: var(--space-1);
     padding: 5px;
   }
   .poker-mine {
@@ -2266,7 +2278,7 @@
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
-    gap: 6px;
+    gap: var(--space-2);
   }
   .poker-action {
     min-width: 0;
@@ -2309,7 +2321,7 @@
     min-width: 0;
   }
   .poker-sizer-row .button {
-    min-height: 48px;
+    min-height: var(--control-touch);
     white-space: nowrap;
   }
   .poker-sizer-row .button.ghost {
@@ -2352,7 +2364,7 @@
     position: relative;
     grid-template-columns: minmax(0, 1fr) var(--poker-tray);
     grid-template-rows: auto minmax(0, 1fr);
-    gap: 6px var(--space-2);
+    gap: var(--space-1) var(--space-2);
   }
   /* Зрители колонкой справа (`stage.css`): стол отдаёт им поле целиком — и сукно, и колонку. */
   .stage:has(> .people-strip) > .poker-main > .poker {
@@ -2484,7 +2496,7 @@
   .poker-controls {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
+    gap: var(--space-1);
     padding: 6px;
   }
   .poker-mine {
@@ -2517,7 +2529,7 @@
   .poker-actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+    gap: var(--space-1);
   }
   .poker-action {
     min-width: 0;
@@ -2531,7 +2543,7 @@
     text-align: center;
   }
   .poker-sizer {
-    gap: 6px;
+    gap: var(--space-1);
   }
   .poker-steps {
     display: grid;
@@ -2547,7 +2559,7 @@
   }
   .poker-sizer-row {
     flex-wrap: wrap;
-    row-gap: 2px;
+    row-gap: var(--space-0-5);
   }
   .poker-sizer-row .slider {
     flex: 1 0 100%;
@@ -2556,7 +2568,7 @@
     margin: 0;
   }
   .poker-sizer-row .button {
-    min-height: 44px;
+    min-height: var(--touch-target);
   }
   .poker-sizer-row .button.primary {
     flex: 1;

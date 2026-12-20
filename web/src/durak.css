@@ -1860,7 +1860,7 @@
       justify-items: center;
       min-height: 0;
       padding: 2px 0 2px;
-      row-gap: 2px;
+      row-gap: var(--space-0-5);
     }
     & .durak-dock-note {
       justify-self: center;
