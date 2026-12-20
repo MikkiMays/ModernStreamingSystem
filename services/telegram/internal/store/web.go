@@ -33,6 +33,8 @@ const (
 	WebReturnHome = "home"
 	// WebReturnSettings — в «Настройки → Аккаунты».
 	WebReturnSettings = "settings"
+	// WebReturnDevice — на страницу подтверждения входа приложения `/device` (шаг 6.1, device.go).
+	WebReturnDevice = "device"
 )
 
 // webSeenEvery — заход в сессию записывается не чаще: запись на каждый запрос сайта базе не нужна.
@@ -97,7 +99,7 @@ func (s *Store) StartWebLogin(ctx context.Context, login WebLogin, now time.Time
 		return err
 	}
 	switch {
-	case login.ReturnTo != WebReturnHome && login.ReturnTo != WebReturnSettings:
+	case login.ReturnTo != WebReturnHome && login.ReturnTo != WebReturnSettings && login.ReturnTo != WebReturnDevice:
 		return errors.New("вход на сайте: куда вернуть — не из списка")
 	case login.Verifier == "" || login.Nonce == "":
 		return errors.New("вход на сайте: попытка без проверочной строки или одноразового слова")
