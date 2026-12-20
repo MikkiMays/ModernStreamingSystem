@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Meeting } from './meeting';
+import { CAMERA_HOLD_RESYNC_MS, CAMERA_HOLD_RETRY_MS, Meeting } from './meeting';
 import { maintenance, noteCapabilities, watchMaintenance } from './maintenance';
 import { MUSIC_GAP_MS } from './music-feed';
 import { savePreferences } from './preferences';
 import { forgoDeviceProfile } from './identity';
-import { flush } from './insight';
+import { flush, resetInsightForTest } from './insight';
 import type { Admission, Snapshot } from '../api/types';
 vi.mock('../media/session', async () => {
   const { Store } = await import('./store');
@@ -878,27 +878,160 @@ describe('причина остановки своей камеры — ядру
   const accept = (next: Snapshot) =>
     (meeting.control as unknown as { onSnapshot(snapshot: Snapshot): void }).onSnapshot(next);
 
+  const command = () => meeting.control.command as unknown as ReturnType<typeof vi.fn>;
+  /** Снимок, где сам участник на связи в поколении `generation` и ядро показывает его пометку `cameraHold`. */
+  const self = (sequence: number, generation: number, cameraHold?: string) => ({
+    ...snapshot,
+    sequence,
+    participants: [{ ...person('guest', 'CONNECTED'), generation, ...(cameraHold ? { cameraHold } : {}) }],
+  });
+
   it('уходит на каждую смену — и только на смену; камера пошла — пометка снята', async () => {
     meeting.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(holds()).toEqual([]);
     hold().set('link');
+    await vi.advanceTimersByTimeAsync(0);
+    hold().set('link');
+    await vi.advanceTimersByTimeAsync(0);
+    hold().set('device');
+    await vi.advanceTimersByTimeAsync(0);
+    hold().set(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holds()).toEqual(['link', 'device', '']);
+  });
+
+  /*
+    Ревью волны (20.12.2026): команда ушла по сокету, ответа нет 2,5 с — она же уходит запросом; следующая, посланная
+    в это время, могла лечь раньше прежней, и у зрителей навсегда оставалось «камера на паузе» поверх живой камеры.
+  */
+  it('пока команда в пути, следующая ждёт; уходит последнее слово, а не все промежуточные', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    let answer!: (ack: object) => void;
+    command().mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     hold().set('link');
     hold().set('device');
     hold().set(null);
-    expect(holds()).toEqual(['link', 'device', '']);
+    expect(holds()).toEqual(['link']);
+    answer({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holds()).toEqual(['link', '']);
+  });
+
+  it('ядро не ответило — пометка не считается сказанной: повтор с паузой, а не никогда', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    command().mockRejectedValueOnce(new Error('offline'));
+    hold().set('link');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holds()).toEqual(['link']);
+    await vi.advanceTimersByTimeAsync(CAMERA_HOLD_RETRY_MS);
+    expect(holds()).toEqual(['link', 'link']);
+    // Принято — больше не повторяется.
+    await vi.advanceTimersByTimeAsync(10 * CAMERA_HOLD_RETRY_MS);
+    expect(holds()).toEqual(['link', 'link']);
+  });
+
+  it('старое ядро команды не знает: снимок без пометки не даёт повтора на каждом снимке', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    command().mockImplementation(async (sent: { type: string }) => {
+      if (sent.type === 'camera.hold') throw new Error('INVALID_COMMAND');
+      return {};
+    });
+    hold().set('link');
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 20; i++) accept(self(10 + i, 1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holds()).toEqual(['link']);
+    // Повторы — с растущей паузой, а не чаще.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(holds().length).toBeLessThanOrEqual(4);
+  });
+
+  it('ядро приняло, а снимок того же поколения показывает другое — сказать снова, после паузы', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    snapshot = self(5, 1, 'link');
+    accept(snapshot);
+    hold().set('link');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holds()).toEqual(['link']);
+    // Снимок показывает то же — ничего не шлём.
+    accept(self(6, 1, 'link'));
+    await vi.advanceTimersByTimeAsync(CAMERA_HOLD_RESYNC_MS * 2);
+    expect(holds()).toEqual(['link']);
+    // Пометки у ядра нет, хотя оно её приняло (опоздавшая старая команда, потерянная запись). Снимок мог отстать —
+    // сразу не шлём; через паузу всё так же — говорим снова.
+    snapshot = self(7, 1);
+    accept(snapshot);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holds()).toEqual(['link']);
+    command().mockImplementationOnce(async () => {
+      snapshot = self(8, 1, 'link');
+      return {};
+    });
+    await vi.advanceTimersByTimeAsync(CAMERA_HOLD_RESYNC_MS);
+    expect(holds()).toEqual(['link', 'link']);
+    // Ядро снова показывает пометку — повторов больше нет.
+    await vi.advanceTimersByTimeAsync(10 * CAMERA_HOLD_RESYNC_MS);
+    expect(holds()).toEqual(['link', 'link']);
+  });
+
+  it('снимок отстал и догнал сам — повторять нечего', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    snapshot = self(5, 1, 'link');
+    accept(snapshot);
+    hold().set('link');
+    await vi.advanceTimersByTimeAsync(0);
+    accept(self(6, 1));
+    snapshot = self(7, 1, 'link');
+    accept(snapshot);
+    await vi.advanceTimersByTimeAsync(10 * CAMERA_HOLD_RESYNC_MS);
+    expect(holds()).toEqual(['link']);
+  });
+
+  it('служебная команда о камере — не «функция, которой пользуются» в аналитике', async () => {
+    resetInsightForTest();
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    hold().set('link');
+    await meeting.command('message.send', 'привет');
+    await vi.advanceTimersByTimeAsync(11_000);
+    await flush();
+    const features = fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith('/api/v1/t'))
+      .flatMap(
+        ([, init]) =>
+          (
+            JSON.parse(String((init as RequestInit).body)) as {
+              events: { n: string; p: { name?: string } }[];
+            }
+          ).events,
+      )
+      .filter((event) => event.n === 'feature')
+      .map((event) => event.p.name);
+    expect(features).toContain('chat');
+    expect(features).not.toContain('camera');
   });
 
   it('после переподключения (новое поколение) действующая пометка говорится заново, снятая — нет', async () => {
     meeting.start();
     await vi.advanceTimersByTimeAsync(0);
     hold().set('link');
+    await vi.advanceTimersByTimeAsync(0);
     accept({ ...snapshot, sequence: 2, participants: [{ ...person('guest', 'CONNECTED'), generation: 0 }] });
+    await vi.advanceTimersByTimeAsync(0);
     expect(holds()).toEqual(['link']);
     accept({ ...snapshot, sequence: 3, participants: [{ ...person('guest', 'CONNECTED'), generation: 1 }] });
+    await vi.advanceTimersByTimeAsync(0);
     expect(holds()).toEqual(['link', 'link']);
     hold().set(null);
+    await vi.advanceTimersByTimeAsync(0);
     accept({ ...snapshot, sequence: 4, participants: [{ ...person('guest', 'CONNECTED'), generation: 2 }] });
+    await vi.advanceTimersByTimeAsync(0);
     expect(holds()).toEqual(['link', 'link', '']);
   });
 
