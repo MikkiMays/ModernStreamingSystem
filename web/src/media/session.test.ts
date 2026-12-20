@@ -5467,6 +5467,52 @@ describe('упорядоченный путь, которому плохо: по
     }
   });
 
+  /*
+    Замирания чужих камер — признак беды пути, но только пока страница видна: скрытая вкладка кадров не рисует, и
+    счётчик замираний у неё растёт сам по себе. Иначе свернувший окно получал бы ступень ниже и подсказку ни за что.
+  */
+  it('замирания чужих камер на TCP дают подсказку, а у скрытой страницы — нет', async () => {
+    const { media, inner, stats, polls } = pathFixture();
+    let frozen = 0;
+    Object.defineProperty(inner.playout, 'samples', {
+      get: () => [
+        {
+          id: 'TR_cam',
+          kind: 'video',
+          source: 'camera',
+          sample: { timestamp: 0, freezeCount: frozen },
+          targetMs: 0,
+        },
+      ],
+    });
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    /** Столько опросов, и перед каждым у чужой камеры ещё одно замирание. */
+    const freezing = async (count: number) => {
+      for (let i = 0; i < count; i++) {
+        frozen += 1;
+        await polls(1, { rtp: 1_000 });
+      }
+    };
+    try {
+      stats.ordered = true;
+      stats.link = tcp(30);
+      hidden.mockReturnValue(true);
+      await freezing(5);
+      expect(media.pathHint.get()).toBe(false);
+      await freezing(25);
+      expect(media.pathHint.get()).toBe(false);
+      hidden.mockReturnValue(false);
+      // Первый видимый опрос — замирания, накопленные скрытой страницей, не в счёт.
+      await polls(2, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      await freezing(3);
+      expect(media.pathHint.get()).toBe(true);
+    } finally {
+      hidden.mockRestore();
+      media.dispose();
+    }
+  });
+
   it('сторож пути перезапустил ICE, а путь остался TCP — исход `unchanged` уходит в сводку и в итог звонка', async () => {
     const { media, room, stats, polls } = pathFixture();
     const restart = vi.fn(async () => {});

@@ -1418,12 +1418,16 @@ export class MediaSession {
       // Упорядоченный путь, которому плохо (К2): камера ступенью ниже (`observeCameraLoad`) и тихая подсказка.
       // Замер без отчёта дорожек пропускается: путь в нём прежний, а замираний «ноль» — не свидетельство.
       if (read && this.playout.link.ice === 'connected') {
+        // Скрытая страница кадров не рисует, и счётчик замираний у неё растёт сам: такие замирания — не беда
+        // пути. Счётчик при этом читается, чтобы накопленное скрытой страницей не засчиталось после возврата.
+        const frozen = this.cameraFreezes.take(this.playout.samples);
+        const hidden = typeof document !== 'undefined' && document.hidden;
         this.orderedPath.observe(
           {
             path: this.playout.link.path,
             rttMs: this.playout.link.rttMs,
             jitterMs: this.playout.link.jitterMs,
-            cameraFreezes: this.cameraFreezes.take(this.playout.samples),
+            cameraFreezes: hidden ? 0 : frozen,
             starved,
           },
           Date.now(),
