@@ -150,7 +150,7 @@ const DEVICE_ERRORS: Record<string, 'denied' | 'no-device' | 'device-busy' | 'un
   DeviceUnsupportedError: 'unsupported',
 };
 
-/** Ошибки LiveKit — по имени класса (`livekit-client` 2.22, `room/errors`): связь со звонком. */
+/** Ошибки LiveKit — по имени класса (`livekit-client` 2.26, `room/errors`): связь со звонком. */
 const CALL_ERRORS = new Set([
   'ConnectionError',
   'NegotiationError',

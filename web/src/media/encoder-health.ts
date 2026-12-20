@@ -285,7 +285,7 @@ export function encoderStarved(sample: {
  * ОТКУДА 10. Для слоя, на который никто не подписан, LiveKit в Firefox не полагается на один
  * `active = false` («FireFox does not support setting encoding.active to false»): там же он ставит
  * `maxBitrate = 10`, `scaleResolutionDownBy = 4` и `maxFrameRate = 2`
- * (`livekit-client/src/room/track/LocalVideoTrack.ts:764-778`, версия 2.22.4). На 10 бит/с кадров
+ * (`livekit-client/src/room/track/LocalVideoTrack.ts:773-783`, версия 2.26.3). На 10 бит/с кадров
  * практически нет: `framesEncoded` стоит, а отчёт и — если браузер `active` не принял — параметры
  * говорят «слой включён». Сторож камеры видел «смотрят, а кадры стоят» и перезахватывал камеру.
  * Тот же признак уже читает `retune.ts`, чтобы не разбудить погашенный слой настоящим битрейтом.

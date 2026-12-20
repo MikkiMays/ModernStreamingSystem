@@ -13,7 +13,7 @@ import type { IceServerLike } from './udp-probe';
  * путь через 443 на сервере жив и везёт настоящее медиа, не уходя для этого в сеть без UDP
  * (`e2e/turn-tls.spec.ts`). В интерфейсе выключателя нет: это рычаг поддержки, а не настройка.
  *
- * КАК ЭТО ПРОХОДИТ ЧЕРЕЗ SDK (livekit-client 2.22.4, `RTCEngine.makeRTCConfiguration`). `rtcConfig` из
+ * КАК ЭТО ПРОХОДИТ ЧЕРЕЗ SDK (livekit-client 2.26.3, `RTCEngine.makeRTCConfiguration`). `rtcConfig` из
  * `room.connect` копируется разворотом (`{ ...rtcConfig }`) при каждой сборке конфигурации соединения —
  * до входа, после ответа на вход и после resume. Серверные `iceServers` SDK берёт, **только если своих
  * нет** (`!rtcConfig.iceServers`), — не сливает, а заменяет целиком. Задать свои заранее нельзя: учётку

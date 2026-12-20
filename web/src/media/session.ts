@@ -1276,7 +1276,7 @@ export class MediaSession {
    * любой миг сигнала или подтверждённая смена отпечатка сетей давали плашку с отсчётом и `media.lost`, а
    * при зависшем ядре — конец встречи через 20 с.
    *
-   * Какие соединения бывают (livekit-client 2.22.4, `PCTransportManager.ts`, `RTCEngine.ts`). По умолчанию
+   * Какие соединения бывают (livekit-client 2.26.3, `PCTransportManager.ts`, `RTCEngine.ts`). По умолчанию
    * (`singlePeerConnection: true`) оно одно — `publisher` в режиме `publisher-only`: поднято с самого входа
    * и несёт и приём, и отдачу, а `subscriber` нет вовсе. Если сервер не знает пути `/rtc/v1`, SDK уходит на
    * два соединения (`subscriber-primary`): `subscriber` поднят с входа, а `publisher` остаётся `new`, пока
