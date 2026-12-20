@@ -256,6 +256,7 @@ jobs:
         run: |
           bash backlog/bin/active-meetings-test.sh
           bash backlog/bin/deploy-test.sh
+          bash backlog/bin/ship-test.sh
       # Пульт флота (R207, профиль `admin`): служба `fleet` тем же образом, что идёт на A, без сети; compose с
       # профилем; настройщик `.local/fleet.env`.
       - name: Verify the fleet console service
