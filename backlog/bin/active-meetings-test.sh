@@ -11,6 +11,10 @@
 # которая записывает, из какого каталога её позвали, и отвечает по таблице случая. Окружение вызывающего не
 # просачивается (`env -i`): `CORD_INSTALL` задаёт только сам случай.
 #
+# Машина без ядра (ядро в Москве, 20.12.2026): у установки есть `.local/product-ssh` — скрипт не спрашивает локальную
+# базу (она остановлена — ответ был бы «встреч нет»), а спрашивает продукт по ssh. Вместо `ssh` — ловушка: пишет свои
+# аргументы в журнал, печатает ответ и выходит с кодом случая (`FAKE_SSH_RC`).
+#
 # Выход 0 — все случаи сошлись.
 set -euo pipefail
 
@@ -44,6 +48,14 @@ exit 99
 SH
 chmod +x "$work/bin/docker"
 
+cat >"$work/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_SSH_LOG"
+[[ -z ${FAKE_SSH_OUT-} ]] || echo "$FAKE_SSH_OUT"
+exit "${FAKE_SSH_RC:-0}"
+SH
+chmod +x "$work/bin/ssh"
+
 STACK=$'gateway\npostgres\nserver\n'
 MEETING='Планёрка · abc-defg-hij · узел main · людей: 2'
 
@@ -56,13 +68,15 @@ layout() {
 
 results=()
 fails=0
+ARGS=()
 # check <имя> <выход> <строка в выводе> <каталог, из которого спрошен docker; - — docker не зван> [ПЕРЕМЕННАЯ=значение…]
 check() {
   local name=$1 want_rc=$2 want_text=$3 want_dir=$4 out rc=0 problems=()
   shift 4
   : >"$work/log"
-  out=$(env -i PATH="$work/bin:/usr/bin:/bin" HOME="$work" FAKE_LOG="$work/log" CORD_PRODUCT_DIR="$product" "$@" \
-    bash "$checkout/backlog/bin/active-meetings.sh" 2>&1) || rc=$?
+  : >"$work/ssh.log"
+  out=$(env -i PATH="$work/bin:/usr/bin:/bin" HOME="$work" FAKE_LOG="$work/log" FAKE_SSH_LOG="$work/ssh.log" \
+    CORD_PRODUCT_DIR="$product" "$@" bash "$checkout/backlog/bin/active-meetings.sh" ${ARGS[@]+"${ARGS[@]}"} 2>&1) || rc=$?
   [[ $rc == "$want_rc" ]] || problems+=("выход $rc, ждали $want_rc")
   grep -qF -- "$want_text" <<<"$out" || problems+=("в выводе нет «$want_text»")
   if [[ $want_dir == - ]]; then
@@ -97,6 +111,43 @@ check "CORD_INSTALL с .env — спрашивает его" 1 "Идут вст�
 
 layout 1 1
 check "у рабочей копии свой .env — спрашивает её, не продукт" 0 "Живых встреч нет." "$checkout" FAKE_PS="$STACK"
+
+# ── Машина без ядра: `.local/product-ssh` установки ─────────────────────────────────────────────────────────────────
+# check_ssh <имя> <выход> <строка в выводе> <строка в журнале ssh> [ПЕРЕМЕННАЯ=значение…]: docker не зван ни разу
+# (каталог «-» у check), а ssh зван с этой строкой.
+check_ssh() {
+  local name=$1 want_rc=$2 want_text=$3 want_ssh=$4
+  shift 4
+  check "$name" "$want_rc" "$want_text" - "$@"
+  if [[ ${results[-1]} == "  PASS  $name" ]] && ! grep -qF -- "$want_ssh" "$work/ssh.log"; then
+    results[-1]="  FAIL  $name — в журнале ssh нет «$want_ssh»: $(head -1 "$work/ssh.log")"
+    fails=$((fails + 1))
+  fi
+}
+layout 0 1
+mkdir -p "$product/.local"
+echo cord-ru >"$product/.local/product-ssh"
+check_ssh "product-ssh: продукт ответил «встреч нет» — выход 0, локальный docker не зван" 0 "Живых встреч нет." \
+  "cord-ru cd /opt/ModernStreamingSystem && backlog/bin/active-meetings.sh" FAKE_SSH_OUT="Живых встреч нет." FAKE_SSH_RC=0
+check_ssh "product-ssh: ssh без пароля и с тайм-аутом" 0 "" "-o BatchMode=yes -o ConnectTimeout=10" FAKE_SSH_RC=0
+check_ssh "product-ssh: говорит, кого спросил" 0 "Спрашиваю продукт: cord-ru" "cord-ru" FAKE_SSH_RC=0
+check_ssh "product-ssh: встречи идут — выход 1" 1 "$MEETING" "cord-ru" FAKE_SSH_OUT="$MEETING" FAKE_SSH_RC=1
+check_ssh "product-ssh: продукт сам не знает — выход 2" 2 "" "cord-ru" FAKE_SSH_RC=2
+check_ssh "product-ssh: ssh не достучался — не знаю, а не «встреч нет»" 2 "Не знаю, идут ли встречи: cord-ru не ответил" \
+  "cord-ru" FAKE_SSH_RC=255
+check_ssh "product-ssh: чужой код — не знаю" 2 "cord-ru не ответил" "cord-ru" FAKE_SSH_RC=127
+ARGS=(--node de)
+check_ssh "product-ssh: --node доходит до продукта" 0 "" "backlog/bin/active-meetings.sh --node de" FAKE_SSH_RC=0
+ARGS=()
+echo 'root@cord-ru:/srv/cord' >"$product/.local/product-ssh"
+check_ssh "product-ssh: каталог установки из файла" 0 "" "root@cord-ru cd /srv/cord && backlog/bin/active-meetings.sh" \
+  FAKE_SSH_RC=0
+printf 'cord-ru;reboot\n' >"$product/.local/product-ssh"
+check "product-ssh: мусор в файле — не знаю, ssh не зван" 2 "product-ssh" - FAKE_SSH_RC=0
+[[ ! -s $work/ssh.log ]] || { results[-1]="  FAIL  product-ssh: мусор в файле — ssh зван"; fails=$((fails + 1)); }
+: >"$product/.local/product-ssh"
+check "product-ssh пуст — прежний локальный вопрос" 0 "Живых встреч нет." "$product" FAKE_SSH_RC=255 FAKE_PS="$STACK"
+[[ ! -s $work/ssh.log ]] || { results[-1]="  FAIL  product-ssh пуст — ssh зван"; fails=$((fails + 1)); }
 
 printf '%s\n' "${results[@]}"
 echo "active-meetings: случаев ${#results[@]}, не сошлось $fails"

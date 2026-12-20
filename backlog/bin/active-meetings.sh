@@ -14,6 +14,13 @@
 # `docker compose` не разбирает `compose.yaml`, и прежде скрипт из worktree отвечал «встреч нет» с выходом 0,
 # ничего не спросив (итоговое ревью освежения 12.12.2026, M-8) — а на этом выходе держится правило выкатки.
 # Теперь «не знаю» — всегда выход 2: нет `.env`, `docker compose` не ответил, база не ответила.
+#
+# Машина без ядра (ядро в Москве, 20.12.2026): у установки машины пульта своя база остановлена (холодный резерв), и
+# локальный вопрос ответил бы «встреч нет» — а на этом ответе держится правило выкатки. Поэтому файл установки
+# `.local/product-ssh` — одна строка `<цель ssh>[:<каталог установки>]` (каталог по умолчанию
+# `/opt/ModernStreamingSystem`) — велит спросить продукт: `ssh <цель> "cd <каталог> && backlog/bin/active-meetings.sh
+# <те же аргументы>"`, без пароля и с тайм-аутом. Выходы 0/1/2 продукта — как есть; ssh не достучался или любой другой
+# код — «не знаю», выход 2. Локальный docker тогда не спрашивается вовсе. Пустой файл — прежний локальный вопрос.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -34,6 +41,25 @@ if [[ ! -f $INSTALL/.env ]]; then
   exit 2
 fi
 cd "$INSTALL" || exit 2
+
+product=$(head -n 1 .local/product-ssh 2>/dev/null | tr -d '[:space:]')
+if [[ -n $product ]]; then
+  target=${product%%:*} dir=/opt/ModernStreamingSystem
+  [[ $product != *:* ]] || dir=${product#*:}
+  if [[ ! $target =~ ^([A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+$ || ! $dir =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+    echo "Не знаю, идут ли встречи: в $INSTALL/.local/product-ssh ждали «<цель ssh>[:<каталог>]», а там «$product»." >&2
+    exit 2
+  fi
+  echo "Спрашиваю продукт: $target ($dir)." >&2
+  remote="cd $(printf '%q' "$dir") && backlog/bin/active-meetings.sh"
+  (($# == 0)) || remote+=" $(printf '%q ' "$@")"
+  # -n: не читать stdin вызывающего (deploy.sh и node.sh зовут скрипт в цикле).
+  ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$target" "$remote"
+  rc=$?
+  case $rc in 0 | 1 | 2) exit "$rc" ;; esac
+  echo "Не знаю, идут ли встречи: $target не ответил (ssh, код $rc)." >&2
+  exit 2
+fi
 
 NODE=
 if [[ ${1:-} == --node ]]; then NODE=${2:?--node <id>}; fi
