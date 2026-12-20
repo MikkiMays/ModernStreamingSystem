@@ -1499,6 +1499,7 @@
       "enter": "Digite o código que aparece no app",
       "field": "Código do app",
       "next": "Continuar",
+      "checking": "Verificando o código…",
       "signInFirst": "Para confirmar a entrada no app, entre aqui com o Telegram",
       "question": "Entrar no {{app}}?",
       "apps": {

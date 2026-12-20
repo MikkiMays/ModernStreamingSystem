@@ -63,6 +63,9 @@ const Activity = lazyPart(() =>
 const GuestPage = lazyPart(() =>
   import('./guest/GuestPage').then((module) => ({ default: module.GuestPage })),
 );
+const DevicePage = lazyPart(() =>
+  import('./ui/account/DevicePage').then((module) => ({ default: module.DevicePage })),
+);
 function initialDestination() {
   try {
     return parseInvite(location.href);
@@ -555,6 +558,13 @@ export default function App() {
       <Suspense fallback={null}>
         <Activity />
         <BootGate />
+      </Suspense>
+    );
+  // Подтверждение входа приложения Cord по коду (шаг 6.1): своя дверь, без рабочего места и сессии ядра.
+  if (location.pathname === '/device')
+    return (
+      <Suspense fallback={null}>
+        <DevicePage />
       </Suspense>
     );
   // Гость по пропуску (`/g#<пропуск>`): пропуск — во фрагменте адреса, страница — своя дверь, без рабочего места.

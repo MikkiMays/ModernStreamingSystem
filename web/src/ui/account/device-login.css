@@ -4,6 +4,10 @@
   куда нажать; ниже, под чертой, — короткий код крупно (он и есть главное на экране: его вводят руками на другом
   устройстве), срок и адрес страницы; внизу — ожидание. На Android QR нет: вход — кнопкой Telegram во всю ширину.
 */
+/* Окно шире обычного (440): QR и «что делать» встают рядом, а не друг под другом. */
+.ui-dialog.device-login-dialog {
+  width: min(100%, 560px);
+}
 .device-login {
   container-type: inline-size;
   display: grid;
@@ -49,7 +53,7 @@
 .device-login__lead {
   margin: 0;
   max-width: 44ch;
-  line-height: var(--leading-normal, 1.5);
+  line-height: var(--leading-base);
   text-wrap: pretty;
 }
 .device-login__ways {
@@ -112,6 +116,7 @@
 .device-login__elsewhere {
   color: var(--text-secondary);
   max-width: 56ch;
+  text-wrap: pretty;
 }
 
 .device-login__wait {

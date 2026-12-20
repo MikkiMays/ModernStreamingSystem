@@ -6,6 +6,7 @@ import {
   type TelegramBindMethod,
   type TelegramCatalog,
 } from '../core/telegram-link';
+import type { DeviceInfo } from '../core/telegram-device';
 import { t } from '../i18n';
 
 /**
@@ -295,6 +296,27 @@ export class TelegramApi {
   private refused = new Set<string>();
 
   constructor(private readonly initData: string) {}
+
+  /**
+   * Вход приложения Cord по коду (шаг 6.1, дверь Mini App — `DeviceDoor.tsx`): что за приложение просит войти и решение
+   * человека — по `initData`, без сессии службы: Mini App открыт ссылкой кода, места у него нет.
+   */
+  deviceLook(code: string): Promise<DeviceInfo> {
+    return this.byInitData<DeviceInfo>('/telegram/app/device/look', { code });
+  }
+
+  deviceConfirm(code: string, approve: boolean): Promise<void> {
+    return this.byInitData<void>('/telegram/app/device/confirm', { code, approve });
+  }
+
+  private byInitData<T>(path: string, body: object): Promise<T> {
+    return request<T>(path, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { Authorization: `tma ${this.initData}` },
+      signal: AbortSignal.timeout(SESSION_WAIT_MS),
+    });
+  }
 
   /**
    * Дверь: кто человек, какое место, есть ли встреча — и свежая сессия службы. Первый раз — `app/session` по

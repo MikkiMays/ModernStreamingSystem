@@ -1,0 +1,186 @@
+/*
+  Подтверждение входа приложения по коду (шаг 6.1): страница `/device` и дверь Mini App. Каркас страницы — как у гостя
+  `/g` (знак Cord сверху, по центру — одна карточка, `guest.css`); главное на экране — пара «устройство — человек»:
+  плашка с монитором или телефоном и лицо, связанные чертой, — то, что случится после «Подтвердить». Предупреждение о
+  чужом коде — тихой плашкой с краем цвета предупреждения, кнопки — две, одного размера. Текст внутри — по центру, как
+  у экранов Mini App; предупреждение — влево: его читают, а не проглядывают.
+*/
+.device-page {
+  box-sizing: border-box;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-6);
+  min-height: 100dvh;
+  padding: max(var(--space-8), env(safe-area-inset-top)) var(--space-4)
+    max(var(--space-8), env(safe-area-inset-bottom));
+  background: var(--bg);
+  color: var(--text);
+}
+.device-page__logo {
+  height: var(--space-6);
+  color: var(--text);
+}
+.device-page__card {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-4);
+  width: min(100%, 420px);
+  text-align: center;
+}
+.device-page__title,
+.device-approve__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.device-page__note,
+.device-page__problem {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  text-wrap: balance;
+}
+.device-page__note {
+  color: var(--muted);
+}
+.device-page__problem {
+  color: var(--danger);
+}
+.device-page__form {
+  display: grid;
+  gap: var(--space-4);
+  width: 100%;
+  text-align: start;
+}
+.device-page__code {
+  font-size: var(--text-lg);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.device-page__home {
+  text-decoration: none;
+}
+
+/* ---------- вопрос и итог: общее у страницы и Mini App ---------- */
+.device-approve {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  text-align: center;
+}
+.device-approve__checking {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* Пара «устройство — человек»: плашка устройства и лицо одного размера, между ними — черта связи. */
+.device-approve__pair {
+  display: flex;
+  align-items: center;
+  margin-bottom: var(--space-2);
+}
+.device-approve__device,
+.device-approve__face {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  flex: none;
+}
+.device-approve__device {
+  border-radius: var(--radius-3);
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+.device-approve__face {
+  border-radius: 50%;
+  background: var(--brand-telegram-fill);
+  color: var(--brand-telegram-ink);
+  overflow: hidden;
+}
+.device-approve__face .avatar {
+  width: 64px;
+  height: 64px;
+  font-size: var(--text-xl);
+}
+.device-approve__link {
+  width: var(--space-8);
+  height: 0;
+  border-top: 2px dashed var(--line-strong);
+}
+
+.device-approve__meta {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.device-approve__who {
+  margin: 0;
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.device-approve__warning {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2);
+  margin: var(--space-1) 0 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  box-shadow: inset 3px 0 0 var(--warning);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  text-align: start;
+}
+.device-approve__warning > svg {
+  margin-top: 2px;
+  color: var(--warning);
+}
+.device-approve__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+  width: 100%;
+  margin-top: var(--space-2);
+}
+.device-approve__error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.device-approve--done {
+  gap: var(--space-2);
+}
+.device-approve__result {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: var(--space-2);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.device-approve--done[data-approved] .device-approve__result {
+  color: var(--success);
+}
+.device-approve__text {
+  margin: 0 0 var(--space-3);
+  color: var(--muted);
+  text-wrap: balance;
+}

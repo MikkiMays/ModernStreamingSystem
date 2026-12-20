@@ -1499,6 +1499,7 @@
       "enter": "Introduce el código que muestra la app",
       "field": "Código de la app",
       "next": "Continuar",
+      "checking": "Comprobando el código…",
       "signInFirst": "Para confirmar el inicio de sesión en la app, inicia sesión aquí con Telegram",
       "question": "¿Iniciar sesión en {{app}}?",
       "apps": {

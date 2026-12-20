@@ -1469,6 +1469,7 @@
       "enter": "输入应用中显示的代码",
       "field": "应用中的代码",
       "next": "继续",
+      "checking": "正在检查代码…",
       "signInFirst": "要确认应用登录，请先在这里通过 Telegram 登录",
       "question": "登录 {{app}}？",
       "apps": {
