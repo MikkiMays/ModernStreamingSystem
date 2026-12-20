@@ -97,7 +97,7 @@ done
 
 # ── Машина пульта: цели, реестр, адрес ядра и продукта, прокси выходов — переменными ───────────────────────────────
 hub=$work/hub.json
-compose COMPOSE_PROFILES=monitoring,admin PUBLIC_URL=https://de.cord.example CINEMA_PROXY_YOUTUBE=http://c:p@127.0.0.1:3128 \
+compose COMPOSE_PROFILES=monitoring,admin PUBLIC_URL=https://stand.example CINEMA_PROXY_YOUTUBE=http://c:p@127.0.0.1:3128 \
   MONITORING_SCRAPE=scrape.hub.yml FLEET_NODES_DIR=/x/nodes MONITORING_CORE_ADDR=127.0.0.12 \
   MONITORING_PUBLIC_URL=https://cord.example MONITORING_PROXY_YOUTUBE=http://c:p@127.0.0.12:3128 \
   MONITORING_PROXY_EXIT=http://c:p@127.0.0.12:3129 HUB_MACHINE=de -- config --format json >"$hub"
@@ -108,7 +108,7 @@ expect "пульт: CORE_ADDR VictoriaMetrics" \
   "$(envof "$hub" victoriametrics CORE_ADDR)" 127.0.0.12
 expect "пульт: HUB_MACHINE" "$(envof "$hub" victoriametrics HUB_MACHINE)" de
 expect "пульт: CORE_ADDR Gatus" "$(envof "$hub" gatus CORE_ADDR)" 127.0.0.12
-expect "пульт: Gatus смотрит продукт, а не имя резерва" \
+expect "пульт: Gatus смотрит продукт, а не своё имя" \
   "$(envof "$hub" gatus PUBLIC_URL)" https://cord.example
 expect "пульт: YouTube Gatus — через туннель ядра" \
   "$(envof "$hub" gatus CINEMA_PROXY_YOUTUBE)" http://c:p@127.0.0.12:3128

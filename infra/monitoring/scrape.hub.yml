@@ -8,7 +8,7 @@
 # `kind: remote` относит ряды ядра его машине, а не себе (`services/fleet/fleet/metrics.py`).
 #
 # Своё — у самой машины пульта: машина (`node`), контейнеры (`cadvisor`), Gatus и сам мониторинг; метка
-# `machine: %{HUB_MACHINE}` (`de`), `kind: local`. У `node` и `cadvisor` по две группы целей в одном задании: имя
+# `machine: %{HUB_MACHINE}` (имя машины пульта в пульте, `FLEET_MACHINES`), `kind: local`. У `node` и `cadvisor` по две группы целей в одном задании: имя
 # задания держит дашборды и правила (`HostStalled`, `DiskAlmostFull`, `MemoryLow` — по каждой машине).
 #
 # `%{…}` VictoriaMetrics подставляет из своего окружения (compose.yaml): адрес ядра, имя машины, пароли метрик SFU.

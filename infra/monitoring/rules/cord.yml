@@ -100,7 +100,7 @@ groups:
         labels: { severity: page }
         annotations: { summary: 'Проверка «{{ $labels.name }}» не проходит десять минут' }
 
-      # Выходы (группа `выходы` в gatus.yml): прокси YouTube на s2 и выход ядра в России к Telegram и SoundCloud (squid
+      # Выходы (группа `выходы` в gatus.yml): прокси YouTube на s1 и выход ядра в России к Telegram и SoundCloud (squid
       # за stunnel на машине пульта, `infra/exit-proxy/`). Встречи без них идут — будить ночью незачем, но кинозал,
       # музыка или бот без выхода — повод разобраться днём.
       - alert: ExitDown
