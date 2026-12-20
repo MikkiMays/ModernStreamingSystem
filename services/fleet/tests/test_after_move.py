@@ -97,6 +97,61 @@ class MainMetricsTest(unittest.TestCase):
         self.assertNotIn(" A ", map_history["error"] + " ")
 
 
+class CoreInMoscowTest(unittest.TestCase):
+    """Ядро в Москве (20.12.2026): пульт и мониторинг на другой машине, ядро — за одним SSH-туннелем на адресе петли
+    `127.0.0.12` (`infra/hub/core-tunnel.sh`), его цели — `kind="remote"`, `machine="main"` (`scrape.hub.yml`)."""
+
+    HUB = parse(
+        json.dumps(
+            [
+                {"id": "main", "role": "product-core", "host": "203.0.113.7", "ssh": "root@203.0.113.7", "sshKey": "/keys/k", "installDir": "/opt/ModernStreamingSystem", "core": {"url": "http://127.0.0.12:8080"}, "nodeId": "main", "product": "cord.online", "metrics": {"machine": "main"}},
+                {"id": "de", "role": "dev+admin", "host": "127.0.0.1", "installDir": "/opt/ModernStreamingSystem", "metrics": {"machine": "de"}},
+            ]
+        ),
+        {"main": "key:product-key"},
+    )
+
+    def test_core_url_must_be_loopback_by_address(self):
+        ok = parse('[{"id":"main","role":"product-core","core":{"url":"http://127.0.0.12:8080"}}]', {})
+        self.assertEqual(ok[0].core.url, "http://127.0.0.12:8080")
+        for good in ("http://localhost:8080", "http://127.0.0.1:19112/"):
+            parse(f'[{{"id":"main","role":"product-core","core":{{"url":"{good}"}}}}]', {})
+        # Прежняя проверка по началу строки пропускала чужое имя, начинающееся с «127.0.0.1».
+        for bad in ("http://127.0.0.1.example.org:8080", "http://localhost.example.org:8080", "http://10.0.0.5:8080", "https://cord.online", "http://127.0.0.1@evil.example:8080"):
+            with self.assertRaises(ValueError, msg=bad):
+                parse(f'[{{"id":"main","role":"product-core","core":{{"url":"{bad}"}}}}]', {})
+
+    def test_remote_core_rows_belong_to_the_core_machine_and_local_rows_to_the_panel(self):
+        remote = {"job": "node", "machine": "main", "kind": "remote"}
+        own = {"job": "node", "machine": "de", "kind": "local"}
+        core = {"job": "core", "machine": "main", "kind": "remote"}
+        q = lambda name: LIVE[name][1].format(g=GROUP)  # noqa: E731
+        answers = {
+            q("up"): vector((remote, 1), (own, 1), (core, 1), ({**core, "job": "livekit"}, 1)),
+            q("cores"): vector((remote, 8), (own, 16)),
+            q("memTotalBytes"): vector((remote, 16e9), (own, 32e9)),
+            q("memAvailableBytes"): vector((remote, 4e9), (own, 24e9)),
+            q("cpu"): vector((remote, 0.5), (own, 0.05)),
+            q("uname"): vector(({**remote, "release": "6.8.0", "nodename": "cord-ru", "exported_machine": "x86_64"}, 1)),
+            q("integrations"): vector(({**core, "exported_kind": "music"}, 2)),
+        }
+        handler = lambda request: httpx.Response(200, json=answers.get(request.url.params.get("query", ""), vector()))  # noqa: E731
+        metrics = Metrics("http://vm", "", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        data = asyncio.run(metrics.live(list(self.HUB)))
+        main, de = data["machines"]["main"], data["machines"]["de"]
+        self.assertEqual(main["hardware"]["cores"], 8)
+        self.assertEqual(main["hardware"]["arch"], "x86_64")
+        self.assertEqual(main["load"]["cpu"], 0.5)
+        self.assertEqual(main["load"]["memUsed"], 0.75)
+        self.assertEqual(main["core"]["integrations"], {"music": 2})
+        self.assertTrue(main["sources"]["core"])
+        self.assertTrue(main["sources"]["sfu"])
+        self.assertEqual(de["hardware"]["cores"], 16)
+        self.assertEqual(de["load"]["cpu"], 0.05)
+        self.assertIsNone(de["sources"]["core"])
+        self.assertIsNone(de["core"])
+
+
 def live_of(**sources):
     return {"machines": {m.id: {"sources": sources.get(m.id, {"node": None})} for m in MACHINES}, "error": None}
 

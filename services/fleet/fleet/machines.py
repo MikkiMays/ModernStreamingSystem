@@ -11,21 +11,44 @@ JSON, а в `FLEET_CORE_<ID>` (`password:…` для стенда, `key:…` д�
       "sshKey": "/keys/cord_core", "installDir": "/opt/cord/node", "nodeId": "msk"}]
 
 С 06.12.2026 пульт живёт на машине ядра продукта: её ядро — прямо на 127.0.0.1:8080 (`key:` — тот же `FLEET_KEY`,
-что в `.env` продукта), без туннеля. Настоящие адреса машин — только в `.local/fleet.env`, не в репозитории.
+что в `.env` продукта), без туннеля. С переезда ядра в Москву (20.12.2026) ядро — за SSH-туннелем машины пульта на
+другом адресе петли (`http://127.0.0.12:8080`, `infra/hub/core-tunnel.sh`). Адрес ядра — только петля: по разбору
+адреса, а не по началу строки (`http://127.0.0.1.example.org` прежде проходил). Настоящие адреса машин — только в
+`.local/fleet.env`, не в репозитории.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .errors import MACHINE_UNKNOWN, Problem
 
 ID = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 ROLES = ("dev+admin", "product-core", "media-node")
+
+
+def _loopback_http(url: str) -> bool:
+    """`http://` на адрес петли (`127.0.0.0/8`, `::1`) или `localhost` — по разбору адреса, с портом или без."""
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # неверный порт — ValueError
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    if parts.scheme != "http" or parts.username is not None or parts.password is not None:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -104,7 +127,7 @@ def parse(source: str, credentials: dict[str, str]) -> list[Machine]:
         core = None
         if core_raw:
             url = str(core_raw.get("url", "")).rstrip("/")
-            if not url.startswith("http://127.0.0.1") and not url.startswith("http://localhost"):
+            if not _loopback_http(url):
                 raise ValueError(f"FLEET_MACHINES: ядро {id} — только локальный адрес (туннель или магистраль), не {url}")
             core = Core(url, credentials.get(id.replace("-", "_"), ""))
         machines.append(

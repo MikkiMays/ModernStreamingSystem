@@ -11,7 +11,9 @@
 - эта машина (машина пульта, с 06.12.2026 — `main`): вид — по `job` (`node`, `cadvisor`, `core`, `livekit`,
   `gateway`); у её целей `kind="local"` и `machine` (до переезда — `a`), а до R212 метки `machine` нет вовсе. Такие
   строки принадлежат машине пульта (`Machine.local`) **как бы ни звалась её метка**: пульт переезжал, а метка
-  в `scrape.yml` оставалась прежней — и машина пульта молча теряла все свои ряды.
+  в `scrape.yml` оставалась прежней — и машина пульта молча теряла все свои ряды;
+- ядро на другой машине (ядро в Москве, 20.12.2026; `scrape.hub.yml`): те же задания, что у этой машины, за туннелем
+  ядра — `kind="remote"`, вид — по `job`, машина — по `machine` (`main`), без неё — ничья.
 
 Метка цели вытесняет одноимённую метку ряда в `exported_*`: у `cord_integrations_active` вид интеграции —
 `exported_kind` (или `kind` у машины пульта до R212), у `node_uname_info` архитектура — `exported_machine`.
@@ -129,10 +131,12 @@ def source_of(labels: dict[str, str]) -> str | None:
 
 def machine_label(labels: dict[str, str]) -> str:
     """Чья строка: цели этой машины (`kind="local"` или вовсе без `kind`, до R212) — `@local`, машины пульта, при
-    любой метке `machine`; цели туннелей — по `machine`, а без неё — `@nobody`."""
-    if labels.get("kind") == "local":
+    любой метке `machine`; цели туннелей флота (`job="nodes"`) и ядра за туннелем (`kind="remote"`) — по `machine`, а
+    без неё — `@nobody`."""
+    kind = labels.get("kind")
+    if kind == "local":
         return LOCAL
-    if labels.get("job") == "nodes":
+    if labels.get("job") == "nodes" or kind == "remote":
         return labels.get("machine") or NOBODY
     return LOCAL
 
@@ -164,7 +168,7 @@ def _local_metric_label(labels: dict[str, str], name: str) -> str | None:
     """Метка ряда, которую цель вытеснила в `exported_<name>`; у этой машины до R212 — сама `name`."""
     if f"exported_{name}" in labels:
         return labels[f"exported_{name}"]
-    before_r212 = labels.get("job") != "nodes" and labels.get("kind") != "local"
+    before_r212 = labels.get("job") != "nodes" and labels.get("kind") not in ("local", "remote")
     return labels.get(name) if before_r212 else None
 
 
