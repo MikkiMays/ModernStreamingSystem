@@ -154,6 +154,17 @@ describe('подсказка о пути над сценой', () => {
     expect(t(($) => $.meeting.view.pathHintTelegram)).not.toBe(t(($) => $.meeting.view.pathHint));
   });
 
+  /*
+    Ревью волны (20.12.2026): ядро с 20.12 в Москве, и большинству людей VPN для Cord уже не нужен, но у кого-то без
+    него не открываются другие сервисы. Совет — попробовать, а не приказ «выключите».
+  */
+  it('совет мягкий: «попробуйте», а не «выключите»', () => {
+    for (const text of [t(($) => $.meeting.view.pathHint), t(($) => $.meeting.view.pathHintTelegram)]) {
+      expect(text).toMatch(/попробуйте/i);
+      expect(text).not.toMatch(/выключите|отключите/i);
+    }
+  });
+
   it('пути хорошо — строки нет', () => {
     render(<ControlNotice media={media} control="connected" />);
     expect(screen.queryByRole('status')).toBeNull();
