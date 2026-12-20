@@ -21,7 +21,7 @@ class RxQualityDetailTest {
   final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   final RxQuality quality = new RxQuality(registry);
 
-  static RxQuality.RxSummary summary(ClientQuality.Detail detail) {
+  static RxQuality.RxSummary summary(ClientQuality.QualityDetail detail) {
     return new RxQuality.RxSummary(
         List.of(),
         null,
@@ -34,9 +34,12 @@ class RxQualityDetailTest {
 
   @Test
   void theBreakdownBecomesMetersBySourceLengthAndOutcome() {
-    quality.record(summary(new ClientQuality.Detail(3, 1, null, 2, 1, null, 1, 2, 7, 1, 2, null)));
     quality.record(
-        summary(new ClientQuality.Detail(1, null, 4, null, null, 5, null, null, 3, null, null, 1)));
+        summary(new ClientQuality.QualityDetail(3, 1, null, 2, 1, null, 1, 2, 7, 1, 2, null)));
+    quality.record(
+        summary(
+            new ClientQuality.QualityDetail(
+                1, null, 4, null, null, 5, null, null, 3, null, null, 1)));
     assertThat(registry.counter("cord.rx.freezes", "source", "camera").count()).isEqualTo(4.0);
     assertThat(registry.counter("cord.rx.freezes", "source", "screen").count()).isEqualTo(1.0);
     assertThat(registry.counter("cord.rx.freezes", "source", "cinema").count()).isEqualTo(4.0);
@@ -59,7 +62,7 @@ class RxQualityDetailTest {
   /** Новым метрам метку {@code kind} не давать: её затирает метка цели (М4). */
   @Test
   void theNewMetersCarryNoKindTag() {
-    quality.record(summary(new ClientQuality.Detail(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)));
+    quality.record(summary(new ClientQuality.QualityDetail(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)));
     assertThat(registry.getMeters())
         .filteredOn(
             meter ->
@@ -104,12 +107,12 @@ class RxQualityDetailTest {
     assertThat(validator.validate(read)).isEmpty();
     var absurd =
         summary(
-            new ClientQuality.Detail(
+            new ClientQuality.QualityDetail(
                 100_001, null, null, null, null, null, null, null, null, null, null, null));
     assertThat(validator.validate(absurd)).isNotEmpty();
     var negative =
         summary(
-            new ClientQuality.Detail(
+            new ClientQuality.QualityDetail(
                 null, null, null, null, null, null, null, null, -1, null, null, null));
     assertThat(validator.validate(negative)).isNotEmpty();
   }

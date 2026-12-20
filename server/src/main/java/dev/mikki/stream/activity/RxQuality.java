@@ -122,7 +122,7 @@ public class RxQuality {
       @Min(0) @Max(100_000) Integer freezes,
       @Min(0) @Max(1_000) Integer reconnects,
       @DecimalMin("0") @DecimalMax("60") Double micSeconds,
-      @Valid ClientQuality.Detail detail) {
+      @Valid ClientQuality.QualityDetail detail) {
     public Net(
         Double loss,
         Integer rttMs,
@@ -287,7 +287,7 @@ public class RxQuality {
    * SFU, исходы сторожа пути. Метки {@code kind} у этих метров нет намеренно: одноимённую метку
    * цели сбор ставит поверх ({@code infra/monitoring/scrape.yml}, М4).
    */
-  private void detail(ClientQuality.Detail detail) {
+  private void detail(ClientQuality.QualityDetail detail) {
     labelled(
         "cord.rx.freezes",
         "Замирания принятого видео по источнику (сводки приёма)",

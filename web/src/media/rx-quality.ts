@@ -138,7 +138,7 @@ export interface RxNet {
 }
 
 /**
- * Разрезы качества (М2) — одним объектом и в сводке приёма раз в 10 с, и в итоге звонка (`ClientQuality.Detail`
+ * Разрезы качества (М2) — одним объектом и в сводке приёма раз в 10 с, и в итоге звонка (`ClientQuality.QualityDetail`
  * у ядра): замирания по источнику и длительности, паузы SFU, исходы сторожа пути. Прежнее ядро объект пропускает.
  */
 export type QualityDetail = FreezeFields & PathFields;
@@ -154,7 +154,7 @@ export interface PathFields {
   retriesSkipped?: number;
 }
 
-/** Пределы ядра (`ClientQuality.Detail`): секунды пауз (сутки — потолок итога звонка) и исходы сторожа. */
+/** Пределы ядра (`ClientQuality.QualityDetail`): секунды пауз (сутки — потолок итога звонка) и исходы сторожа. */
 export const MAX_PAUSE_SECONDS = 86_400;
 export const MAX_RETRIES = 1_000;
 

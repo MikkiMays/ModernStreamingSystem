@@ -285,7 +285,7 @@ class InsightFactsTest {
   @Test
   void theCallFactCarriesTheWholeSummaryOfOneEntry() {
     var facts = facts();
-    var detail = new ClientQuality.Detail(5, 1, null, 2, 3, null, 1, 4, 9, null, 2, 1);
+    var detail = new ClientQuality.QualityDetail(5, 1, null, 2, 3, null, 1, 4, 9, null, 2, 1);
     facts.call(
         "room-1",
         "profile-hash",

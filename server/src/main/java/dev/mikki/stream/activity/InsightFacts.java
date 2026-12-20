@@ -356,9 +356,9 @@ public class InsightFacts {
    * Факт {@code call} из итога звонка одного входа ({@link ClientQuality.Report}, М1): путь, кодеки
    * приёма и отдачи, оборот, потери (долей, как в {@code quality}), джиттер, битрейт приёма,
    * замирания и их секунды, секунды с большими потерями, род клиента, сессия аналитики страницы — и
-   * разрезы {@link ClientQuality.Detail} плоскими полями. Служба кладёт его строкой на вход ({@code
-   * an_calls}): по сумме на встречу не видно, у кого и на каком пути замирало. Чего клиент не
-   * прислал, того в факте нет.
+   * разрезы {@link ClientQuality.QualityDetail} плоскими полями. Служба кладёт его строкой на вход
+   * ({@code an_calls}): по сумме на встречу не видно, у кого и на каком пути замирало. Чего клиент
+   * не прислал, того в факте нет.
    */
   public void call(String roomId, String profileHash, String client, ClientQuality.Report report) {
     if (!enabled) return;

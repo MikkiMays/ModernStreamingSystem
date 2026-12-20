@@ -49,7 +49,7 @@ public class ClientQuality {
    * замирания по источнику видео и по длительности, паузы видео от SFU, исходы попыток сторожа
    * пути. Каждое поле необязательно: {@code null} — не было или клиент не считал.
    */
-  public record Detail(
+  public record QualityDetail(
       /** Замираний чужих камер, показа экрана и видео служебного участника (кинозал). */
       @Min(0) @Max(100_000) Integer freezesCamera,
       @Min(0) @Max(100_000) Integer freezesScreen,
@@ -97,7 +97,7 @@ public class ClientQuality {
        */
       @Pattern(regexp = SID) String sid,
       /** Разрезы за весь звонок; {@code null} — веб старее ядра или сказать нечего. */
-      @Valid Detail detail) {
+      @Valid QualityDetail detail) {
     public Report(
         int seconds,
         Integer rttMs,
