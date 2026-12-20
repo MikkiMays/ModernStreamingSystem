@@ -217,3 +217,15 @@ describe('страница /device: правки ревью безопаснос
     expect(screen.getByRole('region', { name: 'Вход в приложении Cord' })).toBeInTheDocument();
   });
 });
+
+describe('страница /device: повторное ревью (H1)', () => {
+  it('короткий код в адресе не ведёт к вопросу: поле пустое, служба не спрошена', async () => {
+    history.replaceState(null, '', '/device?code=ABCD-EFGH');
+    render(<DevicePage />);
+    const field = await screen.findByLabelText('Код из приложения');
+    expect(field).toHaveValue('');
+    expect(deviceApi.look).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Подтвердить' })).toBeNull();
+    expect(location.search).toBe('');
+  });
+});

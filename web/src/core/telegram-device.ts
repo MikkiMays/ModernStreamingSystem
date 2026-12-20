@@ -93,9 +93,17 @@ export function holdDeviceCode(code: string | null) {
   }
 }
 
+/** Ссылочный код (`services/telegram/internal/devicecode`): `d` и 22 знака base64url — только он приходит в адресе. */
+const LINK_CODE = /^d[A-Za-z0-9_-]{22}$/;
+
 /**
  * Код страницы `/device`: из адреса (`?code=`, его ставит ссылка приложения и QR) — он удерживается во вкладке и уходит
  * из адреса (в истории браузера кода не остаётся); без него — удержанный прежде (возврат от Telegram).
+ *
+ * Из адреса берётся только ссылочный код (повторное ревью, H1): короткий код приложение в ссылку не кладёт никогда, и
+ * в адресе его мог поставить только чужой — тот, кто хочет, чтобы человек подтвердил его приложение. Такой код
+ * выбрасывается — в поле не подставляется, удержанного не трогает; короткий код набирают только руками с экрана
+ * своего приложения.
  */
 export function deviceCodeFromAddress(): string | null {
   const url = new URL(location.href);
@@ -104,9 +112,11 @@ export function deviceCodeFromAddress(): string | null {
     url.searchParams.delete('code');
     const query = url.searchParams.toString();
     history.replaceState(history.state, '', `${url.pathname}${query ? `?${query}` : ''}${url.hash}`);
-    const usable = code.trim() && code.length <= CODE_MAX ? code.trim() : null;
-    holdDeviceCode(usable);
-    return usable;
+    const link = code.trim();
+    if (link.length <= CODE_MAX && LINK_CODE.test(link)) {
+      holdDeviceCode(link);
+      return link;
+    }
   }
   return heldDeviceCode();
 }

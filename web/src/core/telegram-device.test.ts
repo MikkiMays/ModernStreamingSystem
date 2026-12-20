@@ -117,6 +117,17 @@ describe('страница /device', () => {
     expect(deviceCodeFromAddress()).toBe(LINK_CODE);
   });
 
+  it('из адреса — только ссылочный код: короткий выбрасывается, а не идёт в вопрос (повторное ревью, H1)', () => {
+    history.replaceState(null, '', '/device?code=ABCD-EFGH');
+    expect(deviceCodeFromAddress()).toBeNull();
+    expect(location.search).toBe('');
+    expect(heldDeviceCode()).toBeNull();
+    // Удержанный прежде ссылочный код чужой короткий из адреса не подменяет и не стирает.
+    holdDeviceCode(LINK_CODE);
+    history.replaceState(null, '', '/device?code=abcd%20efgh');
+    expect(deviceCodeFromAddress()).toBe(LINK_CODE);
+  });
+
   it('удержанный код можно снять; негодный текст не удерживается', () => {
     holdDeviceCode('ABCD-EFGH');
     expect(heldDeviceCode()).toBe('ABCD-EFGH');
