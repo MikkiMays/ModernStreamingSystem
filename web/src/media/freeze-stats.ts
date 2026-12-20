@@ -13,6 +13,11 @@
 /** Чьё видео: камера человека, показ экрана или служебный участник (кинозал и прочие интеграции). */
 export type VideoSource = 'camera' | 'screen' | 'cinema';
 
+/** Источник видео: служебный участник — кинозал, чем бы он ни публиковал; показ экрана — показ; иначе камера. */
+export function videoSourceOf(track: { service: boolean; screen: boolean }): VideoSource {
+  return track.service ? 'cinema' : track.screen ? 'screen' : 'camera';
+}
+
 /** Границы корзин длительности замирания, с: до 0,3 / до 1 / до 3 / дольше. Граница входит в меньшую корзину. */
 export const FREEZE_EDGES_S = [0.3, 1, 3] as const;
 

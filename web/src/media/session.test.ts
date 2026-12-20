@@ -31,7 +31,7 @@ import type { RoomApi } from '../api/client';
 import type { CaptureAdapter, ScreenAudioEvent, ScreenAudioSource } from './capture';
 import { fakeCameraTrack } from './fake-track';
 import { STALL_MS } from './camera-guard';
-import { unknownLink } from './link-quality';
+import { unknownLink, type LinkState } from './link-quality';
 import { CordAudioProcessor } from './audio';
 import { signal, soundVolume } from '../core/sounds';
 import { savePreferences } from '../core/preferences';
@@ -1456,7 +1456,15 @@ function pathFixture(random?: () => number) {
    * Что отдаёт статистика: принятые байты RTP, STUN-счётчик выбранной пары, состояние ICE, путь по TCP;
    * `silent` — отчётов дорожек на этом опросе нет вовсе (пропущенное чтение).
    */
-  const stats = { rtp: 0, keepalives: 0, ice: 'connected', ordered: false, silent: false };
+  const stats = {
+    rtp: 0,
+    keepalives: 0,
+    ice: 'connected',
+    ordered: false,
+    silent: false,
+    /** Что ещё известно о пути: сам путь, оборот, джиттер (К2). */
+    link: {} as Partial<LinkState>,
+  };
   const report = () =>
     new Map<string, object>([
       ['T', { type: 'transport', selectedCandidatePairId: 'P' }],
@@ -1466,7 +1474,7 @@ function pathFixture(random?: () => number) {
   vi.spyOn(inner.playout, 'tick').mockResolvedValue([]);
   Object.defineProperty(inner.playout, 'reports', { get: () => (stats.silent ? [] : [report()]) });
   Object.defineProperty(inner.playout, 'link', {
-    get: () => ({ ...unknownLink, ice: stats.ice, ordered: stats.ordered }),
+    get: () => ({ ...unknownLink, ice: stats.ice, ordered: stats.ordered, ...stats.link }),
   });
   const changed = vi.spyOn(inner.localNetworks, 'changed').mockResolvedValue(false);
   const wake = vi.spyOn(inner.pathRetry, 'wake');
@@ -5412,6 +5420,70 @@ describe('сторож камеры: выключенный dynacast слой �
       await pass(STALL_MS * 2);
       expect(restartTrack).toHaveBeenCalledOnce();
       expect(media.cameraLog.events.get()[0]?.kind).toBe('camera-stalled');
+    } finally {
+      media.dispose();
+    }
+  });
+});
+
+/*
+  К2 и М2 (20.12.2026): проводка в опросе статистики. Сами решения — в `ordered-path.test.ts`, `path-retry.test.ts`
+  и `freeze-stats.test.ts`; здесь — что сессия их спрашивает и куда кладёт ответ.
+*/
+describe('упорядоченный путь, которому плохо: подсказка и исходы сторожа пути в сводке', () => {
+  const tcp = (rttMs: number): Partial<LinkState> => ({ path: 'direct-tcp', rttMs });
+
+  it('TCP с большим оборотом — подсказка появляется; закрыл — больше не возвращается', async () => {
+    const { media, stats, polls } = pathFixture();
+    try {
+      stats.ordered = true;
+      stats.link = tcp(400);
+      await polls(2, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      await polls(1, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(true);
+      media.dismissPathHint();
+      expect(media.pathHint.get()).toBe(false);
+      await polls(400, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('здоровый TCP и плохой UDP подсказки не дают: когда всё хорошо, её нет, а на UDP канал кадр не трогает', async () => {
+    const { media, stats, polls } = pathFixture();
+    try {
+      stats.ordered = true;
+      stats.link = tcp(30);
+      await polls(60, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+      stats.ordered = false;
+      stats.link = { path: 'direct-udp', rttMs: 900, jitterMs: 300 };
+      await polls(60, { rtp: 1_000 });
+      expect(media.pathHint.get()).toBe(false);
+    } finally {
+      media.dispose();
+    }
+  });
+
+  it('сторож пути перезапустил ICE, а путь остался TCP — исход `unchanged` уходит в сводку и в итог звонка', async () => {
+    const { media, room, stats, polls } = pathFixture();
+    const restart = vi.fn(async () => {});
+    Object.assign(room, { engine: { pcManager: { triggerIceRestart: restart } } });
+    const sent = vi.fn();
+    media.onRxQuality = sent;
+    try {
+      stats.ordered = true;
+      stats.link = tcp(30);
+      // Первая попытка — на 22-й секунде, вердикт — через 20 с после неё, сводка — раз в 10 с.
+      await polls(11, { rtp: 1_000 });
+      expect(restart).toHaveBeenCalledTimes(1);
+      await polls(16, { rtp: 1_000 });
+      const nets = sent.mock.calls.map(([summary]) => (summary as RxSummary).net);
+      expect(nets.filter((net) => net?.retriesUnchanged === 1)).toHaveLength(1);
+      expect(nets.some((net) => net?.retriesRecovered || net?.retriesSkipped)).toBe(false);
+      expect(media.callReport()).toMatchObject({ retriesUnchanged: 1 });
     } finally {
       media.dispose();
     }

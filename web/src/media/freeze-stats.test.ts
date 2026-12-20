@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyTally, freezeFields, PauseMeter, tallyFreezes } from './freeze-stats';
+import { emptyTally, freezeFields, PauseMeter, tallyFreezes, videoSourceOf } from './freeze-stats';
 
 describe('счёт замираний по источнику и длительности (М2)', () => {
   it('корзины: до 0,3 с, до 1 с, до 3 с и дольше — граница входит в меньшую', () => {
@@ -90,5 +90,14 @@ describe('паузы видео от SFU: сколько и сколько се�
     meter.retain(new Set(['TR_b']), 3_000);
     expect(meter.take(10_000)).toEqual({ count: 2, seconds: 13 });
     expect(meter.take(12_000)).toEqual({ count: 0, seconds: 2 });
+  });
+});
+
+describe('чьё это видео (М2)', () => {
+  it('служебный участник — кинозал, чем бы он ни публиковал; показ — показ; остальное — камера', () => {
+    expect(videoSourceOf({ service: true, screen: true })).toBe('cinema');
+    expect(videoSourceOf({ service: true, screen: false })).toBe('cinema');
+    expect(videoSourceOf({ service: false, screen: true })).toBe('screen');
+    expect(videoSourceOf({ service: false, screen: false })).toBe('camera');
   });
 });
