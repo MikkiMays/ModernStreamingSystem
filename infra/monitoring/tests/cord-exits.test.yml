@@ -17,10 +17,10 @@ tests:
         values: '0x20'
       - series: 'gatus_results_endpoint_success{group="внутри",name="Ядро"}'
         values: '1x20'
-      # Выходы: YouTube лежит, ivi жив.
+      # Выходы: YouTube лежит, Telegram жив.
       - series: 'gatus_results_endpoint_success{group="выходы",name="Выход к YouTube"}'
         values: '0x20'
-      - series: 'gatus_results_endpoint_success{group="выходы",name="Выход к ivi (msk)"}'
+      - series: 'gatus_results_endpoint_success{group="выходы",name="Выход к Telegram"}'
         values: '1x20'
     alert_rule_test:
       # Срочно — только своё: выход в SiteUnreachable не попадает.

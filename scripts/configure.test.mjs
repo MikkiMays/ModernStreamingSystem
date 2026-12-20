@@ -133,10 +133,21 @@ test('monitoring adds its secrets once, guards SFU metrics with a password and n
         ['severity="info"', 'owner', '72h'],
       ],
     );
-    // Замирание хоста гасит следствия, а не всё срочное; замирание машины входа msk — ещё и «вход не отвечает».
+    // Замирание хоста гасит следствия, а не всё срочное. Обрыв туннеля машины пульта к ядру (`CoreLinkDown`, ядро в
+    // Москве) гасит всё, что из-за него молчит: «…Down» целей ядра, проверки Gatus «внутри» и выходы через туннель —
+    // но не «снаружи»: продукт для людей проверяется не через туннель. Входа msk больше нет — и его правила.
     assert.deepEqual(alerts.inhibit_rules, [
       { source_matchers: ['alertname="HostStalled"'], target_matchers: ['alertname=~"JoinFailures|GatewayErrors5xx"'] },
-      { source_matchers: ['alertname="HostStalled"', 'machine="msk"'], target_matchers: ['alertname="EntryDown"'] },
+      {
+        source_matchers: ['alertname="CoreLinkDown"'],
+        target_matchers: [
+          'alertname=~"CoreDown|SfuDown|GatewayDown|ServicesDown|PostgresDown|RedisDown|TelegramNotPolling|ProbeFailing"',
+        ],
+      },
+      {
+        source_matchers: ['alertname="CoreLinkDown"'],
+        target_matchers: ['alertname=~"SiteUnreachable|ExitDown"', 'group=~"внутри|выходы"'],
+      },
     ]);
 
     // Токен прежнего бота встреч оповещениям больше не запасной: без своего бота оповещений — только Grafana.
