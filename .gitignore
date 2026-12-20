@@ -29,3 +29,7 @@ __pycache__/
 infra/youtube-proxy/.password
 infra/youtube-proxy/passwd
 infra/youtube-proxy/tunnel.psk
+# Выход наружу для ядра в России: то же — только на машине выхода.
+infra/exit-proxy/.password
+infra/exit-proxy/passwd
+infra/exit-proxy/tunnel.psk
