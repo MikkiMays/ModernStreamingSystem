@@ -210,3 +210,43 @@ async fn event_partitions_are_created_ahead_and_on_demand() {
         2
     );
 }
+
+/// Откат образа (ревью волны 20.12.2026): база уже несёт миграцию новее этой сборки — служба всё равно поднимается.
+/// Без `ignore_missing` sqlx отвечает `VersionMissing` и прежний образ не стартует, пока руками не убрать строку из
+/// `_sqlx_migrations`. Схема у миграций только растёт, так что прежняя сборка на ней работает.
+#[tokio::test]
+async fn a_database_migrated_by_a_newer_build_still_starts_this_one() {
+    let pool = fresh_pool().await;
+    sqlx::query(
+        "INSERT INTO insight._sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'из будущего', true, '\\x00', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    db::migrate(&pool).await.unwrap();
+}
+
+/// Откат этой волны и повторная выкатка (`docs/RELEASE.md` §5 «Откат»): прежний образ `insight` не знает миграции
+/// `0002_calls`, поэтому перед ним отметку о ней убирают, а таблицу оставляют. Новый образ потом применяет миграцию
+/// снова — она не должна падать на уже существующей таблице и терять собранные строки.
+#[tokio::test]
+async fn calls_migration_reapplies_after_a_rollback_and_keeps_its_rows() {
+    let world = world().await;
+    sqlx::query("INSERT INTO an_calls (at, day) VALUES (now(), current_date)")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM insight._sqlx_migrations WHERE version = 2")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    db::migrate(&world.pool).await.unwrap();
+    assert_eq!(world.number("SELECT count(*) FROM an_calls").await, 1);
+    assert_eq!(
+        world
+            .number("SELECT count(*) FROM insight._sqlx_migrations WHERE version = 2")
+            .await,
+        1
+    );
+}

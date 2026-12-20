@@ -190,6 +190,7 @@ git push origin HEAD:main                    # только fast-forward
 | `web/**`, `infra/Dockerfile.web`, `infra/Caddyfile` | `gateway` (веб собирается внутрь него) |
 | `server/**`, `pom.xml`, `infra/Dockerfile.server` | `core` (права, проверки, правила игр, миграции) |
 | `services/**` | `services`; `services/sniffer/**` — и `sniffer` |
+| `rust/insight/**`, `infra/Dockerfile.insight` | `insight` (аналитика; свои миграции sqlx в схеме `insight` — откат ниже) |
 | протокол ядро ↔ службы (`/internal/*`, ключи из `INTERNAL_SECRET`) | `core services` одной командой |
 | `scripts/configure.mjs`, `scripts/edge-config.mjs`, `scripts/turn-guard.mjs`, `STREAM_MAX_PARTICIPANTS` | перевыпуск конфигурации SFU (ниже) |
 | `compose.yaml` | службы, у которых поменялась конфигурация: `docker compose up -d --no-deps <служба>`; `edge`, `livekit`, `postgres`, `redis`, `tusd` — только без встреч |
@@ -339,6 +340,20 @@ backlog/bin/active-meetings.sh && docker compose up -d --no-deps core gateway
 добавляет (Flyway по умолчанию не падает на «будущих» версиях), а новые поля `RoomState` — с
 `@JsonInclude(NON_NULL)`. Прежняя конфигурация SFU — в `infra/generated.before-*`: вернуть каталог и
 перезапустить `livekit`.
+
+`insight` (sqlx) до волны замираний 20.12.2026 не терпит в базе миграций новее себя: прежний образ на базе, где уже
+применена `0002_calls.sql`, не поднимется (`VersionMissing(2)`). Откат `insight` с этой волны — сначала убрать
+отметку, таблицу `an_calls` оставить (прежнему образу она не мешает, новый при повторной выкатке примет её как есть —
+`IF NOT EXISTS`):
+
+```bash
+docker compose exec -T postgres psql -U streaming -d streaming \
+  -c "DELETE FROM insight._sqlx_migrations WHERE version = 2;"
+docker tag $TAG-insight:latest modern-streaming-insight:latest && docker compose up -d --no-deps insight
+```
+
+Образы с этой волны и новее сами пропускают незнакомые им миграции (`set_ignore_missing`), и откат с них такого
+шага не требует.
 
 ## 6. Другие серверы
 

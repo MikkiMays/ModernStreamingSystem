@@ -8,7 +8,11 @@
 -- Платформа (`os`, `browser`, `class`, `country`, `asn`, `net`, `vpn`) переписывается из сессии аналитики этого
 -- входа (`sid`) при записи: сессии живут 90 дней, строки итогов — как сводные (400 дней). `client` называет ядро
 -- (`X-Cord-Client`). Чего браузер не измерил — `NULL`, а не ноль: средние по строкам не должны врать.
-CREATE TABLE an_calls (
+--
+-- `IF NOT EXISTS` — ради отката: прежний образ службы этой миграции не знает, и перед ним отметку о ней убирают из
+-- `_sqlx_migrations`, а таблицу оставляют (`docs/RELEASE.md` §5 «Откат»). Новый образ применяет миграцию снова — и не
+-- падает на таблице, где уже лежат строки.
+CREATE TABLE IF NOT EXISTS an_calls (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     -- Когда итог пришёл: конец звонка этого входа.
     at            timestamptz NOT NULL,
@@ -57,5 +61,5 @@ CREATE TABLE an_calls (
     retries_unchanged integer NOT NULL DEFAULT 0,
     retries_skipped   integer NOT NULL DEFAULT 0
 );
-CREATE INDEX an_calls_day ON an_calls (day);
-CREATE INDEX an_calls_person ON an_calls (person_id, at);
+CREATE INDEX IF NOT EXISTS an_calls_day ON an_calls (day);
+CREATE INDEX IF NOT EXISTS an_calls_person ON an_calls (person_id, at);
