@@ -48,9 +48,10 @@ export function expand(name, zone) {
   for (const ip of zone.apex ?? []) a(name, ip, zone.apexTtl ?? 1);
   if (zone.www) for (const ip of zone.apex ?? []) a(`www.${name}`, ip, zone.apexTtl ?? 1);
   for (const [id, ip] of Object.entries(zone.nodes ?? {})) for (const host of nodeNames(id, name)) a(host, ip);
+  // `hostsTtl` — TTL отдельных имён (у стенда `rtc`, `turn` переезжают вместе с апексом); без него — автоматический.
   for (const [label, ip] of Object.entries(zone.hosts ?? {})) {
     if (!LABEL.test(label)) throw new Error(`${name}: имя «${label}» — не метка DNS`);
-    a(`${label}.${name}`, ip);
+    a(`${label}.${name}`, ip, zone.hostsTtl ?? 1);
   }
   if (zone.mail === "none") {
     records.push({ type: "MX", name, content: ".", priority: 0, ttl: 1, proxied: false });
