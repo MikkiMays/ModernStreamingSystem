@@ -1,0 +1,87 @@
+{
+  "label": "after-phone",
+  "cores": null,
+  "device": "phone",
+  "at": "2026-12-20T21:22:08.679Z",
+  "build": "98685f22",
+  "decision": [
+    "[cord] codec camera {codec: vp8, hw: false, mode: null, simulcast: true, backup: false}"
+  ],
+  "host": {
+    "outbound": [
+      {
+        "rid": "q",
+        "width": 427,
+        "height": 240,
+        "fps": 20,
+        "active": true,
+        "kbps": 247,
+        "codec": "video/VP8",
+        "mode": "L1T3",
+        "encoder": "libvpx",
+        "limitation": "none"
+      },
+      {
+        "rid": "h",
+        "width": 854,
+        "height": 480,
+        "fps": 20,
+        "active": true,
+        "kbps": 534,
+        "codec": "video/VP8",
+        "mode": "L1T3",
+        "encoder": "libvpx",
+        "limitation": "none"
+      }
+    ],
+    "inbound": []
+  },
+  "big": {
+    "tile": {
+      "css": [
+        942,
+        460
+      ],
+      "video": [
+        854,
+        480
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 854,
+        "height": 480,
+        "fps": 20,
+        "kbps": 532,
+        "codec": "video/VP8",
+        "freezes": 0
+      }
+    ]
+  },
+  "small": {
+    "tile": {
+      "css": [
+        228,
+        112
+      ],
+      "video": [
+        427,
+        240
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 427,
+        "height": 240,
+        "fps": 20,
+        "kbps": 255,
+        "codec": "video/VP8",
+        "freezes": 0
+      }
+    ]
+  }
+}

@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { devices, expect, test, type Browser, type Page } from '@playwright/test';
 
 /*
   Слои камеры через настоящий SFU (медиа-волна 2, Р-163): издатель на Chromium публикует камеру слоями, зритель
@@ -15,8 +15,18 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 */
 
 /** Перехват `RTCPeerConnection` до загрузки страницы: LiveKit соединения наружу не отдаёт. */
-async function collectPeers(browser: Browser, viewport: { width: number; height: number }, cores?: number) {
-  const context = await browser.newContext({ viewport, permissions: ['camera', 'microphone'] });
+async function collectPeers(
+  browser: Browser,
+  viewport: { width: number; height: number },
+  cores?: number,
+  phone = false,
+) {
+  // `LAYERS_DEVICE=phone`: издатель — телефон на Android (класс `mobile`, лестница телефона: H.264 в железе → VP9 в
+  // железе → VP8). Камера-заглушка Chromium всё равно отдаёт альбомный кадр — портрет проверяет модульный тест.
+  const context = await browser.newContext({
+    ...(phone ? devices['Pixel 7'] : { viewport }),
+    permissions: ['camera', 'microphone'],
+  });
   // Сколько ядер видит политика кодеков: на машине стенда без видеокарты при восьми ядрах камера — программный VP9
   // K-SVC, при четырёх — программный H.264 simulcast (`LAYERS_CORES=4`).
   if (cores)
@@ -140,7 +150,8 @@ test('камера издателя слоями; зритель получае�
   test.setTimeout(180000);
   const label = process.env.LAYERS_LABEL ?? 'run';
   const cores = process.env.LAYERS_CORES ? Number(process.env.LAYERS_CORES) : undefined;
-  const host = await collectPeers(browser, { width: 1366, height: 900 }, cores);
+  const phone = process.env.LAYERS_DEVICE === 'phone';
+  const host = await collectPeers(browser, { width: 1366, height: 900 }, cores, phone);
   const big = await collectPeers(browser, { width: 1920, height: 1080 });
   const small = await collectPeers(browser, { width: 480, height: 360 });
   const logs: string[] = [];
@@ -149,36 +160,49 @@ test('камера издателя слоями; зритель получае�
     if (text.startsWith('[cord] codec')) logs.push(text);
   });
   try {
-    await host.page.goto('/');
-    await host.page.getByRole('button', { name: /Новая встреча/ }).click();
-    await host.page.getByLabel('Ваше имя').fill('Слои');
-    await host.page.getByRole('button', { name: 'Начать встречу' }).click();
-    await expect(host.page.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 25000 });
-    const serverVersion = await host.page.evaluate(() => {
+    // Встречу заводит компьютер: у издателя-телефона приглашение спрятано иначе. Издатель зовётся «Слои».
+    const creator = phone ? big : host;
+    await creator.page.goto('/');
+    await creator.page.getByRole('button', { name: /Новая встреча/ }).click();
+    await creator.page.getByLabel('Ваше имя').fill(phone ? 'Зритель 1' : 'Слои');
+    await creator.page.getByRole('button', { name: 'Начать встречу' }).click();
+    await expect(creator.page.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 25000 });
+    const serverVersion = await creator.page.evaluate(() => {
       for (const s of document.querySelectorAll('meta[name="cord-build"]')) return s.getAttribute('content');
       return null;
     });
-    await host.page.getByRole('button', { name: 'Пригласить участников' }).click();
-    const invite = await host.page.getByLabel('Ссылка приглашения').inputValue();
-    await host.page.getByRole('button', { name: 'Закрыть', exact: true }).click();
-    for (const [i, viewer] of [big, small].entries()) {
-      await viewer.page.goto(invite);
-      await viewer.page.getByLabel('Ваше имя').fill(`Зритель ${i + 1}`);
-      await viewer.page.getByRole('button', { name: 'Войти во встречу' }).click();
-      await expect(viewer.page.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 25000 });
+    await creator.page.getByRole('button', { name: 'Пригласить участников' }).click();
+    const invite = await creator.page.getByLabel('Ссылка приглашения').inputValue();
+    await creator.page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    const joiners = phone
+      ? [
+          { side: host, name: 'Слои' },
+          { side: small, name: 'Зритель 2' },
+        ]
+      : [
+          { side: big, name: 'Зритель 1' },
+          { side: small, name: 'Зритель 2' },
+        ];
+    for (const { side, name } of joiners) {
+      await side.page.goto(invite);
+      await side.page.getByLabel('Ваше имя').fill(name);
+      await side.page.getByRole('button', { name: 'Войти во встречу' }).click();
+      await expect(side.page.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 25000 });
     }
-    // Камера издателя — 720p30: три слоя (180/360/720), если они есть.
-    await host.page.getByRole('button', { name: 'Настройки и действия' }).click();
-    await host.page.getByRole('menuitem', { name: 'Настройки', exact: true }).click();
-    await host.page
-      .getByRole('navigation', { name: 'Разделы настроек' })
-      .getByRole('button', { name: 'Видео', exact: true })
-      .click();
-    await host.page
-      .getByRole('radiogroup', { name: 'Камера: качество', exact: true })
-      .getByRole('radio', { name: '720p', exact: true })
-      .click();
-    await host.page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    // Камера издателя на ПК — 720p30: три слоя (180/360/720), если они есть. Телефон — умолчание 480p30: два.
+    if (!phone) {
+      await host.page.getByRole('button', { name: 'Настройки и действия' }).click();
+      await host.page.getByRole('menuitem', { name: 'Настройки', exact: true }).click();
+      await host.page
+        .getByRole('navigation', { name: 'Разделы настроек' })
+        .getByRole('button', { name: 'Видео', exact: true })
+        .click();
+      await host.page
+        .getByRole('radiogroup', { name: 'Камера: качество', exact: true })
+        .getByRole('radio', { name: '720p', exact: true })
+        .click();
+      await host.page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    }
     await host.page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
     for (const viewer of [big, small])
       await expect
@@ -198,6 +222,7 @@ test('камера издателя слоями; зритель получае�
     const result = {
       label,
       cores: cores ?? null,
+      device: phone ? 'phone' : 'desktop',
       at: new Date().toISOString(),
       build: serverVersion,
       decision: logs,

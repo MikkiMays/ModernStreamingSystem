@@ -1,0 +1,73 @@
+{
+  "label": "before",
+  "at": "2026-12-20T21:11:54.693Z",
+  "build": "03c85626",
+  "decision": [
+    "[cord] codec camera {codec: vp9, hw: false, mode: L1T3, simulcast: false, backup: h264}"
+  ],
+  "host": {
+    "outbound": [
+      {
+        "rid": null,
+        "width": 1280,
+        "height": 720,
+        "fps": 20,
+        "active": true,
+        "kbps": 919,
+        "codec": "video/VP9",
+        "mode": "L1T3",
+        "encoder": "libvpx",
+        "limitation": "none"
+      }
+    ],
+    "inbound": []
+  },
+  "big": {
+    "tile": {
+      "css": [
+        942,
+        460
+      ],
+      "video": [
+        1280,
+        720
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 1280,
+        "height": 720,
+        "fps": 20,
+        "kbps": 929,
+        "codec": "video/VP9",
+        "freezes": 0
+      }
+    ]
+  },
+  "small": {
+    "tile": {
+      "css": [
+        228,
+        112
+      ],
+      "video": [
+        1280,
+        720
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 1280,
+        "height": 720,
+        "fps": 20,
+        "kbps": 985,
+        "codec": "video/VP9",
+        "freezes": 0
+      }
+    ]
+  }
+}

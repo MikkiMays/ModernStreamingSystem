@@ -1,0 +1,74 @@
+{
+  "label": "before-4cores",
+  "cores": 4,
+  "at": "2026-12-20T21:12:43.707Z",
+  "build": "03c85626",
+  "decision": [
+    "[cord] codec camera {codec: h264, hw: false, mode: null, simulcast: false, backup: vp8}"
+  ],
+  "host": {
+    "outbound": [
+      {
+        "rid": null,
+        "width": 1280,
+        "height": 720,
+        "fps": 20,
+        "active": true,
+        "kbps": 424,
+        "codec": "video/H264",
+        "mode": "L1T1",
+        "encoder": "OpenH264",
+        "limitation": "none"
+      }
+    ],
+    "inbound": []
+  },
+  "big": {
+    "tile": {
+      "css": [
+        942,
+        460
+      ],
+      "video": [
+        1280,
+        720
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 1280,
+        "height": 720,
+        "fps": 20,
+        "kbps": 424,
+        "codec": "video/H264",
+        "freezes": 0
+      }
+    ]
+  },
+  "small": {
+    "tile": {
+      "css": [
+        228,
+        112
+      ],
+      "video": [
+        1280,
+        720
+      ],
+      "dpr": 1
+    },
+    "outbound": [],
+    "inbound": [
+      {
+        "width": 1280,
+        "height": 720,
+        "fps": 20,
+        "kbps": 457,
+        "codec": "video/H264",
+        "freezes": 0
+      }
+    ]
+  }
+}
