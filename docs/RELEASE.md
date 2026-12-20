@@ -6,9 +6,10 @@
 порядке делать.
 
 Пути — от `$CORD_ROOT`: каталога, где рядом лежат `ModernStreamingSystem` и `ModernStreamingSystem.Windows`. На обеих
-машинах — `cord-ru` (Москва, продукт) и Hetzner (сборка, пульт, мониторинг, резерв) — это `/opt`. Стенда нет (прежний
-выведен 08.12.2026, будущий — `callcord.ru` на Hetzner): выкатки и живые проверки идут на продукте. Устройство машин —
-[architecture/core-ru-2026-12.md](architecture/core-ru-2026-12.md).
+машинах — `cord-ru` (Москва, продукт) и Hetzner (стенд `callcord.ru`, сборка, пульт, мониторинг, резерв) — это `/opt`.
+Две среды: **prod** — продукт `cord.online` на `cord-ru`, **dev** — стенд разработки, НТ и ПСИ `callcord.ru` на Hetzner
+(с 20.12.2026, свои секреты и чистая база). Сначала — стенд, потом продукт. Устройство машин и стенда —
+[architecture/core-ru-2026-12.md](architecture/core-ru-2026-12.md) (§8 — стенд).
 
 ## Коротко
 
@@ -16,8 +17,9 @@
 2. Работа — в своём worktree от свежего `origin/main` (§2).
 3. Точечные проверки тронутого, контракты, переводы (§3).
 4. CI ветки зелёный → fast-forward в `main` (§4).
-5. Продукт (`cord-ru`): сборка на Hetzner → образы на `cord-ru` → нет встреч → `docker compose up -d --no-deps
-   <службы>` там → проверки и осторожные e2e (§5).
+5. Стенд (Hetzner): `backlog/bin/deploy.sh <службы>` → `infra/stand/door.sh open` → e2e против `https://callcord.ru`
+   → `door.sh close` (§5.0). Продукт (`cord-ru`): `backlog/bin/ship.sh <службы>` с Hetzner — сборка здесь, готовые
+   образы там, подъём без встреч → проверки и осторожные e2e (§5).
 6. Другие серверы — тот, у кого есть ssh: `./update.sh` после проверки встреч (§6).
 7. Клиент Windows: пуш `main` репы Windows → релиз `desktop-vX.Y.Z` → зеркало на Hetzner и `cord-ru` (§7).
 8. APK — артефакт CI (§8).
@@ -57,8 +59,9 @@ git diff --stat
 ## 2. Ветки и рабочие каталоги
 
 - `/opt/ModernStreamingSystem` на `cord-ru` — каталог установки продукта: там `.env`, `infra/generated`, `.local`
-  ядра. `/opt/ModernStreamingSystem` на Hetzner — установка пульта и холодного резерва (`de.cord.online`): ядро, база и
-  SFU в ней остановлены, отсюда собираются образы. Оба стоят на `main`, код в них не правят.
+  ядра. `/opt/ModernStreamingSystem` на Hetzner — установка стенда `callcord.ru` (`CORD_ENV=dev`, свои секреты, тома
+  `cord-stand-*`) вместе с пультом и мониторингом продукта; отсюда собираются образы. Оба стоят на `main`, код в них не
+  правят.
 - Работа — в своём worktree:
 
 ```bash
@@ -180,17 +183,58 @@ git push origin HEAD:main                    # только fast-forward
   `gh run rerun <id> --failed -R MikkiMays/ModernStreamingSystem`.
 - Отказ `push HEAD:main` — `main` ушёл вперёд: `git fetch`, `git rebase origin/main`, снова CI.
 
+## 5.0. Стенд (`callcord.ru`, Hetzner)
+
+Стенд — установка `/opt/ModernStreamingSystem` на Hetzner: полный стек (ядро, шлюз, службы, SFU, аналитика, tusd, плеер
+страниц) со своими секретами и чистой базой; пульт и мониторинг продукта — службы той же установки. Выкатка на стенд —
+обычный `deploy.sh`: он спрашивает встречи **стенда** (`active-meetings.sh --env dev`), собирает и поднимает здесь.
+
+```bash
+cd /opt/ModernStreamingSystem && git pull --ff-only
+backlog/bin/deploy.sh core gateway            # встречи стенда, сборка с меткой cord.build, подъём, здоровье
+infra/stand/door.sh open 120                  # дверь стенда: пароль сервера снят на 2 часа (закроет таймер)
+cd /opt/.worktrees/<имя>/web
+ANALYTICS_PROBE_KEY=$(sed -n 's/^ANALYTICS_PROBE_KEY=//p' /opt/ModernStreamingSystem/.env) \
+  PLAYWRIGHT_BASE_URL=https://callcord.ru npx playwright test e2e/connect.spec.ts e2e/download.spec.ts e2e/meeting.spec.ts
+/opt/ModernStreamingSystem/infra/stand/door.sh close
+```
+
+- Дверь стенда по умолчанию закрыта паролем сервера (`ACCESS_PASSWORD`, копия — `.local/stand/access-password`): иначе
+  стенд — бесплатный сервер встреч для любого, кто найдёт имя. e2e рассчитаны на сервер без пароля — им дверь открывают на
+  срок; открытие и закрытие пересоздают ядро стенда (около минуты).
+- Пределы стенда для e2e — настройками в его `.env`: `ABUSE_IP_ROOMS_CREATED=200 per hour`, `ABUSE_IP_OPEN_ROOMS=40`,
+  `ABUSE_PROFILE_ROOMS_CREATED=60 per hour`.
+- Бот Telegram на стенде выключен (токена нет). Метрики стенда — задания `dev-*` с `env="dev"`: оповещения и дашборды
+  продукта их не видят.
+- Голый `docker compose up -d` на Hetzner поднимает стенд, пульт и мониторинг — не продукт: ключей продукта в `.env`
+  Hetzner нет, а тома стенда свои (`compose.stand.yaml`); проверка — `node scripts/stand.mjs check
+  --product-env=/opt/cord-standby/ru/config/env`.
+
 ## 5. Выкатка на продукт (`cord-ru`, Москва)
 
 Продукт с 20.12.2026 — `cord-ru` (ssh-алиас), каталог `/opt/ModernStreamingSystem`: ядро, база, шлюз, службы, бот и
 единственный медиаузел `main` («Москва»). Режим `strict`: `cord.online`, `rtc-msk.cord.online`, `turn-msk.cord.online`
 (TURN/TLS на 443, Р-50, Р-52). Пульт `admin.cord.online` и мониторинг — на Hetzner. Образы собираются на Hetzner: там
-встреч нет, а сборка рядом с живым SFU душит звонки. Стенда нет, поэтому всё ниже идёт по живому продукту: только без
-идущих встреч.
+нет встреч продукта, а сборка рядом с живым SFU душит звонки. Сначала — стенд (§5.0), потом продукт: только без идущих
+встреч.
 
-Пока нет `backlog/bin/ship.sh` (пакет Б плана `docs/superpowers/plans/2026-12-20-core-to-ru.md`), выкатка — руками,
-командами ниже. `backlog/bin/deploy.sh` на `cord-ru` **не запускать** — он собирает образы на месте; на Hetzner он
-годится только для служб пульта (`fleet`, мониторинг): `deploy.sh core` поднял бы там второе ядро.
+Выкатка на продукт — `backlog/bin/ship.sh` с Hetzner (ниже); ручной путь — запасной. `backlog/bin/deploy.sh` на
+`cord-ru` руками **не запускать** — он собирает образы на месте; на Hetzner `deploy.sh` выкатывает стенд и службы пульта.
+
+```bash
+cd /opt/ModernStreamingSystem && git pull --ff-only     # тот коммит, что прошёл CI и стенд
+backlog/bin/ship.sh --dry-run core gateway              # холостой прогон: что изменится; на ядре ничего не меняется
+backlog/bin/ship.sh core gateway                        # встречи продукта → сборка здесь → код и образы на ядро → подъём
+backlog/bin/ship.sh --drain core                        # дождаться конца встреч на ядре (дренаж deploy.sh)
+```
+
+`ship.sh`: встречи продукта (`active-meetings.sh --env prod`) — первыми; сборка здесь (`deploy.sh --build-only`, метка
+`cord.build` = HEAD); код ядра — `git bundle` и перемотка до здешнего HEAD; на ядре метка отката
+`cord-rollback-<UTC>-<служба>:latest` до загрузки; образы — по одному ssh на образ, не больше четырёх сразу (канал режет
+одиночные потоки); идентификаторы сверены; на ядре — `deploy.sh --prebuilt` (без сборки, только образы с меткой его HEAD).
+Конец прогона печатает команды отката.
+
+Ручной путь (если `ship.sh` недоступен) — командами ниже.
 
 ### Какая служба что везёт
 
@@ -201,10 +245,10 @@ git push origin HEAD:main                    # только fast-forward
 | `services/**` | `services`; `services/sniffer/**` — и `sniffer`; `services/telegram/**` — `telegram` |
 | протокол ядро ↔ службы (`/internal/*`, ключи из `INTERNAL_SECRET`) | `core services` одной выкаткой |
 | `scripts/configure.mjs`, `scripts/edge-config.mjs`, `scripts/turn-guard.mjs`, `STREAM_MAX_PARTICIPANTS` | перевыпуск конфигурации SFU на `cord-ru` (ниже) |
-| `compose.yaml` | на `cord-ru` — службы, у которых поменялась конфигурация: `docker compose up -d --no-deps <служба>`; `edge`, `livekit`, `postgres`, `redis`, `tusd` — только без встреч. На Hetzner — службы пульта по именам |
+| `compose.yaml`, `compose.stand.yaml` | на `cord-ru` — службы, у которых поменялась конфигурация: `docker compose up -d --no-deps <служба>`; `edge`, `livekit`, `postgres`, `redis`, `tusd` — только без встреч. На Hetzner (стенд, пульт) — `docker compose up -d` при пустом `active-meetings.sh --env dev` |
 | `infra/sniffer-firewall.sh`, `infra/cord-sniffer-*` | на `cord-ru`: `sudo bash infra/sniffer-firewall.sh --install` (root, §11) |
 | `infra/monitoring/**` | на Hetzner: дашборды Grafana перечитывает сама раз в минуту; правила — `docker compose up -d --no-deps --force-recreate vmalert` |
-| `services/fleet/**` | на Hetzner: `backlog/bin/deploy.sh fleet` |
+| `services/fleet/**` | на Hetzner: `backlog/bin/deploy.sh fleet` (на `ship.sh` не идёт: пульт только здесь) |
 | `mobile/**` | на сервере ничего — APK собирает CI (§8) |
 | `docs/**`, `backlog/**` | ничего |
 
@@ -220,7 +264,7 @@ git status -sb                  # ## main...origin/main без «ahead» и бе
 git pull --ff-only
 H=$(git rev-parse --short HEAD); git log -1 --oneline    # тот коммит, что прошёл CI
 CORD_BUILD=$H docker compose build core gateway          # только сборка: контейнеры Hetzner она не трогает
-backlog/bin/active-meetings.sh  # спрашивает продукт по ssh: 0 — встреч нет, 1 — идут (список), 2 — не знаю
+backlog/bin/active-meetings.sh --env prod  # продукт по ssh: 0 — встреч нет, 1 — идут (список), 2 — не знаю
 ```
 
 `ahead` в `git status` — чьи-то коммиты в каталоге установки, ещё не в `origin/main`: не сбрасывать, сначала выяснить, чьи они.
@@ -310,10 +354,9 @@ PLAYWRIGHT_BASE_URL=https://cord.online npx playwright test e2e/<тронуты�
 ```
 
 - Без `PLAYWRIGHT_BASE_URL` конфиг поднимает пустой dev-сервер без ядра и SFU — падает всё.
-- Ядро пускает **10 новых встреч в час с одного адреса** (`ABUSE_IP_ROOMS_CREATED`, окно скользящее; отказ
-  предел не тратит). Весь набор `web/e2e` создаёт около 60 встреч — гонять порциями. «Слишком много новых
-  встреч за час» в прихожей — предел, а не поломка. Обходить подменой адреса нельзя; поднять предел на время
-  прогона — выкатка ядра с переменной, решение владельца или главной сессии.
+- Продукт пускает **10 новых встреч в час с одного адреса** (`ABUSE_IP_ROOMS_CREATED`, окно скользящее; отказ
+  предел не тратит). Весь набор `web/e2e` создаёт около 60 встреч — гонять его на стенде (§5.0: там 200 в час), на
+  продукте — только тронутое. «Слишком много новых встреч за час» в прихожей — предел, а не поломка.
 - `connect.spec.ts` и `download.spec.ts` встреч не создают; спеки со звонком создают по одной и больше.
 - Создание встречи решает задачу «не бот»: до подключения — 20–25 с.
 - Интерфейс — снимки 390/1440 в обеих темах (скилл `cord-verify-ui`) и ни одного нарушения CSP.
@@ -369,7 +412,7 @@ backlog/bin/active-meetings.sh && docker compose up -d --no-deps core gateway
 | Машина | Что на ней | Каталог |
 | --- | --- | --- |
 | `cord-ru` (Москва) | **продукт `cord.online`** (с 20.12.2026): ядро, база, шлюз, службы, аналитика, бот, медиаузел `main`; режим `strict` (`cord.online`, `rtc-msk.cord.online`, `turn-msk.cord.online`); экспортёры | `/opt/ModernStreamingSystem` |
-| Hetzner (Германия) | пульт `admin.cord.online`, мониторинг, выход к Telegram и SoundCloud (`/opt/cord/exit-proxy`), холодный резерв (`/opt/cord-standby/ru`), сборка образов; установка `de.cord.online` с остановленными ядром, базой и SFU — `docker compose up -d` только со списком служб | `/opt/ModernStreamingSystem` |
+| Hetzner (Германия) | **стенд `callcord.ru`** (`CORD_ENV=dev`: свои секреты, тома `cord-stand-*`, дверь `infra/stand/door.sh`), пульт `admin.cord.online`, мониторинг, выход к Telegram и SoundCloud (`/opt/cord/exit-proxy`), холодный резерв (`/opt/cord-standby/ru`), сборка образов и `ship.sh` | `/opt/ModernStreamingSystem` |
 | s1 (meet) | выход к YouTube (`infra/youtube-proxy/`) с 20.12.2026; Cord снят 07.12.2026, на машине чужие проекты — не трогать | `/opt/cord/youtube-proxy` |
 
 s2 (A) недоступна с 15.12.2026, прежний `msk` — с 14.12.2026 (выведен, его имена отданы `cord-ru`), узел `hel` — с
@@ -681,10 +724,13 @@ gh run download <id> -R MikkiMays/ModernStreamingSystem -n cord-android-debug -D
 - **Не тот каталог.** Всё, что зовёт `docker compose` (`deploy.sh`, тесты служб через compose), в worktree падает — там нет `.env`; а в каталоге установки `docker compose build` из
   ветки подменил бы образ, которым живёт продукт. Сборка — только из `/opt/ModernStreamingSystem` Hetzner и только
   `main`; подъём — в `/opt/ModernStreamingSystem` на `cord-ru`.
-- **Голый `docker compose up -d` на Hetzner** поднимет второе ядро на остановленной копии базы (ядро, база и SFU
-  там — в той же установке). Только список служб пульта или `up -d --no-deps <служба>`. На `cord-ru` голый `up -d`
-  пересоздаст всё, у чего поменялась конфигурация, — тоже только `up -d --no-deps <служба>`.
-- **`deploy.sh` на `cord-ru`** соберёт образы рядом с живым SFU — не запускать; образы приходят с Hetzner (§5).
+- **Голый `docker compose up -d` на Hetzner** поднимает стенд, пульт и мониторинг: ключей продукта в `.env` нет, тома
+  стенда свои. Второго ядра продукта он не поднимет — пока `node scripts/stand.mjs check` зелёный. На `cord-ru` голый
+  `up -d` пересоздаст всё, у чего поменялась конфигурация, — там только `up -d --no-deps <служба>`.
+- **`active-meetings.sh` без `--env` на Hetzner** спрашивает продукт; стенд — `--env dev`. `deploy.sh` называет среду
+  своей установки сам.
+- **`deploy.sh` на `cord-ru`** соберёт образы рядом с живым SFU — руками не запускать; образы приходят с Hetzner
+  (`ship.sh`, он зовёт там `deploy.sh --prebuilt`).
 - **LiveKit после `--refresh`** сам не перезапускается — ни `deploy.sh`, ни `up -d`; нужен
   `docker compose restart livekit`.
 - **`update.sh` встреч не проверяет** — сначала `active-meetings.sh`.

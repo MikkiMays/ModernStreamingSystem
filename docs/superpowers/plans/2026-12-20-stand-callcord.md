@@ -46,7 +46,7 @@ Grafana продукта отсекают `env="dev"` параметром за�
 - **Р2. Своя база — свои тома через наложение `compose.stand.yaml`** (`cord-stand-database`, `-uploads`,
   `-services-data`). Тома продукта с копией на 20.12 14:53 остаются как есть: Docker не переименовывает тома, а удалять
   копию без слова владельца нельзя. `certificates` общий (сертификаты пульта и стенда), `fleet-data`, `metrics`,
-  `grafana`, `alerts` — пульта. Цена: копия занимает место (≈ 1 ГБ), пока владелец не скажет.
+  `grafana`, `alerts` — пульта. Цена: копия занимает место (≈ 76 МБ), пока владелец не скажет.
 - **Р3. Секреты стенда — новые все ключевые:** `SESSION_SECRET`, `INTERNAL_SECRET`, `DATABASE_PASSWORD`, `REDIS_PASSWORD`,
   `LIVEKIT_API_KEY`/`_SECRET`, `LIVEKIT_METRICS_PASSWORD`, `ANALYTICS_PROBE_KEY`, `FLEET_KEY`, `ADMIN_PASSWORD`. Пароль
   метрик SFU продукта — отдельным `PRODUCT_LIVEKIT_METRICS_PASSWORD` (только чтение метрик). Цена: прежние сессии

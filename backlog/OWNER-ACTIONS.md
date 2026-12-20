@@ -230,3 +230,14 @@ J. **Telegram: бот @cord_online_bot (08.12.2026)** — проект
     `https://cordcam.ru/download`. Клиенты 1.2.3 обновятся до 1.3.1 сами (канал — `cordcam.ru`). Удалить запись — п. 19,
     «затем `cord.*` в `nikg.tech`».
     Ответ:
+
+26. **Лишние записи DNS стенда** (20.12.2026). Стенд — `callcord.ru`, `rtc.callcord.ru`, `turn.callcord.ru`; пульт один на
+    обе среды — `admin.cord.online`. Записи `www.callcord.ru` и `admin.callcord.ru` смотрят на Hetzner, но там на них
+    никто не отвечает (TLS обрывается). Удалить обе в Cloudflare (`node scripts/dns.mjs plan --zone=callcord.ru` называет
+    их лишними): удаление DNS-записей агентом классификатор не пропускает.
+    Ответ:
+27. **Устаревшая копия продукта на Hetzner** (20.12.2026). Тома `modern-streaming_database`, `_uploads`,
+    `_services-data` на Hetzner держат копию продукта на момент переезда (20.12 14:53): стенд `callcord.ru` живёт в своих
+    томах `cord-stand-*`, а копию не трогает. Резерву она не нужна — подъём продукта (`promote.sh --go`) заменяет её
+    свежим дампом из `/opt/cord-standby/ru`. Удалить тома (≈ 76 МБ) или оставить — ваше слово.
+    Ответ:
