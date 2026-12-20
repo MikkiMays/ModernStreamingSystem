@@ -450,8 +450,9 @@
   white-space: nowrap;
 }
 
+/* Выбранная клетка — плашкой `--surface-3`, как выбранный пункт сегмента набора: в тёмной теме видна, а не тонет. */
 .admin-env__option[data-checked] {
-  background: var(--surface-1);
+  background: var(--surface-3);
   box-shadow: var(--shadow-1);
   color: var(--text);
 }

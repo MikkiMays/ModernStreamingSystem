@@ -310,7 +310,11 @@ async function admin(page, shoot) {
     dispatchEvent(new PopStateEvent('popstate'));
   });
   await settle();
-  await page.getByText('7F3A91C2').first().click();
+  // Обращение продукта или стенда — смотря по среде пульта (`CORD_SHOTS_ADMIN_ENV`): ящик показывает только её.
+  await page
+    .getByText(/^(7F3A91C2|5DA27F19)$/)
+    .first()
+    .click();
   await page.getByRole('dialog').waitFor();
   await page.waitForTimeout(600);
   await shoot('admin-ticket');
