@@ -165,7 +165,7 @@ jobs:
         with:
           node-version: '24.11.1'
       - run: node scripts/configure.mjs --app=app.example.test --rtc=rtc.example.test --turn=turn.example.test --ip=192.0.2.1
-      - run: node --test scripts/alerts-chat.test.mjs scripts/configure.test.mjs scripts/edge-config.test.mjs scripts/entry-watch.test.mjs scripts/node-config.test.mjs scripts/product-voice.test.mjs scripts/sign-catalog.test.mjs scripts/turn-guard.test.mjs mobile/scripts/set-server.test.mjs
+      - run: node --test scripts/alerts-chat.test.mjs scripts/configure.test.mjs scripts/edge-config.test.mjs scripts/entry-watch.test.mjs scripts/node-config.test.mjs scripts/product-voice.test.mjs scripts/scrape-roles.test.mjs scripts/sign-catalog.test.mjs scripts/turn-guard.test.mjs mobile/scripts/set-server.test.mjs
       # TURN — не открытый relay (A12): одноразовый LiveKit образа compose с порождённой конфигурацией —
       # relay только к SFU; та же без правил — проверка видит открытый relay.
       - name: Verify TURN is not an open relay
@@ -189,6 +189,10 @@ jobs:
           node scripts/configure.mjs --refresh --monitoring
           image() { docker compose --profile monitoring config --images "$1"; }
           docker run --rm -e LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.yml:/s.yml:ro" \
+            "$(image victoriametrics)" -promscrape.config=/s.yml -dryRun
+          # Цели машины пульта без ядра (ядро за туннелем на 127.0.0.12, `MONITORING_SCRAPE=scrape.hub.yml`).
+          docker run --rm -e CORE_ADDR=127.0.0.12 -e HUB_MACHINE=de -e LIVEKIT_METRICS_PASSWORD=ci \
+            -e PRODUCT_LIVEKIT_METRICS_PASSWORD=ci -v "$PWD/infra/monitoring/scrape.hub.yml:/s.yml:ro" \
             "$(image victoriametrics)" -promscrape.config=/s.yml -dryRun
           docker run --rm -v "$PWD/infra/monitoring/rules:/r:ro" "$(image vmalert)" -rule='/r/*.yml' -dryRun
           # Тесты правил входа и выходов (infra/monitoring/tests, вне маски vmalert); vmalert-tool: версия = vmalert в
