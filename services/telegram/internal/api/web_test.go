@@ -691,8 +691,8 @@ func (s *site) catalogLogin() bool {
 	s.t.Helper()
 	r := s.browser().get(Prefix + "catalog")
 	login, ok := r.body["login"].(bool)
-	if r.status != http.StatusOK || !ok || len(r.body) != 3 {
-		s.t.Fatalf("каталог: %d %s; ждали {username, ready, login}", r.status, r.raw)
+	if r.status != http.StatusOK || !ok || len(r.body) != 4 {
+		s.t.Fatalf("каталог: %d %s; ждали {username, ready, login, device}", r.status, r.raw)
 	}
 	return login
 }

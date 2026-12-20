@@ -358,8 +358,9 @@ func (p *Poller) prune(ctx context.Context) {
 	p.pruned = now
 }
 
-// pruneWeb раз в час стирает попытки входа на сайте и сессии устройств, срок которых вышел (шаг 6). Чтение и так их
-// не находит — чистка только убирает строки. Сбой — в журнал; следующая попытка — в следующем круге.
+// pruneWeb раз в час стирает попытки входа на сайте и сессии устройств, срок которых вышел (шаг 6), и коды входа
+// приложений (шаг 6.1). Чтение и так их не находит — чистка только убирает строки. Сбой — в журнал; следующая
+// попытка — в следующем круге.
 func (p *Poller) pruneWeb(ctx context.Context, now time.Time) {
 	if !p.prunedWeb.IsZero() && now.Sub(p.prunedWeb) < pruneWebEvery {
 		return
@@ -373,6 +374,12 @@ func (p *Poller) pruneWeb(ctx context.Context, now time.Time) {
 	if err := p.st.PruneWebSessions(ctx, now); err != nil {
 		if ctx.Err() == nil {
 			p.log.Warn("истёкшие сессии сайта не вычищены, повтор в следующем круге", "error", err.Error())
+		}
+		return
+	}
+	if err := p.st.PruneDeviceLogins(ctx, now); err != nil {
+		if ctx.Err() == nil {
+			p.log.Warn("истёкшие коды входа устройств не вычищены, повтор в следующем круге", "error", err.Error())
 		}
 		return
 	}

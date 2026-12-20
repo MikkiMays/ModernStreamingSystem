@@ -17,7 +17,8 @@
 //
 // Шаг 6: вход через Telegram на сайте (web.go) — `web/login`, `web/callback`, `web/logout` и ручки сайта под cookie
 // сессии устройства (withWebSession): профиль `web/me`, главная `web/home`, полка аккаунта `web/shelf/*` и вход во
-// встречу `web/enter` (account.go). Каталог говорит, открыт ли вход (`login`).
+// встречу `web/enter` (account.go). Каталог говорит, открыт ли вход (`login`). Шаг 6.1: вход в приложениях по коду
+// устройства (device.go) — `web/device*`; каталог говорит, открыт ли он (`device`).
 //
 // Отказ — `{code, detail}` с кодом TG_*: веб показывает по коду свой экран на языке человека. В журнал — только
 // действие, код и причина отказа: ни initData, ни сессии, ни номера человека, ни пропуска комнаты, ни кода привязки,
@@ -306,7 +307,11 @@ type API struct {
 	// человека — на homeRemember; shelfSilent — ядро не ответило о полке: в журнал — первый отказ подряд.
 	shelfEdits, shelfImports *limiter
 	shelves                  shelfMemory
-	shelfSilent              atomic.Bool
+	// Вход в приложениях по коду (шаг 6.1, device.go): ключ HMAC кодов (keys.DeviceCode); выдачи и опросы (адрес),
+	// темп опроса (код).
+	deviceKey                             []byte
+	deviceStarts, devicePolls, devicePace *limiter
+	shelfSilent                           atomic.Bool
 	// coreSilent — ядро не ответило хабу о сидящих: в журнал — первый отказ подряд (seatedIn).
 	coreSilent atomic.Bool
 	// creating — создание встречи места, привязка к нему кодом и отвязка идут по одному на место. Флаги встречи в ядре
@@ -326,6 +331,7 @@ func New(o Options) *API {
 		revocation: keys.Derive(o.InternalSecret.Reveal(), keys.Revocation),
 		hubKey:     keys.Derive(o.InternalSecret.Reveal(), keys.Hub),
 		bindKey:    keys.Derive(o.InternalSecret.Reveal(), keys.BindCode),
+		deviceKey:  keys.Derive(o.InternalSecret.Reveal(), keys.DeviceCode),
 		bindOff:    o.BindOff,
 		guestsOff:  o.GuestsOff,
 		guestURL:   guestPage(o.MiniAppURL),
@@ -387,6 +393,10 @@ func New(o Options) *API {
 
 		shelfEdits:   newLimiter(shelfEditsPerPerson, 10*time.Minute),
 		shelfImports: newLimiter(shelfImportsPerPerson, time.Hour),
+
+		deviceStarts: newLimiter(deviceStartsPerIP, 10*time.Minute),
+		devicePolls:  newLimiter(devicePollsPerIP, 10*time.Minute),
+		devicePace:   newLimiter(devicePaceCount, devicePaceWindow),
 	}
 	if a.now == nil {
 		a.now = time.Now
@@ -450,6 +460,10 @@ func New(o Options) *API {
 	a.mux.HandleFunc("DELETE "+Prefix+"web/shelf/{room}", a.withWebSession("web-shelf-drop", a.shelfDrop))
 	a.mux.HandleFunc("POST "+Prefix+"web/shelf/import", a.withWebSession("web-import", a.shelfImport))
 	a.mux.HandleFunc("POST "+Prefix+"web/enter", a.withWebSession("web-enter", a.webEnter))
+	// Шаг 6.1: вход в приложениях по коду устройства (device.go).
+	a.mux.HandleFunc("POST "+Prefix+"web/device", a.deviceStart)
+	a.mux.HandleFunc("POST "+Prefix+"web/device/poll", a.devicePoll)
+	a.mux.HandleFunc("POST "+Prefix+"web/device/cancel", a.deviceCancel)
 	return a
 }
 

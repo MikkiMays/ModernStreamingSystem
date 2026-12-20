@@ -792,3 +792,46 @@ func TestPrunesWebLoginsAndSessionsHourly(t *testing.T) {
 		t.Fatalf("суточная чистка была %s, часовая — %s; ждали %s и %s", p.pruned, p.prunedWeb, now.Add(-time.Hour), now)
 	}
 }
+
+func TestPrunesDeviceLoginsHourly(t *testing.T) {
+	// Шаг 6.1: истёкшие коды входа приложений (10 минут) чистятся тем же часовым кругом, что попытки входа на сайте.
+	h := newHarness(t)
+	now := time.Now().Truncate(time.Microsecond)
+	p := New(h.api, h.st, func(context.Context, botapi.Update) error { return nil },
+		slog.New(slog.NewJSONHandler(h, nil)))
+	p.now = func() time.Time { return now }
+	hash := func(n, kind byte) []byte { return append(bytes.Repeat([]byte{kind}, 31), n) }
+	code := func(n byte, left time.Duration) {
+		t.Helper()
+		issued := now.Add(left - store.DeviceLoginTTL)
+		if err := h.st.StartDeviceLogin(t.Context(), store.DeviceLogin{DeviceHash: hash(n, 0xD0),
+			CodeHash: hash(n, 0xD1), LinkHash: hash(n, 0xD2), Client: store.DeviceDesktop, CreatedAt: issued,
+			ExpiresAt: now.Add(left)}, issued); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func() int {
+		t.Helper()
+		conn, err := pgx.Connect(t.Context(), h.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+		var n int
+		if err := conn.QueryRow(t.Context(), "SELECT count(*) FROM telegram.device_logins").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	code(1, -time.Second)
+	code(2, 5*time.Minute)
+	p.prune(t.Context())
+	if n := rows(); n != 1 {
+		t.Fatalf("после чистки кодов %d, ждали один живой", n)
+	}
+	now = now.Add(time.Hour)
+	p.prune(t.Context())
+	if n := rows(); n != 0 {
+		t.Fatalf("через час кодов %d, ждали ни одного", n)
+	}
+}

@@ -391,24 +391,7 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 	_, err = b.Store.EnsureIdentity(ctx, store.Person{UserID: person.UserID, FirstName: person.First,
 		LastName: person.Last, Username: person.Username}, issue)
 	if err == nil {
-		// Прежняя сессия этого браузера — до новой: так одиннадцатое устройство не вытесняет чужое, когда место
-		// освобождает сам входящий. Не закрылась — вход от этого не срывается: строка истечёт сама.
-		closed := false
-		if old, presented := oneCookie(r, sessionCookie); presented == cookieOne {
-			if closing := b.Store.CloseWebSession(ctx, webHash(old)); closing != nil {
-				a.log.Warn("Сайт: прежняя сессия браузера не закрыта", "action", action,
-					"error", storeFailure(closing))
-			} else {
-				closed = true
-			}
-		}
-		token := webSecret()
-		if err = b.Store.OpenWebSession(ctx, webHash(token), person.UserID, a.now(), issue); err == nil {
-			putCookie(w, sessionCookie, token, cookiePath, sessionCookieAge)
-		} else if closed {
-			// Прежняя закрыта, новой нет: мёртвая cookie браузеру ни к чему.
-			dropSessionCookie(w)
-		}
+		err = a.openWebSession(w, r, b, action, person.UserID, issue)
 	}
 	switch {
 	case errors.Is(err, store.ErrRevoked):
@@ -416,16 +399,49 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request) (result, retur
 	case err != nil:
 		return fail(slog.LevelError, loginFailed, "учёт не ответил", "error", storeFailure(err))
 	}
+	a.log.Info("Сайт: вход", "action", action, "result", loginOK)
+	return loginOK, login.ReturnTo
+}
+
+// openWebSession — человеку userID в этом браузере открывается сессия сайта по доказательству issue: возврат от
+// Telegram (момент выдачи токена) и опрос входа по коду (момент доказательства одобрившего, device.go). Cookie сессии
+// ставит сам; фото человека спрашивает в фоне (решение 21): вход его не ждёт. Ошибка — store.ErrRevoked (человек
+// удалил данные после доказательства) или сбой учёта; тогда новой сессии нет.
+//
+// Браузер пришёл с прежней сессией (человек входит ещё раз, тем же аккаунтом или другим) — её строка закрывается
+// перед открытием новой: значение прежней cookie перестаёт быть входом, и она не занимает одно из десяти устройств
+// человека ещё 30 суток, а одиннадцатое устройство не вытесняет чужое, когда место освобождает сам входящий. Не
+// закрылась — вход от этого не срывается: строка истечёт сама. Прежняя закрыта, а новая не открылась — cookie прежней
+// стирается тем же ответом: её значение уже ничего не открывает (волна правок А).
+func (a *API) openWebSession(w http.ResponseWriter, r *http.Request, b *Backend, action string, userID int64,
+	issue store.Issue) error {
+	ctx := r.Context()
+	closed := false
+	if old, presented := oneCookie(r, sessionCookie); presented == cookieOne {
+		if closing := b.Store.CloseWebSession(ctx, webHash(old)); closing != nil {
+			a.log.Warn(journal(action)+": прежняя сессия браузера не закрыта", "action", action,
+				"error", storeFailure(closing))
+		} else {
+			closed = true
+		}
+	}
+	token := webSecret()
+	if err := b.Store.OpenWebSession(ctx, webHash(token), userID, a.now(), issue); err != nil {
+		if closed {
+			dropSessionCookie(w)
+		}
+		return err
+	}
+	putCookie(w, sessionCookie, token, cookiePath, sessionCookieAge)
 	if pictures := b.Pictures; pictures != nil {
-		background, userID := context.WithoutCancel(ctx), person.UserID
+		background := context.WithoutCancel(ctx)
 		go func() {
 			asked, cancel := context.WithTimeout(background, photoWait)
 			defer cancel()
 			pictures.Person(asked, userID)
 		}()
 	}
-	a.log.Info("Сайт: вход", "action", action, "result", loginOK)
-	return loginOK, login.ReturnTo
+	return nil
 }
 
 // exchangeKind — вид отказа обмена кода словом для журнала.
