@@ -10,9 +10,16 @@
 # - отбой приходит всегда (`send_resolved`).
 #
 # Метки severity: page — сломано то, чем пользуются люди; warn — скоро сломается; info — знать.
+#
+# Стенд `callcord.ru` на машине пульта (20.12.2026) пишет ряды в ту же VictoriaMetrics — задания `dev-*` с меткой
+# `env="dev"` (scrape.hub.yml). Правила здесь — о продукте: каждая группа спрашивает с `extra_filters[]={env!="dev"}`
+# (ряды без метки среды проходят), и стенд — его ядро, база, бот без токена, окно техработ — не будит владельца.
+# Новая группа — с теми же `params` (scripts/scrape-roles.test.mjs, infra/monitoring/tests/cord-stand.test.yml).
 groups:
   - name: cord
     interval: 30s
+    params:
+      extra_filters: ['{env!="dev"}']
     rules:
       # Вечно горящий алерт: Alertmanager раз в минуту пингует им внешнего сторожа (HEALTHCHECKS_URL).
       # Пингов нет — машина или мониторинг мертвы, и об этом скажет сторож, а не они сами.
@@ -216,6 +223,8 @@ groups:
   # ── Медиаузлы (R195, docs/architecture/distributed-media.md) ────────────────────────────────────
   - name: cord-nodes
     interval: 30s
+    params:
+      extra_filters: ['{env!="dev"}']
     rules:
       # Ядро признало узел мёртвым по двум признакам (R200 §5, Р-105: промахи опроса раз в 2 с и жалобы
       # половины его людей, ≈ 4–8 с): его встречи уже переехали; алерт — о том, что узла нет и ёмкость
@@ -294,6 +303,8 @@ groups:
   # ядра (`kind: remote`, `scrape.hub.yml`); ProductCoreDown — для ядра за туннелем флота.
   - name: cord-fleet
     interval: 30s
+    params:
+      extra_filters: ['{env!="dev"}']
     rules:
       - alert: ProductCoreDown
         expr: max_over_time(up{job="nodes", kind="core"}[3m]) == 0
@@ -326,6 +337,8 @@ groups:
   # Р-134: содержимое (чат, файлы, доска и её картинки, очереди кинозала и музыки) — не дольше 24 ч от добавления.
   - name: cord-retention
     interval: 60s
+    params:
+      extra_filters: ['{env!="dev"}']
     rules:
       - alert: ContentRetentionBreached
         expr: max by (kind) (cord_retention_oldest_content_seconds) > 25 * 3600

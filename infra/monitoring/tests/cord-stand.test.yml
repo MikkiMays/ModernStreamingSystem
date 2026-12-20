@@ -1,0 +1,78 @@
+# Тест: стенд `callcord.ru` на машине пульта (20.12.2026) оповещений продукта не будит. Ряды стенда — задания `dev-*` с
+# меткой `env="dev"` (`scrape.hub.yml`); каждая группа правил `rules/cord.yml` спрашивает VictoriaMetrics с
+# `extra_filters[]={env!="dev"}`. Стенд лежит целиком — ядро, база, бот без токена — тишина; тот же ряд продукта —
+# оповещение. Ряд `up{job="core",env="dev"}` здесь — на случай, если задание стенда когда-нибудь назовут как у продукта:
+# фильтр среды держит и его. Запуск — как в CI (.github/workflows/verify.yml, «Validate the monitoring profile»):
+#
+#   docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" \
+#     -v "$PWD/infra/monitoring/tests:/tests:ro" victoriametrics/vmalert-tool:v1.154.0@sha256:… \
+#     unittest --files=/tests/cord-stand.test.yml
+rule_files:
+  - /rules/cord.yml
+evaluation_interval: 1m
+tests:
+  # Стенд лежит, продукт жив.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="dev-core",instance="127.0.0.1:8080",machine="de",kind="local",env="dev"}'
+        values: '0x30'
+      - series: 'up{job="core",instance="127.0.0.1:8080",machine="de",kind="local",env="dev"}'
+        values: '0x30'
+      - series: 'up{job="dev-livekit",instance="127.0.0.1:6789",machine="de",kind="local",env="dev"}'
+        values: '0x30'
+      - series: 'pg_up{job="dev-postgres",instance="127.0.0.1:9187",machine="de",kind="local",env="dev"}'
+        values: '0x30'
+      - series: 'redis_up{job="dev-redis",instance="127.0.0.1:9121",machine="de",kind="local",env="dev"}'
+        values: '0x30'
+      - series: 'cord_telegram_polling{job="dev-telegram",instance="127.0.0.1:18400",machine="de",kind="local",env="dev"}'
+        values: '0x30'
+      - series: 'cord_maintenance{job="dev-core",instance="127.0.0.1:8080",machine="de",kind="local",env="dev"}'
+        values: '1x60'
+      - series: 'up{job="core",instance="127.0.0.12:8080",machine="main",kind="remote"}'
+        values: '1x30'
+      - series: 'pg_up{job="postgres",instance="127.0.0.12:9187",machine="main",kind="remote"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        groupname: cord
+        alertname: CoreDown
+        exp_alerts: []
+      - eval_time: 25m
+        groupname: cord
+        alertname: SfuDown
+        exp_alerts: []
+      - eval_time: 25m
+        groupname: cord
+        alertname: PostgresDown
+        exp_alerts: []
+      - eval_time: 25m
+        groupname: cord
+        alertname: RedisDown
+        exp_alerts: []
+      - eval_time: 25m
+        groupname: cord
+        alertname: TelegramNotPolling
+        exp_alerts: []
+      - eval_time: 55m
+        groupname: cord
+        alertname: MaintenanceOn
+        exp_alerts: []
+
+  # База продукта лежит — оповещение есть (фильтр среды не глушит продукт).
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres",instance="127.0.0.12:9187",machine="main",kind="remote"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        groupname: cord
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: postgres
+              instance: 127.0.0.12:9187
+              machine: main
+              kind: remote
+            exp_annotations:
+              summary: 'PostgreSQL не отвечает десять минут'

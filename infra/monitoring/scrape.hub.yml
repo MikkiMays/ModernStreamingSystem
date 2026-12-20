@@ -77,6 +77,48 @@ scrape_configs:
       - { targets: ['%{CORE_ADDR}:9100'], labels: { machine: main, kind: remote } }
       - { targets: ['127.0.0.1:9100'], labels: { machine: '%{HUB_MACHINE}', kind: local } }
 
+  # ── Стенд callcord.ru на этой машине (20.12.2026) ─────────────────────────────────────────────────────────────────
+  # Своё ядро, SFU, шлюз, службы и база стенда — на 127.0.0.1 (туннель ядра продукта — на 127.0.0.12, порты не
+  # пересекаются). Имена заданий — `dev-<задание продукта>` и метка `env: dev`: правила продукта держатся на
+  # `job="core"`… и спрашивают с фильтром `env!="dev"` (rules/cord.yml), Grafana продукта — тоже, поэтому стенд не будит
+  # владельца и не смешивается с цифрами продукта. Пульт относит эти ряды своей машине (`kind: local`) и среде dev
+  # (`services/fleet/fleet/metrics.py`). Машина, контейнеры и мониторинг — общие, они ниже без среды.
+  - job_name: dev-core
+    metrics_path: /actuator/prometheus
+    static_configs: [{ targets: ['127.0.0.1:8080'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  # SFU стенда — паролем метрик своей установки (у стенда свои секреты).
+  - job_name: dev-livekit
+    static_configs: [{ targets: ['127.0.0.1:6789'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+    basic_auth:
+      username: metrics
+      password: '%{LIVEKIT_METRICS_PASSWORD}'
+
+  # Шлюз этой машины — он же шлюз пульта admin.cord.online.
+  - job_name: dev-gateway
+    static_configs: [{ targets: ['127.0.0.1:2019'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  - job_name: dev-tusd
+    static_configs: [{ targets: ['127.0.0.1:1080'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  - job_name: dev-services
+    static_configs: [{ targets: ['127.0.0.1:18100'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  - job_name: dev-telegram
+    static_configs: [{ targets: ['127.0.0.1:18400'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  - job_name: dev-insight
+    static_configs: [{ targets: ['127.0.0.1:18300'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  - job_name: dev-probe
+    static_configs: [{ targets: ['127.0.0.1:9402'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  - job_name: dev-postgres
+    static_configs: [{ targets: ['127.0.0.1:9187'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
+  - job_name: dev-redis
+    static_configs: [{ targets: ['127.0.0.1:9121'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
+
   # ── Мониторинг этой машины ───────────────────────────────────────────────────────────────────────────────────────
   # Проверки «как видно снаружи» и «внутри» (по адресу ядра) — Gatus здесь.
   - job_name: gatus
