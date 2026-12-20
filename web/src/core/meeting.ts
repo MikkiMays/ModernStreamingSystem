@@ -271,6 +271,8 @@ export class Meeting {
       this.chatOpen.subscribe(this.attend),
       // «Звук встречи» (R156): остальные видят наушники — ядро узнаёт о каждом переключении.
       this.media.deafened.subscribe(this.tellDeafened),
+      // Причина остановки своей камеры (К4): зрители видят её на плитке вместо застывшего кадра без слов.
+      this.media.cameraHold.subscribe(this.tellCameraHold),
       // Показ, который мы смотрим, снят с публикации — просмотр закрывается сразу, не по снимку (R81).
       this.media.screenGone.subscribe(() => {
         const gone = this.media.screenGone.get();
@@ -422,9 +424,15 @@ export class Meeting {
       // Боты музыки — отдельно: пока музыка с устройства, молчит любой из них (и вошедший под новым номером).
       snapshot.participants.filter((person) => person.service === 'music').map((person) => person.id),
     );
+    // Кого сторож чужих камер не трогает: кто переподключается и чья камера стоит по слову самого издателя
+    // (`cameraHold`, К4) — переподписка там ничего не вернёт, только мигнёт плиткой.
     this.media.setRecoveringPeople(
-      snapshot.participants.filter((person) => person.status === 'RECOVERING').map((person) => person.id),
+      snapshot.participants
+        .filter((person) => person.status === 'RECOVERING' || !!person.cameraHold)
+        .map((person) => person.id),
     );
+    // Своё поколение могло смениться (переподключение): действующую пометку о камере ядру нужно сказать заново.
+    this.tellCameraHold();
     // Зрители своей камеры и показа — люди на связи, кроме себя; у кого `decodes` нет, тот ещё не
     // сообщил (его прикроет запасной кодек).
     this.media.setViewerDecodes(
@@ -899,6 +907,26 @@ export class Meeting {
     this.musicStopped = true;
     this.music.dispose();
   }
+  /** Что о своей камере уже сказано ядру и в каком поколении участника: то же второй раз не шлётся. */
+  private cameraHoldTold: { hold: 'link' | 'device' | null; generation: number } = {
+    hold: null,
+    generation: 0,
+  };
+  /**
+   * Сказать ядру, почему своя камера не отдаёт кадры (`MediaSession.cameraHold`, К4), — на каждую смену. Пометка у
+   * ядра живёт в одном поколении участника: после переподключения действующая говорится заново, снятая — нет
+   * (ядро её и так уже не показывает). Ядро без команды её отвергнет — причины у зрителей просто не будет.
+   */
+  private tellCameraHold = () => {
+    if (this.disposed) return;
+    const hold = this.media.cameraHold.get();
+    const self = this.snapshot.get().participants.find((p) => p.id === this.admission.participantId);
+    const generation = self?.generation ?? 0;
+    const told = this.cameraHoldTold;
+    if (hold === told.hold && (hold === null || generation === told.generation)) return;
+    this.cameraHoldTold = { hold, generation };
+    void this.command('camera.hold', hold ?? '').catch(() => {});
+  };
   private tellDeafened = () => {
     if (this.disposed) return;
     void this.command('self.deafen', String(this.media.deafened.get())).catch(() => {

@@ -15,6 +15,7 @@
   text-overflow: ellipsis;
   pointer-events: none;
 }
-.own-camera-chip[data-kind='healing'] {
+.own-camera-chip[data-kind='healing'],
+.own-camera-chip[data-kind='starving'] {
   color: var(--warning);
 }

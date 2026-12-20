@@ -15,6 +15,7 @@ vi.mock('../media/session', async () => {
       preferences = new Store(readPreferences());
       screenGone = new Store<{ identity: string; seq: number } | null>(null);
       deafened = new Store(false);
+      cameraHold = new Store<'link' | 'device' | null>(null);
       acceptPreview = vi.fn();
       constructor(
         _api: unknown,
@@ -858,6 +859,62 @@ describe('звук встречи при входе (R161)', () => {
     } finally {
       own.dispose();
     }
+  });
+});
+
+/*
+  К4 (замирания камеры, 20.12.2026): издатель сам говорит ядру, почему его камера не отдаёт кадры, — зрители видят
+  причину вместо застывшего кадра без слов. Пометка у ядра живёт в одном поколении участника: после переподключения
+  её нужно сказать заново.
+*/
+describe('причина остановки своей камеры — ядру (camera.hold)', () => {
+  const holds = () =>
+    (meeting.control.command as unknown as ReturnType<typeof vi.fn>).mock.calls
+      .map(([command]) => command as { type: string; text?: string })
+      .filter((command) => command.type === 'camera.hold')
+      .map((command) => command.text);
+  const hold = () =>
+    (meeting.media as unknown as { cameraHold: { set(value: string | null): void } }).cameraHold;
+  const accept = (next: Snapshot) =>
+    (meeting.control as unknown as { onSnapshot(snapshot: Snapshot): void }).onSnapshot(next);
+
+  it('уходит на каждую смену — и только на смену; камера пошла — пометка снята', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(holds()).toEqual([]);
+    hold().set('link');
+    hold().set('link');
+    hold().set('device');
+    hold().set(null);
+    expect(holds()).toEqual(['link', 'device', '']);
+  });
+
+  it('после переподключения (новое поколение) действующая пометка говорится заново, снятая — нет', async () => {
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    hold().set('link');
+    accept({ ...snapshot, sequence: 2, participants: [{ ...person('guest', 'CONNECTED'), generation: 0 }] });
+    expect(holds()).toEqual(['link']);
+    accept({ ...snapshot, sequence: 3, participants: [{ ...person('guest', 'CONNECTED'), generation: 1 }] });
+    expect(holds()).toEqual(['link', 'link']);
+    hold().set(null);
+    accept({ ...snapshot, sequence: 4, participants: [{ ...person('guest', 'CONNECTED'), generation: 2 }] });
+    expect(holds()).toEqual(['link', 'link', '']);
+  });
+
+  it('чужую камеру на паузе у издателя сторож камер не переподписывает — как у переподключающегося', async () => {
+    meeting.start();
+    accept({
+      ...snapshot,
+      sequence: 2,
+      participants: [
+        person('guest', 'CONNECTED'),
+        { ...person('held', 'CONNECTED'), cameraHold: 'link' },
+        person('lost', 'RECOVERING'),
+        person('fine', 'CONNECTED'),
+      ],
+    });
+    expect(meeting.media.setRecoveringPeople).toHaveBeenLastCalledWith(['held', 'lost']);
   });
 });
 

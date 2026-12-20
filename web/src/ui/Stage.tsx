@@ -166,10 +166,30 @@ function CameraVideo({ tile }: { tile: MediaTile }) {
  * отправителя, поэтому и слова другие. Задержку против мигания уже выдержала сессия
  * (`media/video-pause.ts`), здесь только слова.
  */
-function VideoPausedNote({ cause, announce = false }: { cause: PauseCause; announce?: boolean }) {
+/**
+ * Почему кадр чужого видео стоит. `sfu` и `silent` — наблюдения самого зрителя (`media/video-pause.ts`); `link` и
+ * `device` — слово издателя о своей камере (`cameraHold` участника, К4): кодировщику не дали полосы или камера
+ * переподключается. Слово издателя главнее догадок зрителя: он знает причину.
+ */
+type StillCause = PauseCause | 'link' | 'device';
+
+/** Причина остановки камеры из снимка; незнакомое слово (ядро новее веба) причиной не считается. */
+function heldCause(hold: string | null | undefined): 'link' | 'device' | undefined {
+  return hold === 'link' || hold === 'device' ? hold : undefined;
+}
+
+function VideoPausedNote({ cause, announce = false }: { cause: StillCause; announce?: boolean }) {
   const { t } = useTranslation();
-  const text = cause === 'sfu' ? t(($) => $.stage.videoPaused) : t(($) => $.stage.videoStalled);
-  const Icon = cause === 'sfu' ? WifiLow : ImageOff;
+  const text =
+    cause === 'link'
+      ? t(($) => $.stage.cameraHeldLink)
+      : cause === 'device'
+        ? t(($) => $.stage.cameraHeldDevice)
+        : cause === 'sfu'
+          ? t(($) => $.stage.videoPaused)
+          : t(($) => $.stage.videoStalled);
+  // Значок — про связь или про картинку: чья связь и чья картинка, говорят слова.
+  const Icon = cause === 'sfu' || cause === 'link' ? WifiLow : ImageOff;
   return (
     // Объявляет только показ: плиток на паузе бывает несколько разом, и читать надпись каждой —
     // шум. На плитке её видно, а полностью — подсказкой, когда подпись обрезана.
@@ -394,14 +414,17 @@ export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: 
       связи, а сторож зависаний не трогает дорожку на паузе.
     */
     const recovering = person.status === 'RECOVERING';
-    const pause = camera && !recovering ? pausedVideo[camera.id] : undefined;
+    // Издатель сам сказал, почему его камера стоит (К4), — это главнее того, что видит зритель.
+    const held = camera && !recovering && !mine ? heldCause(person.cameraHold) : undefined;
+    const pause: StillCause | undefined =
+      held ?? (camera && !recovering ? pausedVideo[camera.id] : undefined);
     return (
       <ParticipantMenu
         meeting={meeting}
         person={person}
         key={person.id}
         className="person-tile"
-        data-paused={pause}
+        data-paused={held ? 'held' : pause}
         data-person={person.id}
         data-pinned={pinned === person.id ? 'true' : undefined}
         // Крупно над лентой — закреплённый или говорящий. Смена говорящего переносит две плитки
