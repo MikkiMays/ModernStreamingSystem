@@ -1904,6 +1904,9 @@ button.gartic-album-option:hover:not(:disabled) {
     grid-template-columns: repeat(3, var(--touch-target));
     gap: var(--space-1);
     padding: 0;
+    /* На совсем низком окне (шапка встречи на месте) палитра прокручивается, а не срезается. */
+    max-height: 100cqh;
+    overflow-y: auto;
   }
   .gartic-palette button {
     width: var(--touch-target);
