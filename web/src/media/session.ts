@@ -2013,6 +2013,8 @@ export class MediaSession {
         probe,
         cameraLayers,
         svcSimulcast,
+        // Путь уже TCP/TLS — камера одним слоем (ревью волны 2, M1); путь ещё не известен — как на UDP.
+        orderedPath: this.link.get().ordered,
       },
       initial,
     );

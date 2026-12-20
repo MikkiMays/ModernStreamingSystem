@@ -553,3 +553,26 @@ describe('слои по флагу: клиент Windows и показ (ревь
       ).toMatchObject({ codec: 'av1', scalabilityMode: 'L1T3', simulcast: false });
   });
 });
+
+describe('упорядоченный путь при публикации — камера одним слоем (ревью волны 2, M1)', () => {
+  it('TCP/TLS уже при публикации: слои камеры не добавляют отдачи туда, где её не хватает', () => {
+    const h264hw = { ...software, ...probe(['h264', 'L1T1', 'hw']) };
+    const browser = input({ platform: 'desktop', cameraLayers: true, probe: h264hw, cores: 6 });
+    expect(decideCodec(browser).simulcast).toBe(true);
+    expect(decideCodec({ ...browser, orderedPath: true }).simulcast).toBe(false);
+    // И клиент Windows: его H.264 слоями — тоже нет, пока путь упорядоченный.
+    expect(decideCodec(input({ probe: h264hw, gpu: gpu('intel'), orderedPath: true })).simulcast).toBe(false);
+    // Показ клиента Windows — как был.
+    expect(
+      decideCodec(
+        input({
+          source: 'screen-smooth',
+          level: level1080x60,
+          probe: h264hw,
+          gpu: gpu('intel'),
+          orderedPath: true,
+        }),
+      ).simulcast,
+    ).toBe(true);
+  });
+});

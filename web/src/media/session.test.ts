@@ -5695,6 +5695,21 @@ describe('слои камеры браузера по флагу сервера'
     }
   });
 
+  it('путь уже TCP/TLS — камера одним слоем и с флагом (ревью волны 2, M1)', async () => {
+    const { media, setCameraEnabled } = chromiumCamera(['chromium']);
+    try {
+      media.link.set({ ...unknownLink, ordered: true, path: 'relay-tls' });
+      await media.toggle('camera');
+      await vi.waitFor(() => expect(setCameraEnabled).toHaveBeenCalled());
+      expect(publishedWith(setCameraEnabled.mock.calls[0])).toMatchObject({
+        videoCodec: 'h264',
+        simulcast: false,
+      });
+    } finally {
+      media.dispose();
+    }
+  });
+
   it('флага нет или в нём другой класс — одним слоем, как до волны', async () => {
     for (const flag of [undefined, ['safari', 'mobile']]) {
       const { media, setCameraEnabled } = chromiumCamera(flag);

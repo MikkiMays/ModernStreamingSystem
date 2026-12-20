@@ -95,6 +95,11 @@ export interface PolicyInput {
    * Клиенту Windows не нужен: он публикует слоями всегда (Р-36). Показ в браузере — одним слоем и с флагом.
    */
   cameraLayers?: boolean;
+  /**
+   * Путь уже упорядоченный (TCP/TLS, `link.ordered`) в момент решения (ревью волны 2, M1): камера — одним слоем у всех,
+   * подпорки добавили бы отдачи туда, где её и так не хватает. Показ — как был.
+   */
+  orderedPath?: boolean;
   /** Кодеки, которые браузер вообще умеет отдавать (`RTCRtpSender.getCapabilities`). */
   sendable?: readonly Codec[];
 }
@@ -233,6 +238,7 @@ const softwareLayers = (input: Pick<PolicyInput, 'cores' | 'health'>) =>
  */
 function simulcastOf(rung: Rung, mode: Scalability | undefined, input: PolicyInput): boolean {
   if (!layered(input) || rung.codec === 'h265') return false;
+  if (input.source === 'camera' && input.orderedPath) return false;
   // Показ VP9/AV1 по rid — никогда (ревью волны 2): каждый слой — своя сессия кодировщика, а показу хватает временных
   // слоёв `L1T3` одного потока.
   if (svc(rung.codec))

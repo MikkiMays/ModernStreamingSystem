@@ -10,9 +10,9 @@ describe('ступень лестницы на работающей дорожк
     expect(lock.lock).toHaveBeenCalledOnce();
     const [q, h, f] = layers();
     expect(f).toMatchObject({ scaleResolutionDownBy: 1440 / 1080, maxBitrate: 4500000, maxFramerate: 30 });
-    // Подпорки мельче новой ступени — остаются собой.
-    expect(h).toMatchObject({ scaleResolutionDownBy: 2, maxBitrate: 2000000, maxFramerate: 30 });
-    expect(q).toMatchObject({ scaleResolutionDownBy: 4, maxBitrate: 500000, maxFramerate: 15 });
+    // Подпорки мельче новой ступени остаются собой по кадру, а битрейт ужимают в той же доле, что верх (16 → 4,5 Мбит/с).
+    expect(h).toMatchObject({ scaleResolutionDownBy: 2, maxBitrate: 562500, maxFramerate: 30 });
+    expect(q).toMatchObject({ scaleResolutionDownBy: 4, maxBitrate: 140625, maxFramerate: 15 });
   });
 
   it('возвращается наверх от опубликованных подпорок, а не от ужатых', async () => {
@@ -22,7 +22,35 @@ describe('ступень лестницы на работающей дорожк
     expect(layers().map((layer) => layer.scaleResolutionDownBy)).toEqual([8, 4, 2]);
     await retune(track, { resolution: 1440, fps: 30 });
     expect(layers().map((layer) => layer.scaleResolutionDownBy)).toEqual([4, 2, 1]);
-    expect(layers().map((layer) => layer.maxBitrate)).toEqual([500000, 2000000, 8000000]);
+    // 1440p30 вместо опубликованных 1440p60: верх — 8 из 16 Мбит/с, подпорки — та же половина.
+    expect(layers().map((layer) => layer.maxBitrate)).toEqual([250000, 1000000, 8000000]);
+  });
+
+  /*
+    Ревью волны 2, M1: ступень К2 (путь TCP/TLS, которому плохо) и ступень нагрузки опускают верх, а подпорки держали
+    опубликованный битрейт — на 720p30 → 480p30 отдача падала только до 2,1 Мбит/с вместо 1,2.
+  */
+  it('камера 720p30 слоями: ступень 480p30 — 1,64 Мбит/с, 480p15 — 1,06, возврат — 3,4 как опубликовали', async () => {
+    const { track, layers } = fakeCameraTrack({ width: 1280, height: 720 });
+    Object.assign(track, {
+      encodings: [
+        { rid: 'q', scaleResolutionDownBy: 4, maxBitrate: 200_000, maxFramerate: 30 },
+        { rid: 'h', scaleResolutionDownBy: 2, maxBitrate: 700_000, maxFramerate: 30 },
+        { rid: 'f', scaleResolutionDownBy: 1, maxBitrate: 2_500_000, maxFramerate: 30 },
+      ],
+    });
+    const total = () => layers().reduce((sum, layer) => sum + (layer.maxBitrate ?? 0), 0);
+    await retune(track, { resolution: 480, fps: 30 }, 'h264');
+    expect(layers().map((layer) => layer.maxBitrate)).toEqual([100_000, 336_000, 1_200_000]);
+    expect(total()).toBe(1_636_000);
+    await retune(track, { resolution: 480, fps: 15 }, 'h264');
+    expect(layers().map((layer) => [layer.maxBitrate, layer.maxFramerate])).toEqual([
+      [100_000, 15],
+      [210_000, 15],
+      [750_000, 15],
+    ]);
+    await retune(track, { resolution: 720, fps: 30 }, 'h264');
+    expect(layers().map((layer) => layer.maxBitrate)).toEqual([200_000, 700_000, 2_500_000]);
   });
 
   it('пересчитывает подпорки, когда захват вырос', async () => {

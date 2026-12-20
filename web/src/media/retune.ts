@@ -22,6 +22,8 @@ import { layerTunes, type LayerShape, type ScreenProfile } from './profiles';
 interface Layout {
   source: unknown;
   helpers: LayerShape[];
+  /** Битрейт верхнего слоя при публикации: от него — доля, в которой ужимаются подпорки (`layerTunes`). */
+  top: number;
 }
 const layouts = new WeakMap<RTCRtpSender, Layout>();
 
@@ -56,6 +58,7 @@ export function rememberLayout(track: LocalVideoTrack): boolean {
       bitrate: encoding.maxBitrate ?? 0,
       fps: encoding.maxFramerate ?? 30,
     })),
+    top: encodings[encodings.length - 1]?.maxBitrate ?? 0,
   });
   return true;
 }
@@ -73,7 +76,8 @@ export async function retune(
 ): Promise<boolean> {
   if (!rememberLayout(track)) return false;
   const sender = track.sender!;
-  const tunes = layerTunes(shortSide(track), level, layouts.get(sender)!.helpers, codec);
+  const layout = layouts.get(sender)!;
+  const tunes = layerTunes(shortSide(track), level, layout.helpers, codec, layout.top);
   // Тот же замок, под которым LiveKit гасит и зажигает слои (dynacast): `setParameters` верен
   // только против последнего `getParameters`, и два писателя вперемешку теряют правки друг друга.
   const lock = (track as unknown as Internals).senderLock;

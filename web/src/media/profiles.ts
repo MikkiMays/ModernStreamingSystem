@@ -448,6 +448,8 @@ export interface LayerTune {
  *
  * @param sourceShort короткая сторона того, что сейчас снимается
  * @param helpers подпорки снизу вверх — так, как их опубликовали
+ * @param publishedTop битрейт верхнего слоя при публикации: во сколько раз уровень ниже опубликованного, во столько
+ *   ужимается и битрейт подпорок (не ниже 100 кбит/с)
  * @returns параметры слоёв снизу вверх, на один больше, чем подпорок
  */
 export function layerTunes(
@@ -455,11 +457,16 @@ export function layerTunes(
   level: Pick<ScreenProfile, 'resolution' | 'fps'>,
   helpers: LayerShape[],
   codec?: Codec,
+  publishedTop?: number,
 ): LayerTune[] {
   const scale = (height: number) => Math.max(1, sourceShort / Math.max(2, height));
   const top = Math.min(sourceShort, level.resolution);
+  const topBitrate = cameraBitrate(level, codec);
+  // Подпорки ужимают битрейт в той же доле, что верх (ревью волны 2, M1): ступень К2 и ступень нагрузки опускают
+  // уровень, чтобы отдать меньше, а подпорки с опубликованным битрейтом съедали половину выигрыша.
+  const share = publishedTop && publishedTop > 0 ? Math.min(1, topBitrate / publishedTop) : 1;
   const tunes: LayerTune[] = [
-    { scaleResolutionDownBy: scale(top), maxBitrate: cameraBitrate(level, codec), maxFramerate: level.fps },
+    { scaleResolutionDownBy: scale(top), maxBitrate: topBitrate, maxFramerate: level.fps },
   ];
   let above = top;
   for (let index = helpers.length - 1; index >= 0; index--) {
@@ -468,7 +475,7 @@ export function layerTunes(
     const area = Math.min(1, (height / Math.max(1, helper.height)) ** 2);
     tunes.unshift({
       scaleResolutionDownBy: scale(height),
-      maxBitrate: Math.max(100000, Math.round(helper.bitrate * area)),
+      maxBitrate: Math.max(100000, Math.round(helper.bitrate * area * share)),
       maxFramerate: Math.min(helper.fps, level.fps),
     });
     above = height;
