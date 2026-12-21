@@ -1,6 +1,6 @@
 ok   Allocate без учётки отклонён — ответ 401
-ok   Allocate с учёткой участника прошёл — relay 94.130.65.206
-ok   relay к SFU (94.130.65.206) разрешён
+ok   Allocate с учёткой участника прошёл — relay <адрес стенда>
+ok   relay к SFU (<адрес стенда>) разрешён
 ok   relay к 8.8.8.8 (публичный адрес) запрещён — ответ 403
 ok   relay к 1.1.1.1 (публичный адрес) запрещён — ответ 403
 ok   relay к 127.0.0.1 (loopback сервера) запрещён — ответ 403
@@ -12,9 +12,9 @@ ok   relay к 100.64.0.1 (CGNAT) запрещён — ответ 403
 TURN — не открытый relay.
 exit=0
 ok   Allocate без учётки отклонён — ответ 401
-ok   join объявляет turns:turn.callcord.ru:443?transport=tcp — turn:94.130.65.206:3478?transport=udp turns:turn.callcord.ru:443?transport=tcp
-ok   Allocate с учёткой участника прошёл — relay 94.130.65.206
-ok   relay к SFU (94.130.65.206) разрешён
+ok   join объявляет turns:turn.callcord.ru:443?transport=tcp — turn:<адрес стенда>:3478?transport=udp turns:turn.callcord.ru:443?transport=tcp
+ok   Allocate с учёткой участника прошёл — relay <адрес стенда>
+ok   relay к SFU (<адрес стенда>) разрешён
 ok   relay к 8.8.8.8 (публичный адрес) запрещён — ответ 403
 ok   relay к 1.1.1.1 (публичный адрес) запрещён — ответ 403
 ok   relay к 127.0.0.1 (loopback сервера) запрещён — ответ 403
