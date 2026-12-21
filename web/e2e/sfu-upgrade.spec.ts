@@ -4,7 +4,8 @@ import { chromium, expect, firefox, test, webkit, type Browser, type Page } from
 
 /*
   Подъём SFU (LiveKit 1.14.1, Р-165) — то, что 1.14 проверяет строже, на одной встрече стенда:
-  - DTLS 1.3 и ML-KEM у SFU: гости из Firefox и WebKit (движок Safari) входят и получают кадры камеры ведущего (Chromium);
+  - DTLS 1.3 и ML-KEM у SFU: гости из Firefox и WebKit (движок Safari, со своим User-Agent) входят, получают кадры
+    камеры ведущего (Chromium) и публикуют свои камеры — `AddTrack` по их лестницам кодеков и слоёв;
   - источник против вида дорожки (#5335): показ вкладки со звуком — `SCREEN_SHARE` видео и `SCREEN_SHARE_AUDIO` звук;
     музыка — дорожка службы (Go SDK, DTLS 1.2) звуком `MICROPHONE`.
   Что опубликовано — спрашивается у самого SFU (Twirp `ListParticipants` ключом установки из `SFU_ENV`, адрес —
@@ -23,7 +24,14 @@ const TAB_TITLE = 'Звук вкладки Cord';
 const BASE = process.env.PLAYWRIGHT_BASE_URL!;
 const STATE = '.local/e2e/returning.json';
 
-type Track = { type?: string; source?: string; mime_type?: string; mimeType?: string; muted?: boolean };
+type Track = {
+  type?: string;
+  source?: string;
+  mime_type?: string;
+  mimeType?: string;
+  layers?: { quality?: string; width?: number; height?: number }[];
+  codecs?: { mime_type?: string; mimeType?: string }[];
+};
 type Participant = { identity: string; name: string; tracks?: Track[] };
 
 function twirp(method: string, payload: object, room?: string) {
@@ -66,8 +74,12 @@ const sources = (p?: Participant) =>
     (t) => `${t.type ?? 'AUDIO'}:${t.source ?? 'UNKNOWN'}:${t.mime_type ?? t.mimeType ?? ''}`,
   );
 
-async function join(browser: Browser, invitation: string, name: string) {
+async function join(browser: Browser, invitation: string, name: string, camera: boolean) {
+  // `userAgent: undefined` — иначе раннер подставит Chrome проекта, и Cord с LiveKit сочтут гостя Chrome. Firefox
+  // разрешения `camera` не знает: ему поддельные устройства дают настройки при запуске.
   const context = await browser.newContext({
+    userAgent: undefined,
+    ...(camera ? { permissions: ['camera', 'microphone'] } : {}),
     baseURL: BASE,
     locale: 'ru-RU',
     storageState: STATE,
@@ -81,8 +93,8 @@ async function join(browser: Browser, invitation: string, name: string) {
   return page;
 }
 
-const cameraWidth = (page: Page) =>
-  page.locator('video[aria-label="Камера: Майс"]').evaluate((v: HTMLVideoElement) => v.videoWidth);
+const cameraWidth = (page: Page, who = 'Майс') =>
+  page.locator(`video[aria-label="Камера: ${who}"]`).evaluate((v: HTMLVideoElement) => v.videoWidth);
 
 test('SFU 1.14: Firefox и WebKit в звонке, показ вкладки со звуком и музыка — с верными источниками', async () => {
   test.setTimeout(300000);
@@ -127,13 +139,24 @@ test('SFU 1.14: Firefox и WebKit в звонке, показ вкладки с�
     await a.getByRole('button', { name: 'Включить микрофон', exact: true }).click();
 
     const guests = {
-      firefox: await join(fox, invitation, 'Лиса'),
-      webkit: await join(kit, invitation, 'Сафари'),
+      firefox: await join(fox, invitation, 'Лиса', false),
+      webkit: await join(kit, invitation, 'Сафари', true),
     };
     for (const [engine, page] of Object.entries(guests))
       await expect
         .poll(() => cameraWidth(page), { timeout: 45000, message: `${engine}: кадры камеры` })
         .toBeGreaterThan(0);
+    // Камеры гостей — `AddTrack` из Firefox и Safari (слои и кодеки по их лестницам) — до ведущего доходят.
+    const names = { firefox: 'Лиса', webkit: 'Сафари' } as const;
+    for (const [engine, page] of Object.entries(guests)) {
+      await page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
+      await expect
+        .poll(() => cameraWidth(a, names[engine as keyof typeof names]), {
+          timeout: 45000,
+          message: `камера ${engine} у ведущего`,
+        })
+        .toBeGreaterThan(0);
+    }
 
     // Вкладка со звуком: getDisplayMedia ведущего выберет её по заголовку и отдаст видео и звук вкладки.
     const tab = await hostContext.newPage();
@@ -170,22 +193,38 @@ test('SFU 1.14: Firefox и WebKit в звонке, показ вкладки с�
       .poll(
         async () => {
           list = await participants('Майс');
-          const host = list.find((p) => p.name === 'Майс');
-          const bot = list.find((p) => p.name === 'Музыка');
-          return {
-            host: sources(host)
+          const kinds = (name: string) =>
+            sources(list.find((p) => p.name === name))
               .map((s) => s.split(':').slice(0, 2).join(':'))
-              .sort(),
-            music: music ? sources(bot).map((s) => s.split(':').slice(0, 2).join(':')) : [],
+              .sort();
+          return {
+            host: kinds('Майс'),
+            firefox: kinds('Лиса'),
+            webkit: kinds('Сафари'),
+            music: music ? kinds('Музыка') : [],
           };
         },
         { timeout: 60000 },
       )
       .toEqual({
         host: ['AUDIO:MICROPHONE', 'AUDIO:SCREEN_SHARE_AUDIO', 'VIDEO:CAMERA', 'VIDEO:SCREEN_SHARE'],
+        firefox: ['VIDEO:CAMERA'],
+        webkit: ['VIDEO:CAMERA'],
         music: music ? ['AUDIO:MICROPHONE'] : [],
       });
-    console.log(JSON.stringify(list.map((p) => ({ name: p.name, tracks: sources(p) }))));
+    // Слои, которые SFU принял у каждой видеодорожки (`AddTrack` с повтором качества 1.14 отклоняет), и кодеки.
+    console.log(
+      JSON.stringify(
+        list.map((p) => ({
+          name: p.name,
+          tracks: (p.tracks ?? []).map((t) => ({
+            kind: `${t.type ?? 'AUDIO'}:${t.source ?? 'UNKNOWN'}`,
+            codecs: (t.codecs ?? []).map((c) => c.mime_type ?? c.mimeType),
+            layers: (t.layers ?? []).map((l) => `${l.quality ?? 'LOW'} ${l.width}x${l.height}`),
+          })),
+        })),
+      ),
+    );
     // Звук до гостей доходит (сколько элементов <audio> на дорожку — дело плеера, здесь — что он есть), кадры идут.
     for (const [engine, page] of Object.entries(guests)) {
       await expect
