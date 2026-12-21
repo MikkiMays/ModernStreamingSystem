@@ -440,6 +440,55 @@ docker tag $TAG-insight:latest modern-streaming-insight:latest && docker compose
 держит прежний флаг в `localStorage['cord:quality:v1']` до следующего `serverInfo()` (загрузка страницы, экран
 подключения), камера идущего звонка — до своей следующей публикации (выключить и включить).
 
+### SFU 1.14.1 (Р-165)
+
+Только SFU и его конфигурация: ядро, шлюз, службы и веб не меняются, `ship.sh` не нужен. Отдельно от слоёв камеры
+(`CAMERA_LAYERS` не трогается) и не в один заход с другой выкаткой. Порядок — конфигурация раньше образа: 1.13.11 с
+квотой 24 работает как раньше (квота у него на сессию), а 1.14.1 с прежними 12 оставит второй-третий вход человека за
+10 минут без relay.
+
+На Hetzner — образ для Москвы (Docker Hub оттуда не тянется):
+
+```bash
+cd /opt/ModernStreamingSystem && git pull --ff-only          # коммит с v1.14.1 в compose.yaml
+grep -oE 'livekit/livekit-server:[^[:space:]]+' compose.yaml | head -1   # …v1.14.1@sha256:d5156d09…
+docker pull livekit/livekit-server:v1.14.1          # по тегу: образ, вытянутый по digest, остаётся без тега
+docker image inspect -f '{{.Id}}' livekit/livekit-server:v1.14.1          # sha256:d5156d09… — тот же digest
+docker save livekit/livekit-server:v1.14.1 | ssh cord-ru docker load
+ssh cord-ru "docker image inspect -f '{{.Id}}' livekit/livekit-server:v1.14.1"   # sha256:d5156d09…
+# прежний образ на cord-ru — без тега (25cd902de7ca): тег, чтобы уборка висящих образов не сняла откат
+ssh cord-ru "docker tag 25cd902de7ca livekit/livekit-server:v1.13.11"
+```
+
+На `cord-ru` — только при пустом `active-meetings.sh` (перезапуск SFU обрывает звонки):
+
+```bash
+ssh cord-ru
+cd /opt/ModernStreamingSystem && git pull --ff-only
+BACKUP=infra/generated.before-$(date +%Y%m%d-%H%M%S); cp -a infra/generated "$BACKUP"
+node scripts/configure.mjs --refresh --check && node scripts/configure.mjs --refresh
+diff <(jq -S 'del(.keys, .redis, .prometheus)' "$BACKUP/livekit.json") \
+     <(jq -S 'del(.keys, .redis, .prometheus)' infra/generated/livekit.json)   # только per_user_relay_allocation_limit 12 → 24
+backlog/bin/active-meetings.sh && docker compose up -d --no-deps livekit    # пересоздание: новый образ и конфигурация
+docker compose logs --since 2m livekit | grep -iE 'error|could not' ; docker compose ps livekit
+node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn-msk.cord.online:3478
+node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn-msk.cord.online:443 --transport=tls
+node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn=turn-msk.cord.online:3478 --quota=24
+node scripts/smoke.mjs
+```
+
+После — `e2e/connect.spec.ts` и одна встреча `e2e/meeting.spec.ts` против `https://cord.online`, зонд `probe` в Grafana
+(«Музыка: зонд»), панели SFU (`livekit_participant_total`, потери, NACK/PLI, ключевые кадры) — час наблюдения; жалобы
+на вход из Safari и Firefox — первый признак беды DTLS 1.3. Стенд и холодный резерв Hetzner (резерв поднимает SFU по
+`compose.yaml` этой установки) — тем же `configure.mjs --refresh` и `up -d --no-deps livekit` при пустом
+`active-meetings.sh --env dev`.
+
+Откат — прежний образ по digest: `livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20`
+(на `cord-ru` он остаётся в Docker с тегом из шага выше) в `compose.yaml` установки или `git revert` коммита образа, затем `active-meetings.sh`
+пуст → `docker compose up -d --no-deps livekit`. Конфигурацию с квотой 24 возвращать не нужно (1.13.11 её понимает);
+полный возврат — `cp -a "$BACKUP"/. infra/generated/` и тот же подъём. Рычага «только DTLS 1.2» у 1.14.1 нет: если
+какой-то клиент не входит из-за рукопожатия — только откат образа.
+
 ## 6. Другие серверы
 
 С Hetzner на `cord-ru` ходят по ключу `/root/.ssh/cord_core` (ssh-алиас `cord-ru`); с `cord-ru` на Hetzner входа нет.

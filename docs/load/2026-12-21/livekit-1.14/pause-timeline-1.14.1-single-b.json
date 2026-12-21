@@ -1,0 +1,802 @@
+[
+ {
+  "t": 1,
+  "wall": 1797813988913,
+  "fps": 19,
+  "kbps": 267,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 2,
+  "wall": 1797813989927,
+  "fps": 20,
+  "kbps": 322,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 3,
+  "wall": 1797813990936,
+  "fps": 20,
+  "kbps": 323,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 4,
+  "wall": 1797813991951,
+  "fps": 21,
+  "kbps": 338,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 5,
+  "wall": 1797813992961,
+  "fps": 20,
+  "kbps": 360,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 6,
+  "wall": 1797813993974,
+  "fps": 20,
+  "kbps": 361,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 7,
+  "wall": 1797813994986,
+  "fps": 20,
+  "kbps": 353,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 8,
+  "wall": 1797813995996,
+  "fps": 21,
+  "kbps": 354,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 9,
+  "wall": 1797813997007,
+  "fps": 20,
+  "kbps": 347,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 10,
+  "wall": 1797813998018,
+  "fps": 20,
+  "kbps": 391,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 11,
+  "wall": 1797813999035,
+  "fps": 20,
+  "kbps": 342,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 12,
+  "wall": 1797814000050,
+  "fps": 20,
+  "kbps": 348,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 13,
+  "wall": 1797814001061,
+  "fps": 21,
+  "kbps": 352,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 14,
+  "wall": 1797814002071,
+  "fps": 20,
+  "kbps": 366,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 15,
+  "wall": 1797814003082,
+  "fps": 21,
+  "kbps": 342,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 16,
+  "wall": 1797814004094,
+  "fps": 14,
+  "kbps": 200,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 17,
+  "wall": 1797814005103,
+  "fps": 6,
+  "kbps": 107,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 18,
+  "wall": 1797814006115,
+  "fps": 7,
+  "kbps": 110,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 19,
+  "wall": 1797814007126,
+  "fps": 0,
+  "kbps": 112,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 20,
+  "wall": 1797814008136,
+  "fps": 0,
+  "kbps": 72,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 21,
+  "wall": 1797814009147,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 22,
+  "wall": 1797814010159,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 23,
+  "wall": 1797814011174,
+  "fps": -331,
+  "kbps": -5785,
+  "height": 0,
+  "shaped": true
+ },
+ {
+  "t": 24,
+  "wall": 1797814012186,
+  "fps": 4,
+  "kbps": 82,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 25,
+  "wall": 1797814013197,
+  "fps": 5,
+  "kbps": 112,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 26,
+  "wall": 1797814014210,
+  "fps": 0,
+  "kbps": 109,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 27,
+  "wall": 1797814015225,
+  "fps": 1,
+  "kbps": 110,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 28,
+  "wall": 1797814016241,
+  "fps": 0,
+  "kbps": 107,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 29,
+  "wall": 1797814017256,
+  "fps": 0,
+  "kbps": 96,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 30,
+  "wall": 1797814018268,
+  "fps": 0,
+  "kbps": 27,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 31,
+  "wall": 1797814019283,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 32,
+  "wall": 1797814020295,
+  "fps": 0,
+  "kbps": 73,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 33,
+  "wall": 1797814021312,
+  "fps": -10,
+  "kbps": -716,
+  "height": 0,
+  "shaped": true
+ },
+ {
+  "t": 34,
+  "wall": 1797814022328,
+  "fps": 5,
+  "kbps": 109,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 35,
+  "wall": 1797814023339,
+  "fps": 6,
+  "kbps": 108,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 36,
+  "wall": 1797814024354,
+  "fps": 0,
+  "kbps": 105,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 37,
+  "wall": 1797814025368,
+  "fps": 1,
+  "kbps": 108,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 38,
+  "wall": 1797814026381,
+  "fps": 0,
+  "kbps": 106,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 40,
+  "wall": 1797814027391,
+  "fps": 0,
+  "kbps": 105,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 41,
+  "wall": 1797814028401,
+  "fps": 0,
+  "kbps": 6,
+  "height": 480,
+  "shaped": true
+ },
+ {
+  "t": 42,
+  "wall": 1797814029414,
+  "fps": 0,
+  "kbps": 46,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 43,
+  "wall": 1797814030428,
+  "fps": 0,
+  "kbps": 23,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 44,
+  "wall": 1797814031440,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 45,
+  "wall": 1797814032450,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 46,
+  "wall": 1797814033463,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 47,
+  "wall": 1797814034475,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 48,
+  "wall": 1797814035485,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 49,
+  "wall": 1797814036495,
+  "fps": 0,
+  "kbps": 0,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 50,
+  "wall": 1797814037508,
+  "fps": -7,
+  "kbps": -576,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 51,
+  "wall": 1797814038522,
+  "fps": 20,
+  "kbps": 386,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 52,
+  "wall": 1797814039537,
+  "fps": 20,
+  "kbps": 355,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 53,
+  "wall": 1797814040551,
+  "fps": 21,
+  "kbps": 355,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 54,
+  "wall": 1797814041563,
+  "fps": 20,
+  "kbps": 346,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 55,
+  "wall": 1797814042575,
+  "fps": 20,
+  "kbps": 367,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 56,
+  "wall": 1797814043587,
+  "fps": 20,
+  "kbps": 348,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 57,
+  "wall": 1797814044600,
+  "fps": 21,
+  "kbps": 339,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 58,
+  "wall": 1797814045613,
+  "fps": 20,
+  "kbps": 331,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 59,
+  "wall": 1797814046630,
+  "fps": 20,
+  "kbps": 358,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 60,
+  "wall": 1797814047641,
+  "fps": 20,
+  "kbps": 332,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 61,
+  "wall": 1797814048651,
+  "fps": 21,
+  "kbps": 346,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 62,
+  "wall": 1797814049662,
+  "fps": 20,
+  "kbps": 358,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 63,
+  "wall": 1797814050675,
+  "fps": 20,
+  "kbps": 332,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 64,
+  "wall": 1797814051692,
+  "fps": 20,
+  "kbps": 341,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 65,
+  "wall": 1797814052707,
+  "fps": 21,
+  "kbps": 344,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 66,
+  "wall": 1797814053720,
+  "fps": 20,
+  "kbps": 356,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 67,
+  "wall": 1797814054731,
+  "fps": 21,
+  "kbps": 332,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 68,
+  "wall": 1797814055742,
+  "fps": 20,
+  "kbps": 326,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 69,
+  "wall": 1797814056752,
+  "fps": 20,
+  "kbps": 334,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 70,
+  "wall": 1797814057763,
+  "fps": 20,
+  "kbps": 336,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 71,
+  "wall": 1797814058777,
+  "fps": 21,
+  "kbps": 355,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 72,
+  "wall": 1797814059789,
+  "fps": 20,
+  "kbps": 324,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 73,
+  "wall": 1797814060802,
+  "fps": 20,
+  "kbps": 326,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 74,
+  "wall": 1797814061816,
+  "fps": 20,
+  "kbps": 388,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 75,
+  "wall": 1797814062831,
+  "fps": 21,
+  "kbps": 379,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 76,
+  "wall": 1797814063845,
+  "fps": 20,
+  "kbps": 355,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 77,
+  "wall": 1797814064855,
+  "fps": 20,
+  "kbps": 378,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 78,
+  "wall": 1797814065869,
+  "fps": 21,
+  "kbps": 392,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 79,
+  "wall": 1797814066882,
+  "fps": 19,
+  "kbps": 342,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 80,
+  "wall": 1797814067900,
+  "fps": 21,
+  "kbps": 405,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 81,
+  "wall": 1797814068917,
+  "fps": 21,
+  "kbps": 379,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 82,
+  "wall": 1797814069929,
+  "fps": 20,
+  "kbps": 375,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 83,
+  "wall": 1797814070944,
+  "fps": 20,
+  "kbps": 363,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 84,
+  "wall": 1797814071955,
+  "fps": 21,
+  "kbps": 365,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 85,
+  "wall": 1797814072969,
+  "fps": 20,
+  "kbps": 418,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 86,
+  "wall": 1797814073984,
+  "fps": 20,
+  "kbps": 350,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 87,
+  "wall": 1797814074996,
+  "fps": 21,
+  "kbps": 366,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 88,
+  "wall": 1797814076005,
+  "fps": 20,
+  "kbps": 364,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 89,
+  "wall": 1797814077017,
+  "fps": 20,
+  "kbps": 357,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 90,
+  "wall": 1797814078028,
+  "fps": 20,
+  "kbps": 370,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 91,
+  "wall": 1797814079040,
+  "fps": 20,
+  "kbps": 321,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 92,
+  "wall": 1797814080053,
+  "fps": 21,
+  "kbps": 316,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 93,
+  "wall": 1797814081064,
+  "fps": 20,
+  "kbps": 331,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 94,
+  "wall": 1797814082078,
+  "fps": 20,
+  "kbps": 326,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 95,
+  "wall": 1797814083087,
+  "fps": 20,
+  "kbps": 319,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 96,
+  "wall": 1797814084101,
+  "fps": 21,
+  "kbps": 308,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 97,
+  "wall": 1797814085113,
+  "fps": 20,
+  "kbps": 340,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 98,
+  "wall": 1797814086125,
+  "fps": 20,
+  "kbps": 329,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 99,
+  "wall": 1797814087137,
+  "fps": 20,
+  "kbps": 308,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 100,
+  "wall": 1797814088149,
+  "fps": 21,
+  "kbps": 357,
+  "height": 480,
+  "shaped": false
+ },
+ {
+  "t": 101,
+  "wall": 1797814089165,
+  "fps": 19,
+  "kbps": 297,
+  "height": 480,
+  "shaped": false
+ }
+]
