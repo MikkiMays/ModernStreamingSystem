@@ -2019,6 +2019,12 @@ export interface components {
             seated?: string[];
             state?: string;
         };
+        PlaceSeat: {
+            guest?: boolean;
+            name?: string;
+            /** Format: int32 */
+            people?: number;
+        };
         PlayerSummary: {
             /** Format: int32 */
             allIns: number;
