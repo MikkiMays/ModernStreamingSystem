@@ -16,6 +16,8 @@
 
 .pulse h2 {
   margin: 0;
+  /* Общее −0,5 px заголовков — для крупных: на 13 px слова слипались («Требуетвнимания»). */
+  letter-spacing: normal;
   font-size: 13px;
   font-weight: 600;
   color: var(--muted);
