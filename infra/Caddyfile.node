@@ -4,6 +4,7 @@
 	persist_config off
 	metrics
 	servers 127.0.0.1:8091 {
+		protocols h1 h2c
 		listener_wrappers {
 			proxy_protocol {
 				timeout 2s

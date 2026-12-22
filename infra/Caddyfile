@@ -10,6 +10,8 @@
 	# имя хоста у Cord одно-два, а меток с чужими именами из заголовка Host быть не должно.
 	metrics
 	servers 127.0.0.1:{$GATEWAY_PORT:8091} {
+		# TLS снимает edge; HTTP/2 приходит от него без TLS (`scripts/edge-config.mjs`).
+		protocols h1 h2c
 		listener_wrappers {
 			proxy_protocol {
 				timeout 2s
