@@ -967,12 +967,13 @@ function ChessClock({
 
 /** Силуэт фигуры цветом текста — в записи хода и среди взятых. Читалке его называет подпись вокруг. */
 function Figurine({ piece, same }: { piece: ChessPieceKind; same?: boolean }) {
+  const image = `url("${pieceImage(piece.toUpperCase() as ChessPiece)}")`;
   return (
     <span
       className="chess-figurine"
       aria-hidden="true"
       data-same={same || undefined}
-      style={{ maskImage: `url("${pieceImage(piece.toUpperCase() as ChessPiece)}")` }}
+      style={{ maskImage: image, WebkitMaskImage: image }}
     />
   );
 }
