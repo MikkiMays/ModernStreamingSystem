@@ -23,7 +23,7 @@ import httpx
 from fastapi import HTTPException
 
 from cord_services.cinema import Cinema, Resolve, Signer
-from cord_services.cinema.resolve import check_reading
+from cord_services.cinema.resolve import BLOCKED, check_reading
 from cord_services.cinema.transport.signer import SIGNATURE_TTL, proxied
 
 NOW = 1_800_000_000.0
@@ -1881,7 +1881,7 @@ class ResolveTests(Stage):
         await self.refused(
             self.cinema.resolve(Resolve(provider="youtube", contentId="aqz-KE-bpKQ")),
             502,
-            "Не удалось открыть видео — попробуйте позже или другое",
+            BLOCKED,
         )
         self.assertEqual(self.kept(self.cinema.sources), {})
 

@@ -440,7 +440,7 @@ class RouteTests(unittest.TestCase):
         # api.ivi.ru и красила бы `main` (I1). Подменяем клиент ivi ответом «Германия» — тем самым путём,
         # каким его подменяют и остальные тесты ivi.
         cinema = app.state.cinema
-        cinema.net._clients["ivi"] = self._whoami(country="DE")
+        cinema.net._clients["ivi", 0] = self._whoami(country="DE")
         return TestClient(app, headers={"Authorization": "Bearer member.secret"})
 
     def _whoami(self, country):

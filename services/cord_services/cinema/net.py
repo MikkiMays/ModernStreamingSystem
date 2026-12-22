@@ -7,6 +7,9 @@ socks5h. Прокси площадки один и тот же у httpx (кат�
 (разбор ссылки): адреса потока у площадок бывают привязаны к адресу, с которого их выдали, и
 кусочек, спрошенный не оттуда, где разобран ролик, получает 403.
 
+ЗАПАСНЫЕ ВЫХОДЫ. `CINEMA_FALLBACK_PROXY_<ID>` — ещё выходы той же площадки, через запятую и по порядку: ими
+она ходит, когда основной отказал проверкой на человека или не достаёт (`exits.py`). Не задано — выход один.
+
 COOKIES. `CINEMA_COOKIES_<ID>` — путь к cookies.txt в формате Netscape, который yt-dlp получает
 для этой площадки и только для неё (httpx их не видит). Это единственный ход против проверки
 YouTube «Sign in to confirm you're not a bot» по адресу сервера, кроме другого выхода наружу.
@@ -52,6 +55,7 @@ import httpcore
 import httpx
 
 if TYPE_CHECKING:
+    from .exits import Exits
     from .registry import HostPolicy
 
 logger = logging.getLogger(__name__)
@@ -141,9 +145,13 @@ class NetConfig:
     proxies: Mapping[str, str] = field(default_factory=dict, repr=False)
     cookies: Mapping[str, str] = field(default_factory=dict, repr=False)
     private: Mapping[str, tuple[Allowance, ...]] = field(default_factory=dict)
+    fallbacks: Mapping[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
 
     def proxy_for(self, provider: str) -> str | None:
         return self.proxies.get(provider) or self.proxy
+
+    def fallbacks_for(self, provider: str) -> tuple[str, ...]:
+        return tuple(self.fallbacks.get(provider, ()))
 
     def cookies_for(self, provider: str) -> str | None:
         return self.cookies.get(provider)
@@ -160,7 +168,8 @@ class NetConfig:
         испортила бы весь текст, а секретом оно не бывает.
         """
         found: list[str] = []
-        for value in (self.proxy, *self.proxies.values()):
+        spares = (proxy for listed in self.fallbacks.values() for proxy in listed)
+        for value in (self.proxy, *self.proxies.values(), *spares):
             userinfo, at, _ = urlsplit(value or "").netloc.rpartition("@")
             if not at:
                 continue
@@ -181,11 +190,16 @@ class NetConfig:
         proxies: dict[str, str] = {}
         cookies: dict[str, str] = {}
         private: dict[str, tuple[Allowance, ...]] = {}
+        fallbacks: dict[str, tuple[str, ...]] = {}
         for name in sorted(env):
             if name.startswith("CINEMA_PROXY_") and len(name) > len("CINEMA_PROXY_"):
                 value = _proxy(name, env[name])
                 if value:
                     proxies[name.removeprefix("CINEMA_PROXY_").lower()] = value
+            elif name.startswith("CINEMA_FALLBACK_PROXY_") and len(name) > len("CINEMA_FALLBACK_PROXY_"):
+                listed = tuple(filter(None, (_proxy(name, part) for part in env[name].split(","))))
+                if listed:
+                    fallbacks[name.removeprefix("CINEMA_FALLBACK_PROXY_").lower()] = listed
             elif name.startswith("CINEMA_COOKIES_") and len(name) > len("CINEMA_COOKIES_"):
                 text = _cookies(name, env[name])
                 if text is not None:
@@ -204,7 +218,7 @@ class NetConfig:
                 "CINEMA_PRIVATE_HOSTS не действует: частный адрес открывается одной площадке — "
                 "CINEMA_PRIVATE_HOSTS_<ПЛОЩАДКА>, лучше с портом (127.0.0.1/32:8097)"
             )
-        return cls(proxy, proxies, cookies, private)
+        return cls(proxy, proxies, cookies, private, fallbacks)
 
 
 def _proxy(name: str, value: str) -> str | None:
@@ -719,6 +733,7 @@ class Net:
 
     Клиент площадки создаётся при первом обращении и живёт до закрытия службы — пул соединений
     у каждой свой. `client` — один клиент на всех вместо своих (так тесты подменяют сеть).
+    `exits` — выходы площадок (`exits.Exits`): у площадки с несколькими клиент свой у каждого.
     `agents` — имя браузера площадки (`Provider.user_agent`) или `None`, если ей годится общее.
     """
 
@@ -731,16 +746,20 @@ class Net:
         resolve: Resolve | None = None,
         backend: httpcore.AsyncNetworkBackend | None = None,
         agents: Callable[[str], str | None] | None = None,
+        exits: Exits | None = None,
     ):
+        from .exits import Exits  # он сам читает настройку отсюда
+
         check_seam()
         self.config = config
+        self.exits = exits or Exits(config)
         self._resolve = resolve or system_resolve
         self._hosts = hosts
         self._agents = agents or (lambda provider: None)
         self._shared = client
         self._backend = backend
         self._guards: dict[str, Guard] = {}
-        self._clients: dict[str, httpx.AsyncClient] = {}
+        self._clients: dict[tuple[str, int], httpx.AsyncClient] = {}
 
     def guard_for(self, provider: str) -> Guard:
         """Защита площадки: публичные адреса и то, что открыто только ей."""
@@ -749,17 +768,27 @@ class Net:
             found = self._guards[provider] = Guard(self.config.private_for(provider), self._resolve)
         return found
 
-    def client_for(self, provider: str) -> httpx.AsyncClient:
+    def client_for(self, provider: str, exit: int | None = None) -> httpx.AsyncClient:
+        """
+        Клиент площадки. `exit` — номер её выхода; не назван — тот, которым идёт нынешняя работа с потоком
+        (`exits.EXIT`), а вне её — которым площадка ходит сейчас.
+        """
+        from .exits import EXIT
+
         if self._shared is not None:
             return self._shared
-        found = self._clients.get(provider)
+        if exit is None:
+            exit = EXIT.get()
+        if exit is None:
+            exit = self.exits.current(provider)
+        found = self._clients.get((provider, exit))
         if found is None:
             policy = self._hosts(provider)
             # Неизвестная площадка — строже всего: как площадка с любыми хостами.
             strict = policy is None or policy.public_any
             transport = GuardedTransport(
                 self.guard_for(provider),
-                proxy=self.config.proxy_for(provider),
+                proxy=self.exits.proxies(provider)[exit],
                 strict=strict,
                 backend=self._backend,
                 limits=FOREIGN_POOL if strict else POOL,
@@ -770,7 +799,7 @@ class Net:
                 follow_redirects=True,
                 headers={"User-Agent": self._agents(provider) or USER_AGENT},
             )
-            self._clients[provider] = found
+            self._clients[provider, exit] = found
         return found
 
     async def guard_public(self, provider: str, host: str, port: int = 443) -> list[str]:

@@ -224,10 +224,11 @@ def bind_room(value: Any, room: str, signer: Signer) -> Any:
         return value
     params = {key: items[0] for key, items in parse_qs(query).items()}
     try:
-        signer.open(route, params["u"], params["e"], params["s"], params.get("p", ""), params.get("h", ""))
+        profile, exit = params.get("h", ""), params.get("x", "")
+        signer.open(route, params["u"], params["e"], params["s"], params.get("p", ""), profile, exit=exit)
     except (KeyError, HTTPException):
         return value
-    sealed = signer.seal(route, params.get("p", ""), params["u"], params["e"], params.get("h") or None, room)
+    sealed = signer.seal(route, params.get("p", ""), params["u"], params["e"], profile or None, room, exit)
     return located(route, room) + "?" + urlencode(sealed)
 
 

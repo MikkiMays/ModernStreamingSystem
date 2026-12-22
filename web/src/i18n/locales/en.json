@@ -3847,6 +3847,8 @@
     "MEDIA_MOVE_BUSY": "The meeting is restoring its connection — try again in a minute",
     "MEDIA_MOVE_RATE": "A meeting can be moved no more than once a minute",
     "MEDIA_UNAVAILABLE": "Calls are temporarily unavailable. Try again in a minute",
+    "MUSIC_BUSY": "The platform is limiting requests — try again in a minute",
+    "MUSIC_REFUSED": "The platform won't give this track to our server — pick another recording of the song or try again later",
     "MUSIC_TIMEOUT": "The platform didn't respond in time — try again",
     "MUSIC_UNREACHABLE": "This platform can't be reached from this server",
     "NAME_INVALID": "Enter a name",

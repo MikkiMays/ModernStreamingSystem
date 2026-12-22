@@ -3884,6 +3884,8 @@
     "MEDIA_MOVE_BUSY": "A reunião está restabelecendo a conexão — tente de novo em um minuto",
     "MEDIA_MOVE_RATE": "Uma reunião só pode ser movida uma vez por minuto",
     "MEDIA_UNAVAILABLE": "As chamadas estão indisponíveis no momento. Tente de novo em um minuto",
+    "MUSIC_BUSY": "A plataforma está limitando as solicitações — tente de novo em um minuto",
+    "MUSIC_REFUSED": "A plataforma não entrega esta faixa ao nosso servidor — escolha outra gravação da música ou tente de novo mais tarde",
     "MUSIC_TIMEOUT": "A plataforma não respondeu a tempo — tente de novo",
     "MUSIC_UNREACHABLE": "Esta plataforma está indisponível a partir deste servidor",
     "NAME_INVALID": "Digite um nome",

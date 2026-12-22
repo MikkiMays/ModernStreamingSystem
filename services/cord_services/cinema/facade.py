@@ -20,7 +20,7 @@ import re
 import time
 import uuid
 from dataclasses import asdict
-from typing import Any, Awaitable, Callable, Iterable, Literal
+from typing import Any, Awaitable, Callable, Iterable, Iterator, Literal
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from . import address, drm, wire
 from .captions import webvtt
 from .egress import Egress, in_loop
+from .exits import EXIT, Exits
 from .limits import Window
 from .memo import Memo
 from .net import Net, NetConfig
@@ -283,12 +284,14 @@ class Cinema:
         self.links = Window(
             LINKS_PER_MINUTE, 60.0, "Комната слишком часто открывает ссылки, подождите минуту"
         )
+        # Выходы площадок и какой из них сейчас отказал — одна память на httpx, yt-dlp и пробу (`exits.py`).
+        self.exits = Exits(config)
         # Каждая площадка ходит наружу своим клиентом: своим прокси, под общей защитой «только
         # наружу» и тем браузером, какой она назвала (`net.py`).
-        self.net = Net(config, self._hosts, client=client, agents=self._agent)
+        self.net = Net(config, self._hosts, client=client, agents=self._agent, exits=self.exits)
         # Достаёт ли сервер до каждой площадки (R112): проба и счёт запросов идут тем же клиентом
         # площадки — через её прокси, — что и каталог, и yt-dlp (`reach.py`).
-        self.reach = Reach(self.net.client_for)
+        self.reach = Reach(self.net.client_for, exits=self.exits)
         # Сколько раз прокси переспрашивал площадку о сегменте после сбоя (`_open`, R04).
         self.retries = 0
         # yt-dlp площадки с любыми хостами («По ссылке») ходит наружу только через охраняемый выход:
@@ -310,8 +313,11 @@ class Cinema:
             config,
             cookies_fallback=(kind.id for kind in self._providers if kind.cookies_fallback),
             egress=self.egress,
+            exits=self.exits,
         )
-        self.resolver = Resolver(self.signer, self.ytdlp, self.image)
+        self.resolver = Resolver(
+            self.signer, self.ytdlp, self.image, lambda provider, exit: self.net.client_for(provider, exit)
+        )
         self.registry = Registry((kind(self._kit(kind)) for kind in self._providers), enabled)
         if any(self.registry.find(provider) is not None for provider in self.egress):
             # Площадка с чужими страницами включена — предел на тело ответа сайта должен держаться на
@@ -327,6 +333,11 @@ class Cinema:
                 ", ".join(strangers),
                 ", ".join(sorted(known)),
             )
+        # Запасной выход — у площадок каталога (YouTube — вместе с музыкой): у «По ссылке» и Яндекса он один.
+        spared = {kind.id for kind in PROVIDERS if not kind.hosts.public_any}
+        idle = sorted(set(config.fallbacks) - spared)
+        if idle:
+            logger.warning("CINEMA_FALLBACK_PROXY_*: у этих площадок не действует: %s", ", ".join(idle))
 
     def sweep(self) -> dict[str, int]:
         """Срок памяти кинозала (Р-134, уборка службы): кусочки видео и ответы площадок, чей срок вышел, —
@@ -825,6 +836,21 @@ class Cinema:
         if found is None:
             raise HTTPException(410, STALE)
         return found
+
+    @contextlib.contextmanager
+    def through(self, provider: str, exit: str | int | None) -> Iterator[None]:
+        """
+        Работа с потоком тем выходом, который назван в подписи его адреса (`exits.EXIT`). Выхода уже нет
+        (сменили настройку) — 410: плеер откроет источник заново.
+        """
+        number = int(exit) if exit not in (None, "") else None
+        if number is not None and not self.exits.knows(provider, number):
+            raise HTTPException(410, "Ссылка устарела, откройте видео заново")
+        token = EXIT.set(number)
+        try:
+            yield
+        finally:
+            EXIT.reset(token)
 
     async def manifest(
         self, url: str, encodings: str | None, provider: str, profile_id: str = ""

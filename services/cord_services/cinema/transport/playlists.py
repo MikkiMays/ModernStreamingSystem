@@ -14,6 +14,7 @@ from urllib.parse import urljoin
 from fastapi import HTTPException
 
 from ..ads import mark_breaks
+from ..exits import EXIT
 from .signer import SIGNATURE_TTL, Signer, proxied
 from .voices import one_audio_group
 
@@ -86,12 +87,14 @@ def finished_playlist(body: str) -> bool:
 class Reel(NamedTuple):
     """
     Кусочек фильма по номеру: его адрес, площадка, от имени которой он открывается, и профиль заголовков
-    потока, если его спросил плеер страницы (`cinema/sniffer.py`).
+    потока, если его спросил плеер страницы (`cinema/sniffer.py`). `exit` — выход, которым получен список
+    (`cinema/exits.py`): кусочек отдадут только ему.
     """
 
     url: str
     provider: str
     profile: str | None = None
+    exit: int | None = None
 
 
 class Reels:
@@ -134,9 +137,9 @@ class Reels:
         self.ttl = ttl
         self.capacity = capacity
         self.budget = budget
-        # Ключ → (последнее обращение, общее начало, хвосты, площадка, вес в байтах, профиль); порядок — от
-        # давно не смотренных к только что смотренным.
-        self._items: dict[str, tuple[float, str, list[str], str, int, str | None]] = {}
+        # Ключ → (последнее обращение, общее начало, хвосты, площадка, вес в байтах, профиль, выход);
+        # порядок — от давно не смотренных к только что смотренным.
+        self._items: dict[str, tuple[float, str, list[str], str, int, str | None, int | None]] = {}
         # Сколько байт держат все списки вместе.
         self.retained = 0
         # Чужие плейлисты переписываются в потоке (`Cinema.manifest`), а кусочки ищутся в цикле событий.
@@ -158,7 +161,7 @@ class Reels:
             )
         with self._lock:
             self._forget(key)
-            self._items[key] = (time.time(), shared, tails, provider, weight, profile)
+            self._items[key] = (time.time(), shared, tails, provider, weight, profile, EXIT.get())
             self.retained += weight
             while len(self._items) > self.capacity or self.retained > self.budget:
                 self._forget(next(iter(self._items)))
@@ -169,15 +172,15 @@ class Reels:
             found = self._items.get(key)
             if not found or time.time() - found[0] > self.ttl:
                 raise HTTPException(410, "Список кусочков устарел, откройте видео заново")
-            _, shared, tails, provider, weight, profile = found
+            _, shared, tails, provider, weight, profile, exit = found
             if index < 0 or index >= len(tails):
                 raise HTTPException(404, "Такого кусочка в этом видео нет")
             # Срок считается от последнего обращения, а не от разбора: трёхчасовой фильм иначе
             # разваливался бы на середине. Заодно список переезжает в конец очереди на выселение —
             # то, что смотрят прямо сейчас, не должно уходить ради того, что открыли и бросили.
             self._items.pop(key)
-            self._items[key] = (time.time(), shared, tails, provider, weight, profile)
-        return Reel(shared + tails[index], provider, profile)
+            self._items[key] = (time.time(), shared, tails, provider, weight, profile, exit)
+        return Reel(shared + tails[index], provider, profile, exit)
 
     def __contains__(self, key: str) -> bool:
         with self._lock:

@@ -3810,6 +3810,8 @@
     "MEDIA_MOVE_BUSY": "会议正在恢复连接，请一分钟后重试",
     "MEDIA_MOVE_RATE": "会议每分钟最多只能迁移一次",
     "MEDIA_UNAVAILABLE": "通话暂时不可用。请一分钟后重试",
+    "MUSIC_BUSY": "平台正在限制请求频率——请一分钟后重试",
+    "MUSIC_REFUSED": "平台未向我们的服务器提供这首曲目——请选择这首歌的其他录音，或稍后重试",
     "MUSIC_TIMEOUT": "平台未及时响应——请重试",
     "MUSIC_UNREACHABLE": "此服务器无法访问该平台",
     "NAME_INVALID": "请输入名字",

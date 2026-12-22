@@ -6,8 +6,10 @@
 слоя. Решение и риск — `DECISIONS.md` (E06-B). SoundCloud и загрузка своих файлов убраны по слову владельца
 (22.12.2026).
 
-ДВЕРЬ В YT-DLP ОДНА — кинозала (`cinema.resolve.YtDlp`): тот же выход наружу, прокси площадки и запасные
-cookies YouTube. Ссылки узнаются точным списком хостов, и только отдельный трек; yt-dlp получает
+ДВЕРЬ В YT-DLP ОДНА — кинозала (`cinema.resolve.YtDlp`): те же выходы наружу (основной отказал проверкой на
+человека — тот же вопрос идёт запасным, `cinema/exits.py`) и запасные cookies YouTube. Адрес звука привязан к
+выходу, которым получен, — за звуком идут им же (`Origin.exit`).
+Ссылки узнаются точным списком хостов, и только отдельный трек; yt-dlp получает
 `allowed_extractors` своей площадки, поэтому общий разборщик страниц не участвует никогда — ссылка
 на что-то третье до него не доходит.
 
@@ -36,7 +38,7 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, TypeVar
 
@@ -50,7 +52,8 @@ from .cinema.memo import Memo
 from .cinema.providers.youtube import LINK_HOSTS, PLAYERS, SHORT_HOSTS, VIDEO_LINK
 from .cinema.reach import RECHECK, Reach, Words
 from .cinema.registry import HostPolicy
-from .cinema.resolve import BOT_CHECK, YtDlp
+from .cinema.exits import BOT, EXIT_KEY, REASONS, elsewhere
+from .cinema.resolve import YtDlp
 from .filling import Broken, Filling, Origin
 from .media import LONGEST, MAX_FILE, probe
 from .refusal import Refusal
@@ -127,6 +130,16 @@ def unreachable(source: str, name: str, wait: float = RECHECK[0]) -> Refusal:
         "MUSIC_UNREACHABLE",
         name + " недоступен с этого сервера",
         headers={"Retry-After": str(max(1, math.ceil(wait)))},
+        extra={"source": source},
+    )
+
+
+def refused(source: str, name: str) -> Refusal:
+    """Площадка не поверила серверу (проверка на человека) ни одним выходом: трек цел, помогает другая запись."""
+    return Refusal(
+        502,
+        "MUSIC_REFUSED",
+        name + " не отдал этот трек нашему серверу — выберите другую запись этой песни или повторите позже",
         extra={"source": source},
     )
 
@@ -250,7 +263,7 @@ class Sources:
         *,
         reach: Reach | None = None,
         provider: Callable[[str], Provider | None] | None = None,
-        client: Callable[[str], httpx.AsyncClient] | None = None,
+        client: Callable[..., httpx.AsyncClient] | None = None,
         art: Art | None = None,
     ):
         self.ytdlp, self.store, self.music = ytdlp, store, music
@@ -575,7 +588,11 @@ class Sources:
             duration = self._check(info)
             return {**self._words(info), "duration": duration, "origin": self._origin(info)}
 
-        return self._twice(platform, lambda: self._run(platform, options, work))
+        found = self._twice(platform, lambda: self._run(platform, options, work))
+        exit = found.pop(EXIT_KEY, None)
+        if exit is not None and found["origin"] is not None:
+            found["origin"] = replace(found["origin"], exit=exit)
+        return found
 
     @staticmethod
     def _words(info: dict[str, Any]) -> dict[str, str]:
@@ -606,16 +623,21 @@ class Sources:
         return Origin(url, size, kind[0], headers, since if isinstance(since, (int, float)) else 0)
 
     def _fill(self, platform: Platform, page: str, name: str, origin: Origin, wanted) -> Filling:
+        def through(origin: Origin) -> Origin:
+            if origin.exit is None:
+                return origin
+            return replace(origin, client=self.client(platform.id, origin.exit))
+
         async def again() -> Origin:
             found = (await self._resolve(platform, page, None, fresh=True))["origin"]
             if found is None:
                 raise Broken("звук больше не отдаётся одним файлом")
-            return found
+            return through(found)
 
         return Filling(
             self.store.incoming / name,
             self.store.files / name,
-            origin,
+            through(origin),
             self.client(platform.id),
             again,
             wanted,
@@ -793,10 +815,18 @@ class Sources:
                 if TooSlow.__name__ in text:
                     raise TooSlow() from None
                 reason = self.ytdlp.explain(error)
-                if attempt == 1 and time.monotonic() - started < DOWNLOAD_SECONDS / 2:
+                blocked = elsewhere(error) == BOT
+                # Проверку на человека с того же адреса повтор не снимает, а все выходы уже спрошены.
+                once = blocked and self.ytdlp.exits.many(platform.id)
+                if attempt == 1 and not once and time.monotonic() - started < DOWNLOAD_SECONDS / 2:
                     logger.info("музыка: %s, повтор после: %s", platform.id, reason)
                     continue
-                logger.info("музыка: %s не отдал трек: %s", platform.id, reason)
+                # Предупреждением: журнал службы на продукте показывает только их, и отказы были не видны.
+                logger.warning(
+                    "музыка: %s не отдал трек: %s", platform.id, REASONS.get(elsewhere(error), reason[:200])
+                )
+                if blocked:
+                    raise refused(platform.id, platform.name) from None
                 raise HTTPException(
                     502, f"{platform.name} не отдал трек. Попробуйте другой"
                 ) from None
@@ -820,15 +850,9 @@ class Sources:
     def _run(
         self, platform: Platform, options: dict[str, Any], work: Callable[[Any], Any]
     ) -> Any:
-        """Открытый yt-dlp площадки — без cookies, а с ними только после проверки на человека."""
-        cookies = self.ytdlp.cookies.get(platform.id)
-        try:
-            return self.ytdlp.run(platform.id, options, work)
-        except Exception as error:
-            if (
-                cookies
-                and platform.id in self.ytdlp.cookies_fallback
-                and BOT_CHECK.search(str(error))
-            ):
-                return self.ytdlp.run(platform.id, options, work, cookies=cookies)
-            raise
+        """
+        Открытый yt-dlp площадки тем выходом, который ответит (`YtDlp.through`: запасной выход, потом cookies).
+        Номер выхода — в ответе под `EXIT_KEY`, если их у площадки несколько.
+        """
+        found, exit = self.ytdlp.through(platform.id, options, work)
+        return found if exit is None else {**found, EXIT_KEY: exit}
