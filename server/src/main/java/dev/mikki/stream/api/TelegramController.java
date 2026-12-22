@@ -405,6 +405,15 @@ public class TelegramController {
   }
 
   /**
+   * Кто спрашивает о встрече — сидящий в ней человек? Служба зовёт дверь перед тем, как позвать
+   * беседу от его имени («Пригласить друзей»). Личность в теле не нужна; встречу дверь не меняет.
+   */
+  @PostMapping("/rooms/{roomId}/seat")
+  public Contracts.PlaceSeat roomSeat(@PathVariable UUID roomId, @Valid @RequestBody OwnerAsk ask) {
+    return rooms.telegramSeat(roomId.toString(), ask.credential());
+  }
+
+  /**
    * «Это я» (шаг 4б, Р10): создатель встречи Cord, привязанной к беседе, связывает с собой личность
    * привязавшего — дальше дверь беседы этой личностью возвращает его организатором. У встречи без
    * места и у созданной личностью — {@code 409 HOST_UNAVAILABLE}.

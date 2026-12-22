@@ -165,6 +165,14 @@ public final class Contracts {
       String title, boolean placeLocked, boolean placeFounded, boolean hosted) {}
 
   /**
+   * Кто спрашивает пропуском комнаты — ответ службе Telegram ({@code POST
+   * /internal/telegram/rooms/{id}/seat}): участник, который сейчас сидит во встрече. По нему служба
+   * публикует приглашение в беседу: {@code name} — кто зовёт, {@code guest} — гость по пропуску (он
+   * беседе чужой, и звать от её имени ему нельзя), {@code people} — сколько людей на связи.
+   */
+  public record PlaceSeat(String name, boolean guest, int people) {}
+
+  /**
    * Что ведущий может поменять во встрече, которая уже идёт.
    *
    * <p>Название и режим входа записывались ровно один раз, при создании, и поменять их потом было

@@ -28,6 +28,7 @@ import (
 
 	httpapi "github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/api"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/cards"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
@@ -207,6 +208,9 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	placeService := places.New(api, s, me, slog.Default())
 	// Учёт мест спрашивает картинку беседы (сменилось фото) и эмодзи темы — их добыча идёт в фоне той же службой.
 	placeService.Show(pics)
+	// Карточки: приветствие в личке и «Пригласить друзей» в беседе.
+	pictureCards := cards.New(api, s)
+	placeService.Cards(pictureCards)
 	// Встреча беседы называется как беседа или тема: служба переименовывает её в ядре за Telegram и ставит ей флаги
 	// встречи беседы. Сверка флагов с учётом, чистка кодов привязки и уборка гостевых пропусков (снимки встреч и
 	// «забыть личность гостя» — у ядра) — при запуске и раз в час (шаг 4б).
@@ -222,6 +226,7 @@ func poll(ctx context.Context, cfg config.Config, db *database, registry *promet
 	// Привязка встречи по ссылке startgroup (`/start@бот <код>` в беседе) и выбор беседы из лички (chat_shared) — тем же
 	// путём, что у Mini App (шаг 4б): Redeem и учёт выбора API.
 	bot.Binds(app)
+	bot.Cards(pictureCards)
 	p := poller.New(api, s, bot.Handle, slog.Default())
 	registry.MustRegister(p)
 	_ = p.Run(ctx)

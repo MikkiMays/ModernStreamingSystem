@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/cards"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 )
 
@@ -53,6 +54,8 @@ type Service struct {
 	swept atomic.Bool
 	// pictures — картинки бесед и эмодзи тем (Show); nil — без картинок.
 	pictures Pictures
+	// cards — карточки приглашений (Cards); nil — приглашений нет.
+	cards *cards.Sender
 	// rooms — встречи ядра (Rooms); nil — встречи мест не переименовываются.
 	rooms Rooms
 	// meetings, forgetter — снимки встреч и «забыть личность» ядра для уборки гостевых пропусков (Guests); nil — уборка

@@ -2562,6 +2562,47 @@ class TelegramRoomsTest {
     return telegram(post("/internal/telegram/rooms/{id}/owner", roomId), body, null);
   }
 
+  /** Служба спрашивает, кто во встрече предъявил пропуск. */
+  ResultActions seat(String roomId, String credential) throws Exception {
+    return telegram(
+        post("/internal/telegram/rooms/{id}/seat", roomId), Map.of("credential", credential), null);
+  }
+
+  /**
+   * Дверь «кто зовёт»: беседу зовёт любой, кто сидит во встрече, — не только создатель. Ждущему у
+   * двери, вышедшему и чужому пропуску — {@code 403}; встречи нет — {@code 404}; дверь только
+   * читает.
+   */
+  @Test
+  void seatDoorAnswersAnyoneSeated() throws Exception {
+    var host = host();
+    var id = host.roomId();
+    var code = rooms.read(id).code;
+    var guest = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Гость"));
+    settings(host, "Встреча", true).andExpect(status().isOk());
+    var waiting = rooms.joinCode(new JoinCode(UUID.randomUUID(), code, "Ждущий"));
+    present(host, guest);
+    var before = stored(id);
+
+    seat(id, guest.credential())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.name").value("Гость"))
+        .andExpect(jsonPath("$.guest").value(false))
+        .andExpect(jsonPath("$.people").value(2));
+    for (var credential :
+        List.of(waiting.credential(), host().credential(), guest.participantId() + ".выдуманный"))
+      seat(id, credential)
+          .andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    seat(UUID.randomUUID().toString(), guest.credential())
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("ROOM_NOT_FOUND"));
+    assertThat(stored(id)).isEqualTo(before);
+
+    leave(guest);
+    seat(id, guest.credential()).andExpect(status().isForbidden());
+  }
+
   /** «Это я»: создатель связывает с собой личность привязавшего. */
   ResultActions claim(Admission by, String identity) throws Exception {
     return telegram(

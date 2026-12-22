@@ -1642,6 +1642,23 @@ public class RoomService {
   }
 
   /**
+   * Служба Telegram: кто во встрече предъявил этот пропуск — перед приглашением в беседу. В отличие
+   * от {@link #telegramOwner}, годится любой сидящий человек, а не только создатель. Без замка и
+   * без записи. Чужой пропуск, служба, ждущий у двери, вышедший и завершённая встреча — {@code
+   * 403}.
+   */
+  public PlaceSeat telegramSeat(String roomId, String credential) {
+    var room = read(roomId);
+    var member = authenticate(room, credential);
+    if (!member.human()
+        || !member.occupiesSeat()
+        || member.status == RoomState.Status.WAITING
+        || room.closedAt != null) throw Problem.forbidden();
+    var people = (int) room.members.values().stream().filter(m -> m.human() && onAir(m)).count();
+    return new PlaceSeat(member.name, "guest".equals(member.via), people);
+  }
+
+  /**
    * Служба Telegram: «Это я» (шаг 4б, Р10) — создатель встречи Cord, привязанной к беседе,
    * связывает с собой личность привязавшего: дверь беседы ({@link #enterByIdentity}) этой личностью
    * возвращает его организатором, а прежний сеанс получает «сеанс заменён».

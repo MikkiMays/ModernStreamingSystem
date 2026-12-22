@@ -41,6 +41,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/api"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/bindcode"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/cards"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/gate"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/lang"
@@ -102,6 +103,8 @@ type Router struct {
 	redeem time.Duration
 	// binder — привязка по `/start@бот <код>` и выбор беседы (Binds); nil — молча, как до шага 4б.
 	binder Binder
+	// cards — карточка приветствия (Cards); nil — приветствие текстом.
+	cards *cards.Sender
 	// burnRetry — через сколько повторяется сорвавшееся гашение кода (burnRetryAfter); тесты укорачивают его.
 	burnRetry time.Duration
 	// retries — сколько отложенных гашений ждут повтора сейчас (не больше burnRetryMax).
@@ -123,6 +126,9 @@ func New(api *botapi.Client, cfg config.Config, support CallbackHandler, ps *pla
 // Binds — привязывать встречи по `/start@бот <код>` в беседе и записывать выбор беседы из лички через b (api.API).
 // Зовётся до опроса: после него Router не меняется. Без службы мест (New с nil) привязки нет: место беседы знает она.
 func (r *Router) Binds(b Binder) { r.binder = b }
+
+// Cards — здороваться в личке карточкой через c. Зовётся до опроса, как Binds.
+func (r *Router) Cards(c *cards.Sender) { r.cards = c }
 
 // Handle обрабатывает одно обновление — poller.Handler.
 func (r *Router) Handle(ctx context.Context, u botapi.Update) error {
@@ -238,11 +244,39 @@ func (r *Router) message(ctx context.Context, m *botapi.Message) error {
 		rows = append(rows, []botapi.InlineKeyboardButton{{Text: texts.addToGroup,
 			URL: addToGroupURL(r.places.BotUsername())}})
 	}
+	if r.greet(ctx, m, texts, rows) {
+		return nil
+	}
 	return r.call(ctx, "sendMessage", sendMessage{
 		ChatID:      m.Chat.ID,
 		Text:        texts.welcome,
 		ReplyMarkup: &botapi.InlineKeyboardMarkup{InlineKeyboard: rows},
 	})
+}
+
+// greet — приветствие карточкой: картинка с маскотом, подпись и те же кнопки цветом. Срок — свой у отправки, без отмены
+// по сроку обработчика: первая несёт сам файл. false — карточек нет или Telegram её не принял: ответить текстом.
+// Обрыв связи — true: сообщение могло дойти, и второе приветствие было бы лишним.
+func (r *Router) greet(ctx context.Context, m *botapi.Message, texts texts, rows [][]botapi.InlineKeyboardButton) bool {
+	if r.cards == nil {
+		return false
+	}
+	card, err := cards.For(cards.Welcome, m.From.LanguageCode, false)
+	if err != nil {
+		r.log.Warn("карточка приветствия не прочитана", "error", err.Error())
+		return false
+	}
+	rows[0][0].Style = "primary"
+	_, err = r.cards.Send(context.WithoutCancel(ctx), card, cards.Photo{ChatID: m.Chat.ID, Caption: texts.greeting,
+		Markup: botapi.InlineKeyboardMarkup{InlineKeyboard: rows}})
+	if err == nil {
+		return true
+	}
+	rows[0][0].Style = ""
+	var refusal *botapi.Error
+	refused := errors.As(err, &refusal)
+	r.log.Warn("карточка приветствия не ушла", "refused", refused)
+	return !refused
 }
 
 // addToGroupURL — ссылка «Добавить Cord в беседу» бота botUsername: Telegram предлагает выбрать беседу, добавляет бота
@@ -424,7 +458,8 @@ type answerCallbackQuery struct {
 // texts — тексты бота на одном языке.
 type texts struct {
 	farewell   string // прощание в беседе, куда бота добавил не проверяющий
-	welcome    string // приветствие проверяющему в личке
+	welcome    string // приветствие в личке, когда карточка не ушла
+	greeting   string // подпись карточки приветствия
 	open       string // кнопка Mini App под приветствием
 	addToGroup string // кнопка-ссылка startgroup второй строкой под приветствием
 	soon       string // ответ на /start тем, кому бот ещё не открыт
@@ -435,6 +470,11 @@ var (
 		farewell: "Cord в Telegram скоро. Пока бот работает только у проверяющих — загляните чуть позже.",
 		welcome: "Cord — встречи, игры и кино прямо в Telegram. Добавьте бота в беседу, и у неё появится " +
 			"своя встреча.",
+		greeting: "Привет! Это Cord — встречи прямо в Telegram.\n\n" +
+			"🎙 Голос, камера и показ экрана\n" +
+			"🎬 Кино и музыка вместе, секунда в секунду\n" +
+			"♟ Шахматы, дурак, покер, рисование и доска\n\n" +
+			"Откройте Cord или добавьте бота в беседу — у неё появится своя встреча, и войти можно одной кнопкой.",
 		open:       "Открыть Cord",
 		addToGroup: "Добавить Cord в беседу",
 		soon:       "Cord в Telegram скоро — загляните чуть позже.",
@@ -443,6 +483,11 @@ var (
 		farewell: "Cord in Telegram is coming soon. For now the bot works only for testers — check back a bit later.",
 		welcome: "Cord — meetings, games and movies right in Telegram. Add the bot to a group and it gets its own " +
 			"meeting.",
+		greeting: "Hi! This is Cord — meetings right in Telegram.\n\n" +
+			"🎙 Voice, camera and screen sharing\n" +
+			"🎬 Movies and music together, in perfect sync\n" +
+			"♟ Chess, durak, poker, drawing and a whiteboard\n\n" +
+			"Open Cord, or add the bot to a group — it gets its own meeting, one tap to join.",
 		open:       "Open Cord",
 		addToGroup: "Add Cord to a group",
 		soon:       "Cord in Telegram is coming soon — check back a bit later.",

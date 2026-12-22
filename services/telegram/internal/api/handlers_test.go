@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/botapi"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/cards"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
@@ -227,6 +228,11 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch method {
+	case "sendPhoto":
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":1,"chat":{"id":%d,"type":"supergroup"},`+
+			`"photo":[{"file_id":"small"},{"file_id":"card-file"}]}}`, topicDoorID+f.sent, chatID)
+		f.sent++
+		return
 	case "createForumTopic":
 		var params struct {
 			Name string `json:"name"`
@@ -541,6 +547,7 @@ func newWorld(t *testing.T) *world {
 	kernelClient := core.New(kernel.URL, secret, kernel.Client())
 	w.doors = places.New(bot, st, botapi.User{ID: botID, IsBot: true, Username: botName}, log)
 	w.doors.Rooms(kernelClient)
+	w.doors.Cards(cards.New(bot, st))
 	w.api.Attach(&Backend{Store: st, Core: kernelClient, Members: webapp.NewMemberships(bot, w.clock),
 		Doors: w.doors, Pictures: w.pictures, Bot: bot})
 	return w
