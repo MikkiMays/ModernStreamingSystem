@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 import AxeBuilder from '@axe-core/playwright';
 
 /** Пункт сегмента качества (R78): «Камера: качество» → «1080p», «Экран: частота кадров» → «60 fps». */
@@ -152,7 +153,7 @@ test('nine-digit admission, explicit return and cached camera/screen quality wor
     await host.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await expect(host.getByRole('button', { name: 'Включить камеру', exact: true })).toBeVisible();
     await host.getByRole('button', { name: 'Настройки и действия' }).click();
-    await host.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(host);
     // Only the definition persists: favorited closed rooms can start another conversation.
     await host.getByRole('button', { name: 'На главную', exact: true }).click();
     await favorites.getByRole('button', { name: new RegExp(code) }).click();

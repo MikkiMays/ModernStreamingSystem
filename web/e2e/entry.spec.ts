@@ -10,6 +10,7 @@ import {
   type Page,
   type WebSocket as Watched,
 } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 
 /*
   Продукт через российский вход без смены DNS (`docs/architecture/russian-entry-msk.md` §5, §10.2–10.3).
@@ -260,7 +261,7 @@ test.afterAll(async () => {
     try {
       await page.evaluate(() => (window as unknown as { __silent?: { ws: WebSocket } }).__silent?.ws.close());
       await page.getByRole('button', { name: 'Настройки и действия' }).click();
-      await page.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+      await endMeeting(page);
       await expect(page.getByRole('heading', { name: 'Встреча завершена' })).toBeVisible({ timeout: 15000 });
     } catch (error) {
       console.log(`[entry] встречу завершить не вышло — она закроется сама: ${String(error).split('\n')[0]}`);

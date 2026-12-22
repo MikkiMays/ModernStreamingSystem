@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 import { inviteLink, joinMeeting } from './support/cinema';
 
 /*
@@ -54,7 +55,7 @@ test('недавние: вся карточка — вернуться в иду
 
     // Ведущий завершил встречу для всех — строка остаётся «завершённой».
     await me.getByRole('button', { name: 'Настройки и действия' }).click();
-    await me.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(me);
     await me.goto('/');
     await expect(recent.getByText(/завершена/)).toBeVisible({ timeout: 40000 });
     await recent.getByRole('button', { name: 'Создать снова: Разбор недавних' }).first().click();

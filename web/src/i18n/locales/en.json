@@ -2522,6 +2522,11 @@
     "diagnostics": "Diagnostics",
     "meetingSettings": "Meeting settings",
     "closeForAll": "End for everyone",
+    "closeConfirm": {
+      "title": "End the meeting for everyone?",
+      "description": "Everyone will leave, and the meeting can't be reopened.",
+      "cancel": "Cancel"
+    },
     "layout": {
       "label": "Participant layout",
       "options": {

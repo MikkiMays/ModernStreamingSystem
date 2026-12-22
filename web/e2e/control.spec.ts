@@ -1,4 +1,5 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 import AxeBuilder from '@axe-core/playwright';
 
 test('control reconnects and replays messages while remote video continues', async ({ browser }) => {
@@ -79,7 +80,7 @@ test('control reconnects and replays messages while remote video continues', asy
       ).toEqual([]);
     }
     await host.getByRole('button', { name: 'Настройки и действия' }).click();
-    await host.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(host);
   } finally {
     await hostContext.close();
     await guestContext.close();

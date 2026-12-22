@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 
 test('two synthetic screen sources traverse the real SFU; a third is refused up front', async ({
   browser,
@@ -217,7 +218,7 @@ test('two synthetic screen sources traverse the real SFU; a third is refused up 
     await expect(third!.locator('.call-footer')).toBeVisible();
     await third!.getByRole('button', { name: 'Выйти из полноэкранного режима' }).click();
     await host!.getByRole('button', { name: 'Настройки и действия' }).click();
-    await host!.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(host!);
   } finally {
     await Promise.all(contexts.map((c) => c.close()));
   }

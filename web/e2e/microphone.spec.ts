@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 
 /**
  * Микрофон и «звук встречи» (R160, R161, Р-54) — только против стенда с SFU.
@@ -174,7 +175,7 @@ test('микрофон: один захват на встречу, шумода�
     // Вошедший снова — со звуком, и ведущий наушников у него больше не видит.
     await expect(host.getByLabel('Звук встречи выключен')).toHaveCount(0);
     await host.getByRole('button', { name: 'Настройки и действия' }).click();
-    await host.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(host);
   } finally {
     await context.close();
     await hosting.close();

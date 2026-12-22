@@ -2492,6 +2492,11 @@
     "diagnostics": "诊断",
     "meetingSettings": "会议设置",
     "closeForAll": "为所有人结束",
+    "closeConfirm": {
+      "title": "为所有人结束会议？",
+      "description": "所有人都将离开，且无法再次进入。",
+      "cancel": "取消"
+    },
     "layout": {
       "label": "参与者布局",
       "options": {

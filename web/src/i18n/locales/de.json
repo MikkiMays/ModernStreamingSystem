@@ -2522,6 +2522,11 @@
     "diagnostics": "Diagnose",
     "meetingSettings": "Meeting-Einstellungen",
     "closeForAll": "Für alle beenden",
+    "closeConfirm": {
+      "title": "Meeting für alle beenden?",
+      "description": "Alle verlassen das Meeting, eine Rückkehr ist nicht möglich.",
+      "cancel": "Abbrechen"
+    },
     "layout": {
       "label": "Anordnung der Teilnehmer",
       "options": {

@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 
 /*
   TURN по TLS на 443 везёт настоящее медиа (R149, Р-50, Р-52). Два браузера во встрече на стенде, оба в
@@ -112,7 +113,7 @@ test('TURN по TLS на 443 везёт камеру и звук между дв
     await host.keyboard.press('Escape');
 
     await host.getByRole('button', { name: 'Настройки и действия' }).click();
-    await host.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(host);
     await expect(host.getByRole('heading', { name: 'Встреча завершена' })).toBeVisible();
   } finally {
     await a.close();

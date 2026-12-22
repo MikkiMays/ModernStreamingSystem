@@ -1,4 +1,5 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 
 /*
   Обрыв сигнала при живом медиапути (R151, правки 05–06.12.2026). Пока звук и видео идут, встреча остаётся
@@ -82,7 +83,7 @@ test('a signalling outage with live media keeps the meeting connected and does n
     expect(probe.banner, 'жёлтый баннер при живом медиа не показывается').toBe(false);
     expect(probe.statuses, 'статус медиа не уходил из «на связи»').toEqual(['connected']);
     await page.getByRole('button', { name: 'Настройки и действия' }).click();
-    await page.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(page);
   } finally {
     await context.close();
   }

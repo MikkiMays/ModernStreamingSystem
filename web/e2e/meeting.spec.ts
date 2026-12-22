@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 import AxeBuilder from '@axe-core/playwright';
 
 test('home and prejoin are responsive and keyboard accessible', async ({ page }) => {
@@ -168,7 +169,7 @@ test('two real browser contexts exchange camera, audio and messages through Live
     await guest.screenshot({ path: '../.local/room-mobile.png' });
     expect(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await host.getByRole('button', { name: 'Настройки и действия' }).click();
-    await host.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(host);
     await expect(host.getByRole('heading', { name: 'Встреча завершена' })).toBeVisible();
     await expect(guest.getByRole('heading', { name: 'Встреча завершена' })).toBeVisible();
   } finally {

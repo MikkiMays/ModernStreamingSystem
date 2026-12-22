@@ -557,3 +557,12 @@ textarea.composer__input::placeholder {
 .meeting-fullscreen .panel-resizer {
   display: none;
 }
+
+/* ---------- «Завершить для всех» ---------- */
+.end-meeting__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}

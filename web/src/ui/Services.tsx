@@ -121,6 +121,9 @@ export function Services({ meeting }: { meeting: Meeting }) {
   // Панель Telegram — только пока её можно открыть: право создателя ушло (встреча закончилась) — назад к витрине.
   if (group === 'telegram' && !telegram) setGroup(null);
 
+  // Встреча закончилась: добавлять некуда, и карточки «разрешил только себе» были бы неправдой.
+  if (snapshot.closedAt) return <p className="services-ended">{t(($) => $.meeting.end.closed)}</p>;
+
   if (!group || (group === 'board' && snapshot.board)) {
     const blocked = Object.fromEntries(
       ([...OPENS, 'board'] as Rival[])

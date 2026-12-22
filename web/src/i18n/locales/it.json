@@ -2552,6 +2552,11 @@
     "diagnostics": "Diagnostica",
     "meetingSettings": "Impostazioni della riunione",
     "closeForAll": "Termina per tutti",
+    "closeConfirm": {
+      "title": "Terminare la riunione per tutti?",
+      "description": "Tutti usciranno e non sarà possibile rientrare.",
+      "cancel": "Annulla"
+    },
     "layout": {
       "label": "Disposizione dei partecipanti",
       "options": {

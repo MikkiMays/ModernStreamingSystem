@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chromium, expect, firefox, test, webkit, type Browser, type Page } from '@playwright/test';
+import { endMeeting } from './end-meeting';
 
 /*
   Подъём SFU (LiveKit 1.14.1, Р-165) — то, что 1.14 проверяет строже, на одной встрече стенда:
@@ -240,7 +241,7 @@ test('SFU 1.14: Firefox и WebKit в звонке, показ вкладки с�
     }
 
     await a.getByRole('button', { name: 'Настройки и действия' }).click();
-    await a.getByRole('menuitem', { name: 'Завершить для всех' }).click();
+    await endMeeting(a);
     await expect(a.getByRole('heading', { name: 'Встреча завершена' })).toBeVisible();
   } finally {
     for (const browser of launched) await browser.close();

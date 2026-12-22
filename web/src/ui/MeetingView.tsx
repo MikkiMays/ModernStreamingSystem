@@ -23,6 +23,7 @@ import { StageNotch } from './StageNotch';
 import { useStageHotkey } from './useStageHotkey';
 import { CallDock } from './CallDock';
 import { Sidebar, type Panel } from './Sidebar';
+import { EndMeeting } from './EndMeeting';
 import { Invite } from './Invite';
 import { MeetingSettings } from './MeetingSettings';
 import { Settings } from './Settings';
@@ -238,7 +239,7 @@ export function leaveThen(
 }
 
 /** Окна поверх встречи — одно за раз (S5). */
-type Layer = 'invite' | 'settings' | 'diagnostics' | 'meetingSettings';
+type Layer = 'invite' | 'settings' | 'diagnostics' | 'meetingSettings' | 'close';
 export function MeetingView({
   meeting,
   onHome,
@@ -555,6 +556,7 @@ export function MeetingView({
   const togglePanel = (value: Panel) => setPanel((p) => (p === value ? null : value));
   /** Люди без ботов и интеграций — для счётчиков (T35). */
   const people = humans(snapshot.participants);
+  const closeForAll = () => void meeting.command('close').catch((e) => meeting.media.report(e));
   return (
     <ToastProvider place="meeting">
       <div
@@ -708,7 +710,8 @@ export function MeetingView({
               onMeetingSettings={may('room.settings') ? () => show('meetingSettings') : undefined}
               onCloseForAll={
                 may('room.close')
-                  ? () => void meeting.command('close').catch((e) => meeting.media.report(e))
+                  ? // Пункт стоит рядом с «Настройками встречи»: промах закрыл бы разговор всем. Один — спрашивать не о ком.
+                    () => (people.length > 1 ? show('close') : closeForAll())
                   : undefined
               }
             />
@@ -751,6 +754,7 @@ export function MeetingView({
             onOpenChange={toggle('meetingSettings')}
           />
         )}
+        <EndMeeting open={layer === 'close'} onOpenChange={toggle('close')} onEnd={closeForAll} />
         <Settings
           meeting={meeting}
           open={layer === 'settings'}

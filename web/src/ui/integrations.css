@@ -26,6 +26,11 @@
     transform: translateY(8px);
   }
 }
+.services-ended {
+  margin: var(--space-4) 0;
+  color: var(--muted);
+  text-align: center;
+}
 .services-error {
   margin: 0;
   color: var(--danger);
