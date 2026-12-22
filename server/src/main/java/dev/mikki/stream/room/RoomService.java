@@ -11,6 +11,7 @@ import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.Permissions.Action;
 import dev.mikki.stream.shared.Json;
 import dev.mikki.stream.shared.Problem;
+import dev.mikki.stream.shared.SharedReads;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.*;
@@ -2104,36 +2105,7 @@ public class RoomService {
       RoomState room, RoomState.Member member, UUID commandId, String inviteUrl) {
     // Admission receipts must not duplicate older chat text beyond its own TTL.
     // The authenticated event channel sends the current message history immediately.
-    var current = snapshotFor(room, member);
-    var initial =
-        new Snapshot(
-            current.id(),
-            current.title(),
-            current.code(),
-            current.createdAt(),
-            current.closedAt(),
-            current.sequence(),
-            current.approvalRequired(),
-            current.integrationsAllowed(),
-            current.participants(),
-            List.of(),
-            current.serverTime(),
-            current.watch(),
-            current.poker(),
-            current.durak(),
-            current.pokerGamesAt(),
-            current.durakGamesAt(),
-            current.chess(),
-            current.gartic(),
-            current.you(),
-            current.startedAt(),
-            current.endsAt(),
-            current.cinemaTraffic(),
-            current.board(),
-            current.endReason(),
-            current.mediaNode(),
-            current.mediaMoves(),
-            current.titleLocked());
+    var initial = snapshotFor(new RoomFrame(room, List::of), member);
     return new Admission(
         room.id,
         member.id,
@@ -2286,7 +2258,7 @@ public class RoomService {
   }
 
   public Snapshot snapshot(RoomState room) {
-    return snapshot(room, null);
+    return snapshot(frame(room), null);
   }
 
   /**
@@ -2297,53 +2269,8 @@ public class RoomService {
    * у кого они есть ({@code you}). Снимок «для всех» не содержит ни того, ни другого ({@code viewer
    * == null} — это взгляд постороннего).
    */
-  private Snapshot snapshot(RoomState room, RoomState.Member viewer) {
-    var participants =
-        room.members.values().stream()
-            .filter(m -> m.occupiesSeat())
-            .map(
-                m ->
-                    new Participant(
-                        m.id,
-                        m.name,
-                        m.avatar,
-                        m.owner,
-                        m.status,
-                        m.generation,
-                        m.recoveryDeadline,
-                        m.screen,
-                        m.service,
-                        m.screenId,
-                        m.screenStarted,
-                        m.viewingScreenId,
-                        m.decodes,
-                        Boolean.TRUE.equals(m.deafened),
-                        m.via,
-                        m.invitedBy,
-                        m.heldCamera()))
-            .toList();
-    var messages =
-        rooms
-            .jdbc()
-            .sql("SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at,id")
-            .params(room.id, now() - config.retention().messages().toMillis())
-            .query(
-                (rs, n) ->
-                    new RoomState.Message(
-                        rs.getString("id"),
-                        rs.getString("participant_id"),
-                        rs.getString("display_name"),
-                        rs.getString("content"),
-                        rs.getLong("created_at"),
-                        Math.min(
-                            expiry(rs.getLong("created_at"), room),
-                            rs.getObject("expires_at") == null
-                                ? Long.MAX_VALUE
-                                : rs.getLong("expires_at"))))
-            .list()
-            .stream()
-            .filter(m -> m.expiresAt() > now())
-            .toList();
+  private Snapshot snapshot(RoomFrame frame, RoomState.Member viewer) {
+    var room = frame.room;
     return new Snapshot(
         room.id,
         room.title,
@@ -2353,8 +2280,8 @@ public class RoomService {
         room.sequence,
         room.approvalRequired,
         room.integrationsAllowed,
-        participants,
-        messages,
+        frame.participants(),
+        frame.messages(),
         now(),
         watch(room),
         room.poker == null ? null : room.poker.view(viewer == null ? null : viewer.id, now()),
@@ -2374,6 +2301,51 @@ public class RoomService {
         nodes.resolve(room.mediaNode).id(),
         room.mediaMoves == null ? 0 : room.mediaMoves,
         Boolean.TRUE.equals(room.placeLocked) ? Boolean.TRUE : null);
+  }
+
+  /** Комната, которую читающий держит один, — под своим замком или в своей транзакции. */
+  private RoomFrame frame(RoomState room) {
+    return new RoomFrame(room, () -> messages(room));
+  }
+
+  /** Чтения комнат, которые сейчас идут: одновременно спросившим хватает одного на всех. */
+  private final SharedReads<String, RoomFrame> frames = new SharedReads<>();
+
+  /**
+   * Комната для чтения — общая с теми, кто спросил её одновременно ({@link SharedReads}): в ней
+   * всё, что зафиксировано до этого вызова. Внутри транзакции — своя: чужое чтение её правок не
+   * видит.
+   */
+  private RoomFrame frame(String roomId) {
+    if (org.springframework.transaction.support.TransactionSynchronizationManager
+        .isActualTransactionActive()) return frame(read(roomId));
+    return frames.get(roomId, () -> frame(read(roomId)));
+  }
+
+  /** Переписка комнаты, срок которой не вышел. */
+  private List<RoomState.Message> messages(RoomState room) {
+    long now = now();
+    return rooms
+        .jdbc()
+        .sql("SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at,id")
+        .params(room.id, now - config.retention().messages().toMillis())
+        .query(
+            (rs, n) ->
+                new RoomState.Message(
+                    rs.getString("id"),
+                    rs.getString("participant_id"),
+                    rs.getString("display_name"),
+                    rs.getString("content"),
+                    rs.getLong("created_at"),
+                    Math.min(
+                        expiry(rs.getLong("created_at"), room),
+                        rs.getObject("expires_at") == null
+                            ? Long.MAX_VALUE
+                            : rs.getLong("expires_at"))))
+        .list()
+        .stream()
+        .filter(m -> m.expiresAt() > now)
+        .toList();
   }
 
   /**
@@ -2540,8 +2512,8 @@ public class RoomService {
   }
 
   public Snapshot snapshot(String roomId, String credential) {
-    var room = read(roomId);
-    return snapshotFor(room, reader(room, credential));
+    var frame = frame(roomId);
+    return snapshotFor(frame, reader(frame.room, credential));
   }
 
   public boolean historyAllowed(RoomState room, RoomState.Member member) {
@@ -2551,8 +2523,12 @@ public class RoomService {
   }
 
   private Snapshot snapshotFor(RoomState room, RoomState.Member member) {
-    var current = snapshot(room, member);
-    if (historyAllowed(room, member)) return current;
+    return snapshotFor(frame(room), member);
+  }
+
+  private Snapshot snapshotFor(RoomFrame frame, RoomState.Member member) {
+    var current = snapshot(frame, member);
+    if (historyAllowed(frame.room, member)) return current;
     return new Snapshot(
         current.id(),
         current.title(),
@@ -3201,7 +3177,10 @@ public class RoomService {
                 throw new Problem(
                     400, "UNKNOWN_COMMAND", "Сервер не знает этого действия. Обновите страницу");
           }
-          emit(room, "room.changed", EventPayload.changed());
+          // Сообщение о себе уже сказало (`message.created`), и больше в комнате ничего не
+          // изменилось: второе событие заставляло каждого перечитать снимок ещё раз (22.12.2026).
+          if (!command.type().equals("message.send"))
+            emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
           // Стол мог назначить себе срок — конец хода, паузу перед следующей раздачей. Часы
           // узнают об этом сразу, а не через секунду, когда до комнаты дойдёт общий проход.
@@ -3762,29 +3741,65 @@ public class RoomService {
    * досылка сокета событий — вышедшему из встречи беседы она не уходит, и сокет закрывается.
    */
   public Replay replay(String roomId, String credential, long after) {
-    var room = read(roomId);
-    var member = reader(room, credential);
-    if (!historyAllowed(room, member))
-      return new Replay(true, snapshotFor(room, member), List.of());
-    var events =
-        rooms
-            .jdbc()
-            .sql(
-                "SELECT body FROM room_events WHERE room_id=? AND sequence>? AND expires_at>? ORDER BY sequence")
-            .params(roomId, after, now())
-            .query(String.class)
-            .list()
-            .stream()
-            .map(e -> Json.read(e, Event.class))
-            .toList();
-    if (after < 0
-        || after > room.sequence
-        || (!events.isEmpty() && events.getFirst().sequence() != after + 1)
-        || (events.isEmpty() && after < room.sequence))
+    return pass(roomId).replay(credential, after);
+  }
+
+  /** Проход рассылки по встрече: комната и лента читаются один раз на все её сокеты. */
+  public Pass pass(String roomId) {
+    return new Pass(frame(roomId));
+  }
+
+  /**
+   * Одна прочитанная комната, из которой досылают многим. Права проверяются у каждого заново
+   * ({@link #reader}), и снимок, если он нужен, собирается на каждого свой; общие — только события:
+   * они у всех, кого во встречу пустили, одни и те же.
+   *
+   * <p>Один проход — один поток.
+   */
+  public final class Pass {
+    private final RoomFrame frame;
+
+    /** Лента после номера: сокеты встречи почти всегда стоят на одном и том же. */
+    private final Map<Long, List<Event>> feeds = new HashMap<>();
+
+    private Pass(RoomFrame frame) {
+      this.frame = frame;
+    }
+
+    /** Номер последнего события комнаты, какой она прочитана. */
+    public long sequence() {
+      return frame.room.sequence;
+    }
+
+    public Replay replay(String credential, long after) {
+      var room = frame.room;
+      var member = reader(room, credential);
+      if (!historyAllowed(room, member))
+        return new Replay(true, snapshotFor(frame, member), List.of());
+      // Досылать нечего: события новее этой комнаты разошлёт проход, который за ними и придёт.
+      if (after == room.sequence) return new Replay(false, null, List.of());
+      if (after >= 0 && after < room.sequence) {
+        var events = feeds.computeIfAbsent(after, this::feed);
+        if (!events.isEmpty() && events.getFirst().sequence() == after + 1)
+          return new Replay(false, null, events);
+      }
       // Снимок собирается на того, кто его просит: общий пересылать нельзя — в нём были бы
       // чужие карты.
-      return new Replay(true, snapshotFor(room, member), List.of());
-    return new Replay(false, null, events);
+      return new Replay(true, snapshotFor(frame, member), List.of());
+    }
+
+    private List<Event> feed(long after) {
+      return rooms
+          .jdbc()
+          .sql(
+              "SELECT body FROM room_events WHERE room_id=? AND sequence>? AND expires_at>? ORDER BY sequence")
+          .params(frame.room.id, after, now())
+          .query(String.class)
+          .list()
+          .stream()
+          .map(e -> Json.read(e, Event.class))
+          .toList();
+    }
   }
 
   /** Есть ли уже расписка этого действия — повтор принятого запроса, а не новый. */

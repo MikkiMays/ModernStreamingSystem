@@ -6,6 +6,7 @@
 // node corelt.mjs ROOMS MEMBERS CHAT_MS DURATION_S [label]
 import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 const OUT = process.env.LOAD_OUT ?? fileURLToPath(new URL('../../.local/load/', import.meta.url));
@@ -16,6 +17,9 @@ const [ROOMS, MEMBERS, CHAT_MS, DURATION] = process.argv.slice(2, 6).map(Number)
 const LABEL = process.argv[7] ?? process.argv[6] ?? `r${ROOMS}n${MEMBERS}`;
 const stats = { eventLat: [], snapLat: [], snapBytes: [], msgVisible: [], errors: {}, sent: 0, events: 0, snaps: 0, joins: [] };
 const err = (k) => (stats.errors[k] = (stats.errors[k] ?? 0) + 1);
+// Как ведёт себя веб: `reread` — до 22.12.2026, снимок на каждое событие; `append` — сообщение чата дописывается из
+// события, перечитывает только сам отправитель (по ответу на команду) и все — на любое другое событие.
+const CLIENT = process.env.CLIENT ?? 'reread';
 const profile = () => randomBytes(32).toString('base64url');
 
 async function api(path, { method = 'GET', body, credential, headers = {} } = {}) {
@@ -58,8 +62,15 @@ class Member {
             stats.eventLat.push(Date.now() - Number(text.split(':')[1]));
           }
           this.known = Math.max(this.known, p.event.sequence);
-          if (p.event.sequence > this.snapSeq) this.refresh();
-        }
+          if (p.event.sequence <= this.snapSeq) return;
+          if (CLIENT === 'append' && p.event.type === 'message.created' && !this.refreshing && p.event.sequence === this.snapSeq + 1) {
+            this.snapSeq = p.event.sequence;
+            if (typeof text === 'string' && text.startsWith('lt:')) {
+              (this.seen ??= new Set()).add(p.event.payload.message.id);
+              stats.msgVisible.push(Date.now() - Number(text.split(':')[1]));
+            }
+          } else this.refresh();
+        } else if (p.type === 'ack' && CLIENT === 'append' && p.ack.sequence > this.snapSeq) this.refresh();
       };
       ws.onerror = () => err('ws-error');
       ws.onclose = () => { clearInterval(this.ping); if (!this.stopped) err('ws-closed'); resolve(); };
@@ -117,12 +128,17 @@ await Promise.all(members.map((m) => m.open()));
 console.error(`joined ${members.length} in ${(joinedAt - t0) / 1000}s, sockets in ${(Date.now() - joinedAt) / 1000}s`);
 stats.eventLat = []; stats.snapLat = []; stats.snapBytes = []; stats.msgVisible = []; stats.events = 0; stats.snaps = 0;
 const start = Date.now();
+// Задержка цикла самого нагрузчика: она входит в число «отправил → событие», и без неё его не прочесть.
+const loop = monitorEventLoopDelay({ resolution: 5 });
+loop.enable();
+const spent = process.cpuUsage();
 if (CHAT_MS > 0) for (const m of members) setTimeout(() => { m.chat(); m.timer = setInterval(() => m.chat(), CHAT_MS); }, Math.random() * CHAT_MS);
 await new Promise((r) => setTimeout(r, DURATION * 1000));
 for (const m of members) m.close();
 const secs = (Date.now() - start) / 1000;
+const own = process.cpuUsage(spent);
 const out = {
-  label: LABEL, rooms: ROOMS, members: MEMBERS, chatMs: CHAT_MS, duration: secs, people: members.length,
+  label: LABEL, client: CLIENT, rooms: ROOMS, members: MEMBERS, chatMs: CHAT_MS, duration: secs, people: members.length,
   join_ms_p50: pct(stats.joins, 0.5), join_ms_p95: pct(stats.joins, 0.95), join_ms_last: Math.round(stats.joins.at(-1) ?? 0),
   sent_per_s: +(stats.sent / secs).toFixed(1), events_per_s: +(stats.events / secs).toFixed(1), snaps_per_s: +(stats.snaps / secs).toFixed(1),
   event_ms_p50: pct(stats.eventLat, 0.5), event_ms_p95: pct(stats.eventLat, 0.95), event_ms_p99: pct(stats.eventLat, 0.99),
@@ -130,6 +146,7 @@ const out = {
   snap_ms_p50: pct(stats.snapLat, 0.5), snap_ms_p95: pct(stats.snapLat, 0.95),
   snap_kb_avg: stats.snapBytes.length ? +(stats.snapBytes.reduce((a, b) => a + b, 0) / stats.snapBytes.length / 1024).toFixed(1) : null,
   snap_mbps: +((stats.snapBytes.reduce((a, b) => a + b, 0) * 8) / secs / 1e6).toFixed(1),
+  tester_loop_ms_p95: Math.round(loop.percentile(95) / 1e6), tester_cpu: +((own.user + own.system) / 1e6 / secs).toFixed(2),
   errors: stats.errors,
 };
 console.log(JSON.stringify(out));

@@ -965,7 +965,8 @@ class RoomServiceTest {
     var second = rooms.command(host.roomId(), host.credential(), message);
     assertThat(first).isEqualTo(second);
     assertThat(rooms.snapshot(host.roomId(), host.credential()).messages()).hasSize(1);
-    for (int i = 0; i < 8; i++)
+    // Сообщение — одно событие: лента здесь короче шестнадцати.
+    for (int i = 0; i < 16; i++)
       rooms.command(
           host.roomId(),
           host.credential(),

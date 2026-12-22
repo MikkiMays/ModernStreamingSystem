@@ -1521,3 +1521,71 @@ describe('встреча беседы Telegram', () => {
     expect(localStorage.getItem('cord:recent:v1')).not.toBeNull();
   });
 });
+
+describe('сообщение чата дописывается из события, а не перечитыванием комнаты (22.12.2026)', () => {
+  const channel = () =>
+    meeting.control as unknown as { onEvent: (event: unknown, live: boolean) => void; command: unknown };
+  const said = (sequence: number, id = `m${sequence}`) => ({
+    ...written('other', id, `текст ${id}`),
+    sequence,
+  });
+  const texts = () => meeting.snapshot.get().messages.map((message) => message.id);
+  beforeEach(async () => {
+    snapshot = { ...snapshot, sequence: 5, participants: [person('guest', 'CONNECTED')] };
+    meeting.start();
+    await meeting.refresh();
+    fetchMock.mockClear();
+  });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  it('следующее по порядку — без запроса, номер снимка идёт за событием', async () => {
+    channel().onEvent(said(6), true);
+    channel().onEvent(said(7), true);
+    await settle();
+    expect(texts()).toEqual(['m6', 'm7']);
+    expect(meeting.snapshot.get().sequence).toBe(7);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('уже известное сообщение второй раз не ложится', async () => {
+    channel().onEvent(said(6, 'same'), true);
+    channel().onEvent(said(7, 'same'), true);
+    await settle();
+    expect(texts()).toEqual(['same']);
+    expect(meeting.snapshot.get().sequence).toBe(7);
+  });
+
+  it('пропуск в номерах — снимок перечитывается: дописать значило бы потерять то, что между', async () => {
+    snapshot = { ...snapshot, sequence: 8, title: 'Новое название' };
+    channel().onEvent(said(8), true);
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(meeting.snapshot.get().title).toBe('Новое название');
+  });
+
+  it('снимок уже едет — сообщение не дописывается поверх, а перечитывается следом', async () => {
+    let answer!: () => void;
+    const late = { ...snapshot, sequence: 6 };
+    fetchMock.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(new Response(JSON.stringify(late))))),
+    );
+    channel().onEvent({ ...said(6), type: 'room.changed', payload: { message: null } }, true);
+    snapshot = { ...snapshot, sequence: 7, messages: [said(7).payload.message as never] };
+    channel().onEvent(said(7), true);
+    expect(texts()).toEqual([]);
+    answer();
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(texts()).toEqual(['m7']);
+    expect(meeting.snapshot.get().sequence).toBe(7);
+  });
+
+  it('прежнее ядро шлёт следом room.changed — снимок перечитывается, сообщение не двоится', async () => {
+    channel().onEvent(said(6), true);
+    snapshot = { ...snapshot, sequence: 7, messages: [said(6).payload.message as never] };
+    channel().onEvent({ ...said(7), type: 'room.changed', payload: { message: null } }, true);
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(texts()).toEqual(['m6']);
+  });
+});

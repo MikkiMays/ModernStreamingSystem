@@ -563,8 +563,31 @@ export class Meeting {
     */
     if (event.sequence <= this.snapshot.get().sequence) return;
     if (this.refreshing && event.sequence <= this.covered) return;
+    if (this.append(event)) return;
     void this.refresh();
   };
+  /**
+   * Сообщение чата дописывается в снимок из самого события: оно несёт его целиком, и больше сообщение в
+   * комнате ничего не меняет. Раньше каждое сообщение заставляло каждого участника заново качать всю комнату —
+   * людей, картинки и до тысячи сообщений (22.12.2026).
+   *
+   * Только следующее по порядку и только когда снимок никто не везёт: пропуск в номерах или идущий запрос
+   * значит, что здесь известно не всё, — тогда снимок перечитывается, как и на любое другое событие. Прежнее ядро
+   * шлёт следом за сообщением `room.changed` — и снимок перечитается по нему.
+   */
+  private append(event: RoomEvent): boolean {
+    const message = event.type === 'message.created' ? event.payload.message : null;
+    const snapshot = this.snapshot.get();
+    if (!message || this.refreshing || this.stale || event.sequence !== snapshot.sequence + 1) return false;
+    this.snapshot.set({
+      ...snapshot,
+      sequence: event.sequence,
+      messages: snapshot.messages.some((known) => known.id === message.id)
+        ? snapshot.messages
+        : [...snapshot.messages, message],
+    });
+    return true;
+  }
   /**
    * Перечитать снимок комнаты. Запрос уже идёт — новый встаёт за ним, а вызвавший ждёт оба: после
    * `await refresh()` снимок не старше момента вызова.
