@@ -1353,6 +1353,28 @@ class DetailsTests(Stage):
         self.assertEqual(self.library.calls, [(self.WATCH, PROBE, False)])
         self.assertEqual(self.kept(self.cinema.catalog), {"youtube:details:video:aqz-KE-bpKQ": 600})
 
+    async def test_the_page_of_a_video_and_its_opening_ask_youtube_once(self):
+        self.library.answers[self.WATCH] = {
+            "title": "Big Buck Bunny",
+            "formats": [
+                {
+                    "protocol": "https",
+                    "url": "https://rr1.googlevideo.com/videoplayback?itag=18",
+                    "acodec": "mp4a",
+                    "vcodec": "avc1",
+                    "height": 360,
+                }
+            ],
+        }
+        ask = Resolve(provider="youtube", contentId="aqz-KE-bpKQ", kind="video", adaptive=False)
+        await self.cinema.details("youtube", "aqz-KE-bpKQ", "video")
+        opened = await self.cinema.resolve(ask)
+        self.assertEqual(opened["kind"], "file")
+        self.assertEqual(len(self.library.calls), 1)
+        # Поток отказал — просьба обновить идёт к площадке, а не к запомненному.
+        await self.cinema.resolve(ask.model_copy(update={"refresh": True}))
+        self.assertEqual(len(self.library.calls), 2)
+
     async def test_a_youtube_live_has_no_length_and_asks_by_the_same_address_for_any_kind(self):
         self.library.answers[self.WATCH] = {
             "is_live": True,

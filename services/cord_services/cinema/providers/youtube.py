@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlencode
 
@@ -12,7 +14,7 @@ from fastapi import HTTPException
 
 from .. import address, wire
 from ..paging import PAGE, SEARCH_DEPTH, page
-from ..registry import Ctx, Features, HostPolicy, Match, Provider
+from ..registry import Ctx, Features, HostPolicy, Kit, Match, Provider
 from ..resolve import SourcePlan, ytdlp
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,11 @@ CHANNEL_TABS = frozenset(
 )
 
 
+# Разбор страницы ролика, который ждёт «Смотреть вместе»: сколько живёт и сколько их помнится.
+OPENED_TTL = 300.0
+OPENED_KEPT = 16
+
+
 class YouTube(Provider):
     id = "youtube"
     name = "YouTube"
@@ -77,6 +84,11 @@ class YouTube(Provider):
     cookies_fallback = True
     # Пустой ответ 204 с того же хоста, куда ходит yt-dlp за поиском и роликом (`reach.py`).
     probe = "https://www.youtube.com/generate_204"
+
+    def __init__(self, kit: Kit):
+        super().__init__(kit)
+        # Номер ролика → (когда, ответ yt-dlp его страницы): ждёт `source`.
+        self._opened: dict[str, tuple[float, dict[str, Any]]] = {}
 
     def match(self, url: str) -> Match | None:
         """
@@ -150,7 +162,14 @@ class YouTube(Provider):
     async def source(self, ctx: Ctx, kind: str, item_id: str, options: dict[str, Any]) -> SourcePlan:
         # DASH из отдельных дорожек — только у YouTube: они проиндексированы и отдаются по
         # диапазонам. Эфир в DASH не собирается и здесь (это решает разбор, по самому ролику).
-        return ytdlp(_watch(item_id), dash=True)
+        plan = ytdlp(_watch(item_id), dash=True)
+        # Страница ролика только что спросила у площадки ровно то же самое — второй раз не ходим: «Смотреть
+        # вместе» открывалось на четыре секунды дольше, а площадка получала два вопроса вместо одного. Ответ
+        # берётся один раз: просьба обновить поток после отказа (`refresh`) всегда идёт к площадке.
+        found = self._opened.pop(item_id, None)
+        if found is not None and time.monotonic() - found[0] < OPENED_TTL:
+            return replace(plan, info=found[1])
+        return plan
 
     def _videos(self, query: str, limit: int) -> list[wire.Card]:
         try:
@@ -319,6 +338,10 @@ class YouTube(Provider):
 
     def _details(self, content_id: str) -> wire.Details:
         info = self.ytdlp.probe(_watch(content_id), self.id)
+        self._opened.pop(content_id, None)
+        while len(self._opened) >= OPENED_KEPT:
+            self._opened.pop(next(iter(self._opened)), None)
+        self._opened[content_id] = (time.monotonic(), info)
         return wire.details(
             self.id,
             "video",
