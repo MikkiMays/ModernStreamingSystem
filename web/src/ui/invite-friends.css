@@ -2,6 +2,7 @@
 .invite-friends {
   display: grid;
   gap: var(--space-4);
+  margin-top: var(--space-3);
 }
 .invite-friends__card {
   display: block;
