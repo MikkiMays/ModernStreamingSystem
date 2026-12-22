@@ -13,8 +13,9 @@
 ГДЕ ЛЕЖИТ. До последнего байта — в `incoming/`, готовый переезжает в `files/` одним переименованием: файл в
 `files/` всегда целый, и обрыв службы посреди скачивания не оставит дырявого трека под видом настоящего.
 
-ОТКАЗ. Адрес звука живёт часы, но YouTube изредка отвечает 403 и на свежий: первый отказ — повтор того же
-адреса, второй — адрес спрашивается заново (`source`, полторы секунды), сделанное остаётся. Сбои подряд без единого нового байта — не больше `ATTEMPTS`, и всё:
+ОТКАЗ. Адрес звука живёт часы, но YouTube отвечает 403 и на свежий — случайно, примерно на
+каждый третий запрос, а тот же адрес сразу после отдаёт (замер 22.12.2026). Поэтому отказ — это быстрый повтор
+(`REFUSED_PAUSE`), и только `REFUSALS` отказов подряд — новый адрес (`source`, полторы секунды); сделанное остаётся. Сбои подряд без единого нового байта — не больше `ATTEMPTS`, и всё:
 читатели получают `Broken`, файл убирается.
 """
 
@@ -43,6 +44,11 @@ HEAD = 256 * 1024
 # Неудач подряд, после которых ни байта не прибавилось.
 ATTEMPTS = 4
 BACKOFF = (0.3, 1.0, 2.5)
+# Отказов (403) подряд, после которых адрес считается протухшим, и пауза между повторами.
+REFUSALS = 4
+REFUSED_PAUSE = 0.1
+# Сколько раз за файл просим новый адрес.
+RENEWALS = 3
 PATIENCE = 8.0
 # Площадка молчит посреди ответа.
 TIMEOUT = httpx.Timeout(15, connect=8)
@@ -50,6 +56,10 @@ TIMEOUT = httpx.Timeout(15, connect=8)
 
 class Broken(Exception):
     """Источник не отдал файл до конца."""
+
+
+class Refused(Exception):
+    """Отказ, после которого надо просто спросить ещё раз: счёт у него свой (`REFUSALS`, `RENEWALS`)."""
 
 
 @dataclass(frozen=True)
@@ -86,8 +96,8 @@ class Filling:
         # Места, которых сейчас ждут читатели, в порядке прихода.
         self._waiting: dict[object, int] = {}
         self._news = asyncio.Event()
-        # Отказов подряд у нынешнего адреса.
-        self._refused = 0
+        # Отказов подряд у нынешнего адреса и сколько адресов уже сменили.
+        self._refused = self._renewed = 0
         with partial.open("xb") as made:
             made.truncate(self.size)
         self._file = partial.open("r+b", buffering=0)
@@ -172,6 +182,8 @@ class Filling:
                 try:
                     await self._fetch(*gap)
                     failures = 0
+                except Refused:
+                    await asyncio.sleep(REFUSED_PAUSE)
                 except (httpx.HTTPError, Broken, OSError) as error:
                     if sum(b - a for a, b in self._spans) > before:
                         failures = 0
@@ -204,15 +216,18 @@ class Filling:
         async with self.client.stream("GET", self.origin.url, headers=headers, timeout=TIMEOUT) as response:
             if response.status_code in (401, 403, 404, 410):
                 self._refused += 1
-                if self._refused < 2:
+                if self._refused < REFUSALS:
+                    raise Refused()
+                if self._renewed >= RENEWALS:
                     raise Broken()
-                logger.info("музыка: адрес звука отказал дважды (%d) — спрашиваем новый", response.status_code)
+                self._renewed += 1
+                logger.info("музыка: адрес звука протух (%d) — спрашиваем новый", response.status_code)
                 fresh = await self.source()
                 # Другой размер или вид — другой файл: дописывать его к начатому нельзя.
                 if (fresh.size, fresh.mime) != (self.size, self.mime):
                     raise Broken()
                 self.origin, self._refused = fresh, 0
-                raise Broken()
+                raise Refused()
             whole = response.status_code == 200 and start == 0 and end == self.size
             if not whole and not (
                 response.status_code == 206

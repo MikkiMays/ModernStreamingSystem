@@ -62,7 +62,7 @@ class FillingTests(unittest.IsolatedAsyncioTestCase):
         self.site = Site()
         self.renewed = 0
         self.origin = Origin("https://media.test/a", len(DATA), "audio/webm")
-        for patcher in (patch.object(filling, "BACKOFF", (0, 0, 0)), patch.object(filling, "CHUNK", 1024 * 1024)):
+        for patcher in (patch.object(filling, "BACKOFF", (0, 0, 0)), patch.object(filling, "REFUSED_PAUSE", 0), patch.object(filling, "CHUNK", 1024 * 1024)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -115,8 +115,8 @@ class FillingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.root / "done").read_bytes(), DATA)
 
     async def test_a_refused_address_is_renewed_and_the_work_goes_on(self):
-        # Одиночный отказ — тот же адрес ещё раз; второй подряд — новый.
-        for statuses, renewed in (([206, 403, 206], 0), ([206, 403, 403, 206], 1)):
+        # Случайные отказы — тот же адрес ещё раз; `REFUSALS` подряд — новый.
+        for statuses, renewed in (([206, 403, 403, 403, 206], 0), ([206] + [403] * 4, 1)):
             with self.subTest(statuses=statuses):
                 self.site.statuses, self.renewed = list(statuses), 0
                 made = self.make()

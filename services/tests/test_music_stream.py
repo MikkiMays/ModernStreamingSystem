@@ -65,6 +65,7 @@ class StreamFixture(Fixture):
         for patcher in (
             patch.object(self.sources, "_run", side_effect=run),
             patch.object(filling, "BACKOFF", (0, 0, 0)),
+            patch.object(filling, "REFUSED_PAUSE", 0),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -178,6 +179,9 @@ class StreamTests(StreamFixture):
         await self.add()
         await self.add()
         first, second = self.store.get(ROOM)["queue"]
+        # Второй ещё не докачан, но и не отказал: иначе исход решал бы порядок двух отказов.
+        await self.music.fillings[second["file"]].close()
+        await asyncio.sleep(0)
         self.status = 500
         await asyncio.gather(*(job.task for job in list(self.music.fillings.values())), return_exceptions=True)
         await asyncio.gather(*self.music.failing)

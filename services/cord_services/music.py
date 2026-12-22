@@ -494,6 +494,8 @@ class Music:
                 raise HTTPException(400, "Музыка не знает этого действия — обновите страницу")
             if action in ("pause", "play", "skip", "stop", "seek", "previous"):
                 state["epoch"] += 1
+            if action in ("play", "seek"):
+                state["clock"] = playback.clock_for(state, now(), playback.SAME_TRACK_LEAD_MS)
             state["error"] = None
             self.store.save(state)
             self.store.remember(scope, command["commandId"], {"request": fingerprint})

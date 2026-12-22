@@ -73,6 +73,9 @@ class ClockMath(unittest.TestCase):
             (playback.LEAD_MS, playback.PAUSE_LEAD_MS, playback.WAIT_MAX),
             (1500, playback.PUBLISHER_LEAD_MS, 20.0),
         )
+        # Перемотка и «играть» у того же трека — секунда, но не короче форы издателя.
+        self.assertEqual(playback.SAME_TRACK_LEAD_MS, 1000)
+        self.assertLess(playback.PUBLISHER_LEAD_MS, playback.SAME_TRACK_LEAD_MS)
         self.assertTrue(600 < playback.PUBLISHER_LEAD_MS < playback.LEAD_MS, playback.PUBLISHER_LEAD_MS)
 
     def test_the_alignment_limits_are_the_agreed_ones(self):
@@ -183,7 +186,7 @@ class ClockTests(Fixture):
         await self.queue("One")
         with at(T + 60_000):
             await self.send("seek", position=30)
-        self.assertEqual((self.clock()["position"], self.clock()["anchor"]), (30.0, T + 61_500))
+        self.assertEqual((self.clock()["position"], self.clock()["anchor"]), (30.0, T + 61_000))
         self.assertEqual(self.clock()["epoch"], self.store.get(ROOM)["epoch"])
 
     async def test_pause_stops_everyone_at_one_place(self):
@@ -193,13 +196,13 @@ class ClockTests(Fixture):
             await self.send("seek", position=30)
         # Играет 10 с после `anchor`; пауза по расписанию — через `PAUSE_LEAD_MS`, и место — на этот момент:
         # туда же успеет дойти живая дорожка, издатель которой идёт по часам на столько же вперёд.
-        with at(start + 1500 + 10_000):
+        with at(start + 1000 + 10_000):
             public = await self.send("pause")
         clock = self.clock()
         place = 40 + playback.PAUSE_LEAD_MS / 1000
         self.assertIs(clock["paused"], True)
         self.assertAlmostEqual(clock["position"], place, places=6)
-        self.assertEqual(clock["anchor"], start + 11_500 + playback.PAUSE_LEAD_MS)
+        self.assertEqual(clock["anchor"], start + 11_000 + playback.PAUSE_LEAD_MS)
         self.assertAlmostEqual(self.store.get(ROOM)["position"], place, places=6)
         self.assertAlmostEqual(public["position"], place, places=6)
         self.assertIs(public["paused"], True)
@@ -209,7 +212,7 @@ class ClockTests(Fixture):
         start = T + 60_000
         with at(start):
             await self.send("seek", position=30)
-        with at(start + 11_500):
+        with at(start + 11_000):
             await self.send("pause")
         # Отчёт издателя, догнавший паузу, часам не указ: место паузы — по часам.
         state = self.store.get(ROOM)
@@ -220,17 +223,17 @@ class ClockTests(Fixture):
             await self.send("play")
         clock = self.clock()
         self.assertAlmostEqual(clock["position"], 40 + playback.PAUSE_LEAD_MS / 1000, places=6)
-        self.assertEqual((clock["anchor"], clock["paused"]), (resumed + 1500, False))
+        self.assertEqual((clock["anchor"], clock["paused"]), (resumed + 1000, False))
 
     async def test_a_pause_before_the_anchor_does_not_rewind(self):
         """Пауза, пока все ещё стоят на `position` и ждут `anchor`: место — то же, а не раньше."""
         await self.queue("One")
         with at(T + 60_000):
             await self.send("seek", position=30)
-        with at(T + 60_500):
+        with at(T + 60_200):
             await self.send("pause")
         self.assertEqual(
-            (self.clock()["position"], self.clock()["anchor"]), (30.0, T + 60_500 + playback.PAUSE_LEAD_MS)
+            (self.clock()["position"], self.clock()["anchor"]), (30.0, T + 60_200 + playback.PAUSE_LEAD_MS)
         )
 
     async def test_skip_previous_and_remove_follow_the_queue(self):
@@ -305,7 +308,7 @@ class ClockTests(Fixture):
         )
         self.assertEqual(public, self.store.public(ROOM))
         self.assertEqual(again, public)
-        self.assertEqual((public["clock"]["position"], public["clock"]["anchor"]), (30.0, T + 61_500))
+        self.assertEqual((public["clock"]["position"], public["clock"]["anchor"]), (30.0, T + 61_000))
         # Номер команды запомнен, как у любой другой: тот же номер с другим действием — отказ.
         with self.assertRaises(HTTPException) as refusal:
             await self.music.command(ROOM, {"commandId": command, "action": "pause"})
@@ -316,7 +319,7 @@ class ClockTests(Fixture):
         with at(T + 90_000):
             await self.send("play")
         clock = self.clock()
-        self.assertEqual((clock["paused"], clock["anchor"]), (False, T + 91_500))
+        self.assertEqual((clock["paused"], clock["anchor"]), (False, T + 91_000))
         self.assertGreater(clock["epoch"], before["epoch"])
 
     async def test_a_second_play_still_kicks_music_that_is_not_well(self):
@@ -345,7 +348,7 @@ class ClockTests(Fixture):
             self.assertIsNone(public["error"], trouble)
             # Место — по общим часам, новые часы — от него: слушатели с файлом идут дальше с того же места.
             place = playback.settle(before, moment)
-            self.assertEqual((public["clock"]["position"], public["clock"]["anchor"]), (place, moment + 1500), trouble)
+            self.assertEqual((public["clock"]["position"], public["clock"]["anchor"]), (place, moment + 1000), trouble)
             self.assertIs(public["paused"], False)
         self.assertGreater(place, 60)
 
@@ -483,7 +486,7 @@ class ClockTests(Fixture):
         self.addCleanup(again.db.close)
         self.assertEqual(again.get(ROOM)["clock"], before)
         # Место — по стенным часам: за минуту простоя трек ушёл на минуту.
-        self.assertEqual(playback.resume_at(again.get(ROOM), T + 61_500 + 60_000), 90.0)
+        self.assertEqual(playback.resume_at(again.get(ROOM), T + 61_000 + 60_000), 90.0)
 
     async def test_a_state_saved_before_the_upgrade_gets_a_clock_on_first_save(self):
         (one,) = await self.queue("One")
@@ -1015,13 +1018,13 @@ class PhaseTests(Stage):
                 clock.moment = T + 60_000
                 await stage.player.command(ROOM, {"commandId": str(uuid.uuid4()), "action": "seek", "position": 100})
                 anchor = self.store.get(ROOM)["clock"]["anchor"]
-                self.assertEqual(anchor, T + 61_500)
+                self.assertEqual(anchor, T + 61_000)
                 await self.quiet(stage, 1)
                 clock.moment = anchor - playback.PUBLISHER_LEAD_MS - 1
                 await self.quiet(stage, 1)
                 clock.moment = anchor - playback.PUBLISHER_LEAD_MS
                 second = await stage.played(2)
-                self.assertEqual((second[1], second[3]), (100.0, cue(T + 61_500)))
+                self.assertEqual((second[1], second[3]), (100.0, cue(T + 61_000)))
                 self.assertEqual(stage.pauses, [])
 
     async def test_play_after_a_pause_repeats_nothing(self):

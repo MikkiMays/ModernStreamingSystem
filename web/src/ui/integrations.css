@@ -975,6 +975,14 @@ button.music-results__row:hover:not(:disabled) .music-results__mark {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Найденное различают по концу названия («Official Video», «Live») — две строки, а не обрыв на первой. */
+.music-results__text strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+}
 .music-results__text small,
 .music-queue__text small {
   overflow: hidden;
