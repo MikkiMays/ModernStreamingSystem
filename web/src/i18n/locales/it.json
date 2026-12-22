@@ -836,6 +836,7 @@
       "start": "Posizione iniziale",
       "previous": "Mossa precedente",
       "next": "Mossa successiva",
+      "end": "Ultima mossa",
       "liveButton": "In gioco"
     },
     "draw": {

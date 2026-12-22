@@ -1,10 +1,11 @@
 import '../chess.css';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import {
   ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
+  ChevronsRight,
   Download,
   Flag,
   Handshake,
@@ -21,37 +22,47 @@ import {
   clockLabel,
   clockRemaining,
   FILES,
-  moveTravels,
+  materialEdge,
   pieceColor,
   pieceImage,
   pieceLabel,
+  positionAfter,
   positionFromFen,
   presetLabel,
   resultLabel,
+  sanParts,
   squareAtPoint,
-  squarePoint,
   type ChessColor,
   type ChessPiece,
-  type PieceTravel,
+  type ChessPieceKind,
 } from '../core/chess';
 import { allowed } from '../core/permissions';
+import { ChessMotionLayer, useChessMotion, type BoardPoint } from './chess-motion';
 import { GamePeople } from './GamePeople';
 import { useChessSounds } from './useGameSounds';
 import { GameSideButton, useGameSide } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
-import { IconButton, Modal, useMediaQuery, useStore } from './primitives';
+import { IconButton, Modal, useStore } from './primitives';
 import { failureText } from '../core/failure';
 
 interface Drag {
   from: string;
   piece: ChessPiece;
+  /** Палец закрывает клетку — фигура под ним крупнее и выше. */
+  touch: boolean;
+  /** Клетка под указателем. */
+  over: string | null;
+}
+/** Рука с фигурой: меняется на каждый сдвиг указателя и потому живёт мимо React. */
+interface Hand {
+  from: string;
   pointerId: number;
   originX: number;
   originY: number;
-  x: number;
-  y: number;
-  size: number;
-  moved: boolean;
+  /** Где нарисована фигура, в клетках доски. */
+  point: BoardPoint;
+  bounds: DOMRect;
+  touch: boolean;
 }
 const PROMOTIONS = ['q', 'r', 'b', 'n'] as const;
 
@@ -70,8 +81,6 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
   const color: ChessColor | null =
     table.white?.memberId === me ? 'white' : table.black?.memberId === me ? 'black' : null;
   const host = allowed({ ...snapshot, chess: table }, me, 'chess.manage');
-  // Ход, взятие, шах и мат звучат у всех от записи партии; часы тикают только у того, чей ход.
-  useChessSounds(meeting, table, color !== null && table.phase === 'playing' && table.turn === color);
   const [flippedOverride, setFlipped] = useState<boolean | null>(null);
   const flipped = flippedOverride ?? color === 'black';
   const [selected, setSelected] = useState<string | null>(null);
@@ -83,8 +92,13 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  /** Свой ход, ушедший к ядру: доска показывает его сразу, отказ — возвращает фигуру. */
+  const [ahead, setAhead] = useState<{ ply: number; uci: string } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const dragRef = useRef<Drag | null>(null);
+  /** Клетка под нажатым пальцем: ходы видны сразу, не дожидаясь отпускания. */
+  const [pressed, setPressed] = useState<string | null>(null);
+  const hand = useRef<Hand | null>(null);
+  const held = useRef<HTMLDivElement>(null);
   const ignoreClick = useRef(false);
   const board = useRef<HTMLDivElement>(null);
   const notation = useRef<HTMLOListElement>(null);
@@ -95,13 +109,27 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
   const shownFen = live
     ? table.fen
     : (table.moves.find((move) => move.ply === shownPly)?.fen ?? table.initialFen);
-  const position = positionFromFen(shownFen);
+  /** Ход, которого ядро ещё не подтвердило: отправленный или тот, у которого выбирают фигуру или ничью. */
+  const unconfirmed =
+    live && table.phase === 'playing'
+      ? (promotion?.[0]?.slice(0, 4) ?? claimMove ?? (ahead?.ply === table.ply ? ahead.uci : null))
+      : null;
+  const position = useMemo(() => {
+    const confirmed = positionFromFen(shownFen);
+    return unconfirmed ? positionAfter(confirmed, unconfirmed) : confirmed;
+  }, [shownFen, unconfirmed]);
   const squares = boardSquares(flipped);
   const shownMove = table.moves.find((move) => move.ply === shownPly);
-  const lastSquares = shownMove ? [shownMove.uci.slice(0, 2), shownMove.uci.slice(2, 4)] : [];
+  const lastUci = unconfirmed ?? shownMove?.uci;
+  const lastSquares = lastUci ? [lastUci.slice(0, 2), lastUci.slice(2, 4)] : [];
   const canMove =
-    live && table.phase === 'playing' && color === table.turn && !pending && connection === 'connected';
-  const picked = drag?.from ?? selected;
+    live &&
+    table.phase === 'playing' &&
+    color === table.turn &&
+    !unconfirmed &&
+    !pending &&
+    connection === 'connected';
+  const picked = unconfirmed ? null : (drag?.from ?? pressed ?? selected);
   const targets = new Set(
     picked ? table.legalMoves.filter((move) => move.startsWith(picked)).map((move) => move.slice(2, 4)) : [],
   );
@@ -109,8 +137,17 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
     table.initialFen,
     table.moves.filter((move) => move.ply <= shownPly),
   );
-  const motion = useChessMotion(meeting, table, !live, flipped);
-  const movingTo = new Set(motion.map((travel) => travel.to));
+  const edge = materialEdge(position);
+  const { motion, landsAt, release, giveBack } = useChessMotion({ meeting, table, position, live, flipped });
+  const movingTo = new Set(motion.travels.map((travel) => travel.to));
+  const returning = new Set(motion.back.map(({ square }) => square));
+  // Ход, взятие, шах и мат звучат у всех от записи партии, когда фигура легла; часы тикают у того, чей ход.
+  useChessSounds(
+    meeting,
+    table,
+    color !== null && table.phase === 'playing' && table.turn === color,
+    landsAt,
+  );
   const spectators = snapshot.participants
     .filter(
       (person) =>
@@ -126,8 +163,10 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
       setSelected(null);
       setPromotion(null);
       setClaimMove(null);
+      setAhead(null);
       setDrag(null);
-      dragRef.current = null;
+      setPressed(null);
+      hand.current = null;
     }
     previousPly.current = table.ply;
   }, [table.ply, table.phase, connection]);
@@ -138,20 +177,31 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
   */
   useEffect(() => {
     const list = notation.current;
-    if (live && list) list.scrollTop = list.scrollHeight;
-  }, [table.ply, live]);
+    if (!list) return;
+    if (live) {
+      list.scrollTop = list.scrollHeight;
+      return;
+    }
+    // Перемотка: показанный ход остаётся на виду, и двигается опять только список.
+    const row = list.querySelector<HTMLElement>('[aria-current]')?.closest('li');
+    if (!row) list.scrollTop = 0;
+    else if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+  }, [table.ply, live, shownPly]);
 
   async function send(
     type: Parameters<Meeting['command']>[0],
     text?: string,
     extra?: Parameters<Meeting['command']>[3],
-  ) {
-    if (pendingRef.current) return;
+  ): Promise<boolean> {
+    if (pendingRef.current) return false;
     pendingRef.current = true;
     setPending(true);
     setError('');
     try {
       await meeting.command(type, text, undefined, { contentId: table.id, positionMs: table.ply, ...extra });
+      return true;
     } catch (cause) {
       setError(
         failureText(
@@ -160,29 +210,39 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
           t(($) => $.chess.sendFailed),
         ),
       );
+      return false;
     } finally {
       pendingRef.current = false;
       setPending(false);
     }
   }
 
+  /** Доска показывает ход сразу; ядро отказало — фигура едет назад. */
+  async function commit(uci: string) {
+    const sent = { ply: table.ply, uci };
+    setAhead(sent);
+    if (!(await send('chess.move', uci))) setAhead((current) => (current === sent ? null : current));
+  }
+
   function playMove(uci: string) {
     setPromotion(null);
     setSelected(null);
     if (table.claimableMoves.includes(uci)) setClaimMove(uci);
-    else void send('chess.move', uci);
+    else void commit(uci);
   }
 
-  function place(from: string, to: string) {
-    if (!canMove) return;
+  /** Поставить фигуру; `false` — такого хода нет. */
+  function place(from: string, to: string): boolean {
+    if (!canMove) return false;
     const choices = table.legalMoves.filter((move) => move.slice(0, 4) === `${from}${to}`);
     if (choices.length === 0) {
       const piece = position[to];
       setSelected(piece && pieceColor(piece) === color ? to : null);
-      return;
+      return false;
     }
     if (choices.some((move) => move.length === 5)) setPromotion(choices);
     else playMove(choices[0]!);
+    return true;
   }
 
   function choose(square: string) {
@@ -202,45 +262,69 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
       return;
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    const next = {
+    const bounds = board.current?.getBoundingClientRect();
+    if (!bounds) return;
+    const touch = event.pointerType === 'touch';
+    hand.current = {
       from: square,
-      piece,
       pointerId: event.pointerId,
       originX: event.clientX,
       originY: event.clientY,
-      x: event.clientX,
-      y: event.clientY,
-      size: (board.current?.getBoundingClientRect().width ?? 400) / 8,
-      moved: false,
+      point: { x: 0, y: 0 },
+      bounds,
+      touch,
     };
-    dragRef.current = next;
-    setDrag(next);
+    setPressed(square);
+    follow(hand.current, event.clientX, event.clientY);
+  }
+
+  /** Фигура под указателем: только `transform` её слоя, без отрисовки React на каждый сдвиг. */
+  function follow(current: Hand, clientX: number, clientY: number) {
+    const { bounds, touch } = current;
+    const cell = bounds.width / 8 || 1;
+    // За край доски фигура не уходит: иначе она растянула бы прокрутку стола.
+    const x = Math.min(8, Math.max(0, (clientX - bounds.left) / cell));
+    const y = Math.min(8, Math.max(0, (clientY - bounds.top) / cell));
+    current.point = { x: x - 0.5, y: y - 0.5 - (touch ? 0.6 : 0) };
+    carry(held.current);
+  }
+  function carry(node: HTMLDivElement | null) {
+    held.current = node;
+    const point = hand.current?.point;
+    if (node && point) node.style.transform = `translate3d(${point.x * 100}%, ${point.y * 100}%, 0)`;
   }
 
   function movePointer(event: PointerEvent<HTMLButtonElement>) {
-    const current = dragRef.current;
+    const current = hand.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    const next = {
-      ...current,
-      x: event.clientX,
-      y: event.clientY,
-      moved:
-        current.moved || Math.hypot(event.clientX - current.originX, event.clientY - current.originY) > 5,
-    };
-    dragRef.current = next;
-    setDrag(next);
+    if (!drag && Math.hypot(event.clientX - current.originX, event.clientY - current.originY) <= 5) return;
+    follow(current, event.clientX, event.clientY);
+    const over = squareAtPoint(event.clientX, event.clientY, current.bounds, flipped);
+    const piece = position[current.from];
+    if (piece && (!drag || drag.over !== over))
+      setDrag({ from: current.from, piece, touch: current.touch, over });
+  }
+
+  /** Рука отпустила фигуру: на клетку, а не вышло — плавно домой. */
+  function letGo(to: string | null) {
+    const current = hand.current;
+    hand.current = null;
+    setPressed(null);
+    setDrag(null);
+    if (!current || !drag) return;
+    release(current.from, current.point);
+    if (!to || !place(current.from, to)) giveBack(current.from, drag.piece, current.point);
   }
 
   function drop(event: PointerEvent<HTMLButtonElement>) {
-    const current = dragRef.current;
+    const current = hand.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    setDrag(null);
-    if (!current.moved) return;
+    if (!drag) {
+      letGo(null);
+      return;
+    }
     ignoreClick.current = true;
-    const bounds = board.current?.getBoundingClientRect();
-    const to = bounds && squareAtPoint(event.clientX, event.clientY, bounds, flipped);
-    if (to) place(current.from, to);
+    letGo(squareAtPoint(event.clientX, event.clientY, current.bounds, flipped));
     // The click following pointerup belongs to the drag, not a second selection.
     setTimeout(() => {
       ignoreClick.current = false;
@@ -286,6 +370,7 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
   }
 
   function playerBar(side: ChessColor) {
+    const lead = side === 'white' ? edge : -edge;
     const player = table[side];
     const label = t(($) => $.chess.sides[side]);
     const active = table.phase === 'playing' && table.turn === side;
@@ -301,7 +386,7 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
             </span>
           )}
           <div className="chess-player-detail">
-            <span>
+            <span className="chess-player-color" data-away={player?.away || undefined}>
               {label}
               {player?.away ? ` · ${t(($) => $.chess.away)}` : ''}
             </span>
@@ -313,10 +398,15 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
                 })}
               >
                 {captured[side].map((piece, index) => (
-                  <img key={index} src={pieceImage(piece)} alt="" />
+                  <Figurine
+                    key={index}
+                    piece={piece.toLowerCase() as ChessPieceKind}
+                    same={captured[side][index - 1] === piece}
+                  />
                 ))}
               </span>
             )}
+            {lead > 0 && <span className="chess-lead">+{lead}</span>}
           </div>
         </div>
         {!player && table.phase !== 'playing' ? (
@@ -404,7 +494,11 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
                   {squares.slice(row * 8, row * 8 + 8).map((square, column) => {
                     const piece = position[square];
                     const check =
-                      live && table.check && piece?.toLowerCase() === 'k' && pieceColor(piece) === table.turn;
+                      live &&
+                      !unconfirmed &&
+                      table.check &&
+                      piece?.toLowerCase() === 'k' &&
+                      pieceColor(piece) === table.turn;
                     return (
                       <button
                         type="button"
@@ -420,6 +514,7 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
                         data-target={targets.has(square) || undefined}
                         data-occupied={!!piece || undefined}
                         data-check={check || undefined}
+                        data-over={drag?.over === square || undefined}
                         aria-label={[
                           square,
                           piece ? pieceLabel(t, piece) : t(($) => $.chess.square.empty),
@@ -437,14 +532,8 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
                         onPointerDown={(event) => lift(square, event)}
                         onPointerMove={movePointer}
                         onPointerUp={drop}
-                        onPointerCancel={() => {
-                          dragRef.current = null;
-                          setDrag(null);
-                        }}
-                        onLostPointerCapture={() => {
-                          dragRef.current = null;
-                          setDrag(null);
-                        }}
+                        onPointerCancel={() => letGo(null)}
+                        onLostPointerCapture={() => hand.current && letGo(null)}
                         onKeyDown={(event) => {
                           const index = squares.indexOf(square);
                           const deltas: Record<string, number> = {
@@ -482,9 +571,9 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
                             src={pieceImage(piece)}
                             alt=""
                             draggable={false}
-                            data-hidden={
-                              movingTo.has(square) || (drag?.moved && drag.from === square) || undefined
-                            }
+                            data-hidden={movingTo.has(square) || undefined}
+                            data-lifted={drag?.from === square || undefined}
+                            data-returning={returning.has(square) || undefined}
                           />
                         )}
                         {column === 0 && (
@@ -502,34 +591,17 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
                   })}
                 </div>
               ))}
-              {motion.map((travel) => {
-                const from = squarePoint(travel.from, flipped);
-                const to = squarePoint(travel.to, flipped);
-                return (
-                  <div
-                    key={`${table.ply}-${travel.from}`}
-                    className="chess-moving-piece"
-                    aria-hidden="true"
-                    style={
-                      {
-                        left: `${to.x * 12.5}%`,
-                        top: `${to.y * 12.5}%`,
-                        '--from-x': `${(from.x - to.x) * 100}%`,
-                        '--from-y': `${(from.y - to.y) * 100}%`,
-                      } as CSSProperties
-                    }
-                  >
-                    <img
-                      src={pieceImage(travel.piece)}
-                      alt=""
-                      className={travel.promoted ? 'chess-promoting-pawn' : undefined}
-                    />
-                    {travel.promoted && (
-                      <img src={pieceImage(travel.promoted)} alt="" className="chess-promoted-piece" />
-                    )}
-                  </div>
-                );
-              })}
+              <ChessMotionLayer motion={motion} flipped={flipped} />
+              {drag && (
+                <div
+                  ref={carry}
+                  className="chess-drag-piece"
+                  data-touch={drag.touch || undefined}
+                  aria-hidden="true"
+                >
+                  <img src={pieceImage(drag.piece)} alt="" />
+                </div>
+              )}
             </div>
           </div>
           {playerBar(bottomColor)}
@@ -622,7 +694,9 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
                       })}
                       onClick={() => review(move.ply)}
                     >
-                      {move.san}
+                      {sanParts(move.san).map((part, index) =>
+                        part.piece ? <Figurine key={index} piece={part.piece} /> : part.text,
+                      )}
                     </button>
                   ) : (
                     <span key={parity} />
@@ -640,21 +714,24 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
               disabled={shownPly <= minimumPly}
               onClick={() => review(minimumPly)}
             >
-              <ChevronsLeft size={16} />
+              <ChevronsLeft size={20} />
             </IconButton>
             <IconButton
               label={t(($) => $.chess.notation.previous)}
               disabled={shownPly <= minimumPly}
               onClick={() => review(shownPly - 1)}
             >
-              <ChevronLeft size={16} />
+              <ChevronLeft size={20} />
             </IconButton>
             <IconButton
               label={t(($) => $.chess.notation.next)}
-              disabled={live || shownPly >= table.ply}
-              onClick={() => review(shownPly + 1)}
+              disabled={live}
+              onClick={() => review(shownPly + 1 >= table.ply ? null : shownPly + 1)}
             >
-              <ChevronRight size={16} />
+              <ChevronRight size={20} />
+            </IconButton>
+            <IconButton label={t(($) => $.chess.notation.end)} disabled={live} onClick={() => review(null)}>
+              <ChevronsRight size={20} />
             </IconButton>
             <button
               className="chess-return-live"
@@ -749,15 +826,6 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
           </details>
         </aside>
       </div>
-      {drag?.moved && (
-        <img
-          className="chess-drag-piece"
-          src={pieceImage(drag.piece)}
-          alt=""
-          aria-hidden="true"
-          style={{ left: drag.x, top: drag.y, width: drag.size, height: drag.size }}
-        />
-      )}
       <Modal
         open={!!promotion}
         onOpenChange={(open) => {
@@ -798,7 +866,7 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
             className="button secondary"
             disabled={pending}
             onClick={() => {
-              if (claimMove) void send('chess.move', claimMove);
+              if (claimMove) void commit(claimMove);
               setClaimMove(null);
             }}
           >
@@ -897,50 +965,14 @@ function ChessClock({
   );
 }
 
-/** Recovery establishes a new cursor. Only one fresh consecutive move may animate. */
-function useChessMotion(
-  meeting: Meeting,
-  table: ChessState,
-  reviewing: boolean,
-  flipped: boolean,
-): PieceTravel[] {
-  const connection = useStore(meeting.control.state);
-  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)');
-  const previous = useRef({
-    id: table.id,
-    ply: table.ply,
-    fen: table.fen,
-    moves: table.moves,
-    connection,
-    flipped,
-  });
-  const recovering = useRef(false);
-  const [motion, setMotion] = useState<PieceTravel[]>([]);
-  useLayoutEffect(() => {
-    const before = previous.current;
-    if (connection !== 'connected' || before.connection !== 'connected') recovering.current = true;
-    const baseline =
-      recovering.current || before.id !== table.id || before.flipped !== flipped || reduced || reviewing;
-    if (baseline) setMotion([]);
-    const last = table.moves.at(-1);
-    if (!baseline && table.ply === before.ply + 1 && last && meeting.serverNow() - last.at < 1800) {
-      setMotion(moveTravels(before.fen, table.fen, last.uci));
-    } else if (table.ply !== before.ply) setMotion([]);
-    if (connection === 'connected' && recovering.current && before.moves !== table.moves)
-      recovering.current = false;
-    previous.current = {
-      id: table.id,
-      ply: table.ply,
-      fen: table.fen,
-      moves: table.moves,
-      connection,
-      flipped,
-    };
-  }, [meeting, table.id, table.ply, table.fen, table.moves, connection, reduced, reviewing, flipped]);
-  useEffect(() => {
-    if (!motion.length) return;
-    const timer = setTimeout(() => setMotion([]), 280);
-    return () => clearTimeout(timer);
-  }, [motion]);
-  return motion;
+/** Силуэт фигуры цветом текста — в записи хода и среди взятых. Читалке его называет подпись вокруг. */
+function Figurine({ piece, same }: { piece: ChessPieceKind; same?: boolean }) {
+  return (
+    <span
+      className="chess-figurine"
+      aria-hidden="true"
+      data-same={same || undefined}
+      style={{ maskImage: `url("${pieceImage(piece.toUpperCase() as ChessPiece)}")` }}
+    />
+  );
 }

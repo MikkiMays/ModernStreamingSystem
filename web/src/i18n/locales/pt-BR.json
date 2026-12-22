@@ -836,6 +836,7 @@
       "start": "Posição inicial",
       "previous": "Lance anterior",
       "next": "Próximo lance",
+      "end": "Último lance",
       "liveButton": "Ao vivo"
     },
     "draw": {

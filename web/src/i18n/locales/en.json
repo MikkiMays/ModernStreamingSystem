@@ -835,6 +835,7 @@
       "start": "Starting position",
       "previous": "Previous move",
       "next": "Next move",
+      "end": "Latest move",
       "liveButton": "Live"
     },
     "draw": {

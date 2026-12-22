@@ -836,6 +836,7 @@
       "start": "Position initiale",
       "previous": "Coup précédent",
       "next": "Coup suivant",
+      "end": "Dernier coup",
       "liveButton": "En jeu"
     },
     "draw": {

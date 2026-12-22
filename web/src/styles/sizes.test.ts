@@ -212,12 +212,6 @@ const ALLOWED: { file: string; selector: string; rule: string; why: string }[] =
     rule: 'радиус',
     why: 'нарисованный значок угла экрана',
   },
-  {
-    file: 'chess.css',
-    selector: '[data-target][data-occupied]::after',
-    rule: 'толщина линии',
-    why: 'кольцо взятия на клетке доски',
-  },
   { file: 'durak.css', selector: '.durak-felt', rule: 'толщина линии', why: 'кромка сукна стола' },
   {
     file: 'durak.css',

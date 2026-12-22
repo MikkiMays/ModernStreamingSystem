@@ -4,8 +4,11 @@ import {
   capturedPieces,
   clockLabel,
   clockRemaining,
-  moveTravels,
+  materialEdge,
+  positionAfter,
+  positionChange,
   positionFromFen,
+  sanParts,
   squareAtPoint,
 } from './chess';
 
@@ -26,21 +29,69 @@ describe('chess presentation without a second rules engine', () => {
     expect(boardSquares(true)).toEqual(boardSquares(false).reverse());
   });
 
+  const change = (before: string, after: string) =>
+    positionChange(positionFromFen(`${before} w - - 0 1`), positionFromFen(`${after} w - - 0 1`));
+
   it('animates both pieces in either castling direction', () => {
-    expect(moveTravels('4k3/8/8/8/8/8/8/4K2R w K - 0 1', '4k3/8/8/8/8/8/8/5RK1 b - - 1 1', 'e1g1')).toEqual([
-      { from: 'e1', to: 'g1', piece: 'K', promoted: null },
-      { from: 'h1', to: 'f1', piece: 'R', promoted: null },
-    ]);
-    expect(moveTravels('r3k3/8/8/8/8/8/8/4K3 b q - 0 1', '2kr4/8/8/8/8/8/8/4K3 w - - 1 2', 'e8c8')).toEqual([
-      { from: 'e8', to: 'c8', piece: 'k', promoted: null },
-      { from: 'a8', to: 'd8', piece: 'r', promoted: null },
-    ]);
+    expect(change('4k3/8/8/8/8/8/8/4K2R', '4k3/8/8/8/8/8/8/5RK1').travels).toEqual(
+      expect.arrayContaining([
+        { from: 'e1', to: 'g1', piece: 'K', promoted: null },
+        { from: 'h1', to: 'f1', piece: 'R', promoted: null },
+      ]),
+    );
+    expect(change('r3k3/8/8/8/8/8/8/4K3', '2kr4/8/8/8/8/8/8/4K3').travels).toHaveLength(2);
   });
 
   it('keeps a pawn in motion until its chosen underpromotion arrives', () => {
-    expect(moveTravels('4k3/P7/8/8/8/8/8/4K3 w - - 0 1', 'N3k3/8/8/8/8/8/8/4K3 b - - 0 1', 'a7a8n')).toEqual([
-      { from: 'a7', to: 'a8', piece: 'P', promoted: 'N' },
+    expect(change('4k3/P7/8/8/8/8/8/4K3', 'N3k3/8/8/8/8/8/8/4K3')).toEqual({
+      travels: [{ from: 'a7', to: 'a8', piece: 'P', promoted: 'N' }],
+      gone: [],
+      back: [],
+    });
+    // Пешку уже донесли до края и выбирают фигуру: подмена на месте.
+    expect(change('P3k3/8/8/8/8/8/8/4K3', 'Q3k3/8/8/8/8/8/8/4K3').travels).toEqual([
+      { from: 'a8', to: 'a8', piece: 'P', promoted: 'Q' },
     ]);
+  });
+
+  it('separates the captured piece from the one that took it, forwards and backwards', () => {
+    const before = '4k3/8/8/3p4/4P3/8/8/4K3';
+    const after = '4k3/8/8/3P4/8/8/8/4K3';
+    expect(change(before, after)).toEqual({
+      travels: [{ from: 'e4', to: 'd5', piece: 'P', promoted: null }],
+      gone: [{ square: 'd5', piece: 'p' }],
+      back: [],
+    });
+    expect(change(after, before).back).toEqual([{ square: 'd5', piece: 'p' }]);
+    // На проходе снимается не та клетка, куда пришли.
+    expect(change('4k3/8/8/3pP3/8/8/8/4K3', '4k3/8/3P4/8/8/8/8/4K3').gone).toEqual([
+      { square: 'd5', piece: 'p' },
+    ]);
+  });
+
+  it('moves the nearest twin when several pieces look the same', () => {
+    expect(change('4k3/8/8/8/8/8/8/1N2K1N1', '4k3/8/8/8/8/5N2/8/1N2K3').travels).toEqual([
+      { from: 'g1', to: 'f3', piece: 'N', promoted: null },
+    ]);
+  });
+
+  it('draws the own move at once exactly as the server will', () => {
+    const after = (fen: string, uci: string) => positionAfter(positionFromFen(`${fen} w - - 0 1`), uci);
+    expect(after('4k3/8/8/8/8/8/8/4K2R', 'e1g1')).toEqual(positionFromFen('4k3/8/8/8/8/8/8/5RK1 b - - 0 1'));
+    expect(after('4k3/8/8/3pP3/8/8/8/4K3', 'e5d6')).toEqual(
+      positionFromFen('4k3/8/3P4/8/8/8/8/4K3 b - - 0 1'),
+    );
+    expect(after('4k3/P7/8/8/8/8/8/4K3', 'a7a8n')).toEqual(positionFromFen('N3k3/8/8/8/8/8/8/4K3 b - - 0 1'));
+  });
+
+  it('counts the material edge and splits the notation into figurines', () => {
+    expect(materialEdge(positionFromFen('4k3/8/8/3p4/8/8/8/Q3K3 w - - 0 1'))).toBe(8);
+    expect(sanParts('Nxd6+')).toEqual([
+      { text: 'N', piece: 'n' },
+      { text: 'xd6+', piece: null },
+    ]);
+    expect(sanParts('e8=Q#').map((part) => part.piece)).toEqual([null, 'q', null]);
+    expect(sanParts('O-O')).toEqual([{ text: 'O-O', piece: null }]);
   });
 
   it('shows actual captures including en passant and a promoted queen', () => {

@@ -835,6 +835,7 @@
       "start": "Ausgangsstellung",
       "previous": "Vorheriger Zug",
       "next": "Nächster Zug",
+      "end": "Letzter Zug",
       "liveButton": "Live"
     },
     "draw": {

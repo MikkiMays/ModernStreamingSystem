@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { ChessTable, GameVisualEvent, GarticTable } from '../api/types';
 import type { Meeting } from '../core/meeting';
 import type { GameKind } from '../core/preferences';
@@ -69,7 +69,13 @@ export function useResultSound(
 }
 
 /** Шахматы: ход, взятие, шах и мат — по последней записи партии; конец партии — колокольчик. */
-export function useChessSounds(meeting: Meeting, table: ChessTable, myTurn: boolean) {
+export function useChessSounds(
+  meeting: Meeting,
+  table: ChessTable,
+  myTurn: boolean,
+  /** Когда едущая фигура ляжет (`useChessMotion`): удар звучит в этот миг, а не в начале пути. */
+  landsAt?: RefObject<number>,
+) {
   const previous = useRef<ChessTable | null>(null);
   const connection = useStore(meeting.control.state);
   useEffect(() => {
@@ -77,8 +83,11 @@ export function useChessSounds(meeting: Meeting, table: ChessTable, myTurn: bool
     previous.current = table;
     if (connection !== 'connected' || !prior) return;
     const cue = chessCue(prior, table);
-    if (cue) playGameSound('chess', cue);
-  }, [table, connection]);
+    if (cue) {
+      const wait = (landsAt?.current ?? 0) - performance.now();
+      playGameSound('chess', cue, Math.min(400, Math.max(0, wait)));
+    }
+  }, [table, connection, landsAt]);
   useTurnTicks(meeting, 'chess', table.phase === 'playing' ? table.deadline : 0, myTurn);
 }
 
