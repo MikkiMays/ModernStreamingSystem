@@ -12,20 +12,22 @@ import {
   tickSecond,
   type GameSound,
 } from '../core/game-sounds';
-import { useStore } from './primitives';
+import { useMediaQuery, useStore } from './primitives';
 
 const EMPTY: GameVisualEvent[] = [];
 
 /** Карты и фишки звучат от тех же событий снимка, от которых летят (`CardMotion`, `DurakMotion`). */
 export function useCardSounds(meeting: Meeting, game: 'poker' | 'durak', events: GameVisualEvent[] = EMPTY) {
   const connection = useStore(meeting.control.state);
+  const still = useMediaQuery('(prefers-reduced-motion: reduce)');
   const cursor = useRef<EventCursor | null>(null);
   cursor.current ??= new EventCursor();
   useEffect(() => preloadGameSounds(game), [game]);
   useEffect(() => {
-    const fresh = cursor.current!.take(events, connection === 'connected', meeting.serverNow());
-    for (const cue of cardCues(game, fresh)) playGameSound(game, cue.sound, cue.delay);
-  }, [events, connection, meeting, game]);
+    const now = meeting.serverNow();
+    const fresh = cursor.current!.take(events, connection === 'connected', now);
+    for (const cue of cardCues(game, fresh, now, still)) playGameSound(game, cue.sound, cue.delay);
+  }, [events, connection, meeting, game, still]);
 }
 
 /**

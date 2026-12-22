@@ -1,5 +1,6 @@
 import type { ChessTable, GameVisualEvent, GarticTable } from '../api/types';
 import { readPreferences, type GameKind } from './preferences';
+import { cardFlights, flies } from './deal-schedule';
 import { ensureNotificationAudio, notificationAudio, soundVolume } from './sounds';
 
 /**
@@ -15,7 +16,6 @@ import { ensureNotificationAudio, notificationAudio, soundVolume } from './sound
  * вместо неё звучит синтез того же характера: игра без звука хуже, чем со звуком попроще.
  */
 export type GameSound =
-  | 'shuffle'
   | 'deal'
   | 'place'
   | 'slide'
@@ -42,7 +42,6 @@ export interface Cue {
 
 /** Записи по звукам; из нескольких берётся следующая по кругу, чтобы повтор не резал слух. */
 const SAMPLES: Partial<Record<GameSound, string[]>> = {
-  shuffle: ['card-shuffle'],
   deal: ['card-slide-1', 'card-slide-2'],
   slide: ['card-slide-2', 'card-slide-1'],
   place: ['card-place-1', 'card-place-2'],
@@ -53,10 +52,20 @@ const SAMPLES: Partial<Record<GameSound, string[]>> = {
   collect: ['chips-handle-1'],
 };
 
-/** Шаг раздачи — тот же, что у полёта карт (`core/durak.ts` `DEAL_STEP_MS`). */
-const DEAL_STEP = 70;
-/** Сколько карт раздачи звучит отдельно: дальше это уже шум, а не раздача. */
-const DEAL_VOICES = 6;
+/**
+ * Щелчок внутри записи, секунды. У Kenney удар стоит не в начале: до него 58–190 мс тишины, после — полсекунды
+ * хвоста. Целиком запись звучала бы позже своей карты и тянулась бы после последней, поэтому играется только удар.
+ */
+export const CLIPS: Record<string, { from: number; length: number }> = {
+  'card-slide-1': { from: 0.148, length: 0.055 },
+  'card-slide-2': { from: 0.058, length: 0.055 },
+  'card-place-1': { from: 0.15, length: 0.06 },
+  'card-place-2': { from: 0.188, length: 0.05 },
+};
+/** Брошенная карта дурака летит 280–360 мс (`useDurakMotion`): шлепок — когда она легла. */
+const THROW_LANDS = 280;
+/** Карта, что легла раньше этого, уже не звучит: догонять раздачу очередью щелчков незачем. */
+const MISSED_MS = 60;
 /** Событие старше этого — уже прошлое: так же отсекает его и `CardMotion`. */
 export const RECENT_MS = 2200;
 
@@ -65,24 +74,28 @@ export const RECENT_MS = 2200;
  *
  * Одно и то же событие у двух игр значит разное: `discard` у дурака — бой ушёл в отбой («бито»), у
  * покера — сброшенная рука; `draw` у дурака — добор из колоды, у покера — карта на борт.
+ *
+ * Раздача и добор — ровно один щелчок на карту, в миг её приземления: расписание общее с полётом
+ * (`deal-schedule.ts`). Карты не летят (`still`, «меньше движения») — они появились разом, и щелчок один.
  */
-export function cardCues(game: 'poker' | 'durak', events: readonly GameVisualEvent[]): Cue[] {
+export function cardCues(
+  game: 'poker' | 'durak',
+  events: readonly GameVisualEvent[],
+  now: number,
+  still = false,
+): Cue[] {
   const cues: Cue[] = [];
-  const deals = events.filter((event) => event.type === 'deal');
-  if (deals.length) {
-    cues.push({ sound: 'shuffle', delay: 0 });
-    deals
-      .slice(0, DEAL_VOICES)
-      .forEach((_, index) => cues.push({ sound: 'deal', delay: 180 + index * DEAL_STEP }));
+  for (const { event, land } of cardFlights(
+    events.filter((event) => flies(game, event)),
+    now,
+  )) {
+    if (event.type !== 'deal' && event.type !== 'draw') continue;
+    if (still ? cues.length > 0 : land < -MISSED_MS) continue;
+    const sound = game === 'poker' && event.type === 'draw' ? 'place' : 'deal';
+    cues.push({ sound, delay: still ? 0 : Math.max(0, land) });
   }
-  let draws = 0;
   for (const event of events) {
-    if (event.type === 'deal') continue;
-    if (event.type === 'draw') {
-      if (game === 'poker') cues.push({ sound: 'place', delay: draws++ * 120 });
-      else if (draws < 3) cues.push({ sound: 'deal', delay: draws++ * DEAL_STEP });
-      continue;
-    }
+    if (event.type === 'deal' || event.type === 'draw') continue;
     const sound: GameSound | null =
       event.type === 'play'
         ? 'place'
@@ -98,7 +111,8 @@ export function cardCues(game: 'poker' | 'durak', events: readonly GameVisualEve
     // Закрытый бой дурака лежит на столе ещё мгновение и только потом уезжает (`durak-sweep`):
     // шорох звучит, когда карты двинулись, а не когда бой закрылся.
     const late = game === 'durak' && (sound === 'sweep' || sound === 'discard');
-    if (sound) cues.push({ sound, delay: late ? SWEEP_DELAY : 0 });
+    const thrown = !still && (event.type === 'play' || event.type === 'transfer');
+    if (sound) cues.push({ sound, delay: late ? SWEEP_DELAY : thrown ? THROW_LANDS : 0 });
   }
   return cues;
 }
@@ -194,8 +208,8 @@ export function preloadGameSounds(game: GameKind) {
   if (!context) return;
   const wanted =
     game === 'poker'
-      ? ['shuffle', 'deal', 'place', 'slide', 'chip', 'chips', 'collect']
-      : ['shuffle', 'deal', 'place', 'slide', 'sweep', 'discard'];
+      ? ['deal', 'place', 'slide', 'chip', 'chips', 'collect']
+      : ['deal', 'place', 'slide', 'sweep', 'discard'];
   for (const sound of wanted)
     for (const name of SAMPLES[sound as GameSound] ?? []) void sample(context, name);
 }
@@ -228,9 +242,16 @@ export function playGameSound(game: GameKind, sound: GameSound, delay = 0) {
     const source = context.createBufferSource();
     const gain = context.createGain();
     source.buffer = buffer;
-    gain.gain.value = 0.55 * volume;
+    const level = 0.55 * volume;
+    const clip = CLIPS[name];
+    gain.gain.setValueAtTime(level, at);
     source.connect(gain).connect(context.destination);
-    source.start(at);
+    if (clip) {
+      // Обрыв записи посреди хвоста сам щёлкнул бы: последние 15 мс — вниз до тишины.
+      gain.gain.setValueAtTime(level, at + clip.length - 0.015);
+      gain.gain.linearRampToValueAtTime(0, at + clip.length);
+      source.start(at, clip.from, clip.length);
+    } else source.start(at);
     source.onended = () => {
       source.disconnect();
       gain.disconnect();
@@ -287,11 +308,6 @@ const TONES: Record<GameSound, Tone[]> = {
     tone(440, 0.28, 0.34, 0.05, 'triangle'),
   ],
   // Замены записей, если OGG не декодируется: короткие глухие удары.
-  shuffle: [
-    tone(220, 0, 0.05, 0.05, 'triangle', 120),
-    tone(200, 0.06, 0.05, 0.05, 'triangle', 110),
-    tone(240, 0.12, 0.05, 0.05, 'triangle', 120),
-  ],
   deal: [tone(260, 0, 0.04, 0.06, 'triangle', 130)],
   slide: [tone(240, 0, 0.08, 0.05, 'triangle', 100)],
   place: [tone(200, 0, 0.05, 0.08, 'triangle', 90)],

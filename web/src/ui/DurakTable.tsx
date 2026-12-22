@@ -31,6 +31,7 @@ import {
 import type { Meeting } from '../core/meeting';
 import type { DurakSeat, DurakTable as Table } from '../api/types';
 import type { MediaTile } from '../media/session';
+import { seatLandings } from '../core/deal-schedule';
 import { occupiedSeatLayout } from '../core/game-layout';
 import { useFullscreen } from '../core/fullscreen';
 import { signal } from '../core/sounds';
@@ -158,8 +159,12 @@ export default function DurakTable({ meeting, table: served }: { meeting: Meetin
     me && table.result ? (me.fool ? 'lose' : me.place > 0 ? 'win' : null) : null,
   );
   const transfer = useTransferCue(meeting, table, spots);
-  // Веер своей руки после раздачи: карты встают по одной с тем же шагом, с каким летят рубашки.
+  // Веер своей руки после раздачи: карта встаёт на место, когда её рубашка долетела (`deal-schedule.ts`).
   const dealtAgo = useMemo(() => Math.max(0, meeting.serverNow() - table.dealtAt), [meeting, table.dealtAt]);
+  const landings = useMemo(
+    () => seatLandings(dealing, mySeat, table.dealtAt),
+    [dealing, mySeat, table.dealtAt],
+  );
   const fanning = useRecent(meeting, table.dealtAt, DEAL_MS + 700) && table.phase === 'bout';
   const bout = useRef<HTMLDivElement>(null);
   const sweep = useSweep(meeting, table, scene, bout);
@@ -708,7 +713,14 @@ export default function DurakTable({ meeting, table: served }: { meeting: Meetin
                     aria-label={faceOf(t, card).label}
                     aria-pressed={picked === card}
                     aria-describedby={picked === card ? 'durak-selection-instruction' : undefined}
-                    style={{ '--angle': `${angle}deg`, '--lift': raise, '--i': index } as CSSProperties}
+                    style={
+                      {
+                        '--angle': `${angle}deg`,
+                        '--lift': raise,
+                        '--i': index,
+                        '--land': `${landings[index] ?? 0}ms`,
+                      } as CSSProperties
+                    }
                   >
                     <Card card={card} />
                   </button>
