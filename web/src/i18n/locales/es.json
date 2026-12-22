@@ -3500,6 +3500,12 @@
         "people_other": "{{count}} personas en la reunión",
         "more": "{{count}} más"
       },
+      "idle": {
+        "title": "Ahora está tranquilo",
+        "body": "No hay nadie en reunión. Entra primero y los demás se sumarán.",
+        "bodyNone": "No hay nadie en reunión.",
+        "enter": "Unirse primero"
+      },
       "places": {
         "title": "Mis chats",
         "noMeeting": "Todavía no hay reunión",
@@ -3523,8 +3529,8 @@
         }
       },
       "shop": {
-        "title": "Tienda",
-        "body": "Abrirá pronto."
+        "title": "La tienda abre pronto",
+        "body": "Todavía estamos llenando los estantes."
       },
       "profile": {
         "name": {
@@ -3539,6 +3545,11 @@
         "invisible": {
           "label": "Invisible",
           "hint": "Tus amigos y los miembros de tus chats no ven aquí en qué reunión estás. Dentro de la reunión sí se te ve."
+        },
+        "look": {
+          "label": "Apariencia",
+          "cord": "Cord",
+          "telegram": "Como en Telegram"
         },
         "avatar": {
           "change": "Cambiar foto",

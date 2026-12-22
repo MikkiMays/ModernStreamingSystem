@@ -11,7 +11,7 @@ import { Friends } from './Friends';
 import { Home } from './Home';
 import { Profile } from './Profile';
 import { Shop } from './Shop';
-import { TabBar, type HubTab } from './TabBar';
+import { TabBar, TABS, type HubTab } from './TabBar';
 import { useHub } from './useHub';
 
 /** Права, о которых Telegram спросит при добавлении бота: закреплять кнопку входа, заводить темы, видеть участников. */
@@ -23,7 +23,8 @@ export const startGroup = (username: string) =>
 /**
  * Хаб Mini App (шаг 5): Cord, открытый из лички бота, отвечает на вопрос «где сейчас мои люди и куда зайти». Каркас —
  * колонка под плавающими кнопками Telegram, знак Cord в их ряду (только в полном экране) и плавающая панель вкладок
- * над жестовой полосой (`hub.css`). Вкладки — в состоянии хаба, первая — «Главная»; смена вкладки — щелчок выбора.
+ * над жестовой полосой (`hub.css`). Вкладки — в состоянии хаба, первая — «Главная»; смена вкладки — щелчок выбора, и
+ * новая вкладка въезжает со стороны, в которую ушли по панели (`data-from`, `motion.css`).
  *
  * Первый ответ хаба идёт под той же загрузкой, что открытие Mini App (статичная `tg.html`, потом сцена загрузки), и
  * снимается, когда он пришёл (`BootGate`). Отказ самого хаба — первый запрос или конец сессии — уходит в `onFailed`:
@@ -53,6 +54,8 @@ export function Hub({
 }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<HubTab>('home');
+  // С какой стороны въезжает вкладка; до первого выбора — `undefined`: хаб открывается одним движением снизу.
+  const [from, setFrom] = useState<'left' | 'right'>();
   const hub = useHub(api, onFailed);
   // Служба кэширует каталог минуту — и здесь он свежий минуту; отказ — без кнопки, без повторов.
   const catalog = useQuery({
@@ -68,6 +71,7 @@ export function Hub({
   const choose = (next: HubTab) => {
     if (next === tab) return;
     shell.haptic('select');
+    setFrom(TABS.indexOf(next) > TABS.indexOf(tab) ? 'right' : 'left');
     setTab(next);
     // Вкладки делят прокрутку страницы: новая открывается с начала, а не там, где кончилась прежняя.
     (document.scrollingElement ?? document.documentElement).scrollTop = 0;
@@ -84,7 +88,7 @@ export function Hub({
           <CordMark size={24} />
         </span>
         <main className="tg-hub__page">
-          <div key={tab} className="tg-hub__view">
+          <div key={tab} className="tg-hub__view" data-from={from}>
             {tab === 'home' && (
               <Home
                 hub={hub}

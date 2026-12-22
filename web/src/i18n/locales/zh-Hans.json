@@ -3426,6 +3426,12 @@
         "people_other": "会议中有 {{count}} 人",
         "more": "还有 {{count}} 人"
       },
+      "idle": {
+        "title": "现在很安静",
+        "body": "没有人在会议中。先加入，其他人会跟上。",
+        "bodyNone": "没有人在会议中。",
+        "enter": "第一个加入"
+      },
       "places": {
         "title": "我的群聊",
         "noMeeting": "还没有会议",
@@ -3449,8 +3455,8 @@
         }
       },
       "shop": {
-        "title": "商店",
-        "body": "即将开放。"
+        "title": "商店即将开放",
+        "body": "我们还在摆货架。"
       },
       "profile": {
         "name": {
@@ -3465,6 +3471,11 @@
         "invisible": {
           "label": "隐身",
           "hint": "好友和你群聊中的成员在这里看不到你在哪个会议中。在会议里，大家仍能看到你。"
+        },
+        "look": {
+          "label": "外观",
+          "cord": "Cord",
+          "telegram": "与 Telegram 一致"
         },
         "avatar": {
           "change": "更换照片",

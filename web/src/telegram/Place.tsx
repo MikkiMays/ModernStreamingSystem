@@ -91,16 +91,27 @@ export function PlaceSign({
 /**
  * Место беседы на экранах двери, как его рисует сам Telegram: знак места ({@link PlaceSign}, 64) и имя. У темы — её
  * имя и беседа под ним, а эмодзи темы — значком на «4 часа» кружка; так человек сразу видит, о какой беседе или теме
- * экран (одна дверь — одно место). `named={false}` — имя места уже в заголовке экрана: дважды подряд его не пишем,
+ * экран (одна дверь — одно место). На экранах с маскотом тот же знак двери стоит значком на углу окошка — ростом 48
+ * (`telegram.css`), имя и беседа — под окошком (`sign={false}`). `named={false}` — имя места уже в заголовке экрана: дважды подряд его не пишем,
  * остаётся кружок и беседа темы. Тема без известного имени в заголовке названа «этой темой» — беседа под кружком
- * говорит, чья она.
+ * говорит, чья она. `sign={false}` — знак места уже стоит значком на углу окошка с маскотом (`Screen`, `badge`):
+ * остаются имя и беседа, а когда сказать нечего — ничего.
  */
-export function PlaceMark({ place, named = true }: { place: TelegramPlace; named?: boolean }) {
+export function PlaceMark({
+  place,
+  named = true,
+  sign = true,
+}: {
+  place: TelegramPlace;
+  named?: boolean;
+  sign?: boolean;
+}) {
   const name = place.topicName ?? place.chatTitle;
   const chat = place.topicName || (place.topic && !named) ? place.chatTitle : null;
+  if (!sign && !named && !chat) return null;
   return (
     <div className="tg-place">
-      <PlaceSign place={place} size={64} />
+      {sign && <PlaceSign place={place} size={64} />}
       {named && <span className="tg-place__name">{name}</span>}
       {chat && <span className="tg-place__chat">{chat}</span>}
     </div>
@@ -149,7 +160,9 @@ export function CreateMeeting({
   };
   return (
     <Screen
-      mark={<PlaceMark place={place} named={false} />}
+      art="present"
+      badge={<PlaceSign place={place} size={64} />}
+      mark={<PlaceMark place={place} named={false} sign={false} />}
       title={createTitle(t, place)}
       body={
         place.topicName || place.topic
@@ -198,7 +211,9 @@ export function NoMeeting({
   const { t } = useTranslation();
   return (
     <Screen
-      mark={<PlaceMark place={place} />}
+      art="ready"
+      badge={<PlaceSign place={place} size={64} />}
+      mark={<PlaceMark place={place} sign={false} />}
       title={t(($) => $.telegram.empty.title)}
       body={t(($) => $.telegram.empty.body)}
     >
@@ -220,7 +235,8 @@ export function OpenFromChat({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   return (
     <Screen
-      mark={
+      art="point"
+      badge={
         <ScreenIcon>
           <MessagesSquare size={24} />
         </ScreenIcon>

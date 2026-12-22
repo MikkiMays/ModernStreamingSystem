@@ -59,10 +59,10 @@ export function contrast(a: string, b: string): number {
 }
 
 /** Текст Cord по умолчанию в каждой схеме (`--text`): с ним сверяются поверхности без своего текста. */
-const CORD_TEXT = { light: '#1b1f27', dark: '#eef0f4' } as const;
+export const CORD_TEXT = { light: '#1b1f27', dark: '#eef0f4' } as const;
 /** Второй план Cord (`--muted`) и его поверхности (`--surface-1`, `--surface-2`) в каждой схеме — `styles/tokens.css`. */
 const CORD_MUTED = { light: '#5f6878', dark: '#939daf' } as const;
-const CORD_SURFACE = { light: '#ffffff', dark: '#1a1f28' } as const;
+export const CORD_SURFACE = { light: '#ffffff', dark: '#1a1f28' } as const;
 const CORD_SURFACE_2 = { light: '#eef0f5', dark: '#222834' } as const;
 /**
  * Поверхность отличима от фона: группа строк хаба и панель вкладок — цветом, без рамки. 1,05:1 — самое тихое из тем
@@ -172,6 +172,22 @@ export const THEME_VARS = [
   '--on-accent',
   '--danger',
   '--line',
+  // Только у фирменного облика (`look.ts`): тема Telegram их не ставит, а при смене облика они снимаются так же.
+  '--surface-3',
+  '--text-secondary',
+  '--text-disabled',
+  '--line-strong',
+  '--accent-hover',
+  '--accent-soft',
+  '--warning',
+  '--poster-from',
+  '--poster-mid',
+  '--poster-to',
+  '--poster-ink',
+  '--poster-muted',
+  '--poster-button',
+  '--poster-button-ink',
+  '--poster-live',
 ] as const;
 
 /**

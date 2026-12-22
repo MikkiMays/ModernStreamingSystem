@@ -3500,6 +3500,12 @@
         "people_other": "{{count}} personnes dans la réunion",
         "more": "{{count}} de plus"
       },
+      "idle": {
+        "title": "C’est calme pour l’instant",
+        "body": "Personne n’est en réunion. Rejoignez en premier, les autres suivront.",
+        "bodyNone": "Personne n’est en réunion.",
+        "enter": "Rejoindre en premier"
+      },
       "places": {
         "title": "Mes discussions",
         "noMeeting": "Pas encore de réunion",
@@ -3523,8 +3529,8 @@
         }
       },
       "shop": {
-        "title": "Boutique",
-        "body": "Bientôt disponible."
+        "title": "La boutique ouvre bientôt",
+        "body": "Nous garnissons encore les rayons."
       },
       "profile": {
         "name": {
@@ -3539,6 +3545,11 @@
         "invisible": {
           "label": "Invisible",
           "hint": "Vos amis et les membres de vos discussions ne voient pas ici dans quelle réunion vous êtes. Dans la réunion elle-même, vous êtes visible."
+        },
+        "look": {
+          "label": "Apparence",
+          "cord": "Cord",
+          "telegram": "Comme dans Telegram"
         },
         "avatar": {
           "change": "Changer de photo",

@@ -1,7 +1,7 @@
-import { Suspense, useId, useRef, useState, type CSSProperties } from 'react';
+import { Suspense, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, CircleUser, Copy, ImageUp, Pencil, RotateCcw, Undo2 } from 'lucide-react';
+import { Check, ChevronRight, Copy, ImageUp, Pencil, RotateCcw, Undo2 } from 'lucide-react';
 import { avatarTone, hubAvatarLimits, openPicture, usePicture } from '../../core/avatar';
 import { failureMessage, failureText, FriendlyError } from '../../core/failure';
 import { AvatarCropper } from '../../ui/AvatarCropper';
@@ -19,6 +19,8 @@ import {
 import { lazyPart } from '../../ui/lazy-part';
 import { Avatar } from '../../ui/primitives';
 import type { TelegramApi, TelegramMe } from '../api';
+import { MascotWindow } from '../art/Mascot';
+import { LOOKS, type Look } from '../look';
 import type { TelegramShell } from '../sdk';
 // Лицо — класс общих частей (`ui/people/people.css`), размер 96 — `hub.css`.
 import '../../ui/people/people.css';
@@ -40,6 +42,8 @@ const ReportForm = lazyPart(() =>
  * нему поддержка найдёт человека, у которого нет почты.
  *
  * «Невидимка» переключается сразу, не дожидаясь службы; отказ возвращает переключатель и говорит почему под строкой.
+ * «Оформление» — облик Mini App: фирменный «Cord» или «Как в Telegram» (`look.ts`); выбор применяется сразу и помнится
+ * на устройстве и в облаке Telegram (`shell.setLook`).
  * «Удалить мои данные» — только через диалог, где сказано, что сотрётся; удалось — `onErased` (экран итога Mini
  * App), нет — диалог открыт и под кнопками причина.
  */
@@ -77,9 +81,7 @@ export function Profile({
     );
   return (
     <div className="tg-hub__empty">
-      <span className="tg-hub__empty-icon" aria-hidden="true">
-        <CircleUser size={24} />
-      </span>
+      <MascotWindow pose="sad" />
       <p role="alert">{failureMessage(error, 'telegram')}</p>
       <Button
         className="tg-hub__empty-action"
@@ -110,6 +112,13 @@ function ProfileView({
   const keep = (answer: TelegramMe) => client.setQueryData(ME_KEY, answer);
   const copyLabel = useId();
   const numberId = useId();
+  const lookLabel = useId();
+  const look = useSyncExternalStore(shell.onLook, shell.look);
+  const chooseLook = (next: Look) => {
+    if (next === look) return;
+    shell.haptic('select');
+    shell.setLook(next);
+  };
 
   // Фото. Пока служба принимает выбранный кадр, в шапке уже он: человек видит, что выбрал, а не прежнее фото.
   const file = useRef<HTMLInputElement>(null);
@@ -166,6 +175,7 @@ function ProfileView({
       });
   };
   const toggle = (next: boolean) => {
+    shell.haptic('select');
     const mine = ++asked.current;
     latest.current = next;
     setWanted(next);
@@ -334,6 +344,37 @@ function ProfileView({
           )}
         </li>
       </ul>
+
+      {/* Облик: два образца — каждый нарисован своими цветами (`--look-*`, `look.ts`), выбранный отмечен. */}
+      <div className="tg-hub__group tg-look" role="group" aria-labelledby={lookLabel}>
+        <span id={lookLabel} className="tg-profile__label">
+          {t(($) => $.telegram.hub.profile.look.label)}
+        </span>
+        <div className="tg-look__options">
+          {LOOKS.map((id) => (
+            <button
+              key={id}
+              type="button"
+              className="tg-look__option"
+              data-sample={id}
+              aria-pressed={look === id}
+              onClick={() => chooseLook(id)}
+            >
+              <span className="tg-look__sample" aria-hidden="true">
+                <span className="tg-look__sheet">
+                  <i />
+                  <i />
+                </span>
+                <span className="tg-look__line" />
+              </span>
+              <span className="tg-look__name">
+                {look === id && <Check size={16} aria-hidden="true" />}
+                {t(($) => $.telegram.hub.profile.look[id])}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
 
       <ul className="tg-hub__group">
         <li>

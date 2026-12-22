@@ -66,12 +66,20 @@
 // `passes/enter`) и ядро — подменой. Проверка утечки — по каждому запросу страницы (`page.on('request')`, и
 // навигации, и сокеты): ни пропуска, ни ключа гостя в адресе (фрагмент браузер не отправляет — он не в счёт). Все они
 // входят в `step4b`.
-import { mkdirSync, writeFileSync } from 'node:fs';
+// Волна оформления (22.12.2026): два облика Mini App. Пятый аргумент — облик кадров: `cord` (фирменный, он же по
+// умолчанию — без аргумента устройство ничего не помнит) или `telegram` («Как в Telegram»); выбор кладётся в
+// `localStorage` до загрузки страницы, как его помнит устройство. Новые сцены хаба: «Сейчас тихо» (`hub-home-idle`:
+// беседы есть, никто не сидит), смена вкладки и нажатие на видео (`hub-motion`: рядом с кадром — `.webm`, движение
+// смотрится покадрово), выбор облика в «Профиле» (`hub-profile-look`: нажат «Как в Telegram»). Четвёртым аргументом
+// `look` — все сцены, которых коснулся облик (хаб, место, отказы, «вне Telegram»).
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
 const base = process.argv[2] ?? 'http://127.0.0.1:4317';
 const out = process.argv[3] ?? '../backlog/screens/telegram/after';
 const only = process.argv[4]?.split(',').filter(Boolean) ?? null;
+/** Облик, который «помнит устройство»; нет — первый запуск (облик по умолчанию). */
+const look = process.argv[5] ?? null;
 mkdirSync(out, { recursive: true });
 
 const NIGHT = {
@@ -569,6 +577,37 @@ const SCENES = {
     },
   }),
   'hub-home-empty': hubScene(null, emptyHub),
+  // Самые длинные подписи плаката: немецкий «тихо» и французское «Добавить Cord в беседу» (кнопка шире колонки).
+  'hub-home-idle-de': hubScene(null, { ...hubAnswer, live: [] }, { language: 'de' }),
+  'hub-home-empty-fr': hubScene(null, emptyHub, { language: 'fr' }),
+  // Беседы есть, никто не сидит: плакат «Сейчас тихо» и «Зайти первым» в последнюю беседу со встречей.
+  'hub-home-idle': hubScene(null, { ...hubAnswer, live: [] }),
+  // Бесед со встречей нет вовсе: «Сейчас тихо» без места — «Добавить Cord в беседу».
+  'hub-home-idle-none': hubScene(
+    null,
+    { ...hubAnswer, live: [], places: hubPlaces.map((place) => ({ ...place, meeting: false })) },
+    { widths: [390] },
+  ),
+  // Движение на видео: вкладки туда и обратно, нажатие «Войти» (удержание) — `tg-hub-motion-*.webm`.
+  'hub-motion': hubScene(null, hubAnswer, {
+    widths: [390],
+    film: true,
+    me: () => ({ json: me() }),
+    act: async (page) => {
+      await page.waitForTimeout(700);
+      for (const tab of ['Друзья', 'Магазин', 'Профиль', 'Главная']) {
+        await page.locator('.tg-tabbar').getByRole('button', { name: tab }).click();
+        await page.waitForTimeout(900);
+      }
+      const enter = await page.getByRole('button', { name: 'Войти' }).boundingBox();
+      await page.mouse.move(enter.x + enter.width / 2, enter.y + enter.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(250);
+      await page.mouse.move(4, 4);
+      await page.mouse.up();
+      await page.waitForTimeout(900);
+    },
+  }),
   // Дневная тема iOS: секции белые, как фон, — группы и панель на вторичном фоне Telegram.
   'hub-home-ios': hubScene(null, hubAnswer, { widths: [390], themes: { day: IOS_DAY } }),
   'hub-friends': hubScene('Друзья'),
@@ -590,6 +629,22 @@ const SCENES = {
     },
   }),
   'hub-profile-none': hubScene('Профиль', hubAnswer, { me: () => ({ json: me({ avatar: null }) }) }),
+  // «Оформление»: нажат другой облик — страница перекрашена сразу, выбор — в `localStorage` и в облаке Telegram.
+  'hub-profile-look': hubScene('Профиль', hubAnswer, {
+    widths: [390],
+    me: () => ({ json: me() }),
+    act: async (page) => {
+      await openTab(page, 'Профиль');
+      const other = (await page.evaluate(() => document.documentElement.dataset.look)) === 'cord';
+      await page.getByRole('button', { name: other ? 'Как в Telegram' : 'Cord', exact: true }).click();
+      await page.waitForTimeout(400);
+    },
+  }),
+  // Профиль не загрузился: грустный маскот, причина и «Повторить».
+  'hub-profile-failed': hubScene('Профиль', hubAnswer, {
+    widths: [390],
+    me: () => refusal(503, 'TG_OFF', 'Служба Telegram недоступна.'),
+  }),
   // Своё фото: файл выбран — окно кадра (то же, что в настройках Cord), готовая картинка уйдёт кадром 320 px.
   'hub-profile-crop': hubScene('Профиль', hubAnswer, {
     widths: [390],
@@ -1194,16 +1249,21 @@ async function openSettings(page) {
 }
 
 async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
+  const viewport = { width, height: width < 768 ? 844 : 1000 };
   const context = await browser.newContext({
-    viewport: { width, height: width < 768 ? 844 : 1000 },
+    viewport,
     deviceScaleFactor: 2,
     locale: 'ru-RU',
     colorScheme: scheme,
+    // Движение — на видео рядом с кадром (`film`): смотрится покадрово.
+    ...(scene.film ? { recordVideo: { dir: out, size: viewport } } : {}),
     // Волна 2: «Скопировать ссылку» — буфер обмена страница получает только с разрешением.
     ...(scene.permissions ? { permissions: scene.permissions } : {}),
   });
   const page = await context.newPage();
   if (scene.telegram === undefined) await page.addInitScript(bridge);
+  // Облик, который помнит устройство (`look.ts`: `<облик>.<время выбора>`); сцена выбора облика кладёт свой.
+  if (look) await page.addInitScript((value) => localStorage.setItem('cord:tg:look', value), `${look}.1`);
   const answer = async (route, make) => {
     const { status = 200, json } = make();
     await route.fulfill({ status, json, headers: { 'Content-Type': 'application/json' } });
@@ -1310,7 +1370,9 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   console.log(
     `${name}: переполнение ${overflow}px, профиль устройства ${profile === null ? 'нет' : 'ЕСТЬ'}, Telegram: ${[...new Set(events)].join(' ')}, служба: ${service.join(' ') || 'нет'}${pictures.length ? `, картинки: ${pictures.join(' ')}` : ''}`,
   );
+  const film = scene.film ? page.video() : null;
   await context.close();
+  if (film) renameSync(await film.path(), `${out}/${name}.webm`);
 }
 
 // ---------- Шаг 4б, задача 6: панель «Подключить Telegram» в обычном вебе ----------
@@ -1845,7 +1907,14 @@ async function guestShot(browser, name, scene, scheme, width) {
 const step4b = (scene) =>
   /^(web-|bind-|place-sheet|topics|pick-|guest-|invite-guest|people-guest)/.test(scene) ||
   scene === 'hub-home-empty';
-const skip = (scene) => only !== null && !only.includes(scene) && !(only.includes('step4b') && step4b(scene));
+/** Сцены, которых коснулся облик (волна оформления), — четвёртый аргумент `look`. */
+const LOOK_SCENES =
+  /^(hub-|outside$|lobby$|create|empty$|not-member$|bot-not-admin$|off$|elsewhere$|no-meeting$|place-gone$|bind-taken$|bind-redeem$|pick-chat$|pick-dead$)/;
+const skip = (scene) =>
+  only !== null &&
+  !only.includes(scene) &&
+  !(only.includes('step4b') && step4b(scene)) &&
+  !(only.includes('look') && LOOK_SCENES.test(scene));
 
 const browser = await chromium.launch();
 for (const [scene, setup] of Object.entries(WEB_SCENES)) {

@@ -8,6 +8,8 @@
 */
 .tg-hub {
   min-height: var(--tg-viewport-stable-height, 100dvh);
+  /* Вкладка въезжает сбоку (`motion.css`): на эти 24 px страница вбок не прокручивается. */
+  overflow-x: clip;
   background: var(--bg);
   color: var(--text);
 }
@@ -26,15 +28,7 @@
   padding-bottom: calc(var(--space-16) + var(--cord-inset-bottom, 0px) + var(--space-3) + var(--space-10));
   padding-left: calc(var(--space-4) + var(--cord-inset-left, 0px));
 }
-/* Смена вкладки — проявление без сдвига; при `prefers-reduced-motion` токен движения — ноль. */
-.tg-hub__view {
-  animation: tg-hub-show var(--motion-fast) var(--ease-standard);
-}
-@keyframes tg-hub-show {
-  from {
-    opacity: 0;
-  }
-}
+/* Появление вкладки — одним движением всего вида: `motion.css` (при `prefers-reduced-motion` движения нет). */
 
 /*
   Полоса под часами устройства и кнопками Telegram: прокрученный список уходит под неё и не ложится на «✕» и «⋯».
@@ -100,21 +94,39 @@
 }
 /*
   Плашка под открытой вкладкой — одна на панель и едет к новой (`--tab` — номер вкладки, `TabBar.tsx`); вкладки
-  поровну, и место плашки — доля ширины, без замеров. Цвет — тонировка цветом текста (`--surface-active`), а не
-  `--surface-3`: в светлой теме Telegram панель и `--surface-3` обе белые, и плашки не было бы видно.
+  поровну, и место плашки — доля ширины, без замеров. Едет внешний слой, внутренний на ходу растягивается
+  (`motion.css`). Цвет — тонировка цветом текста (`--surface-active`), а не `--surface-3`: в светлой теме Telegram
+  панель и `--surface-3` обе белые, и плашки не было бы видно. У фирменного облика плашка — мягкий синий.
 */
-.tg-tabbar::before {
-  content: '';
+.tg-tabbar__glow {
   position: absolute;
   z-index: -1;
   top: var(--space-1);
   bottom: var(--space-1);
   left: var(--space-1);
   width: calc((100% - 2 * var(--space-1)) / 4);
+  transform: translateX(calc(var(--tab, 0) * 100%));
+  pointer-events: none;
+}
+.tg-tabbar__glow > span {
+  display: block;
+  height: 100%;
   border-radius: var(--radius-full);
   background: var(--surface-active);
-  translate: calc(var(--tab, 0) * 100%) 0;
-  transition: translate var(--motion-base) var(--ease-emphasized);
+}
+/*
+  Фирменный облик: панель — сплошная поверхность без стекла, открытая вкладка — синим по мягкому синему.
+*/
+:root[data-look='cord'] .tg-tabbar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--surface-1);
+}
+:root[data-look='cord'] .tg-tabbar__glow > span {
+  background: var(--accent-soft);
+}
+:root[data-look='cord'] .tg-tabbar__tab[aria-current='page'] {
+  color: var(--accent);
 }
 .tg-tabbar__tab {
   min-width: 0;
@@ -186,55 +198,62 @@
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-tight);
 }
+/* Заголовок только читалке: глазами раздел называет его плакат («Сейчас идут»). */
+.tg-hub__title--quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/*
+  Точка «идёт» на плакате: от неё расходится кольцо (`motion.css`). Беседа на плакате «Сейчас тихо» — знак 28 и
+  название в одну строку: куда ведёт «Зайти первым».
+*/
+.tg-live-dot {
+  position: relative;
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--success);
+}
+.tg-poster__place {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+.tg-poster__place > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Лица на плакате — 36: в колонке слева от маскота пять лиц и «+N» помещаются и на 320. */
+.tg-poster .people-faces {
+  margin-top: var(--space-1);
+}
+.tg-poster .people-faces > .people-face {
+  --face: 36px;
+}
+@media (max-width: 359px) {
+  .tg-poster .people-faces > .people-face {
+    --face: 30px;
+  }
+}
 /*
   Знак «идёт» с числом и ряд лиц в кольце «идёт» — общие с главной сайта (шаг 6): `ui/people/people.css`. Размер лица
   здесь — 40 в карточке, 24 в строке, 44 у друзей (без кольца: друг не обязательно во встрече), 96 в профиле.
 */
 
-/*
-  Карточка самой людной идущей встречи: лица и число сверху, название места крупно (две строки, дальше многоточие),
-  беседа темы мелко и «Войти» во всю ширину.
-*/
-.tg-live {
-  min-width: 0;
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-5);
-  border-radius: var(--radius-6);
-  background: var(--surface-1);
-}
-.tg-live__top {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-3);
-}
-.tg-live__name {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-semibold);
-  line-height: var(--leading-tight);
-  letter-spacing: var(--tracking-display);
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-.tg-live__chat {
-  margin: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tg-live__enter {
-  margin-top: var(--space-4);
-}
+/* Самая людная идущая встреча — плакатом (`art/art.css`, `Home.tsx`). */
 
 /*
   Группа строк — как в самом Telegram: поверхность `--surface-1`, волосок между строками — от начала текста (`--lead` —
@@ -314,12 +333,6 @@
   color: var(--muted);
   font-size: var(--text-sm);
 }
-.tg-hub__row-end {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
 /* «Встречи пока нет» — переносится, а не режется: на 320 px от многоточия терялся смысл («Встречи пока…»). */
 .tg-hub__row-note {
   flex: none;
@@ -331,11 +344,9 @@
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
-/* На самом узком телефоне лица в строке уступают место названию: число остаётся. */
-@media (max-width: 359px) {
-  .tg-hub__row-end > .people-faces {
-    display: none;
-  }
+/* Маленькие лица сидящих — третьей строкой под названием и беседой (`people.css`: `--tiny`). */
+.tg-hub__row-text > .people-faces {
+  margin-top: var(--space-1);
 }
 
 /* Друг — строка 60: лицо 44, имя, во встрече — «где» с точкой «идёт» и «Зайти». */
@@ -363,8 +374,8 @@
 }
 
 /*
-  Пустое состояние вкладки (и заглушки до задачи 9) — по центру: значок в тихом круге, что здесь будет и как сюда
-  попасть. Кнопка — только та, что есть («К беседам» у друзей).
+  Пустое состояние вкладки — по центру: рисунок (маскот в окошке или сцена-картинка, `art/art.css`), что здесь будет и
+  как сюда попасть. Кнопка — только та, что есть («К беседам» у друзей).
 */
 .tg-hub__empty {
   min-height: calc(var(--tg-viewport-stable-height, 100dvh) * 0.6);
@@ -374,15 +385,8 @@
   gap: var(--space-3);
   text-align: center;
 }
-.tg-hub__empty-icon {
-  display: grid;
-  place-items: center;
-  width: var(--control-touch);
-  height: var(--control-touch);
-  margin-bottom: var(--space-1);
-  border-radius: var(--radius-full);
-  background: var(--surface-2);
-  color: var(--muted);
+.tg-hub__empty > .tg-scene {
+  margin-bottom: var(--space-3);
 }
 .tg-hub__empty > h2 {
   margin: 0;
@@ -625,6 +629,142 @@
 .tg-profile__erase {
   --button-text: var(--danger);
   justify-self: start;
+}
+
+/*
+  Фирменный облик: за фото — не размытое пятно, а синий лист в волнах, как плакат; фото стоит на его нижнем краю и
+  вырезано кольцом цвета фона. Лист — тот же слой (`.tg-profile__glow`), без размытия.
+*/
+:root[data-look='cord'] .tg-profile__head {
+  padding-top: var(--space-12);
+}
+:root[data-look='cord'] .tg-profile__glow {
+  right: 0;
+  bottom: auto;
+  left: 0;
+  height: calc(var(--space-12) + 48px);
+  border-radius: var(--radius-6);
+  background: linear-gradient(118deg, var(--poster-from), var(--poster-mid) 54%, var(--poster-to));
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+:root[data-look='cord'] .tg-profile__glow::before {
+  inset: 0;
+  width: auto;
+  height: auto;
+  translate: none;
+  border-radius: 0;
+  background: url('../art/waves.webp') center / cover no-repeat;
+  opacity: 0.6;
+  filter: none;
+}
+:root[data-look='cord'] .tg-profile__glow > img {
+  display: none;
+}
+:root[data-look='cord'] .people-face.tg-profile__face {
+  box-shadow: 0 0 0 var(--space-1) var(--bg);
+}
+
+/*
+  «Оформление»: два образца облика рядом. Образец — маленький экран своими цветами (`--look-<облик>-*`, `look.ts`):
+  фон, лист плаката с заголовком и кнопкой, строка группы. Выбранный — в кольце цвета акцента и с галочкой у названия.
+*/
+.tg-look {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.tg-look__options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.tg-look__option {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.tg-look__option[aria-pressed='true'] {
+  color: var(--text);
+}
+.tg-look__option:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+.tg-look__sample {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-radius: var(--radius-3);
+  background: var(--sample-bg);
+  box-shadow: 0 0 0 var(--hairline) var(--line-strong);
+}
+.tg-look__option[aria-pressed='true'] > .tg-look__sample {
+  box-shadow: 0 0 0 var(--hairline-strong) var(--accent);
+}
+.tg-look__option[data-sample='cord'] > .tg-look__sample {
+  --sample-bg: var(--look-cord-bg);
+  --sample-card: var(--look-cord-card);
+  --sample-from: var(--look-cord-sheet-from);
+  --sample-to: var(--look-cord-sheet-to);
+  --sample-ink: var(--look-cord-sheet-ink);
+  --sample-button: var(--look-cord-sheet-button);
+}
+.tg-look__option[data-sample='telegram'] > .tg-look__sample {
+  --sample-bg: var(--look-telegram-bg);
+  --sample-card: var(--look-telegram-card);
+  --sample-from: var(--look-telegram-sheet-from);
+  --sample-to: var(--look-telegram-sheet-to);
+  --sample-ink: var(--look-telegram-sheet-ink);
+  --sample-button: var(--look-telegram-sheet-button);
+}
+.tg-look__sheet {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-radius: var(--radius-2);
+  background: linear-gradient(118deg, var(--sample-from), var(--sample-to));
+}
+.tg-look__sheet > i {
+  display: block;
+  width: 62%;
+  height: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--sample-ink);
+}
+.tg-look__sheet > i:last-child {
+  width: 34%;
+  height: var(--space-2);
+  margin-top: var(--space-0-5);
+  background: var(--sample-button);
+}
+.tg-look__line {
+  height: var(--space-3);
+  border-radius: var(--radius-1);
+  background: var(--sample-card);
+}
+.tg-look__name {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+.tg-look__name > svg {
+  flex: none;
+  color: var(--accent);
 }
 
 /* Лист «Поддержка» и диалог удаления на телефоне — над жестовой полосой Telegram, а не под ней. */

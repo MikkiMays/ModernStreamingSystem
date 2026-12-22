@@ -4,11 +4,13 @@ import { applyLanguage, setHostLanguage } from '../i18n';
 import '../app-styles';
 import './telegram.css';
 import './hub/hub.css';
+import './motion.css';
 import { readPreferences } from '../core/preferences';
 import { unlockNotificationAudio } from '../core/sounds';
 import { installDevicePixel } from '../ui/device-pixel';
 import { installInputModality } from '../ui/input-modality';
 import { installScrollActivity } from '../ui/scroll-activity';
+import { applyLook, DEFAULT_LOOK } from './look';
 import { installMediaAccess } from './media-access';
 import { startReports } from './reports';
 import { startTelegram } from './sdk';
@@ -24,6 +26,12 @@ import '../ui/board/asset-path';
 */
 const shell = startTelegram();
 document.documentElement.dataset.telegram = shell ? shell.platform : 'outside';
+// Вне Telegram темы клиента нет: «Откройте Cord из Telegram» — в фирменном облике, ночь или день — по устройству.
+if (!shell)
+  applyLook(
+    DEFAULT_LOOK,
+    window.matchMedia?.('(prefers-color-scheme: light)').matches ? { bg_color: '#ffffff' } : {},
+  );
 // Telegram Web: доступ к камере и микрофону держит клиент — прослойка встаёт до первого `getUserMedia`.
 if (shell) installMediaAccess();
 unlockNotificationAudio();

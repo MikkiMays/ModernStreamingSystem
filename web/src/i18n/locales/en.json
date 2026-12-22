@@ -3463,6 +3463,12 @@
         "people_other": "{{count}} people in the meeting",
         "more": "{{count}} more"
       },
+      "idle": {
+        "title": "Quiet right now",
+        "body": "No one’s in a meeting. Join first and the rest will follow.",
+        "bodyNone": "No one’s in a meeting.",
+        "enter": "Join first"
+      },
       "places": {
         "title": "My chats",
         "noMeeting": "No meeting yet",
@@ -3486,8 +3492,8 @@
         }
       },
       "shop": {
-        "title": "Shop",
-        "body": "Opening soon."
+        "title": "The shop opens soon",
+        "body": "We’re still stocking the shelves."
       },
       "profile": {
         "name": {
@@ -3502,6 +3508,11 @@
         "invisible": {
           "label": "Invisible",
           "hint": "Friends and members of your chats can't see here which meeting you're in. In the meeting itself, you're visible."
+        },
+        "look": {
+          "label": "Appearance",
+          "cord": "Cord",
+          "telegram": "Like Telegram"
         },
         "avatar": {
           "change": "Change photo",

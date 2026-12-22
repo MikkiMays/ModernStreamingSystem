@@ -35,6 +35,9 @@ function shell(): TelegramShell & { calls: string[] } {
     language: 'ru',
     theme: () => 'dark',
     onTheme: () => () => {},
+    look: () => 'cord',
+    onLook: () => () => {},
+    setLook: (look) => calls.push('look:' + look),
     back: (handler) => calls.push(handler ? 'back:show' : 'back:hide'),
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
@@ -81,6 +84,46 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/*
+  Волна оформления (22.12.2026): движение хаба. Сами кривые — `motion.css` (`motion.test.ts`); здесь — что разметка
+  даёт им за что зацепиться: сторона, с которой въезжает вкладка, плашка выбранной вкладки и отклик её значка.
+*/
+describe('хаб: движение вкладок', () => {
+  const view = () => document.querySelector<HTMLElement>('.tg-hub__view')!;
+  const tab = (name: string) =>
+    within(screen.getByRole('navigation', { name: 'Разделы Cord' })).getByRole('button', { name });
+
+  it('хаб открывается одним движением (стороны нет); вкладка правее въезжает справа, левее — слева', async () => {
+    mount([async () => hub(place('pA', 'DOTA'))]);
+    await screen.findByRole('navigation', { name: 'Разделы Cord' });
+    expect(view()).not.toHaveAttribute('data-from');
+    fireEvent.click(tab('Магазин'));
+    expect(view()).toHaveAttribute('data-from', 'right');
+    fireEvent.click(tab('Друзья'));
+    expect(view()).toHaveAttribute('data-from', 'left');
+    fireEvent.click(tab('Профиль'));
+    expect(view()).toHaveAttribute('data-from', 'right');
+    fireEvent.click(tab('Главная'));
+    expect(view()).toHaveAttribute('data-from', 'left');
+  });
+
+  it('плашка едет к выбранной вкладке (--tab), значок отвечает только после выбора человеком', async () => {
+    mount([async () => hub(place('pA', 'DOTA'))]);
+    const nav = await screen.findByRole('navigation', { name: 'Разделы Cord' });
+    expect(nav.style.getPropertyValue('--tab')).toBe('0');
+    // Первый показ — без отклика: значок «Главной» не прыгает сам по себе.
+    expect(nav.querySelector('[data-pop]')).toBeNull();
+    const glow = nav.querySelector('.tg-tabbar__glow')!;
+    expect(glow).toHaveAttribute('aria-hidden', 'true');
+    expect(glow.querySelector('span')).not.toHaveAttribute('data-moved');
+    fireEvent.click(tab('Магазин'));
+    expect(nav.style.getPropertyValue('--tab')).toBe('2');
+    expect(tab('Магазин')).toHaveAttribute('data-pop', 'shop');
+    expect(nav.querySelectorAll('[data-pop]')).toHaveLength(1);
+    expect(nav.querySelector('.tg-tabbar__glow > span')).toHaveAttribute('data-moved');
+  });
+});
+
 describe('хаб: панель вкладок', () => {
   it('четыре вкладки в панели «Разделы Cord», активная — «Главная» с aria-current="page"', async () => {
     mount([async () => hub(place('pA', 'DOTA'))]);
@@ -110,8 +153,10 @@ describe('хаб: панель вкладок', () => {
     expect(within(screen.getByRole('main')).getByRole('heading', { name: 'Друзей пока нет' })).toBeVisible();
     fireEvent.click(within(nav).getByRole('button', { name: 'Магазин' }));
     expect(tg.calls).toEqual(['haptic:select', 'haptic:select']);
-    // «Магазин» (задача 9) — сцена «Скоро».
-    expect(within(screen.getByRole('main')).getByText('Скоро откроется.')).toBeVisible();
+    // «Магазин» (задача 9) — плакат «скоро».
+    expect(
+      within(screen.getByRole('main')).getByRole('heading', { name: 'Магазин скоро откроется' }),
+    ).toBeVisible();
     fireEvent.click(within(nav).getByRole('button', { name: 'Профиль' }));
     expect(tg.calls).toEqual(['haptic:select', 'haptic:select', 'haptic:select']);
     // «Профиль» (задача 9): человек и его номер Cord из `app/me`.
