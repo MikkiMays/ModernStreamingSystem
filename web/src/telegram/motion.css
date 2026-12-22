@@ -1,0 +1,310 @@
+/*
+  Движение Mini App (волна оформления, 22.12.2026) — общее для обоих обликов. Только `transform` и `opacity`.
+
+  Пружины — `linear()` из выборки затухающей пружины (масса 1; жёсткость и затухание — в скобках), со своей
+  длительностью: кривая и время ходят парой. Браузер без `linear()` (Safari до 17.2, Chrome до 113) берёт кривую Безье
+  с лёгким перелётом и время короче.
+
+  Всё движение — под `prefers-reduced-motion: no-preference`. Слабый Android (`data-perf="low"`: класс устройства из
+  User-Agent клиента, `sdk.ts`) получает проявление без пружин, без размытия панели и без вечных анимаций.
+*/
+:root[data-telegram] {
+  /* Упругая (320/16): отпускание кнопки, значок вкладки. */
+  --tg-spring-bouncy: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --tg-spring-bouncy-time: 380ms;
+  /* Собранная (260/24), перелёт 3%: плашка вкладки, появление экрана. */
+  --tg-spring-snap: cubic-bezier(0.2, 0.9, 0.3, 1.04);
+  --tg-spring-snap-time: 340ms;
+  /* Мягкая (170/14): маскот поднимается из-за края листа. */
+  --tg-spring-soft: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --tg-spring-soft-time: 560ms;
+  /* Нажатие — быстро и без пружины: палец уже на кнопке. */
+  --tg-press-time: 90ms;
+}
+@supports (animation-timing-function: linear(0, 1)) {
+  :root[data-telegram] {
+    --tg-spring-bouncy: linear(
+      0,
+      0.084,
+      0.284,
+      0.531,
+      0.772,
+      0.97,
+      1.109,
+      1.185,
+      1.208,
+      1.191,
+      1.149,
+      1.098,
+      1.048,
+      1.006,
+      0.977,
+      0.962,
+      0.957,
+      0.96,
+      0.969,
+      0.98,
+      0.99,
+      0.999,
+      1.005,
+      1.008,
+      1.009,
+      1.008,
+      1.006,
+      1.004,
+      1
+    );
+    --tg-spring-bouncy-time: 690ms;
+    --tg-spring-snap: linear(
+      0,
+      0.044,
+      0.148,
+      0.281,
+      0.422,
+      0.556,
+      0.676,
+      0.776,
+      0.856,
+      0.918,
+      0.963,
+      0.993,
+      1.013,
+      1.024,
+      1.029,
+      1.03,
+      1.028,
+      1.025,
+      1.02,
+      1.016,
+      1.012,
+      1.009,
+      1.006,
+      1.004,
+      1
+    );
+    --tg-spring-snap-time: 480ms;
+    --tg-spring-soft: linear(
+      0,
+      0.077,
+      0.257,
+      0.477,
+      0.691,
+      0.871,
+      1.003,
+      1.087,
+      1.127,
+      1.135,
+      1.121,
+      1.094,
+      1.064,
+      1.036,
+      1.013,
+      0.997,
+      0.987,
+      0.982,
+      0.982,
+      0.984,
+      0.988,
+      0.992,
+      0.996,
+      0.999,
+      1.001,
+      1.002,
+      1.002,
+      1.002,
+      1
+    );
+    --tg-spring-soft-time: 910ms;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /*
+    Нажатие: кнопка и строка сжимаются под пальцем сразу, а отпущенные возвращаются пружиной. Два разных перехода —
+    прерванная пружина разворачивалась бы «как от стены». Только экраны Mini App вне встречи: встречу не трогаем.
+  */
+  :is(.tg-hub, .tg-screen) .ui-button:not(:disabled) {
+    transition:
+      background-color var(--motion-fast) var(--ease-standard),
+      transform var(--tg-spring-bouncy-time) var(--tg-spring-bouncy);
+  }
+  :is(.tg-hub, .tg-screen) .ui-button:not(:disabled):active {
+    transform: scale(0.96);
+    transition:
+      background-color var(--motion-fast) var(--ease-standard),
+      transform var(--tg-press-time) ease-out;
+  }
+  .tg-hub__row,
+  .tg-profile__number,
+  .tg-look__option {
+    transition:
+      background-color var(--motion-fast) var(--ease-standard),
+      transform var(--tg-spring-bouncy-time) var(--tg-spring-bouncy);
+  }
+  .tg-hub__row:active {
+    transform: scale(0.985);
+    transition:
+      background-color var(--motion-fast) var(--ease-standard),
+      transform var(--tg-press-time) ease-out;
+  }
+  .tg-profile__number:active,
+  .tg-look__option:active {
+    transform: scale(0.96);
+    transition:
+      background-color var(--motion-fast) var(--ease-standard),
+      transform var(--tg-press-time) ease-out;
+  }
+
+  /*
+    Появление — весь экран одним движением, без каскада по блокам: хаб и экраны вне хаба поднимаются на 12 px и
+    проявляются; вкладка въезжает со стороны, в которую ушли по панели (`data-from`, `Hub.tsx`).
+  */
+  .tg-hub__view,
+  .tg-screen__card {
+    animation: tg-rise var(--tg-spring-snap-time) var(--tg-spring-snap) backwards;
+  }
+  .tg-hub__view[data-from='right'] {
+    animation-name: tg-from-right;
+  }
+  .tg-hub__view[data-from='left'] {
+    animation-name: tg-from-left;
+  }
+  /* Маскот — часть того же движения: поднимается из-за края листа, пока экран встаёт на место. */
+  .tg-window__mascot,
+  .tg-poster__mascot {
+    animation: tg-mascot var(--tg-spring-soft-time) var(--tg-spring-soft) backwards;
+  }
+
+  /*
+    Панель вкладок. Плашка едет к новой вкладке пружиной и на ходу растягивается (внутренний слой, `TabBar.tsx`
+    пересоздаёт его на каждую смену); значок выбранной вкладки отвечает коротким своим движением.
+  */
+  .tg-tabbar__glow {
+    transition: transform var(--tg-spring-snap-time) var(--tg-spring-snap);
+  }
+  .tg-tabbar__glow > span[data-moved] {
+    animation: tg-tab-stretch var(--tg-spring-snap-time) ease-out;
+  }
+  .tg-tabbar__tab > svg {
+    transition: transform var(--tg-spring-bouncy-time) var(--tg-spring-bouncy);
+  }
+  .tg-tabbar__tab:active > svg {
+    transform: scale(0.88);
+    transition: transform var(--tg-press-time) ease-out;
+  }
+  .tg-tabbar__tab[data-pop] > svg {
+    animation: tg-tab-pop var(--tg-spring-bouncy-time) var(--tg-spring-bouncy);
+  }
+  .tg-tabbar__tab[data-pop='home'] > svg {
+    animation-name: tg-tab-hop;
+  }
+  .tg-tabbar__tab[data-pop='shop'] > svg {
+    transform-origin: 50% 12%;
+    animation-name: tg-tab-swing;
+  }
+  .tg-tabbar__tab[data-pop='profile'] > svg {
+    animation-name: tg-tab-nod;
+  }
+
+  /* «Идёт» на плакате: от точки раз в 2,4 с расходится кольцо. */
+  .tg-live-dot::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: inherit;
+    animation: tg-live-ring 2.4s ease-out infinite;
+  }
+}
+
+@keyframes tg-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@keyframes tg-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@keyframes tg-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+@keyframes tg-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes tg-mascot {
+  from {
+    transform: translateY(32px);
+  }
+}
+@keyframes tg-tab-stretch {
+  40% {
+    transform: scale(1.18, 0.9);
+  }
+}
+/* Люди: сходятся из стороны в сторону. */
+@keyframes tg-tab-pop {
+  from {
+    transform: scale(0.72, 0.9);
+  }
+}
+/* Дом подпрыгивает. */
+@keyframes tg-tab-hop {
+  from {
+    transform: translateY(5px) scale(0.86);
+  }
+}
+/* Сумка качается на ручке. */
+@keyframes tg-tab-swing {
+  from {
+    transform: rotate(-18deg);
+  }
+}
+/* Профиль кивает. */
+@keyframes tg-tab-nod {
+  from {
+    transform: translateY(-3px) rotate(14deg) scale(0.9);
+  }
+}
+@keyframes tg-live-ring {
+  from {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  70%,
+  to {
+    opacity: 0;
+    transform: scale(3.4);
+  }
+}
+
+/*
+  Слабый Android: экран проявляется без сдвига и пружин, плашка и значки не играют, кольцо «идёт» и дыхание точки
+  стоят, у панели вкладок нет размытия.
+*/
+:root[data-perf='low'] :is(.tg-hub__view, .tg-screen__card) {
+  animation: tg-fade var(--motion-base) ease-out backwards;
+}
+:root[data-perf='low']
+  :is(.tg-window__mascot, .tg-poster__mascot, .tg-tabbar__glow > span, .tg-tabbar__tab > svg) {
+  animation: none;
+}
+:root[data-perf='low'] .people-live-dot {
+  animation: none;
+}
+:root[data-perf='low'] .tg-live-dot::after {
+  content: none;
+}
+:root[data-perf='low'] .tg-tabbar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--surface-1);
+}
