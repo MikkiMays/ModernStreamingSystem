@@ -204,7 +204,8 @@ jobs:
           # vmalert в compose.yaml.
           docker run --rm --network none -v "$PWD/infra/monitoring/rules:/rules:ro" -v "$PWD/infra/monitoring/tests:/tests:ro" \
             victoriametrics/vmalert-tool:v1.154.0@sha256:f7625a4441ab53a08c7aed5464149ce962fe00f91b5da75c911df56c09e3c2e7 \
-            unittest --files=/tests/cord-core-link.test.yml --files=/tests/cord-exits.test.yml --files=/tests/cord-stand.test.yml
+            unittest --files=/tests/cord-core-link.test.yml --files=/tests/cord-exits.test.yml --files=/tests/cord-stand.test.yml \
+            --files=/tests/cord-full.test.yml
           docker run --rm --user 0:0 --entrypoint /bin/amtool \
             -v "$PWD/infra/generated/alertmanager.yml:/a.yml:ro" "$(image alertmanager)" check-config /a.yml
           node infra/monitoring/grafana/dashboards.mjs
