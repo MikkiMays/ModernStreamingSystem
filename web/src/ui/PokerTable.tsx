@@ -61,6 +61,7 @@ import {
   type CardState,
   type SeatSpot,
   type Verdict,
+  pokerModeName,
 } from '../core/poker';
 import { GameResult, GameCrown } from './PokerResult';
 import { useFullscreen } from '../core/fullscreen';
@@ -552,7 +553,7 @@ function TableBar({
   return (
     <header className="poker-bar">
       <span className="poker-mode">
-        <b>{table.modeName}</b>
+        <b>{pokerModeName(t, table)}</b>
         <small>
           {t(($) => $.poker.bar.blinds, { small: chips(t, table.smallBlind), big: chips(t, table.bigBlind) })}
           {table.ante > 0 && t(($) => $.poker.bar.ante, { amount: chips(t, table.ante) })}

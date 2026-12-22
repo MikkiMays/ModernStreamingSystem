@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { PokerSeat, PokerTable } from '../api/types';
-import { t } from '../i18n';
+import { applyLanguage, t } from '../i18n';
 import {
   actionLabel,
+  pokerModeName,
   betSpot,
   betSteps,
   callShare,
@@ -450,5 +451,17 @@ describe('честность', () => {
     expect((await verifyDeal({ ...state, seed: 'other-seed' })).state).toBe('mismatch');
     // Пока раздача идёт, зерна нет ни у кого — и проверять нечего.
     expect((await verifyDeal({ ...state, seed: '' })).state).toBe('unavailable');
+  });
+});
+
+describe('название режима', () => {
+  it('на языке интерфейса, а не ядра; незнакомый режим — как назвало ядро', async () => {
+    await applyLanguage('de');
+    try {
+      expect(pokerModeName(t, { mode: 'friendly', modeName: 'Дружеская игра' })).toBe('Freundschaftsspiel');
+      expect(pokerModeName(t, { mode: 'omaha', modeName: 'Омаха' })).toBe('Омаха');
+    } finally {
+      await applyLanguage('ru');
+    }
   });
 });

@@ -641,3 +641,20 @@ export async function verifyDeal(table: PokerTable): Promise<Verdict> {
   }
   return { state: 'ok', cards: checked };
 }
+
+/**
+ * Как называется режим стола. Слова — из каталога: `modeName` ядра всегда по-русски, и на немецком столе в
+ * шапке стояло «Дружеская игра». Незнакомый режим (ядро новее вкладки) — как назвало ядро.
+ */
+export function pokerModeName(t: Translate, table: { mode: string; modeName: string }): string {
+  switch (table.mode) {
+    case 'friendly':
+      return t(($) => $.poker.modes.friendly.name);
+    case 'tournament':
+      return t(($) => $.poker.modes.tournament.name);
+    case 'turbo':
+      return t(($) => $.poker.modes.turbo.name);
+    default:
+      return table.modeName;
+  }
+}
