@@ -224,6 +224,9 @@ function shell(): TelegramShell & {
       listeners.add(handler);
       return () => void listeners.delete(handler);
     },
+    look: () => 'cord',
+    onLook: () => () => {},
+    setLook: (look) => calls.push('look:' + look),
     back: (handler) => {
       backHandler = handler;
       calls.push(handler ? 'back:show' : 'back:hide');
