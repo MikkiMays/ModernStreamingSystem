@@ -45,7 +45,14 @@ import { ChatText } from './abuse/ChatText';
 import { locale } from '../i18n';
 import { boardFileKind } from '../core/board/export';
 import { backToStage } from './stage-context';
+import { ApiError } from '../api/client';
 import { failureText, FriendlyError } from '../core/failure';
+
+/**
+ * Встречу закрыли, а файлов в ней не было: ядро убирает такую комнату сразу (`Lifecycle`), и список вложений
+ * отвечает 404. Это «вложений нет», а не сбой: красная строка под перепиской и опрос каждые 5 секунд ни к чему.
+ */
+const roomGone = (error: unknown) => error instanceof ApiError && error.status === 404;
 
 export type Panel = 'people' | 'chat' | 'services';
 export function Sidebar({
@@ -88,7 +95,8 @@ export function Sidebar({
   const files = useQuery({
     queryKey: ['files', snapshot.id, meeting.admission.participantId],
     queryFn: meeting.api.files,
-    refetchInterval: panel === 'chat' ? 5000 : false,
+    refetchInterval: (query) => (panel === 'chat' && !roomGone(query.state.error) ? 5000 : false),
+    retry: (count, error) => !roomGone(error) && count < 3,
   });
   useEffect(() => {
     const next = Math.min(
@@ -525,7 +533,9 @@ export function Sidebar({
                   </IconButton>
                 </div>
               ))}
-            {files.isError && <p className="form-error">{t(($) => $.sidebar.filesFailed)}</p>}
+            {files.isError && !roomGone(files.error) && (
+              <p className="form-error">{t(($) => $.sidebar.filesFailed)}</p>
+            )}
           </div>
           {uploading.status !== 'idle' && (
             <div className="upload-progress">

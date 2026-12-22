@@ -1,7 +1,7 @@
 import { Coins, Crown, Layers, Timer, TrendingUp, Trophy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { PokerGame, PokerPlayer } from '../api/types';
-import { chips, winnerOf } from '../core/poker';
+import { chips, pokerModeName, winnerOf } from '../core/poker';
 import type { Translate } from '../i18n';
 
 /**
@@ -58,7 +58,7 @@ export function GameResult({ game }: { game: PokerGame }) {
         </li>
       </ul>
       <p className="poker-result-ending">
-        {game.modeName} · {ending(t, game)}
+        {pokerModeName(t, game)} · {ending(t, game)}
       </p>
       {game.highlights.length > 0 && (
         <ul className="poker-result-highlights">

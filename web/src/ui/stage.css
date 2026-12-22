@@ -759,7 +759,9 @@ button.watch-stream.is-stop:hover {
   opacity: 0;
   pointer-events: none;
 }
-.audio-unlock {
+/* Вес — с классом набора: одним `.audio-unlock` правило уступало `.ui-button { position: relative }`, и кнопка
+   вставала в поток — растягивалась во всю сцену поверх доски и отнимала у неё 45 px. */
+.ui-button.audio-unlock {
   position: absolute;
   z-index: 9;
   left: 50%;
@@ -1044,6 +1046,14 @@ button.watch-stream.is-stop:hover {
 /* Зрителей нет — нет и строки под ними: пустая строка сетки с зазором отнимала у стола 8 px. */
 .stage:is([data-stage-layer='durak'], [data-stage-layer='poker']):not(:has(> .people-strip)) {
   grid-template-rows: minmax(0, 1fr);
+}
+/* Лист «Настройки игры» — часть стола, а лента зрителей идёт в сцене после него и ложилась поверх листа. */
+.stage[data-stage-layer='durak']:has(.durak-sheet) > .poker-main {
+  position: relative;
+  z-index: 1;
+}
+.stage[data-stage-layer='durak']:has(.durak-sheet) > .people-strip {
+  isolation: isolate;
 }
 @media (min-width: 640px) and (min-aspect-ratio: 5 / 4) {
   /*

@@ -24,7 +24,8 @@
   gap: var(--space-2);
   color: var(--text);
 }
-.board button,
+/* Кнопки шапки — при своём кегле: вес этого правила делал «Сохранить в чат» 16 px рядом с 13 px «Все участники». */
+.board button:where(:not(.board-bar button)),
 .board input {
   font: inherit;
 }
@@ -397,13 +398,6 @@
 */
 .board-canvas .excalidraw fieldset:has(input[name='sloppiness']) {
   display: none;
-}
-
-.board-loading {
-  display: grid;
-  place-items: center;
-  height: 100%;
-  color: var(--muted);
 }
 
 /* ---------- узко: шапка без подписей, телефон — доска во всю сцену ---------- */

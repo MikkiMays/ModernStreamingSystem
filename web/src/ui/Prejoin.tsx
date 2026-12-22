@@ -414,7 +414,8 @@ export function Prejoin({
                         size="lg"
                         label={t(($) => $.background.title)}
                         className="preview-settings"
-                        pressed={preferences.background.kind !== 'none'}
+                        // «Нет фона» — не выключенное устройство: `aria-pressed='false'` красил бы значок красным.
+                        pressed={preferences.background.kind !== 'none' || undefined}
                       >
                         <Sparkles />
                       </IconButton>

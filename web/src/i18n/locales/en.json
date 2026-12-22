@@ -2424,6 +2424,10 @@
     }
   },
   "stage": {
+    "side": {
+      "hide": "Hide side panel",
+      "show": "Show side panel"
+    },
     "faceZoom": {
       "reset": "Restore normal size: {{name}}",
       "zoomIn": "Zoom face to {{zoom}}×: {{name}}"

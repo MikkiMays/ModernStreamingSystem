@@ -479,7 +479,7 @@ progress {
   inset: 0;
   z-index: var(--z-dialog);
   background: var(--scrim);
-  backdrop-filter: blur(5px);
+  /* Без размытия, как у окон набора: под подложкой живое видео, и blur каждого кадра давал рывки (R14). */
   transition: opacity 150ms;
 }
 .modal {

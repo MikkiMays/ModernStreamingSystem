@@ -27,9 +27,6 @@
   user-select: none;
   isolation: isolate;
 
-  & button {
-    font: inherit;
-  }
   & button:disabled {
     cursor: default;
   }

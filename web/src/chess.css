@@ -651,6 +651,101 @@
     flex-basis: 100%;
   }
 }
+/*
+  Панель справа скрыта (`game-side.tsx`, 22.12.2026). Ходы, зрители и правила уходят; чей ход, «Начать партию»,
+  ничья, «Сдаться» и реванш остаются строкой: на широкой сцене — в свободной середине шапки, и доска забирает всю
+  высоту, на узкой — под доской. Часы и так у игроков. Предел доски 620 px держался ради колонки рядом — без неё
+  доска растёт до высоты сцены. Телефон сюда не попадает: стоя колонка — под доской, боком в ней кнопки хода.
+*/
+@media (min-height: 501px) {
+  @container (min-width: 621px) {
+    .chess .game-side-toggle[data-auto] {
+      display: inline-grid;
+    }
+    .chess[data-side='hidden'] {
+      position: relative;
+      gap: var(--space-2);
+    }
+    .chess[data-side='hidden'] .chess-layout {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+    .chess[data-side='hidden'] .chess-playing-area {
+      max-width: max(280px, calc(100cqh - 288px));
+    }
+    .chess[data-side='hidden']
+      .chess-sidebar
+      > :is(.chess-notation-heading, .chess-notation, .chess-spectators, .chess-help),
+    .chess[data-side='hidden'] .chess-history-controls:has(.chess-return-live[aria-pressed='true']),
+    .chess[data-side='hidden'] .chess-history-controls > .icon-button {
+      display: none;
+    }
+    /* На доске прошлый ход — «В игре» остаётся: без неё к партии не вернуться. */
+    .chess[data-side='hidden'] .chess-history-controls {
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+    .chess[data-side='hidden'] :is(.chess-lobby, .chess-result) > :is(p, small) {
+      display: none;
+    }
+    .chess[data-side='hidden'] .chess-sidebar {
+      flex-flow: row wrap;
+      align-items: center;
+      align-self: auto;
+      justify-content: center;
+      gap: var(--space-1) var(--space-4);
+      padding: 0;
+    }
+    .chess[data-side='hidden'] :is(.chess-game-actions, .chess-result) {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1) var(--space-4);
+    }
+    .chess[data-side='hidden'] .chess-result > strong {
+      font-size: var(--text-lg);
+    }
+    .chess[data-side='hidden'] .chess-sidebar .button {
+      min-height: var(--control-sm);
+      padding: 0 var(--space-3);
+    }
+    .chess[data-side='hidden'] .chess-draw-offer {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+      padding: var(--space-1) var(--space-3);
+    }
+    .chess[data-side='hidden'] :is(.chess-draw-offer p, .chess-error) {
+      margin: 0;
+    }
+  }
+  /*
+    Шапке хватает места на строку посередине: доска получает и её высоту. Строка здесь одна — вторая легла бы на
+    имя игрока: пока решают о ничьей, чей ход говорят часы (у ходящего они обведены), а отказ возвращает её под доску.
+  */
+  @container (min-width: 1120px) {
+    .chess[data-side='hidden']:not(:has(.chess-error)) .chess-sidebar {
+      position: absolute;
+      top: 12px;
+      left: 220px;
+      right: 500px;
+      min-height: var(--control-md);
+      flex-wrap: nowrap;
+    }
+    .chess[data-side='hidden']:not(:has(.chess-error)) .chess-game-actions {
+      flex-wrap: nowrap;
+    }
+    .chess[data-side='hidden']:not(:has(.chess-error))
+      .chess-sidebar:has(.chess-draw-offer)
+      > .chess-status-block {
+      display: none;
+    }
+    .chess[data-side='hidden']:not(:has(.chess-error)) .chess-playing-area {
+      max-width: max(280px, calc(100cqh - 232px));
+    }
+  }
+}
 @media (max-width: 520px) {
   .chess {
     padding: 5px 5px 16px;

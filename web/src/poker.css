@@ -42,6 +42,21 @@
   background: color-mix(in oklab, var(--surface) 82%, transparent);
   border: var(--hairline) solid var(--line);
 }
+/* Шапке тесно — «Все участники» остаётся значком: у ведущего на 1280 px (а в немецком и шире) полный экран и
+   панель справа уходили второй строкой и отнимали высоту у стола. Ширина — сцены, а не окна: рядом бывает чат. */
+.poker-bar {
+  container: poker-bar / inline-size;
+}
+@container poker-bar (max-width: 1300px) {
+  .poker-bar .stage-exit.stage-exit--bar {
+    width: var(--control-sm);
+    padding: 0;
+    justify-content: center;
+  }
+  .poker-bar .stage-exit--bar .stage-exit__label {
+    display: none;
+  }
+}
 .poker-mode {
   display: flex;
   flex-direction: column;
@@ -2619,6 +2634,21 @@
 .poker-loading {
   border-radius: var(--radius);
   background: var(--surface-1);
+}
+/* Шахматы, Gartic и доска грузятся со словами: по центру сцены, а не строкой в углу. Стиль доски — здесь, а не в
+   `board.css`: тот приходит вместе с ней, то есть когда заглушка уже не нужна. */
+.room-game-stage > .poker-loading,
+.board-stage .board-loading {
+  flex: 1;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.board-stage > .board-boundary {
+  height: 100%;
 }
 
 /* --- Игры в панели интеграций ------------------------------------------------------------- */

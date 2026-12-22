@@ -212,6 +212,8 @@
   --mix: 10%;
   position: absolute;
   display: grid;
+  /* Колонка не шире плитки: иначе длинное имя растягивало её и резалось краем без многоточия. */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--space-0-5);
   min-width: 0;

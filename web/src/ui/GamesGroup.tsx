@@ -22,7 +22,17 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
 import type { DurakTable, PokerMode } from '../api/types';
-import { blindsFor, chips, gameTitle, MAX_STACK, MIN_STACK, POKER_MODES, winnerOf } from '../core/poker';
+import {
+  blindsFor,
+  chips,
+  gameTitle,
+  MAX_STACK,
+  MIN_STACK,
+  POKER_MODES,
+  pokerModeName,
+  winnerOf,
+} from '../core/poker';
+import { modeName } from '../core/durak';
 import { allowed, type RoomAction } from '../core/permissions';
 import { GameResult } from './PokerResult';
 import { Modal, useStore } from './primitives';
@@ -443,7 +453,7 @@ function DurakBody({
             <Layers size={16} /> {t(($) => $.games.table.deck, { count: table.deckSize })}
           </li>
           <li>
-            <Shuffle size={16} /> {table.modeName}
+            <Shuffle size={16} /> {modeName(t, table.mode)}
           </li>
           <li>
             <Timer size={16} /> {t(($) => $.games.table.turnSeconds, { count: table.turnSeconds })}
@@ -711,7 +721,7 @@ function DurakHistory({ meeting }: { meeting: Meeting }) {
                 <small>
                   {game.foolName ? `${t(($) => $.games.durakHistory.fool, { name: game.foolName })} · ` : ''}
                   {t(($) => $.games.durakHistory.bouts, { count: game.bouts })} ·{' '}
-                  {game.modeName.toLowerCase()}
+                  {modeName(t, game.mode as DurakTable['mode']).toLowerCase()}
                 </small>
               </button>
               {expanded && (
@@ -822,7 +832,7 @@ function GameHistory({ meeting }: { meeting: Meeting }) {
                 <b>{gameTitle(t, game)}</b>
                 <ChevronDown className="games-chevron" size={16} data-open={expanded || undefined} />
                 <small>
-                  {game.modeName} · {t(($) => $.games.pokerHistory.hands, { count: game.hands })}
+                  {pokerModeName(t, game)} · {t(($) => $.games.pokerHistory.hands, { count: game.hands })}
                   {winner ? ` · ${t(($) => $.games.pokerHistory.leader, { name: winner.name })}` : ''}
                 </small>
               </button>
