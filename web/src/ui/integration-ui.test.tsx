@@ -4,7 +4,6 @@ import type { MusicState, MusicTrack, PlatformTrack } from '../core/services';
 import { IntegrationShelf } from './IntegrationShelf';
 import { MusicQueue } from './MusicQueue';
 import { MusicSearch, type MusicSearchAbilities } from './MusicSearch';
-import { MusicUpload } from './MusicUpload';
 
 afterEach(cleanup);
 
@@ -45,7 +44,7 @@ describe('витрина', () => {
     ]);
     for (const name of ['Сцена стендап', 'Telegram'])
       expect(screen.getByText(name).closest('button')).toBeNull();
-    expect(screen.getAllByText('Скоро')).toHaveLength(2);
+    expect(screen.getAllByText('Скоро')).toHaveLength(1);
     expect(screen.queryByText('Любая игра')).toBeNull();
     const items = screen.getAllByRole('listitem').map((li) => li.querySelector('b')?.textContent);
     expect(items.at(-1)).toBe('Telegram');
@@ -56,15 +55,13 @@ describe('витрина', () => {
     expect(onOpen).toHaveBeenCalledWith('board');
   });
 
-  it('Telegram по умолчанию — «Скоро», без кнопки и без «подключит создатель»', () => {
-    // Готовой карточкой его делает только `opens` (шаг 4б: создателю при готовой службе — `telegramOpens`).
-    render(<IntegrationShelf onOpen={() => {}} />);
+  it('Telegram без права привязать — строка о том, кто подключает: ни кнопки, ни «Скоро»', () => {
+    render(<IntegrationShelf onOpen={() => {}} facts={{ telegram: 'Подключает создатель встречи' }} />);
     const telegram = screen.getByText('Telegram').closest('li')!;
-    expect(telegram).not.toBeNull();
-    expect(within(telegram).getByText('Скоро')).toBeInTheDocument();
+    expect(telegram).toHaveTextContent('Подключает создатель встречи');
+    expect(within(telegram).queryByText('Скоро')).toBeNull();
     expect(within(telegram).queryByRole('button')).toBeNull();
     expect(screen.getByRole('list', { name: 'Связь с беседой' })).toContainElement(telegram);
-    expect(screen.queryByText('Подключит создатель встречи')).toBeNull();
   });
 
   it('Telegram готов (opens) — кнопка за чертой, цветом Telegram и со своей строкой; ведёт в панель', () => {
@@ -186,13 +183,9 @@ describe('поле площадки (T59)', () => {
   });
   const abilities = (patch: Partial<MusicSearchAbilities> = {}): MusicSearchAbilities => ({
     platform: 'youtube',
-    offered: ['youtube', 'soundcloud', 'yandex', 'upload'],
+    offered: ['youtube', 'yandex'],
     canSearch: true,
-    searchPlatform: vi.fn(async (source: PlatformTrack['source']) =>
-      source === 'youtube'
-        ? [found('youtube', 'Песня')]
-        : [found('soundcloud', 'Go+', { duration: 30, available: false })],
-    ),
+    searchPlatform: vi.fn(async () => [found('youtube', 'Песня')]),
     addLink: vi.fn(async () => music([song('a'), song('новый', { title: 'Новый трек' })])),
     yandex: null,
     ...patch,
@@ -213,16 +206,52 @@ describe('поле площадки (T59)', () => {
     expect(can.searchPlatform).toHaveBeenCalledWith('youtube', 'песня');
     expect(yandex.search).not.toHaveBeenCalled();
     expect(screen.getByRole('region', { name: 'Найдено: YouTube' })).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'Найдено: SoundCloud' })).toBeNull();
   });
 
-  it('у SoundCloud фрагмент Go+ — «Только фрагмент», без «+»', async () => {
-    const can = abilities({ platform: 'soundcloud' });
+  it('видно пять найденных, остальные — по «Показать ещё»; больше десяти не бывает', async () => {
+    const can = abilities({
+      searchPlatform: vi.fn(async () => Array.from({ length: 14 }, (_, i) => found('youtube', `Песня ${i}`))),
+    });
     render(<MusicSearch abilities={can} onAdded={() => {}} />);
     type('песня');
-    expect(await screen.findByText('Только фрагмент')).toBeInTheDocument();
-    expect(can.searchPlatform).toHaveBeenCalledWith('soundcloud', 'песня');
-    expect(screen.queryByRole('button', { name: /^Добавить в очередь/ })).toBeNull();
+    await screen.findByText('Песня 0');
+    expect(screen.getAllByRole('button', { name: /^Добавить в очередь/ })).toHaveLength(5);
+    fireEvent.click(screen.getByRole('button', { name: 'Показать ещё 5' }));
+    expect(screen.getAllByRole('button', { name: /^Добавить в очередь/ })).toHaveLength(10);
+    expect(screen.queryByRole('button', { name: /^Показать ещё/ })).toBeNull();
+  });
+
+  it('у каждого найденного — картинка; нет её или не загрузилась — знак музыки на том же месте', async () => {
+    const can = abilities({
+      searchPlatform: vi.fn(async () => [
+        found('youtube', 'С картинкой', { thumbnail: '/api/v1/services/music/art?u=1' }),
+        found('youtube', 'Без картинки', { thumbnail: null }),
+      ]),
+    });
+    render(<MusicSearch abilities={can} onAdded={() => {}} />);
+    type('песня');
+    const cover = (title: string) => screen.getByText(title).closest('li')!.querySelector('.music-cover')!;
+    await screen.findByText('С картинкой');
+    const image = cover('С картинкой').querySelector('img')!;
+    expect(image).toHaveAttribute('src', '/api/v1/services/music/art?u=1');
+    expect(cover('Без картинки').querySelector('svg')).not.toBeNull();
+    fireEvent.error(image);
+    expect(cover('С картинкой').querySelector('img')).toBeNull();
+    expect(cover('С картинкой').querySelector('svg')).not.toBeNull();
+  });
+
+  it('нажатие по строке добавляет трек, и строка это помнит', async () => {
+    const can = abilities();
+    const onAdded = vi.fn();
+    render(<MusicSearch abilities={can} onAdded={onAdded} />);
+    type('песня');
+    const row = await screen.findByRole('button', { name: /^Добавить в очередь/ });
+    await act(async () => {
+      fireEvent.click(screen.getByText('Песня'));
+    });
+    expect(can.addLink).toHaveBeenCalledWith('https://example.test/youtube/Песня');
+    expect(onAdded).toHaveBeenCalledTimes(1);
+    expect(row.querySelector('[data-done]')).not.toBeNull();
   });
 
   it('ролик длиннее часа помечен «Не добавить» сразу в выдаче, а не «+» (R116)', async () => {
@@ -237,7 +266,7 @@ describe('поле площадки (T59)', () => {
     type('микс');
     const row = (await screen.findByText('Микс')).closest('li')!;
     expect(within(row).getByText('Не добавить')).toBeInTheDocument();
-    expect(within(row).getByText('62:05')).toBeInTheDocument();
+    expect(within(row).getByText(/62:05/)).toBeInTheDocument();
     expect(within(row).queryByRole('button')).toBeNull();
     expect(screen.getAllByRole('button', { name: /^Добавить в очередь/ })).toHaveLength(1);
   });
@@ -271,18 +300,18 @@ describe('поле площадки (T59)', () => {
     const can = abilities();
     const onSwitch = vi.fn();
     render(<MusicSearch abilities={can} onAdded={() => {}} onSwitch={onSwitch} />);
-    type('https://soundcloud.com/artist/track');
+    type('https://music.yandex.ru/album/1/track/2');
     expect(can.addLink).not.toHaveBeenCalled();
-    expect(screen.getByRole('status')).toHaveTextContent('Это ссылка SoundCloud');
-    fireEvent.click(screen.getByRole('button', { name: 'Перейти: SoundCloud' }));
-    expect(onSwitch).toHaveBeenCalledWith('soundcloud', 'https://soundcloud.com/artist/track');
+    expect(screen.getByRole('status')).toHaveTextContent('Это ссылка Яндекс Музыка');
+    fireEvent.click(screen.getByRole('button', { name: 'Перейти: Яндекс Музыка' }));
+    expect(onSwitch).toHaveBeenCalledWith('yandex', 'https://music.yandex.ru/album/1/track/2');
   });
 
   it('ссылка площадки, выключенной на сервере, — отказ словами', () => {
-    const can = abilities({ offered: ['youtube', 'upload'] });
+    const can = abilities({ offered: ['youtube'] });
     render(<MusicSearch abilities={can} onAdded={() => {}} onSwitch={vi.fn()} />);
-    type('https://soundcloud.com/artist/track');
-    expect(screen.getByRole('alert')).toHaveTextContent('Ссылки SoundCloud на этом сервере выключены');
+    type('https://music.yandex.ru/album/1/track/2');
+    expect(screen.getByRole('alert')).toHaveTextContent('Ссылки Яндекс Музыка на этом сервере выключены');
     expect(screen.queryByRole('button', { name: /^Перейти/ })).toBeNull();
   });
 
@@ -290,7 +319,7 @@ describe('поле площадки (T59)', () => {
     const can = abilities();
     render(<MusicSearch abilities={can} onAdded={() => {}} />);
     type('https://example.com/song.mp3');
-    expect(screen.getByRole('alert')).toHaveTextContent('Подойдут YouTube, SoundCloud и Яндекс Музыка');
+    expect(screen.getByRole('alert')).toHaveTextContent('Подойдут YouTube и Яндекс Музыка');
     expect(can.addLink).not.toHaveBeenCalled();
   });
 
@@ -317,34 +346,16 @@ describe('поле площадки (T59)', () => {
   it('ссылка, принесённая с другой площадки, ждёт в поле — добавить одним Enter', () => {
     render(
       <MusicSearch
-        abilities={abilities({ platform: 'soundcloud' })}
-        initialQuery="https://soundcloud.com/artist/track"
+        abilities={abilities({
+          platform: 'yandex',
+          yandex: { connected: true, search: vi.fn(async () => []), add: vi.fn() },
+        })}
+        initialQuery="https://music.yandex.ru/album/1/track/2"
         onAdded={() => {}}
       />,
     );
     const field = screen.getByRole('searchbox');
-    expect(field).toHaveValue('https://soundcloud.com/artist/track');
+    expect(field).toHaveValue('https://music.yandex.ru/album/1/track/2');
     expect(field).toHaveFocus();
-  });
-});
-
-describe('свои файлы (R43)', () => {
-  it('одна зона: значок, строка, кнопка и пределы — всё внутри рамки; файлы над ней подсвечивают её', () => {
-    render(
-      <MusicUpload
-        canUse
-        maxFileBytes={50 * 1024 * 1024}
-        upload={vi.fn()}
-        onAdded={() => {}}
-        onError={() => {}}
-      />,
-    );
-    const zone = screen.getByText('Перетащите аудиофайлы сюда').closest('.music-drop')!;
-    expect(zone).not.toBeNull();
-    expect(zone).toContainElement(screen.getByRole('button', { name: 'Загрузить файлы' }));
-    expect(zone).toContainElement(screen.getByText('до 50 МБ и 60 минут на трек'));
-    expect(screen.queryByText(/Можно и перетащить/)).toBeNull();
-    fireEvent.dragOver(zone, { dataTransfer: { types: ['Files'] } });
-    expect(zone).toHaveAttribute('data-over', 'true');
   });
 });

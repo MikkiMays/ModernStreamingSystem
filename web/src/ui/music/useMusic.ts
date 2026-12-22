@@ -31,7 +31,7 @@ import { failureText } from '../../core/failure';
  * читает плеер музыки с устройства. Экран, которому состояние нужно и без бота (открытый виджет),
  * просит ленту (`want`); каталог площадок — по-прежнему запросом React Query.
  *
- * Площадка (YouTube, SoundCloud, Яндекс, свои файлы) — выбор устройства (`lastPlatform`): вход в
+ * Площадка (YouTube, Яндекс) — выбор устройства (`lastPlatform`): вход в
  * музыку больше не начинается с экрана площадок, вкладки — внутри плеера, и выбор не сбрасывается.
  */
 interface Shared {
@@ -121,7 +121,7 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   }, [served, store]);
 
   const sources = useMemo(() => offeredSources(catalog.data?.sources), [catalog.data?.sources]);
-  /** Площадки музыки этого сервера; YouTube и SoundCloud включены, пока `MUSIC_SOURCES` их не убрал. */
+  /** Площадки музыки этого сервера; все, пока `MUSIC_SOURCES` их не ограничил. */
   const platforms = useMemo(() => offeredPlatforms(sources), [sources]);
   const memory = useLastPlatform(meeting, 'music');
   const platform: MusicPlatform | null = lastPlatform(memory.last, platforms) ?? platforms[0] ?? null;

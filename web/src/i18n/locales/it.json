@@ -2961,7 +2961,6 @@
   },
   "music": {
     "sources": {
-      "upload": "File audio",
       "yandex": "Yandex Music",
       "unknown": "Musica"
     },
@@ -2973,22 +2972,11 @@
         "find": "Cerca su YouTube o incolla un link",
         "link": "Link a un video YouTube"
       },
-      "soundcloud": {
-        "hint": "Brani, remix e set degli artisti",
-        "find": "Cerca su SoundCloud o incolla un link",
-        "link": "Link a un brano SoundCloud"
-      },
       "yandex": {
         "hint": "Catalogo tramite l'account della stanza",
         "find": "Cerca su Yandex Music o incolla un link",
         "link": "Link a un brano Yandex Music",
         "short": "Yandex"
-      },
-      "upload": {
-        "name": "I tuoi file",
-        "hint": "File audio da questo dispositivo",
-        "drop": "Trascina qui i file audio",
-        "short": "File"
       }
     },
     "player": {
@@ -3004,7 +2992,7 @@
       },
       "firstTrack": "Aggiungi il primo brano",
       "addedBy": "Aggiunto da {{name}}",
-      "emptyHint": "Trova un brano qui sotto, incolla un link o carica un file",
+      "emptyHint": "Trova un brano qui sotto o incolla un link",
       "position": "Posizione nel brano",
       "shuffle": "Mescola la coda",
       "resume": "Riprendi la musica",
@@ -3029,11 +3017,10 @@
       "count_other": "{{count}} brani"
     },
     "search": {
-      "notOurs": "La musica non apre link di questo tipo. Vanno bene YouTube, SoundCloud e Yandex Music",
+      "notOurs": "La musica non apre link di questo tipo. Vanno bene YouTube e Yandex Music",
       "added": "Aggiunto: {{title}}",
       "track": "brano",
       "refusals": {
-        "preview": "Solo un'anteprima",
         "unavailable": "Non aggiungibile",
         "unavailableYandex": "Non disponibile",
         "denied": "Nessun diritto"
@@ -3052,15 +3039,9 @@
       "searching": "Ricerca",
       "noAnswer": "La piattaforma non ha risposto",
       "nothing": "Nessun risultato",
-      "add": "Aggiungi alla coda: {{title}}"
-    },
-    "upload": {
-      "failed": "Impossibile aggiungere il brano",
-      "tooBig": "«{{name}}»: massimo {{limit}} MB per brano",
-      "input": "Aggiungi file musicali",
-      "button": "Carica file",
-      "cancel": "Annulla",
-      "hint": "fino a {{limit}} MB e 60 minuti per brano"
+      "add": "Aggiungi alla coda: {{title}}",
+      "showMore": "Mostra altri {{count}}",
+      "queued": "In coda"
     },
     "yandex": {
       "connected": "Account collegato",
@@ -3133,7 +3114,9 @@
         "hint": "Riunioni e musica dalla tua chat di Telegram",
         "connect": "Collega la riunione a una chat",
         "bound": "Riunione collegata a una chat",
-        "boundNote": "Riunione collegata a una chat di Telegram"
+        "boundNote": "Riunione collegata a una chat di Telegram",
+        "creatorOnly": "Può collegarla chi ha creato la riunione",
+        "off": "Al momento non disponibile su questo server"
       },
       "any-game": {
         "name": "Qualsiasi gioco",
@@ -3141,9 +3124,7 @@
       }
     },
     "music": {
-      "files": "I tuoi file audio",
-      "queue": "Una coda comune per tutta la riunione",
-      "withFiles": "{{list}} e i tuoi file"
+      "queue": "Una coda comune per tutta la riunione"
     }
   },
   "services": {

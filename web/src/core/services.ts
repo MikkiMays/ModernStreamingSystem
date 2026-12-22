@@ -1,14 +1,15 @@
 import { ApiError, request } from '../api/client';
 import type { Admission } from '../api/types';
-import { t as translate, type Translate } from '../i18n';
+import type { Translate } from '../i18n';
 import { CATALOG_TIMEOUT, within } from './cinema/reach';
 import { clientHeaders } from './client-kind';
 
 /**
- * Откуда трек в очереди. YouTube и SoundCloud — площадки без аккаунта (E06-B, T18). `telegram` — трек из
- * беседы прежнего бота: новых таких нет, а старые ещё могут стоять в очередях и показываются как раньше.
+ * Откуда трек в очереди. YouTube — площадка без аккаунта (E06-B, T18). `telegram` — трек из беседы прежнего
+ * бота: новых таких нет. Трек убранного источника (SoundCloud, свой файл — до 22.12.2026) доживает в очереди
+ * свои сутки без знака площадки (`musicSourceName` → «Музыка»).
  */
-export type MusicSource = 'upload' | 'telegram' | 'yandex' | 'youtube' | 'soundcloud';
+export type MusicSource = 'telegram' | 'yandex' | 'youtube';
 export interface MusicTrack {
   id: string;
   title: string;
@@ -20,17 +21,16 @@ export interface MusicTrack {
   cover: string | null;
 }
 /**
- * Имена источников латиницей — так их пишут на любом языке. Остальные («Аудиофайл», «Яндекс
- * Музыка») — в каталоге (`music.sources`).
+ * Имена источников латиницей — так их пишут на любом языке. Остальные («Яндекс Музыка») — в
+ * каталоге (`music.sources`).
  */
 const BRANDS: Partial<Record<MusicSource, string>> = {
   telegram: 'Telegram',
   youtube: 'YouTube',
-  soundcloud: 'SoundCloud',
 };
 /** Источник трека словами; незнакомый (новая служба знает больше) — просто «Музыка». */
 export function musicSourceName(t: Translate, source: MusicSource): string {
-  if (source === 'upload' || source === 'yandex') return t(($) => $.music.sources[source]);
+  if (source === 'yandex') return t(($) => $.music.sources.yandex);
   return BRANDS[source] ?? t(($) => $.music.sources.unknown);
 }
 /**
@@ -46,9 +46,11 @@ export interface PlatformTrack {
   title: string;
   artist: string;
   duration: number;
-  /** `false` — эфир, фрагмент SoundCloud Go+ или длиннее часа (предел службы, R116): в очередь не добавить. */
+  /** `false` — эфир или длиннее часа (предел службы, R116): в очередь не добавить. */
   available: boolean;
-  source: 'youtube' | 'soundcloud';
+  source: 'youtube';
+  /** Адрес картинки у службы (подписанный, `art.py`) или `null` — картинки у площадки нет. */
+  thumbnail?: string | null;
 }
 /**
  * Общие часы музыки: место `position` (с) звучит в момент `anchor` (мс по часам службы,
@@ -165,7 +167,7 @@ export class MusicApi {
       this.admission.credential,
     );
   /**
-   * Поиск на площадке без аккаунта: YouTube или SoundCloud. У службы на него жёсткий срок (как у
+   * Поиск на площадке без аккаунта (YouTube). У службы на него жёсткий срок (как у
    * каталога кинозала, R112), браузер ждёт на пять секунд дольше (`CATALOG_TIMEOUT`): дольше ответа
    * уже не будет. Площадку, до которой сервер не достаёт, служба отказывает сразу (`MUSIC_UNREACHABLE`).
    */
@@ -182,27 +184,6 @@ export class MusicApi {
       { ...post({ url, commandId: crypto.randomUUID() }), signal: AbortSignal.timeout(180000) },
       this.admission.credential,
     );
-  async upload(file: File, signal: AbortSignal) {
-    const response = await fetch(`/api/v1${this.base}/music/upload/${crypto.randomUUID()}`, {
-      method: 'PUT',
-      signal,
-      body: file,
-      headers: {
-        Authorization: `Bearer ${this.admission.credential}`,
-        'Content-Type': 'application/octet-stream',
-        'X-Filename': encodeURIComponent(file.name),
-      },
-    });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      throw new ApiError(
-        response.status,
-        'MUSIC_UPLOAD_FAILED',
-        body.detail ?? translate(($) => $.music.upload.failed),
-      );
-    }
-    return response.json() as Promise<MusicState>;
-  }
 }
 
 export interface YandexAccount {
@@ -225,6 +206,8 @@ export interface YandexTrack {
   artist: string;
   duration: number;
   available: boolean;
+  /** Адрес картинки у службы, как у {@link PlatformTrack}. */
+  thumbnail?: string | null;
 }
 export class YandexApi {
   private base: string;

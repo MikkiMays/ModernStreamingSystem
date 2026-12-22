@@ -614,11 +614,12 @@ const telegramCalls = (fetchMock: ReturnType<typeof serve>) =>
   fetchMock.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/api/v1/telegram/'));
 
 describe('карточка Telegram на витрине', () => {
-  it('не создателю панель недоступна: прежнее «Скоро», служба не спрашивается', async () => {
+  it('не создателю — кто подключает, а не «Скоро»; служба не спрашивается', async () => {
     const fetchMock = serve({ username: 'cord_online_bot', ready: true });
     mount(meetingWith([]));
     const card = screen.getByText('Telegram').closest('li')!;
-    expect(within(card).getByText('Скоро')).toBeInTheDocument();
+    expect(card).toHaveTextContent('Подключает создатель встречи');
+    expect(within(card).queryByText('Скоро')).toBeNull();
     expect(within(card).queryByRole('button')).toBeNull();
     await settle();
     expect(telegramCalls(fetchMock)).toEqual([]);
@@ -638,7 +639,7 @@ describe('карточка Telegram на витрине', () => {
     expect(await screen.findByRole('button', { name: /^Telegram/ })).toBeInTheDocument();
   });
 
-  it('служба не готова (привязка выключена) — «Скоро»; а привязанную встречу создатель всё равно откроет', async () => {
+  it('служба не готова (привязка выключена) — не кнопка; а привязанную встречу создатель всё равно откроет', async () => {
     serve({ username: 'cord_online_bot', ready: false });
     mount(meetingWith(['telegram.link']));
     await settle();
@@ -650,11 +651,15 @@ describe('карточка Telegram на витрине', () => {
     expect(card).toHaveTextContent('Встреча привязана к беседе');
   });
 
-  it('службы нет (404 без кода) — «Скоро» и создателю; у привязанной — не «Скоро», а что она привязана', async () => {
+  it('службы нет (404 без кода) — «недоступно», а у привязанной — что она привязана; «Скоро» нигде', async () => {
     serve(null);
     mount(meetingWith(['telegram.link']));
     await settle();
-    await waitFor(() => expect(screen.getByText('Telegram').closest('li')).toHaveTextContent('Скоро'));
+    await waitFor(() =>
+      expect(screen.getByText('Telegram').closest('li')).toHaveTextContent(
+        'Сейчас недоступно на этом сервере',
+      ),
+    );
     expect(screen.queryByRole('button', { name: /^Telegram/ })).toBeNull();
     cleanup();
     serve(null);

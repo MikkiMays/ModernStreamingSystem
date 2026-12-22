@@ -11,18 +11,22 @@ import { coverUrl, type MusicTrack } from '../core/services';
  */
 export function MusicCover({
   track,
+  src,
   size = 'sm',
 }: {
   track?: Pick<MusicTrack, 'cover'> | null;
+  /** Готовый адрес картинки — у найденного трека, которого в очереди ещё нет. */
+  src?: string | null;
   size?: 'sm' | 'lg';
 }) {
   const [broken, setBroken] = useState<string | null>(null);
-  const cover = track?.cover && track.cover !== broken ? track.cover : null;
+  const wanted = src ?? (track?.cover ? coverUrl(track.cover) : null);
+  const cover = wanted !== broken ? wanted : null;
   return (
     <span className={`music-cover music-cover--${size}`} aria-hidden="true">
       {cover ? (
         <img
-          src={coverUrl(cover)}
+          src={cover}
           alt=""
           loading="lazy"
           decoding="async"

@@ -218,8 +218,8 @@ it('помнит недавние ссылки кинозала — только
 
 it('помнит прошлый выбор площадки у музыки и кинозала — только имя площадки (T59)', () => {
   expect(readPreferences().lastPlatform).toEqual({});
-  savePreferences({ lastPlatform: { music: 'soundcloud', cinema: 'rutube' } });
-  expect(readPreferences().lastPlatform).toEqual({ music: 'soundcloud', cinema: 'rutube' });
+  savePreferences({ lastPlatform: { music: 'yandex', cinema: 'rutube' } });
+  expect(readPreferences().lastPlatform).toEqual({ music: 'yandex', cinema: 'rutube' });
   localStorage.setItem(
     'cord:preferences:v1',
     JSON.stringify({ lastPlatform: { music: '<script>', cinema: 42, games: 'poker' } }),

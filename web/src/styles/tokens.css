@@ -87,9 +87,6 @@
   --palette-brand-youtube: #ff3d3d;
   --palette-brand-youtube-on-light: #c81e1e;
   --palette-brand-youtube-on-dark: #ff6b6b;
-  --palette-brand-soundcloud: #ff5500;
-  --palette-brand-soundcloud-on-light: #b63c00;
-  --palette-brand-soundcloud-on-dark: #ff8a4d;
   --palette-brand-yandex: #ffcc00;
   --palette-brand-yandex-on-light: #7a5d00;
   --palette-brand-yandex-on-dark: #ffd633;
@@ -339,8 +336,6 @@
   --qr-bg: var(--palette-white);
   --brand-youtube: var(--palette-brand-youtube);
   --brand-youtube-ink: var(--palette-white);
-  --brand-soundcloud: var(--palette-brand-soundcloud);
-  --brand-soundcloud-ink: var(--palette-white);
   --brand-yandex: var(--palette-brand-yandex);
   --brand-yandex-ink: var(--palette-slate-900);
   --brand-twitch: var(--palette-brand-twitch);
@@ -439,7 +434,6 @@
   --player-glow: 0.7;
   --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none' stroke='%235f6878' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.75 6 6.25 11 1.75'/%3E%3C/svg%3E");
   --brand-youtube-text: var(--palette-brand-youtube-on-light);
-  --brand-soundcloud-text: var(--palette-brand-soundcloud-on-light);
   --brand-yandex-text: var(--palette-brand-yandex-on-light);
   --brand-twitch-text: var(--palette-brand-twitch-on-light);
   --brand-rutube-text: var(--palette-brand-rutube-on-light);
@@ -510,7 +504,6 @@
   --player-glow: 0.8;
   --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none' stroke='%238d97a8' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.75 6 6.25 11 1.75'/%3E%3C/svg%3E");
   --brand-youtube-text: var(--palette-brand-youtube-on-dark);
-  --brand-soundcloud-text: var(--palette-brand-soundcloud-on-dark);
   --brand-yandex-text: var(--palette-brand-yandex-on-dark);
   --brand-twitch-text: var(--palette-brand-twitch-on-dark);
   --brand-rutube-text: var(--palette-brand-rutube-on-dark);
@@ -580,7 +573,6 @@
     --player-glow: 0.8;
     --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none' stroke='%238d97a8' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.75 6 6.25 11 1.75'/%3E%3C/svg%3E");
     --brand-youtube-text: var(--palette-brand-youtube-on-dark);
-    --brand-soundcloud-text: var(--palette-brand-soundcloud-on-dark);
     --brand-yandex-text: var(--palette-brand-yandex-on-dark);
     --brand-twitch-text: var(--palette-brand-twitch-on-dark);
     --brand-rutube-text: var(--palette-brand-rutube-on-dark);

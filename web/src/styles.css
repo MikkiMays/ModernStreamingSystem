@@ -337,7 +337,9 @@ h2 {
   --brand-accent: var(--blue);
   display: inline-flex;
   align-items: center;
+  /* Целый пиксель: с дробным зазором (11,27 при 26 px) слово начиналось между пикселями и выглядело мыльным. */
   gap: calc(var(--brand-h) * 13 / 30);
+  gap: round(calc(var(--brand-h) * 13 / 30), 1px);
   height: var(--brand-h);
   color: var(--text);
   flex: none;
@@ -350,6 +352,7 @@ h2 {
   height: var(--brand-h);
   width: auto;
   aspect-ratio: 66 / 30;
+  shape-rendering: geometricPrecision;
 }
 /*
   Подсказка про экран «Домой» — предложение, а не шаг, который надо пройти, и закрывается оно навсегда.

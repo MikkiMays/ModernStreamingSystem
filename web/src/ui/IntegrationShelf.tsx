@@ -11,15 +11,9 @@ export interface ShelfView {
   live?: Partial<Record<ShelfId, string>>;
   /** Какая соседняя группа мешает открыть эту — её имя. */
   blockedBy?: Partial<Record<ShelfId, string>>;
-  /**
-   * «Скоро», которая здесь уже готова: карточка — кнопка, как у готовых групп, на своём месте витрины (Telegram — за
-   * чертой; шаг 4б, `telegramOpens`).
-   */
+  /** Кому карточка за чертой открывается — тому она кнопка, как готовые группы (Telegram — `telegramOpens`). */
   opens?: Partial<Record<ShelfId, boolean>>;
-  /**
-   * «Скоро», у которой здесь уже есть что сказать: строка о том, что есть, без «Скоро» и без нажатия (Telegram у
-   * привязанной встречи — тем, кому панель не открыть: «Встреча привязана к беседе Telegram», шаг 4б).
-   */
+  /** Строка карточки за чертой, когда она не кнопка (`telegramFact`); без неё — обычная подсказка. */
   facts?: Partial<Record<ShelfId, string>>;
   onOpen: (id: ShelfId) => void;
 }
@@ -39,9 +33,8 @@ export function IntegrationShelf({
   onOpen,
 }: ShelfView) {
   const { t } = useTranslation();
-  const isSoon = (item: ShelfItem) => item.soon && !opens[item.id];
-  const ready = SHELF.filter((item) => !item.apart && !isSoon(item));
-  const soon = SHELF.filter((item) => !item.apart && isSoon(item));
+  const ready = SHELF.filter((item) => !item.apart && !item.soon);
+  const soon = SHELF.filter((item) => !item.apart && item.soon);
   const apart = SHELF.filter((item) => item.apart);
 
   const readyCard = (item: ShelfItem) => {
@@ -74,24 +67,24 @@ export function IntegrationShelf({
     );
   };
 
+  /** Готовая интеграция, которую подключает не этот человек: строка о том, что есть, — ни кнопки, ни «Скоро». */
+  const factCard = (item: ShelfItem) => (
+    <li
+      key={item.id}
+      className="service-group service-group--soon service-group--fact"
+      style={item.brand ? paint(item.brand) : undefined}
+    >
+      <span className="service-group__icon" aria-hidden="true">
+        <item.icon size={20} />
+      </span>
+      <span className="service-group__text">
+        <b>{shelfName(t, item.id)}</b>
+        <small>{facts[item.id] ?? shelfHint(t, item.id)}</small>
+      </span>
+    </li>
+  );
+
   const soonCard = (item: ShelfItem) => {
-    const fact = facts[item.id];
-    if (fact)
-      return (
-        <li
-          key={item.id}
-          className="service-group service-group--soon service-group--fact"
-          style={item.brand ? paint(item.brand) : undefined}
-        >
-          <span className="service-group__icon" aria-hidden="true">
-            <item.icon size={20} />
-          </span>
-          <span className="service-group__text">
-            <b>{shelfName(t, item.id)}</b>
-            <small>{fact}</small>
-          </span>
-        </li>
-      );
     return (
       <li key={item.id} className="service-group service-group--soon">
         <span className="service-group__icon" aria-hidden="true">
@@ -119,7 +112,7 @@ export function IntegrationShelf({
         className="integration-shelf__soon integration-shelf__apart"
         aria-label={t(($) => $.integrations.apart)}
       >
-        {apart.map((item) => (isSoon(item) ? soonCard(item) : <li key={item.id}>{readyCard(item)}</li>))}
+        {apart.map((item) => (opens[item.id] ? <li key={item.id}>{readyCard(item)}</li> : factCard(item)))}
       </ul>
     </div>
   );

@@ -1,4 +1,4 @@
-import { Cloud, Disc3, FileAudio, Music2, Send, SquarePlay, type LucideIcon } from 'lucide-react';
+import { Disc3, Music2, Send, SquarePlay, type LucideIcon } from 'lucide-react';
 import { musicSourceName, type MusicSource } from '../core/services';
 import type { Translate } from '../i18n';
 import type { MusicQuery } from './music-playback';
@@ -9,36 +9,31 @@ import type { BrandId } from './brands';
  * Площадки музыки — вкладки внутри плеера (R44; прежде — экран выбора при входе, T59, В-5).
  *
  * ПОЧЕМУ ПЛОЩАДКА, А НЕ ОДНО ПОЛЕ НА ВСЁ. После E06-B название искалось сразу во всех источниках, и
- * ответ приходил тремя группами — YouTube, SoundCloud, Яндекс вперемешку по важности. Поэтому поиск и
+ * ответ приходил группами вперемешку по важности. Поэтому поиск и
  * ссылки — на выбранной площадке. Владелец попросил, чтобы «внутри плеера» можно было переключаться
  * между площадками и там же искать: выбор — вкладкой в самом плеере, и устройство его помнит. Очередь
  * одна на встречу и от площадки не зависит: смена площадки меняет только то, где ищут, — плеер,
  * очередь и бот остаются как были.
  *
  * Какие площадки есть — решает сервер (`MUSIC_SOURCES` → `catalog.sources`); по умолчанию включено
- * всё, YouTube и SoundCloud тоже. Telegram — не площадка выбора: треки из беседы присылает бот, и
- * в панели встречи у него нет ни поиска, ни кнопки (интеграция Telegram — «Скоро», E09).
+ * всё. SoundCloud и «Свои файлы» убраны по слову владельца (22.12.2026). Telegram — не площадка выбора: в
+ * панели музыки у него нет ни поиска, ни кнопки.
  */
-export type MusicPlatform = Extract<MusicSource, 'youtube' | 'soundcloud' | 'yandex' | 'upload'>;
-/** Площадка с полем поиска и ссылок; у «Своих файлов» вместо поля — загрузка. */
-export type SearchPlatform = Exclude<MusicPlatform, 'upload'>;
+export type MusicPlatform = Extract<MusicSource, 'youtube' | 'yandex'>;
 
 /**
- * Порядок выбора — порядок подсказки витрины (`musicHint`): сначала площадки без аккаунта, которые
- * работают сразу, потом Яндекс (нужен аккаунт комнаты), последними — свои файлы.
+ * Порядок выбора — порядок подсказки витрины (`musicHint`): сначала площадка без аккаунта, которая
+ * работает сразу, потом Яндекс (нужен аккаунт комнаты).
  */
-export const MUSIC_PLATFORMS: readonly MusicPlatform[] = ['youtube', 'soundcloud', 'yandex', 'upload'];
+export const MUSIC_PLATFORMS: readonly MusicPlatform[] = ['youtube', 'yandex'];
 
 /**
  * Знак и бренд плитки (`ui/brands.ts`, R33). Цвета площадок — их собственные (YouTube — тот же, что
- * у кинозала); на жёлтом Яндекса знак тёмный. Свои файлы — цвет музыки: это не чужая площадка, а вход
- * для того, что уже есть у человека, и цвет приложения интеграции не берут.
+ * у кинозала); на жёлтом Яндекса знак тёмный.
  */
 const LOOK: Record<MusicPlatform, Pick<PlatformTile<MusicPlatform>, 'icon' | 'brand'>> = {
   youtube: { icon: SquarePlay, brand: 'youtube' },
-  soundcloud: { icon: Cloud, brand: 'soundcloud' },
   yandex: { icon: Disc3, brand: 'yandex' },
-  upload: { icon: FileAudio, brand: 'music' },
 };
 
 /**
@@ -46,9 +41,7 @@ const LOOK: Record<MusicPlatform, Pick<PlatformTile<MusicPlatform>, 'icon' | 'br
  * показывает цвет площадки. Игла, громкость, ⏯ и эквалайзер — монохромные.
  */
 export function sourceBrand(source: MusicSource): BrandId {
-  return source === 'youtube' || source === 'soundcloud' || source === 'yandex' || source === 'telegram'
-    ? source
-    : 'music';
+  return source === 'youtube' || source === 'yandex' || source === 'telegram' ? source : 'music';
 }
 
 /** Знак источника трека: тот же, что у вкладки площадки; Telegram — бумажный самолётик. */
@@ -74,18 +67,11 @@ export function lastPlatform(
   return isMusicPlatform(remembered) && offered.includes(remembered) ? remembered : null;
 }
 
-/** Имя площадки. У загрузки оно своё («Свои файлы»), у трека — «Аудиофайл» (`musicSourceName`). */
-export function platformName(t: Translate, id: MusicPlatform): string {
-  return id === 'upload' ? t(($) => $.music.platforms.upload.name) : musicSourceName(t, id);
-}
-
 /**
- * Короткое имя для вкладки плеера (R128): «Яндекс» и «Файлы» — полные имена вчетвером в панель 360
- * не входят. Имена латиницей (YouTube, SoundCloud) короче не бывают.
+ * Короткое имя для вкладки плеера (R128): «Яндекс». YouTube короче не бывает.
  */
 export function platformShort(t: Translate, id: MusicPlatform): string {
   if (id === 'yandex') return t(($) => $.music.platforms.yandex.short);
-  if (id === 'upload') return t(($) => $.music.platforms.upload.short);
   return musicSourceName(t, id);
 }
 
@@ -96,7 +82,7 @@ export function platformTiles(
 ): PlatformTile<MusicPlatform>[] {
   return offered.map((id) => ({
     id,
-    name: platformName(t, id),
+    name: musicSourceName(t, id),
     short: platformShort(t, id),
     note: t(($) => $.music.platforms[id].hint),
     ...LOOK[id],
@@ -107,7 +93,7 @@ export function platformTiles(
  * Что делать с набранным в поле площадки.
  *
  * - `search` — слова: поиск только на этой площадке;
- * - `link` — ссылка этой площадки: YouTube и SoundCloud ставят трек в очередь, ссылка Яндекса уходит
+ * - `link` — ссылка этой площадки: YouTube ставит трек в очередь, ссылка Яндекса уходит
  *   в его поиск (там трек проверяется на доступность аккаунту);
  * - `elsewhere` — ссылка другой включённой площадки: её не добавляют молча здесь, а предлагают
  *   перейти туда — иначе «поиск и ссылки только на выбранной площадке» был бы неправдой;
@@ -118,13 +104,13 @@ export type QueryRoute =
   | { kind: 'empty' }
   | { kind: 'search'; text: string }
   | { kind: 'link'; url: string }
-  | { kind: 'elsewhere'; platform: SearchPlatform; url: string }
-  | { kind: 'off'; platform: SearchPlatform }
+  | { kind: 'elsewhere'; platform: MusicPlatform; url: string }
+  | { kind: 'off'; platform: MusicPlatform }
   | { kind: 'foreign' };
 
 export function routeQuery(
   query: MusicQuery,
-  platform: SearchPlatform,
+  platform: MusicPlatform,
   offered: readonly MusicPlatform[],
 ): QueryRoute {
   switch (query.kind) {

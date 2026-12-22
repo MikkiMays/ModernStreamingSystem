@@ -19,7 +19,6 @@ import type { CSSProperties } from 'react';
  */
 export type BrandId =
   | 'youtube'
-  | 'soundcloud'
   | 'yandex'
   | 'twitch'
   | 'rutube'
@@ -50,7 +49,6 @@ const DARK = '#1b1f27';
 
 export const BRANDS: Record<BrandId, Brand> = {
   youtube: { color: '#ff3d3d', ink: WHITE, text: { light: '#c81e1e', dark: '#ff6b6b' } },
-  soundcloud: { color: '#ff5500', ink: WHITE, text: { light: '#b63c00', dark: '#ff8a4d' } },
   yandex: { color: '#ffcc00', ink: DARK, text: { light: '#7a5d00', dark: '#ffd633' } },
   twitch: { color: '#9147ff', ink: WHITE, text: { light: '#6f2fd6', dark: '#b48aff' } },
   rutube: { color: '#1c80e3', ink: WHITE, text: { light: '#1a66b8', dark: '#5aa8ff' } },

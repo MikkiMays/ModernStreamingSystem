@@ -12,7 +12,7 @@ import { PlatformPicker, PlatformTabs } from './PlatformPicker';
 
 afterEach(cleanup);
 
-const tiles = platformTiles(t, ['youtube', 'soundcloud', 'yandex', 'upload']);
+const tiles = platformTiles(t, ['youtube', 'yandex']);
 
 const picker = (patch: Partial<Parameters<typeof PlatformPicker>[0]> = {}) => {
   const props = {
@@ -40,13 +40,11 @@ describe('экран выбора площадки', () => {
     const buttons = within(group()).getAllByRole('button');
     expect(buttons.map((button) => button.querySelector('b')?.textContent)).toEqual([
       'YouTube',
-      'SoundCloud',
       'Яндекс Музыка',
-      'Свои файлы',
     ]);
     expect(buttons.every((button) => button.querySelector('small')?.textContent)).toBe(true);
-    fireEvent.click(tile('SoundCloud'));
-    expect(props.onPick).toHaveBeenCalledWith('soundcloud');
+    fireEvent.click(tile('Яндекс Музыка'));
+    expect(props.onPick).toHaveBeenCalledWith('yandex');
     fireEvent.click(screen.getByRole('button', { name: 'Интеграции' }));
     expect(props.onBack).toHaveBeenCalled();
   });
@@ -62,7 +60,7 @@ describe('экран выбора площадки', () => {
     picker({ last: 'telegram', tiles: tiles.map((item, index) => ({ ...item, disabled: index === 0 })) });
     expect(screen.queryByText('Последний выбор')).toBeNull();
     expect(tile('YouTube')).toBeDisabled();
-    expect(tile('SoundCloud')).toHaveFocus();
+    expect(tile('Яндекс Музыка')).toHaveFocus();
   });
 
   it('витрина набора фокус страницы не забирает', () => {
@@ -99,13 +97,8 @@ describe('вкладки площадок', () => {
     const list = screen.getByRole('tablist', { name: 'Площадка' });
     const tabs = within(list).getAllByRole('tab');
     // Полное имя — у вкладки для диктора, на ней самой — короткое, если задано (R128).
-    expect(tabs.map((tab) => tab.getAttribute('aria-label'))).toEqual([
-      'YouTube',
-      'SoundCloud',
-      'Яндекс Музыка',
-      'Свои файлы',
-    ]);
-    expect(tabs.map((tab) => tab.textContent)).toEqual(['YouTube', 'SoundCloud', 'Яндекс', 'Файлы']);
+    expect(tabs.map((tab) => tab.getAttribute('aria-label'))).toEqual(['YouTube', 'Яндекс Музыка']);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['YouTube', 'Яндекс']);
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
     expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[0]]);
 
@@ -117,14 +110,14 @@ describe('вкладки площадок', () => {
       expect(onPick).toHaveBeenLastCalledWith(id);
     };
     act(() => tabs[0]!.focus());
-    await press('ArrowRight', 1, 'soundcloud');
-    await press('ArrowLeft', 0, 'youtube');
-    await press('ArrowLeft', 3, 'upload');
+    await press('ArrowRight', 1, 'yandex');
+    await press('ArrowRight', 0, 'youtube');
+    await press('ArrowLeft', 1, 'yandex');
     await press('Home', 0, 'youtube');
-    await press('End', 3, 'upload');
+    await press('End', 1, 'yandex');
 
-    fireEvent.click(tabs[2]!);
-    expect(onPick).toHaveBeenLastCalledWith('yandex');
-    expect(within(list).getByRole('tab', { name: 'Яндекс Музыка' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(tabs[0]!);
+    expect(onPick).toHaveBeenLastCalledWith('youtube');
+    expect(within(list).getByRole('tab', { name: 'YouTube' })).toHaveAttribute('aria-selected', 'true');
   });
 });

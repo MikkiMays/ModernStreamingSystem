@@ -11,7 +11,7 @@ import { CinemaGroup } from './cinema/CinemaGroup';
 import { GamesGroup } from './GamesGroup';
 import { IntegrationIntro } from './IntegrationIntro';
 import { IntegrationShelf } from './IntegrationShelf';
-import { musicHint, shelfName, telegramOpens, type ShelfId } from './integration-shelf';
+import { musicHint, shelfName, telegramFact, telegramOpens, type ShelfId } from './integration-shelf';
 import { MusicWidget } from './music/MusicWidget';
 import { useMusic } from './music/useMusic';
 import { gameActivity, musicActivity } from './services-status';
@@ -86,11 +86,6 @@ export function Services({ meeting }: { meeting: Meeting }) {
   });
   const bound = snapshot.titleLocked === true;
   const telegram = telegramOpens(creator, catalog.data, bound);
-  /*
-    Привязанная встреча, а панели этому человеку нет (не создатель или служба молчит): не «Скоро», а то, что есть, —
-    «Встреча привязана к беседе Telegram» (решение контролёра 13).
-  */
-  const telegramFact = bound && !telegram ? t(($) => $.integrations.shelf.telegram.boundNote) : undefined;
   const [boardError, setBoardError] = useState('');
   const [bringing, setBringing] = useState(false);
   /**
@@ -151,7 +146,7 @@ export function Services({ meeting }: { meeting: Meeting }) {
               : {}),
           }}
           opens={{ telegram }}
-          facts={telegramFact ? { telegram: telegramFact } : {}}
+          facts={telegram ? {} : { telegram: telegramFact(t, creator, catalog.data, bound) }}
           live={{
             cinema: running.cinema ? t(($) => $.services.cinemaLive) : undefined,
             music: musicStatus.active ? musicStatus.label : undefined,

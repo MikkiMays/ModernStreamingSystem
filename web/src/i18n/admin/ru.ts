@@ -672,7 +672,6 @@ export const text = {
         vk: 'VK Видео',
         ivi: 'ivi',
         yandex: 'Яндекс Музыка',
-        soundcloud: 'SoundCloud',
       },
       game: { durak: 'Дурак', poker: 'Покер', chess: 'Шахматы', gartic: 'Рисовалка' },
       cause: {

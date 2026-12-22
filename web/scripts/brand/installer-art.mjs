@@ -37,6 +37,9 @@ const { WORD_PATH, DOT_PATH } = (() => {
   return { WORD_PATH: pick('WORD_PATH'), DOT_PATH: pick('DOT_PATH') };
 })();
 
+/** Подъём слова к центру знака — тот же, что `WORD_LIFT` в `ui/brand/Logo.tsx`. */
+const WORD_LIFT = 2.64;
+
 const bars = (fill) => `
   <g fill="${fill}">
     <rect x="2" y="6" width="6" height="18" rx="3" transform="rotate(-15 5 15)"/>
@@ -55,8 +58,10 @@ const icon = (size) => `
 const lockup = (scale, color = TEXT) => `
   <g transform="scale(${scale})">
     ${bars(ACCENT)}
-    <path fill="${color}" d="${WORD_PATH}"/>
-    <path fill="${ACCENT}" d="${DOT_PATH}"/>
+    <g transform="translate(0 -${WORD_LIFT})">
+      <path fill="${color}" d="${WORD_PATH}"/>
+      <path fill="${ACCENT}" d="${DOT_PATH}"/>
+    </g>
   </g>`;
 
 /** Боковая картинка: тёмная сцена, плита знака с мягкой тенью, марка внизу. 164×314. */

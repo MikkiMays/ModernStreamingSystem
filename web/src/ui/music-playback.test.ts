@@ -24,7 +24,7 @@ const song = (id: string): MusicTrack => ({
   artist: '',
   duration: 100,
   addedBy: 'Кто-то',
-  source: 'upload',
+  source: 'youtube',
   cover: null,
 });
 
@@ -50,14 +50,10 @@ describe('часы и очередь музыкальной панели', () =>
   });
 
   it('предлагает только те источники, которые есть у сервера, и в своём порядке', () => {
-    expect(offeredSources(['soundcloud', 'yandex', 'upload', 'какой-то новый'])).toEqual([
-      'upload',
-      'yandex',
-      'soundcloud',
-    ]);
-    expect(offeredSources(undefined)).toEqual(['upload', 'yandex', 'youtube', 'soundcloud']);
-    // Музыки из беседы Telegram больше нет (прежний бот снят): служба постарше ещё называет её — не предлагаем.
-    expect(offeredSources(['upload', 'telegram'])).toEqual(['upload']);
+    expect(offeredSources(['soundcloud', 'yandex', 'upload', 'какой-то новый'])).toEqual(['yandex']);
+    expect(offeredSources(undefined)).toEqual(['yandex', 'youtube']);
+    // Убранные источники (беседа Telegram, SoundCloud, свои файлы) служба постарше ещё называет — не предлагаем.
+    expect(offeredSources(['upload', 'telegram', 'soundcloud'])).toEqual([]);
   });
 
   /** Главное свойство предсказания: оно живёт ровно до первого состояния новее своего. */
@@ -278,7 +274,6 @@ describe('одно поле: поиск или ссылка', () => {
       kind: 'link',
       source: 'youtube',
     });
-    expect(classifyQuery('https://m.soundcloud.com/artist/track')).toMatchObject({ source: 'soundcloud' });
     expect(classifyQuery('https://music.yandex.ru/album/1/track/2')).toMatchObject({ source: 'yandex' });
   });
 

@@ -11,7 +11,7 @@ import { MusicApi } from '../core/services';
 
 /*
   Вход в музыку — сразу плеер (R44): площадки — вкладками внутри него, а не экраном выбора при каждом
-  входе. YouTube и SoundCloud включены по умолчанию, `MUSIC_SOURCES` ограничивает, смена площадки не
+  входе. YouTube и Яндекс включены по умолчанию, `MUSIC_SOURCES` ограничивает, смена площадки не
   трогает очередь, выбор помнит устройство и при следующем входе он тот же. Площадку, до которой сервер
   не достаёт (R112), видно на вкладке, а вместо поиска — «недоступна с этого сервера» и «Повторить».
 */
@@ -134,11 +134,11 @@ const tab = (name: string) =>
   within(screen.getByRole('tablist', { name: 'Площадка' })).getByRole('tab', { name });
 
 describe('вход в музыку', () => {
-  it('сразу плеер с вкладками площадок — YouTube и SoundCloud включены по умолчанию', async () => {
+  it('сразу плеер с вкладками площадок — YouTube и Яндекс; SoundCloud и файлов нет, даже если служба их ещё называет', async () => {
     serve();
     mount(meetingWith());
     openMusic();
-    await waitFor(() => expect(tabs()).toEqual(['YouTube', 'SoundCloud', 'Яндекс Музыка', 'Свои файлы']));
+    await waitFor(() => expect(tabs()).toEqual(['YouTube', 'Яндекс Музыка']));
     // Экрана выбора площадки больше нет: открыта первая, поле поиска и плеер — сразу.
     expect(screen.queryByRole('group', { name: 'Площадки музыки' })).toBeNull();
     expect(tab('YouTube')).toHaveAttribute('aria-selected', 'true');
@@ -150,10 +150,10 @@ describe('вход в музыку', () => {
   });
 
   it('`MUSIC_SOURCES` ограничивает вкладки', async () => {
-    serve(['upload', 'yandex']);
+    serve(['yandex']);
     mount(meetingWith());
     openMusic();
-    await waitFor(() => expect(tabs()).toEqual(['Яндекс Музыка', 'Свои файлы']));
+    await waitFor(() => expect(tabs()).toEqual(['Яндекс Музыка']));
   });
 
   it('вкладка открывает площадку: поле — только её, выбор запомнен на устройстве', async () => {
@@ -161,10 +161,11 @@ describe('вход в музыку', () => {
     const meeting = meetingWith();
     mount(meeting);
     openMusic();
-    fireEvent.click(await screen.findByRole('tab', { name: 'SoundCloud' }));
-    expect(tab('SoundCloud')).toHaveAttribute('aria-selected', 'true');
-    expect(await screen.findByLabelText('Найти в SoundCloud или вставить ссылку')).toBeInTheDocument();
-    expect(meeting.media.saveSettings).toHaveBeenLastCalledWith({ lastPlatform: { music: 'soundcloud' } });
+    fireEvent.click(await screen.findByRole('tab', { name: 'Яндекс Музыка' }));
+    expect(tab('Яндекс Музыка')).toHaveAttribute('aria-selected', 'true');
+    // Без аккаунта Яндекса искать нечем: на его площадке — вход, а не поле.
+    expect(await screen.findByRole('button', { name: 'Подключить' })).toBeInTheDocument();
+    expect(meeting.media.saveSettings).toHaveBeenLastCalledWith({ lastPlatform: { music: 'yandex' } });
   });
 
   it('смена площадки вкладкой не трогает очередь и ничего не шлёт службе', async () => {
@@ -172,9 +173,6 @@ describe('вход в музыку', () => {
     mount(meetingWith());
     openMusic();
     expect(await screen.findByText('Второй трек')).toBeInTheDocument();
-    fireEvent.click(tab('Свои файлы'));
-    expect(screen.getByRole('button', { name: 'Загрузить файлы' })).toBeInTheDocument();
-    expect(screen.queryByRole('searchbox')).toBeNull();
     fireEvent.click(tab('Яндекс Музыка'));
     expect(await screen.findByRole('button', { name: 'Подключить' })).toBeInTheDocument();
     fireEvent.click(tab('YouTube'));
@@ -189,22 +187,24 @@ describe('вход в музыку', () => {
     mount(meetingWith());
     openMusic();
     const field = await screen.findByRole('searchbox');
-    fireEvent.change(field, { target: { value: 'https://soundcloud.com/artist/track' } });
+    fireEvent.change(field, { target: { value: 'https://music.yandex.ru/album/1/track/2' } });
     fireEvent.submit(screen.getByRole('search'));
-    fireEvent.click(screen.getByRole('button', { name: 'Перейти: SoundCloud' }));
-    expect(tab('SoundCloud')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('searchbox')).toHaveValue('https://soundcloud.com/artist/track');
+    fireEvent.click(screen.getByRole('button', { name: 'Перейти: Яндекс Музыка' }));
+    expect(tab('Яндекс Музыка')).toHaveAttribute('aria-selected', 'true');
   });
 
   it('при следующем входе площадка та же, что выбрали, а не экран выбора', async () => {
     serve();
-    mount(meetingWith({ music: 'upload' }));
+    mount(meetingWith({ music: 'yandex' }));
     openMusic();
-    expect(await screen.findByRole('tab', { name: 'Свои файлы' })).toHaveAttribute('aria-selected', 'true');
-    fireEvent.click(tab('SoundCloud'));
+    expect(await screen.findByRole('tab', { name: 'Яндекс Музыка' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    fireEvent.click(tab('YouTube'));
     fireEvent.click(screen.getByRole('button', { name: 'Интеграции' }));
     openMusic();
-    expect(await screen.findByRole('tab', { name: 'SoundCloud' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('tab', { name: 'YouTube' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('group', { name: 'Площадки музыки' })).toBeNull();
   });
 
@@ -244,7 +244,7 @@ describe('площадка недоступна с этого сервера (R1
     openMusic();
     expect(await screen.findByText('YouTube недоступен с этого сервера')).toBeInTheDocument();
     expect(tab('YouTube')).toHaveAttribute('data-reach', 'down');
-    expect(tab('SoundCloud')).not.toHaveAttribute('data-reach');
+    expect(tab('Яндекс Музыка')).not.toHaveAttribute('data-reach');
     expect(screen.queryByRole('searchbox')).toBeNull();
     // Плеер и очередь — на месте: недоступна площадка, а не музыка.
     expect(screen.getByText('Играющий трек')).toBeInTheDocument();
@@ -254,8 +254,8 @@ describe('площадка недоступна с этого сервера (R1
         vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/services/catalog')),
       ).toHaveLength(2),
     );
-    fireEvent.click(tab('SoundCloud'));
-    expect(screen.getByLabelText('Найти в SoundCloud или вставить ссылку')).toBeInTheDocument();
+    fireEvent.click(tab('Яндекс Музыка'));
+    expect(await screen.findByRole('button', { name: 'Подключить' })).toBeInTheDocument();
   });
 
   it('по отказу поиска: служба ответила MUSIC_UNREACHABLE — площадка отмечена сразу, без ожидания', async () => {
@@ -281,14 +281,14 @@ describe('площадка недоступна с этого сервера (R1
 });
 
 describe('витрина встречи', () => {
-  it('каталог без `telegram` — витрина цела, Telegram «Скоро»', async () => {
+  it('каталог без `telegram` — витрина цела, Telegram не «Скоро»', async () => {
     // Прежний бот снят; поле `telegram` в каталоге — заглушка для вкладок, открытых до выкатки, и уйдёт.
     serve(['youtube']);
     mount(meetingWith());
     // Подсказка музыки — из каталога: «YouTube» вместо всех площадок значит, что ответ пришёл и прочитан.
     expect(await screen.findByText('YouTube', { selector: 'small' })).toBeInTheDocument();
     const telegram = screen.getByText('Telegram').closest('li')!;
-    expect(within(telegram).getByText('Скоро')).toBeInTheDocument();
+    expect(within(telegram).queryByText('Скоро')).toBeNull();
     expect(within(telegram).queryByRole('button')).toBeNull();
   });
 });

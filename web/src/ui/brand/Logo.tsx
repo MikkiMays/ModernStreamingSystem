@@ -4,7 +4,7 @@ import { DOT_PATH, WORD_PATH, WORD_RIGHT } from './wordmark-paths';
 /**
  * Марка Cord — рисунок, а не текст (T24): три полосы под −15° и слово «cord.», обведённое из Inter
  * Variable (`web/scripts/brand/wordmark.py`). Пропорции — прежнего текстового логотипа: знак 30 px,
- * 13 px до слова, базовая линия на 25.5 px, — поэтому замена ничего не сдвигает.
+ * 13 px до слова; по высоте строчные буквы стоят на центре знака ({@link WORD_LIFT}).
  *
  * Цвета берутся из токенов: полосы и точка — `--brand-accent`, слово — цвет текста вокруг.
  */
@@ -51,13 +51,20 @@ export function CordMark({ size = 30, className }: { size?: number; className?: 
 }
 
 const WORD_WIDTH = Math.ceil(WORD_RIGHT) - 43;
+/**
+ * На сколько слово поднято к знаку. Контуры стоят на базовой линии прежнего текстового логотипа, и середина
+ * строчных «cor» (9,47…25,81) приходилась на 17,64 — на 2,64 ниже центра знака (15): слово читалось съехавшим
+ * вниз. Глаз равняет знак по строчным, а не по выносной «d», поэтому центр берётся по ним.
+ */
+export const WORD_LIFT = 2.64;
+const WORD_BOX = `43 ${WORD_LIFT} ${WORD_WIDTH} 30`;
 
 /** Слово «cord.» той же высоты строки, что и знак. */
 export function CordWordmark({ height = 30, className }: { height?: number; className?: string }) {
   return (
     <svg
       className={className}
-      viewBox={`43 0 ${WORD_WIDTH} 30`}
+      viewBox={WORD_BOX}
       height={height}
       width={(height * WORD_WIDTH) / 30}
       aria-hidden="true"
@@ -85,7 +92,7 @@ export function Logo({ height, className }: { height?: number; className?: strin
       <svg className="brand-mark" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
         <Bars fill="var(--brand-accent, currentColor)" />
       </svg>
-      <svg className="brand-word" viewBox={`43 0 ${WORD_WIDTH} 30`} aria-hidden="true" focusable="false">
+      <svg className="brand-word" viewBox={WORD_BOX} aria-hidden="true" focusable="false">
         <path d={WORD_PATH} fill="currentColor" />
         <path d={DOT_PATH} fill="var(--brand-accent, currentColor)" />
       </svg>

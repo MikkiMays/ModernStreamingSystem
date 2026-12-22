@@ -13,8 +13,9 @@ import type { BrandId } from './brands';
  * подключает его только создатель встречи.
  *
  * Карточка «Скоро» не нажимается: у неё нет действия, есть одна строка о том, что это будет.
- * Telegram — «Скоро» по умолчанию, а готовой карточкой — только создателю, когда служба Telegram готова привязывать
- * (шаг 4б, {@link telegramOpens}): карточка ведёт в панель «Подключить Telegram» (`ui/telegram/ConnectTelegram`).
+ * Telegram — не «Скоро»: связь с беседой готова (владелец, 22.12.2026). Кому панель «Подключить Telegram»
+ * (`ui/telegram/ConnectTelegram`) не открыть — не создателю, — карточка говорит, кто подключает
+ * ({@link telegramFact}), без кнопки и без обещания.
  *
  * Здесь — только устройство витрины; имя и строка карточки — в каталоге (`integrations.shelf.<id>`):
  * {@link shelfName} и {@link shelfHint}.
@@ -38,15 +39,15 @@ export const SHELF: readonly ShelfItem[] = [
   { id: 'standup', icon: MicVocal, soon: true },
   // Доска (R159) — готова: открывается на сцене, как кинозал и игры.
   { id: 'board', icon: Presentation, soon: false, brand: 'board' },
-  // «Скоро», пока витрине не сказали иного (`IntegrationShelf` → `opens`): готова ли — решает {@link telegramOpens}.
-  { id: 'telegram', icon: Send, soon: true, apart: true, brand: 'telegram' },
+  // Кнопкой — тому, кому открывается панель ({@link telegramOpens}), остальным — строкой ({@link telegramFact}).
+  { id: 'telegram', icon: Send, soon: false, apart: true, brand: 'telegram' },
 ];
 
 /**
  * Карточка Telegram ведёт в панель «Подключить Telegram» (шаг 4б): только создателю (`you.can` — `telegram.link`; не
  * создателю служба всё равно откажет), когда служба Telegram есть (`catalog` не `null`) и готова привязывать
  * (`ready`) — или встреча уже привязана: отвязать её создатель может и при выключенной привязке (`TELEGRAM_BIND_OFF`
- * гасит только выдачу кода). Иначе — прежнее «Скоро».
+ * гасит только выдачу кода). Иначе — строка без нажатия ({@link telegramFact}).
  */
 export function telegramOpens(
   creator: boolean,
@@ -54,6 +55,23 @@ export function telegramOpens(
   bound: boolean,
 ): boolean {
   return creator && !!catalog && (catalog.ready || bound);
+}
+
+/**
+ * Что говорит карточка Telegram тому, кому панель не открыть: привязанная встреча — что она привязана (любому);
+ * не создателю — что подключает создатель; создателю — что службы сейчас нет. Ответа каталога ещё нет — обычная
+ * подсказка: «недоступно», которое через миг станет кнопкой, было бы враньём.
+ */
+export function telegramFact(
+  t: Translate,
+  creator: boolean,
+  catalog: { ready: boolean } | null | undefined,
+  bound: boolean,
+): string {
+  if (bound) return t(($) => $.integrations.shelf.telegram.boundNote);
+  if (!creator) return t(($) => $.integrations.shelf.telegram.creatorOnly);
+  if (catalog === undefined) return shelfHint(t, 'telegram');
+  return t(($) => $.integrations.shelf.telegram.off);
 }
 
 /** Имя карточки. «Telegram» пишется латиницей на любом языке и в каталог не идёт. */
@@ -68,16 +86,12 @@ export function shelfHint(t: Translate, id: ShelfId): string {
 }
 
 /** Источники, которые подсказка называет по имени, — в этом порядке. */
-const NAMED: readonly MusicSource[] = ['youtube', 'soundcloud', 'yandex'];
+const NAMED: readonly MusicSource[] = ['youtube', 'yandex'];
 
 /** Подсказка группы «Музыка»: какие источники включены на этом сервере (`catalog.sources`). */
 export function musicHint(t: Translate, sources: readonly MusicSource[]): string {
   const names = NAMED.filter((source) => sources.includes(source)).map((source) =>
     musicSourceName(t, source),
   );
-  const files = sources.includes('upload');
-  if (!names.length)
-    return files ? t(($) => $.integrations.music.files) : t(($) => $.integrations.music.queue);
-  const list = names.join(', ');
-  return files ? t(($) => $.integrations.music.withFiles, { list }) : list;
+  return names.length ? names.join(', ') : t(($) => $.integrations.music.queue);
 }

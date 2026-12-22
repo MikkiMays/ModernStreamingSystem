@@ -10,7 +10,7 @@ import type { MusicClock, MusicSource, MusicState, MusicTrack } from '../core/se
 import { clockPosition } from '../media/music-sync';
 
 /** Источники, которые панель предлагает. `telegram` из `MusicSource` — нет: музыки из беседы больше нет. */
-export const MUSIC_SOURCES: MusicSource[] = ['upload', 'yandex', 'youtube', 'soundcloud'];
+export const MUSIC_SOURCES: MusicSource[] = ['yandex', 'youtube'];
 
 /** Минуты и секунды. Отрицательное и дробное приводится к тому, что можно показать. */
 export function formatDuration(value: number) {
@@ -224,12 +224,11 @@ export function dropIndex(middles: number[], y: number): number {
 export type MusicQuery =
   | { kind: 'empty' }
   | { kind: 'text'; text: string }
-  | { kind: 'link'; source: 'youtube' | 'soundcloud' | 'yandex'; url: string }
+  | { kind: 'link'; source: 'youtube' | 'yandex'; url: string }
   | { kind: 'foreign' };
 
-const LINK_SOURCES: [RegExp, 'youtube' | 'soundcloud' | 'yandex'][] = [
+const LINK_SOURCES: [RegExp, 'youtube' | 'yandex'][] = [
   [/^(?:(?:www|m|music)\.)?youtube\.com$|^(?:www\.)?youtu\.be$/, 'youtube'],
-  [/^(?:(?:www|m)\.)?soundcloud\.com$/, 'soundcloud'],
   [/^music\.yandex\.(?:ru|com|kz|by|uz)$/, 'yandex'],
 ];
 

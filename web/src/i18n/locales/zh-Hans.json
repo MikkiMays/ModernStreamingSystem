@@ -2897,7 +2897,6 @@
   },
   "music": {
     "sources": {
-      "upload": "音频文件",
       "yandex": "Yandex Music",
       "unknown": "音乐"
     },
@@ -2909,22 +2908,11 @@
         "find": "在 YouTube 搜索或粘贴链接",
         "link": "YouTube 视频链接"
       },
-      "soundcloud": {
-        "hint": "曲目、混音和艺人现场",
-        "find": "在 SoundCloud 搜索或粘贴链接",
-        "link": "SoundCloud 曲目链接"
-      },
       "yandex": {
         "hint": "通过房间账号访问曲库",
         "find": "在 Yandex Music 搜索或粘贴链接",
         "link": "Yandex Music 曲目链接",
         "short": "Yandex"
-      },
-      "upload": {
-        "name": "自己的文件",
-        "hint": "此设备上的音频文件",
-        "drop": "把音频文件拖到这里",
-        "short": "文件"
       }
     },
     "player": {
@@ -2940,7 +2928,7 @@
       },
       "firstTrack": "添加第一首曲目",
       "addedBy": "由 {{name}} 添加",
-      "emptyHint": "在下方查找曲目、粘贴链接或上传文件",
+      "emptyHint": "在下方查找曲目或粘贴链接",
       "position": "播放进度",
       "shuffle": "随机播放队列",
       "resume": "继续播放音乐",
@@ -2963,11 +2951,10 @@
       "count_other": "{{count}} 首"
     },
     "search": {
-      "notOurs": "音乐无法打开这类链接。支持 YouTube、SoundCloud 和 Yandex Music",
+      "notOurs": "音乐无法打开这类链接。支持 YouTube 和 Yandex Music",
       "added": "已添加：{{title}}",
       "track": "曲目",
       "refusals": {
-        "preview": "仅试听片段",
         "unavailable": "无法添加",
         "unavailableYandex": "不可用",
         "denied": "无权限"
@@ -2986,15 +2973,9 @@
       "searching": "正在搜索",
       "noAnswer": "平台没有响应",
       "nothing": "未找到结果",
-      "add": "加入队列：{{title}}"
-    },
-    "upload": {
-      "failed": "无法添加曲目",
-      "tooBig": "“{{name}}”：每首曲目最大 {{limit}} MB",
-      "input": "添加音乐文件",
-      "button": "上传文件",
-      "cancel": "取消",
-      "hint": "每首最大 {{limit}} MB、最长 60 分钟"
+      "add": "加入队列：{{title}}",
+      "showMore": "再显示 {{count}} 个",
+      "queued": "已在队列中"
     },
     "yandex": {
       "connected": "账号已连接",
@@ -3067,7 +3048,9 @@
         "hint": "从你的 Telegram 群聊发起会议和音乐",
         "connect": "将会议关联到群聊",
         "bound": "会议已关联到群聊",
-        "boundNote": "会议已关联到 Telegram 群聊"
+        "boundNote": "会议已关联到 Telegram 群聊",
+        "creatorOnly": "由会议创建者关联",
+        "off": "此服务器暂不可用"
       },
       "any-game": {
         "name": "任意游戏",
@@ -3075,9 +3058,7 @@
       }
     },
     "music": {
-      "files": "自己的音频文件",
-      "queue": "全体共享的播放队列",
-      "withFiles": "{{list}}及自己的文件"
+      "queue": "全体共享的播放队列"
     }
   },
   "services": {

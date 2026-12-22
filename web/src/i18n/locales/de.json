@@ -2929,7 +2929,6 @@
   },
   "music": {
     "sources": {
-      "upload": "Audiodatei",
       "yandex": "Yandex Music",
       "unknown": "Musik"
     },
@@ -2941,22 +2940,11 @@
         "find": "Auf YouTube suchen oder Link einfügen",
         "link": "Link zu einem YouTube-Video"
       },
-      "soundcloud": {
-        "hint": "Tracks, Remixe und Sets von Künstlern",
-        "find": "Auf SoundCloud suchen oder Link einfügen",
-        "link": "Link zu einem SoundCloud-Track"
-      },
       "yandex": {
         "hint": "Katalog über das Konto des Raums",
         "find": "In Yandex Music suchen oder Link einfügen",
         "link": "Link zu einem Yandex-Music-Titel",
         "short": "Yandex"
-      },
-      "upload": {
-        "name": "Eigene Dateien",
-        "hint": "Audiodateien von diesem Gerät",
-        "drop": "Zieh Audiodateien hierher",
-        "short": "Dateien"
       }
     },
     "player": {
@@ -2972,7 +2960,7 @@
       },
       "firstTrack": "Füg den ersten Titel hinzu",
       "addedBy": "Hinzugefügt von {{name}}",
-      "emptyHint": "Such unten einen Titel, füg einen Link ein oder lade eine Datei hoch",
+      "emptyHint": "Such unten einen Titel oder füg einen Link ein",
       "position": "Position im Titel",
       "shuffle": "Warteschlange mischen",
       "resume": "Musik fortsetzen",
@@ -2996,11 +2984,10 @@
       "count_other": "{{count}} Titel"
     },
     "search": {
-      "notOurs": "Solche Links öffnet die Musik nicht. YouTube, SoundCloud und Yandex Music funktionieren",
+      "notOurs": "Solche Links öffnet die Musik nicht. YouTube und Yandex Music funktionieren",
       "added": "Hinzugefügt: {{title}}",
       "track": "Titel",
       "refusals": {
-        "preview": "Nur Ausschnitt",
         "unavailable": "Nicht hinzufügbar",
         "unavailableYandex": "Nicht verfügbar",
         "denied": "Keine Rechte"
@@ -3019,15 +3006,9 @@
       "searching": "Suche läuft",
       "noAnswer": "Die Plattform hat nicht geantwortet",
       "nothing": "Nichts gefunden",
-      "add": "Zur Warteschlange hinzufügen: {{title}}"
-    },
-    "upload": {
-      "failed": "Titel konnte nicht hinzugefügt werden",
-      "tooBig": "„{{name}}“: höchstens {{limit}} MB pro Titel",
-      "input": "Musikdateien hinzufügen",
-      "button": "Dateien hochladen",
-      "cancel": "Abbrechen",
-      "hint": "bis zu {{limit}} MB und 60 Minuten pro Titel"
+      "add": "Zur Warteschlange hinzufügen: {{title}}",
+      "showMore": "{{count}} weitere anzeigen",
+      "queued": "In der Warteschlange"
     },
     "yandex": {
       "connected": "Konto verbunden",
@@ -3100,7 +3081,9 @@
         "hint": "Meetings und Musik aus deinem Telegram-Chat",
         "connect": "Meeting mit einem Chat verbinden",
         "bound": "Meeting ist mit einem Chat verbunden",
-        "boundNote": "Meeting ist mit einem Telegram-Chat verbunden"
+        "boundNote": "Meeting ist mit einem Telegram-Chat verbunden",
+        "creatorOnly": "Verbinden kann, wer das Meeting erstellt hat",
+        "off": "Auf diesem Server gerade nicht verfügbar"
       },
       "any-game": {
         "name": "Beliebiges Spiel",
@@ -3108,9 +3091,7 @@
       }
     },
     "music": {
-      "files": "Eigene Audiodateien",
-      "queue": "Eine gemeinsame Warteschlange für das ganze Meeting",
-      "withFiles": "{{list}} und eigene Dateien"
+      "queue": "Eine gemeinsame Warteschlange für das ganze Meeting"
     }
   },
   "services": {

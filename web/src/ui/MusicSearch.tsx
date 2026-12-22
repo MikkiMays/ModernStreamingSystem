@@ -1,28 +1,33 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowRight, LoaderCircle, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, Check, LoaderCircle, Plus, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { musicSourceName, type MusicState, type PlatformTrack, type YandexTrack } from '../core/services';
 import { unreachableRefusal } from '../core/cinema/reach';
 import { problemNoted } from './cinema/catalog/notes';
 import { Button, IconButton } from './kit';
+import { MusicCover } from './MusicCover';
 import { classifyQuery, formatDuration } from './music-playback';
-import { routeQuery, type MusicPlatform, type SearchPlatform } from './music-platforms';
+import { routeQuery, type MusicPlatform } from './music-platforms';
 import { failureText } from '../core/failure';
 
-type Searchable = SearchPlatform;
+/** Сколько найденного видно сразу: пять строк — ответ, а не простыня; остальное — «Показать ещё». */
+export const SHOWN = 5;
+/** Больше этого не показываем и по «Показать ещё»: дальше точнее спросить иначе. */
+const MOST = 10;
 
 interface Found {
   key: string;
   title: string;
   artist: string;
   duration: number;
-  /** Почему не добавить, если нельзя: эфир, фрагмент, недоступно аккаунту. */
+  /** Адрес картинки у службы; `null` — знак музыки. */
+  picture: string | null;
+  /** Почему не добавить, если нельзя: эфир, недоступно аккаунту. */
   refusal: string | null;
   add: () => Promise<MusicState>;
 }
 
-interface Group {
-  source: Searchable;
+interface Results {
   status: 'loading' | 'done' | 'error';
   found: Found[];
   error?: string;
@@ -31,10 +36,10 @@ interface Group {
 /** Что панель умеет искать и добавлять — уже с учётом прав (`you.can`) и того, что включено. */
 export interface MusicSearchAbilities {
   /** Площадка поля (T59): поиск и ссылки — только её. */
-  platform: SearchPlatform;
+  platform: MusicPlatform;
   /** Площадки, включённые на этом сервере (`catalog.sources`): ссылка другой из них зовёт туда. */
   offered: readonly MusicPlatform[];
-  /** Можно ли искать на YouTube и SoundCloud (`music.search`). */
+  /** Можно ли искать на YouTube (`music.search`). */
   canSearch: boolean;
   searchPlatform: (source: PlatformTrack['source'], query: string) => Promise<PlatformTrack[]>;
   /** Добавить по ссылке или из найденного (`music.link`); `null` — нельзя. */
@@ -51,7 +56,7 @@ export interface MusicSearchAbilities {
  * Поле площадки (T59; прежде — одно поле на все источники, T18): название — поиск на этой площадке,
  * её ссылка — сразу в очередь.
  *
- * Ссылку YouTube и SoundCloud служба скачивает и ставит в очередь без лишнего шага; ссылка Яндекс
+ * Ссылку YouTube служба ставит в очередь без лишнего шага; ссылка Яндекс
  * Музыки идёт в его поиск — трек там проверяется на доступность аккаунту, и человек видит его до
  * добавления. Ссылка другой включённой площадки молча не добавляется: под полем — «Перейти» туда,
  * и ссылка переезжает в поле той площадки (`onSwitch`).
@@ -69,7 +74,7 @@ export function MusicSearch({
   /** Перейти на другую площадку с этим текстом в её поле. */
   onSwitch?: (platform: MusicPlatform, text: string) => void;
   /** Служба отказала: площадка недоступна с этого сервера (`MUSIC_UNREACHABLE`, R112). */
-  onUnreachable?: (platform: SearchPlatform) => void;
+  onUnreachable?: (platform: MusicPlatform) => void;
   /** С чем поле открывается: ссылка, принесённая с другой площадки. */
   initialQuery?: string;
   /** Под полем. */
@@ -78,20 +83,25 @@ export function MusicSearch({
   const { t } = useTranslation();
   const id = useId();
   const [query, setQuery] = useState(initialQuery);
-  const [groups, setGroups] = useState<Group[]>([]);
+  const [results, setResults] = useState<Results | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  /** Что из найденного уже добавлено отсюда: на месте «+» — галочка. */
+  const [done, setDone] = useState<ReadonlySet<string>>(() => new Set());
   const [adding, setAdding] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   /** Ссылка другой площадки — и куда с ней перейти. */
-  const [elsewhere, setElsewhere] = useState<{ platform: SearchPlatform; url: string } | null>(null);
+  const [elsewhere, setElsewhere] = useState<{ platform: MusicPlatform; url: string } | null>(null);
   const asked = useRef(0);
   const { platform, offered, canSearch, searchPlatform, addLink, yandex } = abilities;
   const canFind = platform === 'yandex' ? !!yandex?.connected : canSearch;
 
   const reset = () => {
     asked.current += 1;
-    setGroups([]);
+    setResults(null);
+    setExpanded(false);
+    setDone(new Set());
     setError('');
     setElsewhere(null);
   };
@@ -108,10 +118,9 @@ export function MusicSearch({
     title: track.title,
     artist: track.artist,
     duration: track.duration,
+    picture: track.thumbnail ?? null,
     refusal: !track.available
-      ? track.source === 'soundcloud' && track.duration === 30
-        ? t(($) => $.music.search.refusals.preview)
-        : t(($) => $.music.search.refusals.unavailable)
+      ? t(($) => $.music.search.refusals.unavailable)
       : addLink
         ? null
         : t(($) => $.music.search.refusals.denied),
@@ -122,6 +131,7 @@ export function MusicSearch({
     title: track.title,
     artist: track.artist,
     duration: track.duration,
+    picture: track.thumbnail ?? null,
     refusal: !track.available
       ? t(($) => $.music.search.refusals.unavailableYandex)
       : yandex?.add
@@ -129,29 +139,24 @@ export function MusicSearch({
         : t(($) => $.music.search.refusals.denied),
     add: () => yandex!.add!(track.id),
   });
-  const run = (sources: Searchable[], text: string) => {
+  const run = (text: string) => {
     const ticket = ++asked.current;
-    setGroups(sources.map((source) => ({ source, status: 'loading', found: [] })));
-    for (const source of sources) {
-      const work: Promise<Found[]> =
-        source === 'yandex'
-          ? yandex!.search(text).then((tracks) => tracks.map(yandexFound))
-          : searchPlatform(source, text).then((tracks) => tracks.map(platformFound));
-      void work
-        .then((found) => ({ status: 'done' as const, found }))
-        .catch((e: unknown) => {
-          // Площадка недоступна отсюда — это знание о площадке, а не об одном вопросе: её вкладка
-          // помечается, и вместо поиска встаёт «недоступна с этого сервера» с «Повторить».
-          if (unreachableRefusal(e)) onUnreachable?.(source);
-          return { status: 'error' as const, found: [], error: problemNoted(t, e, 'music') };
-        })
-        .then((result) => {
-          if (asked.current !== ticket) return;
-          setGroups((current) =>
-            current.map((group) => (group.source === source ? { ...group, ...result } : group)),
-          );
-        });
-    }
+    setResults({ status: 'loading', found: [] });
+    const work: Promise<Found[]> =
+      platform === 'yandex'
+        ? yandex!.search(text).then((tracks) => tracks.map(yandexFound))
+        : searchPlatform(platform, text).then((tracks) => tracks.map(platformFound));
+    void work
+      .then((found): Results => ({ status: 'done', found: found.slice(0, MOST) }))
+      .catch((e: unknown): Results => {
+        // Площадка недоступна отсюда — это знание о площадке, а не об одном вопросе: её вкладка
+        // помечается, и вместо поиска встаёт «недоступна с этого сервера» с «Повторить».
+        if (unreachableRefusal(e)) onUnreachable?.(platform);
+        return { status: 'error', found: [], error: problemNoted(t, e, 'music') };
+      })
+      .then((result) => {
+        if (asked.current === ticket) setResults(result);
+      });
   };
 
   const submit = async (event: FormEvent) => {
@@ -174,11 +179,11 @@ export function MusicSearch({
         if (platform === 'yandex') {
           if (!yandex?.connected) return setError(t(($) => $.music.search.connectToSearch));
         } else if (!canSearch) return setError(t(($) => $.music.search.locked));
-        return run([platform], what.text);
+        return run(what.text);
       case 'link':
         if (platform === 'yandex') {
           if (!yandex?.connected) return setError(t(($) => $.music.search.yandexConnect));
-          return run(['yandex'], what.url);
+          return run(what.url);
         }
         if (!addLink) return setError(t(($) => $.music.search.locked));
         setLinking(true);
@@ -201,6 +206,7 @@ export function MusicSearch({
     setNotice('');
     try {
       added(await item.add(), item.title);
+      setDone((current) => new Set(current).add(item.key));
     } catch (e) {
       setError(failureText(e, 'music'));
     } finally {
@@ -282,52 +288,110 @@ export function MusicSearch({
           )}
         </div>
       )}
-      {groups.map((group) => (
+      {results && (
         <section
-          key={group.source}
           className="music-results"
-          aria-label={t(($) => $.music.search.found, { name: musicSourceName(t, group.source) })}
+          aria-label={t(($) => $.music.search.found, { name: musicSourceName(t, platform) })}
+          aria-busy={results.status === 'loading' || undefined}
         >
-          <h5 className="music-results__source">
-            {musicSourceName(t, group.source)}
-            {group.status === 'loading' && (
-              <LoaderCircle size={12} className="spin" aria-label={t(($) => $.music.search.searching)} />
-            )}
-          </h5>
-          {group.status === 'error' ? (
-            <p className="music-results__empty">{group.error || t(($) => $.music.search.noAnswer)}</p>
-          ) : group.status === 'done' && !group.found.length ? (
+          {results.status === 'loading' ? (
+            <div
+              className="music-results__list"
+              role="status"
+              aria-label={t(($) => $.music.search.searching)}
+            >
+              {[0, 1, 2].map((row) => (
+                <div key={row} className="music-results__row music-results__ghost" aria-hidden="true">
+                  <span className="music-cover music-cover--sm" />
+                  <span className="music-results__text">
+                    <i />
+                    <i />
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : results.status === 'error' ? (
+            <p className="music-results__empty">{results.error || t(($) => $.music.search.noAnswer)}</p>
+          ) : !results.found.length ? (
             <p className="music-results__empty">{t(($) => $.music.search.nothing)}</p>
           ) : (
-            <ol className="music-results__list">
-              {group.found.map((item) => (
-                <li key={item.key} className="music-results__row">
-                  <div className="music-results__text">
-                    <strong>{item.title}</strong>
-                    <small>{item.artist}</small>
-                  </div>
-                  <span className="music-results__time">
-                    {item.duration ? formatDuration(item.duration) : ''}
-                  </span>
-                  {item.refusal ? (
-                    <span className="music-results__refusal">{item.refusal}</span>
-                  ) : (
-                    <IconButton
-                      size="sm"
-                      className="music-results__add"
-                      label={t(($) => $.music.search.add, { title: item.title })}
+            <>
+              <ol className="music-results__list">
+                {(expanded ? results.found : results.found.slice(0, SHOWN)).map((item) => (
+                  <li key={item.key}>
+                    <FoundRow
+                      item={item}
+                      busy={adding === item.key}
+                      done={done.has(item.key)}
                       disabled={!!adding || linking}
-                      onClick={() => void add(item)}
-                    >
-                      {adding === item.key ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}
-                    </IconButton>
-                  )}
-                </li>
-              ))}
-            </ol>
+                      onAdd={() => void add(item)}
+                    />
+                  </li>
+                ))}
+              </ol>
+              {!expanded && results.found.length > SHOWN && (
+                <Button variant="quiet" size="sm" onClick={() => setExpanded(true)}>
+                  {t(($) => $.music.search.showMore, { count: results.found.length - SHOWN })}
+                </Button>
+              )}
+            </>
           )}
         </section>
-      ))}
+      )}
     </div>
+  );
+}
+
+/** Найденный трек: картинка, название, исполнитель с длительностью; нажатие по строке — в очередь. */
+function FoundRow({
+  item,
+  busy,
+  done,
+  disabled,
+  onAdd,
+}: {
+  item: Found;
+  busy: boolean;
+  done: boolean;
+  disabled: boolean;
+  onAdd: () => void;
+}) {
+  const { t } = useTranslation();
+  const body = (
+    <>
+      <MusicCover src={item.picture} />
+      <span className="music-results__text">
+        <strong>{item.title}</strong>
+        <small>
+          {[item.artist, item.duration ? formatDuration(item.duration) : ''].filter(Boolean).join(' · ')}
+        </small>
+      </span>
+    </>
+  );
+  if (item.refusal)
+    return (
+      <div className="music-results__row music-results__row--off">
+        {body}
+        <span className="music-results__refusal">{item.refusal}</span>
+      </div>
+    );
+  return (
+    <button
+      type="button"
+      className="music-results__row"
+      aria-label={t(($) => $.music.search.add, { title: item.title })}
+      aria-busy={busy || undefined}
+      disabled={disabled}
+      onClick={onAdd}
+    >
+      {body}
+      <span
+        className="music-results__mark"
+        data-done={(done && !busy) || undefined}
+        title={done && !busy ? t(($) => $.music.search.queued) : undefined}
+      >
+        {busy ? <LoaderCircle size={16} className="spin" /> : done ? <Check size={16} /> : <Plus size={16} />}
+      </span>
+    </button>
   );
 }

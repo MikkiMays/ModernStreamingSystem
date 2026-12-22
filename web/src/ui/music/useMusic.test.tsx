@@ -285,13 +285,13 @@ describe('useMusic', () => {
   });
 
   it('площадка, до которой сервер не достаёт, — по каталогу и по отказу; «Повторить» снимает отказ', async () => {
-    serve(undefined, { sources: ['youtube', 'soundcloud'], unreachable: ['youtube'] });
+    serve(undefined, { sources: ['youtube', 'yandex'], unreachable: ['youtube'] });
     const { panel } = both(meeting());
     await waitFor(() => expect(panel.result.current.unreachable('youtube')).toBe(true));
-    expect(panel.result.current.unreachable('soundcloud')).toBe(false);
-    act(() => panel.result.current.refuse('soundcloud'));
-    expect(panel.result.current.unreachable('soundcloud')).toBe(true);
+    expect(panel.result.current.unreachable('yandex')).toBe(false);
+    act(() => panel.result.current.refuse('yandex'));
+    expect(panel.result.current.unreachable('yandex')).toBe(true);
     act(() => panel.result.current.retry());
-    expect(panel.result.current.unreachable('soundcloud')).toBe(false);
+    expect(panel.result.current.unreachable('yandex')).toBe(false);
   });
 });

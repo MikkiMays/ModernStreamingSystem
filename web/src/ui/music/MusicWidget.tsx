@@ -10,7 +10,6 @@ import { Button } from '../kit';
 import { MusicPlayer, type MusicHearing } from '../MusicPlayer';
 import { MusicQueue } from '../MusicQueue';
 import { MusicSearch } from '../MusicSearch';
-import { MusicUpload } from '../MusicUpload';
 import { platformTiles, type MusicPlatform } from '../music-platforms';
 import { PlatformTabs } from '../PlatformPicker';
 import { useStore, useStoreValue } from '../primitives';
@@ -19,7 +18,7 @@ import type { MusicControl } from './useMusic';
 
 /**
  * Плеер музыки целиком (R44, R128, DESIGN → «Плеер»): «Сейчас играет» сверху, ниже площадки вкладками
- * и поле (или зона своих файлов), ещё ниже «Далее в очереди», под ней — «Убрать музыку из встречи».
+ * и поле, ещё ниже «Далее в очереди», под ней — «Убрать музыку из встречи».
  * Один и тот же в панели интеграций и в виджете над звонком (R31): управлять музыкой можно, не
  * переключаясь между интеграциями.
  *
@@ -115,17 +114,9 @@ function MusicBody({ meeting, music }: { meeting: Meeting; music: MusicControl }
   const canUse = can('music.control');
   const tiles = platformTiles(t, platforms);
   const yandexReady = yandexOn && can('yandex.search');
-  /** Чем добавлять на открытой площадке: поле поиска и ссылок, вход Яндекса или зона своих файлов. */
-  const adder = !platform ? null : platform !== 'upload' && music.unreachable(platform) ? (
+  /** Чем добавлять на открытой площадке: поле поиска и ссылок, вход Яндекса. */
+  const adder = !platform ? null : music.unreachable(platform) ? (
     <Unreachable name={musicSourceName(t, platform)} onRetry={music.retry} />
-  ) : platform === 'upload' ? (
-    <MusicUpload
-      canUse={can('music.upload')}
-      maxFileBytes={music.catalog?.maxFileBytes ?? 50 * 1024 * 1024}
-      upload={(file, signal) => api.upload(file, signal)}
-      onAdded={music.update}
-      onError={music.setError}
-    />
   ) : (
     <>
       {/* Аккаунт Яндекса — на его площадке, над полем: без аккаунта там искать нечем. */}
@@ -194,7 +185,7 @@ function MusicBody({ meeting, music }: { meeting: Meeting; music: MusicControl }
             current={platform}
             onPick={(id) => choose(id)}
             down={(id) =>
-              id !== 'upload' && music.unreachable(id)
+              music.unreachable(id)
                 ? t(($) => $.cinema.reach.unreachable, { name: musicSourceName(t, id) })
                 : null
             }

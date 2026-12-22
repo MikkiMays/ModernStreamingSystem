@@ -7,7 +7,6 @@ import { IntegrationShelf } from './IntegrationShelf';
 import { MusicPlayer } from './MusicPlayer';
 import { MusicQueue } from './MusicQueue';
 import { MusicSearch } from './MusicSearch';
-import { MusicUpload } from './MusicUpload';
 import { YandexIntegration } from './YandexIntegration';
 import { t } from '../i18n';
 import { musicHint } from './integration-shelf';
@@ -15,7 +14,7 @@ import { afterMove } from './music-playback';
 import { platformTiles, type MusicPlatform } from './music-platforms';
 import { PlatformTabs } from './PlatformPicker';
 
-const PLATFORMS: MusicPlatform[] = ['youtube', 'soundcloud', 'yandex', 'upload'];
+const PLATFORMS: MusicPlatform[] = ['youtube', 'yandex'];
 
 /**
  * Витрина и музыка на образцах — для страницы набора `/kit` (E16): без встречи, сервера и сети.
@@ -35,7 +34,7 @@ const track = (
 
 const QUEUE: MusicTrack[] = [
   track('n1', 'Ночной город', 'Северные огни', 254, 'youtube', 'sample-1.jpg'),
-  track('n2', 'Тихая гавань', 'Лёгкий бриз', 198, 'soundcloud', 'sample-2.jpg'),
+  track('n2', 'Тихая гавань', 'Лёгкий бриз', 198, 'yandex', 'sample-2.jpg'),
   track(
     'n3',
     'Очень длинное название трека, которое не помещается в одну строку панели',
@@ -44,7 +43,7 @@ const QUEUE: MusicTrack[] = [
     'yandex',
     null,
   ),
-  track('n4', 'Запись с репетиции', '', 1385, 'upload', null),
+  track('n4', 'Запись с репетиции', '', 1385, 'youtube', null),
   track('n5', 'Утро', 'Кофе и дождь', 171, 'telegram', 'sample-3.jpg'),
 ];
 
@@ -61,44 +60,23 @@ const STATE: MusicState = {
   queue: QUEUE,
 };
 
-const FOUND: Record<PlatformTrack['source'], PlatformTrack[]> = {
-  youtube: [
-    {
-      url: 'y1',
-      title: 'Ночной город (official audio)',
-      artist: 'Северные огни',
-      duration: 213,
-      available: true,
-      source: 'youtube',
-    },
-    {
-      url: 'y2',
-      title: 'Ночной город — живое выступление',
-      artist: 'Клуб',
-      duration: 342,
-      available: true,
-      source: 'youtube',
-    },
-  ],
-  soundcloud: [
-    {
-      url: 's1',
-      title: 'Ночной город (remix)',
-      artist: 'DJ Полночь',
-      duration: 255,
-      available: true,
-      source: 'soundcloud',
-    },
-    {
-      url: 's2',
-      title: 'Ночной город',
-      artist: 'Северные огни',
-      duration: 30,
-      available: false,
-      source: 'soundcloud',
-    },
-  ],
-};
+const FOUND: PlatformTrack[] = [
+  ['Ночной город (official audio)', 'Северные огни', 213],
+  ['Ночной город — живое выступление', 'Клуб', 342],
+  ['Midnight City', 'M83', 244],
+  ['Midnight City (a very long title of a full orchestral recording)', 'Orchestra', 611],
+  ['City at Night', 'Light Breeze', 187],
+  ['Night Radio', 'Live', 0],
+  ['Midnight City (instrumental)', 'Covers', 210],
+].map(([title, artist, duration], i) => ({
+  url: `y${i}`,
+  title: title as string,
+  artist: artist as string,
+  duration: duration as number,
+  available: duration !== 0,
+  source: 'youtube' as const,
+  thumbnail: i === 2 ? null : `/api/v1/services/music/covers/sample-${(i % 3) + 1}.jpg`,
+}));
 const YANDEX: YandexTrack[] = [
   { id: '1', title: 'Ночной город', artist: 'Северные огни', duration: 214, available: true },
 ];
@@ -137,7 +115,7 @@ function Sample({ theme }: { theme: 'light' | 'dark' }) {
       <Frame width={320}>
         <div className="services-panel">
           <IntegrationShelf
-            hints={{ music: musicHint(t, ['upload', 'yandex', 'youtube', 'soundcloud']) }}
+            hints={{ music: musicHint(t, ['yandex', 'youtube']) }}
             live={{ music: 'Играет', games: 'Покер: игра идёт' }}
             onOpen={() => {}}
           />
@@ -164,42 +142,32 @@ function Sample({ theme }: { theme: 'light' | 'dark' }) {
                 current={platform}
                 onPick={setPlatform}
               />
-              {platform === 'upload' ? (
-                <MusicUpload
-                  canUse
-                  maxFileBytes={50 * 1024 * 1024}
-                  upload={added}
-                  onAdded={() => {}}
-                  onError={() => {}}
-                />
-              ) : (
-                <>
-                  {platform === 'yandex' && (
-                    <YandexIntegration
-                      api={yandexApi}
-                      roomId={`kit-${theme}`}
-                      storedToken=""
-                      onStoredTokenChange={() => {}}
-                    />
-                  )}
-                  <MusicSearch
-                    key={platform}
-                    abilities={{
-                      platform,
-                      offered: PLATFORMS,
-                      canSearch: true,
-                      searchPlatform: async (source) => FOUND[source],
-                      addLink: added,
-                      yandex:
-                        platform === 'yandex'
-                          ? { connected: true, search: async () => YANDEX, add: added }
-                          : null,
-                    }}
-                    onSwitch={(next) => setPlatform(next)}
-                    onAdded={() => {}}
+              <>
+                {platform === 'yandex' && (
+                  <YandexIntegration
+                    api={yandexApi}
+                    roomId={`kit-${theme}`}
+                    storedToken=""
+                    onStoredTokenChange={() => {}}
                   />
-                </>
-              )}
+                )}
+                <MusicSearch
+                  key={platform}
+                  abilities={{
+                    platform,
+                    offered: PLATFORMS,
+                    canSearch: true,
+                    searchPlatform: async () => FOUND,
+                    addLink: added,
+                    yandex:
+                      platform === 'yandex'
+                        ? { connected: true, search: async () => YANDEX, add: added }
+                        : null,
+                  }}
+                  onSwitch={(next) => setPlatform(next)}
+                  onAdded={() => {}}
+                />
+              </>
             </div>
             <MusicQueue
               state={state}

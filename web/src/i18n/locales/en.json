@@ -2929,7 +2929,6 @@
   },
   "music": {
     "sources": {
-      "upload": "Audio file",
       "yandex": "Yandex Music",
       "unknown": "Music"
     },
@@ -2941,22 +2940,11 @@
         "find": "Search YouTube or paste a link",
         "link": "YouTube video link"
       },
-      "soundcloud": {
-        "hint": "Tracks, remixes, and artist sets",
-        "find": "Search SoundCloud or paste a link",
-        "link": "SoundCloud track link"
-      },
       "yandex": {
         "hint": "Catalog through the room's account",
         "find": "Search Yandex Music or paste a link",
         "link": "Yandex Music track link",
         "short": "Yandex"
-      },
-      "upload": {
-        "name": "Your files",
-        "hint": "Audio files from this device",
-        "drop": "Drag audio files here",
-        "short": "Files"
       }
     },
     "player": {
@@ -2972,7 +2960,7 @@
       },
       "firstTrack": "Add the first track",
       "addedBy": "Added by {{name}}",
-      "emptyHint": "Find a track below, paste a link, or upload a file",
+      "emptyHint": "Find a track below or paste a link",
       "position": "Track position",
       "shuffle": "Shuffle queue",
       "resume": "Resume music",
@@ -2996,11 +2984,10 @@
       "count_other": "{{count}} tracks"
     },
     "search": {
-      "notOurs": "Music doesn't open links like this. YouTube, SoundCloud, and Yandex Music links work",
+      "notOurs": "Music doesn't open links like this. YouTube and Yandex Music links work",
       "added": "Added: {{title}}",
       "track": "track",
       "refusals": {
-        "preview": "Preview only",
         "unavailable": "Can't add",
         "unavailableYandex": "Unavailable",
         "denied": "No rights"
@@ -3019,15 +3006,9 @@
       "searching": "Searching",
       "noAnswer": "The platform didn't respond",
       "nothing": "Nothing found",
-      "add": "Add to queue: {{title}}"
-    },
-    "upload": {
-      "failed": "Couldn't add the track",
-      "tooBig": "“{{name}}”: {{limit}} MB per track at most",
-      "input": "Add music files",
-      "button": "Upload files",
-      "cancel": "Cancel",
-      "hint": "up to {{limit}} MB and 60 minutes per track"
+      "add": "Add to queue: {{title}}",
+      "showMore": "Show {{count}} more",
+      "queued": "In the queue"
     },
     "yandex": {
       "connected": "Account connected",
@@ -3100,7 +3081,9 @@
         "hint": "Meetings and music from your Telegram chat",
         "connect": "Link the meeting to a chat",
         "bound": "Meeting linked to a chat",
-        "boundNote": "Meeting linked to a Telegram chat"
+        "boundNote": "Meeting linked to a Telegram chat",
+        "creatorOnly": "The meeting creator can link a chat",
+        "off": "Unavailable on this server right now"
       },
       "any-game": {
         "name": "Any game",
@@ -3108,9 +3091,7 @@
       }
     },
     "music": {
-      "files": "Your own audio files",
-      "queue": "One shared queue for the whole meeting",
-      "withFiles": "{{list}} and your own files"
+      "queue": "One shared queue for the whole meeting"
     }
   },
   "services": {

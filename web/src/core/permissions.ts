@@ -23,7 +23,6 @@ export type RoomAction =
   | 'music.view'
   | 'music.enable'
   | 'music.control'
-  | 'music.upload'
   | 'music.remove'
   | 'music.search'
   | 'music.link'
@@ -69,7 +68,6 @@ const KIND: Record<RoomAction, Kind> = {
   'music.view': 'participant',
   'music.enable': 'integrations',
   'music.control': 'integrations',
-  'music.upload': 'integrations',
   'music.remove': 'integrations',
   'music.search': 'integrations',
   'music.link': 'integrations',
