@@ -86,10 +86,6 @@
   background: var(--data-3);
 }
 
-.cap-legend i[data-slot='full'] {
-  background: color-mix(in srgb, var(--data-1) 35%, var(--surface-1));
-}
-
 .cap-resources,
 .cap-bars,
 .cap-grades,
@@ -106,7 +102,7 @@
 
 .cap-resources li {
   display: grid;
-  grid-template-columns: 170px minmax(0, 1fr) 124px;
+  grid-template-columns: 170px minmax(0, 1fr) 72px;
   align-items: center;
   gap: var(--space-4);
 }
@@ -142,17 +138,11 @@
 }
 
 .cap-resources__track i[data-part='low'] {
-  background: color-mix(in srgb, var(--data-1) 22%, transparent);
-}
-
-.cap-resources__track i[data-part='peak'] {
   background: var(--data-1);
 }
 
 .cap-resources__value {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
+  text-align: right;
   white-space: nowrap;
 }
 

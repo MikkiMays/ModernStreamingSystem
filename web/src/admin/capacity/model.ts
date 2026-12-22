@@ -115,12 +115,12 @@ export const LATENCY: { id: string; field: string; p95: number }[] = [
 ];
 
 /**
- * Запас по ресурсам, доли 0…1. `peak` — наибольшее за минуту с переезда (20–22.12.2026, VictoriaMetrics), вместе с
- * выкатками; `full` — сколько занято, когда канал дошёл до рабочего предела: от встреч до звонков вдвоём.
+ * Запас по ресурсам, доли 0…1: `full` — сколько занято, когда канал дошёл до рабочего предела, от встреч до звонков
+ * вдвоём. Нынешнего пика здесь нет: на продукте пока одни тестовые люди (слово владельца 22.12.2026).
  */
-export const RESOURCES: { id: 'port' | 'cpu' | 'memory' | 'disk'; peak: number; full: [number, number] }[] = [
-  { id: 'port', peak: 0.06, full: [0.7, 0.7] },
-  { id: 'cpu', peak: 0.16, full: [0.5, 0.76] },
-  { id: 'memory', peak: 0.13, full: [0.32, 0.32] },
-  { id: 'disk', peak: 0.04, full: [0.04, 0.04] },
+export const RESOURCES: { id: 'port' | 'cpu' | 'memory' | 'disk'; full: [number, number] }[] = [
+  { id: 'port', full: [0.7, 0.7] },
+  { id: 'cpu', full: [0.5, 0.76] },
+  { id: 'memory', full: [0.32, 0.32] },
+  { id: 'disk', full: [0.04, 0.04] },
 ];
