@@ -1,0 +1,286 @@
+/*
+  Плакат и окошко с маскотом (`Mascot.tsx`). Краска листа — переменные облика `--poster-*` (`look.ts` ставит их у корня
+  только фирменному облику): у «Cord» лист синий, в волнах, текст белый; у «Как в Telegram» переменных нет, и лист —
+  тихая поверхность темы с её текстом. Цветов здесь нет — только токены и переменные облика.
+*/
+.tg-poster,
+.tg-window {
+  --sheet-ink: var(--poster-ink, var(--text));
+  --sheet-muted: var(--poster-muted, var(--muted));
+}
+
+/*
+  Большой плакат. Текст — колонкой слева, справа место под маскота (`--figure`); лист режет его снизу и справа. Высота
+  — от содержимого, но не ниже 216: человечек виден хотя бы по пояс. Человечек выше листа (`--mascot`) и стоит левым
+  краем у своей колонки: всё, что шире, уходит за правый край листа. `--shift` — подвинуть позу так, чтобы голова
+  была видна целиком (у каждой позы голова в своём месте рисунка).
+*/
+.tg-poster {
+  --figure: 132px;
+  --mascot: 300px;
+  --shift: 0px;
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 216px;
+  overflow: hidden;
+  padding: var(--space-5);
+  padding-inline-end: calc(var(--figure) + var(--space-2));
+  border-radius: var(--radius-6);
+  background: var(--surface-1);
+  color: var(--sheet-ink);
+}
+:root[data-look='cord'] .tg-poster,
+:root[data-look='cord'] .tg-window__sheet {
+  background: linear-gradient(118deg, var(--poster-from), var(--poster-mid) 54%, var(--poster-to));
+}
+/*
+  Волны — картинкой поверх градиента, только у фирменного облика (у «Как в Telegram» файл не просится). Слева, под
+  текстом, волны гаснут: заголовок читается на ровном.
+*/
+.tg-poster__waves {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  pointer-events: none;
+}
+:root[data-look='cord'] .tg-poster__waves,
+:root[data-look='cord'] .tg-window__sheet::before {
+  background: url('./waves.webp') center / cover no-repeat;
+  opacity: 0.6;
+}
+:root[data-look='cord'] .tg-poster__waves {
+  -webkit-mask-image: linear-gradient(90deg, rgb(0 0 0 / 0.25), #000 70%);
+  mask-image: linear-gradient(90deg, rgb(0 0 0 / 0.25), #000 70%);
+}
+.tg-poster__figure {
+  position: absolute;
+  z-index: -1;
+  top: var(--space-4);
+  right: 0;
+  width: var(--figure);
+  height: var(--mascot);
+  translate: var(--shift) 0;
+  pointer-events: none;
+}
+.tg-poster__mascot,
+.tg-window__mascot {
+  display: block;
+  width: auto;
+  max-width: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.tg-poster__mascot {
+  height: var(--mascot);
+}
+.tg-poster[data-pose='cheer'] {
+  --shift: -6px;
+}
+.tg-poster[data-pose='ready'] {
+  --shift: -6px;
+}
+/* Машет рукой у правого края: поза меньше остальных, чтобы ладонь осталась на листе. */
+.tg-poster[data-pose='wave'] {
+  --mascot: 264px;
+  --shift: -6px;
+}
+.tg-poster__body {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--space-2);
+}
+/* Заголовок плаката — как на плакатах владельца: полужирный, плотный, до двух строк. */
+.tg-poster__title {
+  display: -webkit-box;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-size: 26px;
+  font-weight: var(--weight-bold);
+  line-height: 1.12;
+  letter-spacing: var(--tracking-display);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* Плакат без строки состояния говорит заголовком в три строки: «Здесь появятся ваши беседы». */
+.tg-poster__title:first-child {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+/* Заголовок-имя (название беседы — чужие слова любой длины) — кеглем меньше: в две строки входит больше. */
+.tg-poster__title--name {
+  font-size: 22px;
+  line-height: 1.16;
+}
+.tg-poster__caption {
+  max-width: 100%;
+  margin: 0;
+  color: var(--sheet-muted);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.tg-poster__caption--line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Строка состояния над заголовком: точка «идёт» и сколько людей — словами. */
+.tg-poster__lead {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--sheet-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+.tg-poster__lead > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/*
+  Действие плаката — под текстом, шириной по подписи. Длинная подпись («Добавить Cord в беседу») шире колонки текста:
+  кнопка идёт дальше, до правого поля листа, поверх ног человечка — он стоит за ней.
+*/
+.tg-poster__action {
+  margin-top: var(--space-2);
+  max-width: calc(100% + var(--figure) + var(--space-2) - var(--space-5));
+}
+.tg-poster__action > .ui-button__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* На синем листе главная кнопка — белая с чернилами ночного синего; у «Как в Telegram» — обычная кнопка темы. */
+:root[data-look='cord'] .tg-poster .ui-button--primary {
+  --button-bg: var(--poster-button);
+  --button-text: var(--poster-button-ink);
+  --button-hover: color-mix(in srgb, var(--poster-button), var(--poster-button-ink) 8%);
+  --button-active: color-mix(in srgb, var(--poster-button), var(--poster-button-ink) 14%);
+  box-shadow: none;
+}
+/* Лица на листе: зазор кольца — цвета листа под ними, кольцо «идёт» — светлее, чтобы читалось на синем. */
+:root[data-look='cord'] .tg-poster {
+  --face-gap: var(--poster-mid);
+  --success: var(--poster-live);
+}
+:root[data-look='cord'] .tg-poster .people-face--more {
+  background: var(--poster-from);
+  color: var(--poster-ink);
+}
+/* Высокий плакат — когда он один на вкладке («Магазин»): человечек крупнее, заголовок в три строки. */
+.tg-poster--tall {
+  --figure: 150px;
+  --mascot: 372px;
+  min-height: 312px;
+}
+@media (max-width: 359px) {
+  .tg-poster {
+    --figure: 100px;
+    --mascot: 248px;
+    padding: var(--space-4);
+    padding-inline-end: calc(var(--figure) + var(--space-1));
+  }
+  /* На узком листе длинная подпись кнопки («Ajouter Cord à la discussion») входит без значка и плотнее. */
+  .tg-poster__action {
+    max-width: calc(100% + var(--figure) + var(--space-1) - var(--space-4));
+    padding-inline: var(--space-4);
+    font-size: var(--text-base);
+  }
+  .tg-poster__action > .ui-button__icon {
+    display: none;
+  }
+  .tg-poster--tall {
+    --figure: 124px;
+    --mascot: 320px;
+    min-height: 280px;
+  }
+  .tg-poster[data-pose='cheer'] {
+    --shift: -4px;
+  }
+  .tg-poster[data-pose='ready'] {
+    --shift: -6px;
+  }
+  .tg-poster[data-pose='present'] {
+    --shift: -6px;
+  }
+  .tg-poster[data-pose='wave'] {
+    --mascot: 216px;
+    --shift: -2px;
+  }
+  .tg-poster__title {
+    font-size: 22px;
+  }
+  .tg-poster__title--name {
+    font-size: 20px;
+  }
+}
+
+/*
+  Окошко: лист 136×112 под человечком высотой 264 — голова выше края листа, низ срезан листом. Фигура режется фигурой
+  `clip-path`: над низом листа — свободно (кулаки и ладонь выходят за его края), ниже — по скруглённому низу листа.
+*/
+.tg-window {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 136px;
+  height: 152px;
+  margin-bottom: var(--space-2);
+}
+.tg-window__sheet {
+  position: absolute;
+  inset: 40px 0 0;
+  overflow: hidden;
+  border-radius: var(--radius-6);
+  background: var(--surface-2);
+}
+.tg-window__sheet::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.tg-window__figure {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  justify-items: center;
+  clip-path: path('M -48 -24 H 184 V 124 H 136 A 28 28 0 0 1 108 152 H 28 A 28 28 0 0 1 0 124 H -48 Z');
+  pointer-events: none;
+}
+.tg-window__mascot {
+  height: 264px;
+}
+/* Значок на углу листа — знак беседы или причина отказа; кольцо цвета экрана отделяет его от листа. */
+.tg-window__badge {
+  position: absolute;
+  right: calc(var(--space-3) * -1);
+  bottom: calc(var(--space-2) * -1);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-full);
+  box-shadow: 0 0 0 var(--space-1) var(--bg);
+  --sign-ring: var(--bg);
+}
+
+/* Сцена-картинка пустого состояния: скруглена, как группа строк; пропорции — файла. */
+.tg-scene {
+  display: block;
+  width: 100%;
+  max-width: 358px;
+  height: auto;
+  border-radius: var(--radius-5);
+  background: var(--surface-2);
+}
