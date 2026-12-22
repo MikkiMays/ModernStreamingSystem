@@ -5,7 +5,7 @@ License: Creative Commons Zero (CC0 1.0), http://creativecommons.org/publicdomai
 "You may use these assets in personal and commercial projects.
 Credit (Kenney or www.kenney.nl) would be nice but is not mandatory."
 Files: card-place-1, card-place-2, card-slide-1, card-slide-2, card-shove-1, card-fan-1,
-card-shuffle, cards-pack-take-out-1, chip-lay-1, chip-lay-2, chips-stack-1, chips-handle-1.
+cards-pack-take-out-1, chip-lay-1, chip-lay-2, chips-stack-1, chips-handle-1.
 
 ------------------------------------------------------------------------------
 

@@ -231,6 +231,48 @@ it('does not replay initial, missed or recovery moves but animates a fresh conse
   expect(container.querySelectorAll('.chess-moving-piece')).toHaveLength(1);
 });
 
+/** Свой ход нарисован до ответа ядра и второй раз не едет; отказ возвращает фигуру. */
+it('draws the own move at once, does not replay it on the snapshot and gives it back on refusal', async () => {
+  vi.useFakeTimers();
+  const session = room();
+  const { container } = render(<ChessTable meeting={session.meeting} />);
+  fireEvent.click(square('e2'));
+  await act(async () => fireEvent.click(square('e4')));
+  expect(square('e4')).toHaveAccessibleName('e4, белая пешка');
+  expect(container.querySelectorAll('.chess-moving-piece')).toHaveLength(1);
+  act(() => vi.advanceTimersByTime(500));
+  expect(container.querySelectorAll('.chess-moving-piece')).toHaveLength(0);
+  const first = { ply: 1, uci: 'e2e4', san: 'e4', fen: afterE4, at: now };
+  update(session, state({ fen: afterE4, ply: 1, turn: 'black', moves: [first], legalMoves: [] }));
+  expect(container.querySelectorAll('.chess-moving-piece')).toHaveLength(0);
+  expect(square('e4')).toHaveAccessibleName('e4, белая пешка');
+  cleanup();
+
+  const refused = room();
+  refused.command.mockRejectedValueOnce(new ApiError(409, 'GAME_STALE', 'Позиция изменилась.'));
+  const view = render(<ChessTable meeting={refused.meeting} />);
+  fireEvent.click(square('e2'));
+  await act(async () => fireEvent.click(square('e4')));
+  expect(square('e2')).toHaveAccessibleName('e2, белая пешка');
+  expect(square('e4')).toHaveAccessibleName('e4, пусто');
+  expect(view.container.querySelectorAll('.chess-moving-piece')).toHaveLength(1);
+});
+
+it('walks the history with animation and returns to the game with the last button', () => {
+  const first = { ply: 1, uci: 'e2e4', san: 'e4', fen: afterE4, at: 1 };
+  const second = { ply: 2, uci: 'e7e5', san: 'e5', fen: afterE5, at: 2 };
+  const session = room(state({ fen: afterE5, ply: 2, moves: [first, second] }), 'spectator');
+  const { container } = render(<ChessTable meeting={session.meeting} />);
+  const end = screen.getByRole('button', { name: 'Последний ход' });
+  expect(end).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Предыдущий ход' }));
+  expect(container.querySelectorAll('.chess-moving-piece')).toHaveLength(1);
+  expect(square('e7')).toHaveAccessibleName('e7, чёрная пешка');
+  fireEvent.click(end);
+  expect(square('e5')).toHaveAccessibleName('e5, чёрная пешка');
+  expect(end).toBeDisabled();
+});
+
 /** Свежий ход прокручивает только список ходов, а не доску со строкой соперника (20.12.2026). */
 it('scrolls only the move list to a fresh move, not the board around it', () => {
   const scrolled = vi.fn();

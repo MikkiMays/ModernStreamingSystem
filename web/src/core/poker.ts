@@ -8,6 +8,7 @@ import type {
   PokerTable,
 } from '../api/types';
 import { locale, type Translate } from '../i18n';
+import { flightStep } from './deal-schedule';
 
 /**
  * Стол, посчитанный до того, как его нарисовали.
@@ -21,9 +22,6 @@ export const SEATS = 10;
 
 /** Сколько летят карты в начале раздачи. То же число, что и в ядре: {@code Table.DEAL_MS}. */
 export const DEAL_MS = 1600;
-
-/** Задержка между картами при раздаче: по ней и читается, что их раздают по одной. */
-export const DEAL_STEP_MS = 90;
 
 /** Сколько длится перелёт фишек в банк в конце круга. */
 export const COLLECT_MS = 520;
@@ -489,7 +487,7 @@ export function dealDelay(table: PokerTable, seat: PokerSeat, cardIndex: number,
   const place = order.indexOf(seat.index);
   if (place < 0) return 0;
   const position = place + cardIndex * order.length;
-  return position * DEAL_STEP_MS - Math.max(0, serverNow - table.handStartedAt);
+  return Math.round(position * flightStep(order.length * 2)) - Math.max(0, serverNow - table.handStartedAt);
 }
 
 /** Порядок сдачи: по одной, начиная слева от кнопки — как за настоящим столом. */
