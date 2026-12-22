@@ -16,6 +16,38 @@ import { useMediaQuery, useStore } from './primitives';
 
 const EMPTY: GameVisualEvent[] = [];
 
+/**
+ * Вместе с картами: дождаться, пока браузер правда начал их полёт. CSS-анимация отсчитывает задержки от своего
+ * первого кадра, а первый кадр раздачи — тяжёлый, стол целиком: звук, заведённый сразу, обгонял карты на 50–170 мс.
+ * Вкладка в фоне кадров не рисует, полётов может и не быть — тогда ждём не дольше 400 мс. `run` получает, сколько полёт уже идёт: весть о начале приходит кадром позже.
+ */
+function withFlights(run: (flown: number) => void) {
+  if (document.hidden) {
+    run(0);
+    return;
+  }
+  let done = false;
+  const once = (flown = 0) => {
+    if (done) return;
+    done = true;
+    clearTimeout(fallback);
+    run(flown);
+  };
+  const fallback = setTimeout(once, 400);
+  const look = () => {
+    if (done) return;
+    const flight = [...document.querySelectorAll('.game-card-flight')].at(-1)?.getAnimations?.()[0];
+    // Уже начатый полёт — прошлой раздачи: свой ещё не вставлен или ждёт первого кадра.
+    if (flight?.pending)
+      void flight.ready.then(
+        () => once(Math.max(0, performance.now() - Number(flight.startTime ?? performance.now()))),
+        () => once(),
+      );
+    else requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+
 /** Карты и фишки звучат от тех же событий снимка, от которых летят (`CardMotion`, `DurakMotion`). */
 export function useCardSounds(meeting: Meeting, game: 'poker' | 'durak', events: GameVisualEvent[] = EMPTY) {
   const connection = useStore(meeting.control.state);
@@ -26,7 +58,13 @@ export function useCardSounds(meeting: Meeting, game: 'poker' | 'durak', events:
   useEffect(() => {
     const now = meeting.serverNow();
     const fresh = cursor.current!.take(events, connection === 'connected', now);
-    for (const cue of cardCues(game, fresh, now, still)) playGameSound(game, cue.sound, cue.delay);
+    const cues = cardCues(game, fresh, now, still);
+    if (!cues.length) return;
+    const play = (flown = 0) => {
+      for (const cue of cues) playGameSound(game, cue.sound, Math.max(0, cue.delay - flown));
+    };
+    if (!still && fresh.some((event) => event.type === 'deal' || event.type === 'draw')) withFlights(play);
+    else play();
   }, [events, connection, meeting, game, still]);
 }
 
