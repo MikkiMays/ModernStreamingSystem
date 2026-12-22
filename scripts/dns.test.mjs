@@ -86,13 +86,14 @@ test("TTL имён hosts — полем hostsTtl зоны (имена стенд
   assert.equal(expand("stand.example", { hosts: { rtc: "192.0.2.1" } })[0].ttl, 1);
 });
 
-test("зона стенда callcord.ru: апекс, rtc и turn на машине пульта (TTL 60), без www и admin, почта закрыта", async () => {
+test("зона стенда callcord.ru: апекс, rtc и turn на машине пульта (TTL 60), с admin, без www, почта закрыта", async () => {
   const zone = (await load())["callcord.ru"];
   assert.ok(zone, "в infra/dns/zones.json нет зоны callcord.ru");
   assert.deepEqual(
     zone.filter((r) => r.type === "A").map((r) => [r.name, r.content, r.ttl]),
     [
       ["callcord.ru", "94.130.65.206", 60],
+      ["admin.callcord.ru", "94.130.65.206", 60],
       ["rtc.callcord.ru", "94.130.65.206", 60],
       ["turn.callcord.ru", "94.130.65.206", 60],
     ],

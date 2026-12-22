@@ -208,10 +208,10 @@ const SCREENS = {
     await page.addStyleTag({ content: '.kit__bar { position: static !important; }' });
     await page.evaluate(() => document.fonts.ready);
     const search = section.getByRole('searchbox');
-    await search.fill('ночной город');
+    await search.fill('midnight city');
     await search.press('Enter');
     // Поле — площадки YouTube (T59): найденное приходит одной группой.
-    await section.getByText('Клуб', { exact: true }).waitFor();
+    await section.getByText('M83').first().waitFor();
     await section.scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await shoot('kit-integrations', section);

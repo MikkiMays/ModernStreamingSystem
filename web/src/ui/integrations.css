@@ -904,8 +904,8 @@ button.music-results__row:active:not(:disabled) {
   background: var(--surface-2);
 }
 button.music-results__row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset-inset);
 }
 /* Пока один трек добавляется, остальные ждут — тише, но читаются. */
 button.music-results__row:disabled:not([aria-busy='true']) {

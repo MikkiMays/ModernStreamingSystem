@@ -187,6 +187,12 @@ const ALLOWED: { file: string; selector: string; rule: string; why: string }[] =
     rule: 'кольцо тенью',
     why: 'ореол точки «в эфире»',
   },
+  {
+    file: 'styles.css',
+    selector: '.brand',
+    rule: 'зазор',
+    why: 'зазор марки округлён до целого пикселя: с дробным слово начинается между пикселями и мылится',
+  },
   { file: 'ui/integrations.css', selector: '.music-eq > i', rule: 'радиус', why: 'столбики эквалайзера' },
   {
     file: 'ui/stage-overlay.css',
