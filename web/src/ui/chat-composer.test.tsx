@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/client';
 import type { Meeting } from '../core/meeting';
 import { Store } from '../core/store';
 
@@ -81,6 +82,31 @@ function paste(field: HTMLElement, files: File[], text = '') {
 
 const field = () => screen.getByRole('textbox', { name: 'Сообщение' });
 const screenshot = () => new File([new Uint8Array(300)], 'image.png', { type: 'image/png' });
+
+describe('вложения завершённой встречи', () => {
+  const files = async (status: number) => {
+    const { meeting } = fakeMeeting();
+    vi.mocked(meeting.api.files).mockRejectedValue(
+      new ApiError(status, 'ROOM_NOT_FOUND', 'Комната не найдена'),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })}>
+        <Sidebar meeting={meeting} panel="chat" setPanel={vi.fn()} onClose={vi.fn()} onInvite={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await act(() => new Promise((done) => setTimeout(done, 100)));
+    return meeting;
+  };
+  it('комнату уже убрали (404) — ни красной строки, ни повторов', async () => {
+    const meeting = await files(404);
+    expect(screen.queryByText(/Не удалось получить вложения/)).toBeNull();
+    expect(meeting.api.files).toHaveBeenCalledTimes(1);
+  });
+  it('настоящий сбой виден как прежде', async () => {
+    await files(500);
+    expect(screen.getByText(/Не удалось получить вложения/)).toBeInTheDocument();
+  });
+});
 
 describe('вставка скриншота в чат (R94)', () => {
   it('Ctrl+V картинки — превью над полем с именем, размером и «Убрать»; текст вставляется как обычно', () => {
