@@ -670,6 +670,9 @@ func (a *API) passEnter(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if serversFull(err) {
+			a.guestAsks.giveBack("ip:" + network(address))
+		}
 		a.coreRefused(w, action, pass.PlaceID, err)
 		return
 	}
