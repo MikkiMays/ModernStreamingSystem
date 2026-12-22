@@ -774,7 +774,7 @@ class Cinema:
             self.sources.forget(key)
             # Поток плеера страниц — вытянуть заново; кто присоединился к обновлению, которое уже идёт, его
             # не просит второй раз.
-            if isinstance(source, General) and not self.sources.pending(key):
+            if not self.sources.pending(key):
                 source.renew(request.contentId)
         ctx = self._ctx(room, source)
         return await self.sources.get(key, lambda: self._resolve(source, ctx, request, entry), _kept_for)

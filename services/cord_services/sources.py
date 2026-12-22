@@ -86,7 +86,7 @@ HEAD_DEADLINE = 20.0
 COVER_DEADLINE = 3.0
 # Скачивание целиком — не дольше: трек в 50 МБ с живой площадки приезжает за секунды, а дольше
 # браузер ждать ответа не станет (`AbortSignal.timeout(180000)` у панели).
-DOWNLOAD_SECONDS = 150
+DOWNLOAD_SECONDS = 110
 # У площадки звук короче обещанного больше чем на столько — это фрагмент, а не трек.
 SHORTFALL = 5
 
@@ -395,7 +395,7 @@ class Sources:
     def _warm(self, platform: Platform, found: list[dict[str, Any]]) -> None:
         """
         Разбор первого найденного — заранее: чаще всего добавляют его, и две-три секунды yt-dlp проходят, пока
-        человек читает выдачу. Только один и только когда пул свободен: ждущих по-настоящему он не держит.
+        человек читает выдачу. Только один разом.
         """
         first = next((item["url"] for item in found if item["available"]), None)
         if self.client is None or first is None or self._warming or self.resolved.known(first):
@@ -545,12 +545,13 @@ class Sources:
         """Разбор ролика без скачивания: проверки, подписи и адрес звука (`origin`, `None` — не одним файлом)."""
         if fresh:
             self.resolved.forget(page)
-        loop = asyncio.get_running_loop()
         return await self.resolved.get(
             page,
             lambda: self._ask(
                 platform,
-                lambda: loop.run_in_executor(self.pool, self._inspect, platform, page),
+                # На месте площадки в общем пуле, как поиск: свой пул музыки могут занять два скачивания, и
+                # ожидание в нём сочли бы молчанием YouTube — а автомат у него общий с кинозалом.
+                lambda: self.ytdlp.offload_for(platform.id, self._inspect, platform, page),
                 RESOLVE_DEADLINE,
                 room_id,
             ),

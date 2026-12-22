@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 CHUNK = 10 * 1024 * 1024
 PIECE = 64 * 1024
 # Ждут место не дальше этого от того, что уже качается, — оно придёт само, прыгать незачем.
+# Через сколько скачанного спрашивать, нужен ли трек ещё: ответ обходит очереди всех комнат.
+CHECK = 1024 * 1024
 NEAR = 512 * 1024
 # С этого трек готов звучать: заголовок с указателем мест и первые ≈ 15 с звука Opus.
 HEAD = 256 * 1024
@@ -192,6 +194,9 @@ class Filling:
                         raise
                     logger.info("музыка: докачка запнулась (%d): %s", failures, type(error).__name__)
                     await asyncio.sleep(BACKOFF[min(failures, len(BACKOFF)) - 1])
+            # Обычная песня — один кусок: пока он шёл, трек могли снять, и готовый файл лёг бы сиротой.
+            if not self.wanted():
+                raise asyncio.CancelledError()
             self._file.close()
             os.replace(self.partial, self.target)
             self.complete = True
@@ -235,7 +240,7 @@ class Filling:
             ):
                 raise Broken()
             self._refused = 0
-            at = start
+            at = asked = start
             async for data in response.aiter_bytes(PIECE):
                 data = data[: end - at]
                 view = memoryview(data)
@@ -246,12 +251,19 @@ class Filling:
                 at += len(data)
                 if at >= end or self._elsewhere(at):
                     return
+                if at - asked >= CHECK:
+                    asked = at
+                    if not self.wanted():
+                        raise asyncio.CancelledError()
             raise Broken()
 
     async def close(self) -> None:
         """Бросить: файл больше не нужен или служба останавливается."""
         self.task.cancel()
         await asyncio.gather(self.task, return_exceptions=True)
+        # Отменили раньше первого шага: `_run` не начинался и за собой не убрал.
+        if not self.complete and self.error is None:
+            self._fail(Broken("отменено"))
 
 
 RANGE = re.compile(r"bytes=(\d*)-(\d*)")

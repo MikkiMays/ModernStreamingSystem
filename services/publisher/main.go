@@ -14,9 +14,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,6 +179,19 @@ func decode(path string, position float64) *exec.Cmd {
 	)
 }
 
+var grant = regexp.MustCompile(`grant=[^\s&"']+`)
+
+// discreet — журнал ffmpeg без пропусков: недокачанный трек он открывает по адресу с `grant`, а в ошибке
+// печатает адрес целиком.
+type discreet struct{ out io.Writer }
+
+func (d discreet) Write(line []byte) (int, error) {
+	if _, err := d.out.Write(grant.ReplaceAll(line, []byte("grant=…"))); err != nil {
+		return 0, err
+	}
+	return len(line), nil
+}
+
 // protocols — откуда ffmpeg вправе читать. Файл — только с диска. Трек, который ещё докачивается, служба
 // отдаёт своим маршрутом звука на петле этой же машины (`Music.source_of`), и сеть открыта ровно ему:
 // любой другой адрес остаётся без протокола и не откроется.
@@ -283,7 +298,7 @@ func (p *player) startLocked(path string, position float64, epoch int64, restart
 		say(event{Event: "failed", Epoch: epoch, Message: err.Error()})
 		return
 	}
-	process.Stderr = os.Stderr
+	process.Stderr = discreet{os.Stderr}
 	if err := process.Start(); err != nil {
 		say(event{Event: "failed", Epoch: epoch, Message: err.Error()})
 		return

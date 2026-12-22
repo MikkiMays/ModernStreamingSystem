@@ -65,6 +65,11 @@ async def extract(source: Path, files: Path) -> str | None:
         await asyncio.wait_for(process.wait(), 15)
     except TimeoutError:
         pass
+    except BaseException:
+        # Добавление отменили: имени обложки никто не узнает, и файл остался бы сиротой.
+        await stop_process(process)
+        target.unlink(missing_ok=True)
+        raise
     finally:
         await stop_process(process)
     if process.returncode != 0 or not target.is_file() or target.stat().st_size == 0:

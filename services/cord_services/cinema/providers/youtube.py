@@ -159,6 +159,9 @@ class YouTube(Provider):
         # Эфир YouTube — тоже ролик по своему адресу: вид страницу не меняет.
         return await self.ytdlp.offload_for(self.id, self._details, item_id)
 
+    def renew(self, content_id: str) -> None:
+        self._opened.pop(content_id, None)
+
     async def source(self, ctx: Ctx, kind: str, item_id: str, options: dict[str, Any]) -> SourcePlan:
         # DASH из отдельных дорожек — только у YouTube: они проиндексированы и отдаются по
         # диапазонам. Эфир в DASH не собирается и здесь (это решает разбор, по самому ролику).

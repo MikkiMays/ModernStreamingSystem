@@ -220,6 +220,9 @@ class Provider:
     def refuse(self, feature: str) -> Unsupported:
         return Unsupported(self.refusals.get(feature) or f"У площадки {self.name} такого нет")
 
+    def renew(self, content_id: str) -> None:
+        """Поток отказал, и его просят заново: забыть запомненное о нём, если площадка что-то помнит."""
+
     async def availability(self, net: httpx.AsyncClient) -> tuple[bool, str | None]:
         """
         Работает ли площадка отсюда, и если нет — почему. Большинству проверять нечего.

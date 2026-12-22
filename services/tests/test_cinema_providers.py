@@ -1375,6 +1375,17 @@ class DetailsTests(Stage):
         await self.cinema.resolve(ask.model_copy(update={"refresh": True}))
         self.assertEqual(len(self.library.calls), 2)
 
+    async def test_a_refused_stream_is_asked_anew_even_after_the_page_was_opened(self):
+        self.library.answers[self.WATCH] = {
+            "formats": [{"protocol": "https", "url": "https://rr1.googlevideo.com/videoplayback?itag=18",
+                         "acodec": "mp4a", "vcodec": "avc1", "height": 360}],
+        }  # fmt: skip
+        await self.cinema.details("youtube", "aqz-KE-bpKQ", "video")
+        await self.cinema.resolve(
+            Resolve(provider="youtube", contentId="aqz-KE-bpKQ", kind="video", adaptive=False, refresh=True)
+        )
+        self.assertEqual(len(self.library.calls), 2)
+
     async def test_a_youtube_live_has_no_length_and_asks_by_the_same_address_for_any_kind(self):
         self.library.answers[self.WATCH] = {
             "is_live": True,

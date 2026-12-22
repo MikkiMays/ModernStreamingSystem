@@ -3,13 +3,15 @@
 import asyncio
 import re
 import subprocess
+import threading
 import uuid
 from unittest.mock import patch
 
 import httpx
+from fastapi import HTTPException
 
 from test_services import Fixture, GUEST, ROOM
-from cord_services import art, filling, keys, playback
+from cord_services import art, filling, keys, music, playback, sources
 from cord_services.store import TRACK_TTL, now
 
 VIDEO = "dQw4w9WgXcQ"
@@ -240,6 +242,114 @@ class StreamTests(StreamFixture):
         self.assertEqual(self.resolved, 1)
         self.assertEqual((await self.add()).status_code, 200)
         self.assertEqual(self.resolved, 1)
+
+
+class ReviewTests(StreamFixture):
+    """Находки ревью 22.12.2026: сироты, место, глухой цикл, общий автомат площадки."""
+
+    async def act(self, action, **extra):
+        return await self.music.command(ROOM, {"commandId": str(uuid.uuid4()), "action": action, **extra})
+
+    async def test_a_song_removed_within_its_only_chunk_leaves_no_file(self):
+        self.open = 400_000
+        await self.add()
+        item = self.store.get(ROOM)["queue"][0]
+        job = self.music.fillings[item["file"]]
+        await self.act("remove", trackId=item["id"])
+        self.open = len(self.data)
+        await asyncio.gather(job.task, return_exceptions=True)
+        self.assertFalse((self.store.files / item["file"]).exists())
+        self.assertEqual(list(self.store.incoming.iterdir()), [])
+
+    async def test_shed_history_does_not_hide_what_is_still_downloading(self):
+        self.open = 400_000
+        await self.add()
+        state = self.store.get(ROOM)
+        state["history"] = [
+            {"id": "h", "file": "hist", "title": "", "artist": "", "duration": 1, "addedBy": "", "source": "yandex",
+             "createdAt": now()}
+        ]  # fmt: skip
+        self.store.save(state)
+        (self.store.files / "hist").write_bytes(b"x")
+        with patch.object(music, "MAX_TOTAL", int(len(self.data) * 1.5)):
+            with self.assertRaises(HTTPException) as refused:
+                self.music.check_quota(str(uuid.uuid4()), len(self.data))
+        self.assertEqual(refused.exception.status_code, 413)
+
+    async def test_the_room_hears_commands_while_a_lost_file_is_looked_for(self):
+        await self.add()
+        item = self.store.get(ROOM)["queue"][0]
+        path = self.store.files / item["file"]
+        while item["file"] in self.music.fillings or not path.is_file():
+            await asyncio.sleep(0.01)
+        path.unlink()
+        opened, real, calls = asyncio.Event(), self.music.source_of, []
+
+        async def slow(*args):
+            await opened.wait()
+            return await real(*args)
+
+        class Publisher:
+            connected = True
+
+            async def play(self, path, position, epoch):
+                calls.append(("play", epoch))
+
+            async def pause(self):
+                calls.append(("pause", None))
+
+            async def event(self, timeout):
+                await asyncio.sleep(0.01)
+
+            async def close(self):
+                pass
+
+        async def start(*_):
+            return Publisher()
+
+        async def until(done):
+            async with asyncio.timeout(5):
+                while not done():
+                    await asyncio.sleep(0.01)
+
+        state = self.store.get(ROOM)
+        state.update(enabled=True, admission={"roomId": ROOM, "credential": "bot.secret", "participantId": "b"})
+        self.store.save(state)
+        with (
+            patch.object(self.music, "source_of", slow),
+            patch.object(self.music, "start_publisher", start),
+            patch.object(playback, "cue", return_value=None),
+        ):
+            running = asyncio.create_task(self.music.run(ROOM))
+            await until(lambda: calls)
+            await self.act("pause")
+            await until(lambda: self.store.get(ROOM)["status"] == "paused")
+            opened.set()
+            await asyncio.sleep(0.2)
+            # Файл нашёлся на паузе: играть нечего, пока не попросят.
+            self.assertEqual(calls, [("pause", None)])
+            await self.act("play")
+            await until(lambda: len(calls) == 2)
+            self.assertEqual(calls[1], ("play", self.store.get(ROOM)["epoch"]))
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+    async def test_busy_downloads_do_not_count_as_a_silent_youtube(self):
+        held = threading.Event()
+        self.addCleanup(held.set)
+        for _ in range(2):
+            self.sources.pool.submit(held.wait)
+        with patch.object(sources, "RESOLVE_DEADLINE", 2):
+            self.assertEqual((await self.add()).status_code, 200)
+
+    async def test_closed_before_its_first_step_it_cleans_up(self):
+        origin = filling.Origin("https://rr1.googlevideo.com/a", len(self.data), "audio/webm")
+        partial = self.root / "partial"
+        made = filling.Filling(partial, self.root / "target", origin, self.sources.client("x"), None)
+        await made.close()
+        self.assertFalse(partial.exists())
+        with self.assertRaises(filling.Broken):
+            await made.until(0, 1)
 
 
 class ArtTests(StreamFixture):

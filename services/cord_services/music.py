@@ -251,17 +251,30 @@ class Music:
             for name in {t["file"], t.get("playback")}
             if name
         )
-        total = sum(size_of(p) for p in self.store.files.iterdir()) + sum(
-            filling.size for filling in self.fillings.values()
-        )
+        total = self.stored()
         adding = 0 if already_stored else incoming
         if total + adding > MAX_TOTAL and self.store.shed_history():
             # История «назад» — удобство, а не очередь: место под новый трек сначала берётся у неё.
-            total = sum(size_of(p) for p in self.store.files.iterdir())
+            total = self.stored()
         if room_size + incoming > MAX_ROOM or total + adding > MAX_TOTAL:
             raise HTTPException(
                 413, "Хранилище музыки заполнено. Удалите треки из очереди"
             )
+
+    def stored(self) -> int:
+        """Сколько места занято: готовые файлы и докачиваемые — целиком, место за ними уже занято."""
+        return sum(size_of(p) for p in self.store.files.iterdir()) + sum(
+            filling.size for filling in self.fillings.values()
+        )
+
+    def at_hand(self, track: dict) -> bool:
+        """Ответит ли `source_of` сразу, не спрашивая площадку."""
+        name = track["file"]
+        return (
+            name in self.fillings
+            or (self.store.files / name).is_file()
+            or not (track.get("page") and self.refill)
+        )
 
     def weight(self, name: str) -> int:
         filling = self.fillings.get(name)
@@ -579,6 +592,8 @@ class Music:
         """
         publisher = None
         watcher = None
+        # Поиск пропавшего файла трека у площадки: (id трека, задача).
+        lookup: tuple[str, asyncio.Task] | None = None
         # Прежние издатели, от которых ушли на другой узел (`follow`) и которые ещё закрываются.
         retired: set[asyncio.Task] = set()
         try:
@@ -736,6 +751,7 @@ class Music:
                 )
                 # Когда отправить издателю ждущий `play` (`playback.cue`); `None` — ждать нечего.
                 waiting: int | None = None
+                looking: asyncio.Task | None = None
                 if wanted != playing:
                     if wanted is None:
                         await publisher.pause()
@@ -749,7 +765,26 @@ class Music:
                             waiting = cue
                         else:
                             current = queue[0]
-                            path = await self.source_of(room_id, current)
+                            if lookup is not None and lookup[0] != current["id"]:
+                                lookup[1].cancel()
+                                lookup = None
+                            if lookup is None and not self.at_hand(current):
+                                # Файла нет, и площадку спрашивают до `RESOLVE_DEADLINE`. Цикл этого не ждёт:
+                                # пауза, «дальше» и события издателя должны доходить; прежний трек молчит.
+                                lookup = (
+                                    current["id"],
+                                    asyncio.create_task(self.source_of(room_id, current)),
+                                )
+                                await publisher.pause()
+                            if lookup is not None and not lookup[1].done():
+                                looking = lookup[1]
+                        if waiting is None and looking is None:
+                            path = (
+                                lookup[1].result()
+                                if lookup is not None
+                                else await self.source_of(room_id, current)
+                            )
+                            lookup = None
                             if path is None:
                                 await self.failed_track(
                                     room_id, current["id"], "Файл трека больше недоступен"
@@ -771,6 +806,10 @@ class Music:
                     if state["status"] != status:
                         state["status"] = status
                         self.store.save(state)
+                elif wanted is None and state["status"] == "playing":
+                    # Паузу нажали, пока издатель ещё не начал: молчит он и так, но сказать об этом надо.
+                    state["status"] = standing(state)
+                    self.store.save(state)
                 if due():
                     await follow()
                     continue
@@ -784,6 +823,7 @@ class Music:
                     and self.store.revision(room_id) == seen
                     and not due()
                     and (waiting is None or now() < waiting)
+                    and (looking is None or not looking.done())
                 ):
                     event = await publisher.event(0.05)
                 if not event:
@@ -952,6 +992,9 @@ class Music:
             if publisher:
                 await publisher.close()
             # Прежние издатели, от которых ушли на другой узел (`follow`), могут ещё закрываться.
+            if lookup is not None:
+                lookup[1].cancel()
+                await asyncio.gather(lookup[1], return_exceptions=True)
             await asyncio.gather(*retired, return_exceptions=True)
             state = self.store.get(room_id)
             if state["admission"]:

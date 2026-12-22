@@ -366,3 +366,14 @@ func TestOnlyTheLoopbackServiceIsReadOverTheNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscreetHidesTheGrant(t *testing.T) {
+	var out strings.Builder
+	line := "http://127.0.0.1:8090/audio?grant=123.SECRET: Server returned 404\n"
+	if n, err := (discreet{&out}).Write([]byte(line)); n != len(line) || err != nil {
+		t.Fatal(n, err)
+	}
+	if strings.Contains(out.String(), "SECRET") || !strings.Contains(out.String(), "404") {
+		t.Fatal(out.String())
+	}
+}
