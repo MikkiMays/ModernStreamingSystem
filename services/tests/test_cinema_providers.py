@@ -217,7 +217,7 @@ class Stage(unittest.IsolatedAsyncioTestCase):
         clock = patch("time.time", return_value=NOW)
         clock.start()
         self.addCleanup(clock.stop)
-        # Проверка сборки смотрит на настоящий yt-dlp и раз на процесс: до подмены, а не как повезёт с порядком.
+        # Проверка сборки смотрит на настоящий yt-dlp и раз на процесс: до подмены, а не как повезёт.
         check_reading()
         self.library = FakeYoutubeDL()
         library = patch("yt_dlp.YoutubeDL", self.library)

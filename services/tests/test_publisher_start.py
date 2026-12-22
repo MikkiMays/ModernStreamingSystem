@@ -27,7 +27,8 @@ class PublisherStartTests(unittest.IsolatedAsyncioTestCase):
         real = asyncio.create_subprocess_exec
 
         async def spawn(*args, **kwargs):
-            process = await real(*args, **kwargs)
+            # Через `sh`, а не сам файл: в CI `/tmp` службы смонтирован без права запуска (`noexec`).
+            process = await real("/bin/sh", *args, **kwargs)
             self.processes.append(process)
             return process
 
@@ -49,8 +50,9 @@ class PublisherStartTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_cancelled_start_leaves_no_process_behind(self):
         task = asyncio.create_task(publisher.Publisher.start("ws://127.0.0.1:7880", "token", "Музыка"))
-        while not self.processes:
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(5):
+            while not self.processes:
+                await asyncio.sleep(0.01)
         await asyncio.sleep(0.2)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
