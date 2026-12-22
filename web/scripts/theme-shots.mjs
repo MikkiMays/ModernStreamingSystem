@@ -30,7 +30,7 @@ await Promise.all(
       await prepare(context, scene);
       await page.addInitScript(
         ([base, palette]) => {
-          localStorage.setItem('cord:theme:default', '1');
+          localStorage.setItem('cord:theme:chosen', '1');
           localStorage.setItem('cord:theme', base);
           if (palette) localStorage.setItem('cord:palette', palette);
         },

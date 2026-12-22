@@ -4,17 +4,25 @@ import { applyTheme, readTheme, saveTheme, themeBase, withBase } from './theme';
 afterEach(() => localStorage.clear());
 
 describe('тема', () => {
-  it('по умолчанию тёмная — и у того, кому «как в системе» записалось само', () => {
-    expect(readTheme()).toBe('dark');
-    localStorage.setItem('cord:theme', 'system');
-    expect(readTheme()).toBe('dark');
+  it('по умолчанию зимой новогодняя, в остальное время тёмная', () => {
+    expect(readTheme(new Date(2026, 11, 22))).toBe('newyear');
+    expect(readTheme(new Date(2027, 0, 31))).toBe('newyear');
+    expect(readTheme(new Date(2027, 1, 1))).toBe('dark');
   });
-  it('выбранное «как в системе» и светлая остаются', () => {
-    saveTheme('system');
-    expect(readTheme()).toBe('system');
-    localStorage.clear();
+  it('основа без отметки о выборе — записалась сама: действует тема по умолчанию; светлая — выбор', () => {
+    for (const base of ['system', 'dark']) {
+      localStorage.setItem('cord:theme', base);
+      expect(readTheme(new Date(2027, 5, 1))).toBe('dark');
+      expect(readTheme(new Date(2026, 11, 22))).toBe('newyear');
+    }
     localStorage.setItem('cord:theme', 'light');
-    expect(readTheme()).toBe('light');
+    expect(readTheme(new Date(2026, 11, 22))).toBe('light');
+  });
+  it('выбранное человеком сезон не меняет', () => {
+    for (const theme of ['system', 'dark', 'light', 'dusk'] as const) {
+      saveTheme(theme);
+      expect(readTheme(new Date(2026, 11, 22))).toBe(theme);
+    }
   });
   it('палитра хранится рядом с основой и переживает запуск клиента Windows', () => {
     saveTheme('newyear');
@@ -35,8 +43,8 @@ describe('тема', () => {
     applyTheme('light', root);
     expect(root.dataset.palette).toBeUndefined();
   });
-  it('чужое значение — тёмная', () => {
+  it('чужое значение — тема по умолчанию', () => {
     localStorage.setItem('cord:theme', 'neon');
-    expect(readTheme()).toBe('dark');
+    expect(readTheme(new Date(2027, 5, 1))).toBe('dark');
   });
 });

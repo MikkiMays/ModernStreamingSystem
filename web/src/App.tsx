@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { retryCatalog } from './core/cinema/reach';
 import { noteScreen } from './core/insight';
@@ -118,11 +118,13 @@ function Workspace() {
   useEffect(greetHostConnection, []);
   // Кнопки окна клиента Windows поверх страницы (R34): зона `--titlebar-*`, если `env()` её не дал.
   useEffect(() => (isDesktop() ? watchTitlebar() : undefined), []);
-  const [theme, setTheme] = useState<Theme>(readTheme);
-  useEffect(() => {
-    applyTheme(theme);
-    saveTheme(theme);
-  }, [theme]);
+  const [theme, setTheme] = useState<Theme>(() => readTheme());
+  // Запоминается только выбор человека: тема по умолчанию сезонная, и записанная сама она осталась бы навсегда.
+  const chooseTheme = useCallback((next: Theme) => {
+    setTheme(next);
+    saveTheme(next);
+  }, []);
+  useEffect(() => applyTheme(theme), [theme]);
   // The picture belongs to the page — it is saved per server, beside the name — so the shell
   // can only show what the page tells it. Without this the profile block in the sidebar kept
   // its placeholder no matter what was chosen here.
@@ -461,7 +463,7 @@ function Workspace() {
       {page === 'home' && (
         <Home
           theme={theme}
-          setTheme={setTheme}
+          setTheme={chooseTheme}
           section={section}
           onSectionClosed={() => setSection(undefined)}
           onCreate={() => {
@@ -503,7 +505,7 @@ function Workspace() {
             onHome={home}
             onReturn={meeting.context ? () => void comeback(meeting) : undefined}
             theme={theme}
-            setTheme={setTheme}
+            setTheme={chooseTheme}
             section={section}
             onSectionClosed={() => setSection(undefined)}
           />

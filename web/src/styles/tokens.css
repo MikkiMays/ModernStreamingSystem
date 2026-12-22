@@ -626,27 +626,27 @@
   --stage-tile-2: #182341;
 }
 
-/* «Новогодняя» — ночная ель, изумруд и тёплое золото гирлянды. */
+/* «Новогодняя» — вечерняя стена в синеве Cord и тёплый свет лампочек: кнопки остаются синими, акцент — золото. */
 [data-palette='newyear'] {
-  --palette-ink-950: #06120f;
-  --palette-ink-900: #0a1b17;
-  --palette-ink-800: #112722;
-  --palette-ink-700: #18332d;
-  --palette-ink-600: #21423a;
-  --palette-ink-500: #34594f;
-  --palette-ink-400: #4f776b;
-  --palette-ink-300: #a3beb4;
-  --palette-ink-200: #c0d4cb;
-  --palette-ink-100: #dae7e1;
-  --palette-ink-50: #f4f8f2;
-  --palette-blue-300: #ffe1a3;
-  --palette-blue-400: #f4c86f;
-  --palette-blue-500: #1c8357;
-  --palette-blue-650: #18744d;
-  --palette-blue-700: #135f3f;
-  --palette-blue-900: #3a3318;
-  --stage-tile: #0f211d;
-  --stage-tile-2: #142923;
+  --palette-ink-950: #080b16;
+  --palette-ink-900: #0f1424;
+  --palette-ink-800: #181f34;
+  --palette-ink-700: #202941;
+  --palette-ink-600: #2b3551;
+  --palette-ink-500: #3c4867;
+  --palette-ink-400: #57648a;
+  --palette-ink-300: #a3adc6;
+  --palette-ink-200: #c1c8da;
+  --palette-ink-100: #dde1ec;
+  --palette-ink-50: #f8f5ee;
+  --palette-blue-300: #ffe1a8;
+  --palette-blue-400: #f6c978;
+  --palette-blue-500: #3564f3;
+  --palette-blue-650: #2b55d9;
+  --palette-blue-700: #2347b8;
+  --palette-blue-900: #3b3322;
+  --stage-tile: #141a2c;
+  --stage-tile-2: #1c2439;
 }
 
 /* «Сумерки» — сливовое небо и розовый свет после заката. */

@@ -22,9 +22,14 @@ export type Theme = ThemeBase | Palette;
 
 const THEME_KEY = 'cord:theme';
 const PALETTE_KEY = 'cord:palette';
-/** Отметка, что тёмная по умолчанию уже предложена (22.12.2026): до неё «как в системе» писалось само, без выбора. */
-const DEFAULTED_KEY = 'cord:theme:default';
-export const DEFAULT_THEME: ThemeBase = 'dark';
+/** Отметка, что тему выбрал человек (22.12.2026): до неё основа писалась сама при каждом открытии, без выбора. */
+const CHOSEN_KEY = 'cord:theme:chosen';
+
+/** Тема по умолчанию: в декабре и январе — новогодняя (слово владельца 22.12.2026), в остальное время — тёмная. */
+export function defaultTheme(now = new Date()): Theme {
+  const month = now.getMonth();
+  return month === 11 || month === 0 ? 'newyear' : 'dark';
+}
 
 export function isBase(value: unknown): value is ThemeBase {
   return value === 'system' || value === 'light' || value === 'dark';
@@ -42,24 +47,28 @@ export function themeBase(theme: Theme): ThemeBase {
   return isPalette(theme) ? PALETTES[theme] : theme;
 }
 
-/** Выбранная тема; хранилища нет или в нём чужое — тёмная. */
-export function readTheme(): Theme {
+/**
+ * Тема устройства: выбранная человеком, иначе — по умолчанию. Светлая без отметки — тоже выбор: сама она не писалась
+ * никогда. Тёмная без отметки — нет: её пишет клиент Windows, и на ней стоит тема по умолчанию.
+ */
+export function readTheme(now = new Date()): Theme {
+  const fallback = defaultTheme(now);
   try {
     const base = localStorage.getItem(THEME_KEY);
-    if (base === 'system' && !localStorage.getItem(DEFAULTED_KEY)) return DEFAULT_THEME;
-    if (!isBase(base)) return DEFAULT_THEME;
+    if (!isBase(base)) return fallback;
+    if (!localStorage.getItem(CHOSEN_KEY)) return base === 'light' ? base : fallback;
     const palette = localStorage.getItem(PALETTE_KEY);
     return isPalette(palette) && PALETTES[palette] === base ? palette : base;
   } catch {
-    return DEFAULT_THEME;
+    return fallback;
   }
 }
 
-/** Запомнить выбор на устройстве; без хранилища тема действует до перезагрузки. */
+/** Запомнить выбор человека на устройстве; без хранилища тема действует до перезагрузки. */
 export function saveTheme(theme: Theme) {
   try {
     localStorage.setItem(THEME_KEY, themeBase(theme));
-    localStorage.setItem(DEFAULTED_KEY, '1');
+    localStorage.setItem(CHOSEN_KEY, '1');
     if (isPalette(theme)) localStorage.setItem(PALETTE_KEY, theme);
     else localStorage.removeItem(PALETTE_KEY);
   } catch {
