@@ -1045,6 +1045,14 @@ button.watch-stream.is-stop:hover {
 .stage:is([data-stage-layer='durak'], [data-stage-layer='poker']):not(:has(> .people-strip)) {
   grid-template-rows: minmax(0, 1fr);
 }
+/* Лист «Настройки игры» — часть стола, а лента зрителей идёт в сцене после него и ложилась поверх листа. */
+.stage[data-stage-layer='durak']:has(.durak-sheet) > .poker-main {
+  position: relative;
+  z-index: 1;
+}
+.stage[data-stage-layer='durak']:has(.durak-sheet) > .people-strip {
+  isolation: isolate;
+}
 @media (min-width: 640px) and (min-aspect-ratio: 5 / 4) {
   /*
     Колонка зрителей — справа, но под шапкой стола (R181): шапка идёт во всю ширину сцены, до правого края,
