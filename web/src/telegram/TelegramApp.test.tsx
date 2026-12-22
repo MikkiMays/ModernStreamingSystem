@@ -1342,19 +1342,25 @@ describe('Mini App: кружок места с картинкой', () => {
     Шаг 5, задача 8: кружок места вынесен в `PlaceSign` — один на дверь и хаб. Дверь не меняется: та же разметка, что
     до выноса (снята с шага 4а), — кружок цветом кнопок Telegram, буква места, эмодзи темы значком.
   */
-  it('экран места из двери рисует тот же кружок, что раньше', async () => {
+  it('экран места из двери рисует тот же кружок, что раньше, — значком на углу окошка с маскотом', async () => {
     await open({ picture: PICTURE, emoji: EMOJI });
+    // Волна оформления (22.12.2026): кружок переехал на угол окошка, разметка его та же; под окошком — беседа темы.
+    expect(document.querySelector('.tg-window__badge')!.innerHTML).toBe(
+      '<span class="tg-place__mark" aria-hidden="true"><img class="tg-place__picture" alt="" ' +
+        `src="${PICTURE}"><span class="tg-place__emoji"><img alt="" src="${EMOJI}"></span></span>`,
+    );
     expect(document.querySelector('.tg-place')!.outerHTML).toBe(
-      '<div class="tg-place"><span class="tg-place__mark" aria-hidden="true"><img class="tg-place__picture" alt="" ' +
-        `src="${PICTURE}"><span class="tg-place__emoji"><img alt="" src="${EMOJI}"></span></span>` +
-        '<span class="tg-place__chat">ДОТА</span></div>',
+      '<div class="tg-place"><span class="tg-place__chat">ДОТА</span></div>',
     );
     cleanup();
     await open({ picture: null, emoji: null });
-    expect(document.querySelector('.tg-place')!.outerHTML).toBe(
-      '<div class="tg-place"><span class="tg-place__mark" aria-hidden="true">С</span>' +
-        '<span class="tg-place__chat">ДОТА</span></div>',
+    expect(document.querySelector('.tg-window__badge')!.innerHTML).toBe(
+      '<span class="tg-place__mark" aria-hidden="true">С</span>',
     );
+    // Маскот — рисунок: читалке о нём не говорится, место названо заголовком и беседой.
+    const mascot = document.querySelector('.tg-window__mascot')!;
+    expect(mascot).toHaveAttribute('alt', '');
+    expect(mascot.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
   it('у участника без встречи — тот же кружок с фото', async () => {
