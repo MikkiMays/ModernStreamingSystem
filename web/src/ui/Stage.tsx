@@ -275,7 +275,16 @@ export interface StageFullscreen {
   toggle: () => void;
 }
 
-export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: StageFullscreen }) {
+export function Stage({
+  meeting,
+  fullscreen,
+  onInvite,
+}: {
+  meeting: Meeting;
+  fullscreen?: StageFullscreen;
+  /** «Пригласить друзей» из шапки интеграции; нет — кнопки там нет. */
+  onInvite?: (() => void) | undefined;
+}) {
   const { t } = useTranslation();
   const snapshot = useStore(meeting.snapshot);
   const participants = snapshot.participants;
@@ -744,7 +753,19 @@ export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: 
   const occupant = stageOccupant(snapshot, !!Scene);
   const view = stageView(occupant, away, !!viewing);
   const hidden = view === 'people';
-  const exit = useMemo(() => ({ away: hidden, leave: () => leaveToPeople(meeting) }), [hidden, meeting]);
+  const inviteRef = useRef(onInvite);
+  useEffect(() => {
+    inviteRef.current = onInvite;
+  });
+  const invites = !!onInvite;
+  const exit = useMemo(
+    () => ({
+      away: hidden,
+      leave: () => leaveToPeople(meeting),
+      invite: invites ? () => inviteRef.current?.() : undefined,
+    }),
+    [hidden, meeting, invites],
+  );
   /*
     Слой интеграции (R121). Ушедшему к участникам он не размонтируется, а прячется в том же узле
     (`data-away`, `inert`, `stage.css`): кинозал — это `<video>` с буфером и синхронностью, и рождённый

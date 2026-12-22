@@ -3569,6 +3569,21 @@
         },
         "type": "object"
       },
+      "PlaceSeat": {
+        "properties": {
+          "guest": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "people": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PlayerSummary": {
         "properties": {
           "allIns": {

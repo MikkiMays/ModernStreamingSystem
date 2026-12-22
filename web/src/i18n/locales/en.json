@@ -349,7 +349,11 @@
       "themes": {
         "system": "System",
         "light": "Light",
-        "dark": "Dark"
+        "dark": "Dark",
+        "wave": "Wave",
+        "newyear": "New Year",
+        "dusk": "Dusk",
+        "mint": "Mint"
       }
     },
     "about": {
@@ -835,6 +839,7 @@
       "start": "Starting position",
       "previous": "Previous move",
       "next": "Next move",
+      "end": "Latest move",
       "liveButton": "Live"
     },
     "draw": {
@@ -1457,7 +1462,9 @@
       "friends": "Friends in meetings",
       "chats": {
         "title": "Chats",
-        "empty": "Use the “Open Cord” button in a Telegram chat"
+        "empty": "Use the “Open Cord” button in a Telegram chat",
+        "hide": "Remove from list",
+        "hidden": "“{{name}}” removed. It comes back when you open Cord in that chat again"
       },
       "shelf": {
         "deviceOnly": "Only on this device",
@@ -2556,7 +2563,17 @@
       "validity": "Valid for 24 hours or until the meeting ends.",
       "ownerRights": "Host rights stay with you only."
     },
-    "parseFailed": "Enter the 9-digit code or the full invite link"
+    "parseFailed": "Enter the 9-digit code or the full invite link",
+    "friends": {
+      "title": "Invite friends",
+      "short": "Invite",
+      "description": "Cord will post an invitation in “{{chat}}” — one tap to join.",
+      "card": "Invitation card",
+      "publish": "Post to the chat",
+      "sent": "Invitation posted",
+      "share": "Send in Telegram",
+      "shareText": "Join the meeting “{{title}}” in Cord"
+    }
   },
   "app": {
     "elsewhere": "The meeting continues in another tab",
@@ -3446,6 +3463,12 @@
         "people_other": "{{count}} people in the meeting",
         "more": "{{count}} more"
       },
+      "idle": {
+        "title": "Quiet right now",
+        "body": "No one’s in a meeting. Join first and the rest will follow.",
+        "bodyNone": "No one’s in a meeting.",
+        "enter": "Join first"
+      },
       "places": {
         "title": "My chats",
         "noMeeting": "No meeting yet",
@@ -3469,8 +3492,8 @@
         }
       },
       "shop": {
-        "title": "Shop",
-        "body": "Opening soon."
+        "title": "The shop opens soon",
+        "body": "We’re still stocking the shelves."
       },
       "profile": {
         "name": {
@@ -3485,6 +3508,11 @@
         "invisible": {
           "label": "Invisible",
           "hint": "Friends and members of your chats can't see here which meeting you're in. In the meeting itself, you're visible."
+        },
+        "look": {
+          "label": "Appearance",
+          "cord": "Cord",
+          "telegram": "Like Telegram"
         },
         "avatar": {
           "change": "Change photo",

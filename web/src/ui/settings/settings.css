@@ -1047,7 +1047,7 @@ input.settings-search__input {
 /* ---------- оформление (T41) ---------- */
 .theme-picker {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
   gap: var(--space-4);
 }
 .theme-option {
@@ -1096,6 +1096,19 @@ input.theme-option__input {
   grid-template-columns: 24% minmax(0, 1fr);
   min-width: 0;
   background: var(--bg);
+}
+/* Огоньки «Новогодней» видны и в образце. */
+.theme-sample[data-palette='newyear'] {
+  position: relative;
+}
+.theme-sample[data-palette='newyear']::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 10px;
+  background:
+    radial-gradient(circle at 50% 50%, var(--accent) 2px, transparent 2.6px) 0 0 / 24px 10px,
+    radial-gradient(circle at 50% 50%, var(--danger) 2px, transparent 2.6px) 12px 0 / 24px 10px;
 }
 .theme-sample__rail {
   background: var(--surface-2);

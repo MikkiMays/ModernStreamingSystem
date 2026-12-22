@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { retryCatalog } from './core/cinema/reach';
 import { noteScreen } from './core/insight';
@@ -40,6 +40,7 @@ import { useMeetingBeacon } from './ui/useMeetingBeacon';
 import { findActiveMeeting, requestHandover } from './core/active-meeting';
 import { watchTitlebar } from './core/titlebar';
 import { MaintenancePage, useMaintenance } from './ui/MaintenancePage';
+import { applyTheme, isBase, readTheme, saveTheme, themeBase, withBase } from './core/theme';
 import { lazyPart } from './ui/lazy-part';
 
 const queryClient = new QueryClient({
@@ -101,7 +102,7 @@ function Workspace() {
   const connection = useStore(session);
   /*
     Работы кончились (R194). Страница уходит сама, а дальше — то же, что было, если оно ещё что-то
-    значит. Кончившаяся встреча — на главную. Вход из избранного или недавних — тоже: там бывает
+    значит. Кончившаяся встреча — на главную. Вход из избранного, недавних или аккаунта — тоже: там бывает
     автовход с включённым микрофоном, а человек мог уйти от компьютера час назад. Ссылка и код с
     предвхода ничего сами не включают и остаются.
   */
@@ -109,7 +110,7 @@ function Workspace() {
     setError('');
     if (
       (page === 'room' && meeting?.ended.get()) ||
-      (page === 'prejoin' && (destination?.kind === 'favorite' || destination?.kind === 'recent'))
+      (page === 'prejoin' && ['favorite', 'recent', 'account'].includes(destination?.kind ?? ''))
     )
       home();
     else void queryClient.invalidateQueries();
@@ -117,11 +118,13 @@ function Workspace() {
   useEffect(greetHostConnection, []);
   // Кнопки окна клиента Windows поверх страницы (R34): зона `--titlebar-*`, если `env()` её не дал.
   useEffect(() => (isDesktop() ? watchTitlebar() : undefined), []);
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('cord:theme') as Theme) || 'system');
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem('cord:theme', theme);
-  }, [theme]);
+  const [theme, setTheme] = useState<Theme>(() => readTheme());
+  // Запоминается только выбор человека: тема по умолчанию сезонная, и записанная сама она осталась бы навсегда.
+  const chooseTheme = useCallback((next: Theme) => {
+    setTheme(next);
+    saveTheme(next);
+  }, []);
+  useEffect(() => applyTheme(theme), [theme]);
   // The picture belongs to the page — it is saved per server, beside the name — so the shell
   // can only show what the page tells it. Without this the profile block in the sidebar kept
   // its placeholder no matter what was chosen here.
@@ -227,7 +230,7 @@ function Workspace() {
         page,
         meeting,
         name: localStorage.getItem('cord:name') ?? '',
-        theme,
+        theme: themeBase(theme),
         avatar,
         language,
       }),
@@ -265,7 +268,7 @@ function Workspace() {
         else savePreferences({ name: command.name });
         notifyDesktop(
           'state',
-          desktopPageState({ page, meeting, name: command.name, theme, avatar, language }),
+          desktopPageState({ page, meeting, name: command.name, theme: themeBase(theme), avatar, language }),
         );
         return;
       }
@@ -291,7 +294,8 @@ function Workspace() {
         return;
       }
       if (command.type === 'theme.changed') {
-        if (command.theme && ['light', 'dark', 'system'].includes(command.theme)) setTheme(command.theme);
+        const base = command.theme;
+        if (isBase(base)) setTheme((current) => withBase(current, base));
         return;
       }
       if (command.type === 'network.changed') {
@@ -353,7 +357,7 @@ function Workspace() {
       } else {
         setDestination(
           target
-            ? { kind: 'account', target, title: admission.snapshot.title }
+            ? { kind: 'account', target, title: admission.snapshot.title, resumed: true }
             : { kind: 'recent', admission },
         );
         setPage('prejoin');
@@ -364,7 +368,7 @@ function Workspace() {
       // полки; вышел, связь пропала дольше окна) — через службу.
       if (target && title !== null && e instanceof ApiError && e.status === 403) {
         removeRecent(id);
-        setDestination({ kind: 'account', target, title });
+        setDestination({ kind: 'account', target, title, resumed: true });
         setPage('prejoin');
         return true;
       }
@@ -459,7 +463,7 @@ function Workspace() {
       {page === 'home' && (
         <Home
           theme={theme}
-          setTheme={setTheme}
+          setTheme={chooseTheme}
           section={section}
           onSectionClosed={() => setSection(undefined)}
           onCreate={() => {
@@ -501,7 +505,7 @@ function Workspace() {
             onHome={home}
             onReturn={meeting.context ? () => void comeback(meeting) : undefined}
             theme={theme}
-            setTheme={setTheme}
+            setTheme={chooseTheme}
             section={section}
             onSectionClosed={() => setSection(undefined)}
           />
@@ -533,7 +537,7 @@ function Workspace() {
 function useSavedTheme() {
   // Тему здесь не выбирают (T41: она в настройках), но выбранную в приложении — показывают.
   useEffect(() => {
-    document.documentElement.dataset.theme = localStorage.getItem('cord:theme') || 'system';
+    applyTheme(readTheme());
   }, []);
 }
 function Downloads() {

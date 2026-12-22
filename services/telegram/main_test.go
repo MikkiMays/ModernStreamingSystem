@@ -29,6 +29,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/config"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/emoji"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/profile"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store/storetest"
@@ -1208,6 +1209,9 @@ func (namedDoors) Unbind(context.Context, string, string, string) (store.Binding
 	return store.Binding{}, false, nil
 }
 func (namedDoors) Restore(context.Context, string) error { return nil }
+func (namedDoors) Invite(context.Context, string, places.Invitation) error {
+	return nil
+}
 func (namedDoors) NewTopic(context.Context, int64, string) (store.Place, store.Topic, error) {
 	return store.Place{}, store.Topic{}, nil
 }

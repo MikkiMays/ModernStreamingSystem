@@ -78,8 +78,9 @@ export function cachedFavorites(): Favorite[] | undefined {
 }
 export function cacheFavorites(rooms: Favorite[]) {
   try {
+    const before = cachedFavorites() ?? [];
     localStorage.setItem(FAVORITES_KEY, JSON.stringify({ profile: favoriteProfile(), rooms }));
-    forgetAutoJoinForMissingRooms(rooms);
+    forgetAutoJoinForMissingRooms(before, rooms);
   } catch {
     /* The list is still correct in memory for this visit. */
   }
@@ -93,13 +94,17 @@ export function cacheFavorites(rooms: Favorite[]) {
  * никем не убирается и остаётся в `localStorage` навсегда. Сами по себе тридцать шесть байт
  * ничего не весят; плохо то, что список растёт от простого пользования и не уменьшается
  * никогда. Ответ уже есть в руках: сервер только что прислал полный список избранного, и
- * всё, чего в нём нет, — это комнаты, в которые войти больше нельзя.
+ * то, что было в прежнем и пропало из нового, — комнаты, в которые войти больше нельзя.
+ *
+ * Только пропавшие, а не все незнакомые: у вошедшего через Telegram автоподключение бывает и у встреч, которые
+ * лежат на полке аккаунта, а в избранном устройства не значатся, — их этот список не касается.
  */
-function forgetAutoJoinForMissingRooms(rooms: Favorite[]) {
+function forgetAutoJoinForMissingRooms(before: Favorite[], rooms: Favorite[]) {
   const saved: unknown = JSON.parse(localStorage.getItem('cord:autojoin:v1') ?? '[]');
   if (!Array.isArray(saved) || saved.length === 0) return;
   const live = new Set(rooms.map((room) => room.roomId));
-  const kept = saved.filter((id): id is string => typeof id === 'string' && live.has(id));
+  const gone = new Set(before.map((room) => room.roomId).filter((id) => !live.has(id)));
+  const kept = saved.filter((id): id is string => typeof id === 'string' && !gone.has(id));
   if (kept.length !== saved.length) localStorage.setItem('cord:autojoin:v1', JSON.stringify(kept));
 }
 

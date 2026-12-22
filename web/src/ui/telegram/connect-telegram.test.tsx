@@ -744,10 +744,7 @@ function sidebarMeeting(titleLocked: boolean) {
 }
 
 describe('привязанная встреча в обычном вебе', () => {
-  it.each([
-    [false, true],
-    [true, false],
-  ])('titleLocked=%s — «Пригласить» в списке людей: %s', (titleLocked, invite) => {
+  it.each([false, true])('titleLocked=%s — «Пригласить» в списке людей есть', (titleLocked) => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
@@ -760,6 +757,6 @@ describe('привязанная встреча в обычном вебе', () 
         />
       </QueryClientProvider>,
     );
-    expect(!!screen.queryByRole('button', { name: 'Пригласить в комнату' })).toBe(invite);
+    expect(screen.getByRole('button', { name: 'Пригласить в комнату' })).toBeVisible();
   });
 });

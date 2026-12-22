@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { ChessTable, GameVisualEvent, GarticTable } from '../api/types';
 import type { Meeting } from '../core/meeting';
 import type { GameKind } from '../core/preferences';
@@ -12,20 +12,60 @@ import {
   tickSecond,
   type GameSound,
 } from '../core/game-sounds';
-import { useStore } from './primitives';
+import { useMediaQuery, useStore } from './primitives';
 
 const EMPTY: GameVisualEvent[] = [];
+
+/**
+ * Вместе с картами: дождаться, пока браузер правда начал их полёт. CSS-анимация отсчитывает задержки от своего
+ * первого кадра, а первый кадр раздачи — тяжёлый, стол целиком: звук, заведённый сразу, обгонял карты на 50–170 мс.
+ * Вкладка в фоне кадров не рисует, полётов может и не быть — тогда ждём не дольше 400 мс. `run` получает, сколько полёт уже идёт: весть о начале приходит кадром позже.
+ */
+function withFlights(run: (flown: number) => void) {
+  if (document.hidden) {
+    run(0);
+    return;
+  }
+  let done = false;
+  const once = (flown = 0) => {
+    if (done) return;
+    done = true;
+    clearTimeout(fallback);
+    run(flown);
+  };
+  const fallback = setTimeout(once, 400);
+  const look = () => {
+    if (done) return;
+    const flight = [...document.querySelectorAll('.game-card-flight')].at(-1)?.getAnimations?.()[0];
+    // Уже начатый полёт — прошлой раздачи: свой ещё не вставлен или ждёт первого кадра.
+    if (flight?.pending)
+      void flight.ready.then(
+        () => once(Math.max(0, performance.now() - Number(flight.startTime ?? performance.now()))),
+        () => once(),
+      );
+    else requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
 
 /** Карты и фишки звучат от тех же событий снимка, от которых летят (`CardMotion`, `DurakMotion`). */
 export function useCardSounds(meeting: Meeting, game: 'poker' | 'durak', events: GameVisualEvent[] = EMPTY) {
   const connection = useStore(meeting.control.state);
+  const still = useMediaQuery('(prefers-reduced-motion: reduce)');
   const cursor = useRef<EventCursor | null>(null);
   cursor.current ??= new EventCursor();
   useEffect(() => preloadGameSounds(game), [game]);
   useEffect(() => {
-    const fresh = cursor.current!.take(events, connection === 'connected', meeting.serverNow());
-    for (const cue of cardCues(game, fresh)) playGameSound(game, cue.sound, cue.delay);
-  }, [events, connection, meeting, game]);
+    const now = meeting.serverNow();
+    const fresh = cursor.current!.take(events, connection === 'connected', now);
+    const cues = cardCues(game, fresh, now, still);
+    if (!cues.length) return;
+    const play = (flown = 0) => {
+      for (const cue of cues) playGameSound(game, cue.sound, Math.max(0, cue.delay - flown));
+    };
+    if (!still && fresh.some((event) => event.type === 'deal' || event.type === 'draw')) withFlights(play);
+    else play();
+  }, [events, connection, meeting, game, still]);
 }
 
 /**
@@ -67,7 +107,13 @@ export function useResultSound(
 }
 
 /** Шахматы: ход, взятие, шах и мат — по последней записи партии; конец партии — колокольчик. */
-export function useChessSounds(meeting: Meeting, table: ChessTable, myTurn: boolean) {
+export function useChessSounds(
+  meeting: Meeting,
+  table: ChessTable,
+  myTurn: boolean,
+  /** Когда едущая фигура ляжет (`useChessMotion`): удар звучит в этот миг, а не в начале пути. */
+  landsAt?: RefObject<number>,
+) {
   const previous = useRef<ChessTable | null>(null);
   const connection = useStore(meeting.control.state);
   useEffect(() => {
@@ -75,8 +121,11 @@ export function useChessSounds(meeting: Meeting, table: ChessTable, myTurn: bool
     previous.current = table;
     if (connection !== 'connected' || !prior) return;
     const cue = chessCue(prior, table);
-    if (cue) playGameSound('chess', cue);
-  }, [table, connection]);
+    if (cue) {
+      const wait = (landsAt?.current ?? 0) - performance.now();
+      playGameSound('chess', cue, Math.min(400, Math.max(0, wait)));
+    }
+  }, [table, connection, landsAt]);
   useTurnTicks(meeting, 'chess', table.phase === 'playing' ? table.deadline : 0, myTurn);
 }
 

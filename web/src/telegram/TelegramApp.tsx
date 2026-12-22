@@ -568,7 +568,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
       );
     case 'resume':
       return (
-        <Screen title={t(($) => $.maintenance.over)}>
+        <Screen art="cheer" title={t(($) => $.maintenance.over)}>
           <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={() => void open()}>
             {t(($) => $.telegram.actions.enter)}
           </Button>
@@ -583,7 +583,8 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     case 'erased':
       return (
         <Screen
-          mark={
+          art="wave"
+          badge={
             <ScreenIcon>
               <CircleCheck size={24} />
             </ScreenIcon>
@@ -648,7 +649,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
 function Outside() {
   const { t } = useTranslation();
   return (
-    <Screen title={t(($) => $.telegram.outside.title)} body={t(($) => $.telegram.outside.body)}>
+    <Screen art="point" title={t(($) => $.telegram.outside.title)} body={t(($) => $.telegram.outside.body)}>
       <a className="ui-button ui-button--primary ui-button--lg" href="/">
         {t(($) => $.telegram.outside.home)}
       </a>

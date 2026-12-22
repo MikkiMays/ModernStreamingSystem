@@ -459,7 +459,7 @@ describe('браузер: «Сменить сервер» несёт настр�
   });
 
   it('принимается только переход с сервера каталога; чужая ссылка и пустой адрес — нет', async () => {
-    const carried = { patch: { name: 'Ника', outputVolume: 33 }, theme: 'dark' };
+    const carried = { patch: { name: 'Ника', outputVolume: 33 }, theme: 'dark' as const };
     expect(await acceptCarriedPreferences(carried, 'https://evil.example/', catalog)).toBe(false);
     expect(await acceptCarriedPreferences(carried, '', catalog)).toBe(false);
     expect(readPreferences().name).toBe('');

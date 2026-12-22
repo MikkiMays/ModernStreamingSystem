@@ -12,13 +12,14 @@
   color: var(--text);
 }
 .home-entry__hero {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
   gap: var(--space-6);
   align-items: stretch;
 }
 /* Плита и карточка появляются вместе — одно событие загрузки, больше ничего само не движется. */
-.home-entry__hero > * {
+.home-entry__hero > :not(.winter-baubles) {
   animation: home-entry-in var(--motion-slow) var(--ease-emphasized) both;
 }
 @keyframes home-entry-in {

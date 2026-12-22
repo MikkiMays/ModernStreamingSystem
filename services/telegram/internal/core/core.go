@@ -209,6 +209,27 @@ func (c *Client) Owner(ctx context.Context, roomID, credential, identity string)
 	return owner, nil
 }
 
+// Seat — ответ ядра «кто во встрече предъявил пропуск» (`PlaceSeat`): имя, гость ли по пропуску и сколько людей на связи.
+type Seat struct {
+	Name   string `json:"name"`
+	Guest  bool   `json:"guest"`
+	People int    `json:"people"`
+}
+
+// Seat спрашивает ядро, сидит ли во встрече roomID предъявитель пропуска credential (`POST
+// /internal/telegram/rooms/{id}/seat`, ключом службы): годится любой участник, не только создатель. Отказ — *Error без
+// фразы ядра; пропуск — только в теле.
+func (c *Client) Seat(ctx context.Context, roomID, credential string) (Seat, error) {
+	body := struct {
+		Credential string `json:"credential"`
+	}{credential}
+	var seat Seat
+	if err := c.Do(ctx, http.MethodPost, roomPath(roomID, "seat"), body, &seat); err != nil {
+		return Seat{}, bare(err, "об участнике встречи")
+	}
+	return seat, nil
+}
+
 // Flags ставит встрече roomID флаги встречи беседы (`PUT /internal/telegram/rooms/{id}/flags`, ключом службы):
 // «закрыта местом» (locked: по коду и ссылке в неё не войти) и «закреплена» (pinned: уборка её не удаляет). Ядро
 // отвечает 204 и на те же флаги. ErrRoomGone — только `404 ROOM_NOT_FOUND`; прочее — как у Rename.

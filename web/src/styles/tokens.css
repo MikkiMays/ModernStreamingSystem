@@ -16,7 +16,10 @@
   чтобы существующий CSS работал без правок до миграции.
 */
 
-:root {
+/* Ступени, которые меняют палитры (`[data-palette]` ниже). Обычная тема внутри палитры — образец в «Оформлении» —
+   объявляет их заново, иначе «Тёмная» показывалась бы в цветах выбранной палитры. */
+:root,
+[data-theme]:not([data-palette]) {
   /* ---------- сырые: графит с холодным оттенком (225°) ---------- */
   --palette-ink-950: #0a0c11;
   --palette-ink-900: #111419;
@@ -46,6 +49,11 @@
   --palette-blue-650: #2b55d9;
   --palette-blue-700: #2347b8;
   --palette-blue-900: #1c2a4e;
+  --stage-tile: #171b23;
+  --stage-tile-2: #1f242e;
+}
+
+:root {
   /* красный: разрыв, «сбросить», «в эфире» */
   --palette-red-50: #fdeeee;
   --palette-red-300: #ff8a8f;
@@ -243,8 +251,6 @@
 
   /* ---------- медиасцена: одна и та же в обеих темах ---------- */
   --stage-bg: var(--palette-ink-950);
-  --stage-tile: #171b23;
-  --stage-tile-2: #1f242e;
   --stage-text: #f2f4f8;
   --stage-muted: #a9b2c1;
   --stage-line: rgb(255 255 255 / 0.08);
@@ -306,12 +312,15 @@
   --card-back-pattern:
     repeating-linear-gradient(45deg, var(--palette-blue-750) 0 4px, var(--palette-blue-800) 4px 8px),
     var(--palette-blue-800);
-  --chess-light: var(--palette-steel-100);
-  --chess-dark: var(--palette-steel-400);
-  --chess-edge: var(--palette-steel-600);
-  --chess-ink: var(--palette-steel-600);
-  --chess-ink-dark: var(--palette-steel-900);
-  --chess-focus: var(--palette-blue-700);
+  --chess-light: #efdab7;
+  --chess-dark: #bd8c62;
+  --chess-edge: #6d4a30;
+  --chess-ink: #7a4c28;
+  --chess-ink-dark: #3a2110;
+  --chess-focus: #14348f;
+  --chess-last: #ffee4a;
+  --chess-mark: #2b1c10;
+  --chess-check: #e0241b;
   --gartic-ink: var(--palette-violet-300);
   /* Бумага Gartic белая в обеих темах: рисуют по ней чернилами из набора, и чёрный должен быть чёрным. */
   --paper: var(--palette-white);
@@ -589,6 +598,104 @@
     --brand-gartic-text: var(--palette-brand-gartic-on-dark);
     --brand-board-text: var(--palette-brand-board-on-dark);
   }
+}
+
+/* ---------- палитры: своя гамма поверх светлой или тёмной основы (`core/theme.ts`) ----------
+   Меняются только сырые ступени — «чернила» и акцент: смысловые, компонентные и сценические токены собраны из них
+   и перекрашиваются сами, в том числе у вложенного образца в «Оформлении». Имена ступеней прежние (`blue` — акцент,
+   какого бы цвета он ни был). Красный, янтарный и зелёный состояний общие: «сбросить» и «говорит» узнаются в любой
+   теме. Контраст каждой палитры сверяет `scripts/check-contrast.mjs`. */
+
+/* «Волна» — ночной синий марки, фон презентации Cord. */
+[data-palette='wave'] {
+  --palette-ink-950: #080d1c;
+  --palette-ink-900: #0d1530;
+  --palette-ink-800: #15203f;
+  --palette-ink-700: #1c2a50;
+  --palette-ink-600: #263663;
+  --palette-ink-500: #38497c;
+  --palette-ink-400: #526597;
+  --palette-ink-300: #a0b0d6;
+  --palette-ink-200: #bcc9e6;
+  --palette-ink-100: #d7e0f3;
+  --palette-ink-50: #eff3ff;
+  --palette-blue-300: #b5c7ff;
+  --palette-blue-400: #8dabff;
+  --palette-blue-500: #3a68f3;
+  --palette-blue-650: #315ce0;
+  --palette-blue-700: #284dc0;
+  --palette-blue-900: #20336c;
+  --stage-tile: #121b36;
+  --stage-tile-2: #182341;
+}
+
+/* «Новогодняя» — вечерняя стена в синеве Cord и тёплый свет лампочек: кнопки остаются синими, акцент — золото. */
+[data-palette='newyear'] {
+  --palette-ink-950: #080b16;
+  --palette-ink-900: #0f1424;
+  --palette-ink-800: #181f34;
+  --palette-ink-700: #202941;
+  --palette-ink-600: #2b3551;
+  --palette-ink-500: #3c4867;
+  --palette-ink-400: #57648a;
+  --palette-ink-300: #a3adc6;
+  --palette-ink-200: #c1c8da;
+  --palette-ink-100: #dde1ec;
+  --palette-ink-50: #f8f5ee;
+  --palette-blue-300: #ffe1a8;
+  --palette-blue-400: #f6c978;
+  --palette-blue-500: #3564f3;
+  --palette-blue-650: #2b55d9;
+  --palette-blue-700: #2347b8;
+  --palette-blue-900: #3b3322;
+  --stage-tile: #141a2c;
+  --stage-tile-2: #1c2439;
+}
+
+/* «Сумерки» — сливовое небо и розовый свет после заката. */
+[data-palette='dusk'] {
+  --palette-ink-950: #120b18;
+  --palette-ink-900: #1a1122;
+  --palette-ink-800: #261a31;
+  --palette-ink-700: #322340;
+  --palette-ink-600: #412f52;
+  --palette-ink-500: #594169;
+  --palette-ink-400: #775e8a;
+  --palette-ink-300: #bcaacb;
+  --palette-ink-200: #d2c4dd;
+  --palette-ink-100: #e5dbec;
+  --palette-ink-50: #f8f2fb;
+  --palette-blue-300: #ffc0c8;
+  --palette-blue-400: #ff9dac;
+  --palette-blue-500: #c94277;
+  --palette-blue-650: #b53869;
+  --palette-blue-700: #9a2c58;
+  --palette-blue-900: #4d2242;
+  --stage-tile: #1f1529;
+  --stage-tile-2: #2a1d36;
+}
+
+/* «Мята» — светлая: холодная зелень вместо серого, бирюзовый акцент. */
+[data-palette='mint'] {
+  --palette-mist-50: #f1f8f5;
+  --palette-mist-100: #e1eeea;
+  --palette-mist-200: #cfe1da;
+  --palette-mist-300: #abc5bb;
+  --palette-slate-900: #12261f;
+  --palette-slate-700: #37504a;
+  --palette-slate-600: #48605a;
+  --palette-blue-50: #dbf1ea;
+  --palette-blue-300: #a3e6d5;
+  --palette-blue-400: #62cfb6;
+  --palette-blue-500: #0e7f6c;
+  --palette-blue-600: #0b6d5d;
+  --palette-blue-650: #0b6d5d;
+  --palette-blue-700: #08574a;
+  --palette-blue-900: #14392f;
+  --palette-ink-950: #08110f;
+  --palette-ink-800: #14211d;
+  --stage-tile: #12201c;
+  --stage-tile-2: #182823;
 }
 
 /* ---------- компонентные: собраны из смысловых, одинаковы в темах по форме ----------

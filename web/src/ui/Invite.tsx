@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, Link, RefreshCw } from 'lucide-react';
+import { Check, Copy, Link, RefreshCw, Send } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
 import { allowed } from '../core/permissions';
+import { InviteFriends, invitesToChat } from './InviteFriends';
 import { Modal, useStore } from './primitives';
 import { formatCode } from './Home';
 import { failureText } from '../core/failure';
@@ -25,6 +26,7 @@ export function Invite({
   const [qr, setQr] = useState('');
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
+  const toChat = invitesToChat(meeting, snapshot.titleLocked);
   const owner = allowed(snapshot, meeting.admission.participantId, 'invite.manage');
   useEffect(() => {
     let active = true;
@@ -42,6 +44,20 @@ export function Invite({
       active = false;
     };
   }, [link]);
+  /*
+    Встречу беседы код и ссылка не открывают: вместо них — приглашение, которое Cord публикует в самой беседе.
+  */
+  if (toChat)
+    return (
+      <Modal
+        open={open}
+        onOpenChange={onOpenChange}
+        title={t(($) => $.invite.friends.title)}
+        description={t(($) => $.invite.friends.description, { chat: snapshot.title })}
+      >
+        {open && <InviteFriends meeting={meeting} />}
+      </Modal>
+    );
   return (
     <Modal
       open={open}
@@ -85,6 +101,17 @@ export function Invite({
             {copied ? <Check size={20} /> : <Copy size={20} />}{' '}
             {copied ? t(($) => $.invite.dialog.copied) : t(($) => $.invite.dialog.copy)}
           </button>
+          <a
+            className="button secondary full"
+            href={`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(
+              t(($) => $.invite.friends.shareText, { title: snapshot.title }),
+            )}`}
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => noteInvite('copy')}
+          >
+            <Send size={20} /> {t(($) => $.invite.friends.share)}
+          </a>
         </>
       ) : (
         <p className="muted">

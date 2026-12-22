@@ -1,0 +1,274 @@
+/*
+  Новогоднее убранство главной (`WinterDecor.tsx`). Движутся только opacity и transform целых слоёв: главная открыта
+  подолгу, и перерисовывать каждый кадр нечего. Свои цвета (лампы, стекло, хвоя) — здесь же: это рисунок, а не
+  интерфейс, и текста на них нет.
+*/
+.winter,
+.winter-trees,
+.winter-baubles {
+  display: none;
+  pointer-events: none;
+}
+[data-palette='newyear'] :is(.winter, .winter-trees) {
+  --lamp: #ffc36b;
+  --lamp-core: #fff6df;
+  --lamp-glow: #ff9a3c;
+}
+[data-palette='newyear'] .winter {
+  display: block;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* Стена: у лампочек сверху теплее, к полу — темнее. */
+  background:
+    radial-gradient(
+      120% 46% at 50% -6%,
+      color-mix(in srgb, var(--lamp-glow) 17%, transparent),
+      transparent 74%
+    ),
+    linear-gradient(to bottom, transparent 55%, color-mix(in srgb, var(--palette-ink-950) 70%, transparent));
+}
+.winter > * {
+  position: absolute;
+}
+.winter__strands {
+  inset: 0 0 auto;
+}
+.winter__wire {
+  fill: none;
+  stroke: #05070d;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+}
+.winter__socket {
+  stroke: #05070d;
+  stroke-width: 4.5;
+  stroke-linecap: round;
+}
+.winter__bulb {
+  fill: var(--lamp);
+}
+.winter__spark {
+  fill: var(--lamp-core);
+}
+.winter__light {
+  stop-color: var(--lamp-glow);
+}
+.winter__strands:is([data-part='0'], [data-part='1']) {
+  animation: winter-breathe 7s ease-in-out infinite;
+  will-change: opacity;
+}
+.winter__strands[data-part='1'] {
+  animation-delay: -3.5s;
+}
+@keyframes winter-breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (max-width: 959px) {
+  /* Узкий экран: сверху полоса с меню — нити висят из-под неё. */
+  .winter__strands {
+    top: calc(56px + env(safe-area-inset-top, 0px));
+  }
+  .winter__strands [data-wide] {
+    display: none;
+  }
+}
+
+/* Снег — повторяющаяся плитка: слой выше стены ровно на одну плитку и съезжает на неё, шва не видно. */
+.winter__snow {
+  --tile: 520px;
+  --flake: color-mix(in srgb, var(--palette-ink-50) 34%, transparent);
+  inset: calc(-1 * var(--tile)) 0 0;
+  background-image:
+    radial-gradient(circle at 45% 23%, var(--flake) 0.6px, transparent 2.6px),
+    radial-gradient(circle at 54% 87%, var(--flake) 0.8px, transparent 3.2px),
+    radial-gradient(circle at 10% 13%, var(--flake) 0.5px, transparent 2.4px),
+    radial-gradient(circle at 72% 16%, var(--flake) 0.9px, transparent 3.4px),
+    radial-gradient(circle at 21% 64%, var(--flake) 0.5px, transparent 2.2px),
+    radial-gradient(circle at 74% 58%, var(--flake) 0.7px, transparent 3px),
+    radial-gradient(circle at 34% 44%, var(--flake) 0.4px, transparent 2px),
+    radial-gradient(circle at 91% 37%, var(--flake) 0.6px, transparent 2.6px),
+    radial-gradient(circle at 88% 82%, var(--flake) 0.5px, transparent 2.4px);
+  background-size: var(--tile) var(--tile);
+  animation: winter-snow 46s linear infinite;
+  will-change: transform;
+}
+.winter__snow[data-depth='far'] {
+  --tile: 340px;
+  --flake: color-mix(in srgb, var(--palette-ink-50) 17%, transparent);
+  animation-duration: 58s;
+}
+@keyframes winter-snow {
+  50% {
+    transform: translate(10px, calc(var(--tile) / 2));
+  }
+  to {
+    transform: translate(0, var(--tile));
+  }
+}
+
+/* Ёлки — справа в конце страницы, заходят на нижнее поле сцены. */
+[data-palette='newyear'] .winter-trees {
+  display: block;
+  align-self: flex-end;
+  flex: none;
+  width: 216px;
+  height: 120px;
+  margin: -28px clamp(var(--space-6), 4vw, var(--space-16)) 0;
+}
+.winter__fir[data-tone='low'] {
+  fill: #14493a;
+}
+.winter__fir[data-tone='mid'] {
+  fill: #1a5c47;
+}
+.winter__fir[data-tone='top'] {
+  fill: #217056;
+}
+.winter__trunk {
+  fill: #5a3a26;
+}
+.winter__tinsel {
+  fill: none;
+  stroke: color-mix(in srgb, var(--palette-ink-50) 55%, transparent);
+  stroke-width: 1.4;
+}
+.winter__star {
+  fill: var(--lamp);
+}
+.winter__drift {
+  fill: color-mix(in srgb, var(--palette-ink-50) 10%, var(--palette-ink-900));
+}
+.winter-trees [data-color='gold'] {
+  fill: var(--lamp);
+}
+.winter-trees [data-color='red'] {
+  fill: #f0605d;
+}
+.winter-trees [data-color='blue'] {
+  fill: #8fb0ff;
+}
+
+/* Верх стены открыт: нити висят над входом, а не прячутся за ним. */
+[data-palette='newyear'] .home-stage__main {
+  padding-top: calc(var(--space-10) + 72px);
+}
+@media (max-width: 959px), (max-height: 720px) {
+  [data-palette='newyear'] .home-stage__main {
+    padding-top: 84px;
+  }
+}
+
+/* ---------- шары ---------- */
+[data-palette='newyear'] .winter-baubles {
+  display: block;
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  /* Правый край плиты «Новая встреча»: колонки входа — 1,25 : 1 с зазором. */
+  left: calc((100% - var(--space-6)) * 1.25 / 2.25 - 288px);
+  width: 272px;
+  height: 0;
+}
+.winter-bauble {
+  position: absolute;
+  overflow: visible;
+  transform-origin: 50% 0;
+  animation: winter-sway 6.8s ease-in-out infinite alternate;
+  filter: drop-shadow(10px 14px 10px rgb(4 8 24 / 0.32));
+}
+@keyframes winter-sway {
+  from {
+    transform: rotate(-0.35deg);
+  }
+  to {
+    transform: rotate(0.35deg);
+  }
+}
+.winter-bauble[data-glass='red'] {
+  --lit: #ff8d84;
+  --body: #dd2f3d;
+  --deep: #8c1022;
+}
+.winter-bauble[data-glass='gold'] {
+  --lit: #ffe09a;
+  --body: #eda22c;
+  --deep: #a55c0c;
+}
+.winter-bauble[data-glass='blue'] {
+  --lit: #b9d6ff;
+  --body: #7fa9f5;
+  --deep: #22408f;
+}
+.winter-bauble[data-glass='green'] {
+  --lit: #7fdcb2;
+  --body: #1f8f63;
+  --deep: #0a4a34;
+}
+.winter-bauble__lit {
+  stop-color: var(--lit);
+}
+.winter-bauble__body {
+  stop-color: var(--body);
+}
+.winter-bauble__deep {
+  stop-color: var(--deep);
+}
+.winter-bauble__thread {
+  stroke: #f3cf86;
+  stroke-width: 1.4;
+}
+.winter-bauble__ring {
+  fill: none;
+  stroke: #f3cf86;
+  stroke-width: 2;
+}
+.winter-bauble__cap {
+  fill: #e2ae4f;
+}
+.winter-bauble__pattern {
+  fill: rgb(255 255 255 / 0.5);
+  stroke: rgb(255 255 255 / 0.42);
+}
+.winter-bauble__shine {
+  fill: rgb(255 255 255 / 0.62);
+}
+.winter-bauble__rim {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.28);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+/* Вход столбиком — плита во всю ширину и ниже: два шара у её правого края. */
+@container home-entry (max-width: 699px) {
+  [data-palette='newyear'] .winter-baubles {
+    left: auto;
+    top: -72px;
+    right: 0;
+    width: 150px;
+  }
+  .winter-bauble:nth-child(n + 3) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .winter__strands,
+  .winter__snow,
+  .winter-bauble {
+    animation: none !important;
+  }
+}
+/* Телефон: вход и подвал — на первом экране, поэтому ёлки — только где под ними осталось место. */
+@media (max-width: 959px) and (max-height: 900px) {
+  [data-palette='newyear'] .winter-trees {
+    display: none;
+  }
+}
+@media (max-width: 599px) and (max-height: 720px) {
+  [data-palette='newyear'] .home-stage__main {
+    padding-top: 60px;
+  }
+}

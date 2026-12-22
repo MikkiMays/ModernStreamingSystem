@@ -7,9 +7,12 @@ import { Home } from './Home';
 
 /*
   «Главная» хаба (шаг 5, задача 8): «где сейчас мои люди и куда зайти». Идущие встречи — столбцом: самая людная —
-  карточкой с лицами сидящих в кольце «идёт» и кнопкой «Войти», остальные — строками под ней. Ниже — «Мои беседы»:
+  плакатом с лицами сидящих в кольце «идёт» и кнопкой «Войти», остальные — строками под ним. Ниже — «Мои беседы»:
   места, где человек открывал Cord, по свежести. `Home` — вид без запросов: данные хаба приходят готовыми (`useHub`,
   Ruling 12), а опрос и его отказы проверяет `Hub.test.tsx`.
+
+  Волна оформления (22.12.2026): первый экран — всегда плакат с маскотом и действием (идёт встреча / «Сейчас тихо» /
+  бесед ещё нет), а в строке места, где кто-то сидит, под названием — маленькие лица сидящих.
 */
 const media = (letter: string) => `/api/v1/telegram/media/${letter.repeat(22)}`;
 const place = (id: string, extra: Partial<HubPlace> = {}): HubPlace => ({
@@ -48,7 +51,7 @@ afterEach(() => {
 describe('«Главная»: сейчас идут', () => {
   const seven = [face('Маша'), face('Олег'), face('Аня'), face('Пётр'), face('Ира')];
 
-  it('самая людная идущая встреча — карточкой: тема, беседа, до пяти лиц, «+2» при семи, число и «Войти»', () => {
+  it('самая людная идущая встреча — плакатом: тема, беседа, до пяти лиц, «+2» при семи, число и «Войти»', () => {
     const { onOpenPlace } = mount(
       hub({
         // Служба шлёт по убыванию числа, но карточка — самая людная и без этого.
@@ -56,16 +59,25 @@ describe('«Главная»: сейчас идут', () => {
         places: [place('pDota'), place('pNorth', { topicName: 'Север' })],
       }),
     );
-    expect(screen.getByRole('heading', { level: 2, name: 'Сейчас идут' })).toBeVisible();
+    // Заголовок раздела — читалке (глазами «идёт» говорит плакат): он есть, но скрыт классом, а не убран.
+    expect(screen.getByRole('heading', { level: 2, name: 'Сейчас идут' })).toHaveClass(
+      'tg-hub__title--quiet',
+    );
     const card = screen.getByRole('article', { name: 'DOTA' });
-    expect(within(card).getByRole('heading', { name: 'DOTA' })).toBeVisible();
+    expect(within(card).getByRole('heading', { level: 3, name: 'DOTA' })).toBeVisible();
     expect(within(card).getByText('Игры по вечерам')).toBeVisible();
     // Пять лиц и «+2»: лица названы читалке по имени (картинка — рисунок), число в кружке — «ещё 2».
     expect(within(card).getAllByRole('listitem')).toHaveLength(6);
     for (const name of ['Маша', 'Олег', 'Аня', 'Пётр', 'Ира'])
       expect(within(card).getByText(name)).toBeInTheDocument();
     expect(within(card).getByLabelText('ещё 2')).toHaveTextContent('+2');
-    expect(within(card).getByRole('img', { name: '7 человек во встрече' })).toHaveTextContent('7');
+    // Сколько людей — словами над названием; точка «идёт» рядом — рисунок.
+    expect(within(card).getByText('7 человек во встрече')).toBeVisible();
+    expect(card.querySelector('.tg-live-dot')).toHaveAttribute('aria-hidden', 'true');
+    // Маскот радуется; он рисунок — читалке о нём не говорится.
+    expect(card).toHaveAttribute('data-pose', 'cheer');
+    expect(card.querySelector('.tg-poster__mascot')).toHaveAttribute('alt', '');
+    expect(card.querySelector('.tg-poster__figure')).toHaveAttribute('aria-hidden', 'true');
     fireEvent.click(within(card).getByRole('button', { name: 'Войти' }));
     expect(onOpenPlace).toHaveBeenCalledWith('pDota');
   });
@@ -83,10 +95,10 @@ describe('«Главная»: сейчас идут', () => {
     expect(masha!.querySelector('img')).toHaveAttribute('src', media('M'));
     expect(oleg!.querySelector('img')).toBeNull();
     expect(oleg!.querySelector('.avatar')).toHaveTextContent('О');
-    expect(within(card).getByRole('img', { name: '2 человека во встрече' })).toBeVisible();
+    expect(within(card).getByText('2 человека во встрече')).toBeVisible();
   });
 
-  it('вторая идущая — строкой под карточкой: нажатие строки зовёт onOpenPlace', () => {
+  it('вторая идущая — строкой под плакатом: нажатие строки зовёт onOpenPlace', () => {
     const { onOpenPlace } = mount(
       hub({
         live: [live('pDota', 7, seven), live('pNorth', 2, [face('Лена'), face('Вика')])],
@@ -104,8 +116,114 @@ describe('«Главная»: сейчас идут', () => {
   it('идущих нет — раздела «Сейчас идут» нет', () => {
     mount(hub({ places: [place('pDota')] }));
     expect(screen.queryByRole('heading', { name: 'Сейчас идут' })).toBeNull();
-    expect(screen.queryByRole('article')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Войти' })).toBeNull();
+  });
+});
+
+describe('«Главная»: никто не сидит — плакат «Сейчас тихо»', () => {
+  it('«Зайти первым» ведёт в беседу со встречей, где человек был последним; беседа названа на плакате', () => {
+    const { onOpenPlace } = mount(
+      hub({
+        places: [
+          // Свежее всех, но встречи в ней нет: «Зайти первым» открыл бы «Встречи пока нет».
+          place('pNone', { topicName: 'Пустая', meeting: false, openedAt: '2026-12-12T21:00:00Z' }),
+          place('pOld', { topicName: 'Старая', openedAt: '2026-12-01T10:00:00Z' }),
+          place('pFresh', { topicName: 'Свежая', openedAt: '2026-12-12T20:00:00Z' }),
+        ],
+      }),
+    );
+    const poster = screen.getByRole('article', { name: 'Сейчас тихо' });
+    expect(within(poster).getByRole('heading', { level: 2, name: 'Сейчас тихо' })).toBeVisible();
+    expect(
+      within(poster).getByText('Никто не во встрече. Зайдите первым — остальные подтянутся.'),
+    ).toBeVisible();
+    expect(poster.querySelector('.tg-poster__place')).toHaveTextContent('Свежая');
+    expect(poster).toHaveAttribute('data-pose', 'ready');
+    fireEvent.click(within(poster).getByRole('button', { name: 'Зайти первым' }));
+    expect(onOpenPlace).toHaveBeenCalledWith('pFresh');
+  });
+
+  it('ни в одной беседе нет встречи — «Никто не во встрече.» и «Добавить Cord в беседу», если бот назвался', () => {
+    const onAddCord = vi.fn();
+    const quiet = hub({ places: [place('pNone', { meeting: false })] });
+    const view = render(<Home hub={quiet} onOpenPlace={vi.fn()} onAddCord={onAddCord} />);
+    const poster = screen.getByRole('article', { name: 'Сейчас тихо' });
+    expect(within(poster).getByText('Никто не во встрече.')).toBeVisible();
+    expect(within(poster).queryByRole('button', { name: 'Зайти первым' })).toBeNull();
+    expect(poster.querySelector('.tg-poster__place')).toBeNull();
+    fireEvent.click(within(poster).getByRole('button', { name: 'Добавить Cord в беседу' }));
+    expect(onAddCord).toHaveBeenCalledOnce();
+    // Каталог службы не ответил — кнопки нет: плакат только говорит.
+    view.unmount();
+    mount(quiet);
+    expect(within(screen.getByRole('article', { name: 'Сейчас тихо' })).queryByRole('button')).toBeNull();
+  });
+
+  it('кто-то сидит — плаката «Сейчас тихо» нет', () => {
+    mount(hub({ live: [live('pDota', 1, [face('Маша')])], places: [place('pDota')] }));
+    expect(screen.queryByRole('article', { name: 'Сейчас тихо' })).toBeNull();
+  });
+});
+
+/*
+  Слово владельца (22.12.2026): «при встречах в чатах, если там кто-то сидит, должны быть маленькие аватарки под этой
+  встречей». Лица — под названием и беседой в самой строке; справа остаются точка «идёт» и число.
+*/
+describe('«Главная»: маленькие лица сидящих в строке беседы', () => {
+  const tiny = (row: HTMLElement) =>
+    row.querySelector<HTMLElement>('.tg-hub__row-text > .people-faces--tiny');
+
+  it('в «Моих беседах»: где сидят — лица под названием, до пяти и «+N»; где никого — лиц нет', () => {
+    const eight = ['Маша', 'Олег', 'Аня', 'Пётр', 'Ира', 'Лев'].map((name) => face(name));
+    mount(
+      hub({
+        live: [live('pBig', 8, eight), live('pSmall', 2, [face('Лена', media('L')), face('Вика')])],
+        places: [
+          place('pBig', { topicName: 'Людная', openedAt: '2026-12-12T20:00:00Z' }),
+          place('pSmall', { topicName: 'Малая', openedAt: '2026-12-12T19:00:00Z' }),
+          place('pQuiet', { topicName: 'Тихая', openedAt: '2026-12-12T18:00:00Z' }),
+        ],
+      }),
+    );
+    const region = screen.getByRole('region', { name: 'Мои беседы' });
+    const big = tiny(within(region).getByRole('button', { name: /Людная/ }))!;
+    // Пять лиц из восьми сидящих — и «+3» числом рядом.
+    expect(big.querySelectorAll('.people-face:not(.people-face--more)')).toHaveLength(5);
+    expect(big.querySelector('.people-face--more')).toHaveTextContent('+3');
+    // Лица — рисунок: читалке строка говорит названием и числом людей справа.
+    expect(big).toHaveAttribute('aria-hidden', 'true');
+    const smallRow = within(region).getByRole('button', { name: /Малая/ });
+    const small = tiny(smallRow)!;
+    expect(small.querySelectorAll('.people-face')).toHaveLength(2);
+    expect(small.querySelector('.people-face--more')).toBeNull();
+    expect(small.querySelector('img')).toHaveAttribute('src', media('L'));
+    expect(small.querySelectorAll('.avatar')[1]).toHaveTextContent('В');
+    // Лица стоят после названия и беседы — третьей строкой.
+    expect(small.previousElementSibling).toHaveClass('tg-hub__row-chat');
+    expect(within(smallRow).getByRole('img', { name: '2 человека во встрече' })).toHaveTextContent('2');
+    expect(tiny(within(region).getByRole('button', { name: /Тихая/ }))).toBeNull();
+  });
+
+  it('в строках «Сейчас идут» под плакатом — те же лица', () => {
+    mount(
+      hub({
+        live: [live('pDota', 7, []), live('pNorth', 2, [face('Лена'), face('Вика')])],
+        places: [place('pDota'), place('pNorth', { chatTitle: 'Север', topicName: null, topic: false })],
+      }),
+    );
+    const row = within(screen.getByRole('region', { name: 'Сейчас идут' })).getByRole('button', {
+      name: /^Север/,
+    });
+    expect(tiny(row)!.querySelectorAll('.people-face')).toHaveLength(2);
+  });
+
+  it('служба лиц не назвала — ряда нет: число справа уже сказало, сколько людей', () => {
+    mount(hub({ live: [live('pDota', 4)], places: [place('pDota')] }));
+    const row = within(screen.getByRole('region', { name: 'Мои беседы' })).getByRole('button', {
+      name: /DOTA/,
+    });
+    expect(tiny(row)).toBeNull();
+    expect(within(row).getByRole('img', { name: '4 человека во встрече' })).toBeVisible();
   });
 });
 

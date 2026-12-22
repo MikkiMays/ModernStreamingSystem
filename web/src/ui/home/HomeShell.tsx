@@ -9,6 +9,8 @@ import { placeTitle } from '../../telegram/Place';
 import { HOME_NAV_DOCKED } from '../breakpoints';
 import { HomeEntry } from '../HomeEntry';
 import { RecentMeetings } from './RecentMeetings';
+import { ThemeScene } from './ThemeScene';
+import { WinterTrees } from './WinterDecor';
 import { InstallHint } from '../InstallHint';
 import { IconButton, ResizeHandle, usePanelCollapsed, usePanelWidth } from '../kit';
 import { Logo } from '../brand/Logo';
@@ -211,6 +213,7 @@ export function HomeShell({
           </BaseDialog.Root>
         </>
       )}
+      <ThemeScene />
       <div className="home-stage">
         {/* Клиент Windows: окно тащат за верхнюю полосу главной, как за шапку встречи (R130). */}
         {isDesktop() && <div className="home-stage__drag" aria-hidden="true" />}
@@ -226,6 +229,7 @@ export function HomeShell({
           <RecentMeetings onCreate={onCreate} onJoin={join} />
           <LoginHint />
         </main>
+        <WinterTrees />
         <footer className="home-stage__foot">
           <span className="home-privacy">
             {/* «Без аккаунта» вошедшему через Telegram — неправда: ему — только «Встречи не записываются». */}

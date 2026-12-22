@@ -47,14 +47,16 @@ it('ignores a cache a previous version or a broken write left behind', () => {
 });
 
 it('forgets auto-join for meetings the server no longer has', () => {
+  cacheFavorites([room('a'), room('b')]);
   setAutoJoin('a', true);
   setAutoJoin('b', true);
+  setAutoJoin('account-only', true);
   // Комнату `b` удалил сервер по сроку хранения: её нет в присланном списке, и войти в неё
   // больше нельзя — значит и автовходу в неё храниться не за чем.
   cacheFavorites([room('a')]);
   expect(autoJoinEnabled('a')).toBe(true);
   expect(autoJoinEnabled('b')).toBe(false);
-  expect(JSON.parse(localStorage.getItem('cord:autojoin:v1')!)).toEqual(['a']);
+  expect(JSON.parse(localStorage.getItem('cord:autojoin:v1')!)).toEqual(['a', 'account-only']);
 });
 
 it('leaves auto-join alone when the list is empty or unreadable', () => {

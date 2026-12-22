@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { GameVisualEvent } from '../api/types';
 import type { Meeting } from '../core/meeting';
 import type { GameSeatSpot } from '../core/game-layout';
+import { cardFlights, FLIGHT_MS } from '../core/deal-schedule';
 import { faceOf } from '../core/durak';
 import { useMediaQuery, useStore } from './primitives';
 
@@ -80,7 +81,8 @@ export function CardMotion({
   const geometry = useRef(spots);
   geometry.current = spots;
   type Motion = GameVisualEvent & {
-    delay: number;
+    /** Вылет каждой карты события — из общего со звуком расписания. */
+    starts: number[];
     from: { x: number; y: number };
     to: { x: number; y: number };
   };
@@ -116,7 +118,10 @@ export function CardMotion({
           }
         : fallback;
     };
-    const placed = next.map((event, order) => {
+    const starts = new Map<number, number[]>();
+    for (const flight of cardFlights(next, meeting.serverNow()))
+      starts.set(flight.event.id, [...(starts.get(flight.event.id) ?? []), flight.start]);
+    const placed = next.map((event) => {
       const fromFallback = geometry.current.find((spot) => spot.index === event.fromSeat) ?? { x: 24, y: 50 };
       const toFallback = geometry.current.find((spot) => spot.index === event.toSeat) ?? {
         x: event.type === 'discard' ? 80 : 50,
@@ -139,7 +144,7 @@ export function CardMotion({
         ...event,
         from,
         to,
-        delay: Math.min(order * 35, 1100) - Math.max(0, meeting.serverNow() - event.at),
+        starts: starts.get(event.id) ?? [],
       };
     });
     setVisible((current) =>
@@ -154,7 +159,7 @@ export function CardMotion({
     <div className="game-motion" ref={layer} aria-hidden="true">
       {visible.flatMap((event) => {
         const { from, to } = event;
-        return Array.from({ length: Math.min(event.count, 12) }, (_, index) => {
+        return event.starts.map((start, index) => {
           const card = event.cards[index];
           const face = card ? faceOf(t, card) : null;
           return (
@@ -165,11 +170,12 @@ export function CardMotion({
               key={`${event.id}-${index}`}
               style={
                 {
-                  '--fx': `${from.x}%`,
-                  '--fy': `${from.y}%`,
-                  '--tx': `${to.x}%`,
-                  '--ty': `${to.y}%`,
-                  animationDelay: `${event.delay + index * 40}ms`,
+                  '--fx': `${from.x}cqw`,
+                  '--fy': `${from.y}cqh`,
+                  '--tx': `${to.x}cqw`,
+                  '--ty': `${to.y}cqh`,
+                  '--flight': `${FLIGHT_MS}ms`,
+                  animationDelay: `${start}ms`,
                 } as CSSProperties
               }
             >

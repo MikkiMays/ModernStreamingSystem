@@ -5,6 +5,7 @@ import { Store } from '../core/store';
 import { CardMotion, GameTurn } from './GamePresentation';
 import { occupiedSeatLayout } from '../core/game-layout';
 import type { GameVisualEvent } from '../api/types';
+import { cardCues } from '../core/game-sounds';
 
 const state = new Store<'connected' | 'recovering'>('connected');
 let now = 10000;
@@ -86,4 +87,16 @@ it('freezes a flight delay when an unrelated snapshot arrives', () => {
   now += 180;
   rerender(<CardMotion meeting={meeting} events={[first]} spots={spots} />);
   expect((container.querySelector('.game-card-flight') as HTMLElement).style.animationDelay).toBe(before);
+});
+
+it('рубашка ложится ровно тогда, когда звучит её щелчок', () => {
+  const { container, rerender } = render(<CardMotion meeting={meeting} events={[]} spots={spots} />);
+  const deals = Array.from({ length: 24 }, (_, index) => event(index + 1));
+  rerender(<CardMotion meeting={meeting} events={deals} spots={spots} />);
+  const lands = [...container.querySelectorAll<HTMLElement>('.game-card-flight')].map(
+    (card) =>
+      Number.parseInt(card.style.animationDelay) + Number.parseInt(card.style.getPropertyValue('--flight')),
+  );
+  expect(lands).toHaveLength(24);
+  expect(lands).toEqual(cardCues('durak', deals, now).map((cue) => cue.delay));
 });

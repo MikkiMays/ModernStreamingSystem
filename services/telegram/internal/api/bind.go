@@ -87,36 +87,13 @@ type roomHandler func(w http.ResponseWriter, r *http.Request, b *Backend, room r
 // no-store`: в них код и место.
 func (a *API) withRoom(action string, kind roomKind, h roomHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		b, ok := a.ready(w, r, action)
+		b, room, ip, ok := a.roomDoor(w, r, action, kind)
 		if !ok {
 			return
 		}
-		roomID := strings.ToLower(r.PathValue("id"))
-		credential, given := credential(r, "Bearer")
-		switch {
-		case !uuidText.MatchString(roomID):
-			a.stranger(w, r, action, refuseInvalid, "номер встречи — не UUID")
-			return
-		case !given || len(credential) > credentialMax:
-			a.stranger(w, r, action, refuseForbidden, "нет пропуска комнаты")
-			return
-		}
-		if kind == roomIssue && !a.issuing(w, b, action) {
-			return
-		}
-		ip := "ip:" + network(a.ClientIP(r))
-		if !a.fits(w, a.strangers, ip, action, "") {
-			return
-		}
-		if allowed, wait := a.roomAllowed(kind, ip, roomID, a.now()); !allowed {
-			refuse(w, refuseRateLimit, wait)
-			return
-		}
 		ctx := r.Context()
-		room := roomCall{ID: roomID, Credential: credential}
 		var err error
-		if room.Binding, room.Bound, err = b.Store.RoomBinding(ctx, roomID); err != nil {
+		if room.Binding, room.Bound, err = b.Store.RoomBinding(ctx, room.ID); err != nil {
 			a.failed(w, action, "", err)
 			return
 		}
@@ -132,25 +109,64 @@ func (a *API) withRoom(action string, kind roomKind, h roomHandler) http.Handler
 				identity = base64.RawURLEncoding.EncodeToString(room.BinderIdentity)
 			}
 		}
-		if room.Owner, err = b.Core.Owner(ctx, roomID, credential, identity); err != nil {
-			var refusal *core.Error
-			if errors.As(err, &refusal) && refusal.Code != "" &&
-				(refusal.Status == http.StatusForbidden || refusal.Status == http.StatusNotFound) {
-				if kind == roomPoll {
-					a.roomTries.take(ip, a.now())
-				}
-				if !a.within(w, a.strangers, ip, action, "") {
-					return
-				}
+		if room.Owner, err = b.Core.Owner(ctx, room.ID, room.Credential, identity); err != nil {
+			if a.credentialRefused(w, action, kind, ip, err) {
+				a.coreRefused(w, action, room.Binding.PlaceID, err)
 			}
-			a.coreRefused(w, action, room.Binding.PlaceID, err)
 			return
 		}
 		if kind == roomPoll {
-			a.polled(roomID, a.now())
+			a.polled(room.ID, a.now())
 		}
 		h(w, r, b, room)
 	}
+}
+
+// roomDoor — общее начало ручек с пропуском комнаты, до учёта и ядра: служба готова, номер и пропуск по образцу,
+// пределы адреса ip и вида kind (roomAllowed). ok false — ответ уже отказом.
+func (a *API) roomDoor(w http.ResponseWriter, r *http.Request, action string, kind roomKind) (b *Backend, room roomCall,
+	ip string, ok bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if b, ok = a.ready(w, r, action); !ok {
+		return nil, room, "", false
+	}
+	room.ID = strings.ToLower(r.PathValue("id"))
+	var given bool
+	room.Credential, given = credential(r, "Bearer")
+	switch {
+	case !uuidText.MatchString(room.ID):
+		a.stranger(w, r, action, refuseInvalid, "номер встречи — не UUID")
+		return nil, room, "", false
+	case !given || len(room.Credential) > credentialMax:
+		a.stranger(w, r, action, refuseForbidden, "нет пропуска комнаты")
+		return nil, room, "", false
+	}
+	if kind == roomIssue && !a.issuing(w, b, action) {
+		return nil, room, "", false
+	}
+	ip = "ip:" + network(a.ClientIP(r))
+	if !a.fits(w, a.strangers, ip, action, "") {
+		return nil, room, "", false
+	}
+	if allowed, wait := a.roomAllowed(kind, ip, room.ID, a.now()); !allowed {
+		refuse(w, refuseRateLimit, wait)
+		return nil, room, "", false
+	}
+	return b, room, ip, true
+}
+
+// credentialRefused — отказ ядра err на пропуск комнаты: «пропуск не тот» и «встречи нет» засчитываются адресу ip как
+// отказ без опознания (у опроса — и как запись). true — отвечать отказом ядра; false — предел исчерпан и ответ уже дан.
+func (a *API) credentialRefused(w http.ResponseWriter, action string, kind roomKind, ip string, err error) bool {
+	var refusal *core.Error
+	if errors.As(err, &refusal) && refusal.Code != "" &&
+		(refusal.Status == http.StatusForbidden || refusal.Status == http.StatusNotFound) {
+		if kind == roomPoll {
+			a.roomTries.take(ip, a.now())
+		}
+		return a.within(w, a.strangers, ip, action, "")
+	}
+	return true
 }
 
 // issuing — код можно выдавать: привязка не выключена (TELEGRAM_BIND_OFF) и бот назвался (на его имени ссылки кода).

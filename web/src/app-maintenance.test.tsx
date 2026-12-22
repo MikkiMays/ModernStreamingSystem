@@ -33,6 +33,9 @@ vi.mock('./ui/Home', async (original) => ({
       <button onClick={() => onJoin({ kind: 'favorite', favorite: { roomId: 'r', title: 'Избранная' } })}>
         из избранного
       </button>
+      <button onClick={() => onJoin({ kind: 'account', target: { place: 'pAAAA' }, title: 'Семья' })}>
+        из беседы
+      </button>
       <button onClick={() => onJoin({ kind: 'code', code: '123456789' })}>по коду</button>
     </div>
   ),
@@ -138,16 +141,19 @@ it('предвход за страницей не живёт: камера не 
   expect(screen.getByText('предвход')).toBeInTheDocument();
 });
 
-it('из избранного после окна — на главную, а не на предвход: автовход не включит микрофон сам', async () => {
-  render(<App />);
-  await screen.findByText('главная');
-  act(() => screen.getByText('из избранного').click());
-  await screen.findByText('предвход');
-  act(() => noteRefused());
-  act(() => noteCapabilities({}));
-  expect(screen.queryByText('предвход')).not.toBeInTheDocument();
-  expect(screen.getByText('главная')).toBeInTheDocument();
-});
+it.each(['из избранного', 'из беседы'])(
+  '%s после окна — на главную: автовход не включит микрофон сам',
+  async (from) => {
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => screen.getByText(from).click());
+    await screen.findByText('предвход');
+    act(() => noteRefused());
+    act(() => noteCapabilities({}));
+    expect(screen.queryByText('предвход')).not.toBeInTheDocument();
+    expect(screen.getByText('главная')).toBeInTheDocument();
+  },
+);
 
 it('встреча под страницей остаётся смонтированной, а кончившаяся после окна ведёт на главную', async () => {
   render(<App />);

@@ -1,5 +1,6 @@
 import '../game-polish.css';
 import { occupiedSeatLayout, pullSeats } from '../core/game-layout';
+import { FLIGHT_MS } from '../core/deal-schedule';
 import { CardMotion, GameTurn, useTableRatio } from './GamePresentation';
 import {
   useEffect,
@@ -446,7 +447,14 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
               {t(($) => $.poker.sit)}
             </button>
           )}
-          <Controls table={table} show={show} onSend={send} error={error} hints={preferences.pokerHints} />
+          <Controls
+            meeting={meeting}
+            table={table}
+            show={show}
+            onSend={send}
+            error={error}
+            hints={preferences.pokerHints}
+          />
         </div>
       </div>
     </div>
@@ -1048,6 +1056,7 @@ function SeatView({
                 small
                 state={show.get(cardKey(card, seat.index))}
                 delay={dealDelay(table, seat, index, meeting.serverNow())}
+                dealt={dealDelay(table, seat, index, meeting.serverNow())}
               />
             ))
           : Array.from({ length: seat.held }, (_, index) => (
@@ -1056,6 +1065,7 @@ function SeatView({
                 small
                 dead={seat.folded}
                 delay={dealDelay(table, seat, index, meeting.serverNow())}
+                dealt={dealDelay(table, seat, index, meeting.serverNow())}
               />
             ))}
       </div>
@@ -1138,6 +1148,7 @@ function PlayingCard({
   state,
   dead,
   delay = 0,
+  dealt,
 }: {
   card?: string;
   small?: boolean;
@@ -1145,17 +1156,30 @@ function PlayingCard({
   /** Сброшенная рубашка гаснет и без вскрытия: это про руку, а не про комбинацию. */
   dead?: boolean;
   delay?: number;
+  /** Вылет этой карты в раздаче, мс от «сейчас»: до приземления рубашки карты на месте нет. */
+  dealt?: number;
 }) {
   const face = card ? cardFace(card) : null;
+  /*
+    Карта у места ложится вместе со своей рубашкой и своим щелчком (`deal-schedule.ts`). Срок берётся один раз, при
+    появлении: пересчитанный на каждый снимок, он сдвигал бы уже идущую раздачу.
+  */
+  const [lands] = useState(() => (dealt === undefined ? 0 : Math.round(dealt) + FLIGHT_MS));
+  const landing = lands > 0 && state !== 'winning';
   return (
     <span
       className="playing-card"
+      data-lands={landing || undefined}
       data-small={small || undefined}
       data-red={face?.red || undefined}
       data-back={!face || undefined}
       data-highlight={state === 'winning' || undefined}
       data-dead={state === 'dead' || dead || undefined}
-      style={{ animationDelay: `${Math.round(delay)}ms`, animationDuration: `${DEAL_MS}ms` }}
+      style={
+        landing
+          ? { animationDelay: `${lands}ms` }
+          : { animationDelay: `${Math.round(delay)}ms`, animationDuration: `${DEAL_MS}ms` }
+      }
     >
       {face && (
         <>
@@ -1194,12 +1218,14 @@ function Countdown({ meeting, until, minutes }: { meeting: Meeting; until: numbe
 
 /** Кнопки хода. Что здесь законно — прислало ядро; здесь только размеры и подписи. */
 function Controls({
+  meeting,
   table,
   show,
   onSend,
   error,
   hints,
 }: {
+  meeting: Meeting;
   table: Table;
   show: Map<string, CardState>;
   onSend: (type: Parameters<Meeting['command']>[0], extra?: Parameters<Meeting['command']>[3]) => void;
@@ -1288,6 +1314,7 @@ function Controls({
                 key={`${table.handNumber}-mine-${index}`}
                 card={card}
                 state={show.get(cardKey(card, seat.index))}
+                dealt={dealDelay(table, seat, index, meeting.serverNow())}
               />
             ))}
           </div>

@@ -46,6 +46,7 @@ import (
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/core"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/keys"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/oidc"
+	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/places"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/presence"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/store"
 	"github.com/MikkiMays/ModernStreamingSystem/services/telegram/internal/webapp"
@@ -163,7 +164,8 @@ type BotCaller interface {
 // привязана ли встреча (ошибка places.ErrLedger — учёт не ответил, ядро не спрошено); Unbind — отвязка места от
 // встречи с доводкой (флаги, прежнее название, дверь) под замком места (Ruling 11). Задача 5: Restore — «Вернуть
 // кнопку» (новая дверь места; places.ErrDoorPaused, places.ErrPlaceGone); NewTopic — новая тема форума (createForumTopic)
-// с её учётом и местом; ChatButton — кнопка выбора беседы человеку (savePreparedKeyboardButton).
+// с её учётом и местом; ChatButton — кнопка выбора беседы человеку (savePreparedKeyboardButton). Invite — карточка
+// «Пригласить друзей» в беседу места.
 type Doors interface {
 	Refresh(ctx context.Context, placeID string) error
 	Retitle(ctx context.Context, placeID string) error
@@ -171,6 +173,7 @@ type Doors interface {
 	SettleFlags(ctx context.Context, roomID string) (bool, error)
 	Unbind(ctx context.Context, placeID, roomID, reason string) (store.Binding, bool, error)
 	Restore(ctx context.Context, placeID string) error
+	Invite(ctx context.Context, placeID string, inv places.Invitation) error
 	NewTopic(ctx context.Context, chatID int64, name string) (store.Place, store.Topic, error)
 	ChatButton(ctx context.Context, userID int64, requestID int32, language string) (string, error)
 }
@@ -247,6 +250,7 @@ const (
 const (
 	doorTriesPerPerson  = 20  // попыток «Вернуть кнопку» на человека за 10 минут
 	restoresPerPlace    = 3   // возвращённых дверей на место в час
+	invitesPerPlace     = 3   // приглашений «Пригласить друзей» на место за 10 минут
 	topicReadsPerPerson = 60  // спросов списка тем на человека за 10 минут
 	topicTriesPerPerson = 20  // попыток завести тему на человека за 10 минут
 	topicsPerChat       = 3   // новых тем на беседу в час
@@ -299,7 +303,9 @@ type API struct {
 	// Задача 5: попытки «Вернуть кнопку» (человек) и возвращённые двери (место); спросы списка тем, попытки и новые
 	// темы (человек; темы — и беседа); кнопки выбора беседы и опросы выбора (человек).
 	doorTries, restores, topicReads, topicTries, chatTopics, personTopics *limiter
-	chooses, chosenPolls                                                  *limiter
+	// invites — приглашения в беседу (invite.go), по месту.
+	invites              *limiter
+	chooses, chosenPolls *limiter
 	// bindKey — ключ HMAC кодов привязки в учёте (keys.BindCode); bindOff — привязка кодом выключена (Options.BindOff).
 	bindKey []byte
 	bindOff bool
@@ -390,6 +396,7 @@ func New(o Options) *API {
 
 		doorTries:    newLimiter(doorTriesPerPerson, 10*time.Minute),
 		restores:     newLimiter(restoresPerPlace, time.Hour),
+		invites:      newLimiter(invitesPerPlace, 10*time.Minute),
 		topicReads:   newLimiter(topicReadsPerPerson, 10*time.Minute),
 		topicTries:   newLimiter(topicTriesPerPerson, 10*time.Minute),
 		chatTopics:   newLimiter(topicsPerChat, time.Hour),
@@ -457,6 +464,8 @@ func New(o Options) *API {
 		a.ownerUnbind))
 	a.mux.HandleFunc("POST "+Prefix+"rooms/{id}/host", a.withRoom("host", roomWrite, a.host))
 	a.mux.HandleFunc("DELETE "+Prefix+"rooms/{id}/host", a.withRoom("unhost", roomWrite, a.unhost))
+	// «Пригласить друзей» — invite.go: пропуск любого сидящего во встрече, а не только создателя.
+	a.mux.HandleFunc("POST "+Prefix+"rooms/{id}/invite", a.invite)
 	// «Вернуть кнопку», темы и выбор беседы (шаг 4б, задача 5) — topics.go.
 	a.mux.HandleFunc("POST "+Prefix+"app/door", a.withSession("door", a.restoreDoor))
 	a.mux.HandleFunc("GET "+Prefix+"app/topics", a.withSession("topics", a.topicsList))

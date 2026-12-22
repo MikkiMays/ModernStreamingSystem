@@ -349,7 +349,11 @@
       "themes": {
         "system": "Igual ao sistema",
         "light": "Claro",
-        "dark": "Escuro"
+        "dark": "Escuro",
+        "wave": "Onda",
+        "newyear": "Ano-Novo",
+        "dusk": "Crepúsculo",
+        "mint": "Menta"
       }
     },
     "about": {
@@ -836,6 +840,7 @@
       "start": "Posição inicial",
       "previous": "Lance anterior",
       "next": "Próximo lance",
+      "end": "Último lance",
       "liveButton": "Ao vivo"
     },
     "draw": {
@@ -1471,7 +1476,9 @@
       "friends": "Amigos em reuniões",
       "chats": {
         "title": "Conversas",
-        "empty": "Use o botão “Open Cord” em uma conversa do Telegram"
+        "empty": "Use o botão “Open Cord” em uma conversa do Telegram",
+        "hide": "Remover da lista",
+        "hidden": "“{{name}}” removida. Ela volta quando você abrir o Cord nesse chat de novo"
       },
       "shelf": {
         "deviceOnly": "Só neste dispositivo",
@@ -2586,7 +2593,17 @@
       "validity": "Vale por 24 horas ou até a reunião terminar.",
       "ownerRights": "Os direitos de anfitrião continuam só com você."
     },
-    "parseFailed": "Digite os 9 dígitos do código ou o link completo do convite"
+    "parseFailed": "Digite os 9 dígitos do código ou o link completo do convite",
+    "friends": {
+      "title": "Convidar amigos",
+      "short": "Convidar",
+      "description": "O Cord publicará um convite na conversa “{{chat}}” — é só um toque para entrar.",
+      "card": "Cartão de convite",
+      "publish": "Convidar na conversa",
+      "sent": "Convite publicado",
+      "share": "Enviar no Telegram",
+      "shareText": "Entre na reunião “{{title}}” no Cord"
+    }
   },
   "app": {
     "elsewhere": "A reunião continua em outra aba",
@@ -3483,6 +3500,12 @@
         "people_other": "{{count}} pessoas na reunião",
         "more": "mais {{count}}"
       },
+      "idle": {
+        "title": "Tudo quieto por aqui",
+        "body": "Ninguém está em reunião. Entre primeiro e os outros vêm atrás.",
+        "bodyNone": "Ninguém está em reunião.",
+        "enter": "Entrar primeiro"
+      },
       "places": {
         "title": "Minhas conversas",
         "noMeeting": "Ainda não há reunião",
@@ -3506,8 +3529,8 @@
         }
       },
       "shop": {
-        "title": "Loja",
-        "body": "Em breve."
+        "title": "A loja abre em breve",
+        "body": "Ainda estamos arrumando as prateleiras."
       },
       "profile": {
         "name": {
@@ -3522,6 +3545,11 @@
         "invisible": {
           "label": "Invisível",
           "hint": "Amigos e membros das suas conversas não veem aqui em qual reunião você está. Na própria reunião, você aparece."
+        },
+        "look": {
+          "label": "Aparência",
+          "cord": "Cord",
+          "telegram": "Como no Telegram"
         },
         "avatar": {
           "change": "Trocar foto",

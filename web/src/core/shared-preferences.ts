@@ -10,6 +10,7 @@ import {
 import { loadServerCatalog, type CatalogServer } from './catalog';
 import type { DeviceChoice } from '../media/session';
 import { validHotkey } from './hotkeys';
+import { isTheme, readTheme, saveTheme, type Theme } from './theme';
 
 /**
  * Общие настройки для всех серверов (R146, Р-39). Владелец: «при переключении серверов сохранять
@@ -110,6 +111,7 @@ export const LOCAL_KEYS = [
 export const PER_SERVER_STORAGE = [
   'cord:favorites:v1',
   'cord:autojoin:v1',
+  'cord:chats:v1',
   'cord:recent:v1',
   'cord:session:v1',
   'cord:servers:v1',
@@ -442,7 +444,6 @@ export function resetSharedPreferences() {
 
 export const FRAGMENT = 'cord-prefs';
 /** Тема живёт отдельно от записи настроек (`cord:theme`), но тоже общая. */
-const THEMES = ['light', 'dark', 'system'];
 /** Предел фрагмента: длиннее — без аватара и ссылок кинозала (адрес всё равно уйдёт). */
 const FRAGMENT_BUDGET = 8_000;
 
@@ -462,10 +463,10 @@ function unbase64url(value: string) {
 /** Несекретные общие настройки и тема — во фрагмент; токена и устройств в нём нет никогда. */
 export function prefsFragment(
   prefs: Preferences = readPreferences(),
-  theme = localStorage.getItem('cord:theme'),
+  theme: string | null = readTheme(),
 ): string {
   const values: Values = sharedValues(prefs);
-  if (theme && THEMES.includes(theme)) values.theme = theme;
+  if (isTheme(theme)) values.theme = theme;
   let encoded = base64url(JSON.stringify(values));
   for (const heavy of ['avatar', 'cinemaLinks'])
     if (encoded.length > FRAGMENT_BUDGET) {
@@ -504,7 +505,7 @@ export function goToServer(url: string) {
 /** Принятое из фрагмента: правка настроек и тема. */
 export interface CarriedPreferences {
   patch: Partial<Preferences>;
-  theme: string | null;
+  theme: Theme | null;
 }
 
 /**
@@ -543,7 +544,7 @@ export function takePrefsFragment(): CarriedPreferences | null {
     if (value !== undefined) (patch as Values)[key] = value;
   }
   if (feed) patch.pokerFeedChosen = true;
-  const theme = typeof data.theme === 'string' && THEMES.includes(data.theme) ? data.theme : null;
+  const theme = isTheme(data.theme) ? data.theme : null;
   if (!Object.keys(patch).length && !theme) return null;
   return { patch, theme };
 }
@@ -568,11 +569,7 @@ export async function acceptCarriedPreferences(
   if (!servers.some((server) => new URL(server.url).origin === from)) return false;
   if (Object.keys(carried.patch).length) savePreferences(carried.patch);
   if (carried.theme) {
-    try {
-      localStorage.setItem('cord:theme', carried.theme);
-    } catch {
-      /* тема останется своей */
-    }
+    saveTheme(carried.theme);
   }
   return true;
 }

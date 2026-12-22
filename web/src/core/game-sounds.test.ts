@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChessTable, GameVisualEvent, GarticTable } from '../api/types';
-import { EventCursor, cardCues, chessCue, garticCues, tickSecond, RECENT_MS } from './game-sounds';
+import { cardFlights, DEAL_SPAN_MS } from './deal-schedule';
+import { CLIPS, EventCursor, cardCues, chessCue, garticCues, tickSecond, RECENT_MS } from './game-sounds';
 
 const event = (id: number, type: GameVisualEvent['type'], at = 1000): GameVisualEvent => ({
   id,
@@ -13,31 +14,60 @@ const event = (id: number, type: GameVisualEvent['type'], at = 1000): GameVisual
 });
 
 describe('звуки карт от событий стола', () => {
-  it('раздача звучит тасовкой и не больше чем шестью картами, по шагу полёта', () => {
-    const deals = Array.from({ length: 24 }, (_, index) => event(index + 1, 'deal'));
-    const cues = cardCues('durak', deals);
-    expect(cues[0]).toEqual({ sound: 'shuffle', delay: 0 });
-    expect(cues.filter((cue) => cue.sound === 'deal')).toHaveLength(6);
-    expect(cues.map((cue) => cue.delay)).toEqual([0, 180, 250, 320, 390, 460, 530]);
+  const dealt = (count: number, at = 1000) =>
+    Array.from({ length: count }, (_, index) => event(index + 1, 'deal', at));
+
+  it.each([1, 4, 12, 18, 24, 36])(
+    'раздача на %i карт — столько же щелчков, каждый в миг приземления',
+    (count) => {
+      for (const game of ['durak', 'poker'] as const) {
+        const cues = cardCues(game, dealt(count), 1000);
+        expect(cues).toHaveLength(count);
+        expect(cues.every((cue) => cue.sound === 'deal')).toBe(true);
+        expect(cues.map((cue) => cue.delay)).toEqual(cardFlights(dealt(count), 1000).map((one) => one.land));
+        // Раздача не длиннее срока ядра, а последний щелчок кончается вместе с последней картой.
+        expect(cues.at(-1)!.delay).toBeLessThanOrEqual(DEAL_SPAN_MS);
+      }
+    },
+  );
+
+  it('щелчок короток: запись не тянется после последней карты', () => {
+    for (const name of ['card-slide-1', 'card-slide-2', 'card-place-1', 'card-place-2'])
+      expect(CLIPS[name]!.length).toBeLessThanOrEqual(0.06);
+  });
+
+  it('добор — ровно по числу добранных, и три, и пять', () => {
+    for (const count of [1, 3, 5, 9]) {
+      const draws = Array.from({ length: count }, (_, index) => event(index + 1, 'draw'));
+      expect(
+        cardCues('durak', [event(99, 'discard'), ...draws], 1000).filter((cue) => cue.sound === 'deal'),
+      ).toHaveLength(count);
+    }
+  });
+
+  it('карта, что уже легла, не звучит, а «меньше движения» — один щелчок на всё', () => {
+    const late = cardCues('durak', dealt(12), 1000 + 700);
+    expect(late.length).toBeLessThan(12);
+    expect(late).toHaveLength(cardFlights(dealt(12), 1700).filter((one) => one.land >= -60).length);
+    expect(cardCues('durak', dealt(12), 1000, true)).toEqual([{ sound: 'deal', delay: 0 }]);
   });
 
   it('у дурака бросок, перевод, взятие и «бито» звучат по-разному', () => {
-    const cues = cardCues('durak', [
-      event(1, 'play'),
-      event(2, 'transfer'),
-      event(3, 'take'),
-      event(4, 'discard'),
-    ]).map((cue) => cue.sound);
+    const cues = cardCues(
+      'durak',
+      [event(1, 'play'), event(2, 'transfer'), event(3, 'take'), event(4, 'discard')],
+      1000,
+    ).map((cue) => cue.sound);
     expect(cues).toEqual(['place', 'slide', 'sweep', 'discard']);
   });
 
   it('одно событие у двух игр значит разное: сброс в покере — не отбой, борт — не добор', () => {
-    expect(cardCues('poker', [event(1, 'discard')]).map((cue) => cue.sound)).toEqual(['slide']);
-    expect(cardCues('poker', [event(1, 'draw'), event(2, 'draw')])).toEqual([
-      { sound: 'place', delay: 0 },
-      { sound: 'place', delay: 120 },
+    expect(cardCues('poker', [event(1, 'discard')], 1000).map((cue) => cue.sound)).toEqual(['slide']);
+    expect(cardCues('poker', [event(1, 'draw'), event(2, 'draw')], 1000)).toEqual([
+      { sound: 'place', delay: 320 },
+      { sound: 'place', delay: 390 },
     ]);
-    expect(cardCues('durak', [event(1, 'draw')]).map((cue) => cue.sound)).toEqual(['deal']);
+    expect(cardCues('durak', [event(1, 'draw')], 1000).map((cue) => cue.sound)).toEqual(['deal']);
   });
 });
 

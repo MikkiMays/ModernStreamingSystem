@@ -30,7 +30,8 @@ export function LiveCount({ people }: { people: number }) {
 /**
  * Лица сидящих в кольце «идёт» — главный знак хаба и «Сейчас идут» сайта (как кольцо голоса на плитке участника). До
  * `limit` лиц внахлёст; `more` — сколько людей сверх показанных (кружок «+N»). `named` — список для читалки (имена
- * скрытым текстом), иначе ряд — рисунок рядом с числом, и читалке не нужен.
+ * скрытым текстом), иначе ряд — рисунок рядом с числом, и читалке не нужен. `tiny` — маленькие лица под названием
+ * беседы в строке хаба Mini App: 20 px, без зелёного кольца («идёт» там говорит точка с числом), «+N» — числом рядом.
  */
 export function Faces({
   faces,
@@ -38,19 +39,23 @@ export function Faces({
   more = 0,
   named = false,
   small = false,
+  tiny = false,
 }: {
   faces: HubFace[];
   limit: number;
   more?: number;
   named?: boolean;
   small?: boolean;
+  tiny?: boolean;
 }) {
   const { t } = useTranslation();
   const shown = faces.slice(0, limit);
   if (!shown.length && !more) return null;
   return (
     <span
-      className={small ? 'people-faces people-faces--small' : 'people-faces'}
+      className={
+        tiny ? 'people-faces people-faces--tiny' : small ? 'people-faces people-faces--small' : 'people-faces'
+      }
       role={named ? 'list' : undefined}
       aria-hidden={named ? undefined : true}
     >

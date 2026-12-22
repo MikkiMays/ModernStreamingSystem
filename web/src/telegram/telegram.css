@@ -64,6 +64,28 @@
   background: var(--surface-2);
   color: var(--muted);
 }
+/*
+  Тот же значок на углу окошка с маскотом (`art/art.css`): 40 px на поверхности, цветом второго текста — причина
+  отказа читается рядом с лицом человечка. Знак беседы на том же углу — знак двери (`PlaceSign`, 64: буква места цветом
+  кнопок) ростом 48, со значком темы строки хаба.
+*/
+.tg-window__badge > .tg-place__mark {
+  --sign: 48px;
+  --sign-badge: var(--icon-md);
+  --sign-badge-inner: var(--icon-sm);
+  font-size: var(--text-lg);
+}
+.tg-window__badge > .tg-screen__icon {
+  width: var(--control-lg);
+  height: var(--control-lg);
+  margin: 0;
+  background: var(--surface-1);
+  color: var(--text-secondary);
+}
+.tg-window__badge > .tg-screen__icon > svg {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
 .tg-screen__card h1 {
   margin: 0;
   font-size: var(--text-lg);

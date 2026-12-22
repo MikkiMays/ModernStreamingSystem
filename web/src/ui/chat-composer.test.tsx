@@ -195,11 +195,14 @@ describe('люди встречи беседы Telegram', () => {
       ...extra,
     }) as Meeting;
 
-  it('в обычной встрече «Пригласить в комнату» есть, во встрече беседы — нет', () => {
+  it('«Пригласить в комнату» есть в обычной встрече и во встрече беседы; у гостя беседы — нет', () => {
     people(empty());
     expect(screen.getByRole('button', { name: 'Пригласить в комнату' })).toBeVisible();
     cleanup();
     people(empty({ telegram: true }));
+    expect(screen.getByRole('button', { name: 'Пригласить в комнату' })).toBeVisible();
+    cleanup();
+    people(empty({ telegram: true, context: { mode: 'telegram', guest: true } as Meeting['context'] }));
     expect(screen.queryByRole('button', { name: 'Пригласить в комнату' })).toBeNull();
   });
 });

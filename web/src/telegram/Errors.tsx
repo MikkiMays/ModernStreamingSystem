@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../ui/kit';
 import type { TelegramPlace } from './api';
+import type { Pose } from './art';
 import { Screen, ScreenIcon } from './Screen';
 
 /** Отказы службы Telegram, у которых свой экран (`services/telegram/internal/api/api.go`). */
@@ -46,23 +47,28 @@ export type TelegramRefusal =
  */
 type Way = 'close' | 'reopen' | 'enter' | 'retry';
 
-const REFUSALS: Record<TelegramRefusal, { icon: ReactNode; way: Way }> = {
-  TG_INIT_DATA: { icon: <ShieldX size={24} />, way: 'close' },
-  TG_SESSION: { icon: <ShieldX size={24} />, way: 'close' },
-  TG_NOT_MEMBER: { icon: <Lock size={24} />, way: 'close' },
-  TG_NOT_ADMIN: { icon: <Lock size={24} />, way: 'reopen' },
+/**
+ * Маскот отказа — по смыслу: `firm` (скрестил руки) — сюда нельзя или рано (не участник, не админ, вход не
+ * подтверждён, слишком часто); `sad` (грустит) — чего-то больше нет или что-то сломалось; `present` — встреча уже
+ * есть, осталось войти. Значок причины — на углу окошка.
+ */
+const REFUSALS: Record<TelegramRefusal, { icon: ReactNode; way: Way; art: Pose }> = {
+  TG_INIT_DATA: { icon: <ShieldX size={24} />, way: 'close', art: 'firm' },
+  TG_SESSION: { icon: <ShieldX size={24} />, way: 'close', art: 'sad' },
+  TG_NOT_MEMBER: { icon: <Lock size={24} />, way: 'close', art: 'firm' },
+  TG_NOT_ADMIN: { icon: <Lock size={24} />, way: 'reopen', art: 'firm' },
   // Бот не админ и участников беседы ему не видно (M3): сделают его администратором — «Обновить» и войти.
-  TG_BOT_NOT_ADMIN: { icon: <EyeOff size={24} />, way: 'reopen' },
-  TG_PLACE_UNKNOWN: { icon: <MessageCircleOff size={24} />, way: 'close' },
-  TG_PLACE_GONE: { icon: <MessageCircleOff size={24} />, way: 'close' },
-  TG_NO_MEETING: { icon: <VideoOff size={24} />, way: 'reopen' },
-  TG_MEETING_GONE: { icon: <VideoOff size={24} />, way: 'reopen' },
-  TG_ALREADY_BOUND: { icon: <Video size={24} />, way: 'enter' },
-  TG_RATE_LIMIT: { icon: <Hourglass size={24} />, way: 'retry' },
-  TG_OFF: { icon: <CloudOff size={24} />, way: 'retry' },
+  TG_BOT_NOT_ADMIN: { icon: <EyeOff size={24} />, way: 'reopen', art: 'firm' },
+  TG_PLACE_UNKNOWN: { icon: <MessageCircleOff size={24} />, way: 'close', art: 'sad' },
+  TG_PLACE_GONE: { icon: <MessageCircleOff size={24} />, way: 'close', art: 'sad' },
+  TG_NO_MEETING: { icon: <VideoOff size={24} />, way: 'reopen', art: 'sad' },
+  TG_MEETING_GONE: { icon: <VideoOff size={24} />, way: 'reopen', art: 'sad' },
+  TG_ALREADY_BOUND: { icon: <Video size={24} />, way: 'enter', art: 'present' },
+  TG_RATE_LIMIT: { icon: <Hourglass size={24} />, way: 'retry', art: 'firm' },
+  TG_OFF: { icon: <CloudOff size={24} />, way: 'retry', art: 'sad' },
   // Код привязки (шаг 4б) из камеры телефона не подошёл или устарел: новый выдаёт Cord, отсюда — только закрыть.
-  TG_CODE_INVALID: { icon: <KeyRound size={24} />, way: 'close' },
-  TG_CODE_EXPIRED: { icon: <TimerOff size={24} />, way: 'close' },
+  TG_CODE_INVALID: { icon: <KeyRound size={24} />, way: 'close', art: 'sad' },
+  TG_CODE_EXPIRED: { icon: <TimerOff size={24} />, way: 'close', art: 'sad' },
 };
 
 const known = (code: string): code is TelegramRefusal => Object.hasOwn(REFUSALS, code);
@@ -87,7 +93,9 @@ export function Refused({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const refusal = known(code) ? REFUSALS[code] : { icon: <TriangleAlert size={24} />, way: 'retry' as const };
+  const refusal = known(code)
+    ? REFUSALS[code]
+    : { icon: <TriangleAlert size={24} />, way: 'retry' as const, art: 'sad' as const };
   const title = known(code) ? t(($) => $.telegram.refused[code].title) : t(($) => $.telegram.refused.failed);
   const body = known(code) ? t(($) => $.telegram.refused[code].body) : message;
   const close = (
@@ -101,7 +109,7 @@ export function Refused({
     </Button>
   );
   return (
-    <Screen mark={<ScreenIcon>{refusal.icon}</ScreenIcon>} title={title} body={body}>
+    <Screen art={refusal.art} badge={<ScreenIcon>{refusal.icon}</ScreenIcon>} title={title} body={body}>
       {refusal.way === 'retry' && (
         <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={onRetry}>
           {t(($) => $.telegram.actions.retry)}
@@ -138,7 +146,8 @@ export function Elsewhere({
   const { t } = useTranslation();
   return (
     <Screen
-      mark={
+      art="point"
+      badge={
         <ScreenIcon>
           <ArrowLeftRight size={24} />
         </ScreenIcon>
@@ -172,7 +181,8 @@ export function Taken({
   const { t } = useTranslation();
   return (
     <Screen
-      mark={
+      art="present"
+      badge={
         <ScreenIcon>
           <Video size={24} />
         </ScreenIcon>

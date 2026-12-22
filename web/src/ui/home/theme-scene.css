@@ -1,0 +1,64 @@
+/*
+  Декорация главной у тем с характером (`ThemeScene.tsx`). Всё — под содержимым сцены и только цветами палитры.
+  Движутся лишь transform и opacity целых слоёв: главная открыта подолгу, и рисовать каждый кадр заново нечего.
+*/
+.theme-scene {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.theme-scene > .theme-scene__waves {
+  display: none;
+  position: absolute;
+}
+:is([data-palette='wave'], [data-palette='newyear'], [data-palette='dusk']) .theme-scene {
+  display: block;
+}
+
+/* «Волна»: линии у нижнего края гаснут к середине, где стоит вход. */
+[data-palette='wave'] .theme-scene {
+  background: radial-gradient(
+    120% 80% at 85% 110%,
+    color-mix(in srgb, var(--accent-fill) 34%, transparent),
+    transparent 70%
+  );
+}
+[data-palette='wave'] .theme-scene__waves {
+  display: block;
+  inset: auto 0 0;
+  width: 100%;
+  height: 62%;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.2;
+  opacity: 0.32;
+  mask-image: linear-gradient(to top, black 20%, transparent);
+}
+
+/* «Сумерки»: полоса света у горизонта. */
+[data-palette='dusk'] .theme-scene {
+  background:
+    radial-gradient(90% 46% at 50% 108%, color-mix(in srgb, var(--accent) 40%, transparent), transparent 72%),
+    radial-gradient(
+      130% 80% at 50% 116%,
+      color-mix(in srgb, var(--accent-fill) 42%, transparent),
+      transparent 76%
+    );
+}
+
+/* «Новогодняя» — своим файлом: `winter-decor.css`. */
+
+/* Панель сбоку: декорация — в клетке сцены и не уезжает вместе с её прокруткой. */
+@media (min-width: 960px) {
+  .home-shell > .theme-scene {
+    position: relative;
+    grid-row: 1;
+    grid-column: -2 / -1;
+  }
+  .home-shell > .home-stage {
+    grid-row: 1;
+  }
+}

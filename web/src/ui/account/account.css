@@ -501,3 +501,14 @@
   flex: 1 1 16rem;
   min-width: 0;
 }
+
+/* Лица сидящих — под названием беседы: меньше, чем в хабе, строка панели узкая. */
+.home-chat .people-faces--small {
+  margin-top: var(--space-1);
+}
+.home-chat .people-faces--small > .people-face {
+  --face: 20px;
+}
+.home-chat .people-face--more {
+  font-size: var(--text-xs);
+}

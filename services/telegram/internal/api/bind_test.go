@@ -74,6 +74,17 @@ func (f *fakeRooms) answer(c coreCall) (int, string) {
 		}
 		return http.StatusOK, mustJSON(map[string]any{"title": known.title, "placeLocked": known.placeLocked,
 			"placeFounded": known.placeFounded, "hosted": known.hosted})
+	case "seat":
+		if known == nil {
+			return http.StatusNotFound, gone
+		}
+		switch c.Body["credential"] {
+		case roomPass:
+			return http.StatusOK, `{"name":"Анна","guest":false,"people":3}`
+		case guestSeatPass:
+			return http.StatusOK, `{"name":"Гость","guest":true,"people":3}`
+		}
+		return http.StatusForbidden, `{"status":403,"code":"FORBIDDEN","detail":"Доступ закрыт или отозван"}`
 	case "flags":
 		f.n++
 		if f.flags != nil {

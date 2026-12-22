@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { LayoutGrid } from 'lucide-react';
+import { LayoutGrid, UserPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Store } from '../core/store';
 import { useStore } from './primitives';
@@ -50,7 +50,7 @@ export function useIntegrationBarSlot(): HTMLElement | null {
  */
 export function StageExitButton({ variant }: { variant: 'bar' | 'theater' | 'catalog' }) {
   const { t } = useTranslation();
-  const { leave } = useStageExit();
+  const { leave, invite } = useStageExit();
   if (!leave) return null;
   const label = t(($) => $.stage.exit.label);
   const title = t(($) => $.stage.exit.title, { key: STAGE_KEY_LABEL });
@@ -69,7 +69,7 @@ export function StageExitButton({ variant }: { variant: 'bar' | 'theater' | 'cat
         <LayoutGrid size={20} aria-hidden="true" />
       </button>
     );
-  return (
+  const exit = (
     <button
       type="button"
       className={variant === 'theater' ? 'watch-browse stage-exit' : 'stage-exit stage-exit--bar'}
@@ -82,5 +82,22 @@ export function StageExitButton({ variant }: { variant: 'bar' | 'theater' | 'cat
       <LayoutGrid size={16} aria-hidden="true" />
       <span className="stage-exit__label">{label}</span>
     </button>
+  );
+  if (variant !== 'bar' || !invite) return exit;
+  // «Пригласить друзей» — сосед выхода в шапке стола: зовут, когда за столом не хватает людей.
+  return (
+    <>
+      <button
+        type="button"
+        className="stage-exit stage-exit--bar"
+        aria-label={t(($) => $.invite.friends.title)}
+        title={t(($) => $.invite.friends.title)}
+        onClick={invite}
+      >
+        <UserPlus size={16} aria-hidden="true" />
+        <span className="stage-exit__label">{t(($) => $.invite.friends.short)}</span>
+      </button>
+      {exit}
+    </>
   );
 }

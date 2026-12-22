@@ -349,7 +349,11 @@
       "themes": {
         "system": "跟随系统",
         "light": "浅色",
-        "dark": "深色"
+        "dark": "深色",
+        "wave": "海浪",
+        "newyear": "新年",
+        "dusk": "暮色",
+        "mint": "薄荷"
       }
     },
     "about": {
@@ -834,6 +838,7 @@
       "start": "初始局面",
       "previous": "上一步",
       "next": "下一步",
+      "end": "最新一步",
       "liveButton": "实时"
     },
     "draw": {
@@ -1443,7 +1448,9 @@
       "friends": "会议中的好友",
       "chats": {
         "title": "群聊",
-        "empty": "在 Telegram 群聊中点按“Open Cord”按钮"
+        "empty": "在 Telegram 群聊中点按“Open Cord”按钮",
+        "hide": "从列表中移除",
+        "hidden": "已移除“{{name}}”。再次在该群聊中打开 Cord 时会重新出现"
       },
       "shelf": {
         "deviceOnly": "仅在此设备上",
@@ -2526,7 +2533,17 @@
       "validity": "24 小时内或会议结束前有效。",
       "ownerRights": "主持人权限只属于你。"
     },
-    "parseFailed": "请输入 9 位代码或完整的邀请链接"
+    "parseFailed": "请输入 9 位代码或完整的邀请链接",
+    "friends": {
+      "title": "邀请好友",
+      "short": "邀请",
+      "description": "Cord 会在群聊“{{chat}}”中发布邀请，点一下即可加入。",
+      "card": "邀请卡片",
+      "publish": "发到群聊",
+      "sent": "邀请已发布",
+      "share": "通过 Telegram 发送",
+      "shareText": "来 Cord 加入会议“{{title}}”"
+    }
   },
   "app": {
     "elsewhere": "会议正在另一个标签页中进行",
@@ -3409,6 +3426,12 @@
         "people_other": "会议中有 {{count}} 人",
         "more": "还有 {{count}} 人"
       },
+      "idle": {
+        "title": "现在很安静",
+        "body": "没有人在会议中。先加入，其他人会跟上。",
+        "bodyNone": "没有人在会议中。",
+        "enter": "第一个加入"
+      },
       "places": {
         "title": "我的群聊",
         "noMeeting": "还没有会议",
@@ -3432,8 +3455,8 @@
         }
       },
       "shop": {
-        "title": "商店",
-        "body": "即将开放。"
+        "title": "商店即将开放",
+        "body": "我们还在摆货架。"
       },
       "profile": {
         "name": {
@@ -3448,6 +3471,11 @@
         "invisible": {
           "label": "隐身",
           "hint": "好友和你群聊中的成员在这里看不到你在哪个会议中。在会议里，大家仍能看到你。"
+        },
+        "look": {
+          "label": "外观",
+          "cord": "Cord",
+          "telegram": "与 Telegram 一致"
         },
         "avatar": {
           "change": "更换照片",

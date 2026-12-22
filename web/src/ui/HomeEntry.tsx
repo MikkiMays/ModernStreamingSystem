@@ -6,6 +6,7 @@ import { serverInfo } from '../core/session';
 import { formatCode, parseInvite, type Destination } from '../core/invitation';
 import { CordMark } from './brand/Logo';
 import { Button } from './kit';
+import { Baubles } from './home/WinterDecor';
 import '../home-entry.css';
 import { failureText } from '../core/failure';
 
@@ -69,6 +70,7 @@ export function HomeEntry({
             <circle cx="320" cy="320" r="270" strokeOpacity="0.03" />
           </svg>
         </button>
+        <Baubles />
         <form
           className="home-entry__join"
           data-tour="join"

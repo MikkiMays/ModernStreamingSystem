@@ -158,9 +158,12 @@
   inset: 0;
   pointer-events: none;
   z-index: 20;
+  container-type: size;
 }
 .game-card-flight {
   position: absolute;
+  top: 0;
+  left: 0;
   width: 34px;
   height: 48px;
   padding: 3px;
@@ -172,7 +175,7 @@
   font-weight: 700;
   line-height: 1.1;
   box-shadow: var(--shadow-card);
-  animation: game-card-flight 420ms ease-in-out both;
+  animation: game-card-flight var(--flight, 320ms) cubic-bezier(0.3, 0.1, 0.25, 1) both;
 }
 .game-card-flight[data-red] {
   color: var(--card-red);
@@ -183,18 +186,14 @@
 }
 @keyframes game-card-flight {
   from {
-    left: var(--fx);
-    top: var(--fy);
-    transform: translate(-50%, -50%) rotate(-12deg);
+    transform: translate(var(--fx), var(--fy)) translate(-50%, -50%) rotate(-12deg);
     opacity: 1;
   }
   85% {
     opacity: 1;
   }
   to {
-    left: var(--tx);
-    top: var(--ty);
-    transform: translate(-50%, -50%) rotate(4deg);
+    transform: translate(var(--tx), var(--ty)) translate(-50%, -50%) rotate(4deg);
     opacity: 0;
   }
 }
@@ -222,6 +221,9 @@
 /* Остальное движение столов при reduced-motion гасит общее правило `styles.css`; кольцо хода
    столов оно оставляет само — ход часов это сведения, а не движение. */
 @media (prefers-reduced-motion: reduce) {
+  .poker .playing-card[data-lands]:not([data-highlight]) {
+    animation: none;
+  }
   .game-card-flight {
     display: none;
   }
@@ -244,6 +246,18 @@
 .durak.durak .durak-defence,
 .durak.durak .durak-mat[data-end] {
   animation: none;
+}
+/* Карта у места появляется, когда рубашка до неё долетела, — раньше она лежала там с начала раздачи. */
+.poker .playing-card[data-lands]:not([data-highlight]) {
+  animation: poker-landed 1ms step-end both;
+}
+@keyframes poker-landed {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
 }
 @media (max-width: 560px) {
   .durak.durak .durak-seat-name,

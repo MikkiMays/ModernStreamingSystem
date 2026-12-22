@@ -5,6 +5,7 @@ import { ApiError } from '../../api/client';
 import { applyLanguage, type Language } from '../../i18n';
 import { ToastProvider } from '../../ui/kit';
 import type { TelegramApi, TelegramMe, TelegramMePatch } from '../api';
+import type { Look } from '../look';
 import type { TelegramShell } from '../sdk';
 import { Profile } from './Profile';
 import { Shop } from './Shop';
@@ -99,6 +100,9 @@ function service(start: Partial<TelegramMe> = {}) {
 
 function shell(): TelegramShell & { calls: string[] } {
   const calls: string[] = [];
+  // Облик — как у настоящей оболочки: выбор меняет его и будит подписчиков.
+  let look: Look = 'cord';
+  const lookListeners = new Set<(look: Look) => void>();
   return {
     calls,
     initData: 'auth_date=1&hash=x',
@@ -106,6 +110,16 @@ function shell(): TelegramShell & { calls: string[] } {
     language: 'ru',
     theme: () => 'dark',
     onTheme: () => () => {},
+    look: () => look,
+    onLook: (handler) => {
+      lookListeners.add(handler);
+      return () => void lookListeners.delete(handler);
+    },
+    setLook: (next) => {
+      look = next;
+      calls.push('look:' + next);
+      for (const listener of lookListeners) listener(next);
+    },
     back: (handler) => calls.push(handler ? 'back:show' : 'back:hide'),
     haptic: (kind) => calls.push('haptic:' + kind),
     confirmClosing: (on) => calls.push('closing:' + on),
@@ -448,11 +462,61 @@ describe('«Удалить мои данные»', () => {
 });
 
 describe('«Магазин»', () => {
-  it('сцена «Скоро»: значок, «Магазин» и «Скоро откроется.»', () => {
+  it('плакат «скоро»: маскот показывает на витрину, «Магазин скоро откроется» и одна строка — без кнопок', () => {
     render(<Shop />);
-    expect(screen.getByRole('heading', { name: 'Магазин' })).toBeVisible();
-    expect(screen.getByText('Скоро откроется.')).toBeVisible();
+    const poster = screen.getByRole('article', { name: 'Магазин скоро откроется' });
+    expect(within(poster).getByRole('heading', { level: 2, name: 'Магазин скоро откроется' })).toBeVisible();
+    expect(within(poster).getByText('Пока расставляем товары по полкам.')).toBeVisible();
+    expect(poster).toHaveAttribute('data-pose', 'present');
+    expect(poster.querySelector('.tg-poster__mascot')).toHaveAttribute('alt', '');
     expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
+/*
+  Волна оформления (22.12.2026): два облика Mini App — «Cord» (фирменный, по умолчанию) и «Как в Telegram». Выбор — в
+  «Профиле»; красит страницу и помнит выбор оболочка (`sdk.ts`, `look.ts` — `sdk.test.ts`, `look.test.ts`), здесь —
+  сам переключатель.
+*/
+describe('«Профиль»: оформление', () => {
+  const looks = () => within(screen.getByRole('group', { name: 'Оформление' }));
+
+  it('два облика, выбранный отмечен; нажатие другого — выбор оболочке, щелчок выбора и отметка переходит', async () => {
+    const { tg } = mount();
+    await screen.findByRole('heading', { name: 'Иван Петров' });
+    const cord = looks().getByRole('button', { name: 'Cord' });
+    const telegram = looks().getByRole('button', { name: 'Как в Telegram' });
+    expect(looks().getAllByRole('button')).toHaveLength(2);
+    expect(cord).toHaveAttribute('aria-pressed', 'true');
+    expect(telegram).toHaveAttribute('aria-pressed', 'false');
+    // Образец — рисунок облика его же цветами: читалке хватает названия.
+    expect(cord.querySelector('.tg-look__sample')).toHaveAttribute('aria-hidden', 'true');
+    expect(cord).toHaveAttribute('data-sample', 'cord');
+    expect(telegram).toHaveAttribute('data-sample', 'telegram');
+    tg.calls.length = 0;
+    fireEvent.click(telegram);
+    expect(tg.calls).toEqual(['haptic:select', 'look:telegram']);
+    expect(telegram).toHaveAttribute('aria-pressed', 'true');
+    expect(cord).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(cord);
+    expect(tg.calls).toEqual(['haptic:select', 'look:telegram', 'haptic:select', 'look:cord']);
+    expect(cord).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('нажатие уже выбранного облика — ничего: ни щелчка, ни записи', async () => {
+    const { tg } = mount();
+    await screen.findByRole('heading', { name: 'Иван Петров' });
+    tg.calls.length = 0;
+    fireEvent.click(looks().getByRole('button', { name: 'Cord' }));
+    expect(tg.calls).toEqual([]);
+  });
+
+  it('выбор облика службу не спрашивает: он живёт на устройстве', async () => {
+    const fake = service();
+    mount(fake);
+    await screen.findByRole('heading', { name: 'Иван Петров' });
+    fireEvent.click(looks().getByRole('button', { name: 'Как в Telegram' }));
+    expect(fake.calls).toEqual([{ method: 'GET' }]);
   });
 });
 

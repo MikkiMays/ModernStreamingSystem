@@ -1,6 +1,7 @@
 import {
   backButton,
   closingBehavior,
+  cloudStorage,
   hapticFeedback,
   init,
   miniApp,
@@ -17,7 +18,18 @@ import {
   viewport,
 } from '@tma.js/sdk';
 import { applyInsets, insetVariables } from './insets';
-import { applyTheme, cordTheme, type TelegramTheme } from './theme';
+import {
+  applyLook,
+  DEFAULT_LOOK,
+  formatChoice,
+  LOOK_CLOUD_KEY,
+  parseChoice,
+  readChoice,
+  writeChoice,
+  type Look,
+  type LookChoice,
+} from './look';
+import type { TelegramTheme } from './theme';
 
 /**
  * Тонкая обёртка над `@tma.js/sdk` (решение архитектора 17): всё, что Mini App Cord просит у Telegram,
@@ -47,6 +59,15 @@ export interface TelegramShell {
   theme: () => 'dark' | 'light';
   /** Telegram сменил схему (ночной режим посреди встречи) — после того, как новые цвета легли на корень. */
   onTheme: (handler: (scheme: 'dark' | 'light') => void) => () => void;
+  /**
+   * Облик Mini App (`look.ts`): фирменный или «Как в Telegram». Выбор помнит устройство, а где клиент умеет — и облако
+   * Telegram (`CloudStorage`): на другом устройстве человека облик тот же. Обе функции — без `this`.
+   */
+  look: () => Look;
+  /** Облик сменился — выбором здесь или более свежей записью из облака; цвета уже на корне. */
+  onLook: (handler: (look: Look) => void) => () => void;
+  /** Выбрать облик: перекрасить страницу, шапку и низ Telegram и запомнить выбор. */
+  setLook(look: Look): void;
   /** Кнопка «Назад» Telegram: обработчик — показать, `null` — спрятать. */
   back(handler: (() => void) | null): void;
   haptic(kind: Haptic): void;
@@ -121,6 +142,19 @@ function attempt(job: () => unknown) {
   }
 }
 
+/**
+ * Класс устройства Android из User-Agent клиента (`Telegram-Android/… (… ; SDK 34; LOW)`, «Additional Data in
+ * User-Agent» документации Mini Apps): `low` — слабое, ему движение и размытие облегчаются (`data-perf`, `motion.css`).
+ * Не Android или класс не назван — `null`.
+ */
+export function performanceClass(userAgent: string): 'low' | 'average' | 'high' | null {
+  const found = /Telegram-Android\/[^(]*\([^)]*;\s*(LOW|AVERAGE|HIGH)\)/.exec(userAgent);
+  return found ? (found[1]!.toLowerCase() as 'low' | 'average' | 'high') : null;
+}
+
+/** Сколько ждать запись облика из облака Telegram: дольше — облик остаётся тем, что помнит устройство. */
+const CLOUD_WAIT_MS = 4000;
+
 /** Параметры запуска есть? Нет — это обычный браузер. Сами по себе они — только адрес: см. {@link telegramBridge}. */
 function launchedInTelegram(): boolean {
   try {
@@ -175,15 +209,21 @@ export function startTelegram(): TelegramShell | null {
   attempt(() => closingBehavior.mount.ifAvailable());
   attempt(() => backButton.mount.ifAvailable());
 
+  const perf = performanceClass(navigator.userAgent);
+  if (perf) document.documentElement.dataset.perf = perf;
+
   /*
     Цвета — до `ready()`: заставка Telegram уходит на кадр того же цвета, что шапка и низ. Тема
-    меняется и на ходу (переключили ночной режим) — тогда тоже, и встреча узнаёт новую схему.
+    меняется и на ходу (переключили ночной режим) — тогда тоже, и встреча узнаёт новую схему. Облик — тот, что помнит
+    устройство: он известен сразу, и первый кадр уже в нём.
   */
   let scheme: 'dark' | 'light' = 'dark';
+  let choice: LookChoice | null = readChoice();
+  const look = () => choice?.look ?? DEFAULT_LOOK;
   const listeners = new Set<(scheme: 'dark' | 'light') => void>();
+  const lookListeners = new Set<(look: Look) => void>();
   const paint = () => {
-    const theme = cordTheme((themeParams.state() ?? {}) as TelegramTheme);
-    applyTheme(theme);
+    const theme = applyLook(look(), (themeParams.state() ?? {}) as TelegramTheme);
     const color = theme.background as `#${string}`;
     attempt(() => miniApp.setHeaderColor.ifAvailable(color));
     attempt(() => miniApp.setBgColor.ifAvailable(color));
@@ -194,6 +234,25 @@ export function startTelegram(): TelegramShell | null {
   };
   attempt(paint);
   attempt(() => themeParams.state.sub(paint));
+  const choose = (next: LookChoice) => {
+    const changed = next.look !== look();
+    choice = next;
+    writeChoice(next);
+    if (!changed) return;
+    attempt(paint);
+    for (const listener of lookListeners) attempt(() => listener(next.look));
+  };
+  // Запись облака новее записи устройства — человек выбрал облик на другом устройстве: берём её. Облака нет, оно
+  // молчит или в нём чужое — остаётся выбор устройства.
+  void (async () => {
+    try {
+      if (!cloudStorage.getItem.isAvailable()) return;
+      const remote = parseChoice(await cloudStorage.getItem(LOOK_CLOUD_KEY, { timeout: CLOUD_WAIT_MS }));
+      if (remote && remote.at > (choice?.at ?? 0)) choose(remote);
+    } catch {
+      /* Клиент не ответил — работаем с выбором устройства. */
+    }
+  })();
   // Свайп по видео вниз не сворачивает приложение; свернуть можно за шапку Telegram.
   attempt(() => swipeBehavior.disableVertical.ifAvailable());
 
@@ -233,6 +292,16 @@ export function startTelegram(): TelegramShell | null {
     onTheme: (handler) => {
       listeners.add(handler);
       return () => void listeners.delete(handler);
+    },
+    look,
+    onLook: (handler) => {
+      lookListeners.add(handler);
+      return () => void lookListeners.delete(handler);
+    },
+    setLook(next) {
+      const picked = { look: next, at: Date.now() };
+      choose(picked);
+      attempt(() => cloudStorage.setItem.ifAvailable(LOOK_CLOUD_KEY, formatChoice(picked)));
     },
     back(handler) {
       if (backHandler) attempt(() => backButton.offClick.ifAvailable(backHandler!));

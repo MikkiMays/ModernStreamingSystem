@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next';
 import type { ShelfEntry } from '../../core/account-shelf';
 import { formatCode } from '../../core/invitation';
 import { Badge, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '../kit';
+import { AutoJoinSwitch } from '../home/AutoJoinSwitch';
+import { autoJoinEnabled, setAutoJoin } from '../../core/favorites';
 import { InlineName } from '../home/InlineName';
 import { LiveCount } from '../people/Faces';
 import './account.css';
@@ -22,7 +24,7 @@ export interface AccountRoomActions {
 export const entryName = (entry: Pick<ShelfEntry, 'alias' | 'title'>) => entry.alias ?? entry.title;
 
 /**
- * Меню встречи аккаунта — то же, что у встречи устройства, без групп и автоподключения (групп и ручного порядка у
+ * Меню встречи аккаунта — то же, что у встречи устройства, без групп (групп и ручного порядка у
  * полки аккаунта нет — решение 23): «Открыть», «Переименовать у себя», «Закрепить», «Скопировать код» и «Убрать из
  * аккаунта» последним.
  */
@@ -53,6 +55,10 @@ function Items({
       <MenuItem icon={<Copy size={16} />} onClick={() => actions.copyCode(entry)}>
         {t(($) => $.favorites.room.copy)}
       </MenuItem>
+      <AutoJoinSwitch
+        initial={() => autoJoinEnabled(entry.roomId)}
+        onChange={(enabled) => setAutoJoin(entry.roomId, enabled)}
+      />
       <MenuSeparator />
       <MenuItem
         icon={<CloudOff size={16} />}
