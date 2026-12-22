@@ -246,6 +246,9 @@ jobs:
       # только Telegram и SoundCloud, только CONNECT на 443, только с паролем.
       - name: Verify the exit proxy
         run: bash infra/exit-proxy/test.sh
+      # Запасной выход YouTube на сервере ядра (`infra/youtube-local-proxy/`): домены — как у основного, правила доступа.
+      - name: Verify the local YouTube exit
+        run: bash infra/youtube-local-proxy/test.sh
       # Страховка (холодный резерв продукта): источник и каталог копии — только файлом или окружением, без умолчаний;
       # подъём сам поднимает остановленную базу до её замены. Ловушки вместо docker и ssh.
       - name: Verify the standby scripts

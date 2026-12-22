@@ -1,0 +1,15 @@
+# Запасной выход YouTube на сервере ядра — squid на петле (README.md рядом). Сеть хоста — намеренно: службы Cord живут в
+# ней же, а порт, опубликованный Docker, обходит ufw. Образ — тот же, что у `../exit-proxy/compose.yaml`, по digest.
+name: cord-youtube-local
+services:
+  youtube-local-proxy:
+    image: ubuntu/squid:6.10-24.10_edge@sha256:c9f5212b147a766529c7b026e2bebed37b998d33d0066b658596af5eba7cc65c
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+      - ./passwd:/etc/squid/passwd:ro
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "2" }
