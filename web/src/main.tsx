@@ -17,6 +17,8 @@ import { isDesktop } from './core/desktop';
 import { unlockNotificationAudio } from './core/sounds';
 import { installInputModality } from './ui/input-modality';
 import { installDevicePixel } from './ui/device-pixel';
+import { installScreenEdge } from './ui/screen-edge';
+import { currentPlatform } from './media/platform';
 import { installScrollActivity } from './ui/scroll-activity';
 import { startFailureReports, watchFailures } from './core/failure';
 import { sendFailures } from './api/client';
@@ -27,6 +29,9 @@ unlockNotificationAudio();
 installInputModality();
 // Ровность до физического пикселя на 125–150 % масштаба (R123): `--device-px` для токенов.
 installDevicePixel();
+// Низ экрана в приложении с экрана «Домой» iPhone: iOS 26 отдаёт странице не всю высоту.
+const platform = currentPlatform();
+installScreenEdge(platform.os === 'ios' && platform.standalone);
 // Бегунок длинных колонок виден и во время прокрутки с клавиатуры (S2, R17).
 installScrollActivity();
 // Необработанные ошибки страницы — в журнал, последние ошибки обращения (E13) и счётчик ядра; счёт

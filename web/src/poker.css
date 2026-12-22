@@ -2015,7 +2015,7 @@
   /* Во весь экран — мимо выреза и жеста «домой» (iPhone, экран «Домой»), и под кнопками Telegram. */
   padding: max(var(--space-2), env(safe-area-inset-top, 0px), var(--cord-inset-top, 0px))
     max(var(--space-2), env(safe-area-inset-right, 0px), var(--cord-inset-right, 0px))
-    max(var(--space-2), env(safe-area-inset-bottom, 0px), var(--cord-inset-bottom, 0px))
+    max(var(--space-2), var(--edge-safe), var(--cord-inset-bottom, 0px))
     max(var(--space-2), env(safe-area-inset-left, 0px), var(--cord-inset-left, 0px));
   background: var(--stage-bg);
 }

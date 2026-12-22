@@ -11,8 +11,7 @@
   justify-items: center;
   gap: var(--space-6);
   min-height: 100dvh;
-  padding: max(var(--space-8), env(safe-area-inset-top)) var(--space-4)
-    max(var(--space-8), env(safe-area-inset-bottom));
+  padding: max(var(--space-8), env(safe-area-inset-top)) var(--space-4) max(var(--space-8), var(--edge-safe));
   background: var(--bg);
   color: var(--text);
 }

@@ -909,7 +909,7 @@
   padding: var(--space-4);
   /* Окно клиента Windows (R34): верх окна — ниже кнопок «— ⧉ ×»; в браузере `--titlebar-h` — ноль. */
   padding-top: max(var(--space-4), env(safe-area-inset-top), calc(var(--titlebar-h, 0px) + var(--space-2)));
-  padding-bottom: max(var(--space-4), env(safe-area-inset-bottom));
+  padding-bottom: max(var(--space-4), var(--edge-safe));
   overflow: auto;
 }
 .ui-dialog {
@@ -1009,7 +1009,7 @@
   .ui-dialog {
     width: 100%;
     border-radius: var(--radius-5) var(--radius-5) 0 0;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: var(--edge-safe);
   }
   .ui-dialog[data-starting-style] {
     transform: translateY(24px);
@@ -1103,7 +1103,7 @@
   width: 100%;
   max-width: 640px;
   max-height: calc(100dvh - var(--space-6));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--edge-safe);
   border-radius: var(--radius-5) var(--radius-5) 0 0;
   background: var(--dialog-bg);
   color: var(--text);
@@ -1176,7 +1176,7 @@
 .ui-toast__viewport {
   position: fixed;
   z-index: var(--z-toast);
-  bottom: max(var(--space-6), env(safe-area-inset-bottom));
+  bottom: max(var(--space-6), var(--edge-safe));
   left: 50%;
   translate: -50% 0;
   width: min(calc(100% - var(--space-8)), 420px);
@@ -1187,7 +1187,10 @@
 /* Во встрече — над пультом звонка (R142): верх пульта — его отступ от низа и высота (те же токены,
    что `--dock-bottom` и `--dock-height` у `.meeting-page`), и ещё шаг зазора. */
 .ui-toast__viewport[data-place='meeting'] {
-  bottom: calc(var(--space-3) + var(--control-touch) + 2 * var(--space-1) + var(--space-2));
+  bottom: calc(
+    max(var(--space-3), var(--edge-safe) - var(--space-3)) + var(--control-touch) + 2 * var(--space-1) +
+      var(--space-2)
+  );
 }
 .ui-toast {
   --toast-stripe: var(--muted);

@@ -18,7 +18,7 @@
   color: var(--text);
   padding: max(env(safe-area-inset-top, 0px), var(--cord-inset-top, 0px))
     max(env(safe-area-inset-right, 0px), var(--cord-inset-right, 0px))
-    max(env(safe-area-inset-bottom, 0px), var(--cord-inset-bottom, 0px))
+    max(var(--edge-safe), var(--cord-inset-bottom, 0px))
     max(env(safe-area-inset-left, 0px), var(--cord-inset-left, 0px));
 }
 .maintenance__arcs {

@@ -13,8 +13,7 @@
   place-items: center;
   align-content: center;
   gap: 40px;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
-    env(safe-area-inset-left);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--edge-safe) env(safe-area-inset-left);
   background: var(--loader-bg);
   color: var(--text);
   contain: strict;
