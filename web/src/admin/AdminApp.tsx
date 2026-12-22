@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   BookOpen,
+  Cable,
   ChartColumn,
   ChevronRight,
   ClipboardList,
@@ -68,6 +69,7 @@ const Nodes = lazyScreen(() => import('./screens/Nodes').then((m) => ({ default:
 const Deploys = lazyScreen(() => import('./screens/Deploys').then((m) => ({ default: m.Deploys })));
 const Audit = lazyScreen(() => import('./screens/Audit').then((m) => ({ default: m.Audit })));
 const Charts = lazyScreen(() => import('./screens/Charts').then((m) => ({ default: m.Charts })));
+const Capacity = lazyScreen(() => import('./screens/Capacity').then((m) => ({ default: m.Capacity })));
 const Security = lazyScreen(() => import('./screens/Security').then((m) => ({ default: m.Security })));
 const Live = lazyScreen(() => import('./screens/Live').then((m) => ({ default: m.Live })));
 const Analytics = lazyScreen(() => import('./screens/Analytics').then((m) => ({ default: m.Analytics })));
@@ -84,6 +86,7 @@ export type Section =
   | 'deploys'
   | 'security'
   | 'charts'
+  | 'capacity'
   | 'jobs'
   | 'audit';
 
@@ -106,6 +109,7 @@ const SECTIONS: { id: Section; icon: ReactNode; group: Group }[] = [
   { id: 'analytics', icon: <ChartColumn />, group: 'insight' },
   { id: 'audit', icon: <BookOpen />, group: 'insight' },
   { id: 'charts', icon: <LineChart />, group: 'insight' },
+  { id: 'capacity', icon: <Cable />, group: 'insight' },
 ];
 
 const GROUPS: Group[] = ['now', 'operate', 'insight'];
@@ -645,5 +649,7 @@ function Screen({ route, console }: { route: { section: Section; rest: string[] 
       return <Security console={console} />;
     case 'charts':
       return <Charts console={console} />;
+    case 'capacity':
+      return <Capacity console={console} />;
   }
 }

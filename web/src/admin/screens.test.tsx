@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdminApp, queryClient } from './AdminApp';
 import { adminEnvironment, setAdminEnvironment } from './environment';
 import { text } from '../i18n/admin/ru';
+import { capacity } from '../i18n/admin/capacity';
 import { contactLink, slaText } from './screens/Support';
 import { streams } from './screens/Live';
 import type { SupportTicket } from './api';
@@ -598,6 +599,19 @@ describe('экраны пульта R209/R210/R215', () => {
     expect(
       screen.getByRole('link', { name: new RegExp(text.grafana.dashboards['cord-fleet']!) }),
     ).toHaveAttribute('target', '_blank');
+  }, 30_000);
+
+  it('«Ёмкость»: набор встреч меняет вывод, слои освобождают канал', async () => {
+    history.replaceState(null, '', '/capacity');
+    serve(routes);
+    render(<AdminApp />);
+    const f = capacity.fit;
+    expect(await screen.findByText(f.verdicts.fits, {}, { timeout: 10_000 })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('slider', { name: f.kinds.thirty }), { target: { value: '1' } });
+    expect(screen.getByText(f.verdicts.over)).toBeInTheDocument();
+    expect(screen.getByText(f.limits.port)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: f.cameras.layers }));
+    expect(screen.queryByText(f.verdicts.over)).toBeNull();
   }, 30_000);
 
   it('«Графики» на «Дев»: отчёты стенда, а Grafana честно подписана — только продукт', async () => {
