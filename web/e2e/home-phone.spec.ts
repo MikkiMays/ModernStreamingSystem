@@ -168,9 +168,15 @@ test.describe('home screen with a notch', () => {
     for (const button of await header.getByRole('button').all())
       expect((await button.boundingBox())!.y, 'кнопки шапки ниже выреза').toBeGreaterThanOrEqual(NOTCH.top);
     const dock = await box(page, '.call-dock');
-    expect(dock.y + dock.height, 'пульт над жестом «домой»').toBeLessThanOrEqual(
+    // Полоска жеста — 13 px у края; всё поле в 34 px пульту не нужно, от него под пультом зияла пустота (22.12.2026).
+    expect(dock.y + dock.height, 'пульт над полоской жеста «домой»').toBeLessThanOrEqual(
+      PHONES[0]!.height - 20,
+    );
+    expect(dock.y + dock.height, 'и не выше поля жеста').toBeGreaterThanOrEqual(
       PHONES[0]!.height - NOTCH.bottom,
     );
+    const stage = await box(page, '.stage-wrap');
+    expect(stage.y + stage.height, 'сцена до самого низа').toBe(PHONES[0]!.height);
   });
 
   /*
