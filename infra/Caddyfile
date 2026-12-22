@@ -21,6 +21,7 @@
 		}
 	}
 	servers 127.0.0.1:{$ADMIN_GATEWAY_PORT:8092} {
+		protocols h1 h2c
 		listener_wrappers {
 			proxy_protocol {
 				timeout 2s

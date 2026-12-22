@@ -214,7 +214,10 @@ ANALYTICS_PROBE_KEY=$(sed -n 's/^ANALYTICS_PROBE_KEY=//p' /opt/ModernStreamingSy
 
 Продукт с 20.12.2026 — `cord-ru` (ssh-алиас), каталог `/opt/ModernStreamingSystem`: ядро, база, шлюз, службы, бот и
 единственный медиаузел `main` («Москва»). Режим `strict`: `cord.online`, `rtc-msk.cord.online`, `turn-msk.cord.online`
-(TURN/TLS на 443, Р-50, Р-52). Пульт `admin.callcord.ru` и мониторинг — на Hetzner. Образы собираются на Hetzner: там
+(TURN/TLS на 443, Р-50, Р-52). Пульт `admin.callcord.ru` и мониторинг — на Hetzner. Имя пульта ведёт на вход в Москве
+(22.12.2026): edge `cord-ru` пропускает его TLS, не вскрывая, на `94.130.65.206:8444` (`--entry-hosts`,
+`--entry-upstream`; на Hetzner — `--entry-from`). Прямой путь из России режут фильтры. Клиентский сертификат
+проверяется на Hetzner. Образы собираются на Hetzner: там
 нет встреч продукта, а сборка рядом с живым SFU душит звонки. Сначала — стенд (§5.0), потом продукт: только без идущих
 встреч.
 

@@ -233,9 +233,9 @@ export function createEdge(args) {
   const { mode, app, rtc, turn, admin, hosts, legacy, legacyPort, entry, ports } =
     resolveTopology(topology);
   const gateway = ports["gateway-port"];
-  // HTTP/2 — только у имени приложения (22.12.2026): страница идёт одним TLS-соединением вместо шести. Фильтры у
+  // HTTP/2 — у имени приложения и пульта (22.12.2026): страница идёт одним TLS-соединением вместо шести. Фильтры у
   // российских операторов замораживают залп рукопожатий к одному имени. WebSocket браузер открывает отдельным
-  // соединением HTTP/1.1, поэтому имени RTC и пульту второй протокол не нужен. Шлюз понимает h2 без TLS — `protocols
+  // соединением HTTP/1.1, поэтому имени RTC второй протокол не нужен. Шлюз понимает h2 без TLS — `protocols
   // h1 h2c` в `infra/Caddyfile`: выкатывать его раньше этой конфигурации.
   const route = (sni, target, http = false, clientCa = null, alpn = ["http/1.1"]) => ({
     match: [sni.length ? { tls: { sni } } : { tls: {} }],
@@ -274,6 +274,8 @@ export function createEdge(args) {
   const h2 = ["h2", "http/1.1"];
   const appRoute = route([app], gateway, true, null, h2);
   let routes;
+  // Что ведёт порт входа: имя приложения и пульт (22.12.2026: прямой путь к пульту из России режут фильтры).
+  const entryRoutes = [appRoute];
   if (mode === "strict") {
     routes = [route([turn], 5349), appRoute, route([rtc], gateway, true)];
     // Пульт (R207, R211) — на своём порту шлюза: блок пульта живёт только там, и подставленный `Host` на имени
@@ -282,11 +284,15 @@ export function createEdge(args) {
     // сертификата на имени пульта её роняет. Её рукопожатие пускаем отдельным маршрутом раньше пульта: только `acme-tls/1`,
     // без сертификата клиента и без прокси — после рукопожатия соединение закрывается, до порта пульта не доходит ничего.
     if (admin) {
-      routes.push({
-        match: [{ tls: { sni: [admin], alpn: ["acme-tls/1"] } }],
-        handle: [{ handler: "tls", connection_policies: [{ alpn: ["acme-tls/1"] }] }],
-      });
-      routes.push(route([admin], ports["admin-gateway-port"], true, ADMIN_CA));
+      const adminRoutes = [
+        {
+          match: [{ tls: { sni: [admin], alpn: ["acme-tls/1"] } }],
+          handle: [{ handler: "tls", connection_policies: [{ alpn: ["acme-tls/1"] }] }],
+        },
+        route([admin], ports["admin-gateway-port"], true, ADMIN_CA, h2),
+      ];
+      routes.push(...adminRoutes);
+      entryRoutes.push(...adminRoutes);
     }
   }
   else if (mode === "simple") routes = [appRoute];
@@ -335,7 +341,7 @@ export function createEdge(args) {
           : {}),
       },
       layer4: { servers: { main: { listen: [":443"], routes } } },
-      ...(entry.from.length ? { http: { servers: { entry: entryServer(entry, appRoute) } } } : {}),
+      ...(entry.from.length ? { http: { servers: { entry: entryServer(entry, entryRoutes) } } } : {}),
     },
   };
 }
@@ -350,10 +356,11 @@ export function createEdge(args) {
  * 2. `layer4`, первым маршрутом (Р3): адрес соединения после обёртки равен адресу входа, только когда заголовка не было
  *    (или он назвал адрес самого входа), — закрыть. Иначе все россияне были бы «одним человеком с адресом входа».
  * 3. Тот же маршрут имени приложения, что на 443: TLS снимается здесь, шлюз получает PROXY v2 с адресом человека.
- *    Другие имена (`rtc`, `turn`, пульт) через вход не ведут.
- * 4. Всё, что не TLS имени приложения, достаётся серверу `http`: 421 и закрыть.
+ *    Так же — пульт: клиентский сертификат проверяется здесь, вход его не видит и не вскрывает. `rtc` и `turn` через
+ *    вход не ведут.
+ * 4. Всё, что не TLS этих имён, достаётся серверу `http`: 421 и закрыть.
  */
-function entryServer(entry, appRoute) {
+function entryServer(entry, entryRoutes) {
   const ranges = () => entry.from.map((address) => `${address}/32`);
   return {
     listen: [`:${entry.port}`],
@@ -361,7 +368,7 @@ function entryServer(entry, appRoute) {
       { wrapper: "proxy_protocol", timeout: "5s", allow: ranges(), fallback_policy: "REJECT" },
       {
         wrapper: "layer4",
-        routes: [{ match: [{ remote_ip: { ranges: ranges() } }], handle: [{ handler: "close" }] }, appRoute],
+        routes: [{ match: [{ remote_ip: { ranges: ranges() } }], handle: [{ handler: "close" }] }, ...entryRoutes],
       },
     ],
     automatic_https: { disable: true },
