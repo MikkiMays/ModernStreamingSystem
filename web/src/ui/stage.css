@@ -759,7 +759,9 @@ button.watch-stream.is-stop:hover {
   opacity: 0;
   pointer-events: none;
 }
-.audio-unlock {
+/* Вес — с классом набора: одним `.audio-unlock` правило уступало `.ui-button { position: relative }`, и кнопка
+   вставала в поток — растягивалась во всю сцену поверх доски и отнимала у неё 45 px. */
+.ui-button.audio-unlock {
   position: absolute;
   z-index: 9;
   left: 50%;
