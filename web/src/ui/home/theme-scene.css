@@ -51,6 +51,30 @@
 
 /* «Новогодняя» — своим файлом: `winter-decor.css`. */
 
+/*
+  Узкий экран: декорация — слой самой страницы, а не окна. Закреплённый слой Safari iOS 26 обрывает над своей нижней
+  панелью и заливает место под ней сплошным цветом. Рисунок стоит у низа страницы в рост экрана, а последние
+  строки сходятся к `--bg`: ниже страницы Safari рисует его же, и шва нет.
+*/
+@media (max-width: 959px) {
+  .theme-scene {
+    position: absolute;
+    background-repeat: no-repeat !important;
+    background-position: 50% 100% !important;
+    background-size: 100% min(100%, 100lvh) !important;
+  }
+  [data-palette='wave'] .theme-scene__waves {
+    height: min(62%, 62lvh);
+  }
+  .theme-scene::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: 96px;
+    background: linear-gradient(to top, var(--bg), transparent);
+  }
+}
+
 /* Панель сбоку: декорация — в клетке сцены и не уезжает вместе с её прокруткой. */
 @media (min-width: 960px) {
   .home-shell > .theme-scene {

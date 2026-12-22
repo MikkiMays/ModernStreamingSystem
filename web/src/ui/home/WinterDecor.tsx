@@ -7,13 +7,16 @@ import './winter-decor.css';
   единого запроса. Где его показывать, решает CSS по `data-palette`.
 */
 
-/** Нить: где висит (% ширины), её длина и сдвиг рисунка; `wide` — только на просторном экране. */
+/** Нить: где висит (% ширины), её длина и сдвиг рисунка; `wide` — только на просторном экране, `narrow` — только на
+    узком: там сверху полоса с меню, и нити висят между её кнопками и маркой, а не поверх них. */
 const STRANDS = [
   { at: 1.6, length: 420, seed: 3 },
   { at: 9, length: 96, seed: 11, wide: true },
-  { at: 18, length: 70, seed: 5 },
+  { at: 12.8, length: 70, seed: 5, narrow: true },
+  { at: 18, length: 70, seed: 5, wide: true },
   { at: 28, length: 104, seed: 17, wide: true },
-  { at: 38.5, length: 62, seed: 8 },
+  { at: 38.5, length: 62, seed: 8, wide: true },
+  { at: 45, length: 84, seed: 8, narrow: true },
   { at: 49, length: 92, seed: 23, wide: true },
   { at: 60, length: 74, seed: 14 },
   { at: 71, length: 108, seed: 2, wide: true },
@@ -28,22 +31,27 @@ interface Bulb {
   side: number;
 }
 
-/** Два перевитых провода и лампочки по сторонам: синусы с разным шагом — живая нить, а не линейка. */
+/**
+ * Два перевитых провода и лампочки по сторонам: синусы с разным шагом — живая нить, а не линейка. К концу провода
+ * сходятся в один патрон, и нить заканчивается висящей лампочкой (`side: 0`), а не обрезанными проводами.
+ */
 function strand(length: number, seed: number) {
   const sway = (y: number) => 7 * Math.sin(y / 46 + seed) + 3 * Math.sin(y / 17 + seed * 2.3);
   const wire = (phase: number) => {
     const points: string[] = [];
-    for (let y = -4; y <= length; y += 6)
-      points.push(`${(sway(y) + 1.8 * Math.sin(y / 9 + phase)).toFixed(1)} ${y}`);
+    const twist = (y: number) => 1.8 * Math.min(1, (length - y) / 30) * Math.sin(y / 9 + phase);
+    for (let y = -4; y < length; y += 6) points.push(`${(sway(y) + twist(y)).toFixed(1)} ${y}`);
+    points.push(`${sway(length).toFixed(1)} ${length}`);
     return `M${points.join('L')}`;
   };
   const bulbs: Bulb[] = [];
   for (
     let y = 24 + (seed % 4) * 5, side = seed % 2 ? 1 : -1;
-    y <= length;
+    y <= length - 26;
     y += 42 + ((seed * y) % 14), side = -side
   )
     bulbs.push({ x: sway(y), y, side });
+  bulbs.push({ x: sway(length), y: length, side: 0 });
   return { wires: [wire(0), wire(Math.PI)], bulbs };
 }
 const DRAWN = STRANDS.map((item) => ({ ...item, ...strand(item.length, item.seed) }));
@@ -64,15 +72,24 @@ function Strands({ part }: { part: 'wires' | 0 | 1 }) {
         </defs>
       )}
       {DRAWN.map((item) => (
-        <svg key={item.at} x={`${item.at}%`} overflow="visible" data-wide={item.wide || undefined}>
+        <svg
+          key={item.at}
+          x={`${item.at}%`}
+          overflow="visible"
+          data-wide={item.wide || undefined}
+          data-narrow={item.narrow || undefined}
+        >
           {part === 'wires' ? item.wires.map((d) => <path key={d} d={d} className="winter__wire" />) : null}
           {item.bulbs.map((bulb, index) => {
             const x = bulb.x + bulb.side * 13;
-            const y = bulb.y + 6;
+            const y = bulb.y + (bulb.side ? 6 : 13);
             if (part === 'wires')
               return (
                 <g key={bulb.y}>
-                  <path d={`M${bulb.x} ${bulb.y}L${x - bulb.side * 4} ${y - 2}`} className="winter__socket" />
+                  <path
+                    d={`M${bulb.x} ${bulb.y}L${x - bulb.side * 4} ${y - (bulb.side ? 2 : 4)}`}
+                    className="winter__socket"
+                  />
                   <circle cx={x} cy={y} r="3.6" className="winter__bulb" />
                   <circle cx={x} cy={y} r="2.1" className="winter__spark" />
                 </g>
