@@ -135,14 +135,8 @@ function Resources() {
   const r = t.resources;
   return (
     <Panel title={r.title} description={r.hint}>
-      <Legend
-        items={[
-          { slot: 'peak', label: r.peak },
-          { slot: 'full', label: r.full },
-        ]}
-      />
       <ul className="cap-resources">
-        {RESOURCES.map(({ id, peak, full: [low, high] }) => {
+        {RESOURCES.map(({ id, full: [low, high] }) => {
           const range = low === high ? share(high) : `${round.format(low * 100)}–${share(high)}`;
           return (
             <li key={id}>
@@ -151,17 +145,11 @@ function Resources() {
                 <small>{r.notes[id]}</small>
               </span>
               <span className="cap-resources__track" aria-hidden="true">
-                <i data-part="low" style={{ width: `${low * 100}%` }} />
                 <i data-part="high" style={{ width: `${high * 100}%` }} />
-                <i data-part="peak" style={{ width: `${peak * 100}%` }} />
+                <i data-part="low" style={{ width: `${low * 100}%` }} />
               </span>
               <span className="cap-resources__value">
-                <span className="sr-only">{r.peak}: </span>
-                {share(peak)}
-                <b>
-                  <span className="sr-only">{r.full}: </span>
-                  {range}
-                </b>
+                <b>{range}</b>
               </span>
             </li>
           );
