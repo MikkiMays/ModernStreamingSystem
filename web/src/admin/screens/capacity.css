@@ -34,13 +34,6 @@
   font-size: var(--text-sm);
 }
 
-.cap-verdict__foot a {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--accent);
-}
-
 /* ── Полосы ─────────────────────────────────────────────────────────────────────────────────── */
 .cap-track {
   position: relative;
@@ -257,8 +250,8 @@
 }
 
 .cap-fit__verdict svg {
-  width: 22px;
-  height: 22px;
+  width: var(--icon-md);
+  height: var(--icon-md);
   color: var(--state-ok);
 }
 

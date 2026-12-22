@@ -1,11 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { CircleCheck, CircleX, ExternalLink, TriangleAlert } from 'lucide-react';
+import { CircleCheck, CircleX, TriangleAlert } from 'lucide-react';
 import { capacity as t } from '../../i18n/admin/capacity';
 import { text } from '../../i18n/admin/ru';
 import { fleet, type Live } from '../api';
 import type { Console } from '../AdminApp';
-import { NEW_TAB } from '../grafana';
 import { Segmented } from '../kit';
 import { Panel, Pill, plural, type Tone } from '../parts';
 import { POLL } from '../polling';
@@ -26,9 +25,6 @@ import {
   type Plan,
 } from '../capacity/model';
 import './capacity.css';
-
-const REPORT =
-  'https://github.com/MikkiMays/ModernStreamingSystem/blob/main/docs/load/2026-12-20-load-report-ru.md';
 
 const round = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const tenth = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
@@ -116,10 +112,6 @@ function Verdict({ console }: { console: Console }) {
             )}
           </span>
         )}
-        <a href={REPORT} {...NEW_TAB}>
-          {t.verdict.report}
-          <ExternalLink size={14} aria-hidden="true" />
-        </a>
       </div>
     </section>
   );
