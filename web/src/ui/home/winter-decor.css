@@ -261,3 +261,14 @@
     animation: none !important;
   }
 }
+/* Телефон: вход и подвал — на первом экране, поэтому ёлки — только где под ними осталось место. */
+@media (max-width: 959px) and (max-height: 900px) {
+  [data-palette='newyear'] .winter-trees {
+    display: none;
+  }
+}
+@media (max-width: 599px) and (max-height: 720px) {
+  [data-palette='newyear'] .home-stage__main {
+    padding-top: 60px;
+  }
+}
