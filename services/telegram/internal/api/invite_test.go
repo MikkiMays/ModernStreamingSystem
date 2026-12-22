@@ -53,7 +53,7 @@ func TestInviteFriends(t *testing.T) {
 
 func TestInviteRefusals(t *testing.T) {
 	// Чужой пропуск и гость — FORBIDDEN, незнакомый вид — INVALID_REQUEST, встреча без беседы — TG_NO_MEETING: в беседу
-	// не уходит ничего. Приглашений на место — 3 за 10 минут; отказ Telegram предел не тратит.
+	// не уходит ничего. Приглашений на место — 3 за 10 минут; считается и попытка, которую не принял Telegram.
 	w := newWorld(t)
 	rooms := w.cordRooms(map[string]*cordRoom{})
 	const loose = "7e1f0a52-0000-4000-8000-000000000077"
@@ -97,10 +97,8 @@ func TestInviteRefusals(t *testing.T) {
 	w.tg.mu.Lock()
 	delete(w.tg.refuse, "sendPhoto")
 	w.tg.mu.Unlock()
-	for range 2 {
-		if a := w.friends(otherRoom, roomPass, `{"kind":"talk"}`); a.status != http.StatusNoContent {
-			t.Fatalf("приглашение: %d %s", a.status, a.raw)
-		}
+	if a := w.friends(otherRoom, roomPass, `{"kind":"talk"}`); a.status != http.StatusNoContent {
+		t.Fatalf("приглашение: %d %s", a.status, a.raw)
 	}
 	if a := w.friends(otherRoom, roomPass, `{"kind":"talk"}`); a.code() != "TG_RATE_LIMIT" ||
 		a.header.Get("Retry-After") == "" {

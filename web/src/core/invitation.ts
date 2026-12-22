@@ -11,9 +11,10 @@ export type Destination =
   | { kind: 'recent'; admission: Admission }
   /**
    * Вход из аккаунта Telegram (шаг 6) — через службу: встреча полки (`room`) или встреча беседы (`place`, имя из
-   * Telegram). `title` — что написать на экране входа.
+   * Telegram). `title` — что написать на экране входа. `resumed` — сюда привела перезагрузка или «Вперёд», а не
+   * нажатие человека: автоподключение с включённым микрофоном тогда не действует.
    */
-  | { kind: 'account'; target: EnterTarget; title: string };
+  | { kind: 'account'; target: EnterTarget; title: string; resumed?: true };
 
 export function formatCode(value: string) {
   return value

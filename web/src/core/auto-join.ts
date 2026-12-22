@@ -8,7 +8,7 @@ import type { Destination } from './invitation';
  */
 export function autoJoins(destination: Destination | null | undefined): boolean {
   if (destination?.kind === 'favorite') return autoJoinEnabled(destination.favorite.roomId);
-  if (destination?.kind !== 'account') return false;
+  if (destination?.kind !== 'account' || destination.resumed) return false;
   return 'place' in destination.target
     ? chatAutoJoin(destination.target.place)
     : autoJoinEnabled(destination.target.room);

@@ -52,8 +52,9 @@ func (a *API) invite(w http.ResponseWriter, r *http.Request) {
 		a.refusedAt(w, action, "", refuseNoMeeting, "встреча не привязана к беседе")
 		return
 	}
+	// Попытка засчитана до отправки: иначе запросы разом прошли бы проверку все и засыпали беседу уведомлениями.
 	limit := "place:" + binding.PlaceID
-	if !a.fits(w, a.invites, limit, action, binding.PlaceID) {
+	if !a.within(w, a.invites, limit, action, binding.PlaceID) {
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreWork)
@@ -70,6 +71,5 @@ func (a *API) invite(w http.ResponseWriter, r *http.Request) {
 		refuse(w, refuseOff, 0)
 		return
 	}
-	a.invites.take(limit, a.now())
 	w.WriteHeader(http.StatusNoContent)
 }

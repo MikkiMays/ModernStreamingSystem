@@ -102,7 +102,7 @@ function Workspace() {
   const connection = useStore(session);
   /*
     Работы кончились (R194). Страница уходит сама, а дальше — то же, что было, если оно ещё что-то
-    значит. Кончившаяся встреча — на главную. Вход из избранного или недавних — тоже: там бывает
+    значит. Кончившаяся встреча — на главную. Вход из избранного, недавних или аккаунта — тоже: там бывает
     автовход с включённым микрофоном, а человек мог уйти от компьютера час назад. Ссылка и код с
     предвхода ничего сами не включают и остаются.
   */
@@ -110,7 +110,7 @@ function Workspace() {
     setError('');
     if (
       (page === 'room' && meeting?.ended.get()) ||
-      (page === 'prejoin' && (destination?.kind === 'favorite' || destination?.kind === 'recent'))
+      (page === 'prejoin' && ['favorite', 'recent', 'account'].includes(destination?.kind ?? ''))
     )
       home();
     else void queryClient.invalidateQueries();
@@ -357,7 +357,7 @@ function Workspace() {
       } else {
         setDestination(
           target
-            ? { kind: 'account', target, title: admission.snapshot.title }
+            ? { kind: 'account', target, title: admission.snapshot.title, resumed: true }
             : { kind: 'recent', admission },
         );
         setPage('prejoin');
@@ -368,7 +368,7 @@ function Workspace() {
       // полки; вышел, связь пропала дольше окна) — через службу.
       if (target && title !== null && e instanceof ApiError && e.status === 403) {
         removeRecent(id);
-        setDestination({ kind: 'account', target, title });
+        setDestination({ kind: 'account', target, title, resumed: true });
         setPage('prejoin');
         return true;
       }

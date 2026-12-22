@@ -205,6 +205,7 @@ it('перезагрузка во встрече беседы из аккаун�
     kind: 'account',
     target: { place: 'pAAAA' },
     title: 'Семья',
+    resumed: true,
   });
   expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -267,7 +268,12 @@ it('M3: перезагрузка во встрече полки, вошедше�
   );
   render(<App />);
   await screen.findByText('предвход');
-  expect(stubs.lastPrejoin!.destination).toEqual({ kind: 'account', target: { room: ROOM }, title: 'Семья' });
+  expect(stubs.lastPrejoin!.destination).toEqual({
+    kind: 'account',
+    target: { room: ROOM },
+    title: 'Семья',
+    resumed: true,
+  });
   expect(screen.queryByRole('alert')).toBeNull();
   cleanup();
   // Не сидит (вышел), пропуск жив — тоже через службу: она знает, какой дверью входить.
@@ -281,6 +287,7 @@ it('M3: перезагрузка во встрече полки, вошедше�
       kind: 'account',
       target: { room: ROOM },
       title: 'Семья',
+      resumed: true,
     }),
   );
 });
