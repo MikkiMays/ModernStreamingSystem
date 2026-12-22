@@ -233,7 +233,11 @@ export function createEdge(args) {
   const { mode, app, rtc, turn, admin, hosts, legacy, legacyPort, entry, ports } =
     resolveTopology(topology);
   const gateway = ports["gateway-port"];
-  const route = (sni, target, http = false, clientCa = null) => ({
+  // HTTP/2 — только у имени приложения (22.12.2026): страница идёт одним TLS-соединением вместо шести. Фильтры у
+  // российских операторов замораживают залп рукопожатий к одному имени. WebSocket браузер открывает отдельным
+  // соединением HTTP/1.1, поэтому имени RTC и пульту второй протокол не нужен. Шлюз понимает h2 без TLS — `protocols
+  // h1 h2c` в `infra/Caddyfile`: выкатывать его раньше этой конфигурации.
+  const route = (sni, target, http = false, clientCa = null, alpn = ["http/1.1"]) => ({
     match: [sni.length ? { tls: { sni } } : { tls: {} }],
     handle: [
       {
@@ -242,7 +246,7 @@ export function createEdge(args) {
           ? {
               connection_policies: [
                 {
-                  alpn: ["http/1.1"],
+                  alpn,
                   ...(clientCa
                     ? { client_authentication: { trusted_ca_certs_pem_files: [clientCa], mode: "require_and_verify" } }
                     : {}),
@@ -267,7 +271,8 @@ export function createEdge(args) {
     ],
   };
 
-  const appRoute = route([app], gateway, true);
+  const h2 = ["h2", "http/1.1"];
+  const appRoute = route([app], gateway, true, null, h2);
   let routes;
   if (mode === "strict") {
     routes = [route([turn], 5349), appRoute, route([rtc], gateway, true)];
@@ -296,7 +301,7 @@ export function createEdge(args) {
     });
   if (legacy.length) routes.push(passthrough);
   // Without a DNS name there is no SNI to match on, so the catch-all must come last.
-  if (mode === "ip") routes.push(route([], gateway, true));
+  if (mode === "ip") routes.push(route([], gateway, true, null, h2));
 
   return {
     admin: { disabled: true },

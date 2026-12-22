@@ -145,13 +145,14 @@ test("HTTP-01 выключен всегда: сертификат проверя
 });
 
 // Ревью задачи 2 (Р13): без `--entry-from` порт входа не проверяется на конфликты — установка с 8444 у шлюза, крюков,
-// пульта или чужого сайта собирается, как до входа. Ожидаемое — вывод генератора 5bbbfebe для тех же аргументов (с
+// пульта или чужого сайта собирается, как до входа. HTTP/2 — только у имени приложения (22.12.2026).
+// Прочее ожидаемое — вывод генератора 5bbbfebe для тех же аргументов (с
 // `legacy-hosts` политика выпуска была и там, поэтому совпадает целиком).
 test("без входа порт 8444 свободен для служб: вывод — как у генератора до входа", () => {
   const dial = (port) => [{ dial: [`127.0.0.1:${port}`] }];
-  const app = (sni) => ({
+  const app = (sni, alpn) => ({
     match: [{ tls: { sni: [sni] } }],
-    handle: [{ handler: "tls", connection_policies: [{ alpn: ["http/1.1"] }] }, { handler: "proxy", proxy_protocol: "v2", upstreams: dial(8444) }],
+    handle: [{ handler: "tls", connection_policies: [{ alpn }] }, { handler: "proxy", proxy_protocol: "v2", upstreams: dial(8444) }],
   });
   assert.deepEqual(createEdge({ ...hosts, "gateway-port": "8444", "legacy-hosts": "jarvis.example.test" }), {
     admin: { disabled: true },
@@ -164,8 +165,8 @@ test("без входа порт 8444 свободен для служб: выв
       },
       layer4: { servers: { main: { listen: [":443"], routes: [
         { match: [{ tls: { sni: [hosts.turn] } }], handle: [{ handler: "tls" }, { handler: "proxy", upstreams: dial(5349) }] },
-        app(hosts.app),
-        app(hosts.rtc),
+        app(hosts.app, ["h2", "http/1.1"]),
+        app(hosts.rtc, ["http/1.1"]),
         { match: [{ tls: { sni: ["jarvis.example.test"] } }], handle: [{ handler: "proxy", upstreams: dial(8443) }] },
       ] } } },
     },
