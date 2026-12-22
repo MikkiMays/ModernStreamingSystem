@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from .core import Core
 from . import playback
+from .filling import Filling
 from .covers import files_of
 from .media import MAX_ROOM, MAX_TOTAL
 from .publisher import Publisher
@@ -167,7 +168,14 @@ class Music:
         # разом: каждый держит ядро до минуты, а машина та же, что ведёт встречи.
         self.prepare = playback.prepare
         self.preparing = asyncio.Semaphore(2)
+        # Файлы, которые ещё докачиваются (`filling.py`), — по имени. `refill` ставит `app.py`
+        # (`Sources.refill`): файл трека, не докачанный до остановки службы.
+        self.fillings: dict[str, Filling] = {}
+        self.refill = None
+        # Адрес этой же службы для ffmpeg издателя: недокачанный файл он читает маршрутом звука, как слушатель.
+        self.own_url = os.environ.get("CORD_SERVICES_SELF", "http://127.0.0.1:18100").rstrip("/")
         # Выравнивать ли издателя по общим часам (`ALIGN_*`): только явное «да» в `CORD_MUSIC_ALIGN`.
+        self.failing: set[asyncio.Task] = set()
         self.aligning = (os.environ.get("CORD_MUSIC_ALIGN") or "").strip().lower() in ("1", "true", "yes", "on")
 
     def start(self, room_id: str):
@@ -236,13 +244,16 @@ class Music:
         if len(state["queue"]) >= 100:
             raise HTTPException(409, "В очереди уже 100 треков")
         # Комната держит исходник и файл воспроизведения каждого трека очереди.
+        # У трека YouTube это один файл; недокачанный лежит не здесь, но место за ним уже занято.
         room_size = sum(
-            size_of(self.store.files / name)
+            self.weight(name)
             for t in state["queue"]
-            for name in [t["file"], t.get("playback")]
+            for name in {t["file"], t.get("playback")}
             if name
         )
-        total = sum(size_of(p) for p in self.store.files.iterdir())
+        total = sum(size_of(p) for p in self.store.files.iterdir()) + sum(
+            filling.size for filling in self.fillings.values()
+        )
         adding = 0 if already_stored else incoming
         if total + adding > MAX_TOTAL and self.store.shed_history():
             # История «назад» — удобство, а не очередь: место под новый трек сначала берётся у неё.
@@ -252,9 +263,67 @@ class Music:
                 413, "Хранилище музыки заполнено. Удалите треки из очереди"
             )
 
+    def weight(self, name: str) -> int:
+        filling = self.fillings.get(name)
+        return filling.size if filling is not None else size_of(self.store.files / name)
+
+    async def place(self, room_id: str, track: dict, filling: Filling) -> dict:
+        """Трек, чей файл ещё докачивается, — в очередь сразу: готовить нечего, играется исходник."""
+        async with self.locks[room_id]:
+            self.check_quota(room_id, filling.size)
+            state = self.store.get(room_id)
+            was_empty = not state["queue"]
+            state["queue"].append(track)
+            if was_empty:
+                state.update(position=0.0, paused=False, epoch=state["epoch"] + 1)
+            # До записи состояния: издатель проснётся на нём и сразу спросит файл.
+            self.follow_filling(room_id, track, filling)
+            self.store.save(state)
+            self.counters.prepared += 1
+            if self.usage is not None:
+                self.usage.count(room_id, "music", track.get("source"), filling.size)
+            return self.store.public(room_id)
+
+    def follow_filling(self, room_id: str, track: dict, filling: Filling) -> None:
+        name = track["file"]
+        self.fillings[name] = filling
+
+        def done(task: asyncio.Task) -> None:
+            if self.fillings.get(name) is filling:
+                del self.fillings[name]
+            if task.cancelled() or filling.error is None or self.stopping:
+                return
+            # Играет сейчас — пропускаем с причиной; ждёт в очереди — дойдёт черёд, докачается заново
+            # (`source_of`). Кто первый, решается здесь: к началу `failed_track` очередь может сдвинуться.
+            queue = self.store.get(room_id)["queue"]
+            if queue and queue[0]["id"] == track["id"]:
+                again = asyncio.ensure_future(
+                    self.failed_track(room_id, track["id"], "Площадка перестала отдавать трек")
+                )
+                self.failing.add(again)
+                again.add_done_callback(self.failing.discard)
+
+        filling.task.add_done_callback(done)
+
+    async def source_of(self, room_id: str, track: dict) -> str | None:
+        """Откуда издателю читать трек: путь к готовому файлу или адрес недокачанного; `None` — читать нечего."""
+        name = track["file"]
+        path = self.store.files / name
+        if name not in self.fillings and not path.is_file() and track.get("page") and self.refill:
+            # Спросить могут разом издатель и слушатели: докачка у файла одна.
+            async with self.locks["refill:" + name]:
+                if name not in self.fillings and not path.is_file():
+                    filling = await self.refill(track)
+                    if filling is not None:
+                        self.follow_filling(room_id, track, filling)
+        if name in self.fillings:
+            address = self.store.sign(room_id, track) if self.store.sign else None
+            return self.own_url + address if address else None
+        return str(path) if path.is_file() else None
+
     async def enqueue(self, room_id: str, track: dict):
         """
-        Трек в очередь — общая воронка загрузки, ссылок и Яндекса. Сначала, до замка комнаты,
+        Трек в очередь — общая воронка Яндекса и ссылок, которые качаются целиком. Сначала, до замка комнаты,
         готовится файл воспроизведения FLAC (`playback.py`): до минуты ffmpeg не должны держать команды
         комнаты. Не вышел — `playback=None`, и трек играет живой дорожкой. Оба кодировщика заняты дольше
         `PREPARE_WAIT` — тоже живая дорожка: добавивший трек ждёт ответа, и чужая очередь к ffmpeg не
@@ -453,7 +522,7 @@ class Music:
                 if index is not None:
                     state["queue"].insert(0, state["queue"].pop(index))
                     break
-                if (self.store.files / back["file"]).is_file():
+                if back["file"] in self.fillings or (self.store.files / back["file"]).is_file():
                     state["queue"].insert(0, back)
                     break
         state["position"] = 0.0
@@ -678,8 +747,8 @@ class Music:
                             waiting = cue
                         else:
                             current = queue[0]
-                            path = self.store.files / current["file"]
-                            if not path.is_file():
+                            path = await self.source_of(room_id, current)
+                            if path is None:
                                 await self.failed_track(
                                     room_id, current["id"], "Файл трека больше недоступен"
                                 )
@@ -689,7 +758,7 @@ class Music:
                             # после перезапуска издателя, переезда и выравнивания — то, до которого часы
                             # дошли; фаза живой дорожки относительно часов всегда одна.
                             await publisher.play(
-                                str(path),
+                                path,
                                 playback.resume_at(state, now() + playback.PUBLISHER_LEAD_MS),
                                 state["epoch"],
                             )
@@ -1112,6 +1181,7 @@ class Music:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(filling.close() for filling in list(self.fillings.values())))
 
 
 class Link:

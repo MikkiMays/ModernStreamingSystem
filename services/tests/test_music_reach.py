@@ -5,7 +5,7 @@
 Поиск и треки YouTube у музыки идут тем же yt-dlp и той же сетью, что каталог кинозала
 (`YtDlp.offload_for`), поэтому и автомат у них один — кинозала (`cinema/reach.py`): кто первым узнал,
 что площадка отсюда не видна, закрыл её для обоих. У поиска музыки — жёсткий срок, как у каталога;
-у площадки без автомата (SoundCloud) — только срок. Отказ — своим кодом (`MUSIC_UNREACHABLE`,
+у площадки без автомата — только срок. Отказ — своим кодом (`MUSIC_UNREACHABLE`,
 `MUSIC_TIMEOUT`) и с площадкой, чтобы клиент назвал её на языке человека. Сети нет: yt-dlp и проба
 подменены, тесты идут и с `--network none`.
 """
@@ -39,6 +39,8 @@ class Harness(Fixture):
         await super().asyncSetUp()
         self.integrations_allowed = True
         self.sources = self.app.state.sources
+        # Звук по частям и разбор заранее — свои тесты (`test_music_stream.py`): здесь сети нет.
+        self.sources.client = None
         self.cinema = self.app.state.cinema
         self.youtube = self.cinema.registry.get("youtube")
         self.asked = []
@@ -132,27 +134,6 @@ class SearchTests(Harness):
         )
         self.assertEqual((self.gauge.deadlines, self.gauge.failures), (1, 1))
         self.release.set()
-
-    async def test_soundcloud_has_no_breaker_but_keeps_the_deadline(self):
-        self.answers["artist"] = "hang"
-        with patch.object(music_sources, "SEARCH_DEADLINE", 0.2):
-            response = await self.search("artist", source="soundcloud")
-        self.assertEqual(response.status_code, 504)
-        self.assertEqual(
-            response.json(),
-            {
-                "code": "MUSIC_TIMEOUT",
-                "detail": "SoundCloud не ответил вовремя — попробуйте ещё раз",
-                "source": "soundcloud",
-            },
-        )
-        self.release.set()
-
-    async def test_soundcloud_keeps_working_while_youtube_is_unreachable(self):
-        self.close_youtube()
-        response = await self.search("artist", source="soundcloud")
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertTrue(self.asked[0].startswith("scsearch"))
 
     async def test_after_the_pause_one_music_search_is_the_trial_and_its_answer_closes(self):
         self.close_youtube(reach.BY_TRAFFIC)
@@ -287,10 +268,7 @@ class WithoutCinemaYoutubeTests(Fixture):
 
 
 class AppTests(Fixture):
-    async def test_music_asks_youtube_through_the_cinema_breaker_and_soundcloud_through_its_own(self):
+    async def test_music_asks_youtube_through_the_cinema_breaker(self):
         sources = self.app.state.sources
         self.assertIs(sources.reach, self.app.state.cinema.reach)
         self.assertIs(sources.gate("youtube"), self.app.state.cinema.registry.get("youtube"))
-        # У SoundCloud двойника в кинозале нет — у него своя площадка в том же автомате (W1b,
-        # `sources.GATES`; подробно — `test_reliability.py`).
-        self.assertEqual(sources.gate("soundcloud").id, "soundcloud")

@@ -351,3 +351,18 @@ func TestRepairIsAnnouncedOnceFromItsFirstStep(t *testing.T) {
 		t.Fatalf("после reconnected новая починка объявляется заново, услышано %v", got)
 	}
 }
+
+// Сеть ffmpeg открыта только адресу службы на петле (`Music.source_of`); всё прочее читается с диска.
+func TestOnlyTheLoopbackServiceIsReadOverTheNetwork(t *testing.T) {
+	for path, want := range map[string]string{
+		"/data/files/a.webm":                     "file,pipe",
+		"http://127.0.0.1:18100/api/v1/x?grant=": "http,tcp",
+		"http://127.0.0.1.evil.test/a":           "file,pipe",
+		"https://rr1.googlevideo.com/a":          "file,pipe",
+		"concat:/etc/passwd":                     "file,pipe",
+	} {
+		if got := protocols(path); got != want {
+			t.Errorf("%s: %s, а нужно %s", path, got, want)
+		}
+	}
+}

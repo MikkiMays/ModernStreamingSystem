@@ -73,6 +73,8 @@ class Yandex:
         self, store, music, secret: str, reach: Reach | None = None, proxy: str | None = None
     ):
         self.store, self.music = store, music
+        # Картинки найденного (`art.py`) — ставит `app.py`; нет — выдача без них.
+        self.art = None
         # Выход наружу (`CINEMA_PROXY_YANDEX`): Яндекс Музыка отвечает `451 Unavailable For Legal Reasons`
         # адресам вне России (с 07.12.2026 продукт в Германии — так на каждый вопрос), поэтому и API, и
         # аудиофайл с обложкой идут через прокси площадки. Общий `CINEMA_PROXY` сюда не берётся: выход
@@ -416,7 +418,21 @@ class Yandex:
         else:
             result = await self.request(client.search(query, type_="track"))
             tracks = result.tracks.results if result and result.tracks else []
-        return [self.track_public(t) for t in tracks[:20]]
+        # Больше десяти панель не показывает (`MusicSearch.tsx`).
+        return [{**self.track_public(t), "thumbnail": self.thumbnail(t)} for t in tracks[:10]]
+
+    def thumbnail(self, track) -> str | None:
+        uri = self.cover_uri(track)
+        return self.art.address("https://" + uri.replace("%%", "100x100")) if uri and self.art else None
+
+    @staticmethod
+    def cover_uri(track) -> str | None:
+        """Шаблон адреса обложки (`avatars.yandex.net/…/%%`): трека, а нет — его альбома."""
+        uri = getattr(track, "cover_uri", None)
+        if not isinstance(uri, str) or not uri:
+            albums = getattr(track, "albums", None)
+            uri = getattr(albums[0], "cover_uri", None) if isinstance(albums, list) and albums else None
+        return uri if isinstance(uri, str) and uri else None
 
     @staticmethod
     def download_url(value):
@@ -449,15 +465,8 @@ class Yandex:
         `%%`. Хост проверяется тем же правилом, что и адрес звука; картинка не дороже звука: не
         вышло за десять секунд — трек идёт без неё.
         """
-        uri = getattr(track, "cover_uri", None)
-        if not isinstance(uri, str) or not uri:
-            albums = getattr(track, "albums", None)
-            uri = (
-                getattr(albums[0], "cover_uri", None)
-                if isinstance(albums, list) and albums
-                else None
-            )
-        if not isinstance(uri, str) or not uri:
+        uri = self.cover_uri(track)
+        if uri is None:
             return None
         try:
             url = self.download_url("https://" + uri.replace("%%", "400x400"))

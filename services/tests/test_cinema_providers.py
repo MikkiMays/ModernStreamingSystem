@@ -23,6 +23,7 @@ import httpx
 from fastapi import HTTPException
 
 from cord_services.cinema import Cinema, Resolve, Signer
+from cord_services.cinema.resolve import check_reading
 from cord_services.cinema.transport.signer import SIGNATURE_TTL, proxied
 
 NOW = 1_800_000_000.0
@@ -216,6 +217,8 @@ class Stage(unittest.IsolatedAsyncioTestCase):
         clock = patch("time.time", return_value=NOW)
         clock.start()
         self.addCleanup(clock.stop)
+        # Проверка сборки смотрит на настоящий yt-dlp и раз на процесс: до подмены, а не как повезёт с порядком.
+        check_reading()
         self.library = FakeYoutubeDL()
         library = patch("yt_dlp.YoutubeDL", self.library)
         library.start()

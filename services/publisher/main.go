@@ -164,7 +164,7 @@ func setting(name, fallback string) string {
 func decode(path string, position float64) *exec.Cmd {
 	return exec.Command("ffmpeg",
 		"-nostdin", "-v", "error", "-threads", "1",
-		"-protocol_whitelist", "file,pipe",
+		"-protocol_whitelist", protocols(path),
 		"-ss", strconv.FormatFloat(position, 'f', 3, 64),
 		"-i", path,
 		"-vn", "-sn", "-dn", "-map", "0:a:0",
@@ -175,6 +175,16 @@ func decode(path string, position float64) *exec.Cmd {
 		"-compression_level", "7", "-application", "audio", "-frame_duration", "20",
 		"-f", "ogg", "-page_duration", "20000", "pipe:1",
 	)
+}
+
+// protocols — откуда ffmpeg вправе читать. Файл — только с диска. Трек, который ещё докачивается, служба
+// отдаёт своим маршрутом звука на петле этой же машины (`Music.source_of`), и сеть открыта ровно ему:
+// любой другой адрес остаётся без протокола и не откроется.
+func protocols(path string) string {
+	if strings.HasPrefix(path, "http://127.0.0.1:") {
+		return "http,tcp"
+	}
+	return "file,pipe"
 }
 
 // source — один запущенный декодер: сам процесс и готовые кадры, которых ждёт расписание.

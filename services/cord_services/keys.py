@@ -31,6 +31,7 @@ CINEMA = "cinema-sign"  # подписи адресов прокси киноз�
 SNIFFER = "sniffer"  # вход службы в плеер страниц
 FERNET = "fernet"  # сейф сохранённых входов (Яндекс Музыка)
 MUSIC = "music-audio"  # пропуски к файлу воспроизведения трека (`playback.grant`)
+ART = "music-art"  # подписи картинок найденных треков (`art.py`)
 
 
 def hkdf(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:

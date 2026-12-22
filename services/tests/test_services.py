@@ -259,31 +259,13 @@ class HttpTests(Fixture):
         )
         self.assertEqual(response.status_code, 403)
 
-    async def test_upload_is_validated_and_concurrent_retry_does_not_duplicate(self):
-        path = self.root / "tone.wav"
-        audio(path)
-        url = f"/api/v1/services/rooms/{ROOM}/music/upload/{uuid.uuid4()}"
-        replies = await asyncio.gather(
-            *[
-                self.client.put(
-                    url,
-                    headers={**self.headers(), "X-Filename": "tone.wav"},
-                    content=path.read_bytes(),
-                )
-                for _ in range(2)
-            ]
+    async def test_file_upload_is_gone(self):
+        # Свои файлы убраны (владелец, 22.12.2026): маршрута нет, и право на него ни у кого не спрашивается.
+        reply = await self.client.put(
+            f"/api/v1/services/rooms/{ROOM}/music/upload/{uuid.uuid4()}", headers=self.headers(), content=b"x"
         )
-        self.assertEqual([r.status_code for r in replies], [200, 200])
-        self.assertEqual(len(self.store.get(ROOM)["queue"]), 1)
-        self.assertRegex(self.store.get(ROOM)["queue"][0]["playback"], r"\.flac$")
-        bad = await self.client.put(
-            f"/api/v1/services/rooms/{ROOM}/music/upload/{uuid.uuid4()}",
-            headers=self.headers(),
-            content=b"not audio",
-        )
-        self.assertEqual(bad.status_code, 400)
-        # Исходник и его файл воспроизведения FLAC; второй FLAC повторного запроса убран.
-        self.assertEqual(len(list(self.store.files.iterdir())), 2)
+        self.assertIn(reply.status_code, (404, 405))
+        self.assertEqual(self.calls, [])
 
     async def test_the_old_telegram_bot_left_no_routes_behind(self):
         # Прежний бот `cord_meet_bot` снят: бот Cord — служба `cord-telegram`. Каталог не обещает ни бота,
@@ -322,7 +304,6 @@ ROUTES = [
         {"json": {"commandId": str(uuid.uuid4()), "action": "pause"}},
         "music.control",
     ),
-    ("PUT", MUSIC + f"/upload/{uuid.uuid4()}", {"content": b"x"}, "music.upload"),
     (
         "POST",
         MUSIC + "/search",

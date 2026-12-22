@@ -21,7 +21,6 @@ ACTIONS = {
     "music.view": PARTICIPANT,
     "music.enable": INTEGRATIONS,
     "music.control": INTEGRATIONS,
-    "music.upload": INTEGRATIONS,
     "music.remove": INTEGRATIONS,
     "music.search": INTEGRATIONS,
     "music.link": INTEGRATIONS,

@@ -56,7 +56,6 @@ function serve(state: (url: string) => MusicState = () => STATE, catalog: Record
       ? {
           services: [],
           sources: ['youtube'],
-          maxFileBytes: 1,
           ...catalog,
         }
       : url.includes('/music')

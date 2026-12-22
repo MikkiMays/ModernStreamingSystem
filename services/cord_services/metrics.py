@@ -74,7 +74,7 @@ def render(state: SimpleNamespace) -> str:
     cinema = getattr(state, "cinema", None)
     if cinema is not None:
         lines += cinema.metric_lines()
-    # Площадки музыки без двойника в кинозале (SoundCloud, Яндекс) — тем же автоматом, своим именем.
+    # Площадки музыки без двойника в кинозале (Яндекс) — тем же автоматом, своим именем.
     sources = getattr(state, "sources", None)
     if sources is not None:
         lines += sources.metric_lines()

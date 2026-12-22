@@ -92,17 +92,6 @@ class RecognizeTests(Fixture):
             with self.subTest(url=url):
                 self.assertEqual(recognize(url), ("youtube", canonical))
 
-    def test_soundcloud_track_links_lose_their_tracking(self):
-        canonical = "https://soundcloud.com/artist-name/track-name"
-        for url in (
-            "https://soundcloud.com/artist-name/track-name",
-            "https://www.soundcloud.com/artist-name/track-name?si=1&utm_source=x",
-            "https://m.soundcloud.com/artist-name/track-name",
-            "https://soundcloud.com/artist-name/track-name/",
-        ):
-            with self.subTest(url=url):
-                self.assertEqual(recognize(url), ("soundcloud", canonical))
-
     def test_everything_else_is_not_a_track(self):
         for url in (
             "https://www.youtube.com/playlist?list=PL1234567890ab",
@@ -113,11 +102,8 @@ class RecognizeTests(Fixture):
             "https://youtube.com@evil.test/watch?v=" + VIDEO,
             "https://www.youtube.com:8443/watch?v=" + VIDEO,
             "https://soundcloud.com/artist-name",
-            "https://soundcloud.com/artist-name/sets/album",
-            "https://soundcloud.com/discover/sets/charts",
-            "https://soundcloud.com/search/sounds?q=x",
-            "https://soundcloud.com/artist-name/likes",
-            "https://soundcloud.com/artist-name/track-name/reposts",
+            # SoundCloud убран (22.12.2026): его треки — тоже не наши.
+            "https://soundcloud.com/artist-name/track-name",
             "https://music.yandex.ru/album/1/track/2",
             "https://example.test/song.mp3",
             "ftp://soundcloud.com/a/b",
@@ -132,6 +118,8 @@ class SearchTests(Fixture):
         await super().asyncSetUp()
         self.integrations_allowed = True
         self.sources = self.app.state.sources
+        # Заранее ничего не разбирается: сети в тестах нет (`WarmTests` — отдельно).
+        self.sources.client = None
         self.asked = []
 
     def answer(self, entries):
@@ -164,6 +152,8 @@ class SearchTests(Fixture):
         )
         self.assertEqual(response.status_code, 200, response.text)
         found = response.json()
+        picture = found[0].pop("thumbnail")
+        self.assertTrue(picture.startswith("/api/v1/services/music/art?u=https%3A%2F%2Fi.ytimg.com%2Fvi%2F" + VIDEO))
         self.assertEqual(
             found[0],
             {
@@ -205,46 +195,6 @@ class SearchTests(Fixture):
         self.assertEqual([t["available"] for t in found], [True, False, True])
         self.assertEqual(found[1]["duration"], 3601.0)
 
-    async def test_soundcloud_fragments_cannot_be_added(self):
-        self.answer(
-            [
-                {
-                    "id": "1",
-                    "title": "Full",
-                    "uploader": "Artist",
-                    "duration": 322.6,
-                    "webpage_url": "https://soundcloud.com/artist/full",
-                },
-                {
-                    "id": "2",
-                    "title": "Go+",
-                    "uploader": "Artist",
-                    "duration": 30.0,
-                    "webpage_url": "https://soundcloud.com/artist/plus",
-                },
-                {
-                    "id": "3",
-                    "title": "Elsewhere",
-                    "webpage_url": "https://evil.test/a/b",
-                },
-            ]
-        )
-        response = await self.client.post(
-            SEARCH,
-            headers=self.headers(),
-            json={"source": "soundcloud", "query": "artist"},
-        )
-        found = response.json()
-        self.assertEqual(
-            [t["url"] for t in found],
-            [
-                "https://soundcloud.com/artist/full",
-                "https://soundcloud.com/artist/plus",
-            ],
-        )
-        self.assertEqual([t["available"] for t in found], [True, False])
-        self.assertTrue(self.asked[0][0].startswith("scsearch"))
-
     async def test_same_question_is_answered_from_memory_and_rooms_are_limited(self):
         self.answer([{"id": VIDEO, "title": "Song", "duration": 1}])
         for _ in range(2):
@@ -260,9 +210,9 @@ class SearchTests(Fixture):
         self.assertEqual(limited.exception.status_code, 429)
 
     async def test_switched_off_source_is_refused(self):
-        self.sources.enabled = frozenset({"youtube"})
+        self.sources.enabled = frozenset()
         with self.assertRaises(HTTPException) as refused:
-            await self.sources.search(ROOM, "soundcloud", "x")
+            await self.sources.search(ROOM, "youtube", "x")
         self.assertEqual(refused.exception.status_code, 400)
 
     async def test_platform_failure_is_a_human_refusal(self):
@@ -305,10 +255,13 @@ class FakeYdl:
 
 
 class LinkTests(Fixture):
+    """Запасной путь: звук не одним файлом известного размера — скачать целиком и подготовить FLAC."""
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.integrations_allowed = True
         self.sources = self.app.state.sources
+        self.sources.client = None
         self.pages = []
         self.options = None
         self.ydl = None
@@ -376,7 +329,7 @@ class LinkTests(Fixture):
         again = await self.add(command=command)
         self.assertEqual(again.json(), first.json())
         self.assertEqual(len(self.pages), 1)
-        reused = await self.add(url="https://soundcloud.com/a/b", command=command)
+        reused = await self.add(url="https://youtu.be/AAAAAAAAAAA", command=command)
         self.assertEqual(reused.status_code, 409)
 
     async def test_live_long_and_fragments_are_refused_and_leave_nothing_behind(self):
@@ -419,7 +372,7 @@ class LinkTests(Fixture):
         refused = await self.add(url="https://example.test/song.mp3")
         self.assertEqual(refused.status_code, 400)
         self.assertIn("YouTube", refused.json()["detail"])
-        self.sources.enabled = frozenset({"soundcloud"})
+        self.sources.enabled = frozenset()
         off = await self.add()
         self.assertEqual(off.status_code, 400)
         self.assertEqual(self.pages, [])
@@ -492,17 +445,6 @@ class CoverTests(Fixture):
         self.assertEqual(list(self.store.files.iterdir()), [])
         self.assertIsNone(await covers.from_bytes(b"not an image", self.store.files))
         self.assertEqual(list(self.store.files.iterdir()), [])
-
-    async def test_upload_keeps_the_embedded_cover(self):
-        source = self.root / "tagged.mp3"
-        tagged(source)
-        response = await self.client.put(
-            f"/api/v1/services/rooms/{ROOM}/music/upload/{uuid.uuid4()}",
-            headers={**self.headers(), "X-Filename": "tagged.mp3"},
-            content=source.read_bytes(),
-        )
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertRegex(response.json()["queue"][0]["cover"], r"\.jpg$")
 
     async def test_only_covers_of_queued_tracks_are_served(self):
         loose = await covers.from_bytes(self.png(), self.store.files)
@@ -621,16 +563,16 @@ class CatalogTests(Fixture):
         response = await self.client.get("/api/v1/services/catalog")
         self.assertEqual(
             response.json()["sources"],
-            ["upload", "yandex", "youtube", "soundcloud"],
+            ["yandex", "youtube"],
         )
         await self.client.aclose()
         await self.music.close()
         await self.app.state.yandex.http.aclose()
         self.store.db.close()
-        # `telegram` — источник прежнего бота (снят): в старом `.env` он мог остаться
-        # и теперь значит то же, что `nonsense`.
+        # Убранные источники (`telegram` прежнего бота, SoundCloud, свои файлы): в старом `.env` они могли
+        # остаться и теперь значат то же, что `nonsense`.
         with patch.dict(
-            "os.environ", {"MUSIC_SOURCES": "soundcloud, upload, telegram, nonsense"}
+            "os.environ", {"MUSIC_SOURCES": "soundcloud, upload, telegram, youtube, nonsense"}
         ):
             self.app = create_app(self.root, self.core)
         self.store = self.app.state.store
@@ -639,5 +581,5 @@ class CatalogTests(Fixture):
             transport=httpx.ASGITransport(self.app), base_url="http://services.test"
         )
         response = await self.client.get("/api/v1/services/catalog")
-        self.assertEqual(response.json()["sources"], ["upload", "soundcloud"])
-        self.assertEqual(self.app.state.sources.enabled, frozenset({"soundcloud"}))
+        self.assertEqual(response.json()["sources"], ["youtube"])
+        self.assertEqual(self.app.state.sources.enabled, frozenset({"youtube"}))

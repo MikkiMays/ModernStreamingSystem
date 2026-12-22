@@ -8,20 +8,22 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from urllib.parse import unquote
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import covers, keys, playback
+from .art import PATH as ART_PATH
+from .art import Art
+from .art import routes as art_routes
 from .cinema import Cinema
 from .cinema import routes as cinema_routes
 from .cinema.net import NetConfig
 from .cinema.sniffer import Sniffer, key_for
 from .core import Core
+from .filling import RANGE, span
 from .insight import Usage
-from .media import MAX_FILE, probe
 from .metrics import render as render_metrics
 from .music import Music
 from .refusal import Refusal
@@ -31,8 +33,12 @@ from .store import TRACK_TTL, Store, now
 from .yandex import Yandex, device_routes, routes
 
 # Источники музыки по порядку, в котором их видит человек. `MUSIC_SOURCES` — включённые через
-# запятую, пусто — все. YouTube и SoundCloud выключаются здесь одной строкой (E06-B, T18).
-MUSIC_SOURCES = ("upload", "yandex", "youtube", "soundcloud")
+# запятую, пусто — все. SoundCloud и свои файлы убраны (владелец, 22.12.2026): их имена в переменной
+# старых установок ничего не включают.
+MUSIC_SOURCES = ("yandex", "youtube")
+
+# Тело запроса к службе — только JSON: файлы сюда больше не присылают.
+MAX_BODY = 1024 * 1024
 
 
 # Адрес файла воспроизведения: кэш ответа задаёт сам маршрут, а не `boundary`.
@@ -73,7 +79,7 @@ class Operation(BaseModel):
 
 
 class MusicSearch(BaseModel):
-    source: Literal["youtube", "soundcloud"]
+    source: Literal["youtube"]
     query: str = Field(min_length=1, max_length=300)
 
 
@@ -129,6 +135,12 @@ def create_app(root: Path | None = None, core: Core | None = None):
     yandex = Yandex(store, music, core.secret, reach=cinema.reach, proxy=net.proxies.get("yandex"))
     # Срок содержимого (Р-134): уборка ниже, счёт — в `/metrics`.
     retention = Retention()
+    # Картинки найденных треков (`art.py`) — выходом своей площадки.
+    art = Art(
+        keys.derive(core.secret, keys.ART) if core.secret else None,
+        lambda platform: yandex.http if platform == "yandex" else cinema.net.client_for(platform),
+    )
+    yandex.art = art
     sources_on = music_sources(os.environ.get("MUSIC_SOURCES"))
     sources = Sources(
         cinema.ytdlp,
@@ -138,7 +150,10 @@ def create_app(root: Path | None = None, core: Core | None = None):
         # Достаёт ли сервер до YouTube — один счёт с кинозалом (`cinema/reach.py`, R112).
         reach=cinema.reach,
         provider=cinema.registry.find,
+        client=cinema.net.client_for,
+        art=art,
     )
+    music.refill = sources.refill
     background = []
 
     @asynccontextmanager
@@ -209,6 +224,7 @@ def create_app(root: Path | None = None, core: Core | None = None):
     store.sign = sign
     app.include_router(routes(yandex, core))
     app.include_router(device_routes(yandex))
+    app.include_router(art_routes(art))
     app.include_router(cinema_routes(cinema, core, usage=usage))
 
     @app.middleware("http")
@@ -219,9 +235,9 @@ def create_app(root: Path | None = None, core: Core | None = None):
                 {"detail": "Источник запроса не разрешён"}, status_code=403
             )
         length = request.headers.get("content-length", "0")
-        if not length.isdigit() or int(length) > MAX_FILE:
+        if not length.isdigit() or int(length) > MAX_BODY:
             return JSONResponse(
-                {"detail": "Максимальный размер аудиофайла — 50 МБ"}, status_code=413
+                {"detail": "Слишком большой запрос"}, status_code=413
             )
         response = await call_next(request)
         # Кинозал отвечает за свои заголовки сам: сегменты видео должны лежать в кэше
@@ -233,7 +249,7 @@ def create_app(root: Path | None = None, core: Core | None = None):
         own = AUDIO_PATH.fullmatch(path) and "cache-control" in response.headers
         if not own and not path.startswith(
             ("/api/v1/services/cinema/", "/api/v1/services/music/covers/")
-        ):
+        ) and not (path == ART_PATH and response.status_code == 200):
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -276,7 +292,6 @@ def create_app(root: Path | None = None, core: Core | None = None):
             # Площадки из `sources`, до которых этот сервер сейчас не достаёт (R112): панель музыки
             # отмечает их и не ждёт поиска, который всё равно получит отказ.
             "unreachable": await sources.unreachable(),
-            "maxFileBytes": MAX_FILE,
         }
 
     @app.get("/api/v1/services/rooms/{room_id}/music")
@@ -317,56 +332,6 @@ def create_app(root: Path | None = None, core: Core | None = None):
         await core.member(room_id, authorization, action="music.control")
         return await music.command(room_id, command.model_dump(mode="json"))
 
-    @app.put("/api/v1/services/rooms/{room_id}/music/upload/{command_id}")
-    async def upload(
-        room_id: str,
-        command_id: uuid.UUID,
-        request: Request,
-        authorization: str = Header(),
-        x_filename: str = Header(default="Аудиофайл"),
-    ):
-        _, member = await core.member(room_id, authorization, action="music.upload")
-        scope = "upload:" + room_id + ":" + member["id"]
-        async with music.locks[scope + ":" + str(command_id)]:
-            if store.receipt(scope, str(command_id)):
-                return store.public(room_id)
-            music.check_quota(room_id, int(request.headers.get("content-length", 0)))
-            track_id = str(uuid.uuid4())
-            path = store.files / track_id
-            cover = None
-            total = 0
-            try:
-                with path.open("xb") as output:
-                    async for chunk in request.stream():
-                        total += len(chunk)
-                        if total > MAX_FILE:
-                            raise HTTPException(
-                                413, "Максимальный размер аудиофайла — 50 МБ"
-                            )
-                        output.write(chunk)
-                if total == 0:
-                    raise HTTPException(400, "Файл пуст")
-                metadata = await probe(path)
-                cover = await covers.extract(path, store.files)
-                track = {
-                    "id": track_id,
-                    "file": track_id,
-                    **metadata,
-                    "title": metadata["title"] or Path(unquote(x_filename)).name[:180],
-                    "addedBy": member["name"],
-                    "source": "upload",
-                    "createdAt": now(),
-                    "cover": cover,
-                }
-                result = await music.enqueue(room_id, track)
-                store.remember(scope, str(command_id), {"trackId": track_id})
-                return result
-            except BaseException:
-                path.unlink(missing_ok=True)
-                if cover:
-                    (store.files / cover).unlink(missing_ok=True)
-                raise
-
     @app.post("/api/v1/services/rooms/{room_id}/music/search")
     async def search(room_id: str, value: MusicSearch, authorization: str = Header()):
         await core.member(room_id, authorization, action="music.search")
@@ -396,7 +361,7 @@ def create_app(root: Path | None = None, core: Core | None = None):
         )
 
     @app.get("/api/v1/services/rooms/{room_id}/music/tracks/{track_id}/audio")
-    async def audio(room_id: str, track_id: str, grant: str = ""):
+    async def audio(room_id: str, track_id: str, grant: str = "", range: str | None = Header(default=None)):
         # Без заголовка входа и без похода в ядро: `<audio>` шлёт десятки запросов диапазонов, а участие
         # во встрече проверено при выдаче пропуска. Сначала пропуск — он не зависит от того, есть ли
         # трек: на чужой, просроченный и подделанный ответ один, что бы ни лежало в очереди. Отдаётся
@@ -407,13 +372,27 @@ def create_app(root: Path | None = None, core: Core | None = None):
         item = store.track(room_id, track_id)
         name = item.get("playback") if item else None
         path = store.files / name if name and re.fullmatch(playback.NAME, name) else None
+        kept = {"Cache-Control": "private, max-age=3600"}
+        if path is not None and name not in music.fillings and not path.is_file():
+            # Служба перезапускалась посреди докачки — начать её снова.
+            await music.source_of(room_id, item)
+        filling = music.fillings.get(name) if path is not None else None
+        if filling is not None and not filling.complete:
+            # Файл ещё докачивается (`filling.py`): размер известен, байты идут по мере прихода.
+            part = span(range, filling.size)
+            if part is None:
+                raise HTTPException(416, "Такого места в файле нет", {"Content-Range": f"bytes */{filling.size}"})
+            start, end = part
+            headers = {**kept, "Accept-Ranges": "bytes", "Content-Length": str(end - start)}
+            whole = range is None or not RANGE.fullmatch(range.strip())
+            if not whole:
+                headers["Content-Range"] = f"bytes {start}-{end - 1}/{filling.size}"
+            return StreamingResponse(
+                filling.read(start, end), 200 if whole else 206, headers, media_type=filling.mime
+            )
         if path is None or not path.is_file():
             raise HTTPException(404, "Файл трека больше недоступен")
-        return FileResponse(
-            path,
-            media_type="audio/flac",
-            headers={"Cache-Control": "private, max-age=3600"},
-        )
+        return FileResponse(path, media_type=playback.MIME[path.suffix[1:]], headers=kept)
 
     @app.get("/api/v1/services/time")
     async def time():

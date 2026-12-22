@@ -71,7 +71,6 @@ function serve(state: MusicState = PLAYING, answer?: MusicState) {
         ? {
             services: [],
             sources: ['youtube', 'upload'],
-            maxFileBytes: 1,
           }
         : url.includes('/music')
           ? current

@@ -47,8 +47,8 @@ from .transport.segments import Segments
 from .transport.signer import Signer, proxied
 
 # Площадки музыки без двойника в кинозале (`sources.GATES`): их выход — тоже `CINEMA_PROXY_<ID>`
-# (`CINEMA_PROXY_SOUNDCLOUD`, `CINEMA_PROXY_YANDEX`), и предупреждение «незнакомая площадка» о них — ложное.
-MUSIC_ONLY = frozenset({"soundcloud", "yandex"})
+# (`CINEMA_PROXY_YANDEX`), и предупреждение «незнакомая площадка» о них — ложное.
+MUSIC_ONLY = frozenset({"yandex"})
 
 logger = logging.getLogger(__name__)
 

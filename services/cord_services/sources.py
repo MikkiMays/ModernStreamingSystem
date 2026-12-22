@@ -1,26 +1,29 @@
-"""Музыка с площадок без аккаунта: YouTube и SoundCloud через yt-dlp кинозала (T18).
+"""Музыка с площадки без аккаунта: YouTube через yt-dlp кинозала (T18).
 
-ЧТО И ПОЧЕМУ ТАК. Яндекс Музыка просит аккаунт с подпиской у кого-то во встрече, файл — чтобы он был
-под рукой. Большая часть того, что люди хотят включить, лежит на YouTube и SoundCloud, и yt-dlp,
-который уже стоит в образе ради кинозала, достаёт оттуда звук без ключей. Берём только то, что площадка
-отдаёт анонимному посетителю: без входа, без DRM, без платного слоя — 30-секундный фрагмент трека
-SoundCloud Go+ не выдаётся за трек, как и превью Яндекса. Решение и риск — `DECISIONS.md` (E06-B).
+ЧТО И ПОЧЕМУ ТАК. Яндекс Музыка просит аккаунт с подпиской у кого-то во встрече. Большая часть того, что
+люди хотят включить, лежит на YouTube, и yt-dlp, который уже стоит в образе ради кинозала, достаёт оттуда
+звук без ключей. Берём только то, что площадка отдаёт анонимному посетителю: без входа, без DRM, без платного
+слоя. Решение и риск — `DECISIONS.md` (E06-B). SoundCloud и загрузка своих файлов убраны по слову владельца
+(22.12.2026).
 
 ДВЕРЬ В YT-DLP ОДНА — кинозала (`cinema.resolve.YtDlp`): тот же выход наружу, прокси площадки и запасные
 cookies YouTube. Ссылки узнаются точным списком хостов, и только отдельный трек; yt-dlp получает
 `allowed_extractors` своей площадки, поэтому общий разборщик страниц не участвует никогда — ссылка
 на что-то третье до него не доходит.
 
-СКАЧИВАНИЕ — в своём пуле из двух потоков: поток yt-dlp снаружи не прервать, и ему нельзя занимать
-пул каталога кинозала. Каждое скачивание само себя обрывает по сроку и по размеру (крючок прогресса).
+ТРЕК ВСТАЁТ В ОЧЕРЕДЬ СРАЗУ (22.12.2026). От yt-dlp нужен только разбор (адрес звука, 2–3 с): его ответ
+помнится (`RESOLVED_TTL`), а для первого найденного готовится заранее — нажали «+», а адрес уже есть. Звук
+качает `filling.py`: пришло начало — трек в очереди и играет, остальное докачивается за спиной. Исходник уже
+сжат (Opus или AAC), и слушатель получает его как есть: FLAC из него был бы в восемь раз больше без единого
+лишнего бита качества. Площадка не назвала размер или отдаёт звук не одним файлом — прежний путь: скачать
+целиком (`_download`) в своём пуле и подготовить FLAC.
 
 АВТОМАТ ПЛОЩАДКИ — тоже кинозала (`cinema/reach.py`, R112). Сервер, который не достаёт до YouTube
 (московский), отвечал на поиск музыки так же, как каталогу: вечным ожиданием — yt-dlp ждёт каждое чтение
 по 20 с. Поиск и треки YouTube идут тем же выходом, поэтому и счёт у них общий с кинозалом: три сбоя или
 срока подряд у музыки закрывают YouTube и кинозалу, и наоборот. Пока площадка закрыта, поиск и ссылка
 получают отказ сразу (`MUSIC_UNREACHABLE`), не трогая ни yt-dlp, ни пул, ни предел поисков комнаты; у
-поиска — жёсткий срок (`SEARCH_DEADLINE`, `MUSIC_TIMEOUT`). У площадки без автомата (SoundCloud — не
-площадка кинозала) — только срок.
+поиска — жёсткий срок (`SEARCH_DEADLINE`, `MUSIC_TIMEOUT`). У площадки без автомата — только срок.
 """
 
 from __future__ import annotations
@@ -30,7 +33,6 @@ import concurrent.futures
 import logging
 import math
 import os
-import re
 import threading
 import time
 import uuid
@@ -41,6 +43,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, TypeVar
 from fastapi import HTTPException
 
 from . import covers
+from .art import Art
 from .cinema import address
 from .cinema.limits import Window
 from .cinema.memo import Memo
@@ -48,19 +51,22 @@ from .cinema.providers.youtube import LINK_HOSTS, PLAYERS, SHORT_HOSTS, VIDEO_LI
 from .cinema.reach import RECHECK, Reach, Words
 from .cinema.registry import HostPolicy
 from .cinema.resolve import BOT_CHECK, YtDlp
+from .filling import Broken, Filling, Origin
 from .media import LONGEST, MAX_FILE, probe
 from .refusal import Refusal
 from .store import now
 
 if TYPE_CHECKING:
+    import httpx
+
     from .cinema.registry import Provider
 
 T = TypeVar("T")
 
 logger = logging.getLogger(__name__)
 
-# Сколько результатов поиска у площадки: восемь помещаются в панель без «показать ещё».
-RESULTS = 8
+# Сколько результатов поиска у площадки: пять видно сразу, остальное — «Показать ещё» (`MusicSearch.tsx`).
+RESULTS = 10
 # Сколько поисков и скачиваний по ссылке комната может начать за минуту. Ответ из памяти не в счёт.
 SEARCHES_PER_MINUTE = 20
 LINKS_PER_MINUTE = 20
@@ -70,13 +76,19 @@ SEARCH_TTL = 300
 # YouTube на здоровом сервере — 3–5 с у yt-dlp и до 15 с при нагрузке машины, а через «чёрную дыру» он
 # висел бы минуты. Выход за срок — сбой в счёт автомата площадки. Клиент ждёт на 5 с дольше.
 SEARCH_DEADLINE = 25.0
+# Сколько помнится разбор трека. Адрес звука YouTube живёт около шести часов; протухший раньше срока
+# спрашивается заново на первом же отказе (`filling.py`).
+RESOLVED_TTL = 1800
+# Срок разбора одного ролика и начала его звука: дольше человек уже не ждёт, а решает, что сломалось.
+RESOLVE_DEADLINE = 45.0
+HEAD_DEADLINE = 20.0
+# Обложка дольше этого трек не держит.
+COVER_DEADLINE = 3.0
 # Скачивание целиком — не дольше: трек в 50 МБ с живой площадки приезжает за секунды, а дольше
 # браузер ждать ответа не станет (`AbortSignal.timeout(180000)` у панели).
 DOWNLOAD_SECONDS = 150
 # У площадки звук короче обещанного больше чем на столько — это фрагмент, а не трек.
 SHORTFALL = 5
-# Фрагмент SoundCloud Go+ ровно тридцать секунд — по этой длине его видно уже в поиске.
-PREVIEW_SECONDS = 30.0
 
 FLAT = {
     "quiet": True,
@@ -90,57 +102,15 @@ FLAT = {
 # микс в Opus 130 кбит/с — это уже 30 МБ). Видео не берётся никогда.
 FORMAT = f"bestaudio[filesize<?{MAX_FILE}][filesize_approx<?{MAX_FILE}]/worstaudio"
 
-# Пути SoundCloud, у которых два сегмента, но это не трек: вкладки профиля и разделы сайта.
-SOUNDCLOUD_HOSTS = frozenset(
-    {"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"}
-)
-SOUNDCLOUD_SECTIONS = frozenset(
-    {
-        "discover",
-        "search",
-        "you",
-        "stream",
-        "upload",
-        "charts",
-        "pages",
-        "settings",
-        "messages",
-        "notifications",
-        "people",
-        "stations",
-        "jobs",
-        "tags",
-        "mobile",
-        "signin",
-        "logout",
-        "connect",
-        "imprint",
-        "popular",
-        "feed",
-        "terms-of-use",
-        "pro",
-        "for-artists",
-    }
-)
-SOUNDCLOUD_TABS = frozenset(
-    {
-        "sets",
-        "likes",
-        "reposts",
-        "tracks",
-        "albums",
-        "popular-tracks",
-        "followers",
-        "following",
-        "comments",
-        "spotlight",
-        "toptracks",
-    }
-)
-SLUG = re.compile(r"[A-Za-z0-9_-]{1,255}")
+# Звук одним файлом, который играет любой браузер с нашим плеером: вид для `<audio>` и расширение по контейнеру.
+CONTAINERS = {("webm", "opus"): ("audio/webm", "webm"), ("m4a", "mp4a"): ("audio/mp4", "m4a")}
+CONTAINERS_EXT = {mime: "." + ext for mime, ext in CONTAINERS.values()}
+
+# Картинка ролика — по его номеру: она есть у каждого.
+THUMBNAIL = "https://i.ytimg.com/vi/{}/mqdefault.jpg"
 
 NOT_A_TRACK = (
-    "Подойдёт ссылка на трек YouTube или SoundCloud — или найдите трек по названию"
+    "Подойдёт ссылка на ролик YouTube — или найдите трек по названию"
 )
 SWITCHED_OFF = "Этот источник музыки выключен на сервере"
 LIVE = "Эфир в очередь не добавить — только запись"
@@ -178,11 +148,10 @@ MUSIC = Words(unreachable, late)
 @dataclass(frozen=True)
 class Gate:
     """
-    Площадка музыки без двойника в кинозале — SoundCloud, Яндекс Музыка: свой автомат в том же
+    Площадка музыки без двойника в кинозале — Яндекс Музыка: свой автомат в том же
     `Reach` (W1b шаг 6, не второй автомат). Поля — те, что автомат спрашивает у площадки кинозала:
-    имя, хосты (не «любые»), адрес пробы. Проба идёт клиентом `Net.client_for(id)` — тем же выходом
-    (`CINEMA_PROXY_<ID>` или общий), каким yt-dlp качает SoundCloud; у Яндекса пробы нет: его клиент
-    ходит своим httpx, и проба мимо него врала бы, — автомат там считает только настоящие запросы.
+    имя, хосты (не «любые»), адрес пробы. У Яндекса пробы нет: его клиент ходит своим httpx, и проба мимо
+    него врала бы, — автомат там считает только настоящие запросы.
     """
 
     id: str
@@ -192,12 +161,6 @@ class Gate:
 
 
 GATES = {
-    "soundcloud": Gate(
-        "soundcloud",
-        "SoundCloud",
-        HostPolicy(tuple(sorted(SOUNDCLOUD_HOSTS))),
-        "https://soundcloud.com/robots.txt",
-    ),
     "yandex": Gate("yandex", "Яндекс Музыка", HostPolicy(("api.music.yandex.net",))),
 }
 YANDEX_GATE = GATES["yandex"]
@@ -216,9 +179,6 @@ class Platform:
 PLATFORMS = {
     "youtube": Platform(
         "youtube", "YouTube", "ytsearch", ("youtube:search",), ("youtube",)
-    ),
-    "soundcloud": Platform(
-        "soundcloud", "SoundCloud", "scsearch", ("soundcloud:search",), ("soundcloud",)
     ),
 }
 
@@ -250,18 +210,6 @@ def recognize(url: str) -> tuple[str, str] | None:
             video = rest[0]
         else:
             video = ""
-    elif found.host in SOUNDCLOUD_HOSTS:
-        if (
-            len(found.path) == 2
-            and all(SLUG.fullmatch(part) for part in found.path)
-            and found.path[0] not in SOUNDCLOUD_SECTIONS
-            and found.path[1] not in SOUNDCLOUD_TABS
-        ):
-            return (
-                "soundcloud",
-                f"https://soundcloud.com/{found.path[0]}/{found.path[1]}",
-            )
-        return None
     else:
         return None
     if not VIDEO_LINK.fullmatch(video):
@@ -302,9 +250,16 @@ class Sources:
         *,
         reach: Reach | None = None,
         provider: Callable[[str], Provider | None] | None = None,
+        client: Callable[[str], httpx.AsyncClient] | None = None,
+        art: Art | None = None,
     ):
         self.ytdlp, self.store, self.music = ytdlp, store, music
         self.reach, self.provider = reach, provider
+        # Клиент площадки (`Net.client_for`: её выход и её хосты) — для звука по частям и картинок.
+        # Нет его — трек качается целиком, как раньше.
+        self.client, self.art = client, art
+        self.resolved = Memo(128)
+        self._warming: set[asyncio.Task] = set()
         self.enabled = frozenset(source for source in enabled if source in PLATFORMS)
         self.memo = Memo(256)
         self.searches = Window(
@@ -333,7 +288,7 @@ class Sources:
     def gate(self, source: str) -> Provider | Gate | None:
         """
         Автомат площадки: площадка кинозала под тем же именем (YouTube), иначе своя (`GATES`:
-        SoundCloud) — или `None` без автомата вовсе, тогда у музыки только срок.
+        Яндекс) — или `None` без автомата вовсе, тогда у музыки только срок.
         """
         if self.reach is None:
             return None
@@ -424,7 +379,7 @@ class Sources:
         # сети, держит поток минутами, и места у него те же, что у кинозала. Срок и счёт автомата — у
         # общего ответа, а не у каждого ждущего: пятеро с одним вопросом — один сбой, а не пять.
         # Отказ памятью не запоминается (`Memo`): следующий вопрос снова идёт к площадке.
-        return await self.memo.get(
+        found = await self.memo.get(
             key,
             lambda: self._ask(
                 platform,
@@ -434,6 +389,28 @@ class Sources:
             ),
             SEARCH_TTL,
         )
+        self._warm(platform, found)
+        return found
+
+    def _warm(self, platform: Platform, found: list[dict[str, Any]]) -> None:
+        """
+        Разбор первого найденного — заранее: чаще всего добавляют его, и две-три секунды yt-dlp проходят, пока
+        человек читает выдачу. Только один и только когда пул свободен: ждущих по-настоящему он не держит.
+        """
+        first = next((item["url"] for item in found if item["available"]), None)
+        if self.client is None or first is None or self._warming or self.resolved.known(first):
+            return
+
+        async def work() -> None:
+            try:
+                await self._resolve(platform, first, None)
+            except Exception as error:
+                # Не вышло заранее — разберётся по нажатию и там скажет словами.
+                logger.info("музыка: разбор заранее не удался: %s", type(error).__name__)
+
+        task = asyncio.create_task(work(), name="music-warm")
+        self._warming.add(task)
+        task.add_done_callback(self._warming.discard)
 
     def _search(self, platform: Platform, query: str) -> list[dict[str, Any]]:
         options = {**FLAT, "allowed_extractors": list(platform.search_extractors)}
@@ -458,33 +435,23 @@ class Sources:
                 tracks.append(item)
         return tracks
 
-    @staticmethod
-    def _item(platform: Platform, entry: dict[str, Any]) -> dict[str, Any] | None:
-        if platform.id == "youtube":
-            video = entry.get("id")
-            if not isinstance(video, str) or not VIDEO_LINK.fullmatch(video):
-                return None
-            url = f"https://www.youtube.com/watch?v={video}"
-            artist = _text(entry.get("channel") or entry.get("uploader"), 120)
-        else:
-            known = recognize(entry.get("webpage_url") or "")
-            if not known or known[0] != "soundcloud":
-                return None
-            url = known[1]
-            artist = _text(entry.get("uploader") or entry.get("artist"), 120)
+    def _item(self, platform: Platform, entry: dict[str, Any]) -> dict[str, Any] | None:
+        video = entry.get("id")
+        if not isinstance(video, str) or not VIDEO_LINK.fullmatch(video):
+            return None
         duration = _seconds(entry.get("duration"))
-        preview = platform.id == "soundcloud" and duration == PREVIEW_SECONDS
         # Длительность выдача уже знает: ролик длиннее часа помечен сразу (R116), а не «+», после
         # которого скачивание откажет «Нужен трек до 60 минут». Неизвестная длительность — не
         # отказ: её проверит разбор ссылки (`_check`).
         long = duration is not None and duration > LONGEST
         return {
-            "url": url,
+            "url": f"https://www.youtube.com/watch?v={video}",
             "title": _text(entry.get("title"), 180) or "Без названия",
-            "artist": artist,
+            "artist": _text(entry.get("channel") or entry.get("uploader"), 120),
             "duration": duration or 0.0,
-            "available": not _live(entry) and not preview and not long,
+            "available": not _live(entry) and not long,
             "source": platform.id,
+            "thumbnail": self.art.address(THUMBNAIL.format(video)) if self.art else None,
         }
 
     # ---------- трек по ссылке ----------
@@ -508,6 +475,13 @@ class Sources:
             self.refuse_if_down(platform)
             self.links.take(room_id)
             self.music.check_quota(room_id, 0)
+            if self.client is not None:
+                info = await self._resolve(platform, page, room_id)
+                if info["origin"] is not None:
+                    result = await self._start(room_id, platform, page, info, actor)
+                    if result is not None:
+                        self.store.remember(scope, command_id, {"url": page})
+                        return result
             key = str(uuid.uuid4())
             cover = None
             path = None
@@ -564,6 +538,162 @@ class Sources:
             finally:
                 for leftover in self.store.incoming.glob(f"{key}*"):
                     leftover.unlink(missing_ok=True)
+
+    async def _resolve(
+        self, platform: Platform, page: str, room_id: str | None, fresh: bool = False
+    ) -> dict[str, Any]:
+        """Разбор ролика без скачивания: проверки, подписи и адрес звука (`origin`, `None` — не одним файлом)."""
+        if fresh:
+            self.resolved.forget(page)
+        loop = asyncio.get_running_loop()
+        return await self.resolved.get(
+            page,
+            lambda: self._ask(
+                platform,
+                lambda: loop.run_in_executor(self.pool, self._inspect, platform, page),
+                RESOLVE_DEADLINE,
+                room_id,
+            ),
+            RESOLVED_TTL,
+        )
+
+    def _inspect(self, platform: Platform, page: str) -> dict[str, Any]:
+        """Разбор в потоке пула. Один повтор на необъяснённый отказ — как у скачивания."""
+        options = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "cachedir": False,
+            "socket_timeout": 20,
+            "format": FORMAT,
+            "allowed_extractors": list(platform.extractors),
+        }
+
+        def work(ydl: Any) -> dict[str, Any]:
+            info = ydl.extract_info(page, download=False) or {}
+            duration = self._check(info)
+            return {**self._words(info), "duration": duration, "origin": self._origin(info)}
+
+        return self._twice(platform, lambda: self._run(platform, options, work))
+
+    @staticmethod
+    def _words(info: dict[str, Any]) -> dict[str, str]:
+        return {
+            "title": _text(info.get("track") or info.get("title"), 180),
+            "artist": _text(info.get("artist") or info.get("channel") or info.get("uploader"), 120),
+        }
+
+    @staticmethod
+    def _origin(info: dict[str, Any]) -> Origin | None:
+        """Адрес звука, если площадка отдаёт его одним файлом известного размера и понятного браузеру вида."""
+        chosen = (info.get("requested_formats") or [info])[0]
+        codec = str(chosen.get("acodec") or "").split(".")[0]
+        kind = CONTAINERS.get((str(chosen.get("ext")), codec))
+        size, url = chosen.get("filesize"), chosen.get("url")
+        if (
+            kind is None
+            or chosen.get("protocol") != "https"
+            or chosen.get("vcodec") not in (None, "none")
+            or not isinstance(size, int)
+            or not 0 < size <= MAX_FILE
+            or not isinstance(url, str)
+        ):
+            return None
+        # Cookies yt-dlp кладёт отдельным полем; звук анонимному посетителю отдаётся и без них.
+        headers = {str(k): str(v) for k, v in (chosen.get("http_headers") or {}).items()}
+        return Origin(url, size, kind[0], headers)
+
+    def _fill(self, platform: Platform, page: str, name: str, origin: Origin, wanted) -> Filling:
+        async def again() -> Origin:
+            found = (await self._resolve(platform, page, None, fresh=True))["origin"]
+            if found is None:
+                raise Broken("звук больше не отдаётся одним файлом")
+            return found
+
+        return Filling(
+            self.store.incoming / name,
+            self.store.files / name,
+            origin,
+            self.client(platform.id),
+            again,
+            wanted,
+        )
+
+    async def _start(
+        self, room_id: str, platform: Platform, page: str, info: dict[str, Any], actor: str
+    ) -> dict | None:
+        """
+        Трек в очередь, как только пришло начало звука. `None` — начало не пришло или это не то, что обещали:
+        тогда трек качается прежним путём, целиком.
+        """
+        origin: Origin = info["origin"]
+        key = str(uuid.uuid4())
+        name = key + CONTAINERS_EXT[origin.mime]
+        self.music.check_quota(room_id, origin.size)
+        placed = False
+        filling = self._fill(
+            platform, page, name, origin, lambda: not placed or name in self.store.referenced()
+        )
+        picture = asyncio.create_task(self._cover(platform, page))
+        try:
+            try:
+                await asyncio.wait_for(filling.head(), HEAD_DEADLINE)
+                metadata = await probe(filling.partial if not filling.complete else filling.target)
+            except (Broken, TimeoutError, HTTPException) as error:
+                logger.info("музыка: начало звука не пришло: %s", type(error).__name__)
+                return None
+            if metadata["duration"] < info["duration"] - SHORTFALL:
+                raise HTTPException(403, FRAGMENT)
+            cover = await picture
+            track = {
+                "id": key,
+                "file": name,
+                # Слушатель играет тот же файл: он уже сжат, и FLAC из него только раздул бы загрузку.
+                "playback": name,
+                "title": info["title"] or "Без названия",
+                "artist": info["artist"],
+                "duration": metadata["duration"],
+                "source": platform.id,
+                "addedBy": actor,
+                "createdAt": now(),
+                "cover": cover,
+                # Откуда докачать, если служба остановится раньше конца файла (`refill`).
+                "page": page,
+            }
+            result = await self.music.place(room_id, track, filling)
+            placed = True
+            return result
+        finally:
+            if not placed:
+                await filling.close()
+                (self.store.files / name).unlink(missing_ok=True)
+                # Обложка — дождаться, а не бросить: брошенная дописала бы файл уже после уборки.
+                cover = await asyncio.shield(picture)
+                if cover:
+                    (self.store.files / cover).unlink(missing_ok=True)
+
+    async def refill(self, track: dict) -> Filling | None:
+        """Файл трека очереди, не докачанный до остановки службы, — заново с той же страницы; `None` — не вышло."""
+        known = recognize(track.get("page") or "")
+        if known is None or self.client is None or known[0] not in self.enabled:
+            return None
+        platform, name = PLATFORMS[known[0]], track["file"]
+        try:
+            origin = (await self._resolve(platform, known[1], None))["origin"]
+        except HTTPException:
+            return None
+        if origin is None or not name.endswith(CONTAINERS_EXT[origin.mime]):
+            return None
+        return self._fill(platform, known[1], name, origin, lambda: name in self.store.referenced())
+
+    async def _cover(self, platform: Platform, page: str) -> str | None:
+        """Обложка ролика — своим файлом (`covers.py`) или `None`: трек из-за картинки не ждёт и не срывается."""
+        try:
+            async with asyncio.timeout(COVER_DEADLINE):
+                data = await self.art.fetch(THUMBNAIL.format(page.rsplit("=", 1)[1])) if self.art else None
+                return await covers.from_bytes(data[0], self.store.files) if data else None
+        except (HTTPException, TimeoutError):
+            return None
 
     def _forget(self, key: str, path: Path | None, cover: str | None) -> None:
         """Не вошедшее в очередь — с диска: куски и миниатюра, переехавший звук, обложка."""
@@ -639,19 +769,19 @@ class Sources:
             return {
                 "path": path,
                 "duration": duration,
-                "title": _text(info.get("track") or info.get("title"), 180),
-                "artist": _text(
-                    info.get("artist") or info.get("channel") or info.get("uploader"),
-                    120,
-                ),
+                **self._words(info),
                 "thumbnail": thumbnail,
             }
 
+        return self._twice(platform, lambda: self._run(platform, options, work))
+
+    def _twice(self, platform: Platform, attempt_once: Callable[[], T]) -> T:
+        started = time.monotonic()
         # Один повтор на необъяснённый отказ площадки: на живой пробе YouTube раз из трёх не отдал
         # ролик, который со второго раза пришёл за две секунды. Срок — общий на обе попытки.
         for attempt in (1, 2):
             try:
-                return self._run(platform, options, work)
+                return attempt_once()
             except (HTTPException, TooBig, TooSlow):
                 raise
             except Exception as error:  # yt_dlp поднимает свои типы — решает текст

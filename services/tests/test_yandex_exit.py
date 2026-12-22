@@ -113,6 +113,6 @@ class YandexExitTests(Fixture):
 
 class KnownExitNames(unittest.TestCase):
     def test_every_music_only_platform_is_a_known_exit_name(self):
-        # `CINEMA_PROXY_SOUNDCLOUD` и `CINEMA_PROXY_YANDEX` — не опечатки: кинозал не пишет о них «незнакомая площадка».
+        # `CINEMA_PROXY_YANDEX` — не опечатка: кинозал не пишет о нём «незнакомая площадка».
         cinema = {kind.id for kind in PROVIDERS}
         self.assertEqual(set(GATES) - cinema, set(MUSIC_ONLY))

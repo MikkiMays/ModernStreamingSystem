@@ -98,7 +98,6 @@ export interface ServiceCatalog {
    * автоматом площадки, что и кинозал. Служба постарше поля не шлёт — тогда недоступных нет.
    */
   unreachable?: string[];
-  maxFileBytes: number;
 }
 export type MusicAction =
   | 'play'

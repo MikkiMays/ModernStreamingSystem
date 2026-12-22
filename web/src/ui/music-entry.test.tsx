@@ -61,7 +61,6 @@ function serve(sources: string[] = ALL, extra: { unreachable?: string[]; search?
             services: [],
             sources,
             unreachable: extra.unreachable ?? [],
-            maxFileBytes: 52428800,
           }
         : // Лента встречи спрашивает с параметрами долгого опроса (`?after=…&wait=…`).
           url.split('?')[0]!.endsWith('/services/rooms/room/music')

@@ -1,6 +1,6 @@
 """
 Надёжность служб (W1b, R04/R68): сторож издателя в числах, полосы к площадкам, повтор за сегментом,
-автомат у площадок музыки без двойника в кинозале (SoundCloud, Яндекс).
+автомат у площадок музыки без двойника в кинозале (Яндекс).
 
 Сети нет: издатель, площадки и yt-dlp подменены, тесты идут и с `--network none`.
 """
@@ -432,35 +432,26 @@ class MusicStartRetryTests(Fixture):
 
 
 class MusicGatesTests(Fixture):
-    """SoundCloud и Яндекс — тем же автоматом площадок, что YouTube и кинозал, своими именами."""
+    """Яндекс — тем же автоматом площадок, что YouTube и кинозал, своим именем."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.sources = self.app.state.sources
         self.reach = self.app.state.cinema.reach
 
-    async def test_soundcloud_has_its_own_gate_in_the_shared_breaker(self):
-        gate = self.sources.gate("soundcloud")
-        self.assertIs(gate, music_sources.GATES["soundcloud"])
+    async def test_yandex_has_its_own_gate_in_the_shared_breaker(self):
+        gate = self.sources.gate("yandex")
+        self.assertIs(gate, music_sources.GATES["yandex"])
         self.assertTrue(self.reach.tracked(gate))
-        self.assertEqual(
-            [found.id for found in self.sources.gates()], ["soundcloud", "yandex"]
-        )
+        self.assertEqual([found.id for found in self.sources.gates()], ["yandex"])
         # YouTube — автомат кинозала под тем же именем, не свой.
         self.assertIs(self.sources.gate("youtube"), self.app.state.cinema.registry.get("youtube"))
         lines = self.sources.metric_lines()
-        self.assertIn('cord_music_reachable{provider="soundcloud"} 1', lines)
         self.assertIn('cord_music_reachable{provider="yandex"} 1', lines)
         self.assertFalse(any(line.startswith("cord_cinema_") for line in lines))
-        # Площадка признана недоступной — поиск получает отказ сразу, словами музыки.
         with self.assertLogs("cord_services.cinema.reach", "WARNING"):
             self.reach._open(self.reach.gauge(gate), reach.BY_TRAFFIC)
-        with self.assertRaises(Refusal) as refusal:
-            await self.sources.search(ROOM, "soundcloud", "something")
-        self.assertEqual(refusal.exception.code, "MUSIC_UNREACHABLE")
-        self.assertEqual(refusal.exception.extra, {"source": "soundcloud"})
-        self.assertEqual(await self.sources.unreachable(), ["soundcloud"])
-        self.assertIn('cord_music_reachable{provider="soundcloud"} 0', self.sources.metric_lines())
+        self.assertIn('cord_music_reachable{provider="yandex"} 0', self.sources.metric_lines())
 
     async def test_yandex_questions_go_through_the_breaker(self):
         yandex = Yandex(self.store, self.music, "yandex-test-secret", reach=self.reach)
