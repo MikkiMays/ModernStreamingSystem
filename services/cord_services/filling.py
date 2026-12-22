@@ -13,8 +13,8 @@
 ГДЕ ЛЕЖИТ. До последнего байта — в `incoming/`, готовый переезжает в `files/` одним переименованием: файл в
 `files/` всегда целый, и обрыв службы посреди скачивания не оставит дырявого трека под видом настоящего.
 
-ОТКАЗ. Адрес звука живёт часы, но YouTube отвечает 403 и на свежий: тогда адрес спрашивается заново
-(`source(fresh=True)`), сделанное остаётся. Сбои подряд без единого нового байта — не больше `ATTEMPTS`, и всё:
+ОТКАЗ. Адрес звука живёт часы, но YouTube изредка отвечает 403 и на свежий: первый отказ — повтор того же
+адреса, второй — адрес спрашивается заново (`source`, полторы секунды), сделанное остаётся. Сбои подряд без единого нового байта — не больше `ATTEMPTS`, и всё:
 читатели получают `Broken`, файл убирается.
 """
 
@@ -24,6 +24,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,6 +43,7 @@ HEAD = 256 * 1024
 # Неудач подряд, после которых ни байта не прибавилось.
 ATTEMPTS = 4
 BACKOFF = (0.3, 1.0, 2.5)
+PATIENCE = 8.0
 # Площадка молчит посреди ответа.
 TIMEOUT = httpx.Timeout(15, connect=8)
 
@@ -58,10 +60,12 @@ class Origin:
     size: int
     mime: str
     headers: dict[str, str] = field(default_factory=dict)
+    # С какого момента (секунды эпохи) площадка отдаёт по этому адресу: раньше — отказ.
+    since: float = 0
 
 
 class Filling:
-    """Один докачиваемый файл. `source(fresh)` — адрес звука; `fresh` — прежний не подошёл, нужен новый."""
+    """Один докачиваемый файл. `source` — новый адрес того же звука взамен отказавшего."""
 
     def __init__(
         self,
@@ -82,6 +86,8 @@ class Filling:
         # Места, которых сейчас ждут читатели, в порядке прихода.
         self._waiting: dict[object, int] = {}
         self._news = asyncio.Event()
+        # Отказов подряд у нынешнего адреса.
+        self._refused = 0
         with partial.open("xb") as made:
             made.truncate(self.size)
         self._file = partial.open("r+b", buffering=0)
@@ -192,14 +198,20 @@ class Filling:
         news.set()
 
     async def _fetch(self, start: int, end: int) -> None:
+        # Не дольше нескольких секунд: чужим часам верим, но не настолько, чтобы ждать минуты.
+        await asyncio.sleep(min(max(self.origin.since - time.time(), 0), PATIENCE))
         headers = {**self.origin.headers, "Range": f"bytes={start}-{end - 1}", "Accept-Encoding": "identity"}
         async with self.client.stream("GET", self.origin.url, headers=headers, timeout=TIMEOUT) as response:
             if response.status_code in (401, 403, 404, 410):
+                self._refused += 1
+                if self._refused < 2:
+                    raise Broken()
+                logger.info("музыка: адрес звука отказал дважды (%d) — спрашиваем новый", response.status_code)
                 fresh = await self.source()
                 # Другой размер или вид — другой файл: дописывать его к начатому нельзя.
                 if (fresh.size, fresh.mime) != (self.size, self.mime):
                     raise Broken()
-                self.origin = fresh
+                self.origin, self._refused = fresh, 0
                 raise Broken()
             whole = response.status_code == 200 and start == 0 and end == self.size
             if not whole and not (
@@ -207,6 +219,7 @@ class Filling:
                 and response.headers.get("content-range") == f"bytes {start}-{end - 1}/{self.size}"
             ):
                 raise Broken()
+            self._refused = 0
             at = start
             async for data in response.aiter_bytes(PIECE):
                 data = data[: end - at]

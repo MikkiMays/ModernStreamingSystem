@@ -4,7 +4,7 @@
 #
 #   sudo bash install.sh <адрес ядра> [ещё адреса…]
 #
-# Squid (`compose.yaml`, `squid.conf`) слушает только 127.0.0.1:3129: домены Telegram и SoundCloud, только CONNECT на
+# Squid (`compose.yaml`, `squid.conf`) слушает только 127.0.0.1:3129: домены Telegram, только CONNECT на
 # 443, только с паролем. Снаружи — зашифрованный туннель stunnel на 8446 (TLS с общим ключом, без имени сервера и
 # сертификата — DPI не видит ни имени площадки, ни строки CONNECT) и только с перечисленных адресов (ufw, комментарий
 # `cord exit`). Туннель — своя служба systemd `cord-exit-tunnel` с автоперезапуском. Пароль прокси (`.password`) и ключ
@@ -44,7 +44,7 @@ CONF
 chown root:stunnel4 /etc/cord/exit-tunnel.conf; chmod 640 /etc/cord/exit-tunnel.conf
 cat > /etc/systemd/system/cord-exit-tunnel.service <<UNIT
 [Unit]
-Description=Cord: зашифрованный туннель выхода ядра (Telegram, SoundCloud)
+Description=Cord: зашифрованный туннель выхода ядра (Telegram)
 After=network-online.target
 Wants=network-online.target
 [Service]

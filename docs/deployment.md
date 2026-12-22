@@ -109,7 +109,7 @@ docker compose up -d
 
 | Переменная | По умолчанию | Что делает |
 | --- | --- | --- |
-| `MUSIC_SOURCES` | пусто → включены все | Источники музыки через запятую: `upload`, `yandex`, `youtube`, `soundcloud`. Выключенного нет в подсказке витрины и в поиске панели; поиск и ссылка выключенной площадки отвечают 400. YouTube и SoundCloud ходят наружу тем же путём, что кинозал: `CINEMA_PROXY_YOUTUBE` (или общий `CINEMA_PROXY`) и запасные cookies `CINEMA_COOKIES_YOUTUBE`. |
+| `MUSIC_SOURCES` | пусто → включены все | Источники музыки через запятую: `yandex`, `youtube` (SoundCloud и свои файлы убраны 22.12.2026). Выключенного нет в подсказке витрины и в поиске панели; поиск и ссылка выключенной площадки отвечают 400. YouTube ходит наружу тем же путём, что кинозал: `CINEMA_PROXY_YOUTUBE` (или общий `CINEMA_PROXY`) и запасные cookies `CINEMA_COOKIES_YOUTUBE`. |
 
 ## Telegram
 

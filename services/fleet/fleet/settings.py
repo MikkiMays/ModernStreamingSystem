@@ -3,7 +3,7 @@
     FLEET_PASSWORD_HASH   scrypt$<n>,<r>,<p>$<соль base64>$<хэш base64>  — `node scripts/fleet-setup.mjs`
     FLEET_TOTP_SECRET     base32, 20 байт
     FLEET_ALLOW_IPS       CIDR через запятую; пусто — любые адреса
-    FLEET_ADMIN_HOST      имя пульта (`admin.cord.online`) — проверка Origin; пусто — Origin должен совпасть с Host
+    FLEET_ADMIN_HOST      имя пульта (`admin.callcord.ru`) — проверка Origin; пусто — Origin должен совпасть с Host
     FLEET_AGENT_KEY       ключ агент-сессии (только с 127.0.0.1); пусто — агента нет
     FLEET_AGENT_OPS       операции агента через запятую (по умолчанию read,maintenance,drain)
     FLEET_MACHINES        JSON со списком машин (§6.1) или путь к файлу

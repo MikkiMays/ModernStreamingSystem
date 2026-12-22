@@ -44,7 +44,7 @@ scrape_configs:
       username: metrics
       password: '%{PRODUCT_LIVEKIT_METRICS_PASSWORD}'
 
-  # Шлюз Caddy продукта. Свой шлюз пульта (admin.cord.online) здесь не собирается: `GatewayDown` и `GatewayErrors5xx`
+  # Шлюз Caddy продукта. Свой шлюз пульта (admin.callcord.ru) здесь не собирается: `GatewayDown` и `GatewayErrors5xx`
   # — о продукте.
   - job_name: gateway
     static_configs: [{ targets: ['%{CORE_ADDR}:2019'], labels: { machine: main, kind: remote } }]
@@ -101,7 +101,7 @@ scrape_configs:
       username: metrics
       password: '%{LIVEKIT_METRICS_PASSWORD}'
 
-  # Шлюз этой машины — он же шлюз пульта admin.cord.online.
+  # Шлюз этой машины — он же шлюз пульта admin.callcord.ru.
   - job_name: dev-gateway
     static_configs: [{ targets: ['127.0.0.1:2019'], labels: { machine: '%{HUB_MACHINE}', kind: local, env: dev } }]
 

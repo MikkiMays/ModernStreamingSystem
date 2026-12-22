@@ -6,7 +6,6 @@
 #
 # Ключ — только через окружение: в командной строке его видели бы другие процессы. Затем (пароль — из `.password`
 # машины выхода, значения в журналы не печатать):
-#   в `.env` ядра:                    CINEMA_PROXY_SOUNDCLOUD=http://cord:<пароль>@127.0.0.1:3129
 #   в `.local/telegram-online.env`:   HTTPS_PROXY=http://cord:<пароль>@127.0.0.1:3129
 # и пересоздать службы `services` и `telegram`. Бот ходит наружу `http.DefaultTransport` (прокси из окружения), а к ядру —
 # по `http://127.0.0.1:8080`, петля в прокси не идёт. Отказ выхода не обходится напрямую: запрос падает, бот молчит —
@@ -38,7 +37,7 @@ CONF
 chown root:stunnel4 /etc/cord/exit-client.conf; chmod 640 /etc/cord/exit-client.conf
 cat > /etc/systemd/system/cord-exit-client.service <<UNIT
 [Unit]
-Description=Cord: зашифрованный туннель к выходу наружу (Telegram, SoundCloud)
+Description=Cord: зашифрованный туннель к выходу наружу (Telegram)
 After=network-online.target
 Wants=network-online.target
 [Service]

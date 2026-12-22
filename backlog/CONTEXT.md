@@ -23,7 +23,7 @@ GitHub **публичные** — только ради CI (приватным �
 
 | Имя | Что это |
 | --- | --- |
-| **`cord.online`** | продукт — единственный адрес для людей; RTC и TURN — `rtc-msk`, `turn-msk.cord.online`; пульт — `admin.cord.online`. Имена узлов: `<id>.cord.online`, `rtc-<id>`, `turn-<id>` |
+| **`cord.online`** | продукт — единственный адрес для людей; RTC и TURN — `rtc-msk`, `turn-msk.cord.online`; пульт — `admin.callcord.ru`. Имена узлов: `<id>.cord.online`, `rtc-<id>`, `turn-<id>` |
 | `de`, `rtc-de`, `turn-de.cord.online` | имена холодного резерва на Hetzner (`infra/standby/promote.sh`) |
 | `callcord.ru`, `rtc.callcord.ru`, `turn.callcord.ru` | стенд разработки, НТ и ПСИ на Hetzner (среда dev, с 20.12.2026): свои секреты, чистая база, дверь закрыта паролем — e2e открывают её `infra/stand/door.sh open` |
 | `cordcam.ru`, `nikg.tech` | прежние имена — выведены; в код, настройки и текущие документы не возвращать |

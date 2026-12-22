@@ -7,7 +7,7 @@
 # - синтаксис `install.sh` и `client.sh`; без адреса ядра и без PSK они отказывают (выход 2), ничего не ставя;
 # - `squid -k parse` образом из `compose.yaml` выхода; в `squid.conf` — только петля 3129, `deny all`, нет `allow all`;
 # - правила доступа — настоящим squid в контейнере без сети: без пароля и с неверным — 407, чужой домен — 403, не
-#   CONNECT и CONNECT не на 443 — 403; с верным паролем к Telegram и SoundCloud доступ разрешён (дальше squid не
+#   CONNECT и CONNECT не на 443 — 403; с верным паролем к Telegram доступ разрешён (дальше squid не
 #   достаёт до площадки — сети нет, — но это уже не отказ доступа: не 403 и не 407). Прямого пути в обход нет: служба
 #   с неверным паролем получает отказ прокси, а не ответ площадки.
 #
@@ -50,7 +50,7 @@ grep -qx 'http_port 127.0.0.1:3129' "$conf" && pass "squid: только пет�
 [[ $(grep -c '^http_port' "$conf") == 1 ]] && pass "squid: один http_port" || fail "squid: один http_port" "их несколько"
 grep -qx 'http_access deny all' "$conf" && pass "squid: deny all" || fail "squid: deny all" "нет строки"
 grep -q '^http_access allow all' "$conf" && fail "squid: нет allow all" "есть" || pass "squid: нет allow all"
-for d in .telegram.org .soundcloud.com .sndcdn.com .soundcloud.cloud; do
+for d in .telegram.org; do
   grep -qE "^acl exit dstdomain( [^ ]+)* \\$d( |$)" "$conf" && pass "squid: домен $d" || fail "squid: домен $d" "нет"
 done
 for line in 'cache deny all' 'via off' 'forwarded_for delete' 'access_log none'; do
@@ -70,7 +70,7 @@ else
   expect "squid -k parse" "$rc" 0
   # Имена площадок — на петлю контейнера (`/etc/hosts`): разрешённый запрос сразу получает отказ соединения (503), а не
   # ждёт тайм-аута DNS без сети. Сам `squid.conf` — тот же, что ставится.
-  allowed=(api.telegram.org oauth.telegram.org soundcloud.com cf-media.sndcdn.com playback.media-streaming.soundcloud.cloud)
+  allowed=(api.telegram.org oauth.telegram.org)
   hosts=()
   for h in "${allowed[@]}"; do hosts+=(--add-host "$h:127.0.0.1"); done
   container=$(docker run -d --network none "${hosts[@]}" -v "$conf:/etc/squid/squid.conf:ro" \

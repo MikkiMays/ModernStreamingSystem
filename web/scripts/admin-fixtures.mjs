@@ -33,7 +33,7 @@ export function fleetData(now = Date.now()) {
     expiresAt: sec + 8 * 3_600,
     allowIps: false,
     executor: { mode: 'ssh', sshMachines: ['meet', 'b', 'msk'] },
-    adminHost: 'admin.cord.online',
+    adminHost: 'admin.callcord.ru',
     agentOps: ['read', 'status'],
   };
   const machines = [

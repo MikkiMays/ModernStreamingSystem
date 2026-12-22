@@ -103,14 +103,15 @@ test("зона стенда callcord.ru: апекс, rtc и turn на машин
     assert.ok(keys.includes(want), want);
 });
 
-test("файл зон в репозитории разворачивается: продукт и пульт на cord.online, стенд на callcord.ru", async () => {
+test("файл зон в репозитории разворачивается: продукт на cord.online, пульт и стенд на callcord.ru", async () => {
   const zones = await load();
   // Прежний стенд выведен 08.12.2026; с 20.12.2026 стенд разработки — callcord.ru на машине пульта.
   assert.deepEqual(Object.keys(zones), ["cord.online", "callcord.ru"]);
   const names = (zone) => zones[zone].filter((record) => record.type === "A").map((record) => record.name);
   assert.ok(names("cord.online").includes("rtc-msk.cord.online"));
-  // С 06.12.2026 пульт живёт на машине ядра продукта.
-  assert.ok(names("cord.online").includes("admin.cord.online"));
+  // С 22.12.2026 пульт — под именем стенда: всё на Hetzner — callcord.ru, cord.online целиком в Москве.
+  assert.ok(names("callcord.ru").includes("admin.callcord.ru"));
+  assert.ok(!names("cord.online").includes("admin.cord.online"));
   // С 20.12.2026 имена msk — у московского сервера (ядро в Москве); прежний адрес msk — чужая машина, его нет нигде.
   const a = (name) => zones["cord.online"].filter((r) => r.type === "A" && r.name === name).map((r) => r.content);
   for (const name of ["msk.cord.online", "rtc-msk.cord.online", "turn-msk.cord.online"])

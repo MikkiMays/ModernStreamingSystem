@@ -214,7 +214,7 @@ ANALYTICS_PROBE_KEY=$(sed -n 's/^ANALYTICS_PROBE_KEY=//p' /opt/ModernStreamingSy
 
 Продукт с 20.12.2026 — `cord-ru` (ssh-алиас), каталог `/opt/ModernStreamingSystem`: ядро, база, шлюз, службы, бот и
 единственный медиаузел `main` («Москва»). Режим `strict`: `cord.online`, `rtc-msk.cord.online`, `turn-msk.cord.online`
-(TURN/TLS на 443, Р-50, Р-52). Пульт `admin.cord.online` и мониторинг — на Hetzner. Образы собираются на Hetzner: там
+(TURN/TLS на 443, Р-50, Р-52). Пульт `admin.callcord.ru` и мониторинг — на Hetzner. Образы собираются на Hetzner: там
 нет встреч продукта, а сборка рядом с живым SFU душит звонки. Сначала — стенд (§5.0), потом продукт: только без идущих
 встреч.
 
@@ -497,7 +497,7 @@ node scripts/smoke.mjs
 | Машина | Что на ней | Каталог |
 | --- | --- | --- |
 | `cord-ru` (Москва) | **продукт `cord.online`** (с 20.12.2026): ядро, база, шлюз, службы, аналитика, бот, медиаузел `main`; режим `strict` (`cord.online`, `rtc-msk.cord.online`, `turn-msk.cord.online`); экспортёры | `/opt/ModernStreamingSystem` |
-| Hetzner (Германия) | **стенд `callcord.ru`** (`CORD_ENV=dev`: свои секреты, тома `cord-stand-*`, дверь `infra/stand/door.sh`), пульт `admin.cord.online`, мониторинг, выход к Telegram и SoundCloud (`/opt/cord/exit-proxy`), холодный резерв (`/opt/cord-standby/ru`), сборка образов и `ship.sh` | `/opt/ModernStreamingSystem` |
+| Hetzner (Германия) | **стенд `callcord.ru`** (`CORD_ENV=dev`: свои секреты, тома `cord-stand-*`, дверь `infra/stand/door.sh`), пульт `admin.callcord.ru`, мониторинг, выход к Telegram и SoundCloud (`/opt/cord/exit-proxy`), холодный резерв (`/opt/cord-standby/ru`), сборка образов и `ship.sh` | `/opt/ModernStreamingSystem` |
 | s1 (meet) | выход к YouTube (`infra/youtube-proxy/`) с 20.12.2026; Cord снят 07.12.2026, на машине чужие проекты — не трогать | `/opt/cord/youtube-proxy` |
 
 s2 (A) недоступна с 15.12.2026, прежний `msk` — с 14.12.2026 (выведен, его имена отданы `cord-ru`), узел `hel` — с

@@ -95,7 +95,7 @@ endpoints:
       - '[STATUS] == 204'
 
   # Telegram (`infra/exit-proxy/`): из России `api.telegram.org` и `oauth.telegram.org` закрыты (DPI режет TLS), и бот
-  # (`services/telegram`, `HTTPS_PROXY`) с SoundCloud (`CINEMA_PROXY_SOUNDCLOUD`) ходят через squid за stunnel на машине
+  # (`services/telegram`, `HTTPS_PROXY`) ходит через squid за stunnel на машине
   # пульта. `api.telegram.org/` отвечает 302 на `core.telegram.org` — Gatus идёт по перенаправлению тем же прокси (тот
   # же домен `.telegram.org` в squid) и получает 200. Без выхода молчат бот, вход через Telegram и обращения поддержки.
   - name: Выход к Telegram

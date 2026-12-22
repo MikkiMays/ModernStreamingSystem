@@ -210,7 +210,7 @@ J. **Telegram: бот @cord_online_bot (08.12.2026)** — проект
     `PasswordAuthentication no` в `sshd_config` обоих.
     Ответ:
 23. **Сертификат пульта** — `/opt/assets/cord-admin-owner.p12` на A (пароль — в чате 08.11). Поставить двойным щелчком
-    (Windows: «Текущий пользователь», хранилище — автоматически), затем открыть `https://admin.cord.online`. Без
+    (Windows: «Текущий пользователь», хранилище — автоматически), затем открыть `https://admin.callcord.ru`. Без
     сертификата браузер покажет ошибку соединения — так и задумано. Новый или запасной: `infra/fleet/admin-cert.sh <имя>`.
     Ответ:
 
@@ -231,10 +231,9 @@ J. **Telegram: бот @cord_online_bot (08.12.2026)** — проект
     «затем `cord.*` в `nikg.tech`».
     Ответ:
 
-26. **Лишние записи DNS стенда** (20.12.2026). Стенд — `callcord.ru`, `rtc.callcord.ru`, `turn.callcord.ru`; пульт один на
-    обе среды — `admin.cord.online`. Записи `www.callcord.ru` и `admin.callcord.ru` смотрят на Hetzner, но там на них
-    никто не отвечает (TLS обрывается). Удалить обе в Cloudflare (`node scripts/dns.mjs plan --zone=callcord.ru` называет
-    их лишними): удаление DNS-записей агентом классификатор не пропускает.
+26. **Лишние записи DNS** (22.12.2026). Пульт переехал на `admin.callcord.ru`. Записи `admin.cord.online` и
+    `www.callcord.ru` смотрят на Hetzner, но там на них никто не отвечает. Удалить обе в Cloudflare
+    (`node scripts/dns.mjs plan` называет их лишними): удалять записи DNS сессии нельзя без вашего слова.
     Ответ:
 27. **Устаревшая копия продукта на Hetzner** (20.12.2026). Тома `modern-streaming_database`, `_uploads`,
     `_services-data` на Hetzner держат копию продукта на момент переезда (20.12 14:53): стенд `callcord.ru` живёт в своих

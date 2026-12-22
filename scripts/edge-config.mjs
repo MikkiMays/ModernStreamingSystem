@@ -134,7 +134,7 @@ export function resolveTopology(args) {
         throw new Error(`Specify --${field}=host.example.com`);
       return args[field];
     });
-    // Пульт флота (R207, Р-119): четвёртое имя только у машины пульта — `admin.cord.online`. Edge берёт ему
+    // Пульт флота (R207, Р-119): четвёртое имя только у машины пульта — `admin.callcord.ru`. Edge берёт ему
     // сертификат и ведёт на шлюз, где блок `@admin` отдаёт `admin.html` и API службы `fleet`.
     const admin = args.admin || null;
     if (admin !== null && !validHost(admin))

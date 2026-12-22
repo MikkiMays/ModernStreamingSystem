@@ -3,6 +3,7 @@
 import asyncio
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -114,10 +115,21 @@ class FillingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.root / "done").read_bytes(), DATA)
 
     async def test_a_refused_address_is_renewed_and_the_work_goes_on(self):
-        self.site.statuses = [206, 403, 206]
+        # Одиночный отказ — тот же адрес ещё раз; второй подряд — новый.
+        for statuses, renewed in (([206, 403, 206], 0), ([206, 403, 403, 206], 1)):
+            with self.subTest(statuses=statuses):
+                self.site.statuses, self.renewed = list(statuses), 0
+                made = self.make()
+                self.assertEqual(await self.all(made), DATA)
+                self.assertEqual(self.renewed, renewed)
+                await made.task
+
+    async def test_an_address_that_opens_later_is_not_asked_before(self):
+        self.origin = Origin("https://media.test/a", len(DATA), "audio/webm", {}, time.time() + 0.15)
         made = self.make()
-        self.assertEqual(await self.all(made), DATA)
-        self.assertEqual(self.renewed, 1)
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.site.asked, [])
+        self.assertEqual(await self.all(made, 0, 100), DATA[:100])
 
     async def test_another_file_behind_the_new_address_is_not_glued_on(self):
         async def other():

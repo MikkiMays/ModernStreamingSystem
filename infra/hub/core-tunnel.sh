@@ -29,7 +29,7 @@ UNIT=cord-core-tunnel.service
 ENV_FILE=/etc/cord/core-tunnel.env
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Порты ядра: ядро, метрики SFU, шлюз, загрузки, службы, аналитика, бот, куратор, машина, база, Redis, контейнеры,
-# SFU по TCP, выход к YouTube (клиент туннеля на ядре), выход к Telegram и SoundCloud (клиент `infra/exit-proxy/`).
+# SFU по TCP, выход к YouTube (клиент туннеля на ядре), выход к Telegram (клиент `infra/exit-proxy/`).
 PORTS=(8080 6789 2019 1080 18100 18300 18400 9402 9100 9187 9121 19101 7881 3128 3129)
 # Слушают на ядре 0.0.0.0 — здесь со сдвигом (см. шапку).
 SHIFTED=(6789 7881)

@@ -601,7 +601,8 @@ class Sources:
             return None
         # Cookies yt-dlp кладёт отдельным полем; звук анонимному посетителю отдаётся и без них.
         headers = {str(k): str(v) for k, v in (chosen.get("http_headers") or {}).items()}
-        return Origin(url, size, kind[0], headers)
+        since = chosen.get("available_at")
+        return Origin(url, size, kind[0], headers, since if isinstance(since, (int, float)) else 0)
 
     def _fill(self, platform: Platform, page: str, name: str, origin: Origin, wanted) -> Filling:
         async def again() -> Origin:
