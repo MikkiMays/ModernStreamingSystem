@@ -333,12 +333,22 @@ public class RoomSocket extends TextWebSocketHandler {
         }
   }
 
+  /**
+   * Проход по сокетам встречи. Комната читается один раз на весь проход ({@link RoomService#pass}),
+   * события переводятся в JSON один раз на всех: раньше и то и другое делалось на каждый сокет, и
+   * одно сообщение в комнате на сорок пять человек стоило девяноста запросов к базе.
+   */
   public void flushRoom(String id) {
+    RoomService.Pass pass = null;
+    var packets = new HashMap<Long, TextMessage>();
     for (var c : sockets.values())
       if (id.equals(c.roomId))
         synchronized (c) {
           try {
-            flush(c);
+            if (pass == null) pass = rooms.pass(id);
+            // Сокет обогнал проход — его дослала своя команда или вход: комната прохода для него
+            // уже старая, и снимок из неё отбросил бы человека назад. Ему — свежее чтение.
+            flush(c, c.sequence > pass.sequence() ? rooms.pass(id) : pass, packets);
           } catch (Exception e) {
             close(c);
           }
@@ -346,19 +356,35 @@ public class RoomSocket extends TextWebSocketHandler {
   }
 
   private void flush(Connection c) throws Exception {
-    var replay = rooms.replay(c.roomId, c.credential, c.sequence);
+    flush(c, rooms.pass(c.roomId), new HashMap<>());
+  }
+
+  private void flush(Connection c, RoomService.Pass pass, Map<Long, TextMessage> packets)
+      throws Exception {
+    var replay = pass.replay(c.credential, c.sequence);
     if (replay.reset()) {
       send(c, Map.of("type", "snapshot", "snapshot", replay.snapshot()));
       c.sequence = replay.snapshot().sequence();
     } else
       for (var event : replay.events()) {
-        send(c, Map.of("type", "event", "event", event));
+        send(
+            c,
+            packets.computeIfAbsent(
+                event.sequence(), _ -> packet(Map.of("type", "event", "event", event))));
         c.sequence = event.sequence();
       }
   }
 
+  private static TextMessage packet(Object value) {
+    return new TextMessage(Json.write(value));
+  }
+
   private void send(Connection c, Object value) throws Exception {
-    if (c.socket.isOpen()) c.socket.sendMessage(new TextMessage(Json.write(value)));
+    send(c, packet(value));
+  }
+
+  private void send(Connection c, TextMessage packet) throws Exception {
+    if (c.socket.isOpen()) c.socket.sendMessage(packet);
   }
 
   private void close(Connection c) {
