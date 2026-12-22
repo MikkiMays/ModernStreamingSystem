@@ -349,7 +349,11 @@
       "themes": {
         "system": "Come il sistema",
         "light": "Chiaro",
-        "dark": "Scuro"
+        "dark": "Scuro",
+        "wave": "Onda",
+        "newyear": "Capodanno",
+        "dusk": "Crepuscolo",
+        "mint": "Menta"
       }
     },
     "about": {
@@ -1471,7 +1475,9 @@
       "friends": "Amici in riunione",
       "chats": {
         "title": "Chat",
-        "empty": "Usa il pulsante «Open Cord» in una chat di Telegram"
+        "empty": "Usa il pulsante «Open Cord» in una chat di Telegram",
+        "hide": "Rimuovi dall'elenco",
+        "hidden": "“{{name}}” rimossa. Tornerà quando riaprirai Cord in quella chat"
       },
       "shelf": {
         "deviceOnly": "Solo su questo dispositivo",

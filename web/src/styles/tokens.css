@@ -591,6 +591,104 @@
   }
 }
 
+/* ---------- палитры: своя гамма поверх светлой или тёмной основы (`core/theme.ts`) ----------
+   Меняются только сырые ступени — «чернила» и акцент: смысловые, компонентные и сценические токены собраны из них
+   и перекрашиваются сами, в том числе у вложенного образца в «Оформлении». Имена ступеней прежние (`blue` — акцент,
+   какого бы цвета он ни был). Красный, янтарный и зелёный состояний общие: «сбросить» и «говорит» узнаются в любой
+   теме. Контраст каждой палитры сверяет `scripts/check-contrast.mjs`. */
+
+/* «Волна» — ночной синий марки, фон презентации Cord. */
+[data-palette='wave'] {
+  --palette-ink-950: #080d1c;
+  --palette-ink-900: #0d1530;
+  --palette-ink-800: #15203f;
+  --palette-ink-700: #1c2a50;
+  --palette-ink-600: #263663;
+  --palette-ink-500: #38497c;
+  --palette-ink-400: #526597;
+  --palette-ink-300: #a0b0d6;
+  --palette-ink-200: #bcc9e6;
+  --palette-ink-100: #d7e0f3;
+  --palette-ink-50: #eff3ff;
+  --palette-blue-300: #b5c7ff;
+  --palette-blue-400: #8dabff;
+  --palette-blue-500: #3a68f3;
+  --palette-blue-650: #315ce0;
+  --palette-blue-700: #284dc0;
+  --palette-blue-900: #20336c;
+  --stage-tile: #121b36;
+  --stage-tile-2: #182341;
+}
+
+/* «Новогодняя» — ночная ель, изумруд и тёплое золото гирлянды. */
+[data-palette='newyear'] {
+  --palette-ink-950: #06120f;
+  --palette-ink-900: #0a1b17;
+  --palette-ink-800: #112722;
+  --palette-ink-700: #18332d;
+  --palette-ink-600: #21423a;
+  --palette-ink-500: #34594f;
+  --palette-ink-400: #4f776b;
+  --palette-ink-300: #a3beb4;
+  --palette-ink-200: #c0d4cb;
+  --palette-ink-100: #dae7e1;
+  --palette-ink-50: #f4f8f2;
+  --palette-blue-300: #ffe1a3;
+  --palette-blue-400: #f4c86f;
+  --palette-blue-500: #1c8357;
+  --palette-blue-650: #18744d;
+  --palette-blue-700: #135f3f;
+  --palette-blue-900: #3a3318;
+  --stage-tile: #0f211d;
+  --stage-tile-2: #142923;
+}
+
+/* «Сумерки» — сливовое небо и розовый свет после заката. */
+[data-palette='dusk'] {
+  --palette-ink-950: #120b18;
+  --palette-ink-900: #1a1122;
+  --palette-ink-800: #261a31;
+  --palette-ink-700: #322340;
+  --palette-ink-600: #412f52;
+  --palette-ink-500: #594169;
+  --palette-ink-400: #775e8a;
+  --palette-ink-300: #bcaacb;
+  --palette-ink-200: #d2c4dd;
+  --palette-ink-100: #e5dbec;
+  --palette-ink-50: #f8f2fb;
+  --palette-blue-300: #ffc0c8;
+  --palette-blue-400: #ff9dac;
+  --palette-blue-500: #c94277;
+  --palette-blue-650: #b53869;
+  --palette-blue-700: #9a2c58;
+  --palette-blue-900: #4d2242;
+  --stage-tile: #1f1529;
+  --stage-tile-2: #2a1d36;
+}
+
+/* «Мята» — светлая: холодная зелень вместо серого, бирюзовый акцент. */
+[data-palette='mint'] {
+  --palette-mist-50: #f1f8f5;
+  --palette-mist-100: #e1eeea;
+  --palette-mist-200: #cfe1da;
+  --palette-mist-300: #abc5bb;
+  --palette-slate-900: #12261f;
+  --palette-slate-700: #37504a;
+  --palette-slate-600: #48605a;
+  --palette-blue-50: #dbf1ea;
+  --palette-blue-300: #a3e6d5;
+  --palette-blue-400: #62cfb6;
+  --palette-blue-500: #0e7f6c;
+  --palette-blue-600: #0b6d5d;
+  --palette-blue-650: #0b6d5d;
+  --palette-blue-700: #08574a;
+  --palette-blue-900: #14392f;
+  --palette-ink-950: #08110f;
+  --palette-ink-800: #14211d;
+  --stage-tile: #12201c;
+  --stage-tile-2: #182823;
+}
+
 /* ---------- компонентные: собраны из смысловых, одинаковы в темах по форме ----------
    Объявлены везде, где переназначаются смысловые: `var()` в своём свойстве раскрывается там, где
    оно объявлено, и только на `:root` вложенная тема (образец в «Оформлении», колонки витрины,

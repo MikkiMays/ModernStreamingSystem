@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Контраст токенов по WCAG 2.2 AA в обеих темах и на медиасцене.
+ * Контраст токенов по WCAG 2.2 AA в обеих темах, во всех палитрах и на медиасцене.
  *
  * Читает `src/styles/tokens.css`, собирает значения каждой темы, разворачивает `var()` и
  * считает контраст пар «текст — фон» (нужно ≥ 4,5) и «элемент управления — фон» (≥ 3).
@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 // Node 24 читает TypeScript без сборки (снятие типов): реестр брендов — один на приложение и скрипт.
 import { BRANDS } from '../src/ui/brands.ts';
+import { PALETTES } from '../src/core/theme.ts';
 
 export const TOKENS_PATH = join(fileURLToPath(import.meta.url), '..', '..', 'src', 'styles', 'tokens.css');
 
@@ -47,6 +48,13 @@ export function theme(css, name) {
   const dark = { ...root, ...declarations(css, (s) => s === "[data-theme='dark']") };
   if (name === 'dark') return dark;
   if (name === 'stage') return { ...dark, ...declarations(css, (s) => s === '.media-stage') };
+  // Палитра — сырые ступени поверх своей основы; `палитра/stage` — сцена в ней.
+  const [palette, part] = name.split('/');
+  if (palette in PALETTES) {
+    const own = declarations(css, (s) => s === `[data-palette='${palette}']`);
+    if (part === 'stage') return { ...theme(css, 'stage'), ...own };
+    return { ...theme(css, PALETTES[palette]), ...own };
+  }
   throw new Error(`unknown theme ${name}`);
 }
 
@@ -300,7 +308,14 @@ function value(vars, name) {
 
 export function check(css = readFileSync(TOKENS_PATH, 'utf8')) {
   const rows = [];
-  for (const [name, pairs] of Object.entries(PAIRS)) {
+  const checked = [
+    ...Object.entries(PAIRS),
+    ...Object.entries(PALETTES).flatMap(([palette, base]) => [
+      [palette, PAIRS[base]],
+      [`${palette}/stage`, PAIRS.stage],
+    ]),
+  ];
+  for (const [name, pairs] of checked) {
     const vars = theme(css, name);
     for (const [fg, bg, min] of pairs) {
       const ratio = contrast(value(vars, fg), value(vars, bg));

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, publicApi } from '../../api/client';
 import { setChannelFactory, type Channel } from '../../core/active-meeting';
+import { chatAutoJoin } from '../../core/chat-shelf';
 import { favoriteApi, type Favorite } from '../../core/favorites';
 import { favoriteGroupApi } from '../../core/favorite-groups';
 import { markSeen, replayOnboarding } from '../../core/onboarding';
@@ -550,13 +551,13 @@ describe('панель вошедшего: «Беседы» и общее «Из
       (element) => element.tabIndex >= 0 && !element.hasAttribute('disabled'),
     );
     const at = (element: HTMLElement) => order.indexOf(element);
-    const chatRows = within(chats).getAllByRole('button');
+    const chatRows = [...chats.querySelectorAll<HTMLElement>('.home-room__open')];
     expect(chatRows.map((row) => row.textContent)).toEqual([
       expect.stringContaining('DOTA'),
       expect.stringContaining('Дача'),
     ]);
-    // Беседы — подряд и раньше «Избранного».
-    expect(at(chatRows[1]!)).toBe(at(chatRows[0]!) + 1);
+    // Беседы — подряд и раньше «Избранного»; у каждой — «Закрепить» и «…», как у встречи.
+    expect(at(chatRows[1]!)).toBe(at(chatRows[0]!) + 3);
     const list = favoritesNav();
     const open = within(list).getByRole('button', { name: /^Только в аккаунте/ });
     const pin = within(list).getByRole('button', { name: 'Закрепить «Только в аккаунте»' });
@@ -569,6 +570,28 @@ describe('панель вошедшего: «Беседы» и общее «Из
     const menu = await screen.findByRole('menu');
     await waitFor(() => expect(document.activeElement).toBe(within(menu).getAllByRole('menuitem')[0]));
     expect(document.activeElement).toHaveTextContent('Открыть');
+  });
+
+  it('беседа — ПКМ, как у встречи: автоподключение включено само, закрепить, убрать из списка; под названием лица', async () => {
+    vi.mocked(favoriteApi.list).mockResolvedValue([]);
+    signedIn(richHome());
+    home();
+    const chats = await within(panel()).findByRole('navigation', { name: 'Беседы' });
+    const row = (name: RegExp) => within(chats).getByRole('button', { name }).closest('li')!;
+    expect(row(/^DOTA/).querySelectorAll('.people-faces .avatar').length).toBeGreaterThan(0);
+    expect(row(/^Дача/).querySelector('.people-faces')).toBeNull();
+    fireEvent.contextMenu(row(/^Дача/));
+    const menu = await screen.findByRole('menu');
+    const auto = within(menu).getByRole('menuitemcheckbox', { name: /Автоподключение/ });
+    expect(auto).toBeChecked();
+    fireEvent.click(auto);
+    expect(chatAutoJoin(richHome().places.find((place) => /Дача/.test(JSON.stringify(place)))!.id)).toBe(
+      false,
+    );
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Закрепить/ }));
+    await waitFor(() => expect(chats.querySelector('.home-room__name')).toHaveTextContent('Дача'));
+    fireEvent.keyDown(within(chats).getByRole('button', { name: /^Дача/ }), { key: 'Delete' });
+    await waitFor(() => expect(within(chats).queryByRole('button', { name: /^Дача/ })).toBeNull());
   });
 
   it('свёрнутая панель — значок «Беседы» разворачивает её', async () => {

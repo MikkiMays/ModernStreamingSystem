@@ -23,7 +23,7 @@ import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import type { Meeting, TelegramMeeting } from '../core/meeting';
 import { readPreferences } from '../core/preferences';
 import { Button, Field, Input, Logo } from '../ui/kit';
-import type { Theme } from '../ui/Home';
+import { applyTheme, readTheme, saveTheme, type Theme } from '../core/theme';
 import { lazyPart } from '../ui/lazy-part';
 import { BootGate } from '../ui/loader/BootGate';
 import { bootPending, FullscreenLoader } from '../ui/loader';
@@ -70,14 +70,6 @@ type Step =
   | { kind: 'elsewhere'; other: ElsewhereMeeting; name: string }
   | { kind: 'room'; meeting: Meeting };
 
-function savedTheme(): Theme {
-  try {
-    return (localStorage.getItem('cord:theme') as Theme | null) || 'system';
-  } catch {
-    return 'system';
-  }
-}
-
 /**
  * Страница гостя `/g#<пропуск>` (шаг 4б, волна 2) — отдельный ленивый чанк приложения, без сессии сервера, профиля
  * устройства и избранного: человек пришёл по ссылке участника беседы Telegram.
@@ -113,14 +105,10 @@ function Guest() {
   const [name, setName] = useState(() => readPreferences().name);
   const [busy, setBusy] = useState(false);
   const [nameError, setNameError] = useState('');
-  const [theme, setTheme] = useState<Theme>(savedTheme);
+  const [theme, setTheme] = useState<Theme>(readTheme);
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem('cord:theme', theme);
-    } catch {
-      // Тема без хранилища — только на эту страницу.
-    }
+    applyTheme(theme);
+    saveTheme(theme);
   }, [theme]);
 
   // Вставили другую ссылку в ту же вкладку — другой пропуск.

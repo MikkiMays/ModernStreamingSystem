@@ -28,12 +28,12 @@ describe('загрузка до JS', () => {
   });
 
   it('фон страницы задан до JS в обеих темах и равен токенам', () => {
-    const light = theme(tokens, 'light');
     const dark = theme(tokens, 'dark');
-    expect(inline).toContain(`html {\n        background: ${light['--palette-mist-50']};`);
-    expect(inline).toContain(`background: ${dark['--palette-ink-900']};`);
-    expect(inline).toContain(`--fl-accent: ${light['--palette-blue-500']};`);
-    expect(html).toContain(`content="${light['--palette-mist-50']}"`);
+    expect(inline).toContain(`html {\n        background: ${dark['--palette-ink-900']};`);
+    expect(inline).toContain(`color: ${dark['--palette-ink-50']};`);
+    expect(inline).toContain(`--fl-accent: ${dark['--palette-blue-500']};`);
+    // Загрузка тёмная у всех: тёмная тема — по умолчанию.
+    expect(inline).not.toContain('prefers-color-scheme');
     expect(html).toContain(`content="${dark['--palette-ink-900']}"`);
   });
 

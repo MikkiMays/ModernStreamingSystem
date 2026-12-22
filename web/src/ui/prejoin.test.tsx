@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, publicApi } from '../api/client';
 import { accountApi } from '../core/telegram-account';
+import { noteChat } from '../core/chat-shelf';
+import { setAutoJoin } from '../core/favorites';
 import { Prejoin } from './Prejoin';
 import { MANUAL_NODE_KEY, setManualNode } from '../core/node-choice';
 import { nodeProbe } from '../media/node-probe';
@@ -325,7 +327,44 @@ describe('предвход: вход из аккаунта Telegram', () => {
     expect(onJoin).toHaveBeenCalledWith(admitted, expect.objectContaining({ micOn: false }));
   });
 
+  it('встреча беседы — сразу, без экрана входа: автоподключение у бесед включено само; своё имя не меняется', async () => {
+    localStorage.setItem('cord:name', 'Своё имя');
+    const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
+    const onJoin = vi.fn();
+    await act(async () => {
+      render(
+        <Prejoin
+          destination={{ kind: 'account', target: { place: 'pAAAA' }, title: 'Семья' }}
+          onBack={vi.fn()}
+          onJoin={onJoin}
+        />,
+      );
+    });
+    expect(enter).toHaveBeenCalledExactlyOnceWith({ place: 'pAAAA' }, '', expect.any(String), undefined);
+    expect(onJoin).toHaveBeenCalledWith(admitted, expect.objectContaining({ micOn: true, cameraOn: false }));
+    expect(localStorage.getItem('cord:name')).toBe('Своё имя');
+  });
+
+  it('обычная встреча, открытая из аккаунта, входит сама, если автоподключение включено у неё', async () => {
+    localStorage.setItem('cord:name', 'Анна');
+    setAutoJoin(ROOM, true);
+    const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
+    const onJoin = vi.fn();
+    await act(async () => {
+      render(
+        <Prejoin
+          destination={{ kind: 'account', target: { room: ROOM }, title: 'Планёрка' }}
+          onBack={vi.fn()}
+          onJoin={onJoin}
+        />,
+      );
+    });
+    expect(enter).toHaveBeenCalledExactlyOnceWith({ room: ROOM }, 'Анна', expect.any(String), undefined);
+    expect(onJoin).toHaveBeenCalledOnce();
+  });
+
   it('цель place — поле имени закрыто и подписано «Имя — из Telegram»; имя службе не уходит', async () => {
+    noteChat('pAAAA', { ask: true });
     const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
     render(
       <Prejoin
@@ -345,6 +384,7 @@ describe('предвход: вход из аккаунта Telegram', () => {
 
   it('цель place на устройстве без сохранённого имени — «Войти во встречу» нажимается', async () => {
     localStorage.removeItem('cord:name');
+    noteChat('pAAAA', { ask: true });
     const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
     const onJoin = vi.fn();
     render(

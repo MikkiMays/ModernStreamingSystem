@@ -1,0 +1,156 @@
+/*
+  Декорация главной у тем с характером (`ThemeScene.tsx`). Всё — под содержимым сцены и только цветами палитры.
+  Движутся лишь transform и opacity целых слоёв: главная открыта подолгу, и рисовать каждый кадр заново нечего.
+*/
+.theme-scene {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.theme-scene > * {
+  display: none;
+  position: absolute;
+}
+:is([data-palette='wave'], [data-palette='newyear'], [data-palette='dusk']) .theme-scene {
+  display: block;
+}
+
+/* «Волна»: линии у нижнего края гаснут к середине, где стоит вход. */
+[data-palette='wave'] .theme-scene {
+  background: radial-gradient(
+    120% 80% at 85% 110%,
+    color-mix(in srgb, var(--accent-fill) 34%, transparent),
+    transparent 70%
+  );
+}
+[data-palette='wave'] .theme-scene__waves {
+  display: block;
+  inset: auto 0 0;
+  width: 100%;
+  height: 62%;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.2;
+  opacity: 0.32;
+  mask-image: linear-gradient(to top, black 20%, transparent);
+}
+
+/* «Сумерки»: полоса света у горизонта. */
+[data-palette='dusk'] .theme-scene {
+  background:
+    radial-gradient(90% 46% at 50% 108%, color-mix(in srgb, var(--accent) 40%, transparent), transparent 72%),
+    radial-gradient(
+      130% 80% at 50% 116%,
+      color-mix(in srgb, var(--accent-fill) 42%, transparent),
+      transparent 76%
+    );
+}
+
+/* «Новогодняя»: гирлянда на шнуре у верхнего края и снег в два слоя. */
+[data-palette='newyear'] .theme-scene {
+  background: radial-gradient(
+    100% 60% at 50% 0%,
+    color-mix(in srgb, var(--accent) 12%, transparent),
+    transparent 70%
+  );
+}
+[data-palette='newyear'] :is(.theme-scene__garland, .theme-scene__snow) {
+  display: block;
+}
+.theme-scene__garland {
+  inset: 0 0 auto;
+}
+.theme-scene__cord {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+}
+.theme-scene__garland [data-color='red'] {
+  color: var(--danger);
+}
+.theme-scene__garland [data-color='gold'] {
+  color: var(--accent);
+}
+.theme-scene__garland [data-color='green'] {
+  color: var(--success);
+}
+.theme-scene__garland [data-color='blue'] {
+  color: var(--text-secondary);
+}
+.theme-scene__bulb {
+  fill: currentcolor;
+}
+.theme-scene__glow {
+  fill: currentcolor;
+  opacity: 0.18;
+}
+.theme-scene__garland[data-part='0'],
+.theme-scene__garland[data-part='1'] {
+  animation: theme-scene-twinkle 3.6s ease-in-out infinite;
+}
+.theme-scene__garland[data-part='1'] {
+  animation-delay: -1.8s;
+}
+@keyframes theme-scene-twinkle {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Снег — повторяющаяся плитка: слой выше сцены ровно на одну плитку и съезжает на неё, шва не видно. */
+.theme-scene__snow {
+  --tile: 460px;
+  --flake: color-mix(in srgb, var(--text) 78%, transparent);
+  inset: calc(-1 * var(--tile)) 0 0;
+  background-image:
+    radial-gradient(circle at 45% 23%, var(--flake) 1.8px, transparent 2.7px),
+    radial-gradient(circle at 54% 87%, var(--flake) 2.2px, transparent 3.1px),
+    radial-gradient(circle at 10% 13%, var(--flake) 1.7px, transparent 2.6px),
+    radial-gradient(circle at 72% 16%, var(--flake) 2.5px, transparent 3.4px),
+    radial-gradient(circle at 11% 68%, var(--flake) 1.5px, transparent 2.4px),
+    radial-gradient(circle at 31% 8%, var(--flake) 1.3px, transparent 2.2px),
+    radial-gradient(circle at 57% 12%, var(--flake) 1.2px, transparent 2.1px),
+    radial-gradient(circle at 74% 58%, var(--flake) 2.2px, transparent 3.1px),
+    radial-gradient(circle at 19% 32%, var(--flake) 1px, transparent 1.9px),
+    radial-gradient(circle at 84% 84%, var(--flake) 1.4px, transparent 2.3px),
+    radial-gradient(circle at 41% 57%, var(--flake) 1.7px, transparent 2.6px),
+    radial-gradient(circle at 19% 77%, var(--flake) 1.5px, transparent 2.4px),
+    radial-gradient(circle at 43% 75%, var(--flake) 1.7px, transparent 2.6px),
+    radial-gradient(circle at 91% 27%, var(--flake) 1.9px, transparent 2.8px),
+    radial-gradient(circle at 28% 51%, var(--flake) 1px, transparent 1.9px),
+    radial-gradient(circle at 95% 12%, var(--flake) 1.8px, transparent 2.7px),
+    radial-gradient(circle at 67% 91%, var(--flake) 1.2px, transparent 2.1px);
+  background-size: var(--tile) var(--tile);
+  animation: theme-scene-snow 22s linear infinite;
+  will-change: transform;
+}
+.theme-scene__snow[data-depth='far'] {
+  --tile: 310px;
+  --flake: color-mix(in srgb, var(--text) 40%, transparent);
+  animation-duration: 28s;
+}
+@keyframes theme-scene-snow {
+  to {
+    transform: translateY(var(--tile));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-scene * {
+    animation: none;
+  }
+}
+
+/* Панель сбоку: декорация — в клетке сцены и не уезжает вместе с её прокруткой. */
+@media (min-width: 960px) {
+  .home-shell > .theme-scene {
+    position: relative;
+    grid-row: 1;
+    grid-column: -2 / -1;
+  }
+  .home-shell > .home-stage {
+    grid-row: 1;
+  }
+}

@@ -349,7 +349,11 @@
       "themes": {
         "system": "跟随系统",
         "light": "浅色",
-        "dark": "深色"
+        "dark": "深色",
+        "wave": "海浪",
+        "newyear": "新年",
+        "dusk": "暮色",
+        "mint": "薄荷"
       }
     },
     "about": {
@@ -1443,7 +1447,9 @@
       "friends": "会议中的好友",
       "chats": {
         "title": "群聊",
-        "empty": "在 Telegram 群聊中点按“Open Cord”按钮"
+        "empty": "在 Telegram 群聊中点按“Open Cord”按钮",
+        "hide": "从列表中移除",
+        "hidden": "已移除“{{name}}”。再次在该群聊中打开 Cord 时会重新出现"
       },
       "shelf": {
         "deviceOnly": "仅在此设备上",

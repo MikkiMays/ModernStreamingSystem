@@ -6,6 +6,7 @@ import { locale } from '../../i18n';
 import { ApiError } from '../../api/client';
 import { formatCode } from '../../core/invitation';
 import { formatDuration } from '../../core/meeting-clock';
+import { applyTheme, readTheme } from '../../core/theme';
 import {
   actionKey,
   activityApi,
@@ -42,7 +43,7 @@ export function Activity() {
   const { t } = useTranslation();
   const [signedIn, setSignedIn] = useState(() => adminToken() !== null);
   useEffect(() => {
-    document.documentElement.dataset.theme = localStorage.getItem('cord:theme') || 'system';
+    applyTheme(readTheme());
     document.title = t(($) => $.activity.title);
   }, [t]);
   const signOut = useCallback(() => {

@@ -12,7 +12,8 @@ import type { Destination } from './Home';
 import { Avatar, Logo, useStore } from './primitives';
 import { clearCreateTitle, readCreateTitle } from '../core/recent-meetings';
 import { readPreferences, savePreferences } from '../core/preferences';
-import { autoJoinEnabled, favoriteApi } from '../core/favorites';
+import { autoJoins } from '../core/auto-join';
+import { favoriteApi } from '../core/favorites';
 import { accountApi } from '../core/telegram-account';
 import { AudioFields, QualityFields } from './Settings';
 import { SettingGroup, SettingRow } from './settings/Row';
@@ -57,9 +58,7 @@ export function Prejoin({
   const [settings, setSettings] = useState(false);
   const [approvalRequired, setApprovalRequired] = useState(false);
   const [integrationsAllowed, setIntegrationsAllowed] = useState(true);
-  const [autoJoining, setAutoJoining] = useState(
-    () => destination?.kind === 'favorite' && autoJoinEnabled(destination.favorite.roomId),
-  );
+  const [autoJoining, setAutoJoining] = useState(() => autoJoins(destination));
   const automaticStarted = useRef(false);
   const [preferences, setPreferences] = useState(readPreferences);
   const manual = useStore(manualNode);
@@ -172,11 +171,10 @@ export function Prejoin({
     if (!other) setError(failureText(e, 'join'));
   };
   useEffect(() => {
-    if (!autoJoining || automaticStarted.current || destination?.kind !== 'favorite') return;
+    if (!autoJoining || automaticStarted.current) return;
     automaticStarted.current = true;
     const displayName = name.trim() || t(($) => $.prejoin.defaultName);
-    void favoriteApi
-      .join(destination.favorite.roomId, displayName, commandId.current)
+    void admit(displayName)
       .then((admission) => {
         if (!mounted.current) {
           void new RoomApi(admission)
@@ -184,7 +182,8 @@ export function Prejoin({
             .catch(() => {});
           return;
         }
-        savePreferences({ name: displayName });
+        // Имя встречи беседы — из Telegram: своё имя устройства оно не трогает.
+        if (!nameFromTelegram) savePreferences({ name: displayName });
         // Автоподключение пропускает предвход и входит с включённым микрофоном (владелец, R173: «логику
         // авто включения микрофона при автоподключении оставить»; об этом — «?» у переключателя). Камера —
         // выключена, как при любом входе (R161).
@@ -196,6 +195,8 @@ export function Prejoin({
           setAutoJoining(false);
         }
       });
+    // Вход один на показ (`automaticStarted`): `admit` новой отрисовки его не повторит.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoJoining, destination, name, choices, onJoin, t]);
   if (autoJoining)
     return (

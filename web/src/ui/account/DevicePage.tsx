@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { ArrowRight, Home as HomeIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { failureText } from '../../core/failure';
+import { applyTheme, readTheme } from '../../core/theme';
 import {
   accountApi,
   loginResultText,
@@ -56,7 +57,7 @@ export function DevicePage() {
 
   // Тему здесь не выбирают, но выбранную в приложении показывают — как у `/download` и `/support`.
   useEffect(() => {
-    document.documentElement.dataset.theme = localStorage.getItem('cord:theme') || 'system';
+    applyTheme(readTheme());
   }, []);
 
   const check = async (held: string | null) => {

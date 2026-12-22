@@ -1,16 +1,21 @@
 import { useTranslation } from 'react-i18next';
 import type { Preferences } from '../../core/preferences';
 import { applyLanguage, isLanguage, LANGUAGE_NAMES, LANGUAGES } from '../../i18n';
-import type { Theme } from '../primitives';
+import { isPalette, PALETTES, themeBase, type Theme } from '../../core/theme';
 import { SettingGroup, SettingRow } from './Row';
 import { rowDomId, rowText } from './sections';
 
-const THEMES: Theme[] = ['system', 'light', 'dark'];
+const THEMES: Theme[] = ['dark', 'light', 'system', ...(Object.keys(PALETTES) as (keyof typeof PALETTES)[])];
 
-/** Окошко-образец в цветах темы: `data-theme` действует и на вложенном элементе (E16). */
-function Sample({ theme }: { theme: 'light' | 'dark' }) {
+/** Окошко-образец в цветах темы: `data-theme` и `data-palette` действуют и на вложенном элементе (E16). */
+function Sample({ theme }: { theme: Exclude<Theme, 'system'> }) {
   return (
-    <span className="theme-sample" data-theme={theme} aria-hidden="true">
+    <span
+      className="theme-sample"
+      data-theme={themeBase(theme)}
+      data-palette={isPalette(theme) ? theme : undefined}
+      aria-hidden="true"
+    >
       <span className="theme-sample__rail" />
       <span className="theme-sample__body">
         <span className="theme-sample__line theme-sample__line--title" />
@@ -23,8 +28,8 @@ function Sample({ theme }: { theme: 'light' | 'dark' }) {
 }
 
 /**
- * «Оформление» (T41): тема живёт только здесь — кнопки темы в шапках больше нет (E02). Три
- * образца вместо выпадающего списка: тему выбирают глазами, а не по слову. Выбор сохраняется на
+ * «Оформление» (T41): тема живёт только здесь — кнопки темы в шапках больше нет (E02). Образцы
+ * вместо выпадающего списка: тему выбирают глазами, а не по слову. Выбор сохраняется на
  * устройстве и сразу применяется — и к окну приложения тоже.
  *
  * Там же язык (E14): тоже вид, а не поведение, и тоже свой у устройства. Список — самоназвания

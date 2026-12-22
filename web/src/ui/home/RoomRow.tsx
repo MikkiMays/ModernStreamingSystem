@@ -12,7 +12,6 @@ import {
   Pin,
   PinOff,
   Trash2,
-  Zap,
 } from 'lucide-react';
 import { useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -26,10 +25,10 @@ import {
   MenuItem,
   MenuSeparator,
   MenuSubmenu,
-  MenuSwitchItem,
   MenuTrigger,
 } from '../kit';
 import { LiveCount } from '../people/Faces';
+import { AutoJoinSwitch } from './AutoJoinSwitch';
 import { InlineName } from './InlineName';
 
 export interface RoomActions {
@@ -74,9 +73,6 @@ function RoomMenuItems({
   onRename: () => void;
 }) {
   const { t } = useTranslation();
-  // Автовход живёт в `localStorage`, не в состоянии React: без своей копии переключатель в открытом
-  // меню не перерисовался бы после щелчка.
-  const [automatic, setAutomatic] = useState(() => actions.autojoin(room));
   return (
     <>
       <MenuItem icon={<ArrowRight size={16} />} shortcut="Enter" onClick={() => actions.open(room)}>
@@ -127,20 +123,10 @@ function RoomMenuItems({
           {t(($) => $.account.home.shelf.add)}
         </MenuItem>
       )}
-      {/* Да или нет — переключателем в меню (X4, R70): состояние видно по нему, значок постоянный.
-          Щелчок меню не закрывает — видно, что переключилось; закрывают Esc или щелчок мимо. «?» у подписи
-          (R173) — что автоподключение входит с включённым микрофоном. */}
-      <MenuSwitchItem
-        icon={<Zap size={16} />}
-        hint={t(($) => $.favorites.autojoinHint)}
-        checked={automatic}
-        onCheckedChange={(checked) => {
-          setAutomatic(checked);
-          actions.setAutojoin(room, checked);
-        }}
-      >
-        {t(($) => $.favorites.room.autojoin)}
-      </MenuSwitchItem>
+      <AutoJoinSwitch
+        initial={() => actions.autojoin(room)}
+        onChange={(enabled) => actions.setAutojoin(room, enabled)}
+      />
       <MenuSeparator />
       {shelf === 'both' && actions.removeFromAccount && (
         <MenuItem icon={<CloudOff size={16} />} destructive onClick={() => actions.removeFromAccount?.(room)}>
