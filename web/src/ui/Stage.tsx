@@ -34,7 +34,8 @@ import { stageOccupant, stageView } from '../core/stage-view';
 import { presentations, type Presentation } from '../core/presentation';
 import { ParticipantMenu } from './ParticipantMenu';
 import { PersonVia } from './person-via';
-import { Avatar, useStore } from './primitives';
+import { Avatar, useMediaQuery, useStore } from './primitives';
+import { GameWatchersContext, SIDE_COLUMN, useGameSideShown } from './game-side';
 import { IconButton } from './kit';
 import { LensSwitch } from './CameraMenu';
 import { OwnCameraChip } from './OwnCameraChip';
@@ -783,6 +784,16 @@ export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: 
   const watchersOf = (seats: readonly { memberId?: string | null }[]) =>
     people.filter((person) => !seats.some((seat) => seat.memberId === person.id));
 
+  /*
+    Колонка зрителей справа от карточного стола скрывается кнопкой в шапке стола (`game-side.tsx`). Скрытая не
+    рисуется вовсе — вместе с камерами зрителей. На телефоне зрители не справа, и выбор там не действует.
+  */
+  const sideColumn = useMediaQuery(SIDE_COLUMN);
+  const sideShown = useGameSideShown(occupant?.kind === 'durak' ? 'durak' : 'poker');
+  /** Лента зрителей у карточного стола; `null` — зрителей нет или колонка скрыта. */
+  const watchersStrip = (watchers: typeof people) =>
+    watchers.length > 0 && (sideShown || !sideColumn) ? strip(watchers) : null;
+
   let integration: ReactNode = null;
   /*
     Карточный стол. В отличие от кинозала, лента под ним — не все, а **только зрители**: лица
@@ -836,11 +847,13 @@ export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: 
       'poker-stage',
       <>
         <div className="poker-main">
-          <Suspense fallback={<div className="poker-loading" />}>
-            <PokerTable meeting={meeting} table={table} />
-          </Suspense>
+          <GameWatchersContext.Provider value={sideColumn && watchers.length > 0}>
+            <Suspense fallback={<div className="poker-loading" />}>
+              <PokerTable meeting={meeting} table={table} />
+            </Suspense>
+          </GameWatchersContext.Provider>
         </div>
-        {watchers.length > 0 && strip(watchers)}
+        {watchersStrip(watchers)}
         <GameBarHeight />
       </>,
     );
@@ -854,11 +867,13 @@ export function Stage({ meeting, fullscreen }: { meeting: Meeting; fullscreen?: 
       'poker-stage',
       <>
         <div className="poker-main">
-          <Suspense fallback={<div className="durak-loading" />}>
-            <DurakTable meeting={meeting} table={table} />
-          </Suspense>
+          <GameWatchersContext.Provider value={sideColumn && watchers.length > 0}>
+            <Suspense fallback={<div className="durak-loading" />}>
+              <DurakTable meeting={meeting} table={table} />
+            </Suspense>
+          </GameWatchersContext.Provider>
         </div>
-        {watchers.length > 0 && strip(watchers)}
+        {watchersStrip(watchers)}
         <GameBarHeight />
       </>,
     );

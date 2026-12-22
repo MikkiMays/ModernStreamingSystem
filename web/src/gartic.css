@@ -13,12 +13,6 @@
   flex-direction: column;
   gap: var(--space-4);
 }
-.gartic button,
-.gartic input,
-.gartic textarea,
-.gartic select {
-  font: inherit;
-}
 .gartic-header {
   display: flex;
   align-items: center;
@@ -401,6 +395,7 @@
   color: var(--muted);
 }
 .gartic-brush select {
+  margin: 0;
   padding-top: 7px;
   padding-bottom: 7px;
   font-size: var(--text-xs);
@@ -1368,7 +1363,7 @@ button.gartic-album-option:hover:not(:disabled) {
   }
   .gartic-play {
     flex: 1;
-    min-height: 460px;
+    min-height: 376px;
   }
   .gartic-workspace,
   .gartic-phone-task {
@@ -1383,10 +1378,20 @@ button.gartic-album-option:hover:not(:disabled) {
     flex: 1;
     min-height: 260px;
   }
+  /* Высота холста — вся, что осталось от строки инструментов: 53 px строкой, 101 — когда она переносится. Раньше
+     запас в 128 px вычитался всегда, и у угадывающих (инструментов нет) под холстом пустовала треть места. */
   .gartic-drawing > .gartic-paper {
-    width: min(100%, max(192px, calc(160cqh - 205px)));
+    width: min(100%, max(192px, 160cqh));
     margin-inline: auto;
     flex-shrink: 0;
+  }
+  .gartic-drawing > .gartic-tools ~ .gartic-paper {
+    width: min(100%, max(192px, calc(160cqh - 1.6 * 101px)));
+  }
+  @container (min-width: 760px) {
+    .gartic-drawing > .gartic-tools ~ .gartic-paper {
+      width: min(100%, max(192px, calc(160cqh - 1.6 * 53px)));
+    }
   }
   .gartic-word {
     min-height: 44px;
@@ -1454,6 +1459,77 @@ button.gartic-album-option:hover:not(:disabled) {
     /* Room-game-stage is a size container. Leave room for both game and call controls.
        Short windows naturally scroll instead of clipping or sitting under the dock. */
     width: min(100%, max(320px, calc(160cqh - 704px)));
+  }
+}
+/*
+  Панель справа скрыта (`game-side.tsx`, 22.12.2026): счёт, список игроков и лента догадок уходят, холст встаёт по
+  центру, а поле догадки — под ним, вместе с последней догадкой. Высота строки одна и та же, есть поле или уже «вы
+  угадали»: холст посреди рисунка не прыгает. Телефон сюда не попадает — там колонка под холстом или с кнопками.
+*/
+@media (min-width: 701px) and (min-height: 501px) {
+  .gartic .game-side-toggle[data-auto] {
+    display: inline-grid;
+  }
+  .gartic[data-side='hidden'] .gartic-play {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: var(--space-2);
+  }
+  .gartic[data-side='hidden'] .gartic-workspace {
+    flex: 1;
+  }
+  .gartic[data-side='hidden'] .gartic-sidebar > .gartic-scores,
+  .gartic[data-side='hidden'] .gartic-guesses > :is(h3, .gartic-small),
+  .gartic[data-side='hidden'] .gartic-guesses li:not(:last-child),
+  .gartic[data-side='hidden'] .gartic-guesses > ol:has(.gartic-empty-guesses),
+  .gartic[data-side='hidden'] .gartic-play-phone > .gartic-sidebar,
+  .gartic[data-side='hidden']
+    .gartic-play:not(:has(.gartic-guesses > :is(form, .gartic-guessed)))
+    > .gartic-sidebar {
+    display: none;
+  }
+  .gartic[data-side='hidden'] .gartic-sidebar {
+    flex: none;
+    max-height: none;
+    overflow: visible;
+  }
+  .gartic[data-side='hidden'] .gartic-guesses {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-3);
+    min-height: 44px;
+  }
+  .gartic[data-side='hidden'] .gartic-guesses > ol {
+    flex: 0 1 auto;
+    max-width: 30%;
+    margin: 0;
+    overflow: hidden;
+  }
+  .gartic[data-side='hidden'] .gartic-guesses > form {
+    width: min(100%, 420px);
+    margin: 0;
+  }
+  /* Подвал — одной строкой: лица слева, «Стать зрителем» справа. */
+  .gartic[data-side='hidden'] .gartic-footer {
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+/* Стол здесь прокручивается: холст не выше окна, чтобы поле догадки под ним было видно сразу. */
+@media (min-width: 701px) and (max-width: 900px) and (min-height: 501px) {
+  .gartic[data-side='hidden'] .gartic-drawing > .gartic-paper {
+    max-width: max(320px, calc(160dvh - 1.6 * 456px));
+    margin-inline: auto;
+  }
+}
+@media (min-width: 901px) and (min-height: 501px) {
+  .gartic[data-side='hidden'] .gartic-play {
+    flex-shrink: 1;
+    min-height: 340px;
   }
 }
 @media (max-width: 1000px) {

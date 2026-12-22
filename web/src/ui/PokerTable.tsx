@@ -66,6 +66,7 @@ import { GameResult, GameCrown } from './PokerResult';
 import { useFullscreen } from '../core/fullscreen';
 import { allowed } from '../core/permissions';
 import { readPreferences, savePreferences } from '../core/preferences';
+import { GameSideButton, type GameSide, SIDE_COLUMN, useGameSide, useGameWatchers } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { useStageExit } from './stage-context';
 import { Avatar, IconButton, useMediaQuery, useStore } from './primitives';
@@ -155,6 +156,17 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
   */
   const scene = useRef<HTMLDivElement>(null);
   const { full, targetFull, toggle: toggleFull } = useFullscreen(scene);
+  /*
+    Справа от стола — зрители и лента игры, если её включили. Скрываются вместе: владелец просит чистый стол
+    одной кнопкой, а не двумя. Во весь экран зрителей не видно и так — там кнопка только про ленту.
+  */
+  const side = useGameSide('poker', {
+    stay: ['.poker-felt', '.poker-under'],
+    enter: ['.people-strip', '.poker-log'],
+  });
+  const sideColumn = useMediaQuery(SIDE_COLUMN);
+  const watchers = useGameWatchers();
+  const feed = preferences.pokerFeed && table.log.length > 0;
   const { play, under } = useUnderHeight();
 
   const send = (type: Parameters<Meeting['command']>[0], extra?: Parameters<Meeting['command']>[3]) => {
@@ -232,6 +244,7 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
         compact={compact}
         full={full}
         onFull={toggleFull}
+        side={sideColumn && (feed || (watchers && !targetFull)) ? side : null}
       >
         {/*
           Чей ход — строкой в полосе стола, а не отдельной полосой над сукном.
@@ -399,7 +412,7 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
           {showdown && <div className="poker-dim" aria-hidden="true" />}
           {cheer && table.result && <Cheer table={table} cheer={cheer} spots={spots} />}
         </div>
-        {preferences.pokerFeed && <Feed table={table} />}
+        {feed && (side.shown || !sideColumn) && <Feed table={table} />}
         {sheet === 'help' && <Combinations onClose={() => setSheet(null)} />}
         {sheet === 'settings' && (
           <GameSettings
@@ -516,6 +529,7 @@ function TableBar({
   compact,
   full,
   onFull,
+  side,
   children,
 }: {
   meeting: Meeting;
@@ -527,6 +541,8 @@ function TableBar({
   compact: boolean;
   full: boolean;
   onFull: () => void;
+  /** Колонка справа, если она у стола сейчас есть (`game-side.tsx`). */
+  side: GameSide | null;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -621,6 +637,7 @@ function TableBar({
       )}
       {/* Выход к участникам (R121) — рядом с полным экраном: обе кнопки про вид, а не про игру. */}
       <StageExitButton variant="bar" />
+      {side && <GameSideButton side={side} />}
       {/* Условия вокруг кнопки нет намеренно: замену полному экрану там, где его не бывает,
           держит сам `useFullscreen` — снаружи разницы никакой. */}
       <IconButton
@@ -670,6 +687,10 @@ function GameSettings({
       ...readPreferences(),
       [key]: !preferences[key],
       ...(key === 'pokerFeed' ? { pokerFeedChosen: true } : {}),
+      // Включили ленту при скрытой колонке — колонка возвращается: иначе переключатель «ничего не делал» бы.
+      ...(key === 'pokerFeed' && !preferences.pokerFeed
+        ? { gameSidePanel: { ...readPreferences().gameSidePanel, poker: true } }
+        : {}),
     });
   return (
     <Sheet

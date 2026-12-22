@@ -99,6 +99,8 @@ export const DEVICE_KEY = 'devices' as const satisfies keyof Preferences;
 export const LOCAL_KEYS = [
   'showIntegrationPanel',
   'pokerFeedChosen',
+  // Правая колонка у столов: у каждого устройства свой экран, и общий ключ оболочке клиента Windows незнаком.
+  'gameSidePanel',
 ] as const satisfies readonly (keyof Preferences)[];
 /**
  * Ключи хранилища, которые принадлежат серверу и не переезжают: избранное, автовход, недавние

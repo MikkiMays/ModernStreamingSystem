@@ -2453,6 +2453,10 @@
     }
   },
   "stage": {
+    "side": {
+      "hide": "Ocultar panel lateral",
+      "show": "Mostrar panel lateral"
+    },
     "faceZoom": {
       "reset": "Volver al tamaño normal: {{name}}",
       "zoomIn": "Ampliar la cara a {{zoom}}×: {{name}}"

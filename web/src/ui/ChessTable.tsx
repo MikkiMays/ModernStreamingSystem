@@ -37,6 +37,7 @@ import {
 import { allowed } from '../core/permissions';
 import { GamePeople } from './GamePeople';
 import { useChessSounds } from './useGameSounds';
+import { GameSideButton, useGameSide } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { IconButton, Modal, useMediaQuery, useStore } from './primitives';
 import { failureText } from '../core/failure';
@@ -62,6 +63,7 @@ export default function ChessTable({ meeting }: { meeting: Meeting }) {
 
 function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) {
   const { t } = useTranslation();
+  const side = useGameSide('chess', { stay: ['.chess-playing-area'], enter: ['.chess-sidebar'] });
   const snapshot = useStore(meeting.snapshot);
   const connection = useStore(meeting.control.state);
   const me = meeting.admission.participantId;
@@ -340,7 +342,12 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
   }
 
   return (
-    <section className="chess" aria-label={t(($) => $.chess.title)} data-phase={table.phase}>
+    <section
+      className="chess"
+      aria-label={t(($) => $.chess.title)}
+      data-phase={table.phase}
+      data-side={side.shown ? undefined : 'hidden'}
+    >
       <header className="chess-header">
         <div className="chess-heading">
           <h2>{t(($) => $.chess.title)}</h2>
@@ -351,6 +358,8 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
           <IntegrationBarSlot className="chess-bar-slot" />
           {/* Людей у доски не видно вовсе — выход к ним (R121). */}
           <StageExitButton variant="bar" />
+          {/* Ходы и зрители справа — по желанию; чей ход, ничья и «Сдаться» остаются у доски. */}
+          <GameSideButton side={side} auto />
           <IconButton
             label={t(($) => $.chess.flip)}
             onClick={() => {
@@ -540,7 +549,7 @@ function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) 
           )}
         </div>
 
-        <aside className="chess-sidebar" aria-label={t(($) => $.chess.sidebar)}>
+        <aside id={side.id} className="chess-sidebar" aria-label={t(($) => $.chess.sidebar)}>
           <div className="chess-status-block">
             <span className="chess-live-dot" data-active={table.phase === 'playing' || undefined} />
             <h3 id="chess-status" role="status">

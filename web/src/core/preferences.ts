@@ -117,6 +117,12 @@ export interface Preferences {
   /** Звуки столов, у каждой игры свой выключатель. Звучат, только пока включены сигналы. */
   gameSounds: Record<GameKind, boolean>;
   /**
+   * Правая колонка у стола видна (владелец, 22.12.2026: «сделать возможным в играх скрывать правую панель»):
+   * зрители и лента у покера и дурака, ходы у шахмат, счёт и догадки у Gartic. Своя у каждой игры, как звуки:
+   * зрители у покера мешают, а запись ходов в шахматах нужна. Своё у устройства (`LOCAL_KEYS`).
+   */
+  gameSidePanel: Record<GameKind, boolean>;
+  /**
    * Громкость собеседников, 0–100: голоса и боты встречи одной ручкой поверх громкости каждого
    * (её человек ставит в меню участника). Сто — как было до ручки: ничего не убавлено.
    */
@@ -267,6 +273,9 @@ export function parsePreferences(source: unknown, storedName: string | null = nu
         : 100,
     gameSounds: Object.fromEntries(
       gameKinds.map((game) => [game, data.gameSounds?.[game] !== false]),
+    ) as Record<GameKind, boolean>,
+    gameSidePanel: Object.fromEntries(
+      gameKinds.map((game) => [game, data.gameSidePanel?.[game] !== false]),
     ) as Record<GameKind, boolean>,
     outputVolume:
       typeof data.outputVolume === 'number' && Number.isFinite(data.outputVolume)

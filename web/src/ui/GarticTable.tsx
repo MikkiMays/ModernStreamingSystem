@@ -21,6 +21,7 @@ import { GameTurn } from './GamePresentation';
 import { useGarticSounds } from './useGameSounds';
 import { AlbumReveal, ClassicResults } from './GarticResults';
 import { allowed } from '../core/permissions';
+import { GameSideButton, useGameSide } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { IconButton, useStore } from './primitives';
 import GarticCanvas, { GarticPicture, type GarticCanvasHandle } from './GarticCanvas';
@@ -43,6 +44,7 @@ export default function GarticTable({ meeting }: { meeting: Meeting }) {
 
 function GarticGame({ meeting, table, host }: { meeting: Meeting; table: Table; host: boolean }) {
   const { t } = useTranslation();
+  const side = useGameSide('gartic', { stay: ['.gartic-workspace'], enter: ['.gartic-sidebar'] });
   const connection = useStore(meeting.control.state);
   const connected = connection === 'connected';
   const [error, setError] = useState('');
@@ -51,6 +53,8 @@ function GarticGame({ meeting, table, host }: { meeting: Meeting; table: Table; 
   const phone = table.mode === 'telephone';
   const lobby = table.phase === 'lobby';
   const ended = table.phase === 'finished' || table.phase === 'reveal';
+  /** Идёт раунд или шаг: только тогда справа есть колонка. */
+  const playing = !lobby && !ended;
   const players = table.players.filter((player) => player.active && !player.away);
   const minimum = phone ? 3 : 2;
   const phaseKey = `${table.gameId}:${table.turnToken}`;
@@ -108,7 +112,12 @@ function GarticGame({ meeting, table, host }: { meeting: Meeting; table: Table; 
                       : t(($) => $.gartic.phase.guess);
 
   return (
-    <section className="gartic" aria-label="Gartic" data-phase={table.phase}>
+    <section
+      className="gartic"
+      aria-label="Gartic"
+      data-phase={table.phase}
+      data-side={playing && !side.shown ? 'hidden' : undefined}
+    >
       <header className="gartic-header">
         <div className="gartic-heading">
           <Palette size={24} />
@@ -132,6 +141,8 @@ function GarticGame({ meeting, table, host }: { meeting: Meeting; table: Table; 
           <IntegrationBarSlot />
           {/* Людей у холста не видно вовсе — выход к ним (R121). */}
           <StageExitButton variant="bar" />
+          {/* Счёт и догадки справа — по желанию; поле догадки остаётся под холстом. */}
+          {playing && <GameSideButton side={side} auto />}
           <details className="gartic-rules">
             <summary>
               <BookOpen size={16} /> {t(($) => $.gartic.rules.title)}
@@ -319,6 +330,7 @@ function GarticGame({ meeting, table, host }: { meeting: Meeting; table: Table; 
             )}
           </div>
           <aside
+            id={side.id}
             className="gartic-sidebar"
             aria-label={phone ? t(($) => $.gartic.sidebar.telephone) : t(($) => $.gartic.sidebar.classic)}
           >

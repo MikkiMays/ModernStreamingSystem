@@ -2395,6 +2395,10 @@
     }
   },
   "stage": {
+    "side": {
+      "hide": "隐藏侧栏",
+      "show": "显示侧栏"
+    },
     "faceZoom": {
       "reset": "恢复正常大小：{{name}}",
       "zoomIn": "将面部放大到 {{zoom}}×：{{name}}"

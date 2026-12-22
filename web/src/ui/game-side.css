@@ -1,0 +1,50 @@
+/*
+  «Панель справа» в шапке игры (`game-side.tsx`). Только токены: та же высота и поверхность, что у соседней
+  «Все участники» (`stage-exit.css`), — обе про вид. Колонка на месте — кнопка нажата на вид, скрыта — тихая.
+*/
+.game-side-toggle.game-side-toggle {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  min-height: 0;
+  padding: 0;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+.game-side-toggle.game-side-toggle:hover {
+  background: var(--surface-hover);
+}
+.game-side-toggle.game-side-toggle[aria-expanded='false'] {
+  background: transparent;
+  color: var(--muted);
+}
+.game-side-toggle.game-side-toggle[aria-expanded='false']:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.game-side-toggle.game-side-toggle:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+/* Планшет: палец — по 44 px, вид прежний. */
+@media (pointer: coarse) {
+  .game-side-toggle.game-side-toggle {
+    position: relative;
+  }
+  .game-side-toggle.game-side-toggle::after {
+    content: '';
+    position: absolute;
+    inset: calc((var(--control-sm) - var(--touch-target)) / 2);
+  }
+}
+.game-side-toggle.game-side-toggle[data-auto] {
+  display: none;
+}

@@ -54,6 +54,7 @@ import { useDurakMotion } from './DurakMotion';
 import { DurakReactions } from './DurakReactions';
 import { TurnRing } from './TurnRing';
 import { useVoiceTier } from './useVoice';
+import { GameSideButton, useGameSide, useGameWatchers } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { Avatar, IconButton, useStore } from './primitives';
 import { failureText } from '../core/failure';
@@ -133,6 +134,11 @@ export default function DurakTable({ meeting, table: served }: { meeting: Meetin
     tableGeometry.ratio,
   );
   const { full, targetFull, toggle: toggleFull } = useFullscreen(scene);
+  const watchers = useGameWatchers();
+  const side = useGameSide('durak', {
+    stay: ['.durak-arena', '.durak-tray'],
+    enter: ['.people-strip'],
+  });
   const motion = useDurakMotion({ meeting, table, scene, paused });
   /*
     Раздача и добор — полёты рубашек из колоды к местам (`CardMotion`, как у покера); бросок,
@@ -491,6 +497,8 @@ export default function DurakTable({ meeting, table: served }: { meeting: Meetin
           </IconButton>
           {/* Выход к участникам (R121) — рядом с полным экраном: обе кнопки про вид, а не про игру. */}
           <StageExitButton variant="bar" />
+          {/* Зрители справа — по желанию; во весь экран их не видно и так. */}
+          {watchers && !targetFull && <GameSideButton side={side} />}
           <IconButton label={full ? t(($) => $.durak.exitFull) : t(($) => $.durak.full)} onClick={toggleFull}>
             {full ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
           </IconButton>

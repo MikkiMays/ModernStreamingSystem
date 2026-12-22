@@ -2424,6 +2424,10 @@
     }
   },
   "stage": {
+    "side": {
+      "hide": "Seitenleiste ausblenden",
+      "show": "Seitenleiste einblenden"
+    },
     "faceZoom": {
       "reset": "Normale Größe: {{name}}",
       "zoomIn": "Gesicht auf {{zoom}}× vergrößern: {{name}}"
