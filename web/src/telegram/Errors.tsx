@@ -18,7 +18,9 @@ import {
   VideoOff,
   X,
 } from 'lucide-react';
+import type { FullWait } from '../core/servers-full';
 import { Button } from '../ui/kit';
+import { FullRetry } from '../ui/ServersFull';
 import type { TelegramPlace } from './api';
 import type { Pose } from './art';
 import { Screen, ScreenIcon } from './Screen';
@@ -198,6 +200,38 @@ export function Taken({
         {t(($) => $.telegram.bind.taken.open)}
       </Button>
       <Button variant="secondary" size="lg" icon={<X />} onClick={onClose}>
+        {t(($) => $.common.close)}
+      </Button>
+    </Screen>
+  );
+}
+
+/** Все серверы заняты (Р-167): ждёт места и пробует войти сам. Пока попытка идёт, «Закрыть» не нажимается. */
+export function Full({
+  wait,
+  busy,
+  onRetry,
+  onClose,
+}: {
+  wait: FullWait;
+  busy: boolean;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Screen
+      art="sad"
+      badge={
+        <ScreenIcon>
+          <Hourglass size={24} />
+        </ScreenIcon>
+      }
+      title={t(($) => $.serversFull.title)}
+      body={t(($) => $.serversFull.body)}
+    >
+      <FullRetry wait={wait} busy={busy} onRetry={onRetry} />
+      <Button variant="secondary" size="lg" icon={<X />} disabled={busy} onClick={onClose}>
         {t(($) => $.common.close)}
       </Button>
     </Screen>

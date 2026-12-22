@@ -848,6 +848,28 @@ describe('Mini App: отказы — экранами, не алертами', (
     await screen.findByText(`встреча ${ROOM}`);
   });
 
+  it('SERVERS_FULL — экран ждёт места и пробует сам, дрогнув один раз (Р-167)', async () => {
+    reply('session', () => json(session()));
+    reply('enter', () => refusal('SERVERS_FULL', 503));
+    reply('enter', () => refusal('SERVERS_FULL', 503));
+    reply('enter', () => json(admission()));
+    const tg = shell();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<TelegramApp shell={tg} />);
+      expect(await screen.findByRole('heading', { name: 'Все серверы сейчас заняты' })).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Попробовать сейчас' }));
+      expect(screen.getByRole('button', { name: 'Закрыть' })).toBeDisabled();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Закрыть' })).toBeEnabled());
+      expect(tg.calls.filter((call) => call === 'haptic:error')).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(46_000));
+      await screen.findByText(`встреча ${ROOM}`);
+      expect(routes()).toEqual(['session', 'enter', 'enter', 'enter']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const atEnter: [code: string, status: number, title: string, body: string, action: string][] = [
     [
       'TG_NO_MEETING',

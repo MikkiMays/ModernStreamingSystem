@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import type { Admission } from './api/types';
 import { ApiError, RoomApi } from './api/client';
 import { failureText, FriendlyError } from './core/failure';
+import { serversFull } from './core/servers-full';
 import type { Meeting, TelegramMeeting } from './core/meeting';
 import { Home, parseInvite, type Destination, type Theme } from './ui/Home';
 import { Prejoin } from './ui/Prejoin';
@@ -190,7 +191,9 @@ function Workspace() {
       );
     } catch (e) {
       home();
-      setError(failureText(e, 'join'));
+      // Встреча завершилась, и открыть её снова — занять место заново (Р-167): ждёт предвход, он пробует сам.
+      if (target && serversFull(e)) openDestination({ kind: 'account', target, title });
+      else setError(failureText(e, 'join'));
     }
   };
   const home = () => {
