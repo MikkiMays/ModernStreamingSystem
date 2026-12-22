@@ -58,7 +58,25 @@ public record StreamProperties(
     @NotNull @Valid Favorites favorites,
     @NotNull @Valid Meeting meeting,
     @NotNull @Valid Chat chat,
+    @NotNull @Valid Capacity capacity,
     @NotNull @Valid Abuse abuse) {
+  /**
+   * Отказ двери, когда серверы заняты (Р-167, {@code server-selection.md} §3.4) — только по
+   * измеренной нагрузке медиаузлов и никогда по числу встреч.
+   *
+   * <p>{@code refuse} — отказывать ли вообще. {@code newMeetings} — проценты ЦП или отдачи узла, с
+   * которых он не берёт новую встречу: отказ — когда таковы все доступные узлы. {@code entries} — с
+   * каких процентов узел не берёт новых людей и в идущие встречи; не ниже первого: встреча, куда
+   * вошла половина людей, хуже неначатой.
+   */
+  public record Capacity(
+      boolean refuse, @Min(1) @Max(100) int newMeetings, @Min(1) @Max(100) int entries) {
+    @AssertTrue(message = "stream.capacity: new-meetings must not exceed entries")
+    public boolean isOrdered() {
+      return newMeetings <= entries;
+    }
+  }
+
   /**
    * Избранное профиля устройства (T06, П3): до {@code max-saved} сохранённых комнат на профиль — во
    * всех группах вместе. Сохранённое сверх предела раньше не удаляется, но новое не добавляется.
