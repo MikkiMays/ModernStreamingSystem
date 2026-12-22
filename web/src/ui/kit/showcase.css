@@ -168,6 +168,7 @@
   встречи — лист во всю ширину, и рамка становится им же (разделы набора на телефоне шире окна сами).
 */
 .kit-integrations__frame {
+  --panel-pad: var(--space-4);
   flex: none;
   width: min(var(--frame), calc(100vw - 2 * var(--space-6)));
   overflow: hidden;
