@@ -312,12 +312,15 @@
   --card-back-pattern:
     repeating-linear-gradient(45deg, var(--palette-blue-750) 0 4px, var(--palette-blue-800) 4px 8px),
     var(--palette-blue-800);
-  --chess-light: var(--palette-steel-100);
-  --chess-dark: var(--palette-steel-400);
-  --chess-edge: var(--palette-steel-600);
-  --chess-ink: var(--palette-steel-600);
-  --chess-ink-dark: var(--palette-steel-900);
-  --chess-focus: var(--palette-blue-700);
+  --chess-light: #efdab7;
+  --chess-dark: #bd8c62;
+  --chess-edge: #6d4a30;
+  --chess-ink: #7a4c28;
+  --chess-ink-dark: #3a2110;
+  --chess-focus: #14348f;
+  --chess-last: #ffee4a;
+  --chess-mark: #2b1c10;
+  --chess-check: #e0241b;
   --gartic-ink: var(--palette-violet-300);
   /* Бумага Gartic белая в обеих темах: рисуют по ней чернилами из набора, и чёрный должен быть чёрным. */
   --paper: var(--palette-white);

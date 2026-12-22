@@ -1,20 +1,7 @@
 /* A quiet tournament table: the board carries the color, Cord carries the people.
    Стол живёт на тёмной сцене в обеих темах (`.media-stage` на `.room-game-stage`): доска и её
    подсветки — токены `--chess-*`, всё вокруг — смысловые токены сцены.
-   Палитра доски — тёплое дерево (образец владельца, 22.12.2026) и пока задана здесь, а не в `tokens.css`: доска
-   одна во всех темах. Подписи клеток держат 4,5:1 на обеих. Выбор превращения живёт в диалоге, вне стола. */
-.chess,
-.chess-promotion {
-  --chess-light: #efdab7;
-  --chess-dark: #bd8c62;
-  --chess-edge: #6d4a30;
-  --chess-ink: #7a4c28;
-  --chess-ink-dark: #3a2110;
-  --chess-focus: #14348f;
-  --chess-last: #ffee4a;
-  --chess-mark: #2b1c10;
-  --chess-check: #e0241b;
-}
+   Доска — тёплое дерево (образец владельца, 22.12.2026), одна во всех темах. */
 .chess {
   container-type: inline-size;
   display: flex;
