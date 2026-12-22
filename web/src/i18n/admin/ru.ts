@@ -94,6 +94,7 @@ export const text = {
     deploys: 'Выкатки',
     security: 'Безопасность',
     charts: 'Графики',
+    capacity: 'Ёмкость',
     jobs: 'Задачи',
     audit: 'Журнал',
   },

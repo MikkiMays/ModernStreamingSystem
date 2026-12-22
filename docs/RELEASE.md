@@ -443,6 +443,11 @@ docker tag $TAG-insight:latest modern-streaming-insight:latest && docker compose
 держит прежний флаг в `localStorage['cord:quality:v1']` до следующего `serverInfo()` (загрузка страницы, экран
 подключения), камера идущего звонка — до своей следующей публикации (выключить и включить).
 
+Перед первым классом — конфигурация SFU с быстрым возвратом качества (Р-166). `docker compose up -d` её **не
+применит**: сменился только файл, а Compose этого не видит, SFU останется на прежней. Нужны `node scripts/configure.mjs
+--refresh` и `docker compose up -d --no-deps --force-recreate livekit` при пустом `active-meetings.sh`; проверка —
+`docker compose ps livekit` показывает секунды, а не часы.
+
 ### SFU 1.14.1 (Р-165)
 
 Только SFU и его конфигурация: ядро, шлюз, службы и веб не меняются, `ship.sh` не нужен. Отдельно от слоёв камеры

@@ -904,22 +904,28 @@ input.home-inline-name:focus-visible {
 */
 @media (max-width: 959px) {
   .home-shell {
+    position: relative;
     grid-template-rows: auto 1fr;
     padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
   }
 }
 /* На экране «Домой» iPhone страница идёт под строку состояния (`black-translucent`): кнопки шапки — ниже неё, фон —
    до самого верха, и меню с избранным нажимается (владелец, 19.12). */
+/*
+  Полоса — часть страницы: едет вместе с ней и прозрачна, под ней видна декорация темы. Не `sticky` и без своей
+  поверхности нарочно: Safari iOS 26 красит место под строкой состояния и под своей нижней панелью цветом
+  закреплённых у края элементов, и страница обрывалась ровной чертой. Градиент сводит рисунок к цвету страницы у
+  самого верха — выше него Safari рисует тот же `--bg`.
+*/
 .home-bar {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: var(--z-panel);
   display: flex;
   align-items: center;
   gap: var(--space-2);
   height: calc(56px + env(safe-area-inset-top, 0px));
   padding: env(safe-area-inset-top, 0px) var(--space-3) 0;
-  background: var(--bg);
+  background: linear-gradient(to bottom, var(--bg), transparent);
 }
 /* Знак и бургер на одной оси: высота марки — её собственная, центр — общий с кнопкой. */
 .home-bar .brand {
@@ -936,6 +942,10 @@ input.home-inline-name:focus-visible {
   меньше кнопок «— ⧉ ×», высота — не меньше их полосы.
 */
 :root[data-desktop='true'] .home-bar {
+  /* Окно Windows: кнопки окна лежат поверх полосы — она закреплена и с поверхностью. */
+  position: sticky;
+  top: 0;
+  background: var(--bg);
   height: max(56px, var(--titlebar-h, 0px));
   padding-right: max(var(--space-3), calc(var(--titlebar-end, 0px) + var(--space-2)));
   -webkit-app-region: drag;
@@ -996,9 +1006,11 @@ input.home-inline-name:focus-visible {
     align-content: start;
     padding: var(--space-4) var(--space-4) var(--space-8);
   }
+  /* Обе подписи — в одну строку и на 390: перенос добавлял строку, и страница на экран уже не помещалась. */
   .home-stage__foot {
     justify-content: center;
-    padding-inline: var(--space-4);
+    column-gap: var(--space-3);
+    padding-inline: var(--space-3);
   }
 }
 
@@ -1042,4 +1054,15 @@ input.home-inline-name:focus-visible {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* Главная целиком на экране — тянуть нечего: без пружины у краёв. Длинный список листается как обычно. */
+@media (max-width: 959px) {
+  /* Подсказка про экран «Домой» — над декорацией, а не под её нижним краем. */
+  .home-shell > .install-hint {
+    position: relative;
+  }
+  :root:has(.home-shell) {
+    overscroll-behavior-y: none;
+  }
 }

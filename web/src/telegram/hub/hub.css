@@ -1,7 +1,7 @@
 /*
   Хаб Mini App (шаг 5): Cord из лички бота. Строение — как у полноэкранных Mini App (@wallet): содержимое идёт под
-  плавающими кнопками Telegram, внизу — плавающая панель вкладок. Облик — свой: фон и поверхности темы Telegram
-  (`theme.ts`), графит и синий Cord, Inter Variable; новых цветов нет — только токены.
+  плавающими кнопками Telegram, внизу — плавающая панель вкладок. Облик — Cord: гамма `theme.ts`, Inter Variable;
+  новых цветов нет — только токены.
 
   Отступы — из безопасных зон (`--cord-inset-*`, `telegram.css`): первый ряд колонки — под кнопками Telegram, панель —
   над жестовой полосой, список не уходит под панель (Review Focus 5; `Hub.test.tsx` сверяет эти правила).
@@ -68,9 +68,8 @@
 }
 
 /*
-  Панель вкладок — плавающая «пилюля» со стеклом, а не полоса во всю ширину: жестовая полоса iPhone остаётся свободной.
-  Размытие на слабом WebView Android может тормозить прокрутку — тогда `backdrop-filter` снимается, фон — сплошной
-  `--surface-1`.
+  Панель вкладок — плавающая «пилюля», а не полоса во всю ширину: жестовая полоса iPhone остаётся свободной. Фон
+  сплошной, без стекла: размытие на слабом WebView Android тормозило бы прокрутку.
 */
 .tg-tabbar {
   position: fixed;
@@ -86,17 +85,14 @@
   padding: var(--space-1);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--surface-1) 78%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(1.4);
-  backdrop-filter: blur(16px) saturate(1.4);
+  background: var(--surface-1);
   box-shadow: var(--shadow-3);
   isolation: isolate;
 }
 /*
   Плашка под открытой вкладкой — одна на панель и едет к новой (`--tab` — номер вкладки, `TabBar.tsx`); вкладки
   поровну, и место плашки — доля ширины, без замеров. Едет внешний слой, внутренний на ходу растягивается
-  (`motion.css`). Цвет — тонировка цветом текста (`--surface-active`), а не `--surface-3`: в светлой теме Telegram
-  панель и `--surface-3` обе белые, и плашки не было бы видно. У фирменного облика плашка — мягкий синий.
+  (`motion.css`). Цвет — мягкий синий, открытая вкладка на нём — синим.
 */
 .tg-tabbar__glow {
   position: absolute;
@@ -112,21 +108,7 @@
   display: block;
   height: 100%;
   border-radius: var(--radius-full);
-  background: var(--surface-active);
-}
-/*
-  Фирменный облик: панель — сплошная поверхность без стекла, открытая вкладка — синим по мягкому синему.
-*/
-:root[data-look='cord'] .tg-tabbar {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--surface-1);
-}
-:root[data-look='cord'] .tg-tabbar__glow > span {
   background: var(--accent-soft);
-}
-:root[data-look='cord'] .tg-tabbar__tab[aria-current='page'] {
-  color: var(--accent);
 }
 .tg-tabbar__tab {
   min-width: 0;
@@ -150,14 +132,14 @@
   height: var(--icon-lg);
 }
 .tg-tabbar__tab[aria-current='page'] {
-  color: var(--text);
+  color: var(--accent);
 }
 .tg-tabbar__tab:focus-visible {
   outline: var(--focus-outline);
   outline-offset: var(--focus-offset-inset);
 }
 @media (hover: hover) {
-  .tg-tabbar__tab:hover {
+  .tg-tabbar__tab:not([aria-current='page']):hover {
     color: var(--text);
   }
 }
@@ -409,9 +391,9 @@
 }
 
 /*
-  «Профиль» (задача 9). Шапка по центру — фото 96, имя и номер Cord; за ней — размытое пятно того же фото (без фото —
-  цвет пары буквы): один личный штрих экрана, всё остальное — тихие группы, как на «Главной». Пятно выходит за поля
-  колонки до краёв экрана: иначе оно резалось бы о край поля ровной чертой.
+  «Профиль» (задача 9). Шапка по центру — фото 96, имя и номер Cord; за фото — синий лист в волнах, как плакат
+  (`art/art.css`): фото стоит на его нижнем краю и вырезано кольцом цвета фона. Остальное — тихие группы, как на
+  «Главной».
 */
 .tg-profile {
   display: grid;
@@ -424,48 +406,43 @@
   display: grid;
   justify-items: center;
   gap: var(--space-1);
-  padding-top: var(--space-4);
+  padding-top: var(--space-12);
   text-align: center;
 }
-.tg-profile__glow {
-  --glow-size: 264px;
+/* Лист — до середины фото: верхнее поле шапки и половина от 96. */
+.tg-profile__cover {
   position: absolute;
   z-index: -1;
-  top: 0;
-  right: calc(-1 * (var(--space-4) + var(--cord-inset-right, 0px)));
-  bottom: 0;
-  left: calc(-1 * (var(--space-4) + var(--cord-inset-left, 0px)));
+  inset: 0 0 auto;
+  height: calc(var(--space-12) + 48px);
   overflow: hidden;
+  border-radius: var(--radius-6);
+  background: linear-gradient(118deg, var(--poster-from), var(--poster-mid) 54%, var(--poster-to));
   pointer-events: none;
-  /*
-    Пятно проявляется сверху и уходит в ноль книзу: верх шапки — край полосы под кнопками Telegram (`.tg-hub__veil`), и
-    без проявления пятно резалось бы о неё ровной чертой.
-  */
-  -webkit-mask-image: linear-gradient(transparent, #000 var(--space-16), #000 45%, transparent);
-  mask-image: linear-gradient(transparent, #000 var(--space-16), #000 45%, transparent);
 }
-/* Пятно — круг за фото, по его середине: фото 96 под верхним полем шапки. */
-.tg-profile__glow::before,
-.tg-profile__glow > img {
+.tg-profile__cover::before {
   content: '';
   position: absolute;
-  top: calc(var(--space-4) + 48px - var(--glow-size) / 2);
-  left: 50%;
-  width: var(--glow-size);
-  height: var(--glow-size);
-  translate: -50% 0;
-  border-radius: var(--radius-full);
-  background: var(--glow);
-  object-fit: cover;
-  opacity: 0.35;
-  filter: blur(48px) saturate(1.3);
-}
-.tg-profile__glow > img {
-  z-index: 1;
+  inset: 0;
+  background: url('../art/waves.webp') center / cover no-repeat;
+  opacity: 0.6;
 }
 .tg-profile__photo {
   position: relative;
+  isolation: isolate;
   margin-bottom: var(--space-3);
+}
+/*
+  Кольцо — сплошной круг цвета фона под фото, а не тень вокруг него: у тени между кольцом и фото просвечивала бы нитка
+  листа, а у полупрозрачного фото (служба принимает новое) — весь край листа.
+*/
+.tg-profile__photo::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: calc(-1 * var(--space-1));
+  border-radius: var(--radius-full);
+  background: var(--bg);
 }
 /* Сильнее правила общих частей (`.people-face`): файлы стилей могут прийти в любом порядке. */
 .people-face.tg-profile__face {
@@ -476,6 +453,7 @@
   transition: opacity var(--motion-fast) var(--ease-standard);
 }
 .tg-profile__placeholder {
+  display: block;
   width: 96px;
   height: 96px;
   border-radius: var(--radius-full);
@@ -629,142 +607,6 @@
 .tg-profile__erase {
   --button-text: var(--danger);
   justify-self: start;
-}
-
-/*
-  Фирменный облик: за фото — не размытое пятно, а синий лист в волнах, как плакат; фото стоит на его нижнем краю и
-  вырезано кольцом цвета фона. Лист — тот же слой (`.tg-profile__glow`), без размытия.
-*/
-:root[data-look='cord'] .tg-profile__head {
-  padding-top: var(--space-12);
-}
-:root[data-look='cord'] .tg-profile__glow {
-  right: 0;
-  bottom: auto;
-  left: 0;
-  height: calc(var(--space-12) + 48px);
-  border-radius: var(--radius-6);
-  background: linear-gradient(118deg, var(--poster-from), var(--poster-mid) 54%, var(--poster-to));
-  -webkit-mask-image: none;
-  mask-image: none;
-}
-:root[data-look='cord'] .tg-profile__glow::before {
-  inset: 0;
-  width: auto;
-  height: auto;
-  translate: none;
-  border-radius: 0;
-  background: url('../art/waves.webp') center / cover no-repeat;
-  opacity: 0.6;
-  filter: none;
-}
-:root[data-look='cord'] .tg-profile__glow > img {
-  display: none;
-}
-:root[data-look='cord'] .people-face.tg-profile__face {
-  box-shadow: 0 0 0 var(--space-1) var(--bg);
-}
-
-/*
-  «Оформление»: два образца облика рядом. Образец — маленький экран своими цветами (`--look-<облик>-*`, `look.ts`):
-  фон, лист плаката с заголовком и кнопкой, строка группы. Выбранный — в кольце цвета акцента и с галочкой у названия.
-*/
-.tg-look {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4) var(--space-4);
-}
-.tg-look__options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-.tg-look__option {
-  min-width: 0;
-  display: grid;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  text-align: center;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-.tg-look__option[aria-pressed='true'] {
-  color: var(--text);
-}
-.tg-look__option:focus-visible {
-  outline: var(--focus-outline);
-  outline-offset: var(--focus-offset);
-}
-.tg-look__sample {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-2);
-  border-radius: var(--radius-3);
-  background: var(--sample-bg);
-  box-shadow: 0 0 0 var(--hairline) var(--line-strong);
-}
-.tg-look__option[aria-pressed='true'] > .tg-look__sample {
-  box-shadow: 0 0 0 var(--hairline-strong) var(--accent);
-}
-.tg-look__option[data-sample='cord'] > .tg-look__sample {
-  --sample-bg: var(--look-cord-bg);
-  --sample-card: var(--look-cord-card);
-  --sample-from: var(--look-cord-sheet-from);
-  --sample-to: var(--look-cord-sheet-to);
-  --sample-ink: var(--look-cord-sheet-ink);
-  --sample-button: var(--look-cord-sheet-button);
-}
-.tg-look__option[data-sample='telegram'] > .tg-look__sample {
-  --sample-bg: var(--look-telegram-bg);
-  --sample-card: var(--look-telegram-card);
-  --sample-from: var(--look-telegram-sheet-from);
-  --sample-to: var(--look-telegram-sheet-to);
-  --sample-ink: var(--look-telegram-sheet-ink);
-  --sample-button: var(--look-telegram-sheet-button);
-}
-.tg-look__sheet {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-1);
-  padding: var(--space-2);
-  border-radius: var(--radius-2);
-  background: linear-gradient(118deg, var(--sample-from), var(--sample-to));
-}
-.tg-look__sheet > i {
-  display: block;
-  width: 62%;
-  height: var(--space-1);
-  border-radius: var(--radius-full);
-  background: var(--sample-ink);
-}
-.tg-look__sheet > i:last-child {
-  width: 34%;
-  height: var(--space-2);
-  margin-top: var(--space-0-5);
-  background: var(--sample-button);
-}
-.tg-look__line {
-  height: var(--space-3);
-  border-radius: var(--radius-1);
-  background: var(--sample-card);
-}
-.tg-look__name {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  line-height: var(--leading-tight);
-}
-.tg-look__name > svg {
-  flex: none;
-  color: var(--accent);
 }
 
 /* Лист «Поддержка» и диалог удаления на телефоне — над жестовой полосой Telegram, а не под ней. */

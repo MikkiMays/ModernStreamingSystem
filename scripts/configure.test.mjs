@@ -38,7 +38,15 @@ test('configuration keeps media internal, shares external 443, and cannot overwr
     // Параметры SFU из разбора надёжности (W1b шаг 1, docs/research §2.8): буфер звука, явная пауза
     // видео при тесном канале, порог ICE/TCP, частота уровней звука для оверлея говорящих.
     assert.equal(sfu.rtc.packet_buffer_size_audio, 400);
-    assert.deepEqual(sfu.rtc.congestion_control, { enabled: true, allow_pause: true });
+    assert.equal(sfu.rtc.congestion_control.enabled, true);
+    assert.equal(sfu.rtc.congestion_control.allow_pause, true);
+    // Возврат качества после просадки канала (22.12.2026): оценка на стороне SFU, частые пробы и порог выхода из
+    // перегрузки выше обычного дрожания сети. Без любого из трёх зритель застревал в нижнем слое.
+    assert.equal(sfu.rtc.congestion_control.use_send_side_bwe, true);
+    const detector = sfu.rtc.congestion_control.send_side_bwe.congestion_detector;
+    assert.deepEqual(detector.probe_regulator, { base_interval: "1s", backoff_factor: 1.5, max_interval: "5s" });
+    assert.equal(detector.dqr_max_delay, "60ms");
+    assert.equal(detector.jqr_min_delay, "100ms");
     assert.equal(sfu.rtc.tcp_fallback_rtt_threshold, 150);
     // «Только TCP» после обрыва — навсегда до перезахода; без него ICE restart возвращает UDP.
     assert.equal(sfu.rtc.allow_tcp_fallback, false);

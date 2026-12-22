@@ -265,6 +265,7 @@ const ADMIN_SECTIONS = [
   ['security', '/security'],
   ['audit', '/audit'],
   ['metrics', '/metrics'],
+  ['capacity', '/capacity'],
 ];
 
 async function admin(page, shoot) {

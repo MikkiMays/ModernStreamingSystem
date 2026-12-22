@@ -1,8 +1,9 @@
 import { emitEvent, miniApp, mockTelegramEnv, retrieveRawInitData } from '@tma.js/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LOOK_KEY } from './look';
 import { performanceClass, startTelegram, telegramBridge } from './sdk';
 
+/** Где до 22.12.2026 лежал выбор облика. */
+const LOOK_KEY = 'cord:tg:look';
 const RAW =
   'auth_date=1760000000&hash=89d6079ad6762351f38c6dbbc41bb53048019256a9443988af7a48bcad16ba31' +
   '&signature=6fbdaab833d39f54518bd5c3eb3f511d035e68cb' +
@@ -50,15 +51,10 @@ function launch(
           const { req_id, method, params } = event.params as {
             req_id: string;
             method: string;
-            params: { keys?: string[]; key?: string; value?: string };
+            params: { keys?: string[] };
           };
-          if (method === 'getStorageValues')
-            emitEvent('custom_method_invoked', {
-              req_id,
-              result: Object.fromEntries((params.keys ?? []).map((key) => [key, cloud[key] ?? ''])),
-            });
-          if (method === 'saveStorageValue') {
-            cloud[params.key!] = params.value!;
+          if (method === 'deleteStorageValues') {
+            for (const key of params.keys ?? []) delete cloud[key];
             emitEvent('custom_method_invoked', { req_id, result: true });
           }
         }
@@ -101,7 +97,6 @@ describe('запуск Mini App (sdk.ts)', () => {
   afterEach(() => {
     sessionStorage.clear();
     localStorage.clear();
-    delete document.documentElement.dataset.look;
     delete document.documentElement.dataset.perf;
     document.documentElement.removeAttribute('style');
     history.replaceState(null, '', '/');
@@ -123,7 +118,7 @@ describe('запуск Mini App (sdk.ts)', () => {
     const names = () => calls.map((call) => call.name);
     expect(names()).toContain('web_app_ready');
     expect(names().indexOf('web_app_set_header_color')).toBeLessThan(names().indexOf('web_app_ready'));
-    // Шапка — цвета облика: по умолчанию он фирменный, и у ночной темы Telegram это ночной синий Cord.
+    // Шапка — цвета Cord: у ночной темы Telegram это ночной синий.
     expect(calls).toContainEqual({ name: 'web_app_set_header_color', params: { color: '#0e1428' } });
     expect(calls).toContainEqual({
       name: 'web_app_setup_swipe_behavior',
@@ -344,9 +339,8 @@ describe('запуск Mini App (sdk.ts)', () => {
 });
 
 /*
-  Волна оформления (22.12.2026): облик Mini App — фирменный «Cord» (по умолчанию) или «Как в Telegram». Оболочка красит
-  страницу и края Telegram (шапка, фон, низ) в цвет облика, помнит выбор на устройстве и в облаке Telegram
-  (`CloudStorage`, ключ `look`): новее та запись, что сделана позже.
+  Облик Mini App один — Cord, ночь или день по теме Telegram. Оболочка красит в него страницу и края Telegram (шапка,
+  фон, низ).
 */
 describe('облик Mini App (sdk.ts)', () => {
   const root = document.documentElement;
@@ -366,25 +360,19 @@ describe('облик Mini App (sdk.ts)', () => {
   afterEach(() => {
     sessionStorage.clear();
     localStorage.clear();
-    delete root.dataset.look;
     delete root.dataset.perf;
     root.removeAttribute('style');
     history.replaceState(null, '', '/');
-    vi.useRealTimers();
   });
 
-  it('по умолчанию — фирменный: гамма Cord в схеме темы Telegram, края Telegram — её фон', async () => {
+  it('гамма Cord в схеме темы Telegram, края Telegram — её фон', async () => {
     launch('ios');
-    const shell = startTelegram()!;
+    startTelegram();
     await paint();
-    expect(shell.look()).toBe('cord');
-    expect(root.dataset.look).toBe('cord');
     expect(root.dataset.theme).toBe('dark');
     expect(root.style.getPropertyValue('--bg')).toBe('#0e1428');
     expect(root.style.getPropertyValue('--poster-to')).toBe('#2b55dd');
     expect(edges()).toEqual(['#0e1428', '#0e1428', '#0e1428']);
-    // Первый запуск ничего не записывает: выбора ещё не было.
-    expect(localStorage.getItem(LOOK_KEY)).toBeNull();
   });
 
   it('дневная тема Telegram — дневная гамма Cord; ночной режим включили на ходу — ночная', async () => {
@@ -401,98 +389,40 @@ describe('облик Mini App (sdk.ts)', () => {
     expect(edges()).toEqual(['#0e1428', '#0e1428', '#0e1428']);
   });
 
-  it('устройство помнит «Как в Telegram» — страница сразу в теме клиента, переменных плаката нет', async () => {
+  /*
+    До 22.12.2026 облик выбирали: запись лежит на устройстве и в облаке Telegram. Теперь облик один — у выбравших «Как в
+    Telegram» первый же кадр фирменный, а записи убраны.
+  */
+  it('прежний выбор «Как в Telegram» — сразу Cord; запись убрана с устройства и из облака', async () => {
     localStorage.setItem(LOOK_KEY, 'telegram.1766400000000');
-    launch('ios');
-    const shell = startTelegram()!;
-    // До любого события Telegram: облик известен сразу, первый кадр уже в нём.
-    expect(shell.look()).toBe('telegram');
-    expect(root.dataset.look).toBe('telegram');
-    expect(root.style.getPropertyValue('--poster-to')).toBe('');
-    await paint();
-    expect(root.style.getPropertyValue('--bg')).toBe('#212d3b');
-    expect(edges()).toEqual(['#212d3b', '#212d3b', '#212d3b']);
-  });
-
-  it('испорченная запись устройства — облик по умолчанию', () => {
-    localStorage.setItem(LOOK_KEY, 'neon.12');
-    launch('ios');
-    expect(startTelegram()!.look()).toBe('cord');
-  });
-
-  it('setLook: перекрашивает страницу и края Telegram, будит подписчиков, пишет на устройство и в облако', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
-    const cloud: Record<string, string> = {};
+    const cloud: Record<string, string> = { look: 'telegram.1766400000000', other: '1' };
     launch('ios', RAW, '9.1', cloud);
-    const shell = startTelegram()!;
+    startTelegram();
+    expect(root.style.getPropertyValue('--poster-to')).toBe('#2b55dd');
+    expect(root.hasAttribute('data-look')).toBe(false);
     await paint();
-    const heard: string[] = [];
-    const off = shell.onLook((look) => heard.push(look));
-    shell.setLook('telegram');
-    expect(shell.look()).toBe('telegram');
-    expect(root.dataset.look).toBe('telegram');
-    expect(root.style.getPropertyValue('--bg')).toBe('#212d3b');
-    // Гамма Cord снята целиком: переменных плаката у «Как в Telegram» нет — лист становится поверхностью темы.
-    expect(root.style.getPropertyValue('--poster-from')).toBe('');
-    expect(edges()).toEqual(['#212d3b', '#212d3b', '#212d3b']);
-    expect(heard).toEqual(['telegram']);
-    const written = `telegram.${Date.parse('2026-12-22T12:00:00Z')}`;
-    expect(localStorage.getItem(LOOK_KEY)).toBe(written);
-    await settle();
-    expect(cloud).toEqual({ look: written });
-    // Тот же облик ещё раз — перекраски и оповещения нет.
-    shell.setLook('telegram');
-    expect(heard).toEqual(['telegram']);
-    off();
-    shell.setLook('cord');
-    expect(heard).toEqual(['telegram']);
-    expect(root.dataset.look).toBe('cord');
     expect(root.style.getPropertyValue('--bg')).toBe('#0e1428');
     expect(edges()).toEqual(['#0e1428', '#0e1428', '#0e1428']);
-    // Профиль устройства Cord Mini App не заводит — и выбор облика его не заводит.
-    expect(Object.keys(localStorage)).toEqual([LOOK_KEY]);
+    expect(localStorage.getItem(LOOK_KEY)).toBeNull();
+    expect(cloud).toEqual({ other: '1' });
   });
 
-  it('в облаке запись новее, чем на устройстве, — берётся она: облик выбран на другом устройстве', async () => {
-    localStorage.setItem(LOOK_KEY, 'cord.1766400000000');
-    launch('ios', RAW, '9.1', { look: 'telegram.1766400009999' });
-    const shell = startTelegram()!;
-    const heard: string[] = [];
-    shell.onLook((look) => heard.push(look));
-    // Пока облако не ответило — облик устройства.
-    expect(shell.look()).toBe('cord');
+  it('записи на устройстве нет — облако не спрашивается; выбор из него ничего не меняет', async () => {
+    const cloud = { look: 'telegram.1766400000000' };
+    const calls = launch('ios', RAW, '9.1', cloud);
+    startTelegram();
     await paint();
-    expect(shell.look()).toBe('telegram');
-    expect(heard).toEqual(['telegram']);
-    expect(root.dataset.look).toBe('telegram');
-    expect(edges()).toEqual(['#212d3b', '#212d3b', '#212d3b']);
-    expect(localStorage.getItem(LOOK_KEY)).toBe('telegram.1766400009999');
+    expect(calls.map((call) => call.name)).not.toContain('web_app_invoke_custom_method');
+    expect(edges()).toEqual(['#0e1428', '#0e1428', '#0e1428']);
   });
 
-  it('в облаке запись старее или чужая — остаётся выбор устройства', async () => {
-    localStorage.setItem(LOOK_KEY, 'telegram.1766400009999');
-    launch('ios', RAW, '9.1', { look: 'cord.1766400000000' });
-    const older = startTelegram()!;
+  it('клиент без облака (старая версия) — запись с устройства всё равно убрана', async () => {
+    localStorage.setItem(LOOK_KEY, 'telegram.1766400000000');
+    const calls = launch('ios', RAW, '6.0');
+    expect(startTelegram()).not.toBeNull();
     await settle();
-    expect(older.look()).toBe('telegram');
-    launch('ios', RAW, '9.1', { look: '<script>' });
-    const foreign = startTelegram()!;
-    await settle();
-    expect(foreign.look()).toBe('telegram');
-    expect(localStorage.getItem(LOOK_KEY)).toBe('telegram.1766400009999');
-  });
-
-  it('облако молчит — облик устройства, и выбор человека всё равно применяется', async () => {
-    const calls = launch('ios');
-    const shell = startTelegram()!;
-    await settle();
-    // Запись облака спрошена, но клиент не ответил.
-    expect(calls.map((call) => call.name)).toContain('web_app_invoke_custom_method');
-    expect(shell.look()).toBe('cord');
-    shell.setLook('telegram');
-    expect(shell.look()).toBe('telegram');
-    expect(root.dataset.look).toBe('telegram');
+    expect(localStorage.getItem(LOOK_KEY)).toBeNull();
+    expect(calls.map((call) => call.name)).not.toContain('web_app_invoke_custom_method');
   });
 
   it('класс устройства Android — из User-Agent клиента; не Android или не назван — null', () => {
