@@ -10,11 +10,11 @@ import { unlockNotificationAudio } from '../core/sounds';
 import { installDevicePixel } from '../ui/device-pixel';
 import { installInputModality } from '../ui/input-modality';
 import { installScrollActivity } from '../ui/scroll-activity';
-import { applyLook, DEFAULT_LOOK } from './look';
 import { installMediaAccess } from './media-access';
 import { startReports } from './reports';
 import { startTelegram } from './sdk';
 import { TelegramApp } from './TelegramApp';
+import { applyTheme, cordTheme } from './theme';
 // Путь шрифтов доски (R159) — во входе, раньше ленивого чанка с Excalidraw (см. `src/main.tsx`).
 import '../ui/board/asset-path';
 
@@ -26,11 +26,10 @@ import '../ui/board/asset-path';
 */
 const shell = startTelegram();
 document.documentElement.dataset.telegram = shell ? shell.platform : 'outside';
-// Вне Telegram темы клиента нет: «Откройте Cord из Telegram» — в фирменном облике, ночь или день — по устройству.
+// Вне Telegram темы клиента нет: «Откройте Cord из Telegram» — ночь или день по устройству.
 if (!shell)
-  applyLook(
-    DEFAULT_LOOK,
-    window.matchMedia?.('(prefers-color-scheme: light)').matches ? { bg_color: '#ffffff' } : {},
+  applyTheme(
+    cordTheme(window.matchMedia?.('(prefers-color-scheme: light)').matches ? { bg_color: '#ffffff' } : {}),
   );
 // Telegram Web: доступ к камере и микрофону держит клиент — прослойка встаёт до первого `getUserMedia`.
 if (shell) installMediaAccess();

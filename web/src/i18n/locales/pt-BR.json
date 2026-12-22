@@ -3546,11 +3546,6 @@
           "label": "Invisível",
           "hint": "Amigos e membros das suas conversas não veem aqui em qual reunião você está. Na própria reunião, você aparece."
         },
-        "look": {
-          "label": "Aparência",
-          "cord": "Cord",
-          "telegram": "Como no Telegram"
-        },
         "avatar": {
           "change": "Trocar foto",
           "pick": "Escolher foto",

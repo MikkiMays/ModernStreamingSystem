@@ -1,13 +1,7 @@
 /*
-  Плакат и окошко с маскотом (`Mascot.tsx`). Краска листа — переменные облика `--poster-*` (`look.ts` ставит их у корня
-  только фирменному облику): у «Cord» лист синий, в волнах, текст белый; у «Как в Telegram» переменных нет, и лист —
-  тихая поверхность темы с её текстом. Цветов здесь нет — только токены и переменные облика.
+  Плакат и окошко с маскотом (`Mascot.tsx`): лист синий, в волнах, текст белый. Краска — переменные `--poster-*`
+  (`theme.ts` ставит их у корня). Цветов здесь нет — только токены и эти переменные.
 */
-.tg-poster,
-.tg-window {
-  --sheet-ink: var(--poster-ink, var(--text));
-  --sheet-muted: var(--poster-muted, var(--muted));
-}
 
 /*
   Большой плакат. Текст — колонкой слева, справа место под маскота (`--figure`); лист режет его снизу и справа. Высота
@@ -28,31 +22,28 @@
   padding: var(--space-5);
   padding-inline-end: calc(var(--figure) + var(--space-2));
   border-radius: var(--radius-6);
-  background: var(--surface-1);
-  color: var(--sheet-ink);
+  color: var(--poster-ink);
+  /* Лица на листе: зазор кольца — цвета листа под ними, кольцо «идёт» — светлее, чтобы читалось на синем. */
+  --face-gap: var(--poster-mid);
+  --success: var(--poster-live);
 }
-:root[data-look='cord'] .tg-poster,
-:root[data-look='cord'] .tg-window__sheet {
+.tg-poster,
+.tg-window__sheet {
   background: linear-gradient(118deg, var(--poster-from), var(--poster-mid) 54%, var(--poster-to));
 }
-/*
-  Волны — картинкой поверх градиента, только у фирменного облика (у «Как в Telegram» файл не просится). Слева, под
-  текстом, волны гаснут: заголовок читается на ровном.
-*/
+/* Волны — картинкой поверх градиента. Слева, под текстом плаката, они гаснут: заголовок читается на ровном. */
 .tg-poster__waves {
   position: absolute;
   z-index: -2;
   inset: 0;
   pointer-events: none;
-}
-:root[data-look='cord'] .tg-poster__waves,
-:root[data-look='cord'] .tg-window__sheet::before {
-  background: url('./waves.webp') center / cover no-repeat;
-  opacity: 0.6;
-}
-:root[data-look='cord'] .tg-poster__waves {
   -webkit-mask-image: linear-gradient(90deg, rgb(0 0 0 / 0.25), #000 70%);
   mask-image: linear-gradient(90deg, rgb(0 0 0 / 0.25), #000 70%);
+}
+.tg-poster__waves,
+.tg-window__sheet::before {
+  background: url('./waves.webp') center / cover no-repeat;
+  opacity: 0.6;
 }
 .tg-poster__figure {
   position: absolute;
@@ -121,7 +112,7 @@
 .tg-poster__caption {
   max-width: 100%;
   margin: 0;
-  color: var(--sheet-muted);
+  color: var(--poster-muted);
   font-size: var(--text-sm);
   line-height: 1.35;
   text-wrap: pretty;
@@ -139,7 +130,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  color: var(--sheet-muted);
+  color: var(--poster-muted);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   line-height: var(--leading-tight);
@@ -163,20 +154,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* На синем листе главная кнопка — белая с чернилами ночного синего; у «Как в Telegram» — обычная кнопка темы. */
-:root[data-look='cord'] .tg-poster .ui-button--primary {
+/* На синем листе главная кнопка — белая с чернилами ночного синего. */
+.tg-poster .ui-button--primary {
   --button-bg: var(--poster-button);
   --button-text: var(--poster-button-ink);
   --button-hover: color-mix(in srgb, var(--poster-button), var(--poster-button-ink) 8%);
   --button-active: color-mix(in srgb, var(--poster-button), var(--poster-button-ink) 14%);
   box-shadow: none;
 }
-/* Лица на листе: зазор кольца — цвета листа под ними, кольцо «идёт» — светлее, чтобы читалось на синем. */
-:root[data-look='cord'] .tg-poster {
-  --face-gap: var(--poster-mid);
-  --success: var(--poster-live);
-}
-:root[data-look='cord'] .tg-poster .people-face--more {
+.tg-poster .people-face--more {
   background: var(--poster-from);
   color: var(--poster-ink);
 }
@@ -245,7 +231,6 @@
   inset: 40px 0 0;
   overflow: hidden;
   border-radius: var(--radius-6);
-  background: var(--surface-2);
 }
 .tg-window__sheet::before {
   content: '';

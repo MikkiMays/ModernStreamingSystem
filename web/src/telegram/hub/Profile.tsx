@@ -1,8 +1,8 @@
-import { Suspense, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { Suspense, useId, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronRight, Copy, ImageUp, Pencil, RotateCcw, Undo2 } from 'lucide-react';
-import { avatarTone, hubAvatarLimits, openPicture, usePicture } from '../../core/avatar';
+import { ChevronRight, Copy, ImageUp, Pencil, RotateCcw, Undo2 } from 'lucide-react';
+import { hubAvatarLimits, openPicture } from '../../core/avatar';
 import { failureMessage, failureText, FriendlyError } from '../../core/failure';
 import { AvatarCropper } from '../../ui/AvatarCropper';
 import {
@@ -20,7 +20,6 @@ import { lazyPart } from '../../ui/lazy-part';
 import { Avatar } from '../../ui/primitives';
 import type { TelegramApi, TelegramMe } from '../api';
 import { MascotWindow } from '../art/Mascot';
-import { LOOKS, type Look } from '../look';
 import type { TelegramShell } from '../sdk';
 // Лицо — класс общих частей (`ui/people/people.css`), размер 96 — `hub.css`.
 import '../../ui/people/people.css';
@@ -36,14 +35,12 @@ const ReportForm = lazyPart(() =>
 /**
  * «Профиль» хаба (шаг 5): кто я в Cord из Telegram и что Cord обо мне помнит.
  *
- * Шапка по центру — фото 96 px, за ней размытое пятно того же фото (без фото — цвет пары буквы): один личный штрих
- * экрана. На фото — карандаш: выбрать своё фото (кадр 320 px, `hubAvatarLimits`) или вернуть фото из Telegram. Имя —
- * из Telegram и только для чтения (своё имя — отдельным шагом, если понадобится). Номер Cord копируется нажатием: по
- * нему поддержка найдёт человека, у которого нет почты.
+ * Шапка по центру — фото 96 px на краю синего листа в волнах (`Cover`), как плакат хаба. На фото — карандаш: выбрать
+ * своё фото (кадр 320 px, `hubAvatarLimits`) или вернуть фото из Telegram. Имя — из Telegram и только для чтения (своё
+ * имя — отдельным шагом, если понадобится). Номер Cord копируется нажатием: по нему поддержка найдёт человека, у
+ * которого нет почты.
  *
  * «Невидимка» переключается сразу, не дожидаясь службы; отказ возвращает переключатель и говорит почему под строкой.
- * «Оформление» — облик Mini App: фирменный «Cord» или «Как в Telegram» (`look.ts`); выбор применяется сразу и помнится
- * на устройстве и в облаке Telegram (`shell.setLook`).
  * «Удалить мои данные» — только через диалог, где сказано, что сотрётся; удалось — `onErased` (экран итога Mini
  * App), нет — диалог открыт и под кнопками причина.
  */
@@ -75,7 +72,10 @@ export function Profile({
     return (
       <div className="tg-profile" aria-busy="true">
         <div className="tg-profile__head">
-          <span className="tg-profile__placeholder" />
+          <Cover />
+          <div className="tg-profile__photo">
+            <span className="tg-profile__placeholder" />
+          </div>
         </div>
       </div>
     );
@@ -95,6 +95,11 @@ export function Profile({
   );
 }
 
+/** Лист за фото. От человека не зависит, поэтому стоит и до ответа службы: с профилем он не выскакивает. */
+function Cover() {
+  return <span className="tg-profile__cover" aria-hidden="true" />;
+}
+
 function ProfileView({
   me,
   api,
@@ -112,13 +117,6 @@ function ProfileView({
   const keep = (answer: TelegramMe) => client.setQueryData(ME_KEY, answer);
   const copyLabel = useId();
   const numberId = useId();
-  const lookLabel = useId();
-  const look = useSyncExternalStore(shell.onLook, shell.look);
-  const chooseLook = (next: Look) => {
-    if (next === look) return;
-    shell.haptic('select');
-    shell.setLook(next);
-  };
 
   // Фото. Пока служба принимает выбранный кадр, в шапке уже он: человек видит, что выбрал, а не прежнее фото.
   const file = useRef<HTMLInputElement>(null);
@@ -127,7 +125,6 @@ function ProfileView({
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const shown = sending ?? me.avatar;
-  const [picture, failed] = usePicture(shown);
 
   const forget = () => {
     chosen?.close();
@@ -224,23 +221,7 @@ function ProfileView({
   return (
     <div className="tg-profile">
       <header className="tg-profile__head">
-        {/* Пятно за шапкой: то же фото, размытое, а без фото — цвет пары буквы. Только рисунок. */}
-        <span
-          className="tg-profile__glow"
-          aria-hidden="true"
-          style={{ '--glow': `var(--avatar-${avatarTone(me.name)}-bg)` } as CSSProperties}
-        >
-          {picture && (
-            <img
-              alt=""
-              // Адрес — только картинке в документе, как у `Avatar`: из выброшенной заготовки React запроса нет.
-              ref={(image) => {
-                if (image && image.getAttribute('src') !== picture) image.setAttribute('src', picture);
-              }}
-              onError={failed}
-            />
-          )}
-        </span>
+        <Cover />
         <div className="tg-profile__photo">
           <span className="people-face tg-profile__face" aria-busy={photoBusy || undefined}>
             <Avatar name={me.name} src={shown} />
@@ -344,37 +325,6 @@ function ProfileView({
           )}
         </li>
       </ul>
-
-      {/* Облик: два образца — каждый нарисован своими цветами (`--look-*`, `look.ts`), выбранный отмечен. */}
-      <div className="tg-hub__group tg-look" role="group" aria-labelledby={lookLabel}>
-        <span id={lookLabel} className="tg-profile__label">
-          {t(($) => $.telegram.hub.profile.look.label)}
-        </span>
-        <div className="tg-look__options">
-          {LOOKS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              className="tg-look__option"
-              data-sample={id}
-              aria-pressed={look === id}
-              onClick={() => chooseLook(id)}
-            >
-              <span className="tg-look__sample" aria-hidden="true">
-                <span className="tg-look__sheet">
-                  <i />
-                  <i />
-                </span>
-                <span className="tg-look__line" />
-              </span>
-              <span className="tg-look__name">
-                {look === id && <Check size={16} aria-hidden="true" />}
-                {t(($) => $.telegram.hub.profile.look[id])}
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
 
       <ul className="tg-hub__group">
         <li>

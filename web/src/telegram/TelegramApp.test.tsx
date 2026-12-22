@@ -224,9 +224,6 @@ function shell(): TelegramShell & {
       listeners.add(handler);
       return () => void listeners.delete(handler);
     },
-    look: () => 'cord',
-    onLook: () => () => {},
-    setLook: (look) => calls.push('look:' + look),
     back: (handler) => {
       backHandler = handler;
       calls.push(handler ? 'back:show' : 'back:hide');
@@ -1418,7 +1415,7 @@ describe('Mini App: возврат во встречу', () => {
 
   /*
     Тему встречи беседы ведёт Telegram (L2): переключили ночной режим посреди встречи — встреча следует за ним. Схему
-    у корня пишет оболочка (`sdk.ts`, `applyTheme`) вместе с цветами Telegram; Mini App своё `data-theme` поверх не
+    у корня пишет оболочка (`sdk.ts`, `applyTheme`) вместе с гаммой Cord; Mini App своё `data-theme` поверх не
     кладёт, а выбора темы у встречи беседы нет.
   */
   it('Telegram сменил тему посреди встречи — тема встречи следует', async () => {

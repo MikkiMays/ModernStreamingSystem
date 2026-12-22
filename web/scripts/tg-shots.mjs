@@ -36,7 +36,7 @@
 // дневной теме iOS, где секции белые, как фон (`hub-home-ios`): группы и панель должны оставаться отличимы. Вычищенное
 // фото лица — буква, и адрес спрошен один раз на всю страницу (память неудач общая на лица и знаки мест).
 // Шаг 5, задача 9: «Профиль» (`app/me` подменой) — с фото из Telegram, со своим фото (в меню карандаша — «Вернуть фото
-// из Telegram»), без фото (буква и пятно цвета её пары), с включённой «Невидимкой», диалог «Удалить мои данные?», лист
+// из Telegram»), без фото (буква), с включённой «Невидимкой», диалог «Удалить мои данные?», лист
 // «Поддержка» с контактом и экран «Данные удалены» после `DELETE app/me`; «Профиль» по-немецки и в дневной iOS;
 // «Магазин» — сцена «Скоро».
 // Итоговая проверка шага 5: смена темы iOS посреди встречи с открытым чатом (`theme-switch-ios`: день → ночь и ночь →
@@ -66,20 +66,15 @@
 // `passes/enter`) и ядро — подменой. Проверка утечки — по каждому запросу страницы (`page.on('request')`, и
 // навигации, и сокеты): ни пропуска, ни ключа гостя в адресе (фрагмент браузер не отправляет — он не в счёт). Все они
 // входят в `step4b`.
-// Волна оформления (22.12.2026): два облика Mini App. Пятый аргумент — облик кадров: `cord` (фирменный, он же по
-// умолчанию — без аргумента устройство ничего не помнит) или `telegram` («Как в Telegram»); выбор кладётся в
-// `localStorage` до загрузки страницы, как его помнит устройство. Новые сцены хаба: «Сейчас тихо» (`hub-home-idle`:
-// беседы есть, никто не сидит), смена вкладки и нажатие на видео (`hub-motion`: рядом с кадром — `.webm`, движение
-// смотрится покадрово), выбор облика в «Профиле» (`hub-profile-look`: нажат «Как в Telegram»). Четвёртым аргументом
-// `look` — все сцены, которых коснулся облик (хаб, место, отказы, «вне Telegram»).
+// Волна оформления (22.12.2026): «Сейчас тихо» (`hub-home-idle`: беседы есть, никто не сидит), смена вкладки и нажатие
+// на видео (`hub-motion`: рядом с кадром — `.webm`, движение смотрится покадрово). Четвёртым аргументом `look` — все
+// сцены, которых коснулся облик (хаб, место, отказы, «вне Telegram»).
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
 const base = process.argv[2] ?? 'http://127.0.0.1:4317';
 const out = process.argv[3] ?? '../backlog/screens/telegram/after';
 const only = process.argv[4]?.split(',').filter(Boolean) ?? null;
-/** Облик, который «помнит устройство»; нет — первый запуск (облик по умолчанию). */
-const look = process.argv[5] ?? null;
 mkdirSync(out, { recursive: true });
 
 const NIGHT = {
@@ -629,17 +624,6 @@ const SCENES = {
     },
   }),
   'hub-profile-none': hubScene('Профиль', hubAnswer, { me: () => ({ json: me({ avatar: null }) }) }),
-  // «Оформление»: нажат другой облик — страница перекрашена сразу, выбор — в `localStorage` и в облаке Telegram.
-  'hub-profile-look': hubScene('Профиль', hubAnswer, {
-    widths: [390],
-    me: () => ({ json: me() }),
-    act: async (page) => {
-      await openTab(page, 'Профиль');
-      const other = (await page.evaluate(() => document.documentElement.dataset.look)) === 'cord';
-      await page.getByRole('button', { name: other ? 'Как в Telegram' : 'Cord', exact: true }).click();
-      await page.waitForTimeout(400);
-    },
-  }),
   // Профиль не загрузился: грустный маскот, причина и «Повторить».
   'hub-profile-failed': hubScene('Профиль', hubAnswer, {
     widths: [390],
@@ -1262,8 +1246,6 @@ async function shot(browser, name, scene, theme, scheme = 'dark', width = 390) {
   });
   const page = await context.newPage();
   if (scene.telegram === undefined) await page.addInitScript(bridge);
-  // Облик, который помнит устройство (`look.ts`: `<облик>.<время выбора>`); сцена выбора облика кладёт свой.
-  if (look) await page.addInitScript((value) => localStorage.setItem('cord:tg:look', value), `${look}.1`);
   const answer = async (route, make) => {
     const { status = 200, json } = make();
     await route.fulfill({ status, json, headers: { 'Content-Type': 'application/json' } });

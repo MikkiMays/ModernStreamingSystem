@@ -1,12 +1,12 @@
 /*
-  Движение Mini App (волна оформления, 22.12.2026) — общее для обоих обликов. Только `transform` и `opacity`.
+  Движение Mini App (волна оформления, 22.12.2026). Только `transform` и `opacity`.
 
   Пружины — `linear()` из выборки затухающей пружины (масса 1; жёсткость и затухание — в скобках), со своей
   длительностью: кривая и время ходят парой. Браузер без `linear()` (Safari до 17.2, Chrome до 113) берёт кривую Безье
   с лёгким перелётом и время короче.
 
   Всё движение — под `prefers-reduced-motion: no-preference`. Слабый Android (`data-perf="low"`: класс устройства из
-  User-Agent клиента, `sdk.ts`) получает проявление без пружин, без размытия панели и без вечных анимаций.
+  User-Agent клиента, `sdk.ts`) получает проявление без пружин и без вечных анимаций.
 */
 :root[data-telegram] {
   /* Упругая (320/16): отпускание кнопки, значок вкладки. */
@@ -135,8 +135,7 @@
       transform var(--tg-press-time) ease-out;
   }
   .tg-hub__row,
-  .tg-profile__number,
-  .tg-look__option {
+  .tg-profile__number {
     transition:
       background-color var(--motion-fast) var(--ease-standard),
       transform var(--tg-spring-bouncy-time) var(--tg-spring-bouncy);
@@ -147,8 +146,7 @@
       background-color var(--motion-fast) var(--ease-standard),
       transform var(--tg-press-time) ease-out;
   }
-  .tg-profile__number:active,
-  .tg-look__option:active {
+  .tg-profile__number:active {
     transform: scale(0.96);
     transition:
       background-color var(--motion-fast) var(--ease-standard),
@@ -288,7 +286,7 @@
 
 /*
   Слабый Android: экран проявляется без сдвига и пружин, плашка и значки не играют, кольцо «идёт» и дыхание точки
-  стоят, у панели вкладок нет размытия.
+  стоят.
 */
 :root[data-perf='low'] :is(.tg-hub__view, .tg-screen__card) {
   animation: tg-fade var(--motion-base) ease-out backwards;
@@ -302,9 +300,4 @@
 }
 :root[data-perf='low'] .tg-live-dot::after {
   content: none;
-}
-:root[data-perf='low'] .tg-tabbar {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--surface-1);
 }
