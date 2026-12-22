@@ -51,6 +51,22 @@ test("cohost rejects ambiguous SNI, unsafe hosts and internal service port colli
   assert.throws(() => createEdge({ ...hosts, app: "-meet.example.test" }));
 });
 
+test("вход ведёт и пульт: сертификат клиента требуется и там, без пульта маршрут один", () => {
+  const entry = (extra) => {
+    const config = createEdge({ ...hosts, "entry-from": "198.51.100.7", ...extra });
+    return { main: config.apps.layer4.servers.main.routes, wrapped: config.apps.http.servers.entry.listener_wrappers[1].routes };
+  };
+  const { main, wrapped } = entry({ admin: "admin.example.test" });
+  // Закрыть безымянный вход, имя приложения, проверка Let's Encrypt, пульт — те же маршруты, что на 443.
+  assert.equal(wrapped.length, 4);
+  assert.deepEqual(wrapped[0].handle, [{ handler: "close" }]);
+  assert.deepEqual(wrapped.slice(-2), main.slice(-2));
+  const [policy] = wrapped.at(-1).handle[0].connection_policies;
+  assert.equal(policy.client_authentication.mode, "require_and_verify");
+  assert.deepEqual(policy.alpn, ["h2", "http/1.1"]);
+  assert.equal(entry({}).wrapped.length, 2);
+});
+
 test("admin console name (R207, R211) gets a certificate, its own gateway port and a client-certificate check, strict mode only", () => {
   const config = createEdge({ ...hosts, admin: "admin.example.test" });
   assert.deepEqual(config.apps.tls.certificates.automate, [...Object.values(hosts), "admin.example.test"]);
@@ -145,7 +161,7 @@ test("HTTP-01 выключен всегда: сертификат проверя
 });
 
 // Ревью задачи 2 (Р13): без `--entry-from` порт входа не проверяется на конфликты — установка с 8444 у шлюза, крюков,
-// пульта или чужого сайта собирается, как до входа. HTTP/2 — только у имени приложения (22.12.2026).
+// пульта или чужого сайта собирается, как до входа. HTTP/2 — у имени приложения и пульта (22.12.2026).
 // Прочее ожидаемое — вывод генератора 5bbbfebe для тех же аргументов (с
 // `legacy-hosts` политика выпуска была и там, поэтому совпадает целиком).
 test("без входа порт 8444 свободен для служб: вывод — как у генератора до входа", () => {

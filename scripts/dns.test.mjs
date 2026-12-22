@@ -93,7 +93,7 @@ test("зона стенда callcord.ru: апекс, rtc и turn на машин
     zone.filter((r) => r.type === "A").map((r) => [r.name, r.content, r.ttl]),
     [
       ["callcord.ru", "94.130.65.206", 60],
-      ["admin.callcord.ru", "94.130.65.206", 60],
+      ["admin.callcord.ru", "168.113.197.166", 60],
       ["rtc.callcord.ru", "94.130.65.206", 60],
       ["turn.callcord.ru", "94.130.65.206", 60],
     ],
