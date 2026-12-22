@@ -3446,6 +3446,12 @@
         "people_other": "{{count}} Personen im Meeting",
         "more": "{{count}} weitere"
       },
+      "idle": {
+        "title": "Gerade ist es ruhig",
+        "body": "Niemand ist im Meeting. Tritt als Erster bei, die anderen kommen nach.",
+        "bodyNone": "Niemand ist im Meeting.",
+        "enter": "Als Erster beitreten"
+      },
       "places": {
         "title": "Meine Chats",
         "noMeeting": "Noch kein Meeting",
@@ -3469,8 +3475,8 @@
         }
       },
       "shop": {
-        "title": "Shop",
-        "body": "Bald verfügbar."
+        "title": "Der Shop öffnet bald",
+        "body": "Wir räumen noch die Regale ein."
       },
       "profile": {
         "name": {
@@ -3485,6 +3491,11 @@
         "invisible": {
           "label": "Unsichtbar",
           "hint": "Freunde und Mitglieder deiner Chats sehen hier nicht, in welchem Meeting du bist. Im Meeting selbst bist du sichtbar."
+        },
+        "look": {
+          "label": "Darstellung",
+          "cord": "Cord",
+          "telegram": "Wie in Telegram"
         },
         "avatar": {
           "change": "Foto ändern",

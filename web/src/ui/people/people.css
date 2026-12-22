@@ -83,6 +83,29 @@
 .people-faces--small > .people-face {
   --face: 24px;
 }
+/*
+  Маленькие лица под названием беседы (строка хаба Mini App): 20 px внахлёст, кольцо — только зазор цвета группы, без
+  зелёного; «+N» — числом рядом, а не кружком: в кружке 20 px число не читалось бы.
+*/
+.people-faces--tiny {
+  padding: var(--hairline-strong) 0;
+}
+.people-faces--tiny > .people-face {
+  --face: 20px;
+  box-shadow: 0 0 0 var(--hairline-strong) var(--face-gap, var(--surface-1));
+}
+.people-faces--tiny > .people-face:first-child {
+  margin-inline-start: var(--hairline-strong);
+}
+.people-faces--tiny > .people-face + .people-face--more {
+  width: auto;
+  margin-inline-start: var(--space-2);
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
 .people-face > .avatar {
   width: var(--face);
   height: var(--face);

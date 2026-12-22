@@ -1,19 +1,19 @@
 import { useTranslation } from 'react-i18next';
-import { Empty } from './parts';
-import { TAB_ICONS } from './TabBar';
+import { Poster } from '../art/Mascot';
 
 /**
- * «Магазин» хаба (шаг 5) — пока сцена «Скоро»: значок в тихом круге, имя раздела и одна строка, по центру, как пустые
- * состояния прочих вкладок. Своя сцена в облике хаба, а не экран Mini App (`Screen` — целая страница со знаком Cord и
- * своей загрузкой, Ruling 20). Кнопок нет — делать здесь пока нечего; значка «скоро» на вкладке тоже нет.
+ * «Магазин» хаба (шаг 5) — пока «скоро»: плакат с маскотом, который показывает на будущую витрину, заголовок и одна
+ * строка. Своя сцена в облике хаба, а не экран Mini App (`Screen` — целая страница со знаком Cord и своей загрузкой,
+ * Ruling 20). Кнопок нет — делать здесь пока нечего; значка «скоро» на вкладке тоже нет.
  */
 export function Shop() {
   const { t } = useTranslation();
   return (
-    <Empty
-      icon={TAB_ICONS.shop}
+    <Poster
+      pose="present"
+      tall
       title={t(($) => $.telegram.hub.shop.title)}
-      body={t(($) => $.telegram.hub.shop.body)}
+      caption={t(($) => $.telegram.hub.shop.body)}
     />
   );
 }

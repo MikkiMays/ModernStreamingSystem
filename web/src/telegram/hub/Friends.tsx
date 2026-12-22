@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
-import { Users } from 'lucide-react';
 import { Button } from '../../ui/kit';
 import { Avatar } from '../../ui/primitives';
 import type { HubFriend, HubPlace, TelegramHub } from '../api';
+import { COUCH } from '../art';
+import { Scene } from '../art/Mascot';
 import { placeTitle } from '../Place';
 import { Empty, Section } from './parts';
 // Лицо и точка «идёт» — классы общих частей (`ui/people/people.css`): их файл подключает «Главная» хаба.
@@ -14,7 +15,7 @@ import '../../ui/people/people.css';
  * Кто сейчас во встрече моей беседы — первым: вторая строка «где» с точкой «идёт» и кнопка «Зайти». Место служба
  * называет, только если это моя беседа с подтверждённым членством и друг не «Невидимка» (их «где» в ответе нет
  * вовсе); место, которого нет среди мест хаба, — как без места. Заголовки «Сейчас во встречах» и «Все» — только когда
- * есть обе части. Друзей нет — что здесь будет и «К беседам» (`onHome`).
+ * есть обе части. Друзей нет — картинка «друзья на диване», что здесь будет и «К беседам» (`onHome`).
  */
 export function Friends({
   hub,
@@ -34,7 +35,7 @@ export function Friends({
   if (!hub.friends.length)
     return (
       <Empty
-        icon={Users}
+        art={<Scene picture={COUCH} />}
         title={t(($) => $.telegram.hub.friends.empty.title)}
         body={t(($) => $.telegram.hub.friends.empty.body)}
       >
