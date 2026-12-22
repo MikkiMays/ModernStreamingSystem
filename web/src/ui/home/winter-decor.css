@@ -38,6 +38,7 @@
   fill: none;
   stroke: #05070d;
   stroke-width: 1.7;
+  stroke-linecap: round;
   stroke-linejoin: round;
 }
 .winter__socket {
@@ -66,10 +67,16 @@
     opacity: 0.55;
   }
 }
+@media (min-width: 960px) {
+  .winter__strands [data-narrow] {
+    display: none;
+  }
+}
 @media (max-width: 959px) {
-  /* Узкий экран: сверху полоса с меню — нити висят из-под неё. */
-  .winter__strands {
-    top: calc(56px + env(safe-area-inset-top, 0px));
+  /* Снег — в рост экрана, а не всей страницы: слой с длинным списком был бы в несколько экранов памяти. */
+  .winter__snow {
+    bottom: auto;
+    height: calc(100lvh + var(--tile));
   }
   .winter__strands [data-wide] {
     display: none;
@@ -160,6 +167,12 @@
     padding-top: 84px;
   }
 }
+/* Узкий экран: нити начинаются от самого верха страницы, за полосой с меню, — под ней места нужно меньше. */
+@media (max-width: 959px) {
+  [data-palette='newyear'] .home-stage__main {
+    padding-top: 52px;
+  }
+}
 
 /* ---------- шары ---------- */
 [data-palette='newyear'] .winter-baubles {
@@ -245,7 +258,7 @@
 @container home-entry (max-width: 699px) {
   [data-palette='newyear'] .winter-baubles {
     left: auto;
-    top: -72px;
+    top: -92px;
     right: 0;
     width: 150px;
   }
@@ -265,10 +278,5 @@
 @media (max-width: 959px) and (max-height: 900px) {
   [data-palette='newyear'] .winter-trees {
     display: none;
-  }
-}
-@media (max-width: 599px) and (max-height: 720px) {
-  [data-palette='newyear'] .home-stage__main {
-    padding-top: 60px;
   }
 }
