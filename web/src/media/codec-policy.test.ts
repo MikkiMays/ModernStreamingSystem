@@ -44,6 +44,7 @@ const software = probe(
   ['vp9', 'L1T3', 'sw'],
   ['vp9', 'L1T1', 'sw'],
   ['vp9', 'L3T3_KEY', 'sw'],
+  ['vp9', 'L2T3_KEY', 'sw'],
   ['h264', 'L1T1', 'sw'],
 );
 /** RTX 30: NVENC H.264/H.265, без AV1. `encodingInfo` честно не знает про ловушку CB. */
@@ -129,6 +130,18 @@ describe('лестница камеры ПК', () => {
     // Шесть ядер: программный VP9 камере уже не по бюджету (R189) — H.264 без слоёв.
     expect(decideCodec(input({ cores: 6 }))).toMatchObject({ codec: 'h264', hw: false });
     expect(decideCodec(input({ cores: 16, platform: 'desktop' })).scalabilityMode).toBe('L1T3');
+  });
+
+  it('K-SVC на 480p — два размера, а не три: четверть (120) libvpx не кодирует, и SFU ошибался слоем', () => {
+    const level480 = { width: 854, height: 480, fps: 30, bitrate: 1_200_000 };
+    const two = decideCodec(input({ cores: 8, level: level480 }));
+    expect(two).toMatchObject({ codec: 'vp9', hw: false, simulcast: false, scalabilityMode: 'L2T3_KEY' });
+    // Браузер про два слоя не ответил — прежние три, а не потеря слоёв.
+    const old = { ...software, ...probe(['vp9', 'L2T3_KEY', 'no']) };
+    expect(decideCodec(input({ cores: 8, level: level480, probe: old })).scalabilityMode).toBe('L3T3_KEY');
+    // Уровень сменили на ходу — слои подстраиваются на месте: ради их числа камера не гаснет у зрителей.
+    expect(sameShape(two, decideCodec(input({ cores: 8 })))).toBe(true);
+    expect(sameShape(two, { ...two, scalabilityMode: 'L1T3' })).toBe(false);
   });
 
   it('программный H.264 — последняя ступень, когда в железе нет ничего', () => {
@@ -326,10 +339,19 @@ describe('сторож и вопросы кодировщику', () => {
       probeKey(q.codec, q.mode),
     );
     expect(asked).toEqual(
-      expect.arrayContaining(['av1/L1T3', 'av1/L1T1', 'h265/L1T1', 'vp9/L1T3', 'vp9/L3T3_KEY', 'h264/L1T1']),
+      expect.arrayContaining([
+        'av1/L1T3',
+        'av1/L1T1',
+        'h265/L1T1',
+        'vp9/L1T3',
+        'vp9/L3T3_KEY',
+        'vp9/L2T3_KEY',
+        'h264/L1T1',
+      ]),
     );
     const screen = probeQueries({ source: 'screen-smooth', platform: 'electron' }).map((q) => q.mode);
     expect(screen).not.toContain('L3T3_KEY');
+    expect(screen).not.toContain('L2T3_KEY');
   });
 
   it('без ответов кодировщика — H.264, если браузер его отдаёт, иначе VP8', () => {

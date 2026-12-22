@@ -34,7 +34,7 @@ export const isCodec = (value: unknown): value is Codec => CODECS.includes(value
 export type PolicySource = 'camera' | 'screen-smooth' | 'screen-sharp';
 export type PolicyPlatform = 'electron' | 'desktop' | 'mobile' | 'telegram';
 /** Режимы слоёв, которые публикует Cord. У H.264, H.265 и VP8 — всегда `L1T1`. */
-export type Scalability = 'L1T1' | 'L1T3' | 'L3T3_KEY';
+export type Scalability = 'L1T1' | 'L1T3' | 'L2T3_KEY' | 'L3T3_KEY';
 export type GpuVendor = 'nvidia' | 'amd' | 'intel' | 'apple' | 'qualcomm' | 'arm' | 'other';
 
 /** Ответ `encodingInfo` на один вопрос. */
@@ -220,6 +220,13 @@ const ladderOf = (input: Pick<PolicyInput, 'platform' | 'source'>) =>
  */
 const layered = (input: Pick<PolicyInput, 'platform' | 'source' | 'cameraLayers'>) =>
   input.platform === 'electron' || (input.source === 'camera' && !!input.cameraLayers);
+const ksvc = (mode: Scalability | undefined) => mode === 'L3T3_KEY' || mode === 'L2T3_KEY';
+/**
+ * Мельче 135 по короткой стороне libvpx слой не кодирует (`kMinVp9SvcShortSideLength`): `L3T3_KEY` на 480p выходил двумя
+ * слоями, 240 и 480, а LiveKit объявлял SFU три — 120, 240 и 480. SFU ошибался на слой: миниатюра в 120–266 пикселей
+ * получала полный кадр, 0,7 Мбит/с вместо 0,2 (замер 22.12.2026). Поэтому у кадра мельче 540 — сразу два.
+ */
+const KSVC_MIN_SIDE = 135;
 /** K-SVC — только когда кодирует и так процессор и ему есть чем (Р-47 п. 5). */
 const KSVC_CORES = 8;
 /**
@@ -241,8 +248,7 @@ function simulcastOf(rung: Rung, mode: Scalability | undefined, input: PolicyInp
   if (input.source === 'camera' && input.orderedPath) return false;
   // Показ VP9/AV1 по rid — никогда (ревью волны 2): каждый слой — своя сессия кодировщика, а показу хватает временных
   // слоёв `L1T3` одного потока.
-  if (svc(rung.codec))
-    return input.source === 'camera' && rung.hw && !!input.svcSimulcast && mode !== 'L3T3_KEY';
+  if (svc(rung.codec)) return input.source === 'camera' && rung.hw && !!input.svcSimulcast && !ksvc(mode);
   if (rung.hw) return true;
   return input.platform !== 'electron' && softwareLayers(input);
 }
@@ -253,16 +259,21 @@ function simulcastOf(rung: Rung, mode: Scalability | undefined, input: PolicyInp
  * Показ VP9/AV1 — только `L1T3`: LiveKit сам ставит показу `L1T3`, когда не раскладывает его по rid,
  * и опубликовать то, чего кодировщик в железе не умеет, значило бы молча уйти в libvpx. Камера —
  * `L1T3`, а если железо умеет только один слой — `L1T1`: аппаратный AV1 без временных слоёв лучше
- * программного. Программный VP9 камеры на ПК при восьми и больше ядрах — K-SVC `L3T3_KEY`.
+ * программного. Программный VP9 камеры на ПК при восьми и больше ядрах — K-SVC `L3T3_KEY`, а у кадра мельче 540 —
+ * `L2T3_KEY` (`KSVC_MIN_SIDE`). Уровень не назван (вопросы кодировщику) — оба.
  */
 function modesFor(
   rung: Rung,
-  input: Pick<PolicyInput, 'platform' | 'source' | 'cameraLayers' | 'cores' | 'health'>,
+  input: Pick<PolicyInput, 'platform' | 'source' | 'cameraLayers' | 'cores' | 'health'> & {
+    level?: PolicyLevel;
+  },
 ) {
   if (!svc(rung.codec)) return ['L1T1'] as const;
   if (input.source !== 'camera') return ['L1T3'] as const;
   if (!rung.hw && layered(input) && (input.cores ?? 0) >= KSVC_CORES && !input.health?.cpuTight)
-    return ['L3T3_KEY', 'L1T3'] as const;
+    return input.level && Math.min(input.level.width, input.level.height) / 4 >= KSVC_MIN_SIDE
+      ? (['L3T3_KEY', 'L1T3'] as const)
+      : (['L2T3_KEY', 'L3T3_KEY', 'L1T3'] as const);
   return rung.hw ? (['L1T3', 'L1T1'] as const) : (['L1T3'] as const);
 }
 
@@ -432,13 +443,16 @@ function reasonOf(skipped: readonly Skip[], hardware: boolean): ChoiceReason {
   return hardware ? 'hardware' : 'software';
 }
 
-/** Меняет ли новое решение то, что уходит в сеть (то есть нужна ли переопубликация). */
+/**
+ * Меняет ли новое решение то, что уходит в сеть (то есть нужна ли переопубликация). Два или три размера у K-SVC — не
+ * повод: уровень меняют на ходу, и камера у зрителей ради числа слоёв не гаснет; верное встанет при следующем старте.
+ */
 export function sameShape(a: PublishShape | undefined, b: PublishShape | undefined): boolean {
   return (
     !!a &&
     !!b &&
     a.codec === b.codec &&
-    a.scalabilityMode === b.scalabilityMode &&
+    (a.scalabilityMode === b.scalabilityMode || (ksvc(a.scalabilityMode) && ksvc(b.scalabilityMode))) &&
     a.simulcast === b.simulcast &&
     a.backup === b.backup
   );
