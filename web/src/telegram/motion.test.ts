@@ -82,8 +82,7 @@ describe('motion.css', () => {
     }
   });
 
-  it('слабому Android (data-perf="low") — без размытия панели, без бесконечных колец и без въезда маскота', () => {
-    expect(plain).toMatch(/:root\[data-perf='low'\] \.tg-tabbar\s*\{[^}]*backdrop-filter:\s*none/);
+  it('слабому Android (data-perf="low") — без бесконечных колец и без въезда маскота', () => {
     expect(plain).toMatch(/:root\[data-perf='low'\] \.tg-live-dot::after\s*\{[^}]*content:\s*none/);
     expect(plain).toMatch(/:root\[data-perf='low'\][^{]*\.tg-poster__mascot[^{]*\{[^}]*animation:\s*none/);
   });
@@ -94,7 +93,7 @@ describe('motion.css', () => {
   });
 });
 
-describe('облик в стилях: цвета — токенами и переменными облика', () => {
+describe('цвета в стилях — токенами и переменными плаката', () => {
   it('в стилях плаката, хаба и движения нет цветов числами (кроме маски волн)', () => {
     for (const [name, text] of Object.entries({ art, hub, motion: css })) {
       const body = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/mask-image:[^;]+;/g, '');
@@ -102,10 +101,7 @@ describe('облик в стилях: цвета — токенами и пер�
     }
   });
 
-  it('фирменный плакат — только у data-look="cord": у «Как в Telegram» волны не просятся', () => {
-    const body = art.replace(/\/\*[\s\S]*?\*\//g, '');
-    for (const [rule] of body.matchAll(/[^{}]+\{[^{}]*waves\.webp[^{}]*\}/g))
-      expect(rule).toContain(":root[data-look='cord']");
-    expect(body).toContain('waves.webp');
+  it('размытия в хабе нет: на слабом WebView оно тормозит прокрутку', () => {
+    expect(hub.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/backdrop-filter|filter:\s*blur/);
   });
 });

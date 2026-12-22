@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import tokens from '../styles/tokens.css?raw';
-import { BOOT_BACKGROUND } from './theme';
 
 /**
  * `tg.html` — второй HTML-вход (Mini App Telegram). Сцена загрузки у него та же, что у `index.html`
@@ -53,8 +52,9 @@ describe('tg.html — вход Mini App', () => {
 
   it('фон до JS — всегда тёмный токен, без светлой темы (белой вспышки нет)', () => {
     const ink = /--palette-ink-900:\s*(#[0-9a-f]{6})/.exec(tokens)?.[1];
-    expect(ink).toBe(BOOT_BACKGROUND);
-    expect(style(tg)).toMatch(new RegExp(`html,\\s*body\\s*\\{\\s*background: ${BOOT_BACKGROUND};`));
+    // Заставка BotFather — этого же цвета.
+    expect(ink).toBe('#111419');
+    expect(style(tg)).toMatch(new RegExp(`html,\\s*body\\s*\\{\\s*background: ${ink};`));
     expect(style(tg)).not.toContain('prefers-color-scheme');
     expect(style(tg)).not.toContain('#f6f7fa');
     expect(tg).toContain('<meta name="color-scheme" content="dark" />');

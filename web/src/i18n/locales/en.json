@@ -3509,11 +3509,6 @@
           "label": "Invisible",
           "hint": "Friends and members of your chats can't see here which meeting you're in. In the meeting itself, you're visible."
         },
-        "look": {
-          "label": "Appearance",
-          "cord": "Cord",
-          "telegram": "Like Telegram"
-        },
         "avatar": {
           "change": "Change photo",
           "pick": "Choose photo",
