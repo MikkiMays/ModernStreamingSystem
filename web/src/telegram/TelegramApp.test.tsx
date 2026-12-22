@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { forgoDeviceProfile } from '../core/identity';
 import { maintenance } from '../core/maintenance';
 import { startTelegram, type TelegramShell } from './sdk';
 
@@ -248,6 +249,8 @@ function noDeviceProfile() {
 }
 
 beforeEach(() => {
+  // Как `startReports` на настоящей странице: аналитика уходит по таймеру и без этого несла бы профиль устройства.
+  forgoDeviceProfile();
   localStorage.clear();
   sessionStorage.clear();
   asked.length = 0;
@@ -261,6 +264,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  forgoDeviceProfile(false);
   vi.unstubAllGlobals();
 });
 
