@@ -2592,7 +2592,17 @@
       "validity": "Valido 24 ore o fino alla fine della riunione.",
       "ownerRights": "I diritti di host restano solo a te."
     },
-    "parseFailed": "Inserisci le 9 cifre del codice o il link di invito completo"
+    "parseFailed": "Inserisci le 9 cifre del codice o il link di invito completo",
+    "friends": {
+      "title": "Invita amici",
+      "short": "Invita",
+      "description": "Cord pubblicherà un invito nella chat «{{chat}}»: si entra con un tocco.",
+      "card": "Biglietto d’invito",
+      "publish": "Invita nella chat",
+      "sent": "Invito pubblicato",
+      "share": "Invia su Telegram",
+      "shareText": "Entra nella riunione «{{title}}» su Cord"
+    }
   },
   "app": {
     "elsewhere": "La riunione continua in un'altra scheda",

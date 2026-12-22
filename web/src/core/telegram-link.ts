@@ -74,6 +74,9 @@ export interface TelegramLinkStatus {
   code: { expiresAt: string } | null;
 }
 
+/** Вид приглашения в беседу: разговор или то, чем заняты во встрече (`cards.Kinds` службы). */
+export type InviteKind = 'talk' | 'cinema' | 'music' | 'chess' | 'durak' | 'poker' | 'gartic' | 'board';
+
 /** Служба ходит в ядро и в учёт: ответ дольше обычных 8 с. */
 const WAIT_MS = 15_000;
 
@@ -157,11 +160,20 @@ export class TelegramLinkApi {
     return this.call<void>('DELETE', '/host');
   }
 
-  private async call<T>(method: string, path: string, signal?: AbortSignal): Promise<T> {
+  /** «Пригласить друзей»: Cord публикует карточку в беседе встречи. Зовёт любой, кто сидит во встрече. */
+  invite(kind: InviteKind): Promise<void> {
+    return this.call<void>('POST', '/invite', undefined, { kind });
+  }
+
+  private async call<T>(method: string, path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
     try {
       return await request<T>(
         `${this.room}${path}`,
-        { method, signal: within(WAIT_MS, signal) },
+        {
+          method,
+          signal: within(WAIT_MS, signal),
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        },
         this.credential,
       );
     } catch (error) {

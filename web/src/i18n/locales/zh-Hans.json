@@ -2532,7 +2532,17 @@
       "validity": "24 小时内或会议结束前有效。",
       "ownerRights": "主持人权限只属于你。"
     },
-    "parseFailed": "请输入 9 位代码或完整的邀请链接"
+    "parseFailed": "请输入 9 位代码或完整的邀请链接",
+    "friends": {
+      "title": "邀请好友",
+      "short": "邀请",
+      "description": "Cord 会在群聊“{{chat}}”中发布邀请，点一下即可加入。",
+      "card": "邀请卡片",
+      "publish": "发到群聊",
+      "sent": "邀请已发布",
+      "share": "通过 Telegram 发送",
+      "shareText": "来 Cord 加入会议“{{title}}”"
+    }
   },
   "app": {
     "elsewhere": "会议正在另一个标签页中进行",

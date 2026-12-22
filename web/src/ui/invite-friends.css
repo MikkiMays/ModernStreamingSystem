@@ -1,0 +1,13 @@
+/* «Пригласить друзей» в беседу Telegram (`InviteFriends.tsx`): карточка, которую опубликует Cord, и кнопка. */
+.invite-friends {
+  display: grid;
+  gap: var(--space-4);
+}
+.invite-friends__card {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-4);
+  background: var(--surface-2);
+}

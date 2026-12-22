@@ -15,6 +15,8 @@ export interface StageExit {
   away: boolean;
   /** Уйти к участникам; `null` — интеграция не на сцене встречи. */
   leave: (() => void) | null;
+  /** «Пригласить друзей» из шапки интеграции; нет — звать нельзя (гость беседы) или это не встреча. */
+  invite?: (() => void) | undefined;
 }
 
 export const StageExitContext = createContext<StageExit>({ away: false, leave: null });

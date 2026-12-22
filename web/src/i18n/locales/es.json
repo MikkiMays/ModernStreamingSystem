@@ -2592,7 +2592,17 @@
       "validity": "Válida durante 24 horas o hasta que termine la reunión.",
       "ownerRights": "Los derechos de anfitrión siguen siendo solo tuyos."
     },
-    "parseFailed": "Introduce los 9 dígitos del código o el enlace de invitación completo"
+    "parseFailed": "Introduce los 9 dígitos del código o el enlace de invitación completo",
+    "friends": {
+      "title": "Invitar a amigos",
+      "short": "Invitar",
+      "description": "Cord publicará una invitación en el chat «{{chat}}»: se entra con un toque.",
+      "card": "Tarjeta de invitación",
+      "publish": "Invitar en el chat",
+      "sent": "Invitación publicada",
+      "share": "Enviar por Telegram",
+      "shareText": "Únete a la reunión «{{title}}» en Cord"
+    }
   },
   "app": {
     "elsewhere": "La reunión continúa en otra pestaña",

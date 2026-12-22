@@ -2562,7 +2562,17 @@
       "validity": "Gültig für 24 Stunden oder bis zum Ende des Meetings.",
       "ownerRights": "Die Host-Rechte bleiben nur bei dir."
     },
-    "parseFailed": "Gib den 9-stelligen Code oder den vollständigen Einladungslink ein"
+    "parseFailed": "Gib den 9-stelligen Code oder den vollständigen Einladungslink ein",
+    "friends": {
+      "title": "Freunde einladen",
+      "short": "Einladen",
+      "description": "Cord veröffentlicht eine Einladung im Chat „{{chat}}“ – beitreten mit einem Tipp.",
+      "card": "Einladungskarte",
+      "publish": "In den Chat einladen",
+      "sent": "Einladung ist im Chat",
+      "share": "In Telegram senden",
+      "shareText": "Komm in das Meeting „{{title}}“ in Cord"
+    }
   },
   "app": {
     "elsewhere": "Das Meeting läuft in einem anderen Tab weiter",

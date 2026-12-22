@@ -2562,7 +2562,17 @@
       "validity": "Valid for 24 hours or until the meeting ends.",
       "ownerRights": "Host rights stay with you only."
     },
-    "parseFailed": "Enter the 9-digit code or the full invite link"
+    "parseFailed": "Enter the 9-digit code or the full invite link",
+    "friends": {
+      "title": "Invite friends",
+      "short": "Invite",
+      "description": "Cord will post an invitation in “{{chat}}” — one tap to join.",
+      "card": "Invitation card",
+      "publish": "Post to the chat",
+      "sent": "Invitation posted",
+      "share": "Send in Telegram",
+      "shareText": "Join the meeting “{{title}}” in Cord"
+    }
   },
   "app": {
     "elsewhere": "The meeting continues in another tab",

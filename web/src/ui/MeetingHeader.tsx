@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, MessagesSquare, MonitorUp, MonitorX, Pencil, Settings2, Star } from 'lucide-react';
+import { Link, MessagesSquare, MonitorUp, MonitorX, Pencil, Settings2, Star, UserPlus } from 'lucide-react';
 import type { Meeting } from '../core/meeting';
 import { allowed } from '../core/permissions';
 import type { MediaState } from '../media/session';
@@ -214,6 +214,11 @@ export function MeetingHeader({
         {shared && (
           <IconButton label={t(($) => $.meeting.header.inviteAll)} onClick={onInvite}>
             <Link size={20} />
+          </IconButton>
+        )}
+        {!shared && !ended && !meeting.context?.guest && (
+          <IconButton label={t(($) => $.invite.friends.title)} onClick={onInvite}>
+            <UserPlus size={20} />
           </IconButton>
         )}
         {/* Поддержка — гарнитурой рядом с избранным и ссылкой (R37, T36): ответы и обращение окном,

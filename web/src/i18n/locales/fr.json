@@ -2592,7 +2592,17 @@
       "validity": "Valable 24 heures ou jusqu'à la fin de la réunion.",
       "ownerRights": "Vous seul gardez les droits d'hôte."
     },
-    "parseFailed": "Saisissez les 9 chiffres du code ou le lien d'invitation complet"
+    "parseFailed": "Saisissez les 9 chiffres du code ou le lien d'invitation complet",
+    "friends": {
+      "title": "Inviter des amis",
+      "short": "Inviter",
+      "description": "Cord publiera une invitation dans la discussion « {{chat}} » : on entre d’un geste.",
+      "card": "Carte d’invitation",
+      "publish": "Inviter dans la discussion",
+      "sent": "Invitation publiée",
+      "share": "Envoyer dans Telegram",
+      "shareText": "Rejoignez la réunion « {{title}} » dans Cord"
+    }
   },
   "app": {
     "elsewhere": "La réunion continue dans un autre onglet",

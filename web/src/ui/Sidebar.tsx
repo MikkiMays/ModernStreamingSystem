@@ -299,9 +299,9 @@ export function Sidebar({
           <Tab value="services">{t(($) => $.sidebar.services)}</Tab>
         </TabList>
         <TabPanel value="people" className="panel-body people-panel">
-          {/* Встреча беседы Telegram: приглашение по коду и ссылке её не открывает (решение 14 шага 3) — как и встречу
-              Cord, привязанную к беседе (`titleLocked`, шаг 4б). */}
-          {!meeting.telegram && snapshot.titleLocked !== true && (
+          {/* Встречу беседы Telegram код и ссылка не открывают: там та же кнопка публикует приглашение в беседе
+              (`InviteFriends`). Гость по пропуску беседе чужой — звать от её имени не может. */}
+          {!meeting.context?.guest && (
             <Button variant="secondary" full icon={<UserPlus />} onClick={onInvite}>
               {t(($) => $.sidebar.invite)}
             </Button>

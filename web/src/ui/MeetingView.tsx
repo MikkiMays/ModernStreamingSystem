@@ -654,7 +654,11 @@ export function MeetingView({
                   открывают, а не переключают: нажатие при открытой панели закрывало бы её. */}
                 <StageOverlay meeting={meeting} onOpenServices={() => setPanel('services')} />
                 {/* Показ крупно открепляют на нём самом, как и закреплённую камеру (R83, R183). */}
-                <Stage meeting={meeting} fullscreen={{ full: targetFull, toggle: toggleMeetingFullscreen }} />
+                <Stage
+                  meeting={meeting}
+                  fullscreen={{ full: targetFull, toggle: toggleMeetingFullscreen }}
+                  onInvite={meeting.context?.guest ? undefined : () => show('invite')}
+                />
               </>
             )}
             <MediaUnlock meeting={meeting} sdkBlocked={audioBlocked} onUnlocked={audioUnlocked} />
