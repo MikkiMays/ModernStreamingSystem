@@ -3,12 +3,11 @@ import { endMeeting } from './end-meeting';
 import { inviteLink, joinMeeting } from './support/cinema';
 
 /*
-  R148 («НЕДАВНИЕ ВСТРЕЧИ супер ВАЖНО», владелец 31.10): встреча, из которой вышли, видна на главной
-  под входом. Вся карточка — одна кнопка (R162, R164): пока в ней кто-то есть, нажатие возвращает тем же
-  участником («Вернуться»); закончившаяся остаётся карточкой «завершена», и нажатие создаёт её снова под
-  тем же названием. «В избранное» из «…» карточки видно в боковой панели сразу, без перезагрузки (R162).
+  «История» (Р-169, слово владельца 23.12.2026): встречи за неделю — разделом главной, а не списком под входом. Пока
+  встреча идёт, она в «Активных», и вся карточка — одна кнопка: возвращает тем же участником (R162). Закончилась —
+  строка дня, которая не нажимается; новая с тем же названием — в «…». «В избранное» из «…» видно в панели сразу.
 */
-test('недавние: вся карточка — вернуться в идущую, создать снова закончившуюся; избранное сразу (R148, R162)', async ({
+test('история: вернуться в идущую встречу; закончившаяся — только запись; избранное сразу (Р-169, R162)', async ({
   browser,
 }) => {
   test.setTimeout(150_000);
@@ -17,7 +16,7 @@ test('недавние: вся карточка — вернуться в иду
   const me = await host.newPage();
   const other = await guest.newPage();
   try {
-    // Своё название: «Создать снова» должно принести именно его, а не умолчание предвхода.
+    // Своё название: «Создать с тем же названием» должно принести именно его, а не умолчание предвхода.
     await me.goto('/');
     await me.getByRole('button', { name: /Новая встреча/ }).click();
     await me.getByLabel('Ваше имя').fill('Майс');
@@ -28,9 +27,12 @@ test('недавние: вся карточка — вернуться в иду
     await joinMeeting(other, invitation);
     await me.getByRole('button', { name: 'Выйти из встречи' }).click();
     await me.goto('/');
-    const recent = me.getByRole('region', { name: 'Недавние' });
-    await expect(recent).toBeVisible({ timeout: 20000 });
-    const row = recent.getByRole('listitem').first();
+    // На самой главной списка нет: только раздел «История» в панели.
+    await expect(me.getByRole('button', { name: /Новая встреча/ })).toBeVisible({ timeout: 20000 });
+    await expect(me.getByText('Разбор недавних')).toHaveCount(0);
+    await me.getByRole('button', { name: /^История/ }).click();
+    const recent = me.getByRole('region', { name: 'История' });
+    const row = recent.getByRole('region', { name: 'Активные' }).getByRole('listitem').first();
     await expect(row.getByText('1 человек')).toBeVisible({ timeout: 20000 });
     // Внутри карточки — ни одной кнопки, кроме неё самой; «…» стоит рядом.
     const card = row.getByRole('button', { name: 'Вернуться: Разбор недавних' });
@@ -53,22 +55,25 @@ test('недавние: вся карточка — вернуться в иду
     await me.getByRole('button', { name: 'Войти во встречу' }).click();
     await expect(me.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 20000 });
 
-    // Ведущий завершил встречу для всех — строка остаётся «завершённой».
+    // Ведущий завершил встречу для всех — она в прошлых, и войти в неё нельзя.
     await me.getByRole('button', { name: 'Настройки и действия' }).click();
     await endMeeting(me);
     await me.goto('/');
-    await expect(recent.getByText(/завершена/)).toBeVisible({ timeout: 40000 });
-    await recent.getByRole('button', { name: 'Создать снова: Разбор недавних' }).first().click();
-    await expect(me.getByLabel('Название встречи')).toHaveValue('Разбор недавних');
-
+    await me.getByRole('button', { name: /^История/ }).click();
+    const past = recent.getByRole('region', { name: 'Сегодня' }).getByRole('listitem').first();
+    await expect(past).toContainText('Разбор недавних', { timeout: 40000 });
+    await expect(recent.getByRole('region', { name: 'Активные' })).toHaveCount(0);
+    await expect(past.getByRole('button')).toHaveCount(1);
     for (const width of [390, 1440]) {
-      await me.goto('/');
       await me.setViewportSize({ width, height: 900 });
-      await expect(recent).toBeVisible();
+      await expect(past).toBeVisible();
       expect(await me.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(
         0,
       );
     }
+    await past.getByRole('button', { name: 'Действия: Разбор недавних' }).click();
+    await me.getByRole('menuitem', { name: 'Создать с тем же названием' }).click();
+    await expect(me.getByLabel('Название встречи')).toHaveValue('Разбор недавних');
   } finally {
     await host.close();
     await guest.close();

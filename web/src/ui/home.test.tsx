@@ -418,8 +418,8 @@ it('комната и в группе, и закреплена — одна ст
   );
 });
 
-it('«В избранное» из недавних — комната сразу в панели, без перезагрузки страницы (R162)', async () => {
-  // Встреча, из которой только что вышли: в недавних, но ещё не в избранном.
+it('«В избранное» из истории — комната сразу в панели, без перезагрузки страницы (R162)', async () => {
+  // Встреча, из которой только что вышли: в истории, но ещё не в избранном.
   recordVisit({
     roomId: daily.roomId,
     credential: 'member.secret',
@@ -436,10 +436,33 @@ it('«В избранное» из недавних — комната сраз�
   const nav = view.getByRole('navigation', { name: 'Избранное' });
   await within(nav).findByRole('button', { name: /^Вечерний разговор/ });
   expect(within(nav).queryByRole('button', { name: /^Дейли/ })).toBeNull();
-  const recent = view.getByRole('region', { name: 'Недавние' });
+  fireEvent.click(view.getByRole('button', { name: /^История/ }));
+  const recent = view.getByRole('region', { name: 'История' });
+  await within(recent).findByRole('button', { name: 'Вернуться: Дейли' });
   fireEvent.click(within(recent).getByRole('button', { name: 'Действия: Дейли' }));
   fireEvent.click(await view.findByRole('menuitem', { name: 'В избранное' }));
   await waitFor(() => expect(save).toHaveBeenCalled());
   expect(await within(nav).findByRole('button', { name: /^Дейли/ })).toBeInTheDocument();
   expect(within(nav).getByText('2 из 10')).toBeInTheDocument();
+});
+
+it('«История» — раздел вместо входа: недавних под входом нет, «Назад» браузера возвращает на главную (Р-169)', async () => {
+  window.history.replaceState(null, '', '/');
+  const view = show();
+  expect(view.queryByRole('region', { name: 'История' })).toBeNull();
+  const main = view.getByRole('button', { name: 'Главная' });
+  expect(main).toHaveAttribute('aria-current', 'page');
+  fireEvent.click(view.getByRole('button', { name: 'История' }));
+  expect(view.getByRole('region', { name: 'История' })).toBeInTheDocument();
+  expect(view.queryByRole('button', { name: /Новая встреча/ })).toBeNull();
+  expect(main).not.toHaveAttribute('aria-current');
+  act(() => window.history.back());
+  expect(await view.findByRole('button', { name: /Новая встреча/ })).toBeInTheDocument();
+  // С предвхода, открытого из «Истории», возвращаются в неё же.
+  fireEvent.click(view.getByRole('button', { name: 'История' }));
+  cleanup();
+  const again = show();
+  expect(again.getByRole('region', { name: 'История' })).toBeInTheDocument();
+  fireEvent.click(again.getByRole('button', { name: 'Главная' }));
+  expect(again.getByRole('button', { name: /Новая встреча/ })).toBeInTheDocument();
 });

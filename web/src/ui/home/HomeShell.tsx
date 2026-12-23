@@ -1,6 +1,16 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
-import { Menu as MenuIcon, MessagesSquare, PanelLeft, Settings2, ShieldCheck, Star, X } from 'lucide-react';
-import { useRef, useState, type CSSProperties } from 'react';
+import {
+  History,
+  House,
+  Menu as MenuIcon,
+  MessagesSquare,
+  PanelLeft,
+  Settings2,
+  ShieldCheck,
+  Star,
+  X,
+} from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Admission } from '../../api/types';
 import type { Destination } from '../../core/invitation';
@@ -8,14 +18,15 @@ import type { AccountPlace } from '../../core/telegram-account';
 import { placeTitle } from '../../telegram/Place';
 import { HOME_NAV_DOCKED } from '../breakpoints';
 import { HomeEntry } from '../HomeEntry';
-import { RecentMeetings } from './RecentMeetings';
+import { MeetingHistory, useMeetingHistory } from './MeetingHistory';
 import { ThemeScene } from './ThemeScene';
 import { WinterTrees } from './WinterDecor';
 import { InstallHint } from '../InstallHint';
 import { IconButton, ResizeHandle, usePanelCollapsed, usePanelWidth } from '../kit';
 import { Logo } from '../brand/Logo';
 import { isDesktop } from '../../core/desktop';
-import { DownloadLink, useMediaQuery } from '../primitives';
+import { DownloadLink, useMediaQuery, useStore } from '../primitives';
+import { onboarding } from '../../core/onboarding';
 import { ActiveMeetingNotice, useActiveMeetings } from './ActiveMeetingNotice';
 import { FavoritesNav } from './FavoritesNav';
 import { HelpButton } from '../support/HelpButton';
@@ -28,6 +39,12 @@ import { LoginHint } from '../account/LoginHint';
 import { useAccountHome, useTelegramAccount } from '../useTelegramAccount';
 import './home.css';
 
+/** Раздел главной лежит в записи истории браузера: «Назад» телефона возвращает из «Истории» на главную, а выход
+    с предвхода — обратно в неё. Выход из встречи ставит чистую запись (`App`), то есть главную. */
+type HomeView = 'home' | 'history';
+const viewHere = (): HomeView =>
+  (history.state as { home?: unknown } | null)?.home === 'history' ? 'history' : 'home';
+
 /**
  * Главная в браузере (E02): слева боковая панель — марка, избранное с группами, настройки, — справа
  * вход во встречу. Ширину панели тянут ручкой, и она помнится на устройстве (T46, `home-sidebar`).
@@ -36,11 +53,13 @@ import './home.css';
  * Панель сворачивается значком в её шапке, как в ChatGPT и Claude (R130): свёрнутая — узкая полоса
  * со значками (та же кнопка, «Избранное», настройки, поддержка, «Скачать»); выбор помнит устройство.
  *
+ * Прошлые встречи — разделом «История» (Р-169): в панели под маркой, на узком экране ещё и часами в шапке.
+ *
  * Клиент Windows показывает избранное своей панелью, поэтому там эта главная не рисуется
  * (`DesktopHome`).
  *
  * Вход через Telegram (шаг 6, выбор владельца В1): строка аккаунта — первой в подвале панели, над «Настройками»;
- * одноразовая подсказка — под «Недавними». На сайте без входа и в приложениях их нет (`useTelegramAccount`).
+ * одноразовая подсказка — под входом. На сайте без входа и в приложениях их нет (`useTelegramAccount`).
  * Тосты главной (`ToastProvider`) — у `Home`: им пользуются и окно настроек, и итог входа.
  *
  * Вошедший (задача 11, выбор владельца П2; ответ `web/home`, опрос раз в 15 с): на сцене под входом — «Сейчас идут» и
@@ -81,6 +100,28 @@ export function HomeShell({
   const account = status === 'in' && answer ? answer : null;
   const enterPlace = (place: AccountPlace) =>
     join({ kind: 'account', target: { place: place.id }, title: placeTitle(t, place).name });
+  const [view, setView] = useState<HomeView>(viewHere);
+  useEffect(() => {
+    const back = () => setView(viewHere());
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, []);
+  const show = (next: HomeView) => {
+    setDrawer(false);
+    if (next === view) return;
+    if (next === 'history') window.history.pushState({ home: 'history' }, '');
+    else window.history.replaceState(null, '');
+    setView(next);
+  };
+  // «Пройти знакомство» заново из настроек: оно показывает вход, значит и главная — на нём.
+  const toured = useStore(onboarding).tour;
+  const [knew, setKnew] = useState(toured);
+  if (knew !== toured) {
+    setKnew(toured);
+    if (!toured) setView('home');
+  }
+  const { live } = useMeetingHistory();
+  const historyName = live ? t(($) => $.home.history.activeNow) : t(($) => $.home.history.title);
   const toggle = (
     <IconButton
       label={collapsed ? t(($) => $.home.shell.expand) : t(($) => $.home.shell.collapse)}
@@ -106,6 +147,30 @@ export function HomeShell({
           />
         )}
       </div>
+      <nav className="home-nav__views" aria-label={t(($) => $.home.shell.menu)}>
+        <button
+          type="button"
+          className="home-nav__link"
+          aria-current={view === 'home' ? 'page' : undefined}
+          title={collapsed ? t(($) => $.home.shell.home) : undefined}
+          onClick={() => show('home')}
+        >
+          <House size={20} aria-hidden="true" />
+          <span className="home-nav__text">{t(($) => $.home.shell.home)}</span>
+        </button>
+        <button
+          type="button"
+          className="home-nav__link"
+          aria-current={view === 'history' ? 'page' : undefined}
+          aria-label={historyName}
+          title={collapsed ? historyName : undefined}
+          data-live={live || undefined}
+          onClick={() => show('history')}
+        >
+          <History size={20} aria-hidden="true" />
+          <span className="home-nav__text">{t(($) => $.home.history.title)}</span>
+        </button>
+      </nav>
       <div className="home-nav__scroll">
         {collapsed ? (
           // Свёрнутой панели нечем показать комнаты — «Беседы» и «Избранное» разворачивают её обратно.
@@ -201,6 +266,15 @@ export function HomeShell({
               <MenuIcon size={20} />
             </IconButton>
             <Logo />
+            <IconButton
+              label={historyName}
+              className="home-bar__history"
+              aria-current={view === 'history' ? 'page' : undefined}
+              data-live={live || undefined}
+              onClick={() => show('history')}
+            >
+              <History size={20} />
+            </IconButton>
             <HelpButton className="home-bar__help" />
           </header>
           <BaseDialog.Root open={drawer} onOpenChange={setDrawer}>
@@ -217,17 +291,25 @@ export function HomeShell({
       <div className="home-stage">
         {/* Клиент Windows: окно тащат за верхнюю полосу главной, как за шапку встречи (R130). */}
         {isDesktop() && <div className="home-stage__drag" aria-hidden="true" />}
-        <main className="home-stage__main">
+        <main className="home-stage__main" data-view={view}>
           {active[0] && <ActiveMeetingNotice meeting={active[0]} onResume={onResume} />}
-          <HomeEntry onCreate={onCreate} onJoin={join} />
-          {/* Вошедший (П2): кто сейчас в беседах — под входом, выше «Недавних»; пусто — разделов нет. */}
-          {account && <LiveNow home={account} onEnter={enterPlace} />}
-          {/* Узкий экран: панель под бургером — «Беседы» ещё и на сцене (Ruling 33.4); широкий — только в панели (П2). */}
-          {account && !docked && <ChatsList home={account} onEnter={enterPlace} stage />}
-          {account && <FriendsNow home={account} onEnter={enterPlace} />}
-          {/* Недавние (R148) — под входом; пустой список блока не рисует. */}
-          <RecentMeetings onCreate={onCreate} onJoin={join} />
-          <LoginHint />
+          {view === 'history' ? (
+            <MeetingHistory
+              onCreate={onCreate}
+              onJoin={join}
+              onBack={docked ? undefined : () => show('home')}
+            />
+          ) : (
+            <>
+              <HomeEntry onCreate={onCreate} onJoin={join} />
+              {/* Вошедший (П2): кто сейчас в беседах — под входом; пусто — разделов нет. */}
+              {account && <LiveNow home={account} onEnter={enterPlace} />}
+              {/* Узкий экран: панель под бургером — «Беседы» ещё и на сцене (Ruling 33.4); широкий — только в панели (П2). */}
+              {account && !docked && <ChatsList home={account} onEnter={enterPlace} stage />}
+              {account && <FriendsNow home={account} onEnter={enterPlace} />}
+              <LoginHint />
+            </>
+          )}
         </main>
         <WinterTrees />
         <footer className="home-stage__foot">
