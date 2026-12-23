@@ -275,7 +275,7 @@ export function HomeShell({
             >
               <History size={20} />
             </IconButton>
-            <HelpButton />
+            <HelpButton className="home-bar__help" />
           </header>
           <BaseDialog.Root open={drawer} onOpenChange={setDrawer}>
             <BaseDialog.Portal>
