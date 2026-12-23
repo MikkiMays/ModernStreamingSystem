@@ -122,7 +122,8 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
-      requests.push(`${init?.method ?? 'GET'} ${String(url)}`);
+      // Аналитика уходит по своему таймеру и на медленной машине попадала в чужую проверку.
+      if (String(url) !== '/api/v1/t') requests.push(`${init?.method ?? 'GET'} ${String(url)}`);
       return new Response(null, { status: 204 });
     }),
   );
