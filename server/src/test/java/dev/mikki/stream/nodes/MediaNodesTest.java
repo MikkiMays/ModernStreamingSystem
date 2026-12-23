@@ -35,6 +35,8 @@ class MediaNodesTest {
   final AtomicLong now = new AtomicLong(1_000_000);
   final Clock clock = mock(Clock.class);
 
+  StreamProperties.Capacity capacity = new StreamProperties.Capacity(true, 85, 95);
+
   StreamProperties config() {
     var config = mock(StreamProperties.class);
     when(config.nodeId()).thenReturn("fra");
@@ -42,6 +44,7 @@ class MediaNodesTest {
     when(config.livekitInternalUrl()).thenReturn("http://127.0.0.1:7880");
     when(config.publicUrl()).thenReturn("https://one.example");
     when(config.recoverySeconds()).thenReturn(20);
+    when(config.capacity()).thenReturn(capacity);
     when(clock.millis()).thenAnswer(_ -> now.get());
     return config;
   }
@@ -625,5 +628,136 @@ class MediaNodesTest {
         .hasMessageContaining("format");
     assertThatThrownBy(() -> MediaNodes.parse(REGISTRY.replace("\"id\":\"hel\"", "\"id\":\"Hel\"")))
         .isInstanceOf(Exception.class);
+  }
+
+  // Р-167: «все серверы заняты» ----------------------------------------------------------------
+
+  static MediaNodes.Sample share(double cpu, double egressMbps) {
+    return new MediaNodes.Sample(3, 12, cpu, 0, egressMbps, 0.3, 0.3, 300);
+  }
+
+  /** Опросы раз в 2 с на протяжении {@code ms}. */
+  void hold(MediaNodes nodes, long ms, MediaNodes.Sample sample, String... ids) {
+    for (long t = 0; t <= ms; t += 2_000) {
+      for (var id : ids) nodes.load(id, sample);
+      now.addAndGet(2_000);
+    }
+    now.addAndGet(-2_000);
+  }
+
+  @Test
+  void aNewMeetingIsRefusedOnlyWhenEveryNodeIsPastTheFirstThreshold() throws Exception {
+    var nodes = nodes(Files.writeString(dir.resolve("registry.json"), REGISTRY));
+    hold(nodes, 12_000, share(0.90, 10), "hel");
+    hold(nodes, 0, share(0.80, 10), "fra");
+    assertThat(nodes.fullForNew()).isFalse();
+    // Узел за порогом новую встречу не получает, даже если он предпочтённый.
+    assertThat(nodes.decide("hel", List.of(hel12)).node().id()).isEqualTo("fra");
+
+    hold(nodes, 12_000, share(0.90, 10), "hel", "fra");
+    assertThat(nodes.fullForNew()).isTrue();
+    // Идущие встречи людей ещё принимают: до второго порога далеко.
+    assertThat(nodes.fullForEntry("hel")).isFalse();
+    assertThat(nodes.fullForEntry("fra")).isFalse();
+  }
+
+  @Test
+  void theUplinkRefusesLikeTheProcessorAndTheEntryThresholdIsHigher() throws Exception {
+    var nodes = nodes(Files.writeString(dir.resolve("registry.json"), REGISTRY));
+    // У hel канал 500 Мбит/с: 430 — это 86 % отдачи при спокойном ЦП.
+    hold(nodes, 12_000, share(0.2, 430), "hel");
+    hold(nodes, 12_000, share(0.2, 860), "fra");
+    assertThat(nodes.fullForNew()).isTrue();
+    assertThat(nodes.fullForEntry("hel")).isFalse();
+    hold(nodes, 12_000, share(0.2, 480), "hel");
+    assertThat(nodes.fullForEntry("hel")).isTrue();
+    assertThat(nodes.fullForEntry("fra")).isFalse();
+  }
+
+  @Test
+  void aShortSpikeDoesNotShutTheDoorAndABriefDipDoesNotOpenIt() {
+    var nodes = nodes(dir.resolve("missing.json"));
+    hold(nodes, 8_000, share(0.99, 10), "fra");
+    assertThat(nodes.fullForNew()).isFalse();
+    hold(nodes, 2_000, share(0.5, 10), "fra");
+    hold(nodes, 8_000, share(0.99, 10), "fra");
+    assertThat(nodes.fullForNew()).isFalse();
+    hold(nodes, 4_000, share(0.99, 10), "fra");
+    assertThat(nodes.fullForNew()).isTrue();
+
+    // 80 % — ниже порога, но не ниже 76,5 %: дверь закрыта.
+    hold(nodes, 2 * MediaNodes.COOL_AFTER_MS, share(0.80, 10), "fra");
+    assertThat(nodes.fullForNew()).isTrue();
+    hold(nodes, MediaNodes.COOL_AFTER_MS - 2_000, share(0.70, 10), "fra");
+    assertThat(nodes.fullForNew()).isTrue();
+    hold(nodes, 4_000, share(0.70, 10), "fra");
+    assertThat(nodes.fullForNew()).isFalse();
+  }
+
+  @Test
+  void withoutFreshMeasurementsNobodyIsRefused() {
+    var nodes = nodes(dir.resolve("missing.json"));
+    // Людей много, а ЦП и канал не меряются: оценка по людям — не повод отказать.
+    hold(nodes, 60_000, MediaNodes.Sample.rooms(50, 900), "fra");
+    assertThat(nodes.hot("fra")).isTrue();
+    assertThat(nodes.fullForNew()).isFalse();
+    assertThat(nodes.fullForEntry("fra")).isFalse();
+
+    hold(nodes, 12_000, share(0.99, 10), "fra");
+    assertThat(nodes.fullForEntry("fra")).isTrue();
+    // Опрос встал: последняя нагрузка больше ничего не значит — и после паузы выдержка с начала.
+    now.addAndGet(MediaNodes.STALE_MS + 1);
+    assertThat(nodes.fullForNew()).isFalse();
+    assertThat(nodes.fullForEntry("fra")).isFalse();
+    nodes.load("fra", share(0.99, 10));
+    assertThat(nodes.fullForEntry("fra")).isFalse();
+    // node-exporter замолчал, а SFU отвечает.
+    hold(nodes, 12_000, share(0.99, 10), "fra");
+    assertThat(nodes.fullForEntry("fra")).isTrue();
+    nodes.load("fra", MediaNodes.Sample.rooms(3, 12));
+    assertThat(nodes.fullForEntry("fra")).isFalse();
+  }
+
+  @Test
+  void aFullDiskOrMemorySteersMeetingsAwayButNeverRefuses() {
+    var nodes = nodes(dir.resolve("missing.json"));
+    hold(nodes, 60_000, new MediaNodes.Sample(3, 12, 0.2, 0, 10, 1.0, 1.0, 1024), "fra");
+    assertThat(nodes.saturated()).isTrue();
+    assertThat(nodes.fullForNew()).isFalse();
+    assertThat(nodes.fullForEntry("fra")).isFalse();
+  }
+
+  @Test
+  void deadAndDrainedNodesDoNotKeepTheDoorOpenAndNoNodesAtAllIsNotBusy() throws Exception {
+    var nodes = nodes(Files.writeString(dir.resolve("registry.json"), REGISTRY));
+    hold(nodes, 12_000, share(0.90, 10), "fra");
+    assertThat(nodes.fullForNew()).isFalse();
+    nodes.down("hel", true);
+    assertThat(nodes.fullForNew()).isTrue();
+    nodes.down("fra", true);
+    assertThat(nodes.fullForNew()).isFalse();
+  }
+
+  @Test
+  void theSwitchTurnsRefusalsOffAndMetricsShowThem() {
+    capacity = new StreamProperties.Capacity(false, 85, 95);
+    var off = nodes(dir.resolve("missing.json"));
+    hold(off, 12_000, share(0.99, 10), "fra");
+    assertThat(off.fullForNew()).isFalse();
+    assertThat(off.fullForEntry("fra")).isFalse();
+
+    capacity = new StreamProperties.Capacity(true, 85, 95);
+    var meters = new SimpleMeterRegistry();
+    var nodes = new MediaNodes(config(), dir.resolve("missing.json"), clock, meters);
+    // Счётчики есть до первого отказа — `increase()` увидит и его.
+    assertThat(meters.get("cord.capacity.refused").tag("door", "new").counter().count()).isZero();
+    hold(nodes, 12_000, share(0.90, 10), "fra");
+    assertThat(meters.get("cord.nodes.full").gauge().value()).isOne();
+    assertThat(meters.get("cord.node.full").tags("node", "fra", "door", "new").gauge().value())
+        .isOne();
+    assertThat(meters.get("cord.node.full").tags("node", "fra", "door", "entry").gauge().value())
+        .isZero();
+    nodes.refused(true);
+    assertThat(meters.get("cord.capacity.refused").tag("door", "entry").counter().count()).isOne();
   }
 }

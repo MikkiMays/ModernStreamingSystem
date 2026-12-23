@@ -23,12 +23,14 @@ import { markJoinAdmitted, markJoinStart, notePermission, notePrejoin } from '..
 import { beginInviteCopy, inviteLink } from '../core/invite-copy';
 import { HelpButton } from './support/HelpButton';
 import { MeetingElsewhere } from './MeetingElsewhere';
+import { ServersFull } from './ServersFull';
 import { Button, Dialog, Field, IconButton, Input, Popover, Segmented, Switch } from './kit';
 import { BackgroundPicker, useBackgroundSupport } from './BackgroundPicker';
 import { useBackgroundPreview } from './useBackgroundPreview';
 import { previewConstraints, touchFirst } from '../media/profiles';
 import './prejoin.css';
 import { failureText } from '../core/failure';
+import { serversFull, type FullWait } from '../core/servers-full';
 
 export function Prejoin({
   destination,
@@ -79,6 +81,8 @@ export function Prejoin({
   const [elsewhere, setElsewhere] = useState<ElsewhereMeeting | null>(null);
   const [elsewhereNote, setElsewhereNote] = useState('');
   const [going, setGoing] = useState(false);
+  /** Все серверы заняты (Р-167): окно ждёт места и пробует само; `leave` — вход был с выходом из той встречи. */
+  const [full, setFull] = useState<{ wait: FullWait; leave?: string } | null>(null);
   const [deviceBusy, setDeviceBusy] = useState(false);
   const accessId = useId();
   const preview = useRef<HTMLVideoElement>(null);
@@ -163,25 +167,28 @@ export function Prejoin({
                   leave,
                 ),
               );
-  /** Отказ входа: «вы уже во встрече» — окно выбора, всё остальное — строка ошибки в форме. */
-  const refused = (e: unknown) => {
+  /**
+   * Отказ входа: «вы уже во встрече» — окно выбора, «все серверы заняты» — окно, которое ждёт места, всё
+   * остальное — строка ошибки в форме.
+   */
+  const refused = (e: unknown, leave?: string) => {
     const other = alreadyInMeeting(e);
+    const wait = serversFull(e);
     setElsewhere(other);
     setElsewhereNote('');
-    if (!other) setError(failureText(e, 'join'));
+    setFull(wait && { wait, leave });
+    if (!other && !wait) setError(failureText(e, 'join'));
   };
+  /** Впустили, а человек уже ушёл с предвхода: место отдаётся сразу. */
+  const abandon = (admission: Admission) =>
+    void new RoomApi(admission).command({ commandId: crypto.randomUUID(), type: 'leave' }).catch(() => {});
   useEffect(() => {
     if (!autoJoining || automaticStarted.current) return;
     automaticStarted.current = true;
     const displayName = name.trim() || t(($) => $.prejoin.defaultName);
     void admit(displayName)
       .then((admission) => {
-        if (!mounted.current) {
-          void new RoomApi(admission)
-            .command({ commandId: crypto.randomUUID(), type: 'leave' })
-            .catch(() => {});
-          return;
-        }
+        if (!mounted.current) return abandon(admission);
         // Имя встречи беседы — из Telegram: своё имя устройства оно не трогает.
         if (!nameFromTelegram) savePreferences({ name: displayName });
         // Автоподключение пропускает предвход и входит с включённым микрофоном (владелец, R173: «логику
@@ -223,6 +230,11 @@ export function Prejoin({
     markJoinStart();
     try {
       const admission = await admit(name.trim() || t(($) => $.prejoin.defaultName), leave);
+      if (!mounted.current) {
+        // Ждали места, а человек ушёл на главную: во встречу он больше не собирается.
+        settle?.(null);
+        return abandon(admission);
+      }
       markJoinAdmitted();
       settle?.(inviteLink(admission));
       if (destination?.kind === 'recent') admission.inviteUrl = destination.admission.inviteUrl;
@@ -237,10 +249,11 @@ export function Prejoin({
       if (microphone) stream.current.removeTrack(microphone);
       stream.current.getTracks().forEach((t) => t.stop());
       setElsewhere(null);
+      setFull(null);
       onJoin(admission, { ...choices, micOn: mic, cameraOn: camera, microphoneTrack: microphone });
     } catch (e) {
       settle?.(null);
-      refused(e);
+      if (mounted.current) refused(e, leave);
     } finally {
       setBusy(false);
     }
@@ -579,6 +592,12 @@ export function Prejoin({
         onGo={() => void goElsewhere()}
         onMove={() => elsewhere && void submit(elsewhere.roomId)}
         onClose={() => setElsewhere(null)}
+      />
+      <ServersFull
+        wait={full?.wait ?? null}
+        busy={busy}
+        onRetry={() => void submit(full?.leave)}
+        onClose={() => setFull(null)}
       />
       {/* «Перед разговором» (R72): окно набора; качество — сегментами 720 / 1080 / 1440 и 30 / 60 (R78). */}
       <Dialog

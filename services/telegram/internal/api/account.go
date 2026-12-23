@@ -840,6 +840,9 @@ func (a *API) enterShelf(w http.ResponseWriter, r *http.Request, b *Backend, act
 		a.coreRefused(w, action, "", err)
 		return
 	case err != nil:
+		if serversFull(err) {
+			a.entries.giveBack(personKey(e.userID))
+		}
 		a.coreRefused(w, action, "", err)
 		return
 	}

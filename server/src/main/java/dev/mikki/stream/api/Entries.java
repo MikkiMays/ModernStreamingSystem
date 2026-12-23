@@ -10,7 +10,9 @@ import dev.mikki.stream.activity.MeetingStats;
 import dev.mikki.stream.activity.Metrics;
 import dev.mikki.stream.activity.Participants;
 import dev.mikki.stream.config.Rate;
+import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.room.Contracts;
+import dev.mikki.stream.room.RoomService;
 import dev.mikki.stream.shared.Problem;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Locale;
@@ -54,6 +56,7 @@ public class Entries {
   private final RateLimits limits;
   private final ClientAddress address;
   private final Participants participants;
+  private final StreamProperties config;
 
   public Entries(
       Audit audit,
@@ -63,7 +66,9 @@ public class Entries {
       Secrets secrets,
       RateLimits limits,
       ClientAddress address,
-      Participants participants) {
+      Participants participants,
+      StreamProperties config) {
+    this.config = config;
     this.participants = participants;
     this.audit = audit;
     this.facts = facts;
@@ -105,6 +110,7 @@ public class Entries {
     try {
       admission = enter.get();
     } catch (Problem refused) {
+      if (refused.code().equals(RoomService.SERVERS_FULL)) giveBack(door, key);
       metrics.joined(door, refused.code().toLowerCase(Locale.ROOT));
       if (facts.enabled() && (ip == null || !limits.exceeded("insight-join-fail:" + ip, FAILS)))
         facts
@@ -157,5 +163,17 @@ public class Entries {
             .detail("door", door)
             .detail("client", client));
     return admission;
+  }
+
+  /**
+   * Серверы заняты (Р-167) — не вина человека: шаг предела входов адреса возвращается, иначе он
+   * повторял бы вход по нашему же {@code Retry-After} и упёрся бы в «слишком часто». Предела новых
+   * встреч отказ и не касался: там шаг — после удачи. У избранного предел свой, на все его запросы.
+   */
+  private void giveBack(String door, String key) {
+    if (key == null || door.equals("saved")) return;
+    var abuse = config.abuse().perIp();
+    if (door.equals("code")) limits.refund("code-admission:" + key, abuse.codeJoins());
+    else limits.refund("admission:" + key, abuse.admissions());
   }
 }

@@ -3743,6 +3743,14 @@
     "late": "Abbiamo quasi finito",
     "over": "La manutenzione è finita. Ora puoi entrare"
   },
+  "serversFull": {
+    "title": "Tutti i server sono occupati",
+    "body": "Al momento non c’è posto per nuove connessioni. Lascia Cord aperto: entrerai appena si libera un posto.",
+    "retry": "Prova ora",
+    "next": "Nuovo tentativo tra {{time}}",
+    "trying": "Tentativo di accesso…",
+    "stop": "Non aspettare"
+  },
   "errors": {
     "ADMIN_DISABLED": "La pagina del proprietario è disattivata su questo server",
     "ADMIN_PASSWORD_INVALID": "Password del proprietario errata",
@@ -3922,6 +3930,7 @@
     "ROOM_NOT_FOUND": "Stanza non trovata",
     "SCREEN_ENDED": "La condivisione dello schermo è terminata",
     "SCREEN_LIMIT": "Un altro partecipante sta già condividendo lo schermo",
+    "SERVERS_FULL": "Tutti i server sono occupati in questo momento. Riprova un po’ più tardi",
     "SERVER_BUSY": "Il server è occupato: riprova",
     "SERVER_PASSWORD_INVALID": "Password del server errata",
     "SERVER_PASSWORD_REQUIRED": "Connettiti al server: serve una password",

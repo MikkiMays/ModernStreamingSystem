@@ -3743,6 +3743,14 @@
     "late": "Ya casi terminamos",
     "over": "El mantenimiento ha terminado. Ya puedes entrar"
   },
+  "serversFull": {
+    "title": "Todos los servidores están ocupados",
+    "body": "Por ahora no hay sitio para más conexiones. Deja Cord abierto y entrarás en cuanto se libere un lugar.",
+    "retry": "Probar ahora",
+    "next": "Nuevo intento en {{time}}",
+    "trying": "Intentando entrar…",
+    "stop": "No esperar"
+  },
   "errors": {
     "ADMIN_DISABLED": "La página del propietario está desactivada en este servidor",
     "ADMIN_PASSWORD_INVALID": "Contraseña de propietario incorrecta",
@@ -3922,6 +3930,7 @@
     "ROOM_NOT_FOUND": "Sala no encontrada",
     "SCREEN_ENDED": "Se dejó de compartir pantalla",
     "SCREEN_LIMIT": "Otro participante ya está compartiendo pantalla",
+    "SERVERS_FULL": "Todos los servidores están ocupados ahora mismo. Intenta unirte un poco más tarde",
     "SERVER_BUSY": "El servidor está ocupado: inténtalo de nuevo",
     "SERVER_PASSWORD_INVALID": "Contraseña del servidor incorrecta",
     "SERVER_PASSWORD_REQUIRED": "Conéctate al servidor: hace falta una contraseña",

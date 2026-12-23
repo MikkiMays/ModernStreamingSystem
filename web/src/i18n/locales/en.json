@@ -3706,6 +3706,14 @@
     "late": "Almost done",
     "over": "Maintenance is over. You can join now"
   },
+  "serversFull": {
+    "title": "All servers are busy right now",
+    "body": "There’s no room for new connections yet. Keep Cord open and we’ll let you in as soon as a spot frees up.",
+    "retry": "Try now",
+    "next": "Trying again in {{time}}",
+    "trying": "Trying to join…",
+    "stop": "Stop waiting"
+  },
   "errors": {
     "ADMIN_DISABLED": "The owner page is turned off on this server",
     "ADMIN_PASSWORD_INVALID": "Wrong owner password",
@@ -3885,6 +3893,7 @@
     "ROOM_NOT_FOUND": "Room not found",
     "SCREEN_ENDED": "Screen share ended",
     "SCREEN_LIMIT": "Someone else is already sharing their screen",
+    "SERVERS_FULL": "All servers are busy right now. Try joining a little later",
     "SERVER_BUSY": "The server is busy — please try again",
     "SERVER_PASSWORD_INVALID": "Wrong server password",
     "SERVER_PASSWORD_REQUIRED": "Connect to the server: a password is required",

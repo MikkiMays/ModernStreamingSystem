@@ -342,6 +342,26 @@ describe('страница гостя', () => {
     expect(enters[1]!.body).toEqual(enters[0]!.body);
   });
 
+  it('SERVERS_FULL — «Все серверы сейчас заняты»: повтор тем же именем и ключом, «Назад» — билет с именем (Р-167)', async () => {
+    reply('look', () => json(ticket()));
+    reply(
+      'enter',
+      () => refusal('SERVERS_FULL', 503),
+      () => refusal('SERVERS_FULL', 503),
+    );
+    await open();
+    await enterAs('Ольга');
+    expect(await screen.findByRole('heading', { name: 'Все серверы сейчас заняты' })).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Попробовать сейчас' })));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Назад' })).toBeEnabled());
+    const enters = asked.filter((request) => request.route === 'enter');
+    expect(enters).toHaveLength(2);
+    expect(enters[1]!.body).toEqual(enters[0]!.body);
+    reply('look', () => json(ticket({ claimed: true })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Назад' })));
+    expect(await screen.findByRole('textbox', { name: 'Ваше имя' })).toHaveValue('Ольга');
+  });
+
   it('ALREADY_IN_MEETING — «Выйти оттуда и войти сюда» входит с leave той встречи', async () => {
     reply('look', () => json(ticket()));
     reply(

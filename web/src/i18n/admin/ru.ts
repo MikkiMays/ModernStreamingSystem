@@ -833,6 +833,7 @@ export const text = {
     ROOM_NOT_FOUND: 'Встреча не найдена',
     ROOM_FULL: 'Встреча заполнена',
     SERVER_BUSY: 'Сервер перегружен',
+    SERVERS_FULL: 'Все серверы заняты',
     ROOM_CLOSED: 'Встреча уже завершена',
     PROOF_INVALID: 'Не решена задача «не робот»',
     PROOF_REQUIRED: 'Нужна задача «не робот»',
