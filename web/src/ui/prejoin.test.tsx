@@ -63,10 +63,28 @@ const show = (onJoin = vi.fn()) => {
 };
 
 describe('предвход', () => {
-  it('новая встреча: имя в фокусе, «Кто может войти» — сегмент, интеграции — переключатель, без пояснений', () => {
+  it('имя уже известно — курсор никуда не ставится', () => {
+    show();
+    expect(screen.getByLabelText('Ваше имя')).toHaveValue('Ника');
+    expect(document.body).toHaveFocus();
+  });
+
+  it('первый вход: имени нет — курсор в поле имени; введённое запомнено, и в следующий раз курсора нет', () => {
+    localStorage.removeItem('cord:name');
+    show();
+    const field = screen.getByLabelText('Ваше имя');
+    expect(field).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Начать встречу' })).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'Ника' } });
+    cleanup();
+    show();
+    expect(screen.getByLabelText('Ваше имя')).toHaveValue('Ника');
+    expect(document.body).toHaveFocus();
+  });
+
+  it('новая встреча: «Кто может войти» — сегмент, интеграции — переключатель, без пояснений', () => {
     show();
     expect(screen.getByRole('heading', { level: 1, name: 'Готовы к разговору?' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Ваше имя')).toHaveFocus();
     expect(screen.getByLabelText('Название встречи')).toHaveValue('Наша встреча');
     const access = screen.getByRole('radiogroup', { name: 'Кто может войти' });
     expect(within(access).getByRole('radio', { name: 'Сразу по ссылке' })).toHaveAttribute(
