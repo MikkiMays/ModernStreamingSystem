@@ -223,7 +223,9 @@ export class YandexApi {
   cancel = (id: string) => this.call<void>(`/auth/${id}`, { method: 'DELETE' });
   connectToken = (token: string) => this.call<YandexAccount>('/token', post({ token }));
   disconnect = () => this.call<YandexAccount>('', { method: 'DELETE' });
-  search = (query: string) => this.call<YandexTrack[]>('/search', post({ query }));
+  /** Служба сама повторяет мигнувший отказ Яндекса и отвечает не позже 15 с — браузер ждёт дольше обычных восьми. */
+  search = (query: string) =>
+    this.call<YandexTrack[]>('/search', { ...post({ query }), signal: AbortSignal.timeout(20000) });
   enqueue = (trackId: string) =>
     this.call<MusicState>('/queue', {
       ...post({ trackId, commandId: crypto.randomUUID() }),

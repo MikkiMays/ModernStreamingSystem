@@ -455,17 +455,18 @@ class MusicGatesTests(Fixture):
 
     async def test_yandex_questions_go_through_the_breaker(self):
         yandex = Yandex(self.store, self.music, "yandex-test-secret", reach=self.reach)
+        self.enterContext(patch("cord_services.yandex.PAUSES", (0, 0)))
 
         async def broken():
             raise httpx.ConnectError("сети нет")
 
         for _ in range(reach.FAILURES - 1):
             with self.assertRaises(HTTPException) as refusal:
-                await yandex.request(broken(), room=ROOM)
+                await yandex.request(broken, room=ROOM)
             self.assertEqual(refusal.exception.status_code, 502)
         with self.assertLogs("cord_services.cinema.reach", "WARNING"):
             with self.assertRaises(HTTPException):
-                await yandex.request(broken(), room=ROOM)
+                await yandex.request(broken, room=ROOM)
         # Автомат открыт: следующий вопрос — отказ сразу, не трогая Яндекс.
         asked = []
 
@@ -473,12 +474,8 @@ class MusicGatesTests(Fixture):
             asked.append(1)
             return {"ok": True}
 
-        pending = answer()
-        try:
-            with self.assertRaises(Refusal) as refusal:
-                await yandex.request(pending, room=ROOM)
-        finally:
-            pending.close()
+        with self.assertRaises(Refusal) as refusal:
+            await yandex.request(answer, room=ROOM)
         self.assertEqual(
             (refusal.exception.code, refusal.exception.extra), ("MUSIC_UNREACHABLE", {"source": "yandex"})
         )
@@ -487,7 +484,7 @@ class MusicGatesTests(Fixture):
         # Вопрос без автомата (старый путь) — как раньше: сбой сети словами 502.
         plain = Yandex(self.store, self.music, "yandex-test-secret")
         with self.assertRaises(HTTPException):
-            await plain.request(broken())
+            await plain.request(broken)
 
 
 if __name__ == "__main__":

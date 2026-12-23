@@ -975,7 +975,7 @@ class RouteTests(unittest.TestCase):
         self.core.member = AsyncMock(return_value=({"id": ROOM}, {"id": "member"}))
         app = create_app(Path(root.name), self.core)
         self.addCleanup(app.state.store.db.close)
-        app.state.cinema.net._clients["ivi"] = self._whoami()
+        app.state.cinema.net._clients["ivi", 0] = self._whoami()
         return TestClient(app, headers={"Authorization": "Bearer member.secret"})
 
     def _whoami(self):

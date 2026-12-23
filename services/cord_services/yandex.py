@@ -9,6 +9,12 @@ is accepted; previews and DRM containers are never promoted to full tracks.
 где вставленный вручную, и подставляет при добавлении музыки, — а на сервере от входа остаётся только
 зашифрованный код устройства, пока вход не кончился. Заголовка входа у этих маршрутов нет, поэтому
 новых входов — не больше `DEVICE_PER_MINUTE` в минуту с адреса.
+
+ПОВТОР (22.12.2026). API Яндекса ограничивает частоту по адресу сервера: в замере без аккаунта четвёртый
+запрос за 0,6 с получал `429` с капчей, а через 0,7 с тот же вопрос проходил. Одно добавление трека — три
+запроса подряд, поэтому мигнувший отказ повторяется здесь (`PAUSES`), а не показывается человеку. Повторяются
+только вопросы и скачивание; в очередь трек ставится один раз, после них. Каждая неудача — строка журнала:
+шаг и вид отказа, без токена, адреса, запроса и трека.
 """
 
 from __future__ import annotations
@@ -19,6 +25,7 @@ import logging
 import re
 import secrets
 import uuid
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -28,7 +35,14 @@ from fastapi import Path as Segment
 from pydantic import BaseModel, Field
 from yandex_music import ClientAsync
 from yandex_music.utils.request_async import Request as YandexRequest
-from yandex_music.exceptions import DeviceAuthError, UnauthorizedError, YandexMusicError
+from yandex_music.exceptions import (
+    BadRequestError,
+    DeviceAuthError,
+    NetworkError,
+    NotFoundError,
+    UnauthorizedError,
+    YandexMusicError,
+)
 
 from . import covers
 from .accounts import Vault
@@ -43,10 +57,49 @@ from .store import TRACK_TTL, now
 # Новых входов по коду без встречи в минуту с одного адреса: человеку хватает одного-двух (код живёт
 # пять минут), а больше — это уже чужой скрипт, который гоняет Яндекс через наш сервер.
 DEVICE_PER_MINUTE = 5
+# Паузы перед повторами: предел частоты отпускает меньше чем за секунду.
+PAUSES = (0.7, 1.5)
+# Срок одного вопроса к API вместе с повторами: каждую попытку сама библиотека обрывает через 5 с.
+DEADLINE = 15
+# Скачивание с повторами — не дольше: всё это время добавления комнаты ждут друг друга, а браузер — 180 с.
+DOWNLOAD_SECONDS = 110
+# Код ответа в тексте ошибки библиотеки: «… (429): b'…'». Сам текст в журнал не идёт — в нём тело ответа.
+STATUS = re.compile(r"\((\d{3})\): b['\"]")
 # Вход без встречи: код устройства, токен которого уходит устройству, а не в сейф комнаты.
 OWN_DEVICE = "yandex-device-own"
 # Хосты страницы входа, которые может назвать Яндекс: другой адрес под QR-кодом не показывается.
 SIGN_IN_HOSTS = ("ya.ru", "oauth.yandex.ru", "passport.yandex.ru", "id.yandex.ru")
+
+
+logger = logging.getLogger(__name__)
+
+
+class Unserved(Exception):
+    """Хранилище ответило не файлом: адрес протух, предел частоты, сбой."""
+
+
+def answered(error: BaseException) -> int | None:
+    """Код ответа Яндекса, если ошибка — ответ; `None` — обрыв, срок или непонятое тело."""
+    if isinstance(error, BadRequestError):
+        return 400
+    if isinstance(error, NotFoundError):
+        return 404
+    found = STATUS.search(str(error)) if isinstance(error, NetworkError) else None
+    return int(found[1]) if found else None
+
+
+def passing(error: BaseException) -> bool:
+    """Пройдёт ли отказ сам: предел частоты, сбой у Яндекса, сеть. Остальные ответы повтор не изменит."""
+    status = answered(error)
+    return status is None or status == 429 or status >= 500
+
+
+def reason(error: BaseException) -> str:
+    """Причина для журнала: вид ошибки и код ответа — без её текста."""
+    if isinstance(error, Unserved):
+        return str(error)
+    status = answered(error)
+    return type(error).__name__ + (f" {status}" if status else "")
 
 
 def client_address(request: Request) -> str:
@@ -142,28 +195,51 @@ class Yandex:
             self.store.delete_claim(pending)
         return self.status(scope)
 
-    async def request(self, awaitable, room: str | None = None):
+    async def request(self, ask: Callable[[], Awaitable[Any]], step: str = "вопрос", room: str | None = None):
+        """Вопрос к API: `ask` зовётся заново на каждый повтор, `step` — его имя в журнале."""
         if self.reach is not None:
-            # `wait_for` внутри: срок у вопроса свой, автомат только считает исход и держит полосы.
+            # Срок у вопроса свой, автомат только считает исход (один на все повторы) и держит полосы.
             return await self.reach.call(
-                YANDEX_GATE, lambda: self._request(awaitable), None, MUSIC_WORDS, room=room
+                YANDEX_GATE, lambda: self._request(ask, step), None, MUSIC_WORDS, room=room
             )
-        return await self._request(awaitable)
+        return await self._request(ask, step)
 
-    async def _request(self, awaitable):
+    async def _request(self, ask: Callable[[], Awaitable[Any]], step: str):
+        failure: BaseException | None = None
         try:
-            return await asyncio.wait_for(awaitable, 15)
-        except UnauthorizedError:
-            raise HTTPException(
-                401, "Яндекс Музыка отклонила авторизацию. Подключите аккаунт заново"
-            ) from None
-        except (YandexMusicError, httpx.HTTPError, TimeoutError):
-            raise HTTPException(
-                502, "Яндекс Музыка временно не ответила. Повторите запрос"
-            ) from None
+            async with asyncio.timeout(DEADLINE):
+                for attempt in range(len(PAUSES) + 1):
+                    try:
+                        return await ask()
+                    except UnauthorizedError:
+                        logger.warning("музыка: Яндекс, %s: вход отклонён", step)
+                        raise HTTPException(
+                            401, "Яндекс Музыка отклонила авторизацию. Подключите аккаунт заново"
+                        ) from None
+                    except (YandexMusicError, httpx.HTTPError, TimeoutError) as error:
+                        failure = error
+                        logger.warning("музыка: Яндекс, %s: %s (попытка %d)", step, reason(error), attempt + 1)
+                        if attempt == len(PAUSES) or not passing(error):
+                            raise self._failed(error) from None
+                    await asyncio.sleep(PAUSES[attempt])
+        except TimeoutError as late:
+            logger.warning("музыка: Яндекс, %s: нет ответа за %s с", step, DEADLINE)
+            raise self._failed(failure or late) from None
+
+    @staticmethod
+    def _failed(error: BaseException) -> HTTPException:
+        if answered(error) == 429:
+            return Refusal(
+                503,
+                "MUSIC_BUSY",
+                "Яндекс Музыка ограничила частоту запросов — повторите через минуту",
+                headers={"Retry-After": "60"},
+                extra={"source": "yandex"},
+            )
+        return HTTPException(502, "Яндекс Музыка временно не ответила. Повторите запрос")
 
     async def connect(self, scope, token, expires_in=None):
-        status = await self.request(self.client_factory(token).account_status())
+        status = await self.request(lambda: self.client_factory(token).account_status(), "вход")
         if not status or not status.account or not status.account.uid:
             raise HTTPException(401, "Не удалось подтвердить аккаунт Яндекс Музыки")
         name = status.account.display_name or status.account.login or "Яндекс Музыка"
@@ -186,7 +262,7 @@ class Yandex:
             if value and value["kind"] == "yandex-device" and value.get("member") == member_id:
                 return self.auth_public(pending, value)
             code = await self.request(
-                self.client_factory().request_device_code(device_name="Cord")
+                lambda: self.client_factory().request_device_code(device_name="Cord"), "код входа"
             )
             token = secrets.token_urlsafe(24)
             value = {
@@ -288,7 +364,7 @@ class Yandex:
     async def start_device(self):
         """Новый код устройства для входа без встречи: QR, код для ввода и страница Яндекса."""
         code = await self.request(
-            self.client_factory().request_device_code(device_name="Cord")
+            lambda: self.client_factory().request_device_code(device_name="Cord"), "код входа"
         )
         sign_in_page(code.verification_url)
         token = secrets.token_urlsafe(24)
@@ -395,7 +471,7 @@ class Yandex:
         client = self.client(scope)
         query = query.strip()
         if re.fullmatch(r"\d{1,18}", query):
-            tracks = await self.request(client.tracks([query]))
+            tracks = await self.request(lambda: client.tracks([query]), "трек")
         elif query.startswith(("https://", "http://")):
             parsed = urlparse(query)
             if parsed.hostname not in (
@@ -414,9 +490,9 @@ class Yandex:
                     400,
                     "Пока поддерживаются ссылки на отдельные треки. Альбом можно найти по названию",
                 )
-            tracks = await self.request(client.tracks([match[1]]))
+            tracks = await self.request(lambda: client.tracks([match[1]]), "трек")
         else:
-            result = await self.request(client.search(query, type_="track"))
+            result = await self.request(lambda: client.search(query, type_="track"), "поиск")
             tracks = result.tracks.results if result and result.tracks else []
         # Больше десяти панель не показывает (`MusicSearch.tsx`).
         return [{**self.track_public(t), "thumbnail": self.thumbnail(t)} for t in tracks[:10]]
@@ -487,6 +563,71 @@ class Yandex:
             return None
         return await covers.from_bytes(data, self.store.files) if data else None
 
+    async def _direct(self, client, track_id) -> str:
+        """Прямой адрес лучшего звука трека. Живёт около минуты — перед повтором скачивания спрашивается заново."""
+        infos = await self.request(lambda: client.tracks_download_info(track_id), "варианты звука")
+        # Одного трека Яндекс предлагает несколько вариантов, и берётся лучший доступный,
+        # а не первый попавшийся: сначала без потерь, затем по битрейту, при равном —
+        # aac выше mp3. Раньше фильтр отбрасывал всё, кроме mp3, поэтому аккаунт с более
+        # качественным вариантом всё равно слушал mp3.
+        rank = {"flac": 3, "aac": 2, "mp3": 1}
+        full = sorted(
+            [i for i in infos or [] if not i.preview and i.codec in rank],
+            key=lambda i: (
+                rank[i.codec] == 3,
+                i.bitrate_in_kbps or 0,
+                rank[i.codec],
+            ),
+            reverse=True,
+        )
+        if not full:
+            raise HTTPException(
+                403,
+                "Аккаунт не получил полный аудиофайл. Проверьте подписку Яндекс Плюс и доступность трека",
+            )
+        self.download_url(full[0].download_info_url)
+        return self.download_url(
+            await self.request(lambda: full[0].get_direct_link_async(), "адрес звука")
+        )
+
+    async def _download(self, client, track_id, url, path) -> None:
+        """
+        Звук целиком в файл. Оборвалось или адрес протух — ещё раз, по новому адресу и с начала файла: в очередь
+        трек встаёт только после, поэтому повтор дубля не даёт.
+        """
+        for attempt in range(len(PAUSES) + 1):
+            try:
+                return await self._fetch(url, path)
+            except (Unserved, httpx.HTTPError) as error:
+                path.unlink(missing_ok=True)
+                logger.warning("музыка: Яндекс, звук: %s (попытка %d)", reason(error), attempt + 1)
+                if attempt == len(PAUSES):
+                    raise HTTPException(
+                        502, "Яндекс Музыка не отдала трек целиком — повторите или выберите другой"
+                    ) from None
+            await asyncio.sleep(PAUSES[attempt])
+            url = await self._direct(client, track_id)
+
+    async def _fetch(self, url, path) -> None:
+        for _ in range(4):
+            async with self.http.stream("GET", url) as response:
+                if response.is_redirect:
+                    url = self.download_url(response.headers.get("location", ""))
+                    continue
+                if response.status_code != 200:
+                    raise Unserved(f"ответ {response.status_code}")
+                if int(response.headers.get("content-length", "0")) > MAX_FILE:
+                    raise HTTPException(413, "Аудиофайл превышает 50 МБ")
+                size = 0
+                with path.open("xb") as output:
+                    async for chunk in response.aiter_bytes(65536):
+                        size += len(chunk)
+                        if size > MAX_FILE:
+                            raise HTTPException(413, "Аудиофайл превышает 50 МБ")
+                        output.write(chunk)
+                return
+        raise Unserved("переадресация по кругу")
+
     async def enqueue(self, room_id, scope, track_id, command_id, actor):
         async with self.music.locks["yandex-enqueue:" + room_id]:
             receipt = self.store.receipt("yandex-enqueue:" + room_id, command_id)
@@ -495,7 +636,7 @@ class Yandex:
                     raise HTTPException(409, "Это действие уже выполнено")
                 return self.store.public(room_id)
             client = self.client(scope)
-            tracks = await self.request(client.tracks([track_id]))
+            tracks = await self.request(lambda: client.tracks([track_id]), "трек")
             if not tracks or not tracks[0].available:
                 raise HTTPException(
                     404, "Этот трек недоступен для подключённого аккаунта"
@@ -503,58 +644,20 @@ class Yandex:
             track = tracks[0]
             if not track.duration_ms or track.duration_ms > LONGEST * 1000:
                 raise HTTPException(400, "Максимальная длительность трека — 60 минут")
-            infos = await self.request(client.tracks_download_info(track_id))
-            # Одного трека Яндекс предлагает несколько вариантов, и берётся лучший доступный,
-            # а не первый попавшийся: сначала без потерь, затем по битрейту, при равном —
-            # aac выше mp3. Раньше фильтр отбрасывал всё, кроме mp3, поэтому аккаунт с более
-            # качественным вариантом всё равно слушал mp3.
-            rank = {"flac": 3, "aac": 2, "mp3": 1}
-            full = sorted(
-                [i for i in infos if not i.preview and i.codec in rank],
-                key=lambda i: (
-                    rank[i.codec] == 3,
-                    i.bitrate_in_kbps or 0,
-                    rank[i.codec],
-                ),
-                reverse=True,
-            )
-            if not full:
-                raise HTTPException(
-                    403,
-                    "Аккаунт не получил полный аудиофайл. Проверьте подписку Яндекс Плюс и доступность трека",
-                )
-            self.download_url(full[0].download_info_url)
-            url = self.download_url(await self.request(full[0].get_direct_link_async()))
+            url = await self._direct(client, track_id)
             self.music.check_quota(room_id, 0)
             key = str(uuid.uuid4())
             path = self.store.files / key
             cover = None
             try:
-                for _ in range(4):
-                    async with self.http.stream("GET", url) as response:
-                        if response.is_redirect:
-                            url = self.download_url(
-                                response.headers.get("location", "")
-                            )
-                            continue
-                        if response.status_code != 200:
-                            raise HTTPException(
-                                502, "Яндекс не отдал аудиофайл. Попробуйте другой трек"
-                            )
-                        if int(response.headers.get("content-length", "0")) > MAX_FILE:
-                            raise HTTPException(413, "Аудиофайл превышает 50 МБ")
-                        size = 0
-                        with path.open("xb") as output:
-                            async for chunk in response.aiter_bytes(65536):
-                                size += len(chunk)
-                                if size > MAX_FILE:
-                                    raise HTTPException(
-                                        413, "Аудиофайл превышает 50 МБ"
-                                    )
-                                output.write(chunk)
-                        break
-                else:
-                    raise HTTPException(502, "Не удалось получить аудиофайл")
+                try:
+                    async with asyncio.timeout(DOWNLOAD_SECONDS):
+                        await self._download(client, track_id, url, path)
+                except TimeoutError:
+                    logger.warning("музыка: Яндекс, звук: дольше %d с", DOWNLOAD_SECONDS)
+                    raise HTTPException(
+                        504, "Яндекс Музыка отдаёт трек слишком медленно — попробуйте ещё раз"
+                    ) from None
                 metadata = await probe(path)
                 if metadata["duration"] < track.duration_ms / 1000 - 5:
                     raise HTTPException(
@@ -582,15 +685,11 @@ class Yandex:
                     {"scope": scope, "trackId": track_id},
                 )
                 return result
-            except BaseException as error:
+            except BaseException:
                 if not any(t["id"] == key for t in self.store.get(room_id)["queue"]):
                     path.unlink(missing_ok=True)
                     if cover:
                         (self.store.files / cover).unlink(missing_ok=True)
-                if isinstance(error, httpx.HTTPError):
-                    raise HTTPException(
-                        502, "Загрузка из Яндекс Музыки прервалась. Повторите"
-                    ) from None
                 raise
 
 

@@ -16,6 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 from fastapi import HTTPException
 
+from ..exits import EXIT
 from ..net import BAD_PORTS
 
 if TYPE_CHECKING:
@@ -92,6 +93,9 @@ class Signer:
     номер его профиля заголовков: по нему прокси подставляет Referer, Origin, имя браузера и cookies.
     Номер — часть подписи: приписать чужой профиль к своему адресу (и увести его cookies) нельзя. Подписи
     без профиля — прежние, байт в байт: выданные раньше ссылки открываются как открывались.
+
+    ВЫХОД (`x`). У площадки с несколькими выходами наружу адрес потока привязан к тому, которым его получили
+    (`cinema/exits.py`): номер выхода — тоже в подписи. Картинки к выходу не привязаны и идут без него.
     """
 
     def __init__(self, secret: str, hosts: Callable[[str], HostPolicy | None] | None = None):
@@ -115,16 +119,34 @@ class Signer:
             raise ValueError(f"Подпись для незнакомого маршрута: {route}")
         expires = str(int(time.time()) + ttl)
         packed = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
-        return self.seal(route, provider, packed, expires, profile, ROOM.get() if room is None else room)
+        exit = EXIT.get() if route != "image" else None
+        return self.seal(
+            route,
+            provider,
+            packed,
+            expires,
+            profile,
+            ROOM.get() if room is None else room,
+            "" if exit is None else str(exit),
+        )
 
     def seal(
-        self, route: str, provider: str, packed: str, expires: str, profile: str | None, room: str = ""
+        self,
+        route: str,
+        provider: str,
+        packed: str,
+        expires: str,
+        profile: str | None,
+        room: str = "",
+        exit: str = "",
     ) -> dict[str, str]:
         """Параметры подписанного адреса; встреча (`room`) — в подписи, а в адресе — частью пути."""
-        seal = self._seal(route, provider, packed, expires, profile, room)
+        seal = self._seal(route, provider, packed, expires, profile, room, exit)
         signed = {"u": packed, "e": expires, "p": provider, "s": seal}
         if profile:
             signed["h"] = profile
+        if exit:
+            signed["x"] = exit
         return signed
 
     def open(
@@ -136,10 +158,11 @@ class Signer:
         provider: str,
         profile: str = "",
         room: str = "",
+        exit: str = "",
     ) -> str:
         # Сравнение байтами: у `compare_digest` строки с не-ASCII вызывают TypeError, и чужая
         # подпись кириллицей отвечала бы 500 вместо отказа.
-        expected = self._seal(route, provider, packed, expires, profile, room)
+        expected = self._seal(route, provider, packed, expires, profile, room, exit)
         if not hmac.compare_digest(signature.encode(), expected.encode()):
             raise HTTPException(403, "Ссылка не подписана этим сервером")
         if not expires.isdigit() or int(expires) < time.time():
@@ -158,15 +181,24 @@ class Signer:
         return self._mac(f"{value}|reel")[:24]
 
     def _seal(
-        self, route: str, provider: str, packed: str, expires: str, profile: str | None = None, room: str = ""
+        self,
+        route: str,
+        provider: str,
+        packed: str,
+        expires: str,
+        profile: str | None = None,
+        room: str = "",
+        exit: str = "",
     ) -> str:
         # Поля — списком JSON, а не через разделитель: имя площадки приходит из запроса, и
         # никакая его строка не должна склеиться с соседним полем в чужую подпись. Профиль — после срока и
-        # только если он есть: подпись без него та же, что была всегда. Встреча — объектом в конце: её не
-        # спутать ни с профилем, ни с чем-то ещё.
+        # только если он есть: подпись без него та же, что была всегда. Встреча и выход — объектами в конце:
+        # их не спутать ни с профилем, ни друг с другом.
         fields: list = ["sign", route, provider, packed, expires, *([profile] if profile else [])]
         if room:
             fields.append({"room": room})
+        if exit:
+            fields.append({"exit": exit})
         return self._mac(json.dumps(fields, separators=(",", ":")))[:32]
 
     def _mac(self, message: str) -> str:
