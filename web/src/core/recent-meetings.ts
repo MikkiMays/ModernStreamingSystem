@@ -5,16 +5,15 @@ import { profileSecret } from './identity';
 import { enteredByAccount } from './account-entries';
 
 /**
- * Недавние встречи главной (R148, владелец 31.10.2026: «НЕДАВНИЕ ВСТРЕЧИ супер ВАЖНО»).
+ * История встреч главной (R148; вкладка «История» — слово владельца 23.12.2026, Р-169).
  *
  * Список живёт на устройстве, в `localStorage`: у каждого сервера своё хранилище, значит и список
  * у каждого сервера свой — ровно «на каждый серв свои только комнаты» (R146). Имён участников здесь
  * нет; пропуск (тот, с которым человек был во встрече) возвращает тем же участником, с правами
  * создателя, если он их имел. Профиль записан рядом, как у избранного: новый профиль — чужой список.
  *
- * Пределы — слово владельца (R165, 01.11.2026): не больше {@link RECENT_MAX} встреч и не дольше суток
- * ({@link RECENT_MS}) с последнего захода — встреча уходит целиком, вместе с пропуском. Интерфейс о
- * пределах молчит: шестая встреча просто вытесняет самую старую.
+ * Встреча живёт в списке неделю ({@link RECENT_MS}) с последнего захода и уходит целиком. Пропуск нужен, только
+ * пока во встречу можно вернуться: у удалённой ({@link settle}) он стирается сразу, строка остаётся историей.
  *
  * Это не `core/recent.ts`: тот держит полные допуски в `sessionStorage` только ради перезагрузки
  * вкладки и в интерфейсе не виден.
@@ -27,7 +26,7 @@ export interface RecentEntry {
   creator: boolean;
   /** Последний раз во встрече — вход, правка в ней или выход; от него считается {@link RECENT_MS}. */
   lastAt: number;
-  /** Пропуск и участник: живут столько же, сколько сама строка. */
+  /** Пропуск и участник: пока встреча есть в ядре; без них строка — только история. */
   credential?: string;
   participantId?: string;
   /** Встреча завершена (по снимку). */
@@ -35,14 +34,12 @@ export interface RecentEntry {
 }
 
 const KEY = 'cord:recent:v1';
-/** Сколько встреч помнит список (R165): шестая вытесняет самую старую. */
-export const RECENT_MAX = 5;
-/**
- * Сколько встреча живёт в списке с последнего захода (R165) — сутки. Столько же жил и пропуск рядом с
- * ней (доверие к секрету профиля, что лежит рядом), так что строка без пропуска больше не нужна:
- * уходят вместе.
- */
-export const RECENT_MS = 24 * 60 * 60 * 1000;
+/** Предохранитель хранилища, а не предел для человека: сотню разных встреч за неделю не набирают. */
+export const RECENT_MAX = 100;
+/** Сколько встреча живёт в списке с последнего захода — неделя. */
+export const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
+/** Сколько встреч ядро принимает в одном вопросе `rooms/presence`. */
+const PRESENCE_MAX = 20;
 const CHANGED = 'cord:recent';
 
 /**
@@ -73,7 +70,7 @@ function prune(entries: RecentEntry[], now: number): RecentEntry[] {
     .slice(0, RECENT_MAX);
 }
 
-/** Список, новые сверху; старше суток и сверх пяти — стёрты при чтении. */
+/** Список, новые сверху; старше недели — стёрты при чтении. */
 export function listRecent(now = Date.now()): RecentEntry[] {
   let raw: string | null = null;
   try {
@@ -94,7 +91,7 @@ export function listRecent(now = Date.now()): RecentEntry[] {
   } catch {
     entries = [];
   }
-  // Ушедшее стирается и на диске, а не только в том, что отдаём: пропуск старше суток не должен лежать
+  // Ушедшее стирается и на диске, а не только в том, что отдаём: пропуск ушедшей строки не должен лежать
   // в хранилище, даже если человек больше не заходит ни в одну встречу (ревью 01.11.2026).
   if (entries.length < stored) raw = persist(entries) ?? raw;
   cache = { raw, until: Math.min(Infinity, ...entries.map(expiresAt)), entries };
@@ -142,13 +139,27 @@ export function recordVisit(admission: Admission, now = Date.now()) {
 
 /**
  * Встреча закончилась, а список узнал об этом не из снимка, а при попытке вернуться (ответ ядра 404 или
- * 410): строка становится «завершённой» и следующим нажатием создаёт встречу снова.
+ * 410): строка становится «завершённой» — дальше она только история.
  */
 export function markEnded(roomId: string, now = Date.now()) {
   const entries = listRecent(now);
   if (!entries.some((entry) => entry.roomId === roomId && !entry.closedAt)) return;
   write(
     entries.map((entry) => (entry.roomId === roomId ? { ...entry, closedAt: now } : entry)),
+    now,
+  );
+}
+
+/** Ядро ответило, что этих встреч больше нет: пропуска стираются, и о них больше не спрашивают. */
+export function settle(gone: ReadonlySet<string>, now = Date.now()) {
+  const entries = listRecent(now);
+  if (!entries.some((entry) => gone.has(entry.roomId) && entry.credential)) return;
+  write(
+    entries.map((entry) => {
+      if (!gone.has(entry.roomId)) return entry;
+      const { credential: _pass, participantId: _me, ...rest } = entry;
+      return { ...rest, closedAt: rest.closedAt ?? now };
+    }),
     now,
   );
 }
@@ -162,7 +173,7 @@ export function clearRecent() {
 }
 
 /**
- * Подписка интерфейса: запись здесь, запись в соседней вкладке (`storage`) — и истечение суток самой
+ * Подписка интерфейса: запись здесь, запись в соседней вкладке (`storage`) — и истечение срока самой
  * старой строки, пока главная открыта: без таймера она дожила бы до первой правки списка.
  */
 function subscribe(changed: () => void) {
@@ -170,7 +181,7 @@ function subscribe(changed: () => void) {
   const arm = () => {
     clearTimeout(timer);
     const until = Math.min(Infinity, ...listRecent().map(expiresAt));
-    // `setTimeout` дольше 2³¹ мс срабатывает сразу; до суток здесь всё равно не дальше.
+    // `setTimeout` дольше 2³¹ мс срабатывает сразу; до недели здесь всё равно не дальше.
     if (until < Infinity) timer = setTimeout(update, Math.min(until - Date.now(), 2 ** 31 - 1) + 1);
   };
   const update = () => {
@@ -204,21 +215,24 @@ export interface Presence {
   code: string | null;
 }
 
+/** Встречи, о которых ещё есть что спросить: с пропуском, новые сверху, не больше одного вопроса ядру. */
+export const askable = (entries: RecentEntry[]) =>
+  entries.filter((entry) => entry.credential).slice(0, PRESENCE_MAX);
+
 /** Что с встречами сейчас — одним запросом, только по живым пропускам (ядро: `rooms/presence`). */
 export async function fetchPresence(entries: RecentEntry[]): Promise<Map<string, Presence>> {
-  const rooms = entries
-    .filter((entry) => entry.credential)
-    .map((entry) => ({ roomId: entry.roomId, credential: entry.credential! }));
+  const rooms = askable(entries).map((entry) => ({ roomId: entry.roomId, credential: entry.credential! }));
   if (!rooms.length) return new Map();
   const answers = await request<Presence[]>('/rooms/presence', {
     method: 'POST',
     body: JSON.stringify({ rooms }),
   });
+  settle(new Set(answers.filter((answer) => answer.state === 'gone').map((answer) => answer.roomId)));
   return new Map(answers.map((answer) => [answer.roomId, answer]));
 }
 
 /**
- * Название для «Создать снова»: предвход берёт его один раз вместо «Новой встречи». В
+ * Название для «Создать с тем же названием»: предвход берёт его один раз вместо «Новой встречи». В
  * `sessionStorage` — только до первого показа предвхода в этой вкладке.
  */
 const CREATE_TITLE = 'cord:create-title';

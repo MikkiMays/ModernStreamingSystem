@@ -3,7 +3,9 @@ import type { Admission } from '../api/types';
 import {
   RECENT_MAX,
   RECENT_MS,
+  askable,
   clearRecent,
+  fetchPresence,
   forgetRecent,
   listRecent,
   markEnded,
@@ -49,20 +51,16 @@ describe('недавние встречи на устройстве (R148)', () 
     expect(listRecent(2000)[0]!.creator).toBe(true);
   });
 
-  it('не больше пяти: шестая встреча вытесняет самую старую (R165)', () => {
-    expect(RECENT_MAX).toBe(5);
-    for (let index = 1; index <= 5; index++) recordVisit(admission(`r${index}`), index * 1000);
-    expect(listRecent(5000)).toHaveLength(5);
-    recordVisit(admission('r6'), 6000);
-    expect(listRecent(6000).map((entry) => entry.roomId)).toEqual(['r6', 'r5', 'r4', 'r3', 'r2']);
-    // На диске — тоже пять, и пропуска вытесненной там нет.
-    const saved = localStorage.getItem('cord:recent:v1')!;
-    expect(JSON.parse(saved).items).toHaveLength(5);
-    expect(saved).not.toContain('r1-member.secret');
+  it('за неделю помнит все встречи, а не последние пять; сотня — предохранитель', () => {
+    for (let index = 1; index <= 30; index++) recordVisit(admission(`r${index}`), index * 1000);
+    expect(listRecent(31_000)).toHaveLength(30);
+    for (let index = 31; index <= RECENT_MAX + 1; index++) recordVisit(admission(`r${index}`), index * 1000);
+    expect(listRecent(200_000)).toHaveLength(RECENT_MAX);
+    expect(localStorage.getItem('cord:recent:v1')).not.toContain('"r1-member.secret"');
   });
 
-  it('встреча живёт сутки с последнего захода — потом уходит целиком, и с диска (R165)', () => {
-    expect(RECENT_MS).toBe(24 * 60 * 60 * 1000);
+  it('встреча живёт неделю с последнего захода — потом уходит целиком, и с диска', () => {
+    expect(RECENT_MS).toBe(7 * 24 * 60 * 60 * 1000);
     recordVisit(admission('a'), 1000);
     recordVisit(admission('b'), 5000);
     expect(listRecent(1000 + RECENT_MS - 1).map((entry) => entry.roomId)).toEqual(['b', 'a']);
@@ -73,29 +71,41 @@ describe('недавние встречи на устройстве (R148)', () 
     expect(listRecent(5000 + RECENT_MS)).toEqual([]);
   });
 
-  it('повторный заход продлевает сутки', () => {
+  it('повторный заход продлевает неделю', () => {
     recordVisit(admission('a'), 1000);
     recordVisit(admission('a'), 1000 + RECENT_MS - 10);
     expect(listRecent(1000 + RECENT_MS + 10).map((entry) => entry.roomId)).toEqual(['a']);
   });
 
-  it('старый список длиннее пяти (до R165) при чтении урезается и на диске', () => {
-    recordVisit(admission('seed'), 1000);
-    const saved = JSON.parse(localStorage.getItem('cord:recent:v1')!);
-    const items = Array.from({ length: 20 }, (_, index) => ({
-      ...saved.items[0],
-      roomId: `old${index}`,
-      lastAt: 1000 + index,
-    }));
-    localStorage.setItem('cord:recent:v1', JSON.stringify({ ...saved, items }));
-    expect(listRecent(2000).map((entry) => entry.roomId)).toEqual([
-      'old19',
-      'old18',
-      'old17',
-      'old16',
-      'old15',
+  it('удалённая в ядре остаётся строкой истории, но без пропуска, и о ней больше не спрашивают', async () => {
+    const now = Date.now();
+    recordVisit(admission('gone'), now - 2000);
+    recordVisit(admission('live'), now - 1000);
+    const ask = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { roomId: 'gone', state: 'gone', people: 0, title: null, code: null },
+            { roomId: 'live', state: 'live', people: 2, title: 'Идёт', code: '1' },
+          ]),
+          { headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    await fetchPresence(listRecent(now));
+    expect(listRecent(now).map((entry) => [entry.roomId, !!entry.credential, !!entry.closedAt])).toEqual([
+      ['live', true, false],
+      ['gone', false, true],
     ]);
-    expect(JSON.parse(localStorage.getItem('cord:recent:v1')!).items).toHaveLength(5);
+    expect(localStorage.getItem('cord:recent:v1')).not.toContain('gone-member.secret');
+    expect(askable(listRecent(now)).map((entry) => entry.roomId)).toEqual(['live']);
+    ask.mockRestore();
+  });
+
+  it('ядру — не больше двадцати за раз, самые свежие', () => {
+    for (let index = 1; index <= 25; index++) recordVisit(admission(`r${index}`), index * 1000);
+    const asked = askable(listRecent(26_000));
+    expect(asked).toHaveLength(20);
+    expect(asked[0]!.roomId).toBe('r25');
   });
 
   it('«уже закончилась» при попытке вернуться — строка помечается завершённой', () => {
@@ -105,7 +115,7 @@ describe('недавние встречи на устройстве (R148)', () 
   });
 
   it('завершённая встреча помечена, удалённую и весь список можно убрать', () => {
-    // «Убрать» пишет по часам устройства — и сутки считает от них же: время здесь настоящее.
+    // «Убрать» пишет по часам устройства — и срок считает от них же: время здесь настоящее.
     const now = Date.now();
     recordVisit(admission('a', { closedAt: now - 2000 }), now - 1000);
     recordVisit(admission('b'), now);

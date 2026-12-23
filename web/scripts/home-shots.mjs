@@ -9,9 +9,8 @@
 // коды выдуманы. home — главная целиком (R65); rows — список избранного, строка под указателем и на
 // касании (R71, R86); menu — меню комнаты после щелчка по «Автоподключению» (R70).
 //
-// Сцена recent — «Недавние» под входом (R162, R164, R165): пять карточек во всех состояниях (идёт с
-// людьми, пуста, завершена, без ответа ядра), список и ответ `rooms/presence` выдуманы; вторым снимком —
-// карточка под указателем.
+// Сцена recent — раздел «История» (Р-169): активные (с людьми и пустая) и прошлые за неделю по дням;
+// список и ответ `rooms/presence` выдуманы.
 //
 // Сцена camera — одна встреча на оба снимка (стенд пускает десять новых встреч в час с адреса):
 // выкаченный веб создаёт встречу и снимает подменю «Камера» (было), невыкаченный (`--dev`) входит в неё
@@ -21,7 +20,7 @@
 //
 // Сцена account — вход через Telegram (шаг 6, задача 10, выбор владельца В1; Ruling 18 сверки): на собранном вебе без
 // продукта и без Telegram, ядро и служба — подменой (`scripts/account-fakes.mjs`). Строка аккаунта в панели (не
-// вошёл; вошёл и её меню; вход приостановлен; длинное имя; свёрнутая панель), подсказка под «Недавними» (и занятая
+// вошёл; вошёл и её меню; вход приостановлен; длинное имя; свёрнутая панель), подсказка под входом (и занятая
 // кнопка «Открываем Telegram…»), итог `?tg=ok` — тост и вопрос о переносе полки. Языки — `--langs` (ru, de: самые
 // длинные подписи).
 //
@@ -143,15 +142,18 @@ async function favorites(page) {
   await page.route('**/api/v1/favorites/*/settings', (route) => route.fulfill({ status: 204 }));
 }
 
-/** «Недавние» на устройстве: профиль и пять встреч в `localStorage`, ядро отвечает выдуманным присутствием. */
+/** История на устройстве: профиль и встречи в `localStorage`, ядро отвечает выдуманным присутствием. */
 /** Профиль устройства — 43 знака base64url, как у настоящего (`core/identity.ts`). */
 const PROFILE = 'shots-profile'.padEnd(43, '0');
 const RECENT = [
   ['Дейли команды', 'live', 3, 5],
   ['Созвон с дизайнерами про новую главную', 'live', 1, 40],
   ['Ретро спринта', 'open', 0, 90],
-  ['Покер по средам', 'closed', 0, 300],
-  ['Ужин по пятницам', null, 0, 700],
+  ['Покер по средам', 'gone', 0, 200],
+  ['Ужин по пятницам', 'gone', 0, 1500],
+  ['Планёрка с подрядчиками по монтажу и свету на площадке', 'gone', 0, 1700],
+  ['Собеседование', 'gone', 0, 4400],
+  ['Разбор недели', 'gone', 0, 8000],
 ].map(([title, state, people, minutes], index) => ({
   roomId: `00000000-0000-4000-8000-0000000000b${index + 1}`,
   code: `11122233${index + 1}`,
@@ -172,7 +174,7 @@ async function recent(page) {
         lastAt: Date.now() - room.minutes * 60_000,
         credential: `${room.roomId}.secret`,
         participantId: `${room.roomId}-me`,
-        ...(room.state === 'closed' ? { closedAt: Date.now() - room.minutes * 60_000 } : {}),
+        ...(room.state === 'gone' ? { closedAt: Date.now() - room.minutes * 60_000 } : {}),
       }));
       localStorage.setItem('cord:recent:v1', JSON.stringify({ profile, items }));
     },
@@ -280,7 +282,7 @@ async function accountScenes(lang, width) {
   }
   await done(off);
 
-  // Не вошёл, вход открыт: главная с подсказкой под «Недавними» и строка «Войти через Telegram».
+  // Не вошёл, вход открыт: главная с подсказкой под входом и строка «Войти через Telegram».
   let page = await accountPage(lang, width, { login: true, me: null });
   await page.locator('.account-hint').waitFor();
   await shoot(page, at('tg6-home-out'));
@@ -480,7 +482,7 @@ async function shelfScenes(lang, width) {
     await page.waitForTimeout(600);
     await shoot(page, at('tg6-home-remove'));
     await done(page);
-    // Первый заход: знакомство идёт — подсказки входа под «Недавними» нет, пузырь «1 из …» её не закрывает.
+    // Первый заход: знакомство идёт — подсказки входа нет, пузырь «1 из …» её не закрывает.
     page = await accountPage(lang, width, { login: true, me: null, tour: true, quiet: true });
     await page.locator('.ui-coachmark').waitFor({ timeout: 10_000 });
     await page.waitForTimeout(600);
@@ -513,15 +515,11 @@ try {
       const page = await person(browser, width, touch);
       await recent(page);
       await home(page);
-      const list = page.getByRole('region', { name: 'Недавние' });
+      await page.getByRole('button', { name: /^История/ }).click();
+      const list = page.getByRole('region', { name: 'История' });
       await list.getByRole('button', { name: 'Вернуться: Дейли команды' }).waitFor();
-      await list.scrollIntoViewIfNeeded();
-      await shoot(page, 'r162-recent', { target: list });
-      if (!phone) {
-        await list.getByRole('button', { name: /^Создать снова: Покер/ }).hover();
-        await page.waitForTimeout(400);
-        await shoot(page, 'r162-recent-hover', { target: list });
-      }
+      await page.waitForTimeout(600);
+      await shoot(page, 'r169-history');
       await page.context().close();
     }
     if (scenes.includes('rows')) {

@@ -122,6 +122,42 @@
   inset: 0 var(--titlebar-end, 0px) auto 0;
   height: var(--titlebar-h, 0px);
 }
+/* Разделы главной (Р-169): «Главная» и «История». Где стоишь — поверхностью строки, как у выбранной комнаты. */
+.home-nav__views {
+  display: grid;
+  gap: var(--space-0-5);
+  flex: none;
+  padding: var(--space-1) var(--space-3) var(--space-3);
+}
+.home-nav__link[aria-current='page'] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.home-nav__link[aria-current='page'] > svg {
+  color: var(--text);
+}
+/* В одной из прошлых встреч сейчас есть люди: зелёная точка у «Истории» — в строке, в полосе значков и в шапке. */
+.home-nav__link[data-live],
+.home-bar__history[data-live] {
+  position: relative;
+}
+:is(.home-nav__link, .home-bar__history)[data-live]::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--success);
+}
+.home-nav__link[data-live]::after {
+  margin-inline: auto var(--space-1);
+}
+.home-shell[data-nav='collapsed'] .home-nav__link[data-live]::after,
+.home-bar__history[data-live]::after {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  margin: 0;
+}
 .home-nav__scroll {
   flex: 1;
   min-height: 0;
@@ -623,43 +659,114 @@ input.home-inline-name:focus-visible {
   }
 }
 /*
-  Недавние встречи (R148) — под входом, той же ширины, что вход: карточка-список, как «Войти по
-  коду» (поверхность с тенью вместо рамки). Строка 56 px: состояние, название и строка кода со
-  временем, справа одно главное действие и «…». Ничего не движется само, кроме появления блока —
-  тем же событием загрузки, что вход (DESIGN.md: движение — только у звука и входа).
+  «История» (Р-169) — раздел вместо входа, от верха экрана. Активные — карточкой, как «Войти по коду» (поверхность с
+  тенью вместо рамки): туда можно войти. Прошлые — строками журнала прямо на странице, без поверхности и наведения:
+  время, название, код. Разница видна до чтения: карточка нажимается, строка — нет.
 */
-.home-recent {
-  width: min(100%, 1040px);
+.home-stage__main[data-view='history'] {
+  align-content: start;
+}
+.home-history {
+  width: min(100%, 760px);
+  min-width: 0;
+  display: grid;
+  gap: var(--space-5);
+  animation: home-entry-in var(--motion-slow) var(--ease-emphasized) both;
+}
+.home-history__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-lg);
+}
+.home-history__title {
+  flex: 1;
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+}
+.home-history__note {
+  margin: calc(-1 * var(--space-4)) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.home-history__empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-16);
+  color: var(--text-secondary);
+  text-align: center;
+}
+.home-history__empty > svg {
+  color: var(--muted);
+}
+.home-history__empty strong {
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+.home-history__empty p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.home-history__group {
   min-width: 0;
   display: grid;
   gap: var(--space-2);
-  animation: home-entry-in var(--motion-slow) var(--ease-emphasized) both;
 }
-.home-recent__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding-inline: var(--space-2);
-}
-.home-recent__title {
+.home-history__group > h2 {
   margin: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
+  letter-spacing: normal;
   color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
 }
-.home-recent__list {
+.home-history__group > h2::first-letter {
+  text-transform: uppercase;
+}
+.home-history__active,
+.home-history__past {
   margin: 0;
-  padding: var(--space-1);
+  padding: 0;
   list-style: none;
+}
+.home-history__active {
+  padding: var(--space-1);
   border-radius: var(--radius-4);
   background: var(--surface-1);
   box-shadow: var(--shadow-1);
 }
+.home-past {
+  position: relative;
+  display: grid;
+  grid-template-columns: 6ch minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-lg);
+  padding-right: calc(var(--control-sm) + var(--space-3));
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.home-past + .home-past {
+  box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--line);
+}
+.home-past > time,
+.home-past__code {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.home-past__name {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /*
   Строка — одна кнопка на всю ширину (R162, R164): нажимается вся встреча, «…» стоит поверх её правого
   края отдельной кнопкой (как «…» у комнаты избранного, R71), а не внутри — кнопка в кнопке не
-  нажимается с клавиатуры. Под «…» кнопка оставляет место справа, чтобы слово действия не уходило под
+  нажимается с клавиатуры. Под «…» кнопка оставляет место справа, чтобы стрелка не уходила под
   неё.
 */
 .home-recent__row {
@@ -674,13 +781,6 @@ input.home-inline-name:focus-visible {
 }
 .home-recent__row:has(.home-recent__open:active) {
   background: var(--surface-active);
-}
-.home-recent__row + .home-recent__row {
-  box-shadow: 0 calc(-1 * var(--hairline)) 0 var(--line);
-}
-.home-recent__row:hover + .home-recent__row,
-.home-recent__row:focus-within + .home-recent__row {
-  box-shadow: none;
 }
 .home-recent__open {
   width: 100%;
@@ -713,7 +813,8 @@ input.home-inline-name:focus-visible {
 }
 /* На касании «…» растёт до 44 px (набор) — место под ним растёт вместе с ним. */
 @media (pointer: coarse) {
-  .home-recent__open {
+  .home-recent__open,
+  .home-past {
     padding-right: calc(var(--touch-target) + var(--space-3));
   }
 }
@@ -725,9 +826,6 @@ input.home-inline-name:focus-visible {
   border-radius: var(--radius-2);
   background: var(--surface-2);
   color: var(--text-secondary);
-}
-.home-recent__row[data-ended] .home-recent__icon {
-  color: var(--muted);
 }
 .home-recent__dot {
   width: 8px;
@@ -752,9 +850,6 @@ input.home-inline-name:focus-visible {
   line-height: var(--leading-tight);
   color: var(--text);
 }
-.home-recent__row[data-ended] .home-recent__name {
-  color: var(--text-secondary);
-}
 .home-recent__meta {
   color: var(--muted);
   font-size: var(--text-xs);
@@ -764,32 +859,16 @@ input.home-inline-name:focus-visible {
   grid-column: 3;
   font-variant-numeric: tabular-nums;
 }
-/* Что сделает нажатие — словом, без второй кнопки: идёт — «Вернуться» цветом действия, закончилась —
-   «Создать снова» тише. Всегда в последней колонке: без значка людей слово не съезжает на промежуток. */
-.home-recent__go {
-  grid-column: -2;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-  transition: color var(--motion-fast) var(--ease-standard);
-}
-.home-recent__row[data-step='rejoin'] .home-recent__go,
-.home-recent__open:hover .home-recent__go {
-  color: var(--accent);
-}
-.home-recent__row[data-ended] .home-recent__open:hover .home-recent__go {
-  color: var(--text);
-}
 .home-recent__chevron {
-  position: relative;
+  grid-column: -2;
   display: grid;
   place-items: center;
   width: 16px;
   height: 16px;
+  color: var(--text-secondary);
+}
+.home-recent__open:hover .home-recent__chevron {
+  color: var(--accent);
 }
 /* Узко: «…» и стрелка остаются, значок участников уходит — его заменяет зелёная точка. */
 @media (max-width: 520px) {
@@ -798,6 +877,16 @@ input.home-inline-name:focus-visible {
   }
   .home-recent__people {
     display: none;
+  }
+  /* Прошлая: код — второй строкой под названием, чтобы названию хватало ширины. */
+  .home-past {
+    grid-template-columns: 6ch minmax(0, 1fr);
+    row-gap: 0;
+    padding-block: var(--space-2);
+  }
+  .home-past__code {
+    grid-column: 2;
+    font-size: var(--text-xs);
   }
 }
 
@@ -931,8 +1020,8 @@ input.home-inline-name:focus-visible {
 .home-bar .brand {
   --brand-h: 24px;
 }
-/* «?» — у правого края шапки, как в Discord (T36). */
-.home-bar__help {
+/* «История» и «?» — у правого края шапки, как в Discord (T36). */
+.home-bar__history {
   margin-left: auto;
 }
 /*
