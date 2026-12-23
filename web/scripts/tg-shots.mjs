@@ -723,6 +723,16 @@ const SCENES = {
       await page.getByRole('button', { name: 'Повторить' }).waitFor({ timeout: 15000 });
     },
   },
+  // Все серверы заняты (Р-167): «Попробовать сейчас» и отсчёт до своей попытки.
+  'servers-full': {
+    session: () => ({ json: welcome({ role: 'admin', place: pictured }) }),
+    create: () => refusal(503, 'SERVERS_FULL', 'Все серверы сейчас заняты'),
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Создать встречу' }).click();
+      await page.getByRole('button', { name: 'Попробовать сейчас' }).waitFor({ timeout: 15000 });
+    },
+    widths: [390, 1280],
+  },
   // Бот не админ, участников беседы ему не видно (M3).
   'bot-not-admin': {
     session: () =>
@@ -1733,6 +1743,14 @@ const GUEST_SCENES = {
     look: () => refusal(410, 'TG_PASS_EXPIRED', 'Пропуск больше не действует'),
     wait: '.guest-page__card',
     widths: [390, 320],
+  },
+  // Все серверы заняты (Р-167): экран ждёт места и пробует сам.
+  'guest-servers-full': {
+    look: () => ({ json: guestTicket() }),
+    enter: () => refusal(503, 'SERVERS_FULL', 'Все серверы сейчас заняты'),
+    act: enterAsGuest('.servers-full'),
+    wait: '.servers-full',
+    widths: [390, 1280],
   },
   // Встреча не идёт: «Проверить снова».
   'guest-idle': {

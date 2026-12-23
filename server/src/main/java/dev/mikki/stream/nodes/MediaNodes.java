@@ -56,10 +56,21 @@ import org.springframework.stereotype.Component;
  * запасом — он; иначе ближайший по замеру создателя среди узлов с запасом («перенаправить на другой
  * ближайший»); без замеров — узел управления или наименее загруженный. Запаса нет ни у кого —
  * встреча всё равно создаётся, на наименее загруженном узле (причина {@code *-saturated}, метрика
- * {@code cord.nodes.saturated}): отказа по нагрузке нет, SFU сам снижает слои (simulcast, dynacast,
- * adaptive stream). Идущие встречи ради нагрузки не переезжают (Р-102) — только при смерти узла, и
- * только туда, где для всех её людей есть места ({@link #refuge}). Причина выбора — в метрике
- * {@code cord.node.choice}.
+ * {@code cord.nodes.saturated}): SFU сам снижает слои (simulcast, dynacast, adaptive stream), а
+ * отказ начинается выше — с жёстких порогов ниже. Идущие встречи ради нагрузки не переезжают
+ * (Р-102) — только при смерти узла, и только туда, где для всех её людей есть места ({@link
+ * #refuge}). Причина выбора — в метрике {@code cord.node.choice}.
+ *
+ * <p>ОТКАЗ (Р-167) — только по измеренной нагрузке и только по ЦП и отдаче канала: они и портят
+ * звонок, и спадают, когда люди расходятся. Два порога из {@code stream.capacity}: с первого узел
+ * не берёт новую встречу ({@link #fullForNew} — таковы все доступные узлы), со второго — и новых
+ * людей в идущие ({@link #fullForEntry}). Порог должен продержаться {@link #SHUT_AFTER_MS}, а
+ * снимается, когда нагрузка {@link #COOL_AFTER_MS} подряд ниже {@link #RELIEF} порога. Диск, память
+ * хоста и память SFU не отказывают: полный диск — это журналы и образы, память хоста занимают
+ * соседи, а память процесса Go возвращает нескоро, — от отказа им не легче, и дверь осталась бы
+ * закрытой у пустого узла. Они по-прежнему уводят встречи на соседний узел и будят алертом. Нет ЦП
+ * и канала в опросе (оценка по людям — не замер) или опрос старше {@link #STALE_MS} — не
+ * отказываем.
  *
  * <p>СТУПЕНЬ 1–4 на каждый узел — для палочек в «Настройки → Сервер»: по нагрузке трети порога,
  * горячий — 4 («full»), steal выше {@link #STEAL_BUSY} — не ниже 3; вверх сразу, вниз через {@link
@@ -138,6 +149,21 @@ public class MediaNodes {
    * Журнал «запаса нет нигде» — не чаще раза в столько: встречи создаются, крик не нужен каждой.
    */
   static final long SATURATED_LOG_MS = 60_000;
+
+  /**
+   * Сколько нагрузка держится за жёстким порогом, прежде чем дверь закроется (сверх сглаживания):
+   * сборка или всплеск на десять секунд встречам не отказывает.
+   */
+  static final long SHUT_AFTER_MS = 10_000;
+
+  /** Дверь открывается, когда нагрузка ниже этой доли жёсткого порога: 85 % → 76,5 %. */
+  static final double RELIEF = 0.9;
+
+  /** Опрос старше этого нагрузкой не считается: по нему не отказывают. */
+  static final long STALE_MS = 15_000;
+
+  /** Через сколько повторить отказанному, с: раньше {@link #COOL_AFTER_MS} дверь не откроется. */
+  public static final long RETRY_AFTER_SECONDS = COOL_AFTER_MS / 1000;
 
   /** Чем кончился выбор: для метрики и журнала. */
   public record Choice(MediaNode node, String reason) {}
@@ -226,6 +252,43 @@ public class MediaNodes {
      * за него их люди либо пришли и видны в опросе, либо выпали из встречи.
      */
     final Deque<Evacuees> evacuees = new ArrayDeque<>();
+
+    /** Когда пришёл последний опрос. */
+    volatile long at = Long.MIN_VALUE / 2;
+
+    /** Жёсткие пороги: новой встрече и входу в идущую. */
+    final Door fresh = new Door();
+
+    final Door entry = new Door();
+  }
+
+  /** Жёсткий порог узла с выдержкой на закрытие и на открытие. Меняется под замком {@link Load}. */
+  static final class Door {
+    volatile boolean shut;
+    private long since = -1;
+
+    /** {@code share} — измеренная доля 0…1 или {@code NaN}; {@code limit} — порог. */
+    boolean step(double share, double limit, long now) {
+      if (Double.isNaN(share)) {
+        forget();
+        return false;
+      }
+      var turning = shut ? share < limit * RELIEF : share >= limit;
+      if (!turning) since = -1;
+      else if (since < 0) since = now;
+      else if (now - since >= (shut ? COOL_AFTER_MS : SHUT_AFTER_MS)) {
+        shut = !shut;
+        since = -1;
+        return true;
+      }
+      return false;
+    }
+
+    /** Нагрузка неизвестна: дверь открыта, выдержка — с начала. */
+    void forget() {
+      shut = false;
+      since = -1;
+    }
   }
 
   /**
@@ -236,6 +299,10 @@ public class MediaNodes {
 
   /** Сколько живёт резерв мест переехавшей встречи: окно восстановления её людей. */
   private final long recoveryMs;
+
+  private final StreamProperties.Capacity capacity;
+  private final Counter refusedNew;
+  private final Counter refusedEntry;
 
   @Autowired
   public MediaNodes(StreamProperties config, Clock clock, MeterRegistry registry) {
@@ -248,6 +315,9 @@ public class MediaNodes {
     this.registry = registry;
     this.nodeId = config.nodeId();
     this.recoveryMs = config.recoverySeconds() * 1000L;
+    this.capacity = config.capacity();
+    this.refusedNew = refusals("new");
+    this.refusedEntry = refusals("entry");
     Gauge.builder("cord.node.registry.ignored", ignored, AtomicInteger::get)
         .description("Реестр узлов проигнорирован: его узел управления — не NODE_ID этого сервера")
         .register(registry);
@@ -255,6 +325,9 @@ public class MediaNodes {
         .description(
             "Все живые медиаузлы горячие (Р-135): встречи создаются на наименее загруженном, запаса"
                 + " нет")
+        .register(registry);
+    Gauge.builder("cord.nodes.full", this, nodes -> nodes.fullForNew() ? 1 : 0)
+        .description("Все доступные медиаузлы за жёстким порогом: новым встречам отказ (Р-167)")
         .register(registry);
     this.implicit =
         new MediaNode(
@@ -267,6 +340,14 @@ public class MediaNodes {
             config.livekitInternalUrl(),
             true);
     this.nodes = List.of(implicit);
+  }
+
+  /** Счётчик отказов — с нуля при запуске: иначе первый отказ не виден в {@code increase()}. */
+  private Counter refusals(String door) {
+    return Counter.builder("cord.capacity.refused")
+        .description("Отказы «все серверы заняты» (Р-167): новой встрече или входу в идущую")
+        .tag("door", door)
+        .register(registry);
   }
 
   /** Все узлы реестра, узел управления — первым. */
@@ -429,13 +510,15 @@ public class MediaNodes {
       if (roomy.contains(control)) return new Choice(control, why + "-control");
       return new Choice(leastLoaded(roomy, measures, now), why + "-least");
     }
-    // Запаса нет ни у кого: не отказ, а наименее загруженный узел; SFU снизит слои сам (Р-135).
-    var least = leastLoaded(candidates, measures, now);
+    // Запаса нет ни у кого: наименее загруженный узел, SFU снизит слои сам (Р-135). Узлы за жёстким
+    // порогом — в последнюю очередь; все за ним — до выбора дошёл бы только снятый отказ (Р-167).
+    var open = candidates.stream().filter(n -> !shut(n.id(), false)).toList();
+    var least = leastLoaded(open.isEmpty() ? candidates : open, measures, now);
     var logged = saturatedLoggedAt.get();
     if (now - logged >= SATURATED_LOG_MS && saturatedLoggedAt.compareAndSet(logged, now))
       log.warn(
           "Every media node is over its soft limits — the meeting goes to the least loaded {} ({}"
-              + " at {} % of its limit), not refused; add capacity",
+              + " at {} % of its soft limit); add capacity",
           least.id(), loadOf(least).by, Math.round(predicted(least, now, 1).value() * 100));
     return new Choice(least, why + "-saturated");
   }
@@ -499,8 +582,15 @@ public class MediaNodes {
     var node = resolveExact(id);
     var now = clock.millis();
     synchronized (load) {
+      var gap = now - load.at > STALE_MS;
       load.sample = sample;
+      load.at = now;
       if (node == null) return;
+      if (gap) {
+        load.fresh.forget();
+        load.entry.forget();
+      }
+      doors(node, load, sample, now);
       var pressure = pressure(node, sample, 0);
       load.pressure = pressure.value();
       load.by = pressure.by();
@@ -534,6 +624,57 @@ public class MediaNodes {
     }
   }
 
+  /** Жёсткие пороги узла по этому опросу (Р-167). */
+  private void doors(MediaNode node, Load load, Sample sample, long now) {
+    var share = measured(node, sample);
+    if (load.fresh.step(share, capacity.newMeetings() / 100.0, now))
+      log.warn(
+          "Media node {} {} new meetings: {} % of its CPU or uplink",
+          node.id(), load.fresh.shut ? "is full for" : "takes again", Math.round(share * 100));
+    if (load.entry.step(share, capacity.entries() / 100.0, now))
+      log.warn(
+          "Media node {} {} people in running meetings: {} % of its CPU or uplink",
+          node.id(), load.entry.shut ? "is full for new" : "takes again", Math.round(share * 100));
+  }
+
+  /**
+   * Измеренная доля ЦП или отдачи узла, что больше, — от целого, а не от мягкого порога; {@code
+   * NaN} — ни то, ни другое не меряется.
+   */
+  static double measured(MediaNode node, Sample sample) {
+    var egress = sample.egressMbps() / node.uplinkMbps();
+    if (Double.isNaN(egress)) return sample.cpu();
+    return Double.isNaN(sample.cpu()) ? egress : Math.max(sample.cpu(), egress);
+  }
+
+  /** Узел за жёстким порогом — по свежему опросу и с включённым отказом. */
+  private boolean shut(String id, boolean entry) {
+    if (!capacity.refuse()) return false;
+    var load = loads.get(id);
+    return load != null
+        && (entry ? load.entry : load.fresh).shut
+        && Math.abs(clock.millis() - load.at) <= STALE_MS;
+  }
+
+  /**
+   * Новой встрече места нет нигде: все доступные узлы за первым порогом. Доступных узлов нет вовсе
+   * — это не «заняты»: встреча ставится, как раньше ({@link #decide}).
+   */
+  public boolean fullForNew() {
+    var alive = available();
+    return !alive.isEmpty() && alive.stream().allMatch(n -> shut(n.id(), false));
+  }
+
+  /** Узел идущей встречи ({@code RoomState.mediaNode}) за вторым порогом. */
+  public boolean fullForEntry(String id) {
+    return shut(resolve(id).id(), true);
+  }
+
+  /** Дверь отказала: {@code entry} — входу в идущую встречу, иначе — новой встрече. */
+  public void refused(boolean entry) {
+    (entry ? refusedEntry : refusedNew).increment();
+  }
+
   /** Ступень 1–4 узла; неизвестный или ещё не опрошенный — 1. */
   public int level(String id) {
     var load = loads.get(id);
@@ -546,7 +687,7 @@ public class MediaNodes {
     return load != null && load.hot;
   }
 
-  /** Все живые узлы горячие: запаса нет нигде, встречи всё равно создаются (Р-135). */
+  /** Все живые узлы горячие: запаса нет нигде (Р-135). Отказ — позже, с {@link #fullForNew}. */
   public boolean saturated() {
     var alive = available();
     return !alive.isEmpty() && alive.stream().allMatch(n -> hot(n.id()));
@@ -569,7 +710,7 @@ public class MediaNodes {
    */
   boolean headroom(MediaNode node, long now) {
     var load = loads.get(node.id());
-    if (load != null && load.hot) return false;
+    if (load != null && load.hot || shut(node.id(), false)) return false;
     return predicted(node, now, 1).value() < HOT;
   }
 
@@ -671,6 +812,12 @@ public class MediaNodes {
         .description("Медиаузел горячий: новые встречи идут на ближайший узел с запасом (Р-135)")
         .tags("node", id)
         .register(registry);
+    for (var entry : List.of(false, true))
+      Gauge.builder("cord.node.full", id, node -> shut(node, entry) ? 1 : 0)
+          .description("Медиаузел за жёстким порогом: не берёт новых встреч или людей (Р-167)")
+          .tags("node", id, "door", entry ? "entry" : "new")
+          .strongReference(true)
+          .register(registry);
     return load;
   }
 

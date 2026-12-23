@@ -52,6 +52,7 @@ const RULES: &[(&str, &str, &str)] = &[
     // ── Сервер ───────────────────────────────────────────────────────────────────────────────────
     ("*", "HTTP_5*", SERVER),
     ("*", "SERVER_BUSY", SERVER),
+    ("*", "SERVERS_FULL", SERVER),
     ("*", "*_UNAVAILABLE", SERVER),
     ("*", "DRAINING", SERVER),
     ("*", "MAINTENANCE*", SERVER),
@@ -200,6 +201,7 @@ mod tests {
             // 5xx, узел перегружен.
             ("HTTP_503", "join", SERVER),
             ("SERVER_BUSY", "join", SERVER),
+            ("SERVERS_FULL", "join", SERVER),
             ("NODE_UNAVAILABLE", "join", SERVER),
             ("MEDIA_UNAVAILABLE", "media", SERVER),
             ("MAINTENANCE_WINDOW", "app", SERVER),

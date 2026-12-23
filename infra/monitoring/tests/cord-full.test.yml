@@ -1,0 +1,39 @@
+# Тест алертов «все серверы заняты» (Р-167; `NodesFull` и `ServersFullRefusals`, группа `cord-nodes` в
+# infra/monitoring/rules/cord.yml): закрытая дверь новых встреч — срочно через минуту, отказы — предупреждением с дверью;
+# тихая установка и ряды стенда (`env="dev"`) молчат. Запуск — как у cord-core-link.test.yml.
+rule_files:
+  - /rules/cord.yml
+evaluation_interval: 30s
+tests:
+  # Дверь закрылась на третьей минуте, отказов — по два в минуту.
+  - interval: 30s
+    input_series:
+      - series: 'cord_nodes_full{job="core",instance="127.0.0.12:8080"}'
+        values: '0x5 1x14'
+      - series: 'cord_capacity_refused_total{job="core",instance="127.0.0.12:8080",door="new"}'
+        values: '0x5 1+1x14'
+      - series: 'cord_capacity_refused_total{job="core",instance="127.0.0.12:8080",door="entry"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 2m
+        groupname: cord-nodes
+        alertname: NodesFull
+        exp_alerts: []
+      - eval_time: 2m
+        groupname: cord-nodes
+        alertname: ServersFullRefusals
+        exp_alerts: []
+      - eval_time: 6m
+        groupname: cord-nodes
+        alertname: NodesFull
+        exp_alerts:
+          - exp_labels: { severity: page, job: core, instance: '127.0.0.12:8080' }
+            exp_annotations:
+              summary: 'Все серверы заняты: новые встречи не создаются — нужна ёмкость (новый узел)'
+      - eval_time: 6m
+        groupname: cord-nodes
+        alertname: ServersFullRefusals
+        exp_alerts:
+          - exp_labels: { severity: warn, door: new }
+            exp_annotations:
+              summary: 'За 10 минут людям отказано «все серверы заняты» (дверь new: new — новая встреча, entry — вход): 7'

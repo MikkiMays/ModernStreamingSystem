@@ -33,3 +33,6 @@ infra/youtube-proxy/tunnel.psk
 infra/exit-proxy/.password
 infra/exit-proxy/passwd
 infra/exit-proxy/tunnel.psk
+# Запасной выход YouTube на сервере ядра: то же — только на нём.
+infra/youtube-local-proxy/.password
+infra/youtube-local-proxy/passwd

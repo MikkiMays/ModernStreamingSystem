@@ -74,6 +74,10 @@ class Origin:
     headers: dict[str, str] = field(default_factory=dict)
     # С какого момента (секунды эпохи) площадка отдаёт по этому адресу: раньше — отказ.
     since: float = 0
+    # Каким выходом наружу адрес получен (`cinema/exits.py`; `None` — выход у площадки один) и клиент этого
+    # выхода: адрес привязан к IP, другой выход получит 403. Новый адрес бывает уже от другого выхода.
+    exit: int | None = None
+    client: httpx.AsyncClient | None = field(default=None, repr=False, compare=False)
 
 
 class Filling:
@@ -218,7 +222,8 @@ class Filling:
         # Не дольше нескольких секунд: чужим часам верим, но не настолько, чтобы ждать минуты.
         await asyncio.sleep(min(max(self.origin.since - time.time(), 0), PATIENCE))
         headers = {**self.origin.headers, "Range": f"bytes={start}-{end - 1}", "Accept-Encoding": "identity"}
-        async with self.client.stream("GET", self.origin.url, headers=headers, timeout=TIMEOUT) as response:
+        client = self.origin.client or self.client
+        async with client.stream("GET", self.origin.url, headers=headers, timeout=TIMEOUT) as response:
             if response.status_code in (401, 403, 404, 410):
                 self._refused += 1
                 if self._refused < REFUSALS:

@@ -19,6 +19,7 @@ import {
 import { ApiError } from '../api/client';
 import type { Admission } from '../api/types';
 import { failureText } from '../core/failure';
+import { serversFull, type FullWait } from '../core/servers-full';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import type { Meeting, TelegramMeeting } from '../core/meeting';
 import { readPreferences } from '../core/preferences';
@@ -27,6 +28,7 @@ import { applyTheme, readTheme, saveTheme, type Theme } from '../core/theme';
 import { lazyPart } from '../ui/lazy-part';
 import { BootGate } from '../ui/loader/BootGate';
 import { bootPending, FullscreenLoader } from '../ui/loader';
+import { FullRetry } from '../ui/ServersFull';
 import { MaintenancePage, useMaintenance } from '../ui/MaintenancePage';
 import { dropKey, enter, guestKey, heldKey, look, passFromHash, type GuestTicket } from './guest-api';
 import { TicketCard } from './TicketCard';
@@ -68,6 +70,8 @@ type Step =
   | { kind: 'ticket'; ticket: GuestTicket }
   | { kind: 'refused'; code: string; message: string; retry: () => void }
   | { kind: 'elsewhere'; other: ElsewhereMeeting; name: string }
+  /** Все серверы заняты (Р-167): экран ждёт места и пробует сам тем же именем. */
+  | { kind: 'full'; wait: FullWait; name: string; leave?: string }
   | { kind: 'room'; meeting: Meeting };
 
 /**
@@ -82,7 +86,7 @@ type Step =
  *
  * Отказы — экраном с текстом по коду: второе устройство с той же ссылкой видит «Пропуск уже использован» без названия
  * встречи и имени пригласившего; «Встреча сейчас не идёт» — «Проверить снова»; «вы уже в другой встрече» — «Выйти
- * оттуда и войти сюда».
+ * оттуда и войти сюда»; «Все серверы сейчас заняты» — ждёт места и пробует сам.
  */
 export function GuestPage() {
   const [queryClient] = useState(
@@ -173,7 +177,9 @@ function Guest() {
         await seat(await entry(leave), entry);
       } catch (error) {
         const other = alreadyInMeeting(error);
-        if (other) setStep({ kind: 'elsewhere', other, name: who });
+        const wait = serversFull(error);
+        if (wait) setStep({ kind: 'full', wait, name: who, leave });
+        else if (other) setStep({ kind: 'elsewhere', other, name: who });
         else if (error instanceof ApiError && NAME_REFUSALS.has(error.code))
           setNameError(failureText(error, 'telegram'));
         else refuse(current, error, () => void admit(current, who, leave));
@@ -197,7 +203,11 @@ function Guest() {
     setStep({ kind: 'looking' });
     void rejoin().then(
       (admission) => seat(admission, rejoin),
-      (error: unknown) => refuse(pass, error, () => void open(pass)),
+      (error: unknown) => {
+        const wait = serversFull(error);
+        if (wait) setStep({ kind: 'full', wait, name: tidy(name) });
+        else refuse(pass, error, () => void open(pass));
+      },
     );
   };
 
@@ -266,6 +276,23 @@ function Guest() {
             {t(($) => $.meeting.elsewhere.move)}
           </Button>
           <Button size="lg" icon={<ArrowLeft />} onClick={() => pass && void open(pass)}>
+            {t(($) => $.guest.back)}
+          </Button>
+        </GuestScreen>
+      );
+    case 'full':
+      return (
+        <GuestScreen
+          icon={<Hourglass size={24} />}
+          title={t(($) => $.serversFull.title)}
+          body={t(($) => $.serversFull.body)}
+        >
+          <FullRetry
+            wait={step.wait}
+            busy={busy}
+            onRetry={() => pass && void admit(pass, step.name, step.leave)}
+          />
+          <Button size="lg" icon={<ArrowLeft />} disabled={busy} onClick={() => pass && void open(pass)}>
             {t(($) => $.guest.back)}
           </Button>
         </GuestScreen>

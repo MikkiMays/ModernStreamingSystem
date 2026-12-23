@@ -244,6 +244,67 @@ class StreamTests(StreamFixture):
         self.assertEqual(self.resolved, 1)
 
 
+class ExitTests(StreamFixture):
+    """Адрес googlevideo привязан к выходу, которым получен: за звуком идут им же (`cinema/exits.py`)."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.exit = 1
+        self.used = []
+        self.refusing = set()
+        run = self.sources._run
+
+        def client(platform, exit=None):
+            async def site(request):
+                self.used.append(exit)
+                return httpx.Response(403) if exit in self.refusing else await self.site(request)
+
+            found = httpx.AsyncClient(transport=httpx.MockTransport(site))
+            self.addAsyncCleanup(found.aclose)
+            return found
+
+        self.sources.client = client
+        self.enterContext(
+            patch.object(self.sources, "_run", lambda *args: {**run(*args), "cord_exit": self.exit})
+        )
+
+    async def test_the_sound_is_fetched_through_the_exit_that_resolved_it(self):
+        response = await self.add()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(set(self.used), {1})
+
+    async def test_a_new_address_from_another_exit_brings_its_client(self):
+        self.refusing = {1}
+        resolve = self.sources._resolve
+
+        async def fresh(*args, **options):
+            if options.get("fresh"):
+                self.exit = 0
+            return await resolve(*args, **options)
+
+        with patch.object(self.sources, "_resolve", fresh):
+            response = await self.add()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((self.used[0], self.used[-1]), (1, 0))
+
+    async def test_when_every_exit_is_refused_the_person_hears_what_to_do(self):
+        asked = []
+
+        def through(*_):
+            asked.append(1)
+            raise RuntimeError("Sign in to confirm you’re not a bot")
+
+        self.enterContext(patch.object(self.sources, "_run", through))
+        self.enterContext(patch.object(self.sources.ytdlp.exits, "many", return_value=True))
+        with self.assertLogs("cord_services.sources", "WARNING") as log:
+            response = await self.add()
+        self.assertEqual((response.status_code, response.json()["code"]), (502, "MUSIC_REFUSED"))
+        self.assertIn("другую запись", response.json()["detail"])
+        # Все выходы уже спрошены: второй круг тех же отказов — только ожидание.
+        self.assertEqual(len(asked), 1)
+        self.assertIn("проверка на человека", log.output[-1])
+
+
 class ReviewTests(StreamFixture):
     """Находки ревью 22.12.2026: сироты, место, глухой цикл, общий автомат площадки."""
 

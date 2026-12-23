@@ -61,6 +61,9 @@ public class RoomService {
   /** Причина конца встречи, которую видят участники: её завершили технические работы (R194). */
   public static final String MAINTENANCE = "maintenance";
 
+  /** Все серверы заняты (Р-167): отказ двери по измеренной нагрузке — {@link #requireCapacity}. */
+  public static final String SERVERS_FULL = "SERVERS_FULL";
+
   /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
   private final Heartbeat heartbeat;
 
@@ -285,6 +288,9 @@ public class RoomService {
               "rooms:profile:" + entrant.profileHash(), hour.perProfile().roomsCreated()))
         throw new Problem(
             429, "ROOMS_PER_HOUR", "Слишком много новых встреч за час. Попробуйте позже");
+      // Дренаж отвечает своим отказом ниже: на нём встреч нет и при пустых серверах.
+      if (config.admissionOpen() && !maintenance.on() && nodes.fullForNew())
+        throw serversFull(false);
     }
     rooms.lockGlobal();
     return receipt(
@@ -303,8 +309,8 @@ public class RoomService {
           // человек, который один держит встречу и согласился из неё выйти, освобождает себе место
           // в пределе A1. Откажет подсчёт — выход откатится вместе со всем остальным.
           oneMeeting(room.id, entrant);
-          // Общего потолка встреч нет (R228, Р-135): число встреч ограничивает только нагрузка
-          // узлов, и та не отказом — новая встреча идёт на ближайший узел с запасом (MediaNodes).
+          // Общего потолка встреч нет (R228, Р-135): новая встреча идёт на ближайший узел с запасом
+          // (MediaNodes). Отказ — выше и только по измеренной нагрузке всех узлов (Р-167).
           var busy = rooms.all().stream().filter(r -> r.busy(now())).toList();
           openRooms(busy, origin, place ? null : entrant.profileHash());
           room.code = newCode();
@@ -474,6 +480,7 @@ public class RoomService {
         () -> {
           requireOpen(room);
           checkDoor(room);
+          requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
           // «Щит»: пока сервер отбивается от перебора, верный код ведёт к двери ведущего, а не
@@ -643,6 +650,7 @@ public class RoomService {
           if (room.closedAt != null) reopen(room, identity);
           requireOpen(room);
           checkDoor(room);
+          requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
           member.via = look.via();
@@ -722,6 +730,7 @@ public class RoomService {
           }
           requireOpen(room);
           checkDoor(room);
+          requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
           member.via = look.via();
@@ -1229,6 +1238,7 @@ public class RoomService {
           */
           if (!service && previous.replacedBy == null && !keepsOwnDoor(room, previous))
             placeGate(room);
+          var returning = participated(room, previous);
           if (reopens && room.closedAt != null) reopen(room, who.profileHash());
           requireOpen(room);
           if (previous.replacedBy != null)
@@ -1240,6 +1250,7 @@ public class RoomService {
           var status = previous.status;
           previous.status = LEFT;
           checkDoor(room);
+          requireCapacity(room, returning || participated(room, who.profileHash()));
           oneMeeting(room.id, who);
           var member = newMember(room, request.name(), previous.owner, request.commandId(), who);
           /*
@@ -1276,11 +1287,11 @@ public class RoomService {
            ведущего снова, а прежнее согласие исключённому не наследуется. Ведущему, которому
            нужен настоящий запрет, отвечает подтверждение входа: оно и есть «не пускать».
           */
-          var returning = status == REMOVED;
+          var removed = status == REMOVED;
           member.approved =
               admitted
                   || previous.owner
-                  || (!returning && previous.approved)
+                  || (!removed && previous.approved)
                   || (!previous.codeRequest && !room.approvalRequired && status != WAITING);
           member.status = member.approved ? JOINING : WAITING;
           member.recoveryDeadline = member.approved ? now() + config.joinSeconds() * 1000L : null;
@@ -1386,6 +1397,47 @@ public class RoomService {
   }
 
   /**
+   * Есть ли серверам куда принять человека (Р-167): в идущую встречу — пока её узел не дошёл до
+   * второго порога; в пустую — это начало встречи — ещё и пока не заняты все узлы.
+   *
+   * <p>{@code returning} — человек уже был в этой встрече ({@link #participated}): обрыв, сменённая
+   * сеть или перезагрузка страницы не повод оставить его за дверью. Боты сюда не ходят, а переезд
+   * узла людей заново не впускает.
+   */
+  private void requireCapacity(RoomState room, boolean returning) {
+    if (returning) return;
+    if (nodes.fullForEntry(room.mediaNode)) throw serversFull(true);
+    if (room.seatedHumans() == 0 && nodes.fullForNew()) throw serversFull(false);
+  }
+
+  private Problem serversFull(boolean entry) {
+    nodes.refused(entry);
+    return new Problem(
+        503,
+        "SERVERS_FULL",
+        "Все серверы сейчас заняты. Попробуйте подключиться чуть позже",
+        Map.of("retryAfter", MediaNodes.RETRY_AFTER_SECONDS));
+  }
+
+  /**
+   * Был ли человек во встрече с тех пор, как она идёт: занимает место, ждёт у двери или выпал.
+   * Исключённый ведущим — не был: он входит заново. Завершённая встреча кончилась для всех.
+   */
+  private static boolean participated(RoomState room, RoomState.Member member) {
+    if (room.closedAt != null || member.status == REMOVED) return false;
+    return member.occupiesSeat()
+        || member.joinedAt >= (room.openedAt != null ? room.openedAt : room.createdAt);
+  }
+
+  /** То же по профилю или личности входящего — у дверей, которые заводят новую строку. */
+  private static boolean participated(RoomState room, String profile) {
+    return profile != null
+        && room.members.values().stream()
+            .anyMatch(
+                m -> m.human() && profile.equals(room.profiles.get(m.id)) && participated(room, m));
+  }
+
+  /**
    * Место во встрече или очередь у двери для только что вошедшего {@code member} (уже в комнате, со
    * своим статусом).
    *
@@ -1466,6 +1518,7 @@ public class RoomService {
           requireInvite(room, request.invite());
           placeGate(room);
           checkDoor(room);
+          requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
           seat(room, member, entrant.address());

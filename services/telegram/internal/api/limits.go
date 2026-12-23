@@ -58,6 +58,15 @@ func (l *limiter) peek(key string, now time.Time) (ok bool, wait time.Duration, 
 	return l.check(key, now, false)
 }
 
+// giveBack возвращает один take по ключу key: запрос, которому отказали не из-за человека, предела не тратит (Р-167).
+func (l *limiter) giveBack(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b := l.keys[key]; b != nil {
+		b.tat = b.tat.Add(-l.every)
+	}
+}
+
 // check — take (spend) или peek.
 func (l *limiter) check(key string, now time.Time, spend bool) (ok bool, wait time.Duration, first bool) {
 	l.mu.Lock()

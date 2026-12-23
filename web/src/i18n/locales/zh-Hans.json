@@ -3669,6 +3669,14 @@
     "late": "即将完成",
     "over": "维护已结束，现在可以进入了"
   },
+  "serversFull": {
+    "title": "所有服务器都已满载",
+    "body": "暂时没有空位接受新的连接。请保持 Cord 打开，一有空位就会让你加入。",
+    "retry": "立即重试",
+    "next": "{{time}} 后自动重试",
+    "trying": "正在尝试加入…",
+    "stop": "不再等待"
+  },
   "errors": {
     "ADMIN_DISABLED": "此服务器已关闭所有者页面",
     "ADMIN_PASSWORD_INVALID": "所有者密码错误",
@@ -3810,6 +3818,8 @@
     "MEDIA_MOVE_BUSY": "会议正在恢复连接，请一分钟后重试",
     "MEDIA_MOVE_RATE": "会议每分钟最多只能迁移一次",
     "MEDIA_UNAVAILABLE": "通话暂时不可用。请一分钟后重试",
+    "MUSIC_BUSY": "平台正在限制请求频率——请一分钟后重试",
+    "MUSIC_REFUSED": "平台未向我们的服务器提供这首曲目——请选择这首歌的其他录音，或稍后重试",
     "MUSIC_TIMEOUT": "平台未及时响应——请重试",
     "MUSIC_UNREACHABLE": "此服务器无法访问该平台",
     "NAME_INVALID": "请输入名字",
@@ -3848,6 +3858,7 @@
     "ROOM_NOT_FOUND": "未找到房间",
     "SCREEN_ENDED": "屏幕共享已结束",
     "SCREEN_LIMIT": "其他参与者正在共享屏幕",
+    "SERVERS_FULL": "所有服务器都已满载，请稍后再加入",
     "SERVER_BUSY": "服务器繁忙，请重试",
     "SERVER_PASSWORD_INVALID": "服务器密码错误",
     "SERVER_PASSWORD_REQUIRED": "请连接服务器：需要密码",

@@ -210,6 +210,28 @@ ANALYTICS_PROBE_KEY=$(sed -n 's/^ANALYTICS_PROBE_KEY=//p' /opt/ModernStreamingSy
   Hetzner нет, а тома стенда свои (`compose.stand.yaml`); проверка — `node scripts/stand.mjs check
   --product-env=/opt/cord-standby/ru/config/env`.
 
+### Отказ «все серверы заняты» на стенде (Р-167)
+
+Настоящая нагрузка не нужна: порог 1 % закрывает дверь на пустой машине. У стенда нет реестра узлов, а без метрик узла
+ядро не отказывает никогда, — на время проверки реестр кладётся руками (имена и канал — стенда):
+
+```bash
+cd /opt/ModernStreamingSystem
+RTC=$(sed -n 's/^LIVEKIT_URL=//p' .env); WEB=https://callcord.ru
+cat > infra/generated/nodes/registry.json <<JSON
+{"format":"cord.nodes/1","nodes":[{"id":"main","control":true,"title":{"ru":"Стенд","en":"Stand"},"rtcUrl":"$RTC",
+ "probeUrl":"$WEB","stun":"stun:turn.callcord.ru:3478","internalUrl":"http://127.0.0.1:7880","enabled":true,
+ "uplinkMbps":1000,"cores":8,"loadUrl":"http://127.0.0.1:9100/metrics"}]}
+JSON
+# В .env: CAPACITY_NEW_MEETINGS=1 и CAPACITY_ENTRIES=100 — отказ новым встречам; CAPACITY_ENTRIES=1 — и входам.
+docker compose up -d core && infra/stand/door.sh open 60
+```
+
+Через ~15 с после старта «Начать встречу» на `callcord.ru` показывает «Все серверы сейчас заняты» и пробует сам. Встречу
+для проверки входа и возврата создать до этого (первые 10 с дверь ещё открыта). Снять отказ — `CAPACITY_REFUSE=false` и
+`docker compose up -d core`: открытое окно войдёт само. После проверки убрать строки `CAPACITY_*` из `.env`, удалить
+`registry.json`, пересоздать `core`, закрыть дверь.
+
 ## 5. Выкатка на продукт (`cord-ru`, Москва)
 
 Продукт с 20.12.2026 — `cord-ru` (ssh-алиас), каталог `/opt/ModernStreamingSystem`: ядро, база, шлюз, службы, бот и
