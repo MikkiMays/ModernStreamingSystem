@@ -3706,6 +3706,14 @@
     "late": "Gleich fertig",
     "over": "Die Wartung ist beendet. Du kannst jetzt beitreten"
   },
+  "serversFull": {
+    "title": "Alle Server sind gerade ausgelastet",
+    "body": "Für neue Verbindungen ist noch kein Platz. Lass Cord geöffnet – du kommst rein, sobald ein Platz frei wird.",
+    "retry": "Jetzt versuchen",
+    "next": "Nächster Versuch in {{time}}",
+    "trying": "Beitritt wird versucht…",
+    "stop": "Nicht warten"
+  },
   "errors": {
     "ADMIN_DISABLED": "Die Inhaberseite ist auf diesem Server ausgeschaltet",
     "ADMIN_PASSWORD_INVALID": "Falsches Inhaberpasswort",
@@ -3847,6 +3855,8 @@
     "MEDIA_MOVE_BUSY": "Das Meeting stellt die Verbindung wieder her – versuch es in einer Minute noch einmal",
     "MEDIA_MOVE_RATE": "Ein Meeting kann höchstens einmal pro Minute verlegt werden",
     "MEDIA_UNAVAILABLE": "Anrufe sind vorübergehend nicht verfügbar. Versuch es in einer Minute noch einmal",
+    "MUSIC_BUSY": "Die Plattform begrenzt gerade die Anfragen – versuch es in einer Minute noch einmal",
+    "MUSIC_REFUSED": "Die Plattform gibt diesen Titel nicht an unseren Server heraus – wähle eine andere Aufnahme des Songs oder versuch es später noch einmal",
     "MUSIC_TIMEOUT": "Die Plattform hat nicht rechtzeitig geantwortet – versuch es noch einmal",
     "MUSIC_UNREACHABLE": "Diese Plattform ist von diesem Server aus nicht erreichbar",
     "NAME_INVALID": "Gib einen Namen ein",
@@ -3885,6 +3895,7 @@
     "ROOM_NOT_FOUND": "Raum nicht gefunden",
     "SCREEN_ENDED": "Bildschirmfreigabe beendet",
     "SCREEN_LIMIT": "Ein anderer Teilnehmer teilt bereits den Bildschirm",
+    "SERVERS_FULL": "Alle Server sind gerade ausgelastet. Versuch es etwas später noch einmal",
     "SERVER_BUSY": "Der Server ist ausgelastet – bitte versuchen Sie es erneut",
     "SERVER_PASSWORD_INVALID": "Falsches Serverpasswort",
     "SERVER_PASSWORD_REQUIRED": "Verbinde dich mit dem Server: Ein Passwort ist erforderlich",

@@ -154,6 +154,11 @@ public class RateLimits {
     return step(key, rate.period(), 1);
   }
 
+  /** Вернуть шаг: запрос отклонён не из-за человека, и в его предел он не идёт (Р-167). */
+  public void refund(String key, Rate rate) {
+    if (!rate.unlimited() && count(key, rate) > 0) step(key, rate.period(), -1);
+  }
+
   /** Сколько уже набрано в текущем окне — без шага. */
   public long count(String key, Rate rate) {
     return step(key, rate.period(), 0);

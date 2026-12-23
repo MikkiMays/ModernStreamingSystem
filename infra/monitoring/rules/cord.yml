@@ -276,12 +276,28 @@ groups:
         expr: cord_nodes_saturated == 1
         for: 2m
         labels: { severity: page }
-        annotations: { summary: 'Все медиаузлы перегружены: встречи создаются без запаса — нужна ёмкость (новый узел)' }
+        annotations: { summary: 'Все медиаузлы перегружены: встречи создаются без запаса — нужна ёмкость (новый узел), иначе с 85 % ЦП или канала новым встречам откажет' }
 
       - alert: MeetingsPlacedWithoutHeadroom
         expr: sum(increase(cord_node_choice_total{reason=~".*-saturated"}[10m])) > 0
         labels: { severity: info }
         annotations: { summary: 'За 10 минут встречи ставились на узлы без запаса: {{ $value }}' }
+
+      # Р-167: дверь закрыта по измеренной нагрузке — ЦП или отдача всех доступных узлов держится выше 85 % (новые
+      # встречи), узла встречи — выше 95 % (вход в неё). Человек видит «Все серверы сейчас заняты». Выключатель —
+      # `CAPACITY_REFUSE=false` в `.env` ядра. Выдержка уже в самой метрике (10 с), минута — против миганий опроса.
+      - alert: NodesFull
+        expr: cord_nodes_full == 1
+        for: 1m
+        labels: { severity: page }
+        annotations: { summary: 'Все серверы заняты: новые встречи не создаются — нужна ёмкость (новый узел)' }
+
+      # Отказы были, даже если дверь закрылась ненадолго: сколько раз людям сказали «заняты» (ожидающий клиент пробует
+      # сам, и каждая попытка — в счёт).
+      - alert: ServersFullRefusals
+        expr: sum by (door) (increase(cord_capacity_refused_total[10m])) > 0
+        labels: { severity: warn }
+        annotations: { summary: 'За 10 минут людям отказано «все серверы заняты» (дверь {{ $labels.door }}: new — новая встреча, entry — вход): {{ $value | humanize }}' }
 
       # Остался один живой узел — не авария, но резерва для переезда нет.
       - alert: NodeSingle

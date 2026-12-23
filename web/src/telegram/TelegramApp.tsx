@@ -8,6 +8,7 @@ import { retryCatalog } from '../core/cinema/reach';
 import { failureText } from '../core/failure';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import type { Meeting } from '../core/meeting';
+import { serversFull, type FullWait } from '../core/servers-full';
 import { readPreferences } from '../core/preferences';
 import { TelegramLinkApi } from '../core/telegram-link';
 import { t as translate } from '../i18n';
@@ -22,7 +23,7 @@ import { PickChat } from './bind/Pick';
 import { PlaceSheet } from './bind/PlaceSheet';
 import { Redeem } from './bind/Redeem';
 import { DeviceDoor, deviceCodeOf } from './DeviceDoor';
-import { Elsewhere, Refused, Taken } from './Errors';
+import { Elsewhere, Full, Refused, Taken } from './Errors';
 import { Hub } from './hub/Hub';
 import { CreateMeeting, NoMeeting, OpenFromChat } from './Place';
 import { Screen, ScreenIcon } from './Screen';
@@ -81,6 +82,8 @@ type Step =
   | { kind: 'pick'; title: string; code: string }
   | { kind: 'empty'; place: TelegramPlace }
   | { kind: 'elsewhere'; other: ElsewhereMeeting; entry: Entry }
+  /** Все серверы заняты (Р-167): экран ждёт места и пробует сам; `trying` — попытка идёт. */
+  | { kind: 'full'; wait: FullWait; entry: Entry; leave?: string; trying: boolean }
   /**
    * `whole` — отказ всего Mini App, а не места: хаб не открылся или сеанс закончился (новой сессии не выйти и у хаба).
    * «Закрыть» тогда закрывает Mini App, как у двери.
@@ -103,6 +106,8 @@ const placeScreen = (step: Step) =>
   step.kind === 'empty' ||
   step.kind === 'elsewhere' ||
   step.kind === 'resume' ||
+  // Пока попытка идёт, уходить некуда: впустят — и встреча откроется поверх хаба.
+  (step.kind === 'full' && !step.trying) ||
   (step.kind === 'refused' && !step.whole);
 
 /**
@@ -183,7 +188,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
    * же вход: отказ любого из них — экран отказа, «Повторить» повторяет то же действие.
    */
   const admit = useCallback(
-    async (entry: Entry, leave?: string): Promise<void> => {
+    async (entry: Entry, leave?: string, again = false): Promise<void> => {
       try {
         const admission = await entry(leave);
         // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
@@ -216,6 +221,13 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
         if (other) {
           shell.haptic('error');
           setStep({ kind: 'elsewhere', other, entry });
+          return;
+        }
+        const wait = serversFull(error);
+        if (wait) {
+          // Повтор, которому снова отказали, — тот же экран с новым сроком: телефон ради него не вздрагивает.
+          if (!again) shell.haptic('error');
+          setStep({ kind: 'full', wait, entry, leave, trying: false });
           return;
         }
         refuse(error, () => {
@@ -552,6 +564,18 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           onMove={() => {
             setStep({ kind: 'opening' });
             void admit(step.entry, step.other.roomId);
+          }}
+          onClose={close}
+        />
+      );
+    case 'full':
+      return (
+        <Full
+          wait={step.wait}
+          busy={step.trying}
+          onRetry={() => {
+            setStep({ ...step, trying: true });
+            void admit(step.entry, step.leave, true);
           }}
           onClose={close}
         />

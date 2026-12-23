@@ -547,6 +547,9 @@ func (a *API) enterPlace(w http.ResponseWriter, r *http.Request, b *Backend, act
 		return entryGone
 	}
 	if err != nil {
+		if serversFull(err) {
+			a.entries.giveBack(personKey(e.userID))
+		}
 		a.coreRefused(w, action, place.ID, err)
 		return entryRefused
 	}
@@ -661,6 +664,9 @@ func (a *API) createMeeting(w http.ResponseWriter, r *http.Request, b *Backend, 
 		raw, err = a.toCore(work, b, address, http.MethodPost, "/internal/telegram/rooms", request)
 	}
 	if err != nil {
+		if serversFull(err) {
+			a.createTries.giveBack(personKey(s.UserID))
+		}
 		a.coreRefused(w, action, place.ID, err)
 		return
 	}
@@ -1047,6 +1053,14 @@ func uncertain(err error) bool {
 		return true
 	}
 	return refusal.Status >= 500 && (refusal.Code == "" || refusal.Code == "SERVER_BUSY")
+}
+
+// serversFull — ядро отказало, потому что все серверы заняты (`503 SERVERS_FULL`, Р-167): человек ни при чём, а Mini App
+// и сайт сами пробуют снова по Retry-After — предел попыток такой отказ не тратит, иначе ожидание места кончилось бы
+// «Слишком часто». Службой он не повторяется (uncertain): место за полсекунды не появится.
+func serversFull(err error) bool {
+	var refusal *core.Error
+	return errors.As(err, &refusal) && refusal.Code == "SERVERS_FULL"
 }
 
 // coreRefused — ответ человеку на отказ ядра: отказ по существу (код ядра) — как есть, со встречей у

@@ -1664,6 +1664,38 @@ func TestCreateTriesLimited(t *testing.T) {
 	}
 }
 
+func TestServersFullPassesThroughAndCostsNothing(t *testing.T) {
+	// Р-167: ядро занято целиком — код, фраза и Retry-After уходят человеку как есть, служба сама не повторяет, а пределы
+	// попыток целы: Mini App пробует сам, и ожидание места не должно кончиться «Слишком часто».
+	w := newWorld(t)
+	token, _ := w.open(annaUser, w.place.ID)
+	full := func(coreCall) (int, string) {
+		return http.StatusServiceUnavailable, `{"status":503,"code":"SERVERS_FULL","detail":"Все серверы сейчас заняты"}`
+	}
+	w.core.respond(full)
+	w.core.take()
+	refused := func(path string, tries int) {
+		t.Helper()
+		for i := range tries {
+			a := w.request(path, token, "{}", true)
+			if a.status != http.StatusServiceUnavailable || a.code() != "SERVERS_FULL" {
+				t.Fatalf("%s, попытка %d: %d %s", path, i+1, a.status, a.raw)
+			}
+		}
+		if calls := w.core.take(); len(calls) != tries {
+			t.Fatalf("%s: запросов к ядру %d, ждали %d — без своих повторов", path, len(calls), tries)
+		}
+	}
+	refused("app/places/current/meeting", createTriesPerPerson+3)
+	w.core.respond(nil)
+	if a := w.request("app/places/current/meeting", token, "{}", true); a.status != http.StatusOK {
+		t.Fatalf("место появилось: %d %s", a.status, a.raw)
+	}
+	w.core.take()
+	w.core.respond(full)
+	refused("app/enter", entriesPerPerson+3)
+}
+
 // watchedBody — тело запроса, которое помнит, читали ли его.
 type watchedBody struct {
 	body string

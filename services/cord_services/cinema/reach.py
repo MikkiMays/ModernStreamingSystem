@@ -22,6 +22,10 @@
 открытый пробой, закрывает проба; открытый запросами — только пробный запрос: проба лишь
 проверяет, есть ли куда его посылать (маленький ответ проходит и там, где большие вязнут).
 
+НЕСКОЛЬКО ВЫХОДОВ (`exits.py`). Площадка недоступна, только если до неё не достаёт ни один: проба спрашивает
+выходы по порядку до первого ответившего. Не ответивший отложен — запросы идут следующим, — а оживший
+основной проба возвращает сама.
+
 ТЕМ ЖЕ ПУТЁМ, ЧТО И ЗАПРОСЫ. Проба идёт клиентом самой площадки (`Net.client_for`): через её прокси
 (`CINEMA_PROXY_<ID>` или общий `CINEMA_PROXY`) и под её защитой — тем же выходом, каким ходят её
 каталог и её yt-dlp (`YtDlp.run` берёт тот же `proxy_for`). Проба мимо прокси врала бы: сервер с
@@ -54,6 +58,7 @@ import httpx
 from ..refusal import Refusal
 
 if TYPE_CHECKING:
+    from .exits import Exits
     from .registry import Provider
 
 logger = logging.getLogger(__name__)
@@ -280,11 +285,13 @@ class Reach:
 
     def __init__(
         self,
-        client_for: Callable[[str], httpx.AsyncClient],
+        client_for: Callable[..., httpx.AsyncClient],
         *,
         clock: Callable[[], float] = time.monotonic,
+        exits: Exits | None = None,
     ):
         self._client_for = client_for
+        self._exits = exits
         self.clock = clock
         self._gauges: dict[str, Gauge] = {}
         self._probes: dict[str, asyncio.Future[bool | None]] = {}
@@ -461,8 +468,27 @@ class Reach:
 
     async def _probe(self, source: Provider) -> bool | None:
         state = self.gauge(source)
+        exits = self._exits
+        if exits is None or not exits.many(source.id):
+            ok = await self._knock(state, source, self._client_for(source.id))
+        else:
+            ok = False
+            for exit in range(len(exits.proxies(source.id))):
+                ok = await self._knock(state, source, self._client_for(source.id, exit))
+                if ok:
+                    exits.release(source.id, exit, "network")
+                if ok is not False:
+                    break
+                exits.hold(source.id, exit, "network")
+        if ok is None:
+            return None
+        state.probed_at = self.clock()
+        self._probed(state, ok)
+        return ok
+
+    async def _knock(self, state: Gauge, source: Provider, client: httpx.AsyncClient) -> bool | None:
+        """Один вопрос пробы одним выходом."""
         # Клиент — до срока: первый клиент площадки собирается дольше самой пробы (свой TLS и пул).
-        client = self._client_for(source.id)
         headers = {"Accept-Encoding": "identity"}
         loop = asyncio.get_running_loop()
         deadline = loop.time() + PROBE_TIMEOUT
@@ -490,8 +516,6 @@ class Reach:
             return None
         finally:
             mark.cancel()
-        state.probed_at = self.clock()
-        self._probed(state, ok)
         return ok
 
     def _probed(self, state: Gauge, ok: bool) -> None:

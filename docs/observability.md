@@ -305,7 +305,10 @@ closed`, без чисел. Соседей по
 `cord_node_pressure{node}` — наибольшая доля ресурса к его мягкому порогу (1 — порог: ЦП и канал 70 %, память хоста
 85 %, память SFU 80 % предела контейнера, диск 90 %), `cord_node_hot{node}` — узел над порогом (с гистерезисом),
 `cord_nodes_saturated` — горячие все живые узлы (встречи всё равно создаются, на наименее загруженном —
-`cord_node_choice_total{reason=~".*-saturated"}`); алерт `NodeSaturated`. Наружу доли не уходят; владельцу они видны
+`cord_node_choice_total{reason=~".*-saturated"}`); алерты `NodeHot`, `NodesSaturated`. Отказ «все серверы заняты» (Р-167;
+`server-selection.md` §3.4): `cord_node_full{node,door="new|entry"}` — дверь узла закрыта, `cord_nodes_full` — закрыты все
+(новых встреч нет), `cord_capacity_refused_total{door}` — сколько раз отказано (ждущий клиент пробует сам, каждая попытка
+в счёт); алерты `NodesFull` (page) и `ServersFullRefusals`; в пульте — код `SERVERS_FULL` среди причин отказов входа. Наружу доли не уходят; владельцу они видны
 метрикой `cord_server_load_share{kind=cpu|uplink|steal}` (0…1, с 01.11.2026; `rooms`/`people` убраны в R228) — панель
 «Загрузка для людей: доли» рядом со ступенью «Загрузка для людей (1–4)» на «Cord — сервер»: видно, какое узкое место
 подняло ступень.

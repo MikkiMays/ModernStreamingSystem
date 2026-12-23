@@ -1309,7 +1309,7 @@ class RouteTests(unittest.TestCase):
             app = create_app(Path(root.name), core)
         self.addCleanup(app.state.store.db.close)
         self.app = app
-        app.state.cinema.net._clients["ivi"] = self._whoami()
+        app.state.cinema.net._clients["ivi", 0] = self._whoami()
         return TestClient(app, headers={"Authorization": "Bearer member.secret"})
 
     def _whoami(self):

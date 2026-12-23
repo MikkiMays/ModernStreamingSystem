@@ -3743,6 +3743,14 @@
     "late": "Quase pronto",
     "over": "A manutenção terminou. Você já pode entrar"
   },
+  "serversFull": {
+    "title": "Todos os servidores estão ocupados",
+    "body": "Ainda não há espaço para novas conexões. Deixe o Cord aberto e você entra assim que surgir uma vaga.",
+    "retry": "Tentar agora",
+    "next": "Nova tentativa em {{time}}",
+    "trying": "Tentando entrar…",
+    "stop": "Não esperar"
+  },
   "errors": {
     "ADMIN_DISABLED": "A página do dono está desativada neste servidor",
     "ADMIN_PASSWORD_INVALID": "Senha do dono incorreta",
@@ -3884,6 +3892,8 @@
     "MEDIA_MOVE_BUSY": "A reunião está restabelecendo a conexão — tente de novo em um minuto",
     "MEDIA_MOVE_RATE": "Uma reunião só pode ser movida uma vez por minuto",
     "MEDIA_UNAVAILABLE": "As chamadas estão indisponíveis no momento. Tente de novo em um minuto",
+    "MUSIC_BUSY": "A plataforma está limitando as solicitações — tente de novo em um minuto",
+    "MUSIC_REFUSED": "A plataforma não entrega esta faixa ao nosso servidor — escolha outra gravação da música ou tente de novo mais tarde",
     "MUSIC_TIMEOUT": "A plataforma não respondeu a tempo — tente de novo",
     "MUSIC_UNREACHABLE": "Esta plataforma está indisponível a partir deste servidor",
     "NAME_INVALID": "Digite um nome",
@@ -3922,6 +3932,7 @@
     "ROOM_NOT_FOUND": "Sala não encontrada",
     "SCREEN_ENDED": "O compartilhamento de tela terminou",
     "SCREEN_LIMIT": "Outro participante já está compartilhando a tela",
+    "SERVERS_FULL": "Todos os servidores estão ocupados no momento. Tente entrar um pouco mais tarde",
     "SERVER_BUSY": "O servidor está ocupado — tente novamente",
     "SERVER_PASSWORD_INVALID": "Senha do servidor incorreta",
     "SERVER_PASSWORD_REQUIRED": "Conecte-se ao servidor: é preciso uma senha",

@@ -24,6 +24,8 @@ ProviderId = Annotated[str, Query(max_length=32)]
 Signed = Annotated[str, Query(max_length=32)]
 # Номер профиля заголовков потока плеера страниц — тоже под подписью; форма — номер ссылки.
 Profile = Annotated[str, Query(max_length=22, pattern=r"^[A-Za-z0-9_-]*$")]
+# Номер выхода площадки, которым получен адрес потока (`exits.py`), — тоже под подписью.
+Exit = Annotated[str, Query(pattern=r"^[0-9]?$")]
 
 
 class Sealed(APIRoute):
@@ -181,19 +183,28 @@ def routes(cinema: Cinema, core, traffic: Traffic | None = None, usage=None) -> 
         s: str,
         p: Signed = "",
         h: Profile = "",
+        x: Exit = "",
         accept_encoding: str | None = Header(default=None),
     ):
-        url = cinema.signer.open("playlist", u, e, s, p, h)
+        url = cinema.signer.open("playlist", u, e, s, p, h, exit=x)
         traffic.admit("")
-        return traffic.wrap(await cinema.manifest(url, accept_encoding, p, profile_id=h), "")
+        with cinema.through(p, x):
+            return traffic.wrap(await cinema.manifest(url, accept_encoding, p, profile_id=h), "")
 
     @signed.get(PREFIX + "/fetch")
     async def fetch(
-        u: str, e: str, s: str, p: Signed = "", h: Profile = "", range: str | None = Header(default=None)
+        u: str,
+        e: str,
+        s: str,
+        p: Signed = "",
+        h: Profile = "",
+        x: Exit = "",
+        range: str | None = Header(default=None),
     ):
-        url = cinema.signer.open("fetch", u, e, s, p, h)
+        url = cinema.signer.open("fetch", u, e, s, p, h, exit=x)
         traffic.admit("")
-        return traffic.wrap(await cinema.fetch(url, range, p, profile_id=h), "")
+        with cinema.through(p, x):
+            return traffic.wrap(await cinema.fetch(url, range, p, profile_id=h), "")
 
     @signed.get(PREFIX + "/dash/{key}")
     async def dash(key: str):
@@ -206,11 +217,12 @@ def routes(cinema: Cinema, core, traffic: Traffic | None = None, usage=None) -> 
     async def segment(key: str, index: int, range: str | None = Header(default=None)):
         reel = cinema.reels.find(key, index)
         traffic.admit("")
-        if range is None:
-            cinema.ahead(key, index)
-        return traffic.wrap(
-            await cinema.fetch(reel.url, range, reel.provider, profile_id=reel.profile or ""), ""
-        )
+        with cinema.through(reel.provider, reel.exit):
+            if range is None:
+                cinema.ahead(key, index)
+            return traffic.wrap(
+                await cinema.fetch(reel.url, range, reel.provider, profile_id=reel.profile or ""), ""
+            )
 
     @signed.get(PREFIX + "/image")
     async def image(u: str, e: str, s: str, p: Signed = ""):
@@ -220,8 +232,10 @@ def routes(cinema: Cinema, core, traffic: Traffic | None = None, usage=None) -> 
 
     # Субтитры площадки, переведённые в WebVTT: `<track>` другого вида не читает.
     @signed.get(PREFIX + "/subtitles")
-    async def subtitles(u: str, e: str, s: str, p: Signed = "", h: Profile = ""):
-        return await cinema.subtitles(cinema.signer.open("subtitles", u, e, s, p, h), p, profile_id=h)
+    async def subtitles(u: str, e: str, s: str, p: Signed = "", h: Profile = "", x: Exit = ""):
+        url = cinema.signer.open("subtitles", u, e, s, p, h, exit=x)
+        with cinema.through(p, x):
+            return await cinema.subtitles(url, p, profile_id=h)
 
     # Те же маршруты под встречей: `…/cinema/r/<встреча>/…` (A8). Номер встречи — в подписи адреса, и
     # прокси пускает, пока встреча открыта и смотрит кино, а каждый байт к зрителю засчитывает ей.
@@ -240,13 +254,15 @@ def routes(cinema: Cinema, core, traffic: Traffic | None = None, usage=None) -> 
         s: str,
         p: Signed = "",
         h: Profile = "",
+        x: Exit = "",
         accept_encoding: str | None = Header(default=None),
     ):
-        url = cinema.signer.open("playlist", u, e, s, p, h, room=room)
+        url = cinema.signer.open("playlist", u, e, s, p, h, room=room, exit=x)
         await admitted(room)
         token = ROOM.set(room)
         try:
-            response = await cinema.manifest(url, accept_encoding, p, profile_id=h)
+            with cinema.through(p, x):
+                response = await cinema.manifest(url, accept_encoding, p, profile_id=h)
         finally:
             ROOM.reset(token)
         return traffic.wrap(response, room, p)
@@ -259,11 +275,13 @@ def routes(cinema: Cinema, core, traffic: Traffic | None = None, usage=None) -> 
         s: str,
         p: Signed = "",
         h: Profile = "",
+        x: Exit = "",
         range: str | None = Header(default=None),
     ):
-        url = cinema.signer.open("fetch", u, e, s, p, h, room=room)
+        url = cinema.signer.open("fetch", u, e, s, p, h, room=room, exit=x)
         await admitted(room)
-        return traffic.wrap(await cinema.fetch(url, range, p, profile_id=h), room, p)
+        with cinema.through(p, x):
+            return traffic.wrap(await cinema.fetch(url, range, p, profile_id=h), room, p)
 
     @signed.get(PREFIX + "/r/{room}/dash/{key}")
     async def room_dash(room: str, key: str):
@@ -277,13 +295,14 @@ def routes(cinema: Cinema, core, traffic: Traffic | None = None, usage=None) -> 
     async def room_segment(room: str, key: str, index: int, range: str | None = Header(default=None)):
         await admitted(room)
         reel = cinema.reels.find(key, index)
-        if range is None:
-            cinema.ahead(key, index)
-        return traffic.wrap(
-            await cinema.fetch(reel.url, range, reel.provider, profile_id=reel.profile or ""),
-            room,
-            reel.provider,
-        )
+        with cinema.through(reel.provider, reel.exit):
+            if range is None:
+                cinema.ahead(key, index)
+            return traffic.wrap(
+                await cinema.fetch(reel.url, range, reel.provider, profile_id=reel.profile or ""),
+                room,
+                reel.provider,
+            )
 
     @signed.get(PREFIX + "/r/{room}/image")
     async def room_image(room: str, u: str, e: str, s: str, p: Signed = ""):
@@ -292,10 +311,13 @@ def routes(cinema: Cinema, core, traffic: Traffic | None = None, usage=None) -> 
         return traffic.wrap(await cinema.fetch(url, None, p), room, p)
 
     @signed.get(PREFIX + "/r/{room}/subtitles")
-    async def room_subtitles(room: str, u: str, e: str, s: str, p: Signed = "", h: Profile = ""):
-        url = cinema.signer.open("subtitles", u, e, s, p, h, room=room)
+    async def room_subtitles(
+        room: str, u: str, e: str, s: str, p: Signed = "", h: Profile = "", x: Exit = ""
+    ):
+        url = cinema.signer.open("subtitles", u, e, s, p, h, room=room, exit=x)
         await admitted(room)
-        return traffic.wrap(await cinema.subtitles(url, p, profile_id=h), room, p)
+        with cinema.through(p, x):
+            return traffic.wrap(await cinema.subtitles(url, p, profile_id=h), room, p)
 
     router.include_router(signed)
     return router

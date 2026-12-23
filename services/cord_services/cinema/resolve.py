@@ -29,6 +29,7 @@ from ..dash import candidates, manifest as dash_manifest, number, read_ranges
 from . import address, drm, mpd
 from .captions import CAPTIONS_LIMIT, SUBTITLE_FORMATS, _base_language, _pick
 from .egress import Busy, Closed, Egress, Lease, in_loop
+from .exits import BOT, BOT_CHECK, EXIT, EXIT_KEY, NETWORK, SPARE_DEADLINE, Exits, elsewhere
 from .net import COOKIE_COPY, NetConfig, cookie_file, cookie_problem
 from .transport.relay import SEALED
 from .transport.signer import PREFIX, SIGNATURE_TTL, Signer, proxied
@@ -57,6 +58,8 @@ DASH_ONLY = "Сайт отдаёт это видео в виде, который
 UNPLAYABLE = "Сайт отдаёт видео только в виде, который браузер не играет"
 # Разбор не удался по причине, которую человеку не объяснить словами площадки (R180): подробности — в журнал.
 NOT_OPENED = "Не удалось открыть видео — попробуйте позже или другое"
+# Площадка не поверила ни одному выходу сервера (проверка на человека): ролик цел, дело в адресе.
+BLOCKED = "Площадка сейчас не отдаёт это видео нашему серверу — включите другую запись или попробуйте позже"
 # Аудио без картинки — тоже годится: плеер играет его с постером. Виды — те, что играют браузеры.
 AUDIO_FILES = ("m4a", "mp3", "aac", "opus", "ogg", "oga", "wav", "flac")
 # Кодеки картинки, которые играют браузеры; `mp4v`, Theora, WMV и прочие — нет.
@@ -112,11 +115,6 @@ class Oversized(Exception):
 DRM_REFUSAL = "DRM protected"
 
 
-# Тем, что площадка отвечает вместо ролика, когда не поверила ни движку без JS, ни клиенту без
-# cookies (см. https://github.com/yt-dlp/yt-dlp/wiki/EJS). Текст приходит от самой площадки, в
-# её ответе, а не константой из yt-dlp — и апостроф в нём бывает то обычным, то типографским.
-BOT_CHECK = re.compile(r"confirm you[’']re not a bot")
-
 # Ролик целиком и без плейлиста вокруг: так его открывают и страница ролика, и сам поток.
 PROBE = {
     "quiet": True,
@@ -165,8 +163,8 @@ class YtDlp:
 
     Выход наружу — площадки, чей это вызов: её прокси (`CINEMA_PROXY_<ID>` или общий) и её
     cookies (`CINEMA_COOKIES_<ID>`); ни то, ни другое не достаётся чужой площадке. У площадки
-    из `cookies_fallback` cookies в первый разбор не идут вовсе — только запасным, вторым
-    (см. `extract`).
+    из `cookies_fallback` cookies в первый разбор не идут вовсе — только запасным, последним
+    (см. `through`).
     """
 
     def __init__(
@@ -175,8 +173,11 @@ class YtDlp:
         *,
         cookies_fallback: Iterable[str] = (),
         egress: Mapping[str, Egress] | None = None,
+        exits: Exits | None = None,
     ):
         self.network = network or NetConfig()
+        # Выходы площадок и память, какой из них отказал, — общая с клиентами httpx (`Net`).
+        self.exits = exits or Exits(self.network)
         # Площадки, чей yt-dlp ходит наружу только через охраняемый выход (`egress.py`): у них ни
         # прокси администратора, ни прямого соединения — всё через вход разбора, и только через него.
         self.egress = dict(egress or {})
@@ -257,21 +258,59 @@ class YtDlp:
         `YT_FLAT` это значило, что после первого поиска его ключи ехали в каждый следующий
         вызов — одним объектом на все потоки `to_thread`.
 
+        У площадки с несколькими выходами в ответе есть и номер того, которым он получен (`EXIT_KEY`): за
+        потоком идти им же.
+        """
+        if provider in self.egress:
+            return self._call(address, options, provider, cookies=self.cookies.get(provider), lease=lease)
+        found, exit = self.through(
+            provider, options, lambda ydl: ydl.extract_info(address, download=False) or {}
+        )
+        return found if exit is None else {**found, EXIT_KEY: exit}
+
+    def through(
+        self, provider: str, options: Mapping[str, Any], work: Callable[[Any], Any]
+    ) -> tuple[Any, int | None]:
+        """
+        Работа с yt-dlp площадки тем выходом, который ответит (`exits.py`), и его номер (`None` — он один).
+
+        ВЫХОДЫ. Проверка на человека и недоступность откладывают выход, и тот же вопрос идёт следующим;
+        «недоступно в вашей стране» — тоже, но никого не откладывает. Любой другой отказ — ответ площадки:
+        другой адрес его не изменит.
+
         COOKIES ЗАПАСНЫМ ХОДОМ. У площадки из `cookies_fallback` первая попытка идёт совсем
         без cookiefile: у YouTube с cookies приходит SABR и ни одного мастера HLS — без них
-        лестница качества жива, пока её же проверку решает движок с JS. Второй, последний раз
-        — с тем же cookiefile, что и всегда, — только если yt-dlp отказал именно проверкой на
+        лестница качества жива, пока её же проверку решает движок с JS. Последний раз — с тем же
+        cookiefile, что и всегда, — только если отказали все выходы и среди отказов есть проверка на
         человека (`BOT_CHECK`); у отказа бывают и другие причины, и повтор их не лечит.
         """
         cookies = self.cookies.get(provider)
-        if cookies and provider in self.cookies_fallback:
+        spare = cookies is not None and provider in self.cookies_fallback
+        many = self.exits.many(provider)
+        order = self.exits.order(provider)
+        started = time.monotonic()
+        refused: list[tuple[str, Exception]] = []
+        for exit in order:
             try:
-                return self._call(address, options, provider, cookies=None, lease=lease)
+                found = self.run(provider, options, work, cookies=None if spare else cookies, exit=exit)
             except Exception as error:  # yt_dlp поднимает свои типы — ловим широко, решает текст
-                if not BOT_CHECK.search(str(error)):
+                why = elsewhere(error)
+                if why is None:
                     raise
-            return self._call(address, options, provider, cookies=cookies, lease=lease)
-        return self._call(address, options, provider, cookies=cookies, lease=lease)
+                if why in (BOT, NETWORK):
+                    self.exits.hold(provider, exit, why)
+                refused.append((why, error))
+                if time.monotonic() - started > SPARE_DEADLINE:
+                    break
+                continue
+            self.exits.release(provider, exit)
+            return found, exit if many else None
+        if spare and any(BOT_CHECK.search(str(error)) for _, error in refused):
+            exit = order[0]
+            return self.run(provider, options, work, cookies=cookies, exit=exit), exit if many else None
+        # Ответ площадки важнее обрыва сети у другого выхода: сетевым отказ считается, только если не дошёл
+        # ни один (`reach.record`).
+        raise next((error for why, error in refused if why != NETWORK), refused[0][1])
 
     def _call(
         self,
@@ -299,6 +338,7 @@ class YtDlp:
         *,
         cookies: str | None = None,
         lease: Lease | None = None,
+        exit: int = 0,
     ) -> Any:
         """
         Открытый `YoutubeDL` площадки — со всем, что ей положено снаружи, — и одна работа с ним.
@@ -327,7 +367,7 @@ class YtDlp:
                     return work(ydl)
             except Exception as error:
                 raise _egress_error(lease, error) or error
-        proxy = self.network.proxy_for(provider)
+        proxy = self.exits.proxies(provider)[exit]
         if proxy:
             params["proxy"] = proxy
         if proxy or self.cookies.get(provider):
@@ -384,7 +424,8 @@ class YtDlp:
             known = refusal(error)
             if known is None:
                 logger.info("кинозал: %s не открылся: %s", provider, self.explain(error)[:300])
-            raise known or HTTPException(502, NOT_OPENED) from None
+            blocked = BLOCKED if elsewhere(error) == BOT else NOT_OPENED
+            raise known or HTTPException(502, blocked) from None
 
     def explain(self, error: BaseException | str) -> str:
         """
@@ -755,8 +796,16 @@ class Resolver:
     политика хостов решает, какие дорожки, субтитры и обложки вообще можно отдать.
     """
 
-    def __init__(self, signer: Signer, ytdlp: YtDlp, image: Callable[[str, str], str | None]):
+    def __init__(
+        self,
+        signer: Signer,
+        ytdlp: YtDlp,
+        image: Callable[[str, str], str | None],
+        client_for: Callable[[str, int], httpx.AsyncClient] | None = None,
+    ):
         self.signer = signer
+        # Клиент площадки с названным выходом — для потока, адрес которого к выходу привязан.
+        self.client_for = client_for
         self.ytdlp = ytdlp
         self.image = image
         self.dash_manifests: dict[str, tuple[float, str]] = {}
@@ -797,7 +846,29 @@ class Resolver:
         """
         Разобранное yt-dlp → ответ `resolve`. Отдельно от разбора: площадка «По ссылке» разбирает
         страницу сама, по шагам, и отдаёт сюда уже готовый ответ yt-dlp — второй раз не спрашивая.
+
+        Ответ получен одним из нескольких выходов (`EXIT_KEY`) — им же спрашивается всё дальше, и он же
+        стоит в подписи адресов.
         """
+        exit = info.pop(EXIT_KEY, None)
+        if exit is None or self.client_for is None:
+            return await self._settle(plan, info, net, provider, content_id, adaptive)
+        token = EXIT.set(exit)
+        try:
+            net = self.client_for(provider, exit)
+            return await self._settle(plan, info, net, provider, content_id, adaptive)
+        finally:
+            EXIT.reset(token)
+
+    async def _settle(
+        self,
+        plan: SourcePlan,
+        info: dict[str, Any],
+        net: httpx.AsyncClient,
+        provider: str,
+        content_id: str,
+        adaptive: bool,
+    ) -> dict[str, Any]:
         info = _single(info)
         # Профиль заголовков потока плеера страниц: с ним поток спрашивают и проверки ниже, и прокси.
         extra = plan.profile.headers_for if plan.profile is not None else None

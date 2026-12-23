@@ -442,4 +442,73 @@ describe('предвход: вход из аккаунта Telegram', () => {
     expect(enter).toHaveBeenLastCalledWith({ room: ROOM }, 'Ника', expect.any(String), 'other-room');
     expect(onJoin).toHaveBeenCalledOnce();
   });
+
+  describe('все серверы заняты (Р-167)', () => {
+    const full = () => new ApiError(503, 'SERVERS_FULL', 'Все серверы сейчас заняты', {}, 30);
+    const created = { roomId: ROOM, inviteUrl: null, snapshot: { code: 'x' } } as never;
+    beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+    afterEach(() => vi.useRealTimers());
+
+    const start = async () => {
+      fireEvent.change(screen.getByLabelText('Название встречи'), { target: { value: 'Планёрка' } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Начать встречу' }));
+      });
+      return screen.findByRole('dialog', { name: 'Все серверы сейчас заняты' });
+    };
+
+    it('окно вместо строки ошибки; пробует само тем же именем, названием и commandId', async () => {
+      vi.mocked(publicApi.create).mockRejectedValueOnce(full()).mockResolvedValue(created);
+      const onJoin = show();
+      const dialog = await start();
+      expect(within(dialog).getByRole('button', { name: 'Попробовать сейчас' })).toBeVisible();
+      expect(screen.queryByRole('alert')).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(46_000));
+      expect(publicApi.create).toHaveBeenCalledTimes(2);
+      const [first, second] = vi.mocked(publicApi.create).mock.calls;
+      expect(second![0]).toEqual(first![0]);
+      expect(first![0]).toMatchObject({ name: 'Ника', title: 'Планёрка' });
+      expect(onJoin).toHaveBeenCalledOnce();
+    });
+
+    it('«Не ждать» — форма как была, попыток больше нет', async () => {
+      vi.mocked(publicApi.create).mockRejectedValue(full());
+      show();
+      const dialog = await start();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Не ждать' }));
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(publicApi.create).toHaveBeenCalledOnce();
+      expect(screen.getByLabelText('Название встречи')).toHaveValue('Планёрка');
+      expect(screen.getByLabelText('Ваше имя')).toHaveValue('Ника');
+    });
+
+    it('другой отказ повтора закрывает окно и говорит сам', async () => {
+      vi.mocked(publicApi.create)
+        .mockRejectedValueOnce(full())
+        .mockRejectedValue(new ApiError(429, 'RATE_LIMITED', 'Слишком часто'));
+      show();
+      const dialog = await start();
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Попробовать сейчас' }));
+      });
+      expect(await screen.findByRole('alert')).toHaveTextContent('Слишком часто');
+      expect(screen.queryByRole('dialog', { name: 'Все серверы сейчас заняты' })).toBeNull();
+    });
+
+    it('автовход тоже ждёт в окне, а не остаётся на «Входим»', async () => {
+      const enter = vi.spyOn(accountApi, 'enter').mockRejectedValueOnce(full()).mockResolvedValue(created);
+      const onJoin = vi.fn();
+      render(
+        <Prejoin
+          destination={{ kind: 'account', target: { place: 'p-1' }, title: 'ДОТА' }}
+          onBack={vi.fn()}
+          onJoin={onJoin}
+        />,
+      );
+      expect(await screen.findByRole('dialog', { name: 'Все серверы сейчас заняты' })).toBeVisible();
+      await act(() => vi.advanceTimersByTimeAsync(46_000));
+      expect(enter).toHaveBeenCalledTimes(2);
+      expect(onJoin).toHaveBeenCalledOnce();
+    });
+  });
 });
