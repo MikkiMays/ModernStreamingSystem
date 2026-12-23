@@ -52,6 +52,8 @@ export function Prejoin({
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState(localStorage.getItem('cord:name') ?? '');
+  /** Курсор в поле имени — только пока имени нет; дальше его ставит сам человек (слово владельца, 23.12.2026). */
+  const [askName] = useState(!name.trim());
   // «Создать снова» из недавних (R148) приносит прежнее название — один раз, на этот показ.
   const [title, setTitle] = useState(() => readCreateTitle() ?? t(($) => $.prejoin.defaultTitle));
   useEffect(() => clearCreateTitle(), []);
@@ -494,7 +496,7 @@ export function Prejoin({
                 maxLength={40}
                 placeholder={t(($) => $.prejoin.namePlaceholder)}
                 required
-                autoFocus
+                autoFocus={askName}
                 autoComplete="nickname"
               />
             </Field>
