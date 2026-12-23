@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { BackupCodecPolicy, LocalVideoTrack, Room, version } from 'livekit-client';
+import { BackupCodecPolicy, LocalVideoTrack, RemoteVideoTrack, Room, version } from 'livekit-client';
 import { SIMULCAST_BACKUP } from './profiles';
 
 /**
@@ -49,6 +49,17 @@ describe('внутренности livekit-client, на которые опир�
   it('версия — та, под которую сверены потребители', () => {
     // Поднял версию — пройди по списку ниже и по комментариям с номером версии, потом поправь здесь.
     expect(version).toBe('2.26.3');
+  });
+
+  it('приём: настройки адаптации и отложенный пересчёт размера у дорожки (tile-density.ts)', () => {
+    const settings = { pixelDensity: 'screen' as const };
+    const track = new RemoteVideoTrack(mediaTrack(), 'TR_1', undefined as never, settings);
+    const internals = track as unknown as {
+      adaptiveStreamSettings?: unknown;
+      debouncedHandleResize?: unknown;
+    };
+    expect(internals.adaptiveStreamSettings).toBe(settings);
+    expect(typeof internals.debouncedHandleResize).toBe('function');
   });
 
   it('камера: замок отправителя и отправитель в `_sender` (retune.ts, fake-track.ts)', () => {

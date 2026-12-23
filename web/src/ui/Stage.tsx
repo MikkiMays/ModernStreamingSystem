@@ -27,6 +27,7 @@ import { useTranslation } from 'react-i18next';
 import type { MediaTile } from '../media/session';
 import type { PauseCause } from '../media/video-pause';
 import { videoPool } from '../media/video-pool';
+import { askWith, tileDensity, tileSize, type TileSize } from '../media/tile-density';
 import type { Meeting } from '../core/meeting';
 import { PROVIDERS } from '../core/cinema';
 import { knownProvider } from '../core/cinema/link';
@@ -78,7 +79,16 @@ export function mirrored(tile: Pick<MediaTile, 'local' | 'source' | 'track'>) {
  * Экран в кадре. Камера живёт иначе (`CameraVideo`): показ крупно один, переносить его некуда, а своя
  * плитка показа и он сам видны по очереди.
  */
-function ScreenVideo({ tile, onPlaying }: { tile: MediaTile; onPlaying?: () => void }) {
+function ScreenVideo({
+  tile,
+  zoom = 1,
+  onPlaying,
+}: {
+  tile: MediaTile;
+  /** Лупа: элемент увеличен `transform`, его размер прежний, — SFU об увеличении надо сказать. */
+  zoom?: number;
+  onPlaying?: () => void;
+}) {
   const { t } = useTranslation();
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -90,6 +100,7 @@ function ScreenVideo({ tile, onPlaying }: { tile: MediaTile; onPlaying?: () => v
       tile.track.detach(element);
     };
   }, [tile.track]);
+  useLayoutEffect(() => askWith(tile.track, (ratio) => ratio * zoom), [tile.track, zoom]);
   return (
     <video
       ref={ref}
@@ -106,9 +117,9 @@ function ScreenVideo({ tile, onPlaying }: { tile: MediaTile; onPlaying?: () => v
  * Камера в плитке (R189, И5). Сам `<video>` принадлежит дорожке (`media/video-pool.ts`), а не плитке: при
  * переносе между сеткой, крупным местом и лентой он едет с кадром и потоком, и плитка не стоит пустой. Эффект
  * — `useLayoutEffect`: cleanup старой плитки идёт, пока её узлы ещё в документе, установка в новую — до
- * отрисовки.
+ * отрисовки. `size` — мелкая плитка большой встречи просит у SFU меньше (`media/tile-density.ts`).
  */
-function CameraVideo({ tile }: { tile: MediaTile }) {
+function CameraVideo({ tile, size }: { tile: MediaTile; size: TileSize }) {
   const { t } = useTranslation();
   const slot = useRef<HTMLDivElement>(null);
   const label = t(($) => $.stage.cameraOf, { name: tile.name });
@@ -158,6 +169,10 @@ function CameraVideo({ tile }: { tile: MediaTile }) {
   useLayoutEffect(() => {
     slot.current?.querySelector('video')?.setAttribute('aria-label', label);
   }, [label, tile.id, tile.track, tile.local]);
+  useLayoutEffect(
+    () => askWith(tile.track, (ratio, height) => tileDensity(ratio, height, size)),
+    [tile.track, size],
+  );
   return <div ref={slot} className="video-slot" />;
 }
 /**
@@ -451,7 +466,9 @@ export function Stage({
         >
           <Avatar name={person.name} src={person.avatar} large />
         </div>
-        {camera && <CameraVideo tile={camera} />}
+        {camera && (
+          <CameraVideo tile={camera} size={tileSize(people.length, placed, spotlight === person.id)} />
+        )}
         {thumb && (
           <button
             type="button"
@@ -642,6 +659,7 @@ export function Stage({
               >
                 <ScreenVideo
                   tile={screen}
+                  zoom={zoom}
                   onPlaying={own ? undefined : () => meeting.screenPlaying(viewing.screenId)}
                 />
               </div>
