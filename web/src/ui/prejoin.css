@@ -272,7 +272,7 @@
   bottom: 0;
   z-index: 1;
   margin-top: var(--space-1);
-  padding-block: var(--space-2) max(var(--space-2), env(safe-area-inset-bottom));
+  padding-block: var(--space-2) max(var(--space-2), var(--edge-safe));
   background: linear-gradient(to top, var(--bg) 75%, transparent);
 }
 

@@ -54,7 +54,7 @@ describe('Drawer', () => {
 
   it('слой не ниже 39 и отступ под жест «домой»; прокрутка внутри листа', () => {
     expect(kit).toMatch(/\.ui-drawer__viewport \{[^}]*z-index: var\(--z-dialog\);/);
-    expect(kit).toMatch(/\.ui-drawer \{[^}]*env\(safe-area-inset-bottom/);
+    expect(kit).toMatch(/\.ui-drawer \{[^}]*var\(--edge-safe\)/);
     expect(kit).toMatch(/\.ui-drawer__body \{[^}]*overflow-y: auto;/);
   });
 });

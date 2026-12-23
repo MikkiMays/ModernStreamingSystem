@@ -49,7 +49,7 @@ function rule(css: string, selector: string): string {
 describe('границы раскладки: CSS и код считают по одним числам', () => {
   it('телефон: пульт в одну строку и без правой группы — там же, где код уносит её в «ещё»', () => {
     expect(rule(media(dock, COMPACT), '.call-footer')).toContain('grid-template-columns: minmax(0, 1fr);');
-    expect(rule(media(dock, COMPACT), '.meeting-page')).toContain('--dock-bottom:');
+    expect(rule(media(dock, COMPACT), '.meeting-page')).toContain('--dock-gap:');
   });
 
   it('лист: панель встречи ложится во весь низ ровно на границе `SHEET`', () => {
@@ -97,7 +97,7 @@ describe('границы раскладки: CSS и код считают по �
     expect(rule(media(panel, DRAWER), '.side-panel')).toContain('bottom: var(--dock-space);');
     expect(rule(stage, '.stage-wrap')).toContain('padding: var(--space-3) var(--space-3) var(--dock-space);');
     expect(rule(stage, '.meeting-page')).toContain(
-      '--dock-space: calc(var(--dock-height) + 2 * var(--dock-bottom));',
+      '--dock-space: calc(var(--dock-height) + var(--dock-gap) + var(--dock-bottom));',
     );
   });
 

@@ -54,6 +54,13 @@
 }
 
 :root {
+  /*
+    Поле у нижнего края под жест «домой». Не голый `env()`: в приложении с экрана «Домой» iOS 26 жест лежит уже под
+    страницей, и отрезанное (`--edge-cut`, `ui/screen-edge.ts`) из поля вычитается. В Mini App — своё (`telegram.css`).
+  */
+  --edge-cut: 0px;
+  --edge-reach: 0px;
+  --edge-safe: max(0px, env(safe-area-inset-bottom, 0px) - var(--edge-cut));
   /* красный: разрыв, «сбросить», «в эфире» */
   --palette-red-50: #fdeeee;
   --palette-red-300: #ff8a8f;

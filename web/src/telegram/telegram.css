@@ -11,6 +11,7 @@
   --cord-inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-inset-bottom, 0px));
   --cord-inset-left: max(env(safe-area-inset-left, 0px), var(--tg-inset-left, 0px));
   --cord-inset-right: max(env(safe-area-inset-right, 0px), var(--tg-inset-right, 0px));
+  --edge-safe: var(--cord-inset-bottom);
   overscroll-behavior: none;
 }
 :root[data-telegram] body {
@@ -20,7 +21,7 @@
 /* Сцена и видео — во весь экран, как у Cardbox; шапка — под кнопками Telegram, пульт — над жестами. */
 :root[data-telegram] .meeting-page {
   height: var(--tg-viewport-stable-height, 100dvh);
-  padding: 0 var(--cord-inset-right) var(--cord-inset-bottom) var(--cord-inset-left);
+  padding: 0 var(--cord-inset-right) 0 var(--cord-inset-left);
 }
 :root[data-telegram] .meeting-header {
   padding-top: var(--cord-inset-top);

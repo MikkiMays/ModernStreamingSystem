@@ -1424,7 +1424,7 @@ input.theme-option__input {
     display: none;
   }
   .settings-nav {
-    padding: var(--space-3) var(--space-4) max(var(--space-6), env(safe-area-inset-bottom));
+    padding: var(--space-3) var(--space-4) max(var(--space-6), var(--edge-safe));
     background: var(--dialog-bg);
     box-shadow: none;
   }
@@ -1461,7 +1461,7 @@ input.theme-option__input {
     scrollbar-gutter: auto;
   }
   .settings-content__body {
-    padding: var(--space-2) var(--space-4) max(var(--space-8), env(safe-area-inset-bottom));
+    padding: var(--space-2) var(--space-4) max(var(--space-8), var(--edge-safe));
   }
   .settings-content__title {
     font-size: var(--text-lg);

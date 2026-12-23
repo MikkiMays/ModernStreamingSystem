@@ -527,11 +527,11 @@ describe('Mini App: хаб', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /Север/ }));
     expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
-    expect(tg.calls.at(-1)).toBe('back:show');
+    await waitFor(() => expect(tg.calls.at(-1)).toBe('back:show'));
     tg.pressBack();
     await tabs();
     expect(tg.calls).toContain('haptic:tap');
-    expect(tg.calls.at(-1)).toBe('back:hide');
+    await waitFor(() => expect(tg.calls.at(-1)).toBe('back:hide'));
     fireEvent.click(screen.getByRole('button', { name: /Север/ }));
     expect(await screen.findByRole('heading', { name: 'Встречи пока нет' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
@@ -683,7 +683,7 @@ describe('Mini App: хаб', () => {
         await screen.findByRole('heading', { name: 'Технические работы закончились. Можно входить' }),
       ).toBeVisible();
       expect(screen.getByRole('button', { name: 'Войти во встречу' })).toBeVisible();
-      expect(tg.calls.at(-1)).toBe('back:show');
+      await waitFor(() => expect(tg.calls.at(-1)).toBe('back:show'));
       tg.pressBack();
       await tabs();
       expect(tg.calls).not.toContain('close');
@@ -1149,7 +1149,7 @@ describe('Mini App: лист «Встреча беседы» (шаг 4б)', () =
     render(<TelegramApp shell={tg} />);
     await screen.findByText(`встреча ${ROOM}`);
     fireEvent.click(screen.getByText('панель'));
-    expect(tg.calls.at(-1)).toBe('back:show');
+    await waitFor(() => expect(tg.calls.at(-1)).toBe('back:show'));
     act(() => fake.meetings[0]!.context!.place!.open());
     const sheet = await screen.findByRole('dialog', { name: 'Встреча беседы' });
     fireEvent.click(await within(sheet).findByRole('button', { name: 'Отвязать' }));
@@ -1159,7 +1159,7 @@ describe('Mini App: лист «Встреча беседы» (шаг 4б)', () =
     await waitFor(() => expect(fake.meetings[0]!.left).toBe(1));
     act(() => fake.leaving.done());
     expect(await screen.findByRole('heading', { name: 'У темы «Север» пока нет встречи' })).toBeVisible();
-    expect(tg.calls.at(-1)).toBe('back:hide');
+    await waitFor(() => expect(tg.calls.at(-1)).toBe('back:hide'));
     expect(() => tg.pressBack()).toThrow('кнопки «Назад» нет');
   });
 
