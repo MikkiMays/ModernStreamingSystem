@@ -295,7 +295,7 @@ class YtDlp:
                 try:
                     found = self.run(provider, options, work, cookies=None if spare else cookies, exit=exit)
                 except Exception as error:
-                    # Соединение не установилось — чаще всего потерялся пакет: новое, тем же выходом, проходит.
+                    # Соединение не установилось — чаще всего потерялся пакет: новое проходит.
                     late = time.monotonic() - started > SPARE_DEADLINE
                     if not many or late or elsewhere(error) != NETWORK:
                         raise
