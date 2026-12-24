@@ -624,7 +624,7 @@
       "recoveryTitle": "Zurück ins Gespräch",
       "recoveryText": "Prüfe deine Verbindung. Wir verbinden automatisch neu.",
       "blockedTitle": "Dein Netzwerk blockiert den Anruf",
-      "blockedText": "Der Server ist erreichbar, aber Ton und Video kommen nicht durch – das passiert mit einem VPN oder in einem strengen Firmennetz. Schalte das VPN aus oder verbinde dich mit einem anderen Netzwerk: Wir verbinden uns von selbst neu.",
+      "blockedText": "Der Server ist erreichbar, aber das Netz unterwegs lässt Ton und Video nicht durch. Wir versuchen es weiter. Klappt es nicht, probiere ein anderes Netz, zum Beispiel mobile Daten. Falls ein VPN aktiv ist, schalte es aus.",
       "blockedTls": "Den Ausweichweg haben wir schon versucht – helfen kann nur ein anderes Netzwerk.",
       "blockedOwner": "Wenn es allen in diesem Netzwerk so geht, sag dem Serverinhaber Bescheid – Details stehen in der Diagnose.",
       "blockedDetails": "Details",

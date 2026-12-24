@@ -24,7 +24,7 @@ from test_services import ROOM
 
 from cord_services.app import create_app
 from cord_services.cinema import Cinema
-from cord_services.cinema.exits import EXIT, HOLD, Exits, elsewhere
+from cord_services.cinema.exits import EXIT, HOLD, HOLD_NETWORK, Exits, elsewhere
 from cord_services.cinema.guard import bind_room, bind_text
 from cord_services.cinema.net import Net, NetConfig
 from cord_services.cinema.providers.youtube import YouTube
@@ -128,7 +128,8 @@ class ReasonTests(unittest.TestCase):
             ("Unable to download API page: HTTP Error 429: Too Many Requests", "bot"),
             (GEO, "country"),
             ("ERROR: [youtube] x: Private video", None),
-            ("ERROR: [youtube] x: Video unavailable", None),
+            ("ERROR: [youtube] x: Video unavailable", "country"),
+            ("ERROR: [youtube] x: Video unavailable. This video is private", None),
         ):
             with self.subTest(text=text):
                 self.assertEqual(elsewhere(RuntimeError(text)), why)
@@ -167,6 +168,21 @@ class FailoverTests(Scripted):
     def test_a_dead_main_exit_is_the_same_story(self):
         ScriptedYdl.script[MAIN] = [ytdlp_timeout()]
         self.assertEqual(self.door().extract(PAGE, {}, "youtube")["cord_exit"], 1)
+
+    def test_one_lost_connection_does_not_change_the_exit(self):
+        ScriptedYdl.script[MAIN] = [ytdlp_timeout(), {"id": "y"}]
+        door = self.door()
+        self.assertEqual(door.extract(PAGE, {}, "youtube")["cord_exit"], 0)
+        self.assertEqual(self.asked, [MAIN, MAIN])
+        self.assertEqual(door.exits.current("youtube"), 0)
+
+    def test_the_network_holds_an_exit_for_a_minute_not_a_quarter_of_an_hour(self):
+        ScriptedYdl.script[MAIN] = [ytdlp_timeout()]
+        door = self.door()
+        door.extract(PAGE, {}, "youtube")
+        self.assertEqual(door.exits.current("youtube"), 1)
+        self.clock.now += HOLD_NETWORK + 1
+        self.assertEqual(door.exits.current("youtube"), 0)
 
     def test_a_country_refusal_tries_the_other_exit_but_holds_nobody(self):
         door = self.door()

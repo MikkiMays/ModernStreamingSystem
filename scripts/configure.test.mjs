@@ -53,6 +53,8 @@ test('configuration keeps media internal, shares external 443, and cannot overwr
     assert.deepEqual(sfu.audio, { active_red_encoding: true, update_interval: 200, smooth_intervals: 2 });
     // Тридцать людей ядра (R228) и четыре места ботам и переходным сессиям (T06).
     assert.equal(sfu.room.max_participants, 34);
+    // Губы и голос сводит браузер, и только внутри одного потока (Р-170).
+    assert.equal(sfu.room.sync_streams, true);
     // TURN — не открытый relay (A12): к SFU этой машины можно, в интернет и внутрь — нет.
     assert.equal(permits(sfu.turn, '192.0.2.1'), true);
     for (const peer of ['8.8.8.8', '192.0.2.2', '127.0.0.1', '10.0.0.1', '169.254.169.254', '100.64.0.1'])

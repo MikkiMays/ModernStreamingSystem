@@ -625,7 +625,7 @@
       "recoveryTitle": "Ti stiamo riportando nella conversazione",
       "recoveryText": "Controlla la rete. Riproviamo a connetterci automaticamente.",
       "blockedTitle": "La rete sta bloccando la chiamata",
-      "blockedText": "Il server risponde, ma audio e video non passano: succede con una VPN o in una rete di lavoro restrittiva. Disattiva la VPN o collegati a un'altra rete: ci ricollegheremo da soli.",
+      "blockedText": "Il server risponde, ma la rete lungo il percorso non lascia passare audio e video. Continuiamo a provare. Se non funziona, prova un’altra rete, ad esempio i dati mobili. Se una VPN è attiva, disattivala.",
       "blockedTls": "Abbiamo già provato la via alternativa: può aiutare solo un'altra rete.",
       "blockedOwner": "Se succede a tutti in questa rete, avvisa il proprietario del server: i dettagli sono in Diagnostica.",
       "blockedDetails": "Dettagli",

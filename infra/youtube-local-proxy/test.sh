@@ -41,7 +41,7 @@ grep -q '^http_access allow all' "$conf" && fail "squid: нет allow all" "ес
 grep -qx 'dns_nameservers 1.1.1.1 1.0.0.1' "$conf" && pass "squid: имена у 1.1.1.1" || fail "squid: имена у 1.1.1.1" "нет строки"
 expect "домены — как у основного выхода" "$(grep '^acl youtube dstdomain ' "$conf")" \
   "$(grep '^acl youtube dstdomain ' "$here/../youtube-proxy/squid.conf")"
-for line in 'cache deny all' 'via off' 'forwarded_for delete' 'access_log none'; do
+for line in 'connect_timeout 3 seconds' 'cache deny all' 'via off' 'forwarded_for delete' 'access_log none'; do
   grep -qx "$line" "$conf" && pass "squid: $line" || fail "squid: $line" "нет строки"
 done
 
