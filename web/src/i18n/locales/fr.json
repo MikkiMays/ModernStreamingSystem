@@ -625,7 +625,7 @@
       "recoveryTitle": "Retour dans la conversation",
       "recoveryText": "Vérifiez votre réseau. Nous réessayons automatiquement.",
       "blockedTitle": "Le réseau bloque l’appel",
-      "blockedText": "Le serveur répond, mais le son et la vidéo ne passent pas — c’est fréquent avec un VPN ou sur un réseau d’entreprise strict. Désactivez le VPN ou connectez-vous à un autre réseau : nous nous reconnecterons tout seuls.",
+      "blockedText": "Le serveur répond, mais le réseau en chemin ne laisse pas passer le son et la vidéo. Nous continuons d’essayer. Si ça ne marche pas, essayez un autre réseau, par exemple les données mobiles. Si un VPN est activé, désactivez-le.",
       "blockedTls": "Nous avons déjà essayé la voie de secours — seul un autre réseau aidera.",
       "blockedOwner": "Si c’est pareil pour tout le monde sur ce réseau, prévenez le propriétaire du serveur — les détails sont dans « Diagnostic ».",
       "blockedDetails": "Détails",

@@ -624,7 +624,7 @@
       "recoveryTitle": "Getting you back into the conversation",
       "recoveryText": "Check your network. We're reconnecting automatically.",
       "blockedTitle": "Your network is blocking the call",
-      "blockedText": "The server is reachable, but audio and video can't get through — this happens with a VPN or on a strict work network. Turn off the VPN or connect to another network: we'll reconnect on our own.",
+      "blockedText": "The server is reachable, but the network along the way isn’t letting audio and video through. We keep trying to connect. If it doesn’t work, try another network, such as mobile data. If a VPN is on, turn it off.",
       "blockedTls": "We've already tried the workaround — only another network will help.",
       "blockedOwner": "If it's the same for everyone on this network, let the server owner know — details are in Diagnostics.",
       "blockedDetails": "Details",

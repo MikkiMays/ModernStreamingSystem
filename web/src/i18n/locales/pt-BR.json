@@ -625,7 +625,7 @@
       "recoveryTitle": "Voltando à conversa",
       "recoveryText": "Verifique a sua rede. Tentamos reconectar automaticamente.",
       "blockedTitle": "A rede está bloqueando a chamada",
-      "blockedText": "O servidor responde, mas o áudio e o vídeo não passam — isso acontece com VPN ou em uma rede de trabalho restrita. Desligue a VPN ou conecte-se a outra rede: a gente reconecta sozinho.",
+      "blockedText": "O servidor responde, mas a rede no caminho não deixa o áudio e o vídeo passarem. Continuamos tentando. Se não funcionar, tente outra rede, como os dados móveis. Se houver uma VPN ligada, desligue-a.",
       "blockedTls": "Já tentamos o caminho alternativo — só outra rede vai resolver.",
       "blockedOwner": "Se for assim para todos nesta rede, avise o dono do servidor — os detalhes estão em Diagnóstico.",
       "blockedDetails": "Detalhes",

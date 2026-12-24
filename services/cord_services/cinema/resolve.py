@@ -292,7 +292,14 @@ class YtDlp:
         refused: list[tuple[str, Exception]] = []
         for exit in order:
             try:
-                found = self.run(provider, options, work, cookies=None if spare else cookies, exit=exit)
+                try:
+                    found = self.run(provider, options, work, cookies=None if spare else cookies, exit=exit)
+                except Exception as error:
+                    # Соединение не установилось — чаще всего потерялся пакет: новое, тем же выходом, проходит.
+                    late = time.monotonic() - started > SPARE_DEADLINE
+                    if not many or late or elsewhere(error) != NETWORK:
+                        raise
+                    found = self.run(provider, options, work, cookies=None if spare else cookies, exit=exit)
             except Exception as error:  # yt_dlp поднимает свои типы — ловим широко, решает текст
                 why = elsewhere(error)
                 if why is None:

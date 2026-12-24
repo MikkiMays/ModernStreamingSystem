@@ -133,7 +133,16 @@ export function createLivekit({
     audio: { active_red_encoding: true, update_interval: 200, smooth_intervals: 2 },
     ...(redis ? { redis } : {}),
     keys: { [key]: secret },
-    room: { empty_timeout: 300, departure_timeout: 60, max_participants: maxParticipants + 4 },
+    // Камера и микрофон человека — один поток (`<участник>|camera`), показ и его звук — другой (24.12.2026, Р-170). Без
+    // этого SFU шлёт каждую дорожку отдельным потоком, а браузер сводит губы с голосом только внутри одного потока: после
+    // просадки канала картинка и голос расходились на треть секунды и не сходились. Цена — SFU не переиспользует
+    // transceiver, и описание сессии растёт, когда люди часто входят и выходят. В Firefox не действует (SFU выключает сам).
+    room: {
+      empty_timeout: 300,
+      departure_timeout: 60,
+      max_participants: maxParticipants + 4,
+      sync_streams: true,
+    },
     turn: {
       enabled: true,
       domain: turn,

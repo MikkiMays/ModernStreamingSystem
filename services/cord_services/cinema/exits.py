@@ -6,7 +6,8 @@ confirm you're not a bot» на часть роликов — каждый ра�
 адреса отдавал их же. Поэтому у площадки бывает несколько выходов по порядку: `CINEMA_PROXY_<ID>` и за ним
 `CINEMA_FALLBACK_PROXY_<ID>` (через запятую). Отказал один — тот же вопрос идёт следующим (`YtDlp.through`).
 
-ПАМЯТЬ. Отказавший выход откладывается на `HOLD`: следующие вопросы сразу идут другим и лишнего отказа не
+ПАМЯТЬ. Отказавший выход откладывается на `HOLD` (из-за сети — на `HOLD_NETWORK`, и только когда не вышло и со второго
+раза тем же выходом): следующие вопросы сразу идут другим и лишнего отказа не
 платят. Срок вышел — снова пробуется основной: он быстрее, а проверка на человека у YouTube не навсегда.
 Отложенный не выброшен: когда отказали остальные, спрашивают и его. Отложенный из-за сети возвращает и проба
 площадки (`reach.py`); проверку на человека проба не снимает — на пустую страницу YouTube отвечает всем.
@@ -44,6 +45,9 @@ EXIT_KEY = "cord_exit"
 
 # На сколько отказавший выход откладывается: один лишний отказ (2–3 с) на первый трек за четверть часа.
 HOLD = 900.0
+# Из-за сети — на минуту: из Москвы не устанавливается 4–8 % соединений с YouTube (замер 24.12.2026), и четверть часа
+# чужим выходом за один потерянный пакет — это четверть часа проверок на человека.
+HOLD_NETWORK = 60.0
 # Дольше этого вопрос к одному выходу — и следующий в этом же вопросе уже не спрашивают: у ждущего кончается
 # срок (`facade.CATALOG_DEADLINE`, `sources.RESOLVE_DEADLINE`). Следующий вопрос пойдёт другим выходом сразу.
 SPARE_DEADLINE = 20.0
@@ -57,6 +61,8 @@ BOT_CHECK = re.compile(r"confirm you[’']re not a bot")
 # Ограничение по адресу другими словами: предел запросов и капча вместо ролика.
 THROTTLED = re.compile(r"rate-limited by YouTube|HTTP Error 429|requiring a captcha", re.I)
 ABROAD = re.compile(r"(?:available|blocked) (?:in|from) your (?:country|location|region)", re.I)
+# Голое «Video unavailable» YouTube говорит и про удалённый ролик, и про закрытый в стране выхода — отличить нельзя.
+UNAVAILABLE = re.compile(r"\bVideo unavailable\s*$")
 
 
 def elsewhere(error: BaseException) -> str | None:
@@ -66,7 +72,7 @@ def elsewhere(error: BaseException) -> str | None:
     text = str(error)
     if BOT_CHECK.search(text) or THROTTLED.search(text):
         return BOT
-    if ABROAD.search(text):
+    if ABROAD.search(text) or UNAVAILABLE.search(text):
         return COUNTRY
     return NETWORK if network(error) else None
 
@@ -108,8 +114,9 @@ class Exits:
         if not self.many(provider):
             return
         before = self.current(provider)
+        term = HOLD_NETWORK if why == NETWORK else HOLD
         with self._lock:
-            self._held[provider, exit] = (self.clock() + HOLD, why)
+            self._held[provider, exit] = (self.clock() + term, why)
         after = self.current(provider)
         if after != before:
             logger.warning(
@@ -118,7 +125,7 @@ class Exits:
                 before + 1,
                 REASONS.get(why, why),
                 after + 1,
-                HOLD / 60,
+                term / 60,
             )
 
     def release(self, provider: str, exit: int, why: str | None = None) -> None:

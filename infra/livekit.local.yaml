@@ -12,6 +12,8 @@ room:
   # 30 людей ядра (`stream.max-participants`, R228) и четыре места ботам и переходным сессиям.
   max_participants: 34
   empty_timeout: 300
+  # Как в `scripts/livekit-config.mjs`: камера и микрофон — одним потоком, иначе браузер их не сводит.
+  sync_streams: true
   departure_timeout: 60
 webhook:
   api_key: devkey
