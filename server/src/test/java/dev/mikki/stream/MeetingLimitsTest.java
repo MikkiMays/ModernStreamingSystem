@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.Identity;
+import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.media.*;
@@ -42,6 +43,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 @ActiveProfiles("local")
 class MeetingLimitsTest {
   @Autowired RoomService rooms;
+  @Autowired RoomRepository repository;
   @Autowired MediaService media;
   @Autowired Lifecycle lifecycle;
   @Autowired FavoriteService favorites;
@@ -534,5 +536,248 @@ class MeetingLimitsTest {
     odd.addHeader(Identity.LEAVE, "../rooms");
     assertThat(identity.entrant(odd)).isEqualTo(Entrant.UNKNOWN);
     assertThat(Identity.profileHash("Bearer " + SECRET)).isNull();
+  }
+
+  // Предел строк участников: дверь закрывают живые места, а не память о вышедших --------------
+
+  static final long HOUR = 3_600_000L;
+
+  /** Строка участника прямо в запись встречи — по одной через двери их не набрать. */
+  static String row(RoomState room, RoomState.Status status, long joinedAt) {
+    var member = new RoomState.Member();
+    member.id = UUID.randomUUID().toString();
+    member.name = "Участник";
+    member.status = status;
+    member.joinedAt = joinedAt;
+    room.members.put(member.id, member);
+    room.profiles.put(member.id, Secrets.hash(member.id));
+    return member.id;
+  }
+
+  /**
+   * Полтысячи вышедших не закрывают вход остальным: строки самых давних уходят, сколько бы времени
+   * ни прошло. Остаются те, к кому возвращаются, — создатель, сидящие и участники из избранного, —
+   * и самые поздние из рядовых.
+   */
+  @Test
+  void doorStaysOpenWhenLeaversFillTheRows() {
+    var host = someoneElses("Людная");
+    var seated = join(host, Entrant.UNKNOWN);
+    var saved = join(host, ME);
+    favorites.save(SECRET, saved.roomId(), saved.credential());
+    command(saved, "leave", 0);
+    command(host, "leave", 0);
+    var room = repository.get(host.roomId(), false);
+    var gone = new ArrayList<String>();
+    for (int i = 0; i < 520; i++) gone.add(row(room, RoomState.Status.LEFT, now.get() - HOUR + i));
+    repository.save(room, now.get());
+
+    var fresh = join(host, Entrant.UNKNOWN);
+
+    var after = rooms.read(host.roomId());
+    assertThat(after.members).hasSizeLessThanOrEqualTo(401);
+    assertThat(after.members)
+        .containsKeys(
+            host.participantId(),
+            seated.participantId(),
+            saved.participantId(),
+            fresh.participantId());
+    assertThat(after.members.get(host.participantId()).owner).isTrue();
+    var left = gone.stream().filter(after.members::containsKey).toList();
+    assertThat(left).isNotEmpty().isEqualTo(gone.subList(gone.size() - left.size(), gone.size()));
+    assertThat(after.members.keySet()).containsAll(after.profiles.keySet());
+  }
+
+  /** Строку участника держит запись избранного — у каждой свой профиль устройства. */
+  void saveAs(String profileHash, String roomId, String member) {
+    jdbc.sql(
+            "INSERT INTO favorites(profile_hash,room_id,member_id,saved_at,sort_order)"
+                + " VALUES(?,?,?,?,0)")
+        .params(profileHash, roomId, member, now.get())
+        .update();
+  }
+
+  /**
+   * Уходят сначала строки, по которым на связь никто не выходил: сколько бы их ни набралось позже,
+   * человек, который во встрече был, остаётся.
+   */
+  @Test
+  void thoseWhoNeverConnectedGoFirst() {
+    var host = someoneElses("Людная");
+    var room = repository.get(host.roomId(), false);
+    var real = row(room, RoomState.Status.LEFT, now.get() - 2 * HOUR);
+    room.members.get(real).mediaSid = "PA_real";
+    for (int i = 0; i < 520; i++) row(room, RoomState.Status.LEFT, now.get() - HOUR + i);
+    repository.save(room, now.get());
+
+    join(host, Entrant.UNKNOWN);
+
+    assertThat(rooms.read(host.roomId()).members).containsKey(real).hasSizeLessThanOrEqualTo(401);
+  }
+
+  /**
+   * Избранное дверь тоже не закрывает: когда убирать больше некого, уходят и строки, которые держит
+   * только оно, — сначала не бывшие на связи, затем самые давние. Создатель, сидящие и личности
+   * остаются.
+   */
+  @Test
+  void doorStaysOpenWhenFavoritesHoldTheRows() {
+    var host = someoneElses("Избранная");
+    var seated = join(host, Entrant.UNKNOWN);
+    command(host, "leave", 0);
+    var room = repository.get(host.roomId(), false);
+    var linked = row(room, RoomState.Status.LEFT, now.get() - 5 * HOUR);
+    var never = new ArrayList<String>();
+    for (int i = 0; i < 40; i++)
+      never.add(row(room, RoomState.Status.LEFT, now.get() - HOUR + 1000 + i));
+    var real = new ArrayList<String>();
+    for (int i = 0; i < 457; i++) {
+      var id = row(room, RoomState.Status.LEFT, now.get() - 2 * HOUR + i);
+      room.members.get(id).mediaSid = "PA_" + i;
+      real.add(id);
+    }
+    repository.save(room, now.get());
+    assertThat(room.members).hasSize(500);
+    jdbc.sql(
+            "INSERT INTO room_identities(room_id,identity_hash,member_id,linked_at,entered_at)"
+                + " VALUES(?,?,?,?,?)")
+        .params(host.roomId(), Secrets.hash("id:" + linked), linked, now.get(), now.get())
+        .update();
+    for (var id : room.members.keySet()) saveAs(Secrets.hash("profile:" + id), host.roomId(), id);
+
+    var fresh = join(host, Entrant.UNKNOWN);
+
+    var after = rooms.read(host.roomId()).members;
+    assertThat(after).hasSizeLessThanOrEqualTo(401);
+    assertThat(after)
+        .containsKeys(host.participantId(), seated.participantId(), linked, fresh.participantId())
+        .doesNotContainKeys(never.toArray(String[]::new));
+    var left = real.stream().filter(after::containsKey).toList();
+    assertThat(left).isNotEmpty().isEqualTo(real.subList(real.size() - left.size(), real.size()));
+  }
+
+  /** Избранное не трогается, пока хватает рядовых вышедших. */
+  @Test
+  void favoritesStayWhileOrdinaryRowsAreEnough() {
+    var host = someoneElses("Людная");
+    var room = repository.get(host.roomId(), false);
+    var saved = new ArrayList<String>();
+    for (int i = 0; i < 450; i++) saved.add(row(room, RoomState.Status.LEFT, now.get() - 2 * HOUR));
+    for (int i = 0; i < 60; i++) row(room, RoomState.Status.LEFT, now.get() - HOUR);
+    repository.save(room, now.get());
+    for (var id : saved) saveAs(Secrets.hash("profile:" + id), host.roomId(), id);
+
+    join(host, Entrant.UNKNOWN);
+
+    assertThat(rooms.read(host.roomId()).members).containsKeys(saved.toArray(String[]::new));
+  }
+
+  /**
+   * Запись избранного переживает строку участника: встреча остаётся в списке человека с пометкой
+   * «участника нет», вход по записи — отказ словами, а по ссылке он входит как новый.
+   */
+  @Test
+  void favoriteWhoseRowIsGoneStaysInTheList() {
+    var host = someoneElses("Избранная");
+    var saved = join(host, ME);
+    favorites.save(SECRET, saved.roomId(), saved.credential());
+    command(saved, "leave", 0);
+    var room = repository.get(host.roomId(), false);
+    room.members.get(saved.participantId()).joinedAt = now.get() - 2 * HOUR;
+    var others = new ArrayList<String>();
+    for (int i = 0; i < 498; i++) others.add(row(room, RoomState.Status.LEFT, now.get() - HOUR));
+    repository.save(room, now.get());
+    for (var id : others) saveAs(Secrets.hash("profile:" + id), host.roomId(), id);
+
+    join(host, Entrant.UNKNOWN);
+
+    assertThat(rooms.read(host.roomId()).members).doesNotContainKey(saved.participantId());
+    assertThat(favorites.list(SECRET))
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.roomId()).isEqualTo(host.roomId());
+              assertThat(entry.title()).isEqualTo("Избранная");
+              assertThat(entry.closed()).isFalse();
+              assertThat(entry.canJoin()).isFalse();
+              assertThat(entry.owner()).isFalse();
+            });
+    assertThatThrownBy(
+            () -> favorites.join(SECRET, host.roomId(), new Rejoin(UUID.randomUUID(), "Гость"), ME))
+        .isInstanceOfSatisfying(
+            Problem.class, refused -> assertThat(refused.status()).isEqualTo(403));
+    assertThat(join(host, ME).roomId()).isEqualTo(host.roomId());
+  }
+
+  /** Возвращающийся остаётся и тогда, когда уходят строки избранного, а он в нём — самый давний. */
+  @Test
+  void returningFavoriteKeepsHisRowAtTheLimit() {
+    var host = someoneElses("Избранная");
+    var guest = join(host, Entrant.UNKNOWN);
+    command(guest, "leave", 0);
+    var room = repository.get(host.roomId(), false);
+    room.members.get(guest.participantId()).joinedAt = now.get() - 2 * HOUR;
+    for (int i = 0; i < 498; i++) row(room, RoomState.Status.LEFT, now.get() - HOUR + i);
+    repository.save(room, now.get());
+    for (var id : room.members.keySet()) saveAs(Secrets.hash("profile:" + id), host.roomId(), id);
+
+    var request = new Rejoin(UUID.randomUUID(), "Гость");
+    var back = rooms.rejoin(host.roomId(), guest.credential(), request);
+    assertThat(member(guest).replacedBy).isEqualTo(back.participantId());
+    assertThat(rooms.rejoin(host.roomId(), guest.credential(), request)).isEqualTo(back);
+  }
+
+  /**
+   * Пять сотен строк, которые убирать нельзя, — предел: сидящие и участники, которыми на этой
+   * неделе входила личность. Избранное само по себе строку от предела не бережёт, а этих, что они в
+   * нём есть, не лишает.
+   */
+  @Test
+  void sessionLimitOnlyWhenRowsAreAlive() {
+    var host = someoneElses("Полная");
+    var room = repository.get(host.roomId(), false);
+    var kept = new ArrayList<String>();
+    for (int i = 1; i < 500; i++)
+      if (i % 2 == 0) row(room, RoomState.Status.CONNECTED, now.get() - HOUR);
+      else kept.add(row(room, RoomState.Status.LEFT, now.get() - HOUR));
+    repository.save(room, now.get());
+    // Личность входила этим участником сегодня: по его строке она и вернётся.
+    for (var member : kept)
+      jdbc.sql(
+              "INSERT INTO room_identities(room_id,identity_hash,member_id,linked_at,entered_at)"
+                  + " VALUES(?,?,?,?,?)")
+          .params(host.roomId(), Secrets.hash("id:" + member), member, now.get(), now.get())
+          .update();
+    for (var member : room.members.keySet())
+      saveAs(Secrets.hash("profile:" + member), host.roomId(), member);
+
+    assertThatThrownBy(() -> join(host, Entrant.UNKNOWN))
+        .isInstanceOfSatisfying(
+            Problem.class,
+            refused -> {
+              assertThat(refused.status()).isEqualTo(429);
+              assertThat(refused.code()).isEqualTo("SESSION_LIMIT");
+            });
+    assertThat(rooms.read(host.roomId()).members).hasSize(500);
+  }
+
+  /**
+   * Возвращается самый давний из вышедших: у предела его строка не уходит у него из-под ног —
+   * повтор того же возврата (ответ потерялся в сети) отдаёт тот же вход, а не «доступ закрыт».
+   */
+  @Test
+  void returningMemberKeepsHisRowAtTheLimit() {
+    var host = someoneElses("Людная");
+    var guest = join(host, Entrant.UNKNOWN);
+    command(guest, "leave", 0);
+    var room = repository.get(host.roomId(), false);
+    room.members.get(guest.participantId()).joinedAt = now.get() - 2 * HOUR;
+    for (int i = 0; i < 520; i++) row(room, RoomState.Status.LEFT, now.get() - HOUR + i);
+    repository.save(room, now.get());
+
+    var request = new Rejoin(UUID.randomUUID(), "Гость");
+    var back = rooms.rejoin(host.roomId(), guest.credential(), request);
+    assertThat(member(guest).replacedBy).isEqualTo(back.participantId());
+    assertThat(rooms.rejoin(host.roomId(), guest.credential(), request)).isEqualTo(back);
   }
 }

@@ -957,6 +957,18 @@ class RoomServiceTest {
     assertThat(rooms.read(host.roomId()).members.get(host.participantId()).screen).isFalse();
   }
 
+  /** Показ экрана — действие человека: права бота музыки в SFU не шире его токена. */
+  @Test
+  void musicBotSharesNoScreen() {
+    var host = host();
+    var bot = rooms.addMusicService(host.roomId(), UUID.randomUUID());
+    assertThatThrownBy(() -> media.screen(host.roomId(), bot.credential(), UUID.randomUUID(), true))
+        .isInstanceOfSatisfying(
+            Problem.class, refused -> assertThat(refused.status()).isEqualTo(403));
+    verify(gateway, never()).permissions(any(), any(), anyBoolean());
+    assertThat(rooms.read(host.roomId()).members.get(bot.participantId()).screen).isFalse();
+  }
+
   @Test
   void commandReplayDeliversOneMessageAndFallsBackToSnapshotAfterTrimming() {
     var host = host();

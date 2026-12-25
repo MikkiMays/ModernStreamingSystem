@@ -35,6 +35,8 @@ public record StreamProperties(
     // админ-API так же, как сессия владельца, — для службы {@code fleet} на A по туннелю или
     // магистрали. Пусто — пульта нет.
     @Size(max = 200) String fleetKey,
+    // Запечатывать ли расписки команд ключом сервера (Р-172). Читаются оба вида при любом значении.
+    boolean receiptsSealed,
     @Size(max = 60) String serverName,
     boolean redisEnabled,
     // Сколько людей во встрече; боты (музыка) не считаются (T06, П3). По умолчанию 30

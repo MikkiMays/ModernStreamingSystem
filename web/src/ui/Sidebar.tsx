@@ -45,14 +45,8 @@ import { ChatText } from './abuse/ChatText';
 import { locale } from '../i18n';
 import { boardFileKind } from '../core/board/export';
 import { backToStage } from './stage-context';
-import { ApiError } from '../api/client';
 import { failureText, FriendlyError } from '../core/failure';
-
-/**
- * Встречу закрыли, а файлов в ней не было: ядро убирает такую комнату сразу (`Lifecycle`), и список вложений
- * отвечает 404. Это «вложений нет», а не сбой: красная строка под перепиской и опрос каждые 5 секунд ни к чему.
- */
-const roomGone = (error: unknown) => error instanceof ApiError && error.status === 404;
+import { roomGone, useMeetingFiles } from './useMeetingFiles';
 
 export type Panel = 'people' | 'chat' | 'services';
 export function Sidebar({
@@ -72,6 +66,7 @@ export function Sidebar({
   const snapshot = useStore(meeting.snapshot);
   const revision = useStore(meeting.fileRevision);
   const ended = useStore(meeting.ended);
+  const over = useStore(meeting.over);
   const uploading = useStore(meeting.uploader.state);
   const tracks = useStore(meeting.media.tracks);
   const [now, setNow] = useState(Date.now);
@@ -92,12 +87,7 @@ export function Sidebar({
   const input = useRef<HTMLTextAreaElement>(null);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queryClient = useQueryClient();
-  const files = useQuery({
-    queryKey: ['files', snapshot.id, meeting.admission.participantId],
-    queryFn: meeting.api.files,
-    refetchInterval: (query) => (panel === 'chat' && !roomGone(query.state.error) ? 5000 : false),
-    retry: (count, error) => !roomGone(error) && count < 3,
-  });
+  const { files, door } = useMeetingFiles(meeting, panel === 'chat');
   useEffect(() => {
     const next = Math.min(
       ...[...snapshot.messages.map((m) => m.expiresAt), ...(files.data ?? []).map((f) => f.expiresAt)].filter(
@@ -438,7 +428,12 @@ export function Sidebar({
                   <Paperclip size={24} />
                 </span>
                 <strong>{t(($) => $.sidebar.emptyTitle)}</strong>
-                <p>{t(($) => $.sidebar.emptyText)}</p>
+                {/* После конца писать уже некуда, а у вышедшего чат пуст не потому, что в нём ничего не было. */}
+                {ended ? (
+                  !over && <p>{t(($) => $.meeting.view.comeBack)}</p>
+                ) : (
+                  <p>{t(($) => $.sidebar.emptyText)}</p>
+                )}
               </div>
             )}
             {timeline.map((entry) =>
@@ -497,14 +492,19 @@ export function Sidebar({
                         <Presentation size={20} />
                       </IconButton>
                     )}
-                    <IconButton
-                      label={t(($) => $.sidebar.download, { name: entry.file.name })}
-                      onClick={() =>
-                        void meeting.api.download(entry.file).catch((e) => setError(failureText(e, 'files')))
-                      }
-                    >
-                      <Download size={20} />
-                    </IconButton>
+                    {/* За дверью файл не скачать: строка остаётся как часть прочитанного, кнопка — нет. */}
+                    {!door && (
+                      <IconButton
+                        label={t(($) => $.sidebar.download, { name: entry.file.name })}
+                        onClick={() =>
+                          void meeting.api
+                            .download(entry.file)
+                            .catch((e) => setError(failureText(e, 'files')))
+                        }
+                      >
+                        <Download size={20} />
+                      </IconButton>
+                    )}
                   </div>
                 </div>
               ),
@@ -533,7 +533,7 @@ export function Sidebar({
                   </IconButton>
                 </div>
               ))}
-            {files.isError && !roomGone(files.error) && (
+            {!door && files.isError && !roomGone(files.error) && (
               <p className="form-error">{t(($) => $.sidebar.filesFailed)}</p>
             )}
           </div>

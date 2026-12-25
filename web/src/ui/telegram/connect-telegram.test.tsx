@@ -719,6 +719,8 @@ function sidebarMeeting(titleLocked: boolean) {
     } as unknown as Snapshot),
     fileRevision: new Store(0),
     ended: new Store(null),
+    messagesKept: new Store(false),
+    over: new Store(false),
     draft: new Store(''),
     viewing: new Store(null),
     stageAway: new Store(null),

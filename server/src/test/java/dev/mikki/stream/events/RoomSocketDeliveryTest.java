@@ -8,7 +8,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.attachment.TusGateway;
+import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.media.MediaGateway;
+import dev.mikki.stream.media.MediaService;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.room.Contracts.*;
 import dev.mikki.stream.shared.Json;
@@ -47,6 +49,9 @@ class RoomSocketDeliveryTest {
   @Autowired RoomService rooms;
   @Autowired RoomSocket socket;
   @Autowired JdbcClient jdbc;
+  @Autowired MediaService media;
+  @Autowired Lifecycle lifecycle;
+  @Autowired StreamProperties config;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
   @MockitoBean Clock clock;
@@ -201,6 +206,135 @@ class RoomSocketDeliveryTest {
     delivered();
     assertThat(boris.received).hasSize(before);
     verify(boris.session, atLeastOnce()).close();
+  }
+
+  Admission meeting(boolean approval) {
+    return rooms.create(new Create(UUID.randomUUID(), "Встреча", "Ведущий", approval));
+  }
+
+  Admission join(Admission host, String name) {
+    return rooms.join(
+        host.roomId(), new Join(UUID.randomUUID(), host.inviteUrl().split("invite=")[1], name));
+  }
+
+  /** SFU видит этих участников на связи — и только их. */
+  void present(Admission... all) {
+    var seen = new HashMap<String, String>();
+    for (var one : all) seen.put(one.participantId(), "PA_" + one.participantId());
+    media.observe(all[0].roomId(), seen, now.incrementAndGet());
+  }
+
+  /**
+   * Связь пропала дольше окна восстановления, и сокет переподключился: встреча отвечает видом из-за
+   * двери — без него самого в списке, и клиент по нему говорит «вы вышли» и предлагает вернуться.
+   * Не отказ и не молчание: человек должен узнать, что его вход кончился.
+   */
+  @Test
+  void lapsedMemberReconnectingGetsTheDoor() throws Exception {
+    var host = meeting(false);
+    var guest = join(host, "Гость");
+    present(host, guest);
+    command(host, "message.send", "Пока он на связи");
+    present(host);
+    now.addAndGet(config.recoverySeconds() * 1000L);
+    lifecycle.sweepRoom(host.roomId());
+
+    var back = new Client(guest);
+    assertThat(back.received)
+        .extracting(message -> message.path("type").asText())
+        .containsExactly("authenticated", "snapshot");
+    var door = back.received.getLast().path("snapshot");
+    assertThat(door.path("title").asText()).isEqualTo("Встреча");
+    assertThat(door.path("participants")).isEmpty();
+    assertThat(door.path("messages")).isEmpty();
+    verify(back.session, never()).close(any());
+  }
+
+  /** Вышел при открытом сокете: сообщения, сказанные после, до него не доходят. */
+  @Test
+  void leftMemberWithAnOpenSocketHearsNothingMore() throws Exception {
+    var host = meeting(false);
+    var guest = join(host, "Гость");
+    present(host, guest);
+    var anna = new Client(host);
+    var boris = new Client(guest);
+    command(guest, "leave", null);
+    command(host, "message.send", "Уже без него");
+    assertThat(anna.awaitEvent("message.created")).isNotNull();
+    delivered();
+    assertThat(boris.received.toString()).doesNotContain("Уже без него");
+    var door = boris.received.getLast();
+    assertThat(door.path("type").asText()).isEqualTo("snapshot");
+    assertThat(door.path("snapshot").path("participants")).isEmpty();
+  }
+
+  /** Кадры превью, дошедшие до сокета. */
+  static List<String> frames(Client client) {
+    return client.received.stream()
+        .filter(message -> message.path("type").asText().equals("preview"))
+        .map(message -> message.path("image").asText())
+        .toList();
+  }
+
+  /**
+   * Кадр превью показа — такая же жизнь встречи, как лента: его получают те, кто во встрече. Раньше
+   * он уходил каждому открытому сокету комнаты; ожидающий у двери и вышедший тоже держат сокет.
+   * Статус спрашивается у каждого кадра: впустили ждавшего — следующий кадр получает и он.
+   */
+  @Test
+  void previewReachesOnlyThoseInside() throws Exception {
+    var showing = meeting(true);
+    var participant = join(showing, "Участник");
+    var waiting = join(showing, "Ожидающий");
+    var left = join(showing, "Вышедший");
+    approve(showing, participant);
+    approve(showing, left);
+    present(showing, participant, left);
+    var s = new Client(showing);
+    var p = new Client(participant);
+    var w = new Client(waiting);
+    var l = new Client(left);
+    command(left, "leave", null);
+
+    socket.sendPreview(new ScreenPreview(showing.roomId(), showing.participantId(), "AAAA"));
+    assertThat(frames(p)).containsExactly("AAAA");
+    assertThat(frames(w)).as("ожидающий у двери").isEmpty();
+    assertThat(frames(l)).as("вышедший").isEmpty();
+    assertThat(frames(s)).as("сам показывающий").isEmpty();
+
+    approve(showing, waiting);
+    present(showing, participant, waiting);
+    socket.sendPreview(new ScreenPreview(showing.roomId(), showing.participantId(), "BBBB"));
+    assertThat(frames(p)).containsExactly("AAAA", "BBBB");
+    assertThat(frames(w)).containsExactly("BBBB");
+    assertThat(frames(l)).isEmpty();
+    assertThat(frames(s)).isEmpty();
+  }
+
+  void approve(Admission host, Admission guest) {
+    rooms.command(
+        host.roomId(),
+        host.credential(),
+        new Command(UUID.randomUUID(), "participant.approve", null, guest.participantId(), 0));
+  }
+
+  /** Встречу убрали, пока кадр шёл: он пропадает молча, сокеты закрывает не он. */
+  @Test
+  void previewOfAVanishedRoomIsDroppedSilently() throws Exception {
+    var showing = meeting(false);
+    var guest = join(showing, "Гость");
+    present(showing, guest);
+    var p = new Client(guest);
+    jdbc.sql("DELETE FROM command_receipts").update();
+    jdbc.sql("DELETE FROM rooms").update();
+    assertThatCode(
+            () ->
+                socket.sendPreview(
+                    new ScreenPreview(showing.roomId(), showing.participantId(), "AAAA")))
+        .doesNotThrowAnyException();
+    assertThat(frames(p)).isEmpty();
+    verify(p.session, never()).close();
+    verify(p.session, never()).close(any());
   }
 
   @Test

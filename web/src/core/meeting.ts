@@ -157,6 +157,13 @@ export class Meeting {
   /** Кто приходит и уходит — по разнице снимков, только люди (`core/room-cues.ts`, T38). */
   private cues: RoomCues;
   readonly ended = new Store<string | null>(null);
+  /**
+   * Переписка в снимке — прочитанная до моего конца и оставленная страницей, а не присланная ядром (Р-171): вышедшему
+   * ядро отдаёт встречу из-за двери, без переписки. По этому экран конца говорит, что именно он показывает.
+   */
+  readonly messagesKept = new Store(false);
+  /** Встречи больше нет — завершена или убрана: возвращаться некуда, и звать обратно экран конца не должен. */
+  readonly over: Store<boolean>;
   readonly invite: Store<string | null>;
   readonly fileRevision = new Store(0);
   readonly media: MediaSession;
@@ -215,6 +222,7 @@ export class Meeting {
     meetingStarted();
     this.api = new RoomApi(admission);
     this.snapshot = new Store(admission.snapshot);
+    this.over = new Store(!!admission.snapshot.closedAt);
     this.cues = new RoomCues(admission.participantId);
     this.invite = new Store(admission.inviteUrl);
     this.media = new MediaSession(this.api, (reason) => {
@@ -320,6 +328,14 @@ export class Meeting {
   private refreshOnReturn = () => {
     if (!document.hidden) void this.refresh();
   };
+  /** Есть ли в снимке я сам: нет — ядро считает, что я вышел или выпал, и показывает встречу из-за двери. */
+  private present(snapshot: Snapshot) {
+    return snapshot.participants.some((person) => person.id === this.admission.participantId);
+  }
+  /** Снимок значит для меня конец: встреча завершена или меня в ней уже нет. */
+  private endsForMe(snapshot: Snapshot) {
+    return !!snapshot.closedAt || !this.present(snapshot);
+  }
   /** A cue is played only if the room is still ours and this device asked to hear them. */
   private cue(kind: Cue, eventId?: string) {
     if (this.disposed || !this.media.preferences.get().notificationSounds) return;
@@ -332,8 +348,13 @@ export class Meeting {
    *
    * Your own arrival and departure are announced where they happen, not from this list, so
    * that leaving is heard once even when the snapshot confirming it never comes.
+   *
+   * Меня в снимке нет — это вид встречи из-за двери (Р-171): список людей пуст не потому, что все ушли, а потому,
+   * что вышел я. Раньше ядро отдавало вышедшему остальных, и сигнал был один; теперь по такому снимку прозвучал бы
+   * уход каждого сразу. Состав по нему не меняется, а свой конец озвучивает `end`.
    */
   private listen(snapshot: Snapshot) {
+    if (!this.present(snapshot)) return;
     const cues = this.cues.next(snapshot.participants);
     // A room that has just closed empties in one step. That is one ending, not ten departures.
     if (!this.started || this.ended.get() || snapshot.closedAt) return;
@@ -407,6 +428,25 @@ export class Meeting {
     this.viewing.set(null);
     this.media.watchScreen(null);
   }
+  /**
+   * Снимок — на экран. Если он значит для меня конец (меня в нём нет или встреча завершена) и переписки в нём нет,
+   * на странице остаётся то, что я уже прочитал: с ядра после выхода ничего не читается, а стирать полученное
+   * незачем. Сидевшему при завершении ядро переписку присылает — берётся она. Срок хранения действует и здесь.
+   */
+  private show(snapshot: Snapshot) {
+    const read = this.snapshot.get().messages.filter((message) => message.expiresAt > Date.now());
+    const kept = this.endsForMe(snapshot) && !snapshot.messages.length && read.length > 0;
+    this.messagesKept.set(kept);
+    this.over.set(!!snapshot.closedAt);
+    this.snapshot.set(kept ? { ...snapshot, messages: read } : snapshot);
+  }
+  /**
+   * Снимок не дали: комнаты нет (404) или срок её истории вышел (410) — встреча кончилась, как и для «Недавних»
+   * главной. Отказ пропуску (403) её концом не считается: исключённый и выпавший могут войти снова.
+   */
+  private noteGone(error: unknown) {
+    if (error instanceof ApiError && [404, 410].includes(error.status)) this.over.set(true);
+  }
   private accept = (snapshot: Snapshot, roundTrip?: number) => {
     if (this.disposed) return;
     // Ядро ответило снимком (запросом или сокетом) — устаревшего больше нет, пауза повторов с начала.
@@ -416,7 +456,7 @@ export class Meeting {
     if (snapshot.sequence < this.snapshot.get().sequence) return;
     const previousMoves = this.snapshot.get().mediaMoves ?? 0;
     this.listen(snapshot);
-    this.snapshot.set(snapshot);
+    this.show(snapshot);
     // Встречу переселили на другой узел (R195): счётчик переездов вырос — переходим туда сразу. Смена
     // одного лишь имени узла (ярлык `main` ↔ `fra`) никого не переподключает.
     if ((snapshot.mediaMoves ?? 0) > previousMoves) void this.media.relocate();
@@ -516,8 +556,9 @@ export class Meeting {
     try {
       const snapshot = await this.api.snapshot();
       if (this.disposed) return;
-      if (snapshot.sequence >= this.snapshot.get().sequence) this.snapshot.set(snapshot);
+      if (snapshot.sequence >= this.snapshot.get().sequence) this.show(snapshot);
     } catch (error) {
+      this.noteGone(error);
       /* A revoked credential cannot read history; keep the supplied reason. */
       if (error instanceof ApiError && this.lapsed(error.code))
         reason = t(($) => $.meeting.end.sessionTelegram);
@@ -614,6 +655,7 @@ export class Meeting {
           const snapshot = await this.api.snapshot();
           this.accept(snapshot, performance.now() - asked);
         } catch (error) {
+          this.noteGone(error);
           if (error instanceof ApiError && [403, 404, 410].includes(error.status))
             this.end(this.lapsed(error.code) ? t(($) => $.meeting.end.sessionTelegram) : error.message);
           else {
@@ -966,9 +1008,13 @@ export class Meeting {
    * запросом), новая ждёт, а после ответа уходит последнее слово; отказ — повтор с растущей паузой; ядро приняло, а
    * снимок того же поколения показывает другое — через паузу сказать снова. Ядро без команды её отвергнет —
    * причины у зрителей просто не будет, а повторы пойдут не чаще раза в минуту и только пока камера стоит.
+   *
+   * Встреча для меня кончилась — говорить некому и не о чем. Снимок с концом приходит раньше самого конца
+   * (`accept`), и меня в нём нет: поколение выглядело сменившимся, а команда уходила в закрытую дверь и повторялась.
    */
   private tellCameraHold = (resync = false) => {
-    if (this.disposed || this.cameraHoldSending) return;
+    if (this.disposed || this.ended.get() || this.cameraHoldSending) return;
+    if (this.endsForMe(this.snapshot.get())) return;
     const timer = this.cameraHoldTimer;
     // Ждём повтора после отказа — раньше срока не шлём ничего.
     if (timer?.kind === 'retry' && !resync) return;

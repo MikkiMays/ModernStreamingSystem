@@ -1589,3 +1589,117 @@ describe('сообщение чата дописывается из событи
     expect(texts()).toEqual(['m6']);
   });
 });
+
+/*
+  Вид встречи из-за двери (Р-171): вышедшему и выпавшему по сроку ядро отдаёт снимок без людей и без переписки. Это
+  конец моего входа, а не уход остальных и не пустая встреча.
+*/
+describe('вид из-за двери: меня в снимке нет', () => {
+  const others = ['a', 'b', 'c', 'd'];
+  const message = (id: string, expiresAt = Date.now() + 3_600_000) => ({
+    id,
+    participantId: 'a',
+    name: 'a',
+    text: `текст ${id}`,
+    createdAt: Date.now(),
+    expiresAt,
+  });
+  const accept = (next: Snapshot) =>
+    (meeting.control as unknown as { onSnapshot(snapshot: Snapshot): void }).onSnapshot(next);
+  const texts = () => meeting.snapshot.get().messages.map((known) => known.id);
+  /** Пятеро во встрече, двое сообщений в чате. */
+  const five = () => {
+    snapshot = {
+      ...snapshot,
+      sequence: 2,
+      participants: ['guest', ...others].map((id) => person(id, 'CONNECTED')),
+      messages: [message('m1'), message('m2')],
+    };
+    return snapshot;
+  };
+  const door = (sequence = 3): Snapshot => ({ ...snapshot, sequence, participants: [], messages: [] });
+  beforeEach(async () => {
+    meeting.start();
+    accept(five());
+    await vi.advanceTimersByTimeAsync(0);
+    cues.length = 0;
+  });
+
+  it('слышен один сигнал — о своём выходе, а не уход каждого из оставшихся', () => {
+    accept(door());
+    expect(meeting.ended.get()).toBe('Вы вышли из встречи');
+    expect(cues).toEqual(['self-leave']);
+  });
+
+  it('прочитанная до выхода переписка остаётся на странице, и новые снимки её не стирают', () => {
+    accept(door());
+    expect(texts()).toEqual(['m1', 'm2']);
+    expect(meeting.messagesKept.get()).toBe(true);
+    accept({ ...door(4), closedAt: Date.now() });
+    expect(texts()).toEqual(['m1', 'm2']);
+    expect(meeting.messagesKept.get()).toBe(true);
+  });
+
+  it('снимок, который страница спросила сама, когда SFU оборвал медиа раньше сокета, — то же', async () => {
+    snapshot = door();
+    (meeting.media as unknown as { onEnd(reason: string): void }).onEnd('связь потеряна');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBeTruthy();
+    expect(texts()).toEqual(['m1', 'm2']);
+    expect(meeting.messagesKept.get()).toBe(true);
+  });
+
+  it('сидевшему при завершении ядро присылает переписку — берётся она', () => {
+    accept({ ...door(), closedAt: Date.now(), messages: [message('m1'), message('m2'), message('m3')] });
+    expect(texts()).toEqual(['m1', 'm2', 'm3']);
+    expect(meeting.messagesKept.get()).toBe(false);
+  });
+
+  it('пока я во встрече, пустая переписка в снимке — это пустая переписка', () => {
+    accept({ ...snapshot, sequence: 3, messages: [] });
+    expect(texts()).toEqual([]);
+    expect(meeting.messagesKept.get()).toBe(false);
+  });
+
+  it('сообщения с вышедшим сроком на странице не остаются', () => {
+    accept({ ...snapshot, sequence: 3, messages: [message('old', Date.now() - 1)] });
+    accept(door(4));
+    expect(texts()).toEqual([]);
+    expect(meeting.messagesKept.get()).toBe(false);
+  });
+
+  it('из идущей встречи выход — ещё не её конец: вернуться есть куда; завершили — некуда', () => {
+    accept(door());
+    expect(meeting.over.get()).toBe(false);
+    accept({ ...door(4), closedAt: Date.now() });
+    expect(meeting.over.get()).toBe(true);
+  });
+
+  it('снимок ответил 404 — встреча кончилась, прочитанное остаётся', async () => {
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 }),
+    );
+    await meeting.refresh();
+    expect(meeting.ended.get()).toBeTruthy();
+    expect(meeting.over.get()).toBe(true);
+    expect(texts()).toEqual(['m1', 'm2']);
+  });
+
+  it.each([
+    ['вышел или выпал', () => door()],
+    ['встреча завершена', () => ({ ...door(), closedAt: Date.now() })],
+  ])('камера стояла, %s — о камере ядру больше ничего не говорится', async (_, last) => {
+    const command = meeting.control.command as unknown as ReturnType<typeof vi.fn>;
+    const held = (meeting.media as unknown as { cameraHold: { set(value: string | null): void } }).cameraHold;
+    held.set('link');
+    await vi.advanceTimersByTimeAsync(0);
+    // Ядро, для которого вход закончился, команду не принимает: каждый отказ раньше заводил новый повтор.
+    command.mockRejectedValue(new Error('SESSION_ENDED'));
+    command.mockClear();
+    accept(last());
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    held.set('device');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(command.mock.calls.filter(([sent]) => sent.type === 'camera.hold')).toEqual([]);
+  });
+});

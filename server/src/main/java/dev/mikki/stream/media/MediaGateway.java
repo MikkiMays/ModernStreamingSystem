@@ -75,7 +75,12 @@ public class MediaGateway {
     return nodes.resolve(rooms.get(roomId, false).mediaNode);
   }
 
+  /**
+   * Токен участника для SFU. Бот музыки только отдаёт звук: ему не нужны ни чужие дорожки, ни
+   * камера, и токен их не даёт. Раньше он нёс те же права, что и у человека.
+   */
   public MediaToken token(RoomState room, RoomState.Member member) {
+    boolean bot = !member.human();
     var token = new AccessToken(config.livekitKey(), config.livekitSecret());
     token.setIdentity(member.id);
     token.setName(member.name);
@@ -83,11 +88,11 @@ public class MediaGateway {
     token.addGrants(
         new RoomJoin(true),
         new RoomName(room.id),
-        new CanSubscribe(true),
+        new CanSubscribe(!bot),
         new CanPublish(true),
         new CanPublishData(false),
         new CanUpdateOwnMetadata(false),
-        new CanPublishSources(sources(member.screen)));
+        new CanPublishSources(bot ? List.of("microphone") : sources(member.screen)));
     return new MediaToken(
         nodes.resolve(room.mediaNode).rtcUrl(), token.toJwt(), System.currentTimeMillis() + 60000);
   }

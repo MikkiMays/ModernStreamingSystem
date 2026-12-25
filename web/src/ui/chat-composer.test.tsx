@@ -30,7 +30,9 @@ function fakeMeeting() {
       messages: [],
     }),
     fileRevision: new Store(0),
-    ended: new Store(null),
+    ended: new Store<string | null>(null),
+    messagesKept: new Store(false),
+    over: new Store(false),
     draft: new Store(''),
     media: { tracks: new Store([]) },
     uploader: {
@@ -105,6 +107,64 @@ describe('вложения завершённой встречи', () => {
   it('настоящий сбой виден как прежде', async () => {
     await files(500);
     expect(screen.getByText(/Не удалось получить вложения/)).toBeInTheDocument();
+  });
+});
+
+/*
+  Чат у вышедшего (Р-171): список вложений ядро отдаёт только тем, кто во встрече, — вышедшему оно ответило бы «файлов
+  нет». Страница его не спрашивает, показанные строки не стирает, а скачать за дверью нечем — кнопки у них нет.
+*/
+describe('чат у вышедшего', () => {
+  const file = {
+    id: 'f1',
+    ownerId: 'a',
+    name: 'план.pdf',
+    size: 2048,
+    completedAt: 1,
+    expiresAt: Date.now() + 3_600_000,
+  };
+  const download = () => screen.queryByRole('button', { name: 'Скачать план.pdf' });
+  const wait = () => act(() => new Promise((done) => setTimeout(done, 50)));
+
+  it('файлы, показанные до выхода, остаются строками без «Скачать», а список больше не просится', async () => {
+    const { meeting } = fakeMeeting();
+    vi.mocked(meeting.api.files).mockResolvedValue([file as never]);
+    show(meeting);
+    await wait();
+    expect(download()).toBeVisible();
+    vi.mocked(meeting.api.files).mockClear();
+    vi.mocked(meeting.api.files).mockResolvedValue([]);
+    act(() => {
+      meeting.snapshot.set({ ...meeting.snapshot.get(), participants: [] });
+      meeting.ended.set('Вы вышли из встречи');
+      meeting.fileRevision.set(1);
+    });
+    await wait();
+    expect(meeting.api.files).not.toHaveBeenCalled();
+    expect(screen.getByText('план.pdf')).toBeVisible();
+    expect(download()).toBeNull();
+  });
+
+  it('показать нечего — чат не выдаёт это за пустую встречу, а зовёт вернуться', async () => {
+    const { meeting } = fakeMeeting();
+    meeting.ended.set('Вы вышли из встречи');
+    show(meeting);
+    await wait();
+    expect(meeting.api.files).not.toHaveBeenCalled();
+    expect(screen.getByText('Чтобы читать переписку и файлы, вернитесь во встречу.')).toBeVisible();
+    expect(screen.queryByText(/Напишите сообщение или прикрепите файл/)).toBeNull();
+  });
+
+  it('сидевшему при завершении файлы по-прежнему отдаёт ядро — со «Скачать»', async () => {
+    const { meeting } = fakeMeeting();
+    vi.mocked(meeting.api.files).mockResolvedValue([file as never]);
+    meeting.snapshot.set({ ...meeting.snapshot.get(), closedAt: Date.now(), participants: [] });
+    meeting.ended.set('Встреча завершена');
+    meeting.over.set(true);
+    show(meeting);
+    await wait();
+    expect(meeting.api.files).toHaveBeenCalled();
+    expect(download()).toBeVisible();
   });
 });
 

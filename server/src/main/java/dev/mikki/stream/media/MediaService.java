@@ -63,6 +63,8 @@ public class MediaService {
     var room = rooms.lockFor(id, credential);
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
+    // Показ — действие человека: права бота в SFU не шире его токена (`MediaGateway.token`).
+    if (!member.human()) throw Problem.forbidden();
     return rooms.receipt(
         "screen:" + id + ":" + member.id,
         commandId,

@@ -479,7 +479,7 @@ public class RoomService {
         Admission.class,
         () -> {
           requireOpen(room);
-          checkDoor(room);
+          checkDoor(room, null);
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
@@ -649,7 +649,7 @@ public class RoomService {
           if (!admit) throw new Problem(403, "IDENTITY_UNKNOWN", "Вы ещё не участник этой встречи");
           if (room.closedAt != null) reopen(room, identity);
           requireOpen(room);
-          checkDoor(room);
+          checkDoor(room, null);
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
@@ -729,7 +729,7 @@ public class RoomService {
             return returnMember(room, known, request, false, true, true, look, inviter, entrant);
           }
           requireOpen(room);
-          checkDoor(room);
+          checkDoor(room, null);
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
@@ -1180,6 +1180,7 @@ public class RoomService {
     room.closedFor = null;
     // Открытая заново встреча беседы — новая: сидевшие в прежней читают её, только войдя снова.
     room.closedWith = null;
+    room.members.values().forEach(m -> m.atClose = null);
     freezeHistory(room, room.closedAt);
     room.closedAt = null;
     room.mediaDrained = false;
@@ -1249,7 +1250,7 @@ public class RoomService {
           // The room, conversation and host rights survive an explicit return.
           var status = previous.status;
           previous.status = LEFT;
-          checkDoor(room);
+          checkDoor(room, previous);
           requireCapacity(room, returning || participated(room, who.profileHash()));
           oneMeeting(room.id, who);
           var member = newMember(room, request.name(), previous.owner, request.commandId(), who);
@@ -1354,46 +1355,88 @@ public class RoomService {
         });
   }
 
+  /** Сколько строк участников помнит встреча: дальше уборка, а не нашла что убрать — отказ. */
+  static final int MEMBER_ROWS_MAX = 500;
+
+  /** До скольких строк уборка у предела доводит встречу, если срока вышедших не хватило. */
+  static final int MEMBER_ROWS_KEEP = 400;
+
   /**
    * Открыта ли дверь для входящего: сервер принимает и у встречи не кончились входы. Число идущих
    * встреч двери не касается (Р-135). Место во встрече или очередь у двери решает {@link #seat} —
-   * когда уже ясно, войдёт человек сразу или будет ждать допуска.
+   * когда уже ясно, войдёт человек сразу или будет ждать допуска. {@code returning} — строка, по
+   * которой возвращаются, или {@code null} у нового участника.
    */
-  private void checkDoor(RoomState room) {
+  private void checkDoor(RoomState room, RoomState.Member returning) {
     if (!config.admissionOpen())
       throw new Problem(503, "DRAINING", "Сервер завершает действующие встречи");
     // Жёсткий предел строк участников (входы и возвраты, не места): снимок и база комнаты не растут
     // без конца. Мест во встрече — `max-participants`, их проверяет `seat`. Остаются те, к кому
-    // возвращаются: участник из избранного и участник, которым личность входила меньше недели
-    // назад (spec §7.10), — иначе человек беседы, заходивший вчера, вернулся бы чужим. Создатель
-    // остаётся всегда (M6): его строка во встрече одна — при возврате флаг переходит новой, — а
-    // без неё он вернулся бы рядовым или чужим. Сменённый сеанс уходит сразу, не дожидаясь срока
-    // (SEC-003): человек уже во встрече другой строкой, и предел считает людей, а не их входы.
-    if (room.members.size() >= 500) {
-      var retained =
+    // возвращаются: участник, которым личность входила меньше недели назад (spec §7.10), — иначе
+    // человек беседы, заходивший вчера, вернулся бы чужим, — и, пока хватает остальных, участник из
+    // избранного. Создатель остаётся всегда (M6): его строка во встрече одна — при возврате флаг
+    // переходит новой, — а без неё он вернулся бы рядовым или чужим. Сменённый сеанс уходит сразу,
+    // не дожидаясь срока (SEC-003): человек уже во встрече другой строкой, и предел считает людей,
+    // а не их входы.
+    if (room.members.size() >= MEMBER_ROWS_MAX) {
+      var linked =
           new HashSet<>(
               rooms
                   .jdbc()
-                  .sql(
-                      "SELECT member_id FROM favorites WHERE room_id=? UNION SELECT member_id"
-                          + " FROM room_identities WHERE room_id=? AND entered_at>?")
-                  .params(room.id, room.id, now() - IDENTITY_KEEPS_MS)
+                  .sql("SELECT member_id FROM room_identities WHERE room_id=? AND entered_at>?")
+                  .params(room.id, now() - IDENTITY_KEEPS_MS)
                   .query(String.class)
                   .list());
+      var saved =
+          new HashSet<>(
+              rooms
+                  .jdbc()
+                  .sql("SELECT member_id FROM favorites WHERE room_id=?")
+                  .param(room.id)
+                  .query(String.class)
+                  .list());
+      // Возвращающийся — тоже из тех, к кому возвращаются: его строку сменит новая, и по ней же
+      // повтор этого возврата получит свою расписку, а не «доступ закрыт».
+      Predicate<RoomState.Member> gone =
+          m -> !m.occupiesSeat() && !m.owner && m != returning && !linked.contains(m.id);
+      Predicate<RoomState.Member> ordinary = gone.and(m -> !saved.contains(m.id));
       room.members
           .values()
           .removeIf(
-              m ->
-                  !m.occupiesSeat()
-                      && !m.owner
-                      && !retained.contains(m.id)
-                      && (m.replacedBy != null
+              ordinary.and(
+                  m ->
+                      m.replacedBy != null
                           || now() - m.joinedAt > config.retention().messages().toMillis()));
+      // Дверь закрывают живые места, а не память о вышедших: раньше полтысячи вышедших за сутки
+      // держали её закрытой для всех. Не хватило срока — уходят и недавние, сколько бы времени ни
+      // прошло. Убранный возвращается не по пропуску, а как новый: по коду или ссылке.
+      if (room.members.size() >= MEMBER_ROWS_MAX) trimRows(room, ordinary);
+      // Не хватило и рядовых — уходят строки, которые держит только избранное: предел и здесь
+      // считает живые места. Сама запись избранного остаётся: встреча в списке человека есть, с
+      // пометкой «участника нет» (`FavoriteService.list`), и входит он в неё как новый.
+      if (room.members.size() >= MEMBER_ROWS_MAX) trimRows(room, gone);
       room.profiles.keySet().retainAll(room.members.keySet());
     }
-    if (room.members.size() >= 500)
+    if (room.members.size() >= MEMBER_ROWS_MAX)
       throw new Problem(
           429, "SESSION_LIMIT", "Слишком много повторных входов в эту встречу. Попробуйте позже");
+  }
+
+  /**
+   * Довести встречу до {@link #MEMBER_ROWS_KEEP} строк, убирая из {@code candidates}: сначала
+   * строки, по которым на связь никто не выходил, затем самые давние по входу. Человек, который во
+   * встрече был, дорожит возвращением больше, чем строка, оставшаяся от одного захода к двери.
+   */
+  private static void trimRows(RoomState room, Predicate<RoomState.Member> candidates) {
+    room.members.values().stream()
+        .filter(candidates)
+        .sorted(
+            Comparator.comparing((RoomState.Member m) -> m.mediaSid != null)
+                .thenComparingLong(m -> m.joinedAt))
+        .limit(room.members.size() - MEMBER_ROWS_KEEP)
+        .map(m -> m.id)
+        .toList()
+        .forEach(room.members::remove);
   }
 
   /**
@@ -1517,7 +1560,7 @@ public class RoomService {
             throw new Problem(503, "DRAINING", "Сервер завершает действующие встречи");
           requireInvite(room, request.invite());
           placeGate(room);
-          checkDoor(room);
+          checkDoor(room, null);
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
@@ -1613,9 +1656,9 @@ public class RoomService {
    * появиться или пропасть сразу, а не после перезагрузки. Сидящие при этом остаются во встрече.
    *
    * <p>Место снято — снят и список сидевших при закрытии ({@link RoomState#closedWith}): он нужен
-   * только встрече беседы, обычную вышедший и так читает. Иначе привязка заново вернула бы прежним
-   * сидевшим чтение итога по старому списку. Список, который оставил прежний образ (он снимает
-   * флаг, а список — нет), снимает и повтор тех же флагов.
+   * только двери встречи беседы, обычная отвечает и вышедшему ({@link #reader}). Иначе привязка
+   * заново вернула бы прежним сидевшим чтение итога по старому списку. Список, который оставил
+   * прежний образ (он снимает флаг, а список — нет), снимает и повтор тех же флагов.
    */
   @Transactional
   public void telegramFlags(String roomId, boolean placeLocked, boolean pinned) {
@@ -1903,7 +1946,7 @@ public class RoomService {
             throw Problem.conflict("SERVICE_EXISTS", "Музыкальный сервис уже подключён");
           // Та же граница с другой стороны: пока комната смотрит кино, музыке в ней места нет.
           stageBusy(room, Occupant.CINEMA);
-          checkDoor(room);
+          checkDoor(room, null);
           var member = newMember(room, "Музыка", false, commandId, Entrant.UNKNOWN);
           member.service = "music";
           member.approved = true;
@@ -1992,9 +2035,9 @@ public class RoomService {
    *
    * <p>Пропуски комнаты всех этих сеансов гаснут (шаг 4б, Р11): у каждого новый случайный секрет, и
    * прежний пропуск — {@code 403}, как чужой, в любой встрече и всегда: ни читать, ни вернуться — и
-   * тогда, когда место со встречи сняли и вышедший по пропуску снова читает и возвращается ({@link
-   * #reader}, {@link #placeGate}), и у создателя, вошедшего из Telegram после «Это я» ({@link
-   * #keepsOwnDoor}). Организатором такой создатель возвращается только из избранного.
+   * тогда, когда место со встречи сняли и вышедший по пропуску снова видит её и возвращается
+   * ({@link #reader}, {@link #placeGate}), и у создателя, вошедшего из Telegram после «Это я»
+   * ({@link #keepsOwnDoor}). Организатором такой создатель возвращается только из избранного.
    *
    * <p>Облика Telegram забытая личность не оставляет (шаг 6): пометка {@code via: "telegram"} и
    * картинка сняты у её сеансов и по всей цепочке сеансов, которые они сменили и которые сменили их
@@ -2230,14 +2273,14 @@ public class RoomService {
   /**
    * Пропуск для дверей чтения — снимок, лента, сокет событий, «недавние», игры, вложения.
    *
-   * <p>У обычной встречи это {@link #authenticate}: вышедший читает её, его пропуск и есть тот, с
-   * которым возвращаются. Встречу беседы ({@link RoomState#placeLocked}) читает только тот, кто в
-   * ней сидит (SEC-001): пропуск остаётся у клиента и после выхода, а из беседы человека могли
-   * исключить — вернуться ему не даст служба, и читать он тоже не должен. Кроме сидящих читают: те,
-   * кто сидел в момент закрытия, — закрытую встречу, пока её не открыли заново ({@link
-   * RoomState#closedWith}): им нужен итог «Встреча завершена»; и создатель со своим входом ({@link
-   * #keepsOwnDoor}). Остальным — отказ закрытия местом ({@link #placeGate}), той же фразой, что у
-   * дверей входа.
+   * <p>У обычной встречи это {@link #authenticate}: пропуск вышедшего и есть тот, с которым
+   * возвращаются, и дверь ему отвечает — но видом из-за двери, без жизни встречи ({@link #inside}).
+   * Встречу беседы ({@link RoomState#placeLocked}) читает только тот, кто в ней сидит (SEC-001):
+   * пропуск остаётся у клиента и после выхода, а из беседы человека могли исключить — вернуться ему
+   * не даст служба, и читать он тоже не должен. Кроме сидящих читают: те, кто сидел в момент
+   * закрытия, — закрытую встречу, пока её не открыли заново ({@link RoomState#closedWith}): им
+   * нужен итог «Встреча завершена»; и создатель со своим входом ({@link #keepsOwnDoor}). Остальным
+   * — отказ закрытия местом ({@link #placeGate}), той же фразой, что у дверей входа.
    *
    * <p>Правило — про людей ({@link RoomState.Member#human}). Служебный участник — бот музыки —
    * читает как прежде: его пропуск лежит у внутренней службы, а не у человека, которого могли
@@ -2272,8 +2315,11 @@ public class RoomService {
     long now = now();
     if (!member.mediaAllowed()
         || (member.recoveryDeadline != null
-            && now >= heartbeat.deadline(member.recoveryDeadline, now)))
-      throw new Problem(410, "SESSION_ENDED", "Вход во встречу закончился. Войдите снова");
+            && now >= heartbeat.deadline(member.recoveryDeadline, now))) throw sessionEnded();
+  }
+
+  private static Problem sessionEnded() {
+    return new Problem(410, "SESSION_ENDED", "Вход во встречу закончился. Войдите снова");
   }
 
   /**
@@ -2569,10 +2615,34 @@ public class RoomService {
     return snapshotFor(frame, reader(frame.room, credential));
   }
 
+  /**
+   * Приняла ли встреча этого участника: создатель, допущенный или вошедший без допуска. Это право
+   * на встречу — сохранить её в избранное, связать с личностью, — а не на её содержимое: читает его
+   * тот, кто ещё и внутри ({@link #inside}).
+   */
   public boolean historyAllowed(RoomState room, RoomState.Member member) {
     return member.owner
         || member.approved
         || (!member.codeRequest && !room.approvalRequired && member.status != WAITING);
+  }
+
+  /**
+   * Видит ли участник жизнь встречи — переписку, людей, игры, кино, доску, вложения, превью
+   * (Р-171).
+   *
+   * <p>Видит тот, кто сейчас в ней: входит, на связи или восстанавливает связь. Раньше хватало
+   * допуска ({@link #historyAllowed}), и вышедший читал встречу дальше, хотя в списке людей его уже
+   * не было. Теперь вышедший и тот, чьё восстановление истекло, видят её, как ожидающий у двери;
+   * кто хочет читать — возвращается, и остальные это видят. Завершённую встречу читают те, кто был
+   * в ней при завершении ({@link RoomState.Member#atClose}): закрытие само выводит всех.
+   *
+   * <p>Правило — про людей: бот музыки читает как прежде ({@link #reader}).
+   */
+  public boolean inside(RoomState room, RoomState.Member member) {
+    if (!historyAllowed(room, member)) return false;
+    if (!member.human()) return true;
+    if (room.closedAt != null) return Boolean.TRUE.equals(member.atClose);
+    return member.mediaAllowed();
   }
 
   private Snapshot snapshotFor(RoomState room, RoomState.Member member) {
@@ -2581,7 +2651,7 @@ public class RoomService {
 
   private Snapshot snapshotFor(RoomFrame frame, RoomState.Member member) {
     var current = snapshot(frame, member);
-    if (historyAllowed(frame.room, member)) return current;
+    if (inside(frame.room, member)) return current;
     return new Snapshot(
         current.id(),
         current.title(),
@@ -2594,8 +2664,8 @@ public class RoomService {
         current.participants().stream().filter(p -> p.id().equals(member.id)).toList(),
         List.of(),
         current.serverTime(),
-        // Ожидающий в дверях ещё не во встрече: что комната смотрит и во что играет — такая же
-        // её жизнь, как переписка, и до разрешения войти он этого не видит. Прошлые игры — тем
+        // Ожидающий в дверях ещё не во встрече, а вышедший — уже: что комната смотрит и во что
+        // играет — такая же её жизнь, как переписка, и видит её тот, кто внутри. Прошлые игры — тем
         // более: история беседы начинается после того, как в неё пустили.
         null,
         null,
@@ -2656,18 +2726,30 @@ public class RoomService {
           String value = null;
           switch (command.type()) {
             case "leave" -> {
+              // Уже вышел — повтор ничего не меняет: страница говорит «вышел» и по кнопке, и на
+              // обрыв SFU. Раньше каждый повтор поднимал поколение и рассылал `room.changed` всем.
+              if (member.status == LEFT)
+                return new Ack(command.commandId(), true, room.sequence, null);
               depart(member);
               // Бот музыки уходит по слову службы: музыку выключил человек — запуск «убран».
               if ("music".equals(member.service) && !room.integrations().contains("music"))
                 endRun(room, "music", "closed");
             }
+            // Картинку ставит и ожидающий у двери — ведущий видит, кто стучится; вышедший — нет: на
+            // плитке его больше нет, а остальным ушла бы перемена, которой не видно.
             case "profile.avatar" -> {
+              requireOpen(room);
+              if (!member.occupiesSeat()) throw sessionEnded();
               member.avatar = avatar(command.text());
               emit(room, "room.changed", EventPayload.changed());
             }
             // «Звук встречи» (R156): человек выключил или включил у себя звук встречи. Ни прав,
             // ни правил — это его собственное состояние; остальные видят наушники на плитке.
+            // Говорит его тот, кто занимает место, — и ожидающий у двери: кнопка есть и у него, а
+            // отказ закрывал бы его сокет на каждое нажатие.
             case "self.deafen" -> {
+              requireOpen(room);
+              if (!member.occupiesSeat()) throw sessionEnded();
               var deafened = "true".equals(command.text()) ? Boolean.TRUE : null;
               if (!java.util.Objects.equals(member.deafened, deafened)) {
                 member.deafened = deafened;
@@ -2678,7 +2760,13 @@ public class RoomService {
             // переподключается (`device`); любой другой текст пометку снимает. Собственное
             // состояние, как «звук встречи»: ни прав, ни правил. Поколение ставит ядро — пометка
             // не переживает переподключения (`Member.heldCamera`).
+            //
+            // Говорит её страница, а не человек, и отказ она повторяет с паузой, пока камера стоит.
+            // Кончился вход или встреча — показывать причину некому: ответ «принято», а в записи и
+            // у остальных не меняется ничего, и повторять странице нечего.
             case "camera.hold" -> {
+              if (room.closedAt != null || !member.mediaAllowed())
+                return new Ack(command.commandId(), true, room.sequence, null);
               // Без текста — снятие: `Set.of(...).contains(null)` бросает NPE, а сокет его не
               // ловит.
               var hold =
@@ -3303,7 +3391,7 @@ public class RoomService {
   /** Партии дурака этой беседы — отдельной ручкой, по той же причине, что и покерные игры. */
   public List<dev.mikki.stream.game.DurakSummary> durakGames(String roomId, String credential) {
     var room = read(roomId);
-    reader(room, credential);
+    if (!inside(room, reader(room, credential))) return List.of();
     return room.durakGames == null ? List.of() : List.copyOf(room.durakGames);
   }
 
@@ -3312,10 +3400,11 @@ public class RoomService {
    *
    * <p>Отдельная ручка, а не поле снимка: итоги десяти игр — это килобайты таблиц, которые
    * пересылать на каждое чужое повышение незачем. Их спрашивают тогда, когда открывают историю.
+   * Правило у ручки то же, что у снимка ({@link #inside}): тому, кто не во встрече, — пусто.
    */
   public List<dev.mikki.stream.game.GameSummary> games(String roomId, String credential) {
     var room = read(roomId);
-    reader(room, credential);
+    if (!inside(room, reader(room, credential))) return List.of();
     return room.pokerGames == null ? List.of() : List.copyOf(room.pokerGames);
   }
 
@@ -3556,7 +3645,8 @@ public class RoomService {
     games.forget(room.id);
     freezeHistory(room, room.closedAt);
     // Встреча беседы: кто сидел сейчас, прочтёт итог и после того, как закрытие вывело его из
-    // встречи (`reader`). Остальным встречам это не нужно — их читает и вышедший.
+    // встречи (`reader`). Остальным встречам дверь открыта и так, а что за ней видно, решает
+    // пометка участника `atClose` — она ниже, у всех встреч.
     var seated =
         room.members.values().stream()
             .filter(RoomState.Member::occupiesSeat)
@@ -3567,6 +3657,7 @@ public class RoomService {
         .values()
         .forEach(
             m -> {
+              if (m.mediaAllowed()) m.atClose = Boolean.TRUE;
               if (m.occupiesSeat()) m.status = LEFT;
               m.generation++;
               m.screen = false;
@@ -3824,10 +3915,23 @@ public class RoomService {
       return frame.room.sequence;
     }
 
+    /**
+     * Видит ли участник сокета жизнь встречи — для того, что рассылается мимо ленты и снимка (кадр
+     * превью). Правило то же, что у них ({@link RoomService#inside}); сменённый и исключённый — не
+     * внутри: их пропуск встречу уже не читает ({@link #reader}).
+     */
+    public boolean inside(String participantId) {
+      var member = frame.room.members.get(participantId);
+      return member != null
+          && member.replacedBy == null
+          && member.status != REMOVED
+          && RoomService.this.inside(frame.room, member);
+    }
+
     public Replay replay(String credential, long after) {
       var room = frame.room;
       var member = reader(room, credential);
-      if (!historyAllowed(room, member))
+      if (!RoomService.this.inside(room, member))
         return new Replay(true, snapshotFor(frame, member), List.of());
       // Досылать нечего: события новее этой комнаты разошлёт проход, который за ними и придёт.
       if (after == room.sequence) return new Replay(false, null, List.of());
@@ -3868,9 +3972,21 @@ public class RoomService {
         > 0;
   }
 
+  /**
+   * Действие с распиской: первый раз выполняется и записывает ответ, повтор с тем же номером и
+   * телом получает тот же ответ, с другим телом — отказ.
+   *
+   * <p>В ответе входа лежат пропуск и ссылка-приглашение, в отпечатке чата — его текст: с флагом
+   * {@code stream.receipts-sealed} (Р-172) ответ запечатан ключом сервера и привязан к своей
+   * строке, а отпечаток берётся с ключом. Раньше ответ лежал открыто, а отпечаток был простым
+   * хэшем. Читаются оба вида при любом флаге: расписка живёт до суток, а выкатка идёт в две фазы.
+   */
   public <T> T receipt(
       String scope, UUID commandId, Object request, Class<T> type, Supplier<T> action) {
-    var fingerprint = Secrets.hash(Json.write(request));
+    var body = Json.write(request);
+    var plain = Secrets.hash(body);
+    var keyed = secrets.derive("receipt:" + body);
+    var row = scope + ":" + commandId;
     var prior =
         rooms
             .jdbc()
@@ -3880,11 +3996,15 @@ public class RoomService {
             .query((rs, n) -> new String[] {rs.getString(1), rs.getString(2)})
             .optional();
     if (prior.isPresent()) {
-      if (!prior.get()[0].equals(fingerprint))
+      var fingerprint = prior.get()[0];
+      if (!Secrets.equal(fingerprint, plain) && !Secrets.equal(fingerprint, keyed))
         throw Problem.conflict("COMMAND_REUSED", "Это действие уже выполнено");
-      return Json.read(prior.get()[1], type);
+      var saved = prior.get()[1];
+      return Json.read(Secrets.sealed(saved) ? secrets.open("receipt", row, saved) : saved, type);
     }
     var response = action.get();
+    var answer = Json.write(response);
+    boolean seal = config.receiptsSealed();
     String roomId =
         response instanceof Admission admission
             ? admission.roomId()
@@ -3899,8 +4019,8 @@ public class RoomService {
         .params(
             scope,
             commandId.toString(),
-            fingerprint,
-            Json.write(response),
+            seal ? keyed : plain,
+            seal ? secrets.seal("receipt", row, answer) : answer,
             now() + config.retention().messages().toMillis(),
             roomId)
         .update();

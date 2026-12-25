@@ -56,6 +56,7 @@ import { BackgroundNote } from './BackgroundNote';
 import { useCallInBackground } from './useCallInBackground';
 import { useDesktopOverlay } from './useDesktopOverlay';
 import { useTrayChat } from './useTrayChat';
+import { useMeetingFiles } from './useMeetingFiles';
 import { MODAL_SELECTOR, modalOpen } from './modal';
 import { lazyPart } from './lazy-part';
 
@@ -176,17 +177,28 @@ export function MediaUnlock({
   );
 }
 /**
+ * Что человеку осталось читать (Р-171): `served` — историю завершённой встречи отдаёт ядро, `kept` — прочитанное до
+ * выхода осталось на этой странице, `none` — показать нечего.
+ */
+type EndedHistory = 'served' | 'kept' | 'none';
+/**
  * Встреча кончилась у этого человека: вышел сам, закрыли, вывели, обрыв дольше окна восстановления. В вебе —
  * «На главную» (оттуда «Недавние» возвращают тем же участником). У встречи беседы Telegram главной нет, а
  * вернуться можно только через службу (`onReturn`, шаг 3): «Вернуться во встречу» и «Закрыть».
  */
 export function MeetingEnded({
   reason,
+  history,
+  over,
   onHome,
   onHistory,
   onReturn,
 }: {
   reason: string;
+  /** Что откроет «Открыть историю»; нечего — кнопки нет. */
+  history: EndedHistory;
+  /** Встречи больше нет — о возвращении не говорить. */
+  over: boolean;
   onHome: () => void;
   onHistory: () => void;
   onReturn?: () => void;
@@ -201,7 +213,13 @@ export function MeetingEnded({
       <p>
         {t(($) => $.meeting.view.thanks)}
         <br />
-        {t(($) => $.meeting.view.retention)}
+        {history === 'served'
+          ? t(($) => $.meeting.view.retention)
+          : history === 'kept'
+            ? over
+              ? t(($) => $.meeting.view.keptOver)
+              : t(($) => $.meeting.view.kept)
+            : !over && t(($) => $.meeting.view.comeBack)}
       </p>
       {onReturn ? (
         <>
@@ -217,11 +235,29 @@ export function MeetingEnded({
           {t(($) => $.meeting.view.home)}
         </Button>
       )}
-      <Button variant="quiet" onClick={onHistory}>
-        {t(($) => $.meeting.view.history)}
-      </Button>
+      {history !== 'none' && (
+        <Button variant="quiet" onClick={onHistory}>
+          {t(($) => $.meeting.view.history)}
+        </Button>
+      )}
     </div>
   );
+}
+/**
+ * Экран конца этой встречи: обещает ровно то, что откроет чат. Считаются сообщения и файлы, чей срок не вышел, — тем же
+ * правилом, что и лента чата (`Sidebar`).
+ */
+export function EndedStage({
+  meeting,
+  ...screen
+}: { meeting: Meeting } & Omit<Parameters<typeof MeetingEnded>[0], 'history' | 'over'>) {
+  const snapshot = useStore(meeting.snapshot);
+  const over = useStore(meeting.over);
+  const { files, door } = useMeetingFiles(meeting);
+  const alive = (item: { expiresAt: number }) => item.expiresAt > Date.now();
+  const readable =
+    snapshot.messages.some(alive) || !!files.data?.some((file) => file.completedAt && alive(file));
+  return <MeetingEnded {...screen} history={!readable ? 'none' : door ? 'kept' : 'served'} over={over} />;
 }
 
 /**
@@ -628,7 +664,8 @@ export function MeetingView({
               />
             )}
             {ended ? (
-              <MeetingEnded
+              <EndedStage
+                meeting={meeting}
                 reason={ended}
                 onHome={onHome}
                 onHistory={() => setPanel('chat')}

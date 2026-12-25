@@ -302,8 +302,9 @@ public class RoomSocket extends TextWebSocketHandler {
   }
 
   /**
-   * Кадр превью показа (R07/R80): мимо журнала событий и снимка — только открытым сокетам комнаты,
-   * кроме самого показывающего. Опоздавший получит следующий кадр через несколько секунд.
+   * Кадр превью показа (R07/R80): мимо журнала событий и снимка — только открытым сокетам тех, кто
+   * во встрече, кроме самого показывающего. Опоздавший получит следующий кадр через несколько
+   * секунд.
    */
   @org.springframework.context.event.EventListener
   public void preview(ScreenPreview preview) {
@@ -313,9 +314,24 @@ public class RoomSocket extends TextWebSocketHandler {
     fanOut.execute(() -> sendPreview(preview));
   }
 
-  private void sendPreview(ScreenPreview preview) {
+  /**
+   * Кадр получают те, кто во встрече ({@link RoomService.Pass#inside}): ожидающий у двери и
+   * вышедший тоже держат сокет, а превью — такая же жизнь встречи, как лента. Комната читается один
+   * раз на кадр, и только если его есть кому слать; статус — на момент кадра: впустили человека —
+   * следующий придёт и ему. Не прочиталась (встречу убрали, база молчит) — кадр пропадает: через
+   * несколько секунд будет новый.
+   */
+  void sendPreview(ScreenPreview preview) {
+    RoomService.Pass pass = null;
     for (var c : sockets.values())
-      if (preview.roomId().equals(c.roomId) && !preview.participantId().equals(c.participantId))
+      if (preview.roomId().equals(c.roomId) && !preview.participantId().equals(c.participantId)) {
+        if (pass == null)
+          try {
+            pass = rooms.pass(preview.roomId());
+          } catch (RuntimeException e) {
+            return;
+          }
+        if (!pass.inside(c.participantId)) continue;
         synchronized (c) {
           try {
             send(
@@ -331,6 +347,7 @@ public class RoomSocket extends TextWebSocketHandler {
             close(c);
           }
         }
+      }
   }
 
   /**

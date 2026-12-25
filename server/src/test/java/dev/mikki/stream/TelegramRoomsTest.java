@@ -1800,12 +1800,12 @@ class TelegramRoomsTest {
   }
 
   /**
-   * Обычная встреча Cord читается как прежде: вышедший видит снимок и ленту — его пропуск и есть
-   * тот, с которым возвращаются, — и «недавние» по ней отвечают. Закрытие не пишет в запись комнаты
-   * ничего нового.
+   * Обычная встреча Cord вышедшему не отказывает: его пропуск и есть тот, с которым возвращаются, —
+   * и «недавние» по ней отвечают. Но видит он её из-за двери (Р-171): без людей, ленты и вложений.
+   * Списка сидевших ({@code closedWith}) закрытие обычной встречи не пишет.
    */
   @Test
-  void unlockedRoomReadsUnchanged() throws Exception {
+  void unlockedRoomShowsTheDoorToThoseWhoLeft() throws Exception {
     var host = host();
     var id = host.roomId();
     var guest = rooms.joinCode(new JoinCode(UUID.randomUUID(), rooms.read(id).code, "Гость"));
@@ -1813,12 +1813,13 @@ class TelegramRoomsTest {
     var file = attached(host);
     leave(guest);
 
-    assertThat(rooms.snapshot(id, guest.credential()).participants())
-        .extracting(Participant::id)
-        .containsExactly(host.participantId());
+    var door = rooms.snapshot(id, guest.credential());
+    assertThat(door.title()).isEqualTo(rooms.read(id).title);
+    assertThat(door.code()).isEqualTo(rooms.read(id).code);
+    assertThat(door.participants()).isEmpty();
     assertThat(rooms.replay(id, guest.credential(), -1).reset()).isTrue();
     assertThat(rooms.games(id, guest.credential())).isEmpty();
-    assertThat(files.download(file, guest.credential()).id()).isEqualTo(file);
+    refused(() -> files.download(file, guest.credential()), 403, "FORBIDDEN");
     assertThat(presence(guest)).extracting(Presence::state).containsExactly("live");
 
     command(host, "close", null);
@@ -2764,9 +2765,9 @@ class TelegramRoomsTest {
 
   /**
    * Место отвязали от завершённой встречи (Review Focus 2): «кто сидел при закрытии» больше ни к
-   * чему — обычную встречу и так читает вышедший, — и список уходит из записи. Привязали снова —
-   * прежний сидевший итог не читает: встреча беседы открыта только сидящим. Список, который оставил
-   * прежний образ (он флаг снимает, а список — нет), догоняет повтор тех же флагов.
+   * чему — дверь обычной встречи отвечает и вышедшему, — и список уходит из записи. Привязали снова
+   * — прежний сидевший итог не читает: встреча беседы открыта только сидящим. Список, который
+   * оставил прежний образ (он флаг снимает, а список — нет), догоняет повтор тех же флагов.
    */
   @Test
   void flagsOffClearsClosedWith() throws Exception {
@@ -3164,8 +3165,8 @@ class TelegramRoomsTest {
   /**
    * «Удалить мои данные» гасит и пропуски комнаты (Р11, Review Focus 3): у каждого сеанса забытой
    * личности новый случайный секрет, и прежний пропуск — {@code 403 FORBIDDEN}, как чужой: снимок,
-   * возврат, «недавние» — и во встрече, с которой место потом сняли, где вышедший по пропуску
-   * читает и возвращается. Создатель, вошедший из Telegram после «Это я», по пропуску того входа
+   * возврат, «недавние» — и во встрече, с которой место потом сняли, где вышедший по пропуску видит
+   * её и возвращается. Создатель, вошедший из Telegram после «Это я», по пропуску того входа
    * организатором больше не вернётся.
    */
   @Test

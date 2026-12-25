@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Attachment, Snapshot } from '../api/types';
 import type { Meeting } from '../core/meeting';
 import { Store } from '../core/store';
 import { t } from '../i18n';
 import type { MusicPlayerState } from '../media/music-player';
-import { ControlNotice, leaveThen, MediaUnlock, MeetingEnded } from './MeetingView';
+import { ControlNotice, EndedStage, leaveThen, MediaUnlock, MeetingEnded } from './MeetingView';
 
 afterEach(cleanup);
 
@@ -194,8 +196,10 @@ describe('конец встречи', () => {
   it('в вебе — «На главную» и история', () => {
     const home = vi.fn();
     const history = vi.fn();
-    render(<MeetingEnded reason="Вы вышли из встречи" onHome={home} onHistory={history} />);
-    expect(screen.getByRole('heading', { name: 'Вы вышли из встречи' })).toBeVisible();
+    render(
+      <MeetingEnded reason="Встреча завершена" history="served" over onHome={home} onHistory={history} />,
+    );
+    expect(screen.getByRole('heading', { name: 'Встреча завершена' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: t(($) => $.meeting.view.home) }));
     expect(home).toHaveBeenCalledOnce();
     expect(screen.queryByRole('button', { name: t(($) => $.meeting.view.return) })).toBeNull();
@@ -207,13 +211,130 @@ describe('конец встречи', () => {
     const home = vi.fn();
     const back = vi.fn();
     render(
-      <MeetingEnded reason="Доступ к встрече завершён" onHome={home} onHistory={vi.fn()} onReturn={back} />,
+      <MeetingEnded
+        reason="Доступ к встрече завершён"
+        history="none"
+        over={false}
+        onHome={home}
+        onHistory={vi.fn()}
+        onReturn={back}
+      />,
     );
     expect(screen.queryByRole('button', { name: t(($) => $.meeting.view.home) })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: t(($) => $.meeting.view.return) }));
     expect(back).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: t(($) => $.common.close) }));
     expect(home).toHaveBeenCalledOnce();
+  });
+});
+
+/*
+  Что экран конца обещает (Р-171). Ядро отдаёт переписку и файлы тому, кто во встрече, а завершённую — сидевшим при
+  завершении. Вышедшему остаётся прочитанное на этой странице — или ничего, и тогда кнопки «Открыть историю» нет:
+  раньше она открывала пустой чат.
+*/
+describe('история на экране конца', () => {
+  const HOUR = 3_600_000;
+  const served = 'Сообщения и файлы доступны до окончания срока хранения.';
+  const kept =
+    'Переписка до вашего выхода осталась на этой странице. Новые сообщения и файлы — после возвращения во встречу.';
+  const keptOver = 'Переписка до вашего выхода осталась на этой странице.';
+  const comeBack = 'Чтобы читать переписку и файлы, вернитесь во встречу.';
+  const message = (expiresAt = Date.now() + HOUR) =>
+    ({ id: 'm1', participantId: 'a', name: 'Аня', text: 'привет', createdAt: 0, expiresAt }) as const;
+  const file = { id: 'f1', name: 'план.pdf', completedAt: 1, expiresAt: Date.now() + HOUR } as Attachment;
+
+  const ending = async ({
+    messages = [],
+    closedAt = null,
+    messagesKept = false,
+    over = closedAt != null,
+    files = async () => [],
+  }: {
+    messages?: Snapshot['messages'];
+    closedAt?: number | null;
+    messagesKept?: boolean;
+    over?: boolean;
+    files?: () => Promise<Attachment[]>;
+  }) => {
+    const api = { files: vi.fn(files) };
+    const meeting = {
+      admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+      snapshot: new Store({ id: 'room', closedAt, participants: [], messages }),
+      ended: new Store('Конец'),
+      messagesKept: new Store(messagesKept),
+      over: new Store(over),
+      api,
+    } as unknown as Meeting;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EndedStage meeting={meeting} reason="Конец" onHome={vi.fn()} onHistory={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    return api;
+  };
+  const button = () => screen.queryByRole('button', { name: 'Открыть историю' });
+  /** На экране ровно одна фраза об истории — названная; `null` — ни одной. */
+  const says = (phrase: string | null) => {
+    const text = document.querySelector('.ended-stage p')!.textContent!;
+    expect(text).toBe(`Спасибо за разговор.${phrase ?? ''}`);
+  };
+
+  it('сидел при завершении: переписку прислало ядро — прежняя фраза и кнопка', async () => {
+    await ending({ closedAt: Date.now(), messages: [message()] });
+    says(served);
+    expect(button()).toBeVisible();
+  });
+
+  it('сидел при завершении, в чате одни файлы — то же: их список ядро отдаёт', async () => {
+    await ending({ closedAt: Date.now(), files: async () => [file] });
+    says(served);
+    expect(button()).toBeVisible();
+  });
+
+  it('вышел, а прочитанное осталось: сказано, чего на странице нет, — и списка файлов у ядра не просят', async () => {
+    const api = await ending({ messages: [message()], messagesKept: true });
+    says(kept);
+    expect(button()).toBeVisible();
+    expect(api.files).not.toHaveBeenCalled();
+  });
+
+  it('исключён: снимка из-за двери нет, переписка — из последнего своего', async () => {
+    const api = await ending({ messages: [message()] });
+    says(kept);
+    expect(button()).toBeVisible();
+    expect(api.files).not.toHaveBeenCalled();
+  });
+
+  it('вышел раньше, а встречу потом завершили: возвращаться некуда — о возвращении ни слова', async () => {
+    await ending({ closedAt: Date.now(), messages: [message()], messagesKept: true });
+    says(keptOver);
+    expect(button()).toBeVisible();
+  });
+
+  it('показать нечего — кнопки нет, а читать зовут обратно во встречу', async () => {
+    await ending({});
+    says(comeBack);
+    expect(button()).toBeNull();
+  });
+
+  it('прочитанное вышло по сроку — показать тоже нечего', async () => {
+    await ending({ messages: [message(Date.now() - 1)] });
+    says(comeBack);
+    expect(button()).toBeNull();
+  });
+
+  it('встреча завершена, и показать нечего — ни истории, ни возвращения экран не обещает', async () => {
+    await ending({ closedAt: Date.now() });
+    says(null);
+    expect(button()).toBeNull();
+  });
+
+  it('комнаты уже нет — то же', async () => {
+    await ending({ over: true });
+    says(null);
+    expect(button()).toBeNull();
   });
 });
 

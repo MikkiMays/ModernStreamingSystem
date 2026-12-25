@@ -179,7 +179,7 @@ public class AttachmentService {
   public List<Attachment> list(String roomId, String credential) {
     var room = rooms.read(roomId);
     var member = rooms.reader(room, credential);
-    if (!rooms.historyAllowed(room, member)) return List.of();
+    if (!rooms.inside(room, member)) return List.of();
     return repository
         .jdbc()
         .sql("SELECT * FROM attachments WHERE room_id=? ORDER BY created_at")
@@ -336,7 +336,7 @@ public class AttachmentService {
   public Attachment download(String id, String credential) {
     var a = get(id);
     var room = rooms.read(a.roomId());
-    if (!rooms.historyAllowed(room, rooms.reader(room, credential))) throw Problem.forbidden();
+    if (!rooms.inside(room, rooms.reader(room, credential))) throw Problem.forbidden();
     if (a.completedAt() == null || expires(a, room) <= rooms.now())
       throw new Problem(410, "FILE_EXPIRED", "Файл недоступен или удалён");
     return view(a, room);
