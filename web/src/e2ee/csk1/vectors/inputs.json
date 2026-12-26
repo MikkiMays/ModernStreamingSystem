@@ -1,0 +1,315 @@
+{
+  "room": "6d656574696e47008000000000000001",
+  "foreignRoom": "6d656574696e47008000000000000002",
+  "link": { "k": "4c696e6b2d7365637265742d6b2d3136", "gen": 0, "otherGen": 3 },
+  "people": {
+    "alice": {
+      "member": "a11ce000000040008000000000000001",
+      "name": "Alice",
+      "avatar": "0000000000000000000000000000000000000000000000000000000000000000",
+      "proven": true,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "ERERERERERERERERERERERERERERERERERERERERERE",
+        "x": "AhfmF_C2RDkoJ4-WmZ5pojpPLBUr321s32bluAKC1O0",
+        "y": "GUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "EhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhI",
+        "x": "JhWTkqz3dRnsRaCXMRaHx8XfBcRe7uRdY3MbzId195w",
+        "y": "hHqGgOXNaIBD4MfGlR2ZVrCuLWddHmBh-EXKnPWyOL8"
+      }
+    },
+    "bob": {
+      "member": "b0b00000000040008000000000000002",
+      "name": "Боб 語 😀",
+      "avatar": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "proven": true,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "ISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISE",
+        "x": "Ri26GuT8GpaLTazyDN1tvh-uNKqXFRSmPTQFw9HP04M",
+        "y": "tYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj-Cpd6v0MT3eE"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+        "x": "1lqTl3yqPRsIGFL_V6eeRl8WYFdzBLrq1QXdOkhYnPM",
+        "y": "UBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU"
+      }
+    },
+    "carol": {
+      "member": "ca401000000040008000000000000003",
+      "name": "C",
+      "avatar": "0000000000000000000000000000000000000000000000000000000000000000",
+      "proven": false,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE",
+        "x": "dDGxjwVayHOx63102HFq0ePfBpCLAMwvkBFT-OtkKBg",
+        "y": "SGfA_asznGxJCjmucE0ptbTC8SRDUKKQWWIs9JtCEVU"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjI",
+        "x": "PvfjK6wbUafcy6w0Ix4vBHVw7qaq-LKS58fjTS09F_U",
+        "y": "wiBedcu-RQ0EHXlZ5hVLrSmSEoQMHEbbfIxO3Wm77_k"
+      }
+    },
+    "dave": {
+      "member": "da7e0000000040008000000000000004",
+      "name": "Dave with a name of exactly one hundred and twenty bytes, which is the longest name that a card of this protocol allows.",
+      "avatar": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+      "proven": false,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "x": "ZpI3VGYrivhlu_KoncHtr3sZZHVE_Vse1PFOL4htit8",
+        "y": "h3R_yX6Zo0eu75ZjGOwaJOch1873NxwgxQrfU1jYAwo"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI",
+        "x": "OtOGGpViE5JRa7WT7wVYPtLlhm9ctiYKMBcjf9ibkK8",
+        "y": "0JYcfjcHWmeRo5xh9WKVsCttJlZ7YV5gqkHuHI6DOI0"
+      }
+    },
+    "erin": {
+      "member": "11000000000040008000000000000005",
+      "name": "Erin",
+      "avatar": "0000000000000000000000000000000000000000000000000000000000000000",
+      "proven": false,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "UVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVE",
+        "x": "mmUXPUigoMcG7uwqda4fVnk76Yiy1Afpp9Orp1dKnqU",
+        "y": "EB2s6q30K2YVQ6NT5PUF7EEoHfhTX-zFkS6jnta1BWg"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "UlJSUlJSUlJSUlJSUlJSUlJSUlJSUlJSUlJSUlJSUlI",
+        "x": "TdT01kyAO7rL64LbSukyPkUWiVMh_aGGKQzrKZth8cg",
+        "y": "oflyHz1uzsiw_uyyiEI_4MhYjm0pgqztI_2lWnV1n5A"
+      }
+    },
+    "frank": {
+      "member": "7f000000000040008000000000000006",
+      "name": "Frank",
+      "avatar": "0000000000000000000000000000000000000000000000000000000000000000",
+      "proven": false,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE",
+        "x": "mi-feZen-rJFPAAri9wI_kyLYiHOaJ93HA7pBn4OA5M",
+        "y": "JvWqGL4-c2W41cwAMUxo2JiS6l7KgeVv7-DFmqLxMm4"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI",
+        "x": "-c43e4ZXV_7woBSGosn-RyWw2KRhnsR0G6SAGpHgsBk",
+        "y": "WwDRtgc2KzGKrikE-lDSIksNq2ddlKTM_PPLfPcw8Rc"
+      }
+    },
+    "grace": {
+      "member": "80000000000040008000000000000007",
+      "name": "Grace",
+      "avatar": "0000000000000000000000000000000000000000000000000000000000000000",
+      "proven": false,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "cXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXE",
+        "x": "JNg5yXrDdMi01QGzAkwE4oZqWokFRImVUi8oXTf78b4",
+        "y": "cMajIYLlm5TxkDBgfM1Wbh9f1KK4LRC0Jimuz7mUO1Q"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "cnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnI",
+        "x": "UVoBUFI0qF6l9XelXsPvOA8cH_aDGl-bKGWinUECnc4",
+        "y": "-QBf-c2jMe7E1KFB3Ft75yFpgCacV7ntg8_KFxj-IgM"
+      }
+    },
+    "heidi": {
+      "member": "ff000000000040008000000000000008",
+      "name": "Heidi",
+      "avatar": "0000000000000000000000000000000000000000000000000000000000000000",
+      "proven": false,
+      "ik": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYE",
+        "x": "KXAxxnQCrdJwMSlHckF6kqaW2bmFaimrIIgOzIoscEE",
+        "y": "sDAkTa7RNDALjQfPtmQer1CJQ_RTiM2BSFnlYZqODLQ"
+      },
+      "ek": {
+        "kty": "EC",
+        "crv": "P-256",
+        "d": "goKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoI",
+        "x": "HD_Jg-XSazMY4TVZ_nCTqwcqsjrPICgi7HRIweAET70",
+        "y": "q5lfWp6Ul81te6hJPZlGJ0lLfUGYwUtNEO9EKL0Lds0"
+      }
+    }
+  },
+  "profile": { "counter": 7, "avatar": "fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9" },
+  "generations": {
+    "first": 5,
+    "secret": "67656e65726174696f6e2d352d6f662d616c6963652d73656372657421212121",
+    "secondFirst": 6,
+    "secondSecret": "67656e65726174696f6e2d362d6f662d616c6963652d73656372657421212121",
+    "high": 2147483648,
+    "highSecret": "67656e65726174696f6e2d322d33312d6f662d616c6963652d73656372657421",
+    "last": 4294967293,
+    "lastSecret": "67656e65726174696f6e2d6c6173742d6f662d616c6963652d73656372657421"
+  },
+  "box": { "iv": "626f782d69762d3030303031", "otherIv": "626f782d69762d3030303032" },
+  "need": {
+    "asks": [
+      { "sender": "alice", "haveList": 6, "haveKey": 5 },
+      { "sender": "carol", "haveList": 0, "haveKey": 0 }
+    ],
+    "vias": [
+      { "voucher": "alice", "g": 7 },
+      { "voucher": "dave", "g": 4294967294 }
+    ],
+    "bothSides": {
+      "asks": [
+        { "sender": "erin", "haveList": 4294967294, "haveKey": 4294967294 },
+        { "sender": "frank", "haveList": 2147483648, "haveKey": 2147483647 },
+        { "sender": "grace", "haveList": 1, "haveKey": 0 },
+        { "sender": "heidi", "haveList": 3, "haveKey": 4294967295 }
+      ],
+      "vias": [
+        { "voucher": "erin", "g": 1 },
+        { "voucher": "frank", "g": 2147483648 },
+        { "voucher": "grace", "g": 4294967294 },
+        { "voucher": "heidi", "g": 2 }
+      ]
+    }
+  },
+  "beat": { "chatSeq": 41, "noChatSeq": 0, "lastChatSeq": 4294967295 },
+  "chat": {
+    "seq": 42,
+    "kind": 1,
+    "payload": "7b2274657874223a22d09fd180d0b8d0b2d0b5d1822c20f09f9880227d",
+    "nonce": "636861742d6e6f6e63652d31",
+    "unpaddedPayload": "7b2274657874223a22657861637420666974203936227d",
+    "otherNonce": "636861742d6e6f6e63652d32",
+    "highKind": 255,
+    "highNonce": "636861742d6e6f6e63652d33",
+    "signsNonce": "63fbffbf2d6e6f6e63652d34"
+  },
+  "preview": {
+    "counter": 3,
+    "nonce": "707265766965772d6e6f6e63",
+    "image": "ffd8ffe000104a46494600010100000100010000ffd9",
+    "shortImage": "ff",
+    "lastNonce": "707265766965772d6e6f6e32"
+  },
+  "ask": {
+    "nonce": "61736b2d6e6f6e63652d3136622d3031",
+    "chat": [
+      { "author": "alice", "g": 6 },
+      { "author": "alice", "g": 7 },
+      { "author": "carol", "g": 1 }
+    ],
+    "board": [{ "author": "dave", "g": 258 }],
+    "bothSides": [
+      { "author": "erin", "g": 1 },
+      { "author": "frank", "g": 2147483647 },
+      { "author": "frank", "g": 2147483648 },
+      { "author": "grace", "g": 4294967294 },
+      { "author": "heidi", "g": 1 }
+    ]
+  },
+  "hist": {
+    "iv": "686973742d69762d30303031",
+    "boardIv": "686973742d69762d30303032",
+    "emptyIv": "686973742d69762d30303033",
+    "chat": [
+      {
+        "author": "alice",
+        "e": 5,
+        "until": 7,
+        "key": "636861742d636861696e2d6f662d616c6963652d61742d672d35212121212121"
+      },
+      {
+        "author": "carol",
+        "e": 1,
+        "until": 1,
+        "key": "636861742d636861696e2d6f662d6361726f6c2d61742d672d31212121212121"
+      }
+    ],
+    "board": [
+      {
+        "author": "dave",
+        "e": 256,
+        "until": 256,
+        "key": "626f6172642d6b65792d6f662d646176652d61742d672d323536212121212121"
+      },
+      {
+        "author": "dave",
+        "e": 258,
+        "until": 258,
+        "key": "626f6172642d6b65792d6f662d646176652d61742d672d323538212121212121"
+      }
+    ],
+    "bothSidesIv": "686973742d69762d30303034",
+    "bothSides": [
+      {
+        "author": "erin",
+        "e": 1,
+        "until": 4294967294,
+        "key": "636861742d636861696e2d6f662d6572696e2d61742d672d3121212121212121"
+      },
+      {
+        "author": "frank",
+        "e": 2147483647,
+        "until": 2147483647,
+        "key": "636861742d636861696e2d6f662d6672616e6b2d6265666f72652d322d333121"
+      },
+      {
+        "author": "frank",
+        "e": 2147483648,
+        "until": 2147483653,
+        "key": "636861742d636861696e2d6f662d6672616e6b2d66726f6d2d322d3331212121"
+      },
+      {
+        "author": "grace",
+        "e": 4294967294,
+        "until": 4294967294,
+        "key": "636861742d636861696e2d6f662d67726163652d61742d7468652d656e642121"
+      },
+      {
+        "author": "heidi",
+        "e": 1,
+        "until": 1,
+        "key": "636861742d636861696e2d6f662d68656964692d61742d672d31212121212121"
+      }
+    ]
+  },
+  "uuid": "00112233-4455-6677-8899-aabbccddeeff",
+  "points": {
+    "smallX": {
+      "x": "0000000000000000000000000000000000000000000000000000000000000005",
+      "y": "459243b9aa581806fe913bce99817ade11ca503c64d9a3c533415c083248fbcc"
+    },
+    "smallY": {
+      "x": "d7325d7646cd60d80a92738ceb345f844cffaf35841022cab176f692de8de1d7",
+      "y": "0000000000000000000000000000000000000000000000000000000000000005"
+    }
+  }
+}

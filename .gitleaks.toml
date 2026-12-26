@@ -1,0 +1,15 @@
+# Поиск секретов в истории: `gitleaks git --redact=100 --log-opts="origin/main..HEAD"`.
+#
+# Правила — стандартные. Исключение одно и узкое: тестовые ключи эталонных векторов CSK1 и строки их сборки, где имена
+# случаев похожи на ключи. Файл векторов исключён не целиком: ключ другого вида, оказавшийся в нём, найдётся.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "CSK1 reference vectors: test keys only"
+condition = "AND"
+paths = ['''^web/src/e2ee/csk1/vectors/(csk1-v1\.json|build\.ts)$''']
+regexTarget = "line"
+regexes = ['''"(key|sealKey)": "[0-9a-f]{64}"''', '''\['box-[0-9a-z-]+', 'key-[0-9a-z-]+', 'generation-[0-9a-z-]+\'''']
