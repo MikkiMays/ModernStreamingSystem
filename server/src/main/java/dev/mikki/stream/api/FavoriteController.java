@@ -112,6 +112,6 @@ public class FavoriteController {
                 profile,
                 id.toString(),
                 request,
-                identity.entrant(http).from(address.entrant(http))));
+                identity.entrant(http).from(address.entrant(http)).able(ClientCaps.of(http))));
   }
 }

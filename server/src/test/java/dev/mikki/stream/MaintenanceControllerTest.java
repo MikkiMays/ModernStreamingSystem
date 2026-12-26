@@ -258,6 +258,14 @@ class MaintenanceControllerTest {
         .andExpect(jsonPath("$.quality.cameraLayers.length()").value(0));
   }
 
+  /** Шифрованные встречи — по флагу сервера {@code E2EE}: умолчание — выключены. */
+  @Test
+  void capabilitiesSayEncryptionIsOffByDefault() throws Exception {
+    mvc.perform(get("/api/v1/capabilities"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.e2ee").value("off"));
+  }
+
   /** Окно идёт: наружу — отказ с кодом и сроком; возможности говорят о нём без пароля. */
   @Test
   void clientsSeeTheWindowThroughTheOpenEndpointsOnly() throws Exception {

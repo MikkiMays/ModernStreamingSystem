@@ -63,6 +63,7 @@ public class BoardController {
     var room = rooms.read(roomId);
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
+    rooms.requirePlain(room);
     if (room.board == null) throw Problem.conflict("BOARD_CLOSED", "Доска уже закрыта");
     if (!Permissions.allows(room, member, Action.BOARD_DRAW)) throw Problem.forbidden();
     limits.member("board-file:" + member.id, 60);

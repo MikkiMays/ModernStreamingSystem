@@ -30,6 +30,7 @@ class MediaTokenTest {
     when(nodes.resolve(any())).thenReturn(node);
     var room = new RoomState();
     room.id = "комната";
+    room.e2ee = 0;
     var member = new RoomState.Member();
     member.id = "участник";
     member.name = "Имя";

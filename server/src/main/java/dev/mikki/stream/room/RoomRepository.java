@@ -2,6 +2,8 @@ package dev.mikki.stream.room;
 
 import dev.mikki.stream.shared.Json;
 import dev.mikki.stream.shared.Problem;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -20,20 +22,34 @@ public class RoomRepository {
   }
 
   public RoomState get(String id, boolean lock) {
-    return jdbc.sql("SELECT state FROM rooms WHERE id=:id" + (lock ? " FOR UPDATE" : ""))
+    return jdbc.sql("SELECT state, e2ee FROM rooms WHERE id=:id" + (lock ? " FOR UPDATE" : ""))
         .param("id", id)
-        .query(String.class)
+        .query(RoomRepository::room)
         .optional()
-        .map(s -> Json.read(s, RoomState.class))
         .orElseThrow(() -> new Problem(404, "ROOM_NOT_FOUND", "Комната не найдена"));
   }
 
+  /**
+   * Запись комнаты вместе с её режимом: он живёт в столбце {@code rooms.e2ee} (V22), а не в самой
+   * записи, — прежний образ ядра при откате стёр бы неизвестное ему поле. Комната, разобранная мимо
+   * этого места, режима не знает и на вопрос о нём отвечает исключением ({@link RoomState#mode}).
+   */
+  private static RoomState room(ResultSet row, int index) throws SQLException {
+    var room = Json.read(row.getString("state"), RoomState.class);
+    room.e2ee = row.getInt("e2ee");
+    return room;
+  }
+
+  /** Новая встреча — вместе с режимом: он пишется только здесь и дальше не меняется. */
   public void insert(RoomState room, long now) {
-    jdbc.sql("INSERT INTO rooms(id,state,updated_at,room_code,last_seen_at) VALUES(?,?,?,?,?)")
-        .params(room.id, Json.write(room), now, room.code, room.lastSeenAt(now))
+    jdbc.sql(
+            "INSERT INTO rooms(id,state,updated_at,room_code,last_seen_at,e2ee)"
+                + " VALUES(?,?,?,?,?,?)")
+        .params(room.id, Json.write(room), now, room.code, room.lastSeenAt(now), room.mode())
         .update();
   }
 
+  /** Режим встречи сюда не входит: что бы ни стояло в {@code room.e2ee}, столбец прежний. */
   public void save(RoomState room, long now) {
     jdbc.sql("UPDATE rooms SET state=?, updated_at=?, room_code=?, last_seen_at=? WHERE id=?")
         .params(Json.write(room), now, room.code, room.lastSeenAt(now), room.id)
@@ -41,9 +57,7 @@ public class RoomRepository {
   }
 
   public List<RoomState> all() {
-    return jdbc.sql("SELECT state FROM rooms").query(String.class).list().stream()
-        .map(s -> Json.read(s, RoomState.class))
-        .toList();
+    return jdbc.sql("SELECT state, e2ee FROM rooms").query(RoomRepository::room).list();
   }
 
   /**

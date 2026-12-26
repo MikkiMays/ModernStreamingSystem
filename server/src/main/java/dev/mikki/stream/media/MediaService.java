@@ -5,6 +5,7 @@ import static dev.mikki.stream.room.RoomState.Status.*;
 import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.auth0.jwt.exceptions.JWTVerificationException;
+import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.nodes.LossReports;
 import dev.mikki.stream.nodes.MediaNodes;
@@ -51,10 +52,21 @@ public class MediaService {
     this.config = config;
   }
 
+  /** Токен медиа клиенту, который умений не назвал: бот музыки, старый клиент. */
   public Contracts.MediaToken token(String id, String credential) {
+    return token(id, credential, Set.of());
+  }
+
+  /**
+   * Токен медиа. {@code caps} — умения клиента из этого запроса ({@code X-Cord-Caps}): в
+   * шифрованную встречу человек без нужного не подключается, даже с действующим пропуском (Р-176).
+   * Служебный участник умений не называет.
+   */
+  public Contracts.MediaToken token(String id, String credential, Set<String> caps) {
     var room = rooms.read(id);
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
+    if (member.human()) rooms.requireAble(room, Entrant.UNKNOWN.able(caps));
     return gateway.token(room, member);
   }
 

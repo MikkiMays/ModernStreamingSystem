@@ -203,6 +203,7 @@ public class AttachmentService {
     var room = rooms.lock(roomId);
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
+    rooms.requirePlain(room);
     return rooms.receipt(
         "file:" + roomId + ":" + member.id,
         request.commandId(),
@@ -277,6 +278,7 @@ public class AttachmentService {
     var room = rooms.lock(a.roomId());
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
+    rooms.requirePlain(room);
     if (!member.id.equals(a.ownerId())
         || a.size() != size
         || expires(a, room) <= rooms.now()
@@ -291,6 +293,7 @@ public class AttachmentService {
     var room = rooms.read(a.roomId());
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
+    rooms.requirePlain(room);
     if (!member.id.equals(a.ownerId())
         || expires(a, room) <= rooms.now()
         || a.uploadId() == null
@@ -301,6 +304,7 @@ public class AttachmentService {
   public void complete(String id, long size) {
     var a = get(id);
     var room = rooms.lock(a.roomId());
+    rooms.requirePlain(room);
     if (a.completedAt() != null) return;
     if (a.uploadId() == null || expires(a, room) <= rooms.now() || a.size() != size)
       throw Problem.forbidden();

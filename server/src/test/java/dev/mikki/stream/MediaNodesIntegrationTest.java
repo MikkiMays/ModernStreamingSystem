@@ -337,7 +337,8 @@ class MediaNodesIntegrationTest {
 
   /** Своя команда на каждый вызов: одинаковый commandId вернул бы квитанцию прошлого входа. */
   Create manual(String node) {
-    return new Create(UUID.randomUUID(), "Встреча", "Организатор", false, null, node, null, true);
+    return new Create(
+        UUID.randomUUID(), "Встреча", "Организатор", false, null, node, null, true, null);
   }
 
   /**

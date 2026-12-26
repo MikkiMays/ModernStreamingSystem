@@ -234,8 +234,11 @@ public class BoardSocket extends TextWebSocketHandler {
         }
       } catch (Problem e) {
         peer.send(error(e.code()));
-        if (e.status() == 403 || e.status() == 404 || e.status() == 410)
-          peer.close(e.status() == 403 ? "FORBIDDEN" : "BOARD_CLOSED");
+        // 409 до входа — доски у этой встречи не бывает (шифрованная, Р-176): сокет не висит, а
+        // закрывается как «не пустили», и браузер не переподключается.
+        if (e.status() == 403 || e.status() == 409 && peer.memberId == null)
+          peer.close("FORBIDDEN");
+        else if (e.status() == 404 || e.status() == 410) peer.close("BOARD_CLOSED");
       } catch (IllegalArgumentException e) {
         socket.close(CloseStatus.BAD_DATA);
       }
@@ -246,6 +249,7 @@ public class BoardSocket extends TextWebSocketHandler {
     String roomId = UUID.fromString(body.path("roomId").asText()).toString();
     var room = rooms.read(roomId);
     var member = rooms.authenticate(room, body.path("credential").asText());
+    rooms.requirePlain(room);
     if (room.closedAt != null || room.board == null || !member.mediaAllowed()) {
       peer.send(error("BOARD_CLOSED"));
       peer.close("BOARD_CLOSED");

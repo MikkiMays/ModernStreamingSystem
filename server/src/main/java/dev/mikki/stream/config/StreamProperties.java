@@ -37,6 +37,9 @@ public record StreamProperties(
     @Size(max = 200) String fleetKey,
     // Запечатывать ли расписки команд ключом сервера (Р-172). Читаются оба вида при любом значении.
     boolean receiptsSealed,
+    // Шифрованные встречи (Р-176): что ядро отвечает на просьбу о ней и чем считает создание без
+    // просьбы. Уже созданных встреч не касается: режим встречи не меняется.
+    @NotNull(message = "stream.e2ee: expected one of off, optin, default, required") E2ee e2ee,
     @Size(max = 60) String serverName,
     boolean redisEnabled,
     // Сколько людей во встрече; боты (музыка) не считаются (T06, П3). По умолчанию 30
@@ -62,6 +65,26 @@ public record StreamProperties(
     @NotNull @Valid Chat chat,
     @NotNull @Valid Capacity capacity,
     @NotNull @Valid Abuse abuse) {
+  /**
+   * Шифрованные встречи на этом сервере (Р-176).
+   *
+   * <p>{@code off} — их нет: просьба создать такую получает отказ. {@code optin} — по просьбе
+   * клиента. {@code default} — без просьбы шифрованную создаёт клиент, который умеет шифровать, а
+   * остальные — открытую. {@code required} — открытых новых встреч нет. Неизвестное слово
+   * останавливает запуск: молча выключенное шифрование хуже сервера, который не поднялся.
+   */
+  public enum E2ee {
+    OFF,
+    OPTIN,
+    DEFAULT,
+    REQUIRED;
+
+    /** Слово настройки — оно же в ответе {@code GET /api/v1/capabilities}. */
+    public String wire() {
+      return name().toLowerCase(java.util.Locale.ROOT);
+    }
+  }
+
   /**
    * Отказ двери, когда серверы заняты (Р-167, {@code server-selection.md} §3.4) — только по
    * измеренной нагрузке медиаузлов и никогда по числу встреч.

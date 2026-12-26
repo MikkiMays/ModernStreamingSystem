@@ -3,10 +3,12 @@ package dev.mikki.stream.room;
 import static dev.mikki.stream.room.Contracts.*;
 import static dev.mikki.stream.room.RoomState.Status.*;
 
+import dev.mikki.stream.access.ClientCaps;
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.config.StreamProperties;
+import dev.mikki.stream.config.StreamProperties.E2ee;
 import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.Permissions.Action;
 import dev.mikki.stream.shared.Json;
@@ -305,6 +307,8 @@ public class RoomService {
           if (maintenance.on()) throw maintenance.refusal();
           var room = new RoomState();
           room.id = UUID.randomUUID().toString();
+          // Первым делом: отказ в шифровании не должен вывести человека из другой встречи.
+          room.e2ee = mode(request.e2ee(), entrant);
           // Здесь — до подсчёта открытых встреч адреса, а не после, как в остальных дверях:
           // человек, который один держит встречу и согласился из неё выйти, освобождает себе место
           // в пределе A1. Откажет подсчёт — выход откатится вместе со всем остальным.
@@ -349,7 +353,7 @@ public class RoomService {
           if (address != null) limits.hit("rooms:ip:" + address, hour.perIp().roomsCreated());
           if (entrant.profileHash() != null)
             limits.hit("rooms:profile:" + entrant.profileHash(), hour.perProfile().roomsCreated());
-          var admission = admission(room, member, request.commandId(), url);
+          var admission = admission(room, member, request.commandId(), url, entrant);
           return fallback == null
               ? admission
               : new Admission(
@@ -361,6 +365,47 @@ public class RoomService {
                   admission.snapshot(),
                   fallback);
         });
+  }
+
+  /**
+   * Режим новой встречи (Р-176): 0 — открытая, 1 — шифрованная. {@code asked} — просьба клиента,
+   * умение — {@link ClientCaps#E2EE1}. Решается один раз, до первой записи.
+   *
+   * <pre>
+   * флаг      не названо                     true                        false
+   * off       открытая                       E2EE_UNAVAILABLE            открытая
+   * optin     открытая                       умеет — шифрованная,        открытая
+   *                                          нет — E2EE_CLIENT_REQUIRED
+   * default   умеет — шифрованная,           как в optin                 открытая
+   *           нет — открытая
+   * required  умеет — шифрованная,           как в optin                 E2EE_REQUIRED
+   *           нет — E2EE_CLIENT_REQUIRED
+   * </pre>
+   *
+   * <p>Просьба либо выполнена, либо отклонена: открытой встречи вместо шифрованной ядро молча не
+   * создаёт. Единственная открытая «из-за неумения» — при {@code default}, у клиента, который о
+   * шифровании не знает и о нём не просил.
+   */
+  private int mode(Boolean asked, Entrant entrant) {
+    var flag = config.e2ee();
+    boolean able = entrant.can(ClientCaps.E2EE1);
+    if (Boolean.TRUE.equals(asked) && flag == E2ee.OFF)
+      throw Problem.conflict("E2EE_UNAVAILABLE", "Шифрованные встречи на этом сервере выключены");
+    if (Boolean.FALSE.equals(asked) && flag == E2ee.REQUIRED)
+      throw Problem.conflict(
+          "E2EE_REQUIRED",
+          "Этот сервер создаёт только шифрованные встречи. Обновите страницу или приложение");
+    if (Boolean.TRUE.equals(asked) || asked == null && flag == E2ee.REQUIRED) {
+      if (!able) throw clientCannotEncrypt();
+      return 1;
+    }
+    return asked == null && flag == E2ee.DEFAULT && able ? 1 : 0;
+  }
+
+  /** Клиент шифровать не умеет, а без этого ни войти в такую встречу, ни создать её. */
+  private static Problem clientCannotEncrypt() {
+    return Problem.conflict(
+        "E2EE_CLIENT_REQUIRED", "Для зашифрованной встречи обновите страницу или приложение");
   }
 
   /**
@@ -479,6 +524,7 @@ public class RoomService {
         Admission.class,
         () -> {
           requireOpen(room);
+          requireAble(room, entrant);
           checkDoor(room, null);
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
@@ -499,7 +545,7 @@ public class RoomService {
           room.emptySince = null;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
-          return admission(room, member, request.commandId(), null);
+          return admission(room, member, request.commandId(), null, entrant);
         });
   }
 
@@ -647,6 +693,7 @@ public class RoomService {
             return returnMember(room, known, request, true, admit, true, look, null, entrant);
           }
           if (!admit) throw new Problem(403, "IDENTITY_UNKNOWN", "Вы ещё не участник этой встречи");
+          requireAble(room, entrant);
           if (room.closedAt != null) reopen(room, identity);
           requireOpen(room);
           checkDoor(room, null);
@@ -664,7 +711,7 @@ public class RoomService {
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
           linkIdentity(room.id, identity, member.id);
-          return admission(room, member, request.commandId(), null);
+          return admission(room, member, request.commandId(), null, entrant);
         });
   }
 
@@ -729,6 +776,7 @@ public class RoomService {
             return returnMember(room, known, request, false, true, true, look, inviter, entrant);
           }
           requireOpen(room);
+          requireAble(room, entrant);
           checkDoor(room, null);
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
@@ -745,7 +793,7 @@ public class RoomService {
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
           linkIdentity(room.id, identity, member.id);
-          return admission(room, member, request.commandId(), null);
+          return admission(room, member, request.commandId(), null, entrant);
         });
   }
 
@@ -1227,7 +1275,11 @@ public class RoomService {
           var who =
               entrant.profileHash() != null
                   ? entrant
-                  : new Entrant(room.profiles.get(previous.id), entrant.leave(), entrant.address());
+                  : new Entrant(
+                      room.profiles.get(previous.id),
+                      entrant.leave(),
+                      entrant.address(),
+                      entrant.caps());
           /*
            Встреча беседы (spec §4, §10 п. 2): по пропуску и из избранного в неё возвращается только
            создатель обычной встречи Cord, которую привязали к месту, — его вход работает, как до
@@ -1239,6 +1291,8 @@ public class RoomService {
           */
           if (!service && previous.replacedBy == null && !keepsOwnDoor(room, previous))
             placeGate(room);
+          // Тоже до открытия заново: старый клиент не должен будить завершённую встречу.
+          requireAble(room, who);
           var returning = participated(room, previous);
           if (reopens && room.closedAt != null) reopen(room, who.profileHash());
           requireOpen(room);
@@ -1351,7 +1405,7 @@ public class RoomService {
           room.emptySince = null;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
-          return admission(room, member, request.commandId(), null);
+          return admission(room, member, request.commandId(), null, who);
         });
   }
 
@@ -1560,6 +1614,7 @@ public class RoomService {
             throw new Problem(503, "DRAINING", "Сервер завершает действующие встречи");
           requireInvite(room, request.invite());
           placeGate(room);
+          requireAble(room, entrant);
           checkDoor(room, null);
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
@@ -1568,8 +1623,33 @@ public class RoomService {
           room.emptySince = null;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
-          return admission(room, member, request.commandId(), null);
+          return admission(room, member, request.commandId(), null, entrant);
         });
+  }
+
+  /**
+   * В шифрованную встречу входит только клиент, который умеет её шифровать (Р-176): остальные
+   * прислали бы в неё открытое и не прочли бы чужого. Дверь спрашивает это после своей проверки
+   * приглашения, кода или пропуска — посторонний режима встречи не узнаёт — и до первого изменения:
+   * отказ не заводит участника, не будит завершённую встречу и не выводит из другой.
+   */
+  public void requireAble(RoomState room, Entrant entrant) {
+    if (!able(room, entrant)) throw clientCannotEncrypt();
+  }
+
+  /**
+   * Содержимое встречи — переписку, превью показа, файлы, доску — ядро принимает открытым только в
+   * открытой встрече (Р-176). В шифрованной отказывает, пока у содержимого нет запечатанного вида:
+   * клиент, который прислал открытое, ошибся, и сохранить это значило бы нарушить обещание встречи.
+   */
+  public void requirePlain(RoomState room) {
+    if (room.encrypted())
+      throw Problem.conflict("E2EE_CONTENT", "В зашифрованной встрече это пока недоступно");
+  }
+
+  /** Умение режима N — слово {@code e2ee<N>}; открытая встреча умений не спрашивает. */
+  private static boolean able(RoomState room, Entrant entrant) {
+    return !room.encrypted() || entrant.can("e2ee" + room.mode());
   }
 
   /** Приглашение встречи настоящее: не отозвано и не истекло — иначе {@code 403}. */
@@ -1954,7 +2034,7 @@ public class RoomService {
           member.recoveryDeadline = now() + config.joinSeconds() * 1000L;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
-          return admission(room, member, commandId, null);
+          return admission(room, member, commandId, null, Entrant.UNKNOWN);
         });
   }
 
@@ -2197,8 +2277,16 @@ public class RoomService {
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
   }
 
+  /**
+   * Ответ входа. Умение клиента {@code entrant} здесь сверяется ещё раз — растяжкой: новая дверь,
+   * забывшая {@link #requireAble}, падает на первом же входе в шифрованную встречу, а не пускает в
+   * неё клиента, который шифровать не умеет. Это ошибка программы, а не отказ человеку; служебный
+   * участник умений не называет.
+   */
   private Admission admission(
-      RoomState room, RoomState.Member member, UUID commandId, String inviteUrl) {
+      RoomState room, RoomState.Member member, UUID commandId, String inviteUrl, Entrant entrant) {
+    if (member.human() && !able(room, entrant))
+      throw new IllegalStateException("дверь не спросила умение клиента");
     // Admission receipts must not duplicate older chat text beyond its own TTL.
     // The authenticated event channel sends the current message history immediately.
     var initial = snapshotFor(new RoomFrame(room, List::of), member);
@@ -2399,7 +2487,8 @@ public class RoomService {
         room.closedFor,
         nodes.resolve(room.mediaNode).id(),
         room.mediaMoves == null ? 0 : room.mediaMoves,
-        Boolean.TRUE.equals(room.placeLocked) ? Boolean.TRUE : null);
+        Boolean.TRUE.equals(room.placeLocked) ? Boolean.TRUE : null,
+        room.encrypted() ? room.mode() : null);
   }
 
   /** Комната, которую читающий держит один, — под своим замком или в своей транзакции. */
@@ -2688,7 +2777,9 @@ public class RoomService {
         current.mediaNode(),
         current.mediaMoves(),
         // Чьё название — видно и из-за двери: оно само там видно.
-        current.titleLocked());
+        current.titleLocked(),
+        // Режим встречи — тоже: по нему клиент и решает, может ли он в неё войти.
+        current.e2ee());
   }
 
   /** Причины остановки камеры, которые издатель может назвать командой {@code camera.hold}. */
@@ -2839,6 +2930,7 @@ public class RoomService {
             }
             case "screen.preview" -> {
               requireActive(room, member);
+              requirePlain(room);
               // Кадр шлёт только тот, кто сейчас показывает; чаще раза в две секунды — молча
               // отбрасывается (клиент шлёт раз в пять, предел — страховка от залпа).
               if (!member.screen) throw Problem.conflict("SCREEN_ENDED", "Демонстрация завершена");
@@ -3210,6 +3302,7 @@ public class RoomService {
             */
             case "board.open" -> {
               requireActive(room, member);
+              requirePlain(room);
               requireOpen(room);
               Permissions.require(room, member, Action.BOARD_OPEN);
               if (room.board != null) throw Problem.conflict("BOARD_OPEN", "Доска уже открыта");
@@ -3251,6 +3344,7 @@ public class RoomService {
             }
             case "message.send" -> {
               requireActive(room, member);
+              requirePlain(room);
               if (command.text() == null || command.text().isBlank())
                 throw new Problem(400, "EMPTY_MESSAGE", "Введите сообщение");
               if (member.human()) chatAllowed(room, member, command.text().strip(), address);

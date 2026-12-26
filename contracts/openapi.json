@@ -290,6 +290,9 @@
           "admissionOpen": {
             "type": "boolean"
           },
+          "e2ee": {
+            "type": "string"
+          },
           "favoritesMax": {
             "format": "int32",
             "type": "integer"
@@ -860,6 +863,9 @@
           "commandId": {
             "format": "uuid",
             "type": "string"
+          },
+          "e2ee": {
+            "type": "boolean"
           },
           "integrationsAllowed": {
             "type": "boolean"
@@ -4812,6 +4818,10 @@
           },
           "durakGamesAt": {
             "format": "int64",
+            "type": "integer"
+          },
+          "e2ee": {
+            "format": "int32",
             "type": "integer"
           },
           "endReason": {

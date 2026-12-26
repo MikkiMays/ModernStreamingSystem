@@ -41,6 +41,7 @@
 | просится войти                    | asks to join                   | pide unirse          | demande à rejoindre     | chiede di entrare       | 请求加入     | möchte beitreten    | pede para entrar         |
 | зал ожидания                      | waiting room                   | sala de espera       | salle d'attente         | sala d'attesa           | 等候室       | Warteraum           | sala de espera           |
 | код встречи                       | meeting code                   | código de la reunión | code de la réunion      | codice riunione         | 会议代码     | Meeting-Code        | código da reunião        |
+| зашифрованная (встреча)           | encrypted                      | cifrada              | chiffrée                | crittografata           | 加密         | verschlüsselt       | criptografada            |
 | ссылка-приглашение                | invite link                    | enlace de invitación | lien d'invitation       | link di invito          | 邀请链接     | Einladungslink      | link de convite          |
 | сцена                             | stage                          | escenario            | scène                   | palco                   | 舞台         | Bühne               | palco                    |
 | демонстрация (показ) экрана       | screen share                   | compartir pantalla   | partage d'écran         | condivisione schermo    | 屏幕共享     | Bildschirmfreigabe  | compartilhamento de tela |

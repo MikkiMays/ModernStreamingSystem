@@ -1097,6 +1097,7 @@ export interface components {
         };
         Capabilities: {
             admissionOpen: boolean;
+            e2ee?: string;
             /** Format: int32 */
             favoritesMax: number;
             /** Format: int64 */
@@ -1240,6 +1241,7 @@ export interface components {
             approvalRequired?: boolean;
             /** Format: uuid */
             commandId: string;
+            e2ee?: boolean;
             integrationsAllowed?: boolean;
             manual?: boolean;
             measurements?: components["schemas"]["NodeMeasure"][];
@@ -2417,6 +2419,8 @@ export interface components {
             durak: components["schemas"]["DurakView"] | null;
             /** Format: int64 */
             durakGamesAt: number;
+            /** Format: int32 */
+            e2ee?: number;
             endReason?: string;
             /** Format: int64 */
             endsAt?: null | number;

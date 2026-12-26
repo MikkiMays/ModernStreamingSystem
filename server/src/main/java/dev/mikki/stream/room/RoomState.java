@@ -1,5 +1,6 @@
 package dev.mikki.stream.room;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.*;
@@ -22,6 +23,14 @@ public class RoomState {
   public Long closedAt;
   public Long emptySince;
   public boolean everConnected;
+
+  /**
+   * Режим встречи (Р-176): 0 — открытая, 1 — шифрованная; {@code null} — не загружен. Хранится
+   * столбцом {@code rooms.e2ee} (V22), а в саму запись не пишется: её пишут целиком, и прежний
+   * образ ядра стёр бы незнакомое поле. Ставит его создание встречи и чтение {@link
+   * RoomRepository}; после создания он не меняется.
+   */
+  @JsonIgnore public Integer e2ee;
 
   /**
    * Когда встреча началась: в ней впервые двое живых людей на связи (T35, П7), или null.
@@ -325,6 +334,22 @@ public class RoomState {
     if (gartic != null) kinds.add("gartic");
     if (board != null) kinds.add("board");
     return kinds;
+  }
+
+  /**
+   * Режим встречи — {@link #e2ee}. Не загружен — исключение, а не «открытая»: комната, прочитанная
+   * мимо {@link RoomRepository}, иначе молча приняла бы открытое содержимое и впустила бы любого.
+   */
+  @JsonIgnore
+  public int mode() {
+    if (e2ee == null) throw new IllegalStateException("режим встречи не загружен");
+    return e2ee;
+  }
+
+  /** Шифрованная ли встреча; о незагруженном режиме — то же, что {@link #mode}. */
+  @JsonIgnore
+  public boolean encrypted() {
+    return mode() > 0;
   }
 
   /**

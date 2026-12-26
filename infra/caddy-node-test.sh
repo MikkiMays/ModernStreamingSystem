@@ -868,7 +868,7 @@ else:
 
     forged_tg = ["X-Internal-Secret: forged-secret", "X-Real-IP: 198.51.100.9", "X-Forwarded-For: 198.51.100.9",
                  "X-Service-Secret: forged", "X-Cord-Actor: tg:forgedforged", "Authorization: tma query_id=1",
-                 "X-Cord-Client: telegram", "Content-Type: application/json"]
+                 "X-Cord-Client: telegram", "X-Cord-Caps: e2ee1", "Content-Type: application/json"]
     telegram_case("telegram: к службе, заголовки шлюза", "/api/v1/telegram/app/session", method="POST",
                   body=b"{}", extra=forged_tg, checks=[
         ("ответ службы 200", lambda r, tg, c: r["status"] == 200 and r["body"] == b"telegram-says-200"),
@@ -881,6 +881,7 @@ else:
         ("X-Cord-Actor срезан", lambda r, tg, c: telegram_got(tg, "X-Cord-Actor") is None),
         ("Authorization как есть", lambda r, tg, c: telegram_got(tg, "Authorization") == "tma query_id=1"),
         ("X-Cord-Client как есть", lambda r, tg, c: telegram_got(tg, "X-Cord-Client") == "telegram"),
+        ("X-Cord-Caps как есть", lambda r, tg, c: telegram_got(tg, "X-Cord-Caps") == "e2ee1"),
         ("тело дошло", lambda r, tg, c: len(tg) == 1 and tg[0]["body"] == 2),
     ])
     telegram_case("telegram: тело 64 КиБ проходит", "/api/v1/telegram/app/enter", method="POST",
@@ -1172,6 +1173,17 @@ else:
             ("X-Cord-Actor срезан", lambda r, c, s: core_got(c, "X-Cord-Actor") is None),
             not_sfu,
         ])
+    # Умения клиента (`X-Cord-Caps`, Р-176) шлюз не трогает: без них шифрованная встреча отказывает во входе каждому.
+    join = "/api/v1/rooms/0f8fad5b-d9cb-469f-a165-70867728950e/join"
+    case("вход во встречу: умения клиента — ядру как есть", {"status": 200}, path=join, method="POST", body=b"{}",
+         extra=["X-Cord-Client: web", "X-Cord-Caps: e2ee1", "Content-Type: application/json"], checks=[
+        ("ответ ядра", lambda r, c, s: r["status"] == 200 and r["body"] == b"core-says-200"),
+        ("ядру — вход как есть", lambda r, c, s: len(c) == 1 and c[0]["method"] == "POST"
+         and c[0]["target"] == join),
+        ("X-Cord-Caps как есть", lambda r, c, s: core_got(c, "X-Cord-Caps") == "e2ee1"),
+        ("X-Cord-Client как есть", lambda r, c, s: core_got(c, "X-Cord-Client") == "web"),
+        not_sfu,
+    ])
     for odd in ("/internal/telegram/rooms", "/internal/%74elegram/rooms", "/%69nternal/telegram/rooms",
                 "/internal/services/x", "/%69nternal/services/x"):
         case(f"запись пути: {odd} снаружи — ядро не спрошено", {"status": 200}, path=odd, method="POST", body=b"{}",

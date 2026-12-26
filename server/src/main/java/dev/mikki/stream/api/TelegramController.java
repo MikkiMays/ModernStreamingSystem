@@ -1,6 +1,7 @@
 package dev.mikki.stream.api;
 
 import dev.mikki.stream.access.Blocks;
+import dev.mikki.stream.access.ClientCaps;
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.Identity;
 import dev.mikki.stream.access.RateLimits;
@@ -513,7 +514,8 @@ public class TelegramController {
    * владельца по адресу ставит {@link BlockGuard}; блок профиля — здесь: профиль этой двери в теле,
    * а не в {@code X-Cord-Profile}. Без адреса человека людского предела входов нет — иначе все люди
    * Telegram делили бы одну корзину адреса службы. Повтор уже принятого запроса ({@code repeat}: та
-   * же расписка) идёт мимо блока и предела — их прошла первая попытка, а ответ ему прежний.
+   * же расписка) идёт мимо блока и предела — их прошла первая попытка, а ответ ему прежний. Умения
+   * — клиента человека: служба передаёт его {@code X-Cord-Caps}.
    */
   private Entrant entrant(HttpServletRequest http, String identity, UUID leave, boolean repeat) {
     var key = address.entrant(http);
@@ -521,7 +523,8 @@ public class TelegramController {
       blocks.check(null, identity);
       if (key != null) limits.address("admission:" + key, config.abuse().perIp().admissions());
     }
-    return new Entrant(identity, leave == null ? null : leave.toString(), key);
+    return new Entrant(identity, leave == null ? null : leave.toString(), key)
+        .able(ClientCaps.of(http));
   }
 
   /**

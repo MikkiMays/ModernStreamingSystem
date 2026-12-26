@@ -1,5 +1,6 @@
 package dev.mikki.stream.api;
 
+import dev.mikki.stream.access.ClientCaps;
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.Identity;
 import dev.mikki.stream.access.ProofOfWork;
@@ -57,7 +58,10 @@ public class ApiController {
       // каждого
       // (`probeUrl/api/v1/ping`, STUN к `stun`) и присылает лучший в `preferredNode`. Один узел —
       // мерить нечего.
-      List<MediaNodeInfo> nodes) {}
+      List<MediaNodeInfo> nodes,
+      // Шифрованные встречи (Р-176): `off`, `optin`, `default` или `required` — предлагать ли их
+      // при создании. Режим самой встречи — в её снимке.
+      String e2ee) {}
 
   public record MediaNodeInfo(
       String id,
@@ -188,13 +192,15 @@ public class ApiController {
                         n.stun(),
                         n.control(),
                         n.country()))
-            .toList());
+            .toList(),
+        config.e2ee().wire());
   }
 
   /*
    Четыре двери во встречу ниже (и пятая — `/favorites/{id}/join`) передают ядру, кто входит:
    профиль устройства из `X-Cord-Profile`, встречу из `X-Cord-Leave`, если человек согласился её
-   покинуть (T52), и ключ адреса для пределов антибота (E11). Тела запросов от этого не меняются.
+   покинуть (T52), ключ адреса для пределов антибота (E11) и умения клиента из `X-Cord-Caps`
+   (Р-176). Тела запросов от этого не меняются.
   */
 
   /**
@@ -241,7 +247,7 @@ public class ApiController {
       if (!service && config.abuse().humanCheck() != StreamProperties.Abuse.HumanCheck.OFF)
         proofs.verify(http.getHeader(ProofOfWork.HEADER), proofFor, key);
     } else limits.address("admission:" + key, abuse.admissions());
-    return identity.entrant(http).from(address.entrant(http));
+    return identity.entrant(http).from(address.entrant(http)).able(ClientCaps.of(http));
   }
 
   @PostMapping("/rooms")
@@ -362,9 +368,11 @@ public class ApiController {
 
   @PostMapping("/rooms/{id}/media/token")
   public Contracts.MediaToken token(
-      @PathVariable UUID id, @RequestHeader("Authorization") String credential) {
+      @PathVariable UUID id,
+      @RequestHeader("Authorization") String credential,
+      HttpServletRequest http) {
     limits.member("token:" + Secrets.hash(credential), 60);
-    return media.token(id.toString(), credential);
+    return media.token(id.toString(), credential, ClientCaps.of(http));
   }
 
   /** Перевести встречу на другой узел — создатель, из «Настройки → Сервер» (R200 §3.5). */

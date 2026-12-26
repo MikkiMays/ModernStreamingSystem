@@ -125,7 +125,8 @@ public class OpenApiConfig {
                   "cinemaTraffic",
                   "board",
                   "endReason",
-                  "titleLocked"));
+                  "titleLocked",
+                  "e2ee"));
       // «Вы ещё здесь?» спрашивают не всегда (A2, E10-B).
       schemas.get("RoomYou").getRequired().remove("presenceBy");
       // Обслуживание (W1b) — поле новое: веб новее ядра (пока выкатка идёт) не должен его
@@ -133,6 +134,8 @@ public class OpenApiConfig {
       schemas.get("Capabilities").getRequired().remove("maintenance");
       // Окно технических работ (R194): окна чаще всего нет — и поля нет.
       schemas.get("Capabilities").getRequired().remove("maintenanceWindow");
+      // Шифрованные встречи (Р-176): веб новее ядра — тот же случай, что у `maintenance`.
+      schemas.get("Capabilities").getRequired().remove("e2ee");
       // Страна узла (R200): реестр до флагов её не знает — поля нет.
       schemas.get("MediaNodeInfo").getRequired().remove("country");
       // Замена узла при ручном выборе (R200) — редкость: обычно поля нет.

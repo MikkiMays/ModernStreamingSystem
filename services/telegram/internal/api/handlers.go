@@ -999,10 +999,14 @@ func (a *API) toCore(ctx context.Context, b *Backend, address, method, path stri
 }
 
 // toCoreAs — toCore с клиентом client в `X-Cord-Client`: гость по пропуску входит из браузера (`web`), а не из
-// Telegram (шаг 4б, Ruling 19).
+// Telegram (шаг 4б, Ruling 19). Умения клиента человека (`X-Cord-Caps`, withCaps) уходят ядру тем же заголовком — и в
+// повторе тоже; не названы — заголовка нет.
 func (a *API) toCoreAs(ctx context.Context, b *Backend, address, client, method, path string, body any) (
 	json.RawMessage, error) {
 	headers := http.Header{"X-Real-IP": {address}, "X-Cord-Client": {client}}
+	if caps := capsOf(ctx); caps != "" {
+		headers.Set(capsHeader, caps)
+	}
 	var raw json.RawMessage
 	err := b.Core.DoWith(ctx, method, path, headers, body, &raw)
 	if !uncertain(err) {

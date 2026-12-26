@@ -78,12 +78,15 @@ public class MediaGateway {
   /**
    * Токен участника для SFU. Бот музыки только отдаёт звук: ему не нужны ни чужие дорожки, ни
    * камера, и токен их не даёт. Раньше он нёс те же права, что и у человека.
+   *
+   * <p>Имени человека из шифрованной встречи медиасерверу не называем (Р-176): клиенту оно от SFU
+   * не нужно — он берёт его из снимка.
    */
   public MediaToken token(RoomState room, RoomState.Member member) {
     boolean bot = !member.human();
     var token = new AccessToken(config.livekitKey(), config.livekitSecret());
     token.setIdentity(member.id);
-    token.setName(member.name);
+    token.setName(!bot && room.encrypted() ? "" : member.name);
     token.setTtl(60000);
     token.addGrants(
         new RoomJoin(true),

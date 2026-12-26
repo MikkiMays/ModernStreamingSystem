@@ -28,9 +28,18 @@ public final class Contracts {
        * равно проверяет узел, а если взяло другой — говорит об этом в {@code
        * Admission.nodeFallback}.
        */
-      Boolean manual) {
+      Boolean manual,
+      /**
+       * Шифрованная ли встреча (Р-176): {@code true} — просьба, которую ядро либо выполнит, либо
+       * отклонит, {@code false} — открытая, {@code null} — решают флаг сервера и умение клиента. Не
+       * названо — поля нет и в отпечатке расписки: повтор создания, начатого до этого поля, — тот
+       * же запрос.
+       */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          Boolean e2ee) {
     public Create(UUID commandId, String title, String name, boolean approvalRequired) {
-      this(commandId, title, name, approvalRequired, null, null, null, null);
+      this(commandId, title, name, approvalRequired, null, null, null, null, null);
     }
 
     public Create(
@@ -39,7 +48,7 @@ public final class Contracts {
         String name,
         boolean approvalRequired,
         Boolean integrationsAllowed) {
-      this(commandId, title, name, approvalRequired, integrationsAllowed, null, null, null);
+      this(commandId, title, name, approvalRequired, integrationsAllowed, null, null, null, null);
     }
 
     public Create(
@@ -58,6 +67,7 @@ public final class Contracts {
           integrationsAllowed,
           preferredNode,
           measurements,
+          null,
           null);
     }
   }
@@ -530,7 +540,15 @@ public final class Contracts {
        */
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-          Boolean titleLocked) {}
+          Boolean titleLocked,
+      /**
+       * Режим шифрованной встречи (Р-176): {@code 1}. У открытой {@code null}, и поля в ответе нет.
+       * Видно всякому, у кого есть пропуск, — и из-за двери, и вышедшему: клиент решает по нему,
+       * как входить и что отправлять, и меняться режим не может.
+       */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          Integer e2ee) {}
 
   /**
    * Открытая доска глазами участника: кто открыл, когда и кому рисовать ({@code all}/{@code host}).

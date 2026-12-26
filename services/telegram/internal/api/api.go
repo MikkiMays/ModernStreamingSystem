@@ -511,8 +511,9 @@ func New(o Options) *API {
 // Attach даёт API базу, Bot API, ядро и членство; nil — снова TG_OFF.
 func (a *API) Attach(b *Backend) { a.backend.Store(b) }
 
-// ServeHTTP — маршруты API; чужой путь — 404, чужой метод — 405.
-func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, r) }
+// ServeHTTP — маршруты API; чужой путь — 404, чужой метод — 405. Умения клиента человека кладутся в контекст здесь, до
+// маршрута: ни одна дверь, что ведёт в ядро, их не забудет.
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, withCaps(r)) }
 
 // Format — API, случайно напечатанный fmt или slog, не выдаёт ни токена, ни секрета, ни ключей сессий, отзыва, хаба и
 // кодов привязки, ни пары клиента входа на сайте: неэкспортированные поля fmt печатает отражением, мимо их методов.
