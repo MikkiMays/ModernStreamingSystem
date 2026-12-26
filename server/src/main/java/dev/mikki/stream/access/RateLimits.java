@@ -3,6 +3,7 @@ package dev.mikki.stream.access;
 import dev.mikki.stream.config.Allowance;
 import dev.mikki.stream.config.Rate;
 import dev.mikki.stream.config.StreamProperties;
+import dev.mikki.stream.room.E2eePost;
 import dev.mikki.stream.shared.Problem;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -47,6 +48,9 @@ public class RateLimits {
 
   /** Не чаще одной строки в журнале на столько: сбой длится, а запросы идут сотнями. */
   public static final Duration LOG_EVERY = Duration.ofSeconds(10);
+
+  /** Сообщений шифрования незнакомого вида в минуту. */
+  private static final int UNKNOWN_POSTS = 12;
 
   private static final Logger log = LoggerFactory.getLogger(RateLimits.class);
   private final StringRedisTemplate redis;
@@ -272,11 +276,23 @@ public class RateLimits {
         .increment();
   }
 
-  /** Drawing cannot consume the quota needed to chat, leave or operate the meeting. */
-  public void command(String credential, String type) {
+  /**
+   * Drawing cannot consume the quota needed to chat, leave or operate the meeting.
+   *
+   * <p>Сообщения шифрования — тоже: у каждого вида ({@link E2eePost}, слово — в {@code option})
+   * свой счёт и свой предел. Незнакомый вид считается вместе с другими незнакомыми: отказ формы он
+   * получит следом, а счёта не минует.
+   */
+  public void command(String credential, String type, String option) {
+    var key = Secrets.hash(credential.replaceFirst("^Bearer ", ""));
+    if ("e2ee.post".equals(type)) {
+      var kind = E2eePost.of(option);
+      member(
+          "e2ee-" + (kind == null ? "other" : kind.word) + ":" + key,
+          kind == null ? UNKNOWN_POSTS : kind.perMinute);
+      return;
+    }
     boolean drawing = "gartic.draw".equals(type);
-    member(
-        (drawing ? "drawing:" : "command:") + Secrets.hash(credential.replaceFirst("^Bearer ", "")),
-        drawing ? 300 : 120);
+    member((drawing ? "drawing:" : "command:") + key, drawing ? 300 : 120);
   }
 }

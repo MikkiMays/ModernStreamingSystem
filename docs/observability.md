@@ -181,11 +181,14 @@ OTLP из Spring Boot 4; VictoriaMetrics принимает OTLP-метрики.
 | `cord_room_sockets` | gauge | `state=open\|departing` | сокеты встреч (`events/RoomSocketMetrics`): живые и те, с которыми ядро прощается — досылает принятое, но не дольше срока отправки |
 | `cord_room_sockets_closed_total` | counter | `reason=slow\|overflow\|farewell` | сокеты встречи, закрытые за отставание (`events/RoomSocketMetrics`, Р-177): отправка стояла дольше срока, переполнилась очередь или срок оборвал прощание. Ушедшие сами и дочитавшие отказ сюда не входят; не входят и те, кого страница закрыла первой, не дождавшись ответа |
 | `cord_room_flushes_skipped_total` | counter | — | досылки, пропущенные, пока сокет не выбрал очередь (`events/RoomSocketMetrics`): он догонит по журналу событий |
+| `cord_e2ee_posts_total` | counter | `kind=card\|profile\|key\|need\|ask\|hist\|beat` | принятые сообщения шифрования (`e2ee.post`, Р-179) — только вид и счёт |
+| `cord_e2ee_packets_total` | counter | `kind=key\|need\|ask\|hist\|beat` | пакеты шифрования, положенные в очереди сокетов встречи (`events/RoomSocketMetrics`) |
+| `cord_e2ee_packets_lost_total` | counter | — | пакеты, которых очередь адресата не взяла: ядро не повторяет, участник просит заново. Растёт — кто-то не успевает читать |
 | `cord_board_open`, `cord_board_peers` | gauge | — | доски в памяти ядра и их сокеты (`BoardRooms`, R159) |
 | `cord_board_elements_total` | counter | `result=accepted\|rejected` | правки элементов (`BoardSocket`): отклонённые — устаревшая версия или предел |
 | `cord_board_save_failures_total` | counter | — | сцена доски не записалась в `room_boards` (`BoardRooms.save`); панели «Доска: открыто и смотрят» и «Доска: правки элементов» — на «Cord — встречи» (`board/BoardMetrics`) |
 | `cord_livekit_webhooks_total` | counter | `event` | `MediaService` |
-| `cord_retention_deleted_total` | counter | `kind=room\|event\|attachment\|audit\|stats` | уборка |
+| `cord_retention_deleted_total` | counter | `kind=room\|event\|attachment\|audit\|stats\|e2ee_card` | уборка |
 | `cord_client_errors_total` | counter | `place` (место интерфейса), `code` (код реестра или вид ошибки) | `POST /api/v1/client-errors` (R180, §15) |
 | `cord_client_rtt_seconds`, `cord_client_loss_ratio`, `cord_client_jitter_seconds` | histogram | `kind=audio\|video\|screen`, `path=udp\|tcp\|turn` | раз в 30 с из `web/src/media/diagnostics.ts` |
 | `cord_build_info` | gauge = 1 | `version` (`CORD_BUILD`) | подписи выкаток на графиках |

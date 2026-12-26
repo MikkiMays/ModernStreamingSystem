@@ -20,6 +20,12 @@ server:
   error.include-message: never
   forward-headers-strategy: none
   tomcat.max-http-form-post-size: 16KB
+# Содержимого сообщений журнал не собирает, и отладочный уровень Spring — не исключение: эти трое
+# печатали бы на нём тело запроса и отклонённые значения. Держит `CommandLogTest`.
+logging.level:
+  org.springframework.web.method.HandlerMethod: INFO
+  org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver: INFO
+  org.springframework.web.servlet.mvc.method.annotation.RequestResponseBodyMethodProcessor: INFO
 management:
   endpoints.web.exposure.include: health,prometheus
   endpoint.health.show-details: never
@@ -158,6 +164,11 @@ stream:
   chat:
     # Сколько сообщений держит комната. Сверх этого уходят старейшие — кольцо, а не отказ всем.
     room-history: ${CHAT_ROOM_HISTORY:1000}
+    # Сколько байт истории держит шифрованная встреча (открытой не касается): длины текста ядро не
+    # видит, а снимок с историей получает каждый входящий. Этим же ограничена лента вернувшегося:
+    # длиннее — вместо неё снимок. Не больше половины `socket.outbox-bytes` — иначе ядро с
+    # шифрованными встречами не запускается.
+    room-history-bytes: ${CHAT_ROOM_HISTORY_BYTES:4194304}
     # Файлы, которые могут запустить программу (exe, msi, bat, js, apk, архивы…): `warn` — пометка и
     # предупреждение при скачивании, `block` — не принимать (415 FILE_TYPE_BLOCKED), `allow` — как все.
     executable-attachments: ${CHAT_EXECUTABLE_ATTACHMENTS:warn}

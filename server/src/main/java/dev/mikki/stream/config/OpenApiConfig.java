@@ -35,7 +35,9 @@ public class OpenApiConfig {
                           "screen.started",
                           "screen.first_viewer",
                           "meeting.warning",
-                          "maintenance.warning")));
+                          "maintenance.warning",
+                          "e2ee.card",
+                          "e2ee.profile")));
       for (String name :
           List.of(
               "Admission",
@@ -92,7 +94,9 @@ public class OpenApiConfig {
               "GarticEntry",
               "GarticAlbum",
               "GarticGuess",
-              "BoardView")) {
+              "BoardView",
+              "E2eeCards",
+              "E2eeCard")) {
         var schema = schemas.get(name);
         if (schema != null && schema.getProperties() != null)
           schema.setRequired(new ArrayList<>(schema.getProperties().keySet()));
@@ -111,7 +115,10 @@ public class OpenApiConfig {
                   "via",
                   "invitedBy",
                   "cameraHold"));
-      schemas.get("EventPayload").getRequired().removeAll(List.of("screenId", "participantId"));
+      schemas
+          .get("EventPayload")
+          .getRequired()
+          .removeAll(List.of("screenId", "participantId", "data"));
       schemas
           .get("Snapshot")
           .getRequired()
@@ -220,7 +227,9 @@ public class OpenApiConfig {
               Map.entry("FavoriteSettings", List.of("groupId", "alias")),
               Map.entry("Attachment", List.of("uploadId", "completedAt", "sha256", "cancelledAt")),
               Map.entry("EventPayload", List.of("message", "screenId", "participantId")),
-              Map.entry("Replay", List.of("snapshot")));
+              Map.entry("Replay", List.of("snapshot")),
+              // Записи о картинке у участника может не быть.
+              Map.entry("E2eeCard", List.of("profile")));
       nullable.forEach(
           (name, fields) -> {
             var schema = schemas.get(name);

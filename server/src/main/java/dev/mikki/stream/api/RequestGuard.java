@@ -41,13 +41,28 @@ public class RequestGuard extends OncePerRequestFilter {
           "/api/v1/load");
 
   /**
-   * Картинка доски (R159): единственное тело больше 16 КиБ, которое ядро принимает само, — до
-   * {@code stream.board.max-file-bytes}. Его не копирует фильтр: предел и проверку содержимого
-   * держит ручка ({@code BoardController}), читая не больше предела.
+   * Картинка доски (R159): самое большое тело, которое ядро принимает само, — до {@code
+   * stream.board.max-file-bytes}. Его не копирует фильтр: предел и проверку содержимого держит
+   * ручка ({@code BoardController}), читая не больше предела.
    */
   private static final java.util.regex.Pattern BOARD_FILE =
       java.util.regex.Pattern.compile(
           "/api/v1/rooms/[0-9a-f-]{36}/board/files/[A-Za-z0-9_-]{1,64}");
+
+  /** Команды встречи: {@code POST} и ровно этот путь. */
+  private static final java.util.regex.Pattern ROOM_COMMANDS =
+      java.util.regex.Pattern.compile("/api/v1/rooms/[0-9a-f-]{36}/commands");
+
+  /** Сколько байт тела ядро принимает у запроса. */
+  static final int BODY_BYTES = 16_384;
+
+  /**
+   * А у команды встречи — больше: конверт сообщения шифрованной встречи занимает до 32 771 знака,
+   * ключ с пакетами всем адресатам — около 28 КБ, кадр превью показа — до 20 000 знаков. Какая это
+   * встреча и что в команде, фильтр не знает; длину каждого поля держит договор ({@code
+   * Contracts.Command}).
+   */
+  static final int COMMAND_BYTES = 40_960;
 
   private final StreamProperties config;
   private final ServerAccess access;
@@ -124,13 +139,17 @@ public class RequestGuard extends OncePerRequestFilter {
       chain.doFilter(request, response);
       return;
     }
-    if (request.getContentLengthLong() > 16384) {
+    int limit =
+        "POST".equals(request.getMethod()) && ROOM_COMMANDS.matcher(routed).matches()
+            ? COMMAND_BYTES
+            : BODY_BYTES;
+    if (request.getContentLengthLong() > limit) {
       response.sendError(413);
       return;
     }
     if (java.util.Set.of("POST", "PUT", "PATCH").contains(request.getMethod())) {
-      byte[] body = request.getInputStream().readNBytes(16385);
-      if (body.length > 16384) {
+      byte[] body = request.getInputStream().readNBytes(limit + 1);
+      if (body.length > limit) {
         response.sendError(413);
         return;
       }

@@ -464,6 +464,22 @@ class InsightTest {
     assertThat(guest.participantId()).isNotEqualTo(first.participantId());
   }
 
+  /** Карточка участника шифрованной встречи и запись о его картинке — не факты для аналитики. */
+  @Test
+  void encryptionCardsAreNoFacts() {
+    var host = create(profile());
+    var guest = join(host, null);
+    observe(host, host, guest);
+    jdbc.sql("UPDATE rooms SET e2ee=1 WHERE id=?").param(host.roomId()).update();
+    sent();
+    for (var post :
+        List.of(
+            E2eeMeetings.post("card", E2eeMeetings.card(guest.participantId(), "карточка")),
+            E2eeMeetings.post("profile", "AAAA")))
+      rooms.command(guest.roomId(), guest.credential(), post);
+    assertThat(sent()).isEmpty();
+  }
+
   /** Исключённый ведущим — причина «исключён»; встреча, из которой все ушли, — «пусто». */
   @Test
   void removalAndAnEmptyMeetingHaveTheirOwnReasons() {

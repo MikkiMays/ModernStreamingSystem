@@ -3,6 +3,7 @@ package dev.mikki.stream.room;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -206,7 +207,7 @@ public final class Contracts {
    * разобранным на имена.
    */
   public static final String COMMAND_TYPES =
-      "leave|close|invite\\.create|invite\\.revoke|participant\\.remove|participant\\.approve|message\\.send|media\\.lost|media\\.restored|media\\.stall|screen\\.started|screen\\.preview|view\\.open|view\\.close|view\\.playing|microphone\\.mute|media\\.decode|profile\\.avatar|watch\\.open|watch\\.play|watch\\.pause|watch\\.seek|watch\\.close|poker\\.open|poker\\.close|poker\\.sit|poker\\.stand|poker\\.deal|poker\\.next|poker\\.act|poker\\.settings|poker\\.rebuy|poker\\.reveal|durak\\.open|durak\\.close|durak\\.sit|durak\\.stand|durak\\.deal|durak\\.act|durak\\.settings|durak\\.react|chess\\.open|chess\\.close|chess\\.sit|chess\\.stand|chess\\.start|chess\\.settings|chess\\.move|chess\\.act|gartic\\.open|gartic\\.close|gartic\\.join|gartic\\.leave|gartic\\.settings|gartic\\.start|gartic\\.choose|gartic\\.draw|gartic\\.canvas|gartic\\.guess|gartic\\.submit|gartic\\.reveal|presence\\.confirm|self\\.deafen|camera\\.hold|board\\.open|board\\.close|board\\.settings|board\\.clear";
+      "leave|close|invite\\.create|invite\\.revoke|participant\\.remove|participant\\.approve|message\\.send|media\\.lost|media\\.restored|media\\.stall|screen\\.started|screen\\.preview|view\\.open|view\\.close|view\\.playing|microphone\\.mute|media\\.decode|profile\\.avatar|watch\\.open|watch\\.play|watch\\.pause|watch\\.seek|watch\\.close|poker\\.open|poker\\.close|poker\\.sit|poker\\.stand|poker\\.deal|poker\\.next|poker\\.act|poker\\.settings|poker\\.rebuy|poker\\.reveal|durak\\.open|durak\\.close|durak\\.sit|durak\\.stand|durak\\.deal|durak\\.act|durak\\.settings|durak\\.react|chess\\.open|chess\\.close|chess\\.sit|chess\\.stand|chess\\.start|chess\\.settings|chess\\.move|chess\\.act|gartic\\.open|gartic\\.close|gartic\\.join|gartic\\.leave|gartic\\.settings|gartic\\.start|gartic\\.choose|gartic\\.draw|gartic\\.canvas|gartic\\.guess|gartic\\.submit|gartic\\.reveal|presence\\.confirm|self\\.deafen|camera\\.hold|board\\.open|board\\.close|board\\.settings|board\\.clear|e2ee\\.post";
 
   /** Те же типы списком имён — для схемы и для проверок. Разбирается один раз. */
   private static final List<String> TYPES = List.of(COMMAND_TYPES.replace("\\.", ".").split("\\|"));
@@ -214,6 +215,10 @@ public final class Contracts {
   public static List<String> commandTypes() {
     return TYPES;
   }
+
+  /** Номер строки участника, как его пишет ядро: UUID в нижнем регистре. */
+  public static final String MEMBER_ID =
+      "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
   /**
    * Какие площадки понимает совместный просмотр — одной строкой, для {@code @Pattern} у {@link
@@ -243,6 +248,12 @@ public final class Contracts {
    * <p>Поля совместного просмотра пришли последними и необязательны: у команды одна форма на все
    * типы, и добавление ещё одного типа не должно заводить второй конверт. Прежний конструктор из
    * пяти полей оставлен, потому что им пользуется всё, что просмотра не касается.
+   *
+   * <p>Поля шифрованной встречи ({@code data}, {@code boxes}, {@code only}, {@code to}, {@code
+   * envelope}) ядро не разбирает: вид сообщения — в {@code option}, форму под него сверяет {@link
+   * E2eePost}. Не названы — их нет и в отпечатке расписки ({@code NON_NULL}): повтор команды,
+   * начатой до этих полей, — та же команда. Напечатанная команда содержимого не показывает ({@link
+   * #toString}).
    */
   public record Command(
       @NotNull UUID commandId,
@@ -281,7 +292,82 @@ public final class Contracts {
        * {@code screen.preview} и живёт только в сокетах комнаты — в снимок и журнал событий не
        * попадает.
        */
-      @Size(max = 20000) @Pattern(regexp = "[A-Za-z0-9+/=]*") String image) {
+      @Size(max = 20000) @Pattern(regexp = "[A-Za-z0-9+/=]*") String image,
+      /** Сообщение шифрования ({@code e2ee.post}): base64url без дополнения. */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          @Size(max = 21846)
+          @Pattern(regexp = "[A-Za-z0-9_-]*")
+          String data,
+      /** Пакеты вида {@code key}: номер строки — её пакет. Каждая строка получает только свой. */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          @Size(max = 64)
+          Map<
+                  @Pattern(regexp = MEMBER_ID) String,
+                  @Size(min = 1, max = 342) @Pattern(regexp = "[A-Za-z0-9_-]*") String>
+              boxes,
+      /** Вид {@code key}: доставить только строкам из {@code boxes}, а не всем во встрече. */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          Boolean only,
+      /** Адресаты видов {@code need}, {@code ask} и {@code hist}. */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          @Size(max = 64)
+          List<@Pattern(regexp = MEMBER_ID) String> to,
+      /** Сообщение чата шифрованной встречи — конвертом вместо {@code text}. */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          @Size(max = 32771)
+          @Pattern(regexp = "e1:[A-Za-z0-9_-]+")
+          String envelope) {
+    /** Журналу и отладке — что за команда, но не что в ней. */
+    @Override
+    public String toString() {
+      return "Command[commandId=" + commandId + ", type=" + type + ", option=" + option + "]";
+    }
+
+    /** Все поля до шифрованных встреч. */
+    public Command(
+        UUID commandId,
+        String type,
+        String text,
+        String targetId,
+        long generation,
+        String provider,
+        String kind,
+        String contentId,
+        Long positionMs,
+        String option,
+        Integer seat,
+        Long chips,
+        String card,
+        String under,
+        String image) {
+      this(
+          commandId,
+          type,
+          text,
+          targetId,
+          generation,
+          provider,
+          kind,
+          contentId,
+          positionMs,
+          option,
+          seat,
+          chips,
+          card,
+          under,
+          image,
+          null,
+          null,
+          null,
+          null,
+          null);
+    }
+
     public Command(UUID commandId, String type, String text, String targetId, long generation) {
       this(
           commandId,
@@ -607,9 +693,27 @@ public final class Contracts {
   public record Ack(UUID commandId, boolean ok, long sequence, String value) {}
 
   @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
-  public record EventPayload(RoomState.Message message, String screenId, String participantId) {
+  public record EventPayload(
+      RoomState.Message message,
+      String screenId,
+      String participantId,
+      /**
+       * Карточка участника шифрованной встречи ({@code e2ee.card}) или запись о его картинке
+       * ({@code e2ee.profile}) — как прислана. У остальных событий поля нет.
+       */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String data) {
+    public EventPayload(RoomState.Message message, String screenId, String participantId) {
+      this(message, screenId, participantId, null);
+    }
+
     public EventPayload(RoomState.Message message) {
       this(message, null, null);
+    }
+
+    public static EventPayload e2ee(String participantId, String data) {
+      return new EventPayload(null, null, participantId, data);
     }
 
     public static EventPayload screen(String screenId, String participantId) {
@@ -620,6 +724,12 @@ public final class Contracts {
       return new EventPayload(null);
     }
   }
+
+  /** Карточки шифрованной встречи по возрастанию номера строки — как байтов без знака. */
+  public record E2eeCards(List<E2eeCard> cards) {}
+
+  /** Карточка участника; {@code profile} — запись о его картинке, {@code null} — её нет. */
+  public record E2eeCard(String participantId, String card, String profile) {}
 
   public record Event(
       int version,

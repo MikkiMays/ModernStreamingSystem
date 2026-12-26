@@ -4,10 +4,13 @@ import static java.time.Duration.ofSeconds;
 import static org.assertj.core.api.Assertions.*;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import dev.mikki.stream.E2eeMeetings;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.media.MediaGateway;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.room.Contracts.*;
+import dev.mikki.stream.shared.Json;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.http.HttpClient;
 import java.util.*;
@@ -17,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -50,6 +54,7 @@ class RoomSocketRealStallTest extends RealConnections {
   @Autowired RoomService rooms;
   @Autowired RoomSocket socket;
   @Autowired MeterRegistry registry;
+  @Autowired JdbcClient jdbc;
   @MockitoBean MediaGateway gateway;
   @MockitoBean TusGateway tus;
 
@@ -196,5 +201,75 @@ class RoomSocketRealStallTest extends RealConnections {
           .isEqualTo(farewell + 1);
       LoggerFactory.getLogger(getClass()).info("Соединение убранного закрыто через {} мс", gone);
     }
+  }
+
+  Admission join(Admission host, String name) {
+    return rooms.join(
+        host.roomId(), new Join(UUID.randomUUID(), host.inviteUrl().split("invite=")[1], name));
+  }
+
+  /** Тело пакетов шифрования, дошедших до участника, — по порядку. */
+  static List<String> posts(Reader reader) {
+    return reader.received.stream()
+        .filter(message -> message.path("type").asText().equals("e2ee"))
+        .map(message -> message.path("data").asText())
+        .toList();
+  }
+
+  /**
+   * Сообщения шифрования у вставшего: отправителю отвечают сразу, остальным они приходят по
+   * порядку.
+   */
+  @Test
+  void deafParticipantDelaysNoEncryptionMessage() throws Exception {
+    var host = rooms.create(new Create(UUID.randomUUID(), "Встреча", "Ведущий", false));
+    var guest = join(host, "Переставший");
+    var other = join(host, "Другой");
+    jdbc.sql("UPDATE rooms SET e2ee=1 WHERE id=?").param(host.roomId()).update();
+    var client = HttpClient.newHttpClient();
+    try (var deaf = new Deaf(guest)) {
+      var healthy = new Reader(client, other);
+      fill(deaf, host);
+      var sent = new ArrayList<String>();
+      for (int i = 0; i < 50; i++) {
+        var data = "N%03d".formatted(i);
+        sent.add(data);
+        assertTimeoutPreemptively(
+            ofSeconds(1),
+            () -> rooms.command(host.roomId(), host.credential(), E2eeMeetings.post("key", data)));
+        RoomSocketStallTest.until(() -> posts(healthy).contains(data), 1000, "дошло " + data);
+      }
+      assertThat(posts(healthy)).containsExactlyElementsOf(sent);
+    } finally {
+      client.shutdownNow();
+    }
+  }
+
+  /**
+   * Кадр от участника — до 8192 знаков. Длиннее — соединение закрыто с {@code 1009}, и команда не
+   * исполнена: такую шлют по HTTP.
+   */
+  @Test
+  void aFrameLongerThanTheLimitClosesTheSocket() throws Exception {
+    var host = rooms.create(new Create(UUID.randomUUID(), "Встреча", "Ведущий", false));
+    var client = HttpClient.newHttpClient();
+    try {
+      var reader = new Reader(client, host);
+      reader.web.sendText(padded(8192), true).get(10, TimeUnit.SECONDS);
+      RoomSocketStallTest.until(
+          () -> reader.received.stream().map(JsonNode::toString).anyMatch(m -> m.contains("pong")),
+          5000,
+          "кадр ровно в предел принят");
+      reader.web.sendText(padded(8193), true).get(10, TimeUnit.SECONDS);
+      assertThat(reader.closed.get(10, TimeUnit.SECONDS)).isEqualTo(1009);
+    } finally {
+      client.shutdownNow();
+    }
+  }
+
+  /** Верный пакет ровно в столько знаков. */
+  static String padded(int length) {
+    var ping = Json.write(Map.of("type", "ping", "requestId", "r"));
+    return ping.substring(0, ping.length() - 1) + " ".repeat(length - ping.length()) + "}";
   }
 }

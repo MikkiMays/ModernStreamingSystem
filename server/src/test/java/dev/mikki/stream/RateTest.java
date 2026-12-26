@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.config.Rate;
+import dev.mikki.stream.room.E2eePost;
 import dev.mikki.stream.shared.Problem;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
@@ -72,8 +73,54 @@ class RateTest {
               assertThat(p.addressScoped()).isFalse();
             });
     // Команды участника — предел пропуска, не адреса.
-    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave");
-    assertThatThrownBy(() -> limits.command("Bearer m.secret", "leave"))
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave", null);
+    assertThatThrownBy(() -> limits.command("Bearer m.secret", "leave", null))
         .isInstanceOfSatisfying(Problem.class, p -> assertThat(p.addressScoped()).isFalse());
+  }
+
+  private static void refused(org.assertj.core.api.ThrowableAssert.ThrowingCallable step) {
+    assertThatThrownBy(step)
+        .isInstanceOfSatisfying(
+            Problem.class,
+            p -> {
+              assertThat(p.status()).isEqualTo(429);
+              assertThat(p.code()).isEqualTo("RATE_LIMITED");
+            });
+  }
+
+  /** Сообщения шифрования не тратят предела обычных команд участника, а команды — их. */
+  @Test
+  void encryptionPostsAndCommandsDoNotShareALimit() {
+    var limits = RateLimits.inMemory();
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "e2ee.post", "key");
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "key"));
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave", null);
+    refused(() -> limits.command("Bearer m.secret", "leave", null));
+
+    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "leave", "key");
+    refused(() -> limits.command("Bearer n.secret", "leave", null));
+    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "e2ee.post", "key");
+    refused(() -> limits.command("Bearer n.secret", "e2ee.post", "key"));
+    // Рисунок по-прежнему со своим счётом.
+    for (int i = 0; i < 300; i++) limits.command("Bearer n.secret", "gartic.draw", null);
+    refused(() -> limits.command("Bearer n.secret", "gartic.draw", null));
+  }
+
+  /** У каждого вида свой счёт; незнакомый вид считается тоже — и не дороже самого редкого. */
+  @Test
+  void everyEncryptionKindIsCountedOnItsOwn() {
+    var limits = RateLimits.inMemory();
+    for (var kind : E2eePost.values()) {
+      for (int i = 0; i < kind.perMinute; i++)
+        limits.command("Bearer m.secret", "e2ee.post", kind.word);
+      refused(() -> limits.command("Bearer m.secret", "e2ee.post", kind.word));
+    }
+    for (int i = 0; i < 12; i++)
+      limits.command("Bearer m.secret", "e2ee.post", i % 2 == 0 ? "zzz" : null);
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "zzz"));
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "other"));
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", null));
+    // Чужой пропуск — чужой счёт.
+    limits.command("Bearer n.secret", "e2ee.post", "beat");
   }
 }

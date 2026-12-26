@@ -377,6 +377,7 @@ node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn
 | `stream.meeting.max-duration` | `MEETING_MAX_DURATION` | `24 hours` | потолок длительности встречи; `never` — без потолка |
 | `stream.meeting.warn-before` | `MEETING_WARN_BEFORE` | `15 minutes` | за сколько до конца встреча предупреждает всех |
 | `stream.chat.room-history` | `CHAT_ROOM_HISTORY` | `1000` | сообщений в комнате; сверх уходят старейшие |
+| `stream.chat.room-history-bytes` | `CHAT_ROOM_HISTORY_BYTES` | `4194304` | байт истории в шифрованной встрече; сверх уходят старейшие. Им же ограничена лента вернувшегося: длиннее — снимок. От 1 048 576 до 16 777 216 и не больше половины `stream.socket.outbox-bytes` — иначе ядро при `E2EE` не `off` не запускается. Открытой встречи не касается |
 | `stream.chat.executable-attachments` | `CHAT_EXECUTABLE_ATTACHMENTS` | `warn` | файлы, запускающие программу: `warn` — предупреждение, `block` — не принимать, `allow` |
 | `stream.abuse.per-ip.uploads` | `ABUSE_IP_UPLOADS` | `2GB per 1 day` | сколько байт загружает один адрес за срок (A10); не больше пятой части `total-max-bytes`; `off` — без квоты |
 | `stream.meeting.presence-check` | `MEETING_PRESENCE_CHECK` | `2 hours` | «Вы ещё здесь?»: кто столько не говорил, не трогал мышь и клавиатуру и не держал камеру, видит вопрос; `never` — не спрашивать |

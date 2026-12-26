@@ -39,6 +39,8 @@ public class CommandDispatcher {
     */
     if (command.type().equals("media.lost") && "ice-failed".equals(command.option()))
       metrics.joined("media", "ice_failed");
+    // Вид принятого сообщения — всегда слово из готового набора: незнакомое комната отвергла.
+    if (command.type().equals("e2ee.post")) metrics.encryptionPost(command.option());
     try {
       switch (command.type()) {
         case "leave" ->

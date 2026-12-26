@@ -151,6 +151,15 @@ public class Metrics {
         .increment();
   }
 
+  /** Принятое сообщение шифрования; {@code kind} — слово вида из {@code E2eePost}. */
+  public void encryptionPost(String kind) {
+    Counter.builder("cord.e2ee.posts")
+        .description("Принятые сообщения шифрования по виду")
+        .tag("kind", kind)
+        .register(registry)
+        .increment();
+  }
+
   /** Отказ ядра: код из реестра ошибок и статус HTTP. */
   public void refused(String code, int status) {
     Counter.builder("cord.errors")

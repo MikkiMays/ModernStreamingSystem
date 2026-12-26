@@ -165,12 +165,17 @@ public record StreamProperties(
    * (кольцо). Раньше на тысячном сообщении сервер отказывал всем, и один участник мог заглушить чат
    * на сутки.
    *
+   * <p>{@code roomHistoryBytes} — сколько байт истории держит шифрованная встреча: длины текста
+   * ядро не видит, и одного числа сообщений там мало. Открытой встречи не касается.
+   *
    * <p>{@code executableAttachments} — что делать с файлом, который может запустить программу:
    * {@code warn} — пометить и предупредить при скачивании, {@code block} — не принимать, {@code
    * allow} — как любой другой.
    */
   public record Chat(
-      @Min(50) @Max(10000) int roomHistory, @NotNull Executables executableAttachments) {
+      @Min(50) @Max(10000) int roomHistory,
+      @Min(1_048_576) @Max(16_777_216) long roomHistoryBytes,
+      @NotNull Executables executableAttachments) {
     public enum Executables {
       WARN,
       BLOCK,
@@ -375,6 +380,23 @@ public record StreamProperties(
         && !keep.content().isNegative()
         && keep.messages().compareTo(keep.content()) <= 0
         && keep.closedHistory().compareTo(keep.content()) <= 0;
+  }
+
+  /**
+   * Снимок шифрованной встречи несёт всю её историю, и очередь сокета обязана вместить его с
+   * запасом: иначе сокет закрывался бы у каждого входящего. При выключенном флаге шифрованных
+   * встреч сервер не создаёт, и спрашивать не о чем.
+   */
+  @AssertTrue(
+      message =
+          "stream.chat.room-history-bytes must not exceed half of stream.socket.outbox-bytes while"
+              + " stream.e2ee is not off")
+  public boolean isEncryptedHistoryFittingTheSocket() {
+    return e2ee == null
+        || e2ee == E2ee.OFF
+        || chat == null
+        || socket == null
+        || chat.roomHistoryBytes() <= socket.outboxBytes() / 2;
   }
 
   @AssertTrue(message = "File quota must not exceed room quota, which must not exceed total quota")

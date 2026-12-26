@@ -347,6 +347,9 @@ class RoomModeContentTest {
         "board.close",
         "board.settings",
         "board.clear");
+    allowed(
+        "сообщения шифрования: содержимого сервер не разбирает, а пересылаемого и не хранит",
+        "e2ee.post");
   }
 
   /**

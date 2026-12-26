@@ -767,6 +767,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/rooms/{id}/e2ee/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["cards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rooms/{id}/events": {
         parameters: {
             query?: never;
@@ -1196,16 +1212,22 @@ export interface components {
             term?: string;
         };
         Command: {
+            boxes?: {
+                [key: string]: string;
+            };
             card?: string;
             /** Format: int64 */
             chips?: number;
             /** Format: uuid */
             commandId: string;
             contentId?: string;
+            data?: string;
+            envelope?: string;
             /** Format: int64 */
             generation?: number;
             image?: string;
             kind?: string;
+            only?: boolean;
             option?: string;
             /** Format: int64 */
             positionMs?: number;
@@ -1214,8 +1236,9 @@ export interface components {
             seat?: number;
             targetId?: string;
             text?: string;
+            to?: string[];
             /** @enum {string} */
-            type: "leave" | "close" | "invite.create" | "invite.revoke" | "participant.remove" | "participant.approve" | "message.send" | "media.lost" | "media.restored" | "media.stall" | "screen.started" | "screen.preview" | "view.open" | "view.close" | "view.playing" | "microphone.mute" | "media.decode" | "profile.avatar" | "watch.open" | "watch.play" | "watch.pause" | "watch.seek" | "watch.close" | "poker.open" | "poker.close" | "poker.sit" | "poker.stand" | "poker.deal" | "poker.next" | "poker.act" | "poker.settings" | "poker.rebuy" | "poker.reveal" | "durak.open" | "durak.close" | "durak.sit" | "durak.stand" | "durak.deal" | "durak.act" | "durak.settings" | "durak.react" | "chess.open" | "chess.close" | "chess.sit" | "chess.stand" | "chess.start" | "chess.settings" | "chess.move" | "chess.act" | "gartic.open" | "gartic.close" | "gartic.join" | "gartic.leave" | "gartic.settings" | "gartic.start" | "gartic.choose" | "gartic.draw" | "gartic.canvas" | "gartic.guess" | "gartic.submit" | "gartic.reveal" | "presence.confirm" | "self.deafen" | "camera.hold" | "board.open" | "board.close" | "board.settings" | "board.clear";
+            type: "leave" | "close" | "invite.create" | "invite.revoke" | "participant.remove" | "participant.approve" | "message.send" | "media.lost" | "media.restored" | "media.stall" | "screen.started" | "screen.preview" | "view.open" | "view.close" | "view.playing" | "microphone.mute" | "media.decode" | "profile.avatar" | "watch.open" | "watch.play" | "watch.pause" | "watch.seek" | "watch.close" | "poker.open" | "poker.close" | "poker.sit" | "poker.stand" | "poker.deal" | "poker.next" | "poker.act" | "poker.settings" | "poker.rebuy" | "poker.reveal" | "durak.open" | "durak.close" | "durak.sit" | "durak.stand" | "durak.deal" | "durak.act" | "durak.settings" | "durak.react" | "chess.open" | "chess.close" | "chess.sit" | "chess.stand" | "chess.start" | "chess.settings" | "chess.move" | "chess.act" | "gartic.open" | "gartic.close" | "gartic.join" | "gartic.leave" | "gartic.settings" | "gartic.start" | "gartic.choose" | "gartic.draw" | "gartic.canvas" | "gartic.guess" | "gartic.submit" | "gartic.reveal" | "presence.confirm" | "self.deafen" | "camera.hold" | "board.open" | "board.close" | "board.settings" | "board.clear" | "e2ee.post";
             under?: string;
         };
         Connect: {
@@ -1427,6 +1450,14 @@ export interface components {
             seat: number;
             turn: boolean;
         };
+        E2eeCard: {
+            card: string;
+            participantId: string;
+            profile: string | null;
+        };
+        E2eeCards: {
+            cards: components["schemas"]["E2eeCard"][];
+        };
         Entry: {
             /** Format: int64 */
             archivedAt?: number;
@@ -1478,11 +1509,12 @@ export interface components {
             /** Format: int64 */
             sequence: number;
             /** @enum {string} */
-            type: "room.changed" | "message.created" | "files.changed" | "screen.started" | "screen.first_viewer" | "meeting.warning" | "maintenance.warning";
+            type: "room.changed" | "message.created" | "files.changed" | "screen.started" | "screen.first_viewer" | "meeting.warning" | "maintenance.warning" | "e2ee.card" | "e2ee.profile";
             /** Format: int32 */
             version: number;
         };
         EventPayload: {
+            data?: string;
             message: components["schemas"]["Message"] | null;
             participantId?: string | null;
             screenId?: string | null;
@@ -4010,6 +4042,32 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["DurakSummary"][];
+                };
+            };
+        };
+    };
+    cards: {
+        parameters: {
+            query?: {
+                ids?: string[];
+            };
+            header: {
+                Authorization: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["E2eeCards"];
                 };
             };
         };

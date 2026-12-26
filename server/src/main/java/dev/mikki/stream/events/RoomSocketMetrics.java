@@ -1,5 +1,6 @@
 package dev.mikki.stream.events;
 
+import dev.mikki.stream.room.E2eePost;
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -7,7 +8,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * Сокеты встречи, которые не успевают за ней (Р-177): сколько закрыто и почему, сколько досылок
- * пропущено, пока сокет не выбрал очередь. Ни встречи, ни участника в метках нет.
+ * пропущено, пока сокет не выбрал очередь. И пакеты шифрования, которые сокеты разнесли по
+ * адресатам, — по видам. Ни встречи, ни участника в метках нет.
  */
 @Component
 public class RoomSocketMetrics {
@@ -34,6 +36,15 @@ public class RoomSocketMetrics {
         .register(registry);
     FunctionCounter.builder("cord.room.flushes.skipped", sockets, RoomSocket::skipped)
         .description("Досылки, пропущенные до разбора очереди сокета")
+        .register(registry);
+    for (var kind : E2eePost.values())
+      if (!kind.stored())
+        FunctionCounter.builder("cord.e2ee.packets", sockets, s -> s.relayed(kind))
+            .description("Пакеты шифрования, положенные в очереди сокетов")
+            .tag("kind", kind.word)
+            .register(registry);
+    FunctionCounter.builder("cord.e2ee.packets.lost", sockets, RoomSocket::unrelayed)
+        .description("Пакеты шифрования, которых очередь адресата не взяла")
         .register(registry);
   }
 }

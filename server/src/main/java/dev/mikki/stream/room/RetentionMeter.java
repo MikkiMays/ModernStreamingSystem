@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@code cord_retention_deleted_total{kind}} — сколько записей, файлов и элементов ушло по
  *       сроку с запуска ядра: {@code message}, {@code room_event}, {@code attachment}, {@code
  *       board_element}, {@code board_file}, {@code watch}, {@code game_summary}, {@code avatar},
- *       {@code support_text}, {@code participant}, {@code audit}, …
+ *       {@code support_text}, {@code participant}, {@code audit}, {@code e2ee_card}, …
  *   <li>{@code cord_retention_oldest_content_seconds{kind}} — сколько лет самому старому
  *       содержимому каждого вида после последней почасовой очистки; больше 25 ч — очистка не
  *       справилась (оповещение {@code CordContentRetention}).

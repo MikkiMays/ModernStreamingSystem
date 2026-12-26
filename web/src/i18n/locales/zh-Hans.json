@@ -3769,6 +3769,7 @@
     "DURAK_UNBEATEN": "桌上还有未压住的牌",
     "DURAK_WAITING": "你不在这一局中",
     "DURAK_WEAK": "这张牌压不住那张牌",
+    "E2EE_CARD_TAKEN": "会议已在另一个窗口中打开。请重新加入",
     "E2EE_CLIENT_REQUIRED": "要使用加密会议，请刷新页面或更新应用",
     "E2EE_CONTENT": "加密会议暂不支持此功能",
     "E2EE_REQUIRED": "此服务器只创建加密会议。请刷新页面或更新应用",

@@ -69,6 +69,8 @@ public class RoomService {
   /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
   private final Heartbeat heartbeat;
 
+  private final RetentionMeter retention;
+
   public RoomService(
       RoomRepository rooms,
       StreamProperties config,
@@ -81,8 +83,10 @@ public class RoomService {
       Maintenance maintenance,
       dev.mikki.stream.nodes.MediaNodes nodes,
       dev.mikki.stream.nodes.LossReports losses,
-      Heartbeat heartbeat) {
+      Heartbeat heartbeat,
+      RetentionMeter retention) {
     this.heartbeat = heartbeat;
+    this.retention = retention;
     this.nodes = nodes;
     this.losses = losses;
     this.rooms = rooms;
@@ -1230,6 +1234,9 @@ public class RoomService {
     room.closedWith = null;
     room.members.values().forEach(m -> m.atClose = null);
     freezeHistory(room, room.closedAt);
+    // Конец встречи карточки уже унёс; здесь — на случай, если её завершил прежний образ ядра.
+    forgetCards(room);
+    forgetJournal(room);
     room.closedAt = null;
     room.mediaDrained = false;
     // Открытая заново встреча — новая встреча: её время идёт с нового начала, и потолок
@@ -2734,6 +2741,18 @@ public class RoomService {
     return member.mediaAllowed();
   }
 
+  /**
+   * Видит ли жизнь встречи строка с этим номером — для того, что рассылается мимо ленты и снимка.
+   * Сменённый и исключённый — не внутри: их пропуск встречу уже не читает ({@link #reader}).
+   */
+  private boolean insideNow(RoomState room, String participantId) {
+    var member = room.members.get(participantId);
+    return member != null
+        && member.replacedBy == null
+        && member.status != REMOVED
+        && inside(room, member);
+  }
+
   private Snapshot snapshotFor(RoomState room, RoomState.Member member) {
     return snapshotFor(frame(room), member);
   }
@@ -2796,8 +2815,10 @@ public class RoomService {
    */
   @Transactional
   public Ack command(String roomId, String credential, Command command, String address) {
+    var post = command.type().equals("e2ee.post") ? posted(roomId, credential, command) : null;
     var room = lockFor(roomId, credential);
     var member = authenticate(room, credential);
+    requireItsFields(room, command);
     if (command.type().equals("media.stall")) {
       // Подсказка ядру, а не состояние (R200 §5.3, Р-105): входящее молчание при живом по мнению
       // SDK соединении. Участник остаётся CONNECTED, снимок не меняется, события не идут, квитанция
@@ -2808,6 +2829,7 @@ public class RoomService {
         losses.stall(nodes.resolve(room.mediaNode).id(), member.id, now());
       return new Ack(command.commandId(), true, room.sequence, null);
     }
+    if (post != null && !post.stored()) return relay(room, member, post, command);
     return receipt(
         "command:" + roomId + ":" + member.id,
         command.commandId(),
@@ -3344,36 +3366,41 @@ public class RoomService {
               Permissions.require(room, member, Action.BOARD_CLEAR);
               events.publishEvent(new BoardCleared(room.id, member.id));
             }
+            case "e2ee.post" -> {
+              if (!keep(room, member, post, command.data()))
+                return new Ack(command.commandId(), true, room.sequence, null);
+            }
             case "message.send" -> {
               requireActive(room, member);
-              requirePlain(room);
-              if (command.text() == null || command.text().isBlank())
-                throw new Problem(400, "EMPTY_MESSAGE", "Введите сообщение");
-              if (member.human()) chatAllowed(room, member, command.text().strip(), address);
-              // Кольцо, а не стена (A6): сверх потолка уходят старейшие. Раньше на тысячном
-              // сообщении сервер отказывал всем, и один участник мог заглушить чат на сутки.
-              long stored =
+              var content = said(room, command);
+              if (member.human()) chatAllowed(room, member, content, address);
+              if (room.encrypted()) makeRoomFor(room, content);
+              else {
+                // Кольцо, а не стена (A6): сверх потолка уходят старейшие. Раньше на тысячном
+                // сообщении сервер отказывал всем, и один участник мог заглушить чат на сутки.
+                long stored =
+                    rooms
+                        .jdbc()
+                        .sql("SELECT COUNT(*) FROM messages WHERE room_id=?")
+                        .param(room.id)
+                        .query(Long.class)
+                        .single();
+                int cap = config.chat().roomHistory();
+                if (stored >= cap)
                   rooms
                       .jdbc()
-                      .sql("SELECT COUNT(*) FROM messages WHERE room_id=?")
-                      .param(room.id)
-                      .query(Long.class)
-                      .single();
-              int cap = config.chat().roomHistory();
-              if (stored >= cap)
-                rooms
-                    .jdbc()
-                    .sql(
-                        "DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE room_id=?"
-                            + " ORDER BY created_at, id LIMIT ?)")
-                    .params(room.id, stored - cap + 1)
-                    .update();
+                      .sql(
+                          "DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE room_id=?"
+                              + " ORDER BY created_at, id LIMIT ?)")
+                      .params(room.id, stored - cap + 1)
+                      .update();
+              }
               var msg =
                   new RoomState.Message(
                       UUID.randomUUID().toString(),
                       member.id,
                       member.name,
-                      command.text().strip(),
+                      content,
                       now(),
                       expiry(now(), room));
               rooms
@@ -3416,7 +3443,8 @@ public class RoomService {
           }
           // Сообщение о себе уже сказало (`message.created`), и больше в комнате ничего не
           // изменилось: второе событие заставляло каждого перечитать снимок ещё раз (22.12.2026).
-          if (!command.type().equals("message.send"))
+          // Карточка шифрованной встречи (`e2ee.card`, `e2ee.profile`) — так же.
+          if (!command.type().equals("message.send") && post == null)
             emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
           // Стол мог назначить себе срок — конец хода, паузу перед следующей раздачей. Часы
@@ -3426,11 +3454,208 @@ public class RoomService {
         });
   }
 
+  /**
+   * Вид сообщения шифрования — после проверки формы и до замка комнаты: негодное сообщение не стоит
+   * в очереди перед людьми встречи и ничего не читает, кроме пропуска ({@link #verify}).
+   */
+  private E2eePost posted(String roomId, String credential, Command command) {
+    verify(roomId, credential);
+    var kind = E2eePost.of(command.option());
+    if (kind == null) throw E2eePost.invalid();
+    kind.check(command);
+    var memberId = credential.replaceFirst("^Bearer ", "").split("\\.", 2)[0];
+    if (kind == E2eePost.CARD && !E2eePost.cardOf(command.data(), memberId))
+      throw E2eePost.invalid();
+    return kind;
+  }
+
+  /**
+   * Сообщения и поля шифрования — только в шифрованной встрече: в открытой такая команда — ошибка
+   * клиента, и следа она не оставляет.
+   */
+  private static void requireItsFields(RoomState room, Command command) {
+    if (!room.encrypted() && (command.type().equals("e2ee.post") || E2eePost.marked(command)))
+      throw E2eePost.invalid();
+  }
+
+  /**
+   * Переслать сообщение шифрования тем, кто сейчас во встрече. Ядро — почтальон: решает, кому, — и
+   * забывает. Ни квитанции, ни события в журнале встречи, ни записи комнаты: сохранить нечего, а
+   * отложить некуда.
+   *
+   * <p>Квитанции нет — и повтор команды с тем же номером уходит ещё раз. Получатели повтор
+   * переносят: так устроен протокол, а потерянный ответ для отправителя неотличим от потерянной
+   * команды.
+   *
+   * <p>ПОРЯДОК. Событие публикуется под замком комнаты и в потоке команды: что от одного
+   * отправителя принято раньше, то раньше и встанет в очереди получателей ({@code RoomSocket}).
+   */
+  private Ack relay(RoomState room, RoomState.Member member, E2eePost kind, Command command) {
+    requireActive(room, member);
+    if (!member.human() || !inside(room, member)) throw sessionEnded();
+    var named =
+        switch (kind) {
+          case NEED, ASK, HIST -> command.to();
+          case KEY ->
+              Boolean.TRUE.equals(command.only())
+                  ? command.boxes().keySet()
+                  : room.members.keySet();
+          default -> room.members.keySet();
+        };
+    var to = new LinkedHashSet<String>();
+    for (var id : named)
+      if (!id.equals(member.id) && insideNow(room, id) && room.members.get(id).human()) to.add(id);
+    if (!to.isEmpty()) {
+      var boxes = new HashMap<String, String>();
+      if (command.boxes() != null) boxes.putAll(command.boxes());
+      boxes.keySet().retainAll(to);
+      events.publishEvent(new E2eeCast(room.id, member.id, kind.word, command.data(), boxes, to));
+    }
+    return new Ack(command.commandId(), true, room.sequence, null);
+  }
+
+  /**
+   * Сохранить карточку участника или запись о его картинке ({@link E2eePost#stored}) и сказать о
+   * ней встрече; под замком комнаты. Присылает её человек, который занимает место, — и ожидающий у
+   * двери: срока восстановления у него нет.
+   *
+   * <p>Карточка у строки одна, первая записанная: по ней остальные уже зашифровали ключи, и замена
+   * оставила бы их без адресата. Та же ещё раз — не ошибка и не событие.
+   *
+   * @return изменилось ли что-то
+   */
+  private boolean keep(RoomState room, RoomState.Member member, E2eePost kind, String data) {
+    requireOpen(room);
+    if (!member.human() || !member.occupiesSeat()) throw sessionEnded();
+    if (member.status != WAITING) requireActive(room, member);
+    var known =
+        rooms
+            .jdbc()
+            .sql("SELECT card, profile FROM e2ee_cards WHERE room_id=? AND member_id=?")
+            .params(room.id, member.id)
+            .query((row, _) -> new E2eeCard(member.id, row.getString(1), row.getString(2)))
+            .optional();
+    if (kind == E2eePost.PROFILE) {
+      if (known.isEmpty()) throw E2eePost.invalid();
+      if (data.equals(known.get().profile())) return false;
+      rooms
+          .jdbc()
+          .sql("UPDATE e2ee_cards SET profile=? WHERE room_id=? AND member_id=?")
+          .params(data, room.id, member.id)
+          .update();
+      emit(room, "e2ee.profile", EventPayload.e2ee(member.id, data));
+      return true;
+    }
+    if (known.isPresent()) {
+      if (data.equals(known.get().card())) return false;
+      throw Problem.conflict(
+          "E2EE_CARD_TAKEN", "Встреча уже открыта в другом окне. Войдите заново");
+    }
+    rooms
+        .jdbc()
+        .sql("INSERT INTO e2ee_cards(room_id,member_id,card,created_at) VALUES(?,?,?,?)")
+        .params(room.id, member.id, data, now())
+        .update();
+    emit(room, "e2ee.card", EventPayload.e2ee(member.id, data));
+    return true;
+  }
+
+  /**
+   * Что сказано сообщением чата: у открытой встречи — текст, у шифрованной — конверт. Конверт ядро
+   * хранит и отдаёт как есть: прочесть его могут только участники.
+   */
+  private String said(RoomState room, Command command) {
+    if (room.encrypted() && command.envelope() != null) {
+      if (command.text() != null) throw E2eePost.invalid();
+      return command.envelope();
+    }
+    if (command.text() == null || command.text().isBlank())
+      throw new Problem(400, "EMPTY_MESSAGE", "Введите сообщение");
+    requirePlain(room);
+    return command.text().strip();
+  }
+
+  /**
+   * Место в истории шифрованной встречи для этого конверта. Кольцо то же, что у открытой, — сверх
+   * потолка уходят старейшие, — но потолков два: число и объём. Длины текста ядро не видит, а
+   * конверт бывает в восемь раз длиннее открытого сообщения; историю же несёт каждый снимок —
+   * каждому входящему и в очереди каждого сокета. Шифрование не делает встречу тяжелее открытой.
+   *
+   * <p>Счёт идёт от новых к старым: остаются те, что помещаются вместе с новым, — уходят только
+   * старейшие, подряд и ни одним больше. {@code OCTET_LENGTH} — потому что его Postgres отдаёт, не
+   * разворачивая длинную строку; конверт — ASCII, и байты в нём те же знаки.
+   */
+  private void makeRoomFor(RoomState room, String envelope) {
+    int count = config.chat().roomHistory();
+    long bytes = config.chat().roomHistoryBytes() - envelope.length();
+    boolean fits =
+        rooms
+            .jdbc()
+            .sql(
+                "SELECT COUNT(*), COALESCE(SUM(OCTET_LENGTH(content)), 0) FROM messages"
+                    + " WHERE room_id=?")
+            .param(room.id)
+            .query((row, _) -> row.getLong(1) < count && row.getLong(2) <= bytes)
+            .single();
+    if (fits) return;
+    rooms
+        .jdbc()
+        .sql(
+            "DELETE FROM messages WHERE id IN (SELECT id FROM (SELECT id,"
+                + " ROW_NUMBER() OVER (ORDER BY created_at DESC, id DESC) AS place,"
+                + " SUM(OCTET_LENGTH(content)) OVER (ORDER BY created_at DESC, id DESC"
+                + " ROWS UNBOUNDED PRECEDING) AS bytes"
+                + " FROM messages WHERE room_id=?) AS ring WHERE place>=? OR bytes>?)")
+        .params(room.id, count, bytes)
+        .update();
+  }
+
+  /**
+   * Карточки шифрованной встречи — тому, кто в ней ({@link #inside}). Без {@code ids} — тех, кто
+   * занимает место сейчас, и у двери тоже; с {@code ids} — названных строк в любом состоянии: по
+   * карточке вышедшего читают то, что он прислал. У завершённой встречи карточек нет ({@link
+   * #forgetCards}).
+   *
+   * <p>ПОРЯДОК ОТВЕТА — по номеру строки как байтам без знака: клиенты разбирают карточки в одном
+   * порядке. Номера — строки в нижнем регистре, и порядок таких строк и есть порядок байтов. Не
+   * {@code UUID.compareTo} — он сравнивает половины номера как числа со знаком — и не порядок базы:
+   * правила сравнения текста у каждой свои.
+   */
+  public E2eeCards cards(String roomId, String credential, List<String> ids) {
+    var room = read(roomId);
+    var member = authenticate(room, credential);
+    if (!room.encrypted()) throw E2eePost.invalid();
+    if (!inside(room, member)) throw Problem.forbidden();
+    limits.member("e2ee-cards:" + member.id, 60);
+    var rows =
+        ids != null
+            ? ids
+            : room.members.values().stream()
+                .filter(RoomState.Member::occupiesSeat)
+                .map(one -> one.id)
+                .toList();
+    if (rows.isEmpty()) return new E2eeCards(List.of());
+    return new E2eeCards(
+        rooms
+            .jdbc()
+            .sql(
+                "SELECT member_id, card, profile FROM e2ee_cards"
+                    + " WHERE room_id=:room AND member_id IN (:rows)")
+            .param("room", room.id)
+            .param("rows", rows)
+            .query((row, _) -> new E2eeCard(row.getString(1), row.getString(2), row.getString(3)))
+            .list()
+            .stream()
+            .sorted(Comparator.comparing(E2eeCard::participantId))
+            .toList());
+  }
+
   /** The room lock and receipt also serialize concurrent host requests and retries. */
   @Transactional
   public Ack muteMicrophone(String roomId, String credential, Command command, Runnable mute) {
     var room = lockFor(roomId, credential);
     var member = authenticate(room, credential);
+    requireItsFields(room, command);
     Permissions.require(room, member, Action.PARTICIPANT_MUTE);
     requireActive(room, member);
     var target = room.members.get(command.targetId());
@@ -3740,6 +3965,7 @@ public class RoomService {
     room.board = null;
     games.forget(room.id);
     freezeHistory(room, room.closedAt);
+    forgetCards(room);
     // Встреча беседы: кто сидел сейчас, прочтёт итог и после того, как закрытие вывело его из
     // встречи (`reader`). Остальным встречам дверь открыта и так, а что за ней видно, решает
     // пометка участника `atClose` — она ниже, у всех встреч.
@@ -3789,6 +4015,29 @@ public class RoomService {
     rooms.save(room, now());
     events.publishEvent(new RoomChanged(room.id));
     return room;
+  }
+
+  /**
+   * Карточки не переживают встречу. Комната живёт дольше неё — сохранённую и закреплённую за
+   * беседой открывают заново, — и без этой уборки карточки прежних встреч копились бы в ней.
+   */
+  private void forgetCards(RoomState room) {
+    if (!room.encrypted()) return;
+    retention.deleted(
+        "e2ee_card",
+        rooms.jdbc().sql("DELETE FROM e2ee_cards WHERE room_id=?").param(room.id).update());
+  }
+
+  /**
+   * Открытая заново шифрованная встреча журнала прежней не продолжает: в событиях лежат копии
+   * карточек тех, кто был в ней. Кто назовёт старый номер, получит снимок. Конец встречи журнала не
+   * трогает: её последнее событие ещё рассылают.
+   */
+  private void forgetJournal(RoomState room) {
+    if (!room.encrypted()) return;
+    retention.deleted(
+        "room_event",
+        rooms.jdbc().sql("DELETE FROM room_events WHERE room_id=?").param(room.id).update());
   }
 
   private void freezeHistory(RoomState room, long endedAt) {
@@ -4013,15 +4262,10 @@ public class RoomService {
 
     /**
      * Видит ли участник сокета жизнь встречи — для того, что рассылается мимо ленты и снимка (кадр
-     * превью). Правило то же, что у них ({@link RoomService#inside}); сменённый и исключённый — не
-     * внутри: их пропуск встречу уже не читает ({@link #reader}).
+     * превью). Правило то же, что у них ({@link RoomService#inside}).
      */
     public boolean inside(String participantId) {
-      var member = frame.room.members.get(participantId);
-      return member != null
-          && member.replacedBy == null
-          && member.status != REMOVED
-          && RoomService.this.inside(frame.room, member);
+      return insideNow(frame.room, participantId);
     }
 
     public Replay replay(String credential, long after) {
@@ -4045,8 +4289,12 @@ public class RoomService {
      * Лента после номера — ровно до этой комнаты. Журнал читается позже комнаты, и в нём бывают
      * события новее неё: их разошлёт проход, который за ними и придёт. Иначе сокет обгонял бы
      * комнату, по которой ему отвечают.
+     *
+     * <p>Длинной ленты в шифрованной встрече нет ({@link #outgrown}): пустой ответ значит «досылать
+     * не с чего», и вернувшийся получает снимок, как после обрезки журнала.
      */
     private List<Event> feed(long after) {
+      if (frame.room.encrypted() && outgrown(after)) return List.of();
       return rooms
           .jdbc()
           .sql(
@@ -4058,6 +4306,23 @@ public class RoomService {
           .stream()
           .map(e -> Json.read(e, Event.class))
           .toList();
+    }
+
+    /**
+     * Весит ли лента шифрованной встречи после номера больше, чем её история ({@link
+     * RoomService#makeRoomFor}): вернувшемуся ядро не досылает больше, чем вошедшему впервые.
+     * Считает база — самих событий ради отказа ядро не читает.
+     */
+    private boolean outgrown(long after) {
+      return rooms
+              .jdbc()
+              .sql(
+                  "SELECT COALESCE(SUM(OCTET_LENGTH(body)), 0) FROM room_events WHERE room_id=?"
+                      + " AND sequence>? AND sequence<=? AND expires_at>?")
+              .params(frame.room.id, after, frame.room.sequence, now())
+              .query(Long.class)
+              .single()
+          > config.chat().roomHistoryBytes();
     }
   }
 

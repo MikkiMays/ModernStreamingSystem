@@ -658,6 +658,12 @@
       },
       "Command": {
         "properties": {
+          "boxes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "card": {
             "maxLength": 2,
             "minLength": 0,
@@ -680,6 +686,18 @@
             "pattern": "[A-Za-z0-9_-]*",
             "type": "string"
           },
+          "data": {
+            "maxLength": 21846,
+            "minLength": 0,
+            "pattern": "[A-Za-z0-9_-]*",
+            "type": "string"
+          },
+          "envelope": {
+            "maxLength": 32771,
+            "minLength": 0,
+            "pattern": "e1:[A-Za-z0-9_-]+",
+            "type": "string"
+          },
           "generation": {
             "format": "int64",
             "type": "integer"
@@ -693,6 +711,9 @@
           "kind": {
             "pattern": "video|channel",
             "type": "string"
+          },
+          "only": {
+            "type": "boolean"
           },
           "option": {
             "maxLength": 24,
@@ -725,6 +746,15 @@
             "maxLength": 4000,
             "minLength": 0,
             "type": "string"
+          },
+          "to": {
+            "items": {
+              "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 0,
+            "type": "array"
           },
           "type": {
             "enum": [
@@ -795,7 +825,8 @@
               "board.open",
               "board.close",
               "board.settings",
-              "board.clear"
+              "board.clear",
+              "e2ee.post"
             ],
             "type": "string"
           },
@@ -1521,6 +1552,42 @@
         ],
         "type": "object"
       },
+      "E2eeCard": {
+        "properties": {
+          "card": {
+            "type": "string"
+          },
+          "participantId": {
+            "type": "string"
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "card",
+          "participantId",
+          "profile"
+        ],
+        "type": "object"
+      },
+      "E2eeCards": {
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/E2eeCard"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cards"
+        ],
+        "type": "object"
+      },
       "Entry": {
         "properties": {
           "archivedAt": {
@@ -1679,7 +1746,9 @@
               "screen.started",
               "screen.first_viewer",
               "meeting.warning",
-              "maintenance.warning"
+              "maintenance.warning",
+              "e2ee.card",
+              "e2ee.profile"
             ],
             "type": "string"
           },
@@ -1700,6 +1769,9 @@
       },
       "EventPayload": {
         "properties": {
+          "data": {
+            "type": "string"
+          },
           "message": {
             "oneOf": [
               {
@@ -7882,6 +7954,56 @@
                     "$ref": "#/components/schemas/DurakSummary"
                   },
                   "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "api-controller"
+        ]
+      }
+    },
+    "/api/v1/rooms/{id}/e2ee/cards": {
+      "get": {
+        "operationId": "cards",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ids",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/E2eeCards"
                 }
               }
             },

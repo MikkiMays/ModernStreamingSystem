@@ -17,8 +17,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.tomcat.websocket.WsSession;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -47,6 +50,8 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
  */
 @Component
 public class RoomSocket extends TextWebSocketHandler {
+  private static final Logger log = LoggerFactory.getLogger(RoomSocket.class);
+
   /** Сокет не успевает за встречей. Вернуться и взять пропущенное — как у доски. */
   static final CloseStatus SLOW = new CloseStatus(4009, "SLOW");
 
@@ -74,8 +79,13 @@ public class RoomSocket extends TextWebSocketHandler {
     /** Номер последнего положенного в очередь. После первой досылки не уменьшается никогда. */
     private long sequence = -1;
 
-    /** Первая досылка прошла: {@code sequence} — отправленное ядром, а не названное клиентом. */
-    private boolean synced;
+    /**
+     * Первая досылка прошла: {@code sequence} — отправленное ядром, а не названное клиентом.
+     * Пишется под замком сокета, а пересылка ({@link #cast}) читает без него: кто увидел {@code
+     * true}, у того {@code authenticated} и первый снимок уже в очереди, а встреча и участник
+     * названы.
+     */
+    private volatile boolean synced;
 
     /** Сколько раз сокет пробовал войти ({@code auth}). */
     int attempts;
@@ -157,6 +167,14 @@ public class RoomSocket extends TextWebSocketHandler {
   private final AtomicLong overflowed = new AtomicLong();
   private final AtomicLong farewells = new AtomicLong();
   private final AtomicLong skipped = new AtomicLong();
+
+  /** Пакеты шифрования, положенные в очереди, — по видам; виды известны заранее. */
+  private final Map<String, AtomicLong> relayed =
+      Arrays.stream(E2eePost.values())
+          .filter(kind -> !kind.stored())
+          .collect(Collectors.toUnmodifiableMap(kind -> kind.word, _ -> new AtomicLong()));
+
+  private final AtomicLong unrelayed = new AtomicLong();
 
   private final RoomService rooms;
   private final RateLimits limits;
@@ -303,7 +321,7 @@ public class RoomSocket extends TextWebSocketHandler {
           send(c, Map.of("type", "pong", "serverTime", rooms.now(), "requestId", requestId));
         } else if (type.equals("command")) {
           var command = Json.read(body.path("command").toString(), Contracts.Command.class);
-          limits.command(c.credential, command.type());
+          limits.command(c.credential, command.type(), command.option());
           if (!validator.validate(command).isEmpty())
             throw new Problem(
                 400, "INVALID_COMMAND", "Это действие сейчас недоступно. Обновите страницу");
@@ -502,6 +520,16 @@ public class RoomSocket extends TextWebSocketHandler {
     return skipped.get();
   }
 
+  /** Пакеты шифрования этого вида, положенные в очереди сокетов, — с подъёма ядра. */
+  long relayed(E2eePost kind) {
+    return relayed.get(kind.word).get();
+  }
+
+  /** Пакеты шифрования, которых очередь адресата не взяла, — с подъёма ядра. */
+  long unrelayed() {
+    return unrelayed.get();
+  }
+
   /** Сколько сокетов держит ядро — тестам. */
   int open() {
     return sockets.size();
@@ -577,6 +605,71 @@ public class RoomSocket extends TextWebSocketHandler {
           c.outbox.ephemeral(frame);
         }
       }
+  }
+
+  /**
+   * Сообщение шифрования — каждому сокету его адресатов: общее тело и, если строке есть пакет,
+   * только её пакет. Кто адресат, решено под замком комнаты ({@link E2eeCast#to}).
+   *
+   * <p>В ПОТОКЕ КОМАНДЫ, а не через {@code fanOut}: там поток на задание, и двое сообщений одного
+   * отправителя обогнали бы друг друга. Держатся при этом замок строки комнаты и, если команда
+   * пришла сокетом, замок соединения отправителя, — поэтому чужой замок соединения здесь брать
+   * нельзя: его держит тот, кто сам ждёт строку комнаты, и замки встали бы навстречу друг другу,
+   * как у превью ({@link #preview}). Ни базы, ни сети здесь тоже нет: класть в очередь можно из
+   * любого потока и под любым замком ({@link Outbox}).
+   *
+   * <p>КТО ЕЩЁ ВХОДИТ, пакета не получает ({@link Connection#synced}): без замка соединения порядок
+   * «сначала {@code authenticated} и снимок» иначе не удержать. Сокет, открытый мгновением позже,
+   * не получил бы его тоже; недостающее клиент после входа просит сам.
+   *
+   * <p>ПОРОГ ДОСЫЛКИ ({@link #skip}) сюда не относится: события сокет догонит по журналу встречи, а
+   * это сообщение нигде не хранится, и отложить его некуда. Действует предел очереди: не
+   * поместилось — сокет закрыт. Отметка «я здесь» не копится — важна последняя.
+   *
+   * <p>НЕ БРОСАЕТ: исключение отсюда сорвало бы команду отправителя. Сбой одного соединения не
+   * мешает остальным, а в журнал приложения идут вид и класс исключения — его текст мог бы
+   * повторить содержимое.
+   */
+  @org.springframework.context.event.EventListener
+  public void cast(E2eeCast cast) {
+    String common = null;
+    var own = new HashMap<String, String>();
+    for (var c : sockets.values())
+      try {
+        if (!c.synced || !cast.roomId().equals(c.roomId) || !cast.to().contains(c.participantId))
+          continue;
+        var box = cast.boxes().get(c.participantId);
+        String text;
+        if (box != null) text = own.computeIfAbsent(c.participantId, _ -> packet(cast, box));
+        else {
+          if (common == null) common = packet(cast, null);
+          text = common;
+        }
+        if (cast.kind().equals(E2eePost.BEAT.word))
+          c.outbox.ephemeral(new Latest("beat:" + cast.from(), text));
+        else if (!c.outbox.reliable(text)) {
+          unrelayed.incrementAndGet();
+          gone(c);
+          continue;
+        }
+        relayed.get(cast.kind()).incrementAndGet();
+      } catch (RuntimeException e) {
+        unrelayed.incrementAndGet();
+        log.warn(
+            "Сообщение шифрования ({}) одному из сокетов не доставлено: {}",
+            cast.kind(),
+            e.getClass().getName());
+      }
+  }
+
+  private static String packet(E2eeCast cast, String box) {
+    var packet = new LinkedHashMap<String, String>();
+    packet.put("type", "e2ee");
+    packet.put("kind", cast.kind());
+    packet.put("from", cast.from());
+    packet.put("data", cast.data());
+    if (box != null) packet.put("box", box);
+    return Json.write(packet);
   }
 
   /**

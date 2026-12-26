@@ -3843,6 +3843,7 @@
     "DURAK_UNBEATEN": "Une carte n'est pas couverte sur la table",
     "DURAK_WAITING": "Vous ne participez pas à cette partie",
     "DURAK_WEAK": "Cette carte ne couvre pas celle-ci",
+    "E2EE_CARD_TAKEN": "La réunion est déjà ouverte dans une autre fenêtre. Rejoignez-la de nouveau",
     "E2EE_CLIENT_REQUIRED": "Pour une réunion chiffrée, rechargez la page ou mettez à jour l'application",
     "E2EE_CONTENT": "Ce n'est pas encore disponible dans une réunion chiffrée",
     "E2EE_REQUIRED": "Ce serveur ne crée que des réunions chiffrées. Rechargez la page ou mettez à jour l'application",

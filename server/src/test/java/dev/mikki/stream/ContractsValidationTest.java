@@ -6,7 +6,12 @@ import dev.mikki.stream.api.TelegramController;
 import dev.mikki.stream.room.Contracts;
 import dev.mikki.stream.room.Names;
 import jakarta.validation.Validation;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -63,6 +68,111 @@ class ContractsValidationTest {
             .as("площадка %s: отказ именно на provider", provider)
             .anyMatch(v -> v.getPropertyPath().toString().equals("provider"));
       }
+    }
+  }
+
+  static final String ROW = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+  /** Команда {@code e2ee.post} с этими полями; вид и форму под него сверяет {@code E2eePost}. */
+  private static Contracts.Command post(
+      String data, Map<String, String> boxes, List<String> to, String envelope) {
+    return new Contracts.Command(
+        UUID.randomUUID(),
+        "e2ee.post",
+        null,
+        null,
+        0,
+        null,
+        null,
+        null,
+        null,
+        "key",
+        null,
+        null,
+        null,
+        null,
+        null,
+        data,
+        boxes,
+        null,
+        to,
+        envelope);
+  }
+
+  private static List<String> rows(int count) {
+    return IntStream.range(0, count).mapToObj(_ -> UUID.randomUUID().toString()).toList();
+  }
+
+  private static Map<String, String> boxes(int count, String box) {
+    var boxes = new HashMap<String, String>();
+    for (var row : rows(count)) boxes.put(row, box);
+    return boxes;
+  }
+
+  /**
+   * Поля сообщений шифрования: base64url без дополнения, номера строк — UUID в нижнем регистре, не
+   * больше 64 пакетов и 64 адресатов. Текст отказа значения не повторяет: его могут напечатать.
+   */
+  @Test
+  void encryptionFieldsAreBounded() {
+    try (var factory = Validation.buildDefaultValidatorFactory()) {
+      var validator = factory.getValidator();
+      var fine = new ArrayList<Contracts.Command>();
+      fine.add(post("A".repeat(21_846), null, null, null));
+      fine.add(post("azAZ09-_", boxes(64, "A".repeat(342)), null, null));
+      fine.add(post("AA", null, rows(64), null));
+      fine.add(post(null, null, null, "e1:" + "A".repeat(32_768)));
+      for (var command : fine) assertThat(validator.validate(command)).isEmpty();
+
+      var broken = new HashMap<String, List<Contracts.Command>>();
+      broken.put(
+          "data",
+          List.of(
+              post("AAAA+", null, null, null),
+              post("AAAA/", null, null, null),
+              post("AAAA=", null, null, null),
+              post("AAAA\n", null, null, null),
+              post("A".repeat(21_847), null, null, null)));
+      broken.put(
+          "boxes",
+          List.of(
+              post("AA", boxes(65, "AA"), null, null),
+              post("AA", Map.of("не-строка", "AA"), null, null),
+              post("AA", Map.of(ROW.toUpperCase(java.util.Locale.ROOT), "AA"), null, null),
+              post("AA", Map.of(ROW, "A".repeat(343)), null, null),
+              post("AA", Map.of(ROW, ""), null, null),
+              post("AA", Map.of(ROW, "AA="), null, null)));
+      broken.put(
+          "to",
+          List.of(
+              post("AA", null, rows(65), null),
+              post("AA", null, List.of("не-строка"), null),
+              post("AA", null, List.of(ROW.toUpperCase(java.util.Locale.ROOT)), null)));
+      broken.put(
+          "envelope",
+          List.of(
+              post(null, null, null, "e1:" + "A".repeat(32_769)),
+              post(null, null, null, "e1:"),
+              post(null, null, null, "e2:AAAA"),
+              post(null, null, null, "AAAA"),
+              post(null, null, null, "e1:AAAA=")));
+      broken.forEach(
+          (field, commands) -> {
+            for (var command : commands)
+              assertThat(validator.validate(command))
+                  .as("поле %s", field)
+                  .isNotEmpty()
+                  .allSatisfy(
+                      v -> {
+                        assertThat(v.getPropertyPath().toString()).startsWith(field);
+                        assertThat(v.getMessage()).doesNotContain("AAAA", "не-строка");
+                      });
+          });
+      // Команда без новых полей проходит, как раньше.
+      assertThat(
+              validator.validate(
+                  new Contracts.Command(UUID.randomUUID(), "message.send", "Привет", null, 0)))
+          .isEmpty();
     }
   }
 

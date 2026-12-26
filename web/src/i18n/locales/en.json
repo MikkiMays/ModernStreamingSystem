@@ -3806,6 +3806,7 @@
     "DURAK_UNBEATEN": "There's an unbeaten card on the table",
     "DURAK_WAITING": "You're not in this game",
     "DURAK_WEAK": "This card doesn't beat that one",
+    "E2EE_CARD_TAKEN": "The meeting is already open in another window. Join again",
     "E2EE_CLIENT_REQUIRED": "For an encrypted meeting, reload the page or update the app",
     "E2EE_CONTENT": "This isn't available in an encrypted meeting yet",
     "E2EE_REQUIRED": "This server only creates encrypted meetings. Reload the page or update the app",

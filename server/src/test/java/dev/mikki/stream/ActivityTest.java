@@ -417,7 +417,8 @@ class ActivityTest {
     limits.member("test-member:" + office, once);
     for (int i = 0; i < 30; i++) {
       refusal(office, refusedBy(() -> limits.member("test-member:" + office, once)));
-      refusal(office, refusedBy(() -> limits.command("Bearer " + office + ".secret", "leave")));
+      refusal(
+          office, refusedBy(() -> limits.command("Bearer " + office + ".secret", "leave", null)));
       // Предел встреч в час у профиля — тот же код, что у адреса, но не про адрес.
       refusal(
           office,

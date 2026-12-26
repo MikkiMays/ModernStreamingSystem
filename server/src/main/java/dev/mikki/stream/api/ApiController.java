@@ -336,13 +336,30 @@ public class ApiController {
     return rooms.replay(room.id, credential, request.after());
   }
 
+  /**
+   * Карточки участников шифрованной встречи: тех, кто сейчас в ней и у двери, или названных {@code
+   * ids} — от одного до 64 номеров строк через запятую.
+   */
+  @GetMapping("/rooms/{id}/e2ee/cards")
+  public Contracts.E2eeCards cards(
+      @PathVariable UUID id,
+      @RequestHeader("Authorization") String credential,
+      @RequestParam(required = false) List<String> ids) {
+    if (ids != null
+        && (ids.isEmpty()
+            || ids.size() > 64
+            || !ids.stream().allMatch(one -> one.matches(Contracts.MEMBER_ID))))
+      throw new IllegalArgumentException("ids");
+    return rooms.cards(id.toString(), credential, ids);
+  }
+
   @PostMapping("/rooms/{id}/commands")
   public Contracts.Ack command(
       @PathVariable UUID id,
       @RequestHeader("Authorization") String credential,
       @Valid @RequestBody Contracts.Command command,
       HttpServletRequest http) {
-    limits.command(credential, command.type());
+    limits.command(credential, command.type(), command.option());
     return commands.execute(id.toString(), credential, command, address.entrant(http));
   }
 

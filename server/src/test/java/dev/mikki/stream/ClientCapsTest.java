@@ -142,6 +142,62 @@ class ClientCapsTest {
             });
   }
 
+  /** Почему сервер не поднялся — всеми словами причин. */
+  static String story(Throwable failure) {
+    var story = new StringBuilder();
+    for (Throwable t = failure; t != null; t = t.getCause())
+      story.append(t.getMessage()).append('\n');
+    return story.toString();
+  }
+
+  /**
+   * Снимок шифрованной встречи несёт всю её историю, и очередь сокета обязана его вместить: иначе
+   * сокет закрывался бы у каждого входящего. Сервер, на котором таких встреч нет, не спрашивает.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "optin,    1048576, 2097152,  true",
+    "optin,    1048576, 2097151,  false",
+    "required, 8388609, 16777216, false",
+    "default,  8388608, 16777216, true",
+    "off,      4194304, 65536,    true",
+  })
+  void theHistoryOfAnEncryptedMeetingFitsTheSocket(
+      String flag, long history, long outbox, boolean starts) {
+    server
+        .withPropertyValues(
+            "E2EE=" + flag,
+            "CHAT_ROOM_HISTORY_BYTES=" + history,
+            "stream.socket.outbox-bytes=" + outbox)
+        .run(
+            context -> {
+              if (starts)
+                assertThat(context.getBean(StreamProperties.class).chat().roomHistoryBytes())
+                    .isEqualTo(history);
+              else
+                assertThat(story(context.getStartupFailure()))
+                    .contains("stream.chat.room-history-bytes", "stream.socket.outbox-bytes");
+            });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1048575", "16777217", "0"})
+  void theHistoryHasBounds(String value) {
+    server
+        .withPropertyValues("CHAT_ROOM_HISTORY_BYTES=" + value)
+        .run(
+            context ->
+                assertThat(story(context.getStartupFailure())).contains("chat.roomHistoryBytes"));
+  }
+
+  @Test
+  void theHistoryIsFourMebibytesByDefault() {
+    server.run(
+        context ->
+            assertThat(context.getBean(StreamProperties.class).chat().roomHistoryBytes())
+                .isEqualTo(4_194_304));
+  }
+
   @Nested
   @SpringBootTest(
       properties = {

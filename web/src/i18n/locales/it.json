@@ -3843,6 +3843,7 @@
     "DURAK_UNBEATEN": "Sul tavolo c'è una carta non battuta",
     "DURAK_WAITING": "Non sei in questa partita",
     "DURAK_WEAK": "Questa carta non batte quella",
+    "E2EE_CARD_TAKEN": "La riunione è già aperta in un'altra finestra. Partecipa di nuovo",
     "E2EE_CLIENT_REQUIRED": "Per una riunione crittografata, ricarica la pagina o aggiorna l'app",
     "E2EE_CONTENT": "In una riunione crittografata non è ancora disponibile",
     "E2EE_REQUIRED": "Questo server crea solo riunioni crittografate. Ricarica la pagina o aggiorna l'app",

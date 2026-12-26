@@ -30,6 +30,9 @@
     },
     {
       "$ref": "#/$defs/error"
+    },
+    {
+      "$ref": "#/$defs/e2ee"
     }
   ],
   "$defs": {
@@ -197,6 +200,47 @@
         },
         "message": {
           "type": "string"
+        }
+      }
+    },
+    "e2ee": {
+      "description": "Сообщение шифрования, пересланное ядром адресату (Р-179). Не событие комнаты: номера нет, в журнал не пишется и не повторяется; содержимое ядро не разбирает. Приходит только после первого снимка.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "kind",
+        "from",
+        "data"
+      ],
+      "properties": {
+        "type": {
+          "const": "e2ee"
+        },
+        "kind": {
+          "enum": [
+            "key",
+            "need",
+            "ask",
+            "hist",
+            "beat"
+          ]
+        },
+        "from": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 21846,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "box": {
+          "description": "Часть, предназначенная только этому адресату; есть не у каждого вида.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 342,
+          "pattern": "^[A-Za-z0-9_-]+$"
         }
       }
     }
