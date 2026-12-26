@@ -249,7 +249,7 @@ class ReliabilityTest {
     var denied = count.apply("camera", "denied");
     var full = count.apply("join", "ROOM_FULL");
     var other = count.apply("board", "other");
-    var address = "198.51.100." + (int) (Math.random() * 250);
+    var address = FreshAddress.next();
     java.util.function.Function<String, org.springframework.test.web.servlet.RequestBuilder>
         summary =
             body ->

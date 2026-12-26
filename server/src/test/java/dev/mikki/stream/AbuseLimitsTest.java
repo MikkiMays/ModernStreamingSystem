@@ -518,8 +518,7 @@ class AbuseLimitsTest {
   }
 
   static String ip() {
-    var r = ThreadLocalRandom.current();
-    return "10." + r.nextInt(256) + "." + r.nextInt(256) + "." + (1 + r.nextInt(250));
+    return FreshAddress.next();
   }
 
   /**

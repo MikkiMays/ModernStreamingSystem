@@ -20,7 +20,6 @@ import dev.mikki.stream.support.SupportService.Status;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,8 +76,7 @@ class SupportTest {
 
   /** Адрес, которого ещё не видел ни один тест: счётчики пределов у него пустые. */
   static String fresh() {
-    var r = ThreadLocalRandom.current();
-    return "198.18." + r.nextInt(256) + "." + r.nextInt(256);
+    return FreshAddress.next();
   }
 
   static MockHttpServletRequestBuilder from(MockHttpServletRequestBuilder request, String ip) {

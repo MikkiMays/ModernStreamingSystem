@@ -436,7 +436,7 @@ class TelegramRoomsTest {
    * пределов живут в памяти процесса и пережили бы соседний тест.
    */
   static String ip() {
-    return "203.0." + RANDOM.nextInt(256) + "." + (1 + RANDOM.nextInt(254));
+    return FreshAddress.next();
   }
 
   ResultActions telegram(

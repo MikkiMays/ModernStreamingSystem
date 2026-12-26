@@ -324,12 +324,12 @@ class RetentionTest {
                 "{\"ua\":\"x\"}",
                 true,
                 List.of()),
-            "198.51.100." + (int) (Math.random() * 250));
+            FreshAddress.next());
     var open =
         support.submit(
             new SupportService.Submission(
                 "sound", "Эхо у собеседника", null, null, false, List.of()),
-            "198.51.100." + (int) (Math.random() * 250));
+            FreshAddress.next());
     support.addNote(done.id(), "reply", "Попробуйте другой браузер", "owner");
     support.setStatus(done.id(), SupportService.Status.DONE, "owner");
     long resolved = now.get();

@@ -73,7 +73,7 @@ class MaintenanceControllerTest {
     when(tus.terminate(anyString())).thenReturn(true);
     mvc = MockMvcBuilders.webAppContextSetup(web).build();
     token = admin.connect(PASSWORD).token();
-    address = "192.0.2." + (1 + (UUID.randomUUID().hashCode() & 0x7f));
+    address = FreshAddress.next();
   }
 
   @AfterEach
