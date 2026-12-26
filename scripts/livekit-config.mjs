@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import { peerRules } from "./turn-guard.mjs";
 
 /**
@@ -60,6 +61,50 @@ export function sfuUdpRange(count, sep = "-") {
   return count > 1 ? `${SFU_UDP_PORT}${sep}${SFU_UDP_PORT + count - 1}` : String(SFU_UDP_PORT);
 }
 
+/**
+ * Адрес медиа SFU — один, адрес самой машины (26.12.2026, Р-182).
+ *
+ * ЗАЧЕМ. LiveKit открывает каждый порт медиа отдельным сокетом на **каждом** адресе машины — на публичном и на всех
+ * мостах Docker (`mediatransportutil`, `CreateUDPMuxesFromPorts`), а с заданным `node_ip` объявляет их клиентам одним и
+ * тем же `node_ip:порт`. Повторы ICE отбрасывает, и соединение участника держит только первый по порядку сокет; порядок
+ * — обход карты Go, один жребий на запуск (`NewMultiPortsUDPMux`). Выпал мост — пакеты браузера приходят на публичный
+ * сокет, который этого соединения не знает, и молча пропадают. UDP тогда встаёт, лишь если встречная проверка самого SFU
+ * успела первой и оставила след в MASQUERADE Docker; не успела — за обычным домашним роутером его нет вовсе.
+ *
+ * ЧТО ДЕЛАЕМ. `rtc.ips.includes` — LiveKit открывает сокеты и собирает кандидатов только на адресах из списка. Список
+ * разрешающий: с запретом частных сетей (`excludes`) новый мост, VPN или туннель с другим адресом снова вошёл бы в
+ * жребий, а имён интерфейсов (`interfaces`) узла здесь не знают. `2000::/3` — глобальный IPv6: такие адреса
+ * объявляются сами собой, жребия между ними нет; частные сети IPv6 в него не попадают.
+ *
+ * ЧЕГО НЕ УМЕЕТ. Машина за NAT «один к одному» — публичного адреса нет ни на одном её интерфейсе: по такому списку SFU
+ * не откроет ни одного сокета IPv4. Она не поддерживается; после запуска это видно по `scripts/sfu-sockets.mjs`.
+ */
+export const SFU_GLOBAL_IPV6 = "2000::/3";
+
+/** Адрес узла для списка выше: IPv4 четырьмя числами, иначе отказ — по другому SFU не нашёл бы ни одного адреса. */
+export function parseSfuIp(value, name) {
+  if (!isIPv4(value))
+    throw new Error(
+      `${name} must be an IPv4 address of the machine itself (got ${JSON.stringify(value)}): ` +
+        "the SFU listens for media on that single address",
+    );
+  return value;
+}
+
+/**
+ * `--ip` настоящей машины (`configure.mjs`, `node-config.mjs`): то же и не петля `127.0.0.0/8` и не `0.0.0.0` — оттуда
+ * медиа не дойдёт ни до кого. Частные адреса законны: установка в своей сети. Самому `createLivekit` петля разрешена —
+ * на ней поднимает SFU лабораторная проба (`web/scripts/tile-sfu-probe.mjs`).
+ */
+export function parseNodeIp(value, name) {
+  const ip = parseSfuIp(value, name);
+  if (ip.startsWith("127.") || ip === "0.0.0.0")
+    throw new Error(
+      `${name} must not be ${ip}: the SFU would listen for media only on that address, and no participant could reach it`,
+    );
+  return ip;
+}
+
 export function createLivekit({
   ip,
   udpPorts = 1,
@@ -82,6 +127,8 @@ export function createLivekit({
       udp_port: sfuUdpPort(udpPorts),
       use_external_ip: false,
       node_ip: ip,
+      // Сокеты медиа — только на `node_ip`, а не на каждом адресе машины. См. `SFU_GLOBAL_IPV6` выше.
+      ips: { includes: [`${parseSfuIp(ip, "ip")}/32`, SFU_GLOBAL_IPV6] },
       // Буфер пакетов звука на SFU — 400 вместо 200 (docs/research §2.8): при RTT 60–120 мс и NACK
       // прежнего не хватало с запасом; видео — 500 по умолчанию.
       packet_buffer_size_audio: 400,

@@ -104,8 +104,9 @@ export function complement6(address) {
 
 /** Поля `turn` для `livekit.json`: relay только к SFU этой машины. */
 export function peerRules(nodeIp) {
-  // Узел на IPv6 (`--ip` бывает и таким): весь IPv4 закрыт, IPv6 — всё, кроме узла. «Закрытость» IPv6-узла
-  // не разбираем: адрес узла, который вводят в `--ip`, публичный.
+  // Узел на IPv6: весь IPv4 закрыт, IPv6 — всё, кроме узла. «Закрытость» IPv6-узла не разбираем: адрес узла,
+  // который вводят в `--ip`, публичный. С 26.12.2026 генератор такой узел не принимает: SFU слушает медиа на одном
+  // IPv4 (`livekit-config.mjs` → `parseSfuIp`, Р-182); правило оставлено верным и для IPv6.
   if (ipv4(nodeIp) === null) return { deny_peer_cidrs: ['0.0.0.0/0', ...complement6(nodeIp)] };
   return {
     deny_peer_cidrs: [...complement(nodeIp), '::/0'],

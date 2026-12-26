@@ -4,14 +4,16 @@ import { request } from "node:http";
 import { connect } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
+import { waitForSfuSockets } from "./sfu-sockets.mjs";
 
 const env = Object.fromEntries((await readFile(".env", "utf8"))
   .split("\n").filter(line => /^[A-Z_]+=/.test(line))
   .map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
 const port = Number(env.GATEWAY_PORT || 8091);
+const corePort = Number(process.env.SMOKE_CORE_PORT || 8080); // The core always listens on 8080; the test substitutes it.
 function get(path, host, gateway = true, headers = {}) {
   return new Promise((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port: gateway ? port : 8080, path,
+    const req = request({ host: "127.0.0.1", port: gateway ? port : corePort, path,
       headers: { Host: host, Connection: "close", ...headers }, agent: false,
       ...(gateway ? { createConnection: () => {
         const socket = connect(port, "127.0.0.1");
@@ -88,3 +90,15 @@ if (process.env.SMOKE_INSIGHT !== "0") {
     `Analytics facts endpoint must not be reachable through the gateway: ${internal.status}`);
 }
 console.log("PASS: database/Redis health, production web/API and integrations through PROXY protocol, signaling access and direct-download gates, analytics route");
+// Сокеты медиа SFU (Р-182): сигнал и здоровье в порядке и тогда, когда UDP у людей не встаёт или SFU не поднялся вовсе
+// (на `/rtc` выше отвечает сам шлюз), поэтому смотрим на сокеты машины. Последними: этот провал — о конфигурации и
+// запуске SFU, а не о том, что выкатили, и остальное должно быть уже сказано. SFU могли только что перезапустить —
+// ждём его 10 с.
+// `SMOKE_SFU_SOCKETS=0` — там, где адрес узла в конфигурации не настоящий или SFU ещё на прежней.
+if (process.env.SMOKE_SFU_SOCKETS === "0") {
+  console.log("SKIP: сокеты медиа SFU не проверены — проверка выключена (SMOKE_SFU_SOCKETS=0)");
+} else {
+  const { status, cause, why, line } = await waitForSfuSockets(10);
+  console.log(cause === "no-sfu" ? `FAIL: ждали 10 с — ${why}` : line);
+  if (status === "fail" || cause === "no-sfu") process.exitCode = 1;
+}

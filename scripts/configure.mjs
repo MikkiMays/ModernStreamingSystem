@@ -4,7 +4,7 @@ import { mkdir, writeFile, readFile, access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createEdge, resolveTopology } from "./edge-config.mjs";
 import { cpus } from "node:os";
-import { createLivekit, parseSfuUdpPorts, sfuUdpPort, sfuUdpPorts, sfuUdpRange } from "./livekit-config.mjs";
+import { createLivekit, parseNodeIp, parseSfuUdpPorts, sfuUdpPort, sfuUdpPorts, sfuUdpRange } from "./livekit-config.mjs";
 
 const args = Object.fromEntries(
   process.argv.slice(2).map((arg) => arg.replace(/^--/, "").split("=")),
@@ -78,6 +78,8 @@ if (refresh) {
 }
 const topology = resolveTopology(topologyArgs);
 const { ports, app, rtc, turn, ip, mode } = topology;
+// До записи чего-либо: отказ после `.env` новой установки помешал бы повторить её (Р-182).
+parseNodeIp(ip, "--ip");
 
 /**
  * Сколько UDP-портов медиа у SFU (06.12.2026, `livekit-config.mjs` → `sfuUdpPorts`): по ядрам этой машины — тем же,

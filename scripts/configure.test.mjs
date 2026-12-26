@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { permits } from './turn-guard.mjs';
 import { cpus } from 'node:os';
-import { sfuUdpPort, sfuUdpPorts, sfuUdpRange, parseSfuUdpPorts } from './livekit-config.mjs';
+import { createLivekit, sfuUdpPort, sfuUdpPorts, sfuUdpRange, parseSfuUdpPorts } from './livekit-config.mjs';
 
 test('configuration keeps media internal, shares external 443, and cannot overwrite secrets', async () => {
   const root = resolve(tmpdir());
@@ -523,6 +523,86 @@ test('перевыпуск: SFU_UDP_PORTS в .env переопределяет �
   } finally {
     await rm(directory, { recursive: true });
   }
+});
+
+// Без списка адресов SFU открывает порты медиа на каждом адресе машины, и какой сокет достанется соединению, решает
+// жребий при запуске (Р-182). Список — разрешающий: новый мост, VPN или туннель в него сам не попадёт.
+test('SFU слушает медиа на одном IPv4 — адресе узла (Р-182): список разрешающий, глобальный IPv6 — как был', async () => {
+  const script = fileURLToPath(new URL('./configure.mjs', import.meta.url));
+  const strict = ['--app=app.example.test', '--rtc=rtc.example.test', '--turn=turn.example.test', '--ip=192.0.2.1'];
+  for (const args of [strict, ['--domain=meet.example.test', '--ip=192.0.2.1'], ['--mode=ip', '--ip=192.0.2.1']]) {
+    const directory = await mkdtemp(join(tmpdir(), 'streaming-config-'));
+    try {
+      const run = (...extra) => spawnSync(process.execPath, [script, ...args, ...extra], { cwd: directory, encoding: 'utf8' });
+      const rtc = async () => JSON.parse(await readFile(join(directory, 'infra/generated/livekit.json'), 'utf8')).rtc;
+      const first = run();
+      assert.equal(first.status, 0, first.stderr);
+      assert.equal((await rtc()).node_ip, '192.0.2.1');
+      // Ровно этот ключ: ни `excludes` частных сетей, ни имён интерфейсов.
+      assert.deepEqual((await rtc()).ips, { includes: ['192.0.2.1/32', '2000::/3'] }, args.join(' '));
+      assert.equal('interfaces' in (await rtc()), false, args.join(' '));
+      // Смена адреса машины: список идёт за `node_ip`.
+      const moved = run('--refresh', '--ip=198.51.100.4');
+      assert.equal(moved.status, 0, moved.stderr);
+      assert.equal((await rtc()).node_ip, '198.51.100.4');
+      assert.deepEqual((await rtc()).ips, { includes: ['198.51.100.4/32', '2000::/3'] });
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  }
+});
+
+test('адрес узла не IPv4 — отказ словами: список адресов SFU из него не построить (Р-182)', async () => {
+  const options = { key: 'APItest', secret: 'test', maxParticipants: 30, turn: 'turn.example.test', webhookUrl: 'http://127.0.0.1:1/' };
+  assert.deepEqual(createLivekit({ ...options, ip: '192.0.2.1' }).rtc.ips.includes, ['192.0.2.1/32', '2000::/3']);
+  // IPv6, имя, сеть, пробел, ведущий ноль: SFU такой список отверг бы или не нашёл бы по нему ни одного адреса.
+  for (const ip of ['2001:db8::7', '::ffff:192.0.2.1', 'app.example.test', '192.0.2.1/32', ' 192.0.2.1', '192.0.2.01', '', undefined, null])
+    assert.throws(() => createLivekit({ ...options, ip }), /^Error: ip must be an IPv4 address/, String(ip));
+
+  // Генератор отказывает до записи: прерванная установка не оставляет `.env`, который помешал бы повторить её.
+  const directory = await mkdtemp(join(tmpdir(), 'streaming-config-'));
+  try {
+    const script = fileURLToPath(new URL('./configure.mjs', import.meta.url));
+    const run = spawnSync(process.execPath, [script, '--mode=ip', '--ip=2001:db8::7'], { cwd: directory, encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /--ip must be an IPv4 address/);
+    assert.deepEqual(await readdir(directory), [], 'nothing written');
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('--ip петли или 0.0.0.0 — отказ до записи: с таким адресом SFU поднялся бы, а дойти до него некому (Р-182)', async () => {
+  const root = resolve(tmpdir());
+  const script = fileURLToPath(new URL('./configure.mjs', import.meta.url));
+  const directory = await mkdtemp(join(root, 'streaming-config-'));
+  try {
+    const run = (...extra) => spawnSync(process.execPath, [script, ...extra], { cwd: directory, encoding: 'utf8' });
+    for (const ip of ['127.0.0.1', '127.0.1.1', '127.255.255.254', '0.0.0.0']) {
+      const refused = run('--mode=ip', `--ip=${ip}`);
+      assert.notEqual(refused.status, 0, ip);
+      assert.match(refused.stderr, new RegExp(`--ip must not be ${ip.replaceAll('.', '\\.')}\\b.*no participant could reach it`));
+      assert.deepEqual(await readdir(directory), [], `${ip}: nothing written`);
+    }
+    // Домашняя сеть, сеть Docker и документационный адрес — законные: установка в своей сети, проверка TURN, CI.
+    assert.equal(run('--mode=ip', '--ip=192.0.2.1').status, 0);
+    const rtc = async () => JSON.parse(await readFile(join(directory, 'infra/generated/livekit.json'), 'utf8')).rtc;
+    for (const ip of ['192.168.1.50', '10.0.0.5', '172.18.0.2', '100.64.0.9', '126.0.0.1', '128.0.0.1']) {
+      const accepted = run('--refresh', '--mode=ip', `--ip=${ip}`);
+      assert.equal(accepted.status, 0, accepted.stderr);
+      assert.deepEqual((await rtc()).ips.includes, [`${ip}/32`, '2000::/3']);
+    }
+    const names = ['infra/generated/livekit.json', 'infra/generated/topology.json', '.env'];
+    const files = () => Promise.all(names.map((name) => readFile(join(directory, name), 'utf8')));
+    const before = await files();
+    assert.match(run('--refresh', '--mode=ip', '--ip=127.0.0.1').stderr, /--ip must not be 127\.0\.0\.1/);
+    assert.deepEqual(await files(), before, 'nothing rewritten');
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+  // Сам генератор петлю принимает: на ней поднимает свой SFU лабораторная проба (`web/scripts/tile-sfu-probe.mjs`).
+  const lab = createLivekit({ ip: '127.0.0.1', turn: 'x', key: 'lab', secret: 'test', maxParticipants: 30 });
+  assert.deepEqual(lab.rtc.ips.includes, ['127.0.0.1/32', '2000::/3']);
 });
 
 // Порт входа ядра (docs/architecture/russian-entry-msk.md §6): `--entry-from` попадает в edge.json и в topology.json,

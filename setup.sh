@@ -99,16 +99,19 @@ fi
 [[ -n "$PUBLIC_IP" ]] || die "Could not determine the public IP. Pass it explicitly: --ip 203.0.113.10"
 note "Public IP: $PUBLIC_IP"
 
-# The SFU advertises this address for media. Behind NAT the detected address belongs to the
-# router, not to this machine, and clients on the same LAN would try to reach media at an
-# address that never answers. The certificate would name it too.
-if ! ip -4 addr show 2>/dev/null | grep -qw "$PUBLIC_IP"; then
-  note "NOTE: $PUBLIC_IP is not assigned to any interface here, so this machine is behind NAT."
-  if [[ "$MODE" == ip ]]; then
-    note "For a home or office network, re-run with the address this machine has on that"
-    note "network instead, for example: sudo ./setup.sh --ip-only --ip 192.168.1.50"
-  else
-    note "Forward TCP 443, UDP 3478 and UDP $(sfu_udp) from the router to this machine."
+# The SFU listens for media on this address and on no other IPv4 (Р-182, scripts/livekit-config.mjs), so it has to be one
+# of this machine's own addresses — compared whole: a broadcast address, the far end of a tunnel or a lookalike is not
+# one. With any other address the SFU would start without a single media socket, and the installation would look healthy
+# while nobody hears anybody.
+if command -v ip >/dev/null; then
+  OWN_IPS="$(ip -4 -o addr show 2>/dev/null | awk '{ sub("/.*", "", $4); print $4 }')" || true
+  if ! grep -qxF -- "$PUBLIC_IP" <<<"$OWN_IPS"; then
+    note "$PUBLIC_IP is not an address of this machine. Either it was detected wrongly (the machine goes out through a"
+    note "VPN or a proxy, or over IPv6), or the machine is behind NAT and the address belongs to the router."
+    note "Addresses of this machine (ip -4 addr): $(grep -v '^127\.' <<<"$OWN_IPS" | paste -sd ' ')"
+    note "If people can reach one of them — over the Internet or within your network — repeat the same command"
+    note "with it, whatever the mode: sudo ./setup.sh ... --ip <address>"
+    die "The SFU needs an address of the machine itself; port forwarding and one-to-one NAT are not supported."
   fi
 fi
 

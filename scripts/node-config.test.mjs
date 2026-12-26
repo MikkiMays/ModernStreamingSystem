@@ -335,6 +335,59 @@ test('порты медиа SFU узла — по его ядрам; --sfu-udp-p
   }
 });
 
+// Р-182: сокеты медиа SFU узла — на его собственном адресе и нигде больше; список — тот же, что у узла управления.
+test('SFU узла слушает медиа на одном IPv4 — адресе узла; адрес не IPv4 — отказ до записи файлов', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    await writeFile(join(directory, '.env'), ENV, { mode: 0o600 });
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: directory, encoding: 'utf8' });
+    const rtc = async () => JSON.parse(await readFile(join(directory, 'infra/generated/nodes/hel/livekit.json'), 'utf8')).rtc;
+    const refused = run('--node=hel', '--ip=2001:db8::7', '--mode=ip');
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /--ip must be an IPv4 address/);
+    await assert.rejects(access(join(directory, 'infra')), 'nothing written');
+    await assert.rejects(access(join(directory, '.local')), 'no CA issued');
+
+    const first = run('--node=hel', '--ip=203.0.113.7', '--app=hel.example.test', '--rtc=rtc-hel.example.test', '--turn=turn-hel.example.test');
+    assert.equal(first.status, 0, first.stderr);
+    // Адрес узла, а не узла управления (`PUBLIC_IP` из `.env`), и ровно один ключ — без `excludes` и `interfaces`.
+    assert.deepEqual((await rtc()).ips, { includes: ['203.0.113.7/32', '2000::/3'] });
+    assert.equal('interfaces' in (await rtc()), false);
+
+    const moved = run('--node=hel', '--refresh', '--ip=203.0.113.8');
+    assert.equal(moved.status, 0, moved.stderr);
+    assert.deepEqual((await rtc()).ips, { includes: ['203.0.113.8/32', '2000::/3'] });
+    const bad = run('--node=hel', '--refresh', '--ip=2001:db8::7');
+    assert.notEqual(bad.status, 0);
+    assert.equal((await rtc()).node_ip, '203.0.113.8', 'the previous files stay');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('--ip узла: петля и 0.0.0.0 — отказ до записи файлов, адрес своей сети — нет', async () => {
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'cord-node-'));
+  try {
+    await writeFile(join(directory, '.env'), ENV, { mode: 0o600 });
+    const run = (...args) => spawnSync(process.execPath, [script, '--node=hel', ...args], { cwd: directory, encoding: 'utf8' });
+    const rtc = async () => JSON.parse(await readFile(join(directory, 'infra/generated/nodes/hel/livekit.json'), 'utf8')).rtc;
+    for (const ip of ['127.0.0.1', '127.255.255.254', '0.0.0.0']) {
+      const refused = run(`--ip=${ip}`, '--mode=ip');
+      assert.notEqual(refused.status, 0, ip);
+      assert.match(refused.stderr, /--ip must not be [\d.]+\b.*no participant could reach it/);
+      await assert.rejects(access(join(directory, 'infra')), `${ip}: nothing written`);
+      await assert.rejects(access(join(directory, '.local')), `${ip}: no CA issued`);
+    }
+    const first = run('--ip=10.0.0.5', '--mode=ip');
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual((await rtc()).ips.includes, ['10.0.0.5/32', '2000::/3']);
+    assert.match(run('--refresh', '--ip=127.0.0.1').stderr, /--ip must not be 127\.0\.0\.1/);
+    assert.equal((await rtc()).node_ip, '10.0.0.5', 'the previous files stay');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 // «Удалить узел» пульта (`node-config.mjs --node=<id> --remove`) ничего не удалял: флага не было, и запуск молча
 // перевыпускал файлы узла (найдено при переносе пульта, 06.12.2026).
 test('--remove takes the node out of the registry, the backbone and the metrics targets; the control node stays', async () => {

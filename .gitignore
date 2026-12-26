@@ -8,6 +8,8 @@ target/
 .playwright-cli/
 output/
 infra/generated/
+# Копии каталога перед перевыпуском (`update.sh`): в них те же ключи.
+infra/generated.before-*
 playwright-report/
 test-results/
 *.tsbuildinfo

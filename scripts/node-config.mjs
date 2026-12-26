@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile, readFile, access, chmod, rm } from "node:fs/promises";
-import { isIP } from "node:net";
 import { cpus } from "node:os";
 import { resolve } from "node:path";
 import { createEdge, resolveTopology } from "./edge-config.mjs";
-import { createLivekit, parseSfuUdpPorts, sfuMemoryEnv, sfuUdpPort, sfuUdpPorts, sfuUdpRange } from "./livekit-config.mjs";
+import { createLivekit, parseNodeIp, parseSfuUdpPorts, sfuMemoryEnv, sfuUdpPort, sfuUdpPorts, sfuUdpRange } from "./livekit-config.mjs";
 import {
   BACKBONE_PORT,
   NODE_LOCAL,
@@ -159,10 +158,7 @@ if (args.node && !removed) {
     registry.nodes.push(node);
   }
   // Аргументы правят запись реестра; `--refresh` без аргументов повторяет её как есть.
-  if (args.ip) {
-    if (!isIP(args.ip)) throw new Error("--ip must be an IP address");
-    node.ip = args.ip;
-  }
+  if (args.ip) node.ip = parseNodeIp(args.ip, "--ip");
   if (!node.ip) throw new Error("Specify --ip=<public IP of the node>");
   if (args.mode || args.app || args.rtc || args.turn) {
     node.mode = args.mode ?? (args.app ? "strict" : node.mode ?? "strict");

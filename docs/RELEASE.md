@@ -270,7 +270,7 @@ backlog/bin/ship.sh --drain core                        # дождаться к�
 | `services/**` | `services`; `services/sniffer/**` — и `sniffer`; `services/telegram/**` — `telegram` |
 | `rust/insight/**`, `infra/Dockerfile.insight` | `insight` (аналитика; свои миграции sqlx в схеме `insight` — откат ниже) |
 | протокол ядро ↔ службы (`/internal/*`, ключи из `INTERNAL_SECRET`) | `core services` одной выкаткой |
-| `scripts/configure.mjs`, `scripts/edge-config.mjs`, `scripts/turn-guard.mjs`, `STREAM_MAX_PARTICIPANTS` | перевыпуск конфигурации SFU на `cord-ru` (ниже) |
+| `scripts/configure.mjs`, `scripts/livekit-config.mjs`, `scripts/edge-config.mjs`, `scripts/turn-guard.mjs`, `STREAM_MAX_PARTICIPANTS` | перевыпуск конфигурации SFU на `cord-ru` (ниже) |
 | `compose.yaml`, `compose.stand.yaml` | на `cord-ru` — службы, у которых поменялась конфигурация: `docker compose up -d --no-deps <служба>`; `edge`, `livekit`, `postgres`, `redis`, `tusd` — только без встреч. На Hetzner (стенд, пульт) — `docker compose up -d` при пустом `active-meetings.sh --env dev` |
 | `infra/sniffer-firewall.sh`, `infra/cord-sniffer-*` | на `cord-ru`: `sudo bash infra/sniffer-firewall.sh --install` (root, §11) |
 | `infra/monitoring/**` | на Hetzner: дашборды Grafana перечитывает сама раз в минуту; правила — `docker compose up -d --no-deps --force-recreate vmalert` |
@@ -341,16 +341,34 @@ docker compose logs --since 30m core | grep -i flyway
 ```bash
 ssh cord-ru
 cd /opt/ModernStreamingSystem
-BACKUP=infra/generated.before-$(date +%Y%m%d-%H%M%S); cp -a infra/generated "$BACKUP"
+BACKUP=/root/generated.before-$(date +%Y%m%d-%H%M%S); cp -a infra/generated "$BACKUP"   # ключи: только вне репозитория
 node scripts/configure.mjs --refresh --check  # что перевыпуск сделает с .env; ничего не пишет (выход 3 — см. ниже)
 node scripts/configure.mjs --refresh          # секреты не трогает; аргументы — из topology.json, адреса .env — по ним
 diff <(jq -S 'del(.keys, .redis, .prometheus)' "$BACKUP/livekit.json") \
      <(jq -S 'del(.keys, .redis, .prometheus)' infra/generated/livekit.json)   # без секретов
-diff "$BACKUP/edge.json" infra/generated/edge.json
+diff -rq "$BACKUP" infra/generated             # какие файлы изменились: лишних быть не должно
 backlog/bin/active-meetings.sh && docker compose restart livekit                 # и edge, если менялся edge.json
+node scripts/sfu-sockets.mjs --wait=30        # нужен PASS; SKIP — SFU за 30 с не поднялся: docker compose logs livekit
 ```
 
-Перезапуск SFU обрывает идущие звонки, поэтому — только сразу после пустого `active-meetings.sh`.
+Перезапуск SFU обрывает идущие звонки, поэтому — только сразу после пустого `active-meetings.sh`. После **любого**
+перезапуска SFU — `node scripts/sfu-sockets.mjs --wait=30` на той же машине. Успех — только PASS (выход 0):
+
+- FAIL (выход 1) с чужими адресами — SFU слушает медиа и на мостах Docker, и у части запусков UDP у людей не встаёт
+  (Р-182): перевыпустить конфигурацию и перезапустить SFU. Конфигурация свежая — порт держит другая программа:
+  `ss -lunp`.
+- FAIL «нет сокета на собственном адресе» — медиа нет ни у кого: `--ip` — не адрес самой машины (`ip -4 addr`) или
+  адрес появился после запуска SFU, тогда перезапустить SFU.
+- SKIP (выход 2) — не знаю. `no-sfu` — SFU не работает; дольше 30 с после перезапуска — не поднялся:
+  `docker compose logs livekit`. `no-ss` — нет команды `ss`, `no-config` — нет `livekit.json`.
+
+Ту же проверку последней делает `smoke.mjs` (не поднявшийся за 10 с SFU — провал), а `update.sh` и
+`infra/standby/promote.sh` — сами после перезапуска SFU, предупреждением. Вернули прежнюю конфигурацию — `smoke.mjs`
+до следующего перевыпуска запускать с `SMOKE_SFU_SOCKETS=0`.
+
+Копия `infra/generated` хранит ключ и секрет API, а репозиторий публичный: держать её вне репозитория или внутри
+самого `infra/generated/`, не рядом. Вернуть прежнюю конфигурацию SFU — положить `livekit.json` из копии на место и
+перезапустить SFU без встреч.
 
 ### После выкатки
 
@@ -427,8 +445,9 @@ backlog/bin/active-meetings.sh && docker compose up -d --no-deps core gateway
 Затем код: `git revert <коммиты>` в своём worktree → CI → fast-forward в `main` → обычная выкатка, чтобы образы
 снова были равны HEAD. Миграции не откатываются: прежнее ядро работает на новой схеме, если миграция только
 добавляет (Flyway по умолчанию не падает на «будущих» версиях), а новые поля `RoomState` — с
-`@JsonInclude(NON_NULL)`. Прежняя конфигурация SFU — в `infra/generated.before-*`: вернуть каталог и
-перезапустить `livekit`.
+`@JsonInclude(NON_NULL)`. Прежняя конфигурация SFU — в копии `infra/generated`, снятой перед перевыпуском
+(`/root/generated.before-*`; у `update.sh` — `infra/generated.before-*`): вернуть `livekit.json` и перезапустить
+`livekit`.
 
 `insight` (sqlx) до волны замираний 20.12.2026 не терпит в базе миграций новее себя: прежний образ на базе, где уже
 применена `0002_calls.sql`, не поднимется (`VersionMissing(2)`). Откат `insight` с этой волны — сначала убрать
@@ -495,7 +514,7 @@ ssh cord-ru "docker tag 25cd902de7ca livekit/livekit-server:v1.13.11"
 ```bash
 ssh cord-ru
 cd /opt/ModernStreamingSystem && git pull --ff-only
-BACKUP=infra/generated.before-$(date +%Y%m%d-%H%M%S); cp -a infra/generated "$BACKUP"
+BACKUP=/root/generated.before-$(date +%Y%m%d-%H%M%S); cp -a infra/generated "$BACKUP"
 node scripts/configure.mjs --refresh --check && node scripts/configure.mjs --refresh
 diff <(jq -S 'del(.keys, .redis, .prometheus)' "$BACKUP/livekit.json") \
      <(jq -S 'del(.keys, .redis, .prometheus)' infra/generated/livekit.json)   # только per_user_relay_allocation_limit 12 → 24
@@ -577,7 +596,8 @@ sudo ./update.sh            # спросит «Обновить? [y/N]»; --yes 
 
 `update.sh` забирает ветку checkout fast-forward, пересобирает только службы с изменёнными исходниками,
 перевыпускает конфигурацию, если менялся генератор, ставит метки `cord-rollback-*` до сборки и сам
-откатывается, если ядро не здорово или `PUBLIC_URL` не ответил 200. Встреч он **не проверяет**: если
+откатывается, если ядро не здорово или `PUBLIC_URL` не ответил 200. После перезапуска SFU сверяет его сокеты медиа
+(Р-182, §5) и при беде предупреждает, но не откатывается. Встреч он **не проверяет**: если
 `--check` пишет «SFU будет перезапущен», звонки оборвутся — запускать только после пустого
 `active-meetings.sh`. Без root он откажет, если обновление касается плеера страниц. Подробно — [INSTALL.md →
 «Обновление»](INSTALL.md#обновление).
@@ -634,7 +654,7 @@ getent ahostsv4 rtc.<домен>; getent ahostsv4 turn.<домен>      # = IP 
 cd <каталог установки>
 backlog/bin/active-meetings.sh
 D=$(date +%Y%m%d)
-cp -a infra/generated infra/generated.before-$D-strict && cp -p .env .local/env.before-$D-strict
+cp -a infra/generated /root/generated.before-$D-strict && cp -p .env .local/env.before-$D-strict
 ```
 
 2. `.env` руками не править. Секреты и правки владельца `--refresh` не трогает, а адресные ключи
@@ -690,7 +710,7 @@ node scripts/smoke.mjs
 (у всех трёх имён `"verified": true`). Живая проверка — телефон с VPN без UDP (`release-1.1/STATUS.md` →
 «Проверка владельцем», п. 3).
 
-Откат перехода: вернуть `infra/generated.before-<дата>-strict` на место `infra/generated`, `.env` из
+Откат перехода: вернуть `/root/generated.before-<дата>-strict` на место `infra/generated`, `.env` из
 `.local/env.before-<дата>-strict`, `docker compose up -d edge gateway core services livekit && docker compose restart edge
 livekit`, правило `sudo ufw allow 5349/tcp`.
 

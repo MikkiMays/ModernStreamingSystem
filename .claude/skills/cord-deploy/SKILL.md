@@ -16,7 +16,7 @@ APK, учёт, ловушки). Здесь — только быстрая па�
 | `server/**`, `pom.xml`, `infra/Dockerfile.server`, `contracts/errors.json` | `core` (проверки, права, комнаты, миграции Flyway; реестр ошибок лежит в jar — счётчик ошибок клиента, R180) |
 | `services/**` (кинозал, музыка), кроме `services/telegram/**` | `services` и, если `services/sniffer/**`, `sniffer` |
 | `services/telegram/**` | `telegram` (бот @cord_online_bot: опрос, оформление, проверяющие, пересылка поддержки) — пересборка `services` бота не обновит |
-| `scripts/configure.mjs`, `edge-config.mjs`, `turn-guard.mjs` | на `cord-ru`: `node scripts/configure.mjs --refresh` + `docker compose restart livekit` (и `edge`) |
+| `scripts/configure.mjs`, `livekit-config.mjs`, `edge-config.mjs`, `turn-guard.mjs` | на `cord-ru`: `node scripts/configure.mjs --refresh` + `docker compose restart livekit` (и `edge`), затем `node scripts/sfu-sockets.mjs --wait=30` |
 | `compose.yaml` | служба с изменённой конфигурацией: `docker compose up -d --no-deps <служба>` (на той машине, где она живёт) |
 | `services/fleet/**`, `infra/monitoring/**` | Hetzner (пульт, мониторинг): `backlog/bin/deploy.sh fleet`, `docker compose restart victoriametrics vmalert grafana` |
 | `docs/**`, `backlog/**`, `mobile/**` | на сервере ничего |
@@ -69,7 +69,10 @@ backlog/bin/ship.sh --drain core                        # дождаться к�
 - Ручной путь (запасной) — `docs/RELEASE.md` §5.
 - Идут встречи — подождать или `--drain`; срочное — окно техработ (`backlog/bin/maintenance.sh` на `cord-ru`).
 - Конфигурация SFU — на `cord-ru`: `node scripts/configure.mjs --refresh`, затем
-  `backlog/bin/active-meetings.sh && docker compose restart livekit`.
+  `backlog/bin/active-meetings.sh && docker compose restart livekit`. После любого перезапуска SFU —
+  `node scripts/sfu-sockets.mjs --wait=30`: нужен PASS — медиа слушается только на адресе узла (это адрес самой машины,
+  Р-182). SKIP — не успех: `no-sfu` дольше 30 с — SFU не поднялся, `docker compose logs livekit`. Копию
+  `infra/generated` держать вне репозитория: в ней ключи.
 - Правка `.env` меняет хэш настроек всех служб с `env_file: .env` (и `postgres`, `redis`): поднимать по службам с
   `--no-deps`, не `docker compose up -d <служба>` с зависимостями.
 

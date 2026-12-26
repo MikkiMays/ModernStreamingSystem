@@ -297,13 +297,13 @@ if (( REGENERATE )) && (( ! KEEP_CALLS )); then
   note "Прежние конфиги рядом: $BACKUP"
   # Порты медиа SFU — по ядрам машины (06.12.2026): новый livekit.json может слушать больше UDP-портов, чем открыто.
   # Закрытый порт — соединения, которым SFU его выдал, остаются без UDP. Открыть до перезапуска SFU; без root или без
-  # ufw — напомнить (брандмауэр хостинга и проброс портов роутера — руками).
+  # ufw — напомнить (брандмауэр хостинга — руками).
   SFU_UDP="$(grep -m1 -oE '"udp_port": *"?[0-9]+(-[0-9]+)?' infra/generated/livekit.json | grep -oE '[0-9]+(-[0-9]+)?$' | tr - :)" || true
   if [[ -n "$SFU_UDP" ]]; then
     if (( EUID == 0 )) && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
       ufw allow "$SFU_UDP/udp" >/dev/null && note "ufw: порты медиа SFU $SFU_UDP/udp открыты"
     else
-      warn "Порты медиа SFU — UDP $SFU_UDP: откройте их в брандмауэре (ufw allow $SFU_UDP/udp) и у хостинга/роутера."
+      warn "Порты медиа SFU — UDP $SFU_UDP: откройте их в брандмауэре (ufw allow $SFU_UDP/udp) и у хостинга."
     fi
   fi
   if ! cmp -s .env "$BACKUP/env.before"; then
@@ -438,6 +438,19 @@ if [[ -n "$ORIGIN" ]]; then
     rollback
     exit 1
   fi
+fi
+
+# Где SFU слушает медиа (Р-182): перевыпуск и перезапуск выше это меняют, а здоровье служб и адрес сервера отвечают
+# исправно и без единого сокета медиа. Обновление из-за этого не откатывается: прежние образы сокетов не вернут.
+if (( RESTART_MEDIA )) && (( ! KEEP_CALLS )); then
+  SOCKETS="$(node scripts/sfu-sockets.mjs --wait=30 2>/dev/null)" || true
+  case "$SOCKETS" in
+    PASS*) note "$SOCKETS" ;;
+    FAIL*|'SKIP (no-sfu)'*)
+      warn "$SOCKETS"
+      warn "Пока так, медиа у людей не идёт или идёт в обход. Что делать — docs/RELEASE.md, «Конфигурация SFU»." ;;
+    *) note "Сокеты медиа SFU не проверены: ${SOCKETS:-нужен Node 20+ на хосте — node scripts/sfu-sockets.mjs}" ;;
+  esac
 fi
 
 # Суточная уборка появилась позже самого сервера, и на машинах, поставленных до неё,

@@ -28,7 +28,8 @@ for tool in sed ls sort tail head stat date seq sleep basename cat install mkdir
   [[ -z $path || $path != /* ]] || ln -s "$path" "$bin/$tool"
 done
 for fake in docker ssh node rsync; do
-  # `node scripts/stand.mjs` — настоящий: он собирает .env продукта на машине стенда; остальное (configure.mjs) — ловушка.
+  # `node scripts/stand.mjs` — настоящий: он собирает .env продукта на машине стенда; остальное (configure.mjs,
+  # sfu-sockets.mjs) — ловушка; ответ проверки сокетов SFU и её код — FAKE_SOCKETS и FAKE_SOCKETS_RC.
   cat >"$bin/$fake" <<SH
 #!/bin/bash
 echo "$fake \$*" >>"\$FAKE_LOG"
@@ -37,6 +38,7 @@ case "\$*" in
     n=\$(( \$(cat "\$FAKE_PG" 2>/dev/null || echo 0) + 1 )); echo \$n >"\$FAKE_PG"
     (( n > \${FAKE_PG_READY_AFTER:-0} )) || exit 2 ;;
   *pg_restore*) cat >/dev/null ;;
+  *sfu-sockets.mjs*) [[ -z "\${FAKE_SOCKETS:-}" ]] || echo "\$FAKE_SOCKETS"; exit "\${FAKE_SOCKETS_RC:-0}" ;;
 esac
 exit 0
 SH
@@ -120,6 +122,29 @@ order=$(grep -nE 'compose stop |compose up -d postgres|pg_isready|DROP DATABASE'
 [[ $order == "compose stop,compose up -d postgres,pg_isready,DROP DATABASE," ]] &&
   pass "promote.sh --go: писатели стоп → база вверх → готова → замена" || fail "promote.sh --go: порядок" "$order"
 [[ $(cat "$work/pg" 2>/dev/null) == 3 ]] && pass "promote.sh --go ждёт готовности базы (3 вопроса)" || fail "promote.sh --go ждёт готовности" "вопросов $(cat "$work/pg" 2>/dev/null)"
+
+# ── promote.sh --go: сокеты медиа SFU (Р-182) — спрошены после его перезапуска; плохой ответ подъёма не останавливает ──
+go() { run promote.sh --go -- CORD_STANDBY_DEST="$dest" "$@"; }
+go FAKE_SOCKETS='PASS: SFU слушает медиа только на адресе узла'
+expect_rc "сокеты SFU: PASS — выход 0" 0
+said "сокеты SFU: PASS назван" "PASS: SFU слушает"
+if grep -q 'ВНИМАНИЕ' <<<"$out"; then fail "сокеты SFU: PASS — без предупреждения" "есть"; else pass "сокеты SFU: PASS — без предупреждения"; fi
+order=$(grep -oE 'compose restart edge livekit|sfu-sockets.mjs.*' "$work/log" | tr '\n' ',')
+[[ $order == "compose restart edge livekit,sfu-sockets.mjs --wait=30," ]] &&
+  pass "сокеты SFU: спрошены после перезапуска SFU, с ожиданием" || fail "сокеты SFU: порядок" "$order"
+for bad in '1 FAIL: на порту медиа слушают и другие адреса' '2 SKIP (no-sfu): SFU не работает'; do
+  go FAKE_SOCKETS="${bad#* }" FAKE_SOCKETS_RC="${bad%% *}"
+  expect_rc "сокеты SFU: «${bad#* }» — подъём доведён, выход 0" 0
+  said "сокеты SFU: «${bad#* }» — предупреждение" "ВНИМАНИЕ. ${bad#* }"
+  said "сокеты SFU: «${bad#* }» — следующий шаг назван" "docker compose restart livekit"
+  said "сокеты SFU: «${bad#* }» — про DNS всё равно сказано" "ГОТОВО. Осталось одно действие"
+done
+go FAKE_SOCKETS='SKIP (no-ss): нет команды ss' FAKE_SOCKETS_RC=2
+expect_rc "сокеты SFU: проверить нечем — выход 0" 0
+said "сокеты SFU: проверить нечем — так и сказано" "SKIP (no-ss)"
+go FAKE_SOCKETS_RC=127
+expect_rc "сокеты SFU: нет node или скрипта — выход 0" 0
+said "сокеты SFU: нет node или скрипта — так и сказано" "не проверены"
 
 run promote.sh --go -- CORD_STANDBY_DEST="$dest" FAKE_PG_READY_AFTER=999 CORD_STANDBY_PG_WAIT=2
 expect_rc "promote.sh --go: база не поднялась — выход 1" 1
