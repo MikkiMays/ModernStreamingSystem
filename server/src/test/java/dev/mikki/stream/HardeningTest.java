@@ -1,5 +1,6 @@
 package dev.mikki.stream;
 
+import static dev.mikki.stream.events.HeldSockets.held;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -519,33 +520,30 @@ class HardeningTest {
     var host = create();
     var lost = open();
     auth(lost, id(), host.credential());
-    verify(lost).sendMessage(says("ROOM_NOT_FOUND"));
-    verify(lost).close(CloseStatus.POLICY_VIOLATION);
-    auth(lost, host.roomId(), host.credential());
-    verify(lost, never()).sendMessage(says("authenticated"));
+    assertThat(held(socket, lost)).as("забыт сразу: второй попытки у него нет").isFalse();
+    verify(lost, timeout(5000)).sendMessage(says("ROOM_NOT_FOUND"));
+    verify(lost, timeout(5000)).close(CloseStatus.POLICY_VIOLATION);
 
     var forged = open();
     auth(forged, host.roomId(), "forged.pass");
-    verify(forged).sendMessage(says("FORBIDDEN"));
-    verify(forged).close(CloseStatus.POLICY_VIOLATION);
+    verify(forged, timeout(5000)).sendMessage(says("FORBIDDEN"));
+    verify(forged, timeout(5000)).close(CloseStatus.POLICY_VIOLATION);
 
     var rude = open();
     socket.handleMessage(rude, new TextMessage(Json.write(Map.of("type", "ping"))));
-    verify(rude).close(CloseStatus.POLICY_VIOLATION);
-    auth(rude, host.roomId(), host.credential());
-    verify(rude, never()).sendMessage(says("authenticated"));
+    assertThat(held(socket, rude)).as("забыт сразу: второй попытки у него нет").isFalse();
+    verify(rude, timeout(5000)).close(CloseStatus.POLICY_VIOLATION);
 
     var junk = open();
     auth(junk, "not-a-room", host.credential());
-    verify(junk).close(CloseStatus.BAD_DATA);
-    auth(junk, host.roomId(), host.credential());
-    verify(junk, never()).sendMessage(says("authenticated"));
+    assertThat(held(socket, junk)).as("забыт сразу: второй попытки у него нет").isFalse();
+    verify(junk, timeout(5000)).close(CloseStatus.BAD_DATA);
 
     // Верный вход — как раньше.
     var fine = open();
     auth(fine, host.roomId(), host.credential());
-    verify(fine).sendMessage(says("authenticated"));
-    verify(fine, never()).close(any(CloseStatus.class));
+    verify(fine, timeout(5000)).sendMessage(says("authenticated"));
+    verify(fine, after(200).never()).close(any(CloseStatus.class));
   }
 
   // Цена задачи «не робот» -------------------------------------------------------------------

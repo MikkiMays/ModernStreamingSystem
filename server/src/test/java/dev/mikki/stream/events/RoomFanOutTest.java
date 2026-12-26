@@ -365,8 +365,9 @@ class RoomFanOutTest {
     command(host, "participant.remove", null, guest.participantId());
     command(host, "message.send", "Уже без него", null);
     settled();
+    // Закрытие — после всего, что сокету дослали: дальше прийти уже нечему.
+    verify(out.session, timeout(5000).atLeastOnce()).close(CloseStatus.NORMAL);
     assertThat(out.received.toString()).doesNotContain("Уже без него");
-    verify(out.session, atLeastOnce()).close();
     assertThat(stays.received.toString()).contains("Уже без него");
     assertThatThrownBy(() -> rooms.snapshot(host.roomId(), guest.credential()))
         .isInstanceOf(dev.mikki.stream.shared.Problem.class);

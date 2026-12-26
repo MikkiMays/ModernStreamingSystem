@@ -11,17 +11,11 @@ import java.util.List;
  * медленному сокету, следующее того же автора <b>схлопывается</b> с ним ({@link #merge}). Курсору
  * нужно только последнее место, штриху — все точки: их дельты склеиваются в одну.
  */
-public sealed interface Ephemeral permits Ephemeral.Presence, Ephemeral.Ink {
+public sealed interface Ephemeral extends Outbox.Mergeable<Ephemeral>
+    permits Ephemeral.Presence, Ephemeral.Ink {
   /** По чему схлопывать: автор и вид, у штриха — ещё и сам штрих. */
+  @Override
   String key();
-
-  /** Текст сообщения для сокета. */
-  String render();
-
-  /**
-   * Это сообщение ждёт отправки, пришло {@code next} с тем же ключом: что отправить вместо обоих.
-   */
-  Ephemeral merge(Ephemeral next);
 
   /** Курсор, лазер и выделение участника — уже проверенным JSON-текстом. Важно только последнее. */
   record Presence(String key, String json) implements Ephemeral {

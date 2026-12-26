@@ -91,7 +91,7 @@ class RoomSocketSweepTest {
     return session;
   }
 
-  /** Всё зафиксированное разослано: рассылок нет ни в очереди, ни в работе. */
+  /** Всё зафиксированное разослано и ушло в сеть: ни рассылок, ни ждущего в очередях сокетов. */
   void settled() {
     long until = System.currentTimeMillis() + 10_000;
     while (!socket.quiet()) {
@@ -112,8 +112,8 @@ class RoomSocketSweepTest {
     settled();
     jdbc.sql("DELETE FROM rooms WHERE id=?").param(host.roomId()).update();
     for (int i = 0; i < 3; i++) socket.sweep();
+    verify(session, after(200).never()).close(any(CloseStatus.class));
     verify(session, never()).close();
-    verify(session, never()).close(any(CloseStatus.class));
   }
 
   /**
@@ -143,6 +143,7 @@ class RoomSocketSweepTest {
     verify(session, never())
         .sendMessage(argThat(m -> m.getPayload().toString().contains(foreign.eventId())));
     socket.sweep();
+    settled();
     verify(session)
         .sendMessage(argThat(m -> m.getPayload().toString().contains(foreign.eventId())));
   }

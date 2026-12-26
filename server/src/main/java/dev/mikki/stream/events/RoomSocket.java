@@ -3,40 +3,134 @@ package dev.mikki.stream.events;
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.api.ClientAddress;
 import dev.mikki.stream.application.CommandDispatcher;
+import dev.mikki.stream.board.Outbox;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.shared.*;
 import jakarta.validation.Validator;
+import jakarta.websocket.CloseReason;
+import jakarta.websocket.CloseReason.CloseCodes;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+import org.apache.tomcat.websocket.WsSession;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.*;
-import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
+import org.springframework.web.socket.adapter.NativeWebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+/**
+ * Сокет встречи {@code /api/v1/events}: команды — в ядро, события, снимки и кадры превью — людям.
+ *
+ * <p>НИКТО НЕ ЖДЁТ ЧУЖОЙ СЕТИ (Р-177). У каждого сокета своя очередь отправки ({@link Outbox}) и
+ * свой отправитель; в сеть пишет только он. Проход рассылки ({@link #flushRoom}, {@link #catchUp},
+ * {@link #sweep}), команда и вход читают комнату и кладут сообщения в очередь — под замком сокета
+ * никто сети не ждёт, и участник, у которого она встала, не задерживает ни свою встречу, ни чужие.
+ * Закрывает сокет тоже отдельный поток: закрытие само ходит в сеть и может ждать стоящую отправку.
+ *
+ * <p>Что обещано сокету: сообщения уходят в том порядке, в каком легли в очередь, — ответ на
+ * команду раньше её событий, отказ раньше закрытия. Кому не успевают отправить, тому новое не
+ * досылается, пока очередь не разберётся: он догонит по журналу событий с того номера, на котором
+ * остановился. Чья отправка стоит дольше срока или чья очередь переполнилась, того ядро обрывает
+ * ({@link #cut}). Код {@code 4009 SLOW} — это то, о чём оно просит: кто не читает, тот видит просто
+ * обрыв (1006). Странице всё равно: кодов она не различает и возвращается сама.
+ *
+ * <p>Сокет, с которым ядро попрощалось ({@link #drop}), получает всё принятое, но держать очередь
+ * дольше срока отправки не может и до конца прощания считается в пределе адреса ({@link #held}).
+ */
 @Component
 public class RoomSocket extends TextWebSocketHandler {
-  private static final class Connection {
+  /** Сокет не успевает за встречей. Вернуться и взять пропущенное — как у доски. */
+  static final CloseStatus SLOW = new CloseStatus(4009, "SLOW");
+
+  /** Свойство сессии Tomcat: сколько ждать одной отправки (по умолчанию — 20 секунд). */
+  private static final String BLOCKING_SEND_TIMEOUT =
+      "org.apache.tomcat.websocket.BLOCKING_SEND_TIMEOUT";
+
+  /** На сколько могут разойтись часы очереди и Tomcat, отмеряя один и тот же срок отправки. */
+  private static final long CLOCKS_APART_MS = 100;
+
+  final class Connection {
     final WebSocketSession socket;
     final long openedAt = System.currentTimeMillis();
     final String address;
+    final Outbox<Latest> outbox;
+
+    /** С чем закрыть сокет. Молча закрывается только тот, кто не успевает. */
+    private volatile CloseStatus closing = SLOW;
+
+    /** Когда ядро отпустило сокет ({@link #drop}); ноль — ещё держит. */
+    private volatile long droppedAt;
+
     String roomId, credential, participantId;
-    long sequence = -1;
+
+    /** Номер последнего положенного в очередь. После первой досылки не уменьшается никогда. */
+    private long sequence = -1;
+
+    /** Первая досылка прошла: {@code sequence} — отправленное ядром, а не названное клиентом. */
+    private boolean synced;
 
     /** Сколько раз сокет пробовал войти ({@code auth}). */
     int attempts;
 
     Connection(WebSocketSession session, String address) {
-      socket = new ConcurrentWebSocketSessionDecorator(session, 5000, 262144);
+      this.socket = session;
       this.address = address;
+      this.outbox =
+          new Outbox<>(
+              new Outbox.Sink() {
+                @Override
+                public void send(String text) throws Exception {
+                  if (session.isOpen()) session.sendMessage(new TextMessage(text));
+                }
+
+                @Override
+                public void close() {
+                  countLost(Connection.this);
+                  closeLater(session, closing);
+                }
+              },
+              fanOut,
+              config.socket().outboxBytes());
+    }
+
+    /** Номер сокета под его замком — тестам. */
+    synchronized long sequence() {
+      return sequence;
+    }
+  }
+
+  /**
+   * Важно только последнее: пока сообщение ждёт отправки, следующее того же ключа его заменяет. Так
+   * уходят кадры превью показа — вставшему зрителю не копится вся их вереница.
+   */
+  record Latest(String key, String json) implements Outbox.Mergeable<Latest> {
+    @Override
+    public String render() {
+      return json;
+    }
+
+    @Override
+    public Latest merge(Latest next) {
+      return next;
     }
   }
 
   private final Map<String, Connection> sockets = new ConcurrentHashMap<>();
+
+  /**
+   * Сокеты, с которыми ядро прощается ({@link #drop}): пакетов от них оно уже не читает и нового им
+   * не шлёт, а принятое досылает. На всё — один срок отправки ({@link #catchUp}), и до конца
+   * прощания сокет считается в пределе адреса: он ещё держит очередь.
+   */
+  private final Map<String, Connection> departing = new ConcurrentHashMap<>();
 
   /** Этот процесс ядра: своё сообщение из Redis он уже разослал сам и второй раз не рассылает. */
   private final String node = UUID.randomUUID().toString();
@@ -54,9 +148,15 @@ public class RoomSocket extends TextWebSocketHandler {
 
   /**
    * Рассылка — не в потоке того, кто правил комнату (сокет отправителя, HTTP-запрос, планировщик):
-   * проход читает базу для каждого сокета встречи, и отправитель его ждать не должен.
+   * проход читает базу, и отправитель его ждать не должен. Здесь же — отправители очередей и
+   * закрытия сокетов: их держит сеть, а виртуальный поток, который ждёт, ничего не стоит.
    */
   private final ExecutorService fanOut = Executors.newVirtualThreadPerTaskExecutor();
+
+  private final AtomicLong slow = new AtomicLong();
+  private final AtomicLong overflowed = new AtomicLong();
+  private final AtomicLong farewells = new AtomicLong();
+  private final AtomicLong skipped = new AtomicLong();
 
   private final RoomService rooms;
   private final RateLimits limits;
@@ -106,13 +206,81 @@ public class RoomSocket extends TextWebSocketHandler {
                     : remote.getAddress().getHostAddress());
     var abuse = config.abuse().perIp();
     if (limits.exceeded("socket-open:" + address, abuse.socketOpens())
-        || sockets.values().stream().filter(c -> address.equals(c.address)).count()
-            >= abuse.sockets()) {
+        || held(address) >= abuse.sockets()) {
       facts.refused("RATE_LIMITED", 429);
       socket.close(CloseStatus.POLICY_VIOLATION);
       return;
     }
+    limitSend(socket);
     sockets.put(socket.getId(), new Connection(socket, address));
+  }
+
+  /** Сколько сокетов адреса держит ядро: и живые, и те, с которыми оно ещё прощается. */
+  private long held(String address) {
+    return Stream.concat(
+            sockets.values().stream(), departing.values().stream().filter(c -> !c.outbox.closed()))
+        .filter(c -> address.equals(c.address))
+        .count();
+  }
+
+  /**
+   * Срок одной отправки — и для Tomcat тоже: иначе стоящую отправку, которую здесь уже бросили, он
+   * держал бы свои двадцать секунд. Подставной сессии в тестах это не касается.
+   */
+  private void limitSend(WebSocketSession socket) {
+    if (!(socket instanceof NativeWebSocketSession wrapper)) return;
+    var session = wrapper.getNativeSession(jakarta.websocket.Session.class);
+    if (session != null)
+      session.getUserProperties().put(BLOCKING_SEND_TIMEOUT, config.socket().sendTimeoutMs());
+  }
+
+  /**
+   * Сосчитать сокет, закрытый за отставание: очередь закрывается один раз, значит и считается он
+   * однажды. Ушедший сам и тот, кто дочитал прощание, сюда не входят. Стоящую отправку прерывает и
+   * секундный проход, и сам Tomcat — кто первым; срок у них один, а часы разные, отсюда запас.
+   */
+  private void countLost(Connection c) {
+    boolean stuck =
+        c.outbox.stuck(
+            System.currentTimeMillis(), config.socket().sendTimeoutMs() - CLOCKS_APART_MS);
+    if (c.droppedAt > 0) {
+      if (stuck || c.closing == SLOW) farewells.incrementAndGet();
+    } else if (c.outbox.overflowed()) overflowed.incrementAndGet();
+    else if (stuck) slow.incrementAndGet();
+  }
+
+  /**
+   * Закрыть соединение в своём потоке: закрытие само ходит в сеть и ждёт отправку, которая ещё
+   * идёт, — с обычным кодом весь её срок, с любым другим Tomcat обрывает соединение почти сразу.
+   */
+  private void closeLater(WebSocketSession session, CloseStatus status) {
+    try {
+      fanOut.execute(
+          () -> {
+            try {
+              if (status != SLOW || !cut(session)) session.close(status);
+            } catch (Exception ignored) {
+            }
+          });
+    } catch (RejectedExecutionException stopping) {
+      // Ядро останавливается: соединения закроет сам контейнер.
+    }
+  }
+
+  /**
+   * Оборвать соединение того, кто не успевает: кадр закрытия — если он уходит сразу, и конец, не
+   * дожидаясь ответа. Обычное закрытие ждёт его, сколько отведёт контейнер, а от того, кто не
+   * читает, ждать нечего. Подставную сессию в тестах закрывают как обычно.
+   *
+   * @return оборвано ли
+   */
+  private static boolean cut(WebSocketSession session) {
+    if (!(session instanceof NativeWebSocketSession wrapper)) return false;
+    var tomcat = wrapper.getNativeSession(WsSession.class);
+    if (tomcat == null) return false;
+    var reason = new CloseReason(CloseCodes.getCloseCode(SLOW.getCode()), SLOW.getReason());
+    tomcat.doClose(reason, reason, true);
+    return true;
   }
 
   @Override
@@ -151,9 +319,9 @@ public class RoomSocket extends TextWebSocketHandler {
         // сокет.
         facts.refused(e.code(), e.status());
         send(c, Map.of("type", "error", "code", e.code(), "message", e.getMessage()));
-        if (e.status() == 403 || e.status() == 410) c.socket.close(CloseStatus.POLICY_VIOLATION);
+        if (e.status() == 403 || e.status() == 410) drop(c, CloseStatus.POLICY_VIOLATION);
       } catch (IllegalArgumentException e) {
-        c.socket.close(CloseStatus.BAD_DATA);
+        drop(c, CloseStatus.BAD_DATA);
       }
     }
   }
@@ -173,7 +341,7 @@ public class RoomSocket extends TextWebSocketHandler {
    * одна ({@link #AUTH_ATTEMPTS}), сокет после отказа забыт сразу, не дожидаясь закрытия, а сколько
    * сокетов открывает адрес — считает предел у двери ({@link #afterConnectionEstablished}).
    */
-  private void enter(Connection c, TextMessage message) throws Exception {
+  private void enter(Connection c, TextMessage message) {
     if (++c.attempts > AUTH_ATTEMPTS) {
       drop(c, CloseStatus.POLICY_VIOLATION);
       return;
@@ -202,23 +370,35 @@ public class RoomSocket extends TextWebSocketHandler {
         send(c, Map.of("type", "error", "code", e.code(), "message", e.getMessage()));
         return;
       }
-      try {
-        send(c, Map.of("type", "error", "code", e.code(), "message", e.getMessage()));
-      } finally {
-        drop(c, CloseStatus.POLICY_VIOLATION);
-      }
+      send(c, Map.of("type", "error", "code", e.code(), "message", e.getMessage()));
+      drop(c, CloseStatus.POLICY_VIOLATION);
     } catch (IllegalArgumentException e) {
       drop(c, CloseStatus.BAD_DATA);
     }
   }
 
-  /** Забыть сокет сразу и закрыть: следующий его пакет ядро уже не читает. */
+  /**
+   * Забыть сокет сразу — следующий его пакет ядро уже не читает — и закрыть, дослав принятое:
+   * причина отказа обязана дойти раньше закрытия. Закрывает тот, кто забыл первым. Прощание
+   * записывается до {@code finish}: пустая очередь закрывается тут же в другом потоке, и запись,
+   * сделанная после, пережила бы сам сокет.
+   */
   private void drop(Connection c, CloseStatus status) {
+    if (sockets.remove(c.socket.getId()) == null) return;
+    c.closing = status;
+    c.droppedAt = System.currentTimeMillis();
+    departing.put(c.socket.getId(), c);
+    c.outbox.finish();
+  }
+
+  /**
+   * Очередь сокета уже закрыта (переполнилась или соединение оборвалось) — забыть его и пройти
+   * мимо.
+   */
+  private boolean gone(Connection c) {
+    if (!c.outbox.closed()) return false;
     sockets.remove(c.socket.getId());
-    try {
-      c.socket.close(status);
-    } catch (Exception ignored) {
-    }
+    return true;
   }
 
   /**
@@ -291,9 +471,55 @@ public class RoomSocket extends TextWebSocketHandler {
     }
   }
 
-  /** Нет ли рассылок в очереди и в работе: тесту — знать, что всё зафиксированное разослано. */
+  /**
+   * Нет рассылок ни в очереди, ни в работе, и очереди сокетов пусты — и живых, и тех, с кем ядро
+   * прощается: тесту — знать, что всё зафиксированное ушло в сеть.
+   */
   boolean quiet() {
-    return deliveries.get() == 0;
+    return deliveries.get() == 0
+        && Stream.of(sockets, departing)
+            .flatMap(held -> held.values().stream())
+            .allMatch(c -> c.outbox.idle());
+  }
+
+  /** Сокеты, закрытые потому, что отправка стояла дольше срока, — с подъёма ядра. */
+  long slow() {
+    return slow.get();
+  }
+
+  /** Сокеты, закрытые потому, что переполнилась очередь, — с подъёма ядра. */
+  long overflowed() {
+    return overflowed.get();
+  }
+
+  /** Прощания, оборванные сроком: сокет не дочитал принятое, — с подъёма ядра. */
+  long farewells() {
+    return farewells.get();
+  }
+
+  /** Досылки, пропущенные потому, что сокет не выбрал очередь, — с подъёма ядра. */
+  long skipped() {
+    return skipped.get();
+  }
+
+  /** Сколько сокетов держит ядро — тестам. */
+  int open() {
+    return sockets.size();
+  }
+
+  /** Сколько сокетов ядро отпустило, но ещё досылает им принятое. */
+  int departing() {
+    return departing.size();
+  }
+
+  /** Соединения, которые держит ядро, — тестам. */
+  List<Connection> connections() {
+    return List.copyOf(sockets.values());
+  }
+
+  /** Соединение этой сессии, пока ядро его держит, — тестам. */
+  Connection connection(String sessionId) {
+    return sockets.get(sessionId);
   }
 
   @jakarta.annotation.PreDestroy
@@ -319,10 +545,12 @@ public class RoomSocket extends TextWebSocketHandler {
    * вышедший тоже держат сокет, а превью — такая же жизнь встречи, как лента. Комната читается один
    * раз на кадр, и только если его есть кому слать; статус — на момент кадра: впустили человека —
    * следующий придёт и ему. Не прочиталась (встречу убрали, база молчит) — кадр пропадает: через
-   * несколько секунд будет новый.
+   * несколько секунд будет новый. Текст собирается один на всех, а у того, кто не успевает, ждущий
+   * кадр заменяется этим.
    */
   void sendPreview(ScreenPreview preview) {
     RoomService.Pass pass = null;
+    Latest frame = null;
     for (var c : sockets.values())
       if (preview.roomId().equals(c.roomId) && !preview.participantId().equals(c.participantId)) {
         if (pass == null)
@@ -332,20 +560,21 @@ public class RoomSocket extends TextWebSocketHandler {
             return;
           }
         if (!pass.inside(c.participantId)) continue;
+        if (frame == null)
+          frame =
+              new Latest(
+                  "preview:" + preview.participantId(),
+                  Json.write(
+                      Map.of(
+                          "type",
+                          "preview",
+                          "participantId",
+                          preview.participantId(),
+                          "image",
+                          preview.image())));
+        // Замок — ради порядка: пока идёт вход, кадр не должен обогнать `authenticated`.
         synchronized (c) {
-          try {
-            send(
-                c,
-                Map.of(
-                    "type",
-                    "preview",
-                    "participantId",
-                    preview.participantId(),
-                    "image",
-                    preview.image()));
-          } catch (Exception e) {
-            close(c);
-          }
+          c.outbox.ephemeral(frame);
         }
       }
   }
@@ -353,62 +582,72 @@ public class RoomSocket extends TextWebSocketHandler {
   /**
    * Проход по сокетам встречи. Комната читается один раз на весь проход ({@link RoomService#pass}),
    * события переводятся в JSON один раз на всех: раньше и то и другое делалось на каждый сокет, и
-   * одно сообщение в комнате на сорок пять человек стоило девяноста запросов к базе.
+   * одно сообщение в комнате на сорок пять человек стоило девяноста запросов к базе. Сети проход не
+   * ждёт: он раскладывает готовое по очередям сокетов.
    */
   public void flushRoom(String id) {
+    flushRoom(id, () -> rooms.pass(id));
+  }
+
+  /** Проход, который читает комнату не сам, — тесту: дать ему комнату старее, чем знает сокет. */
+  void flushRoom(String id, Supplier<RoomService.Pass> read) {
     RoomService.Pass pass = null;
-    var packets = new HashMap<Long, TextMessage>();
+    var packets = new HashMap<Long, String>();
     for (var c : sockets.values())
-      if (id.equals(c.roomId))
+      if (id.equals(c.roomId) && !gone(c))
         synchronized (c) {
           try {
-            if (pass == null) pass = rooms.pass(id);
-            // Сокет обогнал проход — его дослала своя команда или вход: комната прохода для него
-            // уже старая, и снимок из неё отбросил бы человека назад. Ему — свежее чтение.
-            flush(c, c.sequence > pass.sequence() ? rooms.pass(id) : pass, packets);
+            if (pass == null) pass = read.get();
+            flush(c, pass, packets);
           } catch (Exception e) {
-            close(c);
+            drop(c, CloseStatus.NORMAL);
           }
         }
   }
 
-  private void flush(Connection c) throws Exception {
+  private void flush(Connection c) {
+    if (skip(c)) return;
     flush(c, rooms.pass(c.roomId), new HashMap<>());
   }
 
-  private void flush(Connection c, RoomService.Pass pass, Map<Long, TextMessage> packets)
-      throws Exception {
+  /** Очередь сокета выше порога досылки: ни класть ему новое, ни читать ради него незачем. */
+  private boolean skip(Connection c) {
+    if (!c.synced || c.outbox.pending() <= config.socket().backlogBytes()) return false;
+    skipped.incrementAndGet();
+    return true;
+  }
+
+  /**
+   * Дослать сокету то, чего у него ещё нет. Сокету, который не выбирает очередь, новое не кладётся
+   * и его номер не двигается: в памяти ядра ждёт не больше порога и одной досылки, а остальное
+   * догонит ближайший проход, когда очередь разберётся ({@link #catchUp}). Ответы на свои пакеты
+   * порог не задерживает.
+   *
+   * <p>НОМЕРА ИДУТ ТОЛЬКО ВПЕРЁД. Сокет мог обогнать проход — его дослала своя команда или вход:
+   * комната прохода для него уже старая, снимок из неё отбросил бы человека назад, и ему не уходит
+   * ничего. Более новое разошлёт проход, который за ним и придёт. Первая досылка номеру не верит:
+   * его назвал клиент, и после подъёма резерва он бывает больше, чем есть у комнаты, — снимок
+   * уходит любой.
+   */
+  private void flush(Connection c, RoomService.Pass pass, Map<Long, String> packets) {
+    if (skip(c) || c.synced && pass.sequence() < c.sequence) return;
     var replay = pass.replay(c.credential, c.sequence);
     if (replay.reset()) {
       send(c, Map.of("type", "snapshot", "snapshot", replay.snapshot()));
       c.sequence = replay.snapshot().sequence();
     } else
       for (var event : replay.events()) {
-        send(
-            c,
+        if (event.sequence() <= c.sequence) continue;
+        c.outbox.reliable(
             packets.computeIfAbsent(
-                event.sequence(), _ -> packet(Map.of("type", "event", "event", event))));
+                event.sequence(), _ -> Json.write(Map.of("type", "event", "event", event))));
         c.sequence = event.sequence();
       }
+    c.synced = true;
   }
 
-  private static TextMessage packet(Object value) {
-    return new TextMessage(Json.write(value));
-  }
-
-  private void send(Connection c, Object value) throws Exception {
-    send(c, packet(value));
-  }
-
-  private void send(Connection c, TextMessage packet) throws Exception {
-    if (c.socket.isOpen()) c.socket.sendMessage(packet);
-  }
-
-  private void close(Connection c) {
-    try {
-      c.socket.close();
-    } catch (Exception ignored) {
-    }
+  private void send(Connection c, Object value) {
+    c.outbox.reliable(Json.write(value));
   }
 
   /**
@@ -423,33 +662,46 @@ public class RoomSocket extends TextWebSocketHandler {
             .sorted(Comparator.comparingLong(c -> c.openedAt))
             .toList();
     int extra = same.size() + 1 - config.abuse().perMember().sockets();
-    for (int i = 0; i < extra; i++) {
-      var old = same.get(i);
-      sockets.remove(old.socket.getId());
-      try {
-        old.socket.close(CloseStatus.POLICY_VIOLATION);
-      } catch (Exception ignored) {
-      }
-    }
+    for (int i = 0; i < extra; i++) drop(same.get(i), CloseStatus.POLICY_VIOLATION);
   }
 
   /**
    * Догнать отставшие сокеты. В базу ходит только тот, чей номер меньше последнего события комнаты
    * ({@link RoomService#latest}): простаивающие сокеты не стоят ни одного запроса. Раньше каждый
    * открытый сокет делал здесь два запроса в секунду (A13).
+   *
+   * <p>Здесь же — конец терпению: сокет, у которого одна отправка стоит дольше {@code
+   * stream.socket.send-timeout-ms}, закрывается, и ждавшее его стирается сразу — досылать некуда.
+   * Тот же срок — у прощания, но на всю очередь разом: у сокета, который ядро уже отпустило, она не
+   * живёт дольше, с какой бы скоростью её ни читали.
    */
   @Scheduled(fixedDelay = 1000)
   public void catchUp() {
-    for (var c : sockets.values())
+    for (var c : departing.values()) {
+      if (!c.outbox.closed()
+          && System.currentTimeMillis() - c.droppedAt >= config.socket().sendTimeoutMs()) {
+        c.closing = SLOW;
+        c.outbox.close();
+      }
+      if (c.outbox.closed()) departing.remove(c.socket.getId());
+    }
+    for (var c : sockets.values()) {
+      if (gone(c)) continue;
+      if (c.outbox.stuck(System.currentTimeMillis(), config.socket().sendTimeoutMs())) {
+        c.outbox.close();
+        gone(c);
+        continue;
+      }
       synchronized (c) {
         try {
           if (c.credential != null) {
             if (rooms.latest(c.roomId) > c.sequence) flush(c);
-          } else if (System.currentTimeMillis() - c.openedAt > 5000) close(c);
+          } else if (System.currentTimeMillis() - c.openedAt > 5000) drop(c, CloseStatus.NORMAL);
         } catch (Exception e) {
-          close(c);
+          drop(c, CloseStatus.NORMAL);
         }
       }
+    }
   }
 
   /**
@@ -474,13 +726,16 @@ public class RoomSocket extends TextWebSocketHandler {
         try {
           if (c.credential != null && stored.getOrDefault(c.roomId, -1L) > c.sequence) flush(c);
         } catch (Exception e) {
-          close(c);
+          drop(c, CloseStatus.NORMAL);
         }
       }
   }
 
   @Override
   public void afterConnectionClosed(WebSocketSession socket, CloseStatus status) {
-    sockets.remove(socket.getId());
+    for (var held : List.of(sockets, departing)) {
+      var c = held.remove(socket.getId());
+      if (c != null) c.outbox.close();
+    }
   }
 }

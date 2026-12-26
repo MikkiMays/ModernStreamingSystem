@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.boot.context.properties.bind.Name;
 import org.springframework.validation.annotation.Validated;
 
@@ -64,6 +65,7 @@ public record StreamProperties(
     @NotNull @Valid Meeting meeting,
     @NotNull @Valid Chat chat,
     @NotNull @Valid Capacity capacity,
+    @NotNull @Valid @DefaultValue Socket socket,
     @NotNull @Valid Abuse abuse) {
   /**
    * Шифрованные встречи на этом сервере (Р-176).
@@ -84,6 +86,23 @@ public record StreamProperties(
       return name().toLowerCase(java.util.Locale.ROOT);
     }
   }
+
+  /**
+   * Очередь отправки одного сокета встречи (Р-177, {@code events/RoomSocket.java}): сколько ядро
+   * держит за человека, у которого встала сеть, и сколько его ждёт.
+   *
+   * @param outboxBytes сколько надёжного (ответы, события, снимки) копится у одного сокета; больше
+   *     — сокет закрывается и, вернувшись, берёт пропущенное. Здесь и ниже — в знаках: в памяти
+   *     знак занимает до двух байт
+   * @param backlogBytes порог досылки: у кого ждёт больше, тому проход рассылки нового не кладёт —
+   *     догонит, когда очередь разберётся
+   * @param sendTimeoutMs сколько может стоять одна отправка, прежде чем сокет счесть мёртвым; и
+   *     сколько самое большее длится прощание с сокетом, который ядро отпустило
+   */
+  public record Socket(
+      @DefaultValue("16777216") @Min(65536) long outboxBytes,
+      @DefaultValue("262144") @Min(8192) long backlogBytes,
+      @DefaultValue("10000") @Min(1000) long sendTimeoutMs) {}
 
   /**
    * Отказ двери, когда серверы заняты (Р-167, {@code server-selection.md} §3.4) — только по

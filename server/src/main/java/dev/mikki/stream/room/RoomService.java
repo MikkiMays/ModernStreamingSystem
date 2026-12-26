@@ -2831,8 +2831,11 @@ public class RoomService {
             case "profile.avatar" -> {
               requireOpen(room);
               if (!member.occupiesSeat()) throw sessionEnded();
-              member.avatar = avatar(command.text());
-              emit(room, "room.changed", EventPayload.changed());
+              var picture = avatar(command.text());
+              // Та же картинка — не изменение встречи: её шлёт каждая открывшаяся страница.
+              if (Objects.equals(member.avatar, picture))
+                return new Ack(command.commandId(), true, room.sequence, null);
+              member.avatar = picture;
             }
             // «Звук встречи» (R156): человек выключил или включил у себя звук встречи. Ни прав,
             // ни правил — это его собственное состояние; остальные видят наушники на плитке.
@@ -2842,10 +2845,9 @@ public class RoomService {
               requireOpen(room);
               if (!member.occupiesSeat()) throw sessionEnded();
               var deafened = "true".equals(command.text()) ? Boolean.TRUE : null;
-              if (!java.util.Objects.equals(member.deafened, deafened)) {
-                member.deafened = deafened;
-                emit(room, "room.changed", EventPayload.changed());
-              }
+              if (Objects.equals(member.deafened, deafened))
+                return new Ack(command.commandId(), true, room.sequence, null);
+              member.deafened = deafened;
             }
             // Причина остановки своей камеры (К4): кодировщику не дали полосы (`link`) или камера
             // переподключается (`device`); любой другой текст пометку снимает. Собственное
@@ -4039,12 +4041,18 @@ public class RoomService {
       return new Replay(true, snapshotFor(frame, member), List.of());
     }
 
+    /**
+     * Лента после номера — ровно до этой комнаты. Журнал читается позже комнаты, и в нём бывают
+     * события новее неё: их разошлёт проход, который за ними и придёт. Иначе сокет обгонял бы
+     * комнату, по которой ему отвечают.
+     */
     private List<Event> feed(long after) {
       return rooms
           .jdbc()
           .sql(
-              "SELECT body FROM room_events WHERE room_id=? AND sequence>? AND expires_at>? ORDER BY sequence")
-          .params(frame.room.id, after, now())
+              "SELECT body FROM room_events WHERE room_id=? AND sequence>? AND sequence<=? AND"
+                  + " expires_at>? ORDER BY sequence")
+          .params(frame.room.id, after, frame.room.sequence, now())
           .query(String.class)
           .list()
           .stream()

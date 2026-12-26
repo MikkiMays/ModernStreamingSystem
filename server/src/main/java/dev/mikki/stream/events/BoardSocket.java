@@ -85,7 +85,7 @@ public class BoardSocket extends TextWebSocketHandler {
     final WebSocketSession session;
     final String address;
     final long openedAt;
-    final Outbox outbox;
+    final Outbox<Ephemeral> outbox;
     final Bucket ops;
     final Bucket presence;
     final Bucket ink;
@@ -106,7 +106,7 @@ public class BoardSocket extends TextWebSocketHandler {
       this.ink = new Bucket(90, 120, now);
       this.sync = new Bucket(2, 6, now);
       this.outbox =
-          new Outbox(
+          new Outbox<>(
               new Outbox.Sink() {
                 @Override
                 public void send(String text) throws Exception {

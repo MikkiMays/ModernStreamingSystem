@@ -178,7 +178,9 @@ OTLP из Spring Boot 4; VictoriaMetrics принимает OTLP-метрики.
 | `cord_attachments_total`, `cord_attachment_bytes_total` | counter | `result` | `TusGateway` |
 | `cord_screens_active` | gauge | — | `screen.started` / завершение |
 | `cord_media_reconnects_total` | counter | `outcome=lost\|restored` | `media.lost` / `media.restored` |
-| `cord_room_sockets` | gauge | — | `RoomSocket` |
+| `cord_room_sockets` | gauge | `state=open\|departing` | сокеты встреч (`events/RoomSocketMetrics`): живые и те, с которыми ядро прощается — досылает принятое, но не дольше срока отправки |
+| `cord_room_sockets_closed_total` | counter | `reason=slow\|overflow\|farewell` | сокеты встречи, закрытые за отставание (`events/RoomSocketMetrics`, Р-177): отправка стояла дольше срока, переполнилась очередь или срок оборвал прощание. Ушедшие сами и дочитавшие отказ сюда не входят; не входят и те, кого страница закрыла первой, не дождавшись ответа |
+| `cord_room_flushes_skipped_total` | counter | — | досылки, пропущенные, пока сокет не выбрал очередь (`events/RoomSocketMetrics`): он догонит по журналу событий |
 | `cord_board_open`, `cord_board_peers` | gauge | — | доски в памяти ядра и их сокеты (`BoardRooms`, R159) |
 | `cord_board_elements_total` | counter | `result=accepted\|rejected` | правки элементов (`BoardSocket`): отклонённые — устаревшая версия или предел |
 | `cord_board_save_failures_total` | counter | — | сцена доски не записалась в `room_boards` (`BoardRooms.save`); панели «Доска: открыто и смотрят» и «Доска: правки элементов» — на «Cord — встречи» (`board/BoardMetrics`) |

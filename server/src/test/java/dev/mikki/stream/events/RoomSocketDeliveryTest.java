@@ -155,7 +155,7 @@ class RoomSocketDeliveryTest {
         by.roomId(), by.credential(), new Command(UUID.randomUUID(), type, text, null, 0));
   }
 
-  /** Всё зафиксированное разослано: очередь рассылок пуста. */
+  /** Всё зафиксированное разослано и ушло в сеть: ни рассылок, ни ждущего в очередях сокетов. */
   void delivered() {
     long until = System.currentTimeMillis() + 5000;
     while (!socket.quiet()) {
@@ -175,13 +175,14 @@ class RoomSocketDeliveryTest {
     command(guest, "leave", null);
 
     var late = new Client(guest);
+    verify(late.session, timeout(5000)).close(CloseStatus.POLICY_VIOLATION);
     assertThat(late.received).hasSize(1);
     assertThat(late.received.getFirst().path("type").asText()).isEqualTo("error");
     assertThat(late.received.getFirst().path("code").asText()).isEqualTo("TELEGRAM_ONLY");
-    verify(late.session).close(CloseStatus.POLICY_VIOLATION);
 
     // Сидящему сокет открыт как прежде.
     var seated = new Client(created);
+    delivered();
     assertThat(seated.received.getFirst().path("type").asText()).isEqualTo("authenticated");
   }
 
@@ -204,8 +205,9 @@ class RoomSocketDeliveryTest {
     assertThat(anna.awaitEvent("message.created").path("event").toString())
         .contains("Уже без него");
     delivered();
+    // Закрытие — после всего, что сокету дослали: дальше прийти уже нечему.
+    verify(boris.session, timeout(5000).atLeastOnce()).close(CloseStatus.NORMAL);
     assertThat(boris.received).hasSize(before);
-    verify(boris.session, atLeastOnce()).close();
   }
 
   Admission meeting(boolean approval) {
@@ -240,6 +242,7 @@ class RoomSocketDeliveryTest {
     lifecycle.sweepRoom(host.roomId());
 
     var back = new Client(guest);
+    delivered();
     assertThat(back.received)
         .extracting(message -> message.path("type").asText())
         .containsExactly("authenticated", "snapshot");
@@ -247,7 +250,7 @@ class RoomSocketDeliveryTest {
     assertThat(door.path("title").asText()).isEqualTo("Встреча");
     assertThat(door.path("participants")).isEmpty();
     assertThat(door.path("messages")).isEmpty();
-    verify(back.session, never()).close(any());
+    verify(back.session, after(200).never()).close(any());
   }
 
   /** Вышел при открытом сокете: сообщения, сказанные после, до него не доходят. */
@@ -297,6 +300,7 @@ class RoomSocketDeliveryTest {
     command(left, "leave", null);
 
     socket.sendPreview(new ScreenPreview(showing.roomId(), showing.participantId(), "AAAA"));
+    delivered();
     assertThat(frames(p)).containsExactly("AAAA");
     assertThat(frames(w)).as("ожидающий у двери").isEmpty();
     assertThat(frames(l)).as("вышедший").isEmpty();
@@ -305,6 +309,7 @@ class RoomSocketDeliveryTest {
     approve(showing, waiting);
     present(showing, participant, waiting);
     socket.sendPreview(new ScreenPreview(showing.roomId(), showing.participantId(), "BBBB"));
+    delivered();
     assertThat(frames(p)).containsExactly("AAAA", "BBBB");
     assertThat(frames(w)).containsExactly("BBBB");
     assertThat(frames(l)).isEmpty();
@@ -332,9 +337,10 @@ class RoomSocketDeliveryTest {
                 socket.sendPreview(
                     new ScreenPreview(showing.roomId(), showing.participantId(), "AAAA")))
         .doesNotThrowAnyException();
+    delivered();
     assertThat(frames(p)).isEmpty();
+    verify(p.session, after(200).never()).close(any());
     verify(p.session, never()).close();
-    verify(p.session, never()).close(any());
   }
 
   @Test

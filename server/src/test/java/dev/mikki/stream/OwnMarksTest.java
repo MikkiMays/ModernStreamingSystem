@@ -7,8 +7,10 @@ import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.media.MediaGateway;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.room.Contracts.*;
+import dev.mikki.stream.shared.Json;
 import dev.mikki.stream.shared.Problem;
 import java.time.Clock;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,6 +76,18 @@ class OwnMarksTest {
         .param(roomId)
         .query(String.class)
         .single();
+  }
+
+  /** Виды событий журнала встречи после номера. */
+  List<String> journal(String roomId, long after) {
+    return jdbc
+        .sql("SELECT body FROM room_events WHERE room_id=? AND sequence>? ORDER BY sequence")
+        .params(roomId, after)
+        .query(String.class)
+        .list()
+        .stream()
+        .map(body -> Json.read(body, Event.class).type())
+        .toList();
   }
 
   /** Принято, а встреча об этом не узнала: ни записи, ни события. */
@@ -182,5 +196,28 @@ class OwnMarksTest {
     var guest = join(host);
     command(guest, "leave", null);
     acceptedWithoutTrace(guest, "leave", null);
+  }
+
+  /**
+   * Одна команда — одно «комната изменилась»: по каждому все во встрече перечитывают снимок, и
+   * второе было бы лишним перечитыванием у каждого.
+   */
+  @ParameterizedTest
+  @CsvSource({"profile.avatar," + PICTURE_CSV, "self.deafen,true"})
+  void markIsOneEvent(String type, String text) {
+    var host = create(false);
+    var before = rooms.read(host.roomId()).sequence;
+    assertThat(command(host, type, text).sequence()).isEqualTo(before + 1);
+    assertThat(rooms.read(host.roomId()).sequence).isEqualTo(before + 1);
+    assertThat(journal(host.roomId(), before)).containsExactly("room.changed");
+  }
+
+  /** Та же пометка ещё раз: принято, а во встрече не изменилось ничего. */
+  @ParameterizedTest
+  @CsvSource({"profile.avatar," + PICTURE_CSV, "self.deafen,true"})
+  void sameMarkAgainTellsNobody(String type, String text) {
+    var host = create(false);
+    command(host, type, text);
+    acceptedWithoutTrace(host, type, text);
   }
 }

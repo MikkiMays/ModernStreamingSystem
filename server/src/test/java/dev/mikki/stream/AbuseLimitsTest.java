@@ -544,9 +544,10 @@ class AbuseLimitsTest {
       sessions.add(session);
       nextMillisecond();
     }
-    verify(sessions.getFirst()).close(CloseStatus.POLICY_VIOLATION);
+    // Сокет закрывает отдельный поток — ни вход, ни рассылка закрытия не ждут.
+    verify(sessions.getFirst(), timeout(5000)).close(CloseStatus.POLICY_VIOLATION);
     for (var session : sessions.subList(1, 4))
-      verify(session, never()).close(CloseStatus.POLICY_VIOLATION);
+      verify(session, after(200).never()).close(CloseStatus.POLICY_VIOLATION);
   }
 
   /** Тридцать первый сокет с одного адреса закрывается сразу, сосед с другого адреса — нет. */
@@ -571,11 +572,11 @@ class AbuseLimitsTest {
     auth(session, host);
     say(host, "Слышно?");
     socket.catchUp();
-    verify(session, atLeastOnce())
+    verify(session, timeout(5000).atLeastOnce())
         .sendMessage(argThat(m -> m.getPayload().toString().contains("message.created")));
     jdbc.sql("DELETE FROM rooms WHERE id=?").param(host.roomId()).update();
     for (int i = 0; i < 3; i++) socket.catchUp();
-    verify(session, never()).close(any(CloseStatus.class));
+    verify(session, after(200).never()).close(any(CloseStatus.class));
   }
 
   // A5: ожидающие у двери не занимают мест ---------------------------------------------------
