@@ -3,10 +3,12 @@ package dev.mikki.stream.media;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.*;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -33,6 +35,36 @@ public class MediaReconciler {
 
   /** Запасной путь открытия показа ждёт окно разгона — почему, в самом классе. */
   private final ScreenGrace grace;
+
+  /**
+   * Сколько сверка терпит нарушение в дорожках показа, прежде чем удалить участника у SFU (Р-175):
+   * оно видно не меньше {@link #REMOVE_GRACE_PASSES} проходов подряд и не меньше этого срока.
+   *
+   * <p>На миг оно бывает без всякого умысла. Смена уровня или кодека показа снимает дорожку и
+   * публикует новую, а снятую SFU держит в списке, пока досылает зрителям пустые кадры ({@code
+   * RTPBlankFramesCloseSeconds}, 0,2 с): две дорожки показа сразу. Остановка показа снимает
+   * разрешение ядра, а список SFU проход прочитал мигом раньше: дорожка без разрешения. Проход,
+   * попавший в такой миг, выводил человека из встречи.
+   *
+   * <p>ОТКУДА 5 С. Наложение на стенде — не дольше 0,2 с, а сам SFU ждёт досылки не больше секунды
+   * ({@code flushTimeout}); втрое больше — и то 3 с. Цена — намеренное нарушение живёт на эти
+   * секунды дольше.
+   */
+  public static final long REMOVE_GRACE_MS = 5_000;
+
+  /**
+   * Сколько проходов подряд должны увидеть нарушение — вместе со сроком {@link #REMOVE_GRACE_MS}.
+   *
+   * <p>ОТКУДА 3. Проходы идут раз в 2 с, и срок сам даёт четыре взгляда: при обычном шаге это число
+   * ничего не меняет, удаление — около 6 с после первого. Но шаг бывает и 5 с, и больше: SFU
+   * отвечает до 3 с на комнату, комната ждёт замок, встала JVM, часы машины перевели вперёд. Срок
+   * тогда выходит уже на втором взгляде, а два взгляда — это и две честные смены уровня с чистым
+   * временем между ними.
+   */
+  public static final int REMOVE_GRACE_PASSES = 3;
+
+  /** С какого прохода и сколько проходов подряд видно нарушение в дорожках показа. */
+  private final ScreenGrace violations = new ScreenGrace(REMOVE_GRACE_MS, REMOVE_GRACE_PASSES);
 
   private static final Logger log = LoggerFactory.getLogger(MediaReconciler.class);
 
@@ -177,10 +209,35 @@ public class MediaReconciler {
    * Комнаты узла, который молчит по магистрали или объявлен мёртвым ({@link MediaNodes}), проход
    * пропускает и их статусов не трогает, пока узел не ответит: их людей бережёт восстановление
    * (задача 1), а не сверка.
+   *
+   * <p>КОГО СВЕРКА УДАЛЯЕТ У SFU (Р-175). В том же проходе — кому на медиа нельзя: встреча
+   * завершена ({@code closed}), участника нет в составе ({@code absent}), медиа ему не разрешено
+   * ({@code denied}). За дорожки показа — больше одной ({@code duplicate}) или без разрешения ядра
+   * ({@code unpermitted}) — только если это видно {@link #REMOVE_GRACE_PASSES} проходов подряд и не
+   * меньше {@link #REMOVE_GRACE_MS}. Каждое удаление — строка журнала с этим словом: человек видит
+   * «Ведущий завершил встречу для вас», и без строки причину не найти. Id участника в ней нет:
+   * имена и id людей — только в аудите ({@code docs/observability.md}, §11).
+   *
+   * <p>ПАМЯТЬ ОБОИХ ОТСЧЁТОВ ЧИСТИТ КАЖДЫЙ ПРОХОД, и тот, что умер на ошибке базы (список комнат,
+   * замок или снимок комнаты). Иначе взгляд, который следующие проходы уже опровергли, дожил бы до
+   * второго такого же: два мгновенных нарушения с минутами между ними — и человека вывели. Умерший
+   * проход забывает и комнаты, до которых не дошёл: их отсчёт начнётся заново. Это ошибка в сторону
+   * терпимости — удаления она не приближает никогда.
    */
   @Scheduled(fixedDelay = 2000)
   public void reconcile() {
     var pending = new HashSet<String>();
+    var violating = new HashSet<String>();
+    try {
+      reconcile(pending, violating);
+    } finally {
+      grace.keepOnly(pending);
+      violations.keepOnly(violating);
+    }
+  }
+
+  /** Сам проход; что он увидел — в {@code pending} (разгон показа) и {@code violating}. */
+  private void reconcile(Set<String> pending, Set<String> violating) {
     for (var room : repository.all()) {
       if (room.closedAt != null && room.mediaDrained) continue;
       var node = nodes.resolve(room.mediaNode).id();
@@ -204,15 +261,35 @@ public class MediaReconciler {
               p.getTracksList().stream()
                   .filter(t -> t.getSource() == livekit.LivekitModels.TrackSource.SCREEN_SHARE)
                   .count();
-          if (current.closedAt != null
-              || member == null
-              || !member.mediaAllowed()
-              || screens > 1
-              || (screens > 0 && !member.screen)) gateway.remove(current, identity);
-          else if (screens == 1 && !member.screenStarted) {
+          var refusal =
+              current.closedAt != null
+                  ? "closed"
+                  : member == null ? "absent" : !member.mediaAllowed() ? "denied" : null;
+          if (refusal != null) {
+            gateway.remove(current, identity);
+            log.warn("Reconcile removed a participant from room {}: {}", room.id, refusal);
+            continue;
+          }
+          var key = room.id + ":" + identity + ":" + p.getSid();
+          // Отсчёт у каждого нарушения свой: одно не обнуляет и не ускоряет другое.
+          var held = new ArrayList<String>(2);
+          if (screens > 1) held.add("duplicate");
+          if (screens > 0 && !member.screen) held.add("unpermitted");
+          String over = null;
+          for (var violation : held) {
+            violating.add(key + ":" + violation);
+            if (violations.due(key + ":" + violation, observedAt)) over = violation;
+          }
+          if (over != null) {
+            gateway.remove(current, identity);
+            log.warn(
+                "Reconcile removed a participant from room {}: {}, held {} ms",
+                room.id,
+                over,
+                violations.lasted(key + ":" + over, observedAt));
+          } else if (held.isEmpty() && screens == 1 && !member.screenStarted) {
             // Отправитель сам скажет, когда пошёл кадр целевого качества (T48); этот путь — для
             // клиентов, которые команды не знают, и срабатывает не раньше окна разгона.
-            var key = room.id + ":" + identity + ":" + p.getSid();
             pending.add(key);
             if (grace.due(key, observedAt)) media.screenObserved(room.id, identity, p.getSid());
           }
@@ -221,6 +298,5 @@ public class MediaReconciler {
         // An unavailable SFU is not evidence that every participant has left.
       }
     }
-    grace.keepOnly(pending);
   }
 }

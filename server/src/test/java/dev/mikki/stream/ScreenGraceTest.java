@@ -34,6 +34,31 @@ class ScreenGraceTest {
     assertThat(grace.due("room:a:first", 8000)).isTrue();
   }
 
+  /** Сверке срока мало (Р-175): нужно ещё и столько проходов подряд. */
+  @Test
+  void waitsForBothTheWindowAndTheNumberOfPasses() {
+    var grace = new ScreenGrace(5000, 3);
+    assertThat(grace.due("k", 0)).isFalse();
+    assertThat(grace.due("k", 9000)).isFalse();
+    assertThat(grace.due("k", 9001)).isTrue();
+    grace.keepOnly(Set.of());
+    assertThat(grace.due("k", 10_000)).isFalse();
+    assertThat(grace.due("k", 11_000)).isFalse();
+    assertThat(grace.due("k", 14_999)).isFalse();
+    assertThat(grace.due("k", 15_000)).isTrue();
+  }
+
+  @Test
+  void askingHowLongItLastsIsNotASighting() {
+    var grace = new ScreenGrace(0, 2);
+    assertThat(grace.lasted("k", 0)).isZero();
+    assertThat(grace.due("k", 1000)).isFalse();
+    assertThat(grace.lasted("k", 3000)).isEqualTo(2000);
+    grace.keepOnly(Set.of());
+    assertThat(grace.due("k", 4000)).isFalse();
+    assertThat(grace.due("k", 4000)).isTrue();
+  }
+
   @Test
   void aZeroWindowOpensAtOnce() {
     assertThat(new ScreenGrace(0).due("k", 10)).isTrue();
