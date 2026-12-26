@@ -1,0 +1,896 @@
+[
+  {
+    "name": "open-sets-replaced",
+    "codec": "h264",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "000000016764001f32c4c2205217f1126022000003000200000300781e306423000000016831a8430194b22c0000000165888170700a15c043c1c136b8065f773484fdf648d5d55cbaf08e8b514c29945c44a5e52fcd3b6e36a69b66e86dcb2fc54f81dc1ec8ac5647266626d8047e9bf72beb4348f5c54e5be2dc0b36f85e9e2dc473e630260e91073c63fd88776a4b1b61030f961de0084a8461af90f8d42b6a8677c99cdb66927907d52f099a9f41c388f821f8eb37667339ad6928813f65ef5ce4db5e73d71155636a504730f84b1c8dc84b5690688259821281c4e4e379fae1aadaf044f43d08385bd738090c0c150ed2efd1ba9b332e81e29a88be96650443256350208a936c831a6098a0f45457cc4c370978496b2540fe4a4b7cbe8c613e930c2b8f5cc0811616cf93c64ab7f341573cc583324e85cacb8e18a871f643e1301633b4903d9357bcabf7d1d389674e2fc790cf3a753a911c44ac5371c2c9355b096fb74607117ce853e056e73923720d935e5d194490ef71b3d7e5d9706d0ca79f1007e5566434fbdaab3a12b51b195c485de73da0f0e2e53df43acaf9fbcf5483f71896059083682aedd19e369d7cab0e01f17f1f0b0257107e4e1b2ff3c86a3102006458e2e7cd90ca148e545aa61ff0d016b8917e19f6ceda3c7e50ef16a3f9ae3b39884b2607dbce145db638dde44aad6027b1f5d30c79f89d74a7ea23a636edff8d600875890b0c7b44ee37386a3cba58f0134727f64d4ddd44401021bfba4e2dc85d60f31ee29a55120c836b81cf439ca0a9477a5be258f90af1b77a875b26fc290939ab476fe5fd074ed6236560602851e83b13fc7c35757f41203d87857adeebef8cb8864e358d76c35544da9303fb213a05217335d82c36c2be37a8bcd4112b984d9812fa7fea96be56510fbb4dc71fb0de5dbfef86433c609888f9be1027503e1288db7211c3c59a3347f0f74c3f83451091defe82c0b8ae6da040ff3fc7179eddc0cddba82300bfd4d6b9e766943d396e78ff9d67c49cbd133421ff6f4f74a899743b7428c2e7d9e8beac66fe7509e140e96857fbc985197518c5697c65aac52fa741f721e2f0537b3078114d413265733129083e06f6d9a7af164f8ab214200025eb05d60ae0f967ddc0a5427d82fc4ad0f6e3b1498ab0ff00000300130180",
+        "outcome": "cfe1",
+        "opened": "00000001674d4015a61105067e7c0440000003004000000f03c58b84600000000168e8430194b200000001658881013ff0eee64ee33ed7f46cb44b3fcdc5a00d908279056f8e54e5c617b399581cad599eb8c688c96697ce46217c854d72a9621e3dfce822177964ba314b4d4855f126fa01c9a3e3afdbbbfcc3c5db058b6c99419412762d1eb8fb10e35a50a8a5c9ba5e332ec40a189922e108d6fe30f3f9fe020d62585c4361e8e3c241d10836a87fcfd83d1bbe983aa80809370d399ba029216a6049b1a47feffacbc527d8fc232f37fa40f8d5902ed28c1b8a342a60834ce3bf4a4df2be850fa0a7eb8807730052eb6a3df09765896b33ab99a781d9a451df981ae557fd0215521c5de34bef23c1060f4b3c75c0025914133b9e1f7258db128f044546670b072a7f171fd25a317974ec66d6be81bf65bd3370bbcb17c63d133cc54a6523f55031c312290e38166f8bdbee1288446002d2cabaf62de81649ea3cc9a54e460df58fbae56e94dc9ebfd5f3ad1819925a0cf2030af13e0d961998af5edec30464e24ba932ecf6ccf919ec3e6f4347538831b7dc28289ed9c08a5fb2f2efd0f26b3ce48fd6764b7593cd3bf519089aee696b0b1b96d13d1b8ce567a3d4f8313d8356cbc9f772838241c73506be3ee611773b2f13c3057243b84ff075b37b838e9692cbc20147c8a51db7d6cd0e13d712b841db3955aabdc889fab18203b60b3e7cc4a2842da0265a40967a820f6d1d8130680e87725c0fe25ccb364473ba17c5893c4011023fb0ab6950c54da54d7669032fb1edfc4c28e174d9949d33aeb24976557cac91f20419a4f9a18a592e4167cb0b11660cf18fb9ba831dcb06b45e334d434a039c96589dc6b6c52095784c52521c61629c8fdca0051451dea422c65c8ae51806e5884f311c69e40df50fb3757b90f91e98e950f90cb60d5290790686ac279142b8ddd7095fedb668efd869a6e94f66f55e692892480c69fac16def239daa05b82e8b0ec933b56724b6528b9e5b747d7691b9886edd7210f82cec93e5a81a78a884ab6377f3876543be6c40d1d9ebe0ab8e0064c76cdd9c5752f497536781"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "open-sps-added-to-delta",
+    "codec": "h264",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "00000001674d4015a61105067e7c0440000003004000000f03c58b84600000000161e0624d1e87b6107253307a6d780f90421d1c2b2b19f5f2d61e9112f55176a6a8093c6d0d6cba32aa5e204755eb72379049e26842b02bdc0cffea754272b876cfa166ddf0709e4981c32516042828c919eeecbe6e5c6d99868606d3257bc8b837f89b706aad101867beb9b78afc965a6163792218891714b1104869a31b42a26c55d45e25ab7e01269eedd618ff6edc2e90412fd289e3231d97fe7aa136a4f565d28c55b6dbe58ff83cf240acc80ef52f540eca8158837566af639a4b9aaeba671bc81c271a0720ed5cb80287bae691c67f9698d8a164739e3cd20e7dad3902ab7d6302b2b1f96cc9082e88295d36cb43a9e1f152aad3e29be6bbdfbfcdc5df52ee49e565ba173314b62252cbb90579f8ce88db63050b6784bb27548fa1dcc8e92f687f62021329f1ea6500b21371952607a159dd68d4f3692e704f555780fa7ec9d9b76882bfbc44fef900822a3ee2d039828e1d75114d22c0673cc298050f0ea7ccddc2a9706d8cce113fe4f0282486d92f546192005ab621675f2a51de5c206a6ad3d76fe25985636321f58aceadd5297d248964eaaad02320e0a4705e8c4ef28c62d8cc52e140ce43219c6570978cdd9effe3d2eb06839598b53f873dba49030d8076e595819ab98c14c9e8b21e004569cd32841c8a5ea47cf8c37437c2a38c9802232d1f990e24690ea438726ac5a9591fd0e2420b0413c6e900000300050180",
+        "outcome": "cfe1",
+        "opened": "0000000161e0007e408ef827aaaaaaaab30ea8091eb7e7ffe0123bc485f4822a79efff876939bff8e140b78c7a64463ffd3585dc6f1c81bbdbf1a513e27c4f89f13e27c4f89f13e27c4f89feaf2757bb826855ba053bb5dc8d8a281227f9845646693be3611bcc91e90f48f669b6f71fff16feceb9d73ae75ceb9d73ae75ceb9d73afd5feac7d58c5e2fd885c42e21711e77cfe7f3f9fcfe7f3f9fcfe7f3f885c42e2173de7f3f9fcfe77cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3df0ec1261334de00f6b4c59499dd573f704902bf06eac380c8837cef9df3f9fcfe7f3f9fcfe7f3f9fcfe7f3f9fcf79bed0ff60abacac4ac4cc4cc61ae3dc2d412c62e545c9df3be2c9d677cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3fc3b0a5555407b5a60ca4980f6b4c529262aaaaa1334340a4cf61c5fff669379349b8f23bfdb6f0ec1640e03220c380c88355550bbc0dd0e57b3be77cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3f88f3ae23cef9df3f9fcfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3f9df3be77cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7fe32aaaaaaaaabaaf082b9d3b0985fe14aaaaaaaaaaf555fe77cef9df3f9fcfe7f3f9fcfe7f3f9fcffc295555555555555555fe10577fe8241442d085f827aaaaaaaacb3f9df3be7f3f9fcfe7f3f9fcfe7f3f9fc5bd2e31fd885a108909c"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "sei-before-slice",
+    "codec": "h264",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "000000010605ffaabb800000000161e0624d1e87b6107253307a6d780f90421d1c2b2b19f5f2d61e9112f55176a6a8093c6d0d6cba32aa5e204755eb72379049e26842b02bdc0cffea754272b876cfa166ddf0709e4981c32516042828c919eeecbe6e5c6d99868606d3257bc8b837f89b706aad101867beb9b78afc965a6163792218891714b1104869a31b42a26c55d45e25ab7e01269eedd618ff6edc2e90412fd289e3231d97fe7aa136a4f565d28c55b6dbe58ff83cf240acc80ef52f540eca8158837566af639a4b9aaeba671bc81c271a0720ed5cb80287bae691c67f9698d8a164739e3cd20e7dad3902ab7d6302b2b1f96cc9082e88295d36cb43a9e1f152aad3e29be6bbdfbfcdc5df52ee49e565ba173314b62252cbb90579f8ce88db63050b6784bb27548fa1dcc8e92f687f62021329f1ea6500b21371952607a159dd68d4f3692e704f555780fa7ec9d9b76882bfbc44fef900822a3ee2d039828e1d75114d22c0673cc298050f0ea7ccddc2a9706d8cce113fe4f0282486d92f546192005ab621675f2a51de5c206a6ad3d76fe25985636321f58aceadd5297d248964eaaad02320e0a4705e8c4ef28c62d8cc52e140ce43219c6570978cdd9effe3d2eb06839598b53f873dba49030d8076e595819ab98c14c9e8b21e004569cd32841c8a5ea47cf8c37437c2a38c9802232d1f990e24690ea438726ac5a9591fd0e2420b0413c6e900000300050180",
+        "outcome": "cfe1",
+        "opened": "0000000161e0007e408ef827aaaaaaaab30ea8091eb7e7ffe0123bc485f4822a79efff876939bff8e140b78c7a64463ffd3585dc6f1c81bbdbf1a513e27c4f89f13e27c4f89f13e27c4f89feaf2757bb826855ba053bb5dc8d8a281227f9845646693be3611bcc91e90f48f669b6f71fff16feceb9d73ae75ceb9d73ae75ceb9d73afd5feac7d58c5e2fd885c42e21711e77cfe7f3f9fcfe7f3f9fcfe7f3f885c42e2173de7f3f9fcfe77cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3df0ec1261334de00f6b4c59499dd573f704902bf06eac380c8837cef9df3f9fcfe7f3f9fcfe7f3f9fcfe7f3f9fcf79bed0ff60abacac4ac4cc4cc61ae3dc2d412c62e545c9df3be2c9d677cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3fc3b0a5555407b5a60ca4980f6b4c529262aaaaa1334340a4cf61c5fff669379349b8f23bfdb6f0ec1640e03220c380c88355550bbc0dd0e57b3be77cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3f88f3ae23cef9df3f9fcfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7f3f9df3be77cfe7f3f9fcfe7f3f9fcfe7f3f9fcfe7fe32aaaaaaaaabaaf082b9d3b0985fe14aaaaaaaaaaf555fe77cef9df3f9fcfe7f3f9fcfe7f3f9fcffc295555555555555555fe10577fe8241442d085f827aaaaaaaacb3f9df3be7f3f9fcfe7f3f9fcfe7f3f9fc5bd2e31fd885a108909c"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "send-key-activated-again",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "activate",
+        "generation": 5,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "active"
+      },
+      { "do": "take", "generation": 5, "counter": 0 },
+      { "do": "take", "generation": 5, "counter": 1 },
+      {
+        "do": "activate",
+        "generation": 5,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "stale-key"
+      },
+      { "do": "take", "generation": 5, "counter": 2 },
+      {
+        "do": "activate",
+        "generation": 4,
+        "material": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+        "result": "stale-key"
+      },
+      { "do": "take", "generation": 5, "counter": 3 },
+      {
+        "do": "activate",
+        "generation": 6,
+        "material": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+        "result": "active"
+      },
+      { "do": "take", "generation": 6, "counter": 0 },
+      {
+        "do": "activate",
+        "generation": 5,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "stale-key"
+      },
+      { "do": "take", "generation": 6, "counter": 1 }
+    ],
+    "events": []
+  },
+  {
+    "name": "no-key-then-installed",
+    "codec": "vp8",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801259cb3d02ea2149f26847afb257e0777d1c174969d61d9cba4c4211279c6cfba1bbc93baf4f7de300000000101",
+        "outcome": "no-key"
+      },
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801259cb3d02ea2149f26847afb257e0777d1c174969d61d9cba4c4211279c6cfba1bbc93baf4f7de300000000101",
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268010b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e"
+      }
+    ],
+    "events": ["no-key 1", "first-open 1"]
+  },
+  {
+    "name": "silenced-then-returned",
+    "codec": "vp8",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      { "do": "silence", "generation": 1, "silent": true },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801259cb3d02ea2149f26847afb257e0777d1c174969d61d9cba4c4211279c6cfba1bbc93baf4f7de300000000101",
+        "outcome": "no-key"
+      },
+      { "do": "silence", "generation": 1, "silent": false },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801259cb3d02ea2149f26847afb257e0777d1c174969d61d9cba4c4211279c6cfba1bbc93baf4f7de300000000101",
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268010b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e"
+      }
+    ],
+    "events": ["no-key 1", "first-open 1"]
+  },
+  {
+    "name": "older-generation-with-later-timestamp",
+    "codec": "opus",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 2,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "install",
+        "generation": 3,
+        "material": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"
+      },
+      {
+        "do": "open",
+        "wire": "99bf989fb05872b6ae180e2093c3ee3cae5795e8a276a8fa5ec10fb50000000002",
+        "rtpTimestamp": 960,
+        "outcome": "cfe1",
+        "opened": "42678cb1d6fb20456a8fb4d9fe23486d92b7dc01"
+      },
+      {
+        "do": "open",
+        "wire": "b9b6677c3765ee9496646733d4807249476a951aabaf5fed7231f4210000000003",
+        "rtpTimestamp": 1920,
+        "outcome": "cfe1",
+        "opened": "587da2c7ec11365b80a5caef14395e83a8cdf217"
+      },
+      {
+        "do": "open",
+        "wire": "63de71165060d6c16046b8bdebbc4539178336502a7c778e0aba8a8a0000000102",
+        "rtpTimestamp": 2880,
+        "outcome": "order"
+      }
+    ],
+    "events": ["first-open 2", "first-open 3"]
+  },
+  {
+    "name": "late-delta",
+    "codec": "vp8",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801403f5e77b341b1e08367e75cc8dd62d834a2d97120027c54ec1812866e9bf5445fbcacd6620774230000000101",
+        "rtpTimestamp": 6000,
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268016e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1"
+      },
+      {
+        "do": "open",
+        "wire": "31b850b9fc91bf13954f276f0372a4cfdf8f38b4cbcd4e3d69c3e01d58f23bed9375cb37a1fd7db0140000000001",
+        "rtpTimestamp": 3000,
+        "outcome": "late"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "older-generation-with-later-timestamp-counted",
+    "codec": "opus",
+    "kind": 0,
+    "order": "count",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 2,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "install",
+        "generation": 3,
+        "material": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"
+      },
+      {
+        "do": "open",
+        "wire": "99bf989fb05872b6ae180e2093c3ee3cae5795e8a276a8fa5ec10fb50000000002",
+        "rtpTimestamp": 960,
+        "outcome": "cfe1",
+        "opened": "42678cb1d6fb20456a8fb4d9fe23486d92b7dc01"
+      },
+      {
+        "do": "open",
+        "wire": "b9b6677c3765ee9496646733d4807249476a951aabaf5fed7231f4210000000003",
+        "rtpTimestamp": 1920,
+        "outcome": "cfe1",
+        "opened": "587da2c7ec11365b80a5caef14395e83a8cdf217"
+      },
+      {
+        "do": "open",
+        "wire": "63de71165060d6c16046b8bdebbc4539178336502a7c778e0aba8a8a0000000102",
+        "rtpTimestamp": 2880,
+        "outcome": "cfe1",
+        "opened": "4d7297bce1062b50759abfe4092e53789dc2e70c"
+      }
+    ],
+    "events": ["first-open 2", "first-open 3"]
+  },
+  {
+    "name": "stub-opus",
+    "codec": "opus",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 256,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "f8fffe0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "outcome": "sfu",
+        "opened": "f8fffe0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "do": "open",
+        "wire": "f9fffe0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "outcome": "auth"
+      }
+    ],
+    "events": []
+  },
+  {
+    "name": "stub-red",
+    "codec": "red",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 256,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "6ff8fffe0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "outcome": "sfu",
+        "opened": "6ff8fffe0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "do": "open",
+        "wire": "6ff9fffe0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "outcome": "auth"
+      }
+    ],
+    "events": []
+  },
+  {
+    "name": "stub-vp8",
+    "codec": "vp8",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 128,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a080008000047088585888584880202000c0d6000feffab5080",
+        "outcome": "sfu",
+        "opened": "1002009d012a080008000047088585888584880202000c0d6000feffab5080"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a090008000047088585888584880202000c0d6000feffab5080",
+        "outcome": "auth"
+      }
+    ],
+    "events": []
+  },
+  {
+    "name": "stub-h264",
+    "codec": "h264",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "000000016742c01f0fd91f888884000003000400000300c83c60c920000000016887cb83cb20000000016588840af2628000a7be",
+        "outcome": "sfu",
+        "opened": "000000016742c01f0fd91f888884000003000400000300c83c60c920000000016887cb83cb20000000016588840af2628000a7be"
+      },
+      {
+        "do": "open",
+        "wire": "000000016742c11f0fd91f888884000003000400000300c83c60c920000000016887cb83cb20000000016588840af2628000a7be",
+        "outcome": "malformed"
+      }
+    ],
+    "events": []
+  },
+  {
+    "name": "delta-after-stub-awaits-key",
+    "codec": "vp8",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801b54bacf364841e82522c5afc47afd2c8820341c4d855301e62d9421451177656c10de42870d870310000000001",
+        "rtpTimestamp": 3000,
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268016e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a080008000047088585888584880202000c0d6000feffab5080",
+        "outcome": "sfu",
+        "opened": "1002009d012a080008000047088585888584880202000c0d6000feffab5080"
+      },
+      {
+        "do": "open",
+        "wire": "314d244b78467abcf79e6cd2a3fdd67fcf39992c7e351971232ad907e91083d737e59cfec9de0858140000000101",
+        "rtpTimestamp": 6000,
+        "outcome": "await-key"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801c3be70ff5c3209d04c92e2cf35203f1fc1a18e39bb2865de5371a8a1dc97580636715afd2475950a0000000201",
+        "rtpTimestamp": 9000,
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268016e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1"
+      },
+      {
+        "do": "open",
+        "wire": "31862c9a44dea51792b6cb6fb2cd222634f062c7e6009eb1d92b279ab1f328adade8c8a5c9fbccdd110000000301",
+        "rtpTimestamp": 12000,
+        "outcome": "cfe1",
+        "opened": "316388add2f71c41668bb0d5fa1f44698eb3d8fd22476c91b6"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "red-redundant-kept-and-marked",
+    "codec": "red",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "ef0f00216f4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d00000000018b6609be88387e39d82e10658314bd917f5bee38b81ce50850259bf20000000101",
+        "rtpTimestamp": 960,
+        "outcome": "cfe1",
+        "opened": "ef0f00146f9abfe4092e53789dc2e70c31567ba0c5ea0f3459a5caef14395e83a8cdf2173c6186abd0f51a3f64"
+      },
+      {
+        "do": "open",
+        "wire": "6f4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d0000000001",
+        "rtpTimestamp": 0,
+        "outcome": "replay-seen"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "red-redundant-already-delivered-cut",
+    "codec": "red",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "6f4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d0000000001",
+        "rtpTimestamp": 0,
+        "outcome": "cfe1",
+        "opened": "6f9abfe4092e53789dc2e70c31567ba0c5ea0f3459"
+      },
+      {
+        "do": "open",
+        "wire": "ef0f00216f4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d00000000018b6609be88387e39d82e10658314bd917f5bee38b81ce50850259bf20000000101",
+        "rtpTimestamp": 960,
+        "outcome": "cfe1",
+        "opened": "6fa5caef14395e83a8cdf2173c6186abd0f51a3f64"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "red-primary-refused-marks-nothing",
+    "codec": "red",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "ef0f00216f4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d00000000018a6609be88387e39d82e10658314bd917f5bee38b81ce50850259bf20000000101",
+        "rtpTimestamp": 960,
+        "outcome": "auth"
+      },
+      {
+        "do": "open",
+        "wire": "6f4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d0000000001",
+        "rtpTimestamp": 0,
+        "outcome": "cfe1",
+        "opened": "6f9abfe4092e53789dc2e70c31567ba0c5ea0f3459"
+      },
+      {
+        "do": "open",
+        "wire": "6f8b6609be88387e39d82e10658314bd917f5bee38b81ce50850259bf20000000101",
+        "rtpTimestamp": 960,
+        "outcome": "cfe1",
+        "opened": "6fa5caef14395e83a8cdf2173c6186abd0f51a3f64"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "replay-seen-and-old",
+    "codec": "opus",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d0000000001",
+        "rtpTimestamp": 0,
+        "outcome": "cfe1",
+        "opened": "9abfe4092e53789dc2e70c31567ba0c5ea0f3459"
+      },
+      {
+        "do": "open",
+        "wire": "4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d0000000001",
+        "rtpTimestamp": 0,
+        "outcome": "replay-seen"
+      },
+      {
+        "do": "open",
+        "wire": "c948deec9fe3c12cb6d62507588abbbaa233ba1077f663964d2849380000100001",
+        "rtpTimestamp": 3932160,
+        "outcome": "cfe1",
+        "opened": "a5caef14395e83a8cdf2173c6186abd0f51a3f64"
+      },
+      {
+        "do": "open",
+        "wire": "4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d0000000001",
+        "rtpTimestamp": 0,
+        "outcome": "replay-old"
+      },
+      {
+        "do": "open",
+        "wire": "8b6609be88387e39d82e10658314bd917f5bee38b81ce50850259bf20000000101",
+        "rtpTimestamp": 960,
+        "outcome": "cfe1",
+        "opened": "a5caef14395e83a8cdf2173c6186abd0f51a3f64"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "late-key",
+    "codec": "vp8",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801403f5e77b341b1e08367e75cc8dd62d834a2d97120027c54ec1812866e9bf5445fbcacd6620774230000000101",
+        "rtpTimestamp": 6000,
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268016e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801b54bacf364841e82522c5afc47afd2c8820341c4d855301e62d9421451177656c10de42870d870310000000001",
+        "rtpTimestamp": 3000,
+        "outcome": "late"
+      },
+      {
+        "do": "open",
+        "wire": "31cea565f0a90904c75199d730002b2208cc9a7b36ae3368a93db863aac5d2b0af9f7a8a58ca858d0b0000000201",
+        "rtpTimestamp": 9000,
+        "outcome": "cfe1",
+        "opened": "316388add2f71c41668bb0d5fa1f44698eb3d8fd22476c91b6"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "key-going-back-then-delta",
+    "codec": "vp8",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801403f5e77b341b1e08367e75cc8dd62d834a2d97120027c54ec1812866e9bf5445fbcacd6620774230000000101",
+        "rtpTimestamp": 6000,
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268016e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a80026801b54bacf364841e82522c5afc47afd2c8820341c4d855301e62d9421451177656c10de42870d870310000000001",
+        "rtpTimestamp": 9000,
+        "outcome": "order"
+      },
+      {
+        "do": "open",
+        "wire": "31cea565f0a90904c75199d730002b2208cc9a7b36ae3368a93db863aac5d2b0af9f7a8a58ca858d0b0000000201",
+        "rtpTimestamp": 12000,
+        "outcome": "await-key"
+      },
+      {
+        "do": "open",
+        "wire": "1002009d012a800268018b378f4b2b9e1a85abc05a4df8293b23fd5932e91585bcae22161b993759fcb24f25f4fa249629020000000301",
+        "rtpTimestamp": 15000,
+        "outcome": "cfe1",
+        "opened": "1002009d012a800268016e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1"
+      },
+      {
+        "do": "open",
+        "wire": "316dd0cc0963363f7f91872c0df48155a360bf676b3feb21fd56226686c8e20871539e166b25f4a6420000000401",
+        "rtpTimestamp": 18000,
+        "outcome": "cfe1",
+        "opened": "316388add2f71c41668bb0d5fa1f44698eb3d8fd22476c91b6"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "vp9-profile-3-key-starts-order",
+    "codec": "vp9",
+    "kind": 2,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "b11df8323d1a7ccb1202d4208d73fefd5d7f67cc7b7de6271c1b8195389cd44b985f546a1cb5ae9b410000000201",
+        "rtpTimestamp": 6000,
+        "outcome": "cfe1",
+        "opened": "b1b0d5fa1f44698eb3d8fd22476c91b6db00254a6f94b9de03"
+      },
+      {
+        "do": "open",
+        "wire": "b36038110429d7cb4d279f97ab1a7c67b737d01c9315e645d192c06d5bbdbd6d424cf127ed2d4d45840000000001",
+        "rtpTimestamp": 3000,
+        "outcome": "late"
+      },
+      {
+        "do": "open",
+        "wire": "b19e791cb5f50f7322cd21251e8e03a09a8a649b33e6cc3e960ce0f17b49852c0025b21e8da1234e5e0000000101",
+        "rtpTimestamp": 9000,
+        "outcome": "order"
+      },
+      {
+        "do": "open",
+        "wire": "b35e4432bc66cdcf4ade73971aa5fa8e5c488a6fbed836c9617a07eab2bcae2d7cd1f2b5852bfc28810000000301",
+        "rtpTimestamp": 12000,
+        "outcome": "await-key"
+      },
+      {
+        "do": "open",
+        "wire": "b1be8d9bc4d043f0aac2cadbb087548af6d342d026ec3e6e48701b901491e4f34693b0f62f5adfb0080000000401",
+        "rtpTimestamp": 15000,
+        "outcome": "cfe1",
+        "opened": "b1b0d5fa1f44698eb3d8fd22476c91b6db00254a6f94b9de03"
+      },
+      {
+        "do": "open",
+        "wire": "b3d9ad65ed779ccc4779d8ea9976a48ae5a0fc8183780dfb9582c836bf7b544e9f5b99681bb6a7886b0000000501",
+        "rtpTimestamp": 18000,
+        "outcome": "cfe1",
+        "opened": "b3bbe0052a4f7499bee3082d52779cc1e60b30557a9fc4e90e"
+      }
+    ],
+    "events": ["first-open 1"]
+  },
+  {
+    "name": "removed-and-installed-again",
+    "codec": "opus",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "ffd14f11ea5426c6c870e396febc9155bdf6526e3eaf7f40d4e668630000000701",
+        "outcome": "cfe1",
+        "opened": "9abfe4092e53789dc2e70c31567ba0c5ea0f3459"
+      },
+      { "do": "remove", "generation": 1 },
+      {
+        "do": "open",
+        "wire": "ffd14f11ea5426c6c870e396febc9155bdf6526e3eaf7f40d4e668630000000701",
+        "outcome": "no-key"
+      },
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "ffd14f11ea5426c6c870e396febc9155bdf6526e3eaf7f40d4e668630000000701",
+        "outcome": "replay-old"
+      },
+      {
+        "do": "open",
+        "wire": "42ac7b44bccc453e64637f3eff8f627baccc599cd41b2480080397ca0000000801",
+        "outcome": "cfe1",
+        "opened": "9abfe4092e53789dc2e70c31567ba0c5ea0f3459"
+      }
+    ],
+    "events": ["first-open 1", "no-key 1", "first-open 1"]
+  },
+  {
+    "name": "fifth-key-under-one-number",
+    "codec": "opus",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "install",
+        "generation": 257,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "install",
+        "generation": 513,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "install",
+        "generation": 769,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "install",
+        "generation": 1025,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "install",
+        "generation": 1,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "oldest"
+      },
+      {
+        "do": "open",
+        "wire": "4167f02748f02a6e0670b6c83b9b0694d6ef7db0dbeb78521f53b61d0000000001",
+        "outcome": "auth"
+      },
+      {
+        "do": "open",
+        "wire": "4167f02748f02a6e0670b6c83b9b0694d6ef7db0ef8978302c893caf0000000001",
+        "outcome": "cfe1",
+        "opened": "9abfe4092e53789dc2e70c31567ba0c5ea0f3459"
+      },
+      {
+        "do": "install",
+        "generation": 1281,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "do": "open",
+        "wire": "b41302a39f35850cd73b0b68b4e9b684604ee5057a857bc3f8dc74700000000101",
+        "outcome": "auth"
+      },
+      {
+        "do": "open",
+        "wire": "4167f02748f02a6e0670b6c83b9b0694d6ef7db03e0179b8e3e316670000000001",
+        "outcome": "cfe1",
+        "opened": "9abfe4092e53789dc2e70c31567ba0c5ea0f3459"
+      }
+    ],
+    "events": ["first-open 257", "first-open 1281"]
+  },
+  {
+    "name": "send-key-same-material-other-generation",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "activate",
+        "generation": 5,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "active"
+      },
+      { "do": "take", "generation": 5, "counter": 0 },
+      {
+        "do": "activate",
+        "generation": 6,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "stale-key"
+      },
+      { "do": "take", "generation": 5, "counter": 1 },
+      {
+        "do": "activate",
+        "generation": 6,
+        "material": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+        "result": "active"
+      },
+      { "do": "take", "generation": 6, "counter": 0 },
+      {
+        "do": "activate",
+        "generation": 7,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "stale-key"
+      },
+      { "do": "take", "generation": 6, "counter": 1 }
+    ],
+    "events": []
+  },
+  {
+    "name": "transition-limit",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "activate",
+        "generation": 5,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "active"
+      },
+      { "do": "take", "generation": 5, "counter": 0 },
+      { "do": "limit", "upTo": 5, "at": 1000 },
+      { "do": "limit", "upTo": 7, "at": 3000 },
+      { "do": "clock", "at": 999 },
+      { "do": "take", "generation": 5, "counter": 1 },
+      { "do": "clock", "at": 1000 },
+      { "do": "queue" },
+      { "do": "expired" },
+      {
+        "do": "activate",
+        "generation": 6,
+        "material": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+        "result": "active"
+      },
+      { "do": "served", "generation": 6, "counter": 0 },
+      { "do": "clock", "at": 2999 },
+      { "do": "take", "generation": 6, "counter": 1 },
+      { "do": "clock", "at": 3000 },
+      { "do": "queue" },
+      {
+        "do": "activate",
+        "generation": 7,
+        "material": "c6eb10355a7fa4c9ee13385d82a7ccf1163b6085aacff4193e6388add2f71c41",
+        "result": "active"
+      },
+      { "do": "expired" },
+      {
+        "do": "activate",
+        "generation": 8,
+        "material": "d1f61b40658aafd4f91e43688db2d7fc21466b90b5daff24496e93b8dd02274c",
+        "result": "active"
+      },
+      { "do": "served", "generation": 8, "counter": 0 },
+      { "do": "take", "generation": 8, "counter": 1 }
+    ],
+    "events": []
+  },
+  {
+    "name": "transition-limit-instant-not-a-number",
+    "kind": 0,
+    "order": "enforce",
+    "steps": [
+      {
+        "do": "activate",
+        "generation": 5,
+        "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "result": "active"
+      },
+      { "do": "take", "generation": 5, "counter": 0 },
+      { "do": "clock", "at": 1000 },
+      { "do": "limit", "upTo": 5, "at": null },
+      { "do": "queue" },
+      { "do": "expired" },
+      {
+        "do": "activate",
+        "generation": 6,
+        "material": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+        "result": "active"
+      },
+      { "do": "served", "generation": 6, "counter": 0 },
+      { "do": "take", "generation": 6, "counter": 1 }
+    ],
+    "events": []
+  }
+]

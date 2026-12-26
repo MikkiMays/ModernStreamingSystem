@@ -1,7 +1,8 @@
 # Поиск секретов в истории: `gitleaks git --redact=100 --log-opts="origin/main..HEAD"`.
 #
-# Правила — стандартные. Исключение одно и узкое: тестовые ключи эталонных векторов CSK1 и строки их сборки, где имена
+# Правила — стандартные. Исключения узкие: тестовые ключи эталонных векторов CSK1 и строки их сборки, где имена
 # случаев похожи на ключи. Файл векторов исключён не целиком: ключ другого вида, оказавшийся в нём, найдётся.
+# Второе — ключ из примера спецификации CFE1: одно точное значение в двух файлах векторов этого модуля.
 [extend]
 useDefault = true
 
@@ -13,3 +14,10 @@ condition = "AND"
 paths = ['''^web/src/e2ee/csk1/vectors/(csk1-v1\.json|build\.ts)$''']
 regexTarget = "line"
 regexes = ['''"(key|sealKey)": "[0-9a-f]{64}"''', '''\['box-[0-9a-z-]+', 'key-[0-9a-z-]+', 'generation-[0-9a-z-]+\'''']
+
+[[allowlists]]
+description = "Ключ из примера спецификации CFE1 (§2)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^web/src/e2ee/cfe1/(vectors\.ts|vectors/keys\.json)$''']
+regexes = ['''^3b712f449595db49a368430261051b248284fa526f88dc36d46b69747b365987$''']

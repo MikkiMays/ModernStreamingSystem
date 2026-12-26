@@ -1,0 +1,85 @@
+[
+  {
+    "name": "red-first",
+    "codec": "red",
+    "kind": 0,
+    "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "generation": 1,
+    "counter": 7,
+    "tagBytes": 8,
+    "rtpTimestamp": 960,
+    "input": "6f0b30557a9fc4e90e3358",
+    "output": "6f6e5efe625bc3b75539cf0605c1741d67a6590000000701",
+    "units": [
+      {
+        "counter": 7,
+        "nonce": "ce05f62ca677544e3214e963",
+        "aad": "434645310100010000000100000007",
+        "plain": "0b30557a9fc4e90e3358"
+      }
+    ],
+    "opened": "6f0b30557a9fc4e90e3358"
+  },
+  {
+    "name": "red-repeat-from-memory",
+    "codec": "red",
+    "kind": 0,
+    "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "generation": 1,
+    "counter": 9,
+    "tagBytes": 8,
+    "rtpTimestamp": 2880,
+    "before": [
+      { "input": "6f0b30557a9fc4e90e3358", "counter": 7, "rtpTimestamp": 960 },
+      {
+        "input": "ef0f000a6f0b30557a9fc4e90e3358163b6085aacff4193e6388ad",
+        "counter": 8,
+        "rtpTimestamp": 1920
+      }
+    ],
+    "input": "ef1e000aef0f000c6f0b30557a9fc4e90e3358163b6085aacff4193e6388ad21466b90b5daff24496e93",
+    "output": "ef1e0017ef0f00196f6e5efe625bc3b75539cf0605c1741d67a6590000000701ce28ffc83850c9ba98e7fba2d54a1597847e7f4d000000080120c7f4579703bd574e129bcd1fd7995ba700640000000901",
+    "units": [
+      {
+        "counter": 7,
+        "nonce": "ce05f62ca677544e3214e963",
+        "aad": "434645310100010000000100000007",
+        "plain": "0b30557a9fc4e90e3358"
+      },
+      {
+        "counter": 8,
+        "nonce": "ce05f62ca677544e3214e96c",
+        "aad": "434645310100010000000100000008",
+        "plain": "163b6085aacff4193e6388ad"
+      },
+      {
+        "counter": 9,
+        "nonce": "ce05f62ca677544e3214e96d",
+        "aad": "434645310100010000000100000009",
+        "plain": "21466b90b5daff24496e93"
+      }
+    ],
+    "opened": "ef1e000aef0f000c6f0b30557a9fc4e90e3358163b6085aacff4193e6388ad21466b90b5daff24496e93"
+  },
+  {
+    "name": "red-memory-miss",
+    "codec": "red",
+    "kind": 0,
+    "material": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "generation": 1,
+    "counter": 7,
+    "tagBytes": 8,
+    "rtpTimestamp": 1920,
+    "input": "ef0f000a6f0b30557a9fc4e90e3358163b6085aacff4193e6388ad",
+    "output": "6f7355cb9d6ec8aa4234f4670a5abd57ec1511125d0000000701",
+    "units": [
+      {
+        "counter": 7,
+        "nonce": "ce05f62ca677544e3214e963",
+        "aad": "434645310100010000000100000007",
+        "plain": "163b6085aacff4193e6388ad"
+      }
+    ],
+    "opened": "6f163b6085aacff4193e6388ad"
+  }
+]
