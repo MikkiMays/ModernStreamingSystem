@@ -125,6 +125,7 @@ import { udpOpen, type IceServerLike } from './udp-probe';
 import { offersTls, readRelayOnly, relayOnlyConfig } from './turn-tls';
 import { profileFor, type PlayoutClass } from './playout';
 import { holdFor, installReceiveHold, releaseReceiveHold, setReceiveHold } from './receive-hold';
+import { installLayerLabels } from './layer-labels';
 import {
   PlayoutController,
   type PlayoutReport,
@@ -1017,6 +1018,9 @@ export class MediaSession {
       publishDefaults: cameraOptions(this.cameraProfile),
       reconnectPolicy: { nextRetryDelayInMs: ({ retryCount }) => this.retryDelay(retryCount) },
     });
+    // Камера двумя слоями — и зрителю без основного кодека (Р-174, `layer-labels.ts`).
+    if (!installLayerLabels(this.room))
+      console.warn('[cord] two-layer labels are off: the SDK has no sendAddTrack on its signal client');
     this.room
       .on(RoomEvent.Reconnecting, this.lost)
       .on(RoomEvent.SignalReconnecting, this.signalLost)

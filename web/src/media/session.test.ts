@@ -67,8 +67,12 @@ vi.mock('./platform', async (importOriginal) => {
 vi.mock('livekit-client', async (importOriginal) => {
   const sdk = await importOriginal<typeof import('livekit-client')>();
   const { EventEmitter } = await import('node:events');
+  class FakeSignalClient {
+    sendAddTrack(_request: unknown) {}
+  }
   class FakeRoom extends EventEmitter {
     state = 'connected';
+    engine: unknown = { client: new FakeSignalClient() };
     remoteParticipants = new Map();
     localParticipant = {
       trackPublications: new Map<Track.Source, { track?: unknown }>(),
@@ -191,6 +195,35 @@ function screenFixture() {
   Object.assign(result.media.room.localParticipant, { permissions, publishTrack });
   return { ...result, video, permissions, publishTrack };
 }
+
+describe('разметка двух слоёв камеры (Р-174)', () => {
+  type Labelled = { engine: { client: { sendAddTrack(request: unknown): void } } };
+
+  it('стоит с созданием комнаты: пара LOW и MEDIUM уходит как LOW и HIGH', () => {
+    const { media, room } = fixture();
+    const request = { type: 1, layers: [{ quality: 0 }, { quality: 1 }], simulcastCodecs: [] };
+    (room as unknown as Labelled).engine.client.sendAddTrack(request);
+    expect(request.layers).toEqual([{ quality: 0 }, { quality: 2 }]);
+    media.dispose();
+  });
+
+  it('у SDK нет нужного метода — одна строка в журнал, сессия работает', () => {
+    const probe = fixture();
+    const signal = Object.getPrototypeOf((probe.room as unknown as Labelled).engine.client);
+    probe.media.dispose();
+    const { sendAddTrack } = signal;
+    delete signal.sendAddTrack;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { media } = fixture();
+      expect(warn.mock.calls.filter(([text]) => String(text).includes('two-layer'))).toHaveLength(1);
+      media.dispose();
+    } finally {
+      warn.mockRestore();
+      signal.sendAddTrack = sendAddTrack;
+    }
+  });
+});
 
 describe('screen publication handoff', () => {
   it('does not publish before the SDK receives the granted permission', async () => {
