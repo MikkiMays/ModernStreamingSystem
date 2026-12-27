@@ -130,6 +130,25 @@ jobs:
             .local/*.png
             .local/logs
           retention-days: 7
+  # Модель встречи модуля состояния CSK1 (`web/src/e2ee/csk1/state/sim`, Р-184): обычный прогон веба берёт три зерна на
+  # сценарий, здесь — все десять. Без сборки и ядра: модель идёт на виртуальных часах.
+  e2ee-state:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.11.1'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - name: Verify the E2EE key state machine on all simulated meetings
+        env:
+          E2EE_STATE_SEEDS: '10'
+        run: npx vitest run src/e2ee/csk1/state/sim
+        working-directory: web
   # Служба аналитики `insight` (R239, rust/insight): формат, clippy и тесты — тем же компилятором по digest, что
   # собирает образ (infra/Dockerfile.insight), с настоящим PostgreSQL образа compose рядом. Тесты с базой заводят
   # себе по базе на тест; образцы отчётов (contracts/fixtures/insight) сверяются с ответами службы байт в байт.
