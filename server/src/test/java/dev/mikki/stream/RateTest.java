@@ -73,8 +73,8 @@ class RateTest {
               assertThat(p.addressScoped()).isFalse();
             });
     // Команды участника — предел пропуска, не адреса.
-    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave", null);
-    assertThatThrownBy(() -> limits.command("Bearer m.secret", "leave", null))
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave", null, null);
+    assertThatThrownBy(() -> limits.command("Bearer m.secret", "leave", null, null))
         .isInstanceOfSatisfying(Problem.class, p -> assertThat(p.addressScoped()).isFalse());
   }
 
@@ -92,18 +92,66 @@ class RateTest {
   @Test
   void encryptionPostsAndCommandsDoNotShareALimit() {
     var limits = RateLimits.inMemory();
-    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "e2ee.post", "key");
-    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "key"));
-    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave", null);
-    refused(() -> limits.command("Bearer m.secret", "leave", null));
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "e2ee.post", "key", null);
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "key", null));
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave", null, null);
+    refused(() -> limits.command("Bearer m.secret", "leave", null, null));
 
-    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "leave", "key");
-    refused(() -> limits.command("Bearer n.secret", "leave", null));
-    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "e2ee.post", "key");
-    refused(() -> limits.command("Bearer n.secret", "e2ee.post", "key"));
+    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "leave", "key", null);
+    refused(() -> limits.command("Bearer n.secret", "leave", null, null));
+    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "e2ee.post", "key", null);
+    refused(() -> limits.command("Bearer n.secret", "e2ee.post", "key", null));
     // Рисунок по-прежнему со своим счётом.
-    for (int i = 0; i < 300; i++) limits.command("Bearer n.secret", "gartic.draw", null);
-    refused(() -> limits.command("Bearer n.secret", "gartic.draw", null));
+    for (int i = 0; i < 300; i++) limits.command("Bearer n.secret", "gartic.draw", null, null);
+    refused(() -> limits.command("Bearer n.secret", "gartic.draw", null, null));
+  }
+
+  /**
+   * Ответ на просьбу о ключе ({@code key} только названным строкам) и ключ для всех друг друга не
+   * тратят: просьбы получателей не отнимают у отправителя возможность сменить ключ.
+   */
+  @Test
+  void answersToKeyRequestsAreCountedApartFromKeys() {
+    var limits = RateLimits.inMemory();
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "e2ee.post", "key", true);
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "key", true));
+    // «Всем» — и когда признака нет, и когда он назван ложным: счёт у них один.
+    for (int i = 0; i < 120; i++)
+      limits.command("Bearer m.secret", "e2ee.post", "key", i % 2 == 0 ? null : false);
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "key", null));
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "key", false));
+
+    // И наоборот: ключи для всех кончились, а ответы проходят.
+    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "e2ee.post", "key", null);
+    refused(() -> limits.command("Bearer n.secret", "e2ee.post", "key", null));
+    for (int i = 0; i < 120; i++) limits.command("Bearer n.secret", "e2ee.post", "key", true);
+    refused(() -> limits.command("Bearer n.secret", "e2ee.post", "key", true));
+    // Чужой пропуск — чужой счёт.
+    limits.command("Bearer k.secret", "e2ee.post", "key", true);
+  }
+
+  /** Признак ответа — только у ключа: остальным видам и командам второго счёта он не заводит. */
+  @Test
+  void onlyAKeyHasASeparateLimitForAnswers() {
+    var limits = RateLimits.inMemory();
+    for (var kind : E2eePost.values()) {
+      if (kind == E2eePost.KEY) continue;
+      for (int i = 0; i < kind.perMinute; i++)
+        limits.command("Bearer m.secret", "e2ee.post", kind.word, i % 2 == 0 ? null : true);
+      refused(() -> limits.command("Bearer m.secret", "e2ee.post", kind.word, true));
+      refused(() -> limits.command("Bearer m.secret", "e2ee.post", kind.word, null));
+    }
+    for (int i = 0; i < 12; i++)
+      limits.command("Bearer m.secret", "e2ee.post", i % 2 == 0 ? "zzz" : null, true);
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "zzz", true));
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "zzz", null));
+    for (int i = 0; i < 120; i++) limits.command("Bearer m.secret", "leave", "key", true);
+    refused(() -> limits.command("Bearer m.secret", "leave", null, null));
+    // Ничто из этого не тратило ни ключей, ни ответов.
+    for (int i = 0; i < 120; i++) {
+      limits.command("Bearer m.secret", "e2ee.post", "key", null);
+      limits.command("Bearer m.secret", "e2ee.post", "key", true);
+    }
   }
 
   /** У каждого вида свой счёт; незнакомый вид считается тоже — и не дороже самого редкого. */
@@ -112,15 +160,15 @@ class RateTest {
     var limits = RateLimits.inMemory();
     for (var kind : E2eePost.values()) {
       for (int i = 0; i < kind.perMinute; i++)
-        limits.command("Bearer m.secret", "e2ee.post", kind.word);
-      refused(() -> limits.command("Bearer m.secret", "e2ee.post", kind.word));
+        limits.command("Bearer m.secret", "e2ee.post", kind.word, null);
+      refused(() -> limits.command("Bearer m.secret", "e2ee.post", kind.word, null));
     }
     for (int i = 0; i < 12; i++)
-      limits.command("Bearer m.secret", "e2ee.post", i % 2 == 0 ? "zzz" : null);
-    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "zzz"));
-    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "other"));
-    refused(() -> limits.command("Bearer m.secret", "e2ee.post", null));
+      limits.command("Bearer m.secret", "e2ee.post", i % 2 == 0 ? "zzz" : null, null);
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "zzz", null));
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", "other", null));
+    refused(() -> limits.command("Bearer m.secret", "e2ee.post", null, null));
     // Чужой пропуск — чужой счёт.
-    limits.command("Bearer n.secret", "e2ee.post", "beat");
+    limits.command("Bearer n.secret", "e2ee.post", "beat", null);
   }
 }

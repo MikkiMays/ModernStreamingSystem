@@ -359,7 +359,7 @@ public class ApiController {
       @RequestHeader("Authorization") String credential,
       @Valid @RequestBody Contracts.Command command,
       HttpServletRequest http) {
-    limits.command(credential, command.type(), command.option());
+    limits.command(credential, command.type(), command.option(), command.only());
     return commands.execute(id.toString(), credential, command, address.entrant(http));
   }
 

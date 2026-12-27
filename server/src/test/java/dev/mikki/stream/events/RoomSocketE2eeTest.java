@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.mikki.stream.E2eeMeetings;
+import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.api.RequestGuard;
 import dev.mikki.stream.attachment.TusGateway;
@@ -17,6 +18,7 @@ import dev.mikki.stream.media.MediaGateway;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.room.Contracts.*;
 import dev.mikki.stream.shared.Json;
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.InetSocketAddress;
 import java.time.Clock;
@@ -26,12 +28,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -69,6 +73,7 @@ import org.springframework.web.socket.WebSocketSession;
     })
 @ActiveProfiles("local")
 @ExtendWith(OutputCaptureExtension.class)
+@Timeout(30)
 class RoomSocketE2eeTest {
   static final int BACKLOG = 8192;
 
@@ -76,6 +81,7 @@ class RoomSocketE2eeTest {
   @Autowired RoomRepository repository;
   @Autowired RoomSocket socket;
   @Autowired RequestGuard guard;
+  @Autowired RateLimits limits;
   @Autowired StreamProperties config;
   @Autowired JdbcClient jdbc;
   @Autowired MeterRegistry registry;
@@ -237,9 +243,19 @@ class RoomSocketE2eeTest {
     return registry.get("cord.room.flushes.skipped").functionCounter().count();
   }
 
-  double lost() {
-    var counter = registry.find("cord.e2ee.packets.lost").functionCounter();
+  /** Сколько пакетов потеряно по этой причине. */
+  double lost(String reason) {
+    return lost(registry, reason);
+  }
+
+  static double lost(MeterRegistry registry, String reason) {
+    var counter = registry.find("cord.e2ee.packets.lost").tag("reason", reason).functionCounter();
     return counter == null ? 0 : counter.count();
+  }
+
+  /** Тело наибольшей длины у этого вида; начало — своё, чтобы узнать его среди других. */
+  static String longest(E2eePost kind, String head) {
+    return head + "A".repeat(kind.maxChars - head.length());
   }
 
   @Test
@@ -354,14 +370,13 @@ class RoomSocketE2eeTest {
   void aStalledRecipientDelaysNobodyAndCatchesUpInOrder() throws Exception {
     var meeting = new Meeting();
     meeting.stallBoris();
-    var held = meeting.b.connection();
     var sent = IntStream.range(0, 20).mapToObj("N%03d"::formatted).toList();
     for (var data : sent) {
       long began = System.nanoTime();
-      long waiting = held.outbox.pending();
+      double queued = counted("cord.e2ee.packets", "key");
       meeting.a.send(E2eeMeetings.post("key", data));
       // Порядок держит поток команды: к её ответу сообщение уже в очереди каждого.
-      assertThat(held.outbox.pending()).isGreaterThan(waiting);
+      assertThat(counted("cord.e2ee.packets", "key")).isEqualTo(queued + 3);
       until(
           () -> meeting.v.data().contains(data) && meeting.g.data().contains(data),
           1000,
@@ -411,6 +426,10 @@ class RoomSocketE2eeTest {
   }
 
   void http(Admission by, Command command) throws Exception {
+    http(by, command, 200);
+  }
+
+  void http(Admission by, Command command, int status) throws Exception {
     MockMvcBuilders.webAppContextSetup(web)
         .addFilters(guard)
         .build()
@@ -419,7 +438,40 @@ class RoomSocketE2eeTest {
                 .header("Authorization", "Bearer " + by.credential())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(Json.write(command)))
-        .andExpect(status().isOk());
+        .andExpect(status().is(status));
+  }
+
+  /**
+   * Ответы на просьбы о ключе и ключ для всех считаются порознь — у обеих дверей, сокета и HTTP:
+   * одно кончилось, другое проходит.
+   */
+  @Test
+  void answersToKeyRequestsAndKeysAreCountedApartAtBothDoors() throws Exception {
+    var meeting = new Meeting();
+    var boxes = Map.of(meeting.boris.participantId(), "BOXOFBORIS");
+    for (int i = 0; i < E2eePost.ANSWERS_PER_MINUTE; i++)
+      limits.command(meeting.anna.credential(), "e2ee.post", "key", true);
+    for (int i = 0; i < E2eePost.KEY.perMinute; i++)
+      limits.command(meeting.vera.credential(), "e2ee.post", "key", null);
+
+    // У Анны кончились ответы: ключ для всех проходит.
+    meeting.a.send(E2eeMeetings.post("key", "ANSWER", boxes, true, null));
+    http(meeting.anna, E2eeMeetings.post("key", "ANSWER", boxes, true, null), 429);
+    meeting.a.send(E2eeMeetings.post("key", "KEYSOCKET", boxes, null, null));
+    http(meeting.anna, E2eeMeetings.post("key", "KEYHTTP", boxes, false, null), 200);
+    // У Веры — ключи для всех: проходит ответ.
+    meeting.v.send(E2eeMeetings.post("key", "KEYOFVERA", boxes, null, null));
+    http(meeting.vera, E2eeMeetings.post("key", "KEYOFVERA", boxes, false, null), 429);
+    meeting.v.send(E2eeMeetings.post("key", "ANSWERSOCKET", boxes, true, null));
+    http(meeting.vera, E2eeMeetings.post("key", "ANSWERHTTP", boxes, true, null), 200);
+    settled();
+
+    assertThat(meeting.b.data())
+        .containsExactlyInAnyOrder("KEYSOCKET", "KEYHTTP", "ANSWERSOCKET", "ANSWERHTTP");
+    for (var sender : List.of(meeting.a, meeting.v))
+      assertThat(sender.of("error"))
+          .extracting(error -> error.path("code").asText())
+          .containsExactly("RATE_LIMITED");
   }
 
   /** Ключ на пределе договора: наибольшее тело и пакеты шестидесяти четырём. */
@@ -572,8 +624,8 @@ class RoomSocketE2eeTest {
   }
 
   /**
-   * Порог досылки пересылку не задерживает: события сокет догонит по журналу встречи, а сообщение
-   * шифрования нигде не хранится — отложить его некуда.
+   * Порог досылки — о надёжном: события сокет догонит по журналу встречи, а сообщение шифрования
+   * ждёт в своей полосе — оно от порога не зависит и сам порог не двигает.
    */
   @Test
   void aSocketAboveTheBacklogStillGetsEncryptionMessages() throws Exception {
@@ -593,23 +645,201 @@ class RoomSocketE2eeTest {
     until(() -> skipped() > skipped, 2000, "досылка пропущена");
     assertThat(held.sequence()).as("событие отложено").isEqualTo(sequence);
     assertThat(held.outbox.pending()).isEqualTo(pending);
+    double packets = counted("cord.e2ee.packets", "key");
     relay(meeting.anna, "key", "AAAA", null);
-    assertThat(held.outbox.pending()).as("сообщение шифрования — нет").isGreaterThan(pending);
+    assertThat(counted("cord.e2ee.packets", "key")).as("пакет положен").isEqualTo(packets + 3);
+    assertThat(held.outbox.pending()).as("но не к надёжному").isEqualTo(pending);
     meeting.b.release();
     settled();
     assertThat(meeting.b.data()).contains("AAAA");
   }
 
-  /** Очередь не вместила пакета: этот сокет закрыт и сосчитан, остальные и отправитель — в деле. */
+  /** Переполнить очередь надёжного пересылаемое не может: места в ней ему не нужно. */
   @Test
-  void anOverflowedRecipientIsClosedAndCounted() throws Exception {
+  void aRelayedMessageNeverClosesTheSocket() throws Exception {
     var meeting = new Meeting();
     meeting.stallBoris();
     var held = meeting.b.connection();
     long limit = config.socket().outboxBytes();
-    assertThat(held.outbox.reliable("x".repeat((int) limit - 10))).isTrue();
-    double lost = lost();
+    assertThat(held.outbox.reliable("{\"x\":\"" + "x".repeat((int) limit - 18) + "\"}")).isTrue();
     double overflowed = RoomSocketStallTest.lost(registry, "overflow");
+    double closed = lost("closed"), crowded = lost("crowded");
+    relay(meeting.anna, "key", "AAAA", null);
+    assertThat(held.outbox.closed()).isFalse();
+    assertThat(lost("closed")).isEqualTo(closed);
+    assertThat(lost("crowded")).isEqualTo(crowded);
+    meeting.b.release();
+    settled();
+    assertThat(meeting.b.data()).endsWith("AAAA");
+    assertThat(RoomSocketStallTest.lost(registry, "overflow")).isEqualTo(overflowed);
+  }
+
+  /** Несколько самых длинных ответов подряд — обычное дело: место для них есть и у вставшего. */
+  @Test
+  void anHonestBurstFits() throws Exception {
+    var meeting = new Meeting();
+    meeting.stallBoris();
+    double crowded = lost("crowded");
+    var to = List.of(meeting.boris.participantId());
+    var burst =
+        IntStream.range(0, 5).mapToObj(i -> longest(E2eePost.HIST, "H%03d".formatted(i))).toList();
+    for (var data : burst) relay(meeting.anna, "hist", data, to);
+    assertThat(meeting.b.connection().outbox.pending()).as("к надёжному не легли").isZero();
+    assertThat(lost("crowded")).isEqualTo(crowded);
+    meeting.b.release();
+    settled();
+    assertThat(meeting.b.data().subList(1, 6)).isEqualTo(burst);
+  }
+
+  /**
+   * Полоса отправителя полна: лишнее потеряно и сосчитано, а сокет открыт. Отправителю об этом не
+   * говорят — недостающее просит получатель, — и другому отправителю лишнее не мешает.
+   */
+  @Test
+  void whatDoesNotFitIsLostAndCounted() throws Exception {
+    var meeting = new Meeting();
+    meeting.stallBoris();
+    var held = meeting.b.connection();
+    var to = List.of(meeting.boris.participantId());
+    double closed = lost("closed"), crowded = lost("crowded");
+    var sent = new ArrayList<String>();
+    while (lost("crowded") == crowded) {
+      sent.add(longest(E2eePost.HIST, "H%03d".formatted(sent.size())));
+      double packets = counted("cord.e2ee.packets", "hist");
+      assertThat(relay(meeting.anna, "hist", sent.getLast(), to).ok())
+          .as("команда принята")
+          .isTrue();
+      assertThat(counted("cord.e2ee.packets", "hist") + lost("crowded"))
+          .as("пакет либо положен, либо потерян")
+          .isEqualTo(packets + crowded + 1);
+      assertThat(sent.size()).as("предел есть").isLessThan(100);
+    }
+    var veras = longest(E2eePost.HIST, "VERA");
+    relay(meeting.vera, "hist", veras, to);
+    assertThat(lost("crowded")).isEqualTo(crowded + 1);
+    assertThat(lost("closed")).isEqualTo(closed);
+    assertThat(held.outbox.closed()).isFalse();
+    assertThat(meeting.b.connection()).as("сокет на месте").isSameAs(held);
+    meeting.b.release();
+    settled();
+    var arrived = new ArrayList<>(meeting.b.data());
+    assertThat(arrived.remove(veras)).as("другому отправителю место нашлось").isTrue();
+    assertThat(arrived.subList(1, arrived.size())).isEqualTo(sent.subList(0, sent.size() - 1));
+  }
+
+  /**
+   * Отметка «я здесь» ждёт в очереди своего отправителя: отправленного раньше она не обгоняет, а
+   * важна только последняя — новая заменяет ту, что ещё ждёт, и потерей это не считается.
+   */
+  @Test
+  void aBeatWaitsBehindItsSendersKeysAndOnlyTheLastOne() throws Exception {
+    var meeting = new Meeting();
+    meeting.stallBoris();
+    var to = List.of(meeting.boris.participantId());
+    double crowded = lost("crowded"), closed = lost("closed");
+    double beats = counted("cord.e2ee.packets", "beat");
+    relay(meeting.anna, "beat", "B000", null);
+    relay(meeting.anna, "hist", longest(E2eePost.HIST, "HIST"), to);
+    relay(meeting.anna, "key", "KEY", null);
+    for (int i = 1; i <= 200; i++) relay(meeting.anna, "beat", "B%03d".formatted(i), null);
+    relay(meeting.anna, "key", "NEXT", null);
+    assertThat(counted("cord.e2ee.packets", "beat")).isEqualTo(beats + 3 * 201);
+    assertThat(lost("crowded")).as("заменённые — не потеряны").isEqualTo(crowded);
+    assertThat(lost("closed")).isEqualTo(closed);
+    meeting.b.release();
+    settled();
+    assertThat(meeting.b.data().subList(1, 5))
+        .extracting(data -> data.replace("A", ""))
+        .containsExactly("HIST", "KEY", "B200", "NEXT");
+    assertThat(meeting.b.data()).hasSize(5);
+  }
+
+  /** Места у отправителя не осталось — отметке тоже: предел у него один на все виды. */
+  @Test
+  void aBeatThatDoesNotFitIsLostAndCounted() throws Exception {
+    var meeting = new Meeting();
+    meeting.stallBoris();
+    var to = List.of(meeting.boris.participantId());
+    double crowded = lost("crowded");
+    for (int i = 0; lost("crowded") == crowded; i++) {
+      assertThat(i).as("предел есть").isLessThan(2000);
+      relay(meeting.anna, "ask", longest(E2eePost.ASK, "ASK").substring(0, i < 23 ? 5462 : 60), to);
+    }
+    double beats = counted("cord.e2ee.packets", "beat");
+    relay(meeting.anna, "beat", longest(E2eePost.BEAT, "B"), null);
+    assertThat(lost("crowded")).as("одному Борису").isEqualTo(crowded + 2);
+    assertThat(counted("cord.e2ee.packets", "beat")).as("остальным").isEqualTo(beats + 2);
+    relay(meeting.vera, "beat", "VERA", null);
+    assertThat(lost("crowded")).isEqualTo(crowded + 2);
+  }
+
+  /**
+   * Очередь у отправителя одна на все виды: порядок цел и между ними, и длинное короткого не
+   * пропускает. Своя у каждого вида дала бы отправителю по ходу и по пределу на каждый.
+   */
+  @Test
+  void oneSenderHasOneQueueForAllKinds() throws Exception {
+    var meeting = new Meeting();
+    meeting.stallBoris();
+    var to = List.of(meeting.boris.participantId());
+    var sent = new ArrayList<String>();
+    for (int i = 0; i < 3; i++)
+      for (var kind : List.of(E2eePost.HIST, E2eePost.NEED, E2eePost.ASK, E2eePost.KEY)) {
+        var head = "N%03d".formatted(sent.size());
+        sent.add(kind == E2eePost.NEED ? head : longest(kind, head));
+        relay(meeting.anna, kind.word, sent.getLast(), kind == E2eePost.KEY ? null : to);
+      }
+    meeting.b.release();
+    settled();
+    assertThat(meeting.b.data().subList(1, meeting.b.data().size())).isEqualTo(sent);
+  }
+
+  /** Сокет дочитывает последнее: пересылаемого он не берёт, а команда отправителя проходит. */
+  @Test
+  void aDepartingRecipientTakesNothing() throws Exception {
+    var meeting = new Meeting();
+    meeting.stallBoris();
+    var held = meeting.b.connection();
+    relay(meeting.anna, "key", "WAITING", null);
+    held.outbox.finish();
+    double closed = lost("closed"), crowded = lost("crowded");
+    double packets = counted("cord.e2ee.packets", "key");
+    int acks = meeting.a.of("ack").size();
+    meeting.a.send(E2eeMeetings.post("key", "AAAA"));
+    until(() -> meeting.a.of("ack").size() == acks + 1, 1000, "ответ отправителю");
+    assertThat(lost("closed")).isEqualTo(closed + 1);
+    assertThat(lost("crowded")).isEqualTo(crowded);
+    assertThat(counted("cord.e2ee.packets", "key")).as("остальным").isEqualTo(packets + 2);
+    assertThat(held.outbox.closed()).as("прощание идёт своим чередом").isFalse();
+    meeting.b.release();
+    settled();
+    assertThat(meeting.b.data()).containsExactly("QQQQ");
+    for (var other : List.of(meeting.v, meeting.g)) assertThat(other.data()).contains("AAAA");
+  }
+
+  /** Сокет закрыт: пакет ему потерян и сосчитан, остальные и отправитель — в деле. */
+  @Test
+  void aClosedRecipientIsForgottenAndCounted() throws Exception {
+    var meeting = new Meeting();
+    var held = meeting.b.connection();
+    var healthy = held.outbox;
+    // Закрылся, когда ему уже кладут: закройся он раньше, его убрал бы секундный проход.
+    var shut = new AtomicBoolean();
+    var closing =
+        mock(
+            Outbox.class,
+            call ->
+                switch (call.getMethod().getName()) {
+                  case "relay" -> {
+                    shut.set(true);
+                    yield Outbox.Relayed.CLOSED;
+                  }
+                  case "closed" -> shut.get();
+                  default -> RETURNS_DEFAULTS.answer(call);
+                });
+    ReflectionTestUtils.setField(held, "outbox", closing);
+    double closed = lost("closed"), crowded = lost("crowded");
+    double packets = counted("cord.e2ee.packets", "key");
     int acks = meeting.a.of("ack").size();
     meeting.a.send(E2eeMeetings.post("key", "AAAA"));
     until(() -> meeting.a.of("ack").size() == acks + 1, 1000, "ответ отправителю");
@@ -617,13 +847,14 @@ class RoomSocketE2eeTest {
         () -> meeting.v.data().contains("AAAA") && meeting.g.data().contains("AAAA"),
         1000,
         "остальные получили");
-    assertThat(held.outbox.closed()).isTrue();
-    assertThat(lost()).isEqualTo(lost + 1);
-    assertThat(RoomSocketStallTest.lost(registry, "overflow")).isEqualTo(overflowed + 1);
+    assertThat(lost("closed")).isEqualTo(closed + 1);
+    assertThat(counted("cord.e2ee.packets", "key")).as("положен остальным").isEqualTo(packets + 2);
     // Закрытый сокет забыт; второй раз его не считают.
+    assertThat(meeting.b.connection()).isNull();
     relay(meeting.anna, "key", "BBBB", null);
-    assertThat(lost()).isEqualTo(lost + 1);
-    verify(meeting.b.session, timeout(5000)).close(RoomSocket.SLOW);
+    assertThat(lost("closed")).isEqualTo(closed + 1);
+    assertThat(lost("crowded")).isEqualTo(crowded);
+    healthy.close();
   }
 
   /** Сбой одного соединения не срывает ни команды, ни доставки остальным — и не болтает. */
@@ -635,10 +866,15 @@ class RoomSocketE2eeTest {
     var broken =
         mock(
             Outbox.class,
-            _ -> {
-              throw new IllegalStateException("не положено: SECRETDATA SECRETBOX");
+            call -> {
+              // Только когда кладут: секундный проход тоже спрашивает очередь, и сорвавшийся на ней
+              // проход записал бы в журнал не сокет, а Spring — вместе с текстом исключения.
+              if (List.of("relay", "ephemeral").contains(call.getMethod().getName()))
+                throw new IllegalStateException("не положено: SECRETDATA SECRETBOX");
+              return RETURNS_DEFAULTS.answer(call);
             });
     ReflectionTestUtils.setField(held, "outbox", broken);
+    double lost = lost("closed"), crowded = lost("crowded");
     try {
       int acks = meeting.a.of("ack").size();
       var boxes = Map.of(meeting.boris.participantId(), "SECRETBOX");
@@ -649,6 +885,8 @@ class RoomSocketE2eeTest {
           () -> meeting.v.posts().size() == 2 && meeting.g.posts().size() == 2,
           1000,
           "остальные получили");
+      assertThat(lost("closed")).isEqualTo(lost + 2);
+      assertThat(lost("crowded")).isEqualTo(crowded);
     } finally {
       ReflectionTestUtils.setField(held, "outbox", healthy);
     }
@@ -657,7 +895,7 @@ class RoomSocketE2eeTest {
         .doesNotContain("SECRET");
   }
 
-  /** Числа — по видам и только по ним: ни встречи, ни строки в метках нет. */
+  /** Числа — по видам и причинам и только по ним: ни встречи, ни строки в метках нет. */
   @Test
   void everyKindIsCountedWithoutNamingAnyone() throws Exception {
     var meeting = new Meeting();
@@ -679,11 +917,52 @@ class RoomSocketE2eeTest {
           .as(kind.word)
           .isEqualTo(before.get(kind.word) + 1);
     assertThat(registry.getMeters())
-        .filteredOn(meter -> meter.getId().getName().startsWith("cord.e2ee."))
+        .filteredOn(meter -> meter.getId().getName().startsWith("cord.e2ee.posts"))
         .isNotEmpty()
-        .allSatisfy(
-            meter ->
-                assertThat(meter.getId().getTags())
-                    .allSatisfy(tag -> assertThat(tag.getKey()).isEqualTo("kind")));
+        .allSatisfy(meter -> assertThat(tags(meter)).containsOnlyKeys("kind"));
+    assertThat(registry.find("cord.e2ee.packets").meters())
+        .extracting(RoomSocketE2eeTest::tags)
+        .containsExactlyInAnyOrder(
+            Map.of("kind", "key"),
+            Map.of("kind", "need"),
+            Map.of("kind", "ask"),
+            Map.of("kind", "hist"),
+            Map.of("kind", "beat"));
+    assertThat(registry.find("cord.e2ee.packets.lost").meters())
+        .extracting(RoomSocketE2eeTest::tags)
+        .containsExactlyInAnyOrder(Map.of("reason", "closed"), Map.of("reason", "crowded"));
+  }
+
+  static Map<String, String> tags(Meter meter) {
+    var tags = new HashMap<String, String>();
+    for (var tag : meter.getId().getTags()) tags.put(tag.getKey(), tag.getValue());
+    return tags;
+  }
+
+  /**
+   * Самый длинный пакет вида — не длиннее обещанного: на это обещание опирается проверка настроек
+   * полосы при старте ({@link E2eePost#longestPacket}).
+   */
+  @Test
+  void noPacketIsLongerThanItsKindPromises() throws Exception {
+    var meeting = new Meeting();
+    var boris = meeting.boris.participantId();
+    int longest = 0;
+    for (var kind : E2eePost.values()) {
+      if (kind.stored()) continue;
+      var data = longest(kind, "D");
+      relay(
+          meeting.anna,
+          kind == E2eePost.KEY
+              ? E2eeMeetings.post("key", data, Map.of(boris, "B".repeat(342)), true, null)
+              : E2eeMeetings.post(
+                  kind.word, data, null, null, kind == E2eePost.BEAT ? null : List.of(boris)));
+      settled();
+      int length = meeting.b.texts.getLast().length();
+      assertThat(meeting.b.data()).last().isEqualTo(data);
+      assertThat(length).as(kind.word).isEqualTo(kind.packetChars());
+      longest = Math.max(longest, length);
+    }
+    assertThat(E2eePost.longestPacket()).isEqualTo(longest);
   }
 }

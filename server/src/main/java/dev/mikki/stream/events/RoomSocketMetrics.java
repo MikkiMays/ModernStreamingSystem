@@ -9,7 +9,9 @@ import org.springframework.stereotype.Component;
 /**
  * Сокеты встречи, которые не успевают за ней (Р-177): сколько закрыто и почему, сколько досылок
  * пропущено, пока сокет не выбрал очередь. И пакеты шифрования, которые сокеты разнесли по
- * адресатам, — по видам. Ни встречи, ни участника в метках нет.
+ * адресатам, — по видам, а потерянные — по причинам: сокет закрыт или в полосе пересылаемого не
+ * хватило места (Р-187) — тогда потеряно либо пришедшее, либо то, что ему уступило. Ни встречи, ни
+ * участника в метках нет.
  */
 @Component
 public class RoomSocketMetrics {
@@ -44,7 +46,14 @@ public class RoomSocketMetrics {
             .tag("kind", kind.word)
             .register(registry);
     FunctionCounter.builder("cord.e2ee.packets.lost", sockets, RoomSocket::unrelayed)
-        .description("Пакеты шифрования, которых очередь адресата не взяла")
+        .description(
+            "Пакеты шифрования, которых очередь адресата не взяла или которые из неё вытеснены")
+        .tag("reason", "closed")
+        .register(registry);
+    FunctionCounter.builder("cord.e2ee.packets.lost", sockets, RoomSocket::crowded)
+        .description(
+            "Пакеты шифрования, которых очередь адресата не взяла или которые из неё вытеснены")
+        .tag("reason", "crowded")
         .register(registry);
   }
 }

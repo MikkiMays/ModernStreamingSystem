@@ -282,11 +282,19 @@ public class RateLimits {
    * <p>Сообщения шифрования — тоже: у каждого вида ({@link E2eePost}, слово — в {@code option})
    * свой счёт и свой предел. Незнакомый вид считается вместе с другими незнакомыми: отказ формы он
    * получит следом, а счёта не минует.
+   *
+   * <p>Ответ на просьбу о ключе — тот же {@code key}, но только названным строкам ({@code only}), —
+   * считается отдельно от ключа для всех: просьбы получателей не должны отнимать у отправителя
+   * возможность сменить ключ. Признак берётся из команды как есть, до проверки её формы.
    */
-  public void command(String credential, String type, String option) {
+  public void command(String credential, String type, String option, Boolean only) {
     var key = Secrets.hash(credential.replaceFirst("^Bearer ", ""));
     if ("e2ee.post".equals(type)) {
       var kind = E2eePost.of(option);
+      if (kind == E2eePost.KEY && Boolean.TRUE.equals(only)) {
+        member("e2ee-key-only:" + key, E2eePost.ANSWERS_PER_MINUTE);
+        return;
+      }
       member(
           "e2ee-" + (kind == null ? "other" : kind.word) + ":" + key,
           kind == null ? UNKNOWN_POSTS : kind.perMinute);

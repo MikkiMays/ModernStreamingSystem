@@ -12,6 +12,7 @@ import dev.mikki.stream.config.RateConverter;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
 import dev.mikki.stream.config.TermConverter;
+import dev.mikki.stream.room.E2eePost;
 import java.util.Set;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -178,6 +179,88 @@ class ClientCapsTest {
                 assertThat(story(context.getStartupFailure()))
                     .contains("stream.chat.room-history-bytes", "stream.socket.outbox-bytes");
             });
+  }
+
+  /**
+   * В полосу пересылаемого обязано поместиться самое длинное сообщение отправителя, во всю полосу —
+   * и разрешённое одному, и по самому длинному от каждого, кто может быть во встрече: иначе такое
+   * сообщение терялось бы всегда. Спрашивают и при выключенном флаге: встреча, которую зашифровали
+   * раньше, пересылает и после него.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    // На сколько предел отправителя больше самого длинного сообщения; на сколько вся полоса больше
+    // предела отправителя и самых длинных от каждого.
+    "optin,    30, 0,      0,        true",
+    "off,      30, 0,      0,        true",
+    "off,      30, -1,     0,        false",
+    "optin,    30, -1,     0,        false",
+    "default,  30, 0,      -1,       false",
+    "off,      30, 0,      -1,       false",
+    "required, 50, 0,      0,        true",
+    "required, 50, 0,      -1,       false",
+    // Предел отправителя больше самых длинных от каждого: держит он.
+    "optin,    1,  70000,  0,        true",
+    "off,      1,  70000,  0,        true",
+    "optin,    1,  70000,  -1,       false",
+    "off,      1,  70000,  -1,       false",
+  })
+  void theRelayLaneFitsItsLongestMessage(
+      String flag, int participants, int beyondMessage, int beyondNeeded, boolean starts) {
+    long sender = E2eePost.longestPacket() + beyondMessage;
+    long total = Math.max(sender, (long) participants * E2eePost.longestPacket()) + beyondNeeded;
+    server
+        .withPropertyValues(
+            "E2EE=" + flag,
+            "STREAM_MAX_PARTICIPANTS=" + participants,
+            "stream.socket.relay-sender-bytes=" + sender,
+            "stream.socket.relay-bytes=" + total)
+        .run(
+            context -> {
+              if (starts) {
+                var socket = context.getBean(StreamProperties.class).socket();
+                assertThat(socket.relaySenderBytes()).isEqualTo(sender);
+                assertThat(socket.relayBytes()).isEqualTo(total);
+              } else
+                assertThat(story(context.getStartupFailure()))
+                    .contains(
+                        "stream.socket.relay-sender-bytes",
+                        "stream.socket.relay-bytes",
+                        "stream.max-participants");
+            });
+  }
+
+  /**
+   * Умолчания вмещают самую большую встречу — по самому длинному сообщению от каждого. Полоса на
+   * знак теснее этого — и ядро не запускается.
+   */
+  @Test
+  void theDefaultRelayLaneHoldsTheLargestMeeting() {
+    int largest = 50;
+    var crowded = server.withPropertyValues("STREAM_MAX_PARTICIPANTS=" + largest);
+    crowded.run(
+        context -> {
+          var properties = context.getBean(StreamProperties.class);
+          assertThat(properties.maxParticipants()).isEqualTo(largest);
+          assertThat(properties.socket().relayBytes()).isEqualTo(1_179_648);
+        });
+    crowded
+        .withPropertyValues(
+            "stream.socket.relay-bytes=" + ((long) largest * E2eePost.longestPacket() - 1))
+        .run(
+            context ->
+                assertThat(story(context.getStartupFailure()))
+                    .contains("stream.socket.relay-bytes", "stream.max-participants"));
+  }
+
+  @Test
+  void theRelayLaneHasItsDefaults() {
+    server.run(
+        context -> {
+          var socket = context.getBean(StreamProperties.class).socket();
+          assertThat(socket.relaySenderBytes()).isEqualTo(131_072);
+          assertThat(socket.relayBytes()).isEqualTo(1_179_648);
+        });
   }
 
   @ParameterizedTest

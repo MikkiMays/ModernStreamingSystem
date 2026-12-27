@@ -108,7 +108,9 @@ public class RoomSocket extends TextWebSocketHandler {
                 }
               },
               fanOut,
-              config.socket().outboxBytes());
+              config.socket().outboxBytes(),
+              config.socket().relaySenderBytes(),
+              config.socket().relayBytes());
     }
 
     /** Номер сокета под его замком — тестам. */
@@ -175,6 +177,7 @@ public class RoomSocket extends TextWebSocketHandler {
           .collect(Collectors.toUnmodifiableMap(kind -> kind.word, _ -> new AtomicLong()));
 
   private final AtomicLong unrelayed = new AtomicLong();
+  private final AtomicLong crowded = new AtomicLong();
 
   private final RoomService rooms;
   private final RateLimits limits;
@@ -321,7 +324,7 @@ public class RoomSocket extends TextWebSocketHandler {
           send(c, Map.of("type", "pong", "serverTime", rooms.now(), "requestId", requestId));
         } else if (type.equals("command")) {
           var command = Json.read(body.path("command").toString(), Contracts.Command.class);
-          limits.command(c.credential, command.type(), command.option());
+          limits.command(c.credential, command.type(), command.option(), command.only());
           if (!validator.validate(command).isEmpty())
             throw new Problem(
                 400, "INVALID_COMMAND", "Это действие сейчас недоступно. Обновите страницу");
@@ -525,9 +528,20 @@ public class RoomSocket extends TextWebSocketHandler {
     return relayed.get(kind.word).get();
   }
 
-  /** Пакеты шифрования, которых очередь адресата не взяла, — с подъёма ядра. */
+  /**
+   * Пакеты шифрования, которых сокет адресата не взял — закрыт, прощается или сбоит, — с подъёма
+   * ядра.
+   */
   long unrelayed() {
     return unrelayed.get();
+  }
+
+  /**
+   * Пакеты шифрования, которым не хватило места в полосе адресата: не взятые и вытесненные из неё,
+   * — с подъёма ядра.
+   */
+  long crowded() {
+    return crowded.get();
   }
 
   /** Сколько сокетов держит ядро — тестам. */
@@ -622,9 +636,12 @@ public class RoomSocket extends TextWebSocketHandler {
    * «сначала {@code authenticated} и снимок» иначе не удержать. Сокет, открытый мгновением позже,
    * не получил бы его тоже; недостающее клиент после входа просит сам.
    *
-   * <p>ПОРОГ ДОСЫЛКИ ({@link #skip}) сюда не относится: события сокет догонит по журналу встречи, а
-   * это сообщение нигде не хранится, и отложить его некуда. Действует предел очереди: не
-   * поместилось — сокет закрыт. Отметка «я здесь» не копится — важна последняя.
+   * <p>СВОЯ ПОЛОСА ({@link Outbox#relay}): чужое пересылаемое не должно задерживать ни события
+   * встречи, ни пересылаемое других. Порог досылки ({@link #skip}) его не видит и на него не
+   * смотрит. Чему в полосе не хватило места, пришедшему или ждавшему, то потеряно и сосчитано;
+   * сокет из-за этого не закрывается. Отправителю о потере не говорят: недостающее просит
+   * получатель. Отметка «я здесь» ждёт там же, но важна последняя: новая заменяет ту, что ещё не
+   * ушла.
    *
    * <p>НЕ БРОСАЕТ: исключение отсюда сорвало бы команду отправителя. Сбой одного соединения не
    * мешает остальным, а в журнал приложения идут вид и класс исключения — его текст мог бы
@@ -645,14 +662,20 @@ public class RoomSocket extends TextWebSocketHandler {
           if (common == null) common = packet(cast, null);
           text = common;
         }
-        if (cast.kind().equals(E2eePost.BEAT.word))
-          c.outbox.ephemeral(new Latest("beat:" + cast.from(), text));
-        else if (!c.outbox.reliable(text)) {
-          unrelayed.incrementAndGet();
-          gone(c);
-          continue;
+        // Отметка «я здесь»: важна последняя.
+        boolean latest = cast.kind().equals(E2eePost.BEAT.word);
+        var outcome = c.outbox.relay(cast.from(), text, latest);
+        // Место пришедшему могли уступить ждавшие: они потеряны так же, как то, чему места не
+        // нашлось.
+        crowded.addAndGet(outcome.displaced());
+        switch (outcome.outcome()) {
+          case QUEUED -> relayed.get(cast.kind()).incrementAndGet();
+          case DROPPED -> crowded.incrementAndGet();
+          case CLOSED -> {
+            unrelayed.incrementAndGet();
+            gone(c);
+          }
         }
-        relayed.get(cast.kind()).incrementAndGet();
       } catch (RuntimeException e) {
         unrelayed.incrementAndGet();
         log.warn(

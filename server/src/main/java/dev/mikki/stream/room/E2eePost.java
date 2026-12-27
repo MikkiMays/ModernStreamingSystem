@@ -2,6 +2,7 @@ package dev.mikki.stream.room;
 
 import dev.mikki.stream.shared.Problem;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Objects;
@@ -31,8 +32,26 @@ public enum E2eePost {
   /** Отметка «я здесь» — всем во встрече; важна только последняя. */
   BEAT("beat", 171, 20);
 
+  /**
+   * Сколько ответов на просьбу о ключе участник шлёт за минуту: ответ — тот же {@link #KEY}, но
+   * только названным строкам, и счёт у него свой ({@code RateLimits.command}).
+   */
+  public static final int ANSWERS_PER_MINUTE = 120;
+
   /** Больше адресатов у одного сообщения не бывает. */
   static final int MAX_TO = 64;
+
+  /** Знаков в пакете адресата, самое большее ({@link Contracts.Command#boxes}). */
+  private static final int MAX_BOX = 342;
+
+  /** Знаков в номере строки участника ({@link Contracts#MEMBER_ID}). */
+  private static final int ROW = 36;
+
+  /** Пакет сокета без содержимого — и то, что прибавляет к нему пакет адресата. */
+  private static final String WRAPPER =
+      "{\"type\":\"e2ee\",\"kind\":\"\",\"from\":\"\",\"data\":\"\"}";
+
+  private static final String BOX = ",\"box\":\"\"";
 
   /** Слово вида на проводе. */
   public final String word;
@@ -58,6 +77,27 @@ public enum E2eePost {
   /** Хранит ли ядро такое сообщение. Остальные оно пересылает и забывает. */
   public boolean stored() {
     return this == CARD || this == PROFILE;
+  }
+
+  /**
+   * Сколько знаков в пакете этого вида, самое большее: обёртка, номер строки, данные и — у ключа —
+   * пакет адресата. Собирает его {@code RoomSocket}.
+   */
+  public int packetChars() {
+    int chars = WRAPPER.length() + word.length() + ROW + maxChars;
+    return this == KEY ? chars + BOX.length() + MAX_BOX : chars;
+  }
+
+  /**
+   * Сколько знаков в самом длинном пакете, который ждёт в полосе пересылаемого (Р-187): с этим
+   * числом сверяются настройки полосы.
+   */
+  public static int longestPacket() {
+    return Arrays.stream(values())
+        .filter(kind -> !kind.stored())
+        .mapToInt(E2eePost::packetChars)
+        .max()
+        .orElseThrow();
   }
 
   /** Форма команды под этот вид; нарушение — {@code 400 INVALID_COMMAND}. */

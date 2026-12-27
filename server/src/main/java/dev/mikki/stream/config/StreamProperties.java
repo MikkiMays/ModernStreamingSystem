@@ -1,5 +1,6 @@
 package dev.mikki.stream.config;
 
+import dev.mikki.stream.room.E2eePost;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.nio.file.Path;
@@ -98,11 +99,17 @@ public record StreamProperties(
    *     догонит, когда очередь разберётся
    * @param sendTimeoutMs сколько может стоять одна отправка, прежде чем сокет счесть мёртвым; и
    *     сколько самое большее длится прощание с сокетом, который ядро отпустило
+   * @param relaySenderBytes сколько пересылаемых сообщений шифрования ждёт у сокета от одного
+   *     отправителя (Р-187); что не помещается, теряется, и сокет из-за этого не закрывается
+   * @param relayBytes сколько их ждёт от всех отправителей вместе; переполнилось — теряет тот, от
+   *     кого ждёт больше всех. В {@code outboxBytes} и {@code backlogBytes} они не входят
    */
   public record Socket(
       @DefaultValue("16777216") @Min(65536) long outboxBytes,
       @DefaultValue("262144") @Min(8192) long backlogBytes,
-      @DefaultValue("10000") @Min(1000) long sendTimeoutMs) {}
+      @DefaultValue("10000") @Min(1000) long sendTimeoutMs,
+      @DefaultValue("131072") long relaySenderBytes,
+      @DefaultValue("1179648") long relayBytes) {}
 
   /**
    * Отказ двери, когда серверы заняты (Р-167, {@code server-selection.md} §3.4) — только по
@@ -397,6 +404,24 @@ public record StreamProperties(
         || chat == null
         || socket == null
         || chat.roomHistoryBytes() <= socket.outboxBytes() / 2;
+  }
+
+  /**
+   * Полоса пересылаемого (Р-187) обязана вместить самое длинное сообщение отправителя, а вся полоса
+   * — и разрешённое одному, и по самому длинному от каждого, кто может быть во встрече: иначе такое
+   * сообщение терялось бы всегда. Проверка — и при выключенном флаге: встреча, которую зашифровали
+   * раньше, пересылает и после него.
+   */
+  @AssertTrue(
+      message =
+          "stream.socket.relay-sender-bytes must hold the longest relayed message, and"
+              + " stream.socket.relay-bytes must be neither less than it nor less than the longest"
+              + " message of each of stream.max-participants")
+  public boolean isRelayLaneFittingItsMessages() {
+    return socket == null
+        || socket.relaySenderBytes() >= E2eePost.longestPacket()
+            && socket.relayBytes() >= socket.relaySenderBytes()
+            && socket.relayBytes() >= (long) maxParticipants * E2eePost.longestPacket();
   }
 
   @AssertTrue(message = "File quota must not exceed room quota, which must not exceed total quota")
