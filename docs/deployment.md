@@ -371,6 +371,7 @@ node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn
 | `stream.abuse.per-ip.chat-messages` | `ABUSE_IP_CHAT_MESSAGES` | `60 per minute` | сообщений со всех участников адреса вместе (A6, `429 CHAT_RATE_IP`): вкладки одного скрипта не пишут вдесятеро больше человека |
 | `stream.abuse.per-ip.waiting-per-room` | `ABUSE_IP_WAITING_PER_ROOM` | `2` | заявок с адреса в зале ожидания одной встречи (A5, `429 WAITING_LIMIT`) |
 | `stream.abuse.per-ip.e2ee-entries` | `ABUSE_IP_E2EE_ENTRIES` | `12 per minute` | входов с адреса прямо в одну шифрованную встречу (A5, Р-189, `429 ENTRY_RATE`), когда запас потрачен; запас — два полных состава (`max-participants`) в час. Адрес неизвестен — считается профиль. Ожидающие допуска, боты и открытые встречи не считаются; `off` — без предела |
+| `stream.e2ee` | `E2EE` | `off` | шифрованные встречи (Р-200): `off` — новых нет, идущие остаются шифрованными; `optin` — по выбору создателя; `default` — всегда, если клиент умеет. `required` страница пока не знает — не ставить |
 | `stream.meeting.waiting` | `MEETING_WAITING` | `10` | сколько человек ждут допуска; ожидающие мест не занимают, ведущий впускает, только пока есть место (A5, `409 WAITING_FULL`) |
 | `stream.abuse.per-member.chat-repeat` | `ABUSE_MEMBER_CHAT_REPEAT` | `30 seconds` | то же сообщение подряд — не чаще |
 | `stream.abuse.per-member.sockets` | `ABUSE_MEMBER_SOCKETS` | `3` | сокетов участника; лишний закрывает старый |
