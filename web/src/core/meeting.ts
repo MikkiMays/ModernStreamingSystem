@@ -166,6 +166,8 @@ export class Meeting {
   readonly messagesKept = new Store(false);
   /** Встречи больше нет — завершена или убрана: возвращаться некуда, и звать обратно экран конца не должен. */
   readonly over: Store<boolean>;
+  /** Кончилась, потому что шифрование не началось: новый вход может помочь, и экран конца его предлагает (Р-196). */
+  readonly unstarted = new Store(false);
   readonly invite: Store<string | null>;
   readonly fileRevision = new Store(0);
   readonly media: MediaSession;
@@ -672,19 +674,24 @@ export class Meeting {
     if (kind === 'lost') this.endUnencrypted(t(($) => $.media.end.encryptionLost));
     else if (kind === 'load') this.endUnencrypted(t(($) => $.meeting.entry.notLoaded));
     else if (kind === 'unsupported') this.endUnencrypted(t(($) => $.meeting.entry.unsupported));
-    else this.endUnencrypted(t(($) => $.meeting.entry.failed));
+    else
+      this.endUnencrypted(
+        t(($) => $.meeting.entry.failed),
+        { unstarted: true },
+      );
   }
   /** Ключи этой строки держит другое окно того же браузера: эта страница встречу уступает, а не выходит. */
   encryptionElsewhere() {
     this.endUnencrypted(
       t(($) => $.media.end.duplicate),
-      true,
+      { surrendered: true },
     );
   }
-  private endUnencrypted(reason: string, surrendered = false) {
+  private endUnencrypted(reason: string, { surrendered = false, unstarted = false } = {}) {
     if (this.disposed || this.ended.get() || this.ending) return;
     this.ending = true;
     this.surrendered = surrendered;
+    this.unstarted.set(unstarted);
     // Раньше последнего снимка: дорога до сервера бывает долгой, а медиа без ключей жить незачем.
     this.media.dispose();
     void this.resolveEnd(reason, true);

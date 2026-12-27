@@ -664,16 +664,17 @@
     },
     "entry": {
       "failed": "Couldn't start encryption",
+      "again": "Join again",
       "notLoaded": "Couldn't load encryption. Reload the page and join again",
       "failedAgain": "Couldn't start encryption: it wasn't ready in time. Try again",
-      "unsupported": "This meeting is encrypted, and your browser doesn't support that. Update it or open the Cord app",
+      "unsupported": "This meeting is encrypted. For now, you can join such meetings only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "notCreated": "The server didn't create an encrypted meeting. The meeting hasn't started",
+      "withdrawn": "The server no longer offers encrypted meetings. A new meeting won't be encrypted",
       "downgrade": {
         "title": "Don't join this meeting",
         "link": "The link leads to an encrypted meeting, but the server says it isn't encrypted. That shouldn't happen. Tell the person who invited you and ask for a new link",
         "remembered": "This meeting used to be encrypted, but now the server says it isn't. That shouldn't happen. Tell the person who invited you",
-        "room": "The server opened a different meeting from the one you were joining. That shouldn't happen. Tell the person who invited you",
-        "notice": "{{title}}. {{text}}"
+        "room": "The server opened a different meeting from the one you were joining. That shouldn't happen. Tell the person who invited you"
       }
     },
     "handover": {
@@ -2571,6 +2572,12 @@
       "description": "Send an invite or let them scan the QR code. No sign-up needed.",
       "code": "Meeting code",
       "codeHint": "With a code, the host approves each entry.",
+      "encrypted": {
+        "link": "The link carries a verification secret: participants' devices recognize people who join with it on their own",
+        "code": "Participants will have to let in people who join with the code by hand",
+        "none": "There's no link with verification on this device. Ask someone who joined with the link for it, or invite people with the code",
+        "revoked": "The previous link no longer works"
+      },
       "qr": "Meeting invite QR code",
       "link": "Invite link",
       "copyManually": "Select and copy the link manually",
@@ -2592,7 +2599,8 @@
       "publish": "Post to the chat",
       "sent": "Invitation posted",
       "share": "Send in Telegram",
-      "shareText": "Join the meeting “{{title}}” in Cord"
+      "shareText": "Join the meeting “{{title}}” in Cord",
+      "encrypted": "People invited through the bot will have to be let in by hand: the verification secret isn't sent through the Cord server"
     }
   },
   "app": {
@@ -2957,6 +2965,14 @@
     "open": "Instantly by link",
     "approval": "With approval",
     "integrations": "Allow all participants to use integrations",
+    "encryption": {
+      "label": "End-to-end encryption",
+      "on": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. Chat, files and the whiteboard are off in it",
+      "unavailable": "For now, only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
+      "cannot": "For now, end-to-end encryption works only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
+      "again": "Try again",
+      "meeting": "Encrypted meeting"
+    },
     "connecting": "Connecting…",
     "join": "Join meeting",
     "start": "Start meeting",

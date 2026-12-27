@@ -90,7 +90,7 @@ type Step =
    * `whole` — отказ всего Mini App, а не места: хаб не открылся или сеанс закончился (новой сессии не выйти и у хаба).
    * «Закрыть» тогда закрывает Mini App, как у двери.
    */
-  | { kind: 'refused'; code: string; message: string; retry: () => void; whole?: boolean }
+  | { kind: 'refused'; code: string; title?: string; message: string; retry: () => void; whole?: boolean }
   | { kind: 'resume' }
   /** `here` — место встречи и роль в беседе: лист «Встреча беседы» (шаг 4б); нет — место неизвестно. */
   | { kind: 'room'; meeting: Meeting; here: { place: TelegramPlace; role: TelegramRole } | null }
@@ -198,10 +198,11 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     async (entry: Entry, expect: Expectation, leave?: string, again = false): Promise<void> => {
       try {
         const admission = await entry(leave);
-        const message = wrongMeeting(admission, expect);
-        if (message !== null) {
+        const wrong = wrongMeeting(admission, expect);
+        if (wrong) {
           shell.haptic('error');
-          return setStep({ kind: 'refused', code: '', message, retry: () => reopen.current() });
+          const { title, message } = wrong;
+          return setStep({ kind: 'refused', code: '', title, message, retry: () => reopen.current() });
         }
         // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
         sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
@@ -597,6 +598,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
       return (
         <Refused
           code={step.code}
+          title={step.title}
           message={step.message}
           onRetry={step.retry}
           onReopen={() => void open()}

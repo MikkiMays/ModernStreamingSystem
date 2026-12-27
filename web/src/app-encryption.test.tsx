@@ -1,11 +1,20 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Admission, Command } from './api/types';
 import { ApiError } from './api/client';
 import type { Meeting } from './core/meeting';
 import type { EncryptionHost } from './core/meeting-encryption';
-import { noteName, rememberedMode, rememberMode } from './core/meeting-mode';
+import { openInvite } from './core/invitation';
+import {
+  noteLinkSecret,
+  noteName,
+  rememberedMode,
+  rememberMode,
+  secretFor,
+  towards,
+  towardsCode,
+} from './core/meeting-mode';
 import { getRecent, rememberMeeting } from './core/recent';
 import { accountApi, markAccountEntry } from './core/telegram-account';
 
@@ -42,8 +51,8 @@ const stubs = vi.hoisted(() => ({
   log: [] as string[],
   meetings: [] as unknown[],
   prejoin: null as null | { destination: unknown; onJoin: (admission: unknown, choices: unknown) => unknown },
-  view: null as null | { onReturn?: () => void; onHome: () => void },
-  home: null as null | { onJoin: (destination: unknown) => void },
+  view: null as null | { onReturn?: () => void; onAgain?: () => void; onHome: () => void },
+  home: null as null | { onJoin: (destination: unknown) => void; onCreate: () => void },
 }));
 vi.mock('./api/client', async (original) => ({
   ...(await original<typeof import('./api/client')>()),
@@ -153,6 +162,8 @@ const choices = { micOn: true, cameraOn: false, microphone: 'mic-1' };
 
 /** Набранный код — свой у каждого теста: в какую встречу он вёл, страница помнит до перезагрузки. */
 const CODE = () => ({ kind: 'code', code: String(987000000 + rooms) });
+/** Пропуск встречи, чей код — тоже свой у каждого теста. */
+const coded = (one: Admission) => ({ ...one, snapshot: { ...one.snapshot, code: CODE().code } }) as Admission;
 /** Открыть экран входа и войти с него этим пропуском. Встреча, которая ещё поднимается, — тоже вход. */
 async function enter(
   admission: Admission,
@@ -166,6 +177,10 @@ async function enter(
   await settle();
 }
 const ACCOUNT = { kind: 'account', target: { place: 'p' }, title: 'Семья' };
+const INVITE = () => ({ kind: 'invite', roomId: ROOM, invite: 'a'.repeat(43) });
+const SHELF = () => ({ kind: 'account', target: { room: ROOM }, title: 'Планёрка' });
+/** Строка истории: пропуск уже не годится, и входят кодом, который в ней записан. */
+const HISTORY = () => ({ ...CODE(), expect: towards(ROOM) });
 const FAVORITE = () => ({ kind: 'favorite', favorite: { roomId: ROOM, title: 'Планёрка' } });
 /** Перезагрузить страницу встречи: устройство помнит `was`, сервер отвечает снимком `now`. */
 async function reload(was: Admission, now: Admission = was) {
@@ -215,16 +230,17 @@ describe('умение страницы', () => {
 });
 
 describe('сверка пропуска: дорога ждала эту встречу и шифрованной, а сервер ответил иначе', () => {
+  const TITLE = 'Не входите в эту встречу';
   const REMEMBERED =
-    'Не входите в эту встречу. Раньше эта встреча была зашифрованной, а теперь сервер сообщил, что она не шифруется. ' +
+    'Раньше эта встреча была зашифрованной, а теперь сервер сообщил, что она не шифруется. ' +
     'Так быть не должно. Сообщите тому, кто вас пригласил';
   const LINK =
-    'Не входите в эту встречу. Ссылка ведёт в зашифрованную встречу, а сервер сообщил, что она не шифруется. ' +
+    'Ссылка ведёт в зашифрованную встречу, а сервер сообщил, что она не шифруется. ' +
     'Так быть не должно. Сообщите тому, кто вас пригласил, и попросите новую ссылку';
   const WRONG =
-    'Не входите в эту встречу. Сервер открыл не ту встречу, в которую вы входили. ' +
+    'Сервер открыл не ту встречу, в которую вы входили. ' +
     'Так быть не должно. Сообщите тому, кто вас пригласил';
-  const known = () => rememberMode(ROOM, 1);
+  const known = () => rememberMode(ROOM, 1, { told: CODE().code });
   const was = () => pass('was', { e2ee: 1 });
 
   /** Дороги к встрече в основном приложении: кто зовёт `enter` — и как туда попасть, чтобы сервер ответил `answer`. */
@@ -297,10 +313,12 @@ describe('сверка пропуска: дорога ждала эту встр
     );
     expect(checked.sort()).toEqual([
       './App.tsx enter',
+      // Годится ли запись этой вкладки под набранным кодом.
+      './App.tsx openDestination',
       './core/wrong-meeting.ts wrongMeeting',
       './guest/GuestPage.tsx Guest',
       './telegram/TelegramApp.tsx MiniApp',
-      './ui/Prejoin.tsx createEncrypted',
+      './ui/Prejoin.tsx brandNew',
     ]);
     const callers = new Set(places((node) => called(node, 'enter'), app));
     expect([...callers].sort()).toEqual(
@@ -310,15 +328,25 @@ describe('сверка пропуска: дорога ждала эту встр
     );
   }, 60_000);
 
-  /** Внутрь не вошли: выход этим пропуском, слова, главная, «Недавние» не тронуты. */
+  /** Внутрь не вошли: выход этим пропуском, «Недавние» не тронуты, а на месте главной — страница отказа. */
   const refused = async (words: string) => {
-    expect(await alert()).toBe(words);
-    expect(screen.getByText('главная')).toBeInTheDocument();
+    await told(words);
     expect(location.pathname).toBe('/');
     expect(stubs.log).not.toContain('new open');
     expect(stubs.log.filter((line) => line.startsWith('leave'))).toEqual(['leave open']);
     expect(getRecent(OTHER)).toBeUndefined();
     expect(getRecent(ROOM)?.credential).not.toBe('open');
+  };
+
+  /** Страница отказа — вместо главной; «На главную» ведёт на неё, и строки ошибки там нет. */
+  const told = async (words: string) => {
+    expect(await screen.findByRole('heading', { level: 1, name: TITLE })).toHaveFocus();
+    expect(screen.getByRole('alert')).toHaveTextContent(words);
+    expect(screen.queryByText('главная')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'На главную' }));
+    expect(screen.getByText('главная')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: TITLE })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   };
 
   it.each(Object.keys(ROADS))('%s: сервер назвал её открытой — внутрь не идём', async (road) => {
@@ -368,7 +396,7 @@ describe('сверка пропуска: дорога ждала эту встр
 
   it('перезагрузка: снимок встречи, бывшей шифрованной, пришёл открытым — и без памяти устройства', async () => {
     await reload(was(), pass('was'));
-    expect(await alert()).toBe(REMEMBERED);
+    await told(REMEMBERED);
     expect(stubs.meetings).toHaveLength(0);
   });
 
@@ -396,6 +424,27 @@ describe('сверка пропуска: дорога ждала эту встр
     stubs.log.length = 0;
     await enter(elsewhere('open'), { to: then() });
     await refused(WRONG);
+  });
+
+  /** Те же две дороги в неё саму — в любом порядке, и все прочие, которыми в неё возвращаются. */
+  it.each<[string, () => object, () => object]>([
+    ['по ссылке, потом по её коду', INVITE, CODE],
+    ['по коду, потом по ссылке', CODE, INVITE],
+    ['по коду, потом снова по нему', CODE, CODE],
+    ['по коду, потом из избранного', CODE, FAVORITE],
+    ['по коду, потом с полки аккаунта', CODE, SHELF],
+    ['по коду, потом кодом из истории', CODE, HISTORY],
+    ['кодом из истории, потом по коду', HISTORY, CODE],
+    ['из беседы Telegram, потом по коду', () => ACCOUNT, CODE],
+    ['по коду, потом из беседы Telegram', CODE, () => ACCOUNT],
+  ])('в знакомую встречу пускает: %s', async (_, first, then) => {
+    await enter(coded(was()), { to: first() });
+    act(() => stubs.view!.onHome());
+    // Вкладка закрыта: дальше отвечает память устройства.
+    sessionStorage.clear();
+    cleanup();
+    await enter(coded(pass('again', { e2ee: 1 })), { to: then() });
+    expect(screen.getByText('встреча идёт: again')).toBeInTheDocument();
   });
 
   /** Из встречи вышли в этой вкладке, а адрес остался: сначала экран входа. Чего ждать, он знает и без памяти устройства. */
@@ -436,10 +485,198 @@ describe('сверка пропуска: дорога ждала эту встр
     await screen.findByText('экран входа');
     const microphoneTrack = { stop: vi.fn() };
     await act(async () => void (await stubs.prejoin!.onJoin(pass('open'), { ...choices, microphoneTrack })));
-    expect(await alert()).toBe(LINK);
+    await refused(LINK);
     expect(stubs.log).toEqual(['leave open']);
     expect(microphoneTrack.stop).toHaveBeenCalledOnce();
     expect(getRecent(ROOM)).toBeUndefined();
+  });
+
+  it('ссылка участника — код и секрет: сервер назвал встречу открытой — слова те же', async () => {
+    const { code } = CODE();
+    history.replaceState(null, '', `/join/${code}#k=${K}`);
+    render(<App />);
+    await screen.findByText('экран входа');
+    // Встречу назовёт только пропуск, а проверка умения нужна уже сейчас.
+    expect(stubs.expectEncryption).toHaveBeenCalled();
+    expect(stubs.prejoin!.destination).toEqual({
+      ...CODE(),
+      secret: { k: K, kg: null },
+    });
+    await act(async () => void (await stubs.prejoin!.onJoin(pass('open'), choices)));
+    await refused(LINK);
+    expect(stubs.log).toEqual(['leave open']);
+  });
+
+  it('ссылка участника под кодом известной здесь встречи, а сервер открыл другую — внутрь не идём, и секрет не её', async () => {
+    const { code } = CODE();
+    rememberMode(ROOM, 1, { typed: code });
+    history.replaceState(null, '', `/join/${code}#k=${K}`);
+    render(<App />);
+    await screen.findByText('экран входа');
+    const other = elsewhere('open');
+    const encrypted = { ...other, snapshot: { ...other.snapshot, e2ee: 1 } } as Admission;
+    await act(async () => void (await stubs.prejoin!.onJoin(encrypted, choices)));
+    await refused(WRONG);
+    expect(secretFor(OTHER)).toBeNull();
+  });
+
+  it('код известной встречи набрали снова, а во вкладке — открытая, которой сервер назвал тот же код: ведёт он в свою', async () => {
+    const { code } = CODE();
+    rememberMode(ROOM, 1, { typed: code });
+    const open = elsewhere('open-before');
+    rememberMeeting({ ...open, snapshot: { ...open.snapshot, code } } as Admission);
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => stubs.home!.onJoin({ kind: 'code', code }));
+    await screen.findByText('экран входа');
+    expect(stubs.prejoin!.destination).toEqual({ kind: 'code', code });
+    await act(async () => void (await stubs.prejoin!.onJoin(elsewhere('open'), choices)));
+    await told(WRONG);
+    expect(stubs.log).toEqual(['leave open']);
+  });
+
+  it('код известной встречи, а запись вкладки — о ней же, под каким бы кодом сервер её ни назвал, — входят записью', async () => {
+    const { code } = CODE();
+    rememberMode(ROOM, 1, { typed: code });
+    rememberMeeting(pass('was', { e2ee: 1 }));
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => stubs.home!.onJoin({ kind: 'code', code }));
+    expect(stubs.prejoin!.destination).toMatchObject({ kind: 'recent', admission: { roomId: ROOM } });
+  });
+
+  it('код из истории встреч человек не набирал: набранным устройство его не помечает', async () => {
+    const { code } = CODE();
+    rememberMode(OTHER, 1, { typed: code });
+    const expect_ = { room: ROOM, encrypted: null };
+    await enter(pass('me', { e2ee: 1 }), { to: { kind: 'code', code, expect: expect_ } });
+    expect(screen.getByText('встреча идёт: me')).toBeInTheDocument();
+    expect(towardsCode(code).room).toBe(OTHER);
+  });
+
+  it('ссылка участника в шифрованную: секрет встреча знает раньше, чем поднимается шифрование', async () => {
+    const known: unknown[] = [];
+    stubs.encryptMeeting.mockImplementation(async () => void known.push(secretFor(ROOM)));
+    const secret = { k: K, kg: '7' };
+    await enter(pass('me', { e2ee: 1 }), { to: { kind: 'code', code: '987654321', secret } });
+    expect(known).toEqual([secret]);
+    expect(screen.getByText('встреча идёт: me')).toBeInTheDocument();
+  });
+
+  it('ссылка участника во встречу из «Недавних»: входят прежней записью, а секрет — из ссылки', async () => {
+    rememberMeeting(coded(pass('was', { e2ee: 1 })));
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => stubs.home!.onJoin({ ...CODE(), secret: { k: K, kg: null } }));
+    expect(stubs.prejoin!.destination).toMatchObject({ kind: 'recent', admission: { roomId: ROOM } });
+    expect(secretFor(ROOM)).toEqual({ k: K, kg: null });
+    await act(async () => void (await stubs.prejoin!.onJoin(pass('open'), choices)));
+    await refused(LINK);
+  });
+
+  it('прежняя строка ошибки со страницей отказа не спорит, а вход в другую встречу страницу снимает', async () => {
+    known();
+    await enter(pass('me', { e2ee: 1 }));
+    stubs.rejoin.mockRejectedValueOnce(new ApiError(403, 'ROOM_LOCKED', 'Встреча закрыта для входа'));
+    await act(async () => host().rejoin(meeting() as unknown as Meeting));
+    expect(await alert()).toBeTruthy();
+    act(() => stubs.home!.onJoin({ kind: 'code', code: '987654321' }));
+    await act(async () => void stubs.prejoin!.onJoin(pass('open'), choices));
+    await screen.findByRole('heading', { level: 1, name: TITLE });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    // Встреча, открытая мимо главной («Вперёд»), занимает экран, а выход из неё — снова на главную.
+    const other = { ...pass('there'), roomId: '99999999-1415-1617-1819-000000000001' } as Admission;
+    rememberMeeting(other);
+    stubs.snapshot.mockResolvedValue(other.snapshot);
+    history.replaceState(null, '', `/room/${other.roomId}`);
+    await act(async () => void window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(await screen.findByText('встреча идёт: there')).toBeInTheDocument();
+    act(() => stubs.view!.onHome());
+    expect(screen.getByText('главная')).toBeInTheDocument();
+  });
+});
+
+describe('чужая ссылка в известную встречу её секрета не меняет (Р-196)', () => {
+  /** Секрет этой встречи у Анны — и секрет, который прислал посторонний, знающий её девять цифр. */
+  const [own, foreign] = [
+    { k: K, kg: null },
+    { k: 'Wi1zdHJhbmdlci1zZWNyZQ', kg: null },
+  ];
+  /** Анна здесь уже была: встреча с её секретом — в памяти устройства, её код — у ссылки постороннего. */
+  const been = async () => {
+    noteLinkSecret(ROOM, own);
+    await enter(coded(pass('anna', { e2ee: 1 })), { to: FAVORITE() });
+    act(() => stubs.view!.onHome());
+    expect(secretFor(ROOM)).toEqual(own);
+  };
+  /** Вошла — и чем бы ни вошла, встреча поднимает шифрование со своим секретом, и устройство хранит его же. */
+  const kept = async () => {
+    const raised = secretFor(ROOM);
+    await act(async () => void (await stubs.prejoin!.onJoin(pass('again', { e2ee: 1 }), choices)));
+    await settle();
+    expect(screen.getByText('встреча идёт: again')).toBeInTheDocument();
+    expect([raised, secretFor(ROOM)]).toEqual([own, own]);
+    const stored = localStorage.getItem('cord:e2ee:rooms:v1');
+    expect(stored).toContain(K);
+    expect(stored).not.toContain(foreign.k);
+  };
+  /** Не вошла: место отдано, встреча жива, и всё, что о ней помнят, — прежнее. */
+  const turnedAway = async () => {
+    expect(await screen.findByRole('alert')).toHaveTextContent('Сервер открыл не ту встречу');
+    expect(stubs.log).toEqual(['leave again']);
+    expect(secretFor(ROOM)).toEqual(own);
+    expect(localStorage.getItem('cord:e2ee:rooms:v1')).not.toContain(foreign.k);
+  };
+  /** Как ссылка попадает на страницу: разбор помнит секрет сам, ещё до экрана входа. */
+  const follow = async (path: string) => {
+    act(() => stubs.home!.onJoin(openInvite(`${location.origin}${path}&k=${foreign.k}`.replace('#&', '#'))));
+    await screen.findByText('экран входа');
+  };
+
+  it('код встречи из «Недавних»: входит прежняя запись', async () => {
+    await been();
+    await follow(`/join/${CODE().code}#`);
+    expect(stubs.prejoin!.destination).toMatchObject({ kind: 'recent' });
+    await kept();
+  });
+
+  /** Код у встречи один на всю жизнь, и её код здесь помнят: другой код ведёт в другую встречу. */
+  it.each<[string, () => Promise<unknown>]>([
+    ['ссылка с секретом', () => follow('/join/222222222#')],
+    ['набранный код', async () => act(() => stubs.home!.onJoin({ kind: 'code', code: '222222222' }))],
+  ])('код, под которым её здесь не знали (%s), а сервер назвал её — не та встреча', async (_, go) => {
+    await been();
+    stubs.log.length = 0;
+    await go();
+    expect(stubs.prejoin!.destination).toMatchObject({ kind: 'code' });
+    await act(async () => void (await stubs.prejoin!.onJoin(pass('again', { e2ee: 1 }), choices)));
+    await turnedAway();
+  });
+
+  it('и запись этой вкладки под чужим кодом не годится: код в ней назвал сервер', async () => {
+    noteLinkSecret(ROOM, own);
+    rememberMode(ROOM, 1, { typed: '700700700' });
+    rememberMeeting(coded(pass('was', { e2ee: 1 })));
+    render(<App />);
+    await screen.findByText('главная');
+    await follow(`/join/${CODE().code}#`);
+    expect(stubs.prejoin!.destination).toMatchObject({ kind: 'code' });
+    await act(async () => void (await stubs.prejoin!.onJoin(pass('again', { e2ee: 1 }), choices)));
+    await turnedAway();
+  });
+
+  it('создавали новую, а сервер назвал знакомую — внутрь не идём, секрет прежний', async () => {
+    await been();
+    stubs.log.length = 0;
+    act(() => stubs.home!.onCreate());
+    await act(async () => void (await stubs.prejoin!.onJoin(pass('again', { e2ee: 1 }), choices)));
+    await turnedAway();
+  });
+
+  it('приглашение: для подмены хватало номера встречи, само приглашение никто не проверяет', async () => {
+    await been();
+    await follow(`/join/${ROOM}#invite=${'x'.repeat(43)}`);
+    await kept();
   });
 });
 
@@ -552,6 +789,28 @@ describe('перезагрузка', () => {
     stubs.rejoin.mockRejectedValue(new ApiError(409, 'E2EE_CLIENT_REQUIRED', 'Слова каталога ошибок'));
     await reload(pass('me', { e2ee: 1 }));
     expect(await alert()).toBe(UNCHECKED);
+  });
+});
+
+describe('«Войти заново» — на экране конца, когда шифрование не началось', () => {
+  it('новой строкой той же встречи; микрофон и камера выключены', async () => {
+    await enter(pass('me', { e2ee: 1 }));
+    stubs.rejoin.mockResolvedValue({ ...pass('me-2', { e2ee: 1 }), inviteUrl: null });
+    await act(async () => stubs.view!.onAgain!());
+    expect(await screen.findByText('встреча идёт: me-2')).toBeInTheDocument();
+    expect(stubs.rejoin.mock.calls).toEqual([['me', 'Анна', expect.any(String)]]);
+    expect(stubs.log).toEqual(['new me', 'encrypt me', 'dispose me', 'new me-2', 'encrypt me-2']);
+    expect(meeting().choices).toMatchObject({ micOn: false, cameraOn: false });
+  });
+
+  it('открытой встрече не нужна, а встрече из аккаунта хватает «Вернуться во встречу»', async () => {
+    await enter(pass('me'));
+    expect(stubs.view!.onAgain).toBeUndefined();
+    cleanup();
+    history.replaceState(null, '', '/');
+    await enter(pass('me', { e2ee: 1 }), { to: ACCOUNT });
+    expect(stubs.view!.onReturn).toBeDefined();
+    expect(stubs.view!.onAgain).toBeUndefined();
   });
 });
 

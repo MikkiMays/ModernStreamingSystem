@@ -10,6 +10,7 @@ import { Meeting } from '../../core/meeting';
 import { noteLinkSecret, rememberMode, shareLink } from '../../core/meeting-mode';
 import { session } from '../../core/session';
 import { diagnosticsText, recentErrors } from '../../core/support';
+import { Invite } from '../../ui/Invite';
 import { Prejoin } from '../../ui/Prejoin';
 
 /**
@@ -212,6 +213,25 @@ it('ссылка, которую не прочесть, — в адресе ст
   for (const word of seen) expect(word).not.toContain(INVITE);
 });
 
+it('в беседу зовёт бот, а он — через сервер Cord: в запросе секрета нет, и об этом сказано под кнопкой', async () => {
+  noteLinkSecret(ROOM, { k: SECRET, kg: '77' });
+  rememberMode(ROOM, 1);
+  // Встреча Cord, привязанная к беседе: ссылка у неё есть, а зовут в неё только через бота.
+  const bound = { ...admission, snapshot: { ...snapshot, titleLocked: true } } as Admission;
+  const meeting = new Meeting(bound);
+  render(createElement(Invite, { meeting, open: true, onOpenChange: vi.fn() }));
+  const button = screen.getByRole('button', { name: 'Позвать в беседу' });
+  expect(button.nextElementSibling).toHaveTextContent(
+    'Приглашённых через бота придётся впускать вручную: секрет проверки через сервер Cord не передаётся',
+  );
+  await act(async () => void fireEvent.click(button));
+  const asked = out.filter((line) => line.includes('{"kind":"talk"}'));
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toContain(ROOM);
+  clean([...out, ...log, document.body.innerHTML]);
+  meeting.dispose();
+});
+
 it('на устройстве секрет — в одном месте: ни «недавние», ни история встреч, ни вкладка его не хранят', async () => {
   const destination = parseInvite(LINK) as Extract<Destination, { kind: 'invite' }>;
   noteLinkSecret(ROOM, destination.secret!);
@@ -223,6 +243,8 @@ it('на устройстве секрет — в одном месте: ни «
   expect(Object.keys(sessionStorage)).toContain(`cord:session:${ROOM}`);
   expect(kept(sessionStorage)).toEqual([]);
   expect(kept(localStorage)).toEqual(['cord:e2ee:rooms:v1']);
-  // А человеку, который делится ссылкой, — она целиком.
-  expect(shareLink(admission.inviteUrl, ROOM)).toBe(LINK);
+  // А человеку, который делится ссылкой своей встречи, — она целиком; адрес чужого сервера ссылкой на неё не служит.
+  const here = (link: string) => link.replace('https://cord.example', location.origin);
+  expect(shareLink(here(admission.inviteUrl!), ROOM)).toBe(here(LINK));
+  expect(shareLink(admission.inviteUrl!, ROOM)).toBeNull();
 });

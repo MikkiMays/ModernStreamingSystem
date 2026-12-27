@@ -7,9 +7,9 @@ import { chromiumArgs } from './browsers';
  * строкой, уход — и отказ идти в открытую встречу по ссылке шифрованной.
  *
  * Идёт там, где сервер такие встречи предлагает (`capabilities.e2ee`), то есть на стенде; иначе сценарий себя
- * пропускает. Встречу пока создаёт флаг разработчика; что происходит, сценарий читает со знака, экрана ожидания и
- * вопроса у двери, а чего на экране нет — через `window.__cordE2ee`: там номера строк и числа, ни имён, ни ключей. Кто
- * кого видит и слышит, решают `getStats()` соединений: картинка на плитке бывает и прежней.
+ * пропускает. Встречу создаёт переключатель на экране входа. Что происходит, сценарий читает со знака, экрана ожидания и
+ * вопроса у двери, а чего на экране нет — через `window.__cordE2ee`, его открывает флаг разработчика: там номера строк и
+ * числа, ни имён, ни ключей. Кто кого видит и слышит, решают `getStats()` соединений: картинка на плитке бывает и прежней.
  */
 
 interface Kept {
@@ -124,10 +124,13 @@ async function turnOn(page: Page) {
   await page.getByRole('button', { name: 'Включить микрофон', exact: true }).click();
 }
 
-async function create({ page, name }: Person) {
+async function create({ page, name }: Person, encrypted: boolean) {
   await page.goto('/');
   await page.getByRole('button', { name: /Новая встреча/ }).click();
   await page.getByLabel('Ваше имя').fill(name);
+  const encryption = page.getByRole('switch', { name: 'Сквозное шифрование' });
+  await expect(encryption).toBeVisible();
+  if ((await encryption.isChecked()) !== encrypted) await encryption.click();
   await page.getByRole('button', { name: 'Начать встречу' }).click();
   await connected(page);
 }
@@ -287,7 +290,7 @@ test('шифрованная встреча: ссылка, код, переза�
   const everyone = [anna, boris, vera];
   try {
     const { link, secret, code } = await test.step('1. ссылка на экране несёт секрет', async () => {
-      await create(anna);
+      await create(anna, true);
       await turnOn(anna.page);
       await expect.poll(async () => (await state(anna.page))?.phase).toBe('running');
       expect((await state(anna.page))!.hasLink).toBe(true);
@@ -475,7 +478,7 @@ test('шифрованная встреча: Chromium и Firefox вместе', 
   const second = await playwright.chromium.launch({ channel: 'chromium', args: chromiumArgs });
   const [anna, boris] = [await person(second, 'Анна'), await person(browser, 'Борис')];
   try {
-    await create(anna);
+    await create(anna, true);
     await turnOn(anna.page);
     await boris.page.goto(await invitation(anna.page));
     await enter(boris);
@@ -514,9 +517,9 @@ test('открытая встреча: ссылка с секретом внут
       const creation = host.page.waitForRequest(
         (request) => request.method() === 'POST' && /\/api\/v1\/rooms$/.test(request.url()),
       );
-      await create(host);
+      await create(host, false);
       expect((await creation).headers()['x-cord-caps']).toBe('e2ee1');
-      expect((await creation).postDataJSON()).not.toHaveProperty('e2ee');
+      expect((await creation).postDataJSON()).toHaveProperty('e2ee', false);
     });
     await turnOn(host.page);
     const link = await invitation(host.page);

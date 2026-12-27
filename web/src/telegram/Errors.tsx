@@ -78,17 +78,19 @@ const known = (code: string): code is TelegramRefusal => Object.hasOwn(REFUSALS,
 /**
  * Отказ — экраном, не алертом: у каждого отказа службы своя пара из каталога — заголовок (что случилось) и пояснение
  * (что делать дальше), законченной фразой, как прочие экраны Mini App, — и одно главное действие. Фраза службы остаётся
- * журналу и реестру ошибок. Отказ ядра, обрыв сети и прочее — общий заголовок, сам отказ на языке человека (`message`:
- * `failureText`) и «Повторить».
+ * журналу и реестру ошибок. Отказ ядра, обрыв сети и прочее — общий заголовок (или свой, `title`), сам отказ на языке
+ * человека (`message`: `failureText`) и «Повторить».
  */
 export function Refused({
   code,
+  title: own,
   message,
   onRetry,
   onReopen,
   onClose,
 }: {
   code: string;
+  title?: string;
   message: string;
   onRetry: () => void;
   onReopen: () => void;
@@ -98,7 +100,9 @@ export function Refused({
   const refusal = known(code)
     ? REFUSALS[code]
     : { icon: <TriangleAlert size={24} />, way: 'retry' as const, art: 'sad' as const };
-  const title = known(code) ? t(($) => $.telegram.refused[code].title) : t(($) => $.telegram.refused.failed);
+  const title = known(code)
+    ? t(($) => $.telegram.refused[code].title)
+    : (own ?? t(($) => $.telegram.refused.failed));
   const body = known(code) ? t(($) => $.telegram.refused[code].body) : message;
   const close = (
     <Button

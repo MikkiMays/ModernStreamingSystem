@@ -665,16 +665,17 @@
     },
     "entry": {
       "failed": "Impossible de démarrer le chiffrement",
+      "again": "Rejoindre à nouveau",
       "notLoaded": "Impossible de charger le chiffrement. Rechargez la page et rejoignez à nouveau la réunion",
       "failedAgain": "Impossible de démarrer le chiffrement : il n'était pas prêt à temps. Réessayez",
-      "unsupported": "Cette réunion est chiffrée et votre navigateur ne le permet pas. Mettez-le à jour ou ouvrez l'application Cord",
+      "unsupported": "Cette réunion est chiffrée. Pour l'instant, vous ne pouvez rejoindre de telles réunions que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "notCreated": "Le serveur n'a pas créé de réunion chiffrée. La réunion n'a pas commencé",
+      "withdrawn": "Le serveur ne propose plus de réunions chiffrées. La nouvelle réunion ne sera pas chiffrée",
       "downgrade": {
         "title": "Ne rejoignez pas cette réunion",
         "link": "Le lien mène à une réunion chiffrée, mais le serveur indique qu'elle ne l'est pas. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité et demandez-lui un nouveau lien",
         "remembered": "Cette réunion était chiffrée, mais le serveur indique maintenant qu'elle ne l'est plus. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité",
-        "room": "Le serveur a ouvert une autre réunion que celle que vous rejoigniez. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité",
-        "notice": "{{title}}. {{text}}"
+        "room": "Le serveur a ouvert une autre réunion que celle que vous rejoigniez. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité"
       }
     },
     "handover": {
@@ -2601,6 +2602,12 @@
       "description": "Envoyez une invitation ou faites scanner le QR code. Sans inscription.",
       "code": "Code de la réunion",
       "codeHint": "Avec le code, l'hôte valide chaque entrée.",
+      "encrypted": {
+        "link": "Le lien contient un secret de vérification : les appareils des participants reconnaissent d'eux-mêmes ceux qui l'utilisent",
+        "code": "Les participants devront faire entrer eux-mêmes ceux qui rejoignent avec le code",
+        "none": "Il n'y a pas de lien avec vérification sur cet appareil. Demandez-le à une personne qui a rejoint avec le lien, ou invitez avec le code",
+        "revoked": "L'ancien lien ne fonctionne plus"
+      },
       "qr": "QR code d'invitation à la réunion",
       "link": "Lien d'invitation",
       "copyManually": "Sélectionnez et copiez le lien manuellement",
@@ -2622,7 +2629,8 @@
       "publish": "Inviter dans la discussion",
       "sent": "Invitation publiée",
       "share": "Envoyer dans Telegram",
-      "shareText": "Rejoignez la réunion « {{title}} » dans Cord"
+      "shareText": "Rejoignez la réunion « {{title}} » dans Cord",
+      "encrypted": "Il faudra faire entrer soi-même les personnes invitées par le bot : le secret de vérification ne passe pas par le serveur Cord"
     }
   },
   "app": {
@@ -2989,6 +2997,14 @@
     "open": "Direct par lien",
     "approval": "Avec votre accord",
     "integrations": "Autoriser les intégrations pour tous les participants",
+    "encryption": {
+      "label": "Chiffrement de bout en bout",
+      "on": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Le chat, les fichiers et le tableau blanc y sont désactivés",
+      "unavailable": "Pour l'instant, uniquement sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
+      "cannot": "Pour l'instant, le chiffrement de bout en bout ne fonctionne que sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
+      "again": "Réessayer",
+      "meeting": "Réunion chiffrée"
+    },
     "connecting": "Connexion…",
     "join": "Rejoindre la réunion",
     "start": "Démarrer la réunion",

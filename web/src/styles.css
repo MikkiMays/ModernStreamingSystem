@@ -527,6 +527,18 @@ progress {
 .modal > .form-footnote {
   margin-top: var(--space-4);
 }
+/* Подсказка шифрованной встречи длиннее и переносится: строки — по середине, как сам код. */
+.invite-code__hint {
+  text-align: center;
+  text-wrap: balance;
+}
+/* Что несёт ссылка шифрованной встречи (Р-196) — раньше самой ссылки и обычным цветом: это условие, а не пояснение. */
+.invite-note {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  text-wrap: pretty;
+}
 .invite-qr {
   display: flex;
   justify-content: center;

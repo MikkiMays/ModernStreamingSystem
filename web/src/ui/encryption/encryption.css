@@ -451,3 +451,45 @@
     animation: none;
   }
 }
+
+/* ---------- отказ во входе ---------- */
+/* На месте главной и с шапкой предвхода, откуда человек пришёл. Середина — чуть выше середины окна. */
+.entry-refusal {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-4) calc(var(--space-16) + var(--edge-safe));
+  text-align: center;
+}
+.entry-refusal__words {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  max-width: 28rem;
+}
+.entry-refusal__words > svg {
+  width: var(--icon-xl);
+  height: var(--icon-xl);
+  color: var(--warning);
+  stroke-width: var(--icon-stroke);
+}
+.entry-refusal__words > h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  text-wrap: balance;
+}
+/* Фокус ставит сама страница; заголовок — не кнопка. */
+.entry-refusal__words > h1:focus {
+  outline: none;
+}
+.entry-refusal__words > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  text-wrap: pretty;
+}

@@ -104,6 +104,8 @@ beforeEach(() => {
   FakeWorker.delay = 0;
   locks.held.clear();
   locks.asked = [];
+  // Классификатор здесь подставной, а имя браузера сверяют и с ним самим: `core/class-checked.test.ts`.
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0) Chrome/143.0.0.0');
   vi.stubGlobal('isSecureContext', true);
   vi.stubGlobal('crypto', watchedCrypto());
   vi.stubGlobal(
@@ -122,6 +124,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
 });
 

@@ -10,12 +10,19 @@ function topOf(element: HTMLElement | null): number {
   return top;
 }
 
+export interface Steady {
+  /** Отстоял ли участник на этом месте — на последней отрисовке. */
+  stood: boolean;
+  /** Там ли он и сейчас; нет — срок начат заново. Спрашивает нажатие: снаружи сдвигают и без перерисовки. */
+  still: () => boolean;
+}
+
 /**
  * Отстоял ли участник на этом месте. Карточка или строка, занявшая место ушедшей, встаёт ровно под палец, который уже
  * летит к чужому «Впустить», а отданный ключ назад не взять. `place` — место по порядку; сдвиг, который порядка не
  * меняет (сверху появилась или ушла плашка), виден по высоте.
  */
-export function useSteady<T extends HTMLElement>(place: number): [RefObject<T | null>, boolean] {
+export function useSteady<T extends HTMLElement>(place: number): [RefObject<T | null>, Steady] {
   const box = useRef<T>(null);
   const [top, setTop] = useState(0);
   const [stood, setStood] = useState<string | null>(null);
@@ -29,13 +36,18 @@ export function useSteady<T extends HTMLElement>(place: number): [RefObject<T | 
       setStood(null);
     };
   }, [spot]);
-  return [box, stood === spot];
+  const still = () => {
+    const now = topOf(box.current);
+    setTop(now);
+    return now === top;
+  };
+  return [box, { stood: stood === spot, still }];
 }
 
 /** Кнопка, которая до срока нажатий не слушает. Не `disabled`: с выключенной кнопки прыгнул бы фокус. */
-export const pressable = (steady: boolean, press: () => void) => ({
-  'aria-disabled': !steady || undefined,
+export const pressable = (steady: Steady, press: () => void) => ({
+  'aria-disabled': !steady.stood || undefined,
   onClick: () => {
-    if (steady) press();
+    if (steady.stood && steady.still()) press();
   },
 });

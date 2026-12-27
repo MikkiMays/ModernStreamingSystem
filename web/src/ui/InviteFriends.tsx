@@ -3,6 +3,7 @@ import { Check, Send } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { failureText } from '../core/failure';
 import type { Meeting } from '../core/meeting';
+import { encrypted } from '../core/meeting-encryption';
 import { stageOccupant, type StageKind } from '../core/stage-view';
 import { TelegramLinkApi, type InviteKind } from '../core/telegram-link';
 import { Button } from './kit';
@@ -59,6 +60,9 @@ export function InviteFriends({ meeting }: { meeting: Meeting }) {
       >
         {state === 'sent' ? t(($) => $.invite.friends.sent) : t(($) => $.invite.friends.publish)}
       </Button>
+      {encrypted(meeting.admission) && (
+        <p className="invite-friends__note">{t(($) => $.invite.friends.encrypted)}</p>
+      )}
       {error && (
         <p role="alert" className="form-error">
           {error}

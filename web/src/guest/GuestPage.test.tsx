@@ -413,9 +413,8 @@ describe('страница гостя', () => {
     reply('enter', () => json({ ...admission(), roomId: room }));
     await open();
     await enterAs('Ольга');
-    expect(
-      await screen.findByText(/^Не входите в эту встречу\. Раньше эта встреча была зашифрованной/),
-    ).toBeVisible();
+    expect(await screen.findByText(/^Раньше эта встреча была зашифрованной/)).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Не входите в эту встречу' })).toBeVisible();
     expect(fake.meetings).toHaveLength(0);
     expect(commands()).toEqual([[`/api/v1/rooms/${room}/commands`, 'leave']]);
   });
@@ -436,7 +435,8 @@ describe('страница гостя', () => {
     await enterAs('Ольга');
     await screen.findByText(`встреча ${ROOM}`);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'вернуться' })));
-    expect(await screen.findByText(/^Не входите в эту встречу\. Сервер открыл не ту встречу/)).toBeVisible();
+    expect(await screen.findByText(/^Сервер открыл не ту встречу/)).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Не входите в эту встречу' })).toBeVisible();
     expect(fake.meetings).toHaveLength(1);
     expect(commands()).toEqual([[`/api/v1/rooms/${OTHER}/commands`, 'leave']]);
     // «Повторить» — снова билет, а не тот же вход.

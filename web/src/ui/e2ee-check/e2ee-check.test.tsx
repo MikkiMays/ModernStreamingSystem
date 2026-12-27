@@ -41,6 +41,8 @@ const written = vi.fn(async (_: string) => {});
 beforeEach(() => {
   localStorage.clear();
   client.layer = 'chromium';
+  // Класс подставной, а имя браузера проверка читает и сама (`core/class-checked.test.ts`).
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0) Chrome/143.0.0.0');
   run.calls.length = 0;
   written.mockReset();
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: written } });

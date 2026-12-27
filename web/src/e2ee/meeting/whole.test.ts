@@ -183,7 +183,7 @@ it('браузер ключей не удержит — конец своими 
   locks(null);
   const meeting = await enter();
   expect(await ending(meeting)).toBe(
-    'Эта встреча зашифрована, а ваш браузер так не умеет. Обновите его или откройте приложение Cord',
+    'Эта встреча зашифрована. Войти в такие встречи пока можно только с компьютера, из свежей версии Chrome, Яндекс Браузера, Edge или Firefox',
   );
   expect(connected()).toEqual([0]);
   expect(tokens()).toEqual([]);

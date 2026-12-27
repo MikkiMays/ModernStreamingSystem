@@ -49,6 +49,8 @@ import { hasFeature, notifyDesktop, onDesktopCommand, onNotificationAction } fro
 import { desktopSettingsAvailable, toggleDesktopOverlay } from '../core/desktop-settings';
 import { stageFullscreen, useFullscreen } from '../core/fullscreen';
 import { stageView } from '../core/stage-view';
+import { encrypted } from '../core/meeting-encryption';
+import { Store } from '../core/store';
 import { allowed, type RoomAction } from '../core/permissions';
 import { COMPACT } from './breakpoints';
 import { useYieldToCinema } from './cinema/useYieldToCinema';
@@ -192,18 +194,24 @@ export function MeetingEnded({
   reason,
   history,
   over,
+  sealed = false,
   onHome,
   onHistory,
   onReturn,
+  onAgain,
 }: {
   reason: string;
   /** Что откроет «Открыть историю»; нечего — кнопки нет. */
   history: EndedHistory;
   /** Встречи больше нет — о возвращении не говорить. */
   over: boolean;
+  /** Встреча зашифрована: ни переписки, ни файлов в ней нет — читать их не зовут. */
+  sealed?: boolean;
   onHome: () => void;
   onHistory: () => void;
   onReturn?: () => void;
+  /** Разговора не было: шифрование не началось. Благодарить не за что — предлагается войти ещё раз. */
+  onAgain?: () => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -212,17 +220,19 @@ export function MeetingEnded({
         <PhoneOff size={32} />
       </span>
       <h2>{reason}</h2>
-      <p>
-        {t(($) => $.meeting.view.thanks)}
-        <br />
-        {history === 'served'
-          ? t(($) => $.meeting.view.retention)
-          : history === 'kept'
-            ? over
-              ? t(($) => $.meeting.view.keptOver)
-              : t(($) => $.meeting.view.kept)
-            : !over && t(($) => $.meeting.view.comeBack)}
-      </p>
+      {!onAgain && (
+        <p>
+          {t(($) => $.meeting.view.thanks)}
+          <br />
+          {history === 'served'
+            ? t(($) => $.meeting.view.retention)
+            : history === 'kept'
+              ? over
+                ? t(($) => $.meeting.view.keptOver)
+                : t(($) => $.meeting.view.kept)
+              : !over && !sealed && t(($) => $.meeting.view.comeBack)}
+        </p>
+      )}
       {onReturn ? (
         <>
           <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={onReturn}>
@@ -233,9 +243,16 @@ export function MeetingEnded({
           </Button>
         </>
       ) : (
-        <Button variant="primary" size="lg" icon={<ArrowLeft />} onClick={onHome}>
-          {t(($) => $.meeting.view.home)}
-        </Button>
+        <>
+          {onAgain && (
+            <Button variant="primary" size="lg" icon={<RotateCcw />} onClick={onAgain}>
+              {t(($) => $.meeting.entry.again)}
+            </Button>
+          )}
+          <Button variant={onAgain ? 'secondary' : 'primary'} size="lg" icon={<ArrowLeft />} onClick={onHome}>
+            {t(($) => $.meeting.view.home)}
+          </Button>
+        </>
       )}
       {history !== 'none' && (
         <Button variant="quiet" onClick={onHistory}>
@@ -245,21 +262,33 @@ export function MeetingEnded({
     </div>
   );
 }
+/** Войти заново отсюда некому — и спрашивать не о чем. */
+const NEVER = new Store(false);
 /**
  * Экран конца этой встречи: обещает ровно то, что откроет чат. Считаются сообщения и файлы, чей срок не вышел, — тем же
  * правилом, что и лента чата (`Sidebar`).
  */
 export function EndedStage({
   meeting,
+  onAgain,
   ...screen
-}: { meeting: Meeting } & Omit<Parameters<typeof MeetingEnded>[0], 'history' | 'over'>) {
+}: { meeting: Meeting } & Omit<Parameters<typeof MeetingEnded>[0], 'history' | 'over' | 'sealed'>) {
   const snapshot = useStore(meeting.snapshot);
   const over = useStore(meeting.over);
+  const unstarted = useStore(onAgain ? meeting.unstarted : NEVER);
   const { files, door } = useMeetingFiles(meeting);
   const alive = (item: { expiresAt: number }) => item.expiresAt > Date.now();
   const readable =
     snapshot.messages.some(alive) || !!files.data?.some((file) => file.completedAt && alive(file));
-  return <MeetingEnded {...screen} history={!readable ? 'none' : door ? 'kept' : 'served'} over={over} />;
+  return (
+    <MeetingEnded
+      {...screen}
+      history={!readable ? 'none' : door ? 'kept' : 'served'}
+      over={over}
+      sealed={encrypted(meeting.admission)}
+      onAgain={unstarted ? onAgain : undefined}
+    />
+  );
 }
 
 /**
@@ -287,6 +316,7 @@ export function MeetingView({
   onSectionClosed,
   onBackTarget,
   onReturn,
+  onAgain,
   onLeave,
 }: {
   meeting: Meeting;
@@ -311,6 +341,10 @@ export function MeetingView({
    * конца предлагает «Вернуться во встречу» и «Закрыть» вместо «На главную».
    */
   onReturn?: () => void;
+  /**
+   * Войти в шифрованную встречу новой строкой, если её шифрование не началось: экран конца предлагает «Войти заново».
+   */
+  onAgain?: () => void;
   /**
    * «Выйти» в Mini App Telegram: оболочка получает уход и закрывает окно после него (`leaveThen`). Нет — после
    * «Выйти» сразу `onHome`.
@@ -680,6 +714,7 @@ export function MeetingView({
                 onHome={onHome}
                 onHistory={() => setPanel('chat')}
                 onReturn={onReturn}
+                onAgain={onAgain}
               />
             ) : self?.status === 'WAITING' ? (
               <div className="ended-stage media-stage">

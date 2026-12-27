@@ -17,6 +17,7 @@ import type { Admission } from '../../api/types';
 import type { Translate } from '../../i18n';
 import { RoomApi } from '../../api/client';
 import { formatCode, type Destination } from '../../core/invitation';
+import { towards } from '../../core/meeting-mode';
 import {
   askable,
   clearRecent,
@@ -156,8 +157,8 @@ export function MeetingHistory({
       const status = (error as { status?: number }).status;
       // Комнаты нет (404) или её история уже удалена (410) — встреча кончилась.
       if (status === 404 || status === 410) over(entry);
-      // Пропуск больше не годится, а встреча, может быть, идёт: войти по коду, как гость.
-      else if (status === 403) onJoin({ kind: 'code', code: entry.code });
+      // Пропуск больше не годится, а встреча, может быть, идёт: войти по коду, как гость, — но только в неё же.
+      else if (status === 403) onJoin({ kind: 'code', code: entry.code, expect: towards(entry.roomId) });
       else
         toast.add({
           title: failureText(

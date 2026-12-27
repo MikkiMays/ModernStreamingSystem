@@ -1,4 +1,7 @@
 // @vitest-environment node
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Admission } from '../api/types';
 import { linkFragment } from './link-fragment';
@@ -47,6 +50,7 @@ const CREATED: Expectation = { room: null, encrypted: 'created' };
 beforeEach(() => {
   vi.useFakeTimers({ now: Date.UTC(2027, 0, 10) });
   disk = new Disk();
+  vi.stubGlobal('location', { origin: ORIGIN });
   vi.stubGlobal('localStorage', disk);
 });
 afterEach(() => {
@@ -73,18 +77,62 @@ describe('память режима встречи', () => {
     expect(later.secretFor(ROOM)).toBeNull();
   });
 
-  it('вход без ссылки прежнего секрета не стирает, новая ссылка — заменяет', async () => {
+  it('секрет встречи — от первой ссылки: ни вход без ссылки, ни чужая ссылка его не меняют (Р-196)', async () => {
     const first = await page();
     first.noteLinkSecret(ROOM, { k: K, kg: null });
     first.rememberMode(ROOM, 1);
     const second = await page();
     second.rememberMode(ROOM, 1);
     expect(second.secretFor(ROOM)).toEqual({ k: K, kg: null });
-    const third = await page();
-    third.noteLinkSecret(ROOM, { k: K2, kg: '2' });
-    expect(third.secretFor(ROOM)).toEqual({ k: K2, kg: '2' });
-    third.rememberMode(ROOM, 1);
-    expect((await page()).secretFor(ROOM)).toEqual({ k: K2, kg: '2' });
+    // Другая ссылка в ту же встречу: ни на странице, ни на устройстве, ни после входа. Другое поколение — другая.
+    for (const foreign of [
+      { k: K2, kg: null },
+      { k: K, kg: '2' },
+    ]) {
+      const third = await page();
+      third.noteLinkSecret(ROOM, foreign);
+      expect(third.secretFor(ROOM)).toEqual({ k: K, kg: null });
+      expect(third.towards(ROOM).encrypted).toBe('remembered');
+      third.rememberMode(ROOM, 1);
+      expect((await page()).secretFor(ROOM)).toEqual({ k: K, kg: null });
+    }
+    // Та же ссылка — просто она же: и слова отказа те же, что у ссылки.
+    const again = await page();
+    again.noteLinkSecret(ROOM, { k: K, kg: null });
+    expect(again.towards(ROOM).encrypted).toBe('link');
+    expect(again.secretFor(ROOM)).toEqual({ k: K, kg: null });
+  });
+
+  it('встреча известна без секрета (входили по коду) — его даёт первая же ссылка; испорченная запись — не секрет', async () => {
+    (await page()).rememberMode(ROOM, 1);
+    const later = await page();
+    later.noteLinkSecret(ROOM, { k: K, kg: null });
+    later.rememberMode(ROOM, 1);
+    expect((await page()).secretFor(ROOM)).toEqual({ k: K, kg: null });
+    const [key, saved] = [...disk.items][0]!;
+    disk.items.set(key, saved.replace(K, 'не секрет'));
+    const broken = await page();
+    broken.noteLinkSecret(ROOM, { k: K2, kg: null });
+    expect(broken.secretFor(ROOM)).toEqual({ k: K2, kg: null });
+  });
+
+  it('до входа ссылка ничего не закрепляет: открыли одну, передумали, вошли по другой', async () => {
+    const it = await page();
+    it.noteLinkSecret(ROOM, { k: K2, kg: null });
+    it.noteLinkSecret(ROOM, { k: K, kg: null });
+    it.rememberMode(ROOM, 1);
+    expect(it.secretFor(ROOM)).toEqual({ k: K, kg: null });
+  });
+
+  it('пока чужая ссылка ждала на экране входа, соседняя вкладка вошла по своей — верен её секрет', async () => {
+    const waiting = await page();
+    waiting.noteLinkSecret(ROOM, { k: K2, kg: null });
+    const neighbour = await page();
+    neighbour.noteLinkSecret(ROOM, { k: K, kg: null });
+    neighbour.rememberMode(ROOM, 1);
+    expect(waiting.secretFor(ROOM)).toEqual({ k: K, kg: null });
+    waiting.rememberMode(ROOM, 1);
+    expect((await page()).secretFor(ROOM)).toEqual({ k: K, kg: null });
   });
 
   it('секрет ссылки, пока режим не назван, живёт только в памяти страницы', async () => {
@@ -249,6 +297,48 @@ describe('вправе ли устройство войти', () => {
       expect(it.modeRefusal(admission(1), expected)).toBeNull();
   });
 
+  it('вошли по незнакомому коду, а встречу здесь помнят под другим — не та: код у встречи один на всю жизнь', async () => {
+    const first = await page();
+    first.rememberMode(ROOM, 1, { told: '111222333' });
+    const later = await page();
+    const expected = later.towardsCode('444555666');
+    for (const e2ee of [1, undefined]) expect(later.modeRefusal(admission(e2ee), expected)).toBe('room');
+    expect(later.modeRefusal(admission(1, OTHER), expected)).toBeNull();
+    // Со ссылкой с секретом — то же, и сама сверка ничего не меняет.
+    expect(later.modeRefusal(admission(1), { ...expected, encrypted: 'link' })).toBe('room');
+    expect(later.towardsCode('111222333').room).toBe(ROOM);
+  });
+
+  it('кода встречи устройство не знает — по коду она не та: ядро называет его каждому, и ждущему у двери', async () => {
+    const it = await page();
+    it.rememberMode(ROOM, 1);
+    expect(it.modeRefusal(admission(1), it.towardsCode('444555666'))).toBe('room');
+    expect(it.modeRefusal(admission(1), it.towards(ROOM))).toBeNull();
+  });
+
+  it('пока один экран входа ждал с кодом, соседняя вкладка вошла в ту же встречу — вправе и он', async () => {
+    const waiting = await page();
+    const before = waiting.towardsCode('111222333');
+    expect(before.room).toBeNull();
+    (await page()).rememberMode(ROOM, 1, { told: '111222333' });
+    for (const expected of [before, waiting.towardsCode('111222333')])
+      expect(waiting.modeRefusal(admission(1), expected)).toBeNull();
+  });
+
+  it('новой не может быть встреча, которую здесь помнят, под каким бы кодом ни помнили', async () => {
+    const it = await page();
+    for (const encrypted of [null, 'created'] as const) {
+      const expected = { ...it.NEW, encrypted };
+      expect(it.modeRefusal(admission(1), expected)).toBeNull();
+      expect(it.modeRefusal(admission(), expected)).toBe(encrypted);
+    }
+    it.rememberMode(ROOM, 1, { told: '111222333' });
+    it.rememberMode(OTHER, 1);
+    for (const room of [ROOM, OTHER])
+      for (const e2ee of [1, undefined])
+        expect(it.modeRefusal(admission(e2ee, room), { ...it.NEW, encrypted: 'created' })).toBe('room');
+  });
+
   it('открытая встреча, о которой ничего не известно, — вправе', async () => {
     const it = await page();
     for (const e2ee of [undefined, null, 0, '1']) expect(it.modeRefusal(admission(e2ee), NOTHING)).toBeNull();
@@ -303,9 +393,27 @@ describe('вправе ли устройство войти', () => {
     const later = await page();
     expect(later.towardsCode('111222333')).toEqual({ room: ROOM, encrypted: 'remembered' });
     expect(later.towardsCode('444555666')).toEqual({ room: OTHER, encrypted: 'remembered' });
-    for (const unknown of ['999888777', '000000000']) expect(later.towardsCode(unknown)).toEqual(NOTHING);
+    for (const code of ['999888777', '000000000'])
+      expect(later.towardsCode(code)).toEqual({ ...NOTHING, code });
     vi.advanceTimersByTime(90 * DAY);
-    expect((await page()).towardsCode('111222333')).toEqual(NOTHING);
+    expect((await page()).towardsCode('111222333')).toEqual({ ...NOTHING, code: '111222333' });
+  });
+
+  it('код набрали для одной встречи, а сервер назвал его же у другой — ведёт к первой, что бы ни было новее', async () => {
+    const first = await page();
+    first.rememberMode(ROOM, 1, { typed: '111222333' });
+    vi.advanceTimersByTime(1000);
+    first.rememberMode(OTHER, 1, { told: '111222333' });
+    expect(first.towardsCode('111222333').room).toBe(ROOM);
+    vi.advanceTimersByTime(1000);
+    // Возврат кода не набирает, и отметки не снимает.
+    first.rememberMode(ROOM, 1, { told: '000000000' });
+    vi.advanceTimersByTime(1000);
+    first.rememberMode(OTHER, 1, { told: '111222333' });
+    expect((await page()).towardsCode('111222333').room).toBe(ROOM);
+    // Набрали и вошли в другую — теперь он её: из набранных верен последний.
+    first.rememberMode(OTHER, 1, { typed: '111222333' });
+    expect((await page()).towardsCode('111222333').room).toBe(OTHER);
   });
 
   it('сам вопрос ничего не запоминает и не стирает', async () => {
@@ -335,26 +443,108 @@ describe('ссылка для показа и буфера', () => {
     expect((await page()).shareLink(invite(), ROOM)).toBe(`${invite()}&k=${K}`);
   });
 
-  it('как есть: нет ссылки, ссылка-код, секрет уже в ней, встреча без секрета', async () => {
+  it('к ссылке с кодом на этот же сервер — тоже, и той же записью', async () => {
+    const it = await page();
+    it.noteLinkSecret(ROOM, { k: K, kg: null });
+    it.noteLinkSecret(OTHER, { k: K2, kg: '4' });
+    const byCode = `${ORIGIN}/join/123456789`;
+    expect(it.shareLink(byCode, ROOM)).toBe(`${byCode}#k=${K}`);
+    expect(it.shareLink(byCode, OTHER)).toBe(`${byCode}#k=${K2}&kg=4`);
+    expect(it.shareLink(byCode, room(3))).toBe(byCode);
+    expect(linkFragment(new URL(it.shareLink(byCode, OTHER)!).hash)).toEqual({ k: K2, kg: '4' });
+  });
+
+  it('секрета у встречи нет — любой адрес как есть; есть — адрес не этой встречи не ссылка вовсе', async () => {
     const it = await page();
     it.noteLinkSecret(ROOM, { k: K, kg: null });
     it.rememberMode(ROOM, 1);
     it.rememberMode(OTHER, 1);
-    expect(it.shareLink(null, ROOM)).toBeNull();
     for (const url of [
-      `${ORIGIN}/join/123456789`,
+      'https://other.test/join/123456789',
+      `${ORIGIN}.evil.test/join/123456789`,
+      `${ORIGIN}/join/123456789#k=${K2}`,
+      `${ORIGIN}/join/123456789#`,
+      `${ORIGIN}/join/12345678`,
+      `${ORIGIN}/join/123456789/x`,
       `${ORIGIN}/room/${ROOM}`,
       `${invite()}&k=${K2}`,
       `${invite()}&kg=1&k=${K2}`,
       '',
     ])
-      expect(it.shareLink(url, ROOM), url).toBe(url);
+      expect([it.shareLink(url, ROOM), it.shareLink(url, OTHER)], url).toEqual([null, url]);
     expect(it.shareLink(invite(OTHER), OTHER)).toBe(invite(OTHER));
+  });
+
+  const INVITE = `invite=${'a'.repeat(43)}`;
+  it.each([
+    ['чужой сервер', `https://evil.test/join/${ROOM}#${INVITE}`],
+    ['чужой сервер с именем нашего в начале', `${ORIGIN}.evil.test/join/${ROOM}#${INVITE}`],
+    ['чужой сервер, наш — именем пользователя', `${ORIGIN}@evil.test/join/${ROOM}#${INVITE}`],
+    ['наш сервер, но без шифрования связи', `http://cord.test/join/${ROOM}#${INVITE}`],
+    ['наш сервер, другой порт', `${ORIGIN}:8443/join/${ROOM}#${INVITE}`],
+    ['чужой путь на нашем сервере', `${ORIGIN}/go/${ROOM}#${INVITE}`],
+    ['путь длиннее', `${ORIGIN}/join/${ROOM}/x#${INVITE}`],
+    ['в адресе есть запрос', `${ORIGIN}/join/${ROOM}?to=evil.test#${INVITE}`],
+    ['приглашение другой встречи', invite(OTHER)],
+    ['javascript:', `javascript:alert(1)//join/${ROOM}#${INVITE}`],
+    ['адрес без сервера', `/join/${ROOM}#${INVITE}`],
+    ['сервер без схемы', `//evil.test/join/${ROOM}#${INVITE}`],
+    ['не адрес', 'https://#invite='],
+    ['одно приглашение', `#${INVITE}`],
+    ['приглашение не той длины', `${ORIGIN}/join/${ROOM}#invite=aaaa`],
+    // Прочтёт ли её разбор — неважно: секрет встал бы в хвост второго адреса, а его мессенджер покажет отдельной ссылкой.
+    ['за приглашением — чужой адрес', `${invite()}&x=https://evil.test/?`],
+    ['за приглашением — чужой адрес с новой строки', `${invite()}\nhttps://evil.test/?`],
+    ['разорванный адрес', `https://co\nrd.test/join/${ROOM}#${INVITE}`],
+    ['вход по коду на чужом сервере', 'https://evil.test/join/123456789'],
+  ])('адрес назвало ядро, и он не свой — %s: ссылки из него нет, и ничего не упало', async (_, url) => {
+    const it = await page();
+    it.noteLinkSecret(ROOM, { k: K, kg: '7' });
+    it.rememberMode(ROOM, 1);
+    expect(it.shareLink(url, ROOM)).toBeNull();
   });
 
   it('дописанное читается обратно тем же разбором', async () => {
     const it = await page();
     it.noteLinkSecret(ROOM, { k: K, kg: '200' });
     expect(linkFragment(new URL(it.shareLink(invite(), ROOM)!).hash)).toEqual({ k: K, kg: '200' });
+  });
+});
+
+/**
+ * Секрет к адресу дописывает одно место: только оно сверяет, что адрес свой. Новый экран со ссылкой на встречу либо берёт
+ * её отсюда, либо попадает в этот список и на разбор.
+ */
+describe('ссылку с секретом собирает одно место', () => {
+  const SRC = fileURLToPath(new URL('../', import.meta.url));
+  const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
+    .map((file) => file.split(sep).join('/'))
+    .filter((file) => /\.tsx?$/.test(file) && !/\.(test|d)\.tsx?$/.test(file))
+    .map((file) => ({ file, text: readFileSync(join(SRC, file), 'utf8') }));
+  const having = (...patterns: RegExp[]) =>
+    sources
+      .filter(({ text }) => patterns.every((pattern) => pattern.test(text)))
+      .map(({ file }) => file)
+      .sort();
+
+  it('фрагмент пишет только `meeting-mode`, сам секрет видят названные по именам', () => {
+    expect(having(/\bkg?=\$\{|[#&]kg?=['"`]/)).toEqual(['core/meeting-mode.ts']);
+    expect(having(/\bsecretFor\(/)).toEqual([
+      'core/meeting-mode.ts',
+      'e2ee/meeting/index.ts',
+      'ui/Invite.tsx',
+      'ui/encryption/EntryLabel.tsx',
+    ]);
+  });
+
+  it('кто отдаёт человеку адрес встречи, берёт его у `inviteLink`; ссылку с кодом собирает страница, в одном месте', () => {
+    const address = /\bmeeting\.invite\b|\binviteLink\(|\binviteUrl\b(?!: null)|\/join\/\$\{/;
+    const handed = /\bwriteText\(|\bClipboardItem\(|\bQRCode\.|t\.me\/share|navigator\.share|InviteCopy\(/;
+    const places = ['ui/BackgroundNote.tsx', 'ui/Invite.tsx', 'ui/InviteCopiedNotice.tsx', 'ui/Prejoin.tsx'];
+    // `invite-copy` кладёт в буфер то, что ему дали: дают `Prejoin` и тост.
+    expect(having(address, handed)).toEqual(['core/invite-copy.ts', ...places]);
+    expect(having(address, handed, /\binviteLink\(/)).toEqual(['core/invite-copy.ts', ...places]);
+    expect(having(/\bshareLink\(/)).toEqual(['core/invite-copy.ts', 'core/meeting-mode.ts']);
+    expect(having(/\/join\/\$\{/)).toEqual(['core/invite-copy.ts']);
   });
 });

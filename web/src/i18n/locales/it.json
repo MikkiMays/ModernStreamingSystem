@@ -665,16 +665,17 @@
     },
     "entry": {
       "failed": "Impossibile avviare la crittografia",
+      "again": "Partecipa di nuovo",
       "notLoaded": "Impossibile caricare la crittografia. Ricarica la pagina e partecipa di nuovo",
       "failedAgain": "Impossibile avviare la crittografia: non era pronta in tempo. Riprova",
-      "unsupported": "Questa riunione è crittografata e il tuo browser non lo supporta. Aggiornalo o apri l'app Cord",
+      "unsupported": "Questa riunione è crittografata. Per ora puoi partecipare a riunioni così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "notCreated": "Il server non ha creato una riunione crittografata. La riunione non è iniziata",
+      "withdrawn": "Il server non offre più riunioni crittografate. La nuova riunione non sarà crittografata",
       "downgrade": {
         "title": "Non partecipare a questa riunione",
         "link": "Il link porta a una riunione crittografata, ma il server indica che non lo è. Non dovrebbe succedere. Avvisa chi ti ha invitato e chiedi un nuovo link",
         "remembered": "Prima questa riunione era crittografata, ma ora il server indica che non lo è. Non dovrebbe succedere. Avvisa chi ti ha invitato",
-        "room": "Il server ha aperto una riunione diversa da quella a cui stavi partecipando. Non dovrebbe succedere. Avvisa chi ti ha invitato",
-        "notice": "{{title}}. {{text}}"
+        "room": "Il server ha aperto una riunione diversa da quella a cui stavi partecipando. Non dovrebbe succedere. Avvisa chi ti ha invitato"
       }
     },
     "handover": {
@@ -2601,6 +2602,12 @@
       "description": "Invia un invito o fai scansionare il QR. Senza registrazione.",
       "code": "Codice riunione",
       "codeHint": "Con il codice, l'host approva ogni ingresso.",
+      "encrypted": {
+        "link": "Il link contiene un segreto di verifica: i dispositivi dei partecipanti riconoscono da soli chi lo usa",
+        "code": "I partecipanti dovranno far entrare manualmente chi usa il codice",
+        "none": "Su questo dispositivo non c'è un link con verifica. Chiedilo a chi è entrato con il link oppure invita con il codice",
+        "revoked": "Il link precedente non funziona più"
+      },
       "qr": "Codice QR di invito alla riunione",
       "link": "Link di invito",
       "copyManually": "Seleziona e copia il link a mano",
@@ -2622,7 +2629,8 @@
       "publish": "Invita nella chat",
       "sent": "Invito pubblicato",
       "share": "Invia su Telegram",
-      "shareText": "Entra nella riunione «{{title}}» su Cord"
+      "shareText": "Entra nella riunione «{{title}}» su Cord",
+      "encrypted": "Chi viene invitato dal bot dovrà essere fatto entrare manualmente: il segreto di verifica non passa dal server Cord"
     }
   },
   "app": {
@@ -2989,6 +2997,14 @@
     "open": "Subito con il link",
     "approval": "Con approvazione",
     "integrations": "Consenti le integrazioni a tutti i partecipanti",
+    "encryption": {
+      "label": "Crittografia end-to-end",
+      "on": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. Chat, file e lavagna sono disattivati",
+      "unavailable": "Per ora solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
+      "cannot": "Per ora la crittografia end-to-end funziona solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
+      "again": "Riprova",
+      "meeting": "Riunione crittografata"
+    },
     "connecting": "Connessione…",
     "join": "Partecipa alla riunione",
     "start": "Avvia la riunione",

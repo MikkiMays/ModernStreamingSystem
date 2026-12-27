@@ -238,6 +238,21 @@
   line-height: var(--leading-tight);
   overflow-wrap: anywhere;
 }
+/* Пометка шифрованной встречи — вплотную к названию: это о нём, а не ещё одна строка формы. */
+.prejoin-encrypted {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: calc(-1 * var(--space-2)) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.prejoin-encrypted > svg {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  stroke-width: var(--icon-stroke);
+}
 .prejoin-access {
   display: grid;
   gap: var(--space-1);
@@ -262,6 +277,9 @@
 }
 .prejoin-form .form-error {
   padding: 0;
+}
+.prejoin-again {
+  justify-self: start;
 }
 /*
   Кнопка входа — всегда в окне: пока форма помещается, она стоит на своём месте. Если форма выше

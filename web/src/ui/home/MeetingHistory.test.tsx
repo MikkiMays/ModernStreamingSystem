@@ -194,13 +194,18 @@ describe('«История» (Р-169)', () => {
     expect(onCreate).not.toHaveBeenCalled();
   });
 
-  it('пропуск больше не годится (403) — вход по коду, как гость', async () => {
+  it('пропуск больше не годится (403) — вход по коду, как гость, но в эту же встречу: код из списка назвал сервер', async () => {
     recordVisit(admission('kicked'));
     presence.fail = true;
     room.status = 403;
     const { onJoin } = show();
     fireEvent.click(await screen.findByRole('button', { name: 'Вернуться: Встреча kicked' }));
-    await waitFor(() => expect(onJoin).toHaveBeenCalledWith({ kind: 'code', code: '123456789' }));
+    await waitFor(() =>
+      expect(onJoin).toHaveBeenCalledWith({
+        ...{ kind: 'code', code: '123456789' },
+        expect: { room: 'kicked', encrypted: null },
+      }),
+    );
   });
 
   it('«…» — в избранное и обратно; пункт знает, что встреча уже там (R162)', async () => {

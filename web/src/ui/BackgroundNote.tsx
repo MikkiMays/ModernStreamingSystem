@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Info, Link, MicOff, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
-import { shareLink } from '../core/meeting-mode';
+import { inviteLink } from '../core/invite-copy';
 import { backgroundAdvice, type BackgroundAdvice } from '../media/background';
 import { locale } from '../i18n';
 import { IconButton } from './kit';
@@ -92,7 +92,8 @@ export function BackgroundNote({ meeting }: { meeting: Meeting }) {
   };
   // Ссылка той же области внутри веб-приложения «Домой» (и внутри Telegram) откроется там же, а не в
   // браузере: её можно только скопировать и вставить в браузер руками.
-  const link = invite ?? window.location.href;
+  const own = invite && inviteLink({ ...meeting.admission, inviteUrl: invite });
+  const link = own || window.location.href;
   return (
     <div className="background-note media-stage" role="note">
       <Info size={16} aria-hidden="true" />
@@ -111,7 +112,7 @@ export function BackgroundNote({ meeting }: { meeting: Meeting }) {
           label={copied ? t(($) => $.meeting.background.copied) : t(($) => $.meeting.background.copyLink)}
           onClick={() => {
             void navigator.clipboard
-              ?.writeText(shareLink(link, meeting.admission.roomId))
+              ?.writeText(link)
               .then(() => setCopied(true))
               .catch(() => {});
           }}

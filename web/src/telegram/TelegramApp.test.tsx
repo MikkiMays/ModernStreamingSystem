@@ -1407,7 +1407,8 @@ describe('Mini App: служба открыла не то (Р-194)', () => {
     reply('enter', () => json(admission()));
     const tg = shell();
     render(<TelegramApp shell={tg} />);
-    expect(await screen.findByText(/^Не входите в эту встречу\. Сервер открыл не ту встречу/)).toBeVisible();
+    expect(await screen.findByText(/^Сервер открыл не ту встречу/)).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Не входите в эту встречу' })).toBeVisible();
     expect(fake.meetings).toHaveLength(0);
     expect(commands()).toEqual([OTHER]);
     expect(tg.calls).toContain('haptic:error');
@@ -1422,9 +1423,8 @@ describe('Mini App: служба открыла не то (Р-194)', () => {
     reply('session', () => json(session({ meeting: { roomId: room, title: 'ДОТА' } })));
     reply('enter', () => json(admission(room)));
     render(<TelegramApp shell={shell()} />);
-    expect(
-      await screen.findByText(/^Не входите в эту встречу\. Раньше эта встреча была зашифрованной/),
-    ).toBeVisible();
+    expect(await screen.findByText(/^Раньше эта встреча была зашифрованной/)).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Не входите в эту встречу' })).toBeVisible();
     expect(fake.meetings).toHaveLength(0);
     expect(commands()).toEqual([room]);
   });

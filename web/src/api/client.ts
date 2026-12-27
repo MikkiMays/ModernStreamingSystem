@@ -282,8 +282,8 @@ export const publicApi = {
       name: string;
       approvalRequired: boolean;
       integrationsAllowed?: boolean;
-      /** Создать шифрованной (Р-176); без поля решает режим сервера. */
-      e2ee?: true;
+      /** Создать шифрованной или нет (Р-176); без поля решает режим сервера. */
+      e2ee?: boolean;
       /** Узел медиа по замеру пути (R195, `media/node-probe.ts`) и сами замеры — для журнала ядра. */
       preferredNode?: string;
       measurements?: { node: string; tcpMs: number | null; udpMs: number | null; udpOpen: boolean }[];

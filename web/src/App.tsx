@@ -13,9 +13,17 @@ import {
   entryFailure,
   expectEncryption,
 } from './core/meeting-encryption';
-import { modeRefusal, rememberMode, towards, UNKNOWN, type Expectation } from './core/meeting-mode';
+import {
+  modeRefusal,
+  noteLinkSecret,
+  rememberMode,
+  towards,
+  UNKNOWN,
+  type Expectation,
+  type ModeRefusal,
+} from './core/meeting-mode';
 import { nameFor } from './core/participant-name';
-import { giveBack, refusalWords } from './core/wrong-meeting';
+import { giveBack } from './core/wrong-meeting';
 import { expectationOf } from './core/invitation';
 import { serversFull } from './core/servers-full';
 import type { Meeting, TelegramMeeting } from './core/meeting';
@@ -53,6 +61,7 @@ import { useMeetingBeacon } from './ui/useMeetingBeacon';
 import { findActiveMeeting, requestHandover } from './core/active-meeting';
 import { watchTitlebar } from './core/titlebar';
 import { MaintenancePage, useMaintenance } from './ui/MaintenancePage';
+import { EntryRefusal } from './ui/encryption/EntryRefusal';
 import { applyTheme, isBase, readTheme, saveTheme, themeBase, withBase } from './core/theme';
 import { lazyPart } from './ui/lazy-part';
 
@@ -138,6 +147,8 @@ function Workspace() {
   // после возврата `?tg=ok` на сайте, а «Вы вошли как …» уже сказало само окно (`quiet`).
   useEffect(() => onDeviceSignIn(() => setLogin({ result: 'ok', open: null, quiet: true })), []);
   const [error, setError] = useState('');
+  /** Во встречу не вошли: сервер открыл не ту или назвал открытой ту, что ждут шифрованной. На месте главной — об этом. */
+  const [refused, setRefused] = useState<ModeRefusal | null>(null);
   const [favoriteSettings, setFavoriteSettings] = useState<Favorite | null>(null);
   // «Перейти туда» (T52) ведёт на экран входа в другую встречу: он собирается заново, а не
   // донашивает имя команды и состояние прежнего.
@@ -223,11 +234,15 @@ function Workspace() {
   ) => {
     // Сервер открыл не ту встречу — или ту, но назвал открытой, а её ждут шифрованной. До всего, что её запоминает.
     const refusal = modeRefusal(admission, expect);
+    // Ссылка с кодом встречу не называла — назвал пропуск: секрет — её, и помнит его страница, даже если входить нельзя.
+    if (refusal !== 'room' && from?.kind === 'code' && from.secret)
+      noteLinkSecret(admission.roomId, from.secret);
     if (refusal) {
       choices.microphoneTrack?.stop();
       giveBack(admission);
       home();
-      return setError(refusalWords(refusal));
+      setError('');
+      return setRefused(refusal);
     }
     if (from?.kind === 'account') {
       markAccountEntry(admission.roomId, from.target);
@@ -241,7 +256,7 @@ function Workspace() {
     // Завершённой встрече ключи ни к чему: её открывают, чтобы показать конец.
     if (encrypted(admission) && !admission.snapshot.closedAt) {
       rememberMode(admission.roomId, admission.snapshot.e2ee!, {
-        typed: from?.kind === 'code' ? from.code : undefined,
+        typed: from?.kind === 'code' && !from.expect ? from.code : undefined,
         told: admission.snapshot.code,
       });
       const attempt = (opening.current = { meeting: next });
@@ -311,6 +326,7 @@ function Workspace() {
     dropOpening();
     queryClient.clear();
     setMeeting(null);
+    setRefused(null);
     setPage('home');
     // A settings section asked for during the meeting has been dealt with there. Carrying it
     // out of the room made leaving open the settings instead of the home page.
@@ -324,11 +340,16 @@ function Workspace() {
     setError(t(($) => $.app.elsewhere));
   });
   const openDestination = (next: Destination) => {
+    // Код в записи вкладки назвал сервер. Устройство само знает, куда он ведёт, — годится запись только той встречи; не
+    // знает, а встречу записи помнит под другим кодом, — не годится и она.
+    const expect = expectationOf(next);
     const cached = recentMeetings().find((r) =>
       next.kind === 'code'
-        ? r.snapshot.code === next.code
+        ? (expect.room !== null || r.snapshot.code === next.code) && modeRefusal(r, expect) !== 'room'
         : next.kind === 'invite' && r.roomId === next.roomId,
     );
+    // Дальше ведёт прежняя запись, а секрет ссылки с кодом — в ней самой: встреча теперь известна.
+    if (cached && next.kind === 'code' && next.secret) noteLinkSecret(cached.roomId, next.secret);
     setDestination(cached ? { kind: 'recent', admission: cached } : next);
     setPage('prejoin');
   };
@@ -583,7 +604,8 @@ function Workspace() {
           onClose={() => setFavoriteSettings(null)}
         />
       )}
-      {page === 'home' && (
+      {page === 'home' && refused && <EntryRefusal kind={refused} onHome={() => setRefused(null)} />}
+      {page === 'home' && !refused && (
         <Home
           theme={theme}
           setTheme={chooseTheme}
@@ -629,6 +651,11 @@ function Workspace() {
             meeting={meeting}
             onHome={home}
             onReturn={meeting.context ? () => void comeback(meeting) : undefined}
+            onAgain={
+              encrypted(meeting.admission) && !meeting.context
+                ? () => void renew(meeting, { micOn: false, cameraOn: false })
+                : undefined
+            }
             theme={theme}
             setTheme={chooseTheme}
             section={section}

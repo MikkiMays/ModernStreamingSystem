@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Button, type ButtonProps } from '../kit';
 import type { Moments } from './desk';
-import { pressable } from './steady';
+import { pressable, type Steady } from './steady';
 
 /** «Впустить» — одна на дверь и панель: пока ответа нет, занята; не вышло — снова нажимается. `steady` — см. `useSteady`. */
 export function AdmitButton({
@@ -15,7 +15,7 @@ export function AdmitButton({
   id: string;
   name: string;
   moments: Moments;
-  steady: boolean;
+  steady: Steady;
   onAdmit: (id: string) => void;
 } & Pick<ButtonProps, 'variant' | 'size'>) {
   const { t } = useTranslation();

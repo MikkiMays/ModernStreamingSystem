@@ -2,7 +2,6 @@ import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { inviteLink, takeInviteCopy } from '../core/invite-copy';
 import type { Meeting } from '../core/meeting';
-import { shareLink } from '../core/meeting-mode';
 import { useToast } from './kit';
 
 /**
@@ -30,8 +29,8 @@ export function InviteCopiedNotice({ meeting }: { meeting: Meeting }) {
         brief(toast.add({ title: t(($) => $.meeting.inviteCopy.done), type: 'success', timeout: BRIEF }));
         return;
       }
-      const invitation = (await copy.link) ?? meeting.invite.get() ?? inviteLink(meeting.admission);
-      const link = shareLink(invitation, meeting.admission.roomId);
+      const inviteUrl = meeting.invite.get() ?? meeting.admission.inviteUrl;
+      const link = (await copy.link) ?? inviteLink({ ...meeting.admission, inviteUrl });
       if (!link) return;
       const id = toast.add({
         title: t(($) => $.meeting.inviteCopy.failed),

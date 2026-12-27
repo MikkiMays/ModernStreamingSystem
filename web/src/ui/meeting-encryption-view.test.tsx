@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 const names = ['Мама', 'Дима', 'Олег'];
-function open(encryption: ReturnType<typeof state> | null) {
+function open(encryption: ReturnType<typeof state> | null, onAgain?: () => void) {
   const media = new Store<Record<string, unknown>>({ status: 'connected', error: null, blocked: null });
   const store = <T,>(value: T) => new Store(value);
   const meeting = {
@@ -61,6 +61,7 @@ function open(encryption: ReturnType<typeof state> | null) {
     ended: store(null),
     messagesKept: store(false),
     over: store(false),
+    unstarted: store(false),
     chatOpen: store(false),
     viewing: store(null),
     stageAway: store(null),
@@ -90,7 +91,7 @@ function open(encryption: ReturnType<typeof state> | null) {
   } as unknown as Meeting;
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <MeetingView meeting={meeting} theme="dark" onHome={vi.fn()} />
+      <MeetingView meeting={meeting} theme="dark" onHome={vi.fn()} onAgain={onAgain} />
     </QueryClientProvider>,
   );
   return { meeting, media };
@@ -138,4 +139,32 @@ it('встреча кончилась — о ключах больше ни сл
   act(() => meeting.ended.set('Встреча завершена'));
   expect(document.querySelector('.key-notices')).toBeNull();
   expect(screen.queryByText('сцена')).toBeNull();
+});
+
+it('шифрование не началось — «Войти заново» первой и ни слова благодарности; у другого конца её нет', () => {
+  const onAgain = vi.fn();
+  const { meeting } = open(state({ phase: 'starting', view: null }), onAgain);
+  act(() => meeting.ended.set('Не удалось начать шифрование'));
+  const buttons = () => screen.getAllByRole('button').map((button) => button.textContent);
+  expect(buttons()).toEqual(['На главную']);
+  expect(screen.getByText(/Спасибо за разговор/)).toBeInTheDocument();
+  act(() => meeting.unstarted.set(true));
+  expect(buttons()).toEqual(['Войти заново', 'На главную']);
+  expect(screen.queryByText(/Спасибо за разговор/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Войти заново' }));
+  expect(onAgain).toHaveBeenCalledOnce();
+});
+
+it('вышел из идущей встречи — читать переписку и файлы не зовут: в зашифрованной их нет', () => {
+  const { meeting } = open(state({}));
+  act(() => meeting.ended.set('Вы вышли из встречи'));
+  expect(document.querySelector('.ended-stage p')!.textContent).toBe('Спасибо за разговор.');
+});
+
+it('открытая встреча — зовут, как и прежде', () => {
+  const { meeting } = open(null);
+  act(() => meeting.ended.set('Вы вышли из встречи'));
+  expect(document.querySelector('.ended-stage p')!.textContent).toBe(
+    'Спасибо за разговор.Чтобы читать переписку и файлы, вернитесь во встречу.',
+  );
 });

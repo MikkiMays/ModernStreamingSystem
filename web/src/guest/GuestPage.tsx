@@ -18,13 +18,13 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../api/client';
 import type { Admission } from '../api/types';
-import { failureText, FriendlyError } from '../core/failure';
+import { failureText } from '../core/failure';
 import { serversFull, type FullWait } from '../core/servers-full';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import type { Meeting, TelegramMeeting } from '../core/meeting';
 import { towards, UNKNOWN, type Expectation } from '../core/meeting-mode';
 import { readPreferences } from '../core/preferences';
-import { wrongMeeting } from '../core/wrong-meeting';
+import { WrongMeeting, wrongMeeting } from '../core/wrong-meeting';
 import { Button, Field, Input, Logo } from '../ui/kit';
 import { applyTheme, readTheme, saveTheme, type Theme } from '../core/theme';
 import { lazyPart } from '../ui/lazy-part';
@@ -70,7 +70,8 @@ type Step =
   | { kind: 'incomplete' }
   | { kind: 'looking' }
   | { kind: 'ticket'; ticket: GuestTicket }
-  | { kind: 'refused'; code: string; message: string; retry: () => void }
+  /** `title` — заголовок вместо общего «не вышло»: у отказа, который знает, что человеку делать. */
+  | { kind: 'refused'; code: string; title?: string; message: string; retry: () => void }
   | { kind: 'elsewhere'; other: ElsewhereMeeting; name: string }
   /** Все серверы заняты (Р-167): экран ждёт места и пробует сам тем же именем. */
   | { kind: 'full'; wait: FullWait; name: string; leave?: string }
@@ -128,7 +129,8 @@ function Guest() {
   const refuse = useCallback((current: string, error: unknown, retry: () => void) => {
     const code = error instanceof ApiError ? error.code : '';
     if (known(code) && REFUSALS[code].way === 'none') void dropKey(current);
-    setStep({ kind: 'refused', code, message: failureText(error, 'telegram'), retry });
+    const title = error instanceof WrongMeeting ? error.title : undefined;
+    setStep({ kind: 'refused', code, title, message: failureText(error, 'telegram'), retry });
   }, []);
 
   /** «Что за пропуск» — с ключом этого устройства, если он уже есть: тогда забранный пропуск — снова «Войти гостем». */
@@ -157,7 +159,7 @@ function Guest() {
   const seat = useCallback(
     async (admission: Admission, expect: Expectation, rejoin: TelegramMeeting['rejoin']) => {
       const wrong = wrongMeeting(admission, expect);
-      if (wrong !== null) throw new FriendlyError(wrong);
+      if (wrong) throw wrong;
       // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
       sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
       const { Meeting } = await import('../core/meeting');
@@ -254,7 +256,7 @@ function Guest() {
           title={
             refusal
               ? t(($) => $.guest.refused[step.code as GuestRefusal].title)
-              : t(($) => $.guest.refused.failed)
+              : (step.title ?? t(($) => $.guest.refused.failed))
           }
           body={refusal ? t(($) => $.guest.refused[step.code as GuestRefusal].body) : step.message}
         >

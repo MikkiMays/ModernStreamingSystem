@@ -1,5 +1,6 @@
 import type { Admission } from '../api/types';
 import { noteInvite } from './insight';
+import { shareLink } from './meeting-mode';
 
 /**
  * Ссылка на новую встречу — в буфер сразу при создании (R142, «ВАЖНО» владельца 31.10).
@@ -21,11 +22,16 @@ export interface InviteCopy {
   copied: Promise<boolean>;
 }
 
-/** Ссылка-приглашение, как её показывает «Пригласить»: своя ссылка встречи или вход по коду. */
-export function inviteLink(admission: Pick<Admission, 'inviteUrl' | 'snapshot'>): string | null {
-  if (admission.inviteUrl) return admission.inviteUrl;
-  const code = admission.snapshot?.code;
-  return code ? `${location.origin}/join/${code}` : null;
+/**
+ * Ссылка на встречу, которую человек отдаёт другим, — на экран, в буфер, в QR, в окно Telegram: приглашение, а без него
+ * вход по коду. Секрет шифрованной встречи, если он здесь есть, — при ней; приглашение, которое ядро назвало чужим
+ * адресом, тогда не годится, и его место занимает вход по коду (Р-196).
+ */
+export function inviteLink(admission: Pick<Admission, 'roomId' | 'inviteUrl' | 'snapshot'>): string | null {
+  const { roomId, inviteUrl, snapshot } = admission;
+  const invitation = inviteUrl ? shareLink(inviteUrl, roomId) : null;
+  const code = snapshot?.code;
+  return invitation ?? (code ? shareLink(`${location.origin}/join/${code}`, roomId) : null);
 }
 
 /** Записать в буфер текст, который придёт позже; `false` — не вышло или текста нет. */

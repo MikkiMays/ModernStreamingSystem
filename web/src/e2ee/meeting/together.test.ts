@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Meeting } from '../../core/meeting';
 import { encryptionDebug, type EncryptionState, type MeetingKeys } from '../../core/meeting-encryption';
-import { noteLinkSecret, noteName } from '../../core/meeting-mode';
+import { noteLinkSecret, noteName, rememberMode } from '../../core/meeting-mode';
 import { Store } from '../../core/store';
 import { createSession } from '../csk1/shell';
 import type { ShellSession } from '../csk1/shell/session';
@@ -33,7 +33,7 @@ class LiveWorker extends FakeWorker {
   }
 }
 
-function conference() {
+function conference(room = ROOM) {
   const clock = new FakeClock();
   let draws = 0;
   const core = new Core(clock, () => (draws = (draws + 0.37) % 1), 60);
@@ -41,7 +41,7 @@ function conference() {
   /** `told` — имя, под которым строку назвало ядро; `typed` — которое набрал человек (нет — его дала служба Telegram). */
   const join = async (n: number, { told = `P${n}`, typed = null as string | null } = {}) => {
     const member = row(n);
-    noteName(ROOM, typed);
+    noteName(room, typed);
     const socket = core.transport(member);
     core.enter(member);
     const workers: LiveWorker[] = [];
@@ -60,7 +60,7 @@ function conference() {
     const end = (kind: string) => (failed.push(kind), state.set({ status: 'ended' }));
     const meeting = {
       admission: {
-        ...{ roomId: ROOM, participantId: member },
+        ...{ roomId: room, participantId: member },
         snapshot: { e2ee: 1, participants: [{ id: member, name: told }] },
       },
       ...{ media, wire: wireTo(core, socket), ended: new Store<string | null>(null) },
@@ -198,6 +198,33 @@ it.each([
   expect(anna.failed).toEqual([]);
   const long = 'typed' in names && names.typed.length > 40;
   expect(boris.shown().peer(anna.member)!.name).toBe(long ? '😀'.repeat(20) : 'Участник');
+});
+
+it('посторонний прислал ссылку с этим кодом и своим секретом — ключей ему не дают, его ждут у двери', async () => {
+  const room = '10111213-1415-1617-1819-1a1b1c1d1e2f';
+  const { live, join } = conference(room);
+  const own = { k: 'QEFCQ0RFRkdISUpLTE1OTw', kg: null };
+  const foreign = { k: 'Wi1zdHJhbmdlci1zZWNyZQ', kg: null };
+  noteLinkSecret(room, own);
+  const boris = await join(1);
+  await live(6000);
+  // Устройства здесь делят одну страницу: пока встреча ею не запомнена, секрет — у того, кто входит.
+  noteLinkSecret(room, foreign);
+  const mallory = await join(2);
+  await live(6000);
+  // Анна в этой встрече уже была — и открыла его сообщение. Ядро честное, «Впустить» никто не нажимал.
+  noteLinkSecret(room, own);
+  rememberMode(room, 1);
+  noteLinkSecret(room, foreign);
+  const anna = await join(3);
+  await live(12_000);
+
+  expect(anna.shown().view).toMatchObject({ rcp: [boris.member], ask: [mallory.member] });
+  expect(anna.shown().peer(boris.member)).toMatchObject({ linked: true });
+  expect(anna.shown().peer(mallory.member)).toMatchObject({ linked: false });
+  expect(anna.heard()).toEqual(new Set([boris.member]));
+  expect(boris.heard()).toEqual(new Set([anna.member]));
+  expect(mallory.heard()).toEqual(new Set());
 });
 
 it('строку убрали из встречи — модуль остановился сам: «идёт» с видом остановившегося не увидел никто', async () => {

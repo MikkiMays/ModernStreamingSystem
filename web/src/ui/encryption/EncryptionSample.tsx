@@ -8,6 +8,8 @@ import { ChatOff } from './ChatOff';
 import type { Moments } from './desk';
 import { Mark } from './EncryptionMark';
 import { EncryptionPanel } from './EncryptionPanel';
+import { EncryptionSwitch } from './EncryptionSwitch';
+import { EntryLabel } from './EntryLabel';
 import { Notices } from './KeyNotices';
 import { CardName, PeerName, type Named } from './names';
 import { ServerSound } from './ServerSound';
@@ -126,6 +128,7 @@ const later = (more: Partial<Moments> = {}) =>
     ...more,
   });
 const nothing = () => {};
+const LINKED = { kind: 'invite', roomId: 'sample', invite: '', secret: { k: '', kg: null } } as const;
 
 /** Плитки образца смотрят на своё хранилище; просящихся в нём нет — иначе витрина стучала бы в дверь. */
 const TILES = {
@@ -141,6 +144,25 @@ export function EncryptionSample() {
   const { t } = useTranslation();
   return (
     <div className="kit-encryption">
+      <Group title="Новая встреча" shot="create">
+        <div className="kit-encryption__row">
+          <Frame title="Выключено">
+            <EncryptionSwitch on={false} cannot={false} onChange={nothing} />
+          </Frame>
+          <Frame title="Включено">
+            <EncryptionSwitch on cannot={false} onChange={nothing} />
+          </Frame>
+          <Frame title="Браузер не умеет">
+            <EncryptionSwitch on={false} cannot onChange={nothing} />
+          </Frame>
+          <Frame title="Ссылка с секретом">
+            <div className="prejoin-form">
+              <h1>{t(($) => $.prejoin.ready)}</h1>
+              <EntryLabel destination={LINKED} />
+            </div>
+          </Frame>
+        </div>
+      </Group>
       <Group title="Знак в шапке" shot="mark">
         <div className="kit__row">
           <SampleMark state={STATES.secured} />

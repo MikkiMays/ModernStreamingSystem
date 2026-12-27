@@ -665,16 +665,17 @@
     },
     "entry": {
       "failed": "Não foi possível iniciar a criptografia",
+      "again": "Entrar de novo",
       "notLoaded": "Não foi possível carregar a criptografia. Recarregue a página e entre de novo",
       "failedAgain": "Não foi possível iniciar a criptografia: ela não ficou pronta a tempo. Tente de novo",
-      "unsupported": "Esta reunião é criptografada, e seu navegador não tem suporte a isso. Atualize-o ou abra o app do Cord",
+      "unsupported": "Esta reunião é criptografada. Por enquanto, só é possível entrar em reuniões assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox",
       "notCreated": "O servidor não criou uma reunião criptografada. A reunião não foi iniciada",
+      "withdrawn": "O servidor não oferece mais reuniões criptografadas. A nova reunião não será criptografada",
       "downgrade": {
         "title": "Não entre nesta reunião",
         "link": "O link leva a uma reunião criptografada, mas o servidor informou que ela não é criptografada. Isso não deveria acontecer. Avise quem convidou você e peça um novo link",
         "remembered": "Antes esta reunião era criptografada, mas agora o servidor informou que ela não é. Isso não deveria acontecer. Avise quem convidou você",
-        "room": "O servidor abriu uma reunião diferente daquela em que você estava entrando. Isso não deveria acontecer. Avise quem convidou você",
-        "notice": "{{title}}. {{text}}"
+        "room": "O servidor abriu uma reunião diferente daquela em que você estava entrando. Isso não deveria acontecer. Avise quem convidou você"
       }
     },
     "handover": {
@@ -2601,6 +2602,12 @@
       "description": "Envie um convite ou peça para escanear o QR. Sem cadastro.",
       "code": "Código da reunião",
       "codeHint": "Com o código, o anfitrião aprova cada entrada.",
+      "encrypted": {
+        "link": "O link leva um segredo de verificação: os dispositivos dos participantes reconhecem sozinhos quem entra por ele",
+        "code": "Quem entrar com o código precisará que os participantes o deixem entrar manualmente",
+        "none": "Neste dispositivo não há um link com verificação. Peça-o a quem entrou pelo link ou convide pelo código",
+        "revoked": "O link anterior não funciona mais"
+      },
       "qr": "QR code do convite para a reunião",
       "link": "Link do convite",
       "copyManually": "Selecione e copie o link manualmente",
@@ -2622,7 +2629,8 @@
       "publish": "Convidar na conversa",
       "sent": "Convite publicado",
       "share": "Enviar no Telegram",
-      "shareText": "Entre na reunião “{{title}}” no Cord"
+      "shareText": "Entre na reunião “{{title}}” no Cord",
+      "encrypted": "Será preciso deixar entrar manualmente quem for convidado pelo bot: o segredo de verificação não passa pelo servidor do Cord"
     }
   },
   "app": {
@@ -2989,6 +2997,14 @@
     "open": "Direto pelo link",
     "approval": "Com aprovação",
     "integrations": "Permitir integrações a todos os participantes",
+    "encryption": {
+      "label": "Criptografia de ponta a ponta",
+      "on": "Por enquanto, só é possível entrar em uma reunião assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox. Nela, chat, arquivos e quadro ficam desativados",
+      "unavailable": "Por enquanto, só no computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox",
+      "cannot": "Por enquanto, a criptografia de ponta a ponta só funciona no computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox",
+      "again": "Tentar de novo",
+      "meeting": "Reunião criptografada"
+    },
     "connecting": "Conectando…",
     "join": "Entrar na reunião",
     "start": "Iniciar reunião",

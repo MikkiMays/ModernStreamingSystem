@@ -663,16 +663,17 @@
     },
     "entry": {
       "failed": "无法启动加密",
+      "again": "重新加入",
       "notLoaded": "无法加载加密。请刷新页面后重新加入",
       "failedAgain": "无法启动加密：加密未能及时准备就绪。请重试",
-      "unsupported": "此会议已加密，但你的浏览器不支持。请更新浏览器或打开 Cord 应用",
+      "unsupported": "此会议已加密。目前只能在电脑上用最新版 Chrome、Yandex Browser、Edge 或 Firefox 加入此类会议",
       "notCreated": "服务器没有创建加密会议。会议尚未开始",
+      "withdrawn": "服务器不再提供加密会议。新会议将不会加密",
       "downgrade": {
         "title": "不要加入此会议",
         "link": "该链接指向加密会议，但服务器称此会议未加密。这种情况不应出现。请告知邀请你的人，并索取新链接",
         "remembered": "此会议以前是加密的，但现在服务器称它未加密。这种情况不应出现。请告知邀请你的人",
-        "room": "服务器打开的不是你要加入的会议。这种情况不应出现。请告知邀请你的人",
-        "notice": "{{title}}。{{text}}"
+        "room": "服务器打开的不是你要加入的会议。这种情况不应出现。请告知邀请你的人"
       }
     },
     "handover": {
@@ -2541,6 +2542,12 @@
       "description": "发送邀请或让对方扫描二维码。无需注册。",
       "code": "会议代码",
       "codeHint": "通过代码加入需主持人批准。",
+      "encrypted": {
+        "link": "链接中带有验证凭证：参与者的设备会自行识别通过它加入的人",
+        "code": "通过代码加入的人需要由参与者手动允许进入",
+        "none": "此设备上没有带验证凭证的链接。请向通过链接加入的人索取，或使用代码邀请",
+        "revoked": "之前的链接已失效"
+      },
       "qr": "会议邀请二维码",
       "link": "邀请链接",
       "copyManually": "请手动选中并复制链接",
@@ -2562,7 +2569,8 @@
       "publish": "发到群聊",
       "sent": "邀请已发布",
       "share": "通过 Telegram 发送",
-      "shareText": "来 Cord 加入会议“{{title}}”"
+      "shareText": "来 Cord 加入会议“{{title}}”",
+      "encrypted": "通过机器人邀请的人需要手动允许进入：验证凭证不会经由 Cord 服务器传递"
     }
   },
   "app": {
@@ -2925,6 +2933,14 @@
     "open": "凭链接直接进入",
     "approval": "需经你批准",
     "integrations": "允许所有参与者使用集成",
+    "encryption": {
+      "label": "端到端加密",
+      "on": "目前只能在电脑上用最新版 Chrome、Yandex Browser、Edge 或 Firefox 加入此类会议。会议中不提供聊天、文件和白板",
+      "unavailable": "目前仅限电脑，且需要最新版 Chrome、Yandex Browser、Edge 或 Firefox",
+      "cannot": "端到端加密目前只能在电脑上使用，且需要最新版 Chrome、Yandex Browser、Edge 或 Firefox",
+      "again": "重试",
+      "meeting": "加密会议"
+    },
     "connecting": "正在连接…",
     "join": "加入会议",
     "start": "开始会议",

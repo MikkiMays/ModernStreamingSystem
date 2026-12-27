@@ -22,11 +22,14 @@ import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import { markJoinAdmitted, markJoinStart, notePermission, notePrejoin } from '../core/insight';
 import { beginInviteCopy, inviteLink } from '../core/invite-copy';
 import { freshLinkSecret } from '../core/link-fragment';
-import { devEncryption, entryFailure } from '../core/meeting-encryption';
-import { modeRefusal, noteLinkSecret, noteName, shareLink } from '../core/meeting-mode';
+import { encryptionAbility, encryptionOffered, entryFailure } from '../core/meeting-encryption';
+import { createChoice, rememberCreateChoice } from '../core/encryption-choice';
+import { modeRefusal, NEW, noteLinkSecret, noteName } from '../core/meeting-mode';
 import { HelpButton } from './support/HelpButton';
 import { MeetingElsewhere } from './MeetingElsewhere';
 import { ServersFull } from './ServersFull';
+import { EncryptionSwitch } from './encryption/EncryptionSwitch';
+import { EntryLabel } from './encryption/EntryLabel';
 import { Button, Dialog, Field, IconButton, Input, Popover, Segmented, Switch } from './kit';
 import { BackgroundPicker, useBackgroundSupport } from './BackgroundPicker';
 import { useBackgroundPreview } from './useBackgroundPreview';
@@ -34,6 +37,9 @@ import { previewConstraints, touchFirst } from '../media/profiles';
 import './prejoin.css';
 import { failureText, FriendlyError } from '../core/failure';
 import { serversFull, type FullWait } from '../core/servers-full';
+
+/** Просили шифрованную встречу, а её нет: не начата никакая. Повторить есть смысл. */
+class NotCreated extends FriendlyError {}
 
 export function Prejoin({
   destination,
@@ -65,6 +71,18 @@ export function Prejoin({
   const [settings, setSettings] = useState(false);
   const [approvalRequired, setApprovalRequired] = useState(false);
   const [integrationsAllowed, setIntegrationsAllowed] = useState(true);
+  const offer = useStore(encryptionOffered);
+  const ability = useStore(encryptionAbility);
+  /** Переключатель шифрования, если его трогали на этом показе; нет — прошлый выбор или предложение сервера. */
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const encrypting = offer !== 'off' && ability !== 'cannot' && (choice ?? createChoice(offer));
+  /** Как переключатель стоял, когда человек нажал «Начать»: повторы из окон «заняты» и «вы уже во встрече» — о том же. */
+  const asked = useRef(false);
+  /** Каким переключатель был, пока сервер шифрование предлагал: он мог погаснуть у человека на глазах — включённым. */
+  const wanted = useRef(false);
+  useEffect(() => {
+    if (offer !== 'off') wanted.current = encrypting;
+  }, [offer, encrypting]);
   const [autoJoining, setAutoJoining] = useState(() => autoJoins(destination));
   const automaticStarted = useRef(false);
   const [preferences, setPreferences] = useState(readPreferences);
@@ -78,6 +96,8 @@ export function Prejoin({
   const backgrounds = useBackgroundSupport();
   const processed = useBackgroundPreview(videoTrack, preferences.background);
   const [error, setError] = useState('');
+  /** Ошибка — о том, что шифрованной встречи сервер не создал: рядом с ней — «Попробовать ещё раз». */
+  const [notCreated, setNotCreated] = useState(false);
   /** Отказ камеры или микрофона: строка под превью и «Помощь» с ответом на этот вопрос рядом. */
   /** Отказ камеры или микрофона на превью — фразой о самом устройстве (R180); пусто — отказа нет. */
   const [deviceError, setDeviceError] = useState('');
@@ -127,6 +147,14 @@ export function Prejoin({
     if (!destination) prepareHuman('create');
     else if (destination.kind === 'code') prepareHuman('code');
   }, [destination]);
+  /*
+    Просили шифрованную встречу, а её нет. Слова об этом — в конце формы: на телефоне это ниже экрана, под липкой кнопкой,
+    и нажатие выглядело бы пустым. Остальным отказам порядок прежний.
+  */
+  const why = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error && !destination && asked.current) why.current?.scrollIntoView?.({ block: 'center' });
+  }, [error, destination]);
   /** Вход из аккаунта во встречу беседы (шаг 6): имя — из Telegram, поле имени закрыто. */
   const nameFromTelegram = destination?.kind === 'account' && 'place' in destination.target;
   /**
@@ -172,21 +200,67 @@ export function Prejoin({
                     ? { preferredNode, measurements, ...(manual ? { manual: true } : {}) }
                     : {}),
                 };
-                return devEncryption() ? createEncrypted(data, leave) : publicApi.create(data, leave);
+                return asked.current
+                  ? createEncrypted(data, leave)
+                  : publicApi
+                      .create(outspoken() ? { ...data, e2ee: false } : data, leave)
+                      .then((admission) => brandNew(admission, null));
               });
   /**
-   * Новая шифрованная встреча (Р-194) — пока под служебным флагом. Секрет её ссылки рождается здесь и с устройства не
-   * уходит. Сервер вместо неё создал открытую — та закрыта, и человек знает, что встреча не начата.
+   * Переключатель есть и слушается: об открытой встрече говорят вслух. Молчание сервер читает по своему режиму, а он мог
+   * смениться на `default`, пока страница открыта, — вышла бы зашифрованная, и без секрета в ссылке.
+   */
+  const outspoken = () => encryptionOffered.get() !== 'off' && encryptionAbility.get() !== 'cannot';
+  /**
+   * Новая шифрованная встреча (Р-194) — по переключателю. Секрет её ссылки рождается здесь и с устройства не уходит. Сервер
+   * вместо неё создал открытую — та закрыта, и человек знает, что встреча не начата.
+   *
+   * Переключатель был включён, а к запросу погас (сервер передумал, проверка сказала «не умеет») — открытая встреча вместо
+   * шифрованной не создаётся: о ней не просили. Сервер передумал — об этом сказано, и следующее нажатие создаёт открытую.
    */
   const createEncrypted = async (data: Parameters<typeof publicApi.create>[0], leave?: string) => {
-    const secret = freshLinkSecret();
-    const admission = await publicApi.create({ ...data, e2ee: true }, leave);
-    if (modeRefusal(admission, { room: null, encrypted: 'created' })) {
-      void new RoomApi(admission).command({ commandId: crypto.randomUUID(), type: 'close' }).catch(() => {});
-      throw new FriendlyError(t(($) => $.meeting.entry.notCreated));
+    if (encryptionOffered.get() === 'off') {
+      wanted.current = false;
+      // Открытая — другая встреча для сервера, чем та, о которой просили раньше.
+      commandId.current = crypto.randomUUID();
+      throw new FriendlyError(t(($) => $.meeting.entry.withdrawn));
     }
-    noteLinkSecret(admission.roomId, secret);
+    if (encryptionAbility.get() === 'cannot') throw new FriendlyError(t(($) => $.prejoin.encryption.cannot));
+    const secret = freshLinkSecret();
+    const admission = await publicApi.create({ ...data, e2ee: true }, leave).catch((e: unknown) => {
+      throw withoutAbility(e);
+    });
+    noteLinkSecret(brandNew(admission, 'created').roomId, secret);
     return admission;
+  };
+  /**
+   * Создана ли она — та, о которой просили (`must` — шифрованная). Открытую вместо шифрованной закрывают: её создали
+   * только что, и в ней никого. А знакомая этому устройству встреча новой быть не может (Р-196), и в ней могут быть люди:
+   * из неё выходят.
+   */
+  const brandNew = (admission: Admission, must: 'created' | null) => {
+    const refusal = modeRefusal(admission, { ...NEW, encrypted: must });
+    // Открытую, о которой ссылка на этой странице говорила иначе, встретит общая сверка входа (`App`).
+    if (!refusal || refusal === 'link') return admission;
+    if (refusal === 'created')
+      void new RoomApi(admission).command({ commandId: crypto.randomUUID(), type: 'close' }).catch(() => {});
+    else abandon(admission);
+    // Прежняя команда уже исполнена — той самой встречей: вторая попытка — другая.
+    commandId.current = crypto.randomUUID();
+    throw must
+      ? new NotCreated(t(($) => $.meeting.entry.notCreated))
+      : new FriendlyError(t(($) => $.failure.places.join));
+  };
+  /**
+   * Ядро не увидело умения шифровать и не создало ничего. Слова входа («Эта встреча зашифрована…») — о чужой встрече, а
+   * здесь её начинали: страница не умеет — сказано, откуда можно, не успела проверить — можно повторить.
+   */
+  const withoutAbility = (e: unknown) => {
+    const said = entryFailure(e);
+    if (said === e) return e;
+    return encryptionAbility.get() === 'cannot'
+      ? new FriendlyError(t(($) => $.prejoin.encryption.cannot))
+      : new NotCreated(t(($) => $.meeting.entry.failedAgain));
   };
   /**
    * Отказ входа: «вы уже во встрече» — окно выбора, «все серверы заняты» — окно, которое ждёт места, всё
@@ -198,6 +272,7 @@ export function Prejoin({
     setElsewhere(other);
     setElsewhereNote('');
     setFull(wait && { wait, leave });
+    setNotCreated(e instanceof NotCreated);
     if (!other && !wait) setError(failureText(entryFailure(e), 'join'));
   };
   /** Впустили, а человек уже ушёл с предвхода: место отдаётся сразу. */
@@ -236,6 +311,11 @@ export function Prejoin({
         </button>
       </main>
     );
+  /** «Начать встречу» и «Попробовать ещё раз» — то, что сейчас на экране. */
+  const start = () => {
+    if (!busy) asked.current = encrypting || (offer === 'off' && wanted.current);
+    void submit();
+  };
   /** Войти; `leave` — после «Выйти оттуда и войти сюда». Имя из автовхода — то же запасное. */
   const submit = async (leave?: string) => {
     if (busy) return;
@@ -257,7 +337,7 @@ export function Prejoin({
         return abandon(admission);
       }
       markJoinAdmitted();
-      settle?.(shareLink(inviteLink(admission), admission.roomId));
+      settle?.(inviteLink(admission));
       if (destination?.kind === 'recent') admission.inviteUrl = destination.admission.inviteUrl;
       // Имя — тоже общая настройка (R146): через savePreferences, чтобы его узнала оболочка.
       savePreferences({ name: name.trim(), devices: choices });
@@ -486,7 +566,7 @@ export function Prejoin({
           className="prejoin-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void submit();
+            start();
           }}
         >
           <h1>
@@ -498,6 +578,7 @@ export function Prejoin({
                   ? destination.title
                   : t(($) => $.prejoin.ready)}
           </h1>
+          <EntryLabel destination={destination} />
           {nameFromTelegram ? (
             <Field label={t(($) => $.prejoin.name)} description={t(($) => $.prejoin.nameFromTelegram)}>
               <Input id="display-name" value="" disabled />
@@ -568,6 +649,17 @@ export function Prejoin({
                 }}
                 label={t(($) => $.prejoin.integrations)}
               />
+              {offer !== 'off' && (
+                <EncryptionSwitch
+                  on={encrypting}
+                  cannot={ability === 'cannot'}
+                  onChange={(on) => {
+                    setChoice(on);
+                    rememberCreateChoice(on);
+                    commandId.current = crypto.randomUUID();
+                  }}
+                />
+              )}
               {/* Узел выбран руками в «Настройки → Сервер» (R200): видно до создания, сброс — в «Авто». */}
               {manual && (
                 <p className="prejoin-server" data-testid="prejoin-server">
@@ -583,9 +675,15 @@ export function Prejoin({
             </>
           )}
           {error && (
-            <p className="form-error" role="alert">
+            <p ref={why} className="form-error" role="alert">
               {error}
             </p>
+          )}
+          {/* Только пока переключатель включён: иначе «ещё раз» создало бы открытую. */}
+          {error && notCreated && encrypting && (
+            <Button className="prejoin-again" disabled={busy} onClick={start}>
+              {t(($) => $.prejoin.encryption.again)}
+            </Button>
           )}
           <div className="prejoin-submit">
             <Button

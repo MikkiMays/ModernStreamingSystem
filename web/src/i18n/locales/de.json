@@ -664,16 +664,17 @@
     },
     "entry": {
       "failed": "Die Verschlüsselung konnte nicht gestartet werden",
+      "again": "Erneut beitreten",
       "notLoaded": "Die Verschlüsselung konnte nicht geladen werden. Lade die Seite neu und tritt wieder bei",
       "failedAgain": "Die Verschlüsselung konnte nicht gestartet werden: Sie war nicht rechtzeitig bereit. Versuch es noch einmal",
-      "unsupported": "Dieses Meeting ist verschlüsselt, und dein Browser unterstützt das nicht. Aktualisiere ihn oder öffne die Cord-App",
+      "unsupported": "Dieses Meeting ist verschlüsselt. Solchen Meetings kannst du vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "notCreated": "Der Server hat kein verschlüsseltes Meeting erstellt. Das Meeting wurde nicht gestartet",
+      "withdrawn": "Der Server bietet keine verschlüsselten Meetings mehr an. Ein neues Meeting wird nicht verschlüsselt",
       "downgrade": {
         "title": "Tritt diesem Meeting nicht bei",
         "link": "Der Link führt zu einem verschlüsselten Meeting, aber laut Server ist es nicht verschlüsselt. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat, und bitte um einen neuen Link",
         "remembered": "Dieses Meeting war früher verschlüsselt, aber laut Server ist es das jetzt nicht mehr. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat",
-        "room": "Der Server hat ein anderes Meeting geöffnet als das, dem du beitreten wolltest. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat",
-        "notice": "{{title}}. {{text}}"
+        "room": "Der Server hat ein anderes Meeting geöffnet als das, dem du beitreten wolltest. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat"
       }
     },
     "handover": {
@@ -2571,6 +2572,12 @@
       "description": "Sende eine Einladung oder lass den QR-Code scannen. Ohne Registrierung.",
       "code": "Meeting-Code",
       "codeHint": "Mit dem Code bestätigt der Host jeden Beitritt.",
+      "encrypted": {
+        "link": "Der Link trägt ein Prüfgeheimnis: Die Geräte der Teilnehmer erkennen von selbst, wer mit ihm beitritt",
+        "code": "Wer mit dem Code beitritt, muss von den Teilnehmern von Hand hereingelassen werden",
+        "none": "Auf diesem Gerät gibt es keinen Link mit Prüfgeheimnis. Bitte jemanden darum, der mit dem Link beigetreten ist, oder lade mit dem Code ein",
+        "revoked": "Der bisherige Link funktioniert nicht mehr"
+      },
       "qr": "QR-Code der Meeting-Einladung",
       "link": "Einladungslink",
       "copyManually": "Link markieren und manuell kopieren",
@@ -2592,7 +2599,8 @@
       "publish": "In den Chat einladen",
       "sent": "Einladung ist im Chat",
       "share": "In Telegram senden",
-      "shareText": "Komm in das Meeting „{{title}}“ in Cord"
+      "shareText": "Komm in das Meeting „{{title}}“ in Cord",
+      "encrypted": "Wer über den Bot eingeladen wird, muss von Hand hereingelassen werden: Das Prüfgeheimnis läuft nicht über den Cord-Server"
     }
   },
   "app": {
@@ -2957,6 +2965,14 @@
     "open": "Sofort per Link",
     "approval": "Mit Zustimmung",
     "integrations": "Integrationen für alle Teilnehmer erlauben",
+    "encryption": {
+      "label": "Ende-zu-Ende-Verschlüsselung",
+      "on": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Chat, Dateien und Whiteboard sind darin ausgeschaltet",
+      "unavailable": "Vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
+      "cannot": "Ende-zu-Ende-Verschlüsselung funktioniert vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
+      "again": "Noch einmal versuchen",
+      "meeting": "Verschlüsseltes Meeting"
+    },
     "connecting": "Verbinden…",
     "join": "Meeting beitreten",
     "start": "Meeting starten",

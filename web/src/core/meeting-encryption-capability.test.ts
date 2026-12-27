@@ -225,6 +225,43 @@ describe('чем кончилась проверка', () => {
   });
 });
 
+describe('умение — хранилищем, на которое подписываются', () => {
+  /** Всё, что увидел подписчик, пока шла проверка; рядом — что в тот же миг отвечала функция. */
+  async function watched() {
+    const one = await page();
+    const seen: string[] = [];
+    one.encryptionAbility.subscribe(() => {
+      seen.push(one.encryptionAbility.get());
+      expect(one.capability()).toBe(one.encryptionAbility.get());
+    });
+    expect([one.encryptionAbility.get(), one.capability()]).toEqual(['off', 'off']);
+    one.allowEncryption();
+    one.serverEncryption('optin');
+    return { one, seen };
+  }
+
+  it.each([
+    ['умеет', 'ok', OK],
+    ['не умеет', 'cannot', no('locks')],
+  ])('%s: checking → %s', async (_, end, verdict) => {
+    const { seen } = await watched();
+    expect(seen).toEqual(['checking']);
+    await settle();
+    waiting[0]!(verdict);
+    await settle();
+    expect(seen).toEqual(['checking', end]);
+  });
+
+  it('помешала сеть, и проверка идёт снова: unsure → checking', async () => {
+    answers = [no('slow')];
+    const { seen } = await watched();
+    await settle();
+    expect(seen).toEqual(['checking', 'unsure']);
+    await online();
+    expect(seen).toEqual(['checking', 'unsure', 'checking']);
+  });
+});
+
 describe('вход обогнал проверку — настоящим запросом', () => {
   const sent: (string | undefined)[] = [];
   beforeEach(() => {
@@ -298,7 +335,7 @@ describe('вход обогнал проверку — настоящим зап
 describe('ядро не впустило: нужно умение шифровать', () => {
   const AGAIN = 'Не удалось начать шифрование: оно не успело подготовиться. Попробуйте ещё раз';
   const NEVER =
-    'Эта встреча зашифрована, а ваш браузер так не умеет. Обновите его или откройте приложение Cord';
+    'Эта встреча зашифрована. Войти в такие встречи пока можно только с компьютера, из свежей версии Chrome, Яндекс Браузера, Edge или Firefox';
   const refusal = async () => {
     const { ApiError } = await import('../api/client');
     return new ApiError(409, 'E2EE_CLIENT_REQUIRED', 'Слова каталога ошибок', { detail: 'x' });

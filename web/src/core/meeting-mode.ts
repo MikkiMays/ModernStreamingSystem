@@ -27,6 +27,8 @@ interface Room {
   link?: string;
   /** Код, которым сюда вошли, а без него — тот, что назвал сервер: набранный снова, он ведёт сюда же. */
   code?: string;
+  /** Этот код набрал человек: назови сервер его же у другой встречи, вести он будет сюда. */
+  typed?: true;
   /** Имя, которое набрал человек: его подписывает устройство. Нет — имя дала служба Telegram. */
   name?: string;
   /** Последний вход. */
@@ -88,12 +90,22 @@ function recall(roomId: string): Room | null {
   return rooms.get(roomId) ?? null;
 }
 
+/** Секрет, с которым на этом устройстве уже входили в эту встречу. */
+function storedSecret(roomId: string): LinkFragment | null {
+  const { link } = recall(roomId) ?? {};
+  return typeof link === 'string' ? linkFragment(link) : null;
+}
+
 /**
  * Секрет из только что разобранной ссылки (или только что созданный): в памяти страницы, по номеру встречи. Живёт, какой
  * бы дорогой человек потом ни вошёл: страница подменяет ссылку «недавней встречей», и секрет с ней не теряется.
+ *
+ * С секретом сюда уже входили — другой не принимается (Р-196): ссылку с кодом встречи и любым секретом может написать
+ * каждый, кто знает девять цифр, и после неё устройство впускало бы написавшего само, а своих держало бы у двери.
  */
 export function noteLinkSecret(roomId: string, secret: LinkFragment): void {
-  noted.set(roomId, secret);
+  const own = storedSecret(roomId);
+  if (!own || written(own) === written(secret)) noted.set(roomId, secret);
 }
 
 /** Вошли: под каким именем — раньше, чем встреча открылась. `null` — имя дала служба Telegram, прежнее не годится. */
@@ -117,16 +129,18 @@ interface EntryDetails {
 
 /**
  * Встреча шифрована (`mode` — число из снимка): запомнить режим и перенести в хранилище секрет её ссылки, если он есть.
- * Секрет из новой ссылки заменяет прежний: ссылку человеку дали только что.
+ * С этого входа секрет закреплён за встречей.
  */
 export function rememberMode(roomId: string, mode: number, { typed, told }: EntryDetails = {}): void {
   if (!isMode(mode)) return;
   const [secret, name] = [secretFor(roomId), typedName(roomId)];
-  const code = typed ?? recall(roomId)?.code ?? told;
+  const before = recall(roomId);
+  const code = typed ?? before?.code ?? told;
   kept.set(roomId, {
     mode,
     ...(secret ? { link: written(secret) } : {}),
     ...(code ? { code } : {}),
+    ...(typed || before?.typed ? { typed: true } : {}),
     ...(name ? { name } : {}),
     at: Date.now(),
   });
@@ -137,10 +151,12 @@ export function rememberedMode(roomId: string): number | null {
   return recall(roomId)?.mode ?? null;
 }
 
-/** Секрет ссылки этой страницы, а без него — запомненный устройством. */
+/**
+ * Секрет, запомненный устройством, а без него — ссылки этой страницы. В таком порядке: пока чужая ссылка ждала на экране
+ * входа, соседняя вкладка могла войти по своей.
+ */
 export function secretFor(roomId: string): LinkFragment | null {
-  const { link } = recall(roomId) ?? {};
-  return noted.get(roomId) ?? (typeof link === 'string' ? linkFragment(link) : null);
+  return storedSecret(roomId) ?? noted.get(roomId) ?? null;
 }
 
 /** Почему встреча обязана быть шифрованной: её такой создают, в ссылке был секрет, такой её здесь уже знают. */
@@ -155,8 +171,16 @@ export interface Expectation {
   room: string | null;
   /** Обязана быть шифрованной; `null` — дорога этого не требует, но память устройства спросят и о ней. */
   encrypted: Must | null;
+  /**
+   * Что известно вместо номера: код, которым входят, а `null` — встречу только что создали, и кода её никто не знал. Код
+   * даётся встрече один раз, при создании, и устройство помнит его с первого входа. Поэтому знакомая встреча под другим
+   * кодом — не та, в которую шли, а новой знакомая быть не может (Р-196).
+   */
+  code?: string | null;
 }
 export const UNKNOWN: Expectation = { room: null, encrypted: null };
+/** Встречу создают. */
+export const NEW: Expectation = { ...UNKNOWN, code: null };
 
 /** Входят в эту встречу. `was` — страница сама видела её шифрованной: память устройства могла этого и не взять. */
 export function towards(roomId: string, was = false): Expectation {
@@ -166,11 +190,19 @@ export function towards(roomId: string, was = false): Expectation {
 
 /**
  * Входят по коду. Во что он ведёт, говорит сервер, — но если под ним здесь уже были в шифрованной встрече, ведёт он в
- * неё же.
+ * неё же. Встреч под одним кодом устройство знает две — верна та, для которой его набирали, а не та, у которой его назвал
+ * сервер.
  */
 export function towardsCode(code: string): Expectation {
-  const known = [...living(fromDevice())].find(([, room]) => room.code === code);
-  return known ? towards(known[0]) : UNKNOWN;
+  const known = [...living(fromDevice())].filter(([, room]) => room.code === code);
+  const [roomId] = known.find(([, room]) => room.typed) ?? known[0] ?? [];
+  return roomId ? towards(roomId) : { ...UNKNOWN, code };
+}
+
+/** Эту встречу здесь помнят — и не под этим кодом. */
+function knownOtherwise(roomId: string, code: string | null): boolean {
+  const known = living(fromDevice()).get(roomId);
+  return known !== undefined && known.code !== code;
 }
 
 /** Открыта не та встреча (`room`) — или та, но не шифрованной, а должна быть. */
@@ -184,20 +216,38 @@ export function modeRefusal(
   { roomId, snapshot }: Pick<Admission, 'roomId' | 'snapshot'>,
   expect: Expectation,
 ): ModeRefusal | null {
-  if (expect.room !== null && expect.room !== roomId) return 'room';
-  if (isMode(snapshot.e2ee)) return null;
-  return expect.encrypted ?? towards(roomId).encrypted;
+  const { room, encrypted, code } = expect;
+  if (room !== null ? room !== roomId : code !== undefined && knownOtherwise(roomId, code)) return 'room';
+  if (isMode(snapshot?.e2ee)) return null;
+  return encrypted ?? towards(roomId).encrypted;
+}
+
+/** Адреса встреч Cord, как их пишут ядро и эта страница: вход по коду и приглашение — `parseInvite` читает оба. */
+const MEETING_PATH = /^\/join\/(?:\d{9}|([0-9a-f-]{36})#invite=[A-Za-z0-9_-]{43})$/;
+
+/**
+ * Чем дописать секрет к адресу этой встречи; `null` — адрес не её. Приглашение называет ядро, и верить ему на слово
+ * нельзя: на похожем сервере секрет из фрагмента прочла бы чужая страница. Поэтому адрес сверяется целиком, знак в знак,
+ * а не по частям: за приглашением или в запросе поместился бы второй адрес, и секрет встал бы в его хвост.
+ */
+function joint(url: string, roomId: string): '#' | '&' | null {
+  const { origin } = location;
+  const own = url.startsWith(`${origin}/`) ? MEETING_PATH.exec(url.slice(origin.length)) : null;
+  if (!own) return null;
+  const [, invited] = own;
+  if (invited === undefined) return '#';
+  return invited === roomId ? '&' : null;
 }
 
 /**
- * Ссылка-приглашение для показа и буфера: к `…#invite=…` дописан секрет этой встречи, если устройство его помнит.
- * Остальное — ссылка-код, адрес, где секрет уже есть, — как пришло. Только для человека: всё, что уходит в сеть и в
- * хранилище, берёт адрес ядра без секрета.
+ * Адрес встречи с её секретом: к приглашению этой встречи и ко входу по коду он дописан, если устройство его помнит. Не
+ * помнит — адрес как пришёл. Помнит, а адрес не этой встречи — `null`: ссылкой на неё он не служит (Р-196). Другого
+ * места, где пишется фрагмент, нет. Только для человека, через `inviteLink`: всё, что уходит в сеть и в хранилище, берёт
+ * адрес ядра.
  */
-export function shareLink(url: string, roomId: string): string;
-export function shareLink(url: string | null, roomId: string): string | null;
-export function shareLink(url: string | null, roomId: string): string | null {
-  if (!url?.includes('#invite=') || /[#&]k=/.test(url)) return url;
+export function shareLink(url: string, roomId: string): string | null {
   const secret = secretFor(roomId);
-  return secret ? `${url}&${written(secret)}` : url;
+  if (!secret) return url;
+  const glue = joint(url, roomId);
+  return glue && `${url}${glue}${written(secret)}`;
 }

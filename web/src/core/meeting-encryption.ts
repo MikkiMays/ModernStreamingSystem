@@ -58,7 +58,7 @@ export interface MeetingKeys {
 
 /** Шифрованная ли встреча — по снимку пропуска. */
 export function encrypted(admission: Pick<Admission, 'snapshot'>): boolean {
-  return typeof admission.snapshot.e2ee === 'number';
+  return typeof admission.snapshot?.e2ee === 'number';
 }
 
 /** Сколько ждать связку: столько же сеанс медиа ждёт слоя. Дольше — соединение застряло, и ждать дальше нечего. */
@@ -95,8 +95,8 @@ export async function encryptMeeting(meeting: Meeting, host: EncryptionHost): Pr
 
 const DEV_FLAG = 'cord:dev:e2ee';
 /**
- * Служебный флаг разработчика: создание шифрованной встречи и её служебные сведения, пока у них нет интерфейса, и вход
- * там, где вживую ещё не проверяли (Р-197).
+ * Служебный флаг разработчика: служебные сведения шифрованной встречи (`window.__cordE2ee`) и умение там, где вживую ещё
+ * не проверяли (Р-197). Встреч он не создаёт: их создаёт переключатель на экране входа (Р-196).
  */
 export const devEncryption = () => localStorage.getItem(DEV_FLAG) === '1';
 /** Его ставят и на `/e2ee-check`: у телефона консоли нет. */
@@ -141,7 +141,16 @@ export const encryptionOffered = new Store<Offer>('off');
  * уже смотрели. Новый — после живой проверки: строка здесь и строка в решениях.
  */
 const CHECKED: readonly LayerClass[] = ['chromium', 'firefox'];
-export const classChecked = (name: LayerClass) => CHECKED.includes(name);
+/**
+ * Класс — из классификатора слоёв камеры, а тому хватает и догадки: незнакомое на компьютере он зовёт Chromium, а
+ * телефон, попросивший «версию для ПК», — компьютером. Здесь этого мало. Телефон выдаёт сенсорный экран: Android в этом
+ * режиме называет себя Linux. Заодно не пройдёт и ноутбук с Linux и таким экраном — цена первой версии.
+ */
+export function classChecked(name: LayerClass): boolean {
+  const { userAgent, maxTouchPoints } = navigator;
+  if (!CHECKED.includes(name) || (/\bLinux\b/.test(userAgent) && maxTouchPoints > 1)) return false;
+  return name !== 'chromium' || userAgent.includes('Chrome/');
+}
 
 /** Через сколько проверка, которой помешала сеть, повторяется сама — один раз. */
 const AGAIN_MS = 5000;
@@ -151,8 +160,13 @@ const PASSING = ['slow', 'worker', 'import'];
 let allowed = false;
 /** Шифрованная встреча уже встретилась: ссылкой, запомненной встречей или отказом ядра. */
 let expected = false;
-let ability: 'untried' | 'checking' | 'ok' | 'cannot' | 'unsure' = 'untried';
 let repeated = false;
+
+/**
+ * Умеет ли страница вести шифрованную встречу; `unsure` — проверить помешала сеть, `off` — проверять незачем или ещё не
+ * начинали.
+ */
+export const encryptionAbility = new Store<'off' | 'checking' | 'ok' | 'cannot' | 'unsure'>('off');
 
 /** Это основное приложение: умение здесь проверяют и объявляют. Страница гостя и самопроверка этого не зовут. */
 export function allowEncryption(): void {
@@ -172,13 +186,13 @@ export function serverEncryption(mode: string | undefined): void {
  */
 export function expectEncryption(): void {
   expected = true;
-  if (ability === 'unsure') check();
+  if (capability() === 'unsure') check();
   else first();
 }
 
-/** Умеет ли страница вести шифрованную встречу; `unsure` — проверить помешала сеть, `off` — проверять незачем. */
-export function capability(): 'off' | 'checking' | 'ok' | 'cannot' | 'unsure' {
-  return ability === 'untried' ? 'off' : ability;
+/** То же — спросить один раз, без подписки ({@link encryptionAbility}). */
+export function capability() {
+  return encryptionAbility.get();
 }
 
 /**
@@ -194,26 +208,26 @@ export function entryFailure(error: unknown): unknown {
 }
 
 function first(): void {
-  if (allowed && (expected || encryptionOffered.get() !== 'off') && ability === 'untried') check();
+  if (allowed && (expected || encryptionOffered.get() !== 'off') && capability() === 'off') check();
 }
 
 /** Запустить проверку. Запросы её не ждут — ждёт только повтор отказанного входа (`settleCaps`), каждую заново. */
 function check(): void {
-  ability = 'checking';
+  encryptionAbility.set('checking');
   settleCaps(
     import('../e2ee/meeting/capability')
       .then(({ probe }) => probe())
       .catch(() => ({ ok: false as const, why: 'import' }))
       .then((verdict) => {
         if (verdict.ok) {
-          ability = 'ok';
+          encryptionAbility.set('ok');
           window.removeEventListener('online', again);
           return declareCaps('e2ee1');
         }
         // Приложения получают умение своими шагами, непроверенные классы браузеров — своими (Р-197): это не сбой.
         if (verdict.why !== 'kind' && verdict.why !== 'class') noteError(`E2EE_PROBE ${verdict.why}`);
-        ability = PASSING.includes(verdict.why) ? 'unsure' : 'cannot';
-        if (ability === 'cannot') return window.removeEventListener('online', again);
+        encryptionAbility.set(PASSING.includes(verdict.why) ? 'unsure' : 'cannot');
+        if (capability() === 'cannot') return window.removeEventListener('online', again);
         window.addEventListener('online', again);
         if (!repeated) setTimeout(again, AGAIN_MS);
         repeated = true;
@@ -223,5 +237,5 @@ function check(): void {
 
 /** Сеть, возможно, вернулась. Больше одной проверки сразу не идёт. */
 function again(): void {
-  if (ability === 'unsure') check();
+  if (capability() === 'unsure') check();
 }

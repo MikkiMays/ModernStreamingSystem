@@ -15,8 +15,9 @@ describe('чего ждать от сервера, входя туда (expectat
   const favorite = (roomId: string) => ({ roomId }) as Extract<Destination, { kind: 'favorite' }>['favorite'];
   const invite = 'a'.repeat(43);
 
-  it.each<[string, Destination | null, string | null, string | null]>([
-    ['новая встреча', null, null, null],
+  /** Последнее — что известно вместо номера: код, а `null` — встречу создают. */
+  it.each<[string, Destination | null, string | null, string | null, (string | null)?]>([
+    ['новая встреча', null, null, null, null],
     ['приглашение', { kind: 'invite', roomId: OPEN, invite }, OPEN, null],
     ['приглашение в шифрованную', { kind: 'invite', roomId: SECRET, invite }, SECRET, 'remembered'],
     ['избранное', { kind: 'favorite', favorite: favorite(SECRET) }, SECRET, 'remembered'],
@@ -24,10 +25,10 @@ describe('чего ждать от сервера, входя туда (expectat
     ['недавняя, сама шифрованная', { kind: 'recent', admission: admission(OPEN, 1) }, OPEN, 'remembered'],
     ['полка аккаунта', { kind: 'account', target: { room: OPEN }, title: 'x' }, OPEN, null],
     ['беседа Telegram', { kind: 'account', target: { place: 'p' }, title: 'x' }, null, null],
-    ['незнакомый код', { kind: 'code', code: '111111111' }, null, null],
+    ['незнакомый код', { kind: 'code', code: '111111111' }, null, null, '111111111'],
     ['код шифрованной, где уже были', { kind: 'code', code: '222222222' }, SECRET, 'remembered'],
-  ])('%s', (_, destination, asked, encrypted) => {
-    expect(expectationOf(destination)).toEqual({ room: asked, encrypted });
+  ])('%s', (_, destination, asked, encrypted, code) => {
+    expect(expectationOf(destination)).toEqual({ room: asked, encrypted, code });
   });
 
   it('приложение знает больше цели — верят ему', () => {
@@ -44,7 +45,7 @@ describe('чего ждать от сервера, входя туда (expectat
     expect(expectationOf(linked)).toEqual({ room: OPEN, encrypted: 'link' });
     // Ссылка с кодом и секретом: встречи не называет, а требует.
     const byCode = { kind: 'code', code: '111111111', secret } as Destination;
-    expect(expectationOf(byCode)).toEqual({ room: null, encrypted: 'link' });
+    expect(expectationOf(byCode)).toEqual({ room: null, encrypted: 'link', code: '111111111' });
   });
 });
 
@@ -86,11 +87,22 @@ describe('куда ведёт ссылка (parseInvite)', () => {
       expect(parseInvite(link(tail)), tail).toStrictEqual({ kind: 'invite', roomId: ROOM, invite: INVITE });
   });
 
-  it('у ссылки с кодом секрета не бывает', () => {
-    expect(parseInvite(`https://cord.test/join/123456789#k=${K}`)).toStrictEqual({
+  it('секрет бывает и у ссылки с кодом: её даёт вошедший по ссылке (Р-196)', () => {
+    const byCode = (tail: string) => parseInvite(`https://cord.test/join/123456789${tail}`);
+    expect(byCode(`#k=${K}`)).toStrictEqual({ kind: 'code', code: '123456789', secret: { k: K, kg: null } });
+    expect(byCode(`#k=${K}&kg=3`)).toStrictEqual({
       kind: 'code',
       code: '123456789',
+      secret: { k: K, kg: '3' },
     });
+    // Испорченный — как у приглашения: секрета нет, а вход по коду остаётся.
+    for (const tail of ['', '#', `#k=${K}&k=${K}`, `#k=%54${K.slice(3)}`, `#k=${K.slice(1)}`, `#k=${K}&kg=0`])
+      expect(byCode(tail), tail).toStrictEqual({ kind: 'code', code: '123456789' });
+  });
+
+  it('набранный код секрета не несёт, а код с хвостом — не код', () => {
+    expect(parseInvite('123-456-789')).toStrictEqual({ kind: 'code', code: '123456789' });
+    expect(() => parseInvite(`123456789#k=${K}`)).toThrow(FriendlyError);
   });
 
   describe('ссылка, которую не прочесть', () => {

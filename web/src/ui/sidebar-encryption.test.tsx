@@ -21,7 +21,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function show(panel: 'people' | 'chat', e2ee: number | undefined, encryption: EncryptionState | null = null) {
+function show(
+  panel: 'people' | 'chat',
+  e2ee: number | undefined,
+  encryption: EncryptionState | null = null,
+  ended: string | null = null,
+) {
   const files = vi.fn(async () => []);
   const meeting = {
     admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: { e2ee } },
@@ -36,7 +41,7 @@ function show(panel: 'people' | 'chat', e2ee: number | undefined, encryption: En
       messages: [],
     }),
     fileRevision: new Store(0),
-    ended: new Store<string | null>(null),
+    ended: new Store(ended),
     messagesKept: new Store(false),
     over: new Store(false),
     draft: new Store(''),
@@ -95,6 +100,12 @@ it('вместо чата — почему его нет: ни поля, ни с
   expect(screen.queryByRole('button', { name: 'Прикрепить файл' })).toBeNull();
   expect(document.querySelector('input[type="file"]')).toBeNull();
   expect(files).not.toHaveBeenCalled();
+});
+
+it('вышел из идущей встречи — на месте чата то же: читать переписку и файлы не зовут', () => {
+  show('chat', 1, null, 'Вы вышли из встречи');
+  expect(screen.getByText('Чат в зашифрованной встрече пока выключен')).toBeInTheDocument();
+  expect(screen.queryByText(/вернитесь во встречу/)).toBeNull();
 });
 
 it('открытая встреча: чат как был', () => {

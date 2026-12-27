@@ -491,7 +491,7 @@ describe('связка шифрования и встреча', () => {
     ['lost', 'Шифрование на этой странице остановилось. Войдите снова'],
     [
       'unsupported',
-      'Эта встреча зашифрована, а ваш браузер так не умеет. Обновите его или откройте приложение Cord',
+      'Эта встреча зашифрована. Войти в такие встречи пока можно только с компьютера, из свежей версии Chrome, Яндекс Браузера, Edge или Firefox',
     ],
   ] as const)('шифрования не будет (%s): медиа кончено сразу, слова и один выход', async (kind, words) => {
     const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
@@ -507,6 +507,8 @@ describe('связка шифрования и встреча', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBe(words);
     expect(left(command)).toHaveLength(1);
+    // Новый вход поможет только тому, у чего шифрование не началось.
+    expect(meeting.unstarted.get()).toBe(kind === 'start');
   });
 
   it('кончено ещё до запуска — запускать нечего: ни сокета, ни звука входа', async () => {
@@ -528,6 +530,7 @@ describe('связка шифрования и встреча', () => {
     meeting.encryptionFailed('start');
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBe('Не удалось включить шифрование');
+    expect(meeting.unstarted.get()).toBe(false);
     expect(left(command)).toHaveLength(1);
   });
 
