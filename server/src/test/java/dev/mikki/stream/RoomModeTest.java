@@ -300,9 +300,8 @@ class RoomModeTest {
   @Test
   void theModeIsNotPartOfTheRecord() {
     var host = encrypted();
-    assertThat(stored(host.roomId())).doesNotContain("e2ee");
-    assertThat(Json.write(rooms.read(host.roomId()))).doesNotContain("e2ee");
-    assertThat(Json.write(rooms.read(host.roomId()))).doesNotContain("encrypted");
+    assertNoField(stored(host.roomId()), "e2ee", "encrypted", "mode");
+    assertNoField(Json.write(rooms.read(host.roomId())), "e2ee", "encrypted", "mode");
   }
 
   /**
@@ -364,10 +363,10 @@ class RoomModeTest {
     flag(E2ee.OPTIN);
     var host = rooms.create(request(null), able(true));
     assertThat(host.snapshot().e2ee()).isNull();
-    assertThat(Json.write(host)).doesNotContain("e2ee");
-    assertThat(Json.write(rooms.snapshot(host.roomId(), host.credential()))).doesNotContain("e2ee");
+    assertNoField(Json.write(host), "e2ee");
+    assertNoField(Json.write(rooms.snapshot(host.roomId(), host.credential())), "e2ee");
     command(host, "leave", null);
-    assertThat(Json.write(rooms.snapshot(host.roomId(), host.credential()))).doesNotContain("e2ee");
+    assertNoField(Json.write(rooms.snapshot(host.roomId(), host.credential())), "e2ee");
   }
 
   /** Имя, которым токен медиа называет участника медиасерверу; пусто — не называет никак. */
@@ -404,6 +403,15 @@ class RoomModeTest {
     now.incrementAndGet();
     return rooms.command(
         by.roomId(), by.credential(), new Command(UUID.randomUUID(), type, text, null, 0));
+  }
+
+  /**
+   * Полей с такими именами в JSON нет ни на какой глубине. Подстроку здесь искать нельзя: в JSON
+   * полно случайных строк, и {@code e2ee} — четыре шестнадцатеричные цифры — в них изредка
+   * встречается.
+   */
+  static void assertNoField(String json, String... names) {
+    for (var name : names) assertThat(Json.tree(json).findValue(name)).as("поле %s", name).isNull();
   }
 
   String stored(String roomId) {
