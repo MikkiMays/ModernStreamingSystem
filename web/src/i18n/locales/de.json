@@ -4366,5 +4366,73 @@
     "replace": "Foto ersetzen",
     "uploadFailed": "Dieses Foto lässt sich nicht öffnen",
     "notHere": "Hintergründe sind auf diesem Gerät nicht verfügbar – die Kamera bleibt, wie sie ist"
+  },
+  "e2eeCheck": {
+    "home": "Cord — zur Startseite",
+    "back": "Zur Startseite",
+    "title": "Verschlüsselung prüfen",
+    "lead": "Diese Seite ver- und entschlüsselt Video und Ton direkt in diesem Browser. Server, Kamera und Mikrofon sind nicht beteiligt: Bild und Ton erzeugt sie selbst.",
+    "duration": "Das dauert einige Minuten. Lass diesen Tab offen und im Vordergrund.",
+    "picture": "Entschlüsseltes Video",
+    "run": "Prüfen",
+    "running": "Wird geprüft…",
+    "again": "Erneut prüfen",
+    "copy": "Bericht kopieren",
+    "copied": "Bericht kopiert",
+    "report": "Bericht",
+    "verdicts": {
+      "ok": {
+        "title": "Alles in Ordnung",
+        "text": "Die Verschlüsselung arbeitet in diesem Browser wie vorgesehen."
+      },
+      "partial": {
+        "title": "Nicht alles wurde geprüft",
+        "text": "Es gibt keine Fehler, aber einige Prüfungen haben in diesem Browser nicht stattgefunden; welche, zeigt die Liste. Kopiere den Bericht und schick ihn uns."
+      },
+      "issues": {
+        "title": "Es gibt Auffälligkeiten",
+        "text": "Kopiere den Bericht und schick ihn uns. Er enthält keine Schlüssel und keine Daten von dir, nur den Browser und die Messwerte."
+      },
+      "broken": {
+        "title": "Die Prüfung wurde unterbrochen",
+        "text": "Lade die Seite neu und beginne von vorn."
+      }
+    },
+    "loops": "Geprüfte Codec-Paare: {{ran}} von {{named}}.",
+    "outcomes": {
+      "pass": "Bestanden",
+      "fail": "Nicht bestanden",
+      "skip": "Übersprungen"
+    },
+    "items": {
+      "environment": "Was der Browser kann",
+      "vectors": "Die Verschlüsselung rechnet richtig",
+      "closedFailure": "Ohne Verschlüsselung geht nichts hinaus",
+      "codecs": "Jeder Codec hin und zurück",
+      "bypass": "Kein Frame ist vorbeigerutscht",
+      "reuse": "Spur entfernt und wieder eingeschaltet",
+      "hold": "Stereo beginnt ohne Verzerrung",
+      "deadWorker": "Verschlüsselung steht, Senden auch",
+      "noKey": "Ohne Schlüssel ist nichts zu sehen und zu hören",
+      "restart": "Verschlüsselung neu gestartet",
+      "guard": "Umgehen der Verschlüsselung fällt auf",
+      "order": "Frames bleiben in der Reihenfolge",
+      "parameterSets": "Die Bildgröße lässt sich nicht austauschen",
+      "sendKey": "Ein alter Schlüssel wird nicht zweimal benutzt",
+      "setsMemory": "Video läuft weiter, wenn der Encoder Parameter auslässt",
+      "delay": "Verschlüsselung verzögert das Bild nicht",
+      "afterEnd": "Nach dem Meeting geht nichts unverschlüsselt hinaus",
+      "packetization": "Die unpassende Art von H.264 wird nie gewählt"
+    },
+    "reasons": {
+      "no-api": "dieser Browser kann keine Frames verschlüsseln",
+      "no-codec": "der Codec fehlt",
+      "no-method": "dieser Browser misst das nicht",
+      "not-decoded": "der ausgetauschte Frame wurde nicht gezeigt",
+      "not-seen": "das zu Prüfende ist nicht eingetreten",
+      "other-codec": "der Browser hat einen anderen Codec genommen",
+      "open-without-transform": "dieser Browser schweigt nicht von selbst, Cord beendet die Verbindung",
+      "error": "die Prüfung ist abgebrochen"
+    }
   }
 }

@@ -4366,5 +4366,73 @@
     "replace": "Replace photo",
     "uploadFailed": "Couldn't open this photo",
     "notHere": "Backgrounds aren't available on this device — the camera goes as is"
+  },
+  "e2eeCheck": {
+    "home": "Cord — home",
+    "back": "Home",
+    "title": "Encryption check",
+    "lead": "This page encrypts and decrypts video and audio right in this browser. No server, camera or microphone is involved: it draws the picture and makes the tone itself.",
+    "duration": "It takes a few minutes. Keep this tab open and in front.",
+    "picture": "Decrypted video",
+    "run": "Run check",
+    "running": "Checking…",
+    "again": "Run again",
+    "copy": "Copy report",
+    "copied": "Report copied",
+    "report": "Report",
+    "verdicts": {
+      "ok": {
+        "title": "All good",
+        "text": "Encryption works as intended in this browser."
+      },
+      "partial": {
+        "title": "Not everything was checked",
+        "text": "There are no errors, but some checks did not take place in this browser; the list shows which. Copy the report and send it to us."
+      },
+      "issues": {
+        "title": "Something needs a look",
+        "text": "Copy the report and send it to us. It has no keys and none of your data, only the browser and the numbers from the check."
+      },
+      "broken": {
+        "title": "The check was interrupted",
+        "text": "Refresh the page and start again."
+      }
+    },
+    "loops": "Codec pairs checked: {{ran}} of {{named}}.",
+    "outcomes": {
+      "pass": "Passed",
+      "fail": "Failed",
+      "skip": "Skipped"
+    },
+    "items": {
+      "environment": "What the browser can do",
+      "vectors": "The cipher gets the right answers",
+      "closedFailure": "Nothing leaves without encryption",
+      "codecs": "Every codec, there and back",
+      "bypass": "No frame slipped past",
+      "reuse": "Track removed and turned on again",
+      "hold": "Stereo starts without distortion",
+      "deadWorker": "Encryption stops, so does sending",
+      "noKey": "Nothing to see or hear without the key",
+      "restart": "Encryption restarted",
+      "guard": "Bypassing encryption is noticed",
+      "order": "Frames stay in order",
+      "parameterSets": "The picture size cannot be swapped",
+      "sendKey": "An old key is not used twice",
+      "setsMemory": "Video keeps going when the encoder skips parameters",
+      "delay": "Encryption does not delay the picture",
+      "afterEnd": "After the meeting, nothing goes out unencrypted",
+      "packetization": "The wrong kind of H.264 is never picked"
+    },
+    "reasons": {
+      "no-api": "this browser cannot encrypt frames",
+      "no-codec": "the codec is missing",
+      "no-method": "this browser does not measure it",
+      "not-decoded": "the swapped frame was not shown",
+      "not-seen": "what it checks did not happen",
+      "other-codec": "the browser used another codec",
+      "open-without-transform": "this browser does not stay silent, so Cord stops the connection",
+      "error": "the check broke off"
+    }
   }
 }

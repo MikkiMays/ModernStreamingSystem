@@ -4410,5 +4410,73 @@
     "replace": "Sostituisci foto",
     "uploadFailed": "Impossibile aprire questa foto",
     "notHere": "Gli sfondi non sono disponibili su questo dispositivo: la videocamera resta com’è"
+  },
+  "e2eeCheck": {
+    "home": "Cord — home",
+    "back": "Home",
+    "title": "Verifica della crittografia",
+    "lead": "Questa pagina cripta e decripta video e audio direttamente in questo browser. Server, videocamera e microfono non c’entrano: immagine e tono li crea da sola.",
+    "duration": "Ci vogliono alcuni minuti. Tieni questa scheda aperta e in primo piano.",
+    "picture": "Video decriptato",
+    "run": "Verifica",
+    "running": "Verifica in corso…",
+    "again": "Verifica di nuovo",
+    "copy": "Copia il rapporto",
+    "copied": "Rapporto copiato",
+    "report": "Rapporto",
+    "verdicts": {
+      "ok": {
+        "title": "Tutto a posto",
+        "text": "La crittografia funziona come previsto in questo browser."
+      },
+      "partial": {
+        "title": "Non tutto è stato verificato",
+        "text": "Non ci sono errori, ma alcune verifiche non si sono svolte in questo browser; l’elenco indica quali. Copia il rapporto e inviacelo."
+      },
+      "issues": {
+        "title": "C’è qualcosa da controllare",
+        "text": "Copia il rapporto e inviacelo. Non contiene chiavi né dati tuoi, solo il browser e i numeri della verifica."
+      },
+      "broken": {
+        "title": "La verifica si è interrotta",
+        "text": "Aggiorna la pagina e ricomincia."
+      }
+    },
+    "loops": "Coppie di codec verificate: {{ran}} su {{named}}.",
+    "outcomes": {
+      "pass": "Superato",
+      "fail": "Non superato",
+      "skip": "Saltato"
+    },
+    "items": {
+      "environment": "Cosa sa fare il browser",
+      "vectors": "Il cifrario calcola bene",
+      "closedFailure": "Niente esce senza crittografia",
+      "codecs": "Ogni codec, andata e ritorno",
+      "bypass": "Nessun fotogramma è sfuggito",
+      "reuse": "Traccia rimossa e riattivata",
+      "hold": "Lo stereo parte senza distorsioni",
+      "deadWorker": "Se la crittografia si ferma, si ferma anche l’invio",
+      "noKey": "Senza la chiave non si vede e non si sente nulla",
+      "restart": "La crittografia è ripartita",
+      "guard": "Chi aggira la crittografia viene notato",
+      "order": "I fotogrammi restano in ordine",
+      "parameterSets": "La dimensione dell’immagine non si può sostituire",
+      "sendKey": "Una vecchia chiave non si usa due volte",
+      "setsMemory": "Il video continua anche se il codificatore omette i parametri",
+      "delay": "La crittografia non ritarda l’immagine",
+      "afterEnd": "Dopo la riunione niente esce senza crittografia",
+      "packetization": "Il tipo di H.264 non adatto non viene mai scelto"
+    },
+    "reasons": {
+      "no-api": "questo browser non sa criptare i fotogrammi",
+      "no-codec": "manca il codec",
+      "no-method": "questo browser non lo misura",
+      "not-decoded": "il fotogramma alterato non è stato mostrato",
+      "not-seen": "ciò che si verifica non è avvenuto",
+      "other-codec": "il browser ha usato un altro codec",
+      "open-without-transform": "questo browser non tace da solo: Cord ferma la connessione",
+      "error": "la verifica si è bloccata"
+    }
   }
 }

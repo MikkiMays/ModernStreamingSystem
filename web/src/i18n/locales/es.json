@@ -4410,5 +4410,73 @@
     "replace": "Cambiar foto",
     "uploadFailed": "No se pudo abrir esta foto",
     "notHere": "Los fondos no están disponibles en este dispositivo: la cámara va tal cual"
+  },
+  "e2eeCheck": {
+    "home": "Cord — inicio",
+    "back": "Inicio",
+    "title": "Comprobación del cifrado",
+    "lead": "Esta página cifra y descifra vídeo y audio en este mismo navegador. No intervienen ni el servidor, ni la cámara, ni el micrófono: la imagen y el tono los crea ella misma.",
+    "duration": "Tarda unos minutos. Deja esta pestaña abierta y a la vista.",
+    "picture": "Vídeo descifrado",
+    "run": "Comprobar",
+    "running": "Comprobando…",
+    "again": "Comprobar de nuevo",
+    "copy": "Copiar informe",
+    "copied": "Informe copiado",
+    "report": "Informe",
+    "verdicts": {
+      "ok": {
+        "title": "Todo en orden",
+        "text": "El cifrado funciona como debe en este navegador."
+      },
+      "partial": {
+        "title": "No se comprobó todo",
+        "text": "No hay errores, pero algunas comprobaciones no se realizaron en este navegador; la lista muestra cuáles. Copia el informe y envíanoslo."
+      },
+      "issues": {
+        "title": "Hay algo que revisar",
+        "text": "Copia el informe y envíanoslo. No contiene claves ni datos tuyos, solo el navegador y las cifras de la comprobación."
+      },
+      "broken": {
+        "title": "La comprobación se interrumpió",
+        "text": "Actualiza la página y empieza de nuevo."
+      }
+    },
+    "loops": "Pares de códecs comprobados: {{ran}} de {{named}}.",
+    "outcomes": {
+      "pass": "Correcto",
+      "fail": "Con fallos",
+      "skip": "Omitido"
+    },
+    "items": {
+      "environment": "Qué sabe hacer el navegador",
+      "vectors": "El cifrado calcula bien",
+      "closedFailure": "Nada sale sin cifrar",
+      "codecs": "Cada códec, ida y vuelta",
+      "bypass": "Ningún fotograma pasó de largo",
+      "reuse": "Pista retirada y activada de nuevo",
+      "hold": "El estéreo empieza sin distorsión",
+      "deadWorker": "Si el cifrado se detiene, el envío también",
+      "noKey": "Sin la clave no se ve ni se oye nada",
+      "restart": "El cifrado se reinició",
+      "guard": "Se detecta si algo evita el cifrado",
+      "order": "Los fotogramas van en orden",
+      "parameterSets": "El tamaño de la imagen no se puede cambiar",
+      "sendKey": "Una clave anterior no se usa dos veces",
+      "setsMemory": "El vídeo sigue aunque el codificador omita parámetros",
+      "delay": "El cifrado no retrasa la imagen",
+      "afterEnd": "Después de la reunión, nada sale sin cifrar",
+      "packetization": "Nunca se elige el tipo de H.264 que no sirve"
+    },
+    "reasons": {
+      "no-api": "este navegador no puede cifrar fotogramas",
+      "no-codec": "falta el códec",
+      "no-method": "este navegador no lo mide",
+      "not-decoded": "el fotograma alterado no se mostró",
+      "not-seen": "lo que se comprueba no llegó a ocurrir",
+      "other-codec": "el navegador usó otro códec",
+      "open-without-transform": "este navegador no calla por sí solo: Cord detiene la conexión",
+      "error": "la comprobación falló"
+    }
   }
 }

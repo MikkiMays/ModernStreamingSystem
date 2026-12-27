@@ -73,6 +73,28 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'], channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chromium' },
     },
+    // Преобразование кадров в Firefox своё, поэтому самопроверка шифрования идёт и в нём — пока только по просьбе: прогон
+    // долгий, а ждать его каждому изменению незачем. Флаги Chromium ему не годятся, поддельные устройства — настройками.
+    ...(process.env.E2EE_CHECK_FIREFOX === '1'
+      ? [
+          {
+            name: 'firefox',
+            testMatch: 'e2ee-check.spec.ts',
+            use: {
+              ...devices['Desktop Firefox'],
+              launchOptions: {
+                firefoxUserPrefs: {
+                  'media.navigator.streams.fake': true,
+                  'media.navigator.permission.disabled': true,
+                  'media.autoplay.default': 0,
+                  'media.peerconnection.ice.loopback': true,
+                  'media.peerconnection.ice.obfuscate_host_addresses': false,
+                },
+              },
+            },
+          },
+        ]
+      : []),
   ],
   reporter: [['list'], ['html', { open: 'never' }]],
 });

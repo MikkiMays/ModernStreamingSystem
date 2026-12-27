@@ -1,0 +1,159 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Item, Report } from '../../e2ee/check/judge';
+import type { RunOptions } from '../../e2ee/check/run';
+import { E2eeCheck } from './E2eeCheck';
+
+/** Прогон под рукой теста: что пришло от страницы и чем он кончится. */
+interface End {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+}
+const run = vi.hoisted(() => ({ calls: [] as { options: unknown; end: End }[] }));
+vi.mock('../../e2ee/check/run', () => ({
+  runCheck: (options: unknown) =>
+    new Promise((resolve, reject) => run.calls.push({ options, end: { resolve, reject } })),
+}));
+const last = () => {
+  const { options, end } = run.calls.at(-1)!;
+  return { options: options as RunOptions, end };
+};
+const item = (id: number, name: Item['name'], rest: Partial<Item> = {}): Item => ({
+  id,
+  name,
+  outcome: 'pass',
+  data: null,
+  ...rest,
+});
+const report = (ok: boolean, loops = { ran: 6, named: 6 }, whole = true): Report => ({
+  v: 1,
+  quick: false,
+  ok,
+  whole,
+  loops,
+  environment: {},
+  items: [item(1, 'environment')],
+});
+
+const written = vi.fn(async (_: string) => {});
+beforeEach(() => {
+  run.calls.length = 0;
+  written.mockReset();
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: written } });
+});
+afterEach(() => {
+  cleanup();
+  history.replaceState(null, '', '/');
+});
+
+const start = () => fireEvent.click(screen.getByRole('button', { name: 'Проверить' }));
+
+it('до нажатия ничего не запускается: заголовок, кнопка, пункты', () => {
+  render(<E2eeCheck />);
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Проверка шифрования');
+  expect(run.calls).toHaveLength(0);
+  expect(screen.queryByRole('button', { name: 'Скопировать отчёт' })).toBeNull();
+});
+
+it('идёт пункт за пунктом: нынешний назван, готовый — со своим итогом и причиной', async () => {
+  render(<E2eeCheck />);
+  start();
+  expect(screen.getByRole('button', { name: 'Проверяем…' })).toBeDisabled();
+  act(() => {
+    last().options.onStart?.('vectors');
+  });
+  const row = (name: string) => screen.getByText(name).closest('li')!;
+  expect(row('Шифр считает верно')).toHaveAttribute('aria-current', 'step');
+  act(() => {
+    last().options.onItem?.(item(2, 'vectors'));
+    last().options.onItem?.(item(16, 'delay', { outcome: 'skip', reason: 'no-codec' }));
+    last().options.onItem?.(item(4, 'codecs', { outcome: 'fail', failed: ['opened'] }));
+  });
+  expect(row('Шифр считает верно')).not.toHaveAttribute('aria-current');
+  expect(within(row('Шифр считает верно')).getByText('Сошлось')).toBeInTheDocument();
+  expect(row('Шифрование не задерживает показ')).toHaveTextContent('нет нужного кодека');
+  expect(row('Каждый кодек — туда и обратно')).toHaveTextContent('Не сошлось');
+});
+
+it('всё в порядке — итог словами, отчёт копируется целиком', async () => {
+  render(<E2eeCheck />);
+  start();
+  await act(async () => last().end.resolve(report(true)));
+  expect(screen.getByRole('status')).toHaveTextContent('Всё в порядке');
+  expect(screen.getByRole('status')).toHaveTextContent('Проверено сочетаний кодеков: 6 из 6');
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Скопировать отчёт' })));
+  expect(JSON.parse(written.mock.calls[0]![0])).toEqual(report(true));
+  expect(screen.getByRole('button', { name: 'Отчёт скопирован' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Проверить ещё раз' })).toBeEnabled();
+});
+
+it('браузер взял не те кодеки — это не «всё в порядке», и сказано, сколько проверено', async () => {
+  render(<E2eeCheck />);
+  start();
+  act(() => {
+    last().options.onItem?.(item(4, 'codecs', { outcome: 'skip', reason: 'other-codec' }));
+  });
+  expect(screen.getByText('Каждый кодек — туда и обратно').closest('li')).toHaveTextContent(
+    'браузер взял другой кодек',
+  );
+  await act(async () => last().end.resolve(report(true, { ran: 1, named: 6 }, false)));
+  expect(screen.getByRole('status')).toHaveTextContent('Проверено не всё');
+  expect(screen.getByRole('status')).toHaveTextContent('Проверено сочетаний кодеков: 1 из 6');
+  expect(screen.getByRole('status')).not.toHaveTextContent('Всё в порядке');
+});
+
+it('пункт, который этот браузер проходит обычно, не состоялся — тоже «не всё», и сказано, какой', async () => {
+  render(<E2eeCheck />);
+  start();
+  act(() => {
+    last().options.onItem?.(item(15, 'setsMemory', { outcome: 'skip', reason: 'not-seen' }));
+  });
+  expect(screen.getByText('то, что проверяется, не случилось')).toBeInTheDocument();
+  await act(async () => last().end.resolve(report(true, undefined, false)));
+  expect(screen.getByRole('status')).toHaveTextContent('Проверено не всё');
+});
+
+it('петель не было вовсе — и считать нечего', async () => {
+  render(<E2eeCheck />);
+  start();
+  await act(async () => last().end.resolve(report(false, { ran: 0, named: 0 })));
+  expect(screen.getByRole('status')).toHaveTextContent('Есть замечания');
+  expect(screen.getByRole('status')).not.toHaveTextContent('сочетаний');
+});
+
+it('есть замечания; копировать не дали — сказано, и отчёт можно выделить', async () => {
+  written.mockRejectedValue(new Error('denied'));
+  render(<E2eeCheck />);
+  start();
+  await act(async () => last().end.resolve(report(false)));
+  expect(screen.getByRole('status')).toHaveTextContent('Есть замечания');
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Скопировать отчёт' })));
+  const text = screen.getByRole('textbox', { name: 'Отчёт' });
+  expect(JSON.parse((text as HTMLTextAreaElement).value)).toEqual(report(false));
+});
+
+it('проверка не дошла до конца — сказано, и её можно начать снова', async () => {
+  render(<E2eeCheck />);
+  start();
+  await act(async () => last().end.reject(new Error('NotAllowedError')));
+  expect(screen.getByRole('status')).toHaveTextContent('Проверка прервалась');
+  expect(screen.getByRole('status')).not.toHaveTextContent('NotAllowedError');
+  fireEvent.click(screen.getByRole('button', { name: 'Проверить ещё раз' }));
+  expect(run.calls).toHaveLength(2);
+});
+
+it('короткий прогон — по адресу; уход со страницы его останавливает', () => {
+  history.replaceState(null, '', '/e2ee-check?quick=1');
+  const { unmount } = render(<E2eeCheck />);
+  start();
+  const { options } = last();
+  expect(options.quick).toBe(true);
+  expect(options.video).toBeInstanceOf(HTMLVideoElement);
+  unmount();
+  expect(options.signal?.aborted).toBe(true);
+  cleanup();
+  history.replaceState(null, '', '/e2ee-check');
+  render(<E2eeCheck />);
+  start();
+  expect(last().options.quick).toBe(false);
+});

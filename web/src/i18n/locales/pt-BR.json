@@ -4410,5 +4410,73 @@
     "replace": "Trocar foto",
     "uploadFailed": "Não foi possível abrir esta foto",
     "notHere": "Fundos não estão disponíveis neste dispositivo — a câmera segue como está"
+  },
+  "e2eeCheck": {
+    "home": "Cord — início",
+    "back": "Início",
+    "title": "Verificação da criptografia",
+    "lead": "Esta página criptografa e descriptografa vídeo e áudio neste próprio navegador. Servidor, câmera e microfone não participam: a imagem e o tom são criados por ela.",
+    "duration": "Leva alguns minutos. Mantenha esta aba aberta e em primeiro plano.",
+    "picture": "Vídeo descriptografado",
+    "run": "Verificar",
+    "running": "Verificando…",
+    "again": "Verificar de novo",
+    "copy": "Copiar relatório",
+    "copied": "Relatório copiado",
+    "report": "Relatório",
+    "verdicts": {
+      "ok": {
+        "title": "Tudo certo",
+        "text": "A criptografia funciona como deveria neste navegador."
+      },
+      "partial": {
+        "title": "Nem tudo foi verificado",
+        "text": "Não há erros, mas algumas verificações não aconteceram neste navegador; a lista mostra quais. Copie o relatório e envie para nós."
+      },
+      "issues": {
+        "title": "Há algo para conferir",
+        "text": "Copie o relatório e envie para nós. Ele não tem chaves nem dados seus, só o navegador e os números da verificação."
+      },
+      "broken": {
+        "title": "A verificação foi interrompida",
+        "text": "Atualize a página e comece de novo."
+      }
+    },
+    "loops": "Pares de codecs verificados: {{ran}} de {{named}}.",
+    "outcomes": {
+      "pass": "Passou",
+      "fail": "Não passou",
+      "skip": "Ignorado"
+    },
+    "items": {
+      "environment": "O que o navegador sabe fazer",
+      "vectors": "A cifra calcula certo",
+      "closedFailure": "Nada sai sem criptografia",
+      "codecs": "Cada codec, ida e volta",
+      "bypass": "Nenhum quadro passou por fora",
+      "reuse": "Faixa removida e ligada de novo",
+      "hold": "O estéreo começa sem distorção",
+      "deadWorker": "A criptografia para, o envio também",
+      "noKey": "Sem a chave não se vê nem se ouve nada",
+      "restart": "A criptografia reiniciou",
+      "guard": "Contornar a criptografia é percebido",
+      "order": "Os quadros seguem em ordem",
+      "parameterSets": "O tamanho da imagem não pode ser trocado",
+      "sendKey": "Uma chave antiga não é usada duas vezes",
+      "setsMemory": "O vídeo continua quando o codificador omite parâmetros",
+      "delay": "A criptografia não atrasa a imagem",
+      "afterEnd": "Depois da reunião, nada sai sem criptografia",
+      "packetization": "O tipo de H.264 inadequado nunca é escolhido"
+    },
+    "reasons": {
+      "no-api": "este navegador não consegue criptografar quadros",
+      "no-codec": "falta o codec",
+      "no-method": "este navegador não mede isso",
+      "not-decoded": "o quadro trocado não foi exibido",
+      "not-seen": "o que é verificado não aconteceu",
+      "other-codec": "o navegador usou outro codec",
+      "open-without-transform": "este navegador não se cala sozinho: o Cord encerra a conexão",
+      "error": "a verificação falhou no meio"
+    }
   }
 }

@@ -59,6 +59,10 @@ const Showcase = lazyPart(() => import('./ui/kit/Showcase').then((module) => ({ 
 const SupportPage = lazyPart(() =>
   import('./ui/support/SupportPage').then((module) => ({ default: module.SupportPage })),
 );
+// Самопроверка шифрования: два соединения на одной странице, без сервера и входа. Во встречах этого кода нет.
+const E2eeCheck = lazyPart(() =>
+  import('./ui/e2ee-check/E2eeCheck').then((module) => ({ default: module.E2eeCheck })),
+);
 // «Активность» владельца сервера (E10-B) — отдельным чанком: гостям встречи он не нужен.
 const Activity = lazyPart(() =>
   import('./ui/activity/Activity').then((module) => ({ default: module.Activity })),
@@ -551,6 +555,10 @@ function Support() {
   useSavedTheme();
   return <SupportPage />;
 }
+function EncryptionCheck() {
+  useSavedTheme();
+  return <E2eeCheck />;
+}
 
 export default function App() {
   // `BootGate` стоит рядом с экраном, а не над ним: статичная загрузка гаснет после кадра
@@ -566,6 +574,13 @@ export default function App() {
     return (
       <Suspense fallback={null}>
         <Support />
+        <BootGate />
+      </Suspense>
+    );
+  if (location.pathname === '/e2ee-check')
+    return (
+      <Suspense fallback={null}>
+        <EncryptionCheck />
         <BootGate />
       </Suspense>
     );

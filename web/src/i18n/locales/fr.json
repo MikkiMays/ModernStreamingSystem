@@ -4410,5 +4410,73 @@
     "replace": "Remplacer la photo",
     "uploadFailed": "Impossible d’ouvrir cette photo",
     "notHere": "Les arrière-plans ne sont pas disponibles sur cet appareil : la caméra reste telle quelle"
+  },
+  "e2eeCheck": {
+    "home": "Cord — accueil",
+    "back": "Accueil",
+    "title": "Vérification du chiffrement",
+    "lead": "Cette page chiffre et déchiffre la vidéo et le son directement dans ce navigateur. Ni serveur, ni caméra, ni micro : elle crée elle-même l’image et le son.",
+    "duration": "Cela prend quelques minutes. Gardez cet onglet ouvert et au premier plan.",
+    "picture": "Vidéo déchiffrée",
+    "run": "Vérifier",
+    "running": "Vérification…",
+    "again": "Vérifier à nouveau",
+    "copy": "Copier le rapport",
+    "copied": "Rapport copié",
+    "report": "Rapport",
+    "verdicts": {
+      "ok": {
+        "title": "Tout est en ordre",
+        "text": "Le chiffrement fonctionne comme prévu dans ce navigateur."
+      },
+      "partial": {
+        "title": "Tout n’a pas été vérifié",
+        "text": "Aucune erreur, mais certaines vérifications n’ont pas eu lieu dans ce navigateur ; la liste indique lesquelles. Copiez le rapport et envoyez-le-nous."
+      },
+      "issues": {
+        "title": "Des points à examiner",
+        "text": "Copiez le rapport et envoyez-le-nous. Il ne contient ni clés ni données personnelles, seulement le navigateur et les chiffres de la vérification."
+      },
+      "broken": {
+        "title": "La vérification s’est interrompue",
+        "text": "Actualisez la page et recommencez."
+      }
+    },
+    "loops": "Paires de codecs vérifiées : {{ran}} sur {{named}}.",
+    "outcomes": {
+      "pass": "Réussi",
+      "fail": "Échec",
+      "skip": "Ignoré"
+    },
+    "items": {
+      "environment": "Ce que sait faire le navigateur",
+      "vectors": "Le chiffrement calcule juste",
+      "closedFailure": "Rien ne part sans chiffrement",
+      "codecs": "Chaque codec, aller et retour",
+      "bypass": "Aucune image n’est passée à côté",
+      "reuse": "Piste retirée puis réactivée",
+      "hold": "La stéréo démarre sans distorsion",
+      "deadWorker": "Le chiffrement s’arrête, l’envoi aussi",
+      "noKey": "Sans la clé, rien à voir ni à entendre",
+      "restart": "Le chiffrement a redémarré",
+      "guard": "Un contournement du chiffrement est repéré",
+      "order": "Les images arrivent dans l’ordre",
+      "parameterSets": "La taille de l’image ne peut pas être remplacée",
+      "sendKey": "Une ancienne clé ne sert pas deux fois",
+      "setsMemory": "La vidéo continue quand l’encodeur omet des paramètres",
+      "delay": "Le chiffrement ne retarde pas l’image",
+      "afterEnd": "Après la réunion, rien ne part sans chiffrement",
+      "packetization": "Le type de H.264 inadapté n’est jamais choisi"
+    },
+    "reasons": {
+      "no-api": "ce navigateur ne sait pas chiffrer les images",
+      "no-codec": "le codec manque",
+      "no-method": "ce navigateur ne le mesure pas",
+      "not-decoded": "l’image modifiée ne s’est pas affichée",
+      "not-seen": "ce qui est vérifié ne s’est pas produit",
+      "other-codec": "le navigateur a pris un autre codec",
+      "open-without-transform": "ce navigateur ne se tait pas de lui-même : Cord arrête la connexion",
+      "error": "la vérification a échoué en cours de route"
+    }
   }
 }
