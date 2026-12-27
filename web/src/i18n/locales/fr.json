@@ -4482,5 +4482,135 @@
       "open-without-transform": "ce navigateur ne se tait pas de lui-même : Cord arrête la connexion",
       "error": "la vérification a échoué en cours de route"
     }
+  },
+  "encryption": {
+    "mark": {
+      "secured": "Chiffrée",
+      "securedLabel": "La réunion est chiffrée de bout en bout. Ouvrir les détails",
+      "mixed": "Tout le monde n'est pas vérifié",
+      "mixedLabel": "La réunion est chiffrée. Tous les participants ne sont pas vérifiés. Ouvrir les détails",
+      "unchecked": "Chiffrée, sans vérification",
+      "uncheckedLabel": "La réunion est chiffrée. Votre appareil ne peut pas vérifier les participants. Ouvrir les détails",
+      "settling": "Mise en place de la clé…",
+      "asking": "En attente qu'on vous fasse entrer",
+      "nokey": "Pas de clé"
+    },
+    "panel": {
+      "title": "Chiffrement",
+      "on": {
+        "title": "Le chiffrement de bout en bout est activé",
+        "text": "La voix, la caméra et le partage d'écran sont chiffrés sur les appareils des participants. Le serveur Cord les relaie et ne peut pas les déchiffrer."
+      },
+      "asking": "On ne vous a pas encore fait entrer : vous n'entendez personne et personne ne vous entend",
+      "askingHeard": "On ne vous a pas encore fait entrer : vous n'entendez personne pour l'instant",
+      "hear": {
+        "title": "Vous entendent et vous voient",
+        "empty": "Personne pour l'instant : il n'y a que vous dans la réunion",
+        "none": "Personne pour l'instant"
+      },
+      "deaf": "Ne vous entendent pas",
+      "all": "Tous les participants",
+      "note": {
+        "noLink": "Vous avez rejoint avec un code, votre appareil ne peut donc pas vérifier les participants : le serveur pourrait se trouver entre vous et la réunion.",
+        "telegram": "C'est la réunion d'une discussion Telegram : elle n'a pas de lien avec secret et les participants ne sont pas vérifiés. Toute personne que le serveur affiche dans la liste reçoit la clé.",
+        "mixed": "« Sans vérification » signifie que la personne est entrée avec un code et que le serveur pourrait se trouver entre elle et la réunion."
+      },
+      "server": {
+        "title": "Le serveur Cord voit",
+        "people": "qui est dans la réunion, les noms, les heures d'entrée et de sortie",
+        "name": "le nom de la réunion",
+        "media": "la musique et le Cinéma : ce qui est lu et qui l'a lancé — c'est le serveur qui les lit",
+        "games": "les jeux : coups, cartes, mots et dessins — c'est le serveur qui mène la partie",
+        "traffic": "la quantité de données que vous transmettez et quand — mais pas leur contenu"
+      },
+      "off": {
+        "title": "Désactivés pour l'instant dans ce type de réunion",
+        "chat": "le chat et les fichiers",
+        "board": "le tableau blanc",
+        "preview": "l'aperçu du partage d'écran"
+      },
+      "link": "Le lien d'invitation contient un secret grâce auquel les appareils se vérifient entre eux. Le serveur Cord ne le reçoit pas. Le lien est visible par la messagerie qui l'a transmis et dans l'historique du navigateur.",
+      "app": {
+        "browser": "Vous avez ouvert Cord dans un navigateur : l'application est chargée depuis le serveur à chaque entrée. Le chiffrement de bout en bout ne protège pas contre le remplacement de l'application elle-même."
+      }
+    },
+    "trust": {
+      "link": "par lien",
+      "unchecked": "sans vérification",
+      "uncheckedLabel": "Sans vérification : entrée avec un code"
+    },
+    "reason": {
+      "asks": "attend qu'on le fasse entrer",
+      "elder": "peut vous faire entrer",
+      "joining": "connexion en cours",
+      "unkeyed": "clé non transmise"
+    },
+    "tile": {
+      "asks": "Attend qu'on le fasse entrer",
+      "quiet": "Pas encore audible",
+      "quietHint": "La clé de ce participant n'est pas encore arrivée",
+      "nokey": "Pas de clé",
+      "nokeyHint": "Impossible de déchiffrer ce participant. Cord redemande la clé",
+      "reconnect": "Reconnexion…",
+      "hidden": "Destinataire caché"
+    },
+    "name": {
+      "fromServer": "Nom communiqué par le serveur : le participant ne l'a pas encore confirmé",
+      "empty": "Participant"
+    },
+    "door": {
+      "title": "L'invité dit s'appeler « {{name}} »",
+      "text": "Il est entré avec un code et n'est pas vérifié. Tant qu'on ne le fait pas entrer, il n'entend ni ne voit la réunion.",
+      "plain": {
+        "title": "« {{name}} » demande à rejoindre la réunion",
+        "text": "Votre appareil ne peut pas vérifier les participants. Faites entrer cette personne si vous l'attendez.",
+        "announce": "{{name}} demande à rejoindre la réunion"
+      },
+      "admit": "Faire entrer",
+      "admitting": "Entrée en cours…",
+      "deny": "Ne pas faire entrer",
+      "admitOf": "Faire entrer {{name}}",
+      "failed": "Impossible de faire entrer l'invité",
+      "more": "Demandent aussi à entrer : {{n}}",
+      "announce": "{{name}} demande à entrer avec un code",
+      "admitted": "{{name}} est dans la réunion"
+    },
+    "waiting": {
+      "title": "En attente qu'on vous fasse entrer",
+      "text": "Vous avez rejoint avec un code. N'importe quel participant peut vous faire entrer : tous voient votre demande.",
+      "unheard": "Personne ne vous entend ni ne vous voit pour l'instant",
+      "alone": "Vous avez rejoint avec un code : il faudra faire entrer ceux qui arriveront"
+    },
+    "hidden": {
+      "title": "{{sender}} a un destinataire que vous ne voyez pas",
+      "text": "Le son et la vidéo de ce participant sont en pause sur votre appareil tant que les listes ne concordent pas.",
+      "more": "Détails",
+      "departed": "{{sender}} chiffre encore pour {{name}}, qui a quitté la réunion",
+      "unknown": "{{sender}} chiffre pour un appareil absent de votre liste de participants",
+      "outside": "{{sender}} chiffre pour {{name}}, mais selon le serveur ce participant n'est pas dans la réunion",
+      "others": "Autres destinataires de ce type : {{n}}"
+    },
+    "nokey": {
+      "rejoining": "Mise à jour des clés de chiffrement…",
+      "title": "Pas de clé de chiffrement",
+      "text": "Impossible de déchiffrer les participants. Cord redemande les clés.",
+      "action": "Se reconnecter"
+    },
+    "overflow": {
+      "title": "Il faut se reconnecter",
+      "text": "Trop de participants se sont succédé pendant cette réunion : les nouveaux ne pourront pas vous entendre."
+    },
+    "off": {
+      "chat": {
+        "title": "Le chat est désactivé pour l'instant dans une réunion chiffrée",
+        "text": "Les messages reviendront quand ils seront chiffrés. Les envoyer maintenant reviendrait à les montrer au serveur."
+      },
+      "board": "Pas encore disponible dans une réunion chiffrée"
+    },
+    "music": {
+      "server": "Son du serveur",
+      "serverHint": "La musique est lue par le serveur Cord : elle n'est pas chiffrée de bout en bout",
+      "label": "Musique, son du serveur"
+    }
   }
 }

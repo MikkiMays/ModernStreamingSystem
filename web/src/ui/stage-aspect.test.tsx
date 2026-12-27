@@ -38,7 +38,8 @@ const camera = (participantId: string, muted = false) =>
 
 function fakeMeeting(tracks: MediaTile[]) {
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: [person('me', 'Я'), person('ann', 'Аня')],
       integrationsAllowed: true,

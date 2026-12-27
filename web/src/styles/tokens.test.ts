@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { check, declarations, resolve, theme } from '../../scripts/check-contrast.mjs';
+import { check, contrast, declarations, mix, resolve, theme } from '../../scripts/check-contrast.mjs';
+import { PALETTES } from '../core/theme';
 import tokens from './tokens.css?raw';
 
 /**
@@ -59,6 +60,34 @@ describe('tokens.css', () => {
       failed.map((r) => `${r.theme} ${r.fg} на ${r.bg}: ${r.ratio.toFixed(2)}`).join('\n'),
     ).toEqual([]);
   });
+
+  it.each(['stage', ...Object.keys(PALETTES).map((palette) => `${palette}/stage`)])(
+    'плашки, подпись и карточки шифрования читаются и поверх белого кадра: %s',
+    (name) => {
+      const vars = theme(tokens, name);
+      const color = (name: string) => resolve(vars, vars[name]!);
+      // Доля фона сцены в подложке: плашка плитки (`.video-paused`), подпись (`.person-caption`), карточка у двери
+      // (`--stage-glass-strong`). Хуже белого под ними кадра не бывает.
+      const over = (share: number) => mix(color('--stage-bg'), '#ffffff', share);
+      const banner = mix(color('--warning'), color('--stage-tile'), 0.16);
+      const texts: [string, string, number][] = [
+        ['--stage-text', over(0.75), 4.5],
+        ['--warning', over(0.75), 4.5],
+        ['--stage-text', over(0.82), 4.5],
+        ['--muted', over(0.82), 4.5],
+        ['--warning', over(0.82), 4.5],
+        ['--stage-text', banner, 4.5],
+        ['--stage-muted', banner, 4.5],
+        ['--stage-text', color('--stage-tile-2'), 4.5],
+        // Имя в подписи и знак «без проверки» при нём.
+        ['--stage-text', over(0.62), 4.5],
+      ];
+      const weak = texts
+        .map(([text, back, min]) => ({ text, back, min, ratio: contrast(color(text), back) }))
+        .filter(({ ratio, min }) => ratio < min);
+      expect(weak).toEqual([]);
+    },
+  );
 
   it('z-index: меню 40, диалоги 50 — как договорено', () => {
     const vars = theme(tokens, 'light');

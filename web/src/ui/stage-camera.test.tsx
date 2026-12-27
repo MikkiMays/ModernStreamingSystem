@@ -48,7 +48,8 @@ const tile = (id: string, participantId: string, source: Track.Source) =>
 
 function fakeMeeting(tracks: MediaTile[], layout = 'grid') {
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: [
         person('me', 'Я'),

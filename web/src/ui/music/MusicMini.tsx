@@ -10,6 +10,7 @@ import { Music2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Snapshot } from '../../api/types';
 import type { Meeting } from '../../core/meeting';
+import { encrypted } from '../../core/meeting-encryption';
 import type { MusicTrack } from '../../core/services';
 import { IconButton, Popover } from '../kit';
 import { MusicCover } from '../MusicCover';
@@ -208,7 +209,10 @@ function MiniBar({
       ref={bar}
       className="music-mini media-stage"
       role="group"
-      aria-label={t(($) => $.music.mini.label)}
+      // В зашифрованной встрече имя полосы говорит, чей это звук; подписью — в виджете, здесь для неё тесно.
+      aria-label={
+        encrypted(meeting.admission) ? t(($) => $.encryption.music.label) : t(($) => $.music.mini.label)
+      }
       data-placement={placement}
       data-playing={playing || undefined}
       data-music-mode={hearing.mode === 'idle' ? undefined : hearing.mode}

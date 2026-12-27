@@ -1,11 +1,25 @@
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { Menu } from '@base-ui/react/menu';
-import { MicOff, MonitorUp, MoreHorizontal, Pin, PinOff, UserX, Volume2, VolumeX } from 'lucide-react';
+import {
+  DoorOpen,
+  MicOff,
+  MonitorUp,
+  MoreHorizontal,
+  Pin,
+  PinOff,
+  UserX,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Participant } from '../api/types';
 import type { Meeting } from '../core/meeting';
 import { allowed } from '../core/permissions';
+import { PeerName } from './encryption/names';
+import { TileReason } from './encryption/TileNote';
+import { useEncryption } from './encryption/use-encryption';
+import { asks } from './encryption/view';
 import { Slider, useStore } from './primitives';
 
 type ItemComponent = ComponentType<Menu.Item.Props>;
@@ -58,6 +72,26 @@ function PinItem({ Item, meeting, person }: { Item: ItemComponent; meeting: Meet
   );
 }
 
+/** «Впустить» — дать просящемуся свой ключ. Свой компонент: о ключах спрашивает только открытое меню. */
+function AdmitItem({
+  Item,
+  meeting,
+  person,
+}: {
+  Item: ItemComponent;
+  meeting: Meeting;
+  person: Participant;
+}) {
+  const { t } = useTranslation();
+  const encryption = useEncryption(meeting);
+  if (!encryption || !asks(encryption.state, person.id)) return null;
+  return (
+    <Row Item={Item} icon={<DoorOpen />} onClick={() => encryption.desk.admit(person.id)}>
+      {t(($) => $.encryption.door.admit)}
+    </Row>
+  );
+}
+
 /** The same menu and keyboard behavior are used on tiles and in the participant list. */
 export function ParticipantMenu({
   meeting,
@@ -85,7 +119,12 @@ export function ParticipantMenu({
   // Both menus list the same actions; only the component rendering an entry differs.
   const items = (Item: ItemComponent) => (
     <>
-      <strong className="participant-menu__name">{person.name}</strong>
+      {/* Здесь решают, впускать ли: имя — то же, что в вопросе у двери, а не слово сервера. */}
+      <strong className="participant-menu__name">
+        <PeerName meeting={meeting} id={person.id} name={person.name} own={!remote} />
+      </strong>
+      <TileReason meeting={meeting} id={person.id} />
+      <AdmitItem Item={Item} meeting={meeting} person={person} />
       {remote && active && (
         <>
           <label className="participant-volume">

@@ -27,7 +27,8 @@ const person = (id: string, name: string) => ({
 function fakeMeeting(layout: 'grid' | 'speaker' = 'grid', pinned: string | null = null) {
   const pinnedCamera = new Store<string | null>(pinned);
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: [person('me', 'Я'), person('ann', 'Аня'), person('misha', 'Миша')],
       integrationsAllowed: true,

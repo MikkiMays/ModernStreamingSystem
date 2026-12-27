@@ -114,13 +114,15 @@ interface Hearing {
   clockNow?: () => number | null;
   /** Запас буфера приёма живой дорожки, мс (`musicPlayoutMs`). */
   behindMs?: number;
+  /** Встреча зашифрована — по слову ядра. */
+  e2ee?: number;
 }
 
 function meeting(extra: Record<string, unknown> = {}, hearing: Hearing = {}) {
   const preferences = new Store<Preferences>(readPreferences());
   const mode = hearing.mode ?? 'live';
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: { e2ee: hearing.e2ee } },
     // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
     music: new MusicFeed(
       new MusicApi({ roomId: 'room', participantId: 'me', credential: 'token' } as Meeting['admission']),
@@ -421,6 +423,23 @@ describe('мини-плеер', () => {
     expect(widget.querySelector('[role="tablist"]')).not.toBeNull();
     expect(await screen.findByText('Nights')).toBeInTheDocument();
     expect(onOpenServices).not.toHaveBeenCalled();
+  });
+
+  it('зашифрованная встреча: чей это звук, говорят имя полосы и подпись в виджете; в открытой их нет', async () => {
+    serve();
+    show(withMusic({ e2ee: 1 }));
+    const mini = await screen.findByRole('group', { name: 'Музыка, звук сервера' });
+    expect(within(mini).queryByText('Звук сервера')).toBeNull();
+    fireEvent.click(within(mini).getByRole('button', { name: /открыть плеер$/ }));
+    const widget = await screen.findByRole('dialog');
+    expect(within(widget).getByText('Звук сервера')).toBeInTheDocument();
+    expect(within(widget).getByRole('button', { name: /^Музыку играет сервер Cord/ })).toBeInTheDocument();
+    cleanup();
+    show(withMusic());
+    fireEvent.click(await screen.findByRole('button', { name: /открыть плеер$/ }));
+    await screen.findByRole('dialog');
+    expect(screen.getByRole('group', { name: 'Мини-плеер' })).toBeInTheDocument();
+    expect(screen.queryByText('Звук сервера')).toBeNull();
   });
 
   it('за столом игры — в шапке стола, а не плашкой поверх сцены (R128)', async () => {

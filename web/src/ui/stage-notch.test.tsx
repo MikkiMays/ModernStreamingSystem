@@ -17,7 +17,8 @@ const seats = (...members: (string | null)[]) => members.map((memberId, index) =
 function fakeMeeting(room: Record<string, unknown>, away: StageKind | null = null) {
   const stageAway = new Store<StageKind | null>(away);
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: [],
       watch: null,

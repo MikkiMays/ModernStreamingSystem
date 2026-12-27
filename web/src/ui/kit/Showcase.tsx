@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { FullscreenLoader } from '../loader/FullscreenLoader';
+import { EncryptionSample } from '../encryption/EncryptionSample';
 import { IntegrationsSample } from '../IntegrationsSample';
 import {
   AppIcon,
@@ -495,6 +496,11 @@ function Sections({ theme }: { theme: 'light' | 'dark' }) {
       <Section title="Интеграции">
         <p className="kit__muted">Витрина и музыка панели встречи на образцах: панель 320 и 400 px.</p>
         <IntegrationsSample theme={theme} />
+      </Section>
+
+      <Section title="Шифрование">
+        <p className="kit__muted">Что видит человек в зашифрованной встрече: все состояния на образцах.</p>
+        <EncryptionSample />
       </Section>
 
       <Section title="Загрузка">

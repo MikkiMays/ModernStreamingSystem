@@ -10,6 +10,7 @@ import { formatDuration, readStartedAt, spokenDuration } from '../core/meeting-c
 import type { Translate } from '../i18n';
 import { IconButton } from './kit';
 import { CinemaTraffic, MeetingEnds } from './abuse/Notices';
+import { EncryptionMark } from './encryption/EncryptionMark';
 import { HelpButton } from './support/HelpButton';
 import { Logo } from './brand/Logo';
 import { Ping } from './Ping';
@@ -63,6 +64,7 @@ export function MeetingHeader({
   canEdit,
   onInvite,
   onSettings,
+  onPeople,
   onDiagnostics,
 }: {
   meeting: Meeting;
@@ -70,6 +72,8 @@ export function MeetingHeader({
   canEdit: boolean;
   onInvite: () => void;
   onSettings: () => void;
+  /** Вкладка «Участники» — «Все участники» в панели «Шифрование». */
+  onPeople?: () => void;
   /** «Диагностика» этой встречи — из окна помощи (T36). */
   onDiagnostics?: () => void;
 }) {
@@ -143,6 +147,7 @@ export function MeetingHeader({
             )}
           </div>
           <div className="meeting-header__meta">
+            {!ended && <EncryptionMark meeting={meeting} onPeople={onPeople} />}
             {shared && (
               <button
                 type="button"

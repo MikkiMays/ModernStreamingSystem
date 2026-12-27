@@ -212,7 +212,8 @@ function fakeMeeting(
   context: Record<string, unknown> | null = { mode: 'telegram', rejoin: vi.fn() },
 ) {
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     telegram: true,
     context,
     snapshot: new Store({

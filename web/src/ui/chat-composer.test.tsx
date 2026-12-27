@@ -23,7 +23,8 @@ afterEach(cleanup);
 function fakeMeeting() {
   const order: string[] = [];
   const meeting = {
-    admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({
       id: 'room',
       participants: [{ id: 'self', name: 'Майя', status: 'ACTIVE', role: 'OWNER' }],

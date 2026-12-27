@@ -4438,5 +4438,135 @@
       "open-without-transform": "this browser does not stay silent, so Cord stops the connection",
       "error": "the check broke off"
     }
+  },
+  "encryption": {
+    "mark": {
+      "secured": "Encrypted",
+      "securedLabel": "The meeting is end-to-end encrypted. Open details",
+      "mixed": "Not everyone is verified",
+      "mixedLabel": "The meeting is encrypted. Not all participants are verified. Open details",
+      "unchecked": "Encrypted, not verified",
+      "uncheckedLabel": "The meeting is encrypted. Your device can't verify the participants. Open details",
+      "settling": "Setting up the key…",
+      "asking": "Waiting to be let in",
+      "nokey": "No key"
+    },
+    "panel": {
+      "title": "Encryption",
+      "on": {
+        "title": "End-to-end encryption is on",
+        "text": "Voice, camera, and screen share are encrypted on the participants' devices. The Cord server passes them along and can't decrypt them."
+      },
+      "asking": "You haven't been let in yet: you can't hear anyone, and no one can hear you",
+      "askingHeard": "You haven't been let in yet: you can't hear anyone for now",
+      "hear": {
+        "title": "Can hear and see you",
+        "empty": "No one yet: you're alone in the meeting",
+        "none": "No one yet"
+      },
+      "deaf": "Can't hear you",
+      "all": "All participants",
+      "note": {
+        "noLink": "You joined with a code, so your device can't verify the participants: the server could be standing between you and the meeting.",
+        "telegram": "This is a Telegram chat's meeting: it has no link with a secret, and participants aren't verified. Everyone the server shows in the list gets the key.",
+        "mixed": "“Not verified” means the person joined with a code, and the server could be standing between them and the meeting."
+      },
+      "server": {
+        "title": "The Cord server can see",
+        "people": "who's in the meeting, names, and when people join and leave",
+        "name": "the name of the meeting",
+        "media": "music and Cinema: what's playing and who started it — the server plays them",
+        "games": "games: moves, cards, words, and drawings — the server runs the game",
+        "traffic": "how much data you send and when — but not what it contains"
+      },
+      "off": {
+        "title": "Turned off in this kind of meeting for now",
+        "chat": "chat and files",
+        "board": "whiteboard",
+        "preview": "screen share preview"
+      },
+      "link": "The invite link carries a secret that devices use to verify each other. The Cord server doesn't receive it. The messenger you send the link through and your browser history can see it.",
+      "app": {
+        "browser": "You opened Cord in a browser: the app is loaded from the server every time you join. End-to-end encryption doesn't protect you if the app itself is swapped."
+      }
+    },
+    "trust": {
+      "link": "via link",
+      "unchecked": "not verified",
+      "uncheckedLabel": "Not verified: joined with a code"
+    },
+    "reason": {
+      "asks": "waiting to be let in",
+      "elder": "can let you in",
+      "joining": "connecting",
+      "unkeyed": "key not issued"
+    },
+    "tile": {
+      "asks": "Waiting to be let in",
+      "quiet": "Can't be heard yet",
+      "quietHint": "This participant's key hasn't arrived yet",
+      "nokey": "No key",
+      "nokeyHint": "Can't decrypt this participant. Cord is requesting the key again",
+      "reconnect": "Reconnecting…",
+      "hidden": "Hidden recipient"
+    },
+    "name": {
+      "fromServer": "The server gave this name: the participant hasn't confirmed it yet",
+      "empty": "Participant"
+    },
+    "door": {
+      "title": "A guest calls themselves “{{name}}”",
+      "text": "They joined with a code and aren't verified. Until someone lets them in, they can't hear or see the meeting.",
+      "plain": {
+        "title": "“{{name}}” is asking to join the meeting",
+        "text": "Your device can't verify participants. Let them in if you're expecting this person.",
+        "announce": "{{name}} is asking to join the meeting"
+      },
+      "admit": "Let in",
+      "admitting": "Letting in…",
+      "deny": "Don't let in",
+      "admitOf": "Let in {{name}}",
+      "failed": "Couldn't let them in",
+      "more": "Also asking: {{n}}",
+      "announce": "{{name}} is asking to join with a code",
+      "admitted": "{{name}} is in the meeting"
+    },
+    "waiting": {
+      "title": "Waiting to be let in",
+      "text": "You joined with a code. Any participant can let you in — they can see your request.",
+      "unheard": "No one can hear or see you yet",
+      "alone": "You joined with a code: you'll need to let in anyone who comes"
+    },
+    "hidden": {
+      "title": "{{sender}} has a recipient you can't see",
+      "text": "Their sound and video are paused on your device until the lists match.",
+      "more": "Details",
+      "departed": "{{sender}} is still encrypting for {{name}}, who has left",
+      "unknown": "{{sender}} is encrypting for a device that isn't in your list of participants",
+      "outside": "{{sender}} is encrypting for {{name}}, but according to the server this participant isn't in the meeting",
+      "others": "More recipients like this: {{n}}"
+    },
+    "nokey": {
+      "rejoining": "Updating the encryption keys…",
+      "title": "No encryption key",
+      "text": "Can't decrypt the participants. Cord is requesting the keys again.",
+      "action": "Reconnect"
+    },
+    "overflow": {
+      "title": "You need to reconnect",
+      "text": "Too many participants have come and gone during this meeting: new ones won't be able to hear you."
+    },
+    "off": {
+      "chat": {
+        "title": "Chat is off in an encrypted meeting for now",
+        "text": "Messages will come back once they are encrypted. Sending them now would mean showing them to the server."
+      },
+      "board": "Not available in an encrypted meeting yet"
+    },
+    "music": {
+      "server": "The server's sound",
+      "serverHint": "The Cord server plays the music: it isn't end-to-end encrypted",
+      "label": "Music, the server's sound"
+    }
   }
 }

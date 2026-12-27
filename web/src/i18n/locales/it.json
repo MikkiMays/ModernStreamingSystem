@@ -4482,5 +4482,135 @@
       "open-without-transform": "questo browser non tace da solo: Cord ferma la connessione",
       "error": "la verifica si è bloccata"
     }
+  },
+  "encryption": {
+    "mark": {
+      "secured": "Crittografata",
+      "securedLabel": "La riunione è protetta da crittografia end-to-end. Apri i dettagli",
+      "mixed": "Non tutti sono verificati",
+      "mixedLabel": "La riunione è crittografata. Non tutti i partecipanti sono verificati. Apri i dettagli",
+      "unchecked": "Crittografata, senza verifica",
+      "uncheckedLabel": "La riunione è crittografata. Il tuo dispositivo non può verificare i partecipanti. Apri i dettagli",
+      "settling": "Preparazione della chiave…",
+      "asking": "In attesa che ti facciano entrare",
+      "nokey": "Nessuna chiave"
+    },
+    "panel": {
+      "title": "Crittografia",
+      "on": {
+        "title": "La crittografia end-to-end è attiva",
+        "text": "Voce, videocamera e condivisione schermo vengono crittografate sui dispositivi dei partecipanti. Il server Cord le inoltra e non può decifrarle."
+      },
+      "asking": "Non ti hanno ancora fatto entrare: non senti nessuno e nessuno ti sente",
+      "askingHeard": "Non ti hanno ancora fatto entrare: per ora non senti nessuno",
+      "hear": {
+        "title": "Ti sentono e ti vedono",
+        "empty": "Ancora nessuno: nella riunione ci sei solo tu",
+        "none": "Ancora nessuno"
+      },
+      "deaf": "Non ti sentono",
+      "all": "Tutti i partecipanti",
+      "note": {
+        "noLink": "Hai usato un codice per entrare, quindi il tuo dispositivo non può verificare i partecipanti: tra te e la riunione potrebbe esserci il server.",
+        "telegram": "È la riunione di una chat Telegram: non ha un link con segreto e i partecipanti non vengono verificati. Riceve la chiave chiunque il server mostri nell'elenco.",
+        "mixed": "«Senza verifica» significa che la persona è entrata con un codice e che tra lei e la riunione potrebbe esserci il server."
+      },
+      "server": {
+        "title": "Il server Cord vede",
+        "people": "chi è nella riunione, i nomi, gli orari di ingresso e di uscita",
+        "name": "il nome della riunione",
+        "media": "musica e Cinema: cosa è in riproduzione e chi l'ha avviata — li riproduce il server",
+        "games": "giochi: mosse, carte, parole e disegni — la partita la gestisce il server",
+        "traffic": "quanti dati trasmetti e quando — ma non il loro contenuto"
+      },
+      "off": {
+        "title": "Per ora disattivati in una riunione così",
+        "chat": "chat e file",
+        "board": "lavagna",
+        "preview": "anteprima della condivisione schermo"
+      },
+      "link": "Il link di invito contiene un segreto con cui i dispositivi si verificano a vicenda. Il server Cord non lo riceve. Il link è visibile all'app di messaggistica con cui è stato inviato e nella cronologia del browser.",
+      "app": {
+        "browser": "Hai aperto Cord in un browser: l'app viene caricata dal server a ogni ingresso. La crittografia end-to-end non protegge dalla sostituzione dell'app stessa."
+      }
+    },
+    "trust": {
+      "link": "tramite link",
+      "unchecked": "senza verifica",
+      "uncheckedLabel": "Senza verifica: ingresso con codice"
+    },
+    "reason": {
+      "asks": "attende che lo facciano entrare",
+      "elder": "può farti entrare",
+      "joining": "connessione in corso",
+      "unkeyed": "chiave non assegnata"
+    },
+    "tile": {
+      "asks": "Attende che lo facciano entrare",
+      "quiet": "Non si sente ancora",
+      "quietHint": "La chiave di questo partecipante non è ancora arrivata",
+      "nokey": "Nessuna chiave",
+      "nokeyHint": "Impossibile decifrare questo partecipante. Cord richiede di nuovo la chiave",
+      "reconnect": "Riconnessione…",
+      "hidden": "Destinatario nascosto"
+    },
+    "name": {
+      "fromServer": "Nome comunicato dal server: il partecipante non l'ha ancora confermato",
+      "empty": "Partecipante"
+    },
+    "door": {
+      "title": "L'ospite dice di chiamarsi «{{name}}»",
+      "text": "È entrato con un codice e non è verificato. Finché non lo fanno entrare, non sente e non vede la riunione.",
+      "plain": {
+        "title": "«{{name}}» chiede di entrare nella riunione",
+        "text": "Il tuo dispositivo non può verificare i partecipanti. Fai entrare questa persona se la stai aspettando.",
+        "announce": "{{name}} chiede di entrare nella riunione"
+      },
+      "admit": "Fai entrare",
+      "admitting": "Ingresso in corso…",
+      "deny": "Non far entrare",
+      "admitOf": "Fai entrare {{name}}",
+      "failed": "Impossibile far entrare l'ospite",
+      "more": "Chiedono di entrare anche: {{n}}",
+      "announce": "{{name}} chiede di entrare con un codice",
+      "admitted": "{{name}} è nella riunione"
+    },
+    "waiting": {
+      "title": "In attesa che ti facciano entrare",
+      "text": "Hai usato un codice per entrare. Può farti entrare qualsiasi partecipante: tutti vedono la tua richiesta.",
+      "unheard": "Per ora nessuno ti sente né ti vede",
+      "alone": "Hai usato un codice per entrare: dovrai far entrare chi arriverà"
+    },
+    "hidden": {
+      "title": "{{sender}} ha un destinatario che non vedi",
+      "text": "Il suo audio e il suo video sono in pausa sul tuo dispositivo finché gli elenchi non coincidono.",
+      "more": "Dettagli",
+      "departed": "{{sender}} crittografa ancora per {{name}}, che è uscito",
+      "unknown": "{{sender}} crittografa per un dispositivo che non è nel tuo elenco dei partecipanti",
+      "outside": "{{sender}} crittografa per {{name}}, ma secondo il server questo partecipante non è nella riunione",
+      "others": "Altri destinatari così: {{n}}"
+    },
+    "nokey": {
+      "rejoining": "Aggiornamento delle chiavi di crittografia…",
+      "title": "Nessuna chiave di crittografia",
+      "text": "Impossibile decifrare i partecipanti. Cord richiede di nuovo le chiavi.",
+      "action": "Riconnettiti"
+    },
+    "overflow": {
+      "title": "Devi riconnetterti",
+      "text": "In questa riunione sono cambiati troppi partecipanti: i nuovi non potranno sentirti."
+    },
+    "off": {
+      "chat": {
+        "title": "Per ora la chat è disattivata in una riunione crittografata",
+        "text": "I messaggi torneranno quando saranno crittografati. Inviarli adesso significherebbe mostrarli al server."
+      },
+      "board": "Non ancora disponibile in una riunione crittografata"
+    },
+    "music": {
+      "server": "Audio del server",
+      "serverHint": "La musica la riproduce il server Cord: non è protetta da crittografia end-to-end",
+      "label": "Musica, audio del server"
+    }
   }
 }

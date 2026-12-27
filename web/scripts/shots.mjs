@@ -232,6 +232,40 @@ const SCREENS = {
     if (spills.length) throw new Error(`за краем панели: ${spills.join(', ')}`);
     return null;
   },
+  // Шифрование на образцах (`/kit` → «Шифрование»): раздел колонки той темы, что у страницы, — по той же причине,
+  // что у интеграций. Каждая группа — своим снимком, потом открытая панель. Язык — `--lang de`.
+  'kit-encryption': async (page, shoot) => {
+    await page.goto(new URL('/kit', base).href);
+    const theme = await page.evaluate(() => localStorage.getItem('cord:theme') ?? 'light');
+    const section = page.locator(`.kit__pane[data-theme='${theme}'] .kit-encryption`);
+    await section.waitFor();
+    await page.addStyleTag({
+      content: `.kit__bar { position: static !important; } .kit__pane:not([data-theme='${theme}']) { display: none; }`,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    // Имя «со слов сервера» помечается через полторы секунды.
+    await page.waitForTimeout(1800);
+    for (const group of await section.locator('[data-shot]').all())
+      await shoot(`kit-encryption-${await group.getAttribute('data-shot')}`, group);
+    const spills = await section.evaluate((root) =>
+      [...root.querySelectorAll('.kit-encryption__frame, .kit-encryption__stage, .person-tile')].flatMap(
+        (frame) => {
+          const edge = frame.getBoundingClientRect().right + 1;
+          return [...frame.querySelectorAll('*')]
+            .filter((element) => element.getBoundingClientRect().right > edge)
+            .filter((element) => !element.closest('svg, .screen-preview, .person-caption'))
+            .slice(0, 6)
+            .map((element) => `${element.tagName.toLowerCase()}.${element.className}`);
+        },
+      ),
+    );
+    if (spills.length) throw new Error(`за краем рамки: ${spills.join(', ')}`);
+    await section.locator('.encryption-mark').nth(1).click();
+    await page.getByRole('dialog').waitFor();
+    await page.waitForTimeout(500);
+    await shoot('kit-encryption-open');
+    return null;
+  },
   admin: (page, shoot) => admin(page, shoot),
   server: (page, shoot) => serverSettings(page, shoot),
 };
@@ -484,7 +518,8 @@ for (const [screen, open] of Object.entries(SCREENS)) {
         isMobile: width < 768,
         permissions: ['camera', 'microphone'],
         // Экраны ищутся по русским подписям; без языка Chromium взял бы en-US, и Cord — английский.
-        locale: 'ru-RU',
+        // `--lang de-DE` — для экранов без поиска по подписям (`kit-encryption`).
+        locale: args.lang ?? 'ru-RU',
         ignoreHTTPSErrors: !!args.dev,
       });
       await context.addInitScript((value) => localStorage.setItem('cord:theme', value), theme);
@@ -496,7 +531,10 @@ for (const [screen, open] of Object.entries(SCREENS)) {
         );
       const page = await context.newPage();
       const shoot = async (name, element, options = {}) => {
-        const file = path.join(out, `${name}-${size(width)}-${theme}.png`);
+        const file = path.join(
+          out,
+          `${name}-${size(width)}-${theme}${args.lang ? `-${args.lang.slice(0, 2)}` : ''}.png`,
+        );
         // Статичная заставка (`#cord-boot`) гаснет 200–400 мс после первого кадра React: снятый раньше кадр
         // выходит выцветшим, с эмблемой поверх экрана. Ждём, пока узел уйдёт из DOM.
         await page

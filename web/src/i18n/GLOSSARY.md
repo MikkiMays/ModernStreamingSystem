@@ -99,6 +99,20 @@
 | фишки                             | chips                          | fichas               | jetons                  | fiches                  | 筹码         | Chips               | fichas                   |
 | ставка                            | bet                            | apuesta              | mise                    | puntata                 | 下注         | Einsatz             | aposta                   |
 
+### Шифрование встречи
+
+«Впустить» здесь — дать участнику свой ключ; не путать с «подтвердить вход» у двери ведущего. Во всех текстах —
+«зашифрованная встреча», а не «шифрованная» и не «защищённая».
+
+| ru                         | en                    | es                           | fr                          | it                      | zh-Hans    | de                           | pt-BR                         |
+| -------------------------- | --------------------- | ---------------------------- | --------------------------- | ----------------------- | ---------- | ---------------------------- | ----------------------------- |
+| сквозное шифрование        | end-to-end encryption | cifrado de extremo a extremo | chiffrement de bout en bout | crittografia end-to-end | 端到端加密 | Ende-zu-Ende-Verschlüsselung | criptografia de ponta a ponta |
+| ключ (шифрования)          | key                   | clave                        | clé                         | chiave                  | 密钥       | Schlüssel                    | chave                         |
+| впустить (дать свой ключ)  | let in                | dejar entrar                 | faire entrer                | far entrare             | 允许进入   | hereinlassen                 | deixar entrar                 |
+| без проверки (участник)    | not verified          | sin verificar                | sans vérification           | senza verifica          | 未验证     | nicht überprüft              | sem verificação               |
+| по ссылке (чем проверен)   | via link              | por enlace                   | par lien                    | tramite link            | 通过链接   | per Link                     | pelo link                     |
+| секрет проверки (в ссылке) | verification secret   | secreto de verificación      | secret de vérification      | segreto di verifica     | 验证凭证   | Prüfgeheimnis                | segredo de verificação        |
+
 ### Покер (как в клиентах PokerStars на языке)
 
 | ru           | en                         | es                              | fr                               | it                          | zh-Hans             | de                         | pt-BR                      |

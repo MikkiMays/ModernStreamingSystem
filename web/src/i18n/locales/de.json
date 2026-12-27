@@ -4438,5 +4438,135 @@
       "open-without-transform": "dieser Browser schweigt nicht von selbst, Cord beendet die Verbindung",
       "error": "die Prüfung ist abgebrochen"
     }
+  },
+  "encryption": {
+    "mark": {
+      "secured": "Verschlüsselt",
+      "securedLabel": "Das Meeting ist Ende-zu-Ende-verschlüsselt. Details öffnen",
+      "mixed": "Nicht alle sind überprüft",
+      "mixedLabel": "Das Meeting ist verschlüsselt. Nicht alle Teilnehmer sind überprüft. Details öffnen",
+      "unchecked": "Verschlüsselt, nicht überprüft",
+      "uncheckedLabel": "Das Meeting ist verschlüsselt. Dein Gerät kann die Teilnehmer nicht überprüfen. Details öffnen",
+      "settling": "Schlüssel wird eingerichtet…",
+      "asking": "Warten, bis dich jemand hereinlässt",
+      "nokey": "Kein Schlüssel"
+    },
+    "panel": {
+      "title": "Verschlüsselung",
+      "on": {
+        "title": "Ende-zu-Ende-Verschlüsselung ist eingeschaltet",
+        "text": "Sprache, Kamera und Bildschirmfreigabe werden auf den Geräten der Teilnehmer verschlüsselt. Der Cord-Server leitet sie weiter und kann sie nicht entschlüsseln."
+      },
+      "asking": "Du wurdest noch nicht hereingelassen: Du hörst niemanden, und niemand hört dich",
+      "askingHeard": "Du wurdest noch nicht hereingelassen: Du hörst vorerst niemanden",
+      "hear": {
+        "title": "Dich hören und sehen",
+        "empty": "Noch niemand: Du bist allein im Meeting",
+        "none": "Noch niemand"
+      },
+      "deaf": "Dich hören nicht",
+      "all": "Alle Teilnehmer",
+      "note": {
+        "noLink": "Du bist mit einem Code beigetreten, deshalb kann dein Gerät die Teilnehmer nicht überprüfen: Zwischen dir und dem Meeting könnte der Server stehen.",
+        "telegram": "Das ist das Meeting eines Telegram-Chats: Es hat keinen Link mit Geheimnis, die Teilnehmer werden nicht überprüft. Den Schlüssel erhält jeder, den der Server in der Liste zeigt.",
+        "mixed": "„Nicht überprüft“ heißt: Die Person ist mit einem Code beigetreten, und zwischen ihr und dem Meeting könnte der Server stehen."
+      },
+      "server": {
+        "title": "Der Cord-Server sieht",
+        "people": "wer im Meeting ist, Namen, Zeiten von Beitritt und Verlassen",
+        "name": "den Namen des Meetings",
+        "media": "Musik und Kino: was läuft und wer es gestartet hat – der Server spielt sie ab",
+        "games": "Spiele: Züge, Karten, Wörter und Zeichnungen – der Server leitet das Spiel",
+        "traffic": "wie viele Daten du wann überträgst – aber nicht ihren Inhalt"
+      },
+      "off": {
+        "title": "In so einem Meeting vorerst ausgeschaltet",
+        "chat": "Chat und Dateien",
+        "board": "Whiteboard",
+        "preview": "Vorschau der Bildschirmfreigabe"
+      },
+      "link": "Der Einladungslink trägt ein Geheimnis, mit dem sich die Geräte gegenseitig überprüfen. Der Cord-Server erhält es nicht. Den Link sehen der Messenger, über den er verschickt wurde, und der Browserverlauf.",
+      "app": {
+        "browser": "Du hast Cord im Browser geöffnet: Die App wird bei jedem Beitritt vom Server geladen. Vor einem Austausch der App selbst schützt die Ende-zu-Ende-Verschlüsselung nicht."
+      }
+    },
+    "trust": {
+      "link": "per Link",
+      "unchecked": "nicht überprüft",
+      "uncheckedLabel": "Nicht überprüft: mit Code beigetreten"
+    },
+    "reason": {
+      "asks": "wartet auf Einlass",
+      "elder": "kann dich hereinlassen",
+      "joining": "verbindet sich",
+      "unkeyed": "kein Schlüssel ausgegeben"
+    },
+    "tile": {
+      "asks": "Wartet auf Einlass",
+      "quiet": "Noch nicht zu hören",
+      "quietHint": "Der Schlüssel dieses Teilnehmers ist noch nicht angekommen",
+      "nokey": "Kein Schlüssel",
+      "nokeyHint": "Dieser Teilnehmer lässt sich nicht entschlüsseln. Cord fordert den Schlüssel erneut an",
+      "reconnect": "Verbindet sich neu…",
+      "hidden": "Verborgener Empfänger"
+    },
+    "name": {
+      "fromServer": "Den Namen hat der Server genannt: Der Teilnehmer hat ihn noch nicht bestätigt",
+      "empty": "Teilnehmer"
+    },
+    "door": {
+      "title": "Der Gast nennt sich „{{name}}“",
+      "text": "Er ist mit einem Code beigetreten und nicht überprüft. Solange ihn niemand hereinlässt, hört und sieht er das Meeting nicht.",
+      "plain": {
+        "title": "„{{name}}“ möchte dem Meeting beitreten",
+        "text": "Dein Gerät kann die Teilnehmer nicht überprüfen. Lass die Person herein, wenn du sie erwartest.",
+        "announce": "{{name}} möchte dem Meeting beitreten"
+      },
+      "admit": "Hereinlassen",
+      "admitting": "Wird hereingelassen…",
+      "deny": "Nicht hereinlassen",
+      "admitOf": "{{name}} hereinlassen",
+      "failed": "Hereinlassen hat nicht geklappt",
+      "more": "Weitere Anfragen: {{n}}",
+      "announce": "{{name}} möchte mit einem Code beitreten",
+      "admitted": "{{name}} ist im Meeting"
+    },
+    "waiting": {
+      "title": "Warten, bis dich jemand hereinlässt",
+      "text": "Du bist mit einem Code beigetreten. Jeder Teilnehmer kann dich hereinlassen – alle sehen deine Anfrage.",
+      "unheard": "Noch hört und sieht dich niemand",
+      "alone": "Du bist mit einem Code beigetreten: Wer noch kommt, muss hereingelassen werden"
+    },
+    "hidden": {
+      "title": "{{sender}} hat einen Empfänger, den du nicht siehst",
+      "text": "Ton und Video dieses Teilnehmers sind auf deinem Gerät angehalten, bis die Listen übereinstimmen.",
+      "more": "Details",
+      "departed": "{{sender}} verschlüsselt noch für {{name}}, der das Meeting verlassen hat",
+      "unknown": "{{sender}} verschlüsselt für ein Gerät, das nicht in deiner Teilnehmerliste steht",
+      "outside": "{{sender}} verschlüsselt für {{name}}, laut Server ist dieser Teilnehmer aber nicht im Meeting",
+      "others": "Weitere solche Empfänger: {{n}}"
+    },
+    "nokey": {
+      "rejoining": "Verschlüsselungsschlüssel werden erneuert…",
+      "title": "Kein Schlüssel für die Verschlüsselung",
+      "text": "Die Teilnehmer lassen sich nicht entschlüsseln. Cord fordert die Schlüssel erneut an.",
+      "action": "Neu verbinden"
+    },
+    "overflow": {
+      "title": "Du musst dich neu verbinden",
+      "text": "In diesem Meeting haben zu viele Teilnehmer gewechselt: Neue werden dich nicht hören können."
+    },
+    "off": {
+      "chat": {
+        "title": "Der Chat ist in einem verschlüsselten Meeting vorerst ausgeschaltet",
+        "text": "Nachrichten kommen zurück, sobald sie verschlüsselt werden. Sie jetzt zu senden hieße, sie dem Server zu zeigen."
+      },
+      "board": "In einem verschlüsselten Meeting noch nicht verfügbar"
+    },
+    "music": {
+      "server": "Ton vom Server",
+      "serverHint": "Die Musik spielt der Cord-Server ab: Sie ist nicht Ende-zu-Ende-verschlüsselt",
+      "label": "Musik, Ton vom Server"
+    }
   }
 }

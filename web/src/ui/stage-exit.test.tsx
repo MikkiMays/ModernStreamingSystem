@@ -85,7 +85,8 @@ function fakeMeeting(room: Partial<Snapshot>) {
     return now.chess ? 'chess' : now.poker ? 'poker' : now.watch ? 'cinema' : null;
   };
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot,
     viewing,
     pinnedCamera: new Store(null),

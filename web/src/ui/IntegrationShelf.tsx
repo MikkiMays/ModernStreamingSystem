@@ -11,6 +11,8 @@ export interface ShelfView {
   live?: Partial<Record<ShelfId, string>>;
   /** Какая соседняя группа мешает открыть эту — её имя. */
   blockedBy?: Partial<Record<ShelfId, string>>;
+  /** Чего в этой встрече нет вовсе — причина целиком («В зашифрованной встрече пока недоступна»). */
+  off?: Partial<Record<ShelfId, string>>;
   /** Кому карточка за чертой открывается — тому она кнопка, как готовые группы (Telegram — `telegramOpens`). */
   opens?: Partial<Record<ShelfId, boolean>>;
   /** Строка карточки за чертой, когда она не кнопка (`telegramFact`); без неё — обычная подсказка. */
@@ -28,6 +30,7 @@ export function IntegrationShelf({
   hints = {},
   live = {},
   blockedBy = {},
+  off = {},
   opens = {},
   facts = {},
   onOpen,
@@ -46,7 +49,7 @@ export function IntegrationShelf({
         type="button"
         className="service-group"
         data-active={now ? 'true' : undefined}
-        disabled={!!blocked}
+        disabled={!!blocked || !!off[item.id]}
         style={item.brand ? paint(item.brand) : undefined}
         onClick={() => onOpen(item.id)}
       >
@@ -56,9 +59,10 @@ export function IntegrationShelf({
         <span className="service-group__text">
           <b>{shelfName(t, item.id)}</b>
           <small>
-            {blocked
-              ? t(($) => $.integrations.blocked, { name: blocked })
-              : (hints[item.id] ?? shelfHint(t, item.id))}
+            {off[item.id] ??
+              (blocked
+                ? t(($) => $.integrations.blocked, { name: blocked })
+                : (hints[item.id] ?? shelfHint(t, item.id)))}
           </small>
           {now && <span className="service-group__live">{now}</span>}
         </span>

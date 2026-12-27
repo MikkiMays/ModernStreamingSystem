@@ -1,6 +1,7 @@
 export const TOKENS_PATH: string;
 export function declarations(css: string, matches: (selector: string) => boolean): Record<string, string>;
-export function theme(css: string, name: 'light' | 'dark' | 'stage'): Record<string, string>;
+/** Имя темы, палитры или сцены в палитре: `dark`, `stage`, `<палитра>`, `<палитра>/stage`. */
+export function theme(css: string, name: string): Record<string, string>;
 export function resolve(vars: Record<string, string>, value: string, depth?: number): string;
 export function parse(value: string): [number, number, number, number];
 export function contrast(fg: string, bg: string): number;

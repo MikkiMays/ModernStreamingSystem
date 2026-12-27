@@ -567,7 +567,8 @@ function meetingWith(can: string[], extra: Record<string, unknown> = {}) {
     ...extra,
   });
   return {
-    admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     music: new MusicFeed(
       new MusicApi({ roomId: 'room', participantId: 'self', credential: 'token' } as Meeting['admission']),
     ),
@@ -704,7 +705,8 @@ const person = (id: string, name: string, extra: Partial<Participant> = {}): Par
 
 function sidebarMeeting(titleLocked: boolean) {
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     telegram: false,
     snapshot: new Store({
       id: 'room',

@@ -259,7 +259,8 @@ describe('история на экране конца', () => {
   }) => {
     const api = { files: vi.fn(files) };
     const meeting = {
-      admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+      admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: {} },
+      encryption: new Store(null),
       snapshot: new Store({ id: 'room', closedAt, participants: [], messages }),
       ended: new Store('Конец'),
       messagesKept: new Store(messagesKept),

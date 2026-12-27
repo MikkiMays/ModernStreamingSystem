@@ -161,6 +161,8 @@ export const PAIRS = {
     ['--success', '--surface-1', 4.5],
     ['--warning', '--bg', 4.5],
     ['--warning', '--surface-1', 4.5],
+    // «Без проверки» в панели «Шифрование».
+    ['--warning', '--surface-3', 4.5],
     ['--accent-fill', '--bg', 3],
     ['--accent-fill', '--surface-1', 3],
     ['--accent', '--bg', 3],
@@ -202,6 +204,8 @@ export const PAIRS = {
     ['--success', '--surface-1', 4.5],
     ['--warning', '--bg', 4.5],
     ['--warning', '--surface-1', 4.5],
+    // «Без проверки» в панели «Шифрование».
+    ['--warning', '--surface-3', 4.5],
     ['--accent-fill', '--bg', 3],
     ['--accent-fill', '--surface-1', 3],
     ['--accent', '--bg', 3],

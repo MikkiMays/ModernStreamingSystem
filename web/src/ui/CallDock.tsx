@@ -25,6 +25,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { desktopCaptureAudio, desktopPicker, selectCaptureSource } from '../core/desktop-capture';
 import type { Meeting } from '../core/meeting';
+import { encrypted } from '../core/meeting-encryption';
 import { CapturePicker, type CaptureChoice } from './CapturePicker';
 import { deviceCapture } from '../media/capture';
 import { screenLimit } from '../media/capabilities';
@@ -132,7 +133,9 @@ export function CallDock({
   /** Есть ли пункты над группами «ещё» — переворот, показ, «свернуть в окно». */
   const leading = coarse || pip.available || pip.active;
   /** Непрочитанные в чате (R87) — кружком на кнопке чата, на телефоне — на «ещё». */
-  const unread = useStore(meeting.unread);
+  const count = useStore(meeting.unread);
+  // Чат в зашифрованной встрече пока выключен: звать туда не с чем.
+  const unread = encrypted(meeting.admission) ? 0 : count;
   /*
     Показ экрана. В клиенте на Electron источник выбирают в нашем окне (E01-B2): выбор уходит
     оболочке запросом с ответом, и только потом `getDisplayMedia` — оболочка отдаст ровно его.

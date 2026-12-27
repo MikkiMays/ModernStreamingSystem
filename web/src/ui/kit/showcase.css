@@ -180,3 +180,64 @@
 .kit-integrations__frame > .panel-body {
   padding-top: var(--space-4);
 }
+
+/* Шифрование: состояния на образцах. Рамки — ширина панели и сцены, на телефоне — всё окно. */
+.kit-encryption {
+  display: grid;
+  gap: var(--space-6);
+}
+.kit-encryption__group {
+  display: grid;
+  gap: var(--space-4);
+}
+.kit-encryption__group > h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+.kit-encryption__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+.kit-encryption__mark {
+  display: inline-flex;
+}
+.kit-encryption__sample {
+  display: grid;
+  flex: none;
+  gap: var(--space-2);
+  width: min(var(--frame), calc(100vw - 2 * var(--space-6)));
+  margin: 0;
+}
+.kit-encryption__frame {
+  overflow: hidden;
+  padding: var(--space-4);
+  border-radius: var(--radius-4);
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+}
+.kit-encryption__frame[data-popover] {
+  background: var(--surface-3);
+}
+.kit-encryption__stage {
+  position: relative;
+  height: 17rem;
+  overflow: hidden;
+  border-radius: var(--radius-4);
+  background: radial-gradient(120% 90% at 50% 0%, var(--stage-tile-2), var(--stage-bg));
+  color: var(--stage-text);
+}
+.kit-encryption__stage[data-tall] {
+  height: 36rem;
+}
+.kit-encryption__tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-4);
+  background: var(--stage-bg);
+}

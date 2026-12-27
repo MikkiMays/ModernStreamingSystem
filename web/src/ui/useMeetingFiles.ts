@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
 import type { Meeting } from '../core/meeting';
+import { encrypted } from '../core/meeting-encryption';
 import { useStore } from './primitives';
 
 /**
@@ -24,7 +25,8 @@ export function useMeetingFiles(meeting: Meeting, poll = false) {
   const files = useQuery({
     queryKey: ['files', snapshot.id, meeting.admission.participantId],
     queryFn: meeting.api.files,
-    enabled: !door,
+    // В зашифрованной встрече вложений нет: ядро их пока не принимает.
+    enabled: !door && !encrypted(meeting.admission),
     refetchInterval: (query) => (poll && !roomGone(query.state.error) ? 5000 : false),
     retry: (count, error) => !roomGone(error) && count < 3,
   });

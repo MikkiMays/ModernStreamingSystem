@@ -30,7 +30,7 @@ function serve() {
   );
 }
 
-function meetingWith(can: string[]) {
+function meetingWith(can: string[], e2ee?: number) {
   const snapshot = new Store({
     participants: [{ id: 'self', owner: true, status: 'CONNECTED' }],
     integrationsAllowed: true,
@@ -48,7 +48,7 @@ function meetingWith(can: string[]) {
     if (type === 'board.open') bringBoard();
   });
   const meeting = {
-    admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: { e2ee } },
     // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
     music: new MusicFeed(
       new MusicApi({ roomId: 'room', participantId: 'self', credential: 'token' } as Meeting['admission']),
@@ -98,6 +98,16 @@ describe('доска из «Интеграций» (R164)', () => {
     expect(meeting.command).toHaveBeenCalledWith('board.open');
     // Доска на сцене — панель снова витрина, карточка говорит, что доска открыта.
     await waitFor(() => expect(card()).toHaveTextContent('Доска открыта'));
+  });
+
+  it('зашифрованная встреча — карточка неактивна и говорит почему; остальные работают как всегда', () => {
+    serve();
+    mount(meetingWith(['board.open'], 1));
+    expect(card()).toBeDisabled();
+    expect(card()).toHaveTextContent('В зашифрованной встрече пока недоступна');
+    expect(screen.getByRole('button', { name: /^Музыка/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Игры/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Кинозал/ })).toBeEnabled();
   });
 
   it('«Интеграции» над шагом — отказ: ничего не открылось', () => {

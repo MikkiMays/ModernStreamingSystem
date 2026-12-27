@@ -10,10 +10,15 @@ import { CallDock, type CallDockProps } from './CallDock';
   числом непрочитанных (R87). На телефоне чат живёт в «ещё» — кружок на «ещё» и число у пункта.
 */
 
-function fakeMeeting({ screen = false, unread = 0, presenter = '' } = {}) {
+function fakeMeeting({
+  screen = false,
+  unread = 0,
+  presenter = '',
+  e2ee = undefined as number | undefined,
+} = {}) {
   const person = (id: string, name: string, sharing: boolean) => ({ id, name, screen: sharing });
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: { e2ee } },
     snapshot: new Store({
       participants: [person('me', 'Я', screen), person('ann', 'Аня', presenter === 'ann')],
     }),
@@ -122,6 +127,11 @@ describe('непрочитанные в чате (R87)', () => {
     ).toHaveTextContent('9+');
     act(() => meeting.unread.set(1));
     expect(screen.getByRole('button', { name: 'Чат, 1 непрочитанное' })).toBeInTheDocument();
+  });
+
+  it('зашифрованная встреча: чата в ней нет — и счёта непрочитанных тоже', () => {
+    dock(fakeMeeting({ unread: 3, e2ee: 1 }));
+    expect(screen.getByRole('button', { name: 'Чат' }).querySelector('.dock-badge')).toBeNull();
   });
 
   it('телефон: кружок на «ещё», число — у пункта «Чат и файлы»', async () => {

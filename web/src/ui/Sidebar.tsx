@@ -21,11 +21,14 @@ import {
 } from 'lucide-react';
 import type { Participant } from '../api/types';
 import type { Meeting } from '../core/meeting';
+import { encrypted } from '../core/meeting-encryption';
 import { Avatar, useStore } from './primitives';
 import { Button, IconButton, Tab, TabList, TabPanel, Tabs } from './kit';
 import { Track } from 'livekit-client';
 import { Services } from './Services';
 import { ParticipantMenu } from './ParticipantMenu';
+import { ChatOff } from './encryption/ChatOff';
+import { PeerName } from './encryption/names';
 import { PersonVia } from './person-via';
 import { allowed } from '../core/permissions';
 import { serverInfo } from '../core/session';
@@ -87,6 +90,8 @@ export function Sidebar({
   const input = useRef<HTMLTextAreaElement>(null);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queryClient = useQueryClient();
+  // Чат и файлы в зашифрованной встрече ядро отвергает (`E2EE_CONTENT`): панель до отказа не доводит.
+  const sealed = encrypted(meeting.admission);
   const { files, door } = useMeetingFiles(meeting, panel === 'chat');
   useEffect(() => {
     const next = Math.min(
@@ -324,7 +329,7 @@ export function Sidebar({
                   <VoiceAvatar meeting={meeting} person={p} />
                   <div className="participant-info">
                     <strong>
-                      {p.name}
+                      <PeerName meeting={meeting} id={p.id} name={p.name} own={p.id === self?.id} />
                       {p.id === self?.id ? t(($) => $.sidebar.you) : ''}
                     </strong>
                     {/* Гость по пропуску (шаг 4б, волна 2): вместо «Участник» — кто его привёл; выдавший удалил
@@ -390,264 +395,272 @@ export function Sidebar({
               ))}
           </div>
         </TabPanel>
-        <TabPanel
-          value="chat"
-          className="chat-panel"
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            attach(e.dataTransfer.files);
-          }}
-        >
-          <div className="retention-note">{t(($) => $.sidebar.retention)}</div>
-          <input
-            type="file"
-            ref={fileInput}
-            hidden
-            multiple
-            aria-label={t(($) => $.sidebar.attach)}
-            onChange={(e) => {
-              attach(e.target.files);
-              e.target.value = '';
-            }}
-          />
-          <div
-            className="messages"
-            ref={scroll}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-            }}
-            aria-label={t(($) => $.sidebar.log)}
-            role="log"
-            aria-live="polite"
-          >
-            {!timeline.length && (
-              <div className="chat-empty">
-                <span className="chat-empty-icon">
-                  <Paperclip size={24} />
-                </span>
-                <strong>{t(($) => $.sidebar.emptyTitle)}</strong>
-                {/* После конца писать уже некуда, а у вышедшего чат пуст не потому, что в нём ничего не было. */}
-                {ended ? (
-                  !over && <p>{t(($) => $.meeting.view.comeBack)}</p>
-                ) : (
-                  <p>{t(($) => $.sidebar.emptyText)}</p>
-                )}
-              </div>
-            )}
-            {timeline.map((entry) =>
-              entry.kind === 'message' ? (
-                <div
-                  className={'message' + (entry.message.participantId === self?.id ? ' own' : '')}
-                  key={entry.id}
-                >
-                  <div className="message-meta">
-                    <strong>{entry.message.name}</strong>
-                    {time(entry.at)}
-                  </div>
-                  <div className="message-body">
-                    <p>
-                      <ChatText text={entry.message.text} />
-                    </p>
-                    <IconButton
-                      size="sm"
-                      label={t(($) => $.sidebar.copy)}
-                      className="message-copy"
-                      onClick={() => void copyMessage(entry.message.text)}
-                    >
-                      <Copy size={16} />
-                    </IconButton>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  className={'message attachment-message' + (entry.file.ownerId === self?.id ? ' own' : '')}
-                  key={entry.id}
-                >
-                  <div className="message-meta">
-                    <strong>
-                      {snapshot.participants.find((p) => p.id === entry.file.ownerId)?.name ??
-                        t(($) => $.sidebar.someone)}
-                    </strong>
-                    {time(entry.at)}
-                  </div>
-                  <div className="file-row">
-                    <span className="file-icon">
-                      <File size={20} />
-                    </span>
-                    <div>
-                      <strong title={entry.file.name}>{entry.file.name}</strong>
-                      <small>
-                        {formatBytes(t, entry.file.size)} · {t(($) => $.sidebar.temporary)}
-                      </small>
-                      <ExecutableNote file={entry.file} />
-                    </div>
-                    {canOpenOnBoard && boardFileKind(entry.file.name) === 'board' && (
-                      <IconButton
-                        label={t(($) => $.sidebar.openOnBoardOf, { name: entry.file.name })}
-                        title={t(($) => $.sidebar.openOnBoard)}
-                        onClick={() => void openOnBoard(entry.file)}
-                      >
-                        <Presentation size={20} />
-                      </IconButton>
-                    )}
-                    {/* За дверью файл не скачать: строка остаётся как часть прочитанного, кнопка — нет. */}
-                    {!door && (
-                      <IconButton
-                        label={t(($) => $.sidebar.download, { name: entry.file.name })}
-                        onClick={() =>
-                          void meeting.api
-                            .download(entry.file)
-                            .catch((e) => setError(failureText(e, 'files')))
-                        }
-                      >
-                        <Download size={20} />
-                      </IconButton>
-                    )}
-                  </div>
-                </div>
-              ),
-            )}
-            {files.data
-              ?.filter((f) => !f.completedAt && f.expiresAt > Date.now() && f.name !== uploading.name)
-              .map((file) => (
-                <div className="file-row" key={file.id}>
-                  <span className="file-icon">
-                    <FileUp size={20} />
-                  </span>
-                  <div>
-                    <strong>{file.name}</strong>
-                    <small>{t(($) => $.sidebar.unfinished)}</small>
-                  </div>
-                  <IconButton
-                    label={t(($) => $.sidebar.dropUnfinished, { name: file.name })}
-                    onClick={() =>
-                      void meeting.api
-                        .cancel(file.id)
-                        .then(() => queryClient.invalidateQueries({ queryKey: ['files', snapshot.id] }))
-                        .catch((e) => setError(failureText(e, 'files')))
-                    }
-                  >
-                    <X size={20} />
-                  </IconButton>
-                </div>
-              ))}
-            {!door && files.isError && !roomGone(files.error) && (
-              <p className="form-error">{t(($) => $.sidebar.filesFailed)}</p>
-            )}
-          </div>
-          {uploading.status !== 'idle' && (
-            <div className="upload-progress">
-              <strong>{uploading.name}</strong>
-              <progress value={uploading.progress} max={1} aria-label={t(($) => $.sidebar.progress)} />
-              <div>
-                <span>
-                  {uploading.status === 'paused'
-                    ? t(($) => $.sidebar.paused)
-                    : uploading.status === 'done'
-                      ? t(($) => $.sidebar.done)
-                      : uploading.status === 'error'
-                        ? t(($) => $.sidebar.failed)
-                        : Math.round(uploading.progress * 100) + '%'}
-                </span>
-                {uploading.status === 'uploading' ? (
-                  <IconButton
-                    size="sm"
-                    label={t(($) => $.sidebar.pause)}
-                    onClick={() => void meeting.uploader.pause()}
-                  >
-                    <Pause size={16} />
-                  </IconButton>
-                ) : (
-                  ['paused', 'error'].includes(uploading.status) && (
-                    <IconButton
-                      size="sm"
-                      label={t(($) => $.sidebar.resume)}
-                      disabled={!writable}
-                      onClick={() => meeting.uploader.resume()}
-                    >
-                      <Play size={16} />
-                    </IconButton>
-                  )
-                )}
-                <IconButton
-                  size="sm"
-                  label={uploading.status === 'done' ? t(($) => $.sidebar.hide) : t(($) => $.sidebar.cancel)}
-                  onClick={() => void meeting.uploader.cancel()}
-                >
-                  <X size={16} />
-                </IconButton>
-              </div>
-              {uploading.error && <p className="form-error">{uploading.error}</p>}
-            </div>
-          )}
-          {refusal && (
-            <p className="composer-refusal" role="alert">
-              {refusal}
-            </p>
-          )}
-          <ChatAttachments
-            files={pending}
-            onRemove={(id) => setPending((current) => current.filter((item) => item.id !== id))}
-          />
-          <form
-            className="composer"
-            onSubmit={(e) => {
+        {sealed ? (
+          <TabPanel value="chat" className="chat-panel">
+            <ChatOff />
+          </TabPanel>
+        ) : (
+          <TabPanel
+            value="chat"
+            className="chat-panel"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
               e.preventDefault();
-              void send();
+              attach(e.dataTransfer.files);
             }}
           >
-            <IconButton
-              label={t(($) => $.sidebar.attach)}
-              className="composer__attach"
-              disabled={!writable}
-              onClick={() => fileInput.current?.click()}
-            >
-              <Paperclip size={20} />
-            </IconButton>
-            <textarea
-              ref={input}
-              className="composer__input"
-              aria-label={t(($) => $.sidebar.message)}
-              placeholder={ended ? t(($) => $.sidebar.ended) : t(($) => $.sidebar.placeholder)}
-              rows={1}
-              maxLength={4000}
-              value={draft}
-              disabled={!writable}
+            <div className="retention-note">{t(($) => $.sidebar.retention)}</div>
+            <input
+              type="file"
+              ref={fileInput}
+              hidden
+              multiple
+              aria-label={t(($) => $.sidebar.attach)}
               onChange={(e) => {
-                setDraft(e.target.value);
-                if (refusal) setRefusal('');
-              }}
-              onPaste={(e) => {
-                // Скриншот из буфера — вложением с превью (R94); текст вставляется как обычно.
-                const image = pastedImage(e.clipboardData);
-                if (!image) return;
-                e.preventDefault();
-                attach([image]);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  e.currentTarget.form?.requestSubmit();
-                }
+                attach(e.target.files);
+                e.target.value = '';
               }}
             />
-            <IconButton
-              label={t(($) => $.sidebar.send)}
-              type="submit"
-              className="composer__send"
-              disabled={(!draft.trim() && !pending.length) || sending || !writable}
+            <div
+              className="messages"
+              ref={scroll}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              }}
+              aria-label={t(($) => $.sidebar.log)}
+              role="log"
+              aria-live="polite"
             >
-              <Send size={20} />
-            </IconButton>
-          </form>
-          {feedback && (
-            <p className="chat-feedback" role="status">
-              {feedback}
-            </p>
-          )}
-        </TabPanel>
+              {!timeline.length && (
+                <div className="chat-empty">
+                  <span className="chat-empty-icon">
+                    <Paperclip size={24} />
+                  </span>
+                  <strong>{t(($) => $.sidebar.emptyTitle)}</strong>
+                  {/* После конца писать уже некуда, а у вышедшего чат пуст не потому, что в нём ничего не было. */}
+                  {ended ? (
+                    !over && <p>{t(($) => $.meeting.view.comeBack)}</p>
+                  ) : (
+                    <p>{t(($) => $.sidebar.emptyText)}</p>
+                  )}
+                </div>
+              )}
+              {timeline.map((entry) =>
+                entry.kind === 'message' ? (
+                  <div
+                    className={'message' + (entry.message.participantId === self?.id ? ' own' : '')}
+                    key={entry.id}
+                  >
+                    <div className="message-meta">
+                      <strong>{entry.message.name}</strong>
+                      {time(entry.at)}
+                    </div>
+                    <div className="message-body">
+                      <p>
+                        <ChatText text={entry.message.text} />
+                      </p>
+                      <IconButton
+                        size="sm"
+                        label={t(($) => $.sidebar.copy)}
+                        className="message-copy"
+                        onClick={() => void copyMessage(entry.message.text)}
+                      >
+                        <Copy size={16} />
+                      </IconButton>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    className={'message attachment-message' + (entry.file.ownerId === self?.id ? ' own' : '')}
+                    key={entry.id}
+                  >
+                    <div className="message-meta">
+                      <strong>
+                        {snapshot.participants.find((p) => p.id === entry.file.ownerId)?.name ??
+                          t(($) => $.sidebar.someone)}
+                      </strong>
+                      {time(entry.at)}
+                    </div>
+                    <div className="file-row">
+                      <span className="file-icon">
+                        <File size={20} />
+                      </span>
+                      <div>
+                        <strong title={entry.file.name}>{entry.file.name}</strong>
+                        <small>
+                          {formatBytes(t, entry.file.size)} · {t(($) => $.sidebar.temporary)}
+                        </small>
+                        <ExecutableNote file={entry.file} />
+                      </div>
+                      {canOpenOnBoard && boardFileKind(entry.file.name) === 'board' && (
+                        <IconButton
+                          label={t(($) => $.sidebar.openOnBoardOf, { name: entry.file.name })}
+                          title={t(($) => $.sidebar.openOnBoard)}
+                          onClick={() => void openOnBoard(entry.file)}
+                        >
+                          <Presentation size={20} />
+                        </IconButton>
+                      )}
+                      {/* За дверью файл не скачать: строка остаётся как часть прочитанного, кнопка — нет. */}
+                      {!door && (
+                        <IconButton
+                          label={t(($) => $.sidebar.download, { name: entry.file.name })}
+                          onClick={() =>
+                            void meeting.api
+                              .download(entry.file)
+                              .catch((e) => setError(failureText(e, 'files')))
+                          }
+                        >
+                          <Download size={20} />
+                        </IconButton>
+                      )}
+                    </div>
+                  </div>
+                ),
+              )}
+              {files.data
+                ?.filter((f) => !f.completedAt && f.expiresAt > Date.now() && f.name !== uploading.name)
+                .map((file) => (
+                  <div className="file-row" key={file.id}>
+                    <span className="file-icon">
+                      <FileUp size={20} />
+                    </span>
+                    <div>
+                      <strong>{file.name}</strong>
+                      <small>{t(($) => $.sidebar.unfinished)}</small>
+                    </div>
+                    <IconButton
+                      label={t(($) => $.sidebar.dropUnfinished, { name: file.name })}
+                      onClick={() =>
+                        void meeting.api
+                          .cancel(file.id)
+                          .then(() => queryClient.invalidateQueries({ queryKey: ['files', snapshot.id] }))
+                          .catch((e) => setError(failureText(e, 'files')))
+                      }
+                    >
+                      <X size={20} />
+                    </IconButton>
+                  </div>
+                ))}
+              {!door && files.isError && !roomGone(files.error) && (
+                <p className="form-error">{t(($) => $.sidebar.filesFailed)}</p>
+              )}
+            </div>
+            {uploading.status !== 'idle' && (
+              <div className="upload-progress">
+                <strong>{uploading.name}</strong>
+                <progress value={uploading.progress} max={1} aria-label={t(($) => $.sidebar.progress)} />
+                <div>
+                  <span>
+                    {uploading.status === 'paused'
+                      ? t(($) => $.sidebar.paused)
+                      : uploading.status === 'done'
+                        ? t(($) => $.sidebar.done)
+                        : uploading.status === 'error'
+                          ? t(($) => $.sidebar.failed)
+                          : Math.round(uploading.progress * 100) + '%'}
+                  </span>
+                  {uploading.status === 'uploading' ? (
+                    <IconButton
+                      size="sm"
+                      label={t(($) => $.sidebar.pause)}
+                      onClick={() => void meeting.uploader.pause()}
+                    >
+                      <Pause size={16} />
+                    </IconButton>
+                  ) : (
+                    ['paused', 'error'].includes(uploading.status) && (
+                      <IconButton
+                        size="sm"
+                        label={t(($) => $.sidebar.resume)}
+                        disabled={!writable}
+                        onClick={() => meeting.uploader.resume()}
+                      >
+                        <Play size={16} />
+                      </IconButton>
+                    )
+                  )}
+                  <IconButton
+                    size="sm"
+                    label={
+                      uploading.status === 'done' ? t(($) => $.sidebar.hide) : t(($) => $.sidebar.cancel)
+                    }
+                    onClick={() => void meeting.uploader.cancel()}
+                  >
+                    <X size={16} />
+                  </IconButton>
+                </div>
+                {uploading.error && <p className="form-error">{uploading.error}</p>}
+              </div>
+            )}
+            {refusal && (
+              <p className="composer-refusal" role="alert">
+                {refusal}
+              </p>
+            )}
+            <ChatAttachments
+              files={pending}
+              onRemove={(id) => setPending((current) => current.filter((item) => item.id !== id))}
+            />
+            <form
+              className="composer"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void send();
+              }}
+            >
+              <IconButton
+                label={t(($) => $.sidebar.attach)}
+                className="composer__attach"
+                disabled={!writable}
+                onClick={() => fileInput.current?.click()}
+              >
+                <Paperclip size={20} />
+              </IconButton>
+              <textarea
+                ref={input}
+                className="composer__input"
+                aria-label={t(($) => $.sidebar.message)}
+                placeholder={ended ? t(($) => $.sidebar.ended) : t(($) => $.sidebar.placeholder)}
+                rows={1}
+                maxLength={4000}
+                value={draft}
+                disabled={!writable}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  if (refusal) setRefusal('');
+                }}
+                onPaste={(e) => {
+                  // Скриншот из буфера — вложением с превью (R94); текст вставляется как обычно.
+                  const image = pastedImage(e.clipboardData);
+                  if (!image) return;
+                  e.preventDefault();
+                  attach([image]);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }}
+              />
+              <IconButton
+                label={t(($) => $.sidebar.send)}
+                type="submit"
+                className="composer__send"
+                disabled={(!draft.trim() && !pending.length) || sending || !writable}
+              >
+                <Send size={20} />
+              </IconButton>
+            </form>
+            {feedback && (
+              <p className="chat-feedback" role="status">
+                {feedback}
+              </p>
+            )}
+          </TabPanel>
+        )}
         <TabPanel value="services" className="panel-body service-body">
           <Services meeting={meeting} />
         </TabPanel>

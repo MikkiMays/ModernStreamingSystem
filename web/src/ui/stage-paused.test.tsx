@@ -50,7 +50,8 @@ function fakeMeeting({
   viewing?: { participantId: string; screenId: string } | null;
 } = {}) {
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: people,
       integrationsAllowed: true,

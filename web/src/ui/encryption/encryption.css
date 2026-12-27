@@ -1,0 +1,453 @@
+/*
+  Шифрование встречи: знак в шапке, панель, плашки плиток и сцены, вопрос у двери. Только токены
+  `styles/tokens.css`: своих цветов нет, зелёного замка — тоже. Норма молчит, жёлтое — исключение.
+*/
+
+/* ---------- имя ---------- */
+/* Участник ещё не подтвердил имя, которое назвал сервер: подсказка говорит об этом словами. */
+.peer-name[data-from='server'] {
+  color: var(--muted);
+}
+
+/*
+  Имя внутри фразы интерфейса (`Phrase`): чужие слова — отдельным предметом на своей подложке и одной строкой, слова
+  интерфейса вокруг — легче. Иначе имя из целой фразы читалось бы продолжением вопроса. Плашка о связи красит все свои
+  `span` пояснением — отсюда вес селектора.
+*/
+:is(.door-card, .recovery-banner, .encryption-panel) .named-phrase {
+  display: inline;
+  margin: 0;
+  color: inherit;
+  font-size: inherit;
+  font-weight: var(--weight-regular);
+}
+.named-phrase > .peer-name {
+  display: inline-block;
+  /* Кавычкам фразы — место на той же строке. */
+  max-width: calc(100% - 2ch);
+  padding-inline: var(--space-1);
+  overflow: hidden;
+  border-radius: var(--radius-1);
+  background: var(--surface-2);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+/* ---------- кнопки, которые ещё не отстояли своё место ---------- */
+:is(.door-card, .encryption-panel) .ui-button[aria-disabled='true'] {
+  background: var(--button-bg);
+  cursor: default;
+  opacity: 0.55;
+  transform: none;
+}
+
+/* ---------- плитка ---------- */
+/* Место и вид — у «картинки на паузе» (`video-paused.css`), здесь — только тон. */
+.encryption-note[data-tone='warning'],
+.encryption-note[data-tone='warning'] > svg {
+  color: var(--warning);
+}
+/* Тоном имени: приглушённый на светлом кадре терялся бы (2,6 : 1). */
+.unverified-sign {
+  display: inline-flex;
+  flex: none;
+}
+/* Чужой показ: превью нет и ждать его нечего — ровная подложка вместо «готовится». */
+.screen-preview[data-neutral]:not([style]) {
+  background: var(--stage-tile-2);
+}
+.participant-menu__reason {
+  max-width: 280px;
+  margin: 0;
+  padding: 0 var(--space-2) var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-base);
+}
+
+/* ---------- знак в шапке ---------- */
+.encryption-mark {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 0;
+  padding: 2px var(--space-1);
+  margin: 0 calc(var(--space-1) * -1);
+  border: 0;
+  border-radius: var(--radius-1);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--ease-standard);
+}
+.encryption-mark:hover {
+  color: var(--text);
+}
+.encryption-mark:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+/* Зона касания больше строки, а строка от этого не растёт. */
+.encryption-mark::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, var(--touch-target));
+  height: var(--touch-target);
+  transform: translate(-50%, -50%);
+}
+/* Базовая линия — у строки, а не у нижнего края замка: по ней стоит название встречи. */
+.encryption-mark::before {
+  content: '\200b';
+  margin-inline-end: calc(var(--space-1) * -1);
+}
+.encryption-mark > svg {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  stroke-width: var(--icon-stroke);
+}
+.encryption-mark .meeting-header__dot {
+  flex: none;
+}
+.encryption-mark__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: encryption-appear var(--motion-base) var(--ease-standard);
+}
+.encryption-mark[data-tone] {
+  color: var(--text-secondary);
+}
+.encryption-mark[data-tone='warning'] {
+  color: var(--warning);
+}
+.encryption-mark[data-tone] .meeting-header__dot {
+  background: var(--accent);
+  animation: meeting-header-pulse 1.2s var(--ease-standard) infinite;
+}
+.encryption-mark[data-tone='warning'] .meeting-header__dot {
+  background: var(--warning);
+}
+@keyframes encryption-appear {
+  from {
+    opacity: 0;
+  }
+}
+@media (max-width: 767px) {
+  /* Рядом код и время: слово сюда не помещается, а замок и точка говорят то же. */
+  .encryption-mark__label {
+    display: none;
+  }
+}
+
+/* ---------- панель ---------- */
+/* Место — под знаком: выше окна панель прыгнула бы вбок, на шапку. Длинная прокручивается внутри. */
+.ui-popover.encryption-popover {
+  max-height: min(var(--available-height), calc(100dvh - 5rem));
+}
+.encryption-popover .ui-popover__title {
+  font-size: var(--text-lg);
+}
+.encryption-panel,
+.encryption-panel__section,
+.encryption-panel__section > section,
+.encryption-panel__people,
+.encryption-panel__facts,
+.door-card__text {
+  /* Колонка — ширина панели или карточки, а не самого длинного имени в ней. */
+  grid-template-columns: minmax(0, 1fr);
+}
+.encryption-panel {
+  display: grid;
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+}
+.encryption-panel :is(h3, p, ul) {
+  margin: 0;
+}
+.encryption-panel h3 {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-base);
+}
+.encryption-panel p {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.encryption-panel__section {
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-4);
+}
+.encryption-panel__section:first-child {
+  padding-top: 0;
+}
+.encryption-panel__section:last-child {
+  padding-bottom: 0;
+}
+.encryption-panel__section + .encryption-panel__section {
+  border-top: var(--hairline) solid var(--line);
+}
+.encryption-panel__section > section {
+  display: grid;
+  gap: var(--space-1);
+}
+.encryption-panel__state {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.encryption-panel__state > div {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+.encryption-panel__state .ui-button {
+  margin-top: var(--space-2);
+}
+.encryption-panel :is(.encryption-panel__state, .encryption-panel__heading) > svg {
+  flex: none;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  stroke-width: var(--icon-stroke);
+}
+.encryption-panel__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.encryption-panel__heading[data-tone='warning'] {
+  color: var(--warning);
+}
+.encryption-panel__heading h3 {
+  flex: 1;
+}
+.encryption-panel__count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.encryption-panel__people {
+  display: grid;
+  gap: var(--space-0-5);
+  padding: 0;
+  list-style: none;
+}
+/* Имени — не меньше четырёх rem: решают по нему. Не хватает строки — кнопка уходит под него. */
+.encryption-panel__people > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-2);
+  min-height: var(--control-md);
+}
+.encryption-panel__people .ui-button {
+  margin-inline-start: auto;
+}
+.encryption-panel__people .avatar {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  font-size: var(--text-xs);
+}
+.encryption-panel__people .peer-name {
+  flex: 1 1 4rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.encryption-panel__level {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-align: end;
+}
+.encryption-panel__level[data-tone='warning'] {
+  color: var(--warning);
+}
+.encryption-panel__level > svg {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  stroke-width: var(--icon-stroke);
+}
+.encryption-panel__all {
+  justify-self: start;
+  margin-inline: calc(var(--space-3) * -1);
+}
+.encryption-panel__facts {
+  display: grid;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-4);
+  /* Маркеры снимает общий сброс, а здесь это перечень. */
+  list-style: disc;
+}
+.encryption-panel__facts > li {
+  overflow-wrap: anywhere;
+}
+.encryption-panel__facts > li::marker {
+  color: var(--muted);
+}
+
+/* ---------- музыка и чат ---------- */
+.server-sound {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.encryption-chat-off > svg {
+  stroke-width: var(--icon-stroke);
+}
+
+/* ---------- плашки и вопросы на сцене ---------- */
+/*
+  Место — то же, что у плашек о связи (`stage.css`), столбиком: плашка о ключах, под ней вопросы у двери. Сцену
+  столбик от нажатий не заслоняет — ловят их только сами карточки.
+*/
+.key-notices {
+  position: absolute;
+  z-index: 4;
+  top: var(--space-4);
+  left: 50%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: var(--space-2);
+  width: min(36rem + 2 * var(--space-8), 100%);
+  /* Поля — внутри: прокрутка срезала бы тень карточек. */
+  padding: 0 var(--space-8) var(--space-8);
+  max-height: calc(100% - var(--space-4) - var(--dock-space, 0px));
+  overflow-y: auto;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.key-notices > * {
+  pointer-events: auto;
+}
+.admission-banner ~ .key-notices {
+  top: calc(var(--space-4) + var(--control-touch) + var(--space-2));
+}
+/* Подсказка о пути — не срочная: на одном месте видно что-то одно («Вы ещё здесь?» — в `KeyNotices.tsx`). */
+.control-banner:has(~ .key-notices) {
+  visibility: hidden;
+}
+.key-notices .recovery-banner {
+  position: static;
+  max-width: 100%;
+  transform: none;
+}
+.key-notices .recovery-banner > div {
+  min-width: 0;
+}
+.door-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-2) var(--space-3);
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-3);
+  background: var(--stage-glass-strong);
+  backdrop-filter: blur(var(--stage-glass-blur));
+  box-shadow: var(--shadow-2);
+  animation: encryption-appear var(--motion-base) var(--ease-standard);
+}
+.door-card .avatar {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  font-size: var(--text-base);
+}
+.door-card__text {
+  display: grid;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.door-card strong {
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-base);
+}
+.door-card__text > span {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
+.door-card__text > .door-card__failed {
+  color: var(--warning);
+}
+.door-card__actions {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.key-notices__more,
+.key-notices__line {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: var(--radius-3);
+  background: var(--stage-tile-2);
+  color: var(--stage-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  box-shadow: var(--shadow-2);
+}
+.key-notices__more {
+  min-height: var(--control-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+.key-notices__more:hover {
+  background: color-mix(in srgb, var(--stage-text) 10%, var(--stage-tile-2));
+}
+.key-notices__line {
+  text-align: center;
+}
+/* Под пальцем кнопки в полный рост строки: вплотную они слились бы. */
+@media (pointer: coarse) {
+  .encryption-panel__people {
+    gap: var(--space-2);
+  }
+}
+@media (max-width: 767px) {
+  .key-notices {
+    padding-inline: var(--space-3);
+  }
+  /* Действие — под словами: рядом с ним тексту оставалось бы полстроки. */
+  .key-notices .recovery-banner {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    width: auto;
+  }
+  .key-notices .recovery-banner__more {
+    grid-column: 2;
+    justify-self: end;
+  }
+  .door-card {
+    padding: var(--space-3);
+  }
+  /* «Впустить» — сверху, как в листах телефона. */
+  .door-card__actions {
+    flex-direction: column-reverse;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .encryption-mark__label,
+  .encryption-mark[data-tone] .meeting-header__dot,
+  .door-card {
+    animation: none;
+  }
+}

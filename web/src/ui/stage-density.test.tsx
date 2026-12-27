@@ -49,7 +49,8 @@ function fakeMeeting(count: number, patch: { pinned?: string; speaking?: string;
   const tracks = names(count).map((id) => tile(id));
   if (patch.share) tracks.push(tile(patch.share, Track.Source.ScreenShare));
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: names(count).map(person),
       integrationsAllowed: true,

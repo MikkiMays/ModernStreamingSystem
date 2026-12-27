@@ -3,6 +3,7 @@ import { ArrowLeft, Presentation } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import type { Meeting } from '../core/meeting';
+import { encrypted } from '../core/meeting-encryption';
 import { allowed } from '../core/permissions';
 import { TelegramLinkApi } from '../core/telegram-link';
 import { useStore } from './primitives';
@@ -157,6 +158,8 @@ export function Services({ meeting }: { meeting: Meeting }) {
             board: running.board ? t(($) => $.services.boardLive) : undefined,
           }}
           blockedBy={blocked}
+          // Доску ядро в зашифрованной встрече отвергает (`E2EE_CONTENT`): её штрихи увидел бы сервер.
+          off={encrypted(meeting.admission) ? { board: t(($) => $.encryption.off.board) } : undefined}
           onOpen={(id) => {
             if (id === 'board') {
               openBoard();

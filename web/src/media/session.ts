@@ -722,8 +722,9 @@ export class MediaSession {
    */
   private syncPreview() {
     const track = this.screenTracks.find((item) => item instanceof LocalVideoTrack);
-    // Превью выключено в окне выбора экрана (R80): кадры не снимаются и не уходят.
-    if (!(track instanceof LocalVideoTrack) || this.profile.preview === false) {
+    // Превью выключено в окне выбора экрана (R80) или встреча зашифрована — кадры идут через ядро, и оно бы их
+    // увидело: не снимаются и не уходят.
+    if (!(track instanceof LocalVideoTrack) || this.profile.preview === false || this.sealed()) {
       this.previewSource.stop();
       return;
     }

@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { Music2, Unplug } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../../core/meeting';
+import { encrypted } from '../../core/meeting-encryption';
 import { musicSourceName, type MusicTrack } from '../../core/services';
 import { Unreachable } from '../cinema/catalog/notes';
 import { IntegrationIntro } from '../IntegrationIntro';
+import { ServerSound } from '../encryption/ServerSound';
 import { musicHint } from '../integration-shelf';
 import { Button } from '../kit';
 import { MusicPlayer, type MusicHearing } from '../MusicPlayer';
@@ -30,6 +32,7 @@ import type { MusicControl } from './useMusic';
 export function MusicWidget({ meeting, music }: { meeting: Meeting; music: MusicControl }) {
   return (
     <div className="music-widget">
+      {encrypted(meeting.admission) && <ServerSound />}
       <MusicBody meeting={meeting} music={music} />
       {music.error && (
         <p className="services-error" role="alert">

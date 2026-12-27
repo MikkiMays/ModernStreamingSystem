@@ -29,11 +29,14 @@ import type { PauseCause } from '../media/video-pause';
 import { videoPool } from '../media/video-pool';
 import { askWith, tileDensity, tileSize, type TileSize } from '../media/tile-density';
 import type { Meeting } from '../core/meeting';
+import { encrypted } from '../core/meeting-encryption';
 import { PROVIDERS } from '../core/cinema';
 import { knownProvider } from '../core/cinema/link';
 import { stageOccupant, stageView } from '../core/stage-view';
 import { presentations, type Presentation } from '../core/presentation';
 import { ParticipantMenu } from './ParticipantMenu';
+import { PeerName } from './encryption/names';
+import { TileNote, UnverifiedSign } from './encryption/TileNote';
 import { PersonVia } from './person-via';
 import { Avatar, useMediaQuery, useStore } from './primitives';
 import { GameWatchersContext, SIDE_COLUMN, useGameSideShown } from './game-side';
@@ -492,11 +495,12 @@ export function Stage({
             !mic && <MicOff size={16} aria-label={t(($) => $.stage.micOff)} />
           )}
           <span>
-            {person.name}
+            <PeerName meeting={meeting} id={person.id} name={person.name} own={mine} />
             {mine ? t(($) => $.stage.you) : ''}
           </span>
           {/* Откуда человек (шаг 4а): знак после имени, цветом подписи. */}
           <PersonVia via={person.via} at="caption" />
+          {!mine && <UnverifiedSign meeting={meeting} id={person.id} />}
         </div>
         {mine && camera && <LensSwitch meeting={meeting} tile={camera} />}
         {/* Своя камера лечится или идёт без фона (R189, И6) — метка только у себя. */}
@@ -518,7 +522,10 @@ export function Stage({
           </button>
         )}
         {recovering && <div className="tile-recovery">{t(($) => $.stage.recovering)}</div>}
-        {pause && <VideoPausedNote cause={pause} />}
+        {/* О ключах — вместо паузы: без ключа кадры и не могли бы пойти. */}
+        <TileNote meeting={meeting} id={person.id} silent={recovering}>
+          {pause && <VideoPausedNote cause={pause} />}
+        </TileNote>
       </ParticipantMenu>
     );
   };
@@ -532,6 +539,9 @@ export function Stage({
    */
   const presentationTile = (show: Presentation, index: number, placed: boolean) => {
     const name = showName(show);
+    // Превью ходит через ядро, поэтому в зашифрованной встрече его не шлют; присланное там — не от показывающего.
+    const sealed = encrypted(meeting.admission);
+    const preview = sealed ? undefined : previews[show.participantId];
     return (
       <div
         key={`screen:${show.screenId}`}
@@ -546,11 +556,8 @@ export function Stage({
           <div
             className="screen-preview"
             aria-hidden="true"
-            style={
-              previews[show.participantId]
-                ? { backgroundImage: `url(${previews[show.participantId]})` }
-                : undefined
-            }
+            data-neutral={sealed || undefined}
+            style={preview ? { backgroundImage: `url(${preview})` } : undefined}
           />
         )}
         {show.ready ? (

@@ -84,7 +84,8 @@ function meetingWith(lastPlatform: Preferences['lastPlatform'] = {}) {
     preferences.set({ ...preferences.get(), ...patch }),
   );
   const meeting = {
-    admission: { roomId: 'room', participantId: 'self', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
     music: new MusicFeed(
       new MusicApi({ roomId: 'room', participantId: 'self', credential: 'token' } as Meeting['admission']),

@@ -4482,5 +4482,135 @@
       "open-without-transform": "este navegador no calla por sí solo: Cord detiene la conexión",
       "error": "la comprobación falló"
     }
+  },
+  "encryption": {
+    "mark": {
+      "secured": "Cifrada",
+      "securedLabel": "La reunión está cifrada de extremo a extremo. Abrir detalles",
+      "mixed": "No todos están verificados",
+      "mixedLabel": "La reunión está cifrada. No todos los participantes están verificados. Abrir detalles",
+      "unchecked": "Cifrada, sin verificar",
+      "uncheckedLabel": "La reunión está cifrada. Tu dispositivo no puede verificar a los participantes. Abrir detalles",
+      "settling": "Preparando la clave…",
+      "asking": "Esperando a que te dejen entrar",
+      "nokey": "Sin clave"
+    },
+    "panel": {
+      "title": "Cifrado",
+      "on": {
+        "title": "El cifrado de extremo a extremo está activado",
+        "text": "La voz, la cámara y la pantalla compartida se cifran en los dispositivos de los participantes. El servidor de Cord las reenvía y no puede descifrarlas."
+      },
+      "asking": "Aún no te han dejado entrar: no oyes a nadie y nadie te oye",
+      "askingHeard": "Aún no te han dejado entrar: por ahora no oyes a nadie",
+      "hear": {
+        "title": "Te oyen y te ven",
+        "empty": "Nadie todavía: no hay nadie más en la reunión",
+        "none": "Nadie todavía"
+      },
+      "deaf": "No te oyen",
+      "all": "Todos los participantes",
+      "note": {
+        "noLink": "Entraste con un código, así que tu dispositivo no puede verificar a los participantes: el servidor podría estar entre tú y la reunión.",
+        "telegram": "Es la reunión de un chat de Telegram: no tiene enlace con secreto y no se verifica a los participantes. Recibe la clave toda persona que el servidor muestre en la lista.",
+        "mixed": "«Sin verificar» significa que la persona entró con un código y que el servidor podría estar entre ella y la reunión."
+      },
+      "server": {
+        "title": "El servidor de Cord ve",
+        "people": "quién está en la reunión, los nombres y las horas de entrada y salida",
+        "name": "el nombre de la reunión",
+        "media": "la música y el Cine: qué se reproduce y quién lo puso; los reproduce el servidor",
+        "games": "los juegos: jugadas, cartas, palabras y dibujos; la partida la lleva el servidor",
+        "traffic": "cuántos datos transmites y cuándo, pero no su contenido"
+      },
+      "off": {
+        "title": "Por ahora, en una reunión así están desactivados",
+        "chat": "el chat y los archivos",
+        "board": "la pizarra",
+        "preview": "la vista previa de la pantalla compartida"
+      },
+      "link": "El enlace de invitación lleva un secreto con el que los dispositivos se verifican entre sí. El servidor de Cord no lo recibe. El enlace lo ven la app de mensajería con la que se envió y el historial del navegador.",
+      "app": {
+        "browser": "Abriste Cord en un navegador: la app se descarga del servidor en cada entrada. El cifrado de extremo a extremo no protege si se sustituye la propia app."
+      }
+    },
+    "trust": {
+      "link": "por enlace",
+      "unchecked": "sin verificar",
+      "uncheckedLabel": "Sin verificar: entró con un código"
+    },
+    "reason": {
+      "asks": "espera a que le dejen entrar",
+      "elder": "puede dejarte entrar",
+      "joining": "conectando",
+      "unkeyed": "sin clave asignada"
+    },
+    "tile": {
+      "asks": "Espera a que le dejen entrar",
+      "quiet": "Aún no se oye",
+      "quietHint": "La clave de este participante aún no ha llegado",
+      "nokey": "Sin clave",
+      "nokeyHint": "No se puede descifrar a este participante. Cord vuelve a pedir la clave",
+      "reconnect": "Reconectando…",
+      "hidden": "Destinatario oculto"
+    },
+    "name": {
+      "fromServer": "El nombre lo dio el servidor: el participante aún no lo ha confirmado",
+      "empty": "Participante"
+    },
+    "door": {
+      "title": "El invitado dice ser «{{name}}»",
+      "text": "Entró con un código y no está verificado. Hasta que le dejen entrar, no oye ni ve la reunión.",
+      "plain": {
+        "title": "«{{name}}» pide unirse a la reunión",
+        "text": "Tu dispositivo no puede verificar a los participantes. Déjale entrar si esperas a esta persona.",
+        "announce": "{{name}} pide unirse a la reunión"
+      },
+      "admit": "Dejar entrar",
+      "admitting": "Dejando entrar…",
+      "deny": "No dejar entrar",
+      "admitOf": "Dejar entrar a {{name}}",
+      "failed": "No se pudo dejar entrar",
+      "more": "También piden entrar: {{n}}",
+      "announce": "{{name}} pide entrar con un código",
+      "admitted": "{{name}} está en la reunión"
+    },
+    "waiting": {
+      "title": "Esperando a que te dejen entrar",
+      "text": "Entraste con un código. Cualquier participante puede dejarte entrar: todos ven tu solicitud.",
+      "unheard": "Nadie te oye ni te ve todavía",
+      "alone": "Entraste con un código: tendrás que dejar entrar a quienes lleguen"
+    },
+    "hidden": {
+      "title": "{{sender}} tiene un destinatario que no ves",
+      "text": "Su sonido y su vídeo están en pausa en tu dispositivo hasta que las listas coincidan.",
+      "more": "Detalles",
+      "departed": "{{sender}} sigue cifrando para {{name}}, que ya salió",
+      "unknown": "{{sender}} cifra para un dispositivo que no está en tu lista de participantes",
+      "outside": "{{sender}} cifra para {{name}}, pero según el servidor este participante no está en la reunión",
+      "others": "Hay más destinatarios así: {{n}}"
+    },
+    "nokey": {
+      "rejoining": "Actualizando las claves de cifrado…",
+      "title": "Sin clave de cifrado",
+      "text": "No se puede descifrar a los participantes. Cord vuelve a pedir las claves.",
+      "action": "Reconectar"
+    },
+    "overflow": {
+      "title": "Hay que reconectarse",
+      "text": "En esta reunión han cambiado demasiados participantes: los nuevos no podrán oírte."
+    },
+    "off": {
+      "chat": {
+        "title": "Por ahora, el chat está desactivado en una reunión cifrada",
+        "text": "Los mensajes volverán cuando se cifren. Enviarlos ahora sería mostrárselos al servidor."
+      },
+      "board": "Aún no disponible en una reunión cifrada"
+    },
+    "music": {
+      "server": "Sonido del servidor",
+      "serverHint": "La música la reproduce el servidor de Cord: no se cifra de extremo a extremo",
+      "label": "Música, sonido del servidor"
+    }
   }
 }

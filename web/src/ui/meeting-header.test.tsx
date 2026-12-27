@@ -17,6 +17,7 @@ import type { Meeting } from '../core/meeting';
 import { t } from '../i18n';
 import { unknownLink } from '../media/link-quality';
 import { nodeProbe } from '../media/node-probe';
+import { encryptionState } from './encryption/testing';
 import { headerStatus, MeetingHeader } from './MeetingHeader';
 
 const roomId = '00000000-0000-4000-8000-000000000001';
@@ -50,6 +51,7 @@ function fakeMeeting(extra: Record<string, unknown> = {}, status = 'connected') 
     },
     control: { ping: new Store<number | null>(42), state: new Store('connected') },
     ended: new Store<string | null>(null),
+    encryption: new Store(null),
     serverNow: () => now,
   } as unknown as Meeting;
 }
@@ -598,4 +600,18 @@ it('I1 Б, путь 4: создатель, вошедший из аккаунт�
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ roomId, credential: 'ACCOUNT-PASS' }));
   expect(await screen.findByRole('button', { name: 'Убрать комнату из избранного' })).toBeInTheDocument();
   expect(saveDevice).not.toHaveBeenCalled();
+});
+
+it('зашифрованная встреча: знак стоит первым в строке о встрече, у открытой его нет, у законченной — тоже', () => {
+  const meeting = fakeMeeting();
+  show(meeting);
+  expect(screen.queryByRole('button', { name: 'Шифрование' })).not.toBeInTheDocument();
+  act(() => meeting.encryption.set(encryptionState()));
+  const mark = screen.getByRole('button', { name: 'Шифрование' });
+  expect(mark.parentElement!.firstElementChild).toBe(mark);
+  expect(mark.compareDocumentPosition(screen.getByRole('button', { name: 'Код встречи' }))).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  act(() => meeting.ended.set('Встреча завершена'));
+  expect(screen.queryByRole('button', { name: 'Шифрование' })).not.toBeInTheDocument();
 });

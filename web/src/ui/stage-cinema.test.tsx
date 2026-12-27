@@ -32,7 +32,8 @@ const watching = (provider: string): Watch =>
 function meeting(watch: Watch | null, browsing: string | null = null) {
   const cinema = new Store<string | null>(browsing);
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     snapshot: new Store({ participants: [], integrationsAllowed: true, watch }),
     viewing: new Store(null),
     stageAway: new Store(null),

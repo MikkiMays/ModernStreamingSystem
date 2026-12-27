@@ -4578,6 +4578,28 @@ describe('превью своего показа', () => {
     }
   });
 
+  it('зашифрованная встреча — превью не снимается и не уходит: его увидел бы сервер', () => {
+    const { media, api } = fixture();
+    try {
+      (api.admission as unknown as { snapshot: object }).snapshot = { e2ee: 1 };
+      const { previewSource } = media as unknown as {
+        previewSource: { start: () => void; stop: () => void };
+      };
+      const start = vi.spyOn(previewSource, 'start').mockImplementation(() => {});
+      const stop = vi.spyOn(previewSource, 'stop');
+      const track = Object.create(LocalVideoTrack.prototype) as LocalVideoTrack;
+      Object.defineProperty(track, 'mediaStreamTrack', { value: {} });
+      (media as unknown as { screenTracks: unknown[] }).screenTracks = [track];
+      (media as unknown as { syncPreview(): void }).syncPreview();
+      expect(start).not.toHaveBeenCalled();
+      expect(stop).toHaveBeenCalled();
+      expect(api.command).not.toHaveBeenCalled();
+    } finally {
+      (media as unknown as { screenTracks: unknown[] }).screenTracks = [];
+      media.dispose();
+    }
+  });
+
   it('кадр уходит командой screen.preview, а чужой — принимается из сокета', () => {
     const { media, api } = fixture();
     try {

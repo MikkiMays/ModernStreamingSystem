@@ -43,14 +43,19 @@ function fakeMeeting({
   tracks = [],
   viewing = null,
   pinned = null,
+  e2ee,
+  previews = {},
 }: {
   people: ReturnType<typeof person>[];
   tracks?: MediaTile[];
   viewing?: { participantId: string; screenId: string } | null;
   pinned?: string | null;
+  e2ee?: number;
+  previews?: Record<string, string>;
 }) {
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: { e2ee } },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: people,
       integrationsAllowed: true,
@@ -66,7 +71,7 @@ function fakeMeeting({
     media: {
       tracks: new Store(tracks),
       speaking: new Store<string[]>([]),
-      screenPreviews: new Store({}),
+      screenPreviews: new Store(previews),
       videoPaused: new Store<Record<string, true>>({}),
       volumes: new Store({}),
       preferences: new Store({ layout: 'grid' }),
@@ -106,6 +111,20 @@ describe('показ крупно (R183)', () => {
     // Своя плитка в ленте — первой.
     expect(captions(stage.querySelector('.presentation-strip')!)).toEqual(['Я (Вы)', 'Аня']);
     expect(captions(stage.querySelector('.presentation-main')!)).toEqual(['Экран: Аня']);
+  });
+
+  it('зашифрованная встреча: чужой показ — нейтральная плитка, даже если сервер прислал превью', () => {
+    const people = [person('me', 'Я'), sharing('ann', 'Аня', 'S1')];
+    const previews = { ann: 'blob:подсунуто' };
+    render(<Stage meeting={fakeMeeting({ people, previews, e2ee: 1 })} />);
+    const backdrop = () => document.querySelector<HTMLElement>('.presentation-tile .screen-preview')!;
+    expect(backdrop().style.backgroundImage).toBe('');
+    expect(backdrop()).toHaveAttribute('data-neutral');
+    expect(screen.getByText('Смотреть стрим')).toBeInTheDocument();
+    cleanup();
+    render(<Stage meeting={fakeMeeting({ people, previews })} />);
+    expect(backdrop().style.backgroundImage).toContain('blob:подсунуто');
+    expect(backdrop()).not.toHaveAttribute('data-neutral');
   });
 
   it('«Открепить» на самом показе возвращает сетку', () => {

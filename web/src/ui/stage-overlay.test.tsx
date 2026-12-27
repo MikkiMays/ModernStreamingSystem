@@ -112,7 +112,8 @@ describe('чипы интеграций по снимку', () => {
 
 function fakeMeeting(initial: Snapshot) {
   return {
-    admission: { roomId: 'room', participantId: 'me', credential: 'token' },
+    admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: {} },
+    encryption: new Store(null),
     // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
     music: new MusicFeed(
       new MusicApi({ roomId: 'room', participantId: 'me', credential: 'token' } as Meeting['admission']),

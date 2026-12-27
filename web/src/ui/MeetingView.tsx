@@ -28,6 +28,8 @@ import { Invite } from './Invite';
 import { MeetingSettings } from './MeetingSettings';
 import { Settings } from './Settings';
 import type { Theme } from './Home';
+import { KeyNotices } from './encryption/KeyNotices';
+import { WaitingForKeys } from './encryption/WaitingForKeys';
 import { MeetingHeader } from './MeetingHeader';
 import { PresenceAsk, usePresence } from './abuse/Presence';
 import { Button, IconButton, ResizeHandle, ToastProvider, usePanelWidth } from './kit';
@@ -610,6 +612,7 @@ export function MeetingView({
           canEdit={may('room.settings')}
           onInvite={() => show('invite')}
           onSettings={() => show('meetingSettings')}
+          onPeople={() => setPanel('people')}
           onDiagnostics={() => show('diagnostics')}
         />
         <div className={`meeting-body ${panel ? 'panel-open' : ''}`}>
@@ -663,6 +666,13 @@ export function MeetingView({
                 onDismissPathHint={() => meeting.media.dismissPathHint()}
               />
             )}
+            {!ended && (
+              <KeyNotices
+                meeting={meeting}
+                silent={media.status === 'recovering' || !!media.blocked || control === 'recovering'}
+                onPeople={() => setPanel('people')}
+              />
+            )}
             {ended ? (
               <EndedStage
                 meeting={meeting}
@@ -684,7 +694,7 @@ export function MeetingView({
                 </p>
               </div>
             ) : (
-              <>
+              <WaitingForKeys meeting={meeting}>
                 {/* Интеграция, от которой зритель ушёл к участникам, — чёлкой сверху по центру (R121). */}
                 <StageNotch meeting={meeting} />
                 {/* Активные интеграции — чипами поверх сцены справа сверху (R30). Со сцены панель
@@ -696,7 +706,7 @@ export function MeetingView({
                   fullscreen={{ full: targetFull, toggle: toggleMeetingFullscreen }}
                   onInvite={meeting.context?.guest ? undefined : () => show('invite')}
                 />
-              </>
+              </WaitingForKeys>
             )}
             <MediaUnlock meeting={meeting} sdkBlocked={audioBlocked} onUnlocked={audioUnlocked} />
             {media.error && !ended && (
