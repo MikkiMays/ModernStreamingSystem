@@ -1,8 +1,11 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ApiError } from '../../api/client';
+import { watchFailures } from '../../core/failure';
 import type { Meeting } from '../../core/meeting';
 import { encryptionDebug, type EncryptionState, type MeetingKeys } from '../../core/meeting-encryption';
 import { noteLinkSecret, noteName, rememberMode } from '../../core/meeting-mode';
 import { Store } from '../../core/store';
+import { diagnosticsText, recentErrors } from '../../core/support';
 import { createSession } from '../csk1/shell';
 import type { ShellSession } from '../csk1/shell/session';
 import { FakeClock, FakeEnv } from '../csk1/shell/testing';
@@ -108,7 +111,7 @@ function conference(room = ROOM) {
     ).ready;
     socket.connect();
     return {
-      ...{ member, meeting, failed, seen },
+      ...{ member, meeting, failed, seen, workers },
       shown: () => meeting.encryption.get()!,
       /** Поколения ключей отправки, которые получил воркер. */
       sent: () => workers.flatMap((worker) => worker.of('send-key').map(({ generation }) => generation)),
@@ -275,4 +278,122 @@ it('служебные сведения настоящей встречи: ни 
   boris.leave();
   expect(encryptionDebug()).toBeNull();
   localStorage.clear();
+});
+
+/*
+  О ключах журнал молчит (Р-198). Свои ошибки шифрование пишет словами без содержимого — это держит `errors.test.ts`. А
+  ошибку движка пишет движок, и она вправе повторить то, что ему дали: так Firefox повторяет негодный адрес. Поэтому
+  здесь каждый вызов, которому достаётся секрет, ключ или карточка, отказывает ошибкой, помеченной везде, где у ошибки
+  есть слова, — и пометки не должно быть ни в журнале страницы, ни в недавних ошибках, ни в отчёте.
+*/
+describe('ошибка движка повторяет всё, что ей дали', () => {
+  const QUOTE = 'QUOTED-BYTES';
+  let raised = 0;
+  const quoting = <E extends Error>(error: E): E => {
+    raised++;
+    return Object.assign(error, { name: QUOTE, stack: QUOTE, cause: { bytes: QUOTE }, data: QUOTE });
+  };
+  const failure = () => quoting(new Error(QUOTE));
+  let log: string[];
+  /** Слова ошибки со всем, что к ней приложено. */
+  const words = (value: unknown): string =>
+    JSON.stringify(value, value instanceof Error ? Object.getOwnPropertyNames(value) : undefined) ?? '';
+
+  beforeEach(() => {
+    raised = 0;
+    log = [];
+    for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const)
+      vi.spyOn(console, level).mockImplementation(
+        (...said: unknown[]) => void log.push(said.map(words).join()),
+      );
+    // Чужие ошибки слой отдаёт странице, а она — своему журналу: настоящей дорогой.
+    const stop = new AbortController();
+    watchFailures({
+      addEventListener: (type: string, listener: EventListener) =>
+        window.addEventListener(type, listener, { signal: stop.signal }),
+    } as Window);
+    onTestFinished(() => stop.abort());
+    vi.stubGlobal('reportError', (error: Error) =>
+      window.dispatchEvent(new ErrorEvent('error', { error, message: error.message })),
+    );
+    noteLinkSecret(ROOM, { k: 'QEFCQ0RFRkdISUpLTE1OTw', kg: null });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  type Page = Awaited<ReturnType<ReturnType<typeof conference>['join']>>;
+  const SUBTLE = [
+    'importKey',
+    'exportKey',
+    'generateKey',
+    'deriveBits',
+    'encrypt',
+    'decrypt',
+    'sign',
+  ] as const;
+  const faults: [name: string, fail: (pages: Page[]) => void][] = [
+    ...[...SUBTLE, 'verify' as const].map((method): [string, () => void] => [
+      `crypto.subtle.${method}`,
+      () => void vi.spyOn(crypto.subtle, method).mockImplementation(() => Promise.reject(failure())),
+    ]),
+    [
+      'crypto.subtle.deriveBits, и не обещанием, а сразу',
+      () =>
+        void vi.spyOn(crypto.subtle, 'deriveBits').mockImplementation(() => {
+          throw failure();
+        }),
+    ],
+    [
+      'воркеру не передать ключ',
+      () => {
+        const { postMessage } = LiveWorker.prototype;
+        vi.spyOn(LiveWorker.prototype, 'postMessage').mockImplementation(function (
+          this: LiveWorker,
+          ...args
+        ) {
+          if (args[0].t.endsWith('-key')) throw failure();
+          return postMessage.apply(this, args);
+        });
+      },
+    ],
+    [
+      'воркер упал',
+      (pages) => {
+        for (const { onerror } of pages.flatMap(({ workers }) => workers))
+          (onerror as ((event: unknown) => void) | null)?.({ message: QUOTE, error: failure() });
+      },
+    ],
+    ...(
+      [
+        ['связь', failure],
+        ['ядро', () => quoting(new ApiError(400, QUOTE, QUOTE, { detail: QUOTE }))],
+      ] as const
+    ).map(([who, error]): [string, (pages: Page[]) => void] => [
+      `${who}: команда и чтение карточек`,
+      (pages) => {
+        for (const { meeting } of pages)
+          for (const call of ['send', 'cards'] as const)
+            vi.spyOn(meeting.wire, call).mockImplementation(() => Promise.reject(error()));
+      },
+    ]),
+  ];
+
+  describe.each([
+    ['на входе', 0],
+    ['посреди встречи', 6000],
+  ])('%s', (_, settled) => {
+    it.each(faults)('%s — страница не записала из неё ни слова', async (_, fail) => {
+      const { live, join } = conference();
+      const pages = [await join(1), await join(2)];
+      await live(settled);
+      fail(pages);
+      // Новичок и его уход: карточки, новые ключи и просьбы о них.
+      const late = await join(3).catch(() => null);
+      await live(6000);
+      late?.leave();
+      await live(10_000);
+      expect(raised).toBeGreaterThan(0);
+      const said = [...log, ...recentErrors(), diagnosticsText()];
+      expect(said.filter((line) => line.includes(QUOTE))).toEqual([]);
+    });
+  });
 });

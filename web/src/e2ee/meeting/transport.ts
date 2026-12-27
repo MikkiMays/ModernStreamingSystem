@@ -17,6 +17,17 @@ const GONE = [403, 404, 410];
 /** Во встрече: на связи, входит или переподключается. */
 const INSIDE: readonly string[] = ['JOINING', 'CONNECTED', 'RECOVERING'];
 
+/**
+ * На что отвечает само ядро, и тем же запросом: такая команда уходит и без сокета. Те, у кого сокет жив, ждут ключа
+ * сейчас, а не когда вернётся сокет отправителя (Р-198). Отметка подождёт: её сменит следующая.
+ */
+const WITHOUT_SOCKET: readonly PostKind[] = ['key', 'card'];
+/**
+ * На что отвечает участник, а его ответ приносит только сокет: в обход мёртвого сокета такая команда лишь потратила бы
+ * предел повторных выдач у того, кого просят, — и просящий остался бы глухим, когда сокет вернулся (Р-198).
+ */
+const SOCKET_ONLY: readonly PostKind[] = ['need'];
+
 type Packet = Extract<TransportEvent, { type: 'packet' }>;
 type Cards = Awaited<ReturnType<Transport['readCards']>>;
 const KINDS: readonly string[] = ['key', 'need', 'beat'] satisfies Packet['kind'][];
@@ -28,9 +39,9 @@ export interface WireTransport extends Transport {
 }
 
 /**
- * Порт `Transport` сеанса ключей поверх канала встречи (Р-192): команды — обычной дорогой команд встречи, байты —
- * base64url, снимок — строками. Договор — в `ports.ts`; здесь решается только, какой ответ ядра чем считать. Что в
- * сообщениях, адаптер не знает.
+ * Порт `Transport` сеанса ключей поверх канала встречи (Р-192): команды — дорогой команд встречи, байты — base64url,
+ * снимок — строками. Договор — в `ports.ts`; здесь решается только, какой ответ ядра чем считать. Что в сообщениях,
+ * адаптер не знает.
  */
 export function createTransport(
   wire: Wire,
@@ -74,8 +85,9 @@ class Adapter implements WireTransport {
   }
 
   private async sent({ kind, data, boxes, only, to }: PostCommand): Promise<PostResult> {
-    // Без сокета команда не ждёт его здесь: повтор назначит модуль состояния, а отложенная ушла бы второй раз.
-    if (this.closed || !this.connected) return 'lost';
+    if (this.closed) return 'lost';
+    // Сокета команда здесь не ждёт: повтор назначит модуль состояния, а отложенная ушла бы второй раз.
+    if (!this.connected && !WITHOUT_SOCKET.includes(kind)) return 'lost';
     const command: Command = {
       commandId: crypto.randomUUID(),
       type: 'e2ee.post',
@@ -92,7 +104,7 @@ class Adapter implements WireTransport {
       return hopeless(kind);
     }
     return this.unlessClosed(
-      this.wire.send(command).then(
+      this.wire.send(command, { socketOnly: SOCKET_ONLY.includes(kind) }).then(
         (): PostResult => 'ok',
         (error: unknown) => this.refused(kind, error),
       ),

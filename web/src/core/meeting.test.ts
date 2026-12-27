@@ -2021,6 +2021,56 @@ describe('вид из-за двери: меня в снимке нет', () => {
 });
 
 /*
+  Отказ одной команде — ещё не конец встречи (Р-198): запрещают и одно действие, а с концом шифрованной встречи человек
+  теряет и ключи. Команда отказана — страница перечитывает снимок, и кончает встречу только отказ самому снимку.
+*/
+describe('ядро отказало команде', () => {
+  const refused = (status: number, code = 'FORBIDDEN') => {
+    const error = new ApiError(status, code, 'Нет доступа');
+    (meeting.control.command as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(error);
+    return error;
+  };
+  const reads = () =>
+    fetchMock.mock.calls.filter(([url, init]) => {
+      const { method = 'GET' } = (init ?? {}) as RequestInit;
+      return method === 'GET' && String(url).endsWith('/rooms/room');
+    }).length;
+  beforeEach(async () => {
+    (meeting.control as unknown as { state: Store<string> }).state.set('connected');
+    meeting.start();
+    meeting.media.state.set({ ...meeting.media.state.get(), status: 'connected' });
+    await vi.advanceTimersByTimeAsync(100);
+    fetchMock.mockClear();
+  });
+
+  it.each([403, 404, 410])('%d, а снимок отвечает — он перечитан один раз, встреча идёт', async (status) => {
+    const error = refused(status);
+    await expect(meeting.command('durak.act')).rejects.toBe(error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads()).toBe(1);
+    expect(meeting.ended.get()).toBeNull();
+  });
+
+  it.each([403, 404, 410])('403, и снимок отвечает %d — встреча кончена словами снимка', async (status) => {
+    refused(403);
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ code: 'X', detail: 'Встречи больше нет' }), { status }),
+    );
+    await meeting.command('durak.act').catch(() => {});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(meeting.ended.get()).toBe('Встречи больше нет');
+  });
+
+  it.each([400, 409, 429, 503])('%d — отказ о самом действии: снимок не перечитывается', async (status) => {
+    refused(status, 'INVALID_COMMAND');
+    await meeting.command('durak.act').catch(() => {});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads()).toBe(0);
+    expect(meeting.ended.get()).toBeNull();
+  });
+});
+
+/*
   Встреча отдаёт связке шифрования канал (Р-192): сигналы — синхронно и по порядку, команды — обычной дорогой,
   снимок — не старше просьбы. Без подписчика встреча делает ровно то же, что и раньше.
 */
@@ -2213,13 +2263,19 @@ describe('канал встречи для шифрования', () => {
     const command = { commandId: 'c', type: 'e2ee.post', option: 'beat', data: 'AAAA' } as const;
     const stored = JSON.stringify([{ ...localStorage }, { ...sessionStorage }]);
     await expect(meeting.wire.send(command)).resolves.toBe(ack);
-    expect(channel().command).toHaveBeenCalledExactlyOnceWith(command);
+    expect(channel().command.mock.calls.map(([sent]) => sent)).toEqual([command]);
     await vi.advanceTimersByTimeAsync(50);
     expect(paths()).toEqual([]);
     expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).toBe(stored);
     const refusal = new ApiError(429, 'RATE_LIMITED', 'x');
     channel().command.mockRejectedValueOnce(refusal);
     await expect(meeting.wire.send(command)).rejects.toBe(refusal);
+  });
+
+  it('send — дорога, названная связкой, доходит до канала', async () => {
+    const command = { commandId: 'c', type: 'e2ee.post', option: 'need', data: 'AAAA' } as const;
+    await meeting.wire.send(command, { socketOnly: true });
+    expect(channel().command).toHaveBeenCalledExactlyOnceWith(command, { socketOnly: true });
   });
 
   it('cards — одним запросом, как отдало ядро', async () => {

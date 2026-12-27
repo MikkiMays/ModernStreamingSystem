@@ -139,6 +139,43 @@ it('всё поднялось — медиа соединяется, а встр
   expect(meeting.encryption.get()?.phase).toBe('starting');
 });
 
+it('ядро отказало одной команде — встреча идёт, и ключи её целы: о конце говорит только снимок (Р-198)', async () => {
+  const sockets: Socket[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    readonly sent: { type: string; command?: { commandId: string; type: string } }[] = [];
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    constructor() {
+      sockets.push(this);
+    }
+    send = (data: string) => void this.sent.push(JSON.parse(data));
+    receive = (packet: object) => this.onmessage?.({ data: JSON.stringify(packet) });
+    close() {}
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  locks({ request: (_: string, __: object, run: (lock: object) => unknown) => Promise.resolve(run({})) });
+  const meeting = await enter();
+  const socket = sockets[0]!;
+  socket.onopen?.();
+  socket.receive({ type: 'authenticated', liveAfter: 1 });
+  socket.receive({ type: 'snapshot', snapshot });
+  const refused = meeting.command('participant.remove', undefined, 'boris').catch((error: unknown) => error);
+  const { commandId } = socket.sent.flatMap(({ command }) =>
+    command?.type === 'participant.remove' ? [command] : [],
+  )[0]!;
+  const reads = () => asked.filter((line) => line === 'GET').length;
+  const before = reads();
+  socket.receive({ type: 'error', commandId, status: 403, code: 'FORBIDDEN', message: 'Нет доступа' });
+  expect(await refused).toMatchObject({ status: 403 });
+  await vi.waitFor(() => expect(reads()).toBe(before + 1), SOON);
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(meeting.ended.get()).toBeNull();
+  expect(meeting.keys).not.toBeNull();
+  expect(meeting.control.state.get()).toBe('connected');
+});
+
 /** Дорожка звука от участника — как её отдаёт событие подписки. */
 function speak(identity: string) {
   const pc = new RTCPeerConnection({ encodedInsertableStreams: true } as RTCConfiguration);

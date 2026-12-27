@@ -226,6 +226,16 @@ export class Meeting {
     return { pairs, stuck };
   }
 
+  /** Мерить тишину каждой пары с этого мига. */
+  timePauses(): void {
+    for (const device of this.devices) device.timePauses();
+  }
+
+  /** Сколько раз просящему отказали по пределу повторных выдач. */
+  capped(): number {
+    return this.devices.reduce((sum, { capped }) => sum + capped, 0);
+  }
+
   /** Просьб `need` на устройство в минуту — за последние `span`. */
   needRate(span: Ms): number {
     const inside = this.inside();

@@ -24,9 +24,17 @@ export type WireSignal =
   | { type: 'card'; member: string; data: string }
   | { type: 'packet'; packet: E2eePacket };
 
+export interface SendOptions {
+  /** Ответ придёт только сокетом: мимо него команда не уходит, и без него она — сбой связи (Р-198). */
+  socketOnly?: boolean;
+}
+
 export interface Wire {
-  /** Команда ядру обычной дорогой команд встречи. Отказ ядра — `ApiError`, сбой связи — любая другая ошибка. */
-  send(command: Command): Promise<Ack>;
+  /**
+   * Команда ядру дорогой команд встречи: сокетом, пока он отвечает, иначе запросом. Отказ ядра — `ApiError`, сбой
+   * связи — любая другая ошибка.
+   */
+  send(command: Command, options?: SendOptions): Promise<Ack>;
   /** Карточки названных строк (не больше 64 за вызов), как отдало ядро. */
   cards(members: readonly string[]): Promise<{ member: string; card: string }[]>;
   /** Снимок, прочитанный запросом, начатым не раньше вызова; `null` — прочесть не вышло. */

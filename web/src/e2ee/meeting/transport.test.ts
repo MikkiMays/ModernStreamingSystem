@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { Ack, Command, Snapshot } from '../../api/types';
-import type { E2eePacket, Wire, WireSignal } from '../../core/e2ee-wire';
+import type { E2eePacket, SendOptions, Wire, WireSignal } from '../../core/e2ee-wire';
 import { toBase64Url } from '../csk1';
 import type { PostCommand, TransportEvent } from '../csk1/shell';
 import { createTransport, type WireTransport } from './transport';
@@ -27,15 +27,15 @@ const snapshot = (sequence: number, ...participants: Person[]) =>
 class FakeWire implements Wire {
   connected = true;
   latest: Snapshot | null = snapshot(1, person(ANNA));
-  readonly sent: { command: Command; ok(): void; fail(error: unknown): void }[] = [];
+  readonly sent: { command: Command; options?: SendOptions; ok(): void; fail(error: unknown): void }[] = [];
   readonly asked: { members: readonly string[]; answer(cards: unknown): void; fail(): void }[] = [];
   readonly reads: ((snapshot: Snapshot | null) => void)[] = [];
   readonly listeners = new Set<(signal: WireSignal) => void>();
 
-  send(command: Command): Promise<Ack> {
+  send(command: Command, options?: SendOptions): Promise<Ack> {
     return new Promise((resolve, reject) => {
       const ack = { commandId: command.commandId, ok: true, sequence: 1, value: null };
-      this.sent.push({ command, ok: () => resolve(ack), fail: reject });
+      this.sent.push({ command, options, ok: () => resolve(ack), fail: reject });
     });
   }
   cards(members: readonly string[]): Promise<{ member: string; card: string }[]> {
@@ -122,14 +122,36 @@ describe('команда ядру', () => {
     expect(wire.sent[0]!.command).toMatchObject({ data: text(7, 7), boxes: { [BORIS]: text(8, 8) } });
   });
 
-  it('сокет не вошёл — `lost`, команда не уходит ни сейчас, ни когда он войдёт', async () => {
+  /*
+    Дорога — по тому, откуда придёт ответ (Р-198): на `key` и карточку отвечает само ядро, тем же запросом; на `need` —
+    участник, и только сокетом.
+  */
+  it.each(['key', 'card'] as const)('%s без сокета уходит: ответ вернётся тем же запросом', async (kind) => {
     wire.socket(false);
-    expect(await answered(transport.post(key()))).toBe('lost');
-    wire.socket(true);
-    await soon();
-    expect(wire.sent).toHaveLength(0);
-    void transport.post(key());
+    const answer = transport.post({ kind, data: bytes(1) });
     expect(wire.sent).toHaveLength(1);
+    expect(wire.sent[0]!.options?.socketOnly ?? false).toBe(false);
+    wire.sent[0]!.ok();
+    expect(await answer).toBe('ok');
+  });
+
+  it.each(['need', 'beat'] as const)(
+    '%s без сокета — `lost` сразу и не уходит ни сейчас, ни когда он войдёт',
+    async (kind) => {
+      wire.socket(false);
+      expect(await answered(transport.post({ kind, data: bytes(1) }))).toBe('lost');
+      wire.socket(true);
+      await soon();
+      expect(wire.sent).toHaveLength(0);
+      void transport.post({ kind, data: bytes(1) });
+      expect(wire.sent).toHaveLength(1);
+    },
+  );
+
+  it('при живом сокете мимо него вправе уйти всё, кроме `need`', () => {
+    const kinds = ['key', 'card', 'beat', 'need'] as const;
+    for (const kind of kinds) void transport.post({ kind, data: bytes(1), to: [BORIS] });
+    expect(wire.sent.map(({ options }) => options?.socketOnly ?? false)).toEqual([false, false, false, true]);
   });
 
   it('сокет оборвался, пока команда в пути, — ответ тот, что придёт: повтор ушёл бы второй раз', async () => {

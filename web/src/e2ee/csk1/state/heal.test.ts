@@ -717,6 +717,19 @@ describe('лестница: общий сбой (§9.4, шаги 4 и 5)', () =>
     expect(rejoins(h, at)).toEqual([31_000]);
   });
 
+  it('сокет вернулся — «нет ключа» не раньше, чем через восемь секунд после него: ключ уже в пути', () => {
+    const h = calm([1], visit(3, null));
+    unlisted(h, [1]);
+    h.feed(socket(false));
+    h.advance(20_000);
+    h.feed(socket(true));
+    expect(h.machine.view().overall).toBe('ok');
+    h.advance(7999);
+    expect(h.machine.view().overall).toBe('ok');
+    h.advance(1);
+    expect(h.machine.view().overall).toBe('no-key');
+  });
+
   it('три возврата за посещение — больше нет, а «нет ключа» показано', () => {
     const h = calm([1], visit(3, null));
     const at = unlisted(h, [1]);

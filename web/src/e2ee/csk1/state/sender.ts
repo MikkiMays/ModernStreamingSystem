@@ -83,7 +83,6 @@ export class Sender {
   private repeatDue = false;
   /** Команда отдана в этом же `feed`: повторять её рано. */
   private justPosted = false;
-  private connected = false;
   private keyFrameAt: Ms = -Infinity;
   private countedOut = 0;
   private requestedFreshAt: Ms = -Infinity;
@@ -218,13 +217,16 @@ export class Sender {
     this.acceptIfConfirmed();
   }
 
-  /** Срок повтора неподтверждённой команды. При оборванном сокете повторов нет: их начнёт переподключение. */
+  /**
+   * Срок повтора неподтверждённой команды — есть сокет или нет (Р-198): без него её везёт запрос, и пропавший запрос
+   * стоил бы целого поколения.
+   */
   repeat(): void {
-    if (this.connected) this.repeatDue = true;
+    this.repeatDue = true;
   }
 
+  /** Сокет вошёл — повтор сразу, расписание сначала. */
   onSocket(connected: boolean): void {
-    this.connected = connected;
     if (connected && this.change?.state === 'waiting') {
       this.repeatDue = true;
       this.change.step = 0;
@@ -273,7 +275,7 @@ export class Sender {
     this.repeatDue = this.justPosted = false;
     if (!repeatDue) return;
     const { change } = this;
-    if (change?.state !== 'waiting' || !this.connected) return;
+    if (change?.state !== 'waiting') return;
     const { timers, wall } = this.ctx;
     if (!justPosted) {
       this.ctx.emit({ type: 'post.again', id: change.id });

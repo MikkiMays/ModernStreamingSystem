@@ -155,16 +155,15 @@ describe('договор: чат ждёт (5)', () => {
 });
 
 describe('договор: ответ ядра (6)', () => {
-  it('поколение, построенное при оборванном сокете, модуль повторяет сам — после подключения', () => {
+  it('поколение, построенное при оборванном сокете, модуль повторяет сам — и без сокета, и сразу после входа', () => {
     const h = settled([1]);
     h.feed(socket(false));
     const [fresh] = posts(h.feed(restarted));
     expect(fresh).toMatchObject({ g: 2, run: 2 });
     h.advance(20_000);
-    expect(h.take('post.again')).toEqual([]);
-    h.feed(socket(true));
-    h.advance(3000);
-    expect(h.take('post.again')[0]).toEqual({ type: 'post.again', id: fresh!.id });
+    const again = { type: 'post.again', id: fresh!.id };
+    expect(h.take('post.again')[0]).toEqual(again);
+    expect(h.feed(socket(true))).toContainEqual(again);
   });
 
   it('ответ о команде, которой не было или которую сменила новая, ничего не меняет', () => {

@@ -1,7 +1,7 @@
 import { ApiError, type RoomApi } from '../api/client';
 import type { Ack, Command, RoomEvent, Snapshot } from '../api/types';
 import { errorText } from '../i18n';
-import type { E2eePacket } from './e2ee-wire';
+import type { E2eePacket, SendOptions } from './e2ee-wire';
 import { Store } from './store';
 
 type Packet =
@@ -54,10 +54,15 @@ export const FRAME_MAX = 8000;
  * только пришедший на сокет, которого страница ещё не оставила.
  */
 const REFUSED = 1008;
+/** Сколько команда ждёт ответа сокета; дальше её везёт запрос — если ей вообще есть дорога мимо сокета. */
+const ANSWER_MS = 2500;
 /**
  * Ошибки сокета, после которых соединяться снова незачем: пропуск отозван (`FORBIDDEN`), история ушла
  * (`HISTORY_EXPIRED`), во встречу беседы Telegram человек больше не сидит (`TELEGRAM_ONLY`, шаг 3.1 — ядро и закроет
  * сокет следом). Канал закрывается насовсем и говорит встрече код: что сказать человеку, решает она.
+ *
+ * Только у отказа самому сокету. С номером команды те же коды говорят об этой команде и ни о чём больше (Р-198):
+ * запретить могут одно действие — например, карту, которой в руке уже нет.
  */
 const REVOKED = ['FORBIDDEN', 'HISTORY_EXPIRED', 'TELEGRAM_ONLY'];
 
@@ -261,16 +266,16 @@ export class ControlChannel {
             break;
           }
           case 'error':
-            if (REVOKED.includes(packet.code)) {
-              this.dispose();
-              this.onRevoked(packet.code);
-            } else if (packet.commandId) {
+            if (packet.commandId) {
               // Ядро назвало команду, которой отказало: запасной запрос через 2,5 с получил бы тот же отказ — и ещё раз
-              // потратил бы предел частоты.
+              // потратил бы предел частоты. Кончилась ли с нею встреча, скажет снимок: его перечитает тот, чья команда.
               const words = errorText(packet.code, packet.message);
               this.pending
                 .get(packet.commandId)
                 ?.refuse(new ApiError(packet.status ?? 400, packet.code, words));
+            } else if (REVOKED.includes(packet.code)) {
+              this.dispose();
+              this.onRevoked(packet.code);
             }
             break;
         }
@@ -309,18 +314,25 @@ export class ControlChannel {
     this.pingRequest = { id: crypto.randomUUID(), at: performance.now() };
     this.socket.send(JSON.stringify({ type: 'ping', requestId: this.pingRequest.id }));
   }
-  async command(command: Command): Promise<Ack> {
-    if (this.socket?.readyState !== WebSocket.OPEN || this.state.get() !== 'connected')
-      return this.api.command(command);
+  /**
+   * Команда ядру: сокетом, пока он отвечает, иначе запросом. Ответ на неё — «принята», и дорога ей безразлична.
+   *
+   * `socketOnly` — команде, на которую ответят через сокет же (Р-198): мимо него она не уходит, а сокета нет или он
+   * промолчал — сбой связи.
+   */
+  async command(command: Command, { socketOnly = false }: SendOptions = {}): Promise<Ack> {
+    const around = (): Promise<Ack> =>
+      socketOnly ? Promise.reject(new Error('no answer from the socket')) : this.api.command(command);
+    if (this.socket?.readyState !== WebSocket.OPEN || this.state.get() !== 'connected') return around();
     // Кадр длиннее предела ядро не принимает и закрывает сокет: команда дошла бы только повтором, а встреча на миг
     // потеряла бы канал (Р-186).
     const frame = JSON.stringify({ type: 'command', command });
-    if (frame.length > FRAME_MAX) return this.api.command(command);
+    if (frame.length > FRAME_MAX) return around();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(command.commandId);
-        void this.api.command(command).then(resolve, reject);
-      }, 2500);
+        around().then(resolve, reject);
+      }, ANSWER_MS);
       const settled = () => {
         clearTimeout(timer);
         this.pending.delete(command.commandId);

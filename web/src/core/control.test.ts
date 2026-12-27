@@ -999,14 +999,125 @@ describe('пакеты шифрования, пропуск событий и о
     channel.dispose();
   });
 
-  it('отзыв пропуска остаётся отзывом, даже когда назван номер команды', () => {
+  it.each([
+    ['FORBIDDEN', 403],
+    ['HISTORY_EXPIRED', 410],
+    ['TELEGRAM_ONLY', 403],
+  ])('отказ %s с номером команды — отказ этой команде, а не конец встречи', async (code, status) => {
+    const { channel, socket, api, revoked } = entered();
+    const refused = channel.command({ commandId: 'mine', type: 'durak.act' }).catch((e: unknown) => e);
+    socket.receive({ type: 'error', commandId: 'mine', status, code, message: 'Нет доступа' });
+    expect(await refused).toMatchObject({ status, code });
+    expect(revoked).not.toHaveBeenCalled();
+    expect(channel.state.get()).toBe('connected');
+    // Ядро закрывает такой сокет само: канал возвращается, как после любого отказа по правилу.
+    socket.drop(1008);
+    vi.advanceTimersByTime(REFUSED_RETRY_MS[0]! * 1.2);
+    expect(Socket.all).toHaveLength(2);
+    expect(api).not.toHaveBeenCalled();
+    channel.dispose();
+  });
+
+  it('отказ команде, которой канал уже не ждёт, встречи не кончает; отказ без номера — отзыв, как прежде', () => {
     const { channel, socket, revoked } = entered();
-    void channel.command({ commandId: 'mine', type: 'e2ee.post' }).catch(() => {});
-    socket.receive({
-      type: 'error',
-      ...{ commandId: 'mine', status: 403, code: 'FORBIDDEN', message: 'Нет доступа' },
-    });
+    const refusal = { type: 'error', status: 403, code: 'FORBIDDEN', message: 'Нет доступа' };
+    socket.receive({ ...refusal, commandId: 'forgotten' });
+    expect(revoked).not.toHaveBeenCalled();
+    socket.receive(refusal);
     expect(revoked).toHaveBeenCalledExactlyOnceWith('FORBIDDEN');
     expect(channel.state.get()).toBe('closed');
+  });
+});
+
+/*
+  Дорога команды следует из того, откуда придёт ответ (Р-198). Обычную сокет и запрос несут одинаково: ответ на неё —
+  «принята». Команда `socketOnly` ждёт другого: ответят на неё через сокет же, и запрос в обход мёртвого сокета лишь
+  потратил бы пределы на ответ, которого никто не получит.
+*/
+describe('команда только для сокета', () => {
+  const entered = () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', Socket);
+    const api = vi.fn(async (_: Command) => ({ commandId: 'c' }) as Ack);
+    const channel = new ControlChannel(
+      { admission: { roomId: 'room' }, credential: 'credential', command: api } as unknown as RoomApi,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    channel.start();
+    onTestFinished(() => channel.dispose());
+    const socket = Socket.all[0]!;
+    const enter = () => {
+      socket.onopen?.();
+      socket.receive({ type: 'authenticated', liveAfter: 5 });
+      socket.send.mockClear();
+    };
+    /** Чем кончилась команда к этому мигу. */
+    const ask = (command: Command) => {
+      const outcome = { is: 'pending' as unknown };
+      void channel.command(command, { socketOnly: true }).then(
+        (ack) => (outcome.is = ack),
+        (error: unknown) => (outcome.is = error),
+      );
+      return outcome;
+    };
+    return { socket, api, enter, ask };
+  };
+  const NEED: Command = { commandId: 'need', type: 'e2ee.post', option: 'need' };
+  const soon = () => vi.advanceTimersByTimeAsync(0);
+
+  it('сокета нет — ответа не будет: сразу сбой связи, запрос не уходит ни тогда, ни потом', async () => {
+    const { socket, api, enter, ask } = entered();
+    const outcome = ask(NEED);
+    await soon();
+    expect(outcome.is).toBeInstanceOf(Error);
+    expect(outcome.is).not.toBeInstanceOf(ApiError);
+    enter();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(api).not.toHaveBeenCalled();
+    expect(socket.send.mock.calls.filter(([frame]) => String(frame).includes('need'))).toEqual([]);
+  });
+
+  it('сокет промолчал 2,5 с — сбой связи, а не запрос; запоздалый ответ ничего не меняет', async () => {
+    const { socket, api, enter, ask } = entered();
+    enter();
+    const outcome = ask(NEED);
+    expect(socket.send).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(outcome.is).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome.is).toBeInstanceOf(Error);
+    expect(outcome.is).not.toBeInstanceOf(ApiError);
+    const { is } = outcome;
+    socket.receive({ type: 'ack', ack: { commandId: 'need' } });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(outcome.is).toBe(is);
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it('сокет отвечает — всё как у любой команды: и «принята», и отказ', async () => {
+    const { socket, api, enter, ask } = entered();
+    enter();
+    const taken = ask(NEED);
+    socket.receive({ type: 'ack', ack: { commandId: 'need', sequence: 0 } });
+    await soon();
+    expect(taken.is).toEqual({ commandId: 'need', sequence: 0 });
+    const refused = ask({ ...NEED, commandId: 'often' });
+    const words = { status: 429, code: 'RATE_LIMITED', message: 'Часто' };
+    socket.receive({ type: 'error', commandId: 'often', ...words });
+    await soon();
+    expect(refused.is).toMatchObject({ status: 429 });
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it('не помещается в кадр — сбой связи: запросом она не уходит и тут', async () => {
+    const { socket, api, enter, ask } = entered();
+    enter();
+    const outcome = ask({ ...NEED, text: 'я'.repeat(FRAME_MAX) });
+    await soon();
+    expect(outcome.is).toBeInstanceOf(Error);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(api).not.toHaveBeenCalled();
   });
 });

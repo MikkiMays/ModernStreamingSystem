@@ -82,3 +82,40 @@ it('сокет одного оборвался, пока вошёл третий
   await clock.advance(10_000);
   expect(await deaf()).toEqual([]);
 });
+
+/*
+  Р-198. Связь с ядром потеряна, а медиа живо: свои ключи человек отдаёт запросами, и его слышат не прерываясь; чужих без
+  сокета не получает — и просит их, когда вернулся.
+*/
+it('сокета нет, а запросы доходят: третий вышел — оставшийся слышит отрезанного всё время, а тот его — вернувшись', async () => {
+  const { clock, core, join, deaf } = meeting();
+  const [anna, boris, vera] = [join(1), join(2), join(3)];
+  await clock.advance(6000);
+  expect(await deaf()).toEqual([]);
+  boris.socket.drop();
+  // Так встречу без сокета читает страница: запросом, раз в две секунды.
+  const poll = () => {
+    if (boris.socket.open) return;
+    boris.socket.inject(core.snapshot());
+    clock.timer(clock.now + 2000, poll);
+  };
+  poll();
+  await clock.advance(500);
+  vera.socket.drop();
+  core.remove(vera.member);
+
+  const heard = `${anna.member} <- ${boris.member}`;
+  for (let i = 0; i < 40; i++) {
+    await clock.advance(250);
+    expect(await deaf()).not.toContain(heard);
+  }
+  expect(await deaf()).toContain(`${boris.member} <- ${anna.member}`);
+  // Просьбам о ключах без сокета дороги нет; своему ключу — есть.
+  expect(boris.transport.stats()).not.toHaveProperty('post_key_lost');
+
+  boris.socket.connect();
+  await clock.advance(3000);
+  const left = [anna, boris].map(({ member }) => member);
+  const pairs = (await deaf()).filter((pair) => pair.split(' <- ').every((member) => left.includes(member)));
+  expect(pairs).toEqual([]);
+});

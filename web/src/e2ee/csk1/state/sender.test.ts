@@ -572,19 +572,44 @@ describe('отправитель: подтверждение и повторы (
     expect(firstRepeat(next())).toBeCloseTo(1.5 * round);
   });
 
-  it('сокет оборван — повторов нет; подключился — сразу, расписание заново, круг прежний', () => {
+  it('сокет оборван — повторы идут по тому же расписанию: команду довезёт запрос (Р-198)', () => {
+    const repeats = (cut: boolean) => {
+      const h = settled([1]);
+      join(h, 2, [1, 2], 2);
+      h.advance(100);
+      const at = h.now();
+      if (cut) h.feed(socket(false));
+      h.advance(9000);
+      return timesOf(h, 'post.again', at);
+    };
+    // Подтверждение поколения 1 пришло тем же мигом: круг — 262,5 мс.
+    expect(repeats(true)).toEqual([393.75, 1393.75, 3393.75, 5393.75, 7393.75]);
+    expect(repeats(true)).toEqual(repeats(false));
+  });
+
+  it('без сокета команда подтверждена — повторы кончились, переход — через 150 мс, как всегда', () => {
+    const h = settled([1, 2]);
+    h.feed(socket(false));
+    const at = leave(h, 2, [2]);
+    h.advance(1100);
+    h.feed(posted(last(h).id));
+    h.advance(10_000);
+    expect(h.take('post.again')).toEqual([]);
+    expect(uses(h, at).slice(1)).toEqual([[250, 2]]);
+  });
+
+  it('подключился — повтор сразу, расписание заново, круг прежний', () => {
     const h = settled([1]);
     join(h, 2, [1, 2], 2);
     h.advance(100);
     h.feed(socket(false));
     h.advance(30_000);
-    expect(h.take('post.again')).toEqual([]);
     const at = h.now();
     const effects = h.feed(socket(true));
     expect(effects).toContainEqual({ type: 'post.again', id: last(h).id });
     h.advance(4000);
-    // Подтверждение поколения 1 пришло тем же мигом: круг — 262,5 мс.
-    expect(timesOf(h, 'post.again', at)).toEqual([0, 393.75, 1393.75, 3393.75]);
+    const repeats = timesOf(h, 'post.again', at).filter((time) => time >= 0);
+    expect(repeats).toEqual([0, 393.75, 1393.75, 3393.75]);
     // Повторное «подключён» — не переподключение.
     expect(h.feed(socket(true))).toEqual([]);
   });

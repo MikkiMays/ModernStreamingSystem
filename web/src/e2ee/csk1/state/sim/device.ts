@@ -11,6 +11,18 @@ const BEAT_MS: Ms = 15_000;
 /** Воркер повторяет «ключа нет» о том же номере не чаще — о любом отправителе: кто из них получатель, он не знает. */
 const NO_KEY_MS: Ms = 250;
 
+/** Встречу без сокета страница читает запросом раз в столько (`core/meeting.ts`). */
+const POLL_MS: Ms = 2000;
+
+/**
+ * Что оборвалось. Медиа при этом живёт: у него свой путь.
+ *
+ * - `offline` — и сокет, и запросы;
+ * - `no-socket` — сокета нет, и страница это знает, а запросы доходят;
+ * - `silent` — сокет мёртв молча: страница считает его живым, пока не заметит, а запросы доходят.
+ */
+export type Outage = 'offline' | 'no-socket' | 'silent';
+
 /** Чем устройство отличается от соседних. */
 export interface Traits {
   linked: boolean;
@@ -43,6 +55,10 @@ interface ReceiveKey {
 export class Device {
   /** Номер подключения сокета; `null` — оборван. */
   session: number | null = 1;
+  /** Не доходят и запросы. */
+  offline = false;
+  /** Сокет мёртв, а страница этого ещё не заметила. */
+  silent = false;
   readonly latency: Ms;
   readonly linked: boolean;
   /** Кадров не шлёт, но во встрече. */
@@ -53,6 +69,11 @@ export class Device {
   /** Когда ушли просьбы `need`; сколько раз перечитан снимок. */
   readonly needs: Ms[] = [];
   snapshotReads = 0;
+  /** Сколько раз устройство отказало просящему по пределу повторных выдач. */
+  capped = 0;
+  /** От кого и когда открыт последний кадр; самая долгая тишина с тех пор, как её меряют. */
+  private readonly heardAt = new Map<Member, Ms>();
+  private readonly pauses = new Map<Member, Ms>();
   private sessions = 1;
   private left = false;
   /** Ядро приняло карточку: до этого оболочка отправляет её после каждого обрыва. */
@@ -116,7 +137,7 @@ export class Device {
   start(): void {
     const { row, hid, linked } = this;
     const card = { member: row, helloId: `hello-${row}`, hid, proof: linked, name: `name-${row}` };
-    this.core.up(this, () => this.core.postCard(this, card));
+    this.core.postCard(this, card);
   }
 
   view(): View {
@@ -152,18 +173,39 @@ export class Device {
     this.session = null;
   }
 
-  disconnect(): void {
-    if (this.left || this.session === null) return;
+  disconnect(outage: Outage = 'offline'): void {
+    if (this.left || this.session === null || this.silent) return;
+    this.offline = outage === 'offline';
+    this.silent = outage === 'silent';
+    if (this.silent) return;
     this.session = null;
     this.page(() => this.feed({ type: 'socket', connected: false }));
+    if (!this.offline) this.world.after(this.world.below(POLL_MS), () => this.poll());
+  }
+
+  /** Страница заметила, что сокет мёртв. */
+  notice(): void {
+    if (!this.silent) return;
+    this.silent = false;
+    this.disconnect('no-socket');
   }
 
   connect(): void {
+    // Вернуться можно только новым сокетом: прежний мёртв, заметила это страница или нет.
+    this.notice();
     if (this.left || this.session !== null) return;
+    this.offline = false;
     this.session = ++this.sessions;
     this.page(() => this.feed({ type: 'socket', connected: true }));
     this.core.welcome(this);
     if (!this.armed) this.start();
+  }
+
+  /** Без сокета страница читает снимок сама. */
+  private poll(): void {
+    if (this.left || this.session !== null || this.offline) return;
+    this.core.readSnapshot(this);
+    this.world.after(POLL_MS, () => this.poll());
   }
 
   /** Ключ отправки пропал вместе с воркером; ключи приёма оболочка ставит новому сама (§12). */
@@ -198,6 +240,19 @@ export class Device {
   hears(sender: Device): boolean {
     const label = sender.activeLabel();
     return label !== null && this.keyFor(label) !== null;
+  }
+
+  /** С этого мига мерить тишину заново. */
+  timePauses(): void {
+    this.pauses.clear();
+    for (const from of this.heardAt.keys()) this.heardAt.set(from, this.world.now);
+  }
+
+  /** Самая долгая тишина от строки — и та, что ещё длится. */
+  longestPause(from: Member): Ms {
+    const last = this.heardAt.get(from);
+    if (last === undefined) return Infinity;
+    return Math.max(this.pauses.get(from) ?? 0, this.world.now - last);
   }
 
   liveKeys(from: Member): number[] {
@@ -279,6 +334,8 @@ export class Device {
     const key = this.keyFor(label);
     if (key) {
       this.framesHeard++;
+      this.pauses.set(from, this.longestPause(from));
+      this.heardAt.set(from, this.world.now);
       this.checks.onFrameOpened(this, label);
       if (key.opened) return;
       key.opened = true;
@@ -296,7 +353,7 @@ export class Device {
   private beat(): void {
     const g = this.activeLabel()?.g;
     if (g === undefined || this.left) return;
-    this.core.up(this, () => this.core.postBeat(this, g));
+    this.core.postBeat(this, g);
   }
 
   private keyFor({ from, g, run }: Label): ReceiveKey | null {
@@ -340,27 +397,24 @@ export class Device {
       case 'post.again': {
         const { command } = this;
         if (command?.id !== effect.id) return this.checks.fail(this, `again ${effect.id}`);
-        return core.up(this, () =>
-          core.postKey(this, command.message, command.boxes, { only: false, id: command.id }),
-        );
+        return core.postKey(this, command.message, command.boxes, { only: false, id: command.id });
       }
       case 'post.reissue': {
         const { message } = this.command!;
         const label = this.own.get(effect.g);
         if (!label) return this.checks.fail(this, `reissue of ${effect.g}, whose secret is wiped`);
         this.checks.onSealed(this, { ...message, to: effect.to });
-        return core.up(this, () =>
-          core.postKey(this, message, new Map([[effect.to, label]]), { only: true, id: null }),
-        );
+        return core.postKey(this, message, new Map([[effect.to, label]]), { only: true, id: null });
       }
       case 'post.need':
         this.needs.push(this.world.now);
-        return core.up(this, () => core.postNeed(this, effect.asks, effect.vias));
+        return core.postNeed(this, effect.asks, effect.vias);
       case 'read.cards':
-        return core.up(this, () => core.readCards(this, effect.request, effect.members));
+        return core.readCards(this, effect.request, effect.members);
       case 'read.snapshot':
         this.snapshotReads++;
-        return core.up(this, () => core.snapshot(this));
+        // Без сокета просьба пуста: снимки приносит чтение самой страницы.
+        return this.session === null ? undefined : core.readSnapshot(this);
       case 'held.release':
         for (const id of effect.ids) {
           const { message, box: own } = this.waiting.get(id)!;
@@ -418,6 +472,7 @@ export class Device {
         return this.prompt();
       case 'metric':
         if (effect.name === 'fault') this.checks.fail(this, `fault ${effect.reason}`);
+        if (effect.name === 'reissue_cap') this.capped++;
         return;
       default:
     }
@@ -443,7 +498,7 @@ export class Device {
     for (const to of boxes) this.checks.onSealed(this, { ...message, to });
     if (!list.length) return;
     const { command } = this;
-    core.up(this, () => core.postKey(this, message, command.boxes, { only: false, id }));
+    core.postKey(this, message, command.boxes, { only: false, id });
   }
 
   /** Человека спрашивают о каждом один раз; думает он от секунды до шести. */

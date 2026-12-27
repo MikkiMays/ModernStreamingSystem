@@ -155,6 +155,10 @@ export class CoreTransport implements Transport {
     readonly member: Member,
   ) {}
 
+  get open(): boolean {
+    return this.connected;
+  }
+
   /** Сокет вошёл. Пропущенного ядро не повторяет: говорит о пропуске и показывает снимок. */
   connect(): void {
     if (this.connected) return;

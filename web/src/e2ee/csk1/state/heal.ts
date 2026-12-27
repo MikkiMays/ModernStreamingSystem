@@ -80,8 +80,10 @@ export class Heal {
   onSocket(connected: boolean): void {
     this.touch();
     this.connected = connected;
-    // Без сокета ни просьба, ни ключ не дойдут: шесть секунд шага 4 отсчитываются заново (§9.4).
+    // Без сокета ни просьба, ни ключ не дойдут: сроки шагов 4 и 5 отсчитываются заново (§9.4). Иначе тревога «нет ключа»
+    // встречала бы вернувшегося, хотя ключ уже в пути. Плитка своё говорит и без сокета: участника правда не слышно.
     this.deadSince = null;
+    this.deafSince = null;
     if (connected) this.onGap();
     else this.resync = null;
   }

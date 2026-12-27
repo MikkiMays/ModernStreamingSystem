@@ -1,5 +1,13 @@
 import type { Ms } from '../types';
 import type { Meeting } from './checks';
+import type { Device, Outage } from './device';
+
+/** Связь с ядром пропала на столько. Молчащий сокет страница замечает не сразу — а то и не успевает заметить. */
+function cut({ world }: Meeting, device: Device, outage: Outage, duration: Ms): void {
+  device.disconnect(outage);
+  if (outage === 'silent') world.after(world.below(20_000), () => device.notice());
+  world.after(duration, () => device.connect());
+}
 
 /**
  * Случайная честная встреча: от двух до 34 устройств, часть без ссылки, вход разом или вразнобой, уходы, исключения,
@@ -7,7 +15,11 @@ import type { Meeting } from './checks';
  */
 export function gathering(
   meeting: Meeting,
-  { sleepy = false, count = 2 + Math.floor(meeting.world.below(33)) } = {},
+  {
+    sleepy = false,
+    count = 2 + Math.floor(meeting.world.below(33)),
+    outage = 'offline',
+  }: { sleepy?: boolean; count?: number; outage?: Outage } = {},
 ): void {
   const { world } = meeting;
   const unlinked = [0, 0.25, 0.5, 0.75, 1][Math.floor(world.below(5))]!;
@@ -35,16 +47,14 @@ export function gathering(
         });
       if (world.random() < 0.15)
         later(between(2000, 40_000), () => {
-          const dropped = device;
-          dropped.disconnect();
-          world.after(200 + world.below(world.random() < 0.6 ? 1800 : 24_800), () => dropped.connect());
+          cut(meeting, device, outage, 200 + world.below(world.random() < 0.6 ? 1800 : 24_800));
         });
     });
   }
 }
 
 /** Большая встреча: 34 устройства со ссылкой входят за 40 с и до 78-й секунды уходят, перезагружаются и рвут связь. */
-export function crowd(meeting: Meeting): void {
+export function crowd(meeting: Meeting, outage: Outage = 'offline'): void {
   const { world } = meeting;
   for (let i = 0; i < 34; i++)
     world.after(world.below(i < 20 ? 1000 : 40_000), () => void meeting.join({ linked: true }));
@@ -60,8 +70,7 @@ export function crowd(meeting: Meeting): void {
         device.leave();
         return void meeting.join({ linked: true });
       }
-      device.disconnect();
-      world.after(200 + world.below(8000), () => device.connect());
+      cut(meeting, device, outage, 200 + world.below(8000));
     });
   }
 }

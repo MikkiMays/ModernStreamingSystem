@@ -30,15 +30,26 @@ export function wireTo(core: Core, socket: CoreTransport): Wire {
     rejected: () => new ApiError(409, 'E2EE_CARD_TAKEN', 'x'),
     lost: () => new TypeError('offline'),
   };
+  /** Запрос и ответ — мимо сокета: ядро считает, когда запрос дошёл, и ответ возвращается своей дорогой. */
+  const request = <T>(ask: () => T) =>
+    new Promise<T>((resolve) =>
+      clock.timer(clock.now + core.delay(), () => {
+        const answer = ask();
+        clock.timer(clock.now + core.delay(), () => resolve(answer));
+      }),
+    );
   return {
-    async send(command) {
+    async send(command, { socketOnly = false } = {}) {
       const { option, data, boxes, only, to, commandId } = JSON.parse(JSON.stringify(command)) as Command;
-      const result = await socket.post({
+      const post: PostCommand = {
         ...{ kind: option as PostKind, data: bytes(data!) },
         ...(boxes && { boxes: new Map(Object.entries(boxes).map(([to, box]) => [to, bytes(box)])) }),
         ...(only !== undefined && { only }),
         ...(to && { to }),
-      } satisfies PostCommand);
+      };
+      // Дорогу выбирает канал встречи: сокета нет — запрос, если команде вообще есть дорога мимо сокета.
+      const around = !socket.open && !socketOnly;
+      const result = await (around ? request(() => core.post(socket.member, post)) : socket.post(post));
       if (result !== 'ok') throw refusals[result]();
       return { commandId, ok: true, sequence: 0, value: null };
     },
@@ -47,14 +58,7 @@ export function wireTo(core: Core, socket: CoreTransport): Wire {
       if (!cards) throw refusals.lost();
       return cards.map(({ member, card }) => ({ member, card: text(card) }));
     },
-    // Запрос идёт мимо сокета: ядро читает встречу, когда он дошёл, и ответ возвращается своей дорогой.
-    reread: () =>
-      new Promise((resolve) =>
-        clock.timer(clock.now + core.delay(), () => {
-          const snapshot = seen(core.snapshot());
-          clock.timer(clock.now + core.delay(), () => resolve(snapshot));
-        }),
-      ),
+    reread: () => request(() => seen(core.snapshot())),
     subscribe(listener) {
       const signal = (event: TransportEvent): WireSignal => {
         switch (event.type) {

@@ -95,6 +95,10 @@ export interface TelegramMeeting {
   guests?: { open(): void };
 }
 
+/** Такой отказ снимку — конец встречи для этого человека: пропуск не действует, комнаты нет или срок истории вышел. */
+const endsMeeting = (error: unknown): error is ApiError =>
+  error instanceof ApiError && [403, 404, 410].includes(error.status);
+
 export class Meeting {
   /** Когда встреча открыта на этой странице — для длительности участия в аналитике (R239). */
   private readonly openedAt = performance.now();
@@ -209,9 +213,9 @@ export class Meeting {
    */
   readonly wire: Wire = {
     // Мимо `Meeting.command`: ни аналитики, ни перечитывания снимка, ни «недавних» — это не действие человека.
-    send: async (command) => {
+    send: async (command, options) => {
       this.requireOpen();
-      return this.control.command(command);
+      return this.control.command(command, options);
     },
     cards: async (members) => {
       this.requireOpen();
@@ -803,7 +807,7 @@ export class Meeting {
           this.accept(snapshot, performance.now() - asked);
         } catch (error) {
           this.noteGone(error);
-          if (error instanceof ApiError && [403, 404, 410].includes(error.status))
+          if (endsMeeting(error))
             this.end(this.lapsed(error.code) ? t(($) => $.meeting.end.sessionTelegram) : error.message);
           else {
             // Не конец встречи — снимок устарел, его повторит таймер синхронизации (05.12.2026).
@@ -886,13 +890,13 @@ export class Meeting {
   ) {
     // Согласие человека — ключам, и раньше команды: ключ уходит только строке, которая внутри, и отказ ядра его не отменяет.
     if (type === 'participant.approve' && targetId) this.keys?.approve(targetId);
-    const ack = await this.control.command({
-      commandId: crypto.randomUUID(),
-      type,
-      text,
-      targetId,
-      ...extra,
-    });
+    const ack = await this.control
+      .command({ commandId: crypto.randomUUID(), type, text, targetId, ...extra })
+      .catch((error: unknown) => {
+        // Отказать могли и одному этому действию (Р-198): кончилась ли встреча, скажет снимок — и только он.
+        if (endsMeeting(error)) void this.refresh();
+        throw error;
+      });
     // Аналитика (R239): чем пользуются — группой команды; служебные (`leave`, `camera.hold` — её шлёт сторож камеры,
     // а не человек) и поток штрихов не считаются.
     if (type !== 'leave' && type !== 'gartic.draw' && type !== 'camera.hold')

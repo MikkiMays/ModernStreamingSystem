@@ -37,11 +37,18 @@ export interface Frame {
 /** Сколько команд вида принимается от строки за минуту (§11); сверх — отказ, и до получателей команда не доходит. */
 const PER_MINUTE = { key: 120, need: 60, beat: 20 };
 type Kind = keyof typeof PER_MINUTE;
+/** Сколько команда ждёт ответа сокета, прежде чем её повезёт запрос (`core/control.ts`). */
+const ANSWER_MS: Ms = 2500;
+/** Отдать ответ ядра — той дорогой, какой пришла команда. */
+type Reply = (deliver: () => void) => void;
 
 /**
  * Честное ядро: строки, снимки с растущим номером, карточки, пересылка `key`, `need` и `beat` строкам внутри — в
  * пределах §11. Порядок на каждом сокете сохраняется, задержка — своя у каждого сообщения; то, что было в пути при
  * обрыве, пропадает.
+ *
+ * Дорог к ядру две, как у страницы: сокет и запрос. Который из них жив, решает обрыв ({@link Outage}), а которым идёт
+ * команда — её вид ({@link command}).
  */
 export class Core {
   /** Отказов по частоте — по виду команды. */
@@ -108,33 +115,80 @@ export class Core {
     this.snapshot(device);
   }
 
-  /** Команда устройства доходит по порядку; оборвался сокет — не доходит. */
-  up(device: Device, command: () => void): void {
+  /**
+   * Команда — той дорогой, какой её ведёт страница (`core/control.ts`, `e2ee/meeting/transport.ts`): сокетом, а если он
+   * не ответил — запросом. Без сокета запросом уходит только `key`, а `need` не уходит им никогда: ответ на него
+   * приносит сокет. Карточка без сокета ждёт его в сеансе.
+   */
+  private command(
+    device: Device,
+    kind: Kind | 'card',
+    run: (reply: Reply) => void,
+    { answered = true } = {},
+  ): void {
+    const request = () =>
+      this.request(device, 'up', () => {
+        if (this.serves(device)) run((act) => this.request(device, 'down', act));
+      });
+    if (device.session === null) {
+      if (kind === 'key') request();
+      return;
+    }
+    let settled = false;
     this.pass(device, 'up', () => {
-      if ((this.ignored.get(device.row) ?? 0) > this.world.now) return;
-      if (this.rows.has(device.row)) command();
+      if (!this.serves(device)) return;
+      settled = !answered;
+      run((act) =>
+        this.down(device, () => {
+          settled = true;
+          act();
+        }),
+      );
+    });
+    if (kind !== 'need') this.world.after(ANSWER_MS, () => settled || request());
+  }
+
+  /** Чтение: страница ведёт его запросом; пока сокет жив, порядок ответа и событий модели важнее. */
+  private read(device: Device, run: (reply: Reply) => void): void {
+    if (device.session === null || device.silent)
+      return this.request(device, 'up', () => run((act) => this.request(device, 'down', act)));
+    this.pass(device, 'up', () => {
+      if (this.serves(device)) run((act) => this.down(device, act));
     });
   }
 
   postCard(device: Device, card: Card): void {
-    this.cards.set(card.member, card);
-    for (const other of this.others(device)) this.down(other, () => other.onCard(card));
-    this.down(device, () => device.onArmed());
+    this.command(device, 'card', (reply) => {
+      this.cards.set(card.member, card);
+      for (const other of this.others(device)) this.down(other, () => other.onCard(card));
+      reply(() => device.onArmed());
+    });
   }
 
   readCards(device: Device, request: number, members: Member[]): void {
-    const cards = members.flatMap((member) => this.cards.get(member) ?? []);
-    const ok = !this.fails();
-    this.down(device, () => device.onCards(request, ok ? cards : [], ok));
+    this.read(device, (reply) => {
+      const cards = members.flatMap((member) => this.cards.get(member) ?? []);
+      const ok = !this.fails();
+      reply(() => device.onCards(request, ok ? cards : [], ok));
+    });
   }
 
-  snapshot(device: Device): void {
+  readSnapshot(device: Device): void {
+    this.read(device, (reply) => reply(this.shown(device)));
+  }
+
+  /** Нынешний снимок глазами строки; вышедшей ядро показывает только то, что её нет. */
+  private shown(device: Device): () => void {
     const { seq, telegram } = this;
-    const rows: SnapshotRow[] = [...this.rows.keys()].map((member) => ({
+    const rows: SnapshotRow[] = [...(this.rows.has(device.row) ? this.rows.keys() : [])].map((member) => ({
       member,
       inside: member === device.row || !this.hidden.has(member),
     }));
-    this.down(device, () => device.onSnapshot(seq, rows, telegram));
+    return () => device.onSnapshot(seq, rows, telegram);
+  }
+
+  private snapshot(device: Device): void {
+    this.down(device, this.shown(device));
   }
 
   /** Переслать `key`: тело — всем, кто внутри, пакет — своему адресату; `only` — только адресатам. */
@@ -144,31 +198,36 @@ export class Core {
     boxes: ReadonlyMap<Member, Label>,
     { only, id }: { only: boolean; id: number | null },
   ): void {
-    const refusal = this.limited(device, 'key') ? 'rate' : id !== null && this.fails() ? 'rejected' : null;
-    if (refusal) {
-      if (id !== null) this.down(device, () => device.onPosted(id, refusal));
-      return;
-    }
-    for (const other of this.others(device)) {
-      if (only && !boxes.has(other.row)) continue;
-      if (this.losing.delete(`${device.row} ${other.row}`)) continue;
-      this.down(other, () => other.onKey(message, boxes.get(other.row) ?? null));
-    }
-    if (id !== null) this.down(device, () => device.onPosted(id, 'ok'));
+    const run = (reply: Reply) => {
+      const refusal = this.limited(device, 'key') ? 'rate' : id !== null && this.fails() ? 'rejected' : null;
+      if (!refusal)
+        for (const other of this.others(device)) {
+          if (only && !boxes.has(other.row)) continue;
+          if (this.losing.delete(`${device.row} ${other.row}`)) continue;
+          this.down(other, () => other.onKey(message, boxes.get(other.row) ?? null));
+        }
+      if (id !== null) reply(() => device.onPosted(id, refusal ?? 'ok'));
+    };
+    this.command(device, 'key', run, { answered: id !== null });
   }
 
   postNeed(device: Device, asks: Ask[], vias: { member: Member; g: number }[]): void {
-    if (this.limited(device, 'need')) return;
-    for (const ask of asks) {
-      const target = this.rows.get(ask.member);
-      if (target) this.down(target, () => target.onNeed(device.row, ask, vias));
-    }
+    this.command(device, 'need', () => {
+      if (this.limited(device, 'need')) return;
+      for (const ask of asks) {
+        const target = this.rows.get(ask.member);
+        if (target) this.down(target, () => target.onNeed(device.row, ask, vias));
+      }
+    });
   }
 
   /** Отметка с номером поколения: всем, кто внутри (§10.5). */
   postBeat(device: Device, g: number): void {
-    if (this.limited(device, 'beat')) return;
-    for (const other of this.others(device)) this.down(other, () => other.onAhead(device.row, g));
+    const run = () => {
+      if (this.limited(device, 'beat')) return;
+      for (const other of this.others(device)) this.down(other, () => other.onAhead(device.row, g));
+    };
+    this.command(device, 'beat', run, { answered: false });
   }
 
   /** Медиасервер: кадр — всем, кто внутри, мимо сокета ядра. */
@@ -206,14 +265,28 @@ export class Core {
     for (const device of this.rows.values()) this.snapshot(device);
   }
 
+  /** Отвечает ли ядро строке: во встрече ли она и не велено ли о ней молчать. */
+  private serves(device: Device): boolean {
+    return this.rows.has(device.row) && (this.ignored.get(device.row) ?? 0) <= this.world.now;
+  }
+
   private down(device: Device, deliver: () => void): void {
     this.pass(device, 'down', deliver);
+  }
+
+  /** Запрос и ответ на него: мимо сокета, порядка между собой не держат, соединение — каждый раз новое. */
+  private request(device: Device, way: 'up' | 'down', deliver: () => void): void {
+    this.world.after(device.latency * (1 + this.world.random()), () => {
+      if (device.offline) return;
+      if (way === 'up') deliver();
+      else device.page(deliver);
+    });
   }
 
   /** Один сокет — одна очередь в каждую сторону. */
   private pass(device: Device, way: 'up' | 'down', deliver: () => void): void {
     const { session } = device;
-    if (session === null) return;
+    if (session === null || device.silent) return;
     const link = `${way} ${device.row}`;
     const at = Math.max(
       this.links.get(link) ?? 0,
@@ -221,7 +294,7 @@ export class Core {
     );
     this.links.set(link, at);
     this.world.at(at, () => {
-      if (device.session !== session) return;
+      if (device.session !== session || device.silent) return;
       if (way === 'up') deliver();
       else device.page(deliver);
     });
