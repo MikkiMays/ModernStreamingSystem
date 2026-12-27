@@ -3812,6 +3812,7 @@
     "E2EE_REQUIRED": "Dieser Server erstellt nur verschlüsselte Meetings. Lade die Seite neu oder aktualisiere die App",
     "E2EE_UNAVAILABLE": "Verschlüsselte Meetings sind auf diesem Server ausgeschaltet",
     "EMPTY_MESSAGE": "Gib eine Nachricht ein",
+    "ENTRY_RATE": "Zu viele Beitritte zu diesem Meeting aus diesem Netzwerk. Versuch es in einer Minute noch einmal",
     "FAVORITES_CHANGED": "Die Raumliste hat sich geändert. Aktualisiere die Favoriten",
     "FAVORITES_FULL": "Die Favoriten sind voll. Entferne einen Raum, um diesen hinzuzufügen",
     "FAVORITE_GROUPS_CHANGED": "Die Gruppen haben sich geändert. Aktualisiere die Favoriten",

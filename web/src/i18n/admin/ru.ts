@@ -832,6 +832,7 @@ export const text = {
     ROOMS_PER_HOUR: 'Предел новых встреч в час',
     ROOM_NOT_FOUND: 'Встреча не найдена',
     ROOM_FULL: 'Встреча заполнена',
+    ENTRY_RATE: 'Предел входов в шифрованную встречу',
     SERVER_BUSY: 'Сервер перегружен',
     SERVERS_FULL: 'Все серверы заняты',
     ROOM_CLOSED: 'Встреча уже завершена',

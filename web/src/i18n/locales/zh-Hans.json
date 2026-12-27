@@ -3775,6 +3775,7 @@
     "E2EE_REQUIRED": "此服务器只创建加密会议。请刷新页面或更新应用",
     "E2EE_UNAVAILABLE": "此服务器已关闭加密会议",
     "EMPTY_MESSAGE": "请输入消息",
+    "ENTRY_RATE": "从此网络加入本会议过于频繁。请一分钟后重试",
     "FAVORITES_CHANGED": "房间列表已变化。请刷新收藏",
     "FAVORITES_FULL": "收藏已满。移除一个房间后才能添加此房间",
     "FAVORITE_GROUPS_CHANGED": "分组已变化。请刷新收藏",

@@ -11,7 +11,8 @@ import org.springframework.web.bind.annotation.*;
  * Сводка ошибок, которые видели люди ({@link ClientErrors}, R180). Пропуск встречи не нужен: ошибки
  * бывают и на главной, и на предвходе, — но дверь та же, что у остального API (пароль сервера,
  * {@code RequestGuard}). Не больше {@link #PER_MINUTE} сводок в минуту с адреса: клиент шлёт одну
- * раз в 30 с и одну при уходе, а за одним адресом бывает целый офис.
+ * раз в 30 с и одну при уходе, а за одним адресом бывает целый офис. Автоблок отказов этого предела
+ * не считает: сводку шлёт страница, а не человек.
  */
 @RestController
 @RequestMapping("/api/v1")
@@ -32,7 +33,7 @@ public class ClientErrorController {
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void clientErrors(
       @Valid @RequestBody ClientErrors.ErrorSummary batch, HttpServletRequest http) {
-    limits.address("client-errors-ip:" + address.of(http), PER_MINUTE);
+    limits.addressQuiet("client-errors-ip:" + address.of(http), PER_MINUTE);
     errors.record(batch);
   }
 }

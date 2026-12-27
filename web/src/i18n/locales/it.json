@@ -3849,6 +3849,7 @@
     "E2EE_REQUIRED": "Questo server crea solo riunioni crittografate. Ricarica la pagina o aggiorna l'app",
     "E2EE_UNAVAILABLE": "Le riunioni crittografate sono disattivate su questo server",
     "EMPTY_MESSAGE": "Scrivi un messaggio",
+    "ENTRY_RATE": "Troppi ingressi in questa riunione da questa rete. Riprova tra un minuto",
     "FAVORITES_CHANGED": "L'elenco delle stanze è cambiato. Aggiorna i Preferiti",
     "FAVORITES_FULL": "I Preferiti sono pieni. Rimuovi una stanza per aggiungere questa",
     "FAVORITE_GROUPS_CHANGED": "I gruppi sono cambiati. Aggiorna i Preferiti",

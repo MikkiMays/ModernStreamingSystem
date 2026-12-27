@@ -287,6 +287,11 @@ stream:
       waiting-per-room: ${ABUSE_IP_WAITING_PER_ROOM:2}
       # Сообщения чата со всех участников адреса вместе (A6). Щедрее предела участника — за NAT офис.
       chat-messages: ${ABUSE_IP_CHAT_MESSAGES:60 per minute}
+      # Входы с адреса прямо в одну шифрованную встречу (Р-189): каждый стоит всем её участникам служебных сообщений
+      # шифрования, и частыми выходами и входами один адрес не должен занимать их связь. Темп действует, когда потрачен
+      # запас — два полных состава встречи (`max-participants`) в час: офис за одним адресом входит целиком и целиком
+      # возвращается после обрыва. Ожидающие допуска, боты и открытые встречи не считаются. `off` — без предела.
+      e2ee-entries: ${ABUSE_IP_E2EE_ENTRIES:12 per minute}
     per-profile:
       rooms-created: ${ABUSE_PROFILE_ROOMS_CREATED:6 per hour}
       open-rooms: ${ABUSE_PROFILE_OPEN_ROOMS:2}

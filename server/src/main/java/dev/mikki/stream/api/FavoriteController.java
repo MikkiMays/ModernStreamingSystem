@@ -103,15 +103,18 @@ public class FavoriteController {
       @RequestHeader("Authorization") String profile,
       @Valid @RequestBody Contracts.Rejoin request,
       HttpServletRequest http) {
-    caller(limits, address, http, profile);
     return entries.admit(
         "saved",
         http,
-        () ->
-            favorites.join(
-                profile,
-                id.toString(),
-                request,
-                identity.entrant(http).from(address.entrant(http)).able(ClientCaps.of(http))));
+        id,
+        () -> {
+          // Внутри двери, как предел входов у остальных: его отказ — тоже исход входа.
+          caller(limits, address, http, profile);
+          return favorites.join(
+              profile,
+              id.toString(),
+              request,
+              identity.entrant(http).from(address.entrant(http)).able(ClientCaps.of(http)));
+        });
   }
 }

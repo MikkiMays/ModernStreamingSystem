@@ -7,6 +7,7 @@ import dev.mikki.stream.access.ClientCaps;
 import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
+import dev.mikki.stream.config.Rate;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
 import dev.mikki.stream.nodes.MediaNodes;
@@ -16,6 +17,7 @@ import dev.mikki.stream.shared.Problem;
 import dev.mikki.stream.shared.SharedReads;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -65,6 +67,9 @@ public class RoomService {
 
   /** Все серверы заняты (Р-167): отказ двери по измеренной нагрузке — {@link #requireCapacity}. */
   public static final String SERVERS_FULL = "SERVERS_FULL";
+
+  /** Код отказа предела входов в шифрованную встречу (Р-189): по нему дверь возвращает шаги. */
+  public static final String ENTRY_RATE = "ENTRY_RATE";
 
   /** Сроки после простоя ядра считаются от его возобновления — почему и как, в самом классе. */
   private final Heartbeat heartbeat;
@@ -513,6 +518,12 @@ public class RoomService {
     // входит по ссылке (A3). Замок берётся только под найденную комнату.
     var found = rooms.findForCode(request.code());
     if (found.isEmpty()) throw codeMiss(address);
+    if (entryHeld(found.get(), entrant, "code:" + found.get(), request.commandId())) {
+      var seen = read(found.get());
+      // Завершённая и встреча беседы ответят ниже как пустой номер, а ждать допуска можно и тут.
+      if (seen.closedAt == null && !Boolean.TRUE.equals(seen.placeLocked) && !seen.approvalRequired)
+        throw entryRate();
+    }
     boolean shield = shielded();
     rooms.lockGlobal();
     var room = lock(found.get());
@@ -545,7 +556,7 @@ public class RoomService {
           // коду — сразу» не значил ничего: правильный номер не открывал дверь, пока хозяин
           // не нажмёт кнопку. Теперь ждёт ровно тот, кого попросили подождать.
           member.codeRequest = !member.approved;
-          seat(room, member, entrant.address());
+          seat(room, member, entrant);
           room.emptySince = null;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
@@ -618,7 +629,10 @@ public class RoomService {
   public Admission rejoin(String roomId, String credential, Rejoin request, Entrant entrant) {
     maintenance.requireOpenDoors();
     // Пропуск — до общего замка и без замков вовсе: чужой или выдуманный в очередь не встаёт.
-    authenticate(read(roomId), credential, true);
+    var seen = read(roomId);
+    var known = authenticate(seen, credential, true);
+    entryGate(
+        roomId, remembered(seen, known, entrant), returnScope(roomId, known), request.commandId());
     rooms.lockGlobal();
     var room = lock(roomId);
     var previous = authenticate(room, credential, true);
@@ -676,6 +690,7 @@ public class RoomService {
     Objects.requireNonNull(look, "look");
     // Встреча — до общего замка: несуществующая отвечает 404, не вставая в очередь (R236 §6).
     read(roomId);
+    entryGate(roomId, entrant, identityScope(roomId, identity), request.commandId());
     rooms.lockGlobal();
     var room = lock(roomId);
     return receipt(
@@ -710,7 +725,7 @@ public class RoomService {
           member.approved = true;
           member.status = JOINING;
           member.recoveryDeadline = now() + config.joinSeconds() * 1000L;
-          seat(room, member, entrant.address());
+          seat(room, member, entrant);
           room.emptySince = null;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
@@ -763,6 +778,7 @@ public class RoomService {
     var seen = read(roomId);
     if (!receipted(identityScope(seen.id, identity), request.commandId()))
       guestGate(seen, enteredAt);
+    entryGate(roomId, entrant, identityScope(roomId, identity), request.commandId());
     rooms.lockGlobal();
     var room = lock(roomId);
     return receipt(
@@ -792,7 +808,7 @@ public class RoomService {
           member.approved = true;
           member.status = JOINING;
           member.recoveryDeadline = now() + config.joinSeconds() * 1000L;
-          seat(room, member, entrant.address());
+          seat(room, member, entrant);
           room.emptySince = null;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());
@@ -1268,7 +1284,7 @@ public class RoomService {
       String invitedBy,
       Entrant entrant) {
     return receipt(
-        "rejoin:" + room.id + ":" + previous.id,
+        returnScope(room.id, previous),
         request.commandId(),
         request,
         Admission.class,
@@ -1279,14 +1295,7 @@ public class RoomService {
            нём: иначе старый пропуск вернул бы человека во встречу, которую он покинул ради другой,
            и он был бы в двух сразу. Согласие выйти оттуда (`leave`) — из самого запроса.
           */
-          var who =
-              entrant.profileHash() != null
-                  ? entrant
-                  : new Entrant(
-                      room.profiles.get(previous.id),
-                      entrant.leave(),
-                      entrant.address(),
-                      entrant.caps());
+          var who = remembered(room, previous, entrant);
           /*
            Встреча беседы (spec §4, §10 п. 2): по пропуску и из избранного в неё возвращается только
            создатель обычной встречи Cord, которую привязали к месту, — его вход работает, как до
@@ -1358,7 +1367,7 @@ public class RoomService {
           member.status = member.approved ? JOINING : WAITING;
           member.recoveryDeadline = member.approved ? now() + config.joinSeconds() * 1000L : null;
           room.waitingFrom.remove(previous.id);
-          seat(room, member, entrant.address());
+          seat(room, member, who);
           previous.owner = false;
           previous.replacedBy = member.id;
           previous.generation++;
@@ -1414,6 +1423,18 @@ public class RoomService {
           rooms.save(room, now());
           return admission(room, member, request.commandId(), null, who);
         });
+  }
+
+  /** Вернувшийся, каким его помнит встреча: своего профиля не назвал — остаётся прежний. */
+  private static Entrant remembered(RoomState room, RoomState.Member previous, Entrant entrant) {
+    return entrant.profileHash() != null
+        ? entrant
+        : new Entrant(
+            room.profiles.get(previous.id), entrant.leave(), entrant.address(), entrant.caps());
+  }
+
+  private static String returnScope(String roomId, RoomState.Member previous) {
+    return "rejoin:" + roomId + ":" + previous.id;
   }
 
   /** Сколько строк участников помнит встреча: дальше уборка, а не нашла что убрать — отказ. */
@@ -1552,11 +1573,15 @@ public class RoomService {
    * <p>Ожидающий допуска места не занимает (A5): у двери свой потолок {@code meeting.waiting} и не
    * больше {@code per-ip.waiting-per-room} заявок с одного адреса. Место он получает, когда ведущий
    * его впустит, — и только если оно есть ({@link #admitWaiting}).
+   *
+   * <p>Место сразу в шифрованной встрече — ещё и предел входов ({@link #countEntry}). Он последний:
+   * после него вход уже ни в чём не отказывает, и засчитан бывает только принятый.
    */
-  private void seat(RoomState room, RoomState.Member member, String address) {
+  private void seat(RoomState room, RoomState.Member member, Entrant entrant) {
     if (!member.human()) return;
     if (member.status != WAITING) {
       if (room.seatedHumans() > config.maxParticipants()) throw roomFull();
+      if (room.encrypted()) countEntry(room, entrant);
       return;
     }
     room.waitingFrom
@@ -1565,13 +1590,96 @@ public class RoomService {
     if (room.waitingHumans() > config.meeting().waiting())
       throw Problem.conflict(
           "WAITING_FULL", "Зал ожидания встречи заполнен. Попробуйте чуть позже");
-    if (address == null) return;
-    var from = secrets.address(address);
+    if (entrant.address() == null) return;
+    var from = secrets.address(entrant.address());
     if (room.waitingFrom.values().stream().filter(from::equals).count()
         >= config.abuse().perIp().waitingPerRoom())
       throw new Problem(
           429, "WAITING_LIMIT", "Из вашей сети уже ждут в зале ожидания этой встречи");
     room.waitingFrom.put(member.id, from);
+  }
+
+  /** За какой срок даётся запас входов в шифрованную встречу. */
+  private static final Duration ENTRIES_SPARE = Duration.ofHours(1);
+
+  /** Сколько отклонённых попыток в минуту с одного адреса доходят до самой встречи (Р-189). */
+  private static final Rate ENTRY_TRIES = Rate.perMinute(60);
+
+  /**
+   * Предел входов с одного адреса в одну шифрованную встречу (Р-189). Каждый вход стоит всем её
+   * участникам служебных сообщений шифрования, и частыми выходами и входами один адрес не должен
+   * занимать их связь.
+   *
+   * <p>Окон два. Запас — два полных состава встречи в час: офис за одним адресом входит целиком и
+   * целиком возвращается после обрыва. Темп — {@code per-ip.e2ee-entries}: он пускает и дальше,
+   * когда запас потрачен. Отказ — только когда исчерпаны оба; отклонённый вход не засчитан. Адреса
+   * нет — считаем по профилю или личности, нет ни того, ни другого — не считаем.
+   *
+   * <p>Пометки {@link Problem#perAddress} у отказа нет: за адресом может быть честный класс, и
+   * закрывать его надолго незачем. Поэтому и повтор после отказа к автоблоку не ведёт: шаги общих
+   * пределов адреса дверь возвращает ({@code api.Entries}), а у самих отклонённых попыток счёт свой
+   * ({@link #entryGate}).
+   */
+  private void countEntry(RoomState room, Entrant entrant) {
+    var pace = config.abuse().perIp().e2eeEntries();
+    var key = entryKey(room.id, entrant);
+    if (pace.unlimited() || key == null) return;
+    if (entriesSpent(room.id, entrant)) {
+      limits.hit("e2ee-entry-refused:" + key, ENTRY_TRIES);
+      throw entryRate();
+    }
+    // Имена у счётчиков разные: темп могут назвать и за час, а период — часть ключа окна.
+    limits.hit("e2ee-entry-spare:" + key, entriesSpare());
+    limits.hit("e2ee-entry:" + key, pace);
+  }
+
+  /**
+   * Дверь встречи до общего замка: отклонённых попыток отсюда за минуту уже столько, что следующая
+   * получает тот же отказ, не вставая в очередь ко встрече (Р-189). К автоблоку это не ведёт.
+   *
+   * <p>Одного счёта попыток мало: его окно открывается позже окон предела и кончается позже них, и
+   * держал бы он тех, кого предел уже впускает. Поэтому отказывает он, только пока исчерпан и сам
+   * предел. Повтор принятого входа ({@code scope} — его расписка) — тот же вход, а не попытка.
+   *
+   * <p>Режима встречи дверь здесь может ещё не знать: открытой проверка стоит одного чтения
+   * счётчика.
+   */
+  void entryGate(String roomId, Entrant entrant, String scope, UUID commandId) {
+    if (entryHeld(roomId, entrant, scope, commandId)) throw entryRate();
+  }
+
+  private boolean entryHeld(String roomId, Entrant entrant, String scope, UUID commandId) {
+    var key = entryKey(roomId, entrant);
+    return key != null
+        && !config.abuse().perIp().e2eeEntries().unlimited()
+        && limits.exhausted("e2ee-entry-refused:" + key, ENTRY_TRIES)
+        && entriesSpent(roomId, entrant)
+        && !receipted(scope, commandId);
+  }
+
+  /** Исчерпан ли предел входов отсюда в эту шифрованную встречу (Р-189) — без шага счётчиков. */
+  public boolean entriesSpent(String roomId, Entrant entrant) {
+    var key = entryKey(roomId, entrant);
+    return key != null
+        && limits.exhausted("e2ee-entry-spare:" + key, entriesSpare())
+        && limits.exhausted("e2ee-entry:" + key, config.abuse().perIp().e2eeEntries());
+  }
+
+  private Rate entriesSpare() {
+    return new Rate(2 * config.maxParticipants(), ENTRIES_SPARE);
+  }
+
+  /** Встреча и откуда входят: адрес, без него профиль; неизвестно ни то, ни другое — null. */
+  private static String entryKey(String roomId, Entrant entrant) {
+    if (entrant.address() != null) return roomId + ":" + entrant.address();
+    return entrant.profileHash() != null ? roomId + ":profile:" + entrant.profileHash() : null;
+  }
+
+  public static Problem entryRate() {
+    return new Problem(
+        429,
+        "ENTRY_RATE",
+        "Из вашей сети слишком часто входят в эту встречу. Попробуйте через минуту");
   }
 
   /** Ведущий впускает ожидающего — если во встрече есть место (A5). */
@@ -1607,6 +1715,8 @@ public class RoomService {
       requireOpen(seen);
       requireInvite(seen, request.invite());
       placeGate(seen);
+      // Кого поставят ждать допуска, тот ещё не входит — предел входов не о нём.
+      if (!seen.approvalRequired) entryGate(roomId, entrant, "join:" + roomId, request.commandId());
     }
     rooms.lockGlobal();
     var room = lock(roomId);
@@ -1626,7 +1736,7 @@ public class RoomService {
           requireCapacity(room, participated(room, entrant.profileHash()));
           oneMeeting(room.id, entrant);
           var member = newMember(room, request.name(), false, request.commandId(), entrant);
-          seat(room, member, entrant.address());
+          seat(room, member, entrant);
           room.emptySince = null;
           emit(room, "room.changed", EventPayload.changed());
           rooms.save(room, now());

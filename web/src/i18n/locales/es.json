@@ -3849,6 +3849,7 @@
     "E2EE_REQUIRED": "Este servidor solo crea reuniones cifradas. Recarga la página o actualiza la app",
     "E2EE_UNAVAILABLE": "Las reuniones cifradas están desactivadas en este servidor",
     "EMPTY_MESSAGE": "Escribe un mensaje",
+    "ENTRY_RATE": "Demasiadas entradas a esta reunión desde esta red. Inténtalo dentro de un minuto",
     "FAVORITES_CHANGED": "La lista de salas ha cambiado. Actualiza los Favoritos",
     "FAVORITES_FULL": "Favoritos está lleno. Quita una sala para añadir esta",
     "FAVORITE_GROUPS_CHANGED": "Los grupos han cambiado. Actualiza los Favoritos",

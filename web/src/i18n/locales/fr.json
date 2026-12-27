@@ -3849,6 +3849,7 @@
     "E2EE_REQUIRED": "Ce serveur ne crée que des réunions chiffrées. Rechargez la page ou mettez à jour l'application",
     "E2EE_UNAVAILABLE": "Les réunions chiffrées sont désactivées sur ce serveur",
     "EMPTY_MESSAGE": "Saisissez un message",
+    "ENTRY_RATE": "Trop d'entrées dans cette réunion depuis ce réseau. Réessayez dans une minute",
     "FAVORITES_CHANGED": "La liste des salles a changé. Actualisez les favoris",
     "FAVORITES_FULL": "Vos favoris sont pleins. Retirez une salle pour ajouter celle-ci",
     "FAVORITE_GROUPS_CHANGED": "Les groupes ont changé. Actualisez les favoris",

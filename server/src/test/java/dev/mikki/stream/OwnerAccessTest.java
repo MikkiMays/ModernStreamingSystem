@@ -159,7 +159,8 @@ class OwnerAccessTest {
             ip.signaling(),
             Allowance.parse("50GB per 1 day"),
             ip.waitingPerRoom(),
-            ip.chatMessages());
+            ip.chatMessages(),
+            ip.e2eeEntries());
     when(config.abuse())
         .thenReturn(
             new StreamProperties.Abuse(

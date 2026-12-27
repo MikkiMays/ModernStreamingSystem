@@ -86,7 +86,12 @@ public class RateLimits {
 
   /** Счётчики в памяти — для тестов, которым не нужен контекст Spring. */
   public static RateLimits inMemory() {
-    return new RateLimits(null, false, null, System::currentTimeMillis);
+    return inMemory(System::currentTimeMillis);
+  }
+
+  /** То же со своими часами — для тестов, где окно должно кончиться. */
+  public static RateLimits inMemory(LongSupplier clock) {
+    return new RateLimits(null, false, null, clock);
   }
 
   /*

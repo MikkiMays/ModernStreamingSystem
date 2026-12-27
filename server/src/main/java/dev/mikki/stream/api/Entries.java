@@ -1,5 +1,6 @@
 package dev.mikki.stream.api;
 
+import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.access.Identity;
 import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
@@ -16,6 +17,7 @@ import dev.mikki.stream.room.RoomService;
 import dev.mikki.stream.shared.Problem;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 
@@ -56,6 +58,7 @@ public class Entries {
   private final RateLimits limits;
   private final ClientAddress address;
   private final Participants participants;
+  private final RoomService rooms;
   private final StreamProperties config;
 
   public Entries(
@@ -67,7 +70,9 @@ public class Entries {
       RateLimits limits,
       ClientAddress address,
       Participants participants,
+      RoomService rooms,
       StreamProperties config) {
+    this.rooms = rooms;
     this.config = config;
     this.participants = participants;
     this.audit = audit;
@@ -89,12 +94,28 @@ public class Entries {
     return admit(door, http, Identity.profileHash(http.getHeader(Identity.PROFILE)), enter);
   }
 
+  /** Дверь встречи, названной до входа ({@link #answer}): по ссылке, вернуться, из избранного. */
+  public Contracts.Admission admit(
+      String door, HttpServletRequest http, UUID room, Supplier<Contracts.Admission> enter) {
+    return admit(door, http, Identity.profileHash(http.getHeader(Identity.PROFILE)), room, enter);
+  }
+
   /**
    * То же, но профиль входящего называет сама дверь, а не {@code X-Cord-Profile}: у входа личностью
    * Telegram профиль — хэш личности (им же встреча помнит участника и создателя).
    */
   public Contracts.Admission admit(
       String door, HttpServletRequest http, String profile, Supplier<Contracts.Admission> enter) {
+    return admit(door, http, profile, null, enter);
+  }
+
+  /** Дверь со своим профилем входящего и названной встречей; {@code room} — null у остальных. */
+  public Contracts.Admission admit(
+      String door,
+      HttpServletRequest http,
+      String profile,
+      UUID room,
+      Supplier<Contracts.Admission> enter) {
     var key = address.entrant(http);
     var ip = secrets.address(key);
     // Полный адрес — для журнала и журнала участников (Р-134); отпечаток `ip` — для блоков.
@@ -109,8 +130,8 @@ public class Entries {
     Contracts.Admission admission;
     try {
       admission = enter.get();
-    } catch (Problem refused) {
-      if (refused.code().equals(RoomService.SERVERS_FULL)) giveBack(door, key);
+    } catch (Problem cause) {
+      var refused = answer(door, room, key, cause);
       metrics.joined(door, refused.code().toLowerCase(Locale.ROOT));
       if (facts.enabled() && (ip == null || !limits.exceeded("insight-join-fail:" + ip, FAILS)))
         facts
@@ -166,14 +187,40 @@ public class Entries {
   }
 
   /**
-   * Серверы заняты (Р-167) — не вина человека: шаг предела входов адреса возвращается, иначе он
+   * Отказ, который получит человек, — и шаги пределов адреса, которые он ему не стоит.
+   *
+   * <p>СЕРВЕРЫ ЗАНЯТЫ (Р-167) — не вина человека: шаг предела входов адреса возвращается, иначе он
    * повторял бы вход по нашему же {@code Retry-After} и упёрся бы в «слишком часто». Предела новых
    * встреч отказ и не касался: там шаг — после удачи. У избранного предел свой, на все его запросы.
+   *
+   * <p>ИЗ ВАШЕЙ СЕТИ СЛИШКОМ ЧАСТО ВХОДЯТ (Р-189) — отказ одной встречи, и повторять его человеку
+   * сказали мы сами: возвращаются все шаги, отказы которых считает автоблок. Повтор не должен ни
+   * закрыть адрес, ни занять входы соседей в другие встречи. По той же причине предел адреса,
+   * исчерпанный соседями, не отвечает за встречу, которая отсюда сейчас всё равно никого не
+   * впустит: отвечает она сама, без пометки «по адресу».
    */
-  private void giveBack(String door, String key) {
-    if (key == null || door.equals("saved")) return;
+  private Problem answer(String door, UUID room, String key, Problem refused) {
+    if (key == null) return refused;
     var abuse = config.abuse().perIp();
-    if (door.equals("code")) limits.refund("code-admission:" + key, abuse.codeJoins());
-    else limits.refund("admission:" + key, abuse.admissions());
+    boolean entryRate = refused.code().equals(RoomService.ENTRY_RATE);
+    if (entryRate || refused.code().equals(RoomService.SERVERS_FULL))
+      switch (door) {
+        case "saved" -> {
+          if (entryRate)
+            limits.refund("favorite-ip:" + key, Rate.perMinute(FavoriteController.PER_ADDRESS));
+        }
+        case "code" -> {
+          limits.refund("code-admission:" + key, abuse.codeJoins());
+          // Каждый вход по коду приходит с новой задачей «не бот», а выдача задач — тоже предел.
+          if (entryRate)
+            limits.refund("proof-issue:" + key, Rate.perMinute(ApiController.PROOFS_PER_ADDRESS));
+        }
+        default -> limits.refund("admission:" + key, abuse.admissions());
+      }
+    return refused.addressScoped()
+            && room != null
+            && rooms.entriesSpent(room.toString(), Entrant.UNKNOWN.from(key))
+        ? RoomService.entryRate()
+        : refused;
   }
 }

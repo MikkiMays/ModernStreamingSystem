@@ -233,7 +233,10 @@ public record StreamProperties(
         @Min(1) int waitingPerRoom,
         // Сообщения чата со всех участников адреса вместе (A6): вкладки одного скрипта не пишут
         // вдесятеро больше одного человека. Щедрее предела участника — за NAT офис.
-        @NotNull Rate chatMessages) {}
+        @NotNull Rate chatMessages,
+        // Темп входов с адреса прямо в одну шифрованную встречу (Р-189) — когда запас на час уже
+        // потрачен.
+        @NotNull Rate e2eeEntries) {}
 
     public record PerProfile(@NotNull Rate roomsCreated, @Min(1) int openRooms) {}
 

@@ -323,6 +323,7 @@ public class TelegramController {
         "telegram",
         http,
         identity,
+        roomId,
         () ->
             rooms.enterByIdentity(
                 roomId.toString(),
@@ -353,6 +354,7 @@ public class TelegramController {
         "guest",
         http,
         identity,
+        roomId,
         () ->
             rooms.enterGuest(
                 roomId.toString(),

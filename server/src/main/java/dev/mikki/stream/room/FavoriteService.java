@@ -248,11 +248,13 @@ public class FavoriteService {
     var profile = key(credential);
     // Записи избранного нет — отказ без замка: дверь не открывается выдуманным профилем.
     if (member(profile, roomId).isEmpty()) throw Problem.forbidden();
+    // Receipt scope belongs to the stable profile, independent of the replaced media identity.
+    var scope = "favorite:" + roomId + ":" + profile;
+    rooms.entryGate(roomId, entrant, scope, request.commandId());
     repository.lockGlobal();
     var memberId = member(profile, roomId).orElseThrow(Problem::forbidden);
-    // Receipt scope belongs to the stable profile, independent of the replaced media identity.
     return rooms.receipt(
-        "favorite:" + roomId + ":" + profile,
+        scope,
         request.commandId(),
         request,
         Contracts.Admission.class,

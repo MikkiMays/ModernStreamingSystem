@@ -25,6 +25,9 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/v1")
 public class ApiController {
+  /** Задач «не бот» с одного адреса в минуту. */
+  static final int PROOFS_PER_ADDRESS = 60;
+
   public record Capabilities(
       int maxParticipants,
       int maxScreens,
@@ -220,7 +223,7 @@ public class ApiController {
     if (abuse.humanCheck() == StreamProperties.Abuse.HumanCheck.OFF)
       return ResponseEntity.noContent().build();
     var key = address.of(http);
-    limits.address("proof-issue:" + key, 60);
+    limits.address("proof-issue:" + key, PROOFS_PER_ADDRESS);
     var pressure =
         switch (action) {
           case "create" ->
@@ -260,7 +263,7 @@ public class ApiController {
   public Contracts.Admission join(
       @PathVariable UUID id, @Valid @RequestBody Contracts.Join request, HttpServletRequest http) {
     return entries.admit(
-        "link", http, () -> rooms.join(id.toString(), request, entrant(http, null)));
+        "link", http, id, () -> rooms.join(id.toString(), request, entrant(http, null)));
   }
 
   @GetMapping("/rooms/{id}")
@@ -314,6 +317,7 @@ public class ApiController {
     return entries.admit(
         "rejoin",
         http,
+        id,
         () -> rooms.rejoin(id.toString(), credential, request, entrant(http, null)));
   }
 
