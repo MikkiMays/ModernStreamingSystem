@@ -468,7 +468,7 @@ class BoardSocketTest {
         new dev.mikki.stream.board.Outbox(
             new dev.mikki.stream.board.Outbox.Sink() {
               @Override
-              public void send(String text) throws Exception {
+              public void send(String part, boolean last) throws Exception {
                 gate.await();
               }
 

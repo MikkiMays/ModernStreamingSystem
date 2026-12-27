@@ -40,6 +40,11 @@ import org.springframework.core.env.Environment;
 abstract class RealConnections {
   @TestConfiguration
   static class SmallBuffers {
+    /**
+     * Малый буфер отправки — нарочно: обычный на местном соединении забрал бы сообщение сразу, и
+     * срока отправки было бы не увидеть. На продукте его не задают, поэтому сколько там ждёт одна
+     * часть, эти тесты не показывают (Р-188).
+     */
     @Bean
     WebServerFactoryCustomizer<TomcatServletWebServerFactory> smallSendBuffer() {
       return server ->
@@ -134,20 +139,36 @@ abstract class RealConnections {
   class Raw implements AutoCloseable {
     final Socket raw = new Socket();
 
+    /** Чем сервер ответил на рукопожатие. */
+    final String handshake;
+
     Raw(Admission who, long after, int window) throws Exception {
+      this("/api/v1/events", "", auth(who, after), window);
+    }
+
+    /**
+     * @param headers добавка к рукопожатию: строки, каждая со своим концом
+     * @param auth первый пакет — вход
+     */
+    Raw(String path, String headers, String auth, int window) throws Exception {
       raw.setReceiveBufferSize(window);
       raw.setSoTimeout(10_000);
       raw.connect(new InetSocketAddress("127.0.0.1", port()), 5000);
       raw.getOutputStream()
           .write(
-              ("GET /api/v1/events HTTP/1.1\r\nHost: 127.0.0.1:"
+              ("GET "
+                      + path
+                      + " HTTP/1.1\r\nHost: 127.0.0.1:"
                       + port()
                       + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: "
                       + Base64.getEncoder().encodeToString(new byte[16])
-                      + "\r\nSec-WebSocket-Version: 13\r\n\r\n")
+                      + "\r\nSec-WebSocket-Version: 13\r\n"
+                      + headers
+                      + "\r\n")
                   .getBytes(StandardCharsets.US_ASCII));
-      assertThat(readUntil("\r\n\r\n")).startsWith("HTTP/1.1 101");
-      frame(0x1, auth(who, after).getBytes(StandardCharsets.UTF_8));
+      handshake = readUntil("\r\n\r\n");
+      assertThat(handshake).startsWith("HTTP/1.1 101");
+      frame(0x1, auth.getBytes(StandardCharsets.UTF_8));
     }
 
     final String readUntil(String marker) throws IOException {

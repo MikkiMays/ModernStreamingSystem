@@ -109,8 +109,8 @@ public class BoardSocket extends TextWebSocketHandler {
           new Outbox<>(
               new Outbox.Sink() {
                 @Override
-                public void send(String text) throws Exception {
-                  if (session.isOpen()) session.sendMessage(new TextMessage(text));
+                public void send(String part, boolean last) throws Exception {
+                  if (session.isOpen()) session.sendMessage(new TextMessage(part, last));
                 }
 
                 @Override
@@ -196,6 +196,7 @@ public class BoardSocket extends TextWebSocketHandler {
       socket.close(CloseStatus.POLICY_VIOLATION);
       return;
     }
+    RoomSocket.limitSend(socket, boards.limits().sendTimeoutMs());
     peers.put(socket.getId(), new Peer(socket, address, rooms.now()));
   }
 

@@ -101,9 +101,11 @@ class RoomSocketE2eeReturnTest {
     when(session.isOpen()).thenReturn(true);
     when(session.getHandshakeHeaders()).thenReturn(new HttpHeaders());
     when(session.getRemoteAddress()).thenReturn(new InetSocketAddress("198.51.100.32", 4000));
+    var assembly = new Assembly();
     doAnswer(
             call -> {
-              texts.add(((TextMessage) call.getArgument(0)).getPayload());
+              var text = assembly.add(call.getArgument(0));
+              if (text != null) texts.add(text);
               return null;
             })
         .when(session)

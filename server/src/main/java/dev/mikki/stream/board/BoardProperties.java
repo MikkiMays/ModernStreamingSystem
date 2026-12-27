@@ -24,7 +24,8 @@ import org.springframework.validation.annotation.Validated;
  *     он закрывается и при возврате берёт сцену заново
  * @param flushMs как часто сцена с правками пишется в базу
  * @param idleMs сколько доска без сокетов живёт в памяти после записи
- * @param sendTimeoutMs сколько можно ждать одной отправки, прежде чем счесть сокет мёртвым
+ * @param sendTimeoutMs сколько можно ждать одной отправки, прежде чем счесть сокет мёртвым; длинное
+ *     сообщение уходит частями, и срок — на часть (Р-188)
  */
 @Validated
 @ConfigurationProperties("stream.board")

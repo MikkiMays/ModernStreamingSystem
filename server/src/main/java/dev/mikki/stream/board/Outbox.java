@@ -31,6 +31,10 @@ import java.util.concurrent.Executor;
  *       а не всю его дорогу.
  * </ul>
  *
+ * <p>ДЛИННОЕ СООБЩЕНИЕ УХОДИТ ЧАСТЯМИ (Р-188), не длиннее {@link #PART} знаков; короткое — одна
+ * часть. Срок отправки ({@link #stuck}) — на часть, а не на сообщение. Между частями одного
+ * сообщения не идёт ничего: собеседник получил бы порчу, поэтому всё остальное ждёт его конца.
+ *
  * <p>СЧИТАЮТСЯ ЗНАКИ, А НЕ БАЙТЫ — и во всех пределах, и в {@link #pending}. В памяти ядра знак
  * занимает до двух байт (хватает одной русской буквы на сообщение), так что очередь может весить
  * вдвое больше своего числа.
@@ -42,9 +46,15 @@ import java.util.concurrent.Executor;
  * @param <E> вид эфемерных сообщений этого сокета
  */
 public final class Outbox<E extends Outbox.Mergeable<E>> {
-  /** Куда отправлять. {@code send} блокирует, пока сообщение не ушло в сеть. */
+  /** Куда отправлять. */
   public interface Sink {
-    void send(String text) throws Exception;
+    /**
+     * Отправить часть сообщения; возвращается, когда она ушла в сеть. Части одного сообщения идут
+     * подряд, и между ними нет ничего чужого.
+     *
+     * @param last сообщение этой частью кончается; короткое — одна часть, и она последняя
+     */
+    void send(String part, boolean last) throws Exception;
 
     /**
      * Закрыть соединение; очередь зовёт это один раз. При переполнении — в потоке того, кто кладёт,
@@ -102,6 +112,12 @@ public final class Outbox<E extends Outbox.Mergeable<E>> {
    * коротких. Он достаточно длинный, чтобы ключи целой встречи прошли за несколько ходов.
    */
   static final int LANE_TURN = 16_384;
+
+  /**
+   * Самая длинная часть сообщения, в знаках. Слишком длинная одна не уложилась бы в срок на самой
+   * медленной связи, слишком короткая — лишние кадры.
+   */
+  static final int PART = 16_384;
 
   /** Эфемерных ключей у одного сокета не бывает больше: это авторы и их штрихи. */
   static final int MAX_EPHEMERAL = 256;
@@ -221,7 +237,11 @@ public final class Outbox<E extends Outbox.Mergeable<E>> {
     return lane.senders();
   }
 
-  /** Отправка висит дольше {@code timeoutMs}: сеть встала, сокет пора закрыть. */
+  /**
+   * Отправка висит дольше {@code timeoutMs}: сокет пора закрыть. Срок — на часть, а не на всё
+   * сообщение. Сколько часть ждёт, зависит и от буферов между ядром и собеседником, а их здесь не
+   * задают: при больших не уложиться может и тот, кто читает очень длинное медленно, но читает.
+   */
   public boolean stuck(long now, long timeoutMs) {
     long since = sendingSince;
     return since > 0 && now - since > timeoutMs;
@@ -332,9 +352,8 @@ public final class Outbox<E extends Outbox.Mergeable<E>> {
         if (farewell) close();
         return;
       }
-      sendingSince = System.currentTimeMillis();
       try {
-        sink.send(next);
+        send(next);
       } catch (Exception e) {
         // Срок отправки обнуляется после закрытия: закрывая, сокет ещё знает, стояла ли она.
         close();
@@ -346,5 +365,31 @@ public final class Outbox<E extends Outbox.Mergeable<E>> {
       }
       sendingSince = 0;
     }
+  }
+
+  /**
+   * Отправить сообщение: длинное — частями, и срок отправки у каждой свой. Начатое либо уходит
+   * целиком, либо сокет закрывается: закрыли посреди него — остаток не уходит никуда.
+   */
+  private void send(String text) throws Exception {
+    boolean last;
+    int from = 0;
+    do {
+      int to = partEnd(text, from);
+      last = to == text.length();
+      sendingSince = System.currentTimeMillis();
+      sink.send(text.substring(from, to), last);
+      from = to;
+    } while (!last && !closed());
+  }
+
+  /**
+   * Где кончается часть, начатая с {@code from}. Знак из двух половин остаётся целым: каждая часть
+   * — сама по себе верный текст, и отправитель перекладывает её в байты, ничего не помня о прошлой.
+   */
+  private static int partEnd(String text, int from) {
+    int end = from + PART;
+    if (end >= text.length()) return text.length();
+    return Character.isHighSurrogate(text.charAt(end - 1)) ? end - 1 : end;
   }
 }

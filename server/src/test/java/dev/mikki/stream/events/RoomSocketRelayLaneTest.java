@@ -87,6 +87,7 @@ class RoomSocketRelayLaneTest {
   /** Сокет участника и его сеть. */
   final class Client {
     final WebSocketSession session = mock(WebSocketSession.class);
+    private final Assembly assembly = new Assembly();
 
     /** Что вошло в сеть и ещё не разобрано тестом. */
     private final BlockingQueue<String> entering = new LinkedBlockingQueue<>();
@@ -105,7 +106,9 @@ class RoomSocketRelayLaneTest {
       when(session.getRemoteAddress()).thenReturn(new InetSocketAddress("198.51.100.41", 4000));
       doAnswer(
               call -> {
-                entering.put(((TextMessage) call.getArgument(0)).getPayload());
+                var text = assembly.add(call.getArgument(0));
+                if (text == null) return null;
+                entering.put(text);
                 steps.acquire();
                 return null;
               })

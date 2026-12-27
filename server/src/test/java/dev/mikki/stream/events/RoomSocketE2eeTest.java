@@ -110,6 +110,7 @@ class RoomSocketE2eeTest {
     final WebSocketSession session = mock(WebSocketSession.class);
     final List<String> texts = new CopyOnWriteArrayList<>();
     final CountDownLatch entered = new CountDownLatch(1);
+    private final Assembly assembly = new Assembly();
     private volatile CountDownLatch stall;
 
     /** Сокет открыт; входит — отдельно ({@link #enter}). */
@@ -125,7 +126,8 @@ class RoomSocketE2eeTest {
                   entered.countDown();
                   gate.await();
                 }
-                texts.add(((TextMessage) call.getArgument(0)).getPayload());
+                var text = assembly.add(call.getArgument(0));
+                if (text != null) texts.add(text);
                 return null;
               })
           .when(session)

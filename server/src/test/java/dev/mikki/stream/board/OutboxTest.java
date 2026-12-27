@@ -1,6 +1,7 @@
 package dev.mikki.stream.board;
 
 import static dev.mikki.stream.board.Outbox.LANE_TURN;
+import static dev.mikki.stream.board.Outbox.PART;
 import static dev.mikki.stream.board.Outbox.RELIABLE_RUN;
 import static dev.mikki.stream.board.Outbox.Relayed.*;
 import static java.time.Duration.ofSeconds;
@@ -56,10 +57,10 @@ class OutboxTest {
   final Outbox.Sink network =
       new Outbox.Sink() {
         @Override
-        public void send(String text) throws Exception {
+        public void send(String part, boolean last) throws Exception {
           entered.countDown();
           gate.await();
-          sent.add(text);
+          sent.add(part);
         }
 
         @Override
@@ -229,7 +230,7 @@ class OutboxTest {
         new Outbox<>(
             new Outbox.Sink() {
               @Override
-              public void send(String text) throws Exception {
+              public void send(String part, boolean last) throws Exception {
                 throw new java.net.SocketTimeoutException();
               }
 
@@ -332,15 +333,19 @@ class OutboxTest {
     assertThat(outbox.relay("A", "снова", false)).as("место освободилось").isEqualTo(QUEUED);
   }
 
-  /** Сеть по шагам: держит сообщение, пока тест его не отпустит. */
+  /** Сеть по шагам: держит сообщение, пока тест его не отпустит. Длинное собирает из частей. */
   static final class Steps implements Outbox.Sink {
+    private final StringBuilder message = new StringBuilder();
     private final LinkedBlockingQueue<String> entering = new LinkedBlockingQueue<>();
     private final Semaphore steps = new Semaphore(0);
     final AtomicInteger closes = new AtomicInteger();
 
     @Override
-    public void send(String text) throws Exception {
-      entering.put(text.replace("·", ""));
+    public void send(String part, boolean last) throws Exception {
+      message.append(part);
+      if (!last) return;
+      entering.put(message.toString().replace("·", ""));
+      message.setLength(0);
       steps.acquire();
     }
 
@@ -755,5 +760,306 @@ class OutboxTest {
     until(outbox::idle);
     assertThat(sent).containsExactly("a", "b", "мимолётное");
     assertThat(closes).hasValue(0);
+  }
+
+  // Длинное сообщение уходит частями (Р-188) ------------------------------------------------------
+
+  /** Часть, какой её получил приёмник. */
+  record Part(String text, boolean last) {}
+
+  /** Сеть, которая держит каждую часть, пока тест её не отпустит. */
+  static final class Wire implements Outbox.Sink {
+    private final LinkedBlockingQueue<Part> entering = new LinkedBlockingQueue<>();
+    private final Semaphore steps = new Semaphore(0);
+    final AtomicInteger closes = new AtomicInteger();
+
+    /** Оборвать отправку части, которую сейчас отпустят. */
+    volatile boolean broken;
+
+    @Override
+    public void send(String part, boolean last) throws Exception {
+      entering.put(new Part(part, last));
+      steps.acquire();
+      if (broken) throw new java.net.SocketTimeoutException();
+    }
+
+    @Override
+    public void close() {
+      closes.incrementAndGet();
+    }
+
+    /** Часть, вошедшая в сеть. */
+    Part next() throws InterruptedException {
+      var part = entering.poll(5, TimeUnit.SECONDS);
+      assertThat(part).as("в сеть ничего не вошло").isNotNull();
+      return part;
+    }
+
+    /** Отпустить часть и дождаться следующей. */
+    Part step() throws InterruptedException {
+      steps.release();
+      return next();
+    }
+
+    /** Отпустить всё, что есть и будет; ответ — части, вошедшие с этой минуты. */
+    List<Part> rest(Outbox<?> outbox) {
+      steps.release(1_000_000);
+      until(outbox::idle);
+      var parts = new ArrayList<Part>();
+      entering.drainTo(parts);
+      return parts;
+    }
+  }
+
+  static Outbox<Latest> on(Outbox.Sink wire, ExecutorService executor) {
+    return new Outbox<>(wire, executor, 1_000_000, 1_000_000, 1_000_000);
+  }
+
+  /** Текст, по которому видно, где в нём какое место; по-русски — в байтах он вдвое длиннее. */
+  static String text(int length) {
+    var text = new StringBuilder();
+    while (text.length() < length) text.append("место ").append(text.length()).append('ю');
+    return text.substring(0, length);
+  }
+
+  static String whole(List<Part> parts) {
+    return String.join("", parts.stream().map(Part::text).toList());
+  }
+
+  List<Part> parts(String text) {
+    var wire = new Wire();
+    var outbox = on(wire, executor);
+    assertThat(outbox.reliable(text)).isTrue();
+    return wire.rest(outbox);
+  }
+
+  /** Само число: остальные тесты держат правило, какой бы ни была часть. */
+  @Test
+  void theNumberOfThePart() {
+    assertThat(PART).isEqualTo(16_384);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, PART - 1, PART})
+  void aMessageOfOnePartGoesWhole(int length) {
+    var text = text(length);
+    assertThat(parts(text)).containsExactly(new Part(text, true));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "1, 1, 16384 1",
+    "2, 0, 16384 16384",
+    "2, 1, 16384 16384 1",
+    "3, 5, 16384 16384 16384 5",
+  })
+  void aLongMessageGoesInParts(int whole, int more, String lengths) {
+    var text = text(whole * PART + more);
+    var parts = parts(text);
+    assertThat(parts)
+        .extracting(part -> Integer.toString(part.text().length()))
+        .containsExactly(lengths.split(" "));
+    assertThat(parts.stream().filter(Part::last)).as("последняя — одна").hasSize(1);
+    assertThat(parts.getLast().last()).isTrue();
+    assertThat(whole(parts)).isEqualTo(text);
+  }
+
+  /** Правило — о всяком сообщении, а не об одном надёжном. */
+  @ParameterizedTest
+  @ValueSource(strings = {"R", "K", "E"})
+  void everyClassGoesInParts(String name) {
+    var wire = new Wire();
+    var outbox = on(wire, executor);
+    put(outbox, name, PART + 1);
+    assertThat(wire.rest(outbox)).extracting(Part::last).containsExactly(false, true);
+  }
+
+  /**
+   * Знак из двух половин между частями не рвётся, и ради него часть короче не больше чем на одну.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    // Сколько знаков до первой пары — и длина первой части.
+    "16382, 16384",
+    "16383, 16383",
+    "16384, 16384",
+    "0,     16384",
+    "1,     16383",
+  })
+  void aPartNeverSplitsAPair(int before, int first) {
+    var text = "ю".repeat(before) + "\uD83D\uDE00".repeat(PART);
+    var parts = parts(text);
+    assertThat(parts.getFirst().text()).hasSize(first);
+    for (var part : parts) {
+      assertThat(Character.isHighSurrogate(part.text().charAt(part.text().length() - 1)))
+          .as("часть кончается половиной знака")
+          .isFalse();
+      assertThat(part.text().length()).isLessThanOrEqualTo(PART);
+    }
+    assertThat(whole(parts)).isEqualTo(text);
+  }
+
+  /** Подождать, пока часы не покажут больше, чем {@code since}; ответ — что они показывают. */
+  static long later(long since) {
+    until(() -> System.currentTimeMillis() > since + 1);
+    return System.currentTimeMillis();
+  }
+
+  /**
+   * Срок отправки — на часть: сколько бы ни шло всё сообщение, сокет встал, только если встала
+   * часть. Часы у очереди настоящие, поэтому начало каждой части зажато между двумя отметками.
+   */
+  @Test
+  void theDeadlineIsPerPart() throws Exception {
+    var wire = new Wire();
+    var outbox = on(wire, executor);
+    long timeout = 1000, before = System.currentTimeMillis();
+    outbox.reliable(text(4 * PART));
+    for (int part = 0; part < 4; part++) {
+      if (part == 0) wire.next();
+      else {
+        before = later(System.currentTimeMillis());
+        wire.step();
+      }
+      long after = System.currentTimeMillis();
+      assertThat(outbox.stuck(before + timeout, timeout)).as("срок части %d", part).isFalse();
+      assertThat(outbox.stuck(after + timeout + 1, timeout)).as("часть %d встала", part).isTrue();
+    }
+    wire.rest(outbox);
+    assertThat(outbox.stuck(System.currentTimeMillis() + 60_000, timeout)).isFalse();
+  }
+
+  /** Сокет закрыли посреди сообщения — ни одной части больше, и закрыт он один раз. */
+  @Test
+  void closedInTheMiddleSendsNoMoreParts() throws Exception {
+    var wire = new Wire();
+    var outbox = on(wire, executor);
+    outbox.reliable(text(4 * PART));
+    outbox.reliable("следующее");
+    wire.next();
+    assertThat(wire.step().last()).as("это середина").isFalse();
+    outbox.close();
+    assertThat(wire.closes).as("закрытие не ждёт конца сообщения").hasValue(1);
+    assertThat(wire.rest(outbox)).isEmpty();
+    assertThat(wire.closes).hasValue(1);
+    assertThat(outbox.stuck(System.currentTimeMillis() + 60_000, 1000)).isFalse();
+  }
+
+  /** Переполнение посреди сообщения — то же самое, и причина у него прежняя. */
+  @Test
+  void overflowInTheMiddleSendsNoMoreParts() throws Exception {
+    var wire = new Wire();
+    var outbox = new Outbox<Latest>(wire, executor, 10);
+    outbox.reliable(text(3 * PART));
+    assertThat(wire.next().last()).as("это середина").isFalse();
+    assertThat(outbox.reliable("x".repeat(10))).isTrue();
+    assertThat(outbox.reliable("y")).isFalse();
+    assertThat(outbox.overflowed()).isTrue();
+    assertThat(wire.rest(outbox)).isEmpty();
+    assertThat(wire.closes).hasValue(1);
+  }
+
+  /** Часть не ушла — сокет закрыт, и остальные за ней не идут. */
+  @Test
+  void aBrokenPartClosesTheSocket() throws Exception {
+    var wire = new Wire();
+    var outbox = on(wire, executor);
+    outbox.reliable(text(4 * PART));
+    outbox.reliable("следующее");
+    wire.next();
+    assertThat(wire.step().last()).as("это середина").isFalse();
+    wire.broken = true;
+    assertThat(wire.rest(outbox)).isEmpty();
+    assertThat(wire.closes).hasValue(1);
+    assertThat(outbox.closed()).isTrue();
+  }
+
+  /** Прощание досылает принятое: начатое сообщение — до конца, и только потом закрытие. */
+  @Test
+  void aFarewellFinishesTheMessage() throws Exception {
+    var wire = new Wire();
+    var outbox = on(wire, executor);
+    var text = text(3 * PART);
+    outbox.reliable(text);
+    var parts = new ArrayList<Part>(List.of(wire.next()));
+    assertThat(parts.getFirst().last()).as("это середина").isFalse();
+    outbox.finish();
+    assertThat(wire.closes).hasValue(0);
+    parts.addAll(wire.rest(outbox));
+    assertThat(whole(parts)).isEqualTo(text);
+    until(() -> wire.closes.get() > 0);
+    assertThat(wire.closes).hasValue(1);
+  }
+
+  /** Чужое ждёт конца сообщения: иначе браузер получил бы порчу. */
+  @Test
+  void nothingComesBetweenTheParts() throws Exception {
+    var wire = new Wire();
+    var outbox = on(wire, executor);
+    var text = text(3 * PART);
+    outbox.reliable(text);
+    var parts = new ArrayList<Part>(List.of(wire.next()));
+    for (var name : List.of("E1", "K1", "R2")) put(outbox, name, 2);
+    parts.addAll(wire.rest(outbox));
+    assertThat(whole(parts.subList(0, 3))).isEqualTo(text);
+    assertThat(parts.subList(3, 6)).extracting(Part::text).containsExactly("R2", "K1", "E1");
+    assertThat(parts).hasSize(6);
+  }
+
+  /** То же, когда кладут сразу многие: каждое сообщение приходит целым и ровно одно за другим. */
+  @Test
+  void messagesStayWholeUnderConcurrentSenders() throws Exception {
+    var received = new ArrayList<String>();
+    var inside = new AtomicInteger();
+    var wire =
+        new Outbox.Sink() {
+          final StringBuilder message = new StringBuilder();
+
+          @Override
+          public void send(String part, boolean last) {
+            assertThat(inside.incrementAndGet()).as("отправитель один").isEqualTo(1);
+            message.append(part);
+            Thread.yield();
+            if (last) {
+              received.add(message.toString());
+              message.setLength(0);
+            }
+            inside.decrementAndGet();
+          }
+
+          @Override
+          public void close() {
+            closes.incrementAndGet();
+          }
+        };
+    var outbox = new Outbox<Latest>(wire, executor, 1L << 40, 1L << 40, 1L << 40);
+    int threads = 9, each = 60;
+    var start = new CyclicBarrier(threads);
+    var senders = new ArrayList<Future<List<String>>>();
+    for (int thread = 0; thread < threads; thread++) {
+      int own = thread;
+      senders.add(
+          executor.submit(
+              () -> {
+                var texts = new ArrayList<String>();
+                start.await();
+                for (int i = 0; i < each; i++) {
+                  var name = own + "-" + i + " ";
+                  var text = name.repeat((i % 3 * PART + 10) / name.length() + 1);
+                  switch (own % 3) {
+                    case 0 -> assertThat(outbox.reliable(text)).isTrue();
+                    case 1 -> assertThat(outbox.relay("S" + own, text, false)).isEqualTo(QUEUED);
+                    default -> outbox.ephemeral(new Latest(name, text));
+                  }
+                  texts.add(text);
+                }
+                return texts;
+              }));
+    }
+    var expected = new ArrayList<String>();
+    for (var one : senders) expected.addAll(one.get(20, TimeUnit.SECONDS));
+    until(outbox::idle);
+    assertThat(closes).hasValue(0);
+    assertThat(received.stream().sorted().toList()).isEqualTo(expected.stream().sorted().toList());
   }
 }

@@ -179,7 +179,7 @@ OTLP из Spring Boot 4; VictoriaMetrics принимает OTLP-метрики.
 | `cord_screens_active` | gauge | — | `screen.started` / завершение |
 | `cord_media_reconnects_total` | counter | `outcome=lost\|restored` | `media.lost` / `media.restored` |
 | `cord_room_sockets` | gauge | `state=open\|departing` | сокеты встреч (`events/RoomSocketMetrics`): живые и те, с которыми ядро прощается — досылает принятое, но не дольше срока отправки |
-| `cord_room_sockets_closed_total` | counter | `reason=slow\|overflow\|farewell` | сокеты встречи, закрытые за отставание (`events/RoomSocketMetrics`, Р-177): отправка стояла дольше срока, переполнилась очередь или срок оборвал прощание. Ушедшие сами и дочитавшие отказ сюда не входят; не входят и те, кого страница закрыла первой, не дождавшись ответа |
+| `cord_room_sockets_closed_total` | counter | `reason=slow\|overflow\|farewell` | сокеты встречи, закрытые за отставание (`events/RoomSocketMetrics`, Р-177): отправка стояла дольше срока (он — на часть длинного сообщения, Р-188), переполнилась очередь или срок оборвал прощание. Ушедшие сами и дочитавшие отказ сюда не входят; не входят и те, кого страница закрыла первой, не дождавшись ответа |
 | `cord_room_flushes_skipped_total` | counter | — | досылки, пропущенные, пока сокет не выбрал очередь (`events/RoomSocketMetrics`): он догонит по журналу событий |
 | `cord_e2ee_posts_total` | counter | `kind=card\|profile\|key\|need\|ask\|hist\|beat` | принятые сообщения шифрования (`e2ee.post`, Р-179) — только вид и счёт |
 | `cord_e2ee_packets_total` | counter | `kind=key\|need\|ask\|hist\|beat` | пакеты шифрования, положенные в очереди сокетов встречи (`events/RoomSocketMetrics`), — и те, что потом вытеснены |

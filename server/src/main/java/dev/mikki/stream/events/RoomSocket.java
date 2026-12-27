@@ -97,8 +97,8 @@ public class RoomSocket extends TextWebSocketHandler {
           new Outbox<>(
               new Outbox.Sink() {
                 @Override
-                public void send(String text) throws Exception {
-                  if (session.isOpen()) session.sendMessage(new TextMessage(text));
+                public void send(String part, boolean last) throws Exception {
+                  if (session.isOpen()) session.sendMessage(new TextMessage(part, last));
                 }
 
                 @Override
@@ -232,7 +232,7 @@ public class RoomSocket extends TextWebSocketHandler {
       socket.close(CloseStatus.POLICY_VIOLATION);
       return;
     }
-    limitSend(socket);
+    limitSend(socket, config.socket().sendTimeoutMs());
     sockets.put(socket.getId(), new Connection(socket, address));
   }
 
@@ -246,13 +246,13 @@ public class RoomSocket extends TextWebSocketHandler {
 
   /**
    * Срок одной отправки — и для Tomcat тоже: иначе стоящую отправку, которую здесь уже бросили, он
-   * держал бы свои двадцать секунд. Подставной сессии в тестах это не касается.
+   * держал бы свои двадцать секунд. У сокета доски правило то же, а срок свой. Подставной сессии в
+   * тестах это не касается.
    */
-  private void limitSend(WebSocketSession socket) {
+  static void limitSend(WebSocketSession socket, long timeoutMs) {
     if (!(socket instanceof NativeWebSocketSession wrapper)) return;
     var session = wrapper.getNativeSession(jakarta.websocket.Session.class);
-    if (session != null)
-      session.getUserProperties().put(BLOCKING_SEND_TIMEOUT, config.socket().sendTimeoutMs());
+    if (session != null) session.getUserProperties().put(BLOCKING_SEND_TIMEOUT, timeoutMs);
   }
 
   /**
