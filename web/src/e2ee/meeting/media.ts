@@ -112,7 +112,10 @@ function closedInTime(room: Promise<unknown>): Promise<boolean> {
   });
 }
 
-/** Числа концов — суммой; у наибольшего сумма смысла не имеет. Признаки, номера и виды концов не складываются. */
+/**
+ * Числа концов — суммой; у наибольшего сумма смысла не имеет. Признаки, номера и виды концов не складываются. Кадры — ещё и
+ * порознь, `audio.` и `video.`: в общей сумме картинка прячет звук, прошедший мимо слоя.
+ */
 function totals({ pipes, generation, halted, ...rest }: HostStats): Record<string, number> {
   const sum: Record<string, number> = { ...rest, halted: Number(halted), pipes: pipes.length };
   if (generation !== null) sum.generation = generation;
@@ -125,16 +128,10 @@ function totals({ pipes, generation, halted, ...rest }: HostStats): Record<strin
       sum[key] = name === 'max' || name === 'excess' ? Math.max(known, value) : known + value;
     }
   };
-  for (const {
-    id: _id,
-    role: _role,
-    media: _media,
-    api: _api,
-    kind: _kind,
-    mode: _mode,
-    ...counters
-  } of pipes)
+  for (const { id: _id, role: _role, media, api: _api, kind: _kind, mode: _mode, ...counters } of pipes) {
     add('', counters);
+    add(`${media}.`, { send: counters.send, receive: counters.receive });
+  }
   return sum;
 }
 

@@ -2,7 +2,7 @@ import { HoldGate, opusStereo } from '../../media/receive-hold-core';
 import { type Bytes } from '../cfe1/bytes';
 import { layouts, type Codec } from '../cfe1/codecs/index';
 import { isVideo, type Kind, type ReceiveKeys, type SendKey } from '../cfe1/core';
-import { FrameOpener, FrameSealer, type Opened } from '../cfe1/frame';
+import { FrameOpener, FrameSealer, kidOf, type Opened } from '../cfe1/frame';
 
 /**
  * Путь кадра одного отправителя и одного приёмника: ожидание вида дорожки, привязки и ключа, порядок, счётчики. Ни
@@ -346,6 +346,8 @@ const RECEIVE_COUNTERS = [
   'noKey',
   'unknownKey',
   'expired',
+  /** Не дождались срока: за ними уже стояла единица под ключом, который здесь есть. */
+  'overtaken',
   'queueFull',
   /** Брошены отвязкой или новой привязкой. */
   'abandoned',
@@ -385,6 +387,12 @@ export interface ReceiveOptions {
   budget?: QueueBudget;
 }
 
+/**
+ * Номер ключа, которого здесь не было, старше того, который был (равны они не бывают). В единице от поколения — младший
+ * байт: сравнение идёт по кругу, на полкруга назад.
+ */
+const olderKid = (kid: number, than: number) => ((than - kid) & 0xff) < 0x80;
+
 interface Unit<F> {
   frame: F;
   at: number;
@@ -393,6 +401,8 @@ interface Unit<F> {
   waited: boolean;
   /** Номер ключа, которого для неё не нашлось. */
   kid: number | null;
+  /** Номер, прочитанный заранее, пока ждёт голова; `undefined` — ещё не читали. */
+  ahead?: number | null;
 }
 /** Место, где единице не хватило очереди: отметка о пропуске ждёт исхода тех, кто стоял раньше. */
 const GAP = Symbol('gap');
@@ -539,8 +549,8 @@ export class ReceivePipe<F extends EncodedFrame = EncodedFrame> {
 
   /**
    * Строго по порядку прихода: приёмник Chromium молча выбрасывает кадр, записанный после более позднего, — застрявшую
-   * голову не обойти, только дождаться или выбросить. Между последним `await` и концом цикла нет ни одного разрыва:
-   * кадр, пришедший в нём, остался бы без хода.
+   * голову не обойти, только дождаться или выбросить: по сроку или раньше, когда ждать нечего ({@link passOvertaken}).
+   * Между последним `await` и концом цикла нет ни одного разрыва: кадр, пришедший в нём, остался бы без хода.
    */
   private async drain(): Promise<void> {
     clearTimeout(this.expiry);
@@ -563,7 +573,7 @@ export class ReceivePipe<F extends EncodedFrame = EncodedFrame> {
       // Очередь бросили, пока единица расшифровывалась.
       if (this.queue[0] !== head) continue;
       if (!waits) this.drop(head);
-      else if (!this.woken) {
+      else if (!this.woken && !this.passOvertaken()) {
         this.park(head);
         break;
       }
@@ -589,6 +599,63 @@ export class ReceivePipe<F extends EncodedFrame = EncodedFrame> {
     this.count.expired++;
     this.drop(unit);
     if (this.media === 'video') this.missed();
+  }
+
+  /**
+   * Обогнанная голова: первыми стоят единицы под номерами, которых у отправителя здесь не было никогда, а сразу за ними
+   * — единица под живым ключом, и он новее их всех. Поколения отправителя только растут, и старший ключ уже здесь —
+   * значит, прежнего этому устройству не дадут: впущенный получает только нынешний. Ждать нечего, и все такие отпущены
+   * разом. `true` — отпущены.
+   *
+   * Новее живого хоть один — ждут все: его ключ ещё в пути, а живая единица за ним — отставшая старая (звук отдают в
+   * порядке прихода).
+   *
+   * Ключ, который был и сейчас молчит, вернуться может: такая единица ждёт свой срок, как и всё, что не единица. Номера
+   * читаются до сверки меток, и сервер волен их подделать — но добьётся только потери кадров, а их он теряет и так:
+   * следующая единица идёт к расшифровщику обычной дорогой.
+   */
+  private passOvertaken(): boolean {
+    const binding = this.binding;
+    if (!binding) return false;
+    const unseen: number[] = [];
+    for (const [at, unit] of this.queue.entries()) {
+      if (unit === GAP) continue;
+      if (unit.ahead === undefined) unit.ahead = this.kidAhead(unit.frame, binding.kind);
+      if (unit.ahead === null) return false;
+      if (!binding.keys.everHad(unit.ahead)) {
+        unseen.push(unit.ahead);
+        continue;
+      }
+      const live = unit.ahead;
+      if (at === 0 || binding.keys.live(live).length === 0 || !unseen.every((kid) => olderKid(kid, live)))
+        return false;
+      this.overtake(this.queue.slice(0, at));
+      return true;
+    }
+    return false;
+  }
+
+  private overtake(run: typeof this.queue) {
+    for (const unit of run) {
+      if (unit === GAP) {
+        this.queue.shift();
+        continue;
+      }
+      this.count.overtaken++;
+      unit.kid = unit.ahead ?? null;
+      this.drop(unit);
+    }
+    if (this.media === 'video') this.missed();
+  }
+
+  /** Бросать отсюда нельзя: ошибка остановила бы очередь навсегда. Её посчитает сам кадр, когда до него дойдёт. */
+  private kidAhead(frame: F, kind: Kind): number | null {
+    try {
+      const codec = codecOf(frame, this.media);
+      return codec && kidOf(codec, kind, new Uint8Array(frame.data));
+    } catch {
+      return null;
+    }
   }
 
   /** Голова ждёт ключа или привязки, остальные — её. Срок наступит и без новых кадров: память держать незачем. */

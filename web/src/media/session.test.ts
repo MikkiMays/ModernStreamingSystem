@@ -437,6 +437,29 @@ describe('нажми и говори: setMicrophone', () => {
     }
   });
 
+  it('возврат новой строкой: звук встречи выключен и у нового сеанса, без сигналов; включат — микрофон каким был', async () => {
+    const [before, after] = [micFixture().media, micFixture().media];
+    try {
+      expect(before.deafness()).toBeNull();
+      await before.setMicrophone(true);
+      await before.setDeafened(true);
+      const kept = before.deafness();
+      before.dispose();
+      expect(soundVolume()).toBeGreaterThan(0);
+      vi.mocked(signal).mockClear();
+      after.keepDeafened(kept!);
+      expect([after.deafened.get(), soundVolume(), after.state.get().microphone]).toEqual([true, 0, false]);
+      expect(signal).not.toHaveBeenCalled();
+      // И ещё один возврат, пока звук не включали, помнит то же.
+      expect(after.deafness()).toEqual(kept);
+      await after.setDeafened(false);
+      expect([after.deafness(), after.state.get().microphone]).toEqual([null, true]);
+    } finally {
+      before.dispose();
+      after.dispose();
+    }
+  });
+
   it('уже в нужном состоянии — ничего не делает', async () => {
     const { media, toggle } = micFixture();
     try {
@@ -4824,6 +4847,38 @@ describe('пауза видео от SFU', () => {
       }
       expect(f.camera.setSubscribed).not.toHaveBeenCalled();
       expect(f.media.videoPaused.get()).toEqual({ TR_cam: 'sfu' });
+    } finally {
+      f.media.dispose();
+    }
+  });
+
+  it('медиасервер имени не знает (шифрованная встреча) — дорожку называет ядро; своё слово медиасервера старше', async () => {
+    const f = peerWithCamera();
+    const named = () => f.media.tracks.get().find((tile) => tile.id === 'TR_cam')?.name;
+    const [person] = [...f.room.remoteParticipants.values()] as unknown as {
+      identity: string;
+      name: string;
+    }[];
+    const { identity } = person!;
+    const settle = () => Promise.resolve();
+    try {
+      person!.name = '';
+      f.room.emit(RoomEvent.TrackSubscribed);
+      await settle();
+      expect(named()).toBe('Участник');
+      // Снимок ядра пришёл после дорожки: плитка узнаёт имя, не дожидаясь события медиасервера.
+      f.media.rememberPeople('room', [{ id: identity, key: null, name: 'Борис' }]);
+      await settle();
+      expect(named()).toBe('Борис');
+      person!.name = 'Боря';
+      f.room.emit(RoomEvent.TrackSubscribed);
+      await settle();
+      expect(named()).toBe('Боря');
+      // Снимки идут часто: без перемены имён плитки не пересобираются.
+      const before = f.media.tracks.get();
+      f.media.rememberPeople('room', [{ id: identity, key: null, name: 'Борис' }]);
+      await settle();
+      expect(f.media.tracks.get()).toBe(before);
     } finally {
       f.media.dispose();
     }

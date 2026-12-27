@@ -1,7 +1,7 @@
 import { ConnectionQuality } from 'livekit-client';
 import type { Admission, Command, RoomEvent, Snapshot } from '../api/types';
 import { ApiError, RoomApi } from '../api/client';
-import { MediaSession, type DeviceChoice } from '../media/session';
+import { MediaSession, type DeafenedState, type DeviceChoice } from '../media/session';
 import { decodableCodecs, decodesOption, parseDecodes } from '../media/decode-caps';
 import { currentPlatform } from '../media/platform';
 import { ControlChannel } from './control';
@@ -40,7 +40,7 @@ import { meetingEnded, meetingStarted } from './live-meetings';
 import { markJoinConnected, noteFeature, noteLeave, sessionId } from './insight';
 import { IntegrationViews, activeIntegrations } from './insight-views';
 import { MusicFeed } from './music-feed';
-import type { EncryptionState } from './meeting-encryption';
+import { encrypted, type EncryptionState, type MeetingKeys } from './meeting-encryption';
 import { MusicApi } from './services';
 import type { TelegramRole } from '../telegram/api';
 
@@ -179,6 +179,8 @@ export class Meeting {
    * лишь читает.
    */
   readonly encryption = new Store<EncryptionState | null>(null);
+  /** Ключи шифрованной встречи: ставит связка; в открытой их нет. */
+  keys: MeetingKeys | null = null;
   /** Бот музыки во встрече, и я сам на связи: только тогда музыка звучит у этого слушателя. */
   private musicPresent = false;
   /** Встреча кончилась: ленте больше нечего сообщать медиа ({@link stopMusic}). */
@@ -237,6 +239,8 @@ export class Meeting {
    * выход отсюда больше не уходит ни сам, ни кнопкой «Назад» с итогового экрана.
    */
   private surrendered = false;
+  /** Медиа кончено, и последний снимок уже в пути: слова конца сказаны, другие их не сменят. */
+  private ending = false;
   private initialDevicesApplied = false;
   private syncTimer?: ReturnType<typeof setInterval>;
   /**
@@ -262,21 +266,25 @@ export class Meeting {
       cameraOn?: boolean;
       /** Микрофон, захваченный на предвходе: встреча берёт его, а не захватывает второй раз (R160). */
       microphoneTrack?: MediaStreamTrack;
+      /** Возврат новой строкой (Р-194): звук встречи был выключен и остаётся выключенным. */
+      deafened?: DeafenedState;
     } = {},
     readonly context: TelegramMeeting | null = null,
   ) {
     this.telegram = context?.mode === 'telegram';
     meetingStarted();
     this.api = new RoomApi(admission);
-    this.snapshot = new Store(admission.snapshot);
+    this.snapshot = new Store(this.withoutChat(admission.snapshot));
     this.over = new Store(!!admission.snapshot.closedAt);
     this.cues = new RoomCues(admission.participantId);
     this.invite = new Store(admission.inviteUrl);
     this.media = new MediaSession(this.api, (reason, kind) => {
       this.surrendered = kind === 'duplicate';
+      this.ending = true;
       void this.resolveEnd(reason, true);
     });
     if (choices.microphoneTrack) this.media.adoptMicrophone(choices.microphoneTrack);
+    if (choices.deafened) this.media.keepDeafened(choices.deafened);
     this.music = new MusicFeed(new MusicApi(admission));
     // Каждый ответ ленты — плееру: и смена расписания, и новый адрес файла с пропуском, и молчание ленты.
     this.subscriptions.push(
@@ -305,7 +313,8 @@ export class Meeting {
       this.ended.set(t(($) => $.meeting.end.session));
   }
   start() {
-    if (this.started || this.disposed) return;
+    // Шифрование могло кончить встречу ещё до запуска: слова уже в пути, а запускать нечего.
+    if (this.started || this.disposed || this.ending) return;
     this.started = true;
     this.sounds.start();
     this.control.start();
@@ -510,12 +519,17 @@ export class Meeting {
    * на странице остаётся то, что я уже прочитал: с ядра после выхода ничего не читается, а стирать полученное
    * незачем. Сидевшему при завершении ядро переписку присылает — берётся она. Срок хранения действует и здесь.
    */
-  private show(snapshot: Snapshot) {
+  private show(told: Snapshot) {
+    const snapshot = this.withoutChat(told);
     const read = this.snapshot.get().messages.filter((message) => message.expiresAt > Date.now());
     const kept = this.endsForMe(snapshot) && !snapshot.messages.length && read.length > 0;
     this.messagesKept.set(kept);
     this.over.set(!!snapshot.closedAt);
     this.snapshot.set(kept ? { ...snapshot, messages: read } : snapshot);
+  }
+  /** Чата в шифрованной встрече нет, и ядро сообщений в неё не принимает: пришедшее — слова самого сервера. */
+  private withoutChat(snapshot: Snapshot): Snapshot {
+    return encrypted(this.admission) ? { ...snapshot, messages: [] } : snapshot;
   }
   /**
    * Снимок не дали: комнаты нет (404) или срок её истории вышел (410) — встреча кончилась, как и для «Недавних»
@@ -570,7 +584,7 @@ export class Meeting {
     // слышно так же, как их попросили звучать в прошлый раз. См. `core/volumes.ts`.
     this.media.rememberPeople(
       this.admission.roomId,
-      snapshot.participants.map((person) => ({ id: person.id, key: volumeKey(person) })),
+      snapshot.participants.map((person) => ({ id: person.id, key: volumeKey(person), name: person.name })),
     );
     const viewing = this.viewing.get();
     if (viewing && !snapshot.participants.some((p) => p.screenId === viewing.screenId && p.screen))
@@ -650,10 +664,37 @@ export class Meeting {
     if (leave && !this.disposed)
       void this.api.command({ commandId: crypto.randomUUID(), type: 'leave' }).catch(() => {});
   }
+  /**
+   * Шифрования в этой встрече не будет или больше нет (Р-194): она кончается для этого человека словами и выходом —
+   * открытой не продолжается. Говорит об этом связка; повтор и слово после конца ничего не меняют.
+   */
+  encryptionFailed(kind: 'start' | 'load' | 'lost' | 'unsupported') {
+    if (kind === 'lost') this.endUnencrypted(t(($) => $.media.end.encryptionLost));
+    else if (kind === 'load') this.endUnencrypted(t(($) => $.meeting.entry.notLoaded));
+    else if (kind === 'unsupported') this.endUnencrypted(t(($) => $.meeting.entry.unsupported));
+    else this.endUnencrypted(t(($) => $.meeting.entry.failed));
+  }
+  /** Ключи этой строки держит другое окно того же браузера: эта страница встречу уступает, а не выходит. */
+  encryptionElsewhere() {
+    this.endUnencrypted(
+      t(($) => $.media.end.duplicate),
+      true,
+    );
+  }
+  private endUnencrypted(reason: string, surrendered = false) {
+    if (this.disposed || this.ended.get() || this.ending) return;
+    this.ending = true;
+    this.surrendered = surrendered;
+    // Раньше последнего снимка: дорога до сервера бывает долгой, а медиа без ключей жить незачем.
+    this.media.dispose();
+    void this.resolveEnd(reason, true);
+  }
   private event = (event: RoomEvent, live: boolean) => {
     // Окно технических работ приближается или отменено (R194): данные — в возможностях сервера.
     if (event.type === 'maintenance.warning') wakeMaintenanceWatch();
-    if (live && !this.ended.get()) {
+    // Сообщение, которого в шифрованной встрече быть не может (см. `withoutChat`): учтён его номер — и только.
+    const unheard = event.type === 'message.created' && encrypted(this.admission);
+    if (live && !this.ended.get() && !unheard) {
       if (event.type === 'screen.started') this.cue('screen', event.eventId);
       // Своё сообщение слышно как нажатие «отправить»; звучать оно должно только у других.
       // Панель чата открыта не всегда, а сообщение — это обращение к комнате: без звука его
@@ -682,7 +723,7 @@ export class Meeting {
     this.known = Math.max(this.known, event.sequence);
     // Карточек и записей о картинке в снимке нет — перечитывать его из-за них незачем. Карточка отдаётся и тогда, когда
     // снимок её номер уже учёл: самой её в нём всё равно нет.
-    if (event.type === 'e2ee.card' || event.type === 'e2ee.profile') {
+    if (unheard || event.type === 'e2ee.card' || event.type === 'e2ee.profile') {
       if (this.follows(event)) this.passed = event.sequence;
       const { participantId: member, data } = event.payload;
       if (event.type === 'e2ee.card' && member && typeof data === 'string')
@@ -836,6 +877,8 @@ export class Meeting {
       'provider' | 'kind' | 'contentId' | 'positionMs' | 'option' | 'seat' | 'chips' | 'card' | 'under'
     >,
   ) {
+    // Согласие человека — ключам, и раньше команды: ключ уходит только строке, которая внутри, и отказ ядра его не отменяет.
+    if (type === 'participant.approve' && targetId) this.keys?.approve(targetId);
     const ack = await this.control.command({
       commandId: crypto.randomUUID(),
       type,

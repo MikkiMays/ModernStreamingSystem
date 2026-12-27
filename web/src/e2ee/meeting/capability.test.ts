@@ -2,8 +2,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const client = vi.hoisted(() => ({ kind: 'web' }));
+const client = vi.hoisted(() => ({ kind: 'web', layer: 'chromium' }));
 vi.mock('../../core/client-kind', () => ({ clientKind: () => client.kind }));
+vi.mock('../../media/layer-class', () => ({ layerClassOf: () => client.layer }));
 
 /**
  * Умение проверяется запуском, поэтому и подставное здесь — браузер, а не модули: движок WebRTC, блокировки, воркер.
@@ -95,7 +96,8 @@ const why = async () => {
 };
 
 beforeEach(() => {
-  client.kind = 'web';
+  localStorage.clear();
+  [client.kind, client.layer] = ['web', 'chromium'];
   operations = new Set();
   FakeWorker.behaviour = 'ready';
   FakeWorker.made = [];
@@ -143,6 +145,52 @@ describe('может ли страница вести шифрованную в�
       expect(operations.size + locks.asked.length + FakeWorker.made.length).toBe(0);
     },
   );
+
+  describe('класс браузера: вживую проверены не все (Р-197)', () => {
+    /** Всё, что проверка могла бы начать. */
+    const begun = () => operations.size + locks.asked.length + FakeWorker.made.length;
+    const fetched = vi.fn();
+    beforeEach(() => {
+      fetched.mockClear();
+      vi.stubGlobal('fetch', fetched);
+    });
+
+    it.each(['chromium', 'firefox'])('%s — проверен: дальше судит запуск', async (layer) => {
+      client.layer = layer;
+      expect(await why()).toBe('ok');
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+      expect(await why()).toBe('locks');
+    });
+
+    it.each(['safari', 'mobile', 'windows', 'telegram'])(
+      '%s — ещё нет: ни воркера, ни запроса, ни одной операции, и ответ — на жизнь страницы',
+      async (layer) => {
+        client.layer = layer;
+        const { probe } = await page();
+        expect(await probe()).toEqual({ ok: false, why: 'class' });
+        expect([begun(), fetched.mock.calls.length]).toEqual([0, 0]);
+        client.layer = 'chromium';
+        expect(await probe()).toEqual({ ok: false, why: 'class' });
+        expect(begun()).toBe(0);
+      },
+    );
+
+    it('флаг разработчика не спрашивает о классе — и ни о чём больше не молчит', async () => {
+      localStorage.setItem('cord:dev:e2ee', '1');
+      client.layer = 'mobile';
+      expect(await why()).toBe('ok');
+      expect(FakeWorker.made).toHaveLength(1);
+      vi.stubGlobal('RTCRtpScriptTransform', undefined);
+      expect(await why()).toBe('frames');
+      client.kind = 'telegram';
+      expect(await why()).toBe('kind');
+    });
+
+    it('приложение и Telegram узнаются раньше класса', async () => {
+      [client.kind, client.layer] = ['desktop', 'windows'];
+      expect(await why()).toBe('kind');
+    });
+  });
 
   it('незащищённый адрес или нет WebCrypto — нечем считать', async () => {
     vi.stubGlobal('isSecureContext', false);

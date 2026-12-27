@@ -662,6 +662,20 @@
       "left": "Du hast das Meeting verlassen",
       "revoked": "Dein Zugang zum Meeting ist beendet"
     },
+    "entry": {
+      "failed": "Die Verschlüsselung konnte nicht gestartet werden",
+      "notLoaded": "Die Verschlüsselung konnte nicht geladen werden. Lade die Seite neu und tritt wieder bei",
+      "failedAgain": "Die Verschlüsselung konnte nicht gestartet werden: Sie war nicht rechtzeitig bereit. Versuch es noch einmal",
+      "unsupported": "Dieses Meeting ist verschlüsselt, und dein Browser unterstützt das nicht. Aktualisiere ihn oder öffne die Cord-App",
+      "notCreated": "Der Server hat kein verschlüsseltes Meeting erstellt. Das Meeting wurde nicht gestartet",
+      "downgrade": {
+        "title": "Tritt diesem Meeting nicht bei",
+        "link": "Der Link führt zu einem verschlüsselten Meeting, aber laut Server ist es nicht verschlüsselt. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat, und bitte um einen neuen Link",
+        "remembered": "Dieses Meeting war früher verschlüsselt, aber laut Server ist es das jetzt nicht mehr. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat",
+        "room": "Der Server hat ein anderes Meeting geöffnet als das, dem du beitreten wolltest. Das sollte nicht passieren. Sag der Person Bescheid, die dich eingeladen hat",
+        "notice": "{{title}}. {{text}}"
+      }
+    },
     "handover": {
       "unsupported": "Dieser Browser kann ein Meeting nicht zwischen Tabs übergeben",
       "noAnswer": "Der Tab mit dem Meeting antwortet nicht. Wechsle dorthin oder schließe ihn"
@@ -4437,6 +4451,12 @@
       "other-codec": "der Browser hat einen anderen Codec genommen",
       "open-without-transform": "dieser Browser schweigt nicht von selbst, Cord beendet die Verbindung",
       "error": "die Prüfung ist abgebrochen"
+    },
+    "entry": {
+      "checked": "Klasse dieses Browsers: {{name}}. Verschlüsselte Meetings wurden darin live geprüft.",
+      "unchecked": "Klasse dieses Browsers: {{name}}. Verschlüsselte Meetings wurden darin noch nicht live geprüft, daher kann er vorerst nicht beitreten.",
+      "dev": "Auch ohne Live-Prüfung beitreten",
+      "devHint": "Für alle, die Cord auf diesem Gerät testen. Gilt für Seiten, die danach geöffnet werden."
     }
   },
   "encryption": {

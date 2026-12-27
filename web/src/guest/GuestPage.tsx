@@ -18,11 +18,13 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../api/client';
 import type { Admission } from '../api/types';
-import { failureText } from '../core/failure';
+import { failureText, FriendlyError } from '../core/failure';
 import { serversFull, type FullWait } from '../core/servers-full';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import type { Meeting, TelegramMeeting } from '../core/meeting';
+import { towards, UNKNOWN, type Expectation } from '../core/meeting-mode';
 import { readPreferences } from '../core/preferences';
+import { wrongMeeting } from '../core/wrong-meeting';
 import { Button, Field, Input, Logo } from '../ui/kit';
 import { applyTheme, readTheme, saveTheme, type Theme } from '../core/theme';
 import { lazyPart } from '../ui/lazy-part';
@@ -148,20 +150,28 @@ function Guest() {
     else setStep({ kind: 'incomplete' });
   }, [pass, open]);
 
-  /** Встреча гостя по пропуску ядра: микрофон и камера выключены до первого нажатия, возвращение — `rejoin`. */
-  const seat = useCallback(async (admission: Admission, rejoin: TelegramMeeting['rejoin']) => {
-    // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
-    sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
-    const { Meeting } = await import('../core/meeting');
-    setStep({
-      kind: 'room',
-      meeting: new Meeting(
-        admission,
-        { ...readPreferences().devices, micOn: false, cameraOn: false },
-        { mode: 'telegram', guest: true, rejoin },
-      ),
-    });
-  }, []);
+  /**
+   * Встреча гостя по пропуску ядра: микрофон и камера выключены до первого нажатия, возвращение — `rejoin`. `expect` —
+   * чего ждали от сервера (Р-194); не то — отказ словами, и встречи нет.
+   */
+  const seat = useCallback(
+    async (admission: Admission, expect: Expectation, rejoin: TelegramMeeting['rejoin']) => {
+      const wrong = wrongMeeting(admission, expect);
+      if (wrong !== null) throw new FriendlyError(wrong);
+      // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
+      sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
+      const { Meeting } = await import('../core/meeting');
+      setStep({
+        kind: 'room',
+        meeting: new Meeting(
+          admission,
+          { ...readPreferences().devices, micOn: false, cameraOn: false },
+          { mode: 'telegram', guest: true, rejoin },
+        ),
+      });
+    },
+    [],
+  );
 
   /**
    * Войти гостем: ключ устройства — заведённый или новый, сохранённый до запроса; ответ, потерянный в пути, не запирает
@@ -174,7 +184,8 @@ function Guest() {
       try {
         const key = await guestKey(current);
         const entry = (away?: string): Promise<Admission> => enter(current, who, key, away);
-        await seat(await entry(leave), entry);
+        // Билет встречи не называет: какая она, гость узнаёт из ответа.
+        await seat(await entry(leave), UNKNOWN, entry);
       } catch (error) {
         const other = alreadyInMeeting(error);
         const wait = serversFull(error);
@@ -201,14 +212,15 @@ function Guest() {
     meeting.dispose();
     if (!pass || !rejoin) return;
     setStep({ kind: 'looking' });
-    void rejoin().then(
-      (admission) => seat(admission, rejoin),
-      (error: unknown) => {
+    // Пропуск выдан в одну встречу: другой его ответ быть не может.
+    const expect = towards(meeting.admission.roomId);
+    void rejoin()
+      .then((admission) => seat(admission, expect, rejoin))
+      .catch((error: unknown) => {
         const wait = serversFull(error);
         if (wait) setStep({ kind: 'full', wait, name: tidy(name) });
         else refuse(pass, error, () => void open(pass));
-      },
-    );
+      });
   };
 
   const closed = useMaintenance(() => {

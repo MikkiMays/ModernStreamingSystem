@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { rememberMode } from '../core/meeting-mode';
 
 /*
   Страница гостя `/g#<пропуск>` (шаг 4б, волна 2). Служба подменена на уровне `fetch` (адреса и ответы —
@@ -396,6 +397,51 @@ describe('страница гостя', () => {
     fireEvent.change(field, { target: { value: '   ' } });
     expect(screen.getByRole('button', { name: 'Войти гостем' })).toBeDisabled();
     expect(field).toHaveAttribute('maxLength', '40');
+  });
+
+  /** Команды ядру: кому и чем гость вернул место. */
+  const commands = () =>
+    fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith('/commands'))
+      .map(([url, init]) => [String(url), (JSON.parse(String(init!.body)) as { type: string }).type]);
+
+  it('встречу здесь помнят зашифрованной, а сервер назвал её открытой — внутрь не идём, место отдано (Р-194)', async () => {
+    const room = '22222222-2222-3333-4444-555555555555';
+    rememberMode(room, 1);
+    fetchMock.mockClear();
+    reply('look', () => json(ticket()));
+    reply('enter', () => json({ ...admission(), roomId: room }));
+    await open();
+    await enterAs('Ольга');
+    expect(
+      await screen.findByText(/^Не входите в эту встречу\. Раньше эта встреча была зашифрованной/),
+    ).toBeVisible();
+    expect(fake.meetings).toHaveLength(0);
+    expect(commands()).toEqual([[`/api/v1/rooms/${room}/commands`, 'leave']]);
+  });
+
+  it('возвращение привело в другую встречу — слова, а не встреча: пропуск ведёт в одну', async () => {
+    fetchMock.mockClear();
+    reply(
+      'look',
+      () => json(ticket()),
+      () => json(ticket({ claimed: true })),
+    );
+    reply(
+      'enter',
+      () => json(admission()),
+      () => json({ ...admission(), roomId: OTHER }),
+    );
+    await open();
+    await enterAs('Ольга');
+    await screen.findByText(`встреча ${ROOM}`);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'вернуться' })));
+    expect(await screen.findByText(/^Не входите в эту встречу\. Сервер открыл не ту встречу/)).toBeVisible();
+    expect(fake.meetings).toHaveLength(1);
+    expect(commands()).toEqual([[`/api/v1/rooms/${OTHER}/commands`, 'leave']]);
+    // «Повторить» — снова билет, а не тот же вход.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Повторить' })));
+    expect(await screen.findByRole('button', { name: 'Войти гостем' })).toBeVisible();
   });
 
   it('«уйти» из встречи — снова билет (look тем же ключом)', async () => {

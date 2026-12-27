@@ -662,6 +662,20 @@
       "left": "You left the meeting",
       "revoked": "Your access to the meeting has ended"
     },
+    "entry": {
+      "failed": "Couldn't start encryption",
+      "notLoaded": "Couldn't load encryption. Reload the page and join again",
+      "failedAgain": "Couldn't start encryption: it wasn't ready in time. Try again",
+      "unsupported": "This meeting is encrypted, and your browser doesn't support that. Update it or open the Cord app",
+      "notCreated": "The server didn't create an encrypted meeting. The meeting hasn't started",
+      "downgrade": {
+        "title": "Don't join this meeting",
+        "link": "The link leads to an encrypted meeting, but the server says it isn't encrypted. That shouldn't happen. Tell the person who invited you and ask for a new link",
+        "remembered": "This meeting used to be encrypted, but now the server says it isn't. That shouldn't happen. Tell the person who invited you",
+        "room": "The server opened a different meeting from the one you were joining. That shouldn't happen. Tell the person who invited you",
+        "notice": "{{title}}. {{text}}"
+      }
+    },
     "handover": {
       "unsupported": "This browser can't hand a meeting over between tabs",
       "noAnswer": "The tab with the meeting didn't respond. Switch to it or close it"
@@ -4437,6 +4451,12 @@
       "other-codec": "the browser used another codec",
       "open-without-transform": "this browser does not stay silent, so Cord stops the connection",
       "error": "the check broke off"
+    },
+    "entry": {
+      "checked": "This browser's class is {{name}}: encrypted meetings have been checked live in it.",
+      "unchecked": "This browser's class is {{name}}: encrypted meetings haven't been checked live in it yet, so it can't join them for now.",
+      "dev": "Join without the live check",
+      "devHint": "For people testing Cord on this device. Applies to pages opened after this."
     }
   },
   "encryption": {

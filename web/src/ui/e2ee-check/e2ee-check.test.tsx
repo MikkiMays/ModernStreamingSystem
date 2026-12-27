@@ -14,6 +14,8 @@ vi.mock('../../e2ee/check/run', () => ({
   runCheck: (options: unknown) =>
     new Promise((resolve, reject) => run.calls.push({ options, end: { resolve, reject } })),
 }));
+const client = vi.hoisted(() => ({ layer: 'chromium' }));
+vi.mock('../../media/layer-class', () => ({ layerClassOf: () => client.layer }));
 const last = () => {
   const { options, end } = run.calls.at(-1)!;
   return { options: options as RunOptions, end };
@@ -37,6 +39,8 @@ const report = (ok: boolean, loops = { ran: 6, named: 6 }, whole = true): Report
 
 const written = vi.fn(async (_: string) => {});
 beforeEach(() => {
+  localStorage.clear();
+  client.layer = 'chromium';
   run.calls.length = 0;
   written.mockReset();
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: written } });
@@ -156,4 +160,31 @@ it('короткий прогон — по адресу; уход со стра�
   render(<E2eeCheck />);
   start();
   expect(last().options.quick).toBe(false);
+});
+
+it.each([
+  ['chromium', /chromium.*проверены/],
+  ['firefox', /firefox.*проверены/],
+  ['mobile', /mobile.*ещё не проверяли/],
+  ['safari', /safari.*ещё не проверяли/],
+])('класс браузера %s назван, и сказано, проверяли ли в нём встречи', (layer, words) => {
+  client.layer = layer;
+  render(<E2eeCheck />);
+  expect(screen.getByText(/^Класс этого браузера/)).toHaveTextContent(words);
+});
+
+it('флаг разработчика ставится и снимается здесь же: у телефона консоли нет', () => {
+  render(<E2eeCheck />);
+  const flag = screen.getByRole('switch', { name: /Входить и без живой проверки/ });
+  expect(flag).not.toBeChecked();
+  fireEvent.click(flag);
+  expect(flag).toBeChecked();
+  expect(localStorage.getItem('cord:dev:e2ee')).toBe('1');
+  cleanup();
+  render(<E2eeCheck />);
+  const kept = screen.getByRole('switch', { name: /Входить и без живой проверки/ });
+  expect(kept).toBeChecked();
+  fireEvent.click(kept);
+  expect(kept).not.toBeChecked();
+  expect(localStorage.getItem('cord:dev:e2ee')).toBeNull();
 });

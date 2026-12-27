@@ -1,0 +1,557 @@
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import type { EncryptionDebug } from '../src/core/meeting-encryption';
+import { chromiumArgs } from './browsers';
+
+/**
+ * Шифрованная встреча (Р-194) настоящими браузерами через настоящий SFU: ссылка, код, перезагрузка, возврат новой
+ * строкой, уход — и отказ идти в открытую встречу по ссылке шифрованной.
+ *
+ * Идёт там, где сервер такие встречи предлагает (`capabilities.e2ee`), то есть на стенде; иначе сценарий себя
+ * пропускает. Встречу пока создаёт флаг разработчика; что происходит, сценарий читает со знака, экрана ожидания и
+ * вопроса у двери, а чего на экране нет — через `window.__cordE2ee`: там номера строк и числа, ни имён, ни ключей. Кто
+ * кого видит и слышит, решают `getStats()` соединений: картинка на плитке бывает и прежней.
+ */
+
+interface Kept {
+  __cordE2ee?: EncryptionDebug;
+  __connections: RTCPeerConnection[];
+  /** Все, о ком это устройство хоть раз спрашивало человека. */
+  __asked: string[];
+  __samePage?: boolean;
+  __named?: boolean;
+  /** Мгновения этой страницы: нажал «войти», нажал «впустить», первый открытый кадр видео и первый звук. */
+  __at: Partial<Record<'enter' | 'admit' | 'video' | 'sound', number>>;
+}
+
+test.beforeEach(async ({ request }) => {
+  const { e2ee } = (await (await request.get('/api/v1/capabilities')).json()) as { e2ee?: string };
+  test.skip(!e2ee || e2ee === 'off', 'сервер шифрованных встреч не предлагает');
+});
+
+/** Человек: своя страница, свой журнал сети. */
+async function person(browser: Browser, name: string, developer = true) {
+  // Разрешения Firefox получает настройками профиля, а такие слова ему незнакомы.
+  const permissions = browser.browserType().name() === 'chromium' ? ['camera', 'microphone'] : [];
+  const context = await browser.newContext({ permissions, viewport: { width: 1280, height: 900 } });
+  await context.addInitScript((flag) => {
+    if (flag) localStorage.setItem('cord:dev:e2ee', '1');
+    // Поддельный тон микрофона шумоподавление режет как шум, а слышать его здесь и нужно. Остальная обработка — как у
+    // всех: без неё Chromium отдаёт дорожку в два канала, и приёмник придерживает её начало, как музыку (R182).
+    const audio = { suppression: 'off', suppressionChosen: true };
+    localStorage.setItem('cord:preferences:v1', JSON.stringify({ audio }));
+    const kept = window as unknown as Kept;
+    kept.__connections = [];
+    kept.__asked = [];
+    kept.__at = {};
+    const Native = window.RTCPeerConnection;
+    window.RTCPeerConnection = function (...args: ConstructorParameters<typeof RTCPeerConnection>) {
+      const connection = new Native(...args);
+      kept.__connections.push(connection);
+      return connection;
+    } as unknown as typeof RTCPeerConnection;
+    window.RTCPeerConnection.prototype = Native.prototype;
+    // Вопрос мог и мелькнуть: был ли он хоть раз, решает запись, а не взгляд в конце.
+    setInterval(() => {
+      for (const row of kept.__cordE2ee?.state()?.view?.ask ?? [])
+        if (!kept.__asked.includes(row)) kept.__asked.push(row);
+    }, 50);
+    document.addEventListener(
+      'click',
+      ({ target }) => {
+        const said = (target as Element | null)?.closest?.('button')?.textContent ?? '';
+        if (said.includes('Войти во встречу')) kept.__at.enter = Date.now();
+        if (said === 'Впустить') kept.__at.admit = Date.now();
+      },
+      true,
+    );
+    let busy = false;
+    setInterval(() => {
+      if (busy || (kept.__at.video && kept.__at.sound)) return;
+      busy = true;
+      void Promise.all(kept.__connections.map((connection) => connection.getStats()))
+        .then((reports) => {
+          for (const one of reports.flatMap((report) => [...report.values()])) {
+            if (one.type !== 'inbound-rtp') continue;
+            if (one.framesDecoded > 0) kept.__at.video ??= Date.now();
+            if (one.kind === 'audio' && one.jitterBufferEmittedCount > 0) kept.__at.sound ??= Date.now();
+          }
+        })
+        .finally(() => (busy = false));
+    }, 50);
+  }, developer);
+  const page = await context.newPage();
+  return { name, context, page, sent: outgoing(page), glue: glueLoads(page) };
+}
+type Person = Awaited<ReturnType<typeof person>>;
+
+/** Всё, что страница отдаёт сети: адреса, заголовки и тела запросов, кадры сокетов. */
+function outgoing(page: Page): string[] {
+  const sent: string[] = [];
+  page.on('request', (request) =>
+    sent.push(
+      `${request.method()} ${request.url()}\n${JSON.stringify(request.headers())}\n${request.postDataBuffer()?.toString('latin1') ?? ''}`,
+    ),
+  );
+  page.on('websocket', (socket) => {
+    sent.push(socket.url());
+    socket.on('framesent', ({ payload }) =>
+      sent.push(typeof payload === 'string' ? payload : payload.toString('latin1')),
+    );
+  });
+  return sent;
+}
+
+/** Файлы связки, загруженные страницей: узнаются по имени блокировки сеанса ключей — оно одно и в исходнике, и в сборке. */
+function glueLoads(page: Page) {
+  const pending: Promise<string | null>[] = [];
+  page.on('response', (response) => {
+    if (!/\.(js|ts|tsx|mjs)(\?|$)/.test(response.url())) return;
+    pending.push(
+      response.text().then(
+        (text) => (text.includes('cord-e2ee-pub:') ? response.url() : null),
+        () => null,
+      ),
+    );
+  });
+  return async () => (await Promise.all(pending)).filter((url) => url !== null);
+}
+
+const connected = (page: Page) =>
+  expect(page.locator('[data-media-status="connected"]')).toBeVisible({ timeout: 25_000 });
+
+async function turnOn(page: Page) {
+  await page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
+  await page.getByRole('button', { name: 'Включить микрофон', exact: true }).click();
+}
+
+async function create({ page, name }: Person) {
+  await page.goto('/');
+  await page.getByRole('button', { name: /Новая встреча/ }).click();
+  await page.getByLabel('Ваше имя').fill(name);
+  await page.getByRole('button', { name: 'Начать встречу' }).click();
+  await connected(page);
+}
+
+async function enter({ page, name }: Person) {
+  await page.getByLabel('Ваше имя').fill(name);
+  // Человек проводит на экране входа секунды, и к нажатию страница догрузилась. Без них замер входа мерил бы её загрузку.
+  await page.waitForTimeout(3000);
+  await page.getByRole('button', { name: 'Войти во встречу' }).click();
+}
+
+/** Ссылка приглашения — та, что видит и копирует человек. */
+async function invitation(page: Page) {
+  await page.getByRole('button', { name: 'Пригласить участников', exact: true }).click();
+  const link = await page.getByRole('textbox', { name: 'Ссылка приглашения' }).inputValue();
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  return link;
+}
+
+const state = (page: Page) => page.evaluate(() => (window as unknown as Kept).__cordE2ee?.state() ?? null);
+const view = async (page: Page) => (await state(page))?.view ?? null;
+const asked = (page: Page) => page.evaluate(() => (window as unknown as Kept).__asked);
+/** Слова знака в шапке; у открытой встречи знака нет. */
+const mark = (page: Page) => page.locator('.encryption-mark__label');
+/** Вопрос у двери: кнопка слушает нажатие, когда карточка отстояла на месте, — ждёт этого сам щелчок. */
+const door = (page: Page, name: string) =>
+  page.getByRole('group', { name: new RegExp(`^Гость назвался „\\s*${name}\\s*“$`) });
+const admit = (page: Page, name: string) =>
+  door(page, name)
+    .getByRole('button', { name: `Впустить ${name}` })
+    .click();
+/**
+ * Что прошло через слой с начала встречи: `sealed` — кадры, которые устройство зашифровало, `opened` — открытые своим
+ * ключом (открыть незашифрованный нельзя), `foreign` — зашифрованные, но без ключа. Звук и картинка — порознь: в сумме
+ * одно спрятало бы другое, прошедшее мимо слоя. `broken` — всё, что не похоже на зашифрованный кадр или подделано. Из
+ * кадров без ключа `overtaken` отпущены сразу, `expired` простояли в очереди весь срок.
+ */
+const wire = (page: Page) =>
+  page.evaluate(async () => {
+    const told = (await (window as unknown as Kept).__cordE2ee?.metrics()) ?? {};
+    const count = (...names: string[]) => names.reduce((sum, name) => sum + (told[`media.${name}`] ?? 0), 0);
+    const each = (...names: string[]) => ({
+      sound: count(...names.map((name) => `audio.${name}`)),
+      picture: count(...names.map((name) => `video.${name}`)),
+    });
+    return {
+      sealed: each('send.sealed'),
+      opened: each('receive.opened'),
+      foreign: each('receive.noKey', 'receive.unknownKey'),
+      broken: count('receive.malformed', 'receive.auth'),
+      overtaken: count('receive.overtaken'),
+      expired: count('receive.expired'),
+    };
+  });
+type Each = Record<'sound' | 'picture', number>;
+const some = ({ sound, picture }: Each) => ({ sound: sound > 0, picture: picture > 0 });
+/** Через слой прошли и звук, и картинка — в обе стороны. */
+const throughLayer = async ({ page, name }: Person) => {
+  const { sealed, opened, broken } = await wire(page);
+  const both = { sound: true, picture: true };
+  expect({ sealed: some(sealed), opened: some(opened), broken }, name).toEqual({
+    sealed: both,
+    opened: both,
+    broken: 0,
+  });
+};
+/** Замеры — в отчёт прогона: сами по себе они ничего не решают. */
+async function measured(road: string, { page }: Person, from: Person, since: 'enter' | 'admit') {
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as Kept).__at.video)).toBe(true);
+  const { overtaken, expired } = await wire(page);
+  const [here, there] = await Promise.all(
+    [page, from.page].map((one) => one.evaluate(() => (window as unknown as Kept).__at)),
+  );
+  const start = there![since]!;
+  const { video, sound } = here!;
+  const description = `${road}: картинка ${video! - start} мс, звук ${sound ? sound - start : '—'} мс; обогнано ${overtaken}, по сроку ${expired}`;
+  test.info().annotations.push({ type: 'замер', description });
+}
+const sending = async (page: Page) => (await view(page))?.send?.active ?? 0;
+
+/**
+ * Что доходит до человека за полторы секунды: `sees` — чьи камеры декодируются, `hears` — сколько голосов звучит: их
+ * кадры дошли до декодера, и на выходе не тишина. Тишину Chromium узнаёт по самой дорожке: `totalAudioEnergy` у него
+ * здесь всегда ноль — Cord играет звук через WebAudio, а у элемента громкость нулевая. Firefox — наоборот: без
+ * устройства вывода AudioContext у него стоит, зато энергию декодированного он считает;
+ * `opened` — сколько дорожек открывается вообще, `closed` — сколько идёт пакетами, но не открывается.
+ */
+const reaches = (page: Page) =>
+  page.evaluate(async () => {
+    type Track = { packets: number; media: number; energy: number; kind: string };
+    const sample = async () => {
+      const tracks = new Map<string, Track>();
+      for (const connection of (window as unknown as Kept).__connections) {
+        if (connection.connectionState === 'closed') continue;
+        for (const one of (await connection.getStats()).values()) {
+          if (one.type !== 'inbound-rtp') continue;
+          // У звука — вышедшее из буфера, а не `totalSamplesReceived`: заглушку на месте кадра тот считает тоже.
+          const media = one.kind === 'video' ? one.framesDecoded : one.jitterBufferEmittedCount;
+          tracks.set(one.trackIdentifier, {
+            packets: one.packetsReceived,
+            media: media ?? 0,
+            energy: one.totalAudioEnergy ?? 0,
+            kind: one.kind,
+          });
+        }
+      }
+      return tracks;
+    };
+    const context = new AudioContext();
+    const levels = new Map<string, () => number>();
+    for (const connection of (window as unknown as Kept).__connections)
+      for (const { track } of connection.connectionState === 'closed' ? [] : connection.getReceivers()) {
+        if (track.kind !== 'audio' || track.readyState !== 'live') continue;
+        const analyser = context.createAnalyser();
+        context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
+        const wave = new Float32Array(analyser.fftSize);
+        let peak = 0;
+        levels.set(track.id, () => {
+          analyser.getFloatTimeDomainData(wave);
+          return (peak = Math.max(peak, ...wave.map(Math.abs)));
+        });
+      }
+    const before = await sample();
+    for (let passed = 0; passed < 1500; passed += 30) {
+      for (const level of levels.values()) level();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    const after = await sample();
+    await context.close();
+    const grown = (id: string, of: 'packets' | 'media' | 'energy') =>
+      (after.get(id)?.[of] ?? 0) - (before.get(id)?.[of] ?? 0) > 0;
+    const loud = (id: string) => (levels.get(id)?.() ?? 0) > 0.001 || grown(id, 'energy');
+    const open = [...after.keys()].filter((id) => grown(id, 'media'));
+    const sees = [...document.querySelectorAll<HTMLVideoElement>('video[aria-label^="Камера: "]')]
+      .filter((video) => {
+        const track = (video.srcObject as MediaStream | null)?.getVideoTracks()[0];
+        return !!track && open.includes(track.id);
+      })
+      .map((video) => video.getAttribute('aria-label')!.replace('Камера: ', ''));
+    return {
+      opened: open.length,
+      sees: [...new Set(sees)].sort(),
+      hears: open.filter((id) => after.get(id)!.kind === 'audio' && loud(id)).length,
+      closed: [...after.keys()].filter((id) => grown(id, 'packets') && !grown(id, 'media')).length,
+    };
+  });
+const reached = (page: Page, message: string) =>
+  expect.poll(() => reaches(page), { message, timeout: 30_000, intervals: [500] });
+
+test('шифрованная встреча: ссылка, код, перезагрузка, возврат новой строкой, уход', async ({ browser }) => {
+  test.setTimeout(300_000);
+  const [anna, boris, vera] = [
+    await person(browser, 'Анна'),
+    await person(browser, 'Борис'),
+    await person(browser, 'Вера'),
+  ];
+  const everyone = [anna, boris, vera];
+  try {
+    const { link, secret, code } = await test.step('1. ссылка на экране несёт секрет', async () => {
+      await create(anna);
+      await turnOn(anna.page);
+      await expect.poll(async () => (await state(anna.page))?.phase).toBe('running');
+      expect((await state(anna.page))!.hasLink).toBe(true);
+      const link = await invitation(anna.page);
+      const secret = /[#&]k=([A-Za-z0-9_-]{22})(?:&|$)/.exec(link)?.[1];
+      // Самой ссылки в сообщении об ошибке быть не должно: журнал прогона видят не только участники.
+      expect(!!secret, 'в ссылке приглашения есть секрет').toBe(true);
+      const code = await anna.page.getByRole('button', { name: 'Код встречи', exact: true }).innerText();
+      return { link, secret: secret!, code: code.trim() };
+    });
+
+    const first = await test.step('2. вошёл по полной ссылке: видят и слышат друг друга', async () => {
+      await boris.page.goto(link);
+      await enter(boris);
+      await connected(boris.page);
+      await turnOn(boris.page);
+      await reached(anna.page, 'Анна принимает Бориса').toMatchObject({ sees: ['Борис'], hears: 1 });
+      await reached(boris.page, 'Борис принимает Анну').toMatchObject({ sees: ['Анна'], hears: 1 });
+      await measured('по ссылке, от «войти»', boris, boris, 'enter');
+      for (const one of [anna, boris]) {
+        await expect(mark(one.page)).toHaveText('Зашифровано');
+        expect((await view(one.page))?.overall).toBe('ok');
+        expect(await asked(one.page)).toEqual([]);
+        await throughLayer(one);
+      }
+      await anna.page.getByRole('button', { name: 'Чат', exact: true }).click();
+      await expect(anna.page.getByText('Чат в зашифрованной встрече пока выключен')).toBeVisible();
+      await expect(anna.page.getByRole('textbox', { name: 'Сообщение', exact: true })).toHaveCount(0);
+      await anna.page.getByRole('button', { name: 'Чат', exact: true }).click();
+      const [row] = (await view(anna.page))!.rcp;
+      return row!;
+    });
+
+    const guest = await test.step('3. вошла по коду: без согласия кадров не открывает', async () => {
+      await vera.page.goto('/');
+      await vera.page.getByLabel('Код встречи или ссылка').fill(code.replaceAll('-', ''));
+      await vera.page.getByRole('button', { name: 'Присоединиться', exact: true }).click();
+      await enter(vera);
+      await connected(vera.page);
+      for (const { page } of [anna, boris])
+        await expect.poll(async () => (await view(page))?.ask.length, { timeout: 20_000 }).toBe(1);
+      const [row] = (await view(anna.page))!.ask;
+      expect((await view(boris.page))!.ask).toEqual([row]);
+      await expect(vera.page.getByRole('heading', { name: 'Ждём, пока вас впустят' })).toBeVisible();
+      await expect(mark(vera.page)).toHaveText('Ждём, пока вас впустят');
+      for (const { page } of [anna, boris]) {
+        await expect(door(page, vera.name)).toBeVisible();
+        // Её ещё не впустили — и у остальных знак прежний.
+        await expect(mark(page)).toHaveText('Зашифровано');
+      }
+      // Пакеты идут — и ни одна дорожка не открыта.
+      await expect
+        .poll(
+          async () => {
+            const { opened, closed } = await reaches(vera.page);
+            return { opened, arrives: closed > 0 };
+          },
+          { message: 'к Вере идут закрытые дорожки', timeout: 30_000 },
+        )
+        .toEqual({ opened: 0, arrives: true });
+      // Без ключа посчитаны, лишь отстояв свой срок, — и звук, и картинка.
+      await expect
+        .poll(async () => some((await wire(vera.page)).foreign), { message: 'всё пришедшее зашифровано' })
+        .toEqual({ sound: true, picture: true });
+      expect(await wire(vera.page), 'и ключа к нему нет').toMatchObject({
+        ...{ opened: { sound: 0, picture: 0 }, broken: 0 },
+      });
+
+      await admit(anna.page, vera.name);
+      await expect.poll(async () => (await view(anna.page))?.rcp).toContain(row);
+      await reached(vera.page, 'после согласия Вера принимает Анну').toMatchObject({
+        sees: expect.arrayContaining(['Анна']),
+      });
+      // Видит ровно тех, чьё устройство её впустило: поручительства Анны устройство Бориса слушается само.
+      await expect
+        .poll(
+          async () => {
+            const admitted: string[] = [];
+            for (const { name, page } of [anna, boris])
+              if ((await view(page))?.rcp.includes(row!)) admitted.push(name);
+            const { sees, hears } = await reaches(vera.page);
+            return { same: `${sees}` === `${admitted}`, voices: hears === admitted.length };
+          },
+          { timeout: 30_000 },
+        )
+        .toEqual({ same: true, voices: true });
+      await measured('по коду, от «войти»', vera, vera, 'enter');
+      await measured('по коду, от «Впустить»', vera, anna, 'admit');
+      expect((await wire(vera.page)).broken).toBe(0);
+      await expect(mark(vera.page)).toHaveText('Зашифровано, без проверки');
+      await expect(vera.page.getByRole('heading', { name: 'Ждём, пока вас впустят' })).toHaveCount(0);
+      for (const { page } of [anna, boris]) {
+        await expect(mark(page)).toHaveText('Не все проверены');
+        // Борис не нажимал ничего: вопрос у него снят словом Анны.
+        await expect(door(page, vera.name)).toHaveCount(0);
+      }
+      return row!;
+    });
+
+    await test.step('4. перезагрузил страницу: вернулся сам, новой строкой и без вопросов', async () => {
+      const before = await sending(anna.page);
+      await boris.page.reload();
+      await connected(boris.page);
+      await expect
+        .poll(
+          async () => (await view(anna.page))?.rcp.filter((row) => row !== guest && row !== first).length,
+          {
+            message: 'Анна выдала ключ новой строке Бориса',
+            timeout: 30_000,
+          },
+        )
+        .toBe(1);
+      await expect.poll(async () => (await view(anna.page))?.rcp).not.toContain(first);
+      // Перезагрузка возвращает с выключенными: включает человек.
+      await turnOn(boris.page);
+      await reached(boris.page, 'Борис снова принимает Анну').toMatchObject({
+        sees: expect.arrayContaining(['Анна']),
+      });
+      await reached(anna.page, 'Анна снова принимает Бориса').toMatchObject({
+        sees: expect.arrayContaining(['Борис']),
+      });
+      expect(await sending(anna.page), 'поколение отправки Анны выросло').toBeGreaterThan(before);
+      expect(await asked(anna.page), 'о Борисе Анну не спрашивали').toEqual([guest]);
+      await expect(mark(boris.page)).toHaveText('Не все проверены');
+    });
+
+    await test.step('4б. вернулась новой строкой на той же странице', async () => {
+      const { page } = vera;
+      await page.evaluate(() => {
+        const kept = window as unknown as Kept;
+        kept.__samePage = true;
+        setInterval(() => {
+          if (/перезагрузите страницу/i.test(document.body.innerText)) kept.__named = true;
+        }, 50);
+        kept.__cordE2ee!.rejoin();
+      });
+      await expect
+        .poll(async () => (await view(anna.page))?.ask.filter((row) => row !== guest).length, {
+          timeout: 30_000,
+        })
+        .toBe(1);
+      for (const one of [anna, boris])
+        await expect.poll(async () => (await view(one.page))?.rcp).not.toContain(guest);
+      await connected(page);
+      // Согласие прежней строке новой не наследуется: спросили снова.
+      await expect(page.getByRole('heading', { name: 'Ждём, пока вас впустят' })).toBeVisible();
+      await admit(anna.page, vera.name);
+      await reached(page, 'Вера снова принимает Анну').toMatchObject({
+        sees: expect.arrayContaining(['Анна']),
+      });
+      expect((await reaches(page)).hears).toBeGreaterThan(0);
+      const { __samePage: same, __named: told } = await page.evaluate(() => {
+        const { __samePage, __named } = window as unknown as Kept;
+        return { __samePage, __named };
+      });
+      expect(same, 'страница та же').toBe(true);
+      expect(told, 'перезагрузить страницу не просили').toBeUndefined();
+    });
+
+    await test.step('5. ушла: оставшиеся сменили ключ', async () => {
+      const before = [await sending(boris.page), await sending(vera.page)];
+      await anna.page.getByRole('button', { name: 'Выйти из встречи' }).click();
+      for (const [index, { page }] of [boris, vera].entries())
+        await expect
+          .poll(() => sending(page), { message: 'поколение отправки выросло', timeout: 30_000 })
+          .toBeGreaterThan(before[index]!);
+      await expect.poll(() => anna.page.evaluate(() => '__cordE2ee' in window)).toBe(false);
+    });
+
+    await test.step('секрета ссылки в сети не было ни у кого, а связка загружена у каждого', async () => {
+      for (const { name, sent, glue } of everyone) {
+        expect(sent.length, name).toBeGreaterThan(10);
+        expect(sent.filter((said) => said.includes(secret)).length, `${name}: секрет в запросах`).toBe(0);
+        expect(await glue(), `${name}: файлы связки`).not.toEqual([]);
+      }
+    });
+  } finally {
+    await leave(everyone.map(({ context }) => context));
+  }
+});
+
+test('шифрованная встреча: Chromium и Firefox вместе', async ({ browser, browserName, playwright }) => {
+  test.skip(browserName !== 'firefox', 'второй движок запускает сам сценарий');
+  test.setTimeout(120_000);
+  const second = await playwright.chromium.launch({ channel: 'chromium', args: chromiumArgs });
+  const [anna, boris] = [await person(second, 'Анна'), await person(browser, 'Борис')];
+  try {
+    await create(anna);
+    await turnOn(anna.page);
+    await boris.page.goto(await invitation(anna.page));
+    await enter(boris);
+    await connected(boris.page);
+    await turnOn(boris.page);
+    await reached(boris.page, 'Firefox принимает Chromium').toMatchObject({ sees: ['Анна'], hears: 1 });
+    await reached(anna.page, 'Chromium принимает Firefox').toMatchObject({ sees: ['Борис'], hears: 1 });
+    for (const one of [anna, boris]) {
+      await expect(mark(one.page)).toHaveText('Зашифровано');
+      await throughLayer(one);
+    }
+    await measured('Firefox по ссылке к Chromium, от «войти»', boris, boris, 'enter');
+  } finally {
+    await leave([anna, boris].map(({ context }) => context));
+    await second.close();
+  }
+});
+
+test('открытая встреча: ссылка с секретом внутрь не ведёт, а связка шифрования ей не нужна', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const [host, tricked, guest] = [
+    await person(browser, 'Анна', false),
+    await person(browser, 'Обманутый', false),
+    await person(browser, 'Борис', false),
+  ];
+  try {
+    await test.step('умение названо в запросе создания', async () => {
+      // Проверка умения кончается вместе со своим воркером; с этого места страница о себе говорит.
+      const checked = host.page
+        .waitForEvent('worker', { predicate: (worker) => worker.url().includes('worker') })
+        .then((worker) => worker.waitForEvent('close'));
+      await host.page.goto('/');
+      await checked;
+      const creation = host.page.waitForRequest(
+        (request) => request.method() === 'POST' && /\/api\/v1\/rooms$/.test(request.url()),
+      );
+      await create(host);
+      expect((await creation).headers()['x-cord-caps']).toBe('e2ee1');
+      expect((await creation).postDataJSON()).not.toHaveProperty('e2ee');
+    });
+    await turnOn(host.page);
+    const link = await invitation(host.page);
+
+    await test.step('6. ссылка с секретом, а встреча открытая: отказ словами', async () => {
+      await tricked.page.goto(`${link}${link.includes('#') ? '&' : '#'}k=${'A'.repeat(22)}`);
+      await enter(tricked);
+      await expect(tricked.page.getByRole('alert')).toContainText('Не входите в эту встречу', {
+        timeout: 25_000,
+      });
+      await expect(tricked.page.getByRole('alert')).toContainText('Ссылка ведёт в зашифрованную встречу');
+      await expect(tricked.page.locator('[data-media-status]')).toHaveCount(0);
+      expect(tricked.sent.filter((said) => said.includes('/rtc')).length, 'к SFU не соединялись').toBe(0);
+      // Строку ядро заводит самим допуском, и на время дороги выхода ведущий её видит; остаться она не должна.
+      await expect(host.page.locator('.person-tile')).toHaveCount(1);
+      await expect(host.page.getByText(tricked.name)).toHaveCount(0);
+    });
+
+    await test.step('7. открытая встреча — как раньше, и файлов связки у неё нет', async () => {
+      await guest.page.goto(link);
+      await enter(guest);
+      await connected(guest.page);
+      await reached(guest.page, 'Борис принимает Анну').toMatchObject({ sees: ['Анна'], hears: 1 });
+      await measured('открытая встреча, от «войти»', guest, guest, 'enter');
+      for (const { name, glue, page } of [host, guest]) {
+        expect(await glue(), `${name}: файлы связки`).toEqual([]);
+        expect(await page.evaluate(() => '__cordE2ee' in window)).toBe(false);
+        await expect(page.locator('.encryption-mark')).toHaveCount(0);
+      }
+    });
+  } finally {
+    await leave([host, tricked, guest].map(({ context }) => context));
+  }
+});
+
+async function leave(contexts: BrowserContext[]) {
+  for (const context of contexts) await context.close();
+}

@@ -12,8 +12,13 @@
 // (это делает `playwright.config.ts` при `CORD_STAND_DEV`), а Vite на 5443 отдаёт приложение и
 // проксирует `/api`, `/rtc` и `/uploads` настоящей цели — Node разрешает имя обычным DNS. Origin у
 // запросов — адрес цели, медиа идёт напрямую на адреса SFU из ICE.
+//
+// Firefox правил имён не знает, и сменить вместе с адресом порт ему нечем. Для него рядом, на следующем порту, стоит прокси
+// (CONNECT): имя цели он ведёт на dev-сервер, остальным отказывает. Его и сертификат берёт `e2e/browsers.ts`.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
@@ -77,5 +82,20 @@ const server = await createServer({
   },
 });
 await server.listen();
+
+const proxy = http.createServer((_request, response) => response.writeHead(405).end());
+proxy.on('connect', (request, client, head) => {
+  client.on('error', () => {});
+  if (request.url !== `${name}:443`) return client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  const page = net.connect(Number(port), host, () => {
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    page.write(head);
+    page.pipe(client).pipe(page);
+  });
+  page.on('error', () => client.destroy());
+  client.on('close', () => page.destroy());
+});
+proxy.listen(Number(port) + 1, host);
 console.log(`stand-dev: https://${host}:${port} → ${stand}`);
 console.log(`chromium: --host-resolver-rules="MAP ${name}:443 ${host}:${port}" --ignore-certificate-errors`);
+console.log(`firefox: прокси http://${host}:${Number(port) + 1}`);

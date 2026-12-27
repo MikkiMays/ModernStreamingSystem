@@ -663,6 +663,20 @@
       "left": "Has salido de la reunión",
       "revoked": "Tu acceso a la reunión ha terminado"
     },
+    "entry": {
+      "failed": "No se pudo iniciar el cifrado",
+      "notLoaded": "No se pudo cargar el cifrado. Recarga la página y vuelve a unirte",
+      "failedAgain": "No se pudo iniciar el cifrado: no estuvo listo a tiempo. Inténtalo de nuevo",
+      "unsupported": "Esta reunión está cifrada y tu navegador no lo admite. Actualízalo o abre la app de Cord",
+      "notCreated": "El servidor no creó una reunión cifrada. La reunión no se ha iniciado",
+      "downgrade": {
+        "title": "No te unas a esta reunión",
+        "link": "El enlace lleva a una reunión cifrada, pero el servidor indica que no está cifrada. Esto no debería ocurrir. Avisa a quien te invitó y pídele un enlace nuevo",
+        "remembered": "Antes esta reunión estaba cifrada, pero ahora el servidor indica que no lo está. Esto no debería ocurrir. Avisa a quien te invitó",
+        "room": "El servidor abrió una reunión distinta de aquella a la que te unías. Esto no debería ocurrir. Avisa a quien te invitó",
+        "notice": "{{title}}. {{text}}"
+      }
+    },
     "handover": {
       "unsupported": "Este navegador no puede pasar la reunión de una pestaña a otra",
       "noAnswer": "La pestaña con la reunión no responde. Ve a ella o ciérrala"
@@ -4481,6 +4495,12 @@
       "other-codec": "el navegador usó otro códec",
       "open-without-transform": "este navegador no calla por sí solo: Cord detiene la conexión",
       "error": "la comprobación falló"
+    },
+    "entry": {
+      "checked": "Clase de este navegador: {{name}}. Las reuniones cifradas ya se han probado en vivo en él.",
+      "unchecked": "Clase de este navegador: {{name}}. Las reuniones cifradas aún no se han probado en vivo en él y, por ahora, no puede unirse a ellas.",
+      "dev": "Unirse sin la prueba en vivo",
+      "devHint": "Para quienes prueban Cord en este dispositivo. Se aplica a las páginas que se abran después."
     }
   },
   "encryption": {

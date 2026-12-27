@@ -663,6 +663,20 @@
       "left": "Sei uscito dalla riunione",
       "revoked": "Il tuo accesso alla riunione è terminato"
     },
+    "entry": {
+      "failed": "Impossibile avviare la crittografia",
+      "notLoaded": "Impossibile caricare la crittografia. Ricarica la pagina e partecipa di nuovo",
+      "failedAgain": "Impossibile avviare la crittografia: non era pronta in tempo. Riprova",
+      "unsupported": "Questa riunione è crittografata e il tuo browser non lo supporta. Aggiornalo o apri l'app Cord",
+      "notCreated": "Il server non ha creato una riunione crittografata. La riunione non è iniziata",
+      "downgrade": {
+        "title": "Non partecipare a questa riunione",
+        "link": "Il link porta a una riunione crittografata, ma il server indica che non lo è. Non dovrebbe succedere. Avvisa chi ti ha invitato e chiedi un nuovo link",
+        "remembered": "Prima questa riunione era crittografata, ma ora il server indica che non lo è. Non dovrebbe succedere. Avvisa chi ti ha invitato",
+        "room": "Il server ha aperto una riunione diversa da quella a cui stavi partecipando. Non dovrebbe succedere. Avvisa chi ti ha invitato",
+        "notice": "{{title}}. {{text}}"
+      }
+    },
     "handover": {
       "unsupported": "Questo browser non può passare la riunione da una scheda all'altra",
       "noAnswer": "La scheda con la riunione non risponde. Passa a quella scheda o chiudila"
@@ -4481,6 +4495,12 @@
       "other-codec": "il browser ha usato un altro codec",
       "open-without-transform": "questo browser non tace da solo: Cord ferma la connessione",
       "error": "la verifica si è bloccata"
+    },
+    "entry": {
+      "checked": "Classe di questo browser: {{name}}. Le riunioni crittografate sono state provate dal vivo.",
+      "unchecked": "Classe di questo browser: {{name}}. Le riunioni crittografate non sono ancora state provate dal vivo e per ora non può parteciparvi.",
+      "dev": "Partecipa anche senza prova dal vivo",
+      "devHint": "Per chi prova Cord su questo dispositivo. Vale per le pagine aperte in seguito."
     }
   },
   "encryption": {

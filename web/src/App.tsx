@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { retryCatalog } from './core/cinema/reach';
 import { noteScreen } from './core/insight';
@@ -6,11 +6,22 @@ import { useTranslation } from 'react-i18next';
 import type { Admission } from './api/types';
 import { ApiError, RoomApi } from './api/client';
 import { failureText, FriendlyError } from './core/failure';
+import {
+  allowEncryption,
+  encrypted,
+  encryptMeeting,
+  entryFailure,
+  expectEncryption,
+} from './core/meeting-encryption';
+import { modeRefusal, rememberMode, towards, UNKNOWN, type Expectation } from './core/meeting-mode';
+import { nameFor } from './core/participant-name';
+import { giveBack, refusalWords } from './core/wrong-meeting';
+import { expectationOf } from './core/invitation';
 import { serversFull } from './core/servers-full';
 import type { Meeting, TelegramMeeting } from './core/meeting';
-import { Home, parseInvite, type Destination, type Theme } from './ui/Home';
+import { Home, openInvite, type Destination, type Theme } from './ui/Home';
 import { Prejoin } from './ui/Prejoin';
-import type { DeviceChoice } from './media/session';
+import type { DeafenedState, DeviceChoice } from './media/session';
 import { getRecent, rememberMeeting, removeRecent, recentMeetings } from './core/recent';
 import { forgetRecent } from './core/recent-meetings';
 import {
@@ -20,6 +31,7 @@ import {
   onSignedOutElsewhere,
   takeLoginReturn,
   enablePreview,
+  type EnterTarget,
   type LoginReturn,
   unmarkAccountEntry,
 } from './core/telegram-account';
@@ -76,11 +88,38 @@ const DevicePage = lazyPart(() =>
 );
 function initialDestination() {
   try {
-    return parseInvite(location.href);
+    return openInvite(location.href);
   } catch {
     return null;
   }
 }
+type EntryChoices = DeviceChoice & { micOn: boolean; cameraOn: boolean };
+/** Дорога во встречу. */
+interface Road {
+  /** Чего она ждала от сервера — сказано раньше, чем он ответил. */
+  expect: Expectation;
+  /** Откуда пришли (экран входа); нет — перезагрузка, соседняя вкладка, возврат: как вошли раньше. */
+  from?: Destination | null;
+}
+/**
+ * Назад во встречу, в которой эта страница была. Место беседы (`place`) могли тем временем привязать к другой встрече, и
+ * вернуться в неё — обычное дело; но из шифрованной возвращают только в неё же.
+ */
+const backTo = (admission: Admission, target: EnterTarget | null): Expectation =>
+  target && 'place' in target && !encrypted(admission)
+    ? UNKNOWN
+    : towards(admission.roomId, encrypted(admission));
+/** Экрану входа — если страница знает о встрече больше, чем скажет сама цель: видела её шифрованной. */
+const known = (expect: Expectation) => (expect.encrypted ? { expect } : {});
+/**
+ * Тот же человек — новой строкой (Р-194): ключей прежней у страницы нет или они больше не годятся. Имя — то же, что
+ * подписывает устройство; приглашение — прежнее: возврат его не называет.
+ */
+const newRow = async (admission: Admission): Promise<Admission> => {
+  expectEncryption();
+  const next = await new RoomApi(admission).rejoin(nameFor(admission), crypto.randomUUID());
+  return { ...next, inviteUrl: admission.inviteUrl };
+};
 function Workspace() {
   const { t, i18n } = useTranslation();
   const [destination, setDestination] = useState<Destination | null>(initialDestination);
@@ -121,6 +160,8 @@ function Workspace() {
     else void queryClient.invalidateQueries();
   });
   useEffect(greetHostConnection, []);
+  // Умение шифровать объявляет только основное приложение (Р-194): у страницы гостя и Mini App связки со встречей нет.
+  useEffect(allowEncryption, []);
   // Кнопки окна клиента Windows поверх страницы (R34): зона `--titlebar-*`, если `env()` её не дал.
   useEffect(() => (isDesktop() ? watchTitlebar() : undefined), []);
   const [theme, setTheme] = useState<Theme>(() => readTheme());
@@ -153,16 +194,41 @@ function Workspace() {
       rejoin: (leave) => accountApi.enter({ place: target.place }, '', crypto.randomUUID(), leave),
     };
   };
+  /** Шифрованный вход, ещё не показанный: встреча поднимает шифрование или возвращается новой строкой. */
+  const opening = useRef<{ meeting?: Meeting } | null>(null);
+  /** Человек уходит, не дождавшись: выйти и из встречи, которую экран ещё не показал. */
+  const dropOpening = () => {
+    const unshown = opening.current?.meeting;
+    opening.current = null;
+    if (!unshown) return;
+    void unshown.leave();
+    unshown.dispose();
+  };
+  const showRoom = (roomId: string) => {
+    setPage('room');
+    // Pushing gives Back a meaning inside the app: one step out of the meeting. Opening
+    // /room/<id> directly is already that entry, so re-pushing it would make Back a no-op.
+    const path = `/room/${roomId}`;
+    if (location.pathname === path) history.replaceState(null, '', path);
+    else history.pushState(null, '', path);
+  };
   /**
-   * Войти во встречу. `from` — откуда пришли (экран входа): из аккаунта Telegram — пропуск аккаунта, в «Недавние»
-   * устройства он не пишется, а прежняя строка этой встречи оттуда уходит (решение 19, Ruling 7); с устройства —
-   * отметка аккаунта у встречи снимается. Без `from` (перезагрузка, соседняя вкладка) — как вошли раньше.
+   * Войти во встречу. Пришли (`from`) из аккаунта Telegram — пропуск аккаунта, в «Недавние» устройства он не пишется, а
+   * прежняя строка этой встречи оттуда уходит (решение 19, Ruling 7); с устройства — отметка аккаунта у встречи снимается.
    */
   const enter = async (
     admission: Admission,
-    choices: DeviceChoice & { micOn: boolean; cameraOn: boolean; microphoneTrack?: MediaStreamTrack },
-    from?: Destination | null,
+    choices: EntryChoices & { microphoneTrack?: MediaStreamTrack; deafened?: DeafenedState },
+    { expect, from }: Road,
   ) => {
+    // Сервер открыл не ту встречу — или ту, но назвал открытой, а её ждут шифрованной. До всего, что её запоминает.
+    const refusal = modeRefusal(admission, expect);
+    if (refusal) {
+      choices.microphoneTrack?.stop();
+      giveBack(admission);
+      home();
+      return setError(refusalWords(refusal));
+    }
     if (from?.kind === 'account') {
       markAccountEntry(admission.roomId, from.target);
       forgetRecent(admission.roomId);
@@ -170,13 +236,53 @@ function Workspace() {
     rememberMeeting(admission);
     sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
     const { Meeting } = await import('./core/meeting');
-    setMeeting(new Meeting(admission, choices, accountContext(admission.roomId)));
-    setPage('room');
-    // Pushing gives Back a meaning inside the app: one step out of the meeting. Opening
-    // /room/<id> directly is already that entry, so re-pushing it would make Back a no-op.
-    const path = `/room/${admission.roomId}`;
-    if (location.pathname === path) history.replaceState(null, '', path);
-    else history.pushState(null, '', path);
+    dropOpening();
+    const next = new Meeting(admission, choices, accountContext(admission.roomId));
+    // Завершённой встрече ключи ни к чему: её открывают, чтобы показать конец.
+    if (encrypted(admission) && !admission.snapshot.closedAt) {
+      rememberMode(admission.roomId, admission.snapshot.e2ee!, {
+        typed: from?.kind === 'code' ? from.code : undefined,
+        told: admission.snapshot.code,
+      });
+      const attempt = (opening.current = { meeting: next });
+      setMeeting(null);
+      showRoom(admission.roomId);
+      await encryptMeeting(next, { rejoin: (left) => void renew(left, choices) });
+      // Пока шифрование поднималось, человек ушёл или встреча вернулась новой строкой.
+      if (opening.current !== attempt) return;
+      opening.current = null;
+    }
+    setMeeting(next);
+    showRoom(admission.roomId);
+  };
+  /**
+   * Вернуться в шифрованную встречу новой строкой: просит связка, сама или по нажатию человека. Прежняя разобрана целиком
+   * раньше, чем спрошена новая, — двух живых встреч на странице не бывает. Микрофон, камера и звук — как были.
+   */
+  const renew = async (left: Meeting, chosen: EntryChoices) => {
+    const { admission, context } = left;
+    const { status, microphone, camera } = left.media.state.get();
+    // Связи ещё не было — выбор человека на входе встреча исполнить не успела.
+    const live = status === 'connected' || status === 'recovering';
+    const [mic, cameraOn] = live ? [microphone, camera] : [chosen.micOn, chosen.cameraOn];
+    // Звук встречи выключен — выключен и микрофон; включится он вместе со звуком, если был включён или выбран.
+    const silence = left.media.deafness();
+    const deafened = silence ? { micAfter: silence.micAfter || mic } : undefined;
+    const { devices } = left.media.preferences.get();
+    const inviteUrl = left.invite.get();
+    const expect = towards(admission.roomId, true);
+    left.dispose();
+    const attempt = (opening.current = {});
+    setMeeting(null);
+    try {
+      const next = context ? await context.rejoin() : await newRow({ ...admission, inviteUrl });
+      if (opening.current !== attempt) return giveBack(next);
+      await enter(next, { ...devices, micOn: mic && !deafened, cameraOn, deafened }, { expect });
+    } catch (e) {
+      if (opening.current !== attempt) return;
+      home();
+      setError(failureText(entryFailure(e), 'join'));
+    }
   };
   /** «Вернуться во встречу» после конца встречи беседы, открытой из аккаунта, — снова через службу. */
   const comeback = async (ended: Meeting) => {
@@ -184,24 +290,25 @@ function Workspace() {
     if (!rejoin) return;
     const target = accountEntryOf(ended.admission.roomId);
     const title = ended.snapshot.get().title;
+    const expect = backTo(ended.admission, target);
+    const from: Destination | undefined = target
+      ? { kind: 'account', target, title, ...known(expect) }
+      : undefined;
     ended.dispose();
     setMeeting(null);
     try {
       const admission = await rejoin();
-      await enter(
-        admission,
-        { micOn: false, cameraOn: false },
-        target ? { kind: 'account', target, title } : undefined,
-      );
+      await enter(admission, { micOn: false, cameraOn: false }, { expect, from });
     } catch (e) {
       home();
       // Встреча завершилась, и открыть её снова — занять место заново (Р-167): ждёт предвход, он пробует сам.
-      if (target && serversFull(e)) openDestination({ kind: 'account', target, title });
-      else setError(failureText(e, 'join'));
+      if (from && serversFull(e)) openDestination(from);
+      else setError(failureText(entryFailure(e), 'join'));
     }
   };
   const home = () => {
     meeting?.dispose();
+    dropOpening();
     queryClient.clear();
     setMeeting(null);
     setPage('home');
@@ -353,19 +460,27 @@ function Workspace() {
   const recent = async (id: string, restoring = false, quiet = false) => {
     const target = accountEntryOf(id);
     let title: string | null = null;
+    let expect = towards(id);
     try {
       const admission = getRecent(id);
       if (!admission) throw new FriendlyError(t(($) => $.app.noSession));
       title = admission.snapshot.title;
+      // До нового снимка: он — уже ответ сервера, а ждут того, что знает страница.
+      expect = backTo(admission, target);
       admission.snapshot = await new RoomApi(admission).snapshot();
       const self = admission.snapshot.participants.find((p) => p.id === admission.participantId);
       if (admission.snapshot.closedAt || (restoring && self && !sessionStorage.getItem(`cord:ended:${id}`))) {
-        await enter(admission, { micOn: false, cameraOn: false });
+        const renewed = encrypted(admission) && !admission.snapshot.closedAt && self;
+        await enter(
+          renewed ? await newRow(admission) : admission,
+          { micOn: false, cameraOn: false },
+          { expect },
+        );
       } else {
         setDestination(
           target
-            ? { kind: 'account', target, title: admission.snapshot.title, resumed: true }
-            : { kind: 'recent', admission },
+            ? { kind: 'account', target, title: admission.snapshot.title, resumed: true, ...known(expect) }
+            : { kind: 'recent', admission, ...known(expect) },
         );
         setPage('prejoin');
       }
@@ -375,11 +490,11 @@ function Workspace() {
       // полки; вышел, связь пропала дольше окна) — через службу.
       if (target && title !== null && e instanceof ApiError && e.status === 403) {
         removeRecent(id);
-        setDestination({ kind: 'account', target, title, resumed: true });
+        setDestination({ kind: 'account', target, title, resumed: true, ...known(expect) });
         setPage('prejoin');
         return true;
       }
-      if (!quiet) setError(failureText(e, 'recent'));
+      if (!quiet) setError(failureText(entryFailure(e), 'recent'));
       if (e instanceof Error && 'status' in e && [403, 404, 410].includes(Number(e.status))) removeRecent(id);
       return false;
     }
@@ -431,7 +546,8 @@ function Workspace() {
     const reconcile = () => {
       const roomId = /^\/room\/([0-9a-f-]{36})$/.exec(location.pathname)?.[1];
       if (roomId) {
-        if (page !== 'room' || meeting?.admission.roomId !== roomId) void recent(roomId, true);
+        const shown = meeting ?? opening.current?.meeting;
+        if (page !== 'room' || shown?.admission.roomId !== roomId) void recent(roomId, true);
         return;
       }
       if (page === 'room') {
@@ -494,7 +610,9 @@ function Workspace() {
           key={visit}
           destination={destination}
           onBack={home}
-          onJoin={(admission, choices) => enter(admission, choices, destination)}
+          onJoin={(admission, choices) =>
+            enter(admission, choices, { expect: expectationOf(destination), from: destination })
+          }
           onElsewhere={goElsewhere}
         />
       )}{' '}

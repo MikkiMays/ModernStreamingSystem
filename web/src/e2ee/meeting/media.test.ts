@@ -668,7 +668,8 @@ describe('счётчики', () => {
         pipe(3, { role: 'receive', receive: { in: 7, auth: 1, open: timing(1, 1) } }),
       ],
     } as unknown as HostStats);
-    expect(await all.media.stats()).toEqual({
+    const told = Object.entries(await all.media.stats()).filter(([name]) => !name.startsWith('audio.'));
+    expect(Object.fromEntries(told)).toEqual({
       generation: 5,
       halted: 1,
       failed: 1,
@@ -696,6 +697,24 @@ describe('счётчики', () => {
       foreignTransforms: 3,
       keyFrameAsked: 2,
       unwatched: 1,
+    });
+  });
+
+  it('кадры — ещё и порознь, звук и картинка: сумма прячет звук, прошедший мимо слоя', async () => {
+    const all = ready();
+    all.cipher.stats.mockResolvedValueOnce({
+      ...{ generation: 5, halted: false, failed: 0, dropped: 0, staleBindings: 0 },
+      pipes: [
+        pipe(1, { send: { in: 10, sealed: 0 } }),
+        pipe(2, { media: 'video', send: { in: 5, sealed: 5 } }),
+        pipe(3, { role: 'receive', receive: { opened: 2 } }),
+        pipe(4, { role: 'receive', receive: { opened: 1 } }),
+        pipe(5, { role: 'receive', media: 'video', receive: { opened: 4 } }),
+      ],
+    } as unknown as HostStats);
+    expect(await all.media.stats()).toMatchObject({
+      ...{ 'send.sealed': 5, 'audio.send.sealed': 0, 'video.send.sealed': 5 },
+      ...{ 'receive.opened': 7, 'audio.receive.opened': 3, 'video.receive.opened': 4 },
     });
   });
 

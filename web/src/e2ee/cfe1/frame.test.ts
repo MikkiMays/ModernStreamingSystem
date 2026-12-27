@@ -5,7 +5,7 @@ import { layouts } from './codecs/index';
 import { encodePsets } from './codecs/psets';
 import { parseRed } from './codecs/red';
 import { CODEC, deriveFrameKeys, KIND, ReceiveKeys, seal, SendKey, type FrameKeys, type Kind } from './core';
-import { FrameOpener, FrameSealer, type Codec, type FrameMeta, type Opened } from './frame';
+import { FrameOpener, FrameSealer, kidOf, type Codec, type FrameMeta, type Opened } from './frame';
 import { H264_BLACK, VP8_BLACK } from './sfu-frames';
 import {
   annexB,
@@ -239,6 +239,45 @@ describe('приёмник: порядок проверок', () => {
     await opener.open('vp8', wire);
     expect(log).toEqual(['no-key 9', 'no-key 9']);
     expect(opener.counters['no-key']).toBe(3);
+  });
+
+  it('номер заранее — тот же, по которому ищет ключ расшифровщик: у каждого кодека и у RED', async () => {
+    const generation = 7;
+    const stranger = () => new ReceiveKeys(silent);
+    const check = async (codec: Codec, kind: Kind, wire: Uint8Array) => {
+      const opened = await new FrameOpener(stranger(), kind).open(codec, wire);
+      expect(opened, codec).toEqual({ ok: false, reason: 'no-key', kid: generation });
+      expect(kidOf(codec, kind, wire), codec).toBe(generation);
+    };
+    const { sealer } = await duo(KIND.camera, { generation });
+    const frames: [Codec, Uint8Array][] = [
+      ['vp8', vp8Key()],
+      ['vp8', vp8Delta()],
+      ['vp9', concat([unhex('82'), random.bytes(40)])],
+      ['av1', concat([obu(1, random.bytes(11)), obu(6, random.bytes(60))])],
+      ...samples.flatMap(({ codec, frames }) =>
+        frames.slice(0, 3).map(({ data }): [Codec, Uint8Array] => [codec, data]),
+      ),
+    ];
+    for (const [codec, data] of frames) await check(codec, KIND.camera, (await sealer.seal(codec, data))!);
+    expect(new Set(frames.map(([codec]) => codec)).size).toBe(5);
+    const { sealer: voice } = await duo(KIND.microphone, { generation });
+    await check('opus', KIND.microphone, (await voice.seal('opus', random.bytes(40)))!);
+    await voice.seal('red', redPacket([random.bytes(40)]), { rtpTimestamp: 960 });
+    const packet = redPacket([random.bytes(40), random.bytes(40)]);
+    await check('red', KIND.microphone, (await voice.seal('red', packet, { rtpTimestamp: 1920 }))!);
+  });
+
+  it('номера заранее нет: кадр пустой, самого сервера, не разобран', () => {
+    for (const [codec, kind, frame] of [
+      ['vp8', KIND.camera, new Uint8Array(0)],
+      ['vp8', KIND.camera, VP8_BLACK],
+      ['h264', KIND.camera, H264_BLACK],
+      ['vp8', KIND.camera, vp8Delta(8)],
+      ['red', KIND.microphone, unhex('ef')],
+      ['red', KIND.microphone, concat([unhex('6f'), random.bytes(4)])],
+    ] as const)
+      expect(kidOf(codec, kind, frame), codec).toBeNull();
   });
 
   it('два ключа под одним номером: открывает нужный, отказ — только неподошедшему', async () => {

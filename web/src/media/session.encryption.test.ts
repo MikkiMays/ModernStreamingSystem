@@ -578,7 +578,7 @@ describe('во время встречи', () => {
     const { media, room, inner, one } = await sealed();
     vi.mocked(setReceiveHold).mockClear();
     one.setHold.mockClear();
-    media.setServiceParticipants(['bot']);
+    media.setServiceParticipants(['bot'], ['bot']);
     inner.receiveHoldMs = -1;
     inner.syncReceiveHold();
     expect(one.setHold.mock.calls).toEqual([[inner.receiveHoldMs]]);
@@ -591,9 +591,18 @@ describe('во время встречи', () => {
     expect(releaseReceiveHold).not.toHaveBeenCalled();
   });
 
-  it('ядро передумало, кто служебный, — привязать заново только их', async () => {
+  it('открытый звук — только боту музыки: другое служебное слово ядра его не открывает', async () => {
     const { media, attached, isService } = await sealed();
-    media.setServiceParticipants(['bot', 'radio']);
+    // Борис вошёл человеком, и вдруг ядро зовёт его служебным; второго такого во встрече не было вовсе.
+    media.setServiceParticipants(['bot', 'boris', 'ghost'], ['bot']);
+    expect(['bot', 'boris', 'ghost'].map(isService)).toEqual([true, false, false]);
+    expect(attached.reconsider.mock.calls).toEqual([['bot']]);
+  });
+
+  it('ядро передумало, кто бот музыки, — привязать заново только их', async () => {
+    const { media, attached, isService } = await sealed();
+    const setMusic = (ids: string[]) => media.setServiceParticipants(ids, ids);
+    setMusic(['bot', 'radio']);
     expect(attached.reconsider.mock.calls).toEqual([['bot'], ['radio']]);
     expect(isService('bot')).toBe(true);
     expect(isService('peer')).toBe(false);
@@ -602,9 +611,9 @@ describe('во время встречи', () => {
       // К этому мигу слой уже должен спрашивать новый ответ.
       expect(isService(identity)).toBe(identity === 'peer'),
     );
-    media.setServiceParticipants(['radio', 'peer']);
+    setMusic(['radio', 'peer']);
     expect(attached.reconsider.mock.calls.map(([identity]) => identity).sort()).toEqual(['bot', 'peer']);
-    media.setServiceParticipants(['peer', 'radio']);
+    setMusic(['peer', 'radio']);
     expect(attached.reconsider).toHaveBeenCalledTimes(2);
   });
 

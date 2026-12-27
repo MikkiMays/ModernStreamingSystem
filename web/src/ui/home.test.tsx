@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { secretFor } from '../core/meeting-mode';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { publicApi } from '../api/client';
@@ -145,6 +146,19 @@ it('associates an invalid invitation with the field and clears the error when it
   expect(view.queryByRole('alert')).not.toBeInTheDocument();
   fireEvent.submit(field.closest('form')!);
   expect(view.onJoin).toHaveBeenCalledWith({ kind: 'code', code: '333444555' });
+  await waitFor(() => expect(publicApi.capabilities).toHaveBeenCalled());
+});
+
+it('вставленная ссылка шифрованной встречи: секрет запомнен до экрана входа, а в запросы ему дороги нет', async () => {
+  const room = '10111213-1415-1617-1819-1a1b1c1d1e1f';
+  const url = `https://cord.test/join/${room}#invite=${'a'.repeat(43)}`;
+  const view = show();
+  const known: unknown[] = [];
+  view.onJoin.mockImplementation(() => known.push(secretFor(room)));
+  const field = view.getByLabelText('Код встречи или ссылка');
+  fireEvent.change(field, { target: { value: `${url}&k=QEFCQ0RFRkdISUpLTE1OTw&kg=2` } });
+  fireEvent.submit(field.closest('form')!);
+  expect(known).toEqual([{ k: 'QEFCQ0RFRkdISUpLTE1OTw', kg: '2' }]);
   await waitFor(() => expect(publicApi.capabilities).toHaveBeenCalled());
 });
 

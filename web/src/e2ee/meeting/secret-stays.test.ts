@@ -17,6 +17,11 @@ import { Prejoin } from '../../ui/Prejoin';
  * ссылке, говорит во встрече, получает отказ, выходит — и всё, что страница за это время отдала наружу, просмотрено
  * целиком: адреса, тела и заголовки запросов, сокет, аналитика, журнал страницы, диагностика для поддержки.
  */
+
+/** Приложение здесь грузится настоящее, целиком, — на медленной машине дольше обычного срока теста и обычного ожидания. */
+vi.setConfig({ testTimeout: 60_000 });
+const SOON = { timeout: 30_000 };
+
 vi.mock('../../media/session', async () => {
   const { Store } = await import('../../core/store');
   const { readPreferences } = await import('../../core/preferences');
@@ -62,6 +67,8 @@ class FakeSocket {
 /** Всё, что ушло со страницы, строками; `log` — её журнал: он остаётся в браузере, но читают его и чужие глаза. */
 let out: string[];
 let log: string[];
+/** Тело маяка читается не сразу: проверять ушедшее можно, когда прочитаны все. */
+let reading: Promise<unknown>[];
 const person = { id: 'me', name: 'Ника', avatar: '', status: 'CONNECTED', owner: false, generation: 1 };
 const snapshot = {
   ...{ id: ROOM, title: 'Встреча', code: '123456789', sequence: 1, createdAt: 0, closedAt: null, e2ee: 1 },
@@ -73,7 +80,7 @@ const admission = {
 } as unknown as Admission;
 
 beforeEach(() => {
-  [out, log] = [[], []];
+  [out, log, reading] = [[], [], []];
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem('cord:name', 'Ника');
@@ -101,7 +108,7 @@ beforeEach(() => {
   );
   const beacon = (url: string, body: Blob) => {
     out.push(url);
-    void body.text().then((text) => out.push(text));
+    reading.push(body.text().then((text) => out.push(text)));
     return true;
   };
   Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: beacon });
@@ -135,7 +142,7 @@ it('вход по ссылке, встреча, отказ и выход: нар
   const onJoin = vi.fn();
   render(createElement(Prejoin, { destination, onBack: vi.fn(), onJoin }));
   await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Войти во встречу' })));
-  await vi.waitFor(() => expect(onJoin).toHaveBeenCalled());
+  await vi.waitFor(() => expect(onJoin).toHaveBeenCalled(), SOON);
 
   // Так встречу запомнит связка шифрования.
   noteLinkSecret(ROOM, destination.secret!);
@@ -156,7 +163,7 @@ it('вход по ссылке, встреча, отказ и выход: нар
   meeting.dispose();
   await flushFailures(false);
   await flushInsight();
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await Promise.all(reading);
 
   // Просмотрено настоящее: вход, сокет, аналитика и счёт ошибок здесь есть.
   const all = out.join('\n');
@@ -186,7 +193,7 @@ it('ссылка, которую не прочесть, — в адресе ст
   const { default: App } = await import('../../App');
   render(createElement(App));
 
-  const field = await screen.findByLabelText('Код встречи или ссылка');
+  const field = await screen.findByLabelText('Код встречи или ссылка', {}, SOON);
   for (const torn of [LINK.replace('//', '// '), LINK.replace('cord.', 'cord .')]) {
     fireEvent.change(field, { target: { value: torn } });
     await act(async () => void fireEvent.submit(field.closest('form')!));
@@ -194,7 +201,7 @@ it('ссылка, которую не прочесть, — в адресе ст
   }
   await flushFailures(false);
   await flushInsight();
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await Promise.all(reading);
 
   const all = out.join('\n');
   for (const part of ['session_start', 'client-errors']) expect(all).toContain(part);

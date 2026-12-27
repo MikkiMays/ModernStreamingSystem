@@ -1,18 +1,9 @@
 import { isIPv4 } from 'node:net';
 import { defineConfig, devices } from '@playwright/test';
+import { chromiumArgs, firefoxLaunch, ignoreHTTPSErrors } from './e2e/browsers';
 const deployedUrl = process.env.PLAYWRIGHT_BASE_URL;
-/*
-  Невыкаченный веб против стенда (`scripts/stand-dev.mjs`): браузер открывает имя стенда, но страница
-  приходит с dev-сервера этого каталога, а ядро, SFU и службы — настоящие. Без переменной — как всегда.
-*/
+// Невыкаченный веб против стенда (`scripts/stand-dev.mjs`) — см. `e2e/browsers.ts`.
 const standDev = process.env.CORD_STAND_DEV;
-const standArgs =
-  standDev && deployedUrl
-    ? [
-        `--host-resolver-rules=MAP ${new URL(deployedUrl).hostname}:443 ${standDev}`,
-        '--ignore-certificate-errors',
-      ]
-    : [];
 /*
   Продукт через российский вход без смены DNS (`docs/architecture/russian-entry-msk.md` §10.3, `e2e/entry.spec.ts`):
   имя продукта на 443 браузер этого прогона ищет по адресу входа, остальные имена — как всегда. Сертификат обязан
@@ -59,13 +50,7 @@ export default defineConfig({
       // Стенд «разных адресов» (scripts/test-addresses): каждое соединение браузера — со своего адреса пула, как у
       // разных людей; защита от злоупотреблений на стенде не ослабляется.
       ...(process.env.CORD_TEST_PROXY ? { proxy: { server: process.env.CORD_TEST_PROXY } } : {}),
-      args: [
-        '--use-fake-device-for-media-stream',
-        '--use-fake-ui-for-media-stream',
-        '--auto-select-desktop-capture-source=Entire screen',
-        ...standArgs,
-        ...entryArgs,
-      ],
+      args: [...chromiumArgs, ...entryArgs],
     },
   },
   projects: [
@@ -73,25 +58,14 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'], channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chromium' },
     },
-    // Преобразование кадров в Firefox своё, поэтому самопроверка шифрования идёт и в нём — пока только по просьбе: прогон
-    // долгий, а ждать его каждому изменению незачем. Флаги Chromium ему не годятся, поддельные устройства — настройками.
+    // Преобразование кадров в Firefox своё, поэтому самопроверка шифрования и шифрованная встреча идут и в нём — пока
+    // только по просьбе: прогон долгий, а ждать его каждому изменению незачем.
     ...(process.env.E2EE_CHECK_FIREFOX === '1'
       ? [
           {
             name: 'firefox',
-            testMatch: 'e2ee-check.spec.ts',
-            use: {
-              ...devices['Desktop Firefox'],
-              launchOptions: {
-                firefoxUserPrefs: {
-                  'media.navigator.streams.fake': true,
-                  'media.navigator.permission.disabled': true,
-                  'media.autoplay.default': 0,
-                  'media.peerconnection.ice.loopback': true,
-                  'media.peerconnection.ice.obfuscate_host_addresses': false,
-                },
-              },
-            },
+            testMatch: ['e2ee-check.spec.ts', 'e2ee-meeting.spec.ts'],
+            use: { ...devices['Desktop Firefox'], ignoreHTTPSErrors, launchOptions: firefoxLaunch },
           },
         ]
       : []),

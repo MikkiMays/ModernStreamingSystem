@@ -8,9 +8,11 @@ import { retryCatalog } from '../core/cinema/reach';
 import { failureText } from '../core/failure';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import type { Meeting } from '../core/meeting';
+import { towards, UNKNOWN, type Expectation } from '../core/meeting-mode';
 import { serversFull, type FullWait } from '../core/servers-full';
 import { readPreferences } from '../core/preferences';
 import { TelegramLinkApi } from '../core/telegram-link';
+import { wrongMeeting } from '../core/wrong-meeting';
 import { t as translate } from '../i18n';
 import { Button } from '../ui/kit';
 import { lazyPart } from '../ui/lazy-part';
@@ -183,14 +185,24 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     [shell],
   );
 
+  /** Спросить место заново ({@link open}). */
+  const reopen = useRef(() => {});
   /**
    * Войти пропуском службы во встречу — с выключенными микрофоном и камерой и без профиля устройства. Создание — тот
    * же вход: отказ любого из них — экран отказа, «Повторить» повторяет то же действие.
+   *
+   * `expect` — чего ждали от службы (Р-194): встречу знает только дверь, которой место её сейчас назвало. Дальше — ждали
+   * свободный сервер, выходили из другой встречи, возвращались — беседу могли привязать к другой, и это не подмена.
    */
   const admit = useCallback(
-    async (entry: Entry, leave?: string, again = false): Promise<void> => {
+    async (entry: Entry, expect: Expectation, leave?: string, again = false): Promise<void> => {
       try {
         const admission = await entry(leave);
+        const message = wrongMeeting(admission, expect);
+        if (message !== null) {
+          shell.haptic('error');
+          return setStep({ kind: 'refused', code: '', message, retry: () => reopen.current() });
+        }
         // Метка «этот вход уже кончился» прежнего входа (`Meeting.end`) не должна закрыть новый с порога.
         sessionStorage.removeItem(`cord:ended:${admission.roomId}`);
         const { Meeting } = await import('../core/meeting');
@@ -232,7 +244,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
         }
         refuse(error, () => {
           setStep({ kind: 'opening' });
-          void admit(entry, leave);
+          void admit(entry, UNKNOWN, leave);
         });
       }
     },
@@ -267,7 +279,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           return;
         }
         setStep({ kind: welcome.hub ? 'hub' : 'lobby' });
-      } else if (welcome.meeting) await admit((leave) => api.enter(leave));
+      } else if (welcome.meeting) await admit((leave) => api.enter(leave), towards(welcome.meeting.roomId));
       else if (welcome.role === 'admin') setStep({ kind: 'create', place: welcome.place });
       else setStep({ kind: 'empty', place: welcome.place });
     },
@@ -307,7 +319,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
         throw error;
       }
       setStep({ kind: 'opening' });
-      await admit((leave) => api.enter(leave));
+      await admit((leave) => api.enter(leave), UNKNOWN);
     },
     [api, admit, open, refuse, shell],
   );
@@ -358,6 +370,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
   }, [backHome, home, shell]);
 
   useEffect(() => {
+    reopen.current = () => void open();
     void open();
   }, [open]);
 
@@ -400,7 +413,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     shell.confirmClosing(false);
     shell.back(null);
     setStep({ kind: 'opening' });
-    if (rejoin) void admit(rejoin);
+    if (rejoin) void admit(rejoin, UNKNOWN);
     else void open();
   };
   /** Данные стёрты: Mini App закрывается совсем — хаба у человека больше нет, его сессия отозвана. */
@@ -474,7 +487,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
     shell.confirmClosing(false);
     shell.back(null);
     setStep({ kind: 'opening' });
-    await admit((leave) => api.createMeeting(leave), from.admission.roomId);
+    await admit((leave) => api.createMeeting(leave), UNKNOWN, from.admission.roomId);
   };
 
   if (closed && step.kind !== 'room')
@@ -516,7 +529,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
       return (
         <CreateMeeting
           place={step.place}
-          onCreate={() => admit((leave) => api.createMeeting(leave))}
+          onCreate={() => admit((leave) => api.createMeeting(leave), UNKNOWN)}
           onBind={() => setStep({ kind: 'redeem', place: step.place })}
           onClose={hubMode ? close : undefined}
         />
@@ -536,7 +549,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           place={step.place}
           onOpen={() => {
             setStep({ kind: 'opening' });
-            void admit((leave) => api.enter(leave));
+            void admit((leave) => api.enter(leave), UNKNOWN);
           }}
           onClose={close}
         />
@@ -563,7 +576,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           title={step.other.title}
           onMove={() => {
             setStep({ kind: 'opening' });
-            void admit(step.entry, step.other.roomId);
+            void admit(step.entry, UNKNOWN, step.other.roomId);
           }}
           onClose={close}
         />
@@ -575,7 +588,7 @@ function MiniApp({ shell }: { shell: TelegramShell }) {
           busy={step.trying}
           onRetry={() => {
             setStep({ ...step, trying: true });
-            void admit(step.entry, step.leave, true);
+            void admit(step.entry, UNKNOWN, step.leave, true);
           }}
           onClose={close}
         />

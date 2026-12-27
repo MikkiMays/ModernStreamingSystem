@@ -22,7 +22,7 @@ export type MediaTrouble =
 /** Подписка слоя на комнату. */
 export interface AttachedRoom {
   detach(): void;
-  /** Ядро передумало, служебный ли это участник: привязать его дорожки заново. */
+  /** Ядро передумало, бот ли это музыки: привязать его дорожки заново. */
   reconsider(identity: string): void;
 }
 
@@ -36,7 +36,7 @@ export interface MediaEncryption {
   ready(): Promise<void>;
   /** Настройки соединения для шифрованной встречи поверх тех, что были бы и так. */
   rtcConfig(base?: RTCConfiguration): RTCConfiguration;
-  /** Один раз на комнату, до её соединения. `service` — служебный ли участник по данным ядра, а не медиасервера. */
+  /** Один раз на комнату, до её соединения. `service` — чей звук идёт открытым: бот музыки по данным ядра, не медиасервера. */
   attach(room: Room, service: (identity: string) => boolean): AttachedRoom;
   /** Удержание начала стерео (`receive-hold.ts`): в шифрованной встрече его ведёт слой. Без приёмника — для всех. */
   setHold(ms: number, receiver?: RTCRtpReceiver): void;

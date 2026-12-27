@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Admission } from '../api/types';
 import { linkFragment } from './link-fragment';
+import type { Expectation } from './meeting-mode';
 
 const KEY = 'cord:e2ee:rooms:v1';
 const K = 'TGluay1zZWNyZXQtay0xNg';
@@ -39,6 +40,9 @@ const page = () => {
 const admission = (e2ee?: unknown, roomId = ROOM) =>
   ({ roomId, snapshot: e2ee === undefined ? {} : { e2ee } }) as unknown as Admission;
 const stored = () => disk.items.get(KEY) ?? '';
+/** Дорога, которая не знает ничего, и создание шифрованной встречи. */
+const NOTHING: Expectation = { room: null, encrypted: null };
+const CREATED: Expectation = { room: null, encrypted: 'created' };
 
 beforeEach(() => {
   vi.useFakeTimers({ now: Date.UTC(2027, 0, 10) });
@@ -87,7 +91,7 @@ describe('память режима встречи', () => {
     const first = await page();
     first.noteLinkSecret(ROOM, { k: K, kg: null });
     expect(first.secretFor(ROOM)).toEqual({ k: K, kg: null });
-    expect(first.modeRefusal(admission(), { created: false })).toBe('link');
+    expect(first.modeRefusal(admission(), NOTHING)).toBe('link');
     // Запомнена другая встреча — секрет этой вместе с ней в хранилище не уходит.
     first.rememberMode(OTHER, 1);
     expect([...disk.items.values()].join()).not.toContain(K);
@@ -145,6 +149,43 @@ describe('память режима встречи', () => {
   });
 });
 
+describe('имя, под которым человек вошёл', () => {
+  it('шифрованной встречи — помнит и устройство; возврат имени не набирает и прежнего не стирает', async () => {
+    const first = await page();
+    expect(first.typedName(ROOM)).toBeNull();
+    first.noteName(ROOM, 'Анна');
+    expect(first.typedName(ROOM)).toBe('Анна');
+    // Режим не назван — на устройство не легло ничего.
+    expect(disk.items.size).toBe(0);
+    first.rememberMode(ROOM, 1);
+    const second = await page();
+    expect([second.typedName(ROOM), second.typedName(OTHER)]).toEqual(['Анна', null]);
+    second.rememberMode(ROOM, 1);
+    expect((await page()).typedName(ROOM)).toBe('Анна');
+  });
+
+  it('новый вход: другое имя заменяет прежнее, имя от службы Telegram — стирает', async () => {
+    const first = await page();
+    first.noteName(ROOM, 'Анна');
+    first.rememberMode(ROOM, 1);
+    const second = await page();
+    second.noteName(ROOM, 'Ника');
+    second.rememberMode(ROOM, 1);
+    const third = await page();
+    expect(third.typedName(ROOM)).toBe('Ника');
+    third.noteName(ROOM, null);
+    expect(third.typedName(ROOM)).toBeNull();
+    third.rememberMode(ROOM, 1);
+    expect((await page()).typedName(ROOM)).toBeNull();
+  });
+
+  it('чужая запись — не имя', async () => {
+    disk.items.set(KEY, JSON.stringify({ [ROOM]: { mode: 1, at: Date.now(), name: 7, code: [] } }));
+    const it = await page();
+    expect([it.typedName(ROOM), it.rememberedMode(ROOM)]).toEqual([null, 1]);
+  });
+});
+
 describe('хранилище недоступно или испорчено', () => {
   it.each(['read', 'write', 'both'] as const)('запрет (%s): память до закрытия страницы', async (broken) => {
     disk.broken = broken;
@@ -154,7 +195,7 @@ describe('хранилище недоступно или испорчено', ()
     it.rememberMode(ROOM, 1);
     expect(it.rememberedMode(ROOM)).toBe(1);
     expect(it.secretFor(ROOM)).toEqual({ k: K, kg: null });
-    expect(it.modeRefusal(admission(undefined, OTHER), { created: false })).toBeNull();
+    expect(it.modeRefusal(admission(undefined, OTHER), NOTHING)).toBeNull();
     expect(it.shareLink(invite(OTHER), OTHER)).toBe(invite(OTHER));
   });
 
@@ -163,7 +204,7 @@ describe('хранилище недоступно или испорчено', ()
     const it = await page();
     it.rememberMode(ROOM, 1);
     expect(it.rememberedMode(ROOM)).toBe(1);
-    expect(it.modeRefusal(admission(), { created: false })).toBe('remembered');
+    expect(it.modeRefusal(admission(), NOTHING)).toBe('remembered');
   });
 
   it.each([
@@ -179,7 +220,7 @@ describe('хранилище недоступно или испорчено', ()
     const it = await page();
     expect(it.rememberedMode(ROOM)).toBeNull();
     expect(it.secretFor(ROOM)).toBeNull();
-    expect(it.modeRefusal(admission(), { created: false })).toBeNull();
+    expect(it.modeRefusal(admission(), NOTHING)).toBeNull();
     it.rememberMode(ROOM, 1);
     expect(it.rememberedMode(ROOM)).toBe(1);
     expect((await page()).rememberedMode(ROOM)).toBe(1);
@@ -204,27 +245,67 @@ describe('вправе ли устройство войти', () => {
     const it = await page();
     it.noteLinkSecret(ROOM, { k: K, kg: null });
     it.rememberMode(ROOM, 1);
-    for (const created of [true, false]) expect(it.modeRefusal(admission(1), { created })).toBeNull();
+    for (const expected of [CREATED, NOTHING, it.towards(ROOM)])
+      expect(it.modeRefusal(admission(1), expected)).toBeNull();
   });
 
   it('открытая встреча, о которой ничего не известно, — вправе', async () => {
     const it = await page();
-    for (const e2ee of [undefined, null, 0, '1'])
-      expect(it.modeRefusal(admission(e2ee), { created: false })).toBeNull();
+    for (const e2ee of [undefined, null, 0, '1']) expect(it.modeRefusal(admission(e2ee), NOTHING)).toBeNull();
   });
 
   it('режим не назван: просили шифрованную, пришли по ссылке с секретом, встреча запомнена — отказ', async () => {
     const first = await page();
-    expect(first.modeRefusal(admission(), { created: true })).toBe('created');
+    expect(first.modeRefusal(admission(), CREATED)).toBe('created');
     first.noteLinkSecret(ROOM, { k: K, kg: null });
-    expect(first.modeRefusal(admission(), { created: true })).toBe('created');
-    expect(first.modeRefusal(admission(), { created: false })).toBe('link');
+    expect(first.modeRefusal(admission(), CREATED)).toBe('created');
+    expect(first.modeRefusal(admission(), NOTHING)).toBe('link');
     first.rememberMode(ROOM, 1);
-    expect(first.modeRefusal(admission(), { created: false })).toBe('link');
+    expect(first.modeRefusal(admission(), NOTHING)).toBe('link');
     const second = await page();
     for (const e2ee of [undefined, null, 0, '1'])
-      expect(second.modeRefusal(admission(e2ee), { created: false })).toBe('remembered');
-    expect(second.modeRefusal(admission(undefined, OTHER), { created: false })).toBeNull();
+      expect(second.modeRefusal(admission(e2ee), NOTHING)).toBe('remembered');
+    expect(second.modeRefusal(admission(undefined, OTHER), NOTHING)).toBeNull();
+  });
+
+  it('просили другую встречу — отказ, шифрована открытая или нет; свою — по прежним правилам', async () => {
+    const it = await page();
+    for (const e2ee of [undefined, 1]) {
+      expect(it.modeRefusal(admission(e2ee, OTHER), it.towards(ROOM))).toBe('room');
+      expect(it.modeRefusal(admission(e2ee), it.towards(ROOM))).toBeNull();
+    }
+  });
+
+  it('обязана быть шифрованной — и без номера: так велит дорога, даже если устройство о встрече не знает', async () => {
+    const it = await page();
+    for (const encrypted of ['link', 'remembered', 'created'] as const) {
+      expect(it.modeRefusal(admission(), { room: null, encrypted })).toBe(encrypted);
+      expect(it.modeRefusal(admission(1), { room: null, encrypted })).toBeNull();
+    }
+  });
+
+  it('чего ждать, входя в эту встречу: знает ссылка, устройство или сама страница', async () => {
+    const first = await page();
+    expect(first.towards(ROOM)).toEqual({ room: ROOM, encrypted: null });
+    expect(first.towards(ROOM, true)).toEqual({ room: ROOM, encrypted: 'remembered' });
+    first.noteLinkSecret(ROOM, { k: K, kg: null });
+    expect(first.towards(ROOM, true)).toEqual({ room: ROOM, encrypted: 'link' });
+    first.rememberMode(ROOM, 1);
+    expect((await page()).towards(ROOM)).toEqual({ room: ROOM, encrypted: 'remembered' });
+  });
+
+  it('код ведёт туда, где под ним уже были: набранный важнее названного сервером, и позже его не подменить', async () => {
+    const first = await page();
+    first.rememberMode(ROOM, 1, { typed: '111222333', told: '999888777' });
+    first.rememberMode(OTHER, 1, { told: '444555666' });
+    // Возврат кода не набирает, а сервер назвал другой.
+    first.rememberMode(ROOM, 1, { told: '000000000' });
+    const later = await page();
+    expect(later.towardsCode('111222333')).toEqual({ room: ROOM, encrypted: 'remembered' });
+    expect(later.towardsCode('444555666')).toEqual({ room: OTHER, encrypted: 'remembered' });
+    for (const unknown of ['999888777', '000000000']) expect(later.towardsCode(unknown)).toEqual(NOTHING);
+    vi.advanceTimersByTime(90 * DAY);
+    expect((await page()).towardsCode('111222333')).toEqual(NOTHING);
   });
 
   it('сам вопрос ничего не запоминает и не стирает', async () => {
@@ -234,9 +315,10 @@ describe('вправе ли устройство войти', () => {
     const before = stored();
     vi.advanceTimersByTime(91 * DAY);
     const later = await page();
-    expect(later.modeRefusal(admission(1), { created: false })).toBeNull();
-    expect(later.modeRefusal(admission(undefined, OTHER), { created: false })).toBeNull();
-    expect(later.modeRefusal(admission(), { created: false })).toBeNull();
+    expect(later.modeRefusal(admission(1), NOTHING)).toBeNull();
+    expect(later.modeRefusal(admission(undefined, OTHER), NOTHING)).toBeNull();
+    expect(later.modeRefusal(admission(), NOTHING)).toBeNull();
+    expect([later.towards(ROOM).encrypted, later.towardsCode('1').room]).toEqual([null, null]);
     expect(stored()).toBe(before);
   });
 });

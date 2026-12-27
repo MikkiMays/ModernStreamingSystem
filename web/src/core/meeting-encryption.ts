@@ -1,8 +1,16 @@
 import type { Admission } from '../api/types';
+import { t } from '../i18n';
+import type { LayerClass } from '../media/capabilities';
+import { declareCaps, settleCaps } from './client-kind';
+import type { Meeting } from './meeting';
+import { Store } from './store';
+import { noteError } from './support';
 
 /*
-  Договор встречи со связкой шифрования: что интерфейс читает и больше ничего. Из `e2ee/` здесь нет ни значения, ни
-  типа — открытой встрече шифрование не стоит ни байта, а интерфейс не зависит от того, как устроены ключи.
+  Договор встречи со связкой шифрования: что интерфейс читает, что встреча и приложение дают связке и что связка —
+  встрече. Из `e2ee/` здесь нет ни значения, ни типа — открытой встрече шифрование не стоит ни байта, а интерфейс не
+  зависит от того, как устроены ключи. Дверей туда две, обе — динамический импорт: связка — только шифрованной встрече,
+  проверка умения — только когда сервер такие встречи предлагает.
 */
 
 /** Что интерфейс знает о шифровании встречи (`design/e2ee-ui.md` §2). `null` в хранилище — встреча открытая. */
@@ -37,7 +45,183 @@ export interface EncryptionView {
   overflow: boolean;
 }
 
+/** Что приложение даёт связке. */
+export interface EncryptionHost {
+  /** Вернуться новой строкой: разобрать эту встречу и войти заново. Зовётся не больше раза на встречу. */
+  rejoin(meeting: Meeting): void;
+}
+/** Что связка даёт встрече. */
+export interface MeetingKeys {
+  /** Человек впустил эту строку: ключ ей можно дать. Зовёт только его действие. */
+  approve(member: string): void;
+}
+
 /** Шифрованная ли встреча — по снимку пропуска. */
 export function encrypted(admission: Pick<Admission, 'snapshot'>): boolean {
   return typeof admission.snapshot.e2ee === 'number';
+}
+
+/** Сколько ждать связку: столько же сеанс медиа ждёт слоя. Дольше — соединение застряло, и ждать дальше нечего. */
+const LOAD_MS = 30_000;
+
+/**
+ * Подключить шифрование к только что созданной встрече. Не отклоняется: не вышло — встреча уже кончается словами. До
+ * возврата `meeting.start()` не звать.
+ */
+export async function encryptMeeting(meeting: Meeting, host: EncryptionHost): Promise<void> {
+  let loaded = false;
+  const loading = import('../e2ee/meeting').then(({ attach }) => {
+    loaded = true;
+    return attach(meeting, host);
+  });
+  // До первого ожидания: кто бы ни запустил встречу раньше срока, соединиться открыто она уже не сможет.
+  meeting.media.encryption = () => loading.then(({ media }) => media);
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    late = setTimeout(() => reject(new DOMException('encryption has not loaded', 'TimeoutError')), LOAD_MS);
+  });
+  try {
+    await (
+      await Promise.race([loading, limit])
+    ).ready;
+  } catch {
+    // Файла связки нет — чаще всего вкладка открыта до выкатки: помогает перезагрузка, и слова просят о ней.
+    noteError(loaded ? 'E2EE_START attach' : 'E2EE_START import');
+    meeting.encryptionFailed(loaded ? 'start' : 'load');
+  } finally {
+    clearTimeout(late);
+  }
+}
+
+const DEV_FLAG = 'cord:dev:e2ee';
+/**
+ * Служебный флаг разработчика: создание шифрованной встречи и её служебные сведения, пока у них нет интерфейса, и вход
+ * там, где вживую ещё не проверяли (Р-197).
+ */
+export const devEncryption = () => localStorage.getItem(DEV_FLAG) === '1';
+/** Его ставят и на `/e2ee-check`: у телефона консоли нет. */
+export function setDevEncryption(on: boolean): void {
+  if (on) localStorage.setItem(DEV_FLAG, '1');
+  else localStorage.removeItem(DEV_FLAG);
+}
+
+/** Вид встречи без имён, отпечатков и функций: участники — номерами строк. */
+export interface EncryptionDebugState {
+  phase: EncryptionState['phase'];
+  failure: EncryptionState['failure'];
+  hasLink: boolean;
+  telegram: boolean;
+  elders: string[];
+  view:
+    | (Omit<EncryptionView, 'warnings'> & {
+        warnings: Pick<EncryptionView['warnings'][number], 'sender' | 'reason'>[];
+      })
+    | null;
+}
+/** Служебные сведения идущей шифрованной встречи — разработчику и сценарию в браузере. */
+export interface EncryptionDebug {
+  state(): EncryptionDebugState | null;
+  /** Счётчики сеанса ключей, транспорта и слоя медиа: `часть.имя` — число. */
+  metrics(): Promise<Record<string, number>>;
+  approve(member: string): void;
+  rejoin(): void;
+}
+/** Без флага и вне шифрованной встречи их нет. */
+export const encryptionDebug = (): EncryptionDebug | null =>
+  (window as { __cordE2ee?: EncryptionDebug }).__cordE2ee ?? null;
+
+// --- умение ------------------------------------------------------------------------------------------------------
+
+type Offer = 'off' | 'optin' | 'default';
+/** Предлагает ли сервер новые шифрованные встречи. Он не сказал или сказал незнакомое — `off`; начатые идут и тогда. */
+export const encryptionOffered = new Store<Offer>('off');
+
+/**
+ * Где шифрованные встречи проверены вживую (Р-197). Класс не судит, умеет ли браузер, — это решает запуск; он говорит, где
+ * уже смотрели. Новый — после живой проверки: строка здесь и строка в решениях.
+ */
+const CHECKED: readonly LayerClass[] = ['chromium', 'firefox'];
+export const classChecked = (name: LayerClass) => CHECKED.includes(name);
+
+/** Через сколько проверка, которой помешала сеть, повторяется сама — один раз. */
+const AGAIN_MS = 5000;
+/** В этих отказах виновата могла быть сеть; остальные — окончательные. `import` — не доехал сам файл проверки. */
+const PASSING = ['slow', 'worker', 'import'];
+
+let allowed = false;
+/** Шифрованная встреча уже встретилась: ссылкой, запомненной встречей или отказом ядра. */
+let expected = false;
+let ability: 'untried' | 'checking' | 'ok' | 'cannot' | 'unsure' = 'untried';
+let repeated = false;
+
+/** Это основное приложение: умение здесь проверяют и объявляют. Страница гостя и самопроверка этого не зовут. */
+export function allowEncryption(): void {
+  allowed = true;
+  first();
+}
+
+/** Что сервер сказал о шифрованных встречах — каждым ответом о себе. */
+export function serverEncryption(mode: string | undefined): void {
+  encryptionOffered.set(mode === 'optin' || mode === 'default' ? mode : 'off');
+  first();
+}
+
+/**
+ * Человек пришёл в шифрованную встречу — или ядро в неё только что не впустило. Проверка нужна сейчас, что бы сервер ни
+ * предлагал: новых шифрованных он может уже не создавать, а начатая идёт до конца. И ещё раз — если прошлой помешала сеть.
+ */
+export function expectEncryption(): void {
+  expected = true;
+  if (ability === 'unsure') check();
+  else first();
+}
+
+/** Умеет ли страница вести шифрованную встречу; `unsure` — проверить помешала сеть, `off` — проверять незачем. */
+export function capability(): 'off' | 'checking' | 'ok' | 'cannot' | 'unsure' {
+  return ability === 'untried' ? 'off' : ability;
+}
+
+/**
+ * Отказ входа — словами для человека. Ядро не впустило без умения шифровать: браузер не умеет или проверка не успела —
+ * тогда начата новая, и второе нажатие её дождётся. Прочие отказы — как пришли.
+ */
+export function entryFailure(error: unknown): unknown {
+  if ((error as { code?: unknown } | null)?.code !== 'E2EE_CLIENT_REQUIRED') return error;
+  expectEncryption();
+  const words =
+    capability() === 'cannot' ? t(($) => $.meeting.entry.unsupported) : t(($) => $.meeting.entry.failedAgain);
+  return Object.assign(new Error(words), error);
+}
+
+function first(): void {
+  if (allowed && (expected || encryptionOffered.get() !== 'off') && ability === 'untried') check();
+}
+
+/** Запустить проверку. Запросы её не ждут — ждёт только повтор отказанного входа (`settleCaps`), каждую заново. */
+function check(): void {
+  ability = 'checking';
+  settleCaps(
+    import('../e2ee/meeting/capability')
+      .then(({ probe }) => probe())
+      .catch(() => ({ ok: false as const, why: 'import' }))
+      .then((verdict) => {
+        if (verdict.ok) {
+          ability = 'ok';
+          window.removeEventListener('online', again);
+          return declareCaps('e2ee1');
+        }
+        // Приложения получают умение своими шагами, непроверенные классы браузеров — своими (Р-197): это не сбой.
+        if (verdict.why !== 'kind' && verdict.why !== 'class') noteError(`E2EE_PROBE ${verdict.why}`);
+        ability = PASSING.includes(verdict.why) ? 'unsure' : 'cannot';
+        if (ability === 'cannot') return window.removeEventListener('online', again);
+        window.addEventListener('online', again);
+        if (!repeated) setTimeout(again, AGAIN_MS);
+        repeated = true;
+      }),
+  );
+}
+
+/** Сеть, возможно, вернулась. Больше одной проверки сразу не идёт. */
+function again(): void {
+  if (ability === 'unsure') check();
 }

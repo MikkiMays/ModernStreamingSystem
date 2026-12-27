@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ArrowRight, Link2 } from 'lucide-react';
 import { serverInfo } from '../core/session';
-import { formatCode, parseInvite, type Destination } from '../core/invitation';
+import { formatCode, openInvite, type Destination } from '../core/invitation';
 import { CordMark } from './brand/Logo';
 import { Button } from './kit';
 import { Baubles } from './home/WinterDecor';
@@ -79,7 +79,7 @@ export function HomeEntry({
             event.preventDefault();
             try {
               setError('');
-              onJoin(parseInvite(link));
+              onJoin(openInvite(link));
             } catch (problem) {
               setError(
                 failureText(

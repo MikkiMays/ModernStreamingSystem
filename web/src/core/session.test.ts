@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { request } from '../api/client';
-import { adopt, connect, disconnect, renew, session } from './session';
+import { encryptionOffered } from './meeting-encryption';
+import { adopt, connect, disconnect, renew, serverInfo, session } from './session';
 import { rememberServer } from './servers';
 
 const { cues } = vi.hoisted(() => ({ cues: [] as string[] }));
@@ -102,4 +103,16 @@ it('reconnects to an open server without asking for anything', async () => {
     .mockResolvedValueOnce(answer({ ...issued('token-3'), passwordRequired: false }));
   await expect(renew()).resolves.toBe(true);
   expect(session.get()?.token).toBe('token-3');
+});
+
+it.each([
+  ['optin', 'optin'],
+  ['default', 'default'],
+  ['off', 'off'],
+  ['нечто новое', 'off'],
+  [undefined, 'off'],
+])('ответ сервера о себе говорит, предлагает ли он шифрованные встречи: %s — %s', async (e2ee, offered) => {
+  vi.mocked(fetch).mockResolvedValueOnce(answer({ passwordRequired: false, nodes: [], e2ee }));
+  await serverInfo();
+  expect(encryptionOffered.get()).toBe(offered);
 });

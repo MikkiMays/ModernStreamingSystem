@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, publicApi } from '../api/client';
 import { accountApi } from '../core/telegram-account';
 import { noteChat } from '../core/chat-shelf';
+import { noteName, secretFor, typedName } from '../core/meeting-mode';
 import { setAutoJoin } from '../core/favorites';
 import { Prejoin } from './Prejoin';
 import { MANUAL_NODE_KEY, setManualNode } from '../core/node-choice';
@@ -343,10 +344,13 @@ describe('предвход: вход из аккаунта Telegram', () => {
     expect(publicApi.joinCode).not.toHaveBeenCalled();
     expect(publicApi.create).not.toHaveBeenCalled();
     expect(onJoin).toHaveBeenCalledWith(admitted, expect.objectContaining({ micOn: false }));
+    // Имя, которое набрал человек, встреча узнает раньше, чем откроется: его она и подпишет (Р-194).
+    expect(typedName(ROOM)).toBe('Ника');
   });
 
   it('встреча беседы — сразу, без экрана входа: автоподключение у бесед включено само; своё имя не меняется', async () => {
     localStorage.setItem('cord:name', 'Своё имя');
+    noteName(ROOM, 'Прежнее');
     const enter = vi.spyOn(accountApi, 'enter').mockResolvedValue(admitted);
     const onJoin = vi.fn();
     await act(async () => {
@@ -361,6 +365,8 @@ describe('предвход: вход из аккаунта Telegram', () => {
     expect(enter).toHaveBeenCalledExactlyOnceWith({ place: 'pAAAA' }, '', expect.any(String), undefined);
     expect(onJoin).toHaveBeenCalledWith(admitted, expect.objectContaining({ micOn: true, cameraOn: false }));
     expect(localStorage.getItem('cord:name')).toBe('Своё имя');
+    // Здесь имя законно даёт служба: набранного человеком нет.
+    expect(typedName(ROOM)).toBeNull();
   });
 
   it('обычная встреча, открытая из аккаунта, входит сама, если автоподключение включено у неё', async () => {
@@ -528,5 +534,93 @@ describe('предвход: вход из аккаунта Telegram', () => {
       expect(enter).toHaveBeenCalledTimes(2);
       expect(onJoin).toHaveBeenCalledOnce();
     });
+  });
+});
+
+describe('шифрованная встреча (Р-194)', () => {
+  const ROOM = '10111213-1415-1617-1819-1a1b1c1d1e1f';
+  /** Сервер создал встречу; `e2ee` — назвал её шифрованной. */
+  const created = (snapshot: object = { e2ee: 1 }) =>
+    ({
+      ...{ roomId: ROOM, participantId: 'me', credential: 'me.secret' },
+      inviteUrl: `https://cord.test/join/${ROOM}#invite=${'a'.repeat(43)}`,
+      snapshot: { code: '123456789', ...snapshot },
+    }) as never;
+  beforeEach(() => void vi.spyOn(nodeProbe, 'preferred').mockResolvedValue({ node: null, measures: [] }));
+  const start = async () => {
+    const onJoin = show();
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Начать встречу' })));
+    return onJoin;
+  };
+  const body = () => vi.mocked(publicApi.create).mock.calls[0]![0];
+  /** Запросы экрана. Сводка о странице уходит по своему сроку и на медленной машине попадает в любой тест — не о ней речь. */
+  const asked = (fetched: { mock: { calls: unknown[][] } }) =>
+    fetched.mock.calls.filter(([url]) => url !== '/api/v1/t');
+
+  it('без служебного флага запрос создания — прежний, знак в знак', async () => {
+    vi.mocked(publicApi.create).mockResolvedValue(created({}));
+    const onJoin = await start();
+    expect(JSON.stringify(body())).toBe(
+      JSON.stringify({
+        commandId: body().commandId,
+        ...{ title: 'Наша встреча', name: 'Ника', approvalRequired: false, integrationsAllowed: true },
+      }),
+    );
+    expect(onJoin).toHaveBeenCalledOnce();
+  });
+
+  it('под флагом просит шифрованную; новый секрет — только на устройстве и в ссылке из буфера', async () => {
+    localStorage.setItem('cord:dev:e2ee', '1');
+    const clipboard = { writeText: vi.fn(async () => {}) };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    const fetched = vi.fn();
+    vi.stubGlobal('fetch', fetched);
+    vi.mocked(publicApi.create).mockResolvedValue(created());
+    const onJoin = await start();
+    expect(body()).toMatchObject({ e2ee: true, title: 'Наша встреча' });
+    const secret = secretFor(ROOM)!;
+    expect(secret.k).toHaveLength(22);
+    expect(JSON.stringify(vi.mocked(publicApi.create).mock.calls)).not.toContain(secret.k);
+    expect(asked(fetched)).toEqual([]);
+    expect(JSON.stringify(fetched.mock.calls)).not.toContain(secret.k);
+    expect(onJoin.mock.calls[0]![0].inviteUrl).not.toContain(secret.k);
+    expect(clipboard.writeText).toHaveBeenCalledWith(
+      `https://cord.test/join/${ROOM}#invite=${'a'.repeat(43)}&k=${secret.k}`,
+    );
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+  });
+
+  it('просили шифрованную, а сервер создал открытую — она закрыта этим же пропуском, и внутрь не идём', async () => {
+    localStorage.setItem('cord:dev:e2ee', '1');
+    const command = vi.fn(async (_: string, __: RequestInit) => new Response('{}'));
+    vi.stubGlobal('fetch', command);
+    vi.mocked(publicApi.create).mockResolvedValue({ ...(created({}) as object), roomId: 'open' } as never);
+    const onJoin = await start();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Сервер не создал зашифрованную встречу. Встреча не начата',
+    );
+    expect(onJoin).not.toHaveBeenCalled();
+    expect(asked(command)).toHaveLength(1);
+    const [url, init] = asked(command)[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/rooms/open/commands');
+    expect(JSON.parse(String(init.body))).toMatchObject({ type: 'close' });
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer me.secret' });
+    expect(secretFor('open')).toBeNull();
+  });
+
+  it('отказ «нужно умение шифровать» — словами входа, а не каталога ошибок', async () => {
+    const refusal = new ApiError(409, 'E2EE_CLIENT_REQUIRED', 'Слова каталога ошибок');
+    vi.mocked(publicApi.join).mockRejectedValue(refusal);
+    render(
+      <Prejoin
+        destination={{ kind: 'invite', roomId: ROOM, invite: 'i' }}
+        onBack={vi.fn()}
+        onJoin={vi.fn()}
+      />,
+    );
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Войти во встречу' })));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Не удалось начать шифрование: оно не успело подготовиться. Попробуйте ещё раз',
+    );
   });
 });

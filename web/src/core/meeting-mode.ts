@@ -2,11 +2,12 @@ import type { Admission } from '../api/types';
 import { linkFragment, type LinkFragment } from './link-fragment';
 
 /**
- * Что устройство помнит о шифрованных встречах: режим и секрет ссылки (Р-192).
+ * Что устройство помнит о шифрованных встречах: режим, секрет ссылки, код и имя, с которым в них вошли (Р-192, Р-194).
  *
  * РЕЖИМ. Шифрованная встреча открытой не становится, и о режиме говорит сервер. Устройство, которое в ней уже было или
  * пришло по ссылке с секретом, знает ответ заранее: не назвали режим — это не та встреча, и входить в неё, как в
- * открытую, нельзя ({@link modeRefusal}).
+ * открытую, нельзя ({@link modeRefusal}). Номер встречи в ответе — тоже слово сервера: поэтому каждая дорога сначала
+ * говорит, чего ждёт ({@link Expectation}), а ответ сверяется с этим.
  *
  * СЕКРЕТ. С устройства он не уходит: ни в запрос, ни в журнал, ни в отчёт. Из адреса — в память страницы, а когда
  * встреча назвалась шифрованной — в хранилище устройства, иначе вход из истории или избранного был бы входом «по коду».
@@ -24,6 +25,10 @@ interface Room {
   mode: number;
   /** Секрет — той же записью, что в адресе: `k=…` и, если есть, `&kg=…`. */
   link?: string;
+  /** Код, которым сюда вошли, а без него — тот, что назвал сервер: набранный снова, он ведёт сюда же. */
+  code?: string;
+  /** Имя, которое набрал человек: его подписывает устройство. Нет — имя дала служба Telegram. */
+  name?: string;
   /** Последний вход. */
   at: number;
 }
@@ -31,6 +36,8 @@ type Rooms = Map<string, Room>;
 
 /** Секреты ссылок, с которыми пришли на эту страницу (или созданные на ней). */
 const noted = new Map<string, LinkFragment>();
+/** Имена, с которыми вошли на этой странице; `null` — человек его не набирал: имя дала служба Telegram. */
+const names = new Map<string, string | null>();
 /** Запомненное этой страницей: остаётся с ней, даже если хранилище не взяло. */
 const kept: Rooms = new Map();
 
@@ -89,14 +96,40 @@ export function noteLinkSecret(roomId: string, secret: LinkFragment): void {
   noted.set(roomId, secret);
 }
 
+/** Вошли: под каким именем — раньше, чем встреча открылась. `null` — имя дала служба Telegram, прежнее не годится. */
+export function noteName(roomId: string, typed: string | null): void {
+  names.set(roomId, typed);
+}
+
+/** Имя, которое набрал человек, входя в эту встречу; `null` — не набирал или о ней ничего не известно. */
+export function typedName(roomId: string): string | null {
+  const noted = names.get(roomId);
+  if (noted !== undefined) return noted;
+  const { name } = recall(roomId) ?? {};
+  return typeof name === 'string' ? name : null;
+}
+
+/** Что ещё известно о входе: код, который набрал человек (`typed`), и код, который назвал сервер (`told`). */
+interface EntryDetails {
+  typed?: string;
+  told?: string;
+}
+
 /**
  * Встреча шифрована (`mode` — число из снимка): запомнить режим и перенести в хранилище секрет её ссылки, если он есть.
  * Секрет из новой ссылки заменяет прежний: ссылку человеку дали только что.
  */
-export function rememberMode(roomId: string, mode: number): void {
+export function rememberMode(roomId: string, mode: number, { typed, told }: EntryDetails = {}): void {
   if (!isMode(mode)) return;
-  const secret = secretFor(roomId);
-  kept.set(roomId, { mode, ...(secret ? { link: written(secret) } : {}), at: Date.now() });
+  const [secret, name] = [secretFor(roomId), typedName(roomId)];
+  const code = typed ?? recall(roomId)?.code ?? told;
+  kept.set(roomId, {
+    mode,
+    ...(secret ? { link: written(secret) } : {}),
+    ...(code ? { code } : {}),
+    ...(name ? { name } : {}),
+    at: Date.now(),
+  });
   toDevice(living(fromDevice()));
 }
 
@@ -110,21 +143,50 @@ export function secretFor(roomId: string): LinkFragment | null {
   return noted.get(roomId) ?? (typeof link === 'string' ? linkFragment(link) : null);
 }
 
-export type ModeRefusal = 'link' | 'remembered' | 'created';
+/** Почему встреча обязана быть шифрованной: её такой создают, в ссылке был секрет, такой её здесь уже знают. */
+type Must = 'created' | 'link' | 'remembered';
 
 /**
- * Вправе ли устройство войти: `null` — да. Режим не назван, а ждали шифрованную встречу: её просили создать (`created`),
- * в ссылке был секрет (`link`), здесь её уже знают шифрованной (`remembered`). Ничего не запоминает и не стирает.
+ * Чего дорога во встречу ждёт от сервера — со слов человека и устройства, а не из самого ответа. Дорога, которая не знает
+ * ничего, говорит и это: {@link UNKNOWN}.
+ */
+export interface Expectation {
+  /** Встреча, в которую входят; `null` — дорога её не знает: новая, набранный код, беседа Telegram. */
+  room: string | null;
+  /** Обязана быть шифрованной; `null` — дорога этого не требует, но память устройства спросят и о ней. */
+  encrypted: Must | null;
+}
+export const UNKNOWN: Expectation = { room: null, encrypted: null };
+
+/** Входят в эту встречу. `was` — страница сама видела её шифрованной: память устройства могла этого и не взять. */
+export function towards(roomId: string, was = false): Expectation {
+  const remembered = was || living(fromDevice()).has(roomId);
+  return { room: roomId, encrypted: noted.has(roomId) ? 'link' : remembered ? 'remembered' : null };
+}
+
+/**
+ * Входят по коду. Во что он ведёт, говорит сервер, — но если под ним здесь уже были в шифрованной встрече, ведёт он в
+ * неё же.
+ */
+export function towardsCode(code: string): Expectation {
+  const known = [...living(fromDevice())].find(([, room]) => room.code === code);
+  return known ? towards(known[0]) : UNKNOWN;
+}
+
+/** Открыта не та встреча (`room`) — или та, но не шифрованной, а должна быть. */
+export type ModeRefusal = 'room' | Must;
+
+/**
+ * Вправе ли устройство войти этим пропуском: `null` — да. Сначала — та ли это встреча, потом — шифрована ли, если это
+ * обязательно: так велит дорога или помнит устройство. Ничего не запоминает и не стирает.
  */
 export function modeRefusal(
-  admission: Pick<Admission, 'roomId' | 'snapshot'>,
-  expect: { created: boolean },
+  { roomId, snapshot }: Pick<Admission, 'roomId' | 'snapshot'>,
+  expect: Expectation,
 ): ModeRefusal | null {
-  const { roomId, snapshot } = admission;
+  if (expect.room !== null && expect.room !== roomId) return 'room';
   if (isMode(snapshot.e2ee)) return null;
-  if (expect.created) return 'created';
-  if (noted.has(roomId)) return 'link';
-  return living(fromDevice()).has(roomId) ? 'remembered' : null;
+  return expect.encrypted ?? towards(roomId).encrypted;
 }
 
 /**

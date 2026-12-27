@@ -10,7 +10,7 @@ import type { Destination } from '../core/invitation';
 import type { LoginResult } from '../core/telegram-account';
 import { AccountGreeting } from './account/AccountGreeting';
 import { ToastProvider } from './kit';
-export { formatCode, parseInvite, type Destination } from '../core/invitation';
+export { formatCode, openInvite, parseInvite, type Destination } from '../core/invitation';
 export { type Theme } from './primitives';
 interface HomeProps {
   onCreate: () => void;

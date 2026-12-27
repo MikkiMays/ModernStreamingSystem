@@ -239,6 +239,24 @@ export class FrameSealer {
   }
 }
 
+/** Единица → раскладка и хвост; `null` — не разобрана. Один разбор на расшифровщик и на {@link kidOf}. */
+function readUnit(codec: Exclude<Codec, 'red'>, kind: Kind, unit: Uint8Array) {
+  const layout = layouts[codec].sealed(unit, tailOf(kind));
+  return layout && { layout, ...readTrailer(layout.body) };
+}
+
+/**
+ * Номер ключа, по которому кадр станет искать ключ расшифровщик; у RED — номер основного блока. `null` — единицы здесь
+ * нет: кадр пустой, самого сервера или не разобран. Метка не сверена: номер годится, чтобы решить, ждать ли, и ни для
+ * чего больше.
+ */
+export function kidOf(codec: Codec, kind: Kind, frame: Uint8Array): number | null {
+  if (frame.length === 0 || isSfuFrame(codec, frame)) return null;
+  if (codec !== 'red') return readUnit(codec, kind, frame)?.kid ?? null;
+  const primary = parseRed(frame)?.at(-1);
+  return primary ? (readUnit('opus', kind, primary.data)?.kid ?? null) : null;
+}
+
 export type Failure =
   'no-key' | 'auth' | 'replay-seen' | 'replay-old' | 'malformed' | 'await-key' | 'order' | 'late';
 
@@ -334,9 +352,9 @@ export class FrameOpener {
     frame: Uint8Array,
     timestamp: number | undefined,
   ): Promise<Unit> {
-    const layout = layouts[codec].sealed(frame, tailOf(this.kind));
-    if (!layout) return { ok: false, reason: 'malformed' };
-    const { counter, kid } = readTrailer(layout.body);
+    const unit = readUnit(codec, this.kind, frame);
+    if (!unit) return { ok: false, reason: 'malformed' };
+    const { layout, counter, kid } = unit;
     const live = this.keys.live(kid);
     if (live.length === 0) {
       this.keys.missing(kid);

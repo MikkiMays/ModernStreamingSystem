@@ -4,6 +4,7 @@ import { ClipboardCopy, Headset, MessageSquareWarning, RotateCcw, Wifi } from 'l
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
 import { publicApi } from '../api/client';
+import { encryptionDebug, type EncryptionDebug } from '../core/meeting-encryption';
 import { callReportText, diagnosticsText } from '../core/support';
 import { Store } from '../core/store';
 import { locale, type Translate } from '../i18n';
@@ -142,6 +143,60 @@ function musicText(t: Translate, mode: 'local' | 'live', player: MusicPlayerStat
 /** Чья это дорожка отдачи — камера или показ; у остального выбора кодека нет. */
 const publishSourceOf = (source: Track.Source): PublishSource | null =>
   source === Track.Source.Camera ? 'camera' : source === Track.Source.ScreenShare ? 'screen' : null;
+
+/** Служебные сведения о шифровании строками «имя — значение»: вид встречи поимённо, счётчики — как есть. */
+async function encryptionLines(debug: EncryptionDebug): Promise<[name: string, value: string][]> {
+  const { view = null, ...state } = debug.state() ?? {};
+  const told = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
+  const lines = (prefix: string, from: object) =>
+    Object.entries(from).map(([name, value]): [string, string] => [`${prefix}${name}`, told(value)]);
+  return [
+    ...lines('state.', state),
+    ...lines('state.view.', view ?? {}),
+    ...lines('', await debug.metrics()),
+  ];
+}
+
+/** Шифрование встречи под флагом разработчика (Р-194): латиницей, как строки отчёта, — людям этого раздела не видно. */
+function EncryptionDebugCard({ titleId }: { titleId: string }) {
+  const [lines, setLines] = useState<[string, string][]>([]);
+  useEffect(() => {
+    let disposed = false;
+    let busy = false;
+    const timer = setInterval(() => {
+      if (busy) return;
+      const debug = encryptionDebug();
+      if (!debug) return setLines([]);
+      busy = true;
+      void encryptionLines(debug)
+        .then((next) => {
+          if (!disposed) setLines(next);
+        })
+        .finally(() => {
+          busy = false;
+        });
+    }, 1000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, []);
+  if (!lines.length) return null;
+  return (
+    <section className="diagnostics-card" aria-labelledby={titleId}>
+      <h3 className="diagnostics-card__title" id={titleId}>
+        E2EE
+      </h3>
+      <ul className="diagnostics-camera-log">
+        {lines.map(([name, value]) => (
+          <li key={name} data-testid="diagnostics-e2ee">
+            <code>{name}</code> {value}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 /**
  * «Диагностика» встречи: проверка своих устройств, сеть, подробности каждой дорожки и «зависло».
@@ -589,6 +644,7 @@ export default function Diagnostics({
             </ul>
           </section>
         )}
+        <EncryptionDebugCard titleId={`${id}-e2ee`} />
         <section className="diagnostics-card" aria-labelledby={`${id}-stuck`}>
           <h3 className="diagnostics-card__title" id={`${id}-stuck`}>
             {t(($) => $.diagnostics.stuck.title)}

@@ -432,3 +432,66 @@ describe('«Диагностика»', () => {
     });
   });
 });
+
+/** Служебные сведения о шифровании (Р-194): те же строки, что в `window.__cordE2ee`, и только пока оно есть. */
+describe('«Диагностика» — шифрование под флагом разработчика', () => {
+  const page = window as { __cordE2ee?: unknown };
+  afterEach(() => {
+    delete page.__cordE2ee;
+    vi.useRealTimers();
+  });
+  const show = () => {
+    render(<Diagnostics meeting={fakeMeeting()} onClose={vi.fn()} onHelp={vi.fn()} onReport={vi.fn()} />);
+    return screen.getByRole('dialog', { name: 'Диагностика' });
+  };
+
+  it('без служебных сведений — ни раздела, ни строки', async () => {
+    vi.useFakeTimers();
+    const dialog = show();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(within(dialog).queryByRole('heading', { name: 'E2EE' })).toBeNull();
+    expect(dialog).not.toHaveTextContent('state.');
+  });
+
+  it('есть — вид встречи и счётчики строками, и строки обновляются', async () => {
+    vi.useFakeTimers();
+    let built = 1;
+    page.__cordE2ee = {
+      state: () => ({
+        ...{ phase: 'running', failure: null, elders: ['row-1', 'row-2'] },
+        view: { send: { built }, tiles: [{ member: 'row-1', tile: 'ok' }], ask: [] },
+      }),
+      metrics: async () => ({ 'session.heals': built }),
+    };
+    const dialog = show();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(within(dialog).getByRole('heading', { name: 'E2EE' })).toBeInTheDocument();
+    const lines = () =>
+      within(dialog)
+        .getAllByTestId('diagnostics-e2ee')
+        .map((line) => line.textContent);
+    expect(lines()).toEqual([
+      'state.phase running',
+      'state.failure null',
+      'state.elders ["row-1","row-2"]',
+      'state.view.send {"built":1}',
+      'state.view.tiles [{"member":"row-1","tile":"ok"}]',
+      'state.view.ask []',
+      'session.heals 1',
+    ]);
+    built = 2;
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(lines()).toContain('session.heals 2');
+  });
+
+  it('встреча кончилась — строк больше нет', async () => {
+    vi.useFakeTimers();
+    page.__cordE2ee = { state: () => null, metrics: async () => ({ 'session.heals': 1 }) };
+    const dialog = show();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(dialog).toHaveTextContent('session.heals 1');
+    delete page.__cordE2ee;
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(within(dialog).queryByRole('heading', { name: 'E2EE' })).toBeNull();
+  });
+});

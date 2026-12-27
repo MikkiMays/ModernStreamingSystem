@@ -663,6 +663,20 @@
       "left": "Você saiu da reunião",
       "revoked": "Seu acesso à reunião foi encerrado"
     },
+    "entry": {
+      "failed": "Não foi possível iniciar a criptografia",
+      "notLoaded": "Não foi possível carregar a criptografia. Recarregue a página e entre de novo",
+      "failedAgain": "Não foi possível iniciar a criptografia: ela não ficou pronta a tempo. Tente de novo",
+      "unsupported": "Esta reunião é criptografada, e seu navegador não tem suporte a isso. Atualize-o ou abra o app do Cord",
+      "notCreated": "O servidor não criou uma reunião criptografada. A reunião não foi iniciada",
+      "downgrade": {
+        "title": "Não entre nesta reunião",
+        "link": "O link leva a uma reunião criptografada, mas o servidor informou que ela não é criptografada. Isso não deveria acontecer. Avise quem convidou você e peça um novo link",
+        "remembered": "Antes esta reunião era criptografada, mas agora o servidor informou que ela não é. Isso não deveria acontecer. Avise quem convidou você",
+        "room": "O servidor abriu uma reunião diferente daquela em que você estava entrando. Isso não deveria acontecer. Avise quem convidou você",
+        "notice": "{{title}}. {{text}}"
+      }
+    },
     "handover": {
       "unsupported": "Este navegador não consegue passar a reunião entre abas",
       "noAnswer": "A aba com a reunião não respondeu. Vá até ela ou feche-a"
@@ -4481,6 +4495,12 @@
       "other-codec": "o navegador usou outro codec",
       "open-without-transform": "este navegador não se cala sozinho: o Cord encerra a conexão",
       "error": "a verificação falhou no meio"
+    },
+    "entry": {
+      "checked": "Classe deste navegador: {{name}}. As reuniões criptografadas já foram testadas ao vivo nele.",
+      "unchecked": "Classe deste navegador: {{name}}. As reuniões criptografadas ainda não foram testadas ao vivo nele e, por enquanto, ele não pode entrar nelas.",
+      "dev": "Entrar mesmo sem o teste ao vivo",
+      "devHint": "Para quem testa o Cord neste dispositivo. Vale para as páginas abertas depois disso."
     }
   },
   "encryption": {

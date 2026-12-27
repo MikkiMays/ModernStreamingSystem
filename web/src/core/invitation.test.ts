@@ -1,6 +1,52 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FriendlyError } from './failure';
-import { parseInvite } from './invitation';
+import { expectationOf, parseInvite, type Destination } from './invitation';
+import { rememberMode, UNKNOWN } from './meeting-mode';
+
+describe('чего ждать от сервера, входя туда (expectationOf)', () => {
+  const room = (n: number) => `${String(n).padStart(8, '0')}-2222-3333-4444-555555555555`;
+  const [OPEN, SECRET] = [room(1), room(2)];
+  rememberMode(SECRET, 1, { typed: '222222222' });
+  const admission = (roomId: string, e2ee?: number) =>
+    ({ roomId, snapshot: e2ee ? { e2ee } : {} }) as unknown as Extract<
+      Destination,
+      { kind: 'recent' }
+    >['admission'];
+  const favorite = (roomId: string) => ({ roomId }) as Extract<Destination, { kind: 'favorite' }>['favorite'];
+  const invite = 'a'.repeat(43);
+
+  it.each<[string, Destination | null, string | null, string | null]>([
+    ['новая встреча', null, null, null],
+    ['приглашение', { kind: 'invite', roomId: OPEN, invite }, OPEN, null],
+    ['приглашение в шифрованную', { kind: 'invite', roomId: SECRET, invite }, SECRET, 'remembered'],
+    ['избранное', { kind: 'favorite', favorite: favorite(SECRET) }, SECRET, 'remembered'],
+    ['недавняя', { kind: 'recent', admission: admission(OPEN) }, OPEN, null],
+    ['недавняя, сама шифрованная', { kind: 'recent', admission: admission(OPEN, 1) }, OPEN, 'remembered'],
+    ['полка аккаунта', { kind: 'account', target: { room: OPEN }, title: 'x' }, OPEN, null],
+    ['беседа Telegram', { kind: 'account', target: { place: 'p' }, title: 'x' }, null, null],
+    ['незнакомый код', { kind: 'code', code: '111111111' }, null, null],
+    ['код шифрованной, где уже были', { kind: 'code', code: '222222222' }, SECRET, 'remembered'],
+  ])('%s', (_, destination, asked, encrypted) => {
+    expect(expectationOf(destination)).toEqual({ room: asked, encrypted });
+  });
+
+  it('приложение знает больше цели — верят ему', () => {
+    const known = { room: SECRET, encrypted: 'remembered' } as const;
+    const place: Destination = { kind: 'account', target: { place: 'p' }, title: 'x', expect: known };
+    expect(expectationOf(place)).toBe(known);
+    const recent: Destination = { kind: 'recent', admission: admission(OPEN), expect: UNKNOWN };
+    expect(expectationOf(recent)).toBe(UNKNOWN);
+  });
+
+  it('в ссылке секрет — встреча обязана быть шифрованной, назван её номер или нет', () => {
+    const secret = { k: 'TGluay1zZWNyZXQtay0xNg', kg: null };
+    const linked: Destination = { kind: 'invite', roomId: OPEN, invite, secret };
+    expect(expectationOf(linked)).toEqual({ room: OPEN, encrypted: 'link' });
+    // Ссылка с кодом и секретом: встречи не называет, а требует.
+    const byCode = { kind: 'code', code: '111111111', secret } as Destination;
+    expect(expectationOf(byCode)).toEqual({ room: null, encrypted: 'link' });
+  });
+});
 
 describe('куда ведёт ссылка (parseInvite)', () => {
   it('код, ссылка с кодом и приглашение', () => {

@@ -137,7 +137,7 @@ describe('сторож чужих камер', () => {
     vi.useFakeTimers();
     try {
       const { media, room } = meeting(sealed);
-      media.setServiceParticipants(['bot']);
+      media.setServiceParticipants(['bot'], ['bot']);
       await media.start();
       const started = Date.now();
       const times: number[] = [];

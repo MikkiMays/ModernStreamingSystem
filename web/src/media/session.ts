@@ -47,13 +47,13 @@ import {
 } from './codec-planner';
 import {
   gpuHint,
-  layerClassOf,
   legacySvcEncodings,
   policyPlatform,
   probeEncoders,
   sendableCodecs,
   watchCpuPressure,
 } from './codec-probe';
+import { layerClassOf } from './layer-class';
 import { CameraLoad, cameraLoadLadder, cameraLoadSignal } from './camera-load';
 import { rememberLayout, retune } from './retune';
 import {
@@ -511,6 +511,11 @@ const CAMERA_WARM_MS = 15_000;
  */
 export type MediaEnd = 'duplicate' | 'removed' | 'revoked' | 'failed' | 'lost';
 
+/** Выключенный звук встречи: `micAfter` — вернётся ли с ним микрофон. */
+export interface DeafenedState {
+  micAfter: boolean;
+}
+
 export class MediaSession {
   readonly preferences = new Store(readPreferences());
   readonly state = new Store<MediaState>({
@@ -539,7 +544,8 @@ export class MediaSession {
    *
    * Каждая встреча начинается со звуком (R161, Р-54), как с выключенными микрофоном и камерой:
    * выключенное в прошлой встрече сюда не переносится. Переживает только переподключения этой же
-   * сессии — она и хранит состояние; перезагрузка страницы — новый вход, и звук снова включён.
+   * сессии — она и хранит состояние — и возврат в шифрованную встречу новой строкой: человек из неё
+   * не уходил ({@link keepDeafened}). Перезагрузка страницы — новый вход, и звук снова включён.
    */
   readonly deafened = new Store(false);
   /** Был ли включён микрофон, когда выключили звук встречи: включая звук, его возвращают. */
@@ -673,6 +679,8 @@ export class MediaSession {
   private previousVolumes = new Map<string, number>();
   /** Номер участника → устойчивый ключ в памяти громкостей. См. `core/volumes.ts`. */
   private volumeKeys = new Map<string, string>();
+  /** Имена участников со слов ядра: в шифрованной встрече медиасервер их не знает. */
+  private readonly names = new Map<string, string>();
   private volumeRoom = '';
   private watchedParticipant: string | null = null;
   watchScreen(participantId: string | null) {
@@ -1277,19 +1285,19 @@ export class MediaSession {
       [...next].every((id) => this.serviceParticipants.has(id))
     )
       return;
-    const before = this.serviceParticipants;
     this.serviceParticipants = next;
-    // Служебному — открытый звук, человеку — только расшифрованное: кто сменил сторону, того привязать заново.
-    if (this.attached)
-      for (const id of new Set([...before, ...next]))
-        if (before.has(id) !== next.has(id)) this.attached.reconsider(id);
     this.syncDownmix();
     void this.tunePlayout();
   }
   private setMusicBots(ids: Iterable<string>) {
     const next = new Set(ids);
     if (next.size === this.musicBots.size && [...next].every((id) => this.musicBots.has(id))) return;
+    const before = this.musicBots;
     this.musicBots = next;
+    // Боту музыки — открытый звук, остальным — только расшифрованное: кто сменил сторону, того привязать заново.
+    if (this.attached)
+      for (const id of new Set([...before, ...next]))
+        if (before.has(id) !== next.has(id)) this.attached.reconsider(id);
     if (!this.playerLocal || this.disposed) return;
     for (const id of next) this.silenceBot(id);
     this.collectTracks();
@@ -2680,7 +2688,9 @@ export class MediaSession {
     // С этой строки слой кончает `dispose()`, на чём бы подъём ни остановился.
     this.layer = layer;
     layer.prepare();
-    this.attached = layer.attach(this.room, (identity) => this.serviceParticipants.has(identity));
+    // Открытый звук в шифрованной встрече законен у одного — бота музыки: его видно («Музыка — звук сервера»). Любое другое
+    // служебное слово ядра — участник без карточки: на экране его нет, и слышно быть не должно (Р-194).
+    this.attached = layer.attach(this.room, (identity) => this.musicBots.has(identity));
     layer.setHold(this.receiveHoldMs);
     await within(LAYER_ANSWER_MS, layer.ready());
     this.stillHere();
@@ -3494,7 +3504,7 @@ export class MediaSession {
           tiles.push({
             id: publication.trackSid,
             participantId: participant.identity,
-            name: participant.name || t(($) => $.media.participant),
+            name: participant.name || this.names.get(participant.identity) || t(($) => $.media.participant),
             source: publication.source,
             track: publication.track,
             local: participant.isLocal,
@@ -3653,6 +3663,15 @@ export class MediaSession {
       this.micBeforeDeafen = false;
       if (restore) await this.setMicrophone(true);
     }
+  }
+  /** Звук встречи выключен — и включать ли с ним микрофон; `null` — включён. */
+  deafness(): DeafenedState | null {
+    return this.deafened.get() ? { micAfter: this.micBeforeDeafen } : null;
+  }
+  /** Та же встреча новым сеансом (Р-194): звук как был выключен, так и есть. До соединения и без сигналов. */
+  keepDeafened({ micAfter }: DeafenedState) {
+    this.micBeforeDeafen = micAfter;
+    this.deafen(true);
   }
   /** Звук встречи — только в этой сессии (R161): хранилище и сигналы приложения, без настроек. */
   private deafen(value: boolean) {
@@ -3981,10 +4000,13 @@ export class MediaSession {
    * Уже выставленную в этой сессии громкость память не трогает: последнее слово всегда за
    * ползунком, а не за тем, что записано на диске.
    */
-  rememberPeople(roomId: string, people: { id: string; key: string | null }[]) {
+  rememberPeople(roomId: string, people: { id: string; key: string | null; name: string }[]) {
     this.volumeRoom = roomId;
     const restored: Record<string, number> = {};
+    let renamed = false;
     for (const person of people) {
+      renamed ||= this.names.get(person.id) !== person.name;
+      this.names.set(person.id, person.name);
       if (!person.key) continue;
       this.volumeKeys.set(person.id, person.key);
       if (this.volumes.get()[person.id] !== undefined) continue;
@@ -3992,6 +4014,7 @@ export class MediaSession {
       if (remembered !== undefined) restored[person.id] = remembered;
     }
     if (Object.keys(restored).length) this.volumes.update((values) => ({ ...values, ...restored }));
+    if (renamed) this.refreshTracks();
   }
   async setAudioSettings(audio: AudioPreferences) {
     this.audioChange = this.audioChange.then(async () => {

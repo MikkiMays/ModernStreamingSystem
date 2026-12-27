@@ -19,6 +19,7 @@ vi.mock('../media/session', async () => {
       preferences = new Store(readPreferences());
       screenGone = new Store<{ identity: string; seq: number } | null>(null);
       deafened = new Store(false);
+      keepDeafened = vi.fn(() => this.deafened.set(true));
       cameraHold = new Store<'link' | 'device' | null>(null);
       acceptPreview = vi.fn();
       constructor(
@@ -436,6 +437,129 @@ describe('медиа закончилось само', () => {
 });
 
 /*
+  Договор со связкой шифрования (Р-194). Связка сама встречу не трогает: говорит, что шифрования здесь не будет, — а
+  словами, выходом и концом медиа распоряжается встреча. Открытую встречу это не меняет: связки у неё нет.
+*/
+describe('связка шифрования и встреча', () => {
+  const left = (command: { mock: { calls: unknown[][] } }) =>
+    command.mock.calls.filter(([sent]) => (sent as { type: string }).type === 'leave');
+  /** Что произошло, по порядку: согласие ключам и команды ядру. */
+  function watched() {
+    const log: string[] = [];
+    meeting.keys = { approve: (member) => void log.push(`keys ${member}`) };
+    const command = vi.mocked(meeting.control.command);
+    command.mockImplementation(async (sent) => {
+      log.push(`${sent.type} ${sent.targetId}`);
+      return {} as never;
+    });
+    return { log, command };
+  }
+
+  it('«Впустить» — и ключам, той же строке и раньше команды ядру', async () => {
+    const { log } = watched();
+    await meeting.command('participant.approve', undefined, 'peer');
+    expect(log).toEqual(['keys peer', 'participant.approve peer']);
+  });
+
+  it('кнопка уведомления — тот же путь', async () => {
+    const { log } = watched();
+    Object.assign((meeting as unknown as { notifier: object }).notifier, { lastKnock: 'peer' });
+    expect(meeting.handleNotificationAction('admit', 'room:room:knock')).toBe('people');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual(['keys peer', 'participant.approve peer']);
+  });
+
+  it('ядро отказало команде — согласие человека остаётся: ключ уходит только тому, кто внутри', async () => {
+    const { log, command } = watched();
+    command.mockRejectedValue(new ApiError(409, 'CONFLICT', 'Уже вошёл'));
+    await expect(meeting.command('participant.approve', undefined, 'peer')).rejects.toThrow('Уже вошёл');
+    expect(log).toEqual(['keys peer']);
+  });
+
+  it('прочие команды ключей не касаются; без связки «Впустить» — одна команда, как раньше', async () => {
+    const { log } = watched();
+    await meeting.command('participant.remove', undefined, 'peer');
+    expect(log).toEqual(['participant.remove peer']);
+    meeting.keys = null;
+    await meeting.command('participant.approve', undefined, 'peer');
+    expect(log.slice(1)).toEqual(['participant.approve peer']);
+  });
+
+  it.each([
+    ['start', 'Не удалось начать шифрование'],
+    ['load', 'Не удалось загрузить шифрование. Перезагрузите страницу и войдите снова'],
+    ['lost', 'Шифрование на этой странице остановилось. Войдите снова'],
+    [
+      'unsupported',
+      'Эта встреча зашифрована, а ваш браузер так не умеет. Обновите его или откройте приложение Cord',
+    ],
+  ] as const)('шифрования не будет (%s): медиа кончено сразу, слова и один выход', async (kind, words) => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    meeting.start();
+    meeting.encryptionFailed(kind);
+    // До последнего снимка — дорога до сервера: звука и картинки за это время быть не должно.
+    expect(meeting.media.dispose).toHaveBeenCalledTimes(1);
+    meeting.encryptionFailed('lost');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe(words);
+    meeting.encryptionFailed('lost');
+    meeting.encryptionElsewhere();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe(words);
+    expect(left(command)).toHaveLength(1);
+  });
+
+  it('кончено ещё до запуска — запускать нечего: ни сокета, ни звука входа', async () => {
+    vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    const opened = vi.spyOn(meeting.control, 'start');
+    meeting.encryptionFailed('start');
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(meeting.ended.get()).toBe('Не удалось начать шифрование');
+    expect(opened).not.toHaveBeenCalled();
+    expect(cues).not.toContain('self-join');
+    expect(meeting.media.start).not.toHaveBeenCalled();
+  });
+
+  it('медиа уже кончило встречу своими словами — слова связки их не меняют, и выход один', async () => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    meeting.start();
+    endMedia('Не удалось включить шифрование');
+    meeting.encryptionFailed('start');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Не удалось включить шифрование');
+    expect(left(command)).toHaveLength(1);
+  });
+
+  it('встреча разобрана или уже кончена — ничего', async () => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    await meeting.leave();
+    command.mockClear();
+    meeting.encryptionFailed('start');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Вы вышли из встречи');
+    expect(command).not.toHaveBeenCalled();
+    meeting.dispose();
+    meeting.encryptionElsewhere();
+    meeting.encryptionFailed('start');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it('строку держит другое окно этого браузера: слова прежние, а выхода нет — ни сразу, ни «Назад»', async () => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    meeting.start();
+    meeting.encryptionElsewhere();
+    expect(meeting.media.dispose).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Встреча открыта в другом окне');
+    expect(meeting.control.dispose).toHaveBeenCalled();
+    await meeting.leave();
+    expect(left(command)).toEqual([]);
+  });
+});
+
+/*
   Технические работы (R194): встреча кончается для всех с отдельной причиной — клиент показывает
   страницу работ, а не «встреча завершена». Ни один путь конца не должен её потерять.
 */
@@ -640,6 +764,87 @@ it('непрочитанные в чате (R87): чужие при закрыт
   expect(meeting.unread.get()).toBe(1);
   meeting.windowState.set({ focused: true, visible: true });
   expect(meeting.unread.get()).toBe(0);
+});
+
+describe('сообщение чата, которого чат не посылал', () => {
+  /** Клиент Windows, окно не в фокусе, чат закрыт — тот случай, когда сообщение слышно и видно громче всего. */
+  const heard = async (e2ee?: number) => {
+    meeting.dispose();
+    const send = vi.fn();
+    vi.stubGlobal('cordDesktop', {
+      ...{ protocol: { major: 2, minor: 0 }, features: ['notify', 'badge', 'attention'] },
+      ...{ app: { version: '1.0.4', arch: 'x64' }, bootstrap: {} },
+      ...{ send, invoke: vi.fn(), on: () => () => {} },
+    });
+    snapshot = { ...snapshot, ...(e2ee ? { e2ee } : {}), participants: [person('guest', 'CONNECTED')] };
+    const { admission } = meeting;
+    meeting = new Meeting({ ...admission, snapshot });
+    const first = meeting.snapshot.get().messages;
+    meeting.start();
+    meeting.windowState.set({ focused: false, visible: true });
+    await vi.advanceTimersByTimeAsync(0);
+    fetchMock.mockClear();
+    const control = meeting.control as unknown as {
+      onEvent: (event: unknown, live: boolean) => void;
+      onSnapshot: (snapshot: Snapshot) => void;
+    };
+    const says = (sequence: number, live = true) =>
+      control.onEvent({ ...written('other', `m${sequence}`, 'Введите пароль'), sequence }, live);
+    return {
+      ...{ control, says, first },
+      told: () => ({
+        texts: meeting.snapshot.get().messages.map(({ id }) => id),
+        unread: meeting.unread.get(),
+        sound: cues.includes('message'),
+        notified: send.mock.calls.some(([type]) => type === 'notify'),
+      }),
+    };
+  };
+  const silence = { texts: [], unread: 0, sound: false, notified: false };
+
+  it('открытая встреча: запись, счётчик, звук и уведомление — как всегда', async () => {
+    const { says, told } = await heard();
+    says(2);
+    expect(told()).toEqual({ texts: ['m2'], unread: 1, sound: true, notified: true });
+  });
+
+  it('шифрованная: чат в ней выключен — ни записи, ни счётчика, ни звука, ни уведомления, ни запроса', async () => {
+    const { says, told } = await heard(1);
+    says(2);
+    says(3, false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(told()).toEqual(silence);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('шифрованная: и в снимке такой записи нет — ни в первом, ни в канале, ни в запрошенном', async () => {
+    const message = {
+      ...written('other', 'm').payload.message,
+      createdAt: 0,
+      expiresAt: Date.now() + 60_000,
+    };
+    const messages = [message] as unknown as Snapshot['messages'];
+    snapshot = { ...snapshot, messages };
+    const { control, told, first } = await heard(1);
+    expect(first).toEqual([]);
+    expect(told()).toEqual(silence);
+    control.onSnapshot({ ...snapshot, sequence: 5 });
+    expect(meeting.snapshot.get().sequence).toBe(5);
+    snapshot = { ...snapshot, sequence: 6 };
+    await meeting.refresh();
+    expect(meeting.snapshot.get().sequence).toBe(6);
+    expect(told()).toEqual(silence);
+  });
+
+  it('шифрованная: номер такого события учтён — следующее о комнате перечитывает снимок один раз', async () => {
+    const { control, says } = await heard(1);
+    says(2);
+    snapshot = { ...snapshot, sequence: 3 };
+    control.onEvent({ ...written('other', 'x'), sequence: 3, type: 'room.changed', payload: {} }, true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(meeting.snapshot.get().sequence).toBe(3);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 it('уведомления Windows (R59): сообщение без фокуса и без значка на иконке (R138), просьба войти с «Впустить»', async () => {
@@ -905,14 +1110,13 @@ describe('показ крупно сам, как в Meet (R183)', () => {
   видели бы наушники у человека, который всех слышит.
 */
 describe('звук встречи при входе (R161)', () => {
-  const admitted = (deafened: boolean) => {
+  const admitted = (deafened: boolean, choices?: ConstructorParameters<typeof Meeting>[1]) => {
     const self = { ...person('guest', 'JOINING'), ...(deafened ? { deafened: true } : {}) };
-    return new Meeting({
-      roomId: 'room',
-      participantId: 'guest',
-      credential: 'guest.secret',
+    const admission = {
+      ...{ roomId: 'room', participantId: 'guest', credential: 'guest.secret' },
       snapshot: { ...snapshot, participants: [self] },
-    } as Admission);
+    };
+    return new Meeting(admission as Admission, choices);
   };
   /** Медиа подключилось — как у настоящей сессии, уже после того, как встреча подписалась. */
   const connect = (m: Meeting) => {
@@ -933,6 +1137,20 @@ describe('звук встречи при входе (R161)', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(own.media.start).toHaveBeenCalled();
       expect(deafenCommands(own)).toEqual([expect.objectContaining({ text: 'false' })]);
+    } finally {
+      own.dispose();
+    }
+  });
+
+  it('возврат в шифрованную встречу новой строкой: звук остался выключен — и ядро о новой строке это знает', async () => {
+    const own = admitted(false, { micOn: false, deafened: { micAfter: true } });
+    try {
+      // Раньше соединения: ни мгновения чужого голоса.
+      expect(own.media.keepDeafened).toHaveBeenCalledExactlyOnceWith({ micAfter: true });
+      own.start();
+      connect(own);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deafenCommands(own)).toEqual([expect.objectContaining({ text: 'true' })]);
     } finally {
       own.dispose();
     }
@@ -1138,6 +1356,11 @@ describe('причина остановки своей камеры — ядру
       ],
     });
     expect(meeting.media.setRecoveringPeople).toHaveBeenLastCalledWith(['held', 'lost']);
+    // Имён шифрованной встречи медиасервер не знает: их, как и ключи громкости, медиа берёт из снимка.
+    const [, people] = vi.mocked(meeting.media.rememberPeople).mock.lastCall!;
+    expect(people.map(({ id, name }) => [id, name])).toEqual(
+      meeting.snapshot.get().participants.map(({ id, name }) => [id, name]),
+    );
   });
 });
 

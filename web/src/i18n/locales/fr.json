@@ -663,6 +663,20 @@
       "left": "Vous avez quitté la réunion",
       "revoked": "Votre accès à la réunion a pris fin"
     },
+    "entry": {
+      "failed": "Impossible de démarrer le chiffrement",
+      "notLoaded": "Impossible de charger le chiffrement. Rechargez la page et rejoignez à nouveau la réunion",
+      "failedAgain": "Impossible de démarrer le chiffrement : il n'était pas prêt à temps. Réessayez",
+      "unsupported": "Cette réunion est chiffrée et votre navigateur ne le permet pas. Mettez-le à jour ou ouvrez l'application Cord",
+      "notCreated": "Le serveur n'a pas créé de réunion chiffrée. La réunion n'a pas commencé",
+      "downgrade": {
+        "title": "Ne rejoignez pas cette réunion",
+        "link": "Le lien mène à une réunion chiffrée, mais le serveur indique qu'elle ne l'est pas. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité et demandez-lui un nouveau lien",
+        "remembered": "Cette réunion était chiffrée, mais le serveur indique maintenant qu'elle ne l'est plus. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité",
+        "room": "Le serveur a ouvert une autre réunion que celle que vous rejoigniez. Cela ne devrait pas arriver. Prévenez la personne qui vous a invité",
+        "notice": "{{title}}. {{text}}"
+      }
+    },
     "handover": {
       "unsupported": "Ce navigateur ne sait pas transférer une réunion d'un onglet à l'autre",
       "noAnswer": "L'onglet de la réunion ne répond pas. Passez-y ou fermez-le"
@@ -4481,6 +4495,12 @@
       "other-codec": "le navigateur a pris un autre codec",
       "open-without-transform": "ce navigateur ne se tait pas de lui-même : Cord arrête la connexion",
       "error": "la vérification a échoué en cours de route"
+    },
+    "entry": {
+      "checked": "Classe de ce navigateur : {{name}}. Les réunions chiffrées y ont été testées en conditions réelles.",
+      "unchecked": "Classe de ce navigateur : {{name}}. Les réunions chiffrées n’y ont pas encore été testées en conditions réelles : pour l’instant, il ne peut pas les rejoindre.",
+      "dev": "Rejoindre même sans test réel",
+      "devHint": "Pour les personnes qui testent Cord sur cet appareil. S’applique aux pages ouvertes ensuite."
     }
   },
   "encryption": {

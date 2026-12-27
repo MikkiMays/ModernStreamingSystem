@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { forgoDeviceProfile } from '../core/identity';
 import { maintenance } from '../core/maintenance';
+import { rememberMode } from '../core/meeting-mode';
 import { startTelegram, type TelegramShell } from './sdk';
 
 /*
@@ -1391,6 +1392,50 @@ describe('Mini App: кружок места с картинкой', () => {
     render(<TelegramApp shell={shell()} />);
     await screen.findByRole('heading', { name: 'Встречи пока нет' });
     expect(mark().querySelector('img.tg-place__picture')).toHaveAttribute('src', PICTURE);
+  });
+});
+
+describe('Mini App: служба открыла не то (Р-194)', () => {
+  /** Команды ядру: из какой встречи вышли. */
+  const commands = () =>
+    everything.filter(({ url }) => url.endsWith('/commands')).map(({ url }) => url.split('/').at(-2));
+
+  it('место назвало одну встречу, а вход открыл другую — слова, а не встреча; «Повторить» спрашивает место заново', async () => {
+    reply('session', () => json(session()));
+    reply('place', () => json(session()));
+    reply('enter', () => json(admission(OTHER)));
+    reply('enter', () => json(admission()));
+    const tg = shell();
+    render(<TelegramApp shell={tg} />);
+    expect(await screen.findByText(/^Не входите в эту встречу\. Сервер открыл не ту встречу/)).toBeVisible();
+    expect(fake.meetings).toHaveLength(0);
+    expect(commands()).toEqual([OTHER]);
+    expect(tg.calls).toContain('haptic:error');
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    await screen.findByText(`встреча ${ROOM}`);
+    expect(routes()).toEqual(['session', 'enter', 'place', 'enter']);
+  });
+
+  it('встречу здесь помнят зашифрованной, а служба назвала её открытой — внутрь не идём', async () => {
+    const room = '33333333-2222-3333-4444-555555555555';
+    rememberMode(room, 1);
+    reply('session', () => json(session({ meeting: { roomId: room, title: 'ДОТА' } })));
+    reply('enter', () => json(admission(room)));
+    render(<TelegramApp shell={shell()} />);
+    expect(
+      await screen.findByText(/^Не входите в эту встречу\. Раньше эта встреча была зашифрованной/),
+    ).toBeVisible();
+    expect(fake.meetings).toHaveLength(0);
+    expect(commands()).toEqual([room]);
+  });
+
+  it('ждали места, а беседу тем временем привязали к другой встрече — вход в неё обычный', async () => {
+    reply('session', () => json(session()));
+    reply('enter', () => refusal('SERVERS_FULL', 503));
+    reply('enter', () => json(admission(OTHER)));
+    render(<TelegramApp shell={shell()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Попробовать/ }));
+    expect(await screen.findByText(`встреча ${OTHER}`)).toBeInTheDocument();
   });
 });
 

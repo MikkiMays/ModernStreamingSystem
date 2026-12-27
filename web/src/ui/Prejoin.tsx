@@ -21,7 +21,9 @@ import { audioCapture } from '../media/audio';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import { markJoinAdmitted, markJoinStart, notePermission, notePrejoin } from '../core/insight';
 import { beginInviteCopy, inviteLink } from '../core/invite-copy';
-import { shareLink } from '../core/meeting-mode';
+import { freshLinkSecret } from '../core/link-fragment';
+import { devEncryption, entryFailure } from '../core/meeting-encryption';
+import { modeRefusal, noteLinkSecret, noteName, shareLink } from '../core/meeting-mode';
 import { HelpButton } from './support/HelpButton';
 import { MeetingElsewhere } from './MeetingElsewhere';
 import { ServersFull } from './ServersFull';
@@ -30,7 +32,7 @@ import { BackgroundPicker, useBackgroundSupport } from './BackgroundPicker';
 import { useBackgroundPreview } from './useBackgroundPreview';
 import { previewConstraints, touchFirst } from '../media/profiles';
 import './prejoin.css';
-import { failureText } from '../core/failure';
+import { failureText, FriendlyError } from '../core/failure';
 import { serversFull, type FullWait } from '../core/servers-full';
 
 export function Prejoin({
@@ -130,12 +132,16 @@ export function Prejoin({
   /**
    * Вход туда, куда человек собрался. Одна дверь на форму и на автовход: `leave` — встреча, из
    * которой ядро выведет в том же шаге, когда человек выбрал «Выйти оттуда и войти сюда» (T52).
-   * Вход из аккаунта Telegram (шаг 6) — через службу, с целью; имя встречи беседы служба берёт из Telegram.
+   * Вход из аккаунта Telegram (шаг 6) — через службу, с целью; имя встречи беседы служба берёт из Telegram. Набранное
+   * человеком запоминается страницей: в шифрованной встрече его подпишет устройство (Р-194).
    */
-  const admit = (displayName: string, leave?: string) =>
-    destination?.kind === 'account'
+  const admit = async (displayName: string, leave?: string) => {
+    const admission = await (destination?.kind === 'account'
       ? accountApi.enter(destination.target, nameFromTelegram ? '' : displayName, commandId.current, leave)
-      : admitDirect(displayName, leave);
+      : admitDirect(displayName, leave));
+    noteName(admission.roomId, nameFromTelegram ? null : displayName);
+    return admission;
+  };
   /** Вход прямо в ядро: избранное, недавняя встреча, код, приглашение или новая встреча. */
   const admitDirect = (displayName: string, leave?: string) =>
     destination?.kind === 'favorite'
@@ -155,21 +161,33 @@ export function Prejoin({
               )
             : // Узел медиа — ручной выбор из настроек или замер пути с этого устройства (R195, R200):
               // результат обычно уже есть; идущий замер ждём не дольше бюджета, чтобы не задерживать вход.
-              nodeForCreate().then(({ preferredNode, measurements, manual }) =>
-                publicApi.create(
-                  {
-                    commandId: commandId.current,
-                    title: title.trim(),
-                    name: displayName,
-                    approvalRequired,
-                    integrationsAllowed,
-                    ...(preferredNode
-                      ? { preferredNode, measurements, ...(manual ? { manual: true } : {}) }
-                      : {}),
-                  },
-                  leave,
-                ),
-              );
+              nodeForCreate().then(({ preferredNode, measurements, manual }) => {
+                const data = {
+                  commandId: commandId.current,
+                  title: title.trim(),
+                  name: displayName,
+                  approvalRequired,
+                  integrationsAllowed,
+                  ...(preferredNode
+                    ? { preferredNode, measurements, ...(manual ? { manual: true } : {}) }
+                    : {}),
+                };
+                return devEncryption() ? createEncrypted(data, leave) : publicApi.create(data, leave);
+              });
+  /**
+   * Новая шифрованная встреча (Р-194) — пока под служебным флагом. Секрет её ссылки рождается здесь и с устройства не
+   * уходит. Сервер вместо неё создал открытую — та закрыта, и человек знает, что встреча не начата.
+   */
+  const createEncrypted = async (data: Parameters<typeof publicApi.create>[0], leave?: string) => {
+    const secret = freshLinkSecret();
+    const admission = await publicApi.create({ ...data, e2ee: true }, leave);
+    if (modeRefusal(admission, { room: null, encrypted: 'created' })) {
+      void new RoomApi(admission).command({ commandId: crypto.randomUUID(), type: 'close' }).catch(() => {});
+      throw new FriendlyError(t(($) => $.meeting.entry.notCreated));
+    }
+    noteLinkSecret(admission.roomId, secret);
+    return admission;
+  };
   /**
    * Отказ входа: «вы уже во встрече» — окно выбора, «все серверы заняты» — окно, которое ждёт места, всё
    * остальное — строка ошибки в форме.
@@ -180,7 +198,7 @@ export function Prejoin({
     setElsewhere(other);
     setElsewhereNote('');
     setFull(wait && { wait, leave });
-    if (!other && !wait) setError(failureText(e, 'join'));
+    if (!other && !wait) setError(failureText(entryFailure(e), 'join'));
   };
   /** Впустили, а человек уже ушёл с предвхода: место отдаётся сразу. */
   const abandon = (admission: Admission) =>

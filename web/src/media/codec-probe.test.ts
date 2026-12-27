@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  layerClassOf,
-  legacySvcEncodings,
-  parseShellGpu,
-  policyPlatform,
-  probeEncoders,
-  vendorOf,
-} from './codec-probe';
+import { legacySvcEncodings, parseShellGpu, policyPlatform, probeEncoders, vendorOf } from './codec-probe';
+import { layerClassOf } from './layer-class';
 import { detectPlatform } from './platform';
 import { probeKey } from './codec-policy';
 

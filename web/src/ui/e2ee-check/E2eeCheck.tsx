@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Copy, Minus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { classChecked, devEncryption, setDevEncryption } from '../../core/meeting-encryption';
 import type { Item, ItemName, Outcome, Report } from '../../e2ee/check/judge';
 import { runCheck } from '../../e2ee/check/run';
-import { Button } from '../kit';
+import { layerClassOf } from '../../media/layer-class';
+import { Button, Switch } from '../kit';
 import { Logo } from '../primitives';
 import '../shell.css';
 import './e2ee-check.css';
@@ -47,6 +49,8 @@ export function E2eeCheck() {
   const [items, setItems] = useState<readonly Item[]>([]);
   const [report, setReport] = useState<Report | null>(null);
   const [copied, setCopied] = useState<'done' | 'failed' | null>(null);
+  const [dev, setDev] = useState(devEncryption);
+  const [name] = useState(() => layerClassOf());
 
   useEffect(() => () => abort.current?.abort(), []);
 
@@ -181,6 +185,23 @@ export function E2eeCheck() {
             );
           })}
         </ul>
+
+        <section className="e2ee-check__entry">
+          <p>
+            {classChecked(name)
+              ? t(($) => $.e2eeCheck.entry.checked, { name })
+              : t(($) => $.e2eeCheck.entry.unchecked, { name })}
+          </p>
+          <Switch
+            checked={dev}
+            onCheckedChange={(on) => {
+              setDevEncryption(on);
+              setDev(on);
+            }}
+            label={t(($) => $.e2eeCheck.entry.dev)}
+            description={t(($) => $.e2eeCheck.entry.devHint)}
+          />
+        </section>
       </main>
     </div>
   );

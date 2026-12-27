@@ -111,6 +111,18 @@
   resize: vertical;
 }
 
+/* ---------- вход во встречи: класс браузера и флаг разработчика ---------- */
+.e2ee-check__entry {
+  display: grid;
+  gap: var(--space-3);
+}
+.e2ee-check__entry p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+}
+
 /* ---------- пункты ---------- */
 .e2ee-check__items {
   display: grid;

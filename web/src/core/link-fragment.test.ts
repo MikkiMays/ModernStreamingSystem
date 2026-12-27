@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { readLinkSecret } from '../e2ee/csk1/link';
 import { property, type Random } from '../e2ee/csk1/test-kit';
-import { linkFragment } from './link-fragment';
+import { freshLinkSecret, linkFragment } from './link-fragment';
 
 const K = 'TGluay1zZWNyZXQtay0xNg';
 const INVITE = 'a'.repeat(43);
@@ -97,5 +97,23 @@ describe('секрет ссылки во фрагменте адреса', () =>
     });
     expect(seen.accepted).toBeGreaterThan(200);
     expect(seen.refused).toBeGreaterThan(200);
+  });
+});
+
+describe('новый секрет ссылки', () => {
+  it('каждый раз свой, поколения 0; оба разбора читают из него одни и те же 16 байт', () => {
+    const fresh = Array.from({ length: 200 }, freshLinkSecret);
+    expect(new Set(fresh.map(({ k }) => k)).size).toBe(200);
+    for (const secret of fresh) {
+      expect(secret.kg).toBeNull();
+      expect(linkFragment(`#invite=${INVITE}&k=${secret.k}`)).toEqual(secret);
+      const read = readLinkSecret(secret.k, secret.kg);
+      expect(read?.gen).toBe(0);
+      expect(btoa(String.fromCharCode(...read!.k)).replace(/=+$/, '')).toBe(
+        secret.k.replaceAll('-', '+').replaceAll('_', '/'),
+      );
+    }
+    // Случайны все байты, а не часть: ни один знак записи не стоит на месте у всех.
+    for (let i = 0; i < 22; i++) expect(new Set(fresh.map(({ k }) => k[i])).size).toBeGreaterThan(1);
   });
 });

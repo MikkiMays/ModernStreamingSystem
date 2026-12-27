@@ -19,6 +19,13 @@ export interface LinkFragment {
 const SECRET = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 const GENERATION = /^(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/;
 
+/** Новый секрет — для ссылки новой встречи: 16 случайных байт, поколение 0. */
+export function freshLinkSecret(): LinkFragment {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const k = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-');
+  return { k: k.replaceAll('/', '_').replace(/=+$/, ''), kg: null };
+}
+
 /** `hash` — фрагмент с решёткой или без. `null` — секрета нет: человек входит, как вошедший по коду. */
 export function linkFragment(hash: string): LinkFragment | null {
   const pairs = hash

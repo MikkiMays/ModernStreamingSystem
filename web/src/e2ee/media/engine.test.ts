@@ -641,6 +641,22 @@ describe('ключи приёма', () => {
     expect(one.out.map(({ id }) => id)).toEqual(units.map(({ id }) => id));
   });
 
+  it('дали ключ только нового поколения: первая единица под ним открыта сразу, прежние отпущены до срока', async () => {
+    const { camera: one, unit, of, receiveKey, pipe } = await camera();
+    const later = await peer(KIND.camera, 2);
+    for (const data of [vp9Key(), vp9Delta(), vp9Delta()]) await one.push(await unit(data));
+    expect(await receiveKey(2)).toBe(true);
+    await idle();
+    expect(pipe(1).waiting).toBe(3);
+    const started = performance.now();
+    const next = await later(vp9Key());
+    await one.push(next);
+    expect(one.out.map(({ id }) => id)).toEqual([next.id]);
+    expect(performance.now()).toBe(started);
+    expect(of('first-open')).toMatchObject([{ identity: 'a', generation: 2 }]);
+    expect(pipe(1).receive).toMatchObject({ overtaken: 3, unknownKey: 3, expired: 0, opened: 1 });
+  });
+
   it('заглушённый ключ — no-key; после возврата единицы открываются, а окно прежнее', async () => {
     const { camera: one, unit, tell, receiveKey, pipe, of } = await camera();
     await receiveKey(1);
