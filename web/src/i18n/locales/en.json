@@ -2971,7 +2971,12 @@
       "unavailable": "For now, only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "cannot": "For now, end-to-end encryption works only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "again": "Try again",
-      "meeting": "Encrypted meeting"
+      "meeting": "Encrypted meeting",
+      "link": {
+        "other": "This link has a different secret. Your device will join with the one you first joined with. If the link didn't come from the person who invited you, don't trust it.",
+        "asks": "You've already joined this meeting without this link. With it, your device will start letting in everyone who has it, without asking you. Choose it only if it came from someone you trust.",
+        "take": "Join with this link"
+      }
     },
     "connecting": "Connecting…",
     "join": "Join meeting",
@@ -4544,7 +4549,8 @@
       "nokey": "No key",
       "nokeyHint": "Can't decrypt this participant. Cord is requesting the key again",
       "reconnect": "Reconnecting…",
-      "hidden": "Hidden recipient"
+      "hidden": "Hidden recipient",
+      "renewing": "Waiting for new keys"
     },
     "name": {
       "fromServer": "The server gave this name: the participant hasn't confirmed it yet",
@@ -4582,12 +4588,17 @@
       "outside": "{{sender}} is encrypting for {{name}}, but according to the server this participant isn't in the meeting",
       "others": "More recipients like this: {{n}}"
     },
+    "renewing": {
+      "title": "Waiting for new keys from {{sender}}",
+      "text": "{{name}} is no longer in the meeting, and the new keys from {{sender}} haven't arrived yet. Sound and video will be back when they do."
+    },
     "nokey": {
       "rejoining": "Updating the encryption keys…",
       "title": "No encryption key",
       "text": "Can't decrypt the participants. Cord is requesting the keys again.",
       "action": "Reconnect"
     },
+    "outage": "No connection to the server. The encryption keys will update when it's back. Until then, you might not hear someone.",
     "overflow": {
       "title": "You need to reconnect",
       "text": "Too many participants have come and gone during this meeting: new ones won't be able to hear you."

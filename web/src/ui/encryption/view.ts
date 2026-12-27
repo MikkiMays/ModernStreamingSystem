@@ -1,4 +1,5 @@
 import type { EncryptionState, EncryptionView } from '../../core/meeting-encryption';
+import { shownName } from '../../core/peer-names';
 
 /**
  * Состояние сеанса ключей → что нарисовать. Здесь нет ни React, ни времени: «длится дольше полутора секунд» решает
@@ -54,11 +55,40 @@ type Warning = EncryptionView['warnings'][number];
 const hiddenKey = ({ sender, hid }: Warning) => `hidden:${sender}:${hid}`;
 
 /**
+ * Все, кого я не вижу среди получателей участника, вышли только что, и уход видело само устройство: ждём от него новый
+ * ключ, а не бьём тревогу. Хоть один другой — и слова прежние. Звук и видео приостановлены в обоих случаях.
+ */
+const calm = (view: EncryptionView, sender: string) =>
+  !view.warningsMore && view.warnings.every((warning) => warning.sender !== sender || warning.recent);
+
+/** Отстоявшие свой срок: о других человеку ещё не говорим. */
+const due = (view: EncryptionView, elapsed: Elapsed) =>
+  view.warnings.filter((warning) => elapsed.has(hiddenKey(warning)));
+
+/**
  * Вид сеанса, пока по нему можно судить об участниках, — то есть пока работает сам модуль. При запуске и возврате вида
  * ещё или уже нет; остановившийся модуль последний свой вид оставляет, но говорить по нему «Зашифровано» нечем.
  */
 const running = ({ phase, view }: EncryptionState) =>
   phase === 'running' && view?.phase === 'running' && view.publish ? view : null;
+
+/**
+ * То же состояние глазами встречи: `away` — кто по снимку переподключается. Модуль ключей снимка связи не знает и зовёт
+ * это «нет ключа», а помочь здесь может только их возвращение. Нет ключа только у таких да у тех, от кого после ухода
+ * третьего ждём новый ({@link calm}), — общей беды с ключами нет, и «Переподключиться» предлагать не из-за чего.
+ */
+export function amid(state: EncryptionState, away: ReadonlySet<string>): EncryptionState {
+  const view = running(state);
+  const mute = view?.tiles.filter(({ tile }) => tile === 'no-key') ?? [];
+  const waited = (member: string) =>
+    view!.warnings.some(({ sender }) => sender === member) && calm(view!, member);
+  if (!view || !mute.some(({ member }) => away.has(member) || waited(member))) return state;
+  const tiles = view.tiles.map((row) =>
+    row.tile === 'no-key' && away.has(row.member) ? { ...row, tile: 'reconnect' as const } : row,
+  );
+  const excused = mute.every(({ member }) => away.has(member) || waited(member));
+  return { ...state, view: { ...view, tiles, overall: excused ? 'ok' : view.overall } };
+}
 
 /** Есть ли у устройства чем проверить других: без секрета «не проверен» — свойство встречи, а не событие. */
 export const verifies = ({ hasLink, telegram }: EncryptionState) => hasLink && !telegram;
@@ -94,20 +124,34 @@ export function heard(last: MarkKind | null, kind: MarkKind | null): MarkKind | 
   return LOUD.has(kind) || LOUD.has(last) ? kind : last;
 }
 
-export type TileNoteKind = 'hidden' | 'asks' | 'quiet' | 'nokey' | 'reconnect';
+export type TileNoteKind = 'hidden' | 'renewing' | 'asks' | 'quiet' | 'nokey' | 'reconnect';
 
 /** Плашка на плитке участника. Пока не впустили меня самого, об этом говорит сцена, а не каждая плитка. */
 export function tileNote(state: EncryptionState, elapsed: Elapsed, member: string): TileNoteKind | null {
   const view = running(state);
   if (!view || view.overall === 'waiting') return null;
-  if (view.warnings.some((warning) => warning.sender === member && elapsed.has(hiddenKey(warning))))
-    return 'hidden';
+  if (due(view, elapsed).some(({ sender }) => sender === member))
+    return calm(view, member) ? 'renewing' : 'hidden';
   const tile = view.tiles.find((row) => row.member === member)?.tile;
   if (tile === 'no-key') return 'nokey';
   if (tile === 'reconnect') return 'reconnect';
   if (tile !== 'waiting') return null;
   if (view.ask.includes(member)) return 'asks';
   return elapsed.has(`quiet:${member}`) ? 'quiet' : null;
+}
+
+/** Кто вышел, а ключи участника ещё прежние: первый из таких — второе имя фразы «ждём новые ключи». */
+export const partedOf = (state: EncryptionState, elapsed: Elapsed, member: string): string | null =>
+  (state.view && due(state.view, elapsed).find(({ sender }) => sender === member)?.name) ?? null;
+
+/**
+ * Может ли кого-то быть не слышно из-за ключей — всегда, кроме одного случая: модуль работает, предупреждений нет, и
+ * ключ есть от каждого. Пока нет связи с сервером, обещать звук и видео можно только в нём. Спрашивать — о том, что
+ * сказал модуль, а не после {@link amid}: переподключается отправитель или нет, ключа от него нет.
+ */
+export function unkeyed(state: EncryptionState | null): boolean {
+  const view = state && running(state);
+  return !view || view.warnings.length > 0 || view.tiles.some(({ tile }) => tile !== 'ok');
 }
 
 /** «Без проверки» у имени: там, где не проверен никто, знак на каждой плитке ничего не сообщает — это говорит шапка. */
@@ -174,6 +218,8 @@ export interface PanelView {
   kind: MarkKind;
   hidden: Warning[];
   hiddenMore: number;
+  /** Получатели, вышедшие только что: от их отправителей ждём новых ключей. */
+  renewing: Warning[];
   /** Буквально получатели ключа отправки (`view.rcp`); `null` — ключей нет вовсе или меня не впустили и он ни у кого. */
   hear: { count: number; rows: { id: string; linked: boolean }[] } | null;
   deaf: { id: string; reason: DeafReason }[];
@@ -212,11 +258,12 @@ export function panelOf(
   );
   const shown = new Set([...kept].slice(0, ROWS));
 
-  const hidden = (view?.warnings ?? []).filter((warning) => elapsed.has(hiddenKey(warning)));
+  const warnings = view ? due(view, elapsed) : [];
   return {
     kind,
-    hidden,
-    hiddenMore: view && hidden.length === view.warnings.length ? view.warningsMore : 0,
+    hidden: warnings.filter(({ sender }) => !calm(view!, sender)),
+    hiddenMore: view && warnings.length === view.warnings.length ? view.warningsMore : 0,
+    renewing: warnings.filter(({ sender }) => calm(view!, sender)),
     hear:
       view && (kind !== 'asking' || hears.length > 0)
         ? { count: hears.length, rows: hears.filter(({ id }) => shown.has(id)) }
@@ -229,7 +276,11 @@ export function panelOf(
 }
 
 export type KeyBanner =
-  { kind: 'rejoining' } | { kind: 'nokey' } | { kind: 'overflow' } | { kind: 'hidden'; sender: string };
+  | { kind: 'rejoining' }
+  | { kind: 'nokey' }
+  | { kind: 'overflow' }
+  | { kind: 'hidden'; sender: string }
+  | { kind: 'renewing'; sender: string; name: string | null };
 
 /** Одна плашка о ключах за раз: важнее та, без которой не помогут остальные. */
 export function bannerOf(state: EncryptionState, elapsed: Elapsed): KeyBanner | null {
@@ -237,8 +288,10 @@ export function bannerOf(state: EncryptionState, elapsed: Elapsed): KeyBanner | 
   const view = running(state);
   if (!view) return null;
   if (view.overall === 'no-key') return { kind: 'nokey' };
-  const hidden = view.warnings.find((warning) => elapsed.has(hiddenKey(warning)));
+  const warnings = due(view, elapsed);
+  const hidden = warnings.find(({ sender }) => !calm(view, sender));
   if (hidden) return { kind: 'hidden', sender: hidden.sender };
+  if (warnings[0]) return { kind: 'renewing', sender: warnings[0].sender, name: warnings[0].name };
   return view.overflow ? { kind: 'overflow' } : null;
 }
 
@@ -252,18 +305,6 @@ export const unheard = (state: EncryptionState) => !state.view?.rcp.length;
 export function alone(state: EncryptionState): boolean {
   const view = running(state);
   return !!view && !state.hasLink && !state.telegram && view.tiles.length === 0;
-}
-
-// Пробелы, управляющие и метки направления, заполнители хангыля, пустая клетка Брайля, знаки над отсутствующей буквой.
-const BLANK = /[\s\p{C}\p{Z}\p{M}\u115f\u1160\u2800\u3164\uffa0]/gu;
-
-// Знаки направления: U+2069 вывел бы имя из `<bdi>` и переставил слова рядом. В карточке их не бывает, у сервера — могут.
-const DIRECTION = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/** Имя, каким его можно показать; пустое на вид — `null`: вместо него пишется «Участник». */
-export function shownName(name: string | null): string | null {
-  const shown = (name ?? '').replace(DIRECTION, '');
-  return shown.replace(BLANK, '') ? shown : null;
 }
 
 /**

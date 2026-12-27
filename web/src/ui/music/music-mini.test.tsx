@@ -123,6 +123,7 @@ function meeting(extra: Record<string, unknown> = {}, hearing: Hearing = {}) {
   const mode = hearing.mode ?? 'live';
   return {
     admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: { e2ee: hearing.e2ee } },
+    encryption: new Store(null),
     // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
     music: new MusicFeed(
       new MusicApi({ roomId: 'room', participantId: 'me', credential: 'token' } as Meeting['admission']),

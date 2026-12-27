@@ -8,6 +8,7 @@ import { nativeFullscreenVideo, setStageFullscreen, useFullscreen } from '../../
 import { t as translate } from '../../../i18n';
 import { targetPosition, VISIBLE_DRIFT } from '../../../core/watch';
 import { useStore } from '../../primitives';
+import { useNames } from '../../encryption/use-names';
 import { useStageExit } from '../../stage-context';
 import { adAt, skipRank, SKIP_STEP_MS } from './ad-breaks';
 import { Chrome } from './Chrome';
@@ -65,7 +66,7 @@ export function WatchTheater({
   onBrowse?: () => void;
 }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const preferences = useStore(meeting.media.preferences);
   /** Зритель ушёл к участникам (R121): плеер спрятан, но идёт — и звучит. */
   const { away } = useStageExit();

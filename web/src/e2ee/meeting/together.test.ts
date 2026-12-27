@@ -120,6 +120,8 @@ function conference(room = ROOM) {
         new Set(workers.flatMap((worker) => worker.of('receive-key').map(({ identity }) => identity))),
       /** Строку убрали, а встреча об этом ещё не сказала. */
       removed: () => core.remove(member),
+      /** Связь с сервером пропала, а строка его во встрече осталась. */
+      cut: () => socket.drop(),
       leave: () => {
         meeting.ended.set('Вы вышли из встречи');
         socket.drop();
@@ -172,6 +174,27 @@ it('двое вошли — у обоих всё в порядке, ключи �
   await live(60_000);
   expect(clock.pending).toEqual([]);
   expect([...anna.failed, ...boris.failed]).toEqual([]);
+});
+
+it('вышедший — не шпион: минуту о нём говорят спокойно, а звук отправителя молчит с пятой секунды (Р-199)', async () => {
+  noteLinkSecret(ROOM, { k: 'QEFCQ0RFRkdISUpLTE1OTw', kg: null });
+  const { live, join } = conference();
+  const anna = await join(1);
+  const boris = await join(2);
+  const gleb = await join(3);
+  await live(6000);
+  expect(anna.shown().view).toMatchObject({ rcp: [boris.member, gleb.member], warnings: [] });
+  // Борис без связи: что Глеб вышел, он не знает, и нового ключа от него нет.
+  boris.cut();
+  gleb.leave();
+  await live(7000);
+  const told = () =>
+    anna.shown().view!.warnings.map(({ sender, name, recent = false }) => [sender, name, recent]);
+  expect(told()).toEqual([[boris.member, 'P3', true]]);
+  await live(52_000);
+  expect(told()).toEqual([[boris.member, 'P3', true]]);
+  await live(2000);
+  expect(told()).toEqual([[boris.member, 'P3', false]]);
 });
 
 it('устройство подписывает имя, которое набрал человек, а не то, которым его назвал сервер', async () => {

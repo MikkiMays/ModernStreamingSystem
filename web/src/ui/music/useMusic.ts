@@ -16,6 +16,7 @@ import { foresee, foresightSpent, offeredSources, type Foresight } from '../musi
 import { lastPlatform, offeredPlatforms, type MusicPlatform } from '../music-platforms';
 import { useLastPlatform } from '../PlatformPicker';
 import { useStore } from '../primitives';
+import { useNames } from '../encryption/use-names';
 import { failureText } from '../../core/failure';
 
 /**
@@ -80,7 +81,7 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
   const store = sharedOf(meeting);
   const shared = useStore(store);
   const [token] = useState(() => Symbol('music'));
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot, rename } = useNames(meeting);
   const ended = useStore(meeting.ended);
   const preferences = useStore(meeting.media.preferences);
   const api = useMemo(() => new MusicApi(meeting.admission), [meeting]);
@@ -115,7 +116,8 @@ export function useMusic(meeting: Meeting, { poll = true }: { poll?: boolean } =
    * неудача — ещё нет: виджет целиком сменился бы тревогой, и набранный поиск пропал бы. Плееру — с первой.
    */
   const unanswered = misses >= SCREEN_MISSES || !alive;
-  const state = foresee(served, shared.foresight);
+  // Кто добавил, назвал сервер; в зашифрованной встрече имя — из карточки.
+  const state = useMemo(() => rename(foresee(served, shared.foresight)), [rename, served, shared.foresight]);
   useEffect(() => {
     if (foresightSpent(served, store.get().foresight)) store.update((s) => ({ ...s, foresight: null }));
   }, [served, store]);

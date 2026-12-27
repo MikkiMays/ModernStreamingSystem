@@ -2,7 +2,7 @@
   "core/meeting.ts": 1,
   "media/cameras.ts": 3,
   "media/session.ts": 6,
-  "ui/encryption/EncryptionSample.tsx": 58,
+  "ui/encryption/EncryptionSample.tsx": 65,
   "ui/IntegrationsSample.tsx": 20,
   "ui/kit/Showcase.tsx": 142,
   "ui/PokerTable.tsx": 5,

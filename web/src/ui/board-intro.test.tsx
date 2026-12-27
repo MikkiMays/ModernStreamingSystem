@@ -49,6 +49,7 @@ function meetingWith(can: string[], e2ee?: number) {
   });
   const meeting = {
     admission: { roomId: 'room', participantId: 'self', credential: 'token', snapshot: { e2ee } },
+    encryption: new Store(null),
     // Лента музыки встречи (`core/music-feed.ts`): её читает `useMusic`.
     music: new MusicFeed(
       new MusicApi({ roomId: 'room', participantId: 'self', credential: 'token' } as Meeting['admission']),

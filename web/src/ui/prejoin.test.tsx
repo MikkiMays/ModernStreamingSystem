@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, publicApi } from '../api/client';
 import { accountApi } from '../core/telegram-account';
@@ -1106,5 +1106,203 @@ describe('пометка «Зашифрованная встреча» — ко�
     const roomId = '50515253-5455-5657-5859-5a5b5c5d5e5f';
     noteLinkSecret(roomId, secret);
     expect(at(recent(roomId))).toBeInTheDocument();
+  });
+});
+
+describe('ссылка меняет то, кому доверяет устройство (Р-199)', () => {
+  const ASKS =
+    'Вы уже входили в эту встречу без этой ссылки. С ней ваше устройство начнёт само впускать всех, у кого она есть. Выбирайте её, только если прислал тот, кому вы доверяете.';
+  const OTHER =
+    'В этой ссылке другой секрет. Устройство войдёт с тем, по которому вы вошли в первый раз. Если ссылку прислал не тот, кто звал вас, — не доверяйте ей.';
+  const [secret, foreign] = ['k', 'z'].map((letter) => ({ k: letter.repeat(21) + 'A', kg: null })) as [
+    { k: string; kg: null },
+    { k: string; kg: null },
+  ];
+  /** Встреча и код — свои у каждого теста: страница помнит их до перезагрузки. */
+  let [room, code, number] = ['', '', 0];
+  beforeEach(() => {
+    room = `60616263-6465-6667-6869-${String(++number).padStart(12, '0')}`;
+    code = String(601000000 + number);
+    vi.mocked(publicApi.joinCode).mockResolvedValue({ roomId: room } as never);
+    vi.mocked(publicApi.join).mockResolvedValue({ roomId: room } as never);
+  });
+  const byCode = () => rememberMode(room, 1, { typed: code });
+  const link = (): Destination => ({ kind: 'code', code, secret });
+  const at = (destination = link()) => {
+    const onJoin = vi.fn();
+    render(<Prejoin destination={destination} onBack={vi.fn()} onJoin={onJoin} />);
+    return onJoin;
+  };
+  const click = (name: string) =>
+    act(async () => void fireEvent.click(screen.getByRole('button', { name, hidden: true })));
+  const [JOIN, TAKE] = ['Войти во встречу', 'Войти с этой ссылкой'];
+  const take = () => screen.queryByRole('button', { name: TAKE });
+  /** Нажать, как человек: вторую кнопку — когда она отстояла своё. Долго ждать приходится только упавшему. */
+  const press = async (name: string) => {
+    if (name === TAKE)
+      await waitFor(() => expect(take()).not.toHaveAttribute('aria-disabled'), { timeout: 20_000 });
+    return click(name);
+  };
+
+  it('были по коду, секрета нет: главная кнопка входит без ссылки, вторая — с ней; ядру — одно и то же', async () => {
+    byCode();
+    for (const [name, withLink] of [
+      [JOIN, false],
+      [TAKE, true],
+    ] as const) {
+      const onJoin = at();
+      expect(screen.getByText(ASKS)).toBeVisible();
+      expect(take()).toHaveAccessibleDescription(ASKS);
+      await press(name);
+      expect(onJoin).toHaveBeenCalledExactlyOnceWith({ roomId: room }, expect.objectContaining({ withLink }));
+      cleanup();
+    }
+    const [[first], [second]] = vi.mocked(publicApi.joinCode).mock.calls as [[object], [object]];
+    expect({ ...second, commandId: '' }).toEqual({ ...first, commandId: '' });
+    expect(JSON.stringify([first, second])).not.toContain(secret.k);
+  });
+
+  it('Enter в поле имени — как главная кнопка: без ссылки', async () => {
+    byCode();
+    const onJoin = at();
+    await act(async () => void fireEvent.submit(screen.getByLabelText('Ваше имя').closest('form')!));
+    expect(onJoin).toHaveBeenCalledWith({ roomId: room }, expect.objectContaining({ withLink: false }));
+  });
+
+  it('имени нет — не входят обе', () => {
+    localStorage.removeItem('cord:name');
+    byCode();
+    at();
+    expect(screen.getByRole('button', { name: JOIN })).toBeDisabled();
+    expect(take()).toBeDisabled();
+  });
+
+  it.each<[string, () => void, () => Destination]>([
+    ['незнакомая встреча', () => {}, link],
+    ['та же ссылка', () => rememberMode(room, 1, { typed: code, link: secret }), link],
+    ['ссылка без секрета', byCode, () => ({ kind: 'code', code })],
+  ])('%s — вопроса нет, и решения о ссылке тоже', async (_, before, to) => {
+    before();
+    const onJoin = at(to());
+    expect(take()).toBeNull();
+    expect(screen.queryByText(ASKS)).toBeNull();
+    expect(screen.queryByText(OTHER)).toBeNull();
+    await press(JOIN);
+    expect(onJoin.mock.calls[0]![1]).not.toHaveProperty('withLink');
+  });
+
+  it('у устройства другой секрет — сказано вслух, выбирать нечего; приглашение — так же', async () => {
+    rememberMode(room, 1, { typed: code, link: foreign });
+    for (const to of [link(), { kind: 'invite', roomId: room, invite: 'i', secret } as Destination]) {
+      const onJoin = at(to);
+      expect(screen.getByText(OTHER)).toBeVisible();
+      expect(take()).toBeNull();
+      await press(JOIN);
+      expect(onJoin.mock.calls[0]![1]).not.toHaveProperty('withLink');
+      cleanup();
+    }
+  });
+
+  it('все серверы заняты: окно повторяет тот же выбор; отказались ждать и нажали другую — уже её', async () => {
+    const full = new ApiError(503, 'SERVERS_FULL', 'Все серверы сейчас заняты', {}, 30);
+    byCode();
+    vi.mocked(publicApi.joinCode).mockRejectedValueOnce(full);
+    const taking = at();
+    await press(TAKE);
+    await press('Попробовать сейчас');
+    expect(taking).toHaveBeenCalledExactlyOnceWith(
+      { roomId: room },
+      expect.objectContaining({ withLink: true }),
+    );
+    cleanup();
+
+    vi.mocked(publicApi.joinCode).mockRejectedValueOnce(full);
+    const changed = at();
+    await press(TAKE);
+    await press('Не ждать');
+    await press(JOIN);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(
+      { roomId: room },
+      expect.objectContaining({ withLink: false }),
+    );
+  });
+
+  it('уже во встрече: «Выйти оттуда и войти сюда» — с тем же выбором', async () => {
+    const other = new ApiError(409, 'ALREADY_IN_MEETING', 'Вы уже во встрече', {
+      roomId: 'there',
+      title: 'ДОТА',
+    });
+    byCode();
+    vi.mocked(publicApi.joinCode).mockRejectedValueOnce(other);
+    const onJoin = at();
+    await press(TAKE);
+    await press('Выйти оттуда и войти сюда');
+    expect(onJoin).toHaveBeenCalledWith({ roomId: room }, expect.objectContaining({ withLink: true }));
+  });
+
+  it('соседняя вкладка вошла сюда по коду — вопрос появляется, взяла эту же ссылку — уходит', () => {
+    at();
+    expect(take()).toBeNull();
+    byCode();
+    act(() => void window.dispatchEvent(new StorageEvent('storage')));
+    expect(take()).toBeInTheDocument();
+    rememberMode(room, 1, { link: secret });
+    act(() => void window.dispatchEvent(new StorageEvent('storage')));
+    expect(take()).toBeNull();
+  });
+
+  it('экран входа направили в другую встречу — вопрос о прежней ушёл с ней', async () => {
+    byCode();
+    const onJoin = vi.fn();
+    const to = (destination: Destination) => (
+      <Prejoin destination={destination} onBack={vi.fn()} onJoin={onJoin} />
+    );
+    const { rerender } = render(to(link()));
+    expect(take()).toBeInTheDocument();
+    rerender(to({ kind: 'code', code: '999999999' }));
+    expect(take()).toBeNull();
+    await press(JOIN);
+    expect(onJoin.mock.calls[0]![1]).not.toHaveProperty('withLink');
+  });
+
+  it('ответ изменился, а на экране ещё прежний — нажатие не входит, а показывает новый', async () => {
+    const onJoin = at();
+    byCode();
+    await press(JOIN);
+    expect([onJoin, publicApi.joinCode].map((fn) => vi.mocked(fn).mock.calls)).toEqual([[], []]);
+    expect(screen.getByText(ASKS).closest('[tabindex="-1"]')).toHaveFocus();
+    await press(JOIN);
+    expect(onJoin).toHaveBeenCalledWith({ roomId: room }, expect.objectContaining({ withLink: false }));
+  });
+
+  it('вопрос появился в ответ на нажатие — второе нажатие двойного щелчка на него не отвечает', async () => {
+    vi.useFakeTimers();
+    try {
+      const onJoin = at();
+      byCode();
+      await click(JOIN);
+      await click(TAKE);
+      act(() => void vi.advanceTimersByTime(599));
+      await click(TAKE);
+      expect([onJoin, publicApi.joinCode].map((fn) => vi.mocked(fn).mock.calls)).toEqual([[], []]);
+      act(() => void vi.advanceTimersByTime(1));
+      await click(TAKE);
+      expect(onJoin).toHaveBeenCalledWith({ roomId: room }, expect.objectContaining({ withLink: true }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('и пока ждали серверов: окно закрыто, о новом спрошено', async () => {
+    vi.mocked(publicApi.joinCode).mockRejectedValueOnce(
+      new ApiError(503, 'SERVERS_FULL', 'Все серверы сейчас заняты', {}, 30),
+    );
+    const onJoin = at();
+    await press(JOIN);
+    byCode();
+    await press('Попробовать сейчас');
+    expect(onJoin).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(take()).toBeInTheDocument();
   });
 });

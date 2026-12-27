@@ -10,7 +10,8 @@ import { Mark } from './EncryptionMark';
 import { EncryptionPanel } from './EncryptionPanel';
 import { EncryptionSwitch } from './EncryptionSwitch';
 import { EntryLabel } from './EntryLabel';
-import { Notices } from './KeyNotices';
+import { KeysOutage, Notices } from './KeyNotices';
+import { LinkQuestion } from './LinkQuestion';
 import { CardName, PeerName, type Named } from './names';
 import { ServerSound } from './ServerSound';
 import { encryptionState, quietMoments, tilesOf } from './testing';
@@ -55,6 +56,17 @@ const HIDDEN = {
     warnings: [
       { sender: 'mama', hid: 'h1', reason: 'departed' as const, name: 'Глеб' },
       { sender: 'mama', hid: 'h2', reason: 'unknown' as const, name: null },
+    ],
+  },
+};
+
+/** Мама ещё шифрует для Глеба, а он только что вышел. */
+const PARTED = {
+  ...PAIR,
+  view: {
+    ...PAIR.view,
+    warnings: [
+      { sender: 'mama', hid: 'h1', reason: 'departed' as const, name: 'Глеб', recent: true as const },
     ],
   },
 };
@@ -104,6 +116,7 @@ const STATES = {
     view: { ...PAIR.view, overall: 'no-key', tiles: tilesOf({ anya: 'no-key', mama: 'no-key' }) },
   }),
   hidden: encryptionState(HIDDEN),
+  parted: encryptionState(PARTED),
   alone: encryptionState({ hasLink: false }),
   door: encryptionState(DOOR),
   oneAsks: encryptionState({
@@ -163,6 +176,16 @@ export function EncryptionSample() {
           </Frame>
         </div>
       </Group>
+      <Group title="Ссылка меняет, кому доверяет устройство" shot="link">
+        <div className="kit-encryption__row">
+          <Frame title="Секрет другой: войдём с прежним">
+            <LinkQuestion dispute="other" disabled={false} onTake={nothing} />
+          </Frame>
+          <Frame title="Вошёл по коду, ссылка предлагает секрет">
+            <LinkQuestion dispute="asks" disabled={false} onTake={nothing} />
+          </Frame>
+        </div>
+      </Group>
       <Group title="Знак в шапке" shot="mark">
         <div className="kit__row">
           <SampleMark state={STATES.secured} />
@@ -181,6 +204,7 @@ export function EncryptionSample() {
           <SamplePanel shot="panel-code" title="Я вошёл по коду" state={STATES.unchecked} />
           <SamplePanel shot="panel-telegram" title="Встреча беседы Telegram" state={STATES.telegram} />
           <SamplePanel shot="panel-hidden" title="Скрытый получатель" state={STATES.hidden} />
+          <SamplePanel shot="panel-parted" title="Получатель только что вышел" state={STATES.parted} />
           <SamplePanel shot="panel-waiting" title="Меня ещё не впустили" state={STATES.asking} />
           <SamplePanel shot="panel-nokey" title="Нет ключа" state={STATES.nokey} />
           <SamplePanel shot="panel-alone" title="Один во встрече" state={STATES.alone} />
@@ -188,7 +212,7 @@ export function EncryptionSample() {
       </Group>
       <Group title="Плитки" shot="tiles">
         <div className="kit-encryption__tiles media-stage">
-          {(['asks', 'quiet', 'nokey', 'reconnect', 'hidden'] as const).map((kind) => (
+          {(['asks', 'quiet', 'nokey', 'reconnect', 'renewing', 'hidden'] as const).map((kind) => (
             <Tile key={kind} id="anya" name="Аня" note={<KeyNote kind={kind} />} />
           ))}
           <Tile id="boris" name="Борис" />
@@ -220,6 +244,12 @@ export function EncryptionSample() {
           </Stage>
           <Stage title="Скрытый получатель">
             <SampleNotices state={STATES.hidden} />
+          </Stage>
+          <Stage title="Получатель только что вышел">
+            <SampleNotices state={STATES.parted} />
+          </Stage>
+          <Stage title="Связи с сервером нет, кого-то не слышно">
+            <KeysOutage />
           </Stage>
           <Stage title="Обновляем ключи">
             <SampleNotices state={STATES.rejoining} />

@@ -1,13 +1,15 @@
 import type { components } from './generated';
 import type { ProviderId } from '../core/cinema/providers';
 
-export type Participant = components['schemas']['Participant'];
+/** `said` ставит страница: слово сервера об имени там, где `name` — уже не оно (`core/peer-names.ts`). */
+export type Participant = components['schemas']['Participant'] & { said?: string };
 export type Status = Participant['status'];
 export type Message = components['schemas']['Message'];
 export type Snapshot = Omit<
   components['schemas']['Snapshot'],
-  'watch' | 'poker' | 'durak' | 'chess' | 'gartic' | 'you' | 'board'
+  'watch' | 'poker' | 'durak' | 'chess' | 'gartic' | 'you' | 'board' | 'participants'
 > & {
+  participants: Participant[];
   watch: Watch | null;
   poker: PokerTable | null;
   durak: DurakTable | null;

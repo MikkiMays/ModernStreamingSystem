@@ -40,6 +40,8 @@ export interface EncryptionView {
     hid: string;
     name: string | null;
     reason: 'departed' | 'unknown' | 'outside';
+    /** Вышедший, чей уход само устройство видело меньше минуты назад. Это слово связки, а не модуля. */
+    recent?: true;
   }[];
   warningsMore: number;
   overflow: boolean;

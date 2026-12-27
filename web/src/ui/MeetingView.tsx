@@ -28,7 +28,8 @@ import { Invite } from './Invite';
 import { MeetingSettings } from './MeetingSettings';
 import { Settings } from './Settings';
 import type { Theme } from './Home';
-import { KeyNotices } from './encryption/KeyNotices';
+import { KeyNotices, KeysOutage } from './encryption/KeyNotices';
+import { useUnkeyed } from './encryption/use-encryption';
 import { WaitingForKeys } from './encryption/WaitingForKeys';
 import { MeetingHeader } from './MeetingHeader';
 import { PresenceAsk, usePresence } from './abuse/Presence';
@@ -84,6 +85,7 @@ export function ControlNotice({
   control,
   pathHint = false,
   telegram = false,
+  unkeyed = false,
   onDismissPathHint,
 }: {
   media: Pick<MediaState, 'status' | 'signalHeld' | 'holdNotice'>;
@@ -92,10 +94,13 @@ export function ControlNotice({
   pathHint?: boolean;
   /** Встреча открыта в Telegram Mini App. */
   telegram?: boolean;
+  /** Кого-то может быть не слышно из-за ключей шифрования: новые без сервера не придут, и звука не обещаем. */
+  unkeyed?: boolean;
   onDismissPathHint?: () => void;
 }) {
   const { t } = useTranslation();
   if (media.status !== 'connected') return null;
+  if (unkeyed && control === 'recovering') return <KeysOutage />;
   if (media.holdNotice)
     return (
       <div className="control-banner control-banner--hold media-stage" role="status" data-hold-notice="">
@@ -195,6 +200,7 @@ export function MeetingEnded({
   history,
   over,
   sealed = false,
+  unstarted = false,
   onHome,
   onHistory,
   onReturn,
@@ -210,7 +216,9 @@ export function MeetingEnded({
   onHome: () => void;
   onHistory: () => void;
   onReturn?: () => void;
-  /** Разговора не было: шифрование не началось. Благодарить не за что — предлагается войти ещё раз. */
+  /** Разговора не было: шифрование не началось. Благодарить не за что. */
+  unstarted?: boolean;
+  /** Войти ещё раз — предлагается первым. */
   onAgain?: () => void;
 }) {
   const { t } = useTranslation();
@@ -220,7 +228,7 @@ export function MeetingEnded({
         <PhoneOff size={32} />
       </span>
       <h2>{reason}</h2>
-      {!onAgain && (
+      {!unstarted && (
         <p>
           {t(($) => $.meeting.view.thanks)}
           <br />
@@ -262,8 +270,8 @@ export function MeetingEnded({
     </div>
   );
 }
-/** Войти заново отсюда некому — и спрашивать не о чем. */
-const NEVER = new Store(false);
+/** Открытой встрече начинать нечего. */
+const STARTED = new Store<null>(null);
 /**
  * Экран конца этой встречи: обещает ровно то, что откроет чат. Считаются сообщения и файлы, чей срок не вышел, — тем же
  * правилом, что и лента чата (`Sidebar`).
@@ -272,10 +280,14 @@ export function EndedStage({
   meeting,
   onAgain,
   ...screen
-}: { meeting: Meeting } & Omit<Parameters<typeof MeetingEnded>[0], 'history' | 'over' | 'sealed'>) {
+}: { meeting: Meeting } & Omit<
+  Parameters<typeof MeetingEnded>[0],
+  'history' | 'over' | 'sealed' | 'unstarted'
+>) {
   const snapshot = useStore(meeting.snapshot);
   const over = useStore(meeting.over);
-  const unstarted = useStore(onAgain ? meeting.unstarted : NEVER);
+  const sealed = encrypted(meeting.admission);
+  const unstarted = useStore(sealed ? meeting.unstarted : STARTED);
   const { files, door } = useMeetingFiles(meeting);
   const alive = (item: { expiresAt: number }) => item.expiresAt > Date.now();
   const readable =
@@ -285,8 +297,9 @@ export function EndedStage({
       {...screen}
       history={!readable ? 'none' : door ? 'kept' : 'served'}
       over={over}
-      sealed={encrypted(meeting.admission)}
-      onAgain={unstarted ? onAgain : undefined}
+      sealed={sealed}
+      unstarted={unstarted !== null}
+      onAgain={unstarted === 'again' ? onAgain : undefined}
     />
   );
 }
@@ -407,6 +420,7 @@ export function MeetingView({
   /** Телефон: часть кнопок не прячется, а переезжает в меню, и это решает разметка. */
   const compact = useMediaQuery(COMPACT);
   const control = useStore(meeting.control.state);
+  const unkeyed = useUnkeyed(meeting);
   const ended = useStore(meeting.ended);
   // «Вы ещё здесь?» (A2): браузер сам говорит ядру, что за ним кто-то есть, пока встреча идёт.
   const presence = usePresence(meeting, !ended);
@@ -697,6 +711,7 @@ export function MeetingView({
                 control={control}
                 pathHint={pathHint}
                 telegram={currentPlatform().telegram}
+                unkeyed={unkeyed}
                 onDismissPathHint={() => meeting.media.dismissPathHint()}
               />
             )}

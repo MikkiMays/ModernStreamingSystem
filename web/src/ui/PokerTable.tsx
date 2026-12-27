@@ -72,6 +72,7 @@ import { GameSideButton, type GameSide, SIDE_COLUMN, useGameSide, useGameWatcher
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { useStageExit } from './stage-context';
 import { Avatar, IconButton, useMediaQuery, useStore } from './primitives';
+import { useNames } from './encryption/use-names';
 import { CordMark, CordWordmark } from './brand/Logo';
 import { FaceZoomButton, useFaceZoom } from './FaceZoom';
 import { useVoiceTier } from './useVoice';
@@ -112,7 +113,7 @@ export default function PokerTable({ meeting, table }: { meeting: Meeting; table
   const { t } = useTranslation();
   const tracks = useStore(meeting.media.tracks);
   const preferences = useStore(meeting.media.preferences);
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const me = meeting.admission.participantId;
   const you = table.you;
   const mySeat = you ? you.seat : null;

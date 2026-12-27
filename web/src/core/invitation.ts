@@ -5,7 +5,15 @@ import { t } from '../i18n';
 import { FriendlyError } from './failure';
 import { linkFragment, type LinkFragment } from './link-fragment';
 import { encrypted, expectEncryption } from './meeting-encryption';
-import { NEW, noteLinkSecret, towards, towardsCode, UNKNOWN, type Expectation } from './meeting-mode';
+import {
+  linkAgainst,
+  NEW,
+  towards,
+  towardsCode,
+  UNKNOWN,
+  type Expectation,
+  type LinkDispute,
+} from './meeting-mode';
 
 export type Destination =
   /** `secret` — секрет шифрованной встречи из той же ссылки (Р-192): с устройства он не уходит. */
@@ -16,7 +24,8 @@ export type Destination =
    */
   | { kind: 'code'; code: string; secret?: LinkFragment; expect?: Expectation }
   | { kind: 'favorite'; favorite: Favorite }
-  | { kind: 'recent'; admission: Admission; expect?: Expectation }
+  /** `secret` — если сюда привела ссылка с ним: встреча оказалась недавней, и дальше ведёт прежняя запись. */
+  | { kind: 'recent'; admission: Admission; expect?: Expectation; secret?: LinkFragment }
   /**
    * Вход из аккаунта Telegram (шаг 6) — через службу: встреча полки (`room`) или встреча беседы (`place`, имя из
    * Telegram). `title` — что написать на экране входа. `resumed` — сюда привела перезагрузка или «Вперёд», а не
@@ -48,6 +57,18 @@ function named(destination: Destination): Expectation {
     case 'code':
       return destination.expect ?? towardsCode(destination.code);
   }
+}
+
+/**
+ * Меняет ли ссылка то, кому это устройство доверяет: об этом экран входа говорит или спрашивает (Р-199). В незнакомой
+ * встрече менять нечего, а код, под которым здесь никого не помнят, ведёт в незнакомую ({@link towardsCode}).
+ */
+export function linkDispute(destination: Destination | null): LinkDispute | null {
+  const secret = destination && 'secret' in destination && destination.secret;
+  if (!secret) return null;
+  const was = destination.kind === 'recent' && encrypted(destination.admission);
+  const { room } = expectationOf(destination);
+  return room === null ? null : linkAgainst(room, secret, was);
 }
 
 export function formatCode(value: string) {
@@ -84,14 +105,12 @@ export function parseInvite(value: string): Destination {
 }
 
 /**
- * Приглашение, с которым человек пришёл: разобрать и запомнить на странице секрет ссылки (Р-192, Р-194) — раньше, чем
- * появится экран входа. Секрет есть только у шифрованной встречи, и умение её вести понадобится сейчас. Ссылка с кодом
- * встречу не называет: её секрет запомнит вход, когда ядро ответит пропуском (`App`).
+ * Приглашение, с которым человек пришёл. Секрет есть только у шифрованной встречи, и умение её вести понадобится
+ * сейчас. Сам секрет едет с целью: открытая, но не использованная ссылка ничего не закрепляет, а запомнит его вход,
+ * когда ядро ответит пропуском (`App`, Р-196).
  */
 export function openInvite(value: string): Destination {
   const destination = parseInvite(value);
-  if (destination.kind === 'invite' && destination.secret)
-    noteLinkSecret(destination.roomId, destination.secret);
   if ('secret' in destination) expectEncryption();
   return destination;
 }

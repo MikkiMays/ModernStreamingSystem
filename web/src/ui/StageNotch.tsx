@@ -5,6 +5,7 @@ import type { Meeting } from '../core/meeting';
 import { knownProvider } from '../core/cinema/link';
 import { targetPosition } from '../core/watch';
 import { theaterVideo } from './cinema/theater/live-frame';
+import { useNames } from './encryption/use-names';
 import { useMediaQuery, useStore } from './primitives';
 import { integrationName, notchState } from './notch-state';
 import { backToStage, STAGE_KEY_LABEL } from './stage-context';
@@ -30,7 +31,7 @@ const FRAME_CALM_MS = 2000;
  */
 export function StageNotch({ meeting }: { meeting: Meeting }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const catalog = useStore(meeting.cinema);
   const video = useStore(theaterVideo);
   const { occupant, view } = useStageView(meeting);

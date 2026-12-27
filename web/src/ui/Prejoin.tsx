@@ -1,5 +1,6 @@
 import { ArrowLeft, Mic, MicOff, Video, VideoOff, LoaderCircle, Settings2, Sparkles } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { nodeCountry, nodeProbe } from '../media/node-probe';
 import { manualNode, nodeForCreate, setManualNode } from '../core/node-choice';
@@ -8,7 +9,7 @@ import { locale } from '../i18n';
 import { prepareHuman, publicApi, RoomApi } from '../api/client';
 import type { Admission } from '../api/types';
 import type { DeviceChoice } from '../media/session';
-import type { Destination } from './Home';
+import { linkDispute, type Destination } from '../core/invitation';
 import { Avatar, Logo, useStore } from './primitives';
 import { clearCreateTitle, readCreateTitle } from '../core/recent-meetings';
 import { readPreferences, savePreferences } from '../core/preferences';
@@ -30,6 +31,7 @@ import { MeetingElsewhere } from './MeetingElsewhere';
 import { ServersFull } from './ServersFull';
 import { EncryptionSwitch } from './encryption/EncryptionSwitch';
 import { EntryLabel } from './encryption/EntryLabel';
+import { LinkQuestion } from './encryption/LinkQuestion';
 import { Button, Dialog, Field, IconButton, Input, Popover, Segmented, Switch } from './kit';
 import { BackgroundPicker, useBackgroundSupport } from './BackgroundPicker';
 import { useBackgroundPreview } from './useBackgroundPreview';
@@ -51,7 +53,13 @@ export function Prejoin({
   onBack: () => void;
   onJoin: (
     admission: Admission,
-    choices: DeviceChoice & { micOn: boolean; cameraOn: boolean; microphoneTrack?: MediaStreamTrack },
+    choices: DeviceChoice & {
+      micOn: boolean;
+      cameraOn: boolean;
+      microphoneTrack?: MediaStreamTrack;
+      /** Спросили, брать ли секрет ссылки (Р-199): взял человек его или нет. Не спрашивали — поля нет. */
+      withLink?: boolean;
+    },
   ) => void;
   /**
    * «Перейти туда» (T52): открыть встречу, где этот профиль уже есть. `false` — из этой вкладки
@@ -83,6 +91,18 @@ export function Prejoin({
   useEffect(() => {
     if (offer !== 'off') wanted.current = encrypting;
   }, [offer, encrypting]);
+  /** О чём ссылка спорит с памятью устройства (Р-199). Память меняет и соседняя вкладка. */
+  const [dispute, setDispute] = useState(() => linkDispute(destination));
+  useEffect(() => {
+    const look = () => setDispute(linkDispute(destination));
+    // Экран входа могли направить в другую встречу, не закрывая.
+    look();
+    window.addEventListener('storage', look);
+    return () => window.removeEventListener('storage', look);
+  }, [destination]);
+  /** Что человек ответил о секрете ссылки: повторы из окон «заняты» и «вы уже во встрече» — о том же. */
+  const withLink = useRef<boolean | undefined>(undefined);
+  const question = useRef<HTMLDivElement>(null);
   const [autoJoining, setAutoJoining] = useState(() => autoJoins(destination));
   const automaticStarted = useRef(false);
   const [preferences, setPreferences] = useState(readPreferences);
@@ -157,6 +177,8 @@ export function Prejoin({
   }, [error, destination]);
   /** Вход из аккаунта во встречу беседы (шаг 6): имя — из Telegram, поле имени закрыто. */
   const nameFromTelegram = destination?.kind === 'account' && 'place' in destination.target;
+  /** Имени нет — вход заперт. У встречи беседы имя — из Telegram: пустое имя устройства ей не помеха. */
+  const unnamed = !nameFromTelegram && !name.trim();
   /**
    * Вход туда, куда человек собрался. Одна дверь на форму и на автовход: `leave` — встреча, из
    * которой ядро выведет в том же шаге, когда человек выбрал «Выйти оттуда и войти сюда» (T52).
@@ -311,14 +333,33 @@ export function Prejoin({
         </button>
       </main>
     );
-  /** «Начать встречу» и «Попробовать ещё раз» — то, что сейчас на экране. */
-  const start = () => {
-    if (!busy) asked.current = encrypting || (offer === 'off' && wanted.current);
+  /**
+   * «Начать встречу», «Войти» и «Попробовать ещё раз» — то, что сейчас на экране. `take` — войти, взяв секрет ссылки; о нём
+   * спрашивали — решение есть у обеих кнопок.
+   */
+  const start = (take = false) => {
+    if (!busy) {
+      asked.current = encrypting || (offer === 'off' && wanted.current);
+      withLink.current = dispute === 'asks' ? take : undefined;
+    }
     void submit();
+  };
+  /** Память устройства стала другой, а на экране прежнее: то, что нажали, — уже не о том. Сначала показать новое. */
+  const outdated = () => {
+    const now = linkDispute(destination);
+    if (now === dispute) return false;
+    flushSync(() => {
+      setDispute(now);
+      setElsewhere(null);
+      setFull(null);
+    });
+    question.current?.scrollIntoView?.({ block: 'center' });
+    question.current?.focus({ preventScroll: true });
+    return true;
   };
   /** Войти; `leave` — после «Выйти оттуда и войти сюда». Имя из автовхода — то же запасное. */
   const submit = async (leave?: string) => {
-    if (busy) return;
+    if (busy || outdated()) return;
     setBusy(true);
     setError('');
     setDeviceError('');
@@ -351,7 +392,10 @@ export function Prejoin({
       stream.current.getTracks().forEach((t) => t.stop());
       setElsewhere(null);
       setFull(null);
-      onJoin(admission, { ...choices, micOn: mic, cameraOn: camera, microphoneTrack: microphone });
+      onJoin(admission, {
+        ...{ ...choices, micOn: mic, cameraOn: camera, microphoneTrack: microphone },
+        ...(withLink.current === undefined ? {} : { withLink: withLink.current }),
+      });
     } catch (e) {
       settle?.(null);
       if (mounted.current) refused(e, leave);
@@ -674,6 +718,14 @@ export function Prejoin({
               )}
             </>
           )}
+          {dispute && (
+            <LinkQuestion
+              ref={question}
+              dispute={dispute}
+              disabled={busy || unnamed}
+              onTake={() => start(true)}
+            />
+          )}
           {error && (
             <p ref={why} className="form-error" role="alert">
               {error}
@@ -681,20 +733,12 @@ export function Prejoin({
           )}
           {/* Только пока переключатель включён: иначе «ещё раз» создало бы открытую. */}
           {error && notCreated && encrypting && (
-            <Button className="prejoin-again" disabled={busy} onClick={start}>
+            <Button className="prejoin-again" disabled={busy} onClick={() => start()}>
               {t(($) => $.prejoin.encryption.again)}
             </Button>
           )}
           <div className="prejoin-submit">
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              full
-              loading={busy}
-              // У встречи беседы имя — из Telegram: пустое имя устройства вход не запирает.
-              disabled={!nameFromTelegram && !name.trim()}
-            >
+            <Button type="submit" variant="primary" size="lg" full loading={busy} disabled={unnamed}>
               {busy
                 ? t(($) => $.prejoin.connecting)
                 : destination

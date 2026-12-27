@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import { hasFeature, notifyDesktop, onDesktopEvent } from '../core/desktop';
 import { desktopCaptureAudio, selectCaptureSource, type CaptureAudio } from '../core/desktop-capture';
 import type { Meeting } from '../core/meeting';
+import { encrypted } from '../core/meeting-encryption';
+import { namesOf } from '../core/peer-names';
 import { humans, presentHumans } from '../core/people';
 import { Store } from '../core/store';
 import type { Panel } from './Sidebar';
@@ -52,6 +54,14 @@ const AVATAR_LIMIT = 4096;
 /** Как часто повторять состояние мини-окна, даже если ничего не менялось (R137). */
 export const MINI_REPEAT_MS = 5000;
 
+/** Люди встречи с теми именами, какими их зовёт сама встреча (Р-199): пометке в окнах оболочки места нет. */
+const people = (meeting: Meeting) => namesOf(meeting).room(meeting.snapshot.get()).participants;
+/** Имя в зашифрованной встрече приносит карточка, а она приходит и без нового снимка. */
+const onPeople = (meeting: Meeting, listener: () => void) => [
+  meeting.snapshot.subscribe(listener),
+  ...(encrypted(meeting.admission) ? [meeting.encryption.subscribe(listener)] : []),
+];
+
 /** Ответ на нажатие мини-окна: сделано (или уже так) либо нет — и код причины. */
 type MiniResult = { result: 'ok' } | { result: 'ignored'; reason: 'link' | 'busy' | 'failed' | 'unknown' };
 const ok: MiniResult = { result: 'ok' };
@@ -81,7 +91,7 @@ export function useDesktopOverlay(meeting: Meeting, ended: boolean, actions: Des
           .filter((tile) => tile.source === Track.Source.Microphone && !tile.muted)
           .map((tile) => tile.participantId),
       );
-      const participants = presentHumans(meeting.snapshot.get().participants)
+      const participants = presentHumans(people(meeting))
         .slice(0, ROSTER_SIZE)
         .map((person) => ({
           id: person.id,
@@ -109,7 +119,7 @@ export function useDesktopOverlay(meeting: Meeting, ended: boolean, actions: Des
       });
     };
     const stops = [
-      meeting.snapshot.subscribe(roster),
+      ...onPeople(meeting, roster),
       meeting.media.tracks.subscribe(roster),
       meeting.media.state.subscribe(roster),
       meeting.media.levels.watchAll(levels),
@@ -271,7 +281,7 @@ function legacyOverlay(meeting: Meeting): () => void {
     const levels = meeting.media.levels.state.get();
     const speaking = new Set(meeting.media.speaking.get());
     notifyDesktop('overlay.state', {
-      participants: humans(meeting.snapshot.get().participants)
+      participants: humans(people(meeting))
         .slice(0, 20)
         .map((p) => ({
           name: p.name.slice(0, 40),
@@ -285,7 +295,7 @@ function legacyOverlay(meeting: Meeting): () => void {
     const wait = Math.max(0, 100 - (Date.now() - last));
     timer = setTimeout(publish, wait);
   };
-  const stops = [meeting.media.levels.watchAll(schedule), meeting.snapshot.subscribe(schedule)];
+  const stops = [meeting.media.levels.watchAll(schedule), ...onPeople(meeting, schedule)];
   schedule();
   return () => {
     stops.forEach((stop) => stop());

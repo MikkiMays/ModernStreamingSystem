@@ -26,15 +26,22 @@ const rows = (...members: string[]): SnapshotRow[] =>
 function stand() {
   const store = new Store<EncryptionState | null>(null);
   const [approve, rejoin] = [vi.fn(), vi.fn()];
-  const shown = new Shown(store, ME, { hasLink: true, approve, rejoin });
+  const clock = {
+    now: () => Date.now(),
+    timer: (at: number, fire: () => void) => {
+      const timer = setTimeout(fire, at - Date.now());
+      return () => clearTimeout(timer);
+    },
+  };
+  const shown = new Shown(store, ME, { hasLink: true, approve, rejoin }, clock);
   const seen: EncryptionState[] = [];
   store.subscribe(() => seen.push(store.get()!));
   let current = view(1);
   const peers = new Map<string, { name: string; avatar: Uint8Array; linked: boolean }>();
   const session = { view: () => current, peer: (id: string) => peers.get(id) ?? null };
   /** Сеанс сказал: вид изменился. */
-  const says = (g: number, phase?: View['phase']) => {
-    current = view(g, phase);
+  const says = (g: number, phase?: View['phase'], patch: Partial<View> = {}) => {
+    current = { ...view(g, phase), ...patch };
     shown.changed();
   };
   return { store, shown, seen, session, says, peers, approve, rejoin, now: () => store.get()! };
@@ -117,6 +124,122 @@ describe('что интерфейс знает о шифровании', () => {
     shown.heard(rows('ann', 'me'), true);
     await vi.advanceTimersByTimeAsync(0);
     expect(now().telegram).toBe(true);
+  });
+
+  describe('ключ ещё и для вышедшего: спокойно — только пока само устройство видело его уход меньше минуты назад', () => {
+    type Reason = View['warnings'][number]['reason'];
+    const card = (name: string) => ({ name, avatar: new Uint8Array(32), linked: true });
+    /** Анна, Глеб и я во встрече, карточки пришли; Анна шифрует ещё и для Глеба. */
+    const begin = async (members = ['ann', 'gleb', 'me']) => {
+      const all = stand();
+      all.shown.session = all.session;
+      for (const [id, name] of Object.entries({ ann: 'Анна', gleb: 'Глеб', twin: 'Глеб' }))
+        if (members.includes(id)) all.peers.set(id, card(name));
+      all.shown.heard(rows(...members), false);
+      await vi.advanceTimersByTimeAsync(0);
+      const warns = async (name: string | null = 'Глеб', reason: Reason = 'departed') => {
+        all.says(2, 'running', { warnings: [{ sender: 'ann', hid: 'h1', name, reason }] });
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const recent = () => all.now().view!.warnings.map((warning) => warning.recent ?? false);
+      return { ...all, warns, recent };
+    };
+
+    it('минута от ухода, а не от предупреждения: до её конца — «только что», ровно с ней — нет', async () => {
+      const { shown, peers, warns, recent, seen } = await begin();
+      shown.heard(rows('ann', 'me'), false);
+      // Карточку ушедшего модуль забывает; имя на ней устройство запомнило раньше.
+      peers.delete('gleb');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await warns();
+      expect(recent()).toEqual([true]);
+      await vi.advanceTimersByTimeAsync(39_999);
+      expect(recent()).toEqual([true]);
+      const { length } = seen;
+      await vi.advanceTimersByTimeAsync(1);
+      // Модуль молчал: о конце минуты интерфейс узнал сам.
+      expect(recent()).toEqual([false]);
+      expect(seen).toHaveLength(length + 1);
+      await warns();
+      expect(recent()).toEqual([false]);
+    });
+
+    it.each([
+      ['назвал ушедшим того, чьего ухода устройство не видело', 'Борис', 'departed'],
+      ['получатель без карточки', null, 'unknown'],
+      ['получатель вне встречи по снимку', 'Глеб', 'outside'],
+      ['имени нет', null, 'departed'],
+    ] as const)('%s — «только что» нет сразу', async (_, name, reason) => {
+      const { shown, warns, recent } = await begin();
+      shown.heard(rows('ann', 'me'), false);
+      await warns(name, reason);
+      expect(recent()).toEqual([false]);
+    });
+
+    it('сервер прячет и показывает строку снова и снова — минута идёт от первого ухода', async () => {
+      const { shown, warns, recent } = await begin();
+      for (let turn = 0; turn < 4; turn++) {
+        shown.heard(rows('ann', 'me'), false);
+        await vi.advanceTimersByTimeAsync(10_000);
+        shown.heard(rows('ann', 'gleb', 'me'), false);
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      shown.heard(rows('ann', 'me'), false);
+      await warns();
+      expect(recent()).toEqual([false]);
+    });
+
+    it('мигнул в снимке меньше чем на секунду — это не уход: минута идёт от настоящего', async () => {
+      const { shown, warns, recent } = await begin();
+      shown.heard(rows('ann', 'me'), false);
+      await vi.advanceTimersByTimeAsync(999);
+      shown.heard(rows('ann', 'gleb', 'me'), false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      shown.heard(rows('ann', 'me'), false);
+      await vi.advanceTimersByTimeAsync(5000);
+      await warns();
+      expect(recent()).toEqual([true]);
+    });
+
+    it('двое ушли под одним именем — судим по тому, кто ушёл раньше', async () => {
+      const { shown, warns, recent } = await begin(['ann', 'gleb', 'twin', 'me']);
+      shown.heard(rows('ann', 'twin', 'me'), false);
+      await vi.advanceTimersByTimeAsync(50_000);
+      shown.heard(rows('ann', 'me'), false);
+      await warns();
+      expect(recent()).toEqual([true]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(recent()).toEqual([false]);
+    });
+
+    it('кто-то ушёл, не назвавшись, — о нём могут и говорить: судим и по нему', async () => {
+      const { shown, warns, recent, peers } = await begin(['ann', 'gleb', 'ghost', 'me']);
+      shown.heard(rows('ann', 'gleb', 'me'), false);
+      await vi.advanceTimersByTimeAsync(61_000);
+      shown.heard(rows('ann', 'me'), false);
+      peers.delete('gleb');
+      await warns();
+      expect(recent()).toEqual([false]);
+    });
+
+    it('строк больше, чем устройство помнит, — «только что» не говорится ни о ком', async () => {
+      const crowd = Array.from({ length: 5000 }, (_, at) => `x${at}`);
+      const { shown, warns, recent } = await begin(['gleb', 'ann', 'me', ...crowd]);
+      shown.heard(rows('ann', 'me'), false);
+      await warns();
+      expect(recent()).toEqual([false]);
+    });
+
+    it('встреча кончилась посреди минуты — будить интерфейс больше нечему', async () => {
+      const { shown, warns, seen } = await begin();
+      shown.heard(rows('ann', 'me'), false);
+      await warns();
+      shown.close();
+      const { length } = seen;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(seen).toHaveLength(length);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it.each(['ended', 'failed'] as const)(

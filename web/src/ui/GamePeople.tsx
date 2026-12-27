@@ -5,6 +5,7 @@ import type { Meeting } from '../core/meeting';
 import type { MediaTile } from '../media/session';
 import { Avatar, useStore } from './primitives';
 import { ParticipantMenu } from './ParticipantMenu';
+import { useNames } from './encryption/use-names';
 import { FaceZoomButton, useFaceZoom } from './FaceZoom';
 import { useVoiceTier } from './useVoice';
 import type { GameKind } from '../core/preferences';
@@ -60,7 +61,7 @@ export function GamePerson({
   game?: GameKind;
 }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const tracks = useStore(meeting.media.tracks);
   // Голос — свой замер у каждого зрителя (T23): лицо загорается вместе со звуком, а не после SFU.
   const voice = useVoiceTier(meeting, memberId);
@@ -121,7 +122,7 @@ export function GamePeople({
   game?: GameKind;
 }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const people =
     memberIds ??
     snapshot.participants

@@ -47,6 +47,13 @@ describe('кого и когда уведомлять', () => {
     expect(decideNotification(t, knock, { ...away, canApprove: false })).toBeNull();
   });
 
+  it('имя просящегося назвал только сервер — так и сказано, вместо названия встречи', () => {
+    const told = { ...knock, told: true } as NotifyEvent;
+    const body = 'Имя сообщил сервер: участник его ещё не подтвердил';
+    expect(decideNotification(t, told, away)).toMatchObject({ title: 'Аня просится во встречу', body });
+    expect(decideNotification(t, { ...told, waiting: 2 } as NotifyEvent, away)).toMatchObject({ body });
+  });
+
   it('просятся несколько — «и ещё N», без кнопок: впускают из списка людей', () => {
     const many = decideNotification(t, { ...knock, waiting: 3 }, away)!;
     expect(many.title).toBe('Аня и ещё 2 просятся во встречу');
@@ -127,6 +134,14 @@ describe('DesktopNotifier', () => {
     vi.advanceTimersByTime(3000);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith('notify', expect.objectContaining({ title: 'Аня и ещё 1 во встрече' }));
+  });
+
+  it('имена вошедших можно спросить в последний миг: за это время приходит карточка', () => {
+    let name = 'Участник';
+    notifier.notify({ kind: 'join', names: () => [name] }, away);
+    name = 'Аня';
+    vi.advanceTimersByTime(3000);
+    expect(send).toHaveBeenCalledWith('notify', expect.objectContaining({ title: 'Аня во встрече' }));
   });
 
   it('просьба войти — сразу, и мигание панели задач отдельным сообщением', () => {

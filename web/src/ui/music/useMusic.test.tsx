@@ -7,6 +7,7 @@ import { readPreferences, type Preferences } from '../../core/preferences';
 import { MusicFeed } from '../../core/music-feed';
 import { MusicApi, type MusicState } from '../../core/services';
 import { Store } from '../../core/store';
+import { encryptionState } from '../encryption/testing';
 import { MUSIC_POLL_MS, useMusic } from './useMusic';
 
 /*
@@ -107,6 +108,26 @@ const polls = (calls: string[]) =>
   calls.filter((call) => /^GET \/api\/v1\/services\/rooms\/room\/music(\?|$)/.test(call)).length;
 
 describe('useMusic', () => {
+  it('кто добавил трек, назвал сервер: в зашифрованной встрече имя — из карточки, в открытой — его слово', async () => {
+    serve();
+    const added = async (room: Meeting) => {
+      const { panel } = both(room);
+      await waitFor(() => expect(panel.result.current.state?.queue).toHaveLength(1));
+      return panel.result.current.state!.queue[0]!.addedBy;
+    };
+    expect(await added(meeting())).toBe('Гость');
+    const sealed = (peers: Parameters<typeof encryptionState>[0]) => {
+      const room = meeting();
+      const { participants } = room.snapshot.get();
+      const guest = { id: 'guest', name: 'Гость', status: 'CONNECTED' };
+      room.snapshot.set({ ...room.snapshot.get(), participants: [...participants, guest] } as never);
+      Object.assign(room.admission, { snapshot: { e2ee: 1 } });
+      return Object.assign(room, { encryption: new Store(encryptionState(peers)) });
+    };
+    expect(await added(sealed({}))).toBe('Участник');
+    expect(await added(sealed({ peers: { guest: { name: 'Гоша', linked: true } } }))).toBe('Гоша');
+  });
+
   it('два потребителя — один цикл ленты на встречу; ушли оба — лента молчит', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { calls } = serve();

@@ -26,11 +26,13 @@ import { useTranslation } from 'react-i18next';
 import { desktopCaptureAudio, desktopPicker, selectCaptureSource } from '../core/desktop-capture';
 import type { Meeting } from '../core/meeting';
 import { encrypted } from '../core/meeting-encryption';
+import { humans } from '../core/people';
 import { CapturePicker, type CaptureChoice } from './CapturePicker';
 import { deviceCapture } from '../media/capture';
 import { screenLimit } from '../media/capabilities';
 import { IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from './kit';
 import { useMediaQuery, useStore } from './primitives';
+import { useNames } from './encryption/use-names';
 import { CameraFlip } from './CameraMenu';
 import { LayoutChoices, LayoutMenu } from './LayoutMenu';
 import type { Panel } from './Sidebar';
@@ -125,9 +127,9 @@ export function CallDock({
     предел (`SCREEN_LIMIT`) — на случай гонки двух нажатий.
   */
   const limit = useStore(screenLimit);
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const me = meeting.admission.participantId;
-  const presenters = snapshot.participants.filter((person) => person.screen && person.id !== me);
+  const presenters = humans(snapshot.participants).filter((person) => person.screen && person.id !== me);
   const shareBusy = !media.screen && presenters.length >= limit;
   const presenterNames = presenters.map((person) => person.name).join(', ');
   /** Есть ли пункты над группами «ещё» — переворот, показ, «свернуть в окно». */

@@ -19,6 +19,7 @@ function fakeMeeting({
   const person = (id: string, name: string, sharing: boolean) => ({ id, name, screen: sharing });
   return {
     admission: { roomId: 'room', participantId: 'me', credential: 'token', snapshot: { e2ee } },
+    encryption: new Store(null),
     snapshot: new Store({
       participants: [person('me', 'Я', screen), person('ann', 'Аня', presenter === 'ann')],
     }),

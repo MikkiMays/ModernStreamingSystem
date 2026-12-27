@@ -128,6 +128,19 @@ describe('плашка о ключах на плитке', () => {
       'Его звук и видео на вашем устройстве приостановлены, пока списки не сойдутся.',
       'warning',
     ],
+    [
+      'получатель только что вышел',
+      state({
+        peers,
+        view: {
+          tiles: tilesOf({ ann: 'no-key' }),
+          warnings: [{ sender: 'ann', hid: 'h', name: 'Вера', reason: 'departed', recent: true }],
+        },
+      }),
+      'Ждём новые ключи',
+      'Вера больше не во встрече, а новых ключей от Аня ещё нет. Звук и видео вернутся, когда они придут.',
+      null,
+    ],
   ])('%s', (_name, value, text, hint, tone) => {
     show(value);
     const note = within(tile()).getByText(text).parentElement!;
@@ -190,6 +203,12 @@ describe('меню плитки', () => {
     expect(first).toHaveTextContent('Впустить');
     fireEvent.click(first!);
     expect(approve.mock.calls).toEqual([['ann']]);
+  });
+
+  it('получатель только что вышел — в меню то же, что в подсказке: пальцем её не прочесть', () => {
+    const warnings = [{ sender: 'ann', hid: 'h', name: 'Вера', reason: 'departed', recent: true }] as const;
+    show(state({ peers, view: { tiles: tilesOf({ ann: 'ok' }), warnings: [...warnings] } }));
+    expect(menu()).toHaveTextContent('Вера больше не во встрече, а новых ключей от Аня ещё нет.');
   });
 
   it('причина плашки — первой строкой, не действием', () => {

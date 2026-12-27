@@ -6,7 +6,8 @@ import type { GarticTable as Table } from '../api/types';
 import type { Meeting } from '../core/meeting';
 import { GamePerson } from './GamePeople';
 import { GarticPicture } from './GarticCanvas';
-import { Avatar, useStore } from './primitives';
+import { Avatar } from './primitives';
+import { useNames } from './encryption/use-names';
 
 type Player = Table['players'][number];
 
@@ -101,7 +102,7 @@ function ResultRow({
 
 export function ClassicResults({ table, meeting }: { table: Table; meeting: Meeting }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const ranked = rankedPlayers(table.players);
   const topScore = ranked[0]?.player.score ?? 0;
   const leaders = ranked.filter(({ player }) => player.score === topScore);

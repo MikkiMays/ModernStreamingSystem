@@ -12,6 +12,7 @@ import {
   rememberedMode,
   rememberMode,
   secretFor,
+  shareLink,
   towards,
   towardsCode,
 } from './core/meeting-mode';
@@ -50,7 +51,11 @@ const stubs = vi.hoisted(() => ({
   /** Что и в каком порядке произошло. */
   log: [] as string[],
   meetings: [] as unknown[],
-  prejoin: null as null | { destination: unknown; onJoin: (admission: unknown, choices: unknown) => unknown },
+  prejoin: null as null | {
+    destination: unknown;
+    onJoin: (admission: unknown, choices: unknown) => unknown;
+    onBack: () => void;
+  },
   view: null as null | { onReturn?: () => void; onAgain?: () => void; onHome: () => void },
   home: null as null | { onJoin: (destination: unknown) => void; onCreate: () => void },
 }));
@@ -563,13 +568,15 @@ describe('сверка пропуска: дорога ждала эту встр
     expect(screen.getByText('встреча идёт: me')).toBeInTheDocument();
   });
 
-  it('ссылка участника во встречу из «Недавних»: входят прежней записью, а секрет — из ссылки', async () => {
+  it('ссылка участника во встречу из «Недавних»: входят прежней записью, а ссылка едет с ней', async () => {
     rememberMeeting(coded(pass('was', { e2ee: 1 })));
     render(<App />);
     await screen.findByText('главная');
     act(() => stubs.home!.onJoin({ ...CODE(), secret: { k: K, kg: null } }));
-    expect(stubs.prejoin!.destination).toMatchObject({ kind: 'recent', admission: { roomId: ROOM } });
-    expect(secretFor(ROOM)).toEqual({ k: K, kg: null });
+    expect(stubs.prejoin!.destination).toMatchObject({
+      ...{ kind: 'recent', admission: { roomId: ROOM } },
+      secret: { k: K, kg: null },
+    });
     await act(async () => void (await stubs.prejoin!.onJoin(pass('open'), choices)));
     await refused(LINK);
   });
@@ -627,7 +634,7 @@ describe('чужая ссылка в известную встречу её се
     expect(secretFor(ROOM)).toEqual(own);
     expect(localStorage.getItem('cord:e2ee:rooms:v1')).not.toContain(foreign.k);
   };
-  /** Как ссылка попадает на страницу: разбор помнит секрет сам, ещё до экрана входа. */
+  /** Как ссылка попадает на страницу: секрет едет с целью до самого входа. */
   const follow = async (path: string) => {
     act(() => stubs.home!.onJoin(openInvite(`${location.origin}${path}&k=${foreign.k}`.replace('#&', '#'))));
     await screen.findByText('экран входа');
@@ -677,6 +684,138 @@ describe('чужая ссылка в известную встречу её се
     await been();
     await follow(`/join/${ROOM}#invite=${'x'.repeat(43)}`);
     await kept();
+  });
+});
+
+describe('в эту встречу входили по коду, а ссылка принесла секрет: берёт его только человек (Р-199)', () => {
+  const secret = { k: K, kg: null };
+  /** Сюда пришли по ссылке; `take` — что человек нажал на экране входа. */
+  const arrive = async (link: string, take: boolean) => {
+    const raised: unknown[] = [];
+    stubs.encryptMeeting.mockImplementation(async () => void raised.push(secretFor(ROOM)));
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => stubs.home!.onJoin(openInvite(`${location.origin}${link}`)));
+    await screen.findByText('экран входа');
+    const given = { ...choices, withLink: take };
+    await act(async () => void (await stubs.prejoin!.onJoin(coded(pass('me', { e2ee: 1 })), given)));
+    await settle();
+    expect(screen.getByText('встреча идёт: me')).toBeInTheDocument();
+    // Решение — экрану входа, а не встрече: микрофону и камере оно ни к чему.
+    expect(meeting().choices).not.toHaveProperty('withLink');
+    return raised;
+  };
+  /** Запись устройства об этой встрече: рядом лежат чужие, от прежних тестов, — страница у них одна. */
+  const stored = () =>
+    (JSON.parse(localStorage.getItem('cord:e2ee:rooms:v1') ?? '{}') as Record<string, { link?: string }>)[
+      ROOM
+    ];
+  const address = () => `${location.origin}/join/${CODE().code}`;
+  /** Встречу, в которой были по коду, помнит устройство, помнит вкладка — или обе. */
+  const inDevice = () => rememberMode(ROOM, 1, { typed: CODE().code });
+  const inTab = () => rememberMeeting(coded(pass('was', { e2ee: 1 })));
+  const inBoth = () => (inDevice(), inTab());
+  const ROADS: [string, () => void, () => string][] = [
+    ['код и секрет, запись вкладки', inBoth, () => `/join/${CODE().code}#k=${K}`],
+    ['код и секрет, другая вкладка', inDevice, () => `/join/${CODE().code}#k=${K}`],
+    ['приглашение, запись вкладки', inBoth, () => `/join/${ROOM}#invite=${'x'.repeat(43)}&k=${K}`],
+    ['приглашение, другая вкладка', inDevice, () => `/join/${ROOM}#invite=${'x'.repeat(43)}&k=${K}`],
+    ['помнит одна вкладка', inTab, () => `/join/${CODE().code}#k=${K}`],
+  ];
+
+  it.each(ROADS)(
+    '%s: не выбрана — нет ни ключам, ни хранилищу, ни «Пригласить», ни возврату',
+    async (_, before, link) => {
+      before();
+      expect(await arrive(link(), false)).toEqual([null]);
+      expect([secretFor(ROOM), shareLink(address(), ROOM)]).toEqual([null, address()]);
+      expect(stored()).toMatchObject({ mode: 1 });
+      expect(stored()).not.toHaveProperty('link');
+      // Возврат новой строкой — той же страницей и после перезагрузки.
+      stubs.rejoin.mockResolvedValue(coded(pass('next', { e2ee: 1 })));
+      await act(async () => host().rejoin(meeting() as unknown as Meeting));
+      await settle();
+      expect(screen.getByText('встреча идёт: next')).toBeInTheDocument();
+      cleanup();
+      expect(location.pathname).toBe(`/room/${ROOM}`);
+      render(<App />);
+      await settle();
+      expect(stored()).not.toHaveProperty('link');
+      expect(secretFor(ROOM)).toBeNull();
+    },
+  );
+
+  it.each(ROADS)(
+    '%s: выбрана — секрет у ключей раньше подъёма, на устройстве и в «Пригласить»',
+    async (_, before, link) => {
+      before();
+      expect(await arrive(link(), true)).toEqual([secret]);
+      expect(shareLink(address(), ROOM)).toBe(`${address()}#k=${K}`);
+      expect(stored()).toMatchObject({ link: `k=${K}` });
+    },
+  );
+
+  it('ушли с экрана входа на главную и вошли из избранного — ссылка сама не взята', async () => {
+    inDevice();
+    render(<App />);
+    await screen.findByText('главная');
+    act(() =>
+      stubs.home!.onJoin(openInvite(`${location.origin}/join/${ROOM}#invite=${'x'.repeat(43)}&k=${K}`)),
+    );
+    await screen.findByText('экран входа');
+    act(() => stubs.prejoin!.onBack());
+    act(() => stubs.home!.onJoin(FAVORITE()));
+    await act(async () => void (await stubs.prejoin!.onJoin(pass('me', { e2ee: 1 }), choices)));
+    await settle();
+    expect(screen.getByText('встреча идёт: me')).toBeInTheDocument();
+    expect(secretFor(ROOM)).toBeNull();
+    expect(stored()).not.toHaveProperty('link');
+  });
+
+  it.each([
+    ['приглашение', () => `/join/${ROOM}#invite=${'x'.repeat(43)}&k=${K}`],
+    ['код и секрет', () => `/join/${CODE().code}#k=${K}`],
+  ])(
+    'незнакомая встреча: ссылку (%s) открыли и ушли, вошли по коду — от неё не осталось ничего',
+    async (_, link) => {
+      render(<App />);
+      await screen.findByText('главная');
+      act(() => stubs.home!.onJoin(openInvite(`${location.origin}${link()}`)));
+      await screen.findByText('экран входа');
+      expect(secretFor(ROOM)).toBeNull();
+      act(() => stubs.prejoin!.onBack());
+      act(() => stubs.home!.onJoin(CODE()));
+      await act(async () => void (await stubs.prejoin!.onJoin(coded(pass('me', { e2ee: 1 })), choices)));
+      await settle();
+      expect(screen.getByText('встреча идёт: me')).toBeInTheDocument();
+      expect([secretFor(ROOM), shareLink(address(), ROOM)]).toEqual([null, address()]);
+      expect(stored()).not.toHaveProperty('link');
+    },
+  );
+
+  it('пока шёл запрос, соседняя вкладка вошла сюда по коду — не спрошенный человек секрета не берёт', async () => {
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => stubs.home!.onJoin(openInvite(`${address()}#k=${K}`)));
+    await screen.findByText('экран входа');
+    inDevice();
+    await act(async () => void (await stubs.prejoin!.onJoin(coded(pass('me', { e2ee: 1 })), choices)));
+    await settle();
+    expect(screen.getByText('встреча идёт: me')).toBeInTheDocument();
+    expect(secretFor(ROOM)).toBeNull();
+  });
+
+  it('выбрана, а сервер назвал встречу открытой — внутрь не идём, секрет не записан', async () => {
+    inDevice();
+    render(<App />);
+    await screen.findByText('главная');
+    act(() => stubs.home!.onJoin(openInvite(`${address()}#k=${K}`)));
+    await act(
+      async () => void (await stubs.prejoin!.onJoin(coded(pass('open')), { ...choices, withLink: true })),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ссылка ведёт в зашифрованную встречу');
+    expect(stored()).not.toHaveProperty('link');
+    expect(secretFor(ROOM)).toBeNull();
   });
 });
 

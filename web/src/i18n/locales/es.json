@@ -3003,7 +3003,12 @@
       "unavailable": "Por ahora, solo en un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox",
       "cannot": "Por ahora, el cifrado de extremo a extremo solo funciona en un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox",
       "again": "Intentar de nuevo",
-      "meeting": "Reunión cifrada"
+      "meeting": "Reunión cifrada",
+      "link": {
+        "other": "Este enlace lleva otro secreto. Tu dispositivo entrará con el que usaste la primera vez. Si el enlace no te lo envió quien te invitó, no te fíes de él.",
+        "asks": "Ya entraste en esta reunión sin este enlace. Con él, tu dispositivo empezará a dejar entrar, sin preguntarte, a todos los que lo tengan. Elígelo solo si te lo envió alguien de confianza.",
+        "take": "Entrar con este enlace"
+      }
     },
     "connecting": "Conectando…",
     "join": "Unirse a la reunión",
@@ -4588,7 +4593,8 @@
       "nokey": "Sin clave",
       "nokeyHint": "No se puede descifrar a este participante. Cord vuelve a pedir la clave",
       "reconnect": "Reconectando…",
-      "hidden": "Destinatario oculto"
+      "hidden": "Destinatario oculto",
+      "renewing": "Esperando claves nuevas"
     },
     "name": {
       "fromServer": "El nombre lo dio el servidor: el participante aún no lo ha confirmado",
@@ -4626,12 +4632,17 @@
       "outside": "{{sender}} cifra para {{name}}, pero según el servidor este participante no está en la reunión",
       "others": "Hay más destinatarios así: {{n}}"
     },
+    "renewing": {
+      "title": "Esperando las nuevas claves de {{sender}}",
+      "text": "{{name}} ya no está en la reunión y las nuevas claves de {{sender}} aún no han llegado. El sonido y el vídeo volverán cuando lleguen."
+    },
     "nokey": {
       "rejoining": "Actualizando las claves de cifrado…",
       "title": "Sin clave de cifrado",
       "text": "No se puede descifrar a los participantes. Cord vuelve a pedir las claves.",
       "action": "Reconectar"
     },
+    "outage": "Sin conexión con el servidor. Las claves de cifrado se actualizarán cuando vuelva; hasta entonces, puede que no oigas a alguien.",
     "overflow": {
       "title": "Hay que reconectarse",
       "text": "En esta reunión han cambiado demasiados participantes: los nuevos no podrán oírte."

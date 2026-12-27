@@ -58,6 +58,7 @@ import { useVoiceTier } from './useVoice';
 import { GameSideButton, useGameSide, useGameWatchers } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { Avatar, IconButton, useStore } from './primitives';
+import { useNames } from './encryption/use-names';
 import { failureText } from '../core/failure';
 
 type SheetKind = 'settings' | 'result' | 'score' | null;
@@ -102,7 +103,7 @@ type Drag = {
 export default function DurakTable({ meeting, table: served }: { meeting: Meeting; table: Table }) {
   const { t } = useTranslation();
   const tracks = useStore(meeting.media.tracks);
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const connection = useStore(meeting.control.state);
   const connected = connection === 'connected';
   /*
@@ -1392,8 +1393,8 @@ function Score({ table }: { table: Table }) {
         </tr>
       </thead>
       <tbody>
-        {table.score.map((row) => (
-          <tr key={row.name}>
+        {table.score.map((row, index) => (
+          <tr key={`${row.name}-${index}`}>
             <td>{row.name}</td>
             <td>{row.games}</td>
             <td>{row.fools}</td>

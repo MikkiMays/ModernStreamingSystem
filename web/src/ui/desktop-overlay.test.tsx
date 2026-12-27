@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { Store } from '../core/store';
+import { encryptionState } from './encryption/testing';
 import type { Meeting } from '../core/meeting';
 import { shareRequests, useDesktopOverlay } from './useDesktopOverlay';
 
@@ -113,6 +114,34 @@ describe('окна оболочки поверх других программ (
     });
     expect(sent(api, 'overlay.state')).toEqual([]);
   });
+
+  it.each([
+    ['виджет и мини-окно', ['overlay', 'overlay.widget', 'mini'], 'overlay.roster'],
+    ['оболочка до них', ['overlay'], 'overlay.state'],
+  ])(
+    'зашифрованная встреча (%s): имя — из карточки, до неё — «Участник», а не слово сервера',
+    (_, features, type) => {
+      vi.useFakeTimers();
+      try {
+        const api = fakeDesktop(features);
+        const { meeting } = fakeMeeting();
+        const encryption = new Store(encryptionState());
+        const sealed = { participantId: 'p-1', snapshot: { title: 'Пятница', e2ee: 1 } };
+        Object.assign(meeting, { encryption, admission: sealed });
+        renderHook(() => useDesktopOverlay(meeting as unknown as Meeting, false, actions()));
+        const names = () => {
+          act(() => void vi.advanceTimersByTime(200));
+          const { participants } = sent(api, type).at(-1) as { participants: { name: string }[] };
+          return participants.slice(0, 2).map(({ name }) => name);
+        };
+        expect(names()).toEqual(['Аня', 'Участник']);
+        act(() => encryption.set(encryptionState({ peers: { 'p-2': { name: 'Михаил', linked: true } } })));
+        expect(names()).toEqual(['Аня', 'Михаил']);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('участник без аватара (ядро шлёт null) — состав уходит с пустым аватаром, встреча не падает', () => {
     const api = fakeDesktop(['overlay', 'overlay.widget', 'mini']);

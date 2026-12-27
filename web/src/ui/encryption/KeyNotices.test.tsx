@@ -303,6 +303,28 @@ describe('плашки о ключах', () => {
     expect(deskOf(meeting.encryption).panel.get()).toBe(true);
   });
 
+  it('получатель только что вышел: спокойные слова без тревоги; минута прошла — прежние, тревогой', () => {
+    const left = { sender: 'anna', hid: 'h', name: 'Вера', reason: 'departed' } as const;
+    const { set, meeting } = open(state({ peers: anna, view: { warnings: [{ ...left, recent: true }] } }));
+    wait(5000);
+    expect(screen.queryByRole('alert')).toBeNull();
+    const text =
+      'Вера больше не во встрече, а новых ключей от Аня ещё нет. Звук и видео вернутся, когда они придут.';
+    const calm = document.querySelector<HTMLElement>('.recovery-banner')!;
+    expect(calm).toHaveTextContent('Ждём новые ключи от Аня');
+    expect(calm).toHaveAttribute('role', 'status');
+    expect(calm).toHaveTextContent(text);
+    // Имена задают люди: каждое — на своей подложке.
+    expect([...calm.querySelectorAll('bdi')].map((name) => name.textContent)).toEqual(['Аня', 'Вера', 'Аня']);
+    fireEvent.click(within(calm).getByRole('button', { name: 'Подробнее' }));
+    expect(deskOf(meeting.encryption).panel.get()).toBe(true);
+    set(state({ peers: anna, view: { warnings: [left] } }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'У участника Аня есть получатель, которого вы не видите',
+    );
+    expect(document.querySelectorAll('.recovery-banner')).toHaveLength(1);
+  });
+
   it('автоматический возврат — без кнопок и без тревоги', () => {
     open(state({ phase: 'rejoining' }));
     expect(screen.getByText('Обновляем ключи шифрования…')).toBeInTheDocument();
@@ -322,6 +344,21 @@ describe('плашки о ключах', () => {
     expect(buttons.map((button) => button.textContent)).toEqual(['Переподключиться']);
     fireEvent.click(buttons[0]!);
     expect(rejoin).toHaveBeenCalledTimes(1);
+  });
+
+  it('все, от кого нет ключа, по снимку переподключаются — ни плашки, ни кнопки; вернулся один — плашка', () => {
+    const ids = { anna: 'no-key', boris: 'no-key' } as const;
+    const { meeting } = open(state({ view: { overall: 'no-key', tiles: tilesOf(ids) } }));
+    const are = (status: string) => {
+      const participants = Object.keys(ids).map((id) => ({ id, name: id, status }));
+      act(() => meeting.snapshot.set({ participants } as unknown as ReturnType<typeof meeting.snapshot.get>));
+    };
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    are('RECOVERING');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    are('CONNECTED');
+    expect(screen.getByRole('alert')).toHaveTextContent('Нет ключа шифрования');
   });
 
   it('вошёл по коду, а во встрече никого — одна спокойная строка после тишины входа', () => {

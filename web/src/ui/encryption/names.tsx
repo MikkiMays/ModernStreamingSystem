@@ -1,11 +1,12 @@
 import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EncryptionState } from '../../core/meeting-encryption';
+import { shownName } from '../../core/peer-names';
 import type { Translate } from '../../i18n';
 import { Avatar } from '../primitives';
 import type { Moments } from './desk';
 import { useEncryption, type Sealed } from './use-encryption';
-import { nameOf, shownName } from './view';
+import { nameOf } from './view';
 
 /** Кого как назвал сервер — в порядке списка участников. */
 export type Named = { id: string; name: string };
@@ -63,18 +64,32 @@ export function PeerName({
   meeting,
   id,
   name,
+  said = name,
   own = false,
 }: {
   meeting: Sealed;
   id: string;
+  /** Имя для показа и слово сервера о нём — из `useNames`; в открытой встрече они одно. */
   name: string;
+  said?: string;
   own?: boolean;
 }) {
   const { t } = useTranslation();
   const encryption = useEncryption(meeting);
   if (!encryption) return name;
   if (own) return <Name name={shownName(name) ?? t(($) => $.encryption.name.empty)} />;
-  return <CardName state={encryption.state} moments={encryption.moments} id={id} name={name} />;
+  return <CardName state={encryption.state} moments={encryption.moments} id={id} name={said} />;
+}
+
+/** «Вера больше не во встрече, а новых ключей от Ани ещё нет»: имя вышедшего — из карточки, запомненной устройством. */
+export function Parted({ sender, name }: { sender: Shown; name: string | null }) {
+  const { t } = useTranslation();
+  return (
+    <Phrase
+      text={(slots) => t(($) => $.encryption.renewing.text, slots)}
+      parts={{ sender, name: { name: shownName(name) ?? t(($) => $.encryption.name.empty) } }}
+    />
+  );
 }
 
 const SLOTS = 0xe000;

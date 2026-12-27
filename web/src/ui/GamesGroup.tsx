@@ -35,7 +35,8 @@ import {
 import { modeName } from '../core/durak';
 import { allowed, type RoomAction } from '../core/permissions';
 import { GameResult } from './PokerResult';
-import { Modal, useStore } from './primitives';
+import { Modal } from './primitives';
+import { useNames } from './encryption/use-names';
 import { Button } from './kit';
 import { backToStage } from './stage-context';
 import { useStageView } from './useStageView';
@@ -75,7 +76,7 @@ const STACK_STEPS = [0.5, 1, 2, 5];
 
 export function GamesGroup({ meeting, onBack }: { meeting: Meeting; onBack: () => void }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   // Принести стол и распоряжаться им — ответы ядра (`you.can`), а не правило, пересчитанное здесь.
   const may = (action: RoomAction) => allowed(snapshot, meeting.admission.participantId, action);
   const table = snapshot.poker;
@@ -663,7 +664,7 @@ function StackChoice({
  */
 function DurakHistory({ meeting }: { meeting: Meeting }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot, rename } = useNames(meeting);
   const [open, setOpen] = useState<string | null>(null);
   const games = useQuery({
     queryKey: ['durak-games', meeting.admission.roomId, snapshot.durakGamesAt],
@@ -671,7 +672,7 @@ function DurakHistory({ meeting }: { meeting: Meeting }) {
     placeholderData: keepPreviousData,
     staleTime: 10000,
   });
-  const list = [...(games.data ?? [])].reverse();
+  const list = [...rename(games.data ?? [])].reverse();
   if (games.isPending) return <p role="status">{t(($) => $.games.history.loading)}</p>;
   if (games.isError)
     return (
@@ -694,8 +695,8 @@ function DurakHistory({ meeting }: { meeting: Meeting }) {
       </h4>
       {score.length > 1 && (
         <ul className="games-score">
-          {score.map((player) => (
-            <li key={player.name}>
+          {score.map((player, index) => (
+            <li key={`${player.name}-${index}`}>
               <b>{player.name}</b>
               <span>{t(($) => $.games.durakHistory.fools, { count: player.fools })}</span>
             </li>
@@ -737,8 +738,8 @@ function DurakHistory({ meeting }: { meeting: Meeting }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {game.players.map((player) => (
-                        <tr key={player.name} data-fool={player.fool || undefined}>
+                      {game.players.map((player, index) => (
+                        <tr key={`${player.name}-${index}`} data-fool={player.fool || undefined}>
                           <td>{player.name}</td>
                           <td>{player.fools}</td>
                           <td>{player.takes}</td>
@@ -788,7 +789,7 @@ function DurakHistory({ meeting }: { meeting: Meeting }) {
  */
 function GameHistory({ meeting }: { meeting: Meeting }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot, rename } = useNames(meeting);
   const [open, setOpen] = useState<string | null>(null);
   const games = useQuery({
     queryKey: ['poker-games', meeting.admission.roomId, snapshot.pokerGamesAt],
@@ -798,7 +799,7 @@ function GameHistory({ meeting }: { meeting: Meeting }) {
     placeholderData: keepPreviousData,
     staleTime: 10000,
   });
-  const list = [...(games.data ?? [])].reverse();
+  const list = [...rename(games.data ?? [])].reverse();
   if (games.isPending) return <p role="status">{t(($) => $.games.history.loading)}</p>;
   if (games.isError)
     return (

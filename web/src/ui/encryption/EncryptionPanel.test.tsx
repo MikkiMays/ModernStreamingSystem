@@ -246,6 +246,23 @@ it('три причины скрытого получателя — первым
   expect(first!.querySelectorAll('bdi')).toHaveLength(5);
 });
 
+it('вышел только что — раздел не о скрытом, а об ожидании новых ключей: своё имя у каждого отправителя', () => {
+  const left = (sender: string, hid: string, name: string) =>
+    ({ sender, hid, name, reason: 'departed', recent: true }) as const;
+  const warnings = [left('anna', '1', 'Вадим'), left('anna', '2', '\u2069Олег'), left('mama', '3', 'Вадим')];
+  show(state({ peers, view: { warnings } }));
+  expect(screen.queryByText('Скрытый получатель')).toBeNull();
+  const wait = 'Звук и видео вернутся, когда они придут.';
+  expect(rows('Ждём новые ключи от Аня')).toEqual([
+    `Вадим больше не во встрече, а новых ключей от Аня ещё нет. ${wait}`,
+    `Олег больше не во встрече, а новых ключей от Аня ещё нет. ${wait}`,
+  ]);
+  expect(rows('Ждём новые ключи от Мама')).toHaveLength(1);
+  const [first] = screen.getAllByRole('region');
+  expect(first!.querySelectorAll('bdi')).toHaveLength(5);
+  expect(first!.querySelector('[data-tone="warning"]')).toBeNull();
+});
+
 it('пустое на вид имя скрытого получателя — «Участник», знаков направления в нём нет', () => {
   const said = (name: string) => {
     show(state({ peers, view: { warnings: [{ sender: 'anna', hid: '1', name, reason: 'departed' }] } }));

@@ -120,6 +120,27 @@ describe('строка удержания над сценой', () => {
     expect(notice).not.toHaveAttribute('data-hold-notice');
   });
 
+  it.each([
+    ['только сокет событий', {}],
+    ['и сокет, и сигнал медиа', { signalHeld: true, holdNotice: true }],
+  ])(
+    'нет связи (%s), а кого-то не слышно из-за ключей — одна плашка об этом, без обещаний и кнопок',
+    (_, held) => {
+      render(<ControlNotice media={media(held)} control="recovering" unkeyed />);
+      const notices = screen.getAllByRole('status');
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toHaveTextContent(
+        /^Нет связи с сервером\. Ключи шифрования обновятся, когда она вернётся, — до этого кого-то может быть не слышно\.$/,
+      );
+      expect(screen.queryByRole('button')).toBeNull();
+    },
+  );
+
+  it('связь есть — о ключах говорит не эта строка', () => {
+    render(<ControlNotice media={media()} control="connected" unkeyed />);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('встреча восстанавливается (жёлтая плашка) — тихой строки нет', () => {
     render(
       <ControlNotice

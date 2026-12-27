@@ -14,6 +14,7 @@ import {
   expectEncryption,
 } from './core/meeting-encryption';
 import {
+  dropLinkSecret,
   modeRefusal,
   noteLinkSecret,
   rememberMode,
@@ -109,6 +110,8 @@ interface Road {
   expect: Expectation;
   /** Откуда пришли (экран входа); нет — перезагрузка, соседняя вкладка, возврат: как вошли раньше. */
   from?: Destination | null;
+  /** Взял ли человек секрет ссылки, о котором его спросили (Р-199); не спрашивали — поля нет. */
+  withLink?: boolean;
 }
 /**
  * Назад во встречу, в которой эта страница была. Место беседы (`place`) могли тем временем привязать к другой встрече, и
@@ -230,13 +233,14 @@ function Workspace() {
   const enter = async (
     admission: Admission,
     choices: EntryChoices & { microphoneTrack?: MediaStreamTrack; deafened?: DeafenedState },
-    { expect, from }: Road,
+    { expect, from, withLink }: Road,
   ) => {
     // Сервер открыл не ту встречу — или ту, но назвал открытой, а её ждут шифрованной. До всего, что её запоминает.
     const refusal = modeRefusal(admission, expect);
+    const secret = from && 'secret' in from ? from.secret : undefined;
     // Ссылка с кодом встречу не называла — назвал пропуск: секрет — её, и помнит его страница, даже если входить нельзя.
-    if (refusal !== 'room' && from?.kind === 'code' && from.secret)
-      noteLinkSecret(admission.roomId, from.secret);
+    if (refusal !== 'room' && secret) noteLinkSecret(admission.roomId, secret);
+    if (withLink === false) dropLinkSecret(admission.roomId);
     if (refusal) {
       choices.microphoneTrack?.stop();
       giveBack(admission);
@@ -258,6 +262,7 @@ function Workspace() {
       rememberMode(admission.roomId, admission.snapshot.e2ee!, {
         typed: from?.kind === 'code' && !from.expect ? from.code : undefined,
         told: admission.snapshot.code,
+        link: withLink ? secret : undefined,
       });
       const attempt = (opening.current = { meeting: next });
       setMeeting(null);
@@ -348,9 +353,9 @@ function Workspace() {
         ? (expect.room !== null || r.snapshot.code === next.code) && modeRefusal(r, expect) !== 'room'
         : next.kind === 'invite' && r.roomId === next.roomId,
     );
-    // Дальше ведёт прежняя запись, а секрет ссылки с кодом — в ней самой: встреча теперь известна.
-    if (cached && next.kind === 'code' && next.secret) noteLinkSecret(cached.roomId, next.secret);
-    setDestination(cached ? { kind: 'recent', admission: cached } : next);
+    // Дальше ведёт прежняя запись, а секрет ссылки едет с ней: экран входа о нём ещё спросит.
+    const secret = 'secret' in next ? next.secret : undefined;
+    setDestination(cached ? { kind: 'recent', admission: cached, ...(secret && { secret }) } : next);
     setPage('prejoin');
   };
   // Аналитика (R239): какой экран видит человек — главная, предвход или встреча.
@@ -632,8 +637,8 @@ function Workspace() {
           key={visit}
           destination={destination}
           onBack={home}
-          onJoin={(admission, choices) =>
-            enter(admission, choices, { expect: expectationOf(destination), from: destination })
+          onJoin={(admission, { withLink, ...choices }) =>
+            enter(admission, choices, { expect: expectationOf(destination), from: destination, withLink })
           }
           onElsewhere={goElsewhere}
         />

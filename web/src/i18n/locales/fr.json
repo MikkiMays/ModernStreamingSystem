@@ -3003,7 +3003,12 @@
       "unavailable": "Pour l'instant, uniquement sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "cannot": "Pour l'instant, le chiffrement de bout en bout ne fonctionne que sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "again": "Réessayer",
-      "meeting": "Réunion chiffrée"
+      "meeting": "Réunion chiffrée",
+      "link": {
+        "other": "Ce lien contient un autre secret. Votre appareil entrera avec celui de votre première entrée. Si le lien ne vient pas de la personne qui vous a invité, ne vous y fiez pas.",
+        "asks": "Vous avez déjà rejoint cette réunion sans ce lien. Avec lui, votre appareil fera entrer de lui-même tous ceux qui l'ont. Choisissez-le seulement s'il vient d'une personne de confiance.",
+        "take": "Entrer avec ce lien"
+      }
     },
     "connecting": "Connexion…",
     "join": "Rejoindre la réunion",
@@ -4588,7 +4593,8 @@
       "nokey": "Pas de clé",
       "nokeyHint": "Impossible de déchiffrer ce participant. Cord redemande la clé",
       "reconnect": "Reconnexion…",
-      "hidden": "Destinataire caché"
+      "hidden": "Destinataire caché",
+      "renewing": "En attente de nouvelles clés"
     },
     "name": {
       "fromServer": "Nom communiqué par le serveur : le participant ne l'a pas encore confirmé",
@@ -4626,12 +4632,17 @@
       "outside": "{{sender}} chiffre pour {{name}}, mais selon le serveur ce participant n'est pas dans la réunion",
       "others": "Autres destinataires de ce type : {{n}}"
     },
+    "renewing": {
+      "title": "En attente des nouvelles clés de {{sender}}",
+      "text": "{{name}} n'est plus dans la réunion et les nouvelles clés de {{sender}} ne sont pas encore arrivées. Le son et la vidéo reviendront à leur arrivée."
+    },
     "nokey": {
       "rejoining": "Mise à jour des clés de chiffrement…",
       "title": "Pas de clé de chiffrement",
       "text": "Impossible de déchiffrer les participants. Cord redemande les clés.",
       "action": "Se reconnecter"
     },
+    "outage": "Pas de connexion au serveur. Les clés de chiffrement seront mises à jour à son retour ; d'ici là, il se peut que vous n'entendiez pas quelqu'un.",
     "overflow": {
       "title": "Il faut se reconnecter",
       "text": "Trop de participants se sont succédé pendant cette réunion : les nouveaux ne pourront pas vous entendre."

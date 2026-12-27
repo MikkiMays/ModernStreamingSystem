@@ -2971,7 +2971,12 @@
       "unavailable": "Vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "cannot": "Ende-zu-Ende-Verschlüsselung funktioniert vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "again": "Noch einmal versuchen",
-      "meeting": "Verschlüsseltes Meeting"
+      "meeting": "Verschlüsseltes Meeting",
+      "link": {
+        "other": "Dieser Link enthält ein anderes Geheimnis. Dein Gerät tritt mit dem bei, mit dem du zuerst beigetreten bist. Kommt der Link nicht von der Person, die dich eingeladen hat, vertraue ihm nicht.",
+        "asks": "Du warst schon ohne diesen Link in diesem Meeting. Mit ihm lässt dein Gerät jeden, der ihn hat, von selbst herein. Wähle ihn nur, wenn er von jemandem kommt, dem du vertraust.",
+        "take": "Mit diesem Link beitreten"
+      }
     },
     "connecting": "Verbinden…",
     "join": "Meeting beitreten",
@@ -4544,7 +4549,8 @@
       "nokey": "Kein Schlüssel",
       "nokeyHint": "Dieser Teilnehmer lässt sich nicht entschlüsseln. Cord fordert den Schlüssel erneut an",
       "reconnect": "Verbindet sich neu…",
-      "hidden": "Verborgener Empfänger"
+      "hidden": "Verborgener Empfänger",
+      "renewing": "Warten auf neue Schlüssel"
     },
     "name": {
       "fromServer": "Den Namen hat der Server genannt: Der Teilnehmer hat ihn noch nicht bestätigt",
@@ -4582,12 +4588,17 @@
       "outside": "{{sender}} verschlüsselt für {{name}}, laut Server ist dieser Teilnehmer aber nicht im Meeting",
       "others": "Weitere solche Empfänger: {{n}}"
     },
+    "renewing": {
+      "title": "Warten auf neue Schlüssel von {{sender}}",
+      "text": "{{name}} ist nicht mehr im Meeting, und die neuen Schlüssel von {{sender}} sind noch nicht da. Ton und Video kommen zurück, sobald sie eintreffen."
+    },
     "nokey": {
       "rejoining": "Verschlüsselungsschlüssel werden erneuert…",
       "title": "Kein Schlüssel für die Verschlüsselung",
       "text": "Die Teilnehmer lassen sich nicht entschlüsseln. Cord fordert die Schlüssel erneut an.",
       "action": "Neu verbinden"
     },
+    "outage": "Keine Verbindung zum Server. Die Schlüssel werden erneuert, sobald sie zurück ist – bis dahin hörst du vielleicht jemanden nicht.",
     "overflow": {
       "title": "Du musst dich neu verbinden",
       "text": "In diesem Meeting haben zu viele Teilnehmer gewechselt: Neue werden dich nicht hören können."

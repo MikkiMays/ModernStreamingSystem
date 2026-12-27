@@ -121,7 +121,7 @@ export function ParticipantMenu({
     <>
       {/* Здесь решают, впускать ли: имя — то же, что в вопросе у двери, а не слово сервера. */}
       <strong className="participant-menu__name">
-        <PeerName meeting={meeting} id={person.id} name={person.name} own={!remote} />
+        <PeerName meeting={meeting} id={person.id} name={person.name} said={person.said} own={!remote} />
       </strong>
       <TileReason meeting={meeting} id={person.id} />
       <AdmitItem Item={Item} meeting={meeting} person={person} />

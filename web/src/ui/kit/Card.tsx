@@ -1,11 +1,11 @@
-import type { HTMLAttributes } from 'react';
+import type { ComponentProps } from 'react';
 
 /**
  * Карточка: поверхность первого уровня с лёгкой тенью вместо рамки. `interactive` — вся
  * карточка нажимается (строка избранного): появляется подсветка при наведении и кольцо фокуса.
  * `level` поднимает её выше — для всплывающих блоков без меню и диалога.
  */
-export interface CardProps extends HTMLAttributes<HTMLDivElement> {
+export interface CardProps extends ComponentProps<'div'> {
   interactive?: boolean;
   level?: 1 | 2 | 3;
   padding?: 'none' | 'sm' | 'md' | 'lg';

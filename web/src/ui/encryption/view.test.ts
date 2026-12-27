@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { EncryptionState, EncryptionView } from '../../core/meeting-encryption';
 import { encryptionState as state, tilesOf } from './testing';
 import {
+  amid,
   bannerOf,
   doorOf,
   heard,
@@ -9,6 +10,7 @@ import {
   nameOf,
   panelOf,
   tileNote,
+  unkeyed,
   unverified,
   waits,
   type MarkKind,
@@ -173,6 +175,62 @@ const secret = (sender: string, over: Partial<EncryptionView['warnings'][number]
   name: 'Вадим',
   reason: 'departed' as const,
   ...over,
+});
+
+/** Вышел только что, и уход видело само устройство. */
+const parted = (sender: string, hid = 'h1') => secret(sender, { hid, recent: true });
+
+describe('единственный скрытый получатель — только что вышедший: ждём ключ, а не бьём тревогу (Р-199)', () => {
+  const order = ['anna', 'boris'];
+  const all = (value: EncryptionState) => ({
+    tile: tileNote(value, late(value), 'anna'),
+    banner: bannerOf(value, late(value)),
+    panel: (({ hidden, renewing }) => [hidden.length, renewing.length])(panelOf(value, late(value), order)!),
+  });
+  const calm = {
+    tile: 'renewing',
+    banner: { kind: 'renewing', sender: 'anna', name: 'Вадим' },
+    panel: [0, 1],
+  };
+  const alarm = { tile: 'hidden', banner: { kind: 'hidden', sender: 'anna' } };
+
+  it('плитка, плашка и панель говорят одно и то же, и тоже не раньше пяти секунд', () => {
+    const value = state({ peers: together, view: { warnings: [parted('anna')] } });
+    expect(all(value)).toEqual(calm);
+    const soon = new Set(['entry']);
+    expect([tileNote(value, soon, 'anna'), bannerOf(value, soon)]).toEqual([null, null]);
+    expect(panelOf(value, soon, order)).toMatchObject({ hidden: [], renewing: [] });
+  });
+
+  it('минута прошла — прежние слова сразу: срок показа у них общий', () => {
+    const value = state({ view: { warnings: [secret('anna')] } });
+    expect(all(value)).toEqual({ ...alarm, panel: [1, 0] });
+  });
+
+  it.each([
+    ['ушёл давно', [parted('anna'), secret('anna', { hid: 'h2' })], [2, 0]],
+    ['никому не известен', [parted('anna'), secret('anna', { hid: 'h2', reason: 'unknown' })], [2, 0]],
+    ['по снимку вне встречи', [parted('anna'), secret('anna', { hid: 'h2', reason: 'outside' })], [2, 0]],
+  ] as const)('рядом с ним ещё один, и он %s — спокойных слов нет', (_, warnings, panel) => {
+    expect(all(state({ view: { warnings: [...warnings] } }))).toEqual({ ...alarm, panel });
+  });
+
+  it('второй ещё не отстоял свои пять секунд — о нём молчим, но и спокойно уже не говорим', () => {
+    const value = state({ view: { warnings: [parted('anna'), secret('anna', { hid: 'h2' })] } });
+    expect(bannerOf(value, new Set(['hidden:anna:h1']))).toEqual(alarm.banner);
+  });
+
+  it('вышли двое — оба только что: спокойно; предупреждений больше, чем показано, — нет', () => {
+    const warnings = [parted('anna'), parted('anna', 'h2')];
+    expect(all(state({ view: { warnings } }))).toEqual({ ...calm, panel: [0, 2] });
+    expect(all(state({ view: { warnings, warningsMore: 1 } }))).toEqual({ ...alarm, panel: [2, 0] });
+  });
+
+  it('у одного отправителя — вышедший, у другого — чужой: плашка о чужом, панель об обоих', () => {
+    const value = state({ view: { warnings: [parted('anna'), secret('boris', { reason: 'unknown' })] } });
+    expect(all(value)).toEqual({ ...calm, banner: { kind: 'hidden', sender: 'boris' }, panel: [1, 1] });
+    expect(tileNote(value, late(value), 'boris')).toBe('hidden');
+  });
 });
 
 describe('плашка плитки (e2ee-ui §5)', () => {
@@ -528,6 +586,75 @@ describe('плашки о ключах на сцене (e2ee-ui §9, §10)', () 
   it('здоровая, начинающаяся и кончившаяся встреча плашек не имеет', () => {
     for (const value of [state(), state({ phase: 'starting', view: null }), state({ phase: 'ended' })])
       expect(bannerOf(value, late(value))).toBeNull();
+  });
+});
+
+describe('связи нет — ключи ни при чём (Р-199)', () => {
+  const deaf = { overall: 'no-key' as const, rcp: ['anna', 'boris'] };
+  const both = tilesOf({ anna: 'no-key', boris: 'no-key' });
+  const mute = state({ peers: together, view: { ...deaf, tiles: both } });
+  const kinds = (value: EncryptionState) => [
+    bannerOf(value, late(value))?.kind ?? null,
+    markOf(value, late(value))?.kind,
+    panelOf(value, late(value), [])?.kind,
+  ];
+
+  it('все, от кого нет ключа, переподключаются — общей плашки нет, знак и панель о ключах не тревожат', () => {
+    const value = amid(mute, new Set(['anna', 'boris']));
+    expect(kinds(value)).toEqual([null, 'secured', 'secured']);
+    expect(tileNote(value, late(value), 'anna')).toBe('reconnect');
+  });
+
+  it('хоть один на связи, а ключа от него нет, — плашка как была', () => {
+    const value = amid(mute, new Set(['anna']));
+    expect(kinds(value)).toEqual(['nokey', 'nokey', 'nokey']);
+    expect([tileNote(value, nothing, 'anna'), tileNote(value, nothing, 'boris')]).toEqual([
+      'reconnect',
+      'nokey',
+    ]);
+  });
+
+  it('ключа нет, потому что ждём новый после ухода третьего, — плашка об этом; минута прошла — прежняя', () => {
+    const waiting = (warning: ReturnType<typeof secret>) =>
+      state({ peers: together, view: { ...deaf, tiles: both, warnings: [warning] } });
+    expect(kinds(amid(waiting(parted('anna')), new Set(['boris'])))).toEqual([
+      'renewing',
+      'secured',
+      'secured',
+    ]);
+    expect(kinds(amid(waiting(secret('anna')), new Set(['boris'])))[0]).toBe('nokey');
+    expect(kinds(amid(waiting(parted('anna')), nothing))[0]).toBe('nokey');
+  });
+
+  it('объяснять нечего — тот же предмет: здоровая встреча, без участников, ещё не начатая', () => {
+    const all = new Set(['anna', 'boris']);
+    const fine = state({ view: { tiles: tilesOf({ anna: 'ok', boris: 'waiting' }) } });
+    for (const value of [
+      fine,
+      state({ view: { overall: 'no-key' } }),
+      state({ phase: 'starting', view: null }),
+    ])
+      expect(amid(value, all)).toBe(value);
+    expect(amid(mute, nothing)).toBe(mute);
+  });
+
+  it('обещать звук можно, только когда модуль работает, предупреждений нет и ключ есть от каждого', () => {
+    expect(unkeyed(state({ view: { tiles: tilesOf({ anna: 'ok', boris: 'ok' }) } }))).toBe(false);
+    expect(unkeyed(state({ view: { tiles: [] } }))).toBe(false);
+    expect(unkeyed(mute)).toBe(true);
+    for (const tile of ['waiting', 'reconnect'] as const)
+      expect(unkeyed(state({ view: { tiles: tilesOf({ anna: 'ok', mama: tile }) } })), tile).toBe(true);
+    // Приостановлен и тот, от кого ключ есть, и тот, о ком слова спокойные.
+    for (const warning of [secret('anna'), parted('anna')])
+      expect(unkeyed(state({ view: { tiles: tilesOf({ anna: 'ok' }), warnings: [warning] } }))).toBe(true);
+    // Модуль ещё не начал или уже не ведёт: слышно ли кого-то, неизвестно.
+    for (const value of [
+      null,
+      state({ phase: 'starting', view: null }),
+      state({ view: { phase: 'idle', publish: false, tiles: [] } }),
+      state({ phase: 'rejoining', view: { tiles: tilesOf({ anna: 'ok' }) } }),
+    ])
+      expect(unkeyed(value)).toBe(true);
   });
 });
 

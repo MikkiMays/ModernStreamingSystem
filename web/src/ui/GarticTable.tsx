@@ -24,6 +24,7 @@ import { allowed } from '../core/permissions';
 import { GameSideButton, useGameSide } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { IconButton, useStore } from './primitives';
+import { useNames } from './encryption/use-names';
 import GarticCanvas, { GarticPicture, type GarticCanvasHandle } from './GarticCanvas';
 import '../gartic.css';
 import { failureText } from '../core/failure';
@@ -35,7 +36,7 @@ type SendCommand = (
 ) => Promise<unknown>;
 
 export default function GarticTable({ meeting }: { meeting: Meeting }) {
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const table = snapshot.gartic;
   if (!table) return null;
   const host = allowed(snapshot, meeting.admission.participantId, 'gartic.manage');

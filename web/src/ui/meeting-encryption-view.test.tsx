@@ -38,7 +38,11 @@ afterEach(() => {
 });
 
 const names = ['Мама', 'Дима', 'Олег'];
-function open(encryption: ReturnType<typeof state> | null, onAgain?: () => void) {
+function open(
+  encryption: ReturnType<typeof state> | null,
+  onAgain?: () => void,
+  { e2ee = !!encryption, status = 'CONNECTED' } = {},
+) {
   const media = new Store<Record<string, unknown>>({ status: 'connected', error: null, blocked: null });
   const store = <T,>(value: T) => new Store(value);
   const meeting = {
@@ -46,7 +50,7 @@ function open(encryption: ReturnType<typeof state> | null, onAgain?: () => void)
       roomId: 'room',
       participantId: 'me',
       credential: 'token',
-      snapshot: { e2ee: encryption ? 1 : undefined },
+      snapshot: { e2ee: e2ee ? 1 : undefined },
     },
     encryption: new Store(encryption),
     snapshot: store({
@@ -55,13 +59,13 @@ function open(encryption: ReturnType<typeof state> | null, onAgain?: () => void)
       messages: [],
       participants: [
         { id: 'me', name: 'Я', status: 'CONNECTED' },
-        ...names.map((name, at) => ({ id: `view-${at}`, name, status: 'CONNECTED' })),
+        ...names.map((name, at) => ({ id: `view-${at}`, name, status })),
       ],
     }),
     ended: store(null),
     messagesKept: store(false),
     over: store(false),
-    unstarted: store(false),
+    unstarted: store(null),
     chatOpen: store(false),
     viewing: store(null),
     stageAway: store(null),
@@ -134,6 +138,40 @@ it('связь восстанавливается — видна только п
   expect(screen.getByText('Возвращаемся в разговор')).toBeInTheDocument();
 });
 
+const banners = () =>
+  [...document.querySelectorAll('.control-banner, .recovery-banner')].map((one) => one.textContent);
+it('нет связи с сервером: пока слышно всех — слова прежние, а не слышно из-за ключей — одна честная плашка', () => {
+  const { meeting } = open(state({ view: { tiles: tilesOf({ 'view-0': 'ok' }) } }));
+  act(() => meeting.control.state.set('recovering'));
+  expect(banners()).toEqual(['Восстанавливаем чат и управление. Аудио и видео продолжают работать.']);
+  act(() => meeting.encryption.set(state({ view: { tiles: tilesOf({ 'view-0': 'no-key' }) } })));
+  expect(banners()).toEqual([
+    'Нет связи с сервером. Ключи шифрования обновятся, когда она вернётся, — до этого кого-то может быть не слышно.',
+  ]);
+  expect(screen.queryByRole('button', { name: 'Переподключиться' })).toBeNull();
+  act(() => meeting.control.state.set('connected'));
+  expect(banners()).toEqual([]);
+});
+
+const deaf = { overall: 'no-key', tiles: tilesOf({ 'view-0': 'no-key', 'view-1': 'no-key' }) } as const;
+it.each<[string, ReturnType<typeof state> | null, string?]>([
+  ['меня ещё не впустили', state({ hasLink: false, view: { ...guests.view, overall: 'waiting' } })],
+  ['вошедший без ключа', state({ view: { tiles: tilesOf({ 'view-0': 'ok', 'view-1': 'waiting' }) } })],
+  ['отправители сами переподключаются', state({ view: deaf }), 'RECOVERING'],
+  ['ключи возвращаются', state({ phase: 'rejoining', view: null })],
+  ['модуль ключей не начал', null],
+])('нет связи с сервером, %s — звука не обещает никто', (_, encryption, status) => {
+  const { meeting } = open(encryption, undefined, { e2ee: true, status });
+  act(() => meeting.control.state.set('recovering'));
+  expect(banners()).toEqual([expect.stringMatching(/^Нет связи с сервером\./)]);
+});
+
+it('открытая встреча без связи с сервером — слова прежние', () => {
+  const { meeting } = open(null);
+  act(() => meeting.control.state.set('recovering'));
+  expect(banners()).toEqual(['Восстанавливаем чат и управление. Аудио и видео продолжают работать.']);
+});
+
 it('встреча кончилась — о ключах больше ни слова', () => {
   const { meeting } = open(state({ view: { overall: 'no-key', tiles: tilesOf({ 'view-0': 'no-key' }) } }));
   act(() => meeting.ended.set('Встреча завершена'));
@@ -148,11 +186,22 @@ it('шифрование не началось — «Войти заново» �
   const buttons = () => screen.getAllByRole('button').map((button) => button.textContent);
   expect(buttons()).toEqual(['На главную']);
   expect(screen.getByText(/Спасибо за разговор/)).toBeInTheDocument();
-  act(() => meeting.unstarted.set(true));
+  act(() => meeting.unstarted.set('again'));
   expect(buttons()).toEqual(['Войти заново', 'На главную']);
   expect(screen.queryByText(/Спасибо за разговор/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Войти заново' }));
   expect(onAgain).toHaveBeenCalledOnce();
+});
+
+it('браузер так не умеет — разговора не было: ни благодарности, ни «Войти заново»', () => {
+  const { meeting } = open(state({ phase: 'starting', view: null }), vi.fn());
+  act(() => {
+    meeting.unstarted.set('final');
+    meeting.ended.set('Эта встреча зашифрована');
+  });
+  expect(screen.getByRole('heading', { name: 'Эта встреча зашифрована' })).toBeInTheDocument();
+  expect(document.querySelector('.ended-stage p')).toBeNull();
+  expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['На главную']);
 });
 
 it('вышел из идущей встречи — читать переписку и файлы не зовут: в зашифрованной их нет', () => {

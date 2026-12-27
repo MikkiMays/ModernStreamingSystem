@@ -28,11 +28,13 @@ import { Track } from 'livekit-client';
 import { Services } from './Services';
 import { ParticipantMenu } from './ParticipantMenu';
 import { ChatOff } from './encryption/ChatOff';
+import { useNames } from './encryption/use-names';
 import { PeerName } from './encryption/names';
 import { PersonVia } from './person-via';
 import { allowed } from '../core/permissions';
 import { serverInfo } from '../core/session';
 import { humans } from '../core/people';
+import { told } from '../core/peer-names';
 import {
   composerHeight,
   DEFAULT_FILE_MAX_BYTES,
@@ -66,7 +68,7 @@ export function Sidebar({
   onInvite: () => void;
 }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const revision = useStore(meeting.fileRevision);
   const ended = useStore(meeting.ended);
   const over = useStore(meeting.over);
@@ -323,13 +325,24 @@ export function Sidebar({
           </div>
           <div className="participant-list">
             {people
-              .filter((p) => p.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()))
+              // Ищут и того, чьё имя в списке пока со слов сервера, с пометкой.
+              .filter((p) =>
+                [p.name, told(p)].some((name) =>
+                  name.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
+                ),
+              )
               .map((p) => (
                 <ParticipantMenu className="participant-row" key={p.id} meeting={meeting} person={p}>
                   <VoiceAvatar meeting={meeting} person={p} />
                   <div className="participant-info">
                     <strong>
-                      <PeerName meeting={meeting} id={p.id} name={p.name} own={p.id === self?.id} />
+                      <PeerName
+                        meeting={meeting}
+                        id={p.id}
+                        name={p.name}
+                        said={p.said}
+                        own={p.id === self?.id}
+                      />
                       {p.id === self?.id ? t(($) => $.sidebar.you) : ''}
                     </strong>
                     {/* Гость по пропуску (шаг 4б, волна 2): вместо «Участник» — кто его привёл; выдавший удалил

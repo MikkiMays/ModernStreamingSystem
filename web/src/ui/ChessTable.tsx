@@ -43,6 +43,7 @@ import { useChessSounds } from './useGameSounds';
 import { GameSideButton, useGameSide } from './game-side';
 import { IntegrationBarSlot, StageExitButton } from './IntegrationBar';
 import { IconButton, Modal, useStore } from './primitives';
+import { useNames } from './encryption/use-names';
 import { failureText } from '../core/failure';
 
 interface Drag {
@@ -67,7 +68,7 @@ interface Hand {
 const PROMOTIONS = ['q', 'r', 'b', 'n'] as const;
 
 export default function ChessTable({ meeting }: { meeting: Meeting }) {
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const table = snapshot.chess;
   return table ? <ChessGame key={table.id} meeting={meeting} table={table} /> : null;
 }
@@ -75,7 +76,7 @@ export default function ChessTable({ meeting }: { meeting: Meeting }) {
 function ChessGame({ meeting, table }: { meeting: Meeting; table: ChessState }) {
   const { t } = useTranslation();
   const side = useGameSide('chess', { stay: ['.chess-playing-area'], enter: ['.chess-sidebar'] });
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const connection = useStore(meeting.control.state);
   const me = meeting.admission.participantId;
   const color: ChessColor | null =

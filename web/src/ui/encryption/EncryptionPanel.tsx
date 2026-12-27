@@ -2,12 +2,13 @@ import { EyeOff, KeyRound, Lock, ShieldCheck, ShieldQuestionMark } from 'lucide-
 import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EncryptionState, EncryptionView } from '../../core/meeting-encryption';
+import { shownName } from '../../core/peer-names';
 import { Button } from '../kit';
 import { AdmitButton } from './AdmitButton';
 import type { Moments } from './desk';
-import { CardFace, CardName, cardName, named, Phrase, type Named } from './names';
+import { CardFace, CardName, cardName, named, Parted, Phrase, type Named } from './names';
 import { useSteady } from './steady';
-import { panelOf, shownName, type PanelView } from './view';
+import { panelOf, type PanelView } from './view';
 
 /**
  * Панель «Шифрование»: кто получает мой ключ, кто нет, и что сервер видит всё равно. Разделы идут подряд, без
@@ -72,6 +73,29 @@ export function EncryptionPanel({
           </ul>
         </Section>
       )}
+
+      {[...new Set(panel.renewing.map(({ sender }) => sender))].map((id) => {
+        const sender = named(t, peer(id));
+        return (
+          <Section
+            key={id}
+            title={
+              <Phrase text={(slots) => t(($) => $.encryption.renewing.title, slots)} parts={{ sender }} />
+            }
+            icon={<KeyRound aria-hidden="true" />}
+          >
+            <ul className="encryption-panel__facts">
+              {panel.renewing
+                .filter((warning) => warning.sender === id)
+                .map(({ hid, name }) => (
+                  <li key={hid}>
+                    <Parted sender={sender} name={name} />
+                  </li>
+                ))}
+            </ul>
+          </Section>
+        );
+      })}
 
       <div className="encryption-panel__section encryption-panel__state">
         {panel.kind === 'nokey' ? <KeyRound aria-hidden="true" /> : <Lock aria-hidden="true" />}
@@ -208,7 +232,7 @@ function Section({
   nested = false,
   children,
 }: {
-  title: string;
+  title: ReactNode;
   count?: number;
   icon?: ReactNode;
   tone?: 'warning';

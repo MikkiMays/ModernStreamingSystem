@@ -3504,7 +3504,11 @@ export class MediaSession {
           tiles.push({
             id: publication.trackSid,
             participantId: participant.identity,
-            name: participant.name || this.names.get(participant.identity) || t(($) => $.media.participant),
+            // В зашифрованной встрече слово медиасервера — слово сервера: имя даёт страница, из карточки (Р-199).
+            name:
+              (!this.sealed() && participant.name) ||
+              this.names.get(participant.identity) ||
+              t(($) => $.media.participant),
             source: publication.source,
             track: publication.track,
             local: participant.isLocal,

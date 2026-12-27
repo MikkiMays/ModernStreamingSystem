@@ -90,11 +90,9 @@ class Glue {
     this.media = (options.media ?? createEncryptedMedia)();
     const secret = secretFor(roomId);
     this.link = secret && readLinkSecret(secret.k, secret.kg);
-    this.shown = new Shown(meeting.encryption, this.me, {
-      hasLink: this.link !== null,
-      approve: this.approve,
-      rejoin: () => this.rejoin('human'),
-    });
+    const rejoin = () => this.rejoin('human');
+    const own = { hasLink: this.link !== null, approve: this.approve, rejoin };
+    this.shown = new Shown(meeting.encryption, this.me, own, this.env);
   }
 
   async raise(): Promise<void> {

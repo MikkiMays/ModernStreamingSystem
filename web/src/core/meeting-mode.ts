@@ -9,9 +9,13 @@ import { linkFragment, type LinkFragment } from './link-fragment';
  * открытую, нельзя ({@link modeRefusal}). Номер встречи в ответе — тоже слово сервера: поэтому каждая дорога сначала
  * говорит, чего ждёт ({@link Expectation}), а ответ сверяется с этим.
  *
- * СЕКРЕТ. С устройства он не уходит: ни в запрос, ни в журнал, ни в отчёт. Из адреса — в память страницы, а когда
- * встреча назвалась шифрованной — в хранилище устройства, иначе вход из истории или избранного был бы входом «по коду».
- * Секрет ссылки в открытую встречу в хранилище не попадает.
+ * СЕКРЕТ. С устройства он не уходит: ни в запрос, ни в журнал, ни в отчёт. С нажатием «Войти» — в память страницы, а
+ * когда встреча назвалась шифрованной — в хранилище устройства, иначе вход из истории или избранного был бы входом «по
+ * коду». Секрет ссылки в открытую встречу в хранилище не попадает.
+ *
+ * ДОВЕРИЕ. У кого есть секрет, того устройство впускает само, поэтому молча он меняться не должен (Р-199). Первый
+ * остаётся в силе (Р-196), а встрече, известной без секрета, его даёт только человек — на экране входа
+ * ({@link linkAgainst}).
  *
  * Хранилище закрыто, переполнено или с чужой записью — память до закрытия страницы, без ошибки: вход от неё не зависит.
  */
@@ -36,7 +40,7 @@ interface Room {
 }
 type Rooms = Map<string, Room>;
 
-/** Секреты ссылок, с которыми пришли на эту страницу (или созданные на ней). */
+/** Секреты ссылок, по которым на этой странице входили, и созданных на ней встреч. */
 const noted = new Map<string, LinkFragment>();
 /** Имена, с которыми вошли на этой странице; `null` — человек его не набирал: имя дала служба Telegram. */
 const names = new Map<string, string | null>();
@@ -90,15 +94,18 @@ function recall(roomId: string): Room | null {
   return rooms.get(roomId) ?? null;
 }
 
+const linkOf = ({ link }: Room): LinkFragment | null =>
+  typeof link === 'string' ? linkFragment(link) : null;
+
 /** Секрет, с которым на этом устройстве уже входили в эту встречу. */
 function storedSecret(roomId: string): LinkFragment | null {
-  const { link } = recall(roomId) ?? {};
-  return typeof link === 'string' ? linkFragment(link) : null;
+  const known = recall(roomId);
+  return known && linkOf(known);
 }
 
 /**
- * Секрет из только что разобранной ссылки (или только что созданный): в памяти страницы, по номеру встречи. Живёт, какой
- * бы дорогой человек потом ни вошёл: страница подменяет ссылку «недавней встречей», и секрет с ней не теряется.
+ * Секрет ссылки, по которой входят (или только что созданный), — в памяти страницы, по номеру встречи. Зовёт это сам
+ * вход, а не разбор ссылки: что её открыли, ещё не значит, что ей поверили.
  *
  * С секретом сюда уже входили — другой не принимается (Р-196): ссылку с кодом встречи и любым секретом может написать
  * каждый, кто знает девять цифр, и после неё устройство впускало бы написавшего само, а своих держало бы у двери.
@@ -106,6 +113,21 @@ function storedSecret(roomId: string): LinkFragment | null {
 export function noteLinkSecret(roomId: string, secret: LinkFragment): void {
   const own = storedSecret(roomId);
   if (!own || written(own) === written(secret)) noted.set(roomId, secret);
+}
+
+/** Человек вошёл, не взяв секрета ссылки: странице он больше не нужен. */
+export function dropLinkSecret(roomId: string): void {
+  noted.delete(roomId);
+}
+
+/** Чем ссылка меняет то, кому устройство доверяет: у него секрет другой — или секрета нет, хотя во встрече уже были. */
+export type LinkDispute = 'other' | 'asks';
+
+/** `null` — ничем: встреча незнакома или секрет тот же. `was` — страница сама видела её шифрованной. */
+export function linkAgainst(roomId: string, secret: LinkFragment, was = false): LinkDispute | null {
+  const own = storedSecret(roomId);
+  if (own) return written(own) === written(secret) ? null : 'other';
+  return was || recall(roomId) ? 'asks' : null;
 }
 
 /** Вошли: под каким именем — раньше, чем встреча открылась. `null` — имя дала служба Telegram, прежнее не годится. */
@@ -121,19 +143,23 @@ export function typedName(roomId: string): string | null {
   return typeof name === 'string' ? name : null;
 }
 
-/** Что ещё известно о входе: код, который набрал человек (`typed`), и код, который назвал сервер (`told`). */
+/**
+ * Что ещё известно о входе: код, который набрал человек (`typed`), код, который назвал сервер (`told`), и секрет, с
+ * которым человек решил войти в знакомую встречу (`link`).
+ */
 interface EntryDetails {
   typed?: string;
   told?: string;
+  link?: LinkFragment;
 }
 
 /**
  * Встреча шифрована (`mode` — число из снимка): запомнить режим и перенести в хранилище секрет её ссылки, если он есть.
  * С этого входа секрет закреплён за встречей.
  */
-export function rememberMode(roomId: string, mode: number, { typed, told }: EntryDetails = {}): void {
+export function rememberMode(roomId: string, mode: number, { typed, told, link }: EntryDetails = {}): void {
   if (!isMode(mode)) return;
-  const [secret, name] = [secretFor(roomId), typedName(roomId)];
+  const [secret, name] = [secretFor(roomId) ?? link, typedName(roomId)];
   const before = recall(roomId);
   const code = typed ?? before?.code ?? told;
   kept.set(roomId, {
@@ -152,11 +178,12 @@ export function rememberedMode(roomId: string): number | null {
 }
 
 /**
- * Секрет, запомненный устройством, а без него — ссылки этой страницы. В таком порядке: пока чужая ссылка ждала на экране
- * входа, соседняя вкладка могла войти по своей.
+ * Секрет знакомой встречи — тот, с которым в неё вошли, или никакого; незнакомой — ссылки, по которой входят.
+ * Спрашивается каждый раз: пока ссылка ждала на экране входа, соседняя вкладка могла войти по своей — или по коду.
  */
 export function secretFor(roomId: string): LinkFragment | null {
-  return storedSecret(roomId) ?? noted.get(roomId) ?? null;
+  const known = recall(roomId);
+  return known ? linkOf(known) : (noted.get(roomId) ?? null);
 }
 
 /** Почему встреча обязана быть шифрованной: её такой создают, в ссылке был секрет, такой её здесь уже знают. */

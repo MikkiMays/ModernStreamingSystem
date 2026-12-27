@@ -36,6 +36,7 @@ import { stageOccupant, stageView } from '../core/stage-view';
 import { presentations, type Presentation } from '../core/presentation';
 import { ParticipantMenu } from './ParticipantMenu';
 import { PeerName } from './encryption/names';
+import { useNames } from './encryption/use-names';
 import { TileNote, UnverifiedSign } from './encryption/TileNote';
 import { PersonVia } from './person-via';
 import { Avatar, useMediaQuery, useStore } from './primitives';
@@ -304,7 +305,7 @@ export function Stage({
   onInvite?: (() => void) | undefined;
 }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   const participants = snapshot.participants;
   const tracks = useStore(meeting.media.tracks);
   const viewing = useStore(meeting.viewing);
@@ -495,7 +496,7 @@ export function Stage({
             !mic && <MicOff size={16} aria-label={t(($) => $.stage.micOff)} />
           )}
           <span>
-            <PeerName meeting={meeting} id={person.id} name={person.name} own={mine} />
+            <PeerName meeting={meeting} id={person.id} name={person.name} said={person.said} own={mine} />
             {mine ? t(($) => $.stage.you) : ''}
           </span>
           {/* Откуда человек (шаг 4а): знак после имени, цветом подписи. */}

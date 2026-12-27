@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FriendlyError } from './failure';
-import { expectationOf, parseInvite, type Destination } from './invitation';
+import { expectationOf, linkDispute, parseInvite, type Destination } from './invitation';
 import { rememberMode, UNKNOWN } from './meeting-mode';
 
 describe('чего ждать от сервера, входя туда (expectationOf)', () => {
@@ -46,6 +46,37 @@ describe('чего ждать от сервера, входя туда (expectat
     // Ссылка с кодом и секретом: встречи не называет, а требует.
     const byCode = { kind: 'code', code: '111111111', secret } as Destination;
     expect(expectationOf(byCode)).toEqual({ room: null, encrypted: 'link', code: '111111111' });
+  });
+});
+
+describe('о чём ссылка спорит с памятью устройства (linkDispute, Р-199)', () => {
+  const room = (n: number) => `${String(n).padStart(8, '0')}-3333-4444-5555-666666666666`;
+  const [NEW, BY_CODE, BY_LINK] = [room(1), room(2), room(3)];
+  const invite = 'a'.repeat(43);
+  const [own, foreign] = [
+    { k: 'TGluay1zZWNyZXQtay0xNg', kg: null },
+    { k: 'QUFBQUFBQUFBQUFBQUFBQQ', kg: null },
+  ];
+  rememberMode(BY_CODE, 1, { typed: '333333333' });
+  rememberMode(BY_LINK, 1, { told: '444444444', link: own });
+  const recent = (roomId: string, e2ee?: number) =>
+    ({ kind: 'recent', admission: { roomId, snapshot: { e2ee } }, secret: own }) as unknown as Destination;
+
+  it.each<[string, Destination | null, string | null]>([
+    ['новая встреча', null, null],
+    ['незнакомая встреча', { kind: 'invite', roomId: NEW, invite, secret: own }, null],
+    ['незнакомый код', { kind: 'code', code: '111111111', secret: own }, null],
+    ['известная, ссылка без секрета', { kind: 'invite', roomId: BY_CODE, invite }, null],
+    ['были по коду — приглашение', { kind: 'invite', roomId: BY_CODE, invite, secret: own }, 'asks'],
+    ['были по коду — код и секрет', { kind: 'code', code: '333333333', secret: own }, 'asks'],
+    ['были по коду — запись вкладки', recent(BY_CODE, 1), 'asks'],
+    ['запись вкладки помнит шифрованную, а устройство — нет', recent(NEW, 1), 'asks'],
+    ['запись вкладки об открытой', recent(NEW), null],
+    ['та же ссылка', { kind: 'code', code: '444444444', secret: own }, null],
+    ['другая — приглашение', { kind: 'invite', roomId: BY_LINK, invite, secret: foreign }, 'other'],
+    ['другая — код и секрет', { kind: 'code', code: '444444444', secret: foreign }, 'other'],
+  ])('%s', (_, destination, dispute) => {
+    expect(linkDispute(destination)).toBe(dispute);
   });
 });
 

@@ -13,6 +13,7 @@ import { maintenance, noteMeetingEnded, wakeMaintenanceWatch } from './maintenan
 import { NotificationSounds, type Cue } from './sounds';
 import { RoomCues } from './room-cues';
 import { readPreferences } from './preferences';
+import { namesOf } from './peer-names';
 import { volumeKey } from './volumes';
 import type { CinemaAt } from './cinema/types';
 import type { WatchProvider } from './watch';
@@ -170,8 +171,11 @@ export class Meeting {
   readonly messagesKept = new Store(false);
   /** Встречи больше нет — завершена или убрана: возвращаться некуда, и звать обратно экран конца не должен. */
   readonly over: Store<boolean>;
-  /** Кончилась, потому что шифрование не началось: новый вход может помочь, и экран конца его предлагает (Р-196). */
-  readonly unstarted = new Store(false);
+  /**
+   * Кончилась, потому что шифрование не началось: разговора не было, и благодарить за него не за что. `again` — новый
+   * вход может помочь, и экран конца его предлагает (Р-196); `final` — не поможет.
+   */
+  readonly unstarted = new Store<'again' | 'final' | null>(null);
   readonly invite: Store<string | null>;
   readonly fileRevision = new Store(0);
   readonly media: MediaSession;
@@ -237,6 +241,8 @@ export class Meeting {
   };
   private started = false;
   private disposed = false;
+  /** Какими именами медиа уже знает людей; `null` — ещё не знакомили. */
+  private introduced: string | null = null;
   /** Итог звонка уже ушёл: он один на вход, что бы ни закончило звонок первым. */
   private reported = false;
   /**
@@ -313,6 +319,9 @@ export class Meeting {
         this.signal({ type: 'socket', connected: this.control.state.get() === 'connected' }),
       ),
       this.snapshot.subscribe(() => this.signal({ type: 'snapshot', snapshot: this.snapshot.get() })),
+      this.encryption.subscribe(() => {
+        if (this.introduced !== null && this.open()) this.introduce(this.snapshot.get(), true);
+      }),
     );
     this.uploader = new Uploader(this.api, () => this.fileRevision.update((n) => n + 1));
     if (sessionStorage.getItem(`cord:ended:${admission.roomId}`) === admission.participantId)
@@ -457,22 +466,42 @@ export class Meeting {
     const records = this.cues.journal.slice(-cues.length);
     console.info('[cord] звуки комнаты', records);
     // Те же события — уведомлением Windows, если человек на Cord не смотрит (R59).
-    const name = (id: string) => snapshot.participants.find((p) => p.id === id)?.name ?? '';
-    const joined = records
-      .filter((record) => record.cue === 'join')
-      .map((record) => name(record.participantId));
-    if (joined.length) this.notifier.notify({ kind: 'join', names: joined }, () => this.notifyContext());
+    const name = ({ participants }: Snapshot, id: string) =>
+      participants.find((p) => p.id === id)?.name ?? '';
+    const joined = records.filter((record) => record.cue === 'join');
+    // В зашифрованной встрече имя вошедшего приносит карточка, и как раз пока входы склеиваются: спрашиваем в конце.
+    const names = () => {
+      const named = namesOf(this).room(snapshot);
+      return joined.map((record) => name(named, record.participantId));
+    };
+    if (joined.length) this.notifier.notify({ kind: 'join', names }, () => this.notifyContext());
     const knock = records.filter((record) => record.cue === 'knock').at(-1);
     if (knock)
       this.notifier.notify(
         {
           kind: 'knock',
-          name: name(knock.participantId),
+          name: name(snapshot, knock.participantId),
+          told: encrypted(this.admission),
           participantId: knock.participantId,
           waiting: snapshot.participants.filter((p) => p.status === 'WAITING').length,
         },
         this.notifyContext(snapshot),
       );
+  }
+  /**
+   * Медиа узнаёт людей: зовут их по карточкам, а громкость помнится по слову сервера, как и записана. Снимок встречи
+   * карточка не трогает — по нему ходит и связка, — поэтому о ней медиа узнаёт отсюда, и только когда имя сменилось.
+   */
+  private introduce(snapshot: Snapshot, onlyRenamed = false) {
+    const named = namesOf(this).room(snapshot).participants;
+    const names = JSON.stringify(named.map(({ id, name }) => [id, name]));
+    if (onlyRenamed && names === this.introduced) return;
+    this.introduced = names;
+    const people = snapshot.participants.map((person, at) => ({
+      ...{ id: person.id, key: volumeKey(person) },
+      name: named[at]!.name,
+    }));
+    this.media.rememberPeople(this.admission.roomId, people);
   }
   /** Что знает уведомление о встрече и о человеке — в момент отправки. */
   private notifyContext(snapshot = this.snapshot.get()): NotifyContext {
@@ -588,10 +617,7 @@ export class Meeting {
     );
     // Громкость принадлежит встрече, а не сессии: вернувшегося и заново добавленную музыку
     // слышно так же, как их попросили звучать в прошлый раз. См. `core/volumes.ts`.
-    this.media.rememberPeople(
-      this.admission.roomId,
-      snapshot.participants.map((person) => ({ id: person.id, key: volumeKey(person), name: person.name })),
-    );
+    this.introduce(snapshot);
     const viewing = this.viewing.get();
     if (viewing && !snapshot.participants.some((p) => p.screenId === viewing.screenId && p.screen))
       this.stopViewing();
@@ -675,14 +701,13 @@ export class Meeting {
    * открытой не продолжается. Говорит об этом связка; повтор и слово после конца ничего не меняют.
    */
   encryptionFailed(kind: 'start' | 'load' | 'lost' | 'unsupported') {
-    if (kind === 'lost') this.endUnencrypted(t(($) => $.media.end.encryptionLost));
-    else if (kind === 'load') this.endUnencrypted(t(($) => $.meeting.entry.notLoaded));
-    else if (kind === 'unsupported') this.endUnencrypted(t(($) => $.meeting.entry.unsupported));
-    else
-      this.endUnencrypted(
-        t(($) => $.meeting.entry.failed),
-        { unstarted: true },
-      );
+    if (kind === 'lost') return this.endUnencrypted(t(($) => $.media.end.encryptionLost));
+    const words = {
+      start: t(($) => $.meeting.entry.failed),
+      load: t(($) => $.meeting.entry.notLoaded),
+      unsupported: t(($) => $.meeting.entry.unsupported),
+    };
+    this.endUnencrypted(words[kind], { unstarted: kind === 'start' ? 'again' : 'final' });
   }
   /** Ключи этой строки держит другое окно того же браузера: эта страница встречу уступает, а не выходит. */
   encryptionElsewhere() {
@@ -691,7 +716,13 @@ export class Meeting {
       { surrendered: true },
     );
   }
-  private endUnencrypted(reason: string, { surrendered = false, unstarted = false } = {}) {
+  private endUnencrypted(
+    reason: string,
+    {
+      surrendered = false,
+      unstarted = null,
+    }: { surrendered?: boolean; unstarted?: 'again' | 'final' | null } = {},
+  ) {
     if (this.disposed || this.ended.get() || this.ending) return;
     this.ending = true;
     this.surrendered = surrendered;

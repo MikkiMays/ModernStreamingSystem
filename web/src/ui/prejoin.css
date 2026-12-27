@@ -253,6 +253,30 @@
   height: var(--icon-sm);
   stroke-width: var(--icon-stroke);
 }
+/* Ссылка меняет, кому доверяет устройство (Р-199): слова — над кнопкой, о которой они. */
+.prejoin-link {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3) var(--space-2);
+}
+.prejoin-link > :where(p, .ui-button) {
+  grid-column: 1 / -1;
+}
+.prejoin-link > svg {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  color: var(--warning);
+  stroke-width: var(--icon-stroke);
+}
+.prejoin-link > svg + p {
+  grid-column: 2;
+}
+.prejoin-link > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+}
 .prejoin-access {
   display: grid;
   gap: var(--space-1);

@@ -4659,7 +4659,7 @@ describe('превью своего показа', () => {
  */
 describe('пауза видео от SFU', () => {
   function peerWithCamera() {
-    const { media, room } = fixture();
+    const { media, room, api } = fixture();
     (media as unknown as { patch(v: object): void }).patch({ status: 'connected' });
     let received = 100;
     const stats = vi.fn(
@@ -4715,6 +4715,7 @@ describe('пауза видео от SFU', () => {
     return {
       media,
       room,
+      api,
       camera,
       mic,
       setState,
@@ -4879,6 +4880,27 @@ describe('пауза видео от SFU', () => {
       f.media.rememberPeople('room', [{ id: identity, key: null, name: 'Борис' }]);
       await settle();
       expect(f.media.tracks.get()).toBe(before);
+    } finally {
+      f.media.dispose();
+    }
+  });
+
+  it('зашифрованная встреча: дорожку называет только страница — слово медиасервера не имя (Р-199)', async () => {
+    const f = peerWithCamera();
+    const named = () => f.media.tracks.get().find((tile) => tile.id === 'TR_cam')?.name;
+    const [person] = [...f.room.remoteParticipants.values()] as unknown as {
+      identity: string;
+      name: string;
+    }[];
+    try {
+      (f.api.admission as unknown as { snapshot: object }).snapshot = { e2ee: 1 };
+      person!.name = 'Кто-то другой';
+      f.room.emit(RoomEvent.TrackSubscribed);
+      await Promise.resolve();
+      expect(named()).toBe('Участник');
+      f.media.rememberPeople('room', [{ id: person!.identity, key: null, name: 'Борис' }]);
+      await Promise.resolve();
+      expect(named()).toBe('Борис');
     } finally {
       f.media.dispose();
     }

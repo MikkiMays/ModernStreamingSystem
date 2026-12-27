@@ -103,17 +103,69 @@ describe('память режима встречи', () => {
     expect(again.secretFor(ROOM)).toEqual({ k: K, kg: null });
   });
 
-  it('встреча известна без секрета (входили по коду) — его даёт первая же ссылка; испорченная запись — не секрет', async () => {
+  it('встреча известна без секрета (входили по коду) — ссылка его сама не даёт: берёт человек (Р-199)', async () => {
     (await page()).rememberMode(ROOM, 1);
+    const link = { k: K, kg: null };
     const later = await page();
-    later.noteLinkSecret(ROOM, { k: K, kg: null });
+    later.noteLinkSecret(ROOM, link);
+    // Не выбрано — нет ни ключам, ни «Пригласить», ни хранилищу; а чего ждать от сервера, ссылка сказала.
+    expect(later.secretFor(ROOM)).toBeNull();
+    expect(later.shareLink(invite(), ROOM)).toBe(invite());
+    expect(later.towards(ROOM).encrypted).toBe('link');
     later.rememberMode(ROOM, 1);
-    expect((await page()).secretFor(ROOM)).toEqual({ k: K, kg: null });
-    const [key, saved] = [...disk.items][0]!;
-    disk.items.set(key, saved.replace(K, 'не секрет'));
+    expect(later.secretFor(ROOM)).toBeNull();
+    expect(stored()).not.toContain(K);
+    // Выбрано — с этого входа он закреплён, как от первой ссылки.
+    later.rememberMode(ROOM, 1, { link });
+    expect([later.secretFor(ROOM), (await page()).secretFor(ROOM)]).toEqual([link, link]);
+    later.rememberMode(ROOM, 1, { link: { k: K2, kg: null } });
+    expect((await page()).secretFor(ROOM)).toEqual(link);
+  });
+
+  it('испорченная запись о секрете — не секрет: встреча известна без него', async () => {
+    const first = await page();
+    first.noteLinkSecret(ROOM, { k: K, kg: null });
+    first.rememberMode(ROOM, 1);
+    disk.items.set(KEY, stored().replace(K, 'не секрет'));
     const broken = await page();
     broken.noteLinkSecret(ROOM, { k: K2, kg: null });
-    expect(broken.secretFor(ROOM)).toEqual({ k: K2, kg: null });
+    expect(broken.secretFor(ROOM)).toBeNull();
+    expect(broken.linkAgainst(ROOM, { k: K2, kg: null })).toBe('asks');
+  });
+
+  it('пока ссылка ждала на экране входа, соседняя вкладка вошла по коду — секрет ссылки сам не берётся', async () => {
+    const waiting = await page();
+    waiting.noteLinkSecret(ROOM, { k: K, kg: null });
+    expect(waiting.secretFor(ROOM)).toEqual({ k: K, kg: null });
+    (await page()).rememberMode(ROOM, 1);
+    expect(waiting.secretFor(ROOM)).toBeNull();
+    waiting.rememberMode(ROOM, 1);
+    expect(stored()).not.toContain(K);
+  });
+
+  it('что ссылка меняет: незнакомая встреча и своя ссылка — ничего; у устройства другой секрет; секрета нет', async () => {
+    const it = await page();
+    const [own, foreign] = [
+      { k: K, kg: null },
+      { k: K2, kg: null },
+    ];
+    expect(it.linkAgainst(ROOM, own)).toBeNull();
+    // Встречу видела сама страница, а память устройства её не взяла: в ней уже были.
+    expect(it.linkAgainst(ROOM, own, true)).toBe('asks');
+    it.rememberMode(OTHER, 1);
+    expect(it.linkAgainst(OTHER, own)).toBe('asks');
+    it.noteLinkSecret(ROOM, own);
+    it.rememberMode(ROOM, 1);
+    expect(it.linkAgainst(ROOM, own)).toBeNull();
+    // Другое поколение того же секрета — другая ссылка.
+    for (const other of [foreign, { k: K, kg: '2' }]) expect(it.linkAgainst(ROOM, other)).toBe('other');
+  });
+
+  it('отвергнутую ссылку страница забывает', async () => {
+    const it = await page();
+    it.noteLinkSecret(ROOM, { k: K, kg: null });
+    it.dropLinkSecret(ROOM);
+    expect([it.secretFor(ROOM), it.towards(ROOM).encrypted]).toEqual([null, null]);
   });
 
   it('до входа ссылка ничего не закрепляет: открыли одну, передумали, вошли по другой', async () => {

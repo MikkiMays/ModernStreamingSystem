@@ -8,6 +8,7 @@ import { flush, resetInsightForTest } from './insight';
 import { ApiError } from '../api/client';
 import type { Admission, Snapshot } from '../api/types';
 import type { E2eePacket } from './e2ee-wire';
+import type { EncryptionState } from './meeting-encryption';
 import type { Store } from './store';
 import type { MediaEnd } from '../media/session';
 vi.mock('../media/session', async () => {
@@ -507,8 +508,9 @@ describe('связка шифрования и встреча', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBe(words);
     expect(left(command)).toHaveLength(1);
-    // Новый вход поможет только тому, у чего шифрование не началось.
-    expect(meeting.unstarted.get()).toBe(kind === 'start');
+    // Разговора не было ни у кого, кроме оборванных посреди него, а новый вход поможет только первому.
+    const unstarted = { start: 'again', load: 'final', unsupported: 'final', lost: null };
+    expect(meeting.unstarted.get()).toBe(unstarted[kind]);
   });
 
   it('кончено ещё до запуска — запускать нечего: ни сокета, ни звука входа', async () => {
@@ -530,7 +532,7 @@ describe('связка шифрования и встреча', () => {
     meeting.encryptionFailed('start');
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBe('Не удалось включить шифрование');
-    expect(meeting.unstarted.get()).toBe(false);
+    expect(meeting.unstarted.get()).toBeNull();
     expect(left(command)).toHaveLength(1);
   });
 
@@ -847,6 +849,83 @@ describe('сообщение чата, которого чат не посыла
     await vi.advanceTimersByTimeAsync(50);
     expect(meeting.snapshot.get().sequence).toBe(3);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('имена зашифрованной встречи вне экрана (Р-199)', () => {
+  const peers: Record<string, string> = {};
+  const state = () =>
+    ({
+      peer: (id: string) => (peers[id] ? { name: peers[id], linked: true } : null),
+    }) as unknown as EncryptionState;
+  let send: ReturnType<typeof vi.fn>;
+  const begin = async () => {
+    for (const id of Object.keys(peers)) delete peers[id];
+    meeting.dispose();
+    send = vi.fn();
+    vi.stubGlobal('cordDesktop', {
+      ...{ protocol: { major: 2, minor: 0 }, features: ['notify', 'badge', 'attention'] },
+      ...{ app: { version: '1.0.4', arch: 'x64' }, bootstrap: {} },
+      ...{ send, invoke: vi.fn(), on: () => () => {} },
+    });
+    const you = { can: ['participant.approve'] };
+    snapshot = { ...snapshot, e2ee: 1, you, participants: [person('guest', 'CONNECTED')] } as Snapshot;
+    meeting = new Meeting({ ...meeting.admission, snapshot });
+    meeting.encryption.set(state());
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    meeting.windowState.set({ focused: false, visible: true });
+  };
+  const comes = async (id: string, status: 'CONNECTED' | 'WAITING') => {
+    const { sequence, participants } = snapshot;
+    snapshot = { ...snapshot, sequence: sequence + 1, participants: [...participants, person(id, status)] };
+    await meeting.refresh();
+  };
+  const said = () => send.mock.calls.filter(([type]) => type === 'notify').map(([, note]) => note as object);
+  const toMedia = () => {
+    const [, people] = vi.mocked(meeting.media.rememberPeople).mock.lastCall!;
+    return people.map(({ key, name }) => [key, name]);
+  };
+
+  it('вошедшего называет карточка, а она приходит за время склейки; не пришла — «Участник»', async () => {
+    await begin();
+    await comes('anna', 'CONNECTED');
+    peers.anna = 'Аня';
+    meeting.encryption.set(state());
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(said()).toEqual([expect.objectContaining({ title: 'Аня во встрече' })]);
+    await comes('boris', 'CONNECTED');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(said().at(-1)).toMatchObject({ title: 'Участник во встрече' });
+  });
+
+  it('ждущему у двери ведущего прислать карточку неоткуда: имя сервера — с пометкой', async () => {
+    await begin();
+    await comes('knocker', 'WAITING');
+    expect(said()).toEqual([
+      expect.objectContaining({
+        title: 'knocker просится во встречу',
+        body: 'Имя сообщил сервер: участник его ещё не подтвердил',
+      }),
+    ]);
+  });
+
+  it('медиа получает имя карточки, как только она пришла; громкость помнится по-прежнему', async () => {
+    await begin();
+    await comes('anna', 'CONNECTED');
+    expect(toMedia()).toEqual([
+      ['name:guest', 'guest'],
+      ['name:anna', 'Участник'],
+    ]);
+    peers.anna = 'Аня';
+    meeting.encryption.set(state());
+    expect(toMedia()[1]).toEqual(['name:anna', 'Аня']);
+    // Вид ключей меняется и сам по себе: медиа об этом не беспокоят.
+    const { length } = vi.mocked(meeting.media.rememberPeople).mock.calls;
+    meeting.encryption.set(state());
+    expect(vi.mocked(meeting.media.rememberPeople).mock.calls).toHaveLength(length);
+    // Снимок встречи — как прислан: по нему ходит и связка.
+    expect(meeting.snapshot.get().participants.map(({ name }) => name)).toEqual(['guest', 'anna']);
   });
 });
 

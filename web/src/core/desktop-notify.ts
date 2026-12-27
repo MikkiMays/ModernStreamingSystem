@@ -22,11 +22,14 @@ export interface WindowState {
 }
 
 export type NotifyEvent =
-  /** Просится во встречу; `waiting` — сколько всего ждут у двери. */
-  | { kind: 'knock'; name: string; participantId: string; waiting: number }
+  /**
+   * Просится во встречу; `waiting` — сколько всего ждут у двери. `told` — встреча зашифрована, и имя назвал один
+   * сервер: карточку ждущий пришлёт, только когда его впустят, а решать надо сейчас (Р-199).
+   */
+  | { kind: 'knock'; name: string; participantId: string; waiting: number; told?: boolean }
   | { kind: 'message'; name: string; text: string }
-  /** Вошли — именами, склеенными за окно {@link JOIN_WINDOW_MS}. */
-  | { kind: 'join'; names: string[] };
+  /** Вошли — именами, склеенными за окно {@link JOIN_WINDOW_MS}; функцию спросят, когда окно закроется. */
+  | { kind: 'join'; names: string[] | (() => string[]) };
 
 export interface NotifyContext extends WindowState {
   roomId: string;
@@ -91,16 +94,18 @@ export function decideNotification(
   switch (event.kind) {
     case 'knock': {
       if (watching || !context.canApprove) return null;
+      // Пометка важнее названия встречи: по этому имени впускают прямо из уведомления.
+      const body = event.told ? t(($) => $.encryption.name.fromServer) : context.title;
       if (event.waiting > 1)
         return note(
           t(($) => $.desktop.notify.knockMany, { name: event.name, count: event.waiting - 1 }),
-          context.title,
+          body,
           tag,
           { attention: true },
         );
       return note(
         t(($) => $.desktop.notify.knock, { name: event.name }),
-        context.title,
+        body,
         tag,
         {
           attention: true,
@@ -126,7 +131,7 @@ export function decideNotification(
         : note(event.name, body, tag);
     }
     case 'join': {
-      const [first, ...rest] = event.names;
+      const [first, ...rest] = typeof event.names === 'function' ? event.names() : event.names;
       if (watching || !first) return null;
       return note(
         rest.length
@@ -148,7 +153,7 @@ type Send = (type: string, payload?: Record<string, unknown>) => void;
 export class DesktopNotifier {
   /** Кто просился войти в последнем уведомлении: его и впускает «Впустить». */
   lastKnock: string | null = null;
-  private joins: string[] = [];
+  private joins: (() => string[])[] = [];
   private joinTimer?: ReturnType<typeof setTimeout>;
   private joinContext: (() => NotifyContext) | null = null;
 
@@ -163,7 +168,8 @@ export class DesktopNotifier {
     if (!this.has('notify')) return;
     const read = typeof context === 'function' ? context : () => context;
     if (event.kind === 'join') {
-      this.joins.push(...event.names);
+      const { names } = event;
+      this.joins.push(typeof names === 'function' ? names : () => names);
       this.joinContext = read;
       this.joinTimer ??= setTimeout(() => this.flushJoins(), JOIN_WINDOW_MS);
       return;
@@ -182,7 +188,7 @@ export class DesktopNotifier {
 
   private flushJoins() {
     this.joinTimer = undefined;
-    const names = this.joins.splice(0);
+    const names = this.joins.splice(0).flatMap((read) => read());
     const context = this.joinContext;
     if (!names.length || !context) return;
     const decided = decideNotification(this.t, { kind: 'join', names }, context());

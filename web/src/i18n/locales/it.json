@@ -3003,7 +3003,12 @@
       "unavailable": "Per ora solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "cannot": "Per ora la crittografia end-to-end funziona solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "again": "Riprova",
-      "meeting": "Riunione crittografata"
+      "meeting": "Riunione crittografata",
+      "link": {
+        "other": "Questo link contiene un altro segreto. Il dispositivo entrerà con quello del tuo primo ingresso. Se il link non arriva da chi ti ha invitato, non fidarti.",
+        "asks": "Sei già entrato in questa riunione senza questo link. Con questo link il tuo dispositivo farà entrare da solo chiunque lo abbia. Sceglilo solo se te l'ha inviato una persona di cui ti fidi.",
+        "take": "Entra con questo link"
+      }
     },
     "connecting": "Connessione…",
     "join": "Partecipa alla riunione",
@@ -4588,7 +4593,8 @@
       "nokey": "Nessuna chiave",
       "nokeyHint": "Impossibile decifrare questo partecipante. Cord richiede di nuovo la chiave",
       "reconnect": "Riconnessione…",
-      "hidden": "Destinatario nascosto"
+      "hidden": "Destinatario nascosto",
+      "renewing": "In attesa di nuove chiavi"
     },
     "name": {
       "fromServer": "Nome comunicato dal server: il partecipante non l'ha ancora confermato",
@@ -4626,12 +4632,17 @@
       "outside": "{{sender}} crittografa per {{name}}, ma secondo il server questo partecipante non è nella riunione",
       "others": "Altri destinatari così: {{n}}"
     },
+    "renewing": {
+      "title": "In attesa delle nuove chiavi di {{sender}}",
+      "text": "{{name}} non è più nella riunione e le nuove chiavi di {{sender}} non sono ancora arrivate. Audio e video torneranno quando arriveranno."
+    },
     "nokey": {
       "rejoining": "Aggiornamento delle chiavi di crittografia…",
       "title": "Nessuna chiave di crittografia",
       "text": "Impossibile decifrare i partecipanti. Cord richiede di nuovo le chiavi.",
       "action": "Riconnettiti"
     },
+    "outage": "Nessuna connessione al server. Le chiavi di crittografia si aggiorneranno quando tornerà; fino ad allora potresti non sentire qualcuno.",
     "overflow": {
       "title": "Devi riconnetterti",
       "text": "In questa riunione sono cambiati troppi partecipanti: i nuovi non potranno sentirti."

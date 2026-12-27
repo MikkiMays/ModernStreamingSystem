@@ -19,7 +19,7 @@ import type { MusicState } from '../core/services';
 import type { Translate } from '../i18n';
 import { useIntegrationBarSlot } from './IntegrationBar';
 import { MusicMini, useMusicMini } from './music/MusicMini';
-import { useStore } from './primitives';
+import { useNames } from './encryption/use-names';
 import { useStageView } from './useStageView';
 import './stage-overlay.css';
 
@@ -186,7 +186,7 @@ export function StageOverlay({
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const snapshot = useStore(meeting.snapshot);
+  const { room: snapshot } = useNames(meeting);
   // Музыка — мини-плеером или предложением её включить (R31), а не чипом, который открывал панель:
   // виджет управляет музыкой, не переключая интеграции. Чипы — игра и кино.
   const mini = useMusicMini(meeting);

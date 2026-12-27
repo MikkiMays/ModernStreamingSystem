@@ -28,6 +28,8 @@ vi.mock('../../core/avatar', async (importOriginal) => {
   };
 });
 const { encodeAvatar, hubAvatarLimits } = await import('../../core/avatar');
+// Форма обращения грузится по нажатию: загруженная заранее, она не тратит срок ожидания на занятой машине.
+await import('../../ui/support/ReportForm');
 
 const TELEGRAM_PHOTO = '/api/v1/telegram/media/Ivan0aaaaaaaaaaaaaaaaa';
 const OWN_PHOTO = '/api/v1/telegram/media/Own00aaaaaaaaaaaaaaaaa';

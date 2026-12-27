@@ -8,7 +8,7 @@ import { Button, PHONE_QUERY, useMediaQuery } from '../kit';
 import { useStore } from '../primitives';
 import { AdmitButton } from './AdmitButton';
 import type { Desk, Moments } from './desk';
-import { CardFace, cardName, named, Phrase, type Named } from './names';
+import { CardFace, cardName, named, Parted, Phrase, type Named } from './names';
 import { pressable, useSteady } from './steady';
 import { useEncryption } from './use-encryption';
 import { alone, bannerOf, doorOf, verifies, type KeyBanner } from './view';
@@ -114,9 +114,11 @@ export function Notices({ state, moments, people, onAdmit, onRefuse, onPanel, on
   return (
     <div className="key-notices">
       {banner && (
+        // Спокойные слова сменились тревогой — это новая плашка: иначе диктор её не прочтёт.
         <Banner
+          key={banner.kind}
           banner={banner}
-          sender={banner.kind === 'hidden' ? named(t, peer(banner.sender)) : null}
+          sender={'sender' in banner ? named(t, peer(banner.sender)) : null}
           onRejoin={() => state.rejoin()}
           onPanel={onPanel}
         />
@@ -141,6 +143,16 @@ export function Notices({ state, moments, people, onAdmit, onRefuse, onPanel, on
   );
 }
 
+/** Связи с сервером нет, и кого-то из-за этого не слышно: вместо «аудио и видео продолжают работать» (`ControlNotice`). */
+export function KeysOutage() {
+  const { t } = useTranslation();
+  return (
+    <div className="control-banner control-banner--hold media-stage" role="status">
+      {t(($) => $.encryption.outage)}
+    </div>
+  );
+}
+
 /** Плашка о ключах — семейства «Возвращаемся в разговор». Продолжить без шифрования она не предлагает никогда. */
 function Banner({
   banner,
@@ -149,7 +161,7 @@ function Banner({
   onPanel,
 }: {
   banner: KeyBanner;
-  /** У кого скрытый получатель. */
+  /** Чьи ключи не сходятся со списком участников. */
   sender: ReturnType<typeof named> | null;
   onRejoin: () => void;
   onPanel: () => void;
@@ -163,18 +175,35 @@ function Banner({
       </div>
     );
   const { kind } = banner;
+  const Icon = kind === 'hidden' ? EyeOff : KeyRound;
   return (
-    <div className="recovery-banner media-stage" role={kind === 'overflow' ? 'status' : 'alert'}>
-      {sender ? <EyeOff size={20} aria-hidden="true" /> : <KeyRound size={20} aria-hidden="true" />}
+    <div
+      className="recovery-banner media-stage"
+      role={kind === 'overflow' || kind === 'renewing' ? 'status' : 'alert'}
+    >
+      <Icon size={20} aria-hidden="true" />
       <div>
         <strong>
           {sender ? (
-            <Phrase text={(slots) => t(($) => $.encryption.hidden.title, slots)} parts={{ sender }} />
+            <Phrase
+              text={(slots) =>
+                kind === 'renewing'
+                  ? t(($) => $.encryption.renewing.title, slots)
+                  : t(($) => $.encryption.hidden.title, slots)
+              }
+              parts={{ sender }}
+            />
           ) : (
             t(($) => $.encryption[kind].title)
           )}
         </strong>
-        <span>{t(($) => $.encryption[kind].text)}</span>
+        <span>
+          {kind === 'renewing' ? (
+            <Parted sender={sender!} name={banner.name} />
+          ) : (
+            t(($) => $.encryption[kind].text)
+          )}
+        </span>
       </div>
       <button type="button" className="recovery-banner__more" onClick={sender ? onPanel : onRejoin}>
         {sender ? t(($) => $.encryption.hidden.more) : t(($) => $.encryption.nokey.action)}

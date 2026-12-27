@@ -28,7 +28,7 @@ const SECRET = { k: 'AAAAAAAAAAAAAAAAAAAAAA', kg: null };
 const fail = (): never => {
   throw new Error('x');
 };
-const view = (phase: View['phase'] = 'running') => ({ phase }) as View;
+const view = (phase: View['phase'] = 'running') => ({ phase, warnings: [] as View['warnings'] }) as View;
 
 let rooms = 0;
 function stand({ broken }: { broken?: 'media' | 'transport' | 'session' | 'start' } = {}) {
