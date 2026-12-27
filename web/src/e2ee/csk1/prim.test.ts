@@ -205,6 +205,16 @@ describe('подпись ECDSA P-256', () => {
     expect(await verify(pair.publicKey, concat(signature, hex('00')), data)).toBe(false);
     expect(await verify(pair.publicKey, new Uint8Array(0), data)).toBe(false);
   });
+
+  it('движок бросил на подписи — она не годна, как и у aesGcmOpen', async () => {
+    const pair = await generateSignPair();
+    const signature = await sign(pair.privateKey, sequence(5));
+    const engine = vi.spyOn(crypto.subtle, 'verify').mockRejectedValueOnce(new Error('engine'));
+    onTestFinished(() => engine.mockRestore());
+    expect(await verify(pair.publicKey, signature, sequence(5))).toBe(false);
+    expect(engine).toHaveBeenCalledTimes(1);
+    expect(await verify(pair.publicKey, signature, sequence(5))).toBe(true);
+  });
 });
 
 describe('импорт открытого ключа', () => {

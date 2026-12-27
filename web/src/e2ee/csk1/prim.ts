@@ -159,10 +159,14 @@ export async function sign(privateKey: CryptoKey, data: Bytes): Promise<Bytes> {
   return new Uint8Array(await subtle.sign(ECDSA_SHA256, privateKey, data));
 }
 
+/** Подпись чужая: движок, бросивший на ней, — тоже «не годна». */
 export async function verify(publicKey: CryptoKey, signature: Bytes, data: Bytes): Promise<boolean> {
-  return (
-    signature.length === SIGNATURE_BYTES && (await subtle.verify(ECDSA_SHA256, publicKey, signature, data))
-  );
+  if (signature.length !== SIGNATURE_BYTES) return false;
+  try {
+    return await subtle.verify(ECDSA_SHA256, publicKey, signature, data);
+  } catch {
+    return false;
+  }
 }
 
 async function importTestPair(
