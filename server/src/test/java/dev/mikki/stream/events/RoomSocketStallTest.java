@@ -362,7 +362,11 @@ class RoomSocketStallTest {
     refusedThenClosed(stranger, "FORBIDDEN");
     assertThat(stranger.received).hasSize(1);
 
-    var guest = new Client(join(host, "Гость"));
+    // Вышедшего: тому, кто во встрече, отказ одной команде сокета не стоит (Р-201).
+    var left = join(host, "Гость");
+    var guest = new Client(left);
+    rooms.command(
+        left.roomId(), left.credential(), new Command(UUID.randomUUID(), "leave", null, null, 0));
     settled();
     guest.stall();
     guest.say(

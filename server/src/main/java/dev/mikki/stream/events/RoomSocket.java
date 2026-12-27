@@ -345,10 +345,33 @@ public class RoomSocket extends TextWebSocketHandler {
         // сокет.
         facts.refused(e.code(), e.status());
         send(c, refusal(e, asked));
-        if (e.status() == 403 || e.status() == 410) drop(c, CloseStatus.POLICY_VIOLATION);
+        // Отказ команде — не всегда отказ пропуску: сокет забирают только вместе с ним (Р-201).
+        if ((e.status() == 403 || e.status() == 410) && (asked == null || !seated(c)))
+          drop(c, CloseStatus.POLICY_VIOLATION);
       } catch (IllegalArgumentException e) {
         drop(c, CloseStatus.BAD_DATA);
       }
+    }
+  }
+
+  /**
+   * Цел ли пропуск сокета и место за ним: встреча идёт и читает его, как при входе, а человек в ней
+   * или ждёт допуска. Одного входа мало: вышедшему и тому, чья встреча завершена, сокет открывается
+   * — видом из-за двери, — но их команду отвергают уже насовсем, и сокет закрывается, как и прежде.
+   *
+   * <p>Спрашивают только после отказа {@code 403} или {@code 410} команде: код один и у отозванного
+   * пропуска, и у карты, которой в руке уже нет. Частить такими отказами не даёт предел команд
+   * участника ({@link RateLimits#command}): он считает и отказанные.
+   */
+  private boolean seated(Connection c) {
+    try {
+      var room = rooms.read(c.roomId);
+      rooms.requireOpen(room);
+      var member = rooms.reader(room, c.credential);
+      if (member.status != RoomState.Status.WAITING) rooms.requireActive(room, member);
+      return true;
+    } catch (Problem lost) {
+      return false;
     }
   }
 
