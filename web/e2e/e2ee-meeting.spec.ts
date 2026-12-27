@@ -80,7 +80,7 @@ async function person(browser: Browser, name: string, developer = true) {
     }, 50);
   }, developer);
   const page = await context.newPage();
-  return { name, context, page, sent: outgoing(page), glue: glueLoads(page) };
+  return { name, context, page, sent: outgoing(page), scripts: scripts(page) };
 }
 type Person = Awaited<ReturnType<typeof person>>;
 
@@ -101,19 +101,52 @@ function outgoing(page: Page): string[] {
   return sent;
 }
 
-/** Файлы связки, загруженные страницей: узнаются по имени блокировки сеанса ключей — оно одно и в исходнике, и в сборке. */
-function glueLoads(page: Page) {
-  const pending: Promise<string | null>[] = [];
+/**
+ * Какие из сценариев, полученных страницей, — файлы связки: узнаются по имени блокировки сеанса ключей, оно одно и в
+ * исходнике, и в сборке. Из ответов берутся только адреса, а тело каждого в конце ещё раз читает сама страница.
+ *
+ * `response.text()` здесь не годится. Firefox не отдаёт им сжатое (у нас zstd, но и gzip, и br), пришедшее через
+ * service worker: `NS_ERROR_INVALID_CONTENT_ENCODING`; а так приходят все поздние части сборки, и связка с ними.
+ * Chromium о теле, оборванном перезагрузкой, может не ответить вовсе. Адрес же читается, чем бы ни кончился первый
+ * ответ — обрывом или переадресацией. И читает его страница, а не `page.request`: на dev-сервер
+ * (`scripts/stand-dev.mjs`) Chromium ведёт правило, которого тот не знает, — вместо исходника он получил бы от стенда
+ * главную страницу.
+ *
+ * Непрочитанное — не ответ: такие адреса названы отдельно, и проверка с ними не проходит.
+ */
+function scripts(page: Page) {
+  const urls = new Set<string>();
   page.on('response', (response) => {
-    if (!/\.(js|ts|tsx|mjs)(\?|$)/.test(response.url())) return;
-    pending.push(
-      response.text().then(
-        (text) => (text.includes('cord-e2ee-pub:') ? response.url() : null),
-        () => null,
-      ),
-    );
+    if (/\.(js|ts|tsx|mjs)(\?|$)/.test(response.url())) urls.add(response.url());
   });
-  return async () => (await Promise.all(pending)).filter((url) => url !== null);
+  return () =>
+    page.evaluate(
+      async (addresses) => {
+        const glue: string[] = [];
+        const unread: string[] = [];
+        const read = async (url: string) => {
+          const response = await fetch(url);
+          const type = response.headers.get('content-type') ?? '';
+          if (!response.ok || !type.includes('javascript')) throw new Error(`${response.status} ${type}`);
+          if ((await response.text()).includes('cord-e2ee-pub:')) glue.push(url);
+        };
+        const refuse = (url: string) => (error: unknown) => unread.push(`${url}: ${error}`);
+        // Дважды: смена сети на машине (поднялся контейнер) обрывает у Chromium всё, что шло в этот миг.
+        const twice = (url: string) => read(url).catch(() => read(url));
+        await Promise.all(addresses.map((url) => twice(url).catch(refuse(url))));
+        return { read: addresses.length - unread.length, glue, unread };
+      },
+      [...urls],
+    );
+}
+
+/** Проверка мягкая: неудача у одного не прячет ни остальных людей, ни остальные проверки. */
+async function glueIs(loaded: boolean, { name, scripts }: Person) {
+  const { read, glue, unread } = await scripts();
+  expect.soft(unread, `${name}: сценарии, которые не прочитаны`).toEqual([]);
+  expect.soft(read, `${name}: прочитано сценариев`).toBeGreaterThan(10);
+  if (loaded) expect.soft(glue, `${name}: файлы связки`).not.toEqual([]);
+  else expect.soft(glue, `${name}: файлы связки`).toEqual([]);
 }
 
 const connected = (page: Page) =>
@@ -460,12 +493,16 @@ test('шифрованная встреча: ссылка, код, переза�
       await expect.poll(() => anna.page.evaluate(() => '__cordE2ee' in window)).toBe(false);
     });
 
-    await test.step('секрета ссылки в сети не было ни у кого, а связка загружена у каждого', async () => {
-      for (const { name, sent, glue } of everyone) {
-        expect(sent.length, name).toBeGreaterThan(10);
-        expect(sent.filter((said) => said.includes(secret)).length, `${name}: секрет в запросах`).toBe(0);
-        expect(await glue(), `${name}: файлы связки`).not.toEqual([]);
+    await test.step('секрета ссылки в сети не было ни у кого', () => {
+      for (const { name, sent } of everyone) {
+        expect.soft(sent.length, name).toBeGreaterThan(10);
+        expect
+          .soft(sent.filter((said) => said.includes(secret)).length, `${name}: секрет в запросах`)
+          .toBe(0);
       }
+    });
+    await test.step('связка загружена у каждого', async () => {
+      for (const one of everyone) await glueIs(true, one);
     });
   } finally {
     await leave(everyone.map(({ context }) => context));
@@ -544,8 +581,9 @@ test('открытая встреча: ссылка с секретом внут
       await connected(guest.page);
       await reached(guest.page, 'Борис принимает Анну').toMatchObject({ sees: ['Анна'], hears: 1 });
       await measured('открытая встреча, от «войти»', guest, guest, 'enter');
-      for (const { name, glue, page } of [host, guest]) {
-        expect(await glue(), `${name}: файлы связки`).toEqual([]);
+      for (const one of [host, guest]) {
+        const { page } = one;
+        await glueIs(false, one);
         expect(await page.evaluate(() => '__cordE2ee' in window)).toBe(false);
         await expect(page.locator('.encryption-mark')).toHaveCount(0);
       }
