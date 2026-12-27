@@ -27,7 +27,7 @@ import {
   SIGNAL_RETRY_MS,
   STATS_TICK_TIMEOUT_MS,
 } from './session';
-import type { RoomApi } from '../api/client';
+import { ApiError, type RoomApi } from '../api/client';
 import type { CaptureAdapter, ScreenAudioEvent, ScreenAudioSource } from './capture';
 import { fakeCameraTrack } from './fake-track';
 import { STALL_MS } from './camera-guard';
@@ -1001,6 +1001,7 @@ describe('media lifecycle', () => {
     await Promise.resolve();
     expect(ended).toHaveBeenCalledWith(
       'Ведущий завершил встречу для вас. Войти снова можно по ссылке, коду или из избранного',
+      'removed',
     );
   });
   /*
@@ -1013,10 +1014,48 @@ describe('media lifecycle', () => {
       const { room, ended } = fixture();
       room.emit(RoomEvent.Disconnected, DisconnectReason.PARTICIPANT_REMOVED);
       await Promise.resolve();
-      expect(ended).toHaveBeenCalledWith('Ведущий завершил встречу для вас. Войти снова можно из беседы');
+      expect(ended).toHaveBeenCalledWith(
+        'Ведущий завершил встречу для вас. Войти снова можно из беседы',
+        'removed',
+      );
     } finally {
       delete document.documentElement.dataset.telegram;
     }
+  });
+  /*
+    Вид конца (Р-186): по нему встреча решает, выходить ли из комнаты. Слова — для человека, вид — для неё; вкладка,
+    уступившая место своей копии, не выходит, все прочие — выходят.
+  */
+  describe('конец медиа называет свой вид', () => {
+    it.each([
+      [DisconnectReason.DUPLICATE_IDENTITY, 'Встреча открыта в другом окне', 'duplicate'],
+      [DisconnectReason.ROOM_DELETED, 'Доступ к встрече завершён', 'revoked'],
+    ])('причина SFU %s', (reason, text, kind) => {
+      const { room, ended } = fixture();
+      room.emit(RoomEvent.Disconnected, reason);
+      expect(ended).toHaveBeenCalledExactlyOnceWith(text, kind);
+    });
+    it('ядро отказало в пропуске к медиа', async () => {
+      const { media, api, ended } = fixture();
+      vi.mocked(api.token).mockRejectedValue(new ApiError(403, 'FORBIDDEN', 'Нет доступа'));
+      await media.start();
+      expect(ended).toHaveBeenCalledExactlyOnceWith('Нет доступа', 'failed');
+    });
+    it('срок возвращения вышел', async () => {
+      vi.useFakeTimers();
+      const { room, ended } = fixture();
+      room.emit(RoomEvent.Reconnecting);
+      await vi.advanceTimersByTimeAsync(20_100);
+      expect(ended).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'lost');
+    });
+    it('связь вернулась после срока возвращения', () => {
+      vi.useFakeTimers();
+      const { media, room, ended } = fixture();
+      room.emit(RoomEvent.Reconnecting);
+      vi.spyOn(media.recovery, 'remaining').mockReturnValue(0);
+      room.emit(RoomEvent.Reconnected);
+      expect(ended).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'lost');
+    });
   });
   it('reads publications after the SDK finishes unsubscribing a track', async () => {
     const { media, room } = fixture();

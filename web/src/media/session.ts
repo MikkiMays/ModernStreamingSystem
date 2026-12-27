@@ -504,6 +504,13 @@ export const MUSIC_UNSUBSCRIBE_MS = 2000;
  */
 const CAMERA_WARM_MS = 15_000;
 
+/**
+ * Чем закончилось медиа — для встречи (Р-186), рядом со словами для человека: `duplicate` — место забрало другое окно
+ * того же участника; `removed` — исключён ведущим; `revoked` — встречи для него больше нет; `failed` — ядро отказало;
+ * `lost` — связь не вернулась за срок. Вида нет — обычный конец: место освобождается, как у всех, кроме `duplicate`.
+ */
+export type MediaEnd = 'duplicate' | 'removed' | 'revoked' | 'failed' | 'lost';
+
 export class MediaSession {
   readonly preferences = new Store(readPreferences());
   readonly state = new Store<MediaState>({
@@ -1042,7 +1049,7 @@ export class MediaSession {
   private subscriptions: (() => void)[] = [];
   constructor(
     private api: RoomApi,
-    private onEnd: (reason: string) => void,
+    private onEnd: (reason: string, kind?: MediaEnd) => void,
     private capture: CaptureAdapter = browserCapture,
     /** Разброс пауз между попытками вернуть сигнал (`retryDelay`); в тестах — свой. */
     private random: () => number = Math.random,
@@ -1103,6 +1110,11 @@ export class MediaSession {
                   ? t(($) => $.media.end.removedTelegram)
                   : t(($) => $.media.end.removed)
                 : t(($) => $.media.end.revoked),
+            reason === DisconnectReason.DUPLICATE_IDENTITY
+              ? 'duplicate'
+              : reason === DisconnectReason.PARTICIPANT_REMOVED
+                ? 'removed'
+                : 'revoked',
           );
           return;
         }
@@ -2588,7 +2600,7 @@ export class MediaSession {
       if (!this.disposed) {
         if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
           this.dispose();
-          this.onEnd(error.message);
+          this.onEnd(error.message, 'failed');
           return;
         }
         if (!this.everConnected && (signal.servers || this.state.get().blocked)) {
@@ -3349,7 +3361,10 @@ export class MediaSession {
       this.patch({ remaining: Math.ceil(remaining / 1000) });
       if (remaining <= 0) {
         this.dispose();
-        this.onEnd(t(($) => $.media.end.notRecovered, { count: this.recovery.durationMs / 1000 }));
+        this.onEnd(
+          t(($) => $.media.end.notRecovered, { count: this.recovery.durationMs / 1000 }),
+          'lost',
+        );
       }
     }, 100);
   };
@@ -3362,7 +3377,10 @@ export class MediaSession {
     this.pathRetry.wake('reconnect', Date.now());
     if (this.recovery.active && this.recovery.remaining() <= 0) {
       this.dispose();
-      this.onEnd(t(($) => $.media.end.recoveryExpired));
+      this.onEnd(
+        t(($) => $.media.end.recoveryExpired),
+        'lost',
+      );
       return;
     }
     this.syncSubscriptions();

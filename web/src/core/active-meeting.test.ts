@@ -131,6 +131,29 @@ it('after «sign out» there the meeting still moves as an account pass: never i
   unmarkAccountEntry('room-1');
 });
 
+/*
+  Вкладка, уступившая встречу копии, помнит её конец (`cord:ended:<комната>`), и с этой отметкой возврат с порога
+  сажал её на экран входа — а отдавшая вкладка уже отпустила место (Р-186).
+*/
+it('встречу отдали сюда — отметка о прежнем конце в этой вкладке больше не про неё', async () => {
+  sessionStorage.setItem('cord:ended:room-1', 'p-1');
+  sessionStorage.setItem('cord:ended:room-2', 'p-9');
+  announceMeeting(info, { admission: () => admission, onHandedOver: () => {} }, 'tab-b');
+  await requestHandover({ ...info, tab: 'tab-b' });
+  expect(sessionStorage.getItem('cord:ended:room-1')).toBeNull();
+  expect(sessionStorage.getItem('cord:ended:room-2')).toBe('p-9');
+  sessionStorage.clear();
+});
+
+it('встречу не отдали — отметка остаётся', async () => {
+  sessionStorage.setItem('cord:ended:room-1', 'p-1');
+  const moved = requestHandover({ ...info, tab: 'gone-tab' }, 100);
+  vi.advanceTimersByTime(101);
+  await expect(moved).rejects.toThrow();
+  expect(sessionStorage.getItem('cord:ended:room-1')).toBe('p-1');
+  sessionStorage.clear();
+});
+
 it('gives up with an explanation when the meeting tab does not answer', async () => {
   const moved = requestHandover({ ...info, tab: 'gone-tab' }, 100);
   vi.advanceTimersByTime(101);

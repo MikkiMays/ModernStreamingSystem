@@ -6,6 +6,7 @@ import { savePreferences } from './preferences';
 import { forgoDeviceProfile } from './identity';
 import { flush, resetInsightForTest } from './insight';
 import type { Admission, Snapshot } from '../api/types';
+import type { MediaEnd } from '../media/session';
 vi.mock('../media/session', async () => {
   const { Store } = await import('./store');
   const { readPreferences } = await import('./preferences');
@@ -19,7 +20,7 @@ vi.mock('../media/session', async () => {
       acceptPreview = vi.fn();
       constructor(
         _api: unknown,
-        public onEnd: (reason: string) => void,
+        public onEnd: (reason: string, kind: MediaEnd) => void,
       ) {}
       start = vi.fn(async () => {
         this.state.set({ status: 'connected' });
@@ -50,7 +51,7 @@ vi.mock('./control', async () => {
       ) {}
       start() {}
       command = vi.fn(async () => ({}));
-      dispose() {}
+      dispose = vi.fn();
     },
   };
 });
@@ -89,6 +90,9 @@ const person = (id: string, status: Person['status']): Person => ({
 });
 let meeting: Meeting;
 let snapshot: Snapshot;
+/** Медиа закончилось само: чем и какими словами — как это говорит `MediaSession`. */
+const endMedia = (reason: string, kind?: MediaEnd) =>
+  (meeting.media as unknown as { onEnd: (reason: string, kind?: MediaEnd) => void }).onEnd(reason, kind);
 const fetchMock = vi.fn();
 beforeEach(() => {
   vi.useFakeTimers();
@@ -339,13 +343,93 @@ it('звучит на чужое сообщение в чате и молчит 
   expect(cues).toContain('message');
 });
 
+it('первые пакеты сокета не идут — встреча читает снимок запросом: состав и чат видны и без них (Р-186)', async () => {
+  meeting.start();
+  await vi.advanceTimersByTimeAsync(0);
+  fetchMock.mockClear();
+  snapshot = { ...snapshot, sequence: 7, title: 'Пришло запросом' };
+  (meeting.control as unknown as { onSlowSync?: () => void }).onSlowSync!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(meeting.snapshot.get().title).toBe('Пришло запросом');
+});
+
 it('resolves a room deletion when the SFU disconnect arrives before its control event', async () => {
   meeting.start();
   snapshot = { ...snapshot, sequence: 3, closedAt: Date.now(), participants: [] };
-  (meeting.media as unknown as { onEnd: (reason: string) => void }).onEnd('Доступ к встрече завершён');
+  endMedia('Доступ к встрече завершён', 'revoked');
   await vi.advanceTimersByTimeAsync(0);
   expect(meeting.ended.get()).toBe('Встреча завершена');
   expect(meeting.snapshot.get().closedAt).toBeTruthy();
+});
+
+/*
+  Встречу забрало другое окно (Р-186): копия вкладки входит тем же участником, и SFU отдаёт место ей. Команда `leave`
+  завершила бы участника — и вывела бы из встречи обе вкладки. Прочие концы медиа — уход человека: место в комнате
+  освобождается сразу, а не через срок возвращения.
+*/
+describe('медиа закончилось само', () => {
+  const left = (command: { mock: { calls: unknown[][] } }) =>
+    command.mock.calls.filter(([sent]) => (sent as { type: string }).type === 'leave');
+
+  it("'duplicate': итог на экране, канал управления закрыт, выход не уходит", async () => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    endMedia('Встреча открыта в другом окне', 'duplicate');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(meeting.ended.get()).toBe('Встреча открыта в другом окне');
+    expect(left(command)).toEqual([]);
+    expect(meeting.control.dispose).toHaveBeenCalled();
+  });
+
+  it("'duplicate': «Назад» с итогового экрана — тоже не выход: в комнате живая вкладка того же человека", async () => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    meeting.start();
+    endMedia('Встреча открыта в другом окне', 'duplicate');
+    await vi.advanceTimersByTimeAsync(0);
+    await meeting.leave();
+    expect(left(command)).toEqual([]);
+    expect(meeting.ended.get()).toBe('Встреча открыта в другом окне');
+  });
+
+  /*
+    Свой выход (Р-186): уступившая вкладка молчит, и только она. Потерянный `leave` не видно — место просто держится до
+    срока возвращения, — поэтому его держит тест.
+  */
+  it('человек вышел сам — выход ушёл', async () => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    meeting.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await meeting.leave();
+    expect(left(command)).toHaveLength(1);
+    expect(meeting.ended.get()).toBe('Вы вышли из встречи');
+  });
+
+  it('«Назад» с итогового экрана обычного конца — выход уходит: этим местом никто больше не занят', async () => {
+    const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+    meeting.start();
+    endMedia('Соединение не восстановилось', 'lost');
+    await vi.advanceTimersByTimeAsync(0);
+    command.mockClear();
+    await meeting.leave();
+    expect(left(command)).toHaveLength(1);
+  });
+
+  // `undefined` — конец, который своего вида не назвал: так кончается встреча, оставшаяся без шифрования (Р-191).
+  it.each(['removed', 'revoked', 'failed', 'lost', undefined] as const)(
+    '%s: выход уходит один раз, канал управления живёт до конца страницы встречи',
+    async (kind) => {
+      const command = vi.spyOn(meeting.api, 'command').mockResolvedValue({} as never);
+      meeting.start();
+      await vi.advanceTimersByTimeAsync(0);
+      endMedia('Связь не вернулась', kind);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(meeting.ended.get()).toBe('Связь не вернулась');
+      expect(left(command)).toHaveLength(1);
+      expect(meeting.control.dispose).not.toHaveBeenCalled();
+    },
+  );
 });
 
 /*
@@ -372,7 +456,7 @@ describe('встречу завершили технические работы'
   it('SFU успел раньше сокета: причину приносит снимок, который встреча читает сама', async () => {
     meeting.start();
     snapshot = { ...snapshot, sequence: 3, closedAt: Date.now(), endReason: 'maintenance', participants: [] };
-    (meeting.media as unknown as { onEnd: (reason: string) => void }).onEnd('Доступ к встрече завершён');
+    endMedia('Доступ к встрече завершён', 'revoked');
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBe('Встреча завершена: начались технические работы');
     expect(maintenance.get()?.endedMeeting).toBe(true);
@@ -395,7 +479,7 @@ describe('встречу завершили технические работы'
     fetchMock.mockImplementation(
       async () => new Response(JSON.stringify({ code: 'ROOM_NOT_FOUND' }), { status: 404 }),
     );
-    (meeting.media as unknown as { onEnd: (reason: string) => void }).onEnd('Доступ к встрече завершён');
+    endMedia('Доступ к встрече завершён', 'revoked');
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBe('Доступ к встрече завершён');
     expect(ask.mock.calls.length).toBe(asked + 1);
@@ -1454,7 +1538,7 @@ describe('встреча беседы Telegram', () => {
     telegramMeeting();
     await vi.advanceTimersByTimeAsync(100);
     lapsed();
-    (meeting.media as unknown as { onEnd: (reason: string) => void }).onEnd('Доступ к встрече завершён');
+    endMedia('Доступ к встрече завершён', 'revoked');
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBe('Вход во встречу закончился');
   });
@@ -1645,7 +1729,7 @@ describe('вид из-за двери: меня в снимке нет', () => {
 
   it('снимок, который страница спросила сама, когда SFU оборвал медиа раньше сокета, — то же', async () => {
     snapshot = door();
-    (meeting.media as unknown as { onEnd(reason: string): void }).onEnd('связь потеряна');
+    endMedia('связь потеряна', 'lost');
     await vi.advanceTimersByTimeAsync(0);
     expect(meeting.ended.get()).toBeTruthy();
     expect(texts()).toEqual(['m1', 'm2']);

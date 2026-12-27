@@ -196,6 +196,12 @@ export class Meeting {
   private disposed = false;
   /** Итог звонка уже ушёл: он один на вход, что бы ни закончило звонок первым. */
   private reported = false;
+  /**
+   * Встречу забрало другое окно того же участника (Р-186): копия вкладки или вход тем же пропуском. Эта страница её
+   * уступила, а не вышла: команда `leave` завершила бы участника — и вывела бы из встречи живую вкладку. Поэтому
+   * выход отсюда больше не уходит ни сам, ни кнопкой «Назад» с итогового экрана.
+   */
+  private surrendered = false;
   private initialDevicesApplied = false;
   private syncTimer?: ReturnType<typeof setInterval>;
   /**
@@ -231,7 +237,8 @@ export class Meeting {
     this.over = new Store(!!admission.snapshot.closedAt);
     this.cues = new RoomCues(admission.participantId);
     this.invite = new Store(admission.inviteUrl);
-    this.media = new MediaSession(this.api, (reason) => {
+    this.media = new MediaSession(this.api, (reason, kind) => {
+      this.surrendered = kind === 'duplicate';
       void this.resolveEnd(reason, true);
     });
     if (choices.microphoneTrack) this.media.adoptMicrophone(choices.microphoneTrack);
@@ -248,6 +255,8 @@ export class Meeting {
     this.media.onRxQuality = (summary) => void this.api.quality(summary).catch(() => {});
     this.control = new ControlChannel(this.api, this.accept, this.event, this.resolveRevocation);
     this.control.onPreview = (participantId, image) => this.media.acceptPreview(participantId, image);
+    // Снимок сокета ещё едет — встреча один раз просит его запросом: вдруг запрос обгонит (Р-186).
+    this.control.onSlowSync = () => void this.refresh();
     this.uploader = new Uploader(this.api, () => this.fileRevision.update((n) => n + 1));
     if (sessionStorage.getItem(`cord:ended:${admission.roomId}`) === admission.participantId)
       this.ended.set(t(($) => $.meeting.end.session));
@@ -570,6 +579,12 @@ export class Meeting {
         reason = t(($) => $.meeting.end.sessionTelegram);
     }
     this.end(reason);
+    if (this.surrendered) {
+      // Сокет того же участника рядом с живой вкладкой не нужен: у ядра на участника их считаное число, и лишний
+      // вытеснял бы её собственный. Итоговый экран неподвижен: снимок прочитан только что.
+      this.control.dispose();
+      return;
+    }
     if (leave && !this.disposed)
       void this.api.command({ commandId: crypto.randomUUID(), type: 'leave' }).catch(() => {});
   }
@@ -1104,7 +1119,8 @@ export class Meeting {
       t(($) => $.meeting.end.left),
       true,
     );
-    await this.api.command({ commandId: crypto.randomUUID(), type: 'leave' }).catch(() => {});
+    if (!this.surrendered)
+      await this.api.command({ commandId: crypto.randomUUID(), type: 'leave' }).catch(() => {});
     // Closing the application with a meeting open should sound like leaving first and closing
     // second. The host waits for this call to return before it takes the window down.
     await this.sounds.settled();

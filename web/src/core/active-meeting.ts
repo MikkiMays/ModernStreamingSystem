@@ -255,6 +255,9 @@ export function requestHandover(meeting: ActiveMeeting, waitMs = HANDOVER_MS): P
       if (!isMessage(message) || message.type !== 'handed') return;
       if (message.to !== thisTab || message.roomId !== meeting.roomId) return;
       finish();
+      // Встреча снова в этой вкладке: отметка о прежнем конце (`Meeting.end`) — её же копия забрала встречу или человек
+      // вышел раньше — остановила бы возвращение на экране входа, а соседняя вкладка место уже отпустила (Р-186).
+      sessionStorage.removeItem(`cord:ended:${message.roomId}`);
       const account = readTarget(message.account);
       if (account) markAccountEntry(message.roomId, account);
       else if (message.accountPass === true) markAccountPass(message.roomId);
