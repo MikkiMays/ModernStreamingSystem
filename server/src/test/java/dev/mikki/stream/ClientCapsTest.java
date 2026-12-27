@@ -13,6 +13,7 @@ import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
 import dev.mikki.stream.config.TermConverter;
 import dev.mikki.stream.room.E2eePost;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,8 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -261,6 +264,20 @@ class ClientCapsTest {
           assertThat(socket.relaySenderBytes()).isEqualTo(131_072);
           assertThat(socket.relayBytes()).isEqualTo(1_179_648);
         });
+  }
+
+  /**
+   * Умолчания очереди сокета записаны дважды: в коде и в {@code application.yml}. Разойдись они —
+   * сервер работал бы по одним числам, а то, что поднято без файла, по другим.
+   */
+  @Test
+  void theSocketHasOneSetOfDefaults() {
+    var inTheCode =
+        new Binder(new MapConfigurationPropertySource(Map.of()))
+            .bindOrCreate("stream.socket", StreamProperties.Socket.class);
+    server.run(
+        context ->
+            assertThat(context.getBean(StreamProperties.class).socket()).isEqualTo(inTheCode));
   }
 
   @ParameterizedTest

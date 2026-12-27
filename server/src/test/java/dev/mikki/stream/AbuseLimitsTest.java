@@ -11,6 +11,7 @@ import dev.mikki.stream.api.ClientAddress;
 import dev.mikki.stream.attachment.AttachmentService;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
+import dev.mikki.stream.events.Deliveries;
 import dev.mikki.stream.events.RoomSocket;
 import dev.mikki.stream.media.*;
 import dev.mikki.stream.room.*;
@@ -574,6 +575,9 @@ class AbuseLimitsTest {
     socket.catchUp();
     verify(session, timeout(5000).atLeastOnce())
         .sendMessage(argThat(m -> m.getPayload().toString().contains("message.created")));
+    // Сообщение мог донести и `catchUp`, а рассылка самой команды — ещё не начаться: она прочла бы
+    // уже удалённую комнату и закрыла сокет.
+    Deliveries.settled(socket);
     jdbc.sql("DELETE FROM rooms WHERE id=?").param(host.roomId()).update();
     for (int i = 0; i < 3; i++) socket.catchUp();
     verify(session, after(200).never()).close(any(CloseStatus.class));

@@ -45,13 +45,16 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
       "stream.scheduling-enabled=false",
       "stream.files-root=./.local/test-uploads",
       "stream.socket.send-timeout-ms=1500",
-      "stream.board.send-timeout-ms=1500",
+      "stream.board.send-timeout-ms=" + SocketPartsTest.BOARD_TIMEOUT,
       "stream.abuse.per-ip.sockets=1000",
       "stream.abuse.per-ip.socket-opens=off"
     })
 @ActiveProfiles("local")
 class SocketPartsTest extends RealConnections {
   static final int SEND_TIMEOUT = 1500;
+
+  /** У доски срок свой и другой: взятый у встречи был бы виден. */
+  static final int BOARD_TIMEOUT = 4000;
 
   /** Байт в секунду. Часть занимает десятую долю срока — запас на занятую машину. */
   static final int RATE = 100_000;
@@ -221,7 +224,8 @@ class SocketPartsTest extends RealConnections {
     assertThat(texts.getFirst().equals(text)).as("длинное — то же самое").isTrue();
     assertThat(texts.getLast()).isEqualTo(after);
     assertThat(outbox.closed()).isFalse();
-    assertThat(took).as("целиком — втрое дольше срока").isGreaterThan(3 * SEND_TIMEOUT);
+    // Втрое дольше срока встречи — и дольше срока доски.
+    assertThat(took).as("целиком — дольше срока").isGreaterThan(3 * SEND_TIMEOUT);
     LoggerFactory.getLogger(getClass()).info("Длинное сообщение шло {} мс", took);
   }
 
@@ -286,7 +290,7 @@ class SocketPartsTest extends RealConnections {
 
   /**
    * Вставший за доской закрыт за её срок, и отправитель свободен тогда же: стоящую отправку
-   * обрывает срок доски, а не тот, что у Tomcat по умолчанию.
+   * обрывает срок доски, а не тот, что у Tomcat по умолчанию, и не тот, что у встречи.
    */
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
@@ -294,6 +298,7 @@ class SocketPartsTest extends RealConnections {
     var host = create();
     try (var slow = atTheBoard(host, deflate)) {
       var outbox = boardOutbox(host);
+      long put = System.currentTimeMillis();
       assertThat(outbox.reliable(noise(LONG))).isTrue();
       slow.in.readNBytes(RATE);
       long stopped = System.currentTimeMillis();
@@ -303,10 +308,16 @@ class SocketPartsTest extends RealConnections {
             board.recheck();
             return outbox.closed();
           },
-          SEND_TIMEOUT + 3000,
+          BOARD_TIMEOUT + 3000,
           "сокет закрыт");
-      long dropped = System.currentTimeMillis() - stopped;
-      RoomSocketStallTest.until(outbox::idle, 3000, "отправитель свободен");
+      long closed = System.currentTimeMillis();
+      long dropped = closed - stopped;
+      // Стоящая отправка началась не раньше сообщения: до срока доски закрыть мог только чужой.
+      assertThat(closed - put)
+          .as("закрыт не раньше срока доски")
+          .isGreaterThan(BOARD_TIMEOUT - 200);
+      // Чужой срок подлиннее держал бы отправителя и после закрытия.
+      RoomSocketStallTest.until(outbox::idle, 1000, "отправитель свободен");
       long free = System.currentTimeMillis() - stopped;
       RoomSocketStallTest.until(slow::closedByServer, 5000, "соединение закончено");
       LoggerFactory.getLogger(getClass())

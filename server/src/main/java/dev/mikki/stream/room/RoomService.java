@@ -518,13 +518,14 @@ public class RoomService {
     // входит по ссылке (A3). Замок берётся только под найденную комнату.
     var found = rooms.findForCode(request.code());
     if (found.isEmpty()) throw codeMiss(address);
-    if (entryHeld(found.get(), entrant, "code:" + found.get(), request.commandId())) {
+    boolean shield = shielded();
+    // Под «щитом» ждать допуска поставят каждого — предел входов не о них.
+    if (!shield && entryHeld(found.get(), entrant, "code:" + found.get(), request.commandId())) {
       var seen = read(found.get());
       // Завершённая и встреча беседы ответят ниже как пустой номер, а ждать допуска можно и тут.
       if (seen.closedAt == null && !Boolean.TRUE.equals(seen.placeLocked) && !seen.approvalRequired)
         throw entryRate();
     }
-    boolean shield = shielded();
     rooms.lockGlobal();
     var room = lock(found.get());
     // Завершённая встреча отвечает тем же, что и несуществующий код: иначе по разнице 410 и 404
@@ -631,8 +632,12 @@ public class RoomService {
     // Пропуск — до общего замка и без замков вовсе: чужой или выдуманный в очередь не встаёт.
     var seen = read(roomId);
     var known = authenticate(seen, credential, true);
-    entryGate(
-        roomId, remembered(seen, known, entrant), returnScope(roomId, known), request.commandId());
+    if (returnsAtOnce(seen, known))
+      entryGate(
+          roomId,
+          remembered(seen, known, entrant),
+          returnScope(roomId, known),
+          request.commandId());
     rooms.lockGlobal();
     var room = lock(roomId);
     var previous = authenticate(room, credential, true);
@@ -690,7 +695,11 @@ public class RoomService {
     Objects.requireNonNull(look, "look");
     // Встреча — до общего замка: несуществующая отвечает 404, не вставая в очередь (R236 §6).
     read(roomId);
-    entryGate(roomId, entrant, identityScope(roomId, identity), request.commandId());
+    var scope = identityScope(roomId, identity);
+    // За кого беседа ручается, тот входит сразу; остальные возвращаются, как из избранного.
+    if (admit) entryGate(roomId, entrant, scope, request.commandId());
+    else
+      returnGate(roomId, () -> linkedMember(roomId, identity), entrant, scope, request.commandId());
     rooms.lockGlobal();
     var room = lock(roomId);
     return receipt(
@@ -1318,7 +1327,7 @@ public class RoomService {
                 "Вы уже вошли в эту встречу в другом окне или на другом устройстве");
           // A fresh media identity fences late leave RPCs and old client callbacks.
           // The room, conversation and host rights survive an explicit return.
-          var status = previous.status;
+          var atOnce = returnsAtOnce(room, previous);
           previous.status = LEFT;
           checkDoor(room, previous);
           requireCapacity(room, returning || participated(room, who.profileHash()));
@@ -1358,12 +1367,7 @@ public class RoomService {
            ведущего снова, а прежнее согласие исключённому не наследуется. Ведущему, которому
            нужен настоящий запрет, отвечает подтверждение входа: оно и есть «не пускать».
           */
-          var removed = status == REMOVED;
-          member.approved =
-              admitted
-                  || previous.owner
-                  || (!removed && previous.approved)
-                  || (!previous.codeRequest && !room.approvalRequired && status != WAITING);
+          member.approved = admitted || atOnce;
           member.status = member.approved ? JOINING : WAITING;
           member.recoveryDeadline = member.approved ? now() + config.joinSeconds() * 1000L : null;
           room.waitingFrom.remove(previous.id);
@@ -1423,6 +1427,16 @@ public class RoomService {
           rooms.save(room, now());
           return admission(room, member, request.commandId(), null, who);
         });
+  }
+
+  /**
+   * Впустит ли встреча вернувшегося сразу или поставит ждать допуска. Прежнее согласие ведущего
+   * остаётся в силе, пока он человека не исключил.
+   */
+  private static boolean returnsAtOnce(RoomState room, RoomState.Member previous) {
+    return previous.owner
+        || (previous.status != REMOVED && previous.approved)
+        || (!previous.codeRequest && !room.approvalRequired && previous.status != WAITING);
   }
 
   /** Вернувшийся, каким его помнит встреча: своего профиля не назвал — остаётся прежний. */
@@ -1641,11 +1655,29 @@ public class RoomService {
    * держал бы он тех, кого предел уже впускает. Поэтому отказывает он, только пока исчерпан и сам
    * предел. Повтор принятого входа ({@code scope} — его расписка) — тот же вход, а не попытка.
    *
-   * <p>Режима встречи дверь здесь может ещё не знать: открытой проверка стоит одного чтения
-   * счётчика.
+   * <p>Кого встреча поставит ждать допуска, того дверь сюда не ведёт: он ещё не входит, и предел
+   * входов не о нём. Режима встречи она здесь может ещё не знать: открытой проверка стоит одного
+   * чтения счётчика.
    */
   void entryGate(String roomId, Entrant entrant, String scope, UUID commandId) {
     if (entryHeld(roomId, entrant, scope, commandId)) throw entryRate();
+  }
+
+  /**
+   * {@link #entryGate} у двери, которая знает вернувшегося только по записи ({@code member}): из
+   * избранного и с полки аккаунта. Встреча читается, лишь когда граница пройдена. Записи нет или
+   * вернувшийся встанет ждать — ответит сама дверь.
+   */
+  void returnGate(
+      String roomId,
+      Supplier<Optional<String>> member,
+      Entrant entrant,
+      String scope,
+      UUID commandId) {
+    if (!entryHeld(roomId, entrant, scope, commandId)) return;
+    var seen = read(roomId);
+    if (member.get().map(seen.members::get).filter(m -> returnsAtOnce(seen, m)).isPresent())
+      throw entryRate();
   }
 
   private boolean entryHeld(String roomId, Entrant entrant, String scope, UUID commandId) {

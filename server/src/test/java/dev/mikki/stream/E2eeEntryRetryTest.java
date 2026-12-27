@@ -18,6 +18,7 @@ import dev.mikki.stream.access.RateLimits;
 import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.api.BlockGuard;
 import dev.mikki.stream.api.RequestGuard;
+import dev.mikki.stream.api.TelegramController;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.Rate;
 import dev.mikki.stream.config.StreamProperties;
@@ -34,6 +35,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -108,6 +110,12 @@ class E2eeEntryRetryTest {
     when(clock.millis()).thenAnswer(_ -> NOW.get());
     doReturn(E2ee.OPTIN).when(config).e2ee();
     mvc = MockMvcBuilders.webAppContextSetup(web).addFilters(requestGuard, blockGuard).build();
+  }
+
+  /** «Щит» — общий на сервер: следующему тесту он не достаётся. */
+  @AfterEach
+  void lowerTheShield() {
+    rooms.forgetCodeMisses();
   }
 
   // Люди, встречи, запросы ----------------------------------------------------------------------
@@ -490,16 +498,29 @@ class E2eeEntryRetryTest {
   @EnumSource(Door.class)
   void anAcceptedEntryIsRepeatedPastTheBound(Door door) {
     var place = at(door);
+    repeatedPastTheBound(place.host(), place.door());
+  }
+
+  /** Полка аккаунта — не из {@link Door}: войти ею может лишь тот, чью личность встреча знает. */
+  @Test
+  void theShelfRepeatsAnAcceptedEntryPastTheBound() {
+    var host = meeting(true);
+    var guest = enter(host, fresh());
+    var shelf = remembered(Waits.SHELF, host, guest);
+    leave(guest);
+    repeatedPastTheBound(host, shelf);
+  }
+
+  void repeatedPastTheBound(Admission host, Press door) {
     var address = fresh();
     var command = UUID.randomUUID();
-    var entered = place.door().press(address, command);
+    var entered = door.press(address, command);
     assertThat(entered.status()).isEqualTo(200);
     leave(entered.admission());
-    for (int i = 1; i < SPARE; i++) leave(enter(place.host(), address));
+    for (int i = 1; i < SPARE; i++) leave(enter(host, address));
     for (int i = 0; i < TRIES; i++)
-      assertThatThrownBy(() -> enter(place.host(), address))
-          .hasMessageContaining("слишком часто входят");
-    var again = place.door().press(address, command);
+      assertThatThrownBy(() -> enter(host, address)).hasMessageContaining("слишком часто входят");
+    var again = door.press(address, command);
     assertThat(again.status()).isEqualTo(200);
     assertThat(again.admission().participantId()).isEqualTo(entered.admission().participantId());
   }
@@ -532,23 +553,257 @@ class E2eeEntryRetryTest {
       limits.hit("e2ee-entry-refused:" + host.roomId() + ":" + address, Rate.perMinute(TRIES));
   }
 
-  /** Ждать допуска можно и за границей: ждущий ещё не входит, и у двери предел свой. */
+  void approval(Admission host, boolean required) {
+    rooms.roomSettings(host.roomId(), host.credential(), new RoomSettings("Планёрка", required));
+  }
+
+  void command(Admission host, String type, String target) {
+    rooms.command(
+        host.roomId(), host.credential(), new Command(UUID.randomUUID(), type, null, target, 0));
+  }
+
+  RoomState.Status statusOf(Admission who) {
+    return rooms.read(who.roomId()).members.get(who.participantId()).status;
+  }
+
+  /** Вход с полки аккаунта: личность встреча знает, а за членство в беседе служба не ручается. */
+  Press shelf(Admission host, String identity) {
+    return (address, command) ->
+        send(
+            json(
+                    post("/internal/telegram/rooms/{id}/enter", host.roomId()),
+                    Map.of("commandId", command, "identity", identity, "name", "Борис"))
+                .header("X-Service-Secret", InternalKeys.service(config.internalSecret())),
+            address);
+  }
+
+  /** Двери, которыми встреча ставит ждать допуска; гостя беседы ждать не ставят. */
+  enum Waits {
+    LINK,
+    CODE,
+    /** Код под «щитом»: допуска встреча не просит, а ждать всё равно поставят. */
+    SHIELDED_CODE,
+    REJOIN,
+    /** Ждал, и допуска встреча больше не просит, — но его самого так и не впустили. */
+    REJOIN_STILL_WAITING,
+    /** Пришёл по коду под «щитом», ушёл от двери и вернулся, когда «щит» уже сняли. */
+    REJOIN_BY_CODE,
+    SAVED,
+    SHELF
+  }
+
+  /**
+   * Человек, которого эта дверь поставит ждать: новый — у встречи с допуском, вернувшийся — потому
+   * что его ещё не впускали или ведущий его исключил.
+   */
+  Press waits(Waits door, Admission host) {
+    return switch (door) {
+      case LINK, CODE -> {
+        approval(host, true);
+        yield press(door == Waits.LINK ? Door.LINK : Door.CODE, host);
+      }
+      case SHIELDED_CODE -> {
+        raiseTheShield();
+        yield press(Door.CODE, host);
+      }
+      case REJOIN -> {
+        approval(host, true);
+        var guest = enter(host, fresh());
+        assertThat(statusOf(guest)).isEqualTo(RoomState.Status.WAITING);
+        yield back(guest);
+      }
+      case REJOIN_STILL_WAITING -> {
+        approval(host, true);
+        var guest = enter(host, fresh());
+        approval(host, false);
+        assertThat(statusOf(guest)).isEqualTo(RoomState.Status.WAITING);
+        yield back(guest);
+      }
+      case REJOIN_BY_CODE -> {
+        raiseTheShield();
+        var guest =
+            rooms.joinCode(
+                new JoinCode(UUID.randomUUID(), host.snapshot().code(), "Борис"),
+                Entrant.UNKNOWN.from(fresh()).able(ABLE));
+        lowerTheShield();
+        assertThat(statusOf(guest)).isEqualTo(RoomState.Status.WAITING);
+        yield back(leave(guest));
+      }
+      case SAVED -> {
+        var shelf = "Bearer " + secret();
+        var guest = enter(host, fresh());
+        favorites.save(shelf, host.roomId(), guest.credential());
+        command(host, "participant.remove", guest.participantId());
+        approval(host, true);
+        yield saved(host, shelf);
+      }
+      case SHELF -> {
+        var identity = secret();
+        var guest = enter(host, fresh());
+        rooms.linkByPass(
+            host.roomId(), TelegramController.identityHash(identity), guest.credential(), TELEGRAM);
+        command(host, "participant.remove", guest.participantId());
+        approval(host, true);
+        yield shelf(host, identity);
+      }
+    };
+  }
+
+  void raiseTheShield() {
+    var misses = config.abuse().server().codeMisses();
+    for (long i = 0; i < misses.count(); i++) limits.hit("code-miss:server", misses);
+  }
+
+  /** Возврат по этому пропуску. */
+  Press back(Admission who) {
+    return (address, command) ->
+        send(
+            json(
+                    post("/api/v1/rooms/{id}/rejoin", who.roomId()),
+                    Map.of("commandId", command, "name", "Борис"))
+                .header("Authorization", "Bearer " + who.credential()),
+            address);
+  }
+
+  Press saved(Admission host, String shelf) {
+    return (address, command) ->
+        send(
+            json(
+                    post("/api/v1/favorites/{id}/join", host.roomId()),
+                    Map.of("commandId", command, "name", "Борис"))
+                .header("Authorization", shelf),
+            address);
+  }
+
+  /** Ждать допуска можно и за границей, какой бы дверью: ждущий ещё не входит. */
+  @ParameterizedTest
+  @EnumSource(Waits.class)
+  void whoeverWouldWaitIsNotHeld(Waits door) {
+    var host = meeting(true);
+    var address = fresh();
+    hold(host, address);
+    refused(press(Door.LINK, host).press(address));
+    var reply = waits(door, host).press(address);
+    assertThat(reply.code()).isEqualTo("OK");
+    assertThat(statusOf(reply.admission())).isEqualTo(RoomState.Status.WAITING);
+  }
+
+  /** Чем вернуться тому, кого встреча знает: пропуском, избранным или с полки аккаунта. */
+  Press remembered(Waits door, Admission host, Admission guest) {
+    var secret = secret();
+    return switch (door) {
+      case REJOIN -> back(guest);
+      case SAVED -> {
+        favorites.save("Bearer " + secret, host.roomId(), guest.credential());
+        yield saved(host, "Bearer " + secret);
+      }
+      case SHELF -> {
+        rooms.linkByPass(
+            host.roomId(), TelegramController.identityHash(secret), guest.credential(), TELEGRAM);
+        yield shelf(host, secret);
+      }
+      default -> throw new IllegalArgumentException(door + " — не возвращение");
+    };
+  }
+
+  /** Просит ли встреча допуска, решает не всё: впущенный раньше вернётся сразу — его и держат. */
   @ParameterizedTest
   @EnumSource(
-      value = Door.class,
-      names = {"LINK", "CODE"})
-  void whoeverWouldWaitIsNotHeld(Door door) {
-    var place = at(door);
+      value = Waits.class,
+      names = {"REJOIN", "SAVED", "SHELF"})
+  void whoeverWasLetInOnceIsHeld(Waits door) {
+    var host = meeting(true);
+    var guest = enter(host, fresh());
+    var press = remembered(door, host, guest);
+    leave(guest);
     var address = fresh();
-    hold(place.host(), address);
-    refused(place.door().press(address));
-    rooms.roomSettings(
-        place.host().roomId(), place.host().credential(), new RoomSettings("Планёрка", true));
-    var reply = place.door().press(address);
-    assertThat(reply.status()).isEqualTo(200);
-    assertThat(
-            rooms.read(place.host().roomId()).members.get(reply.admission().participantId()).status)
-        .isEqualTo(RoomState.Status.WAITING);
+    hold(host, address);
+    approval(host, true);
+    clearInvocations(repository);
+    refused(press.press(address));
+    verify(repository, never()).lockGlobal();
+  }
+
+  /**
+   * Ушедшего, не дождавшись, никто не впускал; но допуска встреча больше не просит, и вошёл бы он
+   * сразу — его тоже держат.
+   */
+  @ParameterizedTest
+  @EnumSource(
+      value = Waits.class,
+      names = {"REJOIN", "SAVED", "SHELF"})
+  void whoeverLeftWhileWaitingIsHeldOnceApprovalIsOff(Waits door) {
+    var host = meeting(true);
+    approval(host, true);
+    var guest = enter(host, fresh());
+    assertThat(statusOf(guest)).isEqualTo(RoomState.Status.WAITING);
+    leave(guest);
+    approval(host, false);
+    var press = remembered(door, host, guest);
+    var address = fresh();
+    hold(host, address);
+    clearInvocations(repository);
+    refused(press.press(address));
+    verify(repository, never()).lockGlobal();
+  }
+
+  /**
+   * Чужому отвечают одинаково, сколько бы отсюда ни входили: неверному приглашению, коду, пропуску
+   * не поможет ни минута, ни час, и «попробуйте через минуту» было бы неправдой.
+   */
+  @ParameterizedTest
+  @EnumSource(Door.class)
+  void aStrangerIsNotToldToComeBack(Door door) {
+    // Гостя беседы зовут только в беседу: в обычной встрече его пропуск — чужой.
+    var host = meeting(true);
+    var stranger = stranger(door, host);
+    var unspent = stranger.press(fresh());
+    assertThat(unspent.status()).isIn(403, 404, 410);
+    var spent = fresh();
+    spend(host, spent);
+    assertThat(stranger.press(spent)).as("запас и темп исчерпаны").isEqualTo(unspent);
+    var held = fresh();
+    hold(host, held);
+    assertThat(stranger.press(held)).as("за границей попыток").isEqualTo(unspent);
+  }
+
+  /** Дверь встречи — с тем, что её не открывает. */
+  Press stranger(Door door, Admission host) {
+    var other = meeting(true);
+    return switch (door) {
+      case LINK ->
+          (address, command) ->
+              send(
+                  post("/api/v1/rooms/{id}/join", host.roomId())
+                      .content(Json.write(invited(other, command))),
+                  address);
+      case CODE -> {
+        // Номер, которого нет ни у одной встречи.
+        var code = host.snapshot().code().equals("000000000") ? "000000001" : "000000000";
+        yield (address, command) -> {
+          try {
+            return send(
+                post("/api/v1/rooms/join-by-code")
+                    .header(ProofOfWork.HEADER, proof(address))
+                    .content(Json.write(new JoinCode(command, code, "Борис"))),
+                address);
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        };
+      }
+      case REJOIN ->
+          (address, command) ->
+              send(
+                  json(
+                          post("/api/v1/rooms/{id}/rejoin", host.roomId()),
+                          Map.of("commandId", command, "name", "Борис"))
+                      .header("Authorization", "Bearer " + other.credential()),
+                  address);
+      case SAVED -> saved(host, "Bearer " + secret());
+      case TELEGRAM -> shelf(host, secret());
+      case GUEST -> press(Door.GUEST, host);
+    };
   }
 
   /** Код завершённой встречи и встречи беседы и за границей отвечает как пустой номер. */

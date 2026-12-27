@@ -313,6 +313,8 @@ public class RoomSocket extends TextWebSocketHandler {
         enter(c, message);
         return;
       }
+      // Команда, которой ещё не ответили: отказ назовёт её номер.
+      UUID asked = null;
       try {
         var body = Json.tree(message.getPayload());
         var type = body.path("type").asText();
@@ -324,12 +326,15 @@ public class RoomSocket extends TextWebSocketHandler {
           send(c, Map.of("type", "pong", "serverTime", rooms.now(), "requestId", requestId));
         } else if (type.equals("command")) {
           var command = Json.read(body.path("command").toString(), Contracts.Command.class);
+          asked = command.commandId();
           limits.command(c.credential, command.type(), command.option(), command.only());
           if (!validator.validate(command).isEmpty())
             throw new Problem(
                 400, "INVALID_COMMAND", "Это действие сейчас недоступно. Обновите страницу");
           var ack = commands.execute(c.roomId, c.credential, command, c.address);
           send(c, Map.of("type", "ack", "ack", ack));
+          // Команда принята: если откажет досылка ниже, это уже не о ней.
+          asked = null;
           // Остальным встречу разошлёт `published` — по событиям, зафиксированным командой.
           flush(c);
         } else
@@ -339,12 +344,27 @@ public class RoomSocket extends TextWebSocketHandler {
         // Отказы защиты по сокету фильтр запросов не видит — в итог минуты аналитики их кладёт
         // сокет.
         facts.refused(e.code(), e.status());
-        send(c, Map.of("type", "error", "code", e.code(), "message", e.getMessage()));
+        send(c, refusal(e, asked));
         if (e.status() == 403 || e.status() == 410) drop(c, CloseStatus.POLICY_VIOLATION);
       } catch (IllegalArgumentException e) {
         drop(c, CloseStatus.BAD_DATA);
       }
     }
+  }
+
+  /**
+   * Отказ пакетом: {@code status} — тот же, что у этого отказа по HTTP, {@code commandId} — номер
+   * команды, на которую он отвечает. Без номера страница не знала бы, которой из её команд
+   * отказали, ждала бы ответа и слала бы ту же ещё раз. Отказ не на команду номера не несёт.
+   */
+  private static Map<String, Object> refusal(Problem e, UUID commandId) {
+    var packet = new LinkedHashMap<String, Object>();
+    packet.put("type", "error");
+    packet.put("code", e.code());
+    packet.put("message", e.getMessage());
+    packet.put("status", e.status());
+    if (commandId != null) packet.put("commandId", commandId);
+    return packet;
   }
 
   /** Попыток войти у одного сокета: вторую не дожидается никто — отказ закрывает сокет. */
@@ -388,10 +408,10 @@ public class RoomSocket extends TextWebSocketHandler {
       facts.refused(e.code(), e.status());
       // Вошедшему отказ после входа (первая рассылка) сокет не отнимает — как у команд.
       if (c.credential != null && e.status() != 403 && e.status() != 410) {
-        send(c, Map.of("type", "error", "code", e.code(), "message", e.getMessage()));
+        send(c, refusal(e, null));
         return;
       }
-      send(c, Map.of("type", "error", "code", e.code(), "message", e.getMessage()));
+      send(c, refusal(e, null));
       drop(c, CloseStatus.POLICY_VIOLATION);
     } catch (IllegalArgumentException e) {
       drop(c, CloseStatus.BAD_DATA);
