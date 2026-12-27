@@ -5,6 +5,7 @@ import { MediaSession, type DeviceChoice } from '../media/session';
 import { decodableCodecs, decodesOption, parseDecodes } from '../media/decode-caps';
 import { currentPlatform } from '../media/platform';
 import { ControlChannel } from './control';
+import type { Wire, WireSignal } from './e2ee-wire';
 import { Store } from './store';
 import { Uploader } from './uploader';
 import { rememberMeeting } from './recent';
@@ -192,6 +193,40 @@ export class Meeting {
   private covered = -1;
   /** Самый новый номер события комнаты, о котором известно: из ответов на команды и из сокета. */
   private known = -1;
+  /** Событие шифрования, следующее за снимком: в снимке от него ничего не меняется, и чату оно порядка не рвёт. */
+  private passed = -1;
+  /** Сколько запросов снимка начато и который по счёту удался последним — для {@link Wire.reread}. */
+  private reads = 0;
+  private lastRead = 0;
+  private wireListeners = new Set<(signal: WireSignal) => void>();
+  /**
+   * Канал встречи для связки шифрования (Р-192). Встреча о ней не знает: отдаёт сигналы и команды, а пока никто не
+   * подписан, не делает ничего.
+   */
+  readonly wire: Wire = {
+    // Мимо `Meeting.command`: ни аналитики, ни перечитывания снимка, ни «недавних» — это не действие человека.
+    send: async (command) => {
+      this.requireOpen();
+      return this.control.command(command);
+    },
+    cards: async (members) => {
+      this.requireOpen();
+      const { cards } = await this.api.e2eeCards(members);
+      return cards.map(({ participantId, card }) => ({ member: participantId, card }));
+    },
+    reread: async () => {
+      // Счётом запросов, а не часами: их шаг бывает груб, и запрос, начатый чуть раньше просьбы, сошёл бы за новый.
+      const asked = this.reads;
+      await this.refresh();
+      return this.open() && this.lastRead > asked ? this.snapshot.get() : null;
+    },
+    subscribe: (listener) => {
+      this.wireListeners.add(listener);
+      this.tell(listener, { type: 'socket', connected: this.control.state.get() === 'connected' });
+      this.tell(listener, { type: 'snapshot', snapshot: this.snapshot.get() });
+      return () => void this.wireListeners.delete(listener);
+    },
+  };
   private started = false;
   private disposed = false;
   /** Итог звонка уже ушёл: он один на вход, что бы ни закончило звонок первым. */
@@ -257,6 +292,14 @@ export class Meeting {
     this.control.onPreview = (participantId, image) => this.media.acceptPreview(participantId, image);
     // Снимок сокета ещё едет — встреча один раз просит его запросом: вдруг запрос обгонит (Р-186).
     this.control.onSlowSync = () => void this.refresh();
+    this.control.onE2ee = (packet) => this.signal({ type: 'packet', packet });
+    this.control.onGap = () => this.signal({ type: 'gap' });
+    this.subscriptions.push(
+      this.control.state.subscribe(() =>
+        this.signal({ type: 'socket', connected: this.control.state.get() === 'connected' }),
+      ),
+      this.snapshot.subscribe(() => this.signal({ type: 'snapshot', snapshot: this.snapshot.get() })),
+    );
     this.uploader = new Uploader(this.api, () => this.fileRevision.update((n) => n + 1));
     if (sessionStorage.getItem(`cord:ended:${admission.roomId}`) === admission.participantId)
       this.ended.set(t(($) => $.meeting.end.session));
@@ -339,6 +382,25 @@ export class Meeting {
         }
       }),
     );
+  }
+  /** Встреча для этой страницы ещё идёт: не разобрана и не кончилась. */
+  private open() {
+    return !this.disposed && !this.ended.get();
+  }
+  private requireOpen() {
+    if (!this.open()) throw new Error('meeting is over');
+  }
+  private signal(signal: WireSignal) {
+    for (const listener of [...this.wireListeners]) this.tell(listener, signal);
+  }
+  private tell(listener: (signal: WireSignal) => void, signal: WireSignal) {
+    if (!this.open()) return;
+    try {
+      listener(signal);
+    } catch (error) {
+      // Только вид ошибки: её текст — чужой, и содержимому сообщений в журнале страницы не место.
+      console.warn('[cord] e2ee listener failed:', error instanceof Error ? error.name : typeof error);
+    }
   }
   private refreshOnReturn = () => {
     if (!document.hidden) void this.refresh();
@@ -618,6 +680,15 @@ export class Meeting {
     }
     if (event.type === 'files.changed') this.fileRevision.update((n) => n + 1);
     this.known = Math.max(this.known, event.sequence);
+    // Карточек и записей о картинке в снимке нет — перечитывать его из-за них незачем. Карточка отдаётся и тогда, когда
+    // снимок её номер уже учёл: самой её в нём всё равно нет.
+    if (event.type === 'e2ee.card' || event.type === 'e2ee.profile') {
+      if (this.follows(event)) this.passed = event.sequence;
+      const { participantId: member, data } = event.payload;
+      if (event.type === 'e2ee.card' && member && typeof data === 'string')
+        this.signal({ type: 'card', member, data });
+      return;
+    }
     /*
       Событие уже в снимке — или его привезёт запрос, ушедший после него (своя команда спросила снимок,
       как только пришёл ответ, а событие сокет прислал следом): второй запрос снимка за ним — лишний
@@ -640,7 +711,7 @@ export class Meeting {
   private append(event: RoomEvent): boolean {
     const message = event.type === 'message.created' ? event.payload.message : null;
     const snapshot = this.snapshot.get();
-    if (!message || this.refreshing || this.stale || event.sequence !== snapshot.sequence + 1) return false;
+    if (!message || !this.follows(event)) return false;
     this.snapshot.set({
       ...snapshot,
       sequence: event.sequence,
@@ -649,6 +720,11 @@ export class Meeting {
         : [...snapshot.messages, message],
     });
     return true;
+  }
+  /** Снимок свеж, никто его не везёт, и между ним и событием ничего не пропущено. */
+  private follows({ sequence }: RoomEvent): boolean {
+    const last = Math.max(this.snapshot.get().sequence, this.passed);
+    return !this.refreshing && !this.stale && sequence === last + 1;
   }
   /**
    * Перечитать снимок комнаты. Запрос уже идёт — новый встаёт за ним, а вызвавший ждёт оба: после
@@ -673,7 +749,9 @@ export class Meeting {
           // Время ответа — по монотонным часам: скачок обычных посреди запроса дал бы ответ длиной
           // в час или отрицательный.
           const asked = performance.now();
+          const read = ++this.reads;
           const snapshot = await this.api.snapshot();
+          this.lastRead = read;
           this.accept(snapshot, performance.now() - asked);
         } catch (error) {
           this.noteGone(error);

@@ -21,6 +21,7 @@ import { audioCapture } from '../media/audio';
 import { alreadyInMeeting, type ElsewhereMeeting } from '../core/identity';
 import { markJoinAdmitted, markJoinStart, notePermission, notePrejoin } from '../core/insight';
 import { beginInviteCopy, inviteLink } from '../core/invite-copy';
+import { shareLink } from '../core/meeting-mode';
 import { HelpButton } from './support/HelpButton';
 import { MeetingElsewhere } from './MeetingElsewhere';
 import { ServersFull } from './ServersFull';
@@ -238,7 +239,7 @@ export function Prejoin({
         return abandon(admission);
       }
       markJoinAdmitted();
-      settle?.(inviteLink(admission));
+      settle?.(shareLink(inviteLink(admission), admission.roomId));
       if (destination?.kind === 'recent') admission.inviteUrl = destination.admission.inviteUrl;
       // Имя — тоже общая настройка (R146): через savePreferences, чтобы его узнала оболочка.
       savePreferences({ name: name.trim(), devices: choices });

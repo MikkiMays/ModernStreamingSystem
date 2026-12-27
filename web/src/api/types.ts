@@ -137,8 +137,12 @@ export type RoomEvent = Omit<components['schemas']['Event'], 'version' | 'type'>
     | 'files.changed'
     | 'screen.started'
     | 'screen.first_viewer'
-    | 'maintenance.warning';
+    | 'maintenance.warning'
+    | 'e2ee.card'
+    | 'e2ee.profile';
 };
+/** Карточки шифрования строк встречи — как их прислали участники; ядро их не проверяет. */
+export type E2eeCards = components['schemas']['E2eeCards'];
 
 export type GameVisualEvent = Omit<components['schemas']['GameVisualEvent'], 'type'> & {
   type: 'deal' | 'draw' | 'play' | 'transfer' | 'take' | 'discard';

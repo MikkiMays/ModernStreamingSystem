@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Info, Link, MicOff, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
+import { shareLink } from '../core/meeting-mode';
 import { backgroundAdvice, type BackgroundAdvice } from '../media/background';
 import { locale } from '../i18n';
 import { IconButton } from './kit';
@@ -110,7 +111,7 @@ export function BackgroundNote({ meeting }: { meeting: Meeting }) {
           label={copied ? t(($) => $.meeting.background.copied) : t(($) => $.meeting.background.copyLink)}
           onClick={() => {
             void navigator.clipboard
-              ?.writeText(link)
+              ?.writeText(shareLink(link, meeting.admission.roomId))
               .then(() => setCopied(true))
               .catch(() => {});
           }}

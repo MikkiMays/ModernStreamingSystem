@@ -131,10 +131,21 @@ export function callReportText(report: CallReport | null): string {
 const RECENT = 10;
 const errors: string[] = [];
 
+/** Длиннее текста ошибки не разбираем: в строке останется 160 знаков. */
+const READ_MAX = 2000;
+/**
+ * Приглашение или секрет ссылки — и всё за ними до конца текста: ссылку могли порвать пробелом где угодно, и хвост
+ * секрета сошёл бы за обычное слово.
+ */
+const INVITATION = /\S*(?:\/|%2F)join(?:\/|%2F).*|(?:[#&?]|%(?:23|26|3F)) ?(?:invite|kg?) ?(?:=|%3D).*/i;
+
 export function noteError(text: string) {
   const line = text
-    .replace(/https?:\/\/\S+/g, '…')
+    .slice(0, READ_MAX)
     .replace(/\s+/g, ' ')
+    // Раньше адресов: у порванной ссылки адрес кончается на пробеле, и остаток лёг бы в строку.
+    .replace(INVITATION, '…')
+    .replace(/https?:\/\/\S+/g, '…')
     .trim()
     .slice(0, 160);
   if (!line) return;

@@ -1,5 +1,7 @@
-import type { RoomApi } from '../api/client';
+import { ApiError, type RoomApi } from '../api/client';
 import type { Ack, Command, RoomEvent, Snapshot } from '../api/types';
+import { errorText } from '../i18n';
+import type { E2eePacket } from './e2ee-wire';
 import { Store } from './store';
 
 type Packet =
@@ -9,7 +11,9 @@ type Packet =
   | { type: 'pong'; requestId?: string }
   | { type: 'ack'; ack: Ack }
   | { type: 'preview'; participantId: string; image: string }
-  | { type: 'error'; message: string; code: string };
+  | { type: 'e2ee'; kind?: unknown; from?: unknown; data?: unknown; box?: unknown }
+  /** `commandId` и `status` — у отказа команде; прежнее ядро их не шлёт. */
+  | { type: 'error'; message: string; code: string; commandId?: string; status?: number };
 
 /** Сколько ждать pong после знака сети, прежде чем счесть открытый сокет мёртвым. */
 export const PROBE_MS = 3000;
@@ -65,6 +69,10 @@ export class ControlChannel {
    * дальше, а встреча тем временем читает снимок сама. Один раз на соединение.
    */
   onSlowSync?: () => void;
+  /** Сообщение шифрования от участника (Р-192): мимо номеров событий, как превью; содержимого канал не читает. */
+  onE2ee: ((packet: E2eePacket) => void) | null = null;
+  /** Сокет принёс снимок вместо событий: часть их могла пройти мимо. Зовётся сразу после самого снимка. */
+  onGap: (() => void) | null = null;
   readonly state = new Store<'connecting' | 'connected' | 'recovering' | 'closed'>('connecting');
   readonly ping = new Store<number | null>(null);
   private pingRequest?: { id: string; at: number };
@@ -85,7 +93,7 @@ export class ControlChannel {
   /** Сколько раз страница просыпалась, пока ждёт ответа на этот ping. */
   private woken = 0;
   private sequence = -1;
-  private pending = new Map<string, (ack: Ack) => void>();
+  private pending = new Map<string, { ack(ack: Ack): void; refuse(error: ApiError): void }>();
   constructor(
     private api: RoomApi,
     private onSnapshot: (snapshot: Snapshot) => void,
@@ -221,6 +229,7 @@ export class ControlChannel {
           case 'snapshot':
             this.sequence = packet.snapshot.sequence;
             this.onSnapshot(packet.snapshot);
+            this.onGap?.();
             break;
           case 'event':
             if (packet.event.version !== 1) {
@@ -238,16 +247,30 @@ export class ControlChannel {
             this.onEvent(packet.event, packet.event.sequence > this.liveAfter);
             break;
           case 'ack':
-            this.pending.get(packet.ack.commandId)?.(packet.ack);
+            this.pending.get(packet.ack.commandId)?.ack(packet.ack);
             break;
           case 'preview':
             // Кадр превью показа: не событие комнаты (без номера, без снимка) — просто картинка.
             this.onPreview?.(packet.participantId, packet.image);
             break;
+          case 'e2ee': {
+            // Не по форме — пропуск, а не обрыв: из-за чужого пакета встреча канала не теряет.
+            const { kind, from, data, box = null } = packet;
+            if (typeof kind !== 'string' || typeof from !== 'string' || typeof data !== 'string') break;
+            if (box === null || typeof box === 'string') this.onE2ee?.({ kind, from, data, box });
+            break;
+          }
           case 'error':
             if (REVOKED.includes(packet.code)) {
               this.dispose();
               this.onRevoked(packet.code);
+            } else if (packet.commandId) {
+              // Ядро назвало команду, которой отказало: запасной запрос через 2,5 с получил бы тот же отказ — и ещё раз
+              // потратил бы предел частоты.
+              const words = errorText(packet.code, packet.message);
+              this.pending
+                .get(packet.commandId)
+                ?.refuse(new ApiError(packet.status ?? 400, packet.code, words));
             }
             break;
         }
@@ -298,10 +321,19 @@ export class ControlChannel {
         this.pending.delete(command.commandId);
         void this.api.command(command).then(resolve, reject);
       }, 2500);
-      this.pending.set(command.commandId, (ack) => {
+      const settled = () => {
         clearTimeout(timer);
         this.pending.delete(command.commandId);
-        resolve(ack);
+      };
+      this.pending.set(command.commandId, {
+        ack(ack) {
+          settled();
+          resolve(ack);
+        },
+        refuse(error) {
+          settled();
+          reject(error);
+        },
       });
       this.socket!.send(frame);
     });

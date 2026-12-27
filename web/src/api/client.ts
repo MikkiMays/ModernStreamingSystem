@@ -4,12 +4,13 @@ import type {
   Attachment,
   Capabilities,
   Command,
+  E2eeCards,
   DurakGame,
   PokerGame,
   Snapshot,
 } from './types';
 import { entryHeaders, optionalProfile } from '../core/identity';
-import { clientHeaders } from '../core/client-kind';
+import { CAPS_HEADER, capsSettling, clientHeaders } from '../core/client-kind';
 import { prepareProof, takeProof, type ProofAction } from '../core/proof';
 import { noteError, type SupportReceipt, type SupportTicket } from '../core/support';
 import { FriendlyError, OfflineError, type FailureCount } from '../core/failure';
@@ -125,9 +126,33 @@ function transportFailure(error: unknown, method: string, path: string): unknown
   return error;
 }
 
+/**
+ * Запрос обогнал проверку умений (Р-192). Страница её не ждёт, и первый вход в шифрованную встречу мог уйти без
+ * заголовка — ядро отказало клиенту, который на деле всё умеет. Дождаться проверки и сказать, есть ли теперь с чем
+ * повторить. Повтор безопасен: ядро отказывает до любых перемен, а команда входа — под тем же номером.
+ *
+ * Первая проверка могла не успеть, и вместо неё пошла вторая — ждём и её. Третьей не ждём: человеку нужен ответ.
+ */
+async function capsCameLate(response: Response, sent: Record<string, string>): Promise<boolean> {
+  const pending = capsSettling();
+  if (!pending || CAPS_HEADER in sent) return false;
+  const { code } = (await response
+    .clone()
+    .json()
+    .catch(() => ({}))) as { code?: string };
+  if (code !== 'E2EE_CLIENT_REQUIRED') return false;
+  await pending.catch(() => {});
+  const next = capsSettling();
+  if (!(CAPS_HEADER in clientHeaders()) && next !== pending) await next?.catch(() => {});
+  return CAPS_HEADER in clientHeaders();
+}
+
 export async function request<T>(path: string, init: RequestInit = {}, credential?: string): Promise<T> {
-  const send = () =>
-    fetch(`/api/v1${path}`, {
+  /** Чем клиент назвался в последней отправке. */
+  let client: Record<string, string> = {};
+  const send = () => {
+    client = clientHeaders();
+    return fetch(`/api/v1${path}`, {
       ...init,
       signal: init.signal ?? AbortSignal.timeout(8000),
       headers: {
@@ -135,13 +160,14 @@ export async function request<T>(path: string, init: RequestInit = {}, credentia
         ...(credential ? { Authorization: `Bearer ${credential}` } : {}),
         ...(bearer ? { 'X-Cord-Session': bearer } : {}),
         // Тип клиента — для аналитики ядра (R210): слово, без версии и устройства.
-        ...clientHeaders(),
+        ...client,
         ...init.headers,
       },
+    }).catch((error: unknown) => {
+      throw transportFailure(error, init.method ?? 'GET', path);
     });
-  let response = await send().catch((error: unknown) => {
-    throw transportFailure(error, init.method ?? 'GET', path);
-  });
+  };
+  let response = await send();
   // A lapsed server session is not the caller's problem: shake hands again with the password
   // this device already holds and repeat the request once. Only a server whose password we do
   // not have reaches the interface as an error, and even then a meeting in progress stays up.
@@ -151,10 +177,9 @@ export async function request<T>(path: string, init: RequestInit = {}, credentia
       .json()
       .catch(() => ({}))) as { code?: string };
     if (body.code === 'SERVER_PASSWORD_REQUIRED' && (await (await import('../core/session')).renew()))
-      response = await send().catch((error: unknown) => {
-        throw transportFailure(error, init.method ?? 'GET', path);
-      });
+      response = await send();
   }
+  if (response.status === 409 && (await capsCameLate(response, client))) response = await send();
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
       code?: string;
@@ -298,6 +323,13 @@ export class RoomApi {
     request<Ack>(
       `${this.base}/commands`,
       { ...post(command), ...(command.type === 'leave' ? { keepalive: true } : {}) },
+      this.credential,
+    );
+  /** Карточки шифрования названных строк; за раз — не больше 64. */
+  e2eeCards = (ids: readonly string[]) =>
+    request<E2eeCards>(
+      `${this.base}/e2ee/cards?ids=${ids.map(encodeURIComponent).join(',')}`,
+      {},
       this.credential,
     );
   /**

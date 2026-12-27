@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, publicApi, request, RoomApi } from './client';
 import { maintenance, noteCapabilities, noteRefused } from '../core/maintenance';
+import { declareCaps, settleCaps } from '../core/client-kind';
 import { profileSecret } from '../core/identity';
 import { sha256 } from '../core/proof-solve';
 import { i18next } from '../i18n';
@@ -303,5 +304,178 @@ describe('технические работы', () => {
     answer(200, { admissionOpen: true, maintenance: false });
     await publicApi.capabilities();
     expect(maintenance.get()).toBeNull();
+  });
+});
+
+/*
+  Умение вести шифрованную встречу (Р-192) страница узнаёт проверкой, а запросы её не ждут: загрузка страницы ею не
+  задерживается. Первый вход может уйти раньше ответа — и ядро откажет клиенту, который на деле всё умеет.
+*/
+describe('умения клиента', () => {
+  const sent: { path: string; headers: Record<string, string>; body: unknown }[] = [];
+  /** Ядро, которое пускает только с умением; задач «не бот» — по одной на вход. */
+  function core({ code = 'E2EE_CLIENT_REQUIRED', status = 409, proofs = false } = {}) {
+    let issued = 0;
+    const spent = new Set<string>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init: RequestInit) => {
+        const headers = init.headers as Record<string, string>;
+        if (path.startsWith('/api/v1/proof')) {
+          if (!proofs) return new Response(null, { status: 204 });
+          const salt = `соль${++issued}?expires=1`;
+          const challenge = sha256(salt + 1);
+          const task = { algorithm: 'SHA-256', challenge, maxnumber: 10, salt, signature: 's' };
+          return new Response(JSON.stringify(task));
+        }
+        sent.push({ path, headers, body: init.body });
+        const proof = headers['X-Cord-Proof'];
+        const stale = proofs && (!proof || spent.has(proof));
+        if (proof) spent.add(proof);
+        if (stale) return new Response(JSON.stringify({ code: 'PROOF_INVALID' }), { status: 403 });
+        return headers['X-Cord-Caps'] === 'e2ee1'
+          ? new Response(JSON.stringify({ roomId: 'r' }))
+          : new Response(JSON.stringify({ code, detail: 'Обновите страницу' }), { status });
+      }),
+    );
+  }
+  const join = () => publicApi.join('r', { commandId: 'c', invite: 'i', name: 'И' });
+  const caps = () => sent.map(({ headers }) => headers['X-Cord-Caps']);
+  const refused = { status: 409, code: 'E2EE_CLIENT_REQUIRED' };
+  /** Проверка, конец которой назначает тест. */
+  function checking(): { done(words: string | null): void; fail(): void } {
+    let [done, fail] = [() => {}, () => {}];
+    settleCaps(
+      new Promise<void>((resolve, reject) => ([done, fail] = [resolve, () => reject(new Error('x'))])),
+    );
+    return { done: (words) => (declareCaps(words), done()), fail: () => fail() };
+  }
+  const soon = () => new Promise((resolve) => setTimeout(resolve, 5));
+  afterEach(() => {
+    sent.length = 0;
+    declareCaps(null);
+    settleCaps(null);
+  });
+
+  it('никто не объявлял — заголовка нет ни в одном запросе, отказ отдан как есть', async () => {
+    core();
+    await expect(join()).rejects.toMatchObject(refused);
+    await request('/capabilities').catch(() => {});
+    expect(caps()).toEqual([undefined, undefined]);
+    expect(Object.keys(sent[1]!.headers)).toEqual(['X-Cord-Client']);
+  });
+
+  it('объявлены — заголовок во всех запросах; сняты — его снова нет', async () => {
+    core();
+    declareCaps('e2ee1');
+    await join();
+    await request('/capabilities');
+    await new RoomApi({ roomId: 'r', credential: 'p' } as never).token();
+    declareCaps(null);
+    await request('/capabilities').catch(() => {});
+    expect(caps()).toEqual(['e2ee1', 'e2ee1', 'e2ee1', undefined]);
+  });
+
+  it('идущая проверка запрос не задерживает', async () => {
+    core({ code: 'OTHER', status: 400 });
+    checking();
+    const answer = join().catch((error: unknown) => error);
+    expect(sent).toHaveLength(1);
+    expect(await answer).toMatchObject({ code: 'OTHER' });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('запрос обогнал проверку, а она удалась — тот же запрос повторён один раз, с заголовком', async () => {
+    core();
+    const check = checking();
+    const answer = join();
+    await soon();
+    expect(sent).toHaveLength(1);
+    check.done('e2ee1');
+    expect(await answer).toEqual({ roomId: 'r' });
+    expect(caps()).toEqual([undefined, 'e2ee1']);
+    expect(sent[1]).toMatchObject({ path: sent[0]!.path, body: sent[0]!.body });
+  });
+
+  it('проверка удалась, пока шёл ответ, — повтор тот же', async () => {
+    core();
+    const check = checking();
+    const answer = join();
+    check.done('e2ee1');
+    expect(await answer).toEqual({ roomId: 'r' });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('умения нет или проверка сорвалась — отказ как есть, без повтора', async () => {
+    for (const end of ['done', 'fail'] as const) {
+      sent.length = 0;
+      core();
+      const check = checking();
+      const answer = join().catch((error: unknown) => error);
+      await soon();
+      if (end === 'done') check.done(null);
+      else check.fail();
+      expect(await answer).toMatchObject({ ...refused, message: 'Обновите страницу' });
+      expect(sent).toHaveLength(1);
+    }
+  });
+
+  it('первая проверка не успела, вторая удалась — отказ, пришедший между ними, ждёт вторую и повторён', async () => {
+    core();
+    checking().done(null);
+    const answer = join();
+    // Вторая начата, когда запрос без заголовка уже в пути.
+    const second = checking();
+    await soon();
+    expect(sent).toHaveLength(1);
+    second.done('e2ee1');
+    expect(await answer).toEqual({ roomId: 'r' });
+    expect(caps()).toEqual([undefined, 'e2ee1']);
+  });
+
+  it('вторая проверка началась, пока отказ ждал первую, — ждёт и её; третьей — уже нет', async () => {
+    for (const words of ['e2ee1', null]) {
+      sent.length = 0;
+      declareCaps(null);
+      core();
+      const first = checking();
+      const answer = join().catch((error: unknown) => error);
+      await soon();
+      const second = checking();
+      first.done(null);
+      await soon();
+      expect(sent).toHaveLength(1);
+      if (words === null) checking();
+      second.done(words);
+      if (words) expect(await answer).toEqual({ roomId: 'r' });
+      else expect(await answer).toMatchObject(refused);
+      expect(caps()).toEqual(words ? [undefined, words] : [undefined]);
+    }
+  });
+
+  it('отказали запросу с заголовком — повторять нечего', async () => {
+    core();
+    checking().done('e2ee2');
+    await expect(join()).rejects.toMatchObject(refused);
+    expect(caps()).toEqual(['e2ee2']);
+  });
+
+  it('повтор один: отказали снова — отказ', async () => {
+    core();
+    const check = checking();
+    const answer = join().catch((error: unknown) => error);
+    check.done('e2ee2');
+    expect(await answer).toMatchObject(refused);
+    expect(caps()).toEqual([undefined, 'e2ee2']);
+  });
+
+  it('вход с задачей «не бот»: ответ на неё истрачен отказом — вход доходит со свежим', async () => {
+    core({ proofs: true });
+    const check = checking();
+    const answer = publicApi.joinCode({ commandId: 'c', code: '123456789', name: 'И' });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    check.done('e2ee1');
+    expect(await answer).toEqual({ roomId: 'r' });
+    expect(caps()).toEqual([undefined, 'e2ee1', 'e2ee1']);
   });
 });

@@ -136,4 +136,49 @@ describe('diagnostics', () => {
     expect(log.at(-1)).toMatch(/failed … #11$/);
     expect(log.join('\n')).not.toContain('example.com');
   });
+
+  describe('приглашение и секрет ссылки в недавние ошибки не ложатся', () => {
+    const INVITE = 'i'.repeat(43);
+    const SECRET = 'S3cretOfTheLink_-0123A';
+    const ROOM = '10111213-1415-1617-1819-1a1b1c1d1e1f';
+    const tail = `cord.example/join/${ROOM}#invite=${INVITE}&k=${SECRET}`;
+    /** Что осталось от текста — без времени в начале строки. */
+    const kept = (text: string) => {
+      noteError(text);
+      return recentErrors().at(-1)!.slice('00:00:00 '.length);
+    };
+    const parts = [SECRET, SECRET.slice(-8), INVITE, INVITE.slice(-8), ROOM, 'kg=7'];
+
+    it.each([
+      ['Firefox', `URL constructor: https:// ${tail} is not a valid URL.`],
+      ['WebKit', `"https:// ${tail}" cannot be parsed as a URL.`],
+      ['без схемы', `URL constructor: ${tail} is not a valid URL.`],
+      ['по форме', `Failed to open https://${tail}&kg=7`],
+      [
+        'пробел в приглашении',
+        `x https://cord.example/join/${ROOM}#invite=iii ${INVITE.slice(3)}&k=${SECRET}`,
+      ],
+      ['пробел в секрете', `x https://cord.example/#k=S3cret ${SECRET.slice(6)}&kg=7`],
+      ['перенос строки в секрете', `x https://cord.example/#k=S3cret\n${SECRET.slice(6)}`],
+      ['только фрагмент', `x #invite=${INVITE}&k=${SECRET}`],
+      ['секрет первым', `x #k=${SECRET}&kg=7&invite=${INVITE}`],
+      ['знаком вопроса и с пробелами', `x ? k = ${SECRET} & kg=7`],
+      ['процентами', `x cord.example%2Fjoin%2F${ROOM}%23invite%3D${INVITE}%26k%3D${SECRET}`],
+      ['заглавными', `x HTTPS:// CORD.EXAMPLE/JOIN/1#INVITE=${INVITE}&K=${SECRET}`],
+    ])('%s', (_, text) => {
+      const line = kept(text);
+      for (const part of parts) expect(line).not.toContain(part);
+      expect(line).toContain('…');
+    });
+
+    it('обычных строк правило не трогает', () => {
+      for (const line of [
+        '409 ROOM_FULL POST /rooms/:id/join',
+        '429 RATE_LIMITED POST /rooms/join-by-code',
+        'app bug TypeError: x is undefined (kind=1, k=2)',
+        'cinema other Error: tracks=2&key=3 #4',
+      ])
+        expect(kept(line)).toBe(line);
+    });
+  });
 });

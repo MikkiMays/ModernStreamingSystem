@@ -18,6 +18,34 @@ export function clientKind(): ClientKind {
   return 'web';
 }
 
+/**
+ * Умения клиента — слова заголовка `X-Cord-Caps` (`contracts/headers.md`, Р-176): по ним ядро решает, впускать ли в
+ * шифрованную встречу. Объявляет их связка шифрования, и только проверив запуском (Р-192); пока не объявлены, заголовка
+ * нет вовсе.
+ */
+export const CAPS_HEADER = 'X-Cord-Caps';
+let caps: string | null = null;
+let settling: Promise<unknown> | null = null;
+
+/** Умения клиента словами заголовка; `null` — заголовка нет. */
+export function declareCaps(words: string | null): void {
+  caps = words;
+}
+
+/**
+ * Проверка умений идёт. Запросы её не ждут; ждёт только повтор после отказа `E2EE_CLIENT_REQUIRED` (`api/client.ts`).
+ * `null` — проверки нет; новая проверка встаёт на место прежней. Сорвалась — значит, умения нет: ошибкой страницы это
+ * не станет.
+ */
+export function settleCaps(pending: Promise<unknown> | null): void {
+  pending?.catch(() => {});
+  settling = pending;
+}
+
+export function capsSettling(): Promise<unknown> | null {
+  return settling;
+}
+
 export function clientHeaders(): Record<string, string> {
-  return { [CLIENT_HEADER]: clientKind() };
+  return { [CLIENT_HEADER]: clientKind(), ...(caps ? { [CAPS_HEADER]: caps } : {}) };
 }

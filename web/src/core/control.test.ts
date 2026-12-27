@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RoomApi } from '../api/client';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ApiError, type RoomApi } from '../api/client';
 import type { Ack, Command } from '../api/types';
+import { i18next } from '../i18n';
 import {
   ControlChannel,
   FIRST_SYNC_MS,
@@ -810,5 +811,202 @@ describe('команда длиннее кадра', () => {
     socket.receive({ type: 'ack', ack });
     await expect(answer).resolves.toEqual(ack);
     expect(command).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  Шифрование (Р-192). Пакеты участников идут мимо номеров событий, как превью: содержимого канал не читает и сокета
+  из-за чужого пакета не рвёт. Снимок, который сокет принёс вместо событий, — знак, что часть их прошла мимо.
+*/
+describe('пакеты шифрования, пропуск событий и отказ с номером команды', () => {
+  const entered = () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', Socket);
+    const api = vi.fn(async (_: Command) => ({ commandId: 'c' }) as Ack);
+    const [snapshots, events, revoked] = [vi.fn(), vi.fn(), vi.fn()];
+    const channel = new ControlChannel(
+      { admission: { roomId: 'room' }, credential: 'credential', command: api } as unknown as RoomApi,
+      snapshots,
+      events,
+      revoked,
+    );
+    const [packets, gaps] = [vi.fn(), vi.fn()];
+    channel.onE2ee = packets;
+    channel.onGap = gaps;
+    channel.start();
+    const socket = Socket.all[0]!;
+    socket.onopen?.();
+    socket.receive({ type: 'authenticated', liveAfter: 5 });
+    return { channel, socket, api, snapshots, events, revoked, packets, gaps };
+  };
+  const event = (sequence: number) => ({
+    type: 'event',
+    event: { version: 1, sequence, type: 'room.changed', payload: { message: null } },
+  });
+
+  it('пакет доходит до встречи как есть и номеров событий не двигает', () => {
+    const { channel, socket, events, packets } = entered();
+    socket.receive({ type: 'snapshot', snapshot: { sequence: 5 } });
+    socket.receive({ type: 'e2ee', kind: 'key', from: 'peer', data: 'AAAA', box: 'BBBB' });
+    socket.receive({ type: 'e2ee', kind: 'beat', from: 'peer', data: 'CCCC' });
+    expect(packets.mock.calls).toEqual([
+      [{ kind: 'key', from: 'peer', data: 'AAAA', box: 'BBBB' }],
+      [{ kind: 'beat', from: 'peer', data: 'CCCC', box: null }],
+    ]);
+    socket.receive(event(6));
+    expect(events).toHaveBeenCalledTimes(1);
+    expect(socket.close).not.toHaveBeenCalled();
+    channel.dispose();
+  });
+
+  it('пакет не по форме пропущен, сокет цел; без подписчика — тоже', () => {
+    const { channel, socket, packets } = entered();
+    for (const broken of [
+      { kind: 7, from: 'peer', data: 'AAAA' },
+      { kind: 'key', data: 'AAAA' },
+      { kind: 'key', from: 'peer' },
+      { kind: 'key', from: 'peer', data: { a: 1 } },
+      { kind: 'key', from: 'peer', data: 'AAAA', box: 5 },
+    ])
+      socket.receive({ type: 'e2ee', ...broken });
+    expect(packets).not.toHaveBeenCalled();
+    channel.onE2ee = null;
+    socket.receive({ type: 'e2ee', kind: 'key', from: 'peer', data: 'AAAA' });
+    expect(socket.close).not.toHaveBeenCalled();
+    channel.dispose();
+  });
+
+  it('снимок сокета — каждый раз знак пропуска, и всегда после самого снимка; события подряд — нет', () => {
+    const { channel, socket, snapshots, gaps } = entered();
+    gaps.mockImplementation(() => expect(snapshots.mock.calls.length).toBe(gaps.mock.calls.length));
+    socket.receive({ type: 'snapshot', snapshot: { sequence: 5 } });
+    expect(gaps).toHaveBeenCalledTimes(1);
+    socket.receive(event(6));
+    socket.receive(event(7));
+    expect(gaps).toHaveBeenCalledTimes(1);
+    socket.receive({ type: 'snapshot', snapshot: { sequence: 9 } });
+    expect(gaps).toHaveBeenCalledTimes(2);
+    channel.dispose();
+  });
+
+  it('отказ с номером ждущей команды отклоняет её сразу, и запрос следом не уходит', async () => {
+    const { channel, socket, api } = entered();
+    const refused = channel.command({ commandId: 'mine', type: 'e2ee.post' }).catch((e: unknown) => e);
+    const other = channel.command({ commandId: 'other', type: 'e2ee.post' });
+    socket.receive({
+      type: 'error',
+      ...{ commandId: 'mine', status: 429, code: 'RATE_LIMITED', message: 'Слишком часто' },
+    });
+    const error = await refused;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 429, code: 'RATE_LIMITED', message: 'Слишком часто' });
+    vi.advanceTimersByTime(2500);
+    // Запасным запросом ушла только чужая отказу команда.
+    expect(api.mock.calls.map(([command]) => command.commandId)).toEqual(['other']);
+    await other;
+    channel.dispose();
+  });
+
+  it('отказ с номером, но без статуса — отказ по содержанию; о чужом номере — ничего', async () => {
+    const { channel, socket } = entered();
+    const refused = channel.command({ commandId: 'mine', type: 'e2ee.post' }).catch((e: unknown) => e);
+    socket.receive({ type: 'error', commandId: 'unknown', code: 'INVALID_COMMAND', message: 'x' });
+    socket.receive({ type: 'error', commandId: 'mine', code: 'INVALID_COMMAND', message: 'Недоступно' });
+    expect(await refused).toMatchObject({ status: 400, code: 'INVALID_COMMAND' });
+    expect(socket.close).not.toHaveBeenCalled();
+    channel.dispose();
+  });
+
+  it('слова отказа — на языке человека, как у отказа запросу', async () => {
+    const { channel, socket } = entered();
+    await i18next.changeLanguage('en');
+    onTestFinished(async () => void (await i18next.changeLanguage('ru')));
+    const refused = channel.command({ commandId: 'mine', type: 'e2ee.post' }).catch((e: unknown) => e);
+    const refusal = { status: 409, code: 'E2EE_CLIENT_REQUIRED', message: 'Обновите страницу' };
+    socket.receive({ type: 'error', commandId: 'mine', ...refusal });
+    expect(((await refused) as ApiError).message).toMatch(/^For an encrypted meeting/);
+    channel.dispose();
+  });
+
+  it('отказ без номера — как прежде: команда ждёт ответа и через 2,5 с уходит запросом', async () => {
+    const { channel, socket, api } = entered();
+    const answer = channel.command({ commandId: 'mine', type: 'e2ee.post' });
+    socket.receive({ type: 'error', code: 'RATE_LIMITED', message: 'Слишком часто' });
+    vi.advanceTimersByTime(2499);
+    expect(api).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(api).toHaveBeenCalledTimes(1);
+    await expect(answer).resolves.toEqual({ commandId: 'c' });
+    channel.dispose();
+  });
+
+  /** Команды, ушедшие сокетом: их номера. */
+  const framed = (...sockets: Socket[]) =>
+    sockets
+      .flatMap(({ send }) => send.mock.calls.map(([frame]) => JSON.parse(frame as string) as Frame))
+      .flatMap(({ type, command }) => (type === 'command' ? [command!.commandId] : []));
+  type Frame = { type: string; command?: Command };
+  /** Номер говорит, какой отправке отказали, а не что команда не выполнена (`docs/architecture.md`). */
+  const refusal = { type: 'error', commandId: 'mine', status: 429, code: 'RATE_LIMITED', message: 'Часто' };
+
+  it('отказ пришёл после ответа — ответ в силе, запрос не уходит', async () => {
+    const { channel, socket, api } = entered();
+    const answer = channel.command({ commandId: 'mine', type: 'e2ee.post' });
+    const ack = { commandId: 'mine', sequence: 7 };
+    socket.receive({ type: 'ack', ack });
+    socket.receive(refusal);
+    await expect(answer).resolves.toEqual(ack);
+    vi.advanceTimersByTime(5000);
+    expect(api).not.toHaveBeenCalled();
+    expect(socket.close).not.toHaveBeenCalled();
+    channel.dispose();
+  });
+
+  it('отказ опоздал, и команду уже повторил запрос — решает ответ запроса', async () => {
+    const { channel, socket, api } = entered();
+    let accept!: (ack: Ack) => void;
+    api.mockImplementationOnce(() => new Promise((resolve) => (accept = resolve)));
+    const answer = channel.command({ commandId: 'mine', type: 'e2ee.post' });
+    vi.advanceTimersByTime(2500);
+    socket.receive(refusal);
+    accept({ commandId: 'mine', sequence: 7 } as Ack);
+    await expect(answer).resolves.toMatchObject({ sequence: 7 });
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(framed(socket)).toEqual(['mine']);
+    channel.dispose();
+  });
+
+  it('сокет оставлен — ни пакета, ни пропуска, ни отказа от него; команду повторяет запрос, а не новый сокет', async () => {
+    const { channel, socket, api, packets, gaps } = entered();
+    socket.receive({ type: 'snapshot', snapshot: { sequence: 5 } });
+    const answer = channel.command({ commandId: 'mine', type: 'e2ee.post' });
+    gaps.mockClear();
+    // Пропуск в номерах: страница оставляет сокет сама, а он договаривает.
+    socket.receive(event(9));
+    socket.receive({ type: 'e2ee', kind: 'key', from: 'peer', data: 'AAAA' });
+    socket.receive({ type: 'snapshot', snapshot: { sequence: 9 } });
+    socket.receive(refusal);
+    expect(packets).not.toHaveBeenCalled();
+    expect(gaps).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    const next = Socket.all[1]!;
+    next.onopen?.();
+    next.receive({ type: 'authenticated', liveAfter: 9 });
+    vi.advanceTimersByTime(1500);
+    await expect(answer).resolves.toEqual({ commandId: 'c' });
+    expect(api.mock.calls.map(([command]) => command.commandId)).toEqual(['mine']);
+    expect(framed(socket, next)).toEqual(['mine']);
+    channel.dispose();
+  });
+
+  it('отзыв пропуска остаётся отзывом, даже когда назван номер команды', () => {
+    const { channel, socket, revoked } = entered();
+    void channel.command({ commandId: 'mine', type: 'e2ee.post' }).catch(() => {});
+    socket.receive({
+      type: 'error',
+      ...{ commandId: 'mine', status: 403, code: 'FORBIDDEN', message: 'Нет доступа' },
+    });
+    expect(revoked).toHaveBeenCalledExactlyOnceWith('FORBIDDEN');
+    expect(channel.state.get()).toBe('closed');
   });
 });

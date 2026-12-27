@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { Check, Copy, Link, RefreshCw, Send } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Meeting } from '../core/meeting';
+import { shareLink } from '../core/meeting-mode';
 import { allowed } from '../core/permissions';
 import { InviteFriends, invitesToChat } from './InviteFriends';
 import { Modal, useStore } from './primitives';
@@ -22,7 +23,9 @@ export function Invite({
   const { t } = useTranslation();
   const invitation = useStore(meeting.invite);
   const snapshot = useStore(meeting.snapshot);
-  const link = invitation ?? (snapshot.code ? `${location.origin}/join/${snapshot.code}` : null);
+  /** Адрес ядра: «Поделиться в Telegram» отдаёт его чужому сайту, и секрета встречи в нём быть не должно (Р-192). */
+  const address = invitation ?? (snapshot.code ? `${location.origin}/join/${snapshot.code}` : null);
+  const link = shareLink(address, meeting.admission.roomId);
   const [qr, setQr] = useState('');
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
@@ -72,7 +75,7 @@ export function Invite({
           <small>{t(($) => $.invite.dialog.codeHint)}</small>
         </div>
       )}
-      {link ? (
+      {address && link ? (
         <>
           <div className="invite-qr">
             {qr && <img src={qr} width={232} height={232} alt={t(($) => $.invite.dialog.qr)} />}
@@ -103,7 +106,7 @@ export function Invite({
           </button>
           <a
             className="button secondary full"
-            href={`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(
+            href={`https://t.me/share/url?url=${encodeURIComponent(address)}&text=${encodeURIComponent(
               t(($) => $.invite.friends.shareText, { title: snapshot.title }),
             )}`}
             target="_blank"

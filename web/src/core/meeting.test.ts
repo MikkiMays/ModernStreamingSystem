@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CAMERA_HOLD_RESYNC_MS, CAMERA_HOLD_RETRY_MS, Meeting } from './meeting';
 import { maintenance, noteCapabilities, watchMaintenance } from './maintenance';
 import { MUSIC_GAP_MS } from './music-feed';
 import { savePreferences } from './preferences';
 import { forgoDeviceProfile } from './identity';
 import { flush, resetInsightForTest } from './insight';
+import { ApiError } from '../api/client';
 import type { Admission, Snapshot } from '../api/types';
+import type { E2eePacket } from './e2ee-wire';
+import type { Store } from './store';
 import type { MediaEnd } from '../media/session';
 vi.mock('../media/session', async () => {
   const { Store } = await import('./store');
@@ -1788,5 +1791,330 @@ describe('вид из-за двери: меня в снимке нет', () => {
     held.set('device');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(command.mock.calls.filter(([sent]) => sent.type === 'camera.hold')).toEqual([]);
+  });
+});
+
+/*
+  Встреча отдаёт связке шифрования канал (Р-192): сигналы — синхронно и по порядку, команды — обычной дорогой,
+  снимок — не старше просьбы. Без подписчика встреча делает ровно то же, что и раньше.
+*/
+describe('канал встречи для шифрования', () => {
+  interface Channel {
+    state: Store<string>;
+    command: ReturnType<typeof vi.fn>;
+    onSnapshot(snapshot: Snapshot): void;
+    onEvent(event: unknown, live: boolean): void;
+    onE2ee(packet: E2eePacket): void;
+    onGap(): void;
+  }
+  const channel = () => meeting.control as unknown as Channel;
+  const event = (sequence: number, type = 'room.changed', payload: object = {}) => ({
+    ...{ eventId: `e${sequence}`, version: 1, occurredAt: 0 },
+    ...{ sequence, type, payload: { message: null, ...payload } },
+  });
+  const card = (sequence: number) => event(sequence, 'e2ee.card', { participantId: 'peer', data: 'CARD' });
+  /** Сигналы короткими словами: что пришло и чем отличается. */
+  const listen = () => {
+    const heard: string[] = [];
+    const stop = meeting.wire.subscribe((signal) => {
+      if (signal.type === 'socket') heard.push(`socket ${signal.connected}`);
+      else if (signal.type === 'snapshot') heard.push(`snapshot ${signal.snapshot.sequence}`);
+      else if (signal.type === 'card') heard.push(`card ${signal.member} ${signal.data}`);
+      else if (signal.type === 'packet') heard.push(`packet ${signal.packet.kind}`);
+      else heard.push(signal.type);
+    });
+    return { heard, stop };
+  };
+  const paths = () =>
+    fetchMock.mock.calls.map(
+      ([url, init]) => `${(init as RequestInit | undefined)?.method ?? 'GET'} ${String(url)}`,
+    );
+  const reads = () => paths().filter((path) => path === 'GET /api/v1/rooms/room').length;
+  /** Запросы снимка, на которые отвечает тест: по одному, в порядке отправки. */
+  const held = () => {
+    const answers: ((response: Response | Error) => void)[] = [];
+    fetchMock.mockImplementation(
+      () =>
+        new Promise<Response>((resolve, reject) =>
+          answers.push((answer) => (answer instanceof Error ? reject(answer) : resolve(answer))),
+        ),
+    );
+    return answers;
+  };
+  const read = (sequence: number) => new Response(JSON.stringify({ ...snapshot, sequence }), { status: 200 });
+  const packet = { kind: 'beat', from: 'peer', data: 'AAAA', box: null };
+  beforeEach(() => fetchMock.mockClear());
+
+  it('при подписке — сразу сокет и снимок; дальше — в порядке канала; отписка — тишина', () => {
+    const { heard, stop } = listen();
+    expect(heard).toEqual(['socket false', 'snapshot 1']);
+    channel().state.set('connected');
+    channel().onSnapshot({ ...snapshot, sequence: 3 });
+    channel().onGap();
+    channel().onEvent(card(4), true);
+    channel().onE2ee(packet);
+    channel().state.set('recovering');
+    expect(heard.slice(2)).toEqual([
+      ...['socket true', 'snapshot 3', 'gap', 'card peer CARD', 'packet beat', 'socket false'],
+    ]);
+    stop();
+    channel().onE2ee(packet);
+    channel().state.set('connected');
+    expect(heard).toHaveLength(8);
+  });
+
+  it('слушатель, который бросил, ни других слушателей, ни встречу не роняет', () => {
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => quiet.mockRestore());
+    const broken = vi.fn(() => {
+      throw new Error('SECRET-IN-ERROR');
+    });
+    expect(() => meeting.wire.subscribe(broken)).not.toThrow();
+    const { heard } = listen();
+    channel().onSnapshot({ ...snapshot, sequence: 2 });
+    channel().onE2ee(packet);
+    expect(broken).toHaveBeenCalledTimes(4);
+    expect(heard.slice(2)).toEqual(['snapshot 2', 'packet beat']);
+    expect(meeting.snapshot.get().sequence).toBe(2);
+    // Текст ошибки — чужой: в журнал страницы он не попадает.
+    expect(JSON.stringify(quiet.mock.calls)).not.toContain('SECRET');
+  });
+
+  it('карточка — сигнал и ни одного запроса снимка, даже если снимок её номер уже учёл', async () => {
+    const { heard } = listen();
+    channel().onEvent(card(2), true);
+    channel().onSnapshot({ ...snapshot, sequence: 9 });
+    channel().onEvent(card(5), true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(heard.filter((word) => word.startsWith('card'))).toHaveLength(2);
+    expect(paths()).toEqual([]);
+  });
+
+  it('запись о картинке — ни сигнала, ни запроса; карточка не по форме — тоже', async () => {
+    const { heard } = listen();
+    channel().onEvent(event(2, 'e2ee.profile', { participantId: 'peer', data: 'AAAA' }), true);
+    channel().onEvent(event(3, 'e2ee.card', { participantId: null, data: 'AAAA' }), true);
+    channel().onEvent(event(4, 'e2ee.card', { participantId: 'peer' }), true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(heard).toHaveLength(2);
+    expect(paths()).toEqual([]);
+  });
+
+  it('номер карточки учтён: ответ на команду с ним не считается уже привезённым', async () => {
+    channel().onEvent(card(2), true);
+    // Следующее событие — уже про комнату: снимок перечитывается, как и на любое другое.
+    snapshot = { ...snapshot, sequence: 3 };
+    channel().onEvent(event(3), true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reads()).toBe(1);
+    expect(meeting.snapshot.get().sequence).toBe(3);
+  });
+
+  describe('карточка между сообщениями чата не стоит чтения снимка', () => {
+    const said = (sequence: number) => ({
+      ...event(sequence, 'message.created'),
+      payload: { message: { ...written('other', `m${sequence}`, 'текст').payload.message } },
+    });
+    const profile = (sequence: number) =>
+      event(sequence, 'e2ee.profile', { participantId: 'peer', data: 'A' });
+    const texts = () => meeting.snapshot.get().messages.map((message) => message.id);
+    const settle = () => vi.advanceTimersByTimeAsync(10);
+
+    it.each([
+      ['карточка', card],
+      ['запись о картинке', profile],
+    ])('%s — следующая по порядку, за ней сообщение: оно дописано, запросов нет', async (_, passed) => {
+      const { heard } = listen();
+      channel().onEvent(passed(2), true);
+      channel().onEvent(passed(3), true);
+      channel().onEvent(said(4), true);
+      channel().onEvent(passed(5), true);
+      channel().onEvent(said(6), true);
+      await settle();
+      expect(texts()).toEqual(['m4', 'm6']);
+      expect(paths()).toEqual([]);
+      expect(meeting.snapshot.get().sequence).toBe(6);
+      // Сама карточка снимка не меняет — и сеанс о нём не слышит.
+      expect(heard.filter((word) => word.startsWith('snapshot'))).toEqual([
+        ...['snapshot 1', 'snapshot 4', 'snapshot 6'],
+      ]);
+    });
+
+    it('перед карточкой или после неё пропуск — снимок перечитан', async () => {
+      for (const [passed, message] of [
+        [3, 4],
+        [2, 4],
+      ] as const) {
+        fetchMock.mockClear();
+        const base = meeting.snapshot.get().sequence - 1;
+        snapshot = { ...snapshot, sequence: base + message };
+        channel().onEvent(card(base + passed), true);
+        channel().onEvent(said(base + message), true);
+        await settle();
+        expect(reads()).toBe(1);
+      }
+    });
+
+    it('карточка пришла, пока снимок едет, — сообщение за ней не дописано поверх', async () => {
+      const answers = held();
+      void meeting.refresh();
+      channel().onEvent(card(2), true);
+      channel().onEvent(said(3), true);
+      expect(texts()).toEqual([]);
+      answers[0]!(read(1));
+      await settle();
+      expect(reads()).toBe(2);
+      answers[1]!(read(3));
+      await settle();
+      expect(meeting.snapshot.get().sequence).toBe(3);
+    });
+
+    it('снимок устарел: карточка его не чинит', async () => {
+      const answers = held();
+      void meeting.refresh();
+      answers[0]!(new Error('offline'));
+      await settle();
+      channel().onEvent(card(2), true);
+      channel().onEvent(said(3), true);
+      expect(texts()).toEqual([]);
+      expect(reads()).toBe(2);
+    });
+  });
+
+  it('send — команда как есть: снимок не перечитан, в аналитику и «недавние» ничего', async () => {
+    const ack = { commandId: 'c', ok: true, sequence: 7, value: null };
+    channel().command.mockResolvedValueOnce(ack);
+    const command = { commandId: 'c', type: 'e2ee.post', option: 'beat', data: 'AAAA' } as const;
+    const stored = JSON.stringify([{ ...localStorage }, { ...sessionStorage }]);
+    await expect(meeting.wire.send(command)).resolves.toBe(ack);
+    expect(channel().command).toHaveBeenCalledExactlyOnceWith(command);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(paths()).toEqual([]);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).toBe(stored);
+    const refusal = new ApiError(429, 'RATE_LIMITED', 'x');
+    channel().command.mockRejectedValueOnce(refusal);
+    await expect(meeting.wire.send(command)).rejects.toBe(refusal);
+  });
+
+  it('cards — одним запросом, как отдало ядро', async () => {
+    const answer = { cards: [{ participantId: 'a', card: 'AAAA', profile: null }] };
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(answer)));
+    await expect(meeting.wire.cards(['a', 'b'])).resolves.toEqual([{ member: 'a', card: 'AAAA' }]);
+    expect(paths()).toEqual(['GET /api/v1/rooms/room/e2ee/cards?ids=a,b']);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer guest.secret' });
+  });
+
+  describe('reread: снимок не старше просьбы', () => {
+    it('запрос уже идёт — ответ даёт следующий за ним, а не он', async () => {
+      const answers = held();
+      void meeting.refresh();
+      const fresh = meeting.wire.reread();
+      answers[0]!(read(5));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answers).toHaveLength(2);
+      answers[1]!(read(6));
+      expect((await fresh)?.sequence).toBe(6);
+    });
+
+    it('шедший удался, следующий — нет: `null`, хотя часы между ними не сдвинулись', async () => {
+      const answers = held();
+      void meeting.refresh();
+      const fresh = meeting.wire.reread();
+      answers[0]!(read(5));
+      await vi.advanceTimersByTimeAsync(0);
+      answers[1]!(new TypeError('offline'));
+      expect(await fresh).toBeNull();
+      expect(meeting.snapshot.get().sequence).toBe(5);
+    });
+
+    it('не удался ни один — `null`; прежний успех не в счёт', async () => {
+      await meeting.refresh();
+      const answers = held();
+      const fresh = meeting.wire.reread();
+      answers[0]!(new Response('{}', { status: 503 }));
+      expect(await fresh).toBeNull();
+    });
+
+    /** Медленный вход (Р-186): сокет ещё везёт свой снимок, и встреча просит его запросом. */
+    const slowEntry = () => (channel() as unknown as { onSlowSync(): void }).onSlowSync();
+
+    it('медленный вход застал просьбу в пути — чтений два; сеанс слышит уже первое, а не ждёт второго', async () => {
+      const { heard } = listen();
+      const answers = held();
+      const fresh = meeting.wire.reread();
+      slowEntry();
+      expect(answers).toHaveLength(1);
+      answers[0]!(read(4));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(heard.at(-1)).toBe('snapshot 4');
+      expect(answers).toHaveLength(2);
+      answers[1]!(read(5));
+      expect((await fresh)?.sequence).toBe(5);
+      expect(reads()).toBe(2);
+    });
+
+    it('просьба застала чтение медленного входа — его ответ не в счёт: он начат раньше неё', async () => {
+      const answers = held();
+      slowEntry();
+      const fresh = meeting.wire.reread();
+      let answered = false;
+      void fresh.then(() => (answered = true));
+      answers[0]!(read(4));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answered).toBe(false);
+      answers[1]!(read(5));
+      expect((await fresh)?.sequence).toBe(5);
+      expect(reads()).toBe(2);
+    });
+
+    it('номер прежний — всё равно ответ: он прочитан после просьбы', async () => {
+      expect((await meeting.wire.reread())?.sequence).toBe(1);
+      expect(reads()).toBe(1);
+    });
+
+    it('ядро ответило концом встречи — её закончил прежний путь, ответ — `null`', async () => {
+      fetchMock.mockImplementation(
+        async () => new Response(JSON.stringify({ code: 'GONE' }), { status: 410 }),
+      );
+      expect(await meeting.wire.reread()).toBeNull();
+      expect(meeting.ended.get()).toBeTruthy();
+    });
+  });
+
+  it.each([
+    ['встреча кончилась', () => channel().onSnapshot({ ...snapshot, sequence: 2, closedAt: 1 })],
+    ['встреча разобрана', () => meeting.dispose()],
+  ])('%s — сигналов нет, команды и карточки отклонены, снимок не читается', async (_, over) => {
+    const { heard } = listen();
+    over();
+    const before = heard.length;
+    fetchMock.mockClear();
+    channel().command.mockClear();
+    channel().onE2ee(packet);
+    channel().onGap();
+    channel().onEvent(card(5), true);
+    channel().state.set('connected');
+    expect(heard).toHaveLength(before);
+    expect(listen().heard).toEqual([]);
+    const command = { commandId: 'c', type: 'e2ee.post' } as const;
+    await expect(meeting.wire.send(command)).rejects.not.toBeInstanceOf(ApiError);
+    await expect(meeting.wire.cards(['a'])).rejects.not.toBeInstanceOf(ApiError);
+    expect(await meeting.wire.reread()).toBeNull();
+    expect(channel().command).not.toHaveBeenCalled();
+    expect(paths().filter((path) => path.startsWith('GET /api/v1/rooms'))).toEqual([]);
+  });
+
+  it('без подписчика — те же запросы, что и раньше: снимок сокета и карточка запросов не делают', async () => {
+    channel().state.set('connected');
+    channel().onSnapshot({ ...snapshot, sequence: 2 });
+    channel().onGap();
+    channel().onE2ee(packet);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(paths()).toEqual([]);
+    snapshot = { ...snapshot, sequence: 3 };
+    channel().onEvent(event(3), true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(paths()).toEqual(['GET /api/v1/rooms/room']);
   });
 });
