@@ -2,8 +2,9 @@ import type { Bytes } from './bytes';
 
 /**
  * Примитивы CSK1 (`csk1-wire.md`, §1) — тонкая обёртка над WebCrypto: P-256 (ECDSA, ECDH), HKDF, HMAC, AES-256-GCM,
- * SHA-256. Своей криптографии здесь нет. Недоверенное (чужая точка, подпись, шифртекст) даёт `null` или `false`;
- * исключение значит ошибку нашего кода.
+ * SHA-256. Своей криптографии здесь нет: всё, в чём участвует секрет, считает движок. Сами считаем одно — лежит ли
+ * чужая точка на кривой (`isPoint`). Недоверенное (точка, подпись, шифртекст) даёт `null` или `false`; исключение
+ * значит ошибку нашего кода.
  */
 
 const { subtle } = globalThis.crypto;
@@ -14,7 +15,12 @@ const ECDSA_SHA256 = { name: 'ECDSA', hash: 'SHA-256' };
 const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
 
 const POINT_BYTES = 65;
+const COORDINATE_BYTES = 32;
 const SIGNATURE_BYTES = 64;
+
+/** Кривая P-256, `y² = x³ − 3x + b` над полем из `p` элементов: SEC 2 v2, §2.4.2; FIPS 186-4, D.1.2.3. */
+const P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+const B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
 
 /** Пара ECDSA P-256; `publicRaw` — 65 байт несжатой точки, как в карточке (§3.1). */
 export interface SignPair {
@@ -110,16 +116,29 @@ export async function generateEcdhPair(): Promise<EcdhPair> {
   return exported(await subtle.generateKey(ECDH, false, ['deriveBits']));
 }
 
+const integer = (bytes: Bytes) => bytes.reduce((value, byte) => (value << 8n) | BigInt(byte), 0n);
+
 /**
- * Открытый ключ из чужой карточки. Принимается только несжатая точка — 65 байт с `0x04` (§1): сжатый и гибридный вид
- * дали бы одному ключу несколько записей. Лежит ли точка на кривой, проверяет сам импорт.
+ * Годная ли это точка P-256: 65 байт несжатого вида с `0x04` (§1) — сжатый и гибридный дали бы одному ключу несколько
+ * записей; обе координаты меньше модуля поля; уравнение кривой сходится. Кофактор кривой — единица, поэтому большего
+ * от точки не нужно, а бесконечность таким видом не записать.
+ *
+ * Это предикат над открытым значением: секрета в нём нет, и время счёта ничего не говорит.
  */
+export function isPoint(raw: Bytes): boolean {
+  if (raw.length !== POINT_BYTES || raw[0] !== 0x04) return false;
+  const x = integer(raw.subarray(1, 1 + COORDINATE_BYTES));
+  const y = integer(raw.subarray(1 + COORDINATE_BYTES));
+  return x < P && y < P && (y * y - (x * x * x - 3n * x + B)) % P === 0n;
+}
+
+/** Открытый ключ из чужой карточки: первым точку судим сами, движок при импорте — вторым. */
 async function importPoint(
   raw: Bytes,
   algorithm: EcKeyImportParams,
   usages: KeyUsage[],
 ): Promise<CryptoKey | null> {
-  if (raw.length !== POINT_BYTES || raw[0] !== 0x04) return null;
+  if (!isPoint(raw)) return null;
   try {
     return await subtle.importKey('raw', raw, algorithm, true, usages);
   } catch {

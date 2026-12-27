@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash, createHmac } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { type Bytes, concat, u32, u8 } from './bytes';
 import {
   acceptCard,
@@ -201,6 +201,25 @@ describe('принятие карточки (§3.1)', () => {
 
   it('отказ: IK не на кривой, чем бы карточка ни была подписана', async () => {
     expect(await accept(await signed(layout({ ik: flip(ik.publicRaw, 519) })))).toBeNull();
+  });
+
+  it('точку судим сами: и движок, готовый импортировать любую, негодной карточки не проведёт', async () => {
+    const whole = await buildCard(core(), null, ik.privateKey);
+    const { importKey } = crypto.subtle;
+    // Такой движок: чем бы точка ни была, ключ из неё выходит — тот, каким карточка и подписана.
+    const lenient = vi.spyOn(crypto.subtle, 'importKey').mockImplementation((...args: unknown[]) => {
+      const [format, , algorithm] = args as [string, unknown, { name?: string }];
+      if (format === 'raw' && algorithm.name === 'ECDSA') return Promise.resolve(whole.ikKey);
+      if (format === 'raw' && algorithm.name === 'ECDH') return Promise.resolve(whole.ekKey);
+      return importKey.apply(crypto.subtle, args as unknown as Parameters<typeof importKey>);
+    });
+    onTestFinished(() => lenient.mockRestore());
+    expect(await accept(whole.bytes)).not.toBeNull();
+    const zero = concat(hex('04'), new Uint8Array(64));
+    for (const bad of [zero, flip(ek.publicRaw, 519), flip(ek.publicRaw, 200)]) {
+      expect(await accept(await signed(layout({ ek: bad })))).toBeNull();
+      expect(await accept(await signed(layout({ ik: bad })))).toBeNull();
+    }
   });
 
   it('отказ: лишний байт в конце, на байт короче, пусто', async () => {

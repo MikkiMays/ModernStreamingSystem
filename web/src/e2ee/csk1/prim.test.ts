@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
-import { concat } from './bytes';
+import { createECDH, ECDH } from 'node:crypto';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { type Bytes, concat } from './bytes';
 import {
   aesGcmOpen,
   aesGcmSeal,
@@ -13,11 +14,12 @@ import {
   importSignPublic,
   importTestEcdhPair,
   importTestSignPair,
+  isPoint,
   sha256,
   sign,
   verify,
 } from './prim';
-import { flip, hex, patch, sequence, toHex } from './test-kit';
+import { flip, hex, patch, random, sequence, toHex } from './test-kit';
 
 const ascii = (text: string) => new TextEncoder().encode(text);
 
@@ -223,6 +225,123 @@ describe('импорт открытого ключа', () => {
     expect(await load(concat(publicRaw, hex('00')))).toBeNull();
     expect(await load(new Uint8Array(0))).toBeNull();
     expect(await load(hex('00'))).toBeNull();
+  });
+});
+
+describe('точка на кривой', () => {
+  /** SEC 2, 2.4.2 (FIPS 186-4, D.1.2.3): модуль поля и образующая P-256. */
+  const P = hex('ffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+  const [GX, GY] = [
+    hex('6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'),
+    hex('4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'),
+  ];
+  const point = (x: Bytes, y: Bytes) => concat(hex('04'), x, y);
+  /** Число на `by` больше, той же длины. */
+  const plus = (bytes: Bytes, by: number) =>
+    hex((BigInt(`0x${toHex(bytes)}`) + BigInt(by)).toString(16).padStart(2 * bytes.length, '0'));
+
+  it('образующая и точки, построенные движком, — на кривой', async () => {
+    expect(isPoint(point(GX, GY))).toBe(true);
+    for (const generate of [generateSignPair, generateEcdhPair, generateEcdhPair, generateEcdhPair])
+      expect(isPoint((await generate()).publicRaw)).toBe(true);
+  });
+
+  it('нули, переставленные координаты, один бит в x или в y — нет', () => {
+    const zero = new Uint8Array(32);
+    for (const [x, y] of [
+      [zero, zero],
+      [GY, GX],
+      [GX, zero],
+      [zero, GY],
+    ] as const)
+      expect(isPoint(point(x, y))).toBe(false);
+    for (const bit of [0, 7, 128, 254, 255]) {
+      expect(isPoint(point(flip(GX, bit), GY))).toBe(false);
+      expect(isPoint(point(GX, flip(GY, bit)))).toBe(false);
+    }
+  });
+
+  it('координата не меньше модуля поля — отказ, а не приведение', () => {
+    const number = (value: number) => plus(new Uint8Array(32), value);
+    // Точка с малой координатой помещается в те же 32 байта и вторым видом, `x + p` или `y + p`. Свидетель — OpenSSL.
+    const root = (x: Bytes) => {
+      const whole = ECDH.convertKey(concat(hex('02'), x), 'prime256v1', undefined, undefined, 'uncompressed');
+      return new Uint8Array(whole as Buffer).slice(33);
+    };
+    const wide = hex('6916fac45e568b6b9e2e2ecd611b282e5fcc40a3067d601057f879ce5a8a73cc');
+    expect([number(1), plus(P, -1)].map(toHex)).toContain(toHex(root(wide)));
+    for (const small of [0, 5]) {
+      expect(isPoint(point(number(small), root(number(small))))).toBe(true);
+      expect(isPoint(point(plus(P, small), root(number(small))))).toBe(false);
+    }
+    expect(isPoint(point(wide, number(1)))).toBe(true);
+    expect(isPoint(point(wide, plus(P, 1)))).toBe(false);
+    const ones = new Uint8Array(32).fill(0xff);
+    for (const over of [P, plus(P, 1), ones])
+      for (const [a, b] of [
+        [over, GY],
+        [GX, over],
+        [over, over],
+      ] as const)
+        expect(isPoint(point(a, b))).toBe(false);
+  });
+
+  it('другая длина или другой первый байт — нет', () => {
+    const whole = point(GX, GY);
+    for (const first of [0x00, 0x02, 0x03, 0x05, 0x06, 0x07])
+      expect(isPoint(patch(whole, 0, [first]))).toBe(false);
+    // Та же точка с лишним нулём перед `y` — тоже другая длина.
+    const padded = concat(hex('04'), GX, hex('00'), GY);
+    for (const bytes of [new Uint8Array(0), hex('00'), whole.slice(0, 64), concat(whole, hex('00')), padded])
+      expect(isPoint(bytes)).toBe(false);
+  });
+
+  it('независимый судья — OpenSSL: согласие в каждом из 12 000 случаев', { timeout: 60_000 }, () => {
+    const { int, bytes, pick } = random(190);
+    const judge = createECDH('prime256v1');
+    judge.setPrivateKey(sequence(32, 1));
+    const accepted = (raw: Bytes) => {
+      try {
+        judge.computeSecret(raw);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const valid = () => {
+      const pair = createECDH('prime256v1');
+      pair.setPrivateKey(patch(bytes(32), 0, [int(0, 0x7f)]));
+      return new Uint8Array(pair.getPublicKey());
+    };
+    const honest = Array.from({ length: 1000 }, valid);
+    const counts = { on: 0, off: 0 };
+    for (let i = 0; i < 12_000; i++) {
+      let raw = concat(hex('04'), bytes(64));
+      if (i % 3 > 0) raw = pick(honest);
+      if (i % 3 === 2) for (let bits = int(1, 3); bits > 0; bits--) raw = flip(raw, int(8, 519));
+      const on = accepted(raw);
+      if (isPoint(raw) !== on) throw new Error(`disagreement at case ${i}`);
+      counts[on ? 'on' : 'off']++;
+    }
+    expect(counts.on).toBeGreaterThanOrEqual(4000);
+    expect(counts.off).toBeGreaterThanOrEqual(7500);
+  });
+
+  it.each([
+    ['importSignPublic', importSignPublic, generateSignPair],
+    ['importEcdhPublic', importEcdhPublic, generateEcdhPair],
+  ] as const)('%s: негодная точка до движка не доходит, годную судит и он', async (_, load, generate) => {
+    const { publicRaw } = await generate();
+    const imported = vi.spyOn(crypto.subtle, 'importKey');
+    onTestFinished(() => imported.mockRestore());
+    expect(await load(flip(publicRaw, 519))).toBeNull();
+    expect(await load(point(P, GY))).toBeNull();
+    expect(await load(concat(hex('04'), new Uint8Array(64)))).toBeNull();
+    expect(imported).not.toHaveBeenCalled();
+    expect(await load(publicRaw)).not.toBeNull();
+    expect(imported).toHaveBeenCalledTimes(1);
+    imported.mockRejectedValueOnce(new DOMException('refused', 'DataError'));
+    expect(await load(publicRaw)).toBeNull();
   });
 });
 
