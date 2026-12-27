@@ -130,6 +130,9 @@ afterEach(() => {
   vi.useRealTimers();
   fetchMock.mockReset();
 });
+it('новая встреча данных интерфейса шифрования не несёт: их кладёт только связка', () => {
+  expect(meeting.encryption.get()).toBeNull();
+});
 it('admits a waiting guest through REST when the control socket never authenticates', async () => {
   meeting.start();
   await vi.advanceTimersByTimeAsync(10000);

@@ -39,6 +39,7 @@ import { meetingEnded, meetingStarted } from './live-meetings';
 import { markJoinConnected, noteFeature, noteLeave, sessionId } from './insight';
 import { IntegrationViews, activeIntegrations } from './insight-views';
 import { MusicFeed } from './music-feed';
+import type { EncryptionState } from './meeting-encryption';
 import { MusicApi } from './services';
 import type { TelegramRole } from '../telegram/api';
 
@@ -172,6 +173,11 @@ export class Meeting {
    * устройства (`media.applyMusic`) и для экрана (`ui/music/useMusic.ts`).
    */
   readonly music: MusicFeed;
+  /**
+   * Что интерфейс знает о шифровании встречи; `null` — встреча открытая. Пишет сюда только связка шифрования, экран —
+   * лишь читает.
+   */
+  readonly encryption = new Store<EncryptionState | null>(null);
   /** Бот музыки во встрече, и я сам на связи: только тогда музыка звучит у этого слушателя. */
   private musicPresent = false;
   /** Встреча кончилась: ленте больше нечего сообщать медиа ({@link stopMusic}). */
