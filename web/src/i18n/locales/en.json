@@ -1533,7 +1533,10 @@
       "revoked": "Your access to the meeting has ended",
       "notRecovered_one": "The connection didn't recover within {{count}} second",
       "notRecovered_other": "The connection didn't recover within {{count}} seconds",
-      "recoveryExpired": "Reconnection time ran out"
+      "recoveryExpired": "Reconnection time ran out",
+      "encryption": "Couldn't turn on encryption. Reload the page and join again",
+      "encryptionLost": "Encryption stopped on this page. Join again",
+      "encryptionHeld": "To call again, reload the page: the previous encrypted meeting on it didn't close"
     },
     "participant": "Participant",
     "screen": {

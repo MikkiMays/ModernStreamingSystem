@@ -1549,7 +1549,10 @@
       "notRecovered_one": "La connessione non si è ripristinata entro {{count}} secondo",
       "notRecovered_many": "La connessione non si è ripristinata entro {{count}} secondi",
       "notRecovered_other": "La connessione non si è ripristinata entro {{count}} secondi",
-      "recoveryExpired": "Il tempo per il ripristino è scaduto"
+      "recoveryExpired": "Il tempo per il ripristino è scaduto",
+      "encryption": "Impossibile attivare la crittografia. Ricarica la pagina e partecipa di nuovo",
+      "encryptionLost": "La crittografia si è interrotta su questa pagina. Partecipa di nuovo",
+      "encryptionHeld": "Per chiamare di nuovo, ricarica la pagina: la riunione crittografata precedente non si è chiusa"
     },
     "participant": "Partecipante",
     "screen": {

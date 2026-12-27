@@ -1549,7 +1549,10 @@
       "notRecovered_one": "A conexão não se restabeleceu em {{count}} segundo",
       "notRecovered_many": "A conexão não se restabeleceu em {{count}} segundos",
       "notRecovered_other": "A conexão não se restabeleceu em {{count}} segundos",
-      "recoveryExpired": "O tempo para restabelecer a conexão acabou"
+      "recoveryExpired": "O tempo para restabelecer a conexão acabou",
+      "encryption": "Não foi possível ativar a criptografia. Recarregue a página e entre de novo",
+      "encryptionLost": "A criptografia parou nesta página. Entre de novo",
+      "encryptionHeld": "Para ligar de novo, recarregue a página: a reunião criptografada anterior não foi encerrada nela"
     },
     "participant": "Participante",
     "screen": {

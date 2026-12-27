@@ -38,6 +38,8 @@ let installed = false;
 let worker: Worker | null = null;
 let nextId = 0;
 let holdMs = 0;
+/** Сколько приостановок живо ({@link suspendReceiveHold}). */
+let suspended = 0;
 const ids = new WeakMap<RTCRtpReceiver, number>();
 
 const post = (message: HoldMessage) => {
@@ -77,7 +79,7 @@ export function installReceiveHold() {
     init?: RTCRtpTransceiverInit,
   ) {
     const transceiver = original.call(this, trackOrKind, init);
-    if (worker && trackOrKind === 'audio' && init?.direction === 'recvonly') {
+    if (worker && !suspended && trackOrKind === 'audio' && init?.direction === 'recvonly') {
       try {
         const id = nextId++;
         transceiver.receiver.transform = new RTCRtpScriptTransform(worker, { id, holdMs });
@@ -109,6 +111,25 @@ export function setReceiveHold(ms: number, receiver?: RTCRtpReceiver) {
 export function releaseReceiveHold(receiver: RTCRtpReceiver | undefined) {
   const id = receiver ? ids.get(receiver) : undefined;
   if (id !== undefined) post({ type: 'release', id });
+}
+
+/**
+ * Пока жива хоть одна приостановка, перехват своего преобразования не ставит. Возвращает снятие; второй вызов
+ * снятия ничего не делает.
+ *
+ * ЗАЧЕМ. Преобразование у приёмника одно. В шифрованной встрече его ставит слой шифрования, и начало стерео держит
+ * его же поток; поставь страница своё — кадры остались бы нерасшифрованными. Перехват ставится один раз на жизнь
+ * страницы, а встречи на ней сменяются без перезагрузки — поэтому выключатель читается при каждом `addTransceiver`.
+ * Уже поставленные преобразования остаются на своих приёмниках.
+ */
+export function suspendReceiveHold(): () => void {
+  suspended++;
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    suspended--;
+  };
 }
 
 /** Стоит ли преобразование на этом приёмнике — для диагностики и замеров. */

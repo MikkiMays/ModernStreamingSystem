@@ -124,7 +124,13 @@ import { SilenceWatch, transportKeepalives } from './silence-watch';
 import { udpOpen, type IceServerLike } from './udp-probe';
 import { offersTls, readRelayOnly, relayOnlyConfig } from './turn-tls';
 import { profileFor, type PlayoutClass } from './playout';
-import { holdFor, installReceiveHold, releaseReceiveHold, setReceiveHold } from './receive-hold';
+import {
+  holdFor,
+  installReceiveHold,
+  releaseReceiveHold,
+  setReceiveHold,
+  suspendReceiveHold,
+} from './receive-hold';
 import { installLayerLabels } from './layer-labels';
 import {
   PlayoutController,
@@ -152,8 +158,9 @@ import {
 } from './background';
 import { choosePipSource, PictureInPicture } from './pip';
 import { readZoom, type Zoom } from './cameras';
+import type { AttachedRoom, MediaEncryption, MediaTrouble } from './encryption';
 import { t } from '../i18n';
-import { failureText, FriendlyError, noteFailure, type Place } from '../core/failure';
+import { classify, failureText, FriendlyError, noteFailure, type Place } from '../core/failure';
 
 export interface MediaTile {
   id: string;
@@ -450,6 +457,32 @@ export const MEDIA_RESET_GAP_MS = 60000;
 export const HOLD_CAMERA_MS = 6000;
 /** Пауза между «отписаться» и «подписаться» у дорожки, которая так и не пришла: SFU должен успеть первое. */
 const SUBSCRIPTION_TOGGLE_MS = 250;
+/** Сколько шифрованная встреча ждёт конца прежнего сеанса этой страницы; дольше — отказ: слой застал бы живое соединение. */
+const PREVIOUS_END_MS = 10_000;
+/** Сколько ждать часть страницы с шифрованием. */
+const LAYER_LOAD_MS = 30_000;
+/** Сколько поднятому слою молчать; дольше — отказ: иначе человек сидел бы во встрече без звука и картинки. */
+const LAYER_ANSWER_MS = 5_000;
+/**
+ * Концы прежних сеансов этой страницы: встречи на ней сменяются без перезагрузки, а соединения у страницы общие. Не
+ * отклоняется никогда.
+ */
+let pageEnd: Promise<unknown> = Promise.resolve();
+/** Из них — ещё не конченные шифрованные; `null` — таких нет, и открытой встрече ждать нечего. */
+let sealedEnd: Promise<unknown> | null = null;
+/** Прежняя шифрованная встреча соединений странице не вернула: до перезагрузки здесь не соединится никто. */
+let pageHeld = false;
+
+function within<T>(ms: number, promise: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new DOMException('timed out', 'TimeoutError')), ms);
+    promise.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+const heldPage = () =>
+  new DOMException('the page still holds connections of an ended meeting', 'InvalidStateError');
+/** Чья это группа показа (`playoutGroup`): участник — до последнего двоеточия. */
+const ownerOf = (group: string) => group.slice(0, group.lastIndexOf(':'));
 /**
  * Сколько дорожка бота музыки ещё принимается (заглушённой) после того, как музыка пошла с устройства.
  *
@@ -837,7 +870,8 @@ export class MediaSession {
   readonly cameraHold = new Store<'link' | 'device' | null>(null);
   private syncCameraHold() {
     const note = this.cameraNote.get();
-    const hold = note.healing ? 'device' : note.starving ? 'link' : null;
+    // Нечем шифровать — кадры не уходят не из-за камеры и не из-за канала: такой причины зрителям не называем.
+    const hold = this.unableToSend() ? null : note.healing ? 'device' : note.starving ? 'link' : null;
     if (this.cameraHold.get() !== hold) this.cameraHold.set(hold);
   }
   /** Журнал камеры (И7): в «Диагностику» и обращение. */
@@ -967,6 +1001,30 @@ export class MediaSession {
   private rxQuality = new RxQuality();
   /** Кому отдать готовую сводку приёма; задаёт `core/meeting.ts`. */
   onRxQuality?: (summary: RxSummary) => void;
+  /**
+   * Откуда взять шифрование медиа (`encryption.ts`); ставит тот, кто создаёт сеанс, до первого {@link start}. Нужно ли
+   * оно, сеанс узнаёт сам — по допуску ({@link sealed}): в открытой встрече сюда не заглядывают, а в шифрованной без
+   * него медиа не соединяется.
+   */
+  encryption: (() => Promise<MediaEncryption>) | null = null;
+  /** Что слой шифрования заметил и пережил: негодные кодеки своей отдачи и сколько раз браузер замолкал о соединении. */
+  readonly encryptionTrouble = new Store<{ codecs: readonly string[]; unwatched: number }>({
+    codecs: [],
+    unwatched: 0,
+  });
+  /** Слой шифрования этой встречи — с загрузки и до конца сеанса; в открытой его нет никогда. */
+  private layer: MediaEncryption | null = null;
+  private attached: AttachedRoom | null = null;
+  private raising: Promise<void> | null = null;
+  private wasSealed = false;
+  /** Вернуть странице удержание стерео: пока встреча шифрована, его ведёт слой. */
+  private resumeHold: (() => void) | null = null;
+  /** Закрытие комнаты, начатое {@link dispose}. */
+  private roomClosed: Promise<unknown> = Promise.resolve();
+  /** Сколько байт было у дорожек, ждущих ключа, на прошлом опросе ({@link bytesArrive}). */
+  private awaitedBytes = new Map<string, number>();
+  /** Путь замолчал, пока нам самим нечем отправлять: ядру об этом ещё не сказано. */
+  private stallHeld = false;
   private previewSource = new ScreenPreviewSource();
   private previewImages = new PreviewImages();
   private playoutTimer?: ReturnType<typeof setInterval>;
@@ -1206,7 +1264,12 @@ export class MediaSession {
       [...next].every((id) => this.serviceParticipants.has(id))
     )
       return;
+    const before = this.serviceParticipants;
     this.serviceParticipants = next;
+    // Служебному — открытый звук, человеку — только расшифрованное: кто сменил сторону, того привязать заново.
+    if (this.attached)
+      for (const id of new Set([...before, ...next]))
+        if (before.has(id) !== next.has(id)) this.attached.reconsider(id);
     this.syncDownmix();
     void this.tunePlayout();
   }
@@ -1235,7 +1298,7 @@ export class MediaSession {
         const speech =
           this.playoutKind(participant.identity, publication.source, track.kind) === 'conversation';
         // Речь не держится (R182): стерео-речь старого клиента отдаётся декодеру сразу, как только известно, кто это.
-        if (speech) releaseReceiveHold(track.receiver);
+        if (speech) this.releaseStereo(track.receiver);
         // Цепочка пересобрана — LiveKit завёл новый узел громкости на 1: выставить громкость участника
         // сразу, иначе заглушённый собеседник прозвучал бы (T49, `volume.ts`). Бот при музыке с
         // устройства — в ноль: иначе пересборка вернула бы ему голос поверх файла.
@@ -1437,7 +1500,12 @@ export class MediaSession {
       if (read && this.playout.link.ice === 'connected') {
         // Скрытая страница кадров не рисует, и счётчик замираний у неё растёт сам: такие замирания — не беда
         // пути. Счётчик при этом читается, чтобы накопленное скрытой страницей не засчиталось после возврата.
-        const cameras = this.cameraFreezes.take(this.playout.samples);
+        // Камера, чей ключ ещё в дороге, пуста, а не замерла (`encryption.ts`): о пути она ничего не говорит.
+        const cameras = this.cameraFreezes.take(
+          this.layer
+            ? this.playout.samples.filter(({ group }) => !group || !this.awaitingKey(ownerOf(group)))
+            : this.playout.samples,
+        );
         const hidden = typeof document !== 'undefined' && document.hidden;
         this.orderedPath.observe(
           {
@@ -1508,14 +1576,24 @@ export class MediaSession {
       }
       // Подсказка ядру о молчании (R200 §5.3, Р-105) — без действий здесь: решает ядро, сложив её с
       // промахами своего опроса узла. Жизнь вернулась сама — говорим и об этом, чтобы отметка не висела.
+      // Пока нам самим нечем шифровать, молчание — не свидетельство об узле: ядро услышит о нём, если оно
+      // переживёт ожидание ключа, а о конце несказанного не услышит вовсе.
+      const unable = this.unableToSend();
       switch (this.silence.stall()) {
         case 'begin':
-          this.reportConnection('media.stall', () => this.room.state === ConnectionState.Connected);
+          if (unable) this.stallHeld = true;
+          else this.reportConnection('media.stall', () => this.room.state === ConnectionState.Connected);
           break;
         case 'end':
-          this.reportConnection('media.restored', () => this.room.state === ConnectionState.Connected);
+          if (this.stallHeld) this.stallHeld = false;
+          else this.reportConnection('media.restored', () => this.room.state === ConnectionState.Connected);
           break;
+        default:
+          if (!this.stallHeld || unable) break;
+          this.stallHeld = false;
+          this.reportConnection('media.stall', () => this.room.state === ConnectionState.Connected);
       }
+      if (this.layer) this.syncCameraHold();
     } catch {
       // Статистика — не право на воспроизведение: её отсутствие ничего не должно остановить.
       // Но удержание без сигнала (`signalLost`) стоит только на ней: не читается — свидетеля скоро не станет.
@@ -1545,8 +1623,8 @@ export class MediaSession {
     // Начало стерео-дорожки придерживается до полного запаса (R182): музыке — до её цели, которая после
     // переподписки могла уже вырасти; речь (стерео бывает от старых клиентов) держать незачем.
     if (track.kind === Track.Kind.Audio) {
-      if (kind === 'media') setReceiveHold(holdFor(target), track.receiver);
-      else releaseReceiveHold(track.receiver);
+      if (kind === 'media') this.holdStereo(holdFor(target), track.receiver);
+      else this.releaseStereo(track.receiver);
     }
   };
   /** Сколько держать начало новых стерео-дорожек: цель запаса музыки на нынешнем пути медиа. */
@@ -1555,7 +1633,17 @@ export class MediaSession {
     const ms = holdFor(profileFor('media', this.playout.link).startMs);
     if (ms === this.receiveHoldMs) return;
     this.receiveHoldMs = ms;
-    setReceiveHold(ms);
+    if (this.layer) this.layer.setHold(ms);
+    else setReceiveHold(ms);
+  }
+  /** Преобразование у приёмника одно: в шифрованной встрече оно у слоя, и начало стерео держит он же. */
+  private holdStereo(ms: number, receiver: RTCRtpReceiver | undefined) {
+    if (this.layer) this.layer.setHold(ms, receiver);
+    else setReceiveHold(ms, receiver);
+  }
+  private releaseStereo(receiver: RTCRtpReceiver | undefined) {
+    if (!this.layer) releaseReceiveHold(receiver);
+    else if (receiver) this.layer.releaseHold(receiver);
   }
   private async checkLive() {
     if (this.disposed || this.liveSampling) return;
@@ -1618,6 +1706,12 @@ export class MediaSession {
               const report = await track.getRTCStatsReport();
               if (this.disposed || cycle !== this.connectionCycle) return;
               const now = Date.now();
+              if (this.awaitingKey(participant.identity) && this.bytesArrive(publication.trackSid, report)) {
+                this.liveHealth.delete(publication.trackSid);
+                this.videoSilence.delete(publication.trackSid);
+                watch?.skip();
+                return;
+              }
               // Видео приостановил SFU (R117): кадров нет по его решению, а не от зависания. Переподписка
               // ничего не починит — пауза снимется сама, — поэтому сторож зависаний молчит, а после паузы
               // начинает с чистого листа. Счётчик принятых кадров — запасной знак, что картинка пошла.
@@ -1683,12 +1777,27 @@ export class MediaSession {
       await Promise.all(jobs);
       for (const key of this.liveHealth.keys()) if (!active.has(key)) this.liveHealth.delete(key);
       for (const key of this.videoSilence.keys()) if (!active.has(key)) this.videoSilence.delete(key);
+      for (const key of this.awaitedBytes.keys()) if (!active.has(key)) this.awaitedBytes.delete(key);
       for (const key of this.cameraWatch.keys()) if (!cameras.has(key)) this.cameraWatch.delete(key);
       for (const key of this.lastLiveReset.keys())
         if (!this.room.remoteParticipants.has(key.split(':')[0]!)) this.lastLiveReset.delete(key);
     } finally {
       this.liveSampling = false;
     }
+  }
+  /**
+   * Идут ли байты дорожки, ключа к которой ещё нет. Идут — картинка пуста не от поломки, и чинить её нечего; не идут —
+   * ключ ни при чём, и сторож смотрит за дорожкой, как за любой: иначе камера, от которой не дошло ни кадра, ждала бы
+   * своего ключа вечно.
+   */
+  private bytesArrive(trackSid: string, report?: RTCStatsReport): boolean {
+    let bytes = 0;
+    report?.forEach((stat) => {
+      if (stat.type === 'inbound-rtp') bytes += Number(stat.bytesReceived ?? 0);
+    });
+    const before = this.awaitedBytes.get(trackSid) ?? 0;
+    this.awaitedBytes.set(trackSid, bytes);
+    return bytes > before;
   }
   private watchOfCamera(trackSid: string) {
     let watch = this.cameraWatch.get(trackSid);
@@ -1742,7 +1851,10 @@ export class MediaSession {
   }
   /** Итог звонка: числа и слова из перечислений, без имён и адресов; `null` — звонка не было. */
   callReport(): CallReport | null {
-    return this.callQuality.summary();
+    const summary = this.callQuality.summary();
+    const { codecs, unwatched } = this.encryptionTrouble.get();
+    if (!summary || !(codecs.length || unwatched)) return summary;
+    return { ...summary, cipherCodecs: codecs.length, cipherUnwatched: unwatched };
   }
   /** Какой запас буфера мы сейчас просим по каждой дорожке. Для диагностики. */
   playoutTargets() {
@@ -2440,6 +2552,18 @@ export class MediaSession {
     const signalled = () => (signal.servers = this.room.engine?.latestJoinResponse?.iceServers ?? []);
     this.room.on(RoomEvent.SignalConnected, signalled);
     try {
+      if (this.sealed()) {
+        await this.raise();
+        if (this.disposed || generation !== this.generation) return;
+      } else {
+        if (sealedEnd) {
+          // Прежняя встреча этой страницы была шифрованной и ещё не отпустила соединения: рождённое сейчас осталось бы
+          // за ней и молчало. После открытой ждать нечего.
+          await sealedEnd;
+          if (this.disposed || generation !== this.generation) return;
+        }
+        if (pageHeld) return this.refuse(heldPage());
+      }
       if (this.recovery.active) await this.api.resume();
       const { url, token } = await this.api.token();
       if (this.disposed || generation !== this.generation) return;
@@ -2452,9 +2576,11 @@ export class MediaSession {
         // значит, «нет»: пауза видео на слабом канале (R117) не наступала никогда, SFU давил в
         // узкий канал нижние слои картинки, и вместе с ними не проходили сигнал и речь.
         subscriberAllowPause: true,
-        ...(this.relayOnly
-          ? { rtcConfig: relayOnlyConfig(() => this.room.engine?.latestJoinResponse?.iceServers) }
-          : {}),
+        ...(this.layer
+          ? { rtcConfig: this.layer.rtcConfig(this.relayOnly ? this.relayConfig() : undefined) }
+          : this.relayOnly
+            ? { rtcConfig: this.relayConfig() }
+            : {}),
       });
       if (this.disposed || generation !== this.generation) await this.room.disconnect();
       else this.connectedUrl = url;
@@ -2483,6 +2609,129 @@ export class MediaSession {
       }
     }
   }
+  private relayConfig() {
+    return relayOnlyConfig(() => this.room.engine?.latestJoinResponse?.iceServers);
+  }
+
+  // --- Шифрованная встреча (`encryption.ts`) ---
+
+  /**
+   * Шифрована ли встреча — по слову ядра в допуске, а не по тому, дали ли сеансу шифрование: забытая связка обязана
+   * кончиться отказом, а не открытым звуком. Сказанное однажды назад не берётся.
+   */
+  private sealed(): boolean {
+    this.wasSealed ||= typeof this.api.admission.snapshot?.e2ee === 'number';
+    return this.wasSealed;
+  }
+  /** Отправлять нечем: ключа отправки нет или публикация запрещена. В открытой встрече — никогда. */
+  private unableToSend(): boolean {
+    return !!this.layer && !this.layer.sending();
+  }
+  private awaitingKey(identity: string): boolean {
+    return !!this.layer && this.layer.awaiting(identity);
+  }
+
+  /**
+   * Поднять шифрование, не соединяясь: ключи приёма слой хранит сам, и отдать их можно только поднятому. Подъём у сеанса
+   * один — {@link start} ждёт его же. В открытой встрече готово сразу. Не вышло — встреча кончена с объяснением
+   * человеку, а обещание отклонено: перехода к открытой встрече нет.
+   */
+  raise(): Promise<void> {
+    if (!this.sealed()) return Promise.resolve();
+    this.raising ??= this.raiseLayer().catch((error: unknown) => {
+      if (!this.disposed) this.refuse(error);
+      throw error;
+    });
+    return this.raising;
+  }
+  private async raiseLayer() {
+    this.stillHere();
+    const { encryption } = this;
+    if (!encryption)
+      throw new DOMException('no media encryption for an encrypted meeting', 'NotSupportedError');
+    // Соединение прежнего сеанса старше слоя, и ручаться за него слой не может: сначала оно закрыто.
+    if (!pageHeld) await within(PREVIOUS_END_MS, pageEnd);
+    this.stillHere();
+    if (pageHeld) throw heldPage();
+    this.resumeHold = suspendReceiveHold();
+    const loading = encryption();
+    // Человек ушёл или срок вышел раньше, чем слой пришёл: он кончается, не поднявшись.
+    loading.then(
+      (late) => {
+        if (this.disposed) void late.close(this.roomClosed);
+      },
+      () => {},
+    );
+    const layer = await within(LAYER_LOAD_MS, loading);
+    this.stillHere();
+    // С этой строки слой кончает `dispose()`, на чём бы подъём ни остановился.
+    this.layer = layer;
+    layer.prepare();
+    this.attached = layer.attach(this.room, (identity) => this.serviceParticipants.has(identity));
+    layer.setHold(this.receiveHoldMs);
+    await within(LAYER_ANSWER_MS, layer.ready());
+    this.stillHere();
+    // Беды — с этого мига: что случилось раньше, — несостоявшийся подъём, и человеку говорят о нём.
+    layer.onTrouble(this.encryptionTroubled);
+  }
+  private stillHere() {
+    if (this.disposed) throw new DOMException('the session has ended', 'AbortError');
+  }
+  /**
+   * Встреча кончена, не соединившись. В счётчик — только вид отказа: текст исключения о шифровании в журналы не идёт.
+   * Странице, которой не вернули соединений, повторный вход не поможет — о ней сказано отдельно.
+   */
+  private refuse(error: unknown) {
+    noteFailure('call', classify(error, 'call').code);
+    this.dispose();
+    this.onEnd(pageHeld ? t(($) => $.media.end.encryptionHeld) : t(($) => $.media.end.encryption));
+  }
+  private encryptionTroubled = (trouble: MediaTrouble) => {
+    if (this.disposed) return;
+    if (trouble.kind === 'lost') {
+      noteFailure('call', 'aborted');
+      this.dispose();
+      this.onEnd(t(($) => $.media.end.encryptionLost));
+      return;
+    }
+    this.encryptionTrouble.update(({ codecs, unwatched }) =>
+      trouble.kind === 'codec'
+        ? { codecs: [...new Set([...codecs, trouble.mimeType])], unwatched }
+        : { codecs, unwatched: unwatched + 1 },
+    );
+  };
+  /**
+   * Конец сеанса глазами страницы: комната закрыта, а у шифрованного — ещё и слой кончен и удержание возвращено. Ждут его
+   * следующие сеансы; сам `dispose()` не ждёт ничего. Комната шифрованного, которая не закрылась, их не держит: слой
+   * ждёт её недолго и отвечает, вернул ли он странице соединения.
+   */
+  private leavePage() {
+    const closed = this.roomClosed.then(
+      () => {},
+      () => {},
+    );
+    if (!this.wasSealed) {
+      pageEnd = Promise.all([pageEnd, closed]);
+      return;
+    }
+    const { layer, attached, resumeHold } = this;
+    const end = (layer ? layer.close(this.roomClosed) : closed.then(() => true))
+      // Чем кончил слой, неизвестно — хорошего не обещаем.
+      .catch(() => false)
+      .then((released) => {
+        if (!released) pageHeld = true;
+        resumeHold?.();
+        attached?.detach();
+      })
+      .catch(() => {});
+    pageEnd = Promise.all([pageEnd, end]);
+    const all = Promise.all([sealedEnd, end]);
+    sealedEnd = all;
+    void all.then(() => {
+      if (sealedEnd === all) sealedEnd = null;
+    });
+  }
+
   /**
    * Сигнал до SFU дошёл, а медиа не встало — и в этом входе не вставало ни разу (R149): ни UDP, ни
    * TCP 7881, ни ретранслятор не дали пути. SDK при этом ждёт ICE свои 10 с и бросает «could not
@@ -3140,6 +3389,7 @@ export class MediaSession {
     // подтверждения, отброшен тоже; исходным станет ближайший замер.
     this.localNetworks.reset();
     this.silence.reset(Date.now());
+    this.stallHeld = false;
     const cycle = ++this.connectionCycle;
     this.reportConnection(
       'media.restored',
@@ -4590,7 +4840,8 @@ export class MediaSession {
     if (this.backgroundEngineUsed)
       void import('./background/effect').then(({ BackgroundEffect }) => BackgroundEffect.shared().dispose());
     this.screenTracks = [];
-    void this.room.disconnect(true);
+    this.roomClosed = this.room.disconnect(true);
+    this.leavePage();
     // Контекст свой, а не SDK: SDK закрывает только те, что создал сам.
     void this.audioContext?.close().catch(() => {});
     this.tracks.set([]);

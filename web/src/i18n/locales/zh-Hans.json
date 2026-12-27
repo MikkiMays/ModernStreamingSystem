@@ -1517,7 +1517,10 @@
       "removedTelegram": "主持人已为你结束会议。你可以从群聊重新加入",
       "revoked": "你的会议访问权限已终止",
       "notRecovered_other": "连接未能在 {{count}} 秒内恢复",
-      "recoveryExpired": "恢复连接的时间已用完"
+      "recoveryExpired": "恢复连接的时间已用完",
+      "encryption": "无法开启加密。请刷新页面后重新加入",
+      "encryptionLost": "此页面上的加密已停止。请重新加入",
+      "encryptionHeld": "要再次通话，请刷新页面：此页面上之前的加密会议未能关闭"
     },
     "participant": "参与者",
     "screen": {

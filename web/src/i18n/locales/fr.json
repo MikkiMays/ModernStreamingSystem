@@ -1549,7 +1549,10 @@
       "notRecovered_one": "La connexion ne s'est pas rétablie en {{count}} seconde",
       "notRecovered_many": "La connexion ne s'est pas rétablie en {{count}} secondes",
       "notRecovered_other": "La connexion ne s'est pas rétablie en {{count}} secondes",
-      "recoveryExpired": "Le délai de reconnexion est écoulé"
+      "recoveryExpired": "Le délai de reconnexion est écoulé",
+      "encryption": "Impossible d'activer le chiffrement. Rechargez la page et rejoignez à nouveau la réunion",
+      "encryptionLost": "Le chiffrement s'est arrêté sur cette page. Rejoignez à nouveau la réunion",
+      "encryptionHeld": "Pour appeler à nouveau, rechargez la page : la réunion chiffrée précédente ne s'y est pas fermée"
     },
     "participant": "Participant",
     "screen": {

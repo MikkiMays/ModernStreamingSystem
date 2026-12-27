@@ -99,12 +99,18 @@ export async function measureTcp(
   return times.length ? Math.round(median(times)) : null;
 }
 
-/** Оборот UDP до узла: время до первого `srflx` от его STUN; `null` — UDP закрыт или STUN не задан. */
+/**
+ * Оборот UDP до узла: время до первого `srflx` от его STUN; `null` — UDP закрыт или STUN не задан.
+ *
+ * `undefined` — замера не было: пока шифрованная встреча этой страницы кончается, соединению, за которое её шифр не
+ * ручается, браузерный вызов отказывает (`OperationError`). О сети это не говорит ничего, и «UDP закрыт» было бы
+ * неправдой.
+ */
 export async function measureUdp(
   stun: string | null | undefined,
   create: Create = (config) => new RTCPeerConnection(config),
   now: Now = () => performance.now(),
-): Promise<number | null> {
+): Promise<number | null | undefined> {
   if (!stun) return null;
   let pc: RTCPeerConnection | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,22 +127,24 @@ export async function measureUdp(
     pc.createDataChannel('node-probe');
     await pc.setLocalDescription(await pc.createOffer());
     return await answered;
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof DOMException && error.name === 'OperationError' ? undefined : null;
   } finally {
     clearTimeout(timer);
     pc?.close();
   }
 }
 
+/** `null` — замера не было ({@link measureUdp}). */
 export async function measureNode(
   node: NodeInfo,
   deps: { fetch?: Fetch; create?: Create; now?: Now } = {},
-): Promise<NodeMeasure> {
+): Promise<NodeMeasure | null> {
   const [tcpMs, udpMs] = await Promise.all([
     measureTcp(node.probeUrl, deps.fetch, deps.now),
     measureUdp(node.stun, deps.create, deps.now),
   ]);
+  if (udpMs === undefined) return null;
   return { node: node.id, tcpMs, udpMs, udpOpen: udpMs !== null };
 }
 
@@ -252,7 +260,11 @@ export class NodeProbe {
     const nodes = this.nodes;
     const previous = this.result?.node ?? this.remembered();
     this.running = Promise.all(nodes.map((node) => measureNode(node, this.deps)))
-      .then((measures) => {
+      .then((taken) => {
+        const measures = taken.filter((measure) => measure !== null);
+        // Хоть одного замера не было — сравнивать нечего: выбор прежний, ни в кэш, ни в память ничего не идёт.
+        if (measures.length < taken.length)
+          return this.result ?? { at: this.clock(), measures: [], node: previous };
         const node = chooseNode(measures, previous);
         const result: ProbeResult = { at: this.clock(), measures, node };
         this.result = result;

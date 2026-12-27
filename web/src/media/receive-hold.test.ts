@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HoldGate, opusStereo } from './receive-hold-core';
 import { holdFor } from './receive-hold';
 
@@ -137,5 +137,97 @@ describe('сколько держать', () => {
   it('чуть меньше цели: пачка приносит ещё последний кадр и повторы RED, а лишнее NetEq сжал бы', () => {
     expect(holdFor(600)).toBe(580);
     expect(holdFor(10)).toBe(0);
+  });
+});
+
+/**
+ * Преобразование у приёмника одно: в шифрованной встрече его ставит слой шифрования, и перехват страницы обязан
+ * уступить. Страница ходит между встречами без перезагрузки, поэтому перехват ставится один раз, а выключатель
+ * читается в миг вызова `addTransceiver`.
+ */
+describe('удержание уступает приёмники шифратору', () => {
+  const posted: unknown[] = [];
+  class FakeWorker {
+    postMessage(message: unknown) {
+      posted.push(message);
+    }
+  }
+  class FakeTransform {
+    constructor(
+      readonly worker: unknown,
+      readonly options: unknown,
+    ) {}
+  }
+  class FakeConnection {
+    addTransceiver(_: MediaStreamTrack | string, __?: RTCRtpTransceiverInit) {
+      return { receiver: { transform: null } };
+    }
+  }
+  let hold: typeof import('./receive-hold');
+  const section = (kind = 'audio') =>
+    new RTCPeerConnection().addTransceiver(kind, { direction: 'recvonly' }).receiver;
+
+  beforeEach(async () => {
+    posted.length = 0;
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('RTCRtpScriptTransform', FakeTransform);
+    // Свой класс на каждый тест: перехват правит прототип.
+    vi.stubGlobal('RTCPeerConnection', class extends FakeConnection {});
+    vi.resetModules();
+    hold = await import('./receive-hold');
+    hold.installReceiveHold();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('секция, добавленная под приостановкой, — без преобразования страницы, и держать на ней нечего', () => {
+    hold.suspendReceiveHold();
+    const receiver = section();
+    expect(receiver.transform).toBeNull();
+    expect(hold.holdsReceiver(receiver)).toBe(false);
+    expect(() => {
+      hold.setReceiveHold(580, receiver);
+      hold.releaseReceiveHold(receiver);
+    }).not.toThrow();
+    expect(posted).toEqual([]);
+  });
+
+  it('приостановок две, снята одна — всё ещё приостановлено; сняты обе — секция снова с преобразованием', () => {
+    const first = hold.suspendReceiveHold();
+    const second = hold.suspendReceiveHold();
+    first();
+    // Второй вызов того же снятия чужую приостановку не снимает.
+    first();
+    expect(section().transform).toBeNull();
+    second();
+    const receiver = section();
+    expect(receiver.transform).toBeInstanceOf(FakeTransform);
+    expect(hold.holdsReceiver(receiver)).toBe(true);
+  });
+
+  it('приёмник, созданный до приостановки, сохраняет и преобразование, и удержание', () => {
+    const receiver = section();
+    const { transform } = receiver;
+    const resume = hold.suspendReceiveHold();
+    expect(receiver.transform).toBe(transform);
+    expect(hold.holdsReceiver(receiver)).toBe(true);
+    hold.setReceiveHold(580, receiver);
+    hold.releaseReceiveHold(receiver);
+    expect(posted).toEqual([
+      { type: 'hold', ms: 580, id: 0 },
+      { type: 'release', id: 0 },
+    ]);
+    resume();
+    expect(receiver.transform).toBe(transform);
+  });
+
+  it('приостановка до установки перехвата действует так же: выключатель читается при вызове', async () => {
+    vi.resetModules();
+    vi.stubGlobal('RTCPeerConnection', class extends FakeConnection {});
+    hold = await import('./receive-hold');
+    const resume = hold.suspendReceiveHold();
+    hold.installReceiveHold();
+    expect(section().transform).toBeNull();
+    resume();
+    expect(section().transform).toBeInstanceOf(FakeTransform);
   });
 });

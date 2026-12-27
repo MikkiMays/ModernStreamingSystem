@@ -1533,7 +1533,10 @@
       "revoked": "Dein Zugang zum Meeting ist beendet",
       "notRecovered_one": "Die Verbindung wurde nicht innerhalb von {{count}} Sekunde wiederhergestellt",
       "notRecovered_other": "Die Verbindung wurde nicht innerhalb von {{count}} Sekunden wiederhergestellt",
-      "recoveryExpired": "Die Zeit für die Wiederherstellung ist abgelaufen"
+      "recoveryExpired": "Die Zeit für die Wiederherstellung ist abgelaufen",
+      "encryption": "Die Verschlüsselung konnte nicht eingeschaltet werden. Lade die Seite neu und tritt wieder bei",
+      "encryptionLost": "Auf dieser Seite funktioniert die Verschlüsselung nicht mehr. Tritt wieder bei",
+      "encryptionHeld": "Um wieder anzurufen, lade die Seite neu: Das vorherige verschlüsselte Meeting wurde darauf nicht geschlossen"
     },
     "participant": "Teilnehmer",
     "screen": {

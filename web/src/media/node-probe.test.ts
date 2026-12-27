@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CACHE_MS,
   JOIN_BUDGET_MS,
@@ -123,6 +123,14 @@ describe('measureUdp', () => {
       }),
     ).toBeNull();
   });
+
+  // Пока шифрованная встреча этой страницы кончается, новым соединениям отказано: о сети это ничего не говорит.
+  it('says nothing about the network when the page itself refuses the connection', async () => {
+    const { pc, now } = connection('srflx');
+    pc.setLocalDescription.mockRejectedValueOnce(new DOMException('x', 'OperationError'));
+    expect(await measureUdp('stun:x:3478', () => pc as unknown as RTCPeerConnection, now)).toBeUndefined();
+    expect(pc.close).toHaveBeenCalled();
+  });
 });
 
 describe('NodeProbe', () => {
@@ -145,13 +153,21 @@ describe('NodeProbe', () => {
     },
   ];
 
+  // Часы и таймеры — подставные, и время идёт само, от таймера к таймеру: задержка узла равна названной. Настоящий таймер
+  // нагруженной машины опаздывает на десятки миллисекунд, а выбор узла решают пятнадцать (`HYSTERESIS_MS`).
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+  });
+  afterEach(() => vi.useRealTimers());
+
   /**
-   * Узлы отвечают с настоящей задержкой (таймеры), потому что замеры узлов идут параллельно, и общая
-   * подставная «часы» перепутали бы их. `hang` — STUN молчит: UDP считается закрытым по таймауту.
+   * Узлы отвечают через свою задержку по таймеру: замеры узлов идут параллельно, и часы, которые двигал бы сам ответ,
+   * перепутали бы их. `hang` — STUN молчит: UDP считается закрытым по таймауту.
    */
   function probe(
     latency: Record<string, number>,
-    options: { storage?: Map<string, string>; hang?: boolean } = {},
+    options: { storage?: Map<string, string>; hang?: boolean; refused?: boolean } = {},
   ) {
     const store = options.storage ?? new Map<string, string>();
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -169,6 +185,7 @@ describe('NodeProbe', () => {
           createDataChannel: vi.fn(),
           createOffer: vi.fn(async () => ({})),
           setLocalDescription: vi.fn(async () => {
+            if (options.refused) throw new DOMException('x', 'OperationError');
             if (options.hang) return;
             setTimeout(() => pc.onicecandidate?.({ candidate: { type: 'srflx' } }), latency[node]);
           }),
@@ -202,6 +219,28 @@ describe('NodeProbe', () => {
     expect(p.title('hel', 'de')).toBe('Helsinki');
     expect(p.title('fra', 'en')).toBe('fra');
     expect(p.latency('hel')).toBeGreaterThan(0);
+  });
+
+  it('keeps the previous choice when the page refused the probes: "UDP is closed" was never measured', async () => {
+    const store = new Map<string, string>();
+    const saved = JSON.stringify({ node: 'hel', at: 1_000_000 - 60_000 });
+    store.set(STORAGE_KEY, saved);
+    const options = { storage: store, refused: true };
+    // Запомненный узел дальше с большим запасом: выбор здесь решает замер, а не порог, за которым прежний остаётся.
+    const { probe: p, advance } = probe({ fra: 10, hel: 400 }, options);
+    p.schedule(NODES);
+    const refused = await p.refresh();
+    expect(refused).toMatchObject({ node: 'hel', measures: [] });
+    expect(store.get(STORAGE_KEY)).toBe(saved);
+    // Замера не было — и кэшировать нечего: следующий спросит сеть снова.
+    expect(p.current()).toBeNull();
+    options.refused = false;
+    const measured = await p.refresh();
+    expect(measured.node).toBe('fra');
+    advance(CACHE_MS + 1);
+    options.refused = true;
+    expect(await p.refresh()).toBe(measured);
+    expect(p.last()).toBe(measured);
   });
 
   it('with a single node there is nothing to measure', async () => {
