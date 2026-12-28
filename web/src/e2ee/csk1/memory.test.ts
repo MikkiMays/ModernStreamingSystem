@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { Bytes } from './bytes';
 import { generationFromBox } from './derive';
 import * as csk1 from './index';
-import type { Card, ChatMessage, HistEntry, OwnGeneration, PairKey, SignedKey } from './index';
+import type { Card, ChatMessage, MessageKey, OwnGeneration, PairKey, SignedKey } from './index';
 import { person, type Person, ROOM, sequence, toHex } from './test-kit';
 
 /*
@@ -23,6 +23,8 @@ const AVATAR = sequence(32, 0x60);
 let fresh: OwnGeneration;
 let next: OwnGeneration;
 let chain: Bytes;
+/** Один на всё: подпись у каждого конверта своя, а с ней — и его имя. */
+let sealed: string;
 
 beforeAll(async () => {
   alice = await person(sequence(16, 0x20), { proofKey: LINK_KEY, gen: 3, avatar: AVATAR });
@@ -31,6 +33,7 @@ beforeAll(async () => {
   fresh = await csk1.freshGeneration(ROOM, alice.card.helloId, 5, sequence(32, 0x80));
   next = await csk1.continuedGeneration(fresh);
   chain = Uint8Array.from([...next.gs, ...next.cc, ...next.bk]);
+  sealed = await csk1.sealChat(next.chat, alice.card, 6, message(), alice.ik.privateKey, IV);
 });
 
 /** Те же значения в новой памяти; ключи WebCrypto остаются собой. */
@@ -69,9 +72,7 @@ const histHead = () => ({
   nonce: NONCE,
   what: 1 as const,
 });
-const entries = (): HistEntry[] => [
-  { author: alice.member, helloId: alice.card.helloId, e: 5, until: 6, key: fresh.cc },
-];
+const entries = (): MessageKey[] => [{ id: NONCE, helloId: alice.card.helloId, key: fresh.chat }];
 const hist = () => csk1.buildHist(ab, histHead(), alice.card, bob.card, entries(), IV);
 
 interface Case {
@@ -85,6 +86,8 @@ const cases: Record<string, Case> = {
   responderRank: { args: () => [NONCE, alice.member] },
   freshGeneration: { args: () => [ROOM, alice.card.helloId, 5, fresh.gs] },
   continuedGeneration: { args: () => [fresh] },
+  laterChatLink: { args: () => [{ ...fresh, e: 5 }, 6] },
+  chatLinkKey: { args: () => [{ ...fresh, e: 5 }] },
 
   buildCard: { args: () => [alice.card, LINK_KEY, alice.ik.privateKey], see: unsigned },
   acceptCard: { args: () => [alice.card.bytes, ROOM, alice.member] },
@@ -127,14 +130,13 @@ const cases: Record<string, Case> = {
   sealChat: {
     args: () => [next.chat, alice.card, 6, message(), alice.ik.privateKey, IV],
     // Подпись внутри конверта своя у каждого вызова: сравнивается то, что прочтёт получатель.
-    see: async (envelope: string) => shown(await csk1.openChat(next.chat, alice.card, envelope)),
+    see: async (envelope: string) =>
+      shown(await csk1.openChat((await csk1.chatMessageKey(next.chat, envelope))!, alice.card, envelope)),
   },
+  chatMessageId: { args: () => [ROOM, sealed] },
+  chatMessageKey: { args: () => [next.chat, sealed] },
   openChat: {
-    args: async () => [
-      next.chat,
-      alice.card,
-      await csk1.sealChat(next.chat, alice.card, 6, message(), alice.ik.privateKey, IV),
-    ],
+    args: async () => [await csk1.chatMessageKey(next.chat, sealed), alice.card, sealed],
   },
   sealPreview: { args: () => [next.preview, ROOM, alice.member, 6, 1, IV, sequence(100)] },
   openPreview: {

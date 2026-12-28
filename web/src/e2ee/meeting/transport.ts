@@ -19,18 +19,21 @@ const INSIDE: readonly string[] = ['JOINING', 'CONNECTED', 'RECOVERING'];
 
 /**
  * На что отвечает само ядро, и тем же запросом: такая команда уходит и без сокета. Те, у кого сокет жив, ждут ключа
- * сейчас, а не когда вернётся сокет отправителя (Р-198). Отметка подождёт: её сменит следующая.
+ * сейчас, а не когда вернётся сокет отправителя (Р-198). Так же и `hist`: его ждёт просящий. Отметка подождёт: её
+ * сменит следующая.
  */
-const WITHOUT_SOCKET: readonly PostKind[] = ['key', 'card'];
+const WITHOUT_SOCKET: readonly PostKind[] = ['key', 'card', 'hist'];
 /**
  * На что отвечает участник, а его ответ приносит только сокет: в обход мёртвого сокета такая команда лишь потратила бы
  * предел повторных выдач у того, кого просят, — и просящий остался бы глухим, когда сокет вернулся (Р-198).
  */
-const SOCKET_ONLY: readonly PostKind[] = ['need'];
+const SOCKET_ONLY: readonly PostKind[] = ['need', 'ask'];
+/** Кому — названо в самой команде; у прочих поля `to` нет. */
+const ADDRESSED: readonly PostKind[] = ['need', 'ask', 'hist'];
 
 type Packet = Extract<TransportEvent, { type: 'packet' }>;
 type Cards = Awaited<ReturnType<Transport['readCards']>>;
-const KINDS: readonly string[] = ['key', 'need', 'beat'] satisfies Packet['kind'][];
+const KINDS: readonly string[] = ['key', 'need', 'beat', 'ask', 'hist'] satisfies Packet['kind'][];
 
 export interface WireTransport extends Transport {
   /** Числа для служебной панели и отчёта клиента: по виду и исходу, без содержимого и без строк участников. */
@@ -97,7 +100,7 @@ class Adapter implements WireTransport {
         ? { boxes: Object.fromEntries([...boxes].map(([member, box]) => [member, encoded(box)])) }
         : {}),
       ...(kind === 'key' && only ? { only } : {}),
-      ...(kind === 'need' && to ? { to: [...to] } : {}),
+      ...(ADDRESSED.includes(kind) && to ? { to: [...to] } : {}),
     };
     if (new TextEncoder().encode(JSON.stringify(command)).length > COMMAND_MAX_BYTES) {
       this.count(`post_${kind}_oversize`);

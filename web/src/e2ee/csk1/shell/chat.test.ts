@@ -1,0 +1,976 @@
+// @vitest-environment node
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as csk1 from '..';
+import {
+  chatLinkKey,
+  freshGeneration,
+  type Generation,
+  type OwnGeneration,
+  laterChatLink,
+  PAYLOAD_MAX_BYTES,
+  parseBeat,
+  readEnvelope,
+} from '..';
+import type { Machine, Member, View } from '../state';
+import { secretsOf, sequence, toHex, unwiped } from '../test-kit';
+import { Budget } from './budget';
+import { Cards } from './cards';
+import { Chat } from './chat';
+import { createIdentity, type Identity } from './identity';
+import { MessageKeys } from './messages';
+import type { Sealed } from './ports';
+import { FakeClock } from './testing';
+import { Meeting, type Participant, ROOM } from './testing/meeting';
+import { Vault } from './vault';
+
+vi.mock('..', { spy: true });
+
+const seconds = (count: number) => count * 1000;
+const text = (words: string) => new TextEncoder().encode(words);
+const words = (payload: Uint8Array) => new TextDecoder().decode(payload);
+const ANNA: Member = '00000001-0000-4000-8000-000000000000';
+
+/** Чат под рукой теста: сеанс подставной, поколения и вид задаёт тест. */
+async function desk() {
+  const clock = new FakeClock();
+  const link = { k: sequence(16, 0x40), gen: 0 };
+  const me = await createIdentity({ room: ROOM, member: ANNA, name: 'Anna', avatar: null, link });
+  const vault = new Vault((_from, generation) => chat.keep(ANNA, generation));
+  const view = { hold: false, send: { built: 1, active: 1, run: 1 }, rcp: [] as Member[], tiles: [] };
+  const [metrics, beats]: [string[], [number, number][]] = [[], []];
+  const count = (metric: string) => void metrics.push(metric);
+  let queue = Promise.resolve();
+  /** Что происходит в `tick` перед заданием чата. */
+  const ticks: (() => void)[] = [];
+  const chat: Chat = new Chat({
+    turn: (job) =>
+      void (queue = queue.then(async () => {
+        ticks.shift()?.();
+        chat.settled();
+        await job();
+      })),
+    post: async () => 'ok',
+    readCards: async () => [],
+    view: () => view as unknown as View,
+    beat: () => void beats.push([clock.now, chat.stored]),
+    now: () => clock.now,
+    random: (length) => crypto.getRandomValues(new Uint8Array(length)),
+    alarm: (at, fire) => clock.timer(at, fire),
+    notify: (call) => {
+      try {
+        call();
+      } catch {
+        count('observer_error');
+      }
+    },
+    count,
+  });
+  const generation = (g: number) => freshGeneration(me.room, me.card.helloId, g, sequence(32, g));
+  vault.putOwn(await generation(1));
+  chat.attach(me, new Cards(me, {} as Machine, count), vault, new Budget());
+  const seal = (words = 'hi') => {
+    const answer: { sealed?: Sealed } = {};
+    void chat.seal(1, text(words)).then((sealed) => (answer.sealed = sealed));
+    return answer;
+  };
+  const pass = async (ms = 0) => {
+    for (let left = ms; left >= 0; left -= 100) {
+      await clock.advance(Math.min(left, 100));
+      for (let last; last !== queue;) await (last = queue);
+    }
+  };
+  /** Модуль подал вход, и вид после него — такой. */
+  const next = (patch: Partial<typeof view>) => (Object.assign(view, patch), chat.settled());
+  return { clock, me, chat, vault, view, metrics, beats, ticks, generation, seal, pass, next };
+}
+const sealedOf = ({ sealed }: { sealed?: Sealed }) =>
+  sealed?.ok ? { seq: sealed.seq, g: readEnvelope(sealed.envelope)!.g } : sealed;
+
+describe('запечатать', () => {
+  it('два вызова разом — два номера, поколение — действующее', async () => {
+    const { seal, pass } = await desk();
+    const both = [seal('one'), seal('two')];
+    await pass();
+    expect(both.map(sealedOf)).toEqual([
+      { seq: 1, g: 1 },
+      { seq: 2, g: 1 },
+    ]);
+  });
+
+  it('уход увиден — ждёт поколения, рождённого после него, и запечатано уже им', async () => {
+    const { vault, generation, seal, pass, next } = await desk();
+    next({ hold: true });
+    const waiting = [seal(), seal()];
+    await pass(2000);
+    expect(waiting.map(sealedOf)).toEqual([undefined, undefined]);
+    vault.putOwn(await generation(2));
+    next({ hold: false, send: { built: 2, active: 2, run: 2 } });
+    await pass();
+    expect(waiting.map(sealedOf)).toEqual([
+      { seq: 1, g: 2 },
+      { seq: 2, g: 2 },
+    ]);
+  });
+
+  it('уход, о котором сказал только `tick` перед самой отправкой, — тоже увиден', async () => {
+    const { view, ticks, seal, pass } = await desk();
+    ticks.push(() => void (view.hold = true));
+    const answer = seal();
+    await pass(1000);
+    expect(answer.sealed).toBeUndefined();
+  });
+
+  it('между двумя ждущими уход увиден снова — второе ждёт', async () => {
+    const { view, ticks, seal, pass } = await desk();
+    ticks.push(
+      () => {},
+      () => void (view.hold = true),
+    );
+    const both = [seal(), seal()];
+    await pass(1000);
+    expect(both.map(sealedOf)).toEqual([{ seq: 1, g: 1 }, undefined]);
+  });
+
+  it('строка пропала, а ухода ещё нет — ждёт поколения, у которого предела нет; ранний предел позднего не снимает', async () => {
+    const { chat, vault, generation, seal, pass, next } = await desk();
+    chat.expires(1);
+    const answer = seal();
+    await pass(500);
+    expect(answer.sealed).toBeUndefined();
+    // Второе построено, пока строка пропадала: она в его списке, и предел у него тот же.
+    vault.putOwn(await generation(2));
+    chat.expires(2);
+    chat.expires(1);
+    next({ send: { built: 2, active: 2, run: 1 } });
+    await pass(500);
+    expect(answer.sealed).toBeUndefined();
+    vault.putOwn(await generation(3));
+    next({ send: { built: 3, active: 3, run: 3 } });
+    await pass();
+    expect(sealedOf(answer)).toEqual({ seq: 1, g: 3 });
+  });
+
+  it('за пять секунд не перешёл — `hold`, номер не потрачен', async () => {
+    const { seal, pass, next } = await desk();
+    next({ hold: true });
+    const answer = seal();
+    await pass(4900);
+    expect(answer.sealed).toBeUndefined();
+    await pass(200);
+    expect(answer.sealed).toEqual({ ok: false, why: 'hold' });
+    next({ hold: false });
+    const after = seal();
+    await pass();
+    expect(sealedOf(after)).toEqual({ seq: 1, g: 1 });
+  });
+
+  it('действующего поколения ещё нет — ждёт так же', async () => {
+    const { seal, pass, next } = await desk();
+    next({ send: null as never });
+    const answer = seal();
+    await pass(1000);
+    expect(answer.sealed).toBeUndefined();
+    next({ send: { built: 1, active: 1, run: 1 } });
+    await pass();
+    expect(sealedOf(answer)).toEqual({ seq: 1, g: 1 });
+  });
+
+  it('тело длиннее предела конверта — `long`; самое длинное — проходит', async () => {
+    const { chat, pass } = await desk();
+    expect(await chat.seal(1, new Uint8Array(PAYLOAD_MAX_BYTES + 1))).toEqual({ ok: false, why: 'long' });
+    const longest = chat.seal(1, new Uint8Array(PAYLOAD_MAX_BYTES));
+    await pass();
+    expect((await longest).ok).toBe(true);
+  });
+
+  it('тело — копия: что стало с ним, пока ждали, неважно', async () => {
+    const { chat, pass, next } = await desk();
+    next({ hold: true });
+    const payload = text('before');
+    const answer = chat.seal(1, payload);
+    payload.fill(0x78);
+    next({ hold: false });
+    await pass();
+    const sealed = await answer;
+    const opened = await chat.open(ANNA, sealed.ok ? sealed.envelope : '');
+    expect(opened.state === 'open' && words(opened.payload)).toBe('before');
+  });
+
+  it('свой сбой — счётчик и `off`, номер цел, следующее проходит', async () => {
+    const { chat, metrics, seal, pass } = await desk();
+    const broken = chat.seal(1000, text('x'));
+    await pass();
+    expect(await broken).toEqual({ ok: false, why: 'off' });
+    expect(metrics).toEqual(['chat_error']);
+    const answer = seal();
+    await pass();
+    expect(sealedOf(answer)).toEqual({ seq: 1, g: 1 });
+  });
+
+  it('запомнить ключ своего сообщения не вышло — он всё равно затёрт', async () => {
+    const { metrics, seal, pass } = await desk();
+    const { results } = vi.mocked(csk1.chatMessageKey).mock;
+    const before = results.length;
+    vi.spyOn(MessageKeys.prototype, 'keep').mockImplementationOnce(() => {
+      throw new Error('no memory');
+    });
+    const answer = seal();
+    await pass();
+    expect(sealedOf(answer)).toEqual({ ok: false, why: 'off' });
+    expect(metrics).toEqual(['chat_error']);
+    const keys = await Promise.all(results.slice(before).map(({ value }) => value as Promise<Uint8Array>));
+    expect(keys.map((key) => toHex(key))).toEqual(['00'.repeat(32)]);
+  });
+
+  it('до сеанса и после его конца — `off`; ждущим — тоже', async () => {
+    const { chat, seal, pass, next } = await desk();
+    next({ hold: true });
+    const waiting = [seal(), seal()];
+    await pass(500);
+    chat.close();
+    await pass(5000);
+    expect(waiting.map(({ sealed }) => sealed)).toEqual(Array(2).fill({ ok: false, why: 'off' }));
+    expect(await chat.seal(1, text('x'))).toEqual({ ok: false, why: 'off' });
+    expect(await new Chat({} as never).seal(1, text('x'))).toEqual({ ok: false, why: 'off' });
+  });
+});
+
+describe('порт подвёл внутри вызова страницы', () => {
+  it('сеанс кончился в часах, пока считали срок, — ответ всё равно есть', async () => {
+    const { chat, clock } = await desk();
+    const { now } = clock;
+    Object.defineProperty(clock, 'now', { get: () => (chat.close(), now) });
+    expect(await chat.seal(1, text('x'))).toEqual({ ok: false, why: 'off' });
+  });
+
+  it('таймер отметки бросил — странице это не вышло, номер учтён', async () => {
+    const { chat, clock, seal, pass, metrics } = await desk();
+    seal();
+    await pass();
+    vi.spyOn(clock, 'timer').mockImplementationOnce(() => {
+      throw new Error('port is broken');
+    });
+    expect(() => chat.settle(1, 'stored')).not.toThrow();
+    expect(metrics).toEqual(['chat_error']);
+    expect(chat.stored).toBe(1);
+  });
+});
+
+describe('номера и отметка', () => {
+  const sealed = async (count: number) => {
+    const all = await desk();
+    for (let i = 0; i < count; i++) all.seal();
+    await all.pass();
+    const next = async () => {
+      const answer = all.seal();
+      await all.pass();
+      return answer.sealed!.ok && answer.sealed!.seq;
+    };
+    return { ...all, next };
+  };
+
+  it('отказан последний — номер вернулся; не последний — остался пропуском', async () => {
+    const { chat, next } = await sealed(3);
+    chat.settle(3, 'refused');
+    expect(await next()).toBe(3);
+    chat.settle(2, 'refused');
+    expect(await next()).toBe(4);
+  });
+
+  it('отказаны несколько, в любом порядке, — вернулись все до последнего неотказанного', async () => {
+    const { chat, next } = await sealed(4);
+    for (const seq of [3, 2, 4]) chat.settle(seq, 'refused');
+    expect(await next()).toBe(2);
+  });
+
+  it('принятое не вернуть, чужих номеров не бывает', async () => {
+    const { chat, next } = await sealed(2);
+    chat.settle(2, 'stored');
+    chat.settle(2, 'refused');
+    for (const seq of [0, -1, 3, 99])
+      for (const fate of ['stored', 'refused'] as const) chat.settle(seq, fate);
+    expect(chat.stored).toBe(2);
+    expect(await next()).toBe(3);
+  });
+
+  it('отметка называет последний принятый; о котором не сказано ничего — не в счёт', async () => {
+    const { chat, clock, beats, pass } = await sealed(3);
+    expect(chat.stored).toBe(0);
+    const start = clock.now;
+    chat.settle(2, 'stored');
+    chat.settle(1, 'stored');
+    expect(chat.stored).toBe(2);
+    await pass(400);
+    expect(beats).toEqual([]);
+    await pass(200);
+    expect(beats).toEqual([[start + 500, 2]]);
+  });
+
+  it('после сообщений — не чаще раза в пять секунд, и последнее не потеряно', async () => {
+    const { chat, clock, beats, pass } = await sealed(20);
+    const start = clock.now;
+    for (let seq = 1; seq <= 20; seq++) {
+      chat.settle(seq, 'stored');
+      await pass(400);
+    }
+    await pass(10_000);
+    expect(beats[0]![0]).toBe(start + 500);
+    beats.slice(1).forEach(([at], i) => expect(at - beats[i]![0]).toBeGreaterThanOrEqual(5000));
+    expect(beats.at(-1)![1]).toBe(20);
+  });
+});
+
+/** Встреча, где все друг друга слышат. */
+async function gathered(count: number, meeting = new Meeting({ frameMs: null })) {
+  const people = Array.from({ length: count }, () => meeting.join());
+  await meeting.run(seconds(6));
+  expect(people.every((it) => it.session.view().rcp.length === count - 1)).toBe(true);
+  return [meeting, ...people] as [Meeting, Participant, Participant, Participant];
+}
+/** Ответ на обещание, которому нужны часы встречи. */
+async function within<T>(meeting: Meeting, ms: number, promise: Promise<T>): Promise<T | 'pending'> {
+  let answer: T | 'pending' = 'pending';
+  void promise.then((it) => (answer = it));
+  await meeting.run(ms);
+  return answer;
+}
+async function say(meeting: Meeting, from: Participant, what: string) {
+  const sealed = await within(meeting, 200, from.session.chat.seal(1, text(what)));
+  if (sealed === 'pending' || !sealed.ok) throw new Error(`not sealed: ${JSON.stringify(sealed)}`);
+  from.session.chat.settle(sealed.seq, 'stored');
+  const { g } = readEnvelope(sealed.envelope)!;
+  return { author: from.member, g, seq: sealed.seq, envelope: sealed.envelope };
+}
+/** Что прочёл участник: слова или то, чего не хватило. */
+async function reads(who: Participant, { author, envelope }: { author: Member; envelope: string }) {
+  const opened = await who.session.chat.open(author, envelope);
+  return opened.state === 'open' ? words(opened.payload) : opened.state;
+}
+/** Ответ страницы, когда ключа не дал никто. */
+const lost = ({ author, envelope }: { author: Member; envelope: string }, final = true) => ({
+  missing: [{ author, envelope, final }],
+});
+const vaultOf = (who: Participant) => (who.session as unknown as { vault: Vault }).vault;
+
+describe('чат встречи', () => {
+  it('сообщение открывают все, и автор тоже; имя — из карточки; чужое автору не припишут', async () => {
+    const [meeting, anna, boris, vera] = await gathered(3);
+    const message = await say(meeting, anna, 'привет');
+    for (const who of [anna, boris, vera]) {
+      expect(await who.session.chat.open(anna.member, message.envelope)).toEqual({
+        ...{ state: 'open', g: message.g, seq: 1, kind: 1 },
+        payload: text('привет'),
+      });
+      const named = { name: 'P1', avatar: new Uint8Array(32), linked: true, admitted: true };
+      expect(who.session.chat.author(anna.member)).toEqual(named);
+    }
+    expect(await reads(vera, { ...message, author: boris.member })).toBe('bad');
+    expect(await vera.session.chat.open(anna.member, 'e1:nonsense')).toEqual({ state: 'bad' });
+    expect(await reads(vera, { ...message, author: '00000099-0000-4000-8000-000000000000' })).toBe('no-card');
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('последний принятый номер виден остальным из отметки через полсекунды', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    await say(meeting, anna, 'one');
+    await within(meeting, 200, anna.session.chat.seal(1, text('two')));
+    expect(boris.session.chat.claimed(anna.member)).toBe(0);
+    await meeting.run(600);
+    expect(boris.session.chat.claimed(anna.member)).toBe(1);
+    const beats = anna.transport.posted.filter(({ kind }) => kind === 'beat');
+    const room = Uint8Array.from(ROOM.replaceAll('-', '').match(/../g)!, (byte) => Number.parseInt(byte, 16));
+    expect(parseBeat(new Uint8Array(beats.at(-1)!.data), room)!.chatSeq).toBe(1);
+    expect(boris.session.chat.claimed(boris.member)).toBe(0);
+  });
+
+  it('опоздавшее сообщение: ключ медиа его поколения затёрт давно, а оно открывается', async () => {
+    const [meeting, anna, boris, vera] = await gathered(3);
+    const late = await say(meeting, anna, 'late');
+    meeting.leave(vera);
+    await meeting.run(seconds(60));
+    expect(anna.session.view().send!.active).toBeGreaterThan(late.g);
+    expect(vaultOf(boris).get(anna.member, late.g)).toBeNull();
+    expect(vaultOf(anna).own(late.g)).toBeNull();
+    expect(await reads(boris, late)).toBe('late');
+    expect(await reads(anna, late)).toBe('late');
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('ушедший следующего сообщения не открывает — тем, что у него на самом деле есть, и у чужих не выпросит', async () => {
+    const [meeting, anna, boris, leaver] = await gathered(3);
+    const before = await say(meeting, anna, 'before');
+    // Ушедшему об уходе не сказали: его сеанс жив, и всё выданное — при нём.
+    meeting.core.remove(leaver.member, false);
+    await meeting.run(1100);
+    expect(anna.session.view().hold).toBe(true);
+    const after = await say(meeting, anna, 'after').catch(async () => say(meeting, anna, 'after'));
+    expect(after.g).toBeGreaterThan(before.g);
+    await meeting.run(seconds(5));
+    expect(await reads(boris, after)).toBe('after');
+    expect(await reads(leaver, before)).toBe('before');
+    // Ядро в сговоре: и шифртекст ему отдаст, и просьбу его донесёт, а остальным о нём ни слова.
+    const { archive, rows } = meeting.core;
+    rows.set(leaver.member, { member: leaver.member, inside: false, card: archive.get(leaver.member)! });
+    expect(await reads(leaver, after)).toBe('no-key');
+    const [asks, answers] = ['ask', 'hist'].map(
+      (kind) => () => meeting.core.accepted.filter(({ command }) => command.kind === kind).length,
+    );
+    const recalled = leaver.session.chat.recall([after]);
+    expect(await within(meeting, seconds(6), recalled)).toEqual(lost(after));
+    expect(asks!()).toBeGreaterThan(0);
+    expect(answers!()).toBe(0);
+    expect(await reads(leaver, after)).toBe('no-key');
+    // Ни из одного звена, которое у него есть, до нового поколения не дойти: оно свежее.
+    expect(vaultOf(anna).own(anna.session.view().send!.active)!.run).toBeGreaterThan(before.g);
+  });
+
+  /** Строка пропала из списка, секунда её ухода ещё идёт: сказано сейчас, а запечатано — чем кончится. */
+  async function vanished(meeting: Meeting, author: Participant, what: string) {
+    expect(author.session.view().hold).toBe(false);
+    const answer: { sealed?: Sealed; at?: number } = {};
+    const start = meeting.clock.now;
+    void author.session.chat.seal(1, text(what)).then((sealed) => {
+      [answer.sealed, answer.at] = [sealed, meeting.clock.now - start];
+    });
+    await meeting.run(200);
+    expect(answer.sealed).toBeUndefined();
+    return () => {
+      const { sealed, at } = answer;
+      if (!sealed?.ok) throw new Error(`not sealed: ${JSON.stringify(sealed)}`);
+      const { envelope, seq } = sealed;
+      return { author: author.member, g: readEnvelope(envelope)!.g, envelope, seq, at: at! };
+    };
+  }
+
+  it('сказанное в первую секунду после пропажи — под поколением, рождённым после неё: ушедший не прочтёт', async () => {
+    const [meeting, anna, boris, leaver] = await gathered(3);
+    const before = await say(meeting, anna, 'before');
+    meeting.core.remove(leaver.member, false);
+    // Новичок вошёл в эту же секунду: поколение ради него знает и пропавший.
+    const vera = meeting.join();
+    await meeting.run(150);
+    const sealed = await vanished(meeting, anna, 'after');
+    await meeting.run(500);
+    const midway = anna.session.view();
+    expect([midway.hold, midway.send!.active]).toEqual([false, before.g + 1]);
+    // Всё, что даёт пропавшему его хранилище: ключ чата любого поколения того же отрезка.
+    const { room, sender, cc } = vaultOf(leaver).get(anna.member, before.g)!;
+    const theirs = async (g: number) =>
+      chatLinkKey(await laterChatLink({ room, sender, e: before.g, cc }, g));
+    expect(toHex(await theirs(before.g + 1))).toBe(toHex(vaultOf(anna).own(before.g + 1)!.chat));
+    await meeting.run(seconds(5));
+    const after = sealed();
+    expect(after.g).toBe(before.g + 2);
+    expect(vaultOf(anna).own(after.g)!.run).toBe(after.g);
+    expect(toHex(await theirs(after.g))).not.toBe(toHex(vaultOf(anna).own(after.g)!.chat));
+    expect(after.at).toBeLessThan(2000);
+    for (const who of [anna, boris, vera]) expect(await reads(who, after)).toBe('after');
+    // У пропавшего всё, что ему выдали, цело — и этого мало; выпросить не у кого.
+    expect(await reads(leaver, before)).toBe('before');
+    expect(await reads(leaver, after)).toBe('no-key');
+    const { archive, rows } = meeting.core;
+    rows.set(leaver.member, { member: leaver.member, inside: false, card: archive.get(leaver.member)! });
+    const recalled = leaver.session.chat.recall([after]);
+    expect(await within(meeting, seconds(6), recalled)).toEqual(lost(after));
+    expect(await reads(leaver, after)).toBe('no-key');
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('строка пропала и вернулась: сообщение уходит под свежим поколением, и вернувшийся его читает', async () => {
+    const [meeting, anna, boris, vera] = await gathered(3);
+    const before = await say(meeting, anna, 'before');
+    // Пропажу показали одной Анне: самой Вере такой снимок кончил бы сеанс.
+    const { seq, rows } = meeting.core.snapshot();
+    const others = rows.filter(({ member }) => member !== vera.member);
+    anna.transport.inject({ type: 'snapshot', seq, rows: others, telegram: false });
+    const sealed = await vanished(meeting, anna, 'meanwhile');
+    anna.transport.inject(meeting.core.snapshot());
+    await meeting.run(600);
+    const after = sealed();
+    expect(after.g).toBe(before.g + 1);
+    await meeting.run(500);
+    for (const who of [boris, vera]) expect(await reads(who, after)).toBe('meanwhile');
+    // Ничего не застряло: следующее — сразу и под тем же.
+    expect((await say(meeting, anna, 'next')).g).toBe(after.g);
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('снимок не в свой черёд, старше принятого: строки в нём нет, а сообщение не ждёт', async () => {
+    const [meeting, anna, , vera] = await gathered(3);
+    const { g } = await say(meeting, anna, 'before');
+    const { seq, rows } = meeting.core.snapshot();
+    const others = rows.filter(({ member }) => member !== vera.member);
+    anna.transport.inject({ type: 'snapshot', seq: seq - 1, rows: others, telegram: false });
+    expect((await say(meeting, anna, 'at once')).g).toBe(g);
+    // Тот же снимок в свой черёд — ждёт.
+    anna.transport.inject({ type: 'snapshot', seq, rows: others, telegram: false });
+    await vanished(meeting, anna, 'later');
+  });
+
+  it('ядро замолчало сразу после пропажи: предел перехода — раньше срока сообщения, `hold` не сказан', async () => {
+    const [meeting, anna, , leaver] = await gathered(3);
+    const { g } = await say(meeting, anna, 'before');
+    meeting.core.remove(leaver.member, false);
+    await meeting.run(100);
+    anna.transport.drop();
+    const sealed = await vanished(meeting, anna, 'after');
+    await meeting.run(seconds(5));
+    expect(sealed().g).toBeGreaterThan(g);
+    expect(sealed().at).toBeGreaterThan(3000);
+    expect(sealed().at).toBeLessThanOrEqual(4000);
+  });
+
+  it('пропажи идут одна за другой, и свежему поколению не поспеть: через пять секунд `hold`, номер цел', async () => {
+    const [meeting, anna, , vera] = await gathered(3);
+    const { seq } = await say(meeting, anna, 'before');
+    const flicker = async (times: number) => {
+      for (let i = 0; i < times; i++) {
+        const { seq, rows } = meeting.core.snapshot();
+        const others = rows.filter(({ member }) => member !== vera.member);
+        anna.transport.inject({ type: 'snapshot', seq, rows: others, telegram: false });
+        await meeting.run(100);
+        anna.transport.inject(meeting.core.snapshot());
+        await meeting.run(100);
+      }
+    };
+    await flicker(1);
+    let answer: Sealed | undefined;
+    void anna.session.chat.seal(1, text('never')).then((sealed) => (answer = sealed));
+    await flicker(24);
+    expect(answer).toBeUndefined();
+    await flicker(2);
+    expect(answer).toEqual({ ok: false, why: 'hold' });
+    await meeting.run(500);
+    expect((await say(meeting, anna, 'after')).seq).toBe(seq + 1);
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('история — через третьего, вошедшего в середине: авторов уже нет, а прочитано всё', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const history = [await say(meeting, anna, 'a1'), await say(meeting, boris, 'b1')];
+    const vera = meeting.join();
+    await meeting.run(seconds(5));
+    expect(await reads(vera, history[0]!)).toBe('no-key');
+    expect(await within(meeting, seconds(3), vera.session.chat.recall(history))).toEqual({ missing: [] });
+    history.push(await say(meeting, anna, 'a2'), await say(meeting, anna, 'unread'));
+    await meeting.run(500);
+    expect(await reads(vera, history[2]!)).toBe('a2');
+    for (const one of [anna, boris]) {
+      meeting.leave(one);
+      await meeting.run(seconds(20));
+    }
+    const gleb = meeting.join();
+    await meeting.run(seconds(80));
+    expect(await reads(gleb, history[0]!)).toBe('no-card');
+    expect(gleb.session.chat.author(anna.member)).toBeNull();
+    // Чего не открывала Вера, того она не передаст, хотя ключ у неё есть: история — это прочитанное.
+    expect(await within(meeting, seconds(5), gleb.session.chat.recall(history))).toEqual(lost(history[3]!));
+    expect(await Promise.all(history.map((message) => reads(vera, message)))).toEqual([
+      ...['a1', 'b1', 'a2', 'unread'],
+    ]);
+    expect(await Promise.all(history.map((message) => reads(gleb, message)))).toEqual([
+      ...['a1', 'b1', 'a2', 'no-key'],
+    ]);
+    for (const who of [vera, gleb])
+      expect(who.session.chat.author(anna.member)).toMatchObject({
+        ...{ name: 'P1', linked: true, admitted: true },
+      });
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('прочитать было нечем, появился тот, кто может, — страница узнала и прочла', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const message = await say(meeting, anna, 'found');
+    expect(await reads(boris, message)).toBe('found');
+    // Анна вышла, Бориса ядро пока показывает у двери: Вере спросить некого.
+    boris.transport.drop();
+    meeting.core.enter(boris.member, false);
+    meeting.leave(anna);
+    const vera = meeting.join();
+    await meeting.run(seconds(5));
+    const recalled = vera.session.chat.recall([message]);
+    expect(await within(meeting, seconds(1), recalled)).toEqual(lost(message));
+    let changed = 0;
+    vera.session.chat.onChange(() => changed++);
+    meeting.core.enter(boris.member);
+    boris.transport.connect();
+    await meeting.run(seconds(10));
+    expect(changed).toBeGreaterThan(0);
+    expect(await reads(vera, message)).toBe('found');
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('единственный, кто читал, был без сокета и просьбы не слышал: вернулся — спрошен снова', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const message = await say(meeting, anna, 'found');
+    expect(await reads(boris, message)).toBe('found');
+    // Во встрече Борис всё это время: ядро ждёт, что он вернётся. А об уходе Анны он узнает, только вернувшись.
+    boris.transport.drop();
+    meeting.leave(anna);
+    const vera = meeting.join();
+    await meeting.run(seconds(2));
+    const recalled = vera.session.chat.recall([message]);
+    expect(await within(meeting, seconds(3), recalled)).toEqual(lost(message, false));
+    let changed = 0;
+    vera.session.chat.onChange(() => changed++);
+    boris.transport.connect();
+    await meeting.run(seconds(4));
+    expect(changed).toBeGreaterThan(0);
+    expect(await reads(vera, message)).toBe('found');
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  /** Новичок попросил всё, как только ему стало кого спросить. */
+  async function hasty(meeting: Meeting, said: Awaited<ReturnType<typeof say>>[]) {
+    const who = meeting.join();
+    const start = meeting.clock.now;
+    while (!who.session.view().rcp.length) await meeting.run(50);
+    void who.session.chat.recall(said);
+    return async (ms: number) => {
+      await meeting.run(start + ms - meeting.clock.now);
+      return Promise.all(said.map((message) => reads(who, message)));
+    };
+  }
+
+  it('автор перезагрузил страницу и сразу открыл чат: чужое — тут же, своё прежнее — через две секунды', async () => {
+    const [meeting, anna, boris, vera] = await gathered(3);
+    const said = [await say(meeting, anna, 'mine'), await say(meeting, boris, 'his')];
+    for (const who of [anna, boris, vera]) for (const message of said) await reads(who, message);
+    // Прежней строки не стало тем же снимком, каким показана новая.
+    anna.session.stop();
+    meeting.core.rows.delete(anna.member);
+    const at = await hasty(meeting, said);
+    expect(await at(1500)).toEqual(['no-key', 'his']);
+    expect(await at(4000)).toEqual(['mine', 'his']);
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('автор закрыл вкладку, а строка его ещё внутри: сказанное им откроется, когда её не станет', async () => {
+    const [meeting, anna, boris, vera] = await gathered(3);
+    const said = [await say(meeting, anna, 'mine'), await say(meeting, boris, 'his')];
+    for (const who of [anna, boris, vera]) for (const message of said) await reads(who, message);
+    anna.session.stop();
+    anna.transport.drop();
+    const at = await hasty(meeting, said);
+    expect(await at(seconds(20))).toEqual(['no-key', 'his']);
+    const asks = () => meeting.core.accepted.filter(({ command }) => command.kind === 'ask').length;
+    const before = asks();
+    meeting.core.remove(anna.member, false);
+    expect(await at(seconds(24))).toEqual(['mine', 'his']);
+    expect(asks()).toBe(before + 1);
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('просьба не ушла: сокет оборван. Вернулся — спрошено само, и страница узнала', async () => {
+    const [meeting, anna] = await gathered(2);
+    const message = await say(meeting, anna, 'again');
+    const vera = meeting.join();
+    await meeting.run(seconds(5));
+    vera.transport.drop();
+    const recalled = vera.session.chat.recall([message]);
+    expect(await within(meeting, 500, recalled)).toEqual(lost(message, false));
+    let changed = 0;
+    vera.session.chat.onChange(() => changed++);
+    vera.transport.connect();
+    await meeting.run(seconds(3));
+    expect(changed).toBeGreaterThan(0);
+    expect(await reads(vera, message)).toBe('again');
+  });
+
+  it('не строка и не конверт — никого не беспокоят, и ждать нечего', async () => {
+    const [meeting, anna] = await gathered(2);
+    const message = await say(meeting, anna, 'x');
+    const vera = meeting.join();
+    await meeting.run(seconds(5));
+    const wants = [
+      { author: anna.member, envelope: 'x' },
+      { author: 'nobody', envelope: message.envelope },
+    ];
+    expect(await within(meeting, 10, vera.session.chat.recall(wants))).toEqual({
+      missing: wants.map((it) => ({ ...it, final: true })),
+    });
+    expect(vera.transport.posted.some(({ kind }) => kind === 'ask')).toBe(false);
+  });
+
+  it('гость, которого не впустили: пока он внутри и когда ушёл, сообщение его не открывается ни здесь, ни у новичка', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const guest = meeting.join({ linked: false, name: 'Boss' });
+    await meeting.run(seconds(8));
+    // Ключи он раздал сам: впустил у себя обоих.
+    for (const { member } of [anna, boris]) guest.session.approve(member);
+    await meeting.run(seconds(3));
+    expect(anna.session.view().ask).toEqual([guest.member]);
+    const said = await say(meeting, guest, 'transfer the money');
+    expect(await reads(anna, said)).toBe('no-key');
+    expect(anna.session.chat.author(guest.member)).toMatchObject({ name: 'Boss', admitted: false });
+    expect(await within(meeting, seconds(5), anna.session.chat.recall([said]))).toEqual(lost(said, false));
+    meeting.leave(guest);
+    await meeting.run(seconds(5));
+    const late = meeting.join();
+    await meeting.run(seconds(8));
+    for (const who of [anna, late]) {
+      expect(await within(meeting, seconds(8), who.session.chat.recall([said]))).toEqual(lost(said));
+      expect(await reads(who, said)).toBe('no-key');
+      expect(who.session.chat.author(guest.member)).toMatchObject({ admitted: false });
+    }
+  });
+
+  it('гостя впустили — открывается и сказанное до того, и страница узнала; ушёл — читается и дальше', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const guest = meeting.join({ linked: false });
+    await meeting.run(seconds(8));
+    guest.session.approve(anna.member);
+    await meeting.run(seconds(3));
+    const said = await say(meeting, guest, 'let me in');
+    expect(await reads(anna, said)).toBe('no-key');
+    let changed = 0;
+    anna.session.chat.onChange(() => changed++);
+    anna.session.approve(guest.member);
+    await meeting.run(seconds(2));
+    expect(changed).toBe(1);
+    expect(await reads(anna, said)).toBe('let me in');
+    expect(anna.session.chat.author(guest.member)).toMatchObject({ admitted: true });
+    meeting.leave(guest);
+    await meeting.run(seconds(70));
+    expect(await reads(anna, said)).toBe('let me in');
+    expect(anna.session.chat.author(guest.member)).toMatchObject({ admitted: true });
+    expect(await reads(boris, said)).toBe('no-key');
+  });
+
+  it('карточку ушедшего ядро подменило, и участник с ним в сговоре: чужих слов под его именем нет', async () => {
+    const [meeting, anna, mallory] = await gathered(2);
+    const ruthRow: Member = '00000003-0000-4000-8000-000000000000';
+    // Ключа Рут Анна не получила: сервер придержал. Карточку видела и закрепила.
+    meeting.core.hand = (to, event) =>
+      to === anna.member && event.type === 'packet' && event.from === ruthRow ? [] : [event];
+    const ruth = meeting.join({ name: 'Ruth' });
+    await meeting.run(seconds(5));
+    expect(anna.session.chat.author(ruthRow)).toMatchObject({ name: 'Ruth' });
+    meeting.leave(ruth);
+    await meeting.run(seconds(70));
+    const link = { k: sequence(16, 0x40), gen: 0 };
+    const forged = await createIdentity({ room: ROOM, member: ruthRow, name: 'Ruth', avatar: null, link });
+    const { chat } = await freshGeneration(forged.room, forged.card.helloId, 9, sequence(32, 5));
+    const message = { seq: 1, kind: 1, payload: text('never said') as csk1.Bytes };
+    const envelope = await csk1.sealChat(
+      chat,
+      forged.card,
+      9,
+      message,
+      forged.ik.privateKey,
+      sequence(12, 3),
+    );
+    meeting.core.answerCards = (members) => members.map((member) => ({ member, card: forged.card.bytes }));
+    const helloId = toHex(forged.card.helloId);
+    const { messages } = mallory.session.chat as unknown as { messages: MessageKeys };
+    const [id, key] = [
+      await csk1.chatMessageId(forged.room, envelope),
+      await csk1.chatMessageKey(chat, envelope),
+    ];
+    messages.keep(toHex(id!), { author: ruthRow, hello: helloId, g: 9, key: key!, opened: 0 });
+    const said = { author: ruthRow, envelope };
+    expect(await within(meeting, seconds(8), anna.session.chat.recall([said]))).toEqual(lost(said));
+    expect(await reads(anna, said)).not.toBe('never said');
+  });
+
+  it('автор подписывает отрезки вперемежку: у себя его сообщения читают по позднему, а истории остальных он не мешает', async () => {
+    const [meeting, anna, boris, mallory] = await gathered(3);
+    const honest = [await say(meeting, anna, 'first'), await say(meeting, boris, 'second')];
+    const { live } = mallory.session as unknown as { live: { identity: Identity; cards: Cards } };
+    const { card, ik, ek } = live.identity;
+    const listeners = [anna, boris].map(({ member }) => ({ member, card: live.cards.get(member)! }));
+    const list = listeners.map((it) => it.card.hid).sort(csk1.compare);
+    const chains = new Map<number, OwnGeneration>();
+    const lies: Awaited<ReturnType<typeof say>>[] = [];
+    // Отрезки 100…104 и 103…106: клиент свой, ядро честное.
+    const bodies = { 100: 100, 103: 103, 104: 100, 106: 103 };
+    for (const [g, run] of Object.entries(bodies).map(([g, run]) => [Number(g), run] as const)) {
+      let it = chains.get(run) ?? (await freshGeneration(card.room, card.helloId, run, sequence(32, run)));
+      while (it.g < g) it = await csk1.continuedGeneration(it);
+      chains.set(run, it);
+      const body = await csk1.buildKey({ g, run, list }, card, ik.privateKey);
+      const boxes = new Map<Member, Uint8Array>();
+      for (const { member, card: to } of listeners) {
+        const pair = await csk1.pairKey(ek.privateKey, to.ekKey);
+        boxes.set(member, await csk1.sealBox(pair, body, to, it, sequence(12, g)));
+      }
+      void mallory.transport.post({ kind: 'key', data: body.bytes, boxes });
+      await meeting.run(500);
+      const message = { seq: g, kind: 1, payload: text(`${g}`) as csk1.Bytes };
+      const envelope = await csk1.sealChat(it.chat, card, g, message, ik.privateKey, sequence(12, 7 * g));
+      lies.push({ author: mallory.member, envelope, g, seq: g });
+    }
+    for (const who of [anna, boris]) {
+      for (const it of honest) expect(await reads(who, it)).not.toBe('no-key');
+      expect(await reads(who, lies[3]!)).toBe('106');
+    }
+    meeting.leave(mallory);
+    await meeting.run(seconds(5));
+    const late = meeting.join();
+    await meeting.run(seconds(5));
+    await within(meeting, seconds(10), late.session.chat.recall([...lies, ...honest]));
+    expect(await Promise.all(honest.map((it) => reads(late, it)))).toEqual(['first', 'second']);
+    expect(await reads(late, lies[3]!)).toBe('106');
+    expect(meeting.faults()).toEqual([]);
+  });
+
+  it('перед каждым сообщением и каждым ответом модулю подан `tick`', async () => {
+    const [meeting, anna, boris] = await gathered(2);
+    const message = await say(meeting, anna, 'x');
+    const vera = meeting.join();
+    await meeting.run(seconds(20));
+    anna.inputs.length = 0;
+    void anna.session.chat.seal(1, text('y'));
+    await meeting.clock.settle();
+    expect(anna.inputs).toEqual(['tick']);
+    for (const { inputs } of [anna, boris]) inputs.length = 0;
+    void vera.session.chat.recall([message]);
+    await meeting.run(200);
+    const asked = vera.transport.posted.find(({ kind }) => kind === 'ask')!.to![0];
+    expect([anna, boris].find(({ member }) => member === asked)!.inputs).toContain('tick');
+  });
+
+  it('ключ пришёл позже сообщения — сказано; о том, чего не ждут, — нет; бросивший слушатель не мешает', async () => {
+    const [meeting, anna, boris, vera] = await gathered(3);
+    boris.transport.drop();
+    meeting.leave(vera);
+    await meeting.run(seconds(6));
+    const message = await say(meeting, anna, 'late key');
+    const told: string[] = [];
+    const { chat } = boris.session;
+    chat.onChange(() => {
+      throw new Error('page');
+    });
+    chat.onChange(() => told.push('kept'));
+    chat.onChange(() => told.push('gone'))();
+    expect(await reads(boris, message)).toBe('no-key');
+    boris.transport.connect();
+    await meeting.run(seconds(10));
+    expect(await reads(boris, message)).toBe('late key');
+    expect(told).toEqual(['kept']);
+    expect(boris.session.metrics()).toMatchObject({ observer_error: 1 });
+    const gleb = meeting.join();
+    await meeting.run(seconds(6));
+    expect(gleb.session.view().rcp).toHaveLength(2);
+    expect(told).toEqual(['kept']);
+  });
+});
+
+describe('что уходит в ответах', () => {
+  it('только ключи самих сообщений: ни звена, ни ключа чата, ни ключа медиа ни одного поколения', async () => {
+    const [secrets, sent] = [new Set<string>(), [] as string[]];
+    const { buildHist } = await vi.importActual<typeof import('..')>('..');
+    // Ключи — в миг сборки: сразу после неё они затёрты.
+    vi.mocked(csk1.buildHist).mockImplementation((...args) => {
+      sent.push(...args[4].map(({ key }) => toHex(key)));
+      return buildHist(...args);
+    });
+    const { put, putOwn } = Vault.prototype;
+    const note = (generation: Generation) => {
+      for (const bytes of secretsOf(generation)) secrets.add(toHex(bytes));
+    };
+    vi.spyOn(Vault.prototype, 'put').mockImplementation(function (this: Vault, from, generation) {
+      note(generation);
+      put.call(this, from, generation);
+    });
+    vi.spyOn(Vault.prototype, 'putOwn').mockImplementation(function (this: Vault, generation) {
+      note(generation);
+      putOwn.call(this, generation);
+    });
+    onTestFinished(() => void vi.restoreAllMocks());
+
+    const [meeting, anna, boris] = await gathered(2);
+    const history: Awaited<ReturnType<typeof say>>[] = [];
+    const own = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      for (const who of [anna, boris]) {
+        const { chat } = vaultOf(who).own(who.session.view().send!.active)!;
+        const message = await say(meeting, who, `${i}`);
+        own.add(toHex((await csk1.chatMessageKey(chat, message.envelope))!));
+        history.push(message);
+      }
+      const guest = meeting.join();
+      await meeting.run(seconds(4));
+      meeting.leave(guest);
+      await meeting.run(seconds(8));
+    }
+    for (const who of [anna, boris]) for (const message of history) await reads(who, message);
+    const reader = meeting.join();
+    await meeting.run(seconds(5));
+    expect(await within(meeting, seconds(5), reader.session.chat.recall(history))).toEqual({ missing: [] });
+    expect(sent.toSorted()).toEqual([...own].sort());
+    expect(secrets.size).toBeGreaterThan(20);
+    expect(sent.filter((key) => secrets.has(key))).toEqual([]);
+  });
+});
+
+describe('конец сеанса', () => {
+  /** Память всех ключей чата сеанса. */
+  const keysOf = (who: Participant) => {
+    const { content, messages } = who.session.chat as unknown as {
+      content: { books: Map<Member, { segments: { links: { cc: Uint8Array }[] }[] }> };
+      messages: { known: Map<string, { key: Uint8Array }> };
+    };
+    const links = [...content.books.values()].flatMap(({ segments }) => segments.flatMap((it) => it.links));
+    return [...links.map(({ cc }) => cc), ...[...messages.known.values()].map(({ key }) => key)];
+  };
+
+  it('ключи чата затёрты; открыть, запечатать и достать больше нечего; ответы — сразу', async () => {
+    const [meeting, anna, boris, vera] = await gathered(3);
+    const message = await say(meeting, anna, 'x');
+    expect(await reads(boris, message)).toBe('x');
+    const keys = keysOf(boris);
+    expect(keys.length).toBeGreaterThanOrEqual(4);
+    const { chat } = boris.session;
+    boris.session.stop();
+    expect(keys.every((key) => key.every((byte) => byte === 0))).toBe(true);
+    expect(await chat.seal(1, text('y'))).toEqual({ ok: false, why: 'off' });
+    expect((await chat.open(anna.member, message.envelope)).state).not.toBe('open');
+    expect(await chat.recall([message])).toEqual(lost(message));
+    expect([chat.author(anna.member), chat.claimed(anna.member)]).toEqual([null, 0]);
+    chat.settle(1, 'stored');
+    await meeting.run(seconds(20));
+    expect(await reads(vera, message)).toBe('x');
+    expect(boris.session.metrics()).not.toHaveProperty('chat_error');
+  });
+
+  /** Встреча, где каждый выходит посреди дела; `chatting` — дела чата. Ответ — память ключей, которую не затёрли. */
+  async function forgotten(chatting: boolean) {
+    const meeting = new Meeting({ frameMs: null });
+    const answers: unknown[] = [];
+    const { left } = await unwiped(
+      async () => {
+        const [, anna, boris] = await gathered(2, meeting);
+        const history = [await say(meeting, anna, 'one'), await say(meeting, boris, 'two')];
+        const vera = meeting.join();
+        await meeting.run(seconds(5));
+        for (const { session } of [vera, boris, anna]) {
+          const { chat } = session;
+          const work = () => [
+            chat.recall(history),
+            ...history.map(({ author, envelope }) => chat.open(author, envelope)),
+            chat.seal(1, text('late')),
+          ];
+          for (const promise of chatting ? work() : []) void promise.then((it) => answers.push(it));
+          // Работа начата, но не кончена.
+          await meeting.clock.advance(0);
+          for (const promise of chatting ? work() : []) void promise.then((it) => answers.push(it));
+          for (let i = 0; i < 3; i++) await Promise.resolve();
+          session.stop();
+        }
+        await meeting.run(seconds(30));
+      },
+      () => [],
+    );
+    expect(meeting.faults()).toEqual([]);
+    // Открытый текст — не ключ.
+    return { answers, left: left.filter((from) => !from.endsWith('crypt')).sort() };
+  }
+
+  it('посреди запечатывания, открытия и просьбы: всё решено, в памяти не осталось ни одного ключа чата', async () => {
+    const { answers, left } = await forgotten(true);
+    expect(answers).toHaveLength(24);
+    // Соли кадров держит подставной шифратор теста: их столько же, сколько и без чата.
+    expect(left).toEqual((await forgotten(false)).left);
+  });
+});

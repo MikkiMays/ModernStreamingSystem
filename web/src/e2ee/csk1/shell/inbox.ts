@@ -32,7 +32,10 @@ import type { Vault } from './vault';
 /** Пределы размеров в байтах двоичного сообщения (`csk1-wire.md` §11). */
 export const KEY_BYTES_MAX = 2048;
 export const BOX_BYTES_MAX = 256;
-const BYTES_MAX: Record<PacketKind, number> = { key: KEY_BYTES_MAX, need: 2048, beat: 128 };
+const BYTES_MAX: Record<PacketKind, number> = {
+  ...{ key: KEY_BYTES_MAX, need: 2048, beat: 128 },
+  ...{ ask: 4096, hist: 16_384 },
+};
 /** Больше этого придержанное занимать не вправе; держат это число сообщений и размер каждого. */
 export const HELD_BYTES_MAX = 4 * 1024 * 1024;
 
@@ -49,10 +52,20 @@ interface Held {
   data: Bytes;
   box: Bytes | null;
 }
+/** О ключах прежних сообщений чата: модуля состояния не касается и читается в `exchange.ts`. */
+type AboutChat = Extract<PacketKind, 'ask' | 'hist'>;
 /** Принятое на пороге и ждущее очереди: свои копии байтов. */
 export interface Arrived extends Held {
-  kind: PacketKind;
+  kind: Exclude<PacketKind, AboutChat>;
 }
+/** То же о ключах чата. */
+export interface ArrivedAboutChat {
+  kind: AboutChat;
+  from: Member;
+  data: Bytes;
+}
+export const isAboutChat = (packet: Arrived | ArrivedAboutChat): packet is ArrivedAboutChat =>
+  packet.kind === 'ask' || packet.kind === 'hist';
 
 /**
  * Входящие сообщения: байты от ядра → факт для модуля состояния (§5.1, §8.2, §9.1, §10.5).
@@ -75,6 +88,8 @@ export class Inbox {
     private readonly vault: Vault,
     private readonly budget: Budget,
     private readonly count: (metric: string) => void,
+    /** Номер последнего сообщения чата из верной отметки строки. */
+    private readonly claimed: (from: Member, chatSeq: number) => void = () => {},
   ) {
     this.me = bytesToUuid(identity.member);
   }
@@ -83,7 +98,10 @@ export class Inbox {
    * Пришло, `at` — миг прихода. Ядро не пересылает строке её же сообщений; размер сверяется раньше ведра, а ведро —
    * раньше байтов. Принятое — своя копия: что станет с буфером транспорта дальше, неважно.
    */
-  admit(packet: { kind: PacketKind; from: Member; data: Uint8Array; box: Uint8Array | null }, at: Ms) {
+  admit(
+    packet: { kind: PacketKind; from: Member; data: Uint8Array; box: Uint8Array | null },
+    at: Ms,
+  ): Arrived | ArrivedAboutChat | null {
     const { kind, from, data } = packet;
     // Пакет есть только у `key`.
     const box = kind === 'key' ? packet.box : null;
@@ -92,8 +110,7 @@ export class Inbox {
     if (!this.budget.take(from, kind, at)) return this.refuse('flood');
     const own = { data: ownBytes(data), box: box && ownBytes(box) };
     if (!own.data || (box && !own.box)) return this.refuse('event_bad');
-    const arrived: Arrived = { kind, from, data: own.data, box: own.box };
-    return arrived;
+    return { kind, from, data: own.data, box: own.box };
   }
 
   /** Очередь дошла: байты → факт или `null` — не подавать. */
@@ -131,8 +148,12 @@ export class Inbox {
     if (!beat) return this.refuse('beat_bad');
     if (bytesToUuid(beat.member) !== from) return this.refuse('beat_from');
     const known = this.vault.get(from, beat.g);
-    // Номер последнего сообщения чата из верной отметки понадобится чату; модулю она ничего нового не говорит.
-    if (known) return (await beatAuthentic(beat, known.beat)) ? null : this.refuse('beat_bad');
+    if (known) {
+      if (!(await beatAuthentic(beat, known.beat))) return this.refuse('beat_bad');
+      // Модулю верная отметка ничего нового не говорит, а чату — сколько сообщений у автора всего.
+      this.claimed(from, beat.chatSeq);
+      return null;
+    }
     // Проверить нечем, и модуль это знает: `ahead` — повод спросить ключ, а не факт.
     return beat.g > this.vault.highest(from) ? { input: { type: 'ahead', at, from, g: beat.g } } : null;
   }

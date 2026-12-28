@@ -11,11 +11,12 @@ import {
 } from '../state';
 import { Budget } from './budget';
 import { Cards } from './cards';
+import { Chat } from './chat';
 import { Entrance } from './entrance';
 import { Gate } from './gate';
 import { toHex } from './hex';
 import { createIdentity, type Identity } from './identity';
-import { Inbox } from './inbox';
+import { Inbox, isAboutChat } from './inbox';
 import { Lane, type Urgency } from './lane';
 import { type MediaEffect, MediaLink } from './media';
 import { NoKeys } from './no-keys';
@@ -105,7 +106,8 @@ const isLimit = (effect: Effect): effect is MediaEffect =>
  */
 export class ShellSession implements Session {
   private readonly lane: Lane;
-  private readonly vault = new Vault();
+  readonly chat: Chat;
+  private readonly vault: Vault;
   private readonly counters = new Map<string, number>();
   private readonly entrance = new Entrance((metric) => this.count(metric));
   private readonly noKeys = new NoKeys();
@@ -142,6 +144,8 @@ export class ShellSession implements Session {
     this.started = new Promise((resolve) => (this.answer = resolve));
     this.gate = new Gate(options, (answer) => this.entrance.result(answer));
     this.lane = new Lane(this.gate.env, () => this.broken());
+    this.chat = new Chat(this.chatHost());
+    this.vault = new Vault((from, generation) => this.chat.keep(from ?? options.member, generation));
   }
 
   start(): Promise<StartResult> {
@@ -180,11 +184,11 @@ export class ShellSession implements Session {
 
   /** Очередь работает; с `idle` — для тестов и страницы самопроверки. */
   get busy(): boolean {
-    return this.lane.busy;
+    return this.lane.busy || this.chat.busy;
   }
 
-  idle(): Promise<void> {
-    return this.lane.idle();
+  async idle(): Promise<void> {
+    await Promise.all([this.lane.idle(), this.chat.idle()]);
   }
 
   // --- старт (§7.1) ---------------------------------------------------------------------------------------------
@@ -213,17 +217,21 @@ export class ShellSession implements Session {
     const machine = createMachine(config);
     const count = (metric: string) => this.count(metric);
     const cards = new Cards(identity, machine, count);
+    const budget = new Budget();
     this.machine = machine;
     this.live = {
       identity,
       machine,
       cards,
-      inbox: new Inbox(identity, machine, cards, this.vault, new Budget(), count),
+      inbox: new Inbox(identity, machine, cards, this.vault, budget, count, (from, seq) =>
+        this.chat.claim(from, seq),
+      ),
       outbox: new Outbox(identity, cards, this.vault, transport, env, (id, result) =>
         this.enqueue('urgent', (at) => ({ input: { type: 'posted', at, id, result } })),
       ),
       link: new MediaLink(media, this.vault, count),
     };
+    this.chat.attach(identity, cards, this.vault, budget);
     // По одной: не далась вторая — от первой сеанс отпишется.
     this.unsubscribe.push(media.subscribe((event) => this.onMedia(event)));
     this.unsubscribe.push(transport.subscribe((event) => this.onTransport(event)));
@@ -284,6 +292,7 @@ export class ShellSession implements Session {
         // Просьба ушла в прежний сокет: ответа на неё не будет.
         this.snapshotAskedAt = null;
         this.enqueue('urgent', (at) => ({ input: { type: 'socket', at, connected } }));
+        if (connected) this.chat.reconnected();
         return this.lane.push('urgent', () => this.postCard());
       }
       case 'gap':
@@ -302,6 +311,7 @@ export class ShellSession implements Session {
         const now = this.gate.env.now();
         const arrived = this.live?.inbox.admit(event, now);
         if (!arrived) return;
+        if (isAboutChat(arrived)) return this.chat.arrived(arrived);
         return this.enqueue('ordinary', (at, { inbox }) => inbox.prepare(arrived, at));
       }
     }
@@ -389,6 +399,7 @@ export class ShellSession implements Session {
     for (const id of released.reverse())
       this.lane.release((at) => this.handle(at, (stamp, { inbox }) => inbox.released(id, stamp)));
     this.arm(live, task.input);
+    this.chat.settled();
   }
 
   /** Подать вход. `null` — на нём модуль себя остановил: действия остановки исполнены, сеанс кончен. */
@@ -424,7 +435,8 @@ export class ShellSession implements Session {
     const { cards, inbox, outbox, link } = live;
     switch (effect.type) {
       case 'post.key':
-        return outbox.key(effect);
+        await outbox.key(effect);
+        return this.chat.signed(this.options.member, effect.g, effect.list);
       case 'post.again':
         return outbox.again(effect.id);
       case 'post.reissue':
@@ -446,6 +458,7 @@ export class ShellSession implements Session {
         const card = cards.get(effect.member);
         if (!card || toHex(card.helloId) !== effect.helloId)
           throw new Error('csk1 shell: this card is not pinned');
+        this.chat.leaving(effect.member);
         cards.unpin(effect.member);
         return link.forget(effect.member);
       }
@@ -475,6 +488,7 @@ export class ShellSession implements Session {
   }
 
   private applyMedia({ link }: Live, effect: MediaEffect): void {
+    if (effect.type === 'send.expire') this.chat.expires(effect.upTo);
     link.apply(effect);
     if (effect.type === 'publish') this.setBeat(effect.allowed);
   }
@@ -482,10 +496,12 @@ export class ShellSession implements Session {
   private keep({ from, g, run }: Extract<Effect, { type: 'secret.keep' }>, task: Task | null): void {
     const candidate = task?.candidate;
     const named = task?.input.type === 'key' && task.input.from === from;
-    if (!candidate || !named || candidate.g !== g || candidate.run !== run)
+    const { key } = task ?? {};
+    if (!candidate || !key || !named || candidate.g !== g || candidate.run !== run)
       throw new Error('csk1 shell: this secret is not in the current job');
     this.vault.put(from, candidate);
     delete task.candidate;
+    this.signed(from, key);
   }
 
   /** Вывод вперёд — только под проверенным телом этого же задания (§8.2, 5б). */
@@ -503,6 +519,12 @@ export class ShellSession implements Session {
     const derived = await advanceGeneration(key, identity.card, known);
     if (!derived) throw new Error('csk1 shell: the secret does not lead to this generation');
     this.vault.put(from, derived);
+    this.signed(from, key);
+  }
+
+  /** Чату — кого автор назвал получателями поколения, которое только что принято. */
+  private signed(from: Member, { g, list }: SignedKey): void {
+    this.chat.signed(from, g, list.map(toHex));
   }
 
   /** Ответа не ждут: придёт — карточки встанут в конец обычных, за ними один вход `cards`. */
@@ -583,12 +605,49 @@ export class ShellSession implements Session {
     const active = live?.machine.view().send?.active ?? 0;
     if (!live || !this.cancelBeat || active === 0) return;
     try {
-      await live.outbox.beat(active);
+      await live.outbox.beat(active, this.chat.stored);
     } catch {
       if (this.over) return;
       this.count('action_error');
       this.fail(live, at);
     }
+  }
+
+  // --- чат -------------------------------------------------------------------------------------------------------
+
+  /** Что сеанс даёт чату: очередь, порты через `Gate` и вид. */
+  private chatHost(): ConstructorParameters<typeof Chat>[0] {
+    const { env, transport } = this.gate;
+    return {
+      turn: (job) => this.chatTurn(job),
+      post: (command) =>
+        new Promise((resolve) => this.lane.push('urgent', () => void transport.post(command).then(resolve))),
+      readCards: (members) =>
+        transport.readCards(members).then(
+          (answer) => this.entrance.cards(answer, members),
+          () => null,
+        ),
+      view: () => this.view(),
+      beat: () => this.lane.push('ordinary', (at) => this.beat(at)),
+      now: env.now,
+      random: env.random,
+      alarm: (at, fire) => this.lane.alarm(at, fire),
+      notify: (call) => this.notify(call),
+      count: (metric) => this.count(metric),
+    };
+  }
+
+  /** Задание чата — сразу после `tick`: `hold` и получатели верны на этот миг. Его сбой встречи не касается. */
+  private chatTurn(job: () => Promise<void> | void): void {
+    this.lane.push('ordinary', async (at) => {
+      await this.handle(at, () => ({ input: { type: 'tick', at } }));
+      if (this.over) return;
+      try {
+        await job();
+      } catch {
+        if (!this.over) this.count('chat_error');
+      }
+    });
   }
 
   // --- конец -----------------------------------------------------------------------------------------------------
@@ -631,9 +690,10 @@ export class ShellSession implements Session {
     this.notify(() => (why === 'rejoin' ? onRejoin?.() : onEnd?.(why)));
   }
 
-  /** Своё: секреты, ключи, карточки, придержанное. Чужого кода здесь нет. */
+  /** Своё: секреты, ключи, карточки, придержанное, ключи чата. Чужого кода здесь нет. */
   private wipe(): void {
     this.vault.wipe();
+    this.chat.close();
     if (this.task) this.dropTask(this.task);
     this.secret?.k.fill(0);
     this.secret = null;

@@ -199,42 +199,49 @@ describe('встреча: отказ в выводе', () => {
 });
 
 describe('встреча: толпа', () => {
-  it(
-    'тридцать четыре строки, семьдесят секунд входов, уходов и обрывов — слышат все',
+  /**
+   * Входы, уходы, замены «один вышел — другой вошёл» и обрывы в случайные мгновения со случайными людьми; каждого вида
+   * поровну. Цена встречи — смены, умноженные на квадрат людей, поэтому размер и долгота проверены порознь: большая
+   * встреча коротка, но смены в ней теснее, а долгая — мала.
+   */
+  it.each([
+    { rows: 34, first: 32, joins: 32, changes: 6, ms: seconds(8), seed: 7 },
+    { rows: 24, first: 8, joins: 16, changes: 24, ms: seconds(70), seed: 7 },
+  ])(
+    '$rows строк, $changes уходов, замен и обрывов за $ms мс — слышат все',
     { timeout: 120_000 },
-    async () => {
-      const meeting = new Meeting({ seed: 7, frameMs: 2000, latencyMs: 100 });
+    async ({ rows, first, joins, changes, ms, seed }) => {
+      const meeting = new Meeting({ seed, frameMs: 5000, latencyMs: 100 });
       const { clock } = meeting;
-      const after = (ms: number, act: () => void) => void clock.timer(clock.now + Math.ceil(ms), act);
-      let joined = 0;
-      const join = () => {
-        if (joined++ < 34) meeting.join();
-      };
-      for (let i = 0; i < 30; i++) after(meeting.below(i < 20 ? 1000 : 40_000), join);
-      for (let i = 0; i < 24; i++)
-        after(5000 + meeting.below(65_000), () => {
+      const after = (wait: number, act: () => void) => void clock.timer(clock.now + Math.ceil(wait), act);
+      const join = () => void meeting.join();
+      for (let i = 0; i < joins; i++) after(meeting.below(i < first ? 1000 : 0.6 * ms), join);
+      let drops = 0;
+      for (let i = 0; i < changes; i++)
+        after(2000 + meeting.below(ms - 2000), () => {
           const inside = meeting.inside();
-          const chosen = inside[meeting.below(inside.length)];
-          if (!chosen) return;
-          const roll = meeting.random();
-          if (roll < 0.4) {
-            if (inside.length > 5) meeting.leave(chosen);
-            if (roll < 0.2) join();
+          const chosen = inside[meeting.below(inside.length)]!;
+          if (i % 3 < 2) {
+            meeting.leave(chosen);
+            if (i % 3) join();
             return;
           }
+          drops++;
           chosen.transport.drop();
           after(200 + meeting.below(6000), () => {
             if (!chosen.ends.length) chosen.transport.connect();
           });
         });
-      await meeting.run(seconds(70));
+      await meeting.run(ms);
       await meeting.run(seconds(20));
+      expect(meeting.participants).toHaveLength(rows);
+      expect(drops).toBe(changes / 3);
       const inside = meeting.inside();
-      expect(inside.length).toBeGreaterThan(10);
+      const gone = meeting.participants.filter(({ ends }) => ends.length);
+      expect(gone).toHaveLength((2 * changes) / 3);
+      expect(inside).toHaveLength(rows - gone.length);
       expect(await meeting.deaf(inside)).toEqual([]);
       expect(meeting.faults()).toEqual([]);
-      const gone = meeting.participants.filter(({ ends }) => ends.length);
-      expect(gone.length).toBeGreaterThan(3);
       for (const { session } of gone)
         expect(session.metrics()).toMatchObject({ secrets_own: 0, secrets_peers: 0 });
     },

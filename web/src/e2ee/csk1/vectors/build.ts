@@ -1,6 +1,7 @@
 import { buildBeat } from '../beat';
 import { type Bytes, compare, concat, label, toBase64Url, u32, u8, uuidToBytes } from '../bytes';
 import { acceptCard, buildCard, buildProfile, type Card } from '../card';
+import { chatMessageId, chatMessageKey } from '../chat';
 import {
   boxKey,
   continuedGeneration,
@@ -14,13 +15,14 @@ import {
   prefix,
   responderRank,
 } from '../derive';
-import { buildAsk, buildHist } from '../history';
+import { type BoardKey, buildAsk, buildHist, type MessageKey } from '../history';
 import { acceptKey, buildKey, sealBox, type SignedKey } from '../key';
 import { buildNeed } from '../need';
 import { sealPreview } from '../preview';
 import {
   aesGcmSeal,
   type EcdhPair,
+  hkdf,
   hmac,
   importTestEcdhPair,
   importTestSignPair,
@@ -881,7 +883,9 @@ export async function buildVectors(
     padding?: Bytes;
     by?: Party;
     nonce?: Bytes;
+    /** Ключ чата поколения; из него и `nonce` — ключ сообщения. */
     key?: Bytes;
+    messageKey?: Bytes;
   }
   const envelope = async (name: string | null, changes: ChatChanges = {}) => {
     const { g = six.g, by = alice, payload = hex(inputs.chat.payload) } = changes;
@@ -892,9 +896,29 @@ export async function buildVectors(
     const content = concat(numbers, u32(changes.length ?? payload.length), payload, own);
     const plain = concat(content, changes.padding ?? new Uint8Array((32 - (content.length % 32)) % 32));
     const aad = concat(label('csk1 chat aad'), room, alice.member, u32(g));
-    const sealed = await aesGcmSeal(changes.key ?? six.chat, nonce, plain, aad);
+    const derived = await hkdf(changes.key ?? six.chat, nonce, label('csk1 chat message'));
+    const sealed = await aesGcmSeal(changes.messageKey ?? derived, nonce, plain, aad);
     const bytes = concat(u8(changes.version ?? 0x01), u32(g), nonce, sealed);
     return { bytes, line: `e1:${toBase64Url(bytes)}`, plain, signature: toHex(own) };
+  };
+  /** Сообщения векторов: их имена и ключи называют `ask` и `hist`. */
+  const chatKeys = new Map<string, MessageKey>();
+  const chatOut = async (
+    name: string,
+    author: Party,
+    key: Bytes,
+    sealed: Awaited<ReturnType<typeof envelope>>,
+  ) => {
+    const [id, own] = [await chatMessageId(room, sealed.line), await chatMessageKey(key, sealed.line)];
+    chatKeys.set(name, { id: id!, helloId: author.card.helloId, key: own! });
+    const { signature: signed, plain, line } = sealed;
+    return {
+      signature: signed,
+      plain: toHex(plain),
+      messageKey: toHex(own!),
+      envelope: line,
+      id: toHex(id!),
+    };
   };
   for (const [name, payload, nonce] of [
     ['chat-6', inputs.chat.payload, inputs.chat.nonce],
@@ -905,7 +929,7 @@ export async function buildVectors(
       name,
       'chat',
       { person: 'alice', generation: 'generation-6-continued', seq, kind, payload, nonce },
-      { signature: sealed.signature, plain: toHex(sealed.plain), envelope: sealed.line },
+      await chatOut(name, alice, six.chat, sealed),
     );
   }
 
@@ -922,7 +946,7 @@ export async function buildVectors(
     'chat-80000000-kind-ff',
     'chat',
     { ...highGiven, seq, kind: highKind, payload, nonce: highNonce },
-    { signature: highChat.signature, plain: toHex(highChat.plain), envelope: highChat.line },
+    await chatOut('chat-80000000-kind-ff', alice, highFirst.chat, highChat),
   );
 
   // Байты случая чата — ASCII строки конверта целиком, вместе с `e1:`.
@@ -943,6 +967,7 @@ export async function buildVectors(
     ['chat-base64-line-break-inside', `${good.line.slice(0, 40)}\n${good.line.slice(40)}`, parse],
     ['chat-base64-line-break-at-the-end', `${good.line}\n`, parse],
     ['chat-changed-g', line(patch(good.bytes, 1, u32(7))), check],
+    ['chat-changed-nonce', line(flip(good.bytes, 5 * 8)), check],
     ['chat-changed-ciphertext', line(flip(good.bytes, 17 * 8)), check],
   ] as const)
     reject(name, 'chat', lineBytes(text), goodLine, { ...chatWith, ...at });
@@ -975,6 +1000,8 @@ export async function buildVectors(
     ['chat-over-24576-bytes', filled(24_440), parse, filled(24_439)],
     ['chat-seq-0', { seq: 0 }, check],
     ['chat-signed-by-another', { by: bob }, check],
+    // Запечатано ключом чата, а не ключом сообщения: такой ключ пришлось бы отдать вместе со всем поколением.
+    ['chat-sealed-by-the-chat-key', { messageKey: six.chat }, check],
     // Объявлена длина на байт больше: первый байт подписи уходит в тело, и подпись не сходится.
     ['chat-length-takes-a-byte-of-the-signature', { length: 30 }, check],
     // Тело поместилось бы, а от подписи осталось бы 63 байта.
@@ -1078,69 +1105,82 @@ export async function buildVectors(
 
   const nonce = hex(inputs.ask.nonce);
   const between = { requester: 'dave', responder: 'alice' };
-  for (const [name, what, wants] of [
-    ['ask-chat', 1, inputs.ask.chat],
-    ['ask-board', 2, inputs.ask.board],
-    ['ask-both-sides-of-80', 1, inputs.ask.bothSides],
+  const askHead = { room, requester: dave.member, responder: alice.member, nonce };
+  const askVector = (name: string, kind: number, wants: Json[], bytes: Bytes) =>
+    vector(name, 'ask', { ...between, nonce: toHex(nonce), kind, wants }, { bytes: toHex(bytes) });
+  for (const [name, wants] of [
+    ['ask-chat', inputs.ask.chat],
+    ['ask-chat-both-sides-of-80', inputs.ask.chatBothSides],
   ] as const) {
-    const { bytes } = buildAsk({
-      room,
-      requester: dave.member,
-      responder: alice.member,
-      nonce,
-      what,
-      wants: wants.map(({ author, g }) => ({ author: byName(author).member, g })),
-    });
-    vector(name, 'ask', { ...between, nonce: toHex(nonce), kind: what, wants }, { bytes: toHex(bytes) });
+    const ids = wants.map((want) => ('message' in want ? chatKeys.get(want.message)!.id : hex(want.id)));
+    const { bytes } = buildAsk({ ...askHead, what: 1, wants: ids.sort(compare) });
+    askVector(name, 1, wants, bytes);
     if (name === 'ask-chat') {
       reject('ask-extra-byte', 'ask', concat(bytes, EXTRA), bytes, parse);
       reject('ask-one-byte-short', 'ask', bytes.slice(0, -1), bytes, parse);
     }
   }
-  const want = (member: Bytes, g: number) => concat(member, u32(g));
+  for (const [name, wants] of [
+    ['ask-board', inputs.ask.board],
+    ['ask-board-both-sides-of-80', inputs.ask.boardBothSides],
+  ] as const) {
+    const pairs = wants.map(({ author, g }) => ({ author: byName(author).member, g }));
+    askVector(name, 2, wants, buildAsk({ ...askHead, what: 2, wants: pairs }).bytes);
+  }
   const askLayout = (what: number, wants: Bytes[], inRoom = room) =>
     concat(prefix(0x21, inRoom), dave.member, alice.member, nonce, u8(what), u8(wants.length), ...wants);
+  // Имя сообщения — любые 16 байт: здесь им служат строки участников, лежащие по обе стороны от старшего бита.
+  const singleAsk = askLayout(1, [row(1)]);
+  const ids = (count: number) => times(count, row);
+  const want = (member: Bytes, g: number) => concat(member, u32(g));
   const [wantAlice, wantCarol] = [want(alice.member, 6), want(carol.member, 1)];
-  const singleAsk = askLayout(1, [wantAlice]);
+  const singleBoardAsk = askLayout(2, [wantAlice]);
   const pairs = (count: number) => times(count, (i) => want(row(i), 1));
+  const wantRows = (members: Bytes[]) => members.map((member) => want(member, 1));
   for (const [name, bytes, good] of [
-    ['ask-foreign-room', askLayout(1, [wantAlice], foreignRoom), singleAsk],
-    ['ask-no-pairs', askLayout(1, []), singleAsk],
-    ['ask-129-pairs', askLayout(1, pairs(129)), askLayout(1, pairs(128))],
-    ['ask-authors-unsorted', askLayout(1, [wantCarol, wantAlice]), askLayout(1, [wantAlice, wantCarol])],
+    ['ask-foreign-room', askLayout(1, [row(1)], foreignRoom), singleAsk],
+    ['ask-no-ids', askLayout(1, []), singleAsk],
+    ['ask-129-ids', askLayout(1, ids(129)), askLayout(1, ids(128))],
+    ['ask-ids-unsorted', askLayout(1, [row(2), row(1)]), askLayout(1, [row(1), row(2)])],
+    ['ask-ids-in-signed-order', askLayout(1, signedRows), askLayout(1, unsignedRows)],
+    ['ask-id-repeated', askLayout(1, [row(1), row(1)]), singleAsk],
+    ['ask-chat-with-pairs', askLayout(1, [wantAlice]), singleBoardAsk],
+    ['ask-what-00', askLayout(0, [row(1)]), singleAsk],
+    ['ask-what-03', askLayout(3, [row(1)]), singleAsk],
+    ['ask-board-no-pairs', askLayout(2, []), singleBoardAsk],
+    ['ask-board-129-pairs', askLayout(2, pairs(129)), askLayout(2, pairs(128))],
     [
-      'ask-authors-in-signed-order',
-      askLayout(
-        1,
-        signedRows.map((member) => want(member, 1)),
-      ),
-      askLayout(
-        1,
-        unsignedRows.map((member) => want(member, 1)),
-      ),
+      'ask-board-authors-unsorted',
+      askLayout(2, [wantCarol, wantAlice]),
+      askLayout(2, [wantAlice, wantCarol]),
     ],
     [
-      'ask-generations-unsorted',
-      askLayout(1, [want(alice.member, 7), wantAlice]),
-      askLayout(1, [wantAlice, want(alice.member, 7)]),
+      'ask-board-authors-in-signed-order',
+      askLayout(2, wantRows(signedRows)),
+      askLayout(2, wantRows(unsignedRows)),
     ],
     [
-      'ask-generations-in-signed-order',
-      askLayout(1, [want(alice.member, HIGH), wantAlice]),
-      askLayout(1, [wantAlice, want(alice.member, HIGH)]),
+      'ask-board-generations-unsorted',
+      askLayout(2, [want(alice.member, 7), wantAlice]),
+      askLayout(2, [wantAlice, want(alice.member, 7)]),
     ],
-    ['ask-pair-repeated', askLayout(1, [wantAlice, wantAlice]), singleAsk],
-    ['ask-g-0', askLayout(1, [want(alice.member, 0)]), askLayout(1, [want(alice.member, 1)])],
-    ['ask-g-ffffffff', askLayout(1, [want(alice.member, NEVER)]), askLayout(1, [want(alice.member, LAST)])],
-    ['ask-what-00', askLayout(0, [wantAlice]), singleAsk],
-    ['ask-what-03', askLayout(3, [wantAlice]), singleAsk],
+    [
+      'ask-board-generations-in-signed-order',
+      askLayout(2, [want(alice.member, HIGH), wantAlice]),
+      askLayout(2, [wantAlice, want(alice.member, HIGH)]),
+    ],
+    ['ask-board-pair-repeated', askLayout(2, [wantAlice, wantAlice]), singleBoardAsk],
+    ['ask-board-g-0', askLayout(2, [want(alice.member, 0)]), askLayout(2, [want(alice.member, 1)])],
+    [
+      'ask-board-g-ffffffff',
+      askLayout(2, [want(alice.member, NEVER)]),
+      askLayout(2, [want(alice.member, LAST)]),
+    ],
   ] as [string, Bytes, Bytes][])
     reject(name, 'ask', bytes, good, parse);
-  const fullAsk = askLayout(
-    1,
-    times(128, (i) => want(wide(i, 128), 1)),
-  );
-  accept('ask-128-pairs', 'ask', fullAsk);
+  const spread = times(128, (i) => wide(i, 128));
+  accept('ask-128-ids', 'ask', askLayout(1, spread));
+  accept('ask-board-128-pairs', 'ask', askLayout(2, wantRows(spread)));
 
   // --- hist ------------------------------------------------------------------------------------------------------
 
@@ -1148,31 +1188,29 @@ export async function buildVectors(
   const histPair = await pair(alice, dave);
   const histHead = { room, responder: alice.member, requester: dave.member, nonce };
   const histIv = hex(inputs.hist.iv);
-  for (const [name, what, entries, own] of [
-    ['hist-chat', 1, inputs.hist.chat, histIv],
-    ['hist-board', 2, inputs.hist.board, hex(inputs.hist.boardIv)],
-    ['hist-both-sides-of-80', 1, inputs.hist.bothSides, hex(inputs.hist.bothSidesIv)],
-  ] as const) {
-    const records = entries.map(({ author, e, until, key }) => ({
-      author: byName(author).member,
-      helloId: byName(author).card.helloId,
-      e,
-      until,
-      key: hex(key),
-    }));
-    const hist = await buildHist(histPair, { ...histHead, what }, alice.card, dave.card, records, own);
-    const sealKey = await histBoxKey(
-      histPair,
-      await sha256(hist.body),
-      alice.card.helloId,
-      dave.card.helloId,
-    );
+  const histVector = async (name: string, entries: Json[], hist: Awaited<ReturnType<typeof buildHist>>) => {
+    const [from, to] = [alice.card.helloId, dave.card.helloId];
+    const sealKey = await histBoxKey(histPair, await sha256(hist.body), from, to);
+    const iv = toHex(hist.box.slice(0, 12));
     vector(
       name,
       'hist',
-      { ...toDave, nonce: toHex(nonce), kind: what, entries, iv: toHex(own) },
+      { ...toDave, nonce: toHex(nonce), kind: hist.what, entries, iv },
       { sealKey: toHex(sealKey), bytes: toHex(hist.bytes) },
     );
+  };
+  for (const [name, entries, iv] of [
+    ['hist-chat', inputs.hist.chat, histIv],
+    ['hist-chat-both-sides-of-80', inputs.hist.chatBothSides, hex(inputs.hist.chatBothSidesIv)],
+  ] as const) {
+    const records: MessageKey[] = entries.map((given) =>
+      'message' in given
+        ? chatKeys.get(given.message)!
+        : { id: hex(given.id), helloId: byName(given.author).card.helloId, key: hex(given.key) },
+    );
+    records.sort((a, b) => compare(a.id, b.id));
+    const hist = await buildHist(histPair, { ...histHead, what: 1 }, alice.card, dave.card, records, iv);
+    await histVector(name, entries, hist);
     if (name === 'hist-chat') {
       const { bytes } = hist;
       const [parsed, checked] = [
@@ -1188,6 +1226,20 @@ export async function buildVectors(
       reject('hist-moved-to-another-requester', 'hist', elsewhere, bytes, toBobInstead, toDave);
     }
   }
+  for (const [name, entries, iv] of [
+    ['hist-board', inputs.hist.board, hex(inputs.hist.boardIv)],
+    ['hist-board-both-sides-of-80', inputs.hist.boardBothSides, hex(inputs.hist.boardBothSidesIv)],
+  ] as const) {
+    const records = entries.map(({ author, e, until, key }): BoardKey => {
+      const { member, card } = byName(author);
+      return { author: member, helloId: card.helloId, e, until, key: hex(key) };
+    });
+    const hist = await buildHist(histPair, { ...histHead, what: 2 }, alice.card, dave.card, records, iv);
+    await histVector(name, entries, hist);
+  }
+  /** Запись чата: 80 байт. */
+  const named = (id: Bytes) => concat(id, sequence(32), sequence(32, 99));
+  /** Запись доски: 88 байт. */
   const entry = (member: Bytes, e: number, until = e) =>
     concat(member, sequence(32), u32(e), u32(until), sequence(32, 99));
   /** Ответ §10.4 с любыми записями, верно запечатанный. */
@@ -1208,13 +1260,14 @@ export async function buildVectors(
     const own = changes.iv ?? histIv;
     return concat(body, own, await aesGcmSeal(key, own, concat(...entries)));
   };
-  const [first1, second1] = [entry(alice.member, 5), entry(carol.member, 1)];
-  const [five5, fresh1] = [entry(alice.member, 5), entry(alice.member, 1)];
+  const [first1, second1] = [named(row(1)), named(row(2))];
   const singleHist = await histLayout(1, [first1]);
   const bothHist = await histLayout(1, [first1, second1]);
-  const singleBoard = await histLayout(2, [first1]);
-  const records = (count: number) => times(count, (i) => entry(row(i), 1));
-  const byRows = (members: Bytes[]) => members.map((member) => entry(member, 1));
+  const [five5, carol1] = [entry(alice.member, 5), entry(carol.member, 1)];
+  const singleBoard = await histLayout(2, [five5]);
+  const records = (count: number) => times(count, (i) => named(row(i)));
+  const boardOf = (members: Bytes[]) => members.map((member) => entry(member, 1));
+  const twice = concat(row(1), sequence(32), sequence(32, 100));
   for (const [name, bytes, good, at] of [
     ['hist-foreign-room', await histLayout(1, [first1], { room: foreignRoom }), singleHist, parse],
     ['hist-129-entries', await histLayout(1, records(129)), await histLayout(1, records(128)), parse],
@@ -1222,62 +1275,60 @@ export async function buildVectors(
     ['hist-count-below-entries', await histLayout(1, [first1, second1], { count: 1 }), bothHist, parse],
     ['hist-what-00', await histLayout(0, [first1]), singleHist, parse],
     ['hist-what-03', await histLayout(3, [first1]), singleHist, parse],
-    ['hist-authors-unsorted', await histLayout(1, [second1, first1]), bothHist, check],
+    ['hist-chat-with-board-entries', await histLayout(1, [five5]), singleBoard, parse],
+    ['hist-board-with-chat-entries', await histLayout(2, [first1]), singleHist, parse],
+    ['hist-ids-unsorted', await histLayout(1, [second1, first1]), bothHist, check],
     [
-      'hist-authors-in-signed-order',
-      await histLayout(1, byRows(signedRows)),
-      await histLayout(1, byRows(unsignedRows)),
+      'hist-ids-in-signed-order',
+      await histLayout(1, signedRows.map(named)),
+      await histLayout(1, unsignedRows.map(named)),
+      check,
+    ],
+    ['hist-id-repeated', await histLayout(1, [first1, twice]), singleHist, check],
+    [
+      'hist-board-authors-unsorted',
+      await histLayout(2, [carol1, five5]),
+      await histLayout(2, [five5, carol1]),
       check,
     ],
     [
-      'hist-generations-unsorted',
-      await histLayout(1, [entry(alice.member, 5), entry(alice.member, 4)]),
-      await histLayout(1, [entry(alice.member, 4), entry(alice.member, 5)]),
+      'hist-board-authors-in-signed-order',
+      await histLayout(2, boardOf(signedRows)),
+      await histLayout(2, boardOf(unsignedRows)),
       check,
     ],
     [
-      'hist-generations-in-signed-order',
-      await histLayout(1, [entry(alice.member, HIGH), five5]),
-      await histLayout(1, [five5, entry(alice.member, HIGH)]),
+      'hist-board-generations-unsorted',
+      await histLayout(2, [five5, entry(alice.member, 4)]),
+      await histLayout(2, [entry(alice.member, 4), five5]),
       check,
     ],
     [
-      'hist-entry-repeated',
-      await histLayout(1, [entry(alice.member, 5, 5), entry(alice.member, 5, 6)]),
-      singleHist,
+      'hist-board-generations-in-signed-order',
+      await histLayout(2, [entry(alice.member, HIGH), five5]),
+      await histLayout(2, [five5, entry(alice.member, HIGH)]),
       check,
     ],
-    ['hist-chat-until-below-e', await histLayout(1, [entry(alice.member, 5, 4)]), singleHist, check],
+    ['hist-board-entry-repeated', await histLayout(2, [five5, five5]), singleBoard, check],
     ['hist-board-until-above-e', await histLayout(2, [entry(alice.member, 5, 6)]), singleBoard, check],
     ['hist-board-until-below-e', await histLayout(2, [entry(alice.member, 5, 4)]), singleBoard, check],
     [
-      'hist-e-0',
-      await histLayout(1, [entry(alice.member, 0, 4)]),
-      await histLayout(1, [entry(alice.member, 1, 4)]),
-      check,
+      'hist-board-e-0',
+      await histLayout(2, [entry(alice.member, 0)]),
+      await histLayout(2, [entry(alice.member, 1)]),
+      { ...check, note: 'until is wrong too: until = e leaves it no other value' },
     ],
     [
-      'hist-e-ffffffff',
-      await histLayout(1, [entry(alice.member, NEVER)]),
-      await histLayout(1, [entry(alice.member, LAST)]),
-      { ...check, note: 'until is wrong too: until >= e leaves it no other value' },
-    ],
-    [
-      'hist-until-0',
-      await histLayout(1, [entry(alice.member, 1, 0)]),
-      await histLayout(1, [fresh1]),
-      { ...check, note: 'until is below e too: e >= 1 has no other way' },
-    ],
-    [
-      'hist-until-ffffffff',
-      await histLayout(1, [entry(alice.member, 5, NEVER)]),
-      await histLayout(1, [entry(alice.member, 5, LAST)]),
-      check,
+      'hist-board-e-ffffffff',
+      await histLayout(2, [entry(alice.member, NEVER)]),
+      await histLayout(2, [entry(alice.member, LAST)]),
+      { ...check, note: 'until is wrong too: until = e leaves it no other value' },
     ],
   ] as [string, Bytes, Bytes, Fields][])
     reject(name, 'hist', bytes, good, { ...toDave, ...at });
-  const fullHist = times(128, (i) => entry(wide(i, 128), 1));
-  accept('hist-128-entries', 'hist', await histLayout(1, fullHist), { ...toDave, entries: 128 });
+  const full = { ...toDave, entries: 128 };
+  accept('hist-128-entries', 'hist', await histLayout(1, spread.map(named)), full);
+  accept('hist-board-128-entries', 'hist', await histLayout(2, boardOf(spread)), full);
   for (const [name, what] of [
     ['hist-chat-empty', 1],
     ['hist-board-empty', 2],

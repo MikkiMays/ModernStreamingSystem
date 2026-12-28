@@ -2,7 +2,7 @@
 import { setImmediate } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Generation } from '..';
-import { UNPIN_MS } from '../state';
+import { type Member, UNPIN_MS } from '../state';
 import { secretsOf, sequence } from '../test-kit';
 import type { Cards } from './cards';
 import { Inbox } from './inbox';
@@ -33,6 +33,10 @@ type Strike = 'inside' | 'after' | 'later' | 'throws';
 type Port = Record<string, (...args: unknown[]) => unknown>;
 type Insides = {
   vault: Vault;
+  chat: {
+    content: { books: Map<Member, { segments: { links: { cc: Uint8Array }[] }[] }> };
+    messages: { known: Map<string, { key: Uint8Array }> };
+  };
   live: { identity: { linkProofKey: Uint8Array | null }; inbox: Inbox; cards: Cards; outbox: Outbox } | null;
 };
 
@@ -44,6 +48,9 @@ const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => void unhandled.push(reason);
 beforeAll(() => void process.on('unhandledRejection', onUnhandled));
 afterAll(() => void process.off('unhandledRejection', onUnhandled));
+
+/** Конверт поколения, которого не было ни у кого: о нём спросят всех, кого положено. */
+const NOWHERE = `e1:${Buffer.from([1, 0, 0, 0, 77, ...new Uint8Array(12 + 96 + 16)]).toString('base64url')}`;
 
 const isClock = (label: string) => label === 'env.now';
 
@@ -57,9 +64,25 @@ async function life(at: number, strike: Strike, clock = false) {
   const meeting = new Meeting({ seed: 3, frameMs: null });
   const others = [meeting.join(), meeting.join()];
   await meeting.run(1500);
+  /** Сообщение, сказанное до прихода: ключ к нему придётся просить. */
+  let old = '';
+  void others[0]!.session.chat.seal(1, sequence(3)).then((it) => (old = it.ok ? it.envelope : ''));
+  await meeting.run(100);
   const victim: Participant = meeting.join();
   const { session, env } = victim;
-  const { vault } = session as unknown as Insides;
+  const { vault, chat: inner } = session as unknown as Insides;
+  const chatKeys = new Set<Uint8Array>();
+  let unanswered = 0;
+  /** Дела чата, на которые обязан быть ответ, чем бы ни кончился сеанс. */
+  const chatting = () => {
+    const { chat } = session;
+    const wants = [{ author: others[0]!.member, envelope: old }];
+    const own = chat.seal(1, sequence(3)).then((it) => it.ok && chat.settle(it.seq, 'stored'));
+    for (const work of [own, chat.recall(wants), chat.open(others[0]!.member, old)]) {
+      unanswered++;
+      void work.then(() => unanswered--);
+    }
+  };
   const problems = new Set<string>();
   const timers = new Set<object>();
   const drawn: Uint8Array[] = [];
@@ -88,13 +111,16 @@ async function life(at: number, strike: Strike, clock = false) {
       target[name] = function (...args) {
         const label = `${port}.${name}`;
         const { live } = session as unknown as Insides;
+        for (const { segments } of inner.content.books.values())
+          for (const { links } of segments) for (const { cc } of links) chatKeys.add(cc);
+        for (const { key } of inner.messages.known.values()) chatKeys.add(key);
         if (live && !lives.length) lives.push(live);
         const proof = live?.identity.linkProofKey;
         if (proof) proofs.add(proof);
         if (victim.ends.length || stopped) problems.add(`${label} after the end`);
         // Вызовы самого конца: своё к ним уже затёрто.
         const { own, peers } = vault.counts();
-        if (stopping && (own || peers || ![...proofs, ...opened()].every(wiped)))
+        if (stopping && (own || peers || ![...proofs, ...chatKeys, ...opened()].every(wiped)))
           problems.add(`${label} before wiping`);
         const fatal = isClock(label) === clock && ++calls === at;
         if (fatal) struck = label;
@@ -120,8 +146,16 @@ async function life(at: number, strike: Strike, clock = false) {
   let late: Participant | null = null;
   const story: [() => void, number][] = [
     [() => {}, 2500],
+    [chatting, 700],
     [() => (late = meeting.join()), 1500],
-    [() => meeting.leave(others[0]!), 2500],
+    [
+      () => {
+        meeting.leave(others[0]!);
+        // Последним, кого спросят, будет и он.
+        void late!.session.chat.recall([{ author: victim.member, envelope: NOWHERE }]);
+      },
+      2500,
+    ],
     [() => victim.media.crash(), 300],
     [() => victim.media.revive(), 1500],
     [() => victim.transport.drop(), 200],
@@ -149,7 +183,9 @@ async function life(at: number, strike: Strike, clock = false) {
 
   if (struck) {
     // Команда и чтение, брошенные портом, — ответа нет, и только: сеанс идёт дальше, пока его не остановят.
-    const goesOn = strike === 'throws' && ['transport.post', 'transport.readCards'].includes(struck);
+    // Так же и порт, бросивший в деле чата: встречи оно не касается.
+    const forgiven = ['transport.post', 'transport.readCards'].includes(struck);
+    const goesOn = strike === 'throws' && (forgiven || session.metrics().chat_error !== undefined);
     if (goesOn === /ended|failed/.test(session.view().phase)) problems.add(goesOn ? 'ended' : 'alive');
     if (goesOn) stop();
     const start = await answered(victim.start);
@@ -159,6 +195,9 @@ async function life(at: number, strike: Strike, clock = false) {
     const own = kept.filter((it) => it.vault === vault).flatMap(({ generation }) => secretsOf(generation));
     if (![...own, ...candidates].every(wiped)) problems.add('secrets are left');
     if (![...proofs].every(wiped)) problems.add('the proof key is left');
+    if (![...chatKeys].every(wiped)) problems.add('chat keys are left');
+    await setImmediate();
+    if (unanswered) problems.add('chat is not answered');
     if (!drawn.filter(({ length }) => length === 32).every(wiped)) problems.add('random bytes are left');
     // И то, что успело отложить задание, пережившее конец.
     for (const { inbox, cards, outbox } of lives)
@@ -168,7 +207,7 @@ async function life(at: number, strike: Strike, clock = false) {
     if (env.locks!.size) problems.add('the lock is left');
     if (victim.media.publishing) problems.add('still publishing');
     // Конец, которого хотели, — не сбой, на чём бы он ни застал сеанс.
-    const failures = ['lane_error', 'action_error', 'prepare_error', 'end_error'];
+    const failures = ['lane_error', 'action_error', 'prepare_error', 'end_error', 'chat_error'];
     if (strike !== 'throws' && failures.some((name) => session.metrics()[name]))
       problems.add('counted as a failure');
   }

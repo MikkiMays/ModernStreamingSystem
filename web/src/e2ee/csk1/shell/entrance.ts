@@ -8,7 +8,7 @@ type Answer = { member: Member; card: Bytes }[];
 /** Больше карточки не бывает (`csk1-wire.md` §11). */
 export const CARD_BYTES_MAX = 418;
 
-const KINDS: readonly unknown[] = ['key', 'need', 'beat'] satisfies PacketKind[];
+const KINDS: readonly unknown[] = ['key', 'need', 'beat', 'ask', 'hist'] satisfies PacketKind[];
 const RESULTS: readonly unknown[] = ['ok', 'rate', 'rejected', 'lost'] satisfies PostResult[];
 
 /** Номер строки — канонический UUID, тот же вид, что принимает протокол (`csk1-wire.md` §1). Другого имени нет. */

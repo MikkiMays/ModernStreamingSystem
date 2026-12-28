@@ -1,4 +1,13 @@
-import { acceptCard, type Card, cardProves, pairKey, type PairKey, unverifiedCardIds, uuidToBytes } from '..';
+import {
+  acceptCard,
+  type Bytes,
+  type Card,
+  cardProves,
+  pairKey,
+  type PairKey,
+  unverifiedCardIds,
+  uuidToBytes,
+} from '..';
 import type { CardFact, Machine, Member } from '../state';
 import { toHex } from './hex';
 import type { Identity } from './identity';
@@ -38,12 +47,19 @@ export class Cards {
     if (verdict === 'same' || verdict === 'self') return null;
     if (verdict !== 'pin') return this.refuse(REFUSED[verdict]);
 
-    const { room, linkProofKey, linkGen } = this.identity;
-    const card = await acceptCard(own, room, row);
+    const card = await this.verified(own, row);
     if (!card) return this.refuse('card_bad');
-    const linked = linkProofKey !== null && (await cardProves(card, linkProofKey, linkGen));
-    if (linked) this.proven.add(card);
-    return { fact: { member, helloId, hid, linked, name: card.name }, card };
+    return { fact: { member, helloId, hid, linked: this.proves(card), name: card.name }, card };
+  }
+
+  /**
+   * Карточка автора прежних сообщений (§10.4): проверена как всякая, но не закреплена, и модуль о ней не знает — строки
+   * может давно не быть во встрече. `null` — не карточка этой строки.
+   */
+  async read(member: Member, bytes: Uint8Array): Promise<Card | null> {
+    const row = uuidToBytes(member);
+    const card = row && (await this.verified(new Uint8Array(bytes), row));
+    return card ?? this.refuse('card_bad');
   }
 
   /** Действие `card.pin`. */
@@ -71,7 +87,12 @@ export class Cards {
 
   isLinked(member: Member): boolean {
     const card = this.pinned.get(member);
-    return card !== undefined && this.proven.has(card);
+    return card !== undefined && this.proves(card);
+  }
+
+  /** Доказательство ссылки в этой карточке сошлось здесь. */
+  proves(card: Card): boolean {
+    return this.proven.has(card);
   }
 
   /** Строки с закреплённой карточкой. */
@@ -92,6 +113,14 @@ export class Cards {
       if (this.pairs.get(member) === pair) this.pairs.delete(member);
     });
     return pair;
+  }
+
+  /** Встреча, строка, ключи и подпись верны; доказательство ссылки сверено тут же. */
+  private async verified(own: Bytes, row: Bytes): Promise<Card | null> {
+    const { room, linkProofKey, linkGen } = this.identity;
+    const card = await acceptCard(own, room, row);
+    if (card && linkProofKey && (await cardProves(card, linkProofKey, linkGen))) this.proven.add(card);
+    return card;
   }
 
   private refuse(metric: string): null {

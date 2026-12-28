@@ -261,15 +261,15 @@ describe('карточка, need и beat', () => {
     ]);
   });
 
-  it('beat подписан ключом отметки своего поколения, номер сообщения чата — ноль', async () => {
+  it('beat подписан ключом отметки своего поколения, номер последнего сообщения чата — какой назван', async () => {
     const { me, outbox, transport, vault, effect } = await sending();
     await outbox.key(effect());
-    await outbox.beat(1);
+    await outbox.beat(1, 41);
     const [command] = transport.commands('beat');
     const beat = csk1.parseBeat(command!.data as Bytes, me.room)!;
-    expect(beat).toMatchObject({ g: 1, chatSeq: 0 });
+    expect(beat).toMatchObject({ g: 1, chatSeq: 41 });
     expect(await csk1.beatAuthentic(beat, vault.own(1)!.beat)).toBe(true);
-    await expect(outbox.beat(2)).rejects.toThrow('no own generation');
+    await expect(outbox.beat(2, 41)).rejects.toThrow('no own generation');
   });
 });
 

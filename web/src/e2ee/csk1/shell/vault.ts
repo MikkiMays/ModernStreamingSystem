@@ -28,11 +28,20 @@ export class Vault {
   private held = 0;
   private closed = false;
 
+  constructor(
+    /**
+     * Поколение принято и ещё цело: здесь из него берут то, что должно пережить его ключи (`content.ts`). Своё — с `null`.
+     * Зовётся на каждое принятое, каким бы путём оно ни пришло: другой двери в хранилище нет.
+     */
+    private readonly kept: (from: Member | null, generation: Generation) => void = () => {},
+  ) {}
+
   putOwn(generation: OwnGeneration): void {
     if (this.closed) return this.refuse(generation, 'csk1 shell: the vault is closed');
     if (this.mine.has(generation.g)) throw new Error('csk1 shell: own generation is already kept');
     this.mine.set(generation.g, generation);
     this.newest = Math.max(this.newest, generation.g);
+    this.kept(null, generation);
   }
 
   own(g: number): OwnGeneration | null {
@@ -60,6 +69,7 @@ export class Vault {
     kept.set(generation.g, generation);
     this.peers.set(from, kept);
     this.held++;
+    this.kept(from, generation);
   }
 
   get(from: Member, g: number): ReceivedGeneration | null {

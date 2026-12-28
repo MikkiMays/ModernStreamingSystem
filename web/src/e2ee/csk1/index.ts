@@ -52,14 +52,26 @@ export {
 } from './key';
 export { buildNeed, FRESH, type Need, parseNeed } from './need';
 export { type Beat, beatAuthentic, buildBeat, parseBeat } from './beat';
-export { type ChatMessage, ENVELOPE_MAX_BYTES, openChat, readEnvelope, sealChat } from './chat';
+export {
+  type ChatMessage,
+  chatMessageId,
+  chatMessageKey,
+  ENVELOPE_MAX_BYTES,
+  openChat,
+  PAYLOAD_MAX_BYTES,
+  readEnvelope,
+  sealChat,
+} from './chat';
+export { type ChatLink, chatLinkKey, laterChatLink } from './chat-link';
 export { openPreview, readPreview, sealPreview } from './preview';
 export {
   type Ask,
+  type BoardKey,
+  type BoardWant,
   buildAsk,
   buildHist,
   type Hist,
-  type HistEntry,
+  type MessageKey,
   openHist,
   parseAsk,
   parseHist,

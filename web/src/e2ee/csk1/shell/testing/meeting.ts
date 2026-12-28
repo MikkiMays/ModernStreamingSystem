@@ -209,7 +209,7 @@ export class Meeting {
     return this.participants.flatMap(({ violations, media, session, ends, name }) => [
       ...violations,
       ...media.failures.map((it) => `${name}: ${it}`),
-      ...['fault', 'action_error', 'prepare_error', 'lane_error', 'end_error', 'observer_error']
+      ...['fault', 'action_error', 'prepare_error', 'lane_error', 'end_error', 'observer_error', 'chat_error']
         .filter((metric) => session.metrics()[metric])
         .map((metric) => `${name}: ${metric}`),
       ...(ends.includes('failed') ? [`${name}: failed`] : []),

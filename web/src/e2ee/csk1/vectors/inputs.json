@@ -222,12 +222,18 @@
   "ask": {
     "nonce": "61736b2d6e6f6e63652d3136622d3031",
     "chat": [
-      { "author": "alice", "g": 6 },
-      { "author": "alice", "g": 7 },
-      { "author": "carol", "g": 1 }
+      { "message": "chat-6" },
+      { "message": "chat-6-without-padding" },
+      { "message": "chat-80000000-kind-ff" }
     ],
     "board": [{ "author": "dave", "g": 258 }],
-    "bothSides": [
+    "chatBothSides": [
+      { "id": "7f6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d" },
+      { "id": "116d6d6d6d6d6d6d6d6d6d6d6d6d6d6d" },
+      { "id": "ff6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d" },
+      { "id": "806d6d6d6d6d6d6d6d6d6d6d6d6d6d6d" }
+    ],
+    "boardBothSides": [
       { "author": "erin", "g": 1 },
       { "author": "frank", "g": 2147483647 },
       { "author": "frank", "g": 2147483648 },
@@ -240,18 +246,9 @@
     "boardIv": "686973742d69762d30303032",
     "emptyIv": "686973742d69762d30303033",
     "chat": [
-      {
-        "author": "alice",
-        "e": 5,
-        "until": 7,
-        "key": "636861742d636861696e2d6f662d616c6963652d61742d672d35212121212121"
-      },
-      {
-        "author": "carol",
-        "e": 1,
-        "until": 1,
-        "key": "636861742d636861696e2d6f662d6361726f6c2d61742d672d31212121212121"
-      }
+      { "message": "chat-6" },
+      { "message": "chat-6-without-padding" },
+      { "message": "chat-80000000-kind-ff" }
     ],
     "board": [
       {
@@ -267,37 +264,60 @@
         "key": "626f6172642d6b65792d6f662d646176652d61742d672d323538212121212121"
       }
     ],
-    "bothSidesIv": "686973742d69762d30303034",
-    "bothSides": [
+    "chatBothSides": [
+      {
+        "id": "7f6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+        "author": "frank",
+        "key": "6d6573736167652d6b65792d302d6f662d6672616e6b21212121212121212121"
+      },
+      {
+        "id": "116d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+        "author": "erin",
+        "key": "6d6573736167652d6b65792d312d6f662d6572696e2121212121212121212121"
+      },
+      {
+        "id": "ff6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+        "author": "heidi",
+        "key": "6d6573736167652d6b65792d322d6f662d686569646921212121212121212121"
+      },
+      {
+        "id": "806d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+        "author": "grace",
+        "key": "6d6573736167652d6b65792d332d6f662d677261636521212121212121212121"
+      }
+    ],
+    "chatBothSidesIv": "686973742d69762d30303034",
+    "boardBothSidesIv": "686973742d69762d30303035",
+    "boardBothSides": [
       {
         "author": "erin",
         "e": 1,
-        "until": 4294967294,
-        "key": "636861742d636861696e2d6f662d6572696e2d61742d672d3121212121212121"
+        "until": 1,
+        "key": "626f6172642d6b65792d6f662d6572696e212121212121212121212121212121"
       },
       {
         "author": "frank",
         "e": 2147483647,
         "until": 2147483647,
-        "key": "636861742d636861696e2d6f662d6672616e6b2d6265666f72652d322d333121"
+        "key": "626f6172642d6b65792d6f662d6672616e6b2d6265666f72652d325e33312121"
       },
       {
         "author": "frank",
         "e": 2147483648,
-        "until": 2147483653,
-        "key": "636861742d636861696e2d6f662d6672616e6b2d66726f6d2d322d3331212121"
+        "until": 2147483648,
+        "key": "626f6172642d6b65792d6f662d6672616e6b2d66726f6d2d325e333121212121"
       },
       {
         "author": "grace",
         "e": 4294967294,
         "until": 4294967294,
-        "key": "636861742d636861696e2d6f662d67726163652d61742d7468652d656e642121"
+        "key": "626f6172642d6b65792d6f662d67726163652121212121212121212121212121"
       },
       {
         "author": "heidi",
         "e": 1,
         "until": 1,
-        "key": "636861742d636861696e2d6f662d68656964692d61742d672d31212121212121"
+        "key": "626f6172642d6b65792d6f662d68656964692121212121212121212121212121"
       }
     ]
   },

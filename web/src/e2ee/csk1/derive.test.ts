@@ -88,6 +88,8 @@ describe('метки (§1)', () => {
         'csk1 box',
         'csk1 chat aad',
         'csk1 chat sig',
+        'csk1 chat message',
+        'csk1 chat id',
         'csk1 hist box',
         'csk1 responder',
       ].sort(),

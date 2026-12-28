@@ -4,7 +4,10 @@ import type { PostCommand, PostKind, PostResult, Transport, TransportEvent } fro
 import type { FakeClock } from '../testing';
 
 /** Команд вида от строки за минуту (`csk1-wire.md` §11); карточка одна на всю жизнь строки. */
-const PER_MINUTE: Record<PostKind, number> = { card: Infinity, key: 120, need: 60, beat: 20 };
+const PER_MINUTE: Record<PostKind, number> = {
+  ...{ card: Infinity, key: 120, need: 60, beat: 20 },
+  ...{ ask: 60, hist: 60 },
+};
 /** Место `MEMBER` в карточке — единственное, что ядро в ней читает. */
 const CARD_MEMBER_AT = 21;
 
@@ -20,12 +23,14 @@ export type Hand = (to: Member, event: TransportEvent) => readonly TransportEven
 /**
  * Только для тестов: ядро встречи в памяти на часах теста — ровно то, что обещают порт `Transport` и §11.
  *
- * Строки и снимки с растущим номером; карточка на строку одна, первая запись побеждает; `key`, `need` и `beat` —
+ * Строки и снимки с растущим номером; карточка на строку одна, первая запись побеждает; остальное пересылается —
  * тем, кто во встрече и чей сокет вошёл; ничего не хранится, и то, что было в пути при обрыве, пропало. Порядок на
  * каждом сокете сохраняется, задержка своя у каждого сообщения.
  */
 export class Core {
   readonly rows = new Map<Member, Row>();
+  /** Карточки всех, кто был: ядро хранит их до конца встречи — ими читают сообщения ушедших. */
+  readonly archive = new Map<Member, Uint8Array>();
   /** Отказов по частоте. */
   refused = 0;
   /** Команды, принятые от строк, по порядку: копии. */
@@ -84,6 +89,7 @@ export class Core {
       if (bytesToUuid(new Uint8Array(data.slice(CARD_MEMBER_AT, CARD_MEMBER_AT + 16))) !== from)
         return 'rejected';
       row.card = data;
+      this.archive.set(from, data);
       this.accepted.push({ from, command: kept });
       for (const to of this.others(from)) this.send(to, { type: 'card', member: from, card: data });
       return 'ok';
@@ -102,7 +108,7 @@ export class Core {
     if (!this.rows.has(from)) return null;
     if (this.answerCards) return this.answerCards(members);
     return [...members].sort().flatMap((member) => {
-      const card = this.rows.get(member)?.card;
+      const card = this.archive.get(member);
       return card ? [{ member, card }] : [];
     });
   }

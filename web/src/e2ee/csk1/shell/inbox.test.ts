@@ -8,7 +8,7 @@ import { Budget } from './budget';
 import { Cards } from './cards';
 import { toHex } from './hex';
 import { createIdentity, type Identity } from './identity';
-import { BOX_BYTES_MAX, HELD_BYTES_MAX, Inbox, KEY_BYTES_MAX, type Prepared } from './inbox';
+import { type Arrived, BOX_BYTES_MAX, HELD_BYTES_MAX, Inbox, KEY_BYTES_MAX, type Prepared } from './inbox';
 import { Vault } from './vault';
 
 vi.mock('..', { spy: true });
@@ -23,15 +23,15 @@ const row = (member: Member, room = ROOM): Promise<Identity> =>
 /** Приход и подготовка подряд — как у очереди, в которой больше никого нет. */
 class Ready extends Inbox {
   async key(from: Member, data: Uint8Array, box: Uint8Array | null, at: number): Promise<Prepared> {
-    const packet = this.admit({ kind: 'key', from, data, box }, at);
+    const packet = this.admit({ kind: 'key', from, data, box }, at) as Arrived | null;
     return packet && this.prepare(packet, at);
   }
   need(from: Member, data: Uint8Array, at: number): Prepared {
-    const packet = this.admit({ kind: 'need', from, data, box: null }, at);
+    const packet = this.admit({ kind: 'need', from, data, box: null }, at) as Arrived | null;
     return packet && (this.prepare(packet, at) as Prepared);
   }
   async beat(from: Member, data: Uint8Array, at: number): Promise<Prepared> {
-    const packet = this.admit({ kind: 'beat', from, data, box: null }, at);
+    const packet = this.admit({ kind: 'beat', from, data, box: null }, at) as Arrived | null;
     return packet && this.prepare(packet, at);
   }
 }
@@ -50,13 +50,15 @@ async function reception(budget = new Budget()) {
   const count = (name: string) => void metrics.push(name);
   const cards = new Cards(me, machine, count);
   const vault = new Vault();
-  const inbox = new Ready(me, machine, cards, vault, budget, count);
+  const claims: [Member, number][] = [];
+  const claimed = (from: Member, seq: number) => void claims.push([from, seq]);
+  const inbox = new Ready(me, machine, cards, vault, budget, count, claimed);
   const pin = async (member: Member, card: Card) => {
     const admitted = await cards.admit(member, card.bytes);
     for (const effect of machine.feed({ type: 'card', at: 0, card: admitted!.fact }))
       if (effect.type === 'card.pin') cards.pin(member, admitted!.card);
   };
-  return { me, machine, metrics, cards, vault, inbox, pin };
+  return { me, machine, metrics, claims, cards, vault, inbox, pin };
 }
 
 /** Отправитель: своё поколение и сообщение `key` получателям, как их строит другой экземпляр оболочки. */
@@ -261,6 +263,23 @@ describe('до разбора', () => {
     expect(csk1.parseKey).toHaveBeenCalledTimes(1);
   });
 
+  it('просьба и ответ о ключах чата — своим пределом размера; дальше порога они идут мимо приёмной', async () => {
+    const { inbox, metrics } = await reception();
+    const packet = { from: BORIS, box: sequence(60) };
+    expect(inbox.admit({ ...packet, kind: 'ask', data: new Uint8Array(4097) }, 0)).toBeNull();
+    expect(inbox.admit({ ...packet, kind: 'hist', data: new Uint8Array(16_385) }, 0)).toBeNull();
+    expect(metrics).toEqual(['too_big', 'too_big']);
+    for (const [kind, size] of [
+      ['ask', 4096],
+      ['hist', 16_384],
+    ] as const) {
+      const data = new Uint8Array(size);
+      const arrived = inbox.admit({ ...packet, kind, data }, 0)!;
+      expect(arrived).toEqual({ kind, from: BORIS, data, box: null });
+      expect(arrived.data).not.toBe(data);
+    }
+  });
+
   it('названное своей строкой — from_self раньше всего остального', async () => {
     const { inbox, metrics } = await reception();
     expect(await inbox.key(ANNA, new Uint8Array(5000), null, 0)).toBeNull();
@@ -317,7 +336,7 @@ describe('приход', () => {
     await pin(BORIS, boris.card);
     const { data, boxes } = await says(boris, [me.card]);
     const [buffer, box] = [data.slice(), boxes[0]!.slice()];
-    const packet = inbox.admit({ kind: 'key', from: BORIS, data: buffer, box }, 0)!;
+    const packet = inbox.admit({ kind: 'key', from: BORIS, data: buffer, box }, 0) as Arrived;
     buffer.fill(0);
     box.fill(0);
     expect(inputOf(await inbox.prepare(packet, 0))).toMatchObject({ type: 'key', box: 'opened' });
@@ -440,7 +459,7 @@ describe('входящий beat', () => {
     const pair = await csk1.pairKey(all.me.ek.privateKey, boris.card.ekKey);
     all.vault.put(BORIS, (await csk1.openBox(pair, body, all.me.card, boxes[0]!))!);
     const beat = async (g: number, key = generation.beat, from = BORIS, room = ROOM) =>
-      (await csk1.buildBeat(csk1.uuidToBytes(room)!, csk1.uuidToBytes(from)!, g, 0, key)).bytes;
+      (await csk1.buildBeat(csk1.uuidToBytes(room)!, csk1.uuidToBytes(from)!, g, 7, key)).bytes;
     return { ...all, beat };
   }
 
@@ -459,6 +478,15 @@ describe('входящий beat', () => {
     });
     expect(await inbox.beat(BORIS, await beat(2), 11)).toBeNull();
     expect(metrics).toEqual([]);
+  });
+
+  it('номер последнего сообщения чата — только из отметки, чья метка сошлась', async () => {
+    const { inbox, claims, beat } = await heard();
+    await inbox.beat(BORIS, await beat(3), 0);
+    await inbox.beat(BORIS, await beat(3, sequence(32, 99)), 0);
+    await inbox.beat(BORIS, await beat(4), 0);
+    await inbox.beat(BORIS, await beat(2), 0);
+    expect(claims).toEqual([[BORIS, 7]]);
   });
 
   it('чужая строка в теле — beat_from; другая встреча — тоже не подаётся', async () => {

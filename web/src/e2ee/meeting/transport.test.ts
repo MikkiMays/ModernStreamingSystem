@@ -98,6 +98,8 @@ describe('команда ядру', () => {
     void transport.post({ kind: 'need', data: bytes(3), to: [BORIS, VERA], only: true, boxes: new Map() });
     void transport.post({ kind: 'beat', data: bytes(4) });
     void transport.post({ kind: 'card', data: bytes(5) });
+    void transport.post({ kind: 'ask', data: bytes(6), to: [BORIS] });
+    void transport.post({ kind: 'hist', data: bytes(7), to: [VERA] });
     const [first, ...rest] = wire.sent.map(({ command: { commandId, ...command } }) => {
       expect(commandId).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
       return command;
@@ -110,8 +112,10 @@ describe('команда ядру', () => {
       { type: 'e2ee.post', option: 'need', data: 'Aw', to: [BORIS, VERA] },
       { type: 'e2ee.post', option: 'beat', data: 'BA' },
       { type: 'e2ee.post', option: 'card', data: 'BQ' },
+      { type: 'e2ee.post', option: 'ask', data: 'Bg', to: [BORIS] },
+      { type: 'e2ee.post', option: 'hist', data: 'Bw', to: [VERA] },
     ]);
-    expect(new Set(wire.sent.map(({ command }) => command.commandId)).size).toBe(4);
+    expect(new Set(wire.sent.map(({ command }) => command.commandId)).size).toBe(6);
   });
 
   it('байты взяты до возврата: вызывающий вправе стереть их сразу', () => {
@@ -123,19 +127,22 @@ describe('команда ядру', () => {
   });
 
   /*
-    Дорога — по тому, откуда придёт ответ (Р-198): на `key` и карточку отвечает само ядро, тем же запросом; на `need` —
-    участник, и только сокетом.
+    Дорога — по тому, откуда придёт ответ (Р-198): на `key` и карточку отвечает само ядро, тем же запросом; на `need` и
+    `ask` — участник, и только сокетом. Ответ на `ask` ждут другие: он идёт как `key`.
   */
-  it.each(['key', 'card'] as const)('%s без сокета уходит: ответ вернётся тем же запросом', async (kind) => {
-    wire.socket(false);
-    const answer = transport.post({ kind, data: bytes(1) });
-    expect(wire.sent).toHaveLength(1);
-    expect(wire.sent[0]!.options?.socketOnly ?? false).toBe(false);
-    wire.sent[0]!.ok();
-    expect(await answer).toBe('ok');
-  });
+  it.each(['key', 'card', 'hist'] as const)(
+    '%s без сокета уходит: ответ вернётся тем же запросом',
+    async (kind) => {
+      wire.socket(false);
+      const answer = transport.post({ kind, data: bytes(1) });
+      expect(wire.sent).toHaveLength(1);
+      expect(wire.sent[0]!.options?.socketOnly ?? false).toBe(false);
+      wire.sent[0]!.ok();
+      expect(await answer).toBe('ok');
+    },
+  );
 
-  it.each(['need', 'beat'] as const)(
+  it.each(['need', 'beat', 'ask'] as const)(
     '%s без сокета — `lost` сразу и не уходит ни сейчас, ни когда он войдёт',
     async (kind) => {
       wire.socket(false);
@@ -148,10 +155,18 @@ describe('команда ядру', () => {
     },
   );
 
-  it('при живом сокете мимо него вправе уйти всё, кроме `need`', () => {
-    const kinds = ['key', 'card', 'beat', 'need'] as const;
+  it('при живом сокете мимо него вправе уйти всё, кроме `need` и `ask`', () => {
+    const kinds = ['key', 'card', 'beat', 'hist', 'need', 'ask'] as const;
     for (const kind of kinds) void transport.post({ kind, data: bytes(1), to: [BORIS] });
-    expect(wire.sent.map(({ options }) => options?.socketOnly ?? false)).toEqual([false, false, false, true]);
+    const around = kinds.filter((_, i) => !wire.sent[i]!.options?.socketOnly);
+    expect(around).toEqual(['key', 'card', 'beat', 'hist']);
+  });
+
+  it('самый длинный ответ `hist` — 128 записей — помещается в команду', async () => {
+    const answer = transport.post({ kind: 'hist', data: new Uint8Array(16_384), to: [BORIS] });
+    expect(wire.sent).toHaveLength(1);
+    wire.sent[0]!.ok();
+    expect(await answer).toBe('ok');
   });
 
   it('сокет оборвался, пока команда в пути, — ответ тот, что придёт: повтор ушёл бы второй раз', async () => {
@@ -424,13 +439,15 @@ describe('события', () => {
     expect(event.rows.map(({ member }) => member)).toEqual([...people.map(({ id }) => id), row(9)]);
   });
 
-  it('сокет, пропуск, карточка и пакеты трёх видов — в порядке канала', () => {
+  it('сокет, пропуск, карточка и пакеты всех видов — в порядке канала', () => {
     wire.socket(false);
     wire.tell({ type: 'gap' });
     wire.tell({ type: 'card', member: BORIS, data: text(1) });
     wire.packet({ kind: 'key', data: text(2), box: text(3) });
     wire.packet({ kind: 'need', from: VERA, data: text(4) });
     wire.packet({ kind: 'beat', data: text(5) });
+    wire.packet({ kind: 'ask', data: text(6) });
+    wire.packet({ kind: 'hist', from: VERA, data: text(7) });
     expect(events).toEqual([
       { type: 'socket', connected: false },
       { type: 'gap' },
@@ -438,11 +455,13 @@ describe('события', () => {
       { type: 'packet', kind: 'key', from: BORIS, data: bytes(2), box: bytes(3) },
       { type: 'packet', kind: 'need', from: VERA, data: bytes(4), box: null },
       { type: 'packet', kind: 'beat', from: BORIS, data: bytes(5), box: null },
+      { type: 'packet', kind: 'ask', from: BORIS, data: bytes(6), box: null },
+      { type: 'packet', kind: 'hist', from: VERA, data: bytes(7), box: null },
     ]);
   });
 
   it('чужой вид и то, что не раскодировать, отброшены со счётчиком; карточка — пустой', () => {
-    for (const kind of ['card', 'hist', 'constructor', '']) wire.packet({ kind, data: text(1) });
+    for (const kind of ['card', 'profile', 'constructor', '']) wire.packet({ kind, data: text(1) });
     wire.packet({ data: 'A' });
     wire.packet({ kind: 'key', data: text(1), box: '*' });
     expect(events).toEqual([]);

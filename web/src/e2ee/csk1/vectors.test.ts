@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { beatAuthentic, buildBeat, parseBeat } from './beat';
 import { type Bytes, bytesToUuid, compare, concat, uuidToBytes } from './bytes';
 import { acceptCard, acceptProfile, buildCard, type Card, cardProves } from './card';
-import { openChat, readEnvelope, sealChat } from './chat';
+import { chatMessageId, chatMessageKey, openChat, readEnvelope, sealChat } from './chat';
 import {
   boxKey,
   continuedGeneration,
@@ -22,7 +22,15 @@ import {
   type ReceivedGeneration,
   responderRank,
 } from './derive';
-import { buildAsk, buildHist, openHist, parseAsk, parseHist } from './history';
+import {
+  type BoardKey,
+  buildAsk,
+  buildHist,
+  type MessageKey,
+  openHist,
+  parseAsk,
+  parseHist,
+} from './history';
 import {
   acceptKey,
   advanceGeneration,
@@ -171,8 +179,8 @@ describe('файл векторов', () => {
       beat: 1,
       chat: 1,
       preview: 1,
-      ask: 1,
-      hist: 2,
+      ask: 4,
+      hist: 4,
       uuid: 1,
       fragment: 3,
       advance: 2,
@@ -184,7 +192,8 @@ describe('файл векторов', () => {
       expect.arrayContaining([
         ...['card-ek-of-another-row', 'card-ik-of-another-row', 'hist-chat-empty'],
         ...['card-high-s', 'card-low-s', 'card-proof-gen-3', 'card-name-120-bytes-of-4-byte-signs'],
-        ...['key-64-recipients', 'need-64-entries-4-hints', 'ask-128-pairs', 'hist-128-entries'],
+        ...['key-64-recipients', 'need-64-entries-4-hints', 'ask-128-ids', 'hist-128-entries'],
+        ...['ask-board-128-pairs', 'hist-board-128-entries'],
         ...['chat-payload-24439-bytes', 'chat-payload-empty', 'preview-15000-bytes'],
       ]),
     );
@@ -338,19 +347,21 @@ const recompute: Record<string, (given: Vector['in'], expected: Vector['out']) =
 
   chat: async ({ person, generation, seq, kind, payload, nonce }, expected) => {
     const { ik, card } = who(person);
-    const { g, chat: key } = await generationOf(generation);
+    const { g, chat } = await generationOf(generation);
     const message = { seq: number(seq), kind: number(kind), payload: bytes(payload) };
     const envelope = text(expected.envelope);
     expect(readEnvelope(envelope)).toEqual({ g });
+    const [key, id] = [(await chatMessageKey(chat, envelope))!, (await chatMessageId(room, envelope))!];
     expect(await openChat(key, card, envelope)).toEqual({ ...message, g });
     // Своя сборка подписывает заново: сверяется всё, кроме 64 байт подписи.
-    const own = await sealChat(key, card, g, message, ik.privateKey, bytes(nonce));
+    const own = await sealChat(chat, card, g, message, ik.privateKey, bytes(nonce));
     const [mine, theirs] = [await plainOf(own, key, card, g), await plainOf(envelope, key, card, g)];
     const at = 9 + message.payload.length;
     expect(toHex(mine.slice(0, at))).toBe(toHex(theirs.slice(0, at)));
     expect(toHex(mine.slice(at + 64))).toBe(toHex(theirs.slice(at + 64)));
     expect(own.slice(0, 26)).toBe(envelope.slice(0, 26));
-    return { signature: toHex(theirs.slice(at, at + 64)), plain: toHex(theirs), envelope };
+    const signature = toHex(theirs.slice(at, at + 64));
+    return { signature, plain: toHex(theirs), messageKey: toHex(key), envelope, id: toHex(id) };
   },
 
   preview: async ({ person, generation, counter, nonce, image }, expected) => {
@@ -365,34 +376,39 @@ const recompute: Record<string, (given: Vector['in'], expected: Vector['out']) =
   },
 
   ask: async ({ requester, responder, nonce, kind, wants }, expected) => {
-    const ask = buildAsk({
-      room,
-      requester: who(requester).member,
-      responder: who(responder).member,
-      nonce: bytes(nonce),
-      what: number(kind) as 1 | 2,
-      wants: list(wants).map((want) => ({ author: who(want.author).member, g: number(want.g) })),
-    });
+    const head = {
+      ...{ room, nonce: bytes(nonce) },
+      ...{ requester: who(requester).member, responder: who(responder).member },
+    };
+    const ask =
+      kind === 1
+        ? buildAsk({ ...head, what: 1, wants: list(wants).map(idOf).sort(compare) })
+        : buildAsk({
+            ...{ ...head, what: 2 },
+            wants: list(wants).map((want) => ({ author: who(want.author).member, g: number(want.g) })),
+          });
     expect(parseAsk(bytes(expected.bytes), room)).toEqual(ask);
     return { bytes: toHex(ask.bytes) };
   },
 
   hist: async ({ requester, responder, nonce, kind, entries, iv }, expected) => {
     const [from, to] = [who(responder), who(requester)];
-    const records = list(entries).map((entry) => ({
-      author: who(entry.author).member,
-      helloId: who(entry.author).card.helloId,
-      e: number(entry.e),
-      until: number(entry.until),
-      key: bytes(entry.key),
-    }));
-    const what = number(kind) as 1 | 2;
-    const head = { room, requester: to.member, responder: from.member, nonce: bytes(nonce), what };
-    const pair = await pairOf(from, to);
-    const hist = await buildHist(pair, head, from.card, to.card, records, bytes(iv));
+    const head = { room, requester: to.member, responder: from.member, nonce: bytes(nonce) };
+    const [pair, back] = [await pairOf(from, to), await pairOf(to, from)];
     const parsed = (await parseHist(bytes(expected.bytes), room))!;
+    const rest = [from.card, to.card] as const;
+    const messages = () =>
+      list(entries)
+        .map(messageKeyOf)
+        .sort((a, b) => compare(a.id, b.id));
+    const hist =
+      kind === 1
+        ? await buildHist(pair, { ...head, what: 1 }, ...rest, messages(), bytes(iv))
+        : await buildHist(pair, { ...head, what: 2 }, ...rest, list(entries).map(boardKeyOf), bytes(iv));
     expect(parsed).toEqual(hist);
-    expect(await openHist(await pairOf(to, from), parsed, from.card, to.card)).toEqual(records);
+    const opened =
+      parsed.what === 1 ? await openHist(back, parsed, ...rest) : await openHist(back, parsed, ...rest);
+    expect(opened).toEqual(kind === 1 ? messages() : list(entries).map(boardKeyOf));
     return {
       sealKey: toHex(await histBoxKey(pair, await sha256(hist.body), from.card.helloId, to.card.helloId)),
       bytes: toHex(hist.bytes),
@@ -412,6 +428,39 @@ const recompute: Record<string, (given: Vector['in'], expected: Vector['out']) =
     };
   },
 };
+
+/** Сообщение запроса или ответа: названное вектором чата — или свои байты. */
+const idOf = ({ message, id }: Record<string, unknown>) => bytes(message ? out(text(message)).id : id);
+const messageKeyOf = (given: Record<string, unknown>): MessageKey => {
+  const { message, key } = given;
+  const sealed = message ? file.vectors.find(({ name }) => name === message)! : null;
+  return {
+    id: idOf(given),
+    helloId: who(sealed ? sealed.in.person : given.author).card.helloId,
+    key: bytes(sealed ? sealed.out.messageKey : key),
+  };
+};
+const boardKeyOf = ({ author, e, until, key }: Record<string, unknown>): BoardKey => ({
+  ...{ author: who(author).member, helloId: who(author).card.helloId },
+  ...{ e: number(e), until: number(until), key: bytes(key) },
+});
+
+it('ключом из ответа новичок открывает само сообщение и сверяет автора; соседнего ключа для этого мало', async () => {
+  const dave = people.dave!;
+  const alice = people.alice!;
+  const parsed = (await parseHist(bytes(out('hist-chat').bytes), room))!;
+  if (parsed.what !== 1) throw new Error('hist-chat must be about messages');
+  const keys = (await openHist(await pairOf(dave, alice), parsed, alice.card, dave.card))!;
+  const envelopes = file.vectors
+    .filter(({ what }) => what === 'chat')
+    .map((given) => text(given.out.envelope));
+  expect(keys).toHaveLength(envelopes.length);
+  for (const envelope of envelopes) {
+    const id = (await chatMessageId(room, envelope))!;
+    const opened = await Promise.all(keys.map(({ key }) => openChat(key, alice.card, envelope)));
+    expect(opened.map((message) => message !== null)).toEqual(keys.map((it) => toHex(it.id) === toHex(id)));
+  }
+});
 
 async function plainOf(envelope: string, key: Bytes, card: Card, g: number): Promise<Bytes> {
   const sealed = Uint8Array.from(Buffer.from(envelope.slice(3), 'base64url'));
@@ -460,12 +509,13 @@ const judge: Record<string, (given: Case) => Promise<{ at: 'parse' | 'check' } |
   },
   chat: async ({ bytes: raw, key, person }) => {
     const envelope = Buffer.from(text(raw), 'hex').toString('latin1');
-    const message = await openChat(bytes(key), who(person).card, envelope);
+    const own = await chatMessageKey(bytes(key), envelope);
     if (!readEnvelope(envelope)) {
-      expect(message).toBeNull();
+      expect(own).toBeNull();
+      expect(await openChat(bytes(key), who(person).card, envelope)).toBeNull();
       return { at: 'parse' };
     }
-    return found(message);
+    return found(await openChat(own!, who(person).card, envelope));
   },
   preview: async ({ bytes: raw, key, person }) => {
     const image = await openPreview(bytes(key), room, who(person).member, bytes(raw));
@@ -480,7 +530,11 @@ const judge: Record<string, (given: Case) => Promise<{ at: 'parse' | 'check' } |
     const hist = await parseHist(bytes(raw), room);
     if (!hist) return { at: 'parse' };
     const [from, me] = [who(responder), who(requester)];
-    return found(await openHist(await pairOf(me, from), hist, from.card, me.card));
+    const pair = await pairOf(me, from);
+    const cards = [from.card, me.card] as const;
+    return found(
+      hist.what === 1 ? await openHist(pair, hist, ...cards) : await openHist(pair, hist, ...cards),
+    );
   },
 };
 const found = (value: unknown, at: 'parse' | 'check' = 'check') =>
@@ -502,7 +556,7 @@ it('один отказ — одно нарушенное правило: с п�
     expect(await judge[given.what]!(given), given.name).toHaveProperty('accepted');
   // Правило, без которого не обойтись второму, названо в самом случае; прочие `note` — о том, кто отвергает.
   const doubled = file.rejects.filter(({ note }) => typeof note === 'string' && note.includes(' too: '));
-  expect(doubled.map(({ name }) => name)).toEqual(['key-g-0', 'hist-e-ffffffff', 'hist-until-0']);
+  expect(doubled.map(({ name }) => name)).toEqual(['key-g-0', 'hist-board-e-0', 'hist-board-e-ffffffff']);
 });
 
 it('каждый случай согласия принят', async () => {

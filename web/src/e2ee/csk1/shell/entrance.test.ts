@@ -91,7 +91,7 @@ describe('вид события проверяется на входе', () => {
       { type: 'socket', connected: false },
       { type: 'card', member: ANNA, card: data },
       { type: 'snapshot', seq: 0, rows: [], telegram: false },
-      ...(['key', 'need', 'beat'] as const).flatMap((kind): TransportEvent[] => [
+      ...(['key', 'need', 'beat', 'ask', 'hist'] as const).flatMap((kind): TransportEvent[] => [
         { type: 'packet', kind, from: BORIS, data, box: null },
         { type: 'packet', kind, from: BORIS, data, box },
       ]),
@@ -116,7 +116,10 @@ describe('вид события проверяется на входе', () => {
     const odd: unknown[] = [
       ...[undefined, null, 7, 'gap', {}, [], { type: 'unknown' }, { type: 'toString' }],
       ...[{ type: 'socket' }, { type: 'socket', connected: 1 }],
-      ...['', 'card', 'hold', 'toString', '__proto__', undefined, 5].map((kind) => ({ ...packet, kind })),
+      ...['', 'card', 'profile', 'hold', 'toString', '__proto__', undefined, 5].map((kind) => ({
+        ...packet,
+        kind,
+      })),
       ...[undefined, 'text', [1, 2], new ArrayBuffer(3), { length: 3 }].map((data) => ({ ...packet, data })),
       ...[undefined, 'text', [1, 2]].map((box) => ({ ...packet, box })),
       ...[undefined, 'text', null].map((card) => ({ type: 'card', member: ANNA, card })),

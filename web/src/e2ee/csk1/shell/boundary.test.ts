@@ -270,4 +270,118 @@ describe('свой сбой закрывает сеанс, а чужие бай�
     expect(all.media.keys.has(`${BORIS} 71`)).toBe(true);
     expect(ends).toEqual([]);
   }, 240_000);
+
+  it('поток испорченных просьб и ответов о ключах чата: встреча цела, лжи не взято, честное принято', async () => {
+    for (const limit of ['take', 'answer', 'ask'] as const) {
+      const lifted = vi.spyOn(Budget.prototype, limit).mockReturnValue(true);
+      onTestFinished(() => lifted.mockRestore());
+    }
+    const { env, transport, session, ends, mine, list, says } = await meeting();
+    const [boris, vera] = [await identity(BORIS), await identity(VERA)];
+    list(BORIS, VERA);
+    for (const { member, card } of [boris, vera])
+      transport.emit({ type: 'card', member: csk1.bytesToUuid(member), card: card.bytes });
+    for (const from of [boris, vera]) transport.emit(await says(from, 40));
+    await env.advance(3000);
+    expect(session.view().rcp).toHaveLength(2);
+
+    const { int, bytes, pick } = random(91);
+    /** Прежние сообщения Бориса, под поколением, которого Анна не знает. */
+    const past = async (g: number) => {
+      const { chat } = await csk1.freshGeneration(boris.room, boris.card.helloId, g, bytes(32));
+      const said = await Promise.all(
+        [1, 2].map(async (seq) => {
+          const message = { seq: 10 * g + seq, kind: 1, payload: bytes(9) };
+          const envelope = await csk1.sealChat(chat, boris.card, g, message, boris.ik.privateKey, bytes(12));
+          const [id, key] = [
+            await csk1.chatMessageId(boris.room, envelope),
+            await csk1.chatMessageKey(chat, envelope),
+          ];
+          return { author: BORIS, envelope, honest: { id: id!, helloId: boris.card.helloId, key: key! } };
+        }),
+      );
+      return { chat, said };
+    };
+    type Past = Awaited<ReturnType<typeof past>>;
+    const spoil = (whole: Uint8Array): Bytes =>
+      pick([
+        () => flip(whole, int(0, 8 * whole.length - 1)),
+        () => whole.slice(0, int(0, whole.length)) as Bytes,
+        () => join(whole, bytes(int(1, 100))),
+        () => patch(whole, int(0, whole.length - 4), u32(pick(NUMBERS))),
+      ])();
+    const pairs = await Promise.all([boris, vera].map((it) => csk1.pairKey(it.ek.privateKey, mine.ekKey)));
+    /** Ответ на просьбу Анны: `entries` — записи, запечатанные как следует. */
+    const answer = async (data: Bytes, entries: csk1.MessageKey[]) => {
+      const { room, nonce, requester, responder } = csk1.parseAsk(data, mine.room)!;
+      const head = { room, nonce, what: 1 as const, requester, responder };
+      const who = csk1.bytesToUuid(responder) === BORIS ? 0 : 1;
+      const sorted = entries.toSorted((a, b) => csk1.compare(a.id, b.id));
+      return csk1.buildHist(pairs[who]!, head, [boris, vera][who]!.card, mine, sorted, bytes(12));
+    };
+    const honest = ({ said }: Past) => said.map((it) => it.honest);
+    const lie = async (data: Bytes, truth: Past): Promise<Bytes> => {
+      if (int(0, 3) === 0) return spoil((await answer(data, honest(truth))).bytes);
+      const [one, two] = honest(truth);
+      const entries = [one!, two!].map((it) => ({
+        id: pick([it.id, it.id, it.id, bytes(16)]),
+        helloId: pick([it.helloId, it.helloId, it.helloId, bytes(32)]),
+        key: pick([bytes(32), truth.chat, one!.key, two!.key]).slice(),
+      }));
+      return (await answer(data, entries)).bytes;
+    };
+    const names = { room: mine.room, requester: boris.member, responder: mine.member };
+    const ask = (count: number, nonce: Bytes, what: 1 | 2 = 1) =>
+      what === 1
+        ? csk1.buildAsk({
+            ...{ ...names, nonce, what },
+            wants: Array.from({ length: count }, () => bytes(16)).sort(csk1.compare),
+          }).bytes
+        : csk1.buildAsk({ ...names, nonce, what, wants: [{ author: boris.member, g: count }] }).bytes;
+
+    /** Просьба страницы, на которую отвечает `reply`. */
+    const recall = async ({ said }: Past, reply: (data: Bytes) => Promise<Bytes>) => {
+      let missing: number | null = null;
+      let at = transport.commands('ask').length;
+      void session.chat.recall(said).then((it) => (missing = it.missing.length));
+      while (missing === null) {
+        await env.advance(100);
+        for (const { to, data } of transport.commands('ask').slice(at)) {
+          at++;
+          const packet = { type: 'packet', kind: 'hist', from: to![0]!, box: null } as const;
+          transport.emit({ ...packet, data: await reply(data as Bytes) });
+        }
+      }
+      return missing;
+    };
+    for (let round = 0; round < 500; round++) {
+      for (let i = 0; i < 3; i++) {
+        const whole = ask(pick([1, 3, 128]), bytes(16), pick([1, 1, 2]));
+        const data = int(0, 4) ? spoil(whole) : whole;
+        const from = pick([BORIS, BORIS, VERA, name(9)]);
+        transport.emit({ type: 'packet', kind: pick(['ask', 'ask', 'hist']), from, data, box: null });
+      }
+      const truth = await past(100 + 10 * round);
+      await recall(truth, (data) => lie(data, truth));
+      // Взят только ключ, который открыл само сообщение: не открылось — значит, ключа и нет.
+      for (const { envelope } of truth.said)
+        expect(['no-key', 'open']).toContain((await session.chat.open(BORIS, envelope)).state);
+    }
+    const metrics = session.metrics();
+    expect(ends).toEqual([]);
+    for (const own of ['chat_error', 'prepare_error', 'action_error', 'lane_error', 'observer_error'])
+      expect(metrics).not.toHaveProperty(own);
+    for (const refusal of [
+      ...['ask_bad', 'ask_what', 'hist_unasked', 'hist_bad'],
+      ...['hist_extra', 'hist_wrong', 'hist_hello'],
+    ])
+      expect(metrics[refusal], refusal).toBeGreaterThan(20);
+
+    const truth = await past(9000);
+    expect(await recall(truth, async (data) => (await answer(data, honest(truth))).bytes)).toBe(0);
+    const answered = transport.commands('hist').length;
+    transport.emit({ type: 'packet', kind: 'ask', from: BORIS, data: ask(1, bytes(16)), box: null });
+    await env.advance(1000);
+    expect(transport.commands('hist')).toHaveLength(answered + 1);
+  }, 240_000);
 });

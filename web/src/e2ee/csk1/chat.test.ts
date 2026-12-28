@@ -1,9 +1,18 @@
 // @vitest-environment node
-import { createCipheriv, createHash } from 'node:crypto';
+import { createCipheriv, createHash, hkdfSync } from 'node:crypto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type Bytes, concat, fromBase64Url, label, toBase64Url, u32, u8 } from './bytes';
 import { acceptCard, buildCard } from './card';
-import { type ChatMessage, ENVELOPE_MAX_BYTES, openChat, readEnvelope, sealChat } from './chat';
+import {
+  chatMessageId,
+  chatMessageKey,
+  type ChatMessage,
+  ENVELOPE_MAX_BYTES,
+  PAYLOAD_MAX_BYTES,
+  openChat,
+  readEnvelope,
+  sealChat,
+} from './chat';
 import { aesGcmOpen, aesGcmSeal, sign } from './prim';
 import { flip, hex, patch, person, type Person, property, ROOM, sequence, toHex, unwiped } from './test-kit';
 
@@ -20,13 +29,18 @@ beforeAll(async () => {
 
 const text = (length: number): ChatMessage => ({ seq: 3, kind: 1, payload: sequence(length, 0x61) });
 const seal = (message = text(5), g = G) => sealChat(KEY, alice.card, g, message, alice.ik.privateKey, NONCE);
-const open = (envelope: string, key = KEY, author = alice.card) => openChat(key, author, envelope);
+/** Ключ сообщения §10.1, выведенный второй раз — средствами Node. */
+const messageKey = (chatKey = KEY, nonce = NONCE) =>
+  new Uint8Array(hkdfSync('sha256', chatKey, nonce, label('csk1 chat message'), 32));
+/** Открыть, имея ключ чата автора: ключ сообщения выводит сам модуль, а чего не вывести, то ключом `KEY`. */
+const open = async (envelope: string, key = KEY, author = alice.card) =>
+  openChat((await chatMessageKey(key, envelope)) ?? KEY, author, envelope);
 
 const binary = (envelope: string) => fromBase64Url(envelope.slice(3))!;
 const written = (bytes: Bytes) => `e1:${toBase64Url(bytes)}`;
 const plainOf = async (envelope: string, g = G) => {
   const bytes = binary(envelope);
-  return (await aesGcmOpen(KEY, bytes.slice(5, 17), bytes.slice(17), aad(g)))!;
+  return (await aesGcmOpen(messageKey(), bytes.slice(5, 17), bytes.slice(17), aad(g)))!;
 };
 
 /*
@@ -79,7 +93,7 @@ async function layout(changes: Partial<Layout> = {}): Promise<string> {
     ),
   );
   const plain = concat(u32(field.seq), u8(field.kind), u32(field.length), payload, signature, field.padding);
-  const sealed = await aesGcmSeal(KEY, NONCE, plain, aad(field.g));
+  const sealed = await aesGcmSeal(messageKey(), NONCE, plain, aad(field.g));
   return written(concat(u8(field.version), u32(field.g), NONCE, sealed));
 }
 
@@ -104,7 +118,7 @@ describe('конверт чата (§10.1)', () => {
   it('шифртекст сходится с независимым расчётом', async () => {
     const envelope = await seal();
     const plain = await plainOf(envelope);
-    const cipher = createCipheriv('aes-256-gcm', KEY, NONCE);
+    const cipher = createCipheriv('aes-256-gcm', messageKey(), NONCE);
     cipher.setAAD(aad(G));
     const sealed = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
     expect(toHex(binary(envelope).slice(17))).toBe(sealed.toString('hex'));
@@ -155,12 +169,68 @@ it('своей копии ключа после запечатывания в п
   const key = KEY.slice();
   const { result, left } = await unwiped(
     () => sealChat(key, alice.card, G, text(5), alice.ik.privateKey, NONCE),
-    () => [],
+    () => [key],
   );
-  // Осталось одно — открытый текст, отданный шифру: это содержимое, а не ключ.
+  // Осталось одно — открытый текст, отданный шифру: это содержимое, а не ключ. Ключа сообщения в памяти тоже нет.
   expect(left).toEqual(['encrypt']);
   expect(toHex(key)).toBe(toHex(KEY));
   expect(await open(result)).not.toBeNull();
+});
+
+describe('ключ сообщения (§10.1)', () => {
+  it('выведен из ключа чата и `nonce` конверта: у каждого сообщения свой', async () => {
+    const envelope = await seal();
+    expect(toHex((await chatMessageKey(KEY, envelope))!)).toBe(toHex(messageKey()));
+    const other = sequence(12, 0x10);
+    const next = await sealChat(KEY, alice.card, G, text(5), alice.ik.privateKey, other);
+    expect(toHex((await chatMessageKey(KEY, next))!)).toBe(toHex(messageKey(KEY, other)));
+    expect(toHex(messageKey(KEY, other))).not.toBe(toHex(messageKey()));
+  });
+
+  it('открывает своё сообщение без ключа чата, соседнего под тем же ключом чата — нет', async () => {
+    const [one, two] = [
+      await seal(),
+      await sealChat(KEY, alice.card, G, text(6), alice.ik.privateKey, sequence(12, 0x10)),
+    ];
+    const key = (await chatMessageKey(KEY, one))!;
+    expect(await openChat(key, alice.card, one)).toEqual({ ...text(5), g: G });
+    expect(await openChat(key, alice.card, two)).toBeNull();
+    // Сам ключ чата сообщения не открывает: им ничего не зашифровано.
+    expect(await openChat(KEY, alice.card, one)).toBeNull();
+  });
+
+  it('не конверт — ключа нет; затёртый ключ чата — RangeError', async () => {
+    expect(await chatMessageKey(KEY, 'e1:nonsense')).toBeNull();
+    await expect(chatMessageKey(new Uint8Array(32), await seal())).rejects.toThrow(
+      new RangeError('csk1: key is wiped'),
+    );
+    await expect(chatMessageKey(sequence(16), await seal())).rejects.toThrow(RangeError);
+  });
+});
+
+describe('имя сообщения `id_msg` (§10.1)', () => {
+  it('первые 16 байт SHA-256 метки, встречи и двоичного вида конверта', async () => {
+    const envelope = await seal();
+    const whole = createHash('sha256').update(label('csk1 chat id')).update(ROOM).update(binary(envelope));
+    expect(toHex((await chatMessageId(ROOM, envelope))!)).toBe(whole.digest('hex').slice(0, 32));
+  });
+
+  it('у другого конверта и в другой встрече — другое', async () => {
+    const envelope = await seal();
+    const twin = await sealChat(KEY, alice.card, G, text(5), alice.ik.privateKey, sequence(12, 0x10));
+    const ids = await Promise.all([
+      chatMessageId(ROOM, envelope),
+      chatMessageId(ROOM, twin),
+      chatMessageId(flip(ROOM), envelope),
+    ]);
+    expect(new Set(ids.map((id) => toHex(id!))).size).toBe(3);
+  });
+
+  it('не конверт — имени нет; встреча не той длины — RangeError', async () => {
+    expect(await chatMessageId(ROOM, 'e1:nonsense')).toBeNull();
+    expect(await chatMessageId(ROOM, 5 as unknown as string)).toBeNull();
+    await expect(chatMessageId(sequence(15), await seal())).rejects.toThrow(RangeError);
+  });
 });
 
 describe('подмена в конверте — null', () => {
@@ -196,7 +266,7 @@ describe('подмена в конверте — null', () => {
   it('подпись, перенесённая под другой seq, kind или тело', async () => {
     const plain = await plainOf(await seal());
     const resealed = async (changed: Bytes) =>
-      written(concat(u8(1), u32(G), NONCE, await aesGcmSeal(KEY, NONCE, changed, aad(G))));
+      written(concat(u8(1), u32(G), NONCE, await aesGcmSeal(messageKey(), NONCE, changed, aad(G))));
     expect(await open(await resealed(plain))).not.toBeNull();
     expect(await open(await resealed(patch(plain, 0, u32(4))))).toBeNull();
     expect(await open(await resealed(patch(plain, 4, [2])))).toBeNull();
@@ -319,6 +389,7 @@ describe('предел размера', () => {
 
   it('наибольший конверт принят; строка — не длиннее 32 771 знака', async () => {
     expect(ENVELOPE_MAX_BYTES).toBe(24_576);
+    expect(PAYLOAD_MAX_BYTES).toBe(LARGEST);
     const envelope = await seal(text(LARGEST));
     expect(binary(envelope)).toHaveLength(24_545);
     expect(envelope.length).toBeLessThanOrEqual(32_771);

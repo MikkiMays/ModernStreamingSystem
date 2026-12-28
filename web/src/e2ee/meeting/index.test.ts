@@ -69,6 +69,7 @@ function stand({ broken }: { broken?: 'media' | 'transport' | 'session' | 'start
     approve: note('approve'),
     view: () => view(machine),
     peer: () => null,
+    chat: {} as Session['chat'],
     metrics: () => ({}),
     stop: () => {
       log.push('stop');

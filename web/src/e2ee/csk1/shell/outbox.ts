@@ -98,10 +98,10 @@ export class Outbox {
     void this.transport.post({ kind: 'need', data: bytes, to: entries.map((ask) => ask.member) });
   }
 
-  /** Отметка: «я на поколении `g`» (§10.5). Номер последнего сообщения чата — ноль, пока чата здесь нет. */
-  async beat(g: number): Promise<void> {
+  /** Отметка: «я на поколении `g`, последнее моё сообщение чата — `chatSeq`» (§10.5). */
+  async beat(g: number, chatSeq: number): Promise<void> {
     const { room, member } = this.identity;
-    const { bytes } = await buildBeat(room, member, g, 0, this.own(g).beat);
+    const { bytes } = await buildBeat(room, member, g, chatSeq, this.own(g).beat);
     void this.transport.post({ kind: 'beat', data: bytes });
   }
 

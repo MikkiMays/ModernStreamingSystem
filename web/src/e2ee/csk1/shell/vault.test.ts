@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { OwnGeneration, ReceivedGeneration } from '..';
-import { createMachine, type Input, PINNED_MAX, SECRETS_MAX } from '../state';
+import { createMachine, type Input, type Member, PINNED_MAX, SECRETS_MAX } from '../state';
 import { secretsOf, sequence } from '../test-kit';
 import { PEER_SECRETS_MAX, PEERS_SECRETS_MAX, Vault, wipeGeneration } from './vault';
 
@@ -51,6 +51,25 @@ describe('хранилище секретов [О3]', () => {
     vault.drop('row', 1);
     vault.drop('other', 1);
     expect(vault.counts()).toEqual({ own: 0, peers: 0 });
+  });
+
+  it('о каждом принятом поколении сказано, пока оно цело; об отказанном — нет', () => {
+    const seen: [Member | null, number, boolean][] = [];
+    const vault = new Vault((from, it) => seen.push([from, it.g, intact(it as OwnGeneration)]));
+    vault.putOwn(own(1));
+    vault.put('row', received(4));
+    for (let g = 5; g < 4 + PEER_SECRETS_MAX; g++) vault.put('row', received(g));
+    const known = seen.length;
+    expect(() => vault.put('row', received(1000))).toThrow();
+    expect(() => vault.put('row', received(4))).toThrow();
+    vault.wipe();
+    expect(() => vault.putOwn(own(2))).toThrow();
+    expect(seen).toHaveLength(known);
+    expect(seen.slice(0, 2)).toEqual([
+      [null, 1, true],
+      ['row', 4, true],
+    ]);
+    expect(seen.every(([, , whole]) => whole)).toBe(true);
   });
 
   it('шифратор на пятом: свои до четвёртого затёрты, пятое и построенное позже — целы', () => {
