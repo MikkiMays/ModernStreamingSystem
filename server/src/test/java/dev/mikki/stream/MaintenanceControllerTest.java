@@ -263,7 +263,8 @@ class MaintenanceControllerTest {
   void capabilitiesSayEncryptionIsOffByDefault() throws Exception {
     mvc.perform(get("/api/v1/capabilities"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.e2ee").value("off"));
+        .andExpect(jsonPath("$.e2ee").value("off"))
+        .andExpect(jsonPath("$.e2eeChat").value(false));
   }
 
   /** Окно идёт: наружу — отказ с кодом и сроком; возможности говорят о нём без пароля. */

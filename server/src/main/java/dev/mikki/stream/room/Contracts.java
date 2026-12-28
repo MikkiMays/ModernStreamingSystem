@@ -628,13 +628,39 @@ public final class Contracts {
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
           Boolean titleLocked,
       /**
-       * Режим шифрованной встречи (Р-176): {@code 1}. У открытой {@code null}, и поля в ответе нет.
-       * Видно всякому, у кого есть пропуск, — и из-за двери, и вышедшему: клиент решает по нему,
-       * как входить и что отправлять, и меняться режим не может.
+       * Режим шифрованной встречи (Р-176): {@code 1} — без чата, {@code 2} — с чатом (Р-202). У
+       * открытой {@code null}, и поля в ответе нет. Видно всякому, у кого есть пропуск, — и из-за
+       * двери, и вышедшему: клиент решает по нему, как входить и что отправлять, и меняться режим
+       * не может.
        */
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-          Integer e2ee) {}
+          Integer e2ee,
+      /**
+       * Чат встречи, где сообщения приходят конвертами (режим 2, Р-202): {@code messages} там пуст,
+       * а переписку читают страницами ({@link MessagePage}). У остальных встреч и у того, кто ждёт
+       * у двери или вышел, — {@code null}, и поля в ответе нет.
+       */
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          RoomChat chat) {}
+
+  /**
+   * Счёт чата: сколько сообщений хранится и номер последнего — {@code null}, если их нет. По нему
+   * клиент узнаёт, что пропустил, не получая самой переписки.
+   *
+   * <p>ЭТО ПОДСКАЗКА, а не часть снимка: счёт читают после комнаты, и он бывает новее её {@code
+   * sequence} — сообщение, которое в нём уже есть, придёт ещё и событием. Сверяют поэтому {@code
+   * last}, а не прибавляют к {@code count}. И убирать прочитанное с экрана он не повод никогда:
+   * ноль бывает и у встречи, которая в этом снимке ещё идёт, — её только что завершили.
+   */
+  public record RoomChat(long count, String last) {}
+
+  /**
+   * Страница переписки, от новых к старым. {@code older} — с чего просить следующую: указатель
+   * возвращают, как получили; {@code null} — старше ничего нет.
+   */
+  public record MessagePage(List<RoomState.Message> messages, String older) {}
 
   /**
    * Открытая доска глазами участника: кто открыл, когда и кому рисовать ({@code all}/{@code host}).

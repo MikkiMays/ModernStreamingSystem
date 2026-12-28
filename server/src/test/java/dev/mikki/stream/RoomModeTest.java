@@ -10,6 +10,7 @@ import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
+import dev.mikki.stream.config.StreamProperties.E2eeChat;
 import dev.mikki.stream.media.MediaGateway;
 import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.*;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -111,68 +113,81 @@ class RoomModeTest {
     var room = repository.get(admission.roomId(), false);
     assertThat(room.mode()).isEqualTo(column(admission.roomId()));
     assertThat(room.encrypted()).isEqualTo(room.mode() > 0);
-    return room.encrypted() ? "шифрованная" : "открытая";
+    assertThat(room.sealedChat()).isEqualTo(room.mode() == 2);
+    return List.of("открытая", "без чата", "с чатом").get(room.mode());
   }
 
-  /** Таблица решений: флаг, просьба, умение клиента. */
+  /**
+   * Таблица решений: флаг, просьба — и клиент: не умеет ничего, прежняя страница ({@code e2ee1}),
+   * новая ({@code e2ee1 e2ee2}) при выключенном и при включённом чате. Прежней страницы настройка
+   * чата не касается, как и клиента без умений; одно {@code e2ee2} умением шифровать не считается.
+   */
   @ParameterizedTest
   @CsvSource({
-    "OFF,      ,      нет, открытая",
-    "OFF,      ,      да,  открытая",
-    "OFF,      true,  нет, E2EE_UNAVAILABLE",
-    "OFF,      true,  да,  E2EE_UNAVAILABLE",
-    "OFF,      false, нет, открытая",
-    "OFF,      false, да,  открытая",
-    "OPTIN,    ,      нет, открытая",
-    "OPTIN,    ,      да,  открытая",
-    "OPTIN,    true,  нет, E2EE_CLIENT_REQUIRED",
-    "OPTIN,    true,  да,  шифрованная",
-    "OPTIN,    false, нет, открытая",
-    "OPTIN,    false, да,  открытая",
-    "DEFAULT,  ,      нет, открытая",
-    "DEFAULT,  ,      да,  шифрованная",
-    "DEFAULT,  true,  нет, E2EE_CLIENT_REQUIRED",
-    "DEFAULT,  true,  да,  шифрованная",
-    "DEFAULT,  false, нет, открытая",
-    "DEFAULT,  false, да,  открытая",
-    "REQUIRED, ,      нет, E2EE_CLIENT_REQUIRED",
-    "REQUIRED, ,      да,  шифрованная",
-    "REQUIRED, true,  нет, E2EE_CLIENT_REQUIRED",
-    "REQUIRED, true,  да,  шифрованная",
-    "REQUIRED, false, нет, E2EE_REQUIRED",
-    "REQUIRED, false, да,  E2EE_REQUIRED",
+    "OFF,      ,      открытая,             открытая,         открытая,         открытая",
+    "OFF,      true,  E2EE_UNAVAILABLE,     E2EE_UNAVAILABLE, E2EE_UNAVAILABLE, E2EE_UNAVAILABLE",
+    "OFF,      false, открытая,             открытая,         открытая,         открытая",
+    "OPTIN,    ,      открытая,             открытая,         открытая,         открытая",
+    "OPTIN,    true,  E2EE_CLIENT_REQUIRED, без чата,         без чата,         с чатом",
+    "OPTIN,    false, открытая,             открытая,         открытая,         открытая",
+    "DEFAULT,  ,      открытая,             без чата,         без чата,         с чатом",
+    "DEFAULT,  true,  E2EE_CLIENT_REQUIRED, без чата,         без чата,         с чатом",
+    "DEFAULT,  false, открытая,             открытая,         открытая,         открытая",
+    "REQUIRED, ,      E2EE_CLIENT_REQUIRED, без чата,         без чата,         с чатом",
+    "REQUIRED, true,  E2EE_CLIENT_REQUIRED, без чата,         без чата,         с чатом",
+    "REQUIRED, false, E2EE_REQUIRED,        E2EE_REQUIRED,    E2EE_REQUIRED,    E2EE_REQUIRED",
   })
-  void theModeIsDecidedAtCreation(E2ee flag, Boolean asked, String able, String outcome) {
+  void theModeIsDecidedAtCreation(
+      E2ee flag, Boolean asked, String unable, String older, String chatOff, String chatOn) {
     flag(flag);
-    assertThat(outcome(() -> rooms.create(request(asked), able(able.equals("да")))))
-        .isEqualTo(outcome);
+    decided(
+        caps -> rooms.create(request(asked), Entrant.UNKNOWN.able(caps)),
+        unable,
+        older,
+        chatOff,
+        chatOn);
   }
 
-  /** Встреча беседы Telegram просьбы не несёт: решают флаг и умение клиента. */
+  /** Встреча беседы Telegram просьбы не несёт: решают настройки и умения клиента. */
   @ParameterizedTest
   @CsvSource({
-    "OFF,      нет, открытая",
-    "OFF,      да,  открытая",
-    "OPTIN,    нет, открытая",
-    "OPTIN,    да,  открытая",
-    "DEFAULT,  нет, открытая",
-    "DEFAULT,  да,  шифрованная",
-    "REQUIRED, нет, E2EE_CLIENT_REQUIRED",
-    "REQUIRED, да,  шифрованная",
+    "OFF,      открытая,             открытая, открытая, открытая",
+    "OPTIN,    открытая,             открытая, открытая, открытая",
+    "DEFAULT,  открытая,             без чата, без чата, с чатом",
+    "REQUIRED, E2EE_CLIENT_REQUIRED, без чата, без чата, с чатом",
   })
-  void aPlaceMeetingIsDecidedAsUnnamed(E2ee flag, String able, String outcome) {
+  void aPlaceMeetingIsDecidedAsUnnamed(
+      E2ee flag, String unable, String older, String chatOff, String chatOn) {
     flag(flag);
-    var admin =
-        new Entrant(Secrets.hash("identity:" + UUID.randomUUID()), null)
-            .able(able.equals("да") ? ABLE : Set.of());
-    assertThat(
-            outcome(
-                () ->
-                    rooms.createByIdentity(
-                        new Create(UUID.randomUUID(), "Встреча беседы", "Анна", false),
-                        new RoomService.Look("telegram", null),
-                        admin)))
-        .isEqualTo(outcome);
+    decided(
+        caps ->
+            rooms.createByIdentity(
+                new Create(UUID.randomUUID(), "Встреча беседы", "Анна", false),
+                new RoomService.Look("telegram", null),
+                new Entrant(Secrets.hash("identity:" + UUID.randomUUID()), null).able(caps)),
+        unable,
+        older,
+        chatOff,
+        chatOn);
+  }
+
+  void decided(
+      java.util.function.Function<Set<String>, Admission> create,
+      String unable,
+      String older,
+      String chatOff,
+      String chatOn) {
+    for (var chat : E2eeChat.values()) {
+      doReturn(chat).when(config).e2eeChat();
+      assertThat(outcome(() -> create.apply(Set.of()))).as("не умеет, %s", chat).isEqualTo(unable);
+      assertThat(outcome(() -> create.apply(Set.of(ClientCaps.E2EE2))))
+          .as("одно e2ee2, %s", chat)
+          .isEqualTo(unable);
+      assertThat(outcome(() -> create.apply(ABLE))).as("прежняя, %s", chat).isEqualTo(older);
+      assertThat(outcome(() -> create.apply(E2eeMeetings.WITH_CHAT)))
+          .as("новая, %s", chat)
+          .isEqualTo(chat == E2eeChat.ON ? chatOn : chatOff);
+    }
   }
 
   /**
@@ -249,31 +264,37 @@ class RoomModeTest {
   }
 
   /** Режим не меняют ни команды, ни настройки, ни конец встречи, ни открытие заново. */
-  @Test
-  void theModeOutlivesEverythingThatHappensToTheMeeting() {
-    var host = encrypted();
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void theModeOutlivesEverythingThatHappensToTheMeeting(int mode) {
+    doReturn(mode == 2 ? E2eeChat.ON : E2eeChat.OFF).when(config).e2eeChat();
+    var page = Entrant.UNKNOWN.able(E2eeMeetings.WITH_CHAT);
+    flag(E2ee.OPTIN);
+    var host = rooms.create(request(true), page);
     var guest =
         rooms.join(
             host.roomId(),
             new Join(UUID.randomUUID(), host.inviteUrl().split("invite=")[1], "Борис"),
-            able(true));
-    assertThat(column(host.roomId())).isEqualTo(1);
+            page);
+    assertThat(column(host.roomId())).isEqualTo(mode);
     command(host, "self.deafen", "true");
-    assertThat(column(host.roomId())).isEqualTo(1);
+    assertThat(column(host.roomId())).isEqualTo(mode);
     command(host, "invite.create", null);
     command(guest, "leave", null);
     rooms.roomSettings(host.roomId(), host.credential(), new RoomSettings("Другое имя", true));
     rooms.integrationSettings(host.roomId(), host.credential(), false);
-    assertThat(column(host.roomId())).isEqualTo(1);
+    assertThat(column(host.roomId())).isEqualTo(mode);
+    // Ни одна настройка идущей встречи не касается: ни шифрование, ни чат.
     flag(E2ee.OFF);
+    doReturn(mode == 2 ? E2eeChat.OFF : E2eeChat.ON).when(config).e2eeChat();
     command(host, "close", null);
-    assertThat(column(host.roomId())).isEqualTo(1);
+    assertThat(column(host.roomId())).isEqualTo(mode);
 
     var again =
         rooms.joinSaved(
-            host.roomId(), host.participantId(), new Rejoin(UUID.randomUUID(), "Анна"), able(true));
+            host.roomId(), host.participantId(), new Rejoin(UUID.randomUUID(), "Анна"), page);
     assertThat(rooms.read(again.roomId()).closedAt).isNull();
-    assertThat(column(host.roomId())).isEqualTo(1);
+    assertThat(column(host.roomId())).isEqualTo(mode);
     assertThat(rooms.read(host.roomId()).encrypted()).isTrue();
   }
 

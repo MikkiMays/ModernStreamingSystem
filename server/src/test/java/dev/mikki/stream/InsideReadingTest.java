@@ -110,7 +110,9 @@ class InsideReadingTest {
     command(by, "message.send", text);
   }
 
+  /** Снимок этого человека; переписка страницами ({@code /messages}) — всегда та же, что в нём. */
   Snapshot seen(Admission by) {
+    MessagePagesTest.same(rooms, by);
     return rooms.snapshot(by.roomId(), by.credential());
   }
 

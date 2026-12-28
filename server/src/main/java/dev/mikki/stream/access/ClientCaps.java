@@ -19,6 +19,9 @@ public final class ClientCaps {
   /** Клиент шифрует встречу сам — режим 1 столбца {@code rooms.e2ee} (Р-176). */
   public static final String E2EE1 = "e2ee1";
 
+  /** И запечатывает чат — режим 2; называют его вместе с {@link #E2EE1} (Р-202). */
+  public static final String E2EE2 = "e2ee2";
+
   /** От одного до восьми слов через один пробел — целиком, а не «что удалось разобрать». */
   private static final Pattern FORM = Pattern.compile("[a-z0-9]{1,16}(?: [a-z0-9]{1,16}){0,7}");
 

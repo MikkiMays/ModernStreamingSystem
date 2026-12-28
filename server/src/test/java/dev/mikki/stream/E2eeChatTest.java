@@ -7,10 +7,13 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import dev.mikki.stream.access.ClientCaps;
+import dev.mikki.stream.access.Entrant;
 import dev.mikki.stream.api.RequestGuard;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.media.MediaGateway;
+import dev.mikki.stream.media.MediaService;
 import dev.mikki.stream.room.*;
 import dev.mikki.stream.room.Contracts.*;
 import dev.mikki.stream.shared.Json;
@@ -38,8 +41,7 @@ import org.springframework.web.context.WebApplicationContext;
 
 /**
  * Чат шифрованной встречи: сообщение приходит конвертом, и ядро хранит его, как прислали. История —
- * то же кольцо, но ограничена ещё и объёмом: конверт длиннее открытого текста, а снимок с ней
- * получает каждый входящий.
+ * то же кольцо, но ограничена ещё и объёмом: конверт длиннее открытого текста.
  */
 @SpringBootTest(
     properties = {
@@ -48,7 +50,8 @@ import org.springframework.web.context.WebApplicationContext;
       "stream.files-root=./.local/test-uploads",
       "stream.abuse.human-check=off",
       "stream.chat.room-history-bytes=1048576",
-      "stream.e2ee=optin"
+      "stream.e2ee=optin",
+      "stream.e2ee-chat=on"
     })
 @ActiveProfiles("local")
 @ExtendWith(OutputCaptureExtension.class)
@@ -57,6 +60,8 @@ class E2eeChatTest {
   static final int LONGEST = 32_771;
 
   @Autowired RoomService rooms;
+  @Autowired MediaService media;
+  @Autowired RetentionMeter retention;
   @Autowired JdbcClient jdbc;
   @Autowired StreamProperties config;
   @Autowired RequestGuard guard;
@@ -117,10 +122,16 @@ class E2eeChatTest {
           .list();
     }
 
+    /** Переписка, какой её читает Анна: страницами, от старых к новым. */
     List<String> shown() {
-      return rooms.snapshot(anna.roomId(), anna.credential()).messages().stream()
-          .map(RoomState.Message::text)
-          .toList();
+      var texts = new ArrayList<String>();
+      String before = null;
+      do {
+        var page = rooms.messages(anna.roomId(), anna.credential(), before, 50);
+        page.messages().forEach(message -> texts.add(message.text()));
+        before = page.older();
+      } while (before != null);
+      return texts.reversed();
     }
   }
 
@@ -267,6 +278,114 @@ class E2eeChatTest {
     said.add(talk.envelope(LONGEST));
     assertThat(talk.stored()).containsExactlyElementsOf(said.subList(41, 72));
     assertThat(talk.shown()).containsExactlyElementsOf(said.subList(41, 72));
+  }
+
+  /** Таблицы базы, в которых ещё есть след этого текста. */
+  List<String> holding(String text) {
+    return jdbc
+        .sql(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema=CURRENT_SCHEMA"
+                + " AND table_type='BASE TABLE'")
+        .query(String.class)
+        .list()
+        .stream()
+        .filter(
+            table ->
+                jdbc.sql("SELECT * FROM \"" + table + "\"")
+                    .query()
+                    .listOfRows()
+                    .toString()
+                    .contains(text))
+        .toList();
+  }
+
+  /**
+   * Конец встречи стирает её конверты отовсюду: из переписки и из журнала событий, где лежали их
+   * копии (Р-202). Прочитанное остаётся только на экранах. Соседней встречи это не касается, а итог
+   * встречи помнит, сколько в ней сказали.
+   */
+  @Test
+  void theEndErasesTheEnvelopes() {
+    var talk = new Talk(create(rooms, false), 1);
+    var neighbour = new Talk(create(rooms, false), 0);
+    // Оба на связи: встреча началась, и у неё есть строка итогов.
+    var seen = new HashMap<String, String>();
+    for (var one : talk.voices) seen.put(one.participantId(), "PA_" + one.participantId());
+    media.observe(talk.anna.roomId(), seen, now.incrementAndGet());
+    talk.say(message("e1:PRIMETNOE", null));
+    talk.say(message("e1:PRIMETNOE2", null));
+    neighbour.say(message("e1:SOSEDNEE", null));
+    assertThat(holding("PRIMETNOE")).containsExactlyInAnyOrder("messages", "room_events");
+    double messages = retention.deleted("message");
+    double events = retention.deleted("room_event");
+    long journal =
+        jdbc.sql("SELECT COUNT(*) FROM room_events WHERE room_id=?")
+            .param(talk.anna.roomId())
+            .query(Long.class)
+            .single();
+
+    talk.say(new Command(UUID.randomUUID(), "close", null, null, 0));
+    assertThat(holding("PRIMETNOE")).isEmpty();
+    assertThat(holding("SOSEDNEE")).containsExactlyInAnyOrder("messages", "room_events");
+    assertThat(retention.deleted("message") - messages).isEqualTo(2);
+    assertThat(retention.deleted("room_event") - events).isEqualTo(journal);
+    assertThat(
+            jdbc.sql("SELECT messages FROM meeting_stats WHERE room_id=?")
+                .param(talk.anna.roomId())
+                .query(Integer.class)
+                .single())
+        .isEqualTo(2);
+
+    // Кто был до конца, видит завершённую встречу без переписки — и снимком, и страницей.
+    for (var stayed : talk.voices) {
+      var last = rooms.snapshot(stayed.roomId(), stayed.credential());
+      assertThat(last.closedAt()).isNotNull();
+      assertThat(last.chat()).isEqualTo(new RoomChat(0, null));
+      assertThat(rooms.messages(stayed.roomId(), stayed.credential(), null, 50))
+          .isEqualTo(new MessagePage(List.of(), null));
+    }
+  }
+
+  /** Встреча без чата: конверт, который прежний образ ядра ещё принимал, её конец тоже уносит. */
+  @Test
+  void theEndErasesWhatAnOlderCoreTook() {
+    var anna =
+        rooms.create(
+            new Create(UUID.randomUUID(), "Планёрка", "Анна", false, null, null, null, null, true),
+            Entrant.UNKNOWN.able(Set.of(ClientCaps.E2EE1)));
+    assertThat(rooms.read(anna.roomId()).mode()).isEqualTo(1);
+    lying(anna, 3, 40);
+    var talk = new Talk(anna, 0);
+    talk.say(new Command(UUID.randomUUID(), "close", null, null, 0));
+    assertThat(talk.stored()).isEmpty();
+  }
+
+  /**
+   * Встречу завершил прежний образ ядра, и её конверты остались: открытая заново начинается без
+   * них.
+   */
+  @Test
+  void aReopenedMeetingStartsWithoutTheOldEnvelopes() {
+    var talk = new Talk(create(rooms, false), 0);
+    var host = talk.anna;
+    talk.say(new Command(UUID.randomUUID(), "close", null, null, 0));
+    lying(host, 3, 40);
+    now.addAndGet(1000);
+    var again =
+        rooms.joinSaved(
+            host.roomId(), host.participantId(), new Rejoin(UUID.randomUUID(), "Анна"), ABLE);
+    assertThat(talk.stored()).isEmpty();
+    assertThat(again.snapshot().chat()).isEqualTo(new RoomChat(0, null));
+  }
+
+  /** Открытую встречу после конца ещё час читают те, кто в ней был, — как и прежде. */
+  @Test
+  void anOpenMeetingIsReadAfterItsEnd() {
+    var talk = new Talk(rooms.create(new Create(UUID.randomUUID(), "Открытая", "Анна", false)), 0);
+    talk.say(message(null, "Открыто"));
+    talk.say(new Command(UUID.randomUUID(), "close", null, null, 0));
+    assertThat(talk.shown()).containsExactly("Открыто");
+    assertThat(holding("Открыто")).containsExactlyInAnyOrder("messages", "room_events");
   }
 
   /** Сообщения, которые уже лежат в кольце: старше любого следующего, по порядку. */

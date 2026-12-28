@@ -96,7 +96,9 @@ public class OpenApiConfig {
               "GarticGuess",
               "BoardView",
               "E2eeCards",
-              "E2eeCard")) {
+              "E2eeCard",
+              "RoomChat",
+              "MessagePage")) {
         var schema = schemas.get(name);
         if (schema != null && schema.getProperties() != null)
           schema.setRequired(new ArrayList<>(schema.getProperties().keySet()));
@@ -133,7 +135,8 @@ public class OpenApiConfig {
                   "board",
                   "endReason",
                   "titleLocked",
-                  "e2ee"));
+                  "e2ee",
+                  "chat"));
       // «Вы ещё здесь?» спрашивают не всегда (A2, E10-B).
       schemas.get("RoomYou").getRequired().remove("presenceBy");
       // Обслуживание (W1b) — поле новое: веб новее ядра (пока выкатка идёт) не должен его
@@ -143,6 +146,7 @@ public class OpenApiConfig {
       schemas.get("Capabilities").getRequired().remove("maintenanceWindow");
       // Шифрованные встречи (Р-176): веб новее ядра — тот же случай, что у `maintenance`.
       schemas.get("Capabilities").getRequired().remove("e2ee");
+      schemas.get("Capabilities").getRequired().remove("e2eeChat");
       // Страна узла (R200): реестр до флагов её не знает — поля нет.
       schemas.get("MediaNodeInfo").getRequired().remove("country");
       // Замена узла при ручном выборе (R200) — редкость: обычно поля нет.
@@ -229,7 +233,10 @@ public class OpenApiConfig {
               Map.entry("EventPayload", List.of("message", "screenId", "participantId")),
               Map.entry("Replay", List.of("snapshot")),
               // Записи о картинке у участника может не быть.
-              Map.entry("E2eeCard", List.of("profile")));
+              Map.entry("E2eeCard", List.of("profile")),
+              // Сообщений ещё не было; старше этой страницы ничего нет.
+              Map.entry("RoomChat", List.of("last")),
+              Map.entry("MessagePage", List.of("older")));
       nullable.forEach(
           (name, fields) -> {
             var schema = schemas.get(name);

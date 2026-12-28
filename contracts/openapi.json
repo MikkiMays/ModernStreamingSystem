@@ -293,6 +293,9 @@
           "e2ee": {
             "type": "string"
           },
+          "e2eeChat": {
+            "type": "boolean"
+          },
           "favoritesMax": {
             "format": "int32",
             "type": "integer"
@@ -3164,6 +3167,27 @@
         ],
         "type": "object"
       },
+      "MessagePage": {
+        "properties": {
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": "array"
+          },
+          "older": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "messages",
+          "older"
+        ],
+        "type": "object"
+      },
       "Moved": {
         "properties": {
           "id": {
@@ -4398,6 +4422,25 @@
         },
         "type": "object"
       },
+      "RoomChat": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "last"
+        ],
+        "type": "object"
+      },
       "RoomFlags": {
         "properties": {
           "pinned": {
@@ -4846,6 +4889,9 @@
                 "type": "null"
               }
             ]
+          },
+          "chat": {
+            "$ref": "#/components/schemas/RoomChat"
           },
           "chess": {
             "oneOf": [
@@ -8273,6 +8319,63 @@
               "*/*": {
                 "schema": {
                   "$ref": "#/components/schemas/MediaToken"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "api-controller"
+        ]
+      }
+    },
+    "/api/v1/rooms/{id}/messages": {
+      "get": {
+        "operationId": "messages",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagePage"
                 }
               }
             },

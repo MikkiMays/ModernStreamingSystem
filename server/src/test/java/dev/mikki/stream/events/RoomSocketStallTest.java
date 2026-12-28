@@ -34,6 +34,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -222,6 +223,12 @@ class RoomSocketStallTest {
   /** Рассылок нет ни в очереди, ни в работе, и всё принятое сокетами ушло в сеть. */
   void settled() {
     until(socket::quiet, 20_000, "рассылка кончилась");
+  }
+
+  /** Рассылок не осталось, хотя чья-то сеть ещё стоит: поздний проход ничего уже не пропустит. */
+  static void spread(RoomSocket socket) {
+    var deliveries = (AtomicInteger) ReflectionTestUtils.getField(socket, "deliveries");
+    until(() -> deliveries.get() == 0, 5000, "рассылка кончилась");
   }
 
   /** Встреча на шестерых: первый — тот, у кого встанет сеть, остальные здоровы. */
@@ -440,6 +447,42 @@ class RoomSocketStallTest {
     assertThat(meeting.stalled.sequences().stream().filter(s -> s >= first).toList())
         .isEqualTo(LongStream.rangeClosed(first, last).boxed().toList());
     assertThat(held.sequence()).isEqualTo(last);
+  }
+
+  /**
+   * Встреча кончилась, пока очередь сокета стояла выше порога. Номер завершённой встречи ядро уже
+   * забыло, но что сокет пропустили, помнит: ожив, он узнаёт о конце первым же секундным проходом,
+   * а не редким.
+   */
+  @Test
+  void theEndReachesTheOneWhoWasSkippedAtOnce() throws Exception {
+    var meeting = new Meeting();
+    var held = socket.connection(meeting.stalled.session.getId());
+    meeting.stall();
+    var text = "ю".repeat(3000);
+    for (int i = 0; held.outbox.pending() <= BACKLOG; i++) {
+      long sequence = say(meeting.host, i + text);
+      for (var one : meeting.healthy)
+        assertThat(one.latch(sequence).await(2, TimeUnit.SECONDS)).isTrue();
+    }
+    spread(socket);
+    double skipped = skipped();
+    rooms.command(
+        meeting.host.roomId(),
+        meeting.host.credential(),
+        new Command(UUID.randomUUID(), "close", null, null, 0));
+    long end = rooms.read(meeting.host.roomId()).sequence;
+    until(() -> skipped() > skipped, 2000, "досылка пропущена");
+    spread(socket);
+    assertThat(rooms.latest(meeting.host.roomId())).as("номер забыт").isNegative();
+
+    meeting.stalled.release();
+    settled();
+    assertThat(held.sequence()).isLessThan(end);
+    socket.catchUp();
+    settled();
+    assertThat(held.sequence()).isEqualTo(end);
+    assertThat(meeting.stalled.sequences()).endsWith(end).isSorted().doesNotHaveDuplicates();
   }
 
   /**

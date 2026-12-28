@@ -39,6 +39,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
       "stream.files-root=./.local/test-uploads",
       "stream.abuse.human-check=off",
       "stream.e2ee=optin",
+      "stream.e2ee-chat=on",
       "logging.level.org.springframework=DEBUG"
     })
 @ActiveProfiles("local")

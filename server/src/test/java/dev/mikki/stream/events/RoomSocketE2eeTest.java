@@ -69,7 +69,8 @@ import org.springframework.web.socket.WebSocketSession;
       "stream.abuse.per-ip.socket-opens=off",
       "stream.abuse.per-member.chat-messages=off",
       "stream.abuse.per-ip.chat-messages=off",
-      "stream.e2ee=optin"
+      "stream.e2ee=optin",
+      "stream.e2ee-chat=on"
     })
 @ActiveProfiles("local")
 @ExtendWith(OutputCaptureExtension.class)
@@ -600,11 +601,11 @@ class RoomSocketE2eeTest {
   }
 
   /**
-   * История шифрованной встречи на потолке — самый тяжёлый её снимок — помещается в очередь сокета
-   * и доходит до входящего.
+   * История шифрованной встречи на потолке входящему ничего не стоит: снимок несёт только счёт и
+   * номер последнего сообщения (Р-202), а саму переписку читают страницами.
    */
   @Test
-  void aSnapshotWithAFullHistoryReachesTheOneWhoEnters() throws Exception {
+  void aFullHistoryDoesNotWeighDownTheOneWhoEnters() throws Exception {
     var anna = E2eeMeetings.create(rooms, false);
     var boris = E2eeMeetings.join(rooms, anna, "Борис");
     long bytes = config.chat().roomHistoryBytes();
@@ -615,13 +616,13 @@ class RoomSocketE2eeTest {
     }
     var client = new Client(boris);
     settled();
-    var messages = client.of("snapshot").getFirst().path("snapshot").path("messages");
-    assertThat(messages).hasSize(fits);
-    assertThat(messages.get(fits - 1).path("text").asText())
-        .startsWith("e1:%05dA".formatted(fits + 2));
-    assertThat((long) client.texts.get(1).length())
-        .isGreaterThan(bytes - 32_771)
-        .isLessThan(config.socket().outboxBytes() / 2);
+    var newest = rooms.messages(boris.roomId(), boris.credential(), null, 1).messages().getFirst();
+    assertThat(newest.text()).startsWith("e1:%05dA".formatted(fits + 2));
+    var snapshot = client.of("snapshot").getFirst().path("snapshot");
+    assertThat(snapshot.path("messages")).isEmpty();
+    assertThat(snapshot.path("chat").path("count").asInt()).isEqualTo(fits);
+    assertThat(snapshot.path("chat").path("last").asText()).isEqualTo(newest.id());
+    assertThat(client.texts.get(1)).hasSizeLessThan(32_771).doesNotContain("AAAA");
     assertThat(client.connection().outbox.closed()).isFalse();
   }
 
@@ -654,6 +655,41 @@ class RoomSocketE2eeTest {
     meeting.b.release();
     settled();
     assertThat(meeting.b.data()).contains("AAAA");
+  }
+
+  /**
+   * Конец шифрованной встречи стирает её журнал, и догнать отставшему нечем. Ожив, он узнаёт о
+   * конце первым же секундным проходом — снимком завершённой встречи.
+   */
+  @Test
+  void theOneWhoWasSkippedLearnsOfTheEndAtOnce() throws Exception {
+    var meeting = new Meeting();
+    meeting.stallBoris();
+    var held = meeting.b.connection();
+    for (int i = 0; held.outbox.pending() <= BACKLOG; i++) {
+      var said = E2eeMeetings.message("e1:SAID" + i + "A".repeat(3000), null);
+      long sequence = relay(meeting.anna, said).sequence();
+      until(() -> held.sequence() == sequence, 2000, "сообщение в очереди");
+    }
+    RoomSocketStallTest.spread(socket);
+    // Это сообщение ему уже не кладут, а конец сотрёт его из журнала.
+    var close = new Command(UUID.randomUUID(), "close", null, null, 0);
+    for (var one : List.of(E2eeMeetings.message("e1:LOST", null), close)) {
+      double skipped = skipped();
+      relay(meeting.anna, one);
+      until(() -> skipped() > skipped, 2000, "досылка пропущена");
+      RoomSocketStallTest.spread(socket);
+    }
+    meeting.b.release();
+    settled();
+    assertThat(meeting.b.of("snapshot")).hasSize(1);
+    socket.catchUp();
+    settled();
+    var last = meeting.b.of("snapshot").getLast().path("snapshot");
+    assertThat(last.path("closedAt").asLong()).isPositive();
+    assertThat(last.path("chat").path("count").asInt()).isZero();
+    assertThat(held.sequence()).isEqualTo(last.path("sequence").asLong());
+    assertThat(meeting.b.texts).noneMatch(text -> text.contains("LOST"));
   }
 
   /** Переполнить очередь надёжного пересылаемое не может: места в ней ему не нужно. */

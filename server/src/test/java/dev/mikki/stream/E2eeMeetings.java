@@ -10,12 +10,16 @@ import java.util.*;
 
 /**
  * Шифрованная встреча в тестах: создать, войти, прислать сообщение шифрования. Ядру такой встречи
- * нужен {@code stream.e2ee=optin}. Тела сообщений — выдуманные: ядро их не разбирает.
+ * нужен {@code stream.e2ee=optin}, а с чатом (режим 2) — ещё и {@code stream.e2ee-chat=on}. Тела
+ * сообщений — выдуманные: ядро их не разбирает.
  */
 public final class E2eeMeetings {
   private E2eeMeetings() {}
 
-  static final Entrant ABLE = Entrant.UNKNOWN.able(Set.of(ClientCaps.E2EE1));
+  /** Умения страницы, которая запечатывает и чат; прежняя знает только первое. */
+  static final Set<String> WITH_CHAT = Set.of(ClientCaps.E2EE1, ClientCaps.E2EE2);
+
+  static final Entrant ABLE = Entrant.UNKNOWN.able(WITH_CHAT);
 
   public static Admission create(RoomService rooms, boolean approval) {
     return rooms.create(

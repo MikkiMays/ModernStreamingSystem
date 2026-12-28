@@ -372,7 +372,8 @@ class E2eeCardsTest {
 
   /**
    * Карточки не переживают встречу, каким бы путём она ни кончилась: комната живёт дольше — её
-   * сохраняют и открывают заново, — и карточки прежних встреч копились бы в ней.
+   * сохраняют и открывают заново, — и карточки прежних встреч копились бы в ней. Копий в журнале
+   * событий не остаётся тоже (Р-202): в нём одно событие — сам конец.
    */
   @Test
   void cardsEndWithTheMeeting() {
@@ -399,6 +400,13 @@ class E2eeCardsTest {
           assertThat(rooms.read(anna.roomId()).closedAt).as(who).isNotNull();
           assertThat(stored(anna)).as(who).isEmpty();
           assertThat(retention.deleted("e2ee_card") - counted).as(who).isEqualTo(2);
+          assertThat(
+                  jdbc.sql("SELECT sequence FROM room_events WHERE room_id=?")
+                      .param(anna.roomId())
+                      .query(Long.class)
+                      .list())
+              .as(who)
+              .containsExactly(rooms.read(anna.roomId()).sequence);
           assertThat(stored(neighbour)).containsOnly(entry(neighbour.participantId(), foreign));
         });
   }

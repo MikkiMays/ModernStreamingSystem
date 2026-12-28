@@ -64,7 +64,9 @@ public class ApiController {
       List<MediaNodeInfo> nodes,
       // Шифрованные встречи (Р-176): `off`, `optin`, `default` или `required` — предлагать ли их
       // при создании. Режим самой встречи — в её снимке.
-      String e2ee) {}
+      String e2ee,
+      // Будет ли у новой шифрованной встречи чат (Р-202) — для слов на экране создания.
+      boolean e2eeChat) {}
 
   public record MediaNodeInfo(
       String id,
@@ -196,7 +198,8 @@ public class ApiController {
                         n.control(),
                         n.country()))
             .toList(),
-        config.e2ee().wire());
+        config.e2ee().wire(),
+        config.e2eeChat() == StreamProperties.E2eeChat.ON);
   }
 
   /*
@@ -289,6 +292,21 @@ public class ApiController {
   public List<dev.mikki.stream.game.DurakSummary> durakGames(
       @PathVariable UUID id, @RequestHeader("Authorization") String credential) {
     return rooms.durakGames(id.toString(), credential);
+  }
+
+  /**
+   * Переписка встречи страницами, от новых к старым (Р-202). {@code before} — указатель {@code
+   * older} прежней страницы; без него — самые новые. На странице не больше {@code limit} сообщений
+   * и не больше {@link RoomService#PAGE_BYTES} содержимого, но хотя бы одно.
+   */
+  @GetMapping("/rooms/{id}/messages")
+  public Contracts.MessagePage messages(
+      @PathVariable UUID id,
+      @RequestHeader("Authorization") String credential,
+      @RequestParam(required = false) String before,
+      @RequestParam(defaultValue = "" + RoomService.PAGE_MESSAGES) int limit) {
+    if (limit < 1 || limit > RoomService.PAGE_MESSAGES) throw new IllegalArgumentException("limit");
+    return rooms.messages(id.toString(), credential, before, limit);
   }
 
   @PostMapping("/rooms/join-by-code")

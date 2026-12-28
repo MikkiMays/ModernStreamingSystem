@@ -33,8 +33,9 @@ import org.springframework.web.context.WebApplicationContext;
 
 /**
  * Возвращение в шифрованную встречу со старым номером события. Ленту вернувшийся получает, пока она
- * укладывается в объём истории; длиннее — снимок, как после обрезки журнала. Открытая заново
- * встреча журнала прежней не продолжает. Открытых встреч это не касается.
+ * недлинна: во встрече с чатом — 256 КиБ (Р-202), без чата — объём истории; длиннее — снимок, как
+ * после обрезки журнала. Конец встречи стирает её журнал: в нём остаётся одно событие — сам конец.
+ * Открытых встреч это не касается.
  */
 @SpringBootTest(
     properties = {
@@ -45,7 +46,8 @@ import org.springframework.web.context.WebApplicationContext;
       "stream.abuse.per-member.chat-messages=off",
       "stream.abuse.per-ip.chat-messages=off",
       "stream.chat.room-history-bytes=1048576",
-      "stream.e2ee=optin"
+      "stream.e2ee=optin",
+      "stream.e2ee-chat=on"
     })
 @ActiveProfiles("local")
 class E2eeReturnTest {
@@ -102,9 +104,13 @@ class E2eeReturnTest {
         .single();
   }
 
-  /** Писать, пока лента после номера не станет длиннее объёма истории. */
+  /** Сколько ленты получает вернувшийся во встречу с чатом. */
+  static final int FEED = 262_144;
+
+  /** Писать, пока лента после номера не станет длиннее, чем её досылают. */
   void outgrow(Admission by, boolean encrypted, long after) {
-    while (weight(by, after) <= config.chat().roomHistoryBytes()) say(by, encrypted);
+    long limit = encrypted ? FEED : config.chat().roomHistoryBytes();
+    while (weight(by, after) <= limit) say(by, encrypted);
   }
 
   List<Long> sequences(Admission meeting) {
@@ -133,14 +139,65 @@ class E2eeReturnTest {
     assertThat(replay.reset()).isTrue();
     assertThat(replay.events()).isEmpty();
     assertThat(replay.snapshot().sequence()).isEqualTo(sequence(anna));
-    assertThat(replay.snapshot().messages()).isNotEmpty();
+    // Самих сообщений в нём нет, но видно, что они были: последние — первой страницей.
+    var chat = replay.snapshot().chat();
+    assertThat(replay.snapshot().messages()).isEmpty();
+    var page = rooms.messages(boris.roomId(), boris.credential(), null, 50);
+    assertThat(page.messages().getFirst().id()).isEqualTo(chat.last());
+    assertThat(chat.count()).isGreaterThan(FEED / 40_000);
 
     // На одно событие ближе лента укладывается — и уходит лентой: снимок здесь был бы лишним.
-    assertThat(weight(anna, after + 1)).isLessThanOrEqualTo(config.chat().roomHistoryBytes());
+    assertThat(weight(anna, after + 1)).isLessThanOrEqualTo(FEED);
     var closer = rooms.replay(boris.roomId(), boris.credential(), after + 1);
     assertThat(closer.reset()).isFalse();
     assertThat(closer.snapshot()).isNull();
     assertThat(numbers(closer)).isEqualTo(between(after + 1, sequence(anna)));
+  }
+
+  /** Встреча без чата: ленте прежний предел — объём истории. */
+  @Test
+  void aMeetingWithoutChatKeepsItsLimit() {
+    var anna =
+        rooms.create(
+            new Create(UUID.randomUUID(), "Планёрка", "Анна", false, null, null, null, null, true),
+            dev.mikki.stream.access.Entrant.UNKNOWN.able(
+                Set.of(dev.mikki.stream.access.ClientCaps.E2EE1)));
+    long after = sequence(anna);
+    command(anna, E2eeMeetings.post("card", card(anna.participantId(), "карточка")));
+    long limit = config.chat().roomHistoryBytes();
+    pad(anna, limit);
+    assertThat(rooms.replay(anna.roomId(), anna.credential(), after).reset()).isFalse();
+    pad(anna, limit + 1);
+    var longer = rooms.replay(anna.roomId(), anna.credential(), after);
+    assertThat(longer.reset()).isTrue();
+    assertThat(longer.snapshot().chat()).isNull();
+  }
+
+  /** То же у встречи с чатом: предел — включительно. */
+  @Test
+  void theFeedLimitItselfFits() {
+    var anna = create(rooms, false);
+    long after = sequence(anna);
+    say(anna, true);
+    pad(anna, FEED);
+    assertThat(rooms.replay(anna.roomId(), anna.credential(), after).reset()).isFalse();
+    pad(anna, FEED + 1);
+    assertThat(rooms.replay(anna.roomId(), anna.credential(), after).reset()).isTrue();
+  }
+
+  /** Дополнить последнее событие пробелами до этого веса: JSON от них не меняется. */
+  void pad(Admission meeting, long bytes) {
+    long last = sequence(meeting);
+    var body =
+        jdbc.sql("SELECT body FROM room_events WHERE room_id=? AND sequence=?")
+            .params(meeting.roomId(), last)
+            .query(String.class)
+            .single();
+    body = body.stripTrailing();
+    int length = body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    jdbc.sql("UPDATE room_events SET body=? WHERE room_id=? AND sequence=?")
+        .params(body + " ".repeat((int) bytes - length), meeting.roomId(), last)
+        .update();
   }
 
   @Test
@@ -227,9 +284,14 @@ class E2eeReturnTest {
     command(boris, E2eeMeetings.post("card", card));
     command(boris, E2eeMeetings.post("profile", "AAAA"));
     finish(anna);
-    // Последнее событие встречи — её конец; его рассылают, и до открытия заново журнал цел.
+    // Встречу завершил прежний образ ядра: её журнал он оставил как был.
     long last = sequence(anna);
-    assertThat(sequences(anna)).endsWith(last);
+    assertThat(sequences(anna)).containsExactly(last);
+    jdbc.sql(
+            "INSERT INTO room_events(room_id,sequence,body,expires_at)"
+                + " SELECT room_id, sequence-1, body, expires_at FROM room_events WHERE room_id=?")
+        .param(anna.roomId())
+        .update();
     int journal = sequences(anna).size();
     double counted = retention.deleted("room_event");
 
@@ -245,24 +307,52 @@ class E2eeReturnTest {
     }
   }
 
-  /** Ленту завершённой встречи читает тот, кто был в ней до конца; вышедший раньше — нет. */
+  /**
+   * О конце узнаёт каждый, кто был во встрече до него: кто получил всё — последним событием, кто
+   * отстал — снимком завершённой встречи. Ленты с карточками и конвертами после конца не получает
+   * никто (Р-202), а вышедший раньше видит встречу из-за двери.
+   */
   @Test
-  void whoStayedToTheEndStillReadsTheFeed() {
+  void whoStayedToTheEndLearnsThatItIsOver() {
     var anna = create(rooms, false);
     var boris = join(rooms, anna, "Борис");
     var gleb = join(rooms, anna, "Глеб");
     long start = sequence(anna);
     var card = card(boris.participantId(), "прежняя");
     command(boris, E2eeMeetings.post("card", card));
+    command(boris, message("e1:PRIMETNOE", null));
     command(gleb, new Command(UUID.randomUUID(), "leave", null, null, 0));
+    long before = sequence(anna);
     finish(anna);
-    var stayed = rooms.replay(anna.roomId(), anna.credential(), start);
-    assertThat(stayed.reset()).isFalse();
-    assertThat(numbers(stayed)).isEqualTo(between(start, sequence(anna)));
+    long last = sequence(anna);
+    assertThat(last).isEqualTo(before + 1);
+
+    var current = rooms.replay(boris.roomId(), boris.credential(), before);
+    assertThat(current.reset()).isFalse();
+    assertThat(current.events())
+        .singleElement()
+        .satisfies(
+            event -> {
+              assertThat(event.sequence()).isEqualTo(last);
+              assertThat(event.type()).isEqualTo("room.changed");
+            });
+
+    for (long after : List.of(start, before - 1)) {
+      var behind = rooms.replay(boris.roomId(), boris.credential(), after);
+      assertThat(behind.reset()).isTrue();
+      assertThat(behind.events()).isEmpty();
+      assertThat(behind.snapshot().closedAt()).isNotNull();
+      assertThat(behind.snapshot().sequence()).isEqualTo(last);
+      assertThat(behind.snapshot().chat()).isEqualTo(new RoomChat(0, null));
+      assertThat(Json.write(behind)).doesNotContain(card, "PRIMETNOE");
+    }
+
     var left = rooms.replay(gleb.roomId(), gleb.credential(), start);
     assertThat(left.reset()).isTrue();
     assertThat(left.events()).isEmpty();
-    assertThat(Json.write(left)).doesNotContain(card);
+    assertThat(left.snapshot().closedAt()).isNotNull();
+    assertThat(left.snapshot().chat()).isNull();
+    assertThat(Json.write(left)).doesNotContain(card, "PRIMETNOE");
   }
 
   /** Кто видел прежнюю встречу до самого конца, получает новую событиями — без лишнего снимка. */

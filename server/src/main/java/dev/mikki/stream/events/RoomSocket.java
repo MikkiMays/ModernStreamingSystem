@@ -87,6 +87,13 @@ public class RoomSocket extends TextWebSocketHandler {
      */
     private volatile boolean synced;
 
+    /**
+     * Досылку пропустили: очередь стояла выше порога, и сокету чего-то не хватает. Номер комнаты
+     * скажет об этом не всегда — у завершённой встречи ядро его уже забыло ({@link
+     * RoomService#latest}), — а сокету ещё надо узнать о конце. Читают и пишут под замком сокета.
+     */
+    private boolean behind;
+
     /** Сколько раз сокет пробовал войти ({@code auth}). */
     int attempts;
 
@@ -773,6 +780,7 @@ public class RoomSocket extends TextWebSocketHandler {
   private boolean skip(Connection c) {
     if (!c.synced || c.outbox.pending() <= config.socket().backlogBytes()) return false;
     skipped.incrementAndGet();
+    c.behind = true;
     return true;
   }
 
@@ -803,6 +811,7 @@ public class RoomSocket extends TextWebSocketHandler {
         c.sequence = event.sequence();
       }
     c.synced = true;
+    c.behind = false;
   }
 
   private void send(Connection c, Object value) {
@@ -826,8 +835,8 @@ public class RoomSocket extends TextWebSocketHandler {
 
   /**
    * Догнать отставшие сокеты. В базу ходит только тот, чей номер меньше последнего события комнаты
-   * ({@link RoomService#latest}): простаивающие сокеты не стоят ни одного запроса. Раньше каждый
-   * открытый сокет делал здесь два запроса в секунду (A13).
+   * ({@link RoomService#latest}) или кому досылку пропустили: простаивающие сокеты не стоят ни
+   * одного запроса. Раньше каждый открытый сокет делал здесь два запроса в секунду (A13).
    *
    * <p>Здесь же — конец терпению: сокет, у которого одна отправка стоит дольше {@code
    * stream.socket.send-timeout-ms}, закрывается, и ждавшее его стирается сразу — досылать некуда.
@@ -854,7 +863,7 @@ public class RoomSocket extends TextWebSocketHandler {
       synchronized (c) {
         try {
           if (c.credential != null) {
-            if (rooms.latest(c.roomId) > c.sequence) flush(c);
+            if (c.behind || rooms.latest(c.roomId) > c.sequence) flush(c);
           } else if (System.currentTimeMillis() - c.openedAt > 5000) drop(c, CloseStatus.NORMAL);
         } catch (Exception e) {
           drop(c, CloseStatus.NORMAL);

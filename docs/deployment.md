@@ -372,6 +372,7 @@ node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn
 | `stream.abuse.per-ip.waiting-per-room` | `ABUSE_IP_WAITING_PER_ROOM` | `2` | заявок с адреса в зале ожидания одной встречи (A5, `429 WAITING_LIMIT`) |
 | `stream.abuse.per-ip.e2ee-entries` | `ABUSE_IP_E2EE_ENTRIES` | `12 per minute` | входов с адреса прямо в одну шифрованную встречу (A5, Р-189, `429 ENTRY_RATE`), когда запас потрачен; запас — два полных состава (`max-participants`) в час. Адрес неизвестен — считается профиль. Ожидающие допуска, боты и открытые встречи не считаются; `off` — без предела |
 | `stream.e2ee` | `E2EE` | `off` | шифрованные встречи (Р-200): `off` — новых нет, идущие остаются шифрованными; `optin` — по выбору создателя; `default` — всегда, если клиент умеет. `required` страница пока не знает — не ставить |
+| `stream.e2ee-chat` | `E2EE_CHAT` | `off` | чат в новых шифрованных встречах (Р-202): `on` — встреча создаётся с чатом, если страница создателя умеет его запечатывать, и войти в неё может только такая же страница. Созданных раньше не касается, при `E2EE=off` не значит ничего. Другое слово останавливает запуск. Включать — после выкатки страницы, которая чат умеет |
 | `stream.meeting.waiting` | `MEETING_WAITING` | `10` | сколько человек ждут допуска; ожидающие мест не занимают, ведущий впускает, только пока есть место (A5, `409 WAITING_FULL`) |
 | `stream.abuse.per-member.chat-repeat` | `ABUSE_MEMBER_CHAT_REPEAT` | `30 seconds` | то же сообщение подряд — не чаще |
 | `stream.abuse.per-member.sockets` | `ABUSE_MEMBER_SOCKETS` | `3` | сокетов участника; лишний закрывает старый |
@@ -379,7 +380,7 @@ node scripts/turn-relay-check.mjs --env=.env --signal=ws://127.0.0.1:7880 --turn
 | `stream.meeting.max-duration` | `MEETING_MAX_DURATION` | `24 hours` | потолок длительности встречи; `never` — без потолка |
 | `stream.meeting.warn-before` | `MEETING_WARN_BEFORE` | `15 minutes` | за сколько до конца встреча предупреждает всех |
 | `stream.chat.room-history` | `CHAT_ROOM_HISTORY` | `1000` | сообщений в комнате; сверх уходят старейшие |
-| `stream.chat.room-history-bytes` | `CHAT_ROOM_HISTORY_BYTES` | `4194304` | байт истории в шифрованной встрече; сверх уходят старейшие. Им же ограничена лента вернувшегося: длиннее — снимок. От 1 048 576 до 16 777 216 и не больше половины `stream.socket.outbox-bytes` — иначе ядро при `E2EE` не `off` не запускается. Открытой встречи не касается |
+| `stream.chat.room-history-bytes` | `CHAT_ROOM_HISTORY_BYTES` | `4194304` | байт истории в шифрованной встрече; сверх уходят старейшие. От 1 048 576 до 16 777 216 и не больше половины `stream.socket.outbox-bytes` — иначе ядро при `E2EE` не `off` не запускается. Открытой встречи не касается |
 | `stream.chat.executable-attachments` | `CHAT_EXECUTABLE_ATTACHMENTS` | `warn` | файлы, запускающие программу: `warn` — предупреждение, `block` — не принимать, `allow` |
 | `stream.abuse.per-ip.uploads` | `ABUSE_IP_UPLOADS` | `2GB per 1 day` | сколько байт загружает один адрес за срок (A10); не больше пятой части `total-max-bytes`; `off` — без квоты |
 | `stream.meeting.presence-check` | `MEETING_PRESENCE_CHECK` | `2 hours` | «Вы ещё здесь?»: кто столько не говорил, не трогал мышь и клавиатуру и не держал камеру, видит вопрос; `never` — не спрашивать |

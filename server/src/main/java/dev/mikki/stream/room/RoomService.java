@@ -10,6 +10,7 @@ import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.config.Rate;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
+import dev.mikki.stream.config.StreamProperties.E2eeChat;
 import dev.mikki.stream.nodes.MediaNodes;
 import dev.mikki.stream.room.Permissions.Action;
 import dev.mikki.stream.shared.Json;
@@ -377,8 +378,8 @@ public class RoomService {
   }
 
   /**
-   * Режим новой встречи (Р-176): 0 — открытая, 1 — шифрованная. {@code asked} — просьба клиента,
-   * умение — {@link ClientCaps#E2EE1}. Решается один раз, до первой записи.
+   * Режим новой встречи (Р-176): 0 — открытая, 1 и 2 — шифрованная. {@code asked} — просьба
+   * клиента, умение — {@link ClientCaps#E2EE1}. Решается один раз, до первой записи.
    *
    * <pre>
    * флаг      не названо                     true                        false
@@ -394,10 +395,15 @@ public class RoomService {
    * <p>Просьба либо выполнена, либо отклонена: открытой встречи вместо шифрованной ядро молча не
    * создаёт. Единственная открытая «из-за неумения» — при {@code default}, у клиента, который о
    * шифровании не знает и о нём не просил.
+   *
+   * <p>Шифрованная — с чатом (2), если он на сервере включён и создатель умеет его запечатывать
+   * ({@link ClientCaps#E2EE2}); иначе без него (1). Это не отказ: звук, видео и показ зашифрованы в
+   * обеих (Р-202).
    */
   private int mode(Boolean asked, Entrant entrant) {
     var flag = config.e2ee();
     boolean able = entrant.can(ClientCaps.E2EE1);
+    int encrypted = config.e2eeChat() == E2eeChat.ON && entrant.can(ClientCaps.E2EE2) ? 2 : 1;
     if (Boolean.TRUE.equals(asked) && flag == E2ee.OFF)
       throw Problem.conflict("E2EE_UNAVAILABLE", "Шифрованные встречи на этом сервере выключены");
     if (Boolean.FALSE.equals(asked) && flag == E2ee.REQUIRED)
@@ -406,9 +412,9 @@ public class RoomService {
           "Этот сервер создаёт только шифрованные встречи. Обновите страницу или приложение");
     if (Boolean.TRUE.equals(asked) || asked == null && flag == E2ee.REQUIRED) {
       if (!able) throw clientCannotEncrypt();
-      return 1;
+      return encrypted;
     }
-    return asked == null && flag == E2ee.DEFAULT && able ? 1 : 0;
+    return asked == null && flag == E2ee.DEFAULT && able ? encrypted : 0;
   }
 
   /** Клиент шифровать не умеет, а без этого ни войти в такую встречу, ни создать её. */
@@ -1258,10 +1264,9 @@ public class RoomService {
     // Открытая заново встреча беседы — новая: сидевшие в прежней читают её, только войдя снова.
     room.closedWith = null;
     room.members.values().forEach(m -> m.atClose = null);
+    // Конец встречи это уже унёс; здесь — на случай, если её завершил прежний образ ядра.
+    forgetSealed(room);
     freezeHistory(room, room.closedAt);
-    // Конец встречи карточки уже унёс; здесь — на случай, если её завершил прежний образ ядра.
-    forgetCards(room);
-    forgetJournal(room);
     room.closedAt = null;
     room.mediaDrained = false;
     // Открытая заново встреча — новая встреча: её время идёт с нового начала, и потолок
@@ -1796,9 +1801,13 @@ public class RoomService {
       throw Problem.conflict("E2EE_CONTENT", "В зашифрованной встрече это пока недоступно");
   }
 
-  /** Умение режима N — слово {@code e2ee<N>}; открытая встреча умений не спрашивает. */
+  /**
+   * Умение режима N — все слова от {@code e2ee1} до {@code e2ee<N>}: каждый режим — прежний и ещё
+   * что-то. Открытая встреча умений не спрашивает.
+   */
   private static boolean able(RoomState room, Entrant entrant) {
-    return !room.encrypted() || entrant.can("e2ee" + room.mode());
+    for (int mode = 1; mode <= room.mode(); mode++) if (!entrant.can("e2ee" + mode)) return false;
+    return true;
   }
 
   /** Приглашение встречи настоящее: не отозвано и не истекло — иначе {@code 403}. */
@@ -2438,7 +2447,7 @@ public class RoomService {
       throw new IllegalStateException("дверь не спросила умение клиента");
     // Admission receipts must not duplicate older chat text beyond its own TTL.
     // The authenticated event channel sends the current message history immediately.
-    var initial = snapshotFor(new RoomFrame(room, List::of), member);
+    var initial = snapshotFor(new RoomFrame(room, List::of, () -> tally(room)), member);
     return new Admission(
         room.id,
         member.id,
@@ -2637,12 +2646,14 @@ public class RoomService {
         nodes.resolve(room.mediaNode).id(),
         room.mediaMoves == null ? 0 : room.mediaMoves,
         Boolean.TRUE.equals(room.placeLocked) ? Boolean.TRUE : null,
-        room.encrypted() ? room.mode() : null);
+        room.encrypted() ? room.mode() : null,
+        frame.chat());
   }
 
   /** Комната, которую читающий держит один, — под своим замком или в своей транзакции. */
   private RoomFrame frame(RoomState room) {
-    return new RoomFrame(room, () -> messages(room));
+    return new RoomFrame(
+        room, () -> room.sealedChat() ? List.of() : messages(room), () -> tally(room));
   }
 
   /** Чтения комнат, которые сейчас идут: одновременно спросившим хватает одного на всех. */
@@ -2659,30 +2670,112 @@ public class RoomService {
     return frames.get(roomId, () -> frame(read(roomId)));
   }
 
-  /** Переписка комнаты, срок которой не вышел. */
-  private List<RoomState.Message> messages(RoomState room) {
+  /** Строки переписки, срок которых не вышел; место и время подставляет {@link #kept}. */
+  private static final String KEPT =
+      " FROM messages WHERE room_id=:room AND created_at>:since"
+          + " AND (expires_at IS NULL OR expires_at>:now)";
+
+  /**
+   * Запрос к {@link #KEPT} этой комнаты. Срока завершённой встречи здесь нет: после него она не
+   * отвечает никому ({@link #authenticate}).
+   */
+  private org.springframework.jdbc.core.simple.JdbcClient.StatementSpec kept(
+      RoomState room, String sql) {
     long now = now();
     return rooms
         .jdbc()
-        .sql("SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at,id")
-        .params(room.id, now - config.retention().messages().toMillis())
-        .query(
-            (rs, n) ->
-                new RoomState.Message(
-                    rs.getString("id"),
-                    rs.getString("participant_id"),
-                    rs.getString("display_name"),
-                    rs.getString("content"),
-                    rs.getLong("created_at"),
-                    Math.min(
-                        expiry(rs.getLong("created_at"), room),
-                        rs.getObject("expires_at") == null
-                            ? Long.MAX_VALUE
-                            : rs.getLong("expires_at"))))
-        .list()
-        .stream()
-        .filter(m -> m.expiresAt() > now)
-        .toList();
+        .sql(sql)
+        .param("room", room.id)
+        .param("since", now - config.retention().messages().toMillis())
+        .param("now", now);
+  }
+
+  /** Сообщение из строки {@code messages}. */
+  private RoomState.Message message(java.sql.ResultSet row, RoomState room)
+      throws java.sql.SQLException {
+    long createdAt = row.getLong("created_at");
+    var expiresAt = (Number) row.getObject("expires_at");
+    return new RoomState.Message(
+        row.getString("id"),
+        row.getString("participant_id"),
+        row.getString("display_name"),
+        row.getString("content"),
+        createdAt,
+        Math.min(
+            expiry(createdAt, room), expiresAt == null ? Long.MAX_VALUE : expiresAt.longValue()));
+  }
+
+  /** Переписка комнаты, срок которой не вышел. */
+  private List<RoomState.Message> messages(RoomState room) {
+    return kept(room, "SELECT *" + KEPT + " ORDER BY created_at, id")
+        .query((row, _) -> message(row, room))
+        .list();
+  }
+
+  /** Счёт той же переписки — вместо неё самой (Р-202). */
+  private RoomChat tally(RoomState room) {
+    return kept(
+            room,
+            "SELECT id, COUNT(*) OVER () AS kept"
+                + KEPT
+                + " ORDER BY created_at DESC, id DESC LIMIT 1")
+        .query((row, _) -> new RoomChat(row.getLong("kept"), row.getString("id")))
+        .optional()
+        .orElseGet(() -> new RoomChat(0, null));
+  }
+
+  /** Сколько сообщений на странице переписки самое большее. */
+  public static final int PAGE_MESSAGES = 50;
+
+  /** И сколько байт их содержимого: конверт длинный, и пятьдесят таких тянулись бы долго. */
+  public static final int PAGE_BYTES = 128 * 1024;
+
+  /** Страниц одному участнику в минуту: хватает пролистать всю историю без остановки. */
+  private static final int PAGES_PER_MINUTE = 120;
+
+  /**
+   * Страница переписки: до {@code limit} сообщений старше {@code before} ({@link HistoryPosition}),
+   * от новых к старым, — или самые новые. Читает её тот же, кто видит переписку в снимке, и тот же
+   * отказ получает остальной ({@link #reader}, {@link #inside}): из-за двери страница пуста, как
+   * пуст {@code messages} снимка.
+   *
+   * <p>Объём считает база, и лишних сообщений ядро не читает. Первое сообщение страницы не
+   * проверяют ничем: будь оно и длиннее предела, без него дальше не пролистать.
+   */
+  public MessagePage messages(String roomId, String credential, String before, int limit) {
+    var from = before == null ? null : HistoryPosition.parse(before);
+    var room = frame(roomId).room;
+    var member = reader(room, credential);
+    limits.member("messages:" + member.id, PAGES_PER_MINUTE);
+    if (!inside(room, member)) return new MessagePage(List.of(), null);
+    var ahead =
+        kept(
+                room,
+                "SELECT * FROM (SELECT page.*, COUNT(*) OVER () AS found,"
+                    + " ROW_NUMBER() OVER (ORDER BY created_at DESC, id DESC) AS place,"
+                    + " SUM(OCTET_LENGTH(content)) OVER (ORDER BY created_at DESC, id DESC"
+                    + " ROWS UNBOUNDED PRECEDING) AS bytes FROM (SELECT *"
+                    + KEPT
+                    + (from == null ? "" : " AND (created_at, id) < (:at, :id)")
+                    + " ORDER BY created_at DESC, id DESC LIMIT :rows) AS page) AS sized"
+                    + " WHERE place=1 OR place<=:limit AND bytes<=:bytes"
+                    + " ORDER BY created_at DESC, id DESC")
+            .param("rows", limit + 1)
+            .param("limit", limit)
+            .param("bytes", PAGE_BYTES);
+    if (from != null) ahead = ahead.param("at", from.at()).param("id", from.id());
+    // Одна строка сверх страницы — чтобы знать, есть ли что-то старше, не спрашивая ещё раз.
+    var found = new long[1];
+    var page =
+        ahead
+            .query(
+                (row, _) -> {
+                  found[0] = row.getLong("found");
+                  return message(row, room);
+                })
+            .list();
+    return new MessagePage(
+        page, found[0] > page.size() ? HistoryPosition.of(page.getLast()).cursor() : null);
   }
 
   /**
@@ -2940,7 +3033,9 @@ public class RoomService {
         // Чьё название — видно и из-за двери: оно само там видно.
         current.titleLocked(),
         // Режим встречи — тоже: по нему клиент и решает, может ли он в неё войти.
-        current.e2ee());
+        current.e2ee(),
+        // Сколько сказано — жизнь встречи, как и сама переписка: из-за двери не видно.
+        null);
   }
 
   /** Причины остановки камеры, которые издатель может назвать командой {@code camera.hold}. */
@@ -3704,11 +3799,13 @@ public class RoomService {
 
   /**
    * Что сказано сообщением чата: у открытой встречи — текст, у шифрованной — конверт. Конверт ядро
-   * хранит и отдаёт как есть: прочесть его могут только участники.
+   * хранит и отдаёт как есть: прочесть его могут только участники. Во встрече без чата не берёт и
+   * его: читать его там некому (Р-202).
    */
   private String said(RoomState room, Command command) {
     if (room.encrypted() && command.envelope() != null) {
       if (command.text() != null) throw E2eePost.invalid();
+      if (!room.sealedChat()) requirePlain(room);
       return command.envelope();
     }
     if (command.text() == null || command.text().isBlank())
@@ -3720,8 +3817,8 @@ public class RoomService {
   /**
    * Место в истории шифрованной встречи для этого конверта. Кольцо то же, что у открытой, — сверх
    * потолка уходят старейшие, — но потолков два: число и объём. Длины текста ядро не видит, а
-   * конверт бывает в восемь раз длиннее открытого сообщения; историю же несёт каждый снимок —
-   * каждому входящему и в очереди каждого сокета. Шифрование не делает встречу тяжелее открытой.
+   * конверт бывает в восемь раз длиннее открытого сообщения. Шифрование не делает встречу тяжелее
+   * открытой.
    *
    * <p>Счёт идёт от новых к старым: остаются те, что помещаются вместе с новым, — уходят только
    * старейшие, подряд и ни одним больше. {@code OCTET_LENGTH} — потому что его Postgres отдаёт, не
@@ -3756,7 +3853,7 @@ public class RoomService {
    * Карточки шифрованной встречи — тому, кто в ней ({@link #inside}). Без {@code ids} — тех, кто
    * занимает место сейчас, и у двери тоже; с {@code ids} — названных строк в любом состоянии: по
    * карточке вышедшего читают то, что он прислал. У завершённой встречи карточек нет ({@link
-   * #forgetCards}).
+   * #forgetSealed}).
    *
    * <p>ПОРЯДОК ОТВЕТА — по номеру строки как байтам без знака: клиенты разбирают карточки в одном
    * порядке. Номера — строки в нижнем регистре, и порядок таких строк и есть порядок байтов. Не
@@ -4106,8 +4203,8 @@ public class RoomService {
     // возвращения, у несохранённой уходит вместе с комнатой.
     room.board = null;
     games.forget(room.id);
+    forgetSealed(room);
     freezeHistory(room, room.closedAt);
-    forgetCards(room);
     // Встреча беседы: кто сидел сейчас, прочтёт итог и после того, как закрытие вывело его из
     // встречи (`reader`). Остальным встречам дверь открыта и так, а что за ней видно, решает
     // пометка участника `atClose` — она ниже, у всех встреч.
@@ -4160,26 +4257,27 @@ public class RoomService {
   }
 
   /**
-   * Карточки не переживают встречу. Комната живёт дольше неё — сохранённую и закреплённую за
-   * беседой открывают заново, — и без этой уборки карточки прежних встреч копились бы в ней.
+   * Конверты, карточки и журнал шифрованной встречи её не переживают (Р-202): ключи к ним были
+   * только в памяти страниц, и хранить то, чего уже не прочесть, незачем. Комната живёт дольше
+   * встречи — сохранённую и закреплённую за беседой открывают заново, — и всё это копилось бы в
+   * ней.
+   *
+   * <p>Журнал — потому что в его событиях лежат те же конверты и карточки. Зовут до последнего
+   * события, и оно в журнале остаётся: кто всё получил, узнаёт о конце событием, а кто отстал —
+   * снимком завершённой встречи. Сообщение, сказанное перед самым концом, до отставшего может не
+   * дойти.
    */
-  private void forgetCards(RoomState room) {
+  private void forgetSealed(RoomState room) {
     if (!room.encrypted()) return;
-    retention.deleted(
-        "e2ee_card",
-        rooms.jdbc().sql("DELETE FROM e2ee_cards WHERE room_id=?").param(room.id).update());
+    erase(room, "messages", "message");
+    erase(room, "e2ee_cards", "e2ee_card");
+    erase(room, "room_events", "room_event");
   }
 
-  /**
-   * Открытая заново шифрованная встреча журнала прежней не продолжает: в событиях лежат копии
-   * карточек тех, кто был в ней. Кто назовёт старый номер, получит снимок. Конец встречи журнала не
-   * трогает: её последнее событие ещё рассылают.
-   */
-  private void forgetJournal(RoomState room) {
-    if (!room.encrypted()) return;
+  private void erase(RoomState room, String table, String kind) {
     retention.deleted(
-        "room_event",
-        rooms.jdbc().sql("DELETE FROM room_events WHERE room_id=?").param(room.id).update());
+        kind,
+        rooms.jdbc().sql("DELETE FROM " + table + " WHERE room_id=?").param(room.id).update());
   }
 
   private void freezeHistory(RoomState room, long endedAt) {
@@ -4451,9 +4549,10 @@ public class RoomService {
     }
 
     /**
-     * Весит ли лента шифрованной встречи после номера больше, чем её история ({@link
-     * RoomService#makeRoomFor}): вернувшемуся ядро не досылает больше, чем вошедшему впервые.
-     * Считает база — самих событий ради отказа ядро не читает.
+     * Весит ли лента шифрованной встречи после номера больше, чем вернувшемуся стоит слать. У
+     * встречи с чатом это {@link RoomService#RETURN_BYTES}: снимок там без переписки, и последнюю
+     * её страницу взять быстрее, чем длинную ленту. У встречи без чата — объём истории ({@link
+     * RoomService#makeRoomFor}). Считает база — самих событий ради отказа ядро не читает.
      */
     private boolean outgrown(long after) {
       return rooms
@@ -4464,9 +4563,12 @@ public class RoomService {
               .params(frame.room.id, after, frame.room.sequence, now())
               .query(Long.class)
               .single()
-          > config.chat().roomHistoryBytes();
+          > (frame.room.sealedChat() ? RETURN_BYTES : config.chat().roomHistoryBytes());
     }
   }
+
+  /** Сколько байт ленты получает вернувшийся во встречу с чатом конвертами; больше — снимок. */
+  private static final int RETURN_BYTES = 256 * 1024;
 
   /** Есть ли уже расписка этого действия — повтор принятого запроса, а не новый. */
   private boolean receipted(String scope, UUID commandId) {

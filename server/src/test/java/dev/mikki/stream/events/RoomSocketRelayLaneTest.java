@@ -54,7 +54,8 @@ import org.springframework.web.socket.WebSocketSession;
       "stream.abuse.per-ip.socket-opens=off",
       "stream.abuse.per-member.chat-messages=off",
       "stream.abuse.per-ip.chat-messages=off",
-      "stream.e2ee=optin"
+      "stream.e2ee=optin",
+      "stream.e2ee-chat=on"
     })
 @ActiveProfiles("local")
 @Timeout(60)

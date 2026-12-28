@@ -28,10 +28,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
@@ -61,7 +64,8 @@ import org.springframework.web.socket.WebSocketSession;
       "stream.scheduling-enabled=false",
       "stream.files-root=./.local/test-uploads",
       "stream.abuse.human-check=off",
-      "stream.e2ee=optin"
+      "stream.e2ee=optin",
+      "stream.e2ee-chat=on"
     })
 @ActiveProfiles("local")
 @RecordApplicationEvents
@@ -94,10 +98,18 @@ class RoomModeContentTest {
     mvc = MockMvcBuilders.webAppContextSetup(web).build();
   }
 
-  Admission meeting(boolean encrypted) {
-    return rooms.create(
-        new Create(UUID.randomUUID(), "Планёрка", "Анна", false, null, null, null, null, encrypted),
-        Entrant.UNKNOWN.able(Set.of(ClientCaps.E2EE1)));
+  /**
+   * Встреча режима: 0 — открытая, 1 — шифрованная без чата (её создаёт прежняя страница), 2 — с
+   * ним.
+   */
+  Admission meeting(int mode) {
+    var host =
+        rooms.create(
+            new Create(
+                UUID.randomUUID(), "Планёрка", "Анна", false, null, null, null, null, mode > 0),
+            Entrant.UNKNOWN.able(mode == 2 ? E2eeMeetings.WITH_CHAT : Set.of(ClientCaps.E2EE1)));
+    assertThat(rooms.read(host.roomId()).mode()).isEqualTo(mode);
+    return host;
   }
 
   /** Браузер за сокетом ядра: что ему пришло и чем сокет закрыли. */
@@ -216,10 +228,17 @@ class RoomModeContentTest {
     answer.andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("E2EE_CONTENT"));
   }
 
+  /** Каждая команда с содержимым — в каждом режиме. */
+  static List<Arguments> sealedCarriers() {
+    return carriers().stream()
+        .flatMap(command -> Stream.of(1, 2).map(mode -> Arguments.of(mode, command)))
+        .toList();
+  }
+
   @ParameterizedTest
-  @MethodSource("carriers")
-  void anEncryptedMeetingRefusesOpenContent(Command command) throws Exception {
-    var host = meeting(true);
+  @MethodSource("sealedCarriers")
+  void anEncryptedMeetingRefusesOpenContent(int mode, Command command) throws Exception {
+    var host = meeting(mode);
     media.screen(host.roomId(), host.credential(), UUID.randomUUID(), true);
     var browser = new Client(roomSocket, host);
     var before = trace(host);
@@ -234,10 +253,27 @@ class RoomModeContentTest {
     assertThat(trace(host)).isEqualTo(before);
   }
 
+  /**
+   * Конверт чата берёт только встреча с чатом; во встрече без него читать его некому, и след от
+   * него не остаётся (Р-202).
+   */
+  @Test
+  void onlyAMeetingWithChatTakesAnEnvelope() throws Exception {
+    var envelope = E2eeMeetings.message("e1:PRIMETNOE", null);
+    var silent = meeting(1);
+    var before = trace(silent);
+    refused(overHttp(silent, envelope));
+    assertThat(trace(silent)).isEqualTo(before);
+
+    overHttp(meeting(2), envelope).andExpect(status().isOk());
+    assertThat(jdbc.sql("SELECT content FROM messages").query(String.class).list())
+        .containsExactly("e1:PRIMETNOE");
+  }
+
   @ParameterizedTest
   @MethodSource("carriers")
   void anOpenMeetingTakesItAsBefore(Command command) throws Exception {
-    var host = meeting(false);
+    var host = meeting(0);
     media.screen(host.roomId(), host.credential(), UUID.randomUUID(), true);
     var before = trace(host);
     overHttp(host, command).andExpect(status().isOk());
@@ -426,9 +462,10 @@ class RoomModeContentTest {
     return id;
   }
 
-  @Test
-  void anEncryptedMeetingTakesNoFiles() throws Exception {
-    var host = meeting(true);
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void anEncryptedMeetingTakesNoFiles(int mode) throws Exception {
+    var host = meeting(mode);
     var before = trace(host);
     refused(reserve(host));
     assertThat(trace(host)).isEqualTo(before);
@@ -454,7 +491,7 @@ class RoomModeContentTest {
 
   @Test
   void anOpenMeetingTakesFilesAsBefore() throws Exception {
-    var host = meeting(false);
+    var host = meeting(0);
     reserve(host).andExpect(status().isOk());
     assertThat(count("attachments")).isEqualTo(1);
     var fresh = planted(host, false);
@@ -482,9 +519,10 @@ class RoomModeContentTest {
             .content(PNG));
   }
 
-  @Test
-  void anEncryptedMeetingHasNoOpenBoard() throws Exception {
-    var host = meeting(true);
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void anEncryptedMeetingHasNoOpenBoard(int mode) throws Exception {
+    var host = meeting(mode);
     refused(picture(host));
     // Доски на сцене нет — сокет всё равно закрыт отказом (4003), а не «доска закрыта» (4001).
     assertThat(new Client(boardSocket, host).awaitClosed())
@@ -504,7 +542,7 @@ class RoomModeContentTest {
 
   @Test
   void anOpenMeetingDrawsAsBefore() throws Exception {
-    var host = meeting(false);
+    var host = meeting(0);
     boardOnStage(host);
     picture(host).andExpect(status().isNoContent());
     var browser = new Client(boardSocket, host);
@@ -515,7 +553,7 @@ class RoomModeContentTest {
   /** Чужому доска шифрованной встречи отвечает как любая другая: режима он не узнаёт. */
   @Test
   void aStrangerAtTheBoardDoesNotLearnTheMode() throws Exception {
-    var host = meeting(true);
+    var host = meeting(2);
     var forged =
         new Admission(
             host.roomId(), host.participantId(), host.participantId() + ".x", null, 0, null);
@@ -540,7 +578,7 @@ class RoomModeContentTest {
    */
   @Test
   void theRestOfTheMeetingWorksAsBefore() {
-    var host = meeting(true);
+    var host = meeting(2);
     command(host, new Command(UUID.randomUUID(), "poker.open", null, null, 0));
     command(host, new Command(UUID.randomUUID(), "poker.close", null, null, 0));
     command(host, new Command(UUID.randomUUID(), "gartic.open", null, null, 0));

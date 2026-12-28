@@ -437,7 +437,8 @@ class RoomFanOutTest {
             ready.mediaNode(),
             ready.mediaMoves(),
             ready.titleLocked(),
-            ready.e2ee());
+            ready.e2ee(),
+            ready.chat());
     assertThat(Json.write(ready)).isEqualTo(Json.write(plain));
     assertThat(http.readTree(http.writeValueAsBytes(ready)))
         .isEqualTo(http.readTree(http.writeValueAsBytes(plain)));

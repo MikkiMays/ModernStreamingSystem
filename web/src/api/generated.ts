@@ -879,6 +879,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/rooms/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["messages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rooms/{id}/quality": {
         parameters: {
             query?: never;
@@ -1114,6 +1130,7 @@ export interface components {
         Capabilities: {
             admissionOpen: boolean;
             e2ee?: string;
+            e2eeChat?: boolean;
             /** Format: int32 */
             favoritesMax: number;
             /** Format: int64 */
@@ -1908,6 +1925,10 @@ export interface components {
             participantId: string;
             text: string;
         };
+        MessagePage: {
+            messages: components["schemas"]["Message"][];
+            older: string | null;
+        };
         Moved: {
             id?: string;
             number?: string;
@@ -2306,6 +2327,11 @@ export interface components {
             /** Format: int64 */
             after?: number;
         };
+        RoomChat: {
+            /** Format: int64 */
+            count: number;
+            last: string | null;
+        };
         RoomFlags: {
             pinned: boolean;
             placeLocked: boolean;
@@ -2440,6 +2466,7 @@ export interface components {
         Snapshot: {
             approvalRequired: boolean;
             board?: components["schemas"]["BoardView"] | null;
+            chat?: components["schemas"]["RoomChat"];
             chess?: components["schemas"]["ChessView"] | null;
             /** Format: int32 */
             cinemaTraffic?: null | number;
@@ -4224,6 +4251,33 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["MediaToken"];
+                };
+            };
+        };
+    };
+    messages: {
+        parameters: {
+            query?: {
+                before?: string;
+                limit?: number;
+            };
+            header: {
+                Authorization: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["MessagePage"];
                 };
             };
         };

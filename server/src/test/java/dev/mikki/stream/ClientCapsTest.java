@@ -11,6 +11,7 @@ import dev.mikki.stream.config.LevelConverter;
 import dev.mikki.stream.config.RateConverter;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
+import dev.mikki.stream.config.StreamProperties.E2eeChat;
 import dev.mikki.stream.config.TermConverter;
 import dev.mikki.stream.room.E2eePost;
 import java.util.Map;
@@ -143,6 +144,36 @@ class ClientCapsTest {
               for (Throwable t = context.getStartupFailure(); t != null; t = t.getCause())
                 story.append(t.getMessage()).append('\n');
               assertThat(story.toString()).contains("e2ee").contains(value);
+            });
+  }
+
+  @Test
+  void chatIsOffUntilTheServerSaysOtherwise() {
+    server.run(
+        context ->
+            assertThat(context.getBean(StreamProperties.class).e2eeChat()).isEqualTo(E2eeChat.OFF));
+  }
+
+  /** {@code true} и {@code false} Spring читает как {@code on} и {@code off} — у любого слова. */
+  @ParameterizedTest
+  @CsvSource({"off,OFF", "on,ON", "On,ON", "true,ON", "false,OFF"})
+  void theChatSettingIsReadInAnyCase(String value, E2eeChat chat) {
+    server
+        .withPropertyValues("E2EE_CHAT=" + value)
+        .run(
+            context ->
+                assertThat(context.getBean(StreamProperties.class).e2eeChat()).isEqualTo(chat));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"maybe", "optin", "yes", "1", ""})
+  void anUnknownChatSettingStopsTheServer(String value) {
+    server
+        .withPropertyValues("E2EE_CHAT=" + value)
+        .run(
+            context -> {
+              assertThat(context).hasFailed();
+              assertThat(story(context.getStartupFailure())).contains("e2ee-chat", value);
             });
   }
 
@@ -304,7 +335,8 @@ class ClientCapsTest {
         "spring.datasource.url=jdbc:h2:mem:caps;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "stream.scheduling-enabled=false",
         "stream.files-root=./.local/test-uploads",
-        "stream.e2ee=optin"
+        "stream.e2ee=optin",
+        "stream.e2ee-chat=on"
       })
   @ActiveProfiles("local")
   class OptIn {
@@ -316,7 +348,8 @@ class ClientCapsTest {
           .build()
           .perform(get("/api/v1/capabilities"))
           .andExpect(status().isOk())
-          .andExpect(jsonPath("$.e2ee").value("optin"));
+          .andExpect(jsonPath("$.e2ee").value("optin"))
+          .andExpect(jsonPath("$.e2eeChat").value(true));
     }
   }
 }

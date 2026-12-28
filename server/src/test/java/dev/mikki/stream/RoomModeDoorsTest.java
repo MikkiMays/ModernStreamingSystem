@@ -13,6 +13,7 @@ import dev.mikki.stream.access.Secrets;
 import dev.mikki.stream.attachment.TusGateway;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
+import dev.mikki.stream.config.StreamProperties.E2eeChat;
 import dev.mikki.stream.media.MediaGateway;
 import dev.mikki.stream.media.MediaService;
 import dev.mikki.stream.room.*;
@@ -71,6 +72,12 @@ class RoomModeDoorsTest {
   MockMvc mvc;
 
   static final Set<String> ABLE = Set.of(ClientCaps.E2EE1);
+
+  /** Умения страницы, которой открыт этот режим. */
+  static Set<String> caps(int mode) {
+    return mode == 2 ? E2eeMeetings.WITH_CHAT : ABLE;
+  }
+
   static final RoomService.Look TELEGRAM = new RoomService.Look("telegram", null);
   static final String REQUIRED = "E2EE_CLIENT_REQUIRED";
 
@@ -87,6 +94,10 @@ class RoomModeDoorsTest {
 
   void flag(E2ee value) {
     doReturn(value).when(config).e2ee();
+  }
+
+  void chat(E2eeChat value) {
+    doReturn(value).when(config).e2eeChat();
   }
 
   // Двери --------------------------------------------------------------------------------------
@@ -109,13 +120,13 @@ class RoomModeDoorsTest {
   }
 
   /** Человек у двери: кто он (без умений) и что сделает дверь, когда он войдёт. */
-  record Arrival(String roomId, Entrant who, Function<Entrant, Admission> door) {
+  record Arrival(String roomId, Entrant who, int mode, Function<Entrant, Admission> door) {
     Admission enter(Entrant as) {
       return door.apply(as);
     }
 
     Admission enterAble() {
-      return enter(who.able(ABLE));
+      return enter(who.able(caps(mode)));
     }
   }
 
@@ -131,9 +142,10 @@ class RoomModeDoorsTest {
     return host.inviteUrl().split("invite=")[1];
   }
 
-  /** Обычная встреча: шифрованная — по просьбе, открытая — без неё. */
-  Admission meeting(boolean encrypted) {
+  /** Обычная встреча: шифрованная — по просьбе, открытая — без неё; с чатом — режим 2. */
+  Admission meeting(int mode) {
     flag(E2ee.OPTIN);
+    chat(mode == 2 ? E2eeChat.ON : E2eeChat.OFF);
     var host =
         rooms.create(
             new Create(
@@ -145,21 +157,22 @@ class RoomModeDoorsTest {
                 null,
                 null,
                 null,
-                encrypted ? true : null),
-            Entrant.UNKNOWN.able(ABLE));
-    assertThat(rooms.read(host.roomId()).encrypted()).isEqualTo(encrypted);
+                mode > 0 ? true : null),
+            Entrant.UNKNOWN.able(caps(mode)));
+    assertThat(rooms.read(host.roomId()).mode()).isEqualTo(mode);
     return host;
   }
 
   /** Встреча беседы Telegram: режим решает флаг, просьбы у неё нет. */
-  Admission placeMeeting(boolean encrypted) {
-    flag(encrypted ? E2ee.DEFAULT : E2ee.OPTIN);
+  Admission placeMeeting(int mode) {
+    flag(mode > 0 ? E2ee.DEFAULT : E2ee.OPTIN);
+    chat(mode == 2 ? E2eeChat.ON : E2eeChat.OFF);
     var host =
         rooms.createByIdentity(
             new Create(UUID.randomUUID(), "Встреча беседы", "Анна", false),
             TELEGRAM,
-            person().able(ABLE));
-    assertThat(rooms.read(host.roomId()).encrypted()).isEqualTo(encrypted);
+            person().able(caps(mode)));
+    assertThat(rooms.read(host.roomId()).mode()).isEqualTo(mode);
     return host;
   }
 
@@ -169,66 +182,73 @@ class RoomModeDoorsTest {
         by.roomId(), by.credential(), new Command(UUID.randomUUID(), type, null, null, 0));
   }
 
-  Arrival at(Door door, boolean encrypted) {
+  Arrival at(Door door, int mode) {
     var who = person();
     return switch (door) {
       case LINK -> {
-        var host = meeting(encrypted);
+        var host = meeting(mode);
         yield new Arrival(
             host.roomId(),
             who,
+            mode,
             as ->
                 rooms.join(host.roomId(), new Join(UUID.randomUUID(), invite(host), "Борис"), as));
       }
       case CODE -> {
-        var host = meeting(encrypted);
+        var host = meeting(mode);
         yield new Arrival(
             host.roomId(),
             who,
+            mode,
             as ->
                 rooms.joinCode(
                     new JoinCode(UUID.randomUUID(), host.snapshot().code(), "Борис"), as));
       }
       case REJOIN -> {
-        var host = meeting(encrypted);
+        var host = meeting(mode);
         var before = left(host, who);
         yield new Arrival(
             host.roomId(),
             who,
+            mode,
             as -> rooms.rejoin(host.roomId(), before.credential(), named("Борис"), as));
       }
       case SAVED, SAVED_CLOSED -> {
-        var host = meeting(encrypted);
+        var host = meeting(mode);
         var before = left(host, who);
         if (door == Door.SAVED_CLOSED) command(host, "close");
         yield new Arrival(
             host.roomId(),
             who,
+            mode,
             as -> rooms.joinSaved(host.roomId(), before.participantId(), named("Борис"), as));
       }
       case IDENTITY, IDENTITY_BACK, IDENTITY_CLOSED -> {
-        var host = placeMeeting(encrypted);
+        var host = placeMeeting(mode);
         Function<Entrant, Admission> enter =
             as -> rooms.enterByIdentity(host.roomId(), named("Борис"), true, TELEGRAM, as);
-        if (door == Door.IDENTITY_BACK) command(enter.apply(who.able(ABLE)), "leave");
+        if (door == Door.IDENTITY_BACK) command(enter.apply(who.able(caps(mode))), "leave");
         if (door == Door.IDENTITY_CLOSED) command(host, "close");
-        yield new Arrival(host.roomId(), who, enter);
+        yield new Arrival(host.roomId(), who, mode, enter);
       }
       case GUEST -> {
-        var host = placeMeeting(encrypted);
+        var host = placeMeeting(mode);
         yield new Arrival(
             host.roomId(),
             who,
+            mode,
             as -> rooms.enterGuest(host.roomId(), named("Борис"), "Анна", null, as));
       }
       case GUEST_BACK -> {
-        var host = placeMeeting(encrypted);
+        var host = placeMeeting(mode);
         long entered = now.get();
         command(
-            rooms.enterGuest(host.roomId(), named("Борис"), "Анна", null, who.able(ABLE)), "leave");
+            rooms.enterGuest(host.roomId(), named("Борис"), "Анна", null, who.able(caps(mode))),
+            "leave");
         yield new Arrival(
             host.roomId(),
             who,
+            mode,
             as -> rooms.enterGuest(host.roomId(), named("Борис"), "Анна", entered, as));
       }
     };
@@ -237,7 +257,9 @@ class RoomModeDoorsTest {
   Admission left(Admission host, Entrant who) {
     var member =
         rooms.join(
-            host.roomId(), new Join(UUID.randomUUID(), invite(host), "Борис"), who.able(ABLE));
+            host.roomId(),
+            new Join(UUID.randomUUID(), invite(host), "Борис"),
+            who.able(E2eeMeetings.WITH_CHAT));
     command(member, "leave");
     return member;
   }
@@ -274,7 +296,7 @@ class RoomModeDoorsTest {
   @ParameterizedTest
   @EnumSource(Door.class)
   void anEncryptedMeetingAdmitsOnlyAbleClients(Door door) {
-    var arrival = at(door, true);
+    var arrival = at(door, 1);
     var before = trace(arrival.roomId());
     for (var value : E2ee.values()) {
       flag(value);
@@ -290,12 +312,68 @@ class RoomModeDoorsTest {
     assertThat(rooms.read(admission.roomId()).encrypted()).isTrue();
   }
 
+  /**
+   * В встречу с чатом (Р-202) не входит и прежняя страница — та, что шифрует, но чата не
+   * запечатывает: она молча теряла бы сообщения, которые остальные считают прочитанными. Обеих
+   * умений ждут на каждой двери, какие бы настройки ни стояли; новая страница входит и после того,
+   * как чат для новых встреч выключили.
+   */
+  @ParameterizedTest
+  @EnumSource(Door.class)
+  void aMeetingWithChatAdmitsOnlyPagesThatSealIt(Door door) {
+    var arrival = at(door, 2);
+    var before = trace(arrival.roomId());
+    for (var value : E2ee.values())
+      for (var chat : E2eeChat.values()) {
+        flag(value);
+        chat(chat);
+        refused(() -> arrival.enter(arrival.who()));
+        refused(() -> arrival.enter(arrival.who().able(Set.of(ClientCaps.E2EE1))));
+        refused(() -> arrival.enter(arrival.who().able(Set.of(ClientCaps.E2EE2))));
+        assertThat(trace(arrival.roomId())).isEqualTo(before);
+      }
+    flag(E2ee.OFF);
+    chat(E2eeChat.OFF);
+    var admission = arrival.enterAble();
+    assertThat(admission.roomId()).isEqualTo(arrival.roomId());
+    assertThat(rooms.read(admission.roomId()).mode()).isEqualTo(2);
+    assertThat(rooms.read(admission.roomId()).members.get(admission.participantId()).status)
+        .isEqualTo(RoomState.Status.JOINING);
+  }
+
+  /** Встреча с одобрением: прежняя страница не доходит и до ожидания у двери. */
+  @Test
+  void theWaitingRoomOfAMeetingWithChatAsksToo() {
+    var host = meeting(2);
+    rooms.roomSettings(host.roomId(), host.credential(), new RoomSettings("Планёрка", true));
+    var who = person();
+    var before = trace(host.roomId());
+    refused(
+        () ->
+            rooms.join(
+                host.roomId(), new Join(UUID.randomUUID(), invite(host), "Борис"), who.able(ABLE)));
+    assertThat(trace(host.roomId())).isEqualTo(before);
+    var waiting =
+        rooms.join(
+            host.roomId(), new Join(UUID.randomUUID(), invite(host), "Борис"), who.able(caps(2)));
+    assertThat(rooms.read(host.roomId()).members.get(waiting.participantId()).status)
+        .isEqualTo(RoomState.Status.WAITING);
+    // Впустили — а медиа прежней странице с тем же пропуском всё равно нет.
+    rooms.command(
+        host.roomId(),
+        host.credential(),
+        new Command(UUID.randomUUID(), "participant.approve", null, waiting.participantId(), 0));
+    refused(() -> media.token(waiting.roomId(), waiting.credential(), ABLE));
+    assertThat(media.token(waiting.roomId(), waiting.credential(), caps(2)).token())
+        .isEqualTo(waiting.participantId());
+  }
+
   /** Открытая встреча умений не спрашивает — тоже при любом флаге. */
   @ParameterizedTest
   @EnumSource(Door.class)
   void anOpenMeetingAdmitsEveryone(Door door) {
     for (var value : E2ee.values()) {
-      var arrival = at(door, false);
+      var arrival = at(door, 0);
       flag(value);
       var admission = arrival.enter(arrival.who());
       assertThat(rooms.read(admission.roomId()).members.get(admission.participantId()).status)
@@ -307,7 +385,7 @@ class RoomModeDoorsTest {
   @ParameterizedTest
   @EnumSource(Door.class)
   void aRefusalDoesNotLeaveTheOtherMeeting(Door door) {
-    var arrival = at(door, true);
+    var arrival = at(door, 1);
     flag(E2ee.OPTIN);
     var other =
         rooms.create(new Create(UUID.randomUUID(), "Другая", "Борис", false), arrival.who());
@@ -329,7 +407,7 @@ class RoomModeDoorsTest {
   @ParameterizedTest
   @EnumSource(Door.class)
   void theCapabilityIsAskedBeforeTheOtherMeeting(Door door) {
-    var arrival = at(door, true);
+    var arrival = at(door, 1);
     flag(E2ee.OPTIN);
     var other =
         rooms.create(new Create(UUID.randomUUID(), "Другая", "Борис", false), arrival.who());
@@ -349,7 +427,7 @@ class RoomModeDoorsTest {
   /** Старый клиент профиля не присылает: умения возвращающегося — всё равно из его запроса. */
   @Test
   void aReturnWithoutAProfileStillNamesItsCapabilities() {
-    var arrival = at(Door.REJOIN, true);
+    var arrival = at(Door.REJOIN, 1);
     refused(() -> arrival.enter(Entrant.UNKNOWN));
     assertThat(arrival.enter(Entrant.UNKNOWN.able(ABLE)).roomId()).isEqualTo(arrival.roomId());
   }
@@ -357,8 +435,8 @@ class RoomModeDoorsTest {
   /** Посторонний получает тот же ответ, что и всегда: что встреча шифрованная, он не узнаёт. */
   @Test
   void aStrangerDoesNotLearnTheMode() {
-    var host = meeting(true);
-    var place = placeMeeting(true);
+    var host = meeting(1);
+    var place = placeMeeting(1);
     var stranger = person();
     Map<String, ThrowingCallable> knocks = new LinkedHashMap<>();
     knocks.put(
@@ -398,7 +476,7 @@ class RoomModeDoorsTest {
   /** Токен медиа человеку — по умениям этого запроса; боту музыки — как всегда. */
   @Test
   void theMediaTokenAsksForTheSameCapability() {
-    var host = meeting(true);
+    var host = meeting(1);
     var music = rooms.addMusicService(host.roomId(), UUID.randomUUID());
     for (var value : List.of(E2ee.OPTIN, E2ee.OFF)) {
       flag(value);
@@ -409,7 +487,7 @@ class RoomModeDoorsTest {
       assertThat(media.token(music.roomId(), music.credential()).token())
           .isEqualTo(music.participantId());
     }
-    var open = meeting(false);
+    var open = meeting(0);
     assertThat(media.token(open.roomId(), open.credential()).token())
         .isEqualTo(open.participantId());
   }
@@ -422,7 +500,7 @@ class RoomModeDoorsTest {
    */
   @Test
   void aDoorThatForgotToAskCannotAnswer() {
-    var host = meeting(true);
+    var host = meeting(1);
     var music = rooms.addMusicService(host.roomId(), UUID.randomUUID());
     var room = rooms.read(host.roomId());
     var target = AopTestUtils.<RoomService>getUltimateTargetObject(rooms);
