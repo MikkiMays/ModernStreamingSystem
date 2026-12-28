@@ -9,6 +9,10 @@
 # Каталог копии — `CORD_STANDBY_DEST` (тот же, что у `pull.sh`, обычно `/opt/cord-standby/ru`), обязательно: прежнее
 # умолчание вело к старой копии s1 (переезд 06.12), и забытая переменная подняла бы её давнюю базу.
 #
+# Дамп — последний полный. Другой называет `CORD_STANDBY_DUMP=<файл>`: ошибку заметили поздно, и поднимать надо из
+# долгой копии (`durable-*.dump`, Р-205). В ней профили, избранное, аналитика и встречи без содержимого: ни сообщений,
+# ни файлов, ни приглашений — их создают заново.
+#
 # ЗАЧЕМ. Продукт живёт на одной машине (с 20.12.2026 — ядро в Москве, один диск без RAID), здесь — её
 # холодный резерв: копия не старше 15 минут (`pull.sh`), база остановлена. Когда машина продукта
 # умрёт, решать «что делать» будет некогда: порядок записан здесь и проверен заранее. Этим же
@@ -82,20 +86,27 @@ if (( stand )); then
     exit 1
   }
 fi
-dump="$(ls -1 "$DEST/pg"/streaming-*.dump 2>/dev/null | sort | tail -1 || true)"
-[[ -n "$dump" && -s "$dump" ]] || { say 'Нет ни одного дампа — сначала infra/standby/pull.sh'; exit 1; }
+if [[ -n "${CORD_STANDBY_DUMP:-}" ]]; then
+  dump="$CORD_STANDBY_DUMP"; which='Названный'
+  [[ -s "$dump" ]] || { say "Нет дампа $dump"; exit 1; }
+else
+  dump="$(ls -1 "$DEST/pg"/streaming-*.dump 2>/dev/null | sort | tail -1 || true)"; which='Последний'
+  [[ -n "$dump" && -s "$dump" ]] || { say 'Нет ни одного дампа — сначала infra/standby/pull.sh'; exit 1; }
+fi
 age_min=$(( ($(date +%s) - $(stat -c %Y "$dump")) / 60 ))
 ip="$(env_of PUBLIC_IP)"; rtc="$(env_of RTC_HOST)"; turn="$(env_of TURN_HOST)"; admin="$(env_of ADMIN_HOST)"
 if (( stand )); then
   rtc="${CORD_PROMOTE_RTC:-rtc-de.cord.online}"; turn="${CORD_PROMOTE_TURN:-turn-de.cord.online}"
 fi
 
-say "Резерв: $here на $ip. Последний дамп: $(basename "$dump"), возраст $age_min мин."
+say "Резерв: $here на $ip. $which дамп: $(basename "$dump"), возраст $age_min мин."
 if (( age_min > MAX_AGE_MIN )) && [[ "${CORD_STANDBY_STALE_OK:-}" != 1 ]]; then
   say "Дамп старше $MAX_AGE_MIN мин. Источник недоступен? Тогда повторите с CORD_STANDBY_STALE_OK=1 —"
   say "люди потеряют изменения за эти $age_min мин."
   [[ "$mode" == --check ]] || exit 1
 fi
+[[ "${dump##*/}" != durable-* ]] ||
+  say 'Это долгая копия: сообщений, файлов, досок и приглашений в ней нет, встречи и избранное — есть.'
 if [[ "$mode" == --check ]]; then
   if (( stand )); then
     say 'Проверка: ничего не изменено. Здесь стенд — --go сделает эту машину продуктом:'
@@ -147,7 +158,7 @@ if (( ! ready )); then
   say "   база резерва не готова за $PG_WAIT с: docker compose logs postgres. Писатели остановлены, база не тронута."
   exit 1
 fi
-say '   Заменяю базу последним дампом…'
+say "   Заменяю базу дампом $(basename "$dump")…"
 docker exec "$pg" sh -c 'psql -q -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""'
 docker exec -i "$pg" sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$dump"
 # Пароль роли — из .env этой установки: тома могли завести с другим (на машине стенда — копия до переезда). Пароль идёт

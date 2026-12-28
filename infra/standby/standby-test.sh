@@ -23,7 +23,7 @@ bin=$work/bin
 mkdir -p "$install/infra/standby" "$install/.local" "$bin"
 cp "$here"/{pull.sh,promote.sh,cord-standby-pull.service} "$install/infra/standby/"
 printf 'APP_HOST=stand.example\nPUBLIC_IP=192.0.2.9\nRTC_HOST=rtc.stand.example\nTURN_HOST=turn.stand.example\n' >"$install/.env"
-for tool in sed ls sort tail head stat date seq sleep basename cat install mkdir mv rm grep cut tr dirname wc du flock id cp chmod sha256sum mktemp; do
+for tool in sed ls sort tail head stat date seq sleep basename cat install mkdir mv rm bash grep cut tr dirname wc du flock id cp chmod sha256sum mktemp; do
   path=$(command -v "$tool" || true)
   [[ -z $path || $path != /* ]] || ln -s "$path" "$bin/$tool"
 done
@@ -37,13 +37,23 @@ case "\$*" in
   *pg_isready*)
     n=\$(( \$(cat "\$FAKE_PG" 2>/dev/null || echo 0) + 1 )); echo \$n >"\$FAKE_PG"
     (( n > \${FAKE_PG_READY_AFTER:-0} )) || exit 2 ;;
+  # Оглавление дампа — FAKE_LISTING; сам дамп с «продукта» — слово, код его снятия — FAKE_DUMP_RC.
+  *"pg_restore -l"*) cat "\$FAKE_LISTING" ;;
+  *pg_dump*) echo dump; exit "\${FAKE_DUMP_RC:-0}" ;;
   *pg_restore*) cat >/dev/null ;;
+  *_uploads*) exit "\${FAKE_UPLOADS_RC:-0}" ;;
   *sfu-sockets.mjs*) [[ -z "\${FAKE_SOCKETS:-}" ]] || echo "\$FAKE_SOCKETS"; exit "\${FAKE_SOCKETS_RC:-0}" ;;
 esac
 exit 0
 SH
   chmod +x "$bin/$fake"
 done
+# Долгую копию снимает настоящий PostgreSQL — её проверяет `durable-test.sh`; здесь — ловушка с кодом FAKE_DURABLE_RC.
+cat >"$install/infra/standby/durable.sh" <<'SH'
+echo "durable $*" >>"$FAKE_LOG"
+(( ${FAKE_DURABLE_RC:-0} == 0 )) || { echo 'таблиц нет в описи durable.sh: public.polls' >&2; exit 1; }
+echo durable >"$2"
+SH
 real_node=$(command -v node)
 mkdir -p "$install/scripts"
 cp "$here/../../scripts/stand.mjs" "$install/scripts/"
@@ -101,6 +111,99 @@ if ((safe)); then
 fi
 [[ ! -e $empty/pg ]] && pass "pull.sh при отказе ничего не создал" || fail "pull.sh при отказе ничего не создал" "есть $empty/pg"
 
+# ── pull.sh: полный дамп — часы, долгий — раз в сутки, снятое до Р-205 досматривает прежнее правило ────────────────
+listing=$work/listing
+for table in $(sed -n '/^MUST_HAVE=(/,/^)/p' "$here/pull.sh" | sed '1d;$d'); do
+  eval "printf '3; 0 1 TABLE DATA %s streaming\\n' $table" | sed -E 's/(DATA [a-z]+)\./\1 /'
+done >"$listing"
+copy=$work/copy
+ago() { date -u -d "$1 ago" +%Y%m%dT%H%M%SZ; }
+fresh() { rm -rf "$copy"; mkdir -p "$copy/pg"; }
+aged() { local at; for at in "$@"; do echo old >"$copy/pg/streaming-$(ago "$at").dump"; done; }
+ruled() { date -u -d "$1 ago" +%s >"$copy/pg/.content-rule"; }
+pull() { run pull.sh -- CORD_STANDBY_SRC=cord-ru CORD_STANDBY_DEST="$copy" FAKE_LISTING="$listing" "$@"; }
+count() { find "$copy/pg" -name "$1" | wc -l | tr -d ' '; }
+held() { if [[ $2 == "$3" ]]; then pass "$1"; else fail "$1" "«$2», ждали «$3»; есть: $(ls "$copy/pg" | tr '\n' ' ')"; fi; }
+there() { local at n=0; for at in "$@"; do [[ ! -e $copy/pg/streaming-$at.dump ]] || n=$((n + 1)); done; echo "$n"; }
+
+[[ $(wc -l <"$listing") -gt 15 ]] && pass "pull.sh: перечень обязательных таблиц прочитан" ||
+  fail "pull.sh: перечень обязательных таблиц прочитан" "$(wc -l <"$listing")"
+fresh
+pull
+expect_rc "pull.sh: проход — выход 0" 0
+held "pull.sh: один полный дамп и один долгий" "$(count 'streaming-*.dump'):$(count 'durable-*.dump')" 1:1
+held "pull.sh: куска .incoming.dump не осталось" "$(count .incoming.dump)" 0
+order=$(grep -oE '^ssh .*pg_dump|_uploads|^durable' "$work/log" | sed 's/^ssh .*/ssh/' | tr '\n' ',')
+held "pull.sh: дамп → тома → долгая копия последней" "$order" "ssh,_uploads,durable,"
+grep -q "^durable $copy/pg/streaming-.* $copy/pg/durable-" "$work/log" && pass "pull.sh: долгая копия — из только что снятой" ||
+  fail "pull.sh: долгая копия — из только что снятой" "$(grep durable "$work/log")"
+run pull.sh --status -- CORD_STANDBY_DEST="$copy"
+said "pull.sh --status называет долгую копию" "долгая копия: durable-"
+rm -f "$copy/pg"/streaming-*; pull
+expect_rc "pull.sh: второй проход того же дня — выход 0" 0
+grep -q '^durable' "$work/log" && fail "pull.sh: долгая копия — раз в сутки" "звана второй раз" ||
+  pass "pull.sh: долгая копия — раз в сутки"
+
+fresh; ruled '30 days'
+aged '1 hour' '110 minutes' '130 minutes' '3 hours' '26 hours' '3 days'
+pull
+held "полные дампы: два часа и не меньше четырёх" "$(count 'streaming-*.dump')" 4
+fresh; ruled '30 days'
+aged '15 minutes' '30 minutes' '45 minutes' '60 minutes' '75 minutes' '119 minutes' '121 minutes'
+pull
+held "полные дампы: старше двух часов — удалён, моложе — все" "$(count 'streaming-*.dump')" 7
+fresh; ruled '30 days'
+aged '5 hours' '6 hours' '7 hours' '8 hours'
+pull
+held "источник молчал: последние четыре целы" "$(count 'streaming-*.dump')" 4
+
+# Снятое до первого прохода с новым правилом: всё за сутки, последний каждого дня до 14 дней, старше — ничего.
+fresh
+day() { date -u -d "$1 days ago" +%Y%m%d; }
+old=("$(ago '1 hour')" "$(ago '2 hours')" "$(ago '3 hours')" "$(ago '5 hours')" "$(ago '20 hours')" "$(ago '23 hours')")
+daily=("$(day 3)T220000Z" "$(day 5)T230000Z" "$(day 12)T233000Z")
+gone=("$(day 3)T100000Z" "$(day 5)T050000Z" "$(day 16)T120000Z")
+for at in "${old[@]}" "${daily[@]}" "${gone[@]}"; do echo old >"$copy/pg/streaming-$at.dump"; done
+pull
+held "прежние дампы: за сутки — все" "$(there "${old[@]}")" 6
+held "прежние дампы: последний каждого дня — на месте" "$(there "${daily[@]}")" 3
+held "прежние дампы: остальное ушло, как уходило" "$(there "${gone[@]}")" 0
+rule=$(cat "$copy/pg/.content-rule")
+new=$(ls "$copy/pg" | sort | tail -1); new=${new#streaming-}
+held "граница правил — первый новый дамп: он уже живёт часы, а не дни" \
+  "$(date -u -d "${new:0:8} ${new:9:2}:${new:11:2}:${new:13:2}" +%s)" "$rule"
+pull
+held "прежние дампы: следующий проход их не трогает" "$(there "${old[@]}" "${daily[@]}")" 9
+held "граница правил записана один раз" "$(cat "$copy/pg/.content-rule")" "$rule"
+
+# Негодный дамп и молчащий источник: ни нового файла, ни удалений.
+fresh; ruled '30 days'
+aged '5 hours' '6 hours' '7 hours' '8 hours' '9 hours'
+grep -v 'telegram people' "$listing" >"$work/short"
+pull FAKE_LISTING="$work/short"
+expect_rc "дамп без таблицы — выход 1" 1
+said "дамп без таблицы — она названа" "нет данных таблиц: telegram.people"
+held "дамп без таблицы — прежние целы, нового нет" "$(count 'streaming-*.dump'):$(count '.incoming.dump')" 5:0
+pull FAKE_DUMP_RC=255
+[[ $rc != 0 ]] && pass "источник молчит — выход не 0" || fail "источник молчит — выход не 0" "$rc"
+held "источник молчит — прежние целы, куска нет" "$(count 'streaming-*.dump'):$(count '.incoming.dump')" 5:0
+pull FAKE_UPLOADS_RC=12
+[[ $rc != 0 ]] && pass "тома не скопировались — выход не 0" || fail "тома не скопировались — выход не 0" "$rc"
+held "тома не скопировались — срок полных дампов всё равно соблюдён" "$(count 'streaming-*.dump')" 4
+
+# Долгая копия: отказ не вредит полной и не удаляет прежние долгие; удача — удаляет старше 14 дней.
+fresh
+for at in '20 days' '13 days'; do echo old >"$copy/pg/durable-$(ago "$at").dump"; done
+pull FAKE_DURABLE_RC=1
+expect_rc "долгая копия не снялась — выход 1" 1
+said "долгая копия не снялась — причина в журнале" "public.polls"
+said "долгая копия не снялась — сказано, что полная на месте" "полная — на месте"
+[[ -s $copy/last-ok ]] && pass "долгая копия не снялась — полная названа удачной" || fail "долгая не снялась — last-ok" "нет"
+held "долгая копия не снялась — прежние долгие целы" "$(count 'streaming-*.dump'):$(count 'durable-*.dump')" 1:2
+pull
+expect_rc "следующий проход повторяет долгую копию" 0
+held "долгие копии: 14 дней" "$(count 'durable-*.dump')" 2
+
 # ── promote.sh --check ────────────────────────────────────────────────────────────────────────────────────────────
 run promote.sh --check -- CORD_STANDBY_DEST="$empty"
 expect_rc "promote.sh --check без дампов — выход 1" 1
@@ -122,6 +225,19 @@ order=$(grep -nE 'compose stop |compose up -d postgres|pg_isready|DROP DATABASE'
 [[ $order == "compose stop,compose up -d postgres,pg_isready,DROP DATABASE," ]] &&
   pass "promote.sh --go: писатели стоп → база вверх → готова → замена" || fail "promote.sh --go: порядок" "$order"
 [[ $(cat "$work/pg" 2>/dev/null) == 3 ]] && pass "promote.sh --go ждёт готовности базы (3 вопроса)" || fail "promote.sh --go ждёт готовности" "вопросов $(cat "$work/pg" 2>/dev/null)"
+
+# ── promote.sh: дамп на выбор — подъём из долгой копии (Р-205) ────────────────────────────────────────────────────
+echo durable >"$dest/pg/durable-20261220T120000Z.dump"
+run promote.sh --check -- CORD_STANDBY_DEST="$dest"
+said "без выбора — последний полный, а не долгий" "Последний дамп: streaming-20261220T120000Z.dump"
+run promote.sh --go -- CORD_STANDBY_DEST="$dest" CORD_STANDBY_DUMP="$dest/pg/durable-20261220T120000Z.dump"
+expect_rc "названный дамп — выход 0" 0
+said "названный дамп — им и заменена база" "Заменяю базу дампом durable-20261220T120000Z.dump"
+said "долгая копия — сказано, чего в ней нет" "Это долгая копия"
+run promote.sh --go -- CORD_STANDBY_DEST="$dest" CORD_STANDBY_DUMP="$dest/pg/none.dump"
+expect_rc "названного дампа нет — выход 1" 1
+quiet "названного дампа нет — ни одного вызова"
+rm -f "$dest/pg"/durable-*
 
 # ── promote.sh --go: сокеты медиа SFU (Р-182) — спрошены после его перезапуска; плохой ответ подъёма не останавливает ──
 go() { run promote.sh --go -- CORD_STANDBY_DEST="$dest" "$@"; }

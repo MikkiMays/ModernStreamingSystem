@@ -273,6 +273,10 @@ jobs:
       # подъём сам поднимает остановленную базу до её замены. Ловушки вместо docker и ssh.
       - name: Verify the standby scripts
         run: bash infra/standby/standby-test.sh
+      # Долгая копия (Р-205): база из самих миграций, меченые слова содержимого в неё не попадают. Красная — новая таблица
+      # или столбец без строки в описи `infra/standby/durable.sh`: решить, метаданные это или содержимое.
+      - name: Verify that the durable copy carries no content
+        run: bash infra/standby/durable-test.sh
       # Выкатка двух сред (стенд callcord.ru на машине сборки, продукт на ядре): вопрос о встречах называет среду,
       # сборка отдельно от подъёма, готовые образы — только с меткой коммита ядра, `ship.sh` — по одному ssh на образ.
       - name: Verify the deploy scripts

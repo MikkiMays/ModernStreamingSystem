@@ -25,6 +25,17 @@
 #   • из `.local`: зеркало установщиков Windows, каталог серверов, PKI магистрали, `geo`, `*.env` (среди них —
 #     токен бота `telegram-online.env`: его кладёт в продукт `promote.sh --go`).
 #
+# ДВА ДАМПА, ДВЕ ЦЕЛИ (Р-205).
+#   • полный, каждый проход, — поднять продукт сразу после смерти машины: в нём всё, и встречи продолжаются. Живёт
+#     2 часа, но последние четыре остаются всегда: замолчавший источник не съедает резерв;
+#   • долгий, раз в сутки, 14 дней, — ошибка, замеченная поздно: профили, избранное, аналитика, журналы и ни одного
+#     сообщения, файла, приглашения или доски (`durable.sh` — там же опись таблиц).
+# Раньше полные дампы жили две недели, а содержимое встреч по слову владельца (09.11.2026,
+# `docs/architecture/data-retention.md`) живёт не дольше суток. Дампы, снятые до этого правила, досматривает прежнее:
+# все за сутки, затем последний каждого дня, через 14 дней — ничего. Раньше их срока здесь не удаляется ничто.
+# Тома — зеркало (`rsync --delete`): стёртое на продукте исчезает и здесь, со следующим проходом.
+# Источник замолчал — остаётся последнее снятое, сколько бы ни прошло: ради этого часа копия и делается.
+#
 # ЧЕГО ЗДЕСЬ НЕТ. Redis: в нём только пределы частоты и счётчики дня, персистентности у него
 # нет и на самом продукте. SQLite служб копируется файлами на ходу: копия может застать
 # незавершённую запись — для страховки этого достаточно, а при настоящем переезде службы
@@ -33,7 +44,8 @@
 # ГЛАВНОЕ ПРАВИЛО: источник только читается. Ни одной команды, меняющей машину продукта.
 #
 # Дамп считается удачным, только если его оглавление читается `pg_restore -l` той же версией
-# PostgreSQL, что стоит на продукте: пустой или оборванный файл копией не называется.
+# PostgreSQL, что стоит на продукте, и в нём есть данные таблиц `MUST_HAVE`: пустой, оборванный или снятый не с той
+# базы файл копией не называется.
 # Полную проверку восстановлением делает `infra/standby/restore-check.sh`.
 set -euo pipefail
 umask 077
@@ -43,9 +55,21 @@ SRC_ROOT="${CORD_STANDBY_SRC_ROOT:-/opt/ModernStreamingSystem}"
 PROJECT="${CORD_STANDBY_PROJECT:-modern-streaming}"
 DEST="${CORD_STANDBY_DEST:-}"
 PG_IMAGE="${CORD_STANDBY_PG_IMAGE:-postgres:18.3-alpine}"
-# Все дампы за сутки, дальше — по одному на день.
-KEEP_ALL_HOURS=24
-KEEP_DAILY_DAYS=14
+# Полные дампы: два часа, но не меньше четырёх последних. Долгие: 14 дней.
+KEEP_FULL_HOURS=2
+KEEP_FULL_MIN=4
+KEEP_DURABLE_DAYS=14
+# Прежнее правило — для полных дампов, снятых до Р-205: все за сутки, затем последний каждого дня.
+OLD_ALL_HOURS=24
+OLD_DAILY_DAYS=14
+# Без данных этих таблиц продукт не поднять или поднимать незачем. Здесь только давние таблицы: скрипт бывает новее
+# продукта, и таблица из ещё не выкаченной миграции не должна браковать хорошую копию.
+MUST_HAVE=(
+  public.{flyway_schema_history,system_lock,rooms,room_events,messages,attachments,favorites,favorite_groups}
+  public.{room_identities,meeting_participants,meeting_stats,audit_events}
+  insight.{_sqlx_migrations,an_persons,an_profiles,an_sessions}
+  telegram.{schema_migrations,people,places,bindings,shelf}
+)
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -65,6 +89,8 @@ if [[ "${1:-}" == "--status" ]]; then
   need DEST:CORD_STANDBY_DEST
   [[ -f "$DEST/last-ok" ]] || { echo 'Удачной копии ещё не было.'; exit 1; }
   cat "$DEST/last-ok"
+  durable="$(ls -1 "$DEST/pg" | grep '^durable-.*[.]dump$' | sort | tail -1 || true)"
+  echo "долгая копия: ${durable:-ещё не было}"
   exit 0
 fi
 
@@ -89,14 +115,48 @@ flock -n 9 || { log 'предыдущий проход ещё идёт — пр�
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 tmp="$DEST/pg/.incoming.dump"
 dump="$DEST/pg/streaming-$stamp.dump"
+# Оборванный проход не оставляет на диске кусок базы.
+trap 'rm -f "$tmp"' EXIT
 
 # `nice`: продукт на той машине важнее копии.
 "${SSH[@]}" "$SRC_HOST" \
   "nice -n 10 docker exec ${PROJECT}-postgres-1 sh -c 'pg_dump -Fc -U \"\$POSTGRES_USER\" \"\$POSTGRES_DB\"'" > "$tmp"
-[[ -s "$tmp" ]] || { rm -f "$tmp"; log 'ОШИБКА: дамп пуст'; exit 1; }
-entries="$(docker run --rm -v "$DEST/pg:/b:ro" "$PG_IMAGE" pg_restore -l /b/.incoming.dump | grep -c ' TABLE DATA ' || true)"
-[[ "$entries" -ge 20 ]] || { rm -f "$tmp"; log "ОШИБКА: в дампе $entries таблиц с данными — меньше ожидаемого"; exit 1; }
+[[ -s "$tmp" ]] || { log 'ОШИБКА: дамп пуст'; exit 1; }
+listing="$(docker run --rm -v "$DEST/pg:/b:ro" "$PG_IMAGE" pg_restore -l /b/.incoming.dump)" ||
+  { log 'ОШИБКА: оглавление дампа не читается'; exit 1; }
+missing=()
+for table in "${MUST_HAVE[@]}"; do
+  grep -qF " TABLE DATA ${table/./ } " <<<"$listing" || missing+=("$table")
+done
+(( ${#missing[@]} == 0 )) || { log "ОШИБКА: в дампе нет данных таблиц: ${missing[*]}"; exit 1; }
 mv "$tmp" "$dump"
+
+taken() { # <файл дампа> — когда снят, секунды: время — в имени
+  local at="${1##*/}"; at="${at#*-}"
+  date -u -d "${at:0:4}-${at:4:2}-${at:6:2} ${at:9:2}:${at:11:2}:${at:13:2}" +%s
+}
+
+# Хранение полных дампов — сразу за удачным новым, до томов: сбой копирования файлов срока содержимому не продлевает.
+# Всё, что снято до первого прохода с этим правилом, досматривает прежнее; через 14 дней таких дампов не останется.
+rule="$DEST/pg/.content-rule"
+[[ -s "$rule" ]] || taken "$dump" > "$rule"
+since="$(cat "$rule")"
+now="$(date -u +%s)"
+fresh=0
+declare -A kept_day=()
+for file in $(ls -1 "$DEST/pg"/streaming-*.dump | sort -r); do
+  (( fresh += 1 )); (( fresh > KEEP_FULL_MIN )) || continue
+  at="$(taken "$file")"
+  age=$(( now - at ))
+  if (( at >= since )); then
+    (( age < KEEP_FULL_HOURS * 3600 )) || rm -f "$file"
+    continue
+  fi
+  day="$(date -u -d "@$at" +%Y%m%d)"
+  (( age >= OLD_ALL_HOURS * 3600 )) || continue
+  if (( age < OLD_DAILY_DAYS * 86400 )) && [[ -z "${kept_day[$day]:-}" ]]; then kept_day[$day]=1; continue; fi
+  rm -f "$file"
+done
 
 sync_dir() { # <путь на источнике> <куда> [доп. ключи rsync…]
   local from="$1" to="$2"; shift 2
@@ -113,21 +173,20 @@ sync_dir "$SRC_ROOT/.local" "$DEST/local" \
   --include='/windows-releases/***' --include='/catalog/***' --include='/backbone/***' \
   --include='/geo/***' --include='/*.env' --include='/*.pem' --exclude='*'
 
-# Хранение: всё за сутки, затем последний дамп каждого дня, затем ничего.
-now="$(date -u +%s)"
-declare -A kept_day=()
-for file in $(ls -1 "$DEST/pg"/streaming-*.dump | sort -r); do
-  name="$(basename "$file")"
-  day="${name:10:8}"
-  at="$(date -u -d "${day:0:4}-${day:4:2}-${day:6:2} ${name:19:2}:${name:21:2}:${name:23:2}" +%s)"
-  age_h=$(( (now - at) / 3600 ))
-  if (( age_h < KEEP_ALL_HOURS )); then continue; fi
-  if (( age_h < KEEP_DAILY_DAYS * 24 )) && [[ -z "${kept_day[$day]:-}" ]]; then kept_day[$day]=1; continue; fi
-  rm -f "$file"
-done
-
 size="$(du -h "$dump" | cut -f1)"
 count="$(ls -1 "$DEST/pg"/streaming-*.dump | wc -l)"
+entries="$(grep -c ' TABLE DATA ' <<<"$listing")"
 printf '%s дамп %s (%s таблиц с данными), всего дампов %s, источник %s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$size" "$entries" "$count" "$SRC_HOST" > "$DEST/last-ok"
 log "готово: $(cat "$DEST/last-ok")"
+
+# Долгая копия — последней: её отказ резерву не вредит, но проход называется неудачным, и следующий повторит.
+# Старые долгие уходят только за удачной новой.
+if ! compgen -G "$DEST/pg/durable-${stamp:0:8}T*.dump" >/dev/null; then
+  bash "$ROOT/infra/standby/durable.sh" "$dump" "$DEST/pg/durable-$stamp.dump" ||
+    { log 'ОШИБКА: долгая копия не снята (причина — строкой выше); полная — на месте'; exit 1; }
+  for file in "$DEST/pg"/durable-*.dump; do
+    (( now - $(taken "$file") < KEEP_DURABLE_DAYS * 86400 )) || rm -f "$file"
+  done
+  log "долгая копия: durable-$stamp.dump, $(du -h "$DEST/pg/durable-$stamp.dump" | cut -f1)"
+fi
