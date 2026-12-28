@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { KIND } from '../cfe1/core';
 import { onClose, resume, stop } from './guard';
 import { advance } from './testing';
@@ -726,5 +726,115 @@ describe('H.264 без нарезки на пакеты не согласует�
     const init = { type: 'offer', sdp: SDP } as const;
     await other.setRemoteDescription(init);
     expect(web.state.remote.at(-1)![0]).toBe(init);
+  });
+});
+
+/**
+ * Описания правит и страница: подсказка начальной скорости — только в секции отправки (`media/start-hint.ts`, Р-206).
+ * Охрана снаружи, правка под ней, у самого браузера, — в каком бы порядке их ни ставили.
+ */
+describe('правка описания стоит под охраной', () => {
+  const HINT = ';x-google-start-bitrate=864';
+  const offer = (rest: string) =>
+    [
+      'v=0',
+      'm=video 9 UDP/TLS/RTP/SAVPF 98',
+      'a=recvonly',
+      `a=fmtp:98 profile-id=0${rest}`,
+      'm=video 9 UDP/TLS/RTP/SAVPF 98',
+      'a=sendonly',
+      `a=fmtp:98 profile-id=0${HINT}`,
+      '',
+    ].join('\r\n');
+  /**
+   * Страница, на которой стоят оба; `native` — что и когда дошло до браузера. Она каждый раз новая, вместе с модулями:
+   * после отказа браузера правка молчит до перезагрузки.
+   */
+  const both = async (first: 'правка' | 'охрана', refuses: (sdp?: string) => boolean = () => false) => {
+    vi.resetModules();
+    const { CHECKED_SDK, installStartHint } = await import('../../media/start-hint');
+    const { another } = await import('./testing-host');
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Chrome/153.0.0.0 Safari/537.36' });
+    const web = fakeRtc();
+    const native: { sdp?: string; covered: boolean }[] = [];
+    for (const name of ['setLocalDescription', 'setRemoteDescription'] as const) {
+      const real = web.Connection.prototype[name] as (...args: unknown[]) => Promise<void>;
+      web.Connection.prototype[name] = async function (this: Pc, ...args: unknown[]) {
+        const ends = this.getTransceivers().flatMap((one) => [one.sender, one.receiver]);
+        native.push({
+          sdp: (args[0] as { sdp?: string } | undefined)?.sdp,
+          covered: ends.every((end) => web.transformOf(end)),
+        });
+        if (refuses(native.at(-1)!.sdp)) throw new DOMException('refused', 'InvalidAccessError');
+        return real.apply(this, args);
+      } as never;
+    }
+    const hint = () => expect(installStartHint(CHECKED_SDK)).toBe(true);
+    if (first === 'правка') hint();
+    const one = another();
+    const uninstall = one.cipher.install();
+    onTestFinished(() => one.cipher.dispose());
+    if (first === 'охрана') hint();
+    return { web, native, uninstall, ...one };
+  };
+
+  describe.each(['правка', 'охрана'] as const)('первой пришла %s', (first) => {
+    it('до браузера доходит правленое, и каждый конец к этому мигу покрыт', async () => {
+      const { web, native } = await both(first);
+      const pc = web.connect();
+      pc.addTransceiver(web.track('video'));
+      pc.addTransceiver('video');
+      pc.sneak('audio');
+      await pc.setLocalDescription({ type: 'offer', sdp: offer(HINT) });
+      await pc.setLocalDescription();
+      expect(native).toEqual([
+        { sdp: offer(''), covered: true },
+        { sdp: undefined, covered: true },
+      ]);
+    });
+
+    it('чужое описание правят обе: и H.264 без нарезки, и подсказка', async () => {
+      const { web, native } = await both(first);
+      const answer = (payloads: string, one: string, hint: string) =>
+        `v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF ${payloads}\r\na=sendonly\r\na=rtpmap:96 VP8/90000\r\n${one}a=fmtp:96 a=1${hint}\r\n`;
+      const single = 'a=rtpmap:97 H264/90000\r\na=fmtp:97 packetization-mode=0\r\n';
+      await web.connect().setRemoteDescription({ type: 'answer', sdp: answer('97 96', single, HINT) });
+      expect(native.map(({ sdp }) => sdp)).toEqual([answer('96', '', '')]);
+    });
+
+    it('охрана отказала — до правки не дошло и описание не прочитано', async () => {
+      const { web, native, cipher } = await both(first);
+      const pc = web.connect();
+      cipher.dispose();
+      const read = vi.fn(() => offer(HINT));
+      const description = Object.defineProperty({ type: 'offer' }, 'sdp', { get: read });
+      await expect(pc.setLocalDescription(description as never)).rejects.toThrow('not covered');
+      expect([native.length, read.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it('браузер отказал правленому — второй раз уходит описание охраны, а не сырое, и концы покрыты', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { web, native } = await both(first, (sdp) => !sdp!.includes(HINT));
+      const answer = (payloads: string, one: string) =>
+        `v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF ${payloads}\r\na=sendonly\r\na=rtpmap:96 VP8/90000\r\n${one}a=fmtp:96 a=1${HINT}\r\n`;
+      const single = 'a=rtpmap:97 H264/90000\r\na=fmtp:97 packetization-mode=0\r\n';
+      const pc = web.connect();
+      pc.addTransceiver('video');
+      await pc.setRemoteDescription({ type: 'answer', sdp: answer('97 96', single) });
+      expect(native).toEqual([
+        { sdp: answer('96', '').replace(HINT, ''), covered: true },
+        { sdp: answer('96', ''), covered: true },
+      ]);
+    });
+
+    it('правка не справилась — концы покрыты так же, а описание ушло, каким пришло', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { web, native } = await both(first);
+      const pc = web.connect();
+      pc.addTransceiver('video');
+      const odd = offer(HINT).replace('a=recvonly\r\n', '');
+      await pc.setLocalDescription({ type: 'offer', sdp: odd });
+      expect(native).toEqual([{ sdp: odd, covered: true }]);
+    });
   });
 });

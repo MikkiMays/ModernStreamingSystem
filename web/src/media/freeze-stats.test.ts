@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyTally, freezeFields, PauseMeter, tallyFreezes, videoSourceOf } from './freeze-stats';
+import { emptyTally, freezeFields, PauseMeter, rebuilt, tallyFreezes, videoSourceOf } from './freeze-stats';
 
 describe('счёт замираний по источнику и длительности (М2)', () => {
   it('корзины: до 0,3 с, до 1 с, до 3 с и дольше — граница входит в меньшую', () => {
@@ -16,13 +16,13 @@ describe('счёт замираний по источнику и длитель�
   it('несколько замираний за один опрос делят длительность поровну', () => {
     const tally = emptyTally();
     tallyFreezes(tally, 'screen', 4, 2);
-    expect(tally).toEqual({ camera: 0, screen: 4, cinema: 0, lengths: [0, 4, 0, 0] });
+    expect(tally).toEqual({ camera: 0, screen: 4, cinema: 0, lengths: [0, 4, 0, 0], rebuilds: 0 });
   });
 
   it('замирание без длительности считается по источнику, но в корзины не идёт: длину не выдумываем', () => {
     const tally = emptyTally();
     tallyFreezes(tally, 'cinema', 3, 0);
-    expect(tally).toEqual({ camera: 0, screen: 0, cinema: 3, lengths: [0, 0, 0, 0] });
+    expect(tally).toEqual({ camera: 0, screen: 0, cinema: 3, lengths: [0, 0, 0, 0], rebuilds: 0 });
   });
 
   it('нулевой и отрицательный счёт ничего не меняют', () => {
@@ -45,6 +45,36 @@ describe('счёт замираний по источнику и длитель�
     });
     tallyFreezes(tally, 'cinema', 1_000_000, 0);
     expect(freezeFields(tally).freezesCinema).toBe(100_000);
+  });
+});
+
+describe('приём дорожки начался заново (Р-206)', () => {
+  const at = (packetsReceived?: number, trackIdentifier: string | undefined = 'camera-1') => ({
+    packetsReceived,
+    trackIdentifier,
+  });
+
+  it('счётчик принятых пакетов упал у той же дорожки', () => {
+    expect(rebuilt(at(900), at(40))).toBe(true);
+    expect(rebuilt(at(900), at(0))).toBe(true);
+  });
+
+  it.each([
+    ['счётчик растёт', at(900), at(980)],
+    ['стоит: SFU ничего не шлёт', at(900), at(900)],
+    ['дорожка другая: переподписка', at(900), at(40, 'camera-2')],
+    ['браузер дорожку не назвал', { packetsReceived: 900 }, { packetsReceived: 40 }],
+    ['счётчика не было', at(undefined), at(40)],
+    ['счётчика не стало', at(900), at(undefined)],
+  ])('%s — нет', (_, before, now) => {
+    expect(rebuilt(before, now)).toBe(false);
+  });
+
+  it('в поля идёт числом событий, без длительности; не было — поля нет', () => {
+    const tally = emptyTally();
+    expect(freezeFields(tally)).toEqual({});
+    tally.rebuilds = 2;
+    expect(freezeFields(tally)).toEqual({ videoRebuilds: 2 });
   });
 });
 

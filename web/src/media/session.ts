@@ -16,6 +16,7 @@ import {
   RemoteAudioTrack,
   ConnectionState,
   type VideoCaptureOptions,
+  version,
 } from 'livekit-client';
 import { ApiError, type RoomApi } from '../api/client';
 import { Store } from '../core/store';
@@ -132,6 +133,7 @@ import {
   suspendReceiveHold,
 } from './receive-hold';
 import { installLayerLabels } from './layer-labels';
+import { installStartHint } from './start-hint';
 import {
   PlayoutController,
   type PlayoutReport,
@@ -1068,6 +1070,8 @@ export class MediaSession {
     // LiveKit создаст соединение и добавит в него секции приёма звука.
     installReceiveHold();
     this.syncReceiveHold();
+    // Вход человека не останавливает чужих картинок (Р-206, `start-hint.ts`): тоже до первого соединения.
+    installStartHint(version);
     this.room = new Room({
       // ПРИЁМ — РЕШЕНИЕ СМОТРЯЩЕГО. Адаптация выключалась, когда человек выбирал уровень
       // **отдачи** руками: «выбранный уровень относится к обеим сторонам». Это связывало два

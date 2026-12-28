@@ -126,6 +126,18 @@ describe('разрезы итога звонка (М1)', () => {
     });
   });
 
+  it('потоки, заведённые заново, — числом за весь звонок (Р-206)', () => {
+    const quality = call();
+    const seen = (packetsReceived: number, trackIdentifier = 'camera-1'): RxObservation => ({
+      ...video('TR_cam', 'camera', 0, 0),
+      sample: { timestamp: 0, packetsReceived, trackIdentifier, freezeCount: 0 },
+    });
+    for (const one of [seen(900), seen(40), seen(300), seen(20), seen(5, 'camera-2')])
+      quality.observeVideo([one]);
+    expect(quality.summary()?.detail).toEqual({ videoRebuilds: 2 });
+    expect(quality.summary()?.freezeSeconds).toBe(0);
+  });
+
   it('паузы SFU и исходы сторожа пути суммируются; секунды пауз — не дольше звонка', () => {
     const quality = call();
     quality.notePauses({ count: 2, seconds: 3.6 });

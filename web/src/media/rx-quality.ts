@@ -4,6 +4,7 @@ import {
   emptyTally,
   freezeFields,
   MAX_FREEZES,
+  rebuilt,
   tallyFreezes,
   type FreezeFields,
   type PauseCount,
@@ -338,13 +339,15 @@ export class RxQuality {
         this.packetsLost += delta(sample, before, 'packetsLost');
         this.packetsReceived += delta(sample, before, 'packetsReceived');
       }
-      if (kind === 'video')
+      if (kind === 'video') {
         tallyFreezes(
           this.freezes,
           source ?? 'camera',
           delta(sample, before, 'freezeCount'),
           delta(sample, before, 'totalFreezesDuration'),
         );
+        if (rebuilt(before, sample)) this.freezes.rebuilds++;
+      }
       const entry = this.window.get(kind) ?? {
         concealed: 0,
         total: 0,

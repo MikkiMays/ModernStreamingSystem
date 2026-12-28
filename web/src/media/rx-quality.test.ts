@@ -371,6 +371,37 @@ describe('разрезы замираний, паузы SFU и сторож пу
     expect(rx.flush(INTERVAL_MS)?.net).toEqual({ freezes: 4, detail: { freezesCamera: 4 } });
   });
 
+  it('поток завели заново — событие посчитано, хотя счётчик замираний его не видит (Р-206)', () => {
+    const rx = new RxQuality();
+    const camera = (packetsReceived: number, trackIdentifier = 'camera-1'): RxObservation => ({
+      id: 'TR_cam',
+      kind: 'video',
+      source: 'camera',
+      sample: { timestamp: 0, packetsReceived, trackIdentifier, freezeCount: 0, totalFreezesDuration: 0 },
+      targetMs: 0,
+    });
+    rx.observe([camera(900)], 0);
+    rx.observe([camera(40)], 2_000);
+    rx.observe([camera(140)], 4_000);
+    expect(rx.flush(INTERVAL_MS)?.net?.detail).toEqual({ videoRebuilds: 1 });
+    // Новое окно — заново; переподписка — другая дорожка браузера, и событием не считается.
+    rx.observe([camera(10, 'camera-2')], INTERVAL_MS + 2_000);
+    expect(rx.flush(2 * INTERVAL_MS)?.net?.detail).toBeUndefined();
+  });
+
+  it('у звука счётчик пошёл заново — это не картинка', () => {
+    const rx = new RxQuality();
+    const voice = (packetsReceived: number): RxObservation => ({
+      id: 'TR_mic',
+      kind: 'conversation',
+      sample: { timestamp: 0, packetsReceived, trackIdentifier: 'mic-1' },
+      targetMs: 0,
+    });
+    rx.observe([voice(900)], 0);
+    rx.observe([voice(40)], 2_000);
+    expect(rx.flush(INTERVAL_MS)?.net?.detail).toBeUndefined();
+  });
+
   it('паузы SFU и исходы сторожа пути копятся за окно и начинаются заново', () => {
     const rx = new RxQuality();
     rx.observe([], 0);

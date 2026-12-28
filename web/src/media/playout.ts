@@ -129,6 +129,8 @@ export interface PlayoutSample {
   /** У видео нет `concealedSamples`: там то же самое называется замиранием. */
   freezeCount?: number;
   totalFreezesDuration?: number;
+  /** Дорожка браузера, которой принадлежит отчёт: по ней новый поток отличим от переподписки (`freeze-stats.ts`). */
+  trackIdentifier?: string;
 }
 
 const finite = (value: unknown): number | undefined =>

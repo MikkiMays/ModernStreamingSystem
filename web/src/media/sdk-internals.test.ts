@@ -3,6 +3,7 @@ import { VideoQuality, type AddTrackRequest } from '@livekit/protocol';
 import { BackupCodecPolicy, LocalVideoTrack, RemoteVideoTrack, Room, Track, version } from 'livekit-client';
 import type { PublishShape } from './codec-policy';
 import { SIMULCAST_BACKUP, cameraOptions } from './profiles';
+import { CHECKED_SDK } from './start-hint';
 
 /**
  * Внутренности `livekit-client`, на которые опирается Cord, — проверка на версию библиотеки (шаг 2а
@@ -182,5 +183,140 @@ describe('камера, опубликованная до связи: что SDK
     ['AV1 с копией H.264', { codec: 'av1', scalabilityMode: 'L1T3', simulcast: true, backup: 'h264' }],
   ])('%s — не в JOIN', async (_, shape) => {
     expect(await join(shape)).toEqual({ prepared: 1, inJoin: [] });
+  });
+});
+
+/**
+ * Р-206, `start-hint.ts`. Настоящий `PCTransport` SDK поверх соединения-пустышки, которое ведёт себя, как Chromium: новой
+ * секции номер даётся только с описанием, а параметры кодека секция помнит с прошлого раза.
+ */
+describe('подсказка начальной скорости в описаниях SDK', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  interface Section {
+    mid: string | null;
+    direction: 'sendonly' | 'recvonly';
+    sender: { track: object | null };
+    params: string;
+  }
+  const PARAMS = 'profile-id=0';
+  const textOf = (sections: Section[]) =>
+    'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n' +
+    sections
+      .map(
+        ({ mid, direction, params }, i) =>
+          `m=video 9 UDP/TLS/RTP/SAVPF 98\r\nc=IN IP4 0.0.0.0\r\na=mid:${mid ?? i}\r\na=${direction}\r\n` +
+          `${direction === 'sendonly' ? 'a=msid:stream-1 camera-1\r\n' : ''}a=rtpmap:98 VP9/90000\r\na=fmtp:98 ${params}\r\n`,
+      )
+      .join('');
+  /** По секциям: приём или отправка, есть ли подсказка. */
+  const seen = (sdp: string) =>
+    sdp
+      .split(/^(?=m=)/m)
+      .slice(1)
+      .map(
+        (m) => (m.includes('a=recvonly') ? 'приём' : 'отправка') + (/start-bitrate=\d/.test(m) ? ' +' : ' −'),
+      );
+
+  /** Камера опубликована, рядом свободная секция приёма; потом добавлена ещё одна — вошёл человек с камерой. */
+  async function entry(fixed: boolean) {
+    // Своя страница на каждый раз: отказ браузера правка помнит до перезагрузки.
+    vi.resetModules();
+    const { installStartHint } = await import('./start-hint');
+    const applied: string[] = [];
+    const answers: string[] = [];
+    class Connection extends EventTarget {
+      signalingState = 'stable';
+      sections: Section[] = [
+        { mid: '0', direction: 'recvonly', sender: { track: null }, params: PARAMS },
+        { mid: '1', direction: 'sendonly', sender: { track: {} }, params: PARAMS },
+      ];
+      getTransceivers = () => this.sections;
+      createOffer = async () => ({ type: 'offer', sdp: textOf(this.sections) });
+      createDataChannel = () => Object.assign(new EventTarget(), { close() {} });
+      close() {}
+      async setLocalDescription({ sdp }: { sdp: string }) {
+        applied.push(sdp);
+        for (const [i, text] of [...sdp.matchAll(/a=fmtp:98 (.*)\r/g)].entries()) {
+          this.sections[i]!.params = text[1]!;
+          this.sections[i]!.mid = String(i);
+        }
+      }
+      async setRemoteDescription({ sdp }: { sdp: string }) {
+        answers.push(sdp);
+        if (new Set(sdp.match(/a=fmtp:98 .*/g)).size > 1)
+          throw new DOMException('codec collision', 'InvalidAccessError');
+        this.signalingState = 'stable';
+      }
+    }
+    vi.stubGlobal('RTCPeerConnection', Connection);
+    vi.stubGlobal('navigator', { userAgent: fixed ? 'Chrome/153.0.0.0' : 'без правки', onLine: true });
+    installStartHint(version);
+    const { engine } = new Room();
+    const sent: string[] = [];
+    let offerId = 0;
+    vi.spyOn(engine.client, 'sendOffer').mockImplementation(async (offer, id) => {
+      sent.push(offer.sdp!);
+      offerId = id;
+    });
+    await (engine as unknown as { configure(): Promise<void> }).configure();
+    const { publisher } = engine.pcManager!;
+    publisher.setTrackCodecBitrate({ cid: 'camera-1', codec: 'vp9', maxbr: 960 });
+    await publisher.createAndSendOffer();
+    const pc = (publisher as unknown as { _pc: Connection })._pc;
+    pc.sections.push({ mid: null, direction: 'recvonly', sender: { track: null }, params: PARAMS });
+    await publisher.createAndSendOffer();
+    await publisher.createAndSendOffer();
+    return { applied: applied.map(seen), sent: sent.map(seen), publisher, offerId, answers };
+  }
+
+  it('правка сверена с этой версией SDK', () => {
+    // Другая версия — правка выключена сама (`installStartHint`), и на входе человека картинки снова замирают. Поднял SDK —
+    // сначала тесты ниже: они скажут, нужна ли она ещё и там ли стоит. Нужна — поправь `CHECKED_SDK` и проверь вход
+    // вживую (`backlog/journal/2026-12-28-entry-freeze.md`); не нужна — убери `start-hint.ts` и его место в `guard.ts`.
+    expect(CHECKED_SDK, 'start-hint.ts: SDK другой версии, правка выключена').toBe(version);
+  });
+
+  it('новая секция: SDK снимает подсказку с секций приёма и возвращает со следующим описанием', async () => {
+    // Упал — SDK, видимо, исправлен. Смотреть `PCTransport.ts`: `placeholderMidsFromTransceivers`, `conformBundledCodecFmtp`.
+    // Правку можно убрать, если в секциях приёма (не в «отправка») вовсе нет подсказки или она не меняется ни разу.
+    // Второго мало самому вошедшему: в его первом описании с камерой она появляется, и его картинки замрут раз.
+    expect((await entry(false)).applied, 'секции приёма: подсказка пропадает и возвращается').toEqual([
+      ['приём +', 'отправка +'],
+      ['приём −', 'отправка +', 'приём −'],
+      ['приём +', 'отправка +', 'приём +'],
+    ]);
+  });
+
+  it('с правкой в секциях приёма её нет никогда, а в SFU описание уходит таким же', async () => {
+    const [plain, fixed] = [await entry(false), await entry(true)];
+    expect(fixed.applied, 'описания идут мимо setLocalDescription соединения?').toEqual([
+      ['приём −', 'отправка +'],
+      ['приём −', 'отправка +', 'приём −'],
+      ['приём −', 'отправка +', 'приём −'],
+    ]);
+    expect(fixed.sent).toEqual(plain.sent);
+  });
+
+  it('браузер отказал правленому ответу SFU — SDK получает ответ, а не ошибку', async () => {
+    // Сырой ответ несёт подсказку только у нашей отправки, SDK её разносит по секциям, правка возвращает как было — а две
+    // записи у одного номера кодека браузер вправе не взять. Второй заход SDK — тот же сырой ответ: без отступления в
+    // `start-hint.ts` вместо встречи вышла бы `NegotiationError`.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { publisher, offerId, answers } = await entry(true);
+    const sdp = textOf([
+      { mid: '0', direction: 'sendonly', sender: { track: null }, params: PARAMS },
+      {
+        mid: '1',
+        direction: 'recvonly',
+        sender: { track: null },
+        params: `${PARAMS};x-google-start-bitrate=864`,
+      },
+    ]);
+    await expect(publisher.setRemoteDescription({ type: 'answer', sdp }, offerId)).resolves.toBe(true);
+    expect(answers.map((one) => one.match(/start-bitrate/g)?.length)).toEqual([1, 2]);
+    expect(warn).toHaveBeenCalledOnce();
   });
 });

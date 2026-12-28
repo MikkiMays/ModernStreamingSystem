@@ -1,3 +1,4 @@
+import { seatStartHint } from '../../media/start-hint';
 import { type PipeOptions } from './messages';
 import type { Media } from './pipes';
 import { withoutSingleNal } from './sdp';
@@ -237,6 +238,9 @@ export const encodedStreams = (end: End, role: Role): ReturnType<Streams> => {
 };
 
 function hook(): (() => void)[] {
+  // Описания правит и страница (`start-hint.ts`, Р-206). Её место — под охраной, у самого браузера, кто бы из двоих ни
+  // пришёл первым: правка видит описание, когда охрана уже покрыла концы и не отказала. Обещание охраны от неё не зависит.
+  seatStartHint();
   const steps: (() => void)[] = [];
   /** Свойство прототипа — нашим; прежнее возвращает только тест. */
   const put = (owner: object, name: string, next: PropertyDescriptor) => {

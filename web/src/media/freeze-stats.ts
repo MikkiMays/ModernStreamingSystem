@@ -30,9 +30,41 @@ export interface FreezeTally {
   cinema: number;
   /** Сколько замираний попало в каждую корзину длительности ({@link FREEZE_EDGES_S}). */
   lengths: [number, number, number, number];
+  /** Сколько раз приём дорожки начинался заново ({@link rebuilt}). */
+  rebuilds: number;
 }
 
-export const emptyTally = (): FreezeTally => ({ camera: 0, screen: 0, cinema: 0, lengths: [0, 0, 0, 0] });
+export const emptyTally = (): FreezeTally => ({
+  camera: 0,
+  screen: 0,
+  cinema: 0,
+  lengths: [0, 0, 0, 0],
+  rebuilds: 0,
+});
+
+/** Поля inbound-rtp, по которым виден новый поток прежней дорожки. */
+export interface StreamStart {
+  trackIdentifier?: string;
+  packetsReceived?: number;
+}
+
+/**
+ * Поток завели заново: у той же дорожки браузера счётчик принятых пакетов упал (Р-206). Картинка при этом стоит, пока не
+ * придёт ключевой кадр, а `freezeCount` этого не видит: у нового потока он начинается с нуля.
+ *
+ * Считается само событие, без секунд: когда между двумя опросами кончился прежний поток, `getStats()` не говорит, и
+ * честно вышло бы только «не дольше промежутка между опросами», а он две секунды. Два раза между опросами — одно событие.
+ * Другая дорожка — переподписка, а не это.
+ */
+export function rebuilt(before: StreamStart, now: StreamStart): boolean {
+  return (
+    now.trackIdentifier !== undefined &&
+    now.trackIdentifier === before.trackIdentifier &&
+    typeof before.packetsReceived === 'number' &&
+    typeof now.packetsReceived === 'number' &&
+    now.packetsReceived < before.packetsReceived
+  );
+}
 
 /**
  * Учесть `count` замираний источника, длившихся вместе `seconds` секунд (разности `freezeCount` и
@@ -59,6 +91,8 @@ export interface FreezeFields {
   freezeLe1s?: number;
   freezeLe3s?: number;
   freezeGt3s?: number;
+  /** Сколько раз поток чужого видео заводили заново ({@link rebuilt}); ядро, которое поля не знает, его пропускает. */
+  videoRebuilds?: number;
 }
 
 /** Поля из счёта: нулевых нет вовсе, остальные — целые не больше {@link MAX_FREEZES}. */
@@ -74,6 +108,7 @@ export function freezeFields(tally: FreezeTally): FreezeFields {
   put('freezeLe1s', tally.lengths[1]);
   put('freezeLe3s', tally.lengths[2]);
   put('freezeGt3s', tally.lengths[3]);
+  put('videoRebuilds', tally.rebuilds);
   return fields;
 }
 

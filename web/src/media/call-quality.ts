@@ -1,4 +1,11 @@
-import { emptyTally, freezeFields, tallyFreezes, type PauseCount } from './freeze-stats';
+import {
+  emptyTally,
+  freezeFields,
+  rebuilt,
+  tallyFreezes,
+  type PauseCount,
+  type StreamStart,
+} from './freeze-stats';
 import type { LinkPath, LinkState } from './link-quality';
 import type { RetryOutcome } from './path-retry';
 import { pathFields, type QualityDetail, type RxObservation } from './rx-quality';
@@ -92,7 +99,7 @@ export class CallQuality {
   private sent = new Map<VideoCodec, number>();
   private paths = new Map<LinkPath, number>();
   /** Счётчики замираний дорожек на прошлом опросе — для разрезов; по `trackSid`, а не по номеру отчёта. */
-  private frozen = new Map<string, { count: number; seconds: number }>();
+  private frozen = new Map<string, { count: number; seconds: number } & StreamStart>();
   private tally = emptyTally();
   private pauses: PauseCount = { count: 0, seconds: 0 };
   private retries: Record<RetryOutcome, number> = { recovered: 0, unchanged: 0, skipped: 0 };
@@ -112,9 +119,12 @@ export class CallQuality {
       const now = {
         count: finite(sample.freezeCount) ?? 0,
         seconds: finite(sample.totalFreezesDuration) ?? 0,
+        trackIdentifier: sample.trackIdentifier,
+        packetsReceived: sample.packetsReceived,
       };
       const before = this.frozen.get(id);
       this.frozen.set(id, now);
+      if (before && rebuilt(before, now)) this.tally.rebuilds++;
       if (!before || now.count < before.count) continue;
       tallyFreezes(this.tally, source ?? 'camera', now.count - before.count, now.seconds - before.seconds);
     }

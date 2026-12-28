@@ -225,6 +225,32 @@ describe('разметка двух слоёв камеры (Р-174)', () => {
   });
 });
 
+describe('подсказка начальной скорости — только в секции отправки (Р-206, start-hint.ts)', () => {
+  it('стоит с созданием комнаты: соединение, открытое после, получает правленое описание', async () => {
+    const given: unknown[] = [];
+    class Connection {
+      async setLocalDescription(description: unknown) {
+        given.push(description);
+      }
+      async setRemoteDescription() {}
+    }
+    vi.stubGlobal('RTCPeerConnection', Connection);
+    vi.stubGlobal('navigator', { ...navigator, userAgent: 'Mozilla/5.0 Chrome/153.0.0.0 Safari/537.36' });
+    try {
+      const { media } = fixture();
+      const offer = (hint: string) => `m=video 9 X 98\r\na=recvonly\r\na=fmtp:98 profile-id=0${hint}\r\n`;
+      await new RTCPeerConnection().setLocalDescription({
+        type: 'offer',
+        sdp: offer(';x-google-start-bitrate=864'),
+      });
+      expect(given).toEqual([{ type: 'offer', sdp: offer('') }]);
+      media.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('screen publication handoff', () => {
   it('does not publish before the SDK receives the granted permission', async () => {
     const { media, api, room, permissions, publishTrack } = screenFixture();
