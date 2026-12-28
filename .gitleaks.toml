@@ -13,7 +13,7 @@ description = "CSK1 reference vectors: test keys only"
 condition = "AND"
 paths = ['''^web/src/e2ee/csk1/vectors/(csk1-v1\.json|build\.ts)$''']
 regexTarget = "line"
-regexes = ['''"(key|sealKey)": "[0-9a-f]{64}"''', '''\['box-[0-9a-z-]+', 'key-[0-9a-z-]+', 'generation-[0-9a-z-]+\'''']
+regexes = ['''"(key|sealKey|messageKey)": "[0-9a-f]{64}"''', '''\['box-[0-9a-z-]+', 'key-[0-9a-z-]+', 'generation-[0-9a-z-]+\'''']
 
 [[allowlists]]
 description = "Ключ из примера спецификации CFE1 (§2)"
