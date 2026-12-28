@@ -27,6 +27,7 @@ import {
   MenuSubmenu,
   MenuTrigger,
 } from '../kit';
+import { MeetingName } from '../encryption/MeetingName';
 import { LiveCount } from '../people/Faces';
 import { AutoJoinSwitch } from './AutoJoinSwitch';
 import { InlineName } from './InlineName';
@@ -159,6 +160,7 @@ export function RoomRow({
   insertion,
   shelf,
   people = 0,
+  encrypted,
 }: {
   room: SavedRoom;
   groups: FavoriteGroup[];
@@ -172,6 +174,8 @@ export function RoomRow({
   shelf?: RoomShelf;
   /** Сколько людей сидит — по ответу ядра службе (у встречи и в аккаунте); 0 — не идёт или неизвестно. */
   people?: number;
+  /** Устройство помнит эту встречу шифрованной. */
+  encrypted: boolean;
 }) {
   const { t } = useTranslation();
   const [renaming, setRenaming] = useState(false);
@@ -225,7 +229,7 @@ export function RoomRow({
           {name.trim().slice(0, 1).toLocaleUpperCase() || '·'}
         </span>
         <span className="home-room__text">
-          <span className="home-room__name">{name}</span>
+          <MeetingName className="home-room__name" {...{ name, encrypted }} />
           <span className="home-room__code" data-warning={!room.canJoin || undefined}>
             {room.canJoin ? formatCode(room.code) : t(($) => $.favorites.room.forgotten)}
             {/* Закреплённая из группы стоит в «Закреплено» одна, без копии в группе (R86): своя

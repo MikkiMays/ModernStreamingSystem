@@ -41,6 +41,8 @@ import {
   MenuTrigger,
   useToast,
 } from '../kit';
+import { MeetingName } from '../encryption/MeetingName';
+import { useRemembered } from '../encryption/use-remembered';
 import { useFavoriteMembership, useFavorites } from '../useFavorites';
 import { failureText } from '../../core/failure';
 
@@ -121,6 +123,7 @@ export function MeetingHistory({
   const [busy, setBusy] = useState<string | null>(null);
   const id = useId();
   const saved = new Set(favorites.data?.map((room) => room.roomId));
+  const sealed = useRemembered();
 
   /**
    * Встреча кончилась между опросами: карточка сразу уходит из «Активных» в прошлые, не дожидаясь следующего
@@ -239,6 +242,7 @@ export function MeetingHistory({
                 when={visitedAt(entry.lastAt, language, t)}
                 busy={busy === entry.roomId}
                 favorite={saved.has(entry.roomId)}
+                encrypted={sealed.has(entry.roomId)}
                 onOpen={() => void rejoin(entry)}
                 onCopy={() => copyCode(entry)}
                 onFavorite={() => toggleFavorite(entry)}
@@ -258,6 +262,7 @@ export function MeetingHistory({
                 entry={entry}
                 title={presence?.get(entry.roomId)?.title || entry.title}
                 time={timeOf(entry.lastAt, language)}
+                encrypted={sealed.has(entry.roomId)}
                 onAgain={() => again(entry)}
                 onForget={() => forgetRecent(entry.roomId)}
               />
@@ -298,6 +303,7 @@ function ActiveRow({
   when,
   busy,
   favorite,
+  encrypted,
   onOpen,
   onCopy,
   onFavorite,
@@ -309,6 +315,8 @@ function ActiveRow({
   busy: boolean;
   /** Встреча уже в избранном: пункт меню убирает её оттуда. */
   favorite: boolean;
+  /** Устройство помнит эту встречу шифрованной. */
+  encrypted: boolean;
   onOpen: () => void;
   onCopy: () => void;
   onFavorite: () => void;
@@ -319,6 +327,7 @@ function ActiveRow({
   const title = presence?.title || entry.title;
   const live = presence?.state === 'live';
   const people = live ? t(($) => $.home.history.people, { count: presence.people }) : null;
+  const rejoin = t(($) => $.home.history.rejoinNamed, { title });
   // Слова действия на карточке нет (R177): вся карточка — нажимаемая встреча со стрелкой, а действие — в имени
   // кнопки для диктора. Код, время и сколько людей — описанием.
   return (
@@ -326,7 +335,7 @@ function ActiveRow({
       <button
         type="button"
         className="home-recent__open"
-        aria-label={t(($) => $.home.history.rejoinNamed, { title })}
+        aria-label={encrypted ? `${rejoin}. ${t(($) => $.prejoin.encryption.meeting)}` : rejoin}
         aria-describedby={people ? `${id}-meta ${id}-people` : `${id}-meta`}
         aria-busy={busy || undefined}
         onClick={onOpen}
@@ -335,7 +344,7 @@ function ActiveRow({
           {live ? <span className="home-recent__dot" /> : <Video size={16} />}
         </span>
         <span className="home-recent__text">
-          <span className="home-recent__name">{title}</span>
+          <MeetingName name={title} encrypted={encrypted} className="home-recent__name" />
           {/* Код — последним: на телефоне многоточие срезает его (он есть в «…»), а не то, когда здесь были. */}
           <span className="home-recent__meta" id={`${id}-meta`}>
             {when}
@@ -372,12 +381,15 @@ function PastRow({
   entry,
   title,
   time,
+  encrypted,
   onAgain,
   onForget,
 }: {
   entry: RecentEntry;
   title: string;
   time: string;
+  /** Устройство помнит эту встречу шифрованной. */
+  encrypted: boolean;
   onAgain: () => void;
   onForget: () => void;
 }) {
@@ -385,7 +397,7 @@ function PastRow({
   return (
     <li className="home-past">
       <time dateTime={new Date(entry.lastAt).toISOString()}>{time}</time>
-      <span className="home-past__name">{title}</span>
+      <MeetingName name={title} encrypted={encrypted} className="home-past__name" />
       <span className="home-past__code">{formatCode(entry.code)}</span>
       <RowMenu title={title}>
         <MenuItem icon={<Plus size={16} />} onClick={onAgain}>

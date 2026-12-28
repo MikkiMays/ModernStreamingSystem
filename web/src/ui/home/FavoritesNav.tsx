@@ -39,6 +39,7 @@ import { useAccountShelf } from '../useTelegramAccount';
 import { AccountRoomRow, entryName, type AccountRoomActions } from '../account/AccountRoomRow';
 import { ImportShelf } from '../account/ImportShelf';
 import { RemoveFromAccountDialog, removingEjects } from '../account/RemoveFromAccount';
+import { useRemembered } from '../encryption/use-remembered';
 import { InlineName } from './InlineName';
 import { RoomRow, type DragHandlers, type RoomActions } from './RoomRow';
 import { failureText } from '../../core/failure';
@@ -91,6 +92,7 @@ export function FavoritesNav({
   const { t } = useTranslation();
   const id = useId();
   const shelf = useFavoriteShelf();
+  const sealed = useRemembered();
   const limit = useFavoritesLimit();
   const toast = useToast();
   const [drafting, setDrafting] = useState<{ moveRoomId?: string } | null>(null);
@@ -325,6 +327,7 @@ export function FavoritesNav({
             room={room}
             groups={shelf.groups}
             here={here.has(room.roomId)}
+            encrypted={sealed.has(room.roomId)}
             actions={actions}
             drag={dragHandlers}
             dragging={drag?.active === true && drag.roomId === room.roomId}
@@ -343,6 +346,7 @@ export function FavoritesNav({
           key={entry.roomId}
           entry={entry}
           here={here.has(entry.roomId)}
+          encrypted={sealed.has(entry.roomId)}
           actions={accountActions}
         />
       ))}

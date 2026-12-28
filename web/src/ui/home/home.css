@@ -1145,6 +1145,32 @@ input.home-inline-name:focus-visible {
   white-space: nowrap;
 }
 
+/* Шифрованная встреча (Р-196): замок сразу за названием, тоном кода. Не помещается — обрезается название, а не он. */
+.home-locked {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.home-locked__mark {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+.home-locked__mark > svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+  stroke-width: var(--icon-stroke);
+}
+/* Под указателем замок не растворяется с концом названия, а встаёт перед кнопками: иначе его подсказки не прочесть. */
+@media (hover: hover) {
+  .home-room:is(:hover, :focus-within, [data-popup-open], :has(.home-room__more[data-popup-open]))
+    .home-room__open:has(.home-locked) {
+    padding-right: calc(2 * var(--control-sm) + var(--space-2));
+    mask-image: none;
+  }
+}
+
 /* Главная целиком на экране — тянуть нечего: без пружины у краёв. Длинный список листается как обычно. */
 @media (max-width: 959px) {
   /* Подсказка про экран «Домой» — над декорацией, а не под её нижним краем. */

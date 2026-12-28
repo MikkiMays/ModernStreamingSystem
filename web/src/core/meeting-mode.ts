@@ -87,12 +87,13 @@ function living(device: Rooms): Rooms {
 }
 
 /** Прочесть — и стереть с устройства то, чему вышел срок. */
-function recall(roomId: string): Room | null {
+function recallAll(): Rooms {
   const device = fromDevice();
   const rooms = living(device);
   if ([...device.keys()].some((id) => !rooms.has(id))) toDevice(rooms);
-  return rooms.get(roomId) ?? null;
+  return rooms;
 }
+const recall = (roomId: string): Room | null => recallAll().get(roomId) ?? null;
 
 const linkOf = ({ link }: Room): LinkFragment | null =>
   typeof link === 'string' ? linkFragment(link) : null;
@@ -176,6 +177,8 @@ export function rememberMode(roomId: string, mode: number, { typed, told, link }
 export function rememberedMode(roomId: string): number | null {
   return recall(roomId)?.mode ?? null;
 }
+/** Все встречи, о которых {@link rememberedMode} что-то знает, — одним чтением: в списке до сотни строк. */
+export const rememberedRooms = (): string[] => [...recallAll().keys()];
 
 /**
  * Секрет знакомой встречи — тот, с которым в неё вошли, или никакого; незнакомой — ссылки, по которой входят.

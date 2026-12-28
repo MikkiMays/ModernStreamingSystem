@@ -8,6 +8,7 @@ import { Badge, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrig
 import { AutoJoinSwitch } from '../home/AutoJoinSwitch';
 import { autoJoinEnabled, setAutoJoin } from '../../core/favorites';
 import { InlineName } from '../home/InlineName';
+import { MeetingName } from '../encryption/MeetingName';
 import { LiveCount } from '../people/Faces';
 import './account.css';
 
@@ -82,10 +83,13 @@ export function AccountRoomRow({
   entry,
   here,
   actions,
+  encrypted,
 }: {
   entry: ShelfEntry;
   here: boolean;
   actions: AccountRoomActions;
+  /** Устройство помнит эту встречу шифрованной. */
+  encrypted: boolean;
 }) {
   const { t } = useTranslation();
   const [renaming, setRenaming] = useState(false);
@@ -127,7 +131,7 @@ export function AccountRoomRow({
           {name.trim().slice(0, 1).toLocaleUpperCase() || '·'}
         </span>
         <span className="home-room__text">
-          <span className="home-room__name">{name}</span>
+          <MeetingName className="home-room__name" {...{ name, encrypted }} />
           <span className="home-room__code">{formatCode(entry.code)}</span>
         </span>
         {here ? (
