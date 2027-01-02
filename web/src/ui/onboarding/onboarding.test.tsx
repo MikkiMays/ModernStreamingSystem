@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { onboarding, readOnboarding, replayOnboarding } from '../../core/onboarding';
 import { HomeTour } from './Onboarding';
 
@@ -133,5 +133,95 @@ describe('знакомство на главной', () => {
       </>,
     );
     expect(await step('Новая встреча')).toBeInTheDocument();
+  });
+
+  /*
+    Гость с кодом начинает набирать раньше, чем знакомство встало: оно забирало фокус, и от «123456789» в поле
+    оставалась «1» (02.01.2027; в настоящем браузере — `e2e/first-press.spec.ts`).
+  */
+  describe('человек уже занят главной', () => {
+    const wait = () => act(() => new Promise((resolve) => setTimeout(resolve, 800)));
+    const field = () => screen.getByRole('textbox', { name: 'Код' });
+    const busy: [string, () => void][] = [
+      ['курсор в поле', () => act(() => field().focus())],
+      [
+        'что-то нажал',
+        () => fireEvent.pointerDown(screen.getByText('Новая встреча', { selector: 'button' })),
+      ],
+      ['нажал клавишу', () => fireEvent.keyDown(document.body, { key: '1' })],
+    ];
+
+    it.each(busy)('%s — знакомство ждёт следующего открытия главной', async (_, touch) => {
+      const { unmount } = render(<Home />);
+      touch();
+      // Клавиатура телефона меняет высоту окна, и шаги считаются заново раньше срока.
+      fireEvent(window, new Event('resize'));
+      await wait();
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // Ушёл из поля, повернул телефон — поздно: знакомство встало бы под нажатием.
+      act(() => field().blur());
+      fireEvent(window, new Event('resize'));
+      await wait();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(onboarding.get().tour, 'не пройдено').toBe(false);
+      expect(readOnboarding().tour).toBe(false);
+
+      unmount();
+      render(<Home />);
+      expect(await step('Новая встреча')).toHaveTextContent('1 из 3');
+      expect(field()).not.toHaveFocus();
+    });
+
+    it('открыл и закрыл настройки — не встаёт; попросил «Пройти знакомство» — встаёт', async () => {
+      const page = (paused: boolean) => (
+        <>
+          <button data-tour="create">Новая встреча</button>
+          <HomeTour paused={paused} />
+        </>
+      );
+      const { rerender } = render(page(false));
+      fireEvent.pointerDown(document.body);
+      rerender(page(true));
+      rerender(page(false));
+      await wait();
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      rerender(page(true));
+      fireEvent.pointerDown(document.body);
+      act(() => replayOnboarding());
+      rerender(page(false));
+      expect(await step('Новая встреча')).toBeInTheDocument();
+    });
+
+    it('нажимает «Далее» и поворачивает телефон — начатое знакомство остаётся', async () => {
+      render(<Home />);
+      await step('Новая встреча');
+      const next = screen.getByRole('button', { name: 'Далее' });
+      fireEvent.pointerDown(next);
+      fireEvent.click(next);
+      await step('Вас пригласили?');
+      fireEvent(window, new Event('resize'));
+      await wait();
+      expect(screen.getByRole('dialog', { name: 'Вас пригласили?' })).toBeInTheDocument();
+    });
+
+    it('пришёл в поле, пока карточка вставала, — фокус остаётся у него', async () => {
+      const frame = window.requestAnimationFrame.bind(window);
+      const spy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) =>
+        frame((time) => {
+          if (screen.queryByRole('dialog')) field().focus();
+          callback(time);
+        }),
+      );
+      try {
+        render(<Home />);
+        await step('Новая встреча');
+        await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+        expect(field()).toHaveFocus();
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 });

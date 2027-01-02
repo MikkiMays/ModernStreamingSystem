@@ -672,4 +672,79 @@ describe('знакомство и подсказка входа не ложат�
       await screen.findByRole('region', { name: 'Встречи и беседы — на всех ваших устройствах' }),
     ).toBeInTheDocument();
   });
+
+  /*
+    Нажатие мимо закрывает знакомство раньше, чем палец отпустил кнопку. Подсказка, встав в этот миг, подвигала
+    страницу, и «Присоединиться» нажатия не получала (02.01.2027; в настоящем браузере — `e2e/first-press.spec.ts`).
+  */
+  describe('чем кончилось знакомство', () => {
+    const card = () => screen.queryByRole('region', { name: 'Встречи и беседы — на всех ваших устройствах' });
+    const tour = () => screen.findByRole('dialog', { name: 'Новая встреча' }, { timeout: 3000 });
+    /** Дать странице сказать всё, что она собиралась: «подсказки нет» — не «ещё нет». */
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    async function firstVisit() {
+      replayOnboarding();
+      const view = home();
+      await within(panel()).findByRole('button', { name: 'Войти через Telegram' });
+      await tour();
+      return view;
+    }
+    beforeEach(() => {
+      // jsdom не раскладывает страницу, а знакомство ищет кнопки, которые занимают место.
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return this.hasAttribute('data-tour') ? new DOMRect(0, 0, 120, 40) : new DOMRect();
+      });
+    });
+
+    it.each([
+      [
+        'нажатие мимо',
+        () => {
+          const target = screen.getByRole('button', { name: 'Присоединиться' });
+          fireEvent.pointerDown(target, { button: 0 });
+          fireEvent.mouseDown(target, { button: 0 });
+          act(() => target.focus());
+        },
+      ],
+      ['Esc', () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })],
+    ])('%s — подсказка ждёт следующего открытия главной', async (_, close) => {
+      const view = await firstVisit();
+      close();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await settle();
+      expect(card()).toBeNull();
+
+      view.unmount();
+      home();
+      await waitFor(() => expect(card()).toBeInTheDocument());
+    });
+
+    it('человек уже набирает код — ни знакомства, ни подсказки: страница под руками не движется', async () => {
+      replayOnboarding();
+      home();
+      act(() => screen.getByLabelText('Код встречи или ссылка').focus());
+      await within(panel()).findByRole('button', { name: 'Войти через Telegram' });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 800)));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(card()).toBeNull();
+    });
+
+    it('«Пропустить» — подсказка встаёт сразу', async () => {
+      await firstVisit();
+      fireEvent.click(screen.getByRole('button', { name: 'Пропустить' }));
+      await waitFor(() => expect(card()).toBeInTheDocument());
+    });
+
+    it('«Готово» — тоже сразу, даже если прежнее знакомство закрыли мимо', async () => {
+      await firstVisit();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      act(() => replayOnboarding());
+      await tour();
+      while (!screen.queryByRole('button', { name: 'Готово' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Далее' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Готово' }));
+      await waitFor(() => expect(card()).toBeInTheDocument());
+    });
+  });
 });

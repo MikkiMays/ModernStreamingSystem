@@ -17,9 +17,11 @@ import './account.css';
  * «Выйти» её не снимает.
  *
  * Первый заход: подсказка ждёт конца знакомства (`HomeTour`, «Готово» или «Пропустить») — его пузырь «1 из 5» у
- * «Новой встречи» ложился на её карточку (задача 11).
+ * «Новой встречи» ложился на её карточку (задача 11). Закрыли знакомство мимо его кнопок (`later`) — подсказка ждёт
+ * следующего открытия главной: от неё страница по центру поднимается, и кнопка уходила из-под нажатия, которым
+ * знакомство и закрыли, — первое «Присоединиться» гостя пропадало (02.01.2027).
  */
-export function LoginHint() {
+export function LoginHint({ later }: { later: boolean }) {
   const { t } = useTranslation();
   const account = useTelegramAccount();
   const signIn = useSignIn('home');
@@ -34,7 +36,7 @@ export function LoginHint() {
     }
   }, [signedIn]);
   // Окно входа по коду (приложения, шаг 6.1) живёт и после входа — до «Готово», когда подсказки уже нет.
-  if (hidden || !toured || account.status !== 'out' || !account.available) return signIn.dialog;
+  if (hidden || later || !toured || account.status !== 'out' || !account.available) return signIn.dialog;
   return (
     <section className="account-hint" aria-labelledby={title} style={paint('telegram')}>
       <span className="account-hint__plate" aria-hidden="true">

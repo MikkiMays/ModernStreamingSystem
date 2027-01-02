@@ -72,12 +72,15 @@ export function HomeShell({
   onJoin,
   onSettings,
   onResume,
+  hintLater,
 }: {
   onCreate: () => void;
   onJoin: (destination: Destination) => void;
   onSettings: (section?: string) => void;
   /** Вернуться во встречу из соседней вкладки (T52). */
   onResume: (admission: Admission) => void;
+  /** Подсказку о входе в этот раз не показывать — см. `LoginHint`. */
+  hintLater: boolean;
 }) {
   const { t } = useTranslation();
   const docked = useMediaQuery(HOME_NAV_DOCKED);
@@ -307,7 +310,7 @@ export function HomeShell({
               {/* Узкий экран: панель под бургером — «Беседы» ещё и на сцене (Ruling 33.4); широкий — только в панели (П2). */}
               {account && !docked && <ChatsList home={account} onEnter={enterPlace} stage />}
               {account && <FriendsNow home={account} onEnter={enterPlace} />}
-              <LoginHint />
+              <LoginHint later={hintLater} />
             </>
           )}
         </main>

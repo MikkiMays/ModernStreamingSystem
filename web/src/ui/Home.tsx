@@ -33,6 +33,8 @@ export function Home(props: HomeProps) {
   const [settings, setSettings] = useState(false);
   // Раздел, с которого открыться. Просит либо оболочка, либо ссылка «О программе» внизу страницы.
   const [section, setSection] = useState<string | undefined>(undefined);
+  // Знакомство закрыли мимо его кнопок: подсказка о входе ждёт следующего открытия главной (`LoginHint`).
+  const [hintLater, setHintLater] = useState(false);
   // The host can ask for a section by name — the profile block in its sidebar opens the page's
   // own profile settings, because that is where the picture lives.
   useEffect(() => {
@@ -54,10 +56,11 @@ export function Home(props: HomeProps) {
           onJoin={props.onJoin}
           onSettings={open}
           onResume={(admission) => props.onResume?.(admission)}
+          hintLater={hintLater}
         />
       )}
       {/* Знакомство (T34) ждёт, пока окно настроек закрыто: «Пройти знакомство» в нём его и запускает. */}
-      <HomeTour paused={settings} />
+      <HomeTour paused={settings} onEnd={(finished) => setHintLater(!finished)} />
       <Settings
         open={settings}
         section={props.section ?? section}

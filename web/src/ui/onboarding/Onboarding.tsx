@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isTyping } from '../../core/hotkeys';
 import { anchorFor, markSeen, onboarding, tourSteps, type TourStep } from '../../core/onboarding';
 import { Coachmark, type CoachmarkProps } from '../kit';
 import { useStore } from '../primitives';
@@ -28,26 +29,60 @@ const SETTLE_MS = 500;
  * «Пройти знакомство» в «О программе».
  *
  * `paused` — поверх главной открыто окно (настройки): знакомство ждёт, пока его закроют.
+ *
+ * Само оно встаёт, только если человек на главной ещё ничего не тронул: карточка берёт фокус, и гость, который уже
+ * набирал код, терял остальные цифры (02.01.2027). Тронул — знакомство не пройдено и ждёт следующего открытия главной, а
+ * не паузы в наборе: позже оно встало бы под нажатием. «Пройти знакомство» — его же просьба, её это не держит.
+ *
+ * `onEnd` — чем кончилось: `finished` — своими кнопками («Готово», «Пропустить»), иначе его закрыли мимо — Esc или
+ * нажатием на страницу; нажали на кнопку или поле — мышь в этот миг ещё не отпущена.
  */
-export function HomeTour({ paused = false }: { paused?: boolean }) {
+export function HomeTour({
+  paused = false,
+  onEnd,
+}: {
+  paused?: boolean;
+  onEnd?: (finished: boolean) => void;
+}) {
   const { t } = useTranslation();
   const seen = useStore(onboarding);
-  const active = !seen.tour && !paused;
+  /** Запись, с которой главную открыли: «Пройти знакомство» заводит новую. */
+  const [first] = useState(seen);
+  const [skipped, setSkipped] = useState(false);
+  const active = !seen.tour && !paused && !(skipped && seen === first);
   const [steps, setSteps] = useState<TourStep[]>([]);
   const [index, setIndex] = useState(0);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 
+  const touched = useRef(false);
+  useEffect(() => {
+    const touch = () => void (touched.current = true);
+    window.addEventListener('pointerdown', touch, true);
+    window.addEventListener('keydown', touch, true);
+    return () => {
+      window.removeEventListener('pointerdown', touch, true);
+      window.removeEventListener('keydown', touch, true);
+    };
+  }, []);
+
   // Шаги — по тому, какие кнопки сейчас на экране; поворот телефона или ширина окна их меняют.
+  const shown = useRef(false);
   useEffect(() => {
     if (!active) return;
-    const resolve = () => setSteps(tourSteps((step) => !!anchorFor(step)));
+    const resolve = () => {
+      const byItself = seen === first && !shown.current;
+      if (byItself && (touched.current || isTyping(document.activeElement))) return setSkipped(true);
+      const next = tourSteps((step) => !!anchorFor(step));
+      if (next.length) shown.current = true;
+      setSteps(next);
+    };
     const timer = setTimeout(resolve, SETTLE_MS);
     window.addEventListener('resize', resolve);
     return () => {
       clearTimeout(timer);
       window.removeEventListener('resize', resolve);
     };
-  }, [active]);
+  }, [active, seen, first]);
 
   const position = Math.min(index, steps.length - 1);
   const step = position >= 0 ? steps[position] : undefined;
@@ -57,7 +92,8 @@ export function HomeTour({ paused = false }: { paused?: boolean }) {
 
   if (!active || !step || !anchor) return null;
   const last = position === steps.length - 1;
-  const finish = () => {
+  const end = (finished: boolean) => {
+    onEnd?.(finished);
     markSeen('tour');
     setIndex(0);
     setSteps([]);
@@ -70,10 +106,10 @@ export function HomeTour({ paused = false }: { paused?: boolean }) {
       progress={t(($) => $.onboarding.progress, { step: position + 1, total: steps.length })}
       title={t(($) => $.onboarding.tour[step].title)}
       action={last ? t(($) => $.onboarding.done) : t(($) => $.onboarding.next)}
-      onAction={() => (last ? finish() : setIndex(position + 1))}
+      onAction={() => (last ? end(true) : setIndex(position + 1))}
       secondary={last ? undefined : t(($) => $.onboarding.skip)}
-      onSecondary={finish}
-      onDismiss={finish}
+      onSecondary={() => end(true)}
+      onDismiss={() => end(false)}
     >
       {t(($) => $.onboarding.tour[step].text)}
     </Coachmark>

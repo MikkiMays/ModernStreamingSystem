@@ -50,9 +50,13 @@ export function Coachmark({
     Фокус — на главное действие, чтобы шаг шёл с клавиатуры, но без прокрутки. Base UI ставит его `focus()` без
     `preventScroll`, и браузер телефона доводит страницу до подсказки — главная «листается вниз» сама (владелец,
     19.12). Поэтому фокус ставится здесь, тем же кадром позже, что у Base UI, а Base UI отвечаем «не фокусировать».
+    За этот кадр человек мог уйти в поле — у него фокус не отбираем.
   */
   const settle = () => {
-    requestAnimationFrame(() => primary.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      if (document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) return;
+      primary.current?.focus({ preventScroll: true });
+    });
     return false;
   };
   useEffect(() => {

@@ -228,6 +228,52 @@ it('creates a group from the small button in the heading', async () => {
   expect(await within(nav).findByRole('button', { name: /^Друзья/ })).toBeInTheDocument();
 });
 
+/*
+  Поле новой группы стоит над встречами. Пропади оно в миг нажатия — встречи поднялись бы под указателем, и щелчок
+  достался бы соседу (02.01.2027; в настоящем браузере — `e2e/first-press.spec.ts`).
+*/
+it.each([
+  ['empty', ''],
+  ['named', 'Друзья'],
+])('keeps the %s group field in place until the press that leaves it is over', async (_, title) => {
+  const save = vi.spyOn(favoriteGroupApi, 'save').mockResolvedValue();
+  const view = show();
+  const nav = view.getByRole('navigation', { name: 'Избранное' });
+  const room = await within(nav).findByRole('button', { name: /^Вечерний разговор/ });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Создать группу' }));
+  const field = within(nav).getByRole('textbox', { name: 'Название новой группы' });
+  fireEvent.change(field, { target: { value: title } });
+
+  fireEvent.mouseDown(room);
+  act(() => room.focus());
+  expect(field, 'кнопка мыши ещё нажата').toBeInTheDocument();
+  expect(save).not.toHaveBeenCalled();
+
+  fireEvent.mouseUp(room);
+  expect(field).not.toBeInTheDocument();
+  if (title) await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ title })));
+  else expect(save).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['after a finished press', (field: HTMLElement) => fireEvent.mouseUp(field)],
+  // Правая кнопка в поле: отпускание забрало меню браузера.
+  [
+    'after a press the browser menu took over',
+    (field: HTMLElement) => fireEvent.keyDown(field, { key: 'Tab' }),
+  ],
+])('closes the group field at once when the focus leaves it from the keyboard, %s', async (_, release) => {
+  const view = show();
+  const nav = view.getByRole('navigation', { name: 'Избранное' });
+  const room = await within(nav).findByRole('button', { name: /^Вечерний разговор/ });
+  fireEvent.click(within(nav).getByRole('button', { name: 'Создать группу' }));
+  const field = within(nav).getByRole('textbox', { name: 'Название новой группы' });
+  fireEvent.mouseDown(field);
+  release(field);
+  act(() => room.focus());
+  expect(field).not.toBeInTheDocument();
+});
+
 it('manages a room from its menu: rename for oneself without leaving the list', async () => {
   const settings = vi.spyOn(favoriteGroupApi, 'settings').mockResolvedValue();
   const view = show();
