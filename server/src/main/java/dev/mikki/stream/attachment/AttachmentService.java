@@ -13,13 +13,23 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AttachmentService {
-  public record Reserve(
-      @NotNull UUID commandId, @NotBlank @Size(max = 255) String name, @Min(1) long size) {}
+  /**
+   * Просьба о месте. {@code name} — в открытой встрече, и там без него нельзя; в шифрованной его
+   * быть не может: имя — содержимое и едет в сообщении чата, запечатанным (Р-208).
+   */
+  public record Reserve(@NotNull UUID commandId, @Size(max = 255) String name, @Min(1) long size) {
+    /** Журналу и отладке — что за просьба, но не имя файла. */
+    @Override
+    public String toString() {
+      return "Reserve[commandId=" + commandId + ", size=" + size + "]";
+    }
+  }
 
   public record Attachment(
       String id,
       String roomId,
       String ownerId,
+      /** Пустое — файл шифрованной встречи: его имени ядро не знает. */
       String name,
       long size,
       long createdAt,
@@ -195,6 +205,44 @@ public class AttachmentService {
         .toList();
   }
 
+  /**
+   * Место файлов — в открытой встрече и в шифрованной с чатом: там приходит шифртекст, а ключ к
+   * нему — в сообщении (Р-208). Без чата сказать о файле нечем, и его не берут.
+   */
+  private void requireFiles(RoomState room) {
+    if (!room.sealedChat()) rooms.requirePlain(room);
+  }
+
+  /**
+   * Имя новой строки. В шифрованной встрече его нет, и названное — ошибка страницы: отказ имени не
+   * повторяет, и оно не остаётся нигде.
+   */
+  private String nameOf(RoomState room, Reserve request) {
+    if (room.sealedChat()) {
+      if (request.name() != null) throw invalid();
+      return "";
+    }
+    if (request.name() == null || request.name().trim().isEmpty()) throw invalid();
+    // Подмена направления (U+202E) и невидимые символы уходят из имени: `счёт‮fdp.exe` в списке
+    // выглядел бы как `счётexe.pdf` (A7). Решает настоящее расширение.
+    String name = Names.clean(request.name()).replaceAll("[/\\\\]", "_");
+    return name.isEmpty() ? "файл" : name;
+  }
+
+  private static Problem invalid() {
+    return new Problem(400, "INVALID_REQUEST", "Проверьте введённое и попробуйте ещё раз");
+  }
+
+  /**
+   * Сказать встрече, что её файлы переменились. В шифрованной — незачем: о файле говорит сообщение,
+   * списка там никто не читает, а событие заставило бы каждую страницу перечитать снимок (Р-208).
+   */
+  private void announce(RoomState room) {
+    if (room.encrypted()) return;
+    rooms.emit(room, "files.changed", Contracts.EventPayload.changed());
+    repository.save(room, rooms.now());
+  }
+
   @Transactional
   public Attachment reserve(String roomId, String credential, Reserve request) {
     // Пропуск — до замков (R236 §6): выдуманный в общую очередь не встаёт.
@@ -203,13 +251,17 @@ public class AttachmentService {
     var room = rooms.lock(roomId);
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
-    rooms.requirePlain(room);
+    requireFiles(room);
     return rooms.receipt(
         "file:" + roomId + ":" + member.id,
         request.commandId(),
         request,
         Attachment.class,
         () -> {
+          // Настройка — только о новых местах: повтору прежней просьбы отвечает расписка, начатое
+          // договаривается, готовое отдаётся.
+          if (room.sealedChat() && !config.sealedFiles()) rooms.requirePlain(room);
+          String name = nameOf(room, request);
           if (request.size() > config.fileMaxBytes())
             throw new Problem(413, "FILE_TOO_LARGE", "Максимальный размер файла — 100 МиБ");
           var pending =
@@ -238,10 +290,6 @@ public class AttachmentService {
           if (request.size() > config.totalMaxBytes() - total
               || request.size() > config.roomMaxBytes() - roomTotal)
             throw new Problem(413, "QUOTA_EXCEEDED", "Недостаточно места для вложения");
-          // Подмена направления (U+202E) и невидимые символы уходят из имени: `счёт‮fdp.exe` в
-          // списке выглядел бы как `счётexe.pdf` (A7). Решает настоящее расширение.
-          String name = Names.clean(request.name()).replaceAll("[/\\\\]", "_");
-          if (name.isEmpty()) name = "файл";
           if (executable(name)
               && config.chat().executableAttachments() == StreamProperties.Chat.Executables.BLOCK)
             throw new Problem(
@@ -278,7 +326,7 @@ public class AttachmentService {
     var room = rooms.lock(a.roomId());
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
-    rooms.requirePlain(room);
+    requireFiles(room);
     if (!member.id.equals(a.ownerId())
         || a.size() != size
         || expires(a, room) <= rooms.now()
@@ -293,7 +341,7 @@ public class AttachmentService {
     var room = rooms.read(a.roomId());
     var member = rooms.authenticate(room, credential);
     rooms.requireActive(room, member);
-    rooms.requirePlain(room);
+    requireFiles(room);
     if (!member.id.equals(a.ownerId())
         || expires(a, room) <= rooms.now()
         || a.uploadId() == null
@@ -304,7 +352,7 @@ public class AttachmentService {
   public void complete(String id, long size) {
     var a = get(id);
     var room = rooms.lock(a.roomId());
-    rooms.requirePlain(room);
+    requireFiles(room);
     if (a.completedAt() != null) return;
     if (a.uploadId() == null || expires(a, room) <= rooms.now() || a.size() != size)
       throw Problem.forbidden();
@@ -322,8 +370,7 @@ public class AttachmentService {
           .sql("UPDATE attachments SET completed_at=?,sha256=? WHERE id=?")
           .params(rooms.now(), HexFormat.of().formatHex(digest.digest()), id)
           .update();
-      rooms.emit(room, "files.changed", Contracts.EventPayload.changed());
-      repository.save(room, rooms.now());
+      announce(room);
     } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
       throw new Problem(503, "FILE_NOT_READY", "Файл ещё обрабатывается");
     }
@@ -359,8 +406,7 @@ public class AttachmentService {
         .sql("UPDATE attachments SET cancelled_at=? WHERE id=?")
         .params(rooms.now(), id)
         .update();
-    rooms.emit(room, "files.changed", Contracts.EventPayload.changed());
-    repository.save(room, rooms.now());
+    announce(room);
   }
 
   private void delete(Attachment a) {

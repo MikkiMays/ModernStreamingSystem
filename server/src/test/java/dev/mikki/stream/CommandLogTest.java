@@ -40,6 +40,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
       "stream.abuse.human-check=off",
       "stream.e2ee=optin",
       "stream.e2ee-chat=on",
+      "stream.e2ee-files=on",
       "logging.level.org.springframework=DEBUG"
     })
 @ActiveProfiles("local")
@@ -98,13 +99,30 @@ class CommandLogTest {
     var sent = new HashMap<>(key("data", MARK));
     sent.put("boxes", Map.of(boris, MARK));
     seen.put("принятая пересылка", shown(output, anna, sent, 200));
+
+    // Имя файла в шифрованной встрече — ошибка страницы (Р-208), и журнал о ней имени не
+    // пересказывает.
+    seen.put("имя файла", shown(output, anna, "attachments", file(MARK), 400));
+    seen.put(
+        "имя файла длиннее предела",
+        shown(output, anna, "attachments", file(MARK.repeat(40)), 400));
     seen.values().removeIf(List::isEmpty);
     assertThat(seen).isEmpty();
   }
 
-  /** Отправить команду и вернуть строки журнала, в которых видно отправленное. */
+  static Map<String, Object> file(String name) {
+    return Map.of("name", name, "size", 4);
+  }
+
   private List<String> shown(
       CapturedOutput output, Admission by, Map<String, Object> command, int expected)
+      throws Exception {
+    return shown(output, by, "commands", command, expected);
+  }
+
+  /** Отправить во встречу и вернуть строки журнала, в которых видно отправленное. */
+  private List<String> shown(
+      CapturedOutput output, Admission by, String door, Map<String, Object> command, int expected)
       throws Exception {
     var body = new HashMap<>(command);
     body.put("commandId", UUID.randomUUID().toString());
@@ -116,7 +134,8 @@ class CommandLogTest {
                         + environment.getRequiredProperty("local.server.port")
                         + "/api/v1/rooms/"
                         + by.roomId()
-                        + "/commands"))
+                        + "/"
+                        + door))
             .header("Authorization", "Bearer " + by.credential())
             .header("Content-Type", "application/json")
             .POST(BodyPublishers.ofString(Json.write(body)))

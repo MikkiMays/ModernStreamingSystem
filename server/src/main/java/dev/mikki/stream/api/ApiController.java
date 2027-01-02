@@ -66,7 +66,12 @@ public class ApiController {
       // при создании. Режим самой встречи — в её снимке.
       String e2ee,
       // Будет ли у новой шифрованной встречи чат (Р-202) — для слов на экране создания.
-      boolean e2eeChat) {}
+      boolean e2eeChat,
+      // Принимает ли сервер файлы в чате шифрованной встречи (Р-208).
+      boolean e2eeFiles,
+      // Что делать с файлом, который может запустить программу: `warn`, `block` или `allow`. В
+      // шифрованной встрече имени файла ядро не знает, и решает страница.
+      String executableAttachments) {}
 
   public record MediaNodeInfo(
       String id,
@@ -199,7 +204,9 @@ public class ApiController {
                         n.country()))
             .toList(),
         config.e2ee().wire(),
-        config.e2eeChat() == StreamProperties.E2eeChat.ON);
+        config.e2eeChat() == StreamProperties.E2eeChat.ON,
+        config.sealedFiles(),
+        config.chat().executableAttachments().name().toLowerCase(java.util.Locale.ROOT));
   }
 
   /*
@@ -487,15 +494,13 @@ public class ApiController {
   public ResponseEntity<FileSystemResource> download(
       @PathVariable UUID id, @RequestHeader("Authorization") String credential) {
     var file = files.download(id.toString(), credential);
+    var disposition = ContentDisposition.attachment();
+    // Файл шифрованной встречи безымянный: имя страница берёт из сообщения чата (Р-208).
+    if (!file.name().isEmpty()) disposition.filename(file.name(), StandardCharsets.UTF_8);
     return ResponseEntity.ok()
         .contentType(MediaType.APPLICATION_OCTET_STREAM)
         .contentLength(file.size())
-        .header(
-            HttpHeaders.CONTENT_DISPOSITION,
-            ContentDisposition.attachment()
-                .filename(file.name(), StandardCharsets.UTF_8)
-                .build()
-                .toString())
+        .header(HttpHeaders.CONTENT_DISPOSITION, disposition.build().toString())
         .header("X-Content-Type-Options", "nosniff")
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
         .body(new FileSystemResource(files.path(id.toString())));

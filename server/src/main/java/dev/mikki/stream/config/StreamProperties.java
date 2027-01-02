@@ -45,6 +45,8 @@ public record StreamProperties(
     // Чат в новых шифрованных встречах (Р-202). Уже созданных не касается: режим встречи не
     // меняется.
     @NotNull(message = "stream.e2ee-chat: expected on or off") E2eeChat e2eeChat,
+    // Файлы в чате шифрованных встреч (Р-208): новые места под них. Без чата не значит ничего.
+    @NotNull(message = "stream.e2ee-files: expected on or off") E2eeFiles e2eeFiles,
     @Size(max = 60) String serverName,
     boolean redisEnabled,
     // Сколько людей во встрече; боты (музыка) не считаются (T06, П3). По умолчанию 30
@@ -98,6 +100,20 @@ public record StreamProperties(
   public enum E2eeChat {
     OFF,
     ON
+  }
+
+  /**
+   * Принимать ли файлы в чате шифрованной встречи (Р-208) — шифртекстом, без имени. Неизвестное
+   * слово останавливает запуск, как у {@link E2ee}.
+   */
+  public enum E2eeFiles {
+    OFF,
+    ON
+  }
+
+  /** Даёт ли сервер новые места под файлы шифрованных встреч: о файле говорит сообщение чата. */
+  public boolean sealedFiles() {
+    return e2eeChat() == E2eeChat.ON && e2eeFiles() == E2eeFiles.ON;
   }
 
   /**

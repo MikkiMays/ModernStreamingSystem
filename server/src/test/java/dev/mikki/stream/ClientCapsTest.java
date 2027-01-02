@@ -12,6 +12,7 @@ import dev.mikki.stream.config.RateConverter;
 import dev.mikki.stream.config.StreamProperties;
 import dev.mikki.stream.config.StreamProperties.E2ee;
 import dev.mikki.stream.config.StreamProperties.E2eeChat;
+import dev.mikki.stream.config.StreamProperties.E2eeFiles;
 import dev.mikki.stream.config.TermConverter;
 import dev.mikki.stream.room.E2eePost;
 import java.util.Map;
@@ -174,6 +175,40 @@ class ClientCapsTest {
             context -> {
               assertThat(context).hasFailed();
               assertThat(story(context.getStartupFailure())).contains("e2ee-chat", value);
+            });
+  }
+
+  @Test
+  void filesAreOffUntilTheServerSaysOtherwise() {
+    server.run(
+        context -> {
+          var config = context.getBean(StreamProperties.class);
+          assertThat(config.e2eeFiles()).isEqualTo(E2eeFiles.OFF);
+          assertThat(config.sealedFiles()).isFalse();
+        });
+  }
+
+  /** Файлы без чата не значат ничего: о файле говорит сообщение. */
+  @ParameterizedTest
+  @CsvSource({"on,on,true", "On,ON,true", "off,on,false", "on,off,false", "off,off,false"})
+  void filesNeedTheChat(String chat, String files, boolean sealed) {
+    server
+        .withPropertyValues("E2EE_CHAT=" + chat, "E2EE_FILES=" + files)
+        .run(
+            context ->
+                assertThat(context.getBean(StreamProperties.class).sealedFiles())
+                    .isEqualTo(sealed));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"maybe", "warn", "yes", "1", ""})
+  void anUnknownFilesSettingStopsTheServer(String value) {
+    server
+        .withPropertyValues("E2EE_FILES=" + value)
+        .run(
+            context -> {
+              assertThat(context).hasFailed();
+              assertThat(story(context.getStartupFailure())).contains("e2ee-files", value);
             });
   }
 
@@ -349,7 +384,9 @@ class ClientCapsTest {
           .perform(get("/api/v1/capabilities"))
           .andExpect(status().isOk())
           .andExpect(jsonPath("$.e2ee").value("optin"))
-          .andExpect(jsonPath("$.e2eeChat").value(true));
+          .andExpect(jsonPath("$.e2eeChat").value(true))
+          .andExpect(jsonPath("$.e2eeFiles").value(false))
+          .andExpect(jsonPath("$.executableAttachments").value("warn"));
     }
   }
 }

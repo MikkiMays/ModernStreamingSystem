@@ -296,6 +296,12 @@
           "e2eeChat": {
             "type": "boolean"
           },
+          "e2eeFiles": {
+            "type": "boolean"
+          },
+          "executableAttachments": {
+            "type": "string"
+          },
           "favoritesMax": {
             "format": "int32",
             "type": "integer"
@@ -4367,8 +4373,7 @@
           }
         },
         "required": [
-          "commandId",
-          "name"
+          "commandId"
         ],
         "type": "object"
       },

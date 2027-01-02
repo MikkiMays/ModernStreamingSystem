@@ -147,6 +147,8 @@ public class OpenApiConfig {
       // Шифрованные встречи (Р-176): веб новее ядра — тот же случай, что у `maintenance`.
       schemas.get("Capabilities").getRequired().remove("e2ee");
       schemas.get("Capabilities").getRequired().remove("e2eeChat");
+      schemas.get("Capabilities").getRequired().remove("e2eeFiles");
+      schemas.get("Capabilities").getRequired().remove("executableAttachments");
       // Страна узла (R200): реестр до флагов её не знает — поля нет.
       schemas.get("MediaNodeInfo").getRequired().remove("country");
       // Замена узла при ручном выборе (R200) — редкость: обычно поля нет.

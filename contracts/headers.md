@@ -67,7 +67,9 @@ Telegram на сайте: вход с полки аккаунта (`POST /api/v1
 
 Разрешены ли шифрованные встречи на сервере — `e2ee` в `GET /api/v1/capabilities`: `off`, `optin`, `default` или
 `required` (`E2EE` в `.env` ядра, `stream.e2ee`). Будет ли у новых чат — `e2eeChat` там же (`E2EE_CHAT`,
-`stream.e2ee-chat`).
+`stream.e2ee-chat`). Берёт ли ядро файлы в чате таких встреч — `e2eeFiles` (`E2EE_FILES`, `stream.e2ee-files`, Р-208).
+Что делать с файлом, который может запустить программу, — `executableAttachments`: `warn`, `block` или `allow`; в
+шифрованной встрече имени файла ядро не знает, и правило исполняет страница.
 
 ## `X-Cord-Proof` — ответ на задачу «не бот» (E11-B)
 

@@ -462,6 +462,7 @@ class RoomModeContentTest {
     return id;
   }
 
+  /** Файлы здесь не включены ({@code stream.e2ee-files}); включённые — в {@link E2eeFilesTest}. */
   @ParameterizedTest
   @ValueSource(ints = {1, 2})
   void anEncryptedMeetingTakesNoFiles(int mode) throws Exception {
@@ -469,7 +470,13 @@ class RoomModeContentTest {
     var before = trace(host);
     refused(reserve(host));
     assertThat(trace(host)).isEqualTo(before);
+  }
 
+  /** Во встрече без чата сказать о файле нечем: не берут и того, что прошло мимо резерва. */
+  @Test
+  void aMeetingWithoutChatTakesNothingPastTheReservation() throws Exception {
+    var host = meeting(1);
+    var before = trace(host);
     var fresh = planted(host, false);
     var answer =
         Json.tree(

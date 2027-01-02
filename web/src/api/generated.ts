@@ -1131,6 +1131,8 @@ export interface components {
             admissionOpen: boolean;
             e2ee?: string;
             e2eeChat?: boolean;
+            e2eeFiles?: boolean;
+            executableAttachments?: string;
             /** Format: int32 */
             favoritesMax: number;
             /** Format: int64 */
@@ -2309,7 +2311,7 @@ export interface components {
         Reserve: {
             /** Format: uuid */
             commandId: string;
-            name: string;
+            name?: string;
             /** Format: int64 */
             size?: number;
         };
