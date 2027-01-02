@@ -23,6 +23,7 @@ export const LABEL = {
   chatSignature: 'csk1 chat sig',
   chatMessage: 'csk1 chat message',
   chatId: 'csk1 chat id',
+  file: 'csk1 file',
   board: 'csk1 board',
   box: 'csk1 box',
   histBox: 'csk1 hist box',

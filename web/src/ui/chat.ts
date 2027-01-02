@@ -1,4 +1,5 @@
 import { locale, type Translate } from '../i18n';
+import type { PendingFile } from './ChatAttachments';
 
 /**
  * Правила поля чата и вложений (T02) — отдельно от разметки, чтобы проверяться без браузера.
@@ -62,6 +63,21 @@ export function composerHeight(
   const min = line + padding;
   const max = line * maxRows + padding;
   return { height: Math.min(max, Math.max(min, Math.ceil(content))), scrolls: content > max + 0.5 };
+}
+
+/** Выбранное — к вложениям над полем; `refuse` говорит, почему файл не взять, и сказано будет о последнем таком. */
+export function sift(
+  files: Iterable<File> | ArrayLike<File>,
+  refuse: (file: File) => string | null,
+): { accepted: PendingFile[]; problem: string } {
+  const accepted: PendingFile[] = [];
+  let problem = '';
+  for (const file of Array.from(files)) {
+    const refused = refuse(file);
+    if (refused) problem = refused;
+    else accepted.push({ id: crypto.randomUUID(), file });
+  }
+  return { accepted, problem };
 }
 
 /** Сколько вложений ждут отправки над полем: дальше новые не добавляются. */

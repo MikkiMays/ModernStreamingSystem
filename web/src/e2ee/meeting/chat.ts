@@ -3,15 +3,19 @@ import type { ChatBody, ChatRow, ChatView, SealedChat } from '../../core/chat-vi
 import type { WireSignal } from '../../core/e2ee-wire';
 import type { Meeting } from '../../core/meeting';
 import { verifies } from '../../core/meeting-encryption';
+import { executable, fileName } from '../../core/file-name';
 import { nameFor, shownName } from '../../core/participant-name';
 import type { OwnRow } from '../../core/recent';
+import type { Cargo } from '../../core/uploader';
 import { t } from '../../i18n';
+import { readFileNote } from '../csk1';
 import type { By, Env, Opened, SessionChat } from '../csk1/shell';
 import type { Member, Ms, View } from '../csk1/state';
 import { History } from './chat-history';
+import { Files } from './chat-files';
 import { ChatList, type Gap, type Item, type Writer } from './chat-list';
 import type { ChatPast } from './chat-past';
-import { Sender, type SenderHost, TEXT } from './chat-send';
+import { FILE, Sender, type SenderHost, TEXT } from './chat-send';
 
 /** Ждущее сообщение: строкой «расшифровываем»; просьбой о ключе; и «не удалось прочитать». */
 const SHOWN_MS: Ms = 1000;
@@ -55,6 +59,9 @@ type ChatMeeting = Pick<
   | 'waiting'
   | 'draft'
   | 'unsent'
+  | 'attached'
+  | 'uploader'
+  | 'saves'
   | 'chatOpen'
   | 'serverNow'
   | 'arrived'
@@ -99,6 +106,7 @@ export class EncryptedChat implements SealedChat {
   private readonly list = new ChatList();
   private readonly history: History;
   private readonly sender: Sender;
+  private readonly files: Files;
   /** Свои строки, нынешняя и прежние, и карточка, под которой человек был в каждой. Моё — то, что открыто ею. */
   private readonly own: Map<Member, string>;
   /** Из них — те, что были у этой же страницы. Своих здесь не спрашивают, впущены ли они, и записи этого не решить. */
@@ -119,8 +127,12 @@ export class EncryptedChat implements SealedChat {
   /** Последнее сообщение по слову снимка: нынешнего — и последнего, который его назвал, с какого мига. */
   private last: string | null = null;
   private hint: { last: string; at: Ms } | null = null;
-  /** Когда ещё раз узнать, принято ли посланное прежней строкой. */
+  /** Узнают или узнали, принято ли посланное прежней строкой, — и когда спросить ещё раз. */
+  private looking: Promise<void> | null = null;
   private lookAt: Ms = Infinity;
+  /** Человек внутри: раньше ядро переписки не отдаст. Кончилась встреча — ждать этого тоже нечего. */
+  private readonly within: Promise<void>;
+  private enter!: () => void;
   /** Сколько идёт чтений истории, о которых человеку скажут. */
   private pressed = 0;
 
@@ -144,6 +156,7 @@ export class EncryptedChat implements SealedChat {
     const { chat, env, linked, past, rows = [] } = options;
     const { admission, wire, waiting, draft, unsent } = meeting;
     this.me = admission.participantId;
+    this.within = new Promise((resolve) => (this.enter = resolve));
     this.own = new Map([...rows.map(({ id, hello }) => [id, hello] as const), ...(past?.mine ?? [])]);
     this.self = new Set([this.me, ...(past?.mine ?? []).map(([row]) => row)]);
     this.writers = new Map(past?.writers);
@@ -164,8 +177,20 @@ export class EncryptedChat implements SealedChat {
     const field = { waiting, draft, unsent };
     const send: SenderHost['send'] = (command) => wire.send(command);
     this.sender = new Sender({ chat, env, send, ...field }, past?.field.sent);
+    const { uploader, saves, attached } = meeting;
+    this.files = new Files(
+      {
+        ...{ me: this.me, roomId: admission.roomId, files: wire.files, env },
+        uploader,
+        sender: this.sender,
+        saves,
+        accepted: () => this.within.then(() => this.look()),
+      },
+      past?.file ?? null,
+    );
     this.reads = !linked;
     if (past) {
+      if (!attached.get().length) attached.set(past.attached);
       // Набранное уже здесь важнее прежнего.
       if (!draft.get()) {
         draft.set(past.field.text);
@@ -196,6 +221,19 @@ export class EncryptedChat implements SealedChat {
 
   unsay(): void {
     this.sender.unsay();
+  }
+
+  fits(size: number): boolean {
+    return this.files.fits(size);
+  }
+
+  pack(file: File): Cargo {
+    return this.files.pack(file);
+  }
+
+  async save(row: string): Promise<void> {
+    const file = this.list.get(row)?.file;
+    if (file) await this.files.save(row, file);
   }
 
   async earlier(): Promise<void> {
@@ -229,13 +267,17 @@ export class EncryptedChat implements SealedChat {
   past(): ChatPast {
     const items = this.list.items.map((item) => ({ ...item }));
     const mine = [...this.own].filter(([row]) => this.self.has(row));
-    return { items, mine, writers: [...this.writers], field: this.sender.past() };
+    // Отправка этой строкой кончилась: что не ушло, снова ждёт над полем.
+    const attached = this.meeting.attached.get().map(({ id, file }) => ({ id, file }));
+    const field = this.sender.past();
+    return { items, mine, writers: [...this.writers], field, attached, file: this.files.past() };
   }
 
   /** Конец встречи: прочитанное остаётся на экране, ждать больше нечего. */
   close(): void {
     if (this.closed) return;
     this.sender.close();
+    this.files.close();
     this.history.close();
     for (const item of [...this.list.items]) {
       if (item.state !== 'waiting') continue;
@@ -247,6 +289,7 @@ export class EncryptedChat implements SealedChat {
       this.writer(item.author);
     }
     this.closed = true;
+    this.enter();
     for (const off of this.unsubscribe.splice(0)) off();
     for (const cancel of [this.soon, this.pause]) cancel?.();
     this.queue.clear();
@@ -255,6 +298,7 @@ export class EncryptedChat implements SealedChat {
 
   dispose(): void {
     this.close();
+    this.files.dispose();
     this.alarm?.();
   }
 
@@ -323,7 +367,13 @@ export class EncryptedChat implements SealedChat {
         const { count, last } = chat ?? { count: messages.length, last: messages.at(-1)?.id ?? null };
         this.entry = { count, last, at: null, shown: new Set() };
       }
-      if (this.options.past?.field.sent) void this.look(env.now() + LOOK_MS);
+      this.enter();
+      const { field, file } = this.options.past ?? {};
+      if (field?.sent || (file && 'note' in file && file.envelopes.length))
+        this.look().catch(() => {
+          this.lookAt = env.now() + LOOK_MS;
+          this.wake();
+        });
     }
     const last = (this.last = chat?.last ?? null);
     if (last && last !== this.hint?.last) this.hint = { last, at: env.now() };
@@ -341,12 +391,16 @@ export class EncryptedChat implements SealedChat {
    * Принято ли посланное прежней строкой: последняя страница скажет это сразу, а до своего чтения истории человек успел бы
    * послать его второй раз. Больше из неё не берут ничего: вошедшему по коду она не история, а о неудаче ему и знать незачем.
    */
-  private async look(again: Ms): Promise<void> {
+  private look(): Promise<void> {
+    return (this.looking ??= this.lookOnce());
+  }
+
+  private async lookOnce(): Promise<void> {
     try {
       this.stored((await this.meeting.wire.messages()).messages);
-    } catch {
-      this.lookAt = again;
-      this.wake();
+    } catch (error) {
+      this.looking = null;
+      throw error;
     }
   }
 
@@ -441,6 +495,12 @@ export class EncryptedChat implements SealedChat {
   /** `false` — подпись автора верна, а внутри не то, чем оно названо. */
   private read(item: Item, { kind, payload }: Extract<Opened, { state: 'open' }>): boolean {
     item.state = kind === TEXT ? 'text' : 'newer';
+    if (kind === FILE) {
+      const note = readFileNote(new Uint8Array(payload));
+      if (note === null) item.state = 'bad';
+      else if (note !== 'newer') [item.state, item.file] = ['file', note];
+      return note !== null;
+    }
     if (kind !== TEXT) return true;
     try {
       item.text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(payload);
@@ -520,7 +580,7 @@ export class EncryptedChat implements SealedChat {
       this.askDue(due);
       if (due(this.lookAt)) {
         this.lookAt = Infinity;
-        void this.look(Infinity);
+        this.look().catch(() => {});
       }
       this.readDue(due);
       this.doubt(now, due);
@@ -705,8 +765,13 @@ export class EncryptedChat implements SealedChat {
     return (item.row = { kind: 'message', id, author, own, name, linked, at, body });
   }
 
-  private body({ state, text, since, live, asking }: Item, due: (at: Ms) => boolean): ChatBody | null {
+  private body(item: Item, due: (at: Ms) => boolean): ChatBody | null {
+    const { state, text, file, since, live, asking } = item;
     if (state === 'text') return { state, text };
+    if (state === 'file') {
+      const name = fileName(file!.name);
+      return { state, name, size: file!.size, executable: executable(name) };
+    }
     if (state === 'newer') return { state };
     if (state === 'bad') return { state: 'unreadable' };
     if (!due(since + SHOWN_MS)) return null;

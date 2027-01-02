@@ -1101,6 +1101,114 @@ export async function buildVectors(
     length: largest.length,
   });
 
+  // --- Файлы -----------------------------------------------------------------------------------------------------
+
+  const { file: given } = inputs;
+  const fileKey = hex(given.key);
+  const CHUNK = 65_536;
+  const mostContent = 104_832_000;
+  /** Ступени, посчитанные второй раз: таблица, а не поиск. */
+  const steps = [1024];
+  while (steps.at(-1)! < mostContent) steps.push(Math.ceil((steps.at(-1)! * 21) / 20));
+  const contentOf = (size: number) =>
+    Math.min(
+      steps.find((step) => step >= size)!,
+      mostContent,
+    );
+  const onServer = (content: number) => content + 16 * Math.ceil(content / CHUNK);
+  const sizes = [0, 1024, 1025, 65_535, 65_536, 65_537, 5 * 1024 * 1024, mostContent - 1, mostContent];
+  vector(
+    'file-steps',
+    'file-steps',
+    { first: 12, sizes },
+    {
+      steps: steps.slice(0, 12),
+      content: sizes.map(contentOf),
+      sealed: sizes.map((size) => onServer(contentOf(size))),
+    },
+  );
+
+  /** Кусок с любыми полями: функция модуля неверного не соберёт. */
+  interface ChunkChanges {
+    index?: number;
+    last?: number;
+    key?: Bytes;
+    id?: string;
+    room?: Bytes;
+  }
+  const fileChunk = (plain: Bytes, { index = 0, last = 1, ...of }: ChunkChanges = {}) =>
+    aesGcmSeal(
+      of.key ?? fileKey,
+      concat(new Uint8Array(7), u32(index), u8(last)),
+      plain,
+      concat(label('csk1 file'), of.room ?? room, uuidToBytes(of.id ?? given.id)!),
+    );
+  for (const size of given.sizes) {
+    const content = patch(new Uint8Array(contentOf(size)), 0, sequence(size));
+    const count = Math.ceil(content.length / CHUNK);
+    const chunks: Bytes[] = [];
+    for (let index = 0; index < count; index++) {
+      const plain = content.slice(index * CHUNK, (index + 1) * CHUNK);
+      chunks.push(await fileChunk(plain, { index, last: index === count - 1 ? 1 : 0 }));
+    }
+    const sealed = concat(...chunks);
+    vector(
+      `file-${size}-bytes`,
+      'file',
+      // Байт файла с номером `i` — `i mod 256`.
+      { file: given.id, key: given.key, size },
+      {
+        content: content.length,
+        sealed: sealed.length,
+        tags: chunks.map((chunk) => toHex(chunk.slice(-16))),
+        sha256: toHex(await sha256(sealed)),
+        bytes: count === 1 ? toHex(sealed) : null,
+      },
+    );
+  }
+
+  const small = sequence(40);
+  const goodFile = await fileChunk(small);
+  const fileOf = { file: given.id, key: given.key, size: 10 };
+  for (const [name, bytes, fields = {}, restored = {}] of [
+    ['file-last-chunk-not-marked', await fileChunk(small, { last: 0 })],
+    ['file-chunk-index-1', await fileChunk(small, { index: 1 })],
+    ['file-one-byte-short', goodFile.slice(0, -1)],
+    ['file-extra-byte', concat(goodFile, EXTRA)],
+    ['file-changed-ciphertext', flip(goodFile)],
+    ['file-bare-tag', await fileChunk(NOTHING)],
+    ['file-of-another-room', await fileChunk(small, { room: foreignRoom })],
+    ['file-of-another-id', goodFile, { file: given.otherId }, { file: given.id }],
+    ['file-of-another-key', goodFile, { key: given.otherKey }, { key: given.key }],
+    ['file-shorter-than-named', goodFile, { size: 41 }, { size: 40 }],
+  ] as [string, Bytes, Fields?, Fields?][])
+    reject(name, 'file', bytes, goodFile, { ...fileOf, ...fields, ...check }, restored);
+  accept('file-bytes-after-the-size-are-cut', 'file', goodFile, { ...fileOf, length: 10 });
+  accept('file-of-one-byte', 'file', await fileChunk(small.slice(0, 1)), { ...fileOf, size: 1, length: 1 });
+
+  const noteOf = (name: Bytes, { high = 0, size = given.sizes[2]! }: { high?: number; size?: number } = {}) =>
+    concat(u8(0x01), uuidToBytes(given.id)!, fileKey, u32(high), u32(size), name);
+  const fileName = new TextEncoder().encode(given.name);
+  const goodNote = noteOf(fileName);
+  vector(
+    'file-note',
+    'file-note',
+    { file: given.id, key: given.key, size: given.sizes[2]!, name: given.name },
+    { bytes: toHex(goodNote) },
+  );
+  const letters = (length: number): Bytes => new Uint8Array(length).fill(0x61);
+  for (const [name, bytes, whole = goodNote] of [
+    ['file-note-without-name', noteOf(NOTHING)],
+    ['file-note-one-byte-short-of-size', goodNote.slice(0, 56)],
+    ['file-note-name-1025-bytes', noteOf(letters(1025)), noteOf(letters(1024))],
+    ['file-note-name-not-utf8', noteOf(Uint8Array.of(0x61, 0xff))],
+    ['file-note-size-over-the-limit', noteOf(fileName, { size: mostContent + 1 })],
+    ['file-note-size-over-32-bits', noteOf(fileName, { high: 1 })],
+  ] as [string, Bytes, Bytes?][])
+    reject(name, 'file-note', bytes, whole, parse);
+  accept('file-note-name-1024-bytes', 'file-note', noteOf(letters(1024)));
+  accept('file-note-largest-size', 'file-note', noteOf(fileName, { size: mostContent }));
+
   // --- ask -------------------------------------------------------------------------------------------------------
 
   const nonce = hex(inputs.ask.nonce);

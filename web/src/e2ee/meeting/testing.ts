@@ -60,6 +60,7 @@ export function wireTo(core: Core, socket: CoreTransport): Wire {
     },
     reread: () => request(() => seen(core.snapshot())),
     messages: async () => ({ messages: [], older: null }),
+    files: {} as Wire['files'],
     subscribe(listener) {
       const signal = (event: TransportEvent): WireSignal => {
         switch (event.type) {

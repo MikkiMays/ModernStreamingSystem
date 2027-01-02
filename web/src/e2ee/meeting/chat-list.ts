@@ -1,5 +1,6 @@
 import type { Message } from '../../api/types';
 import type { ChatRow } from '../../core/chat-view';
+import { equal, type FileNote } from '../csk1';
 import type { Member, Ms } from '../csk1/state';
 
 /** Столько сообщений встречи хранит ядро; что старше — вытеснено и там. */
@@ -48,8 +49,10 @@ export interface Item {
   stretch: Stretch;
   /** Пусто, как только больше не нужен. */
   envelope: string;
-  state: 'waiting' | 'text' | 'newer' | 'bad';
+  state: 'waiting' | 'text' | 'file' | 'newer' | 'bad';
   text: string;
+  /** Сообщение о файле — с его ключом: больше на странице его не держит ничто. */
+  file: FileNote | null;
   /** Карточка, которой сообщение открыто, и номер у неё. `null` и `0` — не открыто: чьё оно, ещё не известно. */
   by: Writer | null;
   seq: number;
@@ -90,7 +93,16 @@ export class ChatList {
     const item: Item = {
       ...{ id: message.id, author: message.participantId, at: message.createdAt, until: message.expiresAt },
       stays: live ? now + LIVE_MS : -Infinity,
-      ...{ live, came: now, since: now, stretch, envelope: message.text, state: 'waiting', text: '' },
+      ...{
+        live,
+        came: now,
+        since: now,
+        stretch,
+        envelope: message.text,
+        state: 'waiting',
+        text: '',
+        file: null,
+      },
       ...{ by: null, seq: 0 },
       ...{ held: false, tried: false, asked: false, asking: false, hopeless: false, row: null },
     };
@@ -147,9 +159,9 @@ export class ChatList {
    * нельзя. А когда под этим номером строк больше нет, сличить не с чем, и не остаётся ни одной.
    */
   number(item: Item, seq: number, by: Writer): boolean {
-    const { state, text } = item;
+    const { state, text, file } = item;
     const same = this.items.filter((one) => one.by?.hello === by.hello && one.seq === seq);
-    const twin = same.find((one) => one.state === state && one.text === text);
+    const twin = same.find((one) => one.state === state && one.text === text && sameFile(one.file, file));
     const seen = this.seenBy(by);
     if (twin ? earlier(twin, item) : !same.length && seen.has(seq)) {
       this.remove(item);
@@ -221,5 +233,8 @@ export class ChatList {
     return gaps;
   }
 }
+
+const sameFile = (a: FileNote | null, b: FileNote | null) =>
+  a === b || (!!a && !!b && a.id === b.id && a.size === b.size && a.name === b.name && equal(a.key, b.key));
 
 export const earlier = (a: Place, b: Place) => a.at < b.at || (a.at === b.at && a.id < b.id);

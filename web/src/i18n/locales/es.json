@@ -3011,6 +3011,7 @@
     "encryption": {
       "on": "Por ahora, a una reunión así solo se puede entrar desde un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox. El chat, los archivos y la pizarra están desactivados en ella",
       "onWithChat": "Por ahora, a una reunión así solo se puede entrar desde un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox. Los archivos y la pizarra están desactivados en ella",
+      "onWithFiles": "Por ahora, a una reunión así solo se puede entrar desde un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox. La pizarra está desactivada en ella",
       "unavailable": "Por ahora, solo en un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox",
       "cannot": "Por ahora, el cifrado de extremo a extremo solo funciona en un ordenador, con una versión reciente de Chrome, Yandex Browser, Edge o Firefox",
       "again": "Intentar de nuevo",
@@ -4680,7 +4681,8 @@
       },
       "empty": {
         "title": "Solo los participantes ven los mensajes",
-        "text": "El servidor no puede leerlos. Cuando termine la reunión, desaparecerán."
+        "text": "El servidor no puede leerlos. Cuando termine la reunión, desaparecerán.",
+        "withFiles": "Solo los participantes ven los mensajes y archivos"
       },
       "opening": "Descifrando…",
       "unreadable_one": "No se pudo leer {{count}} mensaje",
@@ -4708,7 +4710,19 @@
         "admitSome": "Lo enviaremos cuando dejes entrar a alguna de las personas que esperan",
         "cancel": "Cancelar"
       },
-      "files": "Por ahora, los archivos están desactivados en una reunión cifrada"
+      "files": "Por ahora, los archivos están desactivados en una reunión cifrada",
+      "file": {
+        "unnamed": "archivo",
+        "sending": "Enviando…",
+        "unsent": "El archivo se subió, pero no se envió",
+        "again": "Enviar el archivo de nuevo",
+        "changed": "El archivo cambió mientras se subía: adjúntalo de nuevo",
+        "saving": "Descargando…",
+        "progress": "Progreso de la descarga",
+        "damaged": "El archivo está dañado: no lo hemos guardado",
+        "gone": "El archivo se eliminó",
+        "failed": "El archivo no se descargó: inténtalo de nuevo"
+      }
     },
     "off": {
       "chat": {

@@ -1,11 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatBody, ChatRow, ChatView, ChatWait } from '../../core/chat-view';
+import type { Attached, ChatBody, ChatRow, ChatView, ChatWait, FileSave } from '../../core/chat-view';
 import { FriendlyError } from '../../core/failure';
 import type { Meeting } from '../../core/meeting';
-import type { EncryptionState } from '../../core/meeting-encryption';
+import { type EncryptionState, fileRules } from '../../core/meeting-encryption';
 import { Store } from '../../core/store';
+import type { UploadState } from '../../core/uploader';
 import { encryptionState, tilesOf } from './testing';
 
 vi.mock('../../core/session', () => ({
@@ -74,6 +75,10 @@ function fake(chat: ChatView | null, encryption: EncryptionState | null = health
     over: new Store(false),
     draft: new Store(''),
     unsent: new Store(''),
+    attached: new Store<readonly Attached[]>([]),
+    saves: new Store<ReadonlyMap<string, FileSave>>(new Map()),
+    save: vi.fn(async () => {}),
+    fits: (size: number) => size <= 1000,
     chat: new Store(chat),
     waiting: new Store<ChatWait | null>(null),
     serverNow: () => NOW,
@@ -84,7 +89,15 @@ function fake(chat: ChatView | null, encryption: EncryptionState | null = health
       levels: { watch: () => () => {}, tier: () => 0 },
     },
     pinnedCamera: new Store(null),
-    uploader: { state: new Store({ name: '', progress: 0, status: 'idle' }), send: vi.fn(async () => true) },
+    uploader: {
+      state: new Store<UploadState>({ name: '', progress: 0, status: 'idle' }),
+      ...{
+        send: vi.fn(async (_: File, taken?: () => void) => (taken?.(), true)),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        cancel: vi.fn(),
+      },
+    },
     api: { files: vi.fn(async () => []) },
     say: vi.fn((text: string) => {
       order.push(text);
@@ -99,6 +112,7 @@ function fake(chat: ChatView | null, encryption: EncryptionState | null = health
     meeting: meeting as unknown as Meeting & { chat: Store<ChatView> },
     ...{ order, say: meeting.say, unsay: meeting.unsay, earlier: meeting.earlier, command: meeting.command },
     ...{ upload: meeting.uploader.send, files: meeting.api.files },
+    ...{ uploader: meeting.uploader, saves: meeting.saves, save: meeting.save },
     accept: () => act(async () => answer.accept()),
     refuse: (why: unknown) => act(async () => answer.refuse(why)),
   };
@@ -129,6 +143,7 @@ beforeEach(() => void drawn.splice(0));
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  fileRules.set(null);
 });
 
 describe('что написано', () => {
@@ -464,17 +479,18 @@ describe('отправка', () => {
   });
 });
 
-describe('файлы', () => {
+const png = () => new File([new Uint8Array(3)], 'image.png', { type: 'image/png' });
+const paste = (files: File[], text = '') => {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  const items = files.map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file }));
+  const getData = (kind: string) => (kind === 'text/plain' ? text : '');
+  Object.assign(event, { clipboardData: { files, items, getData } });
+  act(() => void field().dispatchEvent(event));
+  return event;
+};
+
+describe('файлы выключены', () => {
   const REFUSAL = 'Файлы в зашифрованной встрече пока выключены';
-  const png = () => new File([new Uint8Array(3)], 'image.png', { type: 'image/png' });
-  const paste = (files: File[], text = '') => {
-    const event = new Event('paste', { bubbles: true, cancelable: true });
-    const items = files.map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file }));
-    const getData = (kind: string) => (kind === 'text/plain' ? text : '');
-    Object.assign(event, { clipboardData: { files, items, getData } });
-    act(() => void field().dispatchEvent(event));
-    return event;
-  };
 
   it('скрепки нет; брошенный файл не уходит, и сказано почему; слова уходят, когда пишут дальше', async () => {
     const { upload } = await show();
@@ -497,6 +513,145 @@ describe('файлы', () => {
     expect(paste([new File(['x'], 'отчёт.pdf', { type: 'application/pdf' })]).defaultPrevented).toBe(true);
     expect(screen.getByRole('alert')).toHaveTextContent(REFUSAL);
     expect(upload).not.toHaveBeenCalled();
+  });
+});
+
+describe('файлы включены (Р-209)', () => {
+  const rules = (executable: 'warn' | 'block' | 'allow' = 'warn') =>
+    fileRules.set({ offered: true, max: 1000, executable });
+  const pdf = (size = 10, name = 'отчёт.pdf') => new File([new Uint8Array(size)], name);
+  const drop = (...files: File[]) => fireEvent.drop(log(), { dataTransfer: { files } });
+  const waiting = () =>
+    within(screen.queryByRole('list', { name: 'Вложения к сообщению' }) ?? document.createElement('ul'))
+      .queryAllByRole('listitem')
+      .map((one) => one.querySelector('.chat-attachment__name')!.textContent);
+  const file = (more: Partial<Extract<ChatBody, { state: 'file' }>> = {}): ChatBody => ({
+    ...{ state: 'file', name: 'отчёт.pdf', size: 1_572_864, executable: false },
+    ...more,
+  });
+  const download = (name = 'отчёт.pdf') => screen.queryByRole('button', { name: `Скачать ${name}` });
+  beforeEach(() => rules());
+
+  it('раздел и вкладка — «Чат и файлы», и «пусто» говорит о файлах', async () => {
+    await show();
+    expect(screen.getByRole('heading', { name: 'Чат и файлы', level: 2 })).toBeVisible();
+    expect(screen.getByRole('tab', { name: 'Чат и файлы' })).toBeVisible();
+    expect(log()).toHaveTextContent('Сообщения и файлы видят только участники');
+  });
+
+  it('скрепка, перетаскивание и снимок из буфера — превью над полем; уходят по Enter раньше текста', async () => {
+    const { upload, order, accept } = await show();
+    upload.mockImplementation(async (one, taken) => (taken?.(), order.push(one.name), true));
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [pdf()] } });
+    drop(pdf(10, 'план.txt'));
+    expect(paste([png()]).defaultPrevented).toBe(true);
+    expect(waiting()).toEqual(['отчёт.pdf', 'план.txt', expect.stringMatching(/^screenshot-.*\.png$/)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Убрать план.txt' }));
+    type('подпись');
+    press('Enter');
+    await vi.waitFor(() => expect(order).toContain('подпись'));
+    await accept();
+    expect(order).toEqual(['отчёт.pdf', expect.stringMatching(/^screenshot-/), 'подпись']);
+    expect(waiting()).toEqual([]);
+    expect(field()).toHaveValue('');
+  });
+
+  it('вставка текста с картинкой рядом — текст; файл не из картинок из буфера не берётся — как в открытой', async () => {
+    await show();
+    expect(paste([png()], 'слова').defaultPrevented).toBe(false);
+    expect(paste([pdf()]).defaultPrevented).toBe(false);
+    expect(waiting()).toEqual([]);
+  });
+
+  it('больше предела и опасный при запрете — словами сразу, остальное берётся', async () => {
+    await show();
+    drop(pdf(1001), pdf(10, 'план.txt'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Во встречу можно отправить файл до');
+    expect(waiting()).toEqual(['план.txt']);
+    act(() => rules('block'));
+    drop(pdf(10, 'setup.exe '));
+    expect(screen.getByRole('alert')).toHaveTextContent('Такие файлы на этом сервере не принимаются');
+    expect(waiting()).toEqual(['план.txt']);
+    type('а');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('писать некуда — и файл не берётся', async () => {
+    const { meeting } = await show();
+    act(() => meeting.ended.set('Встреча завершена'));
+    drop(pdf());
+    expect(waiting()).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Прикрепить файл' })).toBeDisabled();
+  });
+
+  it('полоса: загрузка, отправка, загружен, но не отправлен — с «Повторить»', async () => {
+    const { uploader } = await show();
+    const now = (state: Partial<UploadState>) =>
+      act(() => uploader.state.set({ name: 'отчёт.pdf', progress: 1, status: 'uploading', ...state }));
+    const strip = () => document.querySelector<HTMLElement>('.upload-progress')!;
+    now({ progress: 0.42 });
+    expect(strip()).toHaveTextContent('отчёт.pdf42%');
+    now({ status: 'sending' });
+    expect(strip()).toHaveTextContent('Отправляем…');
+    expect(within(strip()).getAllByRole('button')).toHaveLength(1);
+    now({ status: 'unsent', error: 'Нет связи с сервером' });
+    expect(strip()).toHaveTextContent('Файл загружен, но не отправленНет связи с сервером');
+    fireEvent.click(within(strip()).getByRole('button', { name: 'Отправить файл ещё раз' }));
+    expect(uploader.resume).toHaveBeenCalledOnce();
+    fireEvent.click(within(strip()).getByRole('button', { name: 'Отменить загрузку' }));
+    expect(uploader.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('строка: имя целиком, размер и «Скачать»; опасный — с предупреждением', async () => {
+    const { save } = await show(
+      view([say('1', file()), say('2', file({ name: 'setup.exe', executable: true }))]),
+    );
+    const [plain, dangerous] = bubbles();
+    expect(plain!.querySelector('bdi + *, .file-row bdi')).toHaveTextContent('отчёт.pdf');
+    expect(plain).toHaveTextContent('1,5 МиБ · временный файл');
+    expect(plain).not.toHaveTextContent('Файл может запустить программу');
+    expect(dangerous).toHaveTextContent('Файл может запустить программу');
+    fireEvent.click(download()!);
+    expect(save).toHaveBeenCalledExactlyOnceWith('1');
+  });
+
+  it('опасный при запрете — словами и без кнопки', async () => {
+    rules('block');
+    await show(view([say('1', file()), say('2', file({ name: 'setup.exe', executable: true }))]));
+    expect([download() !== null, download('setup.exe')]).toEqual([true, null]);
+    expect(bubbles()[1]).toHaveTextContent('Такие файлы на этом сервере не принимаются');
+  });
+
+  it('скачивание: у крупного — сколько уже есть; повреждён и не скачался — словами и можно ещё раз; удалён — нельзя', async () => {
+    const { saves, save } = await show(view([say('1', file()), say('2', file({ name: 'другой.pdf' }))]));
+    const now = (state: FileSave) => act(() => saves.set(new Map([['1', state]])));
+    const [row, other] = bubbles();
+    const before = other!.innerHTML;
+    now({ state: 'saving', progress: null });
+    expect(row).toHaveTextContent('1,5 МиБ · временный файл');
+    now({ state: 'saving', progress: 0.431 });
+    expect(row).toHaveTextContent('Скачиваем… 43%');
+    expect(within(row!).getByRole('progressbar', { name: 'Прогресс скачивания' })).toHaveValue(0.431);
+    now({ state: 'damaged' });
+    expect(within(row!).getByRole('alert')).toHaveTextContent('Файл повреждён — мы его не сохранили');
+    now({ state: 'failed', why: 'Нет связи с сервером' });
+    expect(within(row!).getByRole('alert')).toHaveTextContent('Нет связи с сервером');
+    fireEvent.click(download()!);
+    expect(save).toHaveBeenCalledOnce();
+    now({ state: 'gone' });
+    expect(within(row!).getByRole('alert')).toHaveTextContent('Файл удалён');
+    expect(download()).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(download()!);
+    expect(save).toHaveBeenCalledOnce();
+    expect(other!.innerHTML).toBe(before);
+  });
+
+  it('вышел — строка остаётся, кнопки нет; встреча завершена при нём — скачать можно', async () => {
+    const { meeting } = await show(view([say('1', file())]));
+    act(() => meeting.ended.set('Вы вышли из встречи'));
+    expect([bubbles().length, download()]).toEqual([1, null]);
+    act(() => meeting.snapshot.update((now) => ({ ...now, closedAt: NOW })));
+    expect(download()).not.toBeNull();
   });
 });
 

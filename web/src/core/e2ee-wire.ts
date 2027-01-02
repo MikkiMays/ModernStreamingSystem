@@ -1,4 +1,4 @@
-import type { Ack, Command, Message, MessagePage, Snapshot } from '../api/types';
+import type { Ack, Attachment, Command, Message, MessagePage, Snapshot } from '../api/types';
 
 /**
  * Что канал встречи отдаёт связке шифрования и чем та говорит с ядром (Р-192). Только типы: сама связка живёт в
@@ -43,6 +43,18 @@ export interface Wire {
   cards(members: readonly string[]): Promise<{ member: string; card: string }[]>;
   /** Страница переписки, от новых к старым; `before` — указатель `older` прежней, без него — самые новые. */
   messages(before?: string): Promise<MessagePage>;
+  /** Файлы встречи: для канала это байты без имени. */
+  files: {
+    /** Место под столько байт шифртекста. Повтор той же просьбы — с тем же номером команды. */
+    reserve(size: number, commandId: string): Promise<Attachment>;
+    /** Готовые — чьи угодно, недогруженные — только свои. */
+    list(): Promise<Attachment[]>;
+    cancel(id: string): Promise<void>;
+    /** Байты файла по мере прихода. Читать их можно и после конца встречи, пока ядро отдаёт. */
+    content(id: string, stop: AbortSignal): Promise<AsyncIterable<Uint8Array>>;
+    /** Почему файл не скачался — словами для человека; сама ошибка уходит в учёт страницы, как любая другая. */
+    failed(error: unknown): string;
+  };
   /** Снимок, прочитанный запросом, начатым не раньше вызова; `null` — прочесть не вышло. */
   reread(): Promise<Snapshot | null>;
   /**

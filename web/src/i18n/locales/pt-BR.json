@@ -3011,6 +3011,7 @@
     "encryption": {
       "on": "Por enquanto, só é possível entrar em uma reunião assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox. Nela, chat, arquivos e quadro ficam desativados",
       "onWithChat": "Por enquanto, só é possível entrar em uma reunião assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox. Nela, arquivos e quadro ficam desativados",
+      "onWithFiles": "Por enquanto, só é possível entrar em uma reunião assim pelo computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox. Nela, o quadro fica desativado",
       "unavailable": "Por enquanto, só no computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox",
       "cannot": "Por enquanto, a criptografia de ponta a ponta só funciona no computador, com uma versão recente do Chrome, Yandex Browser, Edge ou Firefox",
       "again": "Tentar de novo",
@@ -4680,7 +4681,8 @@
       },
       "empty": {
         "title": "Só os participantes veem as mensagens",
-        "text": "O servidor não consegue lê-las. Quando a reunião terminar, elas vão sumir."
+        "text": "O servidor não consegue lê-las. Quando a reunião terminar, elas vão sumir.",
+        "withFiles": "Só os participantes veem as mensagens e os arquivos"
       },
       "opening": "Descriptografando…",
       "unreadable_one": "Não foi possível ler {{count}} mensagem",
@@ -4708,7 +4710,19 @@
         "admitSome": "Vamos enviar assim que você deixar entrar alguém que está esperando",
         "cancel": "Cancelar"
       },
-      "files": "Por enquanto, os arquivos estão desativados em uma reunião criptografada"
+      "files": "Por enquanto, os arquivos estão desativados em uma reunião criptografada",
+      "file": {
+        "unnamed": "arquivo",
+        "sending": "Enviando…",
+        "unsent": "O arquivo está no servidor, mas não foi compartilhado",
+        "again": "Compartilhar o arquivo de novo",
+        "changed": "O arquivo mudou durante o envio — anexe de novo",
+        "saving": "Baixando…",
+        "progress": "Progresso do download",
+        "damaged": "O arquivo está danificado — não o salvamos",
+        "gone": "O arquivo foi excluído",
+        "failed": "O arquivo não foi baixado — tente de novo"
+      }
     },
     "off": {
       "chat": {

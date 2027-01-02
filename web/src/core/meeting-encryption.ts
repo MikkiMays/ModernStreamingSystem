@@ -1,4 +1,4 @@
-import type { Admission } from '../api/types';
+import type { Admission, Capabilities } from '../api/types';
 import { t } from '../i18n';
 import type { LayerClass } from '../media/capabilities';
 import { layerClassOf } from '../media/layer-class';
@@ -152,6 +152,16 @@ export const encryptionOffered = new Store<Offer>('off');
  */
 export const chatOffered = new Store(false);
 
+/** Файлы в чате шифрованной встречи словами сервера (Р-208). Имени файла он не видит, и `block` держит страница. */
+export interface FileRules {
+  offered: boolean;
+  /** Предел одного файла — о шифртексте. */
+  max: number;
+  executable: 'warn' | 'block' | 'allow';
+}
+/** `null` — сервер о себе ещё не сказал. */
+export const fileRules = new Store<FileRules | null>(null);
+
 /**
  * Прошлый ответ сервера о шифрованных встречах — с устройства. По нему главная решает с первого кадра, рисовать ли плиту
  * «Шифрованная встреча» (Р-210). БОЛЬШЕ ОН НЕ РЕШАЕТ НИЧЕГО: что создаётся и куда входят, говорят только живой ответ
@@ -250,6 +260,16 @@ export function serverEncryption(mode: string | undefined, chat = false): void {
   rememberOffer(offer);
   chatOffered.set(chat && offer !== 'off');
   first();
+}
+
+/** То же о файлах. Молчит об опасных — он из прежних, и запрета у него нет; сказал незнакомое — строже не ошибиться. */
+export function serverFiles({
+  e2eeFiles = false,
+  fileMaxBytes,
+  executableAttachments: executable = 'warn',
+}: Pick<Capabilities, 'e2eeFiles' | 'fileMaxBytes' | 'executableAttachments'>): void {
+  const known = executable === 'warn' || executable === 'allow' ? executable : 'block';
+  fileRules.set({ offered: e2eeFiles, max: fileMaxBytes, executable: known });
 }
 
 /**

@@ -38,7 +38,7 @@ function fakeMeeting() {
     media: { tracks: new Store([]) },
     uploader: {
       state: new Store({ name: '', progress: 0, status: 'idle' }),
-      send: vi.fn(async (file: File) => {
+      send: vi.fn(async (file: File, _taken?: () => void) => {
         order.push(`file:${file.name}`);
         return true;
       }),
@@ -222,6 +222,29 @@ describe('вставка скриншота в чат (R94)', () => {
     fireEvent.change(field(), { target: { value: 'Подпись' } });
     fireEvent.keyDown(field(), { key: 'Enter' });
     await waitFor(() => expect(uploader.send).toHaveBeenCalled());
+    expect(command).not.toHaveBeenCalled();
+    expect(field()).toHaveValue('Подпись');
+  });
+
+  it('загрузчик за файл не взялся: прежний снова не прошёл — он, остальные и подпись ждут над полем', async () => {
+    const { meeting, uploader, command } = fakeMeeting();
+    show(meeting);
+    const files = [screenshot(), new File(['план'], 'план.txt')];
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files } });
+    fireEvent.change(field(), { target: { value: 'Подпись' } });
+    uploader.send.mockResolvedValueOnce(false);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => expect(uploader.send).toHaveBeenCalledOnce());
+    const waiting = () =>
+      within(screen.getByRole('list', { name: 'Вложения к сообщению' })).getAllByRole('listitem');
+    await waitFor(() => expect(waiting()).toHaveLength(2));
+    expect(waiting()[0]).toHaveTextContent(/^image\.png/);
+    // Взялся, но не довёз: этот теперь в полосе загрузки, а ждут остальные.
+    uploader.send.mockImplementationOnce(async (_file: File, taken?: () => void) => (taken?.(), false));
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => expect(uploader.send).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(waiting()).toHaveLength(1));
+    expect(waiting()[0]).toHaveTextContent(/^план\.txt/);
     expect(command).not.toHaveBeenCalled();
     expect(field()).toHaveValue('Подпись');
   });

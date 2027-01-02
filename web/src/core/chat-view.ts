@@ -1,3 +1,5 @@
+import type { Cargo } from './uploader';
+
 /**
  * Чат шифрованной встречи глазами интерфейса (Р-204). Только типы: сама логика лежит в связке шифрования, и открытая
  * встреча её не загружает.
@@ -7,7 +9,28 @@
  * `opening` — ключа ещё ждут; `unreadable` — не дождались, но строка откроется, если он придёт; `newer` — открыто, а вид
  * сообщения этой странице незнаком: его покажет новая.
  */
-export type ChatBody = { state: 'text'; text: string } | { state: 'opening' | 'unreadable' | 'newer' };
+export type ChatBody =
+  | { state: 'text'; text: string }
+  /** Имя назвал отправитель, а вычистила эта страница: под ним файл и сохранится. Размер — настоящий, без дополнения. */
+  | { state: 'file'; name: string; size: number; executable: boolean }
+  | { state: 'opening' | 'unreadable' | 'newer' };
+
+/**
+ * Что стало с файлом переписки, когда его попросили скачать; нет записи — ничего. `progress` — доля; `null` — скачивается
+ * небольшой, и говорить об этом ещё рано.
+ * `damaged` — пришло не то, что отправляли: ничего не сохранено. `gone` — на сервере его больше нет.
+ */
+export type FileSave =
+  | { state: 'saving'; progress: number | null }
+  | { state: 'damaged' | 'gone' }
+  | { state: 'failed'; why: string };
+
+/** Вложение над полем ввода; `leaving` — уже отправляется. */
+export interface Attached {
+  id: string;
+  file: File;
+  leaving?: true;
+}
 
 /**
  * Имя — из карточки автора, а не от сервера; `null` — карточки ещё нет. `linked` — доказала ли она, что автор вошёл по
@@ -61,6 +84,12 @@ export interface SealedChat {
    * (`KeysLate` — не дождалось ключей) либо `AbortError`, если он сам не стал ждать.
    */
   say(text: string): Promise<void>;
+  /** Помещается ли файл в предел сервера — запечатанным он чуть больше. */
+  fits(size: number): boolean;
+  /** Файл, каким его повезёт загрузчик: запечатанным, без имени, и с сообщением о нём следом. */
+  pack(file: File): Cargo;
+  /** Скачать и сохранить файл этой строки. Чем кончилось, говорит `Meeting.saves`. */
+  save(row: string): Promise<void>;
   /** Прочитать ещё страницу прежнего. Чем кончилось, говорит `ChatView.earlier`. */
   earlier(): Promise<void>;
   /** Больше не ждать смены ключей. */

@@ -63,8 +63,26 @@
   color: var(--text-secondary);
 }
 
+/* ---------- файлы ---------- */
+/* Имя — целиком: многоточие спрятало бы, чем файл кончается. */
+.sealed-log .file-row strong {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.sealed-file__progress {
+  font-variant-numeric: tabular-nums;
+}
+.sealed-file__progress > progress {
+  display: block;
+  margin-top: var(--space-1);
+}
+.file-row > div > .sealed-file__trouble {
+  color: var(--danger);
+}
+
 /* ---------- поле ---------- */
-/* Скрепки слева нет, и отступ от края — свой. */
+/* Без файлов скрепки слева нет, и отступ от края — свой. */
 .composer > .composer__input:first-child {
   padding-left: var(--space-3);
 }

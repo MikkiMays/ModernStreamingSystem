@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Admission } from '../api/types';
 import type { Meeting } from './meeting';
-import { encrypted, encryptMeeting, type EncryptionHost } from './meeting-encryption';
+import { encrypted, encryptMeeting, type EncryptionHost, fileRules, serverFiles } from './meeting-encryption';
 import { noteError } from './support';
 
 vi.mock('./support', async (load) => ({
@@ -23,6 +23,22 @@ describe('шифрованная ли встреча — по снимку пр�
     ['строка — не слово ядра о режиме', { e2ee: '1' }, false],
   ])('%s', (_, snapshot, expected) => {
     expect(encrypted(admission(snapshot))).toBe(expected);
+  });
+});
+
+describe('что сервер говорит о файлах', () => {
+  afterEach(() => fileRules.set(null));
+  it.each([
+    ['allow', 'allow'],
+    ['warn', 'warn'],
+    ['block', 'block'],
+    // О запрете прежний сервер не знает вовсе, а новый мог назвать его другим словом.
+    [undefined, 'warn'],
+    ['quarantine', 'block'],
+    ['', 'block'],
+  ])('опасные файлы: %j — %s', (said, rule) => {
+    serverFiles({ e2eeFiles: true, fileMaxBytes: 100, executableAttachments: said });
+    expect(fileRules.get()).toEqual({ offered: true, max: 100, executable: rule });
   });
 });
 

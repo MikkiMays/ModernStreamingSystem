@@ -292,7 +292,7 @@ export function EndedStage({
   const unstarted = useStore(sealed ? meeting.unstarted : STARTED);
   const read = useStoreValue(
     withChat(meeting.admission) ? meeting.chat : NO_CHAT,
-    (chat) => !!chat?.rows.some((row) => row.kind === 'message' && row.body.state === 'text'),
+    (chat) => !!chat?.rows.some((row) => row.kind === 'message' && ['text', 'file'].includes(row.body.state)),
   );
   const { files, door } = useMeetingFiles(meeting);
   const alive = (item: { expiresAt: number }) => item.expiresAt > Date.now();

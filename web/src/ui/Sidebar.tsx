@@ -4,13 +4,10 @@ import { useTranslation } from 'react-i18next';
 import {
   Check,
   Download,
-  File,
   FileUp,
   HeadphoneOff,
   MicOff,
   Paperclip,
-  Pause,
-  Play,
   Presentation,
   Ticket,
   UserPlus,
@@ -19,8 +16,8 @@ import {
 } from 'lucide-react';
 import type { Participant } from '../api/types';
 import type { Meeting } from '../core/meeting';
-import { encrypted, withChat } from '../core/meeting-encryption';
-import { Avatar, useStore } from './primitives';
+import { encrypted, fileRules, withChat } from '../core/meeting-encryption';
+import { Avatar, useStore, useStoreValue } from './primitives';
 import { Button, IconButton, Tab, TabList, TabPanel, Tabs } from './kit';
 import { Track } from 'livekit-client';
 import { Services } from './Services';
@@ -33,12 +30,12 @@ import { allowed } from '../core/permissions';
 import { serverInfo } from '../core/session';
 import { humans } from '../core/people';
 import { told } from '../core/peer-names';
-import { DEFAULT_FILE_MAX_BYTES, formatBytes, MAX_PENDING, oversize, pastedImage } from './chat';
+import { DEFAULT_FILE_MAX_BYTES, formatBytes, MAX_PENDING, oversize, pastedImage, sift } from './chat';
 import { ChatAttachments, type PendingFile } from './ChatAttachments';
+import { FileRow, UploadStrip } from './ChatFiles';
 import { MessageMeta, MessageText, useCopyMessage } from './ChatMessage';
 import { Composer } from './Composer';
 import { useVoiceTier } from './useVoice';
-import { ExecutableNote } from './abuse/Notices';
 import { boardFileKind } from '../core/board/export';
 import { backToStage } from './stage-context';
 import { failureText } from '../core/failure';
@@ -85,6 +82,9 @@ export function Sidebar({
   const queryClient = useQueryClient();
   // Открытый текст и файлы зашифрованной встречи ядро отвергает (`E2EE_CONTENT`): чат у неё свой, а у ранних — никакого.
   const sealed = encrypted(meeting.admission);
+  // Обещать файлы в названии шифрованного чата можно, только когда сервер их в нём даёт.
+  const offered = useStoreValue(fileRules, (rules) => !!rules?.offered);
+  const wordsOnly = sealed && !(offered && withChat(meeting.admission));
   const { files, door } = useMeetingFiles(meeting, panel === 'chat');
   useEffect(() => {
     const next = Math.min(
@@ -157,20 +157,14 @@ export function Sidebar({
   */
   const attach = (files: Iterable<globalThis.File> | ArrayLike<globalThis.File> | null | undefined) => {
     if (!files || !writable) return;
-    const accepted: PendingFile[] = [];
-    let problem = '';
-    for (const file of Array.from(files)) {
-      const refused = oversize(t, file, fileMaxBytes);
-      if (refused) problem = refused;
-      else accepted.push({ id: crypto.randomUUID(), file });
-    }
+    const { accepted, problem } = sift(files, (file) => oversize(t, file, fileMaxBytes));
     setRefusal(problem);
     if (accepted.length) setPending((current) => [...current, ...accepted].slice(0, MAX_PENDING));
   };
   /*
     Отправка: сначала вложения по одному (загрузчик везёт один файл за раз), затем текст — подпись
-    встаёт в ленте после картинки. Не дошёл файл — текст остаётся в поле, а файлы, до которых очередь
-    не дошла, — над ним; у недошедшего — «Повторить» в полосе загрузки.
+    встаёт в ленте после картинки. Не дошёл файл — текст остаётся в поле, а файлы, за которые загрузчик
+    не взялся, — над ним; у недошедшего — «Повторить» в полосе загрузки.
   */
   const send = async () => {
     const text = meeting.draft.get();
@@ -182,8 +176,10 @@ export function Sidebar({
     try {
       for (const [index, item] of files.entries()) {
         nearBottom.current = true;
-        if (await meeting.uploader.send(item.file)) continue;
-        setPending((current) => [...files.slice(index + 1), ...current]);
+        // Не взялся загрузчик и за этот — прежний, не дошедший, снова не прошёл: ждут оба.
+        let left = index;
+        if (await meeting.uploader.send(item.file, () => void left++)) continue;
+        setPending((current) => [...files.slice(left), ...current]);
         return;
       }
       if (text.trim()) {
@@ -223,8 +219,7 @@ export function Sidebar({
   return (
     <aside className="side-panel" aria-label={t(($) => $.sidebar.panel)}>
       <div className="panel-heading">
-        {/* Файлов в зашифрованном чате нет, и обещать их в названии нечего. */}
-        <h2>{panel === 'chat' && sealed ? t(($) => $.dock.chat) : t(($) => $.sidebar.titles[panel])}</h2>
+        <h2>{panel === 'chat' && wordsOnly ? t(($) => $.dock.chat) : t(($) => $.sidebar.titles[panel])}</h2>
         <IconButton label={t(($) => $.sidebar.close)} onClick={onClose}>
           <X size={20} />
         </IconButton>
@@ -234,7 +229,7 @@ export function Sidebar({
           <Tab value="people">
             {t(($) => $.sidebar.people)} <span className="panel-tabs__count">{people.length}</span>
           </Tab>
-          <Tab value="chat">{sealed ? t(($) => $.dock.chat) : t(($) => $.sidebar.chat)}</Tab>
+          <Tab value="chat">{wordsOnly ? t(($) => $.dock.chat) : t(($) => $.sidebar.chat)}</Tab>
           <Tab value="services">{t(($) => $.sidebar.services)}</Tab>
         </TabList>
         <TabPanel value="people" className="panel-body people-panel">
@@ -428,17 +423,16 @@ export function Sidebar({
                       }
                       at={entry.at}
                     />
-                    <div className="file-row">
-                      <span className="file-icon">
-                        <File size={20} />
-                      </span>
-                      <div>
-                        <strong title={entry.file.name}>{entry.file.name}</strong>
+                    <FileRow
+                      name={entry.file.name}
+                      title={entry.file.name}
+                      executable={entry.file.executable}
+                      note={
                         <small>
                           {formatBytes(t, entry.file.size)} · {t(($) => $.sidebar.temporary)}
                         </small>
-                        <ExecutableNote file={entry.file} />
-                      </div>
+                      }
+                    >
                       {canOpenOnBoard && boardFileKind(entry.file.name) === 'board' && (
                         <IconButton
                           label={t(($) => $.sidebar.openOnBoardOf, { name: entry.file.name })}
@@ -461,7 +455,7 @@ export function Sidebar({
                           <Download size={20} />
                         </IconButton>
                       )}
-                    </div>
+                    </FileRow>
                   </div>
                 ),
               )}
@@ -493,53 +487,7 @@ export function Sidebar({
                 <p className="form-error">{t(($) => $.sidebar.filesFailed)}</p>
               )}
             </div>
-            {uploading.status !== 'idle' && (
-              <div className="upload-progress">
-                <strong>{uploading.name}</strong>
-                <progress value={uploading.progress} max={1} aria-label={t(($) => $.sidebar.progress)} />
-                <div>
-                  <span>
-                    {uploading.status === 'paused'
-                      ? t(($) => $.sidebar.paused)
-                      : uploading.status === 'done'
-                        ? t(($) => $.sidebar.done)
-                        : uploading.status === 'error'
-                          ? t(($) => $.sidebar.failed)
-                          : Math.round(uploading.progress * 100) + '%'}
-                  </span>
-                  {uploading.status === 'uploading' ? (
-                    <IconButton
-                      size="sm"
-                      label={t(($) => $.sidebar.pause)}
-                      onClick={() => void meeting.uploader.pause()}
-                    >
-                      <Pause size={16} />
-                    </IconButton>
-                  ) : (
-                    ['paused', 'error'].includes(uploading.status) && (
-                      <IconButton
-                        size="sm"
-                        label={t(($) => $.sidebar.resume)}
-                        disabled={!writable}
-                        onClick={() => meeting.uploader.resume()}
-                      >
-                        <Play size={16} />
-                      </IconButton>
-                    )
-                  )}
-                  <IconButton
-                    size="sm"
-                    label={
-                      uploading.status === 'done' ? t(($) => $.sidebar.hide) : t(($) => $.sidebar.cancel)
-                    }
-                    onClick={() => void meeting.uploader.cancel()}
-                  >
-                    <X size={16} />
-                  </IconButton>
-                </div>
-                {uploading.error && <p className="form-error">{uploading.error}</p>}
-              </div>
-            )}
+            <UploadStrip uploader={meeting.uploader} writable={!!writable} />
             {refusal && (
               <p className="composer-refusal" role="alert">
                 {refusal}

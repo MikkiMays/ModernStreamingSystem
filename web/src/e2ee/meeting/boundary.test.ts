@@ -67,6 +67,7 @@ const AGREEMENT = 'core/link-fragment.test.ts';
 const NEIGHBOURS = [
   'core/chat-view.ts',
   'core/e2ee-wire.ts',
+  'core/file-name.ts',
   'core/link-fragment.ts',
   'core/meeting-mode.ts',
   'core/participant-name.ts',
@@ -74,11 +75,14 @@ const NEIGHBOURS = [
 /** Сторона ключей в связке — поимённо: сама связка, её память и хранилище, транспорт сеанса, проверка умения. Всё прочее
  *  об оболочке ключей не знает. */
 const KEYS = [
-  ...['index', 'rejoins', 'state', 'transport', 'capability', 'testing', 'testing-room'],
-  ...['chat', 'chat-history', 'chat-list', 'chat-past', 'chat-send'],
+  ...['index', 'rejoins', 'state', 'transport', 'capability', 'testing', 'testing-room', 'testing-seals'],
+  'testing-stage',
+  ...['chat', 'chat-history', 'chat-list', 'chat-past', 'chat-send', 'chat-files'],
 ].map((name) => `e2ee/meeting/${name}`);
 /** Тест, где настоящие части собраны вместе. */
-const TOGETHER = ['together', 'chat-together'].map((name) => `e2ee/meeting/${name}.test.ts`);
+const TOGETHER = ['together', 'chat-together', 'chat-files-together'].map(
+  (name) => `e2ee/meeting/${name}.test.ts`,
+);
 const onKeysSide = (file: string) =>
   TOGETHER.includes(file) ||
   KEYS.some((name) => [`${name}.ts`, `${name}.test.ts`, `${name}-shell.test.ts`].includes(file));

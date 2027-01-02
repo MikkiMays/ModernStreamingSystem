@@ -19,6 +19,7 @@ const LINK_KEY = sequence(32, 0x21);
 const IV = sequence(12, 0xe0);
 const NONCE = sequence(16, 0xd0);
 const AVATAR = sequence(32, 0x60);
+const FILE_ID = '0f1e2d3c-4b5a-4697-8877-665544332211';
 
 let fresh: OwnGeneration;
 let next: OwnGeneration;
@@ -138,6 +139,7 @@ const cases: Record<string, Case> = {
   openChat: {
     args: async () => [await csk1.chatMessageKey(next.chat, sealed), alice.card, sealed],
   },
+  sealFileChunk: { args: () => [next.gs, { room: ROOM, id: FILE_ID }, 0, true, sequence(40)] },
   sealPreview: { args: () => [next.preview, ROOM, alice.member, 6, 1, IV, sequence(100)] },
   openPreview: {
     args: async () => [
@@ -166,7 +168,8 @@ describe('память вызывающего после вызова не чи�
       .filter(([, value]) => typeof value === 'function' && value.constructor.name === 'AsyncFunction')
       .map(([name]) => name);
     const withoutBytes = ['generateEcdhPair', 'generateSignPair', 'pairKey'];
-    expect(Object.keys(cases).concat(withoutBytes)).toEqual(expect.arrayContaining(asynchronous));
+    // Байты файла приходят, пока он открывается: о его ключе и встрече — проверка ниже.
+    expect(Object.keys(cases).concat(withoutBytes, 'openFile')).toEqual(expect.arrayContaining(asynchronous));
     expect(asynchronous.length).toBeGreaterThan(20);
   });
 
@@ -178,6 +181,19 @@ describe('память вызывающего после вызова не чи�
     const pending = call(name, args);
     overwrite(args);
     expect(await see(await pending)).toEqual(await see(untouched));
+  });
+
+  it('openFile: ключ и встречу можно стереть, пока файл ещё идёт', async () => {
+    const sealed = await csk1.sealFileChunk(next.gs, { room: ROOM, id: FILE_ID }, 0, true, sequence(40));
+    const [note, room] = [{ id: FILE_ID, key: next.gs.slice(), size: 40 }, ROOM.slice()];
+    const given: Bytes[] = [];
+    async function* pieces() {
+      yield sealed.slice(0, 20);
+      yield sealed.slice(20);
+    }
+    const pending = csk1.openFile(note, room, pieces(), (plain) => void given.push(plain));
+    overwrite([note, room]);
+    expect([await pending, given.map(toHex)]).toEqual([true, [toHex(sequence(40))]]);
   });
 
   it('пакет, запечатанный из стёртого на ходу поколения, открывается в то же поколение', async () => {

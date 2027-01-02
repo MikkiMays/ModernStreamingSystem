@@ -5,10 +5,10 @@ import { MediaSession, type DeafenedState, type DeviceChoice } from '../media/se
 import { decodableCodecs, decodesOption, parseDecodes } from '../media/decode-caps';
 import { currentPlatform } from '../media/platform';
 import { ControlChannel } from './control';
-import type { ChatView, ChatWait, SealedChat, Unsent } from './chat-view';
+import type { Attached, ChatView, ChatWait, FileSave, SealedChat, Unsent } from './chat-view';
 import type { Wire, WireSignal } from './e2ee-wire';
 import { Store } from './store';
-import { Uploader } from './uploader';
+import { type Cargo, Uploader } from './uploader';
 import { rememberMeeting } from './recent';
 import { maintenance, noteMeetingEnded, wakeMaintenanceWatch } from './maintenance';
 import { NotificationSounds, type Cue } from './sounds';
@@ -44,6 +44,8 @@ import { IntegrationViews, activeIntegrations } from './insight-views';
 import { MusicFeed } from './music-feed';
 import { encrypted, type EncryptionState, type MeetingKeys } from './meeting-encryption';
 import { MusicApi } from './services';
+import { failureText, FriendlyError } from './failure';
+import { fileName } from './file-name';
 import type { TelegramRole } from '../telegram/api';
 
 /** Участник на связи (или входит, или переподключается) — для ядра он во встрече. */
@@ -201,6 +203,10 @@ export class Meeting {
    * живёт у встречи: панель закрывается, а сообщение может оказаться принятым и без неё.
    */
   readonly unsent = new Store<Unsent>('');
+  /** Вложения шифрованной встречи над полем ввода — там же и потому же, что {@link draft}. */
+  readonly attached = new Store<readonly Attached[]>([]);
+  /** Скачивания файлов шифрованной встречи — по строкам переписки. */
+  readonly saves = new Store<ReadonlyMap<string, FileSave>>(new Map());
   /** Кто запечатывает и открывает: ставит связка. */
   sealed: SealedChat | null = null;
   /** Бот музыки во встрече, и я сам на связи: только тогда музыка звучит у этого слушателя. */
@@ -241,6 +247,24 @@ export class Meeting {
     messages: async (before) => {
       this.requireOpen();
       return this.api.messages(before);
+    },
+    files: {
+      reserve: async (size, commandId) => {
+        this.requireOpen();
+        return this.api.reserveSealed(size, commandId);
+      },
+      list: async () => {
+        this.requireOpen();
+        return this.api.files();
+      },
+      cancel: (id) => this.api.cancel(id),
+      content: (id, stop) => this.api.content(id, stop),
+      failed: (error) =>
+        failureText(
+          error,
+          'files',
+          t(($) => $.encryption.chat.file.failed),
+        ),
     },
     reread: async () => {
       // Счётом запросов, а не часами: их шаг бывает груб, и запрос, начатый чуть раньше просьбы, сошёл бы за новый.
@@ -339,7 +363,11 @@ export class Meeting {
         if (this.introduced !== null && this.open()) this.introduce(this.snapshot.get(), true);
       }),
     );
-    this.uploader = new Uploader(this.api, () => this.fileRevision.update((n) => n + 1));
+    this.uploader = new Uploader(
+      this.api,
+      () => this.fileRevision.update((n) => n + 1),
+      encrypted(admission) ? this.pack : undefined,
+    );
     if (sessionStorage.getItem(`cord:ended:${admission.roomId}`) === admission.participantId)
       this.ended.set(t(($) => $.meeting.end.session));
   }
@@ -936,6 +964,22 @@ export class Meeting {
     if (!this.sealed) return void (await this.command('message.send', text));
     await this.sealed.say(text);
     noteFeature('chat');
+  }
+  /** Файл шифрованной встречи везут только запечатанным: некому запечатать — не везут никак, и имени его ядро не увидит. */
+  private readonly pack = (file: File): Cargo => {
+    if (this.sealed) return this.sealed.pack(file);
+    const refuse = (): never => {
+      throw new FriendlyError(t(($) => $.encryption.chat.files));
+    };
+    return { name: fileName(file.name), reserve: async () => refuse(), load: refuse };
+  };
+  /** Поместится ли файл во встречу запечатанным. */
+  fits(size: number): boolean {
+    return !!this.sealed?.fits(size);
+  }
+  /** Скачать файл из переписки шифрованной встречи. */
+  async save(row: string): Promise<void> {
+    await this.sealed?.save(row);
   }
   /** Прочитать прежнюю страницу шифрованного чата; переписка открытой встречи и так вся здесь. */
   async earlier(): Promise<void> {

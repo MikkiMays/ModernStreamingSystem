@@ -8,7 +8,7 @@ import { rememberQuality, rememberScreens } from '../media/capabilities';
 import { nodeProbe } from '../media/node-probe';
 import { t } from '../i18n';
 import { classify, noteFailure } from './failure';
-import { serverEncryption } from './meeting-encryption';
+import { serverEncryption, serverFiles } from './meeting-encryption';
 
 /**
  * The handshake with the server itself, before any room exists.
@@ -109,6 +109,7 @@ export function serverInfo(): Promise<Capabilities> {
     rememberScreens(capabilities);
     // Предлагает ли сервер шифрованные встречи: от этого зависит, проверять ли умение страницы (Р-194).
     serverEncryption(capabilities.e2ee, capabilities.e2eeChat);
+    serverFiles(capabilities);
     // Медиаузлы (R195): замер пути до каждого — в фоне, сразу; к «Создать встречу» он уже готов.
     nodeProbe.schedule(capabilities.nodes ?? []);
     return capabilities;

@@ -13,6 +13,7 @@ import type {
 import { entryHeaders, optionalProfile } from '../core/identity';
 import { CAPS_HEADER, capsSettling, clientHeaders } from '../core/client-kind';
 import { prepareProof, takeProof, type ProofAction } from '../core/proof';
+import { saveBlob } from '../core/save-blob';
 import { noteError, type SupportReceipt, type SupportTicket } from '../core/support';
 import { FriendlyError, OfflineError, type FailureCount } from '../core/failure';
 import { noteCapabilities, noteRefused } from '../core/maintenance';
@@ -300,6 +301,20 @@ export const publicApi = {
   /** Обращение в поддержку (E13) — за той же задачей «не бот», открыто и до пароля сервера. */
   support: (data: SupportTicket) => human<SupportReceipt>('support', '/support', post(data)),
 };
+/** Тело ответа по частям; читать перестали раньше — остальное не качается. */
+async function* pieces({ body }: Response): AsyncGenerator<Uint8Array> {
+  const reader = body!.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
 export class RoomApi {
   readonly base: string;
   constructor(readonly admission: Admission) {
@@ -451,13 +466,14 @@ export class RoomApi {
   files = () => request<Attachment[]>(`${this.base}/attachments`, {}, this.credential);
   reserve = (name: string, size: number, commandId: string) =>
     request<Attachment>(`${this.base}/attachments`, post({ name, size, commandId }), this.credential);
+  /** Место под файл шифрованной встречи: его размер — размер шифртекста, а имени ядро не узнаёт. */
+  reserveSealed = (size: number, commandId: string) =>
+    request<Attachment>(`${this.base}/attachments`, post({ size, commandId }), this.credential);
   cancel = (id: string) => request<void>(`/attachments/${id}`, { method: 'DELETE' }, this.credential);
   async download(file: Attachment) {
-    const url = URL.createObjectURL(await this.attachment(file));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = file.name;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    saveBlob(await this.attachment(file), file.name);
   }
+  /** Байты вложения по мере прихода. */
+  content = async (id: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> =>
+    pieces(await this.bytes(`/attachments/${id}/content`, { signal }));
 }

@@ -1,6 +1,9 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import type { EncryptionDebug } from '../src/core/meeting-encryption';
 import { chromiumArgs } from './browsers';
+import { endMeeting } from './end-meeting';
 
 /**
  * Шифрованная встреча (Р-194) настоящими браузерами через настоящий SFU: ссылка, код, перезагрузка, возврат новой
@@ -26,13 +29,17 @@ interface Kept {
 
 /** Даёт ли сервер новым шифрованным встречам чат. */
 let withChat = false;
+/** И принимает ли он в этом чате файлы. */
+let withFiles = false;
 test.beforeEach(async ({ request }) => {
-  const { e2ee, e2eeChat } = (await (await request.get('/api/v1/capabilities')).json()) as {
+  const { e2ee, e2eeChat, e2eeFiles } = (await (await request.get('/api/v1/capabilities')).json()) as {
     e2ee?: string;
     e2eeChat?: boolean;
+    e2eeFiles?: boolean;
   };
   test.skip(!e2ee || e2ee === 'off', 'сервер шифрованных встреч не предлагает');
   withChat = e2eeChat === true;
+  withFiles = e2eeFiles === true;
 });
 
 /** Человек: своя страница, свой журнал сети. */
@@ -606,7 +613,9 @@ test('чат шифрованной встречи: двое, вошедшая �
       const code = (
         await anna.page.getByRole('button', { name: 'Код встречи', exact: true }).innerText()
       ).trim();
-      await expect((await chat(anna.page)).getByText('Сообщения видят только участники')).toBeVisible();
+      await expect(
+        (await chat(anna.page)).getByText(/^Сообщения( и файлы)? видят только участники$/),
+      ).toBeVisible();
       await boris.page.goto(link);
       await enter(boris);
       await connected(boris.page);
@@ -761,6 +770,129 @@ test('чат шифрованной встречи: двое, вошедшая �
       expect(traces(bare, words.hello)).toBe(3);
     });
   } finally {
+    await leave(everyone.map(({ context }) => context));
+  }
+});
+
+/** Прикрепить и отправить — тем же путём, что в открытой встрече. */
+async function sendFile({ page }: Person, name: string, buffer: Buffer) {
+  await chat(page);
+  await page.locator('.chat-panel input[type="file"]').setInputFiles({ name, mimeType: 'text/html', buffer });
+  await expect(page.getByRole('list', { name: 'Вложения к сообщению' })).toContainText(name);
+  await page.getByRole('button', { name: 'Отправить сообщение' }).click();
+}
+const fileRow = (page: Page, name: string) => page.locator('.message .file-row').filter({ hasText: name });
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** Скачать и сравнить с посланным. */
+async function takes({ page, name: who }: Person, name: string, bytes: Buffer) {
+  await chat(page);
+  await expect(fileRow(page, name), `${who} видит файл`).toHaveCount(1, { timeout: 60_000 });
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60_000 }),
+    page.getByRole('button', { name: `Скачать ${name}` }).click(),
+  ]);
+  expect(download.suggestedFilename(), who).toBe(name);
+  expect(digest(readFileSync(await download.path())), `${who}: содержимое`).toBe(digest(bytes));
+}
+
+test('файлы в чате шифрованной встречи: двое, вошедшая по ссылке, вошедший по коду', async ({ browser }) => {
+  test.skip(!withFiles, 'сервер файлов шифрованным встречам не даёт');
+  test.setTimeout(240_000);
+  const [anna, boris, vera, gleb] = [
+    await person(browser, 'Анна'),
+    await person(browser, 'Борис'),
+    await person(browser, 'Вера'),
+    await person(browser, 'Глеб'),
+  ];
+  const everyone = [anna, boris, vera, gleb];
+  const journal = everyone.map(({ page }) => {
+    const told: string[] = [];
+    page.on('console', (line) => told.push(line.text()));
+    page.on('pageerror', (error) => told.push(`${error}`));
+    return told;
+  });
+  const run = Math.random().toString(36).slice(2, 8);
+  const inside = `insidekedr${run}`;
+  /** Со словом в начале: по нему и ищется след содержимого. */
+  const content = (size: number) => Buffer.concat([Buffer.from(inside), randomBytes(size)]);
+  const first = { name: `firstfile${run}.pdf`, bytes: content(1_500_000) };
+  const second = { name: `secondfile${run}.txt`, bytes: content(100) };
+  try {
+    await create(anna, true);
+    const link = await invitation(anna.page);
+    const code = (
+      await anna.page.getByRole('button', { name: 'Код встречи', exact: true }).innerText()
+    ).trim();
+    await boris.page.goto(link);
+    await enter(boris);
+    await connected(boris.page);
+    await expect.poll(async () => (await view(anna.page))?.rcp.length, { timeout: 30_000 }).toBe(1);
+
+    await test.step('1. файл, а следом подпись: собеседник скачивает то, что послано', async () => {
+      await chat(anna.page);
+      await anna.page.getByRole('textbox', { name: 'Сообщение', exact: true }).fill('Смотрите файл');
+      await sendFile(anna, first.name, first.bytes);
+      await takes(boris, first.name, first.bytes);
+      await everyoneReads([anna, boris], 'Смотрите файл');
+      await takes(anna, first.name, first.bytes);
+      await expect(anna.page.locator('.upload-progress')).toContainText('Загружено');
+    });
+
+    await test.step('2. вошла по ссылке позже — скачивает и прежний', async () => {
+      await vera.page.goto(link);
+      await enter(vera);
+      await connected(vera.page);
+      await takes(vera, first.name, first.bytes);
+    });
+
+    await test.step('3. вошёл по коду — прежнего не видит, новый скачивает', async () => {
+      await gleb.page.goto('/');
+      await gleb.page.getByLabel('Код встречи или ссылка').fill(code.replaceAll('-', ''));
+      await gleb.page.getByRole('button', { name: 'Присоединиться', exact: true }).click();
+      await enter(gleb);
+      await connected(gleb.page);
+      await admit(anna.page, gleb.name);
+      await expect((await chat(gleb.page)).getByText('До вашего входа здесь было 2 сообщения.')).toBeVisible({
+        timeout: 30_000,
+      });
+      await sendFile(boris, second.name, second.bytes);
+      for (const one of everyone) await takes(one, second.name, second.bytes);
+      await expect(fileRow(gleb.page, first.name)).toHaveCount(0);
+    });
+
+    await test.step('4. пришло не то, что послали, — сказано, и не сохранено ничего', async () => {
+      await boris.page.route(/\/attachments\/[^/]+\/content$/, async (route) => {
+        const response = await route.fetch();
+        const body = await response.body();
+        body[body.length >> 1]! ^= 1;
+        await route.fulfill({ response, body });
+      });
+      let saved = 0;
+      boris.page.on('download', () => saved++);
+      await boris.page.getByRole('button', { name: `Скачать ${first.name}` }).click();
+      await expect(fileRow(boris.page, first.name).getByRole('alert')).toContainText('Файл повреждён');
+      await boris.page.waitForTimeout(1000);
+      expect(saved).toBe(0);
+    });
+
+    await test.step('5. ни имени, ни содержимого — ни в запросах, ни в журнале, ни в хранилище', async () => {
+      for (const [index, { name, page, sent }] of everyone.entries()) {
+        const stored = await page.evaluate(() =>
+          JSON.stringify([{ ...localStorage }, { ...sessionStorage }]),
+        );
+        const places = [...sent, ...journal[index]!, stored];
+        for (const word of [`firstfile${run}`, `secondfile${run}`, inside])
+          expect.soft(traces(places, word), `${name}: ${word}`).toBe(0);
+      }
+      // Байты загрузки в просмотренном есть: иначе искать было бы не в чем.
+      expect(anna.sent.filter((line) => /^PATCH .*\/uploads\//.test(line)).length).toBeGreaterThan(2);
+    });
+  } finally {
+    await anna.page
+      .getByRole('button', { name: 'Настройки и действия' })
+      .click({ timeout: 5000 })
+      .catch(() => {});
+    await endMeeting(anna.page).catch(() => {});
     await leave(everyone.map(({ context }) => context));
   }
 });

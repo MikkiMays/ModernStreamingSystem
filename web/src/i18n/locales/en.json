@@ -2979,6 +2979,7 @@
     "encryption": {
       "on": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. Chat, files and the whiteboard are off in it",
       "onWithChat": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. Files and the whiteboard are off in it",
+      "onWithFiles": "For now, people can join this kind of meeting only from a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox. The whiteboard is off in it",
       "unavailable": "For now, only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "cannot": "For now, end-to-end encryption works only on a computer, in an up-to-date version of Chrome, Yandex Browser, Edge or Firefox",
       "again": "Try again",
@@ -4636,7 +4637,8 @@
       },
       "empty": {
         "title": "Only participants can see messages",
-        "text": "The server can't read them. They disappear when the meeting ends."
+        "text": "The server can't read them. They disappear when the meeting ends.",
+        "withFiles": "Only participants can see messages and files"
       },
       "opening": "Decrypting…",
       "unreadable_one": "Couldn't read {{count}} message",
@@ -4661,7 +4663,19 @@
         "admitSome": "We'll send it once you let in someone who's waiting",
         "cancel": "Cancel"
       },
-      "files": "Files are off in an encrypted meeting for now"
+      "files": "Files are off in an encrypted meeting for now",
+      "file": {
+        "unnamed": "file",
+        "sending": "Sending…",
+        "unsent": "The file is uploaded but not sent",
+        "again": "Send the file again",
+        "changed": "The file changed while it was uploading — attach it again",
+        "saving": "Downloading…",
+        "progress": "Download progress",
+        "damaged": "The file is damaged — we didn't save it",
+        "gone": "The file was deleted",
+        "failed": "The file didn't download — try again"
+      }
     },
     "off": {
       "chat": {

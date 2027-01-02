@@ -395,3 +395,137 @@ it('сеанса больше нет или встреча кончилась �
   expect(await outcome(sender.say('три'))).toBe(words);
   expect(sent).toEqual([]);
 });
+
+describe('сообщение не из поля ввода', () => {
+  const FILE = new TextEncoder().encode('файл');
+  const never = () => new AbortController().signal;
+  const numbersOf = () => sent.map(({ envelope }) => envelope!.split(':').slice(1, 3).join(':'));
+  let late: string[];
+  beforeEach(() => (late = []));
+  const letter = (name = 'файл') => sender.letter(2, FILE, () => late.push(name));
+  const lose = async (said: Promise<void>) => {
+    core = () => Promise.reject(OFFLINE);
+    expect(await outcome(said)).toBe('Failed to fetch');
+    core = async () => {};
+  };
+
+  it('уходит под своим видом, а поля и слов под ним не трогает', async () => {
+    const kinds: number[] = [];
+    const { seal } = numbers;
+    numbers.seal = (kind, ...rest) => (kinds.push(kind), seal(kind, ...rest));
+    draft.set('подпись');
+    unsent.set('не отправилось');
+    expect(await outcome(sender.post(letter(), never()))).toBeNull();
+    expect([kinds, numbers.taken, draft.get(), unsent.get()]).toEqual([[2], 1, 'подпись', 'не отправилось']);
+  });
+
+  it('повтор — тем же предметом: та же команда; пришло без ответа — сказано тому, кто слал', async () => {
+    const mine = letter();
+    await lose(sender.post(mine, never()));
+    await lose(sender.post(mine, never()));
+    expect([numbersOf(), new Set(sent.map(({ commandId }) => commandId)).size]).toEqual([
+      ['1:файл', '1:файл'],
+      1,
+    ]);
+    sender.arrived(sent[0]!.envelope!);
+    expect([late, numbers.taken]).toEqual([['файл'], 1]);
+    sender.arrived(sent[1]!.envelope!);
+    expect(late).toHaveLength(1);
+  });
+
+  it('о двух посланных неизвестно разом — у каждого своя команда, и второй раз не уходит ни одно', async () => {
+    draft.set('раз');
+    await lose(sender.say('раз'));
+    const mine = letter();
+    await lose(sender.post(mine, never()));
+    // Ядро приняло оба: повтору оно скажет, что такая команда уже была.
+    core = () => Promise.reject(refused(409, 'COMMAND_REUSED'));
+    expect(await outcome(sender.say('раз'))).toBeNull();
+    expect(await outcome(sender.post(mine, never()))).toBeNull();
+    const [text, file, textAgain, fileAgain] = sent.map(({ commandId }) => commandId);
+    expect([textAgain, fileAgain, text === file]).toEqual([text, file, false]);
+    // Принятыми названы прежние номера, а взятые повторами — возвращены.
+    expect([numbers.taken, numbers.last]).toEqual([2, 2]);
+    core = async () => {};
+    await sender.say('два');
+    expect(numbersOf().at(-1)).toBe('3:два');
+  });
+
+  it('текст пришёл событием — файл по-прежнему не отправлен, и наоборот', async () => {
+    draft.set('раз');
+    await lose(sender.say('раз'));
+    const mine = letter();
+    await lose(sender.post(mine, never()));
+    sender.arrived(sent[0]!.envelope!);
+    expect([draft.get(), late]).toEqual(['', []]);
+    sender.arrived(sent[1]!.envelope!);
+    expect([late, numbers.taken]).toEqual([['файл'], 2]);
+  });
+
+  it('посланное прежней строкой оказалось принятым, пока ждали очереди, — второй раз не уходит', async () => {
+    const mine = sender.letter(2, FILE, () => late.push('файл'), ['e1:прежний']);
+    let accept = () => {};
+    core = () => new Promise<void>((resolve) => (accept = resolve));
+    const text = sender.say('раз');
+    const file = sender.post(mine, never());
+    await clock.advance(0);
+    sender.arrived('e1:прежний');
+    accept();
+    expect([await outcome(text), await outcome(file)]).toEqual([null, null]);
+    expect([numbersOf(), late, numbers.taken]).toEqual([['1:раз'], ['файл'], 1]);
+  });
+
+  it('ядро отказало — номер свободен, а неизвестный номер текста не достанется никому', async () => {
+    await lose(sender.say('раз'));
+    core = () => Promise.reject(refused(429, 'CHAT_RATE'));
+    expect(await outcome(sender.post(letter(), never()))).toBe('слова ядра');
+    core = async () => {};
+    await sender.say('два');
+    expect(numbersOf()).toEqual(['1:раз', '2:файл', '2:два']);
+  });
+
+  it('передумали до очереди, пока ждёт ключей и когда оно в пути — ждать перестают сразу, очередь идёт дальше', async () => {
+    const early = new AbortController();
+    early.abort();
+    expect(await outcome(sender.post(letter(), early.signal))).toMatch(/abort/i);
+    expect(numbers.sealed).toEqual([]);
+
+    const waits = new AbortController();
+    numbers.answers = ['hold'];
+    const waited = outcome(sender.post(letter(), waits.signal));
+    await clock.advance(2000);
+    waits.abort();
+    expect(await waited).toBe('the message is given up');
+    expect(waiting.get()).toBeNull();
+
+    const flies = new AbortController();
+    core = () => new Promise(() => {});
+    const flown = outcome(sender.post(letter(), flies.signal));
+    await clock.settle();
+    flies.abort();
+    expect(await flown).toBe('the message is given up');
+    core = async () => {};
+    await sender.say('два');
+    // Ушедший конверт ядро могло и принять: номер его другому не достаётся.
+    expect(numbersOf()).toEqual(['1:файл', '2:два']);
+    sender.arrived(sent[0]!.envelope!);
+    expect(late).toEqual([]);
+  });
+
+  it('передумали о том, что уже кончилось, — другое сообщение ждёт ключей дальше', async () => {
+    const stop = new AbortController();
+    await lose(sender.post(letter(), stop.signal));
+    numbers.answers = ['hold'];
+    const said = outcome(sender.say('раз'));
+    await clock.advance(2000);
+    stop.abort();
+    await clock.advance(5000);
+    expect(await said).toBeNull();
+  });
+
+  it('посланное прежней строкой узнаётся по конверту и здесь', async () => {
+    sender.letter(2, FILE, () => late.push('прежний'), ['e1:7:файл:0']);
+    sender.arrived('e1:7:файл:0');
+    expect([late, numbers.taken]).toEqual([['прежний'], 0]);
+  });
+});

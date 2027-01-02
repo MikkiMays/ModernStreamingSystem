@@ -66,13 +66,13 @@ export function CinemaTraffic({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-/** Помечен ли файл ядром как способный запустить программу (`Attachment.executable`). */
-export function isExecutable(file: Attachment): boolean {
-  return (file as Attachment & { executable?: boolean }).executable === true;
+/** Помечен ли файл как способный запустить программу: ядром (`Attachment.executable`) или страницей, где ядро имени не видит. */
+export function isExecutable(file: Partial<Pick<Attachment, 'executable'>>): boolean {
+  return file.executable === true;
 }
 
 /** Предупреждение у файла, который может запустить программу (A7 модели угроз). */
-export function ExecutableNote({ file }: { file: Attachment }) {
+export function ExecutableNote({ file }: { file: Partial<Pick<Attachment, 'executable'>> }) {
   const { t } = useTranslation();
   if (!isExecutable(file)) return null;
   return (

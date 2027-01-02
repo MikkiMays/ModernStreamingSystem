@@ -1,11 +1,18 @@
+import { Paperclip } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { executable, fileName } from '../../core/file-name';
 import type { Meeting } from '../../core/meeting';
+import { fileRules } from '../../core/meeting-encryption';
 import { shownName } from '../../core/participant-name';
+import { MAX_PENDING, oversize, pastedImage, sift } from '../chat';
+import { ChatAttachments } from '../ChatAttachments';
+import { UploadStrip } from '../ChatFiles';
 import { useCopyMessage } from '../ChatMessage';
 import { Composer } from '../Composer';
-import { Button } from '../kit';
+import { Button, IconButton } from '../kit';
 import { useStore, useStoreValue } from '../primitives';
+import { useMeetingFiles } from '../useMeetingFiles';
 import { ChatLog } from './ChatLog';
 import { Phrase } from './names';
 import { outgoingOf } from './outgoing';
@@ -19,7 +26,8 @@ const withFile = (data: DataTransfer) => data.files.length > 0 && !data.getData(
  * Чат шифрованной встречи (Р-204). Для человека он тот же, что в открытой: те же пузыри, поле и клавиши; другое — откуда
  * строки и куда уходит текст. Приходит отдельной частью: открытой встрече он не нужен.
  *
- * Текст сообщения — только на экране: ни в подсказках, ни в данных разметки, ни в журнале его быть не должно.
+ * Текст сообщения — только на экране: ни в подсказках, ни в данных разметки, ни в журнале его быть не должно. Имя файла —
+ * ещё и в названиях его кнопок: без него не понять, какой из файлов скачать.
  */
 export default function SealedChat({ meeting }: { meeting: Meeting }) {
   const { t } = useTranslation();
@@ -37,11 +45,30 @@ export default function SealedChat({ meeting }: { meeting: Meeting }) {
   const outside = useStoreValue(meeting.encryption, (state) => !!state && awaiting(state));
   const writable = !ended && inside && ready && !outside;
   const { copy, copied } = useCopyMessage(outgoing.tell);
-  const [refused, setRefused] = useState(false);
+  const rules = useStore(fileRules);
+  const offered = !!rules?.offered;
+  const { door } = useMeetingFiles(meeting);
+  const attached = useStore(meeting.attached).filter((one) => !one.leaving);
+  const fileInput = useRef<HTMLInputElement>(null);
+  /** Почему выбранный файл не взят. */
+  const [refusal, setRefusal] = useState('');
   const [sent, setSent] = useState(0);
   const field = useRef<HTMLTextAreaElement>(null);
   const send = async () => {
     if (writable && (await outgoing.send())) setSent((count) => count + 1);
+  };
+  const attach = (files: ArrayLike<File> | null) => {
+    if (!files?.length) return;
+    if (!offered) return setRefusal(t(($) => $.encryption.chat.files));
+    if (!writable) return;
+    const { accepted, problem } = sift(files, (file) => {
+      if (rules.executable === 'block' && executable(fileName(file.name)))
+        return t(($) => $.errors.FILE_TYPE_BLOCKED);
+      // Запечатанный файл чуть больше: впритык к пределу он может и не поместиться.
+      return meeting.fits(file.size) ? null : oversize(t, file, Math.min(rules.max, file.size - 1));
+    });
+    setRefusal(problem);
+    if (accepted.length) meeting.attached.update((now) => [...now, ...accepted].slice(0, MAX_PENDING));
   };
   return (
     <div
@@ -49,30 +76,61 @@ export default function SealedChat({ meeting }: { meeting: Meeting }) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        if (e.dataTransfer.files.length) setRefused(true);
+        attach(e.dataTransfer.files);
       }}
     >
-      <ChatLog meeting={meeting} sent={sent} ended={ended} onCopy={copy} />
-      {refused && (
+      <ChatLog meeting={meeting} sent={sent} ended={ended} files={offered} door={door} onCopy={copy} />
+      <UploadStrip uploader={meeting.uploader} writable={writable} />
+      {refusal && (
         <p className="composer-refusal" role="alert">
-          {t(($) => $.encryption.chat.files)}
+          {refusal}
         </p>
       )}
+      <ChatAttachments
+        files={attached}
+        onRemove={(id) => meeting.attached.update((now) => now.filter((one) => one.id !== id))}
+      />
       <Composer
         draft={meeting.draft}
         writable={writable}
         ended={ended}
         sending={sending}
+        laden={attached.length > 0}
         field={field}
         autoComplete="off"
         onSend={() => void send()}
-        onEdit={() => setRefused(false)}
+        onEdit={() => setRefusal('')}
         onPaste={(e) => {
-          if (!withFile(e.clipboardData)) return;
+          const image = offered ? pastedImage(e.clipboardData) : null;
+          if (!image && (offered || !withFile(e.clipboardData))) return;
           e.preventDefault();
-          setRefused(true);
+          attach(image ? [image] : e.clipboardData.files);
         }}
-      />
+      >
+        {offered && (
+          <>
+            <input
+              type="file"
+              ref={fileInput}
+              hidden
+              multiple
+              aria-label={t(($) => $.sidebar.attach)}
+              onChange={(e) => {
+                attach(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <IconButton
+              label={t(($) => $.sidebar.attach)}
+              className="composer__attach"
+              disabled={!writable}
+              onClick={() => fileInput.current?.click()}
+            >
+              <Paperclip size={20} />
+            </IconButton>
+          </>
+        )}
+      </Composer>
       <Waiting
         meeting={meeting}
         outside={outside && !ended}

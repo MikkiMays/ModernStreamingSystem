@@ -3011,6 +3011,7 @@
     "encryption": {
       "on": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Le chat, les fichiers et le tableau blanc y sont désactivés",
       "onWithChat": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Les fichiers et le tableau blanc y sont désactivés",
+      "onWithFiles": "Pour l'instant, on ne peut rejoindre une telle réunion que depuis un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox. Le tableau blanc y est désactivé",
       "unavailable": "Pour l'instant, uniquement sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "cannot": "Pour l'instant, le chiffrement de bout en bout ne fonctionne que sur un ordinateur, avec une version récente de Chrome, Yandex Browser, Edge ou Firefox",
       "again": "Réessayer",
@@ -4680,7 +4681,8 @@
       },
       "empty": {
         "title": "Seuls les participants voient les messages",
-        "text": "Le serveur ne peut pas les lire. Ils disparaîtront à la fin de la réunion."
+        "text": "Le serveur ne peut pas les lire. Ils disparaîtront à la fin de la réunion.",
+        "withFiles": "Seuls les participants voient les messages et les fichiers"
       },
       "opening": "Déchiffrement…",
       "unreadable_one": "{{count}} message n'a pas pu être lu",
@@ -4708,7 +4710,19 @@
         "admitSome": "Nous l'enverrons dès que vous ferez entrer l'une des personnes qui attendent",
         "cancel": "Annuler"
       },
-      "files": "Les fichiers sont désactivés pour l'instant dans une réunion chiffrée"
+      "files": "Les fichiers sont désactivés pour l'instant dans une réunion chiffrée",
+      "file": {
+        "unnamed": "fichier",
+        "sending": "Envoi…",
+        "unsent": "Le fichier est sur le serveur, mais il n'a pas été partagé",
+        "again": "Partager à nouveau le fichier",
+        "changed": "Le fichier a changé pendant l'envoi — joignez-le à nouveau",
+        "saving": "Téléchargement…",
+        "progress": "Progression du téléchargement",
+        "damaged": "Le fichier est endommagé — nous ne l'avons pas enregistré",
+        "gone": "Le fichier a été supprimé",
+        "failed": "Le fichier n'a pas été téléchargé — réessayez"
+      }
     },
     "off": {
       "chat": {

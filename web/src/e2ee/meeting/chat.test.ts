@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../../api/client';
+import { ApiError, type RoomApi } from '../../api/client';
 import type { Message, MessagePage, Snapshot } from '../../api/types';
-import type { ChatRow, ChatView, ChatWait, Unsent } from '../../core/chat-view';
-import type { WireSignal } from '../../core/e2ee-wire';
+import type { Attached, ChatRow, ChatView, ChatWait, FileSave, Unsent } from '../../core/chat-view';
+import type { Wire, WireSignal } from '../../core/e2ee-wire';
 import type { EncryptionState } from '../../core/meeting-encryption';
 import type { Meeting } from '../../core/meeting';
 import type { OwnRow } from '../../core/recent';
 import { Store } from '../../core/store';
+import { Uploader } from '../../core/uploader';
+import { buildFileNote } from '../csk1';
 import type { Opened, SessionChat } from '../csk1/shell';
 import { FakeClock } from '../csk1/shell/testing';
 import { EncryptedChat } from './chat';
@@ -110,6 +112,8 @@ interface Options {
   old?: boolean;
   /** Что в поле ввода уже набрано. */
   draft?: string;
+  /** Что над ним уже прикреплено. */
+  attached?: readonly Attached[];
   /** Страницы не читаются с самого начала. */
   offline?: boolean;
 }
@@ -138,6 +142,7 @@ function room({
   stored = [],
   old = false,
   draft = '',
+  attached = [],
   offline = false,
 }: Options = {}) {
   const listeners = new Set<(signal: WireSignal) => void>();
@@ -177,6 +182,11 @@ function room({
     admission: admission as never,
     chat: new Store<ChatView | null>(null),
     ...{ waiting: new Store<ChatWait | null>(null), draft: new Store(draft), unsent: new Store<Unsent>('') },
+    ...{
+      attached: new Store(attached),
+      saves: new Store<ReadonlyMap<string, FileSave>>(new Map()),
+    },
+    uploader: new Uploader({} as RoomApi, () => {}),
     chatOpen: new Store(false),
     serverNow: () => EPOCH + clock.now,
     encryption: new Store<EncryptionState | null>({ hasLink: linked, telegram: false } as EncryptionState),
@@ -186,6 +196,7 @@ function room({
       cards: async () => [],
       reread: async () => null,
       messages: read,
+      files: {} as Wire['files'],
       subscribe: (listener: (signal: WireSignal) => void) => {
         listeners.add(listener);
         listener({ type: 'socket', connected: true });
@@ -271,6 +282,26 @@ describe('приём', () => {
     keys.learn();
     await clock.advance(20_000);
     expect(it.heard).toEqual([{ id: message.id, name: 'Борис', text: null, unverified: false }]);
+  });
+
+  it('файл: имя, знак «может запустить программу» и то, что сохранится, — об одном и том же имени', async () => {
+    const it = room();
+    const note = (name: string) =>
+      new TextDecoder().decode(
+        buildFileNote({
+          ...{ id: '41414141-4141-4141-4141-414141414141', size: 10, name },
+          key: new Uint8Array(32).fill(0x41),
+        }),
+      );
+    for (const [at, name] of ['план.pdf', 'установка.exe', 'установка.exe. '].entries())
+      it.say(said(BORIS, at + 1, { text: sealed(BORIS, at + 1, note(name), 2) }));
+    await clock.advance(0);
+    const shown = it.view().rows.map((row) => (row.kind === 'message' ? row.body : row));
+    expect(shown).toEqual([
+      { state: 'file', name: 'план.pdf', size: 10, executable: false },
+      { state: 'file', name: 'установка.exe', size: 10, executable: true },
+      { state: 'file', name: 'установка.exe', size: 10, executable: true },
+    ]);
   });
 
   it('ключа нет: секунду — ничего, дальше «расшифровываем», через две — просьба, через десять — «не удалось»; ключ пришёл — открылось', async () => {
@@ -1397,6 +1428,15 @@ describe('мои прежние строки', () => {
     ]);
   });
 
+  it('вложения прежней строки — туда же, где ещё ничего не прикрепили; прикреплённое уже здесь остаётся', async () => {
+    const [before, now] = ['прежнее.txt', 'новое.txt'].map((id) => [{ id, file: new File([id], id) }]);
+    const was = room({ attached: before });
+    const past = was.chat.past();
+    was.chat.dispose();
+    const rooms = [room({ past }), room({ past, attached: now })];
+    expect(rooms.map(({ meeting }) => meeting.attached.get())).toEqual([before, now]);
+  });
+
   describe('посланное прежней строкой, о котором ядро не ответило', () => {
     const MINE = sealed(ME, 1, 'дошло?');
     /** Человек вернулся новой строкой; `accepted` — ядро его сообщение приняло. */
@@ -1468,6 +1508,31 @@ describe('мои прежние строки', () => {
       await clock.advance(60_000);
       expect([it.pages.length, field()]).toEqual([1, ['дошло?', 'не отправилось']]);
     });
+
+    it.each([
+      [true, 'done'],
+      [false, 'unsent'],
+    ])(
+      'файл: принято ли сообщение о нём (%s), узнают сами, не дожидаясь «Повторить»',
+      async (accepted, status) => {
+        const was = room();
+        was.chat.started();
+        const past = was.chat.past();
+        was.chat.dispose();
+        const note = { id: ROOM, key: new Uint8Array(32), size: 10, name: 'план.pdf' };
+        const it = room({
+          ...{ me: 'me2', linked: false },
+          past: { ...past, file: { note, payload: buildFileNote(note), envelopes: [MINE] } },
+          stored: [said(ME, 1, { text: accepted ? MINE : sealed(ME, 1, 'другое') })],
+        });
+        const { state } = it.meeting.uploader;
+        expect(state.get()).toEqual({ name: 'план.pdf', progress: 1, status: 'unsent' });
+        await clock.advance(100);
+        expect([state.get().status, it.pages.length]).toEqual([status, 1]);
+        await clock.advance(60_000);
+        expect([state.get().status, it.pages.length]).toEqual([status, 1]);
+      },
+    );
 
     it('встречу закрыли — повтора нет', async () => {
       const { it } = await returned(true, { offline: true });

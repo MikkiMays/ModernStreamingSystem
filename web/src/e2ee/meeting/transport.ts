@@ -36,7 +36,7 @@ type Cards = Awaited<ReturnType<Transport['readCards']>>;
 const KINDS: readonly string[] = ['key', 'need', 'beat', 'ask', 'hist'] satisfies Packet['kind'][];
 
 /** Канал встречи без переписки: чат читает её сам, мимо сеанса ключей. */
-export type KeysWire = Omit<Wire, 'messages'>;
+export type KeysWire = Omit<Wire, 'messages' | 'files'>;
 
 export interface WireTransport extends Transport {
   /** Числа для служебной панели и отчёта клиента: по виду и исходу, без содержимого и без строк участников. */

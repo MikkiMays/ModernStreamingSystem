@@ -26,6 +26,8 @@ describe('экспорт модуля', () => {
         ...['beatAuthentic', 'buildBeat', 'parseBeat'],
         ...['ENVELOPE_MAX_BYTES', 'PAYLOAD_MAX_BYTES', 'openChat', 'readEnvelope', 'sealChat'],
         ...['chatMessageId', 'chatMessageKey'],
+        ...['buildFileNote', 'readFileNote', 'contentSize', 'sealedSize', 'sealFileChunk', 'openFile'],
+        ...['FILE_CHUNK_BYTES', 'FILE_MAX_BYTES'],
         ...['openPreview', 'readPreview', 'sealPreview'],
         ...['buildAsk', 'buildHist', 'openHist', 'parseAsk', 'parseHist', 'WHAT_BOARD', 'WHAT_CHAT'],
       ].sort(),

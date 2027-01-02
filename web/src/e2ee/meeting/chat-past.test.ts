@@ -4,7 +4,7 @@ import { keepPast, takePast, type ChatPast } from './chat-past';
 
 const past = (name: string): ChatPast => ({
   ...{ items: [], mine: [[name, `card ${name}`]], writers: [] },
-  field: { text: name, unsent: '', sent: null },
+  ...{ field: { text: name, unsent: '', sent: null }, attached: [], file: null },
 });
 
 it('достаётся той же встрече и один раз; чужой — нет, и после неё уже никому', () => {

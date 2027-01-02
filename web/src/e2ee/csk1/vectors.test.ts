@@ -42,6 +42,15 @@ import {
   verifyKey,
 } from './key';
 import { readLinkSecret, writeLinkSecret } from './link';
+import {
+  buildFileNote,
+  contentSize,
+  FILE_CHUNK_BYTES,
+  openFile,
+  readFileNote,
+  sealedSize,
+  sealFileChunk,
+} from './file';
 import { buildNeed, parseNeed } from './need';
 import { openPreview, readPreview, sealPreview } from './preview';
 import {
@@ -52,7 +61,7 @@ import {
   sha256,
   type SignPair,
 } from './prim';
-import { hex, toHex } from './test-kit';
+import { hex, sequence, toHex } from './test-kit';
 import {
   buildVectors,
   type Case,
@@ -181,6 +190,9 @@ describe('файл векторов', () => {
       preview: 1,
       ask: 4,
       hist: 4,
+      file: 3,
+      'file-steps': 1,
+      'file-note': 1,
       uuid: 1,
       fragment: 3,
       advance: 2,
@@ -194,6 +206,7 @@ describe('файл векторов', () => {
         ...['card-high-s', 'card-low-s', 'card-proof-gen-3', 'card-name-120-bytes-of-4-byte-signs'],
         ...['key-64-recipients', 'need-64-entries-4-hints', 'ask-128-ids', 'hist-128-entries'],
         ...['ask-board-128-pairs', 'hist-board-128-entries'],
+        ...['file-bytes-after-the-size-are-cut', 'file-note-largest-size'],
         ...['chat-payload-24439-bytes', 'chat-payload-empty', 'preview-15000-bytes'],
       ]),
     );
@@ -375,6 +388,38 @@ const recompute: Record<string, (given: Vector['in'], expected: Vector['out']) =
     };
   },
 
+  'file-steps': async ({ first, sizes }) => {
+    const steps = [contentSize(0)!];
+    while (steps.length < number(first)) steps.push(contentSize(steps.at(-1)! + 1)!);
+    const content = (sizes as number[]).map((size) => contentSize(size)!);
+    expect(contentSize(Math.max(...(sizes as number[])) + 1)).toBeNull();
+    return { steps, content, sealed: content.map(sealedSize) };
+  },
+
+  file: async ({ file: id, key, size }, expected) => {
+    const content = new Uint8Array(contentSize(number(size))!);
+    content.set(sequence(number(size)));
+    const count = Math.ceil(content.length / FILE_CHUNK_BYTES);
+    const chunks: Bytes[] = [];
+    for (let index = 0; index < count; index++) {
+      const plain = content.slice(index * FILE_CHUNK_BYTES, (index + 1) * FILE_CHUNK_BYTES);
+      chunks.push(await sealFileChunk(bytes(key), { room, id: text(id) }, index, index === count - 1, plain));
+    }
+    const sealed = concat(...chunks);
+    expect(toHex((await openedFile(sealed, { file: id, key, size }))!)).toBe(toHex(sequence(number(size))));
+    return {
+      ...{ content: content.length, sealed: sealed.length, sha256: toHex(await sha256(sealed)) },
+      tags: chunks.map((chunk) => toHex(chunk.slice(-16))),
+      bytes: expected.bytes === null ? null : toHex(sealed),
+    };
+  },
+
+  'file-note': async ({ file: id, key, size, name }, expected) => {
+    const note = { id: text(id), key: bytes(key), size: number(size), name: text(name) };
+    expect(readFileNote(bytes(expected.bytes))).toEqual(note);
+    return { bytes: toHex(buildFileNote(note)) };
+  },
+
   ask: async ({ requester, responder, nonce, kind, wants }, expected) => {
     const head = {
       ...{ room, nonce: bytes(nonce) },
@@ -428,6 +473,19 @@ const recompute: Record<string, (given: Vector['in'], expected: Vector['out']) =
     };
   },
 };
+
+/** Файл целиком; `null` — повреждён. */
+async function openedFile(
+  sealed: Bytes,
+  { file: id, key, size }: Record<string, unknown>,
+): Promise<Bytes | null> {
+  const given: Bytes[] = [];
+  const note = { id: text(id), key: bytes(key), size: number(size) };
+  async function* pieces() {
+    yield sealed;
+  }
+  return (await openFile(note, room, pieces(), (plain) => void given.push(plain))) ? concat(...given) : null;
+}
 
 /** Сообщение запроса или ответа: названное вектором чата — или свои байты. */
 const idOf = ({ message, id }: Record<string, unknown>) => bytes(message ? out(text(message)).id : id);
@@ -525,6 +583,8 @@ const judge: Record<string, (given: Case) => Promise<{ at: 'parse' | 'check' } |
     }
     return found(image);
   },
+  file: async ({ bytes: raw, ...given }) => found(await openedFile(bytes(raw), given)),
+  'file-note': async ({ bytes: raw }) => found(readFileNote(bytes(raw)), 'parse'),
   ask: async ({ bytes: raw }) => found(parseAsk(bytes(raw), room), 'parse'),
   hist: async ({ bytes: raw, responder, requester }) => {
     const hist = await parseHist(bytes(raw), room);

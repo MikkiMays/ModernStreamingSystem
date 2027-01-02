@@ -2979,6 +2979,7 @@
     "encryption": {
       "on": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Chat, Dateien und Whiteboard sind darin ausgeschaltet",
       "onWithChat": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Dateien und Whiteboard sind darin ausgeschaltet",
+      "onWithFiles": "Einem solchen Meeting kann man vorerst nur am Computer beitreten, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox. Das Whiteboard ist darin ausgeschaltet",
       "unavailable": "Vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "cannot": "Ende-zu-Ende-Verschlüsselung funktioniert vorerst nur am Computer, in einer aktuellen Version von Chrome, Yandex Browser, Edge oder Firefox",
       "again": "Noch einmal versuchen",
@@ -4636,7 +4637,8 @@
       },
       "empty": {
         "title": "Nur Teilnehmer sehen die Nachrichten",
-        "text": "Der Server kann sie nicht lesen. Wenn das Meeting endet, verschwinden sie."
+        "text": "Der Server kann sie nicht lesen. Wenn das Meeting endet, verschwinden sie.",
+        "withFiles": "Nur Teilnehmer sehen die Nachrichten und Dateien"
       },
       "opening": "Wird entschlüsselt…",
       "unreadable_one": "{{count}} Nachricht konnte nicht gelesen werden",
@@ -4661,7 +4663,19 @@
         "admitSome": "Wir senden, sobald du eine der wartenden Personen hereinlässt",
         "cancel": "Abbrechen"
       },
-      "files": "Dateien sind in einem verschlüsselten Meeting vorerst ausgeschaltet"
+      "files": "Dateien sind in einem verschlüsselten Meeting vorerst ausgeschaltet",
+      "file": {
+        "unnamed": "Datei",
+        "sending": "Wird gesendet…",
+        "unsent": "Datei hochgeladen, aber nicht gesendet",
+        "again": "Datei noch einmal senden",
+        "changed": "Die Datei hat sich beim Hochladen geändert – füge sie noch einmal an",
+        "saving": "Wird heruntergeladen…",
+        "progress": "Download-Fortschritt",
+        "damaged": "Die Datei ist beschädigt – wir haben sie nicht gespeichert",
+        "gone": "Die Datei wurde gelöscht",
+        "failed": "Die Datei wurde nicht heruntergeladen – versuch es noch einmal"
+      }
     },
     "off": {
       "chat": {

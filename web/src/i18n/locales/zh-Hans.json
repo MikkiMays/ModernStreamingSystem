@@ -2947,6 +2947,7 @@
     "encryption": {
       "on": "目前只能在电脑上用最新版 Chrome、Yandex Browser、Edge 或 Firefox 加入此类会议。会议中不提供聊天、文件和白板",
       "onWithChat": "目前只能在电脑上用最新版 Chrome、Yandex Browser、Edge 或 Firefox 加入此类会议。会议中不提供文件和白板",
+      "onWithFiles": "目前只能在电脑上用最新版 Chrome、Yandex Browser、Edge 或 Firefox 加入此类会议。会议中不提供白板",
       "unavailable": "目前仅限电脑，且需要最新版 Chrome、Yandex Browser、Edge 或 Firefox",
       "cannot": "端到端加密目前只能在电脑上使用，且需要最新版 Chrome、Yandex Browser、Edge 或 Firefox",
       "again": "重试",
@@ -4592,7 +4593,8 @@
       },
       "empty": {
         "title": "只有参与者能看到消息",
-        "text": "服务器无法读取。会议结束后，消息会消失。"
+        "text": "服务器无法读取。会议结束后，消息会消失。",
+        "withFiles": "只有参与者能看到消息和文件"
       },
       "opening": "正在解密…",
       "unreadable_other": "有 {{count}} 条消息无法读取",
@@ -4614,7 +4616,19 @@
         "admitSome": "你允许任意一位等待者进入后会立即发送",
         "cancel": "取消"
       },
-      "files": "加密会议暂不提供文件"
+      "files": "加密会议暂不提供文件",
+      "file": {
+        "unnamed": "文件",
+        "sending": "正在发送…",
+        "unsent": "文件已上传，但未发送",
+        "again": "重新发送文件",
+        "changed": "文件在上传过程中发生了变化——请重新添加",
+        "saving": "正在下载…",
+        "progress": "下载进度",
+        "damaged": "文件已损坏——我们没有保存它",
+        "gone": "文件已删除",
+        "failed": "文件未下载——请重试"
+      }
     },
     "off": {
       "chat": {

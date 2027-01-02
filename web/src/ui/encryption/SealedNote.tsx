@@ -1,6 +1,6 @@
 import { Lock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { chatOffered } from '../../core/meeting-encryption';
+import { chatOffered, fileRules } from '../../core/meeting-encryption';
 import { useStore } from '../primitives';
 
 /**
@@ -10,13 +10,13 @@ import { useStore } from '../primitives';
 export function SealedNote() {
   const { t } = useTranslation();
   const chat = useStore(chatOffered);
+  const files = useStore(fileRules)?.offered;
+  const meant = chat ? (files ? 'onWithFiles' : 'onWithChat') : 'on';
   return (
     <div className="prejoin-sealed">
       <Lock aria-hidden="true" />
       <p className="prejoin-sealed__title">{t(($) => $.prejoin.encryption.meeting)}</p>
-      <p className="prejoin-sealed__line">
-        {chat ? t(($) => $.prejoin.encryption.onWithChat) : t(($) => $.prejoin.encryption.on)}
-      </p>
+      <p className="prejoin-sealed__line">{t(($) => $.prejoin.encryption[meant])}</p>
     </div>
   );
 }

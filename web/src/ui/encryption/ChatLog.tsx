@@ -11,6 +11,7 @@ import { useStore, useStoreValue } from '../primitives';
 import { linesOf, startOf } from './chat-lines';
 import { useKeptPlace } from './kept-place';
 import { Phrase } from './names';
+import { SealedFile } from './SealedFile';
 import { UnverifiedMark } from './TileNote';
 
 /** Столько последних строк рисуется сразу и столько прибавляется сверху: сотня разом держала бы страницу дольше 50 мс. */
@@ -28,11 +29,17 @@ export function ChatLog({
   meeting,
   sent,
   ended,
+  files,
+  door,
   onCopy,
 }: {
   meeting: Meeting;
   sent: number;
   ended: boolean;
+  /** Отправляют ли здесь файлы. */
+  files: boolean;
+  /** Человек за дверью: файлов ему уже не скачать. */
+  door: boolean;
   onCopy: Copy;
 }) {
   const { t } = useTranslation();
@@ -97,7 +104,9 @@ export function ChatLog({
       {empty && (
         <div className="chat-empty encryption-chat-off" aria-live="off">
           <Lock size={24} aria-hidden="true" />
-          <strong>{t(($) => $.encryption.chat.empty.title)}</strong>
+          <strong>
+            {files ? t(($) => $.encryption.chat.empty.withFiles) : t(($) => $.encryption.chat.empty.title)}
+          </strong>
           {/* После конца обещать, что будет в конце, поздно. */}
           {!ended && <p>{t(($) => $.encryption.chat.empty.text)}</p>}
         </div>
@@ -115,6 +124,7 @@ export function ChatLog({
               checks={checks}
               opened={opened}
               meeting={meeting}
+              door={door}
               onCopy={onCopy}
             />
           ),
@@ -184,6 +194,7 @@ const Row = memo(function Row({
   checks,
   opened,
   meeting,
+  door,
   onCopy,
 }: {
   row: ChatRow;
@@ -191,7 +202,8 @@ const Row = memo(function Row({
   checks: boolean;
   /** Когда открыли панель. */
   opened: number;
-  meeting: Pick<Meeting, 'serverNow'>;
+  meeting: Pick<Meeting, 'serverNow' | 'saves' | 'save'>;
+  door: boolean;
   onCopy: Copy;
 }) {
   const { t } = useTranslation();
@@ -218,6 +230,8 @@ const Row = memo(function Row({
         </MessageMeta>
         {body.state === 'text' ? (
           <MessageText text={body.text} onCopy={onCopy} />
+        ) : body.state === 'file' ? (
+          <SealedFile meeting={meeting} id={row.id} body={body} door={door} />
         ) : (
           <Quiet
             action={

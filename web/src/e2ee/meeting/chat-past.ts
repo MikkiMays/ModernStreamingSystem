@@ -1,4 +1,5 @@
-import type { Unsent } from '../../core/chat-view';
+import type { Attached, Unsent } from '../../core/chat-view';
+import type { FilePast } from './chat-files';
 import type { Env } from '../csk1/shell';
 import type { Member, Ms } from '../csk1/state';
 import type { Item, Writer } from './chat-list';
@@ -20,6 +21,9 @@ export interface ChatPast {
   mine: readonly (readonly [Member, string])[];
   writers: readonly (readonly [Member, Writer])[];
   field: Field;
+  attached: readonly Attached[];
+  /** Файл, который прежняя строка не довезла или о котором не успела сказать. */
+  file: FilePast | null;
 }
 
 /** Возврат длится секунды. Не вышел — открытому тексту в памяти страницы делать больше нечего. */
@@ -29,7 +33,8 @@ let kept: { roomId: string; past: ChatPast; forget: () => void } | null = null;
 
 /**
  * Возврат новой строкой (Р-194) разбирает встречу целиком, а прочитанное и недописанное остаётся с человеком: следующая встреча этой же
- * страницы берёт его отсюда. Только в памяти и только на время возврата; ключей здесь нет — у новой строки они свои.
+ * страницы берёт его отсюда. Только в памяти и только на время возврата. Ключей встречи здесь нет — у новой строки они
+ * свои; ключи файлов — есть: они часть прочитанного.
  */
 export function keepPast(roomId: string, past: ChatPast, env: Pick<Env, 'now' | 'timer'>): void {
   kept?.forget();

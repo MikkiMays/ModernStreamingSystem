@@ -1,10 +1,11 @@
 import { setImmediate } from 'node:timers/promises';
 import { vi } from 'vitest';
-import type { Admission, Command, Message, Snapshot } from '../../api/types';
+import type { Admission, Attachment, Command, Message, Snapshot } from '../../api/types';
 import type { ChatRow } from '../../core/chat-view';
 import type { Meeting } from '../../core/meeting';
 import type { EncryptionHost } from '../../core/meeting-encryption';
 import type { OwnRow } from '../../core/recent';
+import { Tusd } from '../../core/testing-tus';
 
 /**
  * Только для тестов: встреча целиком. Страницы — настоящие `Meeting` со связкой и ключами, по одной на участника;
@@ -30,6 +31,8 @@ interface Refusal {
   status: number;
   code: string;
 }
+/** Файл у ядра; `uploadId` появляется, когда служба загрузок спросила разрешения. */
+type Stored = Pick<Attachment, 'id' | 'ownerId' | 'name' | 'size' | 'uploadId' | 'completedAt'>;
 type Event = { sequence: number; type: string; payload: object } & Record<string, unknown>;
 
 /** Создать встречу и подключить связку — дверью продукта. Это делает сам тест: дорог к встрече в коде считанные. */
@@ -54,6 +57,24 @@ export class RoomCore {
   readonly commands: { from: string; command: Command; by: 'http' | 'socket' }[] = [];
   /** Всё, что ушло со страниц, целиком: для проверки, что лишнего там нет. */
   readonly out: string[] = [];
+  /** Файлы: выключены ли они у ядра и что ядро делает с опасными. */
+  files = { e2eeFiles: true, fileMaxBytes: 100 * 1024 * 1024, executableAttachments: 'warn' };
+  readonly attachments = new Map<string, Stored>();
+  /** Чем на самом деле ответит сервер на просьбу о файле: по умолчанию — тем, что приняла служба загрузок. */
+  serve: (id: string, bytes: Uint8Array) => Uint8Array | null = (_, bytes) => bytes;
+  readonly tusd = new Tusd({
+    create: (id, credential, size) => {
+      const file = this.attachments.get(id);
+      if (!file || file.ownerId !== credential || file.size !== size) return { status: 403 };
+      file.uploadId = id;
+      return { id };
+    },
+    allow: (id, credential) => this.attachments.get(id)?.ownerId === credential && !this.closedAt,
+    finish: (id) => {
+      const file = this.attachments.get(id);
+      if (file) file.completedAt = Date.now();
+    },
+  });
   /** Страницы переписки не читаются. */
   pageless = false;
   /** Отказать этой команде. */
@@ -69,7 +90,11 @@ export class RoomCore {
   constructor(
     readonly mode: number,
     readonly begin: Begin,
-  ) {}
+  ) {
+    // Связь у человека одна: пропала — не ходит и загрузка.
+    this.tusd.trouble = ({ headers }) =>
+      this.offline.has(headers.Authorization!.replace('Bearer ', '')) ? 'lost' : null;
+  }
 
   // --- встреча ----------------------------------------------------------------------------------------------------
 
@@ -250,7 +275,9 @@ export class RoomCore {
     await pause();
     if (this.offline.has(from)) throw new TypeError('Failed to fetch');
     const body = init.body ? (JSON.parse(String(init.body)) as Command) : null;
-    const [status, answer] = this.answer(from, path, new URLSearchParams(query), body);
+    const content = /^\/api\/v1\/attachments\/(.+)\/content$/.exec(path)?.[1];
+    if (content) return this.content(content);
+    const [status, answer] = this.answer(from, path, new URLSearchParams(query), body, method);
     await pause();
     if (this.offline.has(from) || this.deaf.has(from)) throw new TypeError('Failed to fetch');
     return new Response(answer === null ? null : JSON.stringify(answer), { status });
@@ -261,7 +288,20 @@ export class RoomCore {
     path: string,
     query: URLSearchParams,
     body: Command | null,
+    method: string,
   ): [number, object | null] {
+    if (path === '/api/v1/capabilities') return [200, { e2ee: 'optin', e2eeChat: true, ...this.files }];
+    if (path === '/attachments')
+      return method === 'POST'
+        ? this.reserve(from, body as unknown as Reserve)
+        : [200, [...this.attachments.values()].filter((it) => it.completedAt || it.ownerId === from)];
+    const dropped = /^\/api\/v1\/attachments\/(.+)$/.exec(path)?.[1];
+    if (dropped) {
+      if (this.attachments.get(dropped)?.ownerId !== from) return [403, { code: 'FORBIDDEN' }];
+      this.attachments.delete(dropped);
+      this.tusd.stored.delete(dropped);
+      return [204, null];
+    }
     if (path === '') return [200, this.snapshot()];
     if (path.endsWith('/token')) return [200, { url: 'ws://localhost', token: 'x' }];
     if (path === '/commands') {
@@ -290,6 +330,42 @@ export class RoomCore {
     }
     return [204, null];
   }
+
+  // --- файлы ------------------------------------------------------------------------------------------------------
+
+  /** Правила Р-208: имени нет, незаконченная загрузка у человека одна, повтор просьбы — то же место. */
+  private reserve(from: string, body: Reserve): [number, object] {
+    const [key, text] = [`${from} ${body.commandId}`, JSON.stringify(body)];
+    const receipt = this.receipts.get(key);
+    if (receipt) return receipt.body === text ? [200, receipt.answer] : [409, { code: 'COMMAND_REUSED' }];
+    if (!this.files.e2eeFiles) return [409, { code: 'E2EE_CONTENT', detail: 'not in an encrypted meeting' }];
+    if (!this.people.has(from) || this.closedAt) return [403, { code: 'FORBIDDEN' }];
+    if (body.name !== undefined) return [400, { code: 'INVALID_REQUEST' }];
+    if (body.size > this.files.fileMaxBytes) return [413, { code: 'FILE_TOO_LARGE' }];
+    if ([...this.attachments.values()].some((it) => it.ownerId === from && !it.completedAt))
+      return [409, { code: 'UPLOAD_BUSY' }];
+    const id = crypto.randomUUID();
+    const answer: Stored = {
+      ...{ id, ownerId: from, name: '', size: body.size },
+      ...{ uploadId: null as never, completedAt: null as never },
+    };
+    this.attachments.set(id, answer);
+    this.receipts.set(key, { body: text, answer });
+    return [200, answer];
+  }
+
+  private content(id: string): Response {
+    const bytes = this.attachments.get(id)?.completedAt ? this.tusd.stored.get(id)?.bytes : undefined;
+    const served = bytes && this.serve(id, bytes.slice());
+    if (!served) return new Response(JSON.stringify({ code: 'FILE_EXPIRED' }), { status: 410 });
+    return new Response(served.slice().buffer);
+  }
+}
+
+interface Reserve {
+  commandId: string;
+  size: number;
+  name?: string;
 }
 
 /** Сокет браузера над этим ядром. */
@@ -367,6 +443,7 @@ export function openRoom(mode: number, begin: Begin): RoomCore {
   };
   vi.stubGlobal('WebSocket', Bound);
   vi.stubGlobal('fetch', core.fetch);
+  vi.stubGlobal('XMLHttpRequest', core.tusd.xhr());
   const lock = (_: string, __: object, run: (lock: object) => unknown) => Promise.resolve(run({}));
   Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: lock } });
   return core;
@@ -447,7 +524,13 @@ export class Page {
   get said(): string[] {
     return this.rows.map((row) => {
       const body =
-        row.kind === 'gap' ? `−${row.count}` : row.body.state === 'text' ? row.body.text : row.body.state;
+        row.kind === 'gap'
+          ? `−${row.count}`
+          : row.body.state === 'text'
+            ? row.body.text
+            : row.body.state === 'file'
+              ? `[${row.body.name}]`
+              : row.body.state;
       return `${row.name}: ${body}`;
     });
   }

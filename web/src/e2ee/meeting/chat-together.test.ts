@@ -2,17 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sendFailures } from '../../api/client';
 import { failureText, flush as flushFailures, resetFailures, startFailureReports } from '../../core/failure';
 import { flush as flushInsight, resetInsightForTest, startInsight } from '../../core/insight';
-import type { LinkFragment } from '../../core/link-fragment';
 import { Meeting } from '../../core/meeting';
 import { encrypted, encryptMeeting } from '../../core/meeting-encryption';
-import type { OwnRow } from '../../core/recent';
 import { Store } from '../../core/store';
 import { diagnosticsText, recentErrors } from '../../core/support';
 import type { View } from '../csk1/state';
-import { fakeRtc, FakeWorker } from '../media/testing-rtc';
 import { outgoingOf } from '../../ui/encryption/outgoing';
 import { awaiting, unadmitted } from '../../ui/encryption/view';
-import { openRoom, Page, pages, pass, TOLD, type RoomCore } from './testing-room';
+import { type Page, pass, TOLD, type RoomCore } from './testing-room';
+import { closeStage, comeBack, enterStage, link, openStage, SECRET, through } from './testing-stage';
 
 /**
  * Чат целиком: настоящие встречи с настоящими ключами над ядром, которое говорит, как настоящее (`testing-room.ts`).
@@ -22,61 +20,12 @@ import { openRoom, Page, pages, pass, TOLD, type RoomCore } from './testing-room
 /** Приложение здесь грузится настоящее — на медленной машине дольше обычного срока теста. */
 vi.setConfig({ testTimeout: 120_000 });
 
-vi.mock('livekit-client', async (importOriginal) => {
-  const sdk = await importOriginal<typeof import('livekit-client')>();
-  const { EventEmitter } = await import('node:events');
-  class FakeRoom extends EventEmitter {
-    state = 'disconnected';
-    engine = { client: { sendAddTrack() {} } };
-    remoteParticipants = new Map();
-    localParticipant = Object.assign(new EventEmitter(), {
-      ...{ trackPublications: new Map(), isMicrophoneEnabled: false, isCameraEnabled: false },
-      ...{ isScreenShareEnabled: false, getTrackPublication: () => undefined },
-    });
-    disconnect = async () => void (this.state = 'disconnected');
-    connect = async () => {
-      this.state = 'connected';
-      this.emit(sdk.RoomEvent.Connected);
-    };
-  }
-  return { ...sdk, Room: FakeRoom, createLocalAudioTrack: vi.fn() };
-});
-
-/** Секрет ссылки — у каждой страницы свой, а хранилище здесь одно на всех. */
-const link = vi.hoisted(() => ({ now: null as LinkFragment | null }));
-vi.mock('../../core/meeting-mode', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../core/meeting-mode')>()),
-  secretFor: () => link.now,
-}));
-/** Свои прежние строки — тоже у каждой вкладки свои. */
-vi.mock('../../core/recent', async (importOriginal) => {
-  const tabOf = (row: string) => pages.findLast(({ ids }) => ids.at(-1) === row)!.tab;
-  return {
-    ...(await importOriginal<typeof import('../../core/recent')>()),
-    ownRows: (_: string, now: string) => tabOf(now).filter(({ id }) => id !== now),
-    noteRow: (_: string, row: OwnRow) => void tabOf(row.id).push(row),
-  };
-});
-const SECRET = { k: 'S3cretOfTheLink_-0123A', kg: '77' } as LinkFragment;
-
-/** Воркер слоя, который отвечает сразу. */
-class LiveWorker extends FakeWorker {
-  override postMessage(...args: Parameters<FakeWorker['postMessage']>) {
-    super.postMessage(...args);
-    const [message] = args;
-    const stats = { generation: null, halted: false, failed: 0, dropped: 0, pipes: [] };
-    if (message.t === 'init') queueMicrotask(() => this.say({ t: 'ready' }));
-    if (message.t === 'stats')
-      queueMicrotask(() => this.say({ t: 'stats', request: message.request, stats }));
-  }
-}
+vi.mock('livekit-client', async (original) => (await import('./testing-stage')).stillSdk(original));
+vi.mock('../../core/meeting-mode', async (original) => (await import('./testing-stage')).ownLink(original));
+vi.mock('../../core/recent', async (original) => (await import('./testing-stage')).ownTab(original));
 
 let core: RoomCore;
-/** `row` — войти строкой, которая во встрече уже была. */
-const enter = async (name: string, { linked = true, row }: { linked?: boolean; row?: string } = {}) => {
-  link.now = linked ? SECRET : null;
-  return Page.enter(core, name, row);
-};
+const enter = (name: string, how?: { linked?: boolean; row?: string }) => enterStage(core, name, how);
 const reload = async (page: Page, row?: string) => {
   link.now = SECRET;
   await page.reload(row);
@@ -95,36 +44,19 @@ const meet = async (...names: string[]) => {
 };
 const open = (mode = 2) => {
   // Так, как входит приложение: связка — раньше запуска.
-  core = openRoom(mode, async (admission, host) => {
+  core = openStage(mode, async (admission, host) => {
     const meeting = new Meeting(admission);
     if (encrypted(admission)) await encryptMeeting(meeting, host);
     return meeting;
   });
-  fakeRtc();
-  vi.stubGlobal('Worker', LiveWorker);
 };
 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
-afterEach(async () => {
-  for (const page of pages.splice(0)) page.meeting.dispose();
-  await pass(100);
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterEach(closeStage);
 
-/** Дождаться работы страницы: её время идёт, только пока его двигает тест. */
-const through = async <T>(work: Promise<T>): Promise<T> => {
-  let over = false;
-  const done = work.finally(() => (over = true));
-  done.catch(() => {});
-  do await pass(300);
-  while (!over);
-  return done;
-};
 /** Сказать — и дождаться, пока сообщение увидят остальные; отправка вправе ждать и смены ключей. */
 const say = (page: Page, text: string) => through(page.say(text));
 /** Набрать и нажать «Отправить», как человек; `true` — поле стёрто, потому что сообщение принято. */
@@ -335,22 +267,14 @@ describe('связь рвётся посреди отправки', () => {
 
 describe('возврат новой строкой, о котором человек не просил', () => {
   const UNSENT = 'Сообщение не отправилось — попробуйте ещё раз';
-  const back = async (page: Page, linked = true, ms = 10_000) => {
-    link.now = linked ? SECRET : null;
-    const was = page.id;
-    page.meeting.encryption.get()!.rejoin();
-    await pass(ms);
-    expect(page.id).not.toBe(was);
-  };
-
   it('недописанное — в поле новой встречи, и слов под ним нет', async () => {
     open();
     const [, boris] = (await meet('Анна', 'Борис')) as [Page, Page];
     boris.meeting.draft.set(' длинное недописанное');
-    await back(boris);
+    await comeBack(boris);
     expect(field(boris)).toEqual([' длинное недописанное', '']);
     // И ещё раз: возврат за возвратом ничего не теряет.
-    await back(boris);
+    await comeBack(boris);
     expect(field(boris)).toEqual([' длинное недописанное', '']);
   });
 
@@ -362,7 +286,7 @@ describe('возврат новой строкой, о котором челов
     const sent = press(boris, 'важное');
     await pass(300);
     expect(outgoingOf(boris.meeting).sending.get()).toBe(true);
-    await back(boris);
+    await comeBack(boris);
     expect([await sent, sends(), field(boris)]).toEqual([false, [], ['важное', UNSENT]]);
     expect(await through(press(boris))).toBe(true);
     await pass(5000);
@@ -382,7 +306,7 @@ describe('возврат новой строкой, о котором челов
       const sent = press(boris, 'дошло?');
       await pass(100);
       expect(core.messages).toHaveLength(1);
-      await back(boris, linked, 1000);
+      await comeBack(boris, linked, 1000);
       // Сразу: не то человек нажал бы ещё раз, и сообщений стало бы два.
       expect(field(boris)).toEqual(['', '']);
       await pass(29_000);
@@ -420,7 +344,7 @@ describe('возврат новой строкой, о котором челов
     core.latency.http = core.latency.socket = 1000;
     void press(boris, 'слышно?');
     await pass(1500);
-    await back(boris);
+    await comeBack(boris);
     core.latency.http = core.latency.socket = 10;
     await pass(20_000);
     expect([field(boris), core.messages]).toEqual([['слышно?', UNSENT], []]);

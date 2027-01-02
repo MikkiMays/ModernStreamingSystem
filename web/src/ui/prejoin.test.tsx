@@ -790,6 +790,20 @@ describe('вид встречи выбран на главной (Р-210)', () =
       expect(screen.getByText(ON.replace('Чат, файлы', 'Файлы'))).toBeInTheDocument();
       encryption.chatOffered.set(false);
     });
+
+    it('сервер даёт и файлы — выключена одна доска', () => {
+      const rules = { max: 100, executable: 'warn' } as const;
+      encryption.chatOffered.set(true);
+      encryption.fileRules.set({ ...rules, offered: true });
+      show('sealed');
+      expect(
+        screen.getByText(ON.replace('Чат, файлы и доска в ней выключены', 'Доска в ней выключена')),
+      ).toBeVisible();
+      act(() => encryption.fileRules.set({ ...rules, offered: false }));
+      expect(screen.getByText(ON.replace('Чат, файлы', 'Файлы'))).toBeVisible();
+      encryption.chatOffered.set(false);
+      encryption.fileRules.set(null);
+    });
   });
 
   /**

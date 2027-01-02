@@ -62,6 +62,18 @@ export {
   readEnvelope,
   sealChat,
 } from './chat';
+export {
+  buildFileNote,
+  contentSize,
+  FILE_CHUNK_BYTES,
+  FILE_MAX_BYTES,
+  type FileNote,
+  type FilePlace,
+  openFile,
+  readFileNote,
+  sealedSize,
+  sealFileChunk,
+} from './file';
 export { type ChatLink, chatLinkKey, laterChatLink } from './chat-link';
 export { openPreview, readPreview, sealPreview } from './preview';
 export {

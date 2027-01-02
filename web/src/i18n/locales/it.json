@@ -3011,6 +3011,7 @@
     "encryption": {
       "on": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. Chat, file e lavagna sono disattivati",
       "onWithChat": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. File e lavagna sono disattivati",
+      "onWithFiles": "Per ora si può partecipare a una riunione così solo da un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox. La lavagna è disattivata",
       "unavailable": "Per ora solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "cannot": "Per ora la crittografia end-to-end funziona solo su un computer, con una versione recente di Chrome, Yandex Browser, Edge o Firefox",
       "again": "Riprova",
@@ -4680,7 +4681,8 @@
       },
       "empty": {
         "title": "Solo i partecipanti vedono i messaggi",
-        "text": "Il server non può leggerli. Alla fine della riunione spariranno."
+        "text": "Il server non può leggerli. Alla fine della riunione spariranno.",
+        "withFiles": "Solo i partecipanti vedono i messaggi e i file"
       },
       "opening": "Decifratura…",
       "unreadable_one": "Impossibile leggere {{count}} messaggio",
@@ -4708,7 +4710,19 @@
         "admitSome": "Lo invieremo appena farai entrare una delle persone in attesa",
         "cancel": "Annulla"
       },
-      "files": "Per ora i file sono disattivati in una riunione crittografata"
+      "files": "Per ora i file sono disattivati in una riunione crittografata",
+      "file": {
+        "unnamed": "file",
+        "sending": "Invio…",
+        "unsent": "Il file è stato caricato, ma non inviato",
+        "again": "Invia di nuovo il file",
+        "changed": "Il file è cambiato durante il caricamento: allegalo di nuovo",
+        "saving": "Download in corso…",
+        "progress": "Avanzamento del download",
+        "damaged": "Il file è danneggiato: non lo abbiamo salvato",
+        "gone": "Il file è stato eliminato",
+        "failed": "Il file non è stato scaricato: riprova"
+      }
     },
     "off": {
       "chat": {
